@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/localuser"
 )
 
 // cancelLogRecorder is a slog.Handler that records every record, so the tests
@@ -59,6 +60,7 @@ func cancelLogService(recorder *cancelLogRecorder) *RestoreService {
 		key:    nil, installation: "", afterApply: nil, admit: nil, allowDev: false, devHint: "", lease: 0,
 		lockWait: 0, now: nil, logger: slog.New(recorder), runner: nil,
 		accessSetting: nil, accessSettingStatic: nil, decide: nil,
+		signInPath: localuser.SignInPath{},
 	}
 }
 
@@ -168,6 +170,7 @@ func TestRestoreWriterCheckLogsTheAttempt(t *testing.T) {
 		afterApply:   nil, admit: nil, allowDev: false, devHint: "", lease: 0, lockWait: 0, now: nil,
 		logger: slog.New(recorder), runner: nil,
 		accessSetting: nil, accessSettingStatic: nil, decide: nil,
+		signInPath: localuser.SignInPath{},
 	}
 
 	unit := "pulumi:acme/web/prod"

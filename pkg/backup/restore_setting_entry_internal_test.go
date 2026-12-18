@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/localuser"
 )
 
 // entryCase is one record of the swap step for settingAuditEntry. A case with
@@ -33,6 +34,7 @@ func takenRecord(before, after string, static bool) []byte {
 	return EncodeRestoreSwap(KeepAccessResult{ExpiredUpdateLeases: 0}, SwapDecision{
 		KeepAccessTables: false, Widened: false, KeepSettingKeys: nil,
 		SettingBefore: before, SettingAfter: after, SettingStatic: static,
+		SignInPath: localuser.SignInPath{},
 	})
 }
 
@@ -148,6 +150,7 @@ func TestSettingModeTextNamesTheNewValue(t *testing.T) {
 		d := SwapDecision{
 			KeepAccessTables: false, Widened: false, KeepSettingKeys: nil,
 			SettingBefore: tc.before, SettingAfter: tc.after, SettingStatic: tc.static,
+			SignInPath: localuser.SignInPath{},
 		}
 
 		if got := settingModeText(d); got != tc.want {
@@ -187,6 +190,7 @@ func TestSettingChangeEntryHostileDecisions(t *testing.T) {
 				d := SwapDecision{
 					KeepAccessTables: false, Widened: false, KeepSettingKeys: nil,
 					SettingBefore: "false", SettingAfter: "true", SettingStatic: false,
+					SignInPath: localuser.SignInPath{},
 				}
 
 				if field == "old" {
@@ -223,6 +227,7 @@ func TestSettingModeTextHostileDecisions(t *testing.T) {
 				d := SwapDecision{
 					KeepAccessTables: false, Widened: false, KeepSettingKeys: nil,
 					SettingBefore: "false", SettingAfter: "true", SettingStatic: false,
+					SignInPath: localuser.SignInPath{},
 				}
 
 				if field == "old" {

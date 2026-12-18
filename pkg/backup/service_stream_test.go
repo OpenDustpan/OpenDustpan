@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 )
 
@@ -225,6 +226,7 @@ func restoreStreamedBackup(
 		RetryBase:           time.Millisecond,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		SignInPath:          localuser.SignInPath{},
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)

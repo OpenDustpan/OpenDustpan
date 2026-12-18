@@ -25,7 +25,8 @@ const signInPathValuePath = "/sign-in/local-password/enabled"
 var errSignInPathStart = errors.New(
 	"the static layer sets " + localuser.SettingEnabled + " to \"false\" and the installation has no identity " +
 		"provider, so nobody could sign in: add an identity provider to the configuration, or delete the static " +
-		"value of " + localuser.SettingEnabled + ", then start the server again")
+		"value of " + localuser.SettingEnabled + ", then start the server again",
+)
 
 // signInPathOf returns the rule of a sign-in path for the configuration of
 // cfg: the identity providers of the configuration, and the value of the

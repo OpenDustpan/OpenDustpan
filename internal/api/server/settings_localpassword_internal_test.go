@@ -109,13 +109,17 @@ func TestRemovesLastProvider(t *testing.T) {
 	}
 }
 
+// errOtherStoreError is an error of a store that is not a refusal of the
+// rule.
+var errOtherStoreError = errors.New("other")
+
 // TestProviderLockoutError proves that each refusal of the rule of a sign-in
 // path in the transaction of a provider write gets the answer of the rule,
 // and that any other error stays as it is.
 func TestProviderLockoutError(t *testing.T) {
 	t.Parallel()
 
-	other := errors.New("other")
+	other := errOtherStoreError
 
 	tests := []struct {
 		in, want error
@@ -137,11 +141,12 @@ func TestProviderLockoutError(t *testing.T) {
 func TestSettingsErrorOfTheSignInPath(t *testing.T) {
 	t.Parallel()
 
-	if got := settingsError(fmt.Errorf("change: %w", localuser.ErrNoSignInPath)); !errors.Is(got, errNoSignInPath) {
+	got := settingsChangeError(fmt.Errorf("change: %w", localuser.ErrNoSignInPath))
+	if !errors.Is(got, errNoSignInPath) {
 		t.Fatalf("settingsError of ErrNoSignInPath = %v, want errNoSignInPath", got)
 	}
 
-	got := settingsError(fmt.Errorf("change: %w", localuser.ErrSignInPathUnavailable))
+	got = settingsChangeError(fmt.Errorf("change: %w", localuser.ErrSignInPathUnavailable))
 	if !errors.Is(got, errSignInPathUnknown) {
 		t.Fatalf("settingsError of ErrSignInPathUnavailable = %v, want errSignInPathUnknown", got)
 	}

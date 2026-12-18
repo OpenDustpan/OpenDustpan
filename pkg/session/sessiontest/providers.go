@@ -107,7 +107,8 @@ func testProviderOAuthRoundTrip(t *testing.T, s Store) {
 	equalProviderConfig(t, got, hub)
 
 	hub.Version, hub.UpdatedAt, hub.OAuth.NameClaim = 2, at(6), "display_name"
-	if updateErr := s.UpdateProviderConfig(ctx, hub, providerEntry("hub", at(6)), localuser.SignInPath{}); updateErr != nil {
+	updateErr := s.UpdateProviderConfig(ctx, hub, providerEntry("hub", at(6)), localuser.SignInPath{})
+	if updateErr != nil {
 		t.Fatalf("update: %v", updateErr)
 	}
 

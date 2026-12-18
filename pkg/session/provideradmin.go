@@ -397,7 +397,8 @@ func (a *ProviderAdmin) write(ctx context.Context, e audit.Entry, in *writeInput
 	// disables and changes a setting, takes the general write.
 	var storeErr error
 	if disable {
-		storeErr = a.store.DisableProviderConfig(ctx, id, old.Version, p.UpdatedAt, entry, a.path)
+		d := ProviderDisable{ID: id, Version: old.Version, UpdatedAt: p.UpdatedAt}
+		storeErr = a.store.DisableProviderConfig(ctx, d, entry, a.path)
 	} else {
 		storeErr = a.store.UpdateProviderConfig(ctx, p, entry, a.path)
 	}

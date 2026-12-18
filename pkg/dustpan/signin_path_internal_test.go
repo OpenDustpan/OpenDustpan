@@ -55,20 +55,32 @@ func TestRefuseSignInLockout(t *testing.T) {
 		want      error
 		wantEntry bool
 	}{
-		{name: "static false and no provider", path: localuser.NewSignInPath(false, &off),
-			reader: startReader{count: 0, err: nil}, want: errSignInPathStart, wantEntry: true},
-		{name: "static false and an enabled stored provider", path: localuser.NewSignInPath(false, &off),
-			reader: startReader{count: 1, err: nil}, want: nil, wantEntry: false},
-		{name: "static false and a provider of the configuration", path: localuser.NewSignInPath(true, &off),
-			reader: nil, want: nil, wantEntry: false},
+		{
+			name: "static false and no provider", path: localuser.NewSignInPath(false, &off),
+			reader: startReader{count: 0, err: nil}, want: errSignInPathStart, wantEntry: true,
+		},
+		{
+			name: "static false and an enabled stored provider", path: localuser.NewSignInPath(false, &off),
+			reader: startReader{count: 1, err: nil}, want: nil, wantEntry: false,
+		},
+		{
+			name: "static false and a provider of the configuration", path: localuser.NewSignInPath(true, &off),
+			reader: nil, want: nil, wantEntry: false,
+		},
 		{name: "static true", path: localuser.NewSignInPath(false, &on), reader: nil, want: nil, wantEntry: false},
-		{name: "no static value", path: localuser.NewSignInPath(false, nil), reader: nil, want: nil,
-			wantEntry: false},
-		{name: "a store that keeps no providers fails closed", path: localuser.NewSignInPath(false, &off),
-			reader: nil, want: localuser.ErrSignInPathUnavailable, wantEntry: false},
-		{name: "a failed read fails closed", path: localuser.NewSignInPath(false, &off),
+		{
+			name: "no static value", path: localuser.NewSignInPath(false, nil), reader: nil, want: nil,
+			wantEntry: false,
+		},
+		{
+			name: "a store that keeps no providers fails closed", path: localuser.NewSignInPath(false, &off),
+			reader: nil, want: localuser.ErrSignInPathUnavailable, wantEntry: false,
+		},
+		{
+			name: "a failed read fails closed", path: localuser.NewSignInPath(false, &off),
 			reader: startReader{count: 1, err: errLockTestDown}, want: localuser.ErrSignInPathUnavailable,
-			wantEntry: false},
+			wantEntry: false,
+		},
 	}
 
 	for _, tc := range tests {

@@ -132,12 +132,6 @@ func settingsError(err error) error {
 	}
 
 	switch {
-	case errors.Is(err, localuser.ErrNoSignInPath):
-		// The transaction of the change applied the rule of a sign-in path
-		// and refused the change.
-		return errNoSignInPath
-	case errors.Is(err, localuser.ErrSignInPathUnavailable):
-		return errSignInPathUnknown
 	case errors.Is(err, setting.ErrLocked) && hasKey:
 		return &codedError{
 			status: http.StatusConflict, code: errcode.SettingsLocked,
@@ -568,7 +562,7 @@ func (h *Handler) applySettings(
 
 	res, err := h.settings.Patch(r.Context(), scope, patch, req)
 	if !errors.Is(err, setting.ErrFreshStepRequired) {
-		return res, settingsError(err)
+		return res, settingsChangeError(err)
 	}
 
 	if freshErr := h.requireFreshStep(r); freshErr != nil {
@@ -579,7 +573,22 @@ func (h *Handler) applySettings(
 
 	res, err = h.settings.Patch(r.Context(), scope, patch, req)
 
-	return res, settingsError(err)
+	return res, settingsChangeError(err)
+}
+
+// settingsChangeError maps an error of a settings change to its answer. The
+// transaction of a change applies the rule of a sign-in path, so a refusal of
+// the rule gets the answer of the rule; any other error goes to
+// settingsError.
+func settingsChangeError(err error) error {
+	switch {
+	case errors.Is(err, localuser.ErrNoSignInPath):
+		return errNoSignInPath
+	case errors.Is(err, localuser.ErrSignInPathUnavailable):
+		return errSignInPathUnknown
+	default:
+		return settingsError(err)
+	}
 }
 
 // requireFreshStep checks the fresh authentication of the request for a

@@ -13,6 +13,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/localuser"
+	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
@@ -87,6 +89,10 @@ func sweepChainServer(
 		stateWrite: stateWriteStart{
 			effective: stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 			audit:     nil,
+		},
+		signInPath: signInPathStart{
+			path: localuser.SignInPath{}, static: setting.StaticValue{Source: "", Value: "", By: ""}, reader: nil,
+			audit: nil,
 		},
 	}
 }

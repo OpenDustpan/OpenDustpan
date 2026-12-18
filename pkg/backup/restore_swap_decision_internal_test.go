@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
+	"opendustpan.org/opendustpan/pkg/localuser"
 )
 
 // applyRecorder records the decisions that reach ApplyRestoreArea. The
@@ -43,14 +44,17 @@ func TestStepSwapRefusesAnInvalidDecision(t *testing.T) {
 		{name: "keeps the access tables and no setting row", decision: SwapDecision{
 			KeepAccessTables: true, Widened: false, KeepSettingKeys: nil, SettingBefore: "", SettingAfter: "",
 			SettingStatic: false,
+			SignInPath:    localuser.SignInPath{},
 		}},
 		{name: "widens and keeps no setting row", decision: SwapDecision{
 			KeepAccessTables: false, Widened: true, KeepSettingKeys: nil, SettingBefore: "", SettingAfter: "",
 			SettingStatic: false,
+			SignInPath:    localuser.SignInPath{},
 		}},
 		{name: "both widens and keeps", decision: SwapDecision{
 			KeepAccessTables: true, Widened: true, KeepSettingKeys: KeptSettingKeys(), SettingBefore: "",
 			SettingAfter: "", SettingStatic: false,
+			SignInPath: localuser.SignInPath{},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -71,6 +75,7 @@ func TestStepSwapRefusesAnInvalidDecision(t *testing.T) {
 				logger: slog.New(slog.DiscardHandler), runner: nil, accessSetting: nil,
 				accessSettingStatic: nil,
 				decide:              func(context.Context, restoreInput) SwapDecision { return tc.decision },
+				signInPath:          localuser.SignInPath{},
 			}
 
 			var op durable.Operation
@@ -125,8 +130,10 @@ func TestStepSwapFailsTheOperationAtOnce(t *testing.T) {
 			return SwapDecision{
 				KeepAccessTables: false, Widened: true, KeepSettingKeys: nil, SettingBefore: "", SettingAfter: "",
 				SettingStatic: false,
+				SignInPath:    localuser.SignInPath{},
 			}
 		},
+		signInPath: localuser.SignInPath{},
 	}
 
 	steps := []durable.Step{
@@ -211,8 +218,10 @@ func TestStepSwapFailsTheOperationOnStoreRefusal(t *testing.T) {
 			return SwapDecision{
 				KeepAccessTables: false, Widened: false, KeepSettingKeys: nil, SettingBefore: "", SettingAfter: "",
 				SettingStatic: false,
+				SignInPath:    localuser.SignInPath{},
 			}
 		},
+		signInPath: localuser.SignInPath{},
 	}
 
 	steps := []durable.Step{

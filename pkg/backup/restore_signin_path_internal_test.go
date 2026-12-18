@@ -9,6 +9,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/localuser"
 )
 
+// errOtherCause is a cause that no rule gives.
+var errOtherCause = errors.New("other")
+
 // TestRestoreRefusalOfTheSignInPath proves that a swap that the rule of a
 // sign-in path refused stores the text of the rule, not the generic text of a
 // corrupt backup, and that the end entry of the restore names the rule. Any
@@ -32,7 +35,7 @@ func TestRestoreRefusalOfTheSignInPath(t *testing.T) {
 		t.Fatalf("reason of a plain corrupt backup = %q, want none", got)
 	}
 
-	if got := refusalReason(errors.New("other")); got != "" {
+	if got := refusalReason(errOtherCause); got != "" {
 		t.Fatalf("reason of another cause = %q, want none", got)
 	}
 }

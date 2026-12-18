@@ -12,6 +12,9 @@ import (
 // errGuardRefused is the refusal of recordGuard.
 var errGuardRefused = errors.New("the guard refuses the change")
 
+// errNoTransaction is the refusal of recordGuard when it gets no transaction.
+var errNoTransaction = errors.New("the guard got no transaction")
+
 // recordGuard records the resource that a change gives it, and refuses when
 // refuse is set.
 type recordGuard struct {
@@ -21,7 +24,7 @@ type recordGuard struct {
 
 func (g recordGuard) CheckChange(_ context.Context, tx setting.Tx, _ setting.Scope, after setting.Resource) error {
 	if tx == nil {
-		return errors.New("the guard got no transaction")
+		return errNoTransaction
 	}
 
 	*g.seen = append(*g.seen, after)

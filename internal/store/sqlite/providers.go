@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
@@ -263,8 +262,10 @@ func (s *Store) UpdateProviderConfig(
 // journals it there. It cannot enable a provider or change its issuer or
 // client: it sets one flag.
 func (s *Store) DisableProviderConfig(
-	ctx context.Context, id string, version int64, updatedAt time.Time, e audit.Entry, path localuser.SignInPath,
+	ctx context.Context, d session.ProviderDisable, e audit.Entry, path localuser.SignInPath,
 ) error {
+	id := d.ID
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -272,7 +273,7 @@ func (s *Store) DisableProviderConfig(
 
 	return s.inRevokingTxOf(ctx, &e, rev, func(q *db.Queries) error {
 		n, err := q.DisableSignInProvider(ctx, db.DisableSignInProviderParams{
-			UpdatedAtMs: codec.Millis(updatedAt), Version: version, ProviderID: id,
+			UpdatedAtMs: codec.Millis(d.UpdatedAt), Version: d.Version, ProviderID: id,
 		})
 		if err != nil {
 			return fmt.Errorf("disable sign-in provider: %w", err)

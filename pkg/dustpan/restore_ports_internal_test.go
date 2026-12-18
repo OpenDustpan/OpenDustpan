@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -207,6 +208,7 @@ func restoreInputsOf(cfg *settings, deps installationDeps, maint *maintenance.Se
 		installation: cfg.installation.String(), owner: durableOwner(cfg), lease: cfg.operationLease,
 		now: cfg.now, logger: cfg.logger,
 		accessSetting: nil, accessSettingStatic: nil,
+		signInPath: localuser.SignInPath{},
 	}
 }
 

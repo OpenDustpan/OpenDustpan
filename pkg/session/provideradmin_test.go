@@ -88,8 +88,9 @@ func (m *memProviderConfigs) UpdateProviderConfig(
 }
 
 func (m *memProviderConfigs) DisableProviderConfig(
-	_ context.Context, id string, version int64, updatedAt time.Time, e audit.Entry, path localuser.SignInPath,
+	_ context.Context, d session.ProviderDisable, e audit.Entry, path localuser.SignInPath,
 ) error {
+	id, version, updatedAt := d.ID, d.Version, d.UpdatedAt
 	m.paths = append(m.paths, path)
 	old, ok := m.providers[id]
 

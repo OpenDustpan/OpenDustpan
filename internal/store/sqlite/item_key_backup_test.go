@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -81,6 +82,7 @@ func itemKeyServices(
 		Logger:              nil,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		SignInPath:          localuser.SignInPath{},
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)

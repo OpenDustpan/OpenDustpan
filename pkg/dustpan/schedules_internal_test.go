@@ -23,9 +23,11 @@ import (
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
@@ -210,6 +212,10 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		stateWrite: stateWriteStart{
 			effective: stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 			audit:     nil,
+		},
+		signInPath: signInPathStart{
+			path: localuser.SignInPath{}, static: setting.StaticValue{Source: "", Value: "", By: ""}, reader: nil,
+			audit: nil,
 		},
 	}
 }

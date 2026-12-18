@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
+	"opendustpan.org/opendustpan/pkg/localuser"
 )
 
 // TestRestoreSwappedManifestIsRefusedAtEachStep proves that a restore fails
@@ -84,6 +85,7 @@ func runSwappedManifestRestore(t *testing.T, from int) {
 		RetryBase:           time.Millisecond,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		SignInPath:          localuser.SignInPath{},
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)

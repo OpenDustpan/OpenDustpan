@@ -494,11 +494,11 @@ type ProviderConfigStore interface {
 	// and returns localuser.ErrNoSignInPath or
 	// localuser.ErrSignInPathUnavailable, with no change, when path refuses.
 	UpdateProviderConfig(ctx context.Context, p ProviderConfig, e audit.Entry, path localuser.SignInPath) error
-	// DisableProviderConfig sets the provider id to disabled when its stored
-	// version is version, and sets the version to version+1 and the update
-	// time to updatedAt. Nothing else of the provider changes. In the same
+	// DisableProviderConfig sets the provider d.ID to disabled when its stored
+	// version is d.Version, and sets the version to d.Version+1 and the update
+	// time to d.UpdatedAt. Nothing else of the provider changes. In the same
 	// write it ends every active session of a principal whose subject starts
-	// with SubjectPrefix(id), at e.At with ReasonEnded, and writes e through
+	// with SubjectPrefix(d.ID), at e.At with ReasonEnded, and writes e through
 	// WithSessionsEnded. It only narrows access, so it runs in maintenance
 	// mode, and UpdateProviderConfig, which can enable a provider and change
 	// its issuer and client, does not. It returns ErrProviderNotFound for an
@@ -506,9 +506,7 @@ type ProviderConfigStore interface {
 	// transaction applies path after the write and returns
 	// localuser.ErrNoSignInPath or localuser.ErrSignInPathUnavailable, with no
 	// change, when path refuses.
-	DisableProviderConfig(
-		ctx context.Context, id string, version int64, updatedAt time.Time, e audit.Entry, path localuser.SignInPath,
-	) error
+	DisableProviderConfig(ctx context.Context, d ProviderDisable, e audit.Entry, path localuser.SignInPath) error
 	// DeleteProviderConfig deletes the provider id. It returns
 	// ErrProviderNotFound for an unknown ID, and ErrProviderInUse while a
 	// principal, also a deleted one, has a subject that starts with
@@ -516,6 +514,15 @@ type ProviderConfigStore interface {
 	// and returns localuser.ErrNoSignInPath or
 	// localuser.ErrSignInPathUnavailable, with no change, when path refuses.
 	DeleteProviderConfig(ctx context.Context, id string, e audit.Entry, path localuser.SignInPath) error
+}
+
+// ProviderDisable names the disable of one stored version of a sign-in
+// provider: the provider ID, the stored version that the disable expects, and
+// the new update time.
+type ProviderDisable struct {
+	UpdatedAt time.Time
+	ID        string
+	Version   int64
 }
 
 // ProviderSessionStore creates the sessions of the stored providers.

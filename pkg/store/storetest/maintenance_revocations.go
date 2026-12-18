@@ -1042,7 +1042,12 @@ func revocationCases() []revocationCase {
 				e := revEntry("sign-in-provider:"+revProvider, revAt(10))
 				e.Action = "server:manage-sign-in"
 
-				return s.DisableProviderConfig(t.Context(), revProvider, 1, revAt(10), e, localuser.SignInPath{})
+				return s.DisableProviderConfig(
+					t.Context(),
+					session.ProviderDisable{ID: revProvider, Version: 1, UpdatedAt: revAt(10)},
+					e,
+					localuser.SignInPath{},
+				)
 			},
 			check: func(t *testing.T, s RevocationStore, _ revFixture) {
 				t.Helper()
@@ -1424,7 +1429,12 @@ func testRevocationsHostileInput(t *testing.T, s RevocationStore) {
 		{
 			name: "a provider that does not exist",
 			run: func() error {
-				return s.DisableProviderConfig(ctx, "none", 1, revAt(10), revEntry("sign-in-provider:none", revAt(10)), localuser.SignInPath{})
+				return s.DisableProviderConfig(
+					ctx,
+					session.ProviderDisable{ID: "none", Version: 1, UpdatedAt: revAt(10)},
+					revEntry("sign-in-provider:none", revAt(10)),
+					localuser.SignInPath{},
+				)
 			},
 			want: session.ErrProviderNotFound,
 		},
@@ -1433,10 +1443,9 @@ func testRevocationsHostileInput(t *testing.T, s RevocationStore) {
 			run: func() error {
 				return s.DisableProviderConfig(
 					ctx,
-					revProvider,
-					7,
-					revAt(10),
-					revEntry("sign-in-provider:x", revAt(10)), localuser.SignInPath{},
+					session.ProviderDisable{ID: revProvider, Version: 7, UpdatedAt: revAt(10)},
+					revEntry("sign-in-provider:x", revAt(10)),
+					localuser.SignInPath{},
 				)
 			},
 			want: session.ErrProviderChanged,
@@ -1638,7 +1647,8 @@ func revStayDisableProvider(t *testing.T, s RevocationStore, _ revFixture) {
 	t.Helper()
 
 	e := revEntry("sign-in-provider:"+revProvider, revAt(37))
-	if err := s.DisableProviderConfig(t.Context(), revProvider, 1, revAt(37), e, localuser.SignInPath{}); err != nil {
+	d := session.ProviderDisable{ID: revProvider, Version: 1, UpdatedAt: revAt(37)}
+	if err := s.DisableProviderConfig(t.Context(), d, e, localuser.SignInPath{}); err != nil {
 		t.Fatalf("disable the provider in maintenance mode: %v", err)
 	}
 }
