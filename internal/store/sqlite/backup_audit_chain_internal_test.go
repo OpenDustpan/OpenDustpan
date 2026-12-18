@@ -236,7 +236,8 @@ func seedAuditScopes(t *testing.T, s *Store) {
 	}
 
 	change := audit.ChainChange{At: chainTestAt().Add(time.Minute), By: "alice", To: audit.ChainStateOn}
-	if _, err := s.AppendServer(t.Context(), audit.ChainSetEntry(chainTestEntry(audit.ServerScope, 0), change)); err != nil {
+	set := audit.ChainSetEntry(chainTestEntry(audit.ServerScope, 0), change)
+	if _, err := s.AppendServer(t.Context(), set); err != nil {
 		t.Fatalf("append the change: %v", err)
 	}
 
@@ -288,7 +289,7 @@ func TestCheckStagedAuditChainWalksEachScope(t *testing.T) {
 			}
 
 			err := checkStagedAuditChain(t.Context(), s.conn)
-			if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), `"`+scope+`"`) {
+			if err == nil || !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), `"`+scope+`"`) {
 				t.Fatalf("check = %v, want ErrCorrupt for %q", err, scope)
 			}
 		})
@@ -312,7 +313,7 @@ WHERE namespace = '@server' AND action = 'server:set-audit-chain'`
 	}
 
 	err := checkStagedAuditChain(t.Context(), s.conn)
-	if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), "chain change") {
+	if err == nil || !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), "chain change") {
 		t.Fatalf("check = %v, want ErrCorrupt of the chain change", err)
 	}
 }
