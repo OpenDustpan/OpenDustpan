@@ -249,22 +249,27 @@ func downloadURLs(ctx context.Context, t *testing.T, env *e2e.Env, path string) 
 	if doc.Status != http.StatusOK {
 		t.Fatalf("download document = %d %s", doc.Status, doc.Body)
 	}
-	var urls struct {
-		DownloadURL string `json:"download_url"` //nolint:tagliatelle // OpenTofu fixes the name.
-		ShasumsURL  string `json:"shasums_url"`  //nolint:tagliatelle // OpenTofu fixes the name.
-	}
-	if err := json.Unmarshal([]byte(doc.Body), &urls); err != nil {
+	// The protocol fixes the snake_case field names, so the step reads them
+	// as map keys.
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(doc.Body), &fields); err != nil {
 		t.Fatal(err)
 	}
-	archive, err := url.Parse(urls.DownloadURL)
+	return fileURLs{archive: fieldURL(t, fields, "download_url"), sums: fieldURL(t, fields, "shasums_url")}
+}
+
+// fieldURL parses the string field name of fields as a URL.
+func fieldURL(t *testing.T, fields map[string]any, name string) *url.URL {
+	t.Helper()
+	text, ok := fields[name].(string)
+	if !ok || text == "" {
+		t.Fatalf("download document has no %s: %v", name, fields)
+	}
+	u, err := url.Parse(text)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sums, err := url.Parse(urls.ShasumsURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return fileURLs{archive: archive, sums: sums}
+	return u
 }
 
 // fileURLs are the file URLs of a download document.
