@@ -91,7 +91,7 @@ contract and the tables below show the result.
 20. **The two-server e2e step is a step of the high-availability suite**
     (`1a session keys`, `make e2e-ha`), which runs several instances on one
     database. `TestSessionKeys` runs the other steps against the real binary.
-21. **No nolint marker.** The project refuses a new `//nolint` marker
+21. **No nolint marker.** The project refuses a new nolint marker of the linter
     without an approval label. So a declared purpose is a function
     (`PurposePluginDownloadURL()`, and `PurposeTestOnly()` in the tests), not
     a global variable; `Ring.Sealer`, `Ring.StateSealer` and
