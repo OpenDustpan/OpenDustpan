@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -97,8 +98,9 @@ func SpawnScriptsUntilListening(
 
 		var buf lockedBuffer
 
-		//nolint:gosec // The test passes fixed scripts.
-		cmd := exec.CommandContext(ctx, "sh", "-c", script)
+		// The script comes in the environment, so the command line is fixed.
+		cmd := exec.CommandContext(ctx, "sh", "-c", `eval "$SPAWN_SCRIPT"`)
+		cmd.Env = append(os.Environ(), "SPAWN_SCRIPT="+script)
 		cmd.Stdout = &buf
 		cmd.Stderr = &buf
 
@@ -110,4 +112,12 @@ func SpawnScriptsUntilListening(
 	})
 
 	return attempts, out.String(), cmd
+}
+
+// EndServerProcess ends cmd and waits for it, as the harness does for a server
+// that it started.
+func EndServerProcess(tb testing.TB, cmd *exec.Cmd) {
+	tb.Helper()
+
+	reapProcess(tb, cmd)
 }

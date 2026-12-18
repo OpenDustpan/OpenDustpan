@@ -651,13 +651,29 @@ func spawnUntilListening(
 			return cmd, out
 		}
 
-		_ = cmd.Process.Kill() //nolint:errcheck // The refused process has exited or ends with the signal.
-		_ = cmd.Wait()         //nolint:errcheck // The refused process reports an error.
+		reapProcess(tb, cmd)
 
 		tb.Logf("server binary refused its port, starting it again:\n%s", out.String())
 
 		if !time.Now().Before(deadline) {
 			tb.Fatalf("server binary did not start in time: its port stays in use\n%s", out.String())
+		}
+	}
+}
+
+// reapProcess ends cmd with a kill if it still runs, and waits for it. The
+// exit error of a killed process is the expected result. Another error is
+// logged, and does not fail the test.
+func reapProcess(tb testing.TB, cmd *exec.Cmd) {
+	tb.Helper()
+
+	if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		tb.Logf("kill server binary: %v", err)
+	}
+
+	if err := cmd.Wait(); err != nil {
+		if _, isExit := errors.AsType[*exec.ExitError](err); !isExit {
+			tb.Logf("wait for server binary: %v", err)
 		}
 	}
 }

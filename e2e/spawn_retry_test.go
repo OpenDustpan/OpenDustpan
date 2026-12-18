@@ -37,10 +37,7 @@ func TestSpawnUntilListening(t *testing.T) {
 
 			attempts, out, cmd := e2e.SpawnScriptsUntilListening(t.Context(), t, tc.scripts)
 
-			t.Cleanup(func() {
-				_ = cmd.Process.Kill() //nolint:errcheck // The process ends with the signal.
-				_ = cmd.Wait()         //nolint:errcheck // The killed process reports an error.
-			})
+			t.Cleanup(func() { e2e.EndServerProcess(t, cmd) })
 
 			if attempts != tc.wantAttempts {
 				t.Errorf("attempts = %d, want %d; output %q", attempts, tc.wantAttempts, out)
