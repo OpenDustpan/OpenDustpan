@@ -528,8 +528,8 @@ func TestDeclarePassesTheTokenOfTheCaller(t *testing.T) {
 
 	tokens := []string{}
 	ws := bindingServiceWorkspaces{
-		lockedByWorkspaces: lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: "tok-a", jobID: ""},
-		mu:                 &sync.Mutex{}, tokens: &tokens, err: nil,
+		writeCounter: newWriteCounter(), holder: "tester", tokenID: "tok-a", jobID: "",
+		mu: &sync.Mutex{}, tokens: &tokens, err: nil,
 	}
 
 	req := createStateRequest(t, "/api/v2/workspaces/ws-test123/state-versions", stateCreateBody(1, "{}"))
@@ -554,8 +554,8 @@ func TestDeclareAuditsTheBindingRefusalOfTheService(t *testing.T) {
 
 	tokens := []string{}
 	ws := bindingServiceWorkspaces{
-		lockedByWorkspaces: lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: "tok-a", jobID: ""},
-		mu:                 &sync.Mutex{}, tokens: &tokens,
+		writeCounter: newWriteCounter(), holder: "tester", tokenID: "tok-a", jobID: "",
+		mu: &sync.Mutex{}, tokens: &tokens,
 		err: fmt.Errorf("new state for acme/web: %w", workspace.ErrLockTokenMismatch),
 	}
 	entries := newTestAudit()
@@ -599,15 +599,6 @@ type bindingRestoreWorkspaces struct {
 	err    error
 }
 
-func (b bindingRestoreWorkspaces) restored(ctx context.Context) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	*b.tokens = append(*b.tokens, workspace.LockTokenFrom(ctx))
-
-	return b.err
-}
-
 func (b bindingRestoreWorkspaces) Restore(
 	ctx context.Context, id workspace.ID, from workspace.StateVersionID, by string,
 ) (workspace.StateVersion, error) {
@@ -626,6 +617,15 @@ func (b bindingRestoreWorkspaces) RestoreExpecting(
 	}
 
 	return b.lockedByWorkspaces.RestoreExpecting(ctx, id, from, by, expect)
+}
+
+func (b bindingRestoreWorkspaces) restored(ctx context.Context) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	*b.tokens = append(*b.tokens, workspace.LockTokenFrom(ctx))
+
+	return b.err
 }
 
 // TestRestoreUnderABoundLockNeedsItsTokenOrJob restores a state version
@@ -659,9 +659,7 @@ func TestRestoreUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 
 			tokens := []string{}
 			ws := bindingRestoreWorkspaces{
-				lockedByWorkspaces: lockedByWorkspaces{
-					writeCounter: newWriteCounter(), holder: "tester", tokenID: tc.lockToken, jobID: tc.lockJob,
-				},
+				writeCounter: newWriteCounter(), holder: "tester", tokenID: tc.lockToken, jobID: tc.lockJob,
 				mu: &sync.Mutex{}, tokens: &tokens, err: nil,
 			}
 			guard := newFakeGuard(nil)
@@ -676,7 +674,13 @@ func TestRestoreUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 			if !tc.refused {
 				want := map[string]string{"token-a": "tok-a", "token-b": "tok-b", "token-job-a": ""}[tc.caller]
 				if rec.Code != http.StatusOK || len(tokens) != 1 || tokens[0] != want {
-					t.Fatalf("restore answers %d with tokens %q, want 200 and [%q]: %s", rec.Code, tokens, want, rec.Body)
+					t.Fatalf(
+						"restore answers %d with tokens %q, want 200 and [%q]: %s",
+						rec.Code,
+						tokens,
+						want,
+						rec.Body,
+					)
 				}
 
 				return
@@ -702,8 +706,8 @@ func TestRestoreAuditsTheBindingRefusalOfTheService(t *testing.T) {
 
 	tokens := []string{}
 	ws := bindingRestoreWorkspaces{
-		lockedByWorkspaces: lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: "tok-a", jobID: ""},
-		mu:                 &sync.Mutex{}, tokens: &tokens,
+		writeCounter: newWriteCounter(), holder: "tester", tokenID: "tok-a", jobID: "",
+		mu: &sync.Mutex{}, tokens: &tokens,
 		err: fmt.Errorf("restore ws-test123: %w", workspace.ErrLockTokenMismatch),
 	}
 	entries := newTestAudit()

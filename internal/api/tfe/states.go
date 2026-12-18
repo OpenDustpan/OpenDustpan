@@ -489,20 +489,7 @@ func (h *Handler) restoreStateVersion(
 
 	// A restore under a lock that another token or job of the same subject
 	// took is refused with 409 before the gates run, as a declare is.
-	//
-	// Defense in depth: the workspace service refuses this restore too. This
-	// check does not rely on that refusal or on the gates.
-	ws, err := h.workspaces.GetByID(ctx, src.Workspace)
-	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
-	}
-
-	if lockTakenByOtherToken(ws, p) {
-		h.recordLockBindingDenied(r, p, obj)
-		h.writeClassError(ctx, w, lockConflict(src.Workspace, ws.Lock.Holder))
-
+	if h.refuseRestoreLockOfOtherToken(w, r, p, obj, src.Workspace) {
 		return
 	}
 
@@ -511,17 +498,12 @@ func (h *Handler) restoreStateVersion(
 		return
 	}
 
-	// The stored token and the job of the caller let the domain check the
-	// binding of the lock again.
-	restoreCtx := workspace.WithLockToken(workspace.WithJob(ctx, p.JobTokenID()), p.TokenID)
-
-	restored, err := h.restoreVersion(restoreCtx, src.Workspace, from, p.Subject, expect)
+	// The stored token of the caller lets the domain check the binding of
+	// the lock again.
+	restored, err := h.restoreVersion(lockCallerContext(ctx, p), src.Workspace, from, p.Subject, expect)
 	if err != nil {
 		h.recordChangedRestore(r, p, obj, expect, err)
-
-		if errors.Is(err, workspace.ErrLockTokenMismatch) {
-			h.recordLockBindingDenied(r, p, obj)
-		}
+		h.recordLockBindingRefusal(r, p, obj, err)
 
 		if errors.Is(err, workspace.ErrLockedByOther) {
 			holder := h.refusingHolder(ctx, src.Workspace, err)
@@ -564,6 +546,22 @@ func (h *Handler) restoreStateVersion(
 		Data: doc,
 		Meta: restoreMeta{Message: restoreMessage},
 	})
+}
+
+// refuseRestoreLockOfOtherToken reads the workspace id and answers as
+// refuseLockOfOtherToken does. It reports whether it answered: also when the
+// read fails, with the error of the read.
+func (h *Handler) refuseRestoreLockOfOtherToken(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, id workspace.ID,
+) bool {
+	ws, err := h.workspaces.GetByID(r.Context(), id)
+	if err != nil {
+		h.writeError(r.Context(), w, err)
+
+		return true
+	}
+
+	return h.refuseLockOfOtherToken(w, r, p, obj, ws)
 }
 
 // readCurrentOutputs serves GET

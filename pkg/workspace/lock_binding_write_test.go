@@ -27,40 +27,41 @@ type bindingCase struct {
 	want error
 }
 
-// bindRow builds a row: the lock (token, job), whether the write names its
-// token, the caller (token, job), the subject that takes the lock and the
-// error the write must match.
-func bindRow(name string, lock [2]string, named bool, caller [2]string, holder string, want error) bindingCase {
+// bindRow builds a row of a caller that names its token: the lock (token,
+// job), the caller (token, job), the subject that takes the lock and the error
+// that the write must match.
+func bindRow(name string, lock, caller [2]string, holder string, want error) bindingCase {
 	return bindingCase{
-		name: name, lockToken: lock[0], lockJob: lock[1], named: named, token: caller[0], job: caller[1],
+		name: name, lockToken: lock[0], lockJob: lock[1], named: true, token: caller[0], job: caller[1],
 		lockHolder: holder, want: want,
 	}
+}
+
+// unnamed returns row for a caller that names no token with WithLockToken.
+func unnamed(row bindingCase) bindingCase {
+	row.named = false
+
+	return row
 }
 
 // bindingCases returns the hostile table. Each row is a caller that the
 // binding of the lock must refuse or let pass on its own.
 func bindingCases() []bindingCase {
 	mismatch := workspace.ErrLockTokenMismatch
+	tokA, jobA := [2]string{"tok-a", ""}, [2]string{"", "job-a"}
 
 	return []bindingCase{
-		bindRow("the token that took the lock", [2]string{"tok-a", ""}, true, [2]string{"tok-a", ""}, "alice", nil),
-		bindRow("another token of the same subject", [2]string{"tok-a", ""}, true, [2]string{"tok-b", ""}, "alice",
-			mismatch),
-		bindRow("a caller with an empty token ID", [2]string{"tok-a", ""}, true, [2]string{"", ""}, "alice", mismatch),
-		bindRow("a caller that names no token", [2]string{"tok-a", ""}, false, [2]string{"tok-a", ""}, "alice",
-			mismatch),
-		bindRow("the job that took the lock", [2]string{"", "job-a"}, true, [2]string{"", "job-a"}, "alice", nil),
-		bindRow("another job of the same subject", [2]string{"", "job-a"}, true, [2]string{"", "job-b"}, "alice",
-			mismatch),
-		bindRow("an access token under a job lock", [2]string{"", "job-a"}, true, [2]string{"tok-a", ""}, "alice",
-			mismatch),
-		bindRow("a job token under an access token lock", [2]string{"tok-a", ""}, true, [2]string{"", "job-a"},
-			"alice", mismatch),
+		bindRow("the token that took the lock", tokA, tokA, "alice", nil),
+		bindRow("another token of the same subject", tokA, [2]string{"tok-b", ""}, "alice", mismatch),
+		bindRow("a caller with an empty token ID", tokA, [2]string{"", ""}, "alice", mismatch),
+		unnamed(bindRow("a caller that names no token", tokA, tokA, "alice", mismatch)),
+		bindRow("the job that took the lock", jobA, jobA, "alice", nil),
+		bindRow("another job of the same subject", jobA, [2]string{"", "job-b"}, "alice", mismatch),
+		bindRow("an access token under a job lock", jobA, tokA, "alice", mismatch),
+		bindRow("a job token under an access token lock", tokA, jobA, "alice", mismatch),
 		// A lock with no stored token and no job keeps the subject rule.
-		bindRow("any token under a lock with no binding", [2]string{"", ""}, true, [2]string{"tok-b", ""}, "alice",
-			nil),
-		bindRow("the token of a lock of another subject", [2]string{"tok-a", ""}, true, [2]string{"tok-a", ""}, "bob",
-			workspace.ErrLockedByOther),
+		bindRow("any token under a lock with no binding", [2]string{"", ""}, [2]string{"tok-b", ""}, "alice", nil),
+		bindRow("the token of a lock of another subject", tokA, tokA, "bob", workspace.ErrLockedByOther),
 	}
 }
 
@@ -108,8 +109,9 @@ func checkBindingErr(t *testing.T, tc bindingCase, err error) {
 		t.Fatalf("write = %v, want %v", err, tc.want)
 	case !errors.Is(err, workspace.ErrLockedByOther):
 		t.Fatalf("write = %v, want a match of ErrLockedByOther, which the adapters answer as a lock conflict", err)
-	case tc.want == workspace.ErrLockedByOther && errors.Is(err, workspace.ErrLockTokenMismatch):
+	case !errors.Is(tc.want, workspace.ErrLockTokenMismatch) && errors.Is(err, workspace.ErrLockTokenMismatch):
 		t.Fatalf("write = %v, want a refusal by subject, not by token", err)
+	default:
 	}
 }
 

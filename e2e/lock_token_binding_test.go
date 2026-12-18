@@ -93,23 +93,22 @@ func runLockBindingOnStore(t *testing.T, tofuCLI e2e.Install, store e2e.Store) {
 	tokenA := env.PersonalToken(ctx, t, person.ID, "lock-binding-a").Secret
 	tokenB := env.PersonalToken(ctx, t, person.ID, "lock-binding-b").Secret
 
-	dirA := bindingDir(t, env, tokenA, "a")
-	dirB := bindingDir(t, env, tokenB, "b")
+	runA := bindingRun{env: env, cli: tofuCLI, dir: bindingDir(t, env, tokenA, "a")}
+	runB := bindingRun{env: env, cli: tofuCLI, dir: bindingDir(t, env, tokenB, "b")}
 
-	bindingTofu(ctx, t, env, tofuCLI, dirA, "token A: init", false, "init", "-input=false", "-no-color")
-	bindingTofu(ctx, t, env, tofuCLI, dirA, "token A: apply", false,
-		"apply", "-auto-approve", "-input=false", "-no-color")
-	bindingTofu(ctx, t, env, tofuCLI, dirB, "token B: init", false, "init", "-input=false", "-no-color")
+	runA.ok(t, "token A: init", "init", "-input=false", "-no-color")
+	runA.ok(t, "token A: apply", "apply", "-auto-approve", "-input=false", "-no-color")
+	runB.ok(t, "token B: init", "init", "-input=false", "-no-color")
 
-	id := bindingWorkspaceID(ctx, t, env, tokenA)
-	lockPath := "/api/v2/workspaces/" + id + "/actions/"
+	lockPath := "/api/v2/workspaces/" + runA.workspaceID(t, tokenA) + "/actions/"
 
-	bindingTFE(ctx, t, env, tokenA, lockPath+"lock", `{"reason":"held by token A"}`, http.StatusOK)
+	runA.post(t, tokenA, lockPath+"lock", `{"reason":"held by token A"}`, http.StatusOK)
 
-	refused := bindingTofu(ctx, t, env, tofuCLI, dirB, "token B: apply under the lock of token A", true,
+	refused := runB.fail(t, "token B: apply under the lock of token A",
 		"apply", "-auto-approve", "-input=false", "-no-color", "-lock=false")
 
 	words := strings.Join(strings.Fields(strings.ReplaceAll(refused.Stdout+refused.Stderr, "│", " ")), " ")
+
 	t.Logf("OpenTofu output of the refused apply: %s", words)
 
 	for _, want := range []string{"Failed to save state", "conflict", "is locked by User"} {
@@ -120,11 +119,10 @@ func runLockBindingOnStore(t *testing.T, tofuCLI e2e.Install, store e2e.Store) {
 
 	checkBindingAudit(ctx, t, env)
 
-	bindingTFE(ctx, t, env, tokenB, lockPath+"unlock", "", http.StatusConflict)
-	bindingTFE(ctx, t, env, tokenA, lockPath+"unlock", "", http.StatusOK)
+	runB.post(t, tokenB, lockPath+"unlock", "", http.StatusConflict)
+	runA.post(t, tokenA, lockPath+"unlock", "", http.StatusOK)
 
-	bindingTofu(ctx, t, env, tofuCLI, dirB, "token B: apply after the release", false,
-		"apply", "-auto-approve", "-input=false", "-no-color")
+	runB.ok(t, "token B: apply after the release", "apply", "-auto-approve", "-input=false", "-no-color")
 }
 
 // bindingDir returns an OpenTofu directory of the workspace with token. The
@@ -144,42 +142,69 @@ func bindingDir(t *testing.T, env *e2e.Env, token, name string) string {
 	return dir
 }
 
-// bindingTofu runs OpenTofu in dir and checks the exit: non-zero when fail is
-// true, zero otherwise.
-func bindingTofu(
-	ctx context.Context, t *testing.T, env *e2e.Env, tofuCLI e2e.Install, dir, name string, fail bool,
-	args ...string,
-) e2e.Result {
+// bindingRun runs OpenTofu in the directory of one token, and calls the
+// TFE-compatible API.
+type bindingRun struct {
+	env *e2e.Env
+	cli e2e.Install
+	dir string
+}
+
+// run runs OpenTofu with args and returns the result.
+func (b bindingRun) run(t *testing.T, name string, args ...string) e2e.Result {
 	t.Helper()
 
-	res, err := env.RunTofuIn(ctx, tofuCLI, dir, args...)
+	res, err := b.env.RunTofuIn(t.Context(), b.cli, b.dir, args...)
 	if err != nil {
 		t.Fatalf("%s: %v", name, err)
-	}
-
-	if (res.ExitCode != 0) != fail {
-		t.Fatalf("%s exits %d, want failure %t:\n%s\n%s", name, res.ExitCode, fail, res.Stdout, res.Stderr)
 	}
 
 	return res
 }
 
-// bindingWorkspaceID reads the ID of the workspace through the
-// TFE-compatible API.
-func bindingWorkspaceID(ctx context.Context, t *testing.T, env *e2e.Env, token string) string {
+// ok runs OpenTofu with args and fails t when it exits non-zero.
+func (b bindingRun) ok(t *testing.T, name string, args ...string) {
 	t.Helper()
 
-	status, body, err := env.TFEStatus(ctx, token, http.MethodGet,
+	if res := b.run(t, name, args...); res.ExitCode != 0 {
+		t.Fatalf("%s exits %d, want 0:\n%s\n%s", name, res.ExitCode, res.Stdout, res.Stderr)
+	}
+}
+
+// fail runs OpenTofu with args and fails t when it exits zero.
+func (b bindingRun) fail(t *testing.T, name string, args ...string) e2e.Result {
+	t.Helper()
+
+	res := b.run(t, name, args...)
+	if res.ExitCode == 0 {
+		t.Fatalf("%s exits 0, want a failure:\n%s\n%s", name, res.Stdout, res.Stderr)
+	}
+
+	return res
+}
+
+// bindingWorkspaceDoc is the part of the workspace document that the test
+// reads.
+type bindingWorkspaceDoc struct {
+	Data bindingWorkspaceData `json:"data"`
+}
+
+// bindingWorkspaceData holds the ID of the workspace.
+type bindingWorkspaceData struct {
+	ID string `json:"id"`
+}
+
+// workspaceID reads the ID of the workspace through the TFE-compatible API.
+func (b bindingRun) workspaceID(t *testing.T, token string) string {
+	t.Helper()
+
+	status, body, err := b.env.TFEStatus(t.Context(), token, http.MethodGet,
 		"/api/v2/organizations/"+bindingNamespace+"/workspaces/"+bindingWorkspace, "")
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("read the workspace = %d, %v (%s); want 200", status, err, body)
 	}
 
-	var doc struct {
-		Data struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
+	var doc bindingWorkspaceDoc
 
 	if decodeErr := json.Unmarshal([]byte(body), &doc); decodeErr != nil || doc.Data.ID == "" {
 		t.Fatalf("decode the workspace %s: %v", body, decodeErr)
@@ -188,15 +213,27 @@ func bindingWorkspaceID(ctx context.Context, t *testing.T, env *e2e.Env, token s
 	return doc.Data.ID
 }
 
-// bindingTFE sends one POST of the TFE-compatible API with token and checks
-// the status.
-func bindingTFE(ctx context.Context, t *testing.T, env *e2e.Env, token, path, body string, want int) {
+// post sends one POST of the TFE-compatible API with token and checks the
+// status.
+func (b bindingRun) post(t *testing.T, token, path, body string, want int) {
 	t.Helper()
 
-	status, answer, err := env.TFEStatus(ctx, token, http.MethodPost, path, body)
+	status, answer, err := b.env.TFEStatus(t.Context(), token, http.MethodPost, path, body)
 	if err != nil || status != want {
 		t.Fatalf("POST %s = %d, %v (%s); want %d", path, status, err, answer, want)
 	}
+}
+
+// bindingTrail is the part of the audit list that the test reads.
+type bindingTrail struct {
+	Entries []bindingEntry `json:"entries"`
+}
+
+// bindingEntry is one entry of the audit list.
+type bindingEntry struct {
+	Action  string `json:"action"`
+	Outcome string `json:"outcome"`
+	Reason  string `json:"reason"`
 }
 
 // checkBindingAudit checks that the audit log of the namespace holds the
@@ -204,13 +241,7 @@ func bindingTFE(ctx context.Context, t *testing.T, env *e2e.Env, token, path, bo
 func checkBindingAudit(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
 
-	var trail struct {
-		Entries []struct {
-			Action  string `json:"action"`
-			Outcome string `json:"outcome"`
-			Reason  string `json:"reason"`
-		} `json:"entries"`
-	}
+	var trail bindingTrail
 
 	principalCall(ctx, t, env, principalStep{
 		http.MethodGet, "/api/audit/entries?organization=" + bindingNamespace, "", http.StatusOK,

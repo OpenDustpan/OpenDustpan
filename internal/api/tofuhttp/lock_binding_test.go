@@ -2,6 +2,7 @@ package tofuhttp_test
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -63,15 +64,17 @@ func (u *passingUnits) WriteState(
 	u.writes++
 	u.tokens = append(u.tokens, workspace.LockTokenFrom(ctx))
 
+	var none workspace.StateVersion
+
 	if _, err := io.Copy(io.Discard, body); err != nil {
-		return workspace.StateVersion{}, err
+		return none, fmt.Errorf("drain body: %w", err)
 	}
 
-	return workspace.StateVersion{}, nil
+	return none, nil
 }
 
-// newBindingHandler returns a handler over a unit locked under lockOne by
-// alice with the stored token tokenID and the job jobID.
+// newBindingHandler returns a handler over units with the authenticator of
+// the binding tests.
 func newBindingHandler(t *testing.T, units *passingUnits, guard *fakeGuard, entries *testAudit) http.Handler {
 	t.Helper()
 
@@ -108,7 +111,13 @@ func TestStateWriteUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 		{name: "a caller with no token ID", lockToken: "tok-a", lockJob: "", caller: "bind-no-id", refused: true},
 		{name: "the job that took the lock", lockToken: "", lockJob: "job-a", caller: "bind-job-a", refused: false},
 		{name: "another job of the subject", lockToken: "", lockJob: "job-b", caller: "bind-job-a", refused: true},
-		{name: "an access token under a job lock", lockToken: "", lockJob: "job-a", caller: "bind-token-a", refused: true},
+		{
+			name:      "an access token under a job lock",
+			lockToken: "",
+			lockJob:   "job-a",
+			caller:    "bind-token-a",
+			refused:   true,
+		},
 		{name: "a job token under a token lock", lockToken: "tok-a", lockJob: "", caller: "bind-job-a", refused: true},
 		{name: "a lock with no binding", lockToken: "", lockJob: "", caller: "bind-token-b", refused: false},
 	}

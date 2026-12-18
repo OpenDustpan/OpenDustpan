@@ -142,7 +142,7 @@ the ID of its job instead. Only that token or that job writes a state version
 under the lock. A state version or a restore from another token of the same
 principal, or from another job, gets 409 with the code `workspace.locked`, and
 the server writes a denied `unit:write` entry to the audit log. The refusal
-comes before the check, so the version is not written. OpenTofu shows the
+comes before the check, and the server writes no version. OpenTofu shows the
 error of a locked workspace:
 
 ```text
