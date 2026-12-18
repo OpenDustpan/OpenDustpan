@@ -2,12 +2,16 @@ package server_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/oauth/oauthtest"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -222,5 +226,27 @@ func TestSSOAuthTimeHostile(t *testing.T) {
 	_, fact := readFresh(t, e.handler, cookieOf(rec, "__Host-dustpan_session"), wantAccessCookie(t, "old SSO", rec))
 	if fact.FreshKind != "" || fact.FreshAt != nil {
 		t.Fatalf("fact of an old SSO authentication = %+v, want none", fact)
+	}
+}
+
+// TestSignInNeedsASealer proves that a handler with a console sign-in and no
+// sealer of the access cookie refuses to start.
+func TestSignInNeedsASealer(t *testing.T) {
+	t.Parallel()
+
+	st := openRouteTestStore(t)
+
+	namespaces, err := namespace.NewService(namespace.Config{Store: st, Now: nil, Installation: "test"})
+	if err != nil {
+		t.Fatalf("namespace service: %v", err)
+	}
+
+	cfg := settingsConfig(t, st, namespaces, allowEach(), nil)
+	cfg.SignIn = newStoreSessions(t, st).signIn()
+	cfg.SignIn.Sealer = nil
+
+	_, err = apiserver.NewHandler(cfg)
+	if !errors.Is(err, apiserver.ErrMissingDependency) || !strings.Contains(err.Error(), "sealer") {
+		t.Fatalf("NewHandler with no sealer = %v, want %v for the sealer", err, apiserver.ErrMissingDependency)
 	}
 }

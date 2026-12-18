@@ -235,8 +235,9 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 		return nil, fmt.Errorf("%w: sign-in service", ErrMissingDependency)
 	}
 
-	// A sign-in with no sealer fails at the start, never later with no
-	// access cookie.
+	// Defense in depth: NewHandler refuses a sign-in with no sealer first.
+	// This check stays, so that a new caller of newSignInState cannot build a
+	// sign-in that sets no access cookie, and it does not rely on NewHandler.
 	if cfg.Sealer == nil {
 		return nil, fmt.Errorf("%w: sign-in sealer of the access cookie", ErrMissingDependency)
 	}

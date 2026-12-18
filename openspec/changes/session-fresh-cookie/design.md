@@ -3,6 +3,42 @@
 - The stored session answers who. The cookie answers how fresh. Neither can answer the other question.
 - One function builds the claims from the sign-in result, so six handlers cannot build them in six ways.
 
+## Decisions made during the implementation
+
+1. **The cookie binds to the stored session by its ID.** `Sessions.Start`
+   returns the session with the generation 0 when the store takes the stored
+   generation, so a sign-in does not know the generation it seals.
+   `ClaimsOf` puts the ID of the stored session in `SignInID`, and
+   `BindFact` requires the same session ID, the same principal and the same
+   sign-in time, and the same generation when the claims name one. The
+   stored session authenticates only while its generation is the stored one,
+   so a bump ends the fact with the session.
+2. **`SignInMethod` is a closed set of constants**: `passkey` (with user
+   verification), `password-mfa`, `password` (local or at a directory),
+   `sso` (only when the provider proved the time) and `none` (dev, renewal,
+   SSO with no time, a passkey with no user verification). An unknown method
+   gives no fact.
+3. **The SSO time comes from the provider only.** `signinsvc.Result` gets
+   `AuthTimeKnown`, copied from the Assertion. The callback passes `sso` only
+   when it is true. `ClaimsOf` gives no fact for a time that is zero, after
+   now, or older than `MaxTokenFreshness`.
+4. **`sessionauth.Caller` gets `Access` too.** The re-issue needs the claims
+   that `BindFact` accepted, so `Caller` holds them next to `Fresh`; both are
+   zero for a cookie that does not bind. `sessionauth.WithSealer` gives the
+   checker its sealer.
+5. **The fact is readable.** `GET /api/server/session` answers `freshKind`
+   and `freshAt` (null for no fact), so a person, the console and the e2e
+   step can see it.
+6. **The re-issue** runs in the wrapper of each authorized route, for a
+   request that the session cookie authenticated, when the cookie expires
+   within 1 minute. It copies the claims and sets a new expiry.
+7. **The ring loads at the start.** `pkg/dustpan` builds the ring before the
+   sign-in and gives `ring.Sealer()` to `SignIn.Sealer`; a store with no
+   ring refuses a console sign-in at the start.
+8. **Task 0.0 follows the direction of the work.** The two changes go as
+   stacked pull requests: `session-key-ring` is on the base branch of this
+   change, not archived on main yet.
+
 ## Contract
 
 ```go

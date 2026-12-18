@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/cookiejar"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -133,6 +135,10 @@ func runPasskeySignInOnStore(t *testing.T, env *e2e.Env, tofu, pulumi e2e.Instal
 	p.finish(t, body).want(t, "replay of the response", http.StatusUnauthorized, "mfa.sign-in-failed")
 
 	csrf := p.readSession(t, user.Subject)
+
+	// The access cookie of the sign-in carries the passkey fact, and the
+	// access cookie of another person gives no fact.
+	checkPasskeyFact(t, env, p)
 
 	expires := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
 	token := p.send(t, http.MethodPost, "/api/dustpan/v1/me/tokens",
@@ -366,4 +372,96 @@ func hasBreakGlassEntry(entries []audit.Entry, reason string) bool {
 	}
 
 	return false
+}
+
+// freshOfSession reads the fresh kind of GET /api/server/session of the
+// browser of c.
+func freshOfSession(t *testing.T, c localClient) string {
+	t.Helper()
+
+	a := c.send(t, http.MethodGet, "/api/server/session", "", asBrowser(""))
+	a.want(t, "read the session", http.StatusOK, "")
+
+	var s struct {
+		FreshKind string `json:"freshKind"`
+	}
+
+	if err := json.Unmarshal([]byte(a.body), &s); err != nil {
+		t.Fatalf("decode the session %q: %v", a.body, err)
+	}
+
+	return s.FreshKind
+}
+
+// checkPasskeyFact checks that the browser of p, just after its passkey
+// sign-in, holds both cookies and the fact passkey, and that the access
+// cookie of another person gives the session of p no fact.
+func checkPasskeyFact(t *testing.T, env *e2e.Env, p passkeySignInClient) {
+	t.Helper()
+
+	base, err := url.Parse(env.URL)
+	if err != nil {
+		t.Fatalf("parse %s: %v", env.URL, err)
+	}
+
+	names := map[string]bool{}
+	for _, c := range p.browser.Jar.Cookies(base) {
+		names[c.Name] = true
+	}
+
+	if !names["__Host-dustpan_session"] || !names["__Host-dustpan_access"] {
+		t.Fatalf("cookies after the sign-in = %v, want the session cookie and the access cookie", names)
+	}
+
+	if kind := freshOfSession(t, p.localClient); kind != "passkey" {
+		t.Fatalf("fresh kind = %q, want passkey", kind)
+	}
+
+	admin := localClient{env: env, browser: env.BrowserClient(t)}
+
+	created := admin.send(t, http.MethodPost, "/api/dustpan/v1/local-users",
+		`{"userName":"quinn","displayName":"Quinn Example","reason":"e2e"}`, asAdmin())
+	created.want(t, "create the second local user", http.StatusCreated, "")
+
+	var other passwordlessUser
+	if err := json.Unmarshal([]byte(created.body), &other); err != nil || other.PrincipalID == "" {
+		t.Fatalf("created = %s (%v)", created.body, err)
+	}
+
+	auth, cred := env.SeedPasskey(t.Context(), t, other.PrincipalID, "maintainer")
+	q := newPasskeySignInClient(t, env, auth, cred)
+	q.finish(t, q.finishBody(t, webauthntest.For(q.begin(t)), "")).
+		want(t, "sign in the second person", http.StatusNoContent, "")
+
+	theirs := &http.Cookie{Name: "__Host-dustpan_access", Path: "/"}
+	for _, c := range q.browser.Jar.Cookies(base) {
+		if c.Name == theirs.Name {
+			theirs.Value = c.Value
+		}
+	}
+
+	mine := p.browser.Jar
+	defer func() { p.browser.Jar = mine }()
+
+	swapped := copyJar(t, p.browser.Jar, base)
+	swapped.SetCookies(base, []*http.Cookie{theirs})
+	p.browser.Jar = swapped
+
+	if kind := freshOfSession(t, p.localClient); kind != "" {
+		t.Fatalf("fresh kind with the access cookie of another person = %q, want none", kind)
+	}
+}
+
+// copyJar returns a new jar with the cookies of jar for base.
+func copyJar(t *testing.T, jar http.CookieJar, base *url.URL) http.CookieJar {
+	t.Helper()
+
+	out, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookie jar: %v", err)
+	}
+
+	out.SetCookies(base, jar.Cookies(base))
+
+	return out
 }
