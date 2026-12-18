@@ -82,15 +82,15 @@ func TestRestoreAnswerCarriesTheCleanupWaits(t *testing.T) {
 
 	var record backup.RestoreRecord
 
-	if got := cleanupOf(record); got != (restoreCleanupJSON{Deferrals: 0, Limit: 10, LastWait: ""}) {
-		t.Fatalf("cleanupOf of a row with no wait = %+v, want 0 of 10", got)
+	if got, err := cleanupOf(record); err != nil || got != (restoreCleanupJSON{Deferrals: 0, Limit: 10, LastWait: ""}) {
+		t.Fatalf("cleanupOf of a row with no wait = %+v, %v, want 0 of 10", got, err)
 	}
 
 	record.CleanupDeferrals = 3
 	record.CleanupWait = "a database session holds a lock on the old data"
 
 	want := restoreCleanupJSON{Deferrals: 3, Limit: 10, LastWait: record.CleanupWait}
-	if got := cleanupOf(record); got != want {
-		t.Fatalf("cleanupOf = %+v, want %+v", got, want)
+	if got, err := cleanupOf(record); err != nil || got != want {
+		t.Fatalf("cleanupOf = %+v, %v, want %+v", got, err, want)
 	}
 }

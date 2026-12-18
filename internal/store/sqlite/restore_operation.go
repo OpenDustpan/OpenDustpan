@@ -540,16 +540,33 @@ func countCleanupWait(
 		return int(row.CleanupDeferrals), false, nil
 	}
 
+	next, err := deferCleanupRow(ctx, q, id, wait)
+	if err != nil {
+		return 0, false, err
+	}
+
+	return next, true, nil
+}
+
+// deferCleanupRow runs the DeferRestoreCleanup query for the applying restore
+// id and returns the new count. It returns backup.ErrRestoreNotRunning when
+// no applying row matches, for example when the state of the restore changed
+// after the read of countCleanupWait.
+func deferCleanupRow(ctx context.Context, q *db.Queries, id backup.RestoreID, wait string) (int, error) {
 	next, err := q.DeferRestoreCleanup(ctx, db.DeferRestoreCleanupParams{
 		MaxDeferrals: backup.MaxCleanupDeferrals,
 		Wait:         wait,
 		ID:           id.String(),
 	})
-	if err != nil {
-		return 0, false, fmt.Errorf("count the cleanup wait of restore %s: %w", id, err)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, backup.ErrRestoreNotRunning
 	}
 
-	return int(next), true, nil
+	if err != nil {
+		return 0, fmt.Errorf("count the cleanup wait of restore %s: %w", id, err)
+	}
+
+	return int(next), nil
 }
 
 // AppendRestoreAudit implements backup.RestoreOperations.

@@ -1599,6 +1599,9 @@ WHERE id = ?;
 -- Counts one cleanup wait of one applying restore and stores the reason of the
 -- wait. The count stops at max_deferrals. A restore that is not applying
 -- matches no row.
+-- Defense in depth: countCleanupWait returns before this query when the count
+-- is at MaxCleanupDeferrals already. The MIN cap stays so that a caller that
+-- skips that check cannot count past the limit; it does not rely on that check.
 UPDATE restores
 SET cleanup_deferrals = MIN(cleanup_deferrals + 1, CAST(sqlc.arg(max_deferrals) AS INTEGER)),
     cleanup_wait = sqlc.arg(wait)

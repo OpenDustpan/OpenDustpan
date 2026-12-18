@@ -4090,6 +4090,9 @@ type DeferRestoreCleanupParams struct {
 // Counts one cleanup wait of one applying restore and stores the reason of the
 // wait. The count stops at max_deferrals. A restore that is not applying
 // matches no row.
+// Defense in depth: countCleanupWait returns before this query when the count
+// is at MaxCleanupDeferrals already. The LEAST cap stays so that a caller that
+// skips that check cannot count past the limit; it does not rely on that check.
 func (q *Queries) DeferRestoreCleanup(ctx context.Context, arg DeferRestoreCleanupParams) (int32, error) {
 	row := q.db.QueryRow(ctx, deferRestoreCleanup, arg.MaxDeferrals, arg.Wait, arg.ID)
 	var cleanup_deferrals int32

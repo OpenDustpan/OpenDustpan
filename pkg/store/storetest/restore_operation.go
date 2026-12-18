@@ -1305,14 +1305,19 @@ func testRestoreOpDeferCleanupRefused(t *testing.T, newStore RestoreFactory) {
 	fence := r.held.Claim.Step(backup.RestoreStepCleanup)
 
 	bad := map[string]func(d *cleanupDeferral){
-		"an empty wait":       func(d *cleanupDeferral) { d.wait = "" },
-		"a wait with a break": func(d *cleanupDeferral) { d.wait = "a\nb" },
-		"a wait with a NUL":   func(d *cleanupDeferral) { d.wait = "a\x00b" },
-		"a long wait":         func(d *cleanupDeferral) { d.wait = strings.Repeat("x", 257) },
-		"a bad ID":            func(d *cleanupDeferral) { d.id = "rst-'; DROP SCHEMA public; --" },
-		"no entries":          func(d *cleanupDeferral) { d.entries = nil },
-		"one entry":           func(d *cleanupDeferral) { d.entries = d.entries[:1] },
-		"three entries":       func(d *cleanupDeferral) { d.entries = append(d.entries, d.entries[0]) },
+		"an empty wait":                func(d *cleanupDeferral) { d.wait = "" },
+		"a wait with a break":          func(d *cleanupDeferral) { d.wait = "a\nb" },
+		"a wait with a NUL":            func(d *cleanupDeferral) { d.wait = "a\x00b" },
+		"a wait with a DEL":            func(d *cleanupDeferral) { d.wait = "a\x7fb" },
+		"a wait with a NEL":            func(d *cleanupDeferral) { d.wait = "a\u0085b" },
+		"a wait with a line separator": func(d *cleanupDeferral) { d.wait = "a\u2028b" },
+		"a wait with a bidi override":  func(d *cleanupDeferral) { d.wait = "a\u202eb" },
+		"a wait with invalid UTF-8":    func(d *cleanupDeferral) { d.wait = "a\xffb" },
+		"a long wait":                  func(d *cleanupDeferral) { d.wait = strings.Repeat("x", 257) },
+		"a bad ID":                     func(d *cleanupDeferral) { d.id = "rst-'; DROP SCHEMA public; --" },
+		"no entries":                   func(d *cleanupDeferral) { d.entries = nil },
+		"one entry":                    func(d *cleanupDeferral) { d.entries = d.entries[:1] },
+		"three entries":                func(d *cleanupDeferral) { d.entries = append(d.entries, d.entries[0]) },
 	}
 
 	for name, mutate := range bad {

@@ -35,6 +35,12 @@ const (
 // prefix.
 var areaPattern = regexp.MustCompile(`^` + areaPrefix + `([a-z2-7]{20})_([1-9]\d{0,18})$`)
 
+// cleanSchemaPattern matches each schema name that the cleanup of a restore
+// drops: a staging area, the control schema of a staging area, and a
+// previous schema. It is an allowlist of the full name, not of a prefix.
+var cleanSchemaPattern = regexp.MustCompile(`^(?:` + areaPrefix + `[a-z2-7]{20}_[1-9]\d{0,18}(?:_control)?|` +
+	previousPrefix + `[a-z2-7]{20})$`)
+
 // areaSchema returns the schema of the staging area a. It checks a again,
 // so a value that the service did not build never reaches a schema name.
 func areaSchema(a backup.StagingArea) (string, error) {
@@ -508,16 +514,33 @@ func countCleanupWait(
 		return int(row.CleanupDeferrals), false, nil
 	}
 
+	next, err := deferCleanupRow(ctx, q, id, wait)
+	if err != nil {
+		return 0, false, err
+	}
+
+	return next, true, nil
+}
+
+// deferCleanupRow runs the DeferRestoreCleanup query for the applying restore
+// id and returns the new count. It returns backup.ErrRestoreNotRunning when
+// no applying row matches, for example when the state of the restore changed
+// after the read of countCleanupWait.
+func deferCleanupRow(ctx context.Context, q *db.Queries, id backup.RestoreID, wait string) (int, error) {
 	next, err := q.DeferRestoreCleanup(ctx, db.DeferRestoreCleanupParams{
 		MaxDeferrals: backup.MaxCleanupDeferrals,
 		Wait:         wait,
 		ID:           id.String(),
 	})
-	if err != nil {
-		return 0, false, fmt.Errorf("count the cleanup wait of restore %s: %w", id, err)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, backup.ErrRestoreNotRunning
 	}
 
-	return int(next), true, nil
+	if err != nil {
+		return 0, fmt.Errorf("count the cleanup wait of restore %s: %w", id, err)
+	}
+
+	return int(next), nil
 }
 
 // CheckRestoreFence implements backup.RestoreOperations.
@@ -1142,8 +1165,8 @@ func dropCleanSchemas(ctx context.Context, tx pgx.Tx, names []string, lockWait t
 	for _, name := range names {
 		// Defense in depth: every name comes from areaSchema or
 		// previousSchemaOf; this check stays so that a defect there never
-		// drops a live schema.
-		if !strings.HasPrefix(name, areaPrefix) && !strings.HasPrefix(name, previousPrefix) {
+		// drops a live schema. The quoting of pgIdent does not rely on it.
+		if !cleanSchemaPattern.MatchString(name) {
 			return fmt.Errorf("drop schema %q: %w", name, backup.ErrCorrupt)
 		}
 

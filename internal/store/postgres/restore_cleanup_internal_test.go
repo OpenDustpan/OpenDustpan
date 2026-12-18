@@ -66,8 +66,10 @@ func TestDropCleanSchemasRollsBackOnPreviousSchemaLock(t *testing.T) {
 	}
 }
 
-// TestDropCleanSchemasRefusesWrongSchema sends names without a restore prefix
-// direct to the drop, as if every caller check failed. The drop refuses each
+// TestDropCleanSchemasRefusesWrongSchema sends names that are not the name of
+// a staging area or a previous schema direct to the drop, as if every caller
+// check failed: names without a restore prefix, a partial prefix, a prefix
+// with no ID, and IDs of a wrong length or alphabet. The drop refuses each
 // one with ErrCorrupt, and the schema stays.
 func TestDropCleanSchemasRefusesWrongSchema(t *testing.T) {
 	t.Parallel()
@@ -81,7 +83,26 @@ func TestDropCleanSchemasRefusesWrongSchema(t *testing.T) {
 		t.Fatalf("create schema %q: %v", unprefixed, err)
 	}
 
-	for _, name := range []string{"public", unprefixed, `x"; DROP SCHEMA public; --`} {
+	refused := []string{
+		"public",
+		unprefixed,
+		`x"; DROP SCHEMA public; --`,
+		"restore_pre",
+		"restore_prev",
+		"restore_prev_",
+		"restore_stage_",
+		"restore_stage_abcdefghijklmnopqrst",
+		"restore_stage_abcdefghijklmnopqrst_",
+		"restore_stage_abcdefghijklmnopqrst_0",
+		"restore_stage_abcdefghijklmnopqrst_1_other",
+		"restore_prev_abcdefghijklmnopqrs",
+		"restore_prev_abcdefghijklmnopqrstu",
+		"restore_prev_ABCDEFGHIJKLMNOPQRST",
+		"restore_prev_abcdefghijklmnopqrst_control",
+		"restore_prev_abcdefghijklmnopqrst\n",
+	}
+
+	for _, name := range refused {
 		err := s.inLongTx(ctx, backupBound(), readWriteOpts(), func(tx pgx.Tx) error {
 			return dropCleanSchemas(ctx, tx, []string{name}, 100*time.Millisecond)
 		})

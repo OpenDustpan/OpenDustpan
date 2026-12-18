@@ -668,7 +668,7 @@ const cleanupDeferralEntries = 2
 
 // ValidateCleanupDeferral returns ErrRestoreDeferralInvalid for a cleanup
 // wait of a restore with an ID that is not valid, with a wait reason that is
-// empty, longer than 256 bytes, or holds a control character, or with a
+// empty, longer than 256 bytes, or holds a byte that is not printable ASCII, or with a
 // count of audit entries other than two: the entry of the first wait and the
 // entry of the wait that reaches MaxCleanupDeferrals. The store checks the
 // content of the audit entries.
@@ -678,7 +678,7 @@ func ValidateCleanupDeferral(id RestoreID, wait string, entries []audit.Entry) e
 	}
 
 	if wait == "" || len(wait) > maxCleanupWaitBytes ||
-		strings.ContainsFunc(wait, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+		!printableASCII(wait) {
 		return fmt.Errorf("%w: wait reason of %d bytes", ErrRestoreDeferralInvalid, len(wait))
 	}
 
@@ -688,6 +688,19 @@ func ValidateCleanupDeferral(id RestoreID, wait string, entries []audit.Entry) e
 	}
 
 	return nil
+}
+
+// printableASCII reports whether s holds only the bytes 0x20 to 0x7e. The
+// wait reason is a server constant, so an allowlist is enough, and it refuses
+// control characters, non-ASCII text and invalid UTF-8.
+func printableASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+
+	return true
 }
 
 // RestoreMaintenanceResult is the result that ConfirmRestoreMaintenance
