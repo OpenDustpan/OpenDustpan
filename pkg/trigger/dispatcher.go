@@ -325,6 +325,13 @@ func (d *dispatcher) startAuthorized(ctx context.Context, t *Trigger, p *startPl
 		Location: p.location, Request: p.request,
 	})
 	if err != nil {
+		// Defense in depth: the run-as check above refuses an automatic
+		// follows plan before this call. The job starter refuses it on its
+		// own, and this entry records that refusal so that it does not rely
+		// on the check above.
+		if errors.Is(err, ErrRunAs) {
+			return "", d.refuse(ctx, t, actor, p, err)
+		}
 		if p.auditPoolRefusal && errors.Is(err, runner.ErrPoolRequired) && !errors.Is(err, identity.ErrDenied) {
 			return "", d.refuse(ctx, t, actor, p, err)
 		}

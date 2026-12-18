@@ -3,6 +3,7 @@ package trigger_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -15,19 +16,29 @@ import (
 	"opendustpan.org/opendustpan/pkg/trigger/triggertest"
 )
 
-type countingStarter struct{ started int }
+type countingStarter struct {
+	started int
+	// err is the refusal of the job service. Nil starts the plan.
+	err error
+}
 
-func newStarter() *countingStarter { return &countingStarter{started: 0} }
+func newStarter() *countingStarter { return &countingStarter{started: 0, err: nil} }
 
 func (s *countingStarter) StartPlan(context.Context, job.Actor, graph.Unit, trigger.PlanRequest) (job.ID, error) {
+	if s.err != nil {
+		return "", s.err
+	}
 	s.started++
 
 	return "job-1", nil
 }
 
-type failingAudit struct{ calls int }
+type failingAudit struct {
+	calls   int
+	entries []audit.Entry
+}
 
-func newAudit() *failingAudit { return &failingAudit{calls: 0} }
+func newAudit() *failingAudit { return &failingAudit{calls: 0, entries: nil} }
 
 // errAuditDown is the error of an audit store that is down.
 var errAuditDown = errors.New("audit store is down")
@@ -35,8 +46,9 @@ var errAuditDown = errors.New("audit store is down")
 // errGrantDown is the error of a grant store that is down.
 var errGrantDown = errors.New("grant store is down")
 
-func (a *failingAudit) Append(context.Context, namespace.Fence, audit.Entry) (audit.Entry, error) {
+func (a *failingAudit) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (audit.Entry, error) {
 	a.calls++
+	a.entries = append(a.entries, e)
 
 	return audit.Entry{}, errAuditDown
 }
@@ -209,6 +221,24 @@ func TestDispatcherUpstreamRefusesAFollowerOfAnotherSource(t *testing.T) {
 	}
 }
 
+func TestDispatcherUpstreamRefusesARowOfAnotherKind(t *testing.T) {
+	t.Parallel()
+
+	r := newDispatcherRig(t, onlyVersion{id: "v-2"})
+	// A faulty store returns a schedule row with the source of the event. A
+	// start of it would not get the run-as check of a follows plan.
+	other := schedule("s0", trigger.Frequency{Preset: "daily", Cron: ""})
+	other.Unit = unit("c")
+	other.Source = unit("a")
+	r.store.stray = []trigger.Trigger{other}
+
+	out, err := r.d.Upstream(t.Context(), trigger.Applied{Unit: unit("a"), Version: "v-2"})
+	if err != nil || len(out) != 1 || out[0].Trigger != "s0" || out[0].Job != "" ||
+		!errors.Is(out[0].Err, trigger.ErrInvalid) || r.starter.started != 0 || r.audit.calls != 0 {
+		t.Errorf("Upstream = %+v, %v; want one refusal of s0 and no start", out, err)
+	}
+}
+
 type followsRecord struct {
 	p     principal.Principal
 	err   error
@@ -222,7 +252,11 @@ func (r *followsRecord) GetPrincipal(context.Context, string) (principal.Princip
 
 func TestFollowsActorRefusal(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"wrong ID", "foreign", "person", "disabled", "broken", "failed read", "missing", "off", "unwired"} {
+	modes := []string{
+		"wrong ID", "foreign", "person", "builtin", "disabled", "broken", "failed read", "missing", "off", "unwired",
+		"valid",
+	}
+	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			p, err := triggertest.NewDoubles().GetPrincipal(t.Context(), "prn-ci")
@@ -271,6 +305,40 @@ func checkActorRefusal(t *testing.T, mode string, row trigger.Trigger, records *
 		starter.started != 0 {
 		t.Fatal("want one closed refusal even when audit fails")
 	}
+	checkRefusalEntry(t, mode, records, log.entries[0])
+}
+
+// checkRefusalEntry checks that the entry names the service only when the
+// lookup accepted it. A rejected record must not appear in the entry, and the
+// namespace service principal never stands in for it.
+func checkRefusalEntry(t *testing.T, mode string, records *followsRecord, e audit.Entry) {
+	t.Helper()
+	wantSubject, wantKind := "system", ""
+	if mode == "valid" {
+		wantSubject, wantKind = records.p.Subject, "service"
+	}
+	if e.Subject != wantSubject || e.PrincipalKind != wantKind || e.Reason != "trigger.run-as-denied" ||
+		e.Outcome != audit.OutcomeDenied || len(e.Changes) != 1 {
+		t.Fatalf("entry = subject %q, kind %q, reason %q, outcome %q, %d changes; want %q, %q",
+			e.Subject, e.PrincipalKind, e.Reason, e.Outcome, len(e.Changes), wantSubject, wantKind)
+	}
+}
+
+func TestDispatcherAuditsARunAsRefusalOfTheStarter(t *testing.T) {
+	t.Parallel()
+
+	r := newDispatcherRig(t, nil)
+	r.starter.err = fmt.Errorf("start plan: %w", trigger.ErrRunAs)
+
+	slot, err := trigger.NextSlot(r.store.triggers["s1"], time.UnixMilli(1_800_000_000_000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.d.Scheduled(t.Context(), acme, "s1", slot)
+	if !errors.Is(err, trigger.ErrRunAs) || r.audit.calls != 1 ||
+		r.audit.entries[0].Reason != "trigger.run-as-denied" || r.audit.entries[0].Outcome != audit.OutcomeDenied {
+		t.Fatalf("Scheduled = %v with %d audit calls; want one run-as denial", err, r.audit.calls)
+	}
 }
 
 func (r *followsRecord) damage(mode string, row *trigger.Trigger) int {
@@ -282,6 +350,9 @@ func (r *followsRecord) damage(mode string, row *trigger.Trigger) int {
 		r.p.Namespace = "other"
 	case "person":
 		r.p.Kind = principal.KindPerson
+	case "builtin":
+		r.p.Source = principal.SourceBuiltin
+	case "valid":
 	case "disabled":
 		r.p.DisabledAt = r.p.CreatedAt
 	case "broken":
