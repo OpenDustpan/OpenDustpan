@@ -1544,6 +1544,48 @@ func (q *Queries) CountCallerGrants(ctx context.Context, arg CountCallerGrantsPa
 	return count, err
 }
 
+const countClaimableDurableOperations = `-- name: CountClaimableDurableOperations :one
+WITH c AS MATERIALIZED (
+  SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms
+)
+SELECT COUNT(*) FROM (
+  SELECT 1 FROM durable_operations o, c
+  WHERE o.kind = ANY($1::text[])
+    AND o.state IN ('pending', 'running')
+    AND o.version <= ($2::bigint[])[array_position($1::text[], o.kind)] AND (
+    (o.state = 'pending' AND o.not_before_ms <= c.now_ms)
+    OR (o.state = 'running' AND o.claim_expires_at_ms <= c.now_ms
+      AND (NOT o.cancel_requested OR $3::boolean))
+  )
+    AND o.required_labels::jsonb <@ $4::jsonb
+  LIMIT $5::bigint
+) AS m
+`
+
+type CountClaimableDurableOperationsParams struct {
+	Kinds        []string
+	MaxVersions  []int64
+	TakeCanceled bool
+	Labels       []byte
+	MaxCount     int64
+}
+
+// Use the filters of ClaimDurableOperation without taking row locks. The
+// count stops at max_count rows, so a long queue does not make it slow. The
+// index durable_operations_open_kind finds the open operations of the kinds.
+func (q *Queries) CountClaimableDurableOperations(ctx context.Context, arg CountClaimableDurableOperationsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countClaimableDurableOperations,
+		arg.Kinds,
+		arg.MaxVersions,
+		arg.TakeCanceled,
+		arg.Labels,
+		arg.MaxCount,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countEnabledBreakGlassTarget = `-- name: CountEnabledBreakGlassTarget :one
 SELECT COUNT(*) FROM principals
 WHERE id = $1 AND break_glass AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
