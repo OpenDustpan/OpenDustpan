@@ -402,11 +402,16 @@ func coverageSessionKeys(tb testing.TB) *session.Ring {
 	return sessiontest.NewRingHarness(t).Ring
 }
 
+// coverageKeyBytes is the length of a key-encryption key of the coverage.
+const coverageKeyBytes = 32
+
 // coverageSealer returns the sealer of a loaded session key ring over a
 // store in memory, for the sign-in of the coverage handler. It panics on an
 // error: the coverage helpers have no test to fail.
+//
+//nolint:ireturn // The helper gives the port that the sign-in takes.
 func coverageSealer() session.Sealer {
-	key := make([]byte, 32)
+	key := make([]byte, coverageKeyBytes)
 	_, _ = rand.Read(key)
 
 	w, err := secret.NewBuiltinWrapper(key)

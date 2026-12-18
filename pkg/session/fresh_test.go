@@ -35,15 +35,69 @@ func TestClaimsOf(t *testing.T) {
 		freshAt time.Time
 		mfaAt   time.Time
 	}{
-		"passkey":            {how: session.SignInPasskey, auth: now, kind: session.FreshPasskey, freshAt: now, mfaAt: now},
-		"password and MFA":   {how: session.SignInPasswordMFA, auth: now, kind: session.FreshMFA, freshAt: now, mfaAt: now},
-		"password alone":     {how: session.SignInPassword, auth: now, kind: session.FreshPassword, freshAt: now},
-		"SSO with its time":  {how: session.SignInSSO, auth: now.Add(-time.Minute), kind: session.FreshSSO, freshAt: now.Add(-time.Minute)},
-		"dev sign-in":        {how: session.SignInNoStep, auth: now, kind: session.FreshNone},
-		"an unknown method":  {how: "totp-of-the-future", auth: now, kind: session.FreshNone},
-		"SSO in the future":  {how: session.SignInSSO, auth: now.Add(time.Second), kind: session.FreshNone},
-		"SSO with no time":   {how: session.SignInSSO, auth: time.Time{}, kind: session.FreshNone},
-		"SSO older than 15m": {how: session.SignInSSO, auth: now.Add(-session.MaxTokenFreshness - time.Millisecond), kind: session.FreshNone},
+		"passkey": {
+			how:     session.SignInPasskey,
+			auth:    now,
+			kind:    session.FreshPasskey,
+			freshAt: now,
+			mfaAt:   now,
+		},
+		"password and MFA": {
+			how:     session.SignInPasswordMFA,
+			auth:    now,
+			kind:    session.FreshMFA,
+			freshAt: now,
+			mfaAt:   now,
+		},
+		"password alone": {
+			how:     session.SignInPassword,
+			auth:    now,
+			kind:    session.FreshPassword,
+			freshAt: now,
+			mfaAt:   time.Time{},
+		},
+		"SSO with its time": {
+			how:     session.SignInSSO,
+			auth:    now.Add(-time.Minute),
+			kind:    session.FreshSSO,
+			freshAt: now.Add(-time.Minute),
+			mfaAt:   time.Time{},
+		},
+		"dev sign-in": {
+			how:     session.SignInNoStep,
+			auth:    now,
+			kind:    session.FreshNone,
+			freshAt: time.Time{},
+			mfaAt:   time.Time{},
+		},
+		"an unknown method": {
+			how:     "totp-of-the-future",
+			auth:    now,
+			kind:    session.FreshNone,
+			freshAt: time.Time{},
+			mfaAt:   time.Time{},
+		},
+		"SSO in the future": {
+			how:     session.SignInSSO,
+			auth:    now.Add(time.Second),
+			kind:    session.FreshNone,
+			freshAt: time.Time{},
+			mfaAt:   time.Time{},
+		},
+		"SSO with no time": {
+			how:     session.SignInSSO,
+			auth:    time.Time{},
+			kind:    session.FreshNone,
+			freshAt: time.Time{},
+			mfaAt:   time.Time{},
+		},
+		"SSO older than 15m": {
+			how:     session.SignInSSO,
+			auth:    now.Add(-session.MaxTokenFreshness - time.Millisecond),
+			kind:    session.FreshNone,
+			freshAt: time.Time{},
+			mfaAt:   time.Time{},
+		},
 	}
 
 	for name, c := range cases {
@@ -77,10 +131,12 @@ func bound(s session.Session, how session.SignInMethod) session.AccessClaims {
 
 // matchOf returns the stored session s as a request finds it.
 func matchOf(s session.Session) session.Match {
-	return session.Match{
-		Session: s, Owner: session.Owner{}, Digest: session.Digest{}, Policy: session.Policy{},
-		Accounts: session.AccountPolicy{}, Generation: s.Generation,
-	}
+	var m session.Match
+
+	m.Session = s
+	m.Generation = s.Generation
+
+	return m
 }
 
 func TestBindFact(t *testing.T) {

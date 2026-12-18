@@ -62,10 +62,16 @@ func authenticateWith(
 	}
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/server/session", http.NoBody)
-	req.AddCookie(&http.Cookie{Name: sessionauth.Cookie, Value: newSecret(t).Reveal()})
+	req.AddCookie(&http.Cookie{
+		Name: sessionauth.Cookie, Value: newSecret(t).Reveal(), Path: "/", Secure: true, HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+	})
 
 	if access != "" {
-		req.AddCookie(&http.Cookie{Name: sessionauth.AccessCookie, Value: access})
+		req.AddCookie(&http.Cookie{
+			Name: sessionauth.AccessCookie, Value: access, Path: "/", Secure: true, HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+		})
 	}
 
 	_, caller, err := c.Authenticate(req)
@@ -112,7 +118,7 @@ func TestCallerFreshHostile(t *testing.T) {
 				t.Fatalf("Authenticate = %v, want the stored session to authenticate", err)
 			}
 
-			if !caller.Fresh.IsZero() || caller.Access.SignInID != "" {
+			if !caller.Fresh.IsZero() || caller.Access != nil {
 				t.Fatalf("caller = %+v, want no fact and no claims", caller.Fresh)
 			}
 		})

@@ -191,7 +191,14 @@ func TestReissueOnlyAcceptedCookie(t *testing.T) {
 
 	e.clock.Add(session.AccessLifetime - 30*time.Second)
 
-	forged := &http.Cookie{Name: session.AccessCookie, Value: "v1.sk-aaaaaaaaaaaaaaaaaaaa.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
+	forged := &http.Cookie{
+		Name:     session.AccessCookie,
+		Value:    "v1.sk-aaaaaaaaaaaaaaaaaaaa.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		Path:     "/",
+		Secure:   true,
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+	}
 
 	for name, c := range map[string]*http.Cookie{"forged": forged, "of another session": accessB} {
 		rec, fact := readFresh(t, e.handler, sessA, c)

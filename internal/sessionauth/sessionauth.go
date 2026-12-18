@@ -106,12 +106,12 @@ func New(sessions Sessions, origins []string, opts ...Option) (*Checker, error) 
 
 // Caller is the console session that authenticated a request, and its
 // secret, from which the CSRF value comes. Fresh is the fresh fact of the
-// access cookie that belongs to the session, and Access its claims; both are
-// zero when the request has no such cookie.
+// access cookie that belongs to the session, and Access its claims; Fresh is
+// zero and Access nil when the request has no such cookie.
 type Caller struct {
+	Access *session.AccessClaims
 	Match  session.Match
 	Secret session.Secret
-	Access session.AccessClaims
 	Fresh  session.FreshFact
 }
 
@@ -169,47 +169,9 @@ func (c *Checker) Authenticate(r *http.Request) (identity.Principal, Caller, err
 		JobID:          "",
 	}
 
-	access, fresh := c.freshFact(r, m)
+	access, fresh := c.freshFact(r, &m)
 
 	return p, Caller{Match: m, Secret: secret, Access: access, Fresh: fresh}, nil
-}
-
-// freshFact opens the access cookie of r and binds it to the stored session
-// m. A missing, malformed, expired, forged or unbound cookie gives the zero
-// claims and the zero fact, never an error: the request keeps the refusals of
-// a request with no fact.
-func (c *Checker) freshFact(r *http.Request, m session.Match) (session.AccessClaims, session.FreshFact) {
-	var (
-		noClaims session.AccessClaims
-		noFact   session.FreshFact
-	)
-
-	if c.sealer == nil {
-		return noClaims, noFact
-	}
-
-	raw, found := apidesc.Cookie(r, AccessCookie)
-	if !found {
-		return noClaims, noFact
-	}
-
-	now := c.Now()
-
-	claims, err := c.sealer.OpenAccess(r.Context(), raw, now)
-	if err != nil {
-		return noClaims, noFact
-	}
-
-	fact := session.BindFact(claims, m, now)
-
-	// Defense in depth: BindFact compares the session ID and the principal.
-	// This check stays, so that the claims of a cookie of another session
-	// never reach a re-issue, and it does not rely on BindFact.
-	if claims.SignInID != m.Session.ID || claims.PrincipalID != m.Session.PrincipalID {
-		return noClaims, noFact
-	}
-
-	return claims, fact
 }
 
 // Now returns the time of the clock of the session service, or the system
@@ -373,4 +335,39 @@ func Fresh(now, authTime time.Time, window time.Duration) bool {
 	age := now.Sub(authTime)
 
 	return age >= 0 && age <= window
+}
+
+// freshFact opens the access cookie of r and binds it to the stored session
+// m. A missing, malformed, expired, forged or unbound cookie gives the zero
+// claims and the zero fact, never an error: the request keeps the refusals of
+// a request with no fact.
+func (c *Checker) freshFact(r *http.Request, m *session.Match) (*session.AccessClaims, session.FreshFact) {
+	var noFact session.FreshFact
+
+	if c.sealer == nil {
+		return nil, noFact
+	}
+
+	raw, found := apidesc.Cookie(r, AccessCookie)
+	if !found {
+		return nil, noFact
+	}
+
+	now := c.Now()
+
+	claims, err := c.sealer.OpenAccess(r.Context(), raw, now)
+	if err != nil {
+		return nil, noFact
+	}
+
+	fact := session.BindFact(claims, *m, now)
+
+	// Defense in depth: BindFact compares the session ID and the principal.
+	// This check stays, so that the claims of a cookie of another session
+	// never reach a re-issue, and it does not rely on BindFact.
+	if claims.SignInID != m.Session.ID || claims.PrincipalID != m.Session.PrincipalID {
+		return nil, noFact
+	}
+
+	return &claims, fact
 }

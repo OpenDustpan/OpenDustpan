@@ -33,6 +33,7 @@ const (
 	bearerScheme    = "bearerAuth"
 	cookieScheme    = "sessionCookie"
 	accessScheme    = "accessCookie"
+	apiKeyType      = "apiKey"
 	csrfScheme      = "csrfHeader"
 	idempotencyName = "IdempotencyKey"
 	keyCode         = "code"
@@ -223,18 +224,18 @@ func componentsObject(bodies object, codes []string, variants []ErrorVariant) ob
 				keyDescription: "An access token.",
 			},
 			cookieScheme: object{
-				keyType: "apiKey", "in": "cookie", keyName: SessionCookie,
+				keyType: apiKeyType, "in": "cookie", keyName: SessionCookie,
 				keyDescription: "The session of the console. A request that uses it also sends the csrfHeader scheme.",
 			},
 			accessScheme: object{
-				keyType: "apiKey", "in": "cookie", keyName: AccessCookie,
+				keyType: apiKeyType, "in": "cookie", keyName: AccessCookie,
 				keyDescription: "The sealed access cookie of the session of the console. The server sets it at " +
 					"each sign-in, and it carries the time and the kind of the last fresh authentication. It " +
 					"authenticates nothing alone: the server reads it only after the session cookie authenticated " +
 					"the request.",
 			},
 			csrfScheme: object{
-				keyType: "apiKey", "in": "header", keyName: CSRFHeader,
+				keyType: apiKeyType, "in": "header", keyName: CSRFHeader,
 				keyDescription: "The CSRF value of the session of the console. A request with the session cookie " +
 					"needs it when its method is not GET, HEAD or OPTIONS. Without it, or with a wrong value, " +
 					"the answer is 403 with the errorCode session.csrf. The server ignores it on the other methods.",

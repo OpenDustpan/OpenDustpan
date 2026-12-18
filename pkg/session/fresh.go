@@ -71,8 +71,8 @@ func ClaimsOf(s Session, how SignInMethod, now time.Time) Claims {
 		if !at.IsZero() && !at.After(now) && now.Sub(at) <= MaxTokenFreshness {
 			c.FreshKind, c.FreshAt = FreshSSO, at
 		}
-	case SignInNoStep:
 	default:
+		// SignInNoStep and each unknown method give no fact.
 	}
 
 	return c
@@ -87,33 +87,47 @@ func ClaimsOf(s Session, how SignInMethod, now time.Time) Claims {
 func BindFact(c AccessClaims, m Match, now time.Time) FreshFact {
 	var none FreshFact
 
-	switch {
-	case c.PrincipalID == "" || c.PrincipalID != m.Session.PrincipalID:
-		return none
-	case c.SignInID == "" || c.SignInID != m.Session.ID:
-		return none
-	case c.Generation != 0 && (c.Generation != m.Session.Generation || c.Generation != m.Generation):
-		return none
-	case c.SignInAt.IsZero() || !c.SignInAt.Equal(wireMilli(m.Session.CreatedAt)):
-		return none
-	case c.ExpiresAt.IsZero() || !now.Before(c.ExpiresAt):
-		// Defense in depth: OpenAccess refuses an expired cookie. This check
-		// stays, so that a caller with claims from another source cannot use
-		// them after the expiry, and it does not rely on the sealer.
-		return none
-	}
-
-	switch c.FreshKind {
-	case FreshPasskey, FreshMFA, FreshPassword, FreshSSO:
-	default:
-		return none
-	}
-
-	if c.FreshAt.IsZero() || c.FreshAt.After(now) || c.MFAAt.After(now) {
+	if !boundTo(&c, &m, now) || !completeFact(&c, now) {
 		return none
 	}
 
 	return FreshFact{MFAAt: c.MFAAt, At: c.FreshAt, Kind: c.FreshKind}
+}
+
+// boundTo reports whether the claims c belong to the stored session m and
+// have not expired at now.
+func boundTo(c *AccessClaims, m *Match, now time.Time) bool {
+	switch {
+	case c.PrincipalID == "" || c.PrincipalID != m.Session.PrincipalID:
+		return false
+	case c.SignInID == "" || c.SignInID != m.Session.ID:
+		return false
+	case c.Generation != 0 && (c.Generation != m.Session.Generation || c.Generation != m.Generation):
+		return false
+	case c.SignInAt.IsZero() || !c.SignInAt.Equal(wireMilli(m.Session.CreatedAt)):
+		return false
+	case c.ExpiresAt.IsZero() || !now.Before(c.ExpiresAt):
+		// Defense in depth: OpenAccess refuses an expired cookie. This check
+		// stays, so that a caller with claims from another source cannot use
+		// them after the expiry, and it does not rely on the sealer.
+		return false
+	default:
+		return true
+	}
+}
+
+// completeFact reports whether the claims c hold a known kind with a time
+// that is not after now.
+func completeFact(c *AccessClaims, now time.Time) bool {
+	switch c.FreshKind {
+	case FreshPasskey, FreshMFA, FreshPassword, FreshSSO:
+	case FreshNone:
+		return false
+	default:
+		return false
+	}
+
+	return !c.FreshAt.IsZero() && !c.FreshAt.After(now) && !c.MFAAt.After(now)
 }
 
 // wireMilli returns t at a whole millisecond in UTC, as a sealed value keeps

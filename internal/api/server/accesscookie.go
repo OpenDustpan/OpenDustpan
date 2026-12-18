@@ -67,11 +67,11 @@ func (h *Handler) sealAccessCookie(ctx context.Context, w http.ResponseWriter, c
 // carries a fact, and expires within accessReissueWithin. The new cookie has
 // the claims of the old one and a new expiry: it never moves the fact.
 func (h *Handler) reissueAccessCookie(ctx context.Context, w http.ResponseWriter, caller *sessionCaller) {
-	if caller == nil || h.signIn == nil || h.signIn.sealer == nil || caller.Fresh.IsZero() {
+	if caller == nil || caller.Access == nil || h.signIn == nil || h.signIn.sealer == nil || caller.Fresh.IsZero() {
 		return
 	}
 
-	old := caller.Access
+	old := *caller.Access
 
 	// Defense in depth: sessionauth gives claims only for a cookie of the
 	// stored session of the request, and BindFact gave its fact. This check

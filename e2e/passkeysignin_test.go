@@ -433,7 +433,9 @@ func checkPasskeyFact(t *testing.T, env *e2e.Env, p passkeySignInClient) {
 	q.finish(t, q.finishBody(t, webauthntest.For(q.begin(t)), "")).
 		want(t, "sign in the second person", http.StatusNoContent, "")
 
-	theirs := &http.Cookie{Name: "__Host-dustpan_access", Path: "/"}
+	theirs := &http.Cookie{
+		Name: "__Host-dustpan_access", Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
+	}
 	for _, c := range q.browser.Jar.Cookies(base) {
 		if c.Name == theirs.Name {
 			theirs.Value = c.Value
