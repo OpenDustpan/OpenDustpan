@@ -542,8 +542,8 @@ type Service interface {
 	// not Job.StartedBy, ErrAuthStale when the fresh authentication is
 	// missing or older than ConfirmFreshness, ErrPlanChanged and
 	// ErrPlanStale as Approve does, and ErrFinished for a job that ended. A
-	// rejection ends the job rejected. A rejection needs the state checks
-	// and no agent; it needs no requester, no fresh authentication and no
+	// rejection ends the job rejected. A rejection needs the state checks,
+	// no agent and the requester; it needs no fresh authentication and no
 	// plan binding.
 	Confirm(ctx context.Context, a Actor, id ID, v Verdict, plan PlanBinding) (Job, error)
 	// RedactLog replaces each match of subs in the log version with the ID
