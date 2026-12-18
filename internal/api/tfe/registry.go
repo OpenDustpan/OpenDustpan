@@ -55,8 +55,10 @@ type RegistryService interface {
 	// namespace removed is left out. It returns registry.ErrNotFound when none
 	// is left.
 	ServableReleases(ctx context.Context, ns namespace.Name, name string) ([]registry.Release, error)
-	// Release returns one release, or registry.ErrNotFound.
-	Release(ctx context.Context, ns namespace.Name, name, version string) (registry.Release, error)
+	// ServableRelease returns one release, registry.ErrNotFound, or
+	// registry.ErrFileCorrupt for a release with a file that failed its
+	// integrity check.
+	ServableRelease(ctx context.Context, ns namespace.Name, name, version string) (registry.Release, error)
 	// SigningKey returns the trusted key that signed rel, or
 	// registry.ErrKeyNotFound when the namespace no longer trusts it.
 	SigningKey(ctx context.Context, rel registry.Release) (registry.TrustedKey, error)
@@ -489,6 +491,7 @@ func (h *Handler) registryServiceError(ctx context.Context, w http.ResponseWrite
 	case errors.Is(err, registry.ErrRevoked):
 		h.writeRegistryError(ctx, w, http.StatusConflict, err.Error(), errcode.RegistryVersionRevoked)
 	case errors.Is(err, registry.ErrNotFound), errors.Is(err, registry.ErrKeyNotFound),
+		errors.Is(err, registry.ErrFileCorrupt),
 		errors.Is(err, registry.ErrInvalid), errors.Is(err, namespace.ErrNotFound):
 		h.registryNotFound(ctx, w)
 	default:
@@ -539,7 +542,17 @@ func (h *Handler) registryDownload(w http.ResponseWriter, r *http.Request, p ide
 	ctx := r.Context()
 	ns, name, version := obj.Namespace(), r.PathValue("type"), r.PathValue("version")
 
-	rel, err := h.registry.service.Release(ctx, ns, name, version)
+	// Defense in depth: the service refuses every file of a release with a
+	// flagged file when the client fetches it (OpenFile), and the version list
+	// leaves the release out. This check stays so that no signed URL of such a
+	// release is issued to a client with a pinned version or a lock file. It
+	// does not rely on the file route or on the version list.
+	rel, err := h.registry.service.ServableRelease(ctx, ns, name, version)
+	if errors.Is(err, registry.ErrFileCorrupt) {
+		h.refuseFlagged(w, r, p, obj, version)
+
+		return
+	}
 	if err != nil {
 		h.registryServiceError(ctx, w, err)
 
@@ -608,6 +621,29 @@ func (h *Handler) refuseRevoked(
 	}, refusal.KeyHint{Code: registryRevokedCode, ByClient: false})
 
 	h.writeRegistryError(ctx, w, http.StatusConflict, text, errcode.RegistryVersionRevoked)
+}
+
+// registryFlaggedCode is the code of the limiter key of a refused download of
+// a version with a flagged file.
+const registryFlaggedCode = "version-file-corrupt"
+
+// refuseFlagged answers 404, as for a version that the indexes do not list,
+// for a document of a version of obj with a file that failed its integrity
+// check. It writes a denied audit entry for p through the limiter of the
+// guard, with the reason, so an operator can see who still requests the
+// version.
+func (h *Handler) refuseFlagged(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, version string,
+) {
+	ctx := r.Context()
+
+	h.guard.RecordKeyed(ctx, r, p, refusal.Denial{
+		Action: identity.ActionRegistryRead, Object: obj,
+		Reason:       "version " + version + " has a file that failed its integrity check",
+		ReasonWithin: nil, Window: 0,
+	}, refusal.KeyHint{Code: registryFlaggedCode, ByClient: false})
+
+	h.registryNotFound(ctx, w)
 }
 
 // archiveOf finds the archive of a platform.

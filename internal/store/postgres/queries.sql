@@ -5549,6 +5549,24 @@ VALUES (
 )
 ON CONFLICT (namespace_id, kind, name, system, version) DO NOTHING;
 
+-- name: FlagRegistryFile :execrows
+-- jsonb_build_object takes the digest as a key, never as a JSON path, so no
+-- character of the digest can select another member. The row changes only
+-- when it does not hold the flag yet.
+UPDATE registry_releases
+SET corrupt_files = (corrupt_files::jsonb || jsonb_build_object(sqlc.arg(digest)::text, 1))::text
+WHERE namespace_id = (SELECT id FROM namespaces WHERE namespaces.name = sqlc.arg(namespace))
+  AND kind = 'provider' AND registry_releases.name = sqlc.arg(name) AND system = ''
+  AND version = sqlc.arg(version)
+  AND NOT jsonb_exists(corrupt_files::jsonb, sqlc.arg(digest)::text);
+
+-- name: GetRegistryFileFlags :one
+SELECT r.corrupt_files
+FROM registry_releases AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND r.kind = sqlc.arg(kind) AND r.name = sqlc.arg(name)
+  AND r.system = sqlc.arg(system) AND r.version = sqlc.arg(version);
+
 -- name: GetRegistryRelease :one
 SELECT n.name AS namespace, r.kind, r.name, r.system, r.version, r.sums_file, r.sums_sha256, r.signature_file,
     r.signature_sha256, r.key_fingerprint, r.protocols, r.published_by, r.archives_json, r.published_at_ms,
@@ -5567,6 +5585,7 @@ FROM registry_releases AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND r.kind = sqlc.arg(kind) AND r.name = sqlc.arg(name)
   AND r.system = sqlc.arg(system)
+  AND (CAST(sqlc.arg(include_flagged) AS INTEGER) = 1 OR r.corrupt_files = '{}')
 ORDER BY r.version COLLATE "C";
 
 -- name: ListRegistryAddresses :many
