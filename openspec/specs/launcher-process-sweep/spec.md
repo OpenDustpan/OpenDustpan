@@ -465,3 +465,11 @@ When the launcher is process 1 of its PID namespace and ends, every other proces
 #### Scenario: launcher crash as PID 1
 - **WHEN** the launcher runs as process 1 of a PID namespace, a step leaves a `setsid()` child, and the launcher is killed with `SIGKILL` from outside the namespace
 - **THEN** the child ends, and no process of the namespace is left
+
+### Requirement: Report of the helper flag shows the thread that set it
+
+The report program that the tests start as the sweep helper SHALL read the flag `NoNewPrivs` of the thread that set `PR_SET_NO_NEW_PRIVS`, because the flag is an attribute of one thread. The tests SHALL still require `NoNewPrivs=1`.
+
+#### Scenario: The runtime moves the goroutine of the report
+- **WHEN** the Go runtime runs the report program on a thread other than the main thread
+- **THEN** the report shows `NoNewPrivs=1`, and the tests pass
