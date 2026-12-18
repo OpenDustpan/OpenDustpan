@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -242,18 +243,25 @@ func checkReadThatStartsDuringSwap(t *testing.T, path swapPath) {
 func readFailoverVersion(ctx context.Context, s *Store) versionAnswer {
 	var version int64
 
-	err := s.inSnapshotTx(ctx, func(q *db.Queries) error {
+	err := s.inSnapshotTx(ctx, readVersionInto(ctx, &version))
+
+	return versionAnswer{err: err, version: version}
+}
+
+// readVersionInto returns the read of readFailoverVersion: it reads the
+// installation state and then sets version to the failover version of the
+// namespace "locked".
+func readVersionInto(ctx context.Context, version *int64) func(q *db.Queries) error {
+	return func(q *db.Queries) error {
 		if _, err := q.GetInstallationState(ctx); err != nil {
 			return err
 		}
 
 		row, err := q.GetNamespace(ctx, "locked")
-		version = row.FailoverVersion
+		*version = row.FailoverVersion
 
 		return err
-	})
-
-	return versionAnswer{err: err, version: version}
+	}
 }
 
 // TestReadConflictReportsUnavailable proves that a read that PostgreSQL ends
@@ -287,6 +295,12 @@ func TestReadConflictReportsUnavailable(t *testing.T) {
 // new snapshot reads wait for that long read. The swap gives up each wait at
 // a short lock timeout and tries again, so a new read waits at most about one
 // timeout. When the long read ends, the swap succeeds.
+//
+// The test does not measure time on the client. Each new read runs with a
+// lock timeout on its own session, so the server measures only the lock wait
+// of the read. A swap that queues new reads makes them wait until the long
+// read ends, and the test keeps the long read open until all the new reads
+// end. So such a swap always makes the lock timeout of the read fire.
 func TestSwapWaitingForLongReadDoesNotStopNewReads(t *testing.T) {
 	t.Parallel()
 
@@ -304,8 +318,6 @@ func TestSwapWaitingForLongReadDoesNotStopNewReads(t *testing.T) {
 // TestSwapWaitingForLongReadDoesNotStopNewReads while path swaps.
 func checkSwapDoesNotQueueReads(t *testing.T, s *Store, live string, path swapPath) {
 	t.Helper()
-
-	const readBound = 500 * time.Millisecond
 
 	ctx := t.Context()
 	release := make(chan struct{})
@@ -342,17 +354,16 @@ func checkSwapDoesNotQueueReads(t *testing.T, s *Store, live string, path swapPa
 
 	// Start the sequence behind an actual exclusive lock request.
 	waitForSwap(ctx, t, s.pool, live, "LOCK TABLE")
-	begin := time.Now()
-	reads, cancel := context.WithTimeout(ctx, readBound)
-	defer cancel()
 
 	for range 5 {
-		if got := readFailoverVersion(reads, s); got.err != nil {
-			t.Fatalf("short read while the swap waits: %v", got.err)
+		got := readWithLockTimeout(ctx, t, s)
+		if isLockTimeout(got.err) {
+			t.Fatalf("short read waited for the swap lock for more than %v while the swap waits: %v",
+				readerLockTimeout, got.err)
 		}
 
-		if took := time.Since(begin); took > readBound {
-			t.Fatalf("short read sequence took %v while the swap waits, want at most %v", took, readBound)
+		if got.err != nil {
+			t.Fatalf("short read while the swap waits: %v", got.err)
 		}
 	}
 
@@ -371,6 +382,50 @@ func checkSwapDoesNotQueueReads(t *testing.T, s *Store, live string, path swapPa
 	if err := <-applied; err != nil {
 		t.Fatalf("apply the staged restore after the long read: %v", err)
 	}
+}
+
+// readerLockTimeout is the lock timeout of a new read in
+// checkSwapDoesNotQueueReads. A read that arrives during one attempt of the
+// swap waits at most one swap lock timeout, because the attempt then leaves
+// the lock queue. A read that the swap queues waits until the long read
+// ends, and the long read stays open until all the new reads end. So the
+// value is only a margin for a slow server: a swap that queues reads makes
+// this timeout fire at any value.
+const readerLockTimeout = 50 * swapLockTimeout
+
+// readWithLockTimeout runs readFailoverVersion through the snapshot options
+// of s, on a connection of its own with the lock timeout readerLockTimeout.
+// The lock timeout is a setting of the session, so the connection closes
+// after the read and does not go back to the pool with the setting.
+func readWithLockTimeout(ctx context.Context, t *testing.T, s *Store) versionAnswer {
+	t.Helper()
+
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a reader connection: %v", err)
+	}
+
+	defer func() {
+		if closeErr := conn.Conn().Close(context.WithoutCancel(ctx)); closeErr != nil {
+			t.Errorf("close the reader connection: %v", closeErr)
+		}
+
+		conn.Release()
+	}()
+
+	timeout := strconv.FormatInt(readerLockTimeout.Milliseconds(), 10) + "ms"
+	if _, setErr := conn.Exec(ctx, "SELECT set_config('lock_timeout', $1, false)", timeout); setErr != nil {
+		t.Fatalf("set the lock timeout of the reader: %v", setErr)
+	}
+
+	var version int64
+
+	read := readVersionInto(ctx, &version)
+	err = pgx.BeginTxFunc(ctx, conn, s.snapshotOptions(), func(tx pgx.Tx) error {
+		return read(s.queries.WithTx(tx))
+	})
+
+	return versionAnswer{err: err, version: version}
 }
 
 // TestSwapLockGivesUpWithClearError proves that a swap that cannot get the
