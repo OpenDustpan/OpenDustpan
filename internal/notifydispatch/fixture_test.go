@@ -281,7 +281,7 @@ const aliceID = "prn-alice"
 func (r *rig) sub(id, sink string) notify.Subscription {
 	return notify.Subscription{
 		ID: id, Scope: r.scope, Sink: sink,
-		Filter: notify.Filter{Types: nil, Objects: nil, MinSeverity: 0},
+		Filter: notify.Filter{Types: nil, Objects: nil, Tools: nil, MinSeverity: 0},
 		State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: aliceID, Version: 0,
 	}
 }

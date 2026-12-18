@@ -75,9 +75,18 @@ func TestStoredRowsAreUntrusted(t *testing.T) {
 
 	subs := []notifystore.SubscriptionRow{
 		{
-			ID: "sub-1", Scope: "ns-shop", ScopeName: "shop", SinkID: "snk-1", Types: `["nope.*"]`, Objects: `[]`, Tools: `[]`,
+			ID:          "sub-1",
+			Scope:       "ns-shop",
+			ScopeName:   "shop",
+			SinkID:      "snk-1",
+			Types:       `["nope.*"]`,
+			Objects:     `[]`,
+			Tools:       `[]`,
 			MinSeverity: 0,
-			State:       "active", Reason: "", CreatedBy: "alice", Version: 1,
+			State:       "active",
+			Reason:      "",
+			CreatedBy:   "alice",
+			Version:     1,
 		},
 		{
 			ID: "sub-1", Scope: "ns-shop", ScopeName: "shop", SinkID: "snk-1", Types: `[]`, Objects: `[]`, Tools: `[]`,
@@ -228,8 +237,11 @@ func TestStoredFilterEntriesAreUntrusted(t *testing.T) {
 		{"an unknown kind", `[{"kind":"tool","id":"opentofu","reference":""}]`, `[]`},
 		{"an unknown field", `[{"kind":"unit","id":"ws-a1","reference":"","pattern":"*"}]`, `[]`},
 		{"a collection ID as a unit", `[{"kind":"unit","id":"col-core1","reference":""}]`, `[]`},
-		{"an entry twice", `[{"kind":"unit","id":"ws-a1","reference":""},{"kind":"unit","id":"ws-a1","reference":""}]`,
-			`[]`},
+		{
+			"an entry twice",
+			`[{"kind":"unit","id":"ws-a1","reference":""},{"kind":"unit","id":"ws-a1","reference":""}]`,
+			`[]`,
+		},
 		{"an unknown tool", `[]`, `["terraform"]`},
 		{"tools that do not decode", `[]`, `{`},
 		{"objects that do not decode", `{`, `[]`},

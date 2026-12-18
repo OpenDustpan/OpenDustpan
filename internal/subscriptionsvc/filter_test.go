@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/subscriptionsvc"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -62,9 +63,16 @@ func (f fakeObjects) FilterReference(ctx context.Context, scope notify.Scope, e 
 		}
 
 		return "acme/core", nil
-	default:
+	case notify.EntrySettings:
 		return "", nil
+	default:
+		return "", notify.ErrInvalid
 	}
+}
+
+// noObjects returns the fake with the units and collections as made.
+func noObjects() fakeObjects {
+	return fakeObjects{renamed: false, gone: false}
 }
 
 // recordingSubs is a notify.Subscriptions that holds one sink and keeps each
@@ -115,13 +123,16 @@ func filterService(t *testing.T, objects fakeObjects, list []notify.Subscription
 }
 
 func filterCaller() *subscriptionsvc.Caller {
+	var by audit.Entry
+
 	return &subscriptionsvc.Caller{
 		Principal: identity.Principal{
-			Subject: "alice", DisplayName: "", Admin: false, TokenID: "", TemporaryAdministrator: false,
+			Subject: "alice", DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
 			Kind: identity.KindPerson, Credential: identity.CredentialAccessToken, JobID: "",
 		},
 		PrincipalID: "prn-alice",
-		By:          audit.Entry{},
+		By:          by,
 	}
 }
 
@@ -153,16 +164,32 @@ func TestCreateRefusesObjectsOfOtherNamespaces(t *testing.T) {
 		filter  notify.Filter
 		want    error
 	}{
-		{"a unit of another namespace", fakeObjects{}, objectsFilter(entryOf(t, notify.EntryUnit, otherUnit)),
-			subscriptionsvc.ErrObjectNotInNamespace},
-		{"an unknown unit ID", fakeObjects{}, objectsFilter(entryOf(t, notify.EntryUnit, "ws-unknown1")),
-			subscriptionsvc.ErrObjectNotInNamespace},
-		{"a deleted unit", fakeObjects{gone: true}, objectsFilter(entryOf(t, notify.EntryUnit, acmeUnit)),
-			subscriptionsvc.ErrObjectNotInNamespace},
-		{"a deleted collection", fakeObjects{gone: true}, objectsFilter(entryOf(t, notify.EntryCollection, acmeCol)),
-			subscriptionsvc.ErrObjectNotInNamespace},
-		{"the zero entry", fakeObjects{}, objectsFilter(notify.ObjectEntry{}), notify.ErrInvalid},
-		{"an unknown tool", fakeObjects{}, notify.Filter{
+		{
+			"a unit of another namespace",
+			noObjects(),
+			objectsFilter(entryOf(t, notify.EntryUnit, otherUnit)),
+			subscriptionsvc.ErrObjectNotInNamespace,
+		},
+		{
+			"an unknown unit ID",
+			noObjects(),
+			objectsFilter(entryOf(t, notify.EntryUnit, "ws-unknown1")),
+			subscriptionsvc.ErrObjectNotInNamespace,
+		},
+		{
+			"a deleted unit",
+			fakeObjects{renamed: false, gone: true},
+			objectsFilter(entryOf(t, notify.EntryUnit, acmeUnit)),
+			subscriptionsvc.ErrObjectNotInNamespace,
+		},
+		{
+			"a deleted collection",
+			fakeObjects{renamed: false, gone: true},
+			objectsFilter(entryOf(t, notify.EntryCollection, acmeCol)),
+			subscriptionsvc.ErrObjectNotInNamespace,
+		},
+		{"the zero entry", noObjects(), objectsFilter(notify.ObjectEntry{}), notify.ErrInvalid},
+		{"an unknown tool", noObjects(), notify.Filter{
 			Types: nil, Objects: nil, Tools: []string{"terraform"}, MinSeverity: notify.SeverityInfo,
 		}, notify.ErrInvalid},
 	}
@@ -173,7 +200,12 @@ func TestCreateRefusesObjectsOfOtherNamespaces(t *testing.T) {
 
 			svc, puts := filterService(t, tc.objects, nil)
 
-			_, err := svc.Create(t.Context(), filterCaller(), "acme", subscriptionsvc.New{Sink: "snk-1", Filter: tc.filter})
+			_, err := svc.Create(
+				t.Context(),
+				filterCaller(),
+				"acme",
+				subscriptionsvc.New{Sink: "snk-1", Filter: tc.filter},
+			)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("Create err = %v, want %v", err, tc.want)
 			}
@@ -191,7 +223,7 @@ func TestCreateRefusesObjectsOfOtherNamespaces(t *testing.T) {
 func TestCreateStoresTheReferenceOfTheStore(t *testing.T) {
 	t.Parallel()
 
-	svc, puts := filterService(t, fakeObjects{}, nil)
+	svc, puts := filterService(t, noObjects(), nil)
 
 	forged, err := entryOf(t, notify.EntryUnit, acmeUnit).WithReference("opentofu:other/payments")
 	if err != nil {
@@ -199,7 +231,10 @@ func TestCreateStoresTheReferenceOfTheStore(t *testing.T) {
 	}
 
 	filter := objectsFilter(forged, entryOf(t, notify.EntryCollection, acmeCol))
-	if _, err = svc.Create(t.Context(), filterCaller(), "acme", subscriptionsvc.New{Sink: "snk-1", Filter: filter}); err != nil {
+	in := subscriptionsvc.New{Sink: "snk-1", Filter: filter}
+
+	_, err = svc.Create(t.Context(), filterCaller(), "acme", in)
+	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 
@@ -225,7 +260,7 @@ func TestListShowsTheCurrentReference(t *testing.T) {
 		State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: "prn-alice", Version: 1,
 	}
 
-	svc, _ := filterService(t, fakeObjects{renamed: true}, []notify.Subscription{stored})
+	svc, _ := filterService(t, fakeObjects{renamed: true, gone: false}, []notify.Subscription{stored})
 
 	got, err := svc.Get(t.Context(), "acme", "sub-1")
 	if err != nil {
@@ -238,7 +273,7 @@ func TestListShowsTheCurrentReference(t *testing.T) {
 	}
 
 	stored.Filter = objectsFilter(entryOf(t, notify.EntryUnit, acmeUnit))
-	svc, _ = filterService(t, fakeObjects{gone: true}, []notify.Subscription{stored})
+	svc, _ = filterService(t, fakeObjects{renamed: false, gone: true}, []notify.Subscription{stored})
 
 	got, err = svc.Get(t.Context(), "acme", "sub-1")
 	if err != nil {

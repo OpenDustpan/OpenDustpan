@@ -693,62 +693,76 @@ type Access interface {
 // object of n. A subscription whose creator cannot read the object skips
 // n: a grant on a unit or a collection that hides a unit also hides its
 // notifications. The dispatcher calls Route when it routes n, and calls
-// Reader again before each attempt of a delivery. deny writes the denial
-// entry of each active, matching subscription of another scope ID. A nil
-// deny makes such a subscription ErrInvalid. objects reads the unit of n
-// once, when a filter of an active subscription has a tool, a unit entry or
-// a collection entry (Filter.NeedsUnit). A nil objects makes such a
-// subscription ErrInvalid: a filter that cannot read the unit never guesses.
+// Reader again before each attempt of a delivery. ports decides who can read
+// n, and reads the unit of n once, when a filter of an active subscription
+// has a tool, a unit entry or a collection entry (Filter.NeedsUnit). A nil
+// ports is ErrInvalid: a route that cannot check the reader or read the unit
+// never guesses. deny writes the denial entry of each active, matching
+// subscription of another scope ID. A nil deny makes such a subscription
+// ErrInvalid.
 func Route(
 	ctx context.Context,
 	n Notification,
 	subs []Subscription,
-	r Reader,
+	ports interface {
+		Reader
+		FilterObjects
+	},
 	deny DenialWriter,
-	objects FilterObjects,
 ) ([]Subscription, error) {
+	if ports == nil {
+		return nil, fmt.Errorf("%w: route %s with no reader", ErrInvalid, n.ID)
+	}
+
 	var out []Subscription
 
-	unit := routeUnit{objects: objects, n: n, read: false, unit: FilterUnit{}}
+	unit := routeUnit{objects: ports, n: n, read: false, unit: noUnit()}
 
 	for i := range subs {
-		s := subs[i]
-		if s.State != SubscriptionStateActive {
-			continue
-		}
-
-		u, err := unit.get(ctx, s.Filter)
+		ok, err := routeOne(ctx, &unit, ports, deny, subs[i])
 		if err != nil {
-			return nil, fmt.Errorf("route %s to %s: %w", n.ID, s.ID, err)
-		}
-
-		if !s.Filter.Match(n, u) {
-			continue
-		}
-
-		// Defense in depth: the store keys each row by the scope ID and the
-		// service resolves the namespace before it writes. This check stays so
-		// that a subscription of another ID never receives the notification,
-		// also when a caller builds the subscription itself.
-		if !s.Scope.SameID(n.Scope) {
-			if err := denyRoute(ctx, deny, n, s); err != nil {
-				return nil, fmt.Errorf("route %s to %s: %w", n.ID, s.ID, err)
-			}
-
-			continue
-		}
-
-		ok, err := r.CanRead(ctx, s.CreatedBy, n)
-		if err != nil {
-			return nil, fmt.Errorf("route %s to %s: %w", n.ID, s.ID, err)
+			return nil, fmt.Errorf("route %s to %s: %w", n.ID, subs[i].ID, err)
 		}
 
 		if ok {
-			out = append(out, s)
+			out = append(out, subs[i])
 		}
 	}
 
 	return out, nil
+}
+
+// routeOne reports whether the subscription s receives the notification of
+// unit.
+func routeOne(ctx context.Context, unit *routeUnit, r Reader, deny DenialWriter, s Subscription) (bool, error) {
+	if s.State != SubscriptionStateActive {
+		return false, nil
+	}
+
+	u, err := unit.get(ctx, s.Filter)
+	if err != nil {
+		return false, err
+	}
+
+	if !s.Filter.Match(unit.n, u) {
+		return false, nil
+	}
+
+	// Defense in depth: the store keys each row by the scope ID and the
+	// service resolves the namespace before it writes. This check stays so
+	// that a subscription of another ID never receives the notification,
+	// also when a caller builds the subscription itself.
+	if !s.Scope.SameID(unit.n.Scope) {
+		return false, denyRoute(ctx, deny, unit.n, s)
+	}
+
+	return r.CanRead(ctx, s.CreatedBy, unit.n)
+}
+
+// noUnit returns the zero FilterUnit: the notification is not about a live
+// unit of its scope.
+func noUnit() FilterUnit {
+	return FilterUnit{ID: "", Tool: "", Reference: "", CollectionID: ""}
 }
 
 // routeUnit reads the unit of one notification at most once for a route.
@@ -764,7 +778,7 @@ type routeUnit struct {
 // scope, or when its object ID is not the ID of a live unit of its scope.
 func (u *routeUnit) get(ctx context.Context, f Filter) (FilterUnit, error) {
 	if !f.NeedsUnit() || u.n.Scope.IsServer() || !ValidUnitID(u.n.ObjectID) {
-		return FilterUnit{}, nil
+		return noUnit(), nil
 	}
 
 	if u.read {
@@ -772,20 +786,24 @@ func (u *routeUnit) get(ctx context.Context, f Filter) (FilterUnit, error) {
 	}
 
 	if u.objects == nil {
-		return FilterUnit{}, fmt.Errorf("%w: no reader of the units that a filter names", ErrInvalid)
+		return noUnit(), fmt.Errorf("%w: no reader of the units that a filter names", ErrInvalid)
 	}
 
 	got, err := u.objects.FilterUnit(ctx, u.n.Scope, u.n.ObjectID)
 
 	switch {
 	case errors.Is(err, ErrNotFound):
-		got = FilterUnit{}
+		got = noUnit()
 	case err != nil:
-		return FilterUnit{}, fmt.Errorf("read unit %s: %w", u.n.ObjectID, err)
+		return noUnit(), fmt.Errorf("read unit %s: %w", u.n.ObjectID, err)
 	case got.ID != u.n.ObjectID:
-		// Defense in depth: the store reads the unit by this ID. This check
-		// stays so that an adapter that answers another unit matches nothing.
-		got = FilterUnit{}
+		// Defense in depth: the store reads the unit by this ID, and
+		// Filter.Match compares the ID again. This check stays so that an
+		// adapter that answers another unit matches nothing, also when a new
+		// caller of the unit skips Match.
+		got = noUnit()
+	default:
+		// The unit of the notification.
 	}
 
 	u.read, u.unit = true, got

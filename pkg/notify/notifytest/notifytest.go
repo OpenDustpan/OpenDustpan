@@ -253,7 +253,7 @@ func subscription(sinkID string) notify.Subscription { return subscriptionIn(sho
 func subscriptionIn(scope namespace.Name, sinkID string) notify.Subscription {
 	return notify.Subscription{
 		ID: "sub-1", Scope: scopeFor(scope), Sink: sinkID,
-		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, MinSeverity: 0},
+		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, Tools: nil, MinSeverity: 0},
 		State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: creatorID("alice"), Version: 0,
 	}
 }

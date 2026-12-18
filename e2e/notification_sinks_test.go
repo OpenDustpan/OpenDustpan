@@ -474,13 +474,10 @@ func subscriptionSteps(t *testing.T, env *e2e.Env, hook sinkDoc) {
 	subscriptionFilterSteps(t, env, member, hook)
 }
 
-// subscriptionFilterSteps makes a workspace, subscribes to it by its stable ID
-// and to each stack by the tool, and shows that a pattern and an unknown ID
-// are refused.
-func subscriptionFilterSteps(t *testing.T, env *e2e.Env, member string, hook sinkDoc) {
+// makeNotifyWorkspace makes the workspace name through the TFE-compatible API
+// and returns its stable ID from the unit list.
+func makeNotifyWorkspace(t *testing.T, env *e2e.Env, name string) string {
 	t.Helper()
-
-	const name = "notify-network"
 
 	status, body, err := env.TFEStatus(t.Context(), env.TokenA(), http.MethodPost,
 		"/api/v2/organizations/"+e2e.Namespace+"/workspaces",
@@ -500,17 +497,26 @@ func subscriptionFilterSteps(t *testing.T, env *e2e.Env, member string, hook sin
 		t.Fatalf("decode the unit list: %v: %s", err, body)
 	}
 
-	unitID := ""
-
 	for _, u := range list.Units {
 		if u.Name == name {
-			unitID = u.UnitID
+			return u.UnitID
 		}
 	}
 
-	if unitID == "" {
-		t.Fatalf("the unit list holds no unit %q: %s", name, body)
-	}
+	t.Fatalf("the unit list holds no unit %q: %s", name, body)
+
+	return ""
+}
+
+// subscriptionFilterSteps makes a workspace, subscribes to it by its stable ID
+// and to each stack by the tool, and shows that a pattern and an unknown ID
+// are refused.
+func subscriptionFilterSteps(t *testing.T, env *e2e.Env, member string, hook sinkDoc) {
+	t.Helper()
+
+	const name = "notify-network"
+
+	unitID := makeNotifyWorkspace(t, env, name)
 
 	var sub subscriptionDoc
 

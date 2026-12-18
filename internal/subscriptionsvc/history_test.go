@@ -25,7 +25,7 @@ type fakeSubs struct{ subscriptionPort }
 func (fakeSubs) Subscriptions(context.Context, notify.Scope) ([]notify.Subscription, error) {
 	return []notify.Subscription{{
 		ID: "sub-1", Scope: notify.NewNamespaceScope("ns-acme", "acme"), Sink: "snk-1",
-		Filter: notify.Filter{Types: nil, Objects: nil, MinSeverity: 0},
+		Filter: notify.Filter{Types: nil, Objects: nil, Tools: nil, MinSeverity: 0},
 		State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: "alice", Version: 1,
 	}}, nil
 }
@@ -153,7 +153,7 @@ func newService(t *testing.T, rows []notify.Delivery) *subscriptionsvc.Service {
 
 	svc, err := subscriptionsvc.NewService(subscriptionsvc.Config{
 		Subscriptions: fakeSubs{nil}, Deliveries: fakeDeliveries{Deliveries: nil, rows: rows, countErr: nil},
-		Namespaces: fakeNamespaces{}, Objects: fakeObjects{}, Now: at,
+		Namespaces: fakeNamespaces{}, Objects: noObjects(), Now: at,
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
@@ -370,7 +370,7 @@ func TestHistoryReturnsTheCountError(t *testing.T) {
 			svc, err := subscriptionsvc.NewService(subscriptionsvc.Config{
 				Subscriptions: fakeSubs{nil},
 				Deliveries:    fakeDeliveries{Deliveries: nil, rows: historyRows(at(), 1, 5), countErr: errCount},
-				Namespaces:    fakeNamespaces{}, Objects: fakeObjects{}, Now: at,
+				Namespaces:    fakeNamespaces{}, Objects: noObjects(), Now: at,
 			})
 			if err != nil {
 				t.Fatalf("new service: %v", err)
@@ -429,7 +429,7 @@ func TestListRefusesAnEmptyNamespaceID(t *testing.T) {
 	svc, err := subscriptionsvc.NewService(subscriptionsvc.Config{
 		Subscriptions: fakeSubs{nil},
 		Deliveries:    fakeDeliveries{Deliveries: nil, rows: nil, countErr: nil},
-		Namespaces:    noIDNamespaces{}, Objects: fakeObjects{}, Now: at,
+		Namespaces:    noIDNamespaces{}, Objects: noObjects(), Now: at,
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)

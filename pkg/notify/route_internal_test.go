@@ -22,16 +22,18 @@ func (otherUnitObjects) FilterReference(context.Context, Scope, ObjectEntry) (st
 func TestRouteUnitDropsAnotherUnit(t *testing.T) {
 	t.Parallel()
 
-	n := Notification{Scope: NewNamespaceScope("ns-shop", "shop"), ObjectID: "ws-network1"}
+	var n Notification
+
+	n.Scope, n.ObjectID = NewNamespaceScope("ns-shop", "shop"), "ws-network1"
 	f := Filter{Types: nil, Objects: nil, Tools: []string{ToolOpenTofu}, MinSeverity: 0}
-	u := routeUnit{objects: otherUnitObjects{}, n: n, read: false, unit: FilterUnit{}}
+	u := routeUnit{objects: otherUnitObjects{}, n: n, read: false, unit: noUnit()}
 
 	got, err := u.get(t.Context(), f)
 	if err != nil {
 		t.Fatalf("get = %v", err)
 	}
 
-	if got != (FilterUnit{}) {
+	if got != noUnit() {
 		t.Fatalf("get = %+v, want no unit for an adapter that answers another ID", got)
 	}
 }

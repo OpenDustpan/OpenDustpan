@@ -82,31 +82,6 @@ func NewObjectEntry(kind EntryKind, id string) (ObjectEntry, error) {
 	return e, nil
 }
 
-// check returns ErrInvalid for an entry that NewObjectEntry refuses.
-func (e ObjectEntry) check() error {
-	switch e.kind {
-	case EntryUnit:
-		if !validPrefixedID(e.id, stackIDPrefix) && !validPrefixedID(e.id, workspaceIDPrefix) {
-			return fmt.Errorf("%w: a unit entry names the stable ID of a unit (stk- or ws-), not %s",
-				ErrInvalid, ident.Echo(e.id))
-		}
-	case EntryCollection:
-		if !validPrefixedID(e.id, collectionIDPrefix) {
-			return fmt.Errorf("%w: a collection entry names the stable ID of a collection (col-), not %s",
-				ErrInvalid, ident.Echo(e.id))
-		}
-	case EntrySettings:
-		if e.id != "" {
-			return fmt.Errorf("%w: a settings entry has no ID", ErrInvalid)
-		}
-	default:
-		return fmt.Errorf("%w: unknown filter entry kind %s: use unit, collection or settings", ErrInvalid,
-			ident.Echo(string(e.kind)))
-	}
-
-	return validReference(e.reference)
-}
-
 // validPrefixedID reports whether id is prefix and at least one more character
 // of the grammar of ident.Valid, of at most MaxEntryIDLen bytes.
 func validPrefixedID(id, prefix string) bool {
@@ -164,6 +139,31 @@ func (e ObjectEntry) AsMissing() ObjectEntry {
 	return e
 }
 
+// check returns ErrInvalid for an entry that NewObjectEntry refuses.
+func (e ObjectEntry) check() error {
+	switch e.kind {
+	case EntryUnit:
+		if !validPrefixedID(e.id, stackIDPrefix) && !validPrefixedID(e.id, workspaceIDPrefix) {
+			return fmt.Errorf("%w: a unit entry names the stable ID of a unit (stk- or ws-), not %s",
+				ErrInvalid, ident.Echo(e.id))
+		}
+	case EntryCollection:
+		if !validPrefixedID(e.id, collectionIDPrefix) {
+			return fmt.Errorf("%w: a collection entry names the stable ID of a collection (col-), not %s",
+				ErrInvalid, ident.Echo(e.id))
+		}
+	case EntrySettings:
+		if e.id != "" {
+			return fmt.Errorf("%w: a settings entry has no ID", ErrInvalid)
+		}
+	default:
+		return fmt.Errorf("%w: unknown filter entry kind %s: use unit, collection or settings", ErrInvalid,
+			ident.Echo(string(e.kind)))
+	}
+
+	return validReference(e.reference)
+}
+
 // Filter selects the notifications of a subscription. A type entry is a
 // type, or a prefix that ends in ".*", for example "job.*". Objects and Tools
 // select the object: a notification matches when one object entry or one
@@ -200,6 +200,53 @@ func (f Filter) Validate() error {
 	}
 
 	return f.validateTools()
+}
+
+// NeedsUnit reports whether a match of f reads the unit of the notification:
+// f has a tool, a unit entry or a collection entry.
+func (f Filter) NeedsUnit() bool {
+	if len(f.Tools) > 0 {
+		return true
+	}
+
+	return slices.ContainsFunc(f.Objects, func(e ObjectEntry) bool { return e.kind != EntrySettings })
+}
+
+// FilterUnit is what a match reads of the unit of a notification when the
+// dispatcher routes it: the stable ID, the tool, the reference as a label, and
+// the stable ID of the collection that holds the unit, or "" for none. The
+// zero FilterUnit is no unit: the notification is not about a live unit of
+// its scope.
+type FilterUnit struct {
+	ID           string
+	Tool         string
+	Reference    string
+	CollectionID string
+}
+
+// Match reports whether f selects n. u is the unit with the stable ID
+// n.ObjectID, as FilterObjects.FilterUnit read it when the dispatcher routed
+// n, or the zero FilterUnit when n is not about a live unit of its scope.
+func (f Filter) Match(n Notification, u FilterUnit) bool {
+	if n.Severity < f.MinSeverity || !matchList(f.Types, string(n.Type), ".*") {
+		return false
+	}
+
+	if len(f.Objects) == 0 && len(f.Tools) == 0 {
+		return true
+	}
+
+	// Defense in depth: the router reads u by n.ObjectID and checks its ID.
+	// This check stays so that a unit of another notification, or a
+	// notification with no object ID, never matches a unit, a collection or a
+	// tool, also when a new caller builds u itself.
+	unit := n.ObjectID != "" && u.ID == n.ObjectID
+
+	if slices.ContainsFunc(f.Objects, func(e ObjectEntry) bool { return e.matches(n, u, unit) }) {
+		return true
+	}
+
+	return unit && u.Tool != "" && slices.Contains(f.Tools, u.Tool)
 }
 
 func (f Filter) validateObjects() error {
@@ -240,65 +287,20 @@ func (f Filter) validateTools() error {
 	return nil
 }
 
-// NeedsUnit reports whether a match of f reads the unit of the notification:
-// f has a tool, a unit entry or a collection entry.
-func (f Filter) NeedsUnit() bool {
-	if len(f.Tools) > 0 {
-		return true
-	}
-
-	return slices.ContainsFunc(f.Objects, func(e ObjectEntry) bool { return e.kind != EntrySettings })
-}
-
-// FilterUnit is what a match reads of the unit of a notification when the
-// dispatcher routes it: the stable ID, the tool, the reference as a label, and
-// the stable ID of the collection that holds the unit, or "" for none. The
-// zero FilterUnit is no unit: the notification is not about a live unit of
-// its scope.
-type FilterUnit struct {
-	ID           string
-	Tool         string
-	Reference    string
-	CollectionID string
-}
-
-// Match reports whether f selects n. u is the unit with the stable ID
-// n.ObjectID, as FilterObjects.FilterUnit read it when the dispatcher routed
-// n, or the zero FilterUnit when n is not about a live unit of its scope.
-func (f Filter) Match(n Notification, u FilterUnit) bool {
-	if n.Severity < f.MinSeverity || !matchList(f.Types, string(n.Type), ".*") {
+// matches reports whether the entry e selects n. unit says that u is the unit
+// of n.
+func (e ObjectEntry) matches(n Notification, u FilterUnit, unit bool) bool {
+	switch e.kind {
+	case EntrySettings:
+		return n.Object == NotificationsObject(n.Scope)
+	case EntryUnit:
+		return unit && !e.missing && e.id == u.ID
+	case EntryCollection:
+		return unit && !e.missing && u.CollectionID != "" && e.id == u.CollectionID
+	default:
+		// An entry of an unknown kind matches nothing: fail closed.
 		return false
 	}
-
-	if len(f.Objects) == 0 && len(f.Tools) == 0 {
-		return true
-	}
-
-	// Defense in depth: the router reads u by n.ObjectID. This check stays so
-	// that a unit of another notification, or a notification with no object
-	// ID, never matches a unit, a collection or a tool.
-	unit := n.ObjectID != "" && u.ID == n.ObjectID
-
-	for _, e := range f.Objects {
-		switch e.kind {
-		case EntrySettings:
-			if n.Object == NotificationsObject(n.Scope) {
-				return true
-			}
-		case EntryUnit:
-			if unit && !e.missing && e.id == u.ID {
-				return true
-			}
-		case EntryCollection:
-			if unit && !e.missing && u.CollectionID != "" && e.id == u.CollectionID {
-				return true
-			}
-		default:
-			// An entry of an unknown kind matches nothing: fail closed.
-		}
-	}
-
-	return unit && u.Tool != "" && slices.Contains(f.Tools, u.Tool)
 }
 
 // FilterObjects reads the units and the collections that filters name. Both

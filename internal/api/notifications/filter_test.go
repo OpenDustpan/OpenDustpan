@@ -84,65 +84,109 @@ func TestSubscriptionFilterRefusals(t *testing.T) {
 		code   string
 		text   string
 	}{
-		{"a pattern", `{"objects":["opentofu:acme/*"]}`, http.StatusBadRequest, errcode.SinkSubscriptionInvalid,
-			"filter.tools"},
-		{"a unit reference", `{"objects":["opentofu:acme/network"]}`, http.StatusBadRequest,
-			errcode.SinkSubscriptionInvalid, "stable ID"},
-		{"a name in place of an ID", `{"objects":[{"kind":"unit","id":"network"}]}`, http.StatusBadRequest,
-			errcode.SinkSubscriptionInvalid, "stk- or ws-"},
-		{"a reference in place of an ID", `{"objects":[{"kind":"unit","id":"opentofu:acme/network"}]}`,
-			http.StatusBadRequest, errcode.SinkSubscriptionInvalid, "stk- or ws-"},
-		{"a collection name", `{"objects":[{"kind":"collection","id":"core"}]}`, http.StatusBadRequest,
-			errcode.SinkSubscriptionInvalid, "col-"},
-		{"an unknown kind", `{"objects":[{"kind":"tool","id":"opentofu"}]}`, http.StatusBadRequest,
-			errcode.SinkSubscriptionInvalid, "unit, collection or settings"},
-		{"no kind", `{"objects":[{"id":"ws-a1"}]}`, http.StatusBadRequest, errcode.SinkSubscriptionInvalid,
-			"unit, collection or settings"},
-		{"an unknown field of an entry", `{"objects":[{"kind":"unit","id":"ws-a1","name":"network"}]}`,
-			http.StatusBadRequest, errcode.RequestBodyInvalid, ""},
-		{"an unknown tool", `{"tools":["terraform"]}`, http.StatusBadRequest, errcode.SinkSubscriptionInvalid,
-			"opentofu or pulumi"},
-		{"a tool label", `{"tools":["OpenTofu"]}`, http.StatusBadRequest, errcode.SinkSubscriptionInvalid,
-			"opentofu or pulumi"},
-		{"a unit of another namespace", `{"objects":[{"kind":"unit","id":"` + foreign + `"}]}`,
-			http.StatusNotFound, errcode.SinkSubscriptionObjectNotFound, ""},
-		{"an unknown unit ID", `{"objects":[{"kind":"unit","id":"ws-aaaaaaaaaaaaaaaaaaaa"}]}`,
-			http.StatusNotFound, errcode.SinkSubscriptionObjectNotFound, ""},
-		{"an unknown collection ID", `{"objects":[{"kind":"collection","id":"col-aaaaaaaaaaaaaaaaaaaa"}]}`,
-			http.StatusNotFound, errcode.SinkSubscriptionObjectNotFound, ""},
+		{
+			"a pattern", `{"objects":["opentofu:acme/*"]}`, http.StatusBadRequest, errcode.SinkSubscriptionInvalid,
+			"filter.tools",
+		},
+		{
+			"a unit reference", `{"objects":["opentofu:acme/network"]}`, http.StatusBadRequest,
+			errcode.SinkSubscriptionInvalid, "stable ID",
+		},
+		{
+			"a name in place of an ID", `{"objects":[{"kind":"unit","id":"network"}]}`, http.StatusBadRequest,
+			errcode.SinkSubscriptionInvalid, "stk- or ws-",
+		},
+		{
+			"a reference in place of an ID", `{"objects":[{"kind":"unit","id":"opentofu:acme/network"}]}`,
+			http.StatusBadRequest, errcode.SinkSubscriptionInvalid, "stk- or ws-",
+		},
+		{
+			"a collection name", `{"objects":[{"kind":"collection","id":"core"}]}`, http.StatusBadRequest,
+			errcode.SinkSubscriptionInvalid, "col-",
+		},
+		{
+			"an unknown kind", `{"objects":[{"kind":"tool","id":"opentofu"}]}`, http.StatusBadRequest,
+			errcode.SinkSubscriptionInvalid, "unit, collection or settings",
+		},
+		{
+			"no kind", `{"objects":[{"id":"ws-a1"}]}`, http.StatusBadRequest, errcode.SinkSubscriptionInvalid,
+			"unit, collection or settings",
+		},
+		{
+			"an unknown field of an entry", `{"objects":[{"kind":"unit","id":"ws-a1","name":"network"}]}`,
+			http.StatusBadRequest, errcode.RequestBodyInvalid, "",
+		},
+		{
+			"an unknown tool", `{"tools":["terraform"]}`, http.StatusBadRequest, errcode.SinkSubscriptionInvalid,
+			"opentofu or pulumi",
+		},
+		{
+			"a tool label", `{"tools":["OpenTofu"]}`, http.StatusBadRequest, errcode.SinkSubscriptionInvalid,
+			"opentofu or pulumi",
+		},
+		{
+			"a unit of another namespace", `{"objects":[{"kind":"unit","id":"` + foreign + `"}]}`,
+			http.StatusNotFound, errcode.SinkSubscriptionObjectNotFound, "",
+		},
+		{
+			"an unknown unit ID", `{"objects":[{"kind":"unit","id":"ws-aaaaaaaaaaaaaaaaaaaa"}]}`,
+			http.StatusNotFound, errcode.SinkSubscriptionObjectNotFound, "",
+		},
+		{
+			"an unknown collection ID", `{"objects":[{"kind":"collection","id":"col-aaaaaaaaaaaaaaaaaaaa"}]}`,
+			http.StatusNotFound, errcode.SinkSubscriptionObjectNotFound, "",
+		},
 	}
 
-	// The group waits for its parallel cases, so the checks below see all of
+	// The cases run one after the other, so the checks below see all of
 	// their writes.
-	t.Run("cases", func(t *testing.T) {
-		for _, tc := range tests {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
+	for _, tc := range tests {
+		wantFilterRefusal(t, f, tc.name, send("admin", http.MethodPost, subscriptionsBase, body(tc.filter)),
+			filterRefusal{status: tc.status, code: tc.code, text: tc.text})
+	}
 
-				req := send("admin", http.MethodPost, subscriptionsBase, body(tc.filter))
-				got := f.do(t, req)
-				wantCode(t, tc.name, got, tc.status)
-				errcodetest.CheckAnswer(t, errcodetest.ShapeCamelCase, tc.status, []byte(got.body),
-					errcodetest.Want{Code: tc.code, Args: nil, RequestBody: []byte(req.body)})
+	wantNoFilterWrite(t, f)
+}
 
-				if !strings.Contains(got.body, tc.text) {
-					t.Errorf("answer %s does not hold %q", got.body, tc.text)
-				}
+// filterRefusal is the answer that a refused filter must have.
+type filterRefusal struct {
+	status int
+	code   string
+	text   string
+}
 
-				if strings.Contains(got.body, "other") || strings.Contains(got.body, "payments") {
-					t.Errorf("answer %q names the other namespace or its unit", got.body)
-				}
-			})
-		}
-	})
+// wantFilterRefusal sends req and checks its answer.
+func wantFilterRefusal(t *testing.T, f fixture, name string, req request, want filterRefusal) {
+	t.Helper()
+
+	got := f.do(t, req)
+	wantCode(t, name, got, want.status)
+	errcodetest.CheckAnswer(t, errcodetest.ShapeCamelCase, want.status, []byte(got.body),
+		errcodetest.Want{Code: want.code, Args: nil, RequestBody: []byte(req.body)})
+
+	if !strings.Contains(got.body, want.text) {
+		t.Errorf("%s: answer %s does not hold %q", name, got.body, want.text)
+	}
+
+	if strings.Contains(got.body, "other") || strings.Contains(got.body, "payments") {
+		t.Errorf("%s: answer %q names the other namespace or its unit", name, got.body)
+	}
+}
+
+// wantNoFilterWrite checks that the refusals stored no subscription and wrote
+// a denial entry for a filter entry that the namespace does not hold.
+func wantNoFilterWrite(t *testing.T, f fixture) {
+	t.Helper()
 
 	if subs := f.storedSubscriptions(t); len(subs) != 0 {
-		t.Fatalf("stored %d subscriptions, want none", len(subs))
+		t.Errorf("stored %d subscriptions, want none", len(subs))
 	}
 
 	denied := 0
 
-	for _, e := range f.entries(t) {
+	entries := f.entries(t)
+	for i := range entries {
+		e := &entries[i]
 		if e.Outcome == audit.OutcomeDenied && strings.Contains(e.Reason, "does not hold") {
 			denied++
 		}

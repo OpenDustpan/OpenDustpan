@@ -78,7 +78,9 @@ func TestNewObjectEntryRefusesNames(t *testing.T) {
 		kind notify.EntryKind
 		id   string
 	}{
-		{notify.EntryUnit, unitID}, {notify.EntryUnit, stackID}, {notify.EntryCollection, coreID},
+		{notify.EntryUnit, unitID},
+		{notify.EntryUnit, stackID},
+		{notify.EntryCollection, coreID},
 		{notify.EntrySettings, ""},
 	} {
 		if _, err := notify.NewObjectEntry(ok.kind, ok.id); err != nil {
@@ -131,10 +133,14 @@ func TestFilterMatchByStableID(t *testing.T) {
 	unit := mustEntry(t, notify.EntryUnit, unitID)
 	core := mustEntry(t, notify.EntryCollection, coreID)
 	settings := mustEntry(t, notify.EntrySettings, "")
-	live := notify.FilterUnit{ID: unitID, Tool: notify.ToolOpenTofu, Reference: "opentofu:shop/network",
-		CollectionID: coreID}
-	remade := notify.FilterUnit{ID: remadeID, Tool: notify.ToolOpenTofu, Reference: "opentofu:shop/network",
-		CollectionID: coreID}
+	live := notify.FilterUnit{
+		ID: unitID, Tool: notify.ToolOpenTofu, Reference: "opentofu:shop/network",
+		CollectionID: coreID,
+	}
+	remade := notify.FilterUnit{
+		ID: remadeID, Tool: notify.ToolOpenTofu, Reference: "opentofu:shop/network",
+		CollectionID: coreID,
+	}
 
 	byObjects := func(es ...notify.ObjectEntry) notify.Filter {
 		return notify.Filter{Types: nil, Objects: es, Tools: nil, MinSeverity: 0}
@@ -157,25 +163,33 @@ func TestFilterMatchByStableID(t *testing.T) {
 		want bool
 	}{
 		{"the unit entry", byObjects(unit), unitNote(), live, true},
-		{"a renamed unit keeps the match", byObjects(unit), unitNote(),
-			notify.FilterUnit{ID: unitID, Tool: notify.ToolOpenTofu, Reference: "opentofu:shop/core-network",
-				CollectionID: ""}, true},
+		{
+			"a renamed unit keeps the match", byObjects(unit), unitNote(),
+			notify.FilterUnit{
+				ID: unitID, Tool: notify.ToolOpenTofu, Reference: "opentofu:shop/core-network",
+				CollectionID: "",
+			},
+			true,
+		},
 		{"a unit made again with the name", byObjects(unit), remadeNote, remade, false},
-		{"a deleted unit", byObjects(unit), unitNote(), notify.FilterUnit{}, false},
+		{"a deleted unit", byObjects(unit), unitNote(), noUnit(), false},
 		{"an empty object ID", byObjects(unit), noID, live, false},
 		{"a unit of another ID", byObjects(unit), unitNote(), remade, false},
 		{"a missing entry", byObjects(unit.AsMissing()), unitNote(), live, false},
 		{"the collection entry", byObjects(core), unitNote(), live, true},
 		{"another collection", byObjects(mustEntry(t, notify.EntryCollection, otherColID)), unitNote(), live, false},
-		{"a unit in no collection", byObjects(core), unitNote(),
-			notify.FilterUnit{ID: unitID, Tool: notify.ToolOpenTofu, Reference: "", CollectionID: ""}, false},
+		{
+			"a unit in no collection", byObjects(core), unitNote(),
+			notify.FilterUnit{ID: unitID, Tool: notify.ToolOpenTofu, Reference: "", CollectionID: ""},
+			false,
+		},
 		{"the tool", byTools(notify.ToolOpenTofu), unitNote(), live, true},
 		{"another tool", byTools(notify.ToolPulumi), unitNote(), live, false},
-		{"a tool with no unit", byTools(notify.ToolOpenTofu), unitNote(), notify.FilterUnit{}, false},
-		{"the settings entry", byObjects(settings), settingsNote, notify.FilterUnit{}, true},
+		{"a tool with no unit", byTools(notify.ToolOpenTofu), unitNote(), noUnit(), false},
+		{"the settings entry", byObjects(settings), settingsNote, noUnit(), true},
 		{"the settings entry and a unit notice", byObjects(settings), unitNote(), live, false},
-		{"a unit entry and a settings notice", byObjects(unit), settingsNote, notify.FilterUnit{}, false},
-		{"no object and no tool", byObjects(), unitNote(), notify.FilterUnit{}, true},
+		{"a unit entry and a settings notice", byObjects(unit), settingsNote, noUnit(), false},
+		{"no object and no tool", byObjects(), unitNote(), noUnit(), true},
 	}
 
 	for _, tc := range cases {
@@ -189,37 +203,40 @@ func TestFilterMatchByStableID(t *testing.T) {
 	}
 }
 
-// objects is a notify.FilterObjects over a map of units. It counts the reads.
-type objects struct {
+// unitPorts is the ports of notify.Route: the reader allows alice, and the
+// units come from a map. It counts the reads of a unit.
+type unitPorts struct {
+	reader
+
 	units map[string]notify.FilterUnit
 	err   error
 	reads *int
 }
 
-func (o objects) FilterUnit(_ context.Context, _ notify.Scope, id string) (notify.FilterUnit, error) {
+func (o unitPorts) FilterUnit(_ context.Context, _ notify.Scope, id string) (notify.FilterUnit, error) {
 	*o.reads++
 
 	if o.err != nil {
-		return notify.FilterUnit{}, o.err
+		return noUnit(), o.err
 	}
 
 	u, ok := o.units[id]
 	if !ok {
-		return notify.FilterUnit{}, notify.ErrNotFound
+		return noUnit(), notify.ErrNotFound
 	}
 
 	return u, nil
 }
 
-func (objects) FilterReference(context.Context, notify.Scope, notify.ObjectEntry) (string, error) {
-	return "", notify.ErrNotFound
+func noUnit() notify.FilterUnit {
+	return notify.FilterUnit{ID: "", Tool: "", Reference: "", CollectionID: ""}
 }
 
 var errStore = errors.New("store failed")
 
 // TestRouteReadsTheUnitByID covers the read of the unit in Route: one read for
-// all subscriptions, a fail-closed answer with no reader, and no match for an
-// adapter that answers another unit.
+// all subscriptions, a fail-closed answer with no ports or a failed read, and
+// no read for a server notice or an object ID that is not a unit ID.
 func TestRouteReadsTheUnitByID(t *testing.T) {
 	t.Parallel()
 
@@ -233,35 +250,26 @@ func TestRouteReadsTheUnitByID(t *testing.T) {
 	}
 	subs := []notify.Subscription{sub("sub-1"), sub("sub-2")}
 	live := notify.FilterUnit{ID: unitID, Tool: notify.ToolOpenTofu, Reference: "", CollectionID: ""}
+	alice := reader{"alice": true}
 
 	reads := 0
-	got, err := notify.Route(t.Context(), unitNote(), subs, reader{"alice": true}, discardDenial,
-		objects{units: map[string]notify.FilterUnit{unitID: live}, err: nil, reads: &reads})
+	ports := unitPorts{reader: alice, units: map[string]notify.FilterUnit{unitID: live}, err: nil, reads: &reads}
 
+	got, err := notify.Route(t.Context(), unitNote(), subs, ports, discardDenial)
 	if err != nil || len(got) != 2 || reads != 1 {
 		t.Fatalf("Route = %d subscriptions, %v, %d reads; want 2, nil, 1 read", len(got), err, reads)
 	}
 
-	if _, err = notify.Route(t.Context(), unitNote(), subs, reader{"alice": true}, discardDenial,
-		nil); !errors.Is(err, notify.ErrInvalid) {
-		t.Fatalf("Route with no reader of units = %v, want ErrInvalid", err)
+	_, err = notify.Route(t.Context(), unitNote(), subs, nil, discardDenial)
+	if !errors.Is(err, notify.ErrInvalid) {
+		t.Fatalf("Route with no ports = %v, want ErrInvalid", err)
 	}
 
-	reads = 0
-	if _, err = notify.Route(t.Context(), unitNote(), subs, reader{"alice": true}, discardDenial,
-		objects{units: nil, err: errStore, reads: &reads}); !errors.Is(err, errStore) {
+	failing := unitPorts{reader: alice, units: nil, err: errStore, reads: &reads}
+
+	_, err = notify.Route(t.Context(), unitNote(), subs, failing, discardDenial)
+	if !errors.Is(err, errStore) {
 		t.Fatalf("Route with a failed read = %v, want the error of the store", err)
-	}
-
-	// Removal test of the check of the ID that the adapter answers: remove it
-	// and the unit of another ID matches.
-	reads = 0
-	other := notify.FilterUnit{ID: remadeID, Tool: notify.ToolOpenTofu, Reference: "", CollectionID: ""}
-
-	got, err = notify.Route(t.Context(), unitNote(), subs, reader{"alice": true}, discardDenial,
-		objects{units: map[string]notify.FilterUnit{unitID: other}, err: nil, reads: &reads})
-	if err != nil || len(got) != 0 {
-		t.Fatalf("Route with an adapter that answers another unit = %v, %v; want none", got, err)
 	}
 
 	// A server notice and an object ID that is not a unit ID read nothing.
@@ -272,8 +280,8 @@ func TestRouteReadsTheUnitByID(t *testing.T) {
 	notUnit.ObjectID = "sub-1"
 
 	for _, n := range []notify.Notification{server, notUnit} {
-		if _, err = notify.Route(t.Context(), n, subs, reader{"alice": true}, discardDenial,
-			objects{units: nil, err: errStore, reads: &reads}); err != nil || reads != 0 {
+		_, err = notify.Route(t.Context(), n, subs, failing, discardDenial)
+		if err != nil || reads != 0 {
 			t.Fatalf("Route(%s) = %v with %d reads, want nil and no read", n.ObjectID, err, reads)
 		}
 	}

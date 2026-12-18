@@ -66,9 +66,19 @@ func newNotifyDispatcher(cfg *settings, svc services) (*notifydispatch.Dispatche
 	}
 	sealer := notify.SinkSealer{Namespaces: svc.secrets, Installation: nil}
 	return notifydispatch.New(notifydispatch.Config{
-		Outbox: outbox, Subscriptions: store, Deliveries: deliveries, Fetcher: fetcher,
-		Reader: cfg.sinks.reader, Objects: cfg.sinks.objects, Fencer: dustpanFencer{namespaces: svc.namespaces}, Sealer: sealer,
-		Senders: senders, Ports: cfg.sinks.ports, Actor: "@server", Now: cfg.now, Logger: cfg.logger,
+		Outbox:        outbox,
+		Subscriptions: store,
+		Deliveries:    deliveries,
+		Fetcher:       fetcher,
+		Reader:        cfg.sinks.reader,
+		Objects:       cfg.sinks.objects,
+		Fencer:        dustpanFencer{namespaces: svc.namespaces},
+		Sealer:        sealer,
+		Senders:       senders,
+		Ports:         cfg.sinks.ports,
+		Actor:         "@server",
+		Now:           cfg.now,
+		Logger:        cfg.logger,
 	})
 }
 
