@@ -231,12 +231,17 @@ func refusePluginBadSignature(ctx context.Context, t *testing.T, api registryAPI
 	t.Helper()
 
 	stranger := pgpfixture.NewSigner(t)
-	bad := buildPlugin(t, stranger, "0.9.0", platform)
+	bad := buildPlugin(t, stranger, "1.0.0", platform)
 
 	resp := api.publishPlugin(ctx, t, bad, bad.files())
-	if resp.Status < http.StatusBadRequest || resp.Status >= http.StatusInternalServerError ||
-		!strings.Contains(resp.Body, "registry.signature") {
+	if resp.Status != http.StatusUnprocessableEntity ||
+		!strings.Contains(resp.Body, "registry.signature-untrusted-key") {
 		t.Fatalf("publish with an untrusted key = %d %s", resp.Status, resp.Body)
+	}
+
+	// The docs page prints this answer. The page and the server must agree.
+	if want := docsJSONBlock(t, 1); strings.TrimSpace(resp.Body) != want {
+		t.Fatalf("the refusal on %s is\n%s\nthe server answered\n%s", pluginDocsPage, want, resp.Body)
 	}
 
 	if got := api.call(ctx, t, http.MethodGet, "/plugins/"+bad.archiveName, ""); got.Status != http.StatusNotFound {
@@ -297,6 +302,24 @@ var (
 	// docsVariableName matches the name of a shell variable.
 	docsVariableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*`)
 )
+
+// docsJSONBlock returns the text of the json code block number n (from 0) of
+// the docs page.
+func docsJSONBlock(t *testing.T, n int) string {
+	t.Helper()
+
+	raw, err := os.ReadFile("../" + pluginDocsPage)
+	if err != nil {
+		t.Fatalf("read %s: %v", pluginDocsPage, err)
+	}
+
+	blocks := regexp.MustCompile("(?s)```json\n(.*?)```").FindAllStringSubmatch(string(raw), -1)
+	if len(blocks) != 2 {
+		t.Fatalf("%s holds %d json blocks, want 2", pluginDocsPage, len(blocks))
+	}
+
+	return strings.TrimSpace(blocks[n][1])
+}
 
 // TestPulumiPluginDocsCommands runs each command of the docs page against the
 // test server. The test parses each curl command and sends its request as
@@ -456,10 +479,24 @@ func (r *docsRun) upload(t *testing.T, req curlRequest) {
 
 	var doc struct {
 		Upload string `json:"upload"`
+		SHA256 string `json:"sha256"`
+		Size   *int64 `json:"size"`
 	}
 
-	if err := json.Unmarshal(body, &doc); err != nil || doc.Upload == "" {
+	if err := json.Unmarshal(body, &doc); err != nil || doc.Upload == "" || doc.SHA256 == "" || doc.Size == nil {
 		t.Fatalf("the upload answer for %s %q: %v", name, body, err)
+	}
+
+	// The page prints the three fields of this answer.
+	var shown map[string]any
+	if err := json.Unmarshal([]byte(docsJSONBlock(t, 0)), &shown); err != nil {
+		t.Fatalf("the upload answer on %s: %v", pluginDocsPage, err)
+	}
+
+	for _, field := range []string{"upload", "sha256", "size"} {
+		if _, ok := shown[field]; !ok || len(shown) != 3 {
+			t.Fatalf("the upload answer on %s has %v, want the fields upload, sha256 and size", pluginDocsPage, shown)
+		}
 	}
 
 	r.uploads[name] = doc.Upload

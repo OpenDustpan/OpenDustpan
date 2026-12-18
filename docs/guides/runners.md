@@ -5,6 +5,8 @@ bounds of a sweep report, and what each refusal means. It covers the runner
 protocol for sweeps: a runner polls a sweep, claims it, then sends its report
 to `PUT /runner/v1/session/sweep-report`.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 The examples use a token in `$TOKEN`, the host `dustpan.example.com` and the
 namespace `acme`. The token needs the actions `namespace:read-runners` and
 `namespace:manage-runners` on the namespace. The

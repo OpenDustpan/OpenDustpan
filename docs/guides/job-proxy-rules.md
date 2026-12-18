@@ -3,6 +3,8 @@
 This guide shows how to save the proxy rules of a namespace and of a unit,
 how to read them, and how to see the rules that a job gets.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 A proxy rule says which outbound connection a job can make. A set holds the
 rules of one scope. A namespace has one set, and each unit has one set. A job
 gets the rules of the namespace first and the rules of the unit after them.

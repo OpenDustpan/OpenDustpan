@@ -5,6 +5,8 @@ ships today for the isolation of a job that has proxy rules, which rights the
 runner host needs for the proxy, and what the reason `network-not-isolated`
 in a job log means.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 No sandbox applies the route yet. The platform has the route plan, the job
 proxy mode of the launcher and the isolation probe, but no isolation kind sets
 the route or drops the other packets. A job with proxy rules is not isolated
