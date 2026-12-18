@@ -413,6 +413,10 @@ session that a sign-in started while the change ran.
 | `password.requireLettersAndDigits` | `false` | `true`, `false` | from `true` to `false` |
 | `password.resetLifetime` | `1h0m0s` | 10 minutes to 24 hours, as a Go duration | a longer value |
 
+A change of `signIn.localPassword.enabled` to `"false"` gets 400 with the code
+`local-user.no-sign-in-path` when the installation has no identity provider.
+Add an identity provider first.
+
 `password.minLength` is a JSON number, for example `{"password.minLength": 20}`.
 The other values are JSON strings or booleans as the table shows. The
 settings resource (`GET /api/dustpan/v1/settings`) shows the effective value

@@ -452,6 +452,12 @@ func (h *Handler) writeSettingsPatch(
 		return
 	}
 
+	if lockErr := h.checkLocalPasswordLockout(ctx, scope, patch); lockErr != nil {
+		h.refuseSettings(w, r, p, obj, lockErr)
+
+		return
+	}
+
 	res, err := h.applySettings(r, p, obj, patch, revision)
 	if err != nil {
 		h.refuseSettings(w, r, p, obj, err)
@@ -613,7 +619,7 @@ func (h *Handler) refuseSettings(
 		outcome := audit.OutcomeFailure
 		reason := ""
 
-		if isIPAllowlistLockout(err) {
+		if isSettingsLockout(err) {
 			// The server refused the change on a rule, so the entry says denied
 			// and names the rule by its error code.
 			outcome = audit.OutcomeDenied
