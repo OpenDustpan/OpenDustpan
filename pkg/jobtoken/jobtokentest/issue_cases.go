@@ -58,6 +58,10 @@ func issueCases() []suiteCase {
 			test: testDuplicateMissingStarterRecord,
 		},
 		{name: "issue with a starter that is not the job starter returns invalid", test: testStarterMismatch},
+		{
+			name: "a principal made again with the subject of the job starter is not the job starter",
+			test: testRecreatedStarterSubject,
+		},
 		{name: "issue for a job that does not exist returns not found", test: testMissingJob},
 		{name: "issue for a claim operation that does not exist returns not found", test: testMissingClaim},
 		{name: "issue with an invalid token returns invalid", test: testInvalidToken},
@@ -479,6 +483,46 @@ func testDeletedStarter(t *testing.T, h Harness) {
 	next := liveToken(t, unit, starter, j.ID, op)
 	if err := tryIssue(t, h, next, fence); !errors.Is(err, jobtoken.ErrNotLive) {
 		t.Fatalf("Issue with a deleted starter = %v, want ErrNotLive", err)
+	}
+}
+
+// testRecreatedStarterSubject proves that the job names its starter by the
+// stable ID of the principal. A person deletes the starter and makes a new
+// principal with the same subject. The new principal is not the starter of the
+// job: Issue refuses its token, and a record that was written for it reads as
+// not found.
+func testRecreatedStarterSubject(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := h.Namespace(t, "acme")
+	unit := h.Unit(t, "acme", "pulumi", "web/prod")
+	first := h.Principal(t, "alice")
+	op := liveOperation("op-recreated-subject")
+	j := h.Job(t, unit, first, op)
+
+	h.Delete(t, first)
+
+	second := h.Principal(t, "alice")
+	if second.ID == first.ID {
+		t.Fatalf("the principal made again has the ID %q of the deleted principal", first.ID)
+	}
+
+	tok := liveToken(t, unit, second, j.ID, op)
+	if err := tryIssue(t, h, tok, fence); !errors.Is(err, jobtoken.ErrInvalid) {
+		t.Fatalf("Issue for a principal made again with the subject of the starter = %v, want ErrInvalid", err)
+	}
+
+	wantNothing(t, h, tok.Digest, fence.Namespace)
+
+	// A row that arrives with no check, as a restore writes it, is no use
+	// either: the read resolves the job starter by its ID, and no live
+	// principal has it.
+	raw := liveToken(t, unit, second, j.ID, op)
+
+	h.WriteRaw(t, raw)
+
+	if _, err := h.Store.GetByDigest(t.Context(), raw.Digest); !errors.Is(err, jobtoken.ErrNotFound) {
+		t.Fatalf("GetByDigest of a record of a principal made again = %v, want ErrNotFound", err)
 	}
 }
 

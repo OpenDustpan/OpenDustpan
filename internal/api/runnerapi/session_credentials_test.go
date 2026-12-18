@@ -151,7 +151,7 @@ func newTokenEnvOn(
 
 	unit := unitOf(t, e.store, e.fence, "network")
 	ada := newStarter(t, e.store, "ada")
-	j := dispatchCredentialsJob(t, e, pool, unit, timeout)
+	j := dispatchCredentialsJob(t, e, credentialsJob{pool: pool, unit: unit, timeout: timeout, starterID: ada.ID})
 
 	work := r.poll(2 * time.Second)
 	if work == nil {
@@ -337,13 +337,23 @@ func newStarter(t *testing.T, s stores, subject string) principal.Principal {
 	return p
 }
 
+// credentialsJob describes the job that dispatchCredentialsJob stores: its pool,
+// its unit, the timeout of its tool step (zero takes the default) and the stable
+// ID of its starter.
+type credentialsJob struct {
+	pool      string
+	unit      identity.Object
+	timeout   time.Duration
+	starterID string
+}
+
 // dispatchCredentialsJob stores a plan job of the pool on unit, with one tool
 // step of the length timeout (zero takes the default) and the starter ada,
 // dispatched as the durable operation of its phase.
-func dispatchCredentialsJob(
-	t *testing.T, e *env, pool string, unit identity.Object, timeout time.Duration,
-) job.Job {
+func dispatchCredentialsJob(t *testing.T, e *env, in credentialsJob) job.Job {
 	t.Helper()
+
+	pool, unit, timeout, starterID := in.pool, in.unit, in.timeout, in.starterID
 
 	j := job.Job{
 		ID:          job.ID(ident.NewID(job.IDPrefix)),
@@ -371,6 +381,7 @@ func dispatchCredentialsJob(
 		}},
 		Current:        0,
 		StartedBy:      "ada",
+		StartedByID:    starterID,
 		Source:         job.SourceAPI,
 		Agent:          "",
 		AgentMode:      "",
@@ -563,7 +574,7 @@ func TestClaimAnswerHoldsNoJobToken(t *testing.T) {
 
 	// A second job of the same pool waits for its claim. The next poll
 	// claims it, so the answer of that poll is a claim answer.
-	dispatchCredentialsJob(t, s.env, s.pool, s.unit, 0)
+	dispatchCredentialsJob(t, s.env, credentialsJob{pool: s.pool, unit: s.unit, timeout: 0, starterID: s.starter.ID})
 
 	status, body := s.runner.call(protocol.PathPoll, protocol.PollRequest{
 		Wait: protocol.FromStd(0), AssignmentVersion: runner.AssignmentVersion,
@@ -852,6 +863,92 @@ func TestSessionCredentialsNoUnitID(t *testing.T) {
 	}
 
 	checkDenial(t, denied[0], s.l.id, string(s.job.ID), "no-unit")
+}
+
+// TestSessionCredentialsStarterRecreated proves that a principal that someone
+// made again with the subject of the starter is not the starter. The job names
+// its starter by ID, so the new principal gets no token for the job, even when
+// it holds the grant that the deleted starter held.
+func TestSessionCredentialsStarterRecreated(t *testing.T) {
+	t.Parallel()
+
+	s := newTokenEnv(t, 0, 0)
+	s.launch()
+
+	records, ok := s.store.namespaces.(principal.Store)
+	if !ok {
+		t.Fatal("the store keeps no records of principals")
+	}
+
+	entry := storetest.ServerChange(s.clock.now().UTC(), principal.Ref(s.starter.ID))
+	if err := records.DeletePrincipal(t.Context(), s.starter.ID, entry); err != nil {
+		t.Fatalf("delete the starter: %v", err)
+	}
+
+	again := newStarter(t, s.store, "ada")
+	if again.ID == s.starter.ID {
+		t.Fatalf("the principal made again has the ID %q of the deleted starter", again.ID)
+	}
+
+	status, body := s.ask("plan")
+	if status != http.StatusNotFound {
+		t.Fatalf("credentials for a principal made again with the subject = %d %s, want 404", status, body)
+	}
+
+	if len(issuedEntries(t, s)) != 0 {
+		t.Fatal("a principal made again with the subject of the starter got a token")
+	}
+
+	denied := refusedEntries(t, s)
+	if len(denied) != 1 {
+		t.Fatalf("the refusal wrote %d denial entries, want 1", len(denied))
+	}
+
+	checkDenial(t, denied[0], s.l.id, string(s.job.ID), "starter-gone")
+}
+
+// foreignStarters is a store of principal records that answers each read with
+// the record of another principal, as a damaged store or a bad join would.
+type foreignStarters struct {
+	other principal.Principal
+}
+
+func (f foreignStarters) GetPrincipal(context.Context, string) (principal.Principal, error) {
+	return f.other, nil
+}
+
+// TestSessionCredentialsStarterRecordOfAnother proves that the handler checks
+// the ID of the record that the store returned. The store answers with the
+// record of a principal that did not start the job, and the handler issues no
+// token. This is a layer of its own: it holds when the store and the token
+// store fail to check the starter.
+func TestSessionCredentialsStarterRecordOfAnother(t *testing.T) {
+	t.Parallel()
+
+	var other principal.Principal
+
+	other.ID = "prn-not-the-starter"
+	other.Subject = "ada"
+	other.Kind = principal.KindPerson
+
+	s := newTokenEnv(t, 0, 0, func(cfg *runnerapi.Config) { cfg.Starters = foreignStarters{other: other} })
+	s.launch()
+
+	status, body := s.ask("plan")
+	if status != http.StatusNotFound {
+		t.Fatalf("credentials with the record of another principal = %d %s, want 404", status, body)
+	}
+
+	if len(issuedEntries(t, s)) != 0 {
+		t.Fatal("the record of another principal got a token")
+	}
+
+	denied := refusedEntries(t, s)
+	if len(denied) != 1 {
+		t.Fatalf("the refusal wrote %d denial entries, want 1", len(denied))
+	}
+
+	checkDenial(t, denied[0], s.l.id, string(s.job.ID), "starter-gone")
 }
 
 // TestSessionCredentialsStarterGone proves that a starter that lost its

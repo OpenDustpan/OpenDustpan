@@ -548,6 +548,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 			},
 		},
 		StateChangedAt: time.Time{},
+		StartedByID:    "",
 	}
 }
 

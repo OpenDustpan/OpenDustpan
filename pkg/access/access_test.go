@@ -1021,6 +1021,7 @@ func redactJobOn(unit identity.Object) job.Job {
 		Current: 0, StartedBy: "someone", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil,
 		Trigger: nil, Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "",
 		RequestHash: "", Version: 1, CreatedAt: time.Time{}, UpdatedAt: time.Time{}, StateChangedAt: time.Time{},
+		StartedByID: "",
 	}
 }
 

@@ -84,7 +84,8 @@ func awaitingWriteBackJob(
 			Delivery: job.DeliveryDirectPush, Defaulted: nil,
 			RefProtected: false,
 		},
-		Phases: make([]job.Phase, len(phases)),
+		Phases:      make([]job.Phase, len(phases)),
+		StartedByID: "",
 	}
 
 	for i, kind := range phases {
