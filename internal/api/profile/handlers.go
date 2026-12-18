@@ -533,14 +533,14 @@ func (h *Handler) listRevisions(w http.ResponseWriter, r *http.Request, p identi
 
 	resp := listRevisionsResponse{Revisions: make([]revisionEntry, 0, len(revs)), NextPageToken: ""}
 
-	for i, rev := range revs {
+	for i := range revs {
 		if i == size {
 			resp.NextPageToken = strconv.Itoa(revs[i-1].Number)
 
 			break
 		}
 
-		resp.Revisions = append(resp.Revisions, toRevision(rev))
+		resp.Revisions = append(resp.Revisions, toRevision(revs[i]))
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, resp)

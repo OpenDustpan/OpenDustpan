@@ -1120,6 +1120,13 @@ type ProfileOpenSession struct {
 	ExpiresAtMs   int64
 }
 
+type ProfileReference struct {
+	NamespaceID string
+	ProfileID   string
+	Number      int64
+	TargetID    string
+}
+
 type ProfileRevision struct {
 	NamespaceID    string
 	ProfileID      string

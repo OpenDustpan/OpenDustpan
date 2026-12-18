@@ -1247,6 +1247,14 @@ CREATE TABLE profile_open_sessions (
     CONSTRAINT profile_open_sessions_sealed_check CHECK ((length(sealed) > 0))
 );
 
+CREATE TABLE profile_references (
+    namespace_id text NOT NULL,
+    profile_id text NOT NULL,
+    number bigint NOT NULL,
+    target_id text NOT NULL,
+    CONSTRAINT profile_references_check CHECK ((target_id <> profile_id))
+);
+
 CREATE TABLE profile_revisions (
     namespace_id text NOT NULL,
     profile_id text NOT NULL,
@@ -2358,6 +2366,9 @@ ALTER TABLE ONLY principals
 ALTER TABLE ONLY profile_open_sessions
     ADD CONSTRAINT profile_open_sessions_pkey PRIMARY KEY (namespace_id, id);
 
+ALTER TABLE ONLY profile_references
+    ADD CONSTRAINT profile_references_pkey PRIMARY KEY (namespace_id, profile_id, number, target_id);
+
 ALTER TABLE ONLY profile_revisions
     ADD CONSTRAINT profile_revisions_pkey PRIMARY KEY (namespace_id, profile_id, number);
 
@@ -2726,6 +2737,8 @@ CREATE UNIQUE INDEX principals_subject ON principals USING btree (subject COLLAT
 
 CREATE INDEX profile_open_sessions_expiry ON profile_open_sessions USING btree (expires_at_ms);
 
+CREATE INDEX profile_references_target ON profile_references USING btree (namespace_id, target_id);
+
 CREATE UNIQUE INDEX profiles_live_name ON profiles USING btree (namespace_id, name) WHERE (deleted_at_ms = 0);
 
 CREATE INDEX quota_requests_window ON quota_requests USING btree (namespace_id, blueprint, kind, scope, at_ms);
@@ -2959,6 +2972,12 @@ ALTER TABLE ONLY profile_open_sessions
 
 ALTER TABLE ONLY profile_open_sessions
     ADD CONSTRAINT profile_open_sessions_namespace_id_root_profile_id_fkey FOREIGN KEY (namespace_id, root_profile_id) REFERENCES profiles(namespace_id, id);
+
+ALTER TABLE ONLY profile_references
+    ADD CONSTRAINT profile_references_namespace_id_profile_id_number_fkey FOREIGN KEY (namespace_id, profile_id, number) REFERENCES profile_revisions(namespace_id, profile_id, number);
+
+ALTER TABLE ONLY profile_references
+    ADD CONSTRAINT profile_references_namespace_id_target_id_fkey FOREIGN KEY (namespace_id, target_id) REFERENCES profiles(namespace_id, id);
 
 ALTER TABLE ONLY profile_revisions
     ADD CONSTRAINT profile_revisions_namespace_id_profile_id_fkey FOREIGN KEY (namespace_id, profile_id) REFERENCES profiles(namespace_id, id);

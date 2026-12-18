@@ -71,6 +71,7 @@ func Run(t *testing.T, newStore Factory) {
 	}
 
 	runCases(t, newStore, cases)
+	runCases(t, newStore, referrerCases())
 
 	// The cases of the sessions run on a store that holds Sessions. A store
 	// with no Sessions skips them.
@@ -164,6 +165,7 @@ func newProfile(ns namespace.Name, name string) (profile.Profile, profile.Revisi
 	}
 	r := profile.Revision{
 		Profile: id, Number: 1, Document: []byte(doc), SHA256: sha(1), Author: subject, CreatedAt: epoch(), Reason: "",
+		Reads: nil,
 	}
 
 	return p, r
@@ -195,7 +197,7 @@ func nextRevision(p profile.Profile, text string) profile.Revision {
 
 	return profile.Revision{
 		Profile: p.ID, Number: n, Document: []byte(text), SHA256: sha(n), Author: otherSubject,
-		CreatedAt: epoch().Add(time.Second), Reason: "",
+		CreatedAt: epoch().Add(time.Second), Reason: "", Reads: nil,
 	}
 }
 
