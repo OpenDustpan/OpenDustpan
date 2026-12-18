@@ -440,9 +440,9 @@ and a second factor, then check the plan again before you approve.
 
 For a job confirmation, the requester can also use a recent SSO authentication.
 A confirmation still needs a step when the setting is off. Only the original
-requester can give it. A job without a stored requester ID cannot take a
-confirmation. The audit entry
-of a successful step records `auth` and `authAt`. A window of zero currently
+requester can give either verdict. A rejection needs no fresh step.
+The server refuses both verdicts if the requester ID is missing or if a new
+account uses the same name. The audit entry of a successful step records `auth` and `authAt`. A window of zero currently
 refuses all steps on these routes.
 
 The composed plan and apply path is not available yet. The server starts plan

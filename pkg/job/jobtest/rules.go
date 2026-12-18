@@ -285,7 +285,8 @@ func testConfirmationStored(t *testing.T, h Harness) {
 	}
 
 	stored = apply(t, h, f, change(&stored, job.EventNeedApproval))
-	now := time.Now().UTC()
+	// Leave a second for clock skew between the test and the database.
+	now := time.Now().UTC().Add(-time.Second)
 
 	confirm := change(&stored, job.EventApproved)
 	confirm.Approval = &job.Approval{

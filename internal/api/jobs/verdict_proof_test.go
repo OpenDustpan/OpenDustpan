@@ -50,6 +50,9 @@ func signedVerdict(
 	m.Session.ID, m.Session.PrincipalID, m.Session.Generation = "ses-1", "prn-1", 2
 	m.Session.CreatedAt, m.Session.AuthTime = now.Add(-tc.age), now.Add(-tc.age)
 	m.Owner.ID, m.Owner.Subject, m.Owner.Kind = "prn-1", "ada", principal.KindPerson
+	if tc.name == "former owner" {
+		m.Session.PrincipalID, m.Owner.ID = "prn-old", "prn-old"
+	}
 	m.Generation, m.Policy = 2, session.DefaultPolicy()
 	claims := sessionauth.ClaimsOf(m.Session, tc.method, m.Session.CreatedAt)
 	editProof(tc.name, &claims, &m)
@@ -497,4 +500,31 @@ func TestConfirmationBindsStarterID(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRejectConfirmationBindsSessionOwnerWithoutStep(t *testing.T) {
+	t.Parallel()
+	req, v, checker := signedVerdict(
+		t,
+		proofCase{"former owner", sessionauth.SignInPassword, time.Minute, ""},
+		confirmURL(testJob),
+		`{"verdict":"reject"}`,
+	)
+	svc := newActionsRig(t).svc
+	r := proofRig(t, nil, identity.KindPerson, func(cfg *jobsapi.Config) {
+		cfg.Starter, cfg.Sessions, cfg.Now = svc, checker, v.Now
+	})
+	rec := httptest.NewRecorder()
+	r.h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || len(svc.confirmed()) != 0 || rec.Header().Get("ETag") != "" ||
+		len(r.entries.entries) != 1 {
+		t.Fatal("want one denial before rejection")
+	}
+	errcodetest.CheckAnswer(
+		t,
+		errcodetest.ShapeCamelCase,
+		rec.Code,
+		rec.Body.Bytes(),
+		errcodetest.Want{Code: errcode.AccessDenied, Args: nil, RequestBody: nil},
+	)
 }

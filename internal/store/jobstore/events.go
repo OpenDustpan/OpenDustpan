@@ -102,11 +102,8 @@ func checkDestroyProof(j *job.Job, ap *job.Approval, rules writeRules) error {
 		return err
 	}
 
-	// Defense in depth: the handler and service check the requester too.
-	// A rejection needs no step, but the starter must still own the subject.
-	if ap.Gate == job.GateConfirmation && ap.Verdict == job.VerdictReject &&
-		(!rules.approverFound || rules.approverKind != identity.KindPerson || ap.Agent != "" || !requesterConfirmation(j, ap)) {
-		return job.ErrNotRequester
+	if err := checkRejection(j, ap, rules); err != nil {
+		return err
 	}
 	if (j.Spec.Operation != job.OperationDestroy && ap.Gate != job.GateConfirmation) ||
 		ap.Verdict == job.VerdictReject {
@@ -121,6 +118,16 @@ func checkDestroyProof(j *job.Job, ap *job.Approval, rules writeRules) error {
 	}
 
 	return checkSignature(j, ap, rules)
+}
+
+func checkRejection(j *job.Job, ap *job.Approval, rules writeRules) error {
+	// Defense in depth: the handler and service check the requester too.
+	// A rejection needs no step, but the starter must still own the subject.
+	if ap.Gate == job.GateConfirmation && ap.Verdict == job.VerdictReject &&
+		(!rules.approverFound || rules.approverKind != identity.KindPerson || ap.Agent != "" || !requesterConfirmation(j, ap)) {
+		return job.ErrNotRequester
+	}
+	return nil
 }
 
 func checkSignature(j *job.Job, ap *job.Approval, rules writeRules) error {
@@ -186,9 +193,9 @@ func requesterConfirmation(j *job.Job, ap *job.Approval) bool {
 // expired before the signature write at now.
 func checkProofAge(ap *job.Approval, now time.Time) error {
 	// The database clock has millisecond precision, as the stored times do.
-	at, proof, current := ap.At.UnixMilli(), ap.AuthAt.UnixMilli(), now.UnixMilli()
-	if ap.AuthAt.IsZero() || proof > at || proof > current || at > current ||
-		current-proof > job.ConfirmFreshness.Milliseconds() {
+	atMs, proofMs, currentMs := ap.At.UnixMilli(), ap.AuthAt.UnixMilli(), now.UnixMilli()
+	if ap.AuthAt.IsZero() || proofMs > atMs || proofMs > currentMs || atMs > currentMs ||
+		currentMs-proofMs > job.ConfirmFreshness.Milliseconds() {
 		return job.ErrAuthStale
 	}
 

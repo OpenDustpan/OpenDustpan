@@ -322,7 +322,14 @@ func (h *Handler) resolveNamespace(r *http.Request) (target, error) {
 
 	var noJob job.Job
 
-	return target{sessionOwner: nil, proof: nil, ns: ns, job: noJob, obj: identity.NamespaceObject(ns.Name), damaged: false}, nil
+	return target{
+		sessionOwner: nil,
+		proof:        nil,
+		ns:           ns,
+		job:          noJob,
+		obj:          identity.NamespaceObject(ns.Name),
+		damaged:      false,
+	}, nil
 }
 
 // resolveJob finds the namespace of the path and the job of the path in it.

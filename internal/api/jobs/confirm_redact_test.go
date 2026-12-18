@@ -320,7 +320,12 @@ func TestJobActionRoutesConfirmRejectNeedsTheRequester(t *testing.T) {
 		body  string
 		holds []string
 	}{
-		{"rejection by a new principal with the same subject", func(j *job.Job) { j.StartedByID = "old" }, reject, holdsBoth()},
+		{
+			"rejection by a new principal with the same subject",
+			func(j *job.Job) { j.StartedByID = "old" },
+			reject,
+			holdsBoth(),
+		},
 		{"rejection without a starter ID", func(j *job.Job) { j.StartedByID = "" }, reject, holdsBoth()},
 		{"rejection by another person", startedByAlice, reject, holdsBoth()},
 		{"rejection by another person who holds job:cancel", startedByAlice, reject, append(holdsBoth(), cancelHold)},
@@ -342,8 +347,8 @@ func TestJobActionRoutesConfirmRejectNeedsTheRequester(t *testing.T) {
 			errcodetest.CheckAnswer(t, errcodetest.ShapeCamelCase, rec.Code, rec.Body.Bytes(),
 				errcodetest.Want{Code: errcode.AccessDenied, Args: nil, RequestBody: nil})
 
-			if len(r.svc.confirmed()) != 0 {
-				t.Error("a refused verdict called the service")
+			if len(r.svc.confirmed()) != 0 || rec.Header().Get("ETag") != "" || rec.Header().Get("Location") != "" {
+				t.Error("a refused verdict called the service or returned job metadata")
 			}
 
 			checkConfirmDenied(t, r)

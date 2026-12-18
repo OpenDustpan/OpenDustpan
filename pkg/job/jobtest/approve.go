@@ -31,6 +31,7 @@ func approveCases() []suiteCase {
 		},
 		{"approval: a write on an older version is ErrConflict and records nothing", testApprovalConflict},
 		{"approval: a dispatch refuses an approval bound to another plan", testApprovalOtherPlan},
+		{"approval: only the requester can reject a destroy confirmation without a step", testRejectConfirmation},
 		{"approval: a destroy confirmation refuses a replacement starter", testReplacedStarter},
 		{"approval: a destroy confirmation accepts SSO only for the requester", testDestroyConfirmation},
 		{"approval: a destroy needs fresh proof in the write transaction", testDestroyApprovalFresh},
@@ -289,7 +290,9 @@ func verdict(j *job.Job, subject string, v job.Verdict, ev job.Event) job.Change
 	c := change(j, ev)
 	c.Approval = &job.Approval{
 		Gate: job.GateApproval, For: []string{""}, Subject: subject, Agent: "", Verdict: v, Comment: "ok", Plan: nil,
-		At: time.Now().UTC(), Auth: "", AuthAt: time.Time{},
+		// The database can run on a different clock. Leave a second
+		// between the verdict and the write in the proof tests.
+		At: time.Now().UTC().Add(-time.Second), Auth: "", AuthAt: time.Time{},
 	}
 
 	if v == job.VerdictApprove {
@@ -684,5 +687,26 @@ func testReplacedStarter(t *testing.T, h Harness) {
 	got, err := h.Jobs.Get(t.Context(), j.ID)
 	if err != nil || got.Version != j.Version || len(got.Phases[1].Approvals) != 0 {
 		t.Fatal("refusal changed the job")
+	}
+}
+
+func testRejectConfirmation(t *testing.T, h Harness) {
+	t.Helper()
+	f := setUp(t, h)
+	if err := h.Domain.CreatePrincipal(t.Context(), "al", identity.KindPerson); err != nil {
+		t.Fatal(err)
+	}
+	j := waitingForStarter(
+		t,
+		h,
+		f,
+		approvalSpec{op: job.OperationDestroy, key: "", gates: []job.Gate{job.ConfirmationGate(true)}},
+		starterIDOf(t, h),
+	)
+	c := verdict(&j, j.StartedBy, job.VerdictReject, job.EventRejected)
+	c.Approval.Gate, c.Approval.For = job.GateConfirmation, nil
+	got := apply(t, h, f, c)
+	if got.State != job.StateRejected || len(got.Phases[1].Approvals) != 1 {
+		t.Fatal("missing requester rejection")
 	}
 }

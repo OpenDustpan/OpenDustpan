@@ -1288,9 +1288,8 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 // checkDestroyProof checks the approval of a destroy. kind is the kind of the
 // approver, or the zero kind when its principal row is missing.
 func checkDestroyProof(j *job.Job, ap *job.Approval, kind identity.Kind, now time.Time) error {
-	if ap != nil && ap.Gate == job.GateConfirmation && ap.Verdict == job.VerdictReject &&
-		(kind != identity.KindPerson || ap.Agent != "" || ap.Subject != j.StartedBy || j.StartedByID != "prn-"+ap.Subject) {
-		return job.ErrNotRequester
+	if err := checkRejection(j, ap, kind); err != nil {
+		return err
 	}
 	if ap == nil || (j.Spec.Operation != job.OperationDestroy && ap.Gate != job.GateConfirmation) ||
 		ap.Verdict == job.VerdictReject {
@@ -1307,6 +1306,14 @@ func checkDestroyProof(j *job.Job, ap *job.Approval, kind identity.Kind, now tim
 	// Defense in depth: the handler and service check the verdict too.
 	// Keep this check so that a direct store caller cannot skip it.
 	return checkSignature(j, ap, now)
+}
+
+func checkRejection(j *job.Job, ap *job.Approval, kind identity.Kind) error {
+	if ap != nil && ap.Gate == job.GateConfirmation && ap.Verdict == job.VerdictReject &&
+		(kind != identity.KindPerson || ap.Agent != "" || ap.Subject != j.StartedBy || j.StartedByID != "prn-"+ap.Subject) {
+		return job.ErrNotRequester
+	}
+	return nil
 }
 
 func checkSignature(j *job.Job, ap *job.Approval, now time.Time) error {

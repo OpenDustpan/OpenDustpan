@@ -86,7 +86,7 @@ func (h *Handler) confirmJob(w http.ResponseWriter, r *http.Request, p identity.
 	actor := h.verdictActor(ctx, p, t, verdict, confirmationStep)
 	// Defense in depth: the service and store check the current principal.
 	// A new owner of the same subject cannot use this session to confirm.
-	if actor.ConfirmAuth.Valid() && (t.proof == nil || t.job.StartedByID == "" || t.proof.owner != t.job.StartedByID) {
+	if actor.ConfirmAuth.Valid() && !ownsStep(t) {
 		h.recordConfirmRefusal(r, p, t, job.ErrNotRequester)
 		h.writeError(ctx, w, job.ErrNotRequester)
 		return
@@ -113,7 +113,11 @@ func (h *Handler) confirmJob(w http.ResponseWriter, r *http.Request, p identity.
 	h.answerStartedJob(ctx, w, http.StatusCreated, &j)
 }
 
-// refuseNotRequester returns job.ErrNotRequester when p did not start j. An empty
+func ownsStep(t *target) bool {
+	return t.proof != nil && t.job.StartedByID != "" && t.proof.owner == t.job.StartedByID
+}
+
+// refuseNotRequester returns job.ErrNotRequester when p did not start the job. An empty
 // starter matches no one, also a principal with an empty subject.
 func (h *Handler) refuseNotRequester(r *http.Request, p identity.Principal, t *target) error {
 	if h.principals == nil {
@@ -123,10 +127,10 @@ func (h *Handler) refuseNotRequester(r *http.Request, p identity.Principal, t *t
 	if err != nil || (t.sessionOwner != nil && *t.sessionOwner != id) {
 		return job.ErrNotRequester
 	}
-	return checkRequester(p, id, &t.job)
+	return matchRequester(p, id, &t.job)
 }
 
-func checkRequester(p identity.Principal, id string, j *job.Job) error {
+func matchRequester(p identity.Principal, id string, j *job.Job) error {
 	if id == "" || id != j.StartedByID || j.StartedBy == "" || p.Subject != j.StartedBy {
 		return fmt.Errorf("%w: only the person who started the job can confirm or reject it", job.ErrNotRequester)
 	}
