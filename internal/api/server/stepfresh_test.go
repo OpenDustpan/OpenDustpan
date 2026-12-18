@@ -96,9 +96,10 @@ func stepAnswer(t *testing.T, f accessFixture, cookie *http.Cookie, csrf, access
 	req.AddCookie(cookie)
 
 	if access != "" {
-		//nolint:gosec // G124: a request cookie of a test.
-		value := &http.Cookie{Name: session.AccessCookie, Value: access}
-		req.AddCookie(value)
+		req.AddCookie(&http.Cookie{
+			Name: session.AccessCookie, Value: access, Secure: true, HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+		})
 	}
 
 	req.Header.Set(apiserver.CSRFHeader, csrf)

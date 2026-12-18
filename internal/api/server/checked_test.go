@@ -45,9 +45,10 @@ func (h testHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if _, noAccess := r.Cookie(session.AccessCookie); noAccess != nil && sess != nil && h.jar != nil {
 		if value, ok := h.jar.get(sess.Value); ok {
-			//nolint:gosec // G124: a request cookie of a test.
-			access := &http.Cookie{Name: session.AccessCookie, Value: value}
-			r.AddCookie(access)
+			r.AddCookie(&http.Cookie{
+				Name: session.AccessCookie, Value: value, Secure: true, HttpOnly: true,
+				SameSite: http.SameSiteStrictMode,
+			})
 		}
 	}
 
