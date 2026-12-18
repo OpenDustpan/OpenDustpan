@@ -588,7 +588,13 @@ func completionClaim(
 		return durable.Claim{}, nil, err
 	}
 
-	if c.Claim.ExpiresAt.UnixMilli() <= now {
+	// The stored lease is the lease that holds the claim. The copy of the
+	// caller is a copy: a caller that presents a fresh copy of a lease that
+	// ended in the store must not complete the sweep. The check of the copy
+	// stays too, so that a caller with no expiry in its claim is refused.
+	// Defense in depth: endClaim checks the stored lease again; this check does
+	// not rely on it.
+	if !op.ClaimExpiresAtMs.Valid || op.ClaimExpiresAtMs.Int64 <= now || c.Claim.ExpiresAt.UnixMilli() <= now {
 		return durable.Claim{}, nil, fmt.Errorf("%w: the claim expired", durable.ErrClaimLost)
 	}
 

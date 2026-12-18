@@ -1007,8 +1007,9 @@ func (m *mem) CompleteScan(
 		return unmanaged.Scan{}, durable.ErrClaimLost
 	}
 
-	// A claim that expired, or that has no expiry, is lost.
-	if !c.Claim.ExpiresAt.After(m.clock()) {
+	// A claim that expired, or that has no expiry, is lost. The stored lease
+	// holds the claim: a fresh copy of a lease that ended is lost too.
+	if m.scanClaimExpired(ck, c.Claim) {
 		return unmanaged.Scan{}, durable.ErrClaimLost
 	}
 
@@ -1055,6 +1056,12 @@ func (m *mem) liveScanClaim(ck string, got durable.Claim) bool {
 	// Authorization at the point of use: the claim must name the operation of
 	// this sweep, not another operation that happens to hold the same token.
 	return got.Operation == claim.Operation
+}
+
+// scanClaimExpired reports whether the claim got, or the stored claim ck, has
+// no expiry after the clock.
+func (m *mem) scanClaimExpired(ck string, got durable.Claim) bool {
+	return !got.ExpiresAt.After(m.clock()) || !m.scanClaims[ck].ExpiresAt.After(m.clock())
 }
 
 // applyScanUpdate writes the parts of u that are set to s.
@@ -1314,6 +1321,22 @@ func (m *mem) extendClaim(_ *testing.T, c durable.Claim) error {
 	return durable.ErrClaimLost
 }
 
+// claimScan claims the sweep id of ns with the lease.
+func (m *mem) claimScan(ns namespace.Name, id string, lease time.Duration) durable.Claim {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	c := durable.Claim{
+		Operation: durable.ID(id), Owner: "runner-1", Token: int64(m.next + 1),
+		ExpiresAt: m.clock().Add(lease),
+	}
+	m.next++
+	m.scanClaims[scanClaimKey(ns, id)] = c
+	m.opStates[c.Operation] = durable.StateRunning
+
+	return c
+}
+
 func TestMem(t *testing.T) {
 	t.Parallel()
 
@@ -1342,17 +1365,10 @@ func TestMem(t *testing.T) {
 				return namespace.Fence{Namespace: ns, FailoverVersion: 1}
 			},
 			ClaimScan: func(_ *testing.T, ns namespace.Name, id string) durable.Claim {
-				m.mu.Lock()
-				defer m.mu.Unlock()
-				c := durable.Claim{
-					Operation: durable.ID(id), Owner: "runner-1", Token: int64(m.next + 1),
-					ExpiresAt: m.clock().Add(time.Hour),
-				}
-				m.next++
-				m.scanClaims[scanClaimKey(ns, id)] = c
-				m.opStates[c.Operation] = durable.StateRunning
-
-				return c
+				return m.claimScan(ns, id, time.Hour)
+			},
+			ClaimScanFor: func(_ *testing.T, ns namespace.Name, id string, lease time.Duration) durable.Claim {
+				return m.claimScan(ns, id, lease)
 			},
 			PurgeNamespace: func(_ *testing.T, name string) {
 				m.mu.Lock()
