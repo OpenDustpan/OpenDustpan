@@ -836,7 +836,7 @@ func sqliteAgentEmptiedTables() []sqliteBackupTable {
 		},
 		{
 			table:   "agent_probes",
-			columns: []string{"probe_id", "started_at_ms", "document_hash", "state"},
+			columns: []string{"probe_id", "started_at_ms", "document_hash", backupColState},
 		},
 	}
 }
