@@ -38,9 +38,9 @@ const (
 // redirect to another host, a proxy from the environment and an address that
 // the resolver answers at the dial.
 func NewClient(guard egress.DialGuard) *http.Client {
-	dialer := &net.Dialer{ //nolint:exhaustruct_v5 // The zero value of each other field is the default.
-		Timeout: dialTimeout, Control: guard.Control,
-	}
+	dialer := new(net.Dialer)
+	dialer.Timeout = dialTimeout
+	dialer.Control = guard.Control
 
 	return &http.Client{
 		Transport: &http.Transport{

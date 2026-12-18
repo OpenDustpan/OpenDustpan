@@ -18,6 +18,12 @@ import (
 // key.
 var errNoHMACKey = errors.New("the HMAC key of the installation is missing")
 
+// ConnectedModel is the model of a connection. It holds the adapter that the
+// format picked, and gives the port of ADR 121 through it.
+type ConnectedModel struct {
+	agent.Model
+}
+
 // ModelDeps is what NewModel needs besides the connection.
 type ModelDeps struct {
 	// Open reads the value of a secret item at the call.
@@ -44,9 +50,7 @@ type ModelDeps struct {
 // Defense in depth: the document is checked when an administrator saves it;
 // these checks stay so that a document that an older release stored, or a
 // rule that changed since, cannot reach a refused address.
-//
-//nolint:ireturn // The port: the format picks the adapter.
-func NewModel(spec agent.ConnectionSpec, deps ModelDeps) (agent.Model, error) {
+func NewModel(spec agent.ConnectionSpec, deps ModelDeps) (*ConnectedModel, error) {
 	settings := spec.Settings()
 
 	switch settings.Format {
@@ -85,7 +89,7 @@ func NewModel(spec agent.ConnectionSpec, deps ModelDeps) (agent.Model, error) {
 			return nil, fmt.Errorf("messages adapter: %w", err)
 		}
 
-		return m, nil
+		return &ConnectedModel{Model: m}, nil
 	}
 
 	m, err := chatcompletions.New(ep)
@@ -93,5 +97,5 @@ func NewModel(spec agent.ConnectionSpec, deps ModelDeps) (agent.Model, error) {
 		return nil, fmt.Errorf("chat completions adapter: %w", err)
 	}
 
-	return m, nil
+	return &ConnectedModel{Model: m}, nil
 }

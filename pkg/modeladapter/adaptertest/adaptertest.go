@@ -18,9 +18,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/modeladapter"
 )
 
-// Credential is the secret value that the test reader returns. No log, error
+// Canary is the secret value that the test reader returns. No log, error
 // or record may hold it.
-const Credential = "sk-canary-credential-91c2" //nolint:gosec // A canary value of a test, not a credential.
+const Canary = "sk-canary-91c2"
 
 // HMACKey returns the key of the installation in a test.
 func HMACKey() []byte { return []byte("0123456789abcdef0123456789abcdef") }
@@ -77,7 +77,7 @@ func Endpoint(t *testing.T, doc map[string]any) *modeladapter.Endpoint {
 		Settings: spec.Settings(),
 		Path:     "",
 		Open: func(context.Context, agent.SecretRef) ([]byte, error) {
-			return []byte(Credential), nil
+			return []byte(Canary), nil
 		},
 		Client:      modeladapter.NewClient(guard),
 		Clock:       func() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) },

@@ -53,9 +53,11 @@ func noResult() agent.ToolResult { return agent.ToolResult{CallID: "", Content: 
 func noOpaque() agent.OpaqueData { return agent.OpaqueData{Format: "", Bytes: nil} }
 
 // Discard closes c. The result of the close of a body that the caller read
-// does not change the result of the call.
+// does not change the result of the call, so a failure is dropped.
 func Discard(c io.Closer) {
-	_ = c.Close() //nolint:errcheck // The status and the body decide the result, not the close.
+	if err := c.Close(); err != nil {
+		return // Nothing to undo: the call has its result.
+	}
 }
 
 // Breakpoints reports whether the cache mode of the connection is

@@ -2,7 +2,6 @@ package messages
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,17 +13,18 @@ import (
 	"opendustpan.org/opendustpan/pkg/modeladapter"
 )
 
-// The names of the members below are the names of the format.
-
-func noUsage() usage {
-	return usage{InputTokens: 0, OutputTokens: 0, CacheReadTokens: 0, CacheWriteTokens: 0}
-}
+// The members of an answer are read by name from a modeladapter.Object. The
+// names are the names of the format.
 
 type usage struct {
-	InputTokens      int64 `json:"input_tokens"`                //nolint:tagliatelle // The name in the format.
-	OutputTokens     int64 `json:"output_tokens"`               //nolint:tagliatelle // The name in the format.
-	CacheReadTokens  int64 `json:"cache_read_input_tokens"`     //nolint:tagliatelle // The name in the format.
-	CacheWriteTokens int64 `json:"cache_creation_input_tokens"` //nolint:tagliatelle // The name in the format.
+	input, output, cacheRead, cacheWrite int64
+}
+
+func parseUsage(o modeladapter.Object) usage {
+	return usage{
+		input: o.Int("input_tokens"), output: o.Int("output_tokens"),
+		cacheRead: o.Int("cache_read_input_tokens"), cacheWrite: o.Int("cache_creation_input_tokens"),
+	}
 }
 
 type answer struct {
@@ -32,15 +32,6 @@ type answer struct {
 	blocks     []json.RawMessage
 	stopReason string
 	usage      usage
-}
-
-type wireAnswer struct {
-	Type       string            `json:"type"`
-	Model      string            `json:"model"`
-	Content    []json.RawMessage `json:"content"`
-	StopReason string            `json:"stop_reason"` //nolint:tagliatelle // The name in the format.
-	Usage      usage             `json:"usage"`
-	Error      json.RawMessage   `json:"error"`
 }
 
 func (a *Adapter) eventError(data []byte) error {
@@ -53,39 +44,28 @@ func (a *Adapter) readWhole(ctx context.Context, body io.ReadCloser) (answer, er
 		return answer{}, err
 	}
 
-	var w wireAnswer
-	if err := json.Unmarshal(data, &w); err != nil {
+	w := modeladapter.ParseObject(data)
+	if w == nil {
 		return answer{}, fmt.Errorf("%w: the answer does not parse", agent.ErrModelUnavailable)
 	}
 
-	if w.Type == "error" || (len(w.Error) > 0 && len(w.Content) == 0) {
+	blocks := w.List("content")
+
+	if w.String("type") == "error" || (w.Has("error") && len(blocks) == 0) {
 		return answer{}, a.eventError(data)
 	}
 
-	return answer{model: w.Model, blocks: w.Content, stopReason: w.StopReason, usage: w.Usage}, nil
-}
-
-type streamMessage struct {
-	Model string `json:"model"`
-	Usage usage  `json:"usage"`
-}
-
-// streamEvent holds the members of the events that the adapter reads.
-type streamEvent struct {
-	Type         string          `json:"type"`
-	Index        int             `json:"index"`
-	Error        json.RawMessage `json:"error"`
-	Message      streamMessage   `json:"message"`
-	ContentBlock map[string]any  `json:"content_block"` //nolint:tagliatelle // The name in the format.
-	Delta        map[string]any  `json:"delta"`
-	Usage        usage           `json:"usage"`
+	return answer{
+		model: w.String("model"), blocks: blocks, stopReason: w.String("stop_reason"),
+		usage: parseUsage(w.Object("usage")),
+	}, nil
 }
 
 // streamState is what the reader of a stream has built so far.
 type streamState struct {
 	ans     answer
 	blocks  map[int]map[string]any
-	partial map[int]*strings.Builder
+	partial map[int][]string
 	stopped bool
 }
 
@@ -99,9 +79,14 @@ func (a *Adapter) readStream(ctx context.Context, body io.ReadCloser) (answer, e
 	sc.Buffer(make([]byte, 0, modeladapter.StreamScanBytes), modeladapter.MaxBodyBytes)
 
 	st := &streamState{
-		ans:     answer{model: "", blocks: nil, stopReason: "", usage: noUsage()},
+		ans: answer{
+			model:      "",
+			blocks:     nil,
+			stopReason: "",
+			usage:      usage{input: 0, output: 0, cacheRead: 0, cacheWrite: 0},
+		},
 		blocks:  map[int]map[string]any{},
-		partial: map[int]*strings.Builder{},
+		partial: map[int][]string{},
 		stopped: false,
 	}
 
@@ -132,31 +117,36 @@ func (a *Adapter) readStream(ctx context.Context, body io.ReadCloser) (answer, e
 }
 
 func (a *Adapter) applyEvent(data []byte, st *streamState) error {
-	var ev streamEvent
-
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-
-	if err := dec.Decode(&ev); err != nil {
+	ev := modeladapter.ParseObject(data)
+	if ev == nil {
 		return fmt.Errorf("%w: a stream event does not parse", agent.ErrModelUnavailable)
 	}
 
-	switch ev.Type {
+	index := int(ev.Int("index"))
+
+	switch ev.String("type") {
 	case "error":
 		return a.eventError(data)
 	case "message_start":
-		st.ans.model = ev.Message.Model
-		st.ans.usage = ev.Message.Usage
+		msg := ev.Object("message")
+		st.ans.model = msg.String("model")
+		st.ans.usage = parseUsage(msg.Object("usage"))
 	case "content_block_start":
-		st.blocks[ev.Index] = ev.ContentBlock
+		blk, ok := modeladapter.DecodeNumbers(ev["content_block"])
+		if !ok {
+			return fmt.Errorf("%w: a block does not parse", agent.ErrModelUnavailable)
+		}
+
+		st.blocks[index] = blk
 	case "content_block_delta":
-		applyDelta(st, ev)
+		delta, _ := modeladapter.DecodeNumbers(ev["delta"])
+		applyDelta(st, index, delta)
 	case "message_delta":
-		if sr, ok := ev.Delta["stop_reason"].(string); ok {
+		if sr := ev.Object("delta").String("stop_reason"); sr != "" {
 			st.ans.stopReason = sr
 		}
 
-		mergeUsage(&st.ans.usage, ev.Usage)
+		mergeUsage(&st.ans.usage, parseUsage(ev.Object("usage")))
 	case "message_stop":
 		st.stopped = true
 	default:
@@ -177,12 +167,9 @@ func (st *streamState) finish() error {
 
 	for _, i := range indexes {
 		blk := st.blocks[i]
-		if blk == nil {
-			return fmt.Errorf("%w: a block has no start event", agent.ErrModelUnavailable)
-		}
 
-		if b, ok := st.partial[i]; ok && b.Len() > 0 {
-			blk["input"] = json.RawMessage(b.String())
+		if joined := strings.Join(st.partial[i], ""); joined != "" {
+			blk["input"] = json.RawMessage(joined)
 		}
 
 		raw, err := json.Marshal(blk)
@@ -197,44 +184,40 @@ func (st *streamState) finish() error {
 }
 
 func mergeUsage(dst *usage, src usage) {
-	if src.InputTokens > 0 {
-		dst.InputTokens = src.InputTokens
+	if src.input > 0 {
+		dst.input = src.input
 	}
 
-	if src.OutputTokens > 0 {
-		dst.OutputTokens = src.OutputTokens
+	if src.output > 0 {
+		dst.output = src.output
 	}
 
-	if src.CacheReadTokens > 0 {
-		dst.CacheReadTokens = src.CacheReadTokens
+	if src.cacheRead > 0 {
+		dst.cacheRead = src.cacheRead
 	}
 
-	if src.CacheWriteTokens > 0 {
-		dst.CacheWriteTokens = src.CacheWriteTokens
+	if src.cacheWrite > 0 {
+		dst.cacheWrite = src.cacheWrite
 	}
 }
 
 // applyDelta appends each string field of the delta, other than type, to the
 // field of the block with the same name. The partial JSON of a tool call
 // builds the input of the block.
-func applyDelta(st *streamState, ev streamEvent) {
-	blk, ok := st.blocks[ev.Index]
-	if !ok {
+func applyDelta(st *streamState, index int, delta map[string]any) {
+	blk := st.blocks[index]
+	if blk == nil {
 		return
 	}
 
-	for k, v := range ev.Delta {
+	for k, v := range delta {
 		text, isString := v.(string)
 		if !isString || k == modeladapter.KeyType {
 			continue
 		}
 
 		if k == "partial_json" {
-			if st.partial[ev.Index] == nil {
-				st.partial[ev.Index] = &strings.Builder{}
-			}
-
-			st.partial[ev.Index].WriteString(text) //nolint:gosec // A strings.Builder never fails.
+			st.partial[index] = append(st.partial[index], text)
 
 			continue
 		}

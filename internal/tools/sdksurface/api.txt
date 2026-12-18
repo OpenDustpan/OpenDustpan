@@ -1411,7 +1411,7 @@ const pkg/modeladapter.MaxBodyBytes untyped int = 4194304
 const pkg/modeladapter.MaxWait time.Duration = 300000000000
 const pkg/modeladapter.StatusEvent untyped int = 0
 const pkg/modeladapter.StreamScanBytes untyped int = 65536
-const pkg/modeladapter/adaptertest.Credential untyped string = "sk-canary-credential-91c2"
+const pkg/modeladapter/adaptertest.Canary untyped string = "sk-canary-91c2"
 const pkg/modeladapter/chatcompletions.Format untyped string = "chat-completions"
 const pkg/modeladapter/messages.Format untyped string = "messages"
 const pkg/modeladapter/ownedpath.FormatMessages untyped string = "messages"
@@ -3613,6 +3613,11 @@ func (pkg/mfa.Challenge).Validate() error
 func (pkg/mfa.Digest).String() string
 func (pkg/mfa.Passkey).Validate() error
 func (pkg/mfa.Pending).Validate() error
+func (pkg/modeladapter.Object).Has(name string) bool
+func (pkg/modeladapter.Object).Int(name string) int64
+func (pkg/modeladapter.Object).List(name string) []encoding/json.RawMessage
+func (pkg/modeladapter.Object).Object(name string) pkg/modeladapter.Object
+func (pkg/modeladapter.Object).String(name string) string
 func (pkg/namespace.Filter).Every() ([]pkg/namespace.Name, bool)
 func (pkg/namespace.Filter).Key() string
 func (pkg/namespace.Filter).Names() []pkg/namespace.Name
@@ -4115,7 +4120,7 @@ func pkg/dustpan.IsDevBuildVersion(version string) bool
 func pkg/dustpan.JobRetentionOf(opts ...pkg/dustpan.Option) pkg/history.RetentionSettings
 func pkg/dustpan.NewApprovalDirectories(groups pkg/gate.ApproverDirectory, store pkg/principal.Store) pkg/dustpan.ApprovalDirectories
 func pkg/dustpan.NewJobApprovalReaders(store pkg/principal.Store) pkg/dustpan.JobApprovalReaders
-func pkg/dustpan.NewModel(spec internal/agent.ConnectionSpec, deps pkg/dustpan.ModelDeps) (internal/agent.Model, error)
+func pkg/dustpan.NewModel(spec internal/agent.ConnectionSpec, deps pkg/dustpan.ModelDeps) (*pkg/dustpan.ConnectedModel, error)
 func pkg/dustpan.NewServer(opts ...pkg/dustpan.Option) (*pkg/dustpan.Server, error)
 func pkg/dustpan.OpenStore(ctx context.Context, database string, opts ...pkg/dustpan.StoreOption) (*pkg/dustpan.BuiltinStore, error)
 func pkg/dustpan.ParseComponents(raw string) (#rv1 pkg/dustpan.Components, #rv2 error)
@@ -4663,6 +4668,7 @@ func pkg/modeladapter.Breakpoints(s internal/agent.ModelSettings) bool
 func pkg/modeladapter.CacheControl(s internal/agent.ModelSettings) map[string]any
 func pkg/modeladapter.Canonical(raw []byte) encoding/json.RawMessage
 func pkg/modeladapter.ConversationKey(hmacKey []byte, conversation internal/agent.RunID) string
+func pkg/modeladapter.DecodeNumbers(raw []byte) (map[string]any, bool)
 func pkg/modeladapter.Discard(c io.Closer)
 func pkg/modeladapter.JoinText(parts []internal/agent.Part) string
 func pkg/modeladapter.Lookup(obj map[string]encoding/json.RawMessage, path string) (encoding/json.RawMessage, bool)
@@ -4672,6 +4678,7 @@ func pkg/modeladapter.MergeDelta(built any, delta any) any
 func pkg/modeladapter.NewClient(guard pkg/egress.DialGuard) *net/http.Client
 func pkg/modeladapter.OpaquePart(format string, data []byte) internal/agent.Part
 func pkg/modeladapter.OutputLimit(req internal/agent.ModelRequest, s internal/agent.ModelSettings) int64
+func pkg/modeladapter.ParseObject(raw []byte) pkg/modeladapter.Object
 func pkg/modeladapter.ParseWait(h net/http.Header, names []string, now time.Time) time.Duration
 func pkg/modeladapter.ReadAll(ctx context.Context, r io.ReadCloser) ([]byte, error)
 func pkg/modeladapter.ReadError(ctx context.Context, err error) error
@@ -5745,6 +5752,7 @@ type pkg/dustpan.BuiltinSettingStore struct{pkg/setting.Store}
 type pkg/dustpan.BuiltinStore struct{pkg/dustpan.storePorts}
 type pkg/dustpan.Component string
 type pkg/dustpan.Components struct{}
+type pkg/dustpan.ConnectedModel struct{internal/agent.Model}
 type pkg/dustpan.ConsoleHeaders struct{ContentTypeOptions string; FrameOptions string; ContentSecurityPolicy string; StrictTransportSecurity string}
 type pkg/dustpan.DurableStore interface{pkg/durable.Store; pkg/durable.ScheduleStore; pkg/durable.HeartbeatStore}
 type pkg/dustpan.InstallationStorePorts interface{pkg/installation.KindStore; pkg/installation.InstanceStore; pkg/gate.Store}
@@ -6502,6 +6510,7 @@ type pkg/mfa/mfatest.PasskeyStore interface{pkg/mfa.PasskeyStore; pkg/audit.Stor
 type pkg/mfa/mfatest.SessionReader interface{GetSession(ctx context.Context, id string) (pkg/session.Session, error)}
 type pkg/mfa/mfatest.Store interface{pkg/mfa.PasskeyStore; pkg/mfa.RecoveryCodeStore; pkg/mfa.PendingStore; pkg/audit.Store; pkg/principal.RecordStore; pkg/mfa/mfatest.SessionReader}
 type pkg/modeladapter.Endpoint struct{Settings internal/agent.ModelSettings; Path string; Open func(context.Context, internal/agent.SecretRef) ([]byte, error); Client *net/http.Client; Clock func() time.Time; Log *log/slog.Logger; HMACKey []byte; Accept string; IdleTimeout time.Duration}
+type pkg/modeladapter.Object map[string]encoding/json.RawMessage
 type pkg/modeladapter.Reply struct{Header net/http.Header; Body io.ReadCloser; RequestID string}
 type pkg/modeladapter/chatcompletions.Adapter struct{}
 type pkg/modeladapter/messages.Adapter struct{}

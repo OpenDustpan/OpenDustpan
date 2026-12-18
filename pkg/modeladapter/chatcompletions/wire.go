@@ -2,7 +2,6 @@ package chatcompletions
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,39 +12,28 @@ import (
 	"opendustpan.org/opendustpan/pkg/modeladapter"
 )
 
+// The members of an answer are read by name from a modeladapter.Object. The
+// names are the names of the format.
+
 // answer is the whole answer of one call, from a whole body or from the
 // stream.
 type answer struct {
 	model        string
-	message      map[string]json.RawMessage
+	message      modeladapter.Object
 	finishReason string
 	usage        usage
 }
 
-// The names of the members below are the names of the format.
-
-func noUsage() usage { return usage{PromptTokens: 0, CompletionTokens: 0, PromptTokensDetails: nil} }
-
 type usage struct {
-	PromptTokens        int64         `json:"prompt_tokens"`         //nolint:tagliatelle // The name in the format.
-	CompletionTokens    int64         `json:"completion_tokens"`     //nolint:tagliatelle // The name in the format.
-	PromptTokensDetails *promptDetail `json:"prompt_tokens_details"` //nolint:tagliatelle // The name in the format.
+	prompt, completion, cached int64
 }
 
-type promptDetail struct {
-	CachedTokens int64 `json:"cached_tokens"` //nolint:tagliatelle // The name in the format.
-}
-
-type wireChoice struct {
-	Message      map[string]json.RawMessage `json:"message"`
-	FinishReason *string                    `json:"finish_reason"` //nolint:tagliatelle // The name in the format.
-}
-
-type wireAnswer struct {
-	Model   string          `json:"model"`
-	Choices []wireChoice    `json:"choices"`
-	Usage   *usage          `json:"usage"`
-	Error   json.RawMessage `json:"error"`
+func parseUsage(o modeladapter.Object) usage {
+	return usage{
+		prompt:     o.Int("prompt_tokens"),
+		completion: o.Int("completion_tokens"),
+		cached:     o.Object("prompt_tokens_details").Int("cached_tokens"),
+	}
 }
 
 func (a *Adapter) readWhole(ctx context.Context, body io.ReadCloser) (answer, error) {
@@ -54,29 +42,32 @@ func (a *Adapter) readWhole(ctx context.Context, body io.ReadCloser) (answer, er
 		return answer{}, err
 	}
 
-	var w wireAnswer
-	if err := json.Unmarshal(data, &w); err != nil {
+	w := modeladapter.ParseObject(data)
+	if w == nil {
 		return answer{}, fmt.Errorf("%w: the answer does not parse", agent.ErrModelUnavailable)
 	}
 
-	if len(w.Error) > 0 && len(w.Choices) == 0 {
+	choices := w.List("choices")
+
+	if w.Has("error") && len(choices) == 0 {
 		return answer{}, a.eventError(data)
 	}
 
-	if len(w.Choices) == 0 || w.Choices[0].Message == nil {
+	if len(choices) == 0 {
 		return answer{}, fmt.Errorf("%w: the answer has no choice", agent.ErrModelUnavailable)
 	}
 
-	ans := answer{model: w.Model, message: w.Choices[0].Message, finishReason: "", usage: noUsage()}
-	if w.Choices[0].FinishReason != nil {
-		ans.finishReason = *w.Choices[0].FinishReason
+	choice := modeladapter.ParseObject(choices[0])
+
+	message := choice.Object("message")
+	if message == nil {
+		return answer{}, fmt.Errorf("%w: the answer has no message", agent.ErrModelUnavailable)
 	}
 
-	if w.Usage != nil {
-		ans.usage = *w.Usage
-	}
-
-	return ans, nil
+	return answer{
+		model: w.String("model"), message: message,
+		finishReason: choice.String("finish_reason"), usage: parseUsage(w.Object("usage")),
+	}, nil
 }
 
 func (a *Adapter) eventError(data []byte) error {
@@ -92,7 +83,7 @@ func (a *Adapter) readStream(ctx context.Context, body io.ReadCloser) (answer, e
 	sc := bufio.NewScanner(body)
 	sc.Buffer(make([]byte, 0, modeladapter.StreamScanBytes), modeladapter.MaxBodyBytes)
 
-	ans := answer{model: "", message: nil, finishReason: "", usage: noUsage()}
+	ans := answer{model: "", message: nil, finishReason: "", usage: usage{prompt: 0, completion: 0, cached: 0}}
 	built := map[string]any{}
 	done := false
 
@@ -127,56 +118,46 @@ func (a *Adapter) readStream(ctx context.Context, body io.ReadCloser) (answer, e
 		return answer{}, fmt.Errorf("%w: the stream does not encode", agent.ErrModelUnavailable)
 	}
 
-	if err := json.Unmarshal(raw, &ans.message); err != nil {
-		return answer{}, fmt.Errorf("%w: the stream does not decode", agent.ErrModelUnavailable)
-	}
+	ans.message = modeladapter.ParseObject(raw)
 
 	return ans, nil
 }
 
-type wireChunk struct {
-	Model   string          `json:"model"`
-	Error   json.RawMessage `json:"error"`
-	Usage   *usage          `json:"usage"`
-	Choices []chunkChoice   `json:"choices"`
-}
-
-type chunkChoice struct {
-	Delta        map[string]any `json:"delta"`
-	FinishReason *string        `json:"finish_reason"` //nolint:tagliatelle // The name in the format.
-}
-
 func (a *Adapter) applyChunk(data []byte, ans *answer, built map[string]any) error {
-	var c wireChunk
-
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-
-	if err := dec.Decode(&c); err != nil {
+	c := modeladapter.ParseObject(data)
+	if c == nil {
 		return fmt.Errorf("%w: a stream event does not parse", agent.ErrModelUnavailable)
 	}
 
-	if len(c.Error) > 0 {
+	if c.Has("error") {
 		return a.eventError(data)
 	}
 
-	if c.Model != "" {
-		ans.model = c.Model
+	if m := c.String("model"); m != "" {
+		ans.model = m
 	}
 
-	if c.Usage != nil {
-		ans.usage = *c.Usage
+	if c.Has("usage") {
+		ans.usage = parseUsage(c.Object("usage"))
 	}
 
-	if len(c.Choices) == 0 {
+	choices := c.List("choices")
+	if len(choices) == 0 {
 		return nil
 	}
 
-	if c.Choices[0].FinishReason != nil {
-		ans.finishReason = *c.Choices[0].FinishReason
+	choice := modeladapter.ParseObject(choices[0])
+
+	if fr := choice.String("finish_reason"); fr != "" {
+		ans.finishReason = fr
 	}
 
-	for k, v := range c.Choices[0].Delta {
+	delta, ok := modeladapter.DecodeNumbers(choice["delta"])
+	if !ok && choice.Has("delta") {
+		return fmt.Errorf("%w: a stream delta does not parse", agent.ErrModelUnavailable)
+	}
+
+	for k, v := range delta {
 		built[k] = modeladapter.MergeDelta(built[k], v)
 	}
 

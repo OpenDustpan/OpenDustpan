@@ -249,9 +249,9 @@ pkg/durable: Step is not reachable
 pkg/durable: StepCanceler is not reachable
 pkg/durable: StepContext is not reachable
 pkg/durable: StepFunc is not reachable
+pkg/dustpan: ConnectedModel.Model names internal/agent.Model
 pkg/dustpan: ModelDeps.Open names internal/agent.SecretRef
 pkg/dustpan: NewModel names internal/agent.ConnectionSpec
-pkg/dustpan: NewModel names internal/agent.Model
 pkg/dustpan: Server.Metrics names internal/metrics.ServerMetrics
 pkg/dustpan: WithScanStore names internal/unmanaged.ScanStore
 pkg/dustpan: WithSelfServiceBlueprints names internal/selfservice.BlueprintStore

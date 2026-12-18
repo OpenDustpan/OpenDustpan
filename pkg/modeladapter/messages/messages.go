@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 
 	"opendustpan.org/opendustpan/internal/agent"
@@ -39,6 +40,10 @@ func New(ep *modeladapter.Endpoint) (*Adapter, error) {
 	}
 
 	own := *ep
+	if own.Log == nil {
+		own.Log = slog.New(slog.DiscardHandler)
+	}
+
 	own.Path = path
 	own.Accept = "application/json"
 
@@ -345,8 +350,8 @@ func (a *Adapter) response(ans answer) (agent.ModelResponse, error) {
 	}
 
 	usage := agent.Usage{
-		InputTokens: ans.usage.InputTokens, OutputTokens: ans.usage.OutputTokens,
-		CacheReadTokens: ans.usage.CacheReadTokens, CacheWriteTokens: ans.usage.CacheWriteTokens,
+		InputTokens: ans.usage.input, OutputTokens: ans.usage.output,
+		CacheReadTokens: ans.usage.cacheRead, CacheWriteTokens: ans.usage.cacheWrite,
 	}
 
 	return modeladapter.Response(parts, stop, usage, model), nil

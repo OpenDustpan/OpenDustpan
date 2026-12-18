@@ -109,8 +109,7 @@ func scenarioHandler(s agenttest.Scenario) func(http.ResponseWriter, *http.Reque
 	}
 }
 
-//nolint:ireturn // The tests use the port.
-func model(t *testing.T, f *fake, edit func(map[string]any)) agent.Model {
+func model(t *testing.T, f *fake, edit func(map[string]any)) *messages.Adapter {
 	t.Helper()
 
 	doc := adaptertest.Document(messages.Format, f.srv.URL+"/v1")
@@ -173,7 +172,7 @@ func TestRequest_Shape(t *testing.T) {
 		t.Fatalf("tool_choice = %v, want auto with parallel off", choice)
 	}
 
-	if h.Get("Authorization") != "Bearer "+adaptertest.Credential {
+	if h.Get("Authorization") != "Bearer "+adaptertest.Canary {
 		t.Fatalf("Authorization = %q", h.Get("Authorization"))
 	}
 
@@ -439,7 +438,9 @@ func TestNew_WrongFormat(t *testing.T) {
 // write sends s to w. A test server ignores the failure, because the client
 // reports it.
 func write(w io.Writer, s string) {
-	_, _ = io.WriteString(w, s) //nolint:errcheck // A test server; the client reports a failed write.
+	if _, err := io.WriteString(w, s); err != nil {
+		return // The client reports a failed write.
+	}
 }
 
 // obj returns v as an object, or nil.

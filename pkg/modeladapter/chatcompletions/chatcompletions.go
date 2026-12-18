@@ -7,7 +7,9 @@ package chatcompletions
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/agent"
@@ -42,6 +44,10 @@ func New(ep *modeladapter.Endpoint) (*Adapter, error) {
 	}
 
 	own := *ep
+	if own.Log == nil {
+		own.Log = slog.New(slog.DiscardHandler)
+	}
+
 	own.Path = path
 	own.Accept = "application/json"
 
@@ -108,7 +114,7 @@ func (a *Adapter) body(req agent.ModelRequest) ([]byte, error) {
 	}
 
 	for i := range req.Messages {
-		msgs = append(msgs, messages(req.Messages[i], s.Format)...)
+		msgs = append(msgs, a.messages(req.Messages[i])...)
 	}
 
 	if modeladapter.Breakpoints(s) {
@@ -224,7 +230,7 @@ func tools(specs []agent.ToolSpec, s agent.ModelSettings) []any {
 
 // messages maps one message of the port to messages of the format. A tool
 // message with several results is one message for each result.
-func messages(m agent.Message, format string) []any {
+func (a *Adapter) messages(m agent.Message) []any {
 	switch m.Role {
 	case agent.RoleTool:
 		out := make([]any, 0, len(m.Parts))
@@ -243,7 +249,7 @@ func messages(m agent.Message, format string) []any {
 
 		return out
 	case agent.RoleAssistant:
-		return []any{assistant(m, format)}
+		return []any{a.assistant(m)}
 	case agent.RoleUser:
 		return []any{
 			map[string]any{modeladapter.KeyRole: "user", modeladapter.KeyContent: modeladapter.JoinText(m.Parts)},
@@ -253,7 +259,7 @@ func messages(m agent.Message, format string) []any {
 	}
 }
 
-func assistant(m agent.Message, format string) map[string]any {
+func (a *Adapter) assistant(m agent.Message) map[string]any {
 	msg := map[string]any{modeladapter.KeyRole: "assistant"}
 
 	if text := modeladapter.JoinText(m.Parts); text != "" {
@@ -277,7 +283,9 @@ func assistant(m agent.Message, format string) map[string]any {
 		}
 
 		if p.Kind == agent.PartOpaque {
-			putOpaque(msg, p.Opaque, format)
+			if err := putOpaque(msg, p.Opaque); err != nil {
+				a.ep.Log.Debug("model call: an opaque part was dropped", slog.String("reason", err.Error()))
+			}
 		}
 	}
 
@@ -294,28 +302,34 @@ type opaqueValue struct {
 	Value json.RawMessage `json:"value"`
 }
 
+// errDropped reports an opaque part that the adapter does not send back.
+var errDropped = errors.New("the part is not for this format or is not valid")
+
 // putOpaque puts the value of an opaque part back at its path, unchanged. A
 // part of another format, a part that does not parse and a path that the
 // adapter owns are dropped.
-func putOpaque(msg map[string]any, o agent.OpaqueData, format string) {
-	if o.Format != format {
-		return
+func putOpaque(msg map[string]any, o agent.OpaqueData) error {
+	if o.Format != Format {
+		return errDropped
 	}
 
 	var v opaqueValue
 	if json.Unmarshal(o.Bytes, &v) != nil || v.Path == "" {
-		return
+		return errDropped
 	}
 
 	// Defense in depth: the document refuses an owned path in reasoning.keep.
 	// This check stays so that a part from an old document cannot write
 	// over a field of the adapter.
 	if ownedpath.ReasoningConflict(Format, []string{v.Path}) != nil {
-		return
+		return errDropped
 	}
 
-	// A path that crosses a value that is not an object is dropped.
-	_ = ownedpath.Set(msg, v.Path, v.Value) //nolint:errcheck // Dropping the part is the result.
+	if err := ownedpath.Set(msg, v.Path, v.Value); err != nil {
+		return fmt.Errorf("%w: %w", errDropped, err)
+	}
+
+	return nil
 }
 
 // response maps the answer to the port.
@@ -372,12 +386,12 @@ func (a *Adapter) response(ans answer) (agent.ModelResponse, error) {
 
 func usageOf(ans answer) agent.Usage {
 	u := agent.Usage{
-		InputTokens: ans.usage.PromptTokens, OutputTokens: ans.usage.CompletionTokens,
+		InputTokens: ans.usage.prompt, OutputTokens: ans.usage.completion,
 		CacheReadTokens: 0, CacheWriteTokens: 0,
 	}
 
-	if d := ans.usage.PromptTokensDetails; d != nil && d.CachedTokens > 0 {
-		u.CacheReadTokens = min(d.CachedTokens, u.InputTokens)
+	if ans.usage.cached > 0 {
+		u.CacheReadTokens = min(ans.usage.cached, u.InputTokens)
 		u.InputTokens -= u.CacheReadTokens
 	}
 

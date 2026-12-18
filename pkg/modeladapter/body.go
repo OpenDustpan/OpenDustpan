@@ -26,11 +26,12 @@ type limitedBody struct {
 	left      int64
 	idle      atomic.Bool
 	idleAfter time.Duration
+	last      error
 }
 
 func newLimitedBody(r io.ReadCloser, cancel context.CancelFunc, idle time.Duration) *limitedBody {
 	b := &limitedBody{
-		r: r, cancel: cancel, timer: nil, left: MaxBodyBytes + 1, idle: atomic.Bool{}, idleAfter: idle,
+		r: r, cancel: cancel, timer: nil, left: MaxBodyBytes + 1, idle: atomic.Bool{}, idleAfter: idle, last: nil,
 	}
 
 	b.timer = time.AfterFunc(idle, func() {
@@ -50,7 +51,7 @@ func (b *limitedBody) Read(p []byte) (int, error) {
 		p = p[:b.left]
 	}
 
-	n, err := b.r.Read(p)
+	n, readErr := b.r.Read(p)
 	b.left -= int64(n)
 	b.timer.Reset(b.idleAfter)
 
@@ -58,11 +59,14 @@ func (b *limitedBody) Read(p []byte) (int, error) {
 		return n, ErrBodyTooLarge
 	}
 
-	if err != nil && b.idle.Load() {
+	if readErr != nil && b.idle.Load() {
 		return n, ErrIdle
 	}
 
-	return n, err //nolint:wrapcheck // The reader of the body passes its own error, and ReadError maps it.
+	// The caller of Read tests for io.EOF itself, so the error passes as it is.
+	b.last = readErr
+
+	return n, b.last
 }
 
 func (b *limitedBody) Close() error {

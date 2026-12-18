@@ -229,3 +229,71 @@ func indexOf(list []any, idx any) int {
 
 	return -1
 }
+
+// Object is a JSON object with raw members. The adapters read the members of
+// an answer by name from it. The names are the names of the wire format.
+type Object map[string]json.RawMessage
+
+// ParseObject decodes raw as an object. It returns nil for any other value.
+func ParseObject(raw []byte) Object {
+	var o Object
+	if json.Unmarshal(raw, &o) != nil {
+		return nil
+	}
+
+	return o
+}
+
+// Object returns the member name as an object, or nil.
+func (o Object) Object(name string) Object { return ParseObject(o[name]) }
+
+// String returns the member name as a string, or "" for another type.
+func (o Object) String(name string) string {
+	var s string
+	if json.Unmarshal(o[name], &s) != nil {
+		return ""
+	}
+
+	return s
+}
+
+// Int returns the member name as a whole number, or 0 for another type.
+func (o Object) Int(name string) int64 {
+	var n int64
+	if json.Unmarshal(o[name], &n) != nil {
+		return 0
+	}
+
+	return n
+}
+
+// Has reports whether the member name is present and not null.
+func (o Object) Has(name string) bool {
+	raw := bytes.TrimSpace(o[name])
+
+	return len(raw) > 0 && !bytes.Equal(raw, []byte("null"))
+}
+
+// List returns the member name as a list of raw values, or nil.
+func (o Object) List(name string) []json.RawMessage {
+	var l []json.RawMessage
+	if json.Unmarshal(o[name], &l) != nil {
+		return nil
+	}
+
+	return l
+}
+
+// DecodeNumbers decodes raw into a value with json.Number for each number,
+// so a delta keeps the text of an index.
+func DecodeNumbers(raw []byte) (map[string]any, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+
+	var m map[string]any
+	if dec.Decode(&m) != nil {
+		return nil, false
+	}
+
+	return m, true
+}
