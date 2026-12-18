@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"slices"
 
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -359,6 +360,12 @@ func (h *Handler) changeProvider(
 		}
 	}
 
+	if req.Enabled != nil && !*req.Enabled {
+		if err := h.checkProviderRemovalLockout(r.Context(), id); err != nil {
+			return session.ProviderConfig{}, err
+		}
+	}
+
 	c := session.ProviderChange{
 		Mode: (*session.ProviderMode)(req.Mode), Issuer: req.Issuer, DisplayName: req.DisplayName,
 		ClientID: req.ClientID, ClientSecret: req.ClientSecret, Scopes: req.Scopes, OAuth: req.oauthChange(),
@@ -402,6 +409,10 @@ func (h *Handler) deleteSignInProvider(
 
 	err := h.checkTokenFreshness(r)
 	if err == nil {
+		err = h.checkProviderRemovalLockout(ctx, id)
+	}
+
+	if err == nil {
 		err = h.signIn.admin.Delete(ctx, callerEntry(r, caller, identity.ActionServerManageSignIn), id)
 	}
 
@@ -426,10 +437,20 @@ func (h *Handler) failProviderChange(
 		object = session.ProviderRef(id)
 	}
 
-	h.appendServerChange(r, caller, serverChange{
+	outcome, reason := audit.OutcomeFailure, ""
+	if isProviderLockout(err) {
+		// The server refused the change on a rule, or could not check the
+		// rule, so the entry says denied and names the rule by its error code.
+		outcome, reason = audit.OutcomeDenied, errcode.LocalUserNoSignInPath
+		if errors.Is(err, errSignInPathUnknown) {
+			reason = errcode.LocalUserUnavailable
+		}
+	}
+
+	h.appendServerChangeReason(r, caller, serverChange{
 		at: h.signIn.sessions.Now(), action: identity.ActionServerManageSignIn, object: object,
-		outcome: audit.OutcomeFailure,
-	})
+		outcome: outcome,
+	}, reason)
 	h.writeError(r.Context(), w, err)
 }
 

@@ -116,7 +116,7 @@ var (
 	)
 	// errPluginSpools reports a negative bound of the plugin download spools.
 	errPluginSpools = errors.New(
-		"the plugin spool bound must not be negative: set --max-plugin-spools (DUSTPAN_MAX_PLUGIN_SPOOLS) to 0 or more",
+		"the plugin spool bound must not be negative: set --max-plugin-spools (DUSTPAN_MAX_PLUGIN_SPOOLS) and --max-plugin-spools-per-principal (DUSTPAN_MAX_PLUGIN_SPOOLS_PER_PRINCIPAL) to 0 or more",
 	)
 	// errRetention reports a soft-delete retention that is not a duration of
 	// at least one hour.
@@ -385,18 +385,19 @@ type serveFlags struct {
 	brandingPreset            string
 	// layer is the static layer of the settings resource. settingsSync records
 	// it in the store.
-	layer                   *cli.StaticLayer
-	settingsSync            func(ctx context.Context) error
-	components              string
-	keyFile                 string
-	maxCheckpointBytes      int64
-	maxSecretBatchBytes     int64
-	maxStateBytes           int64
-	blobCacheBytes          int64
-	maxBodyBytesInFlight    int64
-	maxPluginSpools         int64
-	checkpointDeltaCutoff   int64
-	disablePulumiJournaling bool
+	layer                       *cli.StaticLayer
+	settingsSync                func(ctx context.Context) error
+	components                  string
+	keyFile                     string
+	maxCheckpointBytes          int64
+	maxSecretBatchBytes         int64
+	maxStateBytes               int64
+	blobCacheBytes              int64
+	maxBodyBytesInFlight        int64
+	maxPluginSpools             int64
+	maxPluginSpoolsPerPrincipal int64
+	checkpointDeltaCutoff       int64
+	disablePulumiJournaling     bool
 
 	// databaseAllowWideFileMode lets serve start on a SQLite database file
 	// that group or other users can access. The default is off.
@@ -463,7 +464,7 @@ func (f *serveFlags) check() error {
 		return err
 	}
 
-	if err := checkCountFlags(f.checkpointDeltaCutoff, f.maxPluginSpools); err != nil {
+	if err := checkCountFlags(f.checkpointDeltaCutoff, f.maxPluginSpools, f.maxPluginSpoolsPerPrincipal); err != nil {
 		return err
 	}
 
@@ -502,12 +503,12 @@ func (f *serveFlags) check() error {
 
 // checkCountFlags refuses a negative checkpoint delta cutoff and a negative
 // bound of the plugin download spools.
-func checkCountFlags(deltaCutoff, pluginSpools int64) error {
+func checkCountFlags(deltaCutoff, pluginSpools, pluginSpoolsPerPrincipal int64) error {
 	if deltaCutoff < 0 {
 		return errDeltaCutoff
 	}
 
-	if pluginSpools < 0 {
+	if pluginSpools < 0 || pluginSpoolsPerPrincipal < 0 {
 		return errPluginSpools
 	}
 
@@ -697,6 +698,7 @@ func (f *serveFlags) registerLimits(fs *flag.FlagSet) {
 	cli.ByFlag("max-state-bytes").Int64(fs, &f.maxStateBytes)
 	cli.ByFlag("max-body-bytes-in-flight").Int64(fs, &f.maxBodyBytesInFlight)
 	cli.ByFlag("max-plugin-spools").Int64(fs, &f.maxPluginSpools)
+	cli.ByFlag("max-plugin-spools-per-principal").Int64(fs, &f.maxPluginSpoolsPerPrincipal)
 	cli.ByFlag("checkpoint-delta-cutoff").Int64(fs, &f.checkpointDeltaCutoff)
 	cli.ByFlag("disable-pulumi-journaling").Bool(fs, &f.disablePulumiJournaling)
 	cli.ByFlag("soft-delete-retention").String(fs, &f.softDeleteRetention)
@@ -1369,6 +1371,7 @@ func (f *serveFlags) serverOptions(
 		dustpan.WithMaxStateBytes(f.maxStateBytes),
 		dustpan.WithMaxBodyBytesInFlight(f.maxBodyBytesInFlight),
 		dustpan.WithMaxPluginSpools(int(f.maxPluginSpools)),
+		dustpan.WithMaxPluginSpoolsPerPrincipal(int(f.maxPluginSpoolsPerPrincipal)),
 		dustpan.WithBlobCache(f.blobCacheBytes),
 		dustpan.WithCheckpointDeltaCutoff(int(f.checkpointDeltaCutoff)),
 		dustpan.WithDisablePulumiJournaling(f.disablePulumiJournaling),

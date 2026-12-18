@@ -978,12 +978,12 @@ func confineSubjectsOf(
 		return subjects, nil
 	}
 
-	_, namespaced, err := principalNamespaceOf(ctx, id, principals)
+	drop, err := dropsGroups(ctx, id, principals)
 	if err != nil {
 		return nil, err
 	}
 
-	if !namespaced {
+	if !drop {
 		return subjects, nil
 	}
 
@@ -1025,6 +1025,28 @@ func principalSubjectOf(subjects []Subject) (string, bool, error) {
 	}
 
 	return id, grouped, nil
+}
+
+// dropsGroups reports whether the principal id holds no group subject: a
+// housekeeping principal, and a principal of a namespace. A failed read of
+// the principal returns the error.
+func dropsGroups(ctx context.Context, id string, principals PrincipalNamespaces) (bool, error) {
+	// Defense in depth: the HTTP handler, the principal service, the member
+	// add of the store and the staged check of a restore refuse a membership
+	// of a housekeeping principal. This check stays so that a row from any
+	// other source gives no grant of a group to a principal that holds only
+	// the grants of its purpose. It reads the ID only, so it needs no read
+	// that can fail.
+	if errors.Is(principal.RefuseHousekeepingMember(id, ""), principal.ErrHousekeepingMember) {
+		return true, nil
+	}
+
+	_, namespaced, err := principalNamespaceOf(ctx, id, principals)
+	if err != nil {
+		return false, err
+	}
+
+	return namespaced, nil
 }
 
 // chain returns obj and every object that holds it, innermost first: a unit,

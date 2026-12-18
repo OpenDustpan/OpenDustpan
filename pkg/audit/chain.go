@@ -525,6 +525,56 @@ func (w *ChainWalk) Finish() bool {
 	}
 }
 
+// FinishRestored answers whether a restored scope ends whole after its last
+// entry: no entry failed, and the start entry came when the scope holds one.
+// Unlike Finish, it does not compare the end of the scope with the state of
+// the record. A backup can come from an installation whose migration of the
+// chain had not ended, and after the swap the server compares the log with
+// its own record (see ChainRecord.LogReplaced).
+func (w *ChainWalk) FinishRestored() bool {
+	if w.failed {
+		return false
+	}
+
+	return w.next == 1 || w.phase != phaseDigest
+}
+
+// RestoredChainRecord answers the record that the check of a restored log
+// uses. A backup does not carry the record, so the log itself tells the
+// state: lastSet is the newest ActionSetChain entry of ServerScope in the
+// restored log, or nil when the log holds none. The record reads as off,
+// from the time of lastSet, only when lastSet moves the chain to off and
+// holds a hash: the change to off is approved while the chain is on, so
+// its entry is part of the chain of ServerScope, which the check walks too.
+// In every other case the record reads as on, so each scope of the log
+// must hold a chain. The record reads as on also when the chain was off
+// before the first change, because each installation starts with the chain
+// on.
+func RestoredChainRecord(lastSet *Entry) ChainRecord {
+	rec := ChainRecord{
+		ChangedAt: time.Time{}, ChangedBy: "", State: ChainStateOn, Pending: false,
+		EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
+	}
+
+	if lastSet == nil {
+		return rec
+	}
+
+	// Defense in depth: the store reads lastSet with a query on the scope
+	// and the action; this check stays so that another caller cannot make
+	// any entry with a hash turn the chain off.
+	if lastSet.Namespace != ServerScope || lastSet.Action != ActionSetChain ||
+		lastSet.ValuePath != chainPathPrefix+string(ChainStateOff) || lastSet.Hash == "" {
+		return rec
+	}
+
+	rec.State = ChainStateOff
+	rec.ChangedAt = lastSet.At
+	rec.ChangedBy = lastSet.Subject
+
+	return rec
+}
+
 // Unchained answers the count of entries without a hash so far.
 func (w *ChainWalk) Unchained() int64 {
 	return w.unchained

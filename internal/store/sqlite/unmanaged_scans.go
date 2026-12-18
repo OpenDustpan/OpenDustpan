@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/internal/store/unmanagedstore"
 	"opendustpan.org/opendustpan/internal/unmanaged"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -72,7 +73,7 @@ func (u *UnmanagedScans) CreateTarget(
 			CommandJson: row.CommandJSON, EveryMs: row.EveryMs, TimeoutMs: row.TimeoutMs, Enabled: row.Enabled,
 		})
 		if err != nil {
-			return fmt.Errorf("insert sweep target: %w", err)
+			return storeerr.Step("insert sweep target", err)
 		}
 
 		if n == 0 {
@@ -84,7 +85,7 @@ func (u *UnmanagedScans) CreateTarget(
 		// commit.
 		count, err := q.CountUnmanagedTargets(ctx, nsID)
 		if err != nil {
-			return fmt.Errorf("count sweep targets: %w", err)
+			return storeerr.Step("count sweep targets", err)
 		}
 
 		if count > unmanaged.MaxTargets {
@@ -131,7 +132,7 @@ func (u *UnmanagedScans) UpdateTarget(
 			TimeoutMs: row.TimeoutMs, Enabled: row.Enabled, NamespaceID: nsID, Name: t.Name,
 		})
 		if err != nil {
-			return fmt.Errorf("update sweep target: %w", err)
+			return storeerr.Step("update sweep target", err)
 		}
 
 		if n == 0 {
@@ -177,7 +178,7 @@ func (u *UnmanagedScans) DeleteTarget(
 		}
 
 		if err != nil {
-			return fmt.Errorf("delete sweep target: %w", err)
+			return storeerr.Step("delete sweep target", err)
 		}
 
 		// The sweeps of the target that did not end are canceled now, with the
@@ -187,7 +188,7 @@ func (u *UnmanagedScans) DeleteTarget(
 			EndedAtMs: codec.Millis(e.At), NamespaceID: nsID, TargetID: targetID,
 		})
 		if err != nil {
-			return fmt.Errorf("cancel the sweeps of the target: %w", err)
+			return storeerr.Step("cancel the sweeps of the target", err)
 		}
 
 		return nil
@@ -204,7 +205,7 @@ func (u *UnmanagedScans) Targets(ctx context.Context, ns namespace.Name) ([]unma
 
 	rows, err := u.s.queries.ListUnmanagedTargets(ctx, ns.String())
 	if err != nil {
-		return nil, fmt.Errorf("select sweep targets: %w", err)
+		return nil, storeerr.Step("select sweep targets", err)
 	}
 
 	out := make([]unmanaged.Target, 0, len(rows))
@@ -295,7 +296,7 @@ func startScan(
 
 	seq, err := q.NextUnmanagedScanSeq(ctx, nsID)
 	if err != nil {
-		return unmanaged.Scan{}, fmt.Errorf("select the next sweep sequence number: %w", err)
+		return unmanaged.Scan{}, storeerr.Step("select the next sweep sequence number", err)
 	}
 
 	// The ID is new, so it is the key of the durable operation of a cloud
@@ -376,7 +377,7 @@ func checkScanIdle(ctx context.Context, q *db.Queries, nsID string, s unmanaged.
 		NamespaceID: nsID, TargetID: s.TargetID, Kind: string(s.Kind),
 	})
 	if err != nil {
-		return fmt.Errorf("count the sweeps of the target that did not end: %w", err)
+		return storeerr.Step("count the sweeps of the target that did not end", err)
 	}
 
 	if busy > 0 {
@@ -410,7 +411,7 @@ func insertScan(ctx context.Context, q *db.Queries, nsID string, s unmanaged.Sca
 		EndedAtMs:   row.EndedAtMs,
 	})
 	if err != nil {
-		return fmt.Errorf("insert sweep: %w", err)
+		return storeerr.Step("insert sweep", err)
 	}
 
 	return nil
@@ -593,7 +594,7 @@ func completionClaim(
 	}
 
 	if err != nil {
-		return durable.Claim{}, nil, fmt.Errorf("select the operation of the sweep: %w", err)
+		return durable.Claim{}, nil, storeerr.Step("select the operation of the sweep", err)
 	}
 
 	// Authorization at the point of use: the claim must name the operation of
@@ -614,7 +615,13 @@ func completionClaim(
 		return durable.Claim{}, nil, err
 	}
 
-	if c.Claim.ExpiresAt.UnixMilli() <= now {
+	// The stored lease is the lease that holds the claim. The copy of the
+	// caller is a copy: a caller that presents a fresh copy of a lease that
+	// ended in the store must not complete the sweep. The check of the copy
+	// stays too, so that a caller with no expiry in its claim is refused.
+	// Defense in depth: endClaim checks the stored lease again; this check does
+	// not rely on it.
+	if !op.ClaimExpiresAtMs.Valid || op.ClaimExpiresAtMs.Int64 <= now || c.Claim.ExpiresAt.UnixMilli() <= now {
 		return durable.Claim{}, nil, fmt.Errorf("%w: the claim expired", durable.ErrClaimLost)
 	}
 
@@ -736,7 +743,7 @@ func storedScan(
 	}
 
 	if err != nil {
-		return unmanaged.Scan{}, "", fmt.Errorf("select sweep: %w", err)
+		return unmanaged.Scan{}, "", storeerr.Step("select sweep", err)
 	}
 
 	s, err := unmanagedstore.Scan(ns, scanRowOfGet(row))
@@ -774,7 +781,7 @@ func saveScan(ctx context.Context, q *db.Queries, w scanWrite) error {
 		ReportKey: w.reportKey, EndedAtMs: codec.Millis(w.s.EndedAt), NamespaceID: w.nsID, ID: w.id,
 	})
 	if err != nil {
-		return fmt.Errorf("update sweep: %w", err)
+		return storeerr.Step("update sweep", err)
 	}
 
 	return nil
@@ -792,7 +799,7 @@ func (u *UnmanagedScans) Scan(ctx context.Context, ns namespace.Name, id string)
 	}
 
 	if err != nil {
-		return unmanaged.Scan{}, fmt.Errorf("select sweep: %w", err)
+		return unmanaged.Scan{}, storeerr.Step("select sweep", err)
 	}
 
 	return unmanagedstore.Scan(ns, scanRowOfGet(row))
@@ -811,7 +818,7 @@ func (u *UnmanagedScans) ScanReportKey(ctx context.Context, ns namespace.Name, i
 	}
 
 	if err != nil {
-		return "", fmt.Errorf("select sweep: %w", err)
+		return "", storeerr.Step("select sweep", err)
 	}
 
 	if _, err := unmanagedstore.Scan(ns, scanRowOfGet(row)); err != nil {
@@ -837,7 +844,7 @@ func (u *UnmanagedScans) Scans(
 		Namespace: ns.String(), Target: target, After: after, PageSize: int64(limit),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("select sweeps: %w", err)
+		return nil, storeerr.Step("select sweeps", err)
 	}
 
 	out := make([]unmanaged.Scan, 0, len(rows))
@@ -945,7 +952,7 @@ func unmanagedNamespaceID(ctx context.Context, q *db.Queries, fence namespace.Fe
 	}
 
 	if err != nil {
-		return "", fmt.Errorf("select namespace ID: %w", err)
+		return "", storeerr.Step("select namespace ID", err)
 	}
 
 	return nsID, nil
@@ -960,7 +967,7 @@ func unmanagedTargetRow(ctx context.Context, q *db.Queries, nsID, name string) (
 	}
 
 	if err != nil {
-		return db.GetUnmanagedTargetRow{}, fmt.Errorf("select sweep target: %w", err)
+		return db.GetUnmanagedTargetRow{}, storeerr.Step("select sweep target", err)
 	}
 
 	return row, nil
@@ -976,7 +983,7 @@ func sweepPoolID(ctx context.Context, q *db.Queries, nsID, pool string) (string,
 	}
 
 	if err != nil {
-		return "", fmt.Errorf("select runner pool by name: %w", err)
+		return "", storeerr.Step("select runner pool by name", err)
 	}
 
 	if row.Purpose != string(runner.PurposeSweeps) {

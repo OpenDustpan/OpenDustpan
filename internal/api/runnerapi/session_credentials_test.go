@@ -249,7 +249,7 @@ func newSweepTokenEnv(t *testing.T) *tokenEnv {
 
 	e := newEnvServing(t, openSQLite, func(s stores, o *serveOptions) {
 		claimer := &sessionClaimer{
-			opsClaimer: &opsClaimer{ops: s.operations, released: atomic.Int64{}},
+			opsClaimer: &opsClaimer{ops: s.operations, released: atomic.Int64{}, mu: sync.Mutex{}, reasons: nil},
 			finished:   atomic.Int64{}, outcome: atomic.Pointer[job.Outcome]{},
 		}
 		o.claimer, o.recorder, o.jobs = claimer, jobs, jobs

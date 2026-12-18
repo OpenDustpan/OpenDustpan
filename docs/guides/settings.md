@@ -88,12 +88,25 @@ sign-in.
 
 For the key `signIn.localPassword.enabled`, the server counts a change to
 `"true"`, or to empty, as a change that reduces security. A change to
-`"false"` is not. So the bootstrap admin token can set the key to `"false"`.
-The same token then gets 403 with `mfa.fresh-step-required` when it sets the
-key to `"true"` or to `null`. Only a console session with a recent sign-in
-can turn the password sign-in on again. If the password sign-in was the only
-sign-in, no person can start such a session, and no API route turns the
-setting on again.
+`"false"` is not. So the bootstrap admin token can set the key to `"false"`
+when the installation has an identity provider. The same token then gets 403
+with `mfa.fresh-step-required` when it sets the key back to `"true"` or to
+`null`. Only a console session with a recent sign-in can turn the password
+sign-in on again.
+
+When the installation has no identity provider, a change of the key to
+`"false"` gets 400 with the code `local-user.no-sign-in-path`, and the server
+changes nothing. Else no person could sign in, and no API route could turn
+the setting on again. The server writes an audit entry with the outcome
+`denied` for the refusal. Add an identity provider first, or leave the key
+empty. A disabled stored provider does not count. When the server
+cannot read the providers, the change answers 503 with
+`local-user.unavailable`, changes nothing, and writes an audit entry with the
+outcome `denied`.
+
+The other order is refused too: while the key is `"false"`, a disable or a
+delete of the last enabled identity provider gets 409 with the code
+`local-user.no-sign-in-path` (see [Console sign-in](console-sign-in.md)).
 
 ## Refusals
 

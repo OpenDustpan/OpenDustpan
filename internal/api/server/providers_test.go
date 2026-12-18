@@ -45,6 +45,8 @@ type providerEnv struct {
 	beta  *oauthtest.Provider
 	hub   *oauthtest.Provider
 	stale *atomic.Bool
+	// admin is the provider admin of the handler.
+	admin *session.ProviderAdmin
 }
 
 // testStored finds the enabled stored providers, as the server does, with
@@ -159,6 +161,18 @@ func newProviderEnvStore(
 ) providerEnv {
 	t.Helper()
 
+	return newProviderEnvLockout(t, passwords, wrap, nil)
+}
+
+// newProviderEnvLockout builds the env of newProviderEnvStore. A lockout that
+// is not nil gives the handler no provider of the configuration and the
+// settings of the password sign-in.
+func newProviderEnvLockout(
+	t *testing.T, passwords []apiserver.PasswordProvider, wrap func(*sqlite.Store) session.ProviderConfigStore,
+	lockout *lockoutOptions,
+) providerEnv {
+	t.Helper()
+
 	static := make([]string, 0, 1+len(passwords))
 	static = append(static, "corp")
 
@@ -172,10 +186,13 @@ func newProviderEnvStore(
 
 	stale := &atomic.Bool{}
 
+	var admin *session.ProviderAdmin
+
 	e := newSignInEnvWith(t, signInEnvOptions{
 		autoCreate: true, noPolicyRoutes: false, noGateEngine: false, authz: nil, namespaces: nil, hostile: nil,
-		passwords: passwords, failPolicyRead: nil, idempotency: false, failTempAdminRead: false,
+		passwords: passwords, failPolicyRead: nil, idempotency: lockout != nil, failTempAdminRead: false,
 		wrapGates: nil,
+		lockout:   lockout,
 		stored: func(st *sqlite.Store, clock *envClock) (*session.ProviderAdmin, apiserver.StoredProviders) {
 			beta = oauthtest.New(t, oauthtest.Config{
 				Now: clock.Now, ClientID: "dustpan-beta", ClientSecret: betaSecret, RedirectURI: betaCallback,
@@ -205,7 +222,7 @@ func newProviderEnvStore(
 				configs = wrap(st)
 			}
 
-			admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
+			admin, err = session.NewProviderAdmin(session.ProviderAdminConfig{
 				Store: configs, Binder: st, Secrets: secrets, Now: clock.Now, Static: static,
 			})
 			if err != nil {
@@ -216,7 +233,7 @@ func newProviderEnvStore(
 		},
 	})
 
-	return providerEnv{signInEnv: e, beta: beta, hub: hub, stale: stale}
+	return providerEnv{signInEnv: e, beta: beta, hub: hub, stale: stale, admin: admin}
 }
 
 // adminDo sends a request as an administrator. A read uses the access token

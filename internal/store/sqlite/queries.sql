@@ -636,6 +636,16 @@ SELECT namespace, stack_id, wrapper_id, ciphertext, created_at_ms
 FROM secret_keys
 WHERE namespace = ? AND stack_id = ?;
 
+-- name: GetSecretKeys :many
+-- One read of the keys of many scopes. The argument is a JSON array of
+-- [namespace, stack_id] pairs.
+SELECT namespace, stack_id, wrapper_id, ciphertext, created_at_ms
+FROM secret_keys
+WHERE (namespace, stack_id) IN (
+    SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]')
+    FROM json_each(sqlc.arg('scopes'))
+);
+
 -- name: ListSecretWrapperIDs :many
 SELECT DISTINCT wrapper_id
 FROM secret_keys
@@ -1051,6 +1061,13 @@ JOIN namespaces AS n ON n.name = w.namespace
 WHERE w.namespace = ? AND w.deleted_at_ms IS NULL
 ORDER BY w.name;
 
+-- name: ReadWorkspacesByID :many
+SELECT sqlc.embed(w), n.id AS namespace_id,
+       EXISTS (SELECT 1 FROM collection_members AS m WHERE m.unit_id = w.id AND m.namespace = w.namespace) AS in_collection
+FROM workspaces AS w
+JOIN namespaces AS n ON n.name = w.namespace
+WHERE w.id IN (SELECT value FROM json_each(sqlc.arg('ids'))) AND w.deleted_at_ms IS NULL;
+
 -- name: CountWorkspacePage :one
 -- The count of the live workspaces of a namespace whose name holds the
 -- search, for the total of a workspace page.
@@ -1117,6 +1134,14 @@ SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, output
        parent_version_id, base_version_id, claim_id
 FROM state_versions
 WHERE id = ?;
+
+-- name: GetStateVersions :many
+SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
+       force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
+       parent_version_id, base_version_id, claim_id
+FROM state_versions
+WHERE id IN (SELECT value FROM json_each(sqlc.arg('ids')));
 
 -- name: GetUploadVersion :one
 -- Check the capability before returning the namespace to the caller.
@@ -1604,6 +1629,15 @@ SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_a
 FROM restores
 ORDER BY started_at_ms DESC, id ASC;
 
+-- name: ListRunningRestoreIDs :many
+-- Lists the IDs of the restores in the checking or applying state. A host
+-- recovery reads it in its transaction and refuses while a restore runs:
+-- the restore can replace the access tables.
+SELECT id
+FROM restores
+WHERE state IN ('checking', 'applying')
+ORDER BY id;
+
 -- name: GetRestoreMaintenance :one
 -- Reads the state of one restore and whether it holds the maintenance mode
 -- that it entered.
@@ -1885,6 +1919,11 @@ WHERE deleted_at_ms IS NULL
   AND (CAST(sqlc.arg('installation_only') AS INTEGER) = 0 OR namespace_id IS NULL)
   AND (CAST(sqlc.arg('source') AS TEXT) = '' OR source = sqlc.arg('source'));
 
+-- name: GetPrincipalDisableTarget :one
+-- Read the stored namespace ID before a disable. Never infer the scope from a label.
+SELECT kind, source, namespace_id, break_glass FROM principals
+WHERE id = ? AND deleted_at_ms IS NULL;
+
 -- name: GetPrincipalNamespace :one
 -- The namespace of a current principal: empty for a principal of the
 -- installation. A grant write reads it in its own transaction.
@@ -2030,12 +2069,14 @@ FROM group_members m JOIN principals p ON p.id = m.principal_id
 WHERE m.group_id = ? AND m.removed_at_ms IS NULL AND m.state = 'active'
   AND p.break_glass = 1 AND p.kind = 'person' AND p.deleted_at_ms IS NULL;
 
--- name: ListActiveGroupNamesOfPrincipal :many
-SELECT g.name
+-- name: ListActiveGroupIDsOfPrincipal :many
+-- The IDs, not the names: a policy names a group by its stable ID. The order is
+-- the order of the names, so that a read is stable.
+SELECT g.id
 FROM group_members m JOIN principal_groups g ON g.id = m.group_id
 WHERE m.principal_id = sqlc.arg('principal_id') AND m.removed_at_ms IS NULL
   AND m.state = 'active' AND g.deleted_at_ms IS NULL
-GROUP BY g.name, g.name_key
+GROUP BY g.id, g.name_key
 ORDER BY g.name_key;
 
 -- name: ListGroupsOfPrincipal :many
@@ -4137,11 +4178,11 @@ VALUES (
 );
 
 -- name: InsertWorkspaceClaimTouch :exec
-INSERT INTO workspace_claim_touches (workspace_id, seq, version_id, addresses)
+INSERT INTO workspace_claim_touches (workspace_id, seq, version_id, addresses, finalized_at_ms, all_addresses)
 VALUES (
     sqlc.arg(workspace_id),
     (SELECT COALESCE(MAX(t.seq), 0) + 1 FROM workspace_claim_touches AS t WHERE t.workspace_id = sqlc.arg(workspace_id)),
-    sqlc.arg(version_id), sqlc.arg(addresses)
+    sqlc.arg(version_id), sqlc.arg(addresses), sqlc.arg(finalized_at_ms), sqlc.arg(all_addresses)
 );
 
 -- name: GetDeletedWorkspaceRefByID :one
@@ -4170,7 +4211,7 @@ WHERE c.job_id = sqlc.arg(job_id) AND c.state = 'accepted' AND w.namespace = sql
 ORDER BY c.workspace_id, c.seq;
 
 -- name: ListWorkspaceClaimTouches :many
-SELECT version_id, addresses FROM workspace_claim_touches WHERE workspace_id = ? ORDER BY seq;
+SELECT version_id, addresses, finalized_at_ms, all_addresses FROM workspace_claim_touches WHERE workspace_id = ? ORDER BY seq;
 
 -- name: ListWorkspaceClaims :many
 SELECT id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,

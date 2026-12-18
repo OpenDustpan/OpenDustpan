@@ -145,6 +145,7 @@ func TestLostCreateRereadIsChecked(t *testing.T) {
 	t.Parallel()
 
 	units := newFakeUnits(true)
+	units.ws.InCollection = false
 	units.hideOnce = true
 
 	h := newPlacedHandler(t, units, &tofuunit.Placer{
@@ -187,6 +188,7 @@ func TestWriteToAWorkspaceInNoCollectionIsRefused(t *testing.T) {
 	t.Parallel()
 
 	units := newFakeUnits(true)
+	units.ws.InCollection = false
 	h := newPlacedHandler(t, units, &tofuunit.Placer{
 		Rules: fixedRules{none: false}, Collections: fixedCollections{missing: true},
 	})
@@ -234,10 +236,12 @@ func TestPlacementRefusalIsAudited(t *testing.T) {
 			t.Parallel()
 
 			store := &recordingAudit{Store: nil, err: nil, entries: nil, mu: sync.Mutex{}}
+			units := newFakeUnits(true)
+			units.ws.InCollection = false
 
 			h, err := tofuhttp.NewHandler(tofuhttp.Config{
 				Authenticator: tokenAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
-				Workspaces: newFakeUnits(true), Namespaces: fakeNamespaces{}, Audit: store,
+				Workspaces: units, Namespaces: fakeNamespaces{}, Audit: store,
 				Gate: nil, OnAuditFailure: nil, DenialLimiter: nil,
 				StateGuard: stategate.Off("the test keeps no gates"),
 				Placer:     tc.placer,

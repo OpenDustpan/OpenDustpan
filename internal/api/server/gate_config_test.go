@@ -124,6 +124,7 @@ func newGateEnvWrapped(
 		idempotency:       false,
 		failTempAdminRead: false,
 		wrapGates:         wrap,
+		lockout:           nil,
 		noPolicyRoutes:    false,
 		noGateEngine:      noEngine,
 		stored:            nil,
@@ -1848,6 +1849,7 @@ func guardStaleSession(t *testing.T, level string) {
 		namespaces: []namespace.Name{"acme"}, hostile: nil, passwords: nil, failPolicyRead: nil,
 		idempotency: false, failTempAdminRead: false,
 		wrapGates: nil,
+		lockout:   nil,
 	})
 	createGateUnits(t, e.store)
 

@@ -32,7 +32,9 @@ var ErrMissingDependency = errors.New("missing dependency")
 
 // errMissingOrganization reports a request without the organization query
 // value. classify maps it to the 400 response the console expects.
-var errMissingOrganization = errors.New("missing organization query parameter")
+var errMissingOrganization = errors.New(
+	"the organization query parameter is empty: set organization to a namespace name or @server",
+)
 
 // Config holds the dependencies of a Handler.
 type Config struct {

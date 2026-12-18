@@ -702,7 +702,7 @@ CREATE TABLE inventory_changes (
 ) STRICT;
 
 CREATE TABLE temp_admins (
-  principal_id TEXT PRIMARY KEY,
+  principal_id TEXT PRIMARY KEY REFERENCES principals (id),
   subject TEXT NOT NULL,
   expires_at_ms BIGINT NOT NULL,
   created_at_ms BIGINT NOT NULL,
@@ -1012,6 +1012,8 @@ CREATE TABLE workspace_claim_touches (
     seq          INTEGER NOT NULL CHECK (seq >= 1),
     version_id   TEXT    NOT NULL CHECK (version_id <> ''),
     addresses    TEXT    NOT NULL,
+    finalized_at_ms INTEGER NOT NULL CHECK (finalized_at_ms > 0),
+    all_addresses INTEGER NOT NULL CHECK (all_addresses IN (0, 1)),
     PRIMARY KEY (workspace_id, seq)
 ) STRICT;
 

@@ -44,6 +44,12 @@ func WriteErrorTo(
 	h.writeError(ctx, w, err)
 }
 
+// CheckRequester runs the requester check of the confirmation route, for a
+// hostile test of the check alone.
+func CheckRequester(p identity.Principal, j *job.Job) error {
+	return refuseNotRequester(p, j)
+}
+
 // ErrNotFound is the not-found answer of the jobs API, for a test of its
 // precedence.
 var ErrNotFound = errNotFound

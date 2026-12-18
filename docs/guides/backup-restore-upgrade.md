@@ -96,6 +96,8 @@ opendustpan backup check --server https://dustpan.example --ca-file ca.pem --bac
 
 The command takes only `--server`, `--ca-file` and `--backup`. A complete backup prints `backup bkp-aaa is complete` and exits with status 0. A broken backup exits with status 1 and names the first missing object by key, or the total that does not match.
 
+`backup check` checks only a backup that this installation made: it reads the record of the backup in the database. A backup that you copied to the target of another installation has no record there, and `backup check` answers `404 Not Found: backup not found`. To check such a backup, run `opendustpan restore --backup <id> --check-only`. It runs the same checks on the target and changes no data.
+
 The backup report and `backup check` print the count as `claim expiries: N`.
 A failed check prints the line before the error.
 The status and check APIs return the count in the field `expiryCount`.
@@ -307,15 +309,32 @@ restore stops and leaves the live data unchanged. The error names the owner or
 the namespace, the number of saved views and the limit, for example `namespace
 "acme" has 10001 saved views, the limit is 10000`.
 
+The stage also checks the hash chain of the audit log, scope by scope. Each
+hash must match the fields of its entry and the hash of the entry before it,
+and no sequence may be missing. A backup with a changed, deleted or added
+audit entry is corrupt. The restore stops and leaves the live data unchanged.
+The error names the scope and the first sequence that does not match, for
+example `staged audit chain of scope "acme" fails at sequence 2`. A scope
+without a hash chain passes only when its first entry comes after the audit
+entry that turned the chain off. The check cannot see entries deleted from the
+end of a scope. The hash takes no key, so a person who can write the backup can
+also compute the hashes again: the check finds a change that did not update
+the hashes, not every change. A signed checkpoint of the audit log shows such
+changes.
+
 The command refuses a backup with no manifest or with an unknown format
 number. The refusal does not change the live data.
 
 Disaster recovery on a new machine: start the server on an empty database
 with the same key-encryption key, then restore through the API. The
 bootstrap admin token can restore into the empty installation. The new
-database may be the other kind.
+database may be the other kind. The new installation has no record of the
+backup, so check it with `opendustpan restore --backup <id> --check-only`, not
+with `backup check`.
 
 A restore replaces the access tables only when the caller holds server:restore-access, which only the site administrator holds. Any other restore keeps the current principals, temporary administrators, roles, grants, tokens, preferences of people and sign-in providers. It also keeps the registration of the GitHub App and the map of GitHub installations to namespaces. A revoked token stays revoked, and a disabled sign-in provider stays disabled. The sign-in providers include their client secrets and the issuer of each provider ID.
+
+While a restore checks or applies, `opendustpan host create-temp-admin` refuses and writes nothing. A restore that replaces the access tables also replaces a temporary administrator that the command made before the restore. See [Host recovery](host-recovery.md).
 
 A restore needs the key-encryption key that encrypted every key in the backup, also when it keeps the access tables. The check opens a key of the backup with it: a key of a namespace, or else a key of the sign-in providers. A restore with another key stops before it changes anything.
 

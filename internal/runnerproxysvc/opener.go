@@ -31,9 +31,10 @@ var errRefusedShape = errors.New("the answer of the server has another shape")
 const (
 	methodPost = "POST"
 
-	statusOK     = 200
-	statusBadReq = 400
-	statusGone   = 404
+	statusOK        = 200
+	statusNoContent = 204
+	statusBadReq    = 400
+	statusGone      = 404
 )
 
 // operationPattern is the allowlist of an operation ID in a path, and
@@ -95,6 +96,38 @@ func (c *OpenerClient) Open(ctx context.Context, operation string) (Opened, erro
 	}
 
 	return Opened{Assignment: sess.assignment, Upstream: upstream}, nil
+}
+
+// Release gives the claim of operation back, with the proof of the runner key.
+// A refusal of the server is an *OpenError. The reason and the exit code are
+// the fields of protocol.ReleaseRequest.
+func (c *OpenerClient) Release(ctx context.Context, operation string, r protocol.ReleaseRequest) error {
+	// Defense in depth: the coordinator passes the operation of its claim, and
+	// the server checks the path; this check stays so that a hostile operation
+	// never reaches a path.
+	if len(operation) > maxOperation || !operationPattern.MatchString(operation) {
+		return fmt.Errorf("%w: the operation ID is not valid", errOpenerInput)
+	}
+
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return fmt.Errorf("encode the release: %w", err)
+	}
+
+	path := strings.NewReplacer("{operation}", operation).Replace(protocol.PathClaimRelease)
+
+	resp, err := c.client.Signed(ctx, c.key, c.runnerID, &session.Request{
+		Method: methodPost, Path: path, Body: raw, Header: jsonContentType(),
+	}, nil)
+	if err != nil {
+		return fmt.Errorf("release the claim: %w", err)
+	}
+
+	if _, err = decodeAnswer(resp, statusNoContent); err != nil {
+		return err
+	}
+
+	return nil
 }
 
 // proxyHandoff asks for the proxy handoff token of the claim of operation,

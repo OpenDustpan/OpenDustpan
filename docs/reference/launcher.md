@@ -170,15 +170,18 @@ A helper mode stops with 0 when it answered, and with 1 when it failed.
   its checkout. This release uses it also for a source that it cannot
   download, because the runner does the same with the claim in both cases.
   Each step runs in an empty checkout directory.
-- **Credentials.** The launcher does not ask for the credentials of a tool
-  step, and does not serve the helper socket. A tool step whose assignment
-  names a profile fails before its program starts, with the reason
+- **Credentials.** Before each step of the role `tool`, the launcher asks
+  the server for the job token of the step and serves the helper socket in the
+  directory of the step. The variable `DUSTPAN_HELPER_SOCKET` names the
+  socket. A step of another role gets no socket and no variable. The step log
+  shows the mask in place of the token. A tool step whose assignment names a
+  profile fails before its program starts, with the reason
   `this launcher release cannot deliver the credentials of profile "<name>"`,
   where `<name>` is the name of the profile. Its log holds the line
   `dustpan-launcher: this launcher release cannot deliver the credentials of
-  profile "<name>"`. A tool step with no profile runs with no credential,
-  and its log starts with the line `dustpan-launcher: this launcher release
-  gives no credentials to a tool step`.
+  profile "<name>"`. When the server refuses the credentials, the step fails
+  before its program starts, with a reason that starts with `the launcher
+  could not give the credentials to the tool step`.
   The guide [Credential files for tool
   steps](../guides/launcher-credentials.md) says what a profile can hold and
   what the launcher does today.

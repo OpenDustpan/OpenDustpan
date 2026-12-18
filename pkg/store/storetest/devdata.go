@@ -70,6 +70,10 @@ func RunDevData(t *testing.T, newStore DevDataFactory) {
 			name: "a swap that keeps access keeps the live temp admins and takes no staged row",
 			test: testDevKeepKeepsLiveTempAdmins,
 		},
+		{
+			name: "a backup with a temp admin of a principal that it does not hold is corrupt",
+			test: testDevStageRefusesDanglingTempAdmin,
+		},
 		{name: "the strip and the swap cover the whole staging area on the keep path", test: testDevKeepWholeArea},
 		{name: "the report is stored in the restore record", test: testDevRecordReport},
 	}
@@ -513,7 +517,8 @@ func devStripBaseCases() []devStripCase {
 			add: func(t *testing.T, e *devExport) *devExport {
 				t.Helper()
 
-				out := e.withKeeper(t).with(t, "principals", DevPrincipalRow("prn-dev", "dev:admin"))
+				out := e.withKeeper(t).with(t, "principals",
+					DevPrincipalRow("prn-dev", "dev:admin"), DevPrincipalRow("prn-other", "other"))
 
 				return out.with(t, "temp_admins",
 					DevTempAdminRow("prn-dev", "dev:admin"), DevTempAdminRow("prn-keeper", "Dev:x"),
@@ -1322,7 +1327,8 @@ func devSwapCases() []struct {
 		{name: "a temp admin by subject", add: func(t *testing.T, e *devExport) *devExport {
 			t.Helper()
 
-			return e.with(t, "temp_admins", DevTempAdminRow("prn-x", "Dev:x"))
+			return e.with(t, "principals", DevPrincipalRow("prn-x", "x")).
+				with(t, "temp_admins", DevTempAdminRow("prn-x", "Dev:x"))
 		}},
 		{name: "a session of the reserved provider", add: func(t *testing.T, e *devExport) *devExport {
 			t.Helper()
@@ -1579,7 +1585,8 @@ func testDevSwapUnreadableKind(t *testing.T, env *devEnv) {
 // testDevKeepKeepsLiveTempAdmins checks the swap that keeps the access tables: the
 // live temp_admins rows stay as they were, and no staged row arrives. The
 // staged table holds three rows: one with a dev subject, one for a principal
-// that the live principals do not hold, and one for a live principal. The
+// that only the backup holds, and one for a live principal. Each row names a
+// principal of the backup, as the foreign key of the table requires. The
 // strip removes the row with the dev subject. The swap does not take the other
 // two, because temp_admins is an access table.
 func testDevKeepKeepsLiveTempAdmins(t *testing.T, env *devEnv) {
@@ -1608,7 +1615,9 @@ func testDevKeepKeepsLiveTempAdmins(t *testing.T, env *devEnv) {
 	before := tableRows(t, dst, "temp_admins")
 
 	second := base.
-		with(t, "principals", DevPrincipalRow("prn-live", "alice")).
+		with(t, "principals",
+			DevPrincipalRow("prn-live", "alice"), DevPrincipalRow("prn-absent", "bob"),
+			DevPrincipalRow("prn-live-2", "carol")).
 		with(t, "temp_admins",
 			DevTempAdminRow("prn-live", "alice"), DevTempAdminRow("prn-absent", "bob"),
 			DevTempAdminRow("prn-live-2", "Dev:x"))
@@ -1636,6 +1645,52 @@ func testDevKeepKeepsLiveTempAdmins(t *testing.T, env *devEnv) {
 
 	if got := column(after, "principal_id"); !slices.Equal(got, []string{"prn-live"}) {
 		t.Fatalf("temp admins after the swap = %q, want only the live row of prn-live", got)
+	}
+}
+
+// testDevStageRefusesDanglingTempAdmin checks that the stage of a backup
+// refuses a temp_admins row whose principal the backup does not hold, as
+// backup.ErrCorrupt, and that the live principals and temp_admins rows stay as
+// they were. The row would give the authority of an administrator to a
+// principal that does not exist. Remove the foreign key of temp_admins from
+// the baseline of a dialect and the stage of that dialect passes, so this case
+// fails.
+func testDevStageRefusesDanglingTempAdmin(t *testing.T, env *devEnv) {
+	t.Helper()
+
+	dst := env.newStore(t, installation.KindProduction)
+
+	base := env.export(t)
+	first := base.
+		with(t, "principals", DevPrincipalRow("prn-live", "alice")).
+		with(t, "temp_admins", DevTempAdminRow("prn-live", "alice"))
+	first.mustStage(t, dst)
+
+	if err := dst.ApplyStaging(t.Context()); err != nil {
+		t.Fatalf("apply the first backup: %v", err)
+	}
+
+	tables := tablesOf(t, dst)
+	principalsBefore, tempAdminsBefore := tables("principals"), tables("temp_admins")
+
+	dangling := base.with(t, "temp_admins", DevTempAdminRow("prn-not-in-backup", "mallory"))
+
+	opts := backup.StageOptions{BackupKind: installation.KindProduction, AllowDev: false, RestoreAt: restoreAt()}
+	if _, err := dangling.stage(t, dst, opts); !errors.Is(err, backup.ErrCorrupt) {
+		t.Fatalf("stage of a temp admin of a principal that the backup does not hold: err = %v, want ErrCorrupt", err)
+	}
+
+	tables = tablesOf(t, dst)
+	if got := tables("principals"); !reflect.DeepEqual(got, principalsBefore) {
+		t.Fatalf("principals after the refused stage = %v, want the live rows %v", got, principalsBefore)
+	}
+
+	if got := tables("temp_admins"); !reflect.DeepEqual(got, tempAdminsBefore) {
+		t.Fatalf("temp admins after the refused stage = %v, want the live rows %v", got, tempAdminsBefore)
+	}
+
+	if got := column(tables("temp_admins"), "principal_id"); !slices.Equal(got, []string{"prn-live"}) {
+		t.Fatalf("temp admins after the refused stage = %q, want only the live row of prn-live", got)
 	}
 }
 

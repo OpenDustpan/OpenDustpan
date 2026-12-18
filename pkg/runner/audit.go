@@ -44,6 +44,11 @@ const (
 	// a pod, or a handoff token or a proof that the server refused. Its
 	// outcome is denied.
 	EventHandoffRefused Event = "handoff-refused"
+	// EventClaimRefused is a claim that a coordinator gave back because it
+	// refused the step user of the claim, or because the launcher ended with
+	// an exit code that asks for a release. The release comes first, and the
+	// entry holds the release result. Its outcome is denied.
+	EventClaimRefused Event = "claim-refused"
 	// EventPoolProxySettingsChanged is a save of the proxy settings of a pool.
 	// The entry holds the old and the new ranges, the hashes of the old and
 	// the new upstream URL, and whether the credential changed. It never holds
@@ -88,6 +93,7 @@ func AuditRules() map[Event]AuditRule {
 		EventKeyRotated:        {Action: job.ActionRunnerClaim, Kind: audit.KindChange},
 		EventCredentialsIssued: {Action: job.ActionRunnerClaim, Kind: audit.KindReveal},
 		EventHandoffRefused:    {Action: job.ActionRunnerClaim, Kind: audit.KindChange},
+		EventClaimRefused:      {Action: job.ActionRunnerClaim, Kind: audit.KindChange},
 
 		EventPoolProxySettingsChanged: manage,
 		EventProxySessionOpened:       {Action: job.ActionRunnerClaim, Kind: audit.KindChange},

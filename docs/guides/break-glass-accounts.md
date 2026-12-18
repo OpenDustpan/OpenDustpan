@@ -237,6 +237,27 @@ compromise of its credential. Do this while a second enabled account exists.
 The disable works in maintenance mode, as every other revocation does. The
 server writes an audit entry for it.
 
+A disable writes a warning named `break-glass.disabled` to the server
+outbox for the installation administrators. For a namespace account, the
+namespace administrators get a copy in the namespace outbox. The notice gives
+the account ID, the actor ID and the remaining working account count for that
+scope. An enabled account without a passkey or the required grant does not
+count as working.
+
+If the server cannot store the notice, the disable fails. The account stays
+enabled. At startup the server logs a warning if the principal store cannot
+write the notice in the disable transaction.
+
+A restore that reapplies a disable can send the warning again. Its
+actor is `restore-replay`. Check the delivery history of the configured
+[notification destination](../reference/notification-destinations-api.md#deliveries).
+If a temporary administrator record belongs to a break-glass account,
+expiry sends the warning only when it disables the account. The actor is
+the service principal for temporary administrator expiry. The audit entry
+keeps the subject of the sweep or the host command. A failed notice write
+rolls back the expiry transaction. The expired credential still cannot
+sign in. The next use or sweep can retry the expiry.
+
 The caller must hold every action that the grants of the account give, as
 for every other principal. A caller that does not hold them gets 403.
 
@@ -257,9 +278,10 @@ The inactivity disable never disables a break-glass account. The sweep writes
 one audit entry for each break-glass account that it skips in a run. A run
 that skips none writes no entry. Each entry is in the scope `@server`, with
 the reason `break-glass account is exempt`. The entry names the account, so the
-audit log shows why the account stayed enabled. The expiry of a
-temporary administrator ends a temporary administrator only, and a temporary
-administrator is never a break-glass account.
+audit log shows why the account stayed enabled. If a restored temporary
+administrator record names the last enabled break-glass account in its
+scope, expiry ends the temporary record and keeps the account enabled.
+The server records the refusal and sends no disable warning.
 
 A restore applies again the disables that you made in maintenance mode.
 This can disable more accounts than the backup allows, for example when you

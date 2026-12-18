@@ -163,15 +163,15 @@ func newLimitedPrincipalStore(t *testing.T) (*principal.Service, *sqlite.Store) 
 }
 
 // seedNamingLimit stores a limit of the namespace acme that names the group
-// name in an unless clause: an add of a member can lift it.
-func seedNamingLimit(t *testing.T, st *sqlite.Store, name string) {
+// with the ID id in an unless clause: an add of a member can lift it.
+func seedNamingLimit(t *testing.T, st *sqlite.Store, id string) {
 	t.Helper()
 
 	fence, e := storetest.GrantWrite(t, st, identity.NamespaceObject("acme"), time.Unix(0, 0), "access-limit:l1")
 
 	_, err := st.AccessLimits().Put(t.Context(), gate.AccessLimit{
 		Scope: gate.NamespaceScope("acme"), ID: "l1", Version: 0,
-		Policy: `forbid (principal, action, resource) unless { principal in OpenDustpan::Group::"` + name + `" };`,
+		Policy: `forbid (principal, action, resource) unless { principal in OpenDustpan::Group::"` + id + `" };`,
 	}, 0, fence, e)
 	if err != nil {
 		t.Fatalf("put access limit: %v", err)
@@ -291,6 +291,16 @@ func newReachPrincipalHandlerWith(
 ) testHandler {
 	t.Helper()
 
+	return opts.withPolicy(t, principals, entries, reach, selectiveAuthorizer{deny: map[identity.Action]bool{}})
+}
+
+func (options principalHandlerOptions) withPolicy(
+	t *testing.T, principals *principal.Service, entries audit.ServerStore, reach access.ReachConfig,
+	authz identity.Authorizer,
+) testHandler {
+	t.Helper()
+	opts := options
+
 	if entries == nil {
 		entries = newTestAudit()
 	}
@@ -327,7 +337,7 @@ func newReachPrincipalHandlerWith(
 		Now:                opts.now,
 		TempAdmins:         opts.tempAdmins,
 		Authenticator:      opts.authenticator,
-		Authorizer:         selectiveAuthorizer{deny: map[identity.Action]bool{}},
+		Authorizer:         authz,
 		Logger:             opts.logger,
 		Namespaces:         newTestNamespaces(t),
 		Backups:            nil,
@@ -1314,7 +1324,7 @@ func TestPrincipalChangesWriteAuditEntries(t *testing.T) {
 	// A refusal by an access limit writes a failure entry too: the limit
 	// names the group in an unless clause, so an add of a member can lift
 	// it and the guard refuses the add of the caller.
-	seedNamingLimit(t, st, group.Name)
+	seedNamingLimit(t, st, group.ID)
 	mustCall(t, h, apiCall{
 		http.MethodPost, "/api/server/groups/" + group.ID + "/members",
 		`{"principalID":"` + alice.ID + `"}`, http.StatusForbidden,
@@ -1327,7 +1337,7 @@ func TestPrincipalChangesWriteAuditEntries(t *testing.T) {
 		http.MethodPost, "/api/server/principals", `{"subject":"bob","kind":"person"}`,
 		http.StatusCreated,
 	}, &bob)
-	seedNamingGate(t, st, group.Name)
+	seedNamingGate(t, st, group.ID)
 	mustCall(t, h, apiCall{
 		http.MethodPost, "/api/server/groups/" + group.ID + "/members",
 		`{"principalID":"` + bob.ID + `"}`, http.StatusForbidden,
@@ -1379,11 +1389,11 @@ func withoutSessionEntries(entries []audit.Entry) []audit.Entry {
 	})
 }
 
-// TestGroupRenameThatCanLiftALimitIsRefused proves that the route of a group
-// change passes the caller to the service: a rename to a name that no access
-// limit names goes through, and a rename to the name of a group in an unless
-// clause of a limit answers 403 and keeps the name.
-func TestGroupRenameThatCanLiftALimitIsRefused(t *testing.T) {
+// TestGroupRenameLiftsNoLimit proves that a limit names a group by its stable
+// ID: a rename changes the label of the group and no policy, so a rename of a
+// group that a limit names goes through, also to the name that the limit used
+// to hold. An add of a member of that group is still refused.
+func TestGroupRenameLiftsNoLimit(t *testing.T) {
 	t.Parallel()
 
 	svc, st := newLimitedPrincipalStore(t)
@@ -1394,24 +1404,17 @@ func TestGroupRenameThatCanLiftALimitIsRefused(t *testing.T) {
 		http.MethodPost, "/api/server/groups", `{"name":"ops"}`, http.StatusCreated,
 	}, &group)
 
-	// The limit names the group auditors in an unless clause: a rename to
-	// that name can lift it for every member.
-	seedNamingLimit(t, st, "auditors")
+	seedNamingLimit(t, st, group.ID)
 
-	mustCall(t, h, apiCall{
-		http.MethodPatch, "/api/server/groups/" + group.ID, `{"name":"ops2"}`, http.StatusOK,
-	}, nil)
-
-	status, body := call(t, h, apiCall{
-		http.MethodPatch, "/api/server/groups/" + group.ID, `{"name":"auditors"}`, http.StatusForbidden,
-	})
-	if status != http.StatusForbidden || !strings.Contains(body, "rename the group") {
-		t.Fatalf("the rename to auditors answers %d (%s), want 403 that names the change", status, body)
+	for _, name := range []string{"ops2", "auditors"} {
+		mustCall(t, h, apiCall{
+			http.MethodPatch, "/api/server/groups/" + group.ID, `{"name":"` + name + `"}`, http.StatusOK,
+		}, nil)
 	}
 
 	stored, err := svc.GetGroup(t.Context(), group.ID)
-	if err != nil || stored.Name != "ops2" {
-		t.Fatalf("the group after the refused rename = %+v, %v, want the name ops2", stored, err)
+	if err != nil || stored.Name != "auditors" {
+		t.Fatalf("the group after the renames = %+v, %v, want the name auditors", stored, err)
 	}
 }
 

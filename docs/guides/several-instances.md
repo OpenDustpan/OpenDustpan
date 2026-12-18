@@ -34,7 +34,7 @@ Set the value in `DUSTPAN_KEY_ENCRYPTION_KEY`, or in a file that `DUSTPAN_KEY_EN
 
 Give each instance the same key. The server makes no key, so an instance with a different key file cannot read a secret that another instance encrypts.
 
-When the database holds secrets, a start with a different key stops with an error that names the `rewrap` command. When the database holds no secrets yet, the start cannot compare the keys. Two keys then stay in use without an error.
+When the database holds secrets, a start with a different key stops with an error. The error names the wrapper IDs of the database and of the server. Start the instance with the key that wrapped the database. No command rewraps a database yet. When the database holds no secrets yet, the start cannot compare the keys. Two keys then stay in use without an error.
 
 ## Bootstrap admin tokens
 

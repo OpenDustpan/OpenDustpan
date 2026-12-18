@@ -1,6 +1,7 @@
 package accesstoken_test
 
 import (
+	"context"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -63,7 +64,7 @@ func newHostFixture(t *testing.T) hostFixture {
 		t.Fatalf("record temporary administrator: %v", err)
 	}
 
-	issuer, err := accesstoken.NewHostIssuer(svc, f.store)
+	issuer, err := accesstoken.NewHostIssuer(svc, f.store, f.store)
 	if err != nil {
 		t.Fatalf("host issuer: %v", err)
 	}
@@ -121,7 +122,7 @@ func TestHostIssuerNeedsReader(t *testing.T) {
 
 	f := newFixture(t, nil)
 
-	if _, err := accesstoken.NewHostIssuer(f.svc, f.store); !errors.Is(err, accesstoken.ErrNoTempAdminReader) {
+	if _, err := accesstoken.NewHostIssuer(f.svc, f.store, f.store); !errors.Is(err, accesstoken.ErrNoTempAdminReader) {
 		t.Fatalf("NewHostIssuer without a reader: err = %v, want ErrNoTempAdminReader", err)
 	}
 }
@@ -322,5 +323,94 @@ func TestHostIssuerSessionLimit(t *testing.T) {
 				t.Fatalf("record ends at %s, token at %s, want %s", got.Record.ExpiresAt, got.Token.ExpiresAt, want)
 			}
 		})
+	}
+}
+
+// errRestoreRead is the read failure of restoreReport.
+var errRestoreRead = errors.New("restore read failed")
+
+// restoreReport reports the running restores ids, or the read error err.
+// The fixture store holds no restore, so its own check in the transaction
+// lets each recovery pass: a refusal comes from the issuer alone.
+type restoreReport struct {
+	err error
+	ids []string
+}
+
+// RunningRestores implements accesstoken.RunningRestoreReader with the fixed
+// answer.
+func (r restoreReport) RunningRestores(context.Context) ([]string, error) {
+	return r.ids, r.err
+}
+
+// TestHostIssuerRefusesDuringRestore proves the check of the issuer with no
+// help from the store: while the store reports a running restore, or cannot
+// read the restores, Recover refuses and makes no person.
+//
+// Mutation: remove the call of refuseDuringRestore in Recover. The fixture
+// store then makes the person, and both cases fail.
+func TestHostIssuerRefusesDuringRestore(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		want   error
+		name   string
+		report restoreReport
+	}{
+		{
+			name:   "a running restore",
+			report: restoreReport{ids: []string{"rst-1"}, err: nil},
+			want:   accesstoken.ErrRestoreRunning,
+		},
+		{
+			name:   "a failed read of the restores",
+			report: restoreReport{ids: nil, err: errRestoreRead},
+			want:   errRestoreRead,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newHostFixture(t)
+			ctx := t.Context()
+
+			issuer, err := accesstoken.NewHostIssuer(f.svc, f.store, tc.report)
+			if err != nil {
+				t.Fatalf("host issuer: %v", err)
+			}
+
+			_, err = issuer.Recover(ctx, hostAuditEntry(), accesstoken.HostInput{
+				Subject:      "erin@example.com",
+				Reason:       hostReason,
+				CreatedBy:    "operator",
+				SessionLimit: tempadmin.Lifetime,
+			})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("recover: err = %v, want %v", err, tc.want)
+			}
+
+			_, getErr := f.store.GetPrincipalBySubject(ctx, "erin@example.com")
+			if !errors.Is(getErr, principal.ErrNotFound) {
+				t.Fatalf("person after a refused recovery: err = %v, want principal.ErrNotFound", getErr)
+			}
+		})
+	}
+}
+
+// TestHostIssuerNeedsRestoreReader proves that the issuer fails closed
+// without the reader of the running restores: with no reader it could not
+// refuse a recovery during a restore.
+//
+// Mutation: remove the nil check of restores in NewHostIssuer. The call
+// then returns an issuer, and the test fails.
+func TestHostIssuerNeedsRestoreReader(t *testing.T) {
+	t.Parallel()
+
+	f := newHostFixture(t)
+
+	if _, err := accesstoken.NewHostIssuer(f.svc, f.store, nil); !errors.Is(err, accesstoken.ErrMissingDependency) {
+		t.Fatalf("NewHostIssuer without a restore reader: err = %v, want ErrMissingDependency", err)
 	}
 }

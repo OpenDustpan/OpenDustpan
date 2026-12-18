@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,6 +46,9 @@ const memInventoryTool = "opentofu"
 // memStore implements namespace.Store, workspace.Store, workspace.StateStore
 // and inventory.Reader in memory, following their contracts.
 type memStore struct {
+	// singleReads counts the reads of one state version and of one workspace
+	// by ID: the reads that a page of state blobs must not make.
+	singleReads atomic.Int64
 	// beforeFence, when set, runs before FenceAndUnlock takes the store lock.
 	beforeFence func(sv workspace.StateVersion)
 	// beforeFinalize, when set, runs before a finalize takes the store lock.
@@ -73,6 +77,10 @@ type memStore struct {
 	released []audit.Entry
 	// placements holds the placement of each workspace that CreateWorkspacePlaced made.
 	placements map[workspace.ID]workspace.Placement
+	// afterGetByID, when set, runs after each GetWorkspaceByID with the number
+	// of the call, so that a test can change the store between two reads.
+	afterGetByID func(call int)
+	getByIDCalls int
 	// claimSource holds the claims that FinalizeStateVersionForClaim checks,
 	// as the claims table of a SQL store. Nil means that no claim is live.
 	claimSource *workspace.MemoryClaimStore
@@ -105,6 +113,7 @@ func memPlacement(ns namespace.Name) workspace.Placement {
 
 func newMemStore() *memStore {
 	return &memStore{
+		singleReads:    atomic.Int64{},
 		beforeFence:    nil,
 		beforeFinalize: nil,
 		namespaces:     map[namespace.Name]namespace.Namespace{},
@@ -121,6 +130,8 @@ func newMemStore() *memStore {
 		released:       nil,
 		lastLockPass:   time.Time{},
 		placements:     map[workspace.ID]workspace.Placement{},
+		afterGetByID:   nil,
+		getByIDCalls:   0,
 		claimSource:    nil,
 	}
 }
@@ -347,17 +358,44 @@ func (m *memStore) GetWorkspace(_ context.Context, ref workspace.Ref) (workspace
 }
 
 func (m *memStore) GetWorkspaceByID(_ context.Context, id workspace.ID) (workspace.Workspace, error) {
+	m.singleReads.Add(1)
+
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.getByIDCalls++
+	call, hook := m.getByIDCalls, m.afterGetByID
 
 	w, ok := m.workspaces[id]
 	if !ok {
+		m.mu.Unlock()
+
 		return workspace.Workspace{}, workspace.ErrNotFound
 	}
 
 	_, w.InCollection = m.placements[id]
 
+	m.mu.Unlock()
+
+	if hook != nil {
+		hook(call)
+	}
+
 	return w, nil
+}
+
+func (m *memStore) GetWorkspacesByID(_ context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	out := make([]workspace.Workspace, 0, len(ids))
+
+	for _, id := range slices.Compact(slices.Sorted(slices.Values(ids))) {
+		if w, ok := m.workspaces[id]; ok {
+			_, w.InCollection = m.placements[id]
+			out = append(out, w)
+		}
+	}
+
+	return out, nil
 }
 
 func (m *memStore) ListWorkspaces(_ context.Context, ns namespace.Name) ([]workspace.Workspace, error) {
@@ -645,6 +683,8 @@ func (m *memStore) CreateStateVersion(
 }
 
 func (m *memStore) GetStateVersion(_ context.Context, id workspace.StateVersionID) (workspace.StateVersion, error) {
+	m.singleReads.Add(1)
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -654,6 +694,24 @@ func (m *memStore) GetStateVersion(_ context.Context, id workspace.StateVersionI
 	}
 
 	return sv, nil
+}
+
+// GetStateVersions implements workspace.StateStore.
+func (m *memStore) GetStateVersions(
+	_ context.Context, ids []workspace.StateVersionID,
+) ([]workspace.StateVersion, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	out := make([]workspace.StateVersion, 0, len(ids))
+
+	for _, id := range slices.Compact(slices.Sorted(slices.Values(ids))) {
+		if sv, ok := m.versions[id]; ok {
+			out = append(out, sv)
+		}
+	}
+
+	return out, nil
 }
 
 // GetWorkspaceStateVersion implements workspace.StateStore: the version must
@@ -4811,6 +4869,21 @@ func (m *sealedKeys) GetKey(_ context.Context, scope secret.Scope) (secret.Wrapp
 	}
 
 	return k, nil
+}
+
+func (m *sealedKeys) GetKeys(_ context.Context, scopes []secret.Scope) ([]secret.WrappedKey, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	out := make([]secret.WrappedKey, 0, len(scopes))
+
+	for _, scope := range scopes {
+		if k, ok := m.keys[scope.String()]; ok {
+			out = append(out, k)
+		}
+	}
+
+	return out, nil
 }
 
 func (m *sealedKeys) ListWrapperIDs(_ context.Context) ([]string, error) {

@@ -947,7 +947,8 @@ func (s *Store) ApplyRestoreArea(
 	)
 
 	plan := swapPlan{
-		staged: path, keepAccess: d.KeepAccessTables, keepSettings: d.KeepSettingKeys,
+		restore: a.Restore,
+		staged:  path, keepAccess: d.KeepAccessTables, keepSettings: d.KeepSettingKeys,
 		before: func(ctx context.Context) error {
 			// The fence comes first, before the first change, so a cancel
 			// before the swap and the swap have one winner.

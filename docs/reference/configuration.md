@@ -47,13 +47,14 @@ the same list.
 | `--backup-target` | `DUSTPAN_BACKUP_TARGET` | `backup-target` | (none: no backups), or `dir:/path` or `s3://<bucket>[/<prefix>]` |
 | `--unsafe-allow-restoring-dev-installation-backups-into-production` | (none) | (none) | false. Only the flag sets it. No variable and no configuration file key sets it. The server writes one warning to the log at each start with the flag. Without it, a production installation refuses to restore a backup of a dev installation. A restore of any backup deletes the dev users and their data from the staged data |
 | `--key-encryption-key-file` | `DUSTPAN_KEY_ENCRYPTION_KEY_FILE` | `key-encryption-key-file` | (none: `serve` stops without a key). Make a file with `opendustpan key generate --out <path>` |
-| `--max-checkpoint-bytes` | `DUSTPAN_MAX_CHECKPOINT_BYTES` | `max-checkpoint-bytes` | `0`: 32 MiB, the largest Pulumi checkpoint |
+| `--max-checkpoint-bytes` | `DUSTPAN_MAX_CHECKPOINT_BYTES` | `max-checkpoint-bytes` | `33554432` (32 MiB), the largest Pulumi checkpoint. `0` means the same as `33554432`. |
 | `--checkpoint-delta-cutoff` | `DUSTPAN_CHECKPOINT_DELTA_CUTOFF` | `checkpoint-delta-cutoff` | `1048576` (1 MiB). `0` turns delta checkpoint uploads off |
 | `--disable-pulumi-journaling` | `DUSTPAN_DISABLE_PULUMI_JOURNALING` | `disable-pulumi-journaling` | (none: journaling on). Set `true` to make the Pulumi CLI save checkpoints |
-| `--max-secret-batch-bytes` | `DUSTPAN_MAX_SECRET_BATCH_BYTES` | `max-secret-batch-bytes` | `0`: 32 MiB, the largest batch of Pulumi secrets |
-| `--max-state-bytes` | `DUSTPAN_MAX_STATE_BYTES` | `max-state-bytes` | `0`: 32 MiB, the largest OpenTofu state |
-| `--max-body-bytes-in-flight` | `DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT` | `max-body-bytes-in-flight` | `0`: 128 MiB of large request bodies of the Pulumi CLI and OpenTofu at the same time. The budget covers OpenTofu state uploads as well. An upload whose OpenTofu state has a large outputs document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes about 72 MiB of the budget. Installations with large outputs should raise this value. An upload that can never fit answers 413. |
+| `--max-secret-batch-bytes` | `DUSTPAN_MAX_SECRET_BATCH_BYTES` | `max-secret-batch-bytes` | `33554432` (32 MiB), the largest batch of Pulumi secrets. `0` means the same as `33554432`. |
+| `--max-state-bytes` | `DUSTPAN_MAX_STATE_BYTES` | `max-state-bytes` | `33554432` (32 MiB), the largest OpenTofu state. `0` means the same as `33554432`. |
+| `--max-body-bytes-in-flight` | `DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT` | `max-body-bytes-in-flight` | `134217728` (128 MiB) of large request bodies of the Pulumi CLI and OpenTofu at the same time. The budget covers OpenTofu state uploads as well. An upload whose OpenTofu state has a large outputs document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes about 72 MiB of the budget. Installations with large outputs should raise this value. An upload that can never fit answers 413. |
 | `--max-plugin-spools` | `DUSTPAN_MAX_PLUGIN_SPOOLS` | `max-plugin-spools` | `8` plugin downloads at the same time. `0` means the same as `8`. Each download holds a temporary file of up to 512 MiB until the send ends. The spools hold up to 4 GiB of disk with the default: the number of slots times 512 MiB. A download over the bound answers 503 with `Retry-After`. |
+| `--max-plugin-spools-per-principal` | `DUSTPAN_MAX_PLUGIN_SPOOLS_PER_PRINCIPAL` | `max-plugin-spools-per-principal` | `2` plugin downloads at the same time for each principal. `0` means the same as `2`. A value above `--max-plugin-spools` has no more effect than that bound. A principal that holds all of its slots gets 503 with `Retry-After`, and the other principals keep the free slots. A download with a signed URL has no principal and counts against `--max-plugin-spools` only. |
 | `--audit-chain` | `DUSTPAN_AUDIT_CHAIN` | `audit-chain` | `on`. `off` turns the chain off. A change starts the server in maintenance mode until a person approves it in the console |
 | `--audit-checkpoints` | `DUSTPAN_AUDIT_CHECKPOINTS` | `audit-checkpoints` | (none: off). Set `true` to sign checkpoints. Needs `--audit-chain=on` and a signing key file |
 | `--audit-signing-key-file` | `DUSTPAN_AUDIT_SIGNING_KEY_FILE` | `audit-signing-key-file` | (none) |
@@ -346,11 +347,12 @@ The [dev server guide](../guides/dev-server.md) shows the steps.
 | `--log-level` | `info` (or `debug`, `warn`, `error`) |
 | `--log-format` | `json` (or `text`) |
 | `--disable-pulumi-journaling` | (none: journaling on). Set `true` to make the Pulumi CLI save checkpoints |
-| `--max-checkpoint-bytes` | `0`: 32 MiB, the largest Pulumi checkpoint |
-| `--max-secret-batch-bytes` | `0`: 32 MiB, the largest batch of Pulumi secrets |
-| `--max-state-bytes` | `0`: 32 MiB, the largest OpenTofu state |
-| `--max-body-bytes-in-flight` | `0`: 128 MiB of large request bodies of the Pulumi CLI and OpenTofu at the same time. The budget covers OpenTofu state uploads as well. An upload whose OpenTofu state has a large outputs document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes about 72 MiB of the budget. Installations with large outputs should raise this value. An upload that can never fit answers 413. |
+| `--max-checkpoint-bytes` | `33554432` (32 MiB), the largest Pulumi checkpoint. `0` means the same as `33554432`. |
+| `--max-secret-batch-bytes` | `33554432` (32 MiB), the largest batch of Pulumi secrets. `0` means the same as `33554432`. |
+| `--max-state-bytes` | `33554432` (32 MiB), the largest OpenTofu state. `0` means the same as `33554432`. |
+| `--max-body-bytes-in-flight` | `134217728` (128 MiB) of large request bodies of the Pulumi CLI and OpenTofu at the same time. The budget covers OpenTofu state uploads as well. An upload whose OpenTofu state has a large outputs document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes about 72 MiB of the budget. Installations with large outputs should raise this value. An upload that can never fit answers 413. |
 | `--max-plugin-spools` | `8` plugin downloads at the same time. `0` means the same as `8`. Each download holds a temporary file of up to 512 MiB until the send ends. The spools hold up to 4 GiB of disk with the default: the number of slots times 512 MiB. A download over the bound answers 503 with `Retry-After`. |
+| `--max-plugin-spools-per-principal` | `2` plugin downloads at the same time for each principal. `0` means the same as `2`. A value above `--max-plugin-spools` has no more effect than that bound. A principal that holds all of its slots gets 503 with `Retry-After`, and the other principals keep the free slots. A download with a signed URL has no principal and counts against `--max-plugin-spools` only. |
 | `--blob-cache-bytes` | `0`: no cache. The cache keeps only blobs that are written once: OpenTofu state versions. One blob takes at most one eighth of the cache |
 
 `dev` reads only these two variables:

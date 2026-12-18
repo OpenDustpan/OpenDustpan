@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -175,6 +176,36 @@ func (s *Store) GetWorkspaceByID(ctx context.Context, id workspace.ID) (workspac
 	w.InCollection = row.InCollection
 
 	return w, nil
+}
+
+// GetWorkspacesByID implements workspace.Store.
+func (s *Store) GetWorkspacesByID(ctx context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
+	if len(ids) == 0 {
+		return []workspace.Workspace{}, nil
+	}
+
+	encoded, err := idsJSON(ids)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.queries.ReadWorkspacesByID(ctx, encoded)
+	if err != nil {
+		return nil, fmt.Errorf("select workspaces: %w", err)
+	}
+
+	out := make([]workspace.Workspace, 0, len(rows))
+
+	for i := range rows {
+		w := workspaceFromRow(rows[i].Workspace, rows[i].NamespaceID)
+		w.InCollection = rows[i].InCollection
+		out = append(out, w)
+	}
+
+	return out, nil
 }
 
 // ListWorkspaces implements workspace.Store.
@@ -451,6 +482,57 @@ func (s *Store) GetStateVersion(
 	}
 
 	return stateFromRow(row)
+}
+
+// GetStateVersions implements workspace.StateStore.
+func (s *Store) GetStateVersions(
+	ctx context.Context, ids []workspace.StateVersionID,
+) ([]workspace.StateVersion, error) {
+	if len(ids) == 0 {
+		return []workspace.StateVersion{}, nil
+	}
+
+	encoded, err := idsJSON(ids)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.queries.GetStateVersions(ctx, encoded)
+	if err != nil {
+		return nil, fmt.Errorf("select state versions: %w", err)
+	}
+
+	out := make([]workspace.StateVersion, 0, len(rows))
+
+	for i := range rows {
+		sv, convErr := stateFromRow(rows[i])
+		if convErr != nil {
+			return nil, convErr
+		}
+
+		out = append(out, sv)
+	}
+
+	return out, nil
+}
+
+// idsJSON returns the IDs as a JSON array of text, so that a statement takes
+// the list as one argument.
+func idsJSON[T fmt.Stringer](ids []T) (string, error) {
+	texts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		texts = append(texts, id.String())
+	}
+
+	encoded, err := json.Marshal(texts)
+	if err != nil {
+		return "", fmt.Errorf("encode ids: %w", err)
+	}
+
+	return string(encoded), nil
 }
 
 // GetUploadVersion reads the version and its namespace in one statement.

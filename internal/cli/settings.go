@@ -377,24 +377,25 @@ var Settings = []*Setting{
 	).WithFile("key-encryption-key-file").
 		WithDoc("A file that holds that value. Only its owner can read it."),
 	intSetting(
-		"max-checkpoint-bytes", "DUSTPAN_MAX_CHECKPOINT_BYTES", "0",
-		"largest checkpoint in bytes, 0 means the default (DUSTPAN_MAX_CHECKPOINT_BYTES)",
-		"`0`: 32 MiB, the largest Pulumi checkpoint",
+		"max-checkpoint-bytes", "DUSTPAN_MAX_CHECKPOINT_BYTES", "33554432",
+		"largest checkpoint in bytes, 0 means the default of 33554432 (32 MiB) (DUSTPAN_MAX_CHECKPOINT_BYTES)",
+		"`33554432` (32 MiB), the largest Pulumi checkpoint. `0` means the same as `33554432`.",
 	).WithFile("max-checkpoint-bytes"),
 	intSetting(
-		"max-secret-batch-bytes", "DUSTPAN_MAX_SECRET_BATCH_BYTES", "0",
-		"largest secrets batch in bytes, 0 means the default (DUSTPAN_MAX_SECRET_BATCH_BYTES)",
-		"`0`: 32 MiB, the largest batch of Pulumi secrets",
+		"max-secret-batch-bytes", "DUSTPAN_MAX_SECRET_BATCH_BYTES", "33554432",
+		"largest secrets batch in bytes, 0 means the default of 33554432 (32 MiB) (DUSTPAN_MAX_SECRET_BATCH_BYTES)",
+		"`33554432` (32 MiB), the largest batch of Pulumi secrets. `0` means the same as `33554432`.",
 	).WithFile("max-secret-batch-bytes"),
 	intSetting(
-		"max-state-bytes", "DUSTPAN_MAX_STATE_BYTES", "0",
-		"largest OpenTofu state in bytes, 0 means the default (DUSTPAN_MAX_STATE_BYTES)",
-		"`0`: 32 MiB, the largest OpenTofu state",
+		"max-state-bytes", "DUSTPAN_MAX_STATE_BYTES", "33554432",
+		"largest OpenTofu state in bytes, 0 means the default of 33554432 (32 MiB) (DUSTPAN_MAX_STATE_BYTES)",
+		"`33554432` (32 MiB), the largest OpenTofu state. `0` means the same as `33554432`.",
 	).WithFile("max-state-bytes"),
 	intSetting(
-		"max-body-bytes-in-flight", "DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT", "0",
-		"concurrent large bodies in bytes, 0 means the default (DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT)",
-		"`0`: 128 MiB of large request bodies of the Pulumi CLI and OpenTofu at the same time. "+
+		"max-body-bytes-in-flight", "DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT", "134217728",
+		"concurrent large bodies in bytes, 0 means the default of 134217728 (128 MiB) "+
+			"(DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT)",
+		"`134217728` (128 MiB) of large request bodies of the Pulumi CLI and OpenTofu at the same time. "+
 			"The budget covers OpenTofu state uploads as well. An upload whose OpenTofu state has a large outputs "+
 			"document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes "+
 			"about 72 MiB of the budget. Installations with large outputs should raise this value. An upload "+
@@ -408,6 +409,15 @@ var Settings = []*Setting{
 			"file of up to 512 MiB until the send ends. The spools hold up to 4 GiB of disk with the default: the number "+
 			"of slots times 512 MiB. A download over the bound answers 503 with `Retry-After`.",
 	).WithFile("max-plugin-spools"),
+	intSetting(
+		"max-plugin-spools-per-principal", "DUSTPAN_MAX_PLUGIN_SPOOLS_PER_PRINCIPAL", "2",
+		"concurrent plugin downloads of one principal that hold a spool file, 0 means the default of 2 "+
+			"plugin downloads, a negative value stops the start (DUSTPAN_MAX_PLUGIN_SPOOLS_PER_PRINCIPAL)",
+		"`2` plugin downloads at the same time for each principal. `0` means the same as `2`. "+
+			"A value above `--max-plugin-spools` has no more effect than that bound. A principal that holds all of its slots "+
+			"gets 503 with `Retry-After`, and the other principals keep the free slots. "+
+			"A download with a signed URL has no principal and counts against `--max-plugin-spools` only.",
+	).WithFile("max-plugin-spools-per-principal"),
 	stringSetting(
 		"soft-delete-retention", "DUSTPAN_SOFT_DELETE_RETENTION", "720h",
 		"how long a deleted stack or workspace stays before its final delete, at least 1h "+

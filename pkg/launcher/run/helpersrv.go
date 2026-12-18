@@ -82,8 +82,6 @@ type helperServer struct {
 // startHelper starts the helper server on listener for the step user id. It
 // answers the requests with token for the host of server. It refuses an empty
 // token, and it closes listener then.
-//
-// Nothing outside the tests calls startHelper yet.
 func startHelper(listener *net.UnixListener, id stepIdentity, server *url.URL, token string) (*helperServer, error) {
 	return startHelperWith(listener, helperConfig{
 		uid:     id.owner().UID,

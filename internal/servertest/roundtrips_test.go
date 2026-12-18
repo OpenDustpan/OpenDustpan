@@ -50,8 +50,10 @@ import (
 // count of the cost model, a function of the table lists of pkg/backup and of
 // the number of migrations (see costModel). The growth check runs the flow
 // with a small and a large data set and requires that no statement grows with
-// the rows, except the statements that backupGrowthAllowance names. The
-// tracer does not count the claims and heartbeats of the durable runner, whose
+// the rows. A backup reads the state versions, the workspaces and the data
+// keys of a page of sealed blobs with one statement for each kind, so a page
+// costs the same for 3 and for 30 state versions. The tracer does not count the claims and heartbeats of the durable
+// runner, whose
 // turn count follows the clock (see stackFacts), and the count leaves out the
 // prepares and four statements whose count follows the clock or the pool (see
 // counted). The servers of the flow have a long lease (see roundTripLease), so
@@ -1600,10 +1602,8 @@ func checkBackupRuns(t *testing.T, sizes []backupSize, runs []measuredRun) {
 	}
 
 	small, large := runs[0], runs[len(runs)-1]
-	extraUnits := sizes[len(sizes)-1].units - sizes[0].units
-
-	reportGrowth(t, "backup", small.backupGrowth, large.backupGrowth, backupGrowthAllowance(extraUnits))
-	reportGrowth(t, "restore", small.restoreGrowth, large.restoreGrowth, restoreGrowthAllowance(extraUnits))
+	reportGrowth(t, "backup", small.backupGrowth, large.backupGrowth, nil)
+	reportGrowth(t, "restore", small.restoreGrowth, large.restoreGrowth, nil)
 
 	// Mutation check on the measured runs: a statement for each stack and for
 	// each workspace, added to the large run, must fail the growth rule. The
@@ -1613,8 +1613,8 @@ func checkBackupRuns(t *testing.T, sizes []backupSize, runs []measuredRun) {
 		small, large []roundTrip
 		allowance    map[string]int
 	}{
-		{"backup", small.backupGrowth, large.backupGrowth, backupGrowthAllowance(extraUnits)},
-		{"restore", small.restoreGrowth, large.restoreGrowth, restoreGrowthAllowance(extraUnits)},
+		{"backup", small.backupGrowth, large.backupGrowth, nil},
+		{"restore", small.restoreGrowth, large.restoreGrowth, nil},
 	} {
 		for _, statement := range []string{"ReadOneUnit", "GetAuditChainState", "GetInstallationState"} {
 			mutated := slices.Concat(flow.large, perRowTrips(statement, 2*sizes[len(sizes)-1].units))
@@ -1635,6 +1635,25 @@ func counted(trips []roundTrip) []roundTrip {
 // restore: the read that checks that the staged schema exists.
 const swapStartSQL = "SELECT count(*) FROM pg_namespace WHERE nspname = $1"
 
+// swapAttemptStarts returns the index of the first statement of each attempt
+// of the swap step of a restore.
+func swapAttemptStarts(trips []roundTrip) []int {
+	var starts []int
+
+	for i, trip := range trips {
+		if strings.HasPrefix(trip.sql, swapStartSQL) {
+			starts = append(starts, i)
+		}
+	}
+
+	return starts
+}
+
+// swapAttempts returns the number of attempts of the swap step of a restore.
+func swapAttempts(trips []roundTrip) int {
+	return len(swapAttemptStarts(trips))
+}
+
 // withoutSwapRetries returns the round trips of the last attempt of the swap
 // step of a restore, and drops each earlier attempt. The swap transaction
 // rolls back when PostgreSQL ends it to break a deadlock with another
@@ -1645,13 +1664,7 @@ const swapStartSQL = "SELECT count(*) FROM pg_namespace WHERE nspname = $1"
 // from its first statement to the first statement of the next attempt, so
 // the end of the claim after a failed attempt goes with it.
 func withoutSwapRetries(trips []roundTrip) []roundTrip {
-	var starts []int
-
-	for i, trip := range trips {
-		if strings.HasPrefix(trip.sql, swapStartSQL) {
-			starts = append(starts, i)
-		}
-	}
+	starts := swapAttemptStarts(trips)
 
 	if len(starts) < 2 {
 		return trips
@@ -1720,6 +1733,16 @@ func (m costModel) count(c schemaCounts) int {
 		m.perUnit*c.units
 }
 
+// withStateVersionReads returns the model as it was before the backup read the
+// state versions, the workspaces and the keys of a page with one statement
+// each: the measured history predates the batch reads, and each state version
+// then cost stateVersionReads statements.
+func (m costModel) withStateVersionReads() costModel {
+	m.perUnit = stateVersionReads
+
+	return m
+}
+
 // withoutClaimReads returns the model as it was before the write step read
 // the claim before each put: the measured history predates those reads.
 func (m costModel) withoutClaimReads() costModel {
@@ -1746,13 +1769,20 @@ func (m costModel) withoutClaimReads() costModel {
 // directory exists.
 func backupModel() costModel {
 	return costModel{
-		fixed:        47 + attemptClaimTrips,
+		fixed:        47 + attemptClaimTrips + stateBatchReadTrips,
 		perTable:     3 + claimReadTrips,
 		perOther:     1,
 		perMigration: 0,
-		perUnit:      stateVersionReads,
+		perUnit:      0,
 	}
 }
+
+// stateBatchReadTrips is the number of round trips of the check of the sealed
+// state blobs of one page of a backup: the read of the state versions, of
+// their workspaces and of their data keys, with one statement each. The count
+// is the same for 3 and for 30 state versions, while a page holds at most
+// stateBlobPageSize blobs.
+const stateBatchReadTrips = 3
 
 // claimReadTrips is the number of round trips of one read of the claim before
 // a put under the directory of an attempt.
@@ -1908,20 +1938,22 @@ const attemptClaimTrips = 23
 // backups/.
 func restoreModel() costModel {
 	return costModel{
-		fixed: 331 + 1 - maintenanceScanSavedTrips + attemptClaimTrips + reachSettingReadTrips + forgeStripClassTrips + blobDeleteLeaseTrips - breakGlassReviewTrips + stagedJobCheckTrips +
-			removalAlertTrips + stagedPrincipalCheckTrips + stagedHousekeepingTrips + swapHousekeepingTrips +
+		fixed: 331 + 1 + stateBatchReadTrips - maintenanceScanSavedTrips + attemptClaimTrips + reachSettingReadTrips + forgeStripClassTrips + blobDeleteLeaseTrips - breakGlassReviewTrips + stagedJobCheckTrips +
+			removalAlertTrips + stagedPrincipalCheckTrips + stagedHousekeepingMemberCheckTrips +
+			stagedHousekeepingTrips + swapHousekeepingTrips +
 			stagedGrantIDCheckTrips + stagedStackTagCheckTrips + stagedTriggerClockTrips +
 			unitStateTrips +
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
-			firstAdministratorTrips + claimTableTrips + housekeepingSeedTrips + inheritedLockBatchTrips + agentConnectionTablesTrips +
+			firstAdministratorTrips + claimTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips + inheritedLockBatchTrips + agentConnectionTablesTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips +
+			stagedAuditChainTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
-		perUnit:      stateVersionReads,
+		perUnit:      0,
 	}
 }
 
@@ -2014,6 +2046,21 @@ func TestHousekeepingSeedFitsOneBatch(t *testing.T) {
 // grow with the units or the tables.
 const stagedAgentRecordCheckTrips = 4
 
+// stagedAuditChainTrips is the number of round trips of the staged check of
+// the audit chain (checkStagedAuditChain): one read of the newest change of
+// the chain, one read of the scopes, and for each scope the lowest sequence,
+// the last start entry and one page of the chain. The log of this test has
+// the scopes @server and acme, and each scope holds fewer entries than one
+// page (audit.CheckPageSize). The count does not grow with the units.
+const stagedAuditChainTrips = 2 + stagedAuditScopes*stagedAuditScopeTrips
+
+// stagedAuditScopes is the number of scopes of the audit log of this test.
+const stagedAuditScopes = 2
+
+// stagedAuditScopeTrips is the number of round trips of the staged check of
+// the chain of one scope that holds fewer entries than one page.
+const stagedAuditScopeTrips = 3
+
 // swappedSettingTrips is the number of round trips of the read of the restore
 // access setting row in the swap transaction: one SELECT after the swap and
 // before the step record, so the record holds the value that the installation
@@ -2041,6 +2088,12 @@ const eventReceiptTrips = 2
 // column check, 1 round trip, so each costs 1 less than the 2 that perOther
 // gives.
 const claimTableTrips = -2
+
+// claimTouchRestoreTrips is the number of round trips of the statement that
+// records a touch of every address for the current state version of each
+// workspace in the swap transaction. It is one statement for the restore, not
+// one for each workspace, so the count does not grow with the units.
+const claimTouchRestoreTrips = 1
 
 // profileOpenSessionTrips is the number of round trips that the table of the
 // open sessions of profiles takes off the fixed part. A restore leaves the
@@ -2148,6 +2201,13 @@ const stagedJobCheckTrips = 1
 // query, once for each restore. The count is fixed: it does not grow with the
 // units or the tables.
 const stagedPrincipalCheckTrips = 2
+
+// stagedHousekeepingMemberCheckTrips is the number of round trips of the
+// staged check of the memberships of the housekeeping principals:
+// checkStagedHousekeepingMemberships reads the staging schema in one query,
+// once for each restore. The count is fixed: it does not grow with the units
+// or the tables.
+const stagedHousekeepingMemberCheckTrips = 1
 
 // The stage reads all built-in and reserved principals in one query.
 const stagedHousekeepingTrips = 1
@@ -2283,29 +2343,10 @@ func checkCount(t *testing.T, name string, trips []roundTrip, want int) {
 const growthSlack = 0
 
 // stateVersionReads is the number of statements that a backup, and the restore
-// that holds one, makes for each state version: the read of the state version,
-// of its workspace and of the secret key of its scope.
+// that holds one, made for each state version before the batch read: the read
+// of the state version, of its workspace and of the secret key of its scope.
+// Only the measured history uses it.
 const stateVersionReads = 3
-
-// backupGrowthAllowance names the statements of a backup that grow with the rows, and
-// by how much. The allowance is a known read for each row: a backup reads each
-// state version, its workspace and its secret key with one statement each
-// (stateVersionReads in all). A restore holds a backup, so it makes the same
-// reads. A batch read removes the allowance and the perUnit term of the cost model.
-// extraUnits is the difference of units between the two runs.
-func backupGrowthAllowance(extraUnits int) map[string]int {
-	return map[string]int{
-		"query GetStateVersion":   extraUnits,
-		"query ReadWorkspaceByID": extraUnits,
-		"query GetSecretKey":      extraUnits,
-	}
-}
-
-// restoreGrowthAllowance is the allowance of a restore: the reads of the backup
-// that it holds.
-func restoreGrowthAllowance(extraUnits int) map[string]int {
-	return backupGrowthAllowance(extraUnits)
-}
 
 // quotedName finds a quoted identifier, which may be cut at the end of a
 // shortened statement.

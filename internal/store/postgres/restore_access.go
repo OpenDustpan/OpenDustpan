@@ -25,6 +25,7 @@ func (s *Store) ApplyStagingKeepingAccess(ctx context.Context) (backup.KeepAcces
 	}
 
 	plan := swapPlan{
+		restore: "",
 		staging: s.stagingSchema, previous: "", keepAccess: true, keepSettings: nil, before: nil, after: nil,
 	}
 
@@ -73,7 +74,7 @@ func (s *Store) keepAccessTx(
 		ctx,
 		tx,
 		srv,
-		swapNames{live: live, previous: previous, staging: plan.staging, drop: drop},
+		swapNames{restore: plan.restore, live: live, previous: previous, staging: plan.staging, drop: drop},
 		kept,
 	)
 }

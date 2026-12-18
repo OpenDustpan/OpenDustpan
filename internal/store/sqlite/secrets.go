@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -88,6 +89,54 @@ func (s *Store) GetKey(ctx context.Context, scope secret.Scope) (secret.WrappedK
 		Ciphertext:  row.Ciphertext,
 		CreatedAtMs: row.CreatedAtMs,
 	}), nil
+}
+
+// GetKeys implements secret.KeyStore.
+func (s *Store) GetKeys(ctx context.Context, scopes []secret.Scope) ([]secret.WrappedKey, error) {
+	if len(scopes) == 0 {
+		return []secret.WrappedKey{}, nil
+	}
+
+	wanted := make(map[secret.Scope]struct{}, len(scopes))
+	pairs := make([][2]string, 0, len(scopes))
+
+	for _, scope := range scopes {
+		wanted[scope] = struct{}{}
+		pairs = append(pairs, [2]string{scope.Namespace.String(), scope.ID})
+	}
+
+	encoded, err := json.Marshal(pairs)
+	if err != nil {
+		return nil, fmt.Errorf("encode scopes: %w", err)
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.queries.GetSecretKeys(ctx, string(encoded))
+	if err != nil {
+		return nil, fmt.Errorf("select secret keys: %w", err)
+	}
+
+	out := make([]secret.WrappedKey, 0, len(rows))
+
+	for _, row := range rows {
+		key := codec.FromSecretKeyRow(codec.SecretKeyRow{
+			Namespace:   row.Namespace,
+			StackID:     row.StackID,
+			WrapperID:   row.WrapperID,
+			Ciphertext:  row.Ciphertext,
+			CreatedAtMs: row.CreatedAtMs,
+		})
+
+		// Defense in depth: the caller never gets a key of a scope that it
+		// did not name, whatever the statement returns.
+		if _, ok := wanted[key.Scope]; ok {
+			out = append(out, key)
+		}
+	}
+
+	return out, nil
 }
 
 // ListWrapperIDs implements secret.KeyStore.

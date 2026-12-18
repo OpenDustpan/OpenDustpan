@@ -439,7 +439,8 @@ func (a allowlistAudit) append(ctx context.Context, entry audit.Entry, scope all
 	defer cancel()
 
 	if _, err := a.store.AppendServer(writeCtx, entry); err != nil {
-		a.logger.WarnContext(ctx, "append the IP allowlist denial", slog.String("scope", string(scope)))
+		a.logger.WarnContext(ctx, "append the IP allowlist denial", slog.String("scope", string(scope)),
+			slog.Bool("database_unavailable", errors.Is(err, namespace.ErrUnavailable)))
 
 		return false
 	}

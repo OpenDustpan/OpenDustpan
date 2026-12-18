@@ -17,12 +17,63 @@ import (
 
 // ClaimTouch is one committed version with the addresses it touched. A
 // claim whose set shares an address with a touch that came after its base
-// is stale.
+// is stale. A touch comes after a base when it names another version and its
+// version was not finalized before the base (AfterBase).
 type ClaimTouch struct {
 	// Version is the state version that touched the addresses.
 	Version StateVersionID
+	// FinalizedAt is the finalize time of Version, as the store stamped it.
+	// A store stamps each finalize of a workspace after every earlier
+	// finalize of that workspace, so this time orders the commits of the
+	// workspace. The serial does not: a forced upload and the restore of an
+	// older version commit a lower serial.
+	FinalizedAt time.Time
 	// Addresses is the normalized set that the version touched.
 	Addresses []string
+	// All reports a touch of every address. A restore records one for the
+	// current version of each workspace, because it brings back no touch:
+	// a claim with a base before the restore is then stale.
+	All bool
+}
+
+// AfterBase reports whether the touch came after base: it names another
+// version, and that version was not finalized before base. A touch with the
+// finalize time of base counts, so that an order the store cannot prove fails
+// closed. A base with no finalize time, as a pending version, is before every
+// touch: ValidateClaimTouch refuses a touch with no finalize time.
+func (t *ClaimTouch) AfterBase(base *StateVersion) bool {
+	return t.Version != base.ID && !t.FinalizedAt.Before(base.FinalizedAt)
+}
+
+// Touches reports whether the touch shares an address with set, and returns
+// the first shared address. A touch of every address shares the first
+// address of set.
+func (t *ClaimTouch) Touches(set []string) (string, bool) {
+	if t.All && len(set) > 0 {
+		return set[0], true
+	}
+
+	shared := firstShared(t.Addresses, set)
+
+	return shared, shared != ""
+}
+
+// ValidateClaimTouch checks a touch before a store records it: it names a
+// version and the finalize time of that version, and it holds addresses or is
+// a touch of every address with no address.
+func ValidateClaimTouch(t *ClaimTouch) error {
+	switch {
+	case t.Version == "":
+		return fmt.Errorf("%w: a touch names its version", ErrClaimInvalid)
+	case t.FinalizedAt.IsZero() || t.FinalizedAt.UnixMilli() <= 0:
+		return fmt.Errorf("%w: a touch names the finalize time of its version", ErrClaimInvalid)
+	case t.All && len(t.Addresses) > 0:
+		return fmt.Errorf("%w: a touch of every address names no address", ErrClaimInvalid)
+	case !t.All && len(t.Addresses) == 0:
+		return fmt.Errorf("%w: a touch names its addresses", ErrClaimInvalid)
+	default:
+		return nil
+	}
 }
 
 // ClaimStore is the port of the claim registry: it persists the apply
@@ -60,12 +111,11 @@ type ClaimStore interface {
 	// principal registered, ErrClaimEnded for a claim that ended or whose lease
 	// ended before r.Now, and ErrClaimInvalid for a claim with no lease.
 	RenewClaim(ctx context.Context, fence namespace.Fence, r ClaimRenewal) (Claim, error)
-	// AddClaimTouch records that the version committed on the workspace ws
-	// with the addresses, in one fenced transaction. It returns ErrNotFound
-	// for a workspace that is not in the namespace of the fence.
-	AddClaimTouch(
-		ctx context.Context, fence namespace.Fence, ws ID, version StateVersionID, addresses []string,
-	) error
+	// AddClaimTouch records the touch of a version that committed on the
+	// workspace ws, in one fenced transaction. It returns ErrNotFound for a
+	// workspace that is not in the namespace of the fence, and
+	// ErrClaimInvalid for a touch that ValidateClaimTouch refuses.
+	AddClaimTouch(ctx context.Context, fence namespace.Fence, ws ID, touch ClaimTouch) error
 }
 
 // ClaimRenewal asks a store to extend the lease of one claim.
@@ -341,9 +391,7 @@ func CheckRenewable(c *Claim, r ClaimRenewal) error {
 }
 
 // AddClaimTouch implements ClaimStore.
-func (m *MemoryClaimStore) AddClaimTouch(
-	ctx context.Context, fence namespace.Fence, ws ID, version StateVersionID, addresses []string,
-) error {
+func (m *MemoryClaimStore) AddClaimTouch(ctx context.Context, fence namespace.Fence, ws ID, touch ClaimTouch) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -360,14 +408,12 @@ func (m *MemoryClaimStore) AddClaimTouch(
 		return fmt.Errorf("%w: workspace %s is not in namespace %q", ErrNotFound, ws, fence.Namespace)
 	}
 
-	if version == "" {
-		return fmt.Errorf("%w: a touch names its version", ErrClaimInvalid)
+	touch.Addresses = NormalizeClaimAddresses(touch.Addresses)
+	if err := ValidateClaimTouch(&touch); err != nil {
+		return err
 	}
 
-	m.touches[ws] = append(m.touches[ws], ClaimTouch{
-		Version:   version,
-		Addresses: NormalizeClaimAddresses(addresses),
-	})
+	m.touches[ws] = append(m.touches[ws], touch)
 
 	return nil
 }
@@ -482,7 +528,8 @@ func (t *memoryClaimTx) Touches(context.Context) ([]ClaimTouch, error) {
 	out := make([]ClaimTouch, len(list))
 
 	for i := range list {
-		out[i] = ClaimTouch{Version: list[i].Version, Addresses: slices.Clone(list[i].Addresses)}
+		out[i] = list[i]
+		out[i].Addresses = slices.Clone(list[i].Addresses)
 	}
 
 	return out, nil

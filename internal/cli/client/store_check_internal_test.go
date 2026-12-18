@@ -246,6 +246,26 @@ func TestStoreCheckReportsTheRefusalOfTheServer(t *testing.T) {
 	}
 }
 
+func TestStoreCheckNamesTheBackupTargetFlagWhenTheServerHasNoTarget(t *testing.T) {
+	t.Parallel()
+
+	fake := newStoreCheckServer(t, http.StatusConflict,
+		`{"code":409,"message":"this server has no store for the target: use another target"}`, `{}`)
+
+	var stdout, stderr bytes.Buffer
+
+	err := runStoreCheck(
+		t.Context(),
+		[]string{"--server", fake.server.URL, "--target", "backup"},
+		fixedStoreCheckToken,
+		&stdout,
+		&stderr,
+	)
+	if err == nil || !strings.Contains(err.Error(), "--backup-target") {
+		t.Fatalf("err = %v, want it to name --backup-target", err)
+	}
+}
+
 func TestStoreCheckNeedsAServerAndRefusesOversizedAnswers(t *testing.T) {
 	t.Parallel()
 

@@ -514,6 +514,12 @@ type fakeOpener struct {
 	source *mapStore
 }
 
+func (o fakeOpener) PrepareStateBlobs(
+	context.Context, []blob.Key,
+) (func(context.Context, blob.Key) (io.ReadCloser, error), error) {
+	return o.OpenStateBlob, nil
+}
+
 func (o fakeOpener) OpenStateBlob(ctx context.Context, key blob.Key) (io.ReadCloser, error) {
 	if o.err != nil {
 		return nil, o.err

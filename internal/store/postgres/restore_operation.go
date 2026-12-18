@@ -961,6 +961,7 @@ func (s *Store) ApplyRestoreArea(
 	}
 
 	plan := swapPlan{
+		restore: a.Restore,
 		staging: schema, previous: previous, keepAccess: d.KeepAccessTables, keepSettings: d.KeepSettingKeys,
 		before: func(tx pgx.Tx) error {
 			if startErr := s.checkSwapStart(ctx, s.queries.WithTx(tx), f, a, staged); startErr != nil {

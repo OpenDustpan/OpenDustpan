@@ -1192,3 +1192,16 @@ func TestCompleteDisabledRefusesAFailedTemporaryAdministratorRead(t *testing.T) 
 		t.Fatalf("disabled %v, bumped %v, want nothing", w.disabled, w.bumped)
 	}
 }
+
+func TestCompleteDisableNeedsNotice(t *testing.T) {
+	t.Parallel()
+	// The account can change after the sign-in target check.
+	w := newWorld()
+	w.disableErr = principal.ErrBreakGlassNeedsNotice
+	_, err := w.service(t).
+		Complete(t.Context(), requestOf(oidcProvider(), disabledAssertion(), session.ErrSubjectDisabled))
+	if !errors.Is(err, principal.ErrBreakGlassNeedsNotice) || len(w.disabled) != 0 || len(w.bumped) != 0 {
+		t.Fatal("the generic disable must stop before it ends sessions")
+	}
+	checkRefusedEntry(t, w, signinsvc.ReasonDisableFailed, "corp", session.MethodOIDC)
+}

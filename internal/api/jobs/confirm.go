@@ -23,7 +23,7 @@ const confirmationsPath = jobPath + "/confirmations"
 
 // reasonNotRequester is the reason of the audit entry of a confirmation by a
 // person who did not start the job.
-const reasonNotRequester = "only the person who started the job can confirm it"
+const reasonNotRequester = "only the person who started the job can confirm or reject it"
 
 // confirmBody is the body of the request that confirms a job. A field that is
 // not in this type fails the request. The binding is what the person saw, as
@@ -41,7 +41,7 @@ type confirmBody struct {
 // This handler does not set Actor.ConfirmAuth or Actor.AuthAt: no part of this
 // API knows the fresh step of the session yet. So the confirmation of a job
 // fails closed until the server sets them from the sign-in. A rejection needs
-// no step.
+// no step, but only the person who started the job may give it.
 func (h *Handler) confirmJob(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
 	ctx := r.Context()
 
@@ -74,6 +74,17 @@ func (h *Handler) confirmJob(w http.ResponseWriter, r *http.Request, p identity.
 		return
 	}
 
+	// Defense in depth: the job service refuses a verdict of another person
+	// too. This check stays so that a service with a wrong requester check
+	// cannot let a person stop the job of another person without job:cancel.
+	refused := refuseNotRequester(p, &t.job)
+	if refused != nil {
+		h.recordConfirmRefusal(r, p, t, refused)
+		h.writeError(ctx, w, refused)
+
+		return
+	}
+
 	actor := job.Actor{Principal: p, Agent: "", Mode: "", ConfirmAuth: "", AuthAt: time.Time{}}
 
 	j, err := h.starter.Confirm(ctx, actor, t.job.ID, verdict, bound)
@@ -95,6 +106,16 @@ func (h *Handler) confirmJob(w http.ResponseWriter, r *http.Request, p identity.
 
 	setETag(w, &j)
 	h.answerStartedJob(ctx, w, http.StatusCreated, &j)
+}
+
+// refuseNotRequester returns job.ErrNotRequester when p did not start j. An empty
+// starter matches no one, also a principal with an empty subject.
+func refuseNotRequester(p identity.Principal, j *job.Job) error {
+	if j.StartedBy == "" || p.Subject != j.StartedBy {
+		return fmt.Errorf("%w: only the person who started the job can confirm or reject it", job.ErrNotRequester)
+	}
+
+	return nil
 }
 
 // recordConfirmRefusal writes one audit entry for a refusal of a confirmation

@@ -101,8 +101,7 @@ func onePhase(t *testing.T, env *e2e.Env, bin string) {
 	// The default plan steps of OpenTofu run the program "tofu", which is a
 	// link to echo here: the log holds the arguments of the step after the
 	// lines of the launcher.
-	want := subreaperNote + "dustpan-launcher: this launcher release gives no credentials to a tool step\n" +
-		"init -input=false\n"
+	want := subreaperNote + "init -input=false\n"
 	if got := env.JobStepLog(t.Context(), t, e2e.Namespace, c.job, "init"); got != want {
 		t.Fatalf("stored log of init = %q, want %q", got, want)
 	}

@@ -298,13 +298,40 @@ func (c *DurableClaimer) Renew(ctx context.Context, pc PhaseClaim, d time.Durati
 }
 
 // Release implements Claimer. It ends the claim with the context of
-// endContext, so a canceled request does not stop it.
-func (c *DurableClaimer) Release(ctx context.Context, pc PhaseClaim) error {
+// endContext, so a canceled request does not stop it. A refusal reason adds 1
+// to Phase.Refusals in the transaction of the release, and the third refusal
+// fails the phase.
+//
+// Defense in depth: the handler of the runner API checks the reason with an
+// allowlist too. This check stays so that a new caller cannot release with an
+// unknown reason, and it does not rely on the handler.
+func (c *DurableClaimer) Release(ctx context.Context, pc PhaseClaim, reason ReleaseReason) error {
+	if !reason.Valid() {
+		return fmt.Errorf("%w: unknown release reason %q", ErrInvalid, string(reason))
+	}
+
 	ctx, cancel := endContext(ctx)
 	defer cancel()
 
 	return c.end(ctx, &pc, func(j *Job) (phaseEnd, error) {
-		return releaseEnd(j, pc.Phase, pc.Claim), nil
+		pe := releaseEnd(j, pc.Phase, pc.Claim)
+		if !reason.Counts() {
+			return pe, nil
+		}
+
+		pe.operation.Refusal = true
+
+		// A canceling job keeps its cancel: the release ends it canceled.
+		if j.State != StateCanceling && j.Phases[pc.Phase].Refusals+1 >= MaxRefusals && pe.event != EventPhaseFailed {
+			pe.event = EventPhaseFailed
+			pe.reason = ReasonRefused
+			pe.operation = OperationEnd{
+				Claim: pc.Claim, Kind: EndFail, Refusal: true,
+				Failure: durable.Failure{Message: ReasonRefused, Final: true, RetryAfter: 0},
+			}
+		}
+
+		return pe, nil
 	})
 }
 
@@ -320,14 +347,17 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 		return phaseEnd{
 			event: ev, reason: why, delivery: nil, entries: nil,
 			operation: OperationEnd{
-				Claim: claim, Kind: EndFail, Failure: durable.Failure{Message: why, Final: true, RetryAfter: 0},
+				Claim:   claim,
+				Kind:    EndFail,
+				Refusal: false,
+				Failure: durable.Failure{Message: why, Final: true, RetryAfter: 0},
 			},
 		}
 	}
 
 	return phaseEnd{
 		event: ev, reason: why, delivery: nil, entries: nil,
-		operation: OperationEnd{Claim: claim, Kind: EndRelease, Failure: noFailure()},
+		operation: OperationEnd{Claim: claim, Kind: EndRelease, Refusal: false, Failure: noFailure()},
 	}
 }
 
@@ -375,7 +405,7 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 		if o.Succeeded {
 			return phaseEnd{
 				event: ev, reason: "", delivery: delivery, entries: nil,
-				operation: OperationEnd{Claim: pc.Claim, Kind: EndComplete, Failure: noFailure()},
+				operation: OperationEnd{Claim: pc.Claim, Kind: EndComplete, Refusal: false, Failure: noFailure()},
 			}, nil
 		}
 
@@ -387,7 +417,10 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 		return phaseEnd{
 			event: ev, reason: reason, delivery: delivery, entries: nil,
 			operation: OperationEnd{
-				Claim: pc.Claim, Kind: EndFail, Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
+				Claim:   pc.Claim,
+				Kind:    EndFail,
+				Refusal: false,
+				Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
 			},
 		}, nil
 	})
@@ -756,7 +789,10 @@ func (c *DurableClaimer) claimOnce(
 		pe := phaseEnd{
 			event: ev, reason: why, delivery: nil, entries: nil,
 			operation: OperationEnd{
-				Claim: op.Claim, Kind: EndFail, Failure: durable.Failure{Message: why, Final: true, RetryAfter: 0},
+				Claim:   op.Claim,
+				Kind:    EndFail,
+				Refusal: false,
+				Failure: durable.Failure{Message: why, Final: true, RetryAfter: 0},
 			},
 		}
 
@@ -814,14 +850,17 @@ func (c *DurableClaimer) gateRefusal(ctx context.Context, op *durable.Operation,
 	if !refused {
 		return phaseEnd{
 			event: "", reason: "", delivery: nil, entries: nil,
-			operation: OperationEnd{Claim: op.Claim, Kind: "", Failure: noFailure()},
+			operation: OperationEnd{Claim: op.Claim, Kind: "", Refusal: false, Failure: noFailure()},
 		}, false, nil
 	}
 
 	return phaseEnd{
 		event: EventPhaseFailed, reason: reason, delivery: nil,
 		operation: OperationEnd{
-			Claim: op.Claim, Kind: EndFail, Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
+			Claim:   op.Claim,
+			Kind:    EndFail,
+			Refusal: false,
+			Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
 		},
 		entries: []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, reason)},
 	}, true, nil

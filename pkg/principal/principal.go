@@ -188,7 +188,7 @@ const (
 )
 
 // IDPrefix starts the ID of every principal.
-const IDPrefix = "prn-"
+const IDPrefix = ident.PrincipalPrefix
 
 // Principal is the stored record of one principal. ID is stable and opaque,
 // with the prefix "prn-". Subject is the name that an Authenticator answers
