@@ -22,6 +22,7 @@ func approveCases() []suiteCase {
 			"approval: several named gates keep their names and the approvals keep For, and the job opens after the third person",
 			testApprovalSeveralGates,
 		},
+		{"approval: unit owners keep the scope of the default after a reload", testApprovalOwnerScope},
 		{"approval: named users and approval evidence survive a reload", testApprovalUserIDs},
 		{"approval: a rejection ends the job rejected", testApprovalRejected},
 		{
@@ -401,6 +402,36 @@ func testApprovalSeveralGates(t *testing.T, h Harness) {
 		if !slices.Equal(got.Phases[1].Approvals[i].For, want) {
 			t.Errorf("approval %d For = %v, want %v", i, got.Phases[1].Approvals[i].For, want)
 		}
+	}
+}
+
+func testApprovalOwnerScope(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	chain, err := gate.UnitChain(f.unit, "")
+	if err != nil {
+		t.Fatalf("unit scope: %v", err)
+	}
+	scope := chain[len(chain)-1]
+	gates := severalGates()
+	gates[1].Name = string(gate.ScopedDefaultRequirement(scope))
+	gates[1].UnitOwners, gates[1].Scope = true, scope
+	j := awaitingApprovalWith(t, h, f, approvalSpec{op: job.OperationApply, key: "", gates: gates})
+	apply(t, h, f, verdictFor(&j, "cy", job.EventApprovalRecorded, gates[1].Name))
+
+	got, err := h.Jobs.Get(t.Context(), j.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	stored := got.Phases[1].Gates
+	if len(stored) != len(gates) || !stored[1].UnitOwners || stored[1].Scope != scope || stored[0].UnitOwners {
+		t.Fatalf(
+			"stored gates = %+v, want the second gate to keep scope %s and unit ID %s",
+			stored,
+			scope,
+			scope.UnitID(),
+		)
 	}
 }
 

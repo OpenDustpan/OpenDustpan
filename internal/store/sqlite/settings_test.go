@@ -1,10 +1,12 @@
 package sqlite_test
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/setting/settingtest"
 )
@@ -45,4 +47,20 @@ func TestSettingStoreConformance(t *testing.T) {
 			},
 		}
 	})
+}
+
+func TestInheritedRevisionDuringMaintenance(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	ctx := t.Context()
+	if err := s.SetState(ctx, maintenance.StateMaintenance); err != nil {
+		t.Fatal(err)
+	}
+	settings := s.SettingStore()
+	if err := settings.SyncInherited(ctx, "unlocked"); err != nil {
+		t.Fatalf("record the initial state: %v", err)
+	}
+	if _, _, err := settings.Sync(ctx, "changed"); !errors.Is(err, maintenance.ErrInMaintenance) {
+		t.Fatalf("sync the installation settings = %v, want maintenance.ErrInMaintenance", err)
+	}
 }

@@ -640,3 +640,70 @@ func TestSnapshotEnvKeepsNoSecret(t *testing.T) {
 		t.Fatal("a changed sensitive variable gave no change")
 	}
 }
+
+// TestResolveRefusesBadBoolEnv proves that a bool variable with a value that
+// strconv.ParseBool does not accept stops the resolve with an error that
+// names the variable, and that a good value does not.
+func TestResolveRefusesBadBoolEnv(t *testing.T) {
+	t.Parallel()
+
+	const key = "DUSTPAN_DATABASE_ALLOW_WIDE_FILE_MODE"
+
+	cases := []struct {
+		value string
+		bad   bool
+	}{
+		{"yes", true},
+		{"on", true},
+		{"y", true},
+		{"2", true},
+		{"-1", true},
+		{"truee", true},
+		{"true\x00", true},
+		{"true\r\nfake log line", true},
+		{"s3cret-token-value", true},
+		{"true", false},
+		{"TRUE", false},
+		{" 1 ", false},
+		{"t", false},
+		{"false", false},
+		{"0", false},
+		{"   ", false},
+		{"", false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := cli.Resolve(
+				serveFlagSet(t), cli.ServeSettings(), mapLookup(map[string]string{key: tc.value}), nil,
+			)
+			if tc.bad != errors.Is(err, cli.ErrBadBool) {
+				t.Fatalf("Resolve with %s=%q = %v, want bad bool %v", key, tc.value, err, tc.bad)
+			}
+
+			if tc.bad && (!strings.Contains(err.Error(), key) || strings.ContainsAny(err.Error(), "\r\n")) {
+				t.Errorf("error does not name the variable, or holds a raw line break: %q", err)
+			}
+
+			if tc.bad && strings.Contains(err.Error(), strings.TrimSpace(tc.value)) {
+				t.Errorf("error holds the value of the variable: %q", err)
+			}
+		})
+	}
+}
+
+// TestResolveRefusesBadBoolEnvUnderFlag proves that a flag does not hide a
+// bad bool variable.
+func TestResolveRefusesBadBoolEnvUnderFlag(t *testing.T) {
+	t.Parallel()
+
+	_, err := cli.Resolve(
+		serveFlagSet(t, "--database-allow-wide-file-mode=true"), cli.ServeSettings(),
+		mapLookup(map[string]string{"DUSTPAN_DATABASE_ALLOW_WIDE_FILE_MODE": "yes"}), nil,
+	)
+	if !errors.Is(err, cli.ErrBadBool) {
+		t.Fatalf("Resolve = %v, want %v", err, cli.ErrBadBool)
+	}
+}

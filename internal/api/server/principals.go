@@ -555,7 +555,7 @@ func (h *Handler) servePrincipalChangeWithRefusal(
 
 		if res.object != "" && h.principals != nil {
 			h.appendServerChangeReason(r, p, serverChange{
-				at: h.principals.Now(), action: action, object: res.object, outcome: audit.OutcomeFailure,
+				at: h.principals.Now(), action: action, object: res.object, outcome: changeOutcome(err),
 			}, refusalReason(err))
 		}
 	}

@@ -358,7 +358,7 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 
 	if probe.noMigrate {
 		if _, statErr := os.Stat(resolved); statErr != nil {
-			return nil, fmt.Errorf("open database file %s: %w", resolved, statErr)
+			return nil, quotedPathError("open database file", resolved, statErr)
 		}
 	}
 
@@ -517,7 +517,7 @@ func followLinkChain(abs string) (string, error) {
 		info, err := os.Lstat(current)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
-				return "", fmt.Errorf("stat database path %s: %w", current, err)
+				return "", quotedPathError("stat database path", current, err)
 			}
 
 			return current, nil
@@ -528,12 +528,12 @@ func followLinkChain(abs string) (string, error) {
 		}
 
 		if followed >= maxSymlinkChain {
-			return "", fmt.Errorf("%w at %s", errTooManyLinks, abs)
+			return "", fmt.Errorf("%w at %q", errTooManyLinks, abs)
 		}
 
 		target, err := os.Readlink(current)
 		if err != nil {
-			return "", fmt.Errorf("read database link %s: %w", current, err)
+			return "", quotedPathError("read database link", current, err)
 		}
 
 		if !filepath.IsAbs(target) {
@@ -1730,6 +1730,26 @@ func (s *Store) inDeletedFactsReadTx(ctx context.Context, fn func(q *db.Queries)
 // Take the state check once, in the outermost transaction.
 func (s *Store) inFencedTx(ctx context.Context, fence namespace.Fence, fn func(q *db.Queries) error) error {
 	return s.fencedTx(ctx, fence, fn, s.inTx)
+}
+
+// inFencedTxHandle runs fn as inFencedTx does, and also gives fn the
+// transaction handle, for a statement that code must build.
+func (s *Store) inFencedTxHandle(
+	ctx context.Context, fence namespace.Fence, fn func(tx *sql.Tx, q *db.Queries) error,
+) error {
+	release, err := s.holdWrite(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	return s.runTxHandle(ctx, func(tx *sql.Tx, q *db.Queries) error {
+		if err := checkNamespaceFence(ctx, q, fence); err != nil {
+			return err
+		}
+
+		return fn(tx, q)
+	}, s.checkWritable)
 }
 
 // inControlFencedTx runs fn as inFencedTx does, with no installation state

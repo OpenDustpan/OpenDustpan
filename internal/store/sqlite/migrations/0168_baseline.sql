@@ -2053,6 +2053,9 @@ CREATE UNIQUE INDEX restores_one_running ON restores ((state IN ('checking', 'ap
 CREATE INDEX durable_operations_open ON durable_operations (created_at_ms, id)
     WHERE state IN ('pending', 'running');
 
+CREATE INDEX durable_operations_open_kind ON durable_operations (kind, created_at_ms, id)
+    WHERE state IN ('pending', 'running');
+
 CREATE INDEX durable_operations_created ON durable_operations (created_at_ms, id);
 
 CREATE INDEX sign_in_failures_window_end ON sign_in_failures (window_end_ms);

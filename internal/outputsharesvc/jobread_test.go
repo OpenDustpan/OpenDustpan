@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
+	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
 type liveJob struct {
@@ -86,6 +87,7 @@ func (s *storedRules) Find(_ context.Context, p, c outputshare.Placement) (outpu
 type jobReadFixture struct {
 	*checkerRig
 
+	reads   *outputsharesvc.JobReads
 	request outputshare.ReadRequest
 	rules   *storedRules
 	jobs    *liveJob
@@ -112,6 +114,12 @@ func (c *moveClock) Add(d time.Duration) {
 }
 
 func newJobReadFixture(t *testing.T) *jobReadFixture {
+	t.Helper()
+	return newJobReadFixtureWith(t, nil)
+}
+
+// newJobReadFixtureWith builds the fixture with the saver check triggers.
+func newJobReadFixtureWith(t *testing.T, triggers *trigger.OutputReadCheck) *jobReadFixture {
 	t.Helper()
 	req := personRequest(latestID, false)
 	req.Caller.Credential = identity.CredentialJobToken
@@ -147,6 +155,7 @@ func newJobReadFixture(t *testing.T) *jobReadFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	reads = reads.WithTriggers(triggers)
 	rig := newCheckerRig(t)
 	rig.checker, err = outputsharesvc.NewChecker(outputsharesvc.CheckerConfig{
 		Authorizer: rig.authz,
@@ -160,7 +169,9 @@ func newJobReadFixture(t *testing.T) *jobReadFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &jobReadFixture{checkerRig: rig, request: req, rules: rules, jobs: jobs, units: units, clock: clock}
+	return &jobReadFixture{
+		reads: reads, checkerRig: rig, request: req, rules: rules, jobs: jobs, units: units, clock: clock,
+	}
 }
 
 func TestJobReadRejectsAnotherNamespaceBeforeLookup(t *testing.T) {
@@ -416,4 +427,16 @@ func TestRecordJobRefusalWithoutAPathNamespace(t *testing.T) {
 	wantJobRefusal(t, f, jobRefusalWant{
 		scope: "acme", path: "(unknown)", unitID: "ws-nosuch", check: outputshare.CheckProducer,
 	})
+}
+
+func TestTriggerReadWithoutSaverCheck(t *testing.T) {
+	t.Parallel()
+	f := newJobReadFixture(t)
+	f.jobs.current.Source = job.SourceAPI
+	f.jobs.current.Trigger = &job.TriggerRef{ID: "trg-1", Saver: "old"}
+	_, err := f.checker.CheckRead(t.Context(), f.request)
+	if !errors.Is(err, outputshare.ErrUnknownProducer) || len(f.audit.entries) != 1 ||
+		f.audit.entries[0].Outcome != audit.OutcomeDenied {
+		t.Fatal("want one hidden denial when the saver check is unavailable")
+	}
 }

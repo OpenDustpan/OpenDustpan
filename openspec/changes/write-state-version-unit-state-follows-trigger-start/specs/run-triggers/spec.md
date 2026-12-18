@@ -56,6 +56,14 @@ While a plan started by a follows trigger reads a source output, the server SHAL
 - **WHEN** the plan reads a secret output and the saver lacks unit:read-secrets
 - **THEN** the server denies the read.
 
+#### Scenario: Service job without a trigger
+- **WHEN** a job that the namespace service started, for example a schedule or forge job, has no trigger reference and reads a shared output of another unit
+- **THEN** the server denies the read as an unknown producer (404) and writes an audit entry that names the cause class.
+
+#### Scenario: Cause of a refusal
+- **WHEN** the server denies a read by a trigger job
+- **THEN** the audit entry names one cause class: no valid trigger start, trigger gone, saver gone, grant missing, or a check that could not complete. It never names the subject of the saver.
+
 ### Requirement: Version ID charset
 
 When an upstream event carries a version ID, the server SHALL accept only the bytes a-z, A-Z, 0-9, dash, underscore and dot.

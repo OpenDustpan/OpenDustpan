@@ -681,9 +681,15 @@ UPDATE stacks
 SET deleted_name = name, name = 'deleted:' || id, deleted_at_ms = $1
 WHERE id = $2 AND deleted_at_ms IS NULL;
 
--- name: AppendEvent :exec
+-- name: AppendEvents :exec
+-- Writes the rows of one batch with one statement. A row whose sequence the
+-- update already has is skipped, so a retried batch stays harmless.
 INSERT INTO update_events (stack_id, update_id, sequence, timestamp_ms, payload)
-VALUES ($1, $2, $3, $4, $5)
+SELECT @stack_id::text, @update_id::text, s.sequence, t.timestamp_ms, p.payload
+FROM unnest(@sequences::bigint[]) WITH ORDINALITY AS s (sequence, n)
+JOIN unnest(@timestamps_ms::bigint[]) WITH ORDINALITY AS t (timestamp_ms, n) ON t.n = s.n
+JOIN unnest(@payloads::bytea[]) WITH ORDINALITY AS p (payload, n) ON p.n = s.n
+ORDER BY s.n
 ON CONFLICT DO NOTHING;
 
 -- name: ListEvents :many
@@ -820,13 +826,6 @@ SELECT s.namespace, t.stack_id, t.name, t.value
 FROM stack_tags AS t
 JOIN stacks AS s ON s.id = t.stack_id
 WHERE t.stack_id = $1;
-
--- name: ListInventoryLabelsOfUnits :many
--- Every label of the live units with the IDs, for one page of the unit list.
-SELECT unit_id, label_key, label_value
-FROM inventory_labels
-WHERE unit_id = ANY(sqlc.arg(unit_ids)::text[])
-ORDER BY unit_id, label_key;
 
 -- name: ListInventoryLabels :many
 -- Every label of the live units of a namespace.
@@ -3789,6 +3788,26 @@ FROM durable_operations WHERE id = $1;
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
   cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations WHERE start_key = $1;
+
+-- name: CountClaimableDurableOperations :one
+-- Use the filters of ClaimDurableOperation without taking row locks. The
+-- count stops at max_count rows, so a long queue does not make it slow. The
+-- index durable_operations_open_kind finds the open operations of the kinds.
+WITH c AS MATERIALIZED (
+  SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms
+)
+SELECT COUNT(*) FROM (
+  SELECT 1 FROM durable_operations o, c
+  WHERE o.kind = ANY(sqlc.arg('kinds')::text[])
+    AND o.state IN ('pending', 'running')
+    AND o.version <= (sqlc.arg('max_versions')::bigint[])[array_position(sqlc.arg('kinds')::text[], o.kind)] AND (
+    (o.state = 'pending' AND o.not_before_ms <= c.now_ms)
+    OR (o.state = 'running' AND o.claim_expires_at_ms <= c.now_ms
+      AND (NOT o.cancel_requested OR sqlc.arg('take_canceled')::boolean))
+  )
+    AND o.required_labels::jsonb <@ sqlc.arg('labels')::jsonb
+  LIMIT sqlc.arg('max_count')::bigint
+) AS m;
 
 -- name: CountRunnableDurableOperations :one
 -- The count of operations of one kind that can run now: pending or running.

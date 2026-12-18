@@ -12,6 +12,10 @@ When a runner poll skips a job at the bound of candidate jobs, the server SHALL 
 - **WHEN** a pool has 10 queued jobs and a runner polls
 - **THEN** the skip counter does not change
 
+#### Scenario: Queue over the count limit
+- **WHEN** a pool has 2,000 matching queued jobs and a runner polls
+- **THEN** the skip counter increases by 960, because a poll counts at most 1,024 matching jobs
+
 ### Requirement: Counter on the metrics route
 
 The server SHALL list the skip counter on the metrics route.

@@ -1217,14 +1217,14 @@ func requestFlows() []requestFlow {
 				})
 			},
 		},
-		// The budget is 1010. The batch opens the item key of the update one
+		// The budget is 11. The batch opens the item key of the update one
 		// time for all its events: a read of the key record and a read of
 		// the namespace, then one seal for each event in memory. The store
-		// writes each event with its own insert, so 1000 of the round trips
-		// are the inserts of the rows.
+		// writes all rows of the batch with one insert, so the count does not
+		// grow with the number of events.
 		{
 			"pulumi event batch of 1000 events",
-			1010 + gateExactScopeTrips + reachSettingReadTrips + allowlistSwitchReadTrips,
+			11 + gateExactScopeTrips + reachSettingReadTrips + allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				run := h.startUpdate()
@@ -1272,9 +1272,10 @@ func requestFlows() []requestFlow {
 		}},
 		// The budget is 14. The publish reads the staged files from the blob
 		// store, unpacks the archive and writes the release with its audit entry.
-		// The check of the namespace object reads the reach setting once, which
-		// adds reachSettingReadTrips.
-		{"registry publish", 14 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		// The check of the namespace object reads the reach setting twice, once
+		// for the route and once for the check of the service, which adds
+		// 2 * reachSettingReadTrips.
+		{"registry publish", 14 + 2*reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			req := h.stageRelease()
 			h.measure(func() { h.call(http.MethodPut, req.path, req.body, http.StatusOK) })
 		}},
@@ -1513,6 +1514,7 @@ func (h *rtHarness) runBackupAndRestoreWith(beforeRestore func() func()) backupR
 	out.restore = h.tracer.end()
 
 	finish()
+	checkSettingsStateBatch(h.t, out.restore)
 
 	return out
 }
@@ -1914,7 +1916,7 @@ func restoreModel() costModel {
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
-			firstAdministratorTrips + claimTableTrips + housekeepingSeedTrips + agentConnectionTablesTrips +
+			firstAdministratorTrips + claimTableTrips + housekeepingSeedTrips + inheritedLockBatchTrips + agentConnectionTablesTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips,
 		perTable:     7 + claimReadTrips,
@@ -1952,6 +1954,26 @@ const seedTables = 2
 // batchTransactionTrips is the number of statements of one batch transaction
 // of the load: begin, the bounds, the search path, the insert and the commit.
 const batchTransactionTrips = 5
+
+// The first start records the inherited IP allowlist lock, even when the
+// switch is unlocked. This gives settings_state its only row in this test.
+// The restore loads that row in one batch before the swap. A swap retry
+// repeats no part of the load.
+const inheritedLockBatchTrips = batchTransactionTrips
+
+func checkSettingsStateBatch(t *testing.T, trips []roundTrip) {
+	t.Helper()
+
+	batches := 0
+	for _, trip := range trips {
+		if trip.kind == "query" && strings.HasPrefix(trip.sql, `INSERT INTO "settings_state" `) {
+			batches++
+		}
+	}
+	if batches != 1 {
+		t.Errorf("restore inserted settings_state in %d batches, want 1", batches)
+	}
+}
 
 // loadBatchRows is the number of rows of one batch transaction of the load.
 // It is the same value as portableBatchRows of the store packages.

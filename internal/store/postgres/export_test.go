@@ -274,3 +274,9 @@ func (s *Store) MarkBreakGlassForTest(t *testing.T, principalID string) {
 		t.Fatalf("mark %s as a break-glass account: %d rows, want 1 row", principalID, tag.RowsAffected())
 	}
 }
+
+// SetTransactionPoolForTest lets a test inject a driver error below the store's
+// transaction guard. The caller must have exclusive use of s.
+func SetTransactionPoolForTest(s *Store, pool txBeginner) {
+	s.txs.pool = pool
+}

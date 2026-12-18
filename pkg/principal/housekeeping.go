@@ -1,6 +1,7 @@
 package principal
 
 import (
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -131,4 +132,26 @@ func Housekeeping(purpose HousekeepingPurpose) identity.Principal {
 		Credential:             "",
 		JobID:                  "",
 	}
+}
+
+// IsBuiltinHousekeeping reports whether the identity and scope of p match
+// one installed housekeeping principal. A change to its display name or
+// enabled state does not change its identity.
+func IsBuiltinHousekeeping(p Principal) bool {
+	if p.Kind != KindService || p.Source != SourceBuiltin || p.Namespace != "" || p.BreakGlass {
+		return false
+	}
+	for _, purpose := range HousekeepingPurposes() {
+		if p.ID == purpose.ID() && p.Subject == purpose.Subject() {
+			return true
+		}
+	}
+	return false
+}
+
+// IsHousekeepingSubject reports whether the subject starts with the
+// reserved prefix in any case, including a purpose that does not exist.
+func IsHousekeepingSubject(subject string) bool {
+	const prefix = "housekeeping:"
+	return len(subject) >= len(prefix) && strings.EqualFold(subject[:len(prefix)], prefix)
 }

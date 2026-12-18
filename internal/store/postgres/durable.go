@@ -196,6 +196,33 @@ func (d *DurableOperations) List(ctx context.Context, f durable.Filter) ([]durab
 	return out, nil
 }
 
+// CountClaimable implements durable.Store.
+func (d *DurableOperations) CountClaimable(ctx context.Context, req durable.ClaimRequest, limit int) (int64, error) {
+	if err := req.Validate(); err != nil {
+		return 0, err
+	}
+	if limit < 1 {
+		return 0, fmt.Errorf("%w: count limit %d is below 1", durable.ErrInvalid, limit)
+	}
+	labels, err := encodeLabels(req.Labels())
+	if err != nil {
+		return 0, err
+	}
+	kinds, limits := claimLimits(req)
+	var n int64
+	err = d.store.inMinimumTx(ctx, func(q *db.Queries) error {
+		var readErr error
+		n, readErr = q.CountClaimableDurableOperations(ctx, db.CountClaimableDurableOperationsParams{
+			Kinds: kinds, MaxVersions: limits, TakeCanceled: req.TakeCanceled, Labels: labels, MaxCount: int64(limit),
+		})
+		return readErr
+	})
+	if err != nil {
+		return 0, fmt.Errorf("count claim candidates: %w", err)
+	}
+	return n, nil
+}
+
 // Claim implements durable.Store. One short transaction first ends the
 // expired operations of the kinds that have a cancel request (unless
 // req.TakeCanceled is true), then claims

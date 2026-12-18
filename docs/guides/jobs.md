@@ -4,6 +4,8 @@ A job runs a plan or an apply for one unit. These routes act on a job that
 exists already. Each route needs an access token. A caller without `job:read`
 on the unit gets the same 404 as for an unknown job.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 | Route | Action | Object |
 | --- | --- | --- |
 | `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/approvals` | `job:approve` | the unit of the job |

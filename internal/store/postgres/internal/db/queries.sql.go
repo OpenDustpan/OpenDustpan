@@ -373,27 +373,33 @@ func (q *Queries) AdvanceWorkspaceBlameCursor(ctx context.Context, arg AdvanceWo
 	return result.RowsAffected(), nil
 }
 
-const appendEvent = `-- name: AppendEvent :exec
+const appendEvents = `-- name: AppendEvents :exec
 INSERT INTO update_events (stack_id, update_id, sequence, timestamp_ms, payload)
-VALUES ($1, $2, $3, $4, $5)
+SELECT $1::text, $2::text, s.sequence, t.timestamp_ms, p.payload
+FROM unnest($3::bigint[]) WITH ORDINALITY AS s (sequence, n)
+JOIN unnest($4::bigint[]) WITH ORDINALITY AS t (timestamp_ms, n) ON t.n = s.n
+JOIN unnest($5::bytea[]) WITH ORDINALITY AS p (payload, n) ON p.n = s.n
+ORDER BY s.n
 ON CONFLICT DO NOTHING
 `
 
-type AppendEventParams struct {
-	StackID     string
-	UpdateID    string
-	Sequence    int64
-	TimestampMs int64
-	Payload     []byte
+type AppendEventsParams struct {
+	StackID      string
+	UpdateID     string
+	Sequences    []int64
+	TimestampsMs []int64
+	Payloads     [][]byte
 }
 
-func (q *Queries) AppendEvent(ctx context.Context, arg AppendEventParams) error {
-	_, err := q.db.Exec(ctx, appendEvent,
+// Writes the rows of one batch with one statement. A row whose sequence the
+// update already has is skipped, so a retried batch stays harmless.
+func (q *Queries) AppendEvents(ctx context.Context, arg AppendEventsParams) error {
+	_, err := q.db.Exec(ctx, appendEvents,
 		arg.StackID,
 		arg.UpdateID,
-		arg.Sequence,
-		arg.TimestampMs,
-		arg.Payload,
+		arg.Sequences,
+		arg.TimestampsMs,
+		arg.Payloads,
 	)
 	return err
 }
@@ -1533,6 +1539,48 @@ type CountCallerGrantsParams struct {
 
 func (q *Queries) CountCallerGrants(ctx context.Context, arg CountCallerGrantsParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countCallerGrants, arg.Principal, arg.AsOfMs, arg.Groups)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countClaimableDurableOperations = `-- name: CountClaimableDurableOperations :one
+WITH c AS MATERIALIZED (
+  SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms
+)
+SELECT COUNT(*) FROM (
+  SELECT 1 FROM durable_operations o, c
+  WHERE o.kind = ANY($1::text[])
+    AND o.state IN ('pending', 'running')
+    AND o.version <= ($2::bigint[])[array_position($1::text[], o.kind)] AND (
+    (o.state = 'pending' AND o.not_before_ms <= c.now_ms)
+    OR (o.state = 'running' AND o.claim_expires_at_ms <= c.now_ms
+      AND (NOT o.cancel_requested OR $3::boolean))
+  )
+    AND o.required_labels::jsonb <@ $4::jsonb
+  LIMIT $5::bigint
+) AS m
+`
+
+type CountClaimableDurableOperationsParams struct {
+	Kinds        []string
+	MaxVersions  []int64
+	TakeCanceled bool
+	Labels       []byte
+	MaxCount     int64
+}
+
+// Use the filters of ClaimDurableOperation without taking row locks. The
+// count stops at max_count rows, so a long queue does not make it slow. The
+// index durable_operations_open_kind finds the open operations of the kinds.
+func (q *Queries) CountClaimableDurableOperations(ctx context.Context, arg CountClaimableDurableOperationsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countClaimableDurableOperations,
+		arg.Kinds,
+		arg.MaxVersions,
+		arg.TakeCanceled,
+		arg.Labels,
+		arg.MaxCount,
+	)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -19510,40 +19558,6 @@ func (q *Queries) ListInventoryLabels(ctx context.Context, namespace string) ([]
 	var items []ListInventoryLabelsRow
 	for rows.Next() {
 		var i ListInventoryLabelsRow
-		if err := rows.Scan(&i.UnitID, &i.LabelKey, &i.LabelValue); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listInventoryLabelsOfUnits = `-- name: ListInventoryLabelsOfUnits :many
-SELECT unit_id, label_key, label_value
-FROM inventory_labels
-WHERE unit_id = ANY($1::text[])
-ORDER BY unit_id, label_key
-`
-
-type ListInventoryLabelsOfUnitsRow struct {
-	UnitID     string
-	LabelKey   string
-	LabelValue string
-}
-
-// Every label of the live units with the IDs, for one page of the unit list.
-func (q *Queries) ListInventoryLabelsOfUnits(ctx context.Context, unitIds []string) ([]ListInventoryLabelsOfUnitsRow, error) {
-	rows, err := q.db.Query(ctx, listInventoryLabelsOfUnits, unitIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListInventoryLabelsOfUnitsRow
-	for rows.Next() {
-		var i ListInventoryLabelsOfUnitsRow
 		if err := rows.Scan(&i.UnitID, &i.LabelKey, &i.LabelValue); err != nil {
 			return nil, err
 		}
