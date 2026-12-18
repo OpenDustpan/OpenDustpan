@@ -158,14 +158,17 @@ type Handler struct {
 	pools      runner.PoolStore
 	members    runner.MemberStore
 	handoffs   runner.SessionStore
-	claimer    job.Claimer
-	sweeps     runner.SweepClaimer
-	operations durable.Store
-	recorder   job.CheckedRecorder
-	jobs       JobReader
-	jobBlocker JobBlocker
-	tokens     *jobtoken.Service
-	starters   StarterRecords
+	// handoffCheck is the read-only check of a handoff token. It is the same
+	// store as handoffs: validate refuses a Handoffs store that lacks it.
+	handoffCheck runner.HandoffTokenChecker
+	claimer      job.Claimer
+	sweeps       runner.SweepClaimer
+	operations   durable.Store
+	recorder     job.CheckedRecorder
+	jobs         JobReader
+	jobBlocker   JobBlocker
+	tokens       *jobtoken.Service
+	starters     StarterRecords
 	// authorizer checks that the starter of a job still holds the grant to
 	// run it, before the credentials path issues a token.
 	authorizer identity.Authorizer
@@ -194,6 +197,26 @@ type Handler struct {
 	authenticator identity.Authenticator
 }
 
+// handlerClock returns the clock of the handler. The store keeps a time at
+// millisecond precision. The clock of the handler gives the same precision, so
+// the answer of a create or a change holds the time that a later read gives.
+func (cfg Config) handlerClock() func() time.Time {
+	clock := cfg.Now
+	if clock == nil {
+		clock = time.Now
+	}
+
+	return func() time.Time { return clock().UTC().Truncate(time.Millisecond) }
+}
+
+// hasHandoffCheck reports whether s is a session store that implements the
+// handoff token check.
+func hasHandoffCheck(s runner.SessionStore) bool {
+	_, ok := s.(runner.HandoffTokenChecker)
+
+	return ok
+}
+
 // validate returns ErrMissingDependency when cfg lacks a required dependency.
 func (cfg Config) validate() error {
 	switch {
@@ -205,8 +228,10 @@ func (cfg Config) validate() error {
 		return fmt.Errorf("%w: runner pool store", ErrMissingDependency)
 	case cfg.Members == nil:
 		return fmt.Errorf("%w: runner member store", ErrMissingDependency)
-	case cfg.Handoffs == nil:
-		return fmt.Errorf("%w: runner session store", ErrMissingDependency)
+	case !hasHandoffCheck(cfg.Handoffs):
+		// The exchange checks the handoff token before it keeps a nonce, so a
+		// store without the check runs no exchange.
+		return fmt.Errorf("%w: runner session store with a handoff token check", ErrMissingDependency)
 	case cfg.Authenticator == nil:
 		return fmt.Errorf("%w: authenticator", ErrMissingDependency)
 	case cfg.Authorizer == nil:
@@ -287,19 +312,17 @@ func NewHandler(cfg Config) (*Handler, error) {
 		return nil, err
 	}
 
-	clock := cfg.Now
-	if clock == nil {
-		clock = time.Now
-	}
-
-	// The store keeps a time at millisecond precision. The clock of the
-	// handler gives the same precision, so the answer of a create or a change
-	// holds the time that a later read gives.
-	now := func() time.Time { return clock().UTC().Truncate(time.Millisecond) }
+	now := cfg.handlerClock()
 
 	interval := cfg.PollInterval
 	if interval <= 0 {
 		interval = defaultPollInterval
+	}
+
+	// Defense in depth: validate refuses a store without the check too.
+	check, ok := cfg.Handoffs.(runner.HandoffTokenChecker)
+	if !ok {
+		return nil, fmt.Errorf("%w: handoff token check", ErrMissingDependency)
 	}
 
 	h := &Handler{
@@ -307,6 +330,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		pools:               cfg.Pools,
 		members:             cfg.Members,
 		handoffs:            cfg.Handoffs,
+		handoffCheck:        check,
 		claimer:             cfg.Claimer,
 		sweeps:              cfg.Sweeps,
 		operations:          cfg.Operations,

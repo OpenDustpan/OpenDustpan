@@ -91,3 +91,13 @@ func TestSessionExchangeKeepsNonceOnlyForALiveToken(t *testing.T) {
 		}
 	}
 }
+
+// CheckHandoffToken passes the check to the wrapped store.
+func (c *nonceCounter) CheckHandoffToken(
+	ctx context.Context,
+	sum string,
+	kind runner.SessionKind,
+	now time.Time,
+) error {
+	return forwardHandoffCheck(ctx, c.SessionStore, sum, kind, now)
+}

@@ -131,8 +131,15 @@ func (h *Handler) checkHandoffToken(r *http.Request, rt Route, subject string, n
 		kind = runner.SessionKindProxy
 	}
 
-	if err := h.handoffs.CheckHandoffToken(r.Context(), subject, kind, now); err != nil {
+	if err := h.handoffCheck.CheckHandoffToken(r.Context(), subject, kind, now); err != nil {
 		h.recordUnverifiedHandoffRefusal(r.Context(), r, err)
+
+		// A launcher handoff token is unknown to a proxy session. The answer is
+		// the one of a token that does not authenticate this path, as the
+		// exchange of the proxy session answers it.
+		if kind == runner.SessionKindProxy && errors.Is(err, runner.ErrNotFound) {
+			return errProofRefused
+		}
 
 		return fmt.Errorf("check handoff token: %w", err)
 	}

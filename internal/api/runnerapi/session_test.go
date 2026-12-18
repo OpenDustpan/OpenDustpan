@@ -3227,3 +3227,18 @@ func sendRunAsEnd(t *testing.T, s *sessionEnv, tc *runAsRow) int {
 
 	return status
 }
+
+// CheckHandoffToken passes the check to the wrapped store.
+func (l errLookup) CheckHandoffToken(ctx context.Context, sum string, kind runner.SessionKind, now time.Time) error {
+	return forwardHandoffCheck(ctx, l.SessionStore, sum, kind, now)
+}
+
+// CheckHandoffToken passes the check to the wrapped store.
+func (c cancelAfterLookup) CheckHandoffToken(
+	ctx context.Context,
+	sum string,
+	kind runner.SessionKind,
+	now time.Time,
+) error {
+	return forwardHandoffCheck(ctx, c.SessionStore, sum, kind, now)
+}

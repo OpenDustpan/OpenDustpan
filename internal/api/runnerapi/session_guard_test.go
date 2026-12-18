@@ -653,3 +653,13 @@ func TestApplyPhaseCallsDeniedWithoutAcceptedClaim(t *testing.T) {
 		}
 	}
 }
+
+// CheckHandoffToken passes the check to the wrapped store.
+func (w fixedLookup) CheckHandoffToken(ctx context.Context, sum string, kind runner.SessionKind, now time.Time) error {
+	return forwardHandoffCheck(ctx, w.SessionStore, sum, kind, now)
+}
+
+// CheckHandoffToken passes the check to the wrapped store.
+func (p phaseLookup) CheckHandoffToken(ctx context.Context, sum string, kind runner.SessionKind, now time.Time) error {
+	return forwardHandoffCheck(ctx, p.SessionStore, sum, kind, now)
+}
