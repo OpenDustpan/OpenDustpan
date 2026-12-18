@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/idempotency"
@@ -66,6 +67,7 @@ type RequestInfo struct {
 // SaveInput is what a caller gives to save a trigger. The unit and the source
 // are stable unit IDs in Namespace.
 type SaveInput struct {
+	RunAsID   string
 	Namespace namespace.Name
 	UnitID    string
 	Kind      Kind
@@ -78,6 +80,8 @@ type SaveInput struct {
 
 // ManagerConfig holds the ports of a Manager.
 type ManagerConfig struct {
+	Records    runAsRecords
+	Tokens     *accesstoken.Service
 	Store      Store
 	Dispatcher Dispatcher
 	Authorizer identity.Authorizer
@@ -98,6 +102,8 @@ type ManagerConfig struct {
 // checks the actions of that person at each call. The adapters of the REST API
 // call it, and it is the only place that decides who may change a trigger.
 type Manager struct {
+	records    runAsRecords
+	tokens     *accesstoken.Service
 	store      Store
 	dispatcher Dispatcher
 	authorizer identity.Authorizer
@@ -119,6 +125,7 @@ func NewManager(cfg ManagerConfig) (*Manager, error) {
 	}
 
 	m := &Manager{
+		records: cfg.Records, tokens: cfg.Tokens,
 		store: cfg.Store, dispatcher: cfg.Dispatcher, authorizer: cfg.Authorizer, savers: cfg.Savers,
 		units: cfg.Units, fences: cfg.Fences, limits: cfg.Limits, now: cfg.Now, newID: cfg.NewID,
 	}
@@ -175,6 +182,9 @@ func (m *Manager) CanRead(ctx context.Context, caller identity.Principal, unit g
 func (m *Manager) Replace(
 	ctx context.Context, caller identity.Principal, info RequestInfo, id ID, in SaveInput,
 ) (Trigger, error) {
+	if err := m.CheckBinding(ctx, caller, &in); err != nil {
+		return Trigger{}, err
+	}
 	old, err := m.store.Get(ctx, in.Namespace, id)
 	if err != nil {
 		return Trigger{}, fmt.Errorf("trigger %s: %w", quote(string(id)), err)
@@ -205,6 +215,7 @@ func (m *Manager) Get(ctx context.Context, caller identity.Principal, ns namespa
 		return Trigger{}, identity.Object{}, err
 	}
 
+	m.hideSelection(ctx, caller, &t)
 	return t, obj, nil
 }
 
@@ -228,6 +239,9 @@ func (m *Manager) List(ctx context.Context, caller identity.Principal, ns namesp
 		return nil, fmt.Errorf("list triggers: %w", err)
 	}
 
+	for i := range out {
+		m.hideSelection(ctx, caller, &out[i])
+	}
 	return out, nil
 }
 
@@ -369,11 +383,14 @@ type saveCall struct {
 
 // save is Create and Replace.
 func (m *Manager) save(ctx context.Context, c *saveCall) (Trigger, error) {
-	err := checkCaller(c.caller)
+	err := m.CheckBinding(ctx, c.caller, &c.in)
 	if err != nil {
 		return Trigger{}, err
 	}
 
+	if c.old != nil && c.old.RunAsID != "" && c.in.RunAsID == "" {
+		return Trigger{}, ErrRunAs
+	}
 	t, obj, err := m.build(ctx, c)
 	if err != nil {
 		return Trigger{}, err
@@ -411,7 +428,7 @@ func (m *Manager) save(ctx context.Context, c *saveCall) (Trigger, error) {
 		return Trigger{}, fmt.Errorf("fence of %s: %w", t.Unit.Namespace, err)
 	}
 
-	err = m.store.Put(ctx, t, fence, m.entry(c.caller, c.info, &t, obj, c.reason))
+	err = m.put(ctx, c, t, fence, obj)
 	if err != nil {
 		return Trigger{}, m.named(ctx, c.caller, fmt.Errorf("save trigger %s: %w", t.ID, err))
 	}
@@ -436,7 +453,7 @@ func (m *Manager) build(ctx context.Context, c *saveCall) (Trigger, identity.Obj
 	t := Trigger{
 		ID: c.id, Unit: unit, Kind: c.in.Kind, Frequency: c.in.Frequency,
 		Source: graph.Unit{Namespace: "", Tool: "", ID: ""}, Enabled: c.in.Enabled, LastSaver: c.caller.Subject,
-		LastSaverID: "",
+		RunAsID: c.in.RunAsID, LastSaverID: "",
 	}
 
 	if c.in.SourceID == "" {

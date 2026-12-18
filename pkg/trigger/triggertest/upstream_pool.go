@@ -82,8 +82,12 @@ func caseScheduledPool(t *testing.T, h Harness, rec *Recorder) {
 
 func checkPoolRefusal(t *testing.T, e audit.Entry, version, unitID string, id trigger.ID) {
 	t.Helper()
+	subject := identity.NamespaceServiceSubject(acme)
+	if version != "" {
+		subject = followsSubject
+	}
 	if e.Version != version || e.Reason != "runner.pool-required" || e.Outcome != audit.OutcomeDenied ||
-		e.Subject != identity.NamespaceServiceSubject(acme) || e.ObjectID != unitID {
+		e.Subject != subject || e.ObjectID != unitID {
 		t.Fatalf("incorrect pool refusal: %+v", e)
 	}
 	for _, change := range e.Changes {

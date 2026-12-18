@@ -10,7 +10,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/trigger"
+	"opendustpan.org/opendustpan/pkg/trigger/triggertest"
 )
 
 type countingStarter struct{ started int }
@@ -56,7 +58,8 @@ func newDispatcherRig(t *testing.T, versions trigger.Versions) *dispatcherRig {
 	}
 
 	d, err := trigger.NewDispatcher(trigger.DispatcherConfig{
-		Store: r.store, Starter: r.starter, Savers: r.savers, Units: newUnits(), Audit: r.audit,
+		Follows: triggertest.NewDoubles(),
+		Store:   r.store, Starter: r.starter, Savers: r.savers, Units: newUnits(), Audit: r.audit,
 		Fences: newFences(), Versions: versions, Now: func() time.Time { return time.UnixMilli(1_800_000_000_000) },
 	})
 	if err != nil {
@@ -73,7 +76,8 @@ func TestNewDispatcherNeedsPorts(t *testing.T) {
 	t.Parallel()
 
 	full := trigger.DispatcherConfig{
-		Store: newStore(), Starter: newStarter(), Savers: newSaverCheck(), Units: newUnits(),
+		Follows: triggertest.NewDoubles(),
+		Store:   newStore(), Starter: newStarter(), Savers: newSaverCheck(), Units: newUnits(),
 		Audit: newAudit(), Fences: newFences(), Versions: nil, Now: nil,
 	}
 
@@ -162,7 +166,9 @@ func TestDispatcherUpstreamUsesTheLastFinalVersion(t *testing.T) {
 	t.Parallel()
 
 	r := newDispatcherRig(t, onlyVersion{id: "v-2"})
-	r.store.triggers["f1"] = follows("f1", "b", "a")
+	row := follows("f1", "b", "a")
+	row.RunAsID = "prn-ci"
+	r.store.triggers["f1"] = row
 
 	// An event for an older version starts nothing, and so does an unknown one.
 	for _, version := range []string{"v-1", "v-3"} {
@@ -180,7 +186,9 @@ func TestDispatcherUpstreamRefusesAFollowerOfAnotherSource(t *testing.T) {
 	t.Parallel()
 
 	r := newDispatcherRig(t, onlyVersion{id: "v-2"})
-	r.store.triggers["f1"] = follows("f1", "b", "a")
+	row := follows("f1", "b", "a")
+	row.RunAsID = "prn-ci"
+	r.store.triggers["f1"] = row
 	// A faulty store returns a row that follows another unit. It gets its own
 	// refusal, and the follower after it still starts.
 	r.store.stray = []trigger.Trigger{follows("f0", "c", "x")}
@@ -198,4 +206,95 @@ func TestDispatcherUpstreamRefusesAFollowerOfAnotherSource(t *testing.T) {
 	if r.starter.started != 1 {
 		t.Errorf("started %d plans, want 1", r.starter.started)
 	}
+}
+
+type followsRecord struct {
+	p     principal.Principal
+	err   error
+	calls int
+}
+
+func (r *followsRecord) GetPrincipal(context.Context, string) (principal.Principal, error) {
+	r.calls++
+	return r.p, r.err
+}
+
+func TestFollowsActorRefusal(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"wrong ID", "foreign", "person", "disabled", "broken", "failed read", "missing", "off", "unwired"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			p, err := triggertest.NewDoubles().GetPrincipal(t.Context(), "prn-ci")
+			if err != nil {
+				t.Fatal(err)
+			}
+			records := &followsRecord{p: p, err: nil, calls: 0}
+			row := follows("f1", "b", "a")
+			row.RunAsID = p.ID
+			wantReads := records.damage(mode, &row)
+			checkActorRefusal(t, mode, row, records)
+			if records.calls != wantReads {
+				t.Fatalf("principal lookups = %d, want %d", records.calls, wantReads)
+			}
+		})
+	}
+}
+
+func checkActorRefusal(t *testing.T, mode string, row trigger.Trigger, records *followsRecord) {
+	t.Helper()
+	store, starter, log := newStore(), newStarter(), newAudit()
+	store.stray = []trigger.Trigger{row}
+	cfg := trigger.DispatcherConfig{
+		Follows:  records,
+		Store:    store,
+		Starter:  starter,
+		Savers:   newSaverCheck(),
+		Units:    newUnits(),
+		Audit:    log,
+		Fences:   newFences(),
+		Versions: onlyVersion{id: "v-2"},
+		Now:      func() time.Time { return time.UnixMilli(1800000000000) },
+	}
+	if mode == "unwired" {
+		cfg.Follows = nil
+	}
+	d, err := trigger.NewDispatcher(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := d.Upstream(t.Context(), trigger.Applied{Unit: row.Source, Version: "v-2"})
+	if err != nil || len(out) != 1 || out[0].Job != "" || !errors.Is(out[0].Err, trigger.ErrRunAs) ||
+		!errors.Is(out[0].Err, errAuditDown) ||
+		errors.Is(out[0].Err, errGrantDown) ||
+		log.calls != 1 ||
+		starter.started != 0 {
+		t.Fatal("want one closed refusal even when audit fails")
+	}
+}
+
+func (r *followsRecord) damage(mode string, row *trigger.Trigger) int {
+	wantReads := 1
+	switch mode {
+	case "wrong ID":
+		r.p.ID = "prn-other"
+	case "foreign":
+		r.p.Namespace = "other"
+	case "person":
+		r.p.Kind = principal.KindPerson
+	case "disabled":
+		r.p.DisabledAt = r.p.CreatedAt
+	case "broken":
+		r.p.Subject = "bad\ncanary"
+	case "failed read":
+		r.err = errGrantDown
+	case "missing":
+		row.RunAsID = ""
+		wantReads = 0
+	case "off":
+		row.Enabled = false
+		wantReads = 0
+	default:
+		wantReads = 0
+	}
+	return wantReads
 }

@@ -20,6 +20,12 @@ import (
 // A schedule trigger gets its ticks from a claim of due slots (ClaimDue), with
 // an atomic claim for each slot, so that two instances fire one slot once.
 type Store interface {
+	// PutBound is Put for a follows trigger with a selected service. Call
+	// binding.Check with the reads of the write transaction under the grant
+	// lock. A missing or stale binding returns ErrRunAs and writes nothing.
+	PutBound(ctx context.Context, row Trigger, fence namespace.Fence, entry audit.Entry, binding Binding) error
+
+	// Put refuses a nonempty RunAsID with ErrRunAs.
 	// Put creates the trigger t, or replaces the trigger of the same ID. A
 	// replace cannot change the unit or the kind. In one transaction it checks
 	// the fence, reads both live installation limits in one snapshot,
@@ -146,7 +152,7 @@ type PlanRequest struct {
 	// Source is the source kind of the job. It is empty for a manual fire,
 	// and the job then keeps the source kind of the caller (api). Else it is
 	// schedule, forge or trigger by the kind of the trigger, and the start is
-	// the start of the namespace service principal.
+	// the start of the configured service for a follows trigger.
 	Source job.SourceKind
 	// Saver is the subject of the last saver of the trigger. The job records
 	// it with the trigger ID, and the audit entry of the start names it.
@@ -155,8 +161,7 @@ type PlanRequest struct {
 	// location of the unit settings. Only a manual fire sets it: the caller
 	// names the location, and the job service checks the extra action for it
 	// as for any start by that caller. A start that no person makes never
-	// carries a location, because the namespace service principal holds no
-	// action for one.
+	// carries a location. The settings of the unit supply it.
 	Location job.Location
 	// Request describes the request of a manual fire, for the audit entry of the
 	// job start. It is the zero value for a start that no person makes.
@@ -170,10 +175,6 @@ type PlanRequest struct {
 // from the settings of the unit, and sets the operation plan. Because the
 // start passes through the job service, the gates, the approval rules, the
 // freezes and the manual lock apply as to any job.
-//
-// A job.StartRequest does not yet have the fields that this needs: the source
-// kind of the start, and the ID of the trigger that the job records. The
-// slice that adds the job service routes adds the source kind.
 type Starter interface {
 	// StartPlan starts a plan of unit for the principal of actor and returns
 	// the job ID. A manual lock on the unit does not make it fail: the job
@@ -206,12 +207,10 @@ type Outcome struct {
 // no plan. The Store checks the same value at save and does not replace this
 // check.
 //
-// For an event that no person starts, the dispatcher starts the plan as the
-// namespace service principal. That principal holds only the action that
-// starts a plan. For a job that a trigger starts, reads of the outputs of the
-// source use the current grants of the last saver of the trigger, and the
-// server denies when that saver is missing, deleted or disabled. A manual
-// fire uses the actor of the caller.
+// A manual fire uses the caller. A schedule uses the namespace service.
+// An automatic follows start needs the stored service ID and a resolver.
+// The server supplies no resolver until the job and output paths can check
+// that identity. The dispatcher audits the refusal and returns ErrRunAs.
 //
 // Before each start, the dispatcher checks that the last saver of the trigger
 // still holds the settings action and the start action on the unit (SaverCheck).

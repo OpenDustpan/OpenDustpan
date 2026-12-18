@@ -46,7 +46,7 @@ func dispatcherCases() []suiteCase {
 		{"dispatcher: manual refuses a trigger that is off or unknown", caseManualRefusals},
 		{"dispatcher: a stored row that no longer validates starts no plan", caseInvalidRow},
 		{"dispatcher: a start that the job service refuses is an error and no start", caseStartRefused},
-		{"dispatcher: a start that no person makes runs as the namespace service principal", caseStartActor},
+		{"dispatcher: a follows plan runs as its selected service and a manual plan as the caller", caseStartActor},
 		{"dispatcher: a manual fire passes its code location, and no other start has one", caseStartLocation},
 		{"dispatcher: a saver that lost access gets no start, and the refusal is audited", caseSaverRevoked},
 		{"dispatcher: the check follows the last saver, not the first", caseSaverReplaced},
@@ -442,7 +442,7 @@ func caseStartActor(t *testing.T, h Harness, rec *Recorder) {
 		source job.SourceKind
 	}{
 		{service, job.SourceSchedule},
-		{service, job.SourceTrigger},
+		{followsSubject, job.SourceTrigger},
 		{"user:grace", ""},
 	}
 
@@ -543,7 +543,7 @@ func caseSaverRevoked(t *testing.T, h Harness, rec *Recorder) {
 		t.Fatalf("audit entries of refusals = %d, want %d", len(refusals), three)
 	}
 
-	subjects := []string{identity.NamespaceServiceSubject(acme), "user:grace", identity.NamespaceServiceSubject(acme)}
+	subjects := []string{identity.NamespaceServiceSubject(acme), "user:grace", followsSubject}
 	for i := range refusals {
 		e := &refusals[i]
 		changes := map[string]string{}

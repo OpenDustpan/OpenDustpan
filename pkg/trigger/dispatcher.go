@@ -37,6 +37,8 @@ type AuditAppender interface {
 
 // DispatcherConfig holds the ports of a Dispatcher.
 type DispatcherConfig struct {
+	// Follows resolves the stored actor of an automatic follows plan. Nil denies it.
+	Follows runAsRecords
 	Store   Store
 	Starter Starter
 	Savers  SaverCheck
@@ -52,6 +54,7 @@ type DispatcherConfig struct {
 }
 
 type dispatcher struct {
+	follows  runAsRecords
 	store    Store
 	starter  Starter
 	savers   SaverCheck
@@ -74,7 +77,8 @@ func NewDispatcher(cfg DispatcherConfig) (Dispatcher, error) {
 	}
 
 	d := &dispatcher{
-		store: cfg.Store, starter: cfg.Starter, savers: cfg.Savers, units: cfg.Units, audit: cfg.Audit,
+		follows: cfg.Follows,
+		store:   cfg.Store, starter: cfg.Starter, savers: cfg.Savers, units: cfg.Units, audit: cfg.Audit,
 		fences: cfg.Fences, versions: cfg.Versions, now: cfg.Now,
 	}
 
@@ -249,7 +253,7 @@ func (d *dispatcher) load(ctx context.Context, ns namespace.Name, id ID) (Trigge
 }
 
 // startPlan is what one start needs besides the trigger. A nil actor means
-// the namespace service principal. auditPoolRefusal is true when the
+// an automatic start. auditPoolRefusal is true when the
 // dispatcher writes the audit entry of a start that the job service refuses
 // because the namespace has no runner pool for jobs.
 type startPlan struct {
@@ -279,9 +283,9 @@ func (d *dispatcher) start(ctx context.Context, t *Trigger, p startPlan) (job.ID
 		return "", fmt.Errorf("trigger %s: %w", t.ID, err)
 	}
 
-	actor, err := d.actorOf(t, p.actor)
+	actor, err := d.actorOf(ctx, t, p.actor)
 	if err != nil {
-		return "", err
+		return "", d.refuse(ctx, t, &actor, &p, err)
 	}
 
 	err = d.savers.CheckStart(ctx, *t)
@@ -316,13 +320,25 @@ func (d *dispatcher) start(ctx context.Context, t *Trigger, p startPlan) (job.ID
 	return id, nil
 }
 
-// actorOf returns the actor of a start: the caller of a manual fire, or the
-// namespace service principal of the namespace of t.
-func (d *dispatcher) actorOf(t *Trigger, given *job.Actor) (job.Actor, error) {
+// actorOf keeps manual fires and schedules separate from automatic follows plans.
+func (d *dispatcher) actorOf(ctx context.Context, t *Trigger, given *job.Actor) (job.Actor, error) {
 	if given != nil {
 		return *given, nil
 	}
 
+	if t.Kind == KindFollows {
+		var actor job.Actor
+		if t.Enabled && d.follows != nil {
+			p, err := serviceActor(ctx, d.follows, t.Unit.Namespace, t.RunAsID)
+			if err == nil {
+				actor.Principal = p
+				return actor, nil
+			}
+		}
+		// The refusal has no authenticated actor. Never copy a failed lookup into the audit log.
+		actor.Principal.Subject = "system"
+		return actor, ErrRunAs
+	}
 	p, err := identity.NamespaceService(t.Unit.Namespace)
 	if err != nil {
 		return job.Actor{}, fmt.Errorf("trigger %s: %w", t.ID, err)
@@ -337,6 +353,8 @@ func (d *dispatcher) actorOf(t *Trigger, given *job.Actor) (job.Actor, error) {
 func (d *dispatcher) refuse(ctx context.Context, t *Trigger, actor *job.Actor, plan *startPlan, cause error) error {
 	var reason string
 	switch {
+	case errors.Is(cause, ErrRunAs):
+		reason = "trigger.run-as-denied"
 	case errors.Is(cause, ErrSaverDenied):
 		reason = "the last saver of the trigger no longer holds the actions of a start"
 	case errors.Is(cause, runner.ErrPoolRequired):
@@ -372,9 +390,10 @@ func (d *dispatcher) recordDenial(
 
 	object := t.Unit.String()
 
-	obj, lookup := d.units.Object(ctx, t.Unit)
-	if lookup == nil {
-		object = obj.String()
+	if reason != "trigger.run-as-denied" {
+		if obj, lookup := d.units.Object(ctx, t.Unit); lookup == nil {
+			object = obj.String()
+		}
 	}
 
 	_, err = d.audit.Append(ctx, fence, audit.Entry{

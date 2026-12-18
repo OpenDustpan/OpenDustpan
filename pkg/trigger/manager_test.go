@@ -45,6 +45,7 @@ func newManagerRig(t *testing.T) *managerRig {
 	n := 0
 
 	m, err := trigger.NewManager(trigger.ManagerConfig{
+		Records: nil, Tokens: nil,
 		Store: r.store, Dispatcher: r.disp, Authorizer: r.authz, Savers: r.savers, Units: r.units, Fences: r.fences,
 		Limits: r.limits,
 		Now:    func() time.Time { return time.UnixMilli(1_800_000_000_000).UTC() },
@@ -92,6 +93,7 @@ func TestNewManagerNeedsPorts(t *testing.T) {
 	r := newManagerRig(t)
 
 	full := trigger.ManagerConfig{
+		Records: nil, Tokens: nil,
 		Store: r.store, Dispatcher: r.disp, Authorizer: r.authz, Savers: r.savers, Units: r.units, Fences: r.fences,
 		Limits: r.limits, Now: nil, NewID: nil,
 	}

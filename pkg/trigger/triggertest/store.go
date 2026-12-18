@@ -24,6 +24,7 @@ func storeCases() []suiteCase {
 		{"store: preset spread on save and re-enable", casePresetSpread},
 		{"store: put and get round trip each kind", caseRoundTrip},
 		{"store: put refuses an invalid trigger", casePutInvalid},
+		{"store: a follows binding needs a checked save", caseBinding},
 		{"store: put replaces a trigger of the same ID", casePutReplace},
 		{"store: a replace cannot change the unit or the kind", casePutKeepsUnitAndKind},
 		{"store: put refuses a stale fence and a fence of another namespace", casePutFence},
@@ -76,6 +77,25 @@ func caseRoundTrip(t *testing.T, h Harness, _ *Recorder) {
 		if got != *tr {
 			t.Errorf("get %s = %+v, want %+v", tr.ID, got, *tr)
 		}
+	}
+}
+
+func caseBinding(t *testing.T, h Harness, _ *Recorder) {
+	t.Helper()
+	fence := h.Namespace(t, string(acme))
+	row := followsTrigger("f1", unit(acme, "a"), unit(acme, "b"))
+	row.RunAsID = selectedID
+	entry := auditOf("trigger:put")
+	entry.Subject = row.LastSaver
+	if err := h.Store.Put(t.Context(), row, fence, entry); !errors.Is(err, trigger.ErrRunAs) {
+		t.Fatal("put accepted a binding without a check")
+	}
+	var empty trigger.Binding
+	if err := h.Store.PutBound(t.Context(), row, fence, entry, empty); !errors.Is(err, trigger.ErrRunAs) {
+		t.Fatal("put accepted an empty binding")
+	}
+	if _, err := h.Store.Get(t.Context(), acme, row.ID); !errors.Is(err, trigger.ErrNotFound) {
+		t.Fatal("a refused binding left a row")
 	}
 }
 

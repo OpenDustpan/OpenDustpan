@@ -61,25 +61,24 @@ func (t TriggerLimitReader) LimitUsage(ctx context.Context, unit, source graph.U
 
 // Put implements trigger.Store.
 func (t triggers) Put(ctx context.Context, tr trigger.Trigger, fence namespace.Fence, e audit.Entry) error {
-	if err := triggerstore.CheckPut(tr, fence, e); err != nil {
-		return err
+	if tr.RunAsID != "" {
+		return trigger.ErrRunAs
 	}
+	return t.writeTrigger(ctx, tr, fence, e, nil)
+}
 
-	if e.ObjectID == "" {
-		e.ObjectID = tr.Unit.ID
+// PutBound checks the binding in the fenced write transaction.
+func (t triggers) PutBound(
+	ctx context.Context,
+	tr trigger.Trigger,
+	f namespace.Fence,
+	e audit.Entry,
+	b trigger.Binding,
+) error {
+	if tr.RunAsID == "" || e.Subject != tr.LastSaver {
+		return trigger.ErrRunAs
 	}
-
-	t.s.mu.RLock()
-	defer t.s.mu.RUnlock()
-
-	return t.s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
-		return triggerstore.ApplyPut(ctx, triggerTx{q: q}, tr, e.At, func(r triggerstore.Row) {
-			// The warning names the row by its ID and its namespace: the text of the
-			// check can hold a cron expression or a subject, so it stays out of the log.
-			t.s.logger.WarnContext(ctx, "stored trigger left out of the loop check: it fails its checks",
-				slog.String("id", r.ID), slog.String("namespace", r.Namespace))
-		})
-	})
+	return t.writeTrigger(ctx, tr, f, e, &b)
 }
 
 // Get implements trigger.Store. A row that fails its checks is not served.
@@ -292,6 +291,7 @@ func (x triggerTx) Upsert(ctx context.Context, r triggerstore.Row) error {
 		Enabled:          r.Enabled,
 		LastSaverSubject: r.LastSaverSubject,
 		LastSaverID:      r.LastSaverID,
+		RunAsID:          r.RunAsID,
 		CreatedAtMs:      r.CreatedAtMs,
 		UpdatedAtMs:      r.UpdatedAtMs,
 		NextSlotMs:       r.NextSlotMs,
@@ -389,4 +389,37 @@ func (x triggerTx) CountFollowers(ctx context.Context, u graph.Unit) (int64, err
 		return 0, fmt.Errorf("count source followers: %w", err)
 	}
 	return n, nil
+}
+
+func (t triggers) writeTrigger(
+	ctx context.Context,
+	tr trigger.Trigger,
+	fence namespace.Fence,
+	e audit.Entry,
+	b *trigger.Binding,
+) error {
+	if err := triggerstore.CheckPut(tr, fence, e); err != nil {
+		return err
+	}
+
+	if e.ObjectID == "" {
+		e.ObjectID = tr.Unit.ID
+	}
+
+	t.s.mu.RLock()
+	defer t.s.mu.RUnlock()
+
+	return t.s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
+		if b != nil {
+			if err := b.Check(ctx, grantReads{q: q}, tr); err != nil {
+				return err
+			}
+		}
+		return triggerstore.ApplyPut(ctx, triggerTx{q: q}, tr, e.At, func(r triggerstore.Row) {
+			// The warning names the row by its ID and its namespace: the text of the
+			// check can hold a cron expression or a subject, so it stays out of the log.
+			t.s.logger.WarnContext(ctx, "stored trigger left out of the loop check: it fails its checks",
+				slog.String("id", r.ID), slog.String("namespace", r.Namespace))
+		})
+	})
 }

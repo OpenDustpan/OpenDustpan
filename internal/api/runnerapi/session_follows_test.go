@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/internal/triggersvc"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/dustpan"
@@ -35,6 +36,8 @@ import (
 
 type followsStore interface {
 	namespace.Store
+	accesstoken.Store
+	Triggers() trigger.Store
 	principal.Store
 	access.Store
 	access.Callers
@@ -46,7 +49,10 @@ type followsStore interface {
 type followsPlan struct {
 	trigger.Store
 
+	foreign bool
+
 	dispatch    trigger.Dispatcher
+	actorReads  int
 	sourceReads int
 	row         trigger.Trigger
 	records     followsStore
@@ -54,11 +60,12 @@ type followsPlan struct {
 	units       map[graph.Unit]identity.Object
 }
 
-func (p *followsPlan) Followers(_ context.Context, u graph.Unit) ([]trigger.Trigger, error) {
-	if u != p.row.Source {
-		return nil, trigger.ErrUnitGone
+func (p *followsPlan) Followers(ctx context.Context, u graph.Unit) ([]trigger.Trigger, error) {
+	rows, err := p.Store.Followers(ctx, u)
+	if p.foreign && len(rows) == 1 {
+		rows[0].LastSaverID = p.row.LastSaverID
 	}
-	return []trigger.Trigger{p.row}, nil
+	return rows, err
 }
 
 func (p *followsPlan) Get(_ context.Context, ns namespace.Name, id trigger.ID) (trigger.Trigger, error) {
@@ -142,7 +149,7 @@ func (p *followsPlan) Plan(_ context.Context, unit identity.Object, req *job.Sta
 
 func followsNow() time.Time { return time.UnixMilli(1700000000000).UTC() }
 
-func (p *followsPlan) wire(t *testing.T, e *env, auth identity.Authorizer) {
+func (p *followsPlan) wire(t *testing.T, e *env, auth identity.Authorizer, mode string) {
 	t.Helper()
 	executor, err := runner.NewExecutor(e.store.runners)
 	if err != nil {
@@ -176,9 +183,13 @@ func (p *followsPlan) wire(t *testing.T, e *env, auth identity.Authorizer) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	selected := p.records
+	if mode == "unwired" {
+		selected = nil
+	}
 	d, err := trigger.NewDispatcher(
 		trigger.DispatcherConfig{
-			Store:    p,
+			Follows: selected, Store: p,
 			Starter:  starter,
 			Savers:   check,
 			Units:    p,
@@ -192,6 +203,7 @@ func (p *followsPlan) wire(t *testing.T, e *env, auth identity.Authorizer) {
 		t.Fatal(err)
 	}
 	p.dispatch = d
+	p.save(t, auth, check, mode)
 }
 
 func followsUnit(obj identity.Object) graph.Unit {
@@ -225,17 +237,17 @@ func newFollowsPlan(t *testing.T, e *env, st followsStore, pool string) *follows
 	row.Unit, row.Source = followsUnit(target), followsUnit(source)
 	row.LastSaver, row.LastSaverID = saver.Subject, saver.ID
 	return &followsPlan{
-		Store:       nil,
-		dispatch:    nil,
-		sourceReads: 0,
-		row:         row,
-		records:     st,
-		pool:        pool,
-		units:       map[graph.Unit]identity.Object{row.Unit: target, row.Source: source},
+		foreign: false, Store: st.Triggers(),
+		dispatch:   nil,
+		actorReads: 0, sourceReads: 0,
+		row:     row,
+		records: st,
+		pool:    pool,
+		units:   map[graph.Unit]identity.Object{row.Unit: target, row.Source: source},
 	}
 }
 
-func (p *followsPlan) start(t *testing.T, mode string) job.ID {
+func (p *followsPlan) start(t *testing.T, e *env, mode string) job.ID {
 	t.Helper()
 	if mode == "manual" {
 		// Resolve the person for the start only. Authentication below uses the issued secret.
@@ -253,14 +265,13 @@ func (p *followsPlan) start(t *testing.T, mode string) job.ID {
 		}
 		return id
 	}
-	out, err := p.dispatch.Upstream(t.Context(), trigger.Applied{Unit: p.row.Source, Version: "final-1"})
-	if err != nil || len(out) != 1 {
-		t.Fatalf("automatic starts = %d, %v", len(out), err)
-	}
-	if out[0].Err != nil {
-		t.Fatal(out[0].Err)
-	}
-	return out[0].Job
+	// A restored job can still reach the credentials route.
+	return dispatchPlanFixture(
+		t,
+		e,
+		credentialsJob{pool: p.pool, unit: p.units[p.row.Unit], starterID: "", timeout: 0},
+		&job.TriggerRef{ID: string(p.row.ID), Saver: p.row.LastSaver},
+	).ID
 }
 
 // Count calls at both sides of the issuer. The manual control must reach both.
@@ -282,13 +293,13 @@ func (s *starterProbe) Issue(ctx context.Context, tok jobtoken.Token, f namespac
 	return s.Store.Issue(ctx, tok, f, e)
 }
 
-// TestSessionCredentialsFollows compares two starts of the same kind of plan.
+// TestSessionCredentialsFollows checks manual starts, automatic refusals and restored plans.
 // Only the manual starter has a principal record. The saver never supplies
 // the identity of the automatic job.
 func TestSessionCredentialsFollows(t *testing.T) {
 	t.Parallel()
 	for _, b := range backends() {
-		for _, mode := range []string{"automatic", "manual", "revoked", "foreign saver"} {
+		for _, mode := range []string{"restored", "manual", "revoked", "foreign saver", "missing", "disabled", "unwired"} {
 			t.Run(b.name+"/"+mode, func(t *testing.T) {
 				t.Parallel()
 				testFollowsCredentials(t, b, mode)
@@ -360,13 +371,13 @@ func testFollowsCredentials(t *testing.T, b backend, mode string) {
 		t.Fatalf("join = %d", status)
 	}
 	p := newFollowsPlan(t, e, session.st, pool)
-	p.wire(t, e, session.auth)
-	if mode == "revoked" || mode == "foreign saver" {
+	p.wire(t, e, session.auth, mode)
+	if mode != "manual" && mode != "restored" {
 		p.checkRefused(t, e, mode)
 		return
 	}
-	id := p.start(t, mode)
-	if p.sourceReads == 0 {
+	id := p.start(t, e, mode)
+	if mode == "manual" && p.sourceReads == 0 {
 		t.Fatal("start skipped the source check")
 	}
 	j := p.checkJob(t, e, id, mode)
@@ -492,29 +503,22 @@ func checkFollowsEvent(t *testing.T, e *audit.Entry, source job.SourceKind) {
 func (p *followsPlan) checkRefused(t *testing.T, e *env, mode string) {
 	t.Helper()
 	ns := p.row.Unit.Namespace
-	if mode == "revoked" {
-		f, entry := storetest.GrantWrite(t, p.records, identity.NamespaceObject(ns), followsNow(), "grant:test")
-		if err := p.records.RevokeGrant(t.Context(), "grt-"+access.RolePlanner, f, entry, nil); err != nil {
-			t.Fatal(err)
-		}
-	} else {
-		p.row.LastSaverID = newStarter(t, e.store, "other").ID
-	}
+	want := p.refusalCase(t, e, mode)
 	out, err := p.dispatch.Upstream(t.Context(), trigger.Applied{Unit: p.row.Source, Version: "final-1"})
-	if err != nil || len(out) != 1 || !errors.Is(out[0].Err, trigger.ErrSaverDenied) || out[0].Job != "" ||
+	if err != nil || len(out) != 1 || !errors.Is(out[0].Err, want.cause) || out[0].Job != "" ||
 		p.sourceReads != 0 {
-		t.Fatal("want one saver refusal before the source lookup")
+		t.Fatal("want one start refusal before the source lookup")
 	}
 	var filter job.Filter
 	filter.Namespace = ns
 	page, err := e.store.jobs.List(t.Context(), filter)
 	if err != nil || len(page.Jobs) != 0 {
-		t.Fatal("want no jobs after saver refusal")
+		t.Fatal("want no jobs after start refusal")
 	}
-	p.checkStartAudit(t)
+	p.checkStartAudit(t, want.subject, want.reason)
 }
 
-func (p *followsPlan) checkStartAudit(t *testing.T) {
+func (p *followsPlan) checkStartAudit(t *testing.T, subject, reason string) {
 	t.Helper()
 	listing, err := p.records.List(t.Context(), p.row.Unit.Namespace, tokenAuditPage())
 	if err != nil {
@@ -527,15 +531,45 @@ func (p *followsPlan) checkStartAudit(t *testing.T) {
 			continue
 		}
 		count++
-		if e.Subject != identity.NamespaceServiceSubject(p.row.Unit.Namespace) || e.Outcome != audit.OutcomeDenied ||
+		if e.Subject != subject || e.Namespace != p.row.Unit.Namespace || e.Outcome != audit.OutcomeDenied ||
 			e.ObjectID != p.row.Unit.ID ||
 			e.JobID != "" ||
-			e.Reason != "the last saver of the trigger no longer holds the actions of a start" ||
+			e.Reason != reason ||
 			!holdsChange(*e, "trigger", string(p.row.ID)) {
-			t.Fatal("wrong saver refusal")
+			t.Fatal("wrong start refusal")
 		}
 	}
 	if count != 1 {
 		t.Fatalf("start entries = %d, want 1", count)
 	}
+}
+
+type followsDenial struct {
+	subject string
+	reason  string
+	cause   error
+}
+
+func (p *followsPlan) refusalCase(t *testing.T, e *env, mode string) followsDenial {
+	t.Helper()
+	ns := p.row.Unit.Namespace
+	want := trigger.ErrSaverDenied
+	subject := "ci-plan"
+	reason := "the last saver of the trigger no longer holds the actions of a start"
+	switch mode {
+	case "disabled", "missing", "unwired":
+		want, subject, reason = trigger.ErrRunAs, "system", "trigger.run-as-denied"
+		if mode == "disabled" {
+			p.disableActor(t)
+		}
+	case "revoked":
+		f, entry := storetest.GrantWrite(t, p.records, identity.NamespaceObject(ns), followsNow(), "grant:test")
+		if err := p.records.RevokeGrant(t.Context(), "grt-"+access.RolePlanner, f, entry, nil); err != nil {
+			t.Fatal(err)
+		}
+	default:
+		p.foreign = true
+		p.row.LastSaverID = newStarter(t, e.store, "other").ID
+	}
+	return followsDenial{subject: subject, reason: reason, cause: want}
 }

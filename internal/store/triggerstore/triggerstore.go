@@ -40,6 +40,7 @@ type Row struct {
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
+	RunAsID          string
 	CreatedAtMs      int64
 	UpdatedAtMs      int64
 	// NextSlotMs is the next slot of a schedule trigger in Unix milliseconds,
@@ -62,6 +63,7 @@ func RowOf(t trigger.Trigger, atMs int64) Row {
 		SourceUnitID:     "",
 		LastSaverSubject: t.LastSaver,
 		LastSaverID:      t.LastSaverID,
+		RunAsID:          t.RunAsID,
 		Enabled:          0,
 		CreatedAtMs:      atMs,
 		UpdatedAtMs:      atMs,
@@ -117,6 +119,7 @@ func Stored(r Row) trigger.Trigger {
 		Enabled:     r.Enabled == 1,
 		LastSaver:   r.LastSaverSubject,
 		LastSaverID: r.LastSaverID,
+		RunAsID:     r.RunAsID,
 	}
 }
 
@@ -410,6 +413,9 @@ func ApplyPut(ctx context.Context, tx PutTx, t trigger.Trigger, at time.Time, on
 		return err
 	}
 
+	if found && old.RunAsID != "" && t.RunAsID == "" {
+		return trigger.ErrRunAs
+	}
 	if found && (old.UnitTool != t.Unit.Tool || old.UnitID != t.Unit.ID || old.Kind != string(t.Kind)) {
 		return fmt.Errorf("%w: a trigger keeps its unit and its kind", trigger.ErrInvalid)
 	}
