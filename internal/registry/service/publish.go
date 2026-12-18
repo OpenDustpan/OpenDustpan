@@ -204,12 +204,29 @@ type measured struct {
 // ErrBadRequest for a request that fails its checks,
 // ErrNotStaged, ErrTooLarge, ErrNoKeys, registry.ErrBadSignature,
 // registry.ErrUntrustedKey (also for a key removed during the publish),
-// releasecheck.ErrRefused, registry.ErrVersionExists,
-// namespace.ErrNotFound or namespace.ErrFenced. The staged files are removed
+// releasecheck.ErrRefused, registry.ErrVersionExists or namespace.ErrFenced.
+// A caller without the publish action, or a namespace that does not exist,
+// gets an error that wraps identity.ErrDenied; an authorizer failure gets
+// registry.ErrAuthorizeFailed, and a failed read of the namespace
+// ErrPublishFailed. After the authorization, the staged files are removed
 // whatever the result.
 func (s *Service) Publish(ctx context.Context, c *Caller, req PublishRequest) (registry.Release, error) {
 	if err := c.check(); err != nil {
 		return registry.Release{}, err
+	}
+
+	// A namespace that does not exist gets the same refusal as a namespace
+	// where the caller lacks the action, so a caller learns nothing from it.
+	rec, err := s.publishNamespace(ctx, c, req.Namespace)
+	if err != nil {
+		return registry.Release{}, err
+	}
+
+	// The check runs before the request check and before the staged files are
+	// read or removed: a caller without the publish action touches no staged
+	// file and learns nothing about them.
+	if authErr := s.authorizePublish(ctx, c, rec, registry.KindProvider, req.Name); authErr != nil {
+		return registry.Release{}, authErr
 	}
 
 	addr, err := checkRequest(req)
@@ -217,7 +234,7 @@ func (s *Service) Publish(ctx context.Context, c *Caller, req PublishRequest) (r
 		return registry.Release{}, err
 	}
 
-	p, err := s.prepare(ctx, addr, req)
+	p, err := s.prepareIn(rec, addr, req)
 	if err != nil {
 		return registry.Release{}, err
 	}
@@ -270,6 +287,14 @@ func (s *Service) prepare(ctx context.Context, addr registry.Address, req Publis
 	if err != nil {
 		return none, fmt.Errorf("find namespace: %w", err)
 	}
+
+	return s.prepareIn(rec, addr, req)
+}
+
+// prepareIn scopes the blob store to the namespace rec and makes the staging
+// key of each file of req.
+func (s *Service) prepareIn(rec namespace.Namespace, addr registry.Address, req PublishRequest) (publishing, error) {
+	var none publishing
 
 	view, err := s.scope(rec)
 	if err != nil {

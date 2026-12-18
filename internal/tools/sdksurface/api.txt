@@ -4092,6 +4092,7 @@ func pkg/dustpan.IsDevBuildVersion(version string) bool
 func pkg/dustpan.JobRetentionOf(opts ...pkg/dustpan.Option) pkg/history.RetentionSettings
 func pkg/dustpan.NewApprovalDirectories(groups pkg/gate.ApproverDirectory, store pkg/principal.Store) pkg/dustpan.ApprovalDirectories
 func pkg/dustpan.NewJobApprovalReaders(store pkg/principal.Store) pkg/dustpan.JobApprovalReaders
+func pkg/dustpan.NewJobOwnerReaders(store pkg/namespace.Store, members pkg/gate.Membership, principals pkg/principal.Store) pkg/dustpan.JobOwnerReaders
 func pkg/dustpan.NewServer(opts ...pkg/dustpan.Option) (*pkg/dustpan.Server, error)
 func pkg/dustpan.OpenStore(ctx context.Context, database string, opts ...pkg/dustpan.StoreOption) (*pkg/dustpan.BuiltinStore, error)
 func pkg/dustpan.ParseComponents(raw string) (#rv1 pkg/dustpan.Components, #rv2 error)
@@ -4747,7 +4748,9 @@ func pkg/principal.Housekeeping(purpose pkg/principal.HousekeepingPurpose) pkg/i
 func pkg/principal.HousekeepingPurposeNamed(name string) (pkg/principal.HousekeepingPurpose, bool)
 func pkg/principal.HousekeepingPurposes() []pkg/principal.HousekeepingPurpose
 func pkg/principal.IsBootstrapSubject(s string) bool
+func pkg/principal.IsBuiltinHousekeeping(p pkg/principal.Principal) bool
 func pkg/principal.IsDevSubject(s string) bool
+func pkg/principal.IsHousekeepingSubject(subject string) bool
 func pkg/principal.IsLocalSubject(s string) bool
 func pkg/principal.MemberRef(groupID string, principalID string) string
 func pkg/principal.NewBreakGlassChange(end pkg/principal.endReader, id string, swap pkg/principal.swapReader) *pkg/principal.BreakGlassChange
@@ -5695,6 +5698,7 @@ type pkg/dustpan.DurableStore interface{pkg/durable.Store; pkg/durable.ScheduleS
 type pkg/dustpan.InstallationStorePorts interface{pkg/installation.KindStore; pkg/installation.InstanceStore; pkg/gate.Store}
 type pkg/dustpan.JobApprovalReaders struct{Groups pkg/job.GroupReader; Principals pkg/job.PrincipalIDs}
 type pkg/dustpan.JobClaimerFunc func(gates pkg/job.GateGuard) pkg/job.Claimer
+type pkg/dustpan.JobOwnerReaders struct{Owners pkg/job.UnitOwnerReader; GroupNames pkg/job.GroupNames}
 type pkg/dustpan.LDAPProvider struct{RootCAs *crypto/x509.CertPool; AllowedRanges []net/netip.Prefix; ID string; DisplayName string; URL string; BindDN string; BindPassword pkg/session.Password; BaseDN string; UserFilter string; UserNameAttribute string; EmailAttribute string; NameAttribute string; Subject string; DisabledAttribute string; Groups string; GroupBaseDN string; GroupFilter string; GroupMemberAttribute string; GroupMemberOfAttribute string; GroupNameAttribute string; DisabledValues []string; DisabledMask uint64; CAFile string; StartTLS bool; AutoCreate bool; SubjectFailureLimit int; SubjectFailureLimitSource string}
 type pkg/dustpan.LocalUserStorePorts interface{pkg/localuser.Store; pkg/localuser.PasswordStore; pkg/access.GrantStore; pkg/access.GrantLookups}
 type pkg/dustpan.OIDCProvider struct{HTTPClient *net/http.Client; ID string; DisplayName string; Issuer string; ClientID string; ClientSecret string; Scopes []string; AutoCreate bool}
@@ -6173,6 +6177,7 @@ type pkg/job.GateError struct{Gates []pkg/job.EnforcedGate}
 type pkg/job.GateGuard interface{Enforced(ctx context.Context, unit pkg/identity.Object) ([]pkg/job.EnforcedGate, error)}
 type pkg/job.GateStatus string
 type pkg/job.GateType string
+type pkg/job.GroupNames interface{GroupIDOf(ctx context.Context, name string) (string, error)}
 type pkg/job.GroupReader interface{MemberOfAny(ctx context.Context, subject string, groupIDs []string) (bool, error)}
 type pkg/job.ID string
 type pkg/job.Job struct{ID pkg/job.ID; NamespaceID pkg/namespace.ID; Spec pkg/job.Spec; State pkg/job.State; Wait pkg/job.WaitReason; Reason string; Phases []pkg/job.Phase; Current int; StartedBy string; Source pkg/job.SourceKind; Agent string; AgentMode pkg/job.AgentMode; BreakGlass *pkg/job.BreakGlass; Trigger *pkg/job.TriggerRef; Delivery *pkg/job.DeliveryResult; Closed *pkg/job.StateVersion; Verification pkg/job.Verification; IdempotencyKey string; RequestHash string; Version int64; CreatedAt time.Time; UpdatedAt time.Time; StateChangedAt time.Time}
@@ -6227,7 +6232,7 @@ type pkg/job.RefProtected interface{RefProtected(ctx context.Context, ns pkg/nam
 type pkg/job.Requirement struct{Action pkg/identity.Action; Object pkg/identity.Object}
 type pkg/job.RunAs struct{UID uint32; GID uint32}
 type pkg/job.Service interface{Approve(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding, comment string) (pkg/job.Job, error); Cancel(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, reason string) (pkg/job.Job, error); Confirm(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding) (pkg/job.Job, error); Get(ctx context.Context, a pkg/job.Actor, id pkg/job.ID) (pkg/job.Job, error); RedactLog(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, req pkg/job.RedactRequest) (pkg/job.LogRef, error); Start(ctx context.Context, a pkg/job.Actor, req pkg/job.StartRequest) (pkg/job.Job, error)}
-type pkg/job.ServiceConfig struct{Store pkg/job.Store; Units pkg/job.UnitResolver; Planner pkg/job.Planner; RefProtected pkg/job.RefProtected; Executors []pkg/job.Executor; Decider pkg/job.Decider; Authorizer pkg/identity.Authorizer; Gates pkg/job.GateGuard; Fences pkg/job.FenceSource; Denials pkg/job.DenialAuditor; Freezes pkg/job.FreezeStore; Switches func(ctx context.Context, ns pkg/namespace.Name, user string) pkg/job.DirectSwitches; Now func() time.Time; NewID func() pkg/job.ID; Log *log/slog.Logger; Approvers *pkg/gate.ApproverPolicy; Groups pkg/job.GroupReader; Principals pkg/job.PrincipalIDs; MaxPlanAge time.Duration; Artifacts pkg/job.ArtifactStore; FreshGuard pkg/freshstep.Guard}
+type pkg/job.ServiceConfig struct{Store pkg/job.Store; Units pkg/job.UnitResolver; Planner pkg/job.Planner; RefProtected pkg/job.RefProtected; Executors []pkg/job.Executor; Decider pkg/job.Decider; Authorizer pkg/identity.Authorizer; Gates pkg/job.GateGuard; Fences pkg/job.FenceSource; Denials pkg/job.DenialAuditor; Freezes pkg/job.FreezeStore; Switches func(ctx context.Context, ns pkg/namespace.Name, user string) pkg/job.DirectSwitches; Now func() time.Time; NewID func() pkg/job.ID; Log *log/slog.Logger; Approvers *pkg/gate.ApproverPolicy; Groups pkg/job.GroupReader; Principals pkg/job.PrincipalIDs; Owners pkg/job.UnitOwnerReader; GroupNames pkg/job.GroupNames; MaxPlanAge time.Duration; Artifacts pkg/job.ArtifactStore; FreshGuard pkg/freshstep.Guard}
 type pkg/job.SourceFilterError struct{Namespace pkg/namespace.Name; Err error}
 type pkg/job.SourceKind string
 type pkg/job.Spec struct{Unit pkg/identity.Object; Operation pkg/job.Operation; Purpose pkg/job.Purpose; Executor pkg/job.ExecutorKind; Location pkg/job.Location; LocationSource pkg/job.LocationSource; Steps []pkg/job.Step; Pool string; Profile string; Edits []pkg/job.FileEdit; Delivery pkg/job.Delivery; Defaulted []string; RefProtected bool}
@@ -6247,6 +6252,8 @@ type pkg/job.Store interface{Apply(ctx context.Context, c pkg/job.Change, fence 
 type pkg/job.Substitution struct{Match []byte}
 type pkg/job.SweepFailure string
 type pkg/job.TriggerRef struct{ID string; Saver string}
+type pkg/job.UnitOwner struct{PrincipalID string; GroupName string}
+type pkg/job.UnitOwnerReader interface{UnitOwners(ctx context.Context, unit pkg/identity.Object, scope pkg/gate.Scope) ([]pkg/job.UnitOwner, error)}
 type pkg/job.UnitResolver interface{Unit(ctx context.Context, ref pkg/identity.Object) (pkg/identity.Object, error); UnitByID(ctx context.Context, ns pkg/namespace.Name, unitID string) (pkg/identity.Object, error)}
 type pkg/job.Verdict string
 type pkg/job.Verification string
@@ -8361,6 +8368,7 @@ var pkg/trigger.ErrDisabled error
 var pkg/trigger.ErrInvalid error
 var pkg/trigger.ErrNotDue error
 var pkg/trigger.ErrNotFound error
+var pkg/trigger.ErrReadGrant error
 var pkg/trigger.ErrSaverDenied error
 var pkg/trigger.ErrSaverGone error
 var pkg/trigger.ErrUnitGone error
