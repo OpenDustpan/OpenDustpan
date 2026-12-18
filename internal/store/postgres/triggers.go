@@ -36,21 +36,24 @@ type triggers struct {
 
 var _ trigger.Store = triggers{s: nil}
 
-var _ trigger.LimitReader = triggers{s: nil}
+var _ trigger.LimitReader = TriggerLimitReader{s: nil}
 
-// TriggerLimits returns the trigger.LimitReader over the database of s: the
-// read of the live trigger limits and counts that the service and the HTTP
-// adapter check before a save. Put reads the same values again in its write
-// transaction.
-//
-//nolint:ireturn // Store-agnostic wiring takes the port.
-func (s *Store) TriggerLimits() trigger.LimitReader {
-	return triggers{s: s}
+// TriggerLimitReader is the trigger.LimitReader over the database of a
+// Store: the read of the live trigger limits and counts that the service and
+// the HTTP adapter check before a save. Put reads the same values again in
+// its write transaction.
+type TriggerLimitReader struct {
+	s *Store
+}
+
+// TriggerLimits returns the TriggerLimitReader over the database of s.
+func (s *Store) TriggerLimits() TriggerLimitReader {
+	return TriggerLimitReader{s: s}
 }
 
 // LimitUsage implements trigger.LimitReader with the queries that Put reads
 // in its write transaction.
-func (t triggers) LimitUsage(ctx context.Context, unit, source graph.Unit) (trigger.LimitUsage, error) {
+func (t TriggerLimitReader) LimitUsage(ctx context.Context, unit, source graph.Unit) (trigger.LimitUsage, error) {
 	return triggerstore.ReadUsage(ctx, triggerTx{q: t.s.queries}, unit, source)
 }
 
