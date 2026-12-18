@@ -823,7 +823,7 @@ func checkRecoveredDatabase(ctx context.Context, env *e2e.Env) error {
 
 	// A route that reads the database must answer at once. A pooled connection
 	// of the old session would answer 503 namespace.unavailable here.
-	status, routeBody, routeErr := env.APIStatus(ctx, http.MethodGet, "/api/dustpan/v1/settings", "")
+	status, routeBody, routeErr := env.ServerAPIStatus(ctx, http.MethodGet, "/api/dustpan/v1/settings", "")
 	if routeErr != nil {
 		return fmt.Errorf("%w: GET settings after the recovery: %w", errUnexpected, routeErr)
 	}
