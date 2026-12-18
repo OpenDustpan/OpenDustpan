@@ -110,6 +110,10 @@ func TestProtectedMemberCheckReach(t *testing.T) {
 	group := operatorGroup(t, &f, access.RoleInstallationOperator, f.ops.ID)
 
 	err := f.tokens.CheckReach(ctx, as(f.holder), f.ops.ID)
+	if err == nil {
+		t.Fatal("check reach of a holder on a protected member = nil, want a refusal")
+	}
+
 	checkChange(t, err, f.ops.ID, exceeds("server:backup on the installation"))
 
 	if !strings.Contains(err.Error(), group.ID) {
