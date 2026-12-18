@@ -36,6 +36,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/admit"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -191,6 +192,7 @@ func (h *Handler) startRestore(
 	ctx := r.Context()
 
 	if h.restores == nil {
+		h.auditRefusedRestore(r, p, "", errNoBackupTarget)
 		h.writeError(ctx, w, errNoBackupTarget)
 
 		return
@@ -198,6 +200,9 @@ func (h *Handler) startRestore(
 
 	req, err := parseStartRestoreRequest(w, r)
 	if err != nil {
+		// The entry names no backup: the body is not valid, so its ID is
+		// text of the caller that no check accepted.
+		h.auditRefusedRestore(r, p, "", err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -205,7 +210,10 @@ func (h *Handler) startRestore(
 
 	// A restore is a durable operation that a worker runs: with no worker,
 	// the start answers 503 before it stores anything.
-	if !h.admitStart(ctx, w) {
+	if admitErr := admit.Start(ctx, h.workers); admitErr != nil {
+		h.auditRefusedRestore(r, p, req.BackupID, admitErr)
+		h.writeError(ctx, w, admitErr)
+
 		return
 	}
 
@@ -228,7 +236,7 @@ func (h *Handler) startRestore(
 		KeepAccessTables: keepAccess,
 	})
 	if startErr != nil {
-		startErr = h.refineStartError(ctx, startErr)
+		startErr = h.refineRestoreStartError(ctx, startErr)
 		h.auditRefusedRestore(r, p, req.BackupID, startErr)
 		h.writeError(ctx, w, startErr)
 
@@ -254,12 +262,12 @@ func (h *Handler) startRestore(
 	})
 }
 
-// auditRefusedRestore writes the entry of a restore start that the service
-// refused. The backup ID is valid here: parseStartRestoreRequest refuses an
-// invalid one before the start. A refusal of the request (4xx) has the outcome
-// denied, and a failure of the server (5xx) has the outcome failure. The
-// reason is the fixed text of the answer, so the entry holds no pointer text,
-// no object key and no driver text.
+// auditRefusedRestore writes the entry of a refused restore start. backupID
+// is empty when the request holds no valid backup ID: the entry then names no
+// backup. A refusal of the request (4xx) has the outcome denied, and a failure
+// of the server (5xx) has the outcome failure. The reason is the fixed text of
+// the answer, so the entry holds no pointer text, no object key and no driver
+// text.
 func (h *Handler) auditRefusedRestore(r *http.Request, p identity.Principal, backupID string, err error) {
 	refusal := classify(err)
 	if coded, ok := errors.AsType[*codedError](err); ok {
@@ -271,10 +279,19 @@ func (h *Handler) auditRefusedRestore(r *http.Request, p identity.Principal, bac
 		outcome = audit.OutcomeFailure
 	}
 
+	object := "restore refused"
+
+	// Defense in depth: the callers pass an ID that parseStartRestoreRequest
+	// accepted, or none. This check stays so that a new caller cannot put text
+	// of the request in the entry. It does not rely on the parse of the body.
+	if _, parseErr := backup.ParseID(backupID); backupID != "" && parseErr == nil {
+		object = "restore of backup " + backupID + " refused"
+	}
+
 	h.appendServerChangeReason(r, p, serverChange{
 		at:      time.Now().UTC(),
 		action:  identity.ActionServerRestore,
-		object:  "restore of backup " + backupID + " refused",
+		object:  object,
 		outcome: outcome,
 	}, refusal.message)
 }

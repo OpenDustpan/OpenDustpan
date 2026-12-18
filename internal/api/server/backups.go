@@ -102,7 +102,7 @@ func (h *Handler) startBackup(w http.ResponseWriter, r *http.Request, _ identity
 	id := backup.ID(ident.NewID(backupIDPrefix))
 
 	if err := h.backups.Start(ctx, id); err != nil {
-		h.writeError(ctx, w, h.refineStartError(ctx, err))
+		h.writeError(ctx, w, h.refineBackupStartError(ctx, err))
 
 		return
 	}
@@ -315,23 +315,34 @@ func (h *Handler) checkBackup(w http.ResponseWriter, r *http.Request, _ identity
 	)
 }
 
-// refineStartError gives the 409 of a refused start the ID of the operation
-// that holds the slot, so that the caller can read its state instead of
-// starting again. A backup start refused with ErrAlreadyRunning names the
-// running backup with backup.already-running. A start refused with
-// ErrRestoreRunning names the running restore with restore.already-running.
-// When the registry shows no running operation, for example because it ended
-// after the refusal, or the read fails, the answer stays the plain 409 of the
-// sentinel. Any other error passes through.
-func (h *Handler) refineStartError(ctx context.Context, err error) error {
-	switch {
-	case errors.Is(err, backup.ErrAlreadyRunning) && h.backups != nil:
+// refineBackupStartError gives the 409 of a refused backup start the ID of
+// the running backup, so that the caller can read its state instead of
+// starting again. Only a refusal with ErrAlreadyRunning gets the code
+// backup.already-running. A refusal for a running restore keeps the plain 409:
+// the backup routes need server:backup only, and the ID of a restore is for
+// the holders of server:restore. When the registry shows no running backup,
+// for example because it ended after the refusal, or the read fails, the
+// answer stays the plain 409 of the sentinel. Any other error passes through.
+func (h *Handler) refineBackupStartError(ctx context.Context, err error) error {
+	if errors.Is(err, backup.ErrAlreadyRunning) && h.backups != nil {
 		return h.runningBackupError(ctx, err)
-	case errors.Is(err, backup.ErrRestoreRunning) && h.restores != nil:
-		return h.runningRestoreError(ctx, err)
-	default:
-		return err
 	}
+
+	return err
+}
+
+// refineRestoreStartError gives the 409 of a refused restore start the ID of
+// the running restore. Only a refusal with ErrRestoreRunning gets the code
+// restore.already-running. A refusal for a running backup keeps its own
+// answer: the restore routes need server:restore only, and the ID of a backup
+// is for the holders of server:backup. The other rules are the ones of
+// refineBackupStartError.
+func (h *Handler) refineRestoreStartError(ctx context.Context, err error) error {
+	if errors.Is(err, backup.ErrRestoreRunning) && h.restores != nil {
+		return h.runningRestoreError(ctx, err)
+	}
+
+	return err
 }
 
 // runningBackupError returns the coded 409 that names the running backup, or

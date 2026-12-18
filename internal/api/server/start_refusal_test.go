@@ -2,12 +2,18 @@ package server_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/internal/api/admit"
+	"opendustpan.org/opendustpan/internal/api/admit/admittest"
+	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -228,5 +234,175 @@ func checkRefusalEntry(t *testing.T, a *testAudit, backupID string, want audit.O
 	text := fmt.Sprintf("%+v", entry)
 	if (secret != "" && strings.Contains(text, secret)) || strings.Contains(text, "live.json") {
 		t.Fatalf("entry %s holds pointer text or an object key", text)
+	}
+}
+
+// TestStartRefinementKeepsTheOtherKind proves that the refinement of a start
+// names only an operation of its own kind. The backup routes need
+// server:backup and the restore routes need server:restore, so the answer of
+// one start must not hold the ID of the other kind. Each case fails when the
+// kind check of its refinement is removed.
+func TestStartRefinementKeepsTheOtherKind(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a backup start does not name the running restore", func(t *testing.T) {
+		t.Parallel()
+
+		stores := openBackupDeps(t)
+		gate := make(chan struct{})
+
+		plain := newRestoreFixtureOver(t, stores, stores.target)
+		backupID := backup.ID("bkp-gated0000000000004")
+
+		if _, err := plain.backups.Run(t.Context(), backupID); err != nil {
+			t.Fatalf("run backup %s: %v", backupID, err)
+		}
+
+		fix := newRestoreFixtureOver(
+			t, stores, &gatedRestoreTarget{inner: stores.target, gate: gate, reached: nil, reads: atomic.Int32{}},
+		)
+
+		first := startRestore(t, fix.handler, `{"backupID":"`+backupID.String()+`"}`)
+
+		got := apiserver.RefineBackupStartErrorForTest(t.Context(), fix.handler.Handler, backup.ErrRestoreRunning)
+
+		close(gate)
+		waitRestoreState(t, fix.handler, first.ID, "succeeded")
+
+		if !errors.Is(got, backup.ErrRestoreRunning) || strings.Contains(got.Error(), first.ID) {
+			t.Fatalf("refined backup start = %v, want the plain ErrRestoreRunning without %s", got, first.ID)
+		}
+	})
+
+	t.Run("a restore start does not name the running backup", func(t *testing.T) {
+		t.Parallel()
+
+		stores := openBackupDeps(t)
+		gate := newGateExporter(stores.registry)
+		fix := newBackupFixture(t, stores, gate, nil)
+		restores := newRestoreFixtureOver(t, stores, stores.target)
+
+		id := startBackup(t, fix.handler)
+		waitGateEntered(t, gate)
+
+		got := apiserver.RefineRestoreStartErrorForTest(t.Context(), restores.handler.Handler, backup.ErrAlreadyRunning)
+
+		close(gate.release)
+		pollBackupSucceeded(t, fix.handler, id)
+
+		if !errors.Is(got, backup.ErrAlreadyRunning) || strings.Contains(got.Error(), id) {
+			t.Fatalf("refined restore start = %v, want the plain ErrAlreadyRunning without %s", got, id)
+		}
+	})
+}
+
+// TestRestoreStartRefusedBeforeTheServiceIsAudited proves that a restore start
+// that the handler refuses before the restore service writes one entry of the
+// action server:restore, and that an entry for a body that is not valid names
+// no text of the body.
+func TestRestoreStartRefusedBeforeTheServiceIsAudited(t *testing.T) {
+	t.Parallel()
+
+	const hostile = "bkp-..\\r\\nforged"
+
+	tests := []struct {
+		name    string
+		body    string
+		workers bool
+		status  int
+		outcome audit.Outcome
+		object  string
+	}{
+		{
+			"body not valid", `{"backupID":"` + hostile + `"}`, false,
+			http.StatusBadRequest, audit.OutcomeDenied, "restore refused",
+		},
+		{"no backup ID", `{}`, false, http.StatusBadRequest, audit.OutcomeDenied, "restore refused"},
+		{
+			"no worker admits the start", `{"backupID":"bkp-missing000000000005"}`, true,
+			http.StatusServiceUnavailable, audit.OutcomeFailure, "restore of backup bkp-missing000000000005 refused",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			stores := openBackupDeps(t)
+
+			var workers apiserver.WorkerSource
+			if tc.workers {
+				workers = workerSource{Source: &admittest.Source{Err: admit.Draining(10 * time.Second)}}
+			}
+
+			fix := newRestoreFixtureWorkers(
+				t, stores, stores.target, nil, restoreFixtureOptions{workers: workers, authz: nil},
+			)
+
+			status, body := serveRestore(t, fix.handler, http.MethodPost, "/api/dustpan/v1/restores", tc.body)
+			if status != tc.status {
+				t.Fatalf("POST restores answers %d %s, want %d", status, body, tc.status)
+			}
+
+			checkOneRefusal(t, fix.audit, tc.outcome, tc.object)
+		})
+	}
+}
+
+// checkOneRefusal proves that a holds one entry of the restore action, with
+// the outcome want and the object object, and that it holds no text of a
+// forged body.
+func checkOneRefusal(t *testing.T, a *testAudit, want audit.Outcome, object string) {
+	t.Helper()
+
+	refusals := restoreRefusals(a)
+	if len(refusals) != 1 {
+		t.Fatalf("restore entries = %+v, want 1", refusals)
+	}
+
+	e := refusals[0]
+	if e.Outcome != want || e.Object != object || e.Namespace != audit.ServerScope {
+		t.Fatalf("entry = %+v, want outcome %s and object %q", e, want, object)
+	}
+
+	if strings.Contains(fmt.Sprintf("%+v", e), "forged") {
+		t.Fatalf("entry %+v holds text of the body", e)
+	}
+}
+
+// TestAuditRefusedRestoreNamesOnlyABackupID proves that the entry of a refused
+// restore names a backup only when its ID is a backup ID, also when the caller
+// of the entry does no check before it.
+func TestAuditRefusedRestoreNamesOnlyABackupID(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct{ name, id, object string }{
+		{"line break", "bkp-x\r\nforged", "restore refused"},
+		{"path", "../../forged", "restore refused"},
+		{"not a backup", "rst-forged0000000000001", "restore refused"},
+		{"empty", "", "restore refused"},
+		{"backup ID", "bkp-valid00000000000006", "restore of backup bkp-valid00000000000006 refused"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			stores := openBackupDeps(t)
+			fix := newRestoreFixtureOver(t, stores, stores.target)
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/dustpan/v1/restores", http.NoBody)
+			principal, err := subjectAuthenticator{}.AuthenticateToken(t.Context(), "admin")
+			if err != nil {
+				t.Fatalf("principal: %v", err)
+			}
+
+			apiserver.AuditRefusedRestoreForTest(req, fix.handler.Handler, principal, tc.id, backup.ErrNotFound)
+
+			refusals := restoreRefusals(fix.audit)
+			if len(refusals) != 1 || refusals[0].Object != tc.object {
+				t.Fatalf("restore entries = %+v, want one with object %q", refusals, tc.object)
+			}
+		})
 	}
 }
