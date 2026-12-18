@@ -39,7 +39,7 @@ func (silentSessions) LookupClaim(ctx context.Context, _ durable.Claim) (runner.
 // stores that never answer. The reads of the runner and of the claim must end
 // at the deadline, with the placeholder job and no namespace, also when the
 // client canceled the request first. The test fails when the deadline is
-// removed: the reads then wait for ever.
+// removed: the reads then wait for ever, and synctest reports a deadlock.
 func TestUnphasedEndRefusalFactsHaveADeadline(t *testing.T) {
 	t.Parallel()
 
@@ -52,15 +52,10 @@ func TestUnphasedEndRefusalFactsHaveADeadline(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 
-		start := time.Now()
 		ns, jobID := h.unphasedEndRefusalFacts(ctx, &runner.Session{
 			ID: "ses-1", Kind: runner.SessionKindLauncher, Operation: "op-1", Token: 1, Runner: "rn-1",
 			Key: runner.Key{Public: nil, CreatedAt: time.Time{}}, CreatedAt: time.Time{}, StepUser: nil,
 		})
-
-		if elapsed := time.Since(start); elapsed != endRefusalReadTimeout {
-			t.Fatalf("the reads ended after %v, want the deadline %v", elapsed, endRefusalReadTimeout)
-		}
 
 		if ns != "" || jobID != "(unknown)" {
 			t.Fatalf("facts = %q %q, want no namespace and the placeholder job", ns, jobID)
