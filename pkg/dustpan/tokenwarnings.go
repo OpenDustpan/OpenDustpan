@@ -26,8 +26,27 @@ func (out *assembleWorkersOut) configureTokenWarnings(cfg *settings, tokens *acc
 		return errWarningOwner
 	}
 
+	// The job has no default principal and no fallback: a server with no
+	// authorizer records no warning, and says so.
+	if cfg.authorizer == nil {
+		cfg.logger.Warn("The server has no authorizer. The server records no token expiry warning.")
+
+		return nil
+	}
+
+	runAs, err := housekeepingPrincipalOf("token-sweep")
+	if err != nil {
+		return fmt.Errorf("token warning schedule: %w", err)
+	}
+
+	entries, err := serverAuditOf(cfg.namespaceStore)
+	if err != nil {
+		return fmt.Errorf("token warning schedule: %w", err)
+	}
+
 	svc, err := tokenwarnsvc.New(tokenwarnsvc.Config{
-		Tokens: tokens, Owners: owners, Outbox: outbox, Now: cfg.now, Logger: cfg.logger,
+		Tokens: tokens, Owners: owners, Outbox: outbox, Principal: runAs, Authorizer: cfg.authorizer,
+		Audit: entries, Now: cfg.now, Logger: cfg.logger,
 	})
 	if err != nil {
 		return fmt.Errorf("token warning schedule: %w", err)

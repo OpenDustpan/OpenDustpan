@@ -11,6 +11,10 @@ The token and owner reads are separate from the outbox write. A change
 between the final read and the write can leave a stale private warning.
 No subscription receives these notifications. A future personal sender
 must recheck the token and owner before sending.
+The job runs as the housekeeping principal `housekeeping:token-sweep`. It
+checks `server:manage-token-policy` on the installation before the scan and
+before each outbox write. A denial reads nothing more, writes one denied
+audit entry and fails the run. A server with no authorizer has no job.
 
 ## 1. Failing tests first
 

@@ -1086,6 +1086,13 @@ func TestTokenWarningStep(t *testing.T) {
 	cfg.namespaceStore, cfg.durableStore, cfg.sinks.store = st, st.DurableOperations(), st.NotificationSinks()
 	cfg.logger = slog.New(slog.DiscardHandler)
 
+	authz, err := defaultAuthorizer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg.authorizer = authz
+
 	tokens, err := newTokenService(cfg, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1124,6 +1131,19 @@ func TestTokenWarningStep(t *testing.T) {
 	if err != nil || len(rows) != 2 ||
 		rows[0].Attributes["level"] != "soon" || rows[1].Attributes["level"] != "imminent" {
 		t.Fatal("expected one warning at each boundary")
+	}
+}
+
+func TestTokenWarningNeedsAuthorizer(t *testing.T) {
+	t.Parallel()
+	st := openScheduleChainStore(t)
+	cfg := defaultSettings()
+	cfg.namespaceStore, cfg.durableStore, cfg.sinks.store = st, st.DurableOperations(), st.NotificationSinks()
+	cfg.logger, cfg.authorizer = slog.New(slog.DiscardHandler), nil
+	var workers assembleWorkersOut
+	err := workers.configureTokenWarnings(cfg, new(accesstoken.Service))
+	if err != nil || workers.warnings != nil {
+		t.Fatal("warning worker configured without an authorizer")
 	}
 }
 

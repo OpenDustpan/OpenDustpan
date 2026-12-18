@@ -13,7 +13,9 @@ import (
 
 	"opendustpan.org/opendustpan/internal/tokenwarnsvc"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -32,6 +34,43 @@ type source struct {
 	rows            []notify.Notification
 	fail            string
 	gets, reads     int
+	lists, authz    int
+	// allow is the number of authorizer calls that the fixture allows. A
+	// negative value allows each call.
+	allow   int
+	authErr error
+	entries []audit.Entry
+}
+
+const subject = "housekeeping:token-sweep"
+
+func (f *source) Authorize(_ context.Context, p identity.Principal, action identity.Action, obj identity.Object) error {
+	f.authz++
+	if p.Subject != subject || action != identity.ActionServerManageTokenPolicy || obj != identity.ServerObject() {
+		return identity.ErrDenied
+	}
+
+	if f.allow >= 0 && f.authz > f.allow {
+		return f.authErr
+	}
+
+	return nil
+}
+
+func (*source) ListObjects(context.Context, identity.Principal, identity.Action) (identity.Scope, error) {
+	var none identity.Scope
+
+	return none, identity.ErrDenied
+}
+
+func (f *source) AppendServer(_ context.Context, e audit.Entry) (audit.Entry, error) {
+	if f.fail == "audit" {
+		return audit.Entry{}, errRead
+	}
+
+	f.entries = append(f.entries, e)
+
+	return e, nil
 }
 
 func fixture() *source {
@@ -42,11 +81,13 @@ func fixture() *source {
 	f.current.CreatedAt, f.current.ExpiresAt = f.now.Add(-day), f.now.Add(13*day)
 	f.current.Kind, f.current.CreatedBy = accesstoken.KindPersonal, "maker-canary"
 	f.listed = f.current
+	f.allow, f.authErr = -1, identity.ErrDenied
 
 	return &f
 }
 
 func (f *source) List(_ context.Context, req accesstoken.PageRequest) (accesstoken.Page, error) {
+	f.lists++
 	if f.fail == "list" || req.Filter != accesstoken.FilterExpiring || req.PrincipalID != "" || req.Limit <= 0 {
 		return accesstoken.Page{}, errRead
 	}
@@ -134,15 +175,115 @@ func (f *source) Notification(_ context.Context, scope notify.Scope, id string) 
 func (f *source) service(t *testing.T) *tokenwarnsvc.Service {
 	t.Helper()
 
-	s, err := tokenwarnsvc.New(tokenwarnsvc.Config{
-		Tokens: f, Owners: f, Outbox: f, Logger: slog.New(slog.DiscardHandler),
-		Now: func() time.Time { return f.now },
-	})
+	s, err := tokenwarnsvc.New(f.config())
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	return s
+}
+
+func (f *source) config() tokenwarnsvc.Config {
+	purpose, _ := principal.HousekeepingPurposeNamed("token-sweep")
+
+	return tokenwarnsvc.Config{
+		Tokens: f, Owners: f, Outbox: f, Logger: slog.New(slog.DiscardHandler),
+		Principal: principal.Housekeeping(purpose), Authorizer: f, Audit: f,
+		Now: func() time.Time { return f.now },
+	}
+}
+
+func TestTokenWarningNeedsDependencies(t *testing.T) {
+	t.Parallel()
+
+	for _, change := range []func(*tokenwarnsvc.Config){
+		func(c *tokenwarnsvc.Config) { c.Authorizer = nil },
+		func(c *tokenwarnsvc.Config) { c.Audit = nil },
+		func(c *tokenwarnsvc.Config) {
+			var none identity.Principal
+			c.Principal = none
+		},
+		func(c *tokenwarnsvc.Config) { c.Owners = nil },
+	} {
+		cfg := fixture().config()
+		change(&cfg)
+		if s, err := tokenwarnsvc.New(cfg); err == nil || s != nil {
+			t.Fatal("service made without a dependency")
+		}
+	}
+}
+
+func TestTokenWarningsDenied(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		allow   int
+		authErr error
+		reason  string
+	}{
+		{"denied before the scan", 0, identity.ErrDenied, "denied: " + subject + " may not "},
+		{"undecided before the scan", 0, errRead, "denied: the authorizer could not decide for " + subject},
+		{"denied at the outbox write", 1, identity.ErrDenied, "denied: " + subject + " may not "},
+		{"undecided at the outbox write", 1, errRead, "denied: the authorizer could not decide for " + subject},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := fixture()
+			f.allow, f.authErr = tc.allow, tc.authErr
+			count, err := f.service(t).Run(t.Context())
+			if count != 0 || len(f.rows) != 0 {
+				t.Fatalf("Run = %d, want no warning", count)
+			}
+
+			if tc.allow == 0 && (f.lists != 0 || f.gets != 0 || f.reads != 0) {
+				t.Fatal("a denied run read tokens or owners")
+			}
+
+			checkDenied(t, f, err, tc.reason)
+		})
+	}
+}
+
+func checkDenied(t *testing.T, f *source, err error, reason string) {
+	t.Helper()
+
+	if !errors.Is(err, identity.ErrDenied) || strings.Contains(err.Error(), errRead.Error()) {
+		t.Fatalf("Run error = %v, want a denial without the authorizer error text", err)
+	}
+
+	if len(f.entries) != 1 {
+		t.Fatalf("audit entries = %d, want 1", len(f.entries))
+	}
+
+	e := f.entries[0]
+	if e.Outcome != audit.OutcomeDenied || e.Subject != subject || e.Namespace != audit.ServerScope ||
+		e.Action != tokenwarnsvc.AuditAction || e.PrincipalKind != audit.PrincipalKindService ||
+		!strings.HasPrefix(e.Reason, reason) {
+		t.Fatalf("audit entry = %+v", e)
+	}
+}
+
+func TestTokenWarningsDeniedAuditFails(t *testing.T) {
+	t.Parallel()
+
+	f := fixture()
+	f.allow, f.fail = 0, "audit"
+	_, err := f.service(t).Run(t.Context())
+	if !errors.Is(err, identity.ErrDenied) || f.lists != 0 || len(f.rows) != 0 {
+		t.Fatal("a denied run with a failed audit did not fail closed")
+	}
+}
+
+func TestTokenWarningsAllowedWriteNoAuditEntry(t *testing.T) {
+	t.Parallel()
+
+	f := fixture()
+	count, err := f.service(t).Run(t.Context())
+	if err != nil || count != 1 || len(f.entries) != 0 || f.authz != 2 {
+		t.Fatalf("Run = %d, %v, authorizer calls %d, want one warning after two checks", count, err, f.authz)
+	}
 }
 
 func TestTokenWarningsDue(t *testing.T) {

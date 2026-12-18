@@ -4,6 +4,7 @@ package tokenwarnsvc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -12,7 +13,9 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
@@ -32,13 +35,26 @@ type OwnerReader interface {
 
 // Config holds the dependencies of the hourly job. The outbox must also
 // implement notify.Fetcher to count only the rows that this run inserted.
+// Principal is the housekeeping principal of the job. The job has no default
+// principal: Authorizer must allow it AuditAction on the installation.
 type Config struct {
-	Tokens TokenLister
-	Owners OwnerReader
-	Outbox notify.Outbox
-	Now    func() time.Time
-	Logger *slog.Logger
+	Tokens     TokenLister
+	Owners     OwnerReader
+	Outbox     notify.Outbox
+	Principal  identity.Principal
+	Authorizer identity.Authorizer
+	Audit      audit.ServerStore
+	Now        func() time.Time
+	Logger     *slog.Logger
 }
+
+// Action is the action that the principal of the job must hold on the
+// installation. AuditAction and AuditObject name the audit entry of a denied run.
+const (
+	Action      = identity.ActionServerManageTokenPolicy
+	AuditAction = "token:expiry-warning"
+	AuditObject = "token.expiry-warning"
+)
 
 // Service writes warnings to the server outbox.
 type Service struct {
@@ -55,12 +71,14 @@ var (
 	errOwner  = errors.New("token warnings: owner failed")
 	errAppend = errors.New("token warnings: append failed")
 	errCount  = errors.New("token warnings: count failed")
+	errAudit  = errors.New("token warnings: audit failed")
 )
 
 // New checks the dependencies before the scheduler starts.
 func New(cfg Config) (*Service, error) {
 	fetcher, ok := cfg.Outbox.(notify.Fetcher)
-	if !ok || cfg.Tokens == nil || cfg.Owners == nil || cfg.Now == nil || cfg.Logger == nil {
+	if !ok || cfg.Tokens == nil || cfg.Owners == nil || cfg.Now == nil || cfg.Logger == nil ||
+		cfg.Authorizer == nil || cfg.Audit == nil || cfg.Principal.Subject == "" {
 		return nil, errConfig
 	}
 
@@ -68,7 +86,15 @@ func New(cfg Config) (*Service, error) {
 }
 
 // Run returns the count of confirmed inserts. A retry can repeat any page.
+// Before it reads a token, the run asks the authorizer whether its principal
+// may do Action on the installation. A denial, or an authorizer that cannot
+// decide, reads and writes nothing: the run appends one audit entry with the
+// outcome denied and returns an error that wraps identity.ErrDenied.
 func (s *Service) Run(ctx context.Context) (int, error) {
+	if err := s.authorize(ctx); err != nil {
+		return 0, err
+	}
+
 	req := accesstoken.PageRequest{
 		PrincipalID: "", Cursor: "", Filter: accesstoken.FilterExpiring, Limit: accesstoken.DefaultLimit,
 	}
@@ -132,6 +158,11 @@ func (s *Service) warn(ctx context.Context, listed *accesstoken.Token) (int, err
 		return 0, ownerErr
 	}
 
+	// The token, owner and outbox calls are separate transactions. A token
+	// that is revoked, rotated or renamed after these reads can still get one
+	// warning row. The row names only the owner that the token row named, and
+	// no store write changes the owner of a token. The dedupe key keeps it to
+	// one row for each token, level and expiry, and no sender delivers the type.
 	now := s.cfg.Now().UTC()
 	level := current.ExpiryWarningAt(now)
 	if level == accesstoken.WarningNone {
@@ -163,6 +194,13 @@ func (s *Service) enabled(ctx context.Context, id string) (bool, error) {
 }
 
 func (s *Service) appendWarning(ctx context.Context, n notify.Notification) (int, error) {
+	// Defense in depth: Run authorizes before the scan too. This check stays
+	// at the point of use, so a grant revoked during a long scan stops the
+	// next write, and a new caller of appendWarning cannot skip the check.
+	if err := s.authorize(ctx); err != nil {
+		return 0, err
+	}
+
 	var fence namespace.Fence
 	if err := s.cfg.Outbox.Append(ctx, fence, []notify.Notification{n}); err != nil {
 		if errors.Is(err, maintenance.ErrInMaintenance) {
@@ -183,6 +221,50 @@ func (s *Service) appendWarning(ctx context.Context, n notify.Notification) (int
 	}
 
 	return 1, nil
+}
+
+// authorize returns nil when the authorizer allows the principal of the job.
+// It fails closed: a denial and an authorizer error both deny, and the run
+// appends one audit entry with the outcome denied.
+func (s *Service) authorize(ctx context.Context) error {
+	err := s.cfg.Authorizer.Authorize(ctx, s.cfg.Principal, Action, identity.ServerObject())
+	if err == nil {
+		return nil
+	}
+
+	reason := "denied: " + s.cfg.Principal.Subject + " may not " + string(Action)
+	denied := fmt.Errorf("token warnings: %s: %w", reason, identity.ErrDenied)
+	if !errors.Is(err, identity.ErrDenied) {
+		reason = "denied: the authorizer could not decide for " + s.cfg.Principal.Subject + " and " + string(Action)
+		denied = fmt.Errorf("token warnings: %s: %w", reason, identity.ErrDenied)
+	}
+
+	if auditErr := s.recordDenied(ctx, reason); auditErr != nil {
+		return errors.Join(denied, errAudit)
+	}
+
+	return denied
+}
+
+func (s *Service) recordDenied(ctx context.Context, reason string) error {
+	if len([]rune(reason)) > audit.MaxReasonLen {
+		reason = string([]rune(reason)[:audit.MaxReasonLen])
+	}
+
+	entry := audit.Entry{
+		At: s.cfg.Now().UTC(), Namespace: audit.ServerScope, Subject: s.cfg.Principal.Subject, IDPSubject: "",
+		TokenID: "", Action: AuditAction, Object: AuditObject, Version: "", ValuePath: "",
+		ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelFrom(ctx),
+		Kind: audit.KindChange, Outcome: audit.OutcomeDenied, RequestID: "", ObjectID: "", PrevHash: "",
+		Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: audit.PrincipalKindService, JobID: "",
+		Reason: reason, Origin: nil,
+	}
+
+	if _, err := s.cfg.Audit.AppendServer(ctx, entry); err != nil {
+		return errAudit
+	}
+
+	return nil
 }
 
 func warning(t *accesstoken.Token, level accesstoken.ExpiryWarning, now time.Time) notify.Notification {
