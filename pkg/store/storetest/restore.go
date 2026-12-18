@@ -185,6 +185,9 @@ func newRestoreRecord(id backup.RestoreID, backupID backup.ID, startedAt time.Ti
 		Error:       "",
 		State:       backup.RestoreChecking,
 		DevReport:   nil,
+
+		CleanupWait:      "",
+		CleanupDeferrals: 0,
 	}
 }
 

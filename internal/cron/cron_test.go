@@ -97,6 +97,7 @@ func TestParseRejectsHostileInput(t *testing.T) {
 		"three digits":           "000 * * * *",
 		"huge number":            "99999999999999999999 * * * *",
 		"minute 60":              "60 * * * *",
+		"last hour 24":           "16 3,9,15,24 * * *",
 		"hour 24":                "0 24 * * *",
 		"day of month 0":         "0 0 0 * *",
 		"day of month 32":        "0 0 32 * *",
@@ -236,6 +237,7 @@ func TestNext(t *testing.T) {
 		{"leap day", "0 0 29 2 *", utc(2026, 10, 20, 0, 0), utc(2028, 2, 29, 0, 0)},
 		{"leap day after a leap day", "0 0 29 2 *", utc(2028, 2, 29, 0, 0), utc(2032, 2, 29, 0, 0)},
 		{"month list", "0 0 1 3,9 *", utc(2026, 10, 20, 0, 0), utc(2027, 3, 1, 0, 0)},
+		{"stepped hours across midnight", "16 3-21/6 * * *", utc(2026, 12, 31, 21, 16), utc(2027, 1, 1, 3, 16)},
 		{"range with step", "0 0-12/6 * * *", utc(2026, 10, 20, 7, 0), utc(2026, 10, 20, 12, 0)},
 		{"zero time", "0 0 1 1 *", time.Time{}, utc(2, 1, 1, 0, 0)},
 		{
@@ -461,5 +463,51 @@ func TestExpressionRefusesBadInput(t *testing.T) {
 		if err != nil && strings.ContainsAny(err.Error(), "\r\n") {
 			t.Errorf("%s: error text holds a line break: %q", name, err)
 		}
+	}
+}
+
+// TestSchedulePresetSpread checks fixed examples of the current hash. The
+// times are independent of Expression and include the last run of the year.
+func TestSchedulePresetSpread(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		preset cron.Preset
+		id     string
+		slot   time.Time
+		period time.Duration
+	}{
+		{cron.PresetHourly, "a", utc(2026, 12, 31, 23, 16), time.Hour},
+		{cron.PresetEvery6Hours, "a", utc(2026, 12, 31, 21, 16), 6 * time.Hour},
+		{cron.PresetDaily, "a", utc(2026, 12, 31, 9, 16), 24 * time.Hour},
+		{cron.PresetWeekly, "a", utc(2026, 12, 26, 9, 16), 7 * 24 * time.Hour},
+		{cron.PresetWeekly, "b", utc(2026, 12, 30, 19, 49), 7 * 24 * time.Hour},
+	} {
+		t.Run(string(tc.preset)+"/"+tc.id, func(t *testing.T) {
+			t.Parallel()
+
+			expr, err := cron.Expression(tc.preset, tc.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			s, err := cron.Parse(expr)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Start in another zone just before the slot. Walk a full day of
+			// six-hour runs, including the gap across midnight.
+			after := tc.slot.Add(-time.Nanosecond).In(time.FixedZone("east", 2*60*60))
+			want := tc.slot
+			for range 5 {
+				got, ok := s.Next(after)
+				if !ok || !got.Equal(want) || got.Location() != time.UTC {
+					t.Fatalf("%q after %v = %v, %v, want %v", expr, after, got, ok, want)
+				}
+				after = got
+				want = want.Add(tc.period)
+			}
+		})
 	}
 }

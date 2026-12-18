@@ -436,8 +436,9 @@ func checkAssignment(t *testing.T, a *protocol.Assignment) {
 }
 
 // TestOpenSessionUsesTheTokenOnce proves that a second exchange of one
-// handoff token fails with token-used, and that a replay of one proof fails
-// with bad-proof and opens nothing.
+// handoff token fails with token-used, and that a replay of one proof opens
+// nothing. The token check comes before the nonce, so the replay of a proof of
+// a used token answers token-used.
 func TestOpenSessionUsesTheTokenOnce(t *testing.T) {
 	t.Parallel()
 
@@ -454,8 +455,8 @@ func TestOpenSessionUsesTheTokenOnce(t *testing.T) {
 			}
 
 			status, body := s.sendExchange(first)
-			if status != http.StatusUnauthorized || errorCode(t, body) != protocol.ErrorBadProof {
-				t.Fatalf("replayed exchange = %d %s, want 401 bad-proof", status, body)
+			if status != http.StatusUnauthorized || errorCode(t, body) != protocol.ErrorTokenUsed {
+				t.Fatalf("replayed exchange = %d %s, want 401 token-used", status, body)
 			}
 
 			second := s.newExchange(token)
@@ -3225,4 +3226,19 @@ func sendRunAsEnd(t *testing.T, s *sessionEnv, tc *runAsRow) int {
 	status, _ := l.do(call)
 
 	return status
+}
+
+// CheckHandoffToken passes the check to the wrapped store.
+func (l errLookup) CheckHandoffToken(ctx context.Context, sum string, kind runner.SessionKind, now time.Time) error {
+	return forwardHandoffCheck(ctx, l.SessionStore, sum, kind, now)
+}
+
+// CheckHandoffToken passes the check to the wrapped store.
+func (c cancelAfterLookup) CheckHandoffToken(
+	ctx context.Context,
+	sum string,
+	kind runner.SessionKind,
+	now time.Time,
+) error {
+	return forwardHandoffCheck(ctx, c.SessionStore, sum, kind, now)
 }

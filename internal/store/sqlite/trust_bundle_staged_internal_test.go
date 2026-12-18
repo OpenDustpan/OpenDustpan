@@ -5,6 +5,7 @@ package sqlite
 // them with backup.ErrCorrupt. A staged row that the store wrote passes.
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -119,7 +121,8 @@ func seedTrustRule(t *testing.T, s *Store, fence namespace.Fence, ns namespace.N
 		},
 	}
 
-	if err := s.TrustRules().Create(t.Context(), r, fence, stagedTrustEntry(ns)); err != nil {
+	w := trustrule.Write{Fence: fence, Entry: stagedTrustEntry(ns), Check: allowTrustRuleIssue}
+	if err := s.TrustRules().Create(t.Context(), r, w); err != nil {
 		t.Fatalf("create trust rule: %v", err)
 	}
 }
@@ -253,3 +256,7 @@ func TestCheckStagedTrustRulesAndBundles(t *testing.T) {
 		})
 	}
 }
+
+// allowTrustRuleIssue is the issue check of a rule write that the test does
+// not refuse.
+func allowTrustRuleIssue(context.Context, access.ReachReads) error { return nil }

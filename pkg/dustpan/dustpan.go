@@ -73,6 +73,7 @@ import (
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/internal/storecheck"
 	"opendustpan.org/opendustpan/internal/unmanaged"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -219,8 +220,11 @@ type settings struct {
 	// the authenticator chain resolves a job token behind its own failure
 	// budget, and the authorizer chain bounds every action of the principal to
 	// the unit of its job.
-	jobTokenStore        jobtoken.Store
-	triggerStore         trigger.Store
+	jobTokenStore jobtoken.Store
+	triggerStore  trigger.Store
+	// triggerLimits reads the live trigger limits and counts of the trigger
+	// store, for the checks of a save before the write.
+	triggerLimits        trigger.LimitReader
 	unitSettingsStore    unitsettings.Store
 	driftStore           drift.Store
 	savedViewStore       savedview.Store
@@ -628,12 +632,14 @@ type Server struct {
 	backups       *backup.Service
 	restores      *backup.RestoreService
 	storeChecks   *storecheck.Service
-	now           func() time.Time
-	registry      *metrics.Registry
-	tlsCertFile   string
-	tlsKeyFile    string
-	tlsPolicy     tlspolicy.Policy
-	observed      *metrics.ServerMetrics
+	// sessionKeys is the session key ring, or nil. Run reloads it.
+	sessionKeys *sessionkeysvc.Ring
+	now         func() time.Time
+	registry    *metrics.Registry
+	tlsCertFile string
+	tlsKeyFile  string
+	tlsPolicy   tlspolicy.Policy
+	observed    *metrics.ServerMetrics
 	// chain is the audit chain of the store, or nil when the store keeps
 	// its own chain.
 	chain *auditChain
@@ -812,6 +818,7 @@ func defaultSettings() *settings {
 		jobStore:                nil,
 		jobTokenStore:           nil,
 		triggerStore:            nil,
+		triggerLimits:           nil,
 		unitSettingsStore:       nil,
 		driftStore:              nil,
 		savedViewStore:          nil,
@@ -1228,11 +1235,11 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		workspaces:    svc.workspaces,
 		backups:       early.backups,
 		restores:      mount.restores,
-		storeChecks:   mount.storeChecks,
-		now:           cfg.now,
-		registry:      observed.Registry(),
-		tlsCertFile:   cfg.tlsCertFile,
-		tlsKeyFile:    cfg.tlsKeyFile, tlsPolicy: cfg.tlsPolicy,
+		storeChecks:   mount.storeChecks, sessionKeys: mount.sessionKeys,
+		now:         cfg.now,
+		registry:    observed.Registry(),
+		tlsCertFile: cfg.tlsCertFile,
+		tlsKeyFile:  cfg.tlsKeyFile, tlsPolicy: cfg.tlsPolicy,
 		observed: observed,
 		chain:    mount.chain,
 		ready:    mount.ready, drainPeriod: cfg.drainPeriod,
@@ -1366,6 +1373,9 @@ type adapters struct {
 	chain       *auditChain
 	// signIn is the console sign-in, or nil with no provider.
 	signIn *serverapi.SignIn
+	// sessionKeys is the session key ring, or nil for a store with no
+	// session keys.
+	sessionKeys *sessionkeysvc.Ring
 	// gitHostWebhook takes the deliveries of the webhook of a Git host. It is
 	// nil when no Git host store is set.
 	gitHostWebhook http.Handler
@@ -1403,17 +1413,17 @@ func newAdapters(
 
 	gate := bodygate.New(cfg.maxBodyBytesInFlight)
 
-	sessionPolicies, signIn, err := newConsoleSignIn(cfg, svc.tokens, early.gates)
+	console, err := newConsoleParts(cfg, svc, early)
 	if err != nil {
 		return adapters{}, err
 	}
 
-	api, err := newPulumiHandler(svc, cfg, observed, pulumiDeps{base: base, gate: gate, policies: sessionPolicies})
+	api, err := newPulumiHandler(svc, cfg, observed, pulumiDeps{base: base, gate: gate, policies: console.policies})
 	if err != nil {
 		return adapters{}, err
 	}
 
-	neutral, err := newNeutralHandlers(svc, cfg, observed, sessionPolicies)
+	neutral, err := newNeutralHandlers(svc, cfg, observed, console.policies)
 	if err != nil {
 		return adapters{}, err
 	}
@@ -1423,14 +1433,14 @@ func newAdapters(
 		return adapters{}, err
 	}
 
-	tfeAPI, err := newTFEHandler(cfg, svc, observed, tfeDeps{base: base, gate: gate, policies: sessionPolicies})
+	tfeAPI, err := newTFEHandler(cfg, svc, observed, tfeDeps{base: base, gate: gate, policies: console.policies})
 	if err != nil {
 		return adapters{}, err
 	}
 
 	parts, err := newInstallationAPI(cfg, installationDeps{
 		services: svc, backups: early.backups, maint: maint, observed: observed, chain: chain,
-		policies: sessionPolicies, signIn: signIn,
+		policies: console.policies, signIn: console.signIn, sessionKeys: console.ring,
 	})
 	if err != nil {
 		return adapters{}, err
@@ -1439,13 +1449,13 @@ func newAdapters(
 	mounted := adapters{
 		neutralHandlers: neutral,
 		pulumi:          api, tfe: tfeAPI, tofuHTTP: tofuHTTPAPI,
-		server:         parts.handler,
-		ready:          newReadiness(cfg, observed, chain),
-		maintenance:    watcher,
-		restores:       parts.restores,
-		storeChecks:    parts.storeChecks,
-		chain:          chain,
-		signIn:         signIn,
+		server:      parts.handler,
+		ready:       newReadiness(cfg, observed, chain),
+		maintenance: watcher,
+		restores:    parts.restores,
+		storeChecks: parts.storeChecks,
+		chain:       chain,
+		signIn:      console.signIn, sessionKeys: console.ring,
 		gitHostWebhook: parts.webhook,
 	}
 
@@ -2576,6 +2586,20 @@ func (s *Server) workerOnly(start func() func()) func() {
 // claims nothing. It makes sure that the schedules exist in the store, so
 // that a missing worker shows as a schedule that nobody claims.
 func (s *Server) startBackground(ctx context.Context, sweeps *sync.WaitGroup) error {
+	// Each replica reads the session key ring again, whatever its
+	// components, because each one seals and opens.
+	if s.sessionKeys != nil {
+		sweeps.Go(func() {
+			if err := s.sessionKeys.Run(ctx); err != nil {
+				s.logger.ErrorContext(
+					ctx,
+					"the reload of the session key ring stopped",
+					slog.String("error", err.Error()),
+				)
+			}
+		})
+	}
+
 	if s.watch != nil {
 		s.watch.begin(ctx)
 	}
@@ -3334,6 +3358,8 @@ type installationDeps struct {
 	// session policy. signIn is the console sign-in, nil with no provider.
 	policies *session.Policies
 	signIn   *serverapi.SignIn
+	// sessionKeys is the session key ring, or nil.
+	sessionKeys *sessionkeysvc.Ring
 }
 
 // newInstallationAPI builds the restore service, the store check service, the
@@ -3385,7 +3411,8 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 		cursors: cfg.secretWrapper, fresh: freshPolicyOf(cfg),
 		backups: deps.backups, restores: restores, checks: checks, maintenance: deps.maint,
 		observed: deps.observed, chain: deps.chain, policies: deps.policies, signIn: deps.signIn,
-		principals: principals, gates: svc.gates, proxyRules: svc.proxyRules, forgeService: svc.gitHost.service,
+		sessionKeys: deps.sessionKeys,
+		principals:  principals, gates: svc.gates, proxyRules: svc.proxyRules, forgeService: svc.gitHost.service,
 		agent:       svc.agent,
 		idempotency: svc.gitHost.idem, extras: svc.extras,
 		shipper: cfg.auditShipper, workers: cfg.watch, instances: cfg.instanceStore,

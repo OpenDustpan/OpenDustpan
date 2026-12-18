@@ -139,7 +139,11 @@ handoff token for a job session (`POST /session`) is the fourth path that needs
 a nonce.
 
 The server keeps the nonce of the exchange after it checked the proof and
-before the session opens. When the session does not open after that, the nonce
+that the handoff token can open a session, and before the session opens. A
+token that is unknown, used, expired, of the other kind, or on a lost claim
+keeps no nonce: the server refuses the exchange with the answer of that
+token, and the table of nonces does not grow with the requests of a caller who
+has no real token. When the session does not open after that, the nonce
 stays used, and the launcher signs a new proof with a new nonce for its next try.
 Each exchange that the server refuses before it opens the session writes one
 denial entry with the action `runner.session.refused` in the installation scope.

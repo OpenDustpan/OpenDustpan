@@ -136,6 +136,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a key rotation replaces the key, and a retry changes nothing", testRotateKey},
 		{"the previous key only repeats the last rotation", testRotateWithPreviousKey},
 		{"a handoff token opens one session for a live claim", testHandoffTokenSingleUse},
+		{"CheckHandoffToken answers as OpenSession and changes nothing", testCheckHandoffToken},
 		{"a session keeps the step user that it opened with", testSessionStepUser},
 		{"a session opened with no step user has none", testSessionNoStepUser},
 		{"a handoff token needs a live claim of the pool", testHandoffTokenClaim},

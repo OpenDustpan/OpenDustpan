@@ -282,9 +282,16 @@ func etag(version int64) string {
 }
 
 // gateEntry returns the audit entry of the caller p for a gate configuration
-// write. The service sets the namespace, the time, the object and the action.
-func gateEntry(r *http.Request, p identity.Principal) audit.Entry {
-	entry := callerEntry(r, p, identity.ActionNamespaceManageGates)
+// write at obj. The service sets the namespace, the time, the object and the
+// action. The seed action is the manage action of the level of obj, so that an
+// installation route never carries a namespace action.
+func gateEntry(r *http.Request, p identity.Principal, obj identity.Object) audit.Entry {
+	action := identity.ActionNamespaceManageGates
+	if obj.IsServer() {
+		action = identity.ActionInstallationManageGates
+	}
+
+	entry := callerEntry(r, p, action)
 	entry.Kind = audit.KindChange
 	entry.Outcome = audit.OutcomeSuccess
 
@@ -309,7 +316,9 @@ func (h *Handler) gateConfigRoutes() []Route {
 	return h.gateObjectRoutes()
 }
 
-// readApprovalDefault serves GET /api/dustpan/v1/namespaces/{namespace}/approval-default.
+// readApprovalDefault serves GET {scope}/approval-default.
+// The scope is one row of gateObjectScopes: a namespace, one of its collections,
+// one of its units. The installation holds no approval default.
 func (h *Handler) readApprovalDefault(
 	w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object,
 ) {
@@ -333,7 +342,9 @@ func (h *Handler) readApprovalDefault(
 	h.writeJSON(ctx, w, http.StatusOK, approvalDefaultOf(d, h.freshRequired(ctx)))
 }
 
-// writeApprovalDefault serves PUT /api/dustpan/v1/namespaces/{namespace}/approval-default.
+// writeApprovalDefault serves PUT {scope}/approval-default.
+// The scope is one row of gateObjectScopes: a namespace, one of its collections,
+// one of its units. The installation holds no approval default.
 // It answers 200 with the stored default. With If-Match, the write
 // replaces that version only. Without it, the write replaces the stored
 // default, or creates it.
@@ -385,7 +396,7 @@ func (h *Handler) writeApprovalDefault(
 		Unless: "", Reads: nil,
 	}
 
-	stored, err := h.gates.PutApprovalDefault(ctx, d, prev, gateEntry(r, p))
+	stored, err := h.gates.PutApprovalDefault(ctx, d, prev, gateEntry(r, p, obj))
 	if err != nil {
 		h.writeError(ctx, w, h.approversAnswer(ctx, p, d.Approvers, err))
 
@@ -396,7 +407,9 @@ func (h *Handler) writeApprovalDefault(
 	h.writeJSON(ctx, w, http.StatusOK, approvalDefaultOf(stored, h.freshRequired(ctx)))
 }
 
-// removeApprovalDefault serves DELETE /api/dustpan/v1/namespaces/{namespace}/approval-default.
+// removeApprovalDefault serves DELETE {scope}/approval-default.
+// The scope is one row of gateObjectScopes: a namespace, one of its collections,
+// one of its units. The installation holds no approval default.
 // It answers 204, also when the namespace sets no default. With If-Match, it
 // removes that version only. A namespace that does not exist answers 404.
 func (h *Handler) removeApprovalDefault(
@@ -428,7 +441,7 @@ func (h *Handler) removeApprovalDefault(
 		return
 	}
 
-	err = h.gates.DeleteApprovalDefault(ctx, scope, prev, gateEntry(r, p))
+	err = h.gates.DeleteApprovalDefault(ctx, scope, prev, gateEntry(r, p, obj))
 	if errors.Is(err, gate.ErrNotFound) {
 		// The default went away between the read and the delete. The goal of
 		// the request holds, so the answer is the same as for no default.
@@ -446,7 +459,9 @@ func (h *Handler) removeApprovalDefault(
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// listApprovalRules serves GET /api/dustpan/v1/namespaces/{namespace}/approval-rules.
+// listApprovalRules serves GET {scope}/approval-rules.
+// The scope is one row of gateObjectScopes: a namespace, one of its collections,
+// one of its units, or the installation.
 // It lists the rules stored at the namespace, not the rules of a wider scope.
 func (h *Handler) listApprovalRules(
 	w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object,
@@ -499,7 +514,9 @@ func (h *Handler) ruleKey(r *http.Request, obj identity.Object) (gate.Scope, gat
 	return scope, id, nil
 }
 
-// readApprovalRule serves GET /api/dustpan/v1/namespaces/{namespace}/approval-rules/{id}.
+// readApprovalRule serves GET {scope}/approval-rules/{id}.
+// The scope is one row of gateObjectScopes: a namespace, one of its collections,
+// one of its units, or the installation.
 func (h *Handler) readApprovalRule(
 	w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object,
 ) {
@@ -523,7 +540,9 @@ func (h *Handler) readApprovalRule(
 	h.writeJSON(ctx, w, http.StatusOK, approvalRuleOf(rule, h.freshRequired(ctx)))
 }
 
-// writeApprovalRule serves PUT /api/dustpan/v1/namespaces/{namespace}/approval-rules/{id}.
+// writeApprovalRule serves PUT {scope}/approval-rules/{id}.
+// The scope is one row of gateObjectScopes: a namespace, one of its collections,
+// one of its units, or the installation.
 // The version rules follow writeApprovalDefault. The body names no ID: the
 // path names it.
 func (h *Handler) writeApprovalRule(
@@ -569,7 +588,7 @@ func (h *Handler) writeApprovalRule(
 		return
 	}
 
-	stored, err := h.gates.PutApprovalRule(ctx, rule, prev, gateEntry(r, p))
+	stored, err := h.gates.PutApprovalRule(ctx, rule, prev, gateEntry(r, p, obj))
 	if err != nil {
 		h.writeError(ctx, w, h.approversAnswer(ctx, p, rule.Approvers, err))
 
@@ -610,7 +629,9 @@ func approvalRuleFrom(scope gate.Scope, id gate.ID, in approvalRuleBody) (gate.A
 	}, nil
 }
 
-// removeApprovalRule serves DELETE /api/dustpan/v1/namespaces/{namespace}/approval-rules/{id}.
+// removeApprovalRule serves DELETE {scope}/approval-rules/{id}.
+// The scope is one row of gateObjectScopes: a namespace, one of its collections,
+// one of its units, or the installation.
 // It answers 204. A rule that a stored gate names answers 422.
 func (h *Handler) removeApprovalRule(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,

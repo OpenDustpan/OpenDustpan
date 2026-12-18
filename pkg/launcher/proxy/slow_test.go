@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
@@ -63,20 +64,24 @@ func TestNoTLSHandshake(t *testing.T) {
 	waitClosed(t, c, "no TLS handshake")
 }
 
-// TestIdleAfterHandshake checks that an idle inspected connection ends. Only
-// the idle timeout is short: a short request line or handshake timeout could
-// end the connection on a busy machine before it is idle.
+// TestIdleAfterHandshake checks that an idle inspected connection ends. It
+// runs on pipes in a synctest bubble: on a real socket, a stall of the test
+// process during the handshake can pass the short limits before the
+// connection is idle. Only the idle timeout is short: a short request line or
+// handshake timeout could end the connection before it is idle.
 func TestIdleAfterHandshake(t *testing.T) {
 	t.Parallel()
 
-	limits := shortLimits()
-	limits.HeaderTimeout = 10 * time.Second
-	limits.HandshakeTimeout = 10 * time.Second
+	synctest.Test(t, func(t *testing.T) {
+		limits := shortLimits()
+		limits.HeaderTimeout = 10 * time.Second
+		limits.HandshakeTimeout = 10 * time.Second
 
-	e := newEnv(t, withLimits(limits))
-	c, _ := e.rawTLS(t)
+		e := newPipeEnv(t, withLimits(limits))
+		c, _ := e.rawTLS(t)
 
-	waitClosed(t, c, "idle TLS end")
+		waitClosed(t, c, "idle TLS end")
+	})
 }
 
 // TestIdleTunnel checks that an idle tunnel ends and leaves its record.
@@ -97,27 +102,32 @@ func TestIdleTunnel(t *testing.T) {
 	}
 }
 
-// TestSlowHost checks that a host that answers too slowly gives a 504. Only
-// the response header timeout is short: a short handshake or header timeout
-// could end the request on a busy machine before the host is slow.
+// TestSlowHost checks that a host that answers too slowly gives a 504. It
+// runs on pipes in a synctest bubble: on a real socket, a stall of the test
+// process can pass the short header, handshake and idle limits of the client
+// and host legs before the host has the request. Only the response header
+// timeout is short: a short handshake or header timeout could end the request
+// before the host is slow.
 func TestSlowHost(t *testing.T) {
 	t.Parallel()
 
-	limits := noLimits()
-	limits.DialTimeout = time.Second
-	limits.ResponseHeaderTimeout = 100 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		limits := noLimits()
+		limits.DialTimeout = time.Second
+		limits.ResponseHeaderTimeout = 100 * time.Millisecond
 
-	e := newEnv(t, withLimits(limits), withHandler(func(http.ResponseWriter, *http.Request) {
-		pause(t, time.Second)
-	}))
+		e := newPipeEnv(t, withLimits(limits), withHandler(func(http.ResponseWriter, *http.Request) {
+			pause(t, time.Second)
+		}))
 
-	if rep := e.get(t, http1, "/v1/x"); rep.status != http.StatusGatewayTimeout {
-		t.Errorf("status %d, want 504", rep.status)
-	}
+		if rep := e.get(t, http1, "/v1/x"); rep.status != http.StatusGatewayTimeout {
+			t.Errorf("status %d, want 504", rep.status)
+		}
 
-	if rec := e.sink.lastReq(t, 1); rec.Reason != proxy.ReasonTimeout {
-		t.Errorf("record %+v, want timeout", rec)
-	}
+		if rec := e.sink.lastReq(t, 1); rec.Reason != proxy.ReasonTimeout {
+			t.Errorf("record %+v, want timeout", rec)
+		}
+	})
 }
 
 // TestClientClosesTunnel checks that a client that closes a tunnel leaves its

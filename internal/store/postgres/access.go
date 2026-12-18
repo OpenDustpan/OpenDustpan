@@ -610,6 +610,11 @@ func (s *Store) insertNamespaceWithGrants(
 			return err
 		}
 
+		reads := grantReads(tx)
+		if err := access.CheckNamespaceHousekeeping(ctx, grants, reads.lockHousekeepingPrincipal); err != nil {
+			return err
+		}
+
 		if err := appendNamespaceGrantEntries(ctx, tx, grants, e, entries); err != nil {
 			return err
 		}
@@ -1657,4 +1662,16 @@ func grantFence(ns namespace.Name, fence namespace.Fence) error {
 	}
 
 	return nil
+}
+
+func (r grantReads) lockHousekeepingPrincipal(ctx context.Context, id string) (principal.Principal, error) {
+	// GetLocalUserPrincipal locks a live principal by ID until commit.
+	// Read all identity fields only after the lock is held.
+	if _, err := r.q.GetLocalUserPrincipal(ctx, id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return principal.Principal{}, principal.ErrNotFound
+		}
+		return principal.Principal{}, fmt.Errorf("lock principal: %w", err)
+	}
+	return r.GetPrincipal(ctx, id)
 }

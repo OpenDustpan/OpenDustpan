@@ -55,7 +55,7 @@ func testSharedOneRunning(t *testing.T, a, b Store) {
 			restoreErrs[i] = h.StartRestore(t.Context(), backup.RestoreRecord{
 				StartedAt: start, EndedAt: time.Time{}, ID: id,
 				BackupID: backup.ID(ident.NewID("bkp-")), PreBackupID: "", RequestedBy: "admin", Error: "",
-				State: backup.RestoreChecking, DevReport: nil,
+				State: backup.RestoreChecking, DevReport: nil, CleanupWait: "", CleanupDeferrals: 0,
 			}, restoreOpStart(id))
 		})
 	}

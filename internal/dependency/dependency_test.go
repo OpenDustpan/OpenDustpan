@@ -26,9 +26,9 @@ func TestBlocks(t *testing.T) {
 		{name: "a recent job edge", evidence: dependency.EvidenceJob, age: time.Hour, ambiguous: false, want: true},
 		{name: "a recent lock edge", evidence: dependency.EvidenceLock, age: time.Hour, ambiguous: false, want: true},
 		{
-			name:      "a recent declared edge",
+			name:      "a declared edge outside the window",
 			evidence:  dependency.EvidenceDeclared,
-			age:       time.Hour,
+			age:       window + time.Hour,
 			ambiguous: false,
 			want:      true,
 		},

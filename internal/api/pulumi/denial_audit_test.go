@@ -28,6 +28,34 @@ func deniedEntries(store *memAuditStore) []audit.Entry {
 	return out
 }
 
+func TestDeleteDeniedBeforeFollowerRead(t *testing.T) {
+	t.Parallel()
+	for _, suffix := range []string{"", "?force=true"} {
+		t.Run("delete"+suffix, func(t *testing.T) {
+			t.Parallel()
+			log := &memAuditStore{entries: nil, err: nil, mu: sync.Mutex{}}
+			authz := selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitManage: true}}
+			handler, stores := newAuditedEnforcingHandler(t, authz, log)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, deleteRequest(t, "/api/stacks/acme/web/prod"+suffix))
+			const body = `{"message":"forbidden","code":403,"errorCode":"access.denied"}`
+			if rec.Code != http.StatusForbidden || strings.TrimSpace(rec.Body.String()) != body {
+				t.Fatal("unexpected refusal")
+			}
+			if len(stores.deleted)+len(stores.forced)+len(stores.entries) != 0 || len(log.entries) != 1 {
+				t.Fatal("want no delete and one denial")
+			}
+			e := log.entries[0]
+			if e.Namespace != "acme" || e.Subject != "tester" || e.Object != "pulumi:acme/web/prod" ||
+				e.Action != "unit:manage" ||
+				e.Outcome != audit.OutcomeDenied ||
+				e.Reason != "denied by policy on DELETE /api/stacks/{namespace}/{project}/{stack}" {
+				t.Fatal("wrong policy denial")
+			}
+		})
+	}
+}
+
 // TestRenameDestinationRefusalWritesAnEntry proves a rename with no grant on the
 // destination writes one denied entry for unit:manage on the destination unit.
 func TestRenameDestinationRefusalWritesAnEntry(t *testing.T) {

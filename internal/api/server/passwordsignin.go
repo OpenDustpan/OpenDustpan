@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ldapauth"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -292,6 +293,7 @@ func (h *Handler) providerPasswordSignIn(
 	}
 
 	http.SetCookie(w, sessionCookie(res.Secret.Reveal(), h.sessionLength(ctx, res.Session)))
+	h.setAccessCookie(ctx, w, &res.Session, sessionauth.SignInPassword)
 	w.WriteHeader(http.StatusNoContent)
 }
 
