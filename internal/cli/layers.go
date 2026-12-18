@@ -106,6 +106,10 @@ func Resolve(fs *flag.FlagSet, settings []*Setting, lookup LookupFunc, file Conf
 	out := make([]Resolved, 0, len(settings))
 
 	for _, setting := range settings {
+		if err := checkEnvBool(setting, lookup); err != nil {
+			return nil, err
+		}
+
 		layers := collectLayers(fs, setting, visited, lookup, file)
 
 		winner := Layer{Source: SourceDefault, Value: setting.Default}
@@ -302,11 +306,39 @@ func redact(r Resolved) Resolved {
 	return r
 }
 
+// checkEnvBool refuses a value of a bool variable that strconv.ParseBool does
+// not accept, as a flag value is refused. The check runs for every bool
+// variable that is set, also when a flag or a lower layer has the final say,
+// so a typo never stays hidden. The error names the variable and the values
+// that it accepts, never the value: a wrong value can be a secret that was
+// put in the wrong variable, and the value can hold CR, LF or a terminal
+// escape.
+func checkEnvBool(setting *Setting, lookup LookupFunc) error {
+	if setting.Kind != KindBool || setting.Env == "" {
+		return nil
+	}
+
+	raw, ok := lookupSet(lookup, setting.Env)
+	if !ok {
+		return nil
+	}
+
+	if _, err := parseEnvBool(raw); err != nil {
+		return fmt.Errorf("%w: %s: set true, false, 1 or 0", err, setting.Env)
+	}
+
+	return nil
+}
+
 // envValue answers the raw value of a variable in the text form of the flag
 // of setting, with the rules of Env, EnvBool and EnvInt.
 func envValue(setting *Setting, raw string) string {
 	if setting.Kind == KindBool {
-		return strconv.FormatBool(parseEnvBool(raw))
+		// Resolve refuses a value that is not a bool before it calls this, so
+		// the error branch is a defense-in-depth layer: it answers false.
+		value, err := parseEnvBool(raw)
+
+		return strconv.FormatBool(err == nil && value)
 	}
 
 	if setting.Kind == KindInt {
