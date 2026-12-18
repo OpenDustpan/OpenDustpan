@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
@@ -738,8 +739,17 @@ func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.P
 		return identity.Principal{}, err
 	}
 
-	// Check the list from this digest lookup only after all credential
-	// checks. A refusal must not update the last use of the token.
+	return s.admitToken(ctx, m, credential, now)
+}
+
+// admitToken checks the list from this digest lookup after all credential
+// checks. A refusal must not update the last use of the token.
+func (s *Service) admitToken(
+	ctx context.Context,
+	m Match,
+	credential identity.Credential,
+	now time.Time,
+) (identity.Principal, error) {
 	if err := checkTokenAddress(ctx, m.Token); err != nil {
 		return identity.Principal{}, err
 	}
@@ -1073,6 +1083,7 @@ func (s *Service) newToken(ctx context.Context, spec tokenSpec) (issued, error) 
 	}
 
 	t := Token{
+		ipAllowlist: ipallow.List{},
 		CreatedAt:   spec.at,
 		ExpiresAt:   spec.expiresAt,
 		LastUsedAt:  time.Time{},

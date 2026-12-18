@@ -943,6 +943,7 @@ const pkg/inventory.StateRunning pkg/inventory.State = "running"
 const pkg/inventory.StateUnknown pkg/inventory.State = "unknown"
 const pkg/inventory.SweepPageSize untyped int = 100
 const pkg/ipallow.MaxEntries untyped int = 64
+const pkg/ipallow.MaxListBytes untyped int = 4096
 const pkg/ipallow.MaxNamespacesWithList untyped int = 1000
 const pkg/ipallow.SettingEnabled untyped string = "ipAllowlist.enabled"
 const pkg/ipallow.SettingInstallation untyped string = "ipAllowlist.installation"
@@ -2356,7 +2357,11 @@ func (*pkg/access.Service).Revoke(ctx context.Context, e pkg/audit.Entry, caller
 func (*pkg/access.Service).RevokeByID(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string) (pkg/access.Grant, error)
 func (*pkg/access.Service).TokenManagers(ctx context.Context, id string) ([]string, error)
 func (*pkg/access.Service).UpdateRole(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string, in pkg/access.RoleInput) (pkg/access.Role, error)
+func (*pkg/accesstoken.AddressDeniedError).Error() string
+func (*pkg/accesstoken.AddressDeniedError).Unwrap() error
 func (*pkg/accesstoken.HostIssuer).Recover(ctx context.Context, e pkg/audit.Entry, in pkg/accesstoken.HostInput) (pkg/accesstoken.HostResult, error)
+func (*pkg/accesstoken.IPAllowlistError).Error() string
+func (*pkg/accesstoken.IPAllowlistError).Unwrap() error
 func (*pkg/accesstoken.RefusalError).Error() string
 func (*pkg/accesstoken.RefusalError).Unwrap() []error
 func (*pkg/accesstoken.Service).AccountInactive(ctx context.Context, o pkg/accesstoken.Owner) (bool, error)
@@ -3264,7 +3269,9 @@ func (pkg/accesstoken.Secret).Reveal() string
 func (pkg/accesstoken.Secret).String() string
 func (pkg/accesstoken.Token).DaysLeft(now time.Time) (int64, bool)
 func (pkg/accesstoken.Token).ExpiryWarningAt(now time.Time) pkg/accesstoken.ExpiryWarning
+func (pkg/accesstoken.Token).IPAllowlist() pkg/ipallow.List
 func (pkg/accesstoken.Token).StatusAt(now time.Time) pkg/accesstoken.Status
+func (pkg/accesstoken.Token).WithIPAllowlist(list pkg/ipallow.List) pkg/accesstoken.Token
 func (pkg/audit.ChainSetting).State() pkg/audit.ChainState
 func (pkg/audit.ChainSetting).String() string
 func (pkg/audit.CheckMark).Validate() error
@@ -3908,6 +3915,7 @@ func pkg/accesstoken.TokenRef(principalID string, tokenID string) string
 func pkg/accesstoken.ValidID(id string) bool
 func pkg/accesstoken.ValidateName(s string) error
 func pkg/accesstoken.WarningFor(expiresAt time.Time, now time.Time) pkg/accesstoken.ExpiryWarning
+func pkg/accesstoken.WithTokenAddress(ctx context.Context, addr net/netip.Addr, enabled bool) context.Context
 func pkg/accesstoken/accesstokentest.Run(t *testing.T, newStore pkg/accesstoken/accesstokentest.Factory)
 func pkg/audit.ChainSetEntry(caller pkg/audit.Entry, change pkg/audit.ChainChange) pkg/audit.Entry
 func pkg/audit.ChannelFrom(ctx context.Context) pkg/audit.Channel
@@ -5368,6 +5376,7 @@ type pkg/access/accesstest.BenchStore interface{CreateStack(ctx context.Context,
 type pkg/access/accesstest.Factory func(t *testing.T) pkg/access.Store
 type pkg/access/accesstest.PairFactory func(t *testing.T) (pkg/access.Store, pkg/access.Store)
 type pkg/access/accesstest.UnitStore interface{CreateStack(ctx context.Context, st pkg/stack.Stack, fence pkg/namespace.Fence) error; CreateWorkspace(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence) error; DeleteWorkspace(ctx context.Context, ref pkg/workspace.Ref, fence pkg/namespace.Fence, d pkg/inventory.Deletion) error; pkg/access.Units; pkg/namespace.Store}
+type pkg/accesstoken.AddressDeniedError struct{TokenID string}
 type pkg/accesstoken.Cause struct{Subject string; Action string; Object string}
 type pkg/accesstoken.Config struct{Store pkg/accesstoken.Store; Principals pkg/accesstoken.PrincipalReader; Audit pkg/audit.ServerStore; Guard pkg/freshstep.Guard; Authorizer pkg/identity.Authorizer; Reach pkg/access.ReachConfig; Makers pkg/accesstoken.MakerChecker; TempAdmins pkg/tempadmin.Reader; Logger *log/slog.Logger; Now func() time.Time; NewID func(prefix string) string}
 type pkg/accesstoken.Digest [32]byte
@@ -5378,6 +5387,7 @@ type pkg/accesstoken.HostIssuer struct{}
 type pkg/accesstoken.HostRecovery struct{Person pkg/principal.Principal; PersonEntry pkg/audit.Entry; Grant pkg/access.Grant; GrantEntry pkg/audit.Entry; Record pkg/tempadmin.TempAdmin; RecordEntry pkg/audit.Entry; Token pkg/accesstoken.Token; Digest pkg/accesstoken.Digest; TokenEntry pkg/audit.Entry}
 type pkg/accesstoken.HostResult struct{Person pkg/principal.Principal; GrantID string; Record pkg/tempadmin.TempAdmin; Token pkg/accesstoken.Token; Secret pkg/accesstoken.Secret}
 type pkg/accesstoken.HostStore interface{CreateHostRecovery(ctx context.Context, r *pkg/accesstoken.HostRecovery) error}
+type pkg/accesstoken.IPAllowlistError struct{TokenID string}
 type pkg/accesstoken.Input struct{ExpiresAt time.Time; PrincipalID string; Name string}
 type pkg/accesstoken.Issued struct{Token pkg/accesstoken.Token; Secret pkg/accesstoken.Secret; Digest pkg/accesstoken.Digest}
 type pkg/accesstoken.Kind string
@@ -5409,11 +5419,11 @@ type pkg/accesstoken.SweepEntryFunc func(at time.Time, object string) pkg/audit.
 type pkg/accesstoken.SweepResult struct{At time.Time; Tokens []pkg/accesstoken.SweptToken; Principals []string}
 type pkg/accesstoken.SweptToken struct{ID string; PrincipalID string}
 type pkg/accesstoken.Token struct{CreatedAt time.Time; ExpiresAt time.Time; LastUsedAt time.Time; RevokedAt time.Time; DisabledAt time.Time; ID string; PrincipalID string; Name string; Kind pkg/accesstoken.Kind; ReplacedBy string; CreatedBy string; MakerID string}
-type pkg/accesstoken.TokenStore interface{CreateToken(ctx context.Context, t pkg/accesstoken.Token, d pkg/accesstoken.Digest, e pkg/audit.Entry) error; GetToken(ctx context.Context, id string) (pkg/accesstoken.Token, error); GetTokenByDigest(ctx context.Context, d pkg/accesstoken.Digest) (pkg/accesstoken.Match, error); ListTokens(ctx context.Context, q pkg/accesstoken.Query) ([]pkg/accesstoken.Token, int64, error); RevokeToken(ctx context.Context, id string, e pkg/audit.Entry) error; RotateToken(ctx context.Context, r pkg/accesstoken.Replacement, e pkg/audit.Entry) error; TouchToken(ctx context.Context, id string, at time.Time, every time.Duration) error}
+type pkg/accesstoken.TokenStore interface{CreateToken(ctx context.Context, t pkg/accesstoken.Token, d pkg/accesstoken.Digest, e pkg/audit.Entry) error; GetToken(ctx context.Context, id string) (pkg/accesstoken.Token, error); GetTokenByDigest(ctx context.Context, d pkg/accesstoken.Digest) (pkg/accesstoken.Match, error); ListTokens(ctx context.Context, q pkg/accesstoken.Query) ([]pkg/accesstoken.Token, int64, error); RevokeToken(ctx context.Context, id string, e pkg/audit.Entry) error; RotateToken(ctx context.Context, r pkg/accesstoken.Replacement, e pkg/audit.Entry) error; SetTokenIPAllowlist(ctx context.Context, id string, list pkg/ipallow.List, narrowOnly bool, e pkg/audit.Entry) error; TouchToken(ctx context.Context, id string, at time.Time, every time.Duration) error}
 type pkg/accesstoken.UnknownKindError struct{ID string; PrincipalID string; Kind string}
 type pkg/accesstoken/accesstokentest.BaseStore interface{pkg/accesstoken.Store; pkg/accesstoken.HostStore; pkg/principal.RecordStore; pkg/tempadmin.Store}
 type pkg/accesstoken/accesstokentest.Factory func(t *testing.T) pkg/accesstoken/accesstokentest.Store
-type pkg/accesstoken/accesstokentest.Store interface{InsertRawToken(ctx context.Context, t pkg/accesstoken.Token, d pkg/accesstoken.Digest) error; pkg/accesstoken/accesstokentest.BaseStore}
+type pkg/accesstoken/accesstokentest.Store interface{CorruptTokenList(ctx context.Context, id string) error; InsertRawToken(ctx context.Context, t pkg/accesstoken.Token, d pkg/accesstoken.Digest) error; pkg/accesstoken/accesstokentest.BaseStore}
 type pkg/audit.ChainChange struct{At time.Time "json:\"at\""; By string "json:\"by\""; To pkg/audit.ChainState "json:\"to\""}
 type pkg/audit.ChainRecord struct{ChangedAt time.Time; ChangedBy string; State pkg/audit.ChainState; Pending bool; EnteredMaintenance bool; MigratingAt time.Time; LogReplaced bool}
 type pkg/audit.ChainScope struct{Record pkg/audit.ChainRecord; Start int64}
@@ -7576,6 +7586,7 @@ var pkg/accesstoken.ErrAlreadyExists error
 var pkg/accesstoken.ErrEnded error
 var pkg/accesstoken.ErrInvalid error
 var pkg/accesstoken.ErrInvalidMakerID error
+var pkg/accesstoken.ErrListWidening error
 var pkg/accesstoken.ErrMissingDependency error
 var pkg/accesstoken.ErrNoOwnPrincipal error
 var pkg/accesstoken.ErrNoTempAdminReader error
