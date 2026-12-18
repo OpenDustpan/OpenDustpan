@@ -210,6 +210,9 @@ func noTarget() manuallock.Target {
 	return t
 }
 
+// claimLayerNow returns the fixed time of the release layer tests.
+func claimLayerNow() time.Time { return time.UnixMilli(1_700_000_000_000).UTC() }
+
 // endCountingClaimStore records each call of EndClaimsByJob and ends nothing:
 // it holds no check of the cause, so a test sees the guard of the registry
 // alone.
@@ -246,7 +249,7 @@ func TestReleaseByJobRefusesAnUnknownCauseBeforeTheStore(t *testing.T) {
 	fence := namespace.Fence{Namespace: "acme", FailoverVersion: 1}
 
 	for _, cause := range []string{"", "operator said so", "the job ended\nforged"} {
-		n, relErr := registry.ReleaseByJob(t.Context(), fence, "job-1", cause, time.Now())
+		n, relErr := registry.ReleaseByJob(t.Context(), fence, "job-1", cause, claimLayerNow())
 		if !errors.Is(relErr, workspace.ErrClaimInvalid) || n != 0 {
 			t.Errorf("release with cause %q = %d, %v, want 0 and ErrClaimInvalid", cause, n, relErr)
 		}
@@ -256,7 +259,7 @@ func TestReleaseByJobRefusesAnUnknownCauseBeforeTheStore(t *testing.T) {
 		t.Fatalf("store ends = %d, want 0", got)
 	}
 
-	n, relErr := registry.ReleaseByJob(t.Context(), fence, "job-1", workspace.ClaimEndedByLostRun, time.Now())
+	n, relErr := registry.ReleaseByJob(t.Context(), fence, "job-1", workspace.ClaimEndedByLostRun, claimLayerNow())
 	if relErr != nil || n != 1 {
 		t.Fatalf("release with a known cause = %d, %v, want the store answer", n, relErr)
 	}
@@ -269,7 +272,7 @@ func TestClaimEndEntryRefusesAnUnknownCause(t *testing.T) {
 	t.Parallel()
 
 	end := workspace.ClaimEnd{
-		Namespace: "acme", Workspace: "network", ClaimID: "clm-1", JobID: "job-1", Cause: "", At: time.Now(),
+		Namespace: "acme", Workspace: "network", ClaimID: "clm-1", JobID: "job-1", Cause: "", At: claimLayerNow(),
 	}
 
 	for _, cause := range []string{"", "operator said so", "the job ended\nforged", "THE JOB ENDED"} {
