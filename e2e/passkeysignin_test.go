@@ -322,21 +322,25 @@ func runBreakGlassPasskeyOnStore(t *testing.T, env *e2e.Env) {
 	checkBreakGlassTestShown(t, env, ids[0], ids[1])
 }
 
+// breakGlassTestDoc is the part of an account of the list of the
+// break-glass accounts that the step of the regular test reads.
+type breakGlassTestDoc struct {
+	ID         string  `json:"id"`
+	LastTestAt *string `json:"lastTestAt"`
+	TestDueAt  string  `json:"testDueAt"`
+	TestDue    bool    `json:"testDue"`
+}
+
 // breakGlassTestListDoc is the part of the list of the break-glass accounts
 // that the step of the regular test reads.
 type breakGlassTestListDoc struct {
-	Accounts []struct {
-		ID         string  `json:"id"`
-		LastTestAt *string `json:"lastTestAt"`
-		TestDueAt  string  `json:"testDueAt"`
-		TestDue    bool    `json:"testDue"`
-	} `json:"accounts"`
-	TestPeriod string `json:"testPeriod"`
+	Accounts   []breakGlassTestDoc `json:"accounts"`
+	TestPeriod string              `json:"testPeriod"`
 }
 
 // checkBreakGlassTestShown reads the list of the break-glass accounts after the
 // sign-in of tested. The list shows the sign-in as the last test of tested,
-// due again after the default period of 30 days, and no test of untested.
+// not due before the default period of 30 days, and no test of untested.
 func checkBreakGlassTestShown(t *testing.T, env *e2e.Env, tested, untested string) {
 	t.Helper()
 
@@ -354,29 +358,16 @@ func checkBreakGlassTestShown(t *testing.T, env *e2e.Env, tested, untested strin
 		t.Fatalf("test period = %q, want 720h0m0s from the default", doc.TestPeriod)
 	}
 
-	found := 0
-
+	byID := make(map[string]breakGlassTestDoc, len(doc.Accounts))
 	for i := range doc.Accounts {
-		a := &doc.Accounts[i]
-
-		switch a.ID {
-		case tested:
-			found++
-
-			if a.LastTestAt == nil || a.TestDue || a.TestDueAt == "" {
-				t.Fatalf("account %s = %+v, want a last test and no due test", tested, *a)
-			}
-		case untested:
-			found++
-
-			if a.LastTestAt != nil || a.TestDue || a.TestDueAt == "" {
-				t.Fatalf("account %s = %+v, want no test yet and no due test", untested, *a)
-			}
-		}
+		byID[doc.Accounts[i].ID] = doc.Accounts[i]
 	}
 
-	if found != 2 {
-		t.Fatalf("the list holds %d of the accounts %s and %s: %s", found, tested, untested, body)
+	for id, signedIn := range map[string]bool{tested: true, untested: false} {
+		got, ok := byID[id]
+		if !ok || (got.LastTestAt != nil) != signedIn || got.TestDue || got.TestDueAt == "" {
+			t.Fatalf("account %s = %+v (listed %t), want a last test %t and no due test", id, got, ok, signedIn)
+		}
 	}
 }
 
