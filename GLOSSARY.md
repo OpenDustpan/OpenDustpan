@@ -378,7 +378,7 @@ A unit after a delete through its tool (ADR 47). It leaves every list and its na
 _Avoid_: Tombstone (that is the shred record of a purged unit), trashed unit, archived unit
 
 **Retention period**:
-The time that a deleted unit stays restorable, from the delete to its purge time (`purgeAfter`). `--soft-delete-retention` sets it. The default is 720 hours, and the minimum is one hour.
+The time that a deleted unit or a deleted profile stays restorable, from the delete to its purge time (`purgeAfter`). `--soft-delete-retention` sets it for both. The default is 720 hours, and the minimum is one hour. ADR 153 and ADR 202 also call it the recovery window.
 _Avoid_: Grace period, TTL
 
 **Purge**:
@@ -389,8 +389,16 @@ _Avoid_: Hard delete, wipe
 The same as a purge. Use "purge" in code and in the API, and "final delete" where a reader needs the plain meaning.
 _Avoid_: Permanent delete
 
+**Deleted profile**:
+A profile after a delete (ADR 202). Its name is free at once, and an open or a read answers 404. OpenDustpan keeps its revisions, its reads and its data key until a purge. `GET .../deleted-profiles` lists the deleted profiles of a namespace, and a restore by the `prf-` ID brings one back.
+_Avoid_: Archived profile, trashed profile
+
+**Deletion protection**:
+A setting of a profile. While it is on, each delete of the profile fails with `profile.deletion-protected`. A person with `profile:manage` turns it on and off with `PATCH .../settings`.
+_Avoid_: Delete lock, lock (that is a state lock)
+
 **Retention expiry**:
-The server task that purges each deleted unit whose retention period ended. It runs one time each hour, the first time one hour after the server starts. `POST /api/dustpan/v1/deleted-units/sweep` runs it at once. It also finishes the blob purge records. It purges without the dependents check, because the retention period was the recovery window of the team (ADR 153). The end of the retention period of a stored plan or a job log is a redaction with the cause `retention` (ADR 152).
+The server task that purges each deleted unit whose retention period ended. It runs one time each hour, the first time one hour after the server starts. `POST /api/dustpan/v1/deleted-units/sweep` runs it at once. It also finishes the blob purge records. It purges without the dependents check, because the retention period was the recovery window of the team (ADR 153). The schedule `profile.retention-expiry` purges each deleted profile whose retention period ended, as the housekeeping principal `housekeeping:profile-purge`. The end of the retention period of a stored plan or a job log is a redaction with the cause `retention` (ADR 152).
 _Avoid_: Retention sweep, sweep (that is the Sweep feature), garbage collection, reaper
 
 **Orphan cleanup**:

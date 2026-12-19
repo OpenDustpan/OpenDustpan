@@ -16,7 +16,7 @@
 
 - [ ] 3.1 The housekeeping purpose `profile-purge`, the action `profile:purge` and the namespace role `housekeeping-profile-purge`, with its grant at each namespace creation. Check: `go test ./pkg/principal/ ./pkg/access/...` and the housekeeping conformance cases of both stores.
 - [ ] 3.2 `Service.Purge` purges each expired profile as the housekeeping principal, checks `profile:purge` on each namespace and writes a denied entry for a refusal. Removal test and denial entry test: `TestPurgeNeedsTheGrant`. Check: `go test -race -run TestPurge ./pkg/profile/profiletest/`.
-- [ ] 3.3 The schedule `profile.purge-sweep` in the server. Check: `go test -run TestJobSchedules ./pkg/dustpan/`.
+- [ ] 3.3 The schedule `profile.retention-expiry` in the server. Check: `go test -run TestJobSchedules ./pkg/dustpan/`.
 
 ## 4. HTTP, notifications, docs and e2e
 
@@ -24,3 +24,4 @@
 - [ ] 4.2 The routes `GET /deleted-profiles`, `POST /profiles/{profile}/restore`, `GET` and `PATCH /profiles/{profile}/settings`, with their actions, in the route test, with the `%2F` cases. Check: `go test ./internal/api/profile/` and `go test -run TestAPIDescription ./pkg/dustpan/`.
 - [ ] 4.3 `docs/reference/profiles-api.md`, section "Backups and deletes". Check: `make docs-lint`.
 - [ ] 4.4 The e2e profiles step deletes, lists, restores and opens the profile. Check: `go test -tags e2e -run TestProfilesAPI ./e2e/`.
+- [ ] 4.5 `GLOSSARY.md`: the terms "Deleted profile" and "Deletion protection" with their _Avoid_ lines, and the profile in "Retention period" and "Retention expiry". Check: `make docs-lint`.

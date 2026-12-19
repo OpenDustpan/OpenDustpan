@@ -178,20 +178,20 @@ func profileScenario(t *testing.T, env *e2e.Env, tool string) {
 	profileWrites(t, env, one, &tag)
 	profileKeyedCreate(t, env, tool)
 	profileProxyExport(t, env, tool)
-	profileImportChecks(t, env, tool)
+	imported := profileImportChecks(t, env, tool)
 
 	profileStep(t, env, profileRequest("a write with a stale tag is refused",
 		http.MethodDelete, one, http.StatusPreconditionFailed).withTag(`"`+tag.id+`.1"`))
 	profileStep(t, env, profileRequest("a profile that does not exist is not found",
 		http.MethodGet, profilesBase+"/absent", http.StatusNotFound))
-	profileStep(t, env, profileRequest("delete the profile",
-		http.MethodDelete, one, http.StatusNoContent).withTag(tag.etag))
-	profileStep(t, env, profileRequest("the deleted profile is not found", http.MethodGet, one, http.StatusNotFound))
+	profileProtectAndDelete(t, env, one, tag.etag, imported)
+	profileRestoreFlow(t, env, tag.id, tool)
 }
 
 // profileImportChecks saves imports: the save refuses an import of a profile
-// that does not exist, and an import that makes a cycle.
-func profileImportChecks(t *testing.T, env *e2e.Env, tool string) {
+// that does not exist, and an import that makes a cycle. It returns the ID of
+// the imported profile.
+func profileImportChecks(t *testing.T, env *e2e.Env, tool string) string {
 	t.Helper()
 
 	var base profileTag
@@ -217,6 +217,8 @@ func profileImportChecks(t *testing.T, env *e2e.Env, tool string) {
 		withTag(base.etag).
 		withBody(profileJSON(t, map[string]string{"document": "schemaVersion: 1\nimports: [" + importer + "]\n"})).
 		checking(profileMasked("profile.import-cycle")))
+
+	return base.id
 }
 
 // profileJSON encodes body as JSON.

@@ -106,7 +106,7 @@ Notification types: `profile.deleted` and `profile.restored`, scope the
 namespace, object `namespace:<namespace>`, object ID the profile ID, to the
 administrators of the namespace.
 
-Schedule: `profile.purge-sweep`, every hour. Each tick reads at most
+Schedule: `profile.retention-expiry`, every hour. Each tick reads at most
 `MaxPurgePage` expired profiles and purges each one as the principal
 `housekeeping:profile-purge`. Each purge needs `profile:purge` on the
 namespace of the profile; a denial writes an entry with the outcome denied

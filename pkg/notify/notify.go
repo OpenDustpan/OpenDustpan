@@ -131,6 +131,11 @@ const (
 	MembershipMassRemoval Type = "membership.mass-removal"
 	// BreakGlassDisabled reports a stored break-glass disable to scope administrators.
 	BreakGlassDisabled Type = "break-glass.disabled"
+	// ProfileDeleted reports the delete of a profile, with the end of its
+	// recovery window.
+	ProfileDeleted Type = "profile.deleted"
+	// ProfileRestored reports the restore of a deleted profile.
+	ProfileRestored Type = "profile.restored"
 	// SinkTest is the fixed message of the test route of a sink. A person
 	// sends it to check a sink. It reports no event.
 	SinkTest Type = "sink.test"
@@ -147,6 +152,7 @@ func Types() []Type {
 		IssuerKeyNext, IssuerKeyRevoked, IssuerKeyCopyMissing,
 		SignInLocked,
 		MembershipMassRemoval,
+		ProfileDeleted, ProfileRestored,
 		SinkTest,
 	}
 }

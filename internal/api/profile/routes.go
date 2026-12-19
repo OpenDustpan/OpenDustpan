@@ -48,6 +48,9 @@ const (
 	profilePath   = profilesPath + "/{profile}"
 	revisionsPath = profilePath + "/revisions"
 	openPath      = profilePath + "/open"
+	restorePath   = profilePath + "/restore"
+	settingsPath  = profilePath + "/settings"
+	deletedPath   = v1Prefix + "/namespaces/{namespace}/deleted-profiles"
 	sessionsPath  = v1Prefix + "/namespaces/{namespace}/profile-sessions"
 	sessionPath   = sessionsPath + "/{session}"
 )
@@ -80,6 +83,14 @@ func (h *Handler) buildRoutes() []Route {
 			secretRouteSpec{answer: openAnswer, secret: openSecretID},
 		),
 		h.readRoute(sessionPath, open, h.readSession),
+		h.readRoute(deletedPath, read, h.listDeleted),
+		h.keyedRoute(http.MethodPost, restorePath, manage, h.restore, func(identity.Object) answerFunc {
+			return restoredAnswer()
+		}),
+		h.readRoute(settingsPath, read, h.readSettings),
+		h.keyedRoute(http.MethodPatch, settingsPath, manage, h.changeSettings, func(identity.Object) answerFunc {
+			return settingsAnswer()
+		}),
 	}
 }
 

@@ -17,7 +17,11 @@ relative to `/api/dustpan/v1/namespaces/{namespace}`.
 | `GET /profiles` | `profile:read` | One page of the profiles of the namespace |
 | `POST /profiles` | `profile:write` | The new profile, with revision 1 |
 | `GET /profiles/{profile}` | `profile:read` | The profile |
-| `DELETE /profiles/{profile}` | `profile:manage` | No body |
+| `DELETE /profiles/{profile}` | `profile:manage` | No body. A soft delete: see "Backups and deletes" |
+| `GET /deleted-profiles` | `profile:read` | One page of the deleted profiles of the namespace |
+| `POST /profiles/{profile}/restore` | `profile:manage` | The restored profile. `{profile}` is the `prf-` ID |
+| `GET /profiles/{profile}/settings` | `profile:read` | The settings of the profile |
+| `PATCH /profiles/{profile}/settings` | `profile:manage` | The settings after the change |
 | `GET /profiles/{profile}/revisions` | `profile:read` | One page of the revisions, newest first |
 | `POST /profiles/{profile}/revisions` | `profile:write` | The profile, with the new revision |
 | `GET /profiles/{profile}/revisions/{revision}` | `profile:read` | The document and the entries of one revision. `revision` is a number or `latest`. |
@@ -310,13 +314,15 @@ does not need it.
 A list takes `pageSize` (1 to 500, 100 by default) and `pageToken`. The
 answer holds `nextPageToken` when more items follow. A token works only for
 the query that made it. `GET /profiles` also takes `folder`. The list of
-revisions takes the same two values.
+revisions and the list of deleted profiles take the same two values.
 
 ## The key for a safe retry
 
 Each write takes the header `Idempotency-Key`. The write routes are the
 create (`POST /profiles`), the save (`POST /profiles/{profile}/revisions`),
-the delete (`DELETE /profiles/{profile}`) and the open
+the delete (`DELETE /profiles/{profile}`), the restore
+(`POST /profiles/{profile}/restore`), the change of the settings
+(`PATCH /profiles/{profile}/settings`) and the open
 (`POST /profiles/{profile}/open`). The header is optional. A client
 that retries a call that timed out sends the same key again, and the server
 does the write one time.
@@ -372,6 +378,9 @@ errors, `errorCode`.
 | 403 | The caller lacks the action (`access.denied`). The IP allowlist refuses the address (`access.ip-not-allowed`). A session check fails (`session.csrf`, `session.other-site`). A routing change lacks `profile:open` (`profile.routing-change-needs-open`). A console session has an old sign-in (`mfa.fresh-step-required`) |
 | 404 | An unknown namespace, profile, revision or session |
 | 409 | A name in use, a request with a key whose first request has not ended, or a replay of an open key (`request.idempotency-key-replayed-secret`) |
+| 409 | A delete of a profile that a live profile imports or reads (`profile.in-use`), or of a profile with deletion protection (`profile.deletion-protected`) |
+| 409 | A restore onto a name that a live profile holds, or of a profile that reads a deleted profile (`profile.conflict`) |
+| 415 | A change of the settings that is not `application/merge-patch+json` or `application/json` |
 | 412 | `If-Match` does not match the newest revision |
 | 422 | A document above a limit, a `schemaVersion` above 1, or a key that a request with another body used |
 | 422 | A save whose chain of imports is deeper than 16 levels (`profile.limit`) |
@@ -382,9 +391,114 @@ errors, `errorCode`.
 
 ## Backups and deletes
 
-The profiles and their revisions are part of each backup. A delete frees the
-name at once and hides the profile. The revisions stay in the database. No
-route restores or purges a deleted profile yet.
+The profiles, their revisions, their reads of other profiles and their
+settings are part of each backup, also the deleted profiles in their
+recovery window. A restore of a backup brings back each deleted profile with
+its delete time and the end of its window.
+
+### Delete a profile
+
+`DELETE /profiles/{profile}` is a soft delete. The name is free at once, and
+an open or a read of the profile answers 404. The revisions and the data key
+of the secrets stay until the end of the **recovery window**: the time of the
+delete plus the soft-delete retention of the server (`--soft-delete-retention`,
+`720h` by default). The audit entry of the delete holds the end of the window
+as `purgeAfter`.
+
+```sh
+curl -s -X DELETE -H "Authorization: token $TOKEN" \
+  "$SERVER/api/dustpan/v1/namespaces/acme/profiles/payments%2Faws-prod"
+```
+
+A delete fails, changes nothing, and writes an audit entry with the outcome
+`failure`, when:
+
+- the newest revision of a live profile imports the profile or reads it with
+  `profiles[...]`: 409 `profile.in-use`. The message names each such profile
+  and its revision. Save each one without the read, then delete again.
+- the deletion protection of the profile is on: 409
+  `profile.deletion-protected`. Turn it off with the settings route below,
+  then delete again.
+
+The server sends the notification `profile.deleted` to the administrators of
+the namespace, with the end of the window.
+
+### List the deleted profiles
+
+`GET /deleted-profiles` answers the deleted profiles of the namespace,
+ordered by name, then by ID. Two deleted profiles can have the same name.
+
+```json
+{
+  "profiles": [
+    {
+      "id": "prf-k3v9q2m7x4t8p1w6z5r0",
+      "namespace": "acme",
+      "name": "payments/aws-prod",
+      "folder": "payments",
+      "revision": 3,
+      "deletedAt": "2026-12-18T10:00:00Z",
+      "purgeAfter": "2027-01-17T10:00:00Z"
+    }
+  ]
+}
+```
+
+### Restore a deleted profile
+
+`POST /profiles/{prf-ID}/restore` brings the profile back in its recovery
+window, with its ID, its name, its revisions, its settings and its data key.
+The path names the profile by its ID, because a live profile can hold the
+name. The query value `reason` goes to the audit entry.
+
+```sh
+curl -s -X POST -H "Authorization: token $TOKEN" \
+  "$SERVER/api/dustpan/v1/namespaces/acme/profiles/prf-k3v9q2m7x4t8p1w6z5r0/restore"
+```
+
+The answer is 200 with the profile and its `ETag`. Each refusal writes an
+audit entry with the outcome `failure`:
+
+| Status | When |
+| --- | --- |
+| 400 `profile.invalid` | The path holds a name. Read the ID with `GET /deleted-profiles` |
+| 404 `profile.not-found` | No deleted profile has the ID, or its window ended, or the purge removed it |
+| 409 `profile.conflict` | A live profile holds the name. The message names that profile. Delete it first |
+| 409 `profile.conflict` | The newest revision reads a profile that is not live. The message names it. Restore it first |
+| 422 `profile.limit` | The namespace holds 1,000 live profiles |
+
+The server sends the notification `profile.restored`.
+
+### The purge
+
+The schedule `profile.retention-expiry` runs each hour. It purges each deleted
+profile whose window ended: in one transaction it deletes the revisions, the
+reads that name the profile, the open sessions, the data key and the profile.
+The audit entries stay. The purge runs as the housekeeping principal
+`housekeeping:profile-purge`, which holds `profile:purge` on each namespace
+through a stored grant. Each purge writes an audit entry with the action
+`profile:purge`. When the grant of a namespace is revoked, the purge keeps the
+profiles of that namespace and writes an entry with the outcome `denied`.
+
+### Deletion protection
+
+`GET /profiles/{profile}/settings` answers the settings and the `ETag` of the
+profile. `PATCH` changes them with a JSON Merge Patch. It takes `If-Match`
+(412 on a stale tag) and the query value `reason`.
+
+```sh
+curl -s -X PATCH -H "Authorization: token $TOKEN" \
+  -H "Content-Type: application/merge-patch+json" \
+  -d '{"deletionProtection": true}' \
+  "$SERVER/api/dustpan/v1/namespaces/acme/profiles/payments%2Faws-prod/settings"
+```
+
+```json
+{"deletionProtection": true}
+```
+
+A new profile has deletion protection off. The audit entry of a change holds
+the old and the new value.
 
 Open sessions are part of no backup. A restore empties the table. The server
 deletes each ended session on a schedule.
