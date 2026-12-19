@@ -331,19 +331,7 @@ func (p *Profiles) Revision(
 			return err
 		}
 
-		got, err := q.GetProfileRevision(ctx, db.GetProfileRevisionParams{
-			NamespaceID: nsID, ProfileID: string(id), Number: int64(number),
-		})
-		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("%w: revision %d", profile.ErrNotFound, number)
-		}
-
-		if err != nil {
-			return fmt.Errorf("select profile revision: %w", err)
-		}
-
-		rev = codec.ProfileRevisionFromRow(codec.ProfileRevisionRow(got))
-		rev.Reads, err = profileReads(ctx, q, nsID, id, number)
+		rev, err = readRevision(ctx, q, nsID, id, number)
 
 		return err
 	})
@@ -388,18 +376,9 @@ func (p *Profiles) Revisions(
 			return fmt.Errorf("select profile revisions: %w", err)
 		}
 
-		out = make([]profile.Revision, 0, len(rows))
-		for n := range rows {
-			rev := codec.ProfileRevisionFromRow(codec.ProfileRevisionRow(rows[n]))
+		out, err = revisionsOf(ctx, q, nsID, id, rows)
 
-			if rev.Reads, err = profileReads(ctx, q, nsID, id, rev.Number); err != nil {
-				return err
-			}
-
-			out = append(out, rev)
-		}
-
-		return nil
+		return err
 	})
 	if err != nil {
 		return nil, err

@@ -46,8 +46,15 @@ func (n *tagNotes) all() []notify.Notification {
 type countedTags struct {
 	profile.Store
 
-	calls  *atomic.Int64
-	labels *atomic.Int64
+	calls    *atomic.Int64
+	labels   *atomic.Int64
+	retracts *atomic.Int64
+}
+
+func (c countedTags) Retract(ctx context.Context, r profile.Retract, f namespace.Fence, es []audit.Entry) error {
+	c.retracts.Add(1)
+
+	return c.Store.Retract(ctx, r, f, es)
 }
 
 func (c countedTags) SetLabels(
@@ -77,6 +84,7 @@ type tagFixture struct {
 	// Store.SetLabels.
 	setTags   *atomic.Int64
 	setLabels *atomic.Int64
+	retracts  *atomic.Int64
 }
 
 func newTagFixture(t *testing.T) tagFixture {
@@ -90,13 +98,14 @@ func newTagFixture(t *testing.T) tagFixture {
 	acme.ID = namespace.NewID()
 	fx.m.namespaces[fx.ns] = acme
 
-	setTags, setLabels := &atomic.Int64{}, &atomic.Int64{}
+	setTags, setLabels, retracts := &atomic.Int64{}, &atomic.Int64{}, &atomic.Int64{}
 
 	svc, err := profile.NewService(profile.Config{
 		Store: countedTags{
-			Store:  fx.m,
-			calls:  setTags,
-			labels: setLabels,
+			Store:    fx.m,
+			calls:    setTags,
+			labels:   setLabels,
+			retracts: retracts,
 		},
 		Namespaces: memNamespaces{m: fx.m},
 		Sealer:     scopedSealer{},
@@ -114,6 +123,7 @@ func newTagFixture(t *testing.T) tagFixture {
 
 	fx.svc = svc
 	fx.grants["writer"] = []identity.Action{read, write}
+	fx.grants["manager"] = []identity.Action{read, write, manage}
 
 	createOpenProfile(t, fx, "c", importDoc())
 	createOpenProfile(t, fx, "app", importDoc())
@@ -124,7 +134,7 @@ func newTagFixture(t *testing.T) tagFixture {
 		}
 	}
 
-	return tagFixture{openFixture: fx, notes: notes, setTags: setTags, setLabels: setLabels}
+	return tagFixture{openFixture: fx, notes: notes, setTags: setTags, setLabels: setLabels, retracts: retracts}
 }
 
 func (fx tagFixture) target() profile.Target {

@@ -113,7 +113,6 @@ func checkLabelPatch(patch map[string]*string, reason string) error {
 			return fmt.Errorf("%w: label key %q must have 1 to %d letters, digits and . _ : / -", ErrInvalid, k,
 				inventory.MaxLabelKeyLen)
 		}
-
 	}
 
 	if err := audit.ValidateReason(reason); err != nil {

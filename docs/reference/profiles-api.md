@@ -21,6 +21,8 @@ relative to `/api/dustpan/v1/namespaces/{namespace}`.
 | `GET /profiles/{profile}/revisions` | `profile:read` | One page of the revisions, newest first |
 | `POST /profiles/{profile}/revisions` | `profile:write` | The profile, with the new revision |
 | `GET /profiles/{profile}/revisions/{revision}` | `profile:read` | The document and the entries of one revision. `revision` is a number, `latest` or a tag. |
+| `POST /profiles/{profile}/rollback` | `profile:write` | The profile, with the new revision. A save of the document of an earlier revision |
+| `POST /profiles/{profile}/revisions/{revision}/retract` | `profile:manage` | The retracted revision |
 | `GET /profiles/{profile}/tags` | `profile:read` | The tags of the profile: `latest` first, then the other tags by name |
 | `GET /profiles/{profile}/tags/{tag}` | `profile:read` | One tag and the revision that it names |
 | `PUT /profiles/{profile}/tags/{tag}` | `profile:write` | Creates or moves the tag. The answer is the tag |
@@ -313,6 +315,56 @@ after, and sends the notification `profile.tag-changed`. The notification
 names the namespace, the profile, the tag and the two revisions, and never a
 value.
 
+## Rollback
+
+`POST /profiles/{profile}/rollback` saves the document of an earlier revision
+as a new revision. It is a save: it needs `If-Match` with the newest revision,
+`profile:write`, and `profile:open` for a routing change against the newest
+revision. The reads of the document must still resolve. The body names the
+revision, and can hold a reason:
+
+```json
+{"revision": 2, "reason": "Back to the region of last week."}
+```
+
+The answer is 201 with the profile and the new revision, as for a save. The
+audit entry holds the change `rollback to` with the revision.
+
+| Answer | When |
+| --- | --- |
+| 400 `profile.invalid` | A revision below 1, the newest revision, a revision that does not exist, or a retracted revision |
+| 403 `profile.routing-change-needs-open` or `access.denied` | A routing change or a new read, and the caller lacks `profile:open`. The audit entry has the outcome `denied` |
+| 412 | `If-Match` does not name the newest revision |
+| 428 | No `If-Match` |
+
+## Retract
+
+`POST /profiles/{profile}/revisions/{revision}/retract` marks a revision that
+nobody opens, imports, tags, rolls back to or reveals. It needs
+`profile:manage` and a reason. The tags of the revision move to the
+replacement that the body names, or, with no replacement, to the newest earlier
+revision that is not retracted:
+
+```json
+{"replacement": 3, "reason": "A secret went into a plain value."}
+```
+
+The newest revision is never retracted: roll back first, then retract. A read
+of the text of a retracted revision still works, and the answer holds
+`retracted` with the replacement, the reason, who retracted it and when. A
+read with `showSecrets` refuses it. `If-Match` is optional: with it, a
+retract on a stale read answers 412.
+
+| Answer | When |
+| --- | --- |
+| 400 `profile.invalid` | No reason, the newest revision, a retracted replacement, or no earlier revision when the body names no replacement |
+| 403 `profile.routing-change-needs-open` | A tag moves and the move is a routing change, and the caller lacks `profile:open`. The audit entry has the outcome `denied` |
+| 404 `profile.not-found` | A revision or a replacement that does not exist |
+| 409 `profile.conflict` | The revision is retracted, or another request changed the profile at the same time |
+
+The retract writes an audit entry with the revision, the replacement and each
+tag that moved, and sends the notification `profile.revision-retracted`.
+
 ## Labels
 
 A label is a key and a value on a profile, for views, filters and search. A
@@ -405,7 +457,7 @@ Each write takes the header `Idempotency-Key`. The write routes are the
 create (`POST /profiles`), the save (`POST /profiles/{profile}/revisions`),
 the delete (`DELETE /profiles/{profile}`), the tag writes
 (`PUT` and `DELETE /profiles/{profile}/tags/{tag}`), the label change
-(`PATCH /profiles/{profile}/labels`) and the open
+(`PATCH /profiles/{profile}/labels`), the rollback, the retract and the open
 (`POST /profiles/{profile}/open`). The header is optional. A client
 that retries a call that timed out sends the same key again, and the server
 does the write one time.
@@ -472,8 +524,8 @@ errors, `errorCode`.
 
 ## Backups and deletes
 
-The profiles, their revisions, their tags and their labels are part of each
-backup. A delete frees the
+The profiles, their revisions, their tags, their labels and their
+retractions are part of each backup. A delete frees the
 name at once and hides the profile. The revisions stay in the database. No
 route restores or purges a deleted profile yet.
 

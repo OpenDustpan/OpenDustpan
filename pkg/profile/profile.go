@@ -137,6 +137,10 @@ type Revision struct {
 	// names of the document at the save. The store keeps them as the
 	// referrer index (Store.Referrers).
 	Reads []ID
+	// Retracted is set when a person retracted the revision: nobody opens
+	// it, imports it, rolls back to it or tags it. It is nil for a revision
+	// that is not retracted. A retraction never changes the document.
+	Retracted *Retraction
 }
 
 // Referrer is a live profile whose newest revision imports a profile or

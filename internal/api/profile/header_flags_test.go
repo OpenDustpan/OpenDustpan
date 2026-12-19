@@ -59,6 +59,18 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 
 	saveBody := jsonString(t, map[string]string{"document": minimalDoc, "reason": "headers"})
 
+	// saved creates a profile with two revisions and returns its path and
+	// the ETag of revision 2.
+	saved := func(t *testing.T) (string, string) {
+		t.Helper()
+
+		path, etag := fresh(t)
+		got := f.do(t, send("admin", http.MethodPost, path+"/revisions", saveBody).withHeader("If-Match", etag))
+		wantCode(t, "save revision 2", got, http.StatusCreated)
+
+		return path, got.header.Get("ETag")
+	}
+
 	scenarios := map[string]headertest.Scenario{
 		"listProfiles": func(t *testing.T) headertest.Probe {
 			t.Helper()
@@ -156,6 +168,20 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 			t.Helper()
 
 			return probe(t, http.MethodGet, "/api/dustpan/v1/namespaces/acme/profile-labels", "", "")
+		},
+		"rollbackProfile": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			path, etag := saved(t)
+
+			return probe(t, http.MethodPost, path+"/rollback", `{"revision":1}`, etag)
+		},
+		"retractProfileRevision": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			path, etag := saved(t)
+
+			return probe(t, http.MethodPost, path+"/revisions/1/retract", `{"replacement":2,"reason":"headers"}`, etag)
 		},
 		"openProfile": func(t *testing.T) headertest.Probe {
 			t.Helper()

@@ -122,7 +122,7 @@ func (p *Profiles) SetTag(ctx context.Context, m profile.TagMove, fence namespac
 	})
 }
 
-// checkTagTarget checks that the revision m.To exists.
+// checkTagTarget checks that the revision m.To exists and is not retracted.
 func checkTagTarget(ctx context.Context, q *db.Queries, nsID string, m profile.TagMove) error {
 	_, err := q.GetProfileRevision(ctx, db.GetProfileRevisionParams{
 		NamespaceID: nsID, ProfileID: string(m.Profile), Number: int64(m.To),
@@ -133,6 +133,15 @@ func checkTagTarget(ctx context.Context, q *db.Queries, nsID string, m profile.T
 
 	if err != nil {
 		return fmt.Errorf("select profile revision: %w", err)
+	}
+
+	retracted, err := profileRetraction(ctx, q, nsID, m.Profile, m.To)
+	if err != nil {
+		return err
+	}
+
+	if retracted != nil {
+		return fmt.Errorf("%w: revision %d is retracted: a tag never names it", profile.ErrInvalid, m.To)
 	}
 
 	return nil

@@ -386,6 +386,15 @@ func (s *Service) Read(ctx context.Context, a *Actor, t Target, o ReadOptions) (
 		return v, nil
 	}
 
+	// Nobody opens a retracted revision, so nobody reveals its secrets. The
+	// refusal writes an audit entry with the outcome failure.
+	if r.Retracted != nil {
+		return View{}, errors.Join(
+			fmt.Errorf("%w: revision %d of %s is retracted: its secrets are not shown", ErrInvalid, r.Number, p.Name),
+			s.recordRefused(ctx, a, t, audit.OutcomeFailure),
+		)
+	}
+
 	return s.reveal(ctx, a, v, doc)
 }
 
@@ -410,7 +419,7 @@ func (s *Service) Save(ctx context.Context, a *Actor, t Target, in Change) (Prof
 		return Profile{}, Revision{}, err
 	}
 
-	return s.commit(ctx, a, p, pending{prev: prev.doc, doc: doc, reason: in.Reason, reads: reads})
+	return s.commit(ctx, a, p, pending{prev: prev.doc, doc: doc, reason: in.Reason, reads: reads, changes: nil})
 }
 
 // Delete removes a profile.
@@ -465,6 +474,9 @@ type pending struct {
 	reason string
 	// reads are the reads of doc, which resolveReads checked.
 	reads []ID
+	// changes are more changes for the audit entry of the save, for
+	// example the revision of a rollback.
+	changes []audit.Change
 }
 
 // base is the newest revision that a save builds on: its document and its
@@ -793,6 +805,7 @@ func (s *Service) commit(ctx context.Context, a *Actor, p Profile, ch pending) (
 		ns: p.Namespace, action: identity.ActionProfileWrite, id: p.ID, name: p.Name, rev: number,
 		kind: audit.KindChange, reason: ch.reason,
 	})
+	e.Changes = append(e.Changes, ch.changes...)
 
 	updated, err := s.store.Save(
 		ctx,
@@ -824,6 +837,6 @@ func newRevision(id ID, number int, text []byte, at time.Time) Revision {
 
 	return Revision{
 		Profile: id, Number: number, Document: text, SHA256: hex.EncodeToString(sum[:]),
-		Author: "", CreatedAt: at, Reason: "", Reads: nil,
+		Author: "", CreatedAt: at, Reason: "", Reads: nil, Retracted: nil,
 	}
 }
