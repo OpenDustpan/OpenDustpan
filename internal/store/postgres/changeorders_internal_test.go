@@ -203,7 +203,7 @@ func openChangeOrderStore(t *testing.T) *Store {
 	return openStoreURL(t, pgtest.MigratedURL(t, base))
 }
 
-// TestChangeOrderConformance runs the change order suite against SQLite.
+// TestChangeOrderConformance runs the change order suite against PostgreSQL.
 func TestChangeOrderConformance(t *testing.T) {
 	t.Parallel()
 
@@ -286,8 +286,9 @@ func coEntry(action string) []audit.Entry {
 }
 
 // TestChangeOrderConcurrentCreates runs creates at the same time on one
-// unit. The row lock of the namespace makes them count one after the other,
-// so the store keeps the limit of open change orders of a unit.
+// unit. The lock of the creates of the namespace makes them count one
+// after the other, so the store keeps the limit of open change orders of a
+// unit.
 func TestChangeOrderConcurrentCreates(t *testing.T) {
 	t.Parallel()
 

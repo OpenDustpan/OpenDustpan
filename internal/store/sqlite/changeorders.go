@@ -72,7 +72,7 @@ func (t changeOrderTx) Insert(
 		Revision: r.Revision, CreatedAtMs: r.CreatedAtMs, UpdatedAtMs: r.UpdatedAtMs,
 	})
 	if err != nil {
-		return err
+		return changeOrderWriteError(err)
 	}
 
 	for i, u := range units {
@@ -80,7 +80,7 @@ func (t changeOrderTx) Insert(
 			ChangeOrderID: r.ID, Revision: r.Revision, UnitID: u.UnitID, Tool: u.Tool, Name: u.Name, Position: int64(i),
 		})
 		if unitErr != nil {
-			return unitErr
+			return changeOrderWriteError(unitErr)
 		}
 	}
 
@@ -154,11 +154,34 @@ func (t changeOrderTx) UpdateEnd(ctx context.Context, r changeorderstore.Row, ol
 		closedAt = sql.NullInt64{Int64: *r.ClosedAtMs, Valid: true}
 	}
 
-	return t.q.UpdateChangeOrderEnd(ctx, db.UpdateChangeOrderEndParams{
+	n, err := t.q.UpdateChangeOrderEnd(ctx, db.UpdateChangeOrderEndParams{
 		State: r.State, NewVersion: r.Version, ClosedByID: r.ClosedByID, ClosedBySubject: r.ClosedBySubject,
 		ClosedByKind: r.ClosedByKind, CloseReason: r.CloseReason, ClosedAtMs: closedAt, UpdatedAtMs: r.UpdatedAtMs,
 		ID: r.ID, OldVersion: oldVersion,
 	})
+
+	return n, changeOrderWriteError(err)
+}
+
+// changeOrderWriteError returns the domain error of a driver error of a
+// change order write: changeorder.ErrConflict for a unique violation and
+// changeorder.ErrInvalid for a check violation. It does not wrap the driver
+// error, so no caller sees it. Any other error stays as it is.
+//
+// Defense in depth: the domain checks of a change order and the check of
+// the version run before each write. This translation stays so that a row
+// that the schema refuses never gives a driver error to a caller.
+func changeOrderWriteError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case isUniqueViolation(err):
+		return fmt.Errorf("%w: the store has a change order row with the same key", changeorder.ErrConflict)
+	case isCheckViolation(err):
+		return fmt.Errorf("%w: the store refused the change order row", changeorder.ErrInvalid)
+	default:
+		return err
+	}
 }
 
 func (t changeOrderTx) Append(ctx context.Context, e audit.Entry) error {
