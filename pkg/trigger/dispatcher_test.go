@@ -148,17 +148,21 @@ func TestDispatcherRefusalIsAuditedAndFailsClosed(t *testing.T) {
 			r := newDispatcherRig(t, nil)
 			r.savers.err = tt.saverErr
 
-			slot, err := trigger.NextSlot(r.store.triggers["s1"], time.UnixMilli(1_800_000_000_000))
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = r.d.Scheduled(t.Context(), acme, "s1", slot)
+			_, err := r.d.Manual(t.Context(), triggertest.ActorOf("user:grace"), trigger.ManualRequest{
+				Namespace:      acme,
+				Trigger:        "s1",
+				Now:            time.UnixMilli(1_800_000_000_000),
+				Reason:         "test run",
+				IdempotencyKey: "",
+				Location:       job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
+				Request:        trigger.RequestInfo{Channel: "", SourceIP: "", UserAgent: "", RequestID: ""},
+			})
 			if err == nil {
-				t.Fatal("Scheduled = nil, want a refusal")
+				t.Fatal("Manual = nil, want a refusal")
 			}
 
 			if errors.Is(err, trigger.ErrSaverDenied) != tt.wantDenied {
-				t.Errorf("Scheduled = %v, want denied %v", err, tt.wantDenied)
+				t.Errorf("Manual = %v, want denied %v", err, tt.wantDenied)
 			}
 
 			if r.audit.calls != tt.wantAudit || r.starter.started != 0 {
@@ -369,4 +373,39 @@ func (r *followsRecord) damage(mode string, row *trigger.Trigger) int {
 		wantReads = 0
 	}
 	return wantReads
+}
+
+// TestDispatcherScheduleStartFailsClosed proves that a due schedule slot never
+// starts a plan as a principal that the server makes. The trigger has no
+// run-as principal, so the start is refused with ErrRunAs, and the refusal
+// writes one audit entry with the reason trigger.run-as-denied.
+func TestDispatcherScheduleStartFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	r := newDispatcherRig(t, nil)
+
+	slot, err := trigger.NextSlot(r.store.triggers["s1"], time.UnixMilli(1_800_000_000_000))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	id, err := r.d.Scheduled(t.Context(), acme, "s1", slot)
+	wantErr(t, "Scheduled", err, trigger.ErrRunAs)
+
+	if id != "" || r.starter.started != 0 {
+		t.Errorf("Scheduled started job %q, %d starts; want none", id, r.starter.started)
+	}
+
+	// The audit store of the rig is down, so the error holds both causes and
+	// the start still does not take place.
+	wantErr(t, "Scheduled with a failing audit store", err, errAuditDown)
+
+	if r.audit.calls != 1 {
+		t.Fatalf("audit calls %d, want 1", r.audit.calls)
+	}
+
+	e := r.audit.entries[0]
+	if e.Reason != "trigger.run-as-denied" || e.Outcome != audit.OutcomeDenied || e.Subject != "system" {
+		t.Errorf("audit entry %+v; want one denied run-as entry by no principal", e)
+	}
 }

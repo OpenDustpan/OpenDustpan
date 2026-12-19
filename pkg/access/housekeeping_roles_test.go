@@ -75,6 +75,15 @@ func housekeepingRoles() []housekeepingRoleCase {
 	}
 }
 
+func TestGrantExpiryInstallationRole(t *testing.T) {
+	t.Parallel()
+
+	purpose, ok := principal.HousekeepingPurposeNamed("grant-expiry")
+	if !ok || purpose.InstallationRole() != access.RoleHousekeepingGrantExpiry || purpose.ActsInsideNamespace() {
+		t.Fatal("grant expiry must hold only the grant expiry role on the installation")
+	}
+}
+
 func TestHousekeepingRoles(t *testing.T) {
 	t.Parallel()
 

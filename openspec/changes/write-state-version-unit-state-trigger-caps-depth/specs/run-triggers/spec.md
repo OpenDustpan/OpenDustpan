@@ -42,7 +42,7 @@ While two trigger saves of one namespace run at the same time, the server SHALL 
 
 #### Scenario: Concurrent closing saves
 - **WHEN** two saves of one namespace that together close a loop run at the same time
-- **THEN** one save succeeds and the other answers 422 with the loop path
+- **THEN** one save succeeds and the other answers 409 with error code trigger.cycle and the loop path
 
 ### Requirement: Cycle refused at save
 
@@ -50,7 +50,7 @@ When a trigger save makes a follows cycle, the server SHALL refuse the save with
 
 #### Scenario: Closing save
 - **WHEN** a save closes a follows loop
-- **THEN** the server answers 422 with error code trigger.cycle and names the units of the loop in order
+- **THEN** the server answers 409 with error code trigger.cycle and names the units of the loop in order
 
 #### Scenario: Disabled trigger skipped
 - **WHEN** the only closing edge belongs to a disabled trigger
