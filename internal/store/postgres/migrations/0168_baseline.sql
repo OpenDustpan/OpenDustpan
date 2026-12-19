@@ -603,6 +603,15 @@ CREATE TABLE agent_egress_allowlist_rules (
     http  integer NOT NULL DEFAULT 0
 );
 
+CREATE TABLE agent_probes (
+    probe_id      TEXT NOT NULL PRIMARY KEY,
+    started_at_ms BIGINT NOT NULL CHECK (started_at_ms > 0),
+    document_hash TEXT NOT NULL CHECK (length(document_hash) IN (0, 64)),
+    state         TEXT NOT NULL CHECK (state IN ('pending', 'canceled'))
+);
+
+CREATE INDEX agent_probes_started ON agent_probes (started_at_ms);
+
 CREATE TABLE agent_secret_items (
     ref           text NOT NULL PRIMARY KEY,
     name          text NOT NULL,
@@ -1734,6 +1743,7 @@ CREATE TABLE triggers (
     enabled bigint NOT NULL,
     last_saver_subject text NOT NULL,
     last_saver_id text NOT NULL,
+    run_as_id TEXT NOT NULL DEFAULT '',
     created_at_ms bigint NOT NULL,
     updated_at_ms bigint NOT NULL,
     next_slot_ms bigint DEFAULT 0 NOT NULL,
