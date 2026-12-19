@@ -191,7 +191,13 @@ func (s *Store) CreateChangeOrder(
 	}
 
 	err := s.inFencedTx(ctx, w.Fence, func(q *db.Queries) error {
-		return changeorderstore.Create(ctx, changeOrderTx{q: q, lock: true}, o, w)
+		if err := changeorderstore.Create(ctx, changeOrderTx{q: q, lock: true}, o, w); err != nil {
+			return err
+		}
+
+		// The answer of an Idempotency-Key is the last step of the
+		// transaction of the write.
+		return finishCompletion(ctx, q, o)
 	})
 	if err != nil {
 		return changeorder.Order{}, err
@@ -265,8 +271,13 @@ func (s *Store) endChangeOrder(
 		var err error
 
 		out, err = changeorderstore.End(ctx, changeOrderTx{q: q, lock: false}, id, w, change)
+		if err != nil {
+			return err
+		}
 
-		return err
+		// The answer of an Idempotency-Key is the last step of the
+		// transaction of the write. An expiry runs with no key.
+		return finishCompletion(ctx, q, out)
 	})
 	if err != nil {
 		return changeorder.Order{}, fmt.Errorf("end change order: %w", err)

@@ -808,6 +808,8 @@ const pkg/identity.ActionCallerManagePreferences pkg/identity.Action = "caller:m
 const pkg/identity.ActionCallerManageSignIn pkg/identity.Action = "caller:manage-sign-in"
 const pkg/identity.ActionCallerRead pkg/identity.Action = "caller:read"
 const pkg/identity.ActionCallerRedeemFirstAdministrator pkg/identity.Action = "caller:redeem-first-administrator"
+const pkg/identity.ActionChangeOrderAuthor pkg/identity.Action = "changeorder:author"
+const pkg/identity.ActionChangeOrderRead pkg/identity.Action = "changeorder:read"
 const pkg/identity.ActionCollectionCreate pkg/identity.Action = "collection:create"
 const pkg/identity.ActionCollectionCreateUnit pkg/identity.Action = "collection:create-unit"
 const pkg/identity.ActionCollectionDelete pkg/identity.Action = "collection:delete"
@@ -4264,6 +4266,7 @@ func pkg/dustpan.WithBeforeServe(fn func(ctx context.Context) error) pkg/dustpan
 func pkg/dustpan.WithBlobCache(maxBytes int64) pkg/dustpan.Option
 func pkg/dustpan.WithBlobStore(s pkg/blob.Store) pkg/dustpan.Option
 func pkg/dustpan.WithBuiltinStore(b *pkg/dustpan.BuiltinStore) pkg/dustpan.Option
+func pkg/dustpan.WithChangeOrderStore(st pkg/changeorder.Store) pkg/dustpan.Option
 func pkg/dustpan.WithCheckpointDeltaCutoff(n int) pkg/dustpan.Option
 func pkg/dustpan.WithCheckpointStore(s pkg/stack.CheckpointStore) pkg/dustpan.Option
 func pkg/dustpan.WithClaimTimingForTests(lease time.Duration, sweepEvery time.Duration) pkg/dustpan.Option
