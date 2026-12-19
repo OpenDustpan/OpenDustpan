@@ -26,10 +26,16 @@ func TestJobScheduleProfileRetentionExpiryLists(t *testing.T) {
 		t.Fatalf("kinds with no profiles = %+v, want none", kinds)
 	}
 
-	srv.profilePurger = profilePurger{
-		profiles: &profile.Service{}, actor: profile.Actor{Principal: identity.Principal{}, By: audit.Entry{}},
-		logger: nil,
-	}
+	srv.profilePurger = noProfilePurger()
+	srv.profilePurger.profiles = &profile.Service{}
+
+	wantProfileSchedule(t, srv)
+}
+
+// wantProfileSchedule checks that srv lists the schedule of the purge and its
+// runner kind.
+func wantProfileSchedule(t *testing.T, srv *Server) {
+	t.Helper()
 
 	var found *durable.ScheduleSpec
 

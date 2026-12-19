@@ -160,17 +160,23 @@ func TestSettingsAnswers(t *testing.T) {
 		r    request
 		code int
 	}{
-		{"an unknown field", patchSettings("admin", escaped, `{"deletionProtection": true, "x": 1}`),
-			http.StatusBadRequest},
-		{"a value of another type", patchSettings("admin", escaped, `{"deletionProtection": "yes"}`),
-			http.StatusBadRequest},
+		{
+			"an unknown field", patchSettings("admin", escaped, `{"deletionProtection": true, "x": 1}`),
+			http.StatusBadRequest,
+		},
+		{
+			"a value of another type", patchSettings("admin", escaped, `{"deletionProtection": "yes"}`),
+			http.StatusBadRequest,
+		},
 		{"another media type", send("admin", http.MethodPatch, escaped+"/settings",
 			`{"deletionProtection": true}`).withHeader("Content-Type", "text/plain"), http.StatusUnsupportedMediaType},
 		{"no profile:manage", patchSettings("writer", escaped, `{"deletionProtection": true}`), http.StatusForbidden},
 		{"a stale ETag", patchSettings("admin", escaped, `{"deletionProtection": true}`).
 			withHeader("If-Match", `"`+p.ID+`.9"`), http.StatusPreconditionFailed},
-		{"a plain slash", patchSettings("admin", base+"/payments/aws-prod", `{"deletionProtection": true}`),
-			http.StatusNotFound},
+		{
+			"a plain slash", patchSettings("admin", base+"/payments/aws-prod", `{"deletionProtection": true}`),
+			http.StatusNotFound,
+		},
 	}
 
 	for _, tc := range refusals {

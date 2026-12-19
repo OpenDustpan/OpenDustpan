@@ -170,7 +170,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"removalAlertServiceOf": "api", "sinkSenders": "api",
 		// The profile API and the purge of the worker send the notices of
 		// the profiles.
-		"profileNotifier": "all",
+		"newProfileAPIs": "api", "newProfilePurger": "worker",
 	},
 }
 

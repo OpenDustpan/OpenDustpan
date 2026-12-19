@@ -97,18 +97,20 @@ func decodeDeletedToken(raw string, ns namespace.Name) (profile.DeletedCursor, e
 		"pageToken does not belong to this query: start again without it")
 
 	var t deletedPageToken
-	if err := pagetoken.Decode(raw, &t); err != nil || !pagetoken.SameFingerprint(t.Fingerprint, deletedFingerprint(ns)) {
+
+	err := pagetoken.Decode(raw, &t)
+	if err != nil || !pagetoken.SameFingerprint(t.Fingerprint, deletedFingerprint(ns)) {
 		return none, bad
 	}
 
 	// Defense in depth: the fingerprint ties the cursor to its query, and the
 	// store reads it with placeholders. These checks stay so that a cursor that
 	// is not a name and an ID never reaches the store.
-	if _, err := profile.ParseName(t.Name); err != nil {
+	if _, err = profile.ParseName(t.Name); err != nil {
 		return none, bad
 	}
 
-	if _, err := profile.ParseID(t.ID); err != nil {
+	if _, err = profile.ParseID(t.ID); err != nil {
 		return none, bad
 	}
 
@@ -225,7 +227,7 @@ func jsonAnswer(status int, etag string, body any) (idempotency.Answer, error) {
 	}
 
 	return idempotency.Answer{
-		Headers: map[string]string{"Content-Type": "application/json", "ETag": etag},
+		Headers: map[string]string{"Content-Type": mediaJSON, "ETag": etag},
 		Body:    buf.Bytes(),
 		Status:  status,
 	}, nil

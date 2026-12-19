@@ -24,7 +24,7 @@ func newPolicyFixture(t *testing.T, opts ...profile.Option) fixture {
 	svc, err := profile.NewService(profile.Config{
 		Store: m, Namespaces: memNamespaces{m: m}, Sealer: scopedSealer{}, Audit: memAudit{m: m},
 		Authorizer: grants{"admin": {read, write, open, manage}, "writer": {read, write}},
-		Sessions:   memSessions{m: m}, Evaluator: stubEvaluator{}, Now: nil, Retention: 0, Logger: nil,
+		Sessions:   memSessions{m: m}, Evaluator: stubEvaluator{}, Now: nil, Retention: 0, Notifier: nil, Logger: nil,
 	}, opts...)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)

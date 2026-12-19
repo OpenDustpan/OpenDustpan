@@ -78,13 +78,17 @@ func purgeActor(t *testing.T) *profile.Actor {
 	return &profile.Actor{Principal: principal.Housekeeping(purpose), By: auditTemplate()}
 }
 
-func purgeGrants(withPurge bool) grants {
-	g := grants{"writer": {read, write}, "manager": {read, manage}, "reader": {read}}
-	if withPurge {
-		g[purgeSubject] = []identity.Action{identity.ActionProfilePurge}
-	}
+// purgeGrants are the grants of the fixture with the grant of the purge.
+func purgeGrants() grants {
+	g := noPurgeGrants()
+	g[purgeSubject] = []identity.Action{identity.ActionProfilePurge}
 
 	return g
+}
+
+// noPurgeGrants are the grants of the fixture with no grant of the purge.
+func noPurgeGrants() grants {
+	return grants{"writer": {read, write}, "manager": {read, manage}, "reader": {read}}
 }
 
 // deleteAt creates a profile, deletes it at the clock of f and returns it.
@@ -105,26 +109,22 @@ func (f purgeFixture) deleteOne(t *testing.T) profile.Profile {
 func TestPurgeRemovesExpiredProfiles(t *testing.T) {
 	t.Parallel()
 
-	f := newPurgeFixture(t, purgeGrants(true))
+	f := newPurgeFixture(t, purgeGrants())
 	p := f.deleteOne(t)
 
-	purged, denied, err := f.svc.Purge(t.Context(), purgeActor(t))
-	if err != nil || len(purged) != 0 || len(denied) != 0 {
-		t.Fatalf("Purge in the window = %v, %v, %v, want nothing purged", purged, denied, err)
+	purged, err := f.svc.Purge(t.Context(), purgeActor(t))
+	if err != nil || len(purged) != 0 {
+		t.Fatalf("Purge in the window = %v, %v, want nothing purged", purged, err)
 	}
 
 	*f.clock = f.clock.Add(time.Hour)
 
-	purged, denied, err = f.svc.Purge(t.Context(), purgeActor(t))
-	if err != nil || len(purged) != 1 || purged[0].ID != p.ID || len(denied) != 0 {
-		t.Fatalf("Purge after the window = %v, %v, %v, want %s purged", purged, denied, err, p.ID)
+	purged, err = f.svc.Purge(t.Context(), purgeActor(t))
+	if err != nil || len(purged) != 1 || purged[0].ID != p.ID {
+		t.Fatalf("Purge after the window = %v, %v, want %s purged", purged, err, p.ID)
 	}
 
-	e := lastEntryOf(t, f.fixture)
-	if e.Action != string(identity.ActionProfilePurge) || e.Subject != purgeSubject || e.ObjectID != string(p.ID) ||
-		e.Outcome != audit.OutcomeSuccess {
-		t.Errorf("purge entry = %+v, want profile:purge of %s by %s", e, p.ID, purgeSubject)
-	}
+	wantPurgeEntry(t, f, p.ID, audit.OutcomeSuccess)
 
 	_, err = f.svc.Restore(t.Context(), actor("manager"), f.ns, p.ID, "")
 	if !errors.Is(err, profile.ErrNotFound) {
@@ -138,20 +138,16 @@ func TestPurgeRemovesExpiredProfiles(t *testing.T) {
 func TestPurgeNeedsTheGrant(t *testing.T) {
 	t.Parallel()
 
-	f := newPurgeFixture(t, purgeGrants(false))
+	f := newPurgeFixture(t, noPurgeGrants())
 	p := f.deleteOne(t)
 	*f.clock = f.clock.Add(2 * time.Hour)
 
-	purged, denied, err := f.svc.Purge(t.Context(), purgeActor(t))
-	if err != nil || len(purged) != 0 || len(denied) != 1 || denied[0].ID != p.ID {
-		t.Fatalf("Purge with no grant = %v, %v, %v, want %s denied", purged, denied, err, p.ID)
+	purged, err := f.svc.Purge(t.Context(), purgeActor(t))
+	if err != nil || len(purged) != 0 {
+		t.Fatalf("Purge with no grant = %v, %v, want nothing purged", purged, err)
 	}
 
-	e := lastEntryOf(t, f.fixture)
-	if e.Action != string(identity.ActionProfilePurge) || e.Outcome != audit.OutcomeDenied ||
-		e.ObjectID != string(p.ID) || e.Subject != purgeSubject {
-		t.Errorf("denied entry = %+v, want a denied profile:purge of %s", e, p.ID)
-	}
+	wantPurgeEntry(t, f, p.ID, audit.OutcomeDenied)
 
 	page, err := f.svc.ListDeleted(t.Context(), actor("reader"), profile.DeletedFilter{
 		Namespace: f.ns, After: profile.DeletedCursor{Name: "", ID: ""}, Limit: 10,
@@ -161,10 +157,28 @@ func TestPurgeNeedsTheGrant(t *testing.T) {
 	}
 }
 
+// wantPurgeEntry checks that the newest audit entry is a profile:purge of id
+// by the principal of the purge, with outcome.
+func wantPurgeEntry(t *testing.T, f purgeFixture, id profile.ID, outcome audit.Outcome) {
+	t.Helper()
+
+	e := lastEntryOf(t, f.fixture)
+	if e.Action != string(identity.ActionProfilePurge) || e.Subject != purgeSubject || e.ObjectID != string(id) ||
+		e.Outcome != outcome {
+		t.Errorf(
+			"purge entry = %+v, want a profile:purge of %s by %s with the outcome %s",
+			e,
+			id,
+			purgeSubject,
+			outcome,
+		)
+	}
+}
+
 func TestDeleteAndRestoreNotify(t *testing.T) {
 	t.Parallel()
 
-	f := newPurgeFixture(t, purgeGrants(true))
+	f := newPurgeFixture(t, purgeGrants())
 	p := f.deleteOne(t)
 
 	if _, err := f.svc.Restore(t.Context(), actor("manager"), f.ns, p.ID, ""); err != nil {

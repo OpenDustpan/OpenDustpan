@@ -169,6 +169,5 @@ func newProfileService(in profileInputs) (*profile.Service, error) {
 		return nil, fmt.Errorf("profile service: %w", err)
 	}
 
-
 	return profiles, nil
 }

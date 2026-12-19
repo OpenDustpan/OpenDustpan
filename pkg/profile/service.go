@@ -212,8 +212,17 @@ func NewService(cfg Config, opts ...Option) (*Service, error) {
 	}
 
 	s := &Service{
-		store: cfg.Store, namespaces: cfg.Namespaces, sealer: cfg.Sealer, audit: cfg.Audit, authz: cfg.Authorizer,
-		sessions: cfg.Sessions, evaluator: cfg.Evaluator, now: now, retention: retention, notifier: cfg.Notifier, logger: logger,
+		store:      cfg.Store,
+		namespaces: cfg.Namespaces,
+		sealer:     cfg.Sealer,
+		audit:      cfg.Audit,
+		authz:      cfg.Authorizer,
+		sessions:   cfg.Sessions,
+		evaluator:  cfg.Evaluator,
+		now:        now,
+		retention:  retention,
+		notifier:   cfg.Notifier,
+		logger:     logger,
 		freshGuard: guard,
 	}
 

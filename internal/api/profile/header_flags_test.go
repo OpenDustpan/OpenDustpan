@@ -45,11 +45,7 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 		return headertest.Probe{
 			ETag: etag, Replayed: nil,
 			Send: func(headers map[string]string) headertest.Answer {
-				r := send("admin", method, target, body)
-				if method == http.MethodPatch {
-					r = r.withHeader("Content-Type", "application/merge-patch+json")
-				}
-
+				r := withPatchType(send("admin", method, target, body))
 				for k, v := range headers {
 					r = r.withHeader(k, v)
 				}
@@ -185,6 +181,16 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 			headertest.Check(t, op, scenario, headertest.Options{RefusesKey: true})
 		})
 	}
+}
+
+// withPatchType returns r with the media type of a JSON Merge Patch when r is
+// a PATCH.
+func withPatchType(r request) request {
+	if r.method != http.MethodPatch {
+		return r
+	}
+
+	return r.withHeader("Content-Type", "application/merge-patch+json")
 }
 
 // deletedBase is the collection of the deleted profiles of the fixture

@@ -1271,9 +1271,8 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		signInProviders:  bindingOf(cfg, mount.signIn),
 		kind:             newKindState(cfg), instances: newInstanceState(cfg),
 		durable:      cfg.durableStore,
-		durableOwner: durableOwner(cfg),
-		reconciler:   reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
-		profilePurger: workers.purger,
+		durableOwner: durableOwner(cfg), profilePurger: workers.purger,
+		reconciler: reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery,
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
@@ -1690,13 +1689,20 @@ func newProfileAPIs(
 		return profileAPIs{}, err
 	}
 
+	// The outbox is nil when the store of the sinks keeps none: the profile
+	// service then sends no notice and logs each one.
+	var outbox notify.Outbox
+	if ob, ok := cfg.sinks.store.(notify.Outbox); ok {
+		outbox = ob
+	}
+
 	profiles, err := newProfileHandler(profileInputs{
 		store: cfg.profiles.store, openSessions: cfg.profiles.sessions, entries: cfg.namespaceStore,
 		namespaces: svc.namespaces, sealer: svc.secrets,
 		authenticator: cfg.authenticator, authorizer: cfg.authorizer,
 		sessions: cfg.sessionCookies, policies: policies, idempotency: idem,
 		denialLimiter: cfg.denialLimiter, onFailure: onFailure, logger: cfg.logger, now: cfg.now,
-		retention: cfg.softDeleteRetention, notifier: profileNotifier(cfg), fresh: freshPolicyOf(cfg),
+		retention: cfg.softDeleteRetention, notifier: outbox, fresh: freshPolicyOf(cfg),
 	})
 	if err != nil {
 		return profileAPIs{}, err

@@ -26,14 +26,12 @@ type profilePurger struct {
 	logger   *slog.Logger
 }
 
-// profileNotifier returns the outbox of the notices of the profiles, or nil
-// when the store of the sinks keeps no outbox.
-func profileNotifier(cfg *settings) notify.Outbox {
-	if outbox, ok := cfg.sinks.store.(notify.Outbox); ok {
-		return outbox
-	}
+// noProfilePurger returns the purge that runs nothing: the server keeps no
+// profiles.
+func noProfilePurger() profilePurger {
+	var none profilePurger
 
-	return nil
+	return none
 }
 
 // newProfilePurger returns the purge of the server, or the zero value, which
@@ -41,7 +39,7 @@ func profileNotifier(cfg *settings) notify.Outbox {
 // when the purpose of the purge is not in the closed list: no purge runs
 // without its principal.
 func newProfilePurger(svc services, cfg *settings) (profilePurger, error) {
-	none := profilePurger{profiles: nil, actor: profile.Actor{Principal: identity.Principal{}, By: audit.Entry{}}, logger: nil}
+	none := noProfilePurger()
 
 	if cfg.profiles.store == nil || cfg.profiles.sessions == nil {
 		return none, nil
@@ -52,12 +50,19 @@ func newProfilePurger(svc services, cfg *settings) (profilePurger, error) {
 		return none, err
 	}
 
+	// The outbox is nil when the store of the sinks keeps none: the service
+	// then sends no notice and logs each one.
+	var outbox notify.Outbox
+	if ob, ok := cfg.sinks.store.(notify.Outbox); ok {
+		outbox = ob
+	}
+
 	profiles, err := newProfileService(profileInputs{
 		store: cfg.profiles.store, openSessions: cfg.profiles.sessions, entries: cfg.namespaceStore,
 		namespaces: svc.namespaces, sealer: svc.secrets, authenticator: cfg.authenticator,
 		authorizer: cfg.authorizer, sessions: nil, policies: nil, idempotency: nil, denialLimiter: nil,
 		onFailure: nil, logger: cfg.logger, now: cfg.now, retention: cfg.softDeleteRetention,
-		notifier: profileNotifier(cfg), fresh: freshPolicyOf(cfg),
+		notifier: outbox, fresh: freshPolicyOf(cfg),
 	})
 	if err != nil {
 		return none, fmt.Errorf("profile purge: %w", err)
@@ -115,13 +120,11 @@ func (s *Server) profilePurgeKind() []durable.KindSpec {
 }
 
 // profilePurgeResult is what one run of the purge did. The durable step of
-// the schedule stores it, in JSON, as its output.
+// the schedule stores it, in JSON, as its output. The audit log holds an
+// entry for each purge and for each denied purge.
 type profilePurgeResult struct {
 	// Purged holds the ID of each profile that the run purged.
 	Purged []string `json:"purged"`
-	// Denied holds the ID of each profile that the run kept because the
-	// principal of the run may not purge in its namespace.
-	Denied []string `json:"denied"`
 }
 
 func profileIDs(ds []profile.Deleted) []string {
@@ -137,11 +140,11 @@ func profileIDs(ds []profile.Deleted) []string {
 func (p *profilePurger) run(ctx context.Context) ([]byte, error) {
 	actor := p.actor
 
-	purged, denied, err := p.profiles.Purge(ctx, &actor)
-	res := profilePurgeResult{Purged: profileIDs(purged), Denied: profileIDs(denied)}
+	purged, err := p.profiles.Purge(ctx, &actor)
+	res := profilePurgeResult{Purged: profileIDs(purged)}
 
 	attrs := []slog.Attr{
-		slog.Int("purged", len(res.Purged)), slog.Int("denied", len(res.Denied)),
+		slog.Int("purged", len(res.Purged)),
 		slog.String("principal", actor.Principal.Subject), slog.String("action", string(identity.ActionProfilePurge)),
 	}
 

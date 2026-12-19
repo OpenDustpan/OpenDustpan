@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
@@ -42,18 +43,20 @@ type noticeOutbox interface {
 // profile:purge. A profile that a restore took back before the purge is not
 // an error. Each purge needs profile:purge on the namespace of the profile:
 // a refusal writes an audit entry with the outcome denied and keeps the
-// profile. It returns the profiles that it purged and the profiles that the
-// authorizer kept, and an error when a read or a purge failed. The next run
-// tries a failed profile again.
-func (s *Service) Purge(ctx context.Context, by *Actor) (purged, denied []Deleted, err error) {
+// profile. It returns the profiles that it purged, and an error when a read
+// or a purge failed. The next run tries a failed or denied profile again.
+func (s *Service) Purge(ctx context.Context, by *Actor) ([]Deleted, error) {
 	now := s.now().UTC()
 
 	due, err := s.store.Expired(ctx, now, MaxPurgePage)
 	if err != nil {
-		return nil, nil, fmt.Errorf("list expired profiles: %w", err)
+		return nil, fmt.Errorf("list expired profiles: %w", err)
 	}
 
-	var errs []error
+	var (
+		purged []Deleted
+		errs   []error
+	)
 
 	for i := range due {
 		purgeErr := s.purgeOne(ctx, by, &due[i], now)
@@ -61,16 +64,15 @@ func (s *Service) Purge(ctx context.Context, by *Actor) (purged, denied []Delete
 		switch {
 		case purgeErr == nil:
 			purged = append(purged, due[i])
-		case errors.Is(purgeErr, errPurgeDenied):
-			denied = append(denied, due[i])
-		case errors.Is(purgeErr, ErrNotFound):
-			// A restore took the profile back after the read.
+		case errors.Is(purgeErr, errPurgeDenied), errors.Is(purgeErr, ErrNotFound):
+			// The entry of the denial is in the audit log. A not found profile
+			// is one that a restore took back after the read.
 		default:
 			errs = append(errs, purgeErr)
 		}
 	}
 
-	return purged, denied, errors.Join(errs...)
+	return purged, errors.Join(errs...)
 }
 
 // errPurgeDenied marks a purge that the authorizer refused. Purge counts it
@@ -86,13 +88,13 @@ func (s *Service) purgeOne(ctx context.Context, by *Actor, d *Deleted, now time.
 
 	e := s.entry(by, record{
 		ns: d.Namespace, action: identity.ActionProfilePurge, id: d.ID, name: d.Name, rev: 0,
-		kind: audit.KindChange, reason: "the recovery window ended at " + d.PurgeAfter.UTC().Format(time.RFC3339),
+		kind: audit.KindChange, reason: "the retention period ended at " + d.PurgeAfter.UTC().Format(time.RFC3339),
 	})
 
 	// Each purge needs the stored grant of its namespace: a revoke stops the
 	// purge of that namespace only. An error of the authorizer denies too.
-	if authErr := s.authz.Authorize(ctx, by.Principal, identity.ActionProfilePurge,
-		identity.NamespaceObject(d.Namespace)); authErr != nil {
+	authErr := s.authz.Authorize(ctx, by.Principal, identity.ActionProfilePurge, identity.NamespaceObject(d.Namespace))
+	if authErr != nil {
 		e.Kind, e.Outcome = audit.KindSecurity, audit.OutcomeDenied
 		e.Reason = "denied: " + by.Principal.Subject + " may not " + string(identity.ActionProfilePurge)
 
@@ -140,9 +142,7 @@ func (s *Service) notifyChange(ctx context.Context, a *Actor, n notice) {
 	at := s.now().UTC()
 	attrs := map[string]string{"namespace": ns.Name.String(), "profile": string(n.p.Name), "profile-id": string(n.p.ID)}
 
-	for k, v := range n.attrs {
-		attrs[k] = v
-	}
+	maps.Copy(attrs, n.attrs)
 
 	note := notify.Notification{
 		ID: ident.NewID(notify.IDPrefix), Type: n.typ, Scope: notify.NewNamespaceScope(ns.ID, ns.Name),

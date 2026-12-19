@@ -35,7 +35,7 @@ func newLifecycleFixture(t *testing.T, retention time.Duration, wrap func(*mem) 
 			"manager": {read, manage},
 		},
 		Sessions: memSessions{m: f.m}, Evaluator: stubEvaluator{}, Now: lifecycleNow, Logger: nil,
-		Retention: retention,
+		Retention: retention, Notifier: nil,
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -285,7 +285,7 @@ func TestNewServiceRefusesANegativeRetention(t *testing.T) {
 	_, err := profile.NewService(profile.Config{
 		Store: m, Namespaces: memNamespaces{m: m}, Sealer: scopedSealer{}, Audit: memAudit{m: m},
 		Authorizer: grants{}, Sessions: memSessions{m: m}, Evaluator: stubEvaluator{}, Now: nil, Logger: nil,
-		Retention: -time.Hour,
+		Retention: -time.Hour, Notifier: nil,
 	})
 	if !errors.Is(err, profile.ErrInvalid) {
 		t.Errorf("NewService error = %v, want ErrInvalid", err)
