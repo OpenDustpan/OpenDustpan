@@ -189,6 +189,11 @@ type Limiter struct {
 	nets      int
 	overflow  slot
 	lastSweep time.Time
+	// held holds the counts that a caller gave back with Hold. It never holds
+	// more than maxKeys items. heldOverflow counts the denials of the items
+	// that did not fit.
+	held         []Pending
+	heldOverflow int
 }
 
 // New returns a Limiter.
@@ -208,6 +213,9 @@ func New(cfg Config) *Limiter {
 		lastSweep: time.Time{},
 		maxSingle: 0,
 		maxNet:    0,
+		held:      nil,
+
+		heldOverflow: 0,
 	}
 
 	if l.window <= 0 {
@@ -419,6 +427,26 @@ func isAggregate(key Key) bool {
 	return key == aggregateKey(key.Principal)
 }
 
+// Hold gives back the counts of pending that the caller could not write, for
+// example because the audit store failed. The Limiter keeps them, and the next
+// sweep or Drain returns them again, so no count is lost. Hold keeps at most
+// MaxKeys items; the counts of the items beyond that join one overflow count.
+func (l *Limiter) Hold(pending []Pending) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	for _, p := range pending {
+		switch {
+		case p.Suppressed <= 0:
+			continue
+		case p.Overflow, len(l.held) >= l.maxKeys:
+			l.heldOverflow += p.Suppressed
+		default:
+			l.held = append(l.held, p)
+		}
+	}
+}
+
 // Drain removes every key and returns the counts that no entry carries yet, with
 // no bound on their number except MaxKeys. The server calls it once at
 // shutdown, so that a count is not lost. The Limiter is empty afterward.
@@ -426,7 +454,7 @@ func (l *Limiter) Drain() []Pending {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	var out []Pending
+	out := l.held
 
 	for k, s := range l.keys {
 		if s.suppressed > 0 {
@@ -434,12 +462,14 @@ func (l *Limiter) Drain() []Pending {
 		}
 	}
 
-	if l.overflow.suppressed > 0 {
+	if overflow := l.overflow.suppressed + l.heldOverflow; overflow > 0 {
 		out = append(out, Pending{
 			Key:        noKey(),
-			Suppressed: l.overflow.suppressed, Overflow: true, Network: "", First: "",
+			Suppressed: overflow, Overflow: true, Network: "", First: "",
 		})
 	}
+
+	l.held, l.heldOverflow = nil, 0
 
 	l.keys = make(map[Key]*slot)
 	l.perCount = make(map[string]int)
@@ -455,6 +485,26 @@ func (l *Limiter) Len() int {
 	defer l.mu.Unlock()
 
 	return len(l.keys)
+}
+
+// takeHeld removes up to room held counts and returns them. The overflow count
+// of the held items comes last, when there is room for it. It reports whether
+// it took all of them. The caller holds l.mu.
+func (l *Limiter) takeHeld(room int) ([]Pending, bool) {
+	n := min(room, len(l.held))
+	out := append([]Pending(nil), l.held[:n]...)
+	l.held = l.held[n:]
+
+	if l.heldOverflow > 0 && len(out) < room {
+		out = append(out, Pending{Key: noKey(), Suppressed: l.heldOverflow, Overflow: true, Network: "", First: ""})
+		l.heldOverflow = 0
+	}
+
+	if len(l.held) == 0 {
+		l.held = nil
+	}
+
+	return out, len(l.held) == 0 && l.heldOverflow == 0
 }
 
 // overflowDecision counts a denial in the aggregate of all principals. The
@@ -517,9 +567,8 @@ func (l *Limiter) sweep(now time.Time, current Key) []Pending {
 		return nil
 	}
 
-	var out []Pending
-
-	complete := true
+	// The counts that a caller gave back go out first.
+	out, complete := l.takeHeld(l.maxFlush)
 
 	for k, s := range l.keys {
 		// The key of this denial is not flushed: Allow carries its count in the
