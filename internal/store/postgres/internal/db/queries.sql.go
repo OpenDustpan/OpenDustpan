@@ -872,6 +872,29 @@ func (q *Queries) CallerGrants(ctx context.Context, arg CallerGrantsParams) ([]C
 	return items, nil
 }
 
+const cancelAgentPendingProbes = `-- name: CancelAgentPendingProbes :exec
+UPDATE agent_probes SET state = 'canceled'
+WHERE state = 'pending' AND document_hash <> ''
+`
+
+func (q *Queries) CancelAgentPendingProbes(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, cancelAgentPendingProbes)
+	return err
+}
+
+const cancelAgentProbe = `-- name: CancelAgentProbe :execrows
+UPDATE agent_probes SET state = 'canceled'
+WHERE probe_id = $1 AND state = 'pending'
+`
+
+func (q *Queries) CancelAgentProbe(ctx context.Context, probeID string) (int64, error) {
+	result, err := q.db.Exec(ctx, cancelAgentProbe, probeID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const cancelDurableOperation = `-- name: CancelDurableOperation :exec
 UPDATE durable_operations
 SET state = $1::text, cancel_requested = $2::boolean,
@@ -7486,6 +7509,23 @@ func (q *Queries) GetAgentConnectionPending(ctx context.Context, probeID string)
 	return i, err
 }
 
+const getAgentProbe = `-- name: GetAgentProbe :one
+SELECT probe_id, started_at_ms, document_hash, state FROM agent_probes
+WHERE probe_id = $1
+`
+
+func (q *Queries) GetAgentProbe(ctx context.Context, probeID string) (AgentProbe, error) {
+	row := q.db.QueryRow(ctx, getAgentProbe, probeID)
+	var i AgentProbe
+	err := row.Scan(
+		&i.ProbeID,
+		&i.StartedAtMs,
+		&i.DocumentHash,
+		&i.State,
+	)
+	return i, err
+}
+
 const getAgentRecord = `-- name: GetAgentRecord :one
 SELECT principal_id, fallback_group_id, creator_id, created_at_ms FROM agent_record
 WHERE principal_id = $1
@@ -14006,6 +14046,26 @@ func (q *Queries) InsertAgentEgressAllowlistRule(ctx context.Context, arg Insert
 	return err
 }
 
+const insertAgentProbe = `-- name: InsertAgentProbe :execrows
+INSERT INTO agent_probes (probe_id, started_at_ms, document_hash, state)
+VALUES ($1, $2, $3, 'pending')
+ON CONFLICT (probe_id) DO NOTHING
+`
+
+type InsertAgentProbeParams struct {
+	ProbeID      string
+	StartedAtMs  int64
+	DocumentHash string
+}
+
+func (q *Queries) InsertAgentProbe(ctx context.Context, arg InsertAgentProbeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertAgentProbe, arg.ProbeID, arg.StartedAtMs, arg.DocumentHash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertAgentSecretRef = `-- name: InsertAgentSecretRef :exec
 INSERT INTO agent_secret_refs (ref, secret)
 VALUES ($1, $2)
@@ -17470,6 +17530,56 @@ func (q *Queries) ListAgentEgressAllowlistRules(ctx context.Context) ([]ListAgen
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAgentPendingProbes = `-- name: ListAgentPendingProbes :many
+SELECT probe_id FROM agent_probes
+WHERE state = 'pending' AND document_hash <> ''
+`
+
+func (q *Queries) ListAgentPendingProbes(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listAgentPendingProbes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var probe_id string
+		if err := rows.Scan(&probe_id); err != nil {
+			return nil, err
+		}
+		items = append(items, probe_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAgentProbeStarts = `-- name: ListAgentProbeStarts :many
+SELECT started_at_ms FROM agent_probes
+WHERE started_at_ms > $1 ORDER BY started_at_ms DESC LIMIT 6
+`
+
+func (q *Queries) ListAgentProbeStarts(ctx context.Context, startedAtMs int64) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listAgentProbeStarts, startedAtMs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var started_at_ms int64
+		if err := rows.Scan(&started_at_ms); err != nil {
+			return nil, err
+		}
+		items = append(items, started_at_ms)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
