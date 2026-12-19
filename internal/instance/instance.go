@@ -1,7 +1,7 @@
 // Package instance names one server process. Each start makes a new instance
 // ID. The server logs it once and uses it as the subject of the audit entries
 // that the process writes on its own: the start entry and the entry of a
-// reload of the configuration file (ADR 63 decisions 9 and 10). The leases and
+// reload of the configuration file. The leases and
 // the claims of the process hold the instance ID too, so two live processes
 // never share a holder.
 //
