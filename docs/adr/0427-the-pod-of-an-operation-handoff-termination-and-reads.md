@@ -1,4 +1,4 @@
-# 426. The pod of an operation: the handoff, the evidence of termination and the size of a read
+# 427. The pod of an operation: the handoff, the evidence of termination and the size of a read
 
 Status: accepted · 2026-12-18. Records decisions of the project owner of 18 December 2026 on the three open questions of the operation-job change of [RFC 145](../rfc/0145-one-environment-per-operation.md).
 
