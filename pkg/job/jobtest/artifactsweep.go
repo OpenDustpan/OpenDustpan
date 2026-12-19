@@ -25,10 +25,8 @@ type ArtifactSweepHarness struct {
 
 	// Names is the job.ArtifactKeyStore under test.
 	Names job.ArtifactKeyStore
-	// Cursors is the job.ArtifactSweepCursorStore under test.
-	Cursors job.ArtifactSweepCursorStore
 	// DamageCursor stores a place of the walk that is not a job ID, past the
-	// check of Cursors, as a damaged row or a restored row of another version
+	// check of Names, as a damaged row or a restored row of another version
 	// would hold it.
 	DamageCursor func(t *testing.T)
 	// Clock reads the clock of the database.
@@ -131,7 +129,7 @@ func newSweeper(
 	}
 
 	s, err := job.NewArtifactSweeper(job.ArtifactSweeperConfig{
-		Jobs: h.Jobs, Names: h.Names, Cursors: h.Cursors, Blobs: artifacts, Namespaces: h.Namespaces, Guard: g,
+		Jobs: h.Jobs, Names: h.Names, Blobs: artifacts, Namespaces: h.Namespaces, Guard: g,
 		Clock: aheadClock{inner: h.Clock, ahead: ahead}, Operations: h.Durable, Audit: h.Audit,
 		Principal: HousekeepingPrincipal(t, "artifact-sweep"), Authorizer: AllowAll{}, Logger: nil,
 		Now: func() time.Time { return clk.Now().Add(ahead) }, OnDeleteWait: nil,
@@ -605,7 +603,6 @@ func tappedSweeper(
 	s, err := job.NewArtifactSweeper(job.ArtifactSweeperConfig{
 		Jobs:         h.Jobs,
 		Names:        h.Names,
-		Cursors:      h.Cursors,
 		Blobs:        artifacts,
 		Namespaces:   h.Namespaces,
 		Guard:        newGuardSwitch(clk),

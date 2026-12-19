@@ -2,7 +2,7 @@
 
 The walk is one more pass of `ArtifactSweeper.run`, with the filter of all jobs and `After` set to the stored place. `sweepPass` returns the ID of the last job of its last page when it stopped at the page cap, and "" when it reached the end of the list. The first two passes turn a non-empty value into `Capped`. The walk stores it.
 
-The place is one row of `job_artifact_sweep_cursor (id = 1, after_job_id, updated_at_ms)`. The write runs in the minimum-version transaction of the store, as the writes of other housekeeping state do, so a worker of an old binary cannot write it.
+The place is behind two methods of `job.ArtifactKeyStore`, the port that the sweep already reads the names through. The job store of each SQL adapter forwards them to its Runner, and fails closed with `job.ErrUnsupported` for a Runner that keeps no place. The place is one row of `job_artifact_sweep_cursor (id = 1, after_job_id, updated_at_ms)`. The write runs in the minimum-version transaction of the store, as the writes of other housekeeping state do, so a worker of an old binary cannot write it.
 
 ## Bug class
 

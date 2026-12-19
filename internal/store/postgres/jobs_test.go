@@ -726,7 +726,7 @@ func TestArtifactSweepConformance(t *testing.T) {
 		r := newRecorderHarness(t, base)
 
 		return jobtest.ArtifactSweepHarness{
-			RecorderHarness: r.h, Names: r.names, Cursors: r.store, Clock: r.store, Audit: r.store,
+			RecorderHarness: r.h, Names: r.names, Clock: r.store, Audit: r.store,
 			DamageCursor: func(t *testing.T) {
 				t.Helper()
 

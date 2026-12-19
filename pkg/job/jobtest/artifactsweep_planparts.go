@@ -202,7 +202,6 @@ func newSweeperOver(
 	s, err := job.NewArtifactSweeper(job.ArtifactSweeperConfig{
 		Jobs:         h.Jobs,
 		Names:        h.Names,
-		Cursors:      h.Cursors,
 		Blobs:        artifacts,
 		Namespaces:   h.Namespaces,
 		Guard:        newGuardSwitch(clk),

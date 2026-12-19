@@ -18,7 +18,7 @@ Evidence: `pkg/job/artifactsweep.go` on main: `maxArtifactSweepPages = 10`, `art
 ## What Changes
 
 - The sweep gets a third pass, the walk: all jobs, newest first, at most 10 pages of 200 in one run. The walk starts after the place that the walk of the run before stored, and stores the ID of the last job that it read. When it reaches the oldest job, it stores no place, so the next walk starts at the newest job.
-- A new port, `job.ArtifactSweepCursorStore`, keeps the place in a one-row table `job_artifact_sweep_cursor` on SQLite and PostgreSQL. The store refuses a place that is not a job ID, and reads a stored value that is not a job ID as `job.ErrDamaged`. The sweep starts the walk at the newest job for a damaged place and records the reason.
+- The port `job.ArtifactKeyStore` gets two methods, `ArtifactSweepCursor` and `SetArtifactSweepCursor`. SQLite and PostgreSQL keep the place in a one-row table `job_artifact_sweep_cursor`. The methods go on the existing port, not a new one, so the SDK surface gets no new type that pkg/dustpan cannot reach. The store refuses a place that is not a job ID, and reads a stored value that is not a job ID as `job.ErrDamaged`. The sweep starts the walk at the newest job for a damaged place and records the reason.
 - The step output of each run gives `walkFrom`, `walkNext` and `walkRestarted`. The audit entry of a run that swept names the two places.
 - A backup leaves the table out and a restore empties it: the place is a hint, not state.
 - The docs page `docs/reference/write-attempts.md` describes the walk.
@@ -37,7 +37,7 @@ Upgrade path: none. No tag shipped the sweep without the walk.
 
 - An internal test lists 4,003 jobs over four runs. Each walk reads at most 2,000 jobs, starts at the place of the run before, and the third walk stores no place.
 - A hostile table gives the walk a place that is not a job ID. The walk starts at the newest job and gives the reason.
-- The conformance suite of `job.ArtifactSweepCursorStore` runs on the memory store, SQLite and PostgreSQL: read back, refusal of a bad place, a damaged row, the walk from a stored place and a damaged place.
+- The conformance suite of `job.ArtifactKeyStore` runs on the memory store, SQLite and PostgreSQL: read back, refusal of a bad place, a damaged row, the walk from a stored place and a damaged place.
 
 ## Open questions
 

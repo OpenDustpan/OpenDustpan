@@ -8,8 +8,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
-// sweepCursorCases are the cases of job.ArtifactSweepCursorStore and of the
-// walk of the sweep over it.
+// sweepCursorCases are the cases of the place of the walk of
+// job.ArtifactKeyStore and of the walk of the sweep over it.
 func sweepCursorCases() []artifactSweepCase {
 	return []artifactSweepCase{
 		{"cursor: a new store has no place, and a stored place reads back", testCursorReadsBack},
@@ -25,7 +25,7 @@ func sweepCursorCases() []artifactSweepCase {
 func requirePlace(t *testing.T, h ArtifactSweepHarness, want job.ID) {
 	t.Helper()
 
-	got, err := h.Cursors.ArtifactSweepCursor(t.Context())
+	got, err := h.Names.ArtifactSweepCursor(t.Context())
 	if err != nil || got != want {
 		t.Fatalf("ArtifactSweepCursor = %q, %v; want %q", got, err, want)
 	}
@@ -37,7 +37,7 @@ func testCursorReadsBack(t *testing.T, h ArtifactSweepHarness) {
 	requirePlace(t, h, "")
 
 	for _, place := range []job.ID{"job-0a1", "job-0b2-x", ""} {
-		if err := h.Cursors.SetArtifactSweepCursor(t.Context(), place); err != nil {
+		if err := h.Names.SetArtifactSweepCursor(t.Context(), place); err != nil {
 			t.Fatalf("SetArtifactSweepCursor(%q) = %v", place, err)
 		}
 
@@ -55,12 +55,12 @@ func testCursorRefusesBadPlace(t *testing.T, h ArtifactSweepHarness) {
 
 	const kept job.ID = "job-kept"
 
-	if err := h.Cursors.SetArtifactSweepCursor(t.Context(), kept); err != nil {
+	if err := h.Names.SetArtifactSweepCursor(t.Context(), kept); err != nil {
 		t.Fatalf("SetArtifactSweepCursor = %v", err)
 	}
 
 	for _, bad := range badPlaces() {
-		if err := h.Cursors.SetArtifactSweepCursor(t.Context(), bad); !errors.Is(err, job.ErrInvalid) {
+		if err := h.Names.SetArtifactSweepCursor(t.Context(), bad); !errors.Is(err, job.ErrInvalid) {
 			t.Errorf("SetArtifactSweepCursor(%q) = %v, want ErrInvalid", bad, err)
 		}
 
@@ -73,13 +73,13 @@ func testCursorDamaged(t *testing.T, h ArtifactSweepHarness) {
 
 	h.DamageCursor(t)
 
-	got, err := h.Cursors.ArtifactSweepCursor(t.Context())
+	got, err := h.Names.ArtifactSweepCursor(t.Context())
 	if !errors.Is(err, job.ErrDamaged) || got != "" {
 		t.Fatalf("ArtifactSweepCursor = %q, %v; want ErrDamaged and no place", got, err)
 	}
 
 	// A new place replaces the damaged value.
-	if err := h.Cursors.SetArtifactSweepCursor(t.Context(), ""); err != nil {
+	if err := h.Names.SetArtifactSweepCursor(t.Context(), ""); err != nil {
 		t.Fatalf("SetArtifactSweepCursor = %v", err)
 	}
 
@@ -103,7 +103,7 @@ func testSweepWalkFromPlace(t *testing.T, h ArtifactSweepHarness) {
 
 	// The log job is the newest job. The walk starts after it, so it reads
 	// the plan job only, then reaches the end of the list.
-	if err := h.Cursors.SetArtifactSweepCursor(t.Context(), fx.a.Claim.Job); err != nil {
+	if err := h.Names.SetArtifactSweepCursor(t.Context(), fx.a.Claim.Job); err != nil {
 		t.Fatalf("SetArtifactSweepCursor = %v", err)
 	}
 
@@ -148,7 +148,7 @@ func testSweepWalkDamagedPlace(t *testing.T, h ArtifactSweepHarness) {
 // lyingCursors gives a place that is not a job ID, as if the check of the
 // store failed, and stores each place in the store under test.
 type lyingCursors struct {
-	job.ArtifactSweepCursorStore
+	job.ArtifactKeyStore
 
 	place job.ID
 }
@@ -165,7 +165,7 @@ func testSweepWalkBadPlace(t *testing.T, h ArtifactSweepHarness) {
 
 	for _, bad := range badPlaces() {
 		lying := h
-		lying.Cursors = lyingCursors{ArtifactSweepCursorStore: h.Cursors, place: bad}
+		lying.Names = lyingCursors{ArtifactKeyStore: h.Names, place: bad}
 
 		res, err := newSweeper(t, lying, clk, newGuardSwitch(clk), sweepAfter).Sweep(t.Context())
 		if err != nil || res.WalkRestarted == "" || res.WalkFrom != "" || res.Jobs != sweptAllThree {

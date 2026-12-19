@@ -837,11 +837,19 @@ func TestMemArtifactSweep(t *testing.T) {
 		cursors := &memCursor{mu: sync.Mutex{}, place: ""}
 
 		return jobtest.ArtifactSweepHarness{
-			RecorderHarness: buildRecorderHarness(t, db, newMemKeyIndex(db), blobs), Names: db, Cursors: cursors,
-			DamageCursor: cursors.damage,
-			Clock:        machineClock{}, Audit: &memServerAudit{mu: sync.Mutex{}, entries: nil},
+			RecorderHarness: buildRecorderHarness(t, db, newMemKeyIndex(db), blobs),
+			Names:           memNames{memDB: db, memCursor: cursors},
+			DamageCursor:    cursors.damage,
+			Clock:           machineClock{}, Audit: &memServerAudit{mu: sync.Mutex{}, entries: nil},
 		}
 	})
+}
+
+// memNames is the job.ArtifactKeyStore of the memory store: the names of the
+// rows of memDB and the place of the walk of memCursor.
+type memNames struct {
+	*memDB
+	*memCursor
 }
 
 // memCursor keeps the place of the walk of the sweep, as a row of a SQL store
@@ -851,7 +859,7 @@ type memCursor struct {
 	place string
 }
 
-// ArtifactSweepCursor implements job.ArtifactSweepCursorStore.
+// ArtifactSweepCursor implements job.ArtifactKeyStore.
 func (c *memCursor) ArtifactSweepCursor(context.Context) (job.ID, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -863,7 +871,7 @@ func (c *memCursor) ArtifactSweepCursor(context.Context) (job.ID, error) {
 	return job.ID(c.place), nil
 }
 
-// SetArtifactSweepCursor implements job.ArtifactSweepCursorStore.
+// SetArtifactSweepCursor implements job.ArtifactKeyStore.
 func (c *memCursor) SetArtifactSweepCursor(_ context.Context, after job.ID) error {
 	if after != "" && !job.ValidID(after) {
 		return fmt.Errorf("%w: the place of the walk is not a job ID", job.ErrInvalid)

@@ -78,7 +78,8 @@ type ArtifactNames struct {
 }
 
 // ArtifactKeyStore reads what the rows of a job name in the blob store, for
-// the sweep of its artifact blobs. Each SQL store adapter implements it and
+// the sweep of its artifact blobs, and keeps the place of the walk of the
+// sweep between two runs. Each SQL store adapter implements it and
 // runs the conformance suite in package jobtest.
 type ArtifactKeyStore interface {
 	// ArtifactNames returns the names of the job id of the namespace ns. It
@@ -86,18 +87,12 @@ type ArtifactKeyStore interface {
 	// namespace, so the sweep never reads an empty set for a job that it
 	// cannot find.
 	ArtifactNames(ctx context.Context, ns namespace.Name, id ID) (ArtifactNames, error)
-}
-
-// ArtifactSweepCursorStore keeps the place of the walk of the artifact sweep
-// between two runs: the ID of the last job that the walk read. Each run reads
-// at most maxArtifactSweepPages pages of jobs in the walk, from that place, so
-// the walk reaches each job in the store over a number of runs, also a job
-// that ended before the first run of the sweep. Each SQL store adapter
-// implements it and runs the conformance suite in package jobtest.
-type ArtifactSweepCursorStore interface {
-	// ArtifactSweepCursor returns the stored place of the walk, and "" when
+	// ArtifactSweepCursor returns the stored place of the walk of the sweep:
+	// the ID of the last job that the walk of a run read. It returns "" when
 	// none is stored: the walk then starts at the newest job. It returns
-	// ErrDamaged, wrapped, for a stored value that is not a job ID.
+	// ErrDamaged, wrapped, for a stored value that is not a job ID. Each run
+	// reads at most maxArtifactSweepPages pages of jobs in the walk, from that
+	// place, so the walk reaches each job over a number of runs.
 	ArtifactSweepCursor(ctx context.Context) (ID, error)
 	// SetArtifactSweepCursor stores after as the place of the walk. An empty
 	// after removes the place, so the next walk starts at the newest job. It
@@ -126,8 +121,6 @@ type ArtifactSweeperConfig struct {
 	Jobs Store
 	// Names reads the blob keys that the rows of a job name.
 	Names ArtifactKeyStore
-	// Cursors keeps the place of the walk between two runs.
-	Cursors ArtifactSweepCursorStore
 	// Blobs lists and deletes the artifact blobs.
 	Blobs *ArtifactBlobs
 	// Namespaces gives the ID of the namespace of a job.
@@ -242,7 +235,6 @@ func (r *ArtifactSweepResult) merge(one *ArtifactSweepResult) {
 type ArtifactSweeper struct {
 	jobs         Store
 	names        ArtifactKeyStore
-	cursors      ArtifactSweepCursorStore
 	blobs        *ArtifactBlobs
 	namespaces   NamespaceReader
 	guard        blobguard.Leases
@@ -264,8 +256,6 @@ func checkSweeperPorts(cfg *ArtifactSweeperConfig) error {
 		return fmt.Errorf("%w: job store", ErrInvalid)
 	case cfg.Names == nil:
 		return fmt.Errorf("%w: artifact key store", ErrInvalid)
-	case cfg.Cursors == nil:
-		return fmt.Errorf("%w: artifact sweep cursor store", ErrInvalid)
 	case cfg.Blobs == nil:
 		return fmt.Errorf("%w: artifact blobs", ErrInvalid)
 	case cfg.Namespaces == nil:
@@ -306,7 +296,6 @@ func NewArtifactSweeper(cfg ArtifactSweeperConfig) (*ArtifactSweeper, error) {
 	return &ArtifactSweeper{
 		jobs:         cfg.Jobs,
 		names:        cfg.Names,
-		cursors:      cfg.Cursors,
 		blobs:        cfg.Blobs,
 		namespaces:   cfg.Namespaces,
 		guard:        cfg.Guard,
@@ -490,7 +479,7 @@ func heldOrError(res *ArtifactSweepResult, err error) error {
 // reads an empty page, so the walk ends and the next walk starts at the
 // newest job. A held run stores no new place.
 func (s *ArtifactSweeper) walk(ctx context.Context, now time.Time, res *ArtifactSweepResult) error {
-	from, err := s.cursors.ArtifactSweepCursor(ctx)
+	from, err := s.names.ArtifactSweepCursor(ctx)
 
 	switch {
 	case errors.Is(err, ErrDamaged):
@@ -521,7 +510,7 @@ func (s *ArtifactSweeper) walk(ctx context.Context, now time.Time, res *Artifact
 		return err
 	}
 
-	if err = s.cursors.SetArtifactSweepCursor(ctx, next); err != nil {
+	if err = s.names.SetArtifactSweepCursor(ctx, next); err != nil {
 		return fmt.Errorf("store the place of the walk: %w", err)
 	}
 

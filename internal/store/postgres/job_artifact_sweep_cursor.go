@@ -7,13 +7,24 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
-var _ job.ArtifactSweepCursorStore = (*Store)(nil)
+var _ jobstore.SweepCursors = jobRunner{s: nil}
 
-// ArtifactSweepCursor implements job.ArtifactSweepCursorStore. No row reads no
+// ArtifactSweepCursor implements jobstore.SweepCursors for the job store.
+func (r jobRunner) ArtifactSweepCursor(ctx context.Context) (job.ID, error) {
+	return r.s.ArtifactSweepCursor(ctx)
+}
+
+// SetArtifactSweepCursor implements jobstore.SweepCursors for the job store.
+func (r jobRunner) SetArtifactSweepCursor(ctx context.Context, after job.ID) error {
+	return r.s.SetArtifactSweepCursor(ctx, after)
+}
+
+// ArtifactSweepCursor keeps the place of the walk of the job artifact sweep. No row reads no
 // place. A stored value that is not a job ID is job.ErrDamaged: the row is
 // untrusted, as a restored row of another version or a damaged row can hold
 // any text.
@@ -37,7 +48,7 @@ func (s *Store) ArtifactSweepCursor(ctx context.Context) (job.ID, error) {
 	return job.ID(after), nil
 }
 
-// SetArtifactSweepCursor implements job.ArtifactSweepCursorStore. It refuses a
+// SetArtifactSweepCursor keeps the place of the walk of the job artifact sweep. It refuses a
 // value that is not empty and not a job ID, and stores nothing then.
 func (s *Store) SetArtifactSweepCursor(ctx context.Context, after job.ID) error {
 	if after != "" && !job.ValidID(after) {

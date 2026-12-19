@@ -176,6 +176,16 @@ func (s sweepNames) ArtifactNames(context.Context, namespace.Name, job.ID) (job.
 	return s.names, s.err
 }
 
+// ArtifactSweepCursor reads no place, so each walk starts at the newest job.
+func (sweepNames) ArtifactSweepCursor(context.Context) (job.ID, error) {
+	return "", nil
+}
+
+// SetArtifactSweepCursor keeps no place.
+func (sweepNames) SetArtifactSweepCursor(context.Context, job.ID) error {
+	return nil
+}
+
 // storedPlanNames returns the names of a job with the stored plan pln-1,
 // which names both parts, and no chunk.
 func storedPlanNames() job.ArtifactNames {
@@ -238,28 +248,6 @@ func (sweepNamespaces) GetNamespace(_ context.Context, name namespace.Name) (nam
 		ID: sweepNS, CreatedAt: time.Time{}, Name: name, PrimaryInstallation: "", FailoverVersion: 1,
 		Overrides: namespace.Overrides{Forced: false, Unlocked: false},
 	}, nil
-}
-
-// memPlace keeps the place of the walk of the sweep in memory.
-type memPlace struct {
-	mu    sync.Mutex
-	place job.ID
-}
-
-func (m *memPlace) ArtifactSweepCursor(context.Context) (job.ID, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	return m.place, nil
-}
-
-func (m *memPlace) SetArtifactSweepCursor(_ context.Context, after job.ID) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	m.place = after
-
-	return nil
 }
 
 // listedJobs is a job store that answers List with one job and records each
@@ -474,7 +462,6 @@ func newSweepRigWith(t *testing.T, setup sweepSetup, p identity.Principal, authz
 	r.s, err = job.NewArtifactSweeper(job.ArtifactSweeperConfig{
 		Jobs:         jobStore,
 		Names:        setup.names,
-		Cursors:      &memPlace{mu: sync.Mutex{}, place: ""},
 		Blobs:        b,
 		Namespaces:   sweepNamespaces{},
 		Guard:        guard,
@@ -804,7 +791,6 @@ func TestNewArtifactSweeperNeedsItsPorts(t *testing.T) {
 	full := job.ArtifactSweeperConfig{
 		Jobs:         &listedJobs{Store: nil, j: sweepJobOf(t), mu: sync.Mutex{}, filters: nil, full: false},
 		Names:        sweepNames{names: job.ArtifactNames{Plans: nil, Parts: nil, ChunkKeys: nil}, err: nil},
-		Cursors:      &memPlace{mu: sync.Mutex{}, place: ""},
 		Blobs:        b,
 		Namespaces:   sweepNamespaces{},
 		Guard:        blobguardtest.NewLeases(leaseNow),
@@ -821,7 +807,6 @@ func TestNewArtifactSweeperNeedsItsPorts(t *testing.T) {
 	for name, edit := range map[string]func(c *job.ArtifactSweeperConfig){
 		"jobs":       func(c *job.ArtifactSweeperConfig) { c.Jobs = nil },
 		"names":      func(c *job.ArtifactSweeperConfig) { c.Names = nil },
-		"cursors":    func(c *job.ArtifactSweeperConfig) { c.Cursors = nil },
 		"blobs":      func(c *job.ArtifactSweeperConfig) { c.Blobs = nil },
 		"namespaces": func(c *job.ArtifactSweeperConfig) { c.Namespaces = nil },
 		"guard":      func(c *job.ArtifactSweeperConfig) { c.Guard = nil },

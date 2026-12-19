@@ -13,6 +13,12 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
+// walkNow returns the fixed time of the walk cases. The walk deletes nothing
+// in them, so the time does not matter.
+func walkNow() time.Time {
+	return time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+}
+
 // errNoNamespace fails the namespace read of each job of the walk cases, so a
 // case counts the jobs that the walk reads and deletes nothing.
 var errNoNamespace = errors.New("no namespace in this case")
@@ -71,7 +77,7 @@ func (l listedJobs) List(_ context.Context, f Filter) (Page, error) {
 	return page, nil
 }
 
-// cursorBox is an ArtifactSweepCursorStore in memory. A set err fails each
+// cursorBox keeps the place of the walk in memory. It names no blob. A set err fails each
 // read with it.
 type cursorBox struct {
 	mu    sync.Mutex
@@ -84,6 +90,10 @@ func (c *cursorBox) ArtifactSweepCursor(context.Context) (ID, error) {
 	defer c.mu.Unlock()
 
 	return c.after, c.err
+}
+
+func (*cursorBox) ArtifactNames(context.Context, namespace.Name, ID) (ArtifactNames, error) {
+	return ArtifactNames{Plans: nil, Parts: nil, ChunkKeys: nil}, ErrNotFound
 }
 
 func (c *cursorBox) SetArtifactSweepCursor(_ context.Context, after ID) error {
@@ -102,10 +112,10 @@ func walkSweeper(n int, c *cursorBox) *ArtifactSweeper {
 	var nobody identity.Principal
 
 	return &ArtifactSweeper{
-		jobs: listedJobs{Store: nil, n: n}, names: nil, cursors: c, blobs: nil, namespaces: noNamespaces{},
+		jobs: listedJobs{Store: nil, n: n}, names: c, blobs: nil, namespaces: noNamespaces{},
 		guard: nil, onDeleteWait: nil, clock: nil, operations: nil, audit: nil,
 		principal: nobody, authorizer: nil,
-		logger: slog.New(slog.DiscardHandler), now: time.Now,
+		logger: slog.New(slog.DiscardHandler), now: walkNow,
 	}
 }
 
@@ -134,7 +144,7 @@ func TestSweepWalkContinuesFromItsPlace(t *testing.T) {
 	for i, w := range want {
 		var res ArtifactSweepResult
 
-		if err := s.walk(t.Context(), time.Now(), &res); err != nil {
+		if err := s.walk(t.Context(), walkNow(), &res); err != nil {
 			t.Fatalf("walk %d = %v", i, err)
 		}
 
@@ -163,7 +173,7 @@ func TestHostileSweepWalkPlaceIsNotAJobID(t *testing.T) {
 
 			var res ArtifactSweepResult
 
-			if err := walkSweeper(3, c).walk(t.Context(), time.Now(), &res); err != nil {
+			if err := walkSweeper(3, c).walk(t.Context(), walkNow(), &res); err != nil {
 				t.Fatalf("walk = %v", err)
 			}
 
@@ -184,7 +194,7 @@ func TestSweepWalkStartsAgainAfterADamagedPlace(t *testing.T) {
 
 	var res ArtifactSweepResult
 
-	if err := walkSweeper(3, c).walk(t.Context(), time.Now(), &res); err != nil {
+	if err := walkSweeper(3, c).walk(t.Context(), walkNow(), &res); err != nil {
 		t.Fatalf("walk = %v", err)
 	}
 
@@ -196,7 +206,7 @@ func TestSweepWalkStartsAgainAfterADamagedPlace(t *testing.T) {
 
 	var failed ArtifactSweepResult
 
-	if err := walkSweeper(3, failing).walk(t.Context(), time.Now(), &failed); !errors.Is(err, errNoNamespace) {
+	if err := walkSweeper(3, failing).walk(t.Context(), walkNow(), &failed); !errors.Is(err, errNoNamespace) {
 		t.Fatalf("walk = %v, want the read error", err)
 	}
 
