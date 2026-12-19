@@ -125,7 +125,7 @@ func input(
 ) setting.ChangeInput {
 	return setting.ChangeInput{
 		Registry: Registry(), Static: static, Patch: edits, Entry: entry(scope), IfMatch: ifMatch, Fresh: fresh,
-		AtMs: testTimeMs,
+		AtMs: testTimeMs, Guards: nil,
 	}
 }
 

@@ -2004,13 +2004,21 @@ func restoreModel() costModel {
 			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips +
 			stagedAuditChainTrips +
-			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips,
+			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips +
+			restoredSignInPathTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
 		perUnit:      0,
 	}
 }
+
+// restoredSignInPathTrips is the change in the fixed part for the rule of a
+// sign-in path in the swap transaction: it reads the installation settings of
+// the restored data with one statement. The backup of this test does not hold
+// the password sign-in at "false", so the rule does not count the providers.
+// The count does not grow with the units.
+const restoredSignInPathTrips = 1
 
 // maintenanceScanSavedTrips is the change in the fixed part for the scan of
 // the active work: each of the 2 scans of a restore read the stacks of the
