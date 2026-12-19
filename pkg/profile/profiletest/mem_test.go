@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/profile/profiletest"
+	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 // TestMemoryStore runs the suite against the reference store in memory.
@@ -29,7 +30,7 @@ func TestMemoryStore(t *testing.T) {
 
 		return profiletest.Store{
 			Profiles: m, Namespaces: memNamespaces{m: m}, Audit: memAudit{m: m}, Records: m.records,
-			Sessions: memSessions{m: m},
+			Sessions: memSessions{m: m}, Keys: memKeys{m: m}, Remnants: m.remnants,
 		}
 	})
 }
@@ -38,8 +39,10 @@ func TestMemoryStore(t *testing.T) {
 type memProfile struct {
 	profile.Profile
 
-	revisions []profile.Revision
-	deleted   bool
+	revisions  []profile.Revision
+	deleted    bool
+	deletedAt  time.Time
+	purgeAfter time.Time
 }
 
 // mem is the reference store: a profile store, a namespace store and an audit
@@ -53,6 +56,7 @@ type mem struct {
 	failAppend bool
 	records    idempotency.Store
 	sessions   map[namespace.Name]map[string]*profile.Session
+	keys       map[secret.Scope]secret.WrappedKey
 }
 
 func newMem() *mem {
@@ -64,6 +68,7 @@ func newMem() *mem {
 		failAppend: false,
 		records:    idempotencytest.NewMemory(),
 		sessions:   map[namespace.Name]map[string]*profile.Session{},
+		keys:       map[secret.Scope]secret.WrappedKey{},
 	}
 }
 
@@ -182,7 +187,9 @@ func (m *mem) Create(
 		return profile.Profile{}, err
 	}
 
-	m.profiles[p.ID] = &memProfile{Profile: p, revisions: []profile.Revision{r}, deleted: false}
+	m.profiles[p.ID] = &memProfile{
+		Profile: p, revisions: []profile.Revision{r}, deleted: false, deletedAt: time.Time{}, purgeAfter: time.Time{},
+	}
 	m.entries[f.Namespace] = append(m.entries[f.Namespace], es...)
 
 	return p, nil
@@ -348,37 +355,6 @@ func (m *mem) Referrers(_ context.Context, ns namespace.Name, id profile.ID) ([]
 	slices.SortFunc(out, func(a, b profile.Referrer) int { return strings.Compare(string(a.Name), string(b.Name)) })
 
 	return out, nil
-}
-
-func (m *mem) Delete(ctx context.Context, at profile.Anchor, f namespace.Fence, es []audit.Entry) error {
-	ns, id, ifLatest := at.Namespace, at.ID, at.Latest
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if err := m.begin(f, es); err != nil {
-		return err
-	}
-
-	p, err := m.live(ns, id)
-	if err != nil {
-		return err
-	}
-
-	if ifLatest > 0 && p.Latest != ifLatest {
-		return profile.ErrConflict
-	}
-
-	var none profile.Written
-
-	if finishErr := m.finish(ctx, none); finishErr != nil {
-		return finishErr
-	}
-
-	p.deleted = true
-	m.entries[f.Namespace] = append(m.entries[f.Namespace], es...)
-
-	return nil
 }
 
 // checkReads refuses reads that are not valid, or that name no live profile

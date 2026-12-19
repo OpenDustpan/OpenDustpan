@@ -256,7 +256,7 @@ func (p *Profiles) Get(ctx context.Context, ns namespace.Name, ref profile.Ref) 
 		return profile.Profile{}, err
 	}
 
-	return codec.ProfileFromRow(ns, codec.ProfileRow(row)), nil
+	return profileOf(ns, row), nil
 }
 
 // List implements profile.Store.
@@ -293,7 +293,7 @@ func (p *Profiles) List(ctx context.Context, f profile.Filter) (profile.Page, er
 			break
 		}
 
-		page.Profiles = append(page.Profiles, codec.ProfileFromRow(f.Namespace, codec.ProfileRow(rows[n])))
+		page.Profiles = append(page.Profiles, profileOf(f.Namespace, rows[n]))
 	}
 
 	return page, nil
@@ -451,7 +451,7 @@ func (p *Profiles) Save(
 		}
 
 		row.Latest, row.UpdatedAtMs = int64(r.Number), codec.Millis(r.CreatedAt)
-		updated = codec.ProfileFromRow(at.Namespace, codec.ProfileRow(row))
+		updated = profileOf(at.Namespace, row)
 		written = profile.Written{Profile: updated, Revision: &r}
 
 		return nil
@@ -475,43 +475,6 @@ func checkNextRevision(row db.Profile, at profile.Anchor, r profile.Revision) er
 	}
 
 	return nil
-}
-
-// Delete implements profile.Store.
-func (p *Profiles) Delete(ctx context.Context, at profile.Anchor, fence namespace.Fence, e []audit.Entry) error {
-	p.store.mu.RLock()
-	defer p.store.mu.RUnlock()
-
-	var written profile.Written
-
-	return p.inAuditedTx(ctx, fence, e, &written, func(q *db.Queries) error {
-		nsID, err := profileNamespaceID(ctx, q, at.Namespace)
-		if err != nil {
-			return err
-		}
-
-		row, err := liveProfile(ctx, q, nsID, at.ID)
-		if err != nil {
-			return err
-		}
-
-		if at.Latest > 0 && int(row.Latest) != at.Latest {
-			return fmt.Errorf("%w: the newest revision is %d, not %d", profile.ErrConflict, row.Latest, at.Latest)
-		}
-
-		n, err := q.MarkProfileDeleted(ctx, db.MarkProfileDeletedParams{
-			DeletedAtMs: e[0].At.UnixMilli(), NamespaceID: nsID, ID: string(at.ID), IfLatest: int64(at.Latest),
-		})
-		if err != nil {
-			return fmt.Errorf("delete profile: %w", err)
-		}
-
-		if n == 0 {
-			return fmt.Errorf("%w: the profile changed", profile.ErrConflict)
-		}
-
-		return nil
-	})
 }
 
 // inAuditedTx runs fn and appends each entry of es in the same fenced

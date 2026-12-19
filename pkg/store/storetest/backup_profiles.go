@@ -54,7 +54,7 @@ func seedBackupProfiles(t *testing.T, s BackupStore, acme namespace.Namespace) *
 		id := profile.NewID()
 		p := profile.Profile{
 			ID: id, Namespace: acme.Name, Name: profile.Name(name), Latest: 1, CreatedAt: now(), CreatedBy: "alice",
-			UpdatedAt: now(),
+			UpdatedAt: now(), DeletionProtection: false,
 		}
 
 		first := backupRevision(id, 1, name)
@@ -80,7 +80,22 @@ func seedBackupProfiles(t *testing.T, s BackupStore, acme namespace.Namespace) *
 		t.Fatalf("save profile %s: %v", seeded.kept, err)
 	}
 
-	gone := profile.Anchor{Namespace: acme.Name, ID: seeded.id[seeded.gone], Latest: 0}
+	// The third revision reads nothing, so the delete of the read profile is
+	// not in use.
+	at.Latest = 2
+
+	_, err = store.Save(ctx, at, backupRevision(keptID, 3, "drop the read"), acme.Fence(),
+		[]audit.Entry{lifecycleEntry(acme.Name, "profile:write")})
+	if err != nil {
+		t.Fatalf("save profile %s: %v", seeded.kept, err)
+	}
+
+	gone := profile.Deletion{
+		Namespace:  acme.Name,
+		ID:         seeded.id[seeded.gone],
+		Latest:     0,
+		PurgeAfter: lifecycleEntry(acme.Name, "profile:manage").At.Add(profile.DeletedRetention),
+	}
 	err = store.Delete(ctx, gone, acme.Fence(), []audit.Entry{lifecycleEntry(acme.Name, "profile:manage")})
 	if err != nil {
 		t.Fatalf("delete profile %s: %v", seeded.gone, err)
@@ -98,7 +113,7 @@ func backupRevision(id profile.ID, number int, reason string) profile.Revision {
 }
 
 // checkProfileRowCounts checks that sum holds the rows of the profile tables,
-// when the store keeps profiles: two profiles, one of them deleted, and three
+// when the store keeps profiles: two profiles, one of them deleted, and four
 // revisions.
 func checkProfileRowCounts(t *testing.T, s BackupStore, sum backup.Summary) {
 	t.Helper()
@@ -107,7 +122,7 @@ func checkProfileRowCounts(t *testing.T, s BackupStore, sum backup.Summary) {
 		return
 	}
 
-	want := map[string]int64{"profiles": 2, "profile_revisions": 3, "profile_references": 1}
+	want := map[string]int64{"profiles": 2, "profile_revisions": 4, "profile_references": 1}
 	for _, table := range profileTables() {
 		if got := sum.RowCounts[table]; got != want[table] {
 			t.Errorf("exported rows of %q = %d, want %d", table, got, want[table])
@@ -115,8 +130,9 @@ func checkProfileRowCounts(t *testing.T, s BackupStore, sum backup.Summary) {
 	}
 }
 
-// checkRestoredProfiles checks that dst holds the kept profile with both
-// revisions, byte for byte, and no live deleted profile, after a restore.
+// checkRestoredProfiles checks that dst holds the kept profile with each
+// revision, byte for byte, and the deleted profile in its recovery window,
+// after a restore.
 func checkRestoredProfiles(t *testing.T, dst RestoreStore, acme namespace.Namespace, seeded *seededProfiles) {
 	t.Helper()
 
@@ -129,11 +145,11 @@ func checkRestoredProfiles(t *testing.T, dst RestoreStore, acme namespace.Namesp
 	ctx := t.Context()
 
 	kept, err := store.Get(ctx, acme.Name, profile.RefByName(profile.Name(seeded.kept)))
-	if err != nil || kept.ID != seeded.id[seeded.kept] || kept.Latest != 2 {
-		t.Fatalf("restored profile %s = %+v, %v, want its ID and revision 2", seeded.kept, kept, err)
+	if err != nil || kept.ID != seeded.id[seeded.kept] || kept.Latest != 3 {
+		t.Fatalf("restored profile %s = %+v, %v, want its ID and revision 3", seeded.kept, kept, err)
 	}
 
-	for number := 1; number <= 2; number++ {
+	for number := 1; number <= 3; number++ {
 		r, revErr := store.Revision(ctx, acme.Name, kept.ID, profile.At{Number: number})
 		if revErr != nil || string(r.Document) != profileDocument || r.Number != number {
 			t.Fatalf("restored revision %d = %+v, %v, want the document as written", number, r, revErr)
@@ -145,6 +161,26 @@ func checkRestoredProfiles(t *testing.T, dst RestoreStore, acme namespace.Namesp
 	}
 
 	checkRestoredReads(t, store, acme, kept.ID, seeded)
+	checkRestoredDeleted(t, store, acme, seeded)
+}
+
+// checkRestoredDeleted checks that the deleted profile is in the list of
+// deleted profiles after a restore of the backup, with its delete time and
+// the end of its retention period, so a restore of the profile can still
+// bring it back.
+func checkRestoredDeleted(t *testing.T, store profile.Store, acme namespace.Namespace, seeded *seededProfiles) {
+	t.Helper()
+
+	page, err := store.ListDeleted(t.Context(), profile.DeletedFilter{
+		Namespace: acme.Name, After: profile.DeletedCursor{Name: "", ID: ""}, Limit: 10,
+	})
+
+	deletedAt := lifecycleEntry(acme.Name, "profile:manage").At
+	if err != nil || len(page.Profiles) != 1 || page.Profiles[0].ID != seeded.id[seeded.gone] ||
+		!page.Profiles[0].DeletedAt.Equal(deletedAt) ||
+		!page.Profiles[0].PurgeAfter.Equal(deletedAt.Add(profile.DeletedRetention)) {
+		t.Fatalf("restored deleted profiles = %+v, %v, want %s with its delete time", page.Profiles, err, seeded.gone)
+	}
 }
 
 // checkRestoredReads checks that revision 2 of the kept profile still reads

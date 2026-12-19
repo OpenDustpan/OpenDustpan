@@ -420,7 +420,7 @@ var Settings = []*Setting{
 	).WithFile("max-plugin-spools-per-principal"),
 	stringSetting(
 		"soft-delete-retention", "DUSTPAN_SOFT_DELETE_RETENTION", "720h",
-		"how long a deleted stack or workspace stays before its final delete, at least 1h "+
+		"how long a deleted stack, workspace or profile stays before its final delete, at least 1h "+
 			"(DUSTPAN_SOFT_DELETE_RETENTION)",
 		"`720h` (30 days). A Go duration of at least `1h`, for example `168h`. A delete records "+
 			"the end of its retention, so a change applies to later deletes",

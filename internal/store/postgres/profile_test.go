@@ -4,7 +4,10 @@ import (
 	"os"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/profile/profiletest"
 )
 
@@ -25,7 +28,17 @@ func TestProfileConformance(t *testing.T) {
 
 		return profiletest.Store{
 			Profiles: s.Profiles(), Namespaces: s, Audit: s, Records: s.Idempotency(wrapper),
-			Sessions: s.ProfileSessions(),
+			Sessions: s.ProfileSessions(), Keys: s,
+			Remnants: func(t *testing.T, ns namespace.Name, id profile.ID) int {
+				t.Helper()
+
+				n, err := postgres.CountProfileRemnants(t.Context(), s, ns.String(), string(id))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				return n
+			},
 		}
 	})
 }

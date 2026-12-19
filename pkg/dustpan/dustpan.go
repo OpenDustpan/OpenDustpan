@@ -570,9 +570,9 @@ func WithMaxSecretBatchBytes(n int) Option {
 	return func(o *settings) { o.maxSecretBatchBytes = n }
 }
 
-// WithSoftDeleteRetention sets how long a deleted stack or workspace stays
-// before its final delete (ADR 47, decision 2). Zero means the domain
-// default, inventory.DeletedRetention. Any other value below
+// WithSoftDeleteRetention sets how long a deleted stack, workspace or profile
+// stays before its final delete. Zero means the domain default,
+// inventory.DeletedRetention and profile.DeletedRetention. Any other value below
 // MinSoftDeleteRetention makes NewServer fail with ErrInvalidOption.
 func WithSoftDeleteRetention(d time.Duration) Option {
 	return func(o *settings) { o.softDeleteRetention = d }
@@ -1689,7 +1689,7 @@ func newProfileAPIs(
 		authenticator: cfg.authenticator, authorizer: cfg.authorizer,
 		sessions: cfg.sessionCookies, policies: policies, idempotency: idem,
 		denialLimiter: cfg.denialLimiter, onFailure: onFailure, logger: cfg.logger, now: cfg.now,
-		fresh: freshPolicyOf(cfg),
+		retention: cfg.softDeleteRetention, fresh: freshPolicyOf(cfg),
 	})
 	if err != nil {
 		return profileAPIs{}, err

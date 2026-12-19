@@ -5107,6 +5107,70 @@ func (q *Queries) DeleteProfileOpenSession(ctx context.Context, arg DeleteProfil
 	return result.RowsAffected()
 }
 
+const deleteProfileOpenSessionsOfProfile = `-- name: DeleteProfileOpenSessionsOfProfile :exec
+DELETE FROM profile_open_sessions
+WHERE namespace_id = ?1 AND root_profile_id = ?2
+`
+
+type DeleteProfileOpenSessionsOfProfileParams struct {
+	NamespaceID   string
+	RootProfileID string
+}
+
+// The final delete of the open sessions whose root is a profile.
+func (q *Queries) DeleteProfileOpenSessionsOfProfile(ctx context.Context, arg DeleteProfileOpenSessionsOfProfileParams) error {
+	_, err := q.db.ExecContext(ctx, deleteProfileOpenSessionsOfProfile, arg.NamespaceID, arg.RootProfileID)
+	return err
+}
+
+const deleteProfileReferencesOfProfile = `-- name: DeleteProfileReferencesOfProfile :exec
+DELETE FROM profile_references
+WHERE namespace_id = ?1 AND profile_id = ?2
+`
+
+type DeleteProfileReferencesOfProfileParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The final delete of the reads of each revision of a profile.
+func (q *Queries) DeleteProfileReferencesOfProfile(ctx context.Context, arg DeleteProfileReferencesOfProfileParams) error {
+	_, err := q.db.ExecContext(ctx, deleteProfileReferencesOfProfile, arg.NamespaceID, arg.ProfileID)
+	return err
+}
+
+const deleteProfileReferencesOfTarget = `-- name: DeleteProfileReferencesOfTarget :exec
+DELETE FROM profile_references
+WHERE namespace_id = ?1 AND target_id = ?2
+`
+
+type DeleteProfileReferencesOfTargetParams struct {
+	NamespaceID string
+	TargetID    string
+}
+
+// The final delete of each read of any revision that names target_id.
+func (q *Queries) DeleteProfileReferencesOfTarget(ctx context.Context, arg DeleteProfileReferencesOfTargetParams) error {
+	_, err := q.db.ExecContext(ctx, deleteProfileReferencesOfTarget, arg.NamespaceID, arg.TargetID)
+	return err
+}
+
+const deleteProfileRevisions = `-- name: DeleteProfileRevisions :exec
+DELETE FROM profile_revisions
+WHERE namespace_id = ?1 AND profile_id = ?2
+`
+
+type DeleteProfileRevisionsParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The final delete of the revisions of a profile.
+func (q *Queries) DeleteProfileRevisions(ctx context.Context, arg DeleteProfileRevisionsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteProfileRevisions, arg.NamespaceID, arg.ProfileID)
+	return err
+}
+
 const deleteProxyRuleSet = `-- name: DeleteProxyRuleSet :execrows
 DELETE FROM proxy_rule_sets
 WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
@@ -5257,6 +5321,23 @@ type DeleteScopeGateObjectsParams struct {
 // delete removes. The references go with it.
 func (q *Queries) DeleteScopeGateObjects(ctx context.Context, arg DeleteScopeGateObjectsParams) error {
 	_, err := q.db.ExecContext(ctx, deleteScopeGateObjects, arg.NamespaceID, arg.ScopeKey)
+	return err
+}
+
+const deleteSecretKeyOfScope = `-- name: DeleteSecretKeyOfScope :exec
+DELETE FROM secret_keys
+WHERE namespace = ?1 AND stack_id = ?2
+`
+
+type DeleteSecretKeyOfScopeParams struct {
+	Namespace string
+	StackID   string
+}
+
+// The final delete of the data key of one scope: a namespace name and the ID
+// of the scope in it.
+func (q *Queries) DeleteSecretKeyOfScope(ctx context.Context, arg DeleteSecretKeyOfScopeParams) error {
+	_, err := q.db.ExecContext(ctx, deleteSecretKeyOfScope, arg.Namespace, arg.StackID)
 	return err
 }
 
@@ -7640,6 +7721,37 @@ func (q *Queries) GetDeletedInventory(ctx context.Context, arg GetDeletedInvento
 	return i, err
 }
 
+const getDeletedProfileByID = `-- name: GetDeletedProfileByID :one
+SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+       deletion_protection
+FROM profiles
+WHERE namespace_id = ?1 AND id = ?2 AND deleted_at_ms <> 0
+`
+
+type GetDeletedProfileByIDParams struct {
+	NamespaceID string
+	ID          string
+}
+
+// A deleted profile that a purge has not removed.
+func (q *Queries) GetDeletedProfileByID(ctx context.Context, arg GetDeletedProfileByIDParams) (Profile, error) {
+	row := q.db.QueryRowContext(ctx, getDeletedProfileByID, arg.NamespaceID, arg.ID)
+	var i Profile
+	err := row.Scan(
+		&i.NamespaceID,
+		&i.ID,
+		&i.Name,
+		&i.Latest,
+		&i.CreatedBy,
+		&i.CreatedAtMs,
+		&i.UpdatedAtMs,
+		&i.DeletedAtMs,
+		&i.PurgeAfterMs,
+		&i.DeletionProtection,
+	)
+	return i, err
+}
+
 const getDeletedStack = `-- name: GetDeletedStack :one
 SELECT project, deleted_name
 FROM stacks
@@ -9239,7 +9351,8 @@ func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveCla
 }
 
 const getLiveProfileByID = `-- name: GetLiveProfileByID :one
-SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms
+SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+       deletion_protection
 FROM profiles
 WHERE namespace_id = ?1 AND id = ?2 AND deleted_at_ms = 0
 `
@@ -9261,12 +9374,15 @@ func (q *Queries) GetLiveProfileByID(ctx context.Context, arg GetLiveProfileByID
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.DeletedAtMs,
+		&i.PurgeAfterMs,
+		&i.DeletionProtection,
 	)
 	return i, err
 }
 
 const getLiveProfileByName = `-- name: GetLiveProfileByName :one
-SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms
+SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+       deletion_protection
 FROM profiles
 WHERE namespace_id = ?1 AND name = ?2 AND deleted_at_ms = 0
 `
@@ -9288,6 +9404,8 @@ func (q *Queries) GetLiveProfileByName(ctx context.Context, arg GetLiveProfileBy
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.DeletedAtMs,
+		&i.PurgeAfterMs,
+		&i.DeletionProtection,
 	)
 	return i, err
 }
@@ -14967,10 +15085,11 @@ func (q *Queries) InsertOutputSharingRule(ctx context.Context, arg InsertOutputS
 
 const insertProfile = `-- name: InsertProfile :exec
 INSERT INTO profiles (
-    namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms
+    namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+    deletion_protection
 ) VALUES (
     ?1, ?2, ?3, ?4, ?5,
-    ?6, ?7, 0
+    ?6, ?7, 0, 0, 0
 )
 `
 
@@ -17570,6 +17689,65 @@ func (q *Queries) ListDeletedInventory(ctx context.Context, namespace string) ([
 	return items, nil
 }
 
+const listDeletedProfiles = `-- name: ListDeletedProfiles :many
+SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+       deletion_protection
+FROM profiles
+WHERE namespace_id = ?1
+  AND deleted_at_ms <> 0
+  AND (name > ?2 OR (name = ?2 AND id > ?3))
+ORDER BY name, id
+LIMIT ?4
+`
+
+type ListDeletedProfilesParams struct {
+	NamespaceID string
+	AfterName   string
+	AfterID     string
+	PageLimit   int64
+}
+
+// The deleted profiles of a namespace after the name after_name and the ID
+// after_id, ordered by name, then by ID.
+func (q *Queries) ListDeletedProfiles(ctx context.Context, arg ListDeletedProfilesParams) ([]Profile, error) {
+	rows, err := q.db.QueryContext(ctx, listDeletedProfiles,
+		arg.NamespaceID,
+		arg.AfterName,
+		arg.AfterID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Profile
+	for rows.Next() {
+		var i Profile
+		if err := rows.Scan(
+			&i.NamespaceID,
+			&i.ID,
+			&i.Name,
+			&i.Latest,
+			&i.CreatedBy,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+			&i.DeletedAtMs,
+			&i.PurgeAfterMs,
+			&i.DeletionProtection,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDueNotificationDeliveryScopes = `-- name: ListDueNotificationDeliveryScopes :many
 SELECT DISTINCT d.scope, COALESCE(n.name, '') AS scope_name
 FROM notification_deliveries AS d
@@ -17918,6 +18096,72 @@ func (q *Queries) ListExpiredPendingStateVersions(ctx context.Context, arg ListE
 			&i.ParentVersionID,
 			&i.BaseVersionID,
 			&i.ClaimID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExpiredProfiles = `-- name: ListExpiredProfiles :many
+SELECT p.namespace_id, p.id, p.name, p.latest, p.created_by, p.created_at_ms, p.updated_at_ms, p.deleted_at_ms,
+       p.purge_after_ms, p.deletion_protection, n.name AS namespace_name
+FROM profiles AS p
+JOIN namespaces AS n ON n.id = p.namespace_id
+WHERE p.deleted_at_ms <> 0 AND p.purge_after_ms <= ?1
+ORDER BY p.purge_after_ms, n.name, p.id
+LIMIT ?2
+`
+
+type ListExpiredProfilesParams struct {
+	NowMs     int64
+	PageLimit int64
+}
+
+type ListExpiredProfilesRow struct {
+	NamespaceID        string
+	ID                 string
+	Name               string
+	Latest             int64
+	CreatedBy          string
+	CreatedAtMs        int64
+	UpdatedAtMs        int64
+	DeletedAtMs        int64
+	PurgeAfterMs       int64
+	DeletionProtection int64
+	NamespaceName      string
+}
+
+// The deleted profiles of every namespace whose recovery window ended at or
+// before now_ms, the oldest end first, with the name of the namespace.
+func (q *Queries) ListExpiredProfiles(ctx context.Context, arg ListExpiredProfilesParams) ([]ListExpiredProfilesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listExpiredProfiles, arg.NowMs, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExpiredProfilesRow
+	for rows.Next() {
+		var i ListExpiredProfilesRow
+		if err := rows.Scan(
+			&i.NamespaceID,
+			&i.ID,
+			&i.Name,
+			&i.Latest,
+			&i.CreatedBy,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+			&i.DeletedAtMs,
+			&i.PurgeAfterMs,
+			&i.DeletionProtection,
+			&i.NamespaceName,
 		); err != nil {
 			return nil, err
 		}
@@ -20080,7 +20324,8 @@ func (q *Queries) ListLiveGroupMappings(ctx context.Context, arg ListLiveGroupMa
 }
 
 const listLiveProfiles = `-- name: ListLiveProfiles :many
-SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms
+SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+       deletion_protection
 FROM profiles
 WHERE namespace_id = ?1
   AND deleted_at_ms = 0
@@ -20123,6 +20368,8 @@ func (q *Queries) ListLiveProfiles(ctx context.Context, arg ListLiveProfilesPara
 			&i.CreatedAtMs,
 			&i.UpdatedAtMs,
 			&i.DeletedAtMs,
+			&i.PurgeAfterMs,
+			&i.DeletionProtection,
 		); err != nil {
 			return nil, err
 		}
@@ -24615,23 +24862,25 @@ func (q *Queries) MarkMemberRemovalAlert(ctx context.Context, arg MarkMemberRemo
 
 const markProfileDeleted = `-- name: MarkProfileDeleted :execrows
 UPDATE profiles
-SET deleted_at_ms = ?1
-WHERE namespace_id = ?2 AND id = ?3 AND deleted_at_ms = 0
-  AND (CAST(?4 AS INTEGER) = 0 OR latest = CAST(?4 AS INTEGER))
+SET deleted_at_ms = ?1, purge_after_ms = ?2
+WHERE namespace_id = ?3 AND id = ?4 AND deleted_at_ms = 0
+  AND (CAST(?5 AS INTEGER) = 0 OR latest = CAST(?5 AS INTEGER))
 `
 
 type MarkProfileDeletedParams struct {
-	DeletedAtMs int64
-	NamespaceID string
-	ID          string
-	IfLatest    int64
+	DeletedAtMs  int64
+	PurgeAfterMs int64
+	NamespaceID  string
+	ID           string
+	IfLatest     int64
 }
 
-// Frees the name of a live profile. A non-zero if_latest must be the newest
-// revision.
+// Frees the name of a live profile and sets the end of its recovery window. A
+// non-zero if_latest must be the newest revision.
 func (q *Queries) MarkProfileDeleted(ctx context.Context, arg MarkProfileDeletedParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, markProfileDeleted,
 		arg.DeletedAtMs,
+		arg.PurgeAfterMs,
 		arg.NamespaceID,
 		arg.ID,
 		arg.IfLatest,
@@ -25583,6 +25832,28 @@ DELETE FROM git_host_event_receipts WHERE received_at_ms < ?1
 
 func (q *Queries) PurgeGitHostEventReceipts(ctx context.Context, beforeMs int64) (int64, error) {
 	result, err := q.db.ExecContext(ctx, purgeGitHostEventReceipts, beforeMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const purgeProfile = `-- name: PurgeProfile :execrows
+DELETE FROM profiles
+WHERE namespace_id = ?1 AND id = ?2 AND deleted_at_ms <> 0
+  AND purge_after_ms <= ?3
+`
+
+type PurgeProfileParams struct {
+	NamespaceID string
+	ID          string
+	DueByMs     int64
+}
+
+// The final delete of a deleted profile whose recovery window ended at or
+// before due_by_ms. The caller deletes its child rows first.
+func (q *Queries) PurgeProfile(ctx context.Context, arg PurgeProfileParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, purgeProfile, arg.NamespaceID, arg.ID, arg.DueByMs)
 	if err != nil {
 		return 0, err
 	}
@@ -27036,6 +27307,28 @@ type RestoreGroupMemberParams struct {
 // last-site-administrator rule refuses.
 func (q *Queries) RestoreGroupMember(ctx context.Context, arg RestoreGroupMemberParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, restoreGroupMember, arg.GroupID, arg.PrincipalID, arg.RemovedAtMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const restoreProfile = `-- name: RestoreProfile :execrows
+UPDATE profiles
+SET deleted_at_ms = 0, purge_after_ms = 0
+WHERE namespace_id = ?1 AND id = ?2 AND deleted_at_ms <> 0
+  AND purge_after_ms > ?3
+`
+
+type RestoreProfileParams struct {
+	NamespaceID string
+	ID          string
+	NowMs       int64
+}
+
+// Brings back a deleted profile whose recovery window ends after now_ms.
+func (q *Queries) RestoreProfile(ctx context.Context, arg RestoreProfileParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, restoreProfile, arg.NamespaceID, arg.ID, arg.NowMs)
 	if err != nil {
 		return 0, err
 	}
@@ -28508,6 +28801,35 @@ type SetPlacementRulePositionParams struct {
 func (q *Queries) SetPlacementRulePosition(ctx context.Context, arg SetPlacementRulePositionParams) error {
 	_, err := q.db.ExecContext(ctx, setPlacementRulePosition, arg.Position, arg.Namespace, arg.ID)
 	return err
+}
+
+const setProfileSettings = `-- name: SetProfileSettings :execrows
+UPDATE profiles
+SET deletion_protection = ?1
+WHERE namespace_id = ?2 AND id = ?3 AND deleted_at_ms = 0
+  AND (CAST(?4 AS INTEGER) = 0 OR latest = CAST(?4 AS INTEGER))
+`
+
+type SetProfileSettingsParams struct {
+	DeletionProtection int64
+	NamespaceID        string
+	ID                 string
+	IfLatest           int64
+}
+
+// Sets the settings of a live profile. A non-zero if_latest must be the
+// newest revision.
+func (q *Queries) SetProfileSettings(ctx context.Context, arg SetProfileSettingsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setProfileSettings,
+		arg.DeletionProtection,
+		arg.NamespaceID,
+		arg.ID,
+		arg.IfLatest,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const setQuotaReservationEnd = `-- name: SetQuotaReservationEnd :execrows

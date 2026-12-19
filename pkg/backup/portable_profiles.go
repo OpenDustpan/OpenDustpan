@@ -11,6 +11,13 @@ const portColTargetID = "target_id"
 // (profiles, profile_revisions and profile_references) and of the tables of the issuer
 // (issuer_keys and issuer_settings), in the order of Tables.
 func portableProfileTables() []PortableTable {
+	return append(portableProfileRows(), portableIssuerTables()...)
+}
+
+// portableProfileRows is the portable description of the profile tables
+// (profiles, profile_revisions and profile_references), in the order of
+// Tables.
+func portableProfileRows() []PortableTable {
 	return []PortableTable{
 		{
 			Table:   "profiles",
@@ -24,6 +31,8 @@ func portableProfileTables() []PortableTable {
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: portColUpdatedAtMs, Kind: KindTime},
 				{Name: "deleted_at_ms", Kind: KindTime},
+				{Name: "purge_after_ms", Kind: KindTime},
+				{Name: "deletion_protection", Kind: KindBool},
 			},
 		},
 		{
@@ -50,6 +59,13 @@ func portableProfileTables() []PortableTable {
 				{Name: portColTargetID, Kind: KindText},
 			},
 		},
+	}
+}
+
+// portableIssuerTables is the portable description of the tables of the
+// issuer (issuer_keys and issuer_settings), in the order of Tables.
+func portableIssuerTables() []PortableTable {
+	return []PortableTable{
 		{
 			Table:   "issuer_keys",
 			OrderBy: []string{portColNamespaceID, "id"},
