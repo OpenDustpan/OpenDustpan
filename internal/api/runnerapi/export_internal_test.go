@@ -205,3 +205,13 @@ func OutputStepsOf(steps []job.Step, kind job.PhaseKind, phases []job.Phase, cur
 func RunHelperDenialsCheck(ds []protocol.HelperDenial) error {
 	return checkHelperDenials(ds)
 }
+
+// RecordClaimRelease writes the claim-released entry of h for the runner rn,
+// the operation op and the reason, with no check of the request before it.
+func RecordClaimRelease(ctx context.Context, h *Handler, rn *runner.Runner, op, reason string) error {
+	var c durable.Claim
+
+	c.Operation = durable.ID(op)
+
+	return h.recordClaimRelease(httptest.NewRequestWithContext(ctx, http.MethodPost, "/", http.NoBody), rn, c, reason)
+}

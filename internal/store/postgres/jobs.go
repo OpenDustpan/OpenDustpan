@@ -138,7 +138,7 @@ func (t *jobTx) SettingValue(ctx context.Context, key string) (string, bool, err
 
 // PrincipalKind implements jobstore.Tx. It reads the principal of the subject
 // in this transaction, and returns its stored kind as it is.
-func (t *jobTx) PrincipalKind(ctx context.Context, subject string) (identity.Kind, bool, error) {
+func (t *jobTx) PrincipalKind(ctx context.Context, subject, expectedID string) (identity.Kind, bool, error) {
 	p, err := t.q.GetPrincipalBySubject(ctx, subject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
@@ -146,6 +146,12 @@ func (t *jobTx) PrincipalKind(ctx context.Context, subject string) (identity.Kin
 
 	if err != nil {
 		return "", false, fmt.Errorf("select principal kind: %w", err)
+	}
+
+	// Defense in depth: the service checks the starter ID too. Refuse a
+	// disabled person or a replacement of the starter in this transaction.
+	if p.DisabledAtMs.Valid || (expectedID != "" && expectedID != p.ID) {
+		return "", false, nil
 	}
 
 	return identity.Kind(p.Kind), true, nil
