@@ -176,9 +176,9 @@ const (
 	// (ADR 44, decisions 4 and 6).
 	ActionUnitWriteForced Action = "unit:write-forced"
 	// ActionUnitDeleteForced allows the delete of a unit that still manages
-	// resources: pulumi stack rm --force, and an OpenTofu delete of a workspace
-	// whose state holds resources. Its object is a unit. A delete of a unit
-	// with no resources needs unit:manage only.
+	// resources, as pulumi stack rm --force asks for a stack. Its object is a
+	// unit. A delete of a unit with no resources needs unit:manage only. The
+	// delete of an OpenTofu workspace does not check it yet.
 	ActionUnitDeleteForced Action = "unit:delete-forced"
 	// ActionUnitWriteUnlocked allows a write to an unlocked unit, as with
 	// apply -lock=false. Its object is a unit. The override switches must

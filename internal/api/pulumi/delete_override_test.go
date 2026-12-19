@@ -3,10 +3,12 @@ package pulumi_test
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -154,5 +156,42 @@ func TestDeleteWithoutForceKeepsTheResourceGuard(t *testing.T) {
 
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Stack still contains resources.") {
 		t.Fatalf("DELETE = %d %s, want 400 with the text of the guard", rec.Code, rec.Body.String())
+	}
+}
+
+// errCheckpointRead is the failure of onceFailingState.
+var errCheckpointRead = errors.New("checkpoint read failed")
+
+// onceFailingState fails the first read of a checkpoint and answers a stack
+// with no resources after it.
+type onceFailingState struct {
+	reads *atomic.Int32
+}
+
+func (s onceFailingState) Export(ctx context.Context, ref stack.Ref) (stack.Checkpoint, error) {
+	if s.reads.Add(1) == 1 {
+		return stack.Checkpoint{}, errCheckpointRead
+	}
+
+	return overrideState{deployment: overrideEmpty}.Export(ctx, ref)
+}
+
+// TestForcedDeleteFailsClosedWhenTheHandlerCannotCount is the handler layer
+// alone: a count of the resources that fails refuses the forced delete, even
+// when a later read, as the stack service makes it, finds no resources.
+func TestForcedDeleteFailsClosedWhenTheHandlerCannotCount(t *testing.T) {
+	t.Parallel()
+
+	handler, stores, _ := buildDeleteHandler(t, deleteFixtureOptions{
+		deleteErr: nil, audit: nil, state: onceFailingState{reads: &atomic.Int32{}},
+		authz: selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitDeleteForced: true}},
+	})
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, deleteRequest(t, "/api/stacks/acme/web/prod?force=true"))
+
+	if rec.Code < http.StatusBadRequest || len(stores.forced)+len(stores.deleted) != 0 {
+		t.Fatalf("DELETE = %d %s with %d forced deletes, want a refusal and none", rec.Code, rec.Body.String(),
+			len(stores.forced))
 	}
 }
