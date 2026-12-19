@@ -3432,6 +3432,7 @@
           "sink.subscription-conflict",
           "sink.subscription-invalid",
           "sink.subscription-not-found",
+          "sink.subscription-object-not-found",
           "sink.subscription-sink-not-found",
           "sink.test-limit-unavailable",
           "sink.test-rate-limited",
@@ -3600,6 +3601,41 @@
         },
         "required": [
           "token"
+        ],
+        "type": "object"
+      },
+      "FilterObjectBody": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "FilterObjectDocument": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "missing": {
+            "type": "boolean"
+          },
+          "reference": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "missing"
         ],
         "type": "object"
       },
@@ -6375,6 +6411,12 @@
           },
           "objects": {
             "items": {
+              "$ref": "#/components/schemas/FilterObjectDocument"
+            },
+            "type": "array"
+          },
+          "tools": {
+            "items": {
               "type": "string"
             },
             "type": "array"
@@ -6394,6 +6436,12 @@
             "type": "string"
           },
           "objects": {
+            "items": {
+              "$ref": "#/components/schemas/FilterObjectBody"
+            },
+            "type": "array"
+          },
+          "tools": {
             "items": {
               "type": "string"
             },

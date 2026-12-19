@@ -10588,6 +10588,71 @@ func (q *Queries) GetNotificationDelivery(ctx context.Context, id string) (GetNo
 	return i, err
 }
 
+const getNotificationFilterCollection = `-- name: GetNotificationFilterCollection :one
+SELECT c.namespace, c.name
+FROM collections AS c
+JOIN namespaces AS n ON n.name = c.namespace
+WHERE c.id = $1 AND n.id = $2
+`
+
+type GetNotificationFilterCollectionParams struct {
+	ID          string
+	NamespaceID string
+}
+
+type GetNotificationFilterCollectionRow struct {
+	Namespace string
+	Name      string
+}
+
+// The collection with the stable ID in the namespace with the stable ID: an
+// object entry of a notification filter. A collection of another namespace
+// has no row here.
+func (q *Queries) GetNotificationFilterCollection(ctx context.Context, arg GetNotificationFilterCollectionParams) (GetNotificationFilterCollectionRow, error) {
+	row := q.db.QueryRow(ctx, getNotificationFilterCollection, arg.ID, arg.NamespaceID)
+	var i GetNotificationFilterCollectionRow
+	err := row.Scan(&i.Namespace, &i.Name)
+	return i, err
+}
+
+const getNotificationFilterUnit = `-- name: GetNotificationFilterUnit :one
+SELECT i.namespace, i.tool, i.name, i.unit_id, CAST(COALESCE(c.id, '') AS TEXT) AS collection_id
+FROM inventory AS i
+JOIN namespaces AS n ON n.name = i.namespace
+LEFT JOIN collection_members AS m ON m.unit_id = i.unit_id AND m.namespace = i.namespace
+LEFT JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
+WHERE i.unit_id = $1 AND n.id = $2
+`
+
+type GetNotificationFilterUnitParams struct {
+	UnitID      string
+	NamespaceID string
+}
+
+type GetNotificationFilterUnitRow struct {
+	Namespace    string
+	Tool         string
+	Name         string
+	UnitID       string
+	CollectionID string
+}
+
+// The live unit with the stable ID in the namespace with the stable ID, with
+// the stable ID of its collection: what a notification filter reads of a
+// unit. A unit of another namespace has no row here.
+func (q *Queries) GetNotificationFilterUnit(ctx context.Context, arg GetNotificationFilterUnitParams) (GetNotificationFilterUnitRow, error) {
+	row := q.db.QueryRow(ctx, getNotificationFilterUnit, arg.UnitID, arg.NamespaceID)
+	var i GetNotificationFilterUnitRow
+	err := row.Scan(
+		&i.Namespace,
+		&i.Tool,
+		&i.Name,
+		&i.UnitID,
+		&i.CollectionID,
+	)
+	return i, err
+}
+
 const getNotificationIDByDedupe = `-- name: GetNotificationIDByDedupe :one
 SELECT id FROM notifications WHERE scope = $1 AND dedupe_key = $2
 `
@@ -10667,7 +10732,7 @@ func (q *Queries) GetNotificationSink(ctx context.Context, id string) (GetNotifi
 }
 
 const getNotificationSubscription = `-- name: GetNotificationSubscription :one
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
@@ -10681,6 +10746,7 @@ type GetNotificationSubscriptionRow struct {
 	SinkID      string
 	Types       string
 	Objects     string
+	Tools       string
 	MinSeverity int64
 	State       string
 	Reason      string
@@ -10698,6 +10764,7 @@ func (q *Queries) GetNotificationSubscription(ctx context.Context, id string) (G
 		&i.SinkID,
 		&i.Types,
 		&i.Objects,
+		&i.Tools,
 		&i.MinSeverity,
 		&i.State,
 		&i.Reason,
@@ -15690,10 +15757,11 @@ func (q *Queries) InsertNotificationSinkSecret(ctx context.Context, arg InsertNo
 
 const insertNotificationSubscription = `-- name: InsertNotificationSubscription :execrows
 INSERT INTO notification_subscriptions (
-    id, scope, sink_id, types, objects, min_severity, state, reason, created_by, version
+    id, scope, sink_id, types, objects, tools, min_severity, state, reason, created_by, version
 ) VALUES (
     $1, $2, $3, $4, $5, $6,
-    $7, $8, $9, 1
+    $7,
+    $8, $9, $10, 1
 )
 ON CONFLICT (id) DO NOTHING
 `
@@ -15704,6 +15772,7 @@ type InsertNotificationSubscriptionParams struct {
 	SinkID      string
 	Types       string
 	Objects     string
+	Tools       string
 	MinSeverity int64
 	State       string
 	Reason      string
@@ -15718,6 +15787,7 @@ func (q *Queries) InsertNotificationSubscription(ctx context.Context, arg Insert
 		arg.SinkID,
 		arg.Types,
 		arg.Objects,
+		arg.Tools,
 		arg.MinSeverity,
 		arg.State,
 		arg.Reason,
@@ -21357,7 +21427,7 @@ func (q *Queries) ListNotificationSinks(ctx context.Context, namespace string) (
 }
 
 const listNotificationSubscriptions = `-- name: ListNotificationSubscriptions :many
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
@@ -21372,6 +21442,7 @@ type ListNotificationSubscriptionsRow struct {
 	SinkID      string
 	Types       string
 	Objects     string
+	Tools       string
 	MinSeverity int64
 	State       string
 	Reason      string
@@ -21395,6 +21466,7 @@ func (q *Queries) ListNotificationSubscriptions(ctx context.Context, scope strin
 			&i.SinkID,
 			&i.Types,
 			&i.Objects,
+			&i.Tools,
 			&i.MinSeverity,
 			&i.State,
 			&i.Reason,
@@ -21412,7 +21484,7 @@ func (q *Queries) ListNotificationSubscriptions(ctx context.Context, scope strin
 }
 
 const listNotificationSubscriptionsOfSink = `-- name: ListNotificationSubscriptionsOfSink :many
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
@@ -21432,6 +21504,7 @@ type ListNotificationSubscriptionsOfSinkRow struct {
 	SinkID      string
 	Types       string
 	Objects     string
+	Tools       string
 	MinSeverity int64
 	State       string
 	Reason      string
@@ -21455,6 +21528,7 @@ func (q *Queries) ListNotificationSubscriptionsOfSink(ctx context.Context, arg L
 			&i.SinkID,
 			&i.Types,
 			&i.Objects,
+			&i.Tools,
 			&i.MinSeverity,
 			&i.State,
 			&i.Reason,
@@ -30811,16 +30885,18 @@ func (q *Queries) UpdateNotificationSink(ctx context.Context, arg UpdateNotifica
 const updateNotificationSubscription = `-- name: UpdateNotificationSubscription :execrows
 UPDATE notification_subscriptions
 SET sink_id = $1, types = $2, objects = $3,
-    min_severity = $4, state = $5, reason = $6,
-    created_by = $7, version = notification_subscriptions.version + 1
-WHERE notification_subscriptions.id = $8 AND notification_subscriptions.scope = $9
-  AND notification_subscriptions.version = $10
+    tools = $4,
+    min_severity = $5, state = $6, reason = $7,
+    created_by = $8, version = notification_subscriptions.version + 1
+WHERE notification_subscriptions.id = $9 AND notification_subscriptions.scope = $10
+  AND notification_subscriptions.version = $11
 `
 
 type UpdateNotificationSubscriptionParams struct {
 	SinkID      string
 	Types       string
 	Objects     string
+	Tools       string
 	MinSeverity int64
 	State       string
 	Reason      string
@@ -30837,6 +30913,7 @@ func (q *Queries) UpdateNotificationSubscription(ctx context.Context, arg Update
 		arg.SinkID,
 		arg.Types,
 		arg.Objects,
+		arg.Tools,
 		arg.MinSeverity,
 		arg.State,
 		arg.Reason,
