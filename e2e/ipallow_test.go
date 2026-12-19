@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -247,19 +248,16 @@ func checkIPAllowlistEmpty(ctx context.Context, t *testing.T, env *e2e.Env) {
 }
 
 // checkIPAllowlistSet writes the list of the locked namespace through the
-// view of the list, and reads it back through the view. No rule exists yet,
-// so the site administrator writes from the default source.
+// view of the list. No rule exists yet, so the site administrator writes from
+// the default source. The default source is outside the new list, so the read
+// back through the view leaves from ipAllowlistSource.
 func checkIPAllowlistSet(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
 
-	patchLocked(
-		ctx,
-		t,
-		env,
-		lockedPatch{route: lockedListView, source: "", body: `{"ipAllowlist.namespace":"127.0.0.2/32"}`},
-	)
+	set := lockedPatch{route: lockedListView, source: "", body: `{"ipAllowlist.namespace":"127.0.0.2/32"}`}
+	patchLocked(ctx, t, env, set)
 
-	_, doc := settingsRead(ctx, t, env, lockedListView)
+	doc := settingsReadFrom(ctx, t, env, ipAllowlistSource, lockedListView)
 
 	if len(doc.Settings) == 0 {
 		t.Fatalf("the view of the list shows no setting: %+v", doc)
@@ -296,24 +294,45 @@ func patchLocked(ctx context.Context, t *testing.T, env *e2e.Env, p lockedPatch)
 
 	env.PrepareFreshAdmin(ctx, t)
 
-	resp, _ := settingsRead(ctx, t, env, p.route)
-
 	var (
 		status int
 		answer string
 	)
 
 	if source == "" {
+		resp, _ := settingsRead(ctx, t, env, p.route)
 		status, answer = env.FreshAdminMergePatch(ctx, t, p.route, resp.Header.Get("ETag"), body)
 	} else {
+		// The default source can be outside the list, so the read of the
+		// revision leaves from source too.
+		doc := settingsReadFrom(ctx, t, env, source, p.route)
 		status, answer = env.FreshAdminMergePatchFrom(ctx, t, e2e.MergePatchRequest{
-			Source: source, Path: p.route, IfMatch: resp.Header.Get("ETag"), Body: body,
+			Source: source, Path: p.route, IfMatch: `"` + strconv.FormatInt(doc.Revision, 10) + `"`,
+			Body: body,
 		})
 	}
 
 	if status != http.StatusOK {
 		t.Fatalf("PATCH %s %s answers %d %s, want 200", p.route, body, status, answer)
 	}
+}
+
+// settingsReadFrom reads the settings resource path with the administrator
+// token from the local address source, and fails unless it answers 200.
+func settingsReadFrom(ctx context.Context, t *testing.T, env *e2e.Env, source, path string) settingsDoc {
+	t.Helper()
+
+	status, body, err := env.ServerAPIStatusFrom(ctx, source, env.AdminToken(), http.MethodGet, path, "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("GET %s from %s answers %d, %v: %s, want 200", path, source, status, err, body)
+	}
+
+	var doc settingsDoc
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatalf("decode the settings: %v: %s", err, body)
+	}
+
+	return doc
 }
 
 // checkIPAllowlistRefusesOutside reads the locked namespace and the three
