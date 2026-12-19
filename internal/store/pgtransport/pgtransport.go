@@ -132,14 +132,13 @@ func Of(cfg *pgconn.Config) (Transport, error) {
 	}
 
 	order := []string{}
-	hosts := map[string]*attempts{}
+	hosts := map[string]attempts{}
 	add := func(host string, port uint16, config *tls.Config) {
 		key := address(host, port)
 
 		a, ok := hosts[key]
 		if !ok {
-			a = &attempts{host: host, firstTLS: config != nil, plain: 0, tls: nil}
-			hosts[key] = a
+			a = attempts{host: host, firstTLS: config != nil, plain: 0, tls: nil}
 			order = append(order, key)
 		}
 
@@ -148,6 +147,8 @@ func Of(cfg *pgconn.Config) (Transport, error) {
 		} else {
 			a.tls = append(a.tls, config)
 		}
+
+		hosts[key] = a
 	}
 
 	add(cfg.Host, cfg.Port, cfg.TLSConfig)
@@ -179,7 +180,7 @@ func Of(cfg *pgconn.Config) (Transport, error) {
 }
 
 // hostMode classifies the attempts of the host at key.
-func hostMode(key string, a *attempts) (Mode, error) {
+func hostMode(key string, a attempts) (Mode, error) {
 	switch {
 	case a.plain > 0 && len(a.tls) > 0:
 		mode := "allow"
@@ -213,7 +214,9 @@ func hostMode(key string, a *attempts) (Mode, error) {
 // tlsMode classifies one TLS configuration by the shape that pgx makes for
 // each sslmode. Any other shape fails closed with ErrUnknown.
 func tlsMode(config *tls.Config) (Mode, error) {
-	if config.VerifyConnection != nil {
+	// Fail closed: Of puts no nil configuration in the TLS list, and a nil
+	// one still answers ErrUnknown.
+	if config == nil || config.VerifyConnection != nil {
 		return "", ErrUnknown
 	}
 
