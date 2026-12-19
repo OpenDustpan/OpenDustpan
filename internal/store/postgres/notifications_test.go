@@ -4,6 +4,7 @@ import (
 	"os"
 	"testing"
 
+	storefixture "opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/notify/notifytest"
@@ -149,4 +150,26 @@ func (s *revocationStore) SeedExpiryNotice(t *testing.T, n notify.Notification) 
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestBreakGlassDisableNamespace(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skip("PostgreSQL test database is not configured")
+	}
+	storefixture.RunDisableNamespace(t, func(t *testing.T) storefixture.DisableNamespaceFixture {
+		t.Helper()
+		s := open(t, base)
+		return storefixture.DisableNamespaceFixture{
+			Store: s, Outbox: s.Notifications(), Rename: unmanagedDomain{s: s}.RenameNamespace,
+			ForeignKeyError: "23503",
+		}
+	})
+}
+
+// RenameNamespace changes the label before the backup.
+func (s *revocationStore) RenameNamespace(t *testing.T, oldName, newName string) {
+	t.Helper()
+	unmanagedDomain{s: s.Store}.RenameNamespace(t, oldName, newName)
 }
