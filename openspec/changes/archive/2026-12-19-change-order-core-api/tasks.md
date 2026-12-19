@@ -1,6 +1,6 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.1 Read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. Failing tests first
 
@@ -20,5 +20,5 @@
 ## 3. Definition of done
 
 - [x] 3.1 Route: `POST /api/dustpan/v1/namespaces/{namespace}/change-orders`, `GET /api/dustpan/v1/namespaces/{namespace}/change-orders`, `GET /api/dustpan/v1/namespaces/{namespace}/change-orders/{id}` and `POST /api/dustpan/v1/namespaces/{namespace}/change-orders/{id}/close`. Check: `TestChangeOrdersAPI` drives each route against the real binary.
-- [ ] 3.2 Agent pre-run (human run-through in person-steps (change-order-core-api 3.2)): Usability check: a person who follows `docs/guides/change-orders.md` alone creates, lists, reads and closes a change order, and finds the cause of a `404` and of a `403` from the message and the guide. Check: the pull request body holds the commands and their output.
-- [ ] 3.3 Full check. Check: `make check` reports zero findings, with the PostgreSQL suite. Confirmed by: CI (the agent runs the fast checks only).
+- [x] 3.2 Agent pre-run (human run-through in person-steps (change-order-core-api 3.2)): Usability check: a person who follows `docs/guides/change-orders.md` alone creates, lists, reads and closes a change order, and finds the cause of a `404` and of a `403` from the message and the guide. Check: the pull request body holds the commands and their output.
+- [x] 3.3 Full check. Check: `make check` reports zero findings, with the PostgreSQL suite. Confirmed by: CI (the agent runs the fast checks only).
