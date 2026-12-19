@@ -7,11 +7,13 @@ import (
 	"time"
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
+	"opendustpan.org/opendustpan/internal/api/tofuhttp"
 	"opendustpan.org/opendustpan/internal/triggerlimit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/setting"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 const sinkLagKey = "audit-sink-max-lag-seconds"
@@ -42,6 +44,47 @@ func drainPeriodDeclaration(period time.Duration) setting.Declaration {
 			"answers 503 and the server serves all other requests, so a load balancer takes the instance " +
 			"out of its pool.",
 		Limit: 0,
+	}
+}
+
+// The keys of the bounds of the read of a written state for the state facts
+// of the gates.
+const (
+	stateFactsMaxBytesKey     = "gates.stateFacts.maxBytes"
+	stateFactsMaxDepthKey     = "gates.stateFacts.maxDepth"
+	stateFactsMaxInstancesKey = "gates.stateFacts.maxInstances"
+	stateFactsReadTimeoutKey  = "gates.stateFacts.readTimeout"
+)
+
+// stateFactsDeclarations returns the bounds of the read of a written state
+// for the state facts of the gates, as read-only settings: each one shows the
+// value that the server runs with. maxStateBytes is the bound of one state
+// version that the server got, and 0 for the default.
+func stateFactsDeclarations(maxStateBytes int64) []setting.Declaration {
+	if maxStateBytes <= 0 {
+		maxStateBytes = workspace.DefaultMaxStateBytes
+	}
+
+	bound := func(key string, kind setting.Kind, value, doc string) setting.Declaration {
+		return setting.Declaration{
+			Key: key, Level: setting.LevelInstallation, Kind: kind, Default: value,
+			Secret: false, Database: false, StaticCredentialHost: false, Apply: setting.ApplyRestart, Check: nil,
+			ReducesSecurity: nil, Doc: doc, Limit: 0,
+		}
+	}
+
+	return []setting.Declaration{
+		bound(stateFactsMaxBytesKey, setting.KindInt, strconv.FormatInt(maxStateBytes, 10),
+			"The largest state, in bytes, that the server reads to give the gates the state facts of a write. "+
+				"It is the bound of one state version. A larger state is refused."),
+		bound(stateFactsMaxDepthKey, setting.KindInt, strconv.Itoa(workspace.MaxStateDepth),
+			"The deepest nesting of a written state that the server reads for the state facts. A deeper "+
+				"state is refused."),
+		bound(stateFactsMaxInstancesKey, setting.KindInt, strconv.Itoa(workspace.MaxRollbackInstances),
+			"The most resource instances in one state that the server counts for the state facts. A state "+
+				"with more is refused."),
+		bound(stateFactsReadTimeoutKey, setting.KindString, tofuhttp.StateReadTimeout.String(),
+			"The longest time that the server reads the body of a written state for the state facts."),
 	}
 }
 
@@ -120,6 +163,8 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 	if len(cfg.auditSinks) > 0 {
 		out = append(out, sinkLagDeclaration())
 	}
+
+	out = append(out, stateFactsDeclarations(cfg.maxStateBytes)...)
 
 	out = append(out, decisionRecordRetentionDeclaration(), drainPeriodDeclaration(cfg.drainPeriod),
 		setting.FreshAuthEnabledDeclaration(),
