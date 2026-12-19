@@ -3208,6 +3208,22 @@ FROM blob_purges;
 SELECT sequence FROM audit_sink_cursors
 WHERE sink = $1 AND namespace = $2;
 
+-- name: ListAuditSinkPending :many
+-- Read the first undelivered entry by sequence in each scope. An absent
+-- cursor starts at zero. Keep the origin fields for the same check as After.
+SELECT pending.at_ms, pending.agent_run, pending.agent_session, pending.tool,
+       pending.args_digest, pending.break_glass, pending.delegation_id, pending.secret_stage
+FROM (SELECT name FROM namespaces UNION ALL SELECT sqlc.arg(installation)::text) AS scope
+LEFT JOIN audit_sink_cursors c ON c.namespace = scope.name AND c.sink = sqlc.arg(sink)
+CROSS JOIN LATERAL (
+    SELECT e.at_ms, e.agent_run, e.agent_session, e.tool, e.args_digest,
+           e.break_glass, e.delegation_id, e.secret_stage
+    FROM audit_entries e
+    WHERE e.namespace = scope.name AND e.sequence > COALESCE(c.sequence, 0)
+    ORDER BY e.sequence
+    LIMIT 1
+) AS pending;
+
 -- name: AdvanceAuditSinkCursor :exec
 -- Moves the cursor of a sink in a namespace up to a sequence. A cursor that
 -- is already at the sequence or higher stays, so two instances that ship
