@@ -4799,3 +4799,15 @@ decisions:
   accepted_artifact: "docs/adr/0424-a-notification-filter-stores-stable-ids-and-a-tools-selector.md"
   evidence:
   - "docs/adr/0424-a-notification-filter-stores-stable-ids-and-a-tools-selector.md"
+- id: "adr-0425"
+  title: "ADR 425: The temporary administrator session limit is a setting"
+  decision: "1. **The session limit is a setting (owner, 2026-10-18).** The installation setting `tempadmin.session-limit` holds the time that a new temporary administrator works. Its default is 1 hour. Its range is 1 millisecond to 24 hours.\n2. **A record and its token end at the same time.** They end at the shortest of: the session limit, the maximum of the token policy, and 24 hours, after the create. Nothing extends a record.\n3. **A change applies to new records only.** A record that exists keeps its end time when an administrator changes the setting.\n4. **A longer limit is weaker.** A change to a longer limit needs a fresh authentication, as each change that reduces security does.\n5. **The audit entry names the limit.** The audit entry of each create holds the session limit in force, in seconds."
+  reason: "ADR 245 decision 10 gives one record lifetime for a temporary administrator: 24 hours after the create, or the maximum of the token policy when that is shorter. The project owner decided on 18 October 2026 (item 21.6): \"The session limit is 1 hour, as a setting.\" The owner repeated the 1 hour default for the temporary administrator on 13 November 2026. The server already applies this rule: the installation setting `tempadmin.session-limit` holds the limit, and its default is 1 hour. The text of decision 10 still said 24 hours."
+  scope:
+  - "docs/guides/host-recovery.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-18"
+  accepted_artifact: "docs/adr/0425-the-temporary-administrator-session-limit-is-a-setting.md"
+  evidence:
+  - "docs/adr/0425-the-temporary-administrator-session-limit-is-a-setting.md"

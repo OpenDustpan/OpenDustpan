@@ -51,8 +51,8 @@ func TestReviewStoredUnknownSourceAnswersInternalError(t *testing.T) {
 	plantUnknownMembershipSource(t, f, "grp-ops", "prn-bob")
 
 	for _, path := range []string{
-		"/api/server/access-review?expand=members",
-		"/api/server/access-review?subject=principal:prn-bob",
+		"/api/dustpan/v1/access-review?expand=members",
+		"/api/dustpan/v1/access-review?subject=principal:prn-bob",
 	} {
 		var raw map[string]any
 		f.as(t, "ann", apiCall{http.MethodGet, path, "", http.StatusInternalServerError}, &raw)
@@ -125,7 +125,7 @@ func TestReviewNamespaceExportHidesOtherNamespaceMemberships(t *testing.T) {
 	seedBetaGroupGrant(t, f, time.Date(2026, time.October, 13, 13, 0, 0, 0, time.UTC))
 
 	// The installation export shows the grant with its source, so the seed is read.
-	installation := reviewRowsAsMap(t, f, "ann", "/api/server/access-review?expand=members")
+	installation := reviewRowsAsMap(t, f, "ann", "/api/dustpan/v1/access-review?expand=members")
 
 	found := false
 
@@ -141,7 +141,7 @@ func TestReviewNamespaceExportHidesOtherNamespaceMemberships(t *testing.T) {
 	}
 
 	// The export of acme shows neither the grant nor the source of the beta membership.
-	acme := reviewRowsAsMap(t, f, "alice", "/api/server/namespaces/acme/access-review?expand=members")
+	acme := reviewRowsAsMap(t, f, "alice", "/api/dustpan/v1/namespaces/acme/access-review?expand=members")
 	for _, row := range acme {
 		if body := fmt.Sprint(row); strings.Contains(body, "grt-beta-ops") ||
 			strings.Contains(body, "scim-token-beta") {

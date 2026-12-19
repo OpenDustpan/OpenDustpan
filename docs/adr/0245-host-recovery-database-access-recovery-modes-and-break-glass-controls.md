@@ -10,6 +10,8 @@ Changed by:
   signed-request recovery, and the two recovery steps need no fresh
   authentication. A wording refinement of decisions 2 and 6 puts the names
   of the recovery modes in place.
+- ADR 425 changes decision 10: a record ends at the session limit setting,
+  1 hour by default, not at 24 hours.
 
 ## Context
 

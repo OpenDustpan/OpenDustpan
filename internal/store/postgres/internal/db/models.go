@@ -390,6 +390,20 @@ type ForgeLinkRequest struct {
 	UsedAtMs         int64
 }
 
+type GateBreakGlassPass struct {
+	ID            string
+	NamespaceID   string
+	Holder        string
+	UnitID        string
+	OperationKind string
+	RecordID      string
+	Reason        string
+	IssuedAtMs    int64
+	ExpiresAtMs   int64
+	UsedAtMs      int64
+	UsedRecordID  string
+}
+
 type GateObject struct {
 	NamespaceID string
 	ScopeKey    string
@@ -918,7 +932,6 @@ type Namespace struct {
 	CreatedAtMs          int64
 	AllowForcedWrites    bool
 	AllowUnlockedWrites  bool
-	IpAllowlist          string
 	ID                   string
 	OutputSharingDefault string
 	SourceFilter         string

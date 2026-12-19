@@ -65,7 +65,7 @@ func checkCollectionReview(ctx context.Context, t *testing.T, env *e2e.Env) {
 	grant("/api/server/namespaces/review/unit-grants?tool=pulumi&unit=web%2Fother", "maintainer")
 	grant("/api/server/namespaces/review/unit-grants?tool=pulumi&unit=db%2Floose", "auditor")
 
-	rows := reviewOf(ctx, t, env, "/api/server/namespaces/review/collections/payments/access-review", url.Values{})
+	rows := reviewOf(ctx, t, env, "/api/dustpan/v1/namespaces/review/collections/payments/access-review", url.Values{})
 
 	got := make([]string, 0, len(rows))
 
@@ -94,7 +94,7 @@ func checkCollectionReview(ctx context.Context, t *testing.T, env *e2e.Env) {
 	}
 
 	principalCall(ctx, t, env, principalStep{
-		http.MethodGet, "/api/server/namespaces/review/collections/absent/access-review", "", http.StatusNotFound,
+		http.MethodGet, "/api/dustpan/v1/namespaces/review/collections/absent/access-review", "", http.StatusNotFound,
 	}, nil)
 }
 

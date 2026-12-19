@@ -87,7 +87,8 @@ func testSpec(t *testing.T, h *Harness) {
 		t.Fatal("CheckSpec refused the adapter spec")
 	}
 
-	if _, err := provider.NewRegistry(h.Now, p); err != nil {
+	adapters := provider.Adapters{Providers: []provider.Provider{p}, Rotators: nil}
+	if _, err := provider.NewRegistry(h.Now, adapters); err != nil {
 		t.Fatal("NewRegistry refused the adapter")
 	}
 

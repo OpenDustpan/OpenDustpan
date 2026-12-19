@@ -16,7 +16,7 @@ not use that right to prove cover of the group.
    installation API. The server checks each protected group of the recipient.
 2. On refusal the server returns `403` and `token.outside-reach`, names the
    group and the missing actions on readable objects, and audits the refusal.
-   No token changes. Read `GET /api/server/principals/{id}/access-review`.
+   No token changes. Read `GET /api/dustpan/v1/principals/{id}/access-review`.
 3. The guide explains the check. The end-to-end test uses the installation
    API with a fresh session. A personal access token cannot give a fresh sign-in.
 4. A create or an update of a trust rule runs the same check for the

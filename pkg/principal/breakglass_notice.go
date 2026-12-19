@@ -158,7 +158,13 @@ func (s *Service) disableActor(ctx context.Context, p identity.Principal) (notic
 	return noticeActor{kind: string(a.Kind), id: a.ID}, nil
 }
 
-func bootstrapIdentity(p identity.Principal) bool {
+// IsBootstrapIdentity reports whether p is the static bootstrap
+// administrator token: the administrator flag, a subject, no kind, no stored
+// token, no credential kind, no job and no temporary administrator. A
+// personal token with Admin, a console session, a job token and a temporary
+// administrator each fail one of these facts. It is the one definition of
+// the bootstrap identity, so that two checks cannot disagree.
+func IsBootstrapIdentity(p identity.Principal) bool {
 	return p.Admin && p.Subject != "" && p.Kind == "" && p.TokenID == "" && p.Credential == "" && p.JobID == "" &&
 		!p.TemporaryAdministrator && p.TemporaryExpiresAt.IsZero() && p.TokenExpiresAt.IsZero()
 }
@@ -188,7 +194,7 @@ func checkDisableCaller(e audit.Entry, caller identity.Principal) error {
 	}
 	// Defense in depth: require the full bootstrap identity even when the
 	// authenticator marked the caller as an administrator.
-	if caller.Kind == "" && !bootstrapIdentity(caller) {
+	if caller.Kind == "" && !IsBootstrapIdentity(caller) {
 		return ErrBreakGlassActorRefused
 	}
 	return nil
