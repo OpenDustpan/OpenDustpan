@@ -166,6 +166,6 @@ func noTrigger() trigger.Trigger {
 	return trigger.Trigger{
 		ID: "", Unit: graph.Unit{Namespace: "", Tool: "", ID: ""}, Kind: "",
 		Frequency: trigger.Frequency{Preset: "", Cron: ""}, Source: graph.Unit{Namespace: "", Tool: "", ID: ""},
-		Enabled: false, LastSaver: "", LastSaverID: "",
+		Enabled: false, LastSaver: "", RunAsID: "", LastSaverID: "",
 	}
 }
