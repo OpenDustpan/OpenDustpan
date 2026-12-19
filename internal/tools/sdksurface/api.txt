@@ -1862,6 +1862,7 @@ const pkg/runner.DefaultConcurrency untyped int = 1
 const pkg/runner.DefaultJoinTTL time.Duration = 3600000000000
 const pkg/runner.DefaultLease time.Duration = 90000000000
 const pkg/runner.EventClaimRefused pkg/runner.Event = "claim-refused"
+const pkg/runner.EventClaimReleased pkg/runner.Event = "claim-released"
 const pkg/runner.EventCredentialsIssued pkg/runner.Event = "credentials-issued"
 const pkg/runner.EventHandoffRefused pkg/runner.Event = "handoff-refused"
 const pkg/runner.EventJoinTokenCreated pkg/runner.Event = "join-token-created"
@@ -1919,6 +1920,7 @@ const pkg/runner.MaxNameLength untyped int = 63
 const pkg/runner.MaxOpenJoinTokens untyped int = 100
 const pkg/runner.MaxPoolsPerNamespace untyped int = 50
 const pkg/runner.MaxProxyRanges untyped int = 64
+const pkg/runner.MaxReleaseReasonBytes untyped int = 256
 const pkg/runner.MaxRunnersPerPool untyped int = 1000
 const pkg/runner.MaxSessionWait time.Duration = 1800000000000
 const pkg/runner.MaxSkew untyped int = 2
@@ -4876,6 +4878,7 @@ func pkg/principal/principaltest.LastBreakGlassOfNamespaceRefused(t *testing.T, 
 func pkg/principal/principaltest.Run(t *testing.T, newStore pkg/principal/principaltest.Factory)
 func pkg/principal/principaltest.RunBreakGlassNoticeRollback(t *testing.T, s pkg/principal.Store, out pkg/notify.Outbox, inject func(), table string)
 func pkg/principal/principaltest.RunBreakGlassNoticeStore(t *testing.T, open func(t *testing.T) (pkg/principal.Store, pkg/notify.Outbox))
+func pkg/principal/principaltest.RunDisableNamespace(t *testing.T, s pkg/principal.Store, out pkg/notify.Outbox, rename func(*testing.T, string, string), hide func())
 func pkg/principal/principaltest.RunGroupClaims(t *testing.T, fixture func(t *testing.T) pkg/principal/principaltest.GroupClaimsFixture)
 func pkg/principal/principaltest.RunGroupMapper(t *testing.T, fixture func(t *testing.T) pkg/principal/principaltest.GroupMapperFixture)
 func pkg/principal/principaltest.RunGroupMappingStore(t *testing.T, newStore func(t *testing.T) pkg/principal/principaltest.GroupMappingStore)
@@ -4983,6 +4986,7 @@ func pkg/runner.CheckHandoffPod(reviewed pkg/runner.PodIdentity, read pkg/runner
 func pkg/runner.CheckJobPool(p *pkg/runner.Pool, ns pkg/namespace.Name) error
 func pkg/runner.CheckLauncherCapabilities(sets pkg/runner.CapabilitySets, step *pkg/runner.StepUser) error
 func pkg/runner.CheckProof(k pkg/runner.Key, p pkg/runner.Proof, r pkg/runner.Signed, now time.Time) error
+func pkg/runner.CheckReleaseReason(s string) error
 func pkg/runner.CheckRunnerRenew(claimedAt time.Time, sessionOpen bool, now time.Time) error
 func pkg/runner.CheckSessionRenew(cancel pkg/runner.SessionCancel, now time.Time) error
 func pkg/runner.CheckSkew(server pkg/runner.Release, client pkg/runner.Release) error
@@ -5017,6 +5021,7 @@ func pkg/runner.ReadCapabilitySets(status string) (#rv1 pkg/runner.CapabilitySet
 func pkg/runner.RejoinArgs(binary string, serverURL string, pool string, name string) []string
 func pkg/runner.RenewEvery(d time.Duration) time.Duration
 func pkg/runner.RotateChallenge(runnerID string, next pkg/runner.Key) []byte
+func pkg/runner.SafeReleaseReason(s string) string
 func pkg/runner.ServiceAccountFor(p pkg/runner.Purpose, w *pkg/runner.Work, sa *pkg/runner.ServiceAccounts) (string, error)
 func pkg/runner.SessionChallenge(serverURL string, handoffToken string, k pkg/runner.Key) []byte
 func pkg/runner.StepUserCapabilities() pkg/runner.CapabilitySets
