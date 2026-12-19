@@ -2325,6 +2325,18 @@ WHERE group_id = $2 AND principal_id = $3 AND removed_at_ms IS NULL;
 UPDATE group_members SET removed_at_ms = NULL
 WHERE group_id = $1 AND principal_id = $2 AND removed_at_ms = $3;
 
+-- name: SuspendGroupMember :execrows
+-- Suspends the active membership of the principal in the group: the member
+-- loses the rights of the group at once, and the record stays.
+UPDATE group_members SET state = 'suspended', suspended_at_ms = $1
+WHERE group_id = $2 AND principal_id = $3 AND removed_at_ms IS NULL AND state = 'active';
+
+-- name: UnsuspendGroupMember :execrows
+-- Undoes SuspendGroupMember in the same transaction, for a suspension that the
+-- last-site-administrator rule refuses.
+UPDATE group_members SET state = 'active', suspended_at_ms = 0
+WHERE group_id = $1 AND principal_id = $2 AND removed_at_ms IS NULL AND state = 'suspended' AND suspended_at_ms = $3;
+
 -- name: ListGroupMembers :many
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, (CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END)::text AS namespace,
   p.break_glass,
