@@ -56,8 +56,9 @@ func caseUpstreamPoolDenied(t *testing.T, h Harness, rec *Recorder) {
 	}
 }
 
-// caseScheduledPool checks that a due schedule slot without a runner pool
-// starts no job and writes the audit entry with the code.
+// caseScheduledPool checks that a due schedule slot gets the run-as refusal
+// before any pool check: a schedule trigger has no run-as principal, so the
+// starter is not called and the entry is the entry of the run-as refusal.
 func caseScheduledPool(t *testing.T, h Harness, rec *Recorder) {
 	t.Helper()
 	a := unit(acme, "a")
@@ -68,7 +69,10 @@ func caseScheduledPool(t *testing.T, h Harness, rec *Recorder) {
 	)
 	rec.FailFor(a, fmt.Errorf("private planner detail: %w", runner.ErrPoolRequired))
 	id, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
-	wantErr(t, "scheduled", err, runner.ErrPoolRequired)
+	wantErr(t, "scheduled", err, trigger.ErrRunAs)
+	if errors.Is(err, runner.ErrPoolRequired) {
+		t.Fatalf("scheduled = %v, want the run-as refusal and not the pool refusal", err)
+	}
 	if id != "" || len(rec.Starts()) != 0 {
 		t.Fatalf("unexpected start: %q", id)
 	}
@@ -76,18 +80,17 @@ func caseScheduledPool(t *testing.T, h Harness, rec *Recorder) {
 	if len(entries) != 1 {
 		t.Fatalf("got %d refusals, want one", len(entries))
 	}
-	checkPoolRefusal(t, entries[0], "", a.ID, "s1")
+	checkScheduleRefusal(t, entries[0], "s1")
 }
 
-func checkPoolRefusal(t *testing.T, e audit.Entry, version, unitID string, id trigger.ID) {
+// checkScheduleRefusal checks the audit entry of a refused schedule start: a
+// denied start by no principal that the server makes, with the reason of the
+// run-as refusal, that names the trigger.
+func checkScheduleRefusal(t *testing.T, e audit.Entry, id trigger.ID) {
 	t.Helper()
-	subject := identity.NamespaceServiceSubject(acme)
-	if version != "" {
-		subject = followsSubject
-	}
-	if e.Version != version || e.Reason != "runner.pool-required" || e.Outcome != audit.OutcomeDenied ||
-		e.Subject != subject || e.ObjectID != unitID {
-		t.Fatalf("incorrect pool refusal: %+v", e)
+	if e.Reason != "trigger.run-as-denied" || e.Outcome != audit.OutcomeDenied ||
+		e.Subject != "system" || e.Action != string(trigger.StartAction) || e.Version != "" {
+		t.Fatalf("incorrect schedule refusal: %+v", e)
 	}
 	for _, change := range e.Changes {
 		if change.Key == "trigger" && change.New == string(id) {
