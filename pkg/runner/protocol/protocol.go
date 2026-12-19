@@ -359,14 +359,20 @@ const (
 	// ReleaseReasonLauncherExit is a claim whose launcher ended with an exit
 	// code that asks for a release (64, 65, 66 or 67). It needs ExitCode.
 	ReleaseReasonLauncherExit = "launcher-exit"
+	// ReleaseReasonOperationPodRefused is a claim whose pod of an operation the
+	// coordinator refused, before the create or before the handoff. It needs
+	// Refusal, and has no exit code.
+	ReleaseReasonOperationPodRefused = "operation-pod-refused"
 )
 
-// ReleaseRequest gives back a claim. Reason is for people, except the two
+// ReleaseRequest gives back a claim. Reason is for people, except the three
 // values above. ExitCode is the exit code of the launcher, and only
-// ReleaseReasonLauncherExit takes it.
+// ReleaseReasonLauncherExit takes it. Refusal is the refusal code of the pod
+// of an operation, and only ReleaseReasonOperationPodRefused takes it.
 type ReleaseRequest struct {
 	Reason   string `json:"reason"`
 	ExitCode *int   `json:"exitCode,omitempty"`
+	Refusal  string `json:"refusal,omitempty"`
 }
 
 // SessionRequest exchanges a handoff token for a job session. Proof is the

@@ -187,7 +187,7 @@ func TestServiceAccountFor(t *testing.T) {
 
 	sa := runner.ServiceAccounts{
 		Own: "dustpan-coordinator", Sweep: "dustpan-sweep-readonly", Default: "units",
-		Allowed: []string{"units", "network", "dustpan-coordinator"},
+		Allowed: []string{"units", "network", "dustpan-coordinator"}, Previews: nil,
 	}
 
 	cases := []struct {
@@ -300,7 +300,7 @@ func TestCheckSessionRenew(t *testing.T) {
 func work(sa string) runner.Work {
 	return runner.Work{
 		Operation: "op-1", Token: 1, ExpiresAt: time.Time{}, Lease: runner.DefaultLease, Job: "", Phase: 0, Sweep: "",
-		Image: "", ServiceAccount: sa, Deadline: 0, Grace: 0,
+		Image: "", ServiceAccount: sa, UntrustedPreview: false, Deadline: 0, Grace: 0,
 	}
 }
 
@@ -349,5 +349,69 @@ func TestCheckStepUserRefuses(t *testing.T) {
 				t.Fatalf("CheckStepUser = %v, want ErrInvalid", err)
 			}
 		})
+	}
+}
+
+// TestOperationPreviewIdentity sends an untrusted preview straight to
+// ServiceAccountForOperation, as if the decision of the preview failed: with no
+// service account, with one that has no flag, and with the default. The
+// default service account of the pool is never the fallback.
+func TestOperationPreviewIdentity(t *testing.T) {
+	t.Parallel()
+
+	sa := runner.ServiceAccounts{
+		Own: "dustpan-coordinator", Sweep: "dustpan-sweep-readonly", Default: "units",
+		Allowed:  []string{"units", "network", "preview", "dustpan-coordinator"},
+		Previews: []string{"preview", "dustpan-coordinator", "not-allowed"},
+	}
+
+	cases := []struct {
+		name       string
+		account    string
+		preview    bool
+		want       string
+		previewErr bool
+	}{
+		{"preview with no account never takes the default", "", true, "", true},
+		{"preview with an account with no flag", "network", true, "", true},
+		{"preview as the default with no flag", "units", true, "", true},
+		{"preview with a flagged account", "preview", true, "preview", false},
+		{"preview as the coordinator, also when flagged", "dustpan-coordinator", true, "", false},
+		{"preview flagged but not allowed", "not-allowed", true, "", false},
+		{"trusted claim takes the default", "", false, "units", false},
+	}
+
+	for _, tc := range cases {
+		w := work(tc.account)
+		w.UntrustedPreview = tc.preview
+
+		got, err := runner.ServiceAccountForOperation(runner.PurposeJobs, &w, &sa)
+		if got != tc.want || errors.Is(err, runner.ErrPreviewIdentity) != tc.previewErr ||
+			(tc.want == "") != (err != nil) || (err != nil && !errors.Is(err, runner.ErrInvalid)) {
+			t.Errorf("%s: ServiceAccountForOperation = %q, %v; want %q, preview error %t", tc.name, got, err,
+				tc.want, tc.previewErr)
+		}
+	}
+
+	// A hostile list of flagged accounts that holds an empty name still gives
+	// no default to a preview with no account.
+	hostile := sa
+	hostile.Previews = []string{"", "units"}
+
+	noAccount := work("")
+	noAccount.UntrustedPreview = true
+
+	got, err := runner.ServiceAccountForOperation(runner.PurposeJobs, &noAccount, &hostile)
+	if got != "" || !errors.Is(err, runner.ErrPreviewIdentity) {
+		t.Errorf("ServiceAccountForOperation(empty name in the list) = %q, %v; want ErrPreviewIdentity", got, err)
+	}
+
+	if _, err := runner.ServiceAccountForOperation(runner.PurposeJobs, nil, &sa); !errors.Is(err, runner.ErrInvalid) {
+		t.Errorf("ServiceAccountForOperation(nil work) = %v, want ErrInvalid", err)
+	}
+
+	if _, err := runner.ServiceAccountForOperation(runner.PurposeJobs, new(work("preview")), nil); !errors.Is(err,
+		runner.ErrInvalid) {
+		t.Errorf("ServiceAccountForOperation(nil accounts) = %v, want ErrInvalid", err)
 	}
 }
