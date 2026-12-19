@@ -101,14 +101,14 @@ func TestWithStoreLoggerReachesTheAdapter(t *testing.T) {
 	plantStoredFollowTrigger(t.Context(), t, path)
 
 	tr := trigger.Trigger{
-		ID:          "trg-new",
-		Unit:        graph.Unit{Namespace: "acme", Tool: "pulumi", ID: "web"},
-		Kind:        trigger.KindReviewRequestPush,
-		Frequency:   trigger.Frequency{Preset: "", Cron: ""},
-		Source:      graph.Unit{Namespace: "", Tool: "", ID: ""},
-		Enabled:     true,
-		LastSaver:   "user:ada",
-		LastSaverID: "prn-user:ada",
+		ID:        "trg-new",
+		Unit:      graph.Unit{Namespace: "acme", Tool: "pulumi", ID: "web"},
+		Kind:      trigger.KindReviewRequestPush,
+		Frequency: trigger.Frequency{Preset: "", Cron: ""},
+		Source:    graph.Unit{Namespace: "", Tool: "", ID: ""},
+		Enabled:   true,
+		LastSaver: "user:ada",
+		RunAsID:   "", LastSaverID: "prn-user:ada",
 	}
 
 	if err := sqliteStore.Triggers().Put(t.Context(), tr, ns.Fence(), triggerLogEntry()); err != nil {

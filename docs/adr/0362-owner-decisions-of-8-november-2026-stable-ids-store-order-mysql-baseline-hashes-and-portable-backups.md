@@ -5,6 +5,7 @@ Status: accepted · 2026-11-08. Records five decisions of the project owner of 8
 Changed by:
 
 - ADR 363 extends decision 2: RFC 103 step 8 also comes before ADR 220 decisions 1, 2 and 3.
+- ADR 424 extends decision 1: the object entries of a notification filter store stable IDs.
 
 Changes:
 
