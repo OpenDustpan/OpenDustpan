@@ -87,7 +87,8 @@ var ControlTables = []string{
 // ends within hours: a restore that brought one back would let a caller read
 // values after the end that the caller was told. A pending model connection
 // document belongs to a probe that runs now: a restore that brought one back
-// would let an old probe promote a document that the restore removed. A
+// would let an old probe promote a document that the restore removed.
+// The restore also discards probe states and their start times. A
 // pending sign-in lives for minutes, so a restore cancels it. A recovery code
 // that a restore brought back would be valid again after its use. A backup
 // holds no session key version, and a restore makes a new ring, so a copy of
@@ -99,6 +100,7 @@ var ControlTables = []string{
 //nolint:gochecknoglobals // A shared frozen table list, as Tables is.
 var EmptiedTables = []string{
 	"agent_connection_pending",
+	"agent_probes",
 	TableDurableHeartbeats,
 	TableFirstAdministratorCodes,
 	TableGitHostEventReceiptCount,

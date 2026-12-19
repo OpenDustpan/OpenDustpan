@@ -24,9 +24,9 @@ func triggerOf(id trigger.ID, kind trigger.Kind, unit, source graph.Unit) trigge
 			Tool:      "",
 			ID:        "",
 		},
-		Enabled:     true,
-		LastSaver:   "user:ada",
-		LastSaverID: "prn-user:ada",
+		Enabled:   true,
+		LastSaver: "user:ada",
+		RunAsID:   "", LastSaverID: "prn-user:ada",
 	}
 
 	if kind == trigger.KindSchedule {

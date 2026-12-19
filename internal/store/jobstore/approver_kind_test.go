@@ -22,7 +22,7 @@ type kindTx struct {
 }
 
 // PrincipalKind implements jobstore.Tx.
-func (f kindTx) PrincipalKind(_ context.Context, subject string) (identity.Kind, bool, error) {
+func (f kindTx) PrincipalKind(_ context.Context, subject, _ string) (identity.Kind, bool, error) {
 	k, ok := f.principals[subject]
 
 	return k, ok, nil
@@ -31,7 +31,7 @@ func (f kindTx) PrincipalKind(_ context.Context, subject string) (identity.Kind,
 // TestApproveDestroyKindRule proves that the store refuses an approval of a
 // destroy with the authentication none unless the approver is a person. The
 // setting is off, so the only rule that can refuse is the kind rule. The
-// approval of a fresh MFA proof is not changed by the kind of the approver.
+// same rule applies to an approval with a fresh MFA step.
 func TestApproveDestroyKindRule(t *testing.T) {
 	t.Parallel()
 
@@ -50,7 +50,7 @@ func TestApproveDestroyKindRule(t *testing.T) {
 		{"agent with none refused", identity.KindAgent, true, job.ConfirmAuthNone, job.ErrAuthStale},
 		{"unknown kind with none refused", identity.Kind("robot"), true, job.ConfirmAuthNone, job.ErrAuthStale},
 		{"no principal row with none refused", "", false, job.ConfirmAuthNone, job.ErrAuthStale},
-		{"service with fresh MFA accepted", identity.KindService, true, job.ConfirmAuthMFA, nil},
+		{"service with fresh MFA refused", identity.KindService, true, job.ConfirmAuthMFA, job.ErrAuthStale},
 	}
 
 	for _, tc := range tests {
@@ -94,5 +94,36 @@ func TestApproveDestroyKindRule(t *testing.T) {
 				t.Fatalf("apply the approval = %v, want %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestDestroyPrincipalReadFailure(t *testing.T) {
+	t.Parallel()
+	now := time.UnixMilli(testClockMs).UTC()
+	j := testJob(testUnit(t), now)
+	j.State, j.Spec.Operation = job.StateAwaitingApproval, job.OperationDestroy
+	fake := newFakeTx(now)
+	fake.put(t, &j)
+	base := settingTx{fakeTx: fake, settings: nil, err: nil}
+	kinds := kindTx{settingTx: base, principals: map[string]identity.Kind{"ada": identity.KindPerson}}
+	create := createTx{kindTx: kinds}
+	tx := lookupErrTx{createTx: create}
+	s := jobstore.New(changingRunner{tx: tx, beforeWrite: func() {}}, idempotency.JobStartRetention())
+	c := changeOf(j.ID, j.Version, job.EventApproved)
+	c.Approval = &job.Approval{
+		Gate:    job.GateApproval,
+		For:     nil,
+		Subject: "ada",
+		Agent:   "",
+		Verdict: job.VerdictApprove,
+		Comment: "",
+		Plan:    nil,
+		At:      now,
+		Auth:    job.ConfirmAuthMFA,
+		AuthAt:  now,
+	}
+	_, err := s.Apply(t.Context(), c, testFence(), nil)
+	if !errors.Is(err, errPrincipalLookup) || len(fake.audits) != 0 || fake.rows[j.ID].Version != j.Version {
+		t.Fatal("principal lookup failure must stop the write")
 	}
 }

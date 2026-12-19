@@ -390,6 +390,15 @@ CREATE TABLE agent_egress_allowlist_rules (
     http  INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
+CREATE TABLE agent_probes (
+    probe_id      TEXT NOT NULL PRIMARY KEY,
+    started_at_ms INTEGER NOT NULL CHECK (started_at_ms > 0),
+    document_hash TEXT NOT NULL CHECK (length(document_hash) IN (0, 64)),
+    state         TEXT NOT NULL CHECK (state IN ('pending', 'canceled'))
+) STRICT;
+
+CREATE INDEX agent_probes_started ON agent_probes (started_at_ms);
+
 CREATE TABLE agent_secret_items (
     ref           TEXT    NOT NULL PRIMARY KEY,
     name          TEXT    NOT NULL,
@@ -1363,6 +1372,7 @@ CREATE TABLE triggers (
     enabled            INTEGER NOT NULL CHECK (enabled IN (0, 1)),
     last_saver_subject TEXT    NOT NULL,
     last_saver_id      TEXT    NOT NULL,
+    run_as_id TEXT NOT NULL DEFAULT '',
     created_at_ms      INTEGER NOT NULL,
     updated_at_ms      INTEGER NOT NULL,
     -- The next slot of a schedule trigger: the first run that a claim can still
