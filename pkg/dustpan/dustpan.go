@@ -3724,7 +3724,7 @@ func defaultAuthorizer(cfg *settings) (identity.Authorizer, error) {
 		return nil, fmt.Errorf("authorizer: %w", err)
 	}
 
-	return withSettingsPort(authz, cfg), nil
+	return withSettingsPort(authorizerWithProfiles(authz, cfg), cfg), nil
 }
 
 // withSettingsPort gives authz the settings service when the server keeps
@@ -3846,7 +3846,7 @@ func newAccessService(cfg *settings) (*access.Service, error) {
 			return nil, fmt.Errorf("access authorizer: %w", err)
 		}
 
-		authz = withSettingsPort(authz, cfg)
+		authz = withSettingsPort(authorizerWithProfiles(authz, cfg), cfg)
 	}
 
 	reach, reachErr := reachConfig(cfg)

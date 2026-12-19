@@ -25,6 +25,8 @@ const pkg/access.ObjectInstallation pkg/access.ObjectKind = "installation"
 const pkg/access.ObjectLive untyped string = "live"
 const pkg/access.ObjectNamespace pkg/access.ObjectKind = "namespace"
 const pkg/access.ObjectPrincipal pkg/access.ObjectKind = "principal"
+const pkg/access.ObjectProfile pkg/access.ObjectKind = "profile"
+const pkg/access.ObjectProfileFolder pkg/access.ObjectKind = "profile-folder"
 const pkg/access.ObjectPurged untyped string = "purged"
 const pkg/access.ObjectUnit pkg/access.ObjectKind = "unit"
 const pkg/access.RoleAccountAdministrator untyped string = "account-administrator"
@@ -2366,6 +2368,7 @@ func (*pkg/access.Authorizer).Explain(ctx context.Context, p pkg/identity.Princi
 func (*pkg/access.Authorizer).GrantsReachNamespaces(ctx context.Context) (bool, error)
 func (*pkg/access.Authorizer).ListObjects(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action) (pkg/access.Scope, error)
 func (*pkg/access.Authorizer).ScopeExact() bool
+func (*pkg/access.Authorizer).WithProfiles(profiles pkg/access.profileFolders) *pkg/access.Authorizer
 func (*pkg/access.Authorizer).WithSettingsPort(settings pkg/access.Settings) *pkg/access.Authorizer
 func (*pkg/access.CollectionUnitCapError).Error() string
 func (*pkg/access.CollectionUnitCapError).Unwrap() error
@@ -3309,6 +3312,7 @@ func (pkg/access.Reach).ActionsOn(ctx context.Context, obj pkg/identity.Object) 
 func (pkg/access.Reach).Covers(ctx context.Context, other pkg/access.Reach) (bool, error)
 func (pkg/access.Reach).Has(ctx context.Context, action pkg/identity.Action, obj pkg/identity.Object) (bool, error)
 func (pkg/access.Reach).Missing(ctx context.Context, other pkg/access.Reach) ([]pkg/access.HeldAction, error)
+func (pkg/access.ReachConfig).WithProfiles(profiles pkg/access.profileFolders) pkg/access.ReachConfig
 func (pkg/access.ReviewRow).Key() pkg/access.ReviewKey
 func (pkg/access.Role).Has(action pkg/identity.Action) bool
 func (pkg/access.Subject).String() string
@@ -3547,10 +3551,14 @@ func (pkg/identity.Object).IsCaller() bool
 func (pkg/identity.Object).IsCollection() bool
 func (pkg/identity.Object).IsNamespace() bool
 func (pkg/identity.Object).IsPrincipal() bool
+func (pkg/identity.Object).IsProfile() bool
+func (pkg/identity.Object).IsProfileFolder() bool
 func (pkg/identity.Object).IsServer() bool
 func (pkg/identity.Object).IsUnit() bool
 func (pkg/identity.Object).Namespace() pkg/namespace.Name
 func (pkg/identity.Object).PrincipalID() string
+func (pkg/identity.Object).ProfileFolder() string
+func (pkg/identity.Object).ProfileID() string
 func (pkg/identity.Object).String() string
 func (pkg/identity.Object).Tool() string
 func (pkg/identity.Object).UnitID() string
@@ -4463,6 +4471,8 @@ func pkg/identity.NewStaticTokens(tokens ...string) (*pkg/identity.StaticTokens,
 func pkg/identity.ParseObject(s string) (pkg/identity.Object, error)
 func pkg/identity.ParsePrincipalObject(id string) (pkg/identity.Object, error)
 func pkg/identity.PrincipalObject(id string) pkg/identity.Object
+func pkg/identity.ProfileFolderObject(ns pkg/namespace.Name, folder string) (pkg/identity.Object, error)
+func pkg/identity.ProfileObject(ns pkg/namespace.Name, id string) (pkg/identity.Object, error)
 func pkg/identity.ServerObject() pkg/identity.Object
 func pkg/identity.UnitObject(tool string, ns pkg/namespace.Name, name string) (pkg/identity.Object, error)
 func pkg/identity/identitytest.CheckExactScope(ctx context.Context, t *testing.T, c pkg/identity/identitytest.ListCheck)
