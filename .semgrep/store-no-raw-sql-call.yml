@@ -1,0 +1,59 @@
+rules:
+  - id: store-no-raw-sql-call
+    languages: [go]
+    severity: ERROR
+    message: >-
+      Do not call Exec, Query or QueryRow on a database handle in a store
+      package. Run the text through a statement (statementOf(text).exec,
+      .query or .queryRow), or put a fixed query in queries.sql. This rule
+      matches the method name on any receiver, so it also finds a receiver
+      with no type name: an anonymous interface, an anonymous struct and a
+      type parameter. The forbidigo rule of golangci-lint cannot read those.
+    # A raw SQL call takes the context or the text, so the patterns need one
+    # argument. A call with none, such as url.Values from URL.Query() or the
+    # Exec of a batch result, is not a raw SQL call.
+    #
+    # The statement type and the guarded wrappers call the driver on purpose.
+    # The generated code in internal/db is out of scope, and a test reads and
+    # plants rows through the raw handle of its own database.
+    patterns:
+      - pattern-either:
+          - pattern: $X.Exec($A, ...)
+          - pattern: $X.ExecContext($A, ...)
+          - pattern: $X.Query($A, ...)
+          - pattern: $X.QueryContext($A, ...)
+          - pattern: $X.QueryRow($A, ...)
+          - pattern: $X.QueryRowContext($A, ...)
+    paths:
+      include:
+        - "internal/store/"
+      exclude:
+        - "*_test.go"
+        - "statement.go"
+        - "unavailable.go"
+        - "internal/db/"
+  - id: store-no-anonymous-sql-type
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      Do not write an interface with an SQL method (Exec, Query, QueryRow), or
+      a struct that embeds a database handle, in a store package outside
+      statement.go. A call on an anonymous interface, an anonymous struct or a
+      type parameter gives no finding in the forbidigo rule of golangci-lint.
+      Use the named interfaces of statement.go.
+    patterns:
+      - pattern-either:
+          - pattern-regex: interface\s*\{[^{}]*?\b(Exec|Query|QueryRow)(Context)?\(
+          - pattern-regex: struct\s*\{(?:[^{}]*\n)?[ \t]*(pgx\.Tx|\*pgxpool\.Pool|\*sql\.(DB|Tx|Conn))[ \t]*(\n|;|\})
+      # A named interface is the allowed form: the forbidigo rule reads a call
+      # on a named type. A named struct has fields with names, which the
+      # struct pattern does not match.
+      - pattern-not-regex: type\s+\w+\s+interface\s*\{[^{}]*?\b(Exec|Query|QueryRow)(Context)?\(
+    paths:
+      include:
+        - "internal/store/"
+      exclude:
+        - "*_test.go"
+        - "statement.go"
+        - "unavailable.go"
+        - "internal/db/"
