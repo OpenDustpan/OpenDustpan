@@ -1140,7 +1140,6 @@ func TestNewJobServiceNeedsTheDenialAuditor(t *testing.T) {
 		claimSweeper: nil,
 		grantExpiry:  nil,
 		changeOrders: nil,
-		owner:        "",
 		access:       nil,
 		tempAdmins:   nil,
 		issuer:       nil,

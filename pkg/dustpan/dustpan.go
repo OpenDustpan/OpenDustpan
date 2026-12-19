@@ -713,9 +713,6 @@ type Server struct {
 	// and deletedEvery are the periods of those schedules.
 	durable      DurableStore
 	durableOwner string
-	// changeOrders expires the idle change orders on the schedule
-	// changeorder.reconcile. It is nil without a change order store.
-	changeOrders *changeordersvc.Service
 	// reconciler does the periodic work of the job model: the schedule
 	// job.reconcile. It is nil without a job store or a namespace service.
 	reconciler *job.Reconciler
@@ -796,10 +793,6 @@ type services struct {
 	// changeOrders is the change order service, or nil when the server has
 	// no change order store. prepareBackground sets it.
 	changeOrders *changeordersvc.Service
-	// owner is the instance that owns the durable claims of the server: the
-	// subject of the audit entries of the schedules. prepareBackground sets
-	// it.
-	owner string
 	// access keeps the roles and grants, or is nil when the store keeps
 	// none. NewServer sets it after newServices. The installation API and
 	// the token service share it.
@@ -1288,8 +1281,8 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		signInProviders:  bindingOf(cfg, mount.signIn),
 		kind:             newKindState(cfg), instances: newInstanceState(cfg),
 		durable:      cfg.durableStore,
-		durableOwner: svc.owner, changeOrders: svc.changeOrders,
-		reconciler: reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
+		durableOwner: durableOwner(cfg),
+		reconciler:   reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery,
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
@@ -1378,9 +1371,7 @@ func prepareBackground(cfg *settings, svc *services) (*metrics.ServerMetrics, *a
 		return nil, nil, err
 	}
 
-	svc.owner = durableOwner(cfg)
-
-	changeOrders, err := newChangeOrderService(cfg, *svc, svc.owner)
+	changeOrders, err := newChangeOrderService(cfg, *svc)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2380,7 +2371,7 @@ func newServices(cfg *settings, tokens *accesstoken.Service, authz identity.Auth
 		updates:     updates,
 		secrets:     secrets,
 		workspaces:  workspaces,
-		jobReads:    nil, owner: "", changeOrders: nil,
+		jobReads:    nil, changeOrders: nil,
 		tokens: nil, tempAdmins: nil, deleted: nil, claimSweeper: nil, access: nil, collections: nil,
 		grantExpiry: nil, placements: nil, gates: nil, stateWrite: stateWriteGates{svc: nil, guard: nil}, issuer: nil,
 	}, nil

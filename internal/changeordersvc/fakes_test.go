@@ -36,14 +36,7 @@ type fakeStore struct {
 	order     []changeorder.ID
 	entries   []audit.Entry
 	writes    int
-	failList  map[namespace.Name]bool
 	failWrite bool
-	// listAll makes a list give the change orders of each namespace, as a
-	// store with a broken filter does.
-	listAll bool
-	// foreignEnds counts the ends with the fence of a namespace that is not
-	// the namespace of the change order.
-	foreignEnds int
 }
 
 var _ changeorder.Store = (*fakeStore)(nil)
@@ -51,7 +44,7 @@ var _ changeorder.Store = (*fakeStore)(nil)
 func newFakeStore() *fakeStore {
 	return &fakeStore{
 		mu: sync.Mutex{}, orders: map[changeorder.ID]changeorder.Order{}, order: nil, entries: nil, writes: 0,
-		failList: map[namespace.Name]bool{}, failWrite: false, listAll: false, foreignEnds: 0,
+		failWrite: false,
 	}
 }
 
@@ -97,15 +90,11 @@ func (s *fakeStore) ListChangeOrders(_ context.Context, q changeorder.Filter) (c
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.failList[q.Namespace] {
-		return changeorder.Page{}, errStore
-	}
-
 	page := changeorder.Page{Orders: nil, NextPageToken: ""}
 
 	for _, id := range s.order {
 		o := s.orders[id]
-		if o.Namespace() != q.Namespace && !s.listAll {
+		if o.Namespace() != q.Namespace {
 			continue
 		}
 
@@ -146,8 +135,6 @@ func (s *fakeStore) ExpireChangeOrder(
 func (s *fakeStore) end(
 	id changeorder.ID, w changeorder.Fenced, change func(changeorder.Order) (changeorder.Order, error),
 ) (changeorder.Order, error) {
-	s.countForeignEnd(id, w.Fence.Namespace)
-
 	if err := changeorder.CheckWrite(w.Fence.Namespace, w); err != nil {
 		return changeorder.Order{}, err
 	}
@@ -176,27 +163,6 @@ func (s *fakeStore) end(
 	return next, nil
 }
 
-// countForeignEnd counts an end of the change order id with the fence of
-// the namespace ns when the change order is of another namespace. It counts
-// before each check of the store, so a test sees what the service sent.
-func (s *fakeStore) countForeignEnd(id changeorder.ID, ns namespace.Name) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if o, ok := s.orders[id]; ok && o.Namespace() != ns {
-		s.foreignEnds++
-	}
-}
-
-// put stores o as it is, with no entry and no count of a write.
-func (s *fakeStore) put(o changeorder.Order) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.orders[o.ID()] = o
-	s.order = append(s.order, o.ID())
-}
-
 func (s *fakeStore) writeCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -212,12 +178,10 @@ func (s *fakeStore) auditEntries() []audit.Entry {
 }
 
 // fakeNamespaces holds the namespaces acme and other.
-type fakeNamespaces struct {
-	failList bool
-}
+type fakeNamespaces struct{}
 
 func (f fakeNamespaces) Get(_ context.Context, name namespace.Name) (namespace.Namespace, error) {
-	if name != "acme" && name != "other" && name != "third" {
+	if name != "acme" && name != "other" {
 		return namespace.Namespace{}, namespace.ErrNotFound
 	}
 
@@ -230,20 +194,6 @@ func namespaceOf(name namespace.Name) namespace.Namespace {
 		ID: namespace.ID("ns-" + string(name)), CreatedAt: t0(), Name: name, PrimaryInstallation: "test",
 		FailoverVersion: 1, Overrides: namespace.Overrides{Forced: false, Unlocked: false},
 	}
-}
-
-func (f fakeNamespaces) List(context.Context) ([]namespace.Namespace, error) {
-	if f.failList {
-		return nil, errStore
-	}
-
-	var out []namespace.Namespace
-
-	for _, name := range []namespace.Name{"acme", "other", "third"} {
-		out = append(out, namespaceOf(name))
-	}
-
-	return out, nil
 }
 
 // fakeUnits holds the units of the tests by their stable ID.
@@ -431,8 +381,6 @@ func (c *clock) set(at time.Time) {
 	c.at = at
 }
 
-const instanceID = "inst-test"
-
 func newEnv(t *testing.T) *env {
 	t.Helper()
 
@@ -461,7 +409,7 @@ func newEnv(t *testing.T) *env {
 		e.authz.grant("bob", a, identity.NamespaceObject("acme"))
 	}
 
-	e.svc = e.newService(t, fakeNamespaces{failList: false})
+	e.svc = e.newService(t, fakeNamespaces{})
 
 	return e
 }
@@ -471,7 +419,7 @@ func (e *env) newService(t *testing.T, ns changeordersvc.Namespaces) *changeorde
 
 	svc, err := changeordersvc.NewService(changeordersvc.Config{
 		Store: e.store, Namespaces: ns, Units: e.units, People: e.people, Authorizer: e.authz,
-		Denials: e.denials, Instance: instanceID, Now: e.now.Now, Logger: slog.New(slog.DiscardHandler),
+		Denials: e.denials, Now: e.now.Now, Logger: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)

@@ -17,14 +17,10 @@ const (
 	keyChangeOrder = "changeOrder"
 	keyRevision    = "revision"
 	keyTitle       = "title"
-	keyIdleDays    = "idleDays"
 	// keyUnitPrefix starts the key of each unit: "unit." and the position of
 	// the unit with three digits, so the keys sort in the order of the units.
 	keyUnitPrefix = "unit."
 )
-
-// day is the unit of the idle time of an expiry entry.
-const day = 24 * time.Hour
 
 // UnitKey returns the change key of the unit at position i of a create
 // entry: "unit." and i with three digits, for example "unit.007". The audit
@@ -94,22 +90,6 @@ func (s *Service) closeEntry(
 	e.Changes = []audit.Change{
 		change(keyChangeOrder, o.ID().String()),
 		change(keyRevision, strconv.Itoa(o.Current().Number())),
-	}
-
-	return e
-}
-
-// expireEntry returns the entry of the expiry of o at now. The subject is the
-// instance that runs the schedule, of the kind service. The changes hold the
-// whole days since the last write.
-func (s *Service) expireEntry(ctx context.Context, o changeorder.Order, now time.Time) audit.Entry {
-	e := entry(ctx, s.instance, "", identity.KindService, o)
-	e.At = now.UTC().Truncate(time.Millisecond)
-	e.Channel = audit.ChannelAPI
-	e.Changes = []audit.Change{
-		change(keyChangeOrder, o.ID().String()),
-		change(keyRevision, strconv.Itoa(o.Current().Number())),
-		change(keyIdleDays, strconv.Itoa(int(now.Sub(o.UpdatedAt())/day))),
 	}
 
 	return e

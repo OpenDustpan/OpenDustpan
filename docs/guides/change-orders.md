@@ -8,8 +8,9 @@ To try the commands on your machine, see [Start a local server for these guides]
 A change order is one record for a change to many units of one namespace. It
 holds a title, a description and the units of its revision. A change order
 stays in the state `planning`, and the server starts no plan job for it yet.
-The server ends a change order that saw no write for 30 days in the state
-`expired`.
+Each answer shows the idle timeout of 30 days and the time when the change
+order can expire. This version of the server does not end an idle change order
+by itself.
 
 The examples use a token in `$TOKEN`, the host `dustpan.example`, and the
 namespace `acme`. The person of the token needs:
@@ -77,7 +78,8 @@ curl -H "Authorization: token $TOKEN" \
 ```
 
 `idleTimeoutSeconds` is the effective idle timeout, 2592000 (30 days).
-`expiresAt` is the time when the change order expires if it sees no write.
+`expiresAt` is the end of the idle timeout: `updatedAt` plus 30 days. This
+version of the server does not end the change order at that time.
 
 ## Close a change order
 

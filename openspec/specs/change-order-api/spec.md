@@ -1,7 +1,7 @@
 # change-order-api Specification
 
 ## Purpose
-The REST API of change orders: create, list, read and close a change order of a namespace, and the hourly expiry of an idle change order. This capability covers the actions on each unit, the answers that never tell that an unreadable unit or change order exists, the denial and audit entries, and the error codes. It stops before plans, reviews and the apply, which are in other capabilities.
+The REST API of change orders: create, list, read and close a change order of a namespace, and the idle timeout that each answer shows. This capability covers the actions on each unit, the answers that never tell that an unreadable unit or change order exists, the denial and audit entries, and the error codes. It stops before plans, reviews and the apply, which are in other capabilities.
 
 ## Requirements
 
@@ -87,21 +87,11 @@ The system SHALL close a change order on `POST /api/dustpan/v1/namespaces/{names
 - **WHEN** the creator sends a close with a version that is not the current version
 - **THEN** the server answers `409` with `changeorder.conflict`, and the change order does not change
 
-### Requirement: Expiry of idle change orders
+### Requirement: Idle timeout of a change order
 
-The system SHALL run the schedule `changeorder.reconcile` each hour, SHALL end each change order that is not terminal and saw no write for 30 days `expired`, SHALL write one audit entry for each expiry with the instance as the subject, and SHALL show the effective timeout in `idleTimeoutSeconds` and the time of the expiry in `expiresAt` of each answer.
+The system SHALL show the effective idle timeout in `idleTimeoutSeconds` and the time of the expiry in `expiresAt` of each answer. The schedule that ends an idle change order `expired` is not in this capability: it needs its own housekeeping principal, a stored grant and its own action, and a later change adds it (issue #5456).
 
 #### Scenario: Effective timeout in each answer
 
 - **WHEN** a person gets a change order in `planning`
 - **THEN** the answer has `idleTimeoutSeconds` 2592000 and `expiresAt` 30 days after `updatedAt`, and a change order in a terminal state has an empty `expiresAt`
-
-#### Scenario: Idle for 31 days
-
-- **WHEN** the schedule runs and a change order in `planning` saw its last write 31 days ago
-- **THEN** the change order ends `expired`, and the audit log has one entry with the action `changeorder:author` and the idle time
-
-#### Scenario: Recent write
-
-- **WHEN** the schedule runs and a change order saw its last write 29 days ago
-- **THEN** the change order does not change, and the run goes on with the next change order

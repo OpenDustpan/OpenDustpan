@@ -100,24 +100,23 @@ a change order that changed since you read it gets 409 with
 | `closure` | Only for a closed change order: `by`, `reason` and `at`. |
 | `createdAt`, `updatedAt` | The time of the create and of the last write, in RFC 3339, UTC. |
 | `idleTimeoutSeconds` | The effective idle timeout: 2592000, which is 30 days. |
-| `expiresAt` | The time when the change order expires when it sees no write: `updatedAt` plus the idle timeout. It is empty for a closed, applied or expired change order. |
+| `expiresAt` | The end of the idle timeout: `updatedAt` plus the idle timeout. It is empty for a closed, applied or expired change order. |
 
 ## Expiry
 
-The server runs the schedule `changeorder.reconcile` each hour. It ends each
-change order that is not closed, applied, expired or applying, and that saw no
-write for 30 days, in the state `expired`.
+This version of the server does not end an idle change order by itself. It
+shows the idle timeout in `idleTimeoutSeconds` and the end of the idle timeout
+in `expiresAt`, but no schedule ends the change order in the state `expired`.
 
 ## Audit entries
 
-Each create, close and expiry writes one audit entry in the transaction of its
+Each create and close writes one audit entry in the transaction of its
 write. The action is `changeorder:author` and the object is the namespace.
 
 | Write | Subject | Changes |
 | --- | --- | --- |
 | Create | The caller | `changeOrder`, `revision`, `title`, and `unit.000`, `unit.001` and on, one for each unit in the order of the units, with the unit ID and the unit reference |
 | Close | The caller | `changeOrder` and `revision`. The reason is in the field `reason` |
-| Expiry | The ID of the server instance that ran the schedule | `changeOrder`, `revision` and `idleDays` |
 
 Each refusal writes one audit entry with the outcome `denied`, the action and
 the object.

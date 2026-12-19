@@ -30,7 +30,6 @@ func sweepChainServer(
 		tlsPolicy:            tlspolicy.Policy{},
 		claimSweeper:         nil,
 		grantExpiry:          nil,
-		changeOrders:         nil,
 		kind:                 kindState{store: nil, principals: nil, kind: ""},
 		instances:            instanceState{store: nil, id: "", version: "", registered: nil},
 		ready:                nil,

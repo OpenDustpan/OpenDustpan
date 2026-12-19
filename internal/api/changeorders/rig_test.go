@@ -468,7 +468,7 @@ func newRig(t *testing.T) *rig {
 
 	svc, err := changeordersvc.NewService(changeordersvc.Config{
 		Store: store, Namespaces: namespaces, Units: fakeUnits{}, People: fakePeople{}, Authorizer: authz,
-		Denials: changeorders.Denials{Recorder: recorder}, Instance: "inst-test", Now: nil, Logger: logger,
+		Denials: changeorders.Denials{Recorder: recorder}, Now: nil, Logger: logger,
 	})
 	if err != nil {
 		t.Fatalf("service: %v", err)

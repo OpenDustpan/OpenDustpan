@@ -582,7 +582,7 @@ func changeValue(e audit.Entry, key string) (string, bool) {
 	return "", false
 }
 
-// TestAuditEntries checks the entries of a create, a close and an expiry,
+// TestAuditEntries checks the entries of a create and a close,
 // the order of the unit changes, and that a refused write adds no entry.
 func TestAuditEntries(t *testing.T) {
 	t.Parallel()
@@ -623,8 +623,6 @@ func TestAuditEntries(t *testing.T) {
 		!cl.At.Equal(t0().Add(time.Hour)) || len(cl.Changes) != 2 {
 		t.Errorf("close entry = %+v", cl)
 	}
-
-	checkExpireEntry(t, e)
 }
 
 // checkCreateEntry checks the create entry c of o.
@@ -670,160 +668,7 @@ func checkUnitChanges(t *testing.T, c audit.Entry, o changeorder.Order) {
 	}
 }
 
-// checkExpireEntry expires an idle change order of e and checks its entry.
-func checkExpireEntry(t *testing.T, e *env) {
-	t.Helper()
-
-	idle := e.create(t, "ws-3")
-	now := t0().Add(31 * 24 * time.Hour)
-
-	res, err := e.svc.ExpireIdle(t.Context(), now)
-	if err != nil || res.Expired != 1 {
-		t.Fatalf("ExpireIdle = %+v, %v, want 1 expired", res, err)
-	}
-
-	entries := e.store.auditEntries()
-	ex := entries[len(entries)-1]
-
-	if ex.Subject != instanceID || ex.PrincipalKind != audit.PrincipalKindService ||
-		ex.ObjectID != idle.ID().String() ||
-		ex.Action != string(identity.ActionChangeOrderAuthor) {
-		t.Errorf("expiry entry = %+v", ex)
-	}
-
-	if got, _ := changeValue(ex, "idleDays"); got != "30" {
-		t.Errorf("idleDays = %q, want 30", got)
-	}
-}
-
 // closeInput returns the input of a close.
 func closeInput(reason string, version int64) changeordersvc.CloseInput {
 	return changeordersvc.CloseInput{Reason: reason, Version: version}
-}
-
-// TestExpireIdleHostile checks the expiry: a recent write and the state
-// applying keep a change order, and a failed namespace does not stop the
-// run.
-func TestExpireIdleHostile(t *testing.T) {
-	t.Parallel()
-
-	e := newEnv(t)
-
-	recent := e.create(t, "ws-0")
-	old := e.create(t, "ws-1")
-
-	applying, err := changeorder.Restore(changeorder.Record{
-		Namespace: "acme", Title: "applying", Description: "",
-		Creator: changeorder.Actor{PrincipalID: "prn-alice", Subject: "alice", Kind: identity.KindPerson, Agent: ""},
-		Units:   []identity.Object{unitObject(t, "ws-2", "net-2")},
-		ID:      changeorder.NewID(), State: changeorder.StateApplying, Version: 3, Revision: 1, Closure: nil,
-		CreatedAt: t0().Add(-90 * 24 * time.Hour), UpdatedAt: t0().Add(-60 * 24 * time.Hour),
-	})
-	if err != nil {
-		t.Fatalf("Restore: %v", err)
-	}
-
-	e.store.put(applying)
-
-	// The change order of other is idle too, and its namespace lists after
-	// the failed one.
-	e.now.set(t0())
-
-	foreign, err := e.svc.Create(t.Context(), person("alice"), "other", changeordersvc.CreateInput{
-		Title: "other", Description: "", Units: []string{"ws-x"},
-	})
-	if err != nil {
-		t.Fatalf("Create in other: %v", err)
-	}
-
-	// A write 29 days ago keeps recent: move its last write.
-	e.now.set(t0().Add(2 * 24 * time.Hour))
-
-	recent, err = e.svc.Close(
-		t.Context(),
-		person("alice"),
-		"acme",
-		recent.ID(),
-		closeInput("close it", recent.Version()),
-	)
-	if err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	keep := e.create(t, "ws-4")
-
-	e.store.failList["third"] = true
-
-	now := t0().Add(31 * 24 * time.Hour)
-
-	res, err := e.svc.ExpireIdle(t.Context(), now)
-	if err != nil {
-		t.Fatalf("ExpireIdle: %v", err)
-	}
-
-	if res.Expired != 2 || res.Kept != 2 || res.Failed != 1 {
-		t.Errorf("ExpireIdle = %+v, want 2 expired, 2 kept, 1 failed", res)
-	}
-
-	for id, want := range map[changeorder.ID]changeorder.State{
-		old.ID(): changeorder.StateExpired, foreign.ID(): changeorder.StateExpired,
-		keep.ID(): changeorder.StatePlanning, applying.ID(): changeorder.StateApplying,
-		recent.ID(): changeorder.StateClosed,
-	} {
-		got, getErr := e.store.GetChangeOrder(t.Context(), id)
-		if getErr != nil || got.State() != want {
-			t.Errorf("state of %s = %q, %v, want %q", id, got.State(), getErr, want)
-		}
-	}
-
-	if _, err := e.newService(t, fakeNamespaces{failList: true}).ExpireIdle(t.Context(), now); err == nil {
-		t.Error("ExpireIdle with no namespace list passed")
-	}
-}
-
-// TestExpireIdleSkipsAChangeOrderOfAnotherNamespace runs the expiry on a
-// store that lists the change orders of each namespace for each filter. The
-// service never sends the fence of one namespace to end a change order of
-// another one, and each change order still expires under its own namespace.
-func TestExpireIdleSkipsAChangeOrderOfAnotherNamespace(t *testing.T) {
-	t.Parallel()
-
-	e := newEnv(t)
-
-	acme := e.create(t, "ws-0")
-
-	other, err := e.svc.Create(t.Context(), person("alice"), "other", changeordersvc.CreateInput{
-		Title: "other", Description: "", Units: []string{"ws-x"},
-	})
-	if err != nil {
-		t.Fatalf("Create in other: %v", err)
-	}
-
-	e.store.mu.Lock()
-	e.store.listAll = true
-	e.store.mu.Unlock()
-
-	res, err := e.svc.ExpireIdle(t.Context(), t0().Add(31*24*time.Hour))
-	if err != nil {
-		t.Fatalf("ExpireIdle: %v", err)
-	}
-
-	e.store.mu.Lock()
-	foreign := e.store.foreignEnds
-	e.store.mu.Unlock()
-
-	if foreign != 0 {
-		t.Errorf("the store saw %d ends with the fence of another namespace, want 0", foreign)
-	}
-
-	if res.Expired != 2 || res.Failed == 0 {
-		t.Errorf("ExpireIdle = %+v, want 2 expired and the foreign listings failed", res)
-	}
-
-	for _, id := range []changeorder.ID{acme.ID(), other.ID()} {
-		got, getErr := e.store.GetChangeOrder(t.Context(), id)
-		if getErr != nil || got.State() != changeorder.StateExpired {
-			t.Errorf("state of %s = %q, %v, want expired", id, got.State(), getErr)
-		}
-	}
 }

@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
-	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -38,8 +37,6 @@ const maxUnitIDLength = 128
 type Namespaces interface {
 	// Get returns the namespace name, or namespace.ErrNotFound.
 	Get(ctx context.Context, name namespace.Name) (namespace.Namespace, error)
-	// List returns each namespace.
-	List(ctx context.Context) ([]namespace.Namespace, error)
 }
 
 // Units finds a live unit by its stable ID. The inventory reader implements
@@ -75,9 +72,6 @@ type Config struct {
 	People     People
 	Authorizer identity.Authorizer
 	Denials    Denials
-	// Instance is the subject of the audit entries of an expiry: the ID of
-	// the instance that runs the schedule.
-	Instance string
 	// Now is the clock. Nil means time.Now.
 	Now    func() time.Time
 	Logger *slog.Logger
@@ -91,7 +85,6 @@ type Service struct {
 	people     People
 	authz      identity.Authorizer
 	denials    Denials
-	instance   string
 	now        func() time.Time
 	logger     *slog.Logger
 }
@@ -111,8 +104,6 @@ func NewService(cfg Config) (*Service, error) {
 		return nil, fmt.Errorf("%w: authorizer", ErrMissingDependency)
 	case cfg.Denials == nil:
 		return nil, fmt.Errorf("%w: denials", ErrMissingDependency)
-	case cfg.Instance == "" || !utf8.ValidString(cfg.Instance) || ident.HasHidden(cfg.Instance):
-		return nil, fmt.Errorf("%w: instance", ErrMissingDependency)
 	}
 
 	now := cfg.Now
@@ -127,7 +118,7 @@ func NewService(cfg Config) (*Service, error) {
 
 	return &Service{
 		store: cfg.Store, namespaces: cfg.Namespaces, units: cfg.Units, people: cfg.People,
-		authz: cfg.Authorizer, denials: cfg.Denials, instance: cfg.Instance, now: now, logger: logger,
+		authz: cfg.Authorizer, denials: cfg.Denials, now: now, logger: logger,
 	}, nil
 }
 
