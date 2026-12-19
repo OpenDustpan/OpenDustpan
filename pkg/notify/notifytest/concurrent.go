@@ -257,3 +257,30 @@ func checkOneRedeliverWon(t *testing.T, errs []error) {
 		)
 	}
 }
+
+func testConcurrentWarning(t *testing.T, h Harness) {
+	t.Helper()
+
+	var wg sync.WaitGroup
+	errs := make([]error, workers)
+	for i := range workers {
+		wg.Go(func() {
+			n := sample(fmt.Sprintf("ntf-%d", i), shop)
+			n.Scope, n.Type = notify.ServerScope(), notify.TokenExpiryWarning
+			n.DedupeKey = "tok-test:soon:1800000000000"
+			n.Recipients = []notify.Recipient{{Principal: "prn-owner", Group: "", Admins: false}}
+			errs[i] = h.Outbox.Append(t.Context(), zeroFence(), []notify.Notification{n})
+		})
+	}
+	wg.Wait()
+
+	if err := errors.Join(errs...); err != nil {
+		t.Fatalf("concurrent warning: %v", err)
+	}
+
+	got, err := h.Outbox.After(t.Context(), notify.ServerScope(), 0, workers)
+	if err != nil || len(got) != 1 || got[0].Sequence != 1 || len(got[0].Recipients) != 1 ||
+		got[0].Recipients[0].Principal != "prn-owner" {
+		t.Fatal("expected one warning for the owner")
+	}
+}

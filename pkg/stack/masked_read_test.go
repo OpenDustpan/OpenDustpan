@@ -235,7 +235,7 @@ func newMaskedReader(t *testing.T, body string) maskedReader {
 }
 
 // read calls ReadMasked with the arguments of r, sink and cursor.
-func (r maskedReader) read(t *testing.T, sink stack.RefusalSink, cursor string) (stack.MaskedPage, error) {
+func (r *maskedReader) read(t *testing.T, sink stack.RefusalSink, cursor string) (stack.MaskedPage, error) {
 	t.Helper()
 
 	return r.f.svc.ReadMasked(t.Context(), stack.ReadMaskedArgs{
