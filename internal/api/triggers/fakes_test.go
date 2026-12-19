@@ -81,7 +81,8 @@ func (fakeNamespaces) Ping(context.Context) error { return nil }
 
 // fakeInventory holds the units net and app in acme, and one unit in other.
 type fakeInventory struct {
-	gone map[string]bool
+	probe func(string)
+	gone  map[string]bool
 	// extra holds units that a test adds after the rig exists, by unit ID.
 	extra map[string]coreinventory.Entry
 }
@@ -124,6 +125,9 @@ func (f fakeInventory) QueryUnits(ctx context.Context, q coreinventory.UnitQuery
 }
 
 func (f fakeInventory) GetUnit(_ context.Context, unitID string) (coreinventory.Entry, error) {
+	if f.probe != nil {
+		f.probe(unitID)
+	}
 	all := f.allEntries()
 	for i := range all {
 		if all[i].UnitID == unitID && !f.gone[unitID] {
@@ -181,6 +185,10 @@ type fakeStore struct {
 
 func newStore() *fakeStore {
 	return &fakeStore{mu: sync.Mutex{}, triggers: map[trigger.ID]trigger.Trigger{}, writes: 0, putErr: nil}
+}
+
+func (*fakeStore) PutBound(context.Context, trigger.Trigger, namespace.Fence, audit.Entry, trigger.Binding) error {
+	return trigger.ErrRunAs
 }
 
 func (s *fakeStore) Put(_ context.Context, t trigger.Trigger, _ namespace.Fence, _ audit.Entry) error {
@@ -506,7 +514,7 @@ func newRigGuarded(
 			subjs: nil,
 			err:   nil,
 		},
-		inv:           fakeInventory{gone: map[string]bool{}, extra: map[string]coreinventory.Entry{}},
+		inv:           fakeInventory{probe: nil, gone: map[string]bool{}, extra: map[string]coreinventory.Entry{}},
 		limits:        newLimits(),
 		managerLimits: newLimits(),
 		parts:         nil,
@@ -522,6 +530,7 @@ func newRigGuarded(
 	n := 0
 
 	manager, err := trigger.NewManager(trigger.ManagerConfig{
+		Records: nil, Tokens: nil,
 		Store: r.store, Dispatcher: r.disp, Authorizer: authz, Savers: r.savers, Units: unitsPort{inv: r.inv},
 		Fences: fences{}, Limits: r.managerLimits, Now: func() time.Time { return time.Unix(1_800_000_000, 0) },
 		NewID: func() trigger.ID {
