@@ -5,12 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"syscall"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
-	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 // volume is a checkout volume and a private directory next to it.
@@ -210,10 +208,8 @@ func TestOperationFilesCheckout(t *testing.T) {
 func TestSharedChecks(t *testing.T) {
 	t.Parallel()
 
-	for _, c := range launcher.SharedChecks() {
-		if !slices.Contains(protocol.HelperDeniedReasons(), c.DeniedReason()) {
-			t.Errorf("the check %q has no reason %q in the step end", c, c.DeniedReason())
-		}
+	if got := len(launcher.SharedChecks()); got != 7 {
+		t.Fatalf("checks = %d, want 7", got)
 	}
 
 	if _, ok := launcher.SharedCheckOf(errOther); ok {

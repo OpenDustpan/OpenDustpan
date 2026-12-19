@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-
-	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 // MaxSharedRead is the largest file that the helper reads from the shared
@@ -64,12 +62,6 @@ func SharedCheckOf(err error) (SharedCheck, bool) {
 	}
 
 	return "", false
-}
-
-// DeniedReason returns the reason of the step end that counts a refusal of
-// the check c: "shared-" and the check.
-func (c SharedCheck) DeniedReason() protocol.HelperDeniedReason {
-	return protocol.HelperDeniedReason("shared-" + string(c))
 }
 
 func refuseShared(check SharedCheck, name string) error {
