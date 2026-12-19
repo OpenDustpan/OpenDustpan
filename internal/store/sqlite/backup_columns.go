@@ -95,7 +95,6 @@ func sqliteBackupTables() []sqliteBackupTable {
 				backupColCreatedAtMs,
 				"allow_forced_writes",
 				"allow_unlocked_writes",
-				"ip_allowlist",
 				"id",
 				"output_sharing_default",
 				"source_filter",
@@ -737,7 +736,22 @@ func sqliteEmptiedTables() []sqliteBackupTable {
 		sqliteClaimBackupTables(),
 		sqliteAgentEmptiedTables(),
 		sqliteMFAEmptiedTables(),
+		sqliteBreakGlassPassTables(),
 	)
+}
+
+// sqliteBreakGlassPassTables lists the table of the break-glass passes of
+// gates in error: a backup leaves it out, and a restore empties it.
+func sqliteBreakGlassPassTables() []sqliteBackupTable {
+	return []sqliteBackupTable{
+		{
+			table: backup.TableGateBreakGlassPasses,
+			columns: []string{
+				"id", backupColNamespaceID, backupColHolder, backupColUnitID, "operation_kind", "record_id",
+				backupColReason, "issued_at_ms", backupColExpiresAtMs, "used_at_ms", "used_record_id",
+			},
+		},
+	}
 }
 
 // sqliteSessionKeyTables lists the table of the session key ring: a backup

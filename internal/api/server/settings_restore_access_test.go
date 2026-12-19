@@ -50,8 +50,21 @@ func TestSettingsRestoreAccessWriterRule(t *testing.T) {
 	r := e.patch(t, sessionPatch(`"0"`, restoreAccessBody, 0))
 	wantSettingsStatus(t, r, http.StatusForbidden)
 
-	if e.changeEntries(t) != 0 {
-		t.Fatal("a refused change wrote a change entry")
+	saved, denied := 0, 0
+
+	for _, entry := range serverEntries(t, e.st) {
+		switch {
+		case entry.Action != string(identity.ActionServerManageSettings):
+		case entry.Outcome == audit.OutcomeSuccess:
+			saved++
+		case entry.Outcome == audit.OutcomeDenied:
+			denied++
+		default:
+		}
+	}
+
+	if saved != 0 || denied != 1 {
+		t.Fatalf("a refused change wrote %d change entries and %d denied entries, want 0 and 1", saved, denied)
 	}
 
 	if got := e.read(t); got.header.Get("ETag") != `"0"` {
