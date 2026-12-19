@@ -191,7 +191,7 @@ func expiryReadReview(ctx context.Context, t *testing.T, env *e2e.Env, token str
 	t.Helper()
 
 	status, body, err := env.ServerAPIStatusAs(
-		ctx, token, http.MethodGet, "/api/server/namespaces/expiry/access-review?limit=1", "",
+		ctx, token, http.MethodGet, "/api/dustpan/v1/namespaces/expiry/access-review?limit=1", "",
 	)
 	if err != nil || status != want {
 		t.Fatalf("GET access-review = %d, %v (%s), want %d", status, err, body, want)
@@ -300,7 +300,7 @@ func expiryReadReviewQuery(
 ) string {
 	t.Helper()
 
-	path := "/api/server/namespaces/expiry/access-review?" + query.Encode()
+	path := "/api/dustpan/v1/namespaces/expiry/access-review?" + query.Encode()
 
 	status, body, err := env.ServerAPIStatusAs(ctx, token, http.MethodGet, path, "")
 	if err != nil || status != http.StatusOK {

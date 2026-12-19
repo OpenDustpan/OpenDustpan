@@ -490,7 +490,7 @@ func teamAccessReviewExport(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
 
 	principalCall(ctx, t, env, principalStep{
-		http.MethodGet, "/api/server/namespaces/" + teamAccessNamespace + "/access-review", "", http.StatusOK,
+		http.MethodGet, "/api/dustpan/v1/namespaces/" + teamAccessNamespace + "/access-review", "", http.StatusOK,
 	}, nil)
 }
 
@@ -504,7 +504,7 @@ func teamAccessReviewMember(ctx context.Context, t *testing.T, env *e2e.Env, gro
 
 	principalCall(ctx, t, env, principalStep{
 		http.MethodGet,
-		"/api/server/namespaces/" + teamAccessNamespace + "/access-review?expand=members&limit=100",
+		"/api/dustpan/v1/namespaces/" + teamAccessNamespace + "/access-review?expand=members&limit=100",
 		"", http.StatusOK,
 	}, &doc)
 
