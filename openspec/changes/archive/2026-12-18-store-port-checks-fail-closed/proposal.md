@@ -42,4 +42,6 @@ Upgrade path: none. Both built-in stores have each port. A custom store of the S
 
 ## Open questions
 
-none. Considered: (a) port or start refusal: the owner allows both; the change does both, so the compiler and the start each stop it. (b) Does a built-in store lack a port? No: both SQL adapters implement each port, and the full `pkg/dustpan` and `cmd/opendustpan` tests start servers on both.
+none
+
+Considered: (a) port or start refusal: the owner allows both; the change does both, so the compiler and the start each stop it. (b) Does a built-in store lack a port? No: both SQL adapters implement each port, and the full `pkg/dustpan` and `cmd/opendustpan` tests start servers on both.
