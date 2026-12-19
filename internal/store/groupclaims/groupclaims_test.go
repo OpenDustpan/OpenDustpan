@@ -483,25 +483,33 @@ var errCheckDown = errors.New("protected check is down")
 func TestApplierSuspendsARemovalFromAProtectedGroup(t *testing.T) {
 	t.Parallel()
 
+	const (
+		isProtected = "the group is protected"
+		checkFailed = "the group is protected (the protection check failed)"
+	)
+
 	cases := []struct {
 		name      string
 		protected groupclaims.ProtectedGroups
-		suspended bool
+		reason    string
 	}{
 		{"a protected group", func(context.Context, []string) (map[string]bool, error) {
 			return map[string]bool{"g-own": true}, nil
-		}, true},
+		}, isProtected},
 		{"a check that fails", func(context.Context, []string) (map[string]bool, error) {
 			return nil, errCheckDown
-		}, true},
+		}, checkFailed},
 		{"a check that fails with an answer", func(context.Context, []string) (map[string]bool, error) {
+			return map[string]bool{"g-own": true}, errCheckDown
+		}, checkFailed},
+		{"a check that fails with an answer of false", func(context.Context, []string) (map[string]bool, error) {
 			return map[string]bool{"g-own": false}, errCheckDown
-		}, true},
+		}, checkFailed},
 		{"a check with no answer for the group", func(context.Context, []string) (map[string]bool, error) {
 			return map[string]bool{"g-other": false}, nil
-		}, true},
-		{"no check", nil, true},
-		{"a group that is not protected", notProtected, false},
+		}, checkFailed},
+		{"no check", nil, checkFailed},
+		{"a group that is not protected", notProtected, ""},
 	}
 
 	for _, tc := range cases {
@@ -522,25 +530,40 @@ func TestApplierSuspendsARemovalFromAProtectedGroup(t *testing.T) {
 				t.Fatalf("ApplyGroupClaims: %v", err)
 			}
 
-			if tc.suspended {
-				checkEffect(
-					t,
-					f.appended,
-					res.Suspended,
-					[2][]string{f.suspended, f.ended},
-					principal.AuditActionClaimSuspend,
-				)
-			} else {
-				checkEffect(
-					t,
-					f.appended,
-					res.Removed,
-					[2][]string{f.ended, f.suspended},
-					principal.AuditActionClaimRemove,
-				)
+			if tc.reason == "" {
+				checkEffect(t, f.appended, res.Removed, [2][]string{f.ended, f.suspended},
+					principal.AuditActionClaimRemove)
+
+				return
 			}
+
+			checkEffect(t, f.appended, res.Suspended, [2][]string{f.suspended, f.ended},
+				principal.AuditActionClaimSuspend)
+			checkSuspendReason(t, f.appended, tc.reason)
 		})
 	}
+}
+
+// checkSuspendReason checks that the one suspension entry of appended names
+// the reason want.
+func checkSuspendReason(t *testing.T, appended []audit.Entry, want string) {
+	t.Helper()
+
+	for i := range appended {
+		if appended[i].Action != principal.AuditActionClaimSuspend {
+			continue
+		}
+
+		for _, c := range appended[i].Changes {
+			if c.Key == "reason" && c.New == want {
+				return
+			}
+		}
+
+		t.Fatalf("suspension entry changes = %+v, want the reason %q", appended[i].Changes, want)
+	}
+
+	t.Fatal("no suspension entry")
 }
 
 // TestApplierLeavesASuspendedMembership proves that the claims never end or

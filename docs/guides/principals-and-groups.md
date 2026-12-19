@@ -319,7 +319,8 @@ loses the rights of the group at once, the server keeps the record of the
 membership with the state `suspended`, and the server writes an audit entry
 with the action `group-claim:suspend-member` and the reason
 `the group is protected`. If the server cannot check whether the group is
-protected, it suspends the membership. A later sign-in does not change a
+protected, it suspends the membership, and the reason is
+`the group is protected (the protection check failed)`. A later sign-in does not change a
 suspended membership, also when the claims name the group again. The
 suspension counts for the [mass removal alert](#the-mass-removal-alert), as an
 ended membership does. The server keeps the last site administrator: when a

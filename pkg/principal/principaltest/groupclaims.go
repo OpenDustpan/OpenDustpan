@@ -1725,8 +1725,11 @@ func suspendOps(
 }
 
 // requireSuspendedOps fails unless the membership of the person in ops is
-// suspended at the time of the call, with one suspend entry.
-func requireSuspendedOps(t *testing.T, fx GroupClaimsFixture, res principal.GroupClaimResult, n int) {
+// suspended at the time of the call, with one suspend entry that names the
+// reason.
+func requireSuspendedOps(
+	t *testing.T, fx GroupClaimsFixture, res principal.GroupClaimResult, n int, reason string,
+) {
 	t.Helper()
 
 	if !slices.Equal(res.Suspended, []string{opsGroup}) || len(res.Removed) != 0 {
@@ -1743,13 +1746,17 @@ func requireSuspendedOps(t *testing.T, fx GroupClaimsFixture, res principal.Grou
 		got[0].Outcome != audit.OutcomeSuccess {
 		t.Fatalf("entries = %+v, want one suspend entry for grp-ops", got)
 	}
+
+	if !hasReason(got[0].Changes, reason) {
+		t.Fatalf("suspend entry changes = %+v, want the reason %q", got[0].Changes, reason)
+	}
 }
 
 func testProtectedRemovalSuspends(t *testing.T, fx GroupClaimsFixture) {
 	t.Helper()
 
 	res, n := suspendOps(t, fx, protectedOps)
-	requireSuspendedOps(t, fx, res, n)
+	requireSuspendedOps(t, fx, res, n, "the group is protected")
 
 	if eng, ok := memberOf(t, fx.Store, engGroup); !ok || eng.State != principal.MembershipStateActive {
 		t.Fatalf("membership in grp-eng = %+v (present %t), want active", eng, ok)
@@ -1773,7 +1780,7 @@ func testFailedCheckRemovalSuspends(t *testing.T, fx GroupClaimsFixture) {
 
 		return out, nil
 	})
-	requireSuspendedOps(t, fx, res, n)
+	requireSuspendedOps(t, fx, res, n, "the group is protected (the protection check failed)")
 }
 
 func testSuspendedStaysSuspended(t *testing.T, fx GroupClaimsFixture) {

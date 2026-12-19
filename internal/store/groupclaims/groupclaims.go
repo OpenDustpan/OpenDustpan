@@ -556,11 +556,11 @@ func (r *run) remove(ctx context.Context, current []Membership, desired []string
 		return nil
 	}
 
-	protected := r.removalProtection(ctx, gone)
+	reasons := r.removalProtection(ctx, gone)
 
 	for _, m := range gone {
-		if protected[m.GroupID] {
-			if err := r.suspend(ctx, m.GroupID); err != nil {
+		if reason := reasons[m.GroupID]; reason != "" {
+			if err := r.suspend(ctx, m.GroupID, reason); err != nil {
 				return err
 			}
 
@@ -575,17 +575,18 @@ func (r *run) remove(ctx context.Context, current []Membership, desired []string
 	return nil
 }
 
-// removalProtection returns, for each group of gone, whether a removal from
-// it suspends the membership. It fails closed: a missing check, a failed
-// check and a group with no answer count as protected, so the membership is
-// suspended and not ended.
-func (r *run) removalProtection(ctx context.Context, gone []*Membership) map[string]bool {
+// removalProtection returns, for each group of gone, the reason to suspend the
+// membership in place of the end, or an empty string when the removal ends
+// it. It fails closed: a missing check, a failed check and a group with no
+// answer give a reason, so the membership is suspended and not ended. The
+// reason names the cause, for the audit entry of the suspension.
+func (r *run) removalProtection(ctx context.Context, gone []*Membership) map[string]string {
 	ids := make([]string, 0, len(gone))
 	for _, m := range gone {
 		ids = append(ids, m.GroupID)
 	}
 
-	out := make(map[string]bool, len(ids))
+	out := make(map[string]string, len(ids))
 
 	var (
 		answer map[string]bool
@@ -598,15 +599,23 @@ func (r *run) removalProtection(ctx context.Context, gone []*Membership) map[str
 
 	for _, id := range ids {
 		protected, known := answer[id]
-		out[id] = err != nil || !known || protected
+
+		switch {
+		case r.check == nil || err != nil || !known:
+			out[id] = "the group is protected (the protection check failed)"
+		case protected:
+			out[id] = "the group is protected"
+		default:
+			out[id] = ""
+		}
 	}
 
 	return out
 }
 
-// suspend suspends the membership in the protected group gid. The member
-// loses the rights of the group at once, and the record stays.
-func (r *run) suspend(ctx context.Context, gid string) error {
+// suspend suspends the membership in the protected group gid for the reason.
+// The member loses the rights of the group at once, and the record stays.
+func (r *run) suspend(ctx context.Context, gid, reason string) error {
 	suspended, err := r.tx.SuspendMember(ctx, gid, r.c.PrincipalID, r.e.At)
 	if errors.Is(err, access.ErrLastSiteAdministrator) {
 		return r.keepLastSiteAdministrator(ctx, gid)
@@ -623,7 +632,7 @@ func (r *run) suspend(ctx context.Context, gid string) error {
 	r.res.Suspended = append(r.res.Suspended, gid)
 
 	return r.tx.Append(ctx, r.entry(principal.AuditActionClaimSuspend, audit.OutcomeSuccess, "group:"+gid,
-		change("reason", "the group is protected")))
+		change("reason", reason)))
 }
 
 // keepLastSiteAdministrator records that the membership in gid stays, because
