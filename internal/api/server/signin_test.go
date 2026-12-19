@@ -30,7 +30,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
-	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -361,7 +360,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 
 	proxyRules := newSignInProxyRules(t, st, namespaces, clock)
 
-	grants, allowlists := newSignInAccess(t, st, namespaces, clock)
+	grants := newSignInAccess(t, st, clock)
 
 	signIn := &apiserver.SignIn{
 		Service:         newTestSignInService(t, st, sessions, principals),
@@ -431,7 +430,6 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		DeletedUnits:       stubSweeper{},
 		AuditSinks:         nil,
 		AuditChain:         newFakeAuditChain(audit.ChainOn),
-		IPAllowlists:       allowlists,
 		Gates:              gatePortOf(gates, opts.wrapGates),
 		UnitLocks:          unitLockReader{st: st, wrap: opts.wrapUnitLocks},
 		ProxyRules:         proxyRules,
@@ -1380,7 +1378,6 @@ func TestSignInProviderDown(t *testing.T) {
 		DeletedUnits:       stubSweeper{},
 		AuditSinks:         nil,
 		AuditChain:         nil,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		UnitLocks:          nil,
 		SessionPolicy:      policies,
@@ -1815,7 +1812,7 @@ func (e signInEnv) makeSiteAdministrator(t *testing.T) {
 	}
 }
 
-// newSignInAccess returns the grant service and the IP allowlist service of
+// newSignInAccess returns the grant service of
 // a sign-in env, over st.
 func newSignInProxyRules(
 	t *testing.T, st *sqlite.Store, namespaces *namespace.Service, clock *envClock,
@@ -1832,9 +1829,7 @@ func newSignInProxyRules(
 	return svc
 }
 
-func newSignInAccess(
-	t *testing.T, st *sqlite.Store, namespaces *namespace.Service, clock *envClock,
-) (*access.Service, *ipallow.Service) {
+func newSignInAccess(t *testing.T, st *sqlite.Store, clock *envClock) *access.Service {
 	t.Helper()
 
 	grantAuthz, err := access.NewAuthorizer(
@@ -1865,17 +1860,7 @@ func newSignInAccess(
 		t.Fatalf("access service: %v", err)
 	}
 
-	allowlists, err := ipallow.NewService(ipallow.Config{
-		Store:      st,
-		Namespaces: namespaces,
-		Now:        clock.Now,
-		Enabled:    func(context.Context) (bool, error) { return true, nil },
-	})
-	if err != nil {
-		t.Fatalf("ip allowlist service: %v", err)
-	}
-
-	return grants, allowlists
+	return grants
 }
 
 // TestSignInJoinsNoGroup proves the rule of the group claims while the

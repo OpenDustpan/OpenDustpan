@@ -38,7 +38,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
-	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/preferences"
@@ -112,9 +111,6 @@ type Config struct {
 	// (audit.Store), because each access-review export writes an entry (ADR
 	// 52, decision 13). Without Access, nil writes no entry.
 	Audit audit.ServerStore
-	// IPAllowlists keeps the IP allowlist of each namespace. Nil means no
-	// allowlist store is configured: the IP allowlist routes are not mounted.
-	IPAllowlists *ipallow.Service
 	// Gates keeps the approval defaults and the approval rules of each
 	// namespace. Nil means the store keeps none: the approval default and
 	// approval rule routes are not mounted.
@@ -288,7 +284,6 @@ type Handler struct {
 	// sets it shorter.
 	lostMakerTimeout time.Duration
 	audit            audit.ServerStore
-	ipAllowlists     *ipallow.Service
 	gates            GateConfig
 	unitLocks        UnitLocks
 	sessions         *session.Policies
@@ -393,7 +388,6 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		tempAdmins:       cfg.TempAdmins,
 		auditChain:       cfg.AuditChain,
 		audit:            cfg.Audit,
-		ipAllowlists:     cfg.IPAllowlists,
 		gates:            cfg.Gates,
 		unitLocks:        cfg.UnitLocks,
 		sessions:         cfg.SessionPolicy,
@@ -788,7 +782,7 @@ func classifyIdentity(err error) (failure, bool) {
 func classify(err error) failure {
 	for _, try := range []func(error) (failure, bool){
 		classifyDisable, classifyStoreCheck, classifyMaintenance, classifyBodyTooLarge, classifyNamespace, classifyBackup, classifyPrincipal, classifyReview, classifyIdentity, classifyPrincipalState, classifyWorker,
-		classifyIPAllowlist, classifyGateConfig, classifyProxyRules, classifySessionPolicy, classifySignIn, classifyProviders,
+		classifyGateConfig, classifyProxyRules, classifySessionPolicy, classifySignIn, classifyProviders,
 		classifyGitHost, classifyInstance, classifyAgent, classifyRequest,
 	} {
 		if f, ok := try(err); ok {

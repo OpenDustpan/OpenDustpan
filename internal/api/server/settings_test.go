@@ -136,7 +136,6 @@ func settingsConfig(
 		Tokens:             nil,
 		Access:             nil,
 		Audit:              st,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		UnitLocks:          nil,
 		SessionPolicy:      nil,

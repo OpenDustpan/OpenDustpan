@@ -843,7 +843,6 @@ func TestPreferencesUnavailable(t *testing.T) {
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		UnitLocks:          nil,
 		SessionPolicy:      nil,

@@ -312,7 +312,6 @@ func newFAFixture(t *testing.T) faFixture {
 		DeletedUnits:     nil,
 		AuditChain:       nil,
 		AuditSinks:       nil,
-		IPAllowlists:     nil,
 		Gates:            nil,
 		UnitLocks:        nil,
 		SessionPolicy:    policies,

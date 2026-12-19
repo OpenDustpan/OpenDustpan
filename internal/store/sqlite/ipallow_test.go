@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 // TestNamespacesWithListRefusesAnInvalidName checks the read refuses a stored
@@ -46,7 +47,10 @@ func checkNamespacesWithListRefusesAnInvalidName(t *testing.T, s *sqlite.Store, 
 		t.Fatalf("parse list: %v", err)
 	}
 
-	if setErr := s.SetNamespaceList(t.Context(), ns, list, fence, namespacesWithListEntry(ns)); setErr != nil {
+	setErr := storetest.SetIPAllowlist(t.Context(), s.SettingStore(), storetest.IPAllowlistChange{
+		Namespace: ns, List: list, Fence: fence, Entry: namespacesWithListEntry(ns),
+	})
+	if setErr != nil {
 		t.Fatalf("set IP allowlist: %v", setErr)
 	}
 
@@ -101,12 +105,18 @@ func checkNamespacesWithListRefusesAnInvalidList(t *testing.T, s *sqlite.Store, 
 		t.Fatalf("parse list: %v", err)
 	}
 
-	if setErr := s.SetNamespaceList(t.Context(), ns, list, fence, namespacesWithListEntry(ns)); setErr != nil {
+	setErr := storetest.SetIPAllowlist(t.Context(), s.SettingStore(), storetest.IPAllowlistChange{
+		Namespace: ns, List: list, Fence: fence, Entry: namespacesWithListEntry(ns),
+	})
+	if setErr != nil {
 		t.Fatalf("set IP allowlist: %v", setErr)
 	}
 
 	plantErr := s.ExecForTest(
-		t.Context(), `UPDATE namespaces SET ip_allowlist = ? WHERE name = ?`, hostile, ns.String(),
+		t.Context(),
+		`UPDATE settings SET value = ? WHERE key = 'ipAllowlist.namespace' AND scope_id = (SELECT id FROM namespaces WHERE name = ?)`,
+		hostile,
+		ns.String(),
 	)
 	if plantErr != nil {
 		t.Fatalf("plant hostile list: %v", plantErr)
@@ -119,6 +129,46 @@ func checkNamespacesWithListRefusesAnInvalidList(t *testing.T, s *sqlite.Store, 
 
 	if got != nil {
 		t.Fatalf("NamespacesWithList = %v, want nil", got)
+	}
+}
+
+// TestNamespaceListRefusesAnInvalidValue checks the read of one list refuses
+// a stored value of the setting that the settings path never writes, so the
+// gate denies (fail closed) and does not read the value as no list.
+func TestNamespaceListRefusesAnInvalidValue(t *testing.T) {
+	t.Parallel()
+
+	for _, hostile := range []string{"not-an-address", "192.0.2.0/24,", "192.0.2.0/33", ","} {
+		t.Run(hostile, func(t *testing.T) {
+			t.Parallel()
+
+			s := open(t)
+			ns := namespace.Name("acme")
+			fence := ensureNamespace(t, s, ns)
+
+			list, err := ipallow.ParseList([]string{"192.0.2.0/24"})
+			if err != nil {
+				t.Fatalf("parse list: %v", err)
+			}
+
+			setErr := storetest.SetIPAllowlist(t.Context(), s.SettingStore(), storetest.IPAllowlistChange{
+				Namespace: ns, List: list, Fence: fence, Entry: namespacesWithListEntry(ns),
+			})
+			if setErr != nil {
+				t.Fatalf("set IP allowlist: %v", setErr)
+			}
+
+			plantErr := s.ExecForTest(t.Context(),
+				`UPDATE settings SET value = ? WHERE key = 'ipAllowlist.namespace' AND `+
+					`scope_id = (SELECT id FROM namespaces WHERE name = ?)`, hostile, ns.String())
+			if plantErr != nil {
+				t.Fatalf("plant hostile list: %v", plantErr)
+			}
+
+			if _, err := s.NamespaceList(t.Context(), ns); !errors.Is(err, ipallow.ErrInvalidList) {
+				t.Fatalf("NamespaceList error = %v, want ErrInvalidList", err)
+			}
+		})
 	}
 }
 
