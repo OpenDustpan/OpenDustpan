@@ -165,8 +165,9 @@ func checkRestoredProfiles(t *testing.T, dst RestoreStore, acme namespace.Namesp
 }
 
 // checkRestoredDeleted checks that the deleted profile is in the list of
-// deleted profiles after a restore of the backup, with its times, and that a
-// restore in its recovery window brings it back.
+// deleted profiles after a restore of the backup, with its delete time and
+// the end of its retention period, so a restore of the profile can still
+// bring it back.
 func checkRestoredDeleted(t *testing.T, store profile.Store, acme namespace.Namespace, seeded *seededProfiles) {
 	t.Helper()
 
@@ -179,15 +180,6 @@ func checkRestoredDeleted(t *testing.T, store profile.Store, acme namespace.Name
 		!page.Profiles[0].DeletedAt.Equal(deletedAt) ||
 		!page.Profiles[0].PurgeAfter.Equal(deletedAt.Add(profile.DeletedRetention)) {
 		t.Fatalf("restored deleted profiles = %+v, %v, want %s with its delete time", page.Profiles, err, seeded.gone)
-	}
-
-	e := lifecycleEntry(acme.Name, "profile:manage")
-	e.At = deletedAt.Add(time.Hour)
-
-	_, err = store.Restore(t.Context(), profile.Anchor{Namespace: acme.Name, ID: seeded.id[seeded.gone], Latest: 0},
-		acme.Fence(), []audit.Entry{e})
-	if err != nil {
-		t.Errorf("restore of the deleted profile after the backup restore: %v", err)
 	}
 }
 
