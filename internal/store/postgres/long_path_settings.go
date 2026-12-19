@@ -1,6 +1,9 @@
 package postgres
 
-import "opendustpan.org/opendustpan/pkg/setting"
+import (
+	"opendustpan.org/opendustpan/internal/store/pgtransport"
+	"opendustpan.org/opendustpan/pkg/setting"
+)
 
 // Keys of the installation settings that show the bounds of the store. Each
 // bound is a code rule: no flag, variable or file key changes it, and the
@@ -104,5 +107,26 @@ func SettingDeclarations() []setting.Declaration {
 				"PostgreSQL store.",
 			Limit: 0,
 		},
+	}
+}
+
+// SettingTLSMode is the key of the read-only setting that shows the effective
+// transport of the store: verify-full, verify-ca, require, unix-socket or
+// disable.
+const SettingTLSMode = "database.postgres.tlsMode"
+
+// TransportSettingDeclaration returns the read-only declaration of the
+// effective transport of the store. It shows the weakest mode of the hosts of
+// the database URL with the source "default", and the database layer holds no
+// value. It names no host, user or password.
+func TransportSettingDeclaration(transport pgtransport.Transport) setting.Declaration {
+	return setting.Declaration{
+		Key: SettingTLSMode, Level: setting.LevelInstallation, Kind: setting.KindString,
+		Default: string(transport.Mode), Secret: false, Database: false,
+		StaticCredentialHost: false, Apply: setting.ApplyRestart, Check: nil, ReducesSecurity: nil,
+		Doc: "The transport of the connection to the PostgreSQL store, the weakest of its hosts: verify-full, " +
+			"verify-ca, require, unix-socket or disable. Only verify-full verifies the server. The database URL " +
+			"sets it, and a weaker mode needs allow-insecure-database.",
+		Limit: 0,
 	}
 }

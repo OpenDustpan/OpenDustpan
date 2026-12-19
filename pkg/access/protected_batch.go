@@ -241,6 +241,7 @@ func (c *reachCache) config() ReachConfig {
 		Collections: nil,
 		Units:       nil,
 		Now:         nil,
+		profiles:    c.cfg.profiles,
 	}
 
 	if c.cfg.Collections != nil {

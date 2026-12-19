@@ -43,6 +43,19 @@ type ReachConfig struct {
 	// Now is the clock of the walk: a grant that has ended at Now gives no
 	// reach. Nil means time.Now.
 	Now func() time.Time
+	// profiles answers the folder of a profile. WithProfiles sets it. Nil
+	// makes the walk fail on a grant on a profile: the walk cannot tell
+	// whether that grant gives something, so it refuses to answer a reach
+	// that may be too small.
+	profiles profileFolders
+}
+
+// WithProfiles returns a copy of c that reads the folder of a profile
+// through profiles.
+func (c ReachConfig) WithProfiles(profiles profileFolders) ReachConfig {
+	c.profiles = profiles
+
+	return c
 }
 
 // Reach is the set of actions on objects that one principal can do: the
@@ -59,6 +72,7 @@ type Reach struct {
 	collections UnitCollections
 	units       Units
 	principals  PrincipalNamespaces
+	profiles    profileFolders
 	settings    Settings
 }
 
@@ -245,6 +259,8 @@ func reasonObjectText(obj identity.Object) string {
 		return "collection:" + obj.String()
 	case obj.IsUnit():
 		return "unit:" + obj.Namespace().String() + "/" + obj.UnitName()
+	case obj.IsProfile(), obj.IsProfileFolder():
+		return obj.String()
 	default:
 		return "namespace:" + obj.String()
 	}
@@ -463,7 +479,7 @@ func (r Reach) protectedKind(ctx context.Context, obj identity.Object, kind Obje
 		}
 
 		return rec.Namespace == "", nil
-	case ObjectNamespace, ObjectCollection, ObjectUnit:
+	case ObjectNamespace, ObjectCollection, ObjectUnit, ObjectProfileFolder, ObjectProfile:
 		return false, nil
 	default:
 		// Defense in depth: KindOf returns one of the kinds above, and a
@@ -649,6 +665,7 @@ func emptyReach(cfg ReachConfig) Reach {
 		collections: cfg.Collections,
 		units:       cfg.Units,
 		principals:  cfg.Principals,
+		profiles:    cfg.profiles,
 		settings:    cfg.Settings,
 	}
 }
@@ -1056,8 +1073,8 @@ func (w *reachWalker) liveUnits(ctx context.Context, grants []Grant) (map[string
 }
 
 // grantLive reports whether the grant on obj still gives something: a unit
-// that exists, a collection that still holds its stable ID, or any other
-// object.
+// that exists, a collection that still holds its stable ID, a profile that
+// is live, or any other object.
 func (w *reachWalker) grantLive(
 	ctx context.Context, obj identity.Object, live map[string]bool,
 ) (bool, error) {
@@ -1066,9 +1083,24 @@ func (w *reachWalker) grantLive(
 		return live[obj.UnitID()], nil
 	case obj.IsCollection():
 		return w.liveCollection(ctx, obj)
+	case obj.IsProfile():
+		return w.liveProfile(ctx, obj)
 	default:
 		return true, nil
 	}
+}
+
+// liveProfile reports whether obj names a live profile. With no profile port
+// it fails: a reach that leaves out a grant on a profile may be too small,
+// and a cover check that reads it would approve too much.
+func (w *reachWalker) liveProfile(ctx context.Context, obj identity.Object) (bool, error) {
+	if w.cfg.profiles == nil {
+		return false, fmt.Errorf("%w: profiles, to read the grant on %q", ErrMissingDependency, obj.String())
+	}
+
+	_, found, err := profileFolderOf(ctx, obj, w.cfg.profiles)
+
+	return found, err
 }
 
 // liveCollection reports whether obj names the collection that holds its
@@ -1152,7 +1184,8 @@ func (r Reach) chain(ctx context.Context, obj identity.Object) ([]identity.Objec
 	}
 
 	ports := chainPorts{
-		collections: r.collections, resolveUnit: r.withUnitID, principals: r.principals, reachesNamespaces: reaches,
+		collections: r.collections, resolveUnit: r.withUnitID, principals: r.principals, profiles: r.profiles,
+		reachesNamespaces: reaches,
 	}
 
 	return chainObjects(ctx, obj, ports)

@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -126,6 +127,103 @@ func testUpdateTagsAppendsChangeEntry(t *testing.T, f fixture) {
 	if want := []string{"tags.drop", "tags.edit", "tags.new"}; !slices.Equal(keys, want) {
 		t.Fatalf("changed keys = %v, want %v", keys, want)
 	}
+}
+
+// testUpdateManyTagsRecordsEachKey sets 100 tags, then replaces them with
+// more new keys than one audit entry holds. The store keeps every tag: the
+// Pulumi CLI sets no limit on the number of tags. The replace writes one entry
+// for each batch of at most audit.MaxChanges changes, and together the
+// entries name each key that the replace adds or removes, once.
+func testUpdateManyTagsRecordsEachKey(t *testing.T, f fixture) {
+	t.Helper()
+
+	first := numberedTags("old", 100)
+	second := numberedTags("new", audit.MaxChanges)
+
+	replaceTagsAndCheck(t, f, first)
+	replaceTagsAndCheck(t, f, second)
+
+	entries := listTagAudit(t, f.s, f.ref.Namespace)
+
+	// The first update writes one entry: 100 changes fit into it.
+	wantEntries := 1 + (len(first)+len(second)+audit.MaxChanges-1)/audit.MaxChanges
+	if len(entries) != wantEntries {
+		t.Fatalf("audit entries = %d, want %d", len(entries), wantEntries)
+	}
+
+	seen := changedTagKeys(t, entries, mustGetFixtureStack(t, f).ID.String())
+
+	// Each key of first is set once and removed once; each key of second is
+	// set once.
+	for k := range first {
+		if seen[k] != 2 {
+			t.Fatalf("key %s is in %d changes, want 2", k, seen[k])
+		}
+	}
+
+	for k := range second {
+		if seen[k] != 1 {
+			t.Fatalf("key %s is in %d changes, want 1", k, seen[k])
+		}
+	}
+}
+
+// numberedTags returns n tags named "<prefix>-000" and up, each with the value
+// tagSecret.
+func numberedTags(prefix string, n int) map[string]string {
+	tags := make(map[string]string, n)
+	for i := range n {
+		tags[fmt.Sprintf("%s-%03d", prefix, i)] = tagSecret
+	}
+
+	return tags
+}
+
+// replaceTagsAndCheck replaces the tags of the fixture stack with tags and
+// fails the test unless the store keeps each of them.
+func replaceTagsAndCheck(t *testing.T, f fixture, tags map[string]string) {
+	t.Helper()
+
+	err := f.s.UpdateStackTags(
+		t.Context(),
+		f.ref,
+		stack.TagUpdate{Tags: tags, UpdatedAt: now(), Entry: renameEntry(f.ref.Namespace, f.ref)},
+		f.fence,
+	)
+	if err != nil {
+		t.Fatalf("update %d tags: %v", len(tags), err)
+	}
+
+	if got := mustGetFixtureStack(t, f).Tags; !maps.Equal(got, tags) {
+		t.Fatalf("stored %d tags, want %d", len(got), len(tags))
+	}
+}
+
+// changedTagKeys counts, for each tag key, the changes of entries that name
+// it. It fails the test for an entry that holds no change or more than
+// audit.MaxChanges, that has another object ID than id, or that holds a tag
+// value.
+func changedTagKeys(t *testing.T, entries []audit.Entry, id string) map[string]int {
+	t.Helper()
+
+	seen := make(map[string]int)
+
+	for i := range entries {
+		e := &entries[i]
+		if len(e.Changes) == 0 || len(e.Changes) > audit.MaxChanges || e.ObjectID != id {
+			t.Fatalf("audit entry %d has %d changes and object ID %q", e.Sequence, len(e.Changes), e.ObjectID)
+		}
+
+		for _, c := range e.Changes {
+			if strings.Contains(c.New, tagSecret) || (c.Old != nil && strings.Contains(*c.Old, tagSecret)) {
+				t.Fatalf("change %+v holds a tag value", c)
+			}
+
+			seen[strings.TrimPrefix(c.Key, "tags.")]++
+		}
+	}
+
+	return seen
 }
 
 // testUpdateTagsWithoutChangeAppendsNothing replaces the tags with the same

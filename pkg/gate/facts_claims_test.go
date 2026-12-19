@@ -103,7 +103,7 @@ func guardClaimLock(t *testing.T, e swEnv, unit identity.Object) error {
 	t.Helper()
 	_, err := e.svc.GuardStateWrite(t.Context(), gate.StateWrite{
 		Principal: principal("alice", false), Unit: unit, Operation: gate.OperationLock,
-		Action: identity.ActionUnitWrite, Source: gate.SourceCLI, PlanLock: false, State: nil,
+		Action: identity.ActionUnitWrite, Source: gate.SourceCLI, PlanLock: false, State: nil, BreakGlass: "",
 	})
 	return err
 }

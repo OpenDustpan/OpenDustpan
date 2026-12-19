@@ -101,6 +101,12 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "the inventory shows the lock as a flag", test: testInventoryFlag},
 		{name: "the locked state filter of a unit page keeps the locked units", test: testQueryUnitsLocked},
 		{name: "a tool lock never changes a manual lock", test: testToolLockIndependent},
+		{name: "a tool lock taken under a manual lock is refused in the save", test: testToolLockUnderManualLock},
+		{
+			name: "a tool lock under a manual lock passes for a phase that started before it",
+			test: testToolLockPhasePass,
+		},
+		{name: "a tool lock held before the manual lock keeps working", test: testToolLockHeldBeforeManualLock},
 		{name: "lock a namespace and read the lock", test: testLockNamespace},
 		{name: "a namespace lock covers each unit, also a unit made later", test: testNamespaceLockCovers},
 		{name: "a namespace lock does not cover another namespace", test: testNamespaceLockIsolated},
@@ -999,22 +1005,21 @@ func testToolLockIndependent(t *testing.T, s Store) {
 	t.Helper()
 
 	f := newFixture(t, s)
-	f.lock(t, manuallock.UnitTarget(f.web), alice, testReason)
 
-	w, err := s.GetWorkspace(t.Context(), workspace.Ref{Namespace: f.ns.Name, Name: mustWorkspaceName(t, f.web.Name)})
-	if err != nil {
-		t.Fatalf("GetWorkspace: %v", err)
-	}
-
-	if w.Lock.Locked() {
-		t.Fatalf("workspace lock = %+v: a manual lock is not a tool lock", w.Lock)
-	}
-
+	// The tool lock comes first: a tool lock taken under a manual lock is
+	// refused (testToolLockUnderManualLock).
+	w := f.workspaceOf(t, s)
 	w.Revision++
-	w.Lock = workspace.Lock{TokenID: "", JobID: "", LockedAt: now(), ID: "lock-1", Holder: "ci", Reason: "plan"}
+	w.Lock = toolLock("lock-1")
 
 	if err := s.SaveWorkspace(t.Context(), w, f.ns.Fence()); err != nil {
 		t.Fatalf("SaveWorkspace with a tool lock: %v", err)
+	}
+
+	f.lock(t, manuallock.UnitTarget(f.web), alice, testReason)
+
+	if got := f.workspaceOf(t, s); got.Lock.ID != "lock-1" {
+		t.Fatalf("workspace lock after the manual lock = %+v: a manual lock does not change a tool lock", got.Lock)
 	}
 
 	w.Revision++
