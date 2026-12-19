@@ -46,6 +46,7 @@ func stringSetting(flag, env, def, help, reference string) *Setting {
 		StepInput:            false,
 
 		NoPasswordInFile: false,
+		ReducesSecurity:  false,
 	}
 }
 
@@ -68,6 +69,7 @@ func boolSetting(flag, env, help, reference string) *Setting {
 		StepInput:            false,
 
 		NoPasswordInFile: false,
+		ReducesSecurity:  false,
 	}
 }
 
@@ -89,6 +91,7 @@ func intSetting(flag, env, def, help, reference string) *Setting {
 		StepInput:            false,
 
 		NoPasswordInFile: false,
+		ReducesSecurity:  false,
 	}
 }
 
@@ -111,6 +114,7 @@ func envSetting(env, doc string) *Setting {
 		StepInput:            false,
 
 		NoPasswordInFile: false,
+		ReducesSecurity:  false,
 	}
 }
 
@@ -144,6 +148,8 @@ var Settings = []*Setting{
 		"(none: `serve` stops without it). `sqlite:<path>` or `postgres://...` for PostgreSQL 18 or later. The server checks the failover settings of the URL, for example `target_session_attrs` and `pool_max_conn_lifetime`. It sets a default for each one that the URL does not name: see [Database settings for a failover](../guides/several-instances.md#database-settings-for-a-failover)."+
 			" The server refuses `sslmode=prefer`, `sslmode=allow` and a URL with no `sslmode`, because these modes can fall back to plain text: "+
 			"set `sslmode=verify-full`, see [TLS versions](tls.md#postgresql-urls-that-can-fall-back-to-plain-text)."+
+			" Without `--allow-insecure-database`, it also refuses each host that does not use `sslmode=verify-full`, "+
+			"see [TLS versions](tls.md#postgresql-transport)."+
 			" With `sqlite:<path>`, the server makes the database file with mode 0600. It refuses to start when "+
 			"the group or others can access the database file, `<path>-wal` or `<path>-shm`. The error names the "+
 			"file. Run `chmod 600` on each of the three files. You can also change the mount permissions of the "+
@@ -164,6 +170,18 @@ var Settings = []*Setting{
 			"place of the `-wal` or `-shm` file. It still refuses a staged restore file with a wider mode. It "+
 			"has no effect with a PostgreSQL database",
 	).WithFile("database-allow-wide-file-mode"),
+	boolSetting(
+		AllowInsecureDatabaseFlag, "DUSTPAN_ALLOW_INSECURE_DATABASE",
+		"open a PostgreSQL database with sslmode verify-ca, require or disable, or on a Unix socket "+
+			"(DUSTPAN_ALLOW_INSECURE_DATABASE)",
+		"(none: off). Without it, `serve` and `host create-temp-admin` refuse to start unless each host of a "+
+			"PostgreSQL `--database` URL uses `sslmode=verify-full`. Set `true` only for a local test database or "+
+			"a trusted network: the server then accepts `sslmode=verify-ca`, `sslmode=require`, "+
+			"`sslmode=disable` and a Unix socket. It never accepts `sslmode=allow`, `sslmode=prefer` or a URL "+
+			"with no `sslmode`. The server writes a warning to the log at each start with it. The settings "+
+			"resource shows the effective mode as `database.postgres.tlsMode`. It has no effect with a SQLite "+
+			"database",
+	).WithFile("database.allowInsecureTransport").WithReducesSecurity(),
 	stringSetting(
 		"installation", "DUSTPAN_INSTALLATION", "local",
 		"name of this installation, the primary installation of the namespaces it creates (DUSTPAN_INSTALLATION)",
@@ -316,6 +334,33 @@ var Settings = []*Setting{
 			"password with no encryption. The settings resource also holds it, and a value from a flag, a "+
 			"variable or this file locks it",
 	).WithFile("egress.allowPlainConnections"),
+	stringSetting(
+		"profile-provider-networks", "DUSTPAN_PROFILE_PROVIDER_NETWORKS", "",
+		"private destinations that a profile provider can reach, each with its namespace IDs "+
+			"(DUSTPAN_PROFILE_PROVIDER_NETWORKS)",
+		"(none: a profile provider reaches public addresses only). Entries joined with `;`. Each entry is a "+
+			"CIDR range or a `host:port`, then `=` and the namespaces that can use it. Give the namespace IDs "+
+			"joined with `,`, or `*` for each namespace, for example `vault.internal:8200=ns-a1b2;10.20.0.0/16=*`. "+
+			"An entry opens "+
+			"private-network addresses only. These are RFC 1918 and unique local addresses. An IPv4 range has at "+
+			"least 8 bits, and an IPv6 range has at least 32 bits. The server always refuses loopback, link-local, "+
+			"cloud metadata, unspecified and multicast addresses, also inside a range. It checks the resolved "+
+			"address of each connection. A change that opens a destination for a namespace needs a fresh "+
+			"sign-in step. The settings resource also holds it, and a value from a flag, a variable or this file "+
+			"locks it. This version stores the setting. No profile provider calls the network yet.",
+	).WithFile("profileProviderNetworks"),
+	stringSetting(
+		"profile-ca-certificates", "DUSTPAN_PROFILE_CA_CERTIFICATES", "",
+		"base64 PEM bundle of CA certificates that each profile provider call trusts in addition to the "+
+			"system roots (DUSTPAN_PROFILE_CA_CERTIFICATES)",
+		"(none: a profile provider call trusts the system roots only). A PEM bundle of at most 16 CA "+
+			"certificates, encoded with base64 on one line, for example the output of `base64 -w0 ca.pem`. "+
+			"The server refuses a block that is not a certificate, a certificate that is not a CA and text "+
+			"outside the blocks. There is no option to skip the check of a certificate. A change that adds a "+
+			"certificate needs a fresh sign-in step. The settings resource also holds it, and a value from a "+
+			"flag, a variable or this file locks it. This version stores the setting. No profile provider calls "+
+			"the network yet.",
+	).WithFile("profileCACertificates"),
 	boolSetting(
 		"egress-public-only", "DUSTPAN_EGRESS_PUBLIC_ONLY",
 		"refuse private addresses for a model URL, also when the egress allowlist has a rule for them "+

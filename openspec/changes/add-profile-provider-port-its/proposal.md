@@ -1,5 +1,5 @@
 ---
-version: 7
+version: 8
 ---
 
 Issue: #1013, #1079.
@@ -29,17 +29,19 @@ Evidence for the claims above:
 - The provider package holds the not-found sentinel. Proof: pkg/profile/provider/provider.go:31: ErrRemoteNotFound = errors.New("the remote system has no such value")
 - A RunProvider suite with a fake-remote harness exists. Proof: pkg/profile/provider/providertest/providertest.go:71: func RunProvider(t *testing.T, h *Harness)
 - No Rotator conformance suite exists on main. Proof: rg -n -F --glob '!*_test.go' 'RunRotator' pkg internal cmd matches 0 lines
+- No Rotator port exists on main. Proof: rg -n 'type Rotator ' pkg internal matches 0 lines
+- No profile provider setting exists on main. Proof: rg -n 'profileProviderNetworks|profileCACertificates' --glob '*.go' pkg internal cmd matches 0 lines
+- No provider adapter on main calls the network. Proof: rg -n 'egresshttp' internal/profileproviders pkg/profile matches 0 lines
 - The egress package has the HTTPSOnly guard. Proof: pkg/egress/egress.go:58 holds HTTPSOnly
 
 ## What Changes
 
-- Add the Rotator and TokenSource ports and finish Spec in pkg/profile/provider, with the port sentinels of pkg/profile
-- Add RunRotator to providertest and complete the RunProvider cases, with a goleak check
-- Add the adapter registry that refuses duplicate kind plus name pairs at start
-- Add depguard globs for pkg/profile, profiletest and providertest
-- Route adapter calls through egresshttp Client with NoRedirect, HTTPSOnly, dial guard, 1 MiB limit and at most 16 parallel calls per host
-- Add installation settings profileProviderNetworks and profileCACertificates through internal/cli/settings.go
-- Harden source fetch with validHost literal refusal, pinned Fetcher dial and Checkout containment
+- Add the Rotator port and RotatorSpec in pkg/profile/provider, with the request and result checks
+- Add RunRotator to providertest, with a goleak check
+- The adapter registry also holds rotators and refuses two rotators with one name at start; Registry.Rotate and Registry.Retire check each call
+- Add egresshttp.ProviderClient with NoRedirect, HTTPSOnly and the dial guard of the provider networks of the namespace; the 1 MiB limit and the 16 parallel calls per host wait for the first HTTP adapter
+- Add installation settings profileProviderNetworks and profileCACertificates through internal/cli/settings.go; the networks name namespace IDs, not names (ADR 362 decision 1)
+- Harden source fetch with validHost literal refusal, pinned Fetcher dial and Checkout containment (moved to #1079)
 
 Out of scope:
 
@@ -66,6 +68,10 @@ Each fact names its file, line and function on main. The change specifies only t
 - ErrRemoteDenied exists in the provider package. (`pkg/profile/provider/provider.go:28`)
 - ErrRemoteNotFound exists in the provider package. (`pkg/profile/provider/provider.go:31`)
 - HTTPSOnly guard exists. (`pkg/egress/egress.go:58`)
+- Provider and TokenSource ports and the sentinels exist. (`pkg/profile/provider/provider.go:26`, `Provider`, `TokenSource`)
+- The registry refuses two providers with one kind and one name. (`pkg/profile/provider/registry.go:23`, `NewRegistry`)
+- The domain depguard rule holds all of `pkg/profile` with `**/pkg/profile/**`, and the adapters live in `internal/profileproviders`. (`.golangci.yml:325`)
+- The settings resource holds a database setting that a flag, a variable or the file locks, like `egress.allowPlainConnections`. (`pkg/egress/plainconn/plainconn.go`, `SettingDeclarations`)
 
 ## ADR check
 
@@ -100,6 +106,33 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: The outbound path reuses the error table, the body limit, the timeout and the parallel-call limit.
 - Conflict: none.
 
+**ADR 362: Owner decisions of 8 November 2026** (owner-tagged: decision 1).
+
+- Decisions that apply: 1 (current).
+- Changed by: ADR 363 extends decision 2. Chain to the end: ADR 363.
+- Current rule: this ADR, with ADR 363.
+- Quote: "Every stored reference to an entity uses the stable ID of the entity when a user can rename the entity, or delete and recreate it."
+- Effect: ADR 206 decision 6 says that each entry "names the namespaces". ADR 362 is later and owner-tagged, so an entry of profileProviderNetworks holds namespace IDs (`ns-...`), not namespace names.
+- Conflict: none. The change follows the later owner decision.
+
+**ADR 272: The public SDK surface** (not owner-tagged).
+
+- Decisions that apply: 4 (current).
+- Changed by: ADR 364 extends decision 4. Chain to the end: ADR 364.
+- Current rule: this ADR, with ADR 364.
+- Quote: "Any other package moves to `internal/`."
+- Effect: a new package in `pkg/` must be part of the SDK, and the job proxy core links only `pkg/egress` of this module (`pkg/jobproxy/deps_test.go`), so `pkg/egress` cannot import `pkg/namespace`. The rules of the networks, the CA bundle parse and the settings declarations therefore live in `internal/egress/providernet`, and use the checks of `pkg/egress` (`CheckAllowedRange`, `CheckAddr`, `CheckURL`). ADR 206 Consequences says "`pkg/egress` gets the setting of decision 6"; that line is a consequence, not a decision, and ADR 272 is the later rule for the package layout.
+- Conflict: none.
+
+**ADR 385: A fresh step is opt-in** (owner-tagged: decisions 1, 2, 3).
+
+- Decisions that apply: 2 (current), 3 (current).
+- Changed by: -. Chain to the end: none.
+- Current rule: this ADR.
+- Quote: "When the setting is off, the server asks a person for no fresh authentication."
+- Effect: the fresh step of a wider network list or a new CA (ADR 206 decision 6) applies only while `freshAuthEnabled` is on. The spec delta says so.
+- Conflict: none.
+
 **ADR 212: The planner role, SMTP settings, fresh MFA for weaker settings and approvals, trusted proxies, restore audit entries, the branding preset and one settings API** (owner-tagged: decision 3, 7).
 
 - Decisions that apply: 3 (changed), 7 (current).
@@ -121,5 +154,10 @@ Questions considered and answered:
 - What happens on a duplicate adapter name? ADR 206 decision 2: the registry refuses it at start.
 - What happens when 16 calls to one host run at the same time? Extra calls wait within the timeout and then fail with ErrUnavailable. The limit holds per server process (ADR 208 decision 7).
 - What happens to an open in flight at a restart? No automatic retry. The open fails with no partial values stored, and the caller opens again.
+- How does an entry name its namespaces? By namespace ID (ADR 362 decision 1), or `*` for each namespace.
+- Can an entry open an address outside the private ranges, for example 100.64.0.0/10? No. An entry opens RFC 1918 and unique local addresses only, as `--git-host-allowed-ranges` does. A public address needs no entry. Loopback, link-local, metadata and the other reserved ranges stay refused.
+- How does an operator give a PEM bundle in a setting that holds one line? As base64 of the PEM bundle. The settings resource refuses a line break in a value.
+- Why is a slot count of 1 refused? A rotation writes into a slot that holds no current credential (ADR 202 decision 8). With one slot, the only slot holds the current credential, so no rotation can run.
+- Does the server call a rotator in this change? No. The rotation record, the lease and the routes are #1016. This change adds the port, the suite and the registry calls that #1016 uses.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

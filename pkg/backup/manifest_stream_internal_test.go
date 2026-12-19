@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,7 +73,7 @@ func TestWriteManifestJSONMatchesMarshal(t *testing.T) {
 			manifest := streamManifest()
 
 			var got bytes.Buffer
-			if err := writeManifestJSON(&got, manifest, blobs); err != nil {
+			if err := writeManifestJSON(&got, manifest, slices.Values(blobs)); err != nil {
 				t.Fatalf("writeManifestJSON = %v", err)
 			}
 
@@ -117,13 +118,13 @@ func TestWriteManifestJSONStopsOnWriteError(t *testing.T) {
 	}
 
 	var whole bytes.Buffer
-	if err := writeManifestJSON(&whole, streamManifest(), blobs); err != nil {
+	if err := writeManifestJSON(&whole, streamManifest(), slices.Values(blobs)); err != nil {
 		t.Fatalf("writeManifestJSON = %v", err)
 	}
 
 	// A failure in the head, between two blobs and in the tail.
 	for _, left := range []int{0, whole.Len() / 2, whole.Len() - 1} {
-		err := writeManifestJSON(&failWriter{left: left}, streamManifest(), blobs)
+		err := writeManifestJSON(&failWriter{left: left}, streamManifest(), slices.Values(blobs))
 		if !errors.Is(err, errFailWrite) {
 			t.Errorf("left %d: error = %v, want errFailWrite", left, err)
 		}
@@ -158,7 +159,7 @@ func TestPutManifestReturnsPutErrorAndStopsEncoder(t *testing.T) {
 
 	s := serviceOver(refusingTarget{Store: nil})
 
-	if err := s.putManifest(t.Context(), key, streamManifest(), blobs); !errors.Is(err, errRefusePut) {
+	if err := s.putManifest(t.Context(), key, streamManifest(), slices.Values(blobs)); !errors.Is(err, errRefusePut) {
 		t.Errorf("putManifest = %v, want errRefusePut", err)
 	}
 }
@@ -215,7 +216,7 @@ func TestPutManifestRejectsPartialRead(t *testing.T) {
 
 	s := serviceOver(shortReadTarget{Store: nil, n: 100})
 
-	if err := s.putManifest(t.Context(), key, streamManifest(), blobs); err == nil {
+	if err := s.putManifest(t.Context(), key, streamManifest(), slices.Values(blobs)); err == nil {
 		t.Error("putManifest = nil after a read of 100 bytes, want an error")
 	}
 }

@@ -117,6 +117,13 @@ The durable operations of the instance continue on another instance:
 - A restore continues from the step after the last recorded step.
 - A schedule tick runs on one instance only.
 
+On 19 December 2026, the e2e suite ran three instances on one PostgreSQL 18 database for 60 seconds.
+Only the test database set the schedule interval, to 10 seconds.
+Each of the 13 schedules ticked 6 times, 78 ticks in all.
+Each tick had one durable operation and one claim in the logs of the three instances.
+The three instances claimed 23 to 31 ticks each.
+These figures come from one test run. They are not a promise of the timing of a tick.
+
 A Pulumi update or an OpenTofu lock that a killed instance served is not lost, because the state is in the database and the store.
 If a CLI command fails, run it again.
 If `pulumi up` answers 409 and names `pulumi cancel`, run `pulumi cancel` and then run the command again.
