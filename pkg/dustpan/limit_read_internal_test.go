@@ -132,28 +132,14 @@ func TestBreakGlassLimitFailedAppendFails(t *testing.T) {
 func TestBreakGlassLimitFailedReadsGoThroughTheLimiter(t *testing.T) {
 	t.Parallel()
 
-	var mu sync.Mutex
-
-	clock := time.Date(2026, time.December, 18, 12, 0, 0, 0, time.UTC)
-	now := func() time.Time {
-		mu.Lock()
-		defer mu.Unlock()
-
-		return clock
-	}
-	advance := func(d time.Duration) {
-		mu.Lock()
-		defer mu.Unlock()
-
-		clock = clock.Add(d)
-	}
-
+	clock := &limitClock{mu: sync.Mutex{}, at: time.Date(2026, time.December, 18, 12, 0, 0, 0, time.UTC)}
 	entries := &limitAudit{err: nil, entries: nil, mu: sync.Mutex{}}
-	limiter := denylimit.New(denylimit.Config{Window: time.Minute, MaxKeys: 0, MaxFlush: 0,
-		MaxKeysPerPrincipal: 0, Now: now})
+	limiter := denylimit.New(denylimit.Config{
+		Window: time.Minute, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: clock.now,
+	})
 	logs := &bytes.Buffer{}
 	rec := breakGlassLimitAudit{
-		entries: entries, limiter: limiter, logger: slog.New(slog.NewTextHandler(logs, nil)), now: now,
+		entries: entries, limiter: limiter, logger: slog.New(slog.NewTextHandler(logs, nil)), now: clock.now,
 		onAuditFailure: func() {},
 	}
 
@@ -163,48 +149,65 @@ func TestBreakGlassLimitFailedReadsGoThroughTheLimiter(t *testing.T) {
 		rec.record(t.Context(), session.ErrBreakGlassLimitUnread)
 	}
 
-	if got := entries.stored(); len(got) != 1 || got[0].Reason != breakGlassLimitReason {
-		t.Fatalf("entries after 100 failed reads in one window = %+v, want one entry with the fixed reason", got)
-	}
+	wantLimitEntries(t, entries, 1, breakGlassLimitReason)
 
 	if n := strings.Count(logs.String(), "level=ERROR"); n != 100 {
 		t.Fatalf("ERROR lines = %d, want 100", n)
 	}
 
 	// The next window: its first entry carries the 99 counted reads.
-	advance(2 * time.Minute)
+	clock.advance(2 * time.Minute)
 	rec.record(t.Context(), session.ErrBreakGlassLimitUnread)
-
-	got := entries.stored()
-	if len(got) != 2 || !strings.Contains(got[1].Reason, "99 further failed reads") {
-		t.Fatalf("entries after the next window = %+v, want one new entry with the count of 99", got)
-	}
+	wantLimitEntries(t, entries, 2, "99 further failed reads")
 
 	// A failed append gives the write back: the next failed read writes the
 	// entry with the count of the read whose entry failed.
-	advance(2 * time.Minute)
+	clock.advance(2 * time.Minute)
 	entries.setErr(errLimitStore)
 	rec.record(t.Context(), session.ErrBreakGlassLimitUnread)
 	entries.setErr(nil)
 	rec.record(t.Context(), session.ErrBreakGlassLimitUnread)
-
-	got = entries.stored()
-	if len(got) != 3 || !strings.Contains(got[2].Reason, "1 further failed reads") {
-		t.Fatalf("entries after a failed append = %+v, want one entry that carries the failed one", got)
-	}
+	wantLimitEntries(t, entries, 3, "1 further failed reads")
 
 	// The counts of the open window go out at shutdown.
 	rec.record(t.Context(), session.ErrBreakGlassLimitUnread)
 	rec.flush(t.Context())
+	wantLimitEntries(t, entries, 4, "1 further failed reads")
+}
 
-	got = entries.stored()
-	if len(got) != 4 || !strings.Contains(got[3].Reason, "1 further failed reads") {
-		t.Fatalf("entries after the flush = %+v, want the count of the open window", got)
+// limitClock is a clock that a test moves.
+type limitClock struct {
+	mu sync.Mutex
+	at time.Time
+}
+
+func (c *limitClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.at
+}
+
+func (c *limitClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.at = c.at.Add(d)
+}
+
+// wantLimitEntries fails t unless entries holds n failure entries of the
+// break-glass limit read and the reason of the last one holds reason.
+func wantLimitEntries(t *testing.T, entries *limitAudit, n int, reason string) {
+	t.Helper()
+
+	got := entries.stored()
+	if len(got) != n || !strings.Contains(got[n-1].Reason, reason) {
+		t.Fatalf("entries = %+v, want %d entries and a last reason with %q", got, n, reason)
 	}
 
-	for _, e := range got {
-		if e.Action != session.ActionBreakGlassLimitUnread || e.Outcome != audit.OutcomeFailure {
-			t.Fatalf("entry = %+v, want the failure entry of the break-glass limit read", e)
+	for i := range got {
+		if got[i].Action != session.ActionBreakGlassLimitUnread || got[i].Outcome != audit.OutcomeFailure {
+			t.Fatalf("entry = %+v, want the failure entry of the break-glass limit read", got[i])
 		}
 	}
 }
@@ -226,8 +229,10 @@ func TestBreakGlassLimitPendingsOfAnotherKeyAreSkipped(t *testing.T) {
 
 	rec.writePendings(t.Context(), []denylimit.Pending{
 		{Key: other, Suppressed: 5, Overflow: false, Network: "", First: ""},
-		{Key: denylimit.Key{Principal: "", Action: "", Kind: "", Scope: ""}, Suppressed: 7, Overflow: true,
-			Network: "", First: ""},
+		{
+			Key:        denylimit.Key{Principal: "", Action: "", Kind: "", Scope: ""},
+			Suppressed: 7, Overflow: true, Network: "", First: "",
+		},
 		{Key: breakGlassLimitKey(), Suppressed: 3, Overflow: false, Network: "", First: ""},
 	})
 
