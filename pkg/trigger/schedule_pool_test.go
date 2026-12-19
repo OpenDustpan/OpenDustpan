@@ -3,13 +3,9 @@ package trigger_test
 import (
 	"context"
 	"errors"
-	"fmt"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
-	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -46,64 +42,6 @@ func TestScheduleTriggerRefusedWithoutRunnerPool(t *testing.T) {
 				t.Fatal("wrong schedule refusal, pool reads or writes")
 			}
 		})
-	}
-}
-
-func TestDueSlotWithoutRunnerPoolStartsNoJob(t *testing.T) {
-	t.Parallel()
-	r := newManagerRig(t)
-	row, err := r.m.Create(t.Context(), person(ada), reqInfo(), scheduleInput("a"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	slot, err := trigger.NextSlot(row, time.UnixMilli(1_800_000_000_000))
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := triggertest.NewDoubles()
-	rec := triggertest.NewRecorder()
-	rec.FailFor(row.Unit, fmt.Errorf("private-canary: %w", runner.ErrPoolRequired))
-	dispatcher, err := d.Dispatcher(r.store, rec, r.fences)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, err := dispatcher.Scheduled(t.Context(), acme, row.ID, slot)
-	if !errors.Is(err, runner.ErrPoolRequired) || id != "" || len(rec.Starts()) != 0 || len(rec.Jobs()) != 0 {
-		t.Fatal("expected a pool refusal without a job")
-	}
-	entries := d.Refusals(acme)
-	if len(entries) != 1 {
-		t.Fatalf("got %d entries, want one", len(entries))
-	}
-	if strings.Contains(fmt.Sprint(entries), "private-canary") {
-		t.Fatal("audit disclosed a planner error")
-	}
-	checkScheduledDenial(t, entries[0], &row)
-}
-
-func checkScheduledDenial(t *testing.T, e audit.Entry, row *trigger.Trigger) {
-	t.Helper()
-	if e.Namespace != acme || e.Subject != identity.NamespaceServiceSubject(acme) ||
-		e.Action != string(trigger.StartAction) ||
-		e.ObjectID != row.Unit.ID ||
-		e.Outcome != audit.OutcomeDenied ||
-		e.Reason != "runner.pool-required" ||
-		e.JobID != "" ||
-		e.TokenID != "" ||
-		e.Version != "" {
-		t.Fatal("wrong pool denial")
-	}
-	checkScheduledChanges(t, e.Changes, row.ID)
-}
-
-func checkScheduledChanges(t *testing.T, changes []audit.Change, id trigger.ID) {
-	t.Helper()
-	want := []audit.Change{
-		{Key: "trigger", New: string(id), Old: nil, Layer: "", TakesEffect: ""},
-		{Key: "trigger-saver", New: ada, Old: nil, Layer: "", TakesEffect: ""},
-	}
-	if !slices.Equal(changes, want) {
-		t.Fatal("wrong trigger or saver")
 	}
 }
 

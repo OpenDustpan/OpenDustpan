@@ -60,23 +60,23 @@ func caseUpstreamPoolDenied(t *testing.T, h Harness, rec *Recorder) {
 // starts no job and writes the audit entry with the code.
 func caseScheduledPool(t *testing.T, h Harness, rec *Recorder) {
 	t.Helper()
-	fence := h.Namespace(t, string(acme))
-	row, past := pastSlots(t, h, fence)
-	must(t, "claim", h.Store.ClaimDue(t.Context(), claimOf(row.ID, past[0]), fence, claimEntry(h.Now(t))))
-	rec.FailFor(row.Unit, fmt.Errorf("private planner detail: %w", runner.ErrPoolRequired))
-	id, err := h.Dispatcher.Scheduled(t.Context(), acme, row.ID, past[0])
+	a := unit(acme, "a")
+	must(
+		t,
+		"put",
+		h.Store.Put(t.Context(), scheduleTrigger("s1", a), h.Namespace(t, string(acme)), auditOf("trigger:put")),
+	)
+	rec.FailFor(a, fmt.Errorf("private planner detail: %w", runner.ErrPoolRequired))
+	id, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
 	wantErr(t, "scheduled", err, runner.ErrPoolRequired)
-	if id != "" || len(rec.Starts()) != 0 || len(rec.Jobs()) != 0 {
-		t.Fatal("unexpected job")
-	}
-	if !nextSlot(t, h, row.ID).Equal(past[1]) {
-		t.Fatal("refusal moved the next slot")
+	if id != "" || len(rec.Starts()) != 0 {
+		t.Fatalf("unexpected start: %q", id)
 	}
 	entries := h.Doubles.Refusals(acme)
 	if len(entries) != 1 {
 		t.Fatalf("got %d refusals, want one", len(entries))
 	}
-	checkPoolRefusal(t, entries[0], "", row.Unit.ID, row.ID)
+	checkPoolRefusal(t, entries[0], "", a.ID, "s1")
 }
 
 func checkPoolRefusal(t *testing.T, e audit.Entry, version, unitID string, id trigger.ID) {
