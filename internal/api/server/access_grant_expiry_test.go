@@ -365,7 +365,8 @@ func TestSiteAdministratorCannotGiveGrantExpiryRole(t *testing.T) {
 func checkGrantExpiryDenial(t *testing.T, entries []audit.Entry) {
 	t.Helper()
 	const reason = "outside the reach of the caller: server:expire-grants on the installation"
-	// A refused change can also have a failure entry. Count the denial separately.
+	// This first refusal records both the escalation denial and the failed
+	// grant change. Count each outcome without assuming an order.
 	denied, failed := 0, 0
 	for i := range entries {
 		e := &entries[i]
@@ -387,8 +388,8 @@ func checkGrantExpiryDenial(t *testing.T, entries []audit.Entry) {
 			t.Fatal("unexpected audit outcome for the refused grant")
 		}
 	}
-	if denied != 1 || failed > 1 {
-		t.Fatalf("got %d denials and %d failed changes, want one denial and at most one failed change", denied, failed)
+	if denied != 1 || failed != 1 {
+		t.Fatalf("denials = %d, failed changes = %d, want one of each", denied, failed)
 	}
 }
 
