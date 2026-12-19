@@ -91,6 +91,8 @@ func listDeleted(t *testing.T, s Store, ns namespace.Name) []profile.Deleted {
 }
 
 func testRestoreInWindow(t *testing.T, s Store) {
+	t.Helper()
+
 	ns := newNamespace(t, s, "acme")
 	p := create(t, s, ns, "payments/aws-prod")
 	p = save(t, s, ns, p, doc)
@@ -114,6 +116,18 @@ func testRestoreInWindow(t *testing.T, s Store) {
 		t.Errorf("Restore = %+v, want %s %s at revision 2", got, p.ID, p.Name)
 	}
 
+	wantRestored(t, s, ns, p)
+
+	if after := auditCount(t, s, ns.Name); after != before+1 {
+		t.Errorf("audit entries = %d, want %d", after, before+1)
+	}
+}
+
+// wantRestored checks that p is live with its two revisions, and that no
+// deleted profile is left.
+func wantRestored(t *testing.T, s Store, ns namespace.Namespace, p profile.Profile) {
+	t.Helper()
+
 	read, err := s.Profiles.Get(t.Context(), ns.Name, profile.RefByName(p.Name))
 	if err != nil || read.ID != p.ID {
 		t.Fatalf("Get after restore = %+v, %v, want %s", read, err, p.ID)
@@ -127,13 +141,11 @@ func testRestoreInWindow(t *testing.T, s Store) {
 	if left := listDeleted(t, s, ns.Name); len(left) != 0 {
 		t.Errorf("deleted profiles after restore = %+v, want none", left)
 	}
-
-	if after := auditCount(t, s, ns.Name); after != before+1 {
-		t.Errorf("audit entries = %d, want %d", after, before+1)
-	}
 }
 
 func testRestoreAfterWindow(t *testing.T, s Store) {
+	t.Helper()
+
 	ns := newNamespace(t, s, "acme")
 	p := create(t, s, ns, "aws-prod")
 	remove(t, s, ns, p)
@@ -154,6 +166,8 @@ func testRestoreAfterWindow(t *testing.T, s Store) {
 }
 
 func testRestoreNameTaken(t *testing.T, s Store) {
+	t.Helper()
+
 	ns := newNamespace(t, s, "acme")
 	p := create(t, s, ns, "aws-prod")
 	remove(t, s, ns, p)
@@ -178,6 +192,8 @@ func testRestoreNameTaken(t *testing.T, s Store) {
 }
 
 func testRestoreNotDeleted(t *testing.T, s Store) {
+	t.Helper()
+
 	ns := newNamespace(t, s, "acme")
 	other := newNamespace(t, s, "other")
 	live := create(t, s, ns, "aws-prod")
@@ -206,6 +222,8 @@ func testRestoreNotDeleted(t *testing.T, s Store) {
 }
 
 func testRestoreReadsDeleted(t *testing.T, s Store) {
+	t.Helper()
+
 	ns := newNamespace(t, s, "acme")
 	base := create(t, s, ns, "shared")
 	app := createReading(t, s, ns, "app", base.ID)
@@ -230,6 +248,8 @@ func testRestoreReadsDeleted(t *testing.T, s Store) {
 }
 
 func testDeleteInUse(t *testing.T, s Store) {
+	t.Helper()
+
 	ns := newNamespace(t, s, "acme")
 	base := create(t, s, ns, "shared")
 	b := createReading(t, s, ns, "b-app", base.ID)
@@ -256,13 +276,15 @@ func testDeleteInUse(t *testing.T, s Store) {
 	saveReading(t, s, ns, a)
 	remove(t, s, ns, b)
 
-	if err = s.Profiles.Delete(t.Context(), deletion(ns.Name, base.ID, 0), ns.Fence(),
-		entries(ns.Name, "profile:manage")); err != nil {
+	err = s.Profiles.Delete(t.Context(), deletion(ns.Name, base.ID, 0), ns.Fence(), entries(ns.Name, "profile:manage"))
+	if err != nil {
 		t.Errorf("delete when no live newest revision reads it: %v", err)
 	}
 }
 
 func testDeletionProtection(t *testing.T, s Store) {
+	t.Helper()
+
 	ns := newNamespace(t, s, "acme")
 	p := create(t, s, ns, "aws-prod")
 
@@ -293,6 +315,8 @@ func testDeletionProtection(t *testing.T, s Store) {
 }
 
 func testDeletePurgeAfter(t *testing.T, s Store) {
+	t.Helper()
+
 	ns := newNamespace(t, s, "acme")
 	p := create(t, s, ns, "aws-prod")
 
@@ -309,6 +333,8 @@ func testDeletePurgeAfter(t *testing.T, s Store) {
 }
 
 func testLifecycleFenced(t *testing.T, s Store) {
+	t.Helper()
+
 	ns := newNamespace(t, s, "acme")
 	p := create(t, s, ns, "aws-prod")
 	gone := create(t, s, ns, "gone")
@@ -340,6 +366,8 @@ func testLifecycleFenced(t *testing.T, s Store) {
 }
 
 func testListDeleted(t *testing.T, s Store) {
+	t.Helper()
+
 	ns := newNamespace(t, s, "acme")
 	other := newNamespace(t, s, "other")
 	foreign := create(t, s, other, "a")
@@ -353,29 +381,10 @@ func testListDeleted(t *testing.T, s Store) {
 	remove(t, s, ns, again)
 	create(t, s, ns, "a")
 
-	var got []profile.Deleted
-
-	after := profile.DeletedCursor{Name: "", ID: ""}
-
-	for range bigPage {
-		page, err := s.Profiles.ListDeleted(t.Context(), profile.DeletedFilter{
-			Namespace: ns.Name, After: after, Limit: smallPage,
-		})
-		if err != nil {
-			t.Fatalf("ListDeleted: %v", err)
-		}
-
-		got = append(got, page.Profiles...)
-
-		if page.Next == nil {
-			break
-		}
-
-		after = *page.Next
-	}
+	got := pageDeleted(t, s, ns.Name, smallPage)
 
 	if len(got) != 4 || got[0].Name != "a" || got[1].Name != "a" || got[2].Name != "b" || got[3].Name != "c" {
-		t.Fatalf("deleted profiles = %+v, want a, a, b, c", got)
+		t.Fatalf("deleted profiles = %+v, want two profiles a, then b and c", got)
 	}
 
 	if got[0].ID > got[1].ID {
@@ -395,7 +404,38 @@ func testListDeleted(t *testing.T, s Store) {
 	}
 }
 
+// pageDeleted reads every deleted profile of ns in pages of size.
+func pageDeleted(t *testing.T, s Store, ns namespace.Name, size int) []profile.Deleted {
+	t.Helper()
+
+	var got []profile.Deleted
+
+	after := profile.DeletedCursor{Name: "", ID: ""}
+
+	for range bigPage {
+		page, err := s.Profiles.ListDeleted(
+			t.Context(),
+			profile.DeletedFilter{Namespace: ns, After: after, Limit: size},
+		)
+		if err != nil {
+			t.Fatalf("ListDeleted: %v", err)
+		}
+
+		got = append(got, page.Profiles...)
+
+		if page.Next == nil {
+			break
+		}
+
+		after = *page.Next
+	}
+
+	return got
+}
+
 func testExpired(t *testing.T, s Store) {
+	t.Helper()
+
 	acme := newNamespace(t, s, "acme")
 	beta := newNamespace(t, s, "beta")
 	late := create(t, s, acme, "late")
@@ -438,6 +478,8 @@ func deleteUntil(t *testing.T, s Store, ns namespace.Namespace, p profile.Profil
 }
 
 func testPurgeEarly(t *testing.T, s Store) {
+	t.Helper()
+
 	ns := newNamespace(t, s, "acme")
 	p := create(t, s, ns, "aws-prod")
 	remove(t, s, ns, p)
@@ -456,6 +498,8 @@ func testPurgeEarly(t *testing.T, s Store) {
 }
 
 func testPurgeLeavesNothing(t *testing.T, s Store) {
+	t.Helper()
+
 	ns := newNamespace(t, s, "acme")
 	target := create(t, s, ns, "shared")
 	keep := create(t, s, ns, "keep")
@@ -556,6 +600,8 @@ func putSession(t *testing.T, s Store, ns namespace.Namespace, id profile.ID) st
 }
 
 func testSettingsRefused(t *testing.T, s Store) {
+	t.Helper()
+
 	ns := newNamespace(t, s, "acme")
 	p := create(t, s, ns, "aws-prod")
 	gone := create(t, s, ns, "gone")

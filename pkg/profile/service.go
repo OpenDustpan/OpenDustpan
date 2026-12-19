@@ -191,13 +191,9 @@ func NewService(cfg Config, opts ...Option) (*Service, error) {
 		now = time.Now
 	}
 
-	retention := cfg.Retention
-	if retention < 0 {
-		return nil, fmt.Errorf("%w: a retention below zero", ErrInvalid)
-	}
-
-	if retention == 0 {
-		retention = DeletedRetention
+	retention, err := retentionOf(cfg.Retention)
+	if err != nil {
+		return nil, err
 	}
 
 	logger := cfg.Logger
@@ -217,6 +213,19 @@ func NewService(cfg Config, opts ...Option) (*Service, error) {
 	}
 
 	return s, nil
+}
+
+// retentionOf returns the recovery window that the setting d gives: zero
+// means DeletedRetention, and a value below zero is refused with ErrInvalid.
+func retentionOf(d time.Duration) (time.Duration, error) {
+	switch {
+	case d < 0:
+		return 0, fmt.Errorf("%w: a retention below zero", ErrInvalid)
+	case d == 0:
+		return DeletedRetention, nil
+	default:
+		return d, nil
+	}
 }
 
 // Create makes the profile with revision 1. A document with a routing
@@ -259,6 +268,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 	at := s.now().UTC()
 	p := Profile{
 		ID: id, Namespace: ns, Name: in.Name, Latest: 1, CreatedAt: at, CreatedBy: a.Principal.Subject, UpdatedAt: at,
+		DeletionProtection: false,
 	}
 	r := newRevision(id, 1, stored, at)
 	r.Author, r.Reason, r.Reads = a.Principal.Subject, in.Reason, reads

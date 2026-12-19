@@ -19,14 +19,6 @@ type Removal struct {
 	Reason   string
 }
 
-// SettingsChange is the content of a change of the settings of a profile. A
-// non-zero IfLatest names the revision that the caller read.
-type SettingsChange struct {
-	Settings Settings
-	IfLatest int
-	Reason   string
-}
-
 // Delete is the soft delete of a profile. The profile stays restorable until
 // the end of the recovery window. A delete fails with an *InUseError
 // (ErrInUse) while the newest revision of a live profile reads it, and with
@@ -63,7 +55,8 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 	if p.DeletionProtection {
 		return s.refuseLifecycle(ctx, fence, e, fmt.Errorf(
 			"%w: %s: turn deletion protection off in the settings of the profile, then delete it",
-			ErrDeletionProtected, p.Name))
+			ErrDeletionProtected, p.Name,
+		))
 	}
 
 	refs, err := s.store.Referrers(ctx, t.Namespace, p.ID)
@@ -75,7 +68,7 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 		return s.refuseLifecycle(ctx, fence, e, &InUseError{Profile: p.Name, Referrers: refs})
 	}
 
-	d := Deletion{Anchor: Anchor{Namespace: t.Namespace, ID: p.ID, Latest: in.IfLatest}, PurgeAfter: e.At.Add(s.retention)}
+	d := Deletion{Namespace: t.Namespace, ID: p.ID, Latest: in.IfLatest, PurgeAfter: e.At.Add(s.retention)}
 	e.Changes = append(e.Changes, audit.Change{
 		Key: "purgeAfter", Old: nil, New: d.PurgeAfter.UTC().Format(time.RFC3339), Layer: "", TakesEffect: "",
 	})
@@ -152,40 +145,40 @@ func (s *Service) ListDeleted(ctx context.Context, a *Actor, q DeletedFilter) (D
 	return page, nil
 }
 
-// SetSettings changes the settings of a profile and returns it. It needs
-// profile:manage, as the delete that the deletion protection stops does.
-func (s *Service) SetSettings(ctx context.Context, a *Actor, t Target, in SettingsChange) (Profile, error) {
-	if err := s.require(ctx, a, t.Namespace, identity.ActionProfileManage); err != nil {
+// SetSettings sets the settings of the profile at.ID to set and returns the
+// profile. A non-zero at.Latest names the revision that the caller read. It
+// needs profile:manage, as the delete that the deletion protection stops
+// does. reason goes to the audit entry.
+func (s *Service) SetSettings(ctx context.Context, a *Actor, at Anchor, set Settings, reason string) (Profile, error) {
+	if err := s.require(ctx, a, at.Namespace, identity.ActionProfileManage); err != nil {
 		return Profile{}, err
 	}
 
-	if err := audit.ValidateReason(in.Reason); err != nil {
+	if err := audit.ValidateReason(reason); err != nil {
 		return Profile{}, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
+	p, err := s.store.Get(ctx, at.Namespace, RefByID(at.ID))
 	if err != nil {
-		return Profile{}, fmt.Errorf("get profile %s: %w", t.Ref, err)
+		return Profile{}, fmt.Errorf("get profile %s: %w", at.ID, err)
 	}
 
-	fence, err := s.fence(ctx, t.Namespace)
+	fence, err := s.fence(ctx, at.Namespace)
 	if err != nil {
 		return Profile{}, err
 	}
 
 	e := s.entry(a, record{
-		ns: t.Namespace, action: identity.ActionProfileManage, id: p.ID, name: p.Name, rev: 0,
-		kind: audit.KindChange, reason: in.Reason,
+		ns: at.Namespace, action: identity.ActionProfileManage, id: p.ID, name: p.Name, rev: 0,
+		kind: audit.KindChange, reason: reason,
 	})
 	old := strconv.FormatBool(p.DeletionProtection)
 	e.Changes = append(e.Changes, audit.Change{
-		Key: "deletionProtection", Old: &old, New: strconv.FormatBool(in.Settings.DeletionProtection),
+		Key: "deletionProtection", Old: &old, New: strconv.FormatBool(set.DeletionProtection),
 		Layer: "", TakesEffect: "",
 	})
 
-	at := Anchor{Namespace: t.Namespace, ID: p.ID, Latest: in.IfLatest}
-
-	updated, err := s.store.SetSettings(ctx, at, in.Settings, fence, []audit.Entry{e})
+	updated, err := s.store.SetSettings(ctx, at, set, fence, []audit.Entry{e})
 	if err != nil {
 		return Profile{}, fmt.Errorf("change settings of %s: %w", p.Name, err)
 	}

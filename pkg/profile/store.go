@@ -58,6 +58,12 @@ type Store interface {
 	// never its own referrer. An unknown namespace or profile reads as an
 	// empty list.
 	Referrers(ctx context.Context, ns namespace.Name, id ID) ([]Referrer, error)
+	Lifecycle
+}
+
+// Lifecycle is the part of Store that deletes, restores, purges and sets the
+// settings of a profile. Each write follows the rules of the writes of Store.
+type Lifecycle interface {
 	// Delete is the soft delete of a live profile: its name is free at once,
 	// and its revisions, its reads and its data key stay until d.PurgeAfter.
 	// With d.Latest above 0 it returns ErrConflict when the newest revision

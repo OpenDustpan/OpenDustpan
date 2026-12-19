@@ -172,7 +172,7 @@ func newProfile(ns namespace.Name, name string) (profile.Profile, profile.Revisi
 
 	p := profile.Profile{
 		ID: id, Namespace: ns, Name: profile.Name(name), Latest: 1, CreatedAt: epoch(), CreatedBy: subject,
-		UpdatedAt: epoch(),
+		UpdatedAt: epoch(), DeletionProtection: false,
 	}
 	r := profile.Revision{
 		Profile: id, Number: 1, Document: []byte(doc), SHA256: sha(1), Author: subject, CreatedAt: epoch(), Reason: "",

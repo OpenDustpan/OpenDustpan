@@ -59,7 +59,7 @@ func createMovingProfile(t *testing.T, store profile.Store, acme namespace.Names
 	id := profile.NewID()
 	p := profile.Profile{
 		ID: id, Namespace: acme.Name, Name: "team/moving", Latest: 1, CreatedAt: now(), CreatedBy: "alice",
-		UpdatedAt: now(),
+		UpdatedAt: now(), DeletionProtection: false,
 	}
 
 	entry := []audit.Entry{lifecycleEntry(acme.Name, "profile:write")}

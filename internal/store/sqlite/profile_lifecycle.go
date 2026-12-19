@@ -55,13 +55,16 @@ func (p *Profiles) Delete(ctx context.Context, d profile.Deletion, fence namespa
 			return fmt.Errorf("%w: the newest revision is %d, not %d", profile.ErrConflict, row.Latest, d.Latest)
 		}
 
-		if checkErr := checkDeletable(ctx, q, nsID, row); checkErr != nil {
+		if checkErr := checkProfileDeletable(ctx, q, nsID, row); checkErr != nil {
 			return checkErr
 		}
 
 		n, err := q.MarkProfileDeleted(ctx, db.MarkProfileDeletedParams{
-			DeletedAtMs: e[0].At.UnixMilli(), PurgeAfterMs: d.PurgeAfter.UnixMilli(), NamespaceID: nsID, ID: string(d.ID),
-			IfLatest: int64(d.Latest),
+			DeletedAtMs:  e[0].At.UnixMilli(),
+			PurgeAfterMs: d.PurgeAfter.UnixMilli(),
+			NamespaceID:  nsID,
+			ID:           string(d.ID),
+			IfLatest:     int64(d.Latest),
 		})
 		if err != nil {
 			return fmt.Errorf("delete profile: %w", err)
@@ -75,13 +78,13 @@ func (p *Profiles) Delete(ctx context.Context, d profile.Deletion, fence namespa
 	})
 }
 
-// checkDeletable refuses the delete of the live profile row: its deletion
+// checkProfileDeletable refuses the delete of the live profile row: its deletion
 // protection is on, or the newest revision of a live profile reads it.
 //
 // Defense in depth: the service checks both before it asks the store. These
 // checks stay in the transaction of the delete, so a save that adds a read at
 // the same time cannot pass, and they do not rely on the service.
-func checkDeletable(ctx context.Context, q *db.Queries, nsID string, row db.Profile) error {
+func checkProfileDeletable(ctx context.Context, q *db.Queries, nsID string, row db.Profile) error {
 	if row.DeletionProtection != 0 {
 		return fmt.Errorf("%w: %s", profile.ErrDeletionProtected, row.Name)
 	}
@@ -104,9 +107,9 @@ func checkDeletable(ctx context.Context, q *db.Queries, nsID string, row db.Prof
 	return inUse
 }
 
-// deletedProfile reads the deleted profile id of the namespace with the
+// deletedProfileRow reads the deleted profile id of the namespace with the
 // stable ID nsID, or profile.ErrNotFound.
-func deletedProfile(ctx context.Context, q *db.Queries, nsID string, id profile.ID) (db.Profile, error) {
+func deletedProfileRow(ctx context.Context, q *db.Queries, nsID string, id profile.ID) (db.Profile, error) {
 	row, err := q.GetDeletedProfileByID(ctx, db.GetDeletedProfileByIDParams{NamespaceID: nsID, ID: string(id)})
 	if errors.Is(err, sql.ErrNoRows) {
 		return db.Profile{}, profile.ErrNotFound
@@ -140,7 +143,7 @@ func (p *Profiles) Restore(
 			return err
 		}
 
-		row, err := deletedProfile(ctx, q, nsID, at.ID)
+		row, err := deletedProfileRow(ctx, q, nsID, at.ID)
 		if err != nil {
 			return err
 		}
@@ -150,7 +153,7 @@ func (p *Profiles) Restore(
 			return fmt.Errorf("%w: the recovery window of %s ended", profile.ErrNotFound, at.ID)
 		}
 
-		if checkErr := checkRestorable(ctx, q, nsID, row); checkErr != nil {
+		if checkErr := checkProfileRestorable(ctx, q, nsID, row); checkErr != nil {
 			return checkErr
 		}
 
@@ -176,10 +179,10 @@ func (p *Profiles) Restore(
 	return restored, nil
 }
 
-// checkRestorable refuses the restore of the deleted profile row: a live
+// checkProfileRestorable refuses the restore of the deleted profile row: a live
 // profile holds its name, the namespace holds the limit of live profiles, or
 // its newest revision reads a profile that is not live.
-func checkRestorable(ctx context.Context, q *db.Queries, nsID string, row db.Profile) error {
+func checkProfileRestorable(ctx context.Context, q *db.Queries, nsID string, row db.Profile) error {
 	live, err := q.GetLiveProfileByName(ctx, db.GetLiveProfileByNameParams{NamespaceID: nsID, Name: row.Name})
 	if err == nil {
 		return fmt.Errorf("%w: the name %q is in use by profile %s: delete or rename it first",
@@ -278,7 +281,9 @@ func (p *Profiles) Expired(ctx context.Context, now time.Time, limit int) ([]pro
 
 	out := make([]profile.Deleted, 0, len(rows))
 
-	for _, r := range rows {
+	for i := range rows {
+		r := &rows[i]
+
 		// Defense in depth: the namespaces table holds valid names only. This
 		// check stays so that a row of another version never names a scope.
 		ns, parseErr := namespace.ParseName(r.NamespaceName)
@@ -315,7 +320,7 @@ func (p *Profiles) Purge(
 			return err
 		}
 
-		row, err := deletedProfile(ctx, q, nsID, at.ID)
+		row, err := deletedProfileRow(ctx, q, nsID, at.ID)
 		if err != nil {
 			return err
 		}
@@ -324,12 +329,12 @@ func (p *Profiles) Purge(
 			return fmt.Errorf("%w: the recovery window of %s has not ended", profile.ErrNotFound, at.ID)
 		}
 
-		return purgeProfileRows(ctx, q, purgeTarget{nsID: nsID, ns: at.Namespace, id: at.ID, dueBy: dueBy})
+		return purgeProfileRows(ctx, q, profilePurge{nsID: nsID, ns: at.Namespace, id: at.ID, dueBy: dueBy})
 	})
 }
 
-// purgeTarget is the deleted profile that a purge removes.
-type purgeTarget struct {
+// profilePurge is the deleted profile that a purge removes.
+type profilePurge struct {
 	nsID  string
 	ns    namespace.Name
 	id    profile.ID
@@ -339,7 +344,7 @@ type purgeTarget struct {
 // purgeProfileRows deletes the rows of the deleted profile t in foreign-key
 // order: the reads that name it, its own reads, its open sessions, its
 // revisions, its data key and the profile row.
-func purgeProfileRows(ctx context.Context, q *db.Queries, t purgeTarget) error {
+func purgeProfileRows(ctx context.Context, q *db.Queries, t profilePurge) error {
 	id := string(t.id)
 
 	err := q.DeleteProfileReferencesOfTarget(ctx, db.DeleteProfileReferencesOfTargetParams{
@@ -368,9 +373,8 @@ func purgeProfileRows(ctx context.Context, q *db.Queries, t purgeTarget) error {
 		return fmt.Errorf("delete revisions of profile %s: %w", id, err)
 	}
 
-	if err = q.DeleteSecretKeyOfScope(ctx, db.DeleteSecretKeyOfScopeParams{
-		Namespace: t.ns.String(), StackID: id,
-	}); err != nil {
+	err = q.DeleteSecretKeyOfScope(ctx, db.DeleteSecretKeyOfScopeParams{Namespace: t.ns.String(), StackID: id})
+	if err != nil {
 		return fmt.Errorf("delete data key of profile %s: %w", id, err)
 	}
 

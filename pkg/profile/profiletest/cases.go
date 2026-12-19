@@ -261,8 +261,8 @@ func testListPages(t *testing.T, s Store) {
 			t.Fatalf("List: %v", err)
 		}
 
-		for _, p := range page.Profiles {
-			names = append(names, string(p.Name))
+		for i := range page.Profiles {
+			names = append(names, string(page.Profiles[i].Name))
 		}
 
 		if page.Next == "" {

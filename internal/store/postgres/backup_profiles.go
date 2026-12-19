@@ -21,7 +21,7 @@ func pgCopyProfileTables() []pgCopyTable {
 			table: "profiles",
 			columns: []string{
 				pgColNamespaceID, "id", pgColName, "latest", pgColCreatedBy, pgColCreatedAtMs, pgColUpdatedAtMs,
-				"deleted_at_ms",
+				"deleted_at_ms", "purge_after_ms", "deletion_protection",
 			},
 			orderBy: []string{pgColNamespaceID, "id"},
 		},

@@ -49,7 +49,8 @@ func (s *Service) resolveReads(ctx context.Context, a *Actor, job readsJob) ([]I
 		return nil, s.refuseReads(ctx, a, job, audit.OutcomeFailure, err)
 	}
 
-	if err = s.requireNewReads(ctx, a, job, targets); err != nil {
+	err = s.requireNewReads(ctx, a, job, targets)
+	if err != nil {
 		return nil, err
 	}
 

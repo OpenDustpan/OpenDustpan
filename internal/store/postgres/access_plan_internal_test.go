@@ -243,7 +243,7 @@ func accessPlanCases(ctx context.Context, q *db.Queries) []accessPlanCase {
 		}},
 		{name: "MarkProfileDeleted", args: "('1', 'n-x', 'f-x', '0')", pkey: "profiles_pkey", send: func() error {
 			_, err := q.MarkProfileDeleted(ctx, db.MarkProfileDeletedParams{
-				DeletedAtMs: 1, NamespaceID: "n-x", ID: "f-x", IfLatest: 0,
+				DeletedAtMs: 1, PurgeAfterMs: 2, NamespaceID: "n-x", ID: "f-x", IfLatest: 0,
 			})
 
 			return err

@@ -178,6 +178,12 @@ func profileErrorTable() []profileErrorRow {
 		{sentinel: profile.ErrFinal, status: http.StatusUnprocessableEntity, code: errcode.ProfileFinal},
 		{sentinel: profile.ErrReference, status: http.StatusUnprocessableEntity, code: errcode.ProfileReference},
 		{sentinel: profile.ErrImportCycle, status: http.StatusUnprocessableEntity, code: errcode.ProfileImportCycle},
+		{sentinel: profile.ErrInUse, status: http.StatusConflict, code: errcode.ProfileInUse},
+		{
+			sentinel: profile.ErrDeletionProtected,
+			status:   http.StatusConflict,
+			code:     errcode.ProfileDeletionProtected,
+		},
 		{sentinel: profile.ErrNotFound, status: http.StatusNotFound, code: errcode.ProfileNotFound},
 		{
 			sentinel: profile.ErrSchemaVersion,

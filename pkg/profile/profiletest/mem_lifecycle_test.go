@@ -39,7 +39,7 @@ func (m *mem) Delete(ctx context.Context, d profile.Deletion, f namespace.Fence,
 		return profile.ErrDeletionProtected
 	}
 
-	if refs := m.referrers(d.Namespace, d.ID); len(refs) > 0 {
+	if refs := m.liveReferrers(d.Namespace, d.ID); len(refs) > 0 {
 		return &profile.InUseError{Profile: p.Name, Referrers: refs}
 	}
 
@@ -55,8 +55,8 @@ func (m *mem) Delete(ctx context.Context, d profile.Deletion, f namespace.Fence,
 	return nil
 }
 
-// referrers answers the live profiles of ns whose newest revision reads id.
-func (m *mem) referrers(ns namespace.Name, id profile.ID) []profile.Referrer {
+// liveReferrers answers the live profiles of ns whose newest revision reads id.
+func (m *mem) liveReferrers(ns namespace.Name, id profile.ID) []profile.Referrer {
 	var out []profile.Referrer
 
 	for _, p := range m.profiles {
@@ -93,29 +93,8 @@ func (m *mem) Restore(
 		return profile.Profile{}, profile.ErrNotFound
 	}
 
-	count := 0
-
-	for _, q := range m.profiles {
-		if q.Namespace != p.Namespace || q.deleted {
-			continue
-		}
-
-		count++
-
-		if q.Name == p.Name {
-			return profile.Profile{}, fmt.Errorf("%w: the name %q is in use by profile %s", profile.ErrConflict,
-				p.Name, q.ID)
-		}
-	}
-
-	if count >= profile.MaxProfiles {
-		return profile.Profile{}, profile.ErrLimit
-	}
-
-	for _, id := range p.revisions[len(p.revisions)-1].Reads {
-		if _, err := m.live(p.Namespace, id); err != nil {
-			return profile.Profile{}, fmt.Errorf("%w: the profile reads %s, which is not live", profile.ErrConflict, id)
-		}
+	if err := m.restorable(p); err != nil {
+		return profile.Profile{}, err
 	}
 
 	if err := m.finish(ctx, profile.Written{Profile: p.Profile, Revision: nil}); err != nil {
@@ -126,6 +105,37 @@ func (m *mem) Restore(
 	m.entries[f.Namespace] = append(m.entries[f.Namespace], es...)
 
 	return p.Profile, nil
+}
+
+// restorable refuses the restore of p: a live profile holds its name, the
+// namespace holds the limit, or its newest revision reads a profile that is
+// not live.
+func (m *mem) restorable(p *memProfile) error {
+	count := 0
+
+	for _, q := range m.profiles {
+		if q.Namespace != p.Namespace || q.deleted {
+			continue
+		}
+
+		count++
+
+		if q.Name == p.Name {
+			return fmt.Errorf("%w: the name %q is in use by profile %s", profile.ErrConflict, p.Name, q.ID)
+		}
+	}
+
+	if count >= profile.MaxProfiles {
+		return profile.ErrLimit
+	}
+
+	for _, id := range p.revisions[len(p.revisions)-1].Reads {
+		if _, err := m.live(p.Namespace, id); err != nil {
+			return fmt.Errorf("%w: the profile reads %s, which is not live", profile.ErrConflict, id)
+		}
+	}
+
+	return nil
 }
 
 func (m *mem) ListDeleted(_ context.Context, q profile.DeletedFilter) (profile.DeletedPage, error) {
@@ -220,28 +230,34 @@ func (m *mem) Purge(
 		return err
 	}
 
-	for _, q := range m.profiles {
-		if q.Namespace != p.Namespace {
-			continue
-		}
-
-		for i := range q.revisions {
-			q.revisions[i].Reads = slices.DeleteFunc(slices.Clone(q.revisions[i].Reads),
-				func(id profile.ID) bool { return id == p.ID })
-		}
-	}
-
-	for id, sess := range m.sessions[p.Namespace] {
-		if sess.Root() == p.ID {
-			delete(m.sessions[p.Namespace], id)
-		}
-	}
+	m.dropReads(p.Namespace, p.ID)
 
 	delete(m.keys, secret.Scope{Namespace: p.Namespace, ID: string(p.ID)})
 	delete(m.profiles, p.ID)
 	m.entries[f.Namespace] = append(m.entries[f.Namespace], es...)
 
 	return nil
+}
+
+// dropReads removes id from the reads of each revision of ns, and each
+// session of ns whose root is id, as a purge does.
+func (m *mem) dropReads(ns namespace.Name, id profile.ID) {
+	for _, q := range m.profiles {
+		if q.Namespace != ns {
+			continue
+		}
+
+		for i := range q.revisions {
+			q.revisions[i].Reads = slices.DeleteFunc(slices.Clone(q.revisions[i].Reads),
+				func(read profile.ID) bool { return read == id })
+		}
+	}
+
+	for sid, sess := range m.sessions[ns] {
+		if sess.Root() == id {
+			delete(m.sessions[ns], sid)
+		}
+	}
 }
 
 func (m *mem) SetSettings(
@@ -291,8 +307,8 @@ func (m *mem) remnants(t *testing.T, ns namespace.Name, id profile.ID) int {
 	}
 
 	for _, q := range m.profiles {
-		for _, r := range q.revisions {
-			if q.Namespace == ns && slices.Contains(r.Reads, id) {
+		for i := range q.revisions {
+			if q.Namespace == ns && slices.Contains(q.revisions[i].Reads, id) {
 				n++
 			}
 		}
