@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/profilediff"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
@@ -40,6 +41,8 @@ const (
 // Sessions is required.
 type Config struct {
 	Profiles *profile.Service
+	// Diffs compares revisions on the profile service. It is required.
+	Diffs *profilediff.Service
 	// Opens serves the open and the session read. Nil means Profiles. A test
 	// sets it to count the calls that reach the service.
 	Opens         OpenService
@@ -83,6 +86,7 @@ type OpenService interface {
 // Handler serves the profile API.
 type Handler struct {
 	profiles *profile.Service
+	diffs    *profilediff.Service
 	opens    OpenService
 	authn    identity.Authenticator
 	authz    identity.Authorizer
@@ -106,6 +110,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 		return nil, fmt.Errorf("%w: audit store", ErrMissingDependency)
 	case cfg.Profiles == nil:
 		return nil, fmt.Errorf("%w: profile service", ErrMissingDependency)
+	case cfg.Diffs == nil:
+		return nil, fmt.Errorf("%w: diff service", ErrMissingDependency)
 	case cfg.Authenticator == nil:
 		return nil, fmt.Errorf("%w: authenticator", ErrMissingDependency)
 	case cfg.Authorizer == nil:
@@ -126,6 +132,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 
 	h := &Handler{
 		profiles:   cfg.Profiles,
+		diffs:      cfg.Diffs,
 		opens:      opens,
 		authn:      cfg.Authenticator,
 		authz:      cfg.Authorizer,

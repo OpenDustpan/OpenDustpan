@@ -53,6 +53,7 @@ const (
 	labelsPath    = profilePath + "/labels"
 	rollbackPath  = profilePath + "/rollback"
 	retractPath   = revisionsPath + "/{revision}/retract"
+	diffPath      = profilePath + "/diff"
 	labelKeysPath = v1Prefix + "/namespaces/{namespace}/profile-labels"
 	sessionsPath  = v1Prefix + "/namespaces/{namespace}/profile-sessions"
 	sessionPath   = sessionsPath + "/{session}"
@@ -97,6 +98,7 @@ func (h *Handler) buildRoutes() []Route {
 		h.keyedRoute(http.MethodPost, retractPath, manage, h.retract, func(identity.Object) answerFunc {
 			return retractedAnswer()
 		}),
+		h.readRoute(diffPath, read, h.diff),
 		h.keyedSecretRoute(
 			http.MethodPost,
 			openPath,
