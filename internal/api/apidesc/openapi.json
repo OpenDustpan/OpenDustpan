@@ -2068,6 +2068,20 @@
         ],
         "type": "object"
       },
+      "DamagedJobs": {
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/DamagedJob"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "type": "object"
+      },
       "DecisionRecord": {
         "properties": {
           "action": {
@@ -5012,10 +5026,7 @@
             "type": "integer"
           },
           "damagedJobs": {
-            "items": {
-              "$ref": "#/components/schemas/DamagedJob"
-            },
-            "type": "array"
+            "$ref": "#/components/schemas/DamagedJobs"
           },
           "jobs": {
             "items": {

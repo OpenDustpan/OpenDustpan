@@ -280,9 +280,14 @@ func aDamagedJobIsRefusedAndCanceled(ctx context.Context, t *testing.T, env *e2e
 
 // damagedPage is the part of a job list that checkDamagedListed reads.
 type damagedPage struct {
-	Jobs    []jobDoc     `json:"jobs"`
-	Damaged int          `json:"damaged"`
-	Rows    []damagedRow `json:"damagedJobs"`
+	Jobs        []jobDoc    `json:"jobs"`
+	Damaged     int         `json:"damaged"`
+	DamagedJobs damagedRows `json:"damagedJobs"`
+}
+
+// damagedRows is the object of the damaged rows of a job list.
+type damagedRows struct {
+	Rows []damagedRow `json:"rows"`
 }
 
 // damagedRow is one entry of damagedJobs in a job list.
@@ -306,8 +311,8 @@ func checkDamagedListed(body, id string) error {
 		}
 	}
 
-	for _, row := range page.Rows {
-		if row.ID == id && row.Reason != "" && row.Unit.Name == jobsUnit && page.Damaged == len(page.Rows) {
+	for _, row := range page.DamagedJobs.Rows {
+		if row.ID == id && row.Reason != "" && row.Unit.Name == jobsUnit && page.Damaged == len(page.DamagedJobs.Rows) {
 			return nil
 		}
 	}

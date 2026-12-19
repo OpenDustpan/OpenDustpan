@@ -6,8 +6,9 @@ Issue: #3552.
 
 ## What Changes
 
-- The job list answers the new field `damagedJobs`: one entry for each damaged row that `damaged` counts, with the job ID (`id`), the kind of the damage (`reason`), the state of the row (`state`) and the unit (`unit` with `id`, `tool` and `name`). Each value comes from a column of the row or from the inventory, never from the body. The same filter as for the count applies: only rows of units that the caller may list.
-- `damaged` stays, and is the number of entries of `damagedJobs`.
+- The job list answers the new field `damagedJobs` with the list `rows`: one entry for each damaged row that `damaged` counts, with the job ID (`id`), the kind of the damage (`reason`), the state of the row (`state`) and the unit (`unit` with `id`, `tool` and `name`). Each value comes from a column of the row or from the inventory, never from the body. The same filter as for the count applies: only rows of units that the caller may list.
+- `damaged` stays, and is the number of entries of `damagedJobs.rows`.
+- The rows are in an object, not in an array at the top of the answer: the client generator refuses a paged list with a second array at the top (`internal/clientgen/parse_response.go`, `checkPage`).
 - The API description gets the schema `DamagedJob` from its generator.
 - The e2e step "list a damaged job" reads the list after the row is damaged and checks the ID, a reason and the unit.
 - `docs/guides/jobs.md` and `docs/reference/jobs-api.md` describe the field and show how to find the ID to cancel.

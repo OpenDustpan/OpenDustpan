@@ -6,8 +6,8 @@ The job list SHALL answer, for each stored job row of the page that the server c
 
 #### Scenario: A damaged row of a unit that the caller may list
 - **WHEN** a caller who may list the unit of a damaged job row lists the jobs of the namespace
-- **THEN** the answer has the row in `damagedJobs` with its ID, its reason, its state and its unit, and not in `jobs`
+- **THEN** the answer has the row in `damagedJobs.rows` with its ID, its reason, its state and its unit, and not in `jobs`
 
 #### Scenario: A damaged row of a unit that the caller may not list
 - **WHEN** a caller who may not list the unit of a damaged job row lists the jobs of the namespace
-- **THEN** the answer has neither the row in `damagedJobs` nor the row in the count `damaged`
+- **THEN** the answer has neither the row in `damagedJobs.rows` nor the row in the count `damaged`

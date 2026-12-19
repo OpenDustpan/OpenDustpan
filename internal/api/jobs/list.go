@@ -57,8 +57,15 @@ type listJobsResponse struct {
 	Damaged int `json:"damaged"`
 	// DamagedJobs names each row of the count: its job ID, the kind of the
 	// damage, its state and its unit. A person reads the reason and cancels
-	// the job by its ID with the cancel route.
-	DamagedJobs []damagedJobResponse `json:"damagedJobs"`
+	// the job by its ID with the cancel route. The rows are in an object, not
+	// in an array at the top of the answer: a paged list has one array there,
+	// the items of the page.
+	DamagedJobs damagedJobsResponse `json:"damagedJobs"`
+}
+
+// damagedJobsResponse holds the damaged rows of a page of the job list.
+type damagedJobsResponse struct {
+	Rows []damagedJobResponse `json:"rows"`
 }
 
 // damagedJobResponse is one stored job row that the server cannot decode. Each
@@ -473,9 +480,9 @@ func (h *Handler) answerJobList(w http.ResponseWriter, r *http.Request, p *jobPa
 	ctx := r.Context()
 	out := listJobsResponse{
 		Jobs: make([]jobResponse, 0, len(p.jobs)), NextPageToken: "", Damaged: len(p.damaged),
-		DamagedJobs: make([]damagedJobResponse, 0, len(p.damaged)),
+		DamagedJobs: damagedJobsResponse{Rows: make([]damagedJobResponse, 0, len(p.damaged))},
 	}
-	out.DamagedJobs = append(out.DamagedJobs, p.damaged...)
+	out.DamagedJobs.Rows = append(out.DamagedJobs.Rows, p.damaged...)
 	names := map[string]string{}
 	// One read of the setting for the page: each job shows the same answer.
 	freshRequired := h.freshGuard.Required(ctx)

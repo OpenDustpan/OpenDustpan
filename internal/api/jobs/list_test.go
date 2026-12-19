@@ -21,11 +21,16 @@ type listedID struct {
 }
 
 type listAnswer struct {
-	Jobs          []listedID      `json:"jobs"`
-	NextPageToken string          `json:"nextPageToken"`
-	Damaged       int             `json:"damaged"`
-	DamagedJobs   []damagedListed `json:"damagedJobs"`
-	ErrorCode     string          `json:"errorCode"`
+	Jobs          []listedID  `json:"jobs"`
+	NextPageToken string      `json:"nextPageToken"`
+	Damaged       int         `json:"damaged"`
+	DamagedJobs   damagedList `json:"damagedJobs"`
+	ErrorCode     string      `json:"errorCode"`
+}
+
+// damagedList is the object of the damaged rows of a job list answer.
+type damagedList struct {
+	Rows []damagedListed `json:"rows"`
 }
 
 // damagedListed is one damaged row of a job list answer.
@@ -45,8 +50,8 @@ type damagedUnit struct {
 
 // damagedIDs returns the job IDs of the damaged rows of a list answer.
 func damagedIDs(a listAnswer) []string {
-	out := make([]string, 0, len(a.DamagedJobs))
-	for _, d := range a.DamagedJobs {
+	out := make([]string, 0, len(a.DamagedJobs.Rows))
+	for _, d := range a.DamagedJobs.Rows {
 		out = append(out, d.ID)
 	}
 
@@ -406,12 +411,12 @@ func TestListJobsListsDamagedRows(t *testing.T) {
 		{"job-bbbbbbbbbbbbbbbbbbbb", "the body is not JSON", string(job.StateRunning)},
 		{"job-cccccccccccccccccccc", "the body names an unknown source", string(job.StateQueued)},
 	}
-	if len(got.DamagedJobs) != len(want) {
-		t.Fatalf("damagedJobs = %+v, want %d rows", got.DamagedJobs, len(want))
+	if len(got.DamagedJobs.Rows) != len(want) {
+		t.Fatalf("damagedJobs = %+v, want %d rows", got.DamagedJobs.Rows, len(want))
 	}
 
 	for i, w := range want {
-		d := got.DamagedJobs[i]
+		d := got.DamagedJobs.Rows[i]
 		if d.ID != w.id || d.Reason != w.reason || d.State != w.state || d.Unit.ID != "unt-a" ||
 			d.Unit.Tool != "OpenTofu" || d.Unit.Name != "net-unt-a" {
 			t.Errorf("damagedJobs[%d] = %+v, want %s, %q, %s on the unit unt-a", i, d, w.id, w.reason, w.state)
@@ -528,7 +533,7 @@ func TestListJobsDamagedRowsFollowTheReadableUnits(t *testing.T) {
 				t.Fatalf("status = %d, want 200", code)
 			}
 
-			if got.Damaged != tc.want || len(got.DamagedJobs) != tc.want {
+			if got.Damaged != tc.want || len(got.DamagedJobs.Rows) != tc.want {
 				t.Errorf("damaged = %d with the rows %v, want %d", got.Damaged, damagedIDs(got), tc.want)
 			}
 		})

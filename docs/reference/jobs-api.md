@@ -277,8 +277,8 @@ Each job has the form of [the job document](#the-job-document).
 | `pageSize` | The largest number of jobs on the page, from 1 to 200. The default is 50 |
 | `pageToken` | The `nextPageToken` of the page before, for the same query |
 
-The answer is `{"jobs": [...], "damaged": N, "damagedJobs": [...], "nextPageToken": "..."}`.
-The field `damagedJobs` lists the stored rows that the page read and that the server
+The answer is `{"jobs": [...], "damaged": N, "damagedJobs": {"rows": [...]}, "nextPageToken": "..."}`.
+The list `damagedJobs.rows` holds the stored rows that the page read and that the server
 cannot read, for the units that the caller may list. Each entry has `id`, `reason`,
 `state` and `unit`. The field `damaged` is the number of these entries. See
 [damaged jobs](../guides/jobs.md#damaged-jobs). The field `nextPageToken`
