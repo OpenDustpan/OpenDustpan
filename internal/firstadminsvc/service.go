@@ -162,21 +162,11 @@ type OfferResult struct {
 	Replaced    bool
 }
 
-// IsBootstrap reports whether p is the static bootstrap administrator: the
-// administrator flag, no kind, no stored token, no credential kind, no job
-// and no temporary administrator. A personal token with Admin, a console
-// session, a job token and a temporary administrator all fail one of these
-// facts.
+// IsBootstrap reports whether p is the static bootstrap administrator. It
+// uses the one definition of the bootstrap identity in package principal,
+// which the break-glass disable notice uses too.
 func IsBootstrap(p identity.Principal) bool {
-	return p.Admin &&
-		p.Subject != "" &&
-		p.Kind == "" &&
-		p.TokenID == "" &&
-		p.Credential == "" &&
-		p.JobID == "" &&
-		!p.TemporaryAdministrator &&
-		p.TemporaryExpiresAt.IsZero() &&
-		p.TokenExpiresAt.IsZero()
+	return principal.IsBootstrapIdentity(p)
 }
 
 // attempt holds the facts that each refusal of one call records.

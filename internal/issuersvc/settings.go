@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
@@ -200,11 +199,11 @@ func (s *Service) entry(a *Actor, ns namespace.Name, reason string, changes []au
 	return e
 }
 
-// serverEntry makes the audit entry of an automatic change: the server is the
-// subject and the reason names the schedule.
+// serverEntry makes the audit entry of an automatic change: the housekeeping
+// principal of the schedule is the subject and the reason names the schedule.
 func (s *Service) serverEntry(ns namespace.Name, why string, changes []audit.Change) audit.Entry {
 	return audit.Entry{
-		At: s.now().UTC(), Namespace: ns, Subject: history.ServerSubject, IDPSubject: "", TokenID: "",
+		At: s.now().UTC(), Namespace: ns, Subject: s.housekeeper.Subject, IDPSubject: "", TokenID: "",
 		Action: string(identity.ActionNamespaceManageIssuer), Object: identity.NamespaceObject(ns).String(),
 		Version: "", ValuePath: "", ValueCount: nil, Changes: changes, SourceIP: "", UserAgent: "",
 		Channel: audit.ChannelAPI, Kind: audit.KindChange, Outcome: audit.OutcomeSuccess, RequestID: "",

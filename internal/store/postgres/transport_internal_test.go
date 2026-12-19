@@ -96,7 +96,7 @@ func TestCheckNoFallbackReadsTheParsedShape(t *testing.T) {
 		t.Fatalf("control character: err = %q", err)
 	}
 
-	if err := refuseFallback(nil); !errors.Is(err, ErrTransportFallback) {
+	if err := refuseFallback(nil); !errors.Is(err, ErrTransportUnknown) {
 		t.Fatalf("no configuration: err = %v", err)
 	}
 }

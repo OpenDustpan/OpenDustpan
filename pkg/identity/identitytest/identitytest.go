@@ -298,6 +298,33 @@ func (a *PolicyAuthorizer) Authorize(
 	return fmt.Errorf("%w: %s may not %s on %q", identity.ErrDenied, p.Subject, action, obj.String())
 }
 
+// addListed puts obj in the set of its kind in out, and the server object
+// as every object. A scope holds no set of profiles: a profile or a profile
+// folder gives no list.
+func addListed(out identity.Scope, obj identity.Object) identity.Scope {
+	switch {
+	case obj.IsServer():
+		every := identity.Every()
+		every.Namespaces = out.Namespaces
+		every.Collections = out.Collections
+		every.Units = out.Units
+		every.Principals = out.Principals
+
+		return every
+	case obj.IsPrincipal():
+		out.Principals = append(out.Principals, obj)
+	case obj.IsUnit():
+		out.Units = append(out.Units, obj)
+	case obj.IsCollection():
+		out.Collections = append(out.Collections, obj)
+	case obj.IsProfile(), obj.IsProfileFolder():
+	default:
+		out.Namespaces = append(out.Namespaces, obj)
+	}
+
+	return out
+}
+
 // ListObjects implements identity.Authorizer. An administrator gets every
 // object. The subject gets the listed objects of action, each in the set of
 // its kind, and the server object as every object, as Authorize allows
@@ -327,23 +354,7 @@ func (a *PolicyAuthorizer) ListObjects(
 			return identity.AdminScope(p), fmt.Errorf("parse granted object %q: %w", name, err)
 		}
 
-		switch {
-		case obj.IsServer():
-			every := identity.Every()
-			every.Namespaces = out.Namespaces
-			every.Collections = out.Collections
-			every.Units = out.Units
-			every.Principals = out.Principals
-			out = every
-		case obj.IsPrincipal():
-			out.Principals = append(out.Principals, obj)
-		case obj.IsUnit():
-			out.Units = append(out.Units, obj)
-		case obj.IsCollection():
-			out.Collections = append(out.Collections, obj)
-		default:
-			out.Namespaces = append(out.Namespaces, obj)
-		}
+		out = addListed(out, obj)
 	}
 
 	return out, nil
