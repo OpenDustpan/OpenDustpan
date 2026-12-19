@@ -40,13 +40,82 @@ secret values out of the result.
 
 ## Open questions
 
+Open questions: none. The questions that were considered:
+
 1. The private signaling and handoff protocol between the helper and the
    workload, and how credential delivery of ADR 134 decision 7 crosses the
-   container boundary. Decides: the owner, after the lead proposes it.
-2. The independent evidence of termination. Decides: the owner, after the
-   lead proposes it.
+   container boundary. Answered: ADR 426 decision 1 (owner, 18 December
+   2026, issue #4843). A Unix socket on a memory-backed `emptyDir` that only
+   the helper can write, a peer check with `SO_PEERCRED` and a key for each
+   claim. Credentials reach the workload only through this socket. No
+   loopback mTLS, no file handoff.
+2. The independent evidence of termination. Answered: ADR 426 decision 2
+   (owner, 18 December 2026). The Kubernetes API: every container of the
+   pod terminated, or no pod with the recorded UID exists. A report of the
+   workload is never evidence alone.
 3. The size limit of a file that the helper reads from the shared volume.
-   Decides: the owner, after the lead proposes a value.
+   Answered: ADR 426 decision 3 (owner, 18 December 2026). 16 MiB. The
+   helper refuses a larger file.
 4. The adversarial second pass by a model of another provider
-   (`openspec/project.md`, proposal rule 6) has not run. Decides: the lead
-   runs it and records each answer here.
+   (`openspec/project.md`, proposal rule 6). A model of another provider is
+   not available in the session that built this change. A second pass by a
+   separate agent of the same tool, with no access to the author's
+   conclusions, ran instead on 19 December 2026. Its findings are fixed in
+   `design.md` or listed under "Risks". The cross-provider pass stays a
+   follow-up for the lead.
+
+## Risks
+
+The findings of the second pass that this change does not fix are listed
+here. Each one names the change or the follow-up that owns it.
+
+Fixed in `design.md` from the second pass: the helper cannot check a volume
+that it does not mount (rule 2), the exit code of the workload is never a
+disposition (rule 5), the handoff volume is read-only in the workload and
+the key is a file of the helper, not a Secret (the handoff socket), the full
+list of volumes and mounts (rule 1), a read-only launcher volume and a
+helper that runs its own binary (rule 1), the definition of a read of the
+pod (the evidence of termination), fields outside the model, ephemeral
+containers, groups, `fsGroup` and `supplementalGroups` (rule 1), a check of
+the admitted pod again before each delivery (rule 7), a FIFO that blocks the
+open and a link inside the root (rule 3), a helper that runs no tool on the
+checkout and listens on no TCP port (rule 6), and new scenarios and tasks
+for the socket, the evidence of termination and the image digest.
+
+Not fixed by this change:
+
+1. **The key and the peer user do not separate the supervisor from user
+   code.** User code runs as the workload user and can read `claim.key`.
+   The helper answers only during a step of the role `tool` that it started,
+   and the supervisor ends the processes of a step before the next step. A
+   process that a `tool` step starts can still ask during that step. This is
+   the remaining risk that the launcher already names for a pod with all
+   capabilities dropped. Owner: the lead, with ADR 134 decision 7.
+2. **A pod that is deleted with no grace counts as ended.** ADR 426
+   decision 2 accepts "no pod with that UID" as evidence. On a partitioned
+   node, the containers can still run. The fence of the claim stops writes
+   of the old claim after a takeover. Owner: operation-lifecycle.
+3. **Where the coordinator records the UID of the pod**, and how a Job of
+   the claim name that another principal created first is checked
+   (`parallelism`, `completions`, `backoffLimit`). Owner:
+   operation-lifecycle.
+4. **Injected containers and volumes of a mutating admission** (a service
+   mesh, the token volume of a cloud workload identity). The checks refuse
+   them. That can refuse every pod on such a cluster. Owner: the project
+   owner (BLOCKED question in the pull request).
+5. **A credential that a `tool` step copies** to the checkout or the home
+   volume stays after the step. Deletion at the end of the step cannot stop
+   a copy. Owner: the lead, with an expiry of the step credential.
+6. **The ambient cloud identity** of the service account reaches every
+   step, also a `hook` step. Owner: operation-settings.
+7. **Limits of the helper:** a count limit and a total limit of reads, a
+   rate limit of refused connections and their audit entries, and a size
+   limit of the checkout volume. Owner: operation-lifecycle.
+8. **The flag "allowed for untrusted previews"** comes from the list
+   `ServiceAccounts.Previews` of the coordinator. A claim from a server that
+   does not send `UntrustedPreview` takes the path of a trusted claim. The
+   server sets the field in operation-preview. Owner: operation-preview.
+9. **A refusal before the job session opens, or after it ends**, has no
+   session to carry its audit entry. The release of the claim with its
+   reason writes the entry instead, when the coordinator is alive. Owner:
+   operation-lifecycle.

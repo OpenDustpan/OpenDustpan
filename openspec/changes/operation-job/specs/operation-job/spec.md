@@ -11,7 +11,7 @@ The system SHALL run both containers as distinct non-root users with no added ca
 
 #### Scenario: Template with a shared or host namespace
 
-- **WHEN** the pod template sets `shareProcessNamespace`, `hostNetwork`, `hostPID`, `hostIPC`, a `hostPath` volume, a privileged container, an added capability or a volume that the design does not name
+- **WHEN** the pod template sets `shareProcessNamespace`, `hostNetwork`, `hostPID`, `hostIPC`, a `hostPath` volume, a privileged container, an added capability, an image with no digest, an ephemeral container, a field or a volume that the design does not name
 - **THEN** the coordinator must refuse the template before the create and write an audit entry with the outcome denied
 
 ### Requirement: Workspace continuity
@@ -25,7 +25,7 @@ The system SHALL expose it to the tool and discard the workspace before the next
 
 #### Scenario: Workspace reuse refused
 
-- **WHEN** a claim names the checkout of an earlier operation
+- **WHEN** the pod template gives the checkout a volume that is not a new `emptyDir` on disk
 - **THEN** the system must refuse the reuse, start from an empty checkout and write an audit entry with the outcome denied
 
 ### Requirement: Private controls
@@ -78,3 +78,26 @@ The system SHALL withhold handoff and report the mismatch.
 
 - **WHEN** a preview of an untrusted ref names no service account, or a service account whose identity lacks the flag "allowed for untrusted previews"
 - **THEN** the coordinator must not use the default service account of the pool, refuse the create or run with no identity, and write an audit entry with the outcome denied
+
+### Requirement: Handoff socket
+
+The system SHALL give credentials to the workload only through the handoff socket of the helper, to a peer with the workload user ID and the key of the claim, during a step of the role `tool`.
+
+#### Scenario: Handoff socket peer refused
+
+- **WHEN** a peer with another user ID, a wrong key, a key above 128 bytes or no key within 5 seconds connects to the handoff socket
+- **THEN** the helper must close the connection, give no credential and write an audit entry with the outcome denied
+
+#### Scenario: Request outside a tool step
+
+- **WHEN** a peer with the right user and key asks for credentials while no step of the role `tool` runs
+- **THEN** the helper must give no credential and write an audit entry with the outcome denied
+
+### Requirement: Evidence of termination
+
+The system SHALL count a workload as ended only from a read of the Kubernetes API server.
+
+#### Scenario: Evidence of termination
+
+- **WHEN** the read of the pod by its name returns the pod with the recorded UID and a container with no terminated state, no container state, or an error other than NotFound
+- **THEN** the system must count the pod as not ended, whatever the workload reports

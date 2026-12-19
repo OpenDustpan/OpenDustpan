@@ -4785,3 +4785,15 @@ decisions:
   accepted_artifact: "docs/adr/0423-maintenance-pull-requests-give-evidence.md"
   evidence:
   - "docs/adr/0423-maintenance-pull-requests-give-evidence.md"
+- id: "adr-0426"
+  title: "ADR 426: The pod of an operation: the handoff, the evidence of termination and the size of a read"
+  decision: "1. **The handoff is a Unix socket (owner).** The helper serves a Unix socket on an `emptyDir` with `medium: Memory`. Only the helper can write to that volume. The helper checks each peer with `SO_PEERCRED` and with a key for each claim. The credentials of ADR 134 decision 7 go to the workload only through this socket. The design does not use loopback mTLS. It does not use a file handoff through the secrets volume.\n2. **The evidence of termination is the Kubernetes API (owner).** The server counts a workload as ended only when the API server reports that each container of the pod terminated, or that the pod with the recorded UID does not exist. A report from the workload is never evidence of termination alone.\n3. **A helper read from the shared volume has a limit of 16 MiB (owner).** The helper refuses a file on the shared volume that is larger than 16 MiB, and reads nothing from it.\n\nLater changes, from the status line of ADR 426: Records decisions of the project owner of 18 December 2026 on the three open questions of the operation-job change of RFC 145."
+  reason: "ADR 416 decision 3 puts the helper and the workload of an operation in separate containers of one pod. It left the protocol between the two containers open, and no Job of this shape gets dispatch until the owner decides it. The helper must give the workload the permission to run and the credentials of a step of the role `tool` (ADR 134 decision 7). The workload runs user code, so a file on the shared checkout and a report of the workload can be hostile."
+  scope:
+  - "docs/adr/0426-the-pod-of-an-operation-handoff-termination-and-reads.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-18"
+  accepted_artifact: "docs/adr/0426-the-pod-of-an-operation-handoff-termination-and-reads.md"
+  evidence:
+  - "docs/adr/0426-the-pod-of-an-operation-handoff-termination-and-reads.md"
