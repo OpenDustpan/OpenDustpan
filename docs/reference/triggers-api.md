@@ -51,12 +51,13 @@ and the code `request.idempotency-key-unsupported`.
 | `source` | For `follows`: `id`, `tool` and `name` of the source unit. `name` is empty when the inventory no longer knows the unit, or when you do not hold `unit:read` on the source. |
 | `enabled` | `false` for a trigger that starts nothing |
 | `lastSaver` | The subject of the person who saved the trigger last |
+| `runAsPrincipal` | Stable ID of the selected service principal. The server omits it if the trigger has no service or you lack `principal:manage-tokens` on it. |
 | `needsNewSave` | `true` when the last saver no longer holds the actions of a start, or no longer holds `unit:read` on the source of a `follows` trigger. Also `true` when the source of a `follows` trigger no longer exists. Such a trigger starts no plan. Save the trigger again. |
 
 ## Save and replace
 
 The body is one JSON object of at most 16 KiB with the fields `kind`,
-`frequency`, `source` and `enabled`. A field that is not in the list fails the
+`frequency`, `source`, `runAsPrincipal` and `enabled`. A field that is not in the list fails the
 request with 400. A body cannot set the unit or the last saver.
 
 | Field | Content |
@@ -64,7 +65,14 @@ request with 400. A body cannot set the unit or the last saver.
 | `kind` | Required. `review-request-push`, `schedule` or `follows` |
 | `frequency` | `schedule` only: `preset` (`hourly`, `every-6-hours`, `daily` or `weekly`) or `cron` |
 | `source` | `follows` only: `{"id": "<unit ID>"}`, a unit of the same namespace |
+| `runAsPrincipal` | For `follows` only. The stable ID of an enabled service principal in the same namespace. You need permission to issue a service token for it. |
 | `enabled` | Optional, default `true` |
+
+If you omit `runAsPrincipal` on creation, the trigger has no automatic identity.
+Supply the ID on each replacement of a trigger that has one. The server
+checks your authority again. A missing or unavailable selection on a bound
+trigger returns 403. The server does not start automatic follows plans yet,
+even with a selection. A manual fire still uses the caller.
 
 A replace keeps the unit and the kind of the trigger. A body for another unit
 or another kind fails with 400 and the code `trigger.invalid`.
