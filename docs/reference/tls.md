@@ -60,7 +60,10 @@ certificate. `sslmode=verify-ca` accepts a certificate of any host that the
 CA signed. With no `sslrootcert`, `verify-full` uses the system roots. For a
 private CA, add `sslrootcert=<file>`. `sslrootcert=system` sets
 `verify-full`. The check reads the configuration that the database client
-parses, so the `PGSSLMODE` variable counts for a URL with no `sslmode`.
+parses, so the `PGSSLMODE` variable counts for a URL with no `sslmode`, and
+when the URL names `sslmode` two times, the last one counts. When the
+`sslrootcert` file is missing or holds no certificate, the start stops, also
+with `--allow-insecure-database`.
 
 The setting `--allow-insecure-database` (`DUSTPAN_ALLOW_INSECURE_DATABASE`,
 file key `database.allowInsecureTransport`) also accepts `sslmode=verify-ca`,

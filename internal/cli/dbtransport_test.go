@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -128,4 +129,35 @@ func TestAllowInsecureDatabaseIsDeclared(t *testing.T) {
 	}
 
 	t.Fatal("database.allowInsecureTransport is not declared")
+}
+
+// TestDatabaseTransportRefusesAHostileURL sends hostile URLs to the command
+// rule: a later sslmode that weakens an earlier verify-full, and a root CA
+// file that is missing. Each one is refused without the setting, and the
+// missing file is refused also with it.
+func TestDatabaseTransportRefusesAHostileURL(t *testing.T) {
+	t.Parallel()
+
+	missing := filepath.Join(t.TempDir(), "missing.pem")
+
+	for _, tc := range []struct {
+		url     string
+		allowed bool
+	}{
+		{"postgres://db.example/app?sslmode=verify-full&sslmode=disable", true},
+		{"postgres://db.example/app?sslmode=verify-full&sslmode=require", true},
+		{"postgres://db.example/app?sslmode=verify-full&sslmode=prefer", false},
+		{"postgres://db.example/app?sslmode=verify-full&sslrootcert=" + missing, false},
+	} {
+		for _, allow := range []bool{false, true} {
+			got, err := cli.DatabaseTransport(cli.DatabaseSettings{URL: tc.url, AllowInsecure: allow})
+			if (err == nil) != (allow && tc.allowed) {
+				t.Fatalf("%s, allow %v: got %+v, err %v", tc.url, allow, got, err)
+			}
+
+			if err == nil && got.Verified() {
+				t.Fatalf("%s: got %+v, want a mode below verify-full", tc.url, got)
+			}
+		}
+	}
 }

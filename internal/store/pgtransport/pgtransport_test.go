@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"opendustpan.org/opendustpan/internal/fakecred"
 	"opendustpan.org/opendustpan/internal/store/pgtransport"
 )
 
@@ -87,6 +88,19 @@ func TestTransportOfClassifiesEachHost(t *testing.T) {
 			pgtransport.ModeVerifyFull, "one.example:5432", "",
 		},
 		{"upper-case host", "postgres://DB.Example/app?sslmode=verify-full", pgtransport.ModeVerifyFull, "db.example:5432", ""},
+		{
+			"conflicting sslmode, the last one is weaker", "postgres://db.example/app?sslmode=verify-full&sslmode=disable",
+			pgtransport.ModeDisable, "db.example:5432", "",
+		},
+		{
+			"conflicting sslmode, the last one is stronger",
+			"postgres://db.example/app?sslmode=disable&sslmode=verify-full",
+			pgtransport.ModeVerifyFull, "db.example:5432", "",
+		},
+		{
+			"ssl=true after sslmode=disable", "postgres://db.example/app?sslmode=disable&ssl=true",
+			pgtransport.ModeRequire, "db.example:5432", "",
+		},
 		{"prefer", "postgres://db.example/app?sslmode=prefer", "", "", "prefer"},
 		{"allow", "postgres://db.example/app?sslmode=allow", "", "", "allow"},
 		{"no sslmode", "postgres://db.example/app", "", "", "prefer"},
@@ -129,6 +143,34 @@ func checkParse(t *testing.T, url string, mode pgtransport.Mode, host, fallback 
 
 	if got.Verified() != (mode == pgtransport.ModeVerifyFull) {
 		t.Fatalf("Verified = %v for mode %s", got.Verified(), got.Mode)
+	}
+}
+
+// TestParseRefusesABadRootCA sends a URL whose sslrootcert file is missing or
+// holds no certificate. The parse fails, also with sslmode verify-full, and
+// the error does not hold the password of the URL.
+func TestParseRefusesABadRootCA(t *testing.T) {
+	t.Parallel()
+
+	notPEM := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(notPEM, []byte("no certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	missing := filepath.Join(t.TempDir(), "missing.pem")
+
+	for _, file := range []string{missing, notPEM} {
+		url := fakecred.URL("postgres", "app", "hunter2", "db.example", "app") +
+			"?sslmode=verify-full&sslrootcert=" + file
+
+		got, err := pgtransport.Parse(url)
+		if err == nil {
+			t.Fatalf("%s: Parse = %+v, want an error", file, got)
+		}
+
+		if got.Verified() || strings.Contains(err.Error(), "hunter2") {
+			t.Fatalf("%s: got %+v, err %v", file, got, err)
+		}
 	}
 }
 
