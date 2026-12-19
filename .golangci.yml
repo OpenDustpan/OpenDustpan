@@ -322,6 +322,7 @@ linters:
             - "**/internal/cron/**"
             - "**/pkg/idempotency/**"
             - "**/pkg/manuallock/**"
+            - "**/internal/changeorder/**"
             - "**/pkg/profile/**"
             - "**/internal/*svc/**"
             - "!**/*_test.go"
@@ -349,6 +350,16 @@ linters:
               desc: SQL belongs in store/, not in the domain.
             - pkg: opendustpan.org/opendustpan/internal/metrics
               desc: Domain code must not import metrics; only dustpan.go and HTTP middleware do.
+        changeorder-no-job:
+          # A change order is an object above jobs. Its domain package never
+          # imports the job package, so the job model cannot leak into the
+          # rules of a change order.
+          files:
+            - "**/internal/changeorder/**"
+            - "**/pkg/changeorder/**"
+          deny:
+            - pkg: opendustpan.org/opendustpan/pkg/job
+              desc: A change order is an object above jobs; it never imports the job package.
         tempadmin:
           # The adapter reads the client address and the request ID of a
           # temporary administrator request, so this package needs no HTTP

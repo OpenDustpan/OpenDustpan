@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/stucktest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -322,7 +323,7 @@ func RunStoredBlobBackupRegistryFiles(t *testing.T, newRig StoredBlobBackupFacto
 func waitRestoreFailed(t *testing.T, restores *backup.RestoreService, id backup.RestoreID) {
 	t.Helper()
 
-	deadline := time.Now().Add(StuckTestLimit)
+	deadline := stucktest.Start(t).At()
 
 	for {
 		row, err := restores.Get(t.Context(), id)
@@ -760,12 +761,12 @@ func fillUnverified(t *testing.T, target blob.Store, id backup.ID, count int) {
 }
 
 // waitRestoreEnd waits until the restore leaves checking and applying, and
-// returns its row. The wait ends on the state change. StuckTestLimit only ends
-// a stuck test.
+// returns its row. The wait ends on the state change. The shared deadline of
+// stucktest only ends a stuck test.
 func waitRestoreEnd(t *testing.T, restores *backup.RestoreService, id backup.RestoreID) backup.RestoreRecord {
 	t.Helper()
 
-	deadline := time.Now().Add(StuckTestLimit)
+	deadline := stucktest.Start(t).At()
 
 	for {
 		row, err := restores.Get(t.Context(), id)

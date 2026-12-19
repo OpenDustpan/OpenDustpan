@@ -118,6 +118,8 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 		}
 	}
 
+	out = append(out, ipAllowlistNamespaceDeclarations()...)
+
 	if len(cfg.auditSinks) > 0 {
 		out = append(out, sinkLagDeclaration())
 	}
