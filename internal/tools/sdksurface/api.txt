@@ -1505,6 +1505,7 @@ const pkg/notify.SubscriptionStateActive pkg/notify.SubscriptionState = "active"
 const pkg/notify.SubscriptionStateSuspended pkg/notify.SubscriptionState = "suspended"
 const pkg/notify.SubscriptionSuspended pkg/notify.Type = "subscription.suspended"
 const pkg/notify.SuspendAfter time.Duration = 86400000000000
+const pkg/notify.TokenExpiryWarning pkg/notify.Type = "token.expiry-warning"
 const pkg/notify/chat.DefaultProduct untyped string = "OpenDustpan"
 const pkg/notify/chat.Matrix pkg/notify/chat.Platform = "matrix"
 const pkg/notify/chat.Mattermost pkg/notify/chat.Platform = "mattermost"
