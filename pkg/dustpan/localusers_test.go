@@ -2,6 +2,7 @@ package dustpan_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -467,5 +468,36 @@ func TestLocalUsersPolicyShowsTheMissingPublicURL(t *testing.T) {
 	on := newLocalServer(t).do(t, http.MethodGet, "/api/dustpan/v1/local-users/policy", "", administrator())
 	if !strings.Contains(on.Body.String(), `"enabledSource":"default"`) {
 		t.Fatalf("policy with a public URL = %s", on.Body)
+	}
+}
+
+// TestPasswordHashBudgetReachesTheService proves the wiring of
+// WithPasswordHashMemoryBudget: a budget below the floor, that the service of
+// the hashes refuses, stops NewServer, and a budget at the floor starts it.
+// If NewServer ignored the option, the small budget would start.
+func TestPasswordHashBudgetReachesTheService(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		kib uint32
+		ok  bool
+	}{
+		{0, false},
+		{1, false},
+		{localuser.MinHashMemoryBudgetKiB - 1, false},
+		{localuser.MinHashMemoryBudgetKiB, true},
+	} {
+		st, blobs, authn := requireServerPorts(t)
+		opts := append(fullServerOptions(t, st, blobs, authn),
+			localUserSettings(st), dustpan.WithPasswordHashMemoryBudget(tc.kib))
+
+		_, err := dustpan.NewServer(opts...)
+		if (err == nil) != tc.ok {
+			t.Errorf("NewServer with %d KiB = %v, want ok %t", tc.kib, err, tc.ok)
+		}
+
+		if err != nil && !errors.Is(err, localuser.ErrInvalid) {
+			t.Errorf("NewServer with %d KiB = %v, want localuser.ErrInvalid", tc.kib, err)
+		}
 	}
 }

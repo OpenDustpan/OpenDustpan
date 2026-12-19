@@ -271,6 +271,8 @@ func settingsDefaults(t *testing.T, doc settingsDoc) {
 
 	settingsPlainDefault(t, doc)
 
+	settingsHashBudgetDefault(t, doc)
+
 	if listen := settingFor(t, doc, "listen"); !listen.Locked || listen.DatabaseLayer || listen.Apply != "restart" {
 		t.Fatalf("listen = %+v, want a setting that only the static layer sets", listen)
 	}
@@ -278,6 +280,19 @@ func settingsDefaults(t *testing.T, doc settingsDoc) {
 	database := settingFor(t, doc, "database")
 	if !database.Secret || database.Value != nil || database.DatabaseValue != nil || database.DatabaseLayer {
 		t.Fatalf("database = %+v, want a secret that shows no value", database)
+	}
+}
+
+// settingsHashBudgetDefault checks that the first read shows the memory
+// budget of the password hashes with its default, set by the static layer
+// only and applied at a restart.
+func settingsHashBudgetDefault(t *testing.T, doc settingsDoc) {
+	t.Helper()
+
+	budget := settingFor(t, doc, "password.hashMemoryBudgetKiB")
+	if kib, isNumber := budget.Value.(float64); !isNumber || kib != 81920 || budget.DatabaseLayer ||
+		budget.Apply != "restart" {
+		t.Fatalf("password.hashMemoryBudgetKiB = %+v, want 81920 KiB from the static layer only", budget)
 	}
 }
 

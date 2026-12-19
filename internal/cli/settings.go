@@ -377,6 +377,13 @@ var Settings = []*Setting{
 	).WithFile("key-encryption-key-file").
 		WithDoc("A file that holds that value. Only its owner can read it."),
 	intSetting(
+		"password-hash-memory-budget-kib", "DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB", "81920",
+		"memory in KiB that the password hashes of one instance share, at least 65536 "+
+			"(DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB)",
+		"`81920` (80 MiB). At least `65536` (64 MiB), so one hash at the highest memory cost always fits. "+
+			"A password sign-in that finds no room waits at most 2 seconds and then answers `429`",
+	).WithFile("password.hashMemoryBudgetKiB"),
+	intSetting(
 		"max-checkpoint-bytes", "DUSTPAN_MAX_CHECKPOINT_BYTES", "33554432",
 		"largest checkpoint in bytes, 0 means the default of 33554432 (32 MiB) (DUSTPAN_MAX_CHECKPOINT_BYTES)",
 		"`33554432` (32 MiB), the largest Pulumi checkpoint. `0` means the same as `33554432`.",

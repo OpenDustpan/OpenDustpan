@@ -47,6 +47,7 @@ the same list.
 | `--backup-target` | `DUSTPAN_BACKUP_TARGET` | `backup-target` | (none: no backups), or `dir:/path` or `s3://<bucket>[/<prefix>]` |
 | `--unsafe-allow-restoring-dev-installation-backups-into-production` | (none) | (none) | false. Only the flag sets it. No variable and no configuration file key sets it. The server writes one warning to the log at each start with the flag. Without it, a production installation refuses to restore a backup of a dev installation. A restore of any backup deletes the dev users and their data from the staged data |
 | `--key-encryption-key-file` | `DUSTPAN_KEY_ENCRYPTION_KEY_FILE` | `key-encryption-key-file` | (none: `serve` stops without a key). Make a file with `opendustpan key generate --out <path>` |
+| `--password-hash-memory-budget-kib` | `DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB` | `password.hashMemoryBudgetKiB` | `81920` (80 MiB). At least `65536` (64 MiB), so one hash at the highest memory cost always fits. A password sign-in that finds no room waits at most 2 seconds and then answers `429` |
 | `--max-checkpoint-bytes` | `DUSTPAN_MAX_CHECKPOINT_BYTES` | `max-checkpoint-bytes` | `33554432` (32 MiB), the largest Pulumi checkpoint. `0` means the same as `33554432`. |
 | `--checkpoint-delta-cutoff` | `DUSTPAN_CHECKPOINT_DELTA_CUTOFF` | `checkpoint-delta-cutoff` | `1048576` (1 MiB). `0` turns delta checkpoint uploads off |
 | `--disable-pulumi-journaling` | `DUSTPAN_DISABLE_PULUMI_JOURNALING` | `disable-pulumi-journaling` | (none: journaling on). Set `true` to make the Pulumi CLI save checkpoints |
