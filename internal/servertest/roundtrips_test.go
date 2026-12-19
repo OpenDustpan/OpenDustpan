@@ -1285,12 +1285,15 @@ func requestFlows() []requestFlow {
 		// and the working count. The budget of 5 is measured with PostgreSQL:
 		// 5 round trips. The route also reads the reach setting twice, once
 		// for the authorizer of the route and once for the principal service
-		// that lists the persons, which adds 2 * reachSettingReadTrips.
-		{"break-glass list", 5 + 2*reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
-			h.measure(func() {
-				h.call(http.MethodGet, "/api/dustpan/v1/break-glass/accounts", "", http.StatusOK)
-			})
-		}},
+		// that lists the persons, which adds 2 * reachSettingReadTrips. The
+		// test state of the accounts adds 1 read of the last sign-ins and one
+		// read of the setting of the test period (settingReadTrips).
+		{"break-glass list", 5 + 1 + 2*reachSettingReadTrips + settingReadTrips + allowlistSwitchReadTrips,
+			func(h *rtHarness) {
+				h.measure(func() {
+					h.call(http.MethodGet, "/api/dustpan/v1/break-glass/accounts", "", http.StatusOK)
+				})
+			}},
 		{"pulumi cancel", 36 + reachSettingReadTrips + 1, func(h *rtHarness) {
 			h.newStack()
 			run := h.startUpdate()
