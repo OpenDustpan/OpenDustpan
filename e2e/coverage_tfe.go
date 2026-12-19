@@ -154,7 +154,7 @@ func (coverageWorkspaces) History(
 }
 
 func (coverageWorkspaces) Restore(
-	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string,
+	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string, _ audit.Entry,
 ) (workspace.StateVersion, error) {
 	var none workspace.StateVersion
 
@@ -170,7 +170,7 @@ func (coverageWorkspaces) ReadRollbackChange(
 }
 
 func (coverageWorkspaces) RestoreExpecting(
-	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string, _ workspace.StateVersionID,
+	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string, _ workspace.ExpectedRestore,
 ) (workspace.StateVersion, error) {
 	var none workspace.StateVersion
 

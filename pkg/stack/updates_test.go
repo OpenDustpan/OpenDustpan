@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/token"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -88,6 +89,8 @@ type memUpdates struct {
 	// nsID is the ID of the namespace row that the reads of stacks and
 	// checkpoints fill, as the SQL stores do from the join of the query.
 	nsID namespace.ID
+	// restores holds the audit entry of each restore, in the order written.
+	restores []audit.Entry
 }
 
 func newMemUpdates() *memUpdates {
@@ -106,6 +109,7 @@ func newMemUpdates() *memUpdates {
 		renewFirst:   false,
 		dbNow:        nil,
 		dbErr:        nil,
+		restores:     nil,
 	}
 }
 
@@ -287,6 +291,52 @@ func (m *memUpdates) StartUpdate(_ context.Context, u stack.Update, fence namesp
 	m.updates[u.ID] = u
 
 	return u, nil
+}
+
+// SaveUpdateWithEntry saves u as SaveUpdate does and keeps the audit entry e,
+// after the checks of the entry that the SQL adapters make.
+func (m *memUpdates) SaveUpdateWithEntry(
+	ctx context.Context, u stack.Update, fence namespace.Fence, e audit.Entry,
+) error {
+	if err := e.Validate(); err != nil {
+		return fmt.Errorf("audit entry: %w", err)
+	}
+
+	if e.Namespace != fence.Namespace {
+		return fmt.Errorf("%w: entry of another namespace", audit.ErrInvalidEntry)
+	}
+
+	m.mu.Lock()
+	st, ok := m.stacks[u.Ref]
+	m.mu.Unlock()
+
+	if !ok {
+		return stack.ErrUpdateNotFound
+	}
+
+	if err := stack.CheckRestoreEntry(u, st.ID, e); err != nil {
+		return err
+	}
+
+	if err := m.SaveUpdate(ctx, u, fence); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.restores = append(m.restores, e)
+
+	return nil
+}
+
+// restoreEntriesOf returns the audit entries of the restores that m wrote so
+// far.
+func restoreEntriesOf(m *memUpdates) []audit.Entry {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return slices.Clone(m.restores)
 }
 
 func (m *memUpdates) SaveUpdate(ctx context.Context, u stack.Update, fence namespace.Fence) error {
@@ -1557,7 +1607,7 @@ func TestRestoreCopiesOldCheckpoint(t *testing.T) {
 	finishVersion(t, f, `{"v":1}`)
 	finishVersion(t, f, `{"v":2}`)
 
-	done, err := f.svc.Restore(ctx, f.ref, 1, "bob@example.com")
+	done, err := f.svc.Restore(ctx, f.ref, 1, "bob@example.com", restoreTemplate(f.ref))
 	if err != nil {
 		t.Fatalf("restore: %v", err)
 	}
@@ -1619,7 +1669,8 @@ func TestRestoreMissingVersion(t *testing.T) {
 
 	finishVersion(t, f, `{"v":1}`)
 
-	if _, err := f.svc.Restore(ctx, f.ref, 2, "bob@example.com"); !errors.Is(err, stack.ErrNoState) {
+	_, err := f.svc.Restore(ctx, f.ref, 2, "bob@example.com", restoreTemplate(f.ref))
+	if !errors.Is(err, stack.ErrNoState) {
 		t.Errorf("restore of a missing version: %v, want ErrNoState", err)
 	}
 
@@ -1651,7 +1702,8 @@ func TestRestoreWhileUpdateRuns(t *testing.T) {
 	finishVersion(t, f, `{"v":1}`)
 	running := f.started(t, stack.KindUpdate)
 
-	if _, err := f.svc.Restore(ctx, f.ref, 1, "bob@example.com"); !errors.Is(err, stack.ErrUpdateConflict) {
+	_, err := f.svc.Restore(ctx, f.ref, 1, "bob@example.com", restoreTemplate(f.ref))
+	if !errors.Is(err, stack.ErrUpdateConflict) {
 		t.Errorf("restore while an update runs: %v, want ErrUpdateConflict", err)
 	}
 
@@ -1683,7 +1735,7 @@ func TestRestoreFailureEndsUpdate(t *testing.T) {
 	f.store.cancelOnPut = cancel
 	f.store.mu.Unlock()
 
-	done, err := f.svc.Restore(abandoned, f.ref, 1, "bob@example.com")
+	done, err := f.svc.Restore(abandoned, f.ref, 1, "bob@example.com", restoreTemplate(f.ref))
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("restore: %v, want context.Canceled", err)
 	}

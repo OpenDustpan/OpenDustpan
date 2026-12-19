@@ -732,7 +732,7 @@ func TestImportAndRestoreMeetTheManualLock(t *testing.T) {
 			return err
 		}},
 		{"restore", func() error {
-			_, err := svc.Restore(ctx, f.ref, 1, "bob@example.com")
+			_, err := svc.Restore(ctx, f.ref, 1, "bob@example.com", restoreTemplate(f.ref))
 
 			return err
 		}},

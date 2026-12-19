@@ -247,6 +247,36 @@ lock that it finds. Each release writes one `change` entry with the action
 
 Reads of the audit log itself are not logged yet.
 
+## Restore entries
+
+Each restore of an older state writes one entry of the kind `change` with the
+action `unit:write`. A restore of an OpenTofu workspace
+(`POST /api/v2/state-versions/{state_version_id}/actions/restore`) and a
+restore of a Pulumi stack
+(`POST /api/stacks/{namespace}/{project}/{stack}/restore/{version}`) both write
+it. The server writes it in the transaction that makes the restored state
+current, so a restore without its entry does not happen.
+
+- `subject`, `principalKind` and `tokenID`: the principal that asked for the
+  restore and the kind of its credential.
+- `object` and `objectID`: the unit and its stable ID.
+- `version`: the new state version that the restore wrote. For OpenTofu it is
+  the ID of the new state version. For Pulumi it is the number of the new stack
+  version.
+- `changes`:
+  - `restored-from`: the state version that the restore copied.
+  - `state-version`: the new state version, the same value as `version`.
+  - `update`: Pulumi only. The ID of the update of kind `restore`.
+  - `gate-decision`: the ID of the decision record of the state.write gates
+    that allowed the restore. It is omitted when the gates wrote no record, for
+    example when the gates are off.
+
+A restore that the server refuses writes no `change` entry. A refusal of the
+state.write gates writes its own `denied` entry. A retry of a restore that
+already made the version current writes no second entry. A Pulumi restore
+that fails to save its state ends the update as failed and writes no entry.
+Neither route takes a reason, so the entry has no `reason`.
+
 ## Security entries
 
 The server writes one entry of the kind `security` and the outcome `denied`

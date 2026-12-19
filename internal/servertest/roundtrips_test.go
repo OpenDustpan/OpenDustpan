@@ -1310,7 +1310,10 @@ func requestFlows() []requestFlow {
 			body := `{"version":3,"deployment":` + deployment(3) + `}`
 			h.measureStackCall(http.MethodPost, "/import", body, http.StatusOK)
 		}},
-		{"pulumi stack restore", 75 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		// The restore appends its audit entry in the transaction that ends the
+		// restore update: one read of the namespace, one read of the last entry
+		// of the chain and one insert.
+		{"pulumi stack restore", 78 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			run := h.startUpdate()
 			h.save(run, 1)

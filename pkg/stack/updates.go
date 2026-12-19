@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/internal/token"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -75,6 +76,13 @@ type UpdateStore interface {
 	// ends, the stack's Version becomes u.Version in the same transaction.
 	// It keeps the CreatedBy and RestoredFrom of u.
 	SaveUpdate(ctx context.Context, u Update, fence namespace.Fence) error
+	// SaveUpdateWithEntry works as SaveUpdate for the succeeded restore u, and
+	// appends the audit entry e of the restore in the same transaction. It
+	// returns audit.ErrInvalidEntry, and writes nothing, if e fails
+	// validation, names another namespace than fence, or is not the entry of
+	// the restore u (CheckRestoreEntry) of the stack that the transaction
+	// resolves. Every error of SaveUpdate keeps its meaning.
+	SaveUpdateWithEntry(ctx context.Context, u Update, fence namespace.Fence, e audit.Entry) error
 	// ActiveUpdate returns the stack's running update that Mutates, or ErrUpdateNotFound.
 	ActiveUpdate(ctx context.Context, ref Ref) (Update, error)
 	// ActiveUpdatesInNamespace returns the running updates that Mutate of
@@ -929,10 +937,23 @@ func (s *Updates) Import(ctx context.Context, ref Ref, subject string, in Checkp
 // fails with ErrNoState before any update exists. A restore changes no
 // infrastructure; it writes old state as a new version. The deployment stays
 // opaque: the service never reads secret content.
-func (s *Updates) Restore(ctx context.Context, ref Ref, version int64, subject string) (Update, error) {
-	in, err := s.restoreInput(ctx, ref, version)
+//
+// The end of a restore that saved its checkpoint and the audit entry of the
+// restore commit in one transaction. e is the template of that entry: an
+// entry of the kind change with the outcome success in the namespace of the
+// stack, which the caller fills with the facts of the request. The service
+// adds the time, the stack ID, the new version, and the changes restored-from,
+// state-version and update. A template that does not fit gives
+// audit.ErrInvalidEntry before any update exists. A restore that ends failed
+// writes no entry.
+func (s *Updates) Restore(ctx context.Context, ref Ref, version int64, subject string, e audit.Entry) (Update, error) {
+	in, stackID, err := s.restoreInput(ctx, ref, version)
 	if err != nil {
 		return Update{}, err
+	}
+
+	if entryErr := checkRestoreTemplate(e, ref.Namespace, stackID, s.clock()); entryErr != nil {
+		return Update{}, fmt.Errorf("restore %s: %w", ref, entryErr)
 	}
 
 	u, err := s.Create(
@@ -955,16 +976,16 @@ func (s *Updates) Restore(ctx context.Context, ref Ref, version int64, subject s
 		return Update{}, errors.Join(err, cancelErr)
 	}
 
-	status := StatusSucceeded
-
 	saveErr := s.SaveCheckpoint(ctx, ref, u.ID, started.Token, in)
 	if saveErr != nil {
-		status = StatusFailed
+		done, err := s.Complete(closing, ref, u.ID, started.Token, StatusFailed)
+
+		return done, errors.Join(saveErr, err)
 	}
 
-	done, err := s.Complete(closing, ref, u.ID, started.Token, status)
-
-	return done, errors.Join(saveErr, err)
+	return s.completeAudited(closing, ref, u.ID, started.Token, func(done Update) audit.Entry {
+		return restoreEntry(e, stackID, done)
+	})
 }
 
 // Export returns the stack's latest checkpoint, or ErrNoState. While a
@@ -1779,20 +1800,20 @@ func (s *Updates) validate(in CheckpointInput) error {
 // has no checkpoint, before any update exists. A sequenced save keeps the
 // versioned bytes the CLI sent, so the copy holds the inner deployment they
 // wrap, as a new unsequenced save.
-func (s *Updates) restoreInput(ctx context.Context, ref Ref, version int64) (CheckpointInput, error) {
+func (s *Updates) restoreInput(ctx context.Context, ref Ref, version int64) (CheckpointInput, ID, error) {
 	src, err := s.checkpoints.CheckpointByVersion(ctx, ref, version)
 	if err != nil {
-		return CheckpointInput{}, fmt.Errorf("restore %s version %d: %w", ref, version, err)
+		return CheckpointInput{}, "", fmt.Errorf("restore %s version %d: %w", ref, version, err)
 	}
 
 	bl, err := s.blobs.scope(src.NamespaceID, src.StackID)
 	if err != nil {
-		return CheckpointInput{}, fmt.Errorf("restore %s version %d: %w", ref, version, err)
+		return CheckpointInput{}, "", fmt.Errorf("restore %s version %d: %w", ref, version, err)
 	}
 
 	resolved, err := s.resolveCheckpoint(ctx, bl, src)
 	if err != nil {
-		return CheckpointInput{}, fmt.Errorf("restore %s version %d: %w", ref, version, err)
+		return CheckpointInput{}, "", fmt.Errorf("restore %s version %d: %w", ref, version, err)
 	}
 
 	inner := innerDeployment(resolved)
@@ -1805,7 +1826,7 @@ func (s *Updates) restoreInput(ctx context.Context, ref Ref, version int64) (Che
 		Invalid:       inner.Invalid,
 	}
 
-	return in, s.validate(in)
+	return in, src.StackID, s.validate(in)
 }
 
 // transition applies change to the stored update and saves the result. The
@@ -1818,12 +1839,15 @@ func (s *Updates) restoreInput(ctx context.Context, ref Ref, version int64) (Che
 type transitionOp struct {
 	read   func(context.Context, Ref, UpdateID) (Update, error)
 	change func(Update, time.Time) (Update, error)
+	// entry, when set, builds the audit entry that the save of the changed
+	// update appends in its transaction.
+	entry func(Update) audit.Entry
 }
 
 func (s *Updates) transition(
 	ctx context.Context, ref Ref, id UpdateID, change func(Update, time.Time) (Update, error),
 ) (Update, error) {
-	return s.transitionFrom(ctx, ref, id, transitionOp{read: s.Get, change: change})
+	return s.transitionFrom(ctx, ref, id, transitionOp{read: s.Get, change: change, entry: nil})
 }
 
 // leaseTransition is transition for a lease request: the update it changes
@@ -1835,7 +1859,7 @@ func (s *Updates) leaseTransition(
 		return s.leaseGet(ctx, ref, id, tok)
 	}
 
-	return s.transitionFrom(ctx, ref, id, transitionOp{read: read, change: change})
+	return s.transitionFrom(ctx, ref, id, transitionOp{read: read, change: change, entry: nil})
 }
 
 func (s *Updates) transitionFrom(ctx context.Context, ref Ref, id UpdateID, op transitionOp) (Update, error) {
@@ -1872,11 +1896,23 @@ func (s *Updates) applyOnce(
 		return u, nil
 	}
 
-	if err := s.updates.SaveUpdate(ctx, u, fence); err != nil {
+	if err := s.saveTransition(ctx, u, fence, op.entry); err != nil {
 		return Update{}, fmt.Errorf("save update %s of %s: %w", id, ref, err)
 	}
 
 	return u, nil
+}
+
+// saveTransition saves the changed update u, with the audit entry that entry
+// builds when entry is set.
+func (s *Updates) saveTransition(
+	ctx context.Context, u Update, fence namespace.Fence, entry func(Update) audit.Entry,
+) error {
+	if entry == nil {
+		return s.updates.SaveUpdate(ctx, u, fence)
+	}
+
+	return s.updates.SaveUpdateWithEntry(ctx, u, fence, entry(u))
 }
 
 // authorized loads a running update and checks tok against its lease.
@@ -2076,6 +2112,46 @@ func (s *Updates) completeJournaled(
 
 	return s.leaseTransition(ctx, ref, id, tok, func(u Update, now time.Time) (Update, error) {
 		return u.complete(tok, now, status)
+	})
+}
+
+// completeAudited ends the update with the status succeeded, as Complete does,
+// and appends the audit entry that entry builds from the ended update in the
+// transaction of the end. A retried end that changes nothing writes no entry.
+func (s *Updates) completeAudited(
+	ctx context.Context, ref Ref, id UpdateID, tok token.Token, entry func(Update) audit.Entry,
+) (Update, error) {
+	if _, err := s.fence(ctx, ref); err != nil {
+		return Update{}, err
+	}
+
+	u, err := s.leaseGet(ctx, ref, id, tok)
+	if err != nil {
+		return Update{}, err
+	}
+
+	if _, err := u.complete(tok, s.clock(), StatusSucceeded); err != nil {
+		return Update{}, fmt.Errorf("update %s of %s: %w", id, ref, err)
+	}
+
+	if err := s.checkJournalComplete(ctx, ref, id, u); err != nil {
+		return Update{}, err
+	}
+
+	if err := s.buildBeforeEnd(ctx, ref, id, u); err != nil {
+		return Update{}, err
+	}
+
+	read := func(ctx context.Context, ref Ref, id UpdateID) (Update, error) {
+		return s.leaseGet(ctx, ref, id, tok)
+	}
+
+	return s.transitionFrom(ctx, ref, id, transitionOp{
+		read: read,
+		change: func(u Update, now time.Time) (Update, error) {
+			return u.complete(tok, now, StatusSucceeded)
+		},
+		entry: entry,
 	})
 }
 
