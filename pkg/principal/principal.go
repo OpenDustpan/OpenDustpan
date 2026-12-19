@@ -415,12 +415,11 @@ func refuseHousekeepingSubject(subject string) error {
 }
 
 // refuseNamespaceServiceSubject returns ErrReservedSubject for a subject that
-// starts with identity.NamespaceServicePrefix, in any case. Only the server
-// builds the namespace service principal, in its own process, and no record
-// holds it.
+// starts with identity.NamespaceServicePrefix, in any case. The subject is
+// reserved: no principal can take it, and no record holds it.
 func refuseNamespaceServiceSubject(s string) error {
 	if identity.IsNamespaceServiceSubject(s) {
-		return fmt.Errorf("%w: %q starts with %q, which only the namespace service principal of the server uses",
+		return fmt.Errorf("%w: %q starts with %q, which is a reserved subject prefix",
 			ErrReservedSubject, s, identity.NamespaceServicePrefix)
 	}
 

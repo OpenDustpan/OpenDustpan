@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/cron"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/identity/identitytest"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -203,10 +204,7 @@ func createRefusals(t *testing.T) []createRefusal {
 	jobToken := person(ada)
 	jobToken.Credential = identity.CredentialJobToken
 
-	service, err := identity.NamespaceService(acme)
-	if err != nil {
-		t.Fatalf("NamespaceService = %v", err)
-	}
+	service := identitytest.ReservedPrincipal(acme)
 
 	return []createRefusal{
 		{
@@ -685,10 +683,7 @@ func TestManagerFire(t *testing.T) {
 	)
 	wantErr(t, "Fire of an unknown trigger", err, trigger.ErrNotFound)
 
-	service, err := identity.NamespaceService(acme)
-	if err != nil {
-		t.Fatalf("NamespaceService = %v", err)
-	}
+	service := identitytest.ReservedPrincipal(acme)
 
 	_, err = r.m.Fire(
 		t.Context(),

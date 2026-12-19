@@ -1022,8 +1022,8 @@ const housekeepingMemberCause = "a housekeeping principal holds no membership"
 // member returns the principal with the ID principalID, for the add of a
 // member, and the zero Principal when no such principal exists: the store
 // refuses the membership then. It refuses a principal that cannot be a
-// member of a group: a principal of a namespace, and a record with the
-// subject of the namespace service principal.
+// member of a group: a principal of a namespace, and a record with a
+// reserved subject.
 func (s *Service) member(ctx context.Context, principalID string) (Principal, error) {
 	p, err := s.store.GetPrincipal(ctx, principalID)
 	if errors.Is(err, ErrNotFound) {
@@ -1049,7 +1049,7 @@ func (s *Service) member(ctx context.Context, principalID string) (Principal, er
 }
 
 // refuseServiceRecord returns ErrReservedSubject when the principal with the
-// ID id exists and has the subject of a namespace service principal. No record
+// ID id exists and has a reserved subject. No record
 // should have it, so no API changes one that a restore or a row of another
 // version put in the store. An unknown principal returns nil: the store
 // reports it.

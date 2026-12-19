@@ -524,7 +524,7 @@ func checkCaller(caller identity.Principal) error {
 	// Authorizer denies it every action but the start of a plan. The server
 	// principal never saves or fires a trigger.
 	if identity.IsNamespaceServiceSubject(caller.Subject) {
-		return fmt.Errorf("%w: the namespace service principal cannot change or fire a trigger", identity.ErrDenied)
+		return fmt.Errorf("%w: a reserved subject cannot change or fire a trigger", identity.ErrDenied)
 	}
 
 	return nil
