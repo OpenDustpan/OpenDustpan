@@ -3,6 +3,7 @@ package changeorders_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -254,6 +256,11 @@ func (tokenAuthenticator) AuthenticateToken(_ context.Context, token string) (id
 	}, nil
 }
 
+// offsiteSubject is the subject whose client address is outside the IP
+// allowlist of each namespace: the authorizer refuses each check for it as
+// the allowlist gate does.
+const offsiteSubject = "offsite"
+
 // grantAuthorizer allows "<action> <object>" for a subject, and the action on
 // each unit of a namespace that a grant on the namespace names.
 type grantAuthorizer struct {
@@ -268,6 +275,10 @@ func newAuthorizer() *grantAuthorizer {
 func (a *grantAuthorizer) Authorize(
 	_ context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
+	if p.Subject == offsiteSubject {
+		return errors.Join(identity.ErrDenied, ipallow.ErrAddressNotAllowed)
+	}
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
 

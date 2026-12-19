@@ -338,6 +338,10 @@ func hostileCases(t *testing.T, id string) []hostileCase {
 			invalid,
 		},
 		{"page size 101", get, basePath + "?pageSize=101", "tok-alice", "", bad, invalid},
+		{"page size 0", get, basePath + "?pageSize=0", "tok-alice", "", bad, invalid},
+		{"page size that is not a number", get, basePath + "?pageSize=ten", "tok-alice", "", bad, invalid},
+		{"author that is not a principal ID", get, basePath + "?author=alice", "tok-alice", "", bad, invalid},
+		{"unit with a newline", get, basePath + "?unit=ws-0%0A", "tok-alice", "", bad, invalid},
 		{"unknown query", get, basePath + "?reviewer=bob", "tok-alice", "", bad, invalid},
 		{"unknown state", get, basePath + "?state=open", "tok-alice", "", bad, invalid},
 		{
@@ -370,7 +374,7 @@ func TestChangeOrderRoutesHostile(t *testing.T) {
 				tc.status, tc.code)
 		}
 
-		if tc.name == "page size 101" && !strings.Contains(d.Message, "pageSize") {
+		if strings.HasPrefix(tc.name, "page size") && !strings.Contains(d.Message, "pageSize") {
 			t.Errorf("%s: message %q does not name pageSize", tc.name, d.Message)
 		}
 	}
@@ -642,4 +646,50 @@ func TestCloseAnswer(t *testing.T) {
 
 	wantError(t, send(`{"reason":"","version":2}`), http.StatusBadRequest, errcode.ChangeOrderReasonRequired)
 	wantError(t, send(`{"reason":"again","version":2}`), http.StatusConflict, errcode.ChangeOrderFinished)
+}
+
+// TestAddressRefusedBeforeLookup sends requests of a caller whose client
+// address is outside the IP allowlist. Each one is refused with the
+// allowlist code before a lookup, so an unknown namespace and an unknown
+// change order answer as a known one, and each refusal writes a denial
+// entry.
+func TestAddressRefusedBeforeLookup(t *testing.T) {
+	t.Parallel()
+
+	paths := map[string]string{
+		"known namespace":      basePath,
+		"unknown namespace":    "/api/dustpan/v1/namespaces/nowhere/change-orders",
+		"known change order":   basePath + "/{id}",
+		"unknown change order": basePath + "/cho-aaaaaaaaaaaaaaaaaaaaaaaaaa",
+	}
+
+	for name, path := range paths {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			o := r.create(t, "ws-0")
+			r.authz.grant(offsiteSubject, everything()...)
+			before := r.service.seen()
+
+			rec := r.serve(t, request{
+				method: http.MethodGet, path: strings.Replace(path, "{id}", o.ID, 1),
+				token: "tok-" + offsiteSubject, body: "", headers: nil,
+			})
+			d := answerOf(t, rec)
+
+			if rec.Code != http.StatusForbidden || d.ErrorCode != errcode.AccessIPNotAllowed {
+				t.Errorf("answer = %d %q (%s), want 403 %q", rec.Code, d.ErrorCode, d.Message,
+					errcode.AccessIPNotAllowed)
+			}
+
+			if n := len(r.audit.denials()); n != 1 {
+				t.Errorf("%d denial entries, want 1", n)
+			}
+
+			if n := r.service.seen(); n != before {
+				t.Errorf("the service saw %d calls of a refused request, want 0", n-before)
+			}
+		})
+	}
 }

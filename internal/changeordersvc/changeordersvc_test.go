@@ -57,6 +57,7 @@ func TestServiceHostile(t *testing.T) {
 			run:  hostileUnreadableUnknownAndForeignUnitsAnswerAlike,
 		},
 		{name: "each unit readable and author missing on one", run: hostileEachUnitReadableAndAuthorMissingOnOne},
+		{name: "close by the author with no author action on one unit", run: hostileCloseWithNoAuthorActionOnOneUnit},
 		{name: "agent create", run: hostileAgentCreate},
 		{name: "agent record with a person request", run: hostileAgentRecordWithAPersonRequest},
 		{name: "agent close", run: hostileAgentClose},
@@ -197,6 +198,31 @@ func hostileEachUnitReadableAndAuthorMissingOnOne(t *testing.T) {
 
 	wantDenials(t, e, denial{subject: "alice", action: identity.ActionChangeOrderAuthor, object: ws1.String()})
 	wantNoWrite(t, e, 0)
+}
+
+// hostileCloseWithNoAuthorActionOnOneUnit is the case "close by the author
+// with no author action on one unit" of TestServiceHostile. The creator can
+// read each unit, but lost changeorder:author on one of them.
+func hostileCloseWithNoAuthorActionOnOneUnit(t *testing.T) {
+	t.Helper()
+
+	e := newEnv(t)
+	o := e.create(t, "ws-0", "ws-1")
+	ws1 := unitObject(t, "ws-1", "net-1")
+	writes := e.store.writeCount()
+
+	e.authz.revoke("alice", identity.ActionChangeOrderAuthor, identity.NamespaceObject("acme"))
+	e.authz.grant("alice", identity.ActionChangeOrderAuthor, unitObject(t, "ws-0", "net-0"))
+
+	_, err := e.svc.Close(t.Context(), person("alice"), "acme", o.ID(), closeInput("done", o.Version()))
+
+	var denied *identity.DeniedError
+	if !errors.As(err, &denied) || denied.Action != identity.ActionChangeOrderAuthor {
+		t.Fatalf("Close = %v, want a DeniedError of changeorder:author", err)
+	}
+
+	wantDenials(t, e, denial{subject: "alice", action: identity.ActionChangeOrderAuthor, object: ws1.String()})
+	wantNoWrite(t, e, writes)
 }
 
 // hostileAgentCreate is the case "agent create" of TestServiceHostile.
@@ -752,5 +778,52 @@ func TestExpireIdleHostile(t *testing.T) {
 
 	if _, err := e.newService(t, fakeNamespaces{failList: true}).ExpireIdle(t.Context(), now); err == nil {
 		t.Error("ExpireIdle with no namespace list passed")
+	}
+}
+
+// TestExpireIdleSkipsAChangeOrderOfAnotherNamespace runs the expiry on a
+// store that lists the change orders of each namespace for each filter. The
+// service never sends the fence of one namespace to end a change order of
+// another one, and each change order still expires under its own namespace.
+func TestExpireIdleSkipsAChangeOrderOfAnotherNamespace(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t)
+
+	acme := e.create(t, "ws-0")
+
+	other, err := e.svc.Create(t.Context(), person("alice"), "other", changeordersvc.CreateInput{
+		Title: "other", Description: "", Units: []string{"ws-x"},
+	})
+	if err != nil {
+		t.Fatalf("Create in other: %v", err)
+	}
+
+	e.store.mu.Lock()
+	e.store.listAll = true
+	e.store.mu.Unlock()
+
+	res, err := e.svc.ExpireIdle(t.Context(), t0().Add(31*24*time.Hour))
+	if err != nil {
+		t.Fatalf("ExpireIdle: %v", err)
+	}
+
+	e.store.mu.Lock()
+	foreign := e.store.foreignEnds
+	e.store.mu.Unlock()
+
+	if foreign != 0 {
+		t.Errorf("the store saw %d ends with the fence of another namespace, want 0", foreign)
+	}
+
+	if res.Expired != 2 || res.Failed == 0 {
+		t.Errorf("ExpireIdle = %+v, want 2 expired and the foreign listings failed", res)
+	}
+
+	for _, id := range []changeorder.ID{acme.ID(), other.ID()} {
+		got, getErr := e.store.GetChangeOrder(t.Context(), id)
+		if getErr != nil || got.State() != changeorder.StateExpired {
+			t.Errorf("state of %s = %q, %v, want expired", id, got.State(), getErr)
+		}
 	}
 }
