@@ -8,7 +8,7 @@ Roadmap: the change order core of ADR 190, the base of each change order feature
 
 This change is the first of a stack of three:
 
-1. `change-order-core` (this change): the domain values of the NEW package `pkg/changeorder`, the table of transitions, the rules of agents and the sentinel errors.
+1. `change-order-core` (this change): the domain values of the NEW package `internal/changeorder`, the table of transitions, the rules of agents and the sentinel errors.
 2. `change-order-core-store`: the store port, its conformance suite with a reference adapter in memory, and the SQLite and PostgreSQL adapters.
 3. `change-order-core-api`: the actions, the service, the routes, the audit entries, the expiry schedule, the e2e test and the docs page.
 
@@ -22,20 +22,24 @@ Errors the person may hit: none in this change. The values and the table return 
 
 Evidence for the claims above:
 
-- No package `pkg/changeorder` exists on main. Proof: `rg -l 'package changeorder' --type go .` gives no file.
+- No package `internal/changeorder` exists on main. Proof: `rg -l 'package changeorder' --type go .` gives no file.
 - Main names the change order only as a decision point and a review mode. Proof: `pkg/gate/gate_test.go:30` (`changeorder.review`) and `pkg/reviewrequest/reviewrequest.go:68` (`ModeNoChangeOrders`).
 - The consumers wait for the core. Proof: `rg -n 'no OpenSpec change builds it yet' openspec/changes` lists `run-all-on-runner-fanout-plan-apply-jobs`, `run-all-on-runner-dependency-gated-apply`, `failure-in-one-unit` and `record-names-cause`.
 
+## Location (ADR 272)
+
+ADR 272 decision 4 says: "A package is SDK only when it is `pkg/dustpan`, when it declares a type that the port closure reaches, or when it is the conformance suite of a port that the closure reaches. Any other package moves to `internal/`." Its consequences say: "A package returns to `pkg/` in the pull request that makes `NewServer` take its port." This change has no port, so `make sdk-surface` refuses a package `pkg/changeorder` that no type of `pkg/dustpan` reaches. The values land in `internal/changeorder`. The change `change-order-core-store` adds the port `changeorder.Store` to the store ports of `pkg/dustpan` and moves the package to `pkg/changeorder` in the same pull request.
+
 ## What Changes
 
-- NEW package `pkg/changeorder` with the NEW types `changeorder.ID` (prefix `cho-`), `changeorder.Order`, `changeorder.Revision`, `changeorder.State`, `changeorder.Event`, `changeorder.Actor` and `changeorder.Closure`.
+- NEW package `internal/changeorder` with the NEW types `changeorder.ID` (prefix `cho-`), `changeorder.Order`, `changeorder.Revision`, `changeorder.State`, `changeorder.Event`, `changeorder.Actor` and `changeorder.Closure`.
 - NEW constructor `changeorder.NewOrder` and NEW `changeorder.NewRevision`. Each value has unexported fields, so an order with a bad field cannot exist.
 - NEW `changeorder.Next`: the one table of transitions of ADR 190 decision 8, with all nine states.
 - NEW sentinel errors of ADR 196 decision 1 that the core uses: `ErrInvalid`, `ErrNotFound`, `ErrConflict`, `ErrTransition`, `ErrFinished`, `ErrApplying`, `ErrLimit`, `ErrReasonRequired`, `ErrNotAuthor`, `ErrAgentDenied`.
 - NEW `changeorder.CheckAgent` with the rows of ADR 196 decision 10 for the methods of this stack.
-- NEW constants of ADR 190 decision 12 and ADR 197 decision 8: `MaxOpenPerNamespace` (1,000), `MaxOpenPerUnit` (16), `MaxRevisions` (100), `MaxUnits` (100), `DefaultIdleTimeout` (30 days).
+- NEW constants of ADR 190 decision 12 and ADR 197 decision 8: `MaxOpenPerNamespace` (1,000), `MaxOpenPerUnit` (16), `MaxRevisions` (100), `MaxUnits` (100), `DefaultIdleTimeout` (30 days). Two NEW bounds limit the text that the audit log keeps: `MaxReason` (1,000 characters of a close reason) and `MaxSubject` (300 bytes of the subject of an actor).
 - NEW method `changeorder.Order.Close` and NEW method `changeorder.Order.Expire`: each applies `Next`, checks the author or the idle time, and returns the new value.
-- `.golangci.yml`: `pkg/changeorder` joins the `domain` list of depguard, and a NEW rule refuses an import of (read only) `pkg/job` in it (ADR 190 decision 1).
+- `.golangci.yml`: `internal/changeorder` joins the `domain` list of depguard, and a NEW rule refuses an import of (read only) `pkg/job` in it (ADR 190 decision 1).
 
 Out of scope:
 
@@ -61,7 +65,7 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- The unit reference with its stable unit ID. (`pkg/identity/identity.go:1733 (Object.UnitID)`)
+- The unit reference with its stable unit ID. (`pkg/identity/identity.go:1740 (Object.UnitID)`)
 - The agent kind of a principal. (`pkg/identity/identity.go:91 (KindAgent)`)
 - The check that a principal acts as a person. (`pkg/identity/identity.go:136 (Principal.ActsAsPerson)`)
 - The change order as a decision point only. (`pkg/gate/gate_test.go:30`)
@@ -119,7 +123,7 @@ Questions considered and answered:
 
 - Can the core ship without plan revisions? Yes. A change order holds revision 1 with its units in `planning`. `change-order-plans` adds the plan jobs.
 - Who is an author in this change? The creator only. ADR 190 decision 4 adds each principal that attaches a revision, and `Attach` comes in `change-order-plans`.
-- Does `pkg/changeorder` import (read only) `pkg/job`? No. ADR 190 decision 1 forbids it, and depguard checks it.
+- Does `internal/changeorder` import (read only) `pkg/job`? No. ADR 190 decision 1 forbids it, and depguard checks it.
 - Does `Order` hold reviews and threads now? No. Each later change adds its own fields with its own constructor checks.
 - Does an agent create a change order? No. ADR 344 keeps the refusal until a later ADR.
 
