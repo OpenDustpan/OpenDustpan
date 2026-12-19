@@ -91,7 +91,11 @@ func newGiveBackFlushServer(t *testing.T) (*settings, func(context.Context)) {
 		t.Fatalf("services: %v", err)
 	}
 
-	flush, err := denialFlusher(cfg, svc, metrics.NewServerMetrics("test", time.Now()))
+	flush, err := denialFlusher(
+		cfg,
+		svc,
+		metrics.NewServerMetrics("test", time.Date(2031, time.March, 4, 5, 6, 7, 0, time.UTC)),
+	)
 	if err != nil {
 		t.Fatalf("denial flusher: %v", err)
 	}
