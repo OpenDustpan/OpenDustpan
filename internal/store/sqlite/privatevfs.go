@@ -190,6 +190,13 @@ func withPrivateVFS(dsn string, policy widePolicy) (string, error) {
 		return "", fmt.Errorf("read sqlite database name: %w", err)
 	}
 
+	// SQLite stops the read of the parameters at a '#', so a parameter that
+	// follows it would not select the VFS. Refuse a DSN with a fragment.
+	if parsed.Fragment != "" || strings.Contains(dsn, "#") {
+		return "", fmt.Errorf("%w: the database name has a fragment: the store cannot add its SQLite VFS "+
+			"to it", ErrFileMode)
+	}
+
 	name := registerPrivateVFS(policy)
 
 	given, ok := parsed.Query()[dsnVFSKey]

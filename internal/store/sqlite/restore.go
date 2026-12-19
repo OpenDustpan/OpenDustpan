@@ -458,7 +458,7 @@ func (s *Store) fenceStagedFile(
 		return 0, fmt.Errorf("fence staged namespaces: %w", err)
 	}
 
-	conn, err := openFencedStaged(path)
+	conn, err := openFencedStaged(path, s.widePolicy())
 	if err != nil {
 		return 0, err
 	}
@@ -477,8 +477,9 @@ func (s *Store) fenceStagedFile(
 }
 
 // openFencedStaged opens the staged file at path in rollback-journal mode
-// with one pooled connection, so ATTACH holds for the fence.
-func openFencedStaged(path string) (*sql.DB, error) {
+// with one pooled connection, so ATTACH holds for the fence. policy is the
+// wide policy of the store.
+func openFencedStaged(path string, policy widePolicy) (*sql.DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("fence staged namespaces: %w", err)
@@ -491,6 +492,13 @@ func openFencedStaged(path string) (*sql.DB, error) {
 	query.Add("_pragma", "foreign_keys(on)")
 
 	dsn := (&url.URL{Scheme: fileScheme, Path: abs, RawQuery: query.Encode()}).String()
+
+	// SQLite opens the staged file, its journal and the attached live
+	// database through the private VFS, which checks each open file.
+	dsn, err = withPrivateVFS(dsn, policy)
+	if err != nil {
+		return nil, fmt.Errorf("fence staged namespaces: %w", err)
+	}
 
 	conn, err := sql.Open("sqlite3", dsn)
 	if err != nil {
