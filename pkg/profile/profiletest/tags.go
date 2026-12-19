@@ -87,7 +87,7 @@ func testTagLifecycle(t *testing.T, s Store) {
 	wantTags(t, s, ns.Name, p, "canary=3", "stable=1")
 
 	got, err := s.Profiles.Tags(t.Context(), ns.Name, p.ID)
-	if err != nil || got[1].UpdatedBy != subject || !got[1].UpdatedAt.Equal(epoch().Add(time.Minute)) {
+	if err != nil || len(got) != 2 || got[1].UpdatedBy != subject || !got[1].UpdatedAt.Equal(epoch().Add(time.Minute)) {
 		t.Errorf("tags = %+v, %v, want stable set by %s at the time of the move", got, err, subject)
 	}
 
