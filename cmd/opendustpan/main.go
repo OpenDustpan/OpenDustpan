@@ -402,8 +402,11 @@ type serveFlags struct {
 	// databaseAllowWideFileMode lets serve start on a SQLite database file
 	// that group or other users can access. The default is off.
 	databaseAllowWideFileMode bool
-	auditChain                string
-	softDeleteRetention       string
+	// allowInsecureDatabase lets serve open a PostgreSQL store with a
+	// transport below verify-full. The default is off.
+	allowInsecureDatabase bool
+	auditChain            string
+	softDeleteRetention   string
 	// retention is softDeleteRetention after the check.
 	retention time.Duration
 	// planRetention and jobLogRetention are the retention flags. jobRetention is
@@ -583,6 +586,7 @@ func (f *serveFlags) register(fs *flag.FlagSet) {
 	cli.ByFlag("config").String(fs, &f.config)
 	f.common.register(fs)
 	cli.ByFlag("database-allow-wide-file-mode").Bool(fs, &f.databaseAllowWideFileMode)
+	cli.ByFlag(cli.AllowInsecureDatabaseFlag).Bool(fs, &f.allowInsecureDatabase)
 	f.registerNet(fs)
 	f.registerLimits(fs)
 	f.registerStorage(fs)
@@ -729,9 +733,11 @@ func (f *serveFlags) run(ctx context.Context, stderr io.Writer) error {
 		return err
 	}
 
-	if dbErr := checkDatabaseFlag(f.database); dbErr != nil {
+	if dbErr := checkDatabaseFlag(f.database, f.allowInsecureDatabase); dbErr != nil {
 		return dbErr
 	}
+
+	warnInsecureDatabase(ctx, logger, cli.DatabaseSettings{URL: f.database, AllowInsecure: f.allowInsecureDatabase})
 
 	authn, authErr := adminAuthenticator(cli.LayeredLookup(os.LookupEnv, f.file))
 	if authErr != nil {
@@ -829,12 +835,15 @@ func (f *serveFlags) databaseStoreOptions(p tlspolicy.Policy) []dustpan.StoreOpt
 	if f.databaseAllowWideFileMode {
 		opts = append(opts, dustpan.WithStoreAllowWideFileMode())
 	}
+	if f.allowInsecureDatabase {
+		opts = append(opts, dustpan.WithStoreInsecureTransport())
+	}
 	return opts
 }
 
 // checkDatabaseFlag rejects a --database value with an unknown form before
 // serve resolves the key file, so the backend error keeps its precedence.
-func checkDatabaseFlag(database string) error {
+func checkDatabaseFlag(database string, allowInsecure bool) error {
 	switch {
 	case strings.TrimSpace(database) == "":
 		return errNoDatabase
@@ -848,28 +857,51 @@ func checkDatabaseFlag(database string) error {
 
 		return nil
 	case strings.HasPrefix(database, "postgres://"), strings.HasPrefix(database, "postgresql://"):
-		return checkDatabaseTransport(database)
+		return checkDatabaseTransport(database, allowInsecure)
 	default:
 		return errUnknownBackend
 	}
 }
 
-// checkDatabaseTransport refuses a PostgreSQL URL whose sslmode can fall back
-// to plain text, before the store opens. A value of another form passes: the
-// form checks of the caller and of the store refuse it.
+// checkDatabaseTransport refuses a PostgreSQL URL whose transport the start
+// does not accept, before the store opens: a host below sslmode verify-full
+// without --allow-insecure-database, and a sslmode that can fall back to plain
+// text with or without it. A value of another form passes: the form checks of
+// the caller and of the store refuse it.
 // Defense in depth: dustpan.OpenStore and the PostgreSQL store refuse such a
 // URL too; this check stays so that serve and host create-temp-admin stop
 // before they open the store, and do not rely on those checks.
-func checkDatabaseTransport(database string) error {
-	if !strings.HasPrefix(database, "postgres://") && !strings.HasPrefix(database, "postgresql://") {
+func checkDatabaseTransport(database string, allowInsecure bool) error {
+	if !cli.IsPostgresURL(database) {
 		return nil
 	}
 
-	if err := dustpan.CheckPostgreSQLTransport(database); err != nil {
+	if _, err := cli.DatabaseTransport(cli.DatabaseSettings{URL: database, AllowInsecure: allowInsecure}); err != nil {
 		return fmt.Errorf("check --database: %w", err)
 	}
 
 	return nil
+}
+
+// warnInsecureDatabase logs one warning when --allow-insecure-database is set
+// and the PostgreSQL URL has a host below sslmode verify-full. The line names
+// the mode, the host and the setting, never another part of the URL.
+func warnInsecureDatabase(ctx context.Context, logger *slog.Logger, s cli.DatabaseSettings) {
+	if !s.AllowInsecure || !cli.IsPostgresURL(s.URL) {
+		return
+	}
+
+	transport, err := cli.DatabaseTransport(s)
+	if err != nil || transport.Verified() {
+		return
+	}
+
+	// The text is the same as cli.DatabaseTransportWarning, which doctor
+	// prints; a test checks that the two agree.
+	logger.WarnContext(ctx, "the database connection has no verified TLS",
+		slog.String("mode", string(transport.Mode)),
+		slog.String("host", transport.Host),
+		slog.String("setting", cli.AllowInsecureDatabaseFlag))
 }
 
 // isTerminal reports whether stdin and stderr are both character devices, so

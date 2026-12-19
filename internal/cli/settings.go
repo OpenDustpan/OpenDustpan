@@ -46,6 +46,7 @@ func stringSetting(flag, env, def, help, reference string) *Setting {
 		StepInput:            false,
 
 		NoPasswordInFile: false,
+		ReducesSecurity:  false,
 	}
 }
 
@@ -68,6 +69,7 @@ func boolSetting(flag, env, help, reference string) *Setting {
 		StepInput:            false,
 
 		NoPasswordInFile: false,
+		ReducesSecurity:  false,
 	}
 }
 
@@ -89,6 +91,7 @@ func intSetting(flag, env, def, help, reference string) *Setting {
 		StepInput:            false,
 
 		NoPasswordInFile: false,
+		ReducesSecurity:  false,
 	}
 }
 
@@ -111,6 +114,7 @@ func envSetting(env, doc string) *Setting {
 		StepInput:            false,
 
 		NoPasswordInFile: false,
+		ReducesSecurity:  false,
 	}
 }
 
@@ -144,6 +148,8 @@ var Settings = []*Setting{
 		"(none: `serve` stops without it). `sqlite:<path>` or `postgres://...` for PostgreSQL 18 or later. The server checks the failover settings of the URL, for example `target_session_attrs` and `pool_max_conn_lifetime`. It sets a default for each one that the URL does not name: see [Database settings for a failover](../guides/several-instances.md#database-settings-for-a-failover)."+
 			" The server refuses `sslmode=prefer`, `sslmode=allow` and a URL with no `sslmode`, because these modes can fall back to plain text: "+
 			"set `sslmode=verify-full`, see [TLS versions](tls.md#postgresql-urls-that-can-fall-back-to-plain-text)."+
+			" Without `--allow-insecure-database`, it also refuses each host that does not use `sslmode=verify-full`, "+
+			"see [TLS versions](tls.md#postgresql-transport)."+
 			" With `sqlite:<path>`, the server makes the database file with mode 0600. It refuses to start when "+
 			"the group or others can access the database file, `<path>-wal` or `<path>-shm`. The error names the "+
 			"file. Run `chmod 600` on each of the three files. You can also change the mount permissions of the "+
@@ -161,6 +167,18 @@ var Settings = []*Setting{
 			"place of the `-wal` or `-shm` file. It still refuses a staged restore file with a wider mode. It "+
 			"has no effect with a PostgreSQL database",
 	).WithFile("database-allow-wide-file-mode"),
+	boolSetting(
+		AllowInsecureDatabaseFlag, "DUSTPAN_ALLOW_INSECURE_DATABASE",
+		"open a PostgreSQL database with sslmode verify-ca, require or disable, or on a Unix socket "+
+			"(DUSTPAN_ALLOW_INSECURE_DATABASE)",
+		"(none: off). Without it, `serve` and `host create-temp-admin` refuse to start unless each host of a "+
+			"PostgreSQL `--database` URL uses `sslmode=verify-full`. Set `true` only for a local test database or "+
+			"a trusted network: the server then accepts `sslmode=verify-ca`, `sslmode=require`, "+
+			"`sslmode=disable` and a Unix socket. It never accepts `sslmode=allow`, `sslmode=prefer` or a URL "+
+			"with no `sslmode`. The server writes a warning to the log at each start with it. The settings "+
+			"resource shows the effective mode as `database.postgres.tlsMode`. It has no effect with a SQLite "+
+			"database",
+	).WithFile("database.allowInsecureTransport").WithReducesSecurity(),
 	stringSetting(
 		"installation", "DUSTPAN_INSTALLATION", "local",
 		"name of this installation, the primary installation of the namespaces it creates (DUSTPAN_INSTALLATION)",

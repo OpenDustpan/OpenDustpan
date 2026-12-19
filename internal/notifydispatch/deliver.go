@@ -145,6 +145,14 @@ func (r *run) attempt(ctx context.Context) string {
 		return r.temporary(ctx, err)
 	}
 
+	// Defense in depth: do not pass a restored personal notice to the
+	// subscription reader, even through the refusal path of BeforeAttempt.
+	if n.Type == notify.TokenExpiryWarning {
+		r.skipped(ctx)
+
+		return ""
+	}
+
 	if err := notify.BeforeAttempt(ctx, r.dlv, sub, n, access{Reader: r.d.cfg.Reader}); err != nil {
 		return r.refused(ctx, sub, n, err)
 	}

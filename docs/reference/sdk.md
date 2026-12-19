@@ -93,6 +93,15 @@ option of the server from the handle. The caller closes a store that it
 opened with `OpenStore`. The server does not close it. `WithSQLite(path)` and
 `WithPostgreSQL(dsn)` open the store in one option and the server closes it.
 
+`OpenStore` opens a PostgreSQL store only when each host of the URL uses
+`sslmode=verify-full`. It refuses another mode with
+`dustpan.ErrStoreTransportNotVerified` before it connects. The option
+`dustpan.WithStoreInsecureTransport()` lets it open with `sslmode=verify-ca`,
+`require` or `disable`, or on a Unix socket. Log a warning when you use it.
+`OpenStore` always refuses `sslmode=allow`, `sslmode=prefer` and a URL with
+no `sslmode`, with `dustpan.ErrStoreTransportFallback`: these modes can fall
+back to plain text.
+
 A write through the ports of the handle (`secret.KeyStore`,
 `localuser.PasswordStore`, `access.GrantStore`) skips the checks and the
 audit entries of the services. Use the API for writes. Do not use these ports
