@@ -279,7 +279,11 @@ can see why the group is protected:
 | `object` | The object of the action: `@server` for the installation, or a principal of the installation. |
 | `actAs` | The IDs of the service principals that the group acts as to reach the holder of the grant, in order. It is empty when the group holds the grant itself. |
 
-`protectedBy` is `null` when the group is not protected. When several grants
+`protectedBy` is `null` when the group is not protected. It is also `null`
+when you may not read the cause: to see the cause, you need
+`server:read-access` on the object of the grant, and `server:read-principals`
+on each service principal in `actAs`. The `protected` flag stays the same.
+When several grants
 make the group protected, the server names the grant with the shortest
 `actAs` list, then the lowest grant ID. Revoke that grant and read the group
 again to see the next grant. After a write that the server stored, a failed

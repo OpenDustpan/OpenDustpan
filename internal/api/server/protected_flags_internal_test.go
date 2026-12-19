@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -28,8 +29,8 @@ func TestGroupsWithFlagsRefusesAMissingFlag(t *testing.T) {
 	}
 
 	cause := &protectionCauseResponse{GrantID: "grt-a", Action: "server:backup", Object: "@server", ActAs: []string{}}
-	yes := protection{protected: true, cause: cause}
-	no := protection{protected: false, cause: nil}
+	yes := protection{protected: true, cause: cause, object: identity.ServerObject()}
+	no := protection{protected: false, cause: nil, object: identity.Object{}}
 
 	cases := []struct {
 		name  string
