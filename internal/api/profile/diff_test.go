@@ -56,3 +56,22 @@ func TestDiffAnswers(t *testing.T) {
 		})
 	}
 }
+
+// TestDiffRevealIsNotStored proves that a diff with showSecrets answers the
+// values with Cache-Control: no-store, so that no cache keeps them.
+func TestDiffRevealIsNotStored(t *testing.T) {
+	t.Parallel()
+
+	f := newSessionFixture(t, 0)
+	p := f.create(t, "app", secretDoc)
+
+	// A reveal needs a console session with a recent sign-in.
+	got := f.do(t, get("admin", base+"/"+p.ID+"/diff?from=1&showSecrets=true").inSession())
+	if got.code != http.StatusOK || !strings.Contains(got.body, "hunter2") {
+		t.Fatalf("diff with showSecrets = %d %s", got.code, got.body)
+	}
+
+	if cache := got.header.Get("Cache-Control"); cache != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", cache)
+	}
+}
