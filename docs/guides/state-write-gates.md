@@ -330,7 +330,10 @@ resource.owners`. The server cannot check a change of the members of a group
 against such a limit, so it refuses to store one.
 
 A limit can name a group only when its author may manage groups with
-`server:manage-groups`, or is the bootstrap administrator. The save refuses a
+`server:manage-groups`, or is the bootstrap administrator. Otherwise the save
+answers `403` with the code `gate.limit-group-reach`. When the server cannot
+decide, the save answers `503` with the code `gate.unavailable`. The server
+checks each save of a limit, whatever the route. The save refuses a
 limit that names a group ID that no group has, with `422` and the code
 `gate.invalid`. A principal with no record, for example the bootstrap
 administrator, has no ID: its subject is the ID that a limit names.

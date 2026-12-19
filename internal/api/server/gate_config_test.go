@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/gate/cedargo"
+	"opendustpan.org/opendustpan/pkg/gate/limitgroups"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -1117,12 +1118,13 @@ func TestGateConfigDeniedWriteKeepsDefault(t *testing.T) {
 	}
 
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
-		Store:      handler.env.store,
-		Namespaces: nss,
-		Approvers:  testApprovers{},
-		Users:      testApprovers{},
-		Engine:     nil,
-		Now:        nil,
+		Store:       handler.env.store,
+		Namespaces:  nss,
+		Approvers:   testApprovers{},
+		Users:       testApprovers{},
+		Engine:      nil,
+		LimitGroups: limitgroups.NewReach(authz).CheckLimitGroupReach,
+		Now:         nil,
 	})
 	if err != nil {
 		t.Fatalf("gate config service: %v", err)
