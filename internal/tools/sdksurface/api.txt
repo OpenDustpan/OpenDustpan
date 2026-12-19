@@ -1027,6 +1027,9 @@ const pkg/job.GateConfirmation pkg/job.GateType = "confirmation"
 const pkg/job.GateOpen pkg/job.GateStatus = "open"
 const pkg/job.GateRejected pkg/job.GateStatus = "rejected"
 const pkg/job.GateWaiting pkg/job.GateStatus = "waiting"
+const pkg/job.GiveBackFenceUnread untyped string = "fence-unread"
+const pkg/job.GiveBackGatesUnread untyped string = "gates-unread"
+const pkg/job.GiveBackJobUnread untyped string = "job-unread"
 const pkg/job.IDPrefix untyped string = "job-"
 const pkg/job.KindAbandon pkg/durable.Kind = "job.abandon"
 const pkg/job.KindArtifactSweep pkg/durable.Kind = "job.artifact-sweep"
@@ -2728,6 +2731,7 @@ func (*pkg/job.DeniedError).Unwrap() error
 func (*pkg/job.DurableClaimer).Block(ctx context.Context, id pkg/job.ID, blockerClaimID string, address string, fence pkg/namespace.Fence) error
 func (*pkg/job.DurableClaimer).Claim(ctx context.Context, req pkg/job.ClaimRequest) (pkg/job.Assignment, error)
 func (*pkg/job.DurableClaimer).Finish(ctx context.Context, pc pkg/job.PhaseClaim, o pkg/job.Outcome) error
+func (*pkg/job.DurableClaimer).FlushGiveBackAudit(ctx context.Context)
 func (*pkg/job.DurableClaimer).Release(ctx context.Context, pc pkg/job.PhaseClaim, reason pkg/job.ReleaseReason) error
 func (*pkg/job.DurableClaimer).Renew(ctx context.Context, pc pkg/job.PhaseClaim, d time.Duration) (pkg/job.PhaseClaim, error)
 func (*pkg/job.DurableClaimer).UseApplyGate(gate pkg/job.ApplyClaimGate) error
@@ -3912,6 +3916,7 @@ func (pkg/workspace.ItemBlame).Validate() error
 func (pkg/workspace.ListQuery).Matches(w pkg/workspace.Workspace) bool
 func (pkg/workspace.ListQuery).PageLimit() int
 func (pkg/workspace.ListQuery).PageOffset() int
+func (pkg/workspace.Lock).Bound() bool
 func (pkg/workspace.Lock).Locked() bool
 func (pkg/workspace.Lock).TakenBy(tokenID string, jobID string) bool
 func (pkg/workspace.Name).String() string
@@ -4529,6 +4534,7 @@ func pkg/job.DefaultedValues(req *pkg/job.StartRequest, spec *pkg/job.Spec) []st
 func pkg/job.EndStepRecord(j *pkg/job.Job, k pkg/job.StepKey, end pkg/job.StepEndRecord, now time.Time) (bool, error)
 func pkg/job.Events() []pkg/job.Event
 func pkg/job.FinishEvent(k pkg/job.PhaseKind, last bool, o pkg/job.Outcome) pkg/job.Event
+func pkg/job.FlushGiveBacks(ctx context.Context, auditor pkg/audit.ServerStore, drain func(emit func(code string, job string, count int) bool), at time.Time, logger *log/slog.Logger)
 func pkg/job.FollowUpKey(id pkg/job.ID, k pkg/durable.Kind) string
 func pkg/job.GatesProgress(gates []pkg/job.Gate, approvals []pkg/job.Approval, startedBy string, policy pkg/gate.ApproverPolicy, freshRequired bool) (pkg/job.GateStatus, map[string]int)
 func pkg/job.GatesStatus(gates []pkg/job.Gate, approvals []pkg/job.Approval, startedBy string, policy pkg/gate.ApproverPolicy, freshRequired bool) pkg/job.GateStatus
@@ -4582,6 +4588,7 @@ func pkg/job.WithClaimObserver(observer pkg/job.ClaimObserver) pkg/job.ClaimerOp
 func pkg/job.WithClaimerClock(now func() time.Time) pkg/job.ClaimerOption
 func pkg/job.WithClaimerLogger(logger *log/slog.Logger) pkg/job.ClaimerOption
 func pkg/job.WithConfirmations(kinds []pkg/job.PhaseKind, gates [][]pkg/job.Gate) [][]pkg/job.Gate
+func pkg/job.WithGiveBackAudit(auditor pkg/audit.ServerStore, count func(code string, job string, emit func(code string, job string, count int) bool), drain func(emit func(code string, job string, count int) bool)) pkg/job.ClaimerOption
 func pkg/job.WithPollSkipCounter(add func(int64)) pkg/job.ClaimerOption
 func pkg/job/jobtest.HousekeepingPrincipal(tb testing.TB, name string) pkg/identity.Principal
 func pkg/job/jobtest.LogExpiry(t *testing.T, h pkg/job/jobtest.RecorderHarness) pkg/job/jobtest.LogTimes
