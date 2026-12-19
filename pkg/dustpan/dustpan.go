@@ -60,6 +60,7 @@ import (
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/internal/changeordersvc"
 	"opendustpan.org/opendustpan/internal/claimdenial"
 	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/denylimit"
@@ -84,6 +85,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/blob"
 	blobcache "opendustpan.org/opendustpan/pkg/blob/cache"
+	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/drift"
 	"opendustpan.org/opendustpan/pkg/forgelink"
@@ -232,6 +234,7 @@ type settings struct {
 	triggerLimits        trigger.LimitReader
 	unitSettingsStore    unitsettings.Store
 	driftStore           drift.Store
+	changeOrderStore     changeorder.Store
 	savedViewStore       savedview.Store
 	settingsConfig       settingsConfig
 	gitHost              gitHostSettings
@@ -710,6 +713,9 @@ type Server struct {
 	// and deletedEvery are the periods of those schedules.
 	durable      DurableStore
 	durableOwner string
+	// changeOrders expires the idle change orders on the schedule
+	// changeorder.reconcile. It is nil without a change order store.
+	changeOrders *changeordersvc.Service
 	// reconciler does the periodic work of the job model: the schedule
 	// job.reconcile. It is nil without a job store or a namespace service.
 	reconciler *job.Reconciler
@@ -787,6 +793,13 @@ type services struct {
 	// grantExpiry ends the grants whose expiry passed, or is nil when the store
 	// does not end grants. assemble sets it.
 	grantExpiry *grantExpirySweeper
+	// changeOrders is the change order service, or nil when the server has
+	// no change order store. prepareBackground sets it.
+	changeOrders *changeordersvc.Service
+	// owner is the instance that owns the durable claims of the server: the
+	// subject of the audit entries of the schedules. prepareBackground sets
+	// it.
+	owner string
 	// access keeps the roles and grants, or is nil when the store keeps
 	// none. NewServer sets it after newServices. The installation API and
 	// the token service share it.
@@ -836,6 +849,7 @@ func defaultSettings() *settings {
 		triggerLimits:           nil,
 		unitSettingsStore:       nil,
 		driftStore:              nil,
+		changeOrderStore:        nil,
 		savedViewStore:          nil,
 		gitHost: gitHostSettings{
 			store:       nil,
@@ -1274,8 +1288,8 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		signInProviders:  bindingOf(cfg, mount.signIn),
 		kind:             newKindState(cfg), instances: newInstanceState(cfg),
 		durable:      cfg.durableStore,
-		durableOwner: durableOwner(cfg),
-		reconciler:   reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
+		durableOwner: svc.owner, changeOrders: svc.changeOrders,
+		reconciler: reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery,
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
@@ -1363,6 +1377,15 @@ func prepareBackground(cfg *settings, svc *services) (*metrics.ServerMetrics, *a
 	if err != nil {
 		return nil, nil, err
 	}
+
+	svc.owner = durableOwner(cfg)
+
+	changeOrders, err := newChangeOrderService(cfg, *svc, svc.owner)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	svc.changeOrders = changeOrders.service
 
 	shipper, err := newAuditShipper(cfg, observed)
 	if err != nil {
@@ -1520,6 +1543,8 @@ type neutralHandlers struct {
 	unitSettings http.Handler
 	// drift is nil when no drift store is set.
 	drift http.Handler
+	// changeOrders is nil when no change order store is set.
+	changeOrders http.Handler
 	// registry is nil when no registry store is set.
 	registry http.Handler
 	// sourceFilter is nil when no store of the source filter is set.
@@ -1597,8 +1622,8 @@ func newNeutralHandlers(
 		jobs:            jobAPIs.jobs,
 		triggers:        late.triggers,
 		unitSettings:    late.unitSettings,
-		drift:           jobAPIs.drift,
 		registry:        registries,
+		drift:           jobAPIs.drift, changeOrders: jobAPIs.changeOrders,
 
 		sourceFilter: settingAPIs.sourceFilter,
 		trustRules:   settingAPIs.trustRules,
@@ -1750,21 +1775,26 @@ func newNamespaceSettingHandlers(
 	return out, nil
 }
 
-// jobAPIs holds the jobs API and the drift API, which share one job service.
+// jobAPIs holds the jobs API and the drift API, which share one job service,
+// and the change order API, whose change orders hold the units of jobs.
 type jobAPIs struct {
-	jobs  http.Handler
-	drift http.Handler
+	jobs         http.Handler
+	drift        http.Handler
+	changeOrders http.Handler
 }
 
-// newJobAndDriftHandlers builds the jobs API and the drift API. One job service
-// starts the jobs of the jobs API and the drift checks.
+// newJobAndDriftHandlers builds the jobs API, the drift API and the change
+// order API. One job service starts the jobs of the jobs API and the drift
+// checks.
 func newJobAndDriftHandlers(svc services, cfg *settings, onFailure func()) (jobAPIs, error) {
 	var starter job.Starter
+
+	none := jobAPIs{jobs: nil, drift: nil, changeOrders: nil}
 
 	if cfg.jobStore != nil {
 		service, err := newJobService(svc, cfg)
 		if err != nil {
-			return jobAPIs{jobs: nil, drift: nil}, err
+			return none, err
 		}
 
 		starter = service
@@ -1772,15 +1802,20 @@ func newJobAndDriftHandlers(svc services, cfg *settings, onFailure func()) (jobA
 
 	jobs, err := newJobsHandler(svc, cfg, onFailure, starter)
 	if err != nil {
-		return jobAPIs{jobs: nil, drift: nil}, err
+		return none, err
 	}
 
 	drifts, err := newDriftHandler(svc, cfg, onFailure, starter)
 	if err != nil {
-		return jobAPIs{jobs: nil, drift: nil}, err
+		return none, err
 	}
 
-	return jobAPIs{jobs: jobs, drift: drifts}, nil
+	changeOrders, err := newChangeOrderHandler(svc, cfg, onFailure)
+	if err != nil {
+		return none, err
+	}
+
+	return jobAPIs{jobs: jobs, drift: drifts, changeOrders: changeOrders.handler}, nil
 }
 
 // newReadiness builds the readiness probe: it pings the store and the blob
@@ -2345,8 +2380,8 @@ func newServices(cfg *settings, tokens *accesstoken.Service, authz identity.Auth
 		updates:     updates,
 		secrets:     secrets,
 		workspaces:  workspaces,
-		jobReads:    nil,
-		tokens:      nil, tempAdmins: nil, deleted: nil, claimSweeper: nil, access: nil, collections: nil,
+		jobReads:    nil, owner: "", changeOrders: nil,
+		tokens: nil, tempAdmins: nil, deleted: nil, claimSweeper: nil, access: nil, collections: nil,
 		grantExpiry: nil, placements: nil, gates: nil, stateWrite: stateWriteGates{svc: nil, guard: nil}, issuer: nil,
 	}, nil
 }
@@ -4460,7 +4495,7 @@ func mountAPI(mux *rootMux, a adapters, cfg *settings) error {
 	// rest of the prefix. The tool adapters are refused in maintenance mode.
 	for _, h := range []http.Handler{
 		a.inventory, a.context, a.decisionRecords, a.profiles, a.issuer, a.sinks, a.registry, a.jobs, a.triggers,
-		a.unitSettings, a.drift, a.sourceFilter, a.trustRules, a.selfService, a.state,
+		a.unitSettings, a.drift, a.changeOrders, a.sourceFilter, a.trustRules, a.selfService, a.state,
 	} {
 		mountV1(mux, h, wrapV1)
 	}

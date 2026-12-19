@@ -236,6 +236,8 @@ var families = map[identity.Action]Family{
 	identity.ActionUnitSetContext:                    FamilyData,
 	identity.ActionNamespaceSetContext:               FamilyData,
 	identity.ActionJobRead:                           FamilyData,
+	identity.ActionChangeOrderRead:                   FamilyData,
+	identity.ActionChangeOrderAuthor:                 FamilyData,
 	identity.ActionJobReadLogs:                       FamilyData,
 	identity.ActionJobReadPlans:                      FamilyData,
 	identity.ActionJobCancel:                         FamilyData,

@@ -254,6 +254,8 @@ func artifactWiring(t *testing.T) artifactEnv {
 			deleted:      nil,
 			claimSweeper: nil,
 			grantExpiry:  nil,
+			changeOrders: nil,
+			owner:        "",
 			access:       nil,
 			tempAdmins:   nil,
 			issuer:       nil,

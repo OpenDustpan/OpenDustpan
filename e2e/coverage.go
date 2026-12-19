@@ -57,6 +57,7 @@ func ServedRoutes(tb testing.TB) []RouteRef {
 	sinkRoutes := coverageSinkRoutes(tb)
 	jobRoutes := coverageJobRoutes(tb, namespaces)
 	driftRoutes := coverageDriftRoutes(tb, namespaces)
+	changeOrderRoutes := coverageChangeOrderRoutes(tb, namespaces)
 	triggerRoutes := coverageTriggerRoutes(tb, namespaces)
 	settingsRoutes := coverageSettingsRoutes(tb, namespaces)
 	registryRoutes := coverageRegistryRoutes(tb)
@@ -78,6 +79,7 @@ func ServedRoutes(tb testing.TB) []RouteRef {
 		sinkRoutes,
 		jobRoutes,
 		driftRoutes,
+		changeOrderRoutes,
 		triggerRoutes,
 		settingsRoutes,
 		registryRoutes,
@@ -253,6 +255,7 @@ func CoverageAllowlist() []AllowEntry {
 		manualLockBulkAllowEntries(),
 		jobAllowEntries(),
 		driftAllowEntries(),
+		changeOrderAllowEntries(),
 		triggerAllowEntries(),
 		unitSettingsAllowEntries(),
 		placementAllowEntries(),

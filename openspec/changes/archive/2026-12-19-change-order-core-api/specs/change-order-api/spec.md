@@ -7,7 +7,7 @@ The system SHALL create a change order in the state `planning` with revision 1 o
 #### Scenario: Create with two units
 
 - **WHEN** a person with `changeorder:author` on a stack and a workspace of `acme` sends a create with a title and both unit IDs
-- **THEN** the server answers `201` with the change order in `planning` and revision 1, and the audit log has one entry with the action `changeorder:author`, the object `acme` and one `unit` change for each unit
+- **THEN** the server answers `201` with the change order in `planning` and revision 1, and the audit log has one entry with the action `changeorder:author`, the object `acme` and one `unit.NNN` change for each unit
 
 #### Scenario: Missing action on one unit
 
