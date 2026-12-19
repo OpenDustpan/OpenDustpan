@@ -825,13 +825,17 @@ func sqliteEmptiedBaseTables() []sqliteBackupTable {
 	}
 }
 
-// sqliteAgentEmptiedTables lists the column list of the pending model
+// sqliteAgentEmptiedTables lists the columns of the probes and pending model
 // connection documents. A backup leaves them out.
 func sqliteAgentEmptiedTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{
 			table:   "agent_connection_pending",
 			columns: []string{"probe_id", sqliteProxyColDocument, backupColVersion, backupColCreatedAtMs},
+		},
+		{
+			table:   "agent_probes",
+			columns: []string{"probe_id", "started_at_ms", "document_hash", backupColState},
 		},
 	}
 }
