@@ -46,23 +46,23 @@ SET allow_forced_writes = $1, allow_unlocked_writes = $2
 WHERE name = $3;
 
 -- name: GetNamespaceIPAllowlist :one
-SELECT ip_allowlist
-FROM namespaces
-WHERE name = $1;
+-- Reads the IP allowlist of one namespace from the setting
+-- ipAllowlist.namespace of its settings: empty when the namespace has no
+-- list. No row means that no namespace has the name.
+SELECT COALESCE(s.value, '')::text AS ip_allowlist
+FROM namespaces AS n
+LEFT JOIN settings AS s ON s.scope_id = n.id AND s.key = 'ipAllowlist.namespace'
+WHERE n.name = $1;
 
 -- name: NamespacesWithList :many
--- Lists the namespaces that have an IP allowlist, with the list, at most lim of them.
-SELECT name, ip_allowlist
-FROM namespaces
-WHERE ip_allowlist <> ''
-ORDER BY name
+-- Lists the namespaces that have an IP allowlist (the setting
+-- ipAllowlist.namespace), with the list, at most lim of them.
+SELECT n.name, s.value AS ip_allowlist
+FROM settings AS s
+JOIN namespaces AS n ON n.id = s.scope_id
+WHERE s.key = 'ipAllowlist.namespace' AND s.value <> ''
+ORDER BY n.name
 LIMIT sqlc.arg('lim');
-
--- name: SetNamespaceIPAllowlist :execrows
--- Replaces the IP allowlist of one namespace (ADR 55, decision 8).
-UPDATE namespaces
-SET ip_allowlist = $1
-WHERE name = $2;
 
 -- name: GetNamespaceOutputSharingDefault :one
 SELECT output_sharing_default
@@ -3220,6 +3220,22 @@ FROM blob_purges;
 SELECT sequence FROM audit_sink_cursors
 WHERE sink = $1 AND namespace = $2;
 
+-- name: ListAuditSinkPending :many
+-- Read the first undelivered entry by sequence in each scope. An absent
+-- cursor starts at zero. Keep the origin fields for the same check as After.
+SELECT pending.at_ms, pending.agent_run, pending.agent_session, pending.tool,
+       pending.args_digest, pending.break_glass, pending.delegation_id, pending.secret_stage
+FROM (SELECT name FROM namespaces UNION ALL SELECT sqlc.arg(installation)::text) AS scope
+LEFT JOIN audit_sink_cursors c ON c.namespace = scope.name AND c.sink = sqlc.arg(sink)
+CROSS JOIN LATERAL (
+    SELECT e.at_ms, e.agent_run, e.agent_session, e.tool, e.args_digest,
+           e.break_glass, e.delegation_id, e.secret_stage
+    FROM audit_entries e
+    WHERE e.namespace = scope.name AND e.sequence > COALESCE(c.sequence, 0)
+    ORDER BY e.sequence
+    LIMIT 1
+) AS pending;
+
 -- name: AdvanceAuditSinkCursor :exec
 -- Moves the cursor of a sink in a namespace up to a sequence. A cursor that
 -- is already at the sequence or higher stays, so two instances that ship
@@ -4570,6 +4586,30 @@ WHERE namespace_id = sqlc.arg(namespace_id) AND level = 'unit' AND unit_id = sql
 -- delete removes. The references go with it.
 DELETE FROM gate_objects
 WHERE namespace_id = sqlc.arg(namespace_id) AND scope_key = sqlc.arg(scope_key);
+
+-- name: InsertGateBreakGlassPass :exec
+-- The issue of a break-glass pass. A pass ends 15 minutes after its issue.
+INSERT INTO gate_break_glass_passes (id, namespace_id, holder, unit_id, operation_kind, record_id, reason,
+                                     issued_at_ms, expires_at_ms)
+VALUES (sqlc.arg(id), sqlc.arg(namespace_id), sqlc.arg(holder), sqlc.arg(unit_id), sqlc.arg(operation_kind),
+        sqlc.arg(record_id), sqlc.arg(reason), sqlc.arg(issued_at_ms), sqlc.arg(expires_at_ms));
+
+-- name: UseGateBreakGlassPass :one
+-- The use of a break-glass pass, in one conditional statement: it marks the
+-- pass used only when the whole key matches, the pass is unused and the time
+-- of the use is in the window of the pass. It returns no row for a missing,
+-- a used, an expired and a foreign pass.
+UPDATE gate_break_glass_passes
+SET used_at_ms = sqlc.arg(used_at_ms), used_record_id = sqlc.arg(used_record_id)
+WHERE id = sqlc.arg(id)
+  AND namespace_id = sqlc.arg(namespace_id)
+  AND holder = sqlc.arg(holder)
+  AND unit_id = sqlc.arg(unit_id)
+  AND operation_kind = sqlc.arg(operation_kind)
+  AND used_at_ms = 0
+  AND issued_at_ms <= sqlc.arg(window_start_ms)
+  AND expires_at_ms > sqlc.arg(window_end_ms)
+RETURNING id, holder, unit_id, operation_kind, record_id, reason, issued_at_ms;
 
 -- name: InsertGateRecord :exec
 INSERT INTO gate_records (id, namespace_id, point, change_kind, change_id, at_ms, last_at_ms, count, refusal_key, body)

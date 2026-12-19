@@ -9595,11 +9595,15 @@ func (q *Queries) GetNamespaceID(ctx context.Context, name string) (string, erro
 }
 
 const getNamespaceIPAllowlist = `-- name: GetNamespaceIPAllowlist :one
-SELECT ip_allowlist
-FROM namespaces
-WHERE name = ?
+SELECT CAST(COALESCE(s.value, '') AS TEXT) AS ip_allowlist
+FROM namespaces AS n
+LEFT JOIN settings AS s ON s.scope_id = n.id AND s.key = 'ipAllowlist.namespace'
+WHERE n.name = ?
 `
 
+// Reads the IP allowlist of one namespace from the setting
+// ipAllowlist.namespace of its settings: empty when the namespace has no
+// list. No row means that no namespace has the name.
 func (q *Queries) GetNamespaceIPAllowlist(ctx context.Context, name string) (string, error) {
 	row := q.db.QueryRowContext(ctx, getNamespaceIPAllowlist, name)
 	var ip_allowlist string
@@ -13644,6 +13648,41 @@ func (q *Queries) InsertForgeLinkRequest(ctx context.Context, arg InsertForgeLin
 		arg.TokenSha256,
 		arg.PrincipalID,
 		arg.CreatedAtMs,
+		arg.ExpiresAtMs,
+	)
+	return err
+}
+
+const insertGateBreakGlassPass = `-- name: InsertGateBreakGlassPass :exec
+INSERT INTO gate_break_glass_passes (id, namespace_id, holder, unit_id, operation_kind, record_id, reason,
+                                     issued_at_ms, expires_at_ms)
+VALUES (?1, ?2, ?3, ?4, ?5,
+        ?6, ?7, ?8, ?9)
+`
+
+type InsertGateBreakGlassPassParams struct {
+	ID            string
+	NamespaceID   string
+	Holder        string
+	UnitID        string
+	OperationKind string
+	RecordID      string
+	Reason        string
+	IssuedAtMs    int64
+	ExpiresAtMs   int64
+}
+
+// The issue of a break-glass pass. A pass ends 15 minutes after its issue.
+func (q *Queries) InsertGateBreakGlassPass(ctx context.Context, arg InsertGateBreakGlassPassParams) error {
+	_, err := q.db.ExecContext(ctx, insertGateBreakGlassPass,
+		arg.ID,
+		arg.NamespaceID,
+		arg.Holder,
+		arg.UnitID,
+		arg.OperationKind,
+		arg.RecordID,
+		arg.Reason,
+		arg.IssuedAtMs,
 		arg.ExpiresAtMs,
 	)
 	return err
@@ -24836,10 +24875,11 @@ func (q *Queries) MoveTriggerNextSlot(ctx context.Context, arg MoveTriggerNextSl
 }
 
 const namespacesWithList = `-- name: NamespacesWithList :many
-SELECT name, ip_allowlist
-FROM namespaces
-WHERE ip_allowlist <> ''
-ORDER BY name
+SELECT n.name, s.value AS ip_allowlist
+FROM settings AS s
+JOIN namespaces AS n ON n.id = s.scope_id
+WHERE s.key = 'ipAllowlist.namespace' AND s.value <> ''
+ORDER BY n.name
 LIMIT ?1
 `
 
@@ -24848,7 +24888,8 @@ type NamespacesWithListRow struct {
 	IpAllowlist string
 }
 
-// Lists the namespaces that have an IP allowlist, with the list, at most lim of them.
+// Lists the namespaces that have an IP allowlist (the setting
+// ipAllowlist.namespace), with the list, at most lim of them.
 func (q *Queries) NamespacesWithList(ctx context.Context, lim int64) ([]NamespacesWithListRow, error) {
 	rows, err := q.db.QueryContext(ctx, namespacesWithList, lim)
 	if err != nil {
@@ -28274,26 +28315,6 @@ func (q *Queries) SetNameLock(ctx context.Context, arg SetNameLockParams) error 
 	return err
 }
 
-const setNamespaceIPAllowlist = `-- name: SetNamespaceIPAllowlist :execrows
-UPDATE namespaces
-SET ip_allowlist = ?
-WHERE name = ?
-`
-
-type SetNamespaceIPAllowlistParams struct {
-	IpAllowlist string
-	Name        string
-}
-
-// Replaces the IP allowlist of one namespace (ADR 55, decision 8).
-func (q *Queries) SetNamespaceIPAllowlist(ctx context.Context, arg SetNamespaceIPAllowlistParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, setNamespaceIPAllowlist, arg.IpAllowlist, arg.Name)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const setNamespaceOutputSharingDefault = `-- name: SetNamespaceOutputSharingDefault :execrows
 UPDATE namespaces
 SET output_sharing_default = ?
@@ -30849,6 +30870,71 @@ func (q *Queries) UseForgeLinkRequest(ctx context.Context, arg UseForgeLinkReque
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const useGateBreakGlassPass = `-- name: UseGateBreakGlassPass :one
+UPDATE gate_break_glass_passes
+SET used_at_ms = ?1, used_record_id = ?2
+WHERE id = ?3
+  AND namespace_id = ?4
+  AND holder = ?5
+  AND unit_id = ?6
+  AND operation_kind = ?7
+  AND used_at_ms = 0
+  AND issued_at_ms <= ?8
+  AND expires_at_ms > ?9
+RETURNING id, holder, unit_id, operation_kind, record_id, reason, issued_at_ms
+`
+
+type UseGateBreakGlassPassParams struct {
+	UsedAtMs      int64
+	UsedRecordID  string
+	ID            string
+	NamespaceID   string
+	Holder        string
+	UnitID        string
+	OperationKind string
+	WindowStartMs int64
+	WindowEndMs   int64
+}
+
+type UseGateBreakGlassPassRow struct {
+	ID            string
+	Holder        string
+	UnitID        string
+	OperationKind string
+	RecordID      string
+	Reason        string
+	IssuedAtMs    int64
+}
+
+// The use of a break-glass pass, in one conditional statement: it marks the
+// pass used only when the whole key matches, the pass is unused and the time
+// of the use is in the window of the pass. It returns no row for a missing,
+// a used, an expired and a foreign pass.
+func (q *Queries) UseGateBreakGlassPass(ctx context.Context, arg UseGateBreakGlassPassParams) (UseGateBreakGlassPassRow, error) {
+	row := q.db.QueryRowContext(ctx, useGateBreakGlassPass,
+		arg.UsedAtMs,
+		arg.UsedRecordID,
+		arg.ID,
+		arg.NamespaceID,
+		arg.Holder,
+		arg.UnitID,
+		arg.OperationKind,
+		arg.WindowStartMs,
+		arg.WindowEndMs,
+	)
+	var i UseGateBreakGlassPassRow
+	err := row.Scan(
+		&i.ID,
+		&i.Holder,
+		&i.UnitID,
+		&i.OperationKind,
+		&i.RecordID,
+		&i.Reason,
+		&i.IssuedAtMs,
+	)
+	return i, err
 }
 
 const useRunnerHandoffToken = `-- name: UseRunnerHandoffToken :exec

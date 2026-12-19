@@ -56,7 +56,7 @@ func TestServeStartErrorsNameFlagAndFix(t *testing.T) {
 			func(t *testing.T) error {
 				t.Helper()
 
-				return checkDatabaseFlag("sqlite:")
+				return checkDatabaseFlag("sqlite:", false)
 			},
 			[]string{"--database", "DUSTPAN_DATABASE", "is empty", "write the path after sqlite:"},
 		},
@@ -65,7 +65,7 @@ func TestServeStartErrorsNameFlagAndFix(t *testing.T) {
 			func(t *testing.T) error {
 				t.Helper()
 
-				return checkDatabaseFlag("sqlite:  ")
+				return checkDatabaseFlag("sqlite:  ", false)
 			},
 			[]string{"--database", "DUSTPAN_DATABASE", "is empty", "write the path after sqlite:"},
 		},
@@ -105,7 +105,7 @@ func TestServeStartErrorsKeepGoodValues(t *testing.T) {
 		}
 	}
 
-	if err := checkDatabaseFlag("sqlite:x.db"); err != nil {
+	if err := checkDatabaseFlag("sqlite:x.db", false); err != nil {
 		t.Errorf("checkDatabaseFlag: %v", err)
 	}
 }
