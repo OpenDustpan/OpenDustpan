@@ -152,7 +152,7 @@ func TestInstallationReach(t *testing.T) {
 			grantSecond(t, f, "nia", access.RoleInstallationOperator, identity.ServerObject())
 
 			status, body := callAs(t, f, "nia",
-				apiCall{http.MethodGet, "/api/server/namespaces/acme/access-review", "", 0})
+				apiCall{http.MethodGet, "/api/dustpan/v1/namespaces/acme/access-review", "", 0})
 			if status != tc.wantNsStatus {
 				t.Fatalf("namespace access review = %d %s, want %d", status, body, tc.wantNsStatus)
 			}
@@ -503,7 +503,7 @@ func TestInstallationReachFailedReadWritesOneAuditEntry(t *testing.T) {
 			f.seed(t, "nia", access.RoleAuditor, identity.ServerObject())
 
 			status, body := callAs(t, f, "nia",
-				apiCall{http.MethodGet, "/api/server/namespaces/acme/access-review", "", 0})
+				apiCall{http.MethodGet, "/api/dustpan/v1/namespaces/acme/access-review", "", 0})
 			if status != tc.want {
 				t.Fatalf("namespace access review = %d %s, want %d", status, body, tc.want)
 			}
@@ -560,7 +560,7 @@ func checkDeniedNamespaceAction(t *testing.T, f accessFixture, body string) {
 	}
 
 	var all reviewDoc
-	f.as(t, "ann", apiCall{http.MethodGet, "/api/server/access-review", "", http.StatusOK}, &all)
+	f.as(t, "ann", apiCall{http.MethodGet, "/api/dustpan/v1/access-review", "", http.StatusOK}, &all)
 
 	rows := make([]string, 0, len(all.Grants))
 	for i := range all.Grants {

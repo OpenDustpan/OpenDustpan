@@ -427,7 +427,7 @@ func TestStateWriteGatesSeeTheJobClaim(t *testing.T) {
 
 			_, err := svc.GuardStateWrite(t.Context(), gate.StateWrite{
 				Principal: p, Unit: tt.unit, Operation: tt.op, Action: identity.ActionUnitWrite,
-				Source: gate.SourceCLI, PlanLock: tt.planLock, State: nil,
+				Source: gate.SourceCLI, PlanLock: tt.planLock, State: nil, BreakGlass: "",
 			})
 
 			if tt.allowed && err != nil {
