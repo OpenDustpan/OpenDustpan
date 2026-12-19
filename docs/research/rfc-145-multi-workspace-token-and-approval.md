@@ -172,7 +172,7 @@ the edge that the server owns: the claim and the state backend.
 ### Spacelift
 
 - A credential belongs to one stack and one run. The OIDC subject holds the
-  stack ID, the run type and `scope:<read|write>`. A proposed run gets the
+  stack ID, the run type and `scope:<read|write>`. A proposed run has the
   read scope. fetched:
   https://docs.spacelift.io/integrations/cloud-providers/oidc
 - Stack dependencies make one run for each stack. On a failure "all
