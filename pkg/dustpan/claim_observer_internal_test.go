@@ -146,10 +146,11 @@ func TestClaimerCountsPollSkipsOnlyWithMetrics(t *testing.T) {
 			cfg.observed = tt.observed
 			ops := &countingOperations{Store: nil, counts: 0}
 
-			_, err := job.NewClaimer(nil, ops, nil, nil, claimerOptions(cfg)...).Claim(t.Context(), job.ClaimRequest{
-				Owner: "runner-1", Kinds: []durable.Kind{job.KindWriteBack}, MaxVersions: nil, Lease: time.Minute,
-				Labels: nil,
-			})
+			_, err := job.NewClaimer(nil, ops, nil, nil, claimerOptions(cfg, nil)...).
+				Claim(t.Context(), job.ClaimRequest{
+					Owner: "runner-1", Kinds: []durable.Kind{job.KindWriteBack}, MaxVersions: nil, Lease: time.Minute,
+					Labels: nil,
+				})
 			if !errors.Is(err, durable.ErrNoWork) {
 				t.Fatalf("Claim = %v, want durable.ErrNoWork", err)
 			}
