@@ -14,6 +14,10 @@ Changes:
 - Changes ADR 304 decision 8: remove only the fan-out job rule.
 - Supersedes ADR 401 decisions 1, 2, 4, 5 and 8: Terragrunt owns discovery, order and failure handling. Decisions 3, 6 and 7 stay in force.
 
+Changed by:
+
+- ADR 427 extends decision 3: the handoff socket, the evidence of termination and the size limit of a read.
+
 ## Context
 
 A team can import one resource, update a stack or run Terragrunt over a tree.
