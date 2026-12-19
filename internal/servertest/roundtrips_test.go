@@ -1949,7 +1949,8 @@ func restoreModel() costModel {
 			firstAdministratorTrips + claimTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips + inheritedLockBatchTrips + agentConnectionTablesTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips +
 			stagedAuditChainTrips +
-			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips,
+			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips -
+			breakGlassPassTableTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2174,6 +2175,12 @@ const mfaEmptiedTableTrips = 2
 // restore only reads it for its column check, 1 round trip, where perOther
 // gives 2.
 const sessionKeyTableTrips = 1
+
+// breakGlassPassTableTrips is the change in the fixed part for
+// gate_break_glass_passes, the emptied table of the break-glass passes of
+// gates in error. The restore only reads it for its column check, 1 round
+// trip, and perOther gives 2, so the fixed part takes 1 off.
+const breakGlassPassTableTrips = 1
 
 // blobDeleteLeaseTrips is the number of round trips that the waits for the
 // blob deleters add to a restore. The restore takes the exclusive lock of the
