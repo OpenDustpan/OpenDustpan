@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"opendustpan.org/opendustpan/internal/stucktest"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -242,7 +243,7 @@ var errNoDropWait = errors.New("the swap did not wait at the drop of the old sch
 func waitForDropSchema(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := stucktest.Start(t).At()
 
 	for time.Now().Before(deadline) {
 		var waiting int
