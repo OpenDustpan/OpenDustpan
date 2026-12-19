@@ -156,13 +156,14 @@ func newKindSWEnv(
 }
 
 // swSetup is what newBreakGlassSWEnv builds a service from. A nil breakGlass
-// wires no pass store, and a nil now is time.Now.
+// wires no pass store, and a nil now is time.Now. breakGlass gets the store of
+// the test, so a pass store can use its passes and its records.
 type swSetup struct {
 	units      gate.UnitSource
 	engineErr  error
 	wrap       func(*sqlite.Store) gate.Store
 	kinds      gate.KindReader
-	breakGlass gate.BreakGlassStore
+	breakGlass func(*sqlite.Store) gate.BreakGlassStore
 	now        func() time.Time
 }
 
@@ -226,6 +227,11 @@ func newBreakGlassSWEnv(t *testing.T, setup swSetup) swEnv {
 		gates = wrap(st)
 	}
 
+	var passes gate.BreakGlassStore
+	if setup.breakGlass != nil {
+		passes = setup.breakGlass(st)
+	}
+
 	svc, err := gate.NewService(gate.ServiceConfig{
 		Store: gates,
 		Engine: swEngine{
@@ -238,7 +244,7 @@ func newBreakGlassSWEnv(t *testing.T, setup swSetup) swEnv {
 		Fences:     swFences{nss: nss},
 		KindReader: kinds,
 		IsDev:      principalpkg.IsDevSubject,
-		BreakGlass: setup.breakGlass,
+		BreakGlass: passes,
 		Now:        setup.now,
 		Log:        slog.New(slog.DiscardHandler),
 	})
@@ -403,7 +409,7 @@ func swWrite(t *testing.T, subject, unit string, op gate.OperationKind) gate.Sta
 
 	return gate.StateWrite{
 		Principal: principal(subject, false), Unit: swUnit(t, unit), Operation: op,
-		Action: identity.ActionUnitWrite, Source: gate.SourceCLI, PlanLock: false, State: nil,
+		Action: identity.ActionUnitWrite, Source: gate.SourceCLI, PlanLock: false, State: nil, BreakGlass: "",
 	}
 }
 
@@ -781,7 +787,7 @@ func TestBreakGlassChangeFailsClosed(t *testing.T) {
 	e.putGate(t, newSWGate(atUnit, "broken", bgBroken, gate.OutcomeDeny, "x"))
 
 	c := swChange(t, e.fence)
-	c.BreakGlass = "audit-1"
+	c.BreakGlass = gate.NewPassID()
 
 	if _, err := e.svc.Evaluate(t.Context(), c); !errors.Is(err, gate.ErrUnavailable) {
 		t.Fatalf("Evaluate(break-glass, gate in error, no pass store) = %v, want ErrUnavailable", err)

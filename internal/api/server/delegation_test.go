@@ -83,7 +83,7 @@ func TestDelegationRoutesRefuse(t *testing.T) {
 			http.StatusForbidden,
 		}},
 		{"bob", apiCall{http.MethodGet, deploy + "/grants", "", http.StatusForbidden}},
-		{"bob", apiCall{http.MethodGet, deploy + "/access-review", "", http.StatusForbidden}},
+		{"bob", apiCall{http.MethodGet, "/api/dustpan/v1/principals/prn-deploy/access-review", "", http.StatusForbidden}},
 		{"ops", apiCall{
 			http.MethodPost, deploy + "/grants", `{"subject":"principal:prn-bob","role":"token-manager"}`,
 			http.StatusForbidden,

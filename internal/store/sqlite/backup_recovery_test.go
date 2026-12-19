@@ -14,12 +14,12 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/jobcheck"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/internal/stucktest"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/installation"
-	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 // crashLease is the lease of the claim of the process that crashes. It is far
@@ -148,7 +148,7 @@ func crashedBackup(t *testing.T, path string, dirs recoveryDirs, id backup.ID) {
 	// The wait ends when the write step starts. The limit only ends a stuck test.
 	select {
 	case <-held.entered:
-	case <-time.After(storetest.StuckTestLimit):
+	case <-time.After(stucktest.Limit):
 		t.Fatal("the backup did not reach its write step")
 	}
 
@@ -297,7 +297,11 @@ func checkRecovered(t *testing.T, second *sqlite.Store, target blob.Store, id ba
 
 	ctx := t.Context()
 
-	if row := waitBackupEnd(t, second, id); row.State != backup.StateSucceeded {
+	// One deadline ends both waits, so a stuck test waits at most
+	// stucktest.Limit and not two times that limit.
+	deadline := stucktest.Start(t)
+
+	if row := waitBackupEnd(t, deadline, second, id); row.State != backup.StateSucceeded {
 		t.Fatalf("backup after the recovery = %+v, want succeeded", row)
 	}
 
@@ -307,10 +311,9 @@ func checkRecovered(t *testing.T, second *sqlite.Store, target blob.Store, id ba
 	// takeover of an expired claim.
 	// The wait ends when the operation ends. The limit only ends a stuck test.
 	opID := durableID(t, second, id)
-	deadline := time.Now().Add(storetest.StuckTestLimit)
 
 	op, err := second.DurableOperationsPort().Get(ctx, opID)
-	for err == nil && !op.State.Terminal() && time.Now().Before(deadline) {
+	for err == nil && !op.State.Terminal() && !deadline.Passed() {
 		select {
 		case <-ctx.Done():
 		case <-time.After(20 * time.Millisecond):
@@ -330,11 +333,9 @@ func checkRecovered(t *testing.T, second *sqlite.Store, target blob.Store, id ba
 }
 
 // waitBackupEnd polls the row of backup id until it leaves running. The wait
-// ends on the state change. storetest.StuckTestLimit only ends a stuck test.
-func waitBackupEnd(t *testing.T, store *sqlite.Store, id backup.ID) backup.Record {
+// ends on the state change. The deadline only ends a stuck test.
+func waitBackupEnd(t *testing.T, deadline stucktest.Deadline, store *sqlite.Store, id backup.ID) backup.Record {
 	t.Helper()
-
-	deadline := time.Now().Add(storetest.StuckTestLimit)
 
 	for {
 		row, err := store.GetBackup(t.Context(), id)
@@ -346,8 +347,8 @@ func waitBackupEnd(t *testing.T, store *sqlite.Store, id backup.ID) backup.Recor
 			return row
 		}
 
-		if time.Now().After(deadline) {
-			t.Fatalf("backup %s still running after %s", id, storetest.StuckTestLimit)
+		if deadline.Passed() {
+			t.Fatalf("backup %s still running after %s", id, stucktest.Limit)
 		}
 
 		select {
