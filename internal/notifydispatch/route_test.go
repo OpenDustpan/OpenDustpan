@@ -128,3 +128,35 @@ func TestRouteRemovalAlert(t *testing.T) {
 		t.Fatalf("History = %d, want one for removal alert", len(hist))
 	}
 }
+
+func TestTokenWarningNeverReachesSink(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.useServer()
+	r.addSink("snk-1")
+	r.putSub(r.sub("sub-1", "snk-1"))
+	rec := newRecorder()
+	r.senders = webhookSenders(fakeSender{err: nil, rec: rec})
+	n := r.note("ntf-1")
+	n.Type = notify.TokenExpiryWarning
+	n.Recipients = []notify.Recipient{{Principal: aliceID, Group: "", Admins: false}}
+	n.Attributes = map[string]string{"token.name": "private-canary"}
+	r.append(n)
+	r.runOnce()
+	if len(r.history("sub-1")) != 0 || len(rec.all()) != 0 || r.cursor() != 1 {
+		t.Fatal("unexpected fanout or stalled cursor")
+	}
+
+	// A restored delivery bypasses routing. No reader may receive its metadata.
+	r.reader = failReader(errCheckWarning)
+	r.enqueue(r.delivery("dlv-1", "sub-1", "snk-1"))
+	r.runOnce()
+	hist := r.history("sub-1")
+	if len(hist) != 1 || hist[0].State != notify.DeliverySkipped || hist[0].Attempts != 1 ||
+		hist[0].LastError != "" || len(rec.all()) != 0 {
+		t.Fatal("unexpected read or send on retry")
+	}
+}
+
+var errCheckWarning = errors.New("private-canary")
