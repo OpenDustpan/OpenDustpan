@@ -68,6 +68,22 @@ type writeReach struct {
 	reads ReachReads
 }
 
+// ProfileFolder reads the folder of a profile inside the transaction of a
+// write. Reads that do not answer the folder of a profile fail closed.
+func (r writeReach) ProfileFolder(ctx context.Context, profile identity.Object) (string, bool, error) {
+	folders, ok := r.reads.(profileFolders)
+	if !ok {
+		return "", false, fmt.Errorf("%w: profile %q", errNoReachReadInWrite, profile.String())
+	}
+
+	folder, found, err := folders.ProfileFolder(ctx, profile)
+	if err != nil {
+		return "", false, fmt.Errorf("read profile %q in the write: %w", profile.String(), err)
+	}
+
+	return folder, found, nil
+}
+
 func (r writeReach) GetPrincipal(ctx context.Context, id string) (principal.Principal, error) {
 	if r.reads == nil {
 		return principal.Principal{}, fmt.Errorf("%w: principal %q", errNoReachReadInWrite, id)
@@ -226,9 +242,12 @@ func (s *Service) within(
 		principals.reader = reader
 	}
 
+	// The chain of obj was read before the transaction, so the profile port
+	// is not needed for it: a profile that is not in the chain gives
+	// nothing.
 	authz := &Authorizer{
-		store: st, callers: reads, collections: nil, units: nil, principals: principals, settings: s.authz.settings,
-		now: s.authz.now, chains: map[string][]identity.Object{obj.String(): chain},
+		store: st, callers: reads, collections: nil, units: nil, principals: principals, profiles: nil,
+		settings: s.authz.settings, now: s.authz.now, chains: map[string][]identity.Object{obj.String(): chain},
 	}
 
 	w := *s
@@ -260,6 +279,7 @@ func (s *Service) within(
 		w.reach.Principals = tx
 		w.reach.Units = tx
 		w.reach.Collections = tx
+		w.reach.profiles = tx
 	} else {
 		refused := writeReach{reads: nil}
 		w.directory = refused
@@ -269,6 +289,7 @@ func (s *Service) within(
 		w.reach.Principals = refused
 		w.reach.Units = refused
 		w.reach.Collections = refused
+		w.reach.profiles = refused
 	}
 
 	return &w, WithoutRequestCache(ctx)
@@ -345,7 +366,9 @@ func (s *Service) roleCheck(caller identity.Principal, r Role) GrantCheck {
 
 // manageAccessAction returns the action that manages the grants on an
 // object of kind: the action that the grant routes authorize on the object.
-// The installation and a principal take server:manage-access.
+// The installation and a principal take server:manage-access. A profile and
+// a profile folder take namespace:manage-access, checked on the profile or
+// the folder: a profile has no manage-access action of its own.
 func manageAccessAction(kind ObjectKind) identity.Action {
 	if a, ok := manageAccessActions[kind]; ok {
 		return a
@@ -359,9 +382,11 @@ func manageAccessAction(kind ObjectKind) identity.Action {
 //
 //nolint:gochecknoglobals // A constant table of actions; Go has no constant maps.
 var manageAccessActions = map[ObjectKind]identity.Action{
-	ObjectNamespace:  identity.ActionNamespaceManageAccess,
-	ObjectCollection: identity.ActionCollectionManageAccess,
-	ObjectUnit:       identity.ActionUnitManageAccess,
+	ObjectNamespace:     identity.ActionNamespaceManageAccess,
+	ObjectCollection:    identity.ActionCollectionManageAccess,
+	ObjectUnit:          identity.ActionUnitManageAccess,
+	ObjectProfileFolder: identity.ActionNamespaceManageAccess,
+	ObjectProfile:       identity.ActionNamespaceManageAccess,
 }
 
 // ActsAs returns, sorted and each once, what the members of subject can
@@ -514,6 +539,7 @@ func TokenWriteAccess(r ReachReads, settings Settings, now func() time.Time) (*A
 		collections: tx,
 		units:       tx,
 		principals:  tx,
+		profiles:    tx,
 		settings:    settings,
 		now:         now,
 		chains:      nil,
@@ -527,5 +553,6 @@ func TokenWriteAccess(r ReachReads, settings Settings, now func() time.Time) (*A
 		Units:       tx,
 		Settings:    settings,
 		Now:         now,
+		profiles:    tx,
 	}
 }

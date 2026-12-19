@@ -16,11 +16,6 @@ import (
 
 // tagBoundaryBodies are tag maps that the HTTP boundary must refuse.
 func tagBoundaryBodies() map[string]string {
-	many := make([]string, 0, 65)
-	for i := range 65 {
-		many = append(many, `"k`+strings.Repeat("0", i%5)+string(rune('a'+i%26))+strings.Repeat("1", i/26)+`":"v"`)
-	}
-
 	return map[string]string{
 		"CR LF in the name":     `{"evil\r\nInjected: yes":"v"}`,
 		"zero-width in name":    `{"a\u200bb":"v"}`,
@@ -32,7 +27,6 @@ func tagBoundaryBodies() map[string]string {
 		"value with CR":         `{"k":"a\rb"}`,
 		"value with ESC":        `{"k":"a\u001bb"}`,
 		"value with U+202E":     `{"k":"a\u202eb"}`,
-		"more than 64 tags":     "{" + strings.Join(many, ",") + "}",
 		"tag name over 100 KiB": `{"` + strings.Repeat("k", 100000) + `":"v"}`,
 	}
 }
@@ -131,9 +125,10 @@ func TestTagBoundaryAcceptsMultiLineDescription(t *testing.T) {
 }
 
 // TestTagBoundaryAgreesWithStackLimits proves the handler and pkg/stack accept
-// and refuse the same tag maps at each limit: the tag count, the name length,
-// the value length and the hidden characters of a value. A limit that
-// changes in one layer only fails here.
+// and refuse the same tag maps at each limit: the name length, the value
+// length and the hidden characters of a value. Neither layer limits the
+// number of tags, because the Pulumi CLI sets no such limit: 65, 100 and 1000
+// tags pass. A limit that changes in one layer only fails here.
 func TestTagBoundaryAgreesWithStackLimits(t *testing.T) {
 	t.Parallel()
 
@@ -152,7 +147,9 @@ func TestTagBoundaryAgreesWithStackLimits(t *testing.T) {
 		ok   bool
 	}{
 		{"64 tags", many(64), true},
-		{"65 tags", many(65), false},
+		{"65 tags", many(65), true},
+		{"100 tags", many(100), true},
+		{"1000 tags", many(1000), true},
 		{"40-byte name", map[string]string{strings.Repeat("k", 40): "v"}, true},
 		{"41-byte name", map[string]string{strings.Repeat("k", 41): "v"}, false},
 		{"256-byte value", map[string]string{"k": strings.Repeat("v", 256)}, true},

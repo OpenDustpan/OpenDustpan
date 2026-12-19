@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
+	"opendustpan.org/opendustpan/pkg/notify"
 )
 
 // TestNoWorkingBreakGlassIsKept drives the disable and the delete of break-glass
@@ -82,6 +83,8 @@ func runNoWorkingBreakGlassOnStore(t *testing.T, cli e2e.Install, store e2e.Stor
 
 	deleteOneOfTwo(ctx, t, env, third)
 
+	checkDisableNotices(ctx, t, env, first)
+
 	for _, step := range []principalStep{
 		{http.MethodPost, "/api/server/principals/" + second + "/disable", "", http.StatusConflict},
 		{http.MethodDelete, "/api/server/principals/" + second, "", http.StatusConflict},
@@ -111,6 +114,39 @@ func runNoWorkingBreakGlassOnStore(t *testing.T, cli e2e.Install, store e2e.Stor
 
 	if state.DisabledAt != nil {
 		t.Fatalf("the last break-glass account is disabled at %q after the refused requests", *state.DisabledAt)
+	}
+
+	// The refused disable of the last account writes no second notice.
+	checkDisableNotices(ctx, t, env, first)
+}
+
+// checkDisableNotices reads the outbox of the installation. It holds exactly
+// one notice of the type break-glass.disabled, for the account id. The seeded
+// accounts have no passkey and no hardware key, so the notice says that no
+// working break-glass account stays.
+func checkDisableNotices(ctx context.Context, t *testing.T, env *e2e.Env, id string) {
+	t.Helper()
+
+	_, notes := env.ServerRecords(ctx, t)
+
+	var found []notify.Notification
+
+	for i := range notes {
+		if notes[i].Type == notify.BreakGlassDisabled {
+			found = append(found, notes[i])
+		}
+	}
+
+	if len(found) != 1 {
+		t.Fatalf("the outbox holds %d notices of the type %s, want 1", len(found), notify.BreakGlassDisabled)
+	}
+
+	if got := found[0].Attributes["principal.id"]; got != id {
+		t.Fatalf("the notice names the account %q, want %q", got, id)
+	}
+
+	if got := found[0].Attributes["working.remaining"]; got != "0" {
+		t.Fatalf("the notice says %q working accounts stay, want 0", got)
 	}
 }
 

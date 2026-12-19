@@ -125,6 +125,10 @@ When OpenTofu downloads a published provider file, the server SHALL verify the n
 - **WHEN** A stored file fails its SHA-256 check at serve time.
 - **THEN** The server answers 500, writes an audit entry, flags the file, and excludes the version from the index.
 
+#### Scenario: Damaged checksums or signature
+- **WHEN** The checksums file or its detached signature differs from its published SHA-256 digest.
+- **THEN** The server refuses the download before it sends any file bytes and audits the refusal.
+
 ### Requirement: Host and safe address
 
 The server SHALL refuse a provider address whose host differs exactly from the configured host or whose name breaks the registry-safe subset.

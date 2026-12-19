@@ -314,7 +314,26 @@ To find your active tokens that expire within 14 days, use
 `expiryWarning` for each token. If the answer has a nonempty `nextPageToken`,
 pass it as `pageToken` with the same filter to see the next page.
 
-This release does not send an email. If the access tokens page in the console
+The server checks active personal access tokens each hour. It records a warning
+for the owner in the notification outbox. The first level starts at 14 days
+and the second at 3 days. Each check records only the current level, once
+for each token and expiry time. A new token with 2 days left gets only the
+second warning. After rotation, the checks skip the old token. They also
+skip disabled or deleted owners and revoked, disabled or expired tokens.
+A token that is revoked or rotated while a check runs can still get one
+warning in the outbox. That warning names only the owner of the token.
+The check runs as the housekeeping principal `housekeeping:token-sweep`. Its
+grant gives it `server:manage-token-policy` on the installation. If that grant
+is revoked, the check reads no token, records no warning and writes one audit
+entry in the scope `@server` with the action `token:expiry-warning` and the
+outcome `denied`.
+
+**This release sends no warning email.** Delivery needs a verified email
+address for the owner, personal routing, an email sender and SMTP relay
+settings. These are unavailable. The server creates no delivery record for
+the warning. Service and exchange tokens get no warning email.
+
+If the access tokens page in the console
 cannot load the warning banner, use the same request to check your tokens.
 
 An administrator can list expiring tokens across the server:
