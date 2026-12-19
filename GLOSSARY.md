@@ -1208,6 +1208,10 @@ _Avoid_: Main container, user container, job container, payload
 The process 1 of the workload (ADR 416 decision 3, ADR 414 decision 2). It starts each step and ends the processes of each step when the step ends. It deletes the credentials of a step from the secrets volume at the end of the step. It connects to the handoff socket of the helper with the key of the claim.
 _Avoid_: Init, reaper, entrypoint, wrapper
 
+**Pod check**:
+The runner pool setting that tells which parts of the admitted pod of an operation the coordinator checks (ADR 427 decision 4). `designed`, the default, checks each container, volume and mount that the design names, and ignores a container or a volume that the cluster added. `strict` also refuses each container or volume that the design does not name. The API shows the effective value.
+_Avoid_: Strict mode (alone), admission mode, injection policy
+
 **Job proxy**:
 A proxy between one runner job and the network (ADR 327). It runs next to each job of a unit with proxy rules. A proxy rule must allow the host, the method and the path of a request. Else the job proxy refuses the request. Only the job proxy holds the key of the CA of the job. It applies the outbound guard to each rule host, also through an upstream proxy. How it adds a credential, so that the job never holds that credential, is a proposal (RFC 16).
 _Avoid_: Egress proxy, egress gateway, sidecar (as the name of the feature), firewall

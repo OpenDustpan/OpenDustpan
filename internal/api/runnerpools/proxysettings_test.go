@@ -73,7 +73,8 @@ func newSettingsEnv(t *testing.T, authz identity.Authorizer) *settingsEnv {
 	}
 
 	pool, err := s.Runners().CreatePool(t.Context(), runner.Pool{
-		ID: "", Namespace: "acme", Name: "prod", Purpose: runner.PurposeJobs, Lease: runner.DefaultLease,
+		PodCheck: "",
+		ID:       "", Namespace: "acme", Name: "prod", Purpose: runner.PurposeJobs, Lease: runner.DefaultLease,
 		Concurrency: 1, Isolation: []runner.Isolation{runner.IsolationGVisor},
 		GitCredentials: runner.GitCredentials{Mode: runner.GitCredentialsNone, Helper: ""},
 		CreatedAt:      time.UnixMilli(1_700_000_000_000).UTC(), UpdatedAt: time.UnixMilli(1_700_000_000_000).UTC(),

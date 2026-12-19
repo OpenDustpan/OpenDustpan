@@ -497,7 +497,8 @@ func revMustJoinToken(t *testing.T, s RevocationStore, fence namespace.Fence) (r
 	entries := []audit.Entry{revEntryIn(fence.Namespace, "namespace:"+fence.Namespace.String(), revAt(3))}
 
 	pool, err := s.RunnerPools().CreatePool(ctx, runner.Pool{
-		ID: "", Namespace: fence.Namespace, Name: "prod", Purpose: runner.PurposeJobs, Lease: 0, Concurrency: 0,
+		PodCheck: "",
+		ID:       "", Namespace: fence.Namespace, Name: "prod", Purpose: runner.PurposeJobs, Lease: 0, Concurrency: 0,
 		Isolation: nil, GitCredentials: runner.GitCredentials{Mode: "", Helper: ""}, CreatedAt: revAt(3),
 		UpdatedAt: revAt(3),
 	}, fence, entries)

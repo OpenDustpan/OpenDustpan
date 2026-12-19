@@ -440,7 +440,8 @@ func seedSweepPool(t *testing.T, st *sqlite.Store) string {
 	entry := flowEntry("namespace:manage-runners")
 
 	pool, err := st.Runners().CreatePool(ctx, runner.Pool{
-		ID: "", Namespace: "acme", Name: "sweepers", Purpose: runner.PurposeSweeps, Lease: runner.DefaultLease,
+		PodCheck: "",
+		ID:       "", Namespace: "acme", Name: "sweepers", Purpose: runner.PurposeSweeps, Lease: runner.DefaultLease,
 		Concurrency: 2, Isolation: []runner.Isolation{runner.IsolationKubernetes},
 		GitCredentials: runner.GitCredentials{Mode: runner.GitCredentialsForge, Helper: ""},
 		CreatedAt:      now, UpdatedAt: now,

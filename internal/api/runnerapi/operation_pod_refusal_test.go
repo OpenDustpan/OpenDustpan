@@ -96,6 +96,15 @@ func TestOperationLimitsDeniedAudit(t *testing.T) {
 }
 
 // TestOperationPreviewIdentityDeniedAudit proves the entry of an untrusted
+// TestOperationAddedPartsDeniedAudit checks the audit entry of each refusal
+// of the check of the admitted pod for parts that the cluster added: the
+// strict pod check refuses with the code volume, and an added part that
+// changes a designed part is refused with the code admitted-mismatch.
+func TestOperationAddedPartsDeniedAudit(t *testing.T) {
+	t.Parallel()
+	checkOperationPodDeniedAudit(t, dlauncher.RefusedVolume, dlauncher.RefusedAdmittedMismatch)
+}
+
 // preview with an identity that is not allowed.
 func TestOperationPreviewIdentityDeniedAudit(t *testing.T) {
 	t.Parallel()

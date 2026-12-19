@@ -21,14 +21,15 @@ that user code cannot reach the session or the coordinator.
 
 ## What changes
 
-Construct the pod from a private validated template. Keep the session in the helper. Give the workload a PID 1 supervisor, its own temporary home and a shared emptyDir checkout. Keep the memory-backed secrets volume of ADR 136 decision 2, separate from the checkout. Pin images and verify the admitted identity, mounts and security settings before handoff. Reuse runner.ServiceAccountFor. No user command runs in the helper.
+Construct the pod from a private validated template. Keep the session in the helper. Give the workload a PID 1 supervisor, its own temporary home and a shared emptyDir checkout. Keep the memory-backed secrets volume of ADR 136 decision 2, separate from the checkout. Pin images and verify the admitted identity, mounts and security settings before handoff. Reuse runner.ServiceAccountFor. No user command runs in the helper. Check only the designed parts of the admitted pod by default, and each part of it when the runner pool sets `podCheck` to `strict`.
 
 ## Impact
 
 Use operation-settings and the separate dustpan-runner adapter. Keep dispatch
 off until operation-preview and operation-lifecycle pass. Show the outcome and
 reason in the API and console. Link the decision record for a refusal. Keep
-secret values out of the result.
+secret values out of the result. The runner pool gets the setting
+`podCheck` in the API, the store and the claim of a coordinator.
 
 ## ADR check
 
@@ -36,6 +37,7 @@ secret values out of the result.
 - ADR 136 decision 1 (owner): "One Job for each claim". Decision 2: "an `emptyDir` with `medium: Memory` and a size limit for the secrets directory". Changed by: ADR 139, ADR 305, ADR 416 changes decisions 2 and 5. Current rule: this ADR, with ADR 139, 305, 416.
 - ADR 134 decision 7 (owner): "Credentials go to the tool step only". Decision 10: exit code 67, "the secrets directory is not in memory". Changed by: ADR 199, 330, 414, ADR 416 changes decision 11. Current rule: this ADR, with ADR 199, 330, 414, 416. ADR 416 does not change decisions 7 and 10.
 - ADR 414 decision 2: the launcher is process 1 of its PID namespace. Changed by: ADR 416 changes decision 2. Current rule: this ADR, with ADR 416.
+- ADR 427 (owner, 18 and 19 December 2026). Decision 4: "The check of the admitted pod ignores parts that the cluster adds, by default." Changed by: none.
 - ADR 418 decision 7 (owner, 15 December 2026): "The default service account of the pool is never a fallback for such a preview." Changed by: none.
 
 ## Open questions
@@ -56,7 +58,17 @@ Open questions: none. The questions that were considered:
 3. The size limit of a file that the helper reads from the shared volume.
    Answered: ADR 427 decision 3 (owner, 18 December 2026). 16 MiB. The
    helper refuses a larger file.
-4. The adversarial second pass by a model of another provider
+4. Containers and volumes that a mutating admission of the cluster adds (a
+   service mesh sidecar, the token volume of a cloud workload identity).
+   Answered: ADR 427 decision 4 (owner, 19 December 2026, issue #5441). By
+   default the check of the admitted pod verifies only the designed parts
+   and ignores the parts that the cluster added. It still refuses a
+   designed part that is missing or changed, an added part with the name of
+   a designed part, and an added container that mounts a designed volume.
+   The pool setting `podCheck` is `designed` by default. The value `strict`
+   refuses each part that the design does not name, with an audit entry
+   with the outcome denied. The API shows the effective value.
+5. The adversarial second pass by a model of another provider
    (`openspec/project.md`, proposal rule 6). A model of another provider is
    not available in the session that built this change. A second pass by a
    separate agent of the same tool, with no access to the author's
@@ -99,11 +111,10 @@ Not fixed by this change:
    the claim name that another principal created first is checked
    (`parallelism`, `completions`, `backoffLimit`). Owner:
    operation-lifecycle.
-4. **Injected containers and volumes of a mutating admission** (a service
-   mesh, the token volume of a cloud workload identity). The checks refuse
-   them. That can refuse every pod on such a cluster. The checks fail
-   closed until the owner decides an allowlist for injected parts. Owner:
-   the project owner, as a follow-up issue.
+4. **A sidecar that the cluster adds and that does not stop** keeps the
+   operation from ending: ADR 427 decision 2 counts each container of the
+   pod. The pod check ignores such a container (ADR 427 decision 4), but
+   the evidence of termination does not. Owner: operation-lifecycle.
 5. **A credential that a `tool` step copies** to the checkout or the home
    volume stays after the step. Deletion at the end of the step cannot stop
    a copy. Owner: the lead, with an expiry of the step credential.
