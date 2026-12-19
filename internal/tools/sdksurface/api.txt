@@ -4419,6 +4419,7 @@ func pkg/gate.RetentionPeriod(value string) (time.Duration, bool, error)
 func pkg/gate.RetentionReducesSecurity(old string, next string) bool
 func pkg/gate.RuleApprovers(a pkg/gate.Approvers) pkg/gate.Approvers
 func pkg/gate.RuleRequirement(id pkg/gate.ID) pkg/gate.RequirementName
+func pkg/gate.RunTestFile(ctx context.Context, engine pkg/gate.Engine, rule pkg/gate.Gate, cases iter.Seq2[pkg/gate.Facts, bool]) error
 func pkg/gate.ScopedDefaultRequirement(scope pkg/gate.Scope) pkg/gate.RequirementName
 func pkg/gate.UnitChain(unit pkg/identity.Object, c pkg/collection.Name) ([]pkg/gate.Scope, error)
 func pkg/gate.UnitScope(ns pkg/namespace.Name, tool string, name string) (pkg/gate.Scope, error)
