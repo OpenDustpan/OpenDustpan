@@ -85,6 +85,10 @@ The server SHALL check the collection of a lock or a state write on the read of 
 - **WHEN** a lock of the TFE-compatible API loses the compare-and-swap and the next read shows no collection
 - **THEN** the server answers 409 `unit.no-collection` and calls the service one time
 
+#### Scenario: State POST of the OpenTofu HTTP backend
+- **WHEN** a state POST of the OpenTofu HTTP backend, with or without a lock ID, names an existing workspace that no collection holds
+- **THEN** the server answers 409 with the move command, writes one denied audit entry with the reason "workspace is in no collection", and stores no state
+
 ### Requirement: No implicit collection
 
 If a CLI create finds no collection, then the server SHALL make neither a collection nor a unit.
