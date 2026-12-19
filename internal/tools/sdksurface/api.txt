@@ -1027,6 +1027,9 @@ const pkg/job.GateConfirmation pkg/job.GateType = "confirmation"
 const pkg/job.GateOpen pkg/job.GateStatus = "open"
 const pkg/job.GateRejected pkg/job.GateStatus = "rejected"
 const pkg/job.GateWaiting pkg/job.GateStatus = "waiting"
+const pkg/job.GiveBackFenceUnread untyped string = "fence-unread"
+const pkg/job.GiveBackGatesUnread untyped string = "gates-unread"
+const pkg/job.GiveBackJobUnread untyped string = "job-unread"
 const pkg/job.IDPrefix untyped string = "job-"
 const pkg/job.KindAbandon pkg/durable.Kind = "job.abandon"
 const pkg/job.KindArtifactSweep pkg/durable.Kind = "job.artifact-sweep"
@@ -1859,6 +1862,7 @@ const pkg/runner.DefaultConcurrency untyped int = 1
 const pkg/runner.DefaultJoinTTL time.Duration = 3600000000000
 const pkg/runner.DefaultLease time.Duration = 90000000000
 const pkg/runner.EventClaimRefused pkg/runner.Event = "claim-refused"
+const pkg/runner.EventClaimReleased pkg/runner.Event = "claim-released"
 const pkg/runner.EventCredentialsIssued pkg/runner.Event = "credentials-issued"
 const pkg/runner.EventHandoffRefused pkg/runner.Event = "handoff-refused"
 const pkg/runner.EventJoinTokenCreated pkg/runner.Event = "join-token-created"
@@ -1916,6 +1920,7 @@ const pkg/runner.MaxNameLength untyped int = 63
 const pkg/runner.MaxOpenJoinTokens untyped int = 100
 const pkg/runner.MaxPoolsPerNamespace untyped int = 50
 const pkg/runner.MaxProxyRanges untyped int = 64
+const pkg/runner.MaxReleaseReasonBytes untyped int = 256
 const pkg/runner.MaxRunnersPerPool untyped int = 1000
 const pkg/runner.MaxSessionWait time.Duration = 1800000000000
 const pkg/runner.MaxSkew untyped int = 2
@@ -2726,6 +2731,7 @@ func (*pkg/job.DeniedError).Unwrap() error
 func (*pkg/job.DurableClaimer).Block(ctx context.Context, id pkg/job.ID, blockerClaimID string, address string, fence pkg/namespace.Fence) error
 func (*pkg/job.DurableClaimer).Claim(ctx context.Context, req pkg/job.ClaimRequest) (pkg/job.Assignment, error)
 func (*pkg/job.DurableClaimer).Finish(ctx context.Context, pc pkg/job.PhaseClaim, o pkg/job.Outcome) error
+func (*pkg/job.DurableClaimer).FlushGiveBackAudit(ctx context.Context)
 func (*pkg/job.DurableClaimer).Release(ctx context.Context, pc pkg/job.PhaseClaim, reason pkg/job.ReleaseReason) error
 func (*pkg/job.DurableClaimer).Renew(ctx context.Context, pc pkg/job.PhaseClaim, d time.Duration) (pkg/job.PhaseClaim, error)
 func (*pkg/job.DurableClaimer).UseApplyGate(gate pkg/job.ApplyClaimGate) error
@@ -3166,11 +3172,13 @@ func (*pkg/trigger.DeniedError).Unwrap() []error
 func (*pkg/trigger.LimitError).Error() string
 func (*pkg/trigger.LimitError).Unwrap() error
 func (*pkg/trigger.Manager).CanRead(ctx context.Context, caller pkg/identity.Principal, unit pkg/graph.Unit) bool
+func (*pkg/trigger.Manager).CheckBinding(ctx context.Context, caller pkg/identity.Principal, in *pkg/trigger.SaveInput) error
 func (*pkg/trigger.Manager).Create(ctx context.Context, caller pkg/identity.Principal, info pkg/trigger.RequestInfo, in pkg/trigger.SaveInput) (pkg/trigger.Trigger, error)
 func (*pkg/trigger.Manager).Delete(ctx context.Context, caller pkg/identity.Principal, info pkg/trigger.RequestInfo, ns pkg/namespace.Name, id pkg/trigger.ID) error
 func (*pkg/trigger.Manager).Fire(ctx context.Context, caller pkg/identity.Principal, ns pkg/namespace.Name, id pkg/trigger.ID, in pkg/trigger.FireInput) (pkg/job.ID, error)
 func (*pkg/trigger.Manager).Get(ctx context.Context, caller pkg/identity.Principal, ns pkg/namespace.Name, id pkg/trigger.ID) (pkg/trigger.Trigger, pkg/identity.Object, error)
 func (*pkg/trigger.Manager).List(ctx context.Context, caller pkg/identity.Principal, ns pkg/namespace.Name, unitID string) ([]pkg/trigger.Trigger, error)
+func (*pkg/trigger.Manager).MayBind(ctx context.Context, caller pkg/identity.Principal, id string) bool
 func (*pkg/trigger.Manager).Replace(ctx context.Context, caller pkg/identity.Principal, info pkg/trigger.RequestInfo, id pkg/trigger.ID, in pkg/trigger.SaveInput) (pkg/trigger.Trigger, error)
 func (*pkg/trigger.Manager).SaverOK(ctx context.Context, t *pkg/trigger.Trigger) bool
 func (*pkg/trigger.OutputReadCheck).Allow(ctx context.Context, in pkg/trigger.OutputRead) error
@@ -3181,6 +3189,7 @@ func (*pkg/trigger/triggertest.Doubles).CheckStart(_ context.Context, t pkg/trig
 func (*pkg/trigger/triggertest.Doubles).Dispatcher(store pkg/trigger.Store, starter pkg/trigger.Starter, fences pkg/trigger.Fences) (pkg/trigger.Dispatcher, error)
 func (*pkg/trigger/triggertest.Doubles).Final(_ *testing.T, unit pkg/graph.Unit) string
 func (*pkg/trigger/triggertest.Doubles).Find(_ context.Context, ns pkg/namespace.Name, unitID string) (pkg/graph.Unit, error)
+func (*pkg/trigger/triggertest.Doubles).GetPrincipal(context.Context, string) (pkg/principal.Principal, error)
 func (*pkg/trigger/triggertest.Doubles).Intermediate(_ *testing.T, _ pkg/graph.Unit) string
 func (*pkg/trigger/triggertest.Doubles).LastFinal(_ context.Context, unit pkg/graph.Unit) (string, bool, error)
 func (*pkg/trigger/triggertest.Doubles).Object(_ context.Context, u pkg/graph.Unit) (pkg/identity.Object, error)
@@ -3882,6 +3891,7 @@ func (pkg/tempadmin.TempAdmin).Validate() error
 func (pkg/tlspolicy.Policy).Listener() uint16
 func (pkg/tlspolicy.Policy).MinVersionFor(hostport string) uint16
 func (pkg/trigger.Applied).Validate() error
+func (pkg/trigger.Binding).Check(ctx context.Context, r pkg/access.ReachReads, t pkg/trigger.Trigger) error
 func (pkg/trigger.Claim).Validate() error
 func (pkg/trigger.Frequency).Expression(unit pkg/graph.Unit) (string, error)
 func (pkg/trigger.Frequency).Validate() error
@@ -3901,6 +3911,7 @@ func (pkg/workspace.ItemBlame).Validate() error
 func (pkg/workspace.ListQuery).Matches(w pkg/workspace.Workspace) bool
 func (pkg/workspace.ListQuery).PageLimit() int
 func (pkg/workspace.ListQuery).PageOffset() int
+func (pkg/workspace.Lock).Bound() bool
 func (pkg/workspace.Lock).Locked() bool
 func (pkg/workspace.Lock).TakenBy(tokenID string, jobID string) bool
 func (pkg/workspace.Name).String() string
@@ -4518,6 +4529,7 @@ func pkg/job.DefaultedValues(req *pkg/job.StartRequest, spec *pkg/job.Spec) []st
 func pkg/job.EndStepRecord(j *pkg/job.Job, k pkg/job.StepKey, end pkg/job.StepEndRecord, now time.Time) (bool, error)
 func pkg/job.Events() []pkg/job.Event
 func pkg/job.FinishEvent(k pkg/job.PhaseKind, last bool, o pkg/job.Outcome) pkg/job.Event
+func pkg/job.FlushGiveBacks(ctx context.Context, auditor pkg/audit.ServerStore, drain func(emit func(code string, job string, count int) bool), at time.Time, logger *log/slog.Logger)
 func pkg/job.FollowUpKey(id pkg/job.ID, k pkg/durable.Kind) string
 func pkg/job.GatesProgress(gates []pkg/job.Gate, approvals []pkg/job.Approval, startedBy string, policy pkg/gate.ApproverPolicy, freshRequired bool) (pkg/job.GateStatus, map[string]int)
 func pkg/job.GatesStatus(gates []pkg/job.Gate, approvals []pkg/job.Approval, startedBy string, policy pkg/gate.ApproverPolicy, freshRequired bool) pkg/job.GateStatus
@@ -4571,6 +4583,7 @@ func pkg/job.WithClaimObserver(observer pkg/job.ClaimObserver) pkg/job.ClaimerOp
 func pkg/job.WithClaimerClock(now func() time.Time) pkg/job.ClaimerOption
 func pkg/job.WithClaimerLogger(logger *log/slog.Logger) pkg/job.ClaimerOption
 func pkg/job.WithConfirmations(kinds []pkg/job.PhaseKind, gates [][]pkg/job.Gate) [][]pkg/job.Gate
+func pkg/job.WithGiveBackAudit(auditor pkg/audit.ServerStore, count func(code string, job string, emit func(code string, job string, count int) bool), drain func(emit func(code string, job string, count int) bool)) pkg/job.ClaimerOption
 func pkg/job.WithPollSkipCounter(add func(int64)) pkg/job.ClaimerOption
 func pkg/job/jobtest.HousekeepingPrincipal(tb testing.TB, name string) pkg/identity.Principal
 func pkg/job/jobtest.LogExpiry(t *testing.T, h pkg/job/jobtest.RecorderHarness) pkg/job/jobtest.LogTimes
@@ -4865,6 +4878,7 @@ func pkg/principal/principaltest.LastBreakGlassOfNamespaceRefused(t *testing.T, 
 func pkg/principal/principaltest.Run(t *testing.T, newStore pkg/principal/principaltest.Factory)
 func pkg/principal/principaltest.RunBreakGlassNoticeRollback(t *testing.T, s pkg/principal.Store, out pkg/notify.Outbox, inject func(), table string)
 func pkg/principal/principaltest.RunBreakGlassNoticeStore(t *testing.T, open func(t *testing.T) (pkg/principal.Store, pkg/notify.Outbox))
+func pkg/principal/principaltest.RunDisableNamespace(t *testing.T, s pkg/principal.Store, out pkg/notify.Outbox, rename func(*testing.T, string, string), hide func())
 func pkg/principal/principaltest.RunGroupClaims(t *testing.T, fixture func(t *testing.T) pkg/principal/principaltest.GroupClaimsFixture)
 func pkg/principal/principaltest.RunGroupMapper(t *testing.T, fixture func(t *testing.T) pkg/principal/principaltest.GroupMapperFixture)
 func pkg/principal/principaltest.RunGroupMappingStore(t *testing.T, newStore func(t *testing.T) pkg/principal/principaltest.GroupMappingStore)
@@ -4972,6 +4986,7 @@ func pkg/runner.CheckHandoffPod(reviewed pkg/runner.PodIdentity, read pkg/runner
 func pkg/runner.CheckJobPool(p *pkg/runner.Pool, ns pkg/namespace.Name) error
 func pkg/runner.CheckLauncherCapabilities(sets pkg/runner.CapabilitySets, step *pkg/runner.StepUser) error
 func pkg/runner.CheckProof(k pkg/runner.Key, p pkg/runner.Proof, r pkg/runner.Signed, now time.Time) error
+func pkg/runner.CheckReleaseReason(s string) error
 func pkg/runner.CheckRunnerRenew(claimedAt time.Time, sessionOpen bool, now time.Time) error
 func pkg/runner.CheckSessionRenew(cancel pkg/runner.SessionCancel, now time.Time) error
 func pkg/runner.CheckSkew(server pkg/runner.Release, client pkg/runner.Release) error
@@ -5006,6 +5021,7 @@ func pkg/runner.ReadCapabilitySets(status string) (#rv1 pkg/runner.CapabilitySet
 func pkg/runner.RejoinArgs(binary string, serverURL string, pool string, name string) []string
 func pkg/runner.RenewEvery(d time.Duration) time.Duration
 func pkg/runner.RotateChallenge(runnerID string, next pkg/runner.Key) []byte
+func pkg/runner.SafeReleaseReason(s string) string
 func pkg/runner.ServiceAccountFor(p pkg/runner.Purpose, w *pkg/runner.Work, sa *pkg/runner.ServiceAccounts) (string, error)
 func pkg/runner.SessionChallenge(serverURL string, handoffToken string, k pkg/runner.Key) []byte
 func pkg/runner.StepUserCapabilities() pkg/runner.CapabilitySets
@@ -6362,7 +6378,7 @@ type pkg/job/jobtest.ArtifactSeed struct{Namespace pkg/namespace.Name; Plan pkg/
 type pkg/job/jobtest.ArtifactSweepFactory func(t *testing.T) pkg/job/jobtest.ArtifactSweepHarness
 type pkg/job/jobtest.ArtifactSweepHarness struct{pkg/job/jobtest.RecorderHarness; Names pkg/job.ArtifactKeyStore; Clock pkg/blob.DatabaseClock; Audit pkg/audit.ServerStore}
 type pkg/job/jobtest.CancelFault struct{pkg/job/jobtest.Harness; Fail func(); Restore func()}
-type pkg/job/jobtest.Domain interface{AuditEntries(ctx context.Context, ns pkg/namespace.Name) ([]pkg/audit.Entry, error); BumpFence(ctx context.Context, fence pkg/namespace.Fence) (pkg/namespace.Fence, error); CreateGroupWithMember(ctx context.Context, name string, subject string) (string, error); CreateNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Fence, error); CreatePrincipal(ctx context.Context, subject string, kind pkg/identity.Kind) error; CreateUnit(ctx context.Context, fence pkg/namespace.Fence, tool string, name string) (pkg/identity.Object, error); DamageJobBody(ctx context.Context, id pkg/job.ID) error; PutManualLock(ctx context.Context, fence pkg/namespace.Fence, target pkg/manuallock.Target, holder string, reason string) error; RecordStepBegin(ctx context.Context, pc pkg/job.PhaseClaim, r pkg/job.StepRecord) error; RemoveGroupMember(ctx context.Context, groupID string, subject string) error; RemoveManualLock(ctx context.Context, fence pkg/namespace.Fence, target pkg/manuallock.Target) error; RemoveUnit(ctx context.Context, fence pkg/namespace.Fence, unit pkg/identity.Object) error; RenameUnit(ctx context.Context, fence pkg/namespace.Fence, unit pkg/identity.Object, newName string) (pkg/identity.Object, error); SetJobOperation(ctx context.Context, id pkg/job.ID, op pkg/durable.ID) error; SetJobUnitID(ctx context.Context, id pkg/job.ID, unitID string) error; SetOperationClaim(ctx context.Context, op pkg/durable.ID, state string, owner string, expires time.Time) error}
+type pkg/job/jobtest.Domain interface{AuditEntries(ctx context.Context, ns pkg/namespace.Name) ([]pkg/audit.Entry, error); BumpFence(ctx context.Context, fence pkg/namespace.Fence) (pkg/namespace.Fence, error); CreateGroupWithMember(ctx context.Context, name string, subject string) (string, error); CreateNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Fence, error); CreatePrincipal(ctx context.Context, subject string, kind pkg/identity.Kind) error; CreateUnit(ctx context.Context, fence pkg/namespace.Fence, tool string, name string) (pkg/identity.Object, error); DamageJobBody(ctx context.Context, id pkg/job.ID) error; DisablePrincipal(ctx context.Context, subject string) error; PutManualLock(ctx context.Context, fence pkg/namespace.Fence, target pkg/manuallock.Target, holder string, reason string) error; RecordStepBegin(ctx context.Context, pc pkg/job.PhaseClaim, r pkg/job.StepRecord) error; RemoveGroupMember(ctx context.Context, groupID string, subject string) error; RemoveManualLock(ctx context.Context, fence pkg/namespace.Fence, target pkg/manuallock.Target) error; RemoveUnit(ctx context.Context, fence pkg/namespace.Fence, unit pkg/identity.Object) error; RenameUnit(ctx context.Context, fence pkg/namespace.Fence, unit pkg/identity.Object, newName string) (pkg/identity.Object, error); SetJobOperation(ctx context.Context, id pkg/job.ID, op pkg/durable.ID) error; SetJobUnitID(ctx context.Context, id pkg/job.ID, unitID string) error; SetOperationClaim(ctx context.Context, op pkg/durable.ID, state string, owner string, expires time.Time) error; pkg/job.PrincipalIDs}
 type pkg/job/jobtest.Factory func(t *testing.T) pkg/job/jobtest.Harness
 type pkg/job/jobtest.Harness struct{Jobs pkg/job.Store; Durable pkg/durable.Store; Freezes pkg/job.FreezeStore; Claimer pkg/job.Claimer; Namespaces pkg/job.NamespaceReader; Domain pkg/job/jobtest.Domain; WriteState pkg/job/jobtest.StateWriter; FailAudit func(t *testing.T); AgeJob func(t *testing.T, id pkg/job.ID, by time.Duration); Claims pkg/workspace.ClaimStore}
 type pkg/job/jobtest.LogTimes struct{CreatedAt time.Time; ExpiresAt time.Time}
@@ -7507,11 +7523,12 @@ type pkg/tempadmin/tempadmintest.Store interface{pkg/tempadmin.Store; pkg/princi
 type pkg/tlspolicy.Policy struct{}
 type pkg/trigger.Applied struct{Unit pkg/graph.Unit; Version string}
 type pkg/trigger.AuditAppender interface{Append(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/audit.Entry, error)}
+type pkg/trigger.Binding struct{}
 type pkg/trigger.Claim struct{Namespace pkg/namespace.Name; Trigger pkg/trigger.ID; Slot time.Time}
 type pkg/trigger.CycleError struct{Path []pkg/graph.Unit; Names map[pkg/graph.Unit]string; Readable map[pkg/graph.Unit]bool}
 type pkg/trigger.DeniedError struct{Action pkg/identity.Action; Object pkg/identity.Object; Cause error}
 type pkg/trigger.Dispatcher interface{Manual(ctx context.Context, actor pkg/job.Actor, req pkg/trigger.ManualRequest) (pkg/job.ID, error); Scheduled(ctx context.Context, ns pkg/namespace.Name, id pkg/trigger.ID, slot time.Time) (pkg/job.ID, error); Upstream(ctx context.Context, applied pkg/trigger.Applied) ([]pkg/trigger.Outcome, error)}
-type pkg/trigger.DispatcherConfig struct{Store pkg/trigger.Store; Starter pkg/trigger.Starter; Savers pkg/trigger.SaverCheck; Units pkg/trigger.Units; Audit pkg/trigger.AuditAppender; Fences pkg/trigger.Fences; Versions pkg/trigger.Versions; Now func() time.Time}
+type pkg/trigger.DispatcherConfig struct{Follows pkg/trigger.runAsRecords; Store pkg/trigger.Store; Starter pkg/trigger.Starter; Savers pkg/trigger.SaverCheck; Units pkg/trigger.Units; Audit pkg/trigger.AuditAppender; Fences pkg/trigger.Fences; Versions pkg/trigger.Versions; Now func() time.Time}
 type pkg/trigger.Fences interface{Fence(ctx context.Context, ns pkg/namespace.Name) (pkg/namespace.Fence, error)}
 type pkg/trigger.FireInput struct{Reason string; Location pkg/job.Location; IdempotencyKey string; Request pkg/trigger.RequestInfo}
 type pkg/trigger.Frequency struct{Preset internal/cron.Preset; Cron string}
@@ -7521,23 +7538,24 @@ type pkg/trigger.LimitError struct{Followers bool; Limit int}
 type pkg/trigger.LimitReader interface{LimitUsage(ctx context.Context, unit pkg/graph.Unit, source pkg/graph.Unit) (pkg/trigger.LimitUsage, error)}
 type pkg/trigger.LimitUsage struct{UnitLimit int; UnitCount int64; SourceLimit int; SourceCount int64}
 type pkg/trigger.Manager struct{}
-type pkg/trigger.ManagerConfig struct{Store pkg/trigger.Store; Dispatcher pkg/trigger.Dispatcher; Authorizer pkg/identity.Authorizer; Savers pkg/trigger.SaverCheck; Units pkg/trigger.Units; Fences pkg/trigger.Fences; Limits pkg/trigger.LimitReader; Now func() time.Time; NewID func() pkg/trigger.ID}
+type pkg/trigger.ManagerConfig struct{Records pkg/trigger.runAsRecords; Tokens *pkg/accesstoken.Service; Store pkg/trigger.Store; Dispatcher pkg/trigger.Dispatcher; Authorizer pkg/identity.Authorizer; Savers pkg/trigger.SaverCheck; Units pkg/trigger.Units; Fences pkg/trigger.Fences; Limits pkg/trigger.LimitReader; Now func() time.Time; NewID func() pkg/trigger.ID}
 type pkg/trigger.ManualRequest struct{Namespace pkg/namespace.Name; Trigger pkg/trigger.ID; Now time.Time; Reason string; Location pkg/job.Location; IdempotencyKey string; Request pkg/trigger.RequestInfo}
 type pkg/trigger.Outcome struct{Trigger pkg/trigger.ID; Job pkg/job.ID; Err error}
 type pkg/trigger.OutputRead struct{Namespace pkg/namespace.Name; Trigger pkg/trigger.ID; Unit pkg/graph.Unit; Source pkg/identity.Object; Secret bool; Caller *pkg/identity.Principal}
 type pkg/trigger.OutputReadCheck struct{}
 type pkg/trigger.PlanRequest struct{Trigger pkg/trigger.ID; Kind pkg/trigger.Kind; IdempotencyKey string; Reason string; Source pkg/job.SourceKind; Saver string; Location pkg/job.Location; Request pkg/trigger.RequestInfo}
 type pkg/trigger.RequestInfo struct{Channel pkg/audit.Channel; SourceIP string; UserAgent string; RequestID string}
-type pkg/trigger.SaveInput struct{Namespace pkg/namespace.Name; UnitID string; Kind pkg/trigger.Kind; Frequency pkg/trigger.Frequency; SourceID string; Enabled bool}
+type pkg/trigger.SaveInput struct{RunAsID string; Namespace pkg/namespace.Name; UnitID string; Kind pkg/trigger.Kind; Frequency pkg/trigger.Frequency; SourceID string; Enabled bool}
 type pkg/trigger.SaverCheck interface{CheckSave(ctx context.Context, t pkg/trigger.Trigger) error; CheckStart(ctx context.Context, t pkg/trigger.Trigger) error; SaverID(ctx context.Context, subject string) (string, error)}
 type pkg/trigger.SaverCheckConfig struct{Resolver pkg/trigger.SaverResolver; Authorizer pkg/identity.Authorizer; Units pkg/trigger.Units}
 type pkg/trigger.SaverRecord struct{Principal pkg/identity.Principal; ID string}
 type pkg/trigger.SaverResolver interface{Saver(ctx context.Context, subject string) (pkg/trigger.SaverRecord, error)}
 type pkg/trigger.Starter interface{StartPlan(ctx context.Context, actor pkg/job.Actor, unit pkg/graph.Unit, req pkg/trigger.PlanRequest) (pkg/job.ID, error)}
-type pkg/trigger.Store interface{ClaimDue(ctx context.Context, c pkg/trigger.Claim, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Delete(ctx context.Context, ns pkg/namespace.Name, id pkg/trigger.ID, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Followers(ctx context.Context, source pkg/graph.Unit) ([]pkg/trigger.Trigger, error); Get(ctx context.Context, ns pkg/namespace.Name, id pkg/trigger.ID) (pkg/trigger.Trigger, error); List(ctx context.Context, unit pkg/graph.Unit) ([]pkg/trigger.Trigger, error); NextSlot(ctx context.Context, ns pkg/namespace.Name, id pkg/trigger.ID) (time.Time, error); Put(ctx context.Context, t pkg/trigger.Trigger, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Stored(ctx context.Context, ns pkg/namespace.Name, id pkg/trigger.ID) (pkg/trigger.Trigger, error)}
-type pkg/trigger.Trigger struct{ID pkg/trigger.ID; Unit pkg/graph.Unit; Kind pkg/trigger.Kind; Frequency pkg/trigger.Frequency; Source pkg/graph.Unit; Enabled bool; LastSaver string; LastSaverID string}
+type pkg/trigger.Store interface{ClaimDue(ctx context.Context, c pkg/trigger.Claim, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Delete(ctx context.Context, ns pkg/namespace.Name, id pkg/trigger.ID, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Followers(ctx context.Context, source pkg/graph.Unit) ([]pkg/trigger.Trigger, error); Get(ctx context.Context, ns pkg/namespace.Name, id pkg/trigger.ID) (pkg/trigger.Trigger, error); List(ctx context.Context, unit pkg/graph.Unit) ([]pkg/trigger.Trigger, error); NextSlot(ctx context.Context, ns pkg/namespace.Name, id pkg/trigger.ID) (time.Time, error); Stored(ctx context.Context, ns pkg/namespace.Name, id pkg/trigger.ID) (pkg/trigger.Trigger, error); pkg/trigger.Writer}
+type pkg/trigger.Trigger struct{ID pkg/trigger.ID; Unit pkg/graph.Unit; Kind pkg/trigger.Kind; Frequency pkg/trigger.Frequency; Source pkg/graph.Unit; Enabled bool; LastSaver string; LastSaverID string; RunAsID string}
 type pkg/trigger.Units interface{Find(ctx context.Context, ns pkg/namespace.Name, unitID string) (pkg/graph.Unit, error); Object(ctx context.Context, u pkg/graph.Unit) (pkg/identity.Object, error)}
 type pkg/trigger.Versions interface{LastFinal(ctx context.Context, unit pkg/graph.Unit) (string, bool, error)}
+type pkg/trigger.Writer interface{Put(ctx context.Context, t pkg/trigger.Trigger, fence pkg/namespace.Fence, e pkg/audit.Entry) error; PutBound(ctx context.Context, row pkg/trigger.Trigger, fence pkg/namespace.Fence, entry pkg/audit.Entry, binding pkg/trigger.Binding) error}
 type pkg/trigger/jobstarter.Jobs interface{Start(ctx context.Context, a pkg/job.Actor, req pkg/job.StartRequest) (pkg/job.Job, error)}
 type pkg/trigger/jobstarter.Starter struct{}
 type pkg/trigger/triggertest.Doubles struct{}
@@ -8499,6 +8517,7 @@ var pkg/trigger.ErrInvalid error
 var pkg/trigger.ErrNotDue error
 var pkg/trigger.ErrNotFound error
 var pkg/trigger.ErrReadGrant error
+var pkg/trigger.ErrRunAs error
 var pkg/trigger.ErrSaverDenied error
 var pkg/trigger.ErrSaverGone error
 var pkg/trigger.ErrUnitGone error
