@@ -1,13 +1,14 @@
 ---
 rfc: 146
 title: The stored form of a notification filter, and where name patterns fit
-status: draft
+status: accepted
 created: 2026-12-18
+adr: 424
 ---
 
 # RFC 146. The stored form of a notification filter, and where name patterns fit
 
-Status: draft. The owner has decided the rule (ADR 362 decision 1, ADR 391 decision 2). This RFC does not decide the rule again. It gives options for the stored form of the object part of a notification filter, and for the place of name patterns in it. It edits no ADR. Issue #2991.
+Status: accepted. The owner accepted option B on 2026-12-18. ADR 424 records the decision. Issue #2991.
 
 ## The rule that this RFC applies
 
@@ -173,4 +174,4 @@ No option of this RFC conflicts with an owner-tagged decision without asking the
 
 ## Outcome
 
-Empty until the RFC is accepted (link the ADR) or dropped (say why).
+Accepted on 2026-12-18: option B. [ADR 424](../adr/0424-a-notification-filter-stores-stable-ids-and-a-tools-selector.md) records the decision of the owner. Open questions 3 and 4 stay with the change that builds the stored form, within the limits of ADR 424.
