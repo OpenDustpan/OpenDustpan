@@ -101,8 +101,8 @@ type serverHandlerInputs struct {
 // principals.
 func newServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 	if in.principals != nil && !in.principals.WritesBreakGlassNotice() && in.logger != nil {
-		in.logger.Warn("break-glass disable notice: the principal store cannot write the notice " +
-			"in the transaction of the disable, so each disable of a break-glass account is refused")
+		in.logger.Warn("break-glass notice: the principal store cannot write the notice " +
+			"in the transaction of the change, so each disable and each delete of a break-glass account is refused")
 	}
 	return buildServerHandler(in)
 }
