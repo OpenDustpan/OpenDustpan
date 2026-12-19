@@ -61,9 +61,11 @@ type claimExpirer interface {
 	ExpireLeases(ctx context.Context, fence namespace.Fence, limit int) (int, error)
 }
 
-// claimSweeper ends the apply claims whose lease ended. A claim of a runner
-// job has no lease: its job ends it in the store of jobs. The claims with a
+// claimSweeper ends the apply claims whose lease ended. The claims with a
 // lease are the claims of the local wrapper, which renews them while it runs.
+// A claim of a runner job has no lease of its own: the store of jobs ends it
+// when its job ends, and the sweep ends it when the current phase of its job
+// holds no live durable claim.
 type claimSweeper struct {
 	claims     claimExpirer
 	namespaces claimNamespaces
@@ -73,6 +75,9 @@ type claimSweeper struct {
 	every time.Duration
 	// cursor counts the runs, so that each run starts at another namespace.
 	cursor atomic.Int64
+	// lapsed ends the claims of the runner jobs whose phase holds no live
+	// durable claim, or is nil when the server runs no jobs.
+	lapsed *lapsedClaims
 }
 
 // newClaimSweeper returns the sweeper of the server, or nil when the server
@@ -85,7 +90,7 @@ func newClaimSweeper(cfg *settings, svc services) (*claimSweeper, error) {
 
 	return &claimSweeper{
 		claims: claims, namespaces: svc.namespaces, logger: cfg.logger, maxPerRun: claimSweepMaxPerRun,
-		every: cfg.claimTiming.sweepEvery(), cursor: atomic.Int64{},
+		every: cfg.claimTiming.sweepEvery(), cursor: atomic.Int64{}, lapsed: newLapsedClaims(cfg, claims),
 	}, nil
 }
 
@@ -102,8 +107,9 @@ func (s *Server) claimSweepSchedule() []durable.ScheduleSpec {
 	}}
 }
 
-// sweepOnce ends the claims whose lease ended, in each namespace, until it
-// has ended maxPerRun claims. A failure of one namespace is logged without the
+// sweepOnce ends the claims whose lease ended and the claims of the jobs whose
+// durable claim ended, in each namespace, until it has ended maxPerRun claims. A failure of one namespace is logged
+// without the
 // error text, which may hold driver detail, and the sweep goes on; the next run
 // tries again.
 func (c *claimSweeper) sweepOnce(ctx context.Context) {
@@ -141,6 +147,12 @@ func (c *claimSweeper) sweepOnce(ctx context.Context) {
 
 		budget -= n
 		ended += n
+
+		if c.lapsed != nil {
+			m := c.lapsed.endIn(ctx, &list[i], budget)
+			budget -= m
+			ended += m
+		}
 	}
 
 	if ended > 0 {
