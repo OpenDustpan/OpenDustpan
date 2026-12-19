@@ -31,7 +31,9 @@ denied, the claim, the pod and the reason.
    `OtherFields` (for example a lifecycle hook, a probe, `command`, `env`,
    `hostUsers`, `runtimeClassName`, `sysctls`, `procMount`, `subPath` or a
    `hostPort`), and the constructor refuses it.
-   The design names these volumes and mounts only:
+   A mount path must be absolute and clean, and no mount path of a
+   container can be the same as another mount path of that container or be
+   under it. The design names these volumes and mounts only:
 
    | Volume | Source | Helper | Workload | Copy |
    | --- | --- | --- | --- | --- |
@@ -171,7 +173,8 @@ The function returns nil only when the read is NotFound, when it names a pod
 with another UID, or when it names the pod with the UID `uid` and every
 container of it terminated. "Every container" holds the init containers, the
 containers and the ephemeral containers. A container that has no terminated
-state, and an empty list of containers, count as not ended. A report of the
+state, and a read with no state of `copy`, `helper` or `workload`, count as
+not ended. A report of the
 workload is not an input of this function.
 
 ### The shared-volume read (ADR 426 decision 3)

@@ -892,17 +892,23 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 		}
 	}
 
-	return protocol.SessionResponse{
+	resp := protocol.SessionResponse{
 		Session: sess.ID, ExpiresAt: sp.claim.Claim.ExpiresAt.UTC(), Lease: protocol.FromStd(sp.pool.EffectiveLease()),
 		AssignmentVersion: runner.AssignmentVersion,
 		Assignment: protocol.Assignment{
 			Namespace: unit.Namespace().String(), Unit: unit.String(), Tool: unit.Tool(), Job: string(j.ID),
 			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: nil,
 			Steps: stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase),
-			Plan:  nil, GitCredentials: gitModeOf(sp.pool.GitCredentials), GitHelper: sp.pool.GitCredentials.Helper,
-			Profile: j.Spec.Profile,
+			Plan:  nil, GitCredentials: gitModeOf(sp.pool.GitCredentials),
+			GitHelper: sp.pool.GitCredentials.Helper, Profile: j.Spec.Profile,
 		},
-	}, nil
+	}
+
+	if planErr := h.fillPlan(r, &j, &sp, sess, &resp.Assignment); planErr != nil {
+		return none, planErr
+	}
+
+	return resp, nil
 }
 
 // gitModeOf returns the git credential mode of g with its default made
