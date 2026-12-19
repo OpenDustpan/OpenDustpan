@@ -146,6 +146,30 @@ func accessAllowEntries() []AllowEntry {
 	return out
 }
 
+// tokenListAllowEntries returns the routes of the own IP allowlist of an
+// access token. The token step of TestIPAllowlists drives each one through
+// the real binary, and runs the Pulumi CLI and OpenTofu with the token.
+func tokenListAllowEntries() []AllowEntry {
+	reason := "Operator and console route: no CLI manages the IP allowlist of an access token. " +
+		"The harness step calls it through the real binary and runs the CLIs with the token."
+
+	routes := []struct{ method, path string }{
+		{http.MethodPut, "/api/dustpan/v1/me/tokens/{id}/ip-allowlist"},
+		{http.MethodDelete, "/api/dustpan/v1/me/tokens/{id}/ip-allowlist"},
+		{http.MethodPut, "/api/server/service-tokens/{id}/ip-allowlist"},
+		{http.MethodDelete, "/api/server/service-tokens/{id}/ip-allowlist"},
+	}
+
+	out := make([]AllowEntry, 0, len(routes))
+	for _, r := range routes {
+		out = append(out, AllowEntry{
+			Method: r.method, Path: r.path, CoveringTest: "TestIPAllowlists", Reason: reason,
+		})
+	}
+
+	return out
+}
+
 // tokenCoveringTest names the test that proves the access token routes
 // instead of a CLI: no CLI calls them (ADR 53).
 const tokenCoveringTest = "TestAccessTokens"

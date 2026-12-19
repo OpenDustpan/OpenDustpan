@@ -179,6 +179,7 @@ const (
 	ErrorCodeIpAllowlistCallerNotListed            ErrorCode = "ip-allowlist.caller-not-listed"
 	ErrorCodeIpAllowlistEmptyList                  ErrorCode = "ip-allowlist.empty-list"
 	ErrorCodeIpAllowlistInvalidCidr                ErrorCode = "ip-allowlist.invalid-cidr"
+	ErrorCodeIpAllowlistWidenRefused               ErrorCode = "ip-allowlist.widen-refused"
 	ErrorCodeIssuerConflict                        ErrorCode = "issuer.conflict"
 	ErrorCodeIssuerInvalid                         ErrorCode = "issuer.invalid"
 	ErrorCodeIssuerKeyExpired                      ErrorCode = "issuer.key-expired"

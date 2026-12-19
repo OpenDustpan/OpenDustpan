@@ -2403,6 +2403,8 @@ func (*pkg/accesstoken.Service).AccountInactive(ctx context.Context, o pkg/acces
 func (*pkg/accesstoken.Service).AuthenticateToken(ctx context.Context, raw string) (pkg/identity.Principal, error)
 func (*pkg/accesstoken.Service).CheckActive(ctx context.Context, id string) error
 func (*pkg/accesstoken.Service).CheckReach(ctx context.Context, caller pkg/identity.Principal, principalID string) error
+func (*pkg/accesstoken.Service).ClearOwnIPAllowlist(ctx context.Context, caller pkg/identity.Principal, e pkg/audit.Entry, id string) (pkg/accesstoken.Token, error)
+func (*pkg/accesstoken.Service).ClearServiceIPAllowlist(ctx context.Context, caller pkg/identity.Principal, e pkg/audit.Entry, id string) (pkg/accesstoken.Token, error)
 func (*pkg/accesstoken.Service).Create(ctx context.Context, caller pkg/identity.Principal, e pkg/audit.Entry, scope pkg/accesstoken.Scope, in pkg/accesstoken.Input) (pkg/accesstoken.Token, pkg/accesstoken.Secret, error)
 func (*pkg/accesstoken.Service).Get(ctx context.Context, id string) (pkg/accesstoken.Token, error)
 func (*pkg/accesstoken.Service).List(ctx context.Context, req pkg/accesstoken.PageRequest) (pkg/accesstoken.Page, error)
@@ -2417,7 +2419,9 @@ func (*pkg/accesstoken.Service).Revoke(ctx context.Context, caller pkg/identity.
 func (*pkg/accesstoken.Service).RevokeLostMakers(ctx context.Context, cause pkg/accesstoken.Cause) (pkg/accesstoken.RevokeResult, error)
 func (*pkg/accesstoken.Service).Rotate(ctx context.Context, caller pkg/identity.Principal, e pkg/audit.Entry, in pkg/accesstoken.RotateInput) (pkg/accesstoken.Rotation, pkg/accesstoken.Secret, error)
 func (*pkg/accesstoken.Service).RuleIssueCheck(ctx context.Context, caller pkg/identity.Principal, principalID string) pkg/accesstoken.IssueCheck
+func (*pkg/accesstoken.Service).SetOwnIPAllowlist(ctx context.Context, caller pkg/identity.Principal, e pkg/audit.Entry, id string, items []string) (pkg/accesstoken.Token, error)
 func (*pkg/accesstoken.Service).SetPolicy(ctx context.Context, e pkg/audit.Entry, c pkg/accesstoken.PolicyChange) (pkg/accesstoken.Policy, error)
+func (*pkg/accesstoken.Service).SetServiceIPAllowlist(ctx context.Context, caller pkg/identity.Principal, e pkg/audit.Entry, id string, items []string) (pkg/accesstoken.Token, error)
 func (*pkg/accesstoken.Service).SweepInactive(ctx context.Context, e pkg/audit.Entry) (pkg/accesstoken.SweepResult, error)
 func (*pkg/accesstoken.UnknownKindError).Error() string
 func (*pkg/accesstoken.UnknownKindError).Is(target error) bool
