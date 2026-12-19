@@ -159,6 +159,13 @@ func parseSigned(raw string) (signedQuery, error) {
 		members[name] = values[0]
 	}
 
+	// Defense in depth: the session key ring refuses a key ID outside its form
+	// too. This check stays so that the file routes do not rely on the ring to
+	// check text from the query.
+	if session.ValidKeyID(members["kid"]) != nil {
+		return none, fmt.Errorf("%w: the key ID has the wrong form", errSignedURLInvalid)
+	}
+
 	// Fail closed: an unknown format is refused, also when its MAC is valid.
 	if members["v"] != signedURLFormat {
 		return none, fmt.Errorf("%w: an unknown format", errSignedURLInvalid)

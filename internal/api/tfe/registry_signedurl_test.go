@@ -278,3 +278,36 @@ func TestRegistrySignedURLRingStale(t *testing.T) {
 		}
 	}
 }
+
+// otherPurposeKeys signs with the plugin download purpose key of the same
+// session key version, as a signer of another purpose would.
+type otherPurposeKeys struct {
+	tfe.URLKeys
+}
+
+func (k otherPurposeKeys) SigningKey(ctx context.Context, _ sessionkeysvc.Purpose) (sessionkeysvc.PurposeKey, error) {
+	key, err := k.URLKeys.SigningKey(ctx, sessionkeysvc.PurposePluginDownloadURL())
+	if err != nil {
+		return key, fmt.Errorf("signing key: %w", err)
+	}
+
+	return key, nil
+}
+
+// TestRegistrySignedURLRefusesAnotherPurpose signs a file URL with the key of
+// another purpose of the same session key version. The file route refuses
+// it: a key for one purpose never verifies a URL of another purpose.
+func TestRegistrySignedURLRefusesAnotherPurpose(t *testing.T) {
+	t.Parallel()
+
+	keys := newURLKeys(t)
+	signer := buildRegistryFixtureKeys(t, registryParts{
+		host: registryHost, authn: tokenAuthenticator{}, authz: allowAll(), svc: nil,
+		keys: otherPurposeKeys{URLKeys: keys},
+	})
+	verifier := buildRegistryFixtureKeys(t, registryParts{
+		host: registryHost, authn: tokenAuthenticator{}, authz: allowAll(), svc: nil, keys: keys,
+	})
+
+	requireSignatureRefused(t, verifier, fileURLOf(t, signer).RequestURI())
+}
