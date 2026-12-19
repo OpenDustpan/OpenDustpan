@@ -41,6 +41,9 @@ type groupLimitFixture struct {
 	// approved is the group that an approval rule names by ID: an add makes
 	// the member an approver.
 	approved principal.Group
+	// defaulted is the group that the approval default of acme names by ID:
+	// an add makes the member an approver.
+	defaulted principal.Group
 }
 
 // newGroupLimitFixture returns the fixture of TestGroupGuardReadsTheAccessLimits.
@@ -92,6 +95,7 @@ func newGroupLimitFixture(t *testing.T) groupLimitFixture {
 	free := createGroup(t, svc, "readers")
 	gated := createGroup(t, svc, "gated")
 	approved := createGroup(t, svc, "approved")
+	defaulted := createGroup(t, svc, "defaulted")
 
 	// A limit and a gate name a group by its stable ID, so they are stored
 	// after the groups are made.
@@ -100,13 +104,14 @@ func newGroupLimitFixture(t *testing.T) groupLimitFixture {
 	// Each group holds the member, so a remove and a delete find it. The
 	// administrator makes the adds: the guard of the caller refuses an add
 	// to the group of the unless clause.
-	for _, group := range []*principal.Group{&named, &other, &free, &gated, &approved} {
+	for _, group := range []*principal.Group{&named, &other, &free, &gated, &approved, &defaulted} {
 		if _, err := svc.AddMember(ctx, adminEntry(), admin(), group.ID, member.ID); err != nil {
 			t.Fatalf("add the member to group %s: %v", group.Name, err)
 		}
 	}
 
 	seedGateAndRule(t, st, gated.ID, approved.ID)
+	seedApprovalDefault(t, st, defaulted.ID)
 
 	return groupLimitFixture{
 		svc:      svc,
@@ -119,6 +124,8 @@ func newGroupLimitFixture(t *testing.T) groupLimitFixture {
 		free:     free,
 		gated:    gated,
 		approved: approved,
+
+		defaulted: defaulted,
 	}
 }
 
@@ -206,6 +213,25 @@ func TestGroupGuardReadsTheAccessLimits(t *testing.T) {
 			name: "an add to a group of an approval rule is refused",
 			run:  func(f groupLimitFixture) error { return add(f, f.approved) },
 			want: access.ErrEscalation,
+		},
+		{
+			name: "an add to a group of an approval default is refused",
+			run:  func(f groupLimitFixture) error { return add(f, f.defaulted) },
+			want: access.ErrEscalation,
+		},
+		{
+			name: "a remove from a group of an approval default keeps the grants check",
+			run:  func(f groupLimitFixture) error { return remove(f, f.defaulted) },
+			want: nil,
+		},
+		{
+			name: "an administrator adds to a group of an approval default",
+			run: func(f groupLimitFixture) error {
+				_, err := f.svc.AddMember(t.Context(), adminEntry(), admin(), f.defaulted.ID, f.added.ID)
+
+				return err
+			},
+			want: nil,
 		},
 		{
 			name: "a rename of a group of an unless clause keeps the grants check",
@@ -401,6 +427,24 @@ func seedGateAndRule(t *testing.T, st *sqlite.Store, gateGroupID, ruleGroupID st
 	}, 0, fence, e)
 	if err != nil {
 		t.Fatalf("put approval rule: %v", err)
+	}
+}
+
+// seedApprovalDefault stores the approval default of the namespace acme. It
+// names the group with the ID groupID as its approver.
+func seedApprovalDefault(t *testing.T, st *sqlite.Store, groupID string) {
+	t.Helper()
+
+	_, err := st.Settings().PutApprovalDefault(t.Context(), gate.ApprovalDefault{
+		Scope: gate.NamespaceScope("acme"), Version: 0, Count: 1, FreshAuth: gate.NoFreshAuth(),
+		Approvers: gate.Approvers{
+			Groups: []string{"defaulted"}, GroupIDs: []string{groupID}, Users: nil, UnitOwners: false,
+			UserIDs: nil,
+		},
+		Unless: "", Reads: nil,
+	}, 0, namespace.Fence{Namespace: "acme", FailoverVersion: 1}, namespaceChange("acme"))
+	if err != nil {
+		t.Fatalf("put approval default: %v", err)
 	}
 }
 
