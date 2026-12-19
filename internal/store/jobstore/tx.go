@@ -154,9 +154,9 @@ type Tx interface {
 	SettingValue(ctx context.Context, key string) (value string, found bool, err error)
 
 	// PrincipalKind returns the kind of the principal with the subject, and
-	// false when no principal holds the subject. An unknown stored kind is
-	// returned as it is, so a rule that allows only a known kind refuses it.
-	PrincipalKind(ctx context.Context, subject string) (kind identity.Kind, found bool, err error)
+	// false for a missing or disabled principal. A nonempty expectedID must
+	// match the stored ID. The caller checks the returned kind.
+	PrincipalKind(ctx context.Context, subject, expectedID string) (kind identity.Kind, found bool, err error)
 
 	// UnitNamespace returns the namespace of the live unit with the stable ID
 	// unitID, and false when no live unit has the ID.
