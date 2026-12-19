@@ -2,8 +2,12 @@ package sqlite //nolint:testpackage // The connection is unexported, so the expo
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"testing"
+
+	"opendustpan.org/opendustpan/pkg/backup"
 )
 
 // ExecForTest runs one statement on the database with the given arguments. A
@@ -31,4 +35,43 @@ func (s *Store) HoldForTest(ctx context.Context, query string) (func() error, er
 	}
 
 	return tx.Commit, nil
+}
+
+// HideReplayNamespace keeps the foreign key on the backing table. Only the
+// lookup after the staged disable sees a missing namespace.
+func (s *Store) HideReplayNamespace(t *testing.T, area backup.StagingArea) {
+	t.Helper()
+	path, err := s.areaPath(area)
+	if err != nil {
+		t.Fatal("resolve the staged database")
+	}
+	conn, err := sql.Open("sqlite3", "file:"+path+"?mode=rw&_pragma=foreign_keys(on)")
+	if err != nil {
+		t.Fatal("open the staged database")
+	}
+	// The restore increments the fence before replay. Forward that write
+	// to the same row that the foreign key references.
+	_, execErr := conn.ExecContext(t.Context(), `ALTER TABLE namespaces RENAME TO notice_owners;
+ CREATE VIEW namespaces AS SELECT name, primary_installation, failover_version, created_at_ms,
+ allow_forced_writes, allow_unlocked_writes, id, ip_allowlist, output_sharing_default, source_filter
+ FROM notice_owners WHERE name <> 'renamed'
+ OR NOT EXISTS (SELECT 1 FROM principals WHERE disabled_at_ms IS NOT NULL);
+ CREATE TRIGGER fence_owners INSTEAD OF UPDATE OF failover_version ON namespaces
+ BEGIN
+ UPDATE notice_owners SET failover_version = NEW.failover_version WHERE id = OLD.id;
+ END`)
+	if closeErr := conn.Close(); closeErr != nil || execErr != nil {
+		t.Fatal("prepare the staged namespace lookup")
+	}
+}
+
+// DisableNoticeCount counts every scope, including a row with an unknown owner.
+func (s *Store) DisableNoticeCount(t *testing.T) int {
+	t.Helper()
+	const query = "SELECT COUNT(*) FROM notifications WHERE type = 'break-glass.disabled'"
+	var count int
+	if err := s.conn.QueryRowContext(t.Context(), query).Scan(&count); err != nil {
+		t.Fatal("count disable notices")
+	}
+	return count
 }
