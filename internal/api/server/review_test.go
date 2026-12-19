@@ -92,7 +92,7 @@ func TestReviewScopesAndActions(t *testing.T) {
 	f := newAccessFixture(t)
 
 	var ns reviewDoc
-	f.as(t, "alice", apiCall{http.MethodGet, "/api/server/namespaces/acme/access-review", "", http.StatusOK}, &ns)
+	f.as(t, "alice", apiCall{http.MethodGet, "/api/dustpan/v1/namespaces/acme/access-review", "", http.StatusOK}, &ns)
 
 	got := make([]string, 0, len(ns.Grants))
 	for _, g := range ns.Grants {
@@ -125,18 +125,18 @@ func TestReviewScopesAndActions(t *testing.T) {
 		path    string
 		want    int
 	}{
-		{"alice", "/api/server/access-review", http.StatusForbidden},
-		{"olga", "/api/server/access-review", http.StatusForbidden},
-		{"olga", "/api/server/namespaces/acme/access-review", http.StatusForbidden},
-		{"bob", "/api/server/namespaces/acme/access-review", http.StatusForbidden},
-		{"ann", "/api/server/access-review", http.StatusOK},
-		{"ann", "/api/server/namespaces/acme/access-review?subject=principal:prn-olga", http.StatusOK},
+		{"alice", "/api/dustpan/v1/access-review", http.StatusForbidden},
+		{"olga", "/api/dustpan/v1/access-review", http.StatusForbidden},
+		{"olga", "/api/dustpan/v1/namespaces/acme/access-review", http.StatusForbidden},
+		{"bob", "/api/dustpan/v1/namespaces/acme/access-review", http.StatusForbidden},
+		{"ann", "/api/dustpan/v1/access-review", http.StatusOK},
+		{"ann", "/api/dustpan/v1/namespaces/acme/access-review?subject=principal:prn-olga", http.StatusOK},
 	} {
 		f.as(t, c.subject, apiCall{http.MethodGet, c.path, "", c.want}, nil)
 	}
 
 	var all reviewDoc
-	f.as(t, "ann", apiCall{http.MethodGet, "/api/server/access-review", "", http.StatusOK}, &all)
+	f.as(t, "ann", apiCall{http.MethodGet, "/api/dustpan/v1/access-review", "", http.StatusOK}, &all)
 
 	// The total is the 4 fixture rows and the grants of the housekeeping
 	// principals on the installation.
@@ -148,11 +148,26 @@ func TestReviewScopesAndActions(t *testing.T) {
 	}
 
 	f.as(t, "ann", apiCall{
-		http.MethodGet, "/api/server/namespaces/acme/collections/payments/access-review", "", http.StatusNotImplemented,
+		http.MethodGet,
+		"/api/dustpan/v1/namespaces/acme/collections/payments/access-review",
+		"",
+		http.StatusNotImplemented,
 	}, nil)
 	f.as(t, "ann", apiCall{
-		http.MethodGet, "/api/server/access-review?expand=everyone", "", http.StatusBadRequest,
+		http.MethodGet, "/api/dustpan/v1/access-review?expand=everyone", "", http.StatusBadRequest,
 	}, nil)
+
+	// The export moved under the prefix of the tool-neutral REST API with no
+	// alias: each old path answers 404.
+	for _, old := range []string{
+		"/api/server/access-review",
+		"/api/server/namespaces/acme/access-review",
+		"/api/server/namespaces/acme/collections/payments/access-review",
+		"/api/server/namespaces/acme/unit-access-review?tool=pulumi&unit=web",
+		"/api/server/principals/prn-deploy/access-review",
+	} {
+		f.as(t, "ann", apiCall{http.MethodGet, old, "", http.StatusNotFound}, nil)
+	}
 
 	checkAgentReaperRows(t, f)
 }
@@ -190,8 +205,8 @@ func checkAgentReaperRows(t *testing.T, f accessFixture) {
 		path string
 		want []string
 	}{
-		{"/api/server/access-review", []string{onServer, onGamma}},
-		{"/api/server/namespaces/gamma/access-review", []string{onGamma}},
+		{"/api/dustpan/v1/access-review", []string{onServer, onGamma}},
+		{"/api/dustpan/v1/namespaces/gamma/access-review", []string{onGamma}},
 	} {
 		var doc reviewDoc
 		f.as(t, "ann", apiCall{http.MethodGet, c.path + "?subject=" + subject, "", http.StatusOK}, &doc)
@@ -246,7 +261,7 @@ func TestReviewWritesAnAuditEntry(t *testing.T) {
 		return listing.Entries[0]
 	}
 
-	f.as(t, "ann", apiCall{http.MethodGet, "/api/server/access-review?from=0&to=60000", "", http.StatusOK}, nil)
+	f.as(t, "ann", apiCall{http.MethodGet, "/api/dustpan/v1/access-review?from=0&to=60000", "", http.StatusOK}, nil)
 
 	if e := latest("@server"); !isReadAccess(e, "ann", "server:read-access") ||
 		e.Object != "access-review @server history 0-60000" {
@@ -254,7 +269,7 @@ func TestReviewWritesAnAuditEntry(t *testing.T) {
 	}
 
 	f.as(t, "alice", apiCall{
-		http.MethodGet, "/api/server/namespaces/acme/access-review?subject=principal:prn-bob&expand=members", "",
+		http.MethodGet, "/api/dustpan/v1/namespaces/acme/access-review?subject=principal:prn-bob&expand=members", "",
 		http.StatusOK,
 	}, nil)
 
@@ -288,7 +303,7 @@ func TestReviewPagesOneSnapshot(t *testing.T) {
 	f := newAccessFixture(t)
 
 	var first reviewDoc
-	f.as(t, "ann", apiCall{http.MethodGet, "/api/server/access-review?limit=2", "", http.StatusOK}, &first)
+	f.as(t, "ann", apiCall{http.MethodGet, "/api/dustpan/v1/access-review?limit=2", "", http.StatusOK}, &first)
 
 	// The bootstrap row counts inside the limit. The total is the 4 fixture
 	// rows and the grants of the housekeeping principals on the installation.
@@ -300,7 +315,7 @@ func TestReviewPagesOneSnapshot(t *testing.T) {
 
 	var next reviewDoc
 	f.as(t, "ann", apiCall{
-		http.MethodGet, "/api/server/access-review?limit=2&cursor=" + first.NextCursor, "", http.StatusOK,
+		http.MethodGet, "/api/dustpan/v1/access-review?limit=2&cursor=" + first.NextCursor, "", http.StatusOK,
 	}, &next)
 
 	if next.Total != nil || next.AsOfMs == nil || *next.AsOfMs != *first.AsOfMs || len(next.Grants) != 2 {
@@ -643,7 +658,7 @@ func TestReviewMembershipFields(t *testing.T) {
 			seedOpsGrants(t, f)
 			seedSuspendedReviewMember(t, f)
 
-			path := "/api/server/access-review?subject=principal:prn-" + c.subject
+			path := "/api/dustpan/v1/access-review?subject=principal:prn-" + c.subject
 			rows := reviewRowsAsMap(t, f, "ann", path)
 			checkReviewMembershipJSON(t, rows, c)
 		})
@@ -804,18 +819,18 @@ func TestReviewCursorIsBoundToItsExport(t *testing.T) {
 		return page.NextCursor
 	}
 
-	acme := cursorOf("/api/server/namespaces/acme/access-review?limit=1")
-	snapshot := cursorOf("/api/server/access-review?limit=1")
-	history := cursorOf("/api/server/access-review?limit=1&from=0&to=9999999999999")
+	acme := cursorOf("/api/dustpan/v1/namespaces/acme/access-review?limit=1")
+	snapshot := cursorOf("/api/dustpan/v1/access-review?limit=1")
+	history := cursorOf("/api/dustpan/v1/access-review?limit=1&from=0&to=9999999999999")
 
 	for _, c := range []struct{ name, path string }{
-		{"a cursor of another object", "/api/server/access-review?limit=1&cursor=" + acme},
-		{"a snapshot cursor on a history", "/api/server/access-review?limit=1&from=0&to=9999999999999&cursor=" + snapshot},
-		{"a history cursor on a snapshot", "/api/server/access-review?limit=1&cursor=" + history},
-		{"a history cursor on another window", "/api/server/access-review?limit=1&from=1&to=9999999999999&cursor=" + history},
-		{"a cursor with a subject added", "/api/server/access-review?limit=1&subject=principal:prn-ann&cursor=" + snapshot},
-		{"a cursor with expand added", "/api/server/access-review?limit=1&expand=members&cursor=" + snapshot},
-		{"a hand-made cursor", "/api/server/access-review?limit=1&cursor=" + handMadeCursor()},
+		{"a cursor of another object", "/api/dustpan/v1/access-review?limit=1&cursor=" + acme},
+		{"a snapshot cursor on a history", "/api/dustpan/v1/access-review?limit=1&from=0&to=9999999999999&cursor=" + snapshot},
+		{"a history cursor on a snapshot", "/api/dustpan/v1/access-review?limit=1&cursor=" + history},
+		{"a history cursor on another window", "/api/dustpan/v1/access-review?limit=1&from=1&to=9999999999999&cursor=" + history},
+		{"a cursor with a subject added", "/api/dustpan/v1/access-review?limit=1&subject=principal:prn-ann&cursor=" + snapshot},
+		{"a cursor with expand added", "/api/dustpan/v1/access-review?limit=1&expand=members&cursor=" + snapshot},
+		{"a hand-made cursor", "/api/dustpan/v1/access-review?limit=1&cursor=" + handMadeCursor()},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -826,7 +841,7 @@ func TestReviewCursorIsBoundToItsExport(t *testing.T) {
 	f.as(
 		t,
 		"ann",
-		apiCall{http.MethodGet, "/api/server/access-review?limit=1&cursor=" + snapshot, "", http.StatusOK},
+		apiCall{http.MethodGet, "/api/dustpan/v1/access-review?limit=1&cursor=" + snapshot, "", http.StatusOK},
 		nil,
 	)
 }
@@ -912,7 +927,7 @@ func TestReviewLastAccess(t *testing.T) {
 	used := time.Date(2026, time.October, 13, 14, 0, 0, 0, time.UTC)
 	seedUsedToken(t, f, "prn-alice", used)
 
-	rows := reviewRowsAsMap(t, f, "ann", "/api/server/access-review")
+	rows := reviewRowsAsMap(t, f, "ann", "/api/dustpan/v1/access-review")
 
 	checkUsedRow(t, rows, "principal:prn-alice", float64(used.UnixMilli()))
 	checkNeverRow(t, rows, "principal:prn-bob")
@@ -941,7 +956,7 @@ func TestReviewLastAccess(t *testing.T) {
 func checkFilteredLastAccess(t *testing.T, f accessFixture) {
 	t.Helper()
 
-	rows := reviewRowsAsMap(t, f, "ann", "/api/server/access-review?subject=principal:prn-bob")
+	rows := reviewRowsAsMap(t, f, "ann", "/api/dustpan/v1/access-review?subject=principal:prn-bob")
 
 	own, through := false, false
 
@@ -1097,7 +1112,7 @@ func TestReviewFailsClosedWithoutItsEntry(t *testing.T) {
 
 	f := newAccessFixtureWith(t, func(*sqlite.Store) auditStore { return failingAudit{} })
 
-	for _, path := range []string{"/api/server/access-review", "/api/server/namespaces/acme/access-review"} {
+	for _, path := range []string{"/api/dustpan/v1/access-review", "/api/dustpan/v1/namespaces/acme/access-review"} {
 		var answer map[string]any
 		f.as(t, "ann", apiCall{http.MethodGet, path, "", http.StatusInternalServerError}, &answer)
 
@@ -1138,7 +1153,7 @@ func TestReviewFailureWritesAnAuditEntry(t *testing.T) {
 		{
 			name:       "a failed export writes one failure entry",
 			entries:    nil,
-			path:       "/api/server/access-review?cursor=" + handMadeCursor(),
+			path:       "/api/dustpan/v1/access-review?cursor=" + handMadeCursor(),
 			wantStatus: http.StatusBadRequest, wantEntries: 1,
 			wantOutcome: audit.OutcomeFailure, wantObject: "access-review @server snapshot",
 			wantBodyWithout: "", wantLogText: "",
@@ -1146,7 +1161,7 @@ func TestReviewFailureWritesAnAuditEntry(t *testing.T) {
 		{
 			name:       "a successful export writes one success entry",
 			entries:    nil,
-			path:       "/api/server/access-review",
+			path:       "/api/dustpan/v1/access-review",
 			wantStatus: http.StatusOK, wantEntries: 1,
 			wantOutcome:     audit.OutcomeSuccess,
 			wantObject:      "access-review @server snapshot asOf=" + strconv.FormatInt(at.UnixMilli(), 10),
@@ -1155,7 +1170,7 @@ func TestReviewFailureWritesAnAuditEntry(t *testing.T) {
 		{
 			name:       "a failed export whose entry fails answers the export error",
 			entries:    func(*sqlite.Store) auditStore { return failingAudit{} },
-			path:       "/api/server/access-review?cursor=" + handMadeCursor(),
+			path:       "/api/dustpan/v1/access-review?cursor=" + handMadeCursor(),
 			wantStatus: http.StatusBadRequest, wantEntries: 0,
 			wantOutcome: "", wantObject: "",
 			wantBodyWithout: errAuditDown.Error(), wantLogText: errAuditDown.Error(),

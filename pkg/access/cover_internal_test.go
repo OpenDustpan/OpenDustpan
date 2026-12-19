@@ -27,12 +27,19 @@ func coverService() *Service {
 		limits:     nil,
 		holder:     nil,
 		authz: &Authorizer{
-			store: nil, callers: nil, collections: nil, units: nil, principals: nil, settings: nil, now: nil,
-			chains: nil,
+			store:       nil,
+			callers:     nil,
+			collections: nil,
+			units:       nil,
+			principals:  nil,
+			profiles:    nil,
+			settings:    nil,
+			now:         nil,
+			chains:      nil,
 		},
 		reach: ReachConfig{
 			Grants: nil, Roles: nil, Callers: nil, Settings: nil, Principals: nil, Units: nil, Collections: nil,
-			Now: nil,
+			Now: nil, profiles: nil,
 		},
 	}
 }

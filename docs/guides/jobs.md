@@ -47,7 +47,7 @@ expires or closes a damaged job. It stays as it is until a person cancels it.
 
 | Route | Answer for a damaged job |
 | --- | --- |
-| `GET .../jobs` | The job is not in `jobs`. The field `damaged` counts the damaged rows that the page read, for units that the caller may list. The count has no ID and no reason. A row that sits between the jobs of two pages can be in the count of both. |
+| `GET .../jobs` | The job is not in `jobs`. The list `damagedJobs.rows` holds the damaged rows that the page read, for units that the caller may list, and the field `damaged` counts them. A row that sits between the jobs of two pages can be in the list of both. |
 | `GET .../jobs/{job_id}` and `GET .../jobs/{job_id}/logs/{phase}` | 409 with the code `job.damaged`. |
 | `POST .../jobs/{job_id}/approvals`, `confirmations` and `log-redactions` | 409 with the code `job.damaged`. |
 | `POST .../jobs/{job_id}/cancel` | Cancels the job. See below. |
@@ -58,11 +58,22 @@ another namespace, and a damaged job whose unit the server cannot find get the
 same 404 as for an unknown job, so these answers never tell that the row
 exists.
 
-The list shows the number of damaged rows, not their IDs. When the artifact
-sweep skips a damaged row, the server log has the message "sweep job artifact
-blobs skipped a damaged job row" with the job ID.
+Each entry of `damagedJobs.rows` has the job ID (`id`), the kind of the damage
+(`reason`, for example `the body is not JSON`), the state of the row (`state`)
+and its stack or workspace (`unit`, with `id`, `tool` and `name`). The values
+come from the columns of the row and from the inventory, never from the body.
+To find the damaged jobs of a namespace:
 
-To cancel a damaged job, send the same request as for any job:
+```
+curl -H "Authorization: Bearer $TOKEN" \
+  "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs" | jq '.damagedJobs.rows'
+```
+
+When the artifact sweep skips a damaged row, the server log has the message
+"sweep job artifact blobs skipped a damaged job row" with the job ID.
+
+To cancel a damaged job, send the same request as for any job, with the `id`
+from `damagedJobs.rows`:
 
 ```
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
