@@ -886,6 +886,21 @@ CREATE TABLE profile_references (
     CHECK (target_id <> profile_id)
 ) STRICT;
 
+CREATE TABLE profile_retractions (
+    namespace_id    TEXT    NOT NULL,
+    profile_id      TEXT    NOT NULL,
+    number          INTEGER NOT NULL,
+    replacement     INTEGER NOT NULL,
+    reason          TEXT    NOT NULL,
+    retracted_by    TEXT    NOT NULL,
+    retracted_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (namespace_id, profile_id, number),
+    FOREIGN KEY (namespace_id, profile_id, number) REFERENCES profile_revisions (namespace_id, profile_id, number),
+    FOREIGN KEY (namespace_id, profile_id, replacement)
+        REFERENCES profile_revisions (namespace_id, profile_id, number),
+    CHECK (replacement <> number AND reason <> '' AND retracted_by <> '')
+) STRICT;
+
 CREATE TABLE profile_revisions (
     namespace_id  TEXT    NOT NULL,
     profile_id    TEXT    NOT NULL,

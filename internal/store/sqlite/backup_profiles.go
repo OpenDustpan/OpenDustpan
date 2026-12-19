@@ -53,6 +53,13 @@ func sqliteProfileBackupTables() []sqliteBackupTable {
 			columns: []string{backupColNamespaceID, backupColProfileID, "label_key", "label_value"},
 		},
 		{
+			table: "profile_retractions",
+			columns: []string{
+				backupColNamespaceID, backupColProfileID, backupColNumber, "replacement", backupColReason,
+				"retracted_by", "retracted_at_ms",
+			},
+		},
+		{
 			table: "issuer_keys",
 			columns: []string{
 				backupColNamespaceID,

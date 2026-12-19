@@ -101,7 +101,7 @@ func (s *Service) SetTag(
 	}
 
 	if in.Revision > 0 {
-		if routingErr := s.checkTagRouting(ctx, a, p, from.Revision, in.Revision); routingErr != nil {
+		if routingErr := s.checkMoveRouting(ctx, a, p, from.Revision, in.Revision); routingErr != nil {
 			return Profile{}, Tag{}, routingErr
 		}
 	}
@@ -152,11 +152,12 @@ func (s *Service) currentTag(ctx context.Context, p Profile, name TagName) (Tag,
 	return Tag{Name: name, Revision: 0, UpdatedBy: "", UpdatedAt: p.UpdatedAt}, nil
 }
 
-// checkTagRouting refuses a move of a tag from the revision from to the
+// checkMoveRouting refuses a move of a tag from the revision from to the
 // revision to that makes a routing change, unless the caller holds
-// profile:open. A from of 0 compares against an empty document.
-func (s *Service) checkTagRouting(ctx context.Context, a *Actor, p Profile, from, to int) error {
-	after, err := s.revisionDocument(ctx, p, to)
+// profile:open. A from of 0 compares against an empty document. The revision
+// to must not be retracted: ErrInvalid.
+func (s *Service) checkMoveRouting(ctx context.Context, a *Actor, p Profile, from, to int) error {
+	after, err := s.openableDocument(ctx, p, to)
 	if err != nil {
 		return err
 	}
@@ -184,6 +185,28 @@ func (s *Service) checkTagRouting(ctx context.Context, a *Actor, p Profile, from
 	}
 
 	return s.refuse(ctx, a, p, identity.ActionProfileOpen, &RoutingError{Changes: changes})
+}
+
+// openableDocument reads and parses revision number of p, and refuses a
+// retracted revision with ErrInvalid: nobody opens, imports, tags or rolls
+// back to it.
+func (s *Service) openableDocument(ctx context.Context, p Profile, number int) (*Document, error) {
+	r, err := s.store.Revision(ctx, p.Namespace, p.ID, At{Number: number, Tag: ""})
+	if err != nil {
+		return nil, fmt.Errorf("read revision %d of %s: %w", number, p.Name, err)
+	}
+
+	if r.Retracted != nil {
+		return nil, fmt.Errorf("%w: revision %d of %s is retracted: name a revision that is not retracted",
+			ErrInvalid, number, p.Name)
+	}
+
+	doc, err := ParseDocument(r.Document)
+	if err != nil {
+		return nil, fmt.Errorf("stored revision %d of %s: %w", number, p.Name, err)
+	}
+
+	return doc, nil
 }
 
 // revisionDocument reads and parses revision number of p. A revision that

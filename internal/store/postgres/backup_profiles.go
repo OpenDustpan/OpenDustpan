@@ -60,6 +60,14 @@ func pgCopyProfileTables() []pgCopyTable {
 			orderBy: []string{pgColNamespaceID, pgColProfileID, pgColLabelKey},
 		},
 		{
+			table: "profile_retractions",
+			columns: []string{
+				pgColNamespaceID, pgColProfileID, pgColNumber, "replacement", pgColReason, "retracted_by",
+				"retracted_at_ms",
+			},
+			orderBy: []string{pgColNamespaceID, pgColProfileID, pgColNumber},
+		},
+		{
 			table: "issuer_keys",
 			columns: []string{
 				pgColNamespaceID, "id", pgColState, "public_key", "sealed", pgColCreatedAtMs, "activated_at_ms",

@@ -147,6 +147,14 @@ func (s *Service) resolveRead(ctx context.Context, ns namespace.Name, ref refere
 		return readTarget{}, fmt.Errorf("read %s of %s: %w", describeAt(at), p.Name, err)
 	}
 
+	// Defense in depth: a tag never names a retracted revision, so only a
+	// number reaches one; this check stays so that no read of a retracted
+	// revision passes, whatever the store answers for a tag.
+	if rev.Retracted != nil {
+		return readTarget{}, fmt.Errorf("%w: %s %q: revision %d of profile %s is retracted", ErrInvalid, ref.Kind,
+			ref, rev.Number, p.Name)
+	}
+
 	return readTarget{ref: ref, p: p, reads: rev.Reads}, nil
 }
 

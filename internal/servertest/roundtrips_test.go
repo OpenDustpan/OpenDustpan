@@ -2005,7 +2005,7 @@ func restoreModel() costModel {
 			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips +
 			stagedAuditChainTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips -
-			profileReferenceTrips - profileTagTrips - profileLabelTrips,
+			profileReferenceTrips - profileTagTrips - profileLabelTrips - profileRetractionTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2246,6 +2246,13 @@ const profileTagTrips = 2
 // so the table holds no row. It adds 9 round trips, 2 fewer than perTable
 // gives, as for profile_tags. The count does not grow with the units.
 const profileLabelTrips = 2
+
+// profileRetractionTrips is the change in the fixed part for
+// profile_retractions, the table of the retracted revisions. No revision of
+// this test is retracted, so the table holds no row. It adds 9 round trips, 2
+// fewer than perTable gives, as for profile_tags. The count does not grow with
+// the units.
+const profileRetractionTrips = 2
 
 // sessionKeyTableTrips is the change in the fixed part for session_keys, the
 // table of the session key ring. A backup holds none of its rows, and the

@@ -10418,6 +10418,33 @@ func (q *Queries) GetProfileOpenSession(ctx context.Context, arg GetProfileOpenS
 	return i, err
 }
 
+const getProfileRetraction = `-- name: GetProfileRetraction :one
+SELECT namespace_id, profile_id, number, replacement, reason, retracted_by, retracted_at_ms
+FROM profile_retractions
+WHERE namespace_id = ?1 AND profile_id = ?2 AND number = ?3
+`
+
+type GetProfileRetractionParams struct {
+	NamespaceID string
+	ProfileID   string
+	Number      int64
+}
+
+func (q *Queries) GetProfileRetraction(ctx context.Context, arg GetProfileRetractionParams) (ProfileRetraction, error) {
+	row := q.db.QueryRowContext(ctx, getProfileRetraction, arg.NamespaceID, arg.ProfileID, arg.Number)
+	var i ProfileRetraction
+	err := row.Scan(
+		&i.NamespaceID,
+		&i.ProfileID,
+		&i.Number,
+		&i.Replacement,
+		&i.Reason,
+		&i.RetractedBy,
+		&i.RetractedAtMs,
+	)
+	return i, err
+}
+
 const getProfileRevision = `-- name: GetProfileRevision :one
 SELECT namespace_id, profile_id, number, document, document_sha256, author, created_at_ms, reason
 FROM profile_revisions
@@ -15167,6 +15194,38 @@ func (q *Queries) InsertProfileReference(ctx context.Context, arg InsertProfileR
 		arg.ProfileID,
 		arg.Number,
 		arg.TargetID,
+	)
+	return err
+}
+
+const insertProfileRetraction = `-- name: InsertProfileRetraction :exec
+INSERT INTO profile_retractions (
+    namespace_id, profile_id, number, replacement, reason, retracted_by, retracted_at_ms
+) VALUES (
+    ?1, ?2, ?3, ?4, ?5,
+    ?6, ?7
+)
+`
+
+type InsertProfileRetractionParams struct {
+	NamespaceID   string
+	ProfileID     string
+	Number        int64
+	Replacement   int64
+	Reason        string
+	RetractedBy   string
+	RetractedAtMs int64
+}
+
+func (q *Queries) InsertProfileRetraction(ctx context.Context, arg InsertProfileRetractionParams) error {
+	_, err := q.db.ExecContext(ctx, insertProfileRetraction,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.Number,
+		arg.Replacement,
+		arg.Reason,
+		arg.RetractedBy,
+		arg.RetractedAtMs,
 	)
 	return err
 }
@@ -21778,6 +21837,50 @@ func (q *Queries) ListProfileReferrers(ctx context.Context, arg ListProfileRefer
 	for rows.Next() {
 		var i ListProfileReferrersRow
 		if err := rows.Scan(&i.ID, &i.Name, &i.Latest); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProfileRetractions = `-- name: ListProfileRetractions :many
+SELECT namespace_id, profile_id, number, replacement, reason, retracted_by, retracted_at_ms
+FROM profile_retractions
+WHERE namespace_id = ?1 AND profile_id = ?2
+ORDER BY number
+`
+
+type ListProfileRetractionsParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The retractions of a profile, in revision order.
+func (q *Queries) ListProfileRetractions(ctx context.Context, arg ListProfileRetractionsParams) ([]ProfileRetraction, error) {
+	rows, err := q.db.QueryContext(ctx, listProfileRetractions, arg.NamespaceID, arg.ProfileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProfileRetraction
+	for rows.Next() {
+		var i ProfileRetraction
+		if err := rows.Scan(
+			&i.NamespaceID,
+			&i.ProfileID,
+			&i.Number,
+			&i.Replacement,
+			&i.Reason,
+			&i.RetractedBy,
+			&i.RetractedAtMs,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
