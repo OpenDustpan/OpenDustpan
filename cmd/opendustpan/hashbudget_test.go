@@ -1,8 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 // TestServeChecksThePasswordHashBudget sends each hostile value of
@@ -53,6 +58,52 @@ func TestServeChecksThePasswordHashBudget(t *testing.T) {
 
 		if err != nil || f.passwordHashBudget != tc.want {
 			t.Errorf("check with %q = %v, budget %d, want nil and %d", tc.value, err, f.passwordHashBudget, tc.want)
+		}
+	}
+}
+
+// TestServeRefusesAPasswordHashBudgetFromEachSource starts serve with a
+// hostile budget from the variable and from the configuration file. serve
+// stops with the error that names the flag before it opens the store, so a
+// value out of range has no path into the server through a source that is
+// not the flag. It fails when the check is removed.
+//
+//nolint:paralleltest // serve reads process environment, so this test sets it and runs its cases in order.
+func TestServeRefusesAPasswordHashBudgetFromEachSource(t *testing.T) {
+	database := "sqlite:" + filepath.Join(t.TempDir(), "dustpan.db")
+
+	// The deadline ends a serve that starts by mistake, so a removed check
+	// fails the test and does not stop it.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	for _, value := range []string{"65535", "0", "-1", "4294967296"} {
+		setServeEnv(t, testKeyBase64())
+		t.Setenv("DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB", value)
+
+		err := serve(ctx, []string{"--database", database, "--listen", "127.0.0.1:0"}, os.Stderr)
+		if !errors.Is(err, errHashBudget) {
+			t.Errorf("serve with the variable %q = %v, want errHashBudget", value, err)
+		}
+
+		if err := os.Unsetenv("DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB"); err != nil {
+			t.Fatalf("unset the variable: %v", err)
+		}
+
+		// The file refuses a negative number by its type before the check.
+		if strings.HasPrefix(value, "-") {
+			continue
+		}
+
+		// serve takes the key from the environment, so each start sets it again.
+		setServeEnv(t, testKeyBase64())
+
+		config := writeConfig(t, "password.hashMemoryBudgetKiB: "+value+"\n")
+
+		err = serve(ctx, []string{"--config", config, "--database", database, "--listen", "127.0.0.1:0"},
+			os.Stderr)
+		if !errors.Is(err, errHashBudget) {
+			t.Errorf("serve with the file key %q = %v, want errHashBudget", value, err)
 		}
 	}
 }

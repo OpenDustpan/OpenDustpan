@@ -141,6 +141,37 @@ func TestTLSVersionKeysAreStaticAndShowTheirSource(t *testing.T) {
 		staticWant{setting.SourceEnv, "ldap.corp.example:636", "DUSTPAN_TLS12_DESTINATIONS"})
 }
 
+// TestPasswordHashBudgetIsStaticAndShowsItsValue proves that the memory budget
+// of the password hashes is a static whole number: the database layer does
+// not hold it, so a write through the API is refused with ErrStaticOnly. The
+// resource shows the default, and a variable gives the effective value and its
+// source.
+func TestPasswordHashBudgetIsStaticAndShowsItsValue(t *testing.T) {
+	t.Parallel()
+
+	const key = "password.hashMemoryBudgetKiB"
+
+	registry, err := setting.NewRegistry(cli.SettingDeclarations())
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+
+	d, ok := registry.Lookup(setting.LevelInstallation, key)
+	if !ok || d.Database || d.Kind != setting.KindInt || d.Default != "81920" || d.Apply != setting.ApplyRestart {
+		t.Fatalf("declaration = %+v, %v; want a static whole number, 81920 by default, applied at the restart", d, ok)
+	}
+
+	resolved, err := cli.Resolve(serveFlagSet(t), cli.ServeSettings(), mapLookup(map[string]string{
+		"DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB": "131072",
+	}), cli.ConfigFile{})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	checkStatic(t, cli.NewStaticLayer(resolved), key,
+		staticWant{setting.SourceEnv, "131072", "DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB"})
+}
+
 // TestIPAllowlistsFlagIsTheStaticLockOfTheSwitch proves that the flag
 // --ip-allowlists is the static lock of the switch of the IP allowlists: its
 // file key is the key of the setting, a value that a variable gives locks the

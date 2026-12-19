@@ -1972,8 +1972,6 @@ func parseRetention(s string) (time.Duration, error) {
 	return d, nil
 }
 
-// checkSizeFlags rejects a negative large-body limit. Zero means the default,
-// so only negative values fail.
 // checkLimits refuses a size limit, a count or a password hash budget out of
 // its range. It keeps the checked hash budget in f.passwordHashBudget.
 func (f *serveFlags) checkLimits() error {
@@ -2021,6 +2019,8 @@ func hashBudgetOf(kib int64) (uint32, error) {
 	return uint32(kib), nil
 }
 
+// checkSizeFlags rejects a negative large-body limit. Zero means the default,
+// so only negative values fail.
 func checkSizeFlags(limits []int64) error {
 	for _, n := range limits {
 		if n < 0 {
