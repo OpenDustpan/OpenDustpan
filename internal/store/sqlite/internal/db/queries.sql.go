@@ -1977,6 +1977,25 @@ func (q *Queries) CountPrincipalsWithSubjectPrefix(ctx context.Context, prefix i
 	return count, err
 }
 
+const countProfileTags = `-- name: CountProfileTags :one
+SELECT COUNT(*)
+FROM profile_tags
+WHERE namespace_id = ?1 AND profile_id = ?2
+`
+
+type CountProfileTagsParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The number of tags of a profile. latest is not a row.
+func (q *Queries) CountProfileTags(ctx context.Context, arg CountProfileTagsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countProfileTags, arg.NamespaceID, arg.ProfileID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countPurgedImport = `-- name: CountPurgedImport :one
 SELECT COUNT(*)
 FROM imports_purged
@@ -5077,6 +5096,34 @@ func (q *Queries) DeleteProfileOpenSession(ctx context.Context, arg DeleteProfil
 		arg.ID,
 		arg.OwnerKind,
 		arg.OwnerID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteProfileTag = `-- name: DeleteProfileTag :execrows
+DELETE FROM profile_tags
+WHERE namespace_id = ?1 AND profile_id = ?2 AND name = ?3
+  AND number = ?4
+`
+
+type DeleteProfileTagParams struct {
+	NamespaceID string
+	ProfileID   string
+	Name        string
+	Number      int64
+}
+
+// Deletes a tag that names the revision number. It changes no row when the tag
+// names another revision or does not exist.
+func (q *Queries) DeleteProfileTag(ctx context.Context, arg DeleteProfileTagParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteProfileTag,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.Name,
+		arg.Number,
 	)
 	if err != nil {
 		return 0, err
@@ -10343,6 +10390,32 @@ func (q *Queries) GetProfileRevision(ctx context.Context, arg GetProfileRevision
 	return i, err
 }
 
+const getProfileTag = `-- name: GetProfileTag :one
+SELECT namespace_id, profile_id, name, number, updated_by, updated_at_ms
+FROM profile_tags
+WHERE namespace_id = ?1 AND profile_id = ?2 AND name = ?3
+`
+
+type GetProfileTagParams struct {
+	NamespaceID string
+	ProfileID   string
+	Name        string
+}
+
+func (q *Queries) GetProfileTag(ctx context.Context, arg GetProfileTagParams) (ProfileTag, error) {
+	row := q.db.QueryRowContext(ctx, getProfileTag, arg.NamespaceID, arg.ProfileID, arg.Name)
+	var i ProfileTag
+	err := row.Scan(
+		&i.NamespaceID,
+		&i.ProfileID,
+		&i.Name,
+		&i.Number,
+		&i.UpdatedBy,
+		&i.UpdatedAtMs,
+	)
+	return i, err
+}
+
 const getProxyRuleSet = `-- name: GetProxyRuleSet :one
 SELECT p.document, p.digest, p.version, p.updated_at_ms
 FROM proxy_rule_sets AS p
@@ -15028,6 +15101,35 @@ func (q *Queries) InsertProfileRevision(ctx context.Context, arg InsertProfileRe
 		arg.Author,
 		arg.CreatedAtMs,
 		arg.Reason,
+	)
+	return err
+}
+
+const insertProfileTag = `-- name: InsertProfileTag :exec
+INSERT INTO profile_tags (namespace_id, profile_id, name, number, updated_by, updated_at_ms)
+VALUES (
+    ?1, ?2, ?3, ?4, ?5,
+    ?6
+)
+`
+
+type InsertProfileTagParams struct {
+	NamespaceID string
+	ProfileID   string
+	Name        string
+	Number      int64
+	UpdatedBy   string
+	UpdatedAtMs int64
+}
+
+func (q *Queries) InsertProfileTag(ctx context.Context, arg InsertProfileTagParams) error {
+	_, err := q.db.ExecContext(ctx, insertProfileTag,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.Name,
+		arg.Number,
+		arg.UpdatedBy,
+		arg.UpdatedAtMs,
 	)
 	return err
 }
@@ -21504,6 +21606,49 @@ func (q *Queries) ListProfileRevisions(ctx context.Context, arg ListProfileRevis
 	return items, nil
 }
 
+const listProfileTags = `-- name: ListProfileTags :many
+SELECT namespace_id, profile_id, name, number, updated_by, updated_at_ms
+FROM profile_tags
+WHERE namespace_id = ?1 AND profile_id = ?2
+ORDER BY name
+`
+
+type ListProfileTagsParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The tags of a profile, ordered by name.
+func (q *Queries) ListProfileTags(ctx context.Context, arg ListProfileTagsParams) ([]ProfileTag, error) {
+	rows, err := q.db.QueryContext(ctx, listProfileTags, arg.NamespaceID, arg.ProfileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProfileTag
+	for rows.Next() {
+		var i ProfileTag
+		if err := rows.Scan(
+			&i.NamespaceID,
+			&i.ProfileID,
+			&i.Name,
+			&i.Number,
+			&i.UpdatedBy,
+			&i.UpdatedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listQuotaReservationKeys = `-- name: ListQuotaReservationKeys :many
 SELECT blueprint, kind, scope
 FROM quota_reservation_keys
@@ -24738,6 +24883,41 @@ func (q *Queries) MoveProfileLatest(ctx context.Context, arg MoveProfileLatestPa
 		arg.UpdatedAtMs,
 		arg.NamespaceID,
 		arg.ID,
+		arg.Base,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const moveProfileTag = `-- name: MoveProfileTag :execrows
+UPDATE profile_tags
+SET number = ?1, updated_by = ?2, updated_at_ms = ?3
+WHERE namespace_id = ?4 AND profile_id = ?5 AND name = ?6
+  AND number = ?7
+`
+
+type MoveProfileTagParams struct {
+	Next        int64
+	UpdatedBy   string
+	UpdatedAtMs int64
+	NamespaceID string
+	ProfileID   string
+	Name        string
+	Base        int64
+}
+
+// Moves a tag from the revision base to the revision next. It changes no row
+// when the tag names another revision or does not exist.
+func (q *Queries) MoveProfileTag(ctx context.Context, arg MoveProfileTagParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, moveProfileTag,
+		arg.Next,
+		arg.UpdatedBy,
+		arg.UpdatedAtMs,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.Name,
 		arg.Base,
 	)
 	if err != nil {

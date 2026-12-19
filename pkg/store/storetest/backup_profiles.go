@@ -22,7 +22,7 @@ type ProfileSeeder interface {
 
 // profileTables returns the profile tables in backup.Tables.
 func profileTables() []string {
-	return []string{"profiles", "profile_revisions", "profile_references"}
+	return []string{"profiles", "profile_revisions", "profile_references", "profile_tags"}
 }
 
 // seededProfiles names what seedBackupProfiles wrote.
@@ -80,6 +80,17 @@ func seedBackupProfiles(t *testing.T, s BackupStore, acme namespace.Namespace) *
 		t.Fatalf("save profile %s: %v", seeded.kept, err)
 	}
 
+	// A tag names the first revision, so the round trip carries a tag that
+	// is not latest.
+	stable := profile.TagMove{
+		Namespace: acme.Name, Profile: keptID, Name: "stable", From: 0, To: 1, By: "alice", At: now(),
+	}
+
+	err = store.SetTag(ctx, stable, acme.Fence(), []audit.Entry{lifecycleEntry(acme.Name, "profile:write")})
+	if err != nil {
+		t.Fatalf("tag profile %s: %v", seeded.kept, err)
+	}
+
 	gone := profile.Anchor{Namespace: acme.Name, ID: seeded.id[seeded.gone], Latest: 0}
 	err = store.Delete(ctx, gone, acme.Fence(), []audit.Entry{lifecycleEntry(acme.Name, "profile:manage")})
 	if err != nil {
@@ -107,7 +118,7 @@ func checkProfileRowCounts(t *testing.T, s BackupStore, sum backup.Summary) {
 		return
 	}
 
-	want := map[string]int64{"profiles": 2, "profile_revisions": 3, "profile_references": 1}
+	want := map[string]int64{"profiles": 2, "profile_revisions": 3, "profile_references": 1, "profile_tags": 1}
 	for _, table := range profileTables() {
 		if got := sum.RowCounts[table]; got != want[table] {
 			t.Errorf("exported rows of %q = %d, want %d", table, got, want[table])
@@ -145,6 +156,11 @@ func checkRestoredProfiles(t *testing.T, dst RestoreStore, acme namespace.Namesp
 	}
 
 	checkRestoredReads(t, store, acme, kept.ID, seeded)
+
+	tagged, err := store.Revision(ctx, acme.Name, kept.ID, profile.At{Number: 0, Tag: "stable"})
+	if err != nil || tagged.Number != 1 {
+		t.Errorf("restored tag stable = revision %d, %v, want 1", tagged.Number, err)
+	}
 }
 
 // checkRestoredReads checks that revision 2 of the kept profile still reads

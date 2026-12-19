@@ -306,9 +306,8 @@ func (p *Profiles) Revision(
 	id profile.ID,
 	at profile.At,
 ) (profile.Revision, error) {
-	number := at.Number
-	if number < 0 {
-		return profile.Revision{}, fmt.Errorf("%w: revision number %d", profile.ErrInvalid, number)
+	if err := at.Check(); err != nil {
+		return profile.Revision{}, err
 	}
 
 	p.store.mu.RLock()
@@ -327,8 +326,9 @@ func (p *Profiles) Revision(
 			return err
 		}
 
-		if number == 0 {
-			number = int(row.Latest)
+		number, err := revisionNumber(ctx, q, row, at)
+		if err != nil {
+			return err
 		}
 
 		got, err := q.GetProfileRevision(ctx, db.GetProfileRevisionParams{

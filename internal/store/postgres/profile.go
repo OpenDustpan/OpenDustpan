@@ -314,9 +314,8 @@ func (p *Profiles) Revision(
 	id profile.ID,
 	at profile.At,
 ) (profile.Revision, error) {
-	number := at.Number
-	if number < 0 {
-		return profile.Revision{}, fmt.Errorf("%w: revision number %d", profile.ErrInvalid, number)
+	if err := at.Check(); err != nil {
+		return profile.Revision{}, err
 	}
 
 	var rev profile.Revision
@@ -336,8 +335,9 @@ func (p *Profiles) Revision(
 			(*hook)()
 		}
 
-		if number == 0 {
-			number = int(row.Latest)
+		number, err := revisionNumber(ctx, q, row, at)
+		if err != nil {
+			return err
 		}
 
 		got, err := q.GetProfileRevision(ctx, db.GetProfileRevisionParams{
