@@ -2968,7 +2968,7 @@ func (*pkg/profile.Service).List(ctx context.Context, a *pkg/profile.Actor, q pk
 func (*pkg/profile.Service).ListDeleted(ctx context.Context, a *pkg/profile.Actor, q pkg/profile.DeletedFilter) (pkg/profile.DeletedPage, error)
 func (*pkg/profile.Service).Locate(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, action pkg/identity.Action) (pkg/profile.Profile, error)
 func (*pkg/profile.Service).Open(ctx context.Context, a *pkg/profile.Actor, in pkg/profile.OpenInput) (pkg/profile.Opened, error)
-func (*pkg/profile.Service).Purge(ctx context.Context, by *pkg/profile.Actor) (purged []pkg/profile.Deleted, denied []pkg/profile.Deleted, err error)
+func (*pkg/profile.Service).Purge(ctx context.Context, by *pkg/profile.Actor) ([]pkg/profile.Deleted, error)
 func (*pkg/profile.Service).Read(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, o pkg/profile.ReadOptions) (pkg/profile.View, error)
 func (*pkg/profile.Service).ReadSession(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, id string, paths []string) (pkg/profile.SessionData, error)
 func (*pkg/profile.Service).Restore(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, id pkg/profile.ID, reason string) (pkg/profile.Profile, error)
