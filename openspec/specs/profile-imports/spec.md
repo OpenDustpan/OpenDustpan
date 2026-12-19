@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change profile-import-checks. Update Purpose after archive.
+A save checks each read of another profile: the import or `profiles[...]` names a live profile and revision, needs `profile:open` when it is new, and makes no cycle and no chain deeper than 16 levels. The store keeps the reads of each revision as profile IDs and answers the referrers of a profile.
 
 ## Requirements
 
