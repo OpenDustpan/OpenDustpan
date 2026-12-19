@@ -244,7 +244,6 @@ func CoverageAllowlist() []AllowEntry {
 		ldapSignInAllowEntries(),
 		devAllowEntries(),
 		signInProviderAllowEntries(),
-		ipAllowlistAllowEntries(),
 		approvalRuleAllowEntries(),
 		gateObjectAllowEntries(),
 		delegationAllowEntries(),

@@ -60,8 +60,8 @@ func callerOperationLabels() map[string]apidesc.Label {
 			On(apidesc.KindCaller).
 			WithQuery(page("grants")...).
 			WithBodies(apidesc.NoBody, apidesc.Typed[callerGrantsResponse](
-				"ListOwnGrantsResponse", apidesc.Named[reviewRowResponse]("OwnGrant"),
-				apidesc.Named[reviewViaResponse]("OwnGrantVia"),
+				"ListOwnGrantsResponse", apidesc.Named[reviewRowResponse]("AccessReviewRow"),
+				apidesc.Named[reviewViaResponse]("AccessReviewVia"),
 			)),
 		apidesc.Pattern(http.MethodGet, ownTokensPath): apidesc.Name("listOwnTokens", tagCaller).
 			On(apidesc.KindCaller).

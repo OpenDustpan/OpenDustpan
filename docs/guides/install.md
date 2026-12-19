@@ -78,6 +78,34 @@ A loopback address, for example `127.0.0.1:8080`, needs none of these.
 `opendustpan doctor` fails its listen address check in the same case. `dev`
 logs a warning and serves.
 
+## Database connection and TLS
+
+With a PostgreSQL database, `serve` starts only when each host of the
+`--database` URL uses `sslmode=verify-full`. This mode checks the
+certificate chain and the host name of the database. A database with a
+certificate from a public CA needs nothing more. For a private CA, add
+`sslrootcert=<file>` with the CA certificate in PEM:
+
+```text
+postgres://opendustpan@db.example:5432/opendustpan?sslmode=verify-full&sslrootcert=/etc/opendustpan/db-ca.pem
+```
+
+With another mode, `serve` stops before it opens the database:
+
+```text
+opendustpan: check --database: the database URL uses sslmode require for host db.example:5432, which does not verify the server. Set sslmode=verify-full in the database URL, with sslrootcert=<file> for a private CA. To accept a connection without verified TLS, set --allow-insecure-database (DUSTPAN_ALLOW_INSECURE_DATABASE).
+```
+
+For a local test database with no TLS, set `sslmode=disable` and
+`--allow-insecure-database` (`DUSTPAN_ALLOW_INSECURE_DATABASE`). The setting
+also accepts `sslmode=verify-ca`, `sslmode=require` and a Unix socket. The
+server then logs a warning at each start, and the setting
+`database.postgres.tlsMode` of the settings API shows the mode. `serve`
+never accepts `sslmode=allow`, `sslmode=prefer` or a URL with no `sslmode`,
+also with the setting: these modes can fall back to plain text. `opendustpan
+doctor` runs the same check before the first start. See
+[TLS versions](../reference/tls.md#postgresql-transport).
+
 ## Install with Helm
 
 Make the three Secrets first. The chart refuses an install without all

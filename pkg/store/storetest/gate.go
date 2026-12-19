@@ -90,6 +90,13 @@ func RunGate(t *testing.T, newStore GateFactory) {
 			kindHarness(newStore, installation.KindDev))
 	})
 
+	// The store of each dialect keeps the break-glass passes too: the suite
+	// fails when the store does not implement gate.BreakGlassStore.
+	t.Run("break-glass passes", func(t *testing.T) {
+		t.Parallel()
+		gatetest.RunBreakGlassStore(t, newHarness)
+	})
+
 	t.Run("every field of every kind is stored", func(t *testing.T) {
 		t.Parallel()
 		testGateFields(t, newStore(t))
@@ -613,11 +620,12 @@ func (d gateDomain) Entries(ctx context.Context, ns namespace.Name) ([]audit.Ent
 
 	// The listing is newest first, and the cases count the entries of the gate
 	// store only: the setup writes of collections and units are in the same
-	// chain, so drop them and return the rest oldest first.
+	// chain, so drop them and return the rest oldest first. The break-glass
+	// passes are part of the gate store.
 	var kept []audit.Entry
 
 	for i := range slices.Backward(out) {
-		if strings.HasSuffix(out[i].Action, "manage-gates") {
+		if strings.HasSuffix(out[i].Action, "manage-gates") || out[i].Action == gate.BreakGateErrorAction {
 			kept = append(kept, out[i])
 		}
 	}

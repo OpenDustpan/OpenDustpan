@@ -231,7 +231,7 @@ func testWorkerChangedLiveBlob(t *testing.T, newStore RestoreFactory) {
 
 	id := r.start(t, a, false, true)
 	aDone := runAsync(t, a, gate)
-	waitReached(t, gate, aDone)
+	r.waitReached(t, gate, aDone)
 
 	// The backup before the restore found the live key whole. The key then
 	// holds other bytes, as live data that is newer than the backup does.

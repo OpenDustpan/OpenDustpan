@@ -226,7 +226,7 @@ func operatorReadsSettings(ctx context.Context, t *testing.T, env *e2e.Env, prin
 func reviewShowsGrant(ctx context.Context, t *testing.T, env *e2e.Env, principalID string) {
 	t.Helper()
 
-	rows := reviewOf(ctx, t, env, "/api/server/access-review", url.Values{})
+	rows := reviewOf(ctx, t, env, "/api/dustpan/v1/access-review", url.Values{})
 
 	found := slices.ContainsFunc(rows, func(r e2eReviewRow) bool {
 		return r.Subject == "principal:"+principalID && r.Role == "viewer" && r.Object == "@server"
