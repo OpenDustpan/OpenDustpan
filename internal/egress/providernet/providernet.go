@@ -1,10 +1,10 @@
 // Package providernet holds the installation settings of the outbound calls
 // of profile providers: the private networks that a provider can reach, for
 // each namespace, and the extra certificate authorities that each provider
-// call trusts. It also holds the read of both that fails closed. The rules of
-// the networks are in package egress, so that each connection check applies
-// them; this package holds the settings so that the packages that link
-// egress do not link the settings service.
+// call trusts. It holds the rules of the networks that each connection check
+// applies, and the read of both settings that fails closed. It is apart from
+// package egress so that the packages that link egress link neither the
+// settings service nor the namespace package.
 package providernet
 
 import (
@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"slices"
 
-	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -62,7 +61,7 @@ func SettingDeclarations() []setting.Declaration {
 			Key: SettingNetworks, Level: setting.LevelInstallation, Kind: setting.KindString, Default: "",
 			Secret: false, Database: true, StaticCredentialHost: false, Apply: setting.ApplyLive,
 			Check: func(value string) error {
-				if err := egress.CheckProviderNetworks(value); err != nil {
+				if err := CheckNetworks(value); err != nil {
 					return fmt.Errorf("check: %w", err)
 				}
 
@@ -70,7 +69,7 @@ func SettingDeclarations() []setting.Declaration {
 			},
 			// Fail closed: a value that does not parse counts as a wider
 			// list.
-			ReducesSecurity: egress.ProviderNetworksWiden,
+			ReducesSecurity: Widen,
 			Doc: "The private destinations that a profile provider can reach: entries joined with a semicolon, " +
 				"each a CIDR range or a host:port, then = and the namespace IDs joined with a comma, or * " +
 				"for each namespace. Loopback and link-local addresses stay refused.",
@@ -197,7 +196,7 @@ var _ Read = (*setting.Service)(nil)
 // Config is what a provider call reads from the settings.
 type Config struct {
 	// Networks is the value of the provider networks, which
-	// egress.CheckProviderDial reads. An empty value opens no private
+	// CheckDial reads. An empty value opens no private
 	// destination.
 	Networks string
 	// CACertificates are the certificate authorities that a call trusts in
@@ -237,7 +236,7 @@ func ReadConfig(ctx context.Context, read Read) (Config, error) {
 	// Defense in depth: the settings service checks a value when a person
 	// saves it. These parses stay so that a value from the static layer, a
 	// restored backup or another version cannot open more.
-	if checkErr := egress.CheckProviderNetworks(networks.Value); checkErr != nil {
+	if checkErr := CheckNetworks(networks.Value); checkErr != nil {
 		return closed, fmt.Errorf("parse %s: %w", SettingNetworks, checkErr)
 	}
 

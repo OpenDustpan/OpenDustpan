@@ -2217,7 +2217,7 @@ func (f *serveFlags) checkEgressFlags() error {
 // settings that does not parse. The message names the flag and never holds
 // the value.
 func checkProviderSettings(networks, cas string) error {
-	if err := egress.CheckProviderNetworks(networks); err != nil {
+	if err := providernet.CheckNetworks(networks); err != nil {
 		return fmt.Errorf("invalid --profile-provider-networks: %w", err)
 	}
 

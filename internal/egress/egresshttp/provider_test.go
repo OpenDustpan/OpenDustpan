@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/egress/egresshttp"
+	"opendustpan.org/opendustpan/internal/egress/providernet"
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
@@ -21,7 +22,7 @@ func providerNetworks(t *testing.T) string {
 	t.Helper()
 
 	const n = "vault.internal:8200=ns-team;10.30.0.0/16=ns-team"
-	if err := egress.CheckProviderNetworks(n); err != nil {
+	if err := providernet.CheckNetworks(n); err != nil {
 		t.Fatalf("CheckProviderNetworks: %v", err)
 	}
 

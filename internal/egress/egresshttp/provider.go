@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 
+	"opendustpan.org/opendustpan/internal/egress/providernet"
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -28,7 +29,7 @@ func ProviderControl(
 	host string,
 ) func(string, string, syscall.RawConn) error {
 	return func(network, address string, _ syscall.RawConn) error {
-		if err := egress.CheckProviderDial(n, ns, host, network, address); err != nil {
+		if err := providernet.CheckDial(n, ns, host, network, address); err != nil {
 			return fmt.Errorf("%w: %w", ErrDialRefused, err)
 		}
 
@@ -56,7 +57,7 @@ func ProviderClient(
 	// Defense in depth: each dial parses n again and refuses a value that
 	// does not parse. This check stays so that a client with such a value is
 	// never made.
-	if err := egress.CheckProviderNetworks(n); err != nil {
+	if err := providernet.CheckNetworks(n); err != nil {
 		return nil, fmt.Errorf("%w: %w", egress.ErrRefused, err)
 	}
 
@@ -244,7 +245,7 @@ func (p providerURL) check(u *url.URL) error {
 	// Defense in depth: the dial guard checks the address of the connection
 	// too. This check stays so that a URL with an address that the rules
 	// refuse never reaches the transport.
-	if err := egress.CheckProviderDial(p.networks, p.ns, host, "tcp", net.JoinHostPort(a.String(), port)); err != nil {
+	if err := providernet.CheckDial(p.networks, p.ns, host, "tcp", net.JoinHostPort(a.String(), port)); err != nil {
 		return fmt.Errorf("check URL: %w", err)
 	}
 

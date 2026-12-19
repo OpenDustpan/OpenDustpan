@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/egress/providernet"
-	"opendustpan.org/opendustpan/pkg/egress"
 )
 
 // TestCheckProviderSettings proves that a static value of the profile
@@ -23,9 +22,9 @@ func TestCheckProviderSettings(t *testing.T) {
 	}{
 		{nil, "empty", "", ""},
 		{nil, "listed host", "vault.internal:8200=ns-team", ""},
-		{egress.ErrProviderNetwork, "loopback", "127.0.0.1:8200=*", ""},
-		{egress.ErrProviderNetwork, "link-local range", "169.254.0.0/16=*", ""},
-		{egress.ErrProviderNetwork, "every address", "0.0.0.0/0=*", ""},
+		{providernet.ErrNetwork, "loopback", "127.0.0.1:8200=*", ""},
+		{providernet.ErrNetwork, "link-local range", "169.254.0.0/16=*", ""},
+		{providernet.ErrNetwork, "every address", "0.0.0.0/0=*", ""},
 		{providernet.ErrCACertificates, "not a bundle", "", "secret-marker"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

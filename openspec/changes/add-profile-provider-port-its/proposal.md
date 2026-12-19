@@ -121,7 +121,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Changed by: ADR 364 extends decision 4. Chain to the end: ADR 364.
 - Current rule: this ADR, with ADR 364.
 - Quote: "Any other package moves to `internal/`."
-- Effect: a new exported type in `pkg/` must be reachable from the SDK entry, and a new package in `pkg/` must be part of the SDK. So `pkg/egress` holds the rules of the networks as functions over the setting value, and the settings declarations and the CA bundle parse live in `internal/egress/providernet`. ADR 206 Consequences ("`pkg/egress` gets the setting of decision 6, and a test for each class of address") still holds: the rules and their tests are in `pkg/egress`.
+- Effect: a new package in `pkg/` must be part of the SDK, and the job proxy core links only `pkg/egress` of this module (`pkg/jobproxy/deps_test.go`), so `pkg/egress` cannot import `pkg/namespace`. The rules of the networks, the CA bundle parse and the settings declarations therefore live in `internal/egress/providernet`, and use the checks of `pkg/egress` (`CheckAllowedRange`, `CheckAddr`, `CheckURL`). ADR 206 Consequences says "`pkg/egress` gets the setting of decision 6"; that line is a consequence, not a decision, and ADR 272 is the later rule for the package layout.
 - Conflict: none.
 
 **ADR 385: A fresh step is opt-in** (owner-tagged: decisions 1, 2, 3).

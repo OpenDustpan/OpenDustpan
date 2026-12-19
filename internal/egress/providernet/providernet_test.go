@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/egress/providernet"
-	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -270,7 +269,7 @@ func TestReadConfigFailsClosed(t *testing.T) {
 			}
 
 			if cfg.CACertificates != nil ||
-				egress.CheckProviderDial(cfg.Networks, "ns-team", "vault.internal", "tcp", "10.1.2.3:8200") == nil {
+				providernet.CheckDial(cfg.Networks, "ns-team", "vault.internal", "tcp", "10.1.2.3:8200") == nil {
 				t.Error("a failed read opened a private destination or trusts a CA")
 			}
 		})

@@ -1,4 +1,4 @@
-package egress_test
+package providernet_test
 
 import (
 	"errors"
@@ -6,15 +6,16 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/egress/providernet"
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-func TestCheckProviderNetworksRefusals(t *testing.T) {
+func TestCheckNetworksRefusals(t *testing.T) {
 	t.Parallel()
 
-	many := strings.TrimSuffix(strings.Repeat("10.0.0.0/8=*;", egress.MaxProviderNetworks+1), ";")
-	namespaces := make([]string, egress.MaxProviderNetworkNamespaces+1)
+	many := strings.TrimSuffix(strings.Repeat("10.0.0.0/8=*;", providernet.MaxEntries+1), ";")
+	namespaces := make([]string, providernet.MaxEntryNamespaces+1)
 
 	for i := range namespaces {
 		namespaces[i] = fmt.Sprintf("ns-n%d", i)
@@ -69,9 +70,9 @@ func TestCheckProviderNetworksRefusals(t *testing.T) {
 		t.Run(value[:min(len(value), 40)], func(t *testing.T) {
 			t.Parallel()
 
-			err := egress.CheckProviderNetworks(value)
-			if !errors.Is(err, egress.ErrProviderNetwork) {
-				t.Fatalf("ParseProviderNetworks(%q) = %v, want ErrProviderNetwork", value, err)
+			err := providernet.CheckNetworks(value)
+			if !errors.Is(err, providernet.ErrNetwork) {
+				t.Fatalf("ParseProviderNetworks(%q) = %v, want ErrNetwork", value, err)
 			}
 
 			if strings.Contains(err.Error(), "vault") || strings.Contains(err.Error(), "ns-a") {
@@ -81,7 +82,7 @@ func TestCheckProviderNetworksRefusals(t *testing.T) {
 	}
 }
 
-func TestCheckProviderNetworksAccepts(t *testing.T) {
+func TestCheckNetworksAccepts(t *testing.T) {
 	t.Parallel()
 
 	for _, value := range []string{
@@ -94,20 +95,20 @@ func TestCheckProviderNetworksAccepts(t *testing.T) {
 		"10.0.0.5:443=ns-team",
 		"fd00:ec2::/32=*",
 	} {
-		if err := egress.CheckProviderNetworks(value); err != nil {
+		if err := providernet.CheckNetworks(value); err != nil {
 			t.Errorf("ParseProviderNetworks(%q) = %v", value, err)
 		}
 	}
 }
 
-func TestCheckProviderDial(t *testing.T) {
+func TestCheckDial(t *testing.T) {
 	t.Parallel()
 
 	const networks = "vault.internal:8200=ns-team;10.30.0.0/16=ns-team,ns-ops;[fd00::5]:8200=*;" +
 		"10.40.0.5:443=*;fd00:ec2::/32=*;100.64.0.0/16=*"
 
-	if err := egress.CheckProviderNetworks(networks); err != nil {
-		t.Fatalf("CheckProviderNetworks: %v", err)
+	if err := providernet.CheckNetworks(networks); err != nil {
+		t.Fatalf("CheckNetworks: %v", err)
 	}
 
 	const (
@@ -158,9 +159,9 @@ func TestCheckProviderDial(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			err := egress.CheckProviderDial(networks, tc.ns, tc.host, tc.network, tc.address)
+			err := providernet.CheckDial(networks, tc.ns, tc.host, tc.network, tc.address)
 			if !errors.Is(err, tc.want) || (tc.want == nil) != (err == nil) {
-				t.Fatalf("CheckProviderDial = %v, want %v", err, tc.want)
+				t.Fatalf("CheckDial = %v, want %v", err, tc.want)
 			}
 		})
 	}
@@ -168,18 +169,18 @@ func TestCheckProviderDial(t *testing.T) {
 	t.Run("no entries", func(t *testing.T) {
 		t.Parallel()
 
-		err := egress.CheckProviderDial("", team, "vault.internal", "tcp", "10.1.2.3:8200")
+		err := providernet.CheckDial("", team, "vault.internal", "tcp", "10.1.2.3:8200")
 		if !errors.Is(err, egress.ErrRefused) {
-			t.Errorf("CheckProviderDial of a private address = %v, want ErrRefused", err)
+			t.Errorf("CheckDial of a private address = %v, want ErrRefused", err)
 		}
 
-		if err := egress.CheckProviderDial("", team, "example.com", "tcp", "93.184.216.34:443"); err != nil {
-			t.Errorf("CheckProviderDial of a public address = %v", err)
+		if err := providernet.CheckDial("", team, "example.com", "tcp", "93.184.216.34:443"); err != nil {
+			t.Errorf("CheckDial of a public address = %v", err)
 		}
 	})
 }
 
-func TestProviderNetworksWiden(t *testing.T) {
+func TestWiden(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
@@ -205,8 +206,8 @@ func TestProviderNetworksWiden(t *testing.T) {
 		t.Run(tc.old+" to "+tc.next, func(t *testing.T) {
 			t.Parallel()
 
-			if got := egress.ProviderNetworksWiden(tc.old, tc.next); got != tc.want {
-				t.Errorf("ProviderNetworksWiden = %v, want %v", got, tc.want)
+			if got := providernet.Widen(tc.old, tc.next); got != tc.want {
+				t.Errorf("Widen = %v, want %v", got, tc.want)
 			}
 		})
 	}
