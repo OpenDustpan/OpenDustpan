@@ -155,7 +155,12 @@ outside the installation.
 The server hashes each password with Argon2id: 19 MiB of memory, 2 iterations
 and 1 lane. The password hashes of one server share a memory budget of
 80 MiB. A sign-in that finds no room in the budget for 2 seconds answers `429`
-with the error code `local-user.hash-busy`.
+with the error code `local-user.hash-busy`. Set the budget with
+`--password-hash-memory-budget-kib` (`DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB`,
+file key `password.hashMemoryBudgetKiB`), in KiB. The value is at least
+`65536` (64 MiB), so one hash at the highest memory cost always fits. The
+server refuses to start with a smaller value. The settings resource shows the
+effective value under the key `password.hashMemoryBudgetKiB`.
 
 ## Sign in
 

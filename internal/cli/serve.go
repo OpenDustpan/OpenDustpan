@@ -45,6 +45,7 @@ func ServeFlags() []*Setting {
 		"backup-target",
 		UnsafeAllowDevBackupsFlag,
 		"key-encryption-key-file",
+		"password-hash-memory-budget-kib",
 		"max-checkpoint-bytes",
 		"checkpoint-delta-cutoff",
 		"disable-pulumi-journaling",
