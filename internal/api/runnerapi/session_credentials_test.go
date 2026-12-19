@@ -376,6 +376,12 @@ type credentialsJob struct {
 func dispatchCredentialsJob(t *testing.T, e *env, in credentialsJob) job.Job {
 	t.Helper()
 
+	return dispatchPlanFixture(t, e, in, nil)
+}
+
+// dispatchPlanFixture can restore a legacy follows job without running a dispatcher.
+func dispatchPlanFixture(t *testing.T, e *env, in credentialsJob, ref *job.TriggerRef) job.Job {
+	t.Helper()
 	pool, unit, timeout, starterID := in.pool, in.unit, in.timeout, in.starterID
 
 	j := job.Job{
@@ -421,6 +427,9 @@ func dispatchCredentialsJob(t *testing.T, e *env, in credentialsJob) job.Job {
 		StateChangedAt: time.Time{},
 	}
 
+	if ref != nil {
+		j.Source, j.Trigger, j.StartedBy = job.SourceTrigger, ref, identity.NamespaceServiceSubject(unit.Namespace())
+	}
 	start := &durable.StartRequest{Key: job.PhaseKey(j.ID, 0), Kind: job.RunnerKind(pool), Version: 1, Input: nil}
 
 	stored, created, err := e.store.jobs.Create(t.Context(), j, start, e.fence, nil)
