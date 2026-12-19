@@ -22,9 +22,6 @@ const MaxTags = 32
 // maxTagLength is the longest name of a revision tag.
 const maxTagLength = 63
 
-// tagLatest is TagLatest as text, as a document names it after "@".
-const tagLatest = string(TagLatest)
-
 // ParseTagName returns s as a tag name, or ErrInvalid. It accepts latest:
 // the callers that change a tag refuse it.
 func ParseTagName(s string) (TagName, error) {

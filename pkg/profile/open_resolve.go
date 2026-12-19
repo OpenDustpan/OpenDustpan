@@ -273,7 +273,7 @@ func (r *openResolver) resolveRoot(ctx context.Context, root Profile) (*profileT
 		return nil, err
 	}
 
-	rev, err := r.svc.store.Revision(ctx, r.ns, root.ID, At{Number: 0})
+	rev, err := r.svc.store.Revision(ctx, r.ns, root.ID, At{Number: 0, Tag: ""})
 	if err != nil {
 		return nil, fmt.Errorf("read revision of %s: %w", root.Name, err)
 	}
@@ -310,7 +310,7 @@ func (r *openResolver) resolve(ctx context.Context, id ID, depth int) (*profileT
 		return nil, recheckErr
 	}
 
-	rev, err := r.svc.store.Revision(ctx, r.ns, id, At{Number: 0})
+	rev, err := r.svc.store.Revision(ctx, r.ns, id, At{Number: 0, Tag: ""})
 	if err != nil {
 		return nil, fmt.Errorf("read revision of %s: %w", p.Name, err)
 	}

@@ -108,10 +108,13 @@ func (p *Profiles) SetTag(ctx context.Context, m profile.TagMove, fence namespac
 		}
 
 		written.Profile = codec.ProfileFromRow(m.Namespace, codec.ProfileRow(row))
+		if m.To > 0 {
+			written.Tag = &profile.Tag{Name: m.Name, Revision: m.To, UpdatedBy: m.By, UpdatedAt: m.At}
+		}
 
 		if m.To > 0 {
-			if err = checkTagTarget(ctx, q, nsID, m); err != nil {
-				return err
+			if targetErr := checkTagTarget(ctx, q, nsID, m); targetErr != nil {
+				return targetErr
 			}
 		}
 

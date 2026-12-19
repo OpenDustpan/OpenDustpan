@@ -145,7 +145,7 @@ func checkRestoredProfiles(t *testing.T, dst RestoreStore, acme namespace.Namesp
 	}
 
 	for number := 1; number <= 2; number++ {
-		r, revErr := store.Revision(ctx, acme.Name, kept.ID, profile.At{Number: number})
+		r, revErr := store.Revision(ctx, acme.Name, kept.ID, profile.At{Number: number, Tag: ""})
 		if revErr != nil || string(r.Document) != profileDocument || r.Number != number {
 			t.Fatalf("restored revision %d = %+v, %v, want the document as written", number, r, revErr)
 		}
@@ -156,8 +156,15 @@ func checkRestoredProfiles(t *testing.T, dst RestoreStore, acme namespace.Namesp
 	}
 
 	checkRestoredReads(t, store, acme, kept.ID, seeded)
+	checkRestoredTag(t, store, acme, kept.ID)
+}
 
-	tagged, err := store.Revision(ctx, acme.Name, kept.ID, profile.At{Number: 0, Tag: "stable"})
+// checkRestoredTag checks that the tag stable of the kept profile still names
+// revision 1 after a restore.
+func checkRestoredTag(t *testing.T, store profile.Store, acme namespace.Namespace, kept profile.ID) {
+	t.Helper()
+
+	tagged, err := store.Revision(t.Context(), acme.Name, kept, profile.At{Number: 0, Tag: "stable"})
 	if err != nil || tagged.Number != 1 {
 		t.Errorf("restored tag stable = revision %d, %v, want 1", tagged.Number, err)
 	}
@@ -170,7 +177,7 @@ func checkRestoredReads(
 ) {
 	t.Helper()
 
-	newest, err := store.Revision(t.Context(), acme.Name, kept, profile.At{Number: 2})
+	newest, err := store.Revision(t.Context(), acme.Name, kept, profile.At{Number: 2, Tag: ""})
 	if err != nil || !slices.Equal(newest.Reads, []profile.ID{seeded.id[seeded.gone]}) {
 		t.Errorf("restored reads of revision 2 = %v, %v, want the deleted profile", newest.Reads, err)
 	}

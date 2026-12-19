@@ -20,7 +20,11 @@ relative to `/api/dustpan/v1/namespaces/{namespace}`.
 | `DELETE /profiles/{profile}` | `profile:manage` | No body |
 | `GET /profiles/{profile}/revisions` | `profile:read` | One page of the revisions, newest first |
 | `POST /profiles/{profile}/revisions` | `profile:write` | The profile, with the new revision |
-| `GET /profiles/{profile}/revisions/{revision}` | `profile:read` | The document and the entries of one revision. `revision` is a number or `latest`. |
+| `GET /profiles/{profile}/revisions/{revision}` | `profile:read` | The document and the entries of one revision. `revision` is a number, `latest` or a tag. |
+| `GET /profiles/{profile}/tags` | `profile:read` | The tags of the profile: `latest` first, then the other tags by name |
+| `GET /profiles/{profile}/tags/{tag}` | `profile:read` | One tag and the revision that it names |
+| `PUT /profiles/{profile}/tags/{tag}` | `profile:write` | Creates or moves the tag. The answer is the tag |
+| `DELETE /profiles/{profile}/tags/{tag}` | `profile:write` | No body |
 | `POST /profiles/{profile}/open` | `profile:open` | The session ID and its end. Never a value |
 | `GET /profile-sessions/{session}` | `profile:open` | The values of the session, with the secrets |
 
@@ -266,6 +270,46 @@ much rather than too little: an index that the server cannot compute counts
 as a read of the whole tree. A create with a provider block is a routing
 change.
 
+## Tags
+
+A tag names one revision of a profile. The tag `latest` always names the
+newest revision. Nobody moves or deletes `latest`: a `PUT` or a `DELETE` of
+it answers 400 with the error code `profile.invalid`.
+
+A profile has at most 32 other tags. A tag name has 1 to 63 characters of
+`a-z`, `0-9`, `.`, `_` and `-`, and starts with a letter, so a tag is never
+read as a revision number.
+
+`PUT /profiles/{profile}/tags/{tag}` creates the tag or moves it. The body
+names the revision, and can hold a reason for the audit entry:
+
+```json
+{"revision": 3, "reason": "Promote revision 3 to stable."}
+```
+
+`DELETE /profiles/{profile}/tags/{tag}` deletes the tag. The query value
+`reason` goes to the audit entry. A `PUT` that names the revision that the
+tag names already changes nothing.
+
+| Answer | When |
+| --- | --- |
+| 400 `profile.invalid` | A tag name that is not valid, `latest`, or a revision below 1 in the body |
+| 403 `profile.routing-change-needs-open` | A move that is a routing change, and the caller lacks `profile:open` |
+| 404 `profile.not-found` | A revision or a tag that does not exist |
+| 409 `profile.conflict` | Another request changed the tag at the same time. Read the tag again |
+| 422 `profile.limit` | A new tag when the profile has 32 tags besides `latest` |
+
+A tag move compares the document of the revision that the tag names before
+the move with the document of the revision after it, with the rule of
+[Routing changes](#routing-changes). A new tag compares with an empty
+document, as a create does. The refusal writes an audit entry with the
+outcome `denied`.
+
+Each change of a tag writes an audit entry with the revision before and
+after, and sends the notification `profile.tag-changed`. The notification
+names the namespace, the profile, the tag and the two revisions, and never a
+value.
+
 ## Imports and reads of other profiles
 
 A document reads another profile of the same namespace in two ways: an item
@@ -276,9 +320,10 @@ from the text of the document:
 - A computed name, for example `profiles[values.name]` or `profiles.shared`,
   answers 400 with the error code `profile.invalid`. The same rule applies to
   `imports["<name>"]`.
-- A profile that does not exist answers 400. A tag other than `latest`
-  answers 400, because a profile has no other tags yet. A revision number
-  that the profile does not have answers 400. The message names the read.
+- A profile that does not exist answers 400. A tag that the profile does not
+  have answers 400. A revision number that the profile does not have answers
+  400. The message names the read. A read of a tag resolves to the revision
+  that the tag names at the save.
 - A read that the revision before did not have needs `profile:open` on the
   profile that it reads, as well as `profile:write`. Without it, the answer is
   403 with the error code `access.denied`. A save that keeps a read needs no
@@ -316,7 +361,8 @@ revisions takes the same two values.
 
 Each write takes the header `Idempotency-Key`. The write routes are the
 create (`POST /profiles`), the save (`POST /profiles/{profile}/revisions`),
-the delete (`DELETE /profiles/{profile}`) and the open
+the delete (`DELETE /profiles/{profile}`), the tag writes
+(`PUT` and `DELETE /profiles/{profile}/tags/{tag}`) and the open
 (`POST /profiles/{profile}/open`). The header is optional. A client
 that retries a call that timed out sends the same key again, and the server
 does the write one time.
@@ -370,8 +416,9 @@ errors, `errorCode`.
 | 400 | A bad name, document, body or query value. A read of a profile, a tag or a revision that does not exist, or a computed name in `profiles[...]` |
 | 401 | No valid token |
 | 403 | The caller lacks the action (`access.denied`). The IP allowlist refuses the address (`access.ip-not-allowed`). A session check fails (`session.csrf`, `session.other-site`). A routing change lacks `profile:open` (`profile.routing-change-needs-open`). A console session has an old sign-in (`mfa.fresh-step-required`) |
-| 404 | An unknown namespace, profile, revision or session |
-| 409 | A name in use, a request with a key whose first request has not ended, or a replay of an open key (`request.idempotency-key-replayed-secret`) |
+| 404 | An unknown namespace, profile, revision, tag or session |
+| 409 | A name in use, or a tag that another request changed at the same time (`profile.conflict`) |
+| 409 | A request with a key whose first request has not ended, or a replay of an open key (`request.idempotency-key-replayed-secret`) |
 | 412 | `If-Match` does not match the newest revision |
 | 422 | A document above a limit, a `schemaVersion` above 1, or a key that a request with another body used |
 | 422 | A save whose chain of imports is deeper than 16 levels (`profile.limit`) |
@@ -382,7 +429,7 @@ errors, `errorCode`.
 
 ## Backups and deletes
 
-The profiles and their revisions are part of each backup. A delete frees the
+The profiles, their revisions and their tags are part of each backup. A delete frees the
 name at once and hides the profile. The revisions stay in the database. No
 route restores or purges a deleted profile yet.
 

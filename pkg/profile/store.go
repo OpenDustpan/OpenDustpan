@@ -26,6 +26,8 @@ import (
 // A profile is in one namespace. A name is unique among the live profiles of
 // a namespace. A deleted profile keeps its ID and its revisions, and frees
 // its name.
+//
+//nolint:interfacebloat // One adapter contract for one table set: the tags share the rows and the fence of the profile.
 type Store interface {
 	// Create stores p with revision r, which has number 1, and returns the
 	// stored profile. ErrConflict for a name in use, ErrLimit above
@@ -77,11 +79,13 @@ type Store interface {
 
 // Written is what a write of the store passes to the idempotency.Completion
 // of its context: the profile after the write and the revision that the
-// write made. Delete passes the zero value. A write that finds no Completion
-// passes nothing.
+// write made. SetTag passes the profile and the tag after the move, or a nil
+// Tag for a delete. Delete passes the zero value. A write that finds no
+// Completion passes nothing.
 type Written struct {
 	Revision *Revision
 	Profile  Profile
+	Tag      *Tag
 }
 
 // Anchor names a live profile and the newest revision that the caller read.
@@ -115,9 +119,11 @@ func (a At) Check() error {
 		return fmt.Errorf("%w: name a revision by its number or by a tag, not both", ErrInvalid)
 	}
 
-	_, err := ParseTagName(string(a.Tag))
+	if !validTag(string(a.Tag)) {
+		return fmt.Errorf("%w: tag %q is not a valid tag name", ErrInvalid, a.Tag)
+	}
 
-	return err
+	return nil
 }
 
 // Newest reports whether a names the newest revision: no number and no tag,

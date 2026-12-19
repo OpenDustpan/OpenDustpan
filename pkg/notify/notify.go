@@ -131,6 +131,9 @@ const (
 	MembershipMassRemoval Type = "membership.mass-removal"
 	// BreakGlassDisabled reports a stored break-glass disable to scope administrators.
 	BreakGlassDisabled Type = "break-glass.disabled"
+	// ProfileTagChanged reports a create, a move or a delete of a revision
+	// tag of a profile, with the revision before and after.
+	ProfileTagChanged Type = "profile.tag-changed"
 	// SinkTest is the fixed message of the test route of a sink. A person
 	// sends it to check a sink. It reports no event.
 	SinkTest Type = "sink.test"
@@ -147,6 +150,7 @@ func Types() []Type {
 		IssuerKeyNext, IssuerKeyRevoked, IssuerKeyCopyMissing,
 		SignInLocked,
 		MembershipMassRemoval,
+		ProfileTagChanged,
 		SinkTest,
 	}
 }

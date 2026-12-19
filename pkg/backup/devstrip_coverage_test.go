@@ -115,6 +115,7 @@ var devColumnDecisions = map[string]devDecision{
 		reason: "a flag of the group; it names no principal",
 	},
 	"profile_revisions.author":   {strip: false, reason: "history text of who wrote the revision"},
+	"profile_tags.updated_by":    {strip: false, reason: "history text of who moved the tag"},
 	"profiles.created_by":        {strip: false, reason: "history text of who made the profile"},
 	"issuer_settings.updated_by": {strip: false, reason: "history text of who changed the settings"},
 	"issuer_settings.subject_template": {

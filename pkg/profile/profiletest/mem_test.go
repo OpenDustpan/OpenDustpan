@@ -179,7 +179,7 @@ func (m *mem) Create(
 		return profile.Profile{}, profile.ErrLimit
 	}
 
-	if err := m.finish(ctx, profile.Written{Profile: p, Revision: &r}); err != nil {
+	if err := m.finish(ctx, profile.Written{Profile: p, Revision: &r, Tag: nil}); err != nil {
 		return profile.Profile{}, err
 	}
 
@@ -329,7 +329,7 @@ func (m *mem) Save(
 	updated := p.Profile
 	updated.Latest, updated.UpdatedAt = r.Number, r.CreatedAt
 
-	if finishErr := m.finish(ctx, profile.Written{Profile: updated, Revision: &r}); finishErr != nil {
+	if finishErr := m.finish(ctx, profile.Written{Profile: updated, Revision: &r, Tag: nil}); finishErr != nil {
 		return profile.Profile{}, finishErr
 	}
 
@@ -381,6 +381,33 @@ func (m *mem) SetTag(ctx context.Context, mv profile.TagMove, f namespace.Fence,
 		return err
 	}
 
+	if moveErr := checkMemTagMove(p, mv); moveErr != nil {
+		return moveErr
+	}
+
+	written := profile.Written{Profile: p.Profile, Revision: nil, Tag: nil}
+	if mv.To > 0 {
+		written.Tag = &profile.Tag{Name: mv.Name, Revision: mv.To, UpdatedBy: mv.By, UpdatedAt: mv.At}
+	}
+
+	if finishErr := m.finish(ctx, written); finishErr != nil {
+		return finishErr
+	}
+
+	if mv.To == 0 {
+		delete(p.tags, mv.Name)
+	} else {
+		p.tags[mv.Name] = profile.Tag{Name: mv.Name, Revision: mv.To, UpdatedBy: mv.By, UpdatedAt: mv.At}
+	}
+
+	m.entries[f.Namespace] = append(m.entries[f.Namespace], es...)
+
+	return nil
+}
+
+// checkMemTagMove checks the revision, the current tag and the limit of a tag
+// move of p.
+func checkMemTagMove(p *memProfile, mv profile.TagMove) error {
 	if mv.To > len(p.revisions) {
 		return profile.ErrNotFound
 	}
@@ -392,20 +419,6 @@ func (m *mem) SetTag(ctx context.Context, mv profile.TagMove, f namespace.Fence,
 	if mv.From == 0 && len(p.tags) >= profile.MaxTags {
 		return profile.ErrLimit
 	}
-
-	var none profile.Written
-
-	if finishErr := m.finish(ctx, none); finishErr != nil {
-		return finishErr
-	}
-
-	if mv.To == 0 {
-		delete(p.tags, mv.Name)
-	} else {
-		p.tags[mv.Name] = profile.Tag{Name: mv.Name, Revision: mv.To, UpdatedBy: mv.By, UpdatedAt: mv.At}
-	}
-
-	m.entries[f.Namespace] = append(m.entries[f.Namespace], es...)
 
 	return nil
 }
