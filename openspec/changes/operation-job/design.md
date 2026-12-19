@@ -90,7 +90,7 @@ denied, the claim, the pod and the reason.
 
 ## Contract
 
-This section pins the contract. It follows ADR 426 and the rules above.
+This section pins the contract. It follows ADR 427 and the rules above.
 
 ### Where each part lives
 
@@ -136,7 +136,7 @@ denied, the claim, the pod and the code. An unknown code is refused with
 | `workspace-reuse` | a checkout that is not a new `emptyDir` on disk, so it can hold files of an earlier operation |
 | `field` | a field of the template that the design does not name |
 
-### The handoff socket (ADR 426 decision 1)
+### The handoff socket (ADR 427 decision 1)
 
 - The helper serves `handoff.sock` in a directory that it creates in the
   handoff volume. The workload mounts the handoff volume read-only, so the
@@ -162,7 +162,7 @@ denied, the claim, the pod and the code. An unknown code is refused with
   this socket. The supervisor writes them to the secrets volume for the
   step and deletes them when the step ends.
 
-### The evidence of termination (ADR 426 decision 2)
+### The evidence of termination (ADR 427 decision 2)
 
 `CheckPodEnded(uid, read)` takes one get of the pod by its name from the API
 server, never a list by label and never a read of a cache. Any error of the
@@ -174,7 +174,7 @@ containers and the ephemeral containers. A container that has no terminated
 state, and an empty list of containers, count as not ended. A report of the
 workload is not an input of this function.
 
-### The shared-volume read (ADR 426 decision 3)
+### The shared-volume read (ADR 427 decision 3)
 
 `ReadShared(root, name)` reads `name` on the checkout volume as design rule
 3 says. It refuses a name that is not local, a symbolic link, a file that is
