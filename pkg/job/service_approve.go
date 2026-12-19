@@ -540,6 +540,14 @@ func (s *service) record(ctx context.Context, j *Job, a Actor, ap *Approval, as 
 		return Job{}, fmt.Errorf("fence of %s: %w", j.Spec.Unit.Namespace(), err)
 	}
 
+	// Defense in depth: the route and service authorize before the plan
+	// and fence reads. A grant can end during those reads.
+	if ap.Gate == GateConfirmation || (ap.Verdict == VerdictApprove && j.Spec.Operation == OperationDestroy) {
+		if authErr := s.authorizeSignature(ctx, a, j, ap, as.action); authErr != nil {
+			return Job{}, authErr
+		}
+	}
+
 	stored, err := s.store.Apply(ctx, c, fence, []audit.Entry{e})
 	if err != nil {
 		return Job{}, fmt.Errorf("record approval: %w", err)
@@ -585,6 +593,18 @@ func (s *service) approvalEntry(
 		changes = append(changes, audit.Change{Key: keyPlan, Old: nil, New: ap.Plan.Plan, Layer: "", TakesEffect: ""})
 	}
 
+	if !ap.AuthAt.IsZero() {
+		changes = append(
+			changes,
+			audit.Change{
+				Key:         "authAt",
+				Old:         nil,
+				New:         ap.AuthAt.UTC().Format(time.RFC3339Nano),
+				Layer:       "",
+				TakesEffect: "",
+			},
+		)
+	}
 	if as.auth != "" {
 		changes = append(changes, audit.Change{Key: "auth", Old: nil, New: string(as.auth), Layer: "", TakesEffect: ""})
 	}
@@ -598,4 +618,40 @@ func (s *service) approvalEntry(
 		Reason: ap.Comment,
 		Origin: origin,
 	}, nil
+}
+
+func (s *service) authorizeSignature(
+	ctx context.Context,
+	a Actor,
+	j *Job,
+	ap *Approval,
+	action identity.Action,
+) error {
+	unit := j.Spec.Unit
+	for _, check := range []identity.Action{ActionJobRead, action} {
+		err := s.authorizer.Authorize(ctx, a.Principal, check, unit)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, identity.ErrDenied) {
+			err = fmt.Errorf("%w: %w: %w", identity.ErrDenied, ErrAuthorizerFailed, err)
+		}
+		return &DeniedError{Action: check, Object: unit, Err: err}
+	}
+
+	if ap.Gate == GateConfirmation {
+		id, err := s.starterIDOf(ctx, a)
+		if err != nil {
+			return &DeniedError{
+				Action: action,
+				Object: unit,
+				Err:    fmt.Errorf("%w: %w: %w", identity.ErrDenied, ErrAuthorizerFailed, err),
+			}
+		}
+		if id == "" || id != j.StartedByID {
+			return ErrNotRequester
+		}
+	}
+
+	return nil
 }
