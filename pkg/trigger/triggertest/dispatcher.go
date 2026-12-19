@@ -17,7 +17,7 @@ import (
 
 func dispatcherCases() []suiteCase {
 	return []suiteCase{
-		{"dispatcher: upstream starts one plan for each enabled follower", caseUpstream},
+		{"dispatcher: upstream refuses each enabled follower", caseUpstream},
 		{"dispatcher: a second upstream event for one apply starts nothing new", caseUpstreamRepeat},
 		{"dispatcher: upstream starts nothing for a unit that nothing follows", caseUpstreamNoFollowers},
 		{"dispatcher: upstream refuses a state version that is not a final version of the unit", caseUpstreamMismatch},
@@ -30,10 +30,10 @@ func dispatcherCases() []suiteCase {
 		{"dispatcher: a failed first read of the final version starts nothing", caseUpstreamReadFails},
 		{"dispatcher: a failed read of the final version before a start stops the starts", caseRecheckReadFails},
 		{"dispatcher: upstream refuses an invalid event", caseUpstreamInvalid},
-		{"dispatcher: an error of one follower does not stop the others", caseUpstreamPartial},
+		{"dispatcher: a starter error cannot mask the run-as refusal", caseUpstreamPartial},
 		{"dispatcher: upstream without a runner pool starts no job, and the refusal is audited", caseUpstreamPool},
 		{
-			"dispatcher: upstream passes a denial that wraps a missing pool, and audits no pool refusal",
+			"dispatcher: upstream denies before the pool check",
 			caseUpstreamPoolDenied,
 		},
 		{
@@ -46,7 +46,7 @@ func dispatcherCases() []suiteCase {
 		{"dispatcher: manual refuses a trigger that is off or unknown", caseManualRefusals},
 		{"dispatcher: a stored row that no longer validates starts no plan", caseInvalidRow},
 		{"dispatcher: a start that the job service refuses is an error and no start", caseStartRefused},
-		{"dispatcher: a start that no person makes runs as the namespace service principal", caseStartActor},
+		{"dispatcher: a follows refusal names the service and a manual plan uses the caller", caseStartActor},
 		{"dispatcher: a manual fire passes its code location, and no other start has one", caseStartLocation},
 		{"dispatcher: a saver that lost access gets no start, and the refusal is audited", caseSaverRevoked},
 		{"dispatcher: the check follows the last saver, not the first", caseSaverReplaced},
@@ -98,21 +98,13 @@ func caseUpstream(t *testing.T, h Harness, rec *Recorder) {
 		t.Fatalf("outcomes = %+v, want f1 and f2 in order", out)
 	}
 
-	// The follower of a follower and the trigger that is off start nothing.
-	wantUnits := []graph.Unit{b, c}
-	starts := rec.Starts()
-
-	if len(starts) != len(wantUnits) || len(out) != len(starts) {
-		t.Fatalf("%d starts and %d outcomes, want %d", len(starts), len(out), len(wantUnits))
+	if len(rec.Starts()) != 0 {
+		t.Fatal("automatic start reached the starter")
 	}
-
-	for i := range starts {
-		s := &starts[i]
-
-		if s.Unit != wantUnits[i] || s.Req.Trigger != ids[i] || s.Req.Kind != trigger.KindFollows ||
-			s.Req.IdempotencyKey != trigger.UpstreamKey(ids[i], applied) || s.Req.Reason == "" ||
-			out[i].Err != nil || out[i].Job != s.Job {
-			t.Errorf("start %d = %+v, outcome %+v", i, *s, out[i])
+	for i := range out {
+		wantErr(t, "automatic start", out[i].Err, trigger.ErrRunAs)
+		if out[i].Job != "" {
+			t.Fatal("refusal returned a job")
 		}
 	}
 }
@@ -131,16 +123,16 @@ func caseUpstreamRepeat(t *testing.T, h Harness, rec *Recorder) {
 		must(t, "upstream", err)
 	}
 
-	if got := rec.Jobs(); len(got) != 1 {
-		t.Errorf("two events for one apply started %d jobs, want 1", len(got))
+	if got := rec.Jobs(); len(got) != 0 {
+		t.Errorf("two events for one apply started %d jobs, want none", len(got))
 	}
 
 	// A second apply is a new event.
 	_, err := h.Dispatcher.Upstream(t.Context(), trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)})
 	must(t, "upstream of a second apply", err)
 
-	if got := rec.Jobs(); len(got) != twoFollowers {
-		t.Errorf("two applies started %d jobs, want %d", len(got), twoFollowers)
+	if got := rec.Jobs(); len(got) != 0 {
+		t.Errorf("two applies started %d jobs, want none", len(got))
 	}
 }
 
@@ -230,10 +222,10 @@ func caseUpstreamPartial(t *testing.T, h Harness, rec *Recorder) {
 		t.Fatalf("outcomes = %+v, want %d", out, twoFollowers)
 	}
 
-	wantErr(t, "outcome of f1", out[0].Err, job.ErrLimit)
+	wantErr(t, "outcome of f1", out[0].Err, trigger.ErrRunAs)
 
-	if out[0].Job != "" || out[1].Err != nil || out[1].Job == "" {
-		t.Errorf("outcomes = %+v, want an error for f1 and a job for f2", out)
+	if out[0].Job != "" || !errors.Is(out[1].Err, trigger.ErrRunAs) || out[1].Job != "" {
+		t.Errorf("outcomes = %+v, want two refusals", out)
 	}
 }
 
@@ -436,13 +428,16 @@ func caseStartActor(t *testing.T, h Harness, rec *Recorder) {
 	_, err = h.Dispatcher.Manual(t.Context(), caller, manual("r1", at(manualMinute)))
 	must(t, "manual", err)
 
+	entries := h.Doubles.Refusals(acme)
+	if len(entries) != 1 || entries[0].Subject != followsSubject {
+		t.Fatal("wrong automatic actor")
+	}
 	service := identity.NamespaceServiceSubject(acme)
 	want := []struct {
 		actor  string
 		source job.SourceKind
 	}{
 		{service, job.SourceSchedule},
-		{service, job.SourceTrigger},
 		{"user:grace", ""},
 	}
 
@@ -490,8 +485,9 @@ func caseStartLocation(t *testing.T, h Harness, rec *Recorder) {
 	must(t, "manual", err)
 
 	starts := rec.Starts()
-	if len(starts) != three {
-		t.Fatalf("starts = %+v, want %d", starts, three)
+	const wantStarts = 2 // The schedule and the manual fire.
+	if len(starts) != wantStarts {
+		t.Fatalf("starts = %+v, want two", starts)
 	}
 
 	for i := range starts {
@@ -543,7 +539,7 @@ func caseSaverRevoked(t *testing.T, h Harness, rec *Recorder) {
 		t.Fatalf("audit entries of refusals = %d, want %d", len(refusals), three)
 	}
 
-	subjects := []string{identity.NamespaceServiceSubject(acme), "user:grace", identity.NamespaceServiceSubject(acme)}
+	subjects := []string{identity.NamespaceServiceSubject(acme), "user:grace", followsSubject}
 	for i := range refusals {
 		e := &refusals[i]
 		changes := map[string]string{}
@@ -781,16 +777,14 @@ func checkNewFinal(t *testing.T, h Harness, rec *Recorder, advanceAt trigger.ID,
 	}
 	out, err := h.Dispatcher.Upstream(t.Context(), event)
 	wantErr(t, "superseded event", err, trigger.ErrVersionMismatch)
-	if len(rec.Starts()) != want {
-		t.Fatalf("starts %+v, want %d before the newer version", rec.Starts(), want)
+	if len(rec.Starts()) != 0 {
+		t.Fatal("unexpected automatic start")
 	}
-	// The result names every follower: the ones that started, and the ones
-	// that the stop refused.
 	if !slices.Equal(idsOf(out), []trigger.ID{"f1", "f2"}) {
 		t.Fatalf("outcomes = %+v, want f1 and f2 in order", out)
 	}
-	if want != 0 && (len(out) == 0 || out[0].Job == "" || out[0].Err != nil) {
-		t.Fatalf("lost the earlier start: %+v", out)
+	if want != 0 && (len(out) == 0 || out[0].Job != "" || !errors.Is(out[0].Err, trigger.ErrRunAs)) {
+		t.Fatalf("lost the earlier refusal: %+v", out)
 	}
 	for i := want; i < len(out); i++ {
 		if out[i].Job != "" || !errors.Is(out[i].Err, trigger.ErrVersionMismatch) {
