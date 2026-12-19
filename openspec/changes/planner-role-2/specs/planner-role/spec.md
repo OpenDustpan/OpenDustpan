@@ -42,24 +42,28 @@ When the server refuses a planner apply or destroy job, the server SHALL answer 
 
 ### Requirement: Secrets of a plan job only from trusted code
 
-The job token of a plan job SHALL get `unit:decrypt` and an unmasked read of the state of its own unit only when the principal that started the job has `unit:read-secrets` on the unit, or when the server resolved the commit of the job at the start from the head of a branch that the source policy of the namespace lists in `protectedBranches` (ADR 213 decision 2). A commit that the start request names by its hash SHALL never pass, and a file set SHALL never pass. A trusted source also needs the repository ID, no force push since the last approved apply and the branch rules that the server read from the Git host; when the Git host cannot report them, the source SHALL be untrusted (ADR 353 decision 4, item 1). Else the plan SHALL run with masked secrets and no decrypt, and a plan that needs a secret SHALL fail with `job.ErrSecretsWithheld`. The server SHALL check the condition at each decrypt and at each unmasked read of the state.
+This requirement is an opt-in setting (ADR 353 decisions 1, 2 and 6). With the setting off, which is the default, a plan job gets the secrets of its unit as on main, and the API shows the effective value and the place that set it. With the setting on, the job token of a plan job SHALL get `unit:decrypt` and an unmasked read of the state of its own unit only when the principal that started the job has `unit:read-secrets` on the unit, or when the server resolved the commit of the job at the start from the head of a branch that the source policy of the namespace lists in `protectedBranches` (ADR 213 decision 2). A commit that the start request names by its hash SHALL never pass, and a file set SHALL never pass. A trusted source also needs the repository ID, no force push since the last approved apply and the branch rules that the server read from the Git host; when the Git host cannot report them, the source SHALL be untrusted (ADR 353 decision 4, item 1). Else the plan SHALL run with masked secrets and no decrypt, and a plan that needs a secret SHALL fail with `job.ErrSecretsWithheld`. The server SHALL check the condition at each decrypt and at each unmasked read of the state.
 
 The earlier text of this requirement read branch protection for a commit hash in the request. ADR 213 decision 2 forbids that ("A commit that the start request names by its hash never passes"), so this text replaces it.
 
+#### Scenario: The default keeps the behavior of main
+- **WHEN** no scope of the unit turns the setting on, and a planner starts a plan job
+- **THEN** the job gets the secrets of its unit as on main, and the API shows the setting as off with the place that set the value.
+
 #### Scenario: A pinned hash stays masked
-- **WHEN** a planner starts a plan job that names a commit by its hash
+- **WHEN** the setting is on and a planner starts a plan job that names a commit by its hash
 - **THEN** the job token gets no decrypt and no unmasked state read, and a plan that needs a secret fails with `job.ErrSecretsWithheld`.
 
 #### Scenario: The head of a protected branch opens secrets
-- **WHEN** a planner starts a plan job, the server resolves the commit from the head of a branch in `protectedBranches`, and the Git host reports its branch rules
+- **WHEN** the setting is on, a planner starts a plan job, the server resolves the commit from the head of a branch in `protectedBranches`, and the Git host reports its branch rules
 - **THEN** the job token gets `unit:decrypt` and the unmasked state read of its own unit.
 
 #### Scenario: An unreadable source stays masked
-- **WHEN** the server cannot read the source policy, or the Git host cannot report its branch rules
+- **WHEN** the setting is on and the server cannot read the source policy, or the Git host cannot report its branch rules
 - **THEN** the job token gets no decrypt and no unmasked state read.
 
 #### Scenario: A grant to read secrets opens secrets
-- **WHEN** the starter of a plan job holds `unit:read-secrets` on the unit at the decrypt
+- **WHEN** the setting is on and the starter of a plan job holds `unit:read-secrets` on the unit at the decrypt
 - **THEN** the job token gets `unit:decrypt` for that unit.
 
 ### Requirement: readPlan masked plan
