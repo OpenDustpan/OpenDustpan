@@ -55,11 +55,12 @@ var (
 
 const (
 	maxNameLength = 100
-	maxTags       = 64
 
 	// maxTagNameLen and maxTagValueLen are the limits that the Pulumi CLI
 	// and Pulumi Cloud set for a stack tag: the CLI never sends a tag outside
-	// them.
+	// them. The CLI sets no limit on the number of tags, so CheckTags sets
+	// none either. The body limit of the HTTP handler bounds the number of
+	// tags of one request.
 	maxTagNameLen  = 40
 	maxTagValueLen = 256
 )
@@ -275,8 +276,10 @@ type Store interface {
 	// u.Tags, keyed by its stable ID, and stamps u.UpdatedAt. It appends the
 	// audit entry u.Entry in the same fenced transaction, with the stable stack ID and
 	// one change for each tag key that the update adds, removes or gives
-	// another value (see TagChanges). A replace that changes no key writes no
-	// audit entry. It returns ErrNotFound, namespace.ErrNotFound,
+	// another value (see TagChanges). When the replace changes more keys than
+	// one entry holds (audit.MaxChanges), it appends one entry for each batch
+	// of TagChangeBatches, all with the fields of u.Entry. A replace that
+	// changes no key writes no audit entry. It returns ErrNotFound, namespace.ErrNotFound,
 	// namespace.ErrFenced or audit.ErrInvalidEntry if e fails validation or
 	// names another namespace. It returns ErrInvalidTags, and writes nothing,
 	// for a tag value that CheckTagValues refuses.
@@ -905,9 +908,18 @@ func TagChanges(old, next map[string]string) []audit.Change {
 	return changes
 }
 
-// CheckTags returns ErrInvalidTags when tags holds more than maxTags tags,
-// or a tag whose name is not 1 to maxTagNameLen characters of letters,
-// digits and "-", "_", ".", ":", or whose value is not valid UTF-8 text of at
+// TagChangeBatches splits changes into batches of at most audit.MaxChanges
+// changes, in order, so that each batch fits into one audit entry. A replace
+// of the tags records each changed key: a replace that changes more keys
+// than one entry holds gets one entry for each batch. The result is empty
+// when changes is empty.
+func TagChangeBatches(changes []audit.Change) [][]audit.Change {
+	return slices.Collect(slices.Chunk(changes, audit.MaxChanges))
+}
+
+// CheckTags returns ErrInvalidTags for a tag whose name is not 1 to
+// maxTagNameLen characters of letters, digits and "-", "_", ".", ":", or
+// whose value is not valid UTF-8 text of at
 // most maxTagValueLen bytes. A value may hold a line break or a tab: the
 // Pulumi CLI sends a multi-line description unchanged. Any other hidden
 // character (a control character such as NUL, CR or ESC, or a format
@@ -920,10 +932,6 @@ func TagChanges(old, next map[string]string) []audit.Change {
 // (CheckTagValues in UpdateStackTags and in createStackRows) and the staged
 // check of a restore (checkStagedStackTags).
 func CheckTags(tags map[string]string) error {
-	if len(tags) > maxTags {
-		return fmt.Errorf("%w: more than %d tags", ErrInvalidTags, maxTags)
-	}
-
 	for name, value := range tags {
 		if !validTagName(name) {
 			return fmt.Errorf("%w: a tag name must have 1 to %d characters: letters, digits, hyphen, "+

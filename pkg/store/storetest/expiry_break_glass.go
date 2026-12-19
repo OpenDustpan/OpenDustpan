@@ -171,9 +171,13 @@ func revUpdatedAtIsDisabledAt(t *testing.T, s RevocationStore, id string) {
 
 const expiryTarget = "prn-expire-a"
 
+// expirySweepSubject is the subject of the housekeeping principal that ends
+// the temporary administrators on the schedule of the server.
+const expirySweepSubject = "housekeeping:temp-admin-expiry"
+
 func testBreakGlassSweepNotice(t *testing.T, s RevocationStore) {
 	t.Helper()
-	checkSweepNotice(t, s, "")
+	checkSweepNotice(t, s, expirySweepSubject)
 }
 
 func testHostSweepNotice(t *testing.T, s RevocationStore) {
@@ -205,9 +209,6 @@ func checkSweepNotice(t *testing.T, s RevocationStore, subject string) {
 	done, err := svc.Sweep(t.Context(), e)
 	if err != nil || !slices.Equal(done, []string{expiryTarget}) {
 		t.Fatal("want one expired account")
-	}
-	if subject == "" {
-		subject = tempadmin.SweepSubject
 	}
 	checkExpiredAccount(t, s, subject, now)
 	again, err := svc.Sweep(t.Context(), e)
@@ -300,14 +301,16 @@ func testExpiryRetry(t *testing.T, s RevocationStore) {
 	clock := func() time.Time { return now }
 	auth, err := tempadmin.NewDecorator(
 		tempadmin.DecoratorConfig{
-			Next:       expiryLogin{},
-			Records:    s,
-			Principals: s,
-			Request:    nil,
-			Expirer:    s,
-			Audit:      fixture,
-			Now:        clock,
-			Logger:     nil,
+			Next:             expiryLogin{},
+			Records:          s,
+			Principals:       s,
+			Request:          nil,
+			Expirer:          s,
+			Audit:            fixture,
+			ExpiryPrincipal:  expiryHousekeeper(t),
+			ExpiryAuthorizer: allowEveryAction{},
+			Now:              clock,
+			Logger:           nil,
 		},
 	)
 	if err != nil {
@@ -325,6 +328,7 @@ func testExpiryRetry(t *testing.T, s RevocationStore) {
 	revGrantLive(t, s, grant)
 	var e audit.Entry
 	e.Channel = audit.ChannelAPI
+	e.Subject = expirySweepSubject
 	done, err := svc.Sweep(t.Context(), e)
 	if !errors.Is(err, tempadmin.ErrSweepIncomplete) || len(done) != 0 {
 		t.Fatal("want an incomplete sweep with no success")
@@ -335,7 +339,7 @@ func testExpiryRetry(t *testing.T, s RevocationStore) {
 	resume()
 	refuseExpiredUse(t, auth)
 	refuseExpiredUse(t, auth)
-	checkExpiredAccount(t, s, tempadmin.SweepSubject, now)
+	checkExpiredAccount(t, s, expirySweepSubject, now)
 	revTokenRevoked(t, s, accessID)
 	revGrantRevoked(t, s, grant)
 	if revAuditTotal(t, s) != before+1 {
@@ -381,7 +385,7 @@ func testExpiryWrongOwner(t *testing.T, s RevocationStore) {
 func checkExpiryRefusal(t *testing.T, s RevocationStore, e audit.Entry) {
 	t.Helper()
 	e.Action = tempadmin.Action
-	e.Subject = tempadmin.SweepSubject
+	e.Subject = expirySweepSubject
 	before := revAuditTotal(t, s)
 	if err := s.ExpireTempAdmin(t.Context(), expiryTarget, e); !errors.Is(err, principal.ErrBreakGlassNoticeFailed) {
 		t.Fatal("want expiry identity refusal")
@@ -470,7 +474,7 @@ func checkExpiryJournalRefusal(t *testing.T, s RevocationStore, object string) {
 	row := RawRevocation{
 		Kind:   maintenance.RevokedTempAdmin,
 		Target: expiryTarget,
-		Actor:  tempadmin.SweepSubject,
+		Actor:  expirySweepSubject,
 		Object: object,
 		AtMs:   revAt(2).Add(tempadmin.Lifetime).UnixMilli(),
 	}
@@ -519,7 +523,7 @@ func testExpiryReplayHeldKey(t *testing.T, s RevocationStore) {
 	row := RawRevocation{
 		Kind:   maintenance.RevokedTempAdmin,
 		Target: expiryTarget,
-		Actor:  tempadmin.SweepSubject,
+		Actor:  expirySweepSubject,
 		Object: tempadmin.Ref(expiryTarget),
 		AtMs:   now.UnixMilli(),
 	}
@@ -567,4 +571,15 @@ func seedExpiryKey(t *testing.T, s RevocationStore, now time.Time) notify.Notifi
 	n.Attributes["working.remaining"] = "0"
 	fixture.SeedExpiryNotice(t, n)
 	return n
+}
+
+// expiryHousekeeper returns the housekeeping principal that ends the
+// temporary administrators.
+func expiryHousekeeper(t *testing.T) identity.Principal {
+	t.Helper()
+	purpose, ok := principal.HousekeepingPurposeNamed("temp-admin-expiry")
+	if !ok || purpose.Subject() != expirySweepSubject {
+		t.Fatal("missing expiry purpose")
+	}
+	return principal.Housekeeping(purpose)
 }

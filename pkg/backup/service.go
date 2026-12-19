@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"log/slog"
 	"slices"
 	"strings"
@@ -1200,9 +1201,12 @@ func (s *Service) backup(ctx context.Context, run backupRun) error {
 		return keyErr
 	}
 
-	ordered := orderBlobs(exported.sum.Blobs)
+	ordered, err := s.orderExportedBlobs(ctx, id, exported.sum.Blobs)
+	if err != nil {
+		return err
+	}
 
-	stored, damaged, err := s.copyBlobs(ctx, ordered, run.policy, exported.sum.RegistryFiles)
+	copied, damaged, err := s.copyBlobs(ctx, ordered, run.policy, exported.sum.RegistryFiles)
 	if err != nil {
 		return err
 	}
@@ -1225,7 +1229,7 @@ func (s *Service) backup(ctx context.Context, run backupRun) error {
 		kind:      kind,
 		id:        id,
 		sum:       exported.sum,
-		ordered:   stored,
+		ordered:   copied,
 		files:     exported.files,
 		damaged:   damaged,
 		size:      exported.size,
@@ -1234,20 +1238,43 @@ func (s *Service) backup(ctx context.Context, run backupRun) error {
 	})
 }
 
+// orderExportedBlobs orders the blob references of the export of backup id
+// with orderBlobs. A key that two references name with different bytes stops
+// the backup before the first copy, with a warning in the log.
+func (s *Service) orderExportedBlobs(ctx context.Context, id ID, refs []BlobRef) ([]BlobRef, error) {
+	ordered, err := orderBlobs(refs)
+	if err != nil {
+		s.logger.WarnContext(ctx, "backup refused: the data names one blob key with different bytes",
+			slog.String("backup", id.String()), slog.String("error", err.Error()))
+
+		return nil, fmt.Errorf("backup %s: the data names one blob key with different bytes: "+
+			"delete the row that names it: %w", id, err)
+	}
+
+	return ordered, nil
+}
+
 // copyBlobs copies each blob of ordered with copyBlob, in order, and returns
-// the manifest entries. With recordDamage, a live blob that is missing or
-// that does not match its own live row does not stop the backup: it goes to
-// the damaged list, in key order, and the backup holds no copy of it. Every
-// other error stops the backup. The error of a registry file names the
-// release and the version that name the file.
+// the blob list of the manifest. With recordDamage, a live blob that is
+// missing or that does not match its own live row does not stop the backup:
+// it goes to the damaged list, in key order, and the backup holds no copy of
+// it. Every other error stops the backup. The error of a registry file names
+// the release and the version that name the file.
+//
+// The blob list uses ordered and makes no second list of the size of ordered:
+// copyBlobs writes the size and the MD5 of the stored bytes of each copy into
+// its reference, and the list leaves out the damaged blobs by their index.
+// The caller does not use ordered for a new copy after the call.
 func (s *Service) copyBlobs(
 	ctx context.Context, ordered []BlobRef, policy damagePolicy, registryFiles map[string][]RegistryFileEntry,
-) ([]ManifestBlob, []DamagedBlob, error) {
+) (copiedBlobs, []DamagedBlob, error) {
 	entries := registryFileEntries(registryFiles)
 
-	stored := make([]ManifestBlob, 0, len(ordered))
-
-	var damaged []DamagedBlob
+	var (
+		damaged []DamagedBlob
+		// skipped holds the index in ordered of each damaged blob.
+		skipped []int
+	)
 
 	var (
 		opener    openStateFunc
@@ -1260,33 +1287,104 @@ func (s *Service) copyBlobs(
 
 			opener, pageStart, pageErr = s.prepareStatePage(ctx, ordered, i)
 			if pageErr != nil {
-				return nil, nil, pageErr
+				return copiedBlobs{}, nil, pageErr
 			}
 		}
 
 		copied, copyErr := s.copyBlob(ctx, ref, opener)
 		if copyErr == nil {
-			stored = append(stored, copied)
+			if err := recordCopy(&ordered[i], copied); err != nil {
+				return copiedBlobs{}, nil, err
+			}
 
 			continue
 		}
 
-		damage, ok := errors.AsType[*liveDamageError](copyErr)
-		if policy != recordDamage || !ok || damage == nil {
-			return nil, nil, registryFileCopyError(entries, ref.Key, copyErr)
+		entry, err := damagedOf(copyErr, policy, entries, ref.Key)
+		if err != nil {
+			return copiedBlobs{}, nil, err
 		}
 
-		// Defense in depth: the copy builds the entry from a key that the
-		// export checked. This check stays so that the manifest never names
-		// an entry that a restore refuses.
-		if err := validDamagedEntry(damage.entry); err != nil {
-			return nil, nil, errors.Join(copyErr, err)
-		}
-
-		damaged = append(damaged, damage.entry)
+		damaged = append(damaged, entry)
+		skipped = append(skipped, i)
 	}
 
-	return stored, damaged, nil
+	return copiedBlobs{refs: ordered, skipped: skipped}, damaged, nil
+}
+
+// damagedOf returns the damaged entry of the failed copy of the blob key, or
+// the error that stops the backup: with a policy other than recordDamage, or
+// with an error that is not damage of the live blob. The error of a registry
+// file names the release and the version that name the file.
+func damagedOf(
+	copyErr error, policy damagePolicy, entries map[string]RegistryFileEntry, key string,
+) (DamagedBlob, error) {
+	damage, ok := errors.AsType[*liveDamageError](copyErr)
+	if policy != recordDamage || !ok || damage == nil {
+		return DamagedBlob{}, registryFileCopyError(entries, key, copyErr)
+	}
+
+	// Defense in depth: the copy builds the entry from a key that the
+	// export checked. This check stays so that the manifest never names
+	// an entry that a restore refuses.
+	if err := validDamagedEntry(damage.entry); err != nil {
+		return DamagedBlob{}, errors.Join(copyErr, err)
+	}
+
+	return damage.entry, nil
+}
+
+// recordCopy writes the manifest entry copied of one stored blob into its
+// reference ref: the size and the MD5 of the stored bytes, which are the
+// sealed bytes of a sealed blob. The entry must name the key of ref.
+func recordCopy(ref *BlobRef, copied ManifestBlob) error {
+	sum, err := hex.DecodeString(copied.MD5)
+
+	// Defense in depth: the copy builds the entry from the key of ref and
+	// from the MD5 of the bytes that it stored. This check stays so that a
+	// new copy path cannot write a reference with another key or an MD5 of
+	// another length into the blob list of the manifest.
+	if err != nil || len(sum) != len(ref.MD5) || copied.Key != ref.Key {
+		return fmt.Errorf("%w: the copy of blob %q has an entry that is not valid", ErrCorrupt, truncateKey(ref.Key))
+	}
+
+	ref.Size = copied.Size
+	ref.Sealed = copied.Sealed
+	copy(ref.MD5[:], sum)
+
+	return nil
+}
+
+// copiedBlobs is the blob list of a manifest: the references that copyBlobs
+// stored, in key order, each with the size and the MD5 of its stored bytes.
+// It leaves out the references at the indexes of skipped, in increasing
+// order: the damaged blobs, which copyBlobs did not store.
+type copiedBlobs struct {
+	refs    []BlobRef
+	skipped []int
+}
+
+// all returns the manifest entries of the list, one at a time, so that no
+// slice of all entries is made.
+func (c copiedBlobs) all() iter.Seq[ManifestBlob] {
+	return func(yield func(ManifestBlob) bool) {
+		next := 0
+
+		for i := range c.refs {
+			if next < len(c.skipped) && c.skipped[next] == i {
+				next++
+
+				continue
+			}
+
+			ref := &c.refs[i]
+
+			entry := ManifestBlob{Key: ref.Key, Size: ref.Size, MD5: hex.EncodeToString(ref.MD5[:]), Sealed: ref.Sealed}
+			if !yield(entry) {
+				return
+			}
+		}
+	}
 }
 
 // openStateFunc opens the sealed state blob under key, as StateOpener.OpenStateBlob does.
@@ -1351,12 +1449,37 @@ func (s *Service) readKind(ctx context.Context) (installation.Kind, error) {
 
 // orderBlobs orders the references by key in place and returns them, so
 // copies and the manifest follow a stable order whatever order the export
-// returns. It makes no copy of the list, which can hold a million references:
-// the caller does not use refs in its old order after the call.
-func orderBlobs(refs []BlobRef) []BlobRef {
+// returns. It drops a reference that repeats a key with the same size, MD5
+// and seal flag, so each key is in the result once. It makes no copy of the
+// list, which can hold a million references, and it uses no set of the keys:
+// after the sort, two references of one key are next to each other. The
+// caller does not use refs after the call.
+//
+// A key that two references name with another size, MD5 or seal flag reports
+// ErrConflictingBlob: the backup cannot know which bytes are correct, and a
+// restore refuses such a manifest.
+func orderBlobs(refs []BlobRef) ([]BlobRef, error) {
 	slices.SortFunc(refs, func(a, b BlobRef) int { return strings.Compare(a.Key, b.Key) })
 
-	return refs
+	n := 0
+
+	for i := range refs {
+		if n > 0 && refs[n-1].Key == refs[i].Key {
+			if refs[n-1] != refs[i] {
+				return nil, fmt.Errorf("%w: %q", ErrConflictingBlob, truncateKey(refs[i].Key))
+			}
+
+			continue
+		}
+
+		refs[n] = refs[i]
+		n++
+	}
+
+	// The dropped tail keeps no key alive.
+	clear(refs[n:])
+
+	return refs[:n], nil
 }
 
 // registryFileEntries returns the manifest entry of each blob key that the
@@ -1987,7 +2110,7 @@ type manifestInput struct {
 	id        ID
 	sum       Summary
 	files     []PortableFile
-	ordered   []ManifestBlob
+	ordered   copiedBlobs
 	damaged   []DamagedBlob
 	size      int64
 	sha       [sha256.Size]byte
@@ -2036,7 +2159,7 @@ func (s *Service) writeManifest(ctx context.Context, in manifestInput) error {
 
 	// The manifest goes to the target as a stream, so the blob list of a large
 	// backup is never one buffer of the size of the manifest.
-	if err := s.putManifest(ctx, key, manifest, in.ordered); err != nil {
+	if err := s.putManifest(ctx, key, manifest, in.ordered.all()); err != nil {
 		return fmt.Errorf("write manifest of backup %s: %w", in.id, err)
 	}
 
@@ -2046,7 +2169,9 @@ func (s *Service) writeManifest(ctx context.Context, in manifestInput) error {
 // putManifest writes the manifest to key as a stream. The bytes are those of
 // json.Marshal of the manifest with blobs as its blob list: writeManifestJSON
 // encodes one blob entry at a time.
-func (s *Service) putManifest(ctx context.Context, key blob.Key, manifest Manifest, blobs []ManifestBlob) error {
+func (s *Service) putManifest(
+	ctx context.Context, key blob.Key, manifest Manifest, blobs iter.Seq[ManifestBlob],
+) error {
 	reader, writer := io.Pipe()
 
 	// The channel holds the encoder result, so the goroutine never waits for a
@@ -2107,8 +2232,13 @@ const blobsOpen = `"blobs":[`
 // memory at a time. The manifest holds no blob list when the call starts: the
 // text before the list and the text after it come from one encoding of the
 // manifest with an empty list.
-func writeManifestJSON(w io.Writer, manifest Manifest, blobs []ManifestBlob) error {
+func writeManifestJSON(w io.Writer, manifest Manifest, blobs iter.Seq[ManifestBlob]) error {
 	manifest.Blobs = []ManifestBlob{}
+
+	// A nil list is an empty list: a range over a nil function panics.
+	if blobs == nil {
+		blobs = slices.Values([]ManifestBlob(nil))
+	}
 
 	data, err := json.Marshal(manifest)
 	if err != nil {
@@ -2132,8 +2262,28 @@ func writeManifestJSON(w io.Writer, manifest Manifest, blobs []ManifestBlob) err
 		return fmt.Errorf("write manifest: %w", err)
 	}
 
-	for i := range blobs {
-		entry, err := json.Marshal(blobs[i])
+	if err := writeManifestEntries(out, blobs); err != nil {
+		return err
+	}
+
+	if _, err := out.Write(tail); err != nil {
+		return fmt.Errorf("write manifest: %w", err)
+	}
+
+	if err := out.Flush(); err != nil {
+		return fmt.Errorf("write manifest: %w", err)
+	}
+
+	return nil
+}
+
+// writeManifestEntries writes the JSON of each entry of blobs to out, with a
+// comma between two entries.
+func writeManifestEntries(out *bufio.Writer, blobs iter.Seq[ManifestBlob]) error {
+	i := 0
+
+	for blobEntry := range blobs {
+		entry, err := json.Marshal(blobEntry)
 		if err != nil {
 			return fmt.Errorf("encode manifest blob %d: %w", i, err)
 		}
@@ -2147,14 +2297,8 @@ func writeManifestJSON(w io.Writer, manifest Manifest, blobs []ManifestBlob) err
 		if _, err := out.Write(entry); err != nil {
 			return fmt.Errorf("write manifest: %w", err)
 		}
-	}
 
-	if _, err := out.Write(tail); err != nil {
-		return fmt.Errorf("write manifest: %w", err)
-	}
-
-	if err := out.Flush(); err != nil {
-		return fmt.Errorf("write manifest: %w", err)
+		i++
 	}
 
 	return nil
