@@ -115,7 +115,7 @@ func (h *Handler) startJob(w http.ResponseWriter, r *http.Request, p identity.Pr
 		return
 	}
 
-	req, err = h.breakGlassOf(r, p, req, body)
+	req, err = h.refusalsOf(r, p, req, body)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -228,6 +228,9 @@ const (
 	reasonUnsupported      = "the server cannot start this job"
 	reasonUnavailable      = "the approval defaults need more than a job enforces"
 	reasonNoSourceFilter   = "the server cannot read the source filter"
+	// reasonLocation is the reason of the entry of a start whose code location
+	// names a repository that the server refuses.
+	reasonLocation = "the repository of the code location is not valid"
 )
 
 // refusalReason returns the reason for the audit entry of err, and false for
@@ -467,15 +470,6 @@ func (h *Handler) startRequest(r *http.Request, t *target, b *startBody, key str
 		return job.StartRequest{}, err
 	}
 
-	// Defense in depth: the planner of the job service checks the whole code
-	// location. This check stays so that a repository with credentials is
-	// refused at the boundary, before any other layer holds it.
-	if l := b.Location; l != nil {
-		if err := job.CheckRepository(l.Repository); err != nil {
-			return job.StartRequest{}, fmt.Errorf("location: %w", err)
-		}
-	}
-
 	// The pool and the code location decide which hosts run which code. The
 	// body may name them, and the service then checks the extra actions:
 	// namespace:manage-runners for a pool and unit:define-steps for a
@@ -497,6 +491,42 @@ func (h *Handler) startRequest(r *http.Request, t *target, b *startBody, key str
 		SourceIP: facts.SourceIP(), UserAgent: facts.UserAgent(),
 		RequestID: facts.RequestID(),
 	}, nil
+}
+
+// refusalsOf runs the checks of the body whose refusal writes an audit
+// entry: the code location, then the break-glass reason.
+func (h *Handler) refusalsOf(
+	r *http.Request, p identity.Principal, req job.StartRequest, b *startBody,
+) (job.StartRequest, error) {
+	if err := h.checkLocation(r, p, req.Unit, b); err != nil {
+		return job.StartRequest{}, err
+	}
+
+	return h.breakGlassOf(r, p, req, b)
+}
+
+// checkLocation refuses a code location whose repository job.CheckRepository
+// refuses, for example a URL with credentials or with an address as its host.
+// The refusal writes an audit entry, like each other refusal of the start. The
+// entry holds a fixed reason and never the repository.
+//
+// Defense in depth: the planner of the job service checks the whole code
+// location. This check stays so that a repository with credentials is refused
+// at the boundary, before any other layer holds it.
+func (h *Handler) checkLocation(r *http.Request, p identity.Principal, unit identity.Object, b *startBody) error {
+	if b.Location == nil {
+		return nil
+	}
+
+	if err := job.CheckRepository(b.Location.Repository); err != nil {
+		h.guard.Record(r.Context(), r, p, refusal.Denial{
+			Action: identity.ActionUnitRunPlan, Object: unit, Reason: reasonLocation, ReasonWithin: nil, Window: 0,
+		})
+
+		return fmt.Errorf("location: %w", err)
+	}
+
+	return nil
 }
 
 // breakGlassOf applies withBreakGlass. A refused break-glass reason writes an

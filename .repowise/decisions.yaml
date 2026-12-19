@@ -4785,3 +4785,15 @@ decisions:
   accepted_artifact: "docs/adr/0423-maintenance-pull-requests-give-evidence.md"
   evidence:
   - "docs/adr/0423-maintenance-pull-requests-give-evidence.md"
+- id: "adr-0424"
+  title: "ADR 424: A notification filter stores stable IDs and a tools selector, and no name patterns"
+  decision: "1. **Stable IDs only (owner, 2026-12-18).** An object entry of a notification filter names one unit or one collection by its stable ID. The store may keep the reference of the entity next to the ID, for display only. A rename keeps the match. A unit or a collection that someone deletes and makes again has a new ID, and the old entry does not match it.\n2. **A tools selector (owner, 2026-12-18).** A filter has a list of tools, for example `pulumi` and `opentofu`. A notification of a unit matches when the tool of the unit is in the list. This replaces the pattern \"each unit of one tool in the namespace\". A tool is not an entity that a user can rename.\n3. **No name patterns (owner, 2026-12-18).** A filter stores no name pattern and no name prefix. The server refuses a request that sends an object entry that ends in `/*`. The Pulumi project prefix (`pulumi:acme/web/*`) goes. A team that wants a group of stacks makes a collection and names the collection in the filter.\n4. **No exemption (owner, 2026-12-18).** ADR 391 decision 2 applies to the notification filter with no exemption. No name decides a match of a filter."
+  reason: "ADR 145 decision 14 lets a subscription filter select by object: \"a unit reference or `opentofu:shop/*`\". The store keeps each object entry as text, and the match compares the text with the reference of the notification. A rename of a unit stops the subscription with no message. A unit that someone deletes and makes again with the same name gets the subscriptions of the old unit."
+  scope:
+  - "docs/adr/0424-a-notification-filter-stores-stable-ids-and-a-tools-selector.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-18"
+  accepted_artifact: "docs/adr/0424-a-notification-filter-stores-stable-ids-and-a-tools-selector.md"
+  evidence:
+  - "docs/adr/0424-a-notification-filter-stores-stable-ids-and-a-tools-selector.md"

@@ -80,11 +80,16 @@ type StateWriter func(
 //
 //nolint:interfacebloat // One fixture contract: the rows that the cases of the suite need from the other ports.
 type Domain interface {
+	// PrincipalIDs resolves the starter of a confirmation gate.
+	job.PrincipalIDs
 	// CreateNamespace creates the namespace name and returns its fence.
 	CreateNamespace(ctx context.Context, name namespace.Name) (namespace.Fence, error)
 	// CreatePrincipal creates a principal of kind with the subject. The store
 	// reads the kind of an approver from this row.
 	CreatePrincipal(ctx context.Context, subject string, kind identity.Kind) error
+	// DisablePrincipal disables the principal with the subject. The store
+	// refuses each verdict of a disabled principal.
+	DisablePrincipal(ctx context.Context, subject string) error
 	// CreateGroupWithMember creates a local group with one active member.
 	CreateGroupWithMember(ctx context.Context, name, subject string) (string, error)
 	// RemoveGroupMember removes the member and verifies that the membership ended.
