@@ -2210,6 +2210,7 @@ func newUpdateService(
 	}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace: supersededGraceOf(newSettingService(cfg, cfg.namespaceStore)),
 		CheckpointSweep: stack.SweepAccess{
 			Principal: sweepPrincipal, Authorizer: cfg.authorizer, Audit: sweepAudit,
 		},

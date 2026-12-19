@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/setting"
+	"opendustpan.org/opendustpan/pkg/stack"
 )
 
 const sinkLagKey = "audit-sink-max-lag-seconds"
@@ -121,6 +122,7 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 		out = append(out, sinkLagDeclaration())
 	}
 
+	out = append(out, stack.SupersededGraceDeclarations()...)
 	out = append(out, decisionRecordRetentionDeclaration(), drainPeriodDeclaration(cfg.drainPeriod),
 		setting.FreshAuthEnabledDeclaration(),
 		triggerLimitDeclaration(triggerlimit.UnitKey, triggerlimit.UnitDefault,
@@ -239,5 +241,24 @@ func restoreAccessSettingReader(cfg *settings) func(context.Context) (string, er
 		}
 
 		return item.Value, nil
+	}
+}
+
+// supersededGraceOf returns the reader of the setting
+// stack.supersededGraceMinutes from the settings service: the effective
+// value, read at each run of the sweep. With no settings service the default
+// applies, as the settings API shows it.
+func supersededGraceOf(svc *setting.Service) func(context.Context) (time.Duration, error) {
+	return func(ctx context.Context) (time.Duration, error) {
+		if svc == nil {
+			return time.Duration(stack.DefaultSupersededGraceMinutes) * time.Minute, nil
+		}
+
+		item, err := svc.Effective(ctx, setting.InstallationScope(), stack.SettingSupersededGraceMinutes)
+		if err != nil {
+			return 0, fmt.Errorf("read the setting %s: %w", stack.SettingSupersededGraceMinutes, err)
+		}
+
+		return stack.ParseSupersededGrace(item.Value)
 	}
 }

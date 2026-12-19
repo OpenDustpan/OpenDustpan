@@ -227,6 +227,7 @@ server sets it itself.
 | `decisionRecords.retentionHours` | `int` | `0` | `live` | The hours that the server keeps decision records: `0` keeps them forever, or a whole number from 24 to 87600. The setting never deletes an audit entry. The retention sweep deletes the decision records that are older than the period, about once an hour. A change to a shorter period, or from `0` to a period, counts as a change that reduces security. See [Decision record retention](../guides/decision-record-retention.md). |
 | `egress.allowPlainConnections` | `bool` | `false` | `live` | Allow LDAP and SMTP connections with no TLS. An LDAP bind or an SMTP login then sends its password with no encryption. |
 | `server.drainPeriod` | `string` | `10s` | `restart` | The time between the stop signal and the start of the shutdown. In it, the route `/health/ready` answers 503 to a GET request. The server serves all other requests, so a load balancer takes the instance out of its pool. |
+| `stack.supersededGraceMinutes` | `int` | `60` | `live` | The minutes that a Pulumi checkpoint blob that a later save replaced stays before the sweep deletes it: a whole number from 60 to 10080. The sweep reads the value at each run, about every 15 minutes. A change to a shorter period counts as a change that reduces security. See [Superseded checkpoint grace period](../guides/superseded-checkpoint-grace.md). |
 
 The flag `--branding-preset`, the variable `DUSTPAN_BRANDING_PRESET` and the
 key `branding.preset` of the configuration file set it from the static layer
