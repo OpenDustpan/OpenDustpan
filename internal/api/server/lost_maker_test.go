@@ -328,7 +328,7 @@ func TestRevokeOfLostMakersSurvivesTheCancelOfTheRequest(t *testing.T) {
 		entries: func(st *sqlite.Store) auditStore { return st }, passkeys: nil, tweak: nil,
 		links: noGitHostLinks, ports: accessPorts{collections: nil, settings: nil, authzSettings: nil},
 		now: nil, logger: nil, noSignIn: false, getGrantErr: nil, afterRevoke: cancel, tokenList: nil,
-		principalReadFails: "", groupCountFails: false,
+		principalReadFails: "", groupCountFails: false, testPeriod: nil,
 		beforeTokenWrite: nil,
 	})
 	seedLostMaker(t, f, pathDirect)
@@ -384,7 +384,7 @@ func TestRevokeOfLostMakersEndsAtItsTimeout(t *testing.T) {
 		entries: func(st *sqlite.Store) auditStore { return st }, passkeys: nil, tweak: nil,
 		links: noGitHostLinks, ports: accessPorts{collections: nil, settings: nil, authzSettings: nil},
 		now: nil, logger: slog.New(slog.NewTextHandler(&logs, nil)), noSignIn: false, getGrantErr: nil,
-		afterRevoke: nil, tokenList: block, principalReadFails: "", groupCountFails: false,
+		afterRevoke: nil, tokenList: block, principalReadFails: "", groupCountFails: false, testPeriod: nil,
 		beforeTokenWrite: nil,
 	})
 	seedLostMaker(t, f, pathDirect)

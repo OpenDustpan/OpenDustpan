@@ -147,11 +147,12 @@ The list of the accounts shows the state of the test of each account:
 `principal.breakGlassTestPeriod` holds it. Its default is `720h0m0s`
 (30 days). It takes 24 hours to 1080 hours (45 days), as a Go duration in whole
 seconds. `GET /api/dustpan/v1/settings` shows its effective value and the layer
-that gave it. A change to a longer period needs a fresh sign-in. A value that
-the server cannot read gives the default of 30 days, never a longer period.
+that gave it. A change to a longer period needs a fresh sign-in.
 
-When the server cannot read the sign-ins, the list answers an error and shows
-no account. It never shows an account as tested without the read.
+When the server cannot read the sign-ins or the test period, the list answers
+an error and shows no account. It never shows an account as tested, or a
+default period in place of the stored one, without the read. An add of an
+account that cannot read the test period stores no account.
 
 ## Rotate a passkey
 

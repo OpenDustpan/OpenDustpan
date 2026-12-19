@@ -75,7 +75,7 @@ func BreakGlassTestSettingDeclarations() []setting.Declaration {
 }
 
 // breakGlassTestPeriod reads the effective test period. An error or a value
-// that is not valid makes the service use DefaultBreakGlassTestPeriod.
+// that is not valid makes BreakGlassTestPeriodNow fail.
 type breakGlassTestPeriod func(ctx context.Context) (time.Duration, error)
 
 // BreakGlassSignInReader reads the last sign-in of the break-glass accounts.
@@ -100,20 +100,31 @@ func (s *Service) WithBreakGlassTestPeriod(read func(ctx context.Context) (time.
 	return &out
 }
 
-// BreakGlassTestPeriodNow returns the effective test period. It fails toward
-// the default: a reader that fails, or that answers a value outside the
-// bounds, gives DefaultBreakGlassTestPeriod, never a longer period.
-func (s *Service) BreakGlassTestPeriodNow(ctx context.Context) time.Duration {
+// BreakGlassTestPeriodNow returns the effective test period. A service with
+// no reader has no setting, so the period is DefaultBreakGlassTestPeriod.
+// Fail closed: a reader that fails, or that answers a value outside the
+// bounds, returns ErrBreakGlassUnavailable and no period. The default could be
+// longer than the stored value, so the service never uses it in place of a
+// value that it cannot read.
+func (s *Service) BreakGlassTestPeriodNow(ctx context.Context) (time.Duration, error) {
 	if s.testPeriod == nil {
-		return DefaultBreakGlassTestPeriod
+		return DefaultBreakGlassTestPeriod, nil
 	}
 
 	d, err := s.testPeriod(ctx)
-	if err != nil || d < MinBreakGlassTestPeriod || d > MaxBreakGlassTestPeriod {
-		return DefaultBreakGlassTestPeriod
+	if err != nil {
+		return 0, fmt.Errorf("read the break-glass test period: %w: %w", ErrBreakGlassUnavailable, err)
 	}
 
-	return d
+	// Defense in depth: the reader of the setting parses the value with its
+	// bounds too. This check stays so that a reader that skips the parse
+	// never gives a period outside the bounds.
+	if d < MinBreakGlassTestPeriod || d > MaxBreakGlassTestPeriod {
+		return 0, fmt.Errorf("read the break-glass test period: the period %s is out of bounds: %w",
+			d, ErrBreakGlassUnavailable)
+	}
+
+	return d, nil
 }
 
 // LastBreakGlassTests returns the time of the last sign-in, the last test, of

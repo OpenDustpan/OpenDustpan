@@ -192,36 +192,41 @@ func TestLastBreakGlassTestsHostile(t *testing.T) {
 	}
 }
 
-// TestBreakGlassTestPeriodNow checks that the reader of the setting fails
-// toward the default, never toward a longer period.
+// TestBreakGlassTestPeriodNow checks that the read of the period fails
+// closed: a reader that fails, or a value outside the bounds, gives
+// ErrBreakGlassUnavailable and no period, never the default.
 func TestBreakGlassTestPeriodNow(t *testing.T) {
 	t.Parallel()
 
 	week := 7 * 24 * time.Hour
 
 	for _, tc := range []struct {
-		name string
-		read func(context.Context) (time.Duration, error)
-		want time.Duration
+		name    string
+		read    func(context.Context) (time.Duration, error)
+		want    time.Duration
+		wantErr bool
 	}{
-		{"no reader", nil, principal.DefaultBreakGlassTestPeriod},
-		{"a valid value", func(context.Context) (time.Duration, error) { return week, nil }, week},
+		{"no reader", nil, principal.DefaultBreakGlassTestPeriod, false},
+		{"a valid value", func(context.Context) (time.Duration, error) { return week, nil }, week, false},
 		{"a reader that fails", func(context.Context) (time.Duration, error) {
 			return week, errSettingReadFails
-		}, principal.DefaultBreakGlassTestPeriod},
+		}, 0, true},
 		{"a value above the bound", func(context.Context) (time.Duration, error) {
 			return principal.MaxBreakGlassTestPeriod + time.Hour, nil
-		}, principal.DefaultBreakGlassTestPeriod},
+		}, 0, true},
 		{"a value below the bound", func(context.Context) (time.Duration, error) {
 			return time.Minute, nil
-		}, principal.DefaultBreakGlassTestPeriod},
+		}, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			svc := testDueService(t, openStore(t)).WithBreakGlassTestPeriod(tc.read)
-			if got := svc.BreakGlassTestPeriodNow(t.Context()); got != tc.want {
-				t.Fatalf("period = %s, want %s", got, tc.want)
+
+			got, err := svc.BreakGlassTestPeriodNow(t.Context())
+			if got != tc.want || (err != nil) != tc.wantErr ||
+				(tc.wantErr && !errors.Is(err, principal.ErrBreakGlassUnavailable)) {
+				t.Fatalf("period = %s, %v; want %s, error %t", got, err, tc.want, tc.wantErr)
 			}
 		})
 	}

@@ -294,7 +294,15 @@ func (h *Handler) listBreakGlass(w http.ResponseWriter, r *http.Request, p ident
 	}
 
 	now := h.now()
-	period := h.principals.BreakGlassTestPeriodNow(ctx)
+
+	// A list that cannot read the test period answers the error: it never
+	// shows a default period in place of the stored one.
+	period, err := h.principals.BreakGlassTestPeriodNow(ctx)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
 
 	// A list that cannot read the sign-ins answers the error: it never shows
 	// an account as tested, or as not due, without the read.
@@ -407,6 +415,14 @@ func (h *Handler) addBreakGlass(w http.ResponseWriter, r *http.Request, p identi
 		return
 	}
 
+	// The answer of the add shows the first test of the account. A test
+	// period that the server cannot read stops the add before it stores
+	// anything.
+	period, ok := h.addBreakGlassTestPeriod(w, r, p)
+	if !ok {
+		return
+	}
+
 	entry := callerEntry(r, p, identity.ActionServerManagePrincipals)
 
 	// One call stores the person and its passkey in one transaction, so a
@@ -424,7 +440,26 @@ func (h *Handler) addBreakGlass(w http.ResponseWriter, r *http.Request, p identi
 		return
 	}
 
-	h.writeNewBreakGlassAccount(ctx, w, account, stored)
+	h.writeNewBreakGlassAccount(ctx, w, account, stored, period)
+}
+
+// addBreakGlassTestPeriod reads the test period for an add. On an error it
+// writes the failure entry and the error answer, and returns false.
+func (h *Handler) addBreakGlassTestPeriod(
+	w http.ResponseWriter, r *http.Request, p identity.Principal,
+) (time.Duration, bool) {
+	period, err := h.principals.BreakGlassTestPeriodNow(r.Context())
+	if err != nil {
+		h.appendServerChangeReason(r, p, serverChange{
+			at: h.now(), action: identity.ActionServerManagePrincipals, object: tagBreakGlass,
+			outcome: audit.OutcomeFailure,
+		}, refusalReason(err))
+		h.writeError(r.Context(), w, err)
+
+		return 0, false
+	}
+
+	return period, true
 }
 
 // writeNewBreakGlassAccount answers 201 with the account that an add stored.
@@ -432,9 +467,9 @@ func (h *Handler) addBreakGlass(w http.ResponseWriter, r *http.Request, p identi
 // its creation.
 func (h *Handler) writeNewBreakGlassAccount(
 	ctx context.Context, w http.ResponseWriter, account principal.Principal, stored mfa.Passkey,
+	period time.Duration,
 ) {
-	item, err := breakGlassAccountOf(account, []mfa.Passkey{stored}, time.Time{}, h.now(),
-		h.principals.BreakGlassTestPeriodNow(ctx))
+	item, err := breakGlassAccountOf(account, []mfa.Passkey{stored}, time.Time{}, h.now(), period)
 	if err != nil {
 		h.writeError(ctx, w, err)
 

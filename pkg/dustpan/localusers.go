@@ -179,7 +179,7 @@ func breakGlassLimitOf(settingsSvc *setting.Service) session.BreakGlassLimit {
 
 // breakGlassTestPeriodOf returns the reader of the break-glass test period
 // from the settings service: the effective value of the setting, whatever
-// layer holds it. A reader that fails makes the service use the default.
+// layer holds it. A reader that fails makes the read of the period fail.
 func breakGlassTestPeriodOf(settingsSvc *setting.Service) func(context.Context) (time.Duration, error) {
 	return func(ctx context.Context) (time.Duration, error) {
 		item, err := settingsSvc.Effective(ctx, setting.InstallationScope(), principal.SettingBreakGlassTestPeriod)

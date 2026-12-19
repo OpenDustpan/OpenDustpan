@@ -1,8 +1,10 @@
 package server_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -82,7 +84,7 @@ func TestBreakGlassListFailsClosedOnSignInRead(t *testing.T) {
 		passkeys: nil, tweak: nil, links: noGitHostLinks,
 		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: nil, logger: nil,
 		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: signInReadFails,
-		groupCountFails:  false,
+		groupCountFails: false, testPeriod: nil,
 		beforeTokenWrite: nil,
 	})
 	f.seedSessionAdmin(t, "admin")
@@ -91,6 +93,71 @@ func TestBreakGlassListFailsClosedOnSignInRead(t *testing.T) {
 	rec := f.freshPasskeyClient(t, "admin").do(http.MethodGet, breakGlassPath, nil)
 	if rec.Code < http.StatusInternalServerError || strings.Contains(rec.Body.String(), "testDue") {
 		t.Fatalf("list = %d %s, want a server error with no account", rec.Code, rec.Body.String())
+	}
+}
+
+// errTestPeriodRead is the error of a read of the test period that fails.
+var errTestPeriodRead = errors.New("the settings store cannot read the test period")
+
+// failTestPeriod is a reader of the break-glass test period that always fails.
+func failTestPeriod(context.Context) (time.Duration, error) {
+	return 0, errTestPeriodRead
+}
+
+// testPeriodFailsFixture returns a fixture whose read of the test period fails.
+func testPeriodFailsFixture(t *testing.T) accessFixture {
+	t.Helper()
+
+	return newAccessFixtureAll(t, accessFixtureParts{
+		entries:  func(st *sqlite.Store) auditStore { return st },
+		passkeys: nil, tweak: nil, links: noGitHostLinks,
+		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: nil, logger: nil,
+		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
+		groupCountFails: false, testPeriod: failTestPeriod,
+		beforeTokenWrite: nil,
+	})
+}
+
+// TestBreakGlassListFailsClosedOnTestPeriodRead is the row of the HTTP
+// handler: a read of the test period that fails makes the list answer an
+// error. The list never shows the default period in place of the stored one.
+func TestBreakGlassListFailsClosedOnTestPeriodRead(t *testing.T) {
+	t.Parallel()
+
+	failing := testPeriodFailsFixture(t)
+	failing.seedSessionAdmin(t, "admin")
+
+	rec := failing.freshPasskeyClient(t, "admin").do(http.MethodGet, breakGlassPath, nil)
+	if rec.Code < http.StatusInternalServerError || strings.Contains(rec.Body.String(), "testPeriod") {
+		t.Fatalf("list = %d %s, want a server error with no period", rec.Code, rec.Body.String())
+	}
+}
+
+// TestBreakGlassAddFailsClosedOnTestPeriodRead is the row of the HTTP
+// handler for the add: a read of the test period that fails stops the add
+// before the write. No account is stored, and the refusal has an audit entry.
+func TestBreakGlassAddFailsClosedOnTestPeriodRead(t *testing.T) {
+	t.Parallel()
+
+	f := testPeriodFailsFixture(t)
+	f.seedSessionAdmin(t, "admin")
+
+	client := f.freshPasskeyClient(t, "admin")
+	before := len(serverEntries(t, f.store))
+
+	rec := client.do(http.MethodPost, breakGlassPath, []byte(breakGlassAddBody))
+	if rec.Code < http.StatusInternalServerError {
+		t.Fatalf("add = %d %s, want a server error", rec.Code, rec.Body.String())
+	}
+
+	_, err := f.store.GetPrincipalBySubject(t.Context(), "break-glass:recovery")
+	if !errors.Is(err, principal.ErrNotFound) {
+		t.Fatalf("read the account after the refused add = %v, want principal.ErrNotFound", err)
+	}
+
+	entries := serverEntries(t, f.store)
+	if len(entries) != before+1 || entries[0].Outcome != audit.OutcomeFailure {
+		t.Fatalf("audit entries = %d, want one failure entry of the refused add", len(entries)-before)
 	}
 }
 
