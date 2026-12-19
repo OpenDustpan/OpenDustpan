@@ -83,7 +83,7 @@ func (d *Document) references() ([]reference, error) {
 			continue
 		}
 
-		if err := c.addReads(d.root.Content[i+1]); err != nil {
+		if err := c.addReads(d.root.Content[i+1], holdsTemplate); err != nil {
 			return nil, err
 		}
 	}
@@ -91,7 +91,7 @@ func (d *Document) references() ([]reference, error) {
 	// Each rule of checks is an expression with no "${ }".
 	if checks := mapGet(d.root, topChecks); checks != nil {
 		for _, item := range checks.Content {
-			if err := c.addRuleReads(mapGet(item, "rule")); err != nil {
+			if err := c.addReads(mapGet(item, "rule"), isExpression); err != nil {
 				return nil, err
 			}
 		}
@@ -129,25 +129,34 @@ func (c *refCollector) addImports(n *yaml.Node) error {
 	return nil
 }
 
-// addReads adds the profiles[...] reads of each scalar of n that holds "${".
-func (c *refCollector) addReads(n *yaml.Node) error {
-	return walkScalars(n, func(scalar *yaml.Node) error {
-		if !strings.Contains(scalar.Value, "${") {
-			return nil
+// holdsTemplate reports whether text holds a "${ }" expression.
+func holdsTemplate(text string) bool { return strings.Contains(text, "${") }
+
+// isExpression reports that text is an expression: each rule of checks is
+// one, with no "${ }".
+func isExpression(string) bool { return true }
+
+// addReads adds the profiles[...] reads of each scalar of n for which
+// scanned is true.
+func (c *refCollector) addReads(n *yaml.Node, scanned func(text string) bool) error {
+	if n == nil {
+		return nil
+	}
+
+	if n.Kind != yaml.ScalarNode {
+		for _, child := range n.Content {
+			if err := c.addReads(child, scanned); err != nil {
+				return err
+			}
 		}
 
-		return c.addScalarReads(scalar)
-	})
-}
+		return nil
+	}
 
-// addRuleReads adds the profiles[...] reads of each scalar of n. Each scalar
-// of a rule is an expression with no "${ }".
-func (c *refCollector) addRuleReads(n *yaml.Node) error {
-	return walkScalars(n, c.addScalarReads)
-}
+	if !scanned(n.Value) {
+		return nil
+	}
 
-// addScalarReads adds the profiles[...] reads of the scalar n.
-func (c *refCollector) addScalarReads(n *yaml.Node) error {
 	refs, err := profileReads(n)
 	if err != nil {
 		return err
@@ -155,26 +164,6 @@ func (c *refCollector) addScalarReads(n *yaml.Node) error {
 
 	for _, r := range refs {
 		c.add(r)
-	}
-
-	return nil
-}
-
-// walkScalars runs fn on each scalar of n, in document order, and stops at the
-// first error.
-func walkScalars(n *yaml.Node, fn func(*yaml.Node) error) error {
-	if n == nil {
-		return nil
-	}
-
-	if n.Kind == yaml.ScalarNode {
-		return fn(n)
-	}
-
-	for _, child := range n.Content {
-		if err := walkScalars(child, fn); err != nil {
-			return err
-		}
 	}
 
 	return nil
