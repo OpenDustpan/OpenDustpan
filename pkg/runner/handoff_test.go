@@ -129,6 +129,7 @@ func producers() []producer {
 		{runner.EventRunnerRejoined, func() runner.Event { return runner.JoinEvent(rejoined) }, "", "", ""},
 		{runner.EventHandoffRefused, refusal.Event, "runnerapi", "handoffaudit.go", "ref.Event()"},
 		producerIn("runnerapi", "claim_refusal.go", "runner.EventClaimRefused", runner.EventClaimRefused),
+		producerIn("runnerapi", "claim_release.go", "runner.EventClaimReleased", runner.EventClaimReleased),
 	}
 }
 
