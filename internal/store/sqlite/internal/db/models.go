@@ -68,6 +68,13 @@ type AgentEgressAllowlistRule struct {
 	Http int64
 }
 
+type AgentProbe struct {
+	ProbeID      string
+	StartedAtMs  int64
+	DocumentHash string
+	State        string
+}
+
 type AgentRecord struct {
 	PrincipalID     string
 	FallbackGroupID string
@@ -1569,6 +1576,7 @@ type Trigger struct {
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
+	RunAsID          string
 	CreatedAtMs      int64
 	UpdatedAtMs      int64
 	NextSlotMs       int64
