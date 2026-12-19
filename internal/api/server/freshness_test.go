@@ -453,7 +453,7 @@ func hostFreshRoutes() []hostFreshRoute {
 
 // hostStaleSignInAge is the age of a sign-in that is older than the token
 // freshness window of the Git host handler.
-const hostStaleSignInAge = session.DefaultTokenFreshness + time.Minute
+const hostStaleSignInAge = session.DefaultFreshAuth + time.Minute
 
 // TestFreshAuthGitHostRoutes proves for each Git host write that needs a fresh
 // authentication: an access token is refused with 403 and
@@ -648,7 +648,7 @@ func TestFreshWindowZeroAsksEachTime(t *testing.T) {
 	sess := e.freshSignIn(t)
 
 	_, err := e.store.UpdateSessionPolicy(t.Context(), func(old session.Policy) (session.Policy, audit.Entry, error) {
-		old.TokenFreshness, old.TokenFreshnessDefault, old.UpdatedAt = 0, false, e.clock.Now()
+		old.FreshAuth, old.FreshAuthDefault, old.UpdatedAt = 0, false, e.clock.Now()
 
 		return old, policyChangeEntry(e.clock.Now()), nil
 	})
@@ -693,7 +693,7 @@ func TestStaleErrorNamesSignInPath(t *testing.T) {
 	fresh := e.signIn(t)
 
 	_, err := e.store.UpdateSessionPolicy(t.Context(), func(old session.Policy) (session.Policy, audit.Entry, error) {
-		old.TokenFreshness, old.TokenFreshnessDefault, old.UpdatedAt = 0, false, e.clock.Now()
+		old.FreshAuth, old.FreshAuthDefault, old.UpdatedAt = 0, false, e.clock.Now()
 
 		return old, policyChangeEntry(e.clock.Now()), nil
 	})
@@ -834,7 +834,7 @@ func TestFreshAuthRefusesAnOutOfRangeStoredWindow(t *testing.T) {
 
 			_, err := e.store.UpdateSessionPolicy(t.Context(),
 				func(old session.Policy) (session.Policy, audit.Entry, error) {
-					old.TokenFreshness, old.TokenFreshnessDefault, old.UpdatedAt = tc.d, false, e.clock.Now()
+					old.FreshAuth, old.FreshAuthDefault, old.UpdatedAt = tc.d, false, e.clock.Now()
 
 					return old, policyChangeEntry(e.clock.Now()), nil
 				})
