@@ -167,7 +167,7 @@ The attacker controls the repository of a code location (a namespace member), th
 | 9 | The outbound address rules at dial | `egresshttp` through `gitfetch` | a name that resolves to a loopback, private, link-local, metadata or mapped address; a numeric host form | resolver table: each refused range, with an audit entry |
 | 10 | No redirect in the HTTP client | `egresshttp` through `gitfetch` | a redirect to any address | redirect test with an audit entry |
 | 11 | The token only for the git address | `gitfetch` | a repository URL of another host or another repository with the token of the connection | table of URLs: no token is asked for or sent |
-| 12 | The text of an error | `gitfetch` | a Git host that repeats the token in its message, and a network error that names an address | a host that repeats the token; a connection that the network resets in the pack |
+| 12 | The text of an error | `gitfetch` | a Git host that repeats the token in its message or in any other text of its answer that an error quotes, and a network error that names an address | a host that repeats the token; a connection that the network resets in the pack |
 | 13 | The check of the denial entry before the fetch | `gitfetch` | a fetch that the adapter could not audit | an entry of the caller with no subject: no request leaves |
 
 Each layer stops its attack alone. Layers 2, 3 and 10 overlap on purpose, and so do 1, 2 and 11.

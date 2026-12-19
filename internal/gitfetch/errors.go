@@ -57,6 +57,11 @@ func (f *Fetcher) fail(ctx context.Context, r *source.Request, t target, err err
 		write  *gitwire.WriteError
 	)
 
+	// The Git host controls a part of the text of most errors, and it got the
+	// token. An error whose text holds the token is replaced before any other
+	// use: the class stays, the text goes.
+	err = t.redact(err)
+
 	switch {
 	case errors.Is(err, source.ErrFetchFailed):
 		return err
@@ -69,7 +74,7 @@ func (f *Fetcher) fail(ctx context.Context, r *source.Request, t target, err err
 	case errors.Is(err, gitwire.ErrTooLarge):
 		return fmt.Errorf("%w: %w", source.ErrTooLarge, err)
 	case errors.Is(err, gitwire.ErrRemote), errors.Is(err, gitwire.ErrUnsupported), errors.Is(err, gitwire.ErrInvalid):
-		return failed(t, err)
+		return failed(err)
 	case errors.As(err, &status):
 		return statusError(status)
 	case isTransport(err) && !errors.Is(err, gitwire.ErrStalled) && ctx.Err() == nil:
@@ -83,14 +88,40 @@ func (f *Fetcher) fail(ctx context.Context, r *source.Request, t target, err err
 	}
 }
 
-// failed returns the error of a fetch that failed for good. The Git host
-// controls its message, and it got the token: a message that repeats the
-// token does not reach the caller.
-func failed(t target, err error) error {
-	if errors.Is(err, gitwire.ErrRemote) && t.leaks(err.Error()) {
-		return fmt.Errorf("%w: %w", source.ErrFetchFailed, gitwire.ErrRemote)
+// redactedClasses are the classes of an error of the git client that redact
+// keeps, in the order that it checks them.
+func redactedClasses() []error {
+	return []error{
+		gitwire.ErrRemote, gitwire.ErrProtocol, gitwire.ErrUnsupported, gitwire.ErrInvalid, gitwire.ErrRedirect,
+		gitwire.ErrTooLarge, gitwire.ErrStalled,
+	}
+}
+
+// redact returns err when its text does not hold the token of t in one of
+// its forms. Otherwise it returns a new error of the same class of the git
+// client, with no text and no error of the chain of err, so that no format
+// verb can print the token.
+func (t target) redact(err error) error {
+	if !t.leaks(err.Error()) {
+		return err
 	}
 
+	for _, class := range redactedClasses() {
+		if errors.Is(err, class) {
+			return fmt.Errorf("%w: the text of the error held the token and is removed", class)
+		}
+	}
+
+	return errRedacted
+}
+
+// errRedacted replaces an error of no class of the git client whose text held
+// the token.
+var errRedacted = errors.New("the fetch failed, and the text of its error held the token and is removed")
+
+// failed returns the error of a fetch that failed for good. fail removed
+// the token from the text of err before.
+func failed(err error) error {
 	return fmt.Errorf("%w: %w", source.ErrFetchFailed, err)
 }
 

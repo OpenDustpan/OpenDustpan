@@ -988,6 +988,23 @@ func echoLine(password, authorization string) string {
 	return pkt("ERR denied for " + password + " and " + authorization + "\n")
 }
 
+// echoSection returns the password and the header in the name of a section
+// that the client did not ask for, which is not an error line.
+func echoSection(password, authorization string) string {
+	return pkt("section-"+password+"-"+authorization+"\n") + pkt("packfile\n") + flush
+}
+
+// echoesInAdvert is a hostile Git host: it puts the password of the request
+// in the object format of its capability advertisement.
+func echoesInAdvert() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, password, _ := r.BasicAuth()
+		body := pkt("version 2\n") + pkt("fetch=shallow\n") + pkt("object-format="+password+"\n") + flush
+
+		goodScript().withAdvert(http.StatusOK, typeAdvert, body).ServeHTTP(w, r)
+	})
+}
+
 // echoStream returns a refusal on the error stream of the pack.
 func echoStream(password, authorization string) string {
 	return pkt("packfile\n") + pkt("\x03denied for "+password+" and "+authorization+"\n") + flush
@@ -1026,6 +1043,8 @@ func secretCases() []secretCase {
 		{"an error line", withHost(good.withAnswer(http.StatusOK, typeResult, pkt("ERR no\n")), nil), true},
 		{"the Git host echoes the token in its error line", withHost(echoes(echoLine), nil), true},
 		{"the Git host echoes the token in its error stream", withHost(echoes(echoStream), nil), true},
+		{"the Git host echoes the token in a section name", withHost(echoes(echoSection), nil), true},
+		{"the Git host echoes the token in its object format", withHost(echoesInAdvert(), nil), true},
 		{"protocol version 0", withHost(good.withAdvert(http.StatusOK, typeAdvert, pkt("# service=x\n")), nil), true},
 		{"a pack that ends early", withHost(good.withAnswer(http.StatusOK, typeResult, pkt("packfile\n")), nil), true},
 		{"a pkt-line that is not valid", withHost(good.withAnswer(http.StatusOK, typeResult, "zzzz"), nil), true},
@@ -1166,4 +1185,39 @@ func changeKeys(changes []audit.Change) string {
 	}
 
 	return strings.Join(keys, ",")
+}
+
+// TestRedactedErrorKeepsItsClass checks that an error whose text held the
+// token keeps the class of the git client and of the port, so that the
+// durable fetch still tells a final failure from one that it retries.
+func TestRedactedErrorKeepsItsClass(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		handler http.Handler
+		want    []error
+	}{
+		{"object format", echoesInAdvert(), []error{source.ErrFetchFailed, gitwire.ErrUnsupported}},
+		{"section name", echoes(echoSection), []error{gitwire.ErrProtocol}},
+		{"error line", echoes(echoLine), []error{source.ErrFetchFailed, gitwire.ErrRemote}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, res := withHost(tt.handler, nil)(t)
+
+			for _, want := range tt.want {
+				if !errors.Is(res.err, want) {
+					t.Errorf("Fetch = %v, want an error that is %q", res.err, want)
+				}
+			}
+
+			if strings.Contains(fmt.Sprintf("%#v", res.err), fakeToken()) {
+				t.Error("the error holds the token")
+			}
+		})
+	}
 }

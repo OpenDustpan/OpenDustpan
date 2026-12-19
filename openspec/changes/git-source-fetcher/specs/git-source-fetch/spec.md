@@ -112,6 +112,10 @@ The Fetcher adapter SHALL check the resolved address of each connection of a fet
 - **WHEN** the Git host that got the token answers an error line that holds the token
 - **THEN** `Fetch` returns `source.ErrFetchFailed`, and the error text does not hold the token
 
+#### Scenario: A Git host that repeats the token in another part of its answer
+- **WHEN** the Git host that got the token puts the token in a section name or in its object format
+- **THEN** `Fetch` returns an error of the same class, and the error text and the errors that it wraps do not hold the token
+
 #### Scenario: A caller that the adapter cannot audit
 - **WHEN** the audit entry of the caller has no subject
 - **THEN** `Fetch` returns an error before it opens the forge connection, and sends no request
