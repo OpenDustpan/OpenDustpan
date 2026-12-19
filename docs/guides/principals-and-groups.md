@@ -146,7 +146,7 @@ housekeeping principal gets `403` with the code `principal.housekeeping`. A
 grant to a housekeeping principal of a role that its purpose does not hold gets
 `422` with the code `access.grant-out-of-purpose` and the name of the purpose.
 Only the roles in this guide are roles of a purpose. To see them, send
-`GET /api/server/access-review?subject=principal:<id>`.
+`GET /api/dustpan/v1/access-review?subject=principal:<id>`.
 
 The server creates 12 housekeeping principals at install time. It gives each
 of the following eight principals one grant on `@server`:
