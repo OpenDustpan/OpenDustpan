@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -1606,12 +1607,75 @@ func releasesLock(ctx context.Context, q *db.Queries, w workspace.Workspace) (bo
 	return stored.LockHolder != "", nil
 }
 
+// lockNounWorkspace is the word that a manual lock refusal uses for a
+// workspace.
+const lockNounWorkspace = "workspace"
+
+// refuseToolLockUnderManualLock returns an error that matches
+// workspace.ErrLocked and manuallock.ErrLocked when the write w takes a new
+// tool lock while a manual lock covers the workspace, on the workspace, on its
+// collection or on its namespace. A phase of a job that started before the
+// manual lock passes it: the service puts the start of the phase in ctx with
+// workspace.WithLockPass. A write under a tool lock that the workspace holds
+// already is not a new lock, so it passes: a manual lock never stops the holder
+// of the tool lock. The check runs in the transaction of the save, so a manual
+// lock that commits after the check of the service is still seen.
+//
+// Defense in depth: the service checks the manual lock before it saves. This
+// check stays so that the store does not rely on its caller, and so that a
+// manual lock taken between that check and the save stops the tool lock.
+func refuseToolLockUnderManualLock(ctx context.Context, q *db.Queries, w workspace.Workspace) error {
+	if !w.Lock.Locked() {
+		return nil
+	}
+
+	unit := collection.UnitRef{Namespace: w.Ref.Namespace, Tool: inventoryToolOpenTofu, Name: w.Ref.Name.String()}
+
+	// The covering locks come first: a workspace with no manual lock costs one
+	// read only.
+	locks, err := coveringLocks(ctx, q, unit)
+	if errors.Is(err, manuallock.ErrNotLocked) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("read manual lock of workspace: %w", err)
+	}
+
+	lock, err := manuallock.LockForPhase(locks, workspace.LockPassFrom(ctx))
+	if errors.Is(err, manuallock.ErrNotLocked) {
+		return nil
+	}
+
+	stored, err := q.GetWorkspaceByID(ctx, w.ID.String())
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The update reports the row that does not exist.
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("read workspace: %w", err)
+	}
+
+	if stored.LockID != "" && stored.LockID == w.Lock.ID {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %w", workspace.ErrLocked, &manuallock.LockedError{
+		Lock: lock, Unit: unit, Noun: lockNounWorkspace, Name: w.Ref.String(),
+	})
+}
+
 // saveWorkspaceRow writes the workspace row in the caller's transaction, with
 // its inventory entry and lock. It is the compare-and-swap of SaveWorkspace. A
 // write that releases the lock also marks the current state version of the
 // unit final.
 func saveWorkspaceRow(ctx context.Context, tx unitStateTx, w workspace.Workspace) error {
 	row := codec.ToWorkspaceRow(w)
+
+	if lockErr := refuseToolLockUnderManualLock(ctx, tx.q, w); lockErr != nil {
+		return lockErr
+	}
 
 	released, err := releasesLock(ctx, tx.q, w)
 	if err != nil {

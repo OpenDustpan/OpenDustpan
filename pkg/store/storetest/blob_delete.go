@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/placementtest"
 	"opendustpan.org/opendustpan/internal/pulumijournal"
 	"opendustpan.org/opendustpan/internal/store/jobcheck"
+	"opendustpan.org/opendustpan/internal/stucktest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
@@ -288,6 +289,8 @@ func (r *blobDeleteRig) buildServices(t *testing.T, nsSvc *namespace.Service) {
 type runningBackup struct {
 	id   backup.ID
 	done chan error
+	// deadline ends both waits of the backup: its start and its finish.
+	deadline stucktest.Deadline
 }
 
 // startHeldBackup starts a backup and waits until it copies its first blob,
@@ -300,7 +303,7 @@ func (r *blobDeleteRig) startHeldBackup(t *testing.T) *runningBackup {
 		t.Fatalf("start backup: %v", err)
 	}
 
-	b := &runningBackup{id: id, done: make(chan error, 1)}
+	b := &runningBackup{id: id, done: make(chan error, 1), deadline: stucktest.Start(t)}
 
 	go func() {
 		_, err := r.backups.Await(t.Context(), id)
@@ -311,7 +314,7 @@ func (r *blobDeleteRig) startHeldBackup(t *testing.T) *runningBackup {
 	case <-r.gate.reached:
 	case err := <-b.done:
 		t.Fatalf("backup ended before it copied a blob: %v", err)
-	case <-time.After(StuckTestLimit):
+	case <-time.After(b.deadline.Remaining()):
 		// The wait ends on the gate signal. The limit only ends a stuck test.
 		t.Fatal("backup did not reach its first blob copy")
 	}
@@ -340,7 +343,7 @@ func (r *blobDeleteRig) finish(t *testing.T, b *runningBackup, want []blob.Key) 
 		if err != nil {
 			t.Fatalf("backup %s ended with an error: %v", b.id, err)
 		}
-	case <-time.After(StuckTestLimit):
+	case <-time.After(b.deadline.Remaining()):
 		// The wait ends when the backup ends. The limit only ends a stuck test.
 		t.Fatalf("backup %s did not end", b.id)
 	}

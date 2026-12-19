@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/stucktest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
@@ -3317,7 +3318,7 @@ func staleFinish(t *testing.T, s *fakeBackupStore) error {
 
 	stale := fakeOperationClaim(t, s, r, "first", 20*time.Millisecond)
 
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := stucktest.Start(t).At()
 
 	for {
 		_, err := s.DurableOperationsPort().Claim(t.Context(), durable.ClaimRequest{

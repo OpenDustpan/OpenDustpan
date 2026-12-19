@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -107,7 +108,8 @@ func seedNamespaceJob(ctx context.Context, p ports, ns string, allowlist []strin
 	return seedFixtureJob(ctx, p, unit, fence)
 }
 
-// setAllowlist stores the IP allowlist prefixes on namespace ns.
+// setAllowlist stores the IP allowlist prefixes on namespace ns, as the
+// setting ipAllowlist.namespace of the namespace.
 func setAllowlist(
 	ctx context.Context, p ports, ns namespace.Name, prefixes []string, fence namespace.Fence,
 ) error {
@@ -116,19 +118,37 @@ func setAllowlist(
 		return fmt.Errorf("parse allowlist: %w", err)
 	}
 
+	registry, err := setting.NewRegistry(ipallow.NamespaceSettingDeclarations())
+	if err != nil {
+		return fmt.Errorf("registry of the namespace IP allowlist setting: %w", err)
+	}
+
+	scope := setting.NamespaceScope(ns)
+
+	stored, err := p.settings.Load(ctx, scope)
+	if err != nil {
+		return fmt.Errorf("load the namespace settings: %w", err)
+	}
+
 	var entry audit.Entry
 
 	entry.At = time.Now().UTC()
 	entry.Namespace = ns
 	entry.Subject = loadProject
-	entry.Action = "namespace:set-ip-allowlist"
+	entry.Action = string(identity.ActionNamespaceManageSettings)
 	entry.Object = identity.NamespaceObject(ns).String()
 	entry.Channel = audit.ChannelStartup
 	entry.Kind = audit.KindChange
 	entry.Outcome = audit.OutcomeSuccess
 
-	if setErr := p.allowlists.SetNamespaceList(ctx, ns, list, fence, entry); setErr != nil {
-		return fmt.Errorf("set allowlist: %w", setErr)
+	_, err = p.settings.Update(ctx, scope, fence, setting.ChangeInput{
+		Registry: registry, Static: nil,
+		Patch:   setting.Patch{{Key: ipallow.SettingNamespace, Value: list.Encode(), Delete: false}},
+		Entry:   entry,
+		IfMatch: stored.Revision, Fresh: true, AtMs: entry.At.UnixMilli(),
+	})
+	if err != nil {
+		return fmt.Errorf("set allowlist: %w", err)
 	}
 
 	return nil

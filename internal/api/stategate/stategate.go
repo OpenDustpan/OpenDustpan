@@ -298,6 +298,8 @@ func StateWrite(w Write) gate.StateWrite {
 		// lock. Every adapter computes the flag here, in the same way.
 		PlanLock: w.Operation == gate.OperationLock && w.Principal.JobTokenID() != "",
 		State:    w.State,
+		// No adapter reads the header of a break-glass pass yet.
+		BreakGlass: "",
 	}
 }
 

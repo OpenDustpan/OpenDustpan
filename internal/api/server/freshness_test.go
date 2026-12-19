@@ -110,22 +110,12 @@ func freshRoutes() []freshRoute {
 
 		return "/api/server/roles/" + made.ID
 	}
-	seedAllowlist := func(t *testing.T, e providerEnv) string {
-		t.Helper()
-
-		rec := e.sendWithSession(t, http.MethodPut, e.freshSignIn(t), ipAllowlistTarget, ipAllowlistBody)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("seed the allowlist = %d %s, want 200", rec.Code, rec.Body.String())
-		}
-
-		return ""
-	}
 	grantBody := `{"subject":"principal:` + testPrincipalID + `","role":"viewer"}`
 	return slices.Concat(
 		freshGroupRoutes(makeFreshGroup, makeFreshGroupWithMember),
 		freshOwnRoutes(createBeta, ownToken, seedDefault, seedRule, principalTokens),
 		freshAccessRoutes(freshAdministrator, makeRole, grantBody),
-		freshOtherRoutes(seedAllowlist),
+		freshOtherRoutes(),
 	)
 }
 
@@ -190,13 +180,6 @@ func freshGroupRoutes(setupGroup, setupMember func(*testing.T, providerEnv) stri
 	}
 }
 
-// ipAllowlistTarget and ipAllowlistBody are the route and the body of the
-// allowlist writes of the fresh authentication tests.
-const (
-	ipAllowlistTarget = "/api/server/namespaces/" + testNamespace + "/ip-allowlist"
-	ipAllowlistBody   = `{"cidrs":["10.0.0.0/8"]}`
-)
-
 // freshAccessRoutes lists the writes of roles and grants that need a fresh
 // authentication. administrator makes the person of the session a site
 // administrator, and makeRole also makes a role and returns its path.
@@ -232,10 +215,9 @@ func freshAccessRoutes(administrator, makeRole func(*testing.T, providerEnv) str
 	}
 }
 
-// freshOtherRoutes lists the writes of the token policy, the audit chain and
-// the IP allowlists that need a fresh authentication. seedAllowlist stores a
-// list first.
-func freshOtherRoutes(seedAllowlist func(*testing.T, providerEnv) string) []freshRoute {
+// freshOtherRoutes lists the writes of the token policy and the audit chain
+// that need a fresh authentication.
+func freshOtherRoutes() []freshRoute {
 	return []freshRoute{
 		{
 			nil,
@@ -246,8 +228,6 @@ func freshOtherRoutes(seedAllowlist func(*testing.T, providerEnv) string) []fres
 			http.StatusOK,
 		},
 		{nil, "approve audit chain", http.MethodPost, "/api/dustpan/v1/audit/chain", "", http.StatusAccepted},
-		{nil, "set IP allowlist", http.MethodPut, ipAllowlistTarget, ipAllowlistBody, http.StatusOK},
-		{seedAllowlist, "remove IP allowlist", http.MethodDelete, ipAllowlistTarget, "", http.StatusNoContent},
 	}
 }
 
