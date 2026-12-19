@@ -60,6 +60,7 @@ import (
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/internal/claimdenial"
 	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/denylimit"
@@ -171,6 +172,10 @@ type settings struct {
 	// denialLimiter is the one limiter of the audit entries of refused requests.
 	// Every adapter gets it, so its bound on keys holds for the whole server.
 	denialLimiter *denylimit.Limiter
+	// giveBackCounter counts the claim give-backs on read errors of the
+	// built-in claimer. It is the one of the server, so the flush at shutdown
+	// writes the counts that no entry carries yet.
+	giveBackCounter *claimdenial.Counter
 	// allowlistLimiter is the limiter of the audit entries of IP allowlist
 	// refusals. It is not the shared limiter: the gate runs before sign-in and
 	// keys each client address, so many addresses must not fill the table of
@@ -803,6 +808,7 @@ type services struct {
 func defaultSettings() *settings {
 	return &settings{
 		denialLimiter:           defaultDenialLimiter(),
+		giveBackCounter:         claimdenial.New(nil),
 		allowlistLimiter:        defaultDenialLimiter(),
 		devRefusal:              new(devRefusalState),
 		stackRefusals:           nil,
@@ -2572,7 +2578,22 @@ func denialFlusher(
 
 	allowlist := allowlistAudit{store: serverAudit, limiter: cfg.allowlistLimiter, now: cfg.now, logger: cfg.logger}
 
-	return joinFlushers(rec.WithLimiter(cfg.denialLimiter), allowlist), nil
+	flush := joinFlushers(rec.WithLimiter(cfg.denialLimiter), allowlist)
+
+	return func(ctx context.Context) {
+		flush(ctx)
+		flushGiveBacks(ctx, cfg, serverAudit)
+	}, nil
+}
+
+// flushGiveBacks writes the counts of the claim give-backs that no entry
+// carries yet, in the installation scope.
+func flushGiveBacks(ctx context.Context, cfg *settings, serverAudit audit.ServerStore) {
+	if cfg.giveBackCounter == nil {
+		return
+	}
+
+	job.FlushGiveBacks(ctx, serverAudit, cfg.giveBackCounter.Drain, cfg.now(), cfg.logger)
 }
 
 // denialFlush is met by the recorder of the shared limiter.

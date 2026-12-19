@@ -300,6 +300,7 @@ func newHostEnvWrapped(
 		handler: testHandler{
 			Handler: nil,
 			served:  nil,
+			jar:     nil,
 		},
 		store:         st,
 		opener:        nil,

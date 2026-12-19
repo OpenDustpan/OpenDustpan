@@ -396,7 +396,7 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 		Admin:               nil,
 		PasswordProviders:   nil,
 		Origins:             []string{signInBase},
-		Providers:           nil,
+		Providers:           corpProviders(), // The sessions of sessionOf name the provider "corp".
 		PasswordLimiter:     passwords,
 		Passkeys:            passkeys,
 		PasskeySignIn:       nil,
