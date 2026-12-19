@@ -49,6 +49,10 @@ const (
 	// an exit code that asks for a release. The release comes first, and the
 	// entry holds the release result. Its outcome is denied.
 	EventClaimRefused Event = "claim-refused"
+	// EventClaimReleased is a claim that a runner gave back with a reason
+	// that is not a refusal. The release comes first, and the entry holds the
+	// reason that the runner sent. Its outcome is success.
+	EventClaimReleased Event = "claim-released"
 	// EventPoolProxySettingsChanged is a save of the proxy settings of a pool.
 	// The entry holds the old and the new ranges, the hashes of the old and
 	// the new upstream URL, and whether the credential changed. It never holds
@@ -94,6 +98,7 @@ func AuditRules() map[Event]AuditRule {
 		EventCredentialsIssued: {Action: job.ActionRunnerClaim, Kind: audit.KindReveal},
 		EventHandoffRefused:    {Action: job.ActionRunnerClaim, Kind: audit.KindChange},
 		EventClaimRefused:      {Action: job.ActionRunnerClaim, Kind: audit.KindChange},
+		EventClaimReleased:     {Action: job.ActionRunnerClaim, Kind: audit.KindChange},
 
 		EventPoolProxySettingsChanged: manage,
 		EventProxySessionOpened:       {Action: job.ActionRunnerClaim, Kind: audit.KindChange},
