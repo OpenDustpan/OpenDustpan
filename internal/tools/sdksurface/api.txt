@@ -3905,6 +3905,7 @@ func (pkg/workspace.ItemBlame).Validate() error
 func (pkg/workspace.ListQuery).Matches(w pkg/workspace.Workspace) bool
 func (pkg/workspace.ListQuery).PageLimit() int
 func (pkg/workspace.ListQuery).PageOffset() int
+func (pkg/workspace.Lock).Bound() bool
 func (pkg/workspace.Lock).Locked() bool
 func (pkg/workspace.Lock).TakenBy(tokenID string, jobID string) bool
 func (pkg/workspace.Name).String() string
