@@ -78,7 +78,10 @@ func refuseShared(check SharedCheck, name string) error {
 //   - a file above MaxSharedRead, also one that grows during the read
 //     (SharedTooLarge),
 //   - a file that another file replaced between the check and the open
-//     (SharedChanged).
+//     (SharedChanged),
+//   - a file that is not in the volume, or a name that the root cannot
+//     resolve inside the volume, for example through a parent directory
+//     that is a link out of the volume (SharedMissing).
 //
 // It checks the entry with no link followed first, then opens it with
 // O_NOFOLLOW and O_NONBLOCK, so that a FIFO cannot block the open, and checks
@@ -88,13 +91,12 @@ func ReadShared(root *os.Root, name string) ([]byte, error) {
 		return nil, refuseShared(SharedName, name)
 	}
 
+	// The root keeps each element of the name inside the volume: a parent
+	// directory that is a link out of the volume gives an error, and the
+	// error is a refusal of the check missing.
 	before, err := root.Lstat(name)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, refuseShared(SharedMissing, name)
-		}
-
-		return nil, fmt.Errorf("%w: read the entry %q: %w", ErrSharedRefused, name, err)
+		return nil, errors.Join(refuseShared(SharedMissing, name), err)
 	}
 
 	if infoErr := checkSharedInfo(before, name); infoErr != nil {

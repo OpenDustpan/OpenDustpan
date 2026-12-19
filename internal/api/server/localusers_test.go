@@ -11,6 +11,7 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/localusersvc"
+	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -415,7 +416,10 @@ func (f accessFixture) sessionPost(t *testing.T, subject, path, body string) *ht
 func TestStalePasswordSessionGetsThePasswordRoute(t *testing.T) {
 	t.Parallel()
 
-	f := newAccessFixture(t)
+	// No SSO provider exists, so the password of a person with no factor
+	// counts for a fresh step, and a stale one asks for the password again.
+	f := newAccessFixtureSignIn(t, func(st *sqlite.Store) auditStore { return st }, nil,
+		func(in *apiserver.SignIn, _ *sqlite.Store) { in.Providers = []apiserver.SignInProvider{} })
 	carol := createRouteLocalUser(t, f)
 	f.seedSessionAdmin(t, "admin")
 

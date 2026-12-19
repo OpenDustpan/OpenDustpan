@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -46,7 +47,7 @@ func (u mergeUpload) put(t *testing.T, env *e2e.Env) {
 	t.Helper()
 	status, _, err := env.TFEStatus(t.Context(), "", http.MethodPut, u.path, u.content)
 	if err != nil || status != http.StatusOK {
-		t.Fatalf("upload %s returned %d", u.id, status)
+		t.Fatalf("state upload returned %d", status)
 	}
 }
 
@@ -97,11 +98,11 @@ func declareMergeContent(t *testing.T, env *e2e.Env, ws, credential, content str
 		t.Fatal("decode version")
 	}
 	raw := doc.Data.Attributes.UploadURL
-	u, err := url.Parse(raw)
-	if err != nil || !strings.HasPrefix(u.Path, "/api/v2/state-uploads/") {
-		t.Fatal("missing upload URL")
+	path, ok := mergeUploadPath(raw, doc.Data.ID)
+	if !ok {
+		t.Fatal("invalid state upload URL")
 	}
-	return mergeUpload{id: doc.Data.ID, path: u.Path, content: content}
+	return mergeUpload{id: doc.Data.ID, path: path, content: content}
 }
 
 type mergeRun struct {
@@ -393,6 +394,7 @@ func checkOverlappingApplies(t *testing.T, env *e2e.Env, cli e2e.Install) {
 	base := publishMerge(t, env, ws, env.TokenA(), seed)
 	b, credB := secondJobToken(ctx, t, env)
 	run := mergeRun{env: env, ws: ws, base: base.id}
+	baseSerial := run.currentSerial(t, base.id)
 	claimA := run.register(t, a.job, credA.Token, "terraform_data.a")
 	claimB := run.register(t, b.job, credB.Token, "terraform_data.b")
 	dirs := run.overlapMergeApplies(t, cli, [2]string{credA.Token, credB.Token})
@@ -404,13 +406,19 @@ func checkOverlappingApplies(t *testing.T, env *e2e.Env, cli e2e.Install) {
 	checkClaimView(t, env, ws, env.TokenA(), first.id)
 	// Both local applies start at the same serial. The declaration must
 	// advance the current serial before the server can merge the second upload.
-	current := readCurrentStateVersion(t, env, env.TokenA(), "/api/v2/workspaces/"+ws+"/current-state-version")
-	if current.Data.ID != first.id {
-		t.Fatal("unexpected current version before the second upload")
+	serial := run.currentSerial(t, first.id)
+	if serial != baseSerial+1 {
+		t.Fatal("first merge did not advance the base serial by one")
 	}
-	second := publishMerge(t, env, ws, credB.Token, nextMergeSerial(t, right, current.Data.Attributes.Serial+1))
+	second := publishMerge(t, env, ws, credB.Token, nextMergeSerial(t, right, serial+1))
 	checkClaimView(t, env, ws, env.TokenA(), second.id)
-	final := checkMergeResources(t, downloadStateVersion(ctx, t, env, second.id), "a", "b", "base")
+	if run.currentSerial(t, second.id) != serial+1 {
+		t.Fatal("second merge did not advance the first serial by one")
+	}
+	if !maps.Equal(run.storedMerge(t, first.id, serial, "a", "base"), leftIDs) {
+		t.Fatal("first version changed after the second merge")
+	}
+	final := run.storedMerge(t, second.id, serial+1, "a", "b", "base")
 	if final["a"] != leftIDs["a"] || final["b"] != rightIDs["b"] || final["base"] != baseIDs["base"] ||
 		leftIDs["base"] != baseIDs["base"] ||
 		rightIDs["base"] != baseIDs["base"] {
@@ -460,8 +468,19 @@ func publishMerge(t *testing.T, env *e2e.Env, ws, token, body string) mergeUploa
 	t.Helper()
 	mergeLock(t, env, ws, "lock", token)
 	defer mergeLock(t, env, ws, "unlock", token)
+	defer env.Recorder.BeforeRequest(nil)
+	create := observeMergeRequest(
+		env.Recorder,
+		http.MethodPost,
+		"/api/v2/workspaces/"+ws+"/state-versions",
+		[]string{"Bearer " + token},
+	)
 	upload := declareMergeContent(t, env, ws, token, body)
+	put := observeMergeRequest(env.Recorder, http.MethodPut, upload.path, nil)
 	upload.put(t, env)
+	if !create() || !put() {
+		t.Fatal("expected one authenticated state create and one capability-only upload")
+	}
 	return upload
 }
 
@@ -599,7 +618,7 @@ func checkMergeResources(t *testing.T, body string, want ...string) map[string]s
 	}
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
-		t.Fatalf("expected OpenTofu resources %v", want)
+		t.Fatal("OpenTofu resource names differ from the expected set")
 	}
 	return ids
 }
