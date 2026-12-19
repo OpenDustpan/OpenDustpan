@@ -169,6 +169,20 @@ A rotation is `PATCH` with `If-Match` and the body
 delete of the active version answers 409. Each save, rotation and delete of a
 version writes the audit entry `trust-bundle:save`, `trust-bundle:rotate` or
 `trust-bundle:delete`, with the object `trust-bundle:<id>`.
+The `changes` of the entry name the versions, so the history of the bundle
+can be built again from the audit log:
+
+- `version`: the new version number in `new` for a save or a rotation, and the
+  deleted version number in `old` for a delete.
+- `active`: the active version before (`old`) and after (`new`) the write. The
+  first save has no `old`. A save that keeps the active version has no such
+  change.
+- `retired`: the versions that a save or a rotation deleted to keep at most 5
+  versions, oldest first and separated by commas, in `old`. The active version
+  is never retired.
+
+A save and a rotation also hold `bytes`, the length of the PEM text, and a
+rotation holds `overlap`.
 
 | Status | `errorCode` | Cause |
 | --- | --- | --- |
