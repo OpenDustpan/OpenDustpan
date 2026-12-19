@@ -150,7 +150,10 @@ func testSecretInput(t *testing.T) {
 			t.Parallel()
 
 			adapter := &echoProvider{calls: atomic.Int32{}}
-			registry, err := provider.NewRegistry(clock, adapter)
+			registry, err := provider.NewRegistry(
+				clock,
+				provider.Adapters{Providers: []provider.Provider{adapter}, Rotators: nil},
+			)
 			if err != nil {
 				t.Fatal("cannot register the test adapter")
 			}

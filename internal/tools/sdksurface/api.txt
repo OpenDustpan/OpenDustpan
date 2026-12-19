@@ -25,6 +25,8 @@ const pkg/access.ObjectInstallation pkg/access.ObjectKind = "installation"
 const pkg/access.ObjectLive untyped string = "live"
 const pkg/access.ObjectNamespace pkg/access.ObjectKind = "namespace"
 const pkg/access.ObjectPrincipal pkg/access.ObjectKind = "principal"
+const pkg/access.ObjectProfile pkg/access.ObjectKind = "profile"
+const pkg/access.ObjectProfileFolder pkg/access.ObjectKind = "profile-folder"
 const pkg/access.ObjectPurged untyped string = "purged"
 const pkg/access.ObjectUnit pkg/access.ObjectKind = "unit"
 const pkg/access.RoleAccountAdministrator untyped string = "account-administrator"
@@ -297,6 +299,7 @@ const pkg/backup.TableFirstAdministrator untyped string = "first_administrator"
 const pkg/backup.TableFirstAdministratorCodes untyped string = "first_administrator_codes"
 const pkg/backup.TableForgeAccountLinks untyped string = "forge_account_links"
 const pkg/backup.TableForgeLinkRequests untyped string = "forge_link_requests"
+const pkg/backup.TableGateBreakGlassPasses untyped string = "gate_break_glass_passes"
 const pkg/backup.TableGitHostAppRegistrations untyped string = "git_host_app_registrations"
 const pkg/backup.TableGitHostEventReceiptCount untyped string = "git_host_event_receipt_count"
 const pkg/backup.TableGitHostEventReceipts untyped string = "git_host_event_receipts"
@@ -579,6 +582,7 @@ const pkg/gate.AuditSetAccessLimit untyped string = "namespace:set-access-limit"
 const pkg/gate.AuditSetApprovalDefault untyped string = "namespace:set-approval-default"
 const pkg/gate.AuditSetApprovalRule untyped string = "namespace:set-approval-rule"
 const pkg/gate.AuditSetGate untyped string = "namespace:set-gate"
+const pkg/gate.BreakGateErrorAction untyped string = "namespace:break-gate-error"
 const pkg/gate.BreakGlassPassWindow time.Duration = 900000000000
 const pkg/gate.BudgetExceeded pkg/gate.BudgetLevel = "exceeded"
 const pkg/gate.BudgetOK pkg/gate.BudgetLevel = "ok"
@@ -950,6 +954,7 @@ const pkg/ipallow.MaxListBytes untyped int = 4096
 const pkg/ipallow.MaxNamespacesWithList untyped int = 1000
 const pkg/ipallow.SettingEnabled untyped string = "ipAllowlist.enabled"
 const pkg/ipallow.SettingInstallation untyped string = "ipAllowlist.installation"
+const pkg/ipallow.SettingNamespace untyped string = "ipAllowlist.namespace"
 const pkg/job.ActionJobApprove pkg/identity.Action = "job:approve"
 const pkg/job.ActionJobCancel pkg/identity.Action = "job:cancel"
 const pkg/job.ActionJobRead pkg/identity.Action = "job:read"
@@ -1505,6 +1510,7 @@ const pkg/notify.SubscriptionStateActive pkg/notify.SubscriptionState = "active"
 const pkg/notify.SubscriptionStateSuspended pkg/notify.SubscriptionState = "suspended"
 const pkg/notify.SubscriptionSuspended pkg/notify.Type = "subscription.suspended"
 const pkg/notify.SuspendAfter time.Duration = 86400000000000
+const pkg/notify.TokenExpiryWarning pkg/notify.Type = "token.expiry-warning"
 const pkg/notify/chat.DefaultProduct untyped string = "OpenDustpan"
 const pkg/notify/chat.Matrix pkg/notify/chat.Platform = "matrix"
 const pkg/notify/chat.Mattermost pkg/notify/chat.Platform = "mattermost"
@@ -1798,8 +1804,11 @@ const pkg/profile/provider.MaxDepth untyped int = 32
 const pkg/profile/provider.MaxErrorBytes untyped int = 1024
 const pkg/profile/provider.MaxNameBytes untyped int = 64
 const pkg/profile/provider.MaxResultBytes untyped int = 1048576
+const pkg/profile/provider.MaxRotationIDBytes untyped int = 128
 const pkg/profile/provider.MaxRunTime time.Duration = 60000000000
+const pkg/profile/provider.MaxSlots untyped int = 8
 const pkg/profile/provider.MaxTimeout time.Duration = 30000000000
+const pkg/profile/provider.MinSlots untyped int = 2
 const pkg/profile/provider.TypeBoolean pkg/profile/provider.Type = "boolean"
 const pkg/profile/provider.TypeDuration pkg/profile/provider.Type = "duration"
 const pkg/profile/provider.TypeList pkg/profile/provider.Type = "list"
@@ -1862,6 +1871,7 @@ const pkg/runner.DefaultConcurrency untyped int = 1
 const pkg/runner.DefaultJoinTTL time.Duration = 3600000000000
 const pkg/runner.DefaultLease time.Duration = 90000000000
 const pkg/runner.EventClaimRefused pkg/runner.Event = "claim-refused"
+const pkg/runner.EventClaimReleased pkg/runner.Event = "claim-released"
 const pkg/runner.EventCredentialsIssued pkg/runner.Event = "credentials-issued"
 const pkg/runner.EventHandoffRefused pkg/runner.Event = "handoff-refused"
 const pkg/runner.EventJoinTokenCreated pkg/runner.Event = "join-token-created"
@@ -1919,6 +1929,7 @@ const pkg/runner.MaxNameLength untyped int = 63
 const pkg/runner.MaxOpenJoinTokens untyped int = 100
 const pkg/runner.MaxPoolsPerNamespace untyped int = 50
 const pkg/runner.MaxProxyRanges untyped int = 64
+const pkg/runner.MaxReleaseReasonBytes untyped int = 256
 const pkg/runner.MaxRunnersPerPool untyped int = 1000
 const pkg/runner.MaxSessionWait time.Duration = 1800000000000
 const pkg/runner.MaxSkew untyped int = 2
@@ -2262,9 +2273,9 @@ const pkg/stack.SupersededSweepVersion untyped int = 1
 const pkg/stack/stacktest.CheckpointSweepPurpose untyped string = "checkpoint-sweep"
 const pkg/stack/stacktest.PendingOutputCiphertexts untyped string = "no adapter implements stack.OutputCiphertexts yet; the slice that adds the first adapter writes this case"
 const pkg/store/storetest.ControlMinimum untyped string = "v0.5.0"
-const pkg/store/storetest.StuckTestLimit time.Duration = 1200000000000
 const pkg/tempadmin.Action untyped string = "server:manage-temporary-administrators"
 const pkg/tempadmin.DefaultSessionLimit time.Duration = 3600000000000
+const pkg/tempadmin.ExpiryAction pkg/identity.Action = "server:expire-temporary-administrators"
 const pkg/tempadmin.HostSubject untyped string = "@host"
 const pkg/tempadmin.HostTokenName untyped string = "host-recovery"
 const pkg/tempadmin.Lifetime time.Duration = 86400000000000
@@ -2274,7 +2285,6 @@ const pkg/tempadmin.RecoveryModeBootstrap untyped string = "bootstrap"
 const pkg/tempadmin.RecoveryModeNone untyped string = "none"
 const pkg/tempadmin.RecoveryModeSignedRequest untyped string = "signed-request"
 const pkg/tempadmin.SettingSessionLimit untyped string = "tempadmin.session-limit"
-const pkg/tempadmin.SweepSubject untyped string = "@server"
 const pkg/trigger.IDPrefix untyped string = "trg-"
 const pkg/trigger.KindFollows pkg/trigger.Kind = "follows"
 const pkg/trigger.KindReviewRequestPush pkg/trigger.Kind = "review-request-push"
@@ -2364,6 +2374,7 @@ func (*pkg/access.Authorizer).Explain(ctx context.Context, p pkg/identity.Princi
 func (*pkg/access.Authorizer).GrantsReachNamespaces(ctx context.Context) (bool, error)
 func (*pkg/access.Authorizer).ListObjects(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action) (pkg/access.Scope, error)
 func (*pkg/access.Authorizer).ScopeExact() bool
+func (*pkg/access.Authorizer).WithProfiles(profiles pkg/access.profileFolders) *pkg/access.Authorizer
 func (*pkg/access.Authorizer).WithSettingsPort(settings pkg/access.Settings) *pkg/access.Authorizer
 func (*pkg/access.CollectionUnitCapError).Error() string
 func (*pkg/access.CollectionUnitCapError).Unwrap() error
@@ -2422,6 +2433,7 @@ func (*pkg/accesstoken.Service).Rotate(ctx context.Context, caller pkg/identity.
 func (*pkg/accesstoken.Service).RuleIssueCheck(ctx context.Context, caller pkg/identity.Principal, principalID string) pkg/accesstoken.IssueCheck
 func (*pkg/accesstoken.Service).SetPolicy(ctx context.Context, e pkg/audit.Entry, c pkg/accesstoken.PolicyChange) (pkg/accesstoken.Policy, error)
 func (*pkg/accesstoken.Service).SweepInactive(ctx context.Context, e pkg/audit.Entry) (pkg/accesstoken.SweepResult, error)
+func (*pkg/accesstoken.Service).SweepScheduled(ctx context.Context, p pkg/identity.Principal) (pkg/accesstoken.SweepResult, error)
 func (*pkg/accesstoken.UnknownKindError).Error() string
 func (*pkg/accesstoken.UnknownKindError).Is(target error) bool
 func (*pkg/audit.ChainWalk).Finish() bool
@@ -2694,10 +2706,6 @@ func (*pkg/installation.MismatchError).Error() string
 func (*pkg/installation.MismatchError).Is(target error) bool
 func (*pkg/inventory.Sweeper).CountDue(ctx context.Context) (int, error)
 func (*pkg/inventory.Sweeper).Sweep(ctx context.Context, e pkg/audit.Entry) (pkg/inventory.SweepResult, error)
-func (*pkg/ipallow.Service).Enabled(ctx context.Context) (bool, error)
-func (*pkg/ipallow.Service).Get(ctx context.Context, ns pkg/namespace.Name) (pkg/ipallow.List, error)
-func (*pkg/ipallow.Service).Remove(ctx context.Context, ns pkg/namespace.Name, e pkg/audit.Entry) error
-func (*pkg/ipallow.Service).Set(ctx context.Context, ns pkg/namespace.Name, items []string, e pkg/audit.Entry) (pkg/ipallow.List, error)
 func (*pkg/job.ApplyDenialError).Error() string
 func (*pkg/job.ApplyDenialError).Unwrap() []error
 func (*pkg/job.ArtifactBlobs).DeleteJobBlob(ctx context.Context, ns pkg/namespace.ID, id pkg/job.ID, rel string) error
@@ -2965,9 +2973,15 @@ func (*pkg/profile.Service).Revisions(ctx context.Context, a *pkg/profile.Actor,
 func (*pkg/profile.Service).Save(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, in pkg/profile.Change) (pkg/profile.Profile, pkg/profile.Revision, error)
 func (*pkg/profile/provider.BlockError).Error() string
 func (*pkg/profile/provider.BlockError).Unwrap() error
+func (*pkg/profile/provider.Registry).Retire(ctx context.Context, name string, req pkg/profile/provider.RetireRequest) error
+func (*pkg/profile/provider.Registry).Rotate(ctx context.Context, name string, req pkg/profile/provider.RotateRequest) (pkg/profile/provider.Rotation, error)
+func (*pkg/profile/provider.Registry).RotatorSpec(name string) (pkg/profile/provider.RotatorSpec, error)
+func (*pkg/profile/provider.Registry).Rotators() []string
 func (*pkg/profile/provider.Registry).Run(ctx context.Context, blocks []pkg/profile/provider.Block, c pkg/profile/provider.Call) (pkg/profile/provider.Outcome, error)
 func (*pkg/profile/provider.Registry).Spec(use string) (pkg/profile/provider.Kind, pkg/profile/provider.Spec, error)
 func (*pkg/profile/provider.Registry).Uses() []string
+func (*pkg/profile/provider.RotatorError).Error() string
+func (*pkg/profile/provider.RotatorError).Unwrap() error
 func (*pkg/profile/provider/providertest.Recorder).Audiences() []string
 func (*pkg/profile/provider/providertest.Recorder).Token(ctx context.Context, audience string, lifetime time.Duration) (pkg/profile.Token, error)
 func (*pkg/profile/provider/providertest.Recorder).Values() []string
@@ -3164,6 +3178,7 @@ func (*pkg/tempadmin.Service).ExpiredAt(ctx context.Context, now time.Time) ([]p
 func (*pkg/tempadmin.Service).Get(ctx context.Context, principalID string) (pkg/tempadmin.TempAdmin, error)
 func (*pkg/tempadmin.Service).Now() time.Time
 func (*pkg/tempadmin.Service).Sweep(ctx context.Context, e pkg/audit.Entry) ([]string, error)
+func (*pkg/tempadmin.Service).SweepScheduled(ctx context.Context, p pkg/identity.Principal, authz pkg/identity.Authorizer, entries pkg/audit.ServerStore) ([]string, error)
 func (*pkg/trigger.CycleError).Error() string
 func (*pkg/trigger.CycleError).Unwrap() error
 func (*pkg/trigger.DeniedError).Error() string
@@ -3308,6 +3323,7 @@ func (pkg/access.Reach).ActionsOn(ctx context.Context, obj pkg/identity.Object) 
 func (pkg/access.Reach).Covers(ctx context.Context, other pkg/access.Reach) (bool, error)
 func (pkg/access.Reach).Has(ctx context.Context, action pkg/identity.Action, obj pkg/identity.Object) (bool, error)
 func (pkg/access.Reach).Missing(ctx context.Context, other pkg/access.Reach) ([]pkg/access.HeldAction, error)
+func (pkg/access.ReachConfig).WithProfiles(profiles pkg/access.profileFolders) pkg/access.ReachConfig
 func (pkg/access.ReviewRow).Key() pkg/access.ReviewKey
 func (pkg/access.Role).Has(action pkg/identity.Action) bool
 func (pkg/access.Subject).String() string
@@ -3467,9 +3483,12 @@ func (pkg/gate.Approvers).Empty() bool
 func (pkg/gate.Approvers).NamesNobody() bool
 func (pkg/gate.Approvers).Validate() error
 func (pkg/gate.BreakGlassPass).ExpiresAt() time.Time
+func (pkg/gate.BreakGlassPass).ID() string
 func (pkg/gate.BreakGlassPass).IssuedAt() time.Time
 func (pkg/gate.BreakGlassPass).Key() pkg/gate.BreakGlassKey
 func (pkg/gate.BreakGlassPass).Reason() string
+func (pkg/gate.BreakGlassPass).Record() pkg/gate.RecordID
+func (pkg/gate.BreakGlassPass).Valid() bool
 func (pkg/gate.BreakGlassPass).ValidAt(at time.Time) bool
 func (pkg/gate.Facts).MarshalJSON() ([]byte, error)
 func (pkg/gate.FreshAuth).MarshalJSON() ([]byte, error)
@@ -3546,10 +3565,14 @@ func (pkg/identity.Object).IsCaller() bool
 func (pkg/identity.Object).IsCollection() bool
 func (pkg/identity.Object).IsNamespace() bool
 func (pkg/identity.Object).IsPrincipal() bool
+func (pkg/identity.Object).IsProfile() bool
+func (pkg/identity.Object).IsProfileFolder() bool
 func (pkg/identity.Object).IsServer() bool
 func (pkg/identity.Object).IsUnit() bool
 func (pkg/identity.Object).Namespace() pkg/namespace.Name
 func (pkg/identity.Object).PrincipalID() string
+func (pkg/identity.Object).ProfileFolder() string
+func (pkg/identity.Object).ProfileID() string
 func (pkg/identity.Object).String() string
 func (pkg/identity.Object).Tool() string
 func (pkg/identity.Object).UnitID() string
@@ -4266,6 +4289,7 @@ func pkg/dustpan.WithStackStore(s pkg/stack.Store) pkg/dustpan.Option
 func pkg/dustpan.WithStateStore(s pkg/workspace.StateStore) pkg/dustpan.Option
 func pkg/dustpan.WithStoreAllowWideFileMode() pkg/dustpan.StoreOption
 func pkg/dustpan.WithStoreBinaryVersion(version string) pkg/dustpan.StoreOption
+func pkg/dustpan.WithStoreInsecureTransport() pkg/dustpan.StoreOption
 func pkg/dustpan.WithStoreInstallationKind(kind pkg/installation.Kind) pkg/dustpan.StoreOption
 func pkg/dustpan.WithStoreLogger(logger *log/slog.Logger) pkg/dustpan.StoreOption
 func pkg/dustpan.WithStoreTLSPolicy(policy pkg/tlspolicy.Policy) pkg/dustpan.StoreOption
@@ -4350,7 +4374,9 @@ func pkg/freshstep.NewGuard(p pkg/freshstep.Policy, check func(ctx context.Conte
 func pkg/freshstep.NewPolicy(read func(ctx context.Context) (bool, error)) pkg/freshstep.SettingPolicy
 func pkg/gate.ApprovalOutcome(id pkg/gate.ID) pkg/gate.Outcome
 func pkg/gate.BlueprintScope(name string, version int) (pkg/gate.Scope, error)
+func pkg/gate.BreakGlassUseEntry(rec pkg/gate.Record, key pkg/gate.BreakGlassKey) pkg/audit.Entry
 func pkg/gate.BuiltinID(name pkg/gate.ID) pkg/gate.ID
+func pkg/gate.CheckPassID(s string) error
 func pkg/gate.ClientEncryptedChange(current string) *pkg/gate.StateChange
 func pkg/gate.Code(err error) (string, bool)
 func pkg/gate.CollectionScope(ns pkg/namespace.Name, c pkg/collection.Name) pkg/gate.Scope
@@ -4360,10 +4386,12 @@ func pkg/gate.DefaultRequirements(defaults []pkg/gate.ApprovalDefault) ([]pkg/ga
 func pkg/gate.GroupsOf(point pkg/gate.DecisionPoint) []pkg/gate.Group
 func pkg/gate.InstallationScope() pkg/gate.Scope
 func pkg/gate.LimitedAuthorizer(inner pkg/identity.Authorizer, svc *pkg/gate.Service) pkg/identity.Authorizer
+func pkg/gate.LoadBreakGlassPass(id string, reason string, key pkg/gate.BreakGlassKey, record pkg/gate.RecordID, at time.Time) (pkg/gate.BreakGlassPass, error)
 func pkg/gate.NamespaceScope(ns pkg/namespace.Name) pkg/gate.Scope
 func pkg/gate.NewBreakGlassKey(holder string, unit pkg/identity.Object, kind pkg/gate.OperationKind) (pkg/gate.BreakGlassKey, error)
-func pkg/gate.NewBreakGlassPass(reason string, kind pkg/gate.OperationKind, holder string, unit pkg/identity.Object, at time.Time) (pkg/gate.BreakGlassPass, error)
+func pkg/gate.NewBreakGlassPass(reason string, key pkg/gate.BreakGlassKey, record pkg/gate.RecordID, at time.Time) (pkg/gate.BreakGlassPass, error)
 func pkg/gate.NewConfigService(cfg pkg/gate.ConfigServiceConfig) (*pkg/gate.ConfigService, error)
+func pkg/gate.NewPassID() string
 func pkg/gate.NewPruneRequest(cutoff time.Time, batch int) (pkg/gate.PruneRequest, error)
 func pkg/gate.NewRecordID() pkg/gate.RecordID
 func pkg/gate.NewService(cfg pkg/gate.ServiceConfig) (*pkg/gate.Service, error)
@@ -4407,6 +4435,7 @@ func pkg/gate/gatetest.EngineAccessActions() []string
 func pkg/gate/gatetest.EngineCases() []pkg/gate/gatetest.EngineCase
 func pkg/gate/gatetest.EngineRunnableCases() []string
 func pkg/gate/gatetest.RunApprovers(t *testing.T, newProduction pkg/gate/gatetest.Factory, newDev pkg/gate/gatetest.Factory)
+func pkg/gate/gatetest.RunBreakGlassStore(t *testing.T, newHarness pkg/gate/gatetest.Factory)
 func pkg/gate/gatetest.RunEngine(t *testing.T, newEngine pkg/gate/gatetest.EngineFactory)
 func pkg/gate/gatetest.RunObjects[T pkg/gate.Object](t *testing.T, newHarness pkg/gate/gatetest.Factory)
 func pkg/gate/gatetest.RunStore(t *testing.T, newHarness pkg/gate/gatetest.Factory)
@@ -4462,6 +4491,8 @@ func pkg/identity.NewStaticTokens(tokens ...string) (*pkg/identity.StaticTokens,
 func pkg/identity.ParseObject(s string) (pkg/identity.Object, error)
 func pkg/identity.ParsePrincipalObject(id string) (pkg/identity.Object, error)
 func pkg/identity.PrincipalObject(id string) pkg/identity.Object
+func pkg/identity.ProfileFolderObject(ns pkg/namespace.Name, folder string) (pkg/identity.Object, error)
+func pkg/identity.ProfileObject(ns pkg/namespace.Name, id string) (pkg/identity.Object, error)
 func pkg/identity.ServerObject() pkg/identity.Object
 func pkg/identity.UnitObject(tool string, ns pkg/namespace.Name, name string) (pkg/identity.Object, error)
 func pkg/identity/identitytest.CheckExactScope(ctx context.Context, t *testing.T, c pkg/identity/identitytest.ListCheck)
@@ -4494,8 +4525,8 @@ func pkg/inventory.ValidStateList() string
 func pkg/inventory/inventorytest.RunHistory(t *testing.T, newFixture func(t *testing.T) pkg/inventory/inventorytest.Fixture)
 func pkg/ipallow.DecodeList(s string) (pkg/ipallow.List, error)
 func pkg/ipallow.LockEntry(on bool, name pkg/namespace.Name) pkg/audit.Conditional
+func pkg/ipallow.NamespaceSettingDeclarations() []pkg/setting.Declaration
 func pkg/ipallow.NewGate(next pkg/identity.Authorizer, rules pkg/ipallow.Rules, enabled func(context.Context) (bool, error), onSwitchError func(context.Context, error)) (pkg/ipallow.Gate, error)
-func pkg/ipallow.NewService(cfg pkg/ipallow.Config) (*pkg/ipallow.Service, error)
 func pkg/ipallow.ParseList(items []string) (pkg/ipallow.List, error)
 func pkg/ipallow.RecordLock(ctx context.Context, store pkg/audit.ConditionalAppender, fence pkg/namespace.Fence, on bool) error
 func pkg/ipallow.SettingDeclarations() []pkg/setting.Declaration
@@ -4840,6 +4871,7 @@ func pkg/principal.GroupRef(id string) string
 func pkg/principal.Housekeeping(purpose pkg/principal.HousekeepingPurpose) pkg/identity.Principal
 func pkg/principal.HousekeepingPurposeNamed(name string) (pkg/principal.HousekeepingPurpose, bool)
 func pkg/principal.HousekeepingPurposes() []pkg/principal.HousekeepingPurpose
+func pkg/principal.IsBootstrapIdentity(p pkg/identity.Principal) bool
 func pkg/principal.IsBootstrapSubject(s string) bool
 func pkg/principal.IsBuiltinHousekeeping(p pkg/principal.Principal) bool
 func pkg/principal.IsDevSubject(s string) bool
@@ -4877,6 +4909,7 @@ func pkg/principal/principaltest.LastBreakGlassOfNamespaceRefused(t *testing.T, 
 func pkg/principal/principaltest.Run(t *testing.T, newStore pkg/principal/principaltest.Factory)
 func pkg/principal/principaltest.RunBreakGlassNoticeRollback(t *testing.T, s pkg/principal.Store, out pkg/notify.Outbox, inject func(), table string)
 func pkg/principal/principaltest.RunBreakGlassNoticeStore(t *testing.T, open func(t *testing.T) (pkg/principal.Store, pkg/notify.Outbox))
+func pkg/principal/principaltest.RunDisableNamespace(t *testing.T, s pkg/principal.Store, out pkg/notify.Outbox, rename func(*testing.T, string, string), hide func())
 func pkg/principal/principaltest.RunGroupClaims(t *testing.T, fixture func(t *testing.T) pkg/principal/principaltest.GroupClaimsFixture)
 func pkg/principal/principaltest.RunGroupMapper(t *testing.T, fixture func(t *testing.T) pkg/principal/principaltest.GroupMapperFixture)
 func pkg/principal/principaltest.RunGroupMappingStore(t *testing.T, newStore func(t *testing.T) pkg/principal/principaltest.GroupMappingStore)
@@ -4936,11 +4969,16 @@ func pkg/profile/profiletest.SeedOwner() pkg/profile.SessionOwner
 func pkg/profile/profiletest.VerifyToken(jwks []byte, token string, want pkg/profile/profiletest.Expect) (map[string]any, error)
 func pkg/profile/provider.CheckInputs(s *pkg/profile/provider.Spec, in pkg/profile/provider.Value) error
 func pkg/profile/provider.CheckResult(k pkg/profile/provider.Kind, s *pkg/profile/provider.Spec, res *pkg/profile/provider.Result, now time.Time) error
+func pkg/profile/provider.CheckRetireRequest(s *pkg/profile/provider.RotatorSpec, r *pkg/profile/provider.RetireRequest) error
+func pkg/profile/provider.CheckRotateRequest(s *pkg/profile/provider.RotatorSpec, r *pkg/profile/provider.RotateRequest) error
+func pkg/profile/provider.CheckRotation(s *pkg/profile/provider.RotatorSpec, r *pkg/profile/provider.RotateRequest, rot *pkg/profile/provider.Rotation) error
+func pkg/profile/provider.CheckRotatorSpec(s *pkg/profile/provider.RotatorSpec) error
 func pkg/profile/provider.CheckSpec(k pkg/profile/provider.Kind, s *pkg/profile/provider.Spec) error
 func pkg/profile/provider.CheckTree(v any) error
 func pkg/profile/provider.CleanMessage(msg string, secrets []string) string
-func pkg/profile/provider.NewRegistry(now func() time.Time, ps ...pkg/profile/provider.Provider) (*pkg/profile/provider.Registry, error)
+func pkg/profile/provider.NewRegistry(now func() time.Time, a pkg/profile/provider.Adapters) (*pkg/profile/provider.Registry, error)
 func pkg/profile/provider/providertest.RunProvider(t *testing.T, h *pkg/profile/provider/providertest.Harness)
+func pkg/profile/provider/providertest.RunRotator(t *testing.T, h *pkg/profile/provider/providertest.RotatorHarness)
 func pkg/registry.AddressKey(a pkg/registry.Address) string
 func pkg/registry.BlobKey(id pkg/namespace.ID, sha256 string) (pkg/blob.Key, error)
 func pkg/registry.CompareAddresses(a pkg/registry.Address, b pkg/registry.Address) int
@@ -4984,6 +5022,7 @@ func pkg/runner.CheckHandoffPod(reviewed pkg/runner.PodIdentity, read pkg/runner
 func pkg/runner.CheckJobPool(p *pkg/runner.Pool, ns pkg/namespace.Name) error
 func pkg/runner.CheckLauncherCapabilities(sets pkg/runner.CapabilitySets, step *pkg/runner.StepUser) error
 func pkg/runner.CheckProof(k pkg/runner.Key, p pkg/runner.Proof, r pkg/runner.Signed, now time.Time) error
+func pkg/runner.CheckReleaseReason(s string) error
 func pkg/runner.CheckRunnerRenew(claimedAt time.Time, sessionOpen bool, now time.Time) error
 func pkg/runner.CheckSessionRenew(cancel pkg/runner.SessionCancel, now time.Time) error
 func pkg/runner.CheckSkew(server pkg/runner.Release, client pkg/runner.Release) error
@@ -5018,6 +5057,7 @@ func pkg/runner.ReadCapabilitySets(status string) (#rv1 pkg/runner.CapabilitySet
 func pkg/runner.RejoinArgs(binary string, serverURL string, pool string, name string) []string
 func pkg/runner.RenewEvery(d time.Duration) time.Duration
 func pkg/runner.RotateChallenge(runnerID string, next pkg/runner.Key) []byte
+func pkg/runner.SafeReleaseReason(s string) string
 func pkg/runner.ServiceAccountFor(p pkg/runner.Purpose, w *pkg/runner.Work, sa *pkg/runner.ServiceAccounts) (string, error)
 func pkg/runner.SessionChallenge(serverURL string, handoffToken string, k pkg/runner.Key) []byte
 func pkg/runner.StepUserCapabilities() pkg/runner.CapabilitySets
@@ -5186,6 +5226,7 @@ func pkg/stack.RunningUpdateConflict(id string) error
 func pkg/stack.SecretCiphertextOf(ctx context.Context, deployment []byte, path string) ([]byte, []string, error)
 func pkg/stack.SecretsProvider(deployment []byte) string
 func pkg/stack.StateID(id pkg/stack.ID, version int64) string
+func pkg/stack.TagChangeBatches(changes []pkg/audit.Change) [][]pkg/audit.Change
 func pkg/stack.TagChanges(old map[string]string, next map[string]string) []pkg/audit.Change
 func pkg/stack.TooLargeMessage(err error) (string, bool)
 func pkg/stack.UpdateItem(ns pkg/namespace.Name, stackID pkg/stack.ID, id pkg/stack.UpdateID) (pkg/secret.ItemRef, error)
@@ -5291,6 +5332,7 @@ func pkg/store/storetest.RunWorkspace(t *testing.T, newStore pkg/store/storetest
 func pkg/store/storetest.RunWorkspaceStateAt(t *testing.T, newStore pkg/store/storetest.WorkspaceStateAtFactory)
 func pkg/store/storetest.RunWritesFailClosed(t *testing.T, names []string, newStore pkg/store/storetest.FaultFactory)
 func pkg/store/storetest.ServerChange(at time.Time, object string) pkg/audit.Entry
+func pkg/store/storetest.SetIPAllowlist(ctx context.Context, st pkg/setting.Store, c pkg/store/storetest.IPAllowlistChange) error
 func pkg/store/storetest.StageAs(t *testing.T, s any) pkg/backup.StageOptions
 func pkg/store/storetest.StagePortableExport(t *testing.T, s pkg/store/storetest.PortableStore) error
 func pkg/store/storetest.StageRestoreArea(t *testing.T, s pkg/store/storetest.StagedAreaStore) pkg/store/storetest.StagedArea
@@ -5955,9 +5997,9 @@ type pkg/gate.Approvers struct{Groups []string "json:\"groups\""; GroupIDs []str
 type pkg/gate.ApproversError struct{Reason pkg/gate.ApproversReason; Count int64; People int64}
 type pkg/gate.ApproversReason int
 type pkg/gate.BlueprintVersion struct{Name string; Version int}
-type pkg/gate.BreakGlassKey struct{Holder string; UnitID string; Kind pkg/gate.OperationKind}
+type pkg/gate.BreakGlassKey struct{Holder string; Namespace pkg/namespace.Name; UnitID string; Kind pkg/gate.OperationKind}
 type pkg/gate.BreakGlassPass struct{}
-type pkg/gate.BreakGlassStore interface{Consume(ctx context.Context, key pkg/gate.BreakGlassKey, now time.Time) (pkg/gate.BreakGlassPass, error); Issue(ctx context.Context, pass pkg/gate.BreakGlassPass) error}
+type pkg/gate.BreakGlassStore interface{IssueBreakGlassPass(ctx context.Context, pass pkg/gate.BreakGlassPass, fence pkg/namespace.Fence, e pkg/audit.Entry) error; UseBreakGlassPass(ctx context.Context, key pkg/gate.BreakGlassKey, rec pkg/gate.Record, fence pkg/namespace.Fence, check func(pkg/gate.BreakGlassPass) error) (pkg/gate.BreakGlassPass, error)}
 type pkg/gate.BudgetFacts struct{Available bool "json:\"available\""; Level pkg/gate.BudgetLevel "json:\"level\""; PercentUsed int64 "json:\"percentUsed\""}
 type pkg/gate.BudgetLevel string
 type pkg/gate.CarriedFrom struct{Revision int "json:\"revision\""; Digest string "json:\"digest\""; At time.Time "json:\"at\""; Scope pkg/gate.Scope "json:\"scope\""}
@@ -6046,7 +6088,7 @@ type pkg/gate.SourceKind string
 type pkg/gate.State string
 type pkg/gate.StateChange struct{Current string; Resources int64; Removed []string; Unavailable string}
 type pkg/gate.StateFacts struct{Available bool "json:\"available\""; Resources int64 "json:\"resources\""; Removed []string "json:\"removed\""}
-type pkg/gate.StateWrite struct{Principal pkg/identity.Principal; Unit pkg/identity.Object; Operation pkg/gate.OperationKind; Action pkg/identity.Action; Source pkg/gate.SourceKind; PlanLock bool; State *pkg/gate.StateChange}
+type pkg/gate.StateWrite struct{Principal pkg/identity.Principal; Unit pkg/identity.Object; Operation pkg/gate.OperationKind; Action pkg/identity.Action; Source pkg/gate.SourceKind; PlanLock bool; State *pkg/gate.StateChange; BreakGlass string}
 type pkg/gate.Store interface{AccessLimits() pkg/gate.Objects[pkg/gate.AccessLimit]; ApprovalRules() pkg/gate.Objects[pkg/gate.ApprovalRule]; Gates() pkg/gate.Objects[pkg/gate.Gate]; OwnershipRules() pkg/gate.Objects[pkg/gate.OwnershipRule]; PathSets() pkg/gate.Objects[pkg/gate.PathSet]; Records() pkg/gate.Records; Settings() pkg/gate.Settings; Snapshot(ctx context.Context, scopes []pkg/gate.Scope) (pkg/gate.Config, error)}
 type pkg/gate.Subject struct{ID string; PrincipalID string; GroupIDs []string; Kind pkg/gate.PrincipalKind; Credential pkg/gate.CredentialKind; AuthAt time.Time; BreakGlassAccount bool; Job *pkg/gate.JobClaim}
 type pkg/gate.SubjectSource interface{Subject(ctx context.Context, p pkg/identity.Principal) (pkg/gate.Subject, error)}
@@ -6208,13 +6250,11 @@ type pkg/inventory.UnitsView struct{Units []pkg/inventory.UnitAt; Purged int}
 type pkg/inventory.VersionReader interface{VersionHistory(ctx context.Context, ns pkg/namespace.Name, unitID string, at time.Time) ([]pkg/inventory.VersionRecord, error)}
 type pkg/inventory.VersionRecord struct{VersionID string "json:\"id\""; ParentVersionID string "json:\"parent\""; BaseVersionID string "json:\"base\""; ClaimID string "json:\"claim\""; JobID string "json:\"job\""; FinalizedAtMs int64 "json:\"finalizedAtMs\""}
 type pkg/inventory/inventorytest.Fixture interface{AppendChange(ctx context.Context, c pkg/inventory.Change, fence pkg/namespace.Fence) (pkg/inventory.Change, error); PurgeNamespace(ctx context.Context, ns pkg/namespace.Name) error; pkg/inventory.HistoryReader; pkg/namespace.Store}
-type pkg/ipallow.Config struct{Store pkg/ipallow.Store; Namespaces *pkg/namespace.Service; Now func() time.Time; Enabled func(context.Context) (bool, error)}
 type pkg/ipallow.Gate struct{}
 type pkg/ipallow.List struct{}
 type pkg/ipallow.NamedList struct{Namespace pkg/namespace.Name; List pkg/ipallow.List}
-type pkg/ipallow.Rules interface{NamespaceList(ctx context.Context, ns pkg/namespace.Name) (pkg/ipallow.List, error); NamespacesWithList(ctx context.Context) ([]pkg/ipallow.NamedList, error)}
-type pkg/ipallow.Service struct{}
-type pkg/ipallow.Store interface{NamespaceList(ctx context.Context, ns pkg/namespace.Name) (pkg/ipallow.List, error); NamespacesWithList(ctx context.Context) ([]pkg/ipallow.NamedList, error); SetNamespaceList(ctx context.Context, ns pkg/namespace.Name, l pkg/ipallow.List, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
+type pkg/ipallow.Rules = pkg/ipallow.Store
+type pkg/ipallow.Store interface{NamespaceList(ctx context.Context, ns pkg/namespace.Name) (pkg/ipallow.List, error); NamespacesWithList(ctx context.Context) ([]pkg/ipallow.NamedList, error)}
 type pkg/job.Actor struct{Principal pkg/identity.Principal; Agent pkg/job.AgentRef; Mode pkg/job.AgentMode; ConfirmAuth pkg/job.ConfirmAuth; AuthAt time.Time}
 type pkg/job.AgentMode string
 type pkg/job.AgentRef string
@@ -6896,6 +6936,7 @@ type pkg/profile/profiletest.Factory func(t *testing.T) pkg/profile/profiletest.
 type pkg/profile/profiletest.IssuerFactory func(t *testing.T) pkg/profile/profiletest.IssuerStore
 type pkg/profile/profiletest.IssuerStore struct{Issuer pkg/profile.IssuerStore; Namespaces pkg/namespace.Store}
 type pkg/profile/profiletest.Store struct{Profiles pkg/profile.Store; Namespaces pkg/namespace.Store; Audit pkg/audit.Store; Records pkg/idempotency.Store; Sessions pkg/profile.Sessions}
+type pkg/profile/provider.Adapters struct{Providers []pkg/profile/provider.Provider; Rotators []pkg/profile/provider.Rotator}
 type pkg/profile/provider.Block struct{Name string; Use string; Inputs pkg/profile/provider.Value; Login string; Timeout time.Duration}
 type pkg/profile/provider.BlockError struct{Err error; Block string; Use string; Message string}
 type pkg/profile/provider.Call struct{Claims pkg/profile/provider.Claims; Tokens func(block string) pkg/profile/provider.TokenSource; Late func(pkg/profile/provider.Issued); Limit time.Duration}
@@ -6909,6 +6950,12 @@ type pkg/profile/provider.Provider interface{Adapter() string; Check(in pkg/prof
 type pkg/profile/provider.Registry struct{}
 type pkg/profile/provider.Request struct{Inputs pkg/profile/provider.Value; Claims pkg/profile/provider.Claims; Tokens pkg/profile/provider.TokenSource; Login *pkg/profile/provider.Result}
 type pkg/profile/provider.Result struct{Expires time.Time; Value pkg/profile/provider.Value; Identity string}
+type pkg/profile/provider.RetireRequest struct{RotationID string; Inputs pkg/profile/provider.Value; State pkg/profile/provider.Value; Login *pkg/profile/provider.Result; Credential pkg/profile/provider.Value; Slot int}
+type pkg/profile/provider.RotateRequest struct{RotationID string; Inputs pkg/profile/provider.Value; State pkg/profile/provider.Value; Login *pkg/profile/provider.Result; Credential pkg/profile/provider.Value; Slot int}
+type pkg/profile/provider.Rotation struct{Credential pkg/profile/provider.Value; State pkg/profile/provider.Value; Identity string}
+type pkg/profile/provider.Rotator interface{Adapter() string; Check(in pkg/profile/provider.Value) error; Retire(ctx context.Context, r pkg/profile/provider.RetireRequest) error; Rotate(ctx context.Context, r pkg/profile/provider.RotateRequest) (pkg/profile/provider.Rotation, error); Spec() pkg/profile/provider.RotatorSpec}
+type pkg/profile/provider.RotatorError struct{Err error; Message string}
+type pkg/profile/provider.RotatorSpec struct{Inputs []pkg/profile/provider.Field; Targets []string; Outputs []pkg/profile/provider.Field; ServerMade []string; Slots int}
 type pkg/profile/provider.Spec struct{Inputs []pkg/profile/provider.Field; Outputs []pkg/profile/provider.Field; MintsTokens bool}
 type pkg/profile/provider.TokenSource interface{Token(ctx context.Context, audience string, lifetime time.Duration) (pkg/profile.Token, error)}
 type pkg/profile/provider.Type string
@@ -6917,6 +6964,10 @@ type pkg/profile/provider/providertest.Env struct{Inputs pkg/profile/provider.Va
 type pkg/profile/provider/providertest.ErrorCase struct{Env func(t *testing.T) pkg/profile/provider/providertest.Env; Want error; Name string}
 type pkg/profile/provider/providertest.Harness struct{New func(t *testing.T) pkg/profile/provider.Provider; Valid func(t *testing.T) pkg/profile/provider/providertest.Env; Slow func(t *testing.T) pkg/profile/provider/providertest.Env; CheckResult func(t *testing.T, env pkg/profile/provider/providertest.Env, r pkg/profile/provider.Result); Now func() time.Time; Audience string; Refused []pkg/profile/provider.Value; Errors []pkg/profile/provider/providertest.ErrorCase}
 type pkg/profile/provider/providertest.Recorder struct{Next pkg/profile/provider.TokenSource}
+type pkg/profile/provider/providertest.Remote interface{Accepts(credential pkg/profile/provider.Value) bool; Made() int}
+type pkg/profile/provider/providertest.RotatorEnv struct{Rotator pkg/profile/provider.Rotator; Remote pkg/profile/provider/providertest.Remote; Inputs pkg/profile/provider.Value; Login *pkg/profile/provider.Result; Break func(); Secrets []string}
+type pkg/profile/provider/providertest.RotatorErrorCase struct{Env func(t *testing.T) pkg/profile/provider/providertest.RotatorEnv; Want error; Name string}
+type pkg/profile/provider/providertest.RotatorHarness struct{Valid func(t *testing.T) pkg/profile/provider/providertest.RotatorEnv; Slow func(t *testing.T) pkg/profile/provider/providertest.RotatorEnv; Refused []pkg/profile/provider.Value; Errors []pkg/profile/provider/providertest.RotatorErrorCase}
 type pkg/registry.Address struct{Namespace pkg/namespace.Name; Kind pkg/registry.Kind; Name string; System string}
 type pkg/registry.Archive struct{Platform string; FileName string; SHA256 string; Size int64; H1 string}
 type pkg/registry.FileRef struct{Address pkg/registry.Address; Version string; SHA256 string}
@@ -7413,7 +7464,9 @@ type pkg/store/storetest.GateFactory func(t *testing.T) pkg/store/storetest.Gate
 type pkg/store/storetest.GateStore interface{BumpFailoverVersions(ctx context.Context) (int64, error); pkg/gate.Store; pkg/namespace.Store; pkg/collection.Store; pkg/stack.Store; pkg/workspace.Store; pkg/workspace.DeletedStore; pkg/audit.Store}
 type pkg/store/storetest.HistoryFactory func(t *testing.T) pkg/store/storetest.HistoryStore
 type pkg/store/storetest.HistoryStore interface{CreateStack(ctx context.Context, st pkg/stack.Stack, fence pkg/namespace.Fence) error; GetStack(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.Stack, error); pkg/namespace.Store; pkg/stack.UpdateStore; pkg/stack.CheckpointStore}
-type pkg/store/storetest.IPAllowlistFactory func(t *testing.T) pkg/store/storetest.IPAllowlistStore
+type pkg/store/storetest.IPAllowlistChange struct{Namespace pkg/namespace.Name; List pkg/ipallow.List; Fence pkg/namespace.Fence; Entry pkg/audit.Entry}
+type pkg/store/storetest.IPAllowlistFactory func(t *testing.T) pkg/store/storetest.IPAllowlistFixture
+type pkg/store/storetest.IPAllowlistFixture struct{pkg/store/storetest.IPAllowlistStore; Settings pkg/setting.Store}
 type pkg/store/storetest.IPAllowlistStore interface{pkg/namespace.Store; pkg/ipallow.Store; pkg/audit.Store; pkg/backup.PortableExporter; pkg/backup.PortableStager; pkg/backup.Applier}
 type pkg/store/storetest.IdempotencyHolder interface{IdempotencyStore() pkg/idempotency.Store}
 type pkg/store/storetest.ImportPorts struct{Store internal/unitimport.Store; Units internal/unitimport.UnitStore; Uploads internal/unitimport.UploadStore; SeedLedger func(ctx context.Context, ns pkg/namespace.Name, row internal/unitimport.LedgerRow) error; SetTarget func(ctx context.Context, ns pkg/namespace.Name, key internal/unitimport.UnitKey, target pkg/history.Unit) error}
@@ -7501,7 +7554,7 @@ type pkg/store/storetest.WorkspaceStore interface{pkg/namespace.Store; pkg/works
 type pkg/store/storetest.Wrapper interface{Inner() any}
 type pkg/tempadmin.Config struct{Store pkg/tempadmin.Store; Reviews pkg/tempadmin.Reviews; Now func() time.Time; Logger *log/slog.Logger}
 type pkg/tempadmin.Decorator struct{}
-type pkg/tempadmin.DecoratorConfig struct{Next pkg/identity.Authenticator; Records pkg/tempadmin.Reader; Principals pkg/tempadmin.Principals; Request pkg/tempadmin.RequestOf; Expirer pkg/tempadmin.Expirer; Audit pkg/audit.ServerStore; Now func() time.Time; Logger *log/slog.Logger}
+type pkg/tempadmin.DecoratorConfig struct{Next pkg/identity.Authenticator; Records pkg/tempadmin.Reader; Principals pkg/tempadmin.Principals; Request pkg/tempadmin.RequestOf; Expirer pkg/tempadmin.Expirer; Audit pkg/audit.ServerStore; ExpiryPrincipal pkg/identity.Principal; ExpiryAuthorizer pkg/identity.Authorizer; Now func() time.Time; Logger *log/slog.Logger}
 type pkg/tempadmin.Expirer interface{ExpireTempAdmin(ctx context.Context, principalID string, e pkg/audit.Entry) error}
 type pkg/tempadmin.Input struct{Subject string; PrincipalID string; CreatedBy string; Reason string}
 type pkg/tempadmin.Principals interface{GetPrincipalBySubject(ctx context.Context, subject string) (pkg/principal.Principal, error)}
@@ -7535,7 +7588,7 @@ type pkg/trigger.LimitError struct{Followers bool; Limit int}
 type pkg/trigger.LimitReader interface{LimitUsage(ctx context.Context, unit pkg/graph.Unit, source pkg/graph.Unit) (pkg/trigger.LimitUsage, error)}
 type pkg/trigger.LimitUsage struct{UnitLimit int; UnitCount int64; SourceLimit int; SourceCount int64}
 type pkg/trigger.Manager struct{}
-type pkg/trigger.ManagerConfig struct{Records pkg/trigger.runAsRecords; Tokens *pkg/accesstoken.Service; Store pkg/trigger.Store; Dispatcher pkg/trigger.Dispatcher; Authorizer pkg/identity.Authorizer; Savers pkg/trigger.SaverCheck; Units pkg/trigger.Units; Fences pkg/trigger.Fences; Limits pkg/trigger.LimitReader; Now func() time.Time; NewID func() pkg/trigger.ID}
+type pkg/trigger.ManagerConfig struct{Pools pkg/runner.PoolStore; Records pkg/trigger.runAsRecords; Tokens *pkg/accesstoken.Service; Store pkg/trigger.Store; Dispatcher pkg/trigger.Dispatcher; Authorizer pkg/identity.Authorizer; Savers pkg/trigger.SaverCheck; Units pkg/trigger.Units; Fences pkg/trigger.Fences; Limits pkg/trigger.LimitReader; Now func() time.Time; NewID func() pkg/trigger.ID}
 type pkg/trigger.ManualRequest struct{Namespace pkg/namespace.Name; Trigger pkg/trigger.ID; Now time.Time; Reason string; Location pkg/job.Location; IdempotencyKey string; Request pkg/trigger.RequestInfo}
 type pkg/trigger.Outcome struct{Trigger pkg/trigger.ID; Job pkg/job.ID; Err error}
 type pkg/trigger.OutputRead struct{Namespace pkg/namespace.Name; Trigger pkg/trigger.ID; Unit pkg/graph.Unit; Source pkg/identity.Object; Secret bool; Caller *pkg/identity.Principal}
@@ -7710,6 +7763,7 @@ var pkg/accesstoken.ErrInvalidMakerID error
 var pkg/accesstoken.ErrListWidening error
 var pkg/accesstoken.ErrMissingDependency error
 var pkg/accesstoken.ErrNoOwnPrincipal error
+var pkg/accesstoken.ErrNoSweepPrincipal error
 var pkg/accesstoken.ErrNoTempAdminReader error
 var pkg/accesstoken.ErrNoTokenForKind error
 var pkg/accesstoken.ErrNotFound error
@@ -7887,6 +7941,8 @@ var pkg/dustpan.ErrStoreSchemaBeforeBaseline error
 var pkg/dustpan.ErrStoreSchemaDiverged error
 var pkg/dustpan.ErrStoreServerVersion error
 var pkg/dustpan.ErrStoreTransportFallback error
+var pkg/dustpan.ErrStoreTransportNotVerified error
+var pkg/dustpan.ErrStoreTransportUnknown error
 var pkg/dustpan.ErrUnknownComponent error
 var pkg/egress.ErrRange error
 var pkg/egress.ErrRangeTooWide error
@@ -8005,7 +8061,6 @@ var pkg/inventory.ErrSweepRunning error
 var pkg/inventory.ErrUnitNotFound error
 var pkg/inventory.ErrUnknownState error
 var pkg/ipallow.ErrAddressNotAllowed error
-var pkg/ipallow.ErrDisabled error
 var pkg/ipallow.ErrInvalidList error
 var pkg/ipallow.ErrTooManyLists error
 var pkg/job.ErrAgentDenied error

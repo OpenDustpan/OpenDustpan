@@ -38,7 +38,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/inventory"
-	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/localuser/argon2id"
 	"opendustpan.org/opendustpan/pkg/localuser/blocklist"
@@ -352,18 +351,6 @@ func newServiceBackedHandlerAt(
 		t.Fatalf("seed namespace: %v", seedErr)
 	}
 
-	allow, err := ipallow.NewService(
-		ipallow.Config{
-			Store:      st,
-			Namespaces: namespaces,
-			Now:        nil,
-			Enabled:    func(context.Context) (bool, error) { return true, nil },
-		},
-	)
-	if err != nil {
-		t.Fatalf("ip allowlist service: %v", err)
-	}
-
 	sessionPolicies, err := session.NewPolicies(session.PolicyConfig{Store: st, Now: nil})
 	if err != nil {
 		t.Fatalf("session policy service: %v", err)
@@ -412,7 +399,6 @@ func newServiceBackedHandlerAt(
 		DeletedUnits:     stubSweeper{},
 		AuditChain:       stubAuditChain{},
 		AuditSinks:       nil,
-		IPAllowlists:     allow,
 		Gates:            nil,
 		SessionPolicy:    sessionPolicies,
 		SessionKeys:      nil,
@@ -832,7 +818,6 @@ func seedRoutePrincipals(t *testing.T, st *sqlite.Store) *principal.Service {
 //nolint:gochecknoglobals,gosec // A constant table of request bodies; G101 reads "token" in the paths.
 var routeBodies = map[string]string{
 	"PUT /api/dustpan/v1/namespaces/{namespace}/override-switches": `{"allowForcedWrites":false,"allowUnlockedWrites":false}`,
-	"PUT /api/server/namespaces/{namespace}/ip-allowlist":          `{"cidrs":["10.0.0.0/8"]}`,
 	"POST /api/server/namespaces":                                  `{"name":"acme"}`,
 	"POST /api/dustpan/v1/store-checks":                            `{"target":"blobs"}`,
 	"POST /api/dustpan/v1/local-users":                             `{"userName":"routeuser","displayName":"","reason":"route test"}`,
@@ -1264,8 +1249,10 @@ func routeRequest(t *testing.T, route apiserver.Route, token string) *http.Reque
 
 	req := httptest.NewRequestWithContext(t.Context(), route.Method, path, body)
 
-	// The resolvers and the handlers read the path values, which the mux
-	// sets in production.
+	// The resolvers and the handlers read the pattern and the path values,
+	// which the mux sets in production. The query of a described route reads
+	// the names that the label of the pattern declares.
+	req.Pattern = route.Method + " " + route.Path
 	req.SetPathValue("namespace", testNamespace)
 	req.SetPathValue("id", id)
 	req.SetPathValue("principal", owner.principal)
@@ -1318,6 +1305,10 @@ func routePrincipalIDs(path string) routeOwner {
 
 	if path == "/api/server/principals/{id}/disable" {
 		return routeOwner{principal: testPrincipalID, id: testDisablePrincipalID, ofOne: true}
+	}
+
+	if path == "/api/dustpan/v1/principals/{principal}/access-review" {
+		return routeOwner{principal: testOtherPrincipalID, id: "", ofOne: false}
 	}
 
 	if !strings.HasPrefix(path, "/api/server/principals/{principal}/") {
@@ -1410,8 +1401,6 @@ func freshAuthRoutes() []string {
 		"DELETE /api/server/groups/{id}/members/{principal}",
 		"DELETE /api/server/groups/{id}",
 		"POST /api/dustpan/v1/audit/chain",
-		"PUT /api/server/namespaces/{namespace}/ip-allowlist",
-		"DELETE /api/server/namespaces/{namespace}/ip-allowlist",
 		"POST /api/dustpan/v1/local-users/reset",
 		"POST /api/dustpan/v1/me/password",
 	}
@@ -1472,7 +1461,7 @@ func wantOtherSuccessStatus(route apiserver.Route) int {
 	}
 
 	if route.Method == http.MethodGet &&
-		route.Path == "/api/server/namespaces/{namespace}/collections/{collection}/access-review" {
+		route.Path == "/api/dustpan/v1/namespaces/{namespace}/collections/{collection}/access-review" {
 		// The export of a collection waits for the units inside it (ADR 52).
 		return http.StatusNotImplemented
 	}
@@ -1811,7 +1800,6 @@ func TestNewHandlerRequiresDependencies(t *testing.T) {
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
@@ -2005,7 +1993,6 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
@@ -2061,7 +2048,6 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,

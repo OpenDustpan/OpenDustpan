@@ -99,6 +99,8 @@ func RunRevocations(t *testing.T, newStore RevocationFactory) {
 		{name: "a refused delete of a provider journals nothing", test: testRefusedProviderDeleteJournalsNothing},
 		{name: "the replay of a runner retire ends the claim of the runner", test: testRunnerRetireEndsClaim},
 		{name: "a restore applies only the revocations of its own stay", test: testRevocationStayIsBounded},
+		{name: "a replay refuses a missing namespace", test: testReplayMissingNamespace},
+		{name: "a replay targets the renamed namespace after name reuse", test: testReplayNamespaceReuse},
 		{name: "a restore refuses hostile journal rows and applies the rest", test: testReplayRefusesHostileRows},
 		{name: "the sweep of temporary administrators expires in maintenance mode", test: testTempAdminSweepRuns},
 		{name: "a break-glass expiry replay reuses the restored key", test: testExpiryReplayHeldKey},
