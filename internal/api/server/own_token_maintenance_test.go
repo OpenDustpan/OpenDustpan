@@ -19,8 +19,9 @@ func TestOwnTokenRevokeInMaintenanceMode(t *testing.T) {
 	e := newSignInEnvWith(t, signInEnvOptions{
 		autoCreate: true, noPolicyRoutes: false, noGateEngine: false, stored: nil, authz: nil, namespaces: nil,
 		hostile: nil, passwords: nil, failPolicyRead: nil, idempotency: true, failTempAdminRead: false,
-		wrapGates: nil,
-		lockout:   nil,
+		wrapGates:     nil,
+		wrapUnitLocks: nil,
+		lockout:       nil,
 	})
 	sess := e.freshSignIn(t)
 	body := ownTokenBody()
@@ -95,8 +96,9 @@ func TestOwnTokenCreateRefusedInMaintenanceMode(t *testing.T) {
 	e := newSignInEnvWith(t, signInEnvOptions{
 		autoCreate: true, noPolicyRoutes: false, noGateEngine: false, stored: nil, authz: nil, namespaces: nil,
 		hostile: nil, passwords: nil, failPolicyRead: nil, idempotency: true, failTempAdminRead: false,
-		wrapGates: nil,
-		lockout:   nil,
+		wrapGates:     nil,
+		wrapUnitLocks: nil,
+		lockout:       nil,
 	})
 	sess := e.freshSignIn(t)
 

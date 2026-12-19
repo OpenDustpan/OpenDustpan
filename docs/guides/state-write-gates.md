@@ -145,6 +145,15 @@ A lock that the server cannot tie to a token or a job, for example one that a
 session or the bootstrap token took, never counts: each state version under it
 meets the check.
 
+A lock that a tool holds when you save a new gate was taken under the old
+gates. The new gate does not change it: the holder can write state versions
+under the lock until it ends. The new gate applies at the next lock. So the
+save of a gate at `state.write` answers 409 with the code `gate.held-locks`
+when tools hold locks in its scope, and the answer lists each lock with its
+holder and time. To save the gate, wait for the locks to end, or repeat the
+save with `"acceptHeldLocks": true`. The audit entry of the save names each
+held lock. See [Held locks](../reference/gate-config-api.md#held-locks).
+
 A state version with no lock on the HTTP backend holds no lock that met the
 check, so the server checks it before its write. OpenTofu sends it after the
 apply, so a refusal can leave resources that no stored state records. The

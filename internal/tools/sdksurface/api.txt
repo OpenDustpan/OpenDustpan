@@ -645,6 +645,8 @@ const pkg/gate.MaxConditionBytes untyped int = 4096
 const pkg/gate.MaxFactDocumentBytes untyped int = 262144
 const pkg/gate.MaxFreshAuthWindow time.Duration = 900000000000
 const pkg/gate.MaxGatesPerScope untyped int = 256
+const pkg/gate.MaxHeldLockBytes untyped int = 512
+const pkg/gate.MaxHeldLocks untyped int = 1000
 const pkg/gate.MaxMessageBytes untyped int = 1024
 const pkg/gate.MaxOwnershipRulesPerScope untyped int = 256
 const pkg/gate.MaxPathSetGlobs untyped int = 64
@@ -2644,7 +2646,7 @@ func (*pkg/gate.ConfigService).Gates(ctx context.Context, scope pkg/gate.Scope) 
 func (*pkg/gate.ConfigService).PutAccessLimit(ctx context.Context, l pkg/gate.AccessLimit, prev int64, e pkg/audit.Entry) (pkg/gate.AccessLimit, error)
 func (*pkg/gate.ConfigService).PutApprovalDefault(ctx context.Context, d pkg/gate.ApprovalDefault, prev int64, e pkg/audit.Entry) (pkg/gate.ApprovalDefault, error)
 func (*pkg/gate.ConfigService).PutApprovalRule(ctx context.Context, r pkg/gate.ApprovalRule, prev int64, e pkg/audit.Entry) (pkg/gate.ApprovalRule, error)
-func (*pkg/gate.ConfigService).PutGate(ctx context.Context, g pkg/gate.Gate, prev int64, reason string, e pkg/audit.Entry) (pkg/gate.Gate, error)
+func (*pkg/gate.ConfigService).PutGate(ctx context.Context, g pkg/gate.Gate, prev int64, reason string, heldLocks []string, e pkg/audit.Entry) (pkg/gate.Gate, error)
 func (*pkg/gate.FreshAuth).UnmarshalJSON(data []byte) error
 func (*pkg/gate.PolicyID).UnmarshalText(text []byte) error
 func (*pkg/gate.RecordID).UnmarshalText(text []byte) error

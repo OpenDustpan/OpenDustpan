@@ -291,18 +291,21 @@ type checkedWithBody struct {
 // Contract: never remove or rename these fields. The console reads only this
 // API, and it updates on its own schedule.
 type gateBody struct {
-	ID            string           `json:"id,omitempty"`
-	DecisionPoint string           `json:"decisionPoint"`
-	Condition     string           `json:"condition"`
-	Unless        string           `json:"unless"`
-	Outcome       string           `json:"outcome"`
-	Message       string           `json:"message"`
-	Mode          string           `json:"mode"`
-	OnError       string           `json:"onError"`
-	Final         bool             `json:"final"`
-	Reason        string           `json:"reason,omitempty"`
-	CheckedWith   *checkedWithBody `json:"checkedWith,omitempty"`
-	Version       int64            `json:"version,omitempty"`
+	ID            string `json:"id,omitempty"`
+	DecisionPoint string `json:"decisionPoint"`
+	Condition     string `json:"condition"`
+	Unless        string `json:"unless"`
+	Outcome       string `json:"outcome"`
+	Message       string `json:"message"`
+	Mode          string `json:"mode"`
+	OnError       string `json:"onError"`
+	Final         bool   `json:"final"`
+	Reason        string `json:"reason,omitempty"`
+	// AcceptHeldLocks is a field of a request only: the save of a gate at
+	// state.write goes on while tool locks are held in its scope.
+	AcceptHeldLocks bool             `json:"acceptHeldLocks,omitempty"`
+	CheckedWith     *checkedWithBody `json:"checkedWith,omitempty"`
+	Version         int64            `json:"version,omitempty"`
 }
 
 // gateListBody is the answer of the list route of the gates.
@@ -336,7 +339,7 @@ func gateOf(g gate.Gate) gateBody {
 	return gateBody{
 		ID: string(g.ID), DecisionPoint: string(g.DecisionPoint), Condition: g.Condition, Unless: g.Unless,
 		Outcome: string(g.Outcome), Message: g.Message, Mode: string(g.Mode), OnError: string(g.OnError),
-		Final: g.Final, Reason: "", CheckedWith: checked, Version: g.Version,
+		Final: g.Final, Reason: "", AcceptHeldLocks: false, CheckedWith: checked, Version: g.Version,
 	}
 }
 
@@ -514,7 +517,26 @@ func (h *Handler) writeGate(w http.ResponseWriter, r *http.Request, p identity.P
 		return
 	}
 
-	stored, err := h.gates.PutGate(ctx, g, prev, in.Reason, gateEntry(r, p, obj))
+	held, err := h.heldLocksOf(ctx, g)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	// A held lock was taken under the gates of its time, and a new gate does
+	// not change it. So the save goes on only when the request accepts the
+	// held locks, and its entry names each one.
+	if len(held) > 0 && !in.AcceptHeldLocks {
+		h.writeError(ctx, w, &heldLocksError{locks: held})
+
+		return
+	}
+
+	entry := gateEntry(r, p, obj)
+	entry.Changes = gate.HeldLockChanges(g.ID, heldLockLines(held))
+
+	stored, err := h.gates.PutGate(ctx, g, prev, in.Reason, entry)
 	if err != nil {
 		h.writeError(ctx, w, err)
 

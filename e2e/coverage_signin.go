@@ -89,6 +89,7 @@ func coverageSignInRoutes(tb testing.TB) []RouteRef {
 		AuditChain:         nil,
 		IPAllowlists:       nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		Agent:              nil,

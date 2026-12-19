@@ -129,6 +129,7 @@ func newAuditChainHandlerWorkers(
 		Journal:            nil,
 		IPAllowlists:       nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
