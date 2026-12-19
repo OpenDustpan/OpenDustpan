@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/drift"
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
@@ -267,7 +269,9 @@ func newHandler(t *testing.T, authz identity.Authorizer, store *fakeStore) testH
 func newHandlerWithDrift(t *testing.T, authz identity.Authorizer, store *fakeStore, results drift.Store) testHandler {
 	t.Helper()
 
-	return newHandlerWithGuard(t, authz, store, results, guardOptions{records: newTestAudit(), limiter: nil})
+	return newHandlerWithGuard(t, authz, store, results, guardOptions{
+		records: newTestAudit(), limiter: nil, collections: nil, collectionReads: nil, noCollections: false,
+	})
 }
 
 // guardOptions sets the audit store and the limiter of the refusals of a
@@ -275,6 +279,12 @@ func newHandlerWithDrift(t *testing.T, authz identity.Authorizer, store *fakeSto
 type guardOptions struct {
 	records audit.Store
 	limiter *denylimit.Limiter
+	// collections are the stored collections, or nil for acme/payments.
+	collections map[string]collection.Collection
+	// collectionReads, when set, counts the reads of the collection store.
+	collectionReads *atomic.Int64
+	// noCollections builds the handler with no collection service.
+	noCollections bool
 }
 
 // newHandlerWithGuard is newHandlerWithDrift with the audit store and the
@@ -304,7 +314,7 @@ func newHandlerWithGuard(
 		Namespaces:     namespaces,
 		Units:          fakeUnits{},
 		Deleted:        fakeDeleted{},
-		Collections:    nil,
+		Collections:    collectionsOf(t, guard),
 		Drift:          results,
 		Entries:        store,
 		Writer:         writer,
@@ -319,6 +329,17 @@ func newHandlerWithGuard(
 	}
 
 	return testHandler{Handler: handler, served: apidesctest.CheckStatus(t, handler)}
+}
+
+// collectionsOf returns the collection service of guard, or nil.
+func collectionsOf(t *testing.T, guard guardOptions) *collection.Service {
+	t.Helper()
+
+	if guard.noCollections {
+		return nil
+	}
+
+	return newCollections(t, guard.collections, guard.collectionReads)
 }
 
 // testHandler is the handler of the adapter with the check of the success
@@ -372,12 +393,17 @@ func casesOf(t *testing.T) []routeCase {
 	out := make([]routeCase, 0, len(routes))
 
 	for _, rt := range routes {
-		path := strings.NewReplacer("{namespace}", "acme", "{tool}", "opentofu", "{unit_id}", testUnitID).
-			Replace(rt.Path)
-		object := "acme"
+		path := strings.NewReplacer("{namespace}", "acme", "{tool}", "opentofu", "{unit_id}", testUnitID,
+			"{collection}", testCollection).Replace(rt.Path)
+		var object string
 
-		if strings.Contains(rt.Path, "{unit_id}") {
+		switch {
+		case strings.Contains(rt.Path, "{unit_id}"):
 			object = "opentofu:acme/net"
+		case strings.Contains(rt.Path, "{collection}"):
+			object = "acme/" + testCollection
+		default:
+			object = "acme"
 		}
 
 		checks := []string{string(identity.ActionNamespaceRead) + " acme"}
