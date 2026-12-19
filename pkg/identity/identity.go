@@ -175,6 +175,11 @@ const (
 	// is a unit. The unit and namespace override switches must allow it too
 	// (ADR 44, decisions 4 and 6).
 	ActionUnitWriteForced Action = "unit:write-forced"
+	// ActionUnitDeleteForced allows the delete of a unit that still manages
+	// resources: pulumi stack rm --force, and an OpenTofu delete of a workspace
+	// whose state holds resources. Its object is a unit. A delete of a unit
+	// with no resources needs unit:manage only.
+	ActionUnitDeleteForced Action = "unit:delete-forced"
 	// ActionUnitWriteUnlocked allows a write to an unlocked unit, as with
 	// apply -lock=false. Its object is a unit. The override switches must
 	// allow it too (ADR 44, decisions 5 and 6).
@@ -724,7 +729,7 @@ func Actions() []Action {
 	catalog := []Action{
 		ActionNamespaceRead, ActionNamespaceAdmin, ActionNamespaceReadAudit,
 		ActionUnitRead, ActionUnitWrite, ActionUnitManage, ActionUnitEncrypt,
-		ActionUnitDecrypt, ActionUnitWriteForced, ActionUnitWriteUnlocked,
+		ActionUnitDecrypt, ActionUnitWriteForced, ActionUnitDeleteForced, ActionUnitWriteUnlocked,
 		ActionNamespaceSetOverrides, ActionNamespaceManageIPAllowlist,
 		ActionNamespaceReadGates, ActionNamespaceManageGates, ActionNamespaceManageProxyRules,
 		ActionUnitManageProxyRules, ActionUnitSetOverrides, ActionUnitReadSecrets,
