@@ -4878,6 +4878,7 @@ func pkg/principal/principaltest.LastBreakGlassOfNamespaceRefused(t *testing.T, 
 func pkg/principal/principaltest.Run(t *testing.T, newStore pkg/principal/principaltest.Factory)
 func pkg/principal/principaltest.RunBreakGlassNoticeRollback(t *testing.T, s pkg/principal.Store, out pkg/notify.Outbox, inject func(), table string)
 func pkg/principal/principaltest.RunBreakGlassNoticeStore(t *testing.T, open func(t *testing.T) (pkg/principal.Store, pkg/notify.Outbox))
+func pkg/principal/principaltest.RunDisableNamespace(t *testing.T, s pkg/principal.Store, out pkg/notify.Outbox, rename func(*testing.T, string, string), hide func())
 func pkg/principal/principaltest.RunGroupClaims(t *testing.T, fixture func(t *testing.T) pkg/principal/principaltest.GroupClaimsFixture)
 func pkg/principal/principaltest.RunGroupMapper(t *testing.T, fixture func(t *testing.T) pkg/principal/principaltest.GroupMapperFixture)
 func pkg/principal/principaltest.RunGroupMappingStore(t *testing.T, newStore func(t *testing.T) pkg/principal/principaltest.GroupMappingStore)
