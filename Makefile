@@ -152,9 +152,9 @@ vuln: ## Known vulnerabilities in the code paths we call (reads the database at 
 # files and the Semgrep default ignores, which skip test files, because the
 # rules in .semgrep are about test files.
 #
-# The third command runs the test cases of the rule
-# tests-no-wall-clock-assertion: each ruleid line must match and each ok line
-# must not.
+# The third and the fourth command run the test cases of the rules
+# tests-no-wall-clock-assertion and store-no-raw-sql-call: each ruleid line
+# must match and each ok line must not.
 semgrep: ## Semgrep registry rules for Go, the Dockerfile, the workflows and secrets.
 	semgrep scan --error --metrics=off --disable-version-check --quiet \
 		--config p/golang --config p/dockerfile --config p/github-actions --config p/secrets \
@@ -163,6 +163,8 @@ semgrep: ## Semgrep registry rules for Go, the Dockerfile, the workflows and sec
 		--x-ignore-semgrepignore-files --config .semgrep .
 	semgrep --test --metrics=off --disable-version-check \
 		--config .semgrep/tests-no-wall-clock-assertion.yml .semgrep/tests-no-wall-clock-assertion.go
+	semgrep --test --metrics=off --disable-version-check \
+		--config .semgrep/store-no-raw-sql-call.yml .semgrep/store-no-raw-sql-call.go
 
 # The vulnerability database and the misconfiguration checks come from
 # mirror.gcr.io on each run. No telemetry is sent. Each accepted finding is an

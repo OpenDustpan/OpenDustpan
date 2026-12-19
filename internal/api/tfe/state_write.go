@@ -220,17 +220,8 @@ func (h *Handler) createStateVersion(
 		return
 	}
 
-	// A declare under the lock of the caller met the gates at that lock. Each
-	// other declare met no gate at a lock, so the gates and the access limit
-	// run here, before the version exists.
-	//
-	// Defense in depth: the domain refuses an unlocked write without the
-	// switch and the permission. This check does not rely on that refusal: a
-	// token with an access limit meets the limit here all the same.
-	heldLockID := heldLockOf(ws, p)
-	if heldLockID == "" && !h.guardStateWrite(
-		w, r, p, obj, newStateCheck(identity.ActionUnitWriteUnlocked, gate.OperationUnlockedWrite),
-	) {
+	heldLockID, ok := h.declareGates(w, r, p, obj, ws)
+	if !ok {
 		return
 	}
 
@@ -248,12 +239,16 @@ func (h *Handler) createStateVersion(
 	auth := workspace.Authority{Allow: allow, Record: record, HeldLockID: heldLockID}
 
 	// The job of a job token is the origin of the declared version, which the
-	// finalize of that version reads. Any other token passes no job.
-	pending, err := h.workspaces.BeginStateInCollection(workspace.WithJob(ctx, p.JobTokenID()), id, p.Subject, in, auth)
+	// finalize of that version reads. Any other token passes no job. The
+	// stored token of the caller lets the domain check the binding of the
+	// lock again.
+	pending, err := h.workspaces.BeginStateInCollection(lockCallerContext(ctx, p), id, p.Subject, in, auth)
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, p, obj, err)
 		h.recordServiceNoCollection(r, p, obj, err)
 		h.recordLostLock(r, p, obj, heldLockID, err)
+		h.recordLockBindingRefusal(r, p, obj, err)
+
 		h.writeError(ctx, w, h.lineageLockedDetail(ctx, id, p.Subject, err))
 
 		return
@@ -326,6 +321,92 @@ func holdsLock(ws workspace.Workspace, p identity.Principal) bool {
 	jobID := p.JobTokenID()
 
 	return ws.Lock.JobID != "" && jobID == ws.Lock.JobID
+}
+
+// declareGates runs the checks of a declare before the version exists: the
+// binding of the lock, then the gates and the access limit for a caller that
+// did not take the lock. It returns the ID of the lock that the caller took,
+// or an empty string when the gates ran, and whether the declare may go on.
+// A refusal is answered here.
+func (h *Handler) declareGates(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, ws workspace.Workspace,
+) (string, bool) {
+	if h.refuseLockOfOtherToken(w, r, p, obj, ws) {
+		return "", false
+	}
+
+	// A declare under the lock of the caller met the gates at that lock. Each
+	// other declare met no gate at a lock, so the gates and the access limit
+	// run here, before the version exists.
+	//
+	// Defense in depth: the domain refuses an unlocked write without the
+	// switch and the permission. This check does not rely on that refusal: a
+	// token with an access limit meets the limit here all the same.
+	heldLockID := heldLockOf(ws, p)
+	if heldLockID == "" && !h.guardStateWrite(
+		w, r, p, obj, newStateCheck(identity.ActionUnitWriteUnlocked, gate.OperationUnlockedWrite),
+	) {
+		return "", false
+	}
+
+	return heldLockID, true
+}
+
+// lockCallerContext returns ctx with the job and the stored token of p, so
+// that the workspace service checks the binding of the lock again.
+func lockCallerContext(ctx context.Context, p identity.Principal) context.Context {
+	return workspace.WithLockToken(workspace.WithJob(ctx, p.JobTokenID()), p.TokenID)
+}
+
+// refuseLockOfOtherToken answers 409 with the lock conflict, and writes the
+// denied unit:write entry, when another token or job of the subject of p took
+// the lock of ws. It reports whether it answered. A lock that stores no token
+// and no job keeps the subject rule, and the write goes on.
+//
+// Defense in depth: the workspace service refuses this write too. This check
+// does not rely on that refusal, on the gates or on the access limit of the
+// caller.
+func (h *Handler) refuseLockOfOtherToken(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, ws workspace.Workspace,
+) bool {
+	if !lockTakenByOtherToken(ws, p) {
+		return false
+	}
+
+	h.recordLockBindingDenied(r, p, obj)
+	h.writeClassError(r.Context(), w, lockConflict(ws.ID, ws.Lock.Holder))
+
+	return true
+}
+
+// recordLockBindingRefusal writes the denied unit:write entry of a write that
+// the workspace service refused because another token or job took the lock.
+// Each other error writes nothing here.
+func (h *Handler) recordLockBindingRefusal(r *http.Request, p identity.Principal, obj identity.Object, err error) {
+	if errors.Is(err, workspace.ErrLockTokenMismatch) {
+		h.recordLockBindingDenied(r, p, obj)
+	}
+}
+
+// lockTakenByOtherToken reports whether the subject of p holds the lock of
+// ws, the lock stores the token or the job that took it, and p is neither that
+// token nor that job. A state write of p under such a lock is refused. A
+// caller with no token ID and no job ID matches no stored ID, so it is
+// refused too. A free workspace, a lock of another subject and a lock that
+// stores no token and no job give false: the subject rule applies to them.
+func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
+	l := ws.Lock
+	if !l.Locked() || l.Holder != p.Subject || (l.TokenID == "" && l.JobID == "") {
+		return false
+	}
+
+	if l.TokenID != "" && p.TokenID == l.TokenID {
+		return false
+	}
+
+	jobID := p.JobTokenID()
+
+	return l.JobID == "" || jobID != l.JobID
 }
 
 // lineageLockedDetail names the force-unlock command in a refused state
