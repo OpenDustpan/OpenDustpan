@@ -313,6 +313,33 @@ var Settings = []*Setting{
 			"password with no encryption. The settings resource also holds it, and a value from a flag, a "+
 			"variable or this file locks it",
 	).WithFile("egress.allowPlainConnections"),
+	stringSetting(
+		"profile-provider-networks", "DUSTPAN_PROFILE_PROVIDER_NETWORKS", "",
+		"private destinations that a profile provider can reach, each with its namespace IDs "+
+			"(DUSTPAN_PROFILE_PROVIDER_NETWORKS)",
+		"(none: a profile provider reaches public addresses only). Entries joined with `;`. Each entry is a "+
+			"CIDR range or a `host:port`, then `=` and the namespaces that can use it. Give the namespace IDs "+
+			"joined with `,`, or `*` for each namespace, for example `vault.internal:8200=ns-a1b2;10.20.0.0/16=*`. "+
+			"An entry opens "+
+			"private-network addresses only. These are RFC 1918 and unique local addresses. An IPv4 range has at "+
+			"least 8 bits, and an IPv6 range has at least 32 bits. The server always refuses loopback, link-local, "+
+			"cloud metadata, unspecified and multicast addresses, also inside a range. It checks the resolved "+
+			"address of each connection. A change that opens a destination for a namespace needs a fresh "+
+			"sign-in step. The settings resource also holds it, and a value from a flag, a variable or this file "+
+			"locks it. This version stores the setting. No profile provider calls the network yet.",
+	).WithFile("profileProviderNetworks"),
+	stringSetting(
+		"profile-ca-certificates", "DUSTPAN_PROFILE_CA_CERTIFICATES", "",
+		"base64 PEM bundle of CA certificates that each profile provider call trusts in addition to the "+
+			"system roots (DUSTPAN_PROFILE_CA_CERTIFICATES)",
+		"(none: a profile provider call trusts the system roots only). A PEM bundle of at most 16 CA "+
+			"certificates, encoded with base64 on one line, for example the output of `base64 -w0 ca.pem`. "+
+			"The server refuses a block that is not a certificate, a certificate that is not a CA and text "+
+			"outside the blocks. There is no option to skip the check of a certificate. A change that adds a "+
+			"certificate needs a fresh sign-in step. The settings resource also holds it, and a value from a "+
+			"flag, a variable or this file locks it. This version stores the setting. No profile provider calls "+
+			"the network yet.",
+	).WithFile("profileCACertificates"),
 	boolSetting(
 		"egress-public-only", "DUSTPAN_EGRESS_PUBLIC_ONLY",
 		"refuse private addresses for a model URL, also when the egress allowlist has a rule for them "+

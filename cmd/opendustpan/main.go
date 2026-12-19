@@ -51,6 +51,7 @@ import (
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/internal/clientip"
+	"opendustpan.org/opendustpan/internal/egress/providernet"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/instance"
 	"opendustpan.org/opendustpan/internal/logguard"
@@ -374,6 +375,8 @@ type serveFlags struct {
 	gitHostAllowedRanges      string
 	allowPlainConnections     bool
 	egressPublicOnly          bool
+	profileProviderNetworks   string
+	profileCACertificates     string
 	blobDir                   string
 	blobStore                 string
 	s3Endpoint                string
@@ -487,8 +490,8 @@ func (f *serveFlags) check() error {
 		return err
 	}
 
-	if _, err := egress.ParseAllowedRanges(splitList(f.gitHostAllowedRanges)); err != nil {
-		return fmt.Errorf("invalid --git-host-allowed-ranges: %w", err)
+	if err := f.checkEgressFlags(); err != nil {
+		return err
 	}
 
 	ranges, parseErr := egress.ParseAllowedRanges(splitList(f.auditSinkAllowedRanges))
@@ -677,6 +680,8 @@ func (f *serveFlags) registerNet(fs *flag.FlagSet) {
 	cli.ByFlag("git-host-allowed-ranges").String(fs, &f.gitHostAllowedRanges)
 	cli.ByFlag("allow-plain-connections").Bool(fs, &f.allowPlainConnections)
 	cli.ByFlag("egress-public-only").Bool(fs, &f.egressPublicOnly)
+	cli.ByFlag("profile-provider-networks").String(fs, &f.profileProviderNetworks)
+	cli.ByFlag("profile-ca-certificates").String(fs, &f.profileCACertificates)
 	cli.ByFlag("oidc-issuer").String(fs, &f.oidcIssuer)
 	cli.ByFlag("oidc-provider").String(fs, &f.oidcProvider)
 	cli.ByFlag("oidc-display-name").String(fs, &f.oidcDisplayName)
@@ -2196,4 +2201,29 @@ func blobStoreKind(v string) string {
 	default:
 		return "other"
 	}
+}
+
+// checkEgressFlags stops the start for a range of a Git host or a value of
+// the profile provider settings that does not parse.
+func (f *serveFlags) checkEgressFlags() error {
+	if _, err := egress.ParseAllowedRanges(splitList(f.gitHostAllowedRanges)); err != nil {
+		return fmt.Errorf("invalid --git-host-allowed-ranges: %w", err)
+	}
+
+	return checkProviderSettings(f.profileProviderNetworks, f.profileCACertificates)
+}
+
+// checkProviderSettings stops the start for a value of the profile provider
+// settings that does not parse. The message names the flag and never holds
+// the value.
+func checkProviderSettings(networks, cas string) error {
+	if err := providernet.CheckNetworks(networks); err != nil {
+		return fmt.Errorf("invalid --profile-provider-networks: %w", err)
+	}
+
+	if _, err := providernet.ParseCACertificates(cas); err != nil {
+		return fmt.Errorf("invalid --profile-ca-certificates: %w", err)
+	}
+
+	return nil
 }

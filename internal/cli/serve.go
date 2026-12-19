@@ -33,6 +33,8 @@ func ServeFlags() []*Setting {
 		"git-host-allowed-ranges",
 		"allow-plain-connections",
 		"egress-public-only",
+		"profile-provider-networks",
+		"profile-ca-certificates",
 		"branding-preset",
 		"log-level",
 		"log-format",

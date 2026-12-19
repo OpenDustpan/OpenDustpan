@@ -1798,8 +1798,11 @@ const pkg/profile/provider.MaxDepth untyped int = 32
 const pkg/profile/provider.MaxErrorBytes untyped int = 1024
 const pkg/profile/provider.MaxNameBytes untyped int = 64
 const pkg/profile/provider.MaxResultBytes untyped int = 1048576
+const pkg/profile/provider.MaxRotationIDBytes untyped int = 128
 const pkg/profile/provider.MaxRunTime time.Duration = 60000000000
+const pkg/profile/provider.MaxSlots untyped int = 8
 const pkg/profile/provider.MaxTimeout time.Duration = 30000000000
+const pkg/profile/provider.MinSlots untyped int = 2
 const pkg/profile/provider.TypeBoolean pkg/profile/provider.Type = "boolean"
 const pkg/profile/provider.TypeDuration pkg/profile/provider.Type = "duration"
 const pkg/profile/provider.TypeList pkg/profile/provider.Type = "list"
@@ -2967,9 +2970,15 @@ func (*pkg/profile.Service).Revisions(ctx context.Context, a *pkg/profile.Actor,
 func (*pkg/profile.Service).Save(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, in pkg/profile.Change) (pkg/profile.Profile, pkg/profile.Revision, error)
 func (*pkg/profile/provider.BlockError).Error() string
 func (*pkg/profile/provider.BlockError).Unwrap() error
+func (*pkg/profile/provider.Registry).Retire(ctx context.Context, name string, req pkg/profile/provider.RetireRequest) error
+func (*pkg/profile/provider.Registry).Rotate(ctx context.Context, name string, req pkg/profile/provider.RotateRequest) (pkg/profile/provider.Rotation, error)
+func (*pkg/profile/provider.Registry).RotatorSpec(name string) (pkg/profile/provider.RotatorSpec, error)
+func (*pkg/profile/provider.Registry).Rotators() []string
 func (*pkg/profile/provider.Registry).Run(ctx context.Context, blocks []pkg/profile/provider.Block, c pkg/profile/provider.Call) (pkg/profile/provider.Outcome, error)
 func (*pkg/profile/provider.Registry).Spec(use string) (pkg/profile/provider.Kind, pkg/profile/provider.Spec, error)
 func (*pkg/profile/provider.Registry).Uses() []string
+func (*pkg/profile/provider.RotatorError).Error() string
+func (*pkg/profile/provider.RotatorError).Unwrap() error
 func (*pkg/profile/provider/providertest.Recorder).Audiences() []string
 func (*pkg/profile/provider/providertest.Recorder).Token(ctx context.Context, audience string, lifetime time.Duration) (pkg/profile.Token, error)
 func (*pkg/profile/provider/providertest.Recorder).Values() []string
@@ -4938,11 +4947,16 @@ func pkg/profile/profiletest.SeedOwner() pkg/profile.SessionOwner
 func pkg/profile/profiletest.VerifyToken(jwks []byte, token string, want pkg/profile/profiletest.Expect) (map[string]any, error)
 func pkg/profile/provider.CheckInputs(s *pkg/profile/provider.Spec, in pkg/profile/provider.Value) error
 func pkg/profile/provider.CheckResult(k pkg/profile/provider.Kind, s *pkg/profile/provider.Spec, res *pkg/profile/provider.Result, now time.Time) error
+func pkg/profile/provider.CheckRetireRequest(s *pkg/profile/provider.RotatorSpec, r *pkg/profile/provider.RetireRequest) error
+func pkg/profile/provider.CheckRotateRequest(s *pkg/profile/provider.RotatorSpec, r *pkg/profile/provider.RotateRequest) error
+func pkg/profile/provider.CheckRotation(s *pkg/profile/provider.RotatorSpec, r *pkg/profile/provider.RotateRequest, rot *pkg/profile/provider.Rotation) error
+func pkg/profile/provider.CheckRotatorSpec(s *pkg/profile/provider.RotatorSpec) error
 func pkg/profile/provider.CheckSpec(k pkg/profile/provider.Kind, s *pkg/profile/provider.Spec) error
 func pkg/profile/provider.CheckTree(v any) error
 func pkg/profile/provider.CleanMessage(msg string, secrets []string) string
-func pkg/profile/provider.NewRegistry(now func() time.Time, ps ...pkg/profile/provider.Provider) (*pkg/profile/provider.Registry, error)
+func pkg/profile/provider.NewRegistry(now func() time.Time, a pkg/profile/provider.Adapters) (*pkg/profile/provider.Registry, error)
 func pkg/profile/provider/providertest.RunProvider(t *testing.T, h *pkg/profile/provider/providertest.Harness)
+func pkg/profile/provider/providertest.RunRotator(t *testing.T, h *pkg/profile/provider/providertest.RotatorHarness)
 func pkg/registry.AddressKey(a pkg/registry.Address) string
 func pkg/registry.BlobKey(id pkg/namespace.ID, sha256 string) (pkg/blob.Key, error)
 func pkg/registry.CompareAddresses(a pkg/registry.Address, b pkg/registry.Address) int
@@ -6900,6 +6914,7 @@ type pkg/profile/profiletest.Factory func(t *testing.T) pkg/profile/profiletest.
 type pkg/profile/profiletest.IssuerFactory func(t *testing.T) pkg/profile/profiletest.IssuerStore
 type pkg/profile/profiletest.IssuerStore struct{Issuer pkg/profile.IssuerStore; Namespaces pkg/namespace.Store}
 type pkg/profile/profiletest.Store struct{Profiles pkg/profile.Store; Namespaces pkg/namespace.Store; Audit pkg/audit.Store; Records pkg/idempotency.Store; Sessions pkg/profile.Sessions}
+type pkg/profile/provider.Adapters struct{Providers []pkg/profile/provider.Provider; Rotators []pkg/profile/provider.Rotator}
 type pkg/profile/provider.Block struct{Name string; Use string; Inputs pkg/profile/provider.Value; Login string; Timeout time.Duration}
 type pkg/profile/provider.BlockError struct{Err error; Block string; Use string; Message string}
 type pkg/profile/provider.Call struct{Claims pkg/profile/provider.Claims; Tokens func(block string) pkg/profile/provider.TokenSource; Late func(pkg/profile/provider.Issued); Limit time.Duration}
@@ -6913,6 +6928,12 @@ type pkg/profile/provider.Provider interface{Adapter() string; Check(in pkg/prof
 type pkg/profile/provider.Registry struct{}
 type pkg/profile/provider.Request struct{Inputs pkg/profile/provider.Value; Claims pkg/profile/provider.Claims; Tokens pkg/profile/provider.TokenSource; Login *pkg/profile/provider.Result}
 type pkg/profile/provider.Result struct{Expires time.Time; Value pkg/profile/provider.Value; Identity string}
+type pkg/profile/provider.RetireRequest struct{RotationID string; Inputs pkg/profile/provider.Value; State pkg/profile/provider.Value; Login *pkg/profile/provider.Result; Credential pkg/profile/provider.Value; Slot int}
+type pkg/profile/provider.RotateRequest struct{RotationID string; Inputs pkg/profile/provider.Value; State pkg/profile/provider.Value; Login *pkg/profile/provider.Result; Credential pkg/profile/provider.Value; Slot int}
+type pkg/profile/provider.Rotation struct{Credential pkg/profile/provider.Value; State pkg/profile/provider.Value; Identity string}
+type pkg/profile/provider.Rotator interface{Adapter() string; Check(in pkg/profile/provider.Value) error; Retire(ctx context.Context, r pkg/profile/provider.RetireRequest) error; Rotate(ctx context.Context, r pkg/profile/provider.RotateRequest) (pkg/profile/provider.Rotation, error); Spec() pkg/profile/provider.RotatorSpec}
+type pkg/profile/provider.RotatorError struct{Err error; Message string}
+type pkg/profile/provider.RotatorSpec struct{Inputs []pkg/profile/provider.Field; Targets []string; Outputs []pkg/profile/provider.Field; ServerMade []string; Slots int}
 type pkg/profile/provider.Spec struct{Inputs []pkg/profile/provider.Field; Outputs []pkg/profile/provider.Field; MintsTokens bool}
 type pkg/profile/provider.TokenSource interface{Token(ctx context.Context, audience string, lifetime time.Duration) (pkg/profile.Token, error)}
 type pkg/profile/provider.Type string
@@ -6921,6 +6942,10 @@ type pkg/profile/provider/providertest.Env struct{Inputs pkg/profile/provider.Va
 type pkg/profile/provider/providertest.ErrorCase struct{Env func(t *testing.T) pkg/profile/provider/providertest.Env; Want error; Name string}
 type pkg/profile/provider/providertest.Harness struct{New func(t *testing.T) pkg/profile/provider.Provider; Valid func(t *testing.T) pkg/profile/provider/providertest.Env; Slow func(t *testing.T) pkg/profile/provider/providertest.Env; CheckResult func(t *testing.T, env pkg/profile/provider/providertest.Env, r pkg/profile/provider.Result); Now func() time.Time; Audience string; Refused []pkg/profile/provider.Value; Errors []pkg/profile/provider/providertest.ErrorCase}
 type pkg/profile/provider/providertest.Recorder struct{Next pkg/profile/provider.TokenSource}
+type pkg/profile/provider/providertest.Remote interface{Accepts(credential pkg/profile/provider.Value) bool; Made() int}
+type pkg/profile/provider/providertest.RotatorEnv struct{Rotator pkg/profile/provider.Rotator; Remote pkg/profile/provider/providertest.Remote; Inputs pkg/profile/provider.Value; Login *pkg/profile/provider.Result; Break func(); Secrets []string}
+type pkg/profile/provider/providertest.RotatorErrorCase struct{Env func(t *testing.T) pkg/profile/provider/providertest.RotatorEnv; Want error; Name string}
+type pkg/profile/provider/providertest.RotatorHarness struct{Valid func(t *testing.T) pkg/profile/provider/providertest.RotatorEnv; Slow func(t *testing.T) pkg/profile/provider/providertest.RotatorEnv; Refused []pkg/profile/provider.Value; Errors []pkg/profile/provider/providertest.RotatorErrorCase}
 type pkg/registry.Address struct{Namespace pkg/namespace.Name; Kind pkg/registry.Kind; Name string; System string}
 type pkg/registry.Archive struct{Platform string; FileName string; SHA256 string; Size int64; H1 string}
 type pkg/registry.FileRef struct{Address pkg/registry.Address; Version string; SHA256 string}
