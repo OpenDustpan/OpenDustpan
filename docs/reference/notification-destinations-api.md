@@ -173,7 +173,7 @@ need `namespace:manage-notifications`.
 | `id` | `sub-...` |
 | `namespace` | The namespace |
 | `sink` | The ID of the destination. It is a destination of the same namespace. |
-| `filter.types` | Notification types. An entry that ends in `.*` selects a family of types. An empty list selects every type. At most 100 entries. |
+| `filter.types` | Notification types. An entry that ends in `.*` selects a family of types. An empty list selects every type. At most 100 entries. The type `lock.held-too-long` reports a lock that stays on a stack or workspace past the limit of its namespace, see [Long-held locks](../guides/long-held-locks.md). |
 | `filter.objects` | Object references. An entry that ends in `/*` selects a prefix. An empty list selects every object. At most 100 entries. |
 | `filter.minSeverity` | `info`, `warning` or `critical`. The answer shows `info` for a filter with no severity. |
 | `state` | `active` or `suspended`. A suspended subscription sends nothing. |

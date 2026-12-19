@@ -68,6 +68,7 @@ import (
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
 	"opendustpan.org/opendustpan/internal/issuersvc"
 	"opendustpan.org/opendustpan/internal/jobunits"
+	"opendustpan.org/opendustpan/internal/lockwatchsvc"
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/internal/pulumijournal"
@@ -732,7 +733,10 @@ type Server struct {
 	// recordPruneEvery is the period of that schedule.
 	recordPruneEvery time.Duration
 	// issuer is the OIDC issuer, or nil. The schedule issuer.rotate calls it.
-	issuer          *issuersvc.Service
+	issuer *issuersvc.Service
+	// lockWatch finds the locks that are held for too long, or is nil. The
+	// schedule lock-held-too-long calls it.
+	lockWatch       *lockwatchsvc.Service
 	inactivityEvery time.Duration
 	deletedEvery    time.Duration
 	// components are the components this process runs. watch reads the
@@ -1282,7 +1286,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		components: cfg.components, nameLocks: nameLocksOf(cfg), closeBuiltin: nil,
 		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery,
 		watch: cfg.watch, auditChainEvery: cfg.auditChainInterval, stateWrite: newStateWriteStart(cfg, svc),
-		notifyDispatcher: workers.notifier,
+		notifyDispatcher: workers.notifier, lockWatch: lockWatchOf(cfg),
 	}
 	cfg.watch.attach(srv, observed.Registry())
 
