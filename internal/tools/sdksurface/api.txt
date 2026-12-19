@@ -1226,6 +1226,7 @@ const pkg/launcher.MaxHelperRequest untyped int = 1024
 const pkg/launcher.MaxMaskLen untyped int = 65536
 const pkg/launcher.MaxMaskValues untyped int = 256
 const pkg/launcher.MaxSecretsDirBytes int = 55
+const pkg/launcher.MaxSharedRead untyped int = 16777216
 const pkg/launcher.MaxStepIndex untyped int = 9999
 const pkg/launcher.MediumMemory untyped string = "Memory"
 const pkg/launcher.MinMaskLen untyped int = 4
@@ -1252,6 +1253,13 @@ const pkg/launcher.RefusedSecretsVolume pkg/launcher.PodRefusalCode = "secrets-v
 const pkg/launcher.RefusedSharedNamespace pkg/launcher.PodRefusalCode = "shared-namespace"
 const pkg/launcher.RefusedVolume pkg/launcher.PodRefusalCode = "volume"
 const pkg/launcher.RefusedWorkspaceReuse pkg/launcher.PodRefusalCode = "workspace-reuse"
+const pkg/launcher.SharedChanged pkg/launcher.SharedCheck = "changed"
+const pkg/launcher.SharedHardLink pkg/launcher.SharedCheck = "hard-link"
+const pkg/launcher.SharedMissing pkg/launcher.SharedCheck = "missing"
+const pkg/launcher.SharedName pkg/launcher.SharedCheck = "name"
+const pkg/launcher.SharedNotRegular pkg/launcher.SharedCheck = "not-regular"
+const pkg/launcher.SharedSymlink pkg/launcher.SharedCheck = "symlink"
+const pkg/launcher.SharedTooLarge pkg/launcher.SharedCheck = "too-large"
 const pkg/launcher.SocketFixedBytes int = 52
 const pkg/launcher.SocketHelper untyped string = "helper.sock"
 const pkg/launcher.StepChild untyped string = "dustpan-step-child"
@@ -2038,6 +2046,13 @@ const pkg/runner/protocol.HelperDeniedLimit pkg/runner/protocol.HelperDeniedReas
 const pkg/runner/protocol.HelperDeniedPeer pkg/runner/protocol.HelperDeniedReason = "peer"
 const pkg/runner/protocol.HelperDeniedPeerCred pkg/runner/protocol.HelperDeniedReason = "peercred"
 const pkg/runner/protocol.HelperDeniedRequest pkg/runner/protocol.HelperDeniedReason = "request"
+const pkg/runner/protocol.HelperDeniedSharedChanged pkg/runner/protocol.HelperDeniedReason = "shared-changed"
+const pkg/runner/protocol.HelperDeniedSharedHardLink pkg/runner/protocol.HelperDeniedReason = "shared-hard-link"
+const pkg/runner/protocol.HelperDeniedSharedMissing pkg/runner/protocol.HelperDeniedReason = "shared-missing"
+const pkg/runner/protocol.HelperDeniedSharedName pkg/runner/protocol.HelperDeniedReason = "shared-name"
+const pkg/runner/protocol.HelperDeniedSharedNotRegular pkg/runner/protocol.HelperDeniedReason = "shared-not-regular"
+const pkg/runner/protocol.HelperDeniedSharedSymlink pkg/runner/protocol.HelperDeniedReason = "shared-symlink"
+const pkg/runner/protocol.HelperDeniedSharedTooLarge pkg/runner/protocol.HelperDeniedReason = "shared-too-large"
 const pkg/runner/protocol.MaxBody untyped int = 4194304
 const pkg/runner/protocol.MaxHelperDenialCount untyped int = 2147483647
 const pkg/runner/protocol.MaxLogBytesPerPhase untyped int = 1073741824
@@ -2801,6 +2816,8 @@ func (*pkg/jobtoken.Service).Issue(ctx context.Context, req *pkg/jobtoken.IssueR
 func (*pkg/launcher.OperationPod).Template() (pkg/launcher.PodTemplate, error)
 func (*pkg/launcher.PodRefusalError).Error() string
 func (*pkg/launcher.PodRefusalError).Unwrap() error
+func (*pkg/launcher.SharedRefusalError).Error() string
+func (*pkg/launcher.SharedRefusalError).Unwrap() error
 func (*pkg/launcher.StreamMasker).Add(value []byte) error
 func (*pkg/launcher.StreamMasker).Close() error
 func (*pkg/launcher.StreamMasker).Mask(p []byte) error
@@ -4649,6 +4666,7 @@ func pkg/jobtoken/jobtokentest.CaseNames() []string
 func pkg/jobtoken/jobtokentest.Run(t *testing.T, newHarness pkg/jobtoken/jobtokentest.Factory)
 func pkg/launcher.BuildEnv(in pkg/launcher.EnvInput) ([]string, error)
 func pkg/launcher.CheckAdmittedPod(want *pkg/launcher.OperationPod, admitted *pkg/launcher.PodTemplate) error
+func pkg/launcher.CheckEmptyCheckout(root *os.Root) error
 func pkg/launcher.CheckPodEnded(uid string, read *pkg/launcher.PodRead) error
 func pkg/launcher.CheckSandboxSpec(iso pkg/runner.Isolation, spec *pkg/runner.SandboxSpec) error
 func pkg/launcher.Command(bin string, a *pkg/launcher.Args) []string
@@ -4666,7 +4684,10 @@ func pkg/launcher.ParseProxyFlags(rest []string) (string, pkg/tlspolicy.Policy, 
 func pkg/launcher.PodRefusalCodes() []pkg/launcher.PodRefusalCode
 func pkg/launcher.PulumiCredentials(serverURL string, token string) ([]byte, error)
 func pkg/launcher.ReadHandoff(f *os.File) (string, error)
+func pkg/launcher.ReadShared(root *os.Root, name string) ([]byte, error)
 func pkg/launcher.RefusalCodeOf(err error) (pkg/launcher.PodRefusalCode, bool)
+func pkg/launcher.SharedCheckOf(err error) (pkg/launcher.SharedCheck, bool)
+func pkg/launcher.SharedChecks() []pkg/launcher.SharedCheck
 func pkg/launcher.Usage() string
 func pkg/launcher.ValidHandoffToken(s string) bool
 func pkg/launcher/helper.Run(ctx context.Context, c *pkg/launcher/helper.Call) error
@@ -5069,6 +5090,7 @@ func pkg/runner/client.CryptoRandom(r io.Reader, log *log/slog.Logger) func(n in
 func pkg/runner/client.New(cfg pkg/runner/client.Config) (*pkg/runner/client.Loop, error)
 func pkg/runner/client.Run(ctx context.Context, cfg pkg/runner/client.Config, handle pkg/runner/client.Handler) error
 func pkg/runner/protocol.FromStd(d time.Duration) pkg/runner/protocol.Duration
+func pkg/runner/protocol.HelperDeniedReasons() []pkg/runner/protocol.HelperDeniedReason
 func pkg/runner/protocol.NeedsNonce(p string) bool
 func pkg/runner/runnertest.Run(t *testing.T, newHarness pkg/runner/runnertest.Factory)
 func pkg/runner/runnertest.RunPoolProxyStore(t *testing.T, newHarness pkg/runner/runnertest.ProxyFactory)
@@ -6473,6 +6495,8 @@ type pkg/launcher.PodRefusalCode string
 type pkg/launcher.PodRefusalError struct{Code pkg/launcher.PodRefusalCode; Detail string}
 type pkg/launcher.PodTemplate struct{ShareProcessNamespace bool; HostNetwork bool; HostPID bool; HostIPC bool; ServiceAccount string; AutomountServiceAccountToken bool; SeccompRuntimeDefault bool; FSGroup int64; SupplementalGroups []int64; OtherFields []string; EphemeralContainers []pkg/launcher.PodContainer; InitContainers []pkg/launcher.PodContainer; Containers []pkg/launcher.PodContainer; Volumes []pkg/launcher.PodVolume}
 type pkg/launcher.PodVolume struct{Name string; Kind pkg/launcher.VolumeKind; Medium string; SizeLimit int64}
+type pkg/launcher.SharedCheck string
+type pkg/launcher.SharedRefusalError struct{Check pkg/launcher.SharedCheck; Name string}
 type pkg/launcher.StepUser struct{UID uint32 "json:\"uid\""; GID uint32 "json:\"gid\""}
 type pkg/launcher.StreamMasker struct{}
 type pkg/launcher.TmpfsVolume struct{}
@@ -8117,6 +8141,7 @@ var pkg/launcher.ErrPeerCred error
 var pkg/launcher.ErrPodRefused error
 var pkg/launcher.ErrSandbox error
 var pkg/launcher.ErrSecretsDirLong error
+var pkg/launcher.ErrSharedRefused error
 var pkg/launcher.ErrUnsafeHelper error
 var pkg/launcher.ErrUsage error
 var pkg/launcher/helper.ErrNoLauncher error
