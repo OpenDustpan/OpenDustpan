@@ -66,7 +66,7 @@ func issuerEntries(t *testing.T, h *harness) []audit.Entry {
 		t.Fatalf("list entries: %v", err)
 	}
 
-	var out []audit.Entry
+	out := make([]audit.Entry, 0, len(listing.Entries))
 
 	for i := range listing.Entries {
 		if listing.Entries[i].Action == string(identity.ActionNamespaceManageIssuer) {

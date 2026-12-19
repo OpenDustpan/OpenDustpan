@@ -90,7 +90,7 @@ func tokenPolicyEntries(t *testing.T, f *fixture) []audit.Entry {
 		t.Fatalf("list @server entries: %v", err)
 	}
 
-	var out []audit.Entry
+	out := make([]audit.Entry, 0, len(listing.Entries))
 
 	for i := range listing.Entries {
 		if listing.Entries[i].Action == string(identity.ActionServerManageTokenPolicy) {
