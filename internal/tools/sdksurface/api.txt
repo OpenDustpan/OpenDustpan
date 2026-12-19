@@ -3271,7 +3271,7 @@ func (*pkg/workspace.Service).PurgeExpired(ctx context.Context, ns pkg/namespace
 func (*pkg/workspace.Service).Query(ctx context.Context, q pkg/workspace.ListQuery) (pkg/workspace.ListPage, error)
 func (*pkg/workspace.Service).ReadMasked(ctx context.Context, args pkg/workspace.ReadMaskedArgs) (pkg/workspace.MaskedPage, error)
 func (*pkg/workspace.Service).ReadResource(ctx context.Context, id pkg/workspace.StateVersionID, address string) (pkg/workspace.StateDetail, error)
-func (*pkg/workspace.Service).ReadResources(ctx context.Context, id pkg/workspace.StateVersionID, cursor string, size int, filter string) (pkg/workspace.StatePage, error)
+func (*pkg/workspace.Service).ReadResources(ctx context.Context, id pkg/workspace.StateVersionID, q pkg/workspace.StateListQuery) (pkg/workspace.StatePage, error)
 func (*pkg/workspace.Service).ReadRollbackChange(ctx context.Context, id pkg/workspace.ID, to pkg/workspace.StateVersionID) (pkg/workspace.RollbackChange, error)
 func (*pkg/workspace.Service).ReadState(ctx context.Context, id pkg/workspace.StateVersionID) (pkg/workspace.StateVersion, error)
 func (*pkg/workspace.Service).ReadStateAt(ctx context.Context, id pkg/workspace.ID, req pkg/workspace.StateAtRequest) (pkg/workspace.StateAtRead, error)
@@ -3862,6 +3862,7 @@ func (pkg/setting/settingtest.StaticMap).Lookup(key string) (pkg/setting.StaticV
 func (pkg/source.HTTPSURL).String() string
 func (pkg/source.URLPattern).Match(target string) bool
 func (pkg/source.URLPattern).Validate() error
+func (pkg/stack.Checkpoint).ListResources(ctx context.Context, previous []byte, q pkg/stack.StateListQuery) (pkg/stack.StatePage, error)
 func (pkg/stack.CollectionMembership).CollectionOf(ctx context.Context, ref pkg/stack.Ref) (string, bool, error)
 func (pkg/stack.ID).String() string
 func (pkg/stack.Name).String() string

@@ -438,6 +438,13 @@ type StateListQuery struct {
 	Filter string
 }
 
+// ListResources returns the page q of the masked resource list of the
+// deployment of c, with previous as the deployment of the previous version, as
+// ListStateResources does.
+func (c Checkpoint) ListResources(ctx context.Context, previous []byte, q StateListQuery) (StatePage, error) {
+	return ListStateResources(ctx, c.Deployment, previous, q)
+}
+
 // ListStateResources returns the page q of the masked resource list of the
 // current deployment. Previous is the deployment of the previous version,
 // or nil when there is none: every resource then counts as new. Cursor is

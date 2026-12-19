@@ -906,7 +906,7 @@ func TestMaskedReadThroughService(t *testing.T) {
 	secondContent := strings.ReplaceAll(tofuTestState, `"value":"s3cr3t"`, `"value":"other"`)
 	second, _ := f.pushMasked(t, 2, secondContent, maskedRendering())
 
-	page, err := f.svc.ReadResources(ctx, second.ID, "", 0, "")
+	page, err := f.svc.ReadResources(ctx, second.ID, workspace.StateListQuery{Cursor: "", Size: 0, Filter: ""})
 	if err != nil {
 		t.Fatalf("read resources: %v", err)
 	}
@@ -1047,7 +1047,8 @@ func TestMaskedReadClientEncryptedThroughService(t *testing.T) {
 
 	sv, _ := f.pushMasked(t, 1, envelope, maskedRendering())
 
-	if _, err := f.svc.ReadResources(ctx, sv.ID, "", 0, ""); !errors.Is(err, workspace.ErrClientEncrypted) {
+	_, err := f.svc.ReadResources(ctx, sv.ID, workspace.StateListQuery{Cursor: "", Size: 0, Filter: ""})
+	if !errors.Is(err, workspace.ErrClientEncrypted) {
 		t.Errorf("read resources of encrypted state: err = %v, want ErrClientEncrypted", err)
 	}
 

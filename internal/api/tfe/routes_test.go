@@ -723,7 +723,7 @@ func stubSecondState() string {
 }
 
 func (stubWorkspaces) ReadResources(
-	ctx context.Context, id workspace.StateVersionID, cursor string, size int, filter string,
+	ctx context.Context, id workspace.StateVersionID, q workspace.StateListQuery,
 ) (workspace.StatePage, error) {
 	raw, _, err := stubResourceBytes(id)
 	if err != nil {
@@ -736,12 +736,7 @@ func (stubWorkspaces) ReadResources(
 		return workspace.StatePage{}, fmt.Errorf("read resources of %s: %w", id, workspace.ErrClientEncrypted)
 	}
 
-	return workspace.ListStateResources(
-		ctx,
-		raw,
-		nil,
-		workspace.StateListQuery{Cursor: cursor, Size: size, Filter: filter},
-	)
+	return workspace.ListStateResources(ctx, raw, nil, q)
 }
 
 func (stubWorkspaces) ReadResource(
@@ -804,7 +799,9 @@ func stubReadStateAt(ctx context.Context, req workspace.StateAtRequest) (workspa
 		Opaque:  false,
 	}
 
-	out.Page, err = stub.ReadResources(ctx, id, req.Cursor, req.Size, req.Filter)
+	out.Page, err = stub.ReadResources(
+		ctx, id, workspace.StateListQuery{Cursor: req.Cursor, Size: req.Size, Filter: req.Filter},
+	)
 	if errors.Is(err, workspace.ErrClientEncrypted) {
 		out.Page = workspace.StatePage{Resources: nil, NextCursor: "", Incomplete: false}
 		out.Opaque = true
@@ -1975,7 +1972,7 @@ func (errorWorkspaces) ReadState(
 }
 
 func (errorWorkspaces) ReadResources(
-	_ context.Context, _ workspace.StateVersionID, _ string, _ int, _ string,
+	_ context.Context, _ workspace.StateVersionID, _ workspace.StateListQuery,
 ) (workspace.StatePage, error) {
 	return workspace.StatePage{}, errTestInternal
 }
