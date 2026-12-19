@@ -183,6 +183,13 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 
 			return probe(t, http.MethodPost, path+"/revisions/1/retract", `{"replacement":2,"reason":"headers"}`, etag)
 		},
+		"diffProfileRevisions": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			path, _ := saved(t)
+
+			return probe(t, http.MethodGet, path+"/diff?from=1&to=2", "", "")
+		},
 		"openProfile": func(t *testing.T) headertest.Probe {
 			t.Helper()
 
