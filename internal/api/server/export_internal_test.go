@@ -363,3 +363,7 @@ func RefineRestoreStartErrorForTest(ctx context.Context, h *Handler, err error) 
 func AuditRefusedRestoreForTest(r *http.Request, h *Handler, p identity.Principal, backupID string, err error) {
 	h.auditRefusedRestore(r, p, backupID, err)
 }
+
+// RefusalReasonForTest calls refusalReason, the reason of the failure entry
+// of a refused change.
+func RefusalReasonForTest(err error) string { return refusalReason(err) }

@@ -122,6 +122,45 @@ func TestBreakGlassNoticeStoreRollback(t *testing.T) {
 	}
 }
 
+func TestBreakGlassDeleteNoticeStore(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skip("PostgreSQL test database is not configured")
+	}
+	principaltest.RunBreakGlassDeleteNoticeStore(t, func(t *testing.T) (principal.Store, notify.Outbox) {
+		t.Helper()
+		s := open(t, base)
+		out := s.Notifications()
+		return s, out
+	})
+}
+
+func TestBreakGlassDeleteNoticeStoreRollback(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skip("PostgreSQL test database is not configured")
+	}
+	for table, ddl := range map[string]string{
+		"notifications": failNoticeInsert,
+		"audit_entries": `CREATE FUNCTION fail_disable() RETURNS trigger LANGUAGE plpgsql AS
+ $$ BEGIN RAISE EXCEPTION 'injected disable failure'; END $$;
+ CREATE TRIGGER fail_disable BEFORE INSERT ON audit_entries
+ FOR EACH ROW EXECUTE FUNCTION fail_disable()`,
+	} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			s := open(t, base)
+			principaltest.RunBreakGlassDeleteNoticeRollback(t, s, s.Notifications(), func() {
+				if err := s.ExecForTest(t.Context(), ddl); err != nil {
+					t.Fatal("create the failure trigger")
+				}
+			}, table)
+		})
+	}
+}
+
 const failNoticeInsert = `CREATE FUNCTION fail_disable() RETURNS trigger LANGUAGE plpgsql AS
  $$ BEGIN RAISE EXCEPTION 'injected disable failure'; END $$;
  CREATE TRIGGER fail_disable BEFORE INSERT ON notifications

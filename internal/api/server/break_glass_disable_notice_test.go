@@ -243,7 +243,7 @@ func TestBreakGlassDisableFailure(t *testing.T) {
 			status, body := floorCall(t, h, http.MethodPost, floorPath(http.MethodPost, "prn-bg-a"), "operator-token")
 			var got errorAnswer
 			if status != 500 || json.Unmarshal([]byte(body), &got) != nil || got.Code != 500 ||
-				got.ErrorCode != tc.code || got.Message != "The server could not disable the principal." {
+				got.ErrorCode != tc.code || got.Message != "The server could not change the break-glass account." {
 				t.Fatalf("disable response = %d, want 500 with %s", status, tc.code)
 			}
 			checkNoDisable(t, s.Store)

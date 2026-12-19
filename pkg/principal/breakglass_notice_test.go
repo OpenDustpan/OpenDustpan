@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -38,6 +39,23 @@ func (s *noticeSpy) DisableBreakGlassWithNotice(
 	_ string,
 	_ audit.Entry,
 	_ notify.Notification,
+) error {
+	s.writes++
+	return s.actorErr
+}
+
+func (s *noticeSpy) DeleteBreakGlassWithNotice(
+	_ context.Context,
+	_ string,
+	_ audit.Entry,
+	_ notify.Notification,
+) error {
+	s.writes++
+	return s.actorErr
+}
+
+func (s *noticeSpy) DeleteNamespaceBreakGlassWithNotice(
+	_ context.Context, _ string, _ namespace.Fence, _ audit.Entry, _ notify.Notification,
 ) error {
 	s.writes++
 	return s.actorErr
