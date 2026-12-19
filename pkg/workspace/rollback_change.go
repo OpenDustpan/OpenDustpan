@@ -132,6 +132,12 @@ func stateInstances(state []byte, id StateVersionID) (map[string]struct{}, error
 		return nil, fmt.Errorf("%w: state %s: %w", ErrInvalidState, id, err)
 	}
 
+	return stateInstancesOf(doc, id)
+}
+
+// stateInstancesOf returns the set of the resource instance addresses of the
+// decoded plaintext state doc, as stateInstances does.
+func stateInstancesOf(doc any, id StateVersionID) (map[string]struct{}, error) {
 	entries, skipped := tofuStateResources(doc)
 	if skipped {
 		return nil, fmt.Errorf("%w: state %s holds a resource entry that the server cannot read", ErrInvalidState, id)

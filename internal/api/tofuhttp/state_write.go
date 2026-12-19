@@ -1,14 +1,18 @@
 package tofuhttp
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5" //nolint:gosec // The Content-MD5 header is the protocol's integrity check, not a security control.
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"time"
 
+	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -62,6 +66,8 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 		Holder: c.principal.Subject,
 		LockID: r.URL.Query().Get("ID"),
 		MD5:    sum,
+		// An unlocked write sets the version that the gates read, below.
+		ExpectCurrent: nil,
 	}
 
 	ws, err := h.workspaceOf(ctx, c, func(ctx context.Context) error {
@@ -87,18 +93,16 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 		return
 	}
 
-	// A write under a lock that the caller holds met the gates at that lock,
-	// a forced write too. Each other write met no gate at a lock, so the
-	// gates run here, before the body streams and before the transaction.
-	if !holdsNamedLock(ws, in.LockID, c.principal.Subject) && !h.guardStateWrite(ctx, w, c, stateCheck{
-		action: identity.ActionUnitWriteUnlocked, op: gate.OperationUnlockedWrite,
-	}) {
+	body, expect, ok := h.writeBody(ctx, w, r, c, ws)
+	if !ok {
 		return
 	}
 
+	in.ExpectCurrent = expect
+
 	auth := workspace.StreamAuthority{Allow: allow, Record: h.recordOverride(r, c.principal, obj)}
 
-	_, err = h.ws.WriteState(ctx, ws.ID, in, auth, r.Body)
+	_, err = h.ws.WriteState(ctx, ws.ID, in, auth, body)
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, c.principal, obj, err)
 		h.writeStateRefusal(ctx, w, c, err)
@@ -107,6 +111,110 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 	}
 
 	w.WriteHeader(http.StatusOK)
+}
+
+// writeBody returns the body that a POST writes and the current version that
+// the write expects, or false when the answer is written. A write under a
+// lock that the caller holds met the gates at that lock, a forced write too,
+// so its body streams and it expects no version. Each other write met no gate
+// at a lock, so the gates run here, before the transaction.
+func (h *Handler) writeBody(
+	ctx context.Context, w http.ResponseWriter, r *http.Request, c call, ws workspace.Workspace,
+) (io.Reader, *workspace.StateVersionID, bool) {
+	if holdsNamedLock(ws, r.URL.Query().Get("ID"), c.principal.Subject) {
+		return r.Body, nil, true
+	}
+
+	unlocked := stateCheck{
+		action: identity.ActionUnitWriteUnlocked, op: gate.OperationUnlockedWrite, state: nil, stateErr: nil,
+	}
+
+	// With the gates off, no gate reads a fact. The write streams as before,
+	// and the admission still runs, so its record says that the gates are
+	// off.
+	if h.admit.Effective().Mode != stategate.ModeOn {
+		return r.Body, nil, h.guardStateWrite(ctx, w, c, unlocked)
+	}
+
+	plain, state, stateErr := h.readWriteState(ctx, w, r, ws.ID)
+	unlocked.state, unlocked.stateErr = state, stateErr
+
+	if !h.guardStateWrite(ctx, w, c, unlocked) {
+		return nil, nil, false
+	}
+
+	// Defense in depth: the guard refuses a write whose state it could not
+	// read. This check stays so that a guard that lets such a write pass
+	// never writes a body that the server did not read.
+	if state == nil {
+		h.writeError(ctx, w, fmt.Errorf("%w: the state of the write was not read", gate.ErrUnavailable))
+
+		return nil, nil, false
+	}
+
+	current := workspace.StateVersionID(state.Current)
+
+	return bytes.NewReader(plain), &current, true
+}
+
+// StateReadTimeout is the longest time that the server reads the body of a
+// state version that meets the gates. The read is part of the gate decision,
+// so a client that sends slowly cannot hold the decision open.
+const StateReadTimeout = 30 * time.Second
+
+// readWriteState reads the body of a write that meets the gates, at most the
+// size of one state version and for at most StateReadTimeout, and the change
+// that it makes in the state of the workspace id. It returns the error of the
+// read when the body or the change cannot be read: the guard then refuses
+// the write. A body or a state above a limit gives an error that wraps
+// gate.ErrLimit. A state in the encryption envelope of the client gives the
+// change of a client-encrypted state, with no resource data.
+func (h *Handler) readWriteState(
+	ctx context.Context, w http.ResponseWriter, r *http.Request, id workspace.ID,
+) ([]byte, *gate.StateChange, error) {
+	limit := h.ws.MaxStateBytes()
+
+	// A server that cannot set the deadline of the read keeps its own read
+	// timeout; the size bound below holds either way. Any other error of the
+	// deadline refuses the write: fail closed.
+	err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(StateReadTimeout))
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return nil, nil, fmt.Errorf("set the deadline of the read of the state: %w", err)
+	}
+
+	var plain []byte
+
+	plain, err = io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the state of the write: %w", err)
+	}
+
+	if int64(len(plain)) > limit {
+		return nil, nil, fmt.Errorf("%w: the state of the write is above %d bytes", gate.ErrLimit, limit)
+	}
+
+	rc, err := h.ws.ReadWriteChange(ctx, id, plain)
+	if err != nil {
+		// A state over a bound is a limit and not a fault of the store. The
+		// refusal then has the code gate.limit.
+		if errors.Is(err, workspace.ErrTooManyResources) || errors.Is(err, workspace.ErrTooLarge) ||
+			errors.Is(err, workspace.ErrStateBound) {
+			return nil, nil, fmt.Errorf("%w: read the state change of the write: %w", gate.ErrLimit, err)
+		}
+
+		return nil, nil, fmt.Errorf("read the state change of the write: %w", err)
+	}
+
+	if rc.Encrypted {
+		// A state that the client encrypted is a known condition. The facts
+		// are not available, the record says why, and the write goes on under
+		// the gates that apply.
+		return plain, gate.ClientEncryptedChange(string(rc.Current)), nil
+	}
+
+	return plain, &gate.StateChange{
+		Current: string(rc.Current), Resources: rc.Resources, Removed: rc.Removed, Unavailable: "",
+	}, nil
 }
 
 // holdsNamedLock reports whether lockID names the current lock of ws and
@@ -198,7 +306,9 @@ func (h *Handler) forceUnlockWorkspace(
 		return
 	}
 
-	if !h.guardStateWrite(ctx, w, c, stateCheck{action: identity.ActionUnitWriteForced, op: gate.OperationUnlock}) {
+	if !h.guardStateWrite(ctx, w, c, stateCheck{
+		action: identity.ActionUnitWriteForced, op: gate.OperationUnlock, state: nil, stateErr: nil,
+	}) {
 		return
 	}
 

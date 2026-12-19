@@ -221,7 +221,9 @@ never matches. The condition does not fail and the server does not warn.
 | The lock of a workspace (`lock`) | `false` | Zero value: the new state does not exist yet |
 | A force-unlock (`unlock`) | `false` | Zero value |
 | The removal of a workspace or the final delete of a deleted unit (`delete`) | `false` | Zero value |
-| A state version with no lock (`unlocked-write`) | `false` | Zero value |
+| A state version with no lock on the HTTP backend (`unlocked-write`) | `true` | Filled from the current state and from the state in the body. For the first state of a workspace, the current state is empty, so `state.removed` is empty |
+| A state version with no lock when the client encrypted the current state or the state in the body | `false` | Zero value. The decision record warns: `state.* facts are not available: state is client-encrypted`. The write goes on under the gates that apply |
+| A state version with no lock through the TFE-compatible API (`unlocked-write`) | `false` | Zero value: this version does not read the state of this write for the gates |
 | A Pulumi stack import (`state-import`) or a restore of a Pulumi checkpoint (`rollback`) | `false` | Zero value: the server does not read the resources of a Pulumi state for the gates |
 | A Pulumi stack rename (`rename`), a `pulumi stack rm` (`delete`) or a `pulumi cancel` (`unlock`) | `false` | Zero value: the write holds no new state |
 
@@ -236,6 +238,19 @@ lock holder cannot slip in between. If another version became current after the
 gate decision, the server refuses the restore with `409` and the code
 `workspace.changed-concurrently`, and writes a denied audit entry. Repeat the
 restore to decide again.
+
+A state version with no lock on the HTTP backend works the same way. The
+server reads the state in the body before it checks the gates, and writes it
+only if the current state version is still the version that the facts came
+from. Otherwise it refuses the write with `409`, and OpenTofu shows the
+conflict. The read of the body has bounds: the size of one state version, a
+depth of 100, 100000 resource instances and 30 seconds. The settings
+`gates.stateFacts.maxBytes`, `gates.stateFacts.maxDepth`,
+`gates.stateFacts.maxInstances` and `gates.stateFacts.readTimeout` show them.
+A state over a bound is refused with the code `gate.limit`. A state that the
+server cannot read is refused with the code `gate.unavailable`. OpenTofu shows
+each refusal as `403`, and the text says that resources may exist that no
+stored state records.
 
 A state that the client encrypted is a known condition, not an error: the
 restore goes on, `context.state.available` is `false`, and the warning above is
