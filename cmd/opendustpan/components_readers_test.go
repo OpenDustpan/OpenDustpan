@@ -149,6 +149,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// PurgeAfter. The worker component purges at that end.
 	"softDeleteRetention": {
 		"checkSettings": "all", "newServices": "all", "newWorkspaceService": "all", "newProfileAPIs": "api",
+		"newProfilePurger": "worker",
 	},
 	// The api component lists the sinks. The worker component ships to them.
 	"auditSinks": {
@@ -167,6 +168,9 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"allHandlers": "api", "mountAPI": "api", "newSinksHandler": "api",
 		"newNotifyDispatcher": "worker", "newNotifyWorker": "worker", "newSubscriptionService": "api",
 		"removalAlertServiceOf": "api", "sinkSenders": "api",
+		// The profile API and the purge of the worker send the notices of
+		// the profiles.
+		"profileNotifier": "all",
 	},
 }
 

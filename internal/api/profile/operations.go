@@ -77,7 +77,7 @@ var operationLabels = map[string]apidesc.Label{
 		WithIfMatch().WithETag().
 		On(apidesc.KindNamespace).
 		WithQuery(apidesc.StringParam("reason", "Why the settings change. The audit record holds it.")).
-		WithBodies(apidesc.Typed[settingsBody]("UpdateProfileSettingsRequest"), apidesc.Typed[settingsBody]("ProfileSettings")),
+		WithBodies(apidesc.Typed[settingsPatch]("UpdateProfileSettingsRequest"), apidesc.Typed[settingsBody]("ProfileSettings")),
 	apidesc.Pattern(http.MethodGet, sessionPath): apidesc.Name("readProfileSession", tagProfiles).
 		On(apidesc.KindNamespace).
 		WithQuery(

@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -78,7 +79,7 @@ type profileInputs struct {
 	retention time.Duration
 	// notifier receives the notices of the deletes and the restores, or is
 	// nil: then the service sends none.
-	notifier profile.Notifier
+	notifier notify.Outbox
 	// fresh decides whether a change asks for a fresh authentication.
 	fresh freshstep.Policy
 }

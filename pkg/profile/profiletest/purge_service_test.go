@@ -108,16 +108,16 @@ func TestPurgeRemovesExpiredProfiles(t *testing.T) {
 	f := newPurgeFixture(t, purgeGrants(true))
 	p := f.deleteOne(t)
 
-	res, err := f.svc.Purge(t.Context(), purgeActor(t))
-	if err != nil || res.Purged != 0 {
-		t.Fatalf("Purge in the window = %+v, %v, want nothing purged", res, err)
+	purged, denied, err := f.svc.Purge(t.Context(), purgeActor(t))
+	if err != nil || len(purged) != 0 || len(denied) != 0 {
+		t.Fatalf("Purge in the window = %v, %v, %v, want nothing purged", purged, denied, err)
 	}
 
 	*f.clock = f.clock.Add(time.Hour)
 
-	res, err = f.svc.Purge(t.Context(), purgeActor(t))
-	if err != nil || res.Purged != 1 || res.Denied != 0 || res.Failed != 0 {
-		t.Fatalf("Purge after the window = %+v, %v, want one purged", res, err)
+	purged, denied, err = f.svc.Purge(t.Context(), purgeActor(t))
+	if err != nil || len(purged) != 1 || purged[0].ID != p.ID || len(denied) != 0 {
+		t.Fatalf("Purge after the window = %v, %v, %v, want %s purged", purged, denied, err, p.ID)
 	}
 
 	e := lastEntryOf(t, f.fixture)
@@ -142,9 +142,9 @@ func TestPurgeNeedsTheGrant(t *testing.T) {
 	p := f.deleteOne(t)
 	*f.clock = f.clock.Add(2 * time.Hour)
 
-	res, err := f.svc.Purge(t.Context(), purgeActor(t))
-	if err != nil || res.Purged != 0 || res.Denied != 1 {
-		t.Fatalf("Purge with no grant = %+v, %v, want one denied", res, err)
+	purged, denied, err := f.svc.Purge(t.Context(), purgeActor(t))
+	if err != nil || len(purged) != 0 || len(denied) != 1 || denied[0].ID != p.ID {
+		t.Fatalf("Purge with no grant = %v, %v, %v, want %s denied", purged, denied, err, p.ID)
 	}
 
 	e := lastEntryOf(t, f.fixture)

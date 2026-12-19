@@ -47,7 +47,7 @@ type Config struct {
 	// Notifier receives the notifications profile.deleted and
 	// profile.restored after the write. Nil sends none, and logs each one
 	// that it does not send.
-	Notifier Notifier
+	Notifier noticeOutbox
 	// Logger receives the warning of an audit entry that could not be
 	// written. Nil means that the warning goes nowhere. A warning holds no
 	// value and no error text.
@@ -68,7 +68,7 @@ type Service struct {
 	evaluator  Evaluator
 	now        func() time.Time
 	retention  time.Duration
-	notifier   Notifier
+	notifier   noticeOutbox
 	logger     *slog.Logger
 	// freshGuard says if a reveal needs a fresh authentication. Its check
 	// returns ErrFreshRequired, so a refusal of the guard means that the

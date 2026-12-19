@@ -52,10 +52,15 @@ type deletedPageToken struct {
 	Fingerprint string `json:"f"`
 }
 
-// settingsBody holds the settings of a profile, as a read answers them and as
-// a change sends them. A change is a JSON Merge Patch: a field that the body
-// leaves out keeps its value.
+// settingsBody holds the settings of a profile, as a read and a change
+// answer them.
 type settingsBody struct {
+	DeletionProtection bool `json:"deletionProtection"`
+}
+
+// settingsPatch is the body of a change of the settings: a JSON Merge Patch.
+// A field that the body leaves out keeps its value.
+type settingsPatch struct {
 	DeletionProtection *bool `json:"deletionProtection"`
 }
 
@@ -227,9 +232,7 @@ func jsonAnswer(status int, etag string, body any) (idempotency.Answer, error) {
 }
 
 func settingsOf(p profile.Profile) settingsBody {
-	protection := p.DeletionProtection
-
-	return settingsBody{DeletionProtection: &protection}
+	return settingsBody{DeletionProtection: p.DeletionProtection}
 }
 
 // readSettings serves GET /profiles/{profile}/settings.
@@ -271,7 +274,7 @@ func (h *Handler) changeSettings(w http.ResponseWriter, r *http.Request, p ident
 		return
 	}
 
-	var body settingsBody
+	var body settingsPatch
 	if err = route.DecodeBody(w, r, maxSettingsBytes, &body); err != nil {
 		h.writeError(ctx, w, err)
 

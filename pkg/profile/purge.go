@@ -30,38 +30,27 @@ const (
 	RetentionExpiryInterval = time.Hour
 )
 
-// Notifier appends notifications to the outbox of a namespace.
-type Notifier interface {
+// noticeOutbox appends notifications to the outbox of a namespace.
+// notify.Outbox implements it.
+type noticeOutbox interface {
 	Append(ctx context.Context, fence namespace.Fence, ns []notify.Notification) error
 }
 
-// PurgeResult is what one run of the purge did. The durable step of the
-// schedule stores it, in JSON, as its output.
-type PurgeResult struct {
-	// Purged is the number of profiles that the run purged.
-	Purged int `json:"purged"`
-	// Denied is the number of profiles that the run kept because the
-	// principal of the run may not purge in their namespace.
-	Denied int `json:"denied"`
-	// Failed is the number of profiles whose purge failed for another
-	// reason. The next run tries them again.
-	Failed int `json:"failed"`
-}
-
 // Purge runs one pass of the purge as the principal of by: it reads at most
-// MaxPurgePage deleted profiles whose recovery window ended, and purges each
+// MaxPurgePage deleted profiles whose retention period ended, and purges each
 // one in its own transaction, with an audit entry of the action
 // profile:purge. A profile that a restore took back before the purge is not
 // an error. Each purge needs profile:purge on the namespace of the profile:
 // a refusal writes an audit entry with the outcome denied and keeps the
-// profile. It returns the counts, and an error when a read or a purge failed.
-func (s *Service) Purge(ctx context.Context, by *Actor) (PurgeResult, error) {
-	res := PurgeResult{Purged: 0, Denied: 0, Failed: 0}
+// profile. It returns the profiles that it purged and the profiles that the
+// authorizer kept, and an error when a read or a purge failed. The next run
+// tries a failed profile again.
+func (s *Service) Purge(ctx context.Context, by *Actor) (purged, denied []Deleted, err error) {
 	now := s.now().UTC()
 
 	due, err := s.store.Expired(ctx, now, MaxPurgePage)
 	if err != nil {
-		return res, fmt.Errorf("list expired profiles: %w", err)
+		return nil, nil, fmt.Errorf("list expired profiles: %w", err)
 	}
 
 	var errs []error
@@ -71,19 +60,17 @@ func (s *Service) Purge(ctx context.Context, by *Actor) (PurgeResult, error) {
 
 		switch {
 		case purgeErr == nil:
-			res.Purged++
+			purged = append(purged, due[i])
 		case errors.Is(purgeErr, errPurgeDenied):
-			res.Denied++
+			denied = append(denied, due[i])
 		case errors.Is(purgeErr, ErrNotFound):
 			// A restore took the profile back after the read.
 		default:
-			res.Failed++
-
 			errs = append(errs, purgeErr)
 		}
 	}
 
-	return res, errors.Join(errs...)
+	return purged, denied, errors.Join(errs...)
 }
 
 // errPurgeDenied marks a purge that the authorizer refused. Purge counts it

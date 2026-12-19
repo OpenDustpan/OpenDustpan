@@ -28,7 +28,7 @@ type profilePurger struct {
 
 // profileNotifier returns the outbox of the notices of the profiles, or nil
 // when the store of the sinks keeps no outbox.
-func profileNotifier(cfg *settings) profile.Notifier {
+func profileNotifier(cfg *settings) notify.Outbox {
 	if outbox, ok := cfg.sinks.store.(notify.Outbox); ok {
 		return outbox
 	}
@@ -114,14 +114,34 @@ func (s *Server) profilePurgeKind() []durable.KindSpec {
 	}}
 }
 
+// profilePurgeResult is what one run of the purge did. The durable step of
+// the schedule stores it, in JSON, as its output.
+type profilePurgeResult struct {
+	// Purged holds the ID of each profile that the run purged.
+	Purged []string `json:"purged"`
+	// Denied holds the ID of each profile that the run kept because the
+	// principal of the run may not purge in its namespace.
+	Denied []string `json:"denied"`
+}
+
+func profileIDs(ds []profile.Deleted) []string {
+	out := make([]string, 0, len(ds))
+	for i := range ds {
+		out = append(out, string(ds[i].ID))
+	}
+
+	return out
+}
+
 // run runs one pass of the purge and answers its result in JSON.
 func (p *profilePurger) run(ctx context.Context) ([]byte, error) {
 	actor := p.actor
 
-	res, err := p.profiles.Purge(ctx, &actor)
+	purged, denied, err := p.profiles.Purge(ctx, &actor)
+	res := profilePurgeResult{Purged: profileIDs(purged), Denied: profileIDs(denied)}
 
 	attrs := []slog.Attr{
-		slog.Int("purged", res.Purged), slog.Int("denied", res.Denied), slog.Int("failed", res.Failed),
+		slog.Int("purged", len(res.Purged)), slog.Int("denied", len(res.Denied)),
 		slog.String("principal", actor.Principal.Subject), slog.String("action", string(identity.ActionProfilePurge)),
 	}
 
@@ -132,7 +152,8 @@ func (p *profilePurger) run(ctx context.Context) ([]byte, error) {
 		return nil, fmt.Errorf("profile purge: %w", err)
 	}
 
-	p.logger.LogAttrs(ctx, slog.LevelInfo, "profile purge: purged the profiles whose recovery window ended", attrs...)
+	p.logger.LogAttrs(ctx, slog.LevelInfo, "profile purge: purged the profiles whose retention period ended",
+		attrs...)
 
 	out, err := json.Marshal(res)
 	if err != nil {
