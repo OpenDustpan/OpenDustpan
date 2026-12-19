@@ -3678,7 +3678,6 @@ func (pkg/jobtoken.Secret).Reveal() string
 func (pkg/jobtoken.Secret).String() string
 func (pkg/jobtoken.Token).Validate() error
 func (pkg/launcher.PodRefusalCode).Valid() bool
-func (pkg/launcher.SharedCheck).DeniedReason() pkg/runner/protocol.HelperDeniedReason
 func (pkg/launcher.StepUser).Owner() pkg/launcher.Owner
 func (pkg/launcher.TmpfsVolume).Prepare(dir string) (string, error)
 func (pkg/launcher/proxy.UpstreamProxy).GoString() string
