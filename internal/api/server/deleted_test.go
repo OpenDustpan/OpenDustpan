@@ -84,7 +84,6 @@ func newSweepHandler(
 		DeletedUnits:       sweeper,
 		AuditChain:         nil,
 		AuditSinks:         nil,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,

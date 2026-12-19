@@ -89,7 +89,6 @@ func portableSpec() []PortableTable {
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: "allow_forced_writes", Kind: KindBool},
 				{Name: "allow_unlocked_writes", Kind: KindBool},
-				{Name: portColIPAllowlist, Kind: KindText},
 				{Name: "id", Kind: KindText},
 				{Name: portColOutputSharingDefault, Kind: KindText},
 				{Name: portColSourceFilter, Kind: KindText},

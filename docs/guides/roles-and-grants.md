@@ -217,7 +217,7 @@ for each request and keeps no allow, so a personal access token whose only
 grant ended gets `403` on the next CLI command. To see which grants a token
 still holds, read an [access review](access-review.md) of an object with the
 `subject` filter, for example
-`GET /api/server/namespaces/{namespace}/access-review?subject=principal:<id>`.
+`GET /api/dustpan/v1/namespaces/{namespace}/access-review?subject=principal:<id>`.
 
 ```sh
 curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
@@ -236,7 +236,7 @@ its ID:
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" \
-  "https://dustpan.example.com/api/server/access-review?subject=principal:<id>"
+  "https://dustpan.example.com/api/dustpan/v1/access-review?subject=principal:<id>"
 curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
   https://dustpan.example.com/api/server/grants/grt-...
 ```
@@ -250,7 +250,7 @@ collection to find the missing grant:
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" \
-  "https://dustpan.example.com/api/server/namespaces/acme/collections/payments/access-review?limit=100"
+  "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/collections/payments/access-review?limit=100"
 ```
 
 A token with a grant on a collection or on a unit in a namespace also
@@ -288,7 +288,7 @@ the grant on `@server`, read the access review of the installation:
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" \
-  https://dustpan.example.com/api/server/access-review
+  https://dustpan.example.com/api/dustpan/v1/access-review
 ```
 
 To read the value and its source, use `GET /api/dustpan/v1/settings`. To restore

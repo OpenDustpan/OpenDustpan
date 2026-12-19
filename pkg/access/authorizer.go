@@ -46,6 +46,20 @@ type PrincipalNamespaces interface {
 	) ([]principal.Principal, int64, error)
 }
 
+// profileFolders answers the profile folder of a profile, for the chain of a
+// profile object and for the check that a grant on a profile still gives
+// something. The wiring fills it from the profile store through
+// WithProfiles: a value with this one method fits.
+type profileFolders interface {
+	// ProfileFolder returns the folder of the live profile that profile
+	// names by its namespace and its stable ID, and true. The folder is the
+	// first segment of a name with two segments, and "" for a name with one
+	// segment. It returns false, with no error, when no live profile of the
+	// namespace has the ID: a deleted profile is not live. It returns the
+	// store errors of the adapter.
+	ProfileFolder(ctx context.Context, profile identity.Object) (string, bool, error)
+}
+
 // AuthorizerConfig holds the dependencies of an Authorizer.
 type AuthorizerConfig struct {
 	Store   Store
@@ -80,8 +94,12 @@ type Authorizer struct {
 	collections UnitCollections
 	units       Units
 	principals  PrincipalNamespaces
-	settings    Settings
-	now         func() time.Time
+	// profiles answers the folder of a profile. Nil means that no profile
+	// is live: a grant on a profile then gives nothing, and only the grants
+	// on the namespace and the installation apply to a profile.
+	profiles profileFolders
+	settings Settings
+	now      func() time.Time
 	// chains holds the chain of an object by its wire form, read before
 	// the transaction of a write: the copy of an Authorizer that checks in
 	// that transaction reads no other port. Nil reads each chain.
@@ -108,8 +126,18 @@ func NewAuthorizer(cfg AuthorizerConfig) (*Authorizer, error) {
 	}
 	return &Authorizer{
 		store: cfg.Store, callers: cfg.Callers, collections: cfg.Collections, units: cfg.Units,
-		principals: cfg.Principals, settings: nil, now: now, chains: nil,
+		principals: cfg.Principals, profiles: nil, settings: nil, now: now, chains: nil,
 	}, nil
+}
+
+// WithProfiles returns a copy of a that reads the folder of a profile
+// through profiles. A nil port makes no profile live. The copy shares every
+// other port with a.
+func (a *Authorizer) WithProfiles(profiles profileFolders) *Authorizer {
+	out := *a
+	out.profiles = profiles
+
+	return &out
 }
 
 // WithSettingsPort returns a copy of a that reads SettingInstallationGrantsReachNamespaces
@@ -572,16 +600,38 @@ func nextPrincipalCursor(ns namespace.Name, after string, rows []principal.Princ
 // grantLive reports whether a grant on obj still gives something. The name
 // of a unit that no longer exists may name a new unit now, and a collection
 // that was deleted and created again under its name is a new collection, so
-// the grants of the old one give nothing.
+// the grants of the old one give nothing. A grant on a profile gives
+// nothing when the profile is deleted. A grant on a profile folder lives
+// while its namespace exists, as a grant on the namespace does.
 func (a *Authorizer) grantLive(ctx context.Context, obj identity.Object, live map[string]bool) (bool, error) {
 	switch {
 	case obj.IsUnit():
 		return live[obj.UnitID()], nil
 	case obj.IsCollection():
 		return a.liveCollection(ctx, obj)
+	case obj.IsProfile():
+		_, found, err := profileFolderOf(ctx, obj, a.profiles)
+
+		return found, err
 	default:
 		return true, nil
 	}
+}
+
+// profileFolderOf returns the folder of the live profile obj, and true. It
+// returns false, with no error, when profiles is nil or the profile is not
+// live. A read error returns the error.
+func profileFolderOf(ctx context.Context, obj identity.Object, profiles profileFolders) (string, bool, error) {
+	if profiles == nil {
+		return "", false, nil
+	}
+
+	folder, found, err := profiles.ProfileFolder(ctx, obj)
+	if err != nil {
+		return "", false, fmt.Errorf("read profile %q: %w", obj.String(), err)
+	}
+
+	return folder, found, nil
 }
 
 // liveCollection reports whether obj names the collection that holds its
@@ -621,6 +671,10 @@ func addToScope(s *Scope, obj identity.Object) {
 		s.Units = appendObject(s.Units, obj)
 	case ObjectPrincipal:
 		s.Principals = appendObject(s.Principals, obj)
+	case ObjectProfileFolder, ObjectProfile:
+		// A scope holds no set of profiles: a grant on a profile or a
+		// profile folder gives no list. This is fail closed.
+		return
 	default:
 	}
 }
@@ -867,7 +921,7 @@ func givenOn(action identity.Action, obj identity.Object) bool {
 		return true
 	case ObjectPrincipal:
 		return family == FamilyDelegation
-	case ObjectNamespace, ObjectCollection, ObjectUnit:
+	case ObjectNamespace, ObjectCollection, ObjectUnit, ObjectProfileFolder, ObjectProfile:
 		return family == FamilyData
 	default:
 		return false
@@ -1066,7 +1120,8 @@ func (a *Authorizer) chain(ctx context.Context, obj identity.Object) ([]identity
 	}
 
 	ports := chainPorts{
-		collections: a.collections, resolveUnit: a.withUnitID, principals: a.principals, reachesNamespaces: reaches,
+		collections: a.collections, resolveUnit: a.withUnitID, principals: a.principals, profiles: a.profiles,
+		reachesNamespaces: reaches,
 	}
 
 	return chainObjects(ctx, obj, ports)
@@ -1104,6 +1159,10 @@ func chainObjects(
 		return principalChain(ctx, obj, principals, reachesNamespaces)
 	}
 
+	if kind == ObjectProfile {
+		return profileChain(ctx, obj, ports)
+	}
+
 	out := []identity.Object{obj}
 
 	col, inCollection, err := collectionOfUnitObject(ctx, kind, obj, collections)
@@ -1115,7 +1174,7 @@ func chainObjects(
 		out = append(out, col)
 	}
 
-	if kind == ObjectCollection || kind == ObjectUnit {
+	if kind == ObjectCollection || kind == ObjectUnit || kind == ObjectProfileFolder {
 		out = append(out, identity.NamespaceObject(obj.Namespace()))
 	}
 
@@ -1129,13 +1188,53 @@ func chainObjects(
 }
 
 // chainPorts are the ports that chainObjects reads: the collection of a unit,
-// the stable ID of a unit, and the namespace of a principal. It holds the
-// value of the reach setting too.
+// the stable ID of a unit, the namespace of a principal and the folder of a
+// profile. It holds the value of the reach setting too.
 type chainPorts struct {
 	collections       UnitCollections
 	resolveUnit       func(context.Context, identity.Object) (identity.Object, error)
 	principals        PrincipalNamespaces
+	profiles          profileFolders
 	reachesNamespaces bool
+}
+
+// profileChain returns the chain of the profile obj: the profile, its
+// folder when its name has one, its namespace and the installation. A
+// profile that is not live, or read with no profile port, leaves itself and
+// its folder out of the chain, so the grants on it give nothing: only the
+// grants on the namespace and the installation apply. The installation is
+// left out while ports.reachesNamespaces is false.
+func profileChain(ctx context.Context, obj identity.Object, ports chainPorts) ([]identity.Object, error) {
+	folder, live, err := profileFolderOf(ctx, obj, ports.profiles)
+	if err != nil {
+		return nil, err
+	}
+
+	var out []identity.Object
+
+	if live {
+		out = append(out, obj)
+	}
+
+	if live && folder != "" {
+		// Defense in depth: the profile store accepts only valid names, so
+		// a live profile has a valid folder. This check stays so that a row
+		// from another source fails closed and does not rely on the store.
+		folderObj, folderErr := identity.ProfileFolderObject(obj.Namespace(), folder)
+		if folderErr != nil {
+			return nil, fmt.Errorf("%w: folder of profile %q: %w", ErrInvalid, obj.String(), folderErr)
+		}
+
+		out = append(out, folderObj)
+	}
+
+	out = append(out, identity.NamespaceObject(obj.Namespace()))
+
+	if ports.reachesNamespaces {
+		out = append(out, identity.ServerObject())
+	}
+
+	return out, nil
 }
 
 // principalChain returns the chain of the principal obj: the principal, its

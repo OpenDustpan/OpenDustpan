@@ -33,7 +33,7 @@ func delegationAllowEntries() []AllowEntry {
 		{http.MethodGet, grants},
 		{http.MethodPost, grants},
 		{http.MethodDelete, grants + "/{id}"},
-		{http.MethodGet, root + "/access-review"},
+		{http.MethodGet, "/api/dustpan/v1/principals/{principal}/access-review"},
 	}
 
 	out := make([]AllowEntry, 0, len(routes))
@@ -221,10 +221,10 @@ func reviewAllowEntries() []AllowEntry {
 		"The harness step calls it through the real binary and checks the answer."
 
 	paths := []string{
-		"/api/server/access-review",
-		"/api/server/namespaces/{namespace}/access-review",
-		"/api/server/namespaces/{namespace}/collections/{collection}/access-review",
-		"/api/server/namespaces/{namespace}/unit-access-review",
+		"/api/dustpan/v1/access-review",
+		"/api/dustpan/v1/namespaces/{namespace}/access-review",
+		"/api/dustpan/v1/namespaces/{namespace}/collections/{collection}/access-review",
+		"/api/dustpan/v1/namespaces/{namespace}/unit-access-review",
 		"/api/dustpan/v1/me/access",
 		"/api/dustpan/v1/me/access/objects",
 		"/api/dustpan/v1/me/grants",
