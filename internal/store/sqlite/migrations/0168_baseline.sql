@@ -20,7 +20,7 @@ CREATE TABLE namespaces (
     primary_installation      TEXT    NOT NULL,
     failover_version INTEGER NOT NULL,
     created_at_ms    INTEGER NOT NULL
-, allow_forced_writes INTEGER NOT NULL DEFAULT 0, allow_unlocked_writes INTEGER NOT NULL DEFAULT 0, ip_allowlist TEXT NOT NULL DEFAULT '', id TEXT NOT NULL, output_sharing_default TEXT NOT NULL DEFAULT 'nobody'
+, allow_forced_writes INTEGER NOT NULL DEFAULT 0, allow_unlocked_writes INTEGER NOT NULL DEFAULT 0, id TEXT NOT NULL, output_sharing_default TEXT NOT NULL DEFAULT 'nobody'
     CHECK (output_sharing_default IN ('nobody', 'namespace')), source_filter TEXT NOT NULL DEFAULT ''
     CHECK (length(CAST(source_filter AS BLOB)) <= 1048576 AND (source_filter = '' OR json_valid(source_filter)))) STRICT;
 
@@ -748,6 +748,21 @@ CREATE TABLE break_glass_reviews (
     version                 INTEGER NOT NULL,
     CHECK (use_kind IN ('freeze-break', 'account-session', 'temp-admin')),
     CHECK (state IN ('pending', 'accepted', 'disputed'))
+) STRICT;
+
+CREATE TABLE gate_break_glass_passes (
+    id             TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 24 AND id GLOB 'bgp-*' AND substr(id, 5) NOT GLOB '*[^a-z0-9]*'),
+    namespace_id   TEXT    NOT NULL,
+    holder         TEXT    NOT NULL,
+    unit_id        TEXT    NOT NULL,
+    operation_kind TEXT    NOT NULL,
+    record_id      TEXT    NOT NULL,
+    reason         TEXT    NOT NULL,
+    issued_at_ms   INTEGER NOT NULL,
+    expires_at_ms  INTEGER NOT NULL CHECK (expires_at_ms - issued_at_ms = 900000),
+    used_at_ms     INTEGER NOT NULL DEFAULT 0,
+    used_record_id TEXT    NOT NULL DEFAULT '',
+    CHECK ((used_at_ms = 0) = (used_record_id = ''))
 ) STRICT;
 
 CREATE TABLE gate_records (
@@ -1666,7 +1681,7 @@ CREATE TABLE notification_deliveries (
 CREATE TABLE settings (
     scope_id      TEXT    NOT NULL,
     key           TEXT    NOT NULL CHECK (length(key) BETWEEN 1 AND 64),
-    value         TEXT    NOT NULL CHECK (CASE WHEN key = 'ipAllowlist.installation' THEN length(CAST(value AS BLOB)) <= 4096 ELSE length(CAST(value AS BLOB)) <= 1024 END),
+    value         TEXT    NOT NULL CHECK (CASE WHEN key IN ('ipAllowlist.installation', 'ipAllowlist.namespace') THEN length(CAST(value AS BLOB)) <= 4096 ELSE length(CAST(value AS BLOB)) <= 1024 END),
     updated_at_ms INTEGER NOT NULL,
     PRIMARY KEY (scope_id, key)
 ) STRICT;

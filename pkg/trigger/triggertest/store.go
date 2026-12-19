@@ -21,6 +21,7 @@ func storeCases() []suiteCase {
 		{"store: unit cap counts new rows only", caseUnitCap},
 		{"store: concurrent saves share the last trigger slot", caseConcurrentCap},
 		{"store: source cap counts moved followers", caseSourceCap},
+		{"store: a schedule save without a jobs pool changes no row or slot", caseScheduleSavePool},
 		{"store: preset spread on save and re-enable", casePresetSpread},
 		{"store: put and get round trip each kind", caseRoundTrip},
 		{"store: put refuses an invalid trigger", casePutInvalid},

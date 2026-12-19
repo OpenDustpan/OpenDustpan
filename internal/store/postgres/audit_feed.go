@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -53,6 +55,31 @@ func (s *Store) SinkCursor(ctx context.Context, sink string, ns namespace.Name) 
 	}
 
 	return seq, nil
+}
+
+// AuditSinkLag reads all scopes and their cursors in one snapshot per sink.
+// Use the probe clock and the same age calculation as the shipper.
+func (s *Store) AuditSinkLag(ctx context.Context, sink string, now time.Time) (float64, error) {
+	rows, err := s.queries.ListAuditSinkPending(ctx, db.ListAuditSinkPendingParams{
+		Installation: audit.ServerScope.String(), Sink: sink,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("read pending audit entries: %w", err)
+	}
+
+	var lag float64
+	for _, row := range rows {
+		// After refuses a malformed origin. A narrow read must refuse it too.
+		_, originErr := audit.NewOrigin(audit.OriginArgs{
+			Run: row.AgentRun, Session: row.AgentSession, Tool: row.Tool, ArgsDigest: row.ArgsDigest,
+			BreakGlass: row.BreakGlass, DelegationID: row.DelegationID, SecretStage: row.SecretStage,
+		})
+		if originErr != nil {
+			return 0, fmt.Errorf("read pending audit origin: %w", originErr)
+		}
+		lag = max(lag, audit.LagSeconds(codec.FromMillis(row.AtMs), now))
+	}
+	return lag, nil
 }
 
 // AdvanceSinkCursor implements audit.Feed: it moves the cursor up in one

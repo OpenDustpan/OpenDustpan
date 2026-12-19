@@ -278,7 +278,6 @@ func gateHandler(
 		Tokens:             nil,
 		Audit:              st,
 		OnAuditFailure:     nil,
-		IPAllowlists:       nil,
 		Gates:              port,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,

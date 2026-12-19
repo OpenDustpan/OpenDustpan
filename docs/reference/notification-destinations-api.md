@@ -203,6 +203,14 @@ collection answers of the same API (`id`).
 | `createdBy` | The subject of the last create or change. The server checks the access of this subject before each delivery. |
 | `version` | Starts at 1 and grows by 1 with each change |
 
+### Personal token warnings
+
+The server reserves `token.expiry-warning` for the owner of a personal access
+token. No subscription receives this type, even with an empty filter.
+The server outbox records the token ID, name, expiry time and level.
+The level `soon` has severity `warning`. The level `imminent` has severity
+`critical`. Personal email delivery is unavailable.
+
 ### Create a subscription
 
 The body has `sink`, and may have `filter` with the fields `types`, `objects`,

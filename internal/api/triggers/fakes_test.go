@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/admit"
 	"opendustpan.org/opendustpan/internal/api/triggers"
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/testutil/schedulepools"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -456,6 +457,7 @@ func (a *recordingAuthorizer) seen() []string {
 // rig holds a handler and the fakes behind it.
 type rig struct {
 	h      *triggers.Handler
+	pools  *schedulepools.Store
 	store  *fakeStore
 	savers *savers
 	disp   *dispatcher
@@ -505,8 +507,8 @@ func newRigGuarded(
 	t.Helper()
 
 	r := &rig{
-		h:      nil,
-		store:  newStore(),
+		h:     nil,
+		pools: schedulepools.New(), store: newStore(),
 		savers: &savers{err: nil},
 		disp: &dispatcher{
 			mu:    sync.Mutex{},
@@ -530,6 +532,7 @@ func newRigGuarded(
 	n := 0
 
 	manager, err := trigger.NewManager(trigger.ManagerConfig{
+		Pools:   r.pools,
 		Records: nil, Tokens: nil,
 		Store: r.store, Dispatcher: r.disp, Authorizer: authz, Savers: r.savers, Units: unitsPort{inv: r.inv},
 		Fences: fences{}, Limits: r.managerLimits, Now: func() time.Time { return time.Unix(1_800_000_000, 0) },

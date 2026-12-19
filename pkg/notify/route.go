@@ -699,7 +699,8 @@ type Access interface {
 // ports is ErrInvalid: a route that cannot check the reader or read the unit
 // never guesses. deny writes the denial entry of each active, matching
 // subscription of another scope ID. A nil deny makes such a subscription
-// ErrInvalid.
+// ErrInvalid. A token expiry warning goes to no subscription and needs no
+// subscription access check.
 func Route(
 	ctx context.Context,
 	n Notification,
@@ -710,6 +711,12 @@ func Route(
 	},
 	deny DenialWriter,
 ) ([]Subscription, error) {
+	// Subscription creators must never receive personal token metadata,
+	// even when a restored warning has lost its recipient list.
+	if n.Type == TokenExpiryWarning {
+		return nil, nil
+	}
+
 	if ports == nil {
 		return nil, fmt.Errorf("%w: route %s with no reader", ErrInvalid, n.ID)
 	}
@@ -863,6 +870,12 @@ func denyRoute(ctx context.Context, write DenialWriter, n Notification, s Subscr
 // It returns the error of a port that cannot decide; the dispatcher then
 // tries d again later, as for ErrTemporary.
 func BeforeAttempt(ctx context.Context, d Delivery, sub Subscription, n Notification, a Access) error {
+	// Defense in depth: a restored delivery can bypass Route. No sender
+	// can deliver personal token warnings until verified contacts exist.
+	if n.Type == TokenExpiryWarning {
+		return ErrNoAccess
+	}
+
 	if d.Subscription != "" && !SendsFor(sub, d) {
 		return fmt.Errorf("before attempt of %s: the subscription changed: %w", d.ID, ErrNoAccess)
 	}
