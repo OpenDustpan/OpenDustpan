@@ -147,7 +147,9 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"maxPluginSpoolsPerPrincipal": {"newRegistryService": "api"},
 	// The api component records the end of the retention of a delete in
 	// PurgeAfter. The worker component purges at that end.
-	"softDeleteRetention": {"checkSettings": "all", "newServices": "all", "newWorkspaceService": "all"},
+	"softDeleteRetention": {
+		"checkSettings": "all", "newServices": "all", "newWorkspaceService": "all", "newProfileAPIs": "api",
+	},
 	// The api component lists the sinks. The worker component ships to them.
 	"auditSinks": {
 		"newAuditShipper":          "all",
