@@ -46,8 +46,8 @@ each namespace is a grant that the server writes when it creates the namespace.
 
 - List the principals: `GET /api/server/principals?kind=service&source=builtin`.
 - Read what one principal may do:
-  `GET /api/server/access-review?subject=principal:<id>`, and for a role on a
-  namespace, `GET /api/server/namespaces/{namespace}/access-review?subject=principal:<id>`.
+  `GET /api/dustpan/v1/access-review?subject=principal:<id>`, and for a role on a
+  namespace, `GET /api/dustpan/v1/namespaces/{namespace}/access-review?subject=principal:<id>`.
 - List the grants of one role on the installation, for example
   `GET /api/server/grants?role=housekeeping-token-sweep`.
 - Read the audit entries of the tasks: `GET /api/audit/entries?organization=@server`
