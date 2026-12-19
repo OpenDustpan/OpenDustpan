@@ -103,7 +103,7 @@ func expiryOf(fence namespace.Fence) expiryCall {
 func testExpireGrantEnds(t *testing.T, s access.Store) {
 	t.Helper()
 
-	checkExpiredGrantEnd(t, s, at(5))
+	checkExpiredGrantEnd(t, s, at(5).Add(123*time.Millisecond))
 }
 
 func testExpireGrantAtCutoff(t *testing.T, s access.Store) {
@@ -157,6 +157,9 @@ func checkExpiredGrantEnd(t *testing.T, s access.Store, expiry time.Time) {
 			continue
 		}
 		found = true
+		if r.Grant.ExpiresAt == nil || !r.Grant.ExpiresAt.Equal(expiry) {
+			t.Fatalf("history expiry = %v, want %v", r.Grant.ExpiresAt, expiry)
+		}
 		if r.RevokedAt == nil || !r.RevokedAt.Equal(expiry) {
 			t.Fatalf("revoked at = %v, want %v", r.RevokedAt, expiry)
 		}
@@ -242,6 +245,9 @@ func testExpireGrantRevokedKeepsEnd(t *testing.T, s access.Store) {
 		r := &rows[i]
 		if r.Grant.ID != g.ID {
 			continue
+		}
+		if r.Grant.ExpiresAt == nil || !r.Grant.ExpiresAt.Equal(expiry) {
+			t.Fatalf("expiry after manual revoke = %v, want %v", r.Grant.ExpiresAt, expiry)
 		}
 		if r.RevokedAt == nil || !r.RevokedAt.Equal(at(5)) {
 			t.Fatalf("revoked at = %v, want original %v", r.RevokedAt, at(5))
