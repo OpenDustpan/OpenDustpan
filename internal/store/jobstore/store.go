@@ -198,7 +198,7 @@ func checkCreateNoneKind(ctx context.Context, tx Tx, j *job.Job) error {
 				continue
 			}
 
-			kind, found, err := tx.PrincipalKind(ctx, ap.Subject)
+			kind, found, err := tx.PrincipalKind(ctx, ap.Subject, "")
 			if err != nil || !found || kind != identity.KindPerson {
 				return fmt.Errorf("%w: a destroy with the authentication none needs an approval by a person",
 					job.ErrAuthStale)

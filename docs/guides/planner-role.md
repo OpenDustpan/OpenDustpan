@@ -32,9 +32,15 @@ reads the preview through the step log with `job:read-logs`.
 
 ## Secrets in a plan job
 
-A plan job that a planner starts gets the secrets of the unit only when its
-commit is on a protected branch. A plan of a planner on a branch that is not
-protected gets no secrets.
+The role limits what the planner can read and change. It does not limit what
+the plan job reads. In this version, a plan job that a planner starts gets the
+secrets of its unit, as a plan job of any other person does. The code of the
+plan runs with those secrets, also when it comes from a branch that is not
+protected.
+
+Thus, give the role only to a person whose code you let run with the secrets
+of the unit. A setting that keeps the secrets from a plan job of code that is
+not trusted is not available yet.
 
 ## The limit of the role on a workstation
 
