@@ -21,7 +21,9 @@ The user path:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| The job stored no plan in its plan phase. | The assignment has no `plan`, and the read of a part gets 404 `not-found`. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job}` |
+| The job stored no plan in its plan phase. | The exchange gets 409 `plan-stale`, and the read of a part gets 404 `not-found`. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job}` |
+| The stored plan is redacted or not valid. | The exchange and the read of a part get 409 `plan-stale`. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job}` |
+| The job is not bound to the claim. | The exchange and the read of a part get 409 `claim-lost`. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job}` |
 | A redaction deleted the plan. | The read of a part gets 404 `not-found`. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job}` |
 
 Evidence:
@@ -35,10 +37,12 @@ Evidence:
 ## What Changes
 
 - The session exchange of an apply phase fills `Assignment.Plan` from the plan
-  that `planToApply` finds in the job of the claim: the plan of the latest
-  earlier plan phase. `GET /session/plan/parts/{part}` reads the same plan.
-- A plan phase, a sweep, and an apply phase whose job stored no plan get no
+  that `planToApply` finds in the job of the claim: the plan of the plan phase
+  right before the apply phase. `GET /session/plan/parts/{part}` reads the same
   plan.
+- A plan phase, a sweep, and an apply phase with no plan phase right before it
+  get no plan. An apply phase whose plan is missing, redacted or not valid, or
+  whose job is not bound to the claim, fails closed with an audited denial.
 - The reference page states the field.
 
 Out of scope:
@@ -70,7 +74,7 @@ Questions that were considered:
 - Does the hash of `plan-apply` leak a secret? No. The read of the part already
   gives the same hash in `Dustpan-Content-SHA256` to the same session, and a
   SHA-256 does not give back the text.
-- Which plan does a job with two plan phases name? The one of the latest plan
-  phase before the apply phase, as the read of a part does (`planToApply`).
+- Which plan does a job with two plan phases name? The one of the plan phase
+  right before the apply phase, as the claimer and the dispatch do.
 - Does a plan phase get the plan of an earlier phase? No. Only an apply phase
   gets a plan. A unit test with phases plan, apply, plan shows it.

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -172,6 +173,16 @@ type planJobs struct {
 
 	plan *job.PlanRef
 	tool string
+	// namespace is the namespace of the unit of the job: acme when empty.
+	namespace string
+	// operation is the operation of the claim, which phaseClaimer sets. Each
+	// phase of the job names it, unless otherOperation is true.
+	operation      atomic.Pointer[string]
+	otherOperation atomic.Bool
+	// later, when set, replaces plan: a case sets it after the session opens.
+	// noneLater removes the plan after the session opens.
+	later     atomic.Pointer[job.PlanRef]
+	noneLater atomic.Bool
 }
 
 func (f *planJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
@@ -183,18 +194,40 @@ func (f *planJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	// The job of the plan routes is a Pulumi stack: its apply phase needs no
 	// workspace claim, so these cases run with no claim registry. The apply
 	// claim guard has its own tests (TestApplySessionClaimRuleByTool).
-	unit, err := identity.UnitObject(f.tool, "acme", "web/prod")
+	ns := f.namespace
+	if ns == "" {
+		ns = "acme"
+	}
+
+	unit, err := identity.UnitObject(f.tool, namespace.Name(ns), "web/prod")
 	if err != nil {
 		return job.Job{}, fmt.Errorf("unit: %w", err)
 	}
 
 	j.Spec.Unit = unit
 	j.Phases[0].Plan = f.plan
+
+	if later := f.later.Load(); later != nil {
+		j.Phases[0].Plan = later
+	}
+
+	if f.noneLater.Load() {
+		j.Phases[0].Plan = nil
+	}
 	j.Phases = append(j.Phases, job.Phase{
 		Kind: job.PhaseApply, Operation: string(id), Claims: 1, Executor: "", Steps: nil, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 		Refusals: 0,
 	})
+
+	if op := f.operation.Load(); op != nil {
+		for i := range j.Phases {
+			j.Phases[i].Operation = *op
+			if f.otherOperation.Load() {
+				j.Phases[i].Operation = "another-operation"
+			}
+		}
+	}
 
 	return j, nil
 }
@@ -230,6 +263,8 @@ type phaseClaimer struct {
 	*sessionClaimer
 
 	phase int
+	// jobs, when set, learns the operation of each claim.
+	jobs *planJobs
 }
 
 func (c *phaseClaimer) Claim(ctx context.Context, req job.ClaimRequest) (job.Assignment, error) {
@@ -239,6 +274,11 @@ func (c *phaseClaimer) Claim(ctx context.Context, req job.ClaimRequest) (job.Ass
 	}
 
 	a.Claim.Job, a.Claim.Phase = "job-1", c.phase
+
+	if c.jobs != nil {
+		op := string(a.Claim.Claim.Operation)
+		c.jobs.operation.Store(&op)
+	}
 
 	return a, nil
 }
@@ -250,6 +290,10 @@ type planEnv struct {
 
 	plans *fakePlans
 	reads *fakeReads
+	// audit is the audit log of the handler, or nil.
+	audit *testAudit
+	// planJobs is the job reader of the handler.
+	planJobs *planJobs
 }
 
 // newPlanEnv opens a store, joins a runner and claims the phase at index phase.
@@ -263,20 +307,36 @@ func newPlanEnv(t *testing.T, b backend, phase int, stored *job.PlanRef) *planEn
 func newPlanEnvOf(t *testing.T, b backend, phase int, stored *job.PlanRef, tool string) *planEnv {
 	t.Helper()
 
-	jobs := &planJobs{sessionJobs: newSessionJobs(), plan: stored, tool: tool}
+	return newPlanEnvWith(t, b, phase, &planJobs{
+		sessionJobs: newSessionJobs(), plan: stored, tool: tool, namespace: "",
+		operation: atomic.Pointer[string]{}, otherOperation: atomic.Bool{}, later: atomic.Pointer[job.PlanRef]{},
+		noneLater: atomic.Bool{},
+	})
+}
+
+// newPlanEnvWith is newPlanEnv with the job reader jobs.
+func newPlanEnvWith(t *testing.T, b backend, phase int, jobs *planJobs) *planEnv {
+	t.Helper()
+
 	plans := &fakePlans{mu: sync.Mutex{}, puts: nil, commits: nil, putErr: nil, commitErr: nil, stored: nil}
 	reads := &fakeReads{
 		mu: sync.Mutex{}, reads: nil, err: nil,
 		content: map[job.OutputKind]string{job.OutputPlanDisplay: planDisplayText, job.OutputPlanApply: planApplyText},
 	}
 	logs := &syncBuffer{mu: sync.Mutex{}, buf: bytes.Buffer{}}
+	var log *testAudit
 	claimer := &sessionClaimer{opsClaimer: nil, finished: atomic.Int64{}, outcome: atomic.Pointer[job.Outcome]{}}
 
 	e := newEnvServing(t, b.open, func(s stores, o *serveOptions) {
 		claimer.opsClaimer = &opsClaimer{ops: s.operations, released: atomic.Int64{}, mu: sync.Mutex{}, reasons: nil}
-		o.claimer, o.recorder, o.jobs = &phaseClaimer{sessionClaimer: claimer, phase: phase}, jobs, jobs
+		o.claimer, o.recorder, o.jobs = &phaseClaimer{sessionClaimer: claimer, phase: phase, jobs: jobs}, jobs, jobs
 		o.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-		o.mutate = func(cfg *runnerapi.Config) { cfg.Plans, cfg.Artifacts = plans, reads }
+		o.mutate = func(cfg *runnerapi.Config) {
+			cfg.Plans, cfg.Artifacts = plans, reads
+			if a, ok := cfg.Audit.(*testAudit); ok {
+				log = a
+			}
+		}
 	})
 
 	pool := e.createPool()
@@ -295,7 +355,7 @@ func newPlanEnvOf(t *testing.T, b backend, phase int, stored *job.PlanRef, tool 
 
 	s := &sessionEnv{env: e, jobs: jobs.sessionJobs, claimer: claimer, logs: logs, pool: pool, runner: r, work: work}
 
-	return &planEnv{sessionEnv: s, plans: plans, reads: reads}
+	return &planEnv{sessionEnv: s, plans: plans, reads: reads, audit: log, planJobs: jobs}
 }
 
 // planUploadPath returns the path of the upload of the part name.
@@ -823,7 +883,10 @@ func TestPlanPartReadRefusals(t *testing.T) {
 		reads   int
 	}{
 		{"no plan in the job", nil, "plan-apply", nil, http.StatusNotFound, protocol.ErrorNotFound, 0},
-		{"a part the plan lacks", onlyDisplay, "plan-apply", nil, http.StatusNotFound, protocol.ErrorNotFound, 0},
+		{
+			"a plan with no apply part", onlyDisplay, "plan-display", nil, http.StatusConflict,
+			protocol.ErrorPlanStale, 0,
+		},
 		{
 			"a part the reader does not find", storedPlan(), "plan-apply", job.ErrNotFound, http.StatusNotFound,
 			protocol.ErrorNotFound, 1,
@@ -839,8 +902,7 @@ func TestPlanPartReadRefusals(t *testing.T) {
 			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
-				s := newPlanEnv(t, b, 1, tc.stored)
-				l := s.launch()
+				s, l := launchThenStore(t, b, tc.stored)
 				s.reads.err = tc.readErr
 
 				status, body := l.do(l.get(planPartPath(tc.part)))
@@ -855,6 +917,23 @@ func TestPlanPartReadRefusals(t *testing.T) {
 			})
 		}
 	}
+}
+
+// launchThenStore opens the session of an apply phase with a valid plan, and
+// then makes stored the plan of the job, or no plan for nil.
+func launchThenStore(t *testing.T, b backend, stored *job.PlanRef) (*planEnv, *launcher) {
+	t.Helper()
+
+	s := newPlanEnv(t, b, 1, storedPlan())
+	l := s.launch()
+
+	if stored == nil {
+		s.planJobs.noneLater.Store(true)
+	} else {
+		s.planJobs.later.Store(stored)
+	}
+
+	return s, l
 }
 
 // TestPlanRoutesFailClosedWithoutADependency proves that a server without the
@@ -904,8 +983,7 @@ func TestPlanRoutesFailClosedWithoutADependency(t *testing.T) {
 
 // TestAssignmentNamesThePlanToApply proves that the session exchange of an
 // apply phase names the plan of the job, with the kind, the size and the hash
-// of each part, and that a plan phase and an apply phase with no stored plan
-// get no plan.
+// of each part, and that a plan phase gets no plan.
 func TestAssignmentNamesThePlanToApply(t *testing.T) {
 	t.Parallel()
 
@@ -921,7 +999,6 @@ func TestAssignmentNamesThePlanToApply(t *testing.T) {
 		want   *protocol.Plan
 	}{
 		{"apply phase with a plan", 1, storedPlan(), want},
-		{"apply phase with no plan", 1, nil, nil},
 		{"plan phase with a plan", 0, storedPlan(), nil},
 	}
 
@@ -948,5 +1025,148 @@ func TestAssignmentNamesThePlanToApply(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// hostilePlanCase is one stored plan or job that the session of an apply
+// phase must refuse.
+type hostilePlanCase struct {
+	name   string
+	jobs   func() *planJobs
+	status int
+	code   string
+	reason string
+}
+
+// hostilePlanCases returns the hostile cases: a plan that is
+// missing, not valid or redacted, a unit of another namespace, and a phase of
+// another operation.
+func hostilePlanCases() []hostilePlanCase {
+	jobs := func(stored *job.PlanRef, ns string, otherOp bool) func() *planJobs {
+		return func() *planJobs {
+			f := &planJobs{
+				sessionJobs: newSessionJobs(), plan: stored, tool: "pulumi", namespace: ns,
+				operation: atomic.Pointer[string]{}, otherOperation: atomic.Bool{}, later: atomic.Pointer[job.PlanRef]{},
+				noneLater: atomic.Bool{},
+			}
+			f.otherOperation.Store(otherOp)
+
+			return f
+		}
+	}
+
+	badHash := storedPlan()
+	badHash.Parts[1].SHA256 = "hostile\r\nX-Injected: 1"
+
+	noApply := storedPlan()
+	noApply.Parts = noApply.Parts[:1]
+
+	redacted := storedPlan()
+	redacted.RedactedAt = time.Unix(1, 0)
+
+	return []hostilePlanCase{
+		{"no plan", jobs(nil, "", false), http.StatusConflict, protocol.ErrorPlanStale, "no-plan"},
+		{
+			"a hash that is not hex",
+			jobs(badHash, "", false),
+			http.StatusConflict,
+			protocol.ErrorPlanStale,
+			"plan-invalid",
+		},
+		{"no apply part", jobs(noApply, "", false), http.StatusConflict, protocol.ErrorPlanStale, "plan-invalid"},
+		{"a redacted plan", jobs(redacted, "", false), http.StatusConflict, protocol.ErrorPlanStale, "plan-redacted"},
+		{
+			"a job of another namespace", jobs(storedPlan(), "other", false), http.StatusConflict,
+			protocol.ErrorClaimLost, "namespace-mismatch",
+		},
+		{
+			"a phase of another operation", jobs(storedPlan(), "", true), http.StatusConflict,
+			protocol.ErrorClaimLost, "operation-mismatch",
+		},
+	}
+}
+
+// TestAssignmentRefusesAHostilePlan proves the handler layer: the session
+// exchange of an apply phase whose plan is missing, not valid or redacted, or
+// whose job is not bound to the claim, fails closed. The answer names no plan
+// and no hash, and one denied entry holds the reason code and no text of the
+// plan.
+func TestAssignmentRefusesAHostilePlan(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range backends() {
+		for _, tc := range hostilePlanCases() {
+			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				s := newPlanEnvWith(t, b, 1, tc.jobs())
+
+				status, body := s.sendExchange(s.newExchange(s.runner.handoff(s.work.Operation)))
+				checkPlanRefused(t, s.audit, status, body, &tc)
+			})
+		}
+	}
+}
+
+// TestPlanPartReadRefusesAHostilePlan proves the same checks on the read of a
+// part: a plan that turns hostile after the session opened sends no byte and
+// no header of the stored plan.
+func TestPlanPartReadRefusesAHostilePlan(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range hostilePlanCases() {
+		if tc.reason == "no-plan" || tc.reason == "namespace-mismatch" {
+			// The read of a missing plan is 404 (TestPlanPartReadRefusals). The
+			// case of another operation shows the binding check of the read.
+			continue
+		}
+
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newPlanEnv(t, backends()[0], 1, storedPlan())
+			l := s.launch()
+
+			hostile := tc.jobs()
+			s.planJobs.later.Store(hostile.plan)
+			s.planJobs.otherOperation.Store(hostile.otherOperation.Load())
+
+			status, body := l.do(l.get(planPartPath("plan-apply")))
+			checkPlanRefused(t, s.audit, status, body, &tc)
+
+			if n := len(s.reads.called()); n != 0 {
+				t.Fatalf("reader calls = %d, want 0", n)
+			}
+		})
+	}
+}
+
+// checkPlanRefused checks that a refused plan got the status and the code of
+// tc, that the answer holds no plan, and that the audit log holds one denied
+// entry with the reason code of tc and no text of the plan.
+func checkPlanRefused(t *testing.T, log *testAudit, status int, body []byte, tc *hostilePlanCase) {
+	t.Helper()
+
+	if status != tc.status || errorCode(t, body) != tc.code {
+		t.Fatalf("answer = %d %s, want %d %s", status, body, tc.status, tc.code)
+	}
+
+	if strings.Contains(string(body), planID) || strings.Contains(string(body), "hostile") ||
+		strings.Contains(string(body), textHash(planApplyText)) {
+		t.Fatalf("answer %s holds the plan", body)
+	}
+
+	if log == nil {
+		t.Fatal("the handler has no test audit log")
+	}
+
+	entries := log.entriesOf("runner.session.refused")
+	if len(entries) != 1 || entries[0].Outcome != audit.OutcomeDenied ||
+		!strings.Contains(entries[0].Reason, "plan refused: reason "+tc.reason) {
+		t.Fatalf("refusal entries = %+v, want one denial with the reason %s", entries, tc.reason)
+	}
+
+	if text := fmt.Sprint(entries[0]); strings.Contains(text, "hostile") || strings.Contains(text, planID) {
+		t.Fatalf("refusal entry %s holds text of the plan", text)
 	}
 }
