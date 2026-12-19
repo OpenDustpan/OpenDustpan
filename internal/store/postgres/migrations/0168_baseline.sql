@@ -1753,6 +1753,7 @@ CREATE TABLE triggers (
     enabled bigint NOT NULL,
     last_saver_subject text NOT NULL,
     last_saver_id text NOT NULL,
+    run_as_id TEXT NOT NULL DEFAULT '',
     created_at_ms bigint NOT NULL,
     updated_at_ms bigint NOT NULL,
     next_slot_ms bigint DEFAULT 0 NOT NULL,

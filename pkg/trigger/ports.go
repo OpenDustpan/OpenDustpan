@@ -11,15 +11,15 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// Store keeps the triggers. A SQL adapter serves it from the database of the
-// namespace. Every write carries the fence of the namespace, and the store
-// checks it in the transaction of the write, as every other store does. A
-// write appends its audit entry in that transaction (fail closed).
-//
-// The store keeps the next slot of each enabled schedule trigger, and no clock.
-// A schedule trigger gets its ticks from a claim of due slots (ClaimDue), with
-// an atomic claim for each slot, so that two instances fire one slot once.
-type Store interface {
+// Writer saves triggers. A store must enforce both write paths so that a
+// caller cannot save a service binding through an unchecked write.
+type Writer interface {
+	// PutBound calls binding.Check with the reads of the write transaction
+	// under the grant lock. A missing or stale binding returns ErrRunAs and
+	// writes nothing. All other checks and errors are the same as for Put.
+	PutBound(ctx context.Context, row Trigger, fence namespace.Fence, entry audit.Entry, binding Binding) error
+
+	// Put refuses a nonempty RunAsID with ErrRunAs.
 	// Put creates the trigger t, or replaces the trigger of the same ID. A
 	// replace cannot change the unit or the kind. In one transaction it checks
 	// the fence, reads both live installation limits in one snapshot,
@@ -57,6 +57,19 @@ type Store interface {
 	// caller checks the actions on the unit, and on the source unit of a
 	// follows trigger.
 	Put(ctx context.Context, t Trigger, fence namespace.Fence, e audit.Entry) error
+}
+
+// Store keeps the triggers. A SQL adapter serves it from the database of the
+// namespace. Every write carries the fence of the namespace, and the store
+// checks it in the transaction of the write, as every other store does. A
+// write appends its audit entry in that transaction (fail closed).
+//
+// The store keeps the next slot of each enabled schedule trigger, and no clock.
+// A schedule trigger gets its ticks from a claim of due slots (ClaimDue), with
+// an atomic claim for each slot, so that two instances fire one slot once.
+type Store interface {
+	Writer
+
 	// Get returns the trigger id of the namespace ns, or ErrNotFound. It
 	// returns ErrInvalid for an ID or a namespace that fails validation. Get
 	// does not check access.
@@ -145,8 +158,7 @@ type PlanRequest struct {
 	Reason string
 	// Source is the source kind of the job. It is empty for a manual fire,
 	// and the job then keeps the source kind of the caller (api). Else it is
-	// schedule, forge or trigger by the kind of the trigger, and the start is
-	// the start of the namespace service principal.
+	// schedule or forge. The starter refuses an automatic follows plan.
 	Source job.SourceKind
 	// Saver is the subject of the last saver of the trigger. The job records
 	// it with the trigger ID, and the audit entry of the start names it.
@@ -155,8 +167,7 @@ type PlanRequest struct {
 	// location of the unit settings. Only a manual fire sets it: the caller
 	// names the location, and the job service checks the extra action for it
 	// as for any start by that caller. A start that no person makes never
-	// carries a location, because the namespace service principal holds no
-	// action for one.
+	// carries a location. The settings of the unit supply it.
 	Location job.Location
 	// Request describes the request of a manual fire, for the audit entry of the
 	// job start. It is the zero value for a start that no person makes.
@@ -170,10 +181,6 @@ type PlanRequest struct {
 // from the settings of the unit, and sets the operation plan. Because the
 // start passes through the job service, the gates, the approval rules, the
 // freezes and the manual lock apply as to any job.
-//
-// A job.StartRequest does not yet have the fields that this needs: the source
-// kind of the start, and the ID of the trigger that the job records. The
-// slice that adds the job service routes adds the source kind.
 type Starter interface {
 	// StartPlan starts a plan of unit for the principal of actor and returns
 	// the job ID. A manual lock on the unit does not make it fail: the job
@@ -206,12 +213,10 @@ type Outcome struct {
 // no plan. The Store checks the same value at save and does not replace this
 // check.
 //
-// For an event that no person starts, the dispatcher starts the plan as the
-// namespace service principal. That principal holds only the action that
-// starts a plan. For a job that a trigger starts, reads of the outputs of the
-// source use the current grants of the last saver of the trigger, and the
-// server denies when that saver is missing, deleted or disabled. A manual
-// fire uses the actor of the caller.
+// A manual fire uses the caller. A schedule uses the namespace service.
+// A resolver can identify the selected service for a refusal audit. Even
+// with a resolver, automatic follows plans stay closed until the job and
+// output paths can enforce the binding.
 //
 // Before each start, the dispatcher checks that the last saver of the trigger
 // still holds the settings action and the start action on the unit (SaverCheck).
@@ -231,20 +236,12 @@ type Dispatcher interface {
 	// (including zero), ErrDisabled for a trigger that is off, and the errors
 	// of Starter.StartPlan.
 	Scheduled(ctx context.Context, ns namespace.Name, id ID, slot time.Time) (job.ID, error)
-	// Upstream starts a plan for each enabled follows trigger whose source is
-	// applied.Unit. It checks with the job store that applied.Version is a
-	// final state version of that unit, and returns ErrVersionMismatch with
-	// no start otherwise. An event for a version older than the last final
-	// version that the job store recorded for the unit also returns
-	// ErrVersionMismatch, because the newer version fires. The idempotency key
-	// of each start is UpstreamKey(id, applied.Version), so a second call for
-	// one apply starts nothing new. It
-	// returns one Outcome for each trigger, ordered by trigger ID. A unit that
-	// nothing follows gives no outcome and no error. It returns ErrInvalid for
-	// a value that fails validation. Before each start it reads the last final
-	// version again. When that read fails or names another version, it starts
-	// no more plans: it returns the outcomes of the earlier starts, an outcome
-	// with that error for this trigger and each later trigger, and the error.
+	// Upstream checks the event and returns one outcome per enabled follower
+	// in ID order. It returns ErrInvalid for a malformed event and
+	// ErrVersionMismatch for a stale or intermediate version. A failed
+	// recheck stops the remaining followers and preserves earlier outcomes.
+	// Automatic starts return ErrRunAs even with a valid service until the
+	// job and output readers can enforce the binding.
 	Upstream(ctx context.Context, applied Applied) ([]Outcome, error)
 	// Manual starts the plan of a trigger now, for the principal of actor. A
 	// person uses it to test a trigger. The idempotency key is

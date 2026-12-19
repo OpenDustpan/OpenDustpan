@@ -1378,6 +1378,7 @@ CREATE TABLE triggers (
     enabled            INTEGER NOT NULL CHECK (enabled IN (0, 1)),
     last_saver_subject TEXT    NOT NULL,
     last_saver_id      TEXT    NOT NULL,
+    run_as_id TEXT NOT NULL DEFAULT '',
     created_at_ms      INTEGER NOT NULL,
     updated_at_ms      INTEGER NOT NULL,
     -- The next slot of a schedule trigger: the first run that a claim can still
