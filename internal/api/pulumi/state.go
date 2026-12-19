@@ -303,7 +303,9 @@ func (h *Handler) listStateResources(
 		return
 	}
 
-	page, err := stack.ListStateResources(current.Checkpoint.Deployment, previous, cursor, limit, filter)
+	page, err := current.Checkpoint.ListResources(
+		ctx, previous, stack.StateListQuery{Cursor: cursor, Limit: limit, Filter: filter},
+	)
 	if err != nil {
 		h.writeStateReadError(ctx, w, ref, current.Checkpoint.Update, err)
 
@@ -421,7 +423,9 @@ func (h *Handler) listStateAtResources(
 		return
 	}
 
-	page, err := stack.ListStateResources(current.Deployment, previous, cursor, limit, r.URL.Query().Get("filter[q]"))
+	page, err := current.ListResources(
+		ctx, previous, stack.StateListQuery{Cursor: cursor, Limit: limit, Filter: r.URL.Query().Get("filter[q]")},
+	)
 	if err != nil {
 		h.writeStateReadError(ctx, w, ref, current.Update, err)
 

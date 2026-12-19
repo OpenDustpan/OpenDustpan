@@ -1760,14 +1760,13 @@ func (s *Service) History(ctx context.Context, id ID, page Page) ([]StateVersion
 // the download uses, so sealed state opens before the read and the blob
 // store never serves callers directly. Each secret value answers as a marker
 // with its value path, never as plain text. A state the client encrypted
-// fails with ErrClientEncrypted: the outputs list still works for it. Size
-// is the page size, or zero for the default page; cursor is "" or the
-// NextCursor of an earlier page. Filter is a substring of the address or of
-// the resource type, or "" for no filter: it never matches attribute values.
-// Paging applies after the filter, so a page holds only matching resources.
-func (s *Service) ReadResources(
-	ctx context.Context, id StateVersionID, cursor string, size int, filter string,
-) (StatePage, error) {
+// fails with ErrClientEncrypted: the outputs list still works for it. The
+// size of q is the page size, or zero for the default page; its cursor is ""
+// or the NextCursor of an earlier page. Its filter is a substring of the
+// address or of the resource type, or "" for no filter: it never matches
+// attribute values. Paging applies after the filter, so a page holds only
+// matching resources.
+func (s *Service) ReadResources(ctx context.Context, id StateVersionID, q StateListQuery) (StatePage, error) {
 	state, sv, err := s.openStateBytes(ctx, id)
 	if err != nil {
 		return StatePage{}, err
@@ -1782,7 +1781,7 @@ func (s *Service) ReadResources(
 		return StatePage{}, err
 	}
 
-	page, err := ListStateResources(state, previous, cursor, size, filter)
+	page, err := ListStateResources(ctx, state, previous, q)
 	if err != nil {
 		return StatePage{}, fmt.Errorf("read resources of %s: %w", id, err)
 	}

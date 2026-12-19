@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ctxread"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -306,10 +307,16 @@ func (s *Updates) maskedCheckpoint(ctx context.Context, ref Ref, sel StateSelect
 // The deadline of ctx is checked after the decode, after the scan and after
 // the walk. An error carries no bytes of the deployment.
 func maskedValuePaths(ctx context.Context, deployment []byte) ([]string, error) {
-	doc, err := decodeDeployment(deployment)
+	doc, err := decodeDeployment(ctx, deployment)
 	if err != nil {
 		if errors.Is(err, ErrStateBound) {
 			return nil, maskedRefused(RefusalTooLarge, ErrStateBound)
+		}
+
+		// The decode stops when the context of the read ends. That is the
+		// deadline of the read, not a deployment that the server cannot read.
+		if ctxread.Ended(err) {
+			return nil, maskedRefused(RefusalDeadline, ErrReadDeadline)
 		}
 
 		return nil, maskedRefused(RefusalUnreadable, ErrUnreadableState)

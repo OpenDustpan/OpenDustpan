@@ -47,7 +47,12 @@ func tofuTestMarks() workspace.SensitiveMarks {
 func listTestPage(t *testing.T, cursor string, size int) workspace.StatePage {
 	t.Helper()
 
-	page, err := workspace.ListStateResources([]byte(tofuTestState), nil, cursor, size, "")
+	page, err := workspace.ListStateResources(
+		t.Context(),
+		[]byte(tofuTestState),
+		nil,
+		workspace.StateListQuery{Cursor: cursor, Size: size, Filter: ""},
+	)
 	if err != nil {
 		t.Fatalf("list state resources: %v", err)
 	}
@@ -181,7 +186,12 @@ func checkTestListPaging(t *testing.T) {
 func listTestFilteredPage(t *testing.T, filter, cursor string, size int) workspace.StatePage {
 	t.Helper()
 
-	page, err := workspace.ListStateResources([]byte(tofuTestState), nil, cursor, size, filter)
+	page, err := workspace.ListStateResources(
+		t.Context(),
+		[]byte(tofuTestState),
+		nil,
+		workspace.StateListQuery{Cursor: cursor, Size: size, Filter: filter},
+	)
 	if err != nil {
 		t.Fatalf("list state resources with filter %q: %v", filter, err)
 	}
@@ -271,7 +281,12 @@ func TestListTofuFilterKeepsIncomplete(t *testing.T) {
 		`{"mode":"managed","type":"random_password","name":"pw",` +
 		`"provider":"provider[\"registry.opentofu.org/hashicorp/random\"]","instances":[]}]}`
 
-	page, err := workspace.ListStateResources([]byte(state), nil, "", 0, "terraform_data")
+	page, err := workspace.ListStateResources(
+		t.Context(),
+		[]byte(state),
+		nil,
+		workspace.StateListQuery{Cursor: "", Size: 0, Filter: "terraform_data"},
+	)
 	if err != nil {
 		t.Fatalf("list state resources with a filter: %v", err)
 	}
@@ -291,7 +306,12 @@ func TestListTofuFilterKeepsIncomplete(t *testing.T) {
 func TestListTofuChanged(t *testing.T) {
 	t.Parallel()
 
-	same, err := workspace.ListStateResources([]byte(tofuTestState), []byte(tofuTestState), "", 0, "")
+	same, err := workspace.ListStateResources(
+		t.Context(),
+		[]byte(tofuTestState),
+		[]byte(tofuTestState),
+		workspace.StateListQuery{Cursor: "", Size: 0, Filter: ""},
+	)
 	if err != nil {
 		t.Fatalf("list state resources over the same state: %v", err)
 	}
@@ -304,7 +324,12 @@ func TestListTofuChanged(t *testing.T) {
 
 	changedState := strings.ReplaceAll(tofuTestState, `"value":"s3cr3t"`, `"value":"other"`)
 
-	changed, err := workspace.ListStateResources([]byte(changedState), []byte(tofuTestState), "", 0, "")
+	changed, err := workspace.ListStateResources(
+		t.Context(),
+		[]byte(changedState),
+		[]byte(tofuTestState),
+		workspace.StateListQuery{Cursor: "", Size: 0, Filter: ""},
+	)
 	if err != nil {
 		t.Fatalf("list state resources over a changed state: %v", err)
 	}
@@ -881,7 +906,7 @@ func TestMaskedReadThroughService(t *testing.T) {
 	secondContent := strings.ReplaceAll(tofuTestState, `"value":"s3cr3t"`, `"value":"other"`)
 	second, _ := f.pushMasked(t, 2, secondContent, maskedRendering())
 
-	page, err := f.svc.ReadResources(ctx, second.ID, "", 0, "")
+	page, err := f.svc.ReadResources(ctx, second.ID, workspace.StateListQuery{Cursor: "", Size: 0, Filter: ""})
 	if err != nil {
 		t.Fatalf("read resources: %v", err)
 	}
@@ -1022,7 +1047,8 @@ func TestMaskedReadClientEncryptedThroughService(t *testing.T) {
 
 	sv, _ := f.pushMasked(t, 1, envelope, maskedRendering())
 
-	if _, err := f.svc.ReadResources(ctx, sv.ID, "", 0, ""); !errors.Is(err, workspace.ErrClientEncrypted) {
+	_, err := f.svc.ReadResources(ctx, sv.ID, workspace.StateListQuery{Cursor: "", Size: 0, Filter: ""})
+	if !errors.Is(err, workspace.ErrClientEncrypted) {
 		t.Errorf("read resources of encrypted state: err = %v, want ErrClientEncrypted", err)
 	}
 

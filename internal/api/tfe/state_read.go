@@ -137,7 +137,11 @@ func (h *Handler) listStateResources(
 
 	id := workspace.StateVersionID(r.PathValue("state_version_id"))
 
-	page, err := h.workspaces.ReadResources(ctx, id, cursor, size, filter)
+	page, err := h.workspaces.ReadResources(
+		ctx,
+		id,
+		workspace.StateListQuery{Cursor: cursor, Size: size, Filter: filter},
+	)
 	if err != nil {
 		h.writeStateReadError(ctx, w, err, id)
 
