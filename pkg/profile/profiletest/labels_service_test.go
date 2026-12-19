@@ -27,6 +27,16 @@ func (fx tagFixture) patchAs(
 	return got, err
 }
 
+// deletePatch returns a label patch that deletes n keys.
+func deletePatch(n int) map[string]*string {
+	out := make(map[string]*string, n)
+	for i := range n {
+		out[fmt.Sprintf("gone%03d", i)] = nil
+	}
+
+	return out
+}
+
 // TestUpdateLabelsRefusals is the hostile table of a label change on the
 // service layer: each refusal comes before the store and leaves the labels as
 // they were.
@@ -40,10 +50,7 @@ func TestUpdateLabelsRefusals(t *testing.T) {
 
 	// Deletes of keys that do not exist leave the labels in the limit, so
 	// only the bound of the patch size refuses this patch.
-	deletes := map[string]*string{}
-	for i := range 2*profile.MaxLabels + 1 {
-		deletes[fmt.Sprintf("gone%03d", i)] = nil
-	}
+	deletes := deletePatch(2*profile.MaxLabels + 1)
 
 	tests := []struct {
 		name    string
