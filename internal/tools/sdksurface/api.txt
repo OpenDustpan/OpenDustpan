@@ -4841,6 +4841,7 @@ func pkg/principal.GroupRef(id string) string
 func pkg/principal.Housekeeping(purpose pkg/principal.HousekeepingPurpose) pkg/identity.Principal
 func pkg/principal.HousekeepingPurposeNamed(name string) (pkg/principal.HousekeepingPurpose, bool)
 func pkg/principal.HousekeepingPurposes() []pkg/principal.HousekeepingPurpose
+func pkg/principal.IsBootstrapIdentity(p pkg/identity.Principal) bool
 func pkg/principal.IsBootstrapSubject(s string) bool
 func pkg/principal.IsBuiltinHousekeeping(p pkg/principal.Principal) bool
 func pkg/principal.IsDevSubject(s string) bool

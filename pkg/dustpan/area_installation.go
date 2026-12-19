@@ -100,11 +100,18 @@ type serverHandlerInputs struct {
 // the upgrade check reads, and the principal service when the store keeps
 // principals.
 func newServerHandler(in *serverHandlerInputs) (http.Handler, error) {
-	if in.principals != nil && !in.principals.WritesBreakGlassNotice() && in.logger != nil {
-		in.logger.Warn("break-glass disable notice: the principal store cannot write the notice " +
+	warnNoBreakGlassNotice(in.logger, in.principals)
+	return buildServerHandler(in)
+}
+
+// warnNoBreakGlassNotice writes one Warn line when the principal store cannot
+// write the break-glass disable notice in the transaction of the disable.
+// Each disable of a break-glass account is then refused.
+func warnNoBreakGlassNotice(logger *slog.Logger, principals *principal.Service) {
+	if principals != nil && !principals.WritesBreakGlassNotice() && logger != nil {
+		logger.Warn("break-glass disable notice: the principal store cannot write the notice " +
 			"in the transaction of the disable, so each disable of a break-glass account is refused")
 	}
-	return buildServerHandler(in)
 }
 
 func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
