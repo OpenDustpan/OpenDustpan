@@ -510,14 +510,13 @@ func TestBreakGlassDenyStillRefuses(t *testing.T) {
 func TestBreakGlassEngineFailureStillRefuses(t *testing.T) {
 	t.Parallel()
 
-	var passes *bgPasses
-
+	passes := newBGPasses(nil)
 	now := bgNow()
 	e := newBreakGlassSWEnv(t, swSetup{
 		units: swUnits{collections: nil, labels: nil}, engineErr: errEngineDown, wrap: nil,
 		kinds: fixedKind("production"),
 		breakGlass: func(st *sqlite.Store) gate.BreakGlassStore {
-			passes = newBGPasses(st)
+			passes.inner = st
 
 			return passes
 		},
