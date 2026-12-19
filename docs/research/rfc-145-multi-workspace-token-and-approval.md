@@ -224,7 +224,7 @@ the edge that the server owns: the claim and the state backend.
 
 - Deployment settings are "defined on a per-stack basis". fetched:
   https://www.pulumi.com/docs/deployments/deployments/using/settings/
-- Each deployment gets a new OIDC token. The subject holds the
+- Each deployment has a new OIDC token. The subject holds the
   organization, the project, the stack, the operation and `scope:write`.
   fetched: https://www.pulumi.com/docs/deployments/deployments/oidc/
 - A deployment of one stack can start a deployment of another stack through
@@ -345,7 +345,7 @@ server makes the member set before dispatch and stores it on the operation.
 - Residual risk: the workload identity reaches what the pool gives it,
   whatever the token allows. Point 4 keeps that equal to the reach of one
   member.
-- Cost: `JobUnits` answers a set, and each layer of the token rule gets a
+- Cost: `JobUnits` answers a set, and each layer of the token rule needs a
   hostile test for a unit outside the set.
 - Opt-in controls for an enterprise team: a lower member limit for a scope,
   and a setting that requires the explicit list.
@@ -366,7 +366,7 @@ token to that record.
 
 Option 2B. It follows ADR 401 decision 3 (the starter, made narrower, with
 a check on each unit) and it meets each request of the security review in
-ADR 416 decision 5. A small team gets the default set from settings that it
+ADR 416 decision 5. A small team has the default set from settings that it
 has already. The explicit list and the lower limits are opt-in.
 
 The decision would replace "one job, one unit" of ADR 100 decisions 2 and 20
