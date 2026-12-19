@@ -242,6 +242,7 @@ func maintainerActions() []identity.Action {
 		identity.ActionCollectionUpdate,
 		identity.ActionCollectionDelete,
 		identity.ActionCollectionCreateUnit,
+		identity.ActionCollectionSetContext,
 		identity.ActionNamespaceReadGitHostConnections,
 		identity.ActionNamespaceUseGitHostConnection,
 		identity.ActionNamespaceReadPlacementRules,

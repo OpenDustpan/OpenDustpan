@@ -570,7 +570,6 @@ func unclassifiedActions() []identity.Action {
 		identity.ActionNamespaceManageSweeps,
 		identity.ActionNamespaceStartSweep,
 		identity.ActionServerLinkNamespaces,
-		identity.ActionCollectionSetContext,
 		identity.ActionBlueprintRead,
 		identity.ActionBlueprintSetContext,
 		// The offer of the first administrator has a route and still no
