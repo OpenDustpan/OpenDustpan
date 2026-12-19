@@ -53,7 +53,14 @@ func TestBreakGlassListShowsTheTest(t *testing.T) {
 		t.Fatalf("account = %+v, want no test, not due, and due 30 days after the creation", got)
 	}
 
-	signedIn := time.Now().UTC().Truncate(time.Millisecond)
+	// The sign-in comes one minute after the creation of the account, so
+	// the test takes no time from the wall clock.
+	created, err := time.Parse(time.RFC3339Nano, got.CreatedAt)
+	if err != nil {
+		t.Fatalf("parse the creation time %q: %v", got.CreatedAt, err)
+	}
+
+	signedIn := created.Add(time.Minute).UTC().Truncate(time.Millisecond)
 	recordSignIn(t, f.store, account.ID, signedIn)
 
 	got = listBreakGlassTests(t, f).Accounts[0]
