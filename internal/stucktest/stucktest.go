@@ -59,7 +59,7 @@ func Receive[V any](d Deadline, ch <-chan V, what string) V {
 	case v := <-ch:
 		return v
 	case <-timer.C:
-		d.tb.Fatalf("waited %s for %s", Limit, what)
+		d.tb.Fatalf("the deadline of the test (%s after its start) passed before %s", Limit, what)
 	}
 
 	var zero V
