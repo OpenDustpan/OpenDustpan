@@ -1263,8 +1263,10 @@ func routeRequest(t *testing.T, route apiserver.Route, token string) *http.Reque
 
 	req := httptest.NewRequestWithContext(t.Context(), route.Method, path, body)
 
-	// The resolvers and the handlers read the path values, which the mux
-	// sets in production.
+	// The resolvers and the handlers read the pattern and the path values,
+	// which the mux sets in production. The query of a described route reads
+	// the names that the label of the pattern declares.
+	req.Pattern = route.Method + " " + route.Path
 	req.SetPathValue("namespace", testNamespace)
 	req.SetPathValue("id", id)
 	req.SetPathValue("principal", owner.principal)
@@ -1317,6 +1319,10 @@ func routePrincipalIDs(path string) routeOwner {
 
 	if path == "/api/server/principals/{id}/disable" {
 		return routeOwner{principal: testPrincipalID, id: testDisablePrincipalID, ofOne: true}
+	}
+
+	if path == "/api/dustpan/v1/principals/{principal}/access-review" {
+		return routeOwner{principal: testOtherPrincipalID, id: "", ofOne: false}
 	}
 
 	if !strings.HasPrefix(path, "/api/server/principals/{principal}/") {
@@ -1471,7 +1477,7 @@ func wantOtherSuccessStatus(route apiserver.Route) int {
 	}
 
 	if route.Method == http.MethodGet &&
-		route.Path == "/api/server/namespaces/{namespace}/collections/{collection}/access-review" {
+		route.Path == "/api/dustpan/v1/namespaces/{namespace}/collections/{collection}/access-review" {
 		// The export of a collection waits for the units inside it (ADR 52).
 		return http.StatusNotImplemented
 	}
