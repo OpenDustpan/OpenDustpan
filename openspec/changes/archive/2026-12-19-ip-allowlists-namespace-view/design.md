@@ -6,7 +6,7 @@ The view groups the keys with the prefix `ipAllowlist.` of the namespace setting
 
 1. **A view, not a resource.** The view reads and writes through the settings service, so the revision, the `ETag` and the audit entry are the same as for the settings route.
 2. **Actions.** The settings actions plus `namespace:manage-ip-allowlist` govern a read and a change (owner decision 10). `settingExtraActions` gets the namespace scope for this key.
-3. **Session credential only.** A token caller is refused.
+3. **The credentials of the settings resource.** The view takes the credentials that the settings route of the namespace takes. A session-only rule would be a rule of the view, and ADR 212 decision 7 (owner decision 2026-10-18): "A view adds no setting and no rule of its own." An access token keeps the fresh-step rule of the settings resource: it narrows the list, and a widen needs the fresh step when the step is on (ADR 385).
 
 ## Contract
 
@@ -20,7 +20,7 @@ The view groups the keys with the prefix `ipAllowlist.` of the namespace setting
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
-| HTTP handler | A token caller is refused. | A request with an access token gives 403. |
+| HTTP handler | A widen without a fresh step is refused, as on the settings route. | A widen made with an access token gives 403 `mfa.fresh-step-required` while the step is on. |
 | HTTP handler | A caller without the action is refused. | `namespace:read-settings` only gives 403. |
 | HTTP handler | A widen needs a fresh step. | A widen without a step gives 403. |
 
