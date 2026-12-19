@@ -2166,6 +2166,34 @@ func (q *Queries) CountNotificationsByID(ctx context.Context, id string) (int64,
 	return count, err
 }
 
+const countOpenChangeOrders = `-- name: CountOpenChangeOrders :one
+SELECT count(*) FROM change_orders
+WHERE namespace_id = $1 AND state NOT IN ('applied', 'closed', 'expired')
+`
+
+// The count of the change orders of the namespace that are not terminal.
+func (q *Queries) CountOpenChangeOrders(ctx context.Context, namespaceID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countOpenChangeOrders, namespaceID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countOpenChangeOrdersOfUnit = `-- name: CountOpenChangeOrdersOfUnit :one
+SELECT count(*) FROM change_order_units AS u
+JOIN change_orders AS o ON o.id = u.change_order_id AND o.revision = u.revision
+WHERE u.unit_id = $1 AND o.state NOT IN ('applied', 'closed', 'expired')
+`
+
+// The count of the change orders that are not terminal and whose current
+// revision holds the unit.
+func (q *Queries) CountOpenChangeOrdersOfUnit(ctx context.Context, unitID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countOpenChangeOrdersOfUnit, unitID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countOpenForgeLinkRequests = `-- name: CountOpenForgeLinkRequests :one
 SELECT COUNT(*) AS open_requests FROM forge_link_requests
 WHERE forge_link_requests.principal_id = $1 AND forge_link_requests.used_at_ms = 0
@@ -7868,6 +7896,102 @@ func (q *Queries) GetBreakGlassReviewByUse(ctx context.Context, arg GetBreakGlas
 		&i.Version,
 	)
 	return i, err
+}
+
+const getChangeOrder = `-- name: GetChangeOrder :one
+SELECT o.id, n.name AS namespace_name, o.title, o.description, o.creator_id, o.creator_subject, o.creator_kind,
+       o.state, o.version, o.revision, o.closed_by_id, o.closed_by_subject, o.closed_by_kind, o.close_reason,
+       o.closed_at_ms, o.created_at_ms, o.updated_at_ms
+FROM change_orders AS o
+JOIN namespaces AS n ON n.id = o.namespace_id
+WHERE o.id = $1
+`
+
+type GetChangeOrderRow struct {
+	ID              string
+	NamespaceName   string
+	Title           string
+	Description     string
+	CreatorID       string
+	CreatorSubject  string
+	CreatorKind     string
+	State           string
+	Version         int64
+	Revision        int64
+	ClosedByID      string
+	ClosedBySubject string
+	ClosedByKind    string
+	CloseReason     string
+	ClosedAtMs      pgtype.Int8
+	CreatedAtMs     int64
+	UpdatedAtMs     int64
+}
+
+// One change order with the name of its namespace. A row of a namespace
+// that no longer exists is not found.
+func (q *Queries) GetChangeOrder(ctx context.Context, id string) (GetChangeOrderRow, error) {
+	row := q.db.QueryRow(ctx, getChangeOrder, id)
+	var i GetChangeOrderRow
+	err := row.Scan(
+		&i.ID,
+		&i.NamespaceName,
+		&i.Title,
+		&i.Description,
+		&i.CreatorID,
+		&i.CreatorSubject,
+		&i.CreatorKind,
+		&i.State,
+		&i.Version,
+		&i.Revision,
+		&i.ClosedByID,
+		&i.ClosedBySubject,
+		&i.ClosedByKind,
+		&i.CloseReason,
+		&i.ClosedAtMs,
+		&i.CreatedAtMs,
+		&i.UpdatedAtMs,
+	)
+	return i, err
+}
+
+const getChangeOrderUnitOfNamespace = `-- name: GetChangeOrderUnitOfNamespace :many
+SELECT i.tool, i.name,
+       EXISTS (SELECT 1 FROM inventory_deleted AS d WHERE d.tool = i.tool AND d.unit_id = i.unit_id) AS deleted
+FROM inventory AS i
+WHERE i.namespace = $1 AND i.unit_id = $2
+`
+
+type GetChangeOrderUnitOfNamespaceParams struct {
+	Namespace string
+	UnitID    string
+}
+
+type GetChangeOrderUnitOfNamespaceRow struct {
+	Tool    string
+	Name    string
+	Deleted bool
+}
+
+// The inventory rows of the unit ID in the namespace, each with a flag
+// that the unit is deleted.
+func (q *Queries) GetChangeOrderUnitOfNamespace(ctx context.Context, arg GetChangeOrderUnitOfNamespaceParams) ([]GetChangeOrderUnitOfNamespaceRow, error) {
+	rows, err := q.db.Query(ctx, getChangeOrderUnitOfNamespace, arg.Namespace, arg.UnitID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetChangeOrderUnitOfNamespaceRow
+	for rows.Next() {
+		var i GetChangeOrderUnitOfNamespaceRow
+		if err := rows.Scan(&i.Tool, &i.Name, &i.Deleted); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getCheckpointByUpdate = `-- name: GetCheckpointByUpdate :one
@@ -14348,6 +14472,77 @@ func (q *Queries) InsertBreakGlassReview(ctx context.Context, arg InsertBreakGla
 	return result.RowsAffected(), nil
 }
 
+const insertChangeOrder = `-- name: InsertChangeOrder :exec
+INSERT INTO change_orders (
+    id, namespace_id, title, description, creator_id, creator_subject, creator_kind, state, version, revision,
+    created_at_ms, updated_at_ms
+) VALUES (
+    $1, $2, $3, $4, $5,
+    $6, $7, $8, $9,
+    $10, $11, $12
+)
+`
+
+type InsertChangeOrderParams struct {
+	ID             string
+	NamespaceID    string
+	Title          string
+	Description    string
+	CreatorID      string
+	CreatorSubject string
+	CreatorKind    string
+	State          string
+	Version        int64
+	Revision       int64
+	CreatedAtMs    int64
+	UpdatedAtMs    int64
+}
+
+func (q *Queries) InsertChangeOrder(ctx context.Context, arg InsertChangeOrderParams) error {
+	_, err := q.db.Exec(ctx, insertChangeOrder,
+		arg.ID,
+		arg.NamespaceID,
+		arg.Title,
+		arg.Description,
+		arg.CreatorID,
+		arg.CreatorSubject,
+		arg.CreatorKind,
+		arg.State,
+		arg.Version,
+		arg.Revision,
+		arg.CreatedAtMs,
+		arg.UpdatedAtMs,
+	)
+	return err
+}
+
+const insertChangeOrderUnit = `-- name: InsertChangeOrderUnit :exec
+INSERT INTO change_order_units (change_order_id, revision, unit_id, tool, name, position)
+VALUES ($1, $2, $3, $4, $5,
+        $6)
+`
+
+type InsertChangeOrderUnitParams struct {
+	ChangeOrderID string
+	Revision      int64
+	UnitID        string
+	Tool          string
+	Name          string
+	Position      int64
+}
+
+func (q *Queries) InsertChangeOrderUnit(ctx context.Context, arg InsertChangeOrderUnitParams) error {
+	_, err := q.db.Exec(ctx, insertChangeOrderUnit,
+		arg.ChangeOrderID,
+		arg.Revision,
+		arg.UnitID,
+		arg.Tool,
+		arg.Name,
+		arg.Position,
+	)
+	return err
+}
+
 const insertDeletedInventory = `-- name: InsertDeletedInventory :exec
 INSERT INTO inventory_deleted (namespace, tool, unit_id, name, deleted_at_ms, purge_after_ms)
 VALUES ($1, $2, $3, $4, $5, $6)
@@ -18247,6 +18442,140 @@ func (q *Queries) ListBreakGlassNamespaceScopes(ctx context.Context) ([]string, 
 			return nil, err
 		}
 		items = append(items, namespace)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listChangeOrderUnits = `-- name: ListChangeOrderUnits :many
+SELECT unit_id, tool, name
+FROM change_order_units
+WHERE change_order_id = $1 AND revision = $2
+ORDER BY position
+`
+
+type ListChangeOrderUnitsParams struct {
+	ChangeOrderID string
+	Revision      int64
+}
+
+type ListChangeOrderUnitsRow struct {
+	UnitID string
+	Tool   string
+	Name   string
+}
+
+func (q *Queries) ListChangeOrderUnits(ctx context.Context, arg ListChangeOrderUnitsParams) ([]ListChangeOrderUnitsRow, error) {
+	rows, err := q.db.Query(ctx, listChangeOrderUnits, arg.ChangeOrderID, arg.Revision)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListChangeOrderUnitsRow
+	for rows.Next() {
+		var i ListChangeOrderUnitsRow
+		if err := rows.Scan(&i.UnitID, &i.Tool, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listChangeOrders = `-- name: ListChangeOrders :many
+SELECT o.id, n.name AS namespace_name, o.title, o.description, o.creator_id, o.creator_subject, o.creator_kind,
+       o.state, o.version, o.revision, o.closed_by_id, o.closed_by_subject, o.closed_by_kind, o.close_reason,
+       o.closed_at_ms, o.created_at_ms, o.updated_at_ms
+FROM change_orders AS o
+JOIN namespaces AS n ON n.id = o.namespace_id
+WHERE o.namespace_id = $1
+  AND ($2::text = '' OR strpos($2::text, '|' || o.state || '|') > 0)
+  AND ($3::text = '' OR o.creator_id = $3)
+  AND ($4::text = '' OR EXISTS (
+      SELECT 1 FROM change_order_units AS u
+      WHERE u.change_order_id = o.id AND u.revision = o.revision AND u.unit_id = $4))
+  AND (o.created_at_ms > $5 OR (o.created_at_ms = $5 AND o.id COLLATE "C" > $6::text))
+ORDER BY o.created_at_ms, o.id COLLATE "C"
+LIMIT $7::bigint
+`
+
+type ListChangeOrdersParams struct {
+	NamespaceID string
+	States      string
+	Author      string
+	UnitID      string
+	AfterMs     int64
+	AfterID     string
+	PageLimit   int64
+}
+
+type ListChangeOrdersRow struct {
+	ID              string
+	NamespaceName   string
+	Title           string
+	Description     string
+	CreatorID       string
+	CreatorSubject  string
+	CreatorKind     string
+	State           string
+	Version         int64
+	Revision        int64
+	ClosedByID      string
+	ClosedBySubject string
+	ClosedByKind    string
+	CloseReason     string
+	ClosedAtMs      pgtype.Int8
+	CreatedAtMs     int64
+	UpdatedAtMs     int64
+}
+
+// One page of the change orders of the namespace, after the cursor. An
+// empty states value keeps each state; else it holds the states as
+// '|planning|closed|'.
+func (q *Queries) ListChangeOrders(ctx context.Context, arg ListChangeOrdersParams) ([]ListChangeOrdersRow, error) {
+	rows, err := q.db.Query(ctx, listChangeOrders,
+		arg.NamespaceID,
+		arg.States,
+		arg.Author,
+		arg.UnitID,
+		arg.AfterMs,
+		arg.AfterID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListChangeOrdersRow
+	for rows.Next() {
+		var i ListChangeOrdersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.NamespaceName,
+			&i.Title,
+			&i.Description,
+			&i.CreatorID,
+			&i.CreatorSubject,
+			&i.CreatorKind,
+			&i.State,
+			&i.Version,
+			&i.Revision,
+			&i.ClosedByID,
+			&i.ClosedBySubject,
+			&i.ClosedByKind,
+			&i.CloseReason,
+			&i.ClosedAtMs,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -25126,6 +25455,20 @@ func (q *Queries) LockBlobDeleteLeaseShared(ctx context.Context, class int32) er
 	return err
 }
 
+const lockChangeOrderCreates = `-- name: LockChangeOrderCreates :exec
+SELECT pg_advisory_xact_lock(
+  hashtextextended('change-order-creates:' || current_schema() || ':' || $1::text, 0))
+`
+
+// Takes a lock for the rest of the transaction, so two creates of change
+// orders in one namespace count the open change orders one after the other.
+// The fence holds the row of the namespace FOR SHARE, so a row lock FOR
+// UPDATE here could deadlock two creates.
+func (q *Queries) LockChangeOrderCreates(ctx context.Context, namespace string) error {
+	_, err := q.db.Exec(ctx, lockChangeOrderCreates, namespace)
+	return err
+}
+
 const lockDurableOperation = `-- name: LockDurableOperation :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
   cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
@@ -30497,6 +30840,49 @@ func (q *Queries) UpdateBreakGlassReviewVerdict(ctx context.Context, arg UpdateB
 		arg.Version,
 		arg.ID,
 		arg.PrevVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateChangeOrderEnd = `-- name: UpdateChangeOrderEnd :execrows
+UPDATE change_orders
+SET state = $1, version = $2, closed_by_id = $3,
+    closed_by_subject = $4, closed_by_kind = $5,
+    close_reason = $6, closed_at_ms = $7,
+    updated_at_ms = $8
+WHERE id = $9 AND version = $10
+`
+
+type UpdateChangeOrderEndParams struct {
+	State           string
+	NewVersion      int64
+	ClosedByID      string
+	ClosedBySubject string
+	ClosedByKind    string
+	CloseReason     string
+	ClosedAtMs      pgtype.Int8
+	UpdatedAtMs     int64
+	ID              string
+	OldVersion      int64
+}
+
+// Writes the end of a change order when its version is the version that
+// the transaction read.
+func (q *Queries) UpdateChangeOrderEnd(ctx context.Context, arg UpdateChangeOrderEndParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateChangeOrderEnd,
+		arg.State,
+		arg.NewVersion,
+		arg.ClosedByID,
+		arg.ClosedBySubject,
+		arg.ClosedByKind,
+		arg.CloseReason,
+		arg.ClosedAtMs,
+		arg.UpdatedAtMs,
+		arg.ID,
+		arg.OldVersion,
 	)
 	if err != nil {
 		return 0, err

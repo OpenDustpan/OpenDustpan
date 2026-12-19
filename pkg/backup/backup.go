@@ -259,6 +259,8 @@ var Tables = []string{
 	TableTOTPFactors,
 	"saved_views",
 	"drift_results",
+	"change_orders",
+	"change_order_units",
 	"unit_settings",
 	"unit_defaults",
 	TableGitHostAppRegistrations,

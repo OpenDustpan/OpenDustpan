@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/changeorder"
+	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -148,15 +148,15 @@ func validRecord(t *testing.T) changeorder.Record {
 	t.Helper()
 
 	return changeorder.Record{
-		ID:          changeorder.NewID(),
 		Namespace:   acme,
 		Title:       "Rotate keys",
 		Description: "text",
 		Creator:     alice(),
+		Units:       units(t, 2),
+		ID:          changeorder.NewID(),
 		State:       changeorder.StatePlanning,
 		Version:     1,
 		Revision:    1,
-		Units:       units(t, 2),
 		Closure:     nil,
 		CreatedAt:   t0(),
 		UpdatedAt:   t0(),

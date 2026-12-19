@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"opendustpan.org/opendustpan/internal/changeorder"
+	"opendustpan.org/opendustpan/pkg/changeorder"
 )
 
 // adrTable is the table of transitions, written out row by row from the

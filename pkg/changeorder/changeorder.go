@@ -308,15 +308,14 @@ func NewOrder(in Input, now time.Time) (Order, error) {
 // Record holds the stored fields of a change order. An adapter fills it
 // from a row and calls Restore.
 type Record struct {
-	ID          ID
-	Namespace   namespace.Name
-	Title       string
-	Description string
-	Creator     Actor
-	State       State
-	Version     int64
-	Revision    int
-	Units       []identity.Object
+	// Input holds the namespace, the title, the description, the creator
+	// and the units of the current revision.
+	Input
+
+	ID       ID
+	State    State
+	Version  int64
+	Revision int
 	// Closure is the closure, or nil when the change order is not closed.
 	Closure   *Closure
 	CreatedAt time.Time
@@ -410,6 +409,23 @@ func (o Order) ExpiresAt() (time.Time, bool) {
 	}
 
 	return o.updatedAt.Add(DefaultIdleTimeout), true
+}
+
+// Record returns the stored fields of o. An adapter stores them, and
+// Restore rebuilds the same value from them.
+func (o Order) Record() Record {
+	var closure *Closure
+	if o.closed {
+		c := o.closure
+		closure = &c
+	}
+
+	return Record{
+		Namespace: o.ns, Title: o.title, Description: o.description, Creator: o.creator,
+		Units: o.current.Units(),
+		ID:    o.id, State: o.state, Version: o.version, Revision: o.current.number, Closure: closure,
+		CreatedAt: o.createdAt, UpdatedAt: o.updatedAt,
+	}
 }
 
 // check reports the first bad field of o.
