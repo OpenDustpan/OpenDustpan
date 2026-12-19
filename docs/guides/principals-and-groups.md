@@ -126,14 +126,14 @@ The server has one housekeeping principal for each automatic task, for example
 the sweep of expired tokens. Each one has the kind `service` and the source
 `builtin`. To list them, send
 `GET /api/server/principals?kind=service&source=builtin`. To see what one of
-them may do, send `GET /api/server/access-review?subject=principal:<id>` with
+them may do, send `GET /api/dustpan/v1/access-review?subject=principal:<id>` with
 the `id` of the principal. Each row has a role, an object, the creator and a
 time. A created namespace gives a grant to each of the five housekeeping
 principals that act inside a namespace. A role on the installation holds no
 action inside a namespace. So `housekeeping:agent-reaper` holds two roles:
 `housekeeping-agent-reveal-sweep` on the installation and
 `housekeeping-agent-run-reaper` on each namespace. The access review of the namespace,
-`GET /api/server/namespaces/{namespace}/access-review?subject=principal:<id>`,
+`GET /api/dustpan/v1/namespaces/{namespace}/access-review?subject=principal:<id>`,
 lists it. The route `GET /api/server/principals/{principal}/grants` lists the
 grants on the principal as an object, not the grants that it holds.
 
@@ -472,7 +472,7 @@ The message names the group, the principal and the missing actions on
 objects that you can read. The server stores no token and no rule. A
 refused rotation leaves the old token unchanged, and a refused update leaves
 the stored rule unchanged. Use
-`GET /api/server/principals/{id}/access-review` to check the grants.
+`GET /api/dustpan/v1/principals/{id}/access-review` to check the grants.
 
 ## The mass removal alert
 

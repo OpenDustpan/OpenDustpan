@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -36,6 +37,11 @@ func RunBreakGlassNoticeStore(t *testing.T, open func(t *testing.T) (principal.S
 		{"free text", func(n *notify.Notification) { n.Subject = "private" }, notify.ErrInvalid},
 		{"stale actor", nil, principal.ErrBreakGlassActorRefused},
 		{"disabled actor", nil, principal.ErrBreakGlassActorRefused},
+		{"bootstrap commit", nil, nil},
+		{"unknown actor", nil, principal.ErrBreakGlassActorRefused},
+		{"lookalike bootstrap", nil, principal.ErrBreakGlassActorRefused},
+		{"bootstrap with token", nil, principal.ErrBreakGlassActorRefused},
+		{"bootstrap with IdP subject", nil, principal.ErrBreakGlassActorRefused},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -48,6 +54,12 @@ func RunBreakGlassNoticeStore(t *testing.T, open func(t *testing.T) (principal.S
 			f.check(t, tc.want)
 		})
 	}
+	t.Run("disabled target", func(t *testing.T) {
+		t.Parallel()
+		s, out := open(t)
+		f := noticeFixtureOf(t, s, out)
+		f.checkDisabledTarget(t)
+	})
 	t.Run("not break-glass", func(t *testing.T) {
 		t.Parallel()
 		s, out := open(t)
@@ -125,6 +137,31 @@ func (f *noticeFixture) prepare(t *testing.T, name string) {
 		}
 
 	default:
+		f.prepareActor(t, name)
+	}
+}
+
+// prepareActor sets the caller of the rows that test the actor checks of the
+// write transaction.
+func (f *noticeFixture) prepareActor(t *testing.T, name string) {
+	t.Helper()
+	switch name {
+	case "unknown actor":
+		// A person notice for a subject with no stored record. Only the
+		// bootstrap token may have no record.
+		f.e.Subject = "nobody"
+	case "bootstrap commit":
+		f.bootstrap(t)
+	case "lookalike bootstrap":
+		f.bootstrap(t)
+		f.e.Subject = "administrator"
+	case "bootstrap with token":
+		f.bootstrap(t)
+		f.e.TokenID = "tok-a"
+	case "bootstrap with IdP subject":
+		f.bootstrap(t)
+		f.e.IDPSubject = "idp-a"
+	default:
 		return
 	}
 }
@@ -162,6 +199,64 @@ func (f *noticeFixture) check(t *testing.T, want error) {
 	x, y := f.checkScope(t, server), f.checkScope(t, f.scope)
 	if x == y {
 		t.Fatal("the scope copies share a notification ID")
+	}
+	f.checkAuditChanges(t)
+}
+
+// checkAuditChanges reads the stored entry of the disable. It names the
+// notice and the facts that the transaction read.
+func (f *noticeFixture) checkAuditChanges(t *testing.T) {
+	t.Helper()
+	entries := auditEntries(t, f.s)
+	last := entries[len(entries)-1]
+	want := map[string]string{
+		principal.ChangeNoticeType:           string(notify.BreakGlassDisabled),
+		principal.ChangeNoticeDedupeKey:      f.n.DedupeKey,
+		principal.NoticeAttrWorkingRemaining: "1",
+		principal.NoticeAttrNamespaceID:      f.scope.ID().String(),
+	}
+	for key, value := range want {
+		if !slices.ContainsFunc(last.Changes, func(c audit.Change) bool { return c.Key == key && c.New == value }) {
+			t.Errorf("the audit entry of the disable has no change %s = %s", key, value)
+		}
+	}
+}
+
+// bootstrap makes the caller the bootstrap admin token, which has no stored
+// record.
+func (f *noticeFixture) bootstrap(t *testing.T) {
+	t.Helper()
+	const actor = principal.NoticeActorBootstrap
+	n, err := principal.BreakGlassDisableNotice(noticeAccount, actor, actor, f.e.At)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.e.Subject = "admin"
+	f.n = n
+}
+
+// checkDisabledTarget disables the account, then sends a second valid
+// disable. The store refuses it with ErrDisabled and writes no second
+// notice and no second audit entry.
+func (f *noticeFixture) checkDisabledTarget(t *testing.T) {
+	t.Helper()
+	if err := f.port.DisableBreakGlassWithNotice(t.Context(), noticeAccount, f.e, f.n); err != nil {
+		t.Fatal(err)
+	}
+	server := notify.ServerScope()
+	before, a, b := len(auditEntries(t, f.s)), len(f.rows(t, server)), len(f.rows(t, f.scope))
+	e := f.e
+	e.At = e.At.Add(time.Second)
+	n, err := principal.BreakGlassDisableNotice(noticeAccount, "person", "prn-actor", e.At)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.port.DisableBreakGlassWithNotice(t.Context(), noticeAccount, e, n)
+	if !errors.Is(err, principal.ErrDisabled) {
+		t.Fatalf("second disable error = %v, want ErrDisabled", err)
+	}
+	if len(auditEntries(t, f.s)) != before || len(f.rows(t, server)) != a || len(f.rows(t, f.scope)) != b {
+		t.Fatal("the refused disable changed the audit log or an outbox")
 	}
 }
 

@@ -148,6 +148,198 @@
         ],
         "type": "object"
       },
+      "AccessReview": {
+        "properties": {
+          "asOfMs": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/AccessReviewRow"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "total": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "asOfMs",
+          "grants",
+          "nextCursor",
+          "total"
+        ],
+        "type": "object"
+      },
+      "AccessReviewRow": {
+        "properties": {
+          "canGrantAccess": {
+            "type": "boolean"
+          },
+          "effectiveFromMs": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "effectiveUntilMs": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "grantID": {
+            "type": "string"
+          },
+          "grantedAtMs": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "grantedBy": {
+            "type": "string"
+          },
+          "holder": {
+            "type": "string"
+          },
+          "inheritedFrom": {
+            "type": "string"
+          },
+          "lastAccessAtMs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "lastAccessTracked": {
+            "type": "boolean"
+          },
+          "memberCount": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "object": {
+            "type": "string"
+          },
+          "objectState": {
+            "type": "string"
+          },
+          "revokedAtMs": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "revokedBy": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "rule": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "subjectName": {
+            "type": "string"
+          },
+          "via": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AccessReviewVia"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "canGrantAccess",
+          "effectiveFromMs",
+          "effectiveUntilMs",
+          "grantID",
+          "grantedAtMs",
+          "grantedBy",
+          "inheritedFrom",
+          "object",
+          "objectState",
+          "revokedAtMs",
+          "revokedBy",
+          "role",
+          "source",
+          "subject",
+          "subjectName",
+          "via"
+        ],
+        "type": "object"
+      },
+      "AccessReviewVia": {
+        "properties": {
+          "group": {
+            "type": "string"
+          },
+          "member": {
+            "type": "string"
+          },
+          "memberFromMs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "memberSource": {
+            "type": "string"
+          },
+          "memberSourceId": {
+            "type": "string"
+          },
+          "memberSubject": {
+            "type": "string"
+          },
+          "memberSuspended": {
+            "type": "boolean"
+          },
+          "memberUntilMs": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "group",
+          "member",
+          "memberFromMs",
+          "memberSource",
+          "memberSourceId",
+          "memberSubject",
+          "memberSuspended",
+          "memberUntilMs"
+        ],
+        "type": "object"
+      },
       "AccessToken": {
         "properties": {
           "createdAt": {
@@ -2083,6 +2275,43 @@
           "reason",
           "size",
           "state"
+        ],
+        "type": "object"
+      },
+      "DamagedJob": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/JobUnit"
+          }
+        },
+        "required": [
+          "id",
+          "reason",
+          "state",
+          "unit"
+        ],
+        "type": "object"
+      },
+      "DamagedJobs": {
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/DamagedJob"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows"
         ],
         "type": "object"
       },
@@ -5035,6 +5264,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "damagedJobs": {
+            "$ref": "#/components/schemas/DamagedJobs"
+          },
           "jobs": {
             "items": {
               "$ref": "#/components/schemas/Job"
@@ -5047,6 +5279,7 @@
         },
         "required": [
           "damaged",
+          "damagedJobs",
           "jobs"
         ],
         "type": "object"
@@ -5161,7 +5394,7 @@
           },
           "grants": {
             "items": {
-              "$ref": "#/components/schemas/OwnGrant"
+              "$ref": "#/components/schemas/AccessReviewRow"
             },
             "type": "array"
           },
@@ -6454,164 +6687,6 @@
         "required": [
           "kind",
           "object"
-        ],
-        "type": "object"
-      },
-      "OwnGrant": {
-        "properties": {
-          "canGrantAccess": {
-            "type": "boolean"
-          },
-          "effectiveFromMs": {
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "effectiveUntilMs": {
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "expiresAt": {
-            "type": "string"
-          },
-          "grantID": {
-            "type": "string"
-          },
-          "grantedAtMs": {
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "grantedBy": {
-            "type": "string"
-          },
-          "holder": {
-            "type": "string"
-          },
-          "inheritedFrom": {
-            "type": "string"
-          },
-          "lastAccessAtMs": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "lastAccessTracked": {
-            "type": "boolean"
-          },
-          "memberCount": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "object": {
-            "type": "string"
-          },
-          "objectState": {
-            "type": "string"
-          },
-          "revokedAtMs": {
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "revokedBy": {
-            "type": "string"
-          },
-          "role": {
-            "type": "string"
-          },
-          "rule": {
-            "type": "string"
-          },
-          "source": {
-            "type": "string"
-          },
-          "subject": {
-            "type": "string"
-          },
-          "subjectName": {
-            "type": "string"
-          },
-          "via": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/OwnGrantVia"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "canGrantAccess",
-          "effectiveFromMs",
-          "effectiveUntilMs",
-          "grantID",
-          "grantedAtMs",
-          "grantedBy",
-          "inheritedFrom",
-          "object",
-          "objectState",
-          "revokedAtMs",
-          "revokedBy",
-          "role",
-          "source",
-          "subject",
-          "subjectName",
-          "via"
-        ],
-        "type": "object"
-      },
-      "OwnGrantVia": {
-        "properties": {
-          "group": {
-            "type": "string"
-          },
-          "member": {
-            "type": "string"
-          },
-          "memberFromMs": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "memberSource": {
-            "type": "string"
-          },
-          "memberSourceId": {
-            "type": "string"
-          },
-          "memberSubject": {
-            "type": "string"
-          },
-          "memberSuspended": {
-            "type": "boolean"
-          },
-          "memberUntilMs": {
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "group",
-          "member",
-          "memberFromMs",
-          "memberSource",
-          "memberSourceId",
-          "memberSubject",
-          "memberSuspended",
-          "memberUntilMs"
         ],
         "type": "object"
       },
@@ -12786,6 +12861,101 @@
         ]
       }
     },
+    "/api/dustpan/v1/access-review": {
+      "get": {
+        "operationId": "listAccessReview",
+        "parameters": [
+          {
+            "description": "The nextCursor of the page before. A cursor of another export answers 400.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The value members puts each member of a group in its own row.",
+            "in": "query",
+            "name": "expand",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The start of a history, in Unix milliseconds. Send from and to, or neither for a snapshot.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The largest number of rows on the page, from 1 to 1000. The default is 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Keep the rows of this subject. For a principal, keep the rows of its groups too, for the time it was a member.",
+            "in": "query",
+            "name": "subject",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The end of a history, in Unix milliseconds, not included. Send from and to, or neither for a snapshot.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessReview"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "access-review"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "server:read-access",
+            "object": "server"
+          }
+        ]
+      }
+    },
     "/api/dustpan/v1/approval-rules": {
       "get": {
         "operationId": "listInstallationApprovalRules",
@@ -15500,6 +15670,109 @@
         ]
       }
     },
+    "/api/dustpan/v1/namespaces/{namespace}/access-review": {
+      "get": {
+        "operationId": "listNamespaceAccessReview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The nextCursor of the page before. A cursor of another export answers 400.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The value members puts each member of a group in its own row.",
+            "in": "query",
+            "name": "expand",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The start of a history, in Unix milliseconds. Send from and to, or neither for a snapshot.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The largest number of rows on the page, from 1 to 1000. The default is 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Keep the rows of this subject. For a principal, keep the rows of its groups too, for the time it was a member.",
+            "in": "query",
+            "name": "subject",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The end of a history, in Unix milliseconds, not included. Send from and to, or neither for a snapshot.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessReview"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "access-review"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read-access",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
     "/api/dustpan/v1/namespaces/{namespace}/approval-default": {
       "delete": {
         "operationId": "deleteApprovalDefault",
@@ -16326,6 +16599,117 @@
           {
             "action": "namespace:manage-gates",
             "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/collections/{collection}/access-review": {
+      "get": {
+        "operationId": "listCollectionAccessReview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "collection",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The nextCursor of the page before. A cursor of another export answers 400.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The value members puts each member of a group in its own row.",
+            "in": "query",
+            "name": "expand",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The start of a history, in Unix milliseconds. Send from and to, or neither for a snapshot.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The largest number of rows on the page, from 1 to 1000. The default is 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Keep the rows of this subject. For a principal, keep the rows of its groups too, for the time it was a member.",
+            "in": "query",
+            "name": "subject",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The end of a history, in Unix milliseconds, not included. Send from and to, or neither for a snapshot.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessReview"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "access-review"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "collection:read-access",
+            "object": "collection"
           }
         ]
       }
@@ -24594,6 +24978,127 @@
         ]
       }
     },
+    "/api/dustpan/v1/namespaces/{namespace}/unit-access-review": {
+      "get": {
+        "operationId": "listUnitAccessReview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The nextCursor of the page before. A cursor of another export answers 400.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The value members puts each member of a group in its own row.",
+            "in": "query",
+            "name": "expand",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The start of a history, in Unix milliseconds. Send from and to, or neither for a snapshot.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The largest number of rows on the page, from 1 to 1000. The default is 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Keep the rows of this subject. For a principal, keep the rows of its groups too, for the time it was a member.",
+            "in": "query",
+            "name": "subject",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The end of a history, in Unix milliseconds, not included. Send from and to, or neither for a snapshot.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The tool of the unit: pulumi or opentofu.",
+            "in": "query",
+            "name": "tool",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The name of the unit in its tool.",
+            "in": "query",
+            "name": "unit",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessReview"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "access-review"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "unit:read-access",
+            "object": "unit"
+          }
+        ]
+      }
+    },
     "/api/dustpan/v1/namespaces/{namespace}/unit-locks/bulk-lock": {
       "post": {
         "operationId": "bulkLockUnits",
@@ -27715,6 +28220,109 @@
         "x-dustpan-actions": []
       }
     },
+    "/api/dustpan/v1/principals/{principal}/access-review": {
+      "get": {
+        "operationId": "listPrincipalAccessReview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "principal",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The nextCursor of the page before. A cursor of another export answers 400.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The value members puts each member of a group in its own row.",
+            "in": "query",
+            "name": "expand",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The start of a history, in Unix milliseconds. Send from and to, or neither for a snapshot.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The largest number of rows on the page, from 1 to 1000. The default is 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Keep the rows of this subject. For a principal, keep the rows of its groups too, for the time it was a member.",
+            "in": "query",
+            "name": "subject",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The end of a history, in Unix milliseconds, not included. Send from and to, or neither for a snapshot.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessReview"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "access-review"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "server:read-access",
+            "object": "server"
+          }
+        ]
+      }
+    },
     "/api/dustpan/v1/principals/{principal}/linked-accounts/{kind}/{host}/{account}": {
       "delete": {
         "operationId": "deletePrincipalGitHostLink",
@@ -29011,6 +29619,9 @@
   "tags": [
     {
       "name": "access-limits"
+    },
+    {
+      "name": "access-review"
     },
     {
       "name": "agent"
