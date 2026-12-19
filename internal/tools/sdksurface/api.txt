@@ -950,6 +950,7 @@ const pkg/ipallow.MaxListBytes untyped int = 4096
 const pkg/ipallow.MaxNamespacesWithList untyped int = 1000
 const pkg/ipallow.SettingEnabled untyped string = "ipAllowlist.enabled"
 const pkg/ipallow.SettingInstallation untyped string = "ipAllowlist.installation"
+const pkg/ipallow.SettingNamespace untyped string = "ipAllowlist.namespace"
 const pkg/job.ActionJobApprove pkg/identity.Action = "job:approve"
 const pkg/job.ActionJobCancel pkg/identity.Action = "job:cancel"
 const pkg/job.ActionJobRead pkg/identity.Action = "job:read"
@@ -2700,10 +2701,6 @@ func (*pkg/installation.MismatchError).Error() string
 func (*pkg/installation.MismatchError).Is(target error) bool
 func (*pkg/inventory.Sweeper).CountDue(ctx context.Context) (int, error)
 func (*pkg/inventory.Sweeper).Sweep(ctx context.Context, e pkg/audit.Entry) (pkg/inventory.SweepResult, error)
-func (*pkg/ipallow.Service).Enabled(ctx context.Context) (bool, error)
-func (*pkg/ipallow.Service).Get(ctx context.Context, ns pkg/namespace.Name) (pkg/ipallow.List, error)
-func (*pkg/ipallow.Service).Remove(ctx context.Context, ns pkg/namespace.Name, e pkg/audit.Entry) error
-func (*pkg/ipallow.Service).Set(ctx context.Context, ns pkg/namespace.Name, items []string, e pkg/audit.Entry) (pkg/ipallow.List, error)
 func (*pkg/job.ApplyDenialError).Error() string
 func (*pkg/job.ApplyDenialError).Unwrap() []error
 func (*pkg/job.ArtifactBlobs).DeleteJobBlob(ctx context.Context, ns pkg/namespace.ID, id pkg/job.ID, rel string) error
@@ -4506,8 +4503,8 @@ func pkg/inventory.ValidStateList() string
 func pkg/inventory/inventorytest.RunHistory(t *testing.T, newFixture func(t *testing.T) pkg/inventory/inventorytest.Fixture)
 func pkg/ipallow.DecodeList(s string) (pkg/ipallow.List, error)
 func pkg/ipallow.LockEntry(on bool, name pkg/namespace.Name) pkg/audit.Conditional
+func pkg/ipallow.NamespaceSettingDeclarations() []pkg/setting.Declaration
 func pkg/ipallow.NewGate(next pkg/identity.Authorizer, rules pkg/ipallow.Rules, enabled func(context.Context) (bool, error), onSwitchError func(context.Context, error)) (pkg/ipallow.Gate, error)
-func pkg/ipallow.NewService(cfg pkg/ipallow.Config) (*pkg/ipallow.Service, error)
 func pkg/ipallow.ParseList(items []string) (pkg/ipallow.List, error)
 func pkg/ipallow.RecordLock(ctx context.Context, store pkg/audit.ConditionalAppender, fence pkg/namespace.Fence, on bool) error
 func pkg/ipallow.SettingDeclarations() []pkg/setting.Declaration
@@ -5311,6 +5308,7 @@ func pkg/store/storetest.RunWorkspace(t *testing.T, newStore pkg/store/storetest
 func pkg/store/storetest.RunWorkspaceStateAt(t *testing.T, newStore pkg/store/storetest.WorkspaceStateAtFactory)
 func pkg/store/storetest.RunWritesFailClosed(t *testing.T, names []string, newStore pkg/store/storetest.FaultFactory)
 func pkg/store/storetest.ServerChange(at time.Time, object string) pkg/audit.Entry
+func pkg/store/storetest.SetIPAllowlist(ctx context.Context, st pkg/setting.Store, c pkg/store/storetest.IPAllowlistChange) error
 func pkg/store/storetest.StageAs(t *testing.T, s any) pkg/backup.StageOptions
 func pkg/store/storetest.StagePortableExport(t *testing.T, s pkg/store/storetest.PortableStore) error
 func pkg/store/storetest.StageRestoreArea(t *testing.T, s pkg/store/storetest.StagedAreaStore) pkg/store/storetest.StagedArea
@@ -6228,13 +6226,11 @@ type pkg/inventory.UnitsView struct{Units []pkg/inventory.UnitAt; Purged int}
 type pkg/inventory.VersionReader interface{VersionHistory(ctx context.Context, ns pkg/namespace.Name, unitID string, at time.Time) ([]pkg/inventory.VersionRecord, error)}
 type pkg/inventory.VersionRecord struct{VersionID string "json:\"id\""; ParentVersionID string "json:\"parent\""; BaseVersionID string "json:\"base\""; ClaimID string "json:\"claim\""; JobID string "json:\"job\""; FinalizedAtMs int64 "json:\"finalizedAtMs\""}
 type pkg/inventory/inventorytest.Fixture interface{AppendChange(ctx context.Context, c pkg/inventory.Change, fence pkg/namespace.Fence) (pkg/inventory.Change, error); PurgeNamespace(ctx context.Context, ns pkg/namespace.Name) error; pkg/inventory.HistoryReader; pkg/namespace.Store}
-type pkg/ipallow.Config struct{Store pkg/ipallow.Store; Namespaces *pkg/namespace.Service; Now func() time.Time; Enabled func(context.Context) (bool, error)}
 type pkg/ipallow.Gate struct{}
 type pkg/ipallow.List struct{}
 type pkg/ipallow.NamedList struct{Namespace pkg/namespace.Name; List pkg/ipallow.List}
-type pkg/ipallow.Rules interface{NamespaceList(ctx context.Context, ns pkg/namespace.Name) (pkg/ipallow.List, error); NamespacesWithList(ctx context.Context) ([]pkg/ipallow.NamedList, error)}
-type pkg/ipallow.Service struct{}
-type pkg/ipallow.Store interface{NamespaceList(ctx context.Context, ns pkg/namespace.Name) (pkg/ipallow.List, error); NamespacesWithList(ctx context.Context) ([]pkg/ipallow.NamedList, error); SetNamespaceList(ctx context.Context, ns pkg/namespace.Name, l pkg/ipallow.List, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
+type pkg/ipallow.Rules = pkg/ipallow.Store
+type pkg/ipallow.Store interface{NamespaceList(ctx context.Context, ns pkg/namespace.Name) (pkg/ipallow.List, error); NamespacesWithList(ctx context.Context) ([]pkg/ipallow.NamedList, error)}
 type pkg/job.Actor struct{Principal pkg/identity.Principal; Agent pkg/job.AgentRef; Mode pkg/job.AgentMode; ConfirmAuth pkg/job.ConfirmAuth; AuthAt time.Time}
 type pkg/job.AgentMode string
 type pkg/job.AgentRef string
@@ -7443,7 +7439,9 @@ type pkg/store/storetest.GateFactory func(t *testing.T) pkg/store/storetest.Gate
 type pkg/store/storetest.GateStore interface{BumpFailoverVersions(ctx context.Context) (int64, error); pkg/gate.Store; pkg/namespace.Store; pkg/collection.Store; pkg/stack.Store; pkg/workspace.Store; pkg/workspace.DeletedStore; pkg/audit.Store}
 type pkg/store/storetest.HistoryFactory func(t *testing.T) pkg/store/storetest.HistoryStore
 type pkg/store/storetest.HistoryStore interface{CreateStack(ctx context.Context, st pkg/stack.Stack, fence pkg/namespace.Fence) error; GetStack(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.Stack, error); pkg/namespace.Store; pkg/stack.UpdateStore; pkg/stack.CheckpointStore}
-type pkg/store/storetest.IPAllowlistFactory func(t *testing.T) pkg/store/storetest.IPAllowlistStore
+type pkg/store/storetest.IPAllowlistChange struct{Namespace pkg/namespace.Name; List pkg/ipallow.List; Fence pkg/namespace.Fence; Entry pkg/audit.Entry}
+type pkg/store/storetest.IPAllowlistFactory func(t *testing.T) pkg/store/storetest.IPAllowlistFixture
+type pkg/store/storetest.IPAllowlistFixture struct{pkg/store/storetest.IPAllowlistStore; Settings pkg/setting.Store}
 type pkg/store/storetest.IPAllowlistStore interface{pkg/namespace.Store; pkg/ipallow.Store; pkg/audit.Store; pkg/backup.PortableExporter; pkg/backup.PortableStager; pkg/backup.Applier}
 type pkg/store/storetest.IdempotencyHolder interface{IdempotencyStore() pkg/idempotency.Store}
 type pkg/store/storetest.ImportPorts struct{Store internal/unitimport.Store; Units internal/unitimport.UnitStore; Uploads internal/unitimport.UploadStore; SeedLedger func(ctx context.Context, ns pkg/namespace.Name, row internal/unitimport.LedgerRow) error; SetTarget func(ctx context.Context, ns pkg/namespace.Name, key internal/unitimport.UnitKey, target pkg/history.Unit) error}
@@ -8037,7 +8035,6 @@ var pkg/inventory.ErrSweepRunning error
 var pkg/inventory.ErrUnitNotFound error
 var pkg/inventory.ErrUnknownState error
 var pkg/ipallow.ErrAddressNotAllowed error
-var pkg/ipallow.ErrDisabled error
 var pkg/ipallow.ErrInvalidList error
 var pkg/ipallow.ErrTooManyLists error
 var pkg/job.ErrAgentDenied error

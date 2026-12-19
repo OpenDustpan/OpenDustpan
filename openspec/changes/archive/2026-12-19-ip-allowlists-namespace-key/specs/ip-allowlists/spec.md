@@ -16,6 +16,14 @@ The server SHALL hold the list of a namespace as the setting `ipAllowlist.namesp
 - **WHEN** a session without a fresh step narrows the list
 - **THEN** the server stores the change
 
+#### Scenario: Change without the list action
+- **WHEN** a caller with `namespace:manage-settings` and without `namespace:manage-ip-allowlist` on the namespace changes the key
+- **THEN** the server answers 403, stores no change and writes an audit entry with outcome `denied`
+
+#### Scenario: Read without the list action
+- **WHEN** a caller without `namespace:manage-ip-allowlist` on the namespace reads the namespace settings
+- **THEN** the answer does not show the key
+
 #### Scenario: Stored value does not decode
 - **WHEN** the stored value of the key does not decode
 - **THEN** the gate denies the request and writes the denial to the audit log

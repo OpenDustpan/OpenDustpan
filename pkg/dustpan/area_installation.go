@@ -147,7 +147,6 @@ func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 		Access:             in.access,
 		Reach:              in.reach,
 		Tokens:             in.tokens,
-		IPAllowlists:       in.extras.allow,
 		Gates:              gatesPort(in.gates),
 		SessionPolicy:      in.policies,
 		SessionKeys:        in.sessionKeys,

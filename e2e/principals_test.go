@@ -622,10 +622,6 @@ var freshAuthRules = []freshAuthRule{
 		[]string{http.MethodPost},
 	},
 	{
-		regexp.MustCompile(`^/api/server/namespaces/[^/]+/ip-allowlist$`),
-		[]string{http.MethodPut, http.MethodDelete},
-	},
-	{
 		// An approval default and an approval rule of a namespace, of a
 		// collection and of a unit.
 		regexp.MustCompile(`^/api/dustpan/v1/namespaces/[^/]+/(?:collections/[^/]+/|units/by-name/.+/)?` +

@@ -1062,10 +1062,12 @@ func TestIPAllowlistConformance(t *testing.T) {
 		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
 	}
 
-	storetest.RunIPAllowlist(t, func(t *testing.T) storetest.IPAllowlistStore {
+	storetest.RunIPAllowlist(t, func(t *testing.T) storetest.IPAllowlistFixture {
 		t.Helper()
 
-		return open(t, base)
+		s := open(t, base)
+
+		return storetest.IPAllowlistFixture{IPAllowlistStore: s, Settings: s.SettingStore()}
 	})
 }
 
