@@ -1097,6 +1097,10 @@ func classifyTokenRequest(err error) (failure, bool) {
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestPageTokenInvalid), true
 	case errors.Is(err, accesstoken.ErrInvalid):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.TokenInvalid), true
+	case errors.Is(err, principal.ErrHousekeepingPrincipal):
+		// Before ErrNoTokenForKind, which the error wraps too: a housekeeping
+		// principal has no token of any kind.
+		return failCoded(http.StatusForbidden, err.Error(), errcode.PrincipalHousekeeping), true
 	case errors.Is(err, accesstoken.ErrNoTokenForKind):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.TokenKindHasNone), true
 	}

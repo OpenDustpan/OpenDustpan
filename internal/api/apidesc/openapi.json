@@ -89,6 +89,47 @@
         ],
         "type": "object"
       },
+      "AccessGrantOutOfPurposeError": {
+        "description": "The error answer with the code access.grant-out-of-purpose.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/AccessGrantOutOfPurposeErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "access.grant-out-of-purpose"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "AccessGrantOutOfPurposeErrorArgs": {
+        "description": "The arguments of the text of the error with the code access.grant-out-of-purpose.",
+        "properties": {
+          "purpose": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "purpose"
+        ],
+        "type": "object"
+      },
       "AccessLimit": {
         "properties": {
           "id": {
@@ -2721,6 +2762,7 @@
         "discriminator": {
           "mapping": {
             "access.collection-unit-cap": "#/components/schemas/AccessCollectionUnitCapError",
+            "access.grant-out-of-purpose": "#/components/schemas/AccessGrantOutOfPurposeError",
             "backup.already-running": "#/components/schemas/BackupAlreadyRunningError",
             "backup.corrupt": "#/components/schemas/BackupCorruptError",
             "backup.registry-files-too-large": "#/components/schemas/BackupRegistryFilesTooLargeError",
@@ -2759,6 +2801,9 @@
         "oneOf": [
           {
             "$ref": "#/components/schemas/AccessCollectionUnitCapError"
+          },
+          {
+            "$ref": "#/components/schemas/AccessGrantOutOfPurposeError"
           },
           {
             "$ref": "#/components/schemas/BackupAlreadyRunningError"
@@ -2865,6 +2910,7 @@
         "enum": [
           "access.collection-unit-cap",
           "access.denied",
+          "access.grant-out-of-purpose",
           "access.ip-not-allowed",
           "access.last-site-administrator",
           "access.no-action",
@@ -3081,6 +3127,7 @@
           "principal.break-glass-notice-unavailable",
           "principal.break-glass-password",
           "principal.disabled",
+          "principal.housekeeping",
           "principal.invalid",
           "principal.managed-by-directory",
           "principal.no-working-break-glass",

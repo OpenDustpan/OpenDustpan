@@ -17,6 +17,9 @@ const (
 	PrincipalBreakGlassPassword = "principal.break-glass-password"
 	// PrincipalDisabled means that the principal is disabled, so the request cannot change it.
 	PrincipalDisabled = "principal.disabled"
+	// PrincipalHousekeeping means that a credential, a session, an access token or a trust rule names a housekeeping
+	// principal, which acts only in the process of the server.
+	PrincipalHousekeeping = "principal.housekeeping"
 	// PrincipalInvalid means that the principal or the group is not valid.
 	PrincipalInvalid = "principal.invalid"
 	// PrincipalNoWorkingBreakGlass means that the change leaves too few working break-glass accounts.
@@ -95,6 +98,11 @@ func principalSpecs() []Spec {
 		{
 			Code:    PrincipalRemovalAlertUnrecorded,
 			Meaning: "the removal alert and the audit entry of its failure could not be written, so the sign-in was refused",
+			Args:    nil,
+		},
+		{
+			Code:    PrincipalHousekeeping,
+			Meaning: "a credential, a session, an access token or a trust rule names a housekeeping principal",
 			Args:    nil,
 		},
 		{Code: PrincipalReservedSubject, Meaning: "the subject is one that the server reserves", Args: nil},
