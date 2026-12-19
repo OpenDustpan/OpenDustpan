@@ -333,7 +333,7 @@ func (h *Handler) unlockWorkspace(
 	)
 	if err != nil {
 		if errors.Is(err, workspace.ErrLockTokenMismatch) {
-			h.recordUnlockDenied(r, p, obj)
+			h.recordLockBindingDenied(r, p, obj)
 		}
 
 		if errors.Is(err, workspace.ErrLockedByOther) {
@@ -350,11 +350,11 @@ func (h *Handler) unlockWorkspace(
 	h.writeWorkspace(ctx, w, http.StatusOK, p, unlocked)
 }
 
-// recordUnlockDenied writes the denied entry of an unlock by a token that did
-// not take the lock. A failed audit write is logged and counted by the
-// recorder, and the call stays refused. The caller reads the refusal as a
-// lock conflict and can run force-unlock.
-func (h *Handler) recordUnlockDenied(r *http.Request, p identity.Principal, obj identity.Object) {
+// recordLockBindingDenied writes the denied entry of an unlock or a state
+// write by a token or a job that did not take the lock. A failed audit write
+// is logged and counted by the recorder, and the call stays refused. The
+// caller reads the refusal as a lock conflict and can run force-unlock.
+func (h *Handler) recordLockBindingDenied(r *http.Request, p identity.Principal, obj identity.Object) {
 	h.guard.Record(r.Context(), r, p, refusal.Denial{
 		Action: identity.ActionUnitWrite, Object: obj, Reason: "the lock was taken with another token or job",
 		ReasonWithin: nil, Window: 0,
