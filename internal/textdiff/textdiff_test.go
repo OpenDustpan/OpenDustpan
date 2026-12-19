@@ -1,6 +1,7 @@
 package textdiff_test
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -88,6 +89,33 @@ func TestLinesBounded(t *testing.T) {
 	if len(lines) != 2*textdiff.MaxEdits || lines[0].Op != textdiff.Remove ||
 		lines[len(lines)-1].Op != textdiff.Add {
 		t.Errorf("bounded diff has %d lines, want %d removed then added", len(lines), 2*textdiff.MaxEdits)
+	}
+}
+
+// TestLinesBoundedKeepsNoLine proves the bound alone: each other line is in
+// both texts, so the shortest script keeps them, but it has more than
+// MaxEdits edits, so Lines answers each old line removed and each new line
+// added, with no kept line.
+func TestLinesBoundedKeepsNoLine(t *testing.T) {
+	t.Parallel()
+
+	var a, b strings.Builder
+
+	pairs := textdiff.MaxEdits/2 + 1
+	for i := range pairs {
+		a.WriteString("same\nold" + strconv.Itoa(i) + "\n")
+		b.WriteString("same\nnew" + strconv.Itoa(i) + "\n")
+	}
+
+	lines := textdiff.Lines(a.String(), b.String())
+	if len(lines) != 4*pairs {
+		t.Fatalf("bounded diff has %d lines, want %d", len(lines), 4*pairs)
+	}
+
+	for i, l := range lines {
+		if l.Op == textdiff.Keep {
+			t.Fatalf("line %d is kept, want no kept line above the bound", i)
+		}
 	}
 }
 
