@@ -275,7 +275,11 @@ Each job has the form of [the job document](#the-job-document).
 | `pageSize` | The largest number of jobs on the page, from 1 to 200. The default is 50 |
 | `pageToken` | The `nextPageToken` of the page before, for the same query |
 
-The answer is `{"jobs": [...], "nextPageToken": "..."}`. The field `nextPageToken`
+The answer is `{"jobs": [...], "damaged": N, "damagedJobs": {"rows": [...]}, "nextPageToken": "..."}`.
+The list `damagedJobs.rows` holds the stored rows that the page read and that the server
+cannot read, for the units that the caller may list. Each entry has `id`, `reason`,
+`state` and `unit`. The field `damaged` is the number of these entries. See
+[damaged jobs](../guides/jobs.md#damaged-jobs). The field `nextPageToken`
 is not in the answer of the last page. The token is opaque: the server seals its cursor, so a token never names a job. A token works for the query that made it. A
 token that was changed, or that another query made, gets 400 with the code
 `request.page-token-invalid`. A value that is not valid gets 400 with the code

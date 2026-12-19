@@ -172,7 +172,7 @@ func testRestoreEndAuditEntries(t *testing.T, newStore RestoreFactory) {
 		id := r.start(t, a, false, false)
 		aDone := runAsync(t, a, gate)
 		<-aDone
-		waitReached(t, gate, aDone)
+		r.waitReached(t, gate, aDone)
 		r.driveToEnd(t, b, id)
 
 		endAuditWant{outcome: audit.OutcomeSuccess, has: "(access tables replaced", hasNot: ""}.check(
