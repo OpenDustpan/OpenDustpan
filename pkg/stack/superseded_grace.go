@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/blob"
-	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // SettingSupersededGraceMinutes is the key of the installation setting that
@@ -44,33 +43,15 @@ func ParseSupersededGrace(value string) (time.Duration, error) {
 	return time.Duration(minutes) * time.Minute, nil
 }
 
-// SupersededGraceDeclarations returns the declaration of the grace period
-// for the settings resource of the installation. The database layer holds it,
-// and the sweep reads it at each run. A shorter period is weaker: a reader of
-// an old checkpoint has less time before its blob goes.
-func SupersededGraceDeclarations() []setting.Declaration {
-	return []setting.Declaration{
-		{
-			Key: SettingSupersededGraceMinutes, Level: setting.LevelInstallation, Kind: setting.KindInt,
-			Default: strconv.Itoa(DefaultSupersededGraceMinutes), Secret: false, Database: true,
-			StaticCredentialHost: false, Apply: setting.ApplyLive,
-			Check: func(value string) error {
-				_, err := ParseSupersededGrace(value)
+// SupersededGraceReducesSecurity reports whether a change of the grace
+// setting from old to next is weaker: a shorter period gives a reader of an
+// old checkpoint less time before its blob goes. A value that does not parse
+// counts as weaker.
+func SupersededGraceReducesSecurity(old, next string) bool {
+	o, oErr := ParseSupersededGrace(old)
+	n, nErr := ParseSupersededGrace(next)
 
-				return err
-			},
-			ReducesSecurity: func(old, next string) bool {
-				o, oErr := ParseSupersededGrace(old)
-				n, nErr := ParseSupersededGrace(next)
-
-				return oErr != nil || nErr != nil || n < o
-			},
-			Doc: fmt.Sprintf("The minutes that a checkpoint blob that a later save replaced stays before the "+
-				"sweep deletes it: %d to %d. The sweep reads the value at each run, about every 15 minutes.",
-				MinSupersededGraceMinutes, MaxSupersededGraceMinutes),
-			Limit: 0,
-		},
-	}
+	return oErr != nil || nErr != nil || n < o
 }
 
 // supersededGrace returns the grace period of the next sweep run: the value

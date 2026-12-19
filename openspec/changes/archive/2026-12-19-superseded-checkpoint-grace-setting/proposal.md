@@ -19,7 +19,7 @@ User path:
 
 ## What Changes
 
-- `pkg/stack` declares the installation setting `stack.supersededGraceMinutes`: an integer from 60 (the floor, `blob.UnnamedGracePeriod`) to 10080 (7 days), default 60, database layer, applied live. A shorter period counts as a change that reduces security.
+- `pkg/stack` gives the key `stack.supersededGraceMinutes`, its bounds (60, the floor `blob.UnnamedGracePeriod`, to 10080, 7 days), its parse and its reduces-security rule (a shorter period is weaker). `pkg/dustpan` declares the installation setting with them: default 60, database layer, applied live. The declaration stays out of `pkg/stack`, because the launcher links `pkg/stack` and must not link `pkg/setting` (`TestLinkedInternalPackages` of `pkg/launcher`).
 - `stack.UpdatesConfig.SupersededGrace` reads the grace at each run of the sweep. `pkg/dustpan` reads it from the settings service; with no settings service the default applies, which is the value that the API shows.
 - The sweep refuses a grace that it cannot read, and a grace outside the bounds, before it reads a mark: it deletes nothing and returns the error. The bounds check is a defense-in-depth layer next to the check of the setting write.
 - The server declares the setting itself, next to `decisionRecords.retentionHours`.

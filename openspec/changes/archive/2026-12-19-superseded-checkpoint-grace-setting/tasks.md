@@ -1,6 +1,6 @@
 ## 1. Setting
 
-- [x] 1.1 Declare `stack.supersededGraceMinutes` (60 to 10080, default 60, live) with its parse, check and reduces-security rule, and a hostile table.
+- [x] 1.1 Give the key, the bounds, the parse and the reduces-security rule in `pkg/stack`, and declare `stack.supersededGraceMinutes` (60 to 10080, default 60, live) in `pkg/dustpan`, with a hostile table for each layer.
 - [x] 1.2 Register it in the settings of the server.
 
 ## 2. Sweep

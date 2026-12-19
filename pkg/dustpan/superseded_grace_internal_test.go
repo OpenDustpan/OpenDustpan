@@ -32,7 +32,7 @@ func (s graceStore) Load(context.Context, setting.Scope) (setting.Stored, error)
 func graceService(t *testing.T, store setting.Store) *setting.Service {
 	t.Helper()
 
-	registry, err := setting.NewRegistry(stack.SupersededGraceDeclarations())
+	registry, err := setting.NewRegistry([]setting.Declaration{supersededGraceDeclaration()})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
 	}
@@ -92,5 +92,26 @@ func TestSupersededGraceOfReadsTheSetting(t *testing.T) {
 		if err != nil || got != tc.want {
 			t.Errorf("reader with %s = %s, %v; want %s", tc.name, got, err, tc.want)
 		}
+	}
+}
+
+// TestSupersededGraceDeclarationRefusesHostileValues sends hostile values
+// straight to the check of the declaration, the layer of the settings write.
+func TestSupersededGraceDeclarationRefusesHostileValues(t *testing.T) {
+	t.Parallel()
+
+	d := supersededGraceDeclaration()
+	if d.Default != "60" || !d.Database || d.Apply != setting.ApplyLive || d.ReducesSecurity == nil {
+		t.Fatalf("declaration = %+v, want the default 60, live, in the database layer, with a security rule", d)
+	}
+
+	for _, value := range []string{"", "0", "59", "10081", "60.0", "6e1", " 60", "+60", "060", "abc", "60\n"} {
+		if err := d.Check(value); !errors.Is(err, stack.ErrSupersededGrace) {
+			t.Errorf("Check(%q) = %v, want ErrSupersededGrace", value, err)
+		}
+	}
+
+	if err := d.Check("180"); err != nil {
+		t.Errorf("Check(180) = %v, want nil", err)
 	}
 }

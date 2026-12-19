@@ -5179,7 +5179,7 @@ func pkg/stack.RunningUpdateConflict(id string) error
 func pkg/stack.SecretCiphertextOf(ctx context.Context, deployment []byte, path string) ([]byte, []string, error)
 func pkg/stack.SecretsProvider(deployment []byte) string
 func pkg/stack.StateID(id pkg/stack.ID, version int64) string
-func pkg/stack.SupersededGraceDeclarations() []pkg/setting.Declaration
+func pkg/stack.SupersededGraceReducesSecurity(old string, next string) bool
 func pkg/stack.TagChanges(old map[string]string, next map[string]string) []pkg/audit.Change
 func pkg/stack.TooLargeMessage(err error) (string, bool)
 func pkg/stack.UpdateItem(ns pkg/namespace.Name, stackID pkg/stack.ID, id pkg/stack.UpdateID) (pkg/secret.ItemRef, error)

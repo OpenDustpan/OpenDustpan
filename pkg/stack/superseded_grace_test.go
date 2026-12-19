@@ -24,22 +24,13 @@ func hostileGraceValues() []string {
 }
 
 // TestParseSupersededGraceRefusesHostileValues sends each hostile value
-// straight to the parse and to the check of the declaration.
+// straight to the parse.
 func TestParseSupersededGraceRefusesHostileValues(t *testing.T) {
 	t.Parallel()
-
-	decls := stack.SupersededGraceDeclarations()
-	if len(decls) != 1 || decls[0].Check == nil {
-		t.Fatalf("declarations = %+v, want one with a check", decls)
-	}
 
 	for _, value := range hostileGraceValues() {
 		if _, err := stack.ParseSupersededGrace(value); !errors.Is(err, stack.ErrSupersededGrace) {
 			t.Errorf("ParseSupersededGrace(%q) = %v, want ErrSupersededGrace", value, err)
-		}
-
-		if err := decls[0].Check(value); !errors.Is(err, stack.ErrSupersededGrace) {
-			t.Errorf("Check(%q) = %v, want ErrSupersededGrace", value, err)
 		}
 	}
 
@@ -51,11 +42,6 @@ func TestParseSupersededGraceRefusesHostileValues(t *testing.T) {
 			t.Errorf("ParseSupersededGrace(%d) = %s, %v; want %s", minutes, got, err, want)
 		}
 	}
-
-	if decls[0].Default != strconv.Itoa(stack.DefaultSupersededGraceMinutes) || !decls[0].Database {
-		t.Errorf("declaration = %+v, want the default %d in the database layer", decls[0],
-			stack.DefaultSupersededGraceMinutes)
-	}
 }
 
 // TestSupersededGraceShorterReducesSecurity checks that a shorter grace, or
@@ -63,7 +49,7 @@ func TestParseSupersededGraceRefusesHostileValues(t *testing.T) {
 func TestSupersededGraceShorterReducesSecurity(t *testing.T) {
 	t.Parallel()
 
-	reduces := stack.SupersededGraceDeclarations()[0].ReducesSecurity
+	reduces := stack.SupersededGraceReducesSecurity
 
 	for _, tc := range []struct {
 		old, next string
