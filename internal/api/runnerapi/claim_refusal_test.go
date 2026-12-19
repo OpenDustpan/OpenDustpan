@@ -359,7 +359,7 @@ func TestReleaseClaimFailsWhenTheReleasedEntryFails(t *testing.T) {
 	re := newRefusalEnv(t)
 	re.aud.setFail(true)
 
-	status, body := re.release(protocol.ReleaseRequest{Reason: "image pull failed", ExitCode: nil})
+	status, body := re.release(protocol.ReleaseRequest{Reason: "image pull failed", ExitCode: nil, Refusal: ""})
 	if status < http.StatusInternalServerError {
 		t.Fatalf("release = %d %s, want an error answer", status, body)
 	}
