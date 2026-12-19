@@ -119,6 +119,7 @@ type DurableClaimer struct {
 	applyGate  ApplyClaimGate
 	// denialAudit receives the audit entry of a denied apply.
 	denialAudit DenialAuditor
+	giveBacks   *giveBackAudit
 	observer    ClaimObserver
 	pollSkipped func(int64)
 	now         func() time.Time
@@ -196,8 +197,17 @@ func NewClaimer(
 	jobs Store, operations durable.Store, namespaces NamespaceReader, gates GateGuard, opts ...ClaimerOption,
 ) *DurableClaimer {
 	c := &DurableClaimer{
-		jobs: jobs, operations: operations, namespaces: namespaces, gates: gates, applyGate: nil, denialAudit: nil,
-		now: time.Now, observer: NoopClaimObserver{}, pollSkipped: nil, log: slog.New(slog.DiscardHandler),
+		jobs:        jobs,
+		operations:  operations,
+		namespaces:  namespaces,
+		gates:       gates,
+		applyGate:   nil,
+		denialAudit: nil,
+		giveBacks:   nil,
+		now:         time.Now,
+		observer:    NoopClaimObserver{},
+		pollSkipped: nil,
+		log:         slog.New(slog.DiscardHandler),
 	}
 
 	for _, o := range opts {
@@ -768,7 +778,12 @@ func (c *DurableClaimer) claimOnce(
 	}
 
 	if err != nil {
-		return none, false, c.giveBack(ctx, op.Claim, err)
+		// The give-back comes first, so a slow audit store never holds the
+		// lease of the phase.
+		given := c.giveBack(ctx, op.Claim, err)
+		c.auditGiveBack(ctx, id, GiveBackJobUnread)
+
+		return none, false, given
 	}
 
 	if j.Current != phase || phase >= len(j.Phases) || j.Phases[phase].Operation != string(op.ID) {
@@ -803,7 +818,10 @@ func (c *DurableClaimer) claimOnce(
 	if err != nil {
 		// The guard could not read the gates. No claim runs without a read, and
 		// the phase stays unclaimed, so that a later poll reads the gates again.
-		return none, false, c.giveBack(ctx, op.Claim, err)
+		given := c.giveBack(ctx, op.Claim, err)
+		c.auditGiveBack(ctx, j.ID, GiveBackGatesUnread)
+
+		return none, false, given
 	}
 
 	if refused {
@@ -1054,7 +1072,10 @@ func (c *DurableClaimer) endOperation(ctx context.Context, claim durable.Claim, 
 // names it.
 func (c *DurableClaimer) giveBackOrEnd(ctx context.Context, j *Job, claim durable.Claim, cause error) error {
 	if !errors.Is(cause, namespace.ErrNotFound) {
-		return c.giveBack(ctx, claim, cause)
+		given := c.giveBack(ctx, claim, cause)
+		c.auditGiveBack(ctx, j.ID, GiveBackFenceUnread)
+
+		return given
 	}
 
 	c.log.WarnContext(ctx, "the phase ends failed: the namespace of the job does not exist",
@@ -1062,6 +1083,17 @@ func (c *DurableClaimer) giveBackOrEnd(ctx context.Context, j *Job, claim durabl
 		slog.String("operation", string(claim.Operation)), slog.String("reason", ReasonNamespaceMissing))
 
 	return c.endOperation(ctx, claim, ReasonNamespaceMissing)
+}
+
+// auditGiveBack writes, through the denial limiter, the denied audit entry of
+// a give-back on the read error with code. It does nothing for a claimer that
+// has no give-back auditor, and it never changes the give-back.
+func (c *DurableClaimer) auditGiveBack(ctx context.Context, id ID, code string) {
+	if c.giveBacks == nil {
+		return
+	}
+
+	c.giveBacks.record(ctx, c.now(), id, code)
 }
 
 // giveBack gives back the claim of an operation that the claimer cannot run
