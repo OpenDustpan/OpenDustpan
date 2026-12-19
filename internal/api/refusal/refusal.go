@@ -102,6 +102,8 @@ type Recorder struct {
 	onFailure  func()
 	limiter    *denylimit.Limiter
 	surface    string
+	pause      *backoff
+	now        func() time.Time
 }
 
 // Denial is what a refusal was about: the action, the object and the reason.
@@ -159,6 +161,16 @@ func (r *Recorder) WithLimiter(l *denylimit.Limiter) *Recorder {
 	return r
 }
 
+// WithClock sets the time source of the back-off of r and returns r. The
+// default is time.Now. A nil clock keeps the default.
+func (r *Recorder) WithClock(now func() time.Time) *Recorder {
+	if now != nil {
+		r.now = now
+	}
+
+	return r
+}
+
 // WithSurface names the adapter of r and returns r. The name is part of the
 // key of the limiter, so the refusals of two adapters of one tool (the
 // TFE-compatible API and the OpenTofu HTTP backend) in one window write one
@@ -192,6 +204,8 @@ func New(
 		logger:     logger,
 		onFailure:  onFailure,
 		surface:    "",
+		pause:      new(backoff),
+		now:        time.Now,
 		limiter: denylimit.New(
 			denylimit.Config{Window: 0, MaxKeys: 0, MaxFlush: 0, Now: nil, MaxKeysPerPrincipal: 0},
 		),
@@ -413,7 +427,7 @@ func clientNetwork(addr string) string {
 // context that has a short timeout. Flush returns after the writes ended or
 // ctx is done.
 func (r *Recorder) Flush(ctx context.Context) {
-	r.writeAll(ctx, flushEntries(r.limiter.Drain()))
+	r.writeAll(ctx, r.limiter.Drain())
 }
 
 // limiterKey returns the key of the limiter for one refusal.
@@ -444,19 +458,22 @@ func (r *Recorder) flushAfter(ctx context.Context, pending []denylimit.Pending) 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 	defer cancel()
 
-	r.writeAll(ctx, flushEntries(pending))
+	r.writeAll(ctx, pending)
 }
 
-// writeAll appends each entry, and stops when ctx is done.
-func (r *Recorder) writeAll(ctx context.Context, entries []audit.Entry) {
-	for i := range entries {
-		if ctx.Err() != nil {
+// writeAll appends the entry of each count. It stops at the first count that it cannot write, because ctx is
+// done, a pause is on, or the append failed, and gives that count and the rest
+// back to the limiter, which returns them in a later flush. The limiter is
+// shared by the recorders of all adapters, so a count of a paused recorder is
+// not lost when that recorder gets no further refusal, and the flush at
+// shutdown still writes it.
+func (r *Recorder) writeAll(ctx context.Context, pending []denylimit.Pending) {
+	for i := range pending {
+		if ctx.Err() != nil || !r.write(ctx, flushEntry(pending[i])) {
+			r.limiter.Hold(pending[i:])
+
 			return
 		}
-
-		// A failed append is logged and counted by write. The flush has no
-		// decision of the limiter to give back.
-		r.write(ctx, entries[i])
 	}
 }
 
@@ -503,13 +520,13 @@ func (r *Recorder) writeTarget(ctx context.Context, t target, entry audit.Entry)
 	case t.unknown:
 		return r.write(ctx, unknownEntry(entry))
 	case t.ns != nil:
-		if _, err := r.store.Append(ctx, t.ns.Fence(), entry); err != nil {
-			r.fail(ctx, fmt.Errorf("append entry: %w", err))
+		return r.guarded(ctx, func() error {
+			if _, err := r.store.Append(ctx, t.ns.Fence(), entry); err != nil {
+				return fmt.Errorf("append entry: %w", err)
+			}
 
-			return false
-		}
-
-		return true
+			return nil
+		})
 	default:
 		return r.write(ctx, entry)
 	}
@@ -528,22 +545,55 @@ func unknownEntry(entry audit.Entry) audit.Entry {
 // write appends entry in its scope, and logs and counts a failure. It reports
 // whether the append worked.
 func (r *Recorder) write(ctx context.Context, entry audit.Entry) bool {
-	if err := r.append(ctx, entry); err != nil {
-		r.fail(ctx, err)
+	return r.guarded(ctx, func() error { return r.append(ctx, entry) })
+}
+
+// guarded runs one append of the Recorder inside the back-off, and reports
+// whether it worked. Each append of the Recorder goes through it, so no path
+// reaches the store during a pause.
+func (r *Recorder) guarded(ctx context.Context, do func() error) bool {
+	// A store that kept failing gets no append during a pause. The caller
+	// treats the refusal as a failed append, so the limiter keeps its count.
+	admit := r.pause.allow(r.now())
+	if admit == admitNone {
+		return false
+	}
+
+	if err := do(); err != nil {
+		r.fail(ctx, err, admit == admitProbe)
 
 		return false
 	}
 
+	r.pause.succeeded()
+
 	return true
 }
 
-// fail logs and counts an append that failed.
-func (r *Recorder) fail(ctx context.Context, err error) {
-	faultlog.LogFault(ctx, r.logger, "audit append failed for a refused request", faultlog.Cause(err), "refusal.audit")
+// fail counts an append that failed, and starts or lengthens a pause after
+// failuresBeforePause failures in a row. A failure that starts a pause writes
+// the line of the pause in place of its own line, and a failure during a pause
+// or during its probe writes no line, so a pause writes one line. probe is true
+// for the probe of the end of a pause.
+func (r *Recorder) fail(ctx context.Context, err error, probe bool) {
+	pause, failures, line := r.pause.failed(r.now(), probe)
+
+	// A failure during a pause writes no line: the line of the pause is
+	// written. Any other answer writes the line of the failure.
+	if line == logPause {
+		r.logPause(ctx, pause, failures)
+	} else if line != logNone {
+		r.logFault(ctx, err)
+	}
 
 	if r.onFailure != nil {
 		r.onFailure()
 	}
+}
+
+// logFault writes the line of one failed append.
+func (r *Recorder) logFault(ctx context.Context, err error) {
+	faultlog.LogFault(ctx, r.logger, "audit append failed for a refused request", faultlog.Cause(err), "refusal.audit")
 }
 
 // append writes entry in its namespace, or in the installation scope. A
@@ -669,16 +719,6 @@ func routeOf(req *http.Request) string {
 	}
 
 	return Clean(req.Method+" "+req.URL.Path, maxRouteBytes)
-}
-
-// flushEntries returns the entries that carry the counts of pending.
-func flushEntries(pending []denylimit.Pending) []audit.Entry {
-	out := make([]audit.Entry, 0, len(pending))
-	for _, p := range pending {
-		out = append(out, flushEntry(p))
-	}
-
-	return out
 }
 
 // flushEntry returns the entry that carries the count of refusals of one key
