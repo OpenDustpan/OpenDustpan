@@ -99,9 +99,34 @@ func checkRenewalDuringSwap(t *testing.T, keepAccess bool) {
 // TestSlowRestoreSwapKeepsItsClaim proves that a swap that runs longer than
 // the lease keeps the claim of its restore and runs once. The runner renews
 // the claim while the swap transaction is open, as the restore runner does,
-// with a stop at the first renewal that fails.
+// with a stop at the first renewal that fails. The swap is held before the
+// renames, and after the first pass of the copy of the durable operations and
+// steps, before the lock of the control tables.
 func TestSlowRestoreSwapKeepsItsClaim(t *testing.T) {
 	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		set  func(s *Store, hold func(context.Context))
+	}{
+		{"before the renames", func(s *Store, hold func(context.Context)) { s.swapHook = hold }},
+		{"after the first pass of the copy", func(s *Store, hold func(context.Context)) {
+			s.swapBeforeLockHook = hold
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkSlowSwapKeepsClaim(t, tc.set)
+		})
+	}
+}
+
+// checkSlowSwapKeepsClaim holds the swap with the hook that set installs for
+// longer than the lease, runs the swap step with a runner, and checks that the
+// swap ran once in the attempt of the runner with no expiry.
+func checkSlowSwapKeepsClaim(t *testing.T, set func(s *Store, hold func(context.Context))) {
+	t.Helper()
 
 	s := openAt(t, membershipURL(t), "")
 	staged := storetest.StageRestoreArea(t, s)
@@ -114,14 +139,14 @@ func TestSlowRestoreSwapKeepsItsClaim(t *testing.T) {
 
 	var swaps atomic.Int32
 
-	s.swapHook = func(ctx context.Context) {
+	set(s, func(ctx context.Context) {
 		swaps.Add(1)
 
 		select {
 		case <-time.After(slowSwapHold):
 		case <-ctx.Done():
 		}
-	}
+	})
 
 	swap := func(ctx context.Context, sc durable.StepContext) ([]byte, error) {
 		_, applyErr := s.ApplyRestoreArea(ctx, sc.Fence, staged.Area, backup.PlainSwap(false))

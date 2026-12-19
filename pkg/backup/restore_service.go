@@ -841,6 +841,7 @@ func (s *RestoreService) auditEnded(ctx context.Context, op durable.Operation) {
 //nolint:gochecknoglobals // A frozen list of sentinels, like the table lists of this package.
 var storedRestoreSentinels = []error{
 	ErrCleanupDeferralLimit,
+	ErrSwapRollbackLimit,
 	ErrPreBackupForeign,
 	ErrManifestKindInvalid,
 	ErrDevStripIncomplete,

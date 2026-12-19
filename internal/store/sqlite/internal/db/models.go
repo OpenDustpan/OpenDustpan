@@ -1253,6 +1253,7 @@ type Restore struct {
 	AuditEvents        string
 	CleanupDeferrals   int64
 	CleanupWait        string
+	SwapTries          int64
 }
 
 type Role struct {

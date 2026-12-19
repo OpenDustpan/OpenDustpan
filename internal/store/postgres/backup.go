@@ -473,7 +473,7 @@ func pgRestoreColumns() []string {
 	return []string{
 		"id", pgColState, "backup_id", "pre_backup_id", "requested_by",
 		pgColStartedAtMs, pgColEndedAtMs, "error", "dev_report", "maintenance_entered", "audit_events",
-		"cleanup_deferrals", "cleanup_wait",
+		"cleanup_deferrals", "cleanup_wait", "swap_tries",
 	}
 }
 
