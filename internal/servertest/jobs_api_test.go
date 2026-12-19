@@ -2,6 +2,7 @@ package servertest_test
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -15,7 +16,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/gate/jobgate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -77,11 +80,17 @@ func approvalCaller(h *rtHarness, subject string) approvalCredentials {
 	return approvalCredentials{id: principal.ID, secret: token.Secret}
 }
 
-// The workspace created by this test belongs to no collection.
-type uncollectedWorkspace struct{}
+type workspaceMembership struct{ reader inventory.Reader }
 
-func (uncollectedWorkspace) Collection(context.Context, identity.Object) (collection.Name, error) {
-	return "", gate.ErrNotFound
+func (m workspaceMembership) Collection(ctx context.Context, unit identity.Object) (collection.Name, error) {
+	e, err := m.reader.GetUnit(ctx, unit.UnitID())
+	if err != nil {
+		return "", err
+	}
+	if e.Collection == "" {
+		return "", gate.ErrNotFound
+	}
+	return collection.ParseName(e.Collection)
 }
 
 // waitingRefresh seeds a job through the store because the public start
@@ -114,7 +123,7 @@ func waitingRefresh(h *rtHarness) string {
 	j.Spec.Executor, j.Spec.Operation = job.ExecutorRunner, job.OperationRefresh
 	j.Spec.LocationSource = job.LocationSourceRequest
 
-	decider, err := jobgate.New(jobgate.Config{Config: st, Members: uncollectedWorkspace{}})
+	decider, err := jobgate.New(jobgate.Config{Config: st, Members: workspaceMembership{reader: st}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,9 +159,11 @@ type namedPhase struct {
 }
 
 type namedGate struct {
-	Name   string   `json:"name"`
-	Users  []string `json:"users"`
-	Filled int      `json:"filled"`
+	Groups    []string `json:"groups"`
+	Approvals int      `json:"approvals"`
+	Name      string   `json:"name"`
+	Users     []string `json:"users"`
+	Filled    int      `json:"filled"`
 }
 
 type namedVerdict struct {
@@ -256,5 +267,266 @@ func checkApproveDenials(t *testing.T, h *rtHarness, want int) {
 
 	if got != want {
 		t.Fatalf("job:approve denials in the audit log = %d, want %d", got, want)
+	}
+}
+
+// TestSeveralRequirementsJobsAPI uses the same session before and after the
+// named user gets permission to approve. Only that user can fill the last slot.
+func TestSeveralRequirementsJobsAPI(t *testing.T) {
+	t.Parallel()
+	h := newRoundTripHarness(t, traceOff, dustpan.WithPublicURL(publicURL))
+	people, approver := requirementDefaults(h)
+	path := waitingRefresh(h)
+	checkApproveDenials(t, h, 0)
+
+	named := people[len(people)-1]
+	checkHiddenJob(h, named, path)
+	// The route checks namespace:read before it checks job:read.
+	reader := createJobObject(h, "roles", `{"name":"read-jobs","actions":["namespace:read","job:read"]}`)
+	grantJobRole(h, named.id, reader)
+
+	for i, person := range people {
+		checkRequirements(h, person.request(h, path, http.StatusOK), i)
+		if person.id == named.id {
+			checkReaderRefusal(h, person, path)
+			grantJobRole(h, person.id, approver)
+		}
+		checkRequirements(h, person.request(h, path+"/approvals", http.StatusCreated), i+1)
+		checkRequirements(h, person.request(h, path, http.StatusOK), i+1)
+	}
+	checkApproveDenials(t, h, 1)
+}
+
+type jobPerson struct {
+	id     string
+	secret session.Secret
+}
+
+func requirementDefaults(h *rtHarness) ([]jobPerson, string) {
+	h.t.Helper()
+	const ns = "/api/dustpan/v1/namespaces/acme"
+	h.createWorkspace("web")
+	h.call(http.MethodPost, ns+"/collections", `{"name":"payments"}`, http.StatusCreated)
+	h.call(
+		http.MethodPut,
+		"/api/inventory/unit-collection?unit=opentofu:acme/web",
+		`{"collection":"payments"}`,
+		http.StatusOK,
+	)
+	group := createJobObject(h, "groups", `{"name":"platform"}`)
+	approver := createJobObject(
+		h,
+		"roles",
+		`{"name":"approvers","actions":["namespace:read","job:read","job:approve"]}`,
+	)
+	first, second, release := newJobPerson(h, "alex"), newJobPerson(h, "sam"), newJobPerson(h, "release")
+	for _, id := range []string{first.id, second.id} {
+		grantJobRole(h, id, approver)
+		h.call(http.MethodPost, "/api/server/groups/"+group+"/members", `{"principalID":"`+id+`"}`, http.StatusCreated)
+	}
+	h.call(http.MethodPut, ns+"/approval-default", `{"count":2,"approvers":{"groups":["platform"]}}`, http.StatusOK)
+	h.call(
+		http.MethodPut,
+		ns+"/collections/payments/approval-default",
+		`{"count":1,"approvers":{"users":["release"]}}`,
+		http.StatusOK,
+	)
+	return []jobPerson{first, second, release}, approver
+}
+
+func createJobObject(h *rtHarness, kind, body string) string {
+	h.t.Helper()
+	var obj struct {
+		ID string `json:"id"`
+	}
+	h.decode(h.call(http.MethodPost, "/api/server/"+kind, body, http.StatusCreated), &obj)
+	if obj.ID == "" {
+		h.t.Fatalf("missing ID for %s", kind)
+	}
+	return obj.ID
+}
+
+func grantJobRole(h *rtHarness, id, role string) {
+	h.t.Helper()
+	h.call(http.MethodPost, "/api/server/namespaces/acme/grants",
+		`{"subject":"principal:`+id+`","role":"`+role+`"}`, http.StatusCreated)
+}
+
+func newJobPerson(h *rtHarness, subject string) jobPerson {
+	h.t.Helper()
+	id := createJobObject(h, "principals", `{"subject":"`+subject+`","kind":"person"}`)
+	sessions, err := session.NewSessions(
+		session.SessionsConfig{Store: h.cluster.Store(h.t, 0), Providers: nil, Inactivity: nil, Now: nil},
+	)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	now := sessions.Now()
+	entry := storetest.ServerChange(now, id)
+	entry.Action = "session:start"
+	_, secret, err := sessions.Start(h.t.Context(), entry, session.Start{
+		AuthTime:    now,
+		PrincipalID: id,
+		Provider:    "corp",
+		SourceIP:    "192.0.2.1",
+		UserAgent:   "test",
+		Generation:  0,
+		Stored:      false,
+		Alert:       nil,
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return jobPerson{id: id, secret: secret}
+}
+
+func (p jobPerson) request(h *rtHarness, path string, want int) string {
+	h.t.Helper()
+	method, body := http.MethodGet, ""
+	if strings.HasSuffix(path, "/approvals") {
+		method, body = http.MethodPost, `{"verdict":"approve"}`
+	}
+	req, err := http.NewRequestWithContext(h.t.Context(), method, h.cluster.URL(0)+path, strings.NewReader(body))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	req.Header.Set("Cookie", "__Host-dustpan_session="+p.secret.Reveal())
+	req.Header.Set("X-Dustpan-Csrf", session.CSRFValue(p.secret))
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := h.client.Do(req)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	data, err := io.ReadAll(resp.Body)
+	if closeErr := resp.Body.Close(); err != nil || closeErr != nil {
+		h.t.Fatalf("read response: %v %v", err, closeErr)
+	}
+	answer := string(data)
+	p.checkResponse(h.t, resp, answer)
+	if resp.StatusCode != want {
+		h.t.Fatalf("%s job: status %d, want %d", method, resp.StatusCode, want)
+	}
+	return answer
+}
+
+func (p jobPerson) checkResponse(t *testing.T, resp *http.Response, answer string) {
+	t.Helper()
+	if resp.StatusCode >= 400 && (resp.Header.Get("ETag") != "" || resp.Header.Get("Location") != "") {
+		t.Fatal("job refusal returned success headers")
+	}
+	var headers strings.Builder
+	if err := resp.Header.Write(&headers); err != nil {
+		t.Fatal(err)
+	}
+	answer = headers.String() + answer
+	for _, private := range []string{p.secret.Reveal(), session.CSRFValue(p.secret), p.id} {
+		if strings.Contains(answer, private) {
+			t.Fatal("job exposed session or principal data")
+		}
+	}
+	if strings.Contains(strings.ToLower(answer), "userids") {
+		t.Fatal("job exposed user IDs")
+	}
+}
+
+func checkHiddenJob(h *rtHarness, p jobPerson, path string) {
+	h.t.Helper()
+	unknown := jobsRoute + "/" + ident.NewID(job.IDPrefix)
+	for _, suffix := range []string{"", "/approvals"} {
+		hidden := p.request(h, path+suffix, http.StatusNotFound)
+		missing := p.request(h, unknown+suffix, http.StatusNotFound)
+		if hidden != missing || strings.Contains(hidden, "platform") || strings.Contains(hidden, "release") {
+			h.t.Fatal("the response distinguishes an unreadable job from an unknown job")
+		}
+	}
+}
+
+func checkReaderRefusal(h *rtHarness, p jobPerson, path string) {
+	h.t.Helper()
+	st := h.cluster.Store(h.t, 0)
+	id := job.ID(strings.TrimPrefix(path, jobsRoute+"/"))
+	before, err := st.Jobs().Get(h.t.Context(), id)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	answer := p.request(h, path+"/approvals", http.StatusForbidden)
+	if !strings.Contains(answer, `"errorCode":"access.denied"`) || strings.Contains(answer, "phases") ||
+		strings.Contains(answer, "platform") ||
+		strings.Contains(answer, "release") {
+		h.t.Fatal("want access.denied without job data")
+	}
+	after, err := st.Jobs().Get(h.t.Context(), id)
+	if err != nil || after.Version != before.Version || after.State != job.StateAwaitingApproval ||
+		len(after.Phases) != 1 ||
+		len(after.Phases[0].Approvals) != 2 {
+		h.t.Fatalf("denied approval changed the job: %v", err)
+	}
+	checkRequirements(h, p.request(h, path, http.StatusOK), 2)
+	checkReaderAudit(h)
+}
+
+func checkReaderAudit(h *rtHarness) {
+	h.t.Helper()
+	st := h.cluster.Store(h.t, 0)
+	listing, err := st.List(h.t.Context(), "acme", audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	const reason = "denied by policy on POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/approvals"
+	count := 0
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if e.Action != string(job.ActionJobApprove) || e.Subject != "release" {
+			continue
+		}
+		count++
+		if e.Outcome != audit.OutcomeDenied || e.Namespace != "acme" || e.Object != "opentofu:acme/web" ||
+			e.Reason != reason || len(e.Changes) != 0 {
+			h.t.Fatal("wrong outcome, scope, reason or changes for the approval denial")
+		}
+	}
+	if count != 1 {
+		h.t.Fatalf("job:approve entries for release = %d, want one denial", count)
+	}
+}
+
+func checkRequirements(h *rtHarness, answer string, n int) {
+	h.t.Helper()
+	var doc namedJob
+	h.decode(answer, &doc)
+	if len(doc.Phases) != 1 || len(doc.Phases[0].Gates) != 2 || len(doc.Phases[0].Approvals) != n {
+		h.t.Fatalf("want two gates and %d approvals", n)
+	}
+	if n < 3 && doc.State != "awaiting-approval" || n == 3 && doc.State != "queued" && doc.State != "dispatched" {
+		h.t.Fatalf("state after %d approvals: %s", n, doc.State)
+	}
+	ns := string(gate.ScopedDefaultRequirement(gate.NamespaceScope("acme")))
+	col := string(gate.ScopedDefaultRequirement(gate.CollectionScope("acme", "payments")))
+	checkRequirementGates(h.t, doc.Phases[0].Gates, ns, col, n)
+	subjects := []string{"alex", "sam", "release"}
+	requirements := []string{ns, ns, col}
+	for i, a := range doc.Phases[0].Approvals {
+		if a.Subject != subjects[i] || !slices.Equal(a.For, []string{requirements[i]}) {
+			h.t.Fatalf("wrong subject or requirement for approval %d", i)
+		}
+	}
+}
+
+func checkRequirementGates(t *testing.T, gates []namedGate, ns, col string, n int) {
+	t.Helper()
+	group, user := gates[0], gates[1]
+	if group.Name != ns {
+		group, user = user, group
+	}
+	if group.Name != ns || group.Approvals != 2 || group.Filled != min(n, 2) ||
+		!slices.Equal(group.Groups, []string{"platform"}) ||
+		len(group.Users) != 0 {
+		t.Fatalf("wrong namespace gate at approval count %d", n)
+	}
+	if user.Name != col || user.Approvals != 1 || user.Filled != max(0, n-2) ||
+		!slices.Equal(user.Users, []string{"release"}) ||
+		len(user.Groups) != 0 {
+		t.Fatalf("wrong collection gate at approval count %d", n)
 	}
 }

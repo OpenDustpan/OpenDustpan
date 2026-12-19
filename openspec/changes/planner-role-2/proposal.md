@@ -46,6 +46,9 @@ Depends on:
 - add-job-service-routes-start-1
 - job-service-unit-settings-pool
 - open-profile-serve-open-sessions
+- change-order-core-api (task 1.6: no `changeorder:*` action exists on main)
+- a stored display part of a plan and the plan upload of the launcher (task 1.5)
+- a real runner in the e2e suite (tasks 1.10 and 4.2: the runner e2e uses a fake runner)
 
 ## Usability
 
@@ -77,9 +80,11 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-none
+Open questions: none
 
 Questions considered and answered:
+
+- Is the secret rule of a plan job (ADR 212 decision 1, ADR 213 decision 2) on by default? No. ADR 353 (owner, 2026-11-07) changes ADR 213 decision 2 and says "Every control is a setting that a team turns on" (decision 1) and "Until a team turns a setting on, a unit behaves as it does on `main`" (decision 2). On main no plan job is masked. So the rule is an opt-in setting with a stored value and a record of who set it (decision 6). Its trusted source is the one of ADR 353 decision 4, item 1. Tasks 1.4, 1.11 and 2.4 build it as such.
 
 - What can a planner do and not do? ADR 212 decision 1 answers it: viewer plus unit:run-plan and job:read-plans; no apply, destroy, approve or secret read; plus changeorder:author by ADR 197 decision 3.
 - Do planner plan jobs get unit secrets? ADR 212 decision 1 answers it: only a commit on a protected branch opens unit secrets; an unreadable check fails closed to masked.
