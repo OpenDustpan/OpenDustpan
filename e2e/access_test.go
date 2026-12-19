@@ -238,6 +238,11 @@ func checkGroupBecomesProtected(ctx context.Context, t *testing.T, env *e2e.Env,
 		t.Fatal("the group with a sensitive grant on the installation is not protected, want true")
 	}
 
+	if by := protected.ProtectedBy; by == nil || by.GrantID != grant.ID || by.Action != "server:manage-access" ||
+		by.Object != "@server" || by.ActAs == nil || len(by.ActAs) != 0 {
+		t.Fatalf("cause of the protected flag = %+v, want grant %s with server:manage-access on @server", by, grant.ID)
+	}
+
 	principalCall(ctx, t, env, principalStep{
 		http.MethodDelete, "/api/server/grants/" + grant.ID, "", http.StatusNoContent,
 	}, nil)
@@ -249,6 +254,10 @@ func checkGroupBecomesProtected(ctx context.Context, t *testing.T, env *e2e.Env,
 
 	if groupProtected(t, revoked) {
 		t.Fatal("the group after the revoke of its sensitive grant is protected, want false")
+	}
+
+	if revoked.ProtectedBy != nil {
+		t.Fatalf("cause of the flag after the revoke = %+v, want null", revoked.ProtectedBy)
 	}
 }
 
