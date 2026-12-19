@@ -130,7 +130,7 @@ func TestStartPlanRequest(t *testing.T) {
 	actor := noActor()
 	actor.Principal = principal
 
-	for _, source := range []job.SourceKind{"", job.SourceSchedule, job.SourceForge} {
+	for _, source := range []job.SourceKind{""} {
 		jobs := newJobs(nil)
 
 		s, err := jobstarter.New(jobs, newUnits(nil))
@@ -202,6 +202,8 @@ func TestStartPlanErrors(t *testing.T) {
 	}{
 		{"an automatic follower", newJobs(nil), newUnits(errDown), automatic, trigger.ErrRunAs, 0},
 		{"a follower with a schedule source", newJobs(nil), newUnits(errDown), disguised, trigger.ErrRunAs, 0},
+		{"an automatic schedule start", newJobs(nil), newUnits(nil), plan(job.SourceSchedule), trigger.ErrRunAs, 0},
+		{"an automatic forge start", newJobs(nil), newUnits(nil), plan(job.SourceForge), trigger.ErrRunAs, 0},
 		{
 			"a trigger source with a schedule kind",
 			newJobs(nil),
@@ -262,8 +264,7 @@ func TestStartPlanErrors(t *testing.T) {
 }
 
 // TestStartPlanRequestFacts proves the facts of the request of a manual fire
-// reach the job request, for the audit entry of the start, and that a start
-// that no person makes carries none.
+// reach the job request, for the audit entry of the start.
 func TestStartPlanRequestFacts(t *testing.T) {
 	t.Parallel()
 
@@ -287,14 +288,5 @@ func TestStartPlanRequestFacts(t *testing.T) {
 	if got.Channel != "api" || got.SourceIP != "192.0.2.7" || got.UserAgent != "probe-agent" ||
 		got.RequestID != "req-1" {
 		t.Errorf("job request = %+v, want the facts of the request", got)
-	}
-
-	if _, err := s.StartPlan(t.Context(), noActor(), testUnit(), plan(job.SourceSchedule)); err != nil {
-		t.Fatalf("StartPlan = %v", err)
-	}
-
-	got = jobs.req
-	if got.Channel != "" || got.SourceIP != "" || got.UserAgent != "" || got.RequestID != "" {
-		t.Errorf("job request = %+v, want no facts for a start that no person makes", got)
 	}
 }
