@@ -49,13 +49,12 @@ func (s *Service) resolveReads(ctx context.Context, a *Actor, job readsJob) ([]I
 		return nil, s.refuseReads(ctx, a, job, audit.OutcomeFailure, err)
 	}
 
-	err = s.requireNewReads(ctx, a, job, targets)
-	if err != nil {
-		return nil, err
+	if openErr := s.requireNewReads(ctx, a, job, targets); openErr != nil {
+		return nil, openErr
 	}
 
-	if err = s.checkReadGraph(ctx, job, targets); err != nil {
-		return nil, s.refuseReads(ctx, a, job, audit.OutcomeFailure, err)
+	if graphErr := s.checkReadGraph(ctx, job, targets); graphErr != nil {
+		return nil, s.refuseReads(ctx, a, job, audit.OutcomeFailure, graphErr)
 	}
 
 	ids := make([]ID, 0, len(targets))
