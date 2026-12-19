@@ -659,6 +659,8 @@ func readActionOf(obj identity.Object) (identity.Action, bool) {
 		return identity.ActionCollectionRead, true
 	case obj.IsUnit():
 		return identity.ActionUnitRead, true
+	case obj.IsProfile(), obj.IsProfileFolder():
+		return identity.ActionProfileRead, true
 	case obj.IsPrincipal():
 		return identity.ActionServerReadPrincipals, true
 	default:
@@ -668,8 +670,9 @@ func readActionOf(obj identity.Object) (identity.Action, bool) {
 
 // objectText returns the object of an action for a refusal: "the
 // installation", "the caller", "namespace \"team\"", "principal
-// \"prn-x\"", "collection \"team/payments\"" and "unit
-// \"pulumi:team/web/prod\"".
+// \"prn-x\"", "collection \"team/payments\"", "unit
+// \"pulumi:team/web/prod\"", "profile \"profile/team/prf-x\"" and "profile
+// folder \"profile-folder/team/payments\"".
 func objectText(obj identity.Object) string {
 	switch {
 	case obj.IsServer():
@@ -682,6 +685,10 @@ func objectText(obj identity.Object) string {
 		return fmt.Sprintf("collection %q", obj.String())
 	case obj.IsUnit():
 		return fmt.Sprintf("unit %q", obj.String())
+	case obj.IsProfile():
+		return fmt.Sprintf("profile %q", obj.String())
+	case obj.IsProfileFolder():
+		return fmt.Sprintf("profile folder %q", obj.String())
 	default:
 		return fmt.Sprintf("namespace %q", obj.Namespace())
 	}

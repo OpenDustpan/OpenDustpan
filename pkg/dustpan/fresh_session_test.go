@@ -286,14 +286,7 @@ func seedConsoleAdmin(t *testing.T, st consoleBackend) {
 // needsConsole reports whether method on path is a change that needs a fresh
 // authentication.
 func needsConsole(method, path string) bool {
-	switch method {
-	case http.MethodPost:
-		return path == "/api/dustpan/v1/audit/chain"
-	case http.MethodPut, http.MethodDelete:
-		return len(path) > len("/ip-allowlist") && path[len(path)-len("/ip-allowlist"):] == "/ip-allowlist"
-	default:
-		return false
-	}
+	return method == http.MethodPost && path == "/api/dustpan/v1/audit/chain"
 }
 
 // authorize adds the credential to req: the console session of the server at

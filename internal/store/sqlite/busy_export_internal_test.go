@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/internal/stucktest"
 )
 
 // SetEnterWaitForTest sets the bound of the wait of an enter of maintenance
@@ -58,7 +59,7 @@ func HoldCheckedWriteForTest(t *testing.T, s *Store) func() {
 
 	select {
 	case <-entered:
-	case <-time.After(gateWait):
+	case <-time.After(stucktest.Limit):
 		t.Fatal("timed out waiting for the held write to run")
 	}
 

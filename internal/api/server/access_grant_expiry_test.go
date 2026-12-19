@@ -310,7 +310,7 @@ func TestReviewHistoryEndsAnExpiredGrantAtItsExpiry(t *testing.T) {
 	var doc expiryReviewDoc
 
 	to := strconv.FormatInt(at.Add(time.Hour).UnixMilli(), 10)
-	path := "/api/server/namespaces/acme/access-review?from=0&to=" + to
+	path := "/api/dustpan/v1/namespaces/acme/access-review?from=0&to=" + to
 	f.as(t, "alice", apiCall{http.MethodGet, path, "", http.StatusOK}, &doc)
 
 	for _, row := range doc.Grants {

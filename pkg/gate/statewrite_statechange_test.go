@@ -175,7 +175,7 @@ func TestStateFactsDifferByTool(t *testing.T) {
 		{"an OpenTofu rollback fills the state facts", rollbackWrite(t, okChange()), "opentofu", true},
 		{"a Pulumi write has no state change and fills nothing", gate.StateWrite{
 			Principal: principal("alice", false), Unit: pulumi, Operation: gate.OperationRollback,
-			Action: identity.ActionUnitWrite, Source: gate.SourceCLI, PlanLock: false, State: nil,
+			Action: identity.ActionUnitWrite, Source: gate.SourceCLI, PlanLock: false, State: nil, BreakGlass: "",
 		}, "pulumi", false},
 	}
 

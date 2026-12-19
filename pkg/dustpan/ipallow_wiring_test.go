@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 func TestIPAllowlistsNeedStore(t *testing.T) {
@@ -157,6 +158,7 @@ func newIPAllowlistServerWith(
 		dustpan.WithAuthenticator(authn),
 		dustpan.WithIPAllowlists(true),
 		dustpan.WithIPAllowlistStore(st),
+		dustpan.WithIdempotencyStore(st.Idempotency(testWrapper(t))),
 		dustpan.WithSettings(st.SettingStore(), access.SettingDeclarations(), nil),
 		dustpan.WithClock(func() time.Time { return time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC) }),
 	)
@@ -260,7 +262,10 @@ func seedIPNamespaceList(t *testing.T, st *sqlite.Store, nsName namespace.Name) 
 
 	fence := namespace.Fence{Namespace: nsName, FailoverVersion: 1}
 
-	if setErr := st.SetNamespaceList(ctx, nsName, list, fence, entry); setErr != nil {
+	setErr := storetest.SetIPAllowlist(ctx, st.SettingStore(), storetest.IPAllowlistChange{
+		Namespace: nsName, List: list, Fence: fence, Entry: entry,
+	})
+	if setErr != nil {
 		t.Fatalf("set list: %v", setErr)
 	}
 }

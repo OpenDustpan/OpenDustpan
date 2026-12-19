@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -105,5 +106,68 @@ func TestSignInFromBodyReadsTheFirstMediaType(t *testing.T) {
 				t.Fatalf("SignInFromBody with %q = %t, want %t", tc.types, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestSignInFromOriginRefusesAnotherSite sends each request of another site,
+// of the console and of a client that is not a browser to the check of a
+// sign-in step with no body. The media type does not count.
+func TestSignInFromOriginRefusesAnotherSite(t *testing.T) {
+	t.Parallel()
+
+	const (
+		evil  = "https://evil.example"
+		cross = "cross-site"
+	)
+
+	cases := []struct {
+		name    string
+		headers map[string]string
+		want    bool
+	}{
+		{"a foreign origin", map[string]string{"Origin": evil}, false},
+		{"the null origin", map[string]string{"Origin": "null"}, false},
+		{"an origin with another port", map[string]string{"Origin": consoleOrigin + ":8443"}, false},
+		{"marked cross-site", map[string]string{"Sec-Fetch-Site": cross}, false},
+		{"the console marked cross-site", map[string]string{"Origin": consoleOrigin, "Sec-Fetch-Site": cross}, false},
+		{"text/plain of another site", map[string]string{
+			"Content-Type": "text/plain", "Origin": evil, "Sec-Fetch-Site": cross,
+		}, false},
+		{"the console with no body", map[string]string{"Origin": consoleOrigin, "Sec-Fetch-Site": "same-origin"}, true},
+		{"the console with text/plain", map[string]string{"Content-Type": "text/plain", "Origin": consoleOrigin}, true},
+		{"a client that is not a browser", map[string]string{}, true},
+	}
+
+	var none session.Match
+
+	c := newChecker(t, &fakeSessions{err: nil, match: none, calls: 0})
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := request(t, http.MethodPost, "", tc.headers)
+			if got := c.SignInFromOrigin(r); got != tc.want {
+				t.Fatalf("SignInFromOrigin = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestSignInChecksOfANilCheckerRefuse proves that both sign-in checks fail
+// closed with no checker: a request that a checker passes is refused.
+func TestSignInChecksOfANilCheckerRefuse(t *testing.T) {
+	t.Parallel()
+
+	var c *sessionauth.Checker
+
+	headers := map[string]string{"Content-Type": "application/json", "Origin": consoleOrigin}
+
+	if c.SignInFromBody(request(t, http.MethodPost, "", headers)) {
+		t.Fatal("SignInFromBody of a nil checker = true, want false")
+	}
+
+	if c.SignInFromOrigin(request(t, http.MethodPost, "", headers)) {
+		t.Fatal("SignInFromOrigin of a nil checker = true, want false")
 	}
 }
