@@ -41,7 +41,7 @@ type lookupErrTx struct {
 }
 
 // PrincipalKind implements jobstore.Tx: the lookup fails.
-func (lookupErrTx) PrincipalKind(context.Context, string) (identity.Kind, bool, error) {
+func (lookupErrTx) PrincipalKind(context.Context, string, string) (identity.Kind, bool, error) {
 	return "", false, errPrincipalLookup
 }
 

@@ -2,6 +2,7 @@ package tfe_test
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -83,10 +84,11 @@ func newTwoTokenHandlerWithAudit(
 
 // TestDeclareBindsTheLockToTheTokenThatTookIt takes the lock with token A of
 // the subject, then declares from tokens of the same subject. Token A holds the
-// lock and meets no guard. Token B has its own access limit, so it meets the
-// guard and gets 403 gate.limited with no declare. A token with no ID, such as
-// a console session, is another token too. It fails when the lock stops
-// recording the token, or when the declare compares the subject only.
+// lock and meets no guard. Token B gets 409 with the lock conflict that
+// OpenTofu reads, one denied unit:write entry and no declare, before any guard
+// runs. A token with no ID, such as a console session, is another token too.
+// It fails when the lock stops recording the token, or when the declare
+// compares the subject only.
 func TestDeclareBindsTheLockToTheTokenThatTookIt(t *testing.T) {
 	t.Parallel()
 
@@ -99,8 +101,8 @@ func TestDeclareBindsTheLockToTheTokenThatTookIt(t *testing.T) {
 		wantGuard int
 	}{
 		{name: "the token that took the lock", token: "token-a", wantCode: http.StatusCreated, wantGuard: 0},
-		{name: "another token of the same subject", token: "token-b", wantCode: http.StatusForbidden, wantGuard: 1},
-		{name: "a caller with no token ID", token: "token-session", wantCode: http.StatusForbidden, wantGuard: 1},
+		{name: "another token of the same subject", token: "token-b", wantCode: http.StatusConflict, wantGuard: 0},
+		{name: "a caller with no token ID", token: "token-session", wantCode: http.StatusConflict, wantGuard: 0},
 	}
 
 	for _, tc := range tests {
@@ -109,21 +111,21 @@ func TestDeclareBindsTheLockToTheTokenThatTookIt(t *testing.T) {
 
 			ws := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: "tok-a", jobID: ""}
 			guard := newFakeGuard(limited.err)
+			entries := newTestAudit()
 
 			req := createStateRequest(t, "/api/v2/workspaces/ws-test123/state-versions", stateCreateBody(1, "{}"))
 			req.Header.Set("Authorization", "Bearer "+tc.token)
 
 			rec := httptest.NewRecorder()
-			newTwoTokenHandler(t, ws, guard).ServeHTTP(rec, req)
+			newTwoTokenHandlerWithAudit(t, ws, guard, entries).ServeHTTP(rec, req)
 
 			if rec.Code != tc.wantCode || len(guard.seen) != tc.wantGuard {
 				t.Fatalf("declare answers %d with %d checks, want %d and %d: %s",
 					rec.Code, len(guard.seen), tc.wantCode, tc.wantGuard, rec.Body)
 			}
 
-			if tc.wantCode == http.StatusForbidden &&
-				(!strings.Contains(rec.Body.String(), "gate.limited") || ws.count() != 0) {
-				t.Fatalf("body = %s with %d declares, want gate.limited and none", rec.Body, ws.count())
+			if tc.wantCode == http.StatusConflict {
+				checkBindingConflict(t, rec, entries, ws.count())
 			}
 		})
 	}
@@ -208,8 +210,8 @@ func (l lockTakingWorkspaces) GetByID(ctx context.Context, id workspace.ID) (wor
 
 // TestLockRouteStoresTheCallerToken takes the lock through the lock route with
 // token A, then declares with token A and with token B of the same subject.
-// Token A holds the lock and meets no guard. Token B meets the guard and gets
-// 403. It fails when the lock route stops passing the token of the caller to
+// Token A holds the lock and meets no guard. Token B gets 409 before any
+// guard runs. It fails when the lock route stops passing the token of the caller to
 // the workspace service.
 func TestLockRouteStoresTheCallerToken(t *testing.T) {
 	t.Parallel()
@@ -223,7 +225,7 @@ func TestLockRouteStoresTheCallerToken(t *testing.T) {
 		wantGuard int
 	}{
 		{name: "the token that took the lock", token: "token-a", wantCode: http.StatusCreated, wantGuard: 0},
-		{name: "another token of the same subject", token: "token-b", wantCode: http.StatusForbidden, wantGuard: 1},
+		{name: "another token of the same subject", token: "token-b", wantCode: http.StatusConflict, wantGuard: 0},
 	}
 
 	for _, tc := range tests {
@@ -275,11 +277,12 @@ func TestLockRouteStoresTheCallerToken(t *testing.T) {
 
 // TestDeclareBindsTheLockToTheJobThatTookIt holds locks that each name one
 // binding and declares from callers of one subject. A job token passes only
-// when the lock names its own job. Another job of the subject, an access
-// token, and a lock that names no job all meet the full guard: it refuses, and
-// the route answers 403 with one denied audit entry and no declare. It fails
-// when the holder check accepts an empty job ID, ignores the job ID, or stops
-// reading the token ID of an access token.
+// when the lock names its own job. Another job of the subject and an access
+// token under a bound lock get 409 with one denied audit entry and no declare,
+// before any guard runs. A lock that names no token and no job keeps the
+// subject rule: the caller meets the full guard, which refuses with 403. It
+// fails when the holder check accepts an empty job ID, ignores the job ID, or
+// stops reading the token ID of an access token.
 func TestDeclareBindsTheLockToTheJobThatTookIt(t *testing.T) {
 	t.Parallel()
 
@@ -299,15 +302,15 @@ func TestDeclareBindsTheLockToTheJobThatTookIt(t *testing.T) {
 		},
 		{
 			name: "another job of the same subject", tokenID: "", jobID: "job-a", caller: "token-job",
-			wantCode: http.StatusForbidden, wantGuard: 1,
+			wantCode: http.StatusConflict, wantGuard: 0,
 		},
 		{
 			name: "an access token under a job lock", tokenID: "", jobID: "job-a", caller: "token-a",
-			wantCode: http.StatusForbidden, wantGuard: 1,
+			wantCode: http.StatusConflict, wantGuard: 0,
 		},
 		{
 			name: "a job token under an access token lock", tokenID: "tok-a", jobID: "", caller: "token-job-a",
-			wantCode: http.StatusForbidden, wantGuard: 1,
+			wantCode: http.StatusConflict, wantGuard: 0,
 		},
 		{
 			name: "a job token under a lock with no binding", tokenID: "", jobID: "", caller: "token-job-a",
@@ -315,7 +318,7 @@ func TestDeclareBindsTheLockToTheJobThatTookIt(t *testing.T) {
 		},
 		{
 			name: "a session under a job lock", tokenID: "", jobID: "job-a", caller: "token-session",
-			wantCode: http.StatusForbidden, wantGuard: 1,
+			wantCode: http.StatusConflict, wantGuard: 0,
 		},
 	}
 
@@ -344,6 +347,12 @@ func TestDeclareBindsTheLockToTheJobThatTookIt(t *testing.T) {
 				return
 			}
 
+			if tc.wantCode == http.StatusConflict {
+				checkBindingConflict(t, rec, entries, ws.count())
+
+				return
+			}
+
 			denied := countDeniedEntries(entries)
 
 			if denied != 1 || ws.count() != 0 {
@@ -355,8 +364,8 @@ func TestDeclareBindsTheLockToTheJobThatTookIt(t *testing.T) {
 
 // TestLockRouteStoresTheCallerJob takes the lock through the lock route with a
 // job token of job A, then declares with job A and with job B of the same
-// subject. Job A holds the lock and meets no guard. Job B meets the guard and
-// gets 403. It fails when the lock route stops passing the job of the caller
+// subject. Job A holds the lock and meets no guard. Job B gets 409 before any
+// guard runs. It fails when the lock route stops passing the job of the caller
 // to the workspace service.
 func TestLockRouteStoresTheCallerJob(t *testing.T) {
 	t.Parallel()
@@ -370,7 +379,7 @@ func TestLockRouteStoresTheCallerJob(t *testing.T) {
 		wantGuard int
 	}{
 		{name: "the job that took the lock", token: "token-job-a", wantCode: http.StatusCreated, wantGuard: 0},
-		{name: "another job of the same subject", token: "token-job", wantCode: http.StatusForbidden, wantGuard: 1},
+		{name: "another job of the same subject", token: "token-job", wantCode: http.StatusConflict, wantGuard: 0},
 	}
 
 	for _, tc := range tests {
@@ -450,5 +459,336 @@ func TestDeclareRefusesALockOfAnotherSubject(t *testing.T) {
 					rec.Code, len(guard.seen), ws.count(), rec.Body)
 			}
 		})
+	}
+}
+
+// checkBindingConflict checks a declare that a bound lock of another token or
+// job refused: 409 with the lock conflict that go-tfe parses, one denied
+// unit:write entry with the reason of the binding, and no declare.
+func checkBindingConflict(t *testing.T, rec *httptest.ResponseRecorder, entries *testAudit, declares int) {
+	t.Helper()
+
+	if !strings.Contains(rec.Body.String(), "is locked by User tester") {
+		t.Fatalf("body = %s, want the lock conflict of the holder", rec.Body)
+	}
+
+	if declares != 0 {
+		t.Fatalf("declares = %d, want none", declares)
+	}
+
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+
+	var denied int
+
+	for i := range entries.entries {
+		e := entries.entries[i]
+		if e.Outcome == audit.OutcomeDenied && e.Action == string(identity.ActionUnitWrite) &&
+			strings.HasPrefix(e.Reason, "the lock was taken with another token or job") {
+			denied++
+		}
+	}
+
+	if denied != 1 || len(entries.entries) != 1 {
+		t.Fatalf("entries = %+v, want one denied unit:write entry of the binding", entries.entries)
+	}
+}
+
+// bindingServiceWorkspaces holds a lock of tester with the stored token
+// lockToken. Its declare keeps the token that the context names, and answers
+// err.
+type bindingServiceWorkspaces struct {
+	lockedByWorkspaces
+
+	mu     *sync.Mutex
+	tokens *[]string
+	err    error
+}
+
+func (b bindingServiceWorkspaces) BeginStateInCollection(
+	ctx context.Context, id workspace.ID, holder string, in workspace.NewState, auth workspace.Authority,
+) (workspace.PendingState, error) {
+	b.mu.Lock()
+	*b.tokens = append(*b.tokens, workspace.LockTokenFrom(ctx))
+	b.mu.Unlock()
+
+	if b.err != nil {
+		return workspace.PendingState{}, b.err
+	}
+
+	return b.lockedByWorkspaces.BeginStateInCollection(ctx, id, holder, in, auth)
+}
+
+// TestDeclarePassesTheTokenOfTheCaller proves that the handler names the
+// stored token of the caller to the workspace service, so the service checks
+// the binding of the lock again. It fails when the handler stops passing the
+// token: the service then sees a caller with no token and refuses the holder.
+func TestDeclarePassesTheTokenOfTheCaller(t *testing.T) {
+	t.Parallel()
+
+	tokens := []string{}
+	ws := bindingServiceWorkspaces{
+		writeCounter: newWriteCounter(), holder: "tester", tokenID: "tok-a", jobID: "",
+		mu: &sync.Mutex{}, tokens: &tokens, err: nil,
+	}
+
+	req := createStateRequest(t, "/api/v2/workspaces/ws-test123/state-versions", stateCreateBody(1, "{}"))
+	req.Header.Set("Authorization", "Bearer token-a")
+
+	rec := httptest.NewRecorder()
+	newTwoTokenHandler(t, ws, newFakeGuard(nil)).ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated || len(tokens) != 1 || tokens[0] != "tok-a" {
+		t.Fatalf("declare answers %d with tokens %q, want 201 and [tok-a]: %s", rec.Code, tokens, rec.Body)
+	}
+}
+
+// TestDeclareAuditsTheBindingRefusalOfTheService makes the workspace service
+// refuse a declare with ErrLockTokenMismatch while the handler sees the lock
+// of the caller, as when the lock changed between the two reads. The declare
+// answers 409 with the lock conflict and writes one denied unit:write entry.
+// It fails when the handler stops writing the entry of a refusal of the
+// service.
+func TestDeclareAuditsTheBindingRefusalOfTheService(t *testing.T) {
+	t.Parallel()
+
+	tokens := []string{}
+	ws := bindingServiceWorkspaces{
+		writeCounter: newWriteCounter(), holder: "tester", tokenID: "tok-a", jobID: "",
+		mu: &sync.Mutex{}, tokens: &tokens,
+		err: fmt.Errorf("new state for acme/web: %w", workspace.ErrLockTokenMismatch),
+	}
+	entries := newTestAudit()
+
+	req := createStateRequest(t, "/api/v2/workspaces/ws-test123/state-versions", stateCreateBody(1, "{}"))
+	req.Header.Set("Authorization", "Bearer token-a")
+
+	rec := httptest.NewRecorder()
+	newTwoTokenHandlerWithAudit(t, ws, newFakeGuard(nil), entries).ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "workspace is locked") {
+		t.Fatalf("declare answers %d, want 409 with the lock conflict: %s", rec.Code, rec.Body)
+	}
+
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+
+	denied := 0
+
+	for i := range entries.entries {
+		e := entries.entries[i]
+		if e.Outcome == audit.OutcomeDenied && e.Action == string(identity.ActionUnitWrite) &&
+			strings.HasPrefix(e.Reason, "the lock was taken with another token or job") {
+			denied++
+		}
+	}
+
+	if denied != 1 {
+		t.Fatalf("entries = %+v, want one denied unit:write entry of the binding", entries.entries)
+	}
+}
+
+// bindingRestoreWorkspaces holds a lock of tester that names the token
+// lockToken and the job lockJob. Its restore keeps the token that the context
+// names, and answers err, or the restore of the stub when err is nil.
+type bindingRestoreWorkspaces struct {
+	lockedByWorkspaces
+
+	mu     *sync.Mutex
+	tokens *[]string
+	err    error
+}
+
+func (b bindingRestoreWorkspaces) Restore(
+	ctx context.Context, id workspace.ID, from workspace.StateVersionID, by string, e audit.Entry,
+) (workspace.StateVersion, error) {
+	if err := b.restored(ctx); err != nil {
+		return workspace.StateVersion{}, err
+	}
+
+	return b.lockedByWorkspaces.Restore(ctx, id, from, by, e)
+}
+
+func (b bindingRestoreWorkspaces) RestoreExpecting(
+	ctx context.Context, id workspace.ID, from workspace.StateVersionID, by string, want workspace.ExpectedRestore,
+) (workspace.StateVersion, error) {
+	if err := b.restored(ctx); err != nil {
+		return workspace.StateVersion{}, err
+	}
+
+	return b.lockedByWorkspaces.RestoreExpecting(ctx, id, from, by, want)
+}
+
+func (b bindingRestoreWorkspaces) restored(ctx context.Context) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	*b.tokens = append(*b.tokens, workspace.LockTokenFrom(ctx))
+
+	return b.err
+}
+
+// TestRestoreUnderABoundLockNeedsItsTokenOrJob restores a state version
+// under a lock that names the token or the job that took it, from callers of
+// the same subject. The workspace service accepts each restore, so the
+// handler is the only check. Only that token or that job restores, and the
+// handler names the token to the service. Each other caller gets 409 with
+// the lock conflict, one denied unit:write entry, no guard check and no
+// restore. A lock that stores no token and no job keeps the subject rule. It
+// fails when the restore handler stops comparing the binding of the lock or
+// stops passing the token.
+func TestRestoreUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, lockToken, lockJob, caller string
+		refused                          bool
+	}{
+		{name: "the token that took the lock", lockToken: "tok-a", lockJob: "", caller: "token-a", refused: false},
+		{name: "another token of the subject", lockToken: "tok-a", lockJob: "", caller: "token-b", refused: true},
+		{name: "a caller with no token ID", lockToken: "tok-a", lockJob: "", caller: "token-session", refused: true},
+		{name: "the job that took the lock", lockToken: "", lockJob: "job-a", caller: "token-job-a", refused: false},
+		{name: "another job of the subject", lockToken: "", lockJob: "job-a", caller: "token-job", refused: true},
+		{name: "an access token under a job lock", lockToken: "", lockJob: "job-a", caller: "token-a", refused: true},
+		{name: "a lock with no binding", lockToken: "", lockJob: "", caller: "token-b", refused: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tokens := []string{}
+			ws := bindingRestoreWorkspaces{
+				writeCounter: newWriteCounter(), holder: "tester", tokenID: tc.lockToken, jobID: tc.lockJob,
+				mu: &sync.Mutex{}, tokens: &tokens, err: nil,
+			}
+			guard := newFakeGuard(nil)
+			entries := newTestAudit()
+
+			req := restoreRequest(t, "sv-test123")
+			req.Header.Set("Authorization", "Bearer "+tc.caller)
+
+			rec := httptest.NewRecorder()
+			newTwoTokenHandlerWithAudit(t, ws, guard, entries).ServeHTTP(rec, req)
+
+			if !tc.refused {
+				want := map[string]string{"token-a": "tok-a", "token-b": "tok-b", "token-job-a": ""}[tc.caller]
+				if rec.Code != http.StatusOK || len(tokens) != 1 || tokens[0] != want {
+					t.Fatalf(
+						"restore answers %d with tokens %q, want 200 and [%q]: %s",
+						rec.Code,
+						tokens,
+						want,
+						rec.Body,
+					)
+				}
+
+				return
+			}
+
+			if rec.Code != http.StatusConflict || len(tokens) != 0 || len(guard.seen) != 0 {
+				t.Fatalf("restore answers %d with %d restores and %d checks, want 409 and none: %s",
+					rec.Code, len(tokens), len(guard.seen), rec.Body)
+			}
+
+			checkBindingConflict(t, rec, entries, 0)
+		})
+	}
+}
+
+// TestRestoreAuditsTheBindingRefusalOfTheService makes the workspace service
+// refuse a restore with ErrLockTokenMismatch while the handler sees the lock
+// of the caller. The restore answers 409 and writes one denied unit:write
+// entry. It fails when the handler stops writing the entry of a refusal of
+// the service.
+func TestRestoreAuditsTheBindingRefusalOfTheService(t *testing.T) {
+	t.Parallel()
+
+	tokens := []string{}
+	ws := bindingRestoreWorkspaces{
+		writeCounter: newWriteCounter(), holder: "tester", tokenID: "tok-a", jobID: "",
+		mu: &sync.Mutex{}, tokens: &tokens,
+		err: fmt.Errorf("restore ws-test123: %w", workspace.ErrLockTokenMismatch),
+	}
+	entries := newTestAudit()
+
+	req := restoreRequest(t, "sv-test123")
+	req.Header.Set("Authorization", "Bearer token-a")
+
+	rec := httptest.NewRecorder()
+	newTwoTokenHandlerWithAudit(t, ws, newFakeGuard(nil), entries).ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("restore answers %d, want 409: %s", rec.Code, rec.Body)
+	}
+
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+
+	denied := 0
+
+	for i := range entries.entries {
+		e := entries.entries[i]
+		if e.Outcome == audit.OutcomeDenied && e.Action == string(identity.ActionUnitWrite) &&
+			strings.HasPrefix(e.Reason, "the lock was taken with another token or job") {
+			denied++
+		}
+	}
+
+	if denied != 1 {
+		t.Fatalf("entries = %+v, want one denied unit:write entry of the binding", entries.entries)
+	}
+}
+
+// failingSecondReadWorkspaces answers the first GetByID, which resolves the
+// unit of the restore route, and fails each later GetByID: the read of the
+// workspace for the binding check of the lock.
+type failingSecondReadWorkspaces struct {
+	bindingRestoreWorkspaces
+
+	reads *int
+}
+
+func (f failingSecondReadWorkspaces) GetByID(ctx context.Context, id workspace.ID) (workspace.Workspace, error) {
+	f.mu.Lock()
+	*f.reads++
+	n := *f.reads
+	f.mu.Unlock()
+
+	if n > 1 {
+		return workspace.Workspace{}, errStoreDown
+	}
+
+	return f.bindingRestoreWorkspaces.GetByID(ctx, id)
+}
+
+// TestRestoreFailsClosedWhenTheLockReadFails makes the read of the workspace
+// for the binding check fail. The restore is refused with no restore and no
+// guard check. It fails when the restore handler goes on after a failed read.
+func TestRestoreFailsClosedWhenTheLockReadFails(t *testing.T) {
+	t.Parallel()
+
+	tokens := []string{}
+	reads := 0
+	ws := failingSecondReadWorkspaces{
+		writeCounter: newWriteCounter(), holder: "tester", tokenID: "tok-a", jobID: "",
+		mu: &sync.Mutex{}, tokens: &tokens, err: nil,
+		reads: &reads,
+	}
+	guard := newFakeGuard(nil)
+
+	req := restoreRequest(t, "sv-test123")
+	req.Header.Set("Authorization", "Bearer token-b")
+
+	rec := httptest.NewRecorder()
+	newTwoTokenHandler(t, ws, guard).ServeHTTP(rec, req)
+
+	if rec.Code < http.StatusBadRequest || len(tokens) != 0 || len(guard.seen) != 0 {
+		t.Fatalf("restore answers %d with %d restores and %d checks, want an error and none: %s",
+			rec.Code, len(tokens), len(guard.seen), rec.Body)
+	}
+
+	if reads < 2 {
+		t.Fatalf("GetByID ran %d times, want the read of the binding check too", reads)
 	}
 }

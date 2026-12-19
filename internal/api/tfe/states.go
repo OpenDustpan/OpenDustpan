@@ -488,6 +488,12 @@ func (h *Handler) restoreStateVersion(
 		return
 	}
 
+	// A restore under a lock that another token or job of the same subject
+	// took is refused with 409 before the gates run, as a declare is.
+	if h.refuseRestoreLockOfOtherToken(w, r, p, obj, src.Workspace) {
+		return
+	}
+
 	expect, record, ok := h.guardRestore(w, r, p, obj, src)
 	if !ok {
 		return
@@ -495,9 +501,12 @@ func (h *Handler) restoreStateVersion(
 
 	want := workspace.ExpectedRestore{Current: expect, Entry: restoreEntry(r, p, obj, record)}
 
-	restored, err := h.restoreVersion(ctx, src.Workspace, from, p.Subject, want)
+	// The stored token of the caller lets the domain check the binding of
+	// the lock again.
+	restored, err := h.restoreVersion(lockCallerContext(ctx, p), src.Workspace, from, p.Subject, want)
 	if err != nil {
 		h.recordChangedRestore(r, p, obj, want.Current, err)
+		h.recordLockBindingRefusal(r, p, obj, err)
 
 		if errors.Is(err, workspace.ErrLockedByOther) {
 			holder := h.refusingHolder(ctx, src.Workspace, err)
@@ -540,6 +549,22 @@ func (h *Handler) restoreStateVersion(
 		Data: doc,
 		Meta: restoreMeta{Message: restoreMessage},
 	})
+}
+
+// refuseRestoreLockOfOtherToken reads the workspace id and answers as
+// refuseLockOfOtherToken does. It reports whether it answered: also when the
+// read fails, with the error of the read.
+func (h *Handler) refuseRestoreLockOfOtherToken(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, id workspace.ID,
+) bool {
+	ws, err := h.workspaces.GetByID(r.Context(), id)
+	if err != nil {
+		h.writeError(r.Context(), w, err)
+
+		return true
+	}
+
+	return h.refuseLockOfOtherToken(w, r, p, obj, ws)
 }
 
 // readCurrentOutputs serves GET
