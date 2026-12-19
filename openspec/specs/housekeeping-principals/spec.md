@@ -266,7 +266,6 @@ The server SHALL refuse to add a housekeeping principal to a group. A principal 
 #### Scenario: The data holds a membership of a housekeeping principal
 - **WHEN** a housekeeping principal calls the server and the store names a group of the principal
 - **THEN** the authorizer drops the group and the principal holds only the grants of its purpose.
-<<<<<<< LEFT
 
 ### Requirement: The remaining sweeps are attributed
 
@@ -300,10 +299,6 @@ The server SHALL refuse each credential that names a built-in housekeeping princ
 - **WHEN** an administrator grants the role `admin` to the artifact sweep principal
 - **THEN** the server answers 422 `access.grant-out-of-purpose` with the purpose `artifact-sweep` and stores no grant
 
-||||||| BASE
-
-=======
-
 ### Requirement: The housekeeping principals are the ones that the code defines
 
 A restore SHALL refuse a backup that holds a principal row with an ID that starts with `prn-housekeeping-`, or with the source `builtin`, that is not exactly the built-in row of one housekeeping purpose, and SHALL refuse a backup that lacks the row of a purpose. The refusal SHALL return `backup.ErrCorrupt` and change nothing.
@@ -331,5 +326,3 @@ The server SHALL refuse a subject that starts with `housekeeping:` in the creati
 #### Scenario: Delete a built-in principal
 - **WHEN** a person with `server:manage-principals` deletes `housekeeping:token-sweep`
 - **THEN** the server answers `reserved subject` and the principal and its grants remain
-
->>>>>>> RIGHT
