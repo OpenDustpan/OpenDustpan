@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
@@ -484,9 +485,12 @@ func (s *Service) resolveFilter(
 // shows the new name. An entry whose unit or collection the namespace no
 // longer holds is marked missing: it matches nothing. An entry whose unit or
 // collection viewer cannot read shows no reference, also not the stored one.
+// It writes to a copy of the entries, so the stored filter does not change.
 func (s *Service) showFilter(
 	ctx context.Context, viewer identity.Principal, scope notify.Scope, f notify.Filter,
 ) (notify.Filter, error) {
+	f.Objects = slices.Clone(f.Objects)
+
 	for i, e := range f.Objects {
 		ref, err := s.reference(ctx, scope, e)
 		if err == nil {
