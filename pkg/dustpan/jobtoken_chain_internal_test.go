@@ -410,7 +410,7 @@ func gateOf(t *testing.T, authn identity.Authenticator, kind string) *authgate.G
 
 // guessJobTokens sends count values with the form of a job token from the
 // address of the budget, and proves that the chain refuses each one.
-func (b bothKinds) guessJobTokens(t *testing.T, count int) {
+func (b *bothKinds) guessJobTokens(t *testing.T, count int) {
 	t.Helper()
 
 	for range count {
@@ -424,7 +424,7 @@ func (b bothKinds) guessJobTokens(t *testing.T, count int) {
 // guessAccessTokens sends count values with the form of an access token from
 // the address of the valid job token, and proves that the chain refuses each
 // one.
-func (b bothKinds) guessAccessTokens(t *testing.T, count int) {
+func (b *bothKinds) guessAccessTokens(t *testing.T, count int) {
 	t.Helper()
 
 	for range count {
@@ -437,7 +437,7 @@ func (b bothKinds) guessAccessTokens(t *testing.T, count int) {
 
 // lookup proves that the value raw of the address addr resolves through the
 // chain.
-func (b bothKinds) lookup(t *testing.T, addr, raw string) {
+func (b *bothKinds) lookup(t *testing.T, addr, raw string) {
 	t.Helper()
 
 	if _, err := b.chain.AuthenticateToken(authgate.WithRequest(t.Context(), addr), raw); err != nil {
