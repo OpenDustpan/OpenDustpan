@@ -57,6 +57,12 @@ func (s *Starter) StartPlan(ctx context.Context, actor job.Actor, unit graph.Uni
 		return "", fmt.Errorf("start plan: %w", err)
 	}
 
+	// Defense in depth: the dispatcher refuses automatic followers too.
+	// The job service cannot enforce the service binding on output reads.
+	if req.Source == job.SourceTrigger || (req.Kind == trigger.KindFollows && req.Source != "") {
+		return "", trigger.ErrRunAs
+	}
+
 	obj, err := s.units.Object(ctx, unit)
 
 	switch {

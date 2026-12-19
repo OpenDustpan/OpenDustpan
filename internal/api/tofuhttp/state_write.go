@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -52,8 +53,9 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 	ctx = workspace.WithBudget(ctx, lease)
 
 	// The job of a job token is the origin of the version this write
-	// publishes. Any other token passes no job.
-	ctx = workspace.WithJob(ctx, c.principal.JobTokenID())
+	// publishes. Any other token passes no job. The stored token of the caller
+	// lets the domain check the binding of a lock that the TFE API took.
+	ctx = workspace.WithLockToken(workspace.WithJob(ctx, c.principal.JobTokenID()), c.principal.TokenID)
 
 	sum, err := contentMD5(r)
 	if err != nil {
@@ -65,9 +67,7 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 	in := workspace.StreamInput{
 		Holder: c.principal.Subject,
 		LockID: r.URL.Query().Get("ID"),
-		MD5:    sum,
-		// An unlocked write sets the version that the gates read, below.
-		ExpectCurrent: nil,
+		MD5:    sum, ExpectCurrent: nil,
 	}
 
 	ws, err := h.workspaceOf(ctx, c, func(ctx context.Context) error {
@@ -93,11 +93,12 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 		return
 	}
 
-	body, expect, ok := h.writeBody(ctx, w, r, c, ws)
+	body, expect, ok := h.writeBody(ctx, w, c, obj, ws)
 	if !ok {
 		return
 	}
 
+	// An unlocked write expects the current version that the gates read.
 	in.ExpectCurrent = expect
 
 	auth := workspace.StreamAuthority{Allow: allow, Record: h.recordOverride(r, c.principal, obj)}
@@ -105,6 +106,7 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 	_, err = h.ws.WriteState(ctx, ws.ID, in, auth, body)
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, c.principal, obj, err)
+		h.recordLockBindingRefusal(r, c, obj, err)
 		h.writeStateRefusal(ctx, w, c, err)
 
 		return
@@ -113,14 +115,23 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// writeBody returns the body that a POST writes and the current version that
-// the write expects, or false when the answer is written. A write under a
+// writeBody runs the checks of a state write before the transaction, and
+// returns the body that a POST writes and the current version that the write
+// expects, or false when the answer is written. A write under a
 // lock that the caller holds met the gates at that lock, a forced write too,
 // so its body streams and it expects no version. Each other write met no gate
 // at a lock, so the gates run here, before the transaction.
 func (h *Handler) writeBody(
-	ctx context.Context, w http.ResponseWriter, r *http.Request, c call, ws workspace.Workspace,
+	ctx context.Context, w http.ResponseWriter, c call, obj identity.Object, ws workspace.Workspace,
 ) (io.Reader, *workspace.StateVersionID, bool) {
+	r := c.request
+
+	// The binding of the lock runs first: a write under a lock that another
+	// token of the subject took meets no other check.
+	if h.refuseLockOfOtherToken(w, r, c, obj, ws) {
+		return nil, nil, false
+	}
+
 	if holdsNamedLock(ws, r.URL.Query().Get("ID"), c.principal.Subject) {
 		return r.Body, nil, true
 	}
@@ -229,6 +240,70 @@ func holdsNamedLock(ws workspace.Workspace, lockID, holder string) bool {
 	return lockID != "" && ws.Lock.Locked() && ws.Lock.ID == lockID && ws.Lock.Holder == holder
 }
 
+// lockTakenByOtherToken reports whether the subject of p holds the lock of
+// ws, the lock stores the token or the job that took it, and p is neither that
+// token nor that job. A state write of p under such a lock is refused. A
+// caller with no token ID and no job ID matches no stored ID, so it is
+// refused too. A free workspace, a lock of another subject and a lock that
+// stores no token and no job give false: the subject and lock ID rules apply
+// to them.
+func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
+	l := ws.Lock
+	if !l.Locked() || l.Holder != p.Subject || (l.TokenID == "" && l.JobID == "") {
+		return false
+	}
+
+	if l.TokenID != "" && p.TokenID == l.TokenID {
+		return false
+	}
+
+	jobID := p.JobTokenID()
+
+	return l.JobID == "" || jobID != l.JobID
+}
+
+// refuseLockOfOtherToken answers 423 with the lock info, and writes the
+// denied unit:write entry, when another token or job of the subject of the
+// caller took the lock of ws. It reports whether it answered. A lock that the
+// HTTP backend takes stores no token, but a lock that the TFE API takes on the
+// same unit can. A lock that stores no token and no job keeps the subject and
+// lock ID rules, and the write goes on.
+//
+// Defense in depth: the workspace service refuses this write too. This check
+// does not rely on that refusal, on the lock ID that the write names, or on
+// the gates.
+func (h *Handler) refuseLockOfOtherToken(
+	w http.ResponseWriter, r *http.Request, c call, obj identity.Object, ws workspace.Workspace,
+) bool {
+	if !lockTakenByOtherToken(ws, c.principal) {
+		return false
+	}
+
+	h.recordLockBindingDenied(r.Context(), r, c, obj)
+	h.writeLocked(w, ws.Lock)
+
+	return true
+}
+
+// recordLockBindingRefusal writes the denied unit:write entry of a write that
+// the workspace service refused because another token or job took the lock.
+// Each other error writes nothing here.
+func (h *Handler) recordLockBindingRefusal(r *http.Request, c call, obj identity.Object, err error) {
+	if errors.Is(err, workspace.ErrLockTokenMismatch) {
+		h.recordLockBindingDenied(r.Context(), r, c, obj)
+	}
+}
+
+// recordLockBindingDenied writes the denied unit:write entry of a state write
+// by a token or a job that did not take the lock. A failed audit write is
+// logged and counted by the recorder, and the write stays refused.
+func (h *Handler) recordLockBindingDenied(ctx context.Context, r *http.Request, c call, obj identity.Object) {
+	h.guard.Record(ctx, r, c.principal, refusal.Denial{
+		Action: identity.ActionUnitWrite, Object: obj, Reason: "the lock was taken with another token or job",
+		ReasonWithin: nil, Window: 0,
+	})
+}
+
 // writeBusy answers a state write that arrived while the gate is full. It
 // uses the plain error shape of the other routes.
 func (h *Handler) writeBusy(w http.ResponseWriter) {
@@ -240,14 +315,14 @@ func (h *Handler) writeBusy(w http.ResponseWriter) {
 // a write without the lock ID of a locked unit, answers 423 with the current
 // lock info. A lock ID other than the current lock answers 409 with the current
 // lock info (ADR 49, decision 6).
-func (h *Handler) writeStateRefusal(ctx context.Context, w http.ResponseWriter, c call, refusal error) {
+func (h *Handler) writeStateRefusal(ctx context.Context, w http.ResponseWriter, c call, refused error) {
 	switch {
-	case errors.Is(refusal, workspace.ErrLocked), errors.Is(refusal, workspace.ErrLockedByOther):
-		h.writeHeld(ctx, w, c, refusal)
-	case errors.Is(refusal, workspace.ErrLockMismatch):
-		h.writeHeldOrConflict(ctx, w, c, refusal)
+	case errors.Is(refused, workspace.ErrLocked), errors.Is(refused, workspace.ErrLockedByOther):
+		h.writeHeld(ctx, w, c, refused)
+	case errors.Is(refused, workspace.ErrLockMismatch):
+		h.writeHeldOrConflict(ctx, w, c, refused)
 	default:
-		h.writeError(ctx, w, refusal)
+		h.writeError(ctx, w, refused)
 	}
 }
 
