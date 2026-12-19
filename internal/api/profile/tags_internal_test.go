@@ -2,6 +2,7 @@ package profile
 
 import (
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -17,7 +18,7 @@ func TestTagOfRefusesHostileNames(t *testing.T) {
 	for _, raw := range []string{
 		"", "Stable", "1st", "-x", ".x", "a/b", "a b", "a\x00b", "a\nb", "ä", strings.Repeat("a", 64), "../x",
 	} {
-		r := httptest.NewRequest("GET", "/", nil)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 		r.SetPathValue("tag", raw)
 
 		if _, err := tagOf(r); !errors.Is(err, profile.ErrInvalid) {
@@ -25,7 +26,7 @@ func TestTagOfRefusesHostileNames(t *testing.T) {
 		}
 	}
 
-	r := httptest.NewRequest("GET", "/", nil)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 	r.SetPathValue("tag", "release-1.2_rc")
 
 	if got, err := tagOf(r); err != nil || got != "release-1.2_rc" {

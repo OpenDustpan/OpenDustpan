@@ -1679,7 +1679,10 @@ func newProfileAPIs(
 
 	// The outbox of the sink store receives the notifications of profile
 	// changes. A sink store with no outbox leaves it nil.
-	profileOutbox, _ := cfg.sinks.store.(notify.Outbox)
+	profileOutbox, hasOutbox := cfg.sinks.store.(notify.Outbox)
+	if !hasOutbox {
+		profileOutbox = nil
+	}
 
 	profiles, err := newProfileHandler(profileInputs{
 		store: cfg.profiles.store, openSessions: cfg.profiles.sessions, entries: cfg.namespaceStore,

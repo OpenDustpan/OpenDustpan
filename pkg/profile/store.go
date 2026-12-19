@@ -27,7 +27,8 @@ import (
 // a namespace. A deleted profile keeps its ID and its revisions, and frees
 // its name.
 //
-//nolint:interfacebloat // One adapter contract for one table set: the tags share the rows and the fence of the profile.
+// The rules of a write above hold for each write of RevisionStore and
+// TagStore too.
 type Store interface {
 	// Create stores p with revision r, which has number 1, and returns the
 	// stored profile. ErrConflict for a name in use, ErrLimit above
@@ -41,6 +42,18 @@ type Store interface {
 	// List reads one page of live profiles ordered by name. ErrInvalid for
 	// a Limit below 1. An unknown namespace reads as an empty page.
 	List(ctx context.Context, q Filter) (Page, error)
+	// Delete removes a live profile: its name is free at once, and its
+	// revisions stay. With at.Latest above 0 it returns ErrConflict when
+	// the newest revision is another. ErrNotFound.
+	Delete(ctx context.Context, at Anchor, fence namespace.Fence, e []audit.Entry) error
+
+	RevisionStore
+	TagStore
+}
+
+// RevisionStore reads and writes the revisions of a live profile. Each write
+// follows the rules of Store.
+type RevisionStore interface {
 	// Revision reads the revision that at names, of a live profile. An At
 	// with Number 0 and no Tag, or with the Tag latest, reads the newest
 	// revision. An At with another Tag reads the revision that the tag names.
@@ -62,6 +75,11 @@ type Store interface {
 	// never its own referrer. An unknown namespace or profile reads as an
 	// empty list.
 	Referrers(ctx context.Context, ns namespace.Name, id ID) ([]Referrer, error)
+}
+
+// TagStore reads and moves the revision tags of a live profile. Each write
+// follows the rules of Store.
+type TagStore interface {
 	// Tags reads the tags of a live profile, ordered by name. The list never
 	// holds latest. ErrNotFound for an unknown profile.
 	Tags(ctx context.Context, ns namespace.Name, id ID) ([]Tag, error)
@@ -71,10 +89,6 @@ type Store interface {
 	// ErrNotFound for an unknown profile or an unknown revision m.To, ErrLimit
 	// for a new tag above MaxTags.
 	SetTag(ctx context.Context, m TagMove, fence namespace.Fence, e []audit.Entry) error
-	// Delete removes a live profile: its name is free at once, and its
-	// revisions stay. With at.Latest above 0 it returns ErrConflict when
-	// the newest revision is another. ErrNotFound.
-	Delete(ctx context.Context, at Anchor, fence namespace.Fence, e []audit.Entry) error
 }
 
 // Written is what a write of the store passes to the idempotency.Completion

@@ -81,9 +81,19 @@ func newTagFixture(t *testing.T) tagFixture {
 	setTags := &atomic.Int64{}
 
 	svc, err := profile.NewService(profile.Config{
-		Store: countedTags{Store: fx.m, calls: setTags}, Namespaces: memNamespaces{m: fx.m}, Sealer: scopedSealer{}, Audit: memAudit{m: fx.m},
-		Authorizer: grantsFunc(fx.grants), Sessions: memSessions{m: fx.m}, Evaluator: stubEvaluator{},
-		Notifier: notes, Now: openNow, Logger: nil,
+		Store: countedTags{
+			Store: fx.m,
+			calls: setTags,
+		},
+		Namespaces: memNamespaces{m: fx.m},
+		Sealer:     scopedSealer{},
+		Audit:      memAudit{m: fx.m},
+		Authorizer: grantsFunc(fx.grants),
+		Sessions:   memSessions{m: fx.m},
+		Evaluator:  stubEvaluator{},
+		Notifier:   notes,
+		Now:        openNow,
+		Logger:     nil,
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
