@@ -75,11 +75,25 @@ func (m *mem) Fence(_ context.Context, ns namespace.Name) (namespace.Fence, erro
 	return namespace.Fence{Namespace: ns, FailoverVersion: v}, nil
 }
 
-func (m *mem) Put(_ context.Context, t trigger.Trigger, fence namespace.Fence, e audit.Entry) error {
+func (*mem) PutBound(context.Context, trigger.Trigger, namespace.Fence, audit.Entry, trigger.Binding) error {
+	return trigger.ErrRunAs
+}
+
+func checkUnbound(t trigger.Trigger) error {
+	if t.RunAsID != "" {
+		return trigger.ErrRunAs
+	}
 	if err := t.Validate(); err != nil {
 		return fmt.Errorf("put: %w", err)
 	}
 
+	return nil
+}
+
+func (m *mem) Put(_ context.Context, t trigger.Trigger, fence namespace.Fence, e audit.Entry) error {
+	if err := checkUnbound(t); err != nil {
+		return err
+	}
 	if err := checkEntry(e, t.Unit.Namespace); err != nil {
 		return err
 	}

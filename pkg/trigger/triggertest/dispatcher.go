@@ -3,7 +3,6 @@ package triggertest
 import (
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +16,7 @@ import (
 
 func dispatcherCases() []suiteCase {
 	return []suiteCase{
-		{"dispatcher: upstream starts one plan for each enabled follower", caseUpstream},
+		{"dispatcher: upstream refuses each enabled follower", caseUpstream},
 		{"dispatcher: a second upstream event for one apply starts nothing new", caseUpstreamRepeat},
 		{"dispatcher: upstream starts nothing for a unit that nothing follows", caseUpstreamNoFollowers},
 		{"dispatcher: upstream refuses a state version that is not a final version of the unit", caseUpstreamMismatch},
@@ -30,10 +29,10 @@ func dispatcherCases() []suiteCase {
 		{"dispatcher: a failed first read of the final version starts nothing", caseUpstreamReadFails},
 		{"dispatcher: a failed read of the final version before a start stops the starts", caseRecheckReadFails},
 		{"dispatcher: upstream refuses an invalid event", caseUpstreamInvalid},
-		{"dispatcher: an error of one follower does not stop the others", caseUpstreamPartial},
+		{"dispatcher: a starter error cannot mask the run-as refusal", caseUpstreamPartial},
 		{"dispatcher: upstream without a runner pool starts no job, and the refusal is audited", caseUpstreamPool},
 		{
-			"dispatcher: upstream passes a denial that wraps a missing pool, and audits no pool refusal",
+			"dispatcher: upstream denies before the pool check",
 			caseUpstreamPoolDenied,
 		},
 		{
@@ -46,7 +45,7 @@ func dispatcherCases() []suiteCase {
 		{"dispatcher: manual refuses a trigger that is off or unknown", caseManualRefusals},
 		{"dispatcher: a stored row that no longer validates starts no plan", caseInvalidRow},
 		{"dispatcher: a start that the job service refuses is an error and no start", caseStartRefused},
-		{"dispatcher: a start that no person makes runs as the namespace service principal", caseStartActor},
+		{"dispatcher: a follows refusal names the service and a manual plan uses the caller", caseStartActor},
 		{"dispatcher: a manual fire passes its code location, and no other start has one", caseStartLocation},
 		{"dispatcher: a saver that lost access gets no start, and the refusal is audited", caseSaverRevoked},
 		{"dispatcher: the check follows the last saver, not the first", caseSaverReplaced},
@@ -98,21 +97,13 @@ func caseUpstream(t *testing.T, h Harness, rec *Recorder) {
 		t.Fatalf("outcomes = %+v, want f1 and f2 in order", out)
 	}
 
-	// The follower of a follower and the trigger that is off start nothing.
-	wantUnits := []graph.Unit{b, c}
-	starts := rec.Starts()
-
-	if len(starts) != len(wantUnits) || len(out) != len(starts) {
-		t.Fatalf("%d starts and %d outcomes, want %d", len(starts), len(out), len(wantUnits))
+	if len(rec.Starts()) != 0 {
+		t.Fatal("automatic start reached the starter")
 	}
-
-	for i := range starts {
-		s := &starts[i]
-
-		if s.Unit != wantUnits[i] || s.Req.Trigger != ids[i] || s.Req.Kind != trigger.KindFollows ||
-			s.Req.IdempotencyKey != trigger.UpstreamKey(ids[i], applied) || s.Req.Reason == "" ||
-			out[i].Err != nil || out[i].Job != s.Job {
-			t.Errorf("start %d = %+v, outcome %+v", i, *s, out[i])
+	for i := range out {
+		wantErr(t, "automatic start", out[i].Err, trigger.ErrRunAs)
+		if out[i].Job != "" {
+			t.Fatal("refusal returned a job")
 		}
 	}
 }
@@ -131,16 +122,16 @@ func caseUpstreamRepeat(t *testing.T, h Harness, rec *Recorder) {
 		must(t, "upstream", err)
 	}
 
-	if got := rec.Jobs(); len(got) != 1 {
-		t.Errorf("two events for one apply started %d jobs, want 1", len(got))
+	if got := rec.Jobs(); len(got) != 0 {
+		t.Errorf("two events for one apply started %d jobs, want none", len(got))
 	}
 
 	// A second apply is a new event.
 	_, err := h.Dispatcher.Upstream(t.Context(), trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)})
 	must(t, "upstream of a second apply", err)
 
-	if got := rec.Jobs(); len(got) != twoFollowers {
-		t.Errorf("two applies started %d jobs, want %d", len(got), twoFollowers)
+	if got := rec.Jobs(); len(got) != 0 {
+		t.Errorf("two applies started %d jobs, want none", len(got))
 	}
 }
 
@@ -230,10 +221,10 @@ func caseUpstreamPartial(t *testing.T, h Harness, rec *Recorder) {
 		t.Fatalf("outcomes = %+v, want %d", out, twoFollowers)
 	}
 
-	wantErr(t, "outcome of f1", out[0].Err, job.ErrLimit)
+	wantErr(t, "outcome of f1", out[0].Err, trigger.ErrRunAs)
 
-	if out[0].Job != "" || out[1].Err != nil || out[1].Job == "" {
-		t.Errorf("outcomes = %+v, want an error for f1 and a job for f2", out)
+	if out[0].Job != "" || !errors.Is(out[1].Err, trigger.ErrRunAs) || out[1].Job != "" {
+		t.Errorf("outcomes = %+v, want two refusals", out)
 	}
 }
 
@@ -247,28 +238,28 @@ func caseScheduled(t *testing.T, h Harness, rec *Recorder) {
 
 	slot := nextSlot(t, h, "s1")
 
-	first, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", slot)
-	must(t, "scheduled", err)
-
-	// A second instance fires the same slot.
-	second, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", slot.In(time.FixedZone("x", otherZoneOffset)))
-	must(t, "scheduled again", err)
-
-	if first == "" || first != second || len(rec.Jobs()) != 1 {
-		t.Errorf("jobs %q and %q, %d distinct, want one job", first, second, len(rec.Jobs()))
+	// A schedule trigger has no run-as principal, and no start falls back to
+	// a principal that the server makes. So each due slot, also when a second
+	// instance fires it, is a refusal with its own audit entry.
+	for i, s := range []time.Time{slot, slot.In(time.FixedZone("x", otherZoneOffset)), slot.Add(oneDay)} {
+		id, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", s)
+		wantErr(t, "scheduled", err, trigger.ErrRunAs)
+		wantErr(t, "scheduled is a denial", err, identity.ErrDenied)
+		if id != "" {
+			t.Errorf("slot %d started job %q", i, id)
+		}
 	}
 
-	next, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", slot.Add(oneDay))
-	must(t, "next slot", err)
-
-	if next == first || len(rec.Jobs()) != twoFollowers {
-		t.Errorf("the next slot did not start a new job: %q, %q", next, first)
+	if len(rec.Starts()) != 0 {
+		t.Fatalf("a schedule start reached the starter: %+v", rec.Starts())
 	}
 
-	s := rec.Starts()[0]
-	if s.Unit != a || s.Req.Trigger != "s1" || s.Req.Kind != trigger.KindSchedule ||
-		s.Req.IdempotencyKey != trigger.ScheduleKey("s1", slot) || !strings.Contains(s.Req.Reason, "s1") {
-		t.Errorf("start = %+v", s)
+	entries := h.Doubles.Refusals(acme)
+	if len(entries) != three {
+		t.Fatalf("got %d refusals, want %d", len(entries), three)
+	}
+	for i := range entries {
+		checkScheduleRefusal(t, entries[i], "s1")
 	}
 }
 
@@ -406,9 +397,9 @@ func caseStartRefused(t *testing.T, h Harness, rec *Recorder) {
 	for _, refusal := range []error{job.ErrFrozen, job.ErrPolicyDenied, job.ErrUnsupported} {
 		rec.FailFor(a, refusal)
 
-		_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
+		_, err := h.Dispatcher.Manual(t.Context(), ActorOf("user:grace"), manual("s1", at(manualMinute)))
 		if !errors.Is(err, refusal) {
-			t.Errorf("Scheduled = %v, want %v", err, refusal)
+			t.Errorf("Manual = %v, want %v", err, refusal)
 		}
 	}
 
@@ -426,7 +417,7 @@ func caseStartActor(t *testing.T, h Harness, rec *Recorder) {
 	putAll(t, h, fence, scheduleTrigger("s1", a), followsTrigger("f1", b, a), reviewTrigger("r1", a))
 
 	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
-	must(t, "scheduled", err)
+	wantErr(t, "scheduled", err, trigger.ErrRunAs)
 
 	_, err = h.Dispatcher.Upstream(t.Context(), trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)})
 	must(t, "upstream", err)
@@ -436,35 +427,28 @@ func caseStartActor(t *testing.T, h Harness, rec *Recorder) {
 	_, err = h.Dispatcher.Manual(t.Context(), caller, manual("r1", at(manualMinute)))
 	must(t, "manual", err)
 
-	service := identity.NamespaceServiceSubject(acme)
-	want := []struct {
-		actor  string
-		source job.SourceKind
-	}{
-		{service, job.SourceSchedule},
-		{service, job.SourceTrigger},
-		{"user:grace", ""},
+	// The schedule refusal has no actor. The follows refusal names the
+	// run-as service principal of the trigger.
+	entries := h.Doubles.Refusals(acme)
+	if len(entries) != 2 || entries[0].Subject != "system" || entries[1].Subject != followsSubject {
+		t.Fatal("wrong automatic actor")
 	}
-
+	// Only the manual fire starts a plan, as its caller.
 	starts := rec.Starts()
-	if len(starts) != len(want) {
-		t.Fatalf("starts = %+v, want %d", starts, len(want))
+	if len(starts) != 1 {
+		t.Fatalf("starts = %+v, want one", starts)
 	}
 
-	for i := range starts {
-		s := &starts[i]
-		p := s.Actor.Principal
+	s := &starts[0]
+	p := s.Actor.Principal
 
-		if p.Subject != want[i].actor || s.Req.Source != want[i].source || s.Req.Saver != ada {
-			t.Errorf("start %d = actor %q, source %q, saver %q; want actor %q, source %q, saver %q",
-				i, p.Subject, s.Req.Source, s.Req.Saver, want[i].actor, want[i].source, ada)
-		}
+	if p.Subject != "user:grace" || s.Req.Source != "" || s.Req.Saver != ada {
+		t.Errorf("start = actor %q, source %q, saver %q; want actor user:grace, no source, saver %q",
+			p.Subject, s.Req.Source, s.Req.Saver, ada)
+	}
 
-		isService := p.IsNamespaceService()
-		if isService != (want[i].actor == service) || p.Admin {
-			t.Errorf("start %d: service principal %v, admin %v; want service %v and no admin flag",
-				i, isService, p.Admin, want[i].actor == service)
-		}
+	if p.Kind == identity.KindService || p.Admin {
+		t.Errorf("start: kind %q, admin %v; want the caller and no admin flag", p.Kind, p.Admin)
 	}
 }
 
@@ -477,7 +461,7 @@ func caseStartLocation(t *testing.T, h Harness, rec *Recorder) {
 	putAll(t, h, fence, scheduleTrigger("s1", a), followsTrigger("f1", b, a))
 
 	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
-	must(t, "scheduled", err)
+	wantErr(t, "scheduled", err, trigger.ErrRunAs)
 
 	_, err = h.Dispatcher.Upstream(t.Context(), trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)})
 	must(t, "upstream", err)
@@ -489,20 +473,14 @@ func caseStartLocation(t *testing.T, h Harness, rec *Recorder) {
 	_, err = h.Dispatcher.Manual(t.Context(), ActorOf("user:grace"), req)
 	must(t, "manual", err)
 
+	// Only the manual fire starts a plan, and it keeps its location.
 	starts := rec.Starts()
-	if len(starts) != three {
-		t.Fatalf("starts = %+v, want %d", starts, three)
+	if len(starts) != 1 {
+		t.Fatalf("starts = %+v, want one", starts)
 	}
 
-	for i := range starts {
-		want := noLocation()
-		if i == len(starts)-1 {
-			want = loc
-		}
-
-		if starts[i].Req.Location != want {
-			t.Errorf("start %d has the location %+v, want %+v", i, starts[i].Req.Location, want)
-		}
+	if starts[0].Req.Location != loc {
+		t.Errorf("start has the location %+v, want %+v", starts[0].Req.Location, loc)
 	}
 }
 
@@ -516,13 +494,9 @@ func caseSaverRevoked(t *testing.T, h Harness, rec *Recorder) {
 
 	h.Doubles.RevokeSaver(ada)
 
-	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
-	wantErr(t, "scheduled", err, trigger.ErrSaverDenied)
-	wantErr(t, "scheduled is a denial", err, identity.ErrDenied)
-
 	caller := ActorOf("user:grace")
 
-	_, err = h.Dispatcher.Manual(t.Context(), caller, manual("s1", at(manualMinute)))
+	_, err := h.Dispatcher.Manual(t.Context(), caller, manual("s1", at(manualMinute)))
 	wantErr(t, "manual", err, trigger.ErrSaverDenied)
 
 	out, err := h.Dispatcher.Upstream(t.Context(), trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)})
@@ -539,11 +513,11 @@ func caseSaverRevoked(t *testing.T, h Harness, rec *Recorder) {
 	}
 
 	refusals := h.Doubles.Refusals(acme)
-	if len(refusals) != three {
-		t.Fatalf("audit entries of refusals = %d, want %d", len(refusals), three)
+	subjects := []string{"user:grace", followsSubject}
+	if len(refusals) != len(subjects) {
+		t.Fatalf("audit entries of refusals = %d, want %d", len(refusals), len(subjects))
 	}
 
-	subjects := []string{identity.NamespaceServiceSubject(acme), "user:grace", identity.NamespaceServiceSubject(acme)}
 	for i := range refusals {
 		e := &refusals[i]
 		changes := map[string]string{}
@@ -568,8 +542,8 @@ func caseSaverRevoked(t *testing.T, h Harness, rec *Recorder) {
 	// The check reads the access of the saver at each start.
 	h.Doubles.RestoreSaver(ada)
 
-	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1").Add(oneDay))
-	must(t, "scheduled after the access came back", err)
+	_, err = h.Dispatcher.Manual(t.Context(), caller, manual("s1", at(manualMinute+1)))
+	must(t, "manual after the access came back", err)
 }
 
 func caseSaverReplaced(t *testing.T, h Harness, rec *Recorder) {
@@ -586,13 +560,15 @@ func caseSaverReplaced(t *testing.T, h Harness, rec *Recorder) {
 
 	h.Doubles.RevokeSaver(ada)
 
-	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
-	must(t, "scheduled with the first saver revoked", err)
+	caller := ActorOf("user:ada")
+
+	_, err := h.Dispatcher.Manual(t.Context(), caller, manual("s1", at(manualMinute)))
+	must(t, "manual with the first saver revoked", err)
 
 	h.Doubles.RevokeSaver(grace)
 
-	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1").Add(oneDay))
-	wantErr(t, "scheduled with the last saver revoked", err, trigger.ErrSaverDenied)
+	_, err = h.Dispatcher.Manual(t.Context(), caller, manual("s1", at(manualMinute+1)))
+	wantErr(t, "manual with the last saver revoked", err, trigger.ErrSaverDenied)
 
 	if got := rec.Jobs(); len(got) != 1 {
 		t.Errorf("started %d jobs, want 1", len(got))
@@ -724,13 +700,12 @@ func caseManualRequest(t *testing.T, h Harness, rec *Recorder) {
 		t.Fatalf("starts = %+v, want one start with the request %+v", starts, req.Request)
 	}
 
-	// A start that no person makes carries no request.
+	// A start that no person makes does not reach the starter.
 	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
-	must(t, "scheduled", err)
+	wantErr(t, "scheduled", err, trigger.ErrRunAs)
 
-	starts = rec.Starts()
-	if got := starts[len(starts)-1].Req.Request; got != (trigger.RequestInfo{Channel: "", SourceIP: "", UserAgent: "", RequestID: ""}) {
-		t.Errorf("request of a scheduled start = %+v, want none", got)
+	if got := len(rec.Starts()); got != 1 {
+		t.Errorf("starts = %d, want only the manual fire", got)
 	}
 }
 
@@ -745,10 +720,7 @@ func caseSaverReused(t *testing.T, h Harness, rec *Recorder) {
 	// The principal ada is deleted, and a new principal takes the subject.
 	h.Doubles.ReuseSubject(ada)
 
-	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
-	wantErr(t, "scheduled with a reused subject", err, trigger.ErrSaverDenied)
-
-	_, err = h.Dispatcher.Manual(t.Context(), ActorOf(ada), manual("s1", at(manualMinute)))
+	_, err := h.Dispatcher.Manual(t.Context(), ActorOf(ada), manual("s1", at(manualMinute)))
 	wantErr(t, "manual with a reused subject", err, trigger.ErrSaverDenied)
 
 	if got := rec.Jobs(); len(got) != 0 {
@@ -781,16 +753,14 @@ func checkNewFinal(t *testing.T, h Harness, rec *Recorder, advanceAt trigger.ID,
 	}
 	out, err := h.Dispatcher.Upstream(t.Context(), event)
 	wantErr(t, "superseded event", err, trigger.ErrVersionMismatch)
-	if len(rec.Starts()) != want {
-		t.Fatalf("starts %+v, want %d before the newer version", rec.Starts(), want)
+	if len(rec.Starts()) != 0 {
+		t.Fatal("unexpected automatic start")
 	}
-	// The result names every follower: the ones that started, and the ones
-	// that the stop refused.
 	if !slices.Equal(idsOf(out), []trigger.ID{"f1", "f2"}) {
 		t.Fatalf("outcomes = %+v, want f1 and f2 in order", out)
 	}
-	if want != 0 && (len(out) == 0 || out[0].Job == "" || out[0].Err != nil) {
-		t.Fatalf("lost the earlier start: %+v", out)
+	if want != 0 && (len(out) == 0 || out[0].Job != "" || !errors.Is(out[0].Err, trigger.ErrRunAs)) {
+		t.Fatalf("lost the earlier refusal: %+v", out)
 	}
 	for i := want; i < len(out); i++ {
 		if out[i].Job != "" || !errors.Is(out[i].Err, trigger.ErrVersionMismatch) {

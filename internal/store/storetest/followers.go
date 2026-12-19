@@ -230,7 +230,7 @@ func CheckFollowerPutDeleteRace(t *testing.T, s FollowerRaceStore, ns namespace.
 		st := raceStack(t, s, fence, fmt.Sprintf("r%d", round), entry.At)
 		source := graph.Unit{Namespace: ns, Tool: stack.InventoryTool, ID: st.ID.String()}
 		tr := trigger.Trigger{
-			ID: trigger.ID(fmt.Sprintf("race-%d", round)), Unit: follower, Kind: trigger.KindFollows,
+			RunAsID: "", ID: trigger.ID(fmt.Sprintf("race-%d", round)), Unit: follower, Kind: trigger.KindFollows,
 			Frequency: trigger.Frequency{Preset: "", Cron: ""}, Source: source, Enabled: true,
 			LastSaver: "user:ada", LastSaverID: "prn-user:ada",
 		}
