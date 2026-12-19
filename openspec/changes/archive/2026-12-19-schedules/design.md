@@ -1,16 +1,16 @@
 ## Context
 
-Three instances share one PostgreSQL database on one installation. Each job schedule present on main is a row with next_run_at. The test shortens each interval to 10 s with a test-only value and counts durable_operations start keys for 60 s.
+Three instances share one PostgreSQL database on one installation. Each job schedule present on main is a row with next_run_at. The test shortens each interval to 10 s in its own database and counts durable_operations start keys for 60 s.
 
 ## Decisions
 
 1. **Keep the existing claim.** The conditional UPDATE of ADR 72 decision 3 stays the only schedule claim path. There is no leader election and no instance registry.
-2. **Test-only interval.** A NEW test-only constructor sets the 10 s interval in test builds only. A production build refuses it and fails closed. No flag, no setting, and no environment variable carries it.
+2. **Test-only interval.** A database trigger on `durable_schedules`, that the e2e step makes in its own test database, sets the 10 s interval (`e2e/ha_schedules_test.go`, `haFastSchedules`). The binary has no code path, flag, setting or environment variable for it, so a production build cannot use it. This replaces the test-only constructor of the first draft: main shipped the database trigger, and it keeps the interval out of the binary.
 3. **Lease on the operation.** The 30 s lease and the fencing token sit on the tick durable operation per ADR 72 decision 2. The schedule row has no expiry. A holder death hands the operation over after expiry, and the next due tick collapses missed slots into one run.
 
 ## Structure
 
-A NEW unexported test-only interval type with a constructor that checks the 10 s test value. A production build never links the constructor. No new tool and no new analyzer.
+No new type. The test-only interval lives in the test database only. No new tool and no new analyzer.
 
 ## Risks
 
