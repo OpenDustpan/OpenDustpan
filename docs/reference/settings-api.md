@@ -260,3 +260,24 @@ SQLite store declares none of these settings.
 | `database.postgres.schemaChange.statementTimeout` | `string` | `10m0s` | `restart` | The statement timeout of the creation and the removal of a staging schema in the PostgreSQL store. |
 | `database.postgres.schemaChange.idleInTransactionTimeout` | `string` | `1m0s` | `restart` | The idle-in-transaction timeout of the creation and the removal of a staging schema in the PostgreSQL store. |
 | `database.postgres.migration.timeout` | `string` | `15m0s` | `restart` | The statement timeout and the idle-in-transaction timeout of the migration transaction of the PostgreSQL store. |
+
+### Transport of a PostgreSQL store
+
+A server over a PostgreSQL store also declares the read-only setting
+`database.postgres.tlsMode`. Its value is the transport of the connection to
+the database: the weakest mode of the hosts of the database URL. The source
+is `default`, and a `PATCH` answers 409 with `settings.static-only`. The value
+names no host, user or password, so a reviewer sees the transport without
+access to the URL.
+
+| Key | Kind | Value | Apply | Meaning |
+| --- | --- | --- | --- | --- |
+| `database.postgres.tlsMode` | `string` | `verify-full`, `verify-ca`, `require`, `unix-socket` or `disable` | `restart` | The transport of the connection to the PostgreSQL store. Only `verify-full` verifies the server. |
+
+The static setting `database.allowInsecureTransport`
+(`--allow-insecure-database`, `DUSTPAN_ALLOW_INSECURE_DATABASE`) lets the
+server start with a mode below `verify-full`. The resource shows its
+effective value and its source, with `locked: true` and
+`mayReduceSecurity: true`. A `PATCH` of it answers 409 with
+`settings.locked` or `settings.static-only`. See
+[TLS versions](tls.md#postgresql-transport).
