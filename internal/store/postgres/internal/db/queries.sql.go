@@ -14435,6 +14435,41 @@ func (q *Queries) InsertForgeLinkRequest(ctx context.Context, arg InsertForgeLin
 	return err
 }
 
+const insertGateBreakGlassPass = `-- name: InsertGateBreakGlassPass :exec
+INSERT INTO gate_break_glass_passes (id, namespace_id, holder, unit_id, operation_kind, record_id, reason,
+                                     issued_at_ms, expires_at_ms)
+VALUES ($1, $2, $3, $4, $5,
+        $6, $7, $8, $9)
+`
+
+type InsertGateBreakGlassPassParams struct {
+	ID            string
+	NamespaceID   string
+	Holder        string
+	UnitID        string
+	OperationKind string
+	RecordID      string
+	Reason        string
+	IssuedAtMs    int64
+	ExpiresAtMs   int64
+}
+
+// The issue of a break-glass pass. A pass ends 15 minutes after its issue.
+func (q *Queries) InsertGateBreakGlassPass(ctx context.Context, arg InsertGateBreakGlassPassParams) error {
+	_, err := q.db.Exec(ctx, insertGateBreakGlassPass,
+		arg.ID,
+		arg.NamespaceID,
+		arg.Holder,
+		arg.UnitID,
+		arg.OperationKind,
+		arg.RecordID,
+		arg.Reason,
+		arg.IssuedAtMs,
+		arg.ExpiresAtMs,
+	)
+	return err
+}
+
 const insertGateObject = `-- name: InsertGateObject :exec
 INSERT INTO gate_objects (namespace_id, scope_key, kind, id, level, unit_id, version, body, updated_at_ms)
 VALUES ($1, $2, $3, $4, $5, $6,
@@ -31454,6 +31489,71 @@ func (q *Queries) UseForgeLinkRequest(ctx context.Context, arg UseForgeLinkReque
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const useGateBreakGlassPass = `-- name: UseGateBreakGlassPass :one
+UPDATE gate_break_glass_passes
+SET used_at_ms = $1, used_record_id = $2
+WHERE id = $3
+  AND namespace_id = $4
+  AND holder = $5
+  AND unit_id = $6
+  AND operation_kind = $7
+  AND used_at_ms = 0
+  AND issued_at_ms <= $8
+  AND expires_at_ms > $9
+RETURNING id, holder, unit_id, operation_kind, record_id, reason, issued_at_ms
+`
+
+type UseGateBreakGlassPassParams struct {
+	UsedAtMs      int64
+	UsedRecordID  string
+	ID            string
+	NamespaceID   string
+	Holder        string
+	UnitID        string
+	OperationKind string
+	WindowStartMs int64
+	WindowEndMs   int64
+}
+
+type UseGateBreakGlassPassRow struct {
+	ID            string
+	Holder        string
+	UnitID        string
+	OperationKind string
+	RecordID      string
+	Reason        string
+	IssuedAtMs    int64
+}
+
+// The use of a break-glass pass, in one conditional statement: it marks the
+// pass used only when the whole key matches, the pass is unused and the time
+// of the use is in the window of the pass. It returns no row for a missing,
+// a used, an expired and a foreign pass.
+func (q *Queries) UseGateBreakGlassPass(ctx context.Context, arg UseGateBreakGlassPassParams) (UseGateBreakGlassPassRow, error) {
+	row := q.db.QueryRow(ctx, useGateBreakGlassPass,
+		arg.UsedAtMs,
+		arg.UsedRecordID,
+		arg.ID,
+		arg.NamespaceID,
+		arg.Holder,
+		arg.UnitID,
+		arg.OperationKind,
+		arg.WindowStartMs,
+		arg.WindowEndMs,
+	)
+	var i UseGateBreakGlassPassRow
+	err := row.Scan(
+		&i.ID,
+		&i.Holder,
+		&i.UnitID,
+		&i.OperationKind,
+		&i.RecordID,
+		&i.Reason,
+		&i.IssuedAtMs,
+	)
+	return i, err
 }
 
 const useRunnerHandoffToken = `-- name: UseRunnerHandoffToken :exec

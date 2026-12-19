@@ -80,7 +80,8 @@ var ControlTables = []string{
 // state that an installation holds now, so a restore derives it from the
 // restored rows and brings no stored value back. The code of the first
 // administrator is a secret that lives 10 minutes: a restore never brings
-// it back, and its marker table travels. An open session holds a result that
+// it back, and its marker table travels. A break-glass pass of a gate in
+// error lives 15 minutes and is used once: a restore never brings one back. An open session holds a result that
 // ends within hours: a restore that brought one back would let a caller read
 // values after the end that the caller was told. A pending model connection
 // document belongs to a probe that runs now: a restore that brought one back
@@ -98,6 +99,7 @@ var EmptiedTables = []string{
 	"agent_connection_pending",
 	TableDurableHeartbeats,
 	TableFirstAdministratorCodes,
+	TableGateBreakGlassPasses,
 	TableGitHostEventReceiptCount,
 	TableGitHostEventReceipts,
 	TableIdempotencyRecords,
