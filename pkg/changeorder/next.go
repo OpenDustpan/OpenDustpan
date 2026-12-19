@@ -165,3 +165,9 @@ func Next(from State, e Event) (State, error) {
 
 	return to, nil
 }
+
+// Next returns the state that follows from s after the event e, as the
+// package function Next does.
+func (s State) Next(e Event) (State, error) {
+	return Next(s, e)
+}

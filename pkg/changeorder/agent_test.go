@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/changeorder"
+	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 

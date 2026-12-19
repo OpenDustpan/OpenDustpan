@@ -64,7 +64,7 @@ The system SHALL rebuild each stored change order through the domain checks, and
 
 #### Scenario: Damaged row
 
-- **WHEN** a stored row holds a title of 201 characters
+- **WHEN** a stored row holds a title with a newline, which the schema takes and the domain checks refuse
 - **THEN** a read of that change order returns `ErrInvalid`, and returns no title
 
 ### Requirement: Pages of change orders
@@ -73,7 +73,7 @@ The system SHALL list change orders in pages of 1 to 100, and SHALL refuse a pag
 
 #### Scenario: Forged page token
 
-- **WHEN** a caller lists change orders with a page token that the store did not make
+- **WHEN** a caller lists change orders with a page token that does not parse as a token of the store
 - **THEN** the store returns `ErrInvalid`
 
 #### Scenario: Page token of another namespace

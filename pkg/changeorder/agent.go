@@ -51,6 +51,12 @@ func CheckAgent(m Method, a Actor) error {
 	}
 }
 
+// CheckAgent returns nil when a can call the method m, as the package
+// function CheckAgent does.
+func (a Actor) CheckAgent(m Method) error {
+	return CheckAgent(m, a)
+}
+
 // Close returns o ended closed by the closure c, with the version plus 1.
 // It checks the reason, the agent rule, the author by the stable principal
 // ID and the table of transitions, in this order, and returns o unchanged

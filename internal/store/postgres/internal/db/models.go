@@ -218,6 +218,35 @@ type BreakGlassReview struct {
 	Version               int64
 }
 
+type ChangeOrder struct {
+	ID              string
+	NamespaceID     string
+	Title           string
+	Description     string
+	CreatorID       string
+	CreatorSubject  string
+	CreatorKind     string
+	State           string
+	Version         int64
+	Revision        int64
+	ClosedByID      string
+	ClosedBySubject string
+	ClosedByKind    string
+	CloseReason     string
+	ClosedAtMs      pgtype.Int8
+	CreatedAtMs     int64
+	UpdatedAtMs     int64
+}
+
+type ChangeOrderUnit struct {
+	ChangeOrderID string
+	Revision      int64
+	UnitID        string
+	Tool          string
+	Name          string
+	Position      int64
+}
+
 type Checkpoint struct {
 	UpdateID      string
 	LeaseDigest   []byte

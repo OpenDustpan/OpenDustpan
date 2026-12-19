@@ -22,6 +22,8 @@ Evidence for the claims above:
 
 ## What Changes
 
+The design section "Updates from the build" records the names and the shapes that the build changed: the move of the package from `internal/changeorder` to `pkg/changeorder` (ADR 272 decision 4), the port method names `CreateChangeOrder`, `GetChangeOrder`, `ListChangeOrders`, `CloseChangeOrder` and `ExpireChangeOrder`, the NEW `changeorder.Fenced` (the fence and the audit entries of one write, because `argument-limit` allows five arguments), the suite signature, the shared package `internal/store/changeorderstore` and the internal test files.
+
 - NEW file `pkg/changeorder/store.go` with the NEW port `changeorder.Store` (`Create`, `Get`, `List`, `Close`, `Expire`) and the NEW types `changeorder.Filter` and `changeorder.Page`.
 - NEW package `pkg/changeorder/changeordertest` with the NEW `changeordertest.RunStore` and the NEW `changeordertest.Harness`, and a NEW reference adapter in memory in the NEW file `pkg/changeorder/memstore_test.go`.
 - NEW tables `change_orders` and `change_order_units` in `internal/store/sqlite/migrations/0168_baseline.sql` and `internal/store/postgres/migrations/0168_baseline.sql`, in the name order of each baseline.
