@@ -89,6 +89,29 @@ denied, the claim, the pod and the reason.
    that check again before each delivery of credentials. A pod that gets an
    ephemeral container, or any change of a checked field, gets no more
    credentials.
+8. **Parts that the cluster adds (ADR 427 decision 4).** A mutating
+   admission can add a container, an init container or a volume. The check
+   of the admitted pod takes the pod check of the pool:
+
+   | Pod check | Added container or volume |
+   | --- | --- |
+   | `designed` (default) | ignored; each designed part must still be there, unchanged |
+   | `strict` | refused with the code `volume` |
+
+   In both modes the check refuses with the code `admitted-mismatch`:
+   - an added container or init container with the name of a designed
+     container, in any list of containers,
+   - two volumes with the name of a designed volume,
+   - an added container that mounts a designed volume,
+   - a designed container with a mount, a field or a security setting that
+     differs from the built pod, also one more mount of an added volume,
+   - an ephemeral container (code `volume`).
+
+   The pod-level fields (the shared namespaces, the service account, the
+   seccomp profile, the groups and the other fields) are designed parts of
+   the pod. A change of one is refused in both modes. The constructor
+   `NewOperationPod` is not changed: the pod that the coordinator builds has
+   only designed parts.
 
 ## Contract
 
@@ -104,7 +127,14 @@ This section pins the contract. It follows ADR 427 and the rules above.
   (`launcher.Args`, `launcher.DispositionFor`). `OperationPod` has
   unexported fields, so a pod exists only after its constructor checked it.
 - `pkg/runner` holds `ServiceAccountForOperation`, beside
-  `ServiceAccountFor`, and the new fields of `Work` and `ServiceAccounts`.
+  `ServiceAccountFor`, the new fields of `Work` and `ServiceAccounts`, and
+  the pool setting `Pool.PodCheck` with the values `PodCheckDesigned` and
+  `PodCheckStrict`. `Pool.EffectivePodCheck` gives `designed` for an empty
+  value.
+- `protocol.Work` carries the effective pod check of the pool of the claim
+  as `podCheck`, so that the coordinator passes it to
+  `launcher.CheckAdmittedPod`. An empty or unknown value counts as `strict`
+  in the coordinator: an unknown value fails closed.
 - `pkg/runner/protocol` holds the release reason `operation-pod-refused`
   and its refusal codes.
 - `internal/api/runnerapi` writes the audit entry of the event
@@ -196,9 +226,22 @@ service account that `ServiceAccounts.Previews` does not list, with
 "Run with no identity" needs a service account with no cloud role. The
 operation-preview change names it. Until then this function refuses.
 
+### The pod check of a pool (ADR 427 decision 4)
+
+- `GET /api/dustpan/v1/namespaces/{ns}/runner-pools/{pool}` and the list
+  show `podCheck` with its effective value, `designed` or `strict`. A pool
+  that never set it shows `designed`.
+- A create and an update take `podCheck`. An unknown value answers 400 with
+  the field error of `podCheck`. An update writes the old and the new value
+  in the audit entry of the update.
+- `opendustpan runner pools list --namespace <ns> --output json` prints the
+  field, because it prints the answer of the API.
+
 ### Storage and status codes
 
-No schema change. The release route answers 204 for a refusal that it
+The table `runner_pools` gets the column `pod_check`, text, not null, with
+the default `designed`, in the baseline of each dialect. A backup holds the
+column. The release route answers 204 for a refusal that it
 recorded, and 400 with the code `invalid` for an unknown refusal code.
 ## ADR check
 
