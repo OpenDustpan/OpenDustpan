@@ -138,12 +138,29 @@ its own lock and does not meet the check.
 
 The TFE-compatible API sends no lock ID, so the server stores the access token
 that took the lock. A job token has no stored token ID, so the server stores
-the ID of its job instead. A state version from another token of the same
-principal, or from another job, does not count as a version under the lock. It
-meets the check, with the access limit of that other token, before its write.
+the ID of its job instead. Only that token or that job writes a state version
+under the lock. A state version or a restore from another token of the same
+principal, or from another job, gets 409 with the code `workspace.locked`, and
+the server writes a denied `unit:write` entry to the audit log. The refusal
+comes before the check, and the server writes no version. OpenTofu shows the
+error of a locked workspace:
+
+```text
+Error saving state: error uploading state: conflict Workspace ws-... is locked by User ...
+```
+
+The same rule applies to a `POST` of the HTTP backend that names the ID of
+such a lock: it gets 423 with the lock info.
+
+To write from the other token, end the lock first. The run of the token that
+took the lock releases it when the run ends. If that run stopped, a principal
+with `unit:write-forced` runs `tofu force-unlock`. Then the other token takes a
+new lock and writes under it.
+
 A lock that the server cannot tie to a token or a job, for example one that a
-session or the bootstrap token took, never counts: each state version under it
-meets the check.
+session, the bootstrap token or the HTTP backend took, binds only the
+principal. Each state version of that principal under it meets the check, with
+the access limit of the token that writes.
 
 A lock that a tool holds when you save a new gate was taken under the old
 gates. The new gate does not change it: the holder can write state versions
