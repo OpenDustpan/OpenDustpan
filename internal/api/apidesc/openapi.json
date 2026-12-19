@@ -887,6 +887,12 @@
           "errorCode": {
             "type": "string"
           },
+          "heldLocks": {
+            "items": {
+              "$ref": "#/components/schemas/HeldLock"
+            },
+            "type": "array"
+          },
           "message": {
             "type": "string"
           },
@@ -2917,6 +2923,7 @@
           "gate.approvers-user-missing",
           "gate.denied",
           "gate.final",
+          "gate.held-locks",
           "gate.invalid",
           "gate.limit",
           "gate.limit-group-reach",
@@ -3463,6 +3470,9 @@
       },
       "Gate": {
         "properties": {
+          "acceptHeldLocks": {
+            "type": "boolean"
+          },
           "checkedWith": {
             "$ref": "#/components/schemas/GateCheckedWith"
           },
@@ -3952,6 +3962,37 @@
           "id",
           "kind",
           "login"
+        ],
+        "type": "object"
+      },
+      "HeldLock": {
+        "properties": {
+          "holder": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "since": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "unitID": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "holder",
+          "name",
+          "namespace",
+          "since",
+          "tool",
+          "unitID"
         ],
         "type": "object"
       },

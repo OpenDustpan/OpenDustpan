@@ -132,6 +132,7 @@ func newIPAllowHandler(
 		OnAuditFailure:     nil,
 		IPAllowlists:       svc,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		DeletedUnits:       nil,

@@ -20,6 +20,8 @@ const (
 	// GateFinal means that a final gate forbids the change to the gate configuration, or that the change needs a
 	// reason.
 	GateFinal = "gate.final"
+	// GateHeldLocks means that locks are held on units in the scope of a gate, and the save does not accept them.
+	GateHeldLocks = "gate.held-locks"
 	// GateInvalid means that a gate, an access limit or another object of the gate configuration is not valid.
 	GateInvalid = "gate.invalid"
 	// GateLimit means that a write to the gate configuration is over a limit of its scope.
@@ -64,6 +66,11 @@ func gateSpecs() []Spec {
 		{
 			Code:    GateFinal,
 			Meaning: "a final gate forbids the change to the gate configuration, or the change needs a reason",
+			Args:    nil,
+		},
+		{
+			Code:    GateHeldLocks,
+			Meaning: "locks are held on units in the scope of a gate, and the save does not accept them",
 			Args:    nil,
 		},
 		{

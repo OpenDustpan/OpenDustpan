@@ -47,7 +47,10 @@ func (g *pulumiGateRun) put(name, op string, outcome gate.Outcome) gate.ID {
 	g.t.Helper()
 
 	id := gate.ID("pulumi-" + op + "-" + string(outcome) + "-e2e")
-	must(g.t, g.env.PutGate(g.t.Context(), g.t, gate.Gate{
+	// The gate on a cancel is saved while an update holds the lock of the
+	// stack, so each save of this run accepts the held locks. A save with no
+	// held lock ignores the flag.
+	must(g.t, g.env.PutGateAcceptingHeldLocks(g.t.Context(), g.t, gate.Gate{
 		Scope: g.scope(name), ID: id, Version: 0, DecisionPoint: gate.PointStateWrite,
 		Condition: `context.operation.kind == "` + op + `"`, Unless: "", Outcome: outcome,
 		Message: freezeMessage, Mode: gate.ModeEnforce, OnError: gate.OnErrorFail, Final: false,

@@ -129,26 +129,26 @@ func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 		namespaceRecorder = nil
 	}
 
-	handler, err := serverapi.NewHandler(&serverapi.Config{
-		GitHost:            in.forgeService,
-		Idempotency:        in.idempotency,
-		Authenticator:      in.authenticator,
-		Authorizer:         in.authorizer,
-		Logger:             in.logger,
-		Namespaces:         in.namespaces,
-		Backups:            in.backups,
-		Restores:           in.restores,
-		Maintenance:        in.maintenance,
-		Metrics:            in.observed,
-		Version:            in.version,
-		Schema:             schemaReporterOf(in.store),
-		Journal:            journalReporterOf(in.store),
-		Principals:         in.principals,
-		Access:             in.access,
-		Reach:              in.reach,
-		Tokens:             in.tokens,
-		IPAllowlists:       in.extras.allow,
-		Gates:              gatesPort(in.gates),
+	handler, err := serverapi.NewHandler(withUnitLocks(&serverapi.Config{
+		GitHost:       in.forgeService,
+		Idempotency:   in.idempotency,
+		Authenticator: in.authenticator,
+		Authorizer:    in.authorizer,
+		Logger:        in.logger,
+		Namespaces:    in.namespaces,
+		Backups:       in.backups,
+		Restores:      in.restores,
+		Maintenance:   in.maintenance,
+		Metrics:       in.observed,
+		Version:       in.version,
+		Schema:        schemaReporterOf(in.store),
+		Journal:       journalReporterOf(in.store),
+		Principals:    in.principals,
+		Access:        in.access,
+		Reach:         in.reach,
+		Tokens:        in.tokens,
+		IPAllowlists:  in.extras.allow,
+		Gates:         gatesPort(in.gates), UnitLocks: nil,
 		SessionPolicy:      in.policies,
 		SessionKeys:        in.sessionKeys,
 		Audit:              in.extras.audit,
@@ -172,7 +172,7 @@ func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 		ProxyRules: in.proxyRules, Agent: in.agent,
 		LockRecorder:      lockRecorder,
 		NamespaceRecorder: namespaceRecorder,
-	})
+	}, in.store))
 	if err != nil {
 		return nil, fmt.Errorf("server api: %w", err)
 	}
@@ -243,6 +243,17 @@ func schemaReporterOf(store namespace.Store) serverapi.SchemaReporter {
 	}
 
 	return reporter
+}
+
+// withUnitLocks gives cfg the namespace store as the reader of the units and
+// their held tool locks, when the store keeps the inventory. Both SQL adapters
+// keep it. Without it, the save of a gate at state.write answers 503.
+func withUnitLocks(cfg *serverapi.Config, store namespace.Store) *serverapi.Config {
+	if reader, ok := store.(serverapi.UnitLocks); ok {
+		cfg.UnitLocks = reader
+	}
+
+	return cfg
 }
 
 // journalReporterOf returns the journal reporter of the namespace store, or

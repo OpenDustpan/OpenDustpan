@@ -82,6 +82,7 @@ func newSessionPolicyHandler(t *testing.T, authz identity.Authorizer) (*sqlite.S
 		OnAuditFailure:     nil,
 		IPAllowlists:       nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      policies,
 		SessionKeys:        nil,
 		DeletedUnits:       nil,
