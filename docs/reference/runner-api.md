@@ -289,7 +289,7 @@ runner key cannot call them.
 | `PUT /session/plan/uploads/{part}` | one part of the plan, `plan-display` or `plan-apply` | 204 |
 | `POST /session/plan/commit` | the kind, the size and the SHA-256 of each part, 1 to 8 parts | 204 |
 | `GET /session/plan/parts/{part}` | none | the part, with its size and hash in the headers |
-| `POST /session/credentials` | the name of the step | the job token of the step and its expiry |
+| `POST /session/credentials` | the name of the step | the job token of the step and its expiry, and the git credential of the step for a pool with the git credential mode `forge` |
 | `POST /session/finish` | `succeeded` and a reason | 204 |
 
 The exchange has no proof of an existing key. The handoff token and the
@@ -505,6 +505,46 @@ When that entry cannot be written, the server writes a log record and still
 answers 5xx. A refusal before the proof check, a
 claim that is not live (`claim-lost`) or a runner that was retired (`retired`),
 writes one log record and no audit entry.
+
+For a pool with the git credential mode `forge`, the answer can also hold the
+object `git`, the git credential of the step:
+
+| Field | Content |
+| --- | --- |
+| `git.host` | The host of the git address of the repository, with its port when the address has one. |
+| `git.username` | The user name that the Git host expects with the token. |
+| `git.token` | The token. The server shows it in this answer only. |
+| `git.expiresAt` | The time after which the Git host refuses the token. |
+
+The token reads only the repository of the code location of the job, on the
+connection of that code location. It expires within one hour. The launcher
+gives it to git only for `git.host`, only over HTTPS and only until
+`git.expiresAt`. A git request for another host, for another port of the host
+or for a name under the host gets no credential. A pool with the mode `none` or `custom` gets no `git` object.
+
+The server writes one audit entry with the event `git-credential-issued` for
+each git credential. The entry names the job, the step, the host, the
+repository, the connection and the expiry, and holds no token. When the server
+gives no git credential to a pool with the mode `forge`, the answer holds the
+job token and no `git` object, the step runs, and git gets no credential. The
+server then writes one audit entry with the event `git-credential-refused`, the
+outcome `denied` and one of these reasons:
+
+| Reason | Cause |
+| --- | --- |
+| `git-no-location` | The job has no code location, or the server has no Git host connections. |
+| `git-not-a-connection-repository` | The repository of the code location is not a repository path of the connection, for example an address of another host. |
+| `git-connection-refused` | The connection does not exist, or the server may not use it for the namespace. |
+| `git-token-not-scoped` | The connection cannot give a token for one repository that expires within one hour. A connection that authenticates with its own token is such a connection. |
+| `git-address-invalid` | The git address of the repository is not an `https` address with a host and no user. |
+| `git-token-refused` | The Git host refused the token, for example because the repository does not exist. |
+
+When the Git host does not answer, the server issues no job token, writes an
+audit entry with the outcome `failure`, and answers 5xx. The launcher asks
+again.
+
+This release does not yet configure git in a step to use the credential helper
+of the launcher.
 
 A route of the tool, for example the state of another unit, answers 403 with the
 text `job token is for one unit only. Read the job to see its unit.` A job token

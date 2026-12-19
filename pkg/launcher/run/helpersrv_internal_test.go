@@ -96,6 +96,8 @@ func testConfig(t *testing.T, timeout time.Duration) helperConfig {
 		timeout:  timeout,
 		deadline: fixedDeadline(farFuture()),
 		peer:     peerUID,
+		git:      noGit(),
+		now:      gitClock,
 	}
 }
 
@@ -595,7 +597,7 @@ func TestHelperServerFailsClosed(t *testing.T) {
 			exe:  childExe,
 		}
 
-		s, err := startHelper(l, id, testURL(t), "")
+		s, err := startHelper(l, id, testURL(t), "", noGit())
 		if err == nil || s != nil {
 			t.Fatalf("startHelper with an empty token = %v, %v; want an error and no server", s, err)
 		}

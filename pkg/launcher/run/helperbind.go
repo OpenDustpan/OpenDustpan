@@ -13,8 +13,12 @@ import (
 //
 // An empty token or a server URL with no host is refused before the bind: no
 // socket is made. A configuration that startHelper refuses stops and closes
-// the listener before this function returns: no connection is served.
-func (s stepIdentity) startStepHelper(sDir string, server *url.URL, token string) (*helperServer, error) {
+// the listener before this function returns: no connection is served. The
+// helper answers the git requests with git; the zero value gives no git
+// credential.
+func (s stepIdentity) startStepHelper(
+	sDir string, server *url.URL, token string, git gitCredential,
+) (*helperServer, error) {
 	// Fail closed: check the configuration before the socket exists.
 	if err := checkHelperTarget(server, token); err != nil {
 		return nil, fmt.Errorf("start the helper: %w", err)
@@ -25,7 +29,7 @@ func (s stepIdentity) startStepHelper(sDir string, server *url.URL, token string
 		return nil, err
 	}
 
-	h, err := startHelper(listener, s, server, token)
+	h, err := startHelper(listener, s, server, token, git)
 	if err != nil {
 		return nil, fmt.Errorf("start the helper: %w", err)
 	}
