@@ -416,12 +416,18 @@ const maxSubjectIDLength = 64
 type ObjectKind string
 
 // Object kinds. The installation holds every namespace and every
-// principal. Each of namespace, collection and unit holds the next.
+// principal. Each of namespace, collection and unit holds the next. A
+// namespace holds each profile folder and each profile of the namespace,
+// and a profile folder holds each profile whose name starts with it.
 const (
 	ObjectInstallation ObjectKind = "installation"
 	ObjectNamespace    ObjectKind = "namespace"
 	ObjectCollection   ObjectKind = "collection"
 	ObjectUnit         ObjectKind = "unit"
+	// ObjectProfile is one profile, keyed by its stable ID.
+	ObjectProfile ObjectKind = "profile"
+	// ObjectProfileFolder is one profile folder of a namespace.
+	ObjectProfileFolder ObjectKind = "profile-folder"
 	// ObjectPrincipal is one service principal.
 	ObjectPrincipal ObjectKind = "principal"
 )
@@ -439,6 +445,10 @@ func KindOf(obj identity.Object) (ObjectKind, bool) {
 		return ObjectUnit, true
 	case obj.IsCollection():
 		return ObjectCollection, true
+	case obj.IsProfile():
+		return ObjectProfile, true
+	case obj.IsProfileFolder():
+		return ObjectProfileFolder, true
 	case obj.Namespace() != "":
 		return ObjectNamespace, true
 	default:

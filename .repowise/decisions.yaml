@@ -4797,6 +4797,18 @@ decisions:
   accepted_artifact: "docs/adr/0424-a-notification-filter-stores-stable-ids-and-a-tools-selector.md"
   evidence:
   - "docs/adr/0424-a-notification-filter-stores-stable-ids-and-a-tools-selector.md"
+- id: "adr-0425"
+  title: "ADR 425: The temporary administrator session limit is a setting"
+  decision: "1. **The session limit is a setting (owner, 2026-10-18).** The installation setting `tempadmin.session-limit` holds the time that a new temporary administrator works. Its default is 1 hour. Its range is 1 millisecond to 24 hours.\n2. **A record and its token end at the same time.** They end at the shortest of: the session limit, the maximum of the token policy, and 24 hours, after the create. Nothing extends a record.\n3. **A change applies to new records only.** A record that exists keeps its end time when an administrator changes the setting.\n4. **A longer limit is weaker.** A change to a longer limit needs a fresh authentication, as each change that reduces security does.\n5. **The audit entry names the limit.** The audit entry of each create holds the session limit in force, in seconds."
+  reason: "ADR 245 decision 10 gives one record lifetime for a temporary administrator: 24 hours after the create, or the maximum of the token policy when that is shorter. The project owner decided on 18 October 2026 (item 21.6): \"The session limit is 1 hour, as a setting.\" The owner repeated the 1 hour default for the temporary administrator on 13 November 2026. The server already applies this rule: the installation setting `tempadmin.session-limit` holds the limit, and its default is 1 hour. The text of decision 10 still said 24 hours."
+  scope:
+  - "docs/guides/host-recovery.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-18"
+  accepted_artifact: "docs/adr/0425-the-temporary-administrator-session-limit-is-a-setting.md"
+  evidence:
+  - "docs/adr/0425-the-temporary-administrator-session-limit-is-a-setting.md"
 - id: "adr-0426"
   title: "ADR 426: Registry file URLs use a purpose key of the session key ring"
   decision: "1. **The key (owner).** A signed file URL of the registry protocols (a provider file, a mirror file and a module archive) has the MAC HMAC-SHA-256 under the purpose key `opendustpan registry-file-url v1` of the session key version that seals now. The verify accepts each version that is not retired. The server makes no other key for these URLs.\n2. **The catalog row.**\n| Purpose label | Parent | Salt | Use |\n| --- | --- | --- | --- |\n| `opendustpan registry-file-url v1` | the session key version that seals now (verify: any version that is not retired) | none | HMAC-SHA-256 of a signed file URL of the OpenTofu registry protocols |\n3. **The URL.** The query holds `v=1`, `kid` (the ID of the session key version), `expires` (Unix seconds) and `sig` (the prefix `rf1.` and the base64url MAC). The MAC input holds the format, the kind of file, the expiry and the address of the file, each one with its length. A URL is valid for 300 seconds. A verify accepts 60 seconds of skew between the clocks of two processes, so a URL works for at most 360 seconds. This is shorter than the time from the last seal of a version to its retirement (ADR 420 decision 5).\n4. **The refusals.** A changed, expired or foreign URL, an unknown format, or a retired or unknown version gets 403 with the code `registry.signature-invalid` and a denied audit entry through the shared denial limiter. A ring that cannot give a key gets 503 with `Retry-After`.\n\nLater changes, from the status line of ADR 426: Records the decision of the project owner. Signed URLs use the session key ring, with a purpose key for each use. ADR 217 and ADR 297 apply as ADR 420 changes them."
