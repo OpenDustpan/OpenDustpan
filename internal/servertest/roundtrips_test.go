@@ -641,6 +641,33 @@ func (h *rtHarness) call(method, path, body string, want int) string {
 	return answer
 }
 
+// rtUnit is one unit of the answer of the unit list.
+type rtUnit struct {
+	UnitID string `json:"unitID"`
+	Name   string `json:"name"`
+}
+
+// unitID returns the stable unit ID of the stack or workspace name of acme.
+func (h *rtHarness) unitID(name string) string {
+	h.t.Helper()
+
+	var list struct {
+		Units []rtUnit `json:"units"`
+	}
+
+	h.decode(h.call(http.MethodGet, "/api/dustpan/v1/namespaces/acme/units", "", http.StatusOK), &list)
+
+	for _, u := range list.Units {
+		if u.Name == name {
+			return u.UnitID
+		}
+	}
+
+	h.t.Fatalf("no unit %q in acme", name)
+
+	return ""
+}
+
 // decode reads the JSON answer into v.
 func (h *rtHarness) decode(answer string, v any) {
 	h.t.Helper()
@@ -658,6 +685,13 @@ func (h *rtHarness) decode(answer string, v any) {
 func (h *rtHarness) storedTokens() [2]string {
 	h.t.Helper()
 
+	return h.storedTokensWithRole("writer")
+}
+
+// storedTokensWithRole is storedTokens with the given role on the namespace.
+func (h *rtHarness) storedTokensWithRole(role string) [2]string {
+	h.t.Helper()
+
 	// The setup runs as the bootstrap admin, also when an earlier flow cycle
 	// left a stored token in h.token.
 	h.token = ""
@@ -671,7 +705,7 @@ func (h *rtHarness) storedTokens() [2]string {
 		`{"subject":"round-trips-bot-`+strconv.Itoa(h.bots)+`","kind":"service"}`, http.StatusCreated), &bot)
 
 	h.call(http.MethodPost, "/api/server/namespaces/acme/grants",
-		`{"subject":"principal:`+bot.ID+`","role":"writer"}`, http.StatusCreated)
+		`{"subject":"principal:`+bot.ID+`","role":"`+role+`"}`, http.StatusCreated)
 
 	secrets := make([]string, 0, 2)
 
@@ -1140,6 +1174,25 @@ func requestFlows() []requestFlow {
 				h.unlock()
 			},
 		},
+		// The budget is 86 plus two reads of the reach setting. A save of a
+		// trigger checks the access of the caller on the unit through its
+		// collection, and checks the trigger limits three times: in the
+		// handler, in the manager and in the write transaction, which also
+		// reads the follows edges for the loop check. Each check of the limits
+		// reads the limit settings and the count of the triggers of the unit.
+		// The write commits the trigger row and its audit entry, and the answer
+		// reads the unit and the saver again.
+		{"trigger save", 86 + 2*reachSettingReadTrips, func(h *rtHarness) {
+			h.token = h.storedTokensWithRole("admin")[0]
+			path := "/api/dustpan/v1/namespaces/acme/units/" + h.unitID("web") + "/triggers"
+			var saved struct {
+				ID string `json:"id"`
+			}
+			h.measure(func() {
+				h.decode(h.call(http.MethodPost, path, `{"kind":"review-request-push"}`, http.StatusCreated), &saved)
+			})
+			h.call(http.MethodDelete, path+"/"+saved.ID, "", http.StatusNoContent)
+		}},
 		{"lock", 34 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
