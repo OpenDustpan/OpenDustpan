@@ -1294,7 +1294,8 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		components: cfg.components, nameLocks: nameLocksOf(cfg), closeBuiltin: nil,
 		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery,
 		watch: cfg.watch, auditChainEvery: cfg.auditChainInterval, stateWrite: newStateWriteStart(cfg, svc),
-		notifyDispatcher: workers.notifier, lockWatch: lockWatchOf(cfg), tokenWarnings: workers.warnings, }
+		notifyDispatcher: workers.notifier, lockWatch: lockWatchOf(cfg), tokenWarnings: workers.warnings,
+	}
 
 	cfg.watch.attach(srv, observed.Registry())
 
