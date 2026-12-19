@@ -217,14 +217,16 @@ func runReadCheck(t *testing.T, tc readCheck) {
 func chain(t *testing.T, fx openFixture, names ...string) {
 	t.Helper()
 
-	for i, name := range slices.Backward(names) {
-		if i == len(names)-1 {
-			createOpenProfile(t, fx, name, importDoc())
+	next := ""
 
-			continue
+	for _, name := range slices.Backward(names) {
+		if next == "" {
+			createOpenProfile(t, fx, name, importDoc())
+		} else {
+			createOpenProfile(t, fx, name, importDoc(next))
 		}
 
-		createOpenProfile(t, fx, name, importDoc(names[i+1]))
+		next = name
 	}
 }
 

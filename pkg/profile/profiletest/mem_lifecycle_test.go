@@ -22,7 +22,12 @@ func (m *mem) Delete(ctx context.Context, d profile.Deletion, f namespace.Fence,
 		return err
 	}
 
-	if !d.PurgeAfter.After(es[0].At) {
+	if len(es) == 0 {
+		return profile.ErrInvalid
+	}
+
+	deletedAt := es[0].At
+	if !d.PurgeAfter.After(deletedAt) {
 		return fmt.Errorf("%w: the purge time must be after the delete", profile.ErrInvalid)
 	}
 
@@ -49,7 +54,7 @@ func (m *mem) Delete(ctx context.Context, d profile.Deletion, f namespace.Fence,
 		return finishErr
 	}
 
-	p.deleted, p.deletedAt, p.purgeAfter = true, es[0].At, d.PurgeAfter
+	p.deleted, p.deletedAt, p.purgeAfter = true, deletedAt, d.PurgeAfter
 	m.entries[f.Namespace] = append(m.entries[f.Namespace], es...)
 
 	return nil

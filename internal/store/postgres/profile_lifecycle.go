@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -231,7 +230,7 @@ func (p *Profiles) ListDeleted(ctx context.Context, f profile.DeletedFilter) (pr
 
 		rows, err = q.ListDeletedProfiles(ctx, db.ListDeletedProfilesParams{
 			NamespaceID: nsID, AfterName: string(f.After.Name), AfterID: string(f.After.ID),
-			PageLimit: int32(min(f.Limit+1, math.MaxInt32)), //nolint:gosec // The min bounds the value.
+			PageLimit: clampInt32(f.Limit + 1),
 		})
 		if err != nil {
 			return fmt.Errorf("select deleted profiles: %w", err)
@@ -273,7 +272,7 @@ func (p *Profiles) Expired(ctx context.Context, now time.Time, limit int) ([]pro
 		var err error
 
 		rows, err = q.ListExpiredProfiles(ctx, db.ListExpiredProfilesParams{
-			NowMs: now.UnixMilli(), PageLimit: int32(limit), //nolint:gosec // The check above bounds the value.
+			NowMs: now.UnixMilli(), PageLimit: clampInt32(limit),
 		})
 		if err != nil {
 			return fmt.Errorf("select expired profiles: %w", err)
