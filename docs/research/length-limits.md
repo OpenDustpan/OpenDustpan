@@ -79,8 +79,8 @@ That note is not a primary source.
 Tag names are at most 40 characters and tag values at most 256 characters.
 Source:
 [`pkg/util/validation/stack.go`](https://github.com/pulumi/pulumi/blob/7b4b596ff7b67387859c44f82d196c9365fc3088/pkg/util/validation/stack.go).
-OpenDustpan limits a stack to 64 tags (`pkg/stack/stack.go:40`). It does not
-check tag length in this run.
+The Pulumi CLI sets no limit on the number of tags. OpenDustpan sets none
+either; it checks the name and the value of each tag (`pkg/stack/stack.go`).
 
 ### Resource URN, resource type, config key, output name, secret path
 

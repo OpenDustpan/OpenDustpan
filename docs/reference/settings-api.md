@@ -242,7 +242,13 @@ The flag `--allow-plain-connections`, the variable
 `egress.allowPlainConnections` of the configuration file set it from the
 static layer and lock it.
 
-A namespace has no declared setting yet.
+## Settings of a namespace
+
+The database layer holds each setting of a namespace.
+
+| Key | Kind | Default | Apply | Meaning |
+| --- | --- | --- | --- | --- |
+| `ipAllowlist.namespace` | `string` | empty | `live` | The IP allowlist of the namespace: at most 64 CIDRs or addresses, joined with a comma, and at most 4096 bytes. An empty value is refused: send `null` to delete the list. A read and a change also need `namespace:manage-ip-allowlist` on the namespace. A delete, or a list that lets in an address that the old list did not let in, counts as a change that reduces security. See [IP allowlists](../guides/ip-allowlists.md#set-the-list-of-a-namespace). |
 
 ### Bounds of a PostgreSQL store
 
@@ -261,3 +267,24 @@ SQLite store declares none of these settings.
 | `database.postgres.schemaChange.statementTimeout` | `string` | `10m0s` | `restart` | The statement timeout of the creation and the removal of a staging schema in the PostgreSQL store. |
 | `database.postgres.schemaChange.idleInTransactionTimeout` | `string` | `1m0s` | `restart` | The idle-in-transaction timeout of the creation and the removal of a staging schema in the PostgreSQL store. |
 | `database.postgres.migration.timeout` | `string` | `15m0s` | `restart` | The statement timeout and the idle-in-transaction timeout of the migration transaction of the PostgreSQL store. |
+
+### Transport of a PostgreSQL store
+
+A server over a PostgreSQL store also declares the read-only setting
+`database.postgres.tlsMode`. Its value is the transport of the connection to
+the database: the weakest mode of the hosts of the database URL. The source
+is `default`, and a `PATCH` answers 409 with `settings.static-only`. The value
+names no host, user or password, so a reviewer sees the transport without
+access to the URL.
+
+| Key | Kind | Value | Apply | Meaning |
+| --- | --- | --- | --- | --- |
+| `database.postgres.tlsMode` | `string` | `verify-full`, `verify-ca`, `require`, `unix-socket` or `disable` | `restart` | The transport of the connection to the PostgreSQL store. Only `verify-full` verifies the server. |
+
+The static setting `database.allowInsecureTransport`
+(`--allow-insecure-database`, `DUSTPAN_ALLOW_INSECURE_DATABASE`) lets the
+server start with a mode below `verify-full`. The resource shows its
+effective value and its source, with `locked: true` and
+`mayReduceSecurity: true`. A `PATCH` of it answers 409 with
+`settings.locked` or `settings.static-only`. See
+[TLS versions](tls.md#postgresql-transport).
