@@ -32,10 +32,18 @@ type limitSave struct {
 // decides.
 func (h *Handler) checkLimits(r *http.Request, p identity.Principal, t *target, c limitSave) error {
 	in, old := c.in, c.old
+	// Defense in depth: the manager repeats this check. A refused binding must
+	// not probe a source or the limits of a unit through this preflight.
+	if in.RunAsID != "" && h.manager.CheckBinding(r.Context(), p, in) != nil {
+		return trigger.ErrRunAs
+	}
+	if old != nil && old.RunAsID != "" && in.RunAsID == "" {
+		return trigger.ErrRunAs
+	}
 	save := trigger.Trigger{
 		ID: "", Unit: graph.Unit{Namespace: t.ns.Name, Tool: t.unit.Tool, ID: t.unit.UnitID}, Kind: in.Kind,
 		Frequency: in.Frequency, Source: graph.Unit{Namespace: "", Tool: "", ID: ""}, Enabled: in.Enabled,
-		LastSaver: "", LastSaverID: "",
+		LastSaver: "", RunAsID: "", LastSaverID: "",
 	}
 
 	if old != nil {
@@ -121,7 +129,7 @@ func (h *Handler) refuseOverLimit(
 	}
 
 	h.manageError(r, p, err)
-	h.recordLimitRefusal(r, p, t.obj, err)
+	h.recordSaveRefusal(r, p, t.obj, err)
 	h.writeError(r.Context(), w, err)
 
 	return false

@@ -774,3 +774,82 @@ func checkRejectCancelDenial(t *testing.T, err error, r *rig, seeded *job.Job) {
 		t.Errorf("denial wrote %d changes", len(r.store.applies))
 	}
 }
+
+func TestApprovalAuditNamesProof(t *testing.T) {
+	t.Parallel()
+	r := approveRig(t, openPolicy())
+	r.seed(func(j *job.Job) { j.Spec.Operation = job.OperationDestroy })
+	a := actorOf("carol")
+	a.Principal.Credential = identity.CredentialSession
+	a.ConfirmAuth, a.AuthAt = job.ConfirmAuthMFA, r.now.Add(-time.Minute)
+	_, err := r.svc.Approve(t.Context(), a, approveID, job.VerdictApprove, r.binding(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkAuditStep(t, r, a)
+}
+
+func checkAuditStep(t *testing.T, r *rig, a job.Actor) {
+	t.Helper()
+	if auth, ok := recordedAuth(t, r); !ok || auth != string(a.ConfirmAuth) {
+		t.Fatal("wrong step in the audit entry")
+	}
+	for _, change := range r.store.applyEntries[0][0].Changes {
+		if change.Key == "authAt" && change.New == a.AuthAt.UTC().Format(time.RFC3339Nano) {
+			return
+		}
+	}
+	t.Fatal("missing time of the step")
+}
+
+func TestDestroyFreshHostile(t *testing.T) {
+	t.Parallel()
+	for name, edit := range map[string]func(*job.Actor){
+		"service":      func(a *job.Actor) { a.Principal.Kind = identity.KindService },
+		"credential":   func(a *job.Actor) { a.Principal.Credential = identity.CredentialAccessToken },
+		"token ID":     func(a *job.Actor) { a.Principal.TokenID = "tok-1" },
+		"agent":        func(a *job.Actor) { a.Agent = "bot" },
+		"missing time": func(a *job.Actor) { a.AuthAt = time.Time{} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := approveRig(t, openPolicy())
+			r.seed(func(j *job.Job) { j.Spec.Operation = job.OperationDestroy })
+			a := actorOf("carol")
+			a.Principal.Credential = identity.CredentialSession
+			a.ConfirmAuth, a.AuthAt = job.ConfirmAuthMFA, r.now.Add(-time.Minute)
+			edit(&a)
+			_, err := r.svc.Approve(t.Context(), a, approveID, job.VerdictApprove, r.binding(), "")
+			if !errors.Is(err, job.ErrAuthStale) || len(r.store.applies) != 0 || len(r.store.applyEntries) != 0 {
+				t.Fatal("want stale proof and no write")
+			}
+		})
+	}
+}
+
+func TestDestroyGrantEndsBeforeWrite(t *testing.T) {
+	t.Parallel()
+	for _, action := range []identity.Action{job.ActionJobRead, job.ActionJobApprove} {
+		t.Run(string(action), func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, func(cfg *job.ServiceConfig, r *rig) {
+				cfg.Approvers = openPolicy()
+				for _, grant := range []identity.Action{job.ActionJobRead, job.ActionJobApprove} {
+					r.authz.allow[string(grant)+" "+r.unit.String()] = true
+				}
+				cfg.Now = func() time.Time {
+					delete(r.authz.allow, string(action)+" "+r.unit.String())
+					return r.now
+				}
+			})
+			r.seed(func(j *job.Job) { j.Spec.Operation = job.OperationDestroy })
+			a := actorOf("carol")
+			a.Principal.Credential = identity.CredentialSession
+			a.ConfirmAuth, a.AuthAt = job.ConfirmAuthMFA, r.now.Add(-time.Minute)
+			_, err := r.svc.Approve(t.Context(), a, approveID, job.VerdictApprove, r.binding(), "")
+			if !errors.Is(err, identity.ErrDenied) || len(r.store.applies) != 0 || len(r.store.applyEntries) != 0 {
+				t.Fatal("revoked grant must stop the write")
+			}
+		})
+	}
+}
