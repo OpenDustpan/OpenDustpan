@@ -111,6 +111,8 @@ var notMoved = map[string]string{
 	"DELETE /api/server/tokens/{id}":                                                 "/api/dustpan/v1/tokens/{id}",
 	"POST /api/server/service-tokens":                                                "/api/dustpan/v1/service-tokens",
 	"POST /api/server/service-tokens/{id}/rotate":                                    "/api/dustpan/v1/service-tokens/{id}/rotate",
+	"PUT /api/server/service-tokens/{id}/ip-allowlist":                               "/api/dustpan/v1/service-tokens/{id}/ip-allowlist",
+	"DELETE /api/server/service-tokens/{id}/ip-allowlist":                            "/api/dustpan/v1/service-tokens/{id}/ip-allowlist",
 	"POST /api/server/principals/{principal}/tokens":                                 "/api/dustpan/v1/principals/{principal}/tokens",
 	"GET /api/server/principals/{principal}/tokens":                                  "/api/dustpan/v1/principals/{principal}/tokens",
 	"POST /api/server/principals/{principal}/tokens/{id}/rotate":                     "/api/dustpan/v1/principals/{principal}/tokens/{id}/rotate",
