@@ -2267,6 +2267,7 @@ const pkg/store/storetest.ControlMinimum untyped string = "v0.5.0"
 const pkg/store/storetest.StuckTestLimit time.Duration = 1200000000000
 const pkg/tempadmin.Action untyped string = "server:manage-temporary-administrators"
 const pkg/tempadmin.DefaultSessionLimit time.Duration = 3600000000000
+const pkg/tempadmin.ExpiryAction pkg/identity.Action = "server:expire-temporary-administrators"
 const pkg/tempadmin.HostSubject untyped string = "@host"
 const pkg/tempadmin.HostTokenName untyped string = "host-recovery"
 const pkg/tempadmin.Lifetime time.Duration = 86400000000000
@@ -2276,7 +2277,6 @@ const pkg/tempadmin.RecoveryModeBootstrap untyped string = "bootstrap"
 const pkg/tempadmin.RecoveryModeNone untyped string = "none"
 const pkg/tempadmin.RecoveryModeSignedRequest untyped string = "signed-request"
 const pkg/tempadmin.SettingSessionLimit untyped string = "tempadmin.session-limit"
-const pkg/tempadmin.SweepSubject untyped string = "@server"
 const pkg/trigger.IDPrefix untyped string = "trg-"
 const pkg/trigger.KindFollows pkg/trigger.Kind = "follows"
 const pkg/trigger.KindReviewRequestPush pkg/trigger.Kind = "review-request-push"
@@ -2424,6 +2424,7 @@ func (*pkg/accesstoken.Service).Rotate(ctx context.Context, caller pkg/identity.
 func (*pkg/accesstoken.Service).RuleIssueCheck(ctx context.Context, caller pkg/identity.Principal, principalID string) pkg/accesstoken.IssueCheck
 func (*pkg/accesstoken.Service).SetPolicy(ctx context.Context, e pkg/audit.Entry, c pkg/accesstoken.PolicyChange) (pkg/accesstoken.Policy, error)
 func (*pkg/accesstoken.Service).SweepInactive(ctx context.Context, e pkg/audit.Entry) (pkg/accesstoken.SweepResult, error)
+func (*pkg/accesstoken.Service).SweepScheduled(ctx context.Context, p pkg/identity.Principal) (pkg/accesstoken.SweepResult, error)
 func (*pkg/accesstoken.UnknownKindError).Error() string
 func (*pkg/accesstoken.UnknownKindError).Is(target error) bool
 func (*pkg/audit.ChainWalk).Finish() bool
@@ -3165,6 +3166,7 @@ func (*pkg/tempadmin.Service).ExpiredAt(ctx context.Context, now time.Time) ([]p
 func (*pkg/tempadmin.Service).Get(ctx context.Context, principalID string) (pkg/tempadmin.TempAdmin, error)
 func (*pkg/tempadmin.Service).Now() time.Time
 func (*pkg/tempadmin.Service).Sweep(ctx context.Context, e pkg/audit.Entry) ([]string, error)
+func (*pkg/tempadmin.Service).SweepScheduled(ctx context.Context, p pkg/identity.Principal, authz pkg/identity.Authorizer, entries pkg/audit.ServerStore) ([]string, error)
 func (*pkg/trigger.CycleError).Error() string
 func (*pkg/trigger.CycleError).Unwrap() error
 func (*pkg/trigger.DeniedError).Error() string
@@ -7504,7 +7506,7 @@ type pkg/store/storetest.WorkspaceStore interface{pkg/namespace.Store; pkg/works
 type pkg/store/storetest.Wrapper interface{Inner() any}
 type pkg/tempadmin.Config struct{Store pkg/tempadmin.Store; Reviews pkg/tempadmin.Reviews; Now func() time.Time; Logger *log/slog.Logger}
 type pkg/tempadmin.Decorator struct{}
-type pkg/tempadmin.DecoratorConfig struct{Next pkg/identity.Authenticator; Records pkg/tempadmin.Reader; Principals pkg/tempadmin.Principals; Request pkg/tempadmin.RequestOf; Expirer pkg/tempadmin.Expirer; Audit pkg/audit.ServerStore; Now func() time.Time; Logger *log/slog.Logger}
+type pkg/tempadmin.DecoratorConfig struct{Next pkg/identity.Authenticator; Records pkg/tempadmin.Reader; Principals pkg/tempadmin.Principals; Request pkg/tempadmin.RequestOf; Expirer pkg/tempadmin.Expirer; Audit pkg/audit.ServerStore; ExpiryPrincipal pkg/identity.Principal; ExpiryAuthorizer pkg/identity.Authorizer; Now func() time.Time; Logger *log/slog.Logger}
 type pkg/tempadmin.Expirer interface{ExpireTempAdmin(ctx context.Context, principalID string, e pkg/audit.Entry) error}
 type pkg/tempadmin.Input struct{Subject string; PrincipalID string; CreatedBy string; Reason string}
 type pkg/tempadmin.Principals interface{GetPrincipalBySubject(ctx context.Context, subject string) (pkg/principal.Principal, error)}
@@ -7713,6 +7715,7 @@ var pkg/accesstoken.ErrInvalidMakerID error
 var pkg/accesstoken.ErrListWidening error
 var pkg/accesstoken.ErrMissingDependency error
 var pkg/accesstoken.ErrNoOwnPrincipal error
+var pkg/accesstoken.ErrNoSweepPrincipal error
 var pkg/accesstoken.ErrNoTempAdminReader error
 var pkg/accesstoken.ErrNoTokenForKind error
 var pkg/accesstoken.ErrNotFound error
