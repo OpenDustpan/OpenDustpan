@@ -62,6 +62,7 @@ func TestServiceHostile(t *testing.T) {
 		{name: "agent close", run: hostileAgentClose},
 		{name: "principal with no record", run: hostilePrincipalWithNoRecord},
 		{name: "same subject as the author and another ID", run: hostileSameSubjectAsTheAuthorAndAnotherID},
+		{name: "principal record of another subject", run: hostilePrincipalRecordOfAnotherSubject},
 		{name: "close by a person who is not an author", run: hostileCloseByAPersonWhoIsNotAnAuthor},
 		{name: "get and close with one unreadable unit", run: hostileGetAndCloseWithOneUnreadableUnit},
 		{name: "get of a change order of another namespace", run: hostileGetOfAChangeOrderOfAnotherNamespace},
@@ -304,6 +305,34 @@ func hostileSameSubjectAsTheAuthorAndAnotherID(t *testing.T) {
 	wantNoWrite(t, e, 1)
 }
 
+// hostilePrincipalRecordOfAnotherSubject is a store that answers the
+// record of alice for the subject mallory. The service refuses to act for
+// mallory with it.
+func hostilePrincipalRecordOfAnotherSubject(t *testing.T) {
+	t.Helper()
+
+	e := newEnv(t)
+	o := e.create(t, "ws-0")
+
+	e.people.mu.Lock()
+	e.people.recs["mallory"] = e.people.recs["alice"]
+	e.people.mu.Unlock()
+
+	for _, a := range []identity.Action{
+		identity.ActionNamespaceRead, identity.ActionChangeOrderRead, identity.ActionChangeOrderAuthor,
+	} {
+		e.authz.grant("mallory", a, identity.NamespaceObject("acme"))
+	}
+
+	_, err := e.svc.Close(t.Context(), person("mallory"), "acme", o.ID(), closeInput("done", o.Version()))
+	if !errors.Is(err, changeorder.ErrNotAuthor) {
+		t.Fatalf("Close = %v, want ErrNotAuthor", err)
+	}
+
+	wantDenials(t, e, denial{subject: "mallory", action: identity.ActionChangeOrderAuthor, object: "acme"})
+	wantNoWrite(t, e, 1)
+}
+
 // hostileCloseByAPersonWhoIsNotAnAuthor is the case "close by a person who is not an author" of TestServiceHostile.
 func hostileCloseByAPersonWhoIsNotAnAuthor(t *testing.T) {
 	t.Helper()
@@ -502,6 +531,12 @@ func TestCloseChecks(t *testing.T) {
 		_, err := e.svc.Close(t.Context(), person("alice"), "acme", o.ID(), closeInput(tc.reason, tc.version))
 		if !errors.Is(err, tc.want) {
 			t.Errorf("%s: Close = %v, want %v", tc.name, err, tc.want)
+		}
+
+		// The service refuses the reason itself, before the store checks the
+		// audit entry: the message names the field.
+		if errors.Is(tc.want, changeorder.ErrInvalid) && (err == nil || !strings.Contains(err.Error(), "reason:")) {
+			t.Errorf("%s: Close = %v, want the refusal of the reason by the service", tc.name, err)
 		}
 	}
 

@@ -310,7 +310,7 @@ func hostileCases(t *testing.T, id string) []hostileCase {
 		},
 		{
 			"body of 64 KiB plus 1", post, basePath, "tok-alice",
-			`{"title":"t","units":["ws-0"],"description":"` + strings.Repeat("d", 64<<10) + `"}`, bad, invalid,
+			`{"title":"t","units":["ws-0"]}` + strings.Repeat(" ", 64<<10), bad, invalid,
 		},
 		{
 			"unknown field",
@@ -340,6 +340,11 @@ func hostileCases(t *testing.T, id string) []hostileCase {
 		{"page size 101", get, basePath + "?pageSize=101", "tok-alice", "", bad, invalid},
 		{"unknown query", get, basePath + "?reviewer=bob", "tok-alice", "", bad, invalid},
 		{"unknown state", get, basePath + "?state=open", "tok-alice", "", bad, invalid},
+		{
+			"change order of another namespace", get,
+			"/api/dustpan/v1/namespaces/other/change-orders/" + id, "tok-alice", "",
+			http.StatusNotFound, errcode.ChangeOrderNotFound,
+		},
 	}
 }
 
@@ -351,6 +356,10 @@ func TestChangeOrderRoutesHostile(t *testing.T) {
 	r := newRig(t)
 	o := r.create(t, "ws-0")
 	before := r.service.seen()
+
+	// Alice can read the namespace other too, so a change order of acme
+	// under the path of other meets the namespace check of the path.
+	r.authz.grant("alice", "namespace:read other", "changeorder:read other")
 
 	for _, tc := range hostileCases(t, o.ID) {
 		rec := r.serve(t, request{method: tc.method, path: tc.path, token: tc.token, body: tc.body, headers: nil})

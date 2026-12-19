@@ -333,7 +333,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request, p identity.Princi
 // description does not declare and a value that is not valid, and never
 // changes a value to make it valid.
 func parseListQuery(r *http.Request, t *target) (changeorder.Filter, error) {
-	query := apidesc.QueryOf(r, operationLabels)
+	query := apidesc.QueryOf(r, operationLabels())
 	if query.Err() != nil {
 		return changeorder.Filter{}, fmt.Errorf("%w: the query cannot be read", errBody)
 	}
