@@ -1,7 +1,8 @@
 # Runners
 
 This guide shows how to pick a sweep pool of a namespace, how to read the
-bounds of a sweep report, and what each refusal means. It covers the runner
+bounds of a sweep report, what each refusal means, and what the pod of an
+operation holds. It covers the runner
 protocol for sweeps: a runner polls a sweep, claims it, then sends its report
 to `PUT /runner/v1/session/sweep-report`.
 
@@ -71,6 +72,95 @@ curl -sS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools
 A refused header creates no blob. A cut stream ends the sweep as failed.
 The audit entry of a failed sweep names the runner and the class of the
 refusal, with the outcome failure. It repeats no byte of the report.
+
+## The pod of an operation
+
+A Kubernetes coordinator can run one operation in one short-lived Job. The
+pod of that Job has two containers. The coordinator does not start this pod
+yet. This section gives the checks that the coordinator makes before it
+starts the pod, and what each refusal means.
+
+- The **helper** runs the launcher. It keeps the job session and the private
+  files of the claim. It runs no user command.
+- The **workload** runs all user code under a supervisor, which is its
+  process 1. It runs as a user and a group other than the user and the group
+  of the helper.
+- An init container, `copy`, copies the launcher binary for the workload.
+
+The pod has these volumes only:
+
+| Volume | Kind | Helper | Workload |
+| --- | --- | --- | --- |
+| `checkout` | `emptyDir` on the disk of the node | read and write | read and write |
+| `secrets` | `emptyDir` with `medium: Memory` and a size limit | none | read and write |
+| `handoff` | `emptyDir` with `medium: Memory` and a size limit | read and write | read only |
+| `private` | `emptyDir` with `medium: Memory` and a size limit | read and write | none |
+| `token` | projected service account token | read only | none |
+| `home` | `emptyDir` on the disk of the node | none | read and write |
+| `launcher` | `emptyDir` on the disk of the node | none | read only |
+
+The helper gives the credentials of a step to the workload only through a
+Unix socket in the `handoff` volume. It answers only a peer with the user ID
+of the workload and the key of the claim, and only while a step of the role
+`tool` runs. It reads a result or a log file from the `checkout` volume only
+when the file is a regular file with one link and at most 16 MiB.
+
+The coordinator counts the workload as ended only when the Kubernetes API
+server shows that each container of the pod terminated, or that the pod no
+longer exists. A report of the workload alone is not enough.
+
+### Refusals of the pod
+
+The coordinator checks the pod template before it creates the pod, and it
+checks the pod again after admission, before the helper gives anything to the
+workload. A refused pod starts no user code. The coordinator gives the claim
+back with the reason `operation-pod-refused` and a refusal code. The server
+writes an audit entry of the event `claim-refused` with the outcome denied
+and the code. After 3 refusals, the phase fails.
+
+| Refusal code | What went wrong | What to do |
+| --- | --- | --- |
+| `shared-namespace` | The template sets `shareProcessNamespace`, `hostNetwork`, `hostPID` or `hostIPC`. | Delete the field from the pod template of the pool. Run `opendustpan runner pools list --namespace acme` to see the pools. |
+| `host-path` | The template has a `hostPath` volume. | Delete the volume from the pod template of the pool. |
+| `privileged` | A container runs privileged, allows privilege escalation, can run as root, or the pod has no `RuntimeDefault` seccomp profile. | Set `runAsNonRoot`, a user and a group above 0, `allowPrivilegeEscalation: false` and the `RuntimeDefault` seccomp profile. |
+| `capability` | A container adds a capability, or does not drop `ALL`. | Drop `ALL` and add nothing. |
+| `same-user` | The helper and the workload have the same user or group, or the pod sets `fsGroup` or `supplementalGroups`. | Give the workload its own user and group, and delete `fsGroup` and `supplementalGroups`. |
+| `image` | An image has no SHA-256 digest. | Name each image with `@sha256:` and its digest. |
+| `volume` | The pod has a volume, a mount, a container or an ephemeral container that the table above does not name. Or a mount path of a container is not clean, or is inside another mount path of that container. | Delete it from the pod template. Give each mount its own clean path. |
+| `private-volume` | The workload mounts `private` or `token`, or the pod mounts the service account token automatically. | Delete the mount, and set `automountServiceAccountToken: false`. |
+| `secrets-volume` | The `secrets`, `handoff` or `private` volume is not in memory, or has no size limit. | Set `medium: Memory` and a size limit on the volume. |
+| `workspace-reuse` | The `checkout` volume is not a new `emptyDir` on disk, or it holds a file before the first step. | Use an `emptyDir` with no medium for the checkout. |
+| `field` | The template sets a field that the checks do not know, for example a lifecycle hook, a probe or `hostUsers`. | Delete the field from the pod template. |
+| `admitted-mismatch` | An admission controller changed the pod: the service account, an image, a user, a mount or a size limit. | Exclude the namespace of the Jobs from the mutating webhook, or change the webhook so that it does not change these fields. |
+| `preview-identity` | A preview of an untrusted ref names no service account, or a service account that is not allowed for untrusted previews. | Name a service account in the list of accounts for untrusted previews of the coordinator. The default service account of the pool is never used. |
+
+The supervisor checks that the `secrets` volume is in memory before it asks
+for credentials. When the volume is not in memory, the helper makes no
+handoff and ends with the exit code 67. The coordinator gives the claim back with the
+reason `launcher-exit` and the exit code, and the server writes an audit
+entry with the outcome denied.
+
+### Refusals of the helper
+
+The helper counts each refused connection of the socket and each refused file
+of the `checkout` volume. The end of the step carries the counts, and the
+server writes one audit entry with the outcome denied that names each reason
+and its count.
+
+| Reason | What went wrong |
+| --- | --- |
+| `peer`, `peercred` | A process with another user ID connected to the socket, or the helper could not read its user ID. |
+| `key` | The peer sent a key that is not the key of the claim. |
+| `step` | The peer asked for credentials while no step of the role `tool` ran. |
+| `request`, `deadline` | The peer sent a line that is too long or not valid, or sent nothing within 5 seconds. |
+| `shared-symlink` | A result or a log file is a symbolic link. |
+| `shared-not-regular` | A result or a log file is a FIFO, a device, a socket or a directory. |
+| `shared-hard-link` | A result or a log file has more than one hard link. |
+| `shared-too-large` | A result or a log file is larger than 16 MiB. |
+| `shared-changed` | A result or a log file changed between the check and the read. |
+| `shared-name`, `shared-missing` | The name of a file is not valid, or the file is not in the `checkout` volume. |
+
+The [audit log guide](audit-log.md) shows how to read the entries.
 
 ## Errors
 
