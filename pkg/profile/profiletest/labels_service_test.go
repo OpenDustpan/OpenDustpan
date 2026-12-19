@@ -38,6 +38,13 @@ func TestUpdateLabelsRefusals(t *testing.T) {
 		many[fmt.Sprintf("k%02d", i)] = new("v")
 	}
 
+	// Deletes of keys that do not exist leave the labels in the limit, so
+	// only the bound of the patch size refuses this patch.
+	deletes := map[string]*string{}
+	for i := range 2*profile.MaxLabels + 1 {
+		deletes[fmt.Sprintf("gone%03d", i)] = nil
+	}
+
 	tests := []struct {
 		name    string
 		subject string
@@ -61,6 +68,7 @@ func TestUpdateLabelsRefusals(t *testing.T) {
 			profile.ErrInvalid,
 		},
 		{"one label above the limit", "admin", "", many, profile.ErrLimit},
+		{"a patch with more keys than two full profiles", "admin", "", deletes, profile.ErrInvalid},
 		{"a caller with no profile:write", "reader", "", map[string]*string{"env": new("x")}, identity.ErrDenied},
 	}
 
