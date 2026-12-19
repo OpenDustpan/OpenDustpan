@@ -88,6 +88,11 @@ func TestProviderClientRefusals(t *testing.T) {
 		{netip.Addr{}, providerTeam, "https://169.254.169.254/", "metadata literal"},
 		{netip.Addr{}, "ns-other", "https://10.30.0.9/", "listed range, other namespace"},
 		{netip.Addr{}, providerTeam, "https://10.99.0.9/", "unlisted private literal"},
+		// An IP literal in an opened range skips the rules of a host name, so
+		// each of these is refused by its own check of the URL alone.
+		{netip.Addr{}, providerTeam, "http://10.30.0.9/", "plain http to an opened literal"},
+		{netip.Addr{}, providerTeam, "https://user@10.30.0.9/", "user information on an opened literal"},
+		{netip.Addr{}, providerTeam, "https://10.30.0.9/#f", "fragment on an opened literal"},
 		{netip.MustParseAddr("127.0.0.1"), providerTeam, "https://vault.internal:" + port + "/", "listed name on loopback"},
 		{netip.MustParseAddr("169.254.169.254"), providerTeam, "https://vault.internal:8200/", "listed name on metadata"},
 		{netip.MustParseAddr("10.30.0.9"), "ns-other", "https://vault.internal:8200/", "listed name, other namespace"},

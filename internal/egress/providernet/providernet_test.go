@@ -97,11 +97,13 @@ func TestCACertificatesValue(t *testing.T) {
 
 	ca, other := certPEM(t, true), certPEM(t, true)
 	key := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Headers: nil, Bytes: []byte("private-key-marker")})
+	caBlock, _ := pem.Decode(ca)
+	// A valid CA certificate with a header, so that only the check of the
+	// headers refuses it.
 	headers := pem.EncodeToMemory(&pem.Block{
-		Type: "CERTIFICATE", Headers: map[string]string{"A": "b"}, Bytes: []byte("x"),
+		Type: "CERTIFICATE", Headers: map[string]string{"A": "b"}, Bytes: caBlock.Bytes,
 	})
 	bad := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Headers: nil, Bytes: []byte("x")})
-	caBlock, _ := pem.Decode(ca)
 	wrongType := pem.EncodeToMemory(&pem.Block{Type: "TRUSTED CERTIFICATE", Headers: nil, Bytes: caBlock.Bytes})
 	many := bytes.Repeat(ca, providernet.MaxCACertificates+1)
 
