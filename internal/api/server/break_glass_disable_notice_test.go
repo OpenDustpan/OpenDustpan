@@ -1,14 +1,17 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
 	"net/http"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -49,6 +52,12 @@ func disableClock() time.Time {
 
 func disableHandler(t *testing.T, denied bool, accounts int) (testHandler, *disableReads) {
 	t.Helper()
+	return disableHandlerLogged(t, denied, accounts, nil)
+}
+
+// disableHandlerLogged is disableHandler with the logger of the handler.
+func disableHandlerLogged(t *testing.T, denied bool, accounts int, logger *slog.Logger) (testHandler, *disableReads) {
+	t.Helper()
 	st := openServerTemplateStore(t, filepath.Join(t.TempDir(), "dustpan.db"))
 	var f accessFixture
 	f.store = st
@@ -67,7 +76,7 @@ func disableHandler(t *testing.T, denied bool, accounts int) (testHandler, *disa
 	}
 	opts := principalHandlerOptions{
 		now: disableClock, authenticator: floorAuth{"operator-token": floorIdentity("operator", "Operator")},
-		logger: nil, onAuditFailure: nil, tempAdmins: nil,
+		logger: logger, onAuditFailure: nil, tempAdmins: nil,
 	}
 	h := opts.withPolicy(
 		t,
@@ -236,7 +245,9 @@ func TestBreakGlassDisableFailure(t *testing.T) {
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			t.Parallel()
-			h, s := disableHandler(t, false, 2)
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			h, s := disableHandlerLogged(t, false, 2, logger)
 			s.failure = tc.failure
 			s.invalidKind = tc.failure == nil
 			before := len(serverEntries(t, s.Store))
@@ -248,6 +259,11 @@ func TestBreakGlassDisableFailure(t *testing.T) {
 			}
 			checkNoDisable(t, s.Store)
 			checkDisableFailureEntry(t, s.Store, before, tc.code)
+			wantLines := 0
+			if tc.failure != nil {
+				wantLines = 1
+			}
+			checkDisableWarn(t, logs.String(), wantLines)
 		})
 	}
 }
@@ -283,4 +299,29 @@ func TestBreakGlassDisableTargetReadFails(t *testing.T) {
 	}
 	checkNoDisable(t, s.Store)
 	checkDisableFailureEntry(t, s.Store, before, "")
+}
+
+// checkDisableWarn counts the Warn lines of a refused break-glass disable.
+// A store refusal writes one line that names the account. A stored kind that
+// the handler refuses before the write writes none.
+func checkDisableWarn(t *testing.T, logs string, want int) {
+	t.Helper()
+	n := 0
+	for line := range strings.SplitSeq(strings.TrimSpace(logs), "\n") {
+		var rec struct {
+			Level   string `json:"level"`
+			Msg     string `json:"msg"`
+			Account string `json:"account"`
+		}
+		if json.Unmarshal([]byte(line), &rec) != nil || rec.Msg != "break-glass disable refused" {
+			continue
+		}
+		if rec.Level != "WARN" || rec.Account != "prn-bg-a" {
+			t.Fatalf("refusal log line = %q, want WARN with the account prn-bg-a", line)
+		}
+		n++
+	}
+	if n != want {
+		t.Fatalf("%d refusal log lines, want %d", n, want)
+	}
 }

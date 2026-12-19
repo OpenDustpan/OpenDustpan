@@ -879,8 +879,10 @@ func runBreakGlassRestoreCase(t *testing.T, newStore RestoreFactory, tc breakGla
 	srcStore, srcOK := src.(breakGlassRestoreStore)
 	dstStore, dstOK := dst.(breakGlassRestoreStore)
 
+	// A store that keeps principals must keep these ports, so that no
+	// row of the break-glass floor is skipped.
 	if !srcOK || !dstOK {
-		t.Skip("the store keeps no portable principals, passkeys or grants")
+		t.Fatal("the store keeps no portable principals, passkeys or grants")
 	}
 
 	liveIDs, revoked, export := seedBreakGlassReplace(t, srcStore, dstStore, tc)
@@ -970,7 +972,7 @@ func runBreakGlassKeepAccessCase(t *testing.T, newStore RestoreFactory, tc break
 
 	store, ok := s.(breakGlassRestoreStore)
 	if !ok {
-		t.Skip("the store keeps no portable principals, passkeys or grants")
+		t.Fatal("the store keeps no portable principals, passkeys or grants")
 	}
 
 	seedBackupStore(t, store)

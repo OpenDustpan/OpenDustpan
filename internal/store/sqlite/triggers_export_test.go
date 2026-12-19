@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 )
 
 // ExecForTest runs one statement on the database with the given arguments. A
@@ -31,4 +35,30 @@ func (s *Store) HoldForTest(ctx context.Context, query string) (func() error, er
 	}
 
 	return tx.Commit, nil
+}
+
+// AppendBreakGlassNamespaceNoticeForTest runs the helper that appends the
+// namespace copy of a break-glass disable notice in one write transaction of
+// the store. A test calls it with an empty namespace ID, which the disable
+// transaction never gives, to reach the check of the helper alone.
+func AppendBreakGlassNamespaceNoticeForTest(
+	ctx context.Context, s *Store, id namespace.ID, name namespace.Name, n notify.Notification,
+) error {
+	return s.inTx(ctx, func(q *db.Queries) error {
+		return appendBreakGlassNamespaceNotice(ctx, q, id, name, n)
+	})
+}
+
+// CountDisableNoticesForTest counts the break-glass.disabled notices of every
+// scope with raw SQL.
+func (s *Store) CountDisableNoticesForTest(ctx context.Context) (int64, error) {
+	var n int64
+	const query = "SELECT count(*) FROM notifications WHERE type = ?"
+
+	row := s.conn.QueryRowContext(ctx, query, string(notify.BreakGlassDisabled))
+	if err := row.Scan(&n); err != nil {
+		return 0, fmt.Errorf("count disable notices: %w", err)
+	}
+
+	return n, nil
 }
