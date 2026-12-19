@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -77,6 +76,22 @@ func TestServeRefusesAPasswordHashBudgetFromEachSource(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 
+	// The file runs first: a value of the variable would hide the file key.
+	for _, value := range []string{"65535", "0", "4294967296"} {
+		// serve takes the key from the environment, so each start sets it again.
+		setServeEnv(t, testKeyBase64())
+
+		config := writeConfig(t, "password.hashMemoryBudgetKiB: "+value+"\n")
+
+		err := serve(ctx, []string{"--config", config, "--database", database, "--listen", "127.0.0.1:0"},
+			os.Stderr)
+		if !errors.Is(err, errHashBudget) {
+			t.Errorf("serve with the file key %q = %v, want errHashBudget", value, err)
+		}
+	}
+
+	// The file refuses a negative number by its type before the check, so
+	// only the variable sends one.
 	for _, value := range []string{"65535", "0", "-1", "4294967296"} {
 		setServeEnv(t, testKeyBase64())
 		t.Setenv("DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB", value)
@@ -84,26 +99,6 @@ func TestServeRefusesAPasswordHashBudgetFromEachSource(t *testing.T) {
 		err := serve(ctx, []string{"--database", database, "--listen", "127.0.0.1:0"}, os.Stderr)
 		if !errors.Is(err, errHashBudget) {
 			t.Errorf("serve with the variable %q = %v, want errHashBudget", value, err)
-		}
-
-		if err := os.Unsetenv("DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB"); err != nil {
-			t.Fatalf("unset the variable: %v", err)
-		}
-
-		// The file refuses a negative number by its type before the check.
-		if strings.HasPrefix(value, "-") {
-			continue
-		}
-
-		// serve takes the key from the environment, so each start sets it again.
-		setServeEnv(t, testKeyBase64())
-
-		config := writeConfig(t, "password.hashMemoryBudgetKiB: "+value+"\n")
-
-		err = serve(ctx, []string{"--config", config, "--database", database, "--listen", "127.0.0.1:0"},
-			os.Stderr)
-		if !errors.Is(err, errHashBudget) {
-			t.Errorf("serve with the file key %q = %v, want errHashBudget", value, err)
 		}
 	}
 }
