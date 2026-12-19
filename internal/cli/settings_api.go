@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"opendustpan.org/opendustpan/internal/egress/providernet"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/egress/plainconn"
@@ -49,6 +50,7 @@ func SettingDeclarations() []setting.Declaration {
 	held = append(held, access.SettingDeclarations()...)
 	held = append(held, ipallow.SettingDeclarations()...)
 	held = append(held, plainconn.SettingDeclarations()...)
+	held = append(held, providernet.SettingDeclarations()...)
 	held = append(held, principal.RemovalAlertSettingDeclarations()...)
 	held = append(held, tempadmin.SessionLimitSettingDeclarations()...)
 	held = append(held, backup.RestoreAccessSettingDeclarations()...)

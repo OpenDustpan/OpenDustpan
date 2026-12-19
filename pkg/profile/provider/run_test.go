@@ -118,7 +118,7 @@ func newSecrets(log *calls, open func(context.Context, provider.Request) (provid
 func registry(t *testing.T, ps ...provider.Provider) *provider.Registry {
 	t.Helper()
 
-	r, err := provider.NewRegistry(clock, ps...)
+	r, err := provider.NewRegistry(clock, provider.Adapters{Providers: ps, Rotators: nil})
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}
