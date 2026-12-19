@@ -35,8 +35,8 @@ func proofOf(c *sessionauth.Caller) *verdictProof {
 	if auth == "" {
 		return nil
 	}
-	window := m.Policy.TokenFreshness
-	if session.ValidTokenFreshness(window) != nil || c.Fresh.At.IsZero() {
+	window := m.Policy.FreshAuth
+	if session.ValidFreshAuth(window) != nil || c.Fresh.At.IsZero() {
 		return nil
 	}
 

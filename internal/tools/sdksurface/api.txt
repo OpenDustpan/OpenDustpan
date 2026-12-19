@@ -2094,11 +2094,11 @@ const pkg/session.BumpPassword pkg/session.BumpCause = "password"
 const pkg/session.BumpSignOutEverywhere pkg/session.BumpCause = "sign-out-everywhere"
 const pkg/session.ChangeSessionsEnded untyped string = "sessionsEnded"
 const pkg/session.DefaultBreakGlassMaxLength time.Duration = 3600000000000
+const pkg/session.DefaultFreshAuth time.Duration = 900000000000
 const pkg/session.DefaultIdle time.Duration = 900000000000
 const pkg/session.DefaultKeyRotation time.Duration = 2592000000000000
 const pkg/session.DefaultKeyRotationDays untyped int = 30
 const pkg/session.DefaultMaxLength time.Duration = 43200000000000
-const pkg/session.DefaultTokenFreshness time.Duration = 900000000000
 const pkg/session.DevProviderID untyped string = "dev"
 const pkg/session.FactorPasskey pkg/session.Factor = "passkey"
 const pkg/session.FactorPassword pkg/session.Factor = "password"
@@ -2125,13 +2125,13 @@ const pkg/session.MaxBreakGlassMaxLength time.Duration = 43200000000000
 const pkg/session.MaxCookiePlaintext untyped int = 2048
 const pkg/session.MaxCookieValue untyped int = 4096
 const pkg/session.MaxForgeCookies untyped int = 4
+const pkg/session.MaxFreshAuth time.Duration = 900000000000
 const pkg/session.MaxKeyRotationDays untyped int = 30
 const pkg/session.MaxLengthBound time.Duration = 604800000000000
 const pkg/session.MaxProof untyped int = 2048
 const pkg/session.MaxProviderIDLength untyped int = 256
 const pkg/session.MaxRefreshCookies untyped int = 2
 const pkg/session.MaxTicketLength untyped int = 4096
-const pkg/session.MaxTokenFreshness time.Duration = 900000000000
 const pkg/session.MaxUserName untyped int = 256
 const pkg/session.MethodCAS pkg/session.MethodKind = "cas"
 const pkg/session.MethodHeader pkg/session.MethodKind = "header"
@@ -2142,9 +2142,9 @@ const pkg/session.MethodOIDC pkg/session.MethodKind = "oidc"
 const pkg/session.MethodPasskey pkg/session.MethodKind = "passkey"
 const pkg/session.MethodSAML pkg/session.MethodKind = "saml"
 const pkg/session.MinBreakGlassMaxLength time.Duration = 300000000000
+const pkg/session.MinFreshAuth time.Duration = 60000000000
 const pkg/session.MinIdle time.Duration = 300000000000
 const pkg/session.MinKeyRotationDays untyped int = 1
-const pkg/session.MinTokenFreshness time.Duration = 60000000000
 const pkg/session.ModeCAS pkg/session.ProviderMode = "cas"
 const pkg/session.ModeHeader pkg/session.ProviderMode = "header"
 const pkg/session.ModeLDAP pkg/session.ProviderMode = "ldap"
@@ -5146,10 +5146,10 @@ func pkg/session.SortKeys(ks []pkg/session.WrappedKey)
 func pkg/session.SubjectPrefix(id string) string
 func pkg/session.ValidBumpCause(c pkg/session.BumpCause) error
 func pkg/session.ValidEndReason(r pkg/session.EndReason) error
+func pkg/session.ValidFreshAuth(d time.Duration) error
 func pkg/session.ValidKeyID(id string) error
 func pkg/session.ValidProviderID(id string) bool
 func pkg/session.ValidReturnPath(p string) bool
-func pkg/session.ValidTokenFreshness(d time.Duration) error
 func pkg/session.ValidateTicketUse(providerID string, d pkg/session.TicketDigest, at time.Time, until time.Time) error
 func pkg/session.WithSessionsEnded(e pkg/audit.Entry, n int64) pkg/audit.Entry
 func pkg/session/sessiontest.NewMemoryTicketStore() *pkg/session/sessiontest.MemoryTicketStore
@@ -7223,8 +7223,8 @@ type pkg/session.PasswordMethod interface{Kind() pkg/session.MethodKind; Verify(
 type pkg/session.PendingClaims struct{CreatedAt time.Time; ExpiresAt time.Time; AuthTime time.Time; PrincipalID string; Provider string; Restriction pkg/session.Restriction; Generation uint64; RefreshKey pkg/session.Thumbprint}
 type pkg/session.PendingRedirect struct{StartedAt time.Time; ProviderID string; State string; Nonce string; Verifier string; RequestID string; PrincipalID string; SignInID string; Fresh bool}
 type pkg/session.Policies struct{}
-type pkg/session.Policy struct{UpdatedAt time.Time; Limits pkg/session.Limits; TokenFreshness time.Duration; TokenFreshnessDefault bool}
-type pkg/session.PolicyChange struct{Idle *time.Duration; MaxLength *time.Duration; TokenFreshness *time.Duration}
+type pkg/session.Policy struct{UpdatedAt time.Time; Limits pkg/session.Limits; FreshAuth time.Duration; FreshAuthDefault bool}
+type pkg/session.PolicyChange struct{Idle *time.Duration; MaxLength *time.Duration; FreshAuth *time.Duration}
 type pkg/session.PolicyConfig struct{Store pkg/session.PolicyStore; Now func() time.Time}
 type pkg/session.PolicyStore interface{GetSessionPolicy(ctx context.Context) (pkg/session.Policy, error); UpdateSessionPolicy(ctx context.Context, update pkg/session.PolicyUpdate) (pkg/session.Policy, error)}
 type pkg/session.PolicyUpdate func(old pkg/session.Policy) (pkg/session.Policy, pkg/audit.Entry, error)
