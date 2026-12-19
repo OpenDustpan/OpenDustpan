@@ -178,6 +178,10 @@ func newStore() *fakeStore {
 	}
 }
 
+func (*fakeStore) PutBound(context.Context, trigger.Trigger, namespace.Fence, audit.Entry, trigger.Binding) error {
+	return trigger.ErrRunAs
+}
+
 func (s *fakeStore) Put(_ context.Context, t trigger.Trigger, _ namespace.Fence, e audit.Entry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
