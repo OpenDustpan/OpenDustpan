@@ -71,8 +71,15 @@ func cancelClaimedJob(t *testing.T, env *e2e.Env) {
 	if cause := <-stopped; !errors.Is(cause, client.ErrCanceled) {
 		t.Fatal("the runner did not receive the cancel request")
 	}
+	// A reason with a LF is refused, and the claim stays.
+	refused := claimRelease{operation: work.Operation, body: `{"reason":"canceled\nrefused-reason-text"}`}
+	if status := sendClaimRelease(ctx, t, rn, rec, refused); status != http.StatusBadRequest {
+		t.Fatalf("release with a LF in the reason = %d, want 400", status)
+	}
+	check(http.MethodGet, "", "", "canceling")
 	releaseCanceledClaim(ctx, t, rn, rec, work.Operation)
 	check(http.MethodGet, "", "", "canceled")
+	checkReleasedEntry(ctx, t, env, work.Operation)
 	op := env.JobOperation(ctx, t, work.Operation)
 	var empty durable.Claim
 	if op.State != durable.StateCanceled || op.Claim != empty {
@@ -191,15 +198,67 @@ func releaseCanceledClaim(
 	operation string,
 ) {
 	t.Helper()
+	release := claimRelease{operation: operation, body: `{"reason":"canceled"}`}
+	if status := sendClaimRelease(ctx, t, rn, rec, release); status != http.StatusNoContent {
+		t.Fatalf("release = %d, want 204", status)
+	}
+}
+
+// claimRelease is the operation and the body of one claim release.
+type claimRelease struct {
+	operation string
+	body      string
+}
+
+// sendClaimRelease sends the claim release rel, signed by the runner, and
+// returns the status.
+func sendClaimRelease(ctx context.Context, t *testing.T, rn loopRunner, rec *loopRecorder, rel claimRelease) int {
+	t.Helper()
 	c := session.Client{Server: rec.inner.base, Transport: rec.inner, Release: loopRelease, Now: nil, StepUser: nil}
 	resp, err := c.Signed(ctx, rn.key, rn.id, &session.Request{
-		Method: http.MethodPost, Path: strings.Replace(protocol.PathClaimRelease, "{operation}", operation, 1),
-		Body: []byte(`{"reason":"canceled"}`), Header: nil,
+		Method: http.MethodPost, Path: strings.Replace(protocol.PathClaimRelease, "{operation}", rel.operation, 1),
+		Body: []byte(rel.body), Header: nil,
 	}, nil)
 	if err != nil {
 		t.Fatal("send the claim release")
 	}
-	if resp.Status != http.StatusNoContent {
-		t.Fatalf("release = %d, want 204", resp.Status)
-	}
+	return resp.Status
+}
+
+// checkReleasedEntry reads the audit log through the API and checks that it
+// holds one runner:claim entry with the event claim-released, the operation
+// and the reason canceled, and no entry with the refused reason.
+func checkReleasedEntry(ctx context.Context, t *testing.T, env *e2e.Env, operation string) {
+	t.Helper()
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobActionsAgent, Name: "read the audit entry of the released claim", Method: http.MethodGet,
+		Path: "/api/audit/entries?organization=" + e2e.Namespace + "&pageSize=200", Body: "",
+		Want: http.StatusOK, Scheme: "token",
+		Check: func(body string) error {
+			if strings.Contains(body, "refused-reason-text") {
+				return fmt.Errorf("%w: the audit log holds the refused reason", errJobDoc)
+			}
+			var doc refusalEntries
+			if err := json.Unmarshal([]byte(body), &doc); err != nil {
+				return fmt.Errorf("decode the audit entries: %w", err)
+			}
+			found := 0
+			for i := range doc.Entries {
+				e := &doc.Entries[i]
+				changes := map[string]string{}
+				for _, ch := range e.Changes {
+					changes[ch.Key] = ch.New
+				}
+				if e.Action == "runner:claim" && e.Outcome == "success" && e.Reason == "canceled" &&
+					changes["event"] == "claim-released" && changes["operation"] == operation &&
+					changes["reason"] == "canceled" {
+					found++
+				}
+			}
+			if found != 1 {
+				return fmt.Errorf("%w: %d claim-released entries, want 1", errJobDoc, found)
+			}
+			return nil
+		},
+	})
 }

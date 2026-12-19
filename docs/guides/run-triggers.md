@@ -16,7 +16,8 @@ A trigger starts a plan and nothing else. It cannot start an apply, a refresh or
 a destroy. The plan is a job like any other job, so the gates, the approval
 rules, the change freezes and the manual locks of the namespace apply to it.
 
-To fire a trigger, the namespace needs a runner pool with the purpose `jobs`.
+The namespace needs a runner pool with the purpose `jobs` to save a
+`schedule` trigger or to fire any trigger.
 Use the [command to make a pool](runner-pools.md#make-a-pool).
 
 ## What this version does
