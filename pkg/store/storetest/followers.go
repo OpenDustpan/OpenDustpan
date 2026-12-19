@@ -57,7 +57,7 @@ func testDeclaredFollowers(t *testing.T, store Store) {
 	other := graph.Unit{Namespace: ns.Name, Tool: "opentofu", ID: c.ID.String()}
 	tr := trigger.Trigger{
 		ID: "follow", Kind: trigger.KindFollows, Unit: follower, Source: source, Enabled: true,
-		Frequency: trigger.Frequency{Preset: "", Cron: ""}, LastSaver: "alice", LastSaverID: "prn-alice",
+		Frequency: trigger.Frequency{Preset: "", Cron: ""}, LastSaver: "alice", RunAsID: "", LastSaverID: "prn-alice",
 	}
 	entry := deleteEntry(ns.Name)
 	entry.Action = "trigger:put"
