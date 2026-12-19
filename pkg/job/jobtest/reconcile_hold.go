@@ -164,6 +164,15 @@ func testHoldEntries(t *testing.T, h Harness) {
 		t.Fatalf("no job: got %v, want ErrInvalid", err)
 	}
 
+	// An entry of another namespace never goes into the audit log of the
+	// fence.
+	other := e
+	other.Namespace = f.fence.Namespace + "-other"
+
+	if err := store.HoldDefaults(t.Context(), &q, f.fence, other); !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("entry of another namespace: got %v, want ErrInvalidEntry", err)
+	}
+
 	checkHoldUnchanged(t, h, &q)
 	checkHoldDenials(t, h, f, q.ID, 0)
 }

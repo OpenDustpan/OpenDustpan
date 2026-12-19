@@ -966,6 +966,9 @@ func (m *memDB) HoldDefaults(_ context.Context, q *job.Job, f namespace.Fence, e
 	if !holdEntryOf(q, &e) {
 		return job.ErrInvalid
 	}
+	if err := checkNamespace(f.Namespace, f, []audit.Entry{e}); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.checkFence(f); err != nil {
