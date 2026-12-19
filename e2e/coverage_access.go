@@ -113,6 +113,8 @@ func accessAllowEntries() []AllowEntry {
 		"/api/server/namespaces/{namespace}/grants",
 		"/api/server/namespaces/{namespace}/collections/{collection}/grants",
 		"/api/server/namespaces/{namespace}/unit-grants",
+		"/api/server/namespaces/{namespace}/profiles/{profile}/grants",
+		"/api/server/namespaces/{namespace}/profile-folders/{folder}/grants",
 	}
 
 	roleRoutes := []struct{ method, path string }{

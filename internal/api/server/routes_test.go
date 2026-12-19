@@ -298,7 +298,7 @@ func routeReach(st *sqlite.Store) access.ReachConfig {
 		Collections: nil,
 		Units:       st,
 		Now:         nil,
-	}
+	}.WithProfiles(stubProfiles{})
 }
 
 // noReach returns the reach config of a handler whose test serves no group
@@ -578,7 +578,7 @@ func seedRouteTokens(t *testing.T, st *sqlite.Store) *accesstoken.Service {
 			Settings: access.FixedSettings(true),
 			Grants:   st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
 			Now: nil,
-		},
+		}.WithProfiles(stubProfiles{}),
 		Logger: nil,
 		Now:    nil,
 		NewID:  nil,
@@ -606,14 +606,47 @@ func (stubCollections) CollectionID(_ context.Context, obj identity.Object) (str
 	return "", false, nil
 }
 
+// mustObject parses the object reference raw.
+func mustObject(t *testing.T, raw string) identity.Object {
+	t.Helper()
+
+	obj, err := identity.ParseObject(raw)
+	if err != nil {
+		t.Fatalf("parse object %q: %v", raw, err)
+	}
+
+	return obj
+}
+
+// stubProfiles answers the profile testProfileID of each namespace as live
+// in the folder testProfileFolder, so that a grant on it is accepted.
+type stubProfiles struct{}
+
+func (stubProfiles) ProfileFolder(_ context.Context, obj identity.Object) (string, bool, error) {
+	if obj.ProfileID() == testProfileID {
+		return testProfileFolder, true, nil
+	}
+
+	return "", false, nil
+}
+
+// testProfileID and testProfileFolder name the profile and the folder of the
+// seeded grants.
+const (
+	testProfileID     = "prf-routes"
+	testProfileFolder = "payments"
+)
+
 // Grant IDs that seedRouteAccess writes, one on each object kind, so each
 // revoke route answers 204 in the generic enforcement tests.
 const (
-	testServerGrantID     = "grt-routes-server"
-	testNamespaceGrantID  = "grt-routes-namespace"
-	testCollectionGrantID = "grt-routes-collection"
-	testUnitGrantID       = "grt-routes-unit"
-	testPrincipalGrantID  = "grt-routes-principal"
+	testProfileGrantID       = "grt-routes-profile"
+	testProfileFolderGrantID = "grt-routes-profile-folder"
+	testServerGrantID        = "grt-routes-server"
+	testNamespaceGrantID     = "grt-routes-namespace"
+	testCollectionGrantID    = "grt-routes-collection"
+	testUnitGrantID          = "grt-routes-unit"
+	testPrincipalGrantID     = "grt-routes-principal"
 )
 
 // testCollection and testUnitName name the collection and the unit of the
@@ -680,6 +713,16 @@ func seedRouteAccess(t *testing.T, st *sqlite.Store) *access.Service {
 		},
 		{
 			ExpiresAt: nil,
+			CreatedAt: at, Condition: nil, Object: mustObject(t, "profile/"+testNamespace+"/"+testProfileID),
+			ID: testProfileGrantID, Role: access.RoleViewer, CreatedBy: "admin", Subject: other,
+		},
+		{
+			ExpiresAt: nil,
+			CreatedAt: at, Condition: nil, Object: mustObject(t, "profile-folder/"+testNamespace+"/"+testProfileFolder),
+			ID: testProfileFolderGrantID, Role: access.RoleViewer, CreatedBy: "admin", Subject: other,
+		},
+		{
+			ExpiresAt: nil,
 			CreatedAt: at, Condition: nil, Object: identity.PrincipalObject(testOtherPrincipalID),
 			ID: testPrincipalGrantID, Role: access.RoleTokenManager, CreatedBy: "admin",
 			Subject: access.Subject{Kind: access.SubjectPrincipal, ID: testPrincipalID},
@@ -708,13 +751,15 @@ func seedRouteAccess(t *testing.T, st *sqlite.Store) *access.Service {
 		t.Fatalf("access authorizer: %v", err)
 	}
 
+	authz = authz.WithProfiles(stubProfiles{})
+
 	svc, err := access.NewService(access.ServiceConfig{
 		Store: st, Directory: st, Namespaces: st, Authorizer: authz,
 		Reach: access.ReachConfig{
 			Settings: access.FixedSettings(true),
 			Grants:   st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
 			Now: nil,
-		},
+		}.WithProfiles(stubProfiles{}),
 		Now: nil, NewID: nil,
 		BootstrapAdmins: nil, Settings: nil, LimitGroups: nil,
 	})
@@ -851,6 +896,8 @@ var routeBodies = map[string]string{
 	"POST /api/server/namespaces/{namespace}/grants":                          routeGrantBody,
 	"POST /api/server/namespaces/{namespace}/collections/{collection}/grants": routeGrantBody,
 	"POST /api/server/namespaces/{namespace}/unit-grants":                     routeGrantBody,
+	"POST /api/server/namespaces/{namespace}/profiles/{profile}/grants":       routeGrantBody,
+	"POST /api/server/namespaces/{namespace}/profile-folders/{folder}/grants": routeGrantBody,
 	"POST /api/server/tokens":                                                 `{"principalID":"` + testPrincipalID + `","name":"ci"}`,
 	"POST /api/server/tokens/{id}/rotate":                                     `{}`,
 	"POST /api/server/service-tokens":                                         `{"principalID":"` + testOtherPrincipalID + `","name":"ci"}`,
@@ -1252,6 +1299,8 @@ func routeRequest(t *testing.T, route apiserver.Route, token string) *http.Reque
 	path = strings.ReplaceAll(path, "{namespace}", testNamespace)
 	path = strings.ReplaceAll(path, "{principal}", owner.principal)
 	path = strings.ReplaceAll(path, "{collection}", testCollection)
+	path = strings.ReplaceAll(path, "{profile}", testProfileID)
+	path = strings.ReplaceAll(path, "{folder}", testProfileFolder)
 	path = strings.ReplaceAll(path, "{provider}", testProvider)
 
 	path += routeQuery(route.Path)
@@ -1269,6 +1318,8 @@ func routeRequest(t *testing.T, route apiserver.Route, token string) *http.Reque
 	req.SetPathValue("id", id)
 	req.SetPathValue("principal", owner.principal)
 	req.SetPathValue("collection", testCollection)
+	req.SetPathValue("profile", testProfileID)
+	req.SetPathValue("folder", testProfileFolder)
 	req.SetPathValue("provider", testProvider)
 
 	if token != "" {
@@ -1355,6 +1406,10 @@ func routeGrantID(path, id string) string {
 		return testUnitGrantID
 	case strings.Contains(path, "/collections/"):
 		return testCollectionGrantID
+	case strings.Contains(path, "/profiles/"):
+		return testProfileGrantID
+	case strings.Contains(path, "/profile-folders/"):
+		return testProfileFolderGrantID
 	case strings.HasPrefix(path, "/api/server/namespaces/") && strings.Contains(path, "/grants"):
 		return testNamespaceGrantID
 	case strings.HasPrefix(path, "/api/server/grants"):
@@ -2197,7 +2252,7 @@ func newRouteLocalUsers(t *testing.T, st *sqlite.Store) *localusersvc.Service {
 			Settings: access.FixedSettings(true),
 			Grants:   st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st,
 			Now: nil,
-		},
+		}.WithProfiles(stubProfiles{}),
 		Subjects: st,
 		Kind:     installation.KindProduction,
 		Now:      nil,

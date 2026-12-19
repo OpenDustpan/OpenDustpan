@@ -7,7 +7,8 @@ To try the commands on your machine, see [Start a local server for these guides]
 
 A role is a named set of actions. A grant gives a role to a holder on an
 object. The holder is a principal or a group. The object is the installation,
-a namespace, a collection, a unit or a service principal. Every permission is a
+a namespace, a collection, a unit, a profile, a profile folder or a service
+principal. Every permission is a
 grant, so a person can list, audit and revoke each one. A role does not
 give a right by itself.
 
@@ -126,10 +127,17 @@ The object is set by the route. The body does not name it.
 | A namespace | `/api/server/namespaces/{namespace}/grants` | `namespace:manage-access` | `DELETE /api/server/namespaces/{namespace}/grants/{id}` |
 | A collection | `/api/server/namespaces/{namespace}/collections/{collection}/grants` | `collection:manage-access` | `DELETE .../collections/{collection}/grants/{id}` |
 | A unit | `/api/server/namespaces/{namespace}/unit-grants?tool=<tool>&unit=<name>` | `unit:manage-access` | `DELETE /api/server/namespaces/{namespace}/unit-grants/{id}?tool=<tool>&unit=<name>` |
+| A profile | `/api/server/namespaces/{namespace}/profiles/{profileID}/grants` | `namespace:manage-access` on the profile | `DELETE .../profiles/{profileID}/grants/{id}` |
+| A profile folder | `/api/server/namespaces/{namespace}/profile-folders/{folder}/grants` | `namespace:manage-access` on the folder | `DELETE .../profile-folders/{folder}/grants/{id}` |
 | A service principal | `/api/server/principals/{principal}/grants` | `server:manage-access` on the principal | `DELETE /api/server/principals/{principal}/grants/{id}` |
 
 The unit routes need both `tool` and `unit`, also the revoke route. Without
-them the answer is `400`. The route of a service principal lists and makes the
+them the answer is `400`. The profile routes name the profile by its `prf-` ID
+only: a name answers `400`. Read the ID with
+`GET /api/dustpan/v1/namespaces/{namespace}/profiles/{profile}`. A profile that
+does not exist or is deleted answers `404`. A folder is the first segment of a
+profile name with two segments, for example `payments` of `payments/aws-prod`.
+A folder that is not a folder name answers `400`. The route of a service principal lists and makes the
 grants whose object is the principal, that is, who can act as it. It does not
 list the grants that the principal holds.
 
@@ -144,8 +152,9 @@ A stored access token gets `403` with `mfa.fresh-step-required`. The body of the
 
 A grant answers `201` with the grant. The grant has these fields: `id` (with
 the prefix `grt-`), `subject`, `role`, `object`, `createdAt` and `createdBy`.
-The `object` is `@server`, a namespace name, `<namespace>/<collection>`, or a
-unit reference.
+The `object` is `@server`, a namespace name, `<namespace>/<collection>`, a
+unit reference, `profile/<namespace>/<prf-ID>` or
+`profile-folder/<namespace>/<folder>`.
 
 Some rules apply to a create:
 
@@ -162,7 +171,8 @@ Some rules apply to a create:
 
 A create on the installation, on a namespace, on a collection or on a service
 principal needs a fresh sign-in. A stored access token gets `403` for these creates.
-A create on a unit does not need a fresh sign-in.
+A create on a unit, on a profile or on a profile folder does not need a fresh
+sign-in.
 
 ## Give a grant an expiry
 

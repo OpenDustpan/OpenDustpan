@@ -224,20 +224,50 @@ func (s *Service) ReadSession(
 
 	owner := PrincipalOwner(a.Principal.Subject)
 
-	if err := s.require(ctx, a, ns, identity.ActionProfileOpen); err != nil {
-		if errors.Is(err, identity.ErrDenied) {
-			return SessionData{}, s.denySessionRead(ctx, a, ns, id)
-		}
+	sess, getErr := s.sessions.Get(ctx, ns, id, owner, s.now().UTC())
 
+	// The check names the root profile of the session, and the namespace
+	// when there is no session.
+	var root *ID
+	if getErr == nil {
+		r := sess.Root()
+		root = &r
+	}
+
+	if err := s.authorizeSessionRead(ctx, a, ns, id, root); err != nil {
 		return SessionData{}, err
 	}
 
-	sess, err := s.sessions.Get(ctx, ns, id, owner, s.now().UTC())
-	if err != nil {
-		return SessionData{}, fmt.Errorf("read open session: %w", err)
+	if getErr != nil {
+		return SessionData{}, fmt.Errorf("read open session: %w", getErr)
 	}
 
 	return s.openSessionValues(ctx, ns, sess, paths)
+}
+
+// authorizeSessionRead checks profile:open for a read of the session id.
+// The check names the root profile root of the session. With no session
+// (root is nil) it names the namespace, so a caller with no access gets the
+// refusal first and learns nothing. A denial deletes the session.
+func (s *Service) authorizeSessionRead(ctx context.Context, a *Actor, ns namespace.Name, id string, root *ID) error {
+	obj := identity.NamespaceObject(ns)
+
+	if root != nil {
+		var err error
+		if obj, err = ObjectOf(ns, *root); err != nil {
+			return err
+		}
+	}
+
+	if err := s.requireOn(ctx, a, obj, identity.ActionProfileOpen); err != nil {
+		if errors.Is(err, identity.ErrDenied) {
+			return s.denySessionRead(ctx, a, ns, id)
+		}
+
+		return err
+	}
+
+	return nil
 }
 
 // denySessionRead deletes the session after a refused read and answers the

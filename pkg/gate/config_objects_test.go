@@ -536,7 +536,7 @@ func checkLimitRoundTrip(t *testing.T, svc *gate.ConfigService, st *objectStore,
 func profileScope(t *testing.T) gate.Scope {
 	t.Helper()
 
-	s, err := gate.ProfileScope("acme", "base")
+	s, err := gate.ProfileScope("acme", "prf-base")
 	if err != nil {
 		t.Fatalf("ProfileScope() = %v", err)
 	}

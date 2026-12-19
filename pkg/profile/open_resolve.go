@@ -157,7 +157,12 @@ func (r *openResolver) authorize(ctx context.Context) error {
 		return err
 	}
 
-	if err := r.svc.require(ctx, r.actor, r.ns, identity.ActionProfileOpen); err != nil {
+	obj, err := r.svc.Object(ctx, r.ns, r.ref)
+	if err != nil {
+		return err
+	}
+
+	if err := r.svc.requireOn(ctx, r.actor, obj, identity.ActionProfileOpen); err != nil {
 		if errors.Is(err, identity.ErrDenied) {
 			r.recordDenied(ctx, audit.OutcomeDenied)
 		}
@@ -168,11 +173,12 @@ func (r *openResolver) authorize(ctx context.Context) error {
 	return nil
 }
 
-// recheck checks profile:open again before the open reads a revision. A grant
-// that ends during a long open stops the open at the next read: it fails
-// closed with identity.ErrDenied, and Open writes the denied entry.
-func (r *openResolver) recheck(ctx context.Context) error {
-	return r.svc.require(ctx, r.actor, r.ns, identity.ActionProfileOpen)
+// recheck checks profile:open on the profile id again before the open reads
+// a revision of it: the root profile and each profile that it imports. A
+// grant that ends during a long open stops the open at the next read: it
+// fails closed with identity.ErrDenied, and Open writes the denied entry.
+func (r *openResolver) recheck(ctx context.Context, id ID) error {
+	return r.svc.requireProfile(ctx, r.actor, r.ns, id, identity.ActionProfileOpen)
 }
 
 // recordDenied writes the denied entry of a refused open. A profile that is
@@ -269,7 +275,7 @@ func (s *Service) recordAccessRefused(
 
 // resolveRoot resolves the root profile and its imports.
 func (r *openResolver) resolveRoot(ctx context.Context, root Profile) (*profileTree, error) {
-	if err := r.recheck(ctx); err != nil {
+	if err := r.recheck(ctx, root.ID); err != nil {
 		return nil, err
 	}
 
@@ -306,7 +312,7 @@ func (r *openResolver) resolve(ctx context.Context, id ID, depth int) (*profileT
 		return nil, fmt.Errorf("get profile %s: %w", id, err)
 	}
 
-	if recheckErr := r.recheck(ctx); recheckErr != nil {
+	if recheckErr := r.recheck(ctx, id); recheckErr != nil {
 		return nil, recheckErr
 	}
 
