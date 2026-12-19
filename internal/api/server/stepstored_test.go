@@ -1,0 +1,218 @@
+package server_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	apiserver "opendustpan.org/opendustpan/internal/api/server"
+	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/localuser"
+	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
+)
+
+// stepConfigs is a store of sign-in providers that answers only Get and List.
+// Get returns the provider of byID, ErrProviderNotFound for another ID, or
+// getErr. List returns list or listErr. Each other method panics, so a step
+// check that calls one fails the test.
+type stepConfigs struct {
+	session.ProviderConfigStore
+
+	byID    map[string]session.ProviderConfig
+	list    []session.ProviderConfig
+	getErr  error
+	listErr error
+}
+
+// GetProviderConfig returns the provider id of byID.
+func (s stepConfigs) GetProviderConfig(_ context.Context, id string) (session.ProviderConfig, error) {
+	if s.getErr != nil {
+		return session.ProviderConfig{}, s.getErr
+	}
+
+	if p, ok := s.byID[id]; ok {
+		return p, nil
+	}
+
+	return session.ProviderConfig{}, session.ErrProviderNotFound
+}
+
+// ListProviderConfigs returns list.
+func (s stepConfigs) ListProviderConfigs(context.Context) ([]session.ProviderConfig, error) {
+	return s.list, s.listErr
+}
+
+// stepBinder is a provider binding that the step check never calls.
+type stepBinder struct{ session.ProviderStore }
+
+// stepSecrets is a secret sealer that the step check never calls.
+type stepSecrets struct{ session.SecretSealer }
+
+// errStepProvidersDown is the error of a provider store that cannot answer.
+var errStepProvidersDown = errors.New("provider store is down")
+
+// storedProvider returns an enabled stored provider id in mode.
+func storedProvider(id string, mode session.ProviderMode, enabled bool) session.ProviderConfig {
+	return session.ProviderConfig{
+		CreatedAt: time.Time{}, UpdatedAt: time.Time{}, ID: id, Mode: mode, Issuer: "", DisplayName: id,
+		ClientID: "", SealedSecret: nil, Scopes: nil, OAuth: session.OAuthSettings{
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			EmailClaim: "",
+		},
+		Version:    1,
+		AutoCreate: false, Enabled: enabled,
+	}
+}
+
+// stepCheckStored runs the fresh step check of a handler with no provider of
+// the configuration and the stored providers of configs, for a person who
+// signed in with provider and has the fresh fact of kind, now. The person
+// has no factor.
+func stepCheckStored(t *testing.T, configs stepConfigs, provider string, kind session.FreshKind) error {
+	t.Helper()
+
+	f := stepNoSSOFixture(t, stepPasskeys{PasskeyService: nil, held: nil, err: nil})
+
+	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
+		Store: configs, Binder: stepBinder{ProviderStore: nil}, Secrets: stepSecrets{SecretSealer: nil},
+		Now: f.sessions.Now, Static: nil,
+	})
+	if err != nil {
+		t.Fatalf("provider admin: %v", err)
+	}
+
+	apiserver.SetProviderAdminForTest(f.handler.Handler, admin)
+
+	var caller sessionauth.Caller
+
+	caller.Match.Session.Provider = provider
+	caller.Match.Owner.Kind = principal.KindPerson
+	caller.Match.Owner.ID = "prn-alice"
+	caller.Fresh = sessionauth.FreshFact{MFAAt: time.Time{}, At: f.sessions.Now(), Kind: kind}
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody)
+
+	return apiserver.CheckSignInFreshnessForTest(f.handler.Handler, req, &caller)
+}
+
+// TestFreshStepStoredProviders proves the rule of a stored sign-in provider:
+// an OIDC provider gives the SSO step, and a password counts while no stored
+// provider is enabled.
+func TestFreshStepStoredProviders(t *testing.T) {
+	t.Parallel()
+
+	oidc := storedProvider("beta", session.ModeOIDC, true)
+
+	t.Run("an SSO fact of a stored OIDC provider", func(t *testing.T) {
+		t.Parallel()
+
+		configs := stepConfigs{
+			ProviderConfigStore: nil, byID: map[string]session.ProviderConfig{"beta": oidc}, list: nil,
+			getErr: nil, listErr: nil,
+		}
+		if err := stepCheckStored(t, configs, "beta", session.FreshSSO); err != nil {
+			t.Fatalf("check = %v, want nil", err)
+		}
+	})
+
+	t.Run("a password while the stored providers are all disabled", func(t *testing.T) {
+		t.Parallel()
+
+		configs := stepConfigs{
+			ProviderConfigStore: nil, byID: nil,
+			list:   []session.ProviderConfig{storedProvider("beta", session.ModeOIDC, false)},
+			getErr: nil, listErr: nil,
+		}
+		if err := stepCheckStored(t, configs, localuser.ProviderID, session.FreshPassword); err != nil {
+			t.Fatalf("check = %v, want nil", err)
+		}
+	})
+}
+
+// TestFreshStepStoredProvidersHostile proves that each guard of the stored
+// providers gives no step on its own: each case passes if its guard is
+// removed.
+func TestFreshStepStoredProvidersHostile(t *testing.T) {
+	t.Parallel()
+
+	oidc := storedProvider("beta", session.ModeOIDC, true)
+	none := stepConfigs{ProviderConfigStore: nil, byID: nil, list: nil, getErr: nil, listErr: nil}
+
+	cases := []struct {
+		name     string
+		configs  stepConfigs
+		provider string
+		kind     session.FreshKind
+		text     string
+	}{
+		{
+			"a password while a stored SSO provider is enabled",
+			stepConfigs{
+				ProviderConfigStore: nil,
+				byID:                nil,
+				list:                []session.ProviderConfig{oidc},
+				getErr:              nil,
+				listErr:             nil,
+			},
+			localuser.ProviderID,
+			session.FreshPassword,
+			noFactorText,
+		},
+		{
+			"a password when the stored providers cannot be read",
+			stepConfigs{ProviderConfigStore: nil, byID: nil, list: nil, getErr: nil, listErr: errStepProvidersDown},
+			localuser.ProviderID, session.FreshPassword, errStepProvidersDown.Error(),
+		},
+		{
+			"a passkey when the stored provider of the session cannot be read",
+			stepConfigs{ProviderConfigStore: nil, byID: nil, list: nil, getErr: errStepProvidersDown, listErr: nil},
+			"beta", session.FreshPasskey, errStepProvidersDown.Error(),
+		},
+		{
+			"an SSO fact of a stored plain OAuth 2.0 provider",
+			stepConfigs{
+				ProviderConfigStore: nil,
+				byID: map[string]session.ProviderConfig{
+					"hub": storedProvider("hub", session.ModeOAuth, true),
+				},
+				list:    nil,
+				getErr:  nil,
+				listErr: nil,
+			},
+			"hub",
+			session.FreshSSO,
+			noFactorText,
+		},
+		{
+			"an SSO fact of a stored provider with the ID of the dev sign-in",
+			stepConfigs{
+				ProviderConfigStore: nil,
+				byID: map[string]session.ProviderConfig{
+					session.DevProviderID: storedProvider(session.DevProviderID, session.ModeOIDC, true),
+				},
+				list: nil, getErr: nil, listErr: nil,
+			},
+			session.DevProviderID, session.FreshSSO, "a change needs a console session",
+		},
+		{
+			"a passkey of a provider that is not stored", none, "gone", session.FreshPasskey,
+			"a change needs a console session",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := stepCheckStored(t, tc.configs, tc.provider, tc.kind)
+			if err == nil || !strings.Contains(err.Error(), tc.text) {
+				t.Fatalf("check = %v, want a refusal with %q", err, tc.text)
+			}
+		})
+	}
+}

@@ -12,7 +12,7 @@ import (
 // testCallerGrants reads the grants of alice (prn-a), a member of ops from
 // minute 2 to 6 and again from minute 8:
 //
-//	grt-1  viewer   prn-a    acme  minute 1
+//	grt-1  viewer   prn-a    acme  minute 1, expires at minute 12
 //	grt-2  writer   grp-ops  acme  minute 3
 //	grt-3  viewer   prn-b    acme  minute 4
 //	grt-4  auditor  prn-a    beta  minute 5, revoked at minute 9
@@ -30,7 +30,10 @@ func testCallerGrants(t *testing.T, s access.Store) {
 	seedMemberships(t, ps)
 
 	acme, beta := identity.NamespaceObject("acme"), identity.NamespaceObject("beta")
-	mustCreateGrant(t, s, grantAt(1, "grt-1", principalSubject("prn-a"), access.RoleViewer, acme))
+	own := grantAt(1, "grt-1", principalSubject("prn-a"), access.RoleViewer, acme)
+	expiry := at(12)
+	own.ExpiresAt = &expiry
+	mustCreateGrant(t, s, own)
 	mustCreateGrant(t, s, grantAt(3, "grt-2", opsGroup(), access.RoleWriter, acme))
 	mustCreateGrant(t, s, grantAt(4, "grt-3", principalSubject("prn-b"), access.RoleViewer, acme))
 	mustCreateGrant(t, s, grantAt(5, "grt-4", principalSubject("prn-a"), access.RoleAuditor, beta))
@@ -41,7 +44,11 @@ func testCallerGrants(t *testing.T, s access.Store) {
 	}
 
 	q := callerQuery(9)
-	checkCallerGrantRows(t, callerGrants(t, rs, "alice at minute 9", q, "grt-1", "grt-2"))
+	rows := callerGrants(t, rs, "alice at minute 9", q, "grt-1", "grt-2")
+	checkCallerGrantRows(t, rows)
+	if got := rows[0].Grant.ExpiresAt; got == nil || !got.Equal(expiry) || rows[1].Grant.ExpiresAt != nil {
+		t.Fatal("want expiry at minute 12 for the direct grant and no expiry for the group grant")
+	}
 
 	// Out of ops at minute 7, so its grant is not there. The revoke of
 	// grt-4 is current, so a snapshot before it leaves grt-4 out too.
