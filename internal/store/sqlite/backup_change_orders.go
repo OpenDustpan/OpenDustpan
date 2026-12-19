@@ -81,10 +81,7 @@ FROM change_orders AS o LEFT JOIN namespaces AS n ON n.id = o.namespace_id`).que
 		}
 	}()
 
-	var (
-		all   []changeorderstore.Row
-		hasNS []bool
-	)
+	var all []changeorderstore.StagedRow
 
 	for rows.Next() {
 		var (
@@ -106,14 +103,14 @@ FROM change_orders AS o LEFT JOIN namespaces AS n ON n.id = o.namespace_id`).que
 			r.ClosedAtMs = &v
 		}
 
-		all, hasNS = append(all, r), append(hasNS, ns.Valid)
+		all = append(all, changeorderstore.StagedRow{Row: r, HasNamespace: ns.Valid})
 	}
 
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read staged change orders: %w", backup.ErrExportRead)
 	}
 
-	if err := changeorderstore.CheckStaged(all, hasNS, units); err != nil {
+	if err := changeorderstore.CheckStaged(all, units); err != nil {
 		return fmt.Errorf("%w: %w", err, backup.ErrCorrupt)
 	}
 

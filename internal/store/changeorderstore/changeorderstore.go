@@ -448,20 +448,28 @@ type UnitKey struct {
 	Revision int64
 }
 
+// StagedRow is one staged change order row of a backup.
+type StagedRow struct {
+	Row
+
+	// HasNamespace is false when the backup holds no namespace of the
+	// stable ID of the row.
+	HasNamespace bool
+}
+
 // CheckStaged checks each staged change order row of a backup with its
-// units, through the checks of Restore. A row with no namespace has a nil
-// name pointer in hasNamespace false. It returns the first error, which the
-// caller wraps with backup.ErrCorrupt.
-func CheckStaged(rows []Row, hasNamespace []bool, units map[UnitKey][]UnitRow) error {
+// units, through the checks of Restore. It returns the first error, which
+// the caller wraps with backup.ErrCorrupt.
+func CheckStaged(rows []StagedRow, units map[UnitKey][]UnitRow) error {
 	for i := range rows {
 		r := &rows[i]
 		// A change order of a namespace that the backup does not hold is
 		// corrupt.
-		if !hasNamespace[i] {
+		if !r.HasNamespace {
 			return fmt.Errorf("%w: staged change order %q has no namespace", changeorder.ErrInvalid, r.ID)
 		}
 
-		if _, err := Restore(*r, units[UnitKey{ID: r.ID, Revision: r.Revision}]); err != nil {
+		if _, err := Restore(r.Row, units[UnitKey{ID: r.ID, Revision: r.Revision}]); err != nil {
 			return err
 		}
 	}

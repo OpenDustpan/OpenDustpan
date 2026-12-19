@@ -65,10 +65,7 @@ o.created_at_ms, o.updated_at_ms FROM ` + stagingTable(staging, "change_orders")
 
 	defer rows.Close()
 
-	var (
-		all   []changeorderstore.Row
-		hasNS []bool
-	)
+	var all []changeorderstore.StagedRow
 
 	for rows.Next() {
 		var (
@@ -87,14 +84,14 @@ o.created_at_ms, o.updated_at_ms FROM ` + stagingTable(staging, "change_orders")
 			r.NamespaceName = *ns
 		}
 
-		all, hasNS = append(all, r), append(hasNS, ns != nil)
+		all = append(all, changeorderstore.StagedRow{Row: r, HasNamespace: ns != nil})
 	}
 
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read staged change orders: %w", backup.ErrExportRead)
 	}
 
-	if err := changeorderstore.CheckStaged(all, hasNS, units); err != nil {
+	if err := changeorderstore.CheckStaged(all, units); err != nil {
 		return fmt.Errorf("%w: %w", err, backup.ErrCorrupt)
 	}
 

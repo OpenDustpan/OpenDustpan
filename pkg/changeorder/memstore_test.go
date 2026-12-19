@@ -205,9 +205,14 @@ func (s *memStore) BumpFence(t *testing.T, name namespace.Name) namespace.Fence 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.ns[name].version++
+	n, ok := s.ns[name]
+	if !ok {
+		t.Fatalf("no namespace %q", name)
+	}
 
-	return namespace.Fence{Namespace: name, FailoverVersion: s.ns[name].version}
+	n.version++
+
+	return namespace.Fence{Namespace: name, FailoverVersion: n.version}
 }
 
 // AddUnit adds a unit to the inventory of ns.
