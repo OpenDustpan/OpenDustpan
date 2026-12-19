@@ -15,8 +15,10 @@ import (
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/internal/tokenwarnsvc"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -24,9 +26,11 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
@@ -149,6 +153,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 	return &Server{
 		notifyDispatcher:     nil,
 		lockWatch:            nil,
+		tokenWarnings:        nil,
 		sessionKeys:          nil,
 		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil, namespaces: nil},
 		tlsPolicy:            tlspolicy.Policy{},
@@ -1041,5 +1046,117 @@ func checkSupersededSweepError(t *testing.T, r slog.Record, want error) {
 
 	if got != want.Error() {
 		t.Fatalf("error of the record = %q, want %q", got, want.Error())
+	}
+}
+
+func TestTokenWarningSchedule(t *testing.T) {
+	t.Parallel()
+
+	s := testServer(nil, "one")
+	s.tokens = new(accesstoken.Service)
+	s.tokenWarnings = new(tokenwarnsvc.Service)
+	specs := s.jobSchedules()
+	var schedules, kinds int
+	for i, spec := range specs {
+		if spec.Kind == kindTokenWarning {
+			schedules++
+			if spec.Interval != time.Hour || i == 0 || specs[i-1].Kind != kindInactivity {
+				t.Fatal("expected an hourly warning after inactivity")
+			}
+		}
+	}
+
+	for _, kind := range s.jobKinds() {
+		if kind.Kind == kindTokenWarning && len(kind.Steps) == 1 {
+			kinds++
+		}
+	}
+
+	if schedules != 1 || kinds != 1 {
+		t.Fatal("expected one token warning schedule and runner")
+	}
+}
+
+func TestTokenWarningStep(t *testing.T) {
+	t.Parallel()
+
+	st := openScheduleChainStore(t)
+	at := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
+	cfg := defaultSettings()
+	cfg.now = func() time.Time { return at }
+	cfg.namespaceStore, cfg.durableStore, cfg.sinks.store = st, st.DurableOperations(), st.NotificationSinks()
+	cfg.logger = slog.New(slog.DiscardHandler)
+
+	authz, err := defaultAuthorizer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg.authorizer = authz
+
+	tokens, err := newTokenService(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := testServer(cfg.durableStore, "one")
+	s.tokens = tokens
+	var workers assembleWorkersOut
+	err = workers.configureTokenWarnings(cfg, tokens)
+	s.tokenWarnings = workers.warnings
+	if err != nil || s.tokenWarnings == nil {
+		t.Fatal("missing token warning service")
+	}
+
+	savePrincipal(t, st, "prn-owner", "owner")
+	var tok accesstoken.Token
+	tok.ID, tok.PrincipalID, tok.Kind = "tok-test", "prn-owner", accesstoken.KindPersonal
+	tok.Name, tok.CreatedBy, tok.MakerID = "test", "owner", tok.PrincipalID
+	tok.CreatedAt, tok.ExpiresAt = at, at.Add(14*24*time.Hour)
+	entry := storetest.ServerChange(at, accesstoken.Ref(tok.ID))
+	err = st.CreateToken(t.Context(), tok, accesstoken.Digest{}, entry, accesstokentest.AllowFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var step durable.StepContext
+	run := s.tokenWarningKind().Steps[0].Run
+	for _, elapsed := range []time.Duration{0, time.Hour, 11 * 24 * time.Hour} {
+		at = tok.CreatedAt.Add(elapsed)
+		if _, runErr := run(t.Context(), step); runErr != nil {
+			t.Fatal(runErr)
+		}
+	}
+
+	rows, err := st.Notifications().After(t.Context(), notify.ServerScope(), 0, 3)
+	if err != nil || len(rows) != 2 ||
+		rows[0].Attributes["level"] != "soon" || rows[1].Attributes["level"] != "imminent" {
+		t.Fatal("expected one warning at each boundary")
+	}
+}
+
+func TestTokenWarningNeedsAuthorizer(t *testing.T) {
+	t.Parallel()
+	st := openScheduleChainStore(t)
+	cfg := defaultSettings()
+	cfg.namespaceStore, cfg.durableStore, cfg.sinks.store = st, st.DurableOperations(), st.NotificationSinks()
+	cfg.logger, cfg.authorizer = slog.New(slog.DiscardHandler), nil
+	var workers assembleWorkersOut
+	err := workers.configureTokenWarnings(cfg, new(accesstoken.Service))
+	if err != nil || workers.warnings != nil {
+		t.Fatal("warning worker configured without an authorizer")
+	}
+}
+
+func TestTokenWarningNeedsOwnerReader(t *testing.T) {
+	t.Parallel()
+	st := openScheduleChainStore(t)
+	cfg := defaultSettings()
+	cfg.durableStore, cfg.sinks.store = st.DurableOperations(), st.NotificationSinks()
+	cfg.namespaceStore = nil
+	var workers assembleWorkersOut
+	err := workers.configureTokenWarnings(cfg, new(accesstoken.Service))
+	if !errors.Is(err, errWarningOwner) || workers.warnings != nil {
+		t.Fatal("warning worker configured without an owner reader")
 	}
 }

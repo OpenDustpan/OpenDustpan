@@ -429,8 +429,8 @@ func boundPortFromLogs(ctx context.Context, tb testing.TB, logs *lockedBuffer) s
 	return ""
 }
 
-// backendEnv returns the backend process environment: the test tokens and
-// key, over the current environment without the operator settings they
+// backendEnv returns the backend process environment: the test tokens, the
+// key and the opt-in of the test database transport, over the current environment without the operator settings they
 // replace. Other DUSTPAN_ settings are inherited. The S3 test credentials
 // reach the binary as AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY only, never
 // as a flag, so the binary reads them as operators set them.
@@ -442,6 +442,7 @@ func backendEnv(tokens string) []string {
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, "DUSTPAN_ADMIN_TOKEN=") ||
 			strings.HasPrefix(kv, "DUSTPAN_DATABASE=") ||
+			strings.HasPrefix(kv, allowInsecureDatabaseEnv+"=") ||
 			strings.HasPrefix(kv, "DUSTPAN_KEY_ENCRYPTION_KEY=") ||
 			strings.HasPrefix(kv, "DUSTPAN_KEY_ENCRYPTION_KEY_FILE=") ||
 			strings.HasPrefix(kv, disableJournalingEnv+"=") ||
@@ -453,10 +454,21 @@ func backendEnv(tokens string) []string {
 		out = append(out, kv)
 	}
 
-	out = append(out, "DUSTPAN_ADMIN_TOKEN="+tokens, "DUSTPAN_KEY_ENCRYPTION_KEY="+key)
+	// The test database URLs use sslmode=disable, so serve and the host
+	// command need the opt-in. It has no effect with a SQLite database.
+	out = append(
+		out,
+		"DUSTPAN_ADMIN_TOKEN="+tokens,
+		"DUSTPAN_KEY_ENCRYPTION_KEY="+key,
+		allowInsecureDatabaseEnv+"=true",
+	)
 
 	return append(out, s3CredentialEnv()...)
 }
+
+// allowInsecureDatabaseEnv is the variable that lets serve open a PostgreSQL
+// database with a transport below sslmode verify-full.
+const allowInsecureDatabaseEnv = "DUSTPAN_ALLOW_INSECURE_DATABASE"
 
 // backendServeEnv returns the environment for a `serve` child process: the
 // backend environment with DUSTPAN_DATABASE set to dbURL. Serve always reads

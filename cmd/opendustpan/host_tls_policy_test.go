@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"opendustpan.org/opendustpan/pkg/dustpan"
+	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
@@ -102,56 +102,78 @@ func TestHostRefusesBadTLSKey(t *testing.T) {
 	}
 }
 
-// TestCommandsRefuseAFallbackDatabaseURL sends each URL whose sslmode can
-// fall back to plain text to the command check alone, as if the checks of the
-// SDK and of the store failed. Remove the check and the case fails.
-func TestCommandsRefuseAFallbackDatabaseURL(t *testing.T) {
+// TestCommandsRefuseAnInsecureDatabaseURL sends each transport to the command
+// check alone, as if the checks of the SDK and of the store failed. A mode
+// below verify-full needs --allow-insecure-database, and a fallback mode is
+// refused also with it. Remove the check and the refused cases fail.
+func TestCommandsRefuseAnInsecureDatabaseURL(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		name, url string
-		refused   bool
+		name, url        string
+		refused, allowed bool
 	}{
-		{"no sslmode", "postgres://db.example/app", true},
-		{"prefer", "postgres://db.example/app?sslmode=prefer", true},
-		{"allow", "postgresql://db.example/app?sslmode=allow", true},
-		{"two hosts, prefer", "postgres://one.example,two.example/app?sslmode=prefer", true},
-		{"verify-full", "postgres://db.example/app?sslmode=verify-full", false},
-		{"require", "postgres://db.example/app?sslmode=require", false},
-		{"disable", "postgres://db.example/app?sslmode=disable", false},
-		{"socket", "postgres:///app?host=/var/run/postgresql", false},
+		{"no sslmode", "postgres://db.example/app", true, true},
+		{"prefer", "postgres://db.example/app?sslmode=prefer", true, true},
+		{"allow", "postgresql://db.example/app?sslmode=allow", true, true},
+		{"two hosts, prefer", "postgres://one.example,two.example/app?sslmode=prefer", true, true},
+		{"verify-full", "postgres://db.example/app?sslmode=verify-full", false, false},
+		{"two hosts, verify-full", "postgres://one.example,two.example/app?sslmode=verify-full", false, false},
+		{"verify-ca", "postgres://db.example/app?sslmode=verify-ca", true, false},
+		{"require", "postgres://db.example/app?sslmode=require", true, false},
+		{"disable", "postgres://db.example/app?sslmode=disable", true, false},
+		{"socket", "postgres:///app?host=/var/run/postgresql", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			for name, check := range map[string]func(string) error{
-				"serve": checkDatabaseFlag, "host": checkDatabaseTransport,
-			} {
-				err := check(tc.url)
-				if errors.Is(err, dustpan.ErrStoreTransportFallback) != tc.refused {
-					t.Fatalf("%s: refusal = %v, want %v", name, err, tc.refused)
-				}
-
-				if tc.refused && !strings.Contains(err.Error(), "sslmode=verify-full") {
-					t.Fatalf("%s: the error does not name the fix: %v", name, err)
-				}
-			}
+			checkCommandRule(t, tc.url, map[bool]bool{false: tc.refused, true: tc.allowed})
 		})
 	}
 }
 
-// TestHostRefusesAFallbackDatabaseURL proves that the host command runs the
-// check of the sslmode on its --database value.
-func TestHostRefusesAFallbackDatabaseURL(t *testing.T) {
+// checkCommandRule runs the check of serve and of the host command on url,
+// without and with the setting, and compares the refusal with want.
+func checkCommandRule(t *testing.T, url string, want map[bool]bool) {
+	t.Helper()
+
+	for name, check := range map[string]func(string, bool) error{
+		"serve": checkDatabaseFlag, "host": checkDatabaseTransport,
+	} {
+		for allow, refused := range want {
+			err := check(url, allow)
+			if errors.Is(err, cli.ErrDatabaseTransport) != refused {
+				t.Fatalf("%s, allow %v: refusal = %v, want %v", name, allow, err, refused)
+			}
+
+			if refused && !strings.Contains(err.Error(), "sslmode=verify-full") {
+				t.Fatalf("%s: the error does not name the fix: %v", name, err)
+			}
+		}
+	}
+}
+
+// TestHostRefusesAnInsecureDatabaseURL proves that the host command runs the
+// transport check on its --database value, before it opens a store, and that
+// --allow-insecure-database does not allow a fallback mode.
+func TestHostRefusesAnInsecureDatabaseURL(t *testing.T) {
 	t.Parallel()
 
-	var stdout, stderr bytes.Buffer
+	for _, args := range [][]string{
+		{"--database", "postgres://db.example/app?sslmode=prefer", "--reason", "lost access", "alice"},
+		{
+			"--database", "postgres://db.example/app?sslmode=prefer", "--allow-insecure-database",
+			"--reason", "lost access", "alice",
+		},
+		{"--database", "postgres://db.example/app?sslmode=disable", "--reason", "lost access", "alice"},
+	} {
+		var stdout, stderr bytes.Buffer
 
-	args := []string{"--database", "postgres://db.example/app?sslmode=prefer", "--reason", "lost access", "alice"}
-	in := hostIO{stdin: strings.NewReader(""), terminal: false, lookup: envOf(nil)}
+		in := hostIO{stdin: strings.NewReader(""), terminal: false, lookup: envOf(nil)}
 
-	err := hostCreateTempAdminWithIO(t.Context(), args, in, &stdout, &stderr)
-	if !errors.Is(err, dustpan.ErrStoreTransportFallback) {
-		t.Fatalf("err = %v, want ErrStoreTransportFallback", err)
+		err := hostCreateTempAdminWithIO(t.Context(), args, in, &stdout, &stderr)
+		if !errors.Is(err, cli.ErrDatabaseTransport) {
+			t.Fatalf("%v: err = %v, want ErrDatabaseTransport", args, err)
+		}
 	}
 }
