@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
@@ -179,6 +180,33 @@ func (h *Handler) getTrigger(w http.ResponseWriter, r *http.Request, p identity.
 	h.writeJSON(ctx, w, http.StatusOK, out)
 }
 
+func (h *Handler) refuseSchedulePool(
+	w http.ResponseWriter,
+	r *http.Request,
+	p identity.Principal,
+	obj identity.Object,
+) {
+	h.guard.Record(
+		r.Context(),
+		r,
+		p,
+		refusal.Denial{
+			Action:       trigger.SettingsAction,
+			Object:       obj,
+			Reason:       "runner.pool-required",
+			ReasonWithin: nil,
+			Window:       0,
+		},
+	)
+	problem.Writer{Logger: h.logger, KeepDenied: keepDenied, Classify: classify}.WriteProblem(r.Context(), w,
+		problem.New(http.StatusConflict, errcode.RunnerPoolRequired, problem.JobPoolRequired,
+			errcode.Identifier("purpose", "jobs"), errcode.Identifier("feature", "schedule-triggers")))
+}
+
+func missingSchedulePool(kind trigger.Kind, err error) bool {
+	return kind == trigger.KindSchedule && errors.Is(err, runner.ErrPoolRequired) && !errors.Is(err, identity.ErrDenied)
+}
+
 // createTrigger answers POST .../units/{unit_id}/triggers with the trigger that
 // the request saves. The caller becomes its last saver.
 func (h *Handler) createTrigger(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
@@ -198,6 +226,10 @@ func (h *Handler) createTrigger(w http.ResponseWriter, r *http.Request, p identi
 
 	got, err := h.manager.Create(ctx, p, requestInfo(r), in)
 	if err != nil {
+		if missingSchedulePool(in.Kind, err) {
+			h.refuseSchedulePool(w, r, p, t.obj)
+			return
+		}
 		h.manageError(r, p, err)
 		h.recordSaveRefusal(r, p, t.obj, err)
 		h.writeError(ctx, w, err)
@@ -236,6 +268,10 @@ func (h *Handler) replaceTrigger(w http.ResponseWriter, r *http.Request, p ident
 
 	got, err := h.manager.Replace(ctx, p, requestInfo(r), t.trigger.ID, in)
 	if err != nil {
+		if missingSchedulePool(in.Kind, err) {
+			h.refuseSchedulePool(w, r, p, t.obj)
+			return
+		}
 		h.manageError(r, p, err)
 		h.recordSaveRefusal(r, p, t.obj, err)
 		h.writeError(ctx, w, err)

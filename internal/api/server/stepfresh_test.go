@@ -226,12 +226,65 @@ func TestFreshStepFromTheAccessCookieHostile(t *testing.T) {
 
 // TestFreshStepAccessCookieHostile proves that an access cookie that does not
 // belong to the session gives no step: forged, expired, of another person, or
-// missing, even when the sign-in of the session is recent.
+// missing, even when the sign-in of the session is recent. Each subtest makes
+// its sessions and cookies after it starts: an access cookie lives
+// session.AccessLifetime, and a parallel subtest can wait longer than that
+// before it runs.
 func TestFreshStepAccessCookieHostile(t *testing.T) {
 	t.Parallel()
 
 	f := stepFixture(t, nil)
 	f.seedSessionAdmin(t, "admin")
+
+	cases := map[string]func(c accessCookies) string{
+		"no access cookie":              func(accessCookies) string { return "" },
+		"a forged value":                func(accessCookies) string { return forgedAccessValue },
+		"one changed byte":              func(c accessCookies) string { return c.good[:len(c.good)-6] + "AAAAAA" },
+		"an expired cookie":             func(c accessCookies) string { return c.expired },
+		"the cookie of another person":  func(c accessCookies) string { return c.bobs },
+		"the cookie of another session": func(c accessCookies) string { return c.other },
+	}
+
+	for name, access := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c := newAccessCookies(t, f)
+
+			wantStepRefusal(t, stepAnswer(t, f, c.cookie, c.csrf, access(c)), staleText)
+		})
+	}
+
+	t.Run("the good cookie", func(t *testing.T) {
+		t.Parallel()
+
+		c := newAccessCookies(t, f)
+
+		if rec := stepAnswer(t, f, c.cookie, c.csrf, c.good); rec.Code != http.StatusCreated {
+			t.Fatalf("answer = %d %s, want 201", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+// forgedAccessValue is an access cookie value that no key sealed.
+const forgedAccessValue = "v1.sk-aaaaaaaaaaaaaaaaaaaa.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+// accessCookies holds a console session of "admin" with a recent SSO sign-in,
+// and access cookie values for it: its own good value, an expired value, the
+// value of a session of "bob" and the value of another session of "admin".
+type accessCookies struct {
+	cookie  *http.Cookie
+	csrf    string
+	good    string
+	expired string
+	bobs    string
+	other   string
+}
+
+// newAccessCookies makes the sessions and the access cookie values of
+// accessCookies at the time of the call.
+func newAccessCookies(t *testing.T, f accessFixture) accessCookies {
+	t.Helper()
 
 	cookie, csrf, sess := f.sessionWith(t, "admin", "corp", f.sessions.Now(), sessionauth.SignInSSO)
 	good, _ := f.handler.jar.get(cookie.Value)
@@ -242,35 +295,13 @@ func TestFreshStepAccessCookieHostile(t *testing.T) {
 	otherCookie, _, _ := f.sessionWith(t, "admin", "corp", f.sessions.Now(), sessionauth.SignInSSO)
 	other, _ := f.handler.jar.get(otherCookie.Value)
 
-	// An expired cookie: issued one lifetime and a minute before now.
+	// An expired cookie: issued one lifetime and a minute before the start of
+	// the session.
 	f.handler.sealAt(t, &sess, cookie.Value, sessionauth.SignInSSO,
 		sess.CreatedAt.Add(-session.AccessLifetime-time.Minute))
 	expired, _ := f.handler.jar.get(cookie.Value)
 
-	cases := map[string]string{
-		"no access cookie":              "",
-		"a forged value":                "v1.sk-aaaaaaaaaaaaaaaaaaaa.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-		"one changed byte":              good[:len(good)-6] + "AAAAAA",
-		"an expired cookie":             expired,
-		"the cookie of another person":  bobs,
-		"the cookie of another session": other,
-	}
-
-	for name, access := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			wantStepRefusal(t, stepAnswer(t, f, cookie, csrf, access), staleText)
-		})
-	}
-
-	t.Run("the good cookie", func(t *testing.T) {
-		t.Parallel()
-
-		if rec := stepAnswer(t, f, cookie, csrf, good); rec.Code != http.StatusCreated {
-			t.Fatalf("answer = %d %s, want 201", rec.Code, rec.Body.String())
-		}
-	})
+	return accessCookies{cookie: cookie, csrf: csrf, good: good, expired: expired, bobs: bobs, other: other}
 }
 
 // TestFreshStepOfAnAgent proves that the session of an agent never gets a
