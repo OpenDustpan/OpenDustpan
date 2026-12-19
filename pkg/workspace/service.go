@@ -848,11 +848,11 @@ func (s *Service) LockForJob(ctx context.Context, id ID, holder, reason, jobID s
 		return Workspace{}, fmt.Errorf("%w: lock without a holder", ErrNotLocked)
 	}
 
-	// The manual lock check and the tool lock below run in separate
-	// transactions. A manual lock that commits between them is missed by this
-	// one request, the same as a job phase that started before the lock. The
-	// next request meets the lock.
-	if err := s.checkManualLock(ctx, id, jobID); err != nil {
+	// The store checks the manual lock again in the transaction of the save,
+	// with the start of the phase of the job that this check passes in ctx, so a
+	// manual lock that commits between the two stops the tool lock too.
+	ctx, err := s.checkManualLock(ctx, id, jobID)
+	if err != nil {
 		return Workspace{}, err
 	}
 
@@ -892,6 +892,10 @@ func (s *Service) LockForJobInCollection(ctx context.Context, id ID, holder, rea
 	if lockErr := s.refuseManualLock(ctx, w, jobID); lockErr != nil {
 		return Workspace{}, lockErr
 	}
+
+	// The store checks the manual lock again in the transaction of the save,
+	// with the start of the phase of the job.
+	ctx = s.withLockPass(ctx, w, jobID)
 
 	return s.change(ctx, id, func(w Workspace, now time.Time) (Workspace, error) {
 		// Defense in depth: change reads the workspace again, so this check
@@ -944,11 +948,10 @@ func (s *Service) LockWithIDForJob(ctx context.Context, id ID, req LockRequest) 
 		return repeated, err
 	}
 
-	// The manual lock check and the tool lock below run in separate
-	// transactions. A manual lock that commits between them is missed by this
-	// one request, the same as a job phase that started before the lock. The
-	// next request meets the lock.
-	if err := s.checkManualLock(ctx, id, jobID); err != nil {
+	// The store checks the manual lock again in the transaction of the save,
+	// with the start of the phase of the job that this check passes in ctx.
+	ctx, err = s.checkManualLock(ctx, id, jobID)
+	if err != nil {
 		return Workspace{}, err
 	}
 
@@ -3200,18 +3203,36 @@ func (s *Service) purge(
 
 // checkManualLock refuses a lock request on the workspace id while a manual
 // lock covers it. The error matches ErrLocked and manuallock.ErrLocked, and
-// names the holder and the reason of the manual lock.
-func (s *Service) checkManualLock(ctx context.Context, id ID, jobID string) error {
+// names the holder and the reason of the manual lock. It returns ctx with the
+// start of the phase of the job jobID for the check of the store.
+func (s *Service) checkManualLock(ctx context.Context, id ID, jobID string) (context.Context, error) {
 	if s.manual == nil {
-		return nil
+		return WithLockPass(ctx, time.Time{}), nil
 	}
 
 	w, err := s.GetByID(ctx, id)
 	if err != nil {
-		return err
+		return ctx, err
 	}
 
-	return s.refuseManualLock(ctx, w, jobID)
+	if err := s.refuseManualLock(ctx, w, jobID); err != nil {
+		return ctx, err
+	}
+
+	return s.withLockPass(ctx, w, jobID), nil
+}
+
+// withLockPass returns ctx with the start of the phase of the job jobID on w,
+// for the manual lock check of the store in the transaction of the save. The
+// pass always comes from this service, never from the caller: a pass that the
+// caller put in ctx is replaced. With no manual lock service or no job, the
+// pass is the zero time, which passes no lock.
+func (s *Service) withLockPass(ctx context.Context, w Workspace, jobID string) context.Context {
+	if s.manual == nil || jobID == "" {
+		return WithLockPass(ctx, time.Time{})
+	}
+
+	return WithLockPass(ctx, s.manual.PhaseStart(ctx, lockUnitOf(w), jobID))
 }
 
 // refuseManualLock is checkManualLock for a workspace that the caller has read.
