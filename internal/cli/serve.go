@@ -13,6 +13,7 @@ func ServeFlags() []*Setting {
 		"database-allow-wide-file-mode",
 		"installation",
 		"components",
+		"instance-name",
 		"listen",
 		"console-dir",
 		"allowed-origins",

@@ -176,6 +176,17 @@ var Settings = []*Setting{
 			"See the several instances guide (docs/guides/several-instances.md)",
 	).WithFile("components"),
 	stringSetting(
+		"instance-name", "DUSTPAN_INSTANCE_NAME", "",
+		"stable name of this server process for its instance version row (DUSTPAN_INSTANCE_NAME)",
+		referenceNone+": the version row uses the instance ID, which each start makes new. 1 to 64 lowercase "+
+			"letters, digits, dots and dashes. The name starts and ends with a letter or a digit, and does not "+
+			"start with `ins-`. With a name, the version row of the process uses the name in place of the "+
+			"instance ID. So a restart after a crash replaces its own row. Give each process its own name, for "+
+			"example its pod name. Two processes that run with the same name replace and delete the row of the "+
+			"other. The leases and the claims of the process keep the instance ID of each start. "+
+			"See the several instances guide (docs/guides/several-instances.md)",
+	).WithFile("instance-name"),
+	stringSetting(
 		"listen", "DUSTPAN_LISTEN", ":8080",
 		"listen address of the server (DUSTPAN_LISTEN)",
 		"`:8080`",
