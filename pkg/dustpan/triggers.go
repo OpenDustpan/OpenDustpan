@@ -163,6 +163,7 @@ func newTriggerManager(svc services, cfg *settings, ports *triggerPorts, jobs jo
 	}
 
 	manager, err := trigger.NewManager(trigger.ManagerConfig{
+		Pools:   cfg.runners,
 		Records: ports.records, Tokens: svc.tokens,
 		Store: cfg.triggerStore, Dispatcher: dispatcher, Authorizer: cfg.authorizer, Savers: savers, Units: units,
 		Fences: fences, Limits: cfg.triggerLimits, Now: cfg.now, NewID: nil,

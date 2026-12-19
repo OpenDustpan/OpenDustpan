@@ -19,7 +19,7 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| The request is refused. | 403 or 400 with text that names the target and the missing item. The server stores nothing. | `GET /api/server/principals/{id}/access-review` |
+| The request is refused. | 403 or 400 with text that names the target and the missing item. The server stores nothing. | `GET /api/dustpan/v1/principals/{id}/access-review` |
 
 Evidence for the claims above:
 

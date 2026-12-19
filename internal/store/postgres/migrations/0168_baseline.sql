@@ -335,6 +335,23 @@ CREATE TABLE forge_link_requests (
     CONSTRAINT forge_link_requests_token_sha256_check CHECK ((length(token_sha256) = 64))
 );
 
+CREATE TABLE gate_break_glass_passes (
+    id text NOT NULL,
+    namespace_id text NOT NULL,
+    holder text NOT NULL,
+    unit_id text NOT NULL,
+    operation_kind text NOT NULL,
+    record_id text NOT NULL,
+    reason text NOT NULL,
+    issued_at_ms bigint NOT NULL,
+    expires_at_ms bigint NOT NULL,
+    used_at_ms bigint DEFAULT 0 NOT NULL,
+    used_record_id text DEFAULT ''::text NOT NULL,
+    CONSTRAINT gate_break_glass_passes_check CHECK (((expires_at_ms - issued_at_ms) = 900000)),
+    CONSTRAINT gate_break_glass_passes_check1 CHECK (((used_at_ms = 0) = (used_record_id = ''::text))),
+    CONSTRAINT gate_break_glass_passes_id_check CHECK ((id ~ '^bgp-[a-z0-9]{20}$'::text))
+);
+
 CREATE TABLE gate_objects (
     namespace_id text NOT NULL,
     scope_key text NOT NULL,
@@ -987,7 +1004,6 @@ CREATE TABLE namespaces (
     created_at_ms bigint NOT NULL,
     allow_forced_writes boolean DEFAULT false NOT NULL,
     allow_unlocked_writes boolean DEFAULT false NOT NULL,
-    ip_allowlist text DEFAULT ''::text NOT NULL,
     id text NOT NULL,
     output_sharing_default text DEFAULT 'nobody'::text NOT NULL,
     source_filter text DEFAULT ''::text NOT NULL,
@@ -1625,7 +1641,7 @@ CREATE TABLE settings (
     value text NOT NULL,
     updated_at_ms bigint NOT NULL,
     CONSTRAINT settings_key_check CHECK (((char_length(key) >= 1) AND (char_length(key) <= 64))),
-    CONSTRAINT settings_value_check CHECK ((CASE WHEN key = 'ipAllowlist.installation' THEN octet_length(value) <= 4096 ELSE octet_length(value) <= 1024 END))
+    CONSTRAINT settings_value_check CHECK ((CASE WHEN (key = ANY (ARRAY['ipAllowlist.installation'::text, 'ipAllowlist.namespace'::text])) THEN octet_length(value) <= 4096 ELSE octet_length(value) <= 1024 END))
 );
 
 CREATE TABLE settings_state (
@@ -2144,6 +2160,9 @@ ALTER TABLE ONLY forge_account_links
 
 ALTER TABLE ONLY forge_link_requests
     ADD CONSTRAINT forge_link_requests_pkey PRIMARY KEY (token_sha256);
+
+ALTER TABLE ONLY gate_break_glass_passes
+    ADD CONSTRAINT gate_break_glass_passes_pkey PRIMARY KEY (id);
 
 ALTER TABLE ONLY gate_objects
     ADD CONSTRAINT gate_objects_pkey PRIMARY KEY (namespace_id, scope_key, kind, id);

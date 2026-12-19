@@ -737,7 +737,8 @@ func TestWithPostgreSQLOpensTheTestDatabase(t *testing.T) {
 		t.Skipf("set %s to run the PostgreSQL case", postgresURLEnv)
 	}
 
-	st, err := dustpan.OpenStore(t.Context(), isolatedPostgresURL(t, base))
+	// The test database uses sslmode=disable, so the open needs the opt-in.
+	st, err := dustpan.OpenStore(t.Context(), isolatedPostgresURL(t, base), dustpan.WithStoreInsecureTransport())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -768,7 +769,9 @@ func TestWithPostgreSQLWithoutSettingsRefused(t *testing.T) {
 		t.Skipf("set %s to run the PostgreSQL case", postgresURLEnv)
 	}
 
-	_, err := dustpan.NewServer(dustpan.WithPostgreSQL(isolatedPostgresURL(t, base)))
+	_, err := dustpan.NewServer(
+		dustpan.WithPostgreSQL(isolatedPostgresURL(t, base), dustpan.WithStoreInsecureTransport()),
+	)
 	if err == nil {
 		t.Fatal("NewServer(WithPostgreSQL) succeeded, want an error")
 	}
@@ -783,11 +786,12 @@ func TestWithPostgreSQLWithoutSettingsRefused(t *testing.T) {
 }
 
 // openAdoptedStore opens the built-in store at database for a test that gives
-// it to WithBuiltinStore. The test closes it.
+// it to WithBuiltinStore. The test closes it. The test database uses
+// sslmode=disable, so the open has the opt-in; it has no effect with SQLite.
 func openAdoptedStore(t *testing.T, database string) *dustpan.BuiltinStore {
 	t.Helper()
 
-	st, err := dustpan.OpenStore(t.Context(), database)
+	st, err := dustpan.OpenStore(t.Context(), database, dustpan.WithStoreInsecureTransport())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

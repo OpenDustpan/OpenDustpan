@@ -80,6 +80,11 @@ const (
 	// it: the code lives 10 minutes and names a person of the installation
 	// that made it. The marker table, TableFirstAdministrator, travels.
 	TableFirstAdministratorCodes = "first_administrator_codes"
+	// TableGateBreakGlassPasses holds the break-glass passes of gates in
+	// error. A pass lives 15 minutes and is used once, so a backup leaves it
+	// out and a restore empties it: a restored pass that a write used after
+	// the backup would work again.
+	TableGateBreakGlassPasses = "gate_break_glass_passes"
 	// TableGitHostEventReceiptCount holds the one row that counts the rows of
 	// TableGitHostEventReceipts. A restore leaves it empty, as it leaves the
 	// receipts empty.
