@@ -619,11 +619,24 @@ func pgProfileOpenSessionColumns() []string {
 func pgEmptiedTables() []pgCopyTable {
 	return slices.Concat(
 		pgEmptiedBaseTables(),
+		pgJobSweepTables(),
 		pgSessionKeyTables(),
 		pgEmptiedAgentTables(),
 		pgCopyClaimTables(),
 		pgMFAEmptiedTables(),
 	)
+}
+
+// pgJobSweepTables lists the table of the place of the walk of the job
+// artifact sweep: a backup leaves it out, and a restore empties it.
+func pgJobSweepTables() []pgCopyTable {
+	return []pgCopyTable{
+		{
+			table:   backup.TableJobArtifactSweepCursor,
+			columns: []string{"id", "after_job_id", pgColUpdatedAtMs},
+			orderBy: []string{"id"},
+		},
+	}
 }
 
 // pgSessionKeyTables lists the table of the session key ring: a backup

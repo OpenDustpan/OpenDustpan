@@ -309,6 +309,7 @@ const pkg/backup.TableIdempotencyServerKey untyped string = "idempotency_server_
 const pkg/backup.TableInstallation untyped string = "installation"
 const pkg/backup.TableInstallationSecretKeys untyped string = "installation_secret_keys"
 const pkg/backup.TableInstanceVersions untyped string = "instance_versions"
+const pkg/backup.TableJobArtifactSweepCursor untyped string = "job_artifact_sweep_cursor"
 const pkg/backup.TableJobTokens untyped string = "job_tokens"
 const pkg/backup.TableLocalUserResets untyped string = "local_user_resets"
 const pkg/backup.TableLocalUsers untyped string = "local_users"
@@ -4569,6 +4570,7 @@ func pkg/job.SourceKinds() []pkg/job.SourceKind
 func pkg/job.StartRequirements(spec pkg/job.Spec, bg *pkg/job.BreakGlass) ([]pkg/job.Requirement, error)
 func pkg/job.States() []pkg/job.State
 func pkg/job.ValidHash(h string) bool
+func pkg/job.ValidID(id pkg/job.ID) bool
 func pkg/job.ValidMD5(h string) bool
 func pkg/job.ValidStepName(name string) bool
 func pkg/job.ValidateDriftSteps(steps []pkg/job.Step) error
@@ -6229,7 +6231,7 @@ type pkg/job.Approval struct{Gate pkg/job.GateType; For []string; Subject string
 type pkg/job.ArtifactBlob struct{Rel string; ModifiedAt time.Time}
 type pkg/job.ArtifactBlobs struct{}
 type pkg/job.ArtifactKey struct{Plan string; Kind pkg/job.OutputKind; Version string; Seq int}
-type pkg/job.ArtifactKeyStore interface{ArtifactNames(ctx context.Context, ns pkg/namespace.Name, id pkg/job.ID) (pkg/job.ArtifactNames, error)}
+type pkg/job.ArtifactKeyStore interface{ArtifactNames(ctx context.Context, ns pkg/namespace.Name, id pkg/job.ID) (pkg/job.ArtifactNames, error); ArtifactSweepCursor(ctx context.Context) (pkg/job.ID, error); SetArtifactSweepCursor(ctx context.Context, after pkg/job.ID) error}
 type pkg/job.ArtifactNames struct{Plans []string; Parts map[string][]pkg/job.OutputKind; ChunkKeys []string}
 type pkg/job.ArtifactReader interface{OpenLog(ctx context.Context, ns pkg/namespace.Name, version string) (io.ReadCloser, error); OpenPlanPart(ctx context.Context, ns pkg/namespace.Name, plan string, k pkg/job.OutputKind) (io.ReadCloser, error)}
 type pkg/job.ArtifactReads struct{}
@@ -6237,7 +6239,7 @@ type pkg/job.ArtifactRecord struct{Job pkg/job.ID; Unit pkg/identity.Object; Ste
 type pkg/job.ArtifactStore interface{ReplaceLog(ctx context.Context, r pkg/job.LogReplacement) (pkg/job.LogRef, error); pkg/history.Redactor; pkg/job.ArtifactReader}
 type pkg/job.ArtifactStoreConfig struct{Records pkg/job.RecordStore; Redactions pkg/job.RedactionStore; Jobs pkg/job.Store; Blobs *pkg/job.ArtifactBlobs; Sealer pkg/secret.ItemSealer; Namespaces pkg/job.NamespaceReader; Now func() time.Time}
 type pkg/job.ArtifactStores struct{*pkg/job.ArtifactReads}
-type pkg/job.ArtifactSweepResult struct{Skipped string "json:\"skipped,omitempty\""; Principal string "json:\"principal\""; DeletedKeys []string "json:\"deletedKeys\""; Jobs int "json:\"jobs\""; Deleted int "json:\"deleted\""; Unknown int "json:\"unknown\""; Failed int "json:\"failed\""; Held bool "json:\"held\""; Truncated bool "json:\"truncated\""; Capped bool "json:\"capped\""}
+type pkg/job.ArtifactSweepResult struct{Skipped string "json:\"skipped,omitempty\""; Principal string "json:\"principal\""; DeletedKeys []string "json:\"deletedKeys\""; Jobs int "json:\"jobs\""; Deleted int "json:\"deleted\""; Unknown int "json:\"unknown\""; Failed int "json:\"failed\""; Held bool "json:\"held\""; Truncated bool "json:\"truncated\""; Capped bool "json:\"capped\""; WalkFrom pkg/job.ID "json:\"walkFrom\""; WalkNext pkg/job.ID "json:\"walkNext\""; WalkRestarted string "json:\"walkRestarted,omitempty\""}
 type pkg/job.ArtifactSweeper struct{}
 type pkg/job.ArtifactSweeperConfig struct{Jobs pkg/job.Store; Names pkg/job.ArtifactKeyStore; Blobs *pkg/job.ArtifactBlobs; Namespaces pkg/job.NamespaceReader; Guard pkg/backup/blobguard.Leases; OnDeleteWait pkg/backup/blobguard.WaitCounter; Clock pkg/blob.DatabaseClock; Operations pkg/job.PhaseOperations; Audit pkg/audit.ServerStore; Principal pkg/identity.Principal; Authorizer pkg/identity.Authorizer; Logger *log/slog.Logger; Now func() time.Time}
 type pkg/job.Assignment struct{Claim pkg/job.PhaseClaim; Job pkg/job.Job; Plan *pkg/job.PlanRef; Profile string}
@@ -6376,7 +6378,7 @@ type pkg/job.WaitReason string
 type pkg/job/jobtest.AllowAll struct{}
 type pkg/job/jobtest.ArtifactSeed struct{Namespace pkg/namespace.Name; Plan pkg/job.PlanRef; Chunks int}
 type pkg/job/jobtest.ArtifactSweepFactory func(t *testing.T) pkg/job/jobtest.ArtifactSweepHarness
-type pkg/job/jobtest.ArtifactSweepHarness struct{pkg/job/jobtest.RecorderHarness; Names pkg/job.ArtifactKeyStore; Clock pkg/blob.DatabaseClock; Audit pkg/audit.ServerStore}
+type pkg/job/jobtest.ArtifactSweepHarness struct{pkg/job/jobtest.RecorderHarness; Names pkg/job.ArtifactKeyStore; DamageCursor func(t *testing.T); Clock pkg/blob.DatabaseClock; Audit pkg/audit.ServerStore}
 type pkg/job/jobtest.CancelFault struct{pkg/job/jobtest.Harness; Fail func(); Restore func()}
 type pkg/job/jobtest.Domain interface{AuditEntries(ctx context.Context, ns pkg/namespace.Name) ([]pkg/audit.Entry, error); BumpFence(ctx context.Context, fence pkg/namespace.Fence) (pkg/namespace.Fence, error); CreateGroupWithMember(ctx context.Context, name string, subject string) (string, error); CreateNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Fence, error); CreatePrincipal(ctx context.Context, subject string, kind pkg/identity.Kind) error; CreateUnit(ctx context.Context, fence pkg/namespace.Fence, tool string, name string) (pkg/identity.Object, error); DamageJobBody(ctx context.Context, id pkg/job.ID) error; DisablePrincipal(ctx context.Context, subject string) error; PutManualLock(ctx context.Context, fence pkg/namespace.Fence, target pkg/manuallock.Target, holder string, reason string) error; RecordStepBegin(ctx context.Context, pc pkg/job.PhaseClaim, r pkg/job.StepRecord) error; RemoveGroupMember(ctx context.Context, groupID string, subject string) error; RemoveManualLock(ctx context.Context, fence pkg/namespace.Fence, target pkg/manuallock.Target) error; RemoveUnit(ctx context.Context, fence pkg/namespace.Fence, unit pkg/identity.Object) error; RenameUnit(ctx context.Context, fence pkg/namespace.Fence, unit pkg/identity.Object, newName string) (pkg/identity.Object, error); SetJobOperation(ctx context.Context, id pkg/job.ID, op pkg/durable.ID) error; SetJobUnitID(ctx context.Context, id pkg/job.ID, unitID string) error; SetOperationClaim(ctx context.Context, op pkg/durable.ID, state string, owner string, expires time.Time) error; pkg/job.PrincipalIDs}
 type pkg/job/jobtest.Factory func(t *testing.T) pkg/job/jobtest.Harness
