@@ -256,11 +256,23 @@ The server checks the `reason` of a release with an allowlist:
 | --- | --- | --- |
 | `step-user-refused` | none | Releases the claim, then writes the audit entry `claim-refused`. |
 | `launcher-exit` | 64, 65, 66 or 67 | Releases the claim, then writes the audit entry `claim-refused` with the change `exitCode`. |
-| Any other text | ignored | Releases the claim and writes no entry. |
+| Any other text, or none | ignored | Releases the claim, then writes the audit entry `claim-released` with the reason. |
 
 A release with `step-user-refused` and an `exitCode`, or with `launcher-exit`
 and no `exitCode` or another value, gets 400 `invalid`. The claim stays. A claim
 of a sweep pool takes no refusal reason and gets 400 `invalid`.
+
+Another reason is at most 256 bytes of UTF-8 text with only printable
+characters: no CR, LF, tab, other control character or format character. A
+reason that is longer or that has such a character gets 400 `invalid`, the
+claim stays, and the server writes a denied audit entry with the action
+`runner.claim.release.refused` that holds no byte of the reason.
+
+The audit entry `claim-released` has the action `runner:claim`, the outcome
+`success` and the runner as subject. Its changes are `event`, `operation` and
+`reason`, and its reason is the reason of the release. Read it through the audit
+API, for example `GET /api/audit/entries?organization=<namespace>`. If the append
+fails, the answer is an error and the release stays.
 
 The audit entry `claim-refused` has the action `runner:claim`, the outcome
 `denied` and the runner as subject. Its changes are `event`, `reason`,
@@ -299,7 +311,26 @@ exchange with one token gets `token-used`. The exchange of a claim that is not
 live, or that the launcher asks for more than 30 minutes after the claim, gets
 `claim-lost`. The assignment holds the steps of the phase, the unit, the tool
 and the git credential mode of the pool. It holds no secret. It has no source
-and no plan yet.
+yet. The assignment of an apply phase right after a plan phase has `plan`: the
+ID of the plan that this plan phase stored, and the `kind`, `size` and `sha256`
+of each part. The plan comes from the job of the claim, never from the request.
+The assignment of a plan phase, and of an apply phase with no plan phase right
+before it, has no `plan`.
+
+The server checks the plan before it sends it, and before each read of a part:
+
+- The job is the job of the claim, its unit is in the namespace of the pool of
+  the runner, and the phase belongs to the operation of the session. Else the
+  answer is 409 `claim-lost`.
+- The plan exists and is not redacted. Its ID is `pln-` and 1 to 64 characters
+  `a-z`, `0-9` and `-`. It has the part `plan-apply`, no part kind twice, each
+  size from 0 to 268435456 bytes, and each `sha256` in lowercase hex. Else the
+  answer is 409 `plan-stale`.
+
+A refusal writes one `runner.session.refused` entry with outcome `denied`. Its
+reason is `plan refused: reason <code>; phase <index>`, and the code is
+`job-mismatch`, `namespace-mismatch`, `operation-mismatch`, `no-plan`,
+`plan-redacted` or `plan-invalid`. The entry holds no text of the stored plan.
 
 A session request may carry `stepUser`: an object with exactly the keys `uid`
 and `gid`, each a decimal integer from 1 to 4294967294 with no sign, fraction,
@@ -619,6 +650,6 @@ Each answer with a status of 400 or more has the body
 | `not-found` | 404 | The token, the pool or the claim is not known. |
 | `claim-lost` | 409 | The claim is not live. The runner stops the work. |
 | `conflict` | 409 | The request conflicts with the state of the server. |
-| `plan-stale` | 409 | The plan read an old state version. The phase failed. |
+| `plan-stale` | 409 | The plan read an old state version, and the phase failed. Or the plan to apply is missing, redacted or not valid, and the runner stops the work. |
 | `version-unsupported`, `version-ahead` | 426 | The release of the runner is outside the skew. |
 | `rate-limited`, `unavailable` | 429, 503 | Wait for `Retry-After`. |
