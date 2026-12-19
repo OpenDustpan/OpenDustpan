@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -210,14 +211,44 @@ func followsUnit(obj identity.Object) graph.Unit {
 	return graph.Unit{Namespace: obj.Namespace(), Tool: obj.Tool(), ID: obj.UnitID()}
 }
 
+// maintainerWithoutRunPlan stores a custom role with the actions of
+// maintainer except unit:run-plan, and returns its ID.
+func maintainerWithoutRunPlan(t *testing.T, st followsStore) string {
+	t.Helper()
+
+	maintainer, ok := access.BuiltInRole(access.RoleMaintainer)
+	if !ok {
+		t.Fatal("no built-in maintainer role")
+	}
+
+	actions := slices.DeleteFunc(slices.Clone(maintainer.Actions), func(a identity.Action) bool {
+		return a == identity.ActionUnitRunPlan
+	})
+
+	role := access.Role{
+		CreatedAt: followsNow(), UpdatedAt: followsNow(),
+		ID: "rol-maintainer-no-plan", Name: "maintainer-no-plan", Description: "",
+		Actions: actions, BuiltIn: false,
+	}
+	if err := st.CreateRole(t.Context(), role, storetest.ServerChange(followsNow(), "role:"+role.ID)); err != nil {
+		t.Fatalf("create role: %v", err)
+	}
+
+	return role.ID
+}
+
 func newFollowsPlan(t *testing.T, e *env, st followsStore, pool string) *followsPlan {
 	t.Helper()
 	target := unitOf(t, e.store, e.fence, "network")
 	source := unitOf(t, e.store, e.fence, "base")
 	saver := newStarter(t, e.store, "ada")
 	obj := identity.NamespaceObject(e.fence.Namespace)
+	// The saver holds the actions of maintainer through a custom role that
+	// leaves out unit:run-plan, and unit:run-plan through planner only. So the
+	// revoke of planner alone takes the start action away.
+	noPlan := maintainerWithoutRunPlan(t, st)
 	fence, entry := storetest.GrantWrite(t, st, obj, followsNow(), "grant:test")
-	for _, role := range []string{access.RoleMaintainer, access.RolePlanner} {
+	for _, role := range []string{noPlan, access.RolePlanner} {
 		grant := access.Grant{
 			ID:        "grt-" + role,
 			Subject:   access.Subject{Kind: access.SubjectPrincipal, ID: saver.ID},
@@ -566,13 +597,12 @@ func (p *followsPlan) refusalCase(t *testing.T, e *env, mode string) followsDeni
 	case "bound":
 		want, reason = trigger.ErrRunAs, "trigger.run-as-denied"
 	case "revoked":
-		// Both roles hold unit:run-plan: maintainer holds the actions of
-		// planner. So the saver loses the start action only when both grants go.
-		for _, role := range []string{access.RoleMaintainer, access.RolePlanner} {
-			f, entry := storetest.GrantWrite(t, p.records, identity.NamespaceObject(ns), followsNow(), "grant:test")
-			if err := p.records.RevokeGrant(t.Context(), "grt-"+role, f, entry, nil); err != nil {
-				t.Fatal(err)
-			}
+		// Only planner holds unit:run-plan, so the revoke of planner alone
+		// takes the start action away. The saver keeps every other action of
+		// maintainer through its custom role.
+		f, entry := storetest.GrantWrite(t, p.records, identity.NamespaceObject(ns), followsNow(), "grant:test")
+		if err := p.records.RevokeGrant(t.Context(), "grt-"+access.RolePlanner, f, entry, nil); err != nil {
+			t.Fatal(err)
 		}
 	default:
 		p.foreign = true
