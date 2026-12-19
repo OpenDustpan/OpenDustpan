@@ -53,7 +53,7 @@ type sessionPayload struct {
 	Values map[string]sessionLeaf `json:"values"`
 }
 
-// Open checks profile:open on the namespace, merges the root profile with
+// Open checks profile:open on the root profile, merges the root profile with
 // its imports, seals the result with the data key of the root profile and
 // stores one session. It answers the session ID and its end, never a value.
 // It writes one audit entry of the kind access. A denial and a refusal write
@@ -64,7 +64,12 @@ func (s *Service) Open(ctx context.Context, a *Actor, in OpenInput) (Opened, err
 		return Opened{}, err
 	}
 
-	if authErr := resolver.authorize(ctx); authErr != nil {
+	rootRef, obj, err := s.openRoot(ctx, in)
+	if err != nil {
+		return Opened{}, err
+	}
+
+	if authErr := resolver.authorize(ctx, obj); authErr != nil {
 		return Opened{}, authErr
 	}
 
@@ -73,10 +78,11 @@ func (s *Service) Open(ctx context.Context, a *Actor, in OpenInput) (Opened, err
 		return Opened{}, err
 	}
 
-	root, err := s.store.Get(ctx, in.Namespace, in.Ref)
-	if err != nil {
-		return Opened{}, fmt.Errorf("get profile %s: %w", in.Ref, err)
+	if rootRef == nil {
+		return Opened{}, fmt.Errorf("get profile %s: %w", in.Ref, ErrNotFound)
 	}
+
+	root := *rootRef
 
 	tree, err := resolver.resolveRoot(ctx, root)
 	if err != nil {
@@ -186,6 +192,28 @@ func (s *Service) sealOpen(
 	}
 
 	return out[0], nil
+}
+
+// openRoot reads the root profile of an open and returns the object that the
+// open checks: the object of the root profile, and the namespace with a nil
+// profile when no live profile has the name or the ID. It returns the store
+// errors.
+func (s *Service) openRoot(ctx context.Context, in OpenInput) (*Profile, identity.Object, error) {
+	root, err := s.store.Get(ctx, in.Namespace, in.Ref)
+	if errors.Is(err, ErrNotFound) {
+		return nil, identity.NamespaceObject(in.Namespace), nil
+	}
+
+	if err != nil {
+		return nil, identity.Object{}, fmt.Errorf("get profile %s: %w", in.Ref, err)
+	}
+
+	obj, err := ObjectOf(in.Namespace, root.ID)
+	if err != nil {
+		return nil, identity.Object{}, err
+	}
+
+	return &root, obj, nil
 }
 
 // ReadSession checks profile:open again and answers the values of the live

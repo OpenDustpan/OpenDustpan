@@ -147,18 +147,13 @@ func parseAskedPaths(paths []string) (map[string][]string, error) {
 }
 
 // authorize checks that the caller may open: a job token never opens, and
-// the caller needs profile:open. A refusal writes one denied entry of the
-// kind access and no value.
-func (r *openResolver) authorize(ctx context.Context) error {
+// the caller needs profile:open on obj, the object of the root profile. A
+// refusal writes one denied entry of the kind access and no value.
+func (r *openResolver) authorize(ctx context.Context, obj identity.Object) error {
 	if r.actor.Principal.Credential == identity.CredentialJobToken {
 		err := fmt.Errorf("authorize %s: %w", identity.ActionProfileOpen, identity.ErrDenied)
 		r.recordDenied(ctx, audit.OutcomeDenied)
 
-		return err
-	}
-
-	obj, err := r.svc.Object(ctx, r.ns, r.ref)
-	if err != nil {
 		return err
 	}
 
