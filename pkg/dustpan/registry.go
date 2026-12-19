@@ -7,10 +7,13 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	registryapi "opendustpan.org/opendustpan/internal/api/registry"
 	"opendustpan.org/opendustpan/internal/api/tfe"
+	"opendustpan.org/opendustpan/internal/registry/pluginurl"
 	"opendustpan.org/opendustpan/internal/registry/service"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/registry"
 	"opendustpan.org/opendustpan/pkg/registry/pgpverify"
@@ -57,7 +60,7 @@ func WithRegistryURLKey(key []byte) Option {
 // newRegistryService builds the registry service, or returns nil when no
 // registry store is set. onFailure counts a refused publish whose audit entry
 // could not be written.
-func newRegistryService(cfg *settings, onFailure func()) (*service.Service, error) {
+func newRegistryService(cfg *settings, ring *sessionkeysvc.Ring, onFailure func()) (*service.Service, error) {
 	// Defense in depth: the start check of the binary and service.New refuse a
 	// negative bound too. This check stays so that a program that embeds the
 	// server gets an error that names the option, also with no registry store.
@@ -82,6 +85,11 @@ func newRegistryService(cfg *settings, onFailure func()) (*service.Service, erro
 	}
 
 	verifier := pgpverify.Verifier{Now: nil}
+
+	signer, err := pluginSignerOf(cfg, ring)
+	if err != nil {
+		return nil, err
+	}
 
 	entries, ok := cfg.namespaceStore.(audit.Store)
 	if !ok {
@@ -117,6 +125,7 @@ func newRegistryService(cfg *settings, onFailure func()) (*service.Service, erro
 		MaxModuleArchiveBytes:       0,
 		MaxPluginSpools:             cfg.maxPluginSpools,
 		MaxPluginSpoolsPerPrincipal: cfg.maxPluginSpoolsPerPrincipal,
+		PluginURLs:                  signer,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("registry service: %w", err)
@@ -127,8 +136,10 @@ func newRegistryService(cfg *settings, onFailure func()) (*service.Service, erro
 
 // newRegistryHandler builds the registry API, or returns nil when no registry
 // store is set.
-func newRegistryHandler(svc services, cfg *settings, onFailure func()) (http.Handler, error) {
-	regSvc, err := newRegistryService(cfg, onFailure)
+func newRegistryHandler(
+	svc services, cfg *settings, ring *sessionkeysvc.Ring, onFailure func(),
+) (http.Handler, error) {
+	regSvc, err := newRegistryService(cfg, ring, onFailure)
 	if err != nil || regSvc == nil {
 		return nil, err
 	}
@@ -165,7 +176,7 @@ var errRegistryURL = errors.New("the public URL has no host")
 // set: the host check compares each request with the host of the public URL, so
 // without one every request would fail.
 func newRegistryProtocol(cfg *settings, publicURL string, onFailure func()) (*tfe.RegistryConfig, error) {
-	regSvc, err := newRegistryService(cfg, onFailure)
+	regSvc, err := newRegistryService(cfg, nil, onFailure)
 	if err != nil || regSvc == nil || publicURL == "" {
 		return nil, err
 	}
@@ -191,4 +202,28 @@ func newRegistryProtocol(cfg *settings, publicURL string, onFailure func()) (*tf
 	return &tfe.RegistryConfig{
 		Service: regSvc, Host: strings.ToLower(u.Host), DefaultPort: port, URLKey: key, URLTTL: 0, Now: cfg.now,
 	}, nil
+}
+
+// pluginSignerOf returns the signer of the plugin download URLs over the
+// purpose keys of ring. With no ring it returns no signer: the lookup and the
+// signed download then answer 503. A ring whose versions retire before a URL
+// ends stops the start.
+func pluginSignerOf(cfg *settings, ring *sessionkeysvc.Ring) (*pluginurl.Signer, error) {
+	var none *pluginurl.Signer
+
+	if ring == nil {
+		return none, nil
+	}
+
+	now := cfg.now
+	if now == nil {
+		now = time.Now
+	}
+
+	signer, err := pluginurl.NewSigner(ring.PurposeKeys(), now)
+	if err != nil {
+		return nil, fmt.Errorf("plugin download URLs: %w", err)
+	}
+
+	return signer, nil
 }

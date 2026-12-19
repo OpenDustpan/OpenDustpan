@@ -325,9 +325,10 @@ these rules:
 | --- | --- | --- |
 | Each encrypted stream, with a random salt for each stream: the content of a Pulumi update or an OpenTofu state version, and other encrypted blobs | the key of the history item, or the data key of the stack or workspace | the server deletes that key |
 
-Planned: signed download URLs for private Pulumi plugins. The session key
-ring gives their key now, with the label `opendustpan plugin-download-url v1`
-(see [Session keys](../guides/session-keys.md)). Their key comes
+The signed download URLs of private Pulumi plugins get their key from the
+session key ring, with the label `opendustpan plugin-download-url v1`
+(see [Session keys](../guides/session-keys.md) and
+[Pulumi plugins](../registry/pulumi-plugins.md)). Their key comes
 from the session key that seals console cookies now. A new session key
 does not end URLs already issued. A rotation that ends every session also
 ends every signed download URL within 1 minute, and a restore of a backup

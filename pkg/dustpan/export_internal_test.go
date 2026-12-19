@@ -161,7 +161,7 @@ func NewRegistryServiceForTest(opts ...Option) error {
 		opt(cfg)
 	}
 
-	_, err := newRegistryService(cfg, func() {})
+	_, err := newRegistryService(cfg, nil, func() {})
 
 	return err
 }

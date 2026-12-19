@@ -87,6 +87,7 @@ func (h *Handler) buildRoutes() []Route {
 		h.readRoute(moduleVersionPath, read, h.getModuleRelease),
 		h.keyedRoute(http.MethodPut, pluginVersionPath, publish, h.publishPlugin, pluginReleaseAnswer),
 		h.pluginDownloadRoute(read, h.downloadPlugin),
+		h.signedPluginRoute(),
 		h.keyedRoute(http.MethodPost, keysPath, keys, h.addKey, keyAnswer),
 		h.readRoute(keysPath, read, h.listKeys),
 		h.keyedRoute(http.MethodDelete, keyPath, keys, h.removeKey, removedKeyAnswer),
