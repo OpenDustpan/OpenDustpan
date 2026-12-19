@@ -1158,6 +1158,15 @@ CREATE TABLE jobs (
     updated_at_ms     INTEGER NOT NULL
 , state_changed_at_ms INTEGER NOT NULL DEFAULT 0) STRICT;
 
+-- The place of the walk of the job artifact sweep: the ID of the last job that
+-- the walk of a run read. The table has at most one row. A backup leaves it out
+-- and a restore empties it, so the next walk starts at the newest job.
+CREATE TABLE job_artifact_sweep_cursor (
+    id            INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    after_job_id  TEXT    NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE job_freezes (
     id            TEXT    NOT NULL PRIMARY KEY,
     namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),

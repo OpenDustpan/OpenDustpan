@@ -723,6 +723,12 @@ type Job struct {
 	StateChangedAtMs int64
 }
 
+type JobArtifactSweepCursor struct {
+	ID          int64
+	AfterJobID  string
+	UpdatedAtMs int64
+}
+
 type JobFreeze struct {
 	ID          string
 	NamespaceID string

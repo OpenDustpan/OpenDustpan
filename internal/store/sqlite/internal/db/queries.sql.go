@@ -8766,6 +8766,20 @@ func (q *Queries) GetJob(ctx context.Context, id string) (GetJobRow, error) {
 	return i, err
 }
 
+const getJobArtifactSweepCursor = `-- name: GetJobArtifactSweepCursor :one
+SELECT after_job_id FROM job_artifact_sweep_cursor WHERE id = 1
+`
+
+// The place of the walk of the job artifact sweep: the ID of the last job that
+// the walk of a run read. No row means that the next walk starts at the newest
+// job.
+func (q *Queries) GetJobArtifactSweepCursor(ctx context.Context) (string, error) {
+	row := q.db.QueryRowContext(ctx, getJobArtifactSweepCursor)
+	var after_job_id string
+	err := row.Scan(&after_job_id)
+	return after_job_id, err
+}
+
 const getJobByKey = `-- name: GetJobByKey :one
 SELECT j.id, n.name AS namespace, j.namespace_id, j.unit_id, j.seq, j.state, j.wait, j.current_phase, j.current_changes,
        j.current_operation, j.idempotency_key, j.version, j.body, j.created_at_ms, j.updated_at_ms,
@@ -28395,6 +28409,24 @@ func (q *Queries) SetInstallationStateIf(ctx context.Context, arg SetInstallatio
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const setJobArtifactSweepCursor = `-- name: SetJobArtifactSweepCursor :exec
+INSERT INTO job_artifact_sweep_cursor (id, after_job_id, updated_at_ms)
+VALUES (1, ?, ?)
+ON CONFLICT (id) DO UPDATE
+SET after_job_id = excluded.after_job_id, updated_at_ms = excluded.updated_at_ms
+`
+
+type SetJobArtifactSweepCursorParams struct {
+	AfterJobID  string
+	UpdatedAtMs int64
+}
+
+// Stores the place of the walk of the job artifact sweep in the one row.
+func (q *Queries) SetJobArtifactSweepCursor(ctx context.Context, arg SetJobArtifactSweepCursorParams) error {
+	_, err := q.db.ExecContext(ctx, setJobArtifactSweepCursor, arg.AfterJobID, arg.UpdatedAtMs)
+	return err
 }
 
 const setJournalRecordsChanged = `-- name: SetJournalRecordsChanged :exec
