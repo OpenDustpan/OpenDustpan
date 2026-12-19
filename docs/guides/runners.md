@@ -126,7 +126,7 @@ and the code. After 3 refusals, the phase fails.
 | `capability` | A container adds a capability, or does not drop `ALL`. | Drop `ALL` and add nothing. |
 | `same-user` | The helper and the workload have the same user or group, or the pod sets `fsGroup` or `supplementalGroups`. | Give the workload its own user and group, and delete `fsGroup` and `supplementalGroups`. |
 | `image` | An image has no SHA-256 digest. | Name each image with `@sha256:` and its digest. |
-| `volume` | The pod has a volume, a mount, a container or an ephemeral container that the table above does not name. | Delete it from the pod template. |
+| `volume` | The pod has a volume, a mount, a container or an ephemeral container that the table above does not name. Or a mount path of a container is not clean, or is inside another mount path of that container. | Delete it from the pod template. Give each mount its own clean path. |
 | `private-volume` | The workload mounts `private` or `token`, or the pod mounts the service account token automatically. | Delete the mount, and set `automountServiceAccountToken: false`. |
 | `secrets-volume` | The `secrets`, `handoff` or `private` volume is not in memory, or has no size limit. | Set `medium: Memory` and a size limit on the volume. |
 | `workspace-reuse` | The `checkout` volume is not a new `emptyDir` on disk, or it holds a file before the first step. | Use an `emptyDir` with no medium for the checkout. |
@@ -134,8 +134,9 @@ and the code. After 3 refusals, the phase fails.
 | `admitted-mismatch` | An admission controller changed the pod: the service account, an image, a user, a mount or a size limit. | Exclude the namespace of the Jobs from the mutating webhook, or change the webhook so that it does not change these fields. |
 | `preview-identity` | A preview of an untrusted ref names no service account, or a service account that is not allowed for untrusted previews. | Name a service account in the list of accounts for untrusted previews of the coordinator. The default service account of the pool is never used. |
 
-A helper that finds the `secrets` volume not in memory makes no handoff and
-ends with the exit code 67. The coordinator gives the claim back with the
+The supervisor checks that the `secrets` volume is in memory before it asks
+for credentials. When the volume is not in memory, the helper makes no
+handoff and ends with the exit code 67. The coordinator gives the claim back with the
 reason `launcher-exit` and the exit code, and the server writes an audit
 entry with the outcome denied.
 
@@ -157,7 +158,7 @@ and its count.
 | `shared-hard-link` | A result or a log file has more than one hard link. |
 | `shared-too-large` | A result or a log file is larger than 16 MiB. |
 | `shared-changed` | A result or a log file changed between the check and the read. |
-| `shared-name`, `shared-missing` | The name of a file is not valid, or the file is not there. |
+| `shared-name`, `shared-missing` | The name of a file is not valid, or the file is not in the `checkout` volume. |
 
 The [audit log guide](audit-log.md) shows how to read the entries.
 
