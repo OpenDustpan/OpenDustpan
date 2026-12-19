@@ -109,7 +109,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"issuerBaseURL": {"checkSettings": "api", "newIssuerService": "api"},
 	"proxies":       {"routes": "all"},
 	"ipAllowlists": {
-		"checkTLSAndAllowlist": "api", "newServerExtras": "api", "newPulumiHandler": "api",
+		"checkTLSAndAllowlist": "api", "newPulumiHandler": "api",
 		"newAuthPorts": "api", "newTFEHandler": "api",
 		// The address gate of the tool-neutral adapters checks the namespace of
 		// the path before the lookup. The worker component serves no such route.
@@ -167,7 +167,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"sinks": {
 		"allHandlers": "api", "mountAPI": "api", "newSinksHandler": "api",
 		"newNotifyDispatcher": "worker", "newNotifyWorker": "worker", "newSubscriptionService": "api",
-		"removalAlertServiceOf": "api", "sinkSenders": "api",
+		"removalAlertServiceOf": "api", "sinkSenders": "api", "configureTokenWarnings": "worker",
 	},
 }
 

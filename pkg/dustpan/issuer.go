@@ -75,6 +75,16 @@ func newIssuerService(svc services, cfg *settings) (*issuersvc.Service, error) {
 		notifier = cfg.issuerOutbox
 	}
 
+	rotation, err := housekeepingPrincipalOf("issuer-rotation")
+	if err != nil {
+		return nil, err
+	}
+
+	entries, ok := cfg.namespaceStore.(audit.Store)
+	if !ok {
+		return nil, fmt.Errorf("namespace store keeps no audit entries: %w", ErrMissingOption)
+	}
+
 	issuer, err := issuersvc.NewService(issuersvc.Config{
 		Store:         cfg.issuerStore,
 		Namespaces:    cfg.namespaceStore,
@@ -86,7 +96,7 @@ func newIssuerService(svc services, cfg *settings) (*issuersvc.Service, error) {
 		PublicURL:     host.public,
 		Now:           cfg.now,
 		Log:           cfg.logger,
-	}, issuersvc.WithFreshPolicy(freshPolicyOf(cfg)))
+	}, issuersvc.WithFreshPolicy(freshPolicyOf(cfg)), issuersvc.WithHousekeeping(rotation, entries))
 	if err != nil {
 		return nil, fmt.Errorf("issuer service: %w", err)
 	}

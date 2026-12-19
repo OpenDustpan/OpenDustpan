@@ -2,7 +2,6 @@ package dustpan
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"strconv"
 	"sync"
@@ -53,27 +52,11 @@ func ipAllowlistConfig(o *settings) *ipAllowlistSettings {
 	return o.ipAllowlists
 }
 
-// newIPAllowlistService builds the IP allowlist service from validated
-// settings, or nil when no allowlist store is configured: an SDK user who
-// did not pass WithIPAllowlistStore gets no allowlist routes.
-func newIPAllowlistService(
-	allow *ipAllowlistSettings,
-	namespaces *namespace.Service,
-	now func() time.Time,
-	enabled func(context.Context) (bool, error),
-) (*ipallow.Service, error) {
-	if allow == nil || allow.store == nil {
-		return nil, nil //nolint:nilnil // No allowlist store is a valid setup: the routes stay unmounted.
-	}
-
-	svc, err := ipallow.NewService(ipallow.Config{
-		Store: allow.store, Namespaces: namespaces, Now: now, Enabled: enabled,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("ip allowlist service: %w", err)
-	}
-
-	return svc, nil
+// ipAllowlistNamespaceDeclarations returns the declaration of the list of a
+// namespace (ipAllowlist.namespace). The area declares it, so the gate and the
+// settings resource of each namespace read the same stored row.
+func ipAllowlistNamespaceDeclarations() []setting.Declaration {
+	return ipallow.NamespaceSettingDeclarations()
 }
 
 // ipAllowlistSwitch returns the switch that the gates and the service read:

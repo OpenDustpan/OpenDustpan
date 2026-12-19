@@ -111,7 +111,8 @@ func openPostgresForJobTokens(t *testing.T) *BuiltinStore {
 		t.Skip("set DUSTPAN_TEST_POSTGRES_URL to run the PostgreSQL case")
 	}
 
-	st, err := OpenStore(t.Context(), freshPostgresSchemaURL(t, base))
+	// The test database uses sslmode=disable, so the open needs the opt-in.
+	st, err := OpenStore(t.Context(), freshPostgresSchemaURL(t, base), WithStoreInsecureTransport())
 	if err != nil {
 		t.Fatalf("open the database: %v", err)
 	}

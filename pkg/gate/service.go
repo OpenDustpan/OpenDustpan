@@ -142,8 +142,8 @@ type Change struct {
 	// the plan of the job in the token. Only the adapter sets it, and only
 	// for that lock or lease.
 	PlanLock bool
-	// BreakGlass is the ID of the audit entry of a break-glass for gates
-	// in error, or empty. It passes only the gates in error.
+	// BreakGlass is the ID of the break-glass pass that the change
+	// presents, or empty. A pass passes only the gates in error.
 	BreakGlass string
 	// Fence is the fence of Namespace. The record of a refusal is written
 	// with it.

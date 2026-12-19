@@ -62,6 +62,7 @@ The external PostgreSQL database. The chart runs no database.
 | --- | --- | --- |
 | `database.existingSecret.name` | `""` | Required. The name of a Secret in the namespace of the release. |
 | `database.existingSecret.key` | `database-url` | The key in the Secret that holds the database URL, for example `postgres://opendustpan@db.example:5432/opendustpan?sslmode=verify-full`. The URL holds the password, so it never goes in a value of this file. |
+| `database.allowInsecureTransport` | `false` | `true` lets the server start when a host of the database URL uses `sslmode=verify-ca`, `require` or `disable`, or a Unix socket. Without it, the server starts only with `sslmode=verify-full`. The server never accepts `sslmode=allow`, `prefer` or a URL with no `sslmode`. The server logs a warning at each start with it. The chart sets `DUSTPAN_ALLOW_INSECURE_DATABASE` from it, and refuses that variable in `server.extraEnv`. |
 
 ## `keyEncryptionKey`
 
