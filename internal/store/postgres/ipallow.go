@@ -7,16 +7,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
-	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 var _ ipallow.Store = (*Store)(nil)
 
-// NamespaceList implements ipallow.Store. It reads the allowlist column of
-// the namespace. The zero List means the namespace has no rule.
+// NamespaceList implements ipallow.Store. It reads the setting
+// ipAllowlist.namespace of the namespace. The zero List means the namespace has no rule.
 func (s *Store) NamespaceList(ctx context.Context, ns namespace.Name) (ipallow.List, error) {
 	raw, err := s.queries.GetNamespaceIPAllowlist(ctx, ns.String())
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -74,27 +72,4 @@ func (s *Store) NamespacesWithList(ctx context.Context) ([]ipallow.NamedList, er
 	}
 
 	return out, nil
-}
-
-// SetNamespaceList implements ipallow.Store. It replaces the allowlist column
-// of the namespace and appends the audit entry e to the chain of the
-// namespace in one fenced transaction (ADR 60, fail closed).
-func (s *Store) SetNamespaceList(
-	ctx context.Context, ns namespace.Name, l ipallow.List, fence namespace.Fence, e audit.Entry,
-) error {
-	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
-		n, err := q.SetNamespaceIPAllowlist(ctx, db.SetNamespaceIPAllowlistParams{
-			IpAllowlist: l.Encode(),
-			Name:        ns.String(),
-		})
-		if err != nil {
-			return fmt.Errorf("update namespace IP allowlist: %w", err)
-		}
-
-		if n == 0 {
-			return namespace.ErrNotFound
-		}
-
-		return nil
-	})
 }

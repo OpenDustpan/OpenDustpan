@@ -2,9 +2,12 @@ package runnerapi_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -325,12 +328,13 @@ func TestReleaseClaimRefusesHostileRequests(t *testing.T) {
 	}
 }
 
-// TestReleaseClaimKeepsAnotherReasonPlain proves that a reason that is not one
-// of the two releases the claim and writes no entry, also with CR and LF.
-func TestReleaseClaimKeepsAnotherReasonPlain(t *testing.T) {
+// TestReleaseClaimRecordsAnotherReason proves that a reason that is not one of
+// the two refusals releases the claim as a give-back, writes no claim-refused
+// entry, and writes one claim-released entry that holds the reason.
+func TestReleaseClaimRecordsAnotherReason(t *testing.T) {
 	t.Parallel()
 
-	for _, reason := range []string{"image pull failed", "step-user-refused\r\nx", "Launcher-Exit"} {
+	for _, reason := range []string{"image pull failed", "Launcher-Exit", "", "Größe überschritten"} {
 		t.Run(strconv.Quote(reason), func(t *testing.T) {
 			t.Parallel()
 
@@ -341,15 +345,137 @@ func TestReleaseClaimKeepsAnotherReasonPlain(t *testing.T) {
 				t.Fatalf("release = %d %s, want 204", status, body)
 			}
 
-			if n := len(claimRefusedEntries(re.aud.testAudit)); n != 0 {
-				t.Fatalf("entries = %d, want 0", n)
-			}
-
-			if got := re.rc.releaseReasons(); len(got) != 1 || got[0] != job.ReleaseGiveBack {
-				t.Fatalf("release reasons = %v, want [give-back]", got)
-			}
+			re.checkGiveBackRecorded(t, reason)
 		})
 	}
+}
+
+// TestReleaseClaimFailsWhenTheReleasedEntryFails proves that a release whose
+// claim-released entry cannot be appended answers an error, and that the
+// release stays: the claim is not given back twice and not taken again.
+func TestReleaseClaimFailsWhenTheReleasedEntryFails(t *testing.T) {
+	t.Parallel()
+
+	re := newRefusalEnv(t)
+	re.aud.setFail(true)
+
+	status, body := re.release(protocol.ReleaseRequest{Reason: "image pull failed", ExitCode: nil})
+	if status < http.StatusInternalServerError {
+		t.Fatalf("release = %d %s, want an error answer", status, body)
+	}
+
+	if got := re.rc.releaseReasons(); len(got) != 1 || got[0] != job.ReleaseGiveBack {
+		t.Fatalf("release reasons = %v, want [give-back]: the release stays", got)
+	}
+
+	if n := len(claimReleasedEntries(re.aud.testAudit)); n != 0 {
+		t.Fatalf("claim-released entries = %d, want 0", n)
+	}
+}
+
+// checkGiveBackRecorded checks that the release was a give-back with no
+// claim-refused entry, and that one claim-released entry holds the reason.
+func (re *refusalEnv) checkGiveBackRecorded(t *testing.T, reason string) {
+	t.Helper()
+
+	if n := len(claimRefusedEntries(re.aud.testAudit)); n != 0 {
+		t.Fatalf("claim-refused entries = %d, want 0", n)
+	}
+
+	if got := re.rc.releaseReasons(); len(got) != 1 || got[0] != job.ReleaseGiveBack {
+		t.Fatalf("release reasons = %v, want [give-back]", got)
+	}
+
+	entries := claimReleasedEntries(re.aud.testAudit)
+	if len(entries) != 1 {
+		t.Fatalf("claim-released entries = %d, want 1", len(entries))
+	}
+
+	e := &entries[0]
+	op, _ := refusalChange(e, "operation")
+	got, _ := refusalChange(e, "reason")
+
+	if e.Outcome != audit.OutcomeSuccess || e.Subject != re.runner.id || e.Reason != reason ||
+		got != reason || op != re.work.Operation {
+		t.Fatalf("entry = %+v, want success by the runner with the reason %q and the operation", e, reason)
+	}
+}
+
+// TestReleaseClaimRefusesAHostileReason proves the boundary layer: a reason
+// with CR, LF, another rune that is not printable or more than the limit gets
+// 400 invalid, releases nothing, writes no claim-released entry, and writes
+// one refusal entry that holds no byte of the reason.
+func TestReleaseClaimRefusesAHostileReason(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct{ name, reason string }{
+		{"CR LF", "step-user-refused\r\nx"},
+		{"LF with a fake log line", "canceled\nlevel=ERROR msg=hostile-reason"},
+		{"tab", "hostile\treason"},
+		{"escape", "hostile-reason\x1b[31m"},
+		{"right-to-left override", "hostile-reason\u202e"},
+		{"over the limit", "hostile-reason" + strings.Repeat("a", runner.MaxReleaseReasonBytes)},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			re := newRefusalEnv(t)
+
+			reason, err := json.Marshal(tc.reason)
+			if err != nil {
+				t.Fatalf("encode reason: %v", err)
+			}
+
+			status, body := re.runner.call(opPath(re.work.Operation, "release"),
+				json.RawMessage(`{"reason":`+string(reason)+`}`))
+			re.checkReasonRefused(t, status, body)
+		})
+	}
+}
+
+// checkReasonRefused checks that a release with a hostile reason got 400
+// invalid, released nothing, wrote no claim-released entry, and wrote one
+// refusal entry. Neither the answer nor the entry holds the reason.
+func (re *refusalEnv) checkReasonRefused(t *testing.T, status int, body []byte) {
+	t.Helper()
+
+	if status != http.StatusBadRequest || errorCode(t, body) != protocol.ErrorInvalid {
+		t.Fatalf("release = %d %s, want 400 invalid", status, body)
+	}
+
+	if strings.Contains(string(body), "hostile-reason") {
+		t.Fatalf("answer %s holds the reason", body)
+	}
+
+	if n := re.rc.released.Load(); n != 0 {
+		t.Fatalf("the claimer released %d phases, want 0", n)
+	}
+
+	if n := len(claimReleasedEntries(re.aud.testAudit)); n != 0 {
+		t.Fatalf("claim-released entries = %d, want 0", n)
+	}
+
+	denials := re.aud.entriesOf("runner.claim.release.refused")
+	if len(denials) != 1 || denials[0].Outcome != audit.OutcomeDenied ||
+		strings.Contains(fmt.Sprint(denials[0]), "hostile-reason") {
+		t.Fatalf("refusal entries = %+v, want one denied entry with no byte of the reason", denials)
+	}
+}
+
+// claimReleasedEntries returns the claim-released entries of a.
+func claimReleasedEntries(a *testAudit) []audit.Entry {
+	var out []audit.Entry
+
+	all := a.entriesOf(string(job.ActionRunnerClaim))
+	for i := range all {
+		if v, ok := refusalChange(&all[i], "event"); ok && v == string(runner.EventClaimReleased) {
+			out = append(out, all[i])
+		}
+	}
+
+	return out
 }
 
 // TestReleaseClaimAuditsAFailedRelease proves that a release that fails writes
@@ -424,5 +550,50 @@ func TestReleaseClaimFailsThePhaseAfterThreeRefusals(t *testing.T) {
 		if got, _ := refusalChange(&entries[i], "release"); got != want[i] {
 			t.Fatalf("entry %d release = %q, want %q", i+1, got, want[i])
 		}
+	}
+}
+
+// TestRecordClaimReleaseCleansTheReason proves the record layer alone: a
+// reason that no boundary check refused reaches the entry with no CR, LF or
+// other rune that is not printable, and with no more than the limit.
+func TestRecordClaimReleaseCleansTheReason(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct{ name, reason, want string }{
+		{"CR LF", "canceled\r\nlevel=ERROR msg=fake", "canceledlevel=ERROR msg=fake"},
+		{"escape and override", "a\x1b[31m\u202eb", "a[31mb"},
+		{"invalid UTF-8", "a\xffb", "ab"},
+		{
+			"over the limit", strings.Repeat("a", runner.MaxReleaseReasonBytes+10),
+			strings.Repeat("a", runner.MaxReleaseReasonBytes),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			re := newRefusalEnv(t)
+
+			rn, err := re.e.store.runners.Runner(t.Context(), re.runner.id)
+			if err != nil {
+				t.Fatalf("read runner: %v", err)
+			}
+
+			err = runnerapi.RecordClaimRelease(t.Context(), re.e.handler, &rn, re.work.Operation, tc.reason)
+			if err != nil {
+				t.Fatalf("record: %v", err)
+			}
+
+			entries := claimReleasedEntries(re.aud.testAudit)
+			if len(entries) != 1 {
+				t.Fatalf("claim-released entries = %d, want 1", len(entries))
+			}
+
+			got, _ := refusalChange(&entries[0], "reason")
+			if got != tc.want || entries[0].Reason != tc.want {
+				t.Fatalf("recorded reason = %q and %q, want %q", got, entries[0].Reason, tc.want)
+			}
+		})
 	}
 }

@@ -261,7 +261,7 @@ func checkHousekeepingPrincipals(ctx context.Context, t *testing.T, env *e2e.Env
 
 	server := housekeepingReview{
 		role:   principal.HousekeepingPurpose.InstallationRole,
-		path:   "/api/server/access-review",
+		path:   "/api/dustpan/v1/access-review",
 		object: "@server",
 	}
 	if n, want := checkHousekeepingGrants(ctx, t, env, server), server.holders(); n != want {
@@ -274,7 +274,7 @@ func checkHousekeepingPrincipals(ctx context.Context, t *testing.T, env *e2e.Env
 
 	ns := housekeepingReview{
 		role:   principal.HousekeepingPurpose.NamespaceRole,
-		path:   "/api/server/namespaces/" + housekeepingNamespace + "/access-review",
+		path:   "/api/dustpan/v1/namespaces/" + housekeepingNamespace + "/access-review",
 		object: housekeepingNamespace,
 	}
 	if n, want := checkHousekeepingGrants(ctx, t, env, ns), ns.holders(); n != want {
@@ -620,10 +620,6 @@ var freshAuthRules = []freshAuthRule{
 	{
 		regexp.MustCompile(`^/api/dustpan/v1/git-host-apps/[^/]+/confirm-rotation$`),
 		[]string{http.MethodPost},
-	},
-	{
-		regexp.MustCompile(`^/api/server/namespaces/[^/]+/ip-allowlist$`),
-		[]string{http.MethodPut, http.MethodDelete},
 	},
 	{
 		// An approval default and an approval rule of a namespace, of a

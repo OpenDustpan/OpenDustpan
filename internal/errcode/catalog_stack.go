@@ -10,9 +10,9 @@ const (
 	StackHasResources = "stack.has-resources"
 	// StackInvalidName is a project name or a stack name that is not valid.
 	StackInvalidName = "stack.invalid-name"
-	// StackInvalidTags is a set of tags that is not valid: too many tags, a
-	// tag name that is not allowed, or a tag value that is too long, not valid
-	// UTF-8 or holds a hidden character.
+	// StackInvalidTags is a set of tags that is not valid: a tag name that is
+	// not allowed, or a tag value that is too long, not valid UTF-8 or holds a
+	// hidden character.
 	StackInvalidTags = "stack.invalid-tags"
 	// StackNoState is a stack that has no state, also at the time of a
 	// request for the state at a time.
@@ -52,7 +52,7 @@ func stackSpecs() []Spec {
 		},
 		{
 			Code:    StackInvalidTags,
-			Meaning: "the tags of the stack are not valid: too many tags, a tag name that is not allowed, or a tag value that is too long, not UTF-8 or holds a hidden character",
+			Meaning: "the tags of the stack are not valid: a tag name that is not allowed, or a tag value that is too long, not UTF-8 or holds a hidden character",
 			Args:    nil,
 		},
 		{Code: StackNoState, Meaning: "the stack has no state", Args: nil},
