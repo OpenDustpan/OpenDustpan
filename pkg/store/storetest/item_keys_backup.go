@@ -13,19 +13,13 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
+	"opendustpan.org/opendustpan/internal/stucktest"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/blob"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
-
-// StuckTestLimit is the outer limit of each wait in a store test for a state
-// change. The wait ends when the state changes. The limit exists only to end a
-// stuck test, and it is no deadline for the code under test. It is far above
-// the stall of a loaded machine running with the race detector and below the
-// test timeout of a store package.
-const StuckTestLimit = 20 * time.Minute
 
 // ItemKeyBackupRig is everything RunItemKeyBackup needs: a store that keeps
 // item keys, the backup and restore services over it and the live blob store,
@@ -353,12 +347,12 @@ func openAll(t *testing.T, s secret.ItemSealer, ref secret.ItemRef, binding, sea
 }
 
 // waitItemKeyRestore polls the restore until it succeeds, and fails on any
-// other end state. The wait ends on the state change. StuckTestLimit
-// only ends a stuck test.
+// other end state. The wait ends on the state change. The shared deadline of
+// stucktest only ends a stuck test.
 func waitItemKeyRestore(t *testing.T, restores *backup.RestoreService, id backup.RestoreID) {
 	t.Helper()
 
-	deadline := time.Now().Add(StuckTestLimit)
+	deadline := stucktest.Start(t).At()
 
 	for {
 		row, err := restores.Get(t.Context(), id)
