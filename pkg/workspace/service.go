@@ -1937,8 +1937,10 @@ func (s *Service) restoreChecked(
 
 	// The release that ends a restore belongs to the restore, not to the
 	// request that started it: it records no origin, like the version that
-	// the restore writes.
-	_, unlockErr := s.Unlock(WithJob(ctx, ""), id, holder)
+	// the restore writes. The lock that the restore took stores no token and
+	// no job, so the release names none: a token of the request would not
+	// match that lock.
+	_, unlockErr := s.Unlock(WithLockToken(WithJob(ctx, ""), ""), id, holder)
 
 	return sv, errors.Join(err, unlockErr)
 }
@@ -2193,6 +2195,16 @@ func (s *Service) takeRestoreLock(ctx context.Context, w Workspace, holder strin
 	case w.Lock.Holder != holder:
 		return Workspace{}, false, fmt.Errorf("restore %s: %w", w.ID, w.heldBy(holder))
 	default:
+		// A restore under a lock that another token or job of the same
+		// subject took is refused, as a declare is.
+		//
+		// Defense in depth: the TFE handler refuses this restore too, from
+		// its own read of the workspace. This check does not rely on that
+		// refusal or on the gates.
+		if bindErr := w.refuseOtherBinding(holder, LockTokenFrom(ctx), JobFrom(ctx)); bindErr != nil {
+			return Workspace{}, false, fmt.Errorf("restore %s: %w", w.ID, bindErr)
+		}
+
 		return w, false, nil
 	}
 }
@@ -3385,16 +3397,8 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 		return PendingState{}, err
 	}
 
-	// A workspace that no collection holds takes no state. The read above
-	// carries the membership, so the check adds no round trip.
-	//
-	// Defense in depth: the tfe handler also refuses a write to a workspace in
-	// no collection, from its own read of the workspace. The authorizer and the
-	// gates do not refuse it. BeginState is the declare with no check: it
-	// leaves requireCollection false, so a caller of BeginState gets no
-	// refusal here.
-	if req.requireCollection && !w.InCollection {
-		return PendingState{}, fmt.Errorf("new state for %s: %w", w.Ref, collection.ErrNoCollection)
+	if scopeErr := checkDeclareScope(ctx, w, req); scopeErr != nil {
+		return PendingState{}, scopeErr
 	}
 
 	current, hasState, err := s.followedState(ctx, w, in)
@@ -3440,6 +3444,35 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 	return s.createPending(ctx, w, in, sum, pendingDeclare{
 		restoredFrom: "", unlocked: unlocked, origin: originFrom(ctx), heldLockID: auth.HeldLockID,
 	})
+}
+
+// checkDeclareScope refuses a declare into a workspace that no collection
+// holds, when req requires one, and a declare under a lock that another token
+// or job of the same subject took.
+func checkDeclareScope(ctx context.Context, w Workspace, req declareRequest) error {
+	// A workspace that no collection holds takes no state. The read of the
+	// declare carries the membership, so the check adds no round trip.
+	//
+	// Defense in depth: the tfe handler also refuses a write to a workspace in
+	// no collection, from its own read of the workspace. The authorizer and the
+	// gates do not refuse it. BeginState is the declare with no check: it
+	// leaves requireCollection false, so a caller of BeginState gets no
+	// refusal here.
+	if req.requireCollection && !w.InCollection {
+		return fmt.Errorf("new state for %s: %w", w.Ref, collection.ErrNoCollection)
+	}
+
+	// A declare under a lock that another token or job of the same subject
+	// took is refused, as an unlock by that caller is.
+	//
+	// Defense in depth: the TFE handler refuses this declare too, from its own
+	// read of the workspace. This check does not rely on that refusal, on the
+	// gates or on the access limit of the caller.
+	if bindErr := w.refuseOtherBinding(req.holder, LockTokenFrom(ctx), JobFrom(ctx)); bindErr != nil {
+		return fmt.Errorf("new state for %s: %w", w.Ref, bindErr)
+	}
+
+	return nil
 }
 
 // declareOverridesGated is declareOverrides after the check of refuseLostLock.
