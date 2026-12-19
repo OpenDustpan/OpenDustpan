@@ -325,6 +325,14 @@ these rules:
 | --- | --- | --- |
 | Each encrypted stream, with a random salt for each stream: the content of a Pulumi update or an OpenTofu state version, and other encrypted blobs | the key of the history item, or the data key of the stack or workspace | the server deletes that key |
 
+The signed addresses of the files of the OpenTofu registry get their key from
+the session key ring with the label `opendustpan registry-file-url v1`. An
+address is valid for 300 seconds, with 60 seconds for the clocks of two
+servers. Each server of the installation reads the same ring, so each server
+accepts the address that another server gave out. A rotation that ends every
+session also ends every signed address within 1 minute, and a restore of a
+backup ends them too.
+
 The signed download URLs of private Pulumi plugins get their key from the
 session key ring, with the label `opendustpan plugin-download-url v1`
 (see [Session keys](../guides/session-keys.md) and

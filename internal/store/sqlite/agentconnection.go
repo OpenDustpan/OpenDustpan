@@ -476,6 +476,9 @@ func (k AgentConnections) Delete(ctx context.Context, e audit.Entry) error {
 	defer k.s.mu.RUnlock()
 
 	return k.s.inTx(ctx, func(q *db.Queries) error {
+		if cancelErr := q.CancelAgentPendingProbes(ctx); cancelErr != nil {
+			return agent.ErrProbeStore
+		}
 		n, err := q.DeleteAgentConnectionCurrent(ctx)
 		if err != nil {
 			return fmt.Errorf("delete connection: %w", err)

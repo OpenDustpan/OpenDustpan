@@ -1,7 +1,6 @@
 package dustpan
 
 import (
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/http"
@@ -29,7 +28,7 @@ import (
 func WithRegistry(releases registry.Store, keys registry.KeyStore) Option {
 	return func(o *settings) {
 		if o.registry == nil {
-			o.registry = &registrySettings{releases: nil, keys: nil, urlKey: nil}
+			o.registry = &registrySettings{releases: nil, keys: nil}
 		}
 
 		o.registry.releases, o.registry.keys = releases, keys
@@ -40,21 +39,6 @@ func WithRegistry(releases registry.Store, keys registry.KeyStore) Option {
 type registrySettings struct {
 	releases registry.Store
 	keys     registry.KeyStore
-	urlKey   []byte
-}
-
-// WithRegistryURLKey sets the key that signs the file URLs of the provider
-// registry protocol. It has at least tfe.MinRegistryURLKeyBytes bytes. Without
-// it the server makes a random key at start, so a signed URL is valid only on
-// the instance that made it: instances behind one address need one shared key.
-func WithRegistryURLKey(key []byte) Option {
-	return func(o *settings) {
-		if o.registry == nil {
-			o.registry = &registrySettings{releases: nil, keys: nil, urlKey: nil}
-		}
-
-		o.registry.urlKey = append([]byte(nil), key...)
-	}
 }
 
 // newRegistryService builds the registry service, or returns nil when no
@@ -170,12 +154,19 @@ func newRegistryHandler(
 // errRegistryURL reports a public URL that the registry cannot take a host from.
 var errRegistryURL = errors.New("the public URL has no host")
 
+// errRegistryNoSessionKeys reports a registry store with no session key ring:
+// the file URLs need a purpose key of the ring.
+var errRegistryNoSessionKeys = errors.New("the registry protocol needs the session key ring of the store")
+
 // newRegistryProtocol returns the settings of the provider registry protocol of
 // OpenTofu for the TFE-compatible adapter. It returns the zero value, which
 // serves no registry route, when no registry store is set or no public URL is
 // set: the host check compares each request with the host of the public URL, so
-// without one every request would fail.
-func newRegistryProtocol(cfg *settings, publicURL string, onFailure func()) (*tfe.RegistryConfig, error) {
+// without one every request would fail. The file URLs are signed with a
+// purpose key of ring, so each instance of the installation verifies them.
+func newRegistryProtocol(
+	cfg *settings, publicURL string, ring *sessionkeysvc.Ring, onFailure func(),
+) (*tfe.RegistryConfig, error) {
 	regSvc, err := newRegistryService(cfg, nil, onFailure)
 	if err != nil || regSvc == nil || publicURL == "" {
 		return nil, err
@@ -186,12 +177,10 @@ func newRegistryProtocol(cfg *settings, publicURL string, onFailure func()) (*tf
 		return nil, errRegistryURL
 	}
 
-	key := cfg.registry.urlKey
-	if len(key) == 0 {
-		key = make([]byte, tfe.MinRegistryURLKeyBytes)
-		if _, err = rand.Read(key); err != nil {
-			return nil, fmt.Errorf("make the registry URL key: %w", err)
-		}
+	// Fail closed: with no ring the server cannot sign a file URL that each
+	// instance verifies, so it does not start.
+	if ring == nil {
+		return nil, fmt.Errorf("%w: %w", errRegistryNoSessionKeys, ErrMissingOption)
 	}
 
 	port := "443"
@@ -200,7 +189,7 @@ func newRegistryProtocol(cfg *settings, publicURL string, onFailure func()) (*tf
 	}
 
 	return &tfe.RegistryConfig{
-		Service: regSvc, Host: strings.ToLower(u.Host), DefaultPort: port, URLKey: key, URLTTL: 0, Now: cfg.now,
+		Service: regSvc, Host: strings.ToLower(u.Host), DefaultPort: port, URLKeys: ring.PurposeKeys(), Now: cfg.now,
 	}, nil
 }
 

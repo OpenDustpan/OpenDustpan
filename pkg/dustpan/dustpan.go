@@ -60,6 +60,7 @@ import (
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/internal/claimdenial"
 	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/devsignin"
@@ -170,6 +171,10 @@ type settings struct {
 	// denialLimiter is the one limiter of the audit entries of refused requests.
 	// Every adapter gets it, so its bound on keys holds for the whole server.
 	denialLimiter *denylimit.Limiter
+	// giveBackCounter counts the claim give-backs on read errors of the
+	// built-in claimer. It is the one of the server, so the flush at shutdown
+	// writes the counts that no entry carries yet.
+	giveBackCounter *claimdenial.Counter
 	// allowlistLimiter is the limiter of the audit entries of IP allowlist
 	// refusals. It is not the shared limiter: the gate runs before sign-in and
 	// keys each client address, so many addresses must not fill the table of
@@ -798,6 +803,7 @@ type services struct {
 func defaultSettings() *settings {
 	return &settings{
 		denialLimiter:           defaultDenialLimiter(),
+		giveBackCounter:         claimdenial.New(nil),
 		allowlistLimiter:        defaultDenialLimiter(),
 		devRefusal:              new(devRefusalState),
 		stackRefusals:           nil,
@@ -1449,7 +1455,7 @@ func newAdapters(
 		return adapters{}, err
 	}
 
-	tfeAPI, err := newTFEHandler(cfg, svc, observed, tfeDeps{base: base, gate: gate, policies: console.policies})
+	tfeAPI, err := newTFEHandler(cfg, svc, observed, tfeDeps{base: base, gate: gate, console: console})
 	if err != nil {
 		return adapters{}, err
 	}
@@ -1884,9 +1890,13 @@ func newMaintenance(
 // settings, the services and the metrics: the external base URL, the body gate
 // and the session policy service, nil for a store with no session policy.
 type tfeDeps struct {
-	base     baseurl.Resolver
-	gate     *bodygate.Gate
-	policies *session.Policies
+	base baseurl.Resolver
+	gate *bodygate.Gate
+	// console holds the session policy service, nil for a store with no
+	// session policy, and the session key ring, nil for a store with no
+	// session keys. The registry protocol signs its file URLs with a purpose
+	// key of the ring.
+	console consoleParts
 }
 
 // newTFEHandler returns the TFE-compatible API handler that OpenTofu speaks
@@ -1897,14 +1907,16 @@ type tfeDeps struct {
 func newTFEHandler(
 	cfg *settings, svc services, observed *metrics.ServerMetrics, deps tfeDeps,
 ) (*tfe.Handler, error) {
-	base, gate, policies := deps.base, deps.gate, deps.policies
+	base, gate, policies := deps.base, deps.gate, deps.console.policies
 
 	entries, err := auditStoreOf(cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	registryProtocol, err := newRegistryProtocol(cfg, base.String(), func() { observed.IncAuditAppendFailure() })
+	registryProtocol, err := newRegistryProtocol(
+		cfg, base.String(), deps.console.ring, func() { observed.IncAuditAppendFailure() },
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -2566,7 +2578,22 @@ func denialFlusher(
 
 	allowlist := allowlistAudit{store: serverAudit, limiter: cfg.allowlistLimiter, now: cfg.now, logger: cfg.logger}
 
-	return joinFlushers(rec.WithLimiter(cfg.denialLimiter), allowlist), nil
+	flush := joinFlushers(rec.WithLimiter(cfg.denialLimiter), allowlist)
+
+	return func(ctx context.Context) {
+		flush(ctx)
+		flushGiveBacks(ctx, cfg, serverAudit)
+	}, nil
+}
+
+// flushGiveBacks writes the counts of the claim give-backs that no entry
+// carries yet, in the installation scope.
+func flushGiveBacks(ctx context.Context, cfg *settings, serverAudit audit.ServerStore) {
+	if cfg.giveBackCounter == nil {
+		return
+	}
+
+	job.FlushGiveBacks(ctx, serverAudit, cfg.giveBackCounter.Drain, cfg.now(), cfg.logger)
 }
 
 // denialFlush is met by the recorder of the shared limiter.
