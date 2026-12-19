@@ -73,6 +73,7 @@ func Run(t *testing.T, newStore Factory) {
 	runCases(t, newStore, cases)
 	runCases(t, newStore, referrerCases())
 	runCases(t, newStore, tagCases())
+	runCases(t, newStore, labelCases())
 
 	// The cases of the sessions run on a store that holds Sessions. A store
 	// with no Sessions skips them.

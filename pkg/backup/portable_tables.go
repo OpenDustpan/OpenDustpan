@@ -260,11 +260,11 @@ func portableSpec() []PortableTable {
 		},
 		{
 			Table:   "inventory_labels",
-			OrderBy: []string{portColUnitID, "label_key"},
+			OrderBy: []string{portColUnitID, portColLabelKey},
 			Columns: []Column{
 				{Name: portColNamespace, Kind: KindText},
 				{Name: portColUnitID, Kind: KindText},
-				{Name: "label_key", Kind: KindText},
+				{Name: portColLabelKey, Kind: KindText},
 				{Name: "label_value", Kind: KindText},
 			},
 		},

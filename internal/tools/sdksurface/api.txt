@@ -1483,6 +1483,7 @@ const pkg/notify.MembershipMassRemoval pkg/notify.Type = "membership.mass-remova
 const pkg/notify.NoURLRefPrefix untyped string = "itm-nourl-"
 const pkg/notify.OnCallHandoff pkg/notify.Type = "on-call.handoff"
 const pkg/notify.OnCallSyncFailed pkg/notify.Type = "on-call.sync-failed"
+const pkg/notify.ProfileLabelChanged pkg/notify.Type = "profile.label-changed"
 const pkg/notify.ProfileTagChanged pkg/notify.Type = "profile.tag-changed"
 const pkg/notify.ReasonCreatorAccess untyped string = "the creator lost access"
 const pkg/notify.ReasonFenceMismatch untyped string = "the fence names another ID than the scope of the row"
@@ -1752,6 +1753,7 @@ const pkg/profile.MaxDocumentBytes untyped int = 262144
 const pkg/profile.MaxEmergencyReason untyped int = 500
 const pkg/profile.MaxImports untyped int = 32
 const pkg/profile.MaxIssuerURLBytes untyped int = 2048
+const pkg/profile.MaxLabels untyped int = 32
 const pkg/profile.MaxLeaves untyped int = 4096
 const pkg/profile.MaxOpenDepth untyped int = 16
 const pkg/profile.MaxOpenRevisions untyped int = 64
@@ -2955,6 +2957,8 @@ func (*pkg/profile.RoutingError).Unwrap() error
 func (*pkg/profile.Service).Create(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, in pkg/profile.NewProfile) (pkg/profile.Profile, pkg/profile.Revision, error)
 func (*pkg/profile.Service).Delete(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, in pkg/profile.Removal) error
 func (*pkg/profile.Service).Get(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (pkg/profile.Profile, error)
+func (*pkg/profile.Service).LabelKeys(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name) ([]pkg/profile.LabelKey, error)
+func (*pkg/profile.Service).Labels(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (pkg/profile.Profile, []pkg/profile.Label, error)
 func (*pkg/profile.Service).List(ctx context.Context, a *pkg/profile.Actor, q pkg/profile.Filter) (pkg/profile.Page, error)
 func (*pkg/profile.Service).Locate(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, action pkg/identity.Action) (pkg/profile.Profile, error)
 func (*pkg/profile.Service).Open(ctx context.Context, a *pkg/profile.Actor, in pkg/profile.OpenInput) (pkg/profile.Opened, error)
@@ -2965,6 +2969,7 @@ func (*pkg/profile.Service).Save(ctx context.Context, a *pkg/profile.Actor, t pk
 func (*pkg/profile.Service).SetTag(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, name pkg/profile.TagName, revision int) (pkg/profile.Profile, pkg/profile.Tag, error)
 func (*pkg/profile.Service).Tag(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, name pkg/profile.TagName) (pkg/profile.Profile, pkg/profile.Tag, error)
 func (*pkg/profile.Service).Tags(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (pkg/profile.Profile, []pkg/profile.Tag, error)
+func (*pkg/profile.Service).UpdateLabels(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, patch map[string]*string) (pkg/profile.Profile, []pkg/profile.Label, error)
 func (*pkg/profile/provider.BlockError).Error() string
 func (*pkg/profile/provider.BlockError).Unwrap() error
 func (*pkg/profile/provider.Registry).Run(ctx context.Context, blocks []pkg/profile/provider.Block, c pkg/profile/provider.Call) (pkg/profile/provider.Outcome, error)
@@ -3773,6 +3778,7 @@ func (pkg/profile.Key).PublicKey() (*crypto/rsa.PublicKey, error)
 func (pkg/profile.KeyState).HoldsPrivate() bool
 func (pkg/profile.KeyState).Published() bool
 func (pkg/profile.KeyState).Valid() bool
+func (pkg/profile.LabelChange).Check() error
 func (pkg/profile.Name).Folder() string
 func (pkg/profile.Name).String() string
 func (pkg/profile.Profile).ETag() string
@@ -4896,6 +4902,7 @@ func pkg/profile.CheckIssuerBaseURL(raw string) error
 func pkg/profile.CheckIssuerURL(raw string) error
 func pkg/profile.CheckKey(k pkg/profile.Key) error
 func pkg/profile.CheckKeySet(keys []pkg/profile.Key) error
+func pkg/profile.CheckLabels(labels []pkg/profile.Label) error
 func pkg/profile.CheckMove(m pkg/profile.KeyMove) error
 func pkg/profile.CheckOpenPath(path string) error
 func pkg/profile.CheckReads(self pkg/profile.ID, reads []pkg/profile.ID) error
@@ -6857,6 +6864,10 @@ type pkg/profile.KeyInfo struct{CreatedAt time.Time; ActivatedAt time.Time; Reti
 type pkg/profile.KeyMove struct{At time.Time; ID pkg/profile.KeyID; From pkg/profile.KeyState; To pkg/profile.KeyState}
 type pkg/profile.KeyState string
 type pkg/profile.Keys interface{Apply(ctx context.Context, ns pkg/namespace.Name, ch pkg/profile.KeyChange, f pkg/namespace.Fence, e []pkg/audit.Entry) error; History(ctx context.Context, ns pkg/namespace.Name) ([]pkg/profile.KeyInfo, error); Live(ctx context.Context, ns pkg/namespace.Name) ([]pkg/profile.Key, error); Published(ctx context.Context, ns pkg/namespace.Name) ([]pkg/profile.Key, error)}
+type pkg/profile.Label struct{Key string; Value string}
+type pkg/profile.LabelChange struct{Namespace pkg/namespace.Name; Profile pkg/profile.ID; Before []pkg/profile.Label; After []pkg/profile.Label}
+type pkg/profile.LabelKey struct{Key string; Values []string}
+type pkg/profile.LabelStore interface{LabelKeys(ctx context.Context, ns pkg/namespace.Name) ([]pkg/profile.LabelKey, error); Labels(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID) ([]pkg/profile.Label, error); SetLabels(ctx context.Context, c pkg/profile.LabelChange, fence pkg/namespace.Fence, e []pkg/audit.Entry) error}
 type pkg/profile.Name string
 type pkg/profile.NamespaceResolver interface{NamespaceByID(ctx context.Context, id pkg/namespace.ID) (pkg/namespace.Namespace, error)}
 type pkg/profile.NewProfile struct{Name pkg/profile.Name; Document []byte; Reason string}
@@ -6891,7 +6902,7 @@ type pkg/profile.SessionParams struct{ID string; Namespace pkg/namespace.Name; R
 type pkg/profile.SessionWritten struct{Session pkg/profile.Session}
 type pkg/profile.Sessions interface{Delete(ctx context.Context, id string, owner pkg/profile.SessionOwner, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Get(ctx context.Context, ns pkg/namespace.Name, id string, owner pkg/profile.SessionOwner, now time.Time) (pkg/profile.Session, error); Put(ctx context.Context, s pkg/profile.Session, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Sweep(ctx context.Context, now time.Time, limit int) (int, error)}
 type pkg/profile.SettingsPatch struct{IssuerURL *string; SubjectTemplate *[]string; AllowBlockSubjects *bool; IncludeActorName *bool}
-type pkg/profile.Store interface{Create(ctx context.Context, p pkg/profile.Profile, r pkg/profile.Revision, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error); Delete(ctx context.Context, at pkg/profile.Anchor, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Get(ctx context.Context, ns pkg/namespace.Name, ref pkg/profile.Ref) (pkg/profile.Profile, error); List(ctx context.Context, q pkg/profile.Filter) (pkg/profile.Page, error); pkg/profile.RevisionStore; pkg/profile.TagStore}
+type pkg/profile.Store interface{Create(ctx context.Context, p pkg/profile.Profile, r pkg/profile.Revision, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error); Delete(ctx context.Context, at pkg/profile.Anchor, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Get(ctx context.Context, ns pkg/namespace.Name, ref pkg/profile.Ref) (pkg/profile.Profile, error); List(ctx context.Context, q pkg/profile.Filter) (pkg/profile.Page, error); pkg/profile.RevisionStore; pkg/profile.TagStore; pkg/profile.LabelStore}
 type pkg/profile.Tag struct{Name pkg/profile.TagName; Revision int; UpdatedBy string; UpdatedAt time.Time}
 type pkg/profile.TagMove struct{Namespace pkg/namespace.Name; Profile pkg/profile.ID; Name pkg/profile.TagName; From int; To int; By string; At time.Time}
 type pkg/profile.TagName string
@@ -6899,7 +6910,7 @@ type pkg/profile.TagStore interface{SetTag(ctx context.Context, m pkg/profile.Ta
 type pkg/profile.Target struct{Namespace pkg/namespace.Name; Ref pkg/profile.Ref}
 type pkg/profile.Token struct{IssuedAt time.Time; ExpiresAt time.Time; Entry pkg/audit.Entry; Value string; ID string; Issuer string; Subject string; Audience string; KeyID pkg/profile.KeyID; Warnings []string}
 type pkg/profile.View struct{Profile pkg/profile.Profile; Revision pkg/profile.Revision; Entries []pkg/profile.Entry; Secrets map[string]string}
-type pkg/profile.Written struct{Revision *pkg/profile.Revision; Profile pkg/profile.Profile; Tag *pkg/profile.Tag}
+type pkg/profile.Written struct{Revision *pkg/profile.Revision; Profile pkg/profile.Profile; Tag *pkg/profile.Tag; Labels []pkg/profile.Label}
 type pkg/profile/profiletest.Expect struct{Now time.Time; Issuer string; Audience string}
 type pkg/profile/profiletest.Factory func(t *testing.T) pkg/profile/profiletest.Store
 type pkg/profile/profiletest.IssuerFactory func(t *testing.T) pkg/profile/profiletest.IssuerStore

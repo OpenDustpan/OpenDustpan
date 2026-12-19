@@ -22,7 +22,7 @@ type ProfileSeeder interface {
 
 // profileTables returns the profile tables in backup.Tables.
 func profileTables() []string {
-	return []string{"profiles", "profile_revisions", "profile_references", "profile_tags"}
+	return []string{"profiles", "profile_revisions", "profile_references", "profile_tags", "profile_labels"}
 }
 
 // seededProfiles names what seedBackupProfiles wrote.
@@ -91,6 +91,17 @@ func seedBackupProfiles(t *testing.T, s BackupStore, acme namespace.Namespace) *
 		t.Fatalf("tag profile %s: %v", seeded.kept, err)
 	}
 
+	// Two labels, so the round trip carries the labels of a profile.
+	labels := profile.LabelChange{
+		Namespace: acme.Name, Profile: keptID, Before: nil,
+		After: []profile.Label{{Key: "env", Value: "prod"}, {Key: "team", Value: ""}},
+	}
+
+	err = store.SetLabels(ctx, labels, acme.Fence(), []audit.Entry{lifecycleEntry(acme.Name, "profile:write")})
+	if err != nil {
+		t.Fatalf("label profile %s: %v", seeded.kept, err)
+	}
+
 	gone := profile.Anchor{Namespace: acme.Name, ID: seeded.id[seeded.gone], Latest: 0}
 	err = store.Delete(ctx, gone, acme.Fence(), []audit.Entry{lifecycleEntry(acme.Name, "profile:manage")})
 	if err != nil {
@@ -118,7 +129,10 @@ func checkProfileRowCounts(t *testing.T, s BackupStore, sum backup.Summary) {
 		return
 	}
 
-	want := map[string]int64{"profiles": 2, "profile_revisions": 3, "profile_references": 1, "profile_tags": 1}
+	want := map[string]int64{
+		"profiles": 2, "profile_revisions": 3, "profile_references": 1, "profile_tags": 1,
+		"profile_labels": 2,
+	}
 	for _, table := range profileTables() {
 		if got := sum.RowCounts[table]; got != want[table] {
 			t.Errorf("exported rows of %q = %d, want %d", table, got, want[table])
@@ -157,6 +171,18 @@ func checkRestoredProfiles(t *testing.T, dst RestoreStore, acme namespace.Namesp
 
 	checkRestoredReads(t, store, acme, kept.ID, seeded)
 	checkRestoredTag(t, store, acme, kept.ID)
+	checkRestoredLabels(t, store, acme, kept.ID)
+}
+
+// checkRestoredLabels checks that the kept profile still holds its two
+// labels after a restore.
+func checkRestoredLabels(t *testing.T, store profile.Store, acme namespace.Namespace, kept profile.ID) {
+	t.Helper()
+
+	got, err := store.Labels(t.Context(), acme.Name, kept)
+	if err != nil || fmt.Sprint(got) != "[{env prod} {team }]" {
+		t.Errorf("restored labels = %v, %v, want env=prod and team with no value", got, err)
+	}
 }
 
 // checkRestoredTag checks that the tag stable of the kept profile still names

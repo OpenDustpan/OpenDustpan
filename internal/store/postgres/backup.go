@@ -289,8 +289,8 @@ func pgCopyScopeTables() []pgCopyTable {
 		},
 		{
 			table:   "inventory_labels",
-			columns: []string{pgColNamespace, pgColUnitID, "label_key", "label_value"},
-			orderBy: []string{pgColUnitID, "label_key"},
+			columns: []string{pgColNamespace, pgColUnitID, pgColLabelKey, "label_value"},
+			orderBy: []string{pgColUnitID, pgColLabelKey},
 		},
 		{
 			table:   "inventory_deleted",

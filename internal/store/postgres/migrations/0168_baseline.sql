@@ -1247,6 +1247,14 @@ CREATE TABLE profile_open_sessions (
     CONSTRAINT profile_open_sessions_sealed_check CHECK ((length(sealed) > 0))
 );
 
+CREATE TABLE profile_labels (
+    namespace_id text NOT NULL,
+    profile_id text NOT NULL,
+    label_key text NOT NULL,
+    label_value text NOT NULL,
+    CONSTRAINT profile_labels_check CHECK (((length(label_key) >= 1) AND (length(label_key) <= 128) AND (length(label_value) <= 256)))
+);
+
 CREATE TABLE profile_references (
     namespace_id text NOT NULL,
     profile_id text NOT NULL,
@@ -2378,6 +2386,9 @@ ALTER TABLE ONLY principals
 ALTER TABLE ONLY profile_open_sessions
     ADD CONSTRAINT profile_open_sessions_pkey PRIMARY KEY (namespace_id, id);
 
+ALTER TABLE ONLY profile_labels
+    ADD CONSTRAINT profile_labels_pkey PRIMARY KEY (namespace_id, profile_id, label_key);
+
 ALTER TABLE ONLY profile_references
     ADD CONSTRAINT profile_references_pkey PRIMARY KEY (namespace_id, profile_id, number, target_id);
 
@@ -2750,6 +2761,8 @@ CREATE INDEX principals_namespace ON principals USING btree (namespace_id, subje
 
 CREATE UNIQUE INDEX principals_subject ON principals USING btree (subject COLLATE "C") WHERE (deleted_at_ms IS NULL);
 
+CREATE INDEX profile_labels_key ON profile_labels USING btree (namespace_id, label_key, label_value);
+
 CREATE INDEX profile_open_sessions_expiry ON profile_open_sessions USING btree (expires_at_ms);
 
 CREATE INDEX profile_references_target ON profile_references USING btree (namespace_id, target_id);
@@ -2987,6 +3000,9 @@ ALTER TABLE ONLY profile_open_sessions
 
 ALTER TABLE ONLY profile_open_sessions
     ADD CONSTRAINT profile_open_sessions_namespace_id_root_profile_id_fkey FOREIGN KEY (namespace_id, root_profile_id) REFERENCES profiles(namespace_id, id);
+
+ALTER TABLE ONLY profile_labels
+    ADD CONSTRAINT profile_labels_namespace_id_profile_id_fkey FOREIGN KEY (namespace_id, profile_id) REFERENCES profiles(namespace_id, id);
 
 ALTER TABLE ONLY profile_references
     ADD CONSTRAINT profile_references_namespace_id_profile_id_number_fkey FOREIGN KEY (namespace_id, profile_id, number) REFERENCES profile_revisions(namespace_id, profile_id, number);
