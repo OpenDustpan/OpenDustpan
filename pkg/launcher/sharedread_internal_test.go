@@ -6,9 +6,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"testing"
-	"time"
 )
 
 // TestOperationSharedVolumeLayers sends hostile input straight to each layer
@@ -249,15 +249,19 @@ func (r *limitedReader) Read(p []byte) (int, error) {
 
 var _ io.Reader = (*limitedReader)(nil)
 
-// checkOpenFIFO checks that openShared does not block on a FIFO with no
-// writer, as if the Lstat before it failed.
+// checkOpenFIFO checks that openShared opens a FIFO with O_NONBLOCK, so that
+// an open with no writer cannot block, as if the Lstat before it failed. A
+// holder keeps the FIFO open for reading and writing, so that the open of the
+// test returns also when O_NONBLOCK is missing.
 func checkOpenFIFO(t *testing.T) {
 	t.Helper()
 
-	dir := t.TempDir()
-	fifoPath := filepath.Join(dir, "result.json")
+	if runtime.GOOS != "linux" {
+		t.Skip("the open of a shared file runs on Linux only")
+	}
 
-	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+	dir := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, "result.json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -272,43 +276,53 @@ func checkOpenFIFO(t *testing.T) {
 		}
 	})
 
-	done := make(chan error, 1)
+	holder, err := root.OpenFile("result.json", os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	go func() {
-		f, openErr := openShared(root, "result.json")
-		if openErr == nil {
-			openErr = f.Close()
+	t.Cleanup(func() {
+		if closeErr := holder.Close(); closeErr != nil {
+			t.Errorf("close: %v", closeErr)
 		}
+	})
 
-		done <- openErr
+	f, err := openShared(root, "result.json")
+	if err != nil {
+		t.Fatalf("openShared(FIFO) = %v, want an open file", err)
+	}
+
+	defer func() {
+		if closeErr := f.Close(); closeErr != nil {
+			t.Errorf("close: %v", closeErr)
+		}
 	}()
 
-	select {
-	case openErr := <-done:
-		if openErr != nil {
-			t.Fatalf("openShared(FIFO) = %v, want an open file", openErr)
-		}
-	case <-time.After(10 * time.Second):
-		unblockFIFO(t, root, done)
-		t.Fatal("openShared(FIFO) blocked, want an open that does not block")
+	if flags := statusFlags(t, f); flags&syscall.O_NONBLOCK == 0 {
+		t.Fatalf("openShared(FIFO) flags = %#x, want O_NONBLOCK", flags)
 	}
 }
 
-// unblockFIFO opens the FIFO result.json for writing, so that a blocked open
-// returns and its goroutine ends.
-func unblockFIFO(t *testing.T, root *os.Root, done <-chan error) {
+// statusFlags returns the file status flags of f (F_GETFL).
+func statusFlags(t *testing.T, f *os.File) uintptr {
 	t.Helper()
 
-	w, err := root.OpenFile("result.json", os.O_WRONLY, 0)
+	raw, err := f.SyscallConn()
 	if err != nil {
-		return
+		t.Fatal(err)
 	}
 
-	if doneErr := <-done; doneErr != nil {
-		t.Errorf("openShared(FIFO) after the writer = %v", doneErr)
+	var (
+		flags uintptr
+		errno syscall.Errno
+	)
+
+	err = raw.Control(func(fd uintptr) {
+		flags, _, errno = syscall.Syscall(syscall.SYS_FCNTL, fd, syscall.F_GETFL, 0)
+	})
+	if err != nil || errno != 0 {
+		t.Fatalf("F_GETFL: %v, %v", err, errno)
 	}
 
-	if closeErr := w.Close(); closeErr != nil {
-		t.Errorf("close: %v", closeErr)
-	}
+	return flags
 }
