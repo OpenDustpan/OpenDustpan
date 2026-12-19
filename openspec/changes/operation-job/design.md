@@ -96,14 +96,19 @@ denied, the claim, the pod and the reason.
    | `designed` (default) | ignored; each designed part must still be there, unchanged |
    | `strict` | refused with the code `volume` |
 
-   In both modes the check refuses with the code `admitted-mismatch`:
+   In both modes the check refuses:
    - an added container or init container with the name of a designed
-     container, in any list of containers,
-   - two volumes with the name of a designed volume,
-   - an added container that mounts a designed volume,
-   - a designed container with a mount, a field or a security setting that
-     differs from the built pod, also one more mount of an added volume,
-   - an ephemeral container (code `volume`).
+     container of another list (`admitted-mismatch`), or a second container
+     with a designed name in the same list (`volume`),
+   - two volumes with the name of a designed volume (`volume`),
+   - an added container that mounts a designed volume (`admitted-mismatch`
+     with `designed`; `volume` with `strict`, which refuses it first),
+   - a designed container with one more mount (`volume`), or with a mount,
+     a field or a security setting that differs from the built pod (the
+     code of the failed check, else `admitted-mismatch`),
+   - an ephemeral container (`volume`).
+
+   An empty or unknown pod check counts as `strict`.
 
    The pod-level fields (the shared namespaces, the service account, the
    seccomp profile, the groups and the other fields) are designed parts of
