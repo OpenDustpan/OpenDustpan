@@ -1,4 +1,4 @@
-# 426. A profile diff compares secret values only for a caller who may open both sides
+# 428. A profile diff compares secret values only for a caller who may open both sides
 
 Status: accepted · 2026-12-19. Records the decision of the project owner of 19 December 2026, on issue #5448
 
