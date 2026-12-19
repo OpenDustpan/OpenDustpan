@@ -63,3 +63,18 @@ func TestKindsWithoutRoute(t *testing.T) {
 		}
 	}
 }
+
+// TestReducingRoutesHoldNoPrincipalDelete proves that no delete route of a
+// principal is on the list: maintenance mode refuses the delete of a
+// break-glass account, and the disable is the reducing route.
+func TestReducingRoutesHoldNoPrincipalDelete(t *testing.T) {
+	t.Parallel()
+
+	for _, r := range maintenance.ReducingRoutes() {
+		key := r.Method + " " + r.Pattern
+		if key == "DELETE /api/server/principals/{id}" ||
+			key == "DELETE /api/server/namespaces/{namespace}/principals/{id}" {
+			t.Fatalf("the reducing routes hold the principal delete %s %s", r.Method, r.Pattern)
+		}
+	}
+}

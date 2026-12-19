@@ -1468,6 +1468,7 @@ const pkg/notify.ActionObserve untyped string = "server:observe"
 const pkg/notify.ActionRead untyped string = "namespace:read"
 const pkg/notify.ActionReadCost untyped string = "namespace:read-cost"
 const pkg/notify.ActionStoreWrite untyped string = "notification:write"
+const pkg/notify.BreakGlassDeleted pkg/notify.Type = "break-glass.deleted"
 const pkg/notify.BreakGlassDisabled pkg/notify.Type = "break-glass.disabled"
 const pkg/notify.BreakGlassNotice pkg/notify.Type = "break-glass.review-notice"
 const pkg/notify.BreakGlassReviewed pkg/notify.Type = "break-glass.reviewed"
@@ -1760,6 +1761,7 @@ const pkg/principal.NoticeActorBootstrap untyped string = "bootstrap-token"
 const pkg/principal.NoticeActorRestoreReplay untyped string = "restore-replay"
 const pkg/principal.NoticeAttrActorID untyped string = "actor.id"
 const pkg/principal.NoticeAttrActorKind untyped string = "actor.kind"
+const pkg/principal.NoticeAttrDeletedAt untyped string = "deleted.at"
 const pkg/principal.NoticeAttrDisabledAt untyped string = "disabled.at"
 const pkg/principal.NoticeAttrJournalID untyped string = "journal.id"
 const pkg/principal.NoticeAttrNamespaceID untyped string = "namespace.id"
@@ -2976,7 +2978,9 @@ func (*pkg/principal.Service).CreateGroup(ctx context.Context, e pkg/audit.Entry
 func (*pkg/principal.Service).CreateLocalPerson(ctx context.Context, e pkg/audit.Entry, userID string, displayName string) (pkg/principal.Principal, error)
 func (*pkg/principal.Service).CreateNamespacePrincipal(ctx context.Context, e pkg/audit.Entry, ns pkg/namespace.Name, in pkg/principal.NamespaceInput) (pkg/principal.Principal, error)
 func (*pkg/principal.Service).CreatePrincipal(ctx context.Context, e pkg/audit.Entry, in pkg/principal.Input) (pkg/principal.Principal, error)
+func (*pkg/principal.Service).DeleteBreakGlass(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string) error
 func (*pkg/principal.Service).DeleteGroup(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string) error
+func (*pkg/principal.Service).DeleteNamespaceBreakGlass(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, ns pkg/namespace.Name, id string) error
 func (*pkg/principal.Service).DeleteNamespacePrincipal(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, ns pkg/namespace.Name, id string) error
 func (*pkg/principal.Service).DeletePrincipal(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string) error
 func (*pkg/principal.Service).DisableBreakGlass(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string) error
@@ -4973,6 +4977,7 @@ func pkg/preferences.ParseSettings(text string) (pkg/preferences.Settings, error
 func pkg/preferences.ParseStored(text string) (pkg/preferences.Settings, []string)
 func pkg/preferences.Text(s string) *string
 func pkg/preferences/preferencestest.Run(t *testing.T, newStore pkg/preferences/preferencestest.Factory)
+func pkg/principal.BreakGlassDeleteNotice(id string, kind string, actor string, at time.Time) (pkg/notify.Notification, error)
 func pkg/principal.BreakGlassDisableNotice(id string, kind string, actor string, at time.Time) (pkg/notify.Notification, error)
 func pkg/principal.DefaultRemovalAlertLimits() pkg/principal.RemovalAlertLimits
 func pkg/principal.Enforce(ctx context.Context, c *pkg/principal.BreakGlassChange) error
@@ -5016,6 +5021,8 @@ func pkg/principal/principaltest.Bench(b *testing.B, s pkg/principal.Store)
 func pkg/principal/principaltest.DevSubjectCases() []pkg/principal/principaltest.DevSubjectCase
 func pkg/principal/principaltest.LastBreakGlassOfNamespaceRefused(t *testing.T, s pkg/principal.Store)
 func pkg/principal/principaltest.Run(t *testing.T, newStore pkg/principal/principaltest.Factory)
+func pkg/principal/principaltest.RunBreakGlassDeleteNoticeRollback(t *testing.T, s pkg/principal.Store, out pkg/notify.Outbox, inject func(), table string)
+func pkg/principal/principaltest.RunBreakGlassDeleteNoticeStore(t *testing.T, open func(t *testing.T) (pkg/principal.Store, pkg/notify.Outbox))
 func pkg/principal/principaltest.RunBreakGlassNoticeRollback(t *testing.T, s pkg/principal.Store, out pkg/notify.Outbox, inject func(), table string)
 func pkg/principal/principaltest.RunBreakGlassNoticeStore(t *testing.T, open func(t *testing.T) (pkg/principal.Store, pkg/notify.Outbox))
 func pkg/principal/principaltest.RunDisableNamespace(t *testing.T, s pkg/principal.Store, out pkg/notify.Outbox, rename func(*testing.T, string, string), hide func())
@@ -6935,7 +6942,7 @@ type pkg/principal.AgentRecord struct{PrincipalID string; FallbackGroupID string
 type pkg/principal.AgentSponsor struct{PrincipalID string; SponsorID string; AddedBy string; AddedAt time.Time}
 type pkg/principal.AgentStore interface{CreateAgentRecord(ctx context.Context, p pkg/principal.Principal, sponsors []pkg/principal.AgentSponsor, record pkg/principal.AgentRecord, e pkg/audit.Entry) error; GetAgentRecord(ctx context.Context, principalID string) (pkg/principal.AgentRecord, []pkg/principal.AgentSponsor, error); pkg/audit.ServerStore}
 type pkg/principal.BreakGlassChange struct{}
-type pkg/principal.BreakGlassNoticeStore interface{DisableBreakGlassWithNotice(ctx context.Context, id string, e pkg/audit.Entry, n pkg/notify.Notification) error}
+type pkg/principal.BreakGlassNoticeStore interface{DeleteBreakGlassWithNotice(ctx context.Context, id string, e pkg/audit.Entry, n pkg/notify.Notification) error; DeleteNamespaceBreakGlassWithNotice(ctx context.Context, id string, fence pkg/namespace.Fence, e pkg/audit.Entry, n pkg/notify.Notification) error; DisableBreakGlassWithNotice(ctx context.Context, id string, e pkg/audit.Entry, n pkg/notify.Notification) error}
 type pkg/principal.Change struct{DisplayName *string}
 type pkg/principal.Config struct{Store pkg/principal.Store; Guard pkg/principal.Guard; GroupReach pkg/principal.GroupReach; Namespaces pkg/principal.Namespaces; Tokens pkg/principal.Tokens; TempAdmins pkg/principal.TempAdmins; Now func() time.Time; NewID func(prefix string) string}
 type pkg/principal.DevGuard struct{}

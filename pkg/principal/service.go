@@ -414,6 +414,14 @@ func (s *Service) DeletePrincipal(ctx context.Context, e audit.Entry, caller ide
 		return fmt.Errorf("delete principal %q: %w", id, err)
 	}
 
+	// Defense in depth: the HTTP handler sends a break-glass target to
+	// DeleteBreakGlass, and the store refuses a plain delete of a break-glass
+	// row. This check stays so that a new caller cannot delete one without
+	// its notice. It does not rely on those layers.
+	if p.BreakGlass {
+		return fmt.Errorf("delete principal %q: %w", id, ErrBreakGlassNeedsNotice)
+	}
+
 	if p.Namespace == "" {
 		err = s.store.DeletePrincipal(ctx, id, change(e, s.Now(), Ref(id)))
 	} else {
@@ -1325,6 +1333,14 @@ func (s *Service) removeStoredPrincipal(
 	// Refuse a changed row before the store checks its source again.
 	if err = refuseBuiltinPrincipal(p); err != nil {
 		return fmt.Errorf("delete principal %q: %w", id, err)
+	}
+
+	// Defense in depth: the HTTP handler sends a break-glass target to
+	// DeleteBreakGlass, and the store refuses a plain delete of a break-glass
+	// row. This check stays so that a new caller cannot delete one without
+	// its notice. It does not rely on those layers.
+	if p.BreakGlass {
+		return fmt.Errorf("delete principal %q: %w", id, ErrBreakGlassNeedsNotice)
 	}
 
 	if p.Namespace == "" {
