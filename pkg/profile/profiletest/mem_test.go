@@ -39,6 +39,7 @@ type memProfile struct {
 	profile.Profile
 
 	revisions []profile.Revision
+	tags      map[profile.TagName]profile.Tag
 	deleted   bool
 }
 
@@ -178,11 +179,13 @@ func (m *mem) Create(
 		return profile.Profile{}, profile.ErrLimit
 	}
 
-	if err := m.finish(ctx, profile.Written{Profile: p, Revision: &r}); err != nil {
+	if err := m.finish(ctx, profile.Written{Profile: p, Revision: &r, Tag: nil}); err != nil {
 		return profile.Profile{}, err
 	}
 
-	m.profiles[p.ID] = &memProfile{Profile: p, revisions: []profile.Revision{r}, deleted: false}
+	m.profiles[p.ID] = &memProfile{
+		Profile: p, revisions: []profile.Revision{r}, tags: map[profile.TagName]profile.Tag{}, deleted: false,
+	}
 	m.entries[f.Namespace] = append(m.entries[f.Namespace], es...)
 
 	return p, nil
@@ -235,15 +238,24 @@ func (m *mem) Revision(_ context.Context, ns namespace.Name, id profile.ID, at p
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	number := at.Number
-
-	if number < 0 {
-		return profile.Revision{}, profile.ErrInvalid
+	if err := at.Check(); err != nil {
+		return profile.Revision{}, err
 	}
+
+	number := at.Number
 
 	p, err := m.live(ns, id)
 	if err != nil {
 		return profile.Revision{}, err
+	}
+
+	if !at.Newest() && at.Tag != "" {
+		tag, ok := p.tags[at.Tag]
+		if !ok {
+			return profile.Revision{}, profile.ErrNotFound
+		}
+
+		number = tag.Revision
 	}
 
 	if number == 0 {
@@ -317,7 +329,7 @@ func (m *mem) Save(
 	updated := p.Profile
 	updated.Latest, updated.UpdatedAt = r.Number, r.CreatedAt
 
-	if finishErr := m.finish(ctx, profile.Written{Profile: updated, Revision: &r}); finishErr != nil {
+	if finishErr := m.finish(ctx, profile.Written{Profile: updated, Revision: &r, Tag: nil}); finishErr != nil {
 		return profile.Profile{}, finishErr
 	}
 
@@ -327,6 +339,88 @@ func (m *mem) Save(
 	m.entries[f.Namespace] = append(m.entries[f.Namespace], es...)
 
 	return p.Profile, nil
+}
+
+func (m *mem) Tags(_ context.Context, ns namespace.Name, id profile.ID) ([]profile.Tag, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	p, err := m.live(ns, id)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]profile.Tag, 0, len(p.tags))
+	for _, tag := range p.tags {
+		out = append(out, tag)
+	}
+
+	slices.SortFunc(out, func(a, b profile.Tag) int { return strings.Compare(string(a.Name), string(b.Name)) })
+
+	return out, nil
+}
+
+func (m *mem) SetTag(ctx context.Context, mv profile.TagMove, f namespace.Fence, es []audit.Entry) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := mv.Check(); err != nil {
+		return err
+	}
+
+	if mv.Namespace != f.Namespace {
+		return fmt.Errorf("%w: the move names another namespace than the fence", profile.ErrInvalid)
+	}
+
+	if err := m.begin(f, es); err != nil {
+		return err
+	}
+
+	p, err := m.live(mv.Namespace, mv.Profile)
+	if err != nil {
+		return err
+	}
+
+	if moveErr := checkMemTagMove(p, mv); moveErr != nil {
+		return moveErr
+	}
+
+	written := profile.Written{Profile: p.Profile, Revision: nil, Tag: nil}
+	if mv.To > 0 {
+		written.Tag = &profile.Tag{Name: mv.Name, Revision: mv.To, UpdatedBy: mv.By, UpdatedAt: mv.At}
+	}
+
+	if finishErr := m.finish(ctx, written); finishErr != nil {
+		return finishErr
+	}
+
+	if mv.To == 0 {
+		delete(p.tags, mv.Name)
+	} else {
+		p.tags[mv.Name] = profile.Tag{Name: mv.Name, Revision: mv.To, UpdatedBy: mv.By, UpdatedAt: mv.At}
+	}
+
+	m.entries[f.Namespace] = append(m.entries[f.Namespace], es...)
+
+	return nil
+}
+
+// checkMemTagMove checks the revision, the current tag and the limit of a tag
+// move of p.
+func checkMemTagMove(p *memProfile, mv profile.TagMove) error {
+	if mv.To > len(p.revisions) {
+		return profile.ErrNotFound
+	}
+
+	if cur, ok := p.tags[mv.Name]; (ok && cur.Revision != mv.From) || (!ok && mv.From != 0) {
+		return profile.ErrConflict
+	}
+
+	if mv.From == 0 && len(p.tags) >= profile.MaxTags {
+		return profile.ErrLimit
+	}
+
+	return nil
 }
 
 func (m *mem) Referrers(_ context.Context, ns namespace.Name, id profile.ID) ([]profile.Referrer, error) {

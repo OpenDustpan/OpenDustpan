@@ -1145,6 +1145,15 @@ type ProfileRevision struct {
 	Reason         string
 }
 
+type ProfileTag struct {
+	NamespaceID string
+	ProfileID   string
+	Name        string
+	Number      int64
+	UpdatedBy   string
+	UpdatedAtMs int64
+}
+
 type ProxyRuleSet struct {
 	NamespaceID string
 	ScopeKind   string

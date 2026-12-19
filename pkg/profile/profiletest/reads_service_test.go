@@ -275,7 +275,7 @@ func TestSaveReadChecksAccepted(t *testing.T) {
 		}
 	}
 
-	last, err := fx.m.Revision(t.Context(), fx.ns, mustID(t, fx, "host"), profile.At{Number: 0})
+	last, err := fx.m.Revision(t.Context(), fx.ns, mustID(t, fx, "host"), profile.At{Number: 0, Tag: ""})
 	if err != nil || !slices.Equal(last.Reads, sortedPair(sharedID, networkID)) {
 		t.Errorf("stored reads = %v, %v", last.Reads, err)
 	}

@@ -51,8 +51,18 @@ func newOpenFixture(t *testing.T) openFixture {
 	}
 
 	svc, err := profile.NewService(profile.Config{
-		Store: m, Namespaces: memNamespaces{m: m}, Sealer: scopedSealer{}, Audit: memAudit{m: m},
-		Authorizer: grantsFunc(grants), Sessions: memSessions{m: m}, Evaluator: eval, Now: openNow, Logger: nil,
+		Store:      m,
+		Namespaces: memNamespaces{m: m},
+		Sealer:     scopedSealer{},
+		Audit:      memAudit{m: m},
+		Authorizer: grantsFunc(
+			grants,
+		),
+		Sessions:  memSessions{m: m},
+		Evaluator: eval,
+		Notifier:  nil,
+		Now:       openNow,
+		Logger:    nil,
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -977,8 +987,18 @@ func withSealer(t *testing.T, fx openFixture, sealer profile.Sealer) *profile.Se
 	}
 
 	svc, err := profile.NewService(profile.Config{
-		Store: fx.m, Namespaces: memNamespaces{m: fx.m}, Sealer: sealer, Audit: memAudit{m: fx.m},
-		Authorizer: grantsFunc(fx.grants), Sessions: memSessions{m: fx.m}, Evaluator: eval, Now: openNow, Logger: nil,
+		Store:      fx.m,
+		Namespaces: memNamespaces{m: fx.m},
+		Sealer:     sealer,
+		Audit:      memAudit{m: fx.m},
+		Authorizer: grantsFunc(
+			fx.grants,
+		),
+		Sessions:  memSessions{m: fx.m},
+		Evaluator: eval,
+		Notifier:  nil,
+		Now:       openNow,
+		Logger:    nil,
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -997,8 +1017,18 @@ func withSessions(t *testing.T, fx openFixture, sessions profile.Sessions) *prof
 	}
 
 	svc, err := profile.NewService(profile.Config{
-		Store: fx.m, Namespaces: memNamespaces{m: fx.m}, Sealer: scopedSealer{}, Audit: memAudit{m: fx.m},
-		Authorizer: grantsFunc(fx.grants), Sessions: sessions, Evaluator: eval, Now: openNow, Logger: nil,
+		Store:      fx.m,
+		Namespaces: memNamespaces{m: fx.m},
+		Sealer:     scopedSealer{},
+		Audit:      memAudit{m: fx.m},
+		Authorizer: grantsFunc(
+			fx.grants,
+		),
+		Sessions:  sessions,
+		Evaluator: eval,
+		Notifier:  nil,
+		Now:       openNow,
+		Logger:    nil,
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)

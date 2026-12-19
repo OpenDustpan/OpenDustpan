@@ -164,7 +164,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"sinks": {
 		"allHandlers": "api", "mountAPI": "api", "newSinksHandler": "api",
 		"newNotifyDispatcher": "worker", "newNotifyWorker": "worker", "newSubscriptionService": "api",
-		"removalAlertServiceOf": "api", "sinkSenders": "api",
+		"newProfileAPIs": "api", "removalAlertServiceOf": "api", "sinkSenders": "api",
 	},
 }
 

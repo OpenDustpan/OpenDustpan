@@ -1276,6 +1276,17 @@ CREATE TABLE profile_revisions (
     CONSTRAINT profile_revisions_number_check CHECK ((number >= 1))
 );
 
+CREATE TABLE profile_tags (
+    namespace_id text NOT NULL,
+    profile_id text NOT NULL,
+    name text NOT NULL,
+    number bigint NOT NULL,
+    updated_by text NOT NULL,
+    updated_at_ms bigint NOT NULL,
+    CONSTRAINT profile_tags_name_check CHECK (((name <> 'latest'::text) AND (length(name) >= 1) AND (length(name) <= 63))),
+    CONSTRAINT profile_tags_updated_by_check CHECK ((updated_by <> ''::text))
+);
+
 CREATE TABLE profiles (
     namespace_id text NOT NULL,
     id text NOT NULL,
@@ -2382,6 +2393,9 @@ ALTER TABLE ONLY profile_references
 ALTER TABLE ONLY profile_revisions
     ADD CONSTRAINT profile_revisions_pkey PRIMARY KEY (namespace_id, profile_id, number);
 
+ALTER TABLE ONLY profile_tags
+    ADD CONSTRAINT profile_tags_pkey PRIMARY KEY (namespace_id, profile_id, name);
+
 ALTER TABLE ONLY profiles
     ADD CONSTRAINT profiles_pkey PRIMARY KEY (namespace_id, id);
 
@@ -2991,6 +3005,9 @@ ALTER TABLE ONLY profile_references
 
 ALTER TABLE ONLY profile_revisions
     ADD CONSTRAINT profile_revisions_namespace_id_profile_id_fkey FOREIGN KEY (namespace_id, profile_id) REFERENCES profiles(namespace_id, id);
+
+ALTER TABLE ONLY profile_tags
+    ADD CONSTRAINT profile_tags_namespace_id_profile_id_number_fkey FOREIGN KEY (namespace_id, profile_id, number) REFERENCES profile_revisions(namespace_id, profile_id, number);
 
 ALTER TABLE ONLY proxy_rule_sets
     ADD CONSTRAINT proxy_rule_sets_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
