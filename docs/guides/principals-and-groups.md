@@ -122,6 +122,9 @@ A principal has these fields:
 
 ### Find the housekeeping principals
 
+The explanation page [Housekeeping principals](../explanation/housekeeping-principals.md)
+lists each housekeeping principal, its roles and when it runs.
+
 The server has one housekeeping principal for each automatic task, for example
 the sweep of expired tokens. Each one has the kind `service` and the source
 `builtin`. To list them, send
