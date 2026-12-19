@@ -15850,6 +15850,29 @@ func (q *Queries) InsertProfileOpenSession(ctx context.Context, arg InsertProfil
 	return err
 }
 
+const insertProfileReference = `-- name: InsertProfileReference :exec
+INSERT INTO profile_references (namespace_id, profile_id, number, target_id)
+VALUES ($1, $2, $3, $4)
+`
+
+type InsertProfileReferenceParams struct {
+	NamespaceID string
+	ProfileID   string
+	Number      int64
+	TargetID    string
+}
+
+// One read of a revision: the profile target_id that it imports or reads.
+func (q *Queries) InsertProfileReference(ctx context.Context, arg InsertProfileReferenceParams) error {
+	_, err := q.db.Exec(ctx, insertProfileReference,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.Number,
+		arg.TargetID,
+	)
+	return err
+}
+
 const insertProfileRevision = `-- name: InsertProfileRevision :exec
 INSERT INTO profile_revisions (
     namespace_id, profile_id, number, document, document_sha256, author, created_at_ms, reason
@@ -22042,6 +22065,80 @@ func (q *Queries) ListPrincipals(ctx context.Context, arg ListPrincipalsParams) 
 			&i.BreakGlass,
 			&i.GroupCount,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProfileReferences = `-- name: ListProfileReferences :many
+SELECT target_id
+FROM profile_references
+WHERE namespace_id = $1 AND profile_id = $2 AND number = $3
+ORDER BY target_id
+`
+
+type ListProfileReferencesParams struct {
+	NamespaceID string
+	ProfileID   string
+	Number      int64
+}
+
+// The reads of one revision, in ID order.
+func (q *Queries) ListProfileReferences(ctx context.Context, arg ListProfileReferencesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listProfileReferences, arg.NamespaceID, arg.ProfileID, arg.Number)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var target_id string
+		if err := rows.Scan(&target_id); err != nil {
+			return nil, err
+		}
+		items = append(items, target_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProfileReferrers = `-- name: ListProfileReferrers :many
+SELECT p.id, p.name, p.latest
+FROM profile_references r
+JOIN profiles p ON p.namespace_id = r.namespace_id AND p.id = r.profile_id AND p.latest = r.number
+WHERE r.namespace_id = $1 AND r.target_id = $2 AND p.deleted_at_ms = 0
+ORDER BY p.name
+`
+
+type ListProfileReferrersParams struct {
+	NamespaceID string
+	TargetID    string
+}
+
+type ListProfileReferrersRow struct {
+	ID     string
+	Name   string
+	Latest int64
+}
+
+// The live profiles whose newest revision reads target_id, ordered by name.
+func (q *Queries) ListProfileReferrers(ctx context.Context, arg ListProfileReferrersParams) ([]ListProfileReferrersRow, error) {
+	rows, err := q.db.Query(ctx, listProfileReferrers, arg.NamespaceID, arg.TargetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProfileReferrersRow
+	for rows.Next() {
+		var i ListProfileReferrersRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.Latest); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

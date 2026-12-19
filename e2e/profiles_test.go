@@ -178,6 +178,7 @@ func profileScenario(t *testing.T, env *e2e.Env, tool string) {
 	profileWrites(t, env, one, &tag)
 	profileKeyedCreate(t, env, tool)
 	profileProxyExport(t, env, tool)
+	profileImportChecks(t, env, tool)
 
 	profileStep(t, env, profileRequest("a write with a stale tag is refused",
 		http.MethodDelete, one, http.StatusPreconditionFailed).withTag(`"`+tag.id+`.1"`))
@@ -186,6 +187,48 @@ func profileScenario(t *testing.T, env *e2e.Env, tool string) {
 	profileStep(t, env, profileRequest("delete the profile",
 		http.MethodDelete, one, http.StatusNoContent).withTag(tag.etag))
 	profileStep(t, env, profileRequest("the deleted profile is not found", http.MethodGet, one, http.StatusNotFound))
+}
+
+// profileImportChecks saves imports: the save refuses an import of a profile
+// that does not exist, and an import that makes a cycle.
+func profileImportChecks(t *testing.T, env *e2e.Env, tool string) {
+	t.Helper()
+
+	var base profileTag
+
+	baseName, importer := "e2e-base-"+tool, "e2e-importer-"+tool
+	plain := "schemaVersion: 1\nvalues:\n  region: eu-west-1\n"
+
+	profileStep(t, env, profileRequest("create a profile to import ("+tool+")",
+		http.MethodPost, profilesBase, http.StatusCreated).
+		withBody(profileJSON(t, map[string]string{"name": baseName, "document": plain})).checking(base.remember))
+	profileStep(t, env, profileRequest("create a profile that imports it ("+tool+")",
+		http.MethodPost, profilesBase, http.StatusCreated).
+		withBody(profileJSON(t, map[string]string{
+			"name": importer, "document": "schemaVersion: 1\nimports: [" + baseName + "]\n",
+		})))
+	profileStep(t, env, profileRequest("an import of a profile that does not exist is refused ("+tool+")",
+		http.MethodPost, profilesBase, http.StatusBadRequest).
+		withBody(profileJSON(t, map[string]string{
+			"name": "e2e-orphan-" + tool, "document": "schemaVersion: 1\nimports: [e2e-absent]\n",
+		})).checking(profileMasked("e2e-absent")))
+	profileStep(t, env, profileRequest("an import that makes a cycle is refused ("+tool+")",
+		http.MethodPost, profilesBase+"/"+base.id+"/revisions", http.StatusUnprocessableEntity).
+		withTag(base.etag).
+		withBody(profileJSON(t, map[string]string{"document": "schemaVersion: 1\nimports: [" + importer + "]\n"})).
+		checking(profileMasked("profile.import-cycle")))
+}
+
+// profileJSON encodes body as JSON.
+func profileJSON(t *testing.T, body map[string]string) string {
+	t.Helper()
+
+	out, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("encode profile body: %v", err)
+	}
+
+	return string(out)
 }
 
 // profileReads reads the profile in each way, and checks that no read holds

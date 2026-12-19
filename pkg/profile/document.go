@@ -347,6 +347,7 @@ func (d *Document) check() error {
 		func() error { return checkSchemaVersion(seen[topSchemaVersion]) },
 		func() error { return checkDescription(seen[topDescription]) },
 		func() error { return checkImports(seen[topImports]) },
+		func() error { _, err := d.references(); return err },
 		func() error { return checkBlocks(seen[topProviders], topProviders, MaxProviderBlocks) },
 		func() error { return checkBlocks(seen[topRotators], topRotators, MaxRotatorBlocks) },
 		func() error { return d.checkExports(seen[topExports]) },

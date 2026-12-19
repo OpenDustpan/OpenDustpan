@@ -2,6 +2,7 @@ package profile
 
 import (
 	"context"
+	"fmt"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -29,7 +30,9 @@ type Store interface {
 	// Create stores p with revision r, which has number 1, and returns the
 	// stored profile. ErrConflict for a name in use, ErrLimit above
 	// MaxProfiles, ErrInvalid for a profile or revision that fails the
-	// rules of this package.
+	// rules of this package. The read and each write of a revision keep
+	// Revision.Reads: ErrInvalid for an ID that is not valid, that is twice
+	// in the list, or that is the ID of the profile itself.
 	Create(ctx context.Context, p Profile, r Revision, fence namespace.Fence, e []audit.Entry) (Profile, error)
 	// Get reads one live profile by ID or by name. ErrNotFound.
 	Get(ctx context.Context, ns namespace.Name, ref Ref) (Profile, error)
@@ -49,6 +52,11 @@ type Store interface {
 	// when at.Latest is not the newest revision, ErrNotFound, ErrInvalid. It
 	// returns the updated profile.
 	Save(ctx context.Context, at Anchor, r Revision, fence namespace.Fence, e []audit.Entry) (Profile, error)
+	// Referrers reads the live profiles of the namespace whose newest
+	// revision holds id in Revision.Reads, ordered by name. A profile is
+	// never its own referrer. An unknown namespace or profile reads as an
+	// empty list.
+	Referrers(ctx context.Context, ns namespace.Name, id ID) ([]Referrer, error)
 	// Delete removes a live profile: its name is free at once, and its
 	// revisions stay. With at.Latest above 0 it returns ErrConflict when
 	// the newest revision is another. ErrNotFound.
@@ -77,4 +85,27 @@ type Anchor struct {
 // newest revision.
 type At struct {
 	Number int
+}
+
+// CheckReads checks the reads of a revision of the profile self, as a store
+// does before it writes them: each read is a valid profile ID, the IDs are
+// in strict ascending order, so no ID is twice in the list, and no read
+// names self. It returns ErrInvalid. A store also checks that each read
+// names a live profile of the namespace of the write.
+func CheckReads(self ID, reads []ID) error {
+	for i, id := range reads {
+		if _, err := ParseID(string(id)); err != nil {
+			return fmt.Errorf("%w: read %d: %w", ErrInvalid, i, err)
+		}
+
+		if id == self {
+			return fmt.Errorf("%w: a profile cannot read itself", ErrInvalid)
+		}
+
+		if i > 0 && reads[i-1] >= id {
+			return fmt.Errorf("%w: the reads must be in ascending order, each once", ErrInvalid)
+		}
+	}
+
+	return nil
 }
