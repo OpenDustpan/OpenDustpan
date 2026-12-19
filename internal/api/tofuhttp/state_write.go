@@ -93,7 +93,7 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 		return
 	}
 
-	body, expect, ok := h.writeBody(ctx, w, c, obj, ws)
+	body, expect, ok := h.writeBody(ctx, w, c, writeTarget{obj: obj, ws: ws}, lease)
 	if !ok {
 		return
 	}
@@ -120,11 +120,13 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 // expects, or false when the answer is written. A write under a
 // lock that the caller holds met the gates at that lock, a forced write too,
 // so its body streams and it expects no version. Each other write met no gate
-// at a lock, so the gates run here, before the transaction.
+// at a lock, so the gates run here, before the transaction. The read of the
+// body for the gates charges lease, as the stream of the write does.
 func (h *Handler) writeBody(
-	ctx context.Context, w http.ResponseWriter, c call, obj identity.Object, ws workspace.Workspace,
+	ctx context.Context, w http.ResponseWriter, c call, target writeTarget, lease *bodygate.Lease,
 ) (io.Reader, *workspace.StateVersionID, bool) {
 	r := c.request
+	obj, ws := target.obj, target.ws
 
 	// The binding of the lock runs first: a write under a lock that another
 	// token of the subject took meets no other check.
@@ -147,7 +149,16 @@ func (h *Handler) writeBody(
 		return r.Body, nil, h.guardStateWrite(ctx, w, c, unlocked)
 	}
 
-	plain, state, stateErr := h.readWriteState(ctx, w, r, ws.ID)
+	plain, state, stateErr := h.readWriteState(ctx, w, r, ws.ID, lease)
+
+	// A body that the memory budget cannot hold is not a gate decision: the
+	// answer is the one of a stream write that meets the same budget.
+	if errors.Is(stateErr, workspace.ErrBusy) || errors.Is(stateErr, workspace.ErrBudgetTooSmall) {
+		h.writeError(ctx, w, stateErr)
+
+		return nil, nil, false
+	}
+
 	unlocked.state, unlocked.stateErr = state, stateErr
 
 	if !h.guardStateWrite(ctx, w, c, unlocked) {
@@ -179,9 +190,12 @@ const StateReadTimeout = 30 * time.Second
 // read when the body or the change cannot be read: the guard then refuses
 // the write. A body or a state above a limit gives an error that wraps
 // gate.ErrLimit. A state in the encryption envelope of the client gives the
-// change of a client-encrypted state, with no resource data.
+// change of a client-encrypted state, with no resource data. Each byte of the
+// body that it reads charges lease first, so the bytes that it holds count
+// against the memory budget of the bodies in flight. A refusal of the budget
+// gives an error that wraps workspace.ErrBusy or workspace.ErrBudgetTooSmall.
 func (h *Handler) readWriteState(
-	ctx context.Context, w http.ResponseWriter, r *http.Request, id workspace.ID,
+	ctx context.Context, w http.ResponseWriter, r *http.Request, id workspace.ID, lease *bodygate.Lease,
 ) ([]byte, *gate.StateChange, error) {
 	limit := h.ws.MaxStateBytes()
 
@@ -195,7 +209,7 @@ func (h *Handler) readWriteState(
 
 	var plain []byte
 
-	plain, err = io.ReadAll(io.LimitReader(r.Body, limit+1))
+	plain, err = readCharged(io.LimitReader(r.Body, limit+1), lease)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the state of the write: %w", err)
 	}
@@ -421,4 +435,47 @@ func (h *Handler) forceUnlockWorkspace(
 	}
 
 	w.WriteHeader(http.StatusOK)
+}
+
+// writeTarget is the unit of a state write: its object and its workspace.
+type writeTarget struct {
+	obj identity.Object
+	ws  workspace.Workspace
+}
+
+// stateReadChunk is the size of one read of readCharged.
+const stateReadChunk = 32 << 10
+
+// readCharged reads r to its end. It charges lease with the bytes of each read
+// before it keeps them. A read that the lease cannot hold returns an error that
+// wraps workspace.ErrBudgetTooSmall when the bytes can never fit, else
+// workspace.ErrBusy.
+func readCharged(r io.Reader, lease *bodygate.Lease) ([]byte, error) {
+	var out bytes.Buffer
+
+	chunk := make([]byte, stateReadChunk)
+
+	for {
+		n, err := r.Read(chunk)
+		if n > 0 {
+			if !lease.Grow(int64(n)) {
+				if lease.Held()+int64(n) > lease.Capacity() {
+					return nil, fmt.Errorf("%w: the state of the write needs more than %d bytes of the body budget",
+						workspace.ErrBudgetTooSmall, lease.Capacity())
+				}
+
+				return nil, fmt.Errorf("%w: no body budget for the state of the write", workspace.ErrBusy)
+			}
+
+			out.Write(chunk[:n])
+		}
+
+		if errors.Is(err, io.EOF) {
+			return out.Bytes(), nil
+		}
+
+		if err != nil {
+			return nil, fmt.Errorf("read the body: %w", err)
+		}
+	}
 }

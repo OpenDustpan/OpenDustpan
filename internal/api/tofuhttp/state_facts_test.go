@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -154,5 +155,57 @@ func TestUnlockedWriteWithTheGatesOffReadsNoState(t *testing.T) {
 
 	if !slices.Equal(units.expects, []string{"-"}) {
 		t.Fatalf("expected current versions = %q, want none", units.expects)
+	}
+}
+
+// TestUnlockedWriteChargesTheBodyBudget proves that the read of the body of an
+// unlocked write for the gates charges the budget of the bodies in flight, as
+// the stream of a write does. A budget that can never hold the body answers
+// 413, a budget that other bodies fill answers 503, and the write reaches
+// neither the gates nor the store.
+func TestUnlockedWriteChargesTheBodyBudget(t *testing.T) {
+	t.Parallel()
+
+	size := int64(len(unlockedState))
+
+	cases := []struct {
+		name string
+		// capacity is the size of the budget. The reservation of the
+		// request takes the size of its body first.
+		capacity int64
+		// held is the part of the budget that other bodies hold.
+		held int64
+		want int
+	}{
+		{"a budget that can never hold the body", size + size/2, 0, http.StatusRequestEntityTooLarge},
+		{"a budget that other bodies fill", 4 * size, 2*size + 1, http.StatusServiceUnavailable},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			bodies := bodygate.New(tc.capacity)
+
+			if tc.held > 0 {
+				other, ok := bodygate.NewLease(bodies, tc.held)
+				if !ok {
+					t.Fatalf("reserve %d bytes of %d", tc.held, tc.capacity)
+				}
+
+				t.Cleanup(other.Release)
+			}
+
+			g := newGuardedHandlerGate(t, newFakeGuard(gate.ResultAllow, nil), bodies)
+
+			rec := do(g.h, http.MethodPost, unitPath, unlockedState, bearer(adminToken))
+			if rec.Code != tc.want {
+				t.Fatalf("status %d, want %d: %s", rec.Code, tc.want, rec.Body.String())
+			}
+
+			if g.units.reached() != 0 || len(g.units.expects) != 0 || len(g.guard.checks()) != 0 {
+				t.Fatalf("store writes %d, guard checks %d, want none", g.units.reached(), len(g.guard.checks()))
+			}
+		})
 	}
 }

@@ -28,7 +28,9 @@ func (s *Service) MaxStateBytes() int64 {
 // with ErrTooLarge before any read, a state that nests deeper than
 // MaxStateDepth fails with ErrStateBound, a state with more than
 // MaxRollbackInstances instances fails with ErrTooManyResources, and a state
-// that the server cannot read fails with ErrInvalidState. A state in the
+// that the server cannot read fails with ErrInvalidState. The read of the
+// current state charges the body budget of ctx first, and fails with ErrBusy
+// or ErrBudgetTooSmall when the budget cannot hold it. A state in the
 // encryption envelope of the client, the current state or next, gives
 // Encrypted true and no resource data.
 func (s *Service) ReadWriteChange(ctx context.Context, id ID, next []byte) (RollbackChange, error) {
@@ -52,6 +54,18 @@ func (s *Service) ReadWriteChange(ctx context.Context, id ID, next []byte) (Roll
 	// stays so that a store bug cannot make the gates read another workspace.
 	if current.Workspace != id {
 		return RollbackChange{}, fmt.Errorf("%w: current state of %s", ErrStateVersionNotFound, id)
+	}
+
+	// The current state is held in memory with the written one, so its bytes
+	// count against the body budget in ctx before the read. A size that the
+	// metadata does not give counts as the bound of one version.
+	held := current.Size
+	if held <= 0 || held > s.maxState {
+		held = s.maxState
+	}
+
+	if chargeErr := charge(ctx, held); chargeErr != nil {
+		return RollbackChange{}, fmt.Errorf("read the current state of %s: %w", id, chargeErr)
 	}
 
 	cur, _, err := s.openStateBytes(ctx, current.ID)

@@ -268,6 +268,11 @@ A state over a bound is refused with the code `gate.limit`. A state that the
 server cannot read is refused with the code `gate.unavailable`. OpenTofu shows
 each refusal as `403`, and the text says that resources may exist that no
 stored state records.
+The body and the current state that the server reads count against the
+memory limit of the bodies in flight (`--max-body-bytes-in-flight`), as the
+body of any other write does. When that limit is full, the server answers
+`503` with a `Retry-After` time, and the push can be tried again. When one write
+needs more than the whole limit, the server answers `413`.
 
 A state that the client encrypted is a known condition, not an error: the
 restore goes on, `context.state.available` is `false`, and the warning above is
