@@ -128,7 +128,7 @@ func (h *Handler) RegisteredPatterns() []string {
 // kit returns the route steps that this API shares with the other
 // tool-neutral APIs.
 func (h *Handler) kit() route.Guard {
-	return route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard}
+	return route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard, Addresses: h.addresses}
 }
 
 // enforce wraps one route table row in the shared wrapper: it
@@ -185,7 +185,7 @@ func (h *Handler) authorizeTarget(r *http.Request, p identity.Principal, rt Rout
 		}
 	}
 
-	g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard}
+	g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: h.addresses}
 	checks := route.Checks{
 		Namespace:     identity.NamespaceObject(t.ns.Name),
 		Reads:         reads,

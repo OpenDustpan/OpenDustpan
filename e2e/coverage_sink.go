@@ -49,6 +49,7 @@ func coverageSinkRoutes(tb testing.TB) []RouteRef {
 	}
 
 	handler, err := notificationsapi.NewHandler(notificationsapi.Config{
+		AddressGate:    nil,
 		Sinks:          svc,
 		Subscriptions:  subscriptions,
 		Principals:     coveragePrincipals{},

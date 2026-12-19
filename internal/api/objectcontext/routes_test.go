@@ -299,6 +299,7 @@ func newHandlerWithGuard(
 	}
 
 	handler, err := contextapi.NewHandler(contextapi.Config{
+		AddressGate:    nil,
 		Audit:          guard.records,
 		OnAuditFailure: nil,
 		Namespaces:     namespaces,
@@ -627,6 +628,7 @@ func TestNewHandlerRequiresDependencies(t *testing.T) {
 	t.Parallel()
 
 	none := contextapi.Config{
+		AddressGate:    nil,
 		Audit:          newTestAudit(),
 		OnAuditFailure: nil,
 		Namespaces:     nil,

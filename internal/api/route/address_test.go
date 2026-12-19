@@ -161,12 +161,143 @@ func TestEnforceChecksTheAddressBeforeTheLookup(t *testing.T) {
 				rec  recorder
 			)
 
-			g := route.Guard{Tokens: tokens{Authenticator: nil, seen: &seen}, Sessions: nil, Refusals: refusals}
+			g := route.Guard{
+				Addresses: nil,
+				Tokens:    tokens{Authenticator: nil, seen: &seen},
+				Sessions:  nil,
+				Refusals:  refusals,
+			}
 
 			mux := http.NewServeMux()
 			h := route.Enforce(g, rec.write, rec.stepsFor(nil, nil))
 			mux.Handle("GET /ns/{namespace}/{object}", h)
 			mux.Handle("GET /plain/{object}", h)
+
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, http.NoBody)
+			r.Header.Set("Authorization", "token good")
+			mux.ServeHTTP(httptest.NewRecorder(), r)
+
+			if !slices.Equal(rec.steps, tc.wantSteps) {
+				t.Errorf("steps = %v, want %v", rec.steps, tc.wantSteps)
+			}
+
+			if tc.wantErr != nil && !errors.Is(rec.written, tc.wantErr) {
+				t.Errorf("written error = %v, want %v", rec.written, tc.wantErr)
+			}
+
+			refusals.Flush(t.Context())
+
+			if got := store.count(); got != tc.entries {
+				t.Errorf("audit entries = %d, want %d", got, tc.entries)
+			}
+		})
+	}
+}
+
+// lockedAddresses is a policy-free address check that refuses the namespace
+// "locked" with err, and allows every other namespace.
+type lockedAddresses struct {
+	err error
+}
+
+func (a lockedAddresses) CheckAddress(_ context.Context, ns namespace.Name) error {
+	if ns == "locked" {
+		return a.err
+	}
+
+	return nil
+}
+
+// TestEnforceChecksTheAddressWithNoPolicy sends hostile requests from a
+// principal that has no read on the namespace, only a grant on a collection
+// or a unit of it, so the policy refuses its namespace read. A client address
+// that the allowlist refuses gets the refusal before the resolver reads
+// anything, with one audit entry, for an object that exists and for one that
+// does not: the answer does not tell whether the object exists.
+func TestEnforceChecksTheAddressWithNoPolicy(t *testing.T) {
+	t.Parallel()
+
+	addressErr := errors.Join(identity.ErrDenied, ipallow.ErrAddressNotAllowed)
+
+	cases := []struct {
+		name      string
+		addresses route.AddressChecker
+		path      string
+		wantSteps []string
+		wantErr   error
+		entries   int
+	}{
+		{
+			"no namespace read, collection grant, refused address, known unit",
+			lockedAddresses{err: addressErr},
+			"/ns/locked/known",
+			[]string{"error"},
+			ipallow.ErrAddressNotAllowed, 1,
+		},
+		{
+			"no namespace read, collection grant, refused address, unknown unit",
+			lockedAddresses{err: addressErr},
+			"/ns/locked/absent",
+			[]string{"error"},
+			ipallow.ErrAddressNotAllowed, 1,
+		},
+		{
+			"allowlist store error",
+			lockedAddresses{err: errAuthzDown},
+			"/ns/locked/known",
+			[]string{"error"},
+			errAuthzDown, 1,
+		},
+		{
+			"allowed address reaches the route check",
+			lockedAddresses{err: nil},
+			"/ns/locked/known",
+			[]string{"resolve", "authorize:ana:target", "serve:ana:target"},
+			nil, 0,
+		},
+		{
+			"another namespace",
+			lockedAddresses{err: addressErr},
+			"/ns/open/known",
+			[]string{"resolve", "authorize:ana:target", "serve:ana:target"},
+			nil, 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			store := &countingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+
+			// The policy refuses the namespace read, as for a principal with a
+			// grant on a collection or a unit only. The authorizer does not
+			// check the address, so only the policy-free check can refuse it.
+			refusals, err := refusal.New(
+				addressAuthorizer{Authorizer: nil, err: identity.ErrDenied},
+				store,
+				noNamespaces{},
+				slog.New(slog.DiscardHandler),
+				nil,
+			)
+			if err != nil {
+				t.Fatalf("refusal.New: %v", err)
+			}
+
+			var (
+				seen []string
+				rec  recorder
+			)
+
+			g := route.Guard{
+				Addresses: tc.addresses,
+				Tokens:    tokens{Authenticator: nil, seen: &seen},
+				Sessions:  nil,
+				Refusals:  refusals,
+			}
+
+			mux := http.NewServeMux()
+			mux.Handle("GET /ns/{namespace}/{object}", route.Enforce(g, rec.write, rec.stepsFor(nil, nil)))
 
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, http.NoBody)
 			r.Header.Set("Authorization", "token good")

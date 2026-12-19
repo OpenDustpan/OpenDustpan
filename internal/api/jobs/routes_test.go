@@ -367,6 +367,7 @@ func newLoggedWorkerHandler(
 	}
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
+		AddressGate:    nil,
 		Namespaces:     namespaces,
 		Jobs:           deps.jobs,
 		Units:          deps.units,
@@ -925,6 +926,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 	t.Parallel()
 
 	_, err := jobsapi.NewHandler(jobsapi.Config{
+		AddressGate:    nil,
 		Namespaces:     nil,
 		Jobs:           nil,
 		Units:          nil,

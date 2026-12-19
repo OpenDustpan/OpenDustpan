@@ -1640,6 +1640,7 @@ func newStateHandler(svc services, cfg *settings, onFailure func()) (http.Handle
 	_, _ = rand.Read(key)
 
 	handler, err := state.NewHandler(state.Config{
+		AddressGate:    routeAddressGate(cfg),
 		Namespaces:     svc.namespaces,
 		Stacks:         svc.stacks,
 		StackStates:    svc.updates,
@@ -1681,7 +1682,8 @@ func newProfileAPIs(
 		store: cfg.profiles.store, openSessions: cfg.profiles.sessions, entries: cfg.namespaceStore,
 		namespaces: svc.namespaces, sealer: svc.secrets,
 		authenticator: cfg.authenticator, authorizer: cfg.authorizer,
-		sessions: cfg.sessionCookies, policies: policies, idempotency: idem,
+		addressGate: routeAddressGate(cfg),
+		sessions:    cfg.sessionCookies, policies: policies, idempotency: idem,
 		denialLimiter: cfg.denialLimiter, onFailure: onFailure, logger: cfg.logger, now: cfg.now,
 		fresh: freshPolicyOf(cfg),
 	})
@@ -3122,6 +3124,7 @@ func newAuditHandler(svc services, cfg *settings, onFailure func()) (http.Handle
 	}
 
 	handler, err := auditapi.NewHandler(auditapi.Config{
+		AddressGate:   routeAddressGate(cfg),
 		Namespaces:    svc.namespaces,
 		Entries:       entries,
 		EntryReader:   reader,
@@ -3170,6 +3173,7 @@ func newContextHandler(svc services, cfg *settings, onFailure func()) (http.Hand
 	}
 
 	handler, err := contextapi.NewHandler(contextapi.Config{
+		AddressGate:   routeAddressGate(cfg),
 		Namespaces:    svc.namespaces,
 		Units:         cfg.inventoryReader,
 		Deleted:       deleted,
@@ -3309,6 +3313,7 @@ func newInventoryHandler(svc services, cfg *settings, onFailure func()) (http.Ha
 	}
 
 	handler, err := inventoryapi.NewHandler(inventoryapi.Config{
+		AddressGate:   routeAddressGate(cfg),
 		Views:         views,
 		OutputSharing: outputSharing,
 		Outputs:       outputs,

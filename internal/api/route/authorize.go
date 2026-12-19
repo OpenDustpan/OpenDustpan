@@ -111,10 +111,15 @@ func readRefusal(action identity.Action, err, notFound error) error {
 // is the same 403 for a name that exists and for a name that does not exist,
 // so it does not tell whether a namespace, a unit or another object exists.
 // A request with no namespace in the path, or with a name that no namespace
-// can have, continues: the resolver answers it. A policy refusal continues
-// too, so that the check of the route records it once. An address refusal
-// and an authorizer error stop the request here, with one audit entry. It
-// asks through Decide, which writes no entry, and records the refusal itself.
+// can have, continues: the resolver answers it.
+//
+// It runs two checks. First, Addresses checks the address with no policy, so
+// that a principal without read on the namespace, for example one with a
+// grant on a collection or a unit only, gets the same refusal. Then the
+// authorizer decides read on the namespace: a policy refusal continues, so
+// that the check of the route records it once. An address refusal and an
+// error stop the request here, with one audit entry. Decide writes no entry,
+// so this check records the refusal itself.
 //
 // Defense in depth: the authorizer checks the allowlist again on every action
 // of the route, on the found object. This check stays so that the order of
@@ -136,6 +141,19 @@ func (g Guard) checkNamespaceAddress(
 	action := identity.ActionNamespaceRead
 	obj := identity.NamespaceObject(name)
 
+	if g.Addresses != nil {
+		if err := g.Addresses.CheckAddress(ctx, name); err != nil {
+			g.Refusals.Record(ctx, r, p, refusal.Denial{
+				Action: action, Object: obj, Reason: refusal.ReasonFor(err), ReasonWithin: nil, Window: 0,
+			})
+
+			return fmt.Errorf("check address: %w", err)
+		}
+	}
+
+	// Defense in depth: the address check above asks no policy. This
+	// decision stays so that a guard with no Addresses still refuses an
+	// address that the allowlist gate of the authorizer refuses.
 	err := g.Refusals.Decide(ctx, p, action, obj)
 	if err == nil || (errors.Is(err, identity.ErrDenied) && !errors.Is(err, ipallow.ErrAddressNotAllowed)) {
 		return nil

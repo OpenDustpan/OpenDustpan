@@ -28,7 +28,8 @@ func newPolicyHandler(t *testing.T, jobs job.Store, policy freshstep.Policy) tes
 	}
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
-		Namespaces: namespaces, Jobs: jobs, Units: nil, Artifacts: nil, Starter: nil,
+		AddressGate: nil,
+		Namespaces:  namespaces, Jobs: jobs, Units: nil, Artifacts: nil, Starter: nil,
 		Workers: nil, Pools: nil, Runners: nil,
 		Authenticator: tokenAuthenticator{}, Authorizer: newAuthorizer(holdsBoth()...),
 		Audit: newTestAudit(), OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil,

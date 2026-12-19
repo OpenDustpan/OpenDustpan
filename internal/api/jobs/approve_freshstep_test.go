@@ -53,7 +53,8 @@ func freshApproveRig(t *testing.T, policy freshstep.Policy, kind identity.Kind) 
 	}
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
-		Namespaces: namespaces, Jobs: newFakeJobs(j), Units: nil, Artifacts: nil, Starter: r.svc,
+		AddressGate: nil,
+		Namespaces:  namespaces, Jobs: newFakeJobs(j), Units: nil, Artifacts: nil, Starter: r.svc,
 		Workers: nil, Pools: nil, Runners: nil,
 		Authenticator: kindAuthenticator{kind: kind}, Authorizer: r.authz,
 		Audit: r.entries, OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil,
