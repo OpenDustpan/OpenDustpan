@@ -417,6 +417,13 @@ func TestHostileFetchAnswer(t *testing.T) {
 		answerRow("progress between the pack packets",
 			section+band(2, "Counting objects\r")+band(1, pack[:5])+band(2, "")+band(2, strings.Repeat("p", 60000))+
 				band(1, pack[5:])+band(2, "done\n")+flush, nil, full),
+		answerRow("progress of 1 MiB with the packet lengths", section+band(1, pack)+progressBytes(1<<20)+flush, nil,
+			full),
+		answerRow("progress above 1 MiB", section+band(1, pack)+progressBytes(1<<20+1)+flush, gitwire.ErrProtocol,
+			full),
+		answerRow("progress above 1 MiB with no flush", section+progressBytes(1<<20+1), gitwire.ErrProtocol, 0),
+		answerRow("empty pack packets above 1 MiB", section+strings.Repeat(band(1, ""), (1<<20)/5+1)+band(1, pack)+
+			flush, gitwire.ErrProtocol, 0),
 		answerRow("shallow-info", shallow+pkt("shallow "+oid+"\n")+rest, nil, full),
 		answerRow("shallow-info with no line", shallow+rest, nil, full),
 		answerRow("shallow-info with unshallow", shallow+pkt("unshallow "+oid+"\n")+rest, gitwire.ErrProtocol, 0),
@@ -912,4 +919,22 @@ func checkSentCalls(t *testing.T, calls []sent, want string) {
 	if string(calls[1].body) != want {
 		t.Errorf("request body = %q, want %q", calls[1].body, want)
 	}
+}
+
+// progressBytes returns progress packets of n bytes in all, with the length
+// and the stream code of each packet. n is at least 5.
+func progressBytes(n int) string {
+	var b strings.Builder
+
+	for n > 0 {
+		size := min(n, 4+1+60000)
+		if rest := n - size; rest > 0 && rest < 5 {
+			size -= 5
+		}
+
+		b.WriteString(band(2, strings.Repeat("p", size-5)))
+		n -= size
+	}
+
+	return b.String()
 }

@@ -30,7 +30,7 @@ The server SHALL get the code of a commit from a Git host with the smart HTTP tr
 
 ### Requirement: The answer of a Git host is bounded and checked
 
-The server SHALL hold at most one pkt-line of the answer in memory. It SHALL refuse a pkt-line length that is not four hex digits, that is 3, or that is above 65,520. It SHALL refuse an advertisement above 64 KiB or 256 lines, a section that it did not ask for, an unknown stream code, data after the last packet, and a pack that does not start with the pack signature and version 2 or 3. It SHALL stop at the largest pack of the request and write no byte above it.
+The server SHALL hold at most one pkt-line of the answer in memory. It SHALL refuse a pkt-line length that is not four hex digits, that is 3, or that is above 65,520. It SHALL refuse an advertisement above 64 KiB or 256 lines, a section that it did not ask for, an unknown stream code, more than 1 MiB of progress text and pack packets with no pack data, data after the last packet, and a pack that does not start with the pack signature and version 2 or 3. It SHALL stop at the largest pack of the request and write no byte above it.
 
 #### Scenario: A pack one byte above the limit
 - **WHEN** the host sends a pack of the limit plus one byte
@@ -39,6 +39,10 @@ The server SHALL hold at most one pkt-line of the answer in memory. It SHALL ref
 #### Scenario: A pack at the limit
 - **WHEN** the host sends a pack of exactly the limit
 - **THEN** the fetch succeeds
+
+#### Scenario: Progress text with no end
+- **WHEN** the host sends more than 1 MiB of progress text in the packfile section
+- **THEN** the fetch fails with the error "the Git host broke the git protocol"
 
 #### Scenario: An answer that ends early
 - **WHEN** the connection ends before the flush packet of the pack
@@ -111,6 +115,10 @@ The Fetcher adapter SHALL check the resolved address of each connection of a fet
 #### Scenario: A Git host that repeats the token
 - **WHEN** the Git host that got the token answers an error line that holds the token
 - **THEN** `Fetch` returns `source.ErrFetchFailed`, and the error text does not hold the token
+
+#### Scenario: A Git host that repeats the token in another part of its answer
+- **WHEN** the Git host that got the token puts the token in a section name or in its object format
+- **THEN** `Fetch` returns an error of the same class, and the error text and the errors that it wraps do not hold the token
 
 #### Scenario: A caller that the adapter cannot audit
 - **WHEN** the audit entry of the caller has no subject
