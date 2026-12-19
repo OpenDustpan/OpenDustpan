@@ -187,6 +187,10 @@ func TestServiceChecksTheProfileObject(t *testing.T) {
 		get("oneprofile", base+"/"+dev.ID),
 		get("oneprofile", base+"/dev/revisions"),
 		get("oneprofile", base+"/dev/revisions/1"),
+		// A profile that does not exist: the service checks the namespace
+		// first, so the caller gets the refusal and not a not found.
+		get("oneprofile", base+"/missing"),
+		get("oneprofile", base+"/prf-missing"),
 		send("oneprofile", http.MethodPost, base+"/dev/open", openBody(t)),
 		send("oneprofile", http.MethodPost, base+"/dev/revisions",
 			jsonString(t, map[string]string{"document": minimalDoc})).withHeader("If-Match", dev.ETag),
