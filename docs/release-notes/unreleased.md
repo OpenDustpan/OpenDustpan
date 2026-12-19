@@ -54,3 +54,16 @@ that the first release notes must hold.
 - What to do: page with `nextPageToken` until it is empty. For a count of the
   entries, use the chain check, `GET /api/audit/check`, which reports the
   number of entries that it checked.
+
+### The reason of a claim release is checked
+
+- `POST /runner/v1/claims/{operation}/release` checks a reason that is not
+  `step-user-refused` or `launcher-exit`. The reason is at most 256 bytes of
+  UTF-8 text with only printable characters. Earlier builds released the
+  claim for any reason text and answered 204.
+- A reason with CR, LF, a tab, another control character or a format
+  character, or a longer reason, now answers 400 `invalid`, and the claim
+  stays.
+- A release with another reason writes the audit entry `claim-released`.
+- What to do: send a short reason with no control characters. The runner and
+  the launcher of this build send only the two refusal reasons.

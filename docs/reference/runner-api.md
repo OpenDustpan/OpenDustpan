@@ -256,11 +256,23 @@ The server checks the `reason` of a release with an allowlist:
 | --- | --- | --- |
 | `step-user-refused` | none | Releases the claim, then writes the audit entry `claim-refused`. |
 | `launcher-exit` | 64, 65, 66 or 67 | Releases the claim, then writes the audit entry `claim-refused` with the change `exitCode`. |
-| Any other text | ignored | Releases the claim and writes no entry. |
+| Any other text, or none | ignored | Releases the claim, then writes the audit entry `claim-released` with the reason. |
 
 A release with `step-user-refused` and an `exitCode`, or with `launcher-exit`
 and no `exitCode` or another value, gets 400 `invalid`. The claim stays. A claim
 of a sweep pool takes no refusal reason and gets 400 `invalid`.
+
+Another reason is at most 256 bytes of UTF-8 text with only printable
+characters: no CR, LF, tab, other control character or format character. A
+reason that is longer or that has such a character gets 400 `invalid`, the
+claim stays, and the server writes a denied audit entry with the action
+`runner.claim.release.refused` that holds no byte of the reason.
+
+The audit entry `claim-released` has the action `runner:claim`, the outcome
+`success` and the runner as subject. Its changes are `event`, `operation` and
+`reason`, and its reason is the reason of the release. Read it through the audit
+API, for example `GET /api/audit/entries?organization=<namespace>`. If the append
+fails, the answer is an error and the release stays.
 
 The audit entry `claim-refused` has the action `runner:claim`, the outcome
 `denied` and the runner as subject. Its changes are `event`, `reason`,
