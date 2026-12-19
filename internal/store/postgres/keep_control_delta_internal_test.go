@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -112,5 +114,98 @@ func checkSameRows(t *testing.T, conn *pgx.Conn, table, a, b string) {
 	if diff != 0 || rows == 0 {
 		t.Fatalf("%s: %d rows differ between the restored and the live schema (%d live rows), want 0",
 			table, diff, rows)
+	}
+}
+
+// TestDurableBulkCopySkipsTheStepsOfALaterOperation proves that the first pass
+// of the copy keeps the foreign key of the steps. The pass takes no lock, and
+// each statement reads the committed rows at its start: an operation and its
+// step can land after the copy of the operations and before the copy of the
+// steps. The first pass must skip that step, so that it does not fail and roll
+// back the swap, and the second pass must copy it.
+func TestDurableBulkCopySkipsTheStepsOfALaterOperation(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	conn := connectKeepControl(t)
+	other := connectKeepControl(t)
+	live := durableSchema(t, conn, "from-backup", 3)
+	previous := durableSchema(t, conn, "live", 5)
+	prev := pgx.Identifier{previous}.Sanitize()
+
+	later := []string{
+		"INSERT INTO " + prev + ".durable_operations (id, start_key, kind, input, version, state, attempt," +
+			" last_error, claim_owner, claim_token, claim_expires_at_ms, cancel_requested, not_before_ms," +
+			" created_at_ms, updated_at_ms) VALUES ('op-later', 'later', 'kind-a', '', 0, 'running', 1, ''," +
+			" 'instance-b', 1, 9, false, 0, 0, 0)",
+		"INSERT INTO " + prev + ".durable_steps (operation_id, name, seq, result, done_at_ms) VALUES" +
+			" ('op-later', 'one', 1, '\\x05', 0)",
+	}
+
+	kept, err := keptControlTables()
+	if err != nil {
+		t.Fatalf("kept control tables: %v", err)
+	}
+
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+
+	defer func() {
+		if rollbackErr := tx.Rollback(context.WithoutCancel(ctx)); rollbackErr != nil &&
+			!errors.Is(rollbackErr, pgx.ErrTxClosed) {
+			t.Errorf("roll back: %v", rollbackErr)
+		}
+	}()
+
+	firstPassWithLaterWrites(t, tx, durableBulkCopy(live, previous, kept), laterWrites{
+		conn: other, after: "INSERT INTO " + pgx.Identifier{live}.Sanitize() + ".durable_operations ", stmts: later,
+	})
+
+	if err = execControlCopy(ctx, tx, lockedControlCopy(live, previous, kept)); err != nil {
+		t.Fatalf("second pass: %v", err)
+	}
+
+	if err = tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	for _, table := range []string{"durable_operations", "durable_steps"} {
+		checkSameRows(t, conn, table, live, previous)
+	}
+}
+
+// laterWrites are the statements stmts that the connection conn runs right
+// after the statement of the first pass that starts with after.
+type laterWrites struct {
+	conn  *pgx.Conn
+	after string
+	stmts []string
+}
+
+// firstPassWithLaterWrites runs the statements of the first pass in tx, and
+// runs the statements of later on its connection right after the statement
+// that starts with later.after: the writes commit between two statements of
+// the pass.
+func firstPassWithLaterWrites(t *testing.T, tx pgx.Tx, stmts []string, later laterWrites) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	for _, stmt := range stmts {
+		if err := execControlCopy(ctx, tx, []string{stmt}); err != nil {
+			t.Fatalf("first pass: %v", err)
+		}
+
+		if !strings.HasPrefix(stmt, later.after) {
+			continue
+		}
+
+		for _, change := range later.stmts {
+			if _, err := later.conn.Exec(ctx, change); err != nil {
+				t.Fatalf("write the live schema between two statements of the first pass: %v", err)
+			}
+		}
 	}
 }

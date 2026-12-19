@@ -77,11 +77,33 @@ func getOperation(t *testing.T, ops durable.Store, id durable.ID) durable.Operat
 // TestSlowRestoreSwapKeepsItsClaim proves that a swap whose first pass of the
 // copy of the durable operations and steps runs longer than the lease keeps
 // the claim of its restore and runs once. The runner renews the claim while
-// the swap is held after the first pass, as the restore runner does, with a
-// stop at the first renewal that fails. A renewal that waited for the store
-// write lock of the whole swap lost the claim, and the swap ran again.
+// the swap is held in the transaction of the first pass, or after it, as the
+// restore runner does, with a stop at the first renewal that fails. A renewal
+// that waited for a write lock of the live database lost the claim, and the
+// swap ran again.
 func TestSlowRestoreSwapKeepsItsClaim(t *testing.T) {
 	t.Parallel()
+
+	holds := []struct {
+		name string
+		set  func(s *Store, hold func(ctx context.Context))
+	}{
+		{"in the first pass", func(s *Store, hold func(ctx context.Context)) { s.swapInFirstPassHook = hold }},
+		{"after the first pass", func(s *Store, hold func(ctx context.Context)) { s.swapBeforeLockHook = hold }},
+	}
+
+	for _, h := range holds {
+		t.Run(h.name, func(t *testing.T) {
+			t.Parallel()
+			slowSwapKeepsItsClaim(t, h.set)
+		})
+	}
+}
+
+// slowSwapKeepsItsClaim runs one case of TestSlowRestoreSwapKeepsItsClaim:
+// set installs the hold in the swap.
+func slowSwapKeepsItsClaim(t *testing.T, set func(s *Store, hold func(ctx context.Context))) {
+	t.Helper()
 
 	s := openSwapStore(t)
 	staged := storetest.StageRestoreArea(t, s)
@@ -96,14 +118,14 @@ func TestSlowRestoreSwapKeepsItsClaim(t *testing.T) {
 
 	renews := &renewCounter{Store: ops, renewals: slowSwapRenewals, count: atomic.Int32{}, done: make(chan struct{})}
 
-	s.swapBeforeLockHook = func(ctx context.Context) {
+	set(s, func(ctx context.Context) {
 		swaps.Add(1)
 
 		select {
 		case <-renews.done:
 		case <-ctx.Done():
 		}
-	}
+	})
 
 	swap := func(ctx context.Context, sc durable.StepContext) ([]byte, error) {
 		_, applyErr := s.ApplyRestoreArea(ctx, sc.Fence, staged.Area, backup.PlainSwap(false))

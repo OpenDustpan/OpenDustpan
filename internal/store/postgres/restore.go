@@ -676,11 +676,27 @@ func durableBulkCopy(live, previous string, kept []pgCopyTable) []string {
 			columns := strings.Join(spec.columns, ", ")
 
 			stmts = append(stmts, "INSERT INTO "+pgIdent(live)+"."+spec.table+" ("+columns+") SELECT "+
-				columns+" FROM "+pgIdent(previous)+"."+spec.table)
+				columns+" FROM "+pgIdent(previous)+"."+spec.table+" p"+bulkStepFilter(live, spec.table))
 		}
 	}
 
 	return stmts
+}
+
+// bulkStepFilter returns the condition of the first pass of the copy of the
+// table: for the durable steps, only the steps whose operation the restored
+// schema live holds. Each statement of the first pass reads the rows that
+// committed at its start, so an operation and its step that commit after the
+// copy of the operations and before the copy of the steps would break the
+// foreign key of the step and roll back the swap. The second pass copies
+// such a step under the lock. Other tables get no condition.
+func bulkStepFilter(live, table string) string {
+	if table != backup.TableDurableSteps {
+		return ""
+	}
+
+	return " WHERE EXISTS (SELECT 1 FROM " + pgIdent(live) + "." + backup.TableDurableOperations +
+		" o WHERE o.id = p." + pgColOperationID + ")"
 }
 
 // lockedControlCopy returns the statements of the copy under the lock. Each

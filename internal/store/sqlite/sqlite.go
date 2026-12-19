@@ -199,6 +199,12 @@ type Store struct {
 	// there and prove that the claim of the restore stays renewable. Nil in
 	// production.
 	swapBeforeLockHook func(ctx context.Context)
+	// swapInFirstPassHook, when set, runs in the transaction of the first
+	// pass of the copy of the durable operations and steps, after its
+	// statements and before its commit. Tests set it to hold the first pass
+	// and prove that the claim of the restore stays renewable while it runs.
+	// Nil in production.
+	swapInFirstPassHook func(ctx context.Context)
 	// beforeLockDelete, when set, runs in the removal of a manual lock between
 	// the read of the lock and the delete, inside the transaction. Tests change
 	// the lock there to reach the changed-lock check. Nil in production.
@@ -465,6 +471,7 @@ func newStore(conn *sql.DB, path string, guard *processGuard) *Store {
 		swapAfterKeepHook:        nil,
 		areaSwapMu:               sync.Mutex{},
 		swapBeforeLockHook:       nil,
+		swapInFirstPassHook:      nil,
 		attemptDeadline:          secret.AttemptDeadline,
 		now:                      time.Now,
 		beforeLockDelete:         nil,

@@ -475,8 +475,25 @@ func (s *Store) fenceStagedFile(
 
 // openFencedStaged opens the staged file at path in rollback-journal mode
 // with one pooled connection, so ATTACH holds for the fence. The file must
-// exist.
+// exist. Each transaction of the connection begins IMMEDIATE: it takes the
+// write lock of each attached database at its start.
 func openFencedStaged(path string) (*sql.DB, error) {
+	return openStaged(path, "immediate")
+}
+
+// openStagedFirstPass opens the staged file at path as openFencedStaged
+// does, but each transaction of the connection begins DEFERRED: it takes the
+// write lock of a database only at its first write. The first pass of the
+// copy of the durable operations and steps writes only the staged file and
+// reads the attached live database, so the live database stays open for
+// the writes of the store, the renewal of the claim of the restore too.
+func openStagedFirstPass(path string) (*sql.DB, error) {
+	return openStaged(path, "deferred")
+}
+
+// openStaged opens the staged file at path with one pooled connection whose
+// transactions begin in the mode txlock.
+func openStaged(path, txlock string) (*sql.DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("fence staged namespaces: %w", err)
@@ -486,7 +503,7 @@ func openFencedStaged(path string) (*sql.DB, error) {
 	// The staged file must exist: an open never makes a new file in its
 	// place, for example after the rename of a swap moved it.
 	query.Set("mode", "rw")
-	query.Set("_txlock", "immediate")
+	query.Set("_txlock", txlock)
 	query.Add("_pragma", "busy_timeout(10000)")
 	query.Add("_pragma", "journal_mode(delete)")
 	query.Add("_pragma", "foreign_keys(on)")

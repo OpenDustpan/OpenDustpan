@@ -1125,7 +1125,7 @@ func (s *Store) copyDurableFirstPass(
 		return err
 	}
 
-	conn, err := openFencedStaged(path)
+	conn, err := openStagedFirstPass(path)
 	if err != nil {
 		return err
 	}
@@ -1150,6 +1150,10 @@ func (s *Store) copyDurableFirstPass(
 			return errors.Join(fmt.Errorf("copy durable operations into the staging area %s: %w", a, execErr),
 				tx.Rollback())
 		}
+	}
+
+	if s.swapInFirstPassHook != nil {
+		s.swapInFirstPassHook(ctx)
 	}
 
 	if commitErr := tx.Commit(); commitErr != nil {
