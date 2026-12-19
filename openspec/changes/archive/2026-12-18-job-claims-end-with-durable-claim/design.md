@@ -9,7 +9,13 @@ path where the text must stay a string. So the registry, each store and
 a cause that the code did not write straight to that layer.
 
 The liveness of the run of a job (`phaseClaimLive` in `pkg/dustpan`) reads
-only ports: the job store and the durable store. No new query joins the
+only ports: the job store and the durable store. That read and the end of the
+claims are two transactions, so each SQL adapter checks the run again in the
+transaction of `EndClaimsByJob` (`jobPhaseClaimLive`), at the clock of the
+store, and holds the rows of the job and of its operation until the end
+commits. A renewal or a takeover between the read and the end, or a server
+clock that runs ahead of the clock of the store, then cannot end the claim of
+a live run. No new query joins the
 tables of jobs, durable operations and claims, so the claim port stays
 tool-neutral and does not know jobs.
 

@@ -260,6 +260,21 @@ func (s *Store) EndClaimsByJob(
 	var n int
 
 	err := s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+		// Defense in depth: the claim expiry reads the job and its operation
+		// before it calls the store, and ends nothing for a live run. This
+		// check stays so that a renewal or a takeover between that read and
+		// this end, a server clock that runs ahead of the clock of the store,
+		// or a new caller of the store cannot end the claims of a job whose
+		// phase holds a live durable claim. It does not rely on that read.
+		live, liveErr := jobPhaseClaimLive(ctx, q, fence.Namespace, jobID)
+		if liveErr != nil {
+			return liveErr
+		}
+
+		if live {
+			return nil
+		}
+
 		var endErr error
 
 		n, endErr = endJobClaims(ctx, q, fence.Namespace, jobID, claimEnd{at: at, cause: cause})

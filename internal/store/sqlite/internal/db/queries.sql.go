@@ -8783,6 +8783,35 @@ func (q *Queries) GetJobByKey(ctx context.Context, arg GetJobByKeyParams) (GetJo
 	return i, err
 }
 
+const getJobForClaimEnd = `-- name: GetJobForClaimEnd :one
+SELECT n.name AS namespace, j.state, j.current_phase, j.current_operation
+FROM jobs AS j JOIN namespaces AS n ON n.id = j.namespace_id
+WHERE j.id = ?1
+`
+
+type GetJobForClaimEndRow struct {
+	Namespace        string
+	State            string
+	CurrentPhase     int64
+	CurrentOperation string
+}
+
+// The run of one job, for the check before its claims end: the namespace,
+// the state, the current phase and the operation of that phase. The write
+// transaction of the end holds the one write lock of the database, so no
+// other write can change the row between the check and the end.
+func (q *Queries) GetJobForClaimEnd(ctx context.Context, id string) (GetJobForClaimEndRow, error) {
+	row := q.db.QueryRowContext(ctx, getJobForClaimEnd, id)
+	var i GetJobForClaimEndRow
+	err := row.Scan(
+		&i.Namespace,
+		&i.State,
+		&i.CurrentPhase,
+		&i.CurrentOperation,
+	)
+	return i, err
+}
+
 const getJobFreeze = `-- name: GetJobFreeze :one
 SELECT f.id, n.name AS namespace, f.reason, f.starts_at_ms, f.ends_at_ms, f.created_by, f.ended_by
 FROM job_freezes AS f

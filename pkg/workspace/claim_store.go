@@ -106,7 +106,12 @@ type ClaimStore interface {
 	// transaction, with one audit entry for each that names cause. It
 	// returns the count of claims it ended. An empty job ID ends nothing. It
 	// returns an error that matches ErrClaimInvalid, and ends nothing, for a
-	// cause that ValidClaimEndCause refuses.
+	// cause that ValidClaimEndCause refuses. A SQL adapter ends nothing, and
+	// returns 0, while the current phase of the job holds a live durable
+	// claim at the clock of the store: it checks the job and the operation of
+	// its phase in the same transaction, so that a renewal or a takeover
+	// cannot commit between the check and the end (storetest.RunJobClaimEnd).
+	// MemoryClaimStore holds no jobs and does not check this.
 	EndClaimsByJob(ctx context.Context, fence namespace.Fence, jobID, cause string, at time.Time) (int, error)
 	// ExpireClaims marks each accepted claim of the namespace of the fence
 	// whose lease ended before now as ended at now, in one fenced transaction,

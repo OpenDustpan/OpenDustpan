@@ -4220,6 +4220,15 @@ WHERE c.state = 'accepted' AND c.job_id <> '' AND c.job_id > sqlc.arg(after_job)
 ORDER BY c.job_id
 LIMIT sqlc.arg(max_rows);
 
+-- name: GetJobForClaimEnd :one
+-- The run of one job, for the check before its claims end: the namespace,
+-- the state, the current phase and the operation of that phase. The write
+-- transaction of the end holds the one write lock of the database, so no
+-- other write can change the row between the check and the end.
+SELECT n.name AS namespace, j.state, j.current_phase, j.current_operation
+FROM jobs AS j JOIN namespaces AS n ON n.id = j.namespace_id
+WHERE j.id = sqlc.arg(id);
+
 -- name: ListWorkspaceClaimTouches :many
 SELECT version_id, addresses, finalized_at_ms, all_addresses FROM workspace_claim_touches WHERE workspace_id = ? ORDER BY seq;
 

@@ -293,6 +293,10 @@ When the current phase of a runner job holds no live durable claim and the job d
 - **WHEN** the job of an accepted claim is terminal or the job store does not know it
 - **THEN** the claim expiry run ends the claim with the reason `claim ended: the job ended`
 
+#### Scenario: Run that a runner renews or takes over during the run of the claim expiry
+- **WHEN** the claim expiry run read the job and its operation, and before it ends the claims the durable claim of the phase is renewed or taken over, or the clock of the server runs ahead of the clock of the store
+- **THEN** the store checks the job and the operation of its phase again, at the clock of the store, in the transaction of the end, and ends no claim while the phase holds a live durable claim
+
 #### Scenario: Unknown cause
 - **WHEN** a caller of the registry, of a claim store or of the audit entry builder gives a cause of an end that the code did not write
 - **THEN** the call fails with `ErrClaimInvalid` and no claim ends

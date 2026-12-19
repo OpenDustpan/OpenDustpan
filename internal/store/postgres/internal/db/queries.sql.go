@@ -24838,6 +24838,36 @@ func (q *Queries) LockInstallationState(ctx context.Context) (string, error) {
 	return state, err
 }
 
+const lockJobForClaimEnd = `-- name: LockJobForClaimEnd :one
+SELECT n.name AS namespace, j.state, j.current_phase, j.current_operation
+FROM jobs AS j JOIN namespaces AS n ON n.id = j.namespace_id
+WHERE j.id = $1
+FOR SHARE OF j
+`
+
+type LockJobForClaimEndRow struct {
+	Namespace        string
+	State            string
+	CurrentPhase     int64
+	CurrentOperation string
+}
+
+// The run of one job, for the check before its claims end: the namespace,
+// the state, the current phase and the operation of that phase. It holds the
+// row of the job until the transaction ends, so that the job cannot move to
+// another phase or operation between the check and the end of the claims.
+func (q *Queries) LockJobForClaimEnd(ctx context.Context, id string) (LockJobForClaimEndRow, error) {
+	row := q.db.QueryRow(ctx, lockJobForClaimEnd, id)
+	var i LockJobForClaimEndRow
+	err := row.Scan(
+		&i.Namespace,
+		&i.State,
+		&i.CurrentPhase,
+		&i.CurrentOperation,
+	)
+	return i, err
+}
+
 const lockNamespaceCreatesExclusive = `-- name: LockNamespaceCreatesExclusive :exec
 SELECT pg_advisory_xact_lock(
   hashtextextended('namespace-creates:' || current_schema() || ':' || $1::text, 0))
