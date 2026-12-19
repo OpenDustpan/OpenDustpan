@@ -47,10 +47,20 @@ func openGuarded(dsn string) (*sql.DB, error) {
 
 // openGuardedFile opens dsn like openGuarded. With a path in dbPath, each new
 // connection also runs the file mode layers of privateConnector, with policy,
-// for the database at dbPath.
+// for the database at dbPath, and SQLite opens each file of the database
+// through the private VFS of policy, which checks the open file.
 func openGuardedFile(
 	dsn, dbPath string, policy widePolicy, logger *slog.Logger,
 ) (*sql.DB, error) {
+	if dbPath != "" {
+		private, vfsErr := withPrivateVFS(dsn, policy)
+		if vfsErr != nil {
+			return nil, vfsErr
+		}
+
+		dsn = private
+	}
+
 	probe, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite probe: %w", err)
