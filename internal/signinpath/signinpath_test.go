@@ -300,8 +300,10 @@ func TestCheckWrite(t *testing.T) {
 		{name: "no guard is the strictest rule", guard: nil, rd: off, want: localuser.ErrNoSignInPath},
 		{name: "the zero rule", guard: signinpath.Rule{}, rd: off, want: localuser.ErrNoSignInPath},
 		{name: "a provider of the configuration", guard: signinpath.New(true, nil), rd: off, want: nil},
-		{name: "a stored true", guard: nil,
-			rd: pathReader{value: "true", found: true, valueErr: nil, count: 0, countErr: nil}, want: nil},
+		{
+			name: "a stored true", guard: nil,
+			rd: pathReader{value: "true", found: true, valueErr: nil, count: 0, countErr: nil}, want: nil,
+		},
 		{name: "no reader fails closed", guard: nil, rd: nil, want: localuser.ErrSignInPathUnavailable},
 	}
 
