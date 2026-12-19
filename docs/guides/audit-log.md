@@ -367,6 +367,14 @@ A denial of a new key beyond the 4096 keys adds to one aggregate for all princip
 The aggregate writes one entry for each window in the installation log (`@server`). The entry has the action `denials:suppressed` and the subject `denial-limiter`.
 
 The server starts no background task for the limit, so the count of a quiet key waits for the next denial.
+
+When the audit store fails three appends in a row, the server pauses the appends of denial entries for 1 second.
+Each failed probe at the end of a pause doubles the pause, up to 15 seconds.
+One probe runs at a time: while it waits for the store, no other append starts.
+The server writes one log line for each pause: `audit appends of refused requests paused`.
+The answer to the caller stays a refusal, and the server still counts each denial.
+When an append works again, the next entry carries the count of the denials that wrote no entry.
+If the log shows this line, check the audit store, then read `GET /api/audit/entries` on the scope `@server` for the counts.
 When the server stops with a signal, it writes the counts that it still holds, within 5 seconds.
 A server that ends in another way loses these counts, and a restart starts with no counts.
 

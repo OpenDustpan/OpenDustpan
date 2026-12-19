@@ -27,7 +27,7 @@ participant A as trigger save
 participant P as trigger.Store.Put
 participant D as dispatcher
 A->>P: read caps, count, cycle walk
-P-->>A: write or 422
+P-->>A: write, 422 for a limit or 409 for a loop
 D->>D: read job origin depth
 D-->>A: start plan or refuse above 10
 ```

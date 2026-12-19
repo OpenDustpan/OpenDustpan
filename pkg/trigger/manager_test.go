@@ -46,6 +46,7 @@ func newManagerRig(t *testing.T) *managerRig {
 	n := 0
 
 	m, err := trigger.NewManager(trigger.ManagerConfig{
+		Records: nil, Tokens: nil,
 		Store: r.store, Dispatcher: r.disp, Authorizer: r.authz, Savers: r.savers, Units: r.units, Fences: r.fences,
 		Limits: r.limits,
 		Now:    func() time.Time { return time.UnixMilli(1_800_000_000_000).UTC() },
@@ -75,15 +76,20 @@ func reqInfo() trigger.RequestInfo {
 
 func scheduleInput(unitID string) trigger.SaveInput {
 	return trigger.SaveInput{
-		Namespace: acme, UnitID: unitID, Kind: trigger.KindSchedule,
+		RunAsID: "", Namespace: acme, UnitID: unitID, Kind: trigger.KindSchedule,
 		Frequency: trigger.Frequency{Preset: cron.PresetDaily, Cron: ""}, SourceID: "", Enabled: true,
 	}
 }
 
 func followsInput(unitID, sourceID string) trigger.SaveInput {
 	return trigger.SaveInput{
-		Namespace: acme, UnitID: unitID, Kind: trigger.KindFollows, Frequency: trigger.Frequency{Preset: "", Cron: ""},
-		SourceID: sourceID, Enabled: true,
+		RunAsID:   "",
+		Namespace: acme,
+		UnitID:    unitID,
+		Kind:      trigger.KindFollows,
+		Frequency: trigger.Frequency{Preset: "", Cron: ""},
+		SourceID:  sourceID,
+		Enabled:   true,
 	}
 }
 
@@ -93,6 +99,7 @@ func TestNewManagerNeedsPorts(t *testing.T) {
 	r := newManagerRig(t)
 
 	full := trigger.ManagerConfig{
+		Records: nil, Tokens: nil,
 		Store: r.store, Dispatcher: r.disp, Authorizer: r.authz, Savers: r.savers, Units: r.units, Fences: r.fences,
 		Limits: r.limits, Now: nil, NewID: nil,
 	}
