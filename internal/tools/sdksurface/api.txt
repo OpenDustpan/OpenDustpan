@@ -6430,7 +6430,7 @@ type pkg/launcher.StreamMasker struct{}
 type pkg/launcher.TmpfsVolume struct{}
 type pkg/launcher.TokenSource interface{GitToken(ctx context.Context, host string) (string, error); Token(ctx context.Context, host string) (string, error)}
 type pkg/launcher.Tool string
-type pkg/launcher/helper.Answer struct{Token string "json:\"token,omitempty\""}
+type pkg/launcher/helper.Answer struct{Token string "json:\"token,omitempty\""; Username string "json:\"username,omitempty\""}
 type pkg/launcher/helper.Call struct{Mode pkg/launcher.Mode; Args []string; Stdin io.Reader; Stdout io.Writer; Socket string; Dial pkg/launcher/helper.Dialer}
 type pkg/launcher/helper.Dialer func(ctx context.Context, path string) (net.Conn, error)
 type pkg/launcher/helper.Request struct{Kind string "json:\"kind\""; Host string "json:\"host\""}
@@ -7040,10 +7040,11 @@ type pkg/runner/protocol.Assignment struct{Namespace string "json:\"namespace\""
 type pkg/runner/protocol.CleanupMode string
 type pkg/runner/protocol.CredentialFile struct{Name string "json:\"name\""; Content []byte "json:\"content\""; PathVariable string "json:\"pathVariable,omitempty\""}
 type pkg/runner/protocol.CredentialsRequest struct{Step string "json:\"step\""}
-type pkg/runner/protocol.CredentialsResponse struct{Token string "json:\"token,omitempty\""; ExpiresAt time.Time "json:\"expiresAt\""; Files []pkg/runner/protocol.CredentialFile "json:\"files,omitempty\""}
+type pkg/runner/protocol.CredentialsResponse struct{Token string "json:\"token,omitempty\""; ExpiresAt time.Time "json:\"expiresAt\""; Files []pkg/runner/protocol.CredentialFile "json:\"files,omitempty\""; Git *pkg/runner/protocol.GitCredential "json:\"git,omitempty\""}
 type pkg/runner/protocol.Duration int64
 type pkg/runner/protocol.Error struct{Code string "json:\"code\""; Message string "json:\"message\""; Supported string "json:\"supported,omitempty\""}
 type pkg/runner/protocol.Finish struct{Succeeded bool "json:\"succeeded\""; Message string "json:\"message,omitempty\""}
+type pkg/runner/protocol.GitCredential struct{Host string "json:\"host\""; Username string "json:\"username\""; Token string "json:\"token\""; ExpiresAt time.Time "json:\"expiresAt\""}
 type pkg/runner/protocol.HandoffResponse struct{HandoffToken string "json:\"handoffToken\""; ExpiresAt time.Time "json:\"expiresAt\""}
 type pkg/runner/protocol.Heartbeat struct{Claims []string "json:\"claims\""; Free int "json:\"free\""}
 type pkg/runner/protocol.HeartbeatResponse struct{Cancel []string "json:\"cancel,omitempty\""; Lost []string "json:\"lost,omitempty\""; RotateKey bool "json:\"rotateKey,omitempty\""; Draining bool "json:\"draining,omitempty\""}

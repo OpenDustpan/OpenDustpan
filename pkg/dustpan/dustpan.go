@@ -86,6 +86,7 @@ import (
 	blobcache "opendustpan.org/opendustpan/pkg/blob/cache"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/drift"
+	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/forgelink"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -750,6 +751,9 @@ type Server struct {
 
 // services holds the domain services that NewServer wires together.
 type services struct {
+	// forgeSvc is the Git host service, or nil when no Git host store is set.
+	// prepareBackground sets it.
+	forgeSvc   *forge.Service
 	jobReads   *outputsharesvc.JobReads
 	namespaces *namespace.Service
 	stacks     *stack.Service
@@ -1372,6 +1376,12 @@ func prepareBackground(cfg *settings, svc *services) (*metrics.ServerMetrics, *a
 	cfg.auditShipper = shipper
 
 	if svc.issuer, err = newIssuerService(*svc, cfg); err != nil {
+		return nil, nil, err
+	}
+
+	// The runner protocol and the routes of the Git host use the one service,
+	// so it is built before the adapters.
+	if svc.forgeSvc, err = newGitHostService(cfg, svc.namespaces, observed); err != nil {
 		return nil, nil, err
 	}
 
@@ -2339,6 +2349,7 @@ func newServices(cfg *settings, tokens *accesstoken.Service, authz identity.Auth
 	}
 
 	return services{
+		forgeSvc:    nil,
 		manualLocks: manual,
 		namespaces:  namespaces,
 		stacks:      stacks,
