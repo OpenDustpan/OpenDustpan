@@ -2887,6 +2887,7 @@
           "backup.registry-files-too-large",
           "backup.still-running",
           "backup.too-many-unverified",
+          "break-glass.limit-unavailable",
           "break-glass.not-found",
           "break-glass.self-review",
           "claim.ended",

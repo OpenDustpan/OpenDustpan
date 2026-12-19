@@ -3,6 +3,7 @@ package dustpan
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
@@ -13,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/groupclaims"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/localuser/argon2id"
@@ -51,8 +53,8 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 
 	settingsSvc := newSettingService(cfg, cfg.namespaceStore)
 
-	if deps.signIn != nil && settingsSvc != nil {
-		deps.signIn.Sessions.SetBreakGlassLimit(breakGlassLimitOf(settingsSvc))
+	if setErr := wireBreakGlassLimit(cfg, deps, settingsSvc, serverAudit); setErr != nil {
+		return none, setErr
 	}
 
 	localUsers, err := newLocalUserService(cfg, principals, settingsSvc, deps.signIn)
@@ -97,6 +99,30 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 		allow: allow, audit: serverAudit, settings: settingsSvc, localUsers: localUsers.service,
 		passkeys: passkeys.service,
 	}, nil
+}
+
+// wireBreakGlassLimit gives the sessions of the sign-in the reader of the
+// break-glass session limit and the recorder of a failed read. Without the
+// sign-in or the settings service it sets nothing, and the default applies.
+func wireBreakGlassLimit(
+	cfg *settings, deps installationDeps, settingsSvc *setting.Service, serverAudit audit.ServerStore,
+) error {
+	if deps.signIn == nil || settingsSvc == nil {
+		return nil
+	}
+
+	var onAuditFailure func()
+	if deps.observed != nil {
+		onAuditFailure = deps.observed.IncAuditAppendFailure
+	}
+
+	failed := breakGlassLimitFailedOf(serverAudit, cfg.logger, cfg.now, onAuditFailure)
+
+	if err := deps.signIn.Sessions.SetBreakGlassLimit(breakGlassLimitOf(settingsSvc), failed); err != nil {
+		return fmt.Errorf("break-glass session limit: %w", err)
+	}
+
+	return nil
 }
 
 // wireSignIn builds the removal alert service and the sign-in service over
@@ -149,6 +175,13 @@ func removalAlertServiceOf(
 	outbox, outboxOK := cfg.sinks.store.(notify.Outbox)
 
 	if !logOK || !membersOK || !outboxOK {
+		// The removal alert is off for a store that cannot keep its records.
+		// The warning line is the record of that choice: a store of the SDK
+		// may leave these ports out, and the built-in stores implement them.
+		cfg.logger.Warn("removal alert: off, the store does not keep its records",
+			slog.Bool("removal_log", logOK), slog.Bool("member_count", membersOK),
+			slog.Bool("notification_outbox", outboxOK))
+
 		return none, nil
 	}
 
@@ -163,9 +196,55 @@ func removalAlertServiceOf(
 	return removalAlertWiring{service: svc}, nil
 }
 
+// breakGlassLimitReason is the reason of the audit entry of a failed read of
+// the limit of a break-glass session. It is fixed text: the error of the read
+// goes to the log line only, because it can hold text of the store.
+const breakGlassLimitReason = "the break-glass session limit could not be read; " +
+	"break-glass sessions are refused until it can be read"
+
+// breakGlassLimitFailedOf returns the recorder of a failed read of the limit
+// of a break-glass session: one ERROR log line with the error, and one audit
+// entry of the kind security with the outcome failure in the scope of the
+// installation. A failed append writes a second ERROR line and counts in
+// onAuditFailure: the refusal of the session does not wait for the record.
+func breakGlassLimitFailedOf(
+	entries audit.ServerStore, logger *slog.Logger, now func() time.Time, onAuditFailure func(),
+) func(ctx context.Context, err error) {
+	return func(ctx context.Context, err error) {
+		logger.ErrorContext(ctx, "break-glass session limit: read failed, the session is refused",
+			slog.String("setting", session.SettingBreakGlassMaxLength), slog.String("error", err.Error()))
+
+		entry := breakGlassLimitEntry(now().UTC(), audit.ChannelFrom(ctx))
+
+		// The record must survive a canceled request: it explains a refusal.
+		if _, appendErr := entries.AppendServer(context.WithoutCancel(ctx), entry); appendErr != nil {
+			logger.ErrorContext(ctx, "break-glass session limit: the audit entry of the failed read was not written",
+				slog.String("error", appendErr.Error()))
+
+			if onAuditFailure != nil {
+				onAuditFailure()
+			}
+		}
+	}
+}
+
+// breakGlassLimitEntry returns the audit entry of a failed read of the limit
+// of a break-glass session at the time at.
+func breakGlassLimitEntry(at time.Time, channel audit.Channel) audit.Entry {
+	return audit.Entry{
+		At: at, Namespace: audit.ServerScope, Subject: history.ServerSubject, IDPSubject: "", TokenID: "",
+		Action: session.ActionBreakGlassLimitUnread, Object: "setting:" + session.SettingBreakGlassMaxLength,
+		Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "",
+		Channel: channel, Kind: audit.KindSecurity, Outcome: audit.OutcomeFailure, RequestID: "", ObjectID: "",
+		PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: "", JobID: "",
+		Reason: breakGlassLimitReason, Origin: nil,
+	}
+}
+
 // breakGlassLimitOf returns the reader of the limit of a break-glass session
 // from the settings service: the effective value of the setting, whatever
-// layer holds it. A reader that fails makes the sessions use the default.
+// layer holds it. A reader that fails makes the sessions refuse each
+// break-glass session until the read works again.
 func breakGlassLimitOf(settingsSvc *setting.Service) session.BreakGlassLimit {
 	return func(ctx context.Context) (time.Duration, error) {
 		item, err := settingsSvc.Effective(ctx, setting.InstallationScope(), session.SettingBreakGlassMaxLength)
@@ -179,8 +258,9 @@ func breakGlassLimitOf(settingsSvc *setting.Service) session.BreakGlassLimit {
 
 // removalAlertLimitsOf returns the reader of the removal alert limits from
 // the settings service: the effective value of each setting, whatever layer
-// holds it. A reader that fails makes the service use the default limits. A
-// nil settings service gives a nil reader, and the defaults apply.
+// holds it. A reader that fails makes the service store no removal and write
+// the record of the failed read. A nil settings service gives a nil reader,
+// and the defaults apply: then no setting exists to read.
 func removalAlertLimitsOf(settingsSvc *setting.Service) removalalertsvc.Limits {
 	if settingsSvc == nil {
 		return nil
