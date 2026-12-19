@@ -4797,3 +4797,15 @@ decisions:
   accepted_artifact: "docs/adr/0424-a-notification-filter-stores-stable-ids-and-a-tools-selector.md"
   evidence:
   - "docs/adr/0424-a-notification-filter-stores-stable-ids-and-a-tools-selector.md"
+- id: "adr-0426"
+  title: "ADR 426: A profile diff compares secret values only for a caller who may open both sides"
+  decision: "1. **Compare only with `profile:open` on both sides (owner, 2026-12-19).** The diff compares the values of a secret path only for a caller with `profile:open` on both sides. The sides are both revisions of one profile, or both profiles with `toProfile`. It then answers `changed` or `unchanged`, with no value.\n2. **`present` for each other caller (owner, 2026-12-19).** A caller without `profile:open` on both sides gets `present` for a path on both sides. It gets `added` or `removed` for a path on one side. The server opens no value for that caller.\n3. **Write-only use stays (owner, 2026-12-19).** A caller can save a secret without the right to open it. The diff gives such a caller no yes or no answer about a value."
+  reason: "ADR 202 decision 5 says what a diff answers for each secret path. A diff of two revisions, or of two profiles of one namespace, answers \"for each path of a static secret, `changed` or `unchanged`, with no value\". ADR 203 decision 12 gives the diff with no secret value to `profile:read`."
+  scope:
+  - "docs/adr/0426-a-profile-diff-compares-secret-values-only-for-a-caller-who-may-open-both-sides.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-19"
+  accepted_artifact: "docs/adr/0426-a-profile-diff-compares-secret-values-only-for-a-caller-who-may-open-both-sides.md"
+  evidence:
+  - "docs/adr/0426-a-profile-diff-compares-secret-values-only-for-a-caller-who-may-open-both-sides.md"

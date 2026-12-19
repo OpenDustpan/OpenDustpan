@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -122,11 +123,30 @@ func (h *Handler) diff(w http.ResponseWriter, r *http.Request, p identity.Princi
 	// its entry.
 	req.Fresh = func() error { return h.checkFresh(r) }
 
-	got, err := h.diffs.Diff(ctx, actorOf(r, p), req)
+	a := actorOf(r, p)
+
+	got, err := h.diffs.Diff(ctx, a, req)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
+	}
+
+	// Defense in depth: the diff service answers present for a caller
+	// without profile:open on both sides. This check stays so that a change
+	// of the service cannot give such a caller a test of a guessed secret,
+	// and it does not rely on the service.
+	if !req.Reveal {
+		compare, mayErr := h.mayCompare(r, a, req)
+		if mayErr != nil {
+			h.writeError(ctx, w, mayErr)
+
+			return
+		}
+
+		if !compare {
+			got.Secrets = withoutComparison(got.Secrets)
+		}
 	}
 
 	if req.Reveal {
@@ -149,4 +169,38 @@ func (h *Handler) diff(w http.ResponseWriter, r *http.Request, p identity.Princi
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, resp)
+}
+
+// mayCompare reports whether the caller of r holds profile:open on both sides
+// of req.
+func (h *Handler) mayCompare(r *http.Request, a *profile.Actor, req profilediff.Request) (bool, error) {
+	for _, side := range []profilediff.Side{req.From, req.To} {
+		ok, err := h.profiles.MayOpen(r.Context(), a, side.Target)
+		if err != nil {
+			return false, fmt.Errorf("check profile:open: %w", err)
+		}
+
+		if !ok {
+			return false, nil
+		}
+	}
+
+	return true, nil
+}
+
+// withoutComparison answers changes with each changed or unchanged path as
+// present, and no value.
+func withoutComparison(changes []profilediff.SecretChange) []profilediff.SecretChange {
+	out := make([]profilediff.SecretChange, 0, len(changes))
+
+	for _, c := range changes {
+		if c.Change == profilediff.Changed || c.Change == profilediff.Unchanged {
+			c.Change = profilediff.Present
+		}
+
+		c.From, c.To = nil, nil
+		out = append(out, c)
+	}
+
+	return out
 }

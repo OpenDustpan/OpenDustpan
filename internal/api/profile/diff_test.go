@@ -1,9 +1,16 @@
 package profile_test
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
+
+	apiprofile "opendustpan.org/opendustpan/internal/api/profile"
+	"opendustpan.org/opendustpan/internal/profilediff"
+	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 )
 
 // TestDiffAnswers is the hostile table of the HTTP layer for the diff route:
@@ -37,9 +44,12 @@ func TestDiffAnswers(t *testing.T) {
 		{"a revision that does not exist", "reader", "?from=9", http.StatusNotFound, nil},
 		{"a caller with no profile:read", "writeonly", "?from=1", http.StatusForbidden, nil},
 		{"a reveal with no profile:open", "reader", "?from=1&showSecrets=true", http.StatusForbidden, nil},
-		{"a diff", "reader", "?from=1&to=latest", http.StatusOK, []string{
+		{"a diff with no profile:open", "reader", "?from=1&to=latest", http.StatusOK, []string{
 			`"from":{"profile":"` + p.ID + `","name":"app","revision":1}`, `"to":{`, `"revision":2`,
-			`-  region: eu-west-1`, `+  region: us-east-1`, `{"path":"db.password","change":"unchanged"}`,
+			`-  region: eu-west-1`, `+  region: us-east-1`, `{"path":"db.password","change":"present"}`,
+		}},
+		{"a diff with profile:open", "admin", "?from=1&to=latest", http.StatusOK, []string{
+			`{"path":"db.password","change":"unchanged"}`,
 		}},
 	}
 
@@ -73,5 +83,48 @@ func TestDiffRevealIsNotStored(t *testing.T) {
 
 	if cache := got.header.Get("Cache-Control"); cache != "no-store" {
 		t.Errorf("Cache-Control = %q, want no-store", cache)
+	}
+}
+
+// forgetfulDiffs is a diff service that compares the secrets for each caller,
+// as if the check of profile:open in the service were removed.
+type forgetfulDiffs struct{ next apiprofile.DiffService }
+
+func (f forgetfulDiffs) Diff(
+	ctx context.Context, a *profile.Actor, req profilediff.Request,
+) (profilediff.Result, error) {
+	got, err := f.next.Diff(ctx, a, req)
+	for i := range got.Secrets {
+		if got.Secrets[i].Change == profilediff.Present {
+			got.Secrets[i].Change = profilediff.Unchanged
+		}
+	}
+
+	return got, err
+}
+
+// TestDiffAnswersPresentWithoutOpen proves the check of the HTTP layer
+// alone: with a diff service that compares for each caller, a writer with
+// no profile:open who saves a guess of a secret still gets present, so a
+// right guess and a wrong guess answer the same.
+func TestDiffAnswersPresentWithoutOpen(t *testing.T) {
+	t.Parallel()
+
+	f := buildFixtureWith(t, keyMiddleware, func(cfg *apiprofile.Config, _ *sqlite.Store, _ *namespace.Service) {
+		cfg.Diffs = forgetfulDiffs{next: cfg.Diffs}
+	})
+	p := f.create(t, "app", secretDoc)
+	path := base + "/" + p.ID
+
+	// The guess is the value of secretDoc.
+	guess := f.do(t, send("writer", http.MethodPost, path+"/revisions",
+		jsonString(t, map[string]string{"document": secretDoc})).withHeader("If-Match", p.ETag))
+	wantCode(t, "save the guess", guess, http.StatusCreated)
+
+	got := f.do(t, get("writer", path+"/diff?from=1&to=2"))
+	wantAnswer(t, got, http.StatusOK, []string{`{"path":"db.password","change":"present"}`})
+
+	if strings.Contains(got.body, "unchanged") || strings.Contains(got.body, "hunter2") {
+		t.Errorf("the diff tells the writer about the value: %s", got.body)
 	}
 }

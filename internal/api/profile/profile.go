@@ -42,7 +42,7 @@ const (
 type Config struct {
 	Profiles *profile.Service
 	// Diffs compares revisions on the profile service. It is required.
-	Diffs *profilediff.Service
+	Diffs DiffService
 	// Opens serves the open and the session read. Nil means Profiles. A test
 	// sets it to count the calls that reach the service.
 	Opens         OpenService
@@ -83,10 +83,15 @@ type OpenService interface {
 	) (profile.SessionData, error)
 }
 
+// DiffService compares two revisions. *profilediff.Service implements it.
+type DiffService interface {
+	Diff(ctx context.Context, a *profile.Actor, req profilediff.Request) (profilediff.Result, error)
+}
+
 // Handler serves the profile API.
 type Handler struct {
 	profiles *profile.Service
-	diffs    *profilediff.Service
+	diffs    DiffService
 	opens    OpenService
 	authn    identity.Authenticator
 	authz    identity.Authorizer

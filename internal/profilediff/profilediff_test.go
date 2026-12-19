@@ -23,7 +23,15 @@ import (
 // grants authorizes each subject for its actions.
 type grants map[string][]identity.Action
 
+// errAuthorizerDown is the error of the authorizer for the subject "broken":
+// an error that is not a denial.
+var errAuthorizerDown = errors.New("the authorizer is not available")
+
 func (g grants) Authorize(_ context.Context, p identity.Principal, a identity.Action, o identity.Object) error {
+	if p.Subject == "broken" && a == identity.ActionProfileOpen {
+		return errAuthorizerDown
+	}
+
 	if slices.Contains(g[p.Subject], a) {
 		return nil
 	}
@@ -90,6 +98,8 @@ func newFixture(t *testing.T) fixture {
 		Authorizer: grants{
 			"admin":  {identity.ActionProfileRead, identity.ActionProfileWrite, identity.ActionProfileOpen},
 			"reader": {identity.ActionProfileRead},
+			"writer": {identity.ActionProfileRead, identity.ActionProfileWrite},
+			"broken": {identity.ActionProfileRead},
 		},
 		Sessions: store.ProfileSessions(), Evaluator: eval, Notifier: nil, Now: nil, Logger: nil,
 	})
@@ -174,7 +184,8 @@ func changes(r *profilediff.Result) string {
 
 // TestDiffSecretChanges compares revisions with no reveal: each secret path
 // answers its change and no value, also across two profiles whose sealed
-// texts differ.
+// texts differ. A caller with profile:open on both sides gets changed or
+// unchanged. A caller without it gets present for a path on both sides.
 func TestDiffSecretChanges(t *testing.T) {
 	t.Parallel()
 
@@ -184,16 +195,38 @@ func TestDiffSecretChanges(t *testing.T) {
 
 	tests := []struct {
 		name     string
+		subject  string
 		from, to profilediff.Side
 		want     string
 	}{
-		{"a changed value and a new path", side("app", 1), side("app", 2), "api.key=added db.password=changed"},
-		{"a removed path", side("app", 2), side("app", 3), "api.key=removed db.password=unchanged"},
-		{"the same value in two profiles", side("app", 1), side("copy", 0), "db.password=unchanged"},
+		{
+			"a changed value and a new path",
+			"admin",
+			side("app", 1),
+			side("app", 2),
+			"api.key=added db.password=changed",
+		},
+		{"a removed path", "admin", side("app", 2), side("app", 3), "api.key=removed db.password=unchanged"},
+		{"the same value in two profiles", "admin", side("app", 1), side("copy", 0), "db.password=unchanged"},
+		{
+			"a changed value, no profile:open",
+			"reader",
+			side("app", 1),
+			side("app", 2),
+			"api.key=added db.password=present",
+		},
+		{
+			"a removed path, no profile:open",
+			"reader",
+			side("app", 2),
+			side("app", 3),
+			"api.key=removed db.password=present",
+		},
+		{"two profiles, no profile:open", "reader", side("app", 1), side("copy", 0), "db.password=present"},
 	}
 
 	for _, tc := range tests {
-		got, err := f.diffs.Diff(t.Context(), actor("reader"), profilediff.Request{
+		got, err := f.diffs.Diff(t.Context(), actor(tc.subject), profilediff.Request{
 			From: tc.from, To: tc.to, Reveal: false, Fresh: nil,
 		})
 		if err != nil {
@@ -213,6 +246,57 @@ func TestDiffSecretChanges(t *testing.T) {
 		if strings.Contains(got.Text, "p1") || strings.Contains(got.Text, "p2") {
 			t.Errorf("%s: the text holds a plain secret: %s", tc.name, got.Text)
 		}
+	}
+}
+
+// TestDiffGivesAWriterNoGuessTest is the attack of a caller who may write a
+// profile but not open it: it saves a guess of a secret and compares the two
+// revisions. A right guess and a wrong guess give the same answer.
+func TestDiffGivesAWriterNoGuessTest(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.createWith(t, "acme", "app", docWith("eu", "p1"))
+
+	answers := map[string]string{}
+
+	for i, guess := range []string{"p1", "wrong"} {
+		_, _, err := f.svc.Save(t.Context(), actor("writer"), target("acme", "app"), profile.Change{
+			Base: i + 1, Document: []byte(docWith("eu", guess)), Reason: "",
+		})
+		if err != nil {
+			t.Fatalf("save the guess %s: %v", guess, err)
+		}
+
+		got, err := f.diffs.Diff(t.Context(), actor("writer"), profilediff.Request{
+			From: side("app", 1), To: side("app", i+2), Reveal: false, Fresh: nil,
+		})
+		if err != nil {
+			t.Fatalf("Diff of the guess %s: %v", guess, err)
+		}
+
+		answers[guess] = changes(&got)
+	}
+
+	if answers["p1"] != "db.password=present" || answers["wrong"] != "db.password=present" {
+		t.Errorf("answers = %v, want db.password=present for both guesses", answers)
+	}
+}
+
+// TestDiffFailsClosedWhenTheOpenCheckFails proves that an error of the check
+// of profile:open, which is not a denial, fails the diff and answers no
+// comparison.
+func TestDiffFailsClosedWhenTheOpenCheckFails(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.createWith(t, "acme", "app", docWith("eu", "p1"), docWith("us", "p1"))
+
+	_, err := f.diffs.Diff(t.Context(), actor("broken"), profilediff.Request{
+		From: side("app", 1), To: side("app", 2), Reveal: false, Fresh: nil,
+	})
+	if !errors.Is(err, errAuthorizerDown) {
+		t.Errorf("Diff = %v, want the error of the authorizer", err)
 	}
 }
 

@@ -393,12 +393,20 @@ shows each old line with `-` and each new line with `+`. A secret shows as a
 `$sealed` value in the text.
 
 `secrets` holds each path of a static secret of either side, with `change`:
-`unchanged`, `changed`, `added` or `removed`. The server opens the sealed
-values in memory to compare them, so a value that a person set again to the
-same text is `unchanged`, also between two profiles. Without `showSecrets`,
-the answer holds no value. With it, each item also holds `from` and `to`, the
-answer has `Cache-Control: no-store`, and each side writes an audit entry of
-the kind `reveal`.
+`added` or `removed` for a path on one side. For a path on both sides, the
+answer depends on the caller:
+
+- A caller with `profile:open` on both sides gets `unchanged` or `changed`.
+  The server opens the sealed values in memory to compare them, so a value
+  that a person set again to the same text is `unchanged`, also between two
+  profiles.
+- Each other caller gets `present`. The server opens no value. So a caller
+  who may write a secret but not open it cannot save a guess and use the
+  diff to learn if the guess is the value.
+
+Without `showSecrets`, the answer holds no value. With it, each item also
+holds `from` and `to`, the answer has `Cache-Control: no-store`, and each side
+writes an audit entry of the kind `reveal`.
 
 | Answer | When |
 | --- | --- |
