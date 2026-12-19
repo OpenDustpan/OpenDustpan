@@ -187,7 +187,7 @@ func checkNamespacePrincipalReview(
 	var export e2eExport
 
 	status, body, err := env.ServerAPIStatus(
-		ctx, http.MethodGet, "/api/server/principals/"+bot.ID+"/access-review", "",
+		ctx, http.MethodGet, "/api/dustpan/v1/principals/"+bot.ID+"/access-review", "",
 	)
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("export of the namespace principal = %d, %v (%s); want 200", status, err, body)

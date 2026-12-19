@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/internal/stucktest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
@@ -78,7 +79,7 @@ var errNoSwapWait = errors.New("the swap did not wait for a lock")
 func waitForSwap(ctx context.Context, t *testing.T, pool *pgxpool.Pool, live, prefix string) {
 	t.Helper()
 
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := stucktest.Start(t).At()
 
 	for time.Now().Before(deadline) {
 		var waiting int

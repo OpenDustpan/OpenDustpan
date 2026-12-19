@@ -1,8 +1,11 @@
 package sqlite_test
 
 import (
+	"errors"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/internal/store/sqlite"
 	storefixture "opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
@@ -122,6 +125,28 @@ func (s *revocationStore) SeedExpiryNotice(t *testing.T, n notify.Notification) 
 	err := s.Notifications().Append(t.Context(), fence, []notify.Notification{n})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestBreakGlassNamespaceNoticeEmptyID sends a namespace copy with an empty
+// namespace ID straight to the helper of the disable transaction. The helper
+// refuses it with notify.ErrInvalid, and no notice exists in any scope.
+func TestBreakGlassNamespaceNoticeEmptyID(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	const target = "prn-target"
+	n, err := principal.BreakGlassDisableNotice(target, principal.NoticeActorBootstrap,
+		principal.NoticeActorBootstrap, time.Unix(100, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = sqlite.AppendBreakGlassNamespaceNoticeForTest(t.Context(), s, "", "team", n)
+	if !errors.Is(err, notify.ErrInvalid) {
+		t.Fatalf("append error = %v, want notify.ErrInvalid", err)
+	}
+	count, err := s.CountDisableNoticesForTest(t.Context())
+	if err != nil || count != 0 {
+		t.Fatalf("disable notices = %d, %v; want 0", count, err)
 	}
 }
 
