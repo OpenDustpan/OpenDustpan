@@ -315,6 +315,16 @@ func TestOperationTemplate(t *testing.T) {
 			launcher.RefusedVolume,
 		},
 		{
+			"mount path that is not clean",
+			func(p *launcher.PodTemplate) { mountOf(workloadOf(p), launcher.VolumeHome).Path = "/home//workload" },
+			launcher.RefusedVolume,
+		},
+		{
+			"mount path with a trailing slash",
+			func(p *launcher.PodTemplate) { mountOf(workloadOf(p), launcher.VolumeHome).Path = workloadHome + "/" },
+			launcher.RefusedVolume,
+		},
+		{
 			"relative mount path",
 			func(p *launcher.PodTemplate) { mountOf(workloadOf(p), launcher.VolumeHome).Path = "home" },
 			launcher.RefusedVolume,
@@ -375,6 +385,15 @@ func TestOperationPrivate(t *testing.T) {
 			"automatic service account token", func(p *launcher.PodTemplate) { p.AutomountServiceAccountToken = true },
 			launcher.RefusedPrivateVolume,
 		},
+		{"private volume of the helper under the checkout", func(p *launcher.PodTemplate) {
+			mountOf(helperOf(p), launcher.VolumePrivate).Path = "/work/private"
+		}, launcher.RefusedVolume},
+		{"handoff volume of the workload under the checkout", func(p *launcher.PodTemplate) {
+			mountOf(workloadOf(p), launcher.VolumeHandoff).Path = "/work/.handoff"
+		}, launcher.RefusedVolume},
+		{"two mounts at one path", func(p *launcher.PodTemplate) {
+			mountOf(helperOf(p), launcher.VolumePrivate).Path = "/dustpan/handoff"
+		}, launcher.RefusedVolume},
 		{"workload writes the handoff volume", func(p *launcher.PodTemplate) {
 			mountOf(workloadOf(p), launcher.VolumeHandoff).ReadOnly = false
 		}, launcher.RefusedVolume},
@@ -523,6 +542,21 @@ func TestOperationLimits(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestOperationAdmittedNoPod proves that a zero OperationPod and a missing
+// admitted pod get no handoff.
+func TestOperationAdmittedNoPod(t *testing.T) {
+	t.Parallel()
+
+	built := validPod()
+
+	op, err := launcher.NewOperationPod(&built)
+	if err != nil {
+		t.Fatalf("NewOperationPod = %v", err)
+	}
+
+	same := validPod()
 
 	var zero launcher.OperationPod
 	if err = launcher.CheckAdmittedPod(&zero, &same); !errors.Is(err, launcher.ErrPodRefused) {
@@ -534,6 +568,37 @@ func TestOperationLimits(t *testing.T) {
 	}
 }
 
+// TestOperationPodCopy proves that a change of the template after the
+// constructor, or of the copy that Template returns, does not change the
+// checked pod.
+func TestOperationPodCopy(t *testing.T) {
+	t.Parallel()
+
+	built := validPod()
+
+	op, err := launcher.NewOperationPod(&built)
+	if err != nil {
+		t.Fatalf("NewOperationPod = %v", err)
+	}
+
+	workloadOf(&built).Privileged = true
+	workloadOf(&built).Mounts[0].Path = "/"
+	built.Volumes[0].Kind = launcher.VolumeHostPath
+
+	got, err := op.Template()
+	if err != nil {
+		t.Fatalf("Template = %v", err)
+	}
+
+	workloadOf(&got).AddCapabilities = append(workloadOf(&got).AddCapabilities, "SYS_ADMIN")
+	got.Containers[0].Mounts[0].ReadOnly = true
+
+	want := validPod()
+	if err = launcher.CheckAdmittedPod(&op, &want); err != nil {
+		t.Fatalf("CheckAdmittedPod(the built pod) = %v, want nil: a change of a copy reached the checked pod", err)
+	}
+}
+
 // TestOperationPodEnded proves that only the read of the API server is
 // evidence of termination: NotFound, another UID, or each container
 // terminated.
@@ -542,8 +607,10 @@ func TestOperationPodEnded(t *testing.T) {
 
 	const uid = "4f1c2a7e-0d4b-4a5e-9b7a-1c2d3e4f5a6b"
 
-	done := launcher.ContainerState{Name: "workload", Terminated: true}
-	running := launcher.ContainerState{Name: "helper", Terminated: false}
+	copied := launcher.ContainerState{Name: launcher.ContainerCopy, Terminated: true}
+	helperDone := launcher.ContainerState{Name: launcher.ContainerHelper, Terminated: true}
+	done := launcher.ContainerState{Name: launcher.ContainerWorkload, Terminated: true}
+	running := launcher.ContainerState{Name: launcher.ContainerHelper, Terminated: false}
 
 	tests := []struct {
 		name  string
@@ -561,13 +628,29 @@ func TestOperationPodEnded(t *testing.T) {
 		{
 			"all terminated",
 			uid,
-			&launcher.PodRead{NotFound: false, UID: uid, Containers: []launcher.ContainerState{done, done}},
+			&launcher.PodRead{
+				NotFound: false, UID: uid, Containers: []launcher.ContainerState{copied, helperDone, done},
+			},
 			true,
 		},
 		{
 			"one running",
 			uid,
-			&launcher.PodRead{NotFound: false, UID: uid, Containers: []launcher.ContainerState{done, running}},
+			&launcher.PodRead{
+				NotFound: false, UID: uid, Containers: []launcher.ContainerState{copied, done, running},
+			},
+			false,
+		},
+		{
+			"the helper left out of the read",
+			uid,
+			&launcher.PodRead{NotFound: false, UID: uid, Containers: []launcher.ContainerState{copied, done}},
+			false,
+		},
+		{
+			"only the workload in the read",
+			uid,
+			&launcher.PodRead{NotFound: false, UID: uid, Containers: []launcher.ContainerState{done}},
 			false,
 		},
 		{"no container state", uid, &launcher.PodRead{NotFound: false, UID: uid, Containers: nil}, false},

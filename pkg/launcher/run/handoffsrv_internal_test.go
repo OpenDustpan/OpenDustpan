@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -52,6 +53,13 @@ type handoffCase struct {
 func exchange(t *testing.T, tc *handoffCase) (string, *handoffServer) {
 	t.Helper()
 
+	return exchangeWith(t, tc, func(*handoffConfig) {})
+}
+
+// exchangeWith is exchange with a change of the configuration of the server.
+func exchangeWith(t *testing.T, tc *handoffCase, change func(*handoffConfig)) (string, *handoffServer) {
+	t.Helper()
+
 	path := filepath.Join(t.TempDir(), SocketHandoff)
 
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
@@ -65,7 +73,7 @@ func exchange(t *testing.T, tc *handoffCase) (string, *handoffServer) {
 		}
 	}()
 
-	srv, err := newHandoffServer(&handoffConfig{
+	cfg := handoffConfig{
 		uid: workloadUID, key: testKey(),
 		deadline: func(wait time.Duration) time.Time {
 			if tc.late {
@@ -76,7 +84,10 @@ func exchange(t *testing.T, tc *handoffCase) (string, *handoffServer) {
 		},
 		peer: func(*net.UnixConn) (uint32, error) { return tc.uid, tc.peerErr },
 		step: func() (handoffGrant, bool) { return testGrant(), tc.toolRun },
-	})
+	}
+	change(&cfg)
+
+	srv, err := newHandoffServer(&cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,6 +207,61 @@ func TestOperationHandoffSocket(t *testing.T) {
 			checkHandoffAnswer(t, tc, answer, srv)
 		})
 	}
+}
+
+// TestOperationHandoffRealPeer serves the handoff socket with the
+// SO_PEERCRED check of the helper, not a stub: a peer with the user ID of the
+// test gets the credentials only when that user ID is the workload user ID.
+func TestOperationHandoffRealPeer(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("the SO_PEERCRED check runs on Linux only")
+	}
+
+	self := ownUID(t)
+
+	// The field uid of a case is the workload user ID of the server. The peer
+	// is the test process.
+	tests := []handoffCase{
+		{"peer is the workload user", self, nil, keyLine() + "credentials\n", true, false, "", true},
+		{
+			"peer is another user", self + 1, nil, keyLine() + "credentials\n", true, false,
+			protocol.HelperDeniedPeer, false,
+		},
+	}
+
+	for i := range tests {
+		tc := &tests[i]
+
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			answer, srv := exchangeWith(t, tc, func(c *handoffConfig) {
+				c.uid = tc.uid
+				c.peer = peerUID
+			})
+			checkHandoffAnswer(t, tc, answer, srv)
+		})
+	}
+}
+
+// ownUID returns the user ID of the test process, from the owner of a new
+// file.
+func ownUID(t *testing.T) uint32 {
+	t.Helper()
+
+	info, err := os.Stat(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatal("no owner of the file")
+	}
+
+	return st.Uid
 }
 
 func checkHandoffAnswer(t *testing.T, tc *handoffCase, answer string, srv *handoffServer) {

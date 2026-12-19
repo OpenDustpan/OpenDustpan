@@ -106,6 +106,14 @@ func oversized(t *testing.T, checkout, _ string) {
 	writeFile(t, filepath.Join(checkout, "result.json"), bytes.Repeat([]byte("a"), launcher.MaxSharedRead+1))
 }
 
+func parentLinkToPrivate(t *testing.T, checkout, private string) {
+	t.Helper()
+
+	if err := os.Symlink(private, filepath.Join(checkout, "logs")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func nothing(*testing.T, string, string) {}
 
 // TestOperationSharedVolume sends each hostile file straight to the helper
@@ -127,6 +135,10 @@ func TestOperationSharedVolume(t *testing.T) {
 		{"directory", "result.json", directory, launcher.SharedNotRegular},
 		{"oversized file", "result.json", oversized, launcher.SharedTooLarge},
 		{"missing file", "result.json", nothing, launcher.SharedMissing},
+		{
+			"parent directory is a link to the private volume", "logs/claim.key", parentLinkToPrivate,
+			launcher.SharedMissing,
+		},
 		{"name with a parent element", "../private/claim.key", nothing, launcher.SharedName},
 		{"absolute name", "/etc/passwd", nothing, launcher.SharedName},
 		{"name that is not clean", "logs/../result.json", nothing, launcher.SharedName},

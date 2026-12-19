@@ -203,6 +203,9 @@ func (s *handoffServer) request(request string) (protocol.HelperDeniedReason, []
 // constant time.
 func (s *handoffServer) keyMatches(line string) bool {
 	got, err := hex.DecodeString(line)
+	// Defense in depth: the constant-time compare below also refuses a key of
+	// another length. This check stays so that a key that is a prefix of the
+	// key of the claim never matches. It does not rely on the compare.
 	if err != nil || len(got) != HandoffKeyBytes {
 		return false
 	}
