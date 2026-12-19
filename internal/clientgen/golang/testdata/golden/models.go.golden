@@ -38,10 +38,11 @@ func requireFields(data []byte, required, notNull []string) error {
 
 // Capabilities is a schema of the API description.
 type Capabilities struct {
-	ApiVersion             string           `json:"apiVersion"`
-	AuditSinkMaxLagSeconds *int64           `json:"auditSinkMaxLagSeconds,omitempty"`
-	InstallationKind       *string          `json:"installationKind,omitempty"`
-	StateWriteGates        *StateWriteGates `json:"stateWriteGates,omitempty"`
+	ApiVersion             string             `json:"apiVersion"`
+	AuditSinkMaxLagSeconds *int64             `json:"auditSinkMaxLagSeconds,omitempty"`
+	ConsoleSignIn          *ConsoleSignInBody `json:"consoleSignIn,omitempty"`
+	InstallationKind       *string            `json:"installationKind,omitempty"`
+	StateWriteGates        *StateWriteGates   `json:"stateWriteGates,omitempty"`
 }
 
 // UnmarshalJSON checks that the required members are there.
@@ -51,6 +52,23 @@ func (v *Capabilities) UnmarshalJSON(data []byte) error {
 	}
 
 	type plain Capabilities
+
+	return json.Unmarshal(data, (*plain)(v))
+}
+
+// ConsoleSignInBody is a schema of the API description.
+type ConsoleSignInBody struct {
+	Condition  string `json:"condition"`
+	Configured bool   `json:"configured"`
+}
+
+// UnmarshalJSON checks that the required members are there.
+func (v *ConsoleSignInBody) UnmarshalJSON(data []byte) error {
+	if err := requireFields(data, []string{"condition", "configured"}, []string{"condition", "configured"}); err != nil {
+		return fmt.Errorf("ConsoleSignInBody: %w", err)
+	}
+
+	type plain ConsoleSignInBody
 
 	return json.Unmarshal(data, (*plain)(v))
 }
@@ -223,11 +241,14 @@ const (
 	ErrorCodeLocalUserOutsideReach                 ErrorCode = "local-user.outside-reach"
 	ErrorCodeLocalUserOwnAccount                   ErrorCode = "local-user.own-account"
 	ErrorCodeLocalUserPasswordSignInOff            ErrorCode = "local-user.password-sign-in-off"
+	ErrorCodeLocalUserPublicUrlNotUsable           ErrorCode = "local-user.public-url-not-usable"
 	ErrorCodeLocalUserPublicUrlRequired            ErrorCode = "local-user.public-url-required"
 	ErrorCodeLocalUserReasonRequired               ErrorCode = "local-user.reason-required"
 	ErrorCodeLocalUserSecondFactorRequired         ErrorCode = "local-user.second-factor-required"
 	ErrorCodeLocalUserSessionEnded                 ErrorCode = "local-user.session-ended"
 	ErrorCodeLocalUserSignInFailed                 ErrorCode = "local-user.sign-in-failed"
+	ErrorCodeLocalUserStoreKeepsNoProviders        ErrorCode = "local-user.store-keeps-no-providers"
+	ErrorCodeLocalUserStoreKeepsNoSessions         ErrorCode = "local-user.store-keeps-no-sessions"
 	ErrorCodeLocalUserUnavailable                  ErrorCode = "local-user.unavailable"
 	ErrorCodeLockAlreadyLocked                     ErrorCode = "lock.already-locked"
 	ErrorCodeLockBulkSize                          ErrorCode = "lock.bulk-size"
