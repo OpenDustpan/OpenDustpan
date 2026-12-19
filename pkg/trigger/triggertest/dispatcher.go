@@ -3,7 +3,6 @@ package triggertest
 import (
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -239,28 +238,28 @@ func caseScheduled(t *testing.T, h Harness, rec *Recorder) {
 
 	slot := nextSlot(t, h, "s1")
 
-	first, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", slot)
-	must(t, "scheduled", err)
-
-	// A second instance fires the same slot.
-	second, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", slot.In(time.FixedZone("x", otherZoneOffset)))
-	must(t, "scheduled again", err)
-
-	if first == "" || first != second || len(rec.Jobs()) != 1 {
-		t.Errorf("jobs %q and %q, %d distinct, want one job", first, second, len(rec.Jobs()))
+	// A schedule trigger has no run-as principal, and no start falls back to
+	// a principal that the server makes. So each due slot, also when a second
+	// instance fires it, is a refusal with its own audit entry.
+	for i, s := range []time.Time{slot, slot.In(time.FixedZone("x", otherZoneOffset)), slot.Add(oneDay)} {
+		id, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", s)
+		wantErr(t, "scheduled", err, trigger.ErrRunAs)
+		wantErr(t, "scheduled is a denial", err, identity.ErrDenied)
+		if id != "" {
+			t.Errorf("slot %d started job %q", i, id)
+		}
 	}
 
-	next, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", slot.Add(oneDay))
-	must(t, "next slot", err)
-
-	if next == first || len(rec.Jobs()) != twoFollowers {
-		t.Errorf("the next slot did not start a new job: %q, %q", next, first)
+	if len(rec.Starts()) != 0 {
+		t.Fatalf("a schedule start reached the starter: %+v", rec.Starts())
 	}
 
-	s := rec.Starts()[0]
-	if s.Unit != a || s.Req.Trigger != "s1" || s.Req.Kind != trigger.KindSchedule ||
-		s.Req.IdempotencyKey != trigger.ScheduleKey("s1", slot) || !strings.Contains(s.Req.Reason, "s1") {
-		t.Errorf("start = %+v", s)
+	entries := h.Doubles.Refusals(acme)
+	if len(entries) != three {
+		t.Fatalf("got %d refusals, want %d", len(entries), three)
+	}
+	for i := range entries {
+		checkScheduleRefusal(t, entries[i], "s1")
 	}
 }
 
@@ -398,9 +397,9 @@ func caseStartRefused(t *testing.T, h Harness, rec *Recorder) {
 	for _, refusal := range []error{job.ErrFrozen, job.ErrPolicyDenied, job.ErrUnsupported} {
 		rec.FailFor(a, refusal)
 
-		_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
+		_, err := h.Dispatcher.Manual(t.Context(), ActorOf("user:grace"), manual("s1", at(manualMinute)))
 		if !errors.Is(err, refusal) {
-			t.Errorf("Scheduled = %v, want %v", err, refusal)
+			t.Errorf("Manual = %v, want %v", err, refusal)
 		}
 	}
 
@@ -418,7 +417,7 @@ func caseStartActor(t *testing.T, h Harness, rec *Recorder) {
 	putAll(t, h, fence, scheduleTrigger("s1", a), followsTrigger("f1", b, a), reviewTrigger("r1", a))
 
 	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
-	must(t, "scheduled", err)
+	wantErr(t, "scheduled", err, trigger.ErrRunAs)
 
 	_, err = h.Dispatcher.Upstream(t.Context(), trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)})
 	must(t, "upstream", err)
@@ -428,38 +427,28 @@ func caseStartActor(t *testing.T, h Harness, rec *Recorder) {
 	_, err = h.Dispatcher.Manual(t.Context(), caller, manual("r1", at(manualMinute)))
 	must(t, "manual", err)
 
+	// The schedule refusal has no actor. The follows refusal names the
+	// run-as service principal of the trigger.
 	entries := h.Doubles.Refusals(acme)
-	if len(entries) != 1 || entries[0].Subject != followsSubject {
+	if len(entries) != 2 || entries[0].Subject != "system" || entries[1].Subject != followsSubject {
 		t.Fatal("wrong automatic actor")
 	}
-	service := identity.NamespaceServiceSubject(acme)
-	want := []struct {
-		actor  string
-		source job.SourceKind
-	}{
-		{service, job.SourceSchedule},
-		{"user:grace", ""},
-	}
-
+	// Only the manual fire starts a plan, as its caller.
 	starts := rec.Starts()
-	if len(starts) != len(want) {
-		t.Fatalf("starts = %+v, want %d", starts, len(want))
+	if len(starts) != 1 {
+		t.Fatalf("starts = %+v, want one", starts)
 	}
 
-	for i := range starts {
-		s := &starts[i]
-		p := s.Actor.Principal
+	s := &starts[0]
+	p := s.Actor.Principal
 
-		if p.Subject != want[i].actor || s.Req.Source != want[i].source || s.Req.Saver != ada {
-			t.Errorf("start %d = actor %q, source %q, saver %q; want actor %q, source %q, saver %q",
-				i, p.Subject, s.Req.Source, s.Req.Saver, want[i].actor, want[i].source, ada)
-		}
+	if p.Subject != "user:grace" || s.Req.Source != "" || s.Req.Saver != ada {
+		t.Errorf("start = actor %q, source %q, saver %q; want actor user:grace, no source, saver %q",
+			p.Subject, s.Req.Source, s.Req.Saver, ada)
+	}
 
-		isService := p.IsNamespaceService()
-		if isService != (want[i].actor == service) || p.Admin {
-			t.Errorf("start %d: service principal %v, admin %v; want service %v and no admin flag",
-				i, isService, p.Admin, want[i].actor == service)
-		}
+	if p.Kind == identity.KindService || p.Admin {
+		t.Errorf("start: kind %q, admin %v; want the caller and no admin flag", p.Kind, p.Admin)
 	}
 }
 
@@ -472,7 +461,7 @@ func caseStartLocation(t *testing.T, h Harness, rec *Recorder) {
 	putAll(t, h, fence, scheduleTrigger("s1", a), followsTrigger("f1", b, a))
 
 	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
-	must(t, "scheduled", err)
+	wantErr(t, "scheduled", err, trigger.ErrRunAs)
 
 	_, err = h.Dispatcher.Upstream(t.Context(), trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)})
 	must(t, "upstream", err)
@@ -484,21 +473,14 @@ func caseStartLocation(t *testing.T, h Harness, rec *Recorder) {
 	_, err = h.Dispatcher.Manual(t.Context(), ActorOf("user:grace"), req)
 	must(t, "manual", err)
 
+	// Only the manual fire starts a plan, and it keeps its location.
 	starts := rec.Starts()
-	const wantStarts = 2 // The schedule and the manual fire.
-	if len(starts) != wantStarts {
-		t.Fatalf("starts = %+v, want two", starts)
+	if len(starts) != 1 {
+		t.Fatalf("starts = %+v, want one", starts)
 	}
 
-	for i := range starts {
-		want := noLocation()
-		if i == len(starts)-1 {
-			want = loc
-		}
-
-		if starts[i].Req.Location != want {
-			t.Errorf("start %d has the location %+v, want %+v", i, starts[i].Req.Location, want)
-		}
+	if starts[0].Req.Location != loc {
+		t.Errorf("start has the location %+v, want %+v", starts[0].Req.Location, loc)
 	}
 }
 
@@ -512,13 +494,9 @@ func caseSaverRevoked(t *testing.T, h Harness, rec *Recorder) {
 
 	h.Doubles.RevokeSaver(ada)
 
-	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
-	wantErr(t, "scheduled", err, trigger.ErrSaverDenied)
-	wantErr(t, "scheduled is a denial", err, identity.ErrDenied)
-
 	caller := ActorOf("user:grace")
 
-	_, err = h.Dispatcher.Manual(t.Context(), caller, manual("s1", at(manualMinute)))
+	_, err := h.Dispatcher.Manual(t.Context(), caller, manual("s1", at(manualMinute)))
 	wantErr(t, "manual", err, trigger.ErrSaverDenied)
 
 	out, err := h.Dispatcher.Upstream(t.Context(), trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)})
@@ -535,11 +513,11 @@ func caseSaverRevoked(t *testing.T, h Harness, rec *Recorder) {
 	}
 
 	refusals := h.Doubles.Refusals(acme)
-	if len(refusals) != three {
-		t.Fatalf("audit entries of refusals = %d, want %d", len(refusals), three)
+	subjects := []string{"user:grace", followsSubject}
+	if len(refusals) != len(subjects) {
+		t.Fatalf("audit entries of refusals = %d, want %d", len(refusals), len(subjects))
 	}
 
-	subjects := []string{identity.NamespaceServiceSubject(acme), "user:grace", followsSubject}
 	for i := range refusals {
 		e := &refusals[i]
 		changes := map[string]string{}
@@ -564,8 +542,8 @@ func caseSaverRevoked(t *testing.T, h Harness, rec *Recorder) {
 	// The check reads the access of the saver at each start.
 	h.Doubles.RestoreSaver(ada)
 
-	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1").Add(oneDay))
-	must(t, "scheduled after the access came back", err)
+	_, err = h.Dispatcher.Manual(t.Context(), caller, manual("s1", at(manualMinute+1)))
+	must(t, "manual after the access came back", err)
 }
 
 func caseSaverReplaced(t *testing.T, h Harness, rec *Recorder) {
@@ -582,13 +560,15 @@ func caseSaverReplaced(t *testing.T, h Harness, rec *Recorder) {
 
 	h.Doubles.RevokeSaver(ada)
 
-	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
-	must(t, "scheduled with the first saver revoked", err)
+	caller := ActorOf("user:ada")
+
+	_, err := h.Dispatcher.Manual(t.Context(), caller, manual("s1", at(manualMinute)))
+	must(t, "manual with the first saver revoked", err)
 
 	h.Doubles.RevokeSaver(grace)
 
-	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1").Add(oneDay))
-	wantErr(t, "scheduled with the last saver revoked", err, trigger.ErrSaverDenied)
+	_, err = h.Dispatcher.Manual(t.Context(), caller, manual("s1", at(manualMinute+1)))
+	wantErr(t, "manual with the last saver revoked", err, trigger.ErrSaverDenied)
 
 	if got := rec.Jobs(); len(got) != 1 {
 		t.Errorf("started %d jobs, want 1", len(got))
@@ -720,13 +700,12 @@ func caseManualRequest(t *testing.T, h Harness, rec *Recorder) {
 		t.Fatalf("starts = %+v, want one start with the request %+v", starts, req.Request)
 	}
 
-	// A start that no person makes carries no request.
+	// A start that no person makes does not reach the starter.
 	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
-	must(t, "scheduled", err)
+	wantErr(t, "scheduled", err, trigger.ErrRunAs)
 
-	starts = rec.Starts()
-	if got := starts[len(starts)-1].Req.Request; got != (trigger.RequestInfo{Channel: "", SourceIP: "", UserAgent: "", RequestID: ""}) {
-		t.Errorf("request of a scheduled start = %+v, want none", got)
+	if got := len(rec.Starts()); got != 1 {
+		t.Errorf("starts = %d, want only the manual fire", got)
 	}
 }
 
@@ -741,10 +720,7 @@ func caseSaverReused(t *testing.T, h Harness, rec *Recorder) {
 	// The principal ada is deleted, and a new principal takes the subject.
 	h.Doubles.ReuseSubject(ada)
 
-	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
-	wantErr(t, "scheduled with a reused subject", err, trigger.ErrSaverDenied)
-
-	_, err = h.Dispatcher.Manual(t.Context(), ActorOf(ada), manual("s1", at(manualMinute)))
+	_, err := h.Dispatcher.Manual(t.Context(), ActorOf(ada), manual("s1", at(manualMinute)))
 	wantErr(t, "manual with a reused subject", err, trigger.ErrSaverDenied)
 
 	if got := rec.Jobs(); len(got) != 0 {
