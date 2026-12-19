@@ -162,7 +162,7 @@ func checkPrincipalGrants(ctx context.Context, t *testing.T, env *e2e.Env, f *de
 	status, body, err := env.ServerAPIStatus(
 		ctx,
 		http.MethodGet,
-		"/api/server/principals/"+f.deploy.ID+"/access-review",
+		"/api/dustpan/v1/principals/"+f.deploy.ID+"/access-review",
 		"",
 	)
 	if err != nil || status != http.StatusOK {
