@@ -22,8 +22,9 @@ func TestInstanceNameReplacesTheRowOfAnEarlierStart(t *testing.T) {
 
 	st, blobs, authn := requireServerPorts(t)
 
+	// A fixed start time in the past: the row of this start must be later.
 	crashed := installation.Instance{
-		StartedAt: time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond), ID: "server-a", BinaryVersion: "v0.2.0",
+		StartedAt: time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC), ID: "server-a", BinaryVersion: "v0.2.0",
 	}
 	if err := st.RegisterInstance(t.Context(), crashed); err != nil {
 		t.Fatalf("write the row of the crashed start: %v", err)
