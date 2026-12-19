@@ -105,6 +105,21 @@ func runPasskeysOnStore(t *testing.T, env *e2e.Env) {
 	c.send(t, http.MethodDelete, "/api/dustpan/v1/me/passkeys/"+key.ID, "", asAdmin()).
 		want(t, "remove with a token", http.StatusForbidden, "mfa.fresh-step-required")
 
+	// A password alone is no fresh step for a person with a passkey: the
+	// removal from the password session names the passkey sign-in.
+	refused := c.send(t, http.MethodDelete, "/api/dustpan/v1/me/passkeys/"+key.ID, "", asBrowser(alice.csrf))
+	refused.want(t, "remove from the password session", http.StatusForbidden, "mfa.fresh-step-required")
+
+	if !strings.Contains(refused.body, `"reauthenticate":"/api/dustpan/v1/sign-in/passkey/begin"`) {
+		t.Fatalf("refusal = %s, want the path of the passkey sign-in", refused.body)
+	}
+
+	p := passkeySignInClient{localClient: c, auth: authenticator, cred: cred}
+	p.finish(t, p.finishBody(t, webauthntest.For(p.begin(t)), "")).
+		want(t, "sign in with the passkey", http.StatusNoContent, "")
+
+	alice.csrf = c.readSession(t, alice.subject)
+
 	c.send(t, http.MethodDelete, "/api/dustpan/v1/me/passkeys/"+key.ID, "", asBrowser(alice.csrf)).
 		want(t, "remove", http.StatusNoContent, "")
 
@@ -224,8 +239,11 @@ func addPasskey(
 		t.Fatalf("passkey = %s (%v), want a passkey named e2e-key", finished.body, err)
 	}
 
+	// The person now has a passkey, so the password alone of this session is
+	// no fresh step any more: the same response again is refused before the
+	// ceremony check.
 	c.send(t, http.MethodPost, "/api/dustpan/v1/me/passkeys/register/finish", string(body), asBrowser(person.csrf)).
-		want(t, "finish the same response again", http.StatusBadRequest, "mfa.ceremony-not-open")
+		want(t, "finish the same response again", http.StatusForbidden, "mfa.fresh-step-required")
 
 	return key
 }
@@ -233,6 +251,7 @@ func addPasskey(
 // signedInPerson is a person with a console session in the cookie jar.
 type signedInPerson struct {
 	principal string
+	subject   string
 	csrf      string
 }
 
@@ -263,5 +282,5 @@ func signInAlice(t *testing.T, c localClient) signedInPerson {
 		`{"userName":"alice","password":"`+e2ePassword+`"}`, asBrowser("")).
 		want(t, "sign in", http.StatusNoContent, "")
 
-	return signedInPerson{principal: user.PrincipalID, csrf: c.readSession(t, user.Subject)}
+	return signedInPerson{principal: user.PrincipalID, subject: user.Subject, csrf: c.readSession(t, user.Subject)}
 }
