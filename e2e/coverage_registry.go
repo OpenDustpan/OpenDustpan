@@ -220,7 +220,8 @@ func registryModuleProtocolEntries() []AllowEntry {
 }
 
 // registryPluginAllowEntries covers the routes of the private Pulumi plugin
-// registry. No CLI calls them: the steps of TestPulumiPlugin call each of them
+// registry, and the signed plugin download. No CLI calls the first two: the
+// steps of TestPulumiPlugin call each of them
 // over HTTP with a personal access token, and check the stored archive bytes.
 func registryPluginAllowEntries() []AllowEntry {
 	const (
@@ -232,6 +233,13 @@ func registryPluginAllowEntries() []AllowEntry {
 	return []AllowEntry{
 		{Method: http.MethodPut, Path: base + "/{name}/versions/{version}", CoveringTest: test, Reason: why},
 		{Method: http.MethodGet, Path: base + "/{file}", CoveringTest: test, Reason: why},
+		{
+			Method: http.MethodGet, Path: "/api/dustpan/v1/plugin-downloads/{token}/{file}",
+			CoveringTest: "TestPulumiPluginSignedURL",
+			Reason: "The real Pulumi CLI calls it in TestPulumiPluginSignedURL, with the User-Agent of the Go HTTP " +
+				"client, which the coverage check counts as a request of the harness. The step checks the 200 " +
+				"answer and the installed plugin.",
+		},
 	}
 }
 
