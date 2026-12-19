@@ -1653,6 +1653,7 @@ const pkg/principal.AuditActionClaimAdd untyped string = "group-claim:add-member
 const pkg/principal.AuditActionClaimNoMapping untyped string = "group-claim:no-mapping"
 const pkg/principal.AuditActionClaimRefuse untyped string = "group-claim:refuse-member"
 const pkg/principal.AuditActionClaimRemove untyped string = "group-claim:remove-member"
+const pkg/principal.AuditActionClaimSuspend untyped string = "group-claim:suspend-member"
 const pkg/principal.AuditActionClaimUnmapped untyped string = "group-claim:unmapped-values"
 const pkg/principal.AuditActionMappingDelete untyped string = "group-mapping:delete"
 const pkg/principal.AuditActionMappingPut untyped string = "group-mapping:put"
