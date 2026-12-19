@@ -10,6 +10,7 @@ import (
 	"time"
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -21,8 +22,23 @@ import (
 )
 
 // sessionOf starts a console session of the person "prn-<subject>" that
-// signed in at authTime, and returns its cookie and CSRF value.
+// signed in at authTime at the identity provider "corp", and returns its
+// cookie and CSRF value.
 func (f accessFixture) sessionOf(t *testing.T, subject string, authTime time.Time) (*http.Cookie, string) {
+	t.Helper()
+
+	cookie, csrf, _ := f.sessionWith(t, subject, "corp", authTime, sessionauth.SignInSSO)
+
+	return cookie, csrf
+}
+
+// sessionWith starts a console session of the person "prn-<subject>" that
+// signed in at authTime at provider with the method how, keeps its access
+// cookie in the jar of the test handler, and returns its cookie, its CSRF
+// value and the session.
+func (f accessFixture) sessionWith(
+	t *testing.T, subject, provider string, authTime time.Time, how sessionauth.SignInMethod,
+) (*http.Cookie, string, session.Session) {
 	t.Helper()
 
 	at := f.sessions.Now()
@@ -35,13 +51,17 @@ func (f accessFixture) sessionOf(t *testing.T, subject string, authTime time.Tim
 		Origin: nil,
 	}
 
-	_, secret, err := f.sessions.Start(t.Context(), entry, session.Start{
-		AuthTime: authTime, PrincipalID: "prn-" + subject, Provider: "corp", SourceIP: "192.0.2.1",
+	sess, secret, err := f.sessions.Start(t.Context(), entry, session.Start{
+		AuthTime: authTime, PrincipalID: "prn-" + subject, Provider: provider, SourceIP: "192.0.2.1",
 		UserAgent: "test", Generation: 0, Stored: false, Alert: nil,
 	})
 	if err != nil {
 		t.Fatalf("start the session of %s: %v", subject, err)
 	}
+
+	// The sign-in seals its fresh fact in the access cookie, as a real
+	// sign-in does.
+	f.handler.seal(t, &sess, secret.Reveal(), how)
 
 	//nolint:gosec // G124: a request cookie of a test.
 	cookie := &http.Cookie{
@@ -49,7 +69,7 @@ func (f accessFixture) sessionOf(t *testing.T, subject string, authTime time.Tim
 		Value: secret.Reveal(),
 	}
 
-	return cookie, session.CSRFValue(secret)
+	return cookie, session.CSRFValue(secret), sess
 }
 
 // adminSeeded holds the stores in which the person "admin" exists.
@@ -203,7 +223,7 @@ func (s storeSessions) signIn() *apiserver.SignIn {
 		Admin:               nil,
 		PasswordProviders:   nil,
 		Origins:             []string{signInBase},
-		Providers:           nil,
+		Providers:           corpProviders(),
 		PasswordLimiter:     nil,
 		Passkeys:            nil,
 		PasskeySignIn:       nil,
@@ -214,7 +234,7 @@ func (s storeSessions) signIn() *apiserver.SignIn {
 
 // start adds the cookie and the CSRF value of a new session of "tester" to
 // req. The sign-in is age old.
-func (s storeSessions) start(t *testing.T, req *http.Request, age time.Duration) {
+func (s storeSessions) start(t *testing.T, req *http.Request, age time.Duration) (session.Session, string) {
 	t.Helper()
 
 	s.seedTester(t)
@@ -229,7 +249,7 @@ func (s storeSessions) start(t *testing.T, req *http.Request, age time.Duration)
 		Origin: nil,
 	}
 
-	_, secret, err := s.svc.Start(t.Context(), entry, session.Start{
+	sess, secret, err := s.svc.Start(t.Context(), entry, session.Start{
 		AuthTime: at.Add(-age), PrincipalID: "prn-tester", Provider: "corp", SourceIP: "192.0.2.1",
 		UserAgent: "test", Generation: 0, Stored: false, Alert: nil,
 	})
@@ -242,6 +262,8 @@ func (s storeSessions) start(t *testing.T, req *http.Request, age time.Duration)
 	req.AddCookie(cookie)
 	req.Header.Set(apiserver.CSRFHeader, session.CSRFValue(secret))
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
+
+	return sess, secret.Reveal()
 }
 
 // handlerSessions maps a Handler of a test to the sessions of its store.
@@ -280,5 +302,9 @@ func startSession(t *testing.T, h testHandler, req *http.Request, age time.Durat
 		t.Fatalf("the sessions of the handler have the type %T", s)
 	}
 
-	sessions.start(t, req, age)
+	sess, secret := sessions.start(t, req, age)
+
+	// The sign-in at the identity provider "corp" seals its fresh fact in the
+	// access cookie, as the callback of a real sign-in does.
+	h.seal(t, &sess, secret, sessionauth.SignInSSO)
 }

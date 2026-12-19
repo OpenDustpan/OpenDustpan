@@ -19,6 +19,7 @@ func coverageTriggerRoutes(tb testing.TB, namespaces *namespace.Service) []Route
 	tb.Helper()
 
 	manager, err := trigger.NewManager(trigger.ManagerConfig{
+		Records: nil, Tokens: nil,
 		Store: struct{ trigger.Store }{nil}, Dispatcher: struct{ trigger.Dispatcher }{nil},
 		Authorizer: coverageAuthorizer{}, Savers: struct{ trigger.SaverCheck }{nil},
 		Units: struct{ trigger.Units }{nil}, Fences: struct{ trigger.Fences }{nil},

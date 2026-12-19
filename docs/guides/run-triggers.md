@@ -85,11 +85,16 @@ API gives. The body is one JSON object:
 | `kind` | `follows`, `schedule` or `review-request-push` |
 | `frequency` | For `schedule` only. Either `preset` (`hourly`, `every-6-hours`, `daily` or `weekly`) or `cron`, a custom expression of 5 fields in UTC. A custom expression cannot start a plan more than once an hour. |
 | `source` | For `follows` only. `id`: the stable ID of the source, which must be in the same namespace. |
+| `runAsPrincipal` | Optional for `follows` only. The stable ID of an enabled service principal in the same namespace. You must have permission to issue a token for it. |
 | `enabled` | Optional. The default is `true`. A trigger that is off keeps its rule and starts nothing. |
 
 A field that is not in the table fails the request with 400. A trigger belongs
 to one unit and one kind. `PUT .../triggers/{trigger_id}` replaces the rule, and
 it cannot move the trigger to another stack or workspace or change its kind.
+
+If a trigger has a service principal, supply its ID or another permitted ID
+on each replacement. The server checks your permission again. The selection
+does not enable automatic starts. A manual fire uses your identity.
 
 The answer is 201 with the trigger and a `Location` header. A trigger has an ID
 that starts with `trg-`. A schedule answer has `frequency.expression`: the
