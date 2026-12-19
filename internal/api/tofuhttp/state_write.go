@@ -93,7 +93,7 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 		return
 	}
 
-	body, expect, ok := h.writeBody(ctx, w, c, writeTarget{obj: obj, ws: ws}, lease)
+	body, expect, ok := h.writeBody(ctx, w, c, &writeTarget{obj: obj, ws: ws}, lease)
 	if !ok {
 		return
 	}
@@ -123,7 +123,7 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 // at a lock, so the gates run here, before the transaction. The read of the
 // body for the gates charges lease, as the stream of the write does.
 func (h *Handler) writeBody(
-	ctx context.Context, w http.ResponseWriter, c call, target writeTarget, lease *bodygate.Lease,
+	ctx context.Context, w http.ResponseWriter, c call, target *writeTarget, lease *bodygate.Lease,
 ) (io.Reader, *workspace.StateVersionID, bool) {
 	r := c.request
 	obj, ws := target.obj, target.ws
