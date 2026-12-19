@@ -448,7 +448,7 @@ func checkTempAdminAudit(t *testing.T, st *sqlite.Store) {
 			if e.SourceIP == "" || e.RequestID == "" {
 				t.Fatalf("sign-in entry = %+v, want the client address and the request ID", e)
 			}
-		case tempadmin.SweepSubject:
+		case "housekeeping:temp-admin-expiry":
 			expiries++
 		default:
 		}

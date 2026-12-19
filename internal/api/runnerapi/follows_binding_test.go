@@ -54,6 +54,7 @@ func (p *followsPlan) manager(t *testing.T, auth identity.Authorizer, check trig
 	}
 	m, err := trigger.NewManager(
 		trigger.ManagerConfig{
+			Pools:   nil,
 			Records: p, Tokens: svc,
 			Fences:     p,
 			Dispatcher: p.dispatch,

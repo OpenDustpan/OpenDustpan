@@ -200,16 +200,11 @@ func TestIPAllowlistLeaseTokenBeforeGate(t *testing.T) {
 		t.Fatalf("bad token with a list answers %d, want %d: %s", withListStatus, http.StatusUnauthorized, withListBody)
 	}
 
-	deleteReq := ipAPIRequest{
-		method: http.MethodDelete,
-		path:   "/api/server/namespaces/acme/ip-allowlist",
-		remote: inside,
-		body:   "",
-	}
-
-	deleteStatus, deleteBody := serveIPAllowAPI(t, srv, deleteReq)
-	if deleteStatus != http.StatusNoContent {
-		t.Fatalf("DELETE list answers %d, want %d: %s", deleteStatus, http.StatusNoContent, deleteBody)
+	deleteStatus, deleteBody := patchNamespaceList(t, srv, namespaceListPatch{
+		ns: "acme", token: adminToken, remote: inside, list: "",
+	})
+	if deleteStatus != http.StatusOK {
+		t.Fatalf("delete the list answers %d, want %d: %s", deleteStatus, http.StatusOK, deleteBody)
 	}
 
 	withoutListStatus, withoutListBody := renewCall(outside, bad)
