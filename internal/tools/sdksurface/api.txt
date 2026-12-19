@@ -1314,6 +1314,12 @@ const pkg/launcher/proxy.ReasonUpstreamFailed pkg/launcher/proxy.Reason = "upstr
 const pkg/launcher/run.DefaultChunkSize untyped int = 262144
 const pkg/launcher/run.DefaultFlushEvery time.Duration = 2000000000
 const pkg/launcher/run.DefaultRetry time.Duration = 1000000000
+const pkg/launcher/run.HandoffCredentials untyped string = "credentials"
+const pkg/launcher/run.HandoffKeyBytes untyped int = 32
+const pkg/launcher/run.HandoffReadTimeout time.Duration = 5000000000
+const pkg/launcher/run.HandoffSandbox untyped string = "sandbox"
+const pkg/launcher/run.MaxHandoffLine untyped int = 128
+const pkg/launcher/run.SocketHandoff untyped string = "handoff.sock"
 const pkg/launcher/stepchild.HelperSocket untyped string = "helper.sock"
 const pkg/launcher/stepchild.MaxFileName untyped int = 63
 const pkg/launcher/stepchild.MaxRun time.Duration = 5000000000
@@ -2042,6 +2048,7 @@ const pkg/runner/protocol.HeaderPackSHA256 untyped string = "Dustpan-Pack-SHA256
 const pkg/runner/protocol.HeaderProof untyped string = "Dustpan-Proof"
 const pkg/runner/protocol.HeaderRelease untyped string = "Dustpan-Release"
 const pkg/runner/protocol.HelperDeniedDeadline pkg/runner/protocol.HelperDeniedReason = "deadline"
+const pkg/runner/protocol.HelperDeniedKey pkg/runner/protocol.HelperDeniedReason = "key"
 const pkg/runner/protocol.HelperDeniedLimit pkg/runner/protocol.HelperDeniedReason = "limit"
 const pkg/runner/protocol.HelperDeniedPeer pkg/runner/protocol.HelperDeniedReason = "peer"
 const pkg/runner/protocol.HelperDeniedPeerCred pkg/runner/protocol.HelperDeniedReason = "peercred"
@@ -2053,6 +2060,7 @@ const pkg/runner/protocol.HelperDeniedSharedName pkg/runner/protocol.HelperDenie
 const pkg/runner/protocol.HelperDeniedSharedNotRegular pkg/runner/protocol.HelperDeniedReason = "shared-not-regular"
 const pkg/runner/protocol.HelperDeniedSharedSymlink pkg/runner/protocol.HelperDeniedReason = "shared-symlink"
 const pkg/runner/protocol.HelperDeniedSharedTooLarge pkg/runner/protocol.HelperDeniedReason = "shared-too-large"
+const pkg/runner/protocol.HelperDeniedStep pkg/runner/protocol.HelperDeniedReason = "step"
 const pkg/runner/protocol.MaxBody untyped int = 4194304
 const pkg/runner/protocol.MaxHelperDenialCount untyped int = 2147483647
 const pkg/runner/protocol.MaxLogBytesPerPhase untyped int = 1073741824
@@ -8167,6 +8175,7 @@ var pkg/launcher/proxy.ErrGuardRefused error
 var pkg/launcher/proxy.ErrRecordsLost error
 var pkg/launcher/proxy.ErrResolveFailed error
 var pkg/launcher/proxy.ErrServe error
+var pkg/launcher/run.ErrHandoffSandbox error
 var pkg/launcher/run.ErrHelperSocket error
 var pkg/launcher/run.ErrStepChild error
 var pkg/launcher/run.ErrStepCredential error
