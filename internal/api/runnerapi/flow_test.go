@@ -320,6 +320,8 @@ type applyJobs struct {
 	*sessionJobs
 
 	unit identity.Object
+	// operation is the operation of the claim, which applyClaimer sets.
+	operation atomic.Pointer[string]
 }
 
 func (f *applyJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
@@ -329,11 +331,19 @@ func (f *applyJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	}
 
 	j.Spec.Unit = f.unit
+	// The plan phase stored a plan, so the apply phase may run.
+	j.Phases[0].Plan = storedPlan()
 	j.Phases = append(j.Phases, job.Phase{
 		Kind: job.PhaseApply, Operation: string(id), Claims: 1, Executor: "", Steps: nil, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 		Refusals: 0,
 	})
+
+	if op := f.operation.Load(); op != nil {
+		for i := range j.Phases {
+			j.Phases[i].Operation = *op
+		}
+	}
 
 	return j, nil
 }
@@ -343,6 +353,7 @@ type applyClaimer struct {
 	*sessionClaimer
 
 	jobID string
+	jobs  *applyJobs
 }
 
 func (c *applyClaimer) Claim(ctx context.Context, req job.ClaimRequest) (job.Assignment, error) {
@@ -352,6 +363,11 @@ func (c *applyClaimer) Claim(ctx context.Context, req job.ClaimRequest) (job.Ass
 	}
 
 	a.Claim.Job, a.Claim.Phase = job.ID(c.jobID), 1
+
+	if c.jobs != nil {
+		op := string(a.Claim.Claim.Operation)
+		c.jobs.operation.Store(&op)
+	}
 
 	return a, nil
 }
@@ -370,13 +386,13 @@ func newApplyEnv(t *testing.T, w *claimWorld, jobID string) *sessionEnv {
 func newAuditedApplyEnv(t *testing.T, w *claimWorld, jobID string, log audit.Store) *sessionEnv {
 	t.Helper()
 
-	jobs := &applyJobs{sessionJobs: newSessionJobs(), unit: w.unit}
+	jobs := &applyJobs{sessionJobs: newSessionJobs(), unit: w.unit, operation: atomic.Pointer[string]{}}
 	logs := &syncBuffer{mu: sync.Mutex{}, buf: bytes.Buffer{}}
 	base := &sessionClaimer{opsClaimer: nil, finished: atomic.Int64{}, outcome: atomic.Pointer[job.Outcome]{}}
 
 	e := newEnvServing(t, openSQLite, func(s stores, o *serveOptions) {
 		base.opsClaimer = &opsClaimer{ops: s.operations, released: atomic.Int64{}, mu: sync.Mutex{}, reasons: nil}
-		o.claimer, o.recorder, o.jobs = &applyClaimer{sessionClaimer: base, jobID: jobID}, jobs, jobs
+		o.claimer, o.recorder, o.jobs = &applyClaimer{sessionClaimer: base, jobID: jobID, jobs: jobs}, jobs, jobs
 		o.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		o.mutate = func(cfg *runnerapi.Config) {
 			cfg.Claims = w.registry

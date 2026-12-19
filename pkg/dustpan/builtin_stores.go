@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/drift"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/forge"
@@ -406,12 +407,21 @@ type builtinPortSource interface {
 // claimer counts only when the server has metrics to record it on. A method
 // value of a nil pointer is a func that is not nil, so the check is on the
 // metrics, not on the func.
-func claimerOptions(cfg *settings) []job.ClaimerOption {
+func claimerOptions(cfg *settings, st any) []job.ClaimerOption {
 	opts := []job.ClaimerOption{
 		job.WithClaimerLogger(cfg.logger), job.WithClaimObserver(claimPollSkips(cfg.observed)),
 	}
 	if cfg.observed != nil {
 		opts = append(opts, job.WithPollSkipCounter(cfg.observed.AddRunnerPollSkippedJobs))
+	}
+
+	// A claim that gives a phase back on a read error writes a denied entry
+	// through the denial limiter. The built-in stores keep the installation
+	// scope; a store that does not leaves the give-back without an entry.
+	// The counter is the one of the server, so the flush at shutdown writes
+	// its counts.
+	if server, ok := st.(audit.ServerStore); ok && cfg.giveBackCounter != nil {
+		opts = append(opts, job.WithGiveBackAudit(server, cfg.giveBackCounter.Count, cfg.giveBackCounter.Drain))
 	}
 
 	return opts
@@ -431,7 +441,7 @@ func sharedStoreOptions(cfg *settings, st builtinStore, jobs job.Store, limits t
 		WithIPAllowlistStore(st),
 		WithJobStore(jobs),
 		WithJobClaimer(func(g job.GateGuard) job.Claimer {
-			return job.NewClaimer(jobs, st.DurableOperationsPort(), st, g, claimerOptions(cfg)...)
+			return job.NewClaimer(jobs, st.DurableOperationsPort(), st, g, claimerOptions(cfg, st)...)
 		}),
 		WithTriggerStore(st.Triggers(), limits),
 		WithSavedViewStore(st.SavedViews()),

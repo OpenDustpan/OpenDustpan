@@ -27,6 +27,8 @@
 ## 3. User path
 
 - [ ] 3.1 Add e2e step with real OpenTofu in NEW file e2e/concurrent_applies_merge_test.go, in which the job token of each runner job is the credential at create (`POST /api/v2/workspaces/{id}/state-versions`, Authorization header) and the capability in the upload URL is the credential at the PUT (`PUT /api/v2/state-uploads/{id}/{token}`, no Authorization header, as the real CLI sends it). Edit the file e2e/coverage_tfe.go too, because the route coverage gate lists every route of the server (an allow entry for each route that this change makes reachable with a job token, covered by this step). Check: E2E step shows two overlapping apply periods in a fake cloud provider log, final state with both changes, and two new state versions.
+  - TestClaimMergeHistoryOpenTofu overlaps two local OpenTofu applies. The harness uses tokens from two plan jobs. It registers claims, advances the second serial and publishes both results. With OpenTofu 1.12.12 and SQLite, the second create returns 422 if the harness sends the unchanged serial. The test checks the requests at the server and reads both versions after the second commit. The route table has no new route. Keep the coverage gate unchanged.
+  - [ ] Prove that the runner or OpenTofu itself publishes both results with job credentials at create and only the capability at upload, without the harness adjusting the serial.
 - [x] 3.2 Write docs page for merge behavior and strict cases in NEW file docs/guides/concurrent-applies-merge.md. Check: `make docs-lint` passes.
 
 ## 4. Definition of done
