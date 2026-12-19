@@ -96,7 +96,7 @@ and --allow-insecure-database (DUSTPAN_ALLOW_INSECURE_DATABASE).
 
 Set `sslmode=verify-full` in the database URL. For a private CA, add
 `sslrootcert=<file>`. The modes `verify-ca`, `require` and `disable` do not
-fall back, but they do not verify the server, so they need
+fall back, but they do not check the server certificate, so they need
 `--allow-insecure-database`.
 
 When the URL names two or more hosts that require TLS 1.3, the database
