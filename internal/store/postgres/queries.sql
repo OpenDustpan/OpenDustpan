@@ -5216,6 +5216,15 @@ VALUES (
 )
 ON CONFLICT (namespace_id, scope_kind, unit_id) DO NOTHING;
 
+-- name: ListUnitProxyRuleSets :many
+-- The proxy rule set of each unit of the namespace, in the order of the unit
+-- ID. The set of the namespace itself is not in the result.
+SELECT p.unit_id, p.document, p.digest, p.version, p.updated_at_ms
+FROM proxy_rule_sets AS p
+JOIN namespaces AS n ON n.id = p.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND p.scope_kind = 'unit'
+ORDER BY p.unit_id COLLATE "C";
+
 -- name: UpdateProxyRuleSet :execrows
 -- A row of another version than the one that the caller read is not written.
 UPDATE proxy_rule_sets
