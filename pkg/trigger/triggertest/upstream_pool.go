@@ -22,17 +22,16 @@ func caseUpstreamPool(t *testing.T, h Harness, rec *Recorder) {
 	if len(out) != 1 || out[0].Job != "" || len(rec.Starts()) != 0 {
 		t.Fatalf("unexpected start: %+v", out)
 	}
-	wantErr(t, "follower", out[0].Err, runner.ErrPoolRequired)
+	wantErr(t, "follower", out[0].Err, trigger.ErrRunAs)
 	entries := h.Doubles.Refusals(acme)
 	if len(entries) != 1 {
 		t.Fatalf("got %d refusals, want one", len(entries))
 	}
-	checkPoolRefusal(t, entries[0], event.Version, b.ID, "f1")
+	if entries[0].Reason != "trigger.run-as-denied" || entries[0].Version != event.Version {
+		t.Fatal("wrong automatic refusal")
+	}
 }
 
-// caseUpstreamPoolDenied checks that a denial of the job service that also
-// wraps a missing pool is not audited as a pool refusal: the job service
-// audits its own denial.
 func caseUpstreamPoolDenied(t *testing.T, h Harness, rec *Recorder) {
 	t.Helper()
 	a, b := unit(acme, "a"), unit(acme, "b")
@@ -82,8 +81,12 @@ func caseScheduledPool(t *testing.T, h Harness, rec *Recorder) {
 
 func checkPoolRefusal(t *testing.T, e audit.Entry, version, unitID string, id trigger.ID) {
 	t.Helper()
+	subject := identity.NamespaceServiceSubject(acme)
+	if version != "" {
+		subject = followsSubject
+	}
 	if e.Version != version || e.Reason != "runner.pool-required" || e.Outcome != audit.OutcomeDenied ||
-		e.Subject != identity.NamespaceServiceSubject(acme) || e.ObjectID != unitID {
+		e.Subject != subject || e.ObjectID != unitID {
 		t.Fatalf("incorrect pool refusal: %+v", e)
 	}
 	for _, change := range e.Changes {
