@@ -37,7 +37,22 @@ func settingsAllowEntries() []AllowEntry {
 		}
 	}
 
-	return entries
+	return append(entries, ipAllowlistViewAllowEntries()...)
+}
+
+// ipAllowlistViewAllowEntries returns the routes of the view of the IP
+// allowlist of a namespace. The steps of TestIPAllowlists set and read the
+// list of a namespace through the view.
+func ipAllowlistViewAllowEntries() []AllowEntry {
+	reason := "Console route: no CLI reads or changes the IP allowlist of a namespace. " +
+		"The harness steps call it with a session of the site administrator and check the answer."
+
+	const view = "/api/dustpan/v1/namespaces/{namespace}/settings/ip-allowlist"
+
+	return []AllowEntry{
+		{Method: http.MethodGet, Path: view, CoveringTest: "TestIPAllowlists", Reason: reason},
+		{Method: http.MethodPatch, Path: view, CoveringTest: "TestIPAllowlists", Reason: reason},
+	}
 }
 
 // AdminToken returns the token of the bootstrap administrator of the
