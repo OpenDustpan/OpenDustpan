@@ -1288,12 +1288,14 @@ func requestFlows() []requestFlow {
 		// that lists the persons, which adds 2 * reachSettingReadTrips. The
 		// test state of the accounts adds 1 read of the last sign-ins and one
 		// read of the setting of the test period (settingReadTrips).
-		{"break-glass list", 5 + 1 + 2*reachSettingReadTrips + settingReadTrips + allowlistSwitchReadTrips,
+		{
+			"break-glass list", 5 + 1 + 2*reachSettingReadTrips + settingReadTrips + allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.measure(func() {
 					h.call(http.MethodGet, "/api/dustpan/v1/break-glass/accounts", "", http.StatusOK)
 				})
-			}},
+			},
+		},
 		{"pulumi cancel", 36 + reachSettingReadTrips + 1, func(h *rtHarness) {
 			h.newStack()
 			run := h.startUpdate()
