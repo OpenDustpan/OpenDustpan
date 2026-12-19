@@ -419,7 +419,7 @@ func (s *Service) Complete(ctx context.Context, req *Request) (Result, error) {
 	// Step 5.
 	note, err := s.applyGroups(ctx, e, &req.Provider, a, p.ID)
 	if err != nil {
-		return none, err
+		return none, s.groupsFailed(ctx, req, a.Subject, err)
 	}
 
 	// Step 6.
@@ -737,6 +737,20 @@ func (s *Service) recordRemovalAlertFailure(
 // noGroupMapping is the note that an entry holds for an Assertion with
 // groups when no applier exists.
 const noGroupMapping = "not applied: no group mapping exists"
+
+// groupsFailed returns the error of a sign-in whose group values were not
+// applied. A provider with no membership source is a refused sign-in: it
+// writes the audit entry and returns the *RefusedError. Any other error is
+// returned as it is.
+func (s *Service) groupsFailed(ctx context.Context, req *Request, idpSubject string, err error) error {
+	if errors.Is(err, ErrNoMembershipSource) {
+		return s.refuse(ctx, req, &refusal{
+			reason: ReasonProviderKind, answer: AnswerFailed, idpSubject: idpSubject, cause: err,
+		})
+	}
+
+	return err
+}
 
 // checkProviderKind returns the reason for which the provider of the route
 // cannot complete a sign-in, or "" for a provider that can. Defense in depth:

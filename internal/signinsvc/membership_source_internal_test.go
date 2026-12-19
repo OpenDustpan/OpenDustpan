@@ -3,7 +3,10 @@ package signinsvc
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -85,5 +88,72 @@ func TestApplyGroupsRefusesAKindWithNoSource(t *testing.T) {
 			t.Errorf("applyGroups with kind %q = %v and %d calls, want ErrNoMembershipSource and no call",
 				kind, err, applier.calls)
 		}
+	}
+}
+
+// recordingAudit keeps each entry that the service writes.
+type recordingAudit struct {
+	entries []audit.Entry
+}
+
+func (r *recordingAudit) AppendServer(_ context.Context, e audit.Entry) (audit.Entry, error) {
+	r.entries = append(r.entries, e)
+
+	return e, nil
+}
+
+// fixedClock is a Sessions port that only tells the time.
+type fixedClock struct{}
+
+func (fixedClock) Start(context.Context, audit.Entry, session.Start) (session.Session, session.Secret, error) {
+	var (
+		none   session.Session
+		secret session.Secret
+	)
+
+	return none, secret, errNotUsed
+}
+
+func (fixedClock) Now() time.Time { return time.Date(2026, time.December, 19, 12, 0, 0, 0, time.UTC) }
+
+var (
+	errNotUsed      = errors.New("not used")
+	errApplierDown  = errors.New("applier down")
+	errNoSourceCase = fmt.Errorf("%w: kind %q of provider %q", ErrNoMembershipSource, "", "corp")
+)
+
+// TestGroupsFailedAuditsANoSourceRefusal gives the error handler of step 5 a
+// provider with no membership source, as if the check of the provider kind
+// and the check of applyGroups had failed to stop it. The sign-in is refused
+// with the reason of the provider kind, and the refusal has an audit entry.
+// Any other error passes through with no entry.
+func TestGroupsFailedAuditsANoSourceRefusal(t *testing.T) {
+	t.Parallel()
+
+	rec := &recordingAudit{entries: nil}
+
+	var cfg Config
+	cfg.Audit, cfg.Sessions, cfg.Logger = rec, fixedClock{}, slog.New(slog.DiscardHandler)
+
+	s := &Service{cfg: cfg}
+
+	var req Request
+	req.Provider = Provider{ID: "corp", Kind: "", AutoCreate: false, Stored: false}
+
+	err := s.groupsFailed(t.Context(), &req, "alice", errNoSourceCase)
+
+	refused, ok := errors.AsType[*RefusedError](err)
+	if !ok || refused.Reason != ReasonProviderKind || !errors.Is(err, ErrNoMembershipSource) {
+		t.Fatalf("groupsFailed = %v, want a refusal with the reason of the provider kind", err)
+	}
+
+	if len(rec.entries) != 1 || rec.entries[0].Outcome != audit.OutcomeFailure ||
+		rec.entries[0].Object != "sign-in-provider:corp" {
+		t.Fatalf("audit entries = %+v, want one failure entry of the provider", rec.entries)
+	}
+
+	if err := s.groupsFailed(t.Context(), &req, "alice", errApplierDown); !errors.Is(err, errApplierDown) ||
+		IsRefusal(err) || len(rec.entries) != 1 {
+		t.Fatalf("groupsFailed of another error = %v, want the error as it is and no entry", err)
 	}
 }
