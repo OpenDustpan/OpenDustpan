@@ -4267,6 +4267,7 @@ func pkg/dustpan.WithStackStore(s pkg/stack.Store) pkg/dustpan.Option
 func pkg/dustpan.WithStateStore(s pkg/workspace.StateStore) pkg/dustpan.Option
 func pkg/dustpan.WithStoreAllowWideFileMode() pkg/dustpan.StoreOption
 func pkg/dustpan.WithStoreBinaryVersion(version string) pkg/dustpan.StoreOption
+func pkg/dustpan.WithStoreInsecureTransport() pkg/dustpan.StoreOption
 func pkg/dustpan.WithStoreInstallationKind(kind pkg/installation.Kind) pkg/dustpan.StoreOption
 func pkg/dustpan.WithStoreLogger(logger *log/slog.Logger) pkg/dustpan.StoreOption
 func pkg/dustpan.WithStoreTLSPolicy(policy pkg/tlspolicy.Policy) pkg/dustpan.StoreOption
@@ -7890,6 +7891,8 @@ var pkg/dustpan.ErrStoreSchemaBeforeBaseline error
 var pkg/dustpan.ErrStoreSchemaDiverged error
 var pkg/dustpan.ErrStoreServerVersion error
 var pkg/dustpan.ErrStoreTransportFallback error
+var pkg/dustpan.ErrStoreTransportNotVerified error
+var pkg/dustpan.ErrStoreTransportUnknown error
 var pkg/dustpan.ErrUnknownComponent error
 var pkg/egress.ErrRange error
 var pkg/egress.ErrRangeTooWide error
