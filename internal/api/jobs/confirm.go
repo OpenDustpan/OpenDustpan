@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/refusal"
@@ -37,11 +36,6 @@ type confirmBody struct {
 // with the job after the verdict. The route wrapper allowed job:read. The job
 // service checks it again, the start action of the job, the state, the
 // requester, the fresh authentication and the plan.
-//
-// This handler does not set Actor.ConfirmAuth or Actor.AuthAt: no part of this
-// API knows the fresh step of the session yet. So the confirmation of a job
-// fails closed until the server sets them from the sign-in. A rejection needs
-// no step, but only the person who started the job may give it.
 func (h *Handler) confirmJob(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
 	ctx := r.Context()
 
@@ -77,7 +71,7 @@ func (h *Handler) confirmJob(w http.ResponseWriter, r *http.Request, p identity.
 	// Defense in depth: the job service refuses a verdict of another person
 	// too. This check stays so that a service with a wrong requester check
 	// cannot let a person stop the job of another person without job:cancel.
-	refused := refuseNotRequester(p, &t.job)
+	refused := h.refuseNotRequester(r, p, t)
 	if refused != nil {
 		h.recordConfirmRefusal(r, p, t, refused)
 		h.writeError(ctx, w, refused)
@@ -85,7 +79,18 @@ func (h *Handler) confirmJob(w http.ResponseWriter, r *http.Request, p identity.
 		return
 	}
 
-	actor := job.Actor{Principal: p, Agent: "", Mode: "", ConfirmAuth: "", AuthAt: time.Time{}}
+	// Defense in depth: the service checks the requester and freshness too.
+	// Pass only the step of the session that signed this request.
+	// A requester must give a fresh step even when destroy approvals need none.
+	const confirmationStep stepRequirement = true
+	actor := h.verdictActor(ctx, p, t, verdict, confirmationStep)
+	// Defense in depth: the service and store check the current principal.
+	// A new owner of the same subject cannot use this session to confirm.
+	if actor.ConfirmAuth.Valid() && !ownsStep(t) {
+		h.recordConfirmRefusal(r, p, t, job.ErrNotRequester)
+		h.writeError(ctx, w, job.ErrNotRequester)
+		return
+	}
 
 	j, err := h.starter.Confirm(ctx, actor, t.job.ID, verdict, bound)
 	if err != nil {
@@ -108,10 +113,25 @@ func (h *Handler) confirmJob(w http.ResponseWriter, r *http.Request, p identity.
 	h.answerStartedJob(ctx, w, http.StatusCreated, &j)
 }
 
-// refuseNotRequester returns job.ErrNotRequester when p did not start j. An empty
+func ownsStep(t *target) bool {
+	return t.proof != nil && t.job.StartedByID != "" && t.proof.owner == t.job.StartedByID
+}
+
+// refuseNotRequester returns job.ErrNotRequester when p did not start the job. An empty
 // starter matches no one, also a principal with an empty subject.
-func refuseNotRequester(p identity.Principal, j *job.Job) error {
-	if j.StartedBy == "" || p.Subject != j.StartedBy {
+func (h *Handler) refuseNotRequester(r *http.Request, p identity.Principal, t *target) error {
+	if h.principals == nil {
+		return job.ErrNotRequester
+	}
+	id, err := h.principals.IDOf(r.Context(), p.Subject)
+	if err != nil || (t.sessionOwner != nil && *t.sessionOwner != id) {
+		return job.ErrNotRequester
+	}
+	return matchRequester(p, id, &t.job)
+}
+
+func matchRequester(p identity.Principal, id string, j *job.Job) error {
+	if id == "" || id != j.StartedByID || j.StartedBy == "" || p.Subject != j.StartedBy {
 		return fmt.Errorf("%w: only the person who started the job can confirm or reject it", job.ErrNotRequester)
 	}
 
@@ -123,6 +143,9 @@ func refuseNotRequester(p identity.Principal, j *job.Job) error {
 // on the unit that the route found, whatever the error names.
 func (h *Handler) recordConfirmRefusal(r *http.Request, p identity.Principal, t *target, err error) {
 	reason, ok := approvalRefusalReason(err)
+	if errors.Is(err, job.ErrAuthStale) {
+		reason = "the confirmation needs a fresh authentication"
+	}
 	if errors.Is(err, job.ErrNotRequester) {
 		reason, ok = reasonNotRequester, true
 	}

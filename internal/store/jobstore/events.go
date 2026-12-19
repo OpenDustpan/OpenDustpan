@@ -14,7 +14,7 @@ import (
 // writeRules holds what a change checks besides its own fields: the database
 // clock of the transaction, whether the installation requires a fresh step,
 // and the principal of the approval subject. The principal is read in the
-// transaction, and only for an approval with the authentication none.
+// transaction for destroy approvals, confirmations and verdicts with authentication none.
 type writeRules struct {
 	now           time.Time
 	freshRequired bool
@@ -87,7 +87,7 @@ func countRefusal(next *job.Job, c *job.Change) error {
 }
 
 // checkDestroyProof refuses an approval whose proof expired before the
-// signature write. A rejection needs no fresh step. When the installation
+// signature write. Confirmations also need a step. A rejection needs no fresh step. When the installation
 // requires no fresh step (the setting freshAuthEnabled is off), an approval
 // of a person that records the authentication none needs no proof. An agent
 // is refused in each case. The authentication none is refused for any change
@@ -102,18 +102,48 @@ func checkDestroyProof(j *job.Job, ap *job.Approval, rules writeRules) error {
 		return err
 	}
 
-	if j.Spec.Operation != job.OperationDestroy || ap.Verdict == job.VerdictReject {
+	if err := checkRejection(j, ap, rules); err != nil {
+		return err
+	}
+	if (j.Spec.Operation != job.OperationDestroy && ap.Gate != job.GateConfirmation) ||
+		ap.Verdict == job.VerdictReject {
 		return nil
 	}
 
-	if ap.Verdict != job.VerdictApprove || ap.Agent != "" {
+	// Defense in depth: the handler and service check the person too.
+	// Read the current kind even when the caller supplied a fresh step.
+	if ap.Verdict != job.VerdictApprove || ap.Agent != "" || !rules.approverFound ||
+		rules.approverKind != identity.KindPerson {
 		return job.ErrAuthStale
 	}
 
+	return checkSignature(j, ap, rules)
+}
+
+func checkRejection(j *job.Job, ap *job.Approval, rules writeRules) error {
+	// Defense in depth: the handler and service check the requester too.
+	// A rejection needs no step, but the starter must still own the subject.
+	if ap.Gate == job.GateConfirmation && ap.Verdict == job.VerdictReject &&
+		(!rules.approverFound || rules.approverKind != identity.KindPerson || ap.Agent != "" || !requesterConfirmation(j, ap)) {
+		return job.ErrNotRequester
+	}
+	return nil
+}
+
+func checkSignature(j *job.Job, ap *job.Approval, rules writeRules) error {
+	if ap.Gate == job.GateConfirmation {
+		if !requesterConfirmation(j, ap) || !ap.Auth.Valid() {
+			return job.ErrAuthStale
+		}
+		return checkProofAge(ap, rules.now)
+	}
 	if !rules.freshRequired && ap.Auth == job.ConfirmAuthNone && ap.AuthAt.IsZero() {
 		return nil
 	}
 
+	if ap.Auth != job.ConfirmAuthMFA {
+		return job.ErrAuthStale
+	}
 	return checkProofAge(ap, rules.now)
 }
 
@@ -138,14 +168,34 @@ func checkNoneAuth(j *job.Job, ap *job.Approval, rules writeRules) error {
 	return nil
 }
 
-// checkProofAge refuses an approval with no MFA proof, or with a proof that
+// Defense in depth: the service checks the requester and gate too. A
+// caller cannot use SSO for an approval by changing the type of the gate.
+func requesterConfirmation(j *job.Job, ap *job.Approval) bool {
+	if j.StartedByID == "" || ap.Subject == "" || ap.Subject != j.StartedBy || j.Current < 0 ||
+		j.Current >= len(j.Phases) {
+		return false
+	}
+	phase := &j.Phases[j.Current]
+	for i := range phase.Approvals {
+		if phase.Approvals[i].Gate == job.GateConfirmation {
+			return false
+		}
+	}
+	for i := range phase.Gates {
+		if phase.Gates[i].Type == job.GateConfirmation {
+			return true
+		}
+	}
+	return false
+}
+
+// checkProofAge refuses an approval with no proof time, or with a proof that
 // expired before the signature write at now.
 func checkProofAge(ap *job.Approval, now time.Time) error {
 	// The database clock has millisecond precision, as the stored times do.
-	at, proof, current := ap.At.UnixMilli(), ap.AuthAt.UnixMilli(), now.UnixMilli()
-	if ap.Auth != job.ConfirmAuthMFA ||
-		ap.AuthAt.IsZero() || proof > at || proof > current || at > current ||
-		current-proof > job.ConfirmFreshness.Milliseconds() {
+	atMs, proofMs, currentMs := ap.At.UnixMilli(), ap.AuthAt.UnixMilli(), now.UnixMilli()
+	if ap.AuthAt.IsZero() || proofMs > atMs || proofMs > currentMs || atMs > currentMs ||
+		currentMs-proofMs > job.ConfirmFreshness.Milliseconds() {
 		return job.ErrAuthStale
 	}
 

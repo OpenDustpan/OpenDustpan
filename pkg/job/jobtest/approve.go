@@ -31,6 +31,12 @@ func approveCases() []suiteCase {
 		},
 		{"approval: a write on an older version is ErrConflict and records nothing", testApprovalConflict},
 		{"approval: a dispatch refuses an approval bound to another plan", testApprovalOtherPlan},
+		{"approval: only the requester can reject a destroy confirmation without a step", testRejectConfirmation},
+		{"approval: a destroy confirmation refuses a replacement starter", testReplacedStarter},
+		{"approval: a destroy confirmation accepts SSO only for the requester", testDestroyConfirmation},
+		{"approval: a confirmation needs a fresh step in the write transaction", testConfirmationStaleStep},
+		{"approval: a confirmation of a job with no starter ID is refused", testConfirmationNoStarterID},
+		{"approval: a disabled starter cannot confirm or reject", testDisabledStarter},
 		{"approval: a destroy needs fresh proof in the write transaction", testDestroyApprovalFresh},
 		{"approval: a destroy records fresh proof and permits rejection without it", testDestroyApprovalProofStored},
 		{
@@ -99,6 +105,11 @@ type approvalSpec struct {
 // plan of its plan phase.
 func awaitingApprovalWith(t *testing.T, h Harness, f fixture, s approvalSpec) job.Job {
 	t.Helper()
+	return waitingForStarter(t, h, f, s, "")
+}
+
+func waitingForStarter(t *testing.T, h Harness, f fixture, s approvalSpec, starterID string) job.Job {
+	t.Helper()
 
 	// A harness without a state writer has no state version to bind.
 	version := ""
@@ -109,6 +120,7 @@ func awaitingApprovalWith(t *testing.T, h Harness, f fixture, s approvalSpec) jo
 	made := time.Now()
 
 	j := newJob(f.unit, s.op, s.key)
+	j.StartedByID = starterID
 	j.Current = 1
 	j.Phases[0].StateVersion = version
 	j.Phases[0].Plan = &job.PlanRef{
@@ -130,12 +142,33 @@ func testDestroyApprovalFresh(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
-	j := awaitingApprovalFor(t, h, f, job.OperationDestroy)
+	if err := h.Domain.CreatePrincipal(t.Context(), "cy", identity.KindPerson); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Domain.CreatePrincipal(t.Context(), "al", identity.KindPerson); err != nil {
+		t.Fatal(err)
+	}
+	j := waitingForStarter(
+		t,
+		h,
+		f,
+		approvalSpec{op: job.OperationDestroy, key: "", gates: standardApprovalGates()},
+		starterIDOf(t, h),
+	)
 	tests := []struct {
 		name string
 		edit func(*job.Approval)
 	}{
+		{"missing person", func(ap *job.Approval) { ap.Subject = "missing" }},
 		{"no proof", func(ap *job.Approval) { ap.Auth, ap.AuthAt = "", time.Time{} }},
+		{"proof after verdict", func(ap *job.Approval) { ap.At = ap.At.Add(-time.Minute) }},
+		{"verdict after write", func(ap *job.Approval) { ap.At = ap.At.Add(time.Hour) }},
+		{"false confirmation", func(ap *job.Approval) {
+			ap.Gate = job.GateConfirmation
+			ap.Subject = j.StartedBy
+			ap.Auth = job.ConfirmAuthSSO
+			ap.For = nil
+		}},
 		{"stale proof", func(ap *job.Approval) { ap.AuthAt = ap.At.Add(-time.Hour) }},
 		{"future proof", func(ap *job.Approval) { ap.AuthAt = ap.At.Add(time.Hour) }},
 		{"unknown proof", func(ap *job.Approval) { ap.Auth = "unknown" }},
@@ -173,6 +206,9 @@ func testDestroyApprovalProofStored(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
+	if err := h.Domain.CreatePrincipal(t.Context(), "cy", identity.KindPerson); err != nil {
+		t.Fatal(err)
+	}
 	j := awaitingApprovalFor(t, h, f, job.OperationDestroy)
 	c := verdict(&j, "cy", job.VerdictApprove, job.EventApprovalRecorded)
 	c.Approval.Auth, c.Approval.AuthAt = job.ConfirmAuthMFA, c.Approval.At.Add(-time.Minute)
@@ -257,7 +293,9 @@ func verdict(j *job.Job, subject string, v job.Verdict, ev job.Event) job.Change
 	c := change(j, ev)
 	c.Approval = &job.Approval{
 		Gate: job.GateApproval, For: []string{""}, Subject: subject, Agent: "", Verdict: v, Comment: "ok", Plan: nil,
-		At: time.Now().UTC(), Auth: "", AuthAt: time.Time{},
+		// The database can run on a different clock. Leave a second
+		// between the verdict and the write in the proof tests.
+		At: time.Now().UTC().Add(-time.Second), Auth: "", AuthAt: time.Time{},
 	}
 
 	if v == job.VerdictApprove {
@@ -580,4 +618,185 @@ func testApprovalOtherPlan(t *testing.T, h Harness) {
 	if !errors.Is(err, job.ErrPlanChanged) {
 		t.Fatalf("dispatch with approvals of another plan = %v, want ErrPlanChanged", err)
 	}
+}
+
+func testDestroyConfirmation(t *testing.T, h Harness) {
+	t.Helper()
+	f := setUp(t, h)
+	if err := h.Domain.CreatePrincipal(t.Context(), "al", identity.KindPerson); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Domain.CreatePrincipal(t.Context(), "other", identity.KindPerson); err != nil {
+		t.Fatal(err)
+	}
+	j := waitingForStarter(
+		t,
+		h,
+		f,
+		approvalSpec{
+			op:    job.OperationDestroy,
+			key:   "",
+			gates: []job.Gate{job.ConfirmationGate(true)},
+		},
+		starterIDOf(t, h),
+	)
+	c := verdict(&j, "other", job.VerdictApprove, job.EventApproved)
+	c.Approval.Gate, c.Approval.For = job.GateConfirmation, nil
+	c.Approval.Auth, c.Approval.AuthAt = job.ConfirmAuthSSO, c.Approval.At.Add(-time.Minute)
+	if _, err := h.Jobs.Apply(t.Context(), c, f.fence, nil); !errors.Is(err, job.ErrAuthStale) {
+		t.Fatalf("other requester: %v", err)
+	}
+	c.Approval.Subject = j.StartedBy
+	stored := apply(t, h, f, c)
+	if got := stored.Phases[1].Approvals; len(got) != 1 || got[0].Auth != job.ConfirmAuthSSO ||
+		got[0].Subject != j.StartedBy {
+		t.Fatal("missing requester confirmation")
+	}
+}
+
+func starterIDOf(t *testing.T, h Harness) string {
+	t.Helper()
+	id, err := h.Domain.IDOf(t.Context(), "al")
+	if err != nil || id == "" {
+		t.Fatal("missing starter ID")
+	}
+	return id
+}
+
+func testReplacedStarter(t *testing.T, h Harness) {
+	t.Helper()
+	f := setUp(t, h)
+	if err := h.Domain.CreatePrincipal(t.Context(), "al", identity.KindPerson); err != nil {
+		t.Fatal(err)
+	}
+	j := waitingForStarter(
+		t,
+		h,
+		f,
+		approvalSpec{op: job.OperationDestroy, key: "", gates: []job.Gate{job.ConfirmationGate(true)}},
+		"prn-previous",
+	)
+	c := verdict(&j, j.StartedBy, job.VerdictApprove, job.EventApproved)
+	c.Approval.Gate, c.Approval.For = job.GateConfirmation, nil
+	c.Approval.Auth, c.Approval.AuthAt = job.ConfirmAuthSSO, c.Approval.At.Add(-time.Minute)
+	if _, err := h.Jobs.Apply(t.Context(), c, f.fence, nil); !errors.Is(err, job.ErrAuthStale) {
+		t.Fatalf("replacement starter: %v", err)
+	}
+	c = verdict(&j, j.StartedBy, job.VerdictReject, job.EventRejected)
+	c.Approval.Gate, c.Approval.For = job.GateConfirmation, nil
+	if _, err := h.Jobs.Apply(t.Context(), c, f.fence, nil); !errors.Is(err, job.ErrNotRequester) {
+		t.Fatalf("rejection by replacement starter: %v", err)
+	}
+	got, err := h.Jobs.Get(t.Context(), j.ID)
+	if err != nil || got.Version != j.Version || len(got.Phases[1].Approvals) != 0 {
+		t.Fatal("refusal changed the job")
+	}
+}
+
+func testRejectConfirmation(t *testing.T, h Harness) {
+	t.Helper()
+	f := setUp(t, h)
+	if err := h.Domain.CreatePrincipal(t.Context(), "al", identity.KindPerson); err != nil {
+		t.Fatal(err)
+	}
+	j := waitingForStarter(
+		t,
+		h,
+		f,
+		approvalSpec{op: job.OperationDestroy, key: "", gates: []job.Gate{job.ConfirmationGate(true)}},
+		starterIDOf(t, h),
+	)
+	c := verdict(&j, j.StartedBy, job.VerdictReject, job.EventRejected)
+	c.Approval.Gate, c.Approval.For = job.GateConfirmation, nil
+	got := apply(t, h, f, c)
+	if got.State != job.StateRejected || len(got.Phases[1].Approvals) != 1 {
+		t.Fatal("missing requester rejection")
+	}
+}
+
+// confirmationOf returns the confirmation verdict v of subject on j, with an
+// SSO step of a minute before the verdict for an approval.
+func confirmationOf(j *job.Job, subject string, v job.Verdict) job.Change {
+	ev := job.EventApproved
+	if v == job.VerdictReject {
+		ev = job.EventRejected
+	}
+
+	c := verdict(j, subject, v, ev)
+	c.Approval.Gate, c.Approval.For = job.GateConfirmation, nil
+	if v == job.VerdictApprove {
+		c.Approval.Auth, c.Approval.AuthAt = job.ConfirmAuthSSO, c.Approval.At.Add(-time.Minute)
+	}
+
+	return c
+}
+
+// checkConfirmationRefused applies c and wants the error want and no change
+// of the job of c.
+func checkConfirmationRefused(t *testing.T, h Harness, f fixture, c job.Change, want error) {
+	t.Helper()
+
+	if _, err := h.Jobs.Apply(t.Context(), c, f.fence, nil); !errors.Is(err, want) {
+		t.Fatalf("Apply(%s) = %v, want %v", c.Approval.Verdict, err, want)
+	}
+
+	got, err := h.Jobs.Get(t.Context(), c.Job)
+	if err != nil || got.Version != c.Version || len(got.Phases[1].Approvals) != 0 {
+		t.Fatal("refusal changed the job")
+	}
+}
+
+// confirmationJob returns a destroy of al that waits for the confirmation
+// of al, with the starter ID starterID.
+func confirmationJob(t *testing.T, h Harness, f fixture, starterID func() string) job.Job {
+	t.Helper()
+
+	if err := h.Domain.CreatePrincipal(t.Context(), "al", identity.KindPerson); err != nil {
+		t.Fatal(err)
+	}
+
+	return waitingForStarter(
+		t,
+		h,
+		f,
+		approvalSpec{op: job.OperationDestroy, key: "", gates: []job.Gate{job.ConfirmationGate(true)}},
+		starterID(),
+	)
+}
+
+func testConfirmationStaleStep(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := confirmationJob(t, h, f, func() string { return starterIDOf(t, h) })
+
+	for _, at := range []time.Duration{-job.ConfirmFreshness - time.Minute, time.Minute} {
+		c := confirmationOf(&j, j.StartedBy, job.VerdictApprove)
+		c.Approval.AuthAt = c.Approval.At.Add(at)
+		checkConfirmationRefused(t, h, f, c, job.ErrAuthStale)
+	}
+}
+
+func testConfirmationNoStarterID(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := confirmationJob(t, h, f, func() string { return "" })
+
+	checkConfirmationRefused(t, h, f, confirmationOf(&j, j.StartedBy, job.VerdictApprove), job.ErrAuthStale)
+	checkConfirmationRefused(t, h, f, confirmationOf(&j, j.StartedBy, job.VerdictReject), job.ErrNotRequester)
+}
+
+func testDisabledStarter(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := confirmationJob(t, h, f, func() string { return starterIDOf(t, h) })
+
+	if err := h.Domain.DisablePrincipal(t.Context(), j.StartedBy); err != nil {
+		t.Fatal(err)
+	}
+
+	checkConfirmationRefused(t, h, f, confirmationOf(&j, j.StartedBy, job.VerdictApprove), job.ErrAuthStale)
+	checkConfirmationRefused(t, h, f, confirmationOf(&j, j.StartedBy, job.VerdictReject), job.ErrNotRequester)
 }

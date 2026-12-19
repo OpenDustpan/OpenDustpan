@@ -22,6 +22,7 @@ func portableTriggerTables() []PortableTable {
 				{Name: "enabled", Kind: KindInteger},
 				{Name: "last_saver_subject", Kind: KindText},
 				{Name: "last_saver_id", Kind: KindText},
+				{Name: "run_as_id", Kind: KindText},
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: portColUpdatedAtMs, Kind: KindTime},
 				{Name: "next_slot_ms", Kind: KindInteger},

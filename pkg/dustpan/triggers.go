@@ -163,6 +163,7 @@ func newTriggerManager(svc services, cfg *settings, ports *triggerPorts, jobs jo
 	}
 
 	manager, err := trigger.NewManager(trigger.ManagerConfig{
+		Records: ports.records, Tokens: svc.tokens,
 		Store: cfg.triggerStore, Dispatcher: dispatcher, Authorizer: cfg.authorizer, Savers: savers, Units: units,
 		Fences: fences, Limits: cfg.triggerLimits, Now: cfg.now, NewID: nil,
 	})
@@ -200,8 +201,11 @@ func triggerDispatcherConfig(cfg *settings, ports *triggerPorts, parts triggerPa
 		cfg.logger.Warn("the job store has no final version reader: run triggers refuse every upstream check")
 	}
 
+	// Keep automatic follows starts closed until jobs and output reads both
+	// enforce the binding. A saved selection alone cannot authorize a start.
 	return trigger.DispatcherConfig{
-		Store: cfg.triggerStore, Starter: parts.starter, Savers: parts.savers, Units: parts.units,
+		Follows: nil,
+		Store:   cfg.triggerStore, Starter: parts.starter, Savers: parts.savers, Units: parts.units,
 		Audit: ports.entries, Fences: parts.fences, Versions: versions, Now: cfg.now,
 	}
 }
