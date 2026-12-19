@@ -52,9 +52,7 @@ func sameDisable(n, want notify.Notification) bool {
 func CheckActor(e audit.Entry, n notify.Notification, p *principal.Principal) error {
 	kind, actor := n.Attributes[principal.NoticeAttrActorKind], n.Attributes[principal.NoticeAttrActorID]
 	if p == nil {
-		if kind == principal.NoticeActorBootstrap && principal.IsBootstrapSubject(e.Subject) && e.TokenID == "" &&
-			e.JobID == "" &&
-			e.PrincipalKind == "" {
+		if bootstrapEntry(e, kind, actor) {
 			return nil
 		}
 		return principal.ErrBreakGlassActorRefused
@@ -63,6 +61,18 @@ func CheckActor(e audit.Entry, n notify.Notification, p *principal.Principal) er
 		return principal.ErrBreakGlassActorRefused
 	}
 	return nil
+}
+
+// bootstrapEntry reports whether the notice names the bootstrap actor and the
+// audit entry carries the facts of the bootstrap admin token.
+// Defense in depth: the service names the bootstrap actor only for the full
+// bootstrap identity. The write checks each fact that the audit entry carries
+// again, so a direct store caller cannot claim the bootstrap actor with a
+// token, a job, a kind or an IdP subject.
+func bootstrapEntry(e audit.Entry, kind, actor string) bool {
+	return kind == principal.NoticeActorBootstrap && actor == principal.NoticeActorBootstrap &&
+		principal.IsBootstrapSubject(e.Subject) && e.TokenID == "" && e.JobID == "" &&
+		e.PrincipalKind == "" && e.IDPSubject == ""
 }
 
 // ExpiryDisable names the catalog identity for all expiry callers. The
