@@ -101,8 +101,9 @@ Not fixed by this change:
    operation-lifecycle.
 4. **Injected containers and volumes of a mutating admission** (a service
    mesh, the token volume of a cloud workload identity). The checks refuse
-   them. That can refuse every pod on such a cluster. Owner: the project
-   owner (BLOCKED question in the pull request).
+   them. That can refuse every pod on such a cluster. The checks fail
+   closed until the owner decides an allowlist for injected parts. Owner:
+   the project owner, as a follow-up issue.
 5. **A credential that a `tool` step copies** to the checkout or the home
    volume stays after the step. Deletion at the end of the step cannot stop
    a copy. Owner: the lead, with an expiry of the step credential.
