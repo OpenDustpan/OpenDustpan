@@ -1576,6 +1576,7 @@ type Trigger struct {
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
+	RunAsID          string
 	CreatedAtMs      int64
 	UpdatedAtMs      int64
 	NextSlotMs       int64

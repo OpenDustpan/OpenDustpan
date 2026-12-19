@@ -130,7 +130,7 @@ func TestStartPlanRequest(t *testing.T) {
 	actor := noActor()
 	actor.Principal = principal
 
-	for _, source := range []job.SourceKind{"", job.SourceSchedule, job.SourceForge, job.SourceTrigger} {
+	for _, source := range []job.SourceKind{"", job.SourceSchedule, job.SourceForge} {
 		jobs := newJobs(nil)
 
 		s, err := jobstarter.New(jobs, newUnits(nil))
@@ -187,6 +187,10 @@ func checkPlanRequest(t *testing.T, source job.SourceKind, req job.StartRequest)
 
 func TestStartPlanErrors(t *testing.T) {
 	t.Parallel()
+	automatic := plan(job.SourceTrigger)
+	automatic.Kind = trigger.KindFollows
+	disguised := plan(job.SourceSchedule)
+	disguised.Kind = trigger.KindFollows
 
 	tests := []struct {
 		name  string
@@ -196,6 +200,16 @@ func TestStartPlanErrors(t *testing.T) {
 		want  error
 		calls int
 	}{
+		{"an automatic follower", newJobs(nil), newUnits(errDown), automatic, trigger.ErrRunAs, 0},
+		{"a follower with a schedule source", newJobs(nil), newUnits(errDown), disguised, trigger.ErrRunAs, 0},
+		{
+			"a trigger source with a schedule kind",
+			newJobs(nil),
+			newUnits(errDown),
+			plan(job.SourceTrigger),
+			trigger.ErrRunAs,
+			0,
+		},
 		{"a unit that is gone", newJobs(nil), newUnits(trigger.ErrUnitGone), plan(""), job.ErrNotFound, 0},
 		{"a lookup that fails", newJobs(nil), newUnits(errDown), plan(""), nil, 0},
 		{
@@ -275,7 +289,7 @@ func TestStartPlanRequestFacts(t *testing.T) {
 		t.Errorf("job request = %+v, want the facts of the request", got)
 	}
 
-	if _, err := s.StartPlan(t.Context(), noActor(), testUnit(), plan(job.SourceTrigger)); err != nil {
+	if _, err := s.StartPlan(t.Context(), noActor(), testUnit(), plan(job.SourceSchedule)); err != nil {
 		t.Fatalf("StartPlan = %v", err)
 	}
 
