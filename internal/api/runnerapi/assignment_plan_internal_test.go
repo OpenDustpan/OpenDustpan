@@ -196,6 +196,19 @@ func TestCheckStoredPlanRefusesAHostilePlan(t *testing.T) {
 	}
 }
 
+// boundPlanJob returns the job job-1 of unit, whose apply phase names the
+// operation op-1, and the session phase of its claim in the namespace acme.
+func boundPlanJob(unit identity.Object) (*job.Job, *sessionPhase) {
+	j := jobWithPhases(validStoredPlan(), job.PhasePlan, job.PhaseApply)
+	j.ID, j.Spec.Unit, j.Phases[1].Operation = "job-1", unit, "op-1"
+
+	sp := new(sessionPhase)
+	sp.claim.Job, sp.claim.Phase, sp.claim.Fence = "job-1", 1, namespace.Fence{Namespace: "acme", FailoverVersion: 0}
+	sp.pool.Namespace = "acme"
+
+	return j, sp
+}
+
 // TestCheckPlanBindingRefusesAnotherJob proves the binding check alone: a job
 // that is not the job of the claim, a unit in another namespace, and a phase
 // of another operation are refused with ErrClaimLost.
@@ -210,21 +223,6 @@ func TestCheckPlanBindingRefusesAnotherJob(t *testing.T) {
 	other, err := identity.UnitObject("pulumi", "other", "web/prod")
 	if err != nil {
 		t.Fatalf("unit: %v", err)
-	}
-
-	base := func() (*job.Job, *sessionPhase) {
-		j := jobWithPhases(validStoredPlan(), job.PhasePlan, job.PhaseApply)
-		j.ID, j.Spec.Unit, j.Phases[1].Operation = "job-1", unit, "op-1"
-
-		var sp sessionPhase
-
-		sp.claim.Job, sp.claim.Phase, sp.claim.Fence = "job-1", 1, namespace.Fence{
-			Namespace:       "acme",
-			FailoverVersion: 0,
-		}
-		sp.pool.Namespace = "acme"
-
-		return j, &sp
 	}
 
 	tests := []struct {
@@ -258,7 +256,7 @@ func TestCheckPlanBindingRefusesAnotherJob(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			j, sp := base()
+			j, sp := boundPlanJob(unit)
 			tc.mutate(j, sp)
 
 			bindErr := checkPlanBinding(j, sp, "op-1")
@@ -270,7 +268,7 @@ func TestCheckPlanBindingRefusesAnotherJob(t *testing.T) {
 		})
 	}
 
-	j, sp := base()
+	j, sp := boundPlanJob(unit)
 	if err = checkPlanBinding(j, sp, "op-1"); err != nil {
 		t.Fatalf("checkPlanBinding(the job of the claim) = %v, want nil", err)
 	}

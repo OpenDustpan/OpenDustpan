@@ -86,6 +86,12 @@ func appliesPlan(j *job.Job, kind job.PhaseKind, phase int) bool {
 // job.ErrPlanStale.
 func assignmentPlan(j *job.Job, phase int) (protocol.Plan, error) {
 	ref := planToApply(j, phase)
+	if ref == nil {
+		return protocol.Plan{}, refusePlan(planRefusedMissing, fmt.Errorf("%w: %w", job.ErrPlanStale, job.ErrNoPlan))
+	}
+
+	// Defense in depth: checkStoredPlan refuses no plan too. This check stays
+	// so that the copy below never reads a plan that is not there.
 	if err := checkStoredPlan(ref); err != nil {
 		return protocol.Plan{}, err
 	}

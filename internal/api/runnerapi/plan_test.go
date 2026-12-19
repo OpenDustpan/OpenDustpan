@@ -1045,9 +1045,14 @@ func hostilePlanCases() []hostilePlanCase {
 	jobs := func(stored *job.PlanRef, ns string, otherOp bool) func() *planJobs {
 		return func() *planJobs {
 			f := &planJobs{
-				sessionJobs: newSessionJobs(), plan: stored, tool: "pulumi", namespace: ns,
-				operation: atomic.Pointer[string]{}, otherOperation: atomic.Bool{}, later: atomic.Pointer[job.PlanRef]{},
-				noneLater: atomic.Bool{},
+				sessionJobs:    newSessionJobs(),
+				plan:           stored,
+				tool:           "pulumi",
+				namespace:      ns,
+				operation:      atomic.Pointer[string]{},
+				otherOperation: atomic.Bool{},
+				later:          atomic.Pointer[job.PlanRef]{},
+				noneLater:      atomic.Bool{},
 			}
 			f.otherOperation.Store(otherOp)
 
