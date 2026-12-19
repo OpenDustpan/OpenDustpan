@@ -78,3 +78,11 @@ func TestControlMinimumRunner(t *testing.T) {
 
 	storetest.RunControlMinimumRunner(t, controlHarness())
 }
+
+// TestBinaryMinimumConformance runs the conformance suite of the check of the
+// binary minimum, which the instance store port holds.
+func TestBinaryMinimumConformance(t *testing.T) {
+	t.Parallel()
+
+	storetest.RunBinaryMinimum(t, controlHarness())
+}

@@ -48,8 +48,8 @@ var (
 
 // TestBlobPurgeGaugesScrape proves that the metrics route serves the two
 // blob purge gauges when the inventory reader counts the blob purge backlog,
-// and serves neither of them when it does not. The readers that count are
-// the SQLite store of the server and the same store in the fault wrapper.
+// and that the server does not start when it does not. The readers that count
+// are the SQLite store of the server and the same store in the fault wrapper.
 func TestBlobPurgeGaugesScrape(t *testing.T) {
 	t.Parallel()
 
@@ -76,25 +76,6 @@ func TestBlobPurgeGaugesScrape(t *testing.T) {
 			},
 			want: true,
 		},
-		{
-			name: "an inventory reader that does not count the blob purge backlog",
-			build: func(st *sqlite.Store) (inventory.Reader, error) {
-				var reader inventory.Reader = noPurgeCountReader{
-					Reader:         st,
-					DeletedReader:  st,
-					ExpiredDeleted: st,
-					BlobPurges:     st,
-					SweepLocker:    st,
-				}
-
-				if _, ok := reader.(inventory.BlobPurgeCounter); ok {
-					return nil, errWrapperCountsPurges
-				}
-
-				return reader, nil
-			},
-			want: false,
-		},
 	}
 
 	for _, tc := range cases {
@@ -109,6 +90,32 @@ func TestBlobPurgeGaugesScrape(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestBlobPurgeGaugesRequireACount proves that the server does not start with
+// an inventory reader that does not count the blob purge backlog: the gauges
+// are never left out silently.
+func TestBlobPurgeGaugesRequireACount(t *testing.T) {
+	t.Parallel()
+
+	st, blobs, authn := requireServerPorts(t)
+
+	var reader inventory.Reader = noPurgeCountReader{
+		Reader:         st,
+		DeletedReader:  st,
+		ExpiredDeleted: st,
+		BlobPurges:     st,
+		SweepLocker:    st,
+	}
+	if _, ok := reader.(inventory.BlobPurgeCounter); ok {
+		t.Fatal(errWrapperCountsPurges)
+	}
+
+	opts := append(fullServerOptions(t, st, blobs, authn), dustpan.WithInventoryReader(reader))
+
+	if _, err := dustpan.NewServer(opts...); !errors.Is(err, dustpan.ErrMissingOption) {
+		t.Fatalf("NewServer = %v, want ErrMissingOption", err)
 	}
 }
 
