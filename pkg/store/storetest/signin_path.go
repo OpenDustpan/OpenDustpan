@@ -308,12 +308,19 @@ func testSignInPathProviders(t *testing.T, newStore RestoreFactory) {
 	}
 }
 
-// signInPathRounds is the count of races of testSignInPathConcurrent.
-const signInPathRounds = 8
+// signInPathRounds is the count of races of testSignInPathConcurrent. One
+// race finds a missing serialization only when the two transactions overlap,
+// so the case runs many of them.
+const signInPathRounds = 50
 
 // testSignInPathConcurrent races a change of the setting to "false" with a
 // disable of the last enabled provider. Each change checks the rule in its
 // own transaction, so the two cannot both pass.
+//
+// Mutation: on PostgreSQL, remove the advisory lock of the scope @server from
+// the transactions of the settings and of the providers. Under READ
+// COMMITTED both writes then read the rows from before the other one, and a
+// round ends with both writes passed.
 func testSignInPathConcurrent(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 

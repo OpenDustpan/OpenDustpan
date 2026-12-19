@@ -554,7 +554,21 @@ func (h *Handler) readSettingsPatch(
 // applySettings applies patch. A change that reduces security first answers
 // setting.ErrFreshStepRequired from the service, with nothing written. Then
 // the request proves a fresh authentication, and the change runs again with it.
+//
+// Each error of a change goes through settingsChangeError here, once, so the
+// change with the fresh authentication gets the same answers as the first
+// one.
 func (h *Handler) applySettings(
+	r *http.Request, p identity.Principal, obj identity.Object, patch setting.Patch, revision int64,
+) (setting.Result, error) {
+	res, err := h.runSettingsChange(r, p, obj, patch, revision)
+
+	return res, settingsChangeError(err)
+}
+
+// runSettingsChange runs the change of applySettings and returns the errors
+// of the service as they are.
+func (h *Handler) runSettingsChange(
 	r *http.Request, p identity.Principal, obj identity.Object, patch setting.Patch, revision int64,
 ) (setting.Result, error) {
 	scope := settingScope(obj)
@@ -562,7 +576,7 @@ func (h *Handler) applySettings(
 
 	res, err := h.settings.Patch(r.Context(), scope, patch, req)
 	if !errors.Is(err, setting.ErrFreshStepRequired) {
-		return res, settingsChangeError(err)
+		return res, err
 	}
 
 	if freshErr := h.requireFreshStep(r); freshErr != nil {
@@ -571,9 +585,7 @@ func (h *Handler) applySettings(
 
 	req.Fresh = true
 
-	res, err = h.settings.Patch(r.Context(), scope, patch, req)
-
-	return res, settingsChangeError(err)
+	return h.settings.Patch(r.Context(), scope, patch, req)
 }
 
 // settingsChangeError maps an error of a settings change to its answer. The

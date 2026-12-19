@@ -42,7 +42,8 @@ func signInStartServer(start signInPathStart) *Server {
 // TestRefuseSignInLockout is the table of the start check of the rule of a
 // sign-in path. A static "false" with no identity provider stops the start
 // with an error that names the setting and the fix, and writes a denied
-// entry. A read error stops the start too: the check fails closed.
+// entry. A read error stops the start too, with a denied entry: the check
+// fails closed.
 func TestRefuseSignInLockout(t *testing.T) {
 	t.Parallel()
 
@@ -75,12 +76,12 @@ func TestRefuseSignInLockout(t *testing.T) {
 		},
 		{
 			name: "a store that keeps no providers fails closed", path: signinpath.New(false, &off),
-			reader: nil, want: localuser.ErrSignInPathUnavailable, wantEntry: false,
+			reader: nil, want: localuser.ErrSignInPathUnavailable, wantEntry: true,
 		},
 		{
 			name: "a failed read fails closed", path: signinpath.New(false, &off),
 			reader: startReader{count: 1, err: errLockTestDown}, want: localuser.ErrSignInPathUnavailable,
-			wantEntry: false,
+			wantEntry: true,
 		},
 	}
 
@@ -144,6 +145,13 @@ func TestRefuseSignInLockoutDoesNotDependOnTheRecord(t *testing.T) {
 
 		if err := srv.refuseSignInLockout(t.Context()); !errors.Is(err, errSignInPathStart) {
 			t.Fatalf("refuseSignInLockout with audit %T = %v, want errSignInPathStart", store, err)
+		}
+
+		srv.signInPath.reader = startReader{count: 0, err: errLockTestDown}
+
+		if err := srv.refuseSignInLockout(t.Context()); !errors.Is(err, localuser.ErrSignInPathUnavailable) {
+			t.Fatalf("refuseSignInLockout of a failed read with audit %T = %v, want ErrSignInPathUnavailable",
+				store, err)
 		}
 	}
 }

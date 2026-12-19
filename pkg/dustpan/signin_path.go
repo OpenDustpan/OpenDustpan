@@ -116,26 +116,45 @@ func (s *Server) refuseSignInLockout(ctx context.Context) error {
 		return nil
 	}
 
+	static := s.signInPath.static
+
+	// Fail closed: any error that is not the refusal of the rule also stops
+	// the start, with a denied entry.
 	if !errors.Is(err, localuser.ErrNoSignInPath) {
-		return fmt.Errorf("check the sign-in path at the start: %w", err)
+		s.recordSignInPathStart(ctx, signInPathStartEntry(static, s.now(),
+			"the start was refused: the static layer ("+static.By+") sets "+localuser.SettingEnabled+
+				" to \"false\" and the server cannot read the identity providers"))
+
+		return fmt.Errorf("check the sign-in path at the start: %w: make sure that the store is available, "+
+			"then start the server again", err)
 	}
 
 	s.logger.WarnContext(ctx, "password sign-in: off with no identity provider",
-		slog.String("set_by", s.signInPath.static.By))
+		slog.String("set_by", static.By))
 
-	if s.signInPath.audit != nil {
-		entry := signInPathStartEntry(s.signInPath.static, s.now())
-		if _, appendErr := s.signInPath.audit.AppendServer(ctx, entry); appendErr != nil {
-			s.logger.WarnContext(ctx, "record the refused start", slog.String("error", appendErr.Error()))
-		}
-	}
+	s.recordSignInPathStart(ctx, signInPathStartEntry(static, s.now(),
+		"the start was refused: the static layer ("+static.By+") sets "+localuser.SettingEnabled+
+			" to \"false\" and the installation has no identity provider"))
 
 	return errSignInPathStart
 }
 
+// recordSignInPathStart appends entry, the denied entry of a refused start,
+// when the server has an audit store. The refusal never depends on the
+// record: a failed append is logged.
+func (s *Server) recordSignInPathStart(ctx context.Context, entry audit.Entry) {
+	if s.signInPath.audit == nil {
+		return
+	}
+
+	if _, appendErr := s.signInPath.audit.AppendServer(ctx, entry); appendErr != nil {
+		s.logger.WarnContext(ctx, "record the refused start", slog.String("error", appendErr.Error()))
+	}
+}
+
 // signInPathStartEntry returns the audit entry of a start that the rule of a
-// sign-in path refused.
-func signInPathStartEntry(static setting.StaticValue, at time.Time) audit.Entry {
+// sign-in path refused, with reason as its reason.
+func signInPathStartEntry(static setting.StaticValue, at time.Time, reason string) audit.Entry {
 	return audit.Entry{
 		At:         at.UTC(),
 		Namespace:  audit.ServerScope,
@@ -151,18 +170,17 @@ func signInPathStartEntry(static setting.StaticValue, at time.Time) audit.Entry 
 		Changes: []audit.Change{
 			{Key: localuser.SettingEnabled, Old: nil, New: "false", Layer: string(static.Source), TakesEffect: ""},
 		},
-		SourceIP:     "",
-		UserAgent:    "",
-		Channel:      audit.ChannelStartup,
-		Kind:         audit.KindSecurity,
-		Outcome:      audit.OutcomeDenied,
-		RequestID:    "",
-		PrevHash:     "",
-		Hash:         "",
-		Sequence:     0,
-		FenceVersion: 0,
-		Reason: "the start was refused: the static layer (" + static.By + ") sets " + localuser.SettingEnabled +
-			" to \"false\" and the installation has no identity provider",
+		SourceIP:      "",
+		UserAgent:     "",
+		Channel:       audit.ChannelStartup,
+		Kind:          audit.KindSecurity,
+		Outcome:       audit.OutcomeDenied,
+		RequestID:     "",
+		PrevHash:      "",
+		Hash:          "",
+		Sequence:      0,
+		FenceVersion:  0,
+		Reason:        reason,
 		PrincipalKind: "",
 		JobID:         "",
 		Origin:        nil,
