@@ -58,7 +58,7 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 
 			starter := newFakeStarter(t)
 			starter.keys = map[string]bool{}
-			h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+			h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, nil)
 
 			return probe(h, http.MethodPost, jobsURL, goodBody)
 		},
