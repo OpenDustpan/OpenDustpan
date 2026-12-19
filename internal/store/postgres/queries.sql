@@ -751,6 +751,12 @@ SELECT DISTINCT wrapper_id
 FROM secret_keys
 ORDER BY wrapper_id;
 
+-- name: DeleteSecretKeyOfScope :exec
+-- The final delete of the data key of one scope: a namespace name and the ID
+-- of the scope in it.
+DELETE FROM secret_keys
+WHERE namespace = sqlc.arg(namespace) AND stack_id = sqlc.arg(stack_id);
+
 -- name: DeleteSecretKeysOfStack :exec
 DELETE FROM secret_keys
 WHERE stack_id = $1;
@@ -5051,10 +5057,11 @@ ON CONFLICT (subject, nonce) DO NOTHING;
 -- name: InsertProfile :exec
 -- A new live profile in the namespace with the stable ID namespace_id.
 INSERT INTO profiles (
-    namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms
+    namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+    deletion_protection
 ) VALUES (
     sqlc.arg(namespace_id), sqlc.arg(id), sqlc.arg(name), sqlc.arg(latest), sqlc.arg(created_by),
-    sqlc.arg(created_at_ms), sqlc.arg(updated_at_ms), 0
+    sqlc.arg(created_at_ms), sqlc.arg(updated_at_ms), 0, 0, FALSE
 );
 
 -- name: InsertProfileReference :exec
@@ -5073,12 +5080,14 @@ INSERT INTO profile_revisions (
 -- name: GetLiveProfileByID :one
 -- The live check is COALESCE(deleted_at_ms, -1) = 0, not deleted_at_ms = 0, so
 -- no partial index of the live rows can serve this lookup by ID.
-SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms
+SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+       deletion_protection
 FROM profiles
 WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id) AND COALESCE(deleted_at_ms, -1) = 0;
 
 -- name: GetLiveProfileByName :one
-SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms
+SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+       deletion_protection
 FROM profiles
 WHERE namespace_id = sqlc.arg(namespace_id) AND name = sqlc.arg(name) AND deleted_at_ms = 0;
 
@@ -5087,10 +5096,34 @@ SELECT COUNT(*)
 FROM profiles
 WHERE namespace_id = sqlc.arg(namespace_id) AND deleted_at_ms = 0;
 
+-- name: ListDeletedProfiles :many
+-- The deleted profiles of a namespace after the name after_name and the ID
+-- after_id, ordered by name, then by ID.
+SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+       deletion_protection
+FROM profiles
+WHERE namespace_id = sqlc.arg(namespace_id)
+  AND deleted_at_ms <> 0
+  AND (name > sqlc.arg(after_name) OR (name = sqlc.arg(after_name) AND id > sqlc.arg(after_id)))
+ORDER BY name, id
+LIMIT sqlc.arg(page_limit);
+
+-- name: ListExpiredProfiles :many
+-- The deleted profiles of every namespace whose recovery window ended at or
+-- before now_ms, the oldest end first, with the name of the namespace.
+SELECT p.namespace_id, p.id, p.name, p.latest, p.created_by, p.created_at_ms, p.updated_at_ms, p.deleted_at_ms,
+       p.purge_after_ms, p.deletion_protection, n.name AS namespace_name
+FROM profiles AS p
+JOIN namespaces AS n ON n.id = p.namespace_id
+WHERE p.deleted_at_ms <> 0 AND p.purge_after_ms <= sqlc.arg(now_ms)
+ORDER BY p.purge_after_ms, n.name, p.id
+LIMIT sqlc.arg(page_limit);
+
 -- name: ListLiveProfiles :many
 -- The live profiles of a namespace after the name after_name, ordered by name.
 -- A folder limits the list to the names that start with folder and a slash.
-SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms
+SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+       deletion_protection
 FROM profiles
 WHERE namespace_id = sqlc.arg(namespace_id)
   AND deleted_at_ms = 0
@@ -5099,6 +5132,21 @@ WHERE namespace_id = sqlc.arg(namespace_id)
        OR substr(name, 1, length(CAST(sqlc.arg(folder) AS TEXT)) + 1) = CAST(sqlc.arg(folder) AS TEXT) || '/')
 ORDER BY name
 LIMIT sqlc.arg(page_limit);
+
+-- name: DeleteProfileReferencesOfProfile :exec
+-- The final delete of the reads of each revision of a profile.
+DELETE FROM profile_references
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id);
+
+-- name: DeleteProfileReferencesOfTarget :exec
+-- The final delete of each read of any revision that names target_id.
+DELETE FROM profile_references
+WHERE namespace_id = sqlc.arg(namespace_id) AND target_id = sqlc.arg(target_id);
+
+-- name: DeleteProfileRevisions :exec
+-- The final delete of the revisions of a profile.
+DELETE FROM profile_revisions
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id);
 
 -- name: ListProfileReferences :many
 -- The reads of one revision, in ID order.
@@ -5114,6 +5162,13 @@ FROM profile_references r
 JOIN profiles p ON p.namespace_id = r.namespace_id AND p.id = r.profile_id AND p.latest = r.number
 WHERE r.namespace_id = sqlc.arg(namespace_id) AND r.target_id = sqlc.arg(target_id) AND p.deleted_at_ms = 0
 ORDER BY p.name;
+
+-- name: GetDeletedProfileByID :one
+-- A deleted profile that a purge has not removed.
+SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
+       deletion_protection
+FROM profiles
+WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id) AND deleted_at_ms <> 0;
 
 -- name: GetProfileRevision :one
 SELECT namespace_id, profile_id, number, document, document_sha256, author, created_at_ms, reason
@@ -5140,12 +5195,36 @@ WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id) AND COALESCE(d
   AND latest = sqlc.arg(base);
 
 -- name: MarkProfileDeleted :execrows
--- Frees the name of a live profile. A non-zero if_latest must be the newest
--- revision.
+-- Frees the name of a live profile and sets the end of its recovery window. A
+-- non-zero if_latest must be the newest revision.
 -- The live check is COALESCE(deleted_at_ms, -1) = 0, not deleted_at_ms = 0, so
 -- no partial index of the live rows can serve this lookup by ID.
 UPDATE profiles
-SET deleted_at_ms = sqlc.arg(deleted_at_ms)
+SET deleted_at_ms = sqlc.arg(deleted_at_ms), purge_after_ms = sqlc.arg(purge_after_ms)
+WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id) AND COALESCE(deleted_at_ms, -1) = 0
+  AND (CAST(sqlc.arg(if_latest) AS BIGINT) = 0 OR latest = CAST(sqlc.arg(if_latest) AS BIGINT));
+
+-- name: PurgeProfile :execrows
+-- The final delete of a deleted profile whose recovery window ended at or
+-- before due_by_ms. The caller deletes its child rows first.
+DELETE FROM profiles
+WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id) AND deleted_at_ms <> 0
+  AND purge_after_ms <= sqlc.arg(due_by_ms);
+
+-- name: RestoreProfile :execrows
+-- Brings back a deleted profile whose recovery window ends after now_ms.
+UPDATE profiles
+SET deleted_at_ms = 0, purge_after_ms = 0
+WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id) AND deleted_at_ms <> 0
+  AND purge_after_ms > sqlc.arg(now_ms);
+
+-- name: SetProfileSettings :execrows
+-- Sets the settings of a live profile. A non-zero if_latest must be the
+-- newest revision.
+-- The live check is COALESCE(deleted_at_ms, -1) = 0, not deleted_at_ms = 0, so
+-- no partial index of the live rows can serve this lookup by ID.
+UPDATE profiles
+SET deletion_protection = sqlc.arg(deletion_protection)
 WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id) AND COALESCE(deleted_at_ms, -1) = 0
   AND (CAST(sqlc.arg(if_latest) AS BIGINT) = 0 OR latest = CAST(sqlc.arg(if_latest) AS BIGINT));
 
@@ -5160,6 +5239,11 @@ WHERE (namespace_id, id) IN (
     ORDER BY s.expires_at_ms, s.namespace_id, s.id
     LIMIT sqlc.arg(page_limit)::BIGINT
 );
+
+-- name: DeleteProfileOpenSessionsOfProfile :exec
+-- The final delete of the open sessions whose root is a profile.
+DELETE FROM profile_open_sessions
+WHERE namespace_id = sqlc.arg(namespace_id) AND root_profile_id = sqlc.arg(root_profile_id);
 
 -- name: DeleteProfileOpenSession :execrows
 -- Removes the session of the owner, ended or not. No row removed means that

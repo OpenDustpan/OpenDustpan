@@ -3,6 +3,7 @@ package profile
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -24,8 +25,8 @@ import (
 // of the request is not in place.
 //
 // A profile is in one namespace. A name is unique among the live profiles of
-// a namespace. A deleted profile keeps its ID and its revisions, and frees
-// its name.
+// a namespace. A deleted profile keeps its ID, its revisions and its data key
+// until a purge, and frees its name.
 type Store interface {
 	// Create stores p with revision r, which has number 1, and returns the
 	// stored profile. ErrConflict for a name in use, ErrLimit above
@@ -57,15 +58,49 @@ type Store interface {
 	// never its own referrer. An unknown namespace or profile reads as an
 	// empty list.
 	Referrers(ctx context.Context, ns namespace.Name, id ID) ([]Referrer, error)
-	// Delete removes a live profile: its name is free at once, and its
-	// revisions stay. With at.Latest above 0 it returns ErrConflict when
-	// the newest revision is another. ErrNotFound.
-	Delete(ctx context.Context, at Anchor, fence namespace.Fence, e []audit.Entry) error
+	// Delete is the soft delete of a live profile: its name is free at once,
+	// and its revisions, its reads and its data key stay until d.PurgeAfter.
+	// With d.Latest above 0 it returns ErrConflict when the newest revision
+	// is another. An *InUseError (ErrInUse) when the newest revision of a
+	// live profile reads it, ErrDeletionProtected when its deletion
+	// protection is on, ErrInvalid for a PurgeAfter that is not after the
+	// time of the first entry, ErrNotFound.
+	Delete(ctx context.Context, d Deletion, fence namespace.Fence, e []audit.Entry) error
+	// Restore brings back the deleted profile at.ID in its recovery window,
+	// with its ID, its name, its revisions and its settings, and returns
+	// it. The time of the first entry must be before the end of the
+	// window. ErrNotFound for a profile that is live, unknown, purged or
+	// past its window. ErrConflict when a live profile holds the name (the
+	// error names that profile), or when the newest revision reads a
+	// profile that is not live (the error names it). ErrLimit above
+	// MaxProfiles. at.Latest must be 0.
+	Restore(ctx context.Context, at Anchor, fence namespace.Fence, e []audit.Entry) (Profile, error)
+	// ListDeleted reads one page of the deleted profiles of a namespace that
+	// a purge has not removed, ordered by name, then by ID. ErrInvalid for a
+	// Limit below 1. An unknown namespace reads as an empty page.
+	ListDeleted(ctx context.Context, q DeletedFilter) (DeletedPage, error)
+	// Expired reads at most limit deleted profiles of every namespace whose
+	// recovery window ended at or before now, the oldest end first.
+	// ErrInvalid for a limit below 1 or above MaxPurgePage.
+	Expired(ctx context.Context, now time.Time, limit int) ([]Deleted, error)
+	// Purge is the final delete of the deleted profile at.ID whose recovery
+	// window ended at or before dueBy. In one transaction it deletes the
+	// revisions, every read of the profile and every read of another
+	// revision that names it, its open sessions, its data key (the key of
+	// the scope of the namespace and the profile ID) and the profile row.
+	// The audit entries stay. ErrNotFound for a profile that is live,
+	// unknown, purged or still in its window. at.Latest must be 0.
+	Purge(ctx context.Context, at Anchor, dueBy time.Time, fence namespace.Fence, e []audit.Entry) error
+	// SetSettings sets the settings of a live profile and returns it. With
+	// at.Latest above 0 it returns ErrConflict when the newest revision is
+	// another. ErrNotFound.
+	SetSettings(ctx context.Context, at Anchor, s Settings, fence namespace.Fence, e []audit.Entry) (Profile, error)
 }
 
 // Written is what a write of the store passes to the idempotency.Completion
 // of its context: the profile after the write and the revision that the
-// write made. Delete passes the zero value. A write that finds no Completion
+// write made. Restore and SetSettings pass the profile with a nil Revision.
+// Delete and Purge pass the zero value. A write that finds no Completion
 // passes nothing.
 type Written struct {
 	Revision *Revision

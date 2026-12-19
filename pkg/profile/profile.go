@@ -54,6 +54,12 @@ var (
 	// ErrFreshRequired reports a reveal with no check of a fresh
 	// authentication. The read fails closed: no value leaves.
 	ErrFreshRequired = errors.New("a reveal needs a fresh authentication")
+	// ErrInUse reports a delete of a profile that a live profile imports or
+	// reads. An *InUseError names each one.
+	ErrInUse = errors.New("profile is in use")
+	// ErrDeletionProtected reports a delete of a profile whose deletion
+	// protection is on.
+	ErrDeletionProtected = errors.New("profile has deletion protection")
 )
 
 // RoutingError reports a change that moves where secrets go and that the
@@ -113,6 +119,9 @@ type Profile struct {
 	CreatedAt time.Time
 	CreatedBy string
 	UpdatedAt time.Time
+	// DeletionProtection makes each delete fail with ErrDeletionProtected
+	// until a change of the settings turns it off.
+	DeletionProtection bool
 }
 
 // ETag returns the entity tag of the profile. It names the newest revision.

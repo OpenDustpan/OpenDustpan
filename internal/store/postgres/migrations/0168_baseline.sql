@@ -1276,7 +1276,10 @@ CREATE TABLE profiles (
     created_at_ms bigint NOT NULL,
     updated_at_ms bigint NOT NULL,
     deleted_at_ms bigint NOT NULL,
-    CONSTRAINT profiles_latest_check CHECK ((latest >= 1))
+    purge_after_ms bigint NOT NULL,
+    deletion_protection boolean NOT NULL,
+    CONSTRAINT profiles_latest_check CHECK ((latest >= 1)),
+    CONSTRAINT profiles_purge_after_check CHECK ((((deleted_at_ms = 0) AND (purge_after_ms = 0)) OR ((deleted_at_ms <> 0) AND (purge_after_ms > deleted_at_ms))))
 );
 
 CREATE TABLE proxy_rule_sets (
@@ -2740,6 +2743,8 @@ CREATE INDEX profile_open_sessions_expiry ON profile_open_sessions USING btree (
 CREATE INDEX profile_references_target ON profile_references USING btree (namespace_id, target_id);
 
 CREATE UNIQUE INDEX profiles_live_name ON profiles USING btree (namespace_id, name) WHERE (deleted_at_ms = 0);
+
+CREATE INDEX profiles_purge_after ON profiles USING btree (purge_after_ms) WHERE (deleted_at_ms <> 0);
 
 CREATE INDEX quota_requests_window ON quota_requests USING btree (namespace_id, blueprint, kind, scope, at_ms);
 

@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
+	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 // Store is every persistence port the suite exercises. The ports are fields
@@ -31,6 +32,15 @@ type Store struct {
 	// Sessions is the store of open sessions. A store that leaves it nil skips
 	// the cases of the sessions.
 	Sessions profile.Sessions
+	// Keys is the store of the data keys. The purge deletes the data key of
+	// the profile in its transaction, and the cases of the purge read it
+	// here.
+	Keys secret.KeyStore
+	// Remnants counts the stored rows that name the profile id of the
+	// namespace ns: the profile row, its revisions, its reads, the reads of
+	// other revisions that name it and its open sessions. The cases of the
+	// purge check that a purge leaves none.
+	Remnants func(t *testing.T, ns namespace.Name, id profile.ID) int
 }
 
 // Factory returns a fresh, empty store for one subtest.
@@ -72,6 +82,7 @@ func Run(t *testing.T, newStore Factory) {
 
 	runCases(t, newStore, cases)
 	runCases(t, newStore, referrerCases())
+	runCases(t, newStore, lifecycleCases())
 
 	// The cases of the sessions run on a store that holds Sessions. A store
 	// with no Sessions skips them.
@@ -175,6 +186,16 @@ func anchor(ns namespace.Name, id profile.ID, latest int) profile.Anchor {
 	return profile.Anchor{Namespace: ns, ID: id, Latest: latest}
 }
 
+// deletion is the soft delete of id at the newest revision latest, with the
+// default recovery window from the epoch.
+func deletion(ns namespace.Name, id profile.ID, latest int) profile.Deletion {
+	return profile.Deletion{Anchor: anchor(ns, id, latest), PurgeAfter: purgeAfter()}
+}
+
+// purgeAfter is the end of the recovery window of a profile that the suite
+// deletes at the epoch.
+func purgeAfter() time.Time { return epoch().Add(profile.DeletedRetention) }
+
 func filter(ns namespace.Name, folder string, after profile.Name, limit int) profile.Filter {
 	return profile.Filter{Namespace: ns, Folder: folder, After: after, Limit: limit}
 }
@@ -216,7 +237,7 @@ func save(t *testing.T, s Store, ns namespace.Namespace, p profile.Profile, text
 func remove(t *testing.T, s Store, ns namespace.Namespace, p profile.Profile) {
 	t.Helper()
 
-	err := s.Profiles.Delete(t.Context(), anchor(ns.Name, p.ID, 0), ns.Fence(), entries(ns.Name, "profile:manage"))
+	err := s.Profiles.Delete(t.Context(), deletion(ns.Name, p.ID, 0), ns.Fence(), entries(ns.Name, "profile:manage"))
 	if err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
