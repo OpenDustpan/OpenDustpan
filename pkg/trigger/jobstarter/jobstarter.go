@@ -57,9 +57,12 @@ func (s *Starter) StartPlan(ctx context.Context, actor job.Actor, unit graph.Uni
 		return "", fmt.Errorf("start plan: %w", err)
 	}
 
-	// Defense in depth: the dispatcher refuses automatic followers too.
-	// The job service cannot enforce the service binding on output reads.
-	if req.Source == job.SourceTrigger || (req.Kind == trigger.KindFollows && req.Source != "") {
+	// Defense in depth: the dispatcher refuses every automatic start too. This
+	// check does not rely on the dispatcher: only a manual fire, which has no
+	// source kind, starts a plan. The job service cannot enforce the binding
+	// of a run-as principal on output reads, and no start falls back to a
+	// principal that the server makes.
+	if req.Source != "" {
 		return "", trigger.ErrRunAs
 	}
 
