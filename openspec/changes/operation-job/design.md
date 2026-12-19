@@ -183,6 +183,12 @@ link, a file above `MaxSharedRead` (16 MiB), and a file whose device and
 inode change between the check and the open. Each refusal wraps
 `launcher.ErrSharedRefused` and names the check.
 
+The helper counts each refusal by its check in the step end (`HelperDenials`,
+reasons `shared-<check>`). The server checks the reasons with an allowlist
+and writes one audit entry with the outcome denied that names each reason and
+its count. `CheckEmptyCheckout` refuses a checkout that holds a file before
+the first step, with the refusal code `workspace-reuse`.
+
 ### The service account (design rule 4)
 
 `ServiceAccountForOperation(p, w, sa)` calls `ServiceAccountFor` for a
