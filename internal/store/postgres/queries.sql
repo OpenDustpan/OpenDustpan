@@ -4168,6 +4168,94 @@ SELECT id
 FROM namespaces
 WHERE name = $1;
 
+-- name: LockChangeOrderCreates :exec
+-- Takes a lock for the rest of the transaction, so two creates of change
+-- orders in one namespace count the open change orders one after the other.
+-- The fence holds the row of the namespace FOR SHARE, so a row lock FOR
+-- UPDATE here could deadlock two creates.
+SELECT pg_advisory_xact_lock(
+  hashtextextended('change-order-creates:' || current_schema() || ':' || sqlc.arg(namespace)::text, 0));
+
+-- name: CountOpenChangeOrders :one
+-- The count of the change orders of the namespace that are not terminal.
+SELECT count(*) FROM change_orders
+WHERE namespace_id = sqlc.arg('namespace_id') AND state NOT IN ('applied', 'closed', 'expired');
+
+-- name: CountOpenChangeOrdersOfUnit :one
+-- The count of the change orders that are not terminal and whose current
+-- revision holds the unit.
+SELECT count(*) FROM change_order_units AS u
+JOIN change_orders AS o ON o.id = u.change_order_id AND o.revision = u.revision
+WHERE u.unit_id = sqlc.arg('unit_id') AND o.state NOT IN ('applied', 'closed', 'expired');
+
+-- name: GetChangeOrder :one
+-- One change order with the name of its namespace. A row of a namespace
+-- that no longer exists is not found.
+SELECT o.id, n.name AS namespace_name, o.title, o.description, o.creator_id, o.creator_subject, o.creator_kind,
+       o.state, o.version, o.revision, o.closed_by_id, o.closed_by_subject, o.closed_by_kind, o.close_reason,
+       o.closed_at_ms, o.created_at_ms, o.updated_at_ms
+FROM change_orders AS o
+JOIN namespaces AS n ON n.id = o.namespace_id
+WHERE o.id = sqlc.arg('id');
+
+-- name: GetChangeOrderUnitOfNamespace :many
+-- The inventory rows of the unit ID in the namespace, each with a flag
+-- that the unit is deleted.
+SELECT i.tool, i.name,
+       EXISTS (SELECT 1 FROM inventory_deleted AS d WHERE d.tool = i.tool AND d.unit_id = i.unit_id) AS deleted
+FROM inventory AS i
+WHERE i.namespace = sqlc.arg('namespace') AND i.unit_id = sqlc.arg('unit_id');
+
+-- name: InsertChangeOrder :exec
+INSERT INTO change_orders (
+    id, namespace_id, title, description, creator_id, creator_subject, creator_kind, state, version, revision,
+    created_at_ms, updated_at_ms
+) VALUES (
+    sqlc.arg('id'), sqlc.arg('namespace_id'), sqlc.arg('title'), sqlc.arg('description'), sqlc.arg('creator_id'),
+    sqlc.arg('creator_subject'), sqlc.arg('creator_kind'), sqlc.arg('state'), sqlc.arg('version'),
+    sqlc.arg('revision'), sqlc.arg('created_at_ms'), sqlc.arg('updated_at_ms')
+);
+
+-- name: InsertChangeOrderUnit :exec
+INSERT INTO change_order_units (change_order_id, revision, unit_id, tool, name, position)
+VALUES (sqlc.arg('change_order_id'), sqlc.arg('revision'), sqlc.arg('unit_id'), sqlc.arg('tool'), sqlc.arg('name'),
+        sqlc.arg('position'));
+
+-- name: ListChangeOrderUnits :many
+SELECT unit_id, tool, name
+FROM change_order_units
+WHERE change_order_id = sqlc.arg('change_order_id') AND revision = sqlc.arg('revision')
+ORDER BY position;
+
+-- name: ListChangeOrders :many
+-- One page of the change orders of the namespace, after the cursor. An
+-- empty states value keeps each state; else it holds the states as
+-- '|planning|closed|'.
+SELECT o.id, n.name AS namespace_name, o.title, o.description, o.creator_id, o.creator_subject, o.creator_kind,
+       o.state, o.version, o.revision, o.closed_by_id, o.closed_by_subject, o.closed_by_kind, o.close_reason,
+       o.closed_at_ms, o.created_at_ms, o.updated_at_ms
+FROM change_orders AS o
+JOIN namespaces AS n ON n.id = o.namespace_id
+WHERE o.namespace_id = sqlc.arg('namespace_id')
+  AND (sqlc.arg('states')::text = '' OR strpos(sqlc.arg('states')::text, '|' || o.state || '|') > 0)
+  AND (sqlc.arg('author')::text = '' OR o.creator_id = sqlc.arg('author'))
+  AND (sqlc.arg('unit_id')::text = '' OR EXISTS (
+      SELECT 1 FROM change_order_units AS u
+      WHERE u.change_order_id = o.id AND u.revision = o.revision AND u.unit_id = sqlc.arg('unit_id')))
+  AND (o.created_at_ms > sqlc.arg('after_ms') OR (o.created_at_ms = sqlc.arg('after_ms') AND o.id COLLATE "C" > sqlc.arg('after_id')::text))
+ORDER BY o.created_at_ms, o.id COLLATE "C"
+LIMIT sqlc.arg('page_limit')::bigint;
+
+-- name: UpdateChangeOrderEnd :execrows
+-- Writes the end of a change order when its version is the version that
+-- the transaction read.
+UPDATE change_orders
+SET state = sqlc.arg('state'), version = sqlc.arg('new_version'), closed_by_id = sqlc.arg('closed_by_id'),
+    closed_by_subject = sqlc.arg('closed_by_subject'), closed_by_kind = sqlc.arg('closed_by_kind'),
+    close_reason = sqlc.arg('close_reason'), closed_at_ms = sqlc.arg('closed_at_ms'),
+    updated_at_ms = sqlc.arg('updated_at_ms')
+WHERE id = sqlc.arg('id') AND version = sqlc.arg('old_version');
+
 -- name: GetCollectionNameByID :one
 SELECT name
 FROM collections

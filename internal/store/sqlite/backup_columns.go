@@ -20,6 +20,7 @@ const (
 	backupColEndedAtMs   = "ended_at_ms"
 	backupColError       = "error"
 	backupColName        = "name"
+	backupColDescription = "description"
 	backupColIssuer      = "issuer"
 	backupColNameKey     = "name_key"
 	backupColNamespace   = "namespace"
@@ -478,6 +479,7 @@ func sqliteLaterBackupTables() []sqliteBackupTable {
 		sqliteMFABackupTables(),
 		sqliteSavedViewBackupTables(),
 		sqliteDriftBackupTables(),
+		sqliteChangeOrderBackupTables(),
 		sqliteUnitSettingsBackupTables(),
 		sqliteGitHostBackupTables(),
 		sqliteRegistryBackupTables(),
