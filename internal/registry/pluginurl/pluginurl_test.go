@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"sync"
@@ -459,5 +460,43 @@ func checkMethods(t *testing.T, typ reflect.Type) {
 				t.Errorf("%s.%s returns a slice", typ, m.Name)
 			}
 		}
+	}
+}
+
+// otherPurposeKeys signs with the registry file purpose key of the same
+// session key version, as a signer of another purpose would.
+type otherPurposeKeys struct {
+	sessionkeysvc.PurposeKeys
+}
+
+func (k otherPurposeKeys) SigningKey(ctx context.Context, _ sessionkeysvc.Purpose) (sessionkeysvc.PurposeKey, error) {
+	key, err := k.PurposeKeys.SigningKey(ctx, sessionkeysvc.PurposeRegistryFileURL())
+	if err != nil {
+		return key, fmt.Errorf("signing key: %w", err)
+	}
+
+	return key, nil
+}
+
+// TestPluginURL_AnotherPurposeDoesNotVerify signs a token with the key of
+// another purpose of the same session key version. Verify refuses it: a key
+// for one purpose never verifies a URL of another purpose.
+func TestPluginURL_AnotherPurposeDoesNotVerify(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	other, err := pluginurl.NewSigner(otherPurposeKeys{f.h.Ring.PurposeKeys()}, f.clock.Now)
+	if err != nil {
+		t.Fatalf("NewSigner: %v", err)
+	}
+
+	u, err := other.Sign(t.Context(), claims(t, "payments", "1.0.0"))
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+
+	if _, err := f.signer.Verify(t.Context(), u.Token, archive); !errors.Is(err, pluginurl.ErrURLMAC) {
+		t.Fatalf("Verify of a token of another purpose = %v, want ErrURLMAC", err)
 	}
 }
