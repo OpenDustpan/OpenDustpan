@@ -50,7 +50,7 @@ func TestCauseOfFollowsTheActAsPath(t *testing.T) {
 
 			cfg := ReachConfig{
 				Grants: nil, Roles: nil, Callers: nil, Principals: nil,
-				Collections: nil, Units: nil, Settings: nil, Now: nil,
+				Collections: nil, Units: nil, Settings: nil, Now: nil, profiles: nil,
 			}
 
 			w := newReachWalker(cfg, tc.root)
