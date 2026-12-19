@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/e2e"
 )
@@ -33,7 +32,7 @@ func checkTokenIPAllowlist(ctx context.Context, t *testing.T, env *e2e.Env, tofu
 
 	status, body := send(e2e.SessionRequest{
 		Method: http.MethodPost, Path: "/api/dustpan/v1/me/tokens",
-		Body: `{"name":"ci-runner","expiresAt":"` + time.Now().Add(24*time.Hour).UTC().Format(time.RFC3339) + `"}`,
+		Body: `{"name":"ci-runner"}`,
 	})
 	if status != http.StatusCreated {
 		t.Fatalf("create the token = %d %s, want 201", status, body)
