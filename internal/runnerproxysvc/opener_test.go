@@ -847,7 +847,7 @@ func TestOpenerReleasesAClaim(t *testing.T) {
 	t.Parallel()
 
 	exit := 67
-	req := protocol.ReleaseRequest{Reason: protocol.ReleaseReasonLauncherExit, ExitCode: &exit}
+	req := protocol.ReleaseRequest{Reason: protocol.ReleaseReasonLauncherExit, ExitCode: &exit, Refusal: ""}
 	path := strings.NewReplacer("{operation}", "op-1").Replace(protocol.PathClaimRelease)
 
 	t.Run("released", func(t *testing.T) {
