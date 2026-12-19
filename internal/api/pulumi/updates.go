@@ -279,14 +279,13 @@ type restoreStackResponse struct {
 // respects the stack lock, answering 409 while another update runs. A version
 // with no checkpoint answers 404. The version is a positive integer: any
 // other value answers 400. The update records the subject of the caller as
-// its creator (ADR 28 decision 5). The end of the restore update and one audit
-// entry of the kind change commit in one transaction: the entry names the
-// caller, the stack, the version that the restore copied, the new version and,
-// when the state.write gates wrote one, their decision record. A success
-// also writes one info log line with
-// the action, the unit and the principal and an empty released value, and
-// never with the request path or query (ADR 28 decision 10, ADR 32 decision
-// 7). The handler owns the logger through its Config.
+// its creator. The end of the restore update and one audit entry of the kind
+// change commit in one transaction: the entry names the caller, the stack, the
+// version that the restore copied, the new version and, when the state.write
+// gates wrote one, their decision record. A success also writes one info log
+// line with the action, the unit and the principal and an empty released
+// value, and never with the request path or query. The handler owns the
+// logger through its Config.
 func (h *Handler) restoreStack(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
 
