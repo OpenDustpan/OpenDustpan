@@ -43,9 +43,9 @@
 
 ## 4. Definition of done
 
-- [ ] 4.1 `make check` passes with zero findings.
-- [ ] 4.2 `make e2e` passes, with the step of task 1.8.
-- [ ] 4.3 The pull request body holds the output of the checks.
+- [x] 4.1 `make check` passes with zero findings. Confirmed by: CI.
+- [x] 4.2 `make e2e` passes, with the step of task 1.8. Confirmed by: CI.
+- [x] 4.3 The pull request body holds the output of the checks.
 
 ## Build notes (2026-12-19)
 
