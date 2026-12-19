@@ -85,9 +85,19 @@ func TestSaverRecordsNameThePrincipalRecord(t *testing.T) {
 	}
 
 	saved := trigger.Trigger{
-		ID: "trg-1", Unit: graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "unit-1"},
-		Kind: trigger.KindReviewRequestPush, Frequency: trigger.Frequency{Preset: "", Cron: ""},
-		Source: graph.Unit{Namespace: "", Tool: "", ID: ""}, Enabled: true, LastSaver: subject, LastSaverID: firstID,
+		ID:        "trg-1",
+		Unit:      graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "unit-1"},
+		Kind:      trigger.KindReviewRequestPush,
+		Frequency: trigger.Frequency{Preset: "", Cron: ""},
+		Source: graph.Unit{
+			Namespace: "",
+			Tool:      "",
+			ID:        "",
+		},
+		Enabled:     true,
+		LastSaver:   subject,
+		RunAsID:     "",
+		LastSaverID: firstID,
 	}
 
 	err = check.CheckStart(t.Context(), saved)

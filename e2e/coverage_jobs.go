@@ -20,6 +20,7 @@ func coverageJobRoutes(tb testing.TB, namespaces *namespace.Service) []RouteRef 
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
 		AddressGate:    nil,
+		Principals:     nil,
 		Namespaces:     namespaces,
 		Workers:        nil,
 		Jobs:           struct{ job.Store }{nil},

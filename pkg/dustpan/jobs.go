@@ -98,6 +98,7 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 		Cursors:        cfg.secretWrapper,
 		Approvers:      jobApprovers(cfg),
 		Starter:        starter,
+		Principals:     NewJobApprovalReaders(principalStoreOf(cfg)).Principals,
 		Freezes:        freezes,
 		Now:            cfg.now,
 		Workers:        cfg.watch,

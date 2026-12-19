@@ -40,9 +40,16 @@ func (a kindAuthenticator) AuthenticateToken(ctx context.Context, token string) 
 func freshApproveRig(t *testing.T, policy freshstep.Policy, kind identity.Kind) *approveRig {
 	t.Helper()
 
+	return proofRig(t, policy, kind, nil)
+}
+
+
+func proofRig(t *testing.T, policy freshstep.Policy, kind identity.Kind, configure func(*jobsapi.Config)) *approveRig {
+	t.Helper()
 	r := newApproveRig(t, holdsApprove()...)
 	j := runningJob(t, testJob)
 	j.Spec.Operation = job.OperationDestroy
+	j.StartedByID = "prn-1"
 	j.State = job.StateAwaitingApproval
 
 	namespaces, err := namespace.NewService(
@@ -52,8 +59,9 @@ func freshApproveRig(t *testing.T, policy freshstep.Policy, kind identity.Kind) 
 		t.Fatalf("namespace service: %v", err)
 	}
 
-	handler, err := jobsapi.NewHandler(jobsapi.Config{
+	cfg := jobsapi.Config{
 		AddressGate: nil,
+		Principals: requesterIDs{},
 		Namespaces:  namespaces, Jobs: newFakeJobs(j), Units: nil, Artifacts: nil, Starter: r.svc,
 		Workers: nil, Pools: nil, Runners: nil,
 		Authenticator: kindAuthenticator{kind: kind}, Authorizer: r.authz,
@@ -62,7 +70,11 @@ func freshApproveRig(t *testing.T, policy freshstep.Policy, kind identity.Kind) 
 		Freezes: nil, Now: nil,
 		Approvers:   gate.ApproverPolicy{Production: false, IsDev: nil},
 		FreshPolicy: policy,
-	})
+	}
+	if configure != nil {
+		configure(&cfg)
+	}
+	handler, err := jobsapi.NewHandler(cfg)
 	if err != nil {
 		t.Fatalf("handler: %v", err)
 	}
