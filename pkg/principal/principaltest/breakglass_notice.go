@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
@@ -25,6 +26,9 @@ func RunBreakGlassNoticeStore(t *testing.T, open func(t *testing.T) (principal.S
 		{"namespace collision", nil, principal.ErrBreakGlassNoticeFailed},
 		{"server collision", nil, principal.ErrBreakGlassNoticeFailed},
 		{"wrong scope", func(n *notify.Notification) { n.Scope = notify.NewNamespaceScope(namespace.NewID(), "another") }, notify.ErrInvalid},
+		{"claimed namespace", func(n *notify.Notification) {
+			n.Attributes[principal.NoticeAttrNamespaceID] = namespace.NewID().String()
+		}, notify.ErrInvalid},
 		{"invalid severity", func(n *notify.Notification) { n.Severity = 0 }, notify.ErrInvalid},
 		{"wrong target", func(n *notify.Notification) { n.Attributes["principal.id"] = "prn-other" }, notify.ErrInvalid},
 		{"wrong recipient", func(n *notify.Notification) {
@@ -263,7 +267,7 @@ func (f *noticeFixture) checkScope(t *testing.T, scope notify.Scope) string {
 		t.Fatalf("notice count = %d, want one", len(rows))
 	}
 	n := rows[0]
-	if !n.Scope.SameID(scope) || n.Type != notify.BreakGlassDisabled || n.DedupeKey != f.n.DedupeKey ||
+	if n.Scope != scope || n.Type != notify.BreakGlassDisabled || n.DedupeKey != f.n.DedupeKey ||
 		n.Attributes["working.remaining"] != "1" || n.Attributes["namespace.id"] != f.scope.ID().String() ||
 		!slices.Equal(n.Recipients, f.n.Recipients) || n.Subject != "" || n.Agent != "" || n.Summary != f.n.Summary {
 		t.Fatal("incorrect scope, count or payload")
@@ -312,5 +316,62 @@ func (f *noticeFixture) checkPlainTarget(t *testing.T, s principal.Store) {
 	wantEnabled(t, f.s, plain)
 	if len(auditEntries(t, f.s)) != before || len(f.rows(t, server)) != rows {
 		t.Fatal("refusal changed the audit log or the outbox")
+	}
+}
+
+// RunDisableNamespace checks the persisted owner after another namespace takes
+// its name. The replacement has no working account.
+func RunDisableNamespace(
+	t *testing.T,
+	s principal.Store,
+	out notify.Outbox,
+	rename func(*testing.T, string, string),
+	hide func(),
+) {
+	t.Helper()
+	const current = "renamed-team"
+	f := noticeFixtureOf(t, s, out)
+	countWorkingAccount(t, f.s, "prn-second-server-account")
+	rename(t, countNamespace.String(), current)
+	// Grants name their namespace. Give the peer a grant on the new name.
+	countGrant(t, f.s, namespaceGrantOn("grt-current", current,
+		access.Subject{Kind: access.SubjectPrincipal, ID: "prn-notice-b"}, access.RoleAdmin))
+	replacement := countNamespaceRecord()
+	if err := f.s.CreateNamespace(t.Context(), replacement); err != nil {
+		t.Fatal("reuse the former name")
+	}
+	f.scope = notify.NewNamespaceScope(f.scope.ID(), current)
+	other := notify.NewNamespaceScope(replacement.ID, replacement.Name)
+	if hide != nil {
+		hide()
+		f.checkMissingNamespace(t)
+		return
+	}
+	f.check(t, nil)
+	entries := auditEntries(t, f.s)
+	e := entries[len(entries)-1]
+	if e.Namespace != audit.ServerScope || e.Object != f.e.Object || e.Outcome != audit.OutcomeSuccess ||
+		!slices.ContainsFunc(e.Changes, func(c audit.Change) bool {
+			return c.Key == principal.NoticeAttrNamespaceID && c.New == f.scope.ID().String()
+		}) {
+		t.Fatal("the disable audit entry must name the original namespace ID")
+	}
+	if len(f.rows(t, other)) != 0 {
+		t.Fatal("the replacement namespace received a notice")
+	}
+}
+
+func (f *noticeFixture) checkMissingNamespace(t *testing.T) {
+	t.Helper()
+	before := len(auditEntries(t, f.s))
+	err := f.port.DisableBreakGlassWithNotice(t.Context(), noticeAccount, f.e, f.n)
+	if !errors.Is(err, principal.ErrBreakGlassNoticeFailed) || !errors.Is(err, namespace.ErrNotFound) ||
+		errors.Is(err, notify.ErrInvalid) {
+		t.Fatal("want a missing namespace before the outbox append")
+	}
+	wantEnabled(t, f.s, noticeAccount)
+	scopes, readErr := f.out.Scopes(t.Context(), "disable-test")
+	if readErr != nil || len(scopes) != 0 || len(auditEntries(t, f.s)) != before {
+		t.Fatal("the failed disable changed the audit log or an outbox")
 	}
 }

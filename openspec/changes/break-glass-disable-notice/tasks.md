@@ -18,7 +18,7 @@
   - `pkg/store/storetest/restore.go:814`, the row "replace refuses a replay that leaves one of two" of `testRestoreRefusesTooFewWorkingBreakGlass`. It disables through `disableBreakGlassForRestore` (line 1076) and applies through `ApplyStaging` (line 887). Task 1.8 moves it.
   - `pkg/store/storetest/restore.go:821`, the keep-access row "keep access allows a replay that cannot lower the kept live data". It disables through `disableBreakGlassForRestore` and applies through `ApplyStagingKeepingAccess` (line 1000). Task 1.8 moves it. The lines 814, 821, 878, 964, 1000 and 1076 are the same on main 2ed38da89.
   - Check these rows. Each disables a break-glass account through `DisablePrincipal`, and task 1.8 changes it when it must: `pkg/backup/restore_breakglass_test.go:358`, `internal/store/postgres/breakglass_prewrite_internal_test.go:128`, `pkg/principal/breakglass_test.go:57`, `:61` and `:74`, `pkg/principal/breakglass_add_test.go:430` and `pkg/principal/breakglass_guard_test.go:414`.
-- [x] 0.16 Confirm whether `principals.namespace` has a foreign key to `namespaces` in both dialects (`internal/store/postgres/migrations/0168_baseline.sql:1146`, `internal/store/sqlite/migrations/0168_baseline.sql:197`). On main (checked 2026-12-05) neither baseline has this foreign key. Then a missing namespace row fails the replay only through the error of `GetNamespaceID`. Do not add a foreign key in this change. Write the result in the pull request body. Result (main 287a757): the foreign key exists now (`internal/store/postgres/migrations/0168_baseline.sql:2956`, `principals_namespace_id_fkey`). The missing-namespace fixture moves to task 5.3.
+- [x] 0.16 Record the foreign key from `principals.namespace_id` to `namespaces.id` in the pull request. Both baselines have it. See 5.3 for the fixture. Result (main 287a757): the foreign key exists (`internal/store/postgres/migrations/0168_baseline.sql`, `principals_namespace_id_fkey`).
 - [x] 0.17 Confirm on main that the error chain of the swap keeps the error of the replay, as the design gives it ("The error chain of the swap"). If a step formats the error with `%v`, stop and report to the PM. Evidence: `testDisableReplayWithoutID` (`pkg/store/storetest/maintenance_break_glass.go:630`) asserts `errors.Is(err, principal.ErrBreakGlassNoticeFailed)` on the error of the swap in both dialects.
 
 ## 1. Failing tests first
@@ -38,23 +38,16 @@
   - Namespace notice: the outbox of the namespace holds one notice for `Recipient{Admins: true}`, and the outbox of @server holds one. Both have the same dedupe key and the attribute `namespace.id`. The audit entry holds the change `namespace.id`.
   - Namespace dedupe: the outbox of the namespace already holds the dedupe key. The result wraps ErrBreakGlassNoticeFailed. No disable is stored.
 - [x] 1.3 `internal/store/postgres` and `internal/store/sqlite`: run `RunBreakGlassNoticeStore` against each store.
-- [x] 1.4 NEW adapter internal tests in both dialects, with a trigger that aborts an insert (the pattern of `failAuditInserts`, main): Done except the missing-namespace rows: `TestBreakGlassNoticeStoreRollback` (both dialects, a trigger on `notifications` and on `audit_entries`) and `TestBreakGlassNamespaceNoticeEmptyID` (both dialects, the seam `AppendBreakGlassNamespaceNoticeForTest`). The two missing-namespace rows (live and replay) now meet the foreign key of task 0.16, so they move to task 5.3.
+- [x] 1.4 NEW adapter internal tests in both dialects, with a trigger that aborts an insert (the pattern of `failAuditInserts`, main): Done: `TestBreakGlassNoticeStoreRollback` (both dialects, a trigger on `notifications` and on `audit_entries`) and `TestBreakGlassNamespaceNoticeEmptyID` (both dialects, the seam `AppendBreakGlassNamespaceNoticeForTest`). The two missing-namespace rows (live and replay) are the fixture of task 5.3.
   - The insert into the notifications table fails. The account stays enabled, no audit entry of the disable exists, and the result wraps ErrBreakGlassNoticeFailed.
   - The insert of the audit entry fails. No notice exists, and the account stays enabled.
-  - The two missing-namespace rows below use a namespace that holds no row with a foreign key to `namespaces`. On main the principals, passkeys, grants and group rows (`principal_groups`, `group_members`, `group_mappings`) have no such key. The test never deletes principals, passkeys, grants or group rows. When the namespace holds rows of a table with such a key, delete only those rows first with raw SQL. Never turn off foreign-key checks globally: no `PRAGMA foreign_keys = OFF`, and no `session_replication_role`. The raw delete of the namespace row asserts that it removed exactly one row.
+  - Keep the foreign key enabled. Verify that the database refuses deletion of the referenced namespace. Use a test view over the same table to hide the owner after the disable write. The foreign key still references the table.
   - Both rows assert `errors.Is(err, namespace.ErrNotFound)`, `errors.Is(err, principal.ErrBreakGlassNoticeFailed)` and `!errors.Is(err, notify.ErrInvalid)`.
-  - Live, missing namespace: seed two working break-glass accounts of a namespace. Delete the namespace row with raw SQL. Call `DisableBreakGlassWithNotice` for one account. Assert the error as above. The account stays enabled. Count with raw SQL the `break-glass.disabled` rows of the notifications table in every scope, not only @server: the count is 0. No audit entry of the disable exists.
-  - Replay, missing namespace. The sequence:
-    1. Seed two working break-glass accounts of a namespace.
-    2. Take the backup.
-    3. Enter maintenance mode.
-    4. Disable one of the two accounts with `DisableBreakGlassWithNotice`. The live disable succeeds, because the live namespace row exists.
-    5. Record the live outbox (every scope) and the live principals.
-    6. Stage the backup on the same store, as `runBreakGlassKeepAccessCase` does (`pkg/store/storetest/restore.go:956`). The live journal of step 4 is in that store, so the replay reads it. Use a real restore ID: start and claim a restore operation on that store, as the storetest helpers `mustStartRestoreOp` and `mustClaimRestoreOp` do (`pkg/store/storetest/restore_operation.go:91`, `:103`). Do not use `newStagedRestore`: it stages into a second store.
-    7. In the STAGED data, delete the namespace row with raw SQL (PostgreSQL: the staging schema of the area; SQLite: the staged file of the area).
-    8. Call `ApplyRestoreArea` with that area and `backup.PlainSwap(false)` (`pkg/backup/restore_operation.go:712`). Assert the error that it returns, as above.
-  - After the rollback of the replay row, assert three things. First, no notice with `actor.id` `restore-replay` or with the `restore.id` of this restore exists in any scope: count the rows with raw SQL. Second, the live outbox and the live principals equal the records of step 5. Third, no replay audit entry exists.
-  - Each of the two rows must fail when the error check after `GetNamespaceID` is removed. Show this for each row in each dialect.
+  - Live, missing namespace. Use the fixture in 5.3. Call `DisableBreakGlassWithNotice`. Check the error above. The account stays enabled. Count the notices with SQL across all scopes. The count is zero. No disable audit entry exists.
+  - Replay, missing namespace. Seed two enabled namespace accounts. Rename the namespace and reuse its old name with a different ID. Use `StageRestoreArea` on the same store. Disable one account in maintenance mode. Record both live accounts and both notices.
+  - Hide the owner in the staged data after the replay write. On SQLite, forward the restore fence update to the backing row. Call `ApplyRestoreArea` with `backup.PlainSwap(false)`. Check the error above.
+  - Check both live accounts, the two notice IDs and attributes, and the total SQL count. No notice goes to the replacement. No replay audit entry exists.
+  - Remove the no-row check after `GetNamespaceByID` in each adapter. Both missing-owner cases must fail. Test the reverse lookup by giving the same label to a different ID in the view.
   - Helper, empty namespace ID: one row in each dialect, through a NEW seam in `export_test.go` (`internal/store/postgres/export_test.go`, `internal/store/sqlite/export_test.go`). The row tests the helper in a disable transaction. Seed two working break-glass accounts of a namespace. The seam runs one write transaction of the store. In it, the seam runs the disable write of one account. Then it calls `appendBreakGlassNamespaceNotice` with an empty namespace ID, the real namespace name and a valid notice. This is the case where `GetNamespaceID` fails silently: no read error and an empty ID.
   - The helper row asserts `errors.Is(err, notify.ErrInvalid)`. The account stays enabled. A raw SQL count of the `break-glass.disabled` rows of the notifications table in every scope is 0. The row fails when the `n.Validate` call in the helper is removed.
   - The helper writes no audit entry. Live, the handler writes the one audit entry of `servePrincipalChange`, with the outcome `failure`. The helper row of task 1.6 asserts it. Replay, the failed restore writes its failure entry (`pkg/backup/restore_steps.go:1115`).
@@ -116,7 +109,7 @@
 - [x] 2.3 `pkg/principal/breakglass_notice.go`: add `DisableBreakGlass` and `WritesBreakGlassNotice`, as the design gives them. `DisableBreakGlass` calls `loadGuardedPrincipal` and has the explicit bootstrap check of design decision 16.
 - [x] 2.4 `pkg/principal/service.go`, `DisablePrincipal` (line 457): after `loadGuardedPrincipal`, refuse a break-glass target with ErrBreakGlassNeedsNotice. Add a defense-in-depth comment that names the store and the handler as the other layers.
 - [x] 2.5 `internal/store/postgres/principals.go`: add `DisableBreakGlassWithNotice` and the helper `appendBreakGlassNamespaceNotice` of design decision 17. Use `inRevokingTxOf`, and add the three audit changes in its function. Reuse `guardSiteAdministrator`, the disable logic of `DisablePrincipal`, `countWorkingBreakGlass`, `countWorkingBreakGlassInNamespace`, `GetNamespaceID` and `appendNotifications`. For a namespace account, append the second notice in the scope of the namespace. Wrap an error of the helper with ErrBreakGlassNoticeFailed. Done: `internal/store/postgres/breakglass_notice.go`. The removal test of `n.Validate` is `TestBreakGlassNamespaceNoticeEmptyID`. The removal tests of the check after `GetNamespaceID` move to task 5.3 with their rows.
-  - Removal tests: the helper row of task 1.4 fails when `n.Validate` is removed. The two missing-namespace rows of task 1.4 fail when the error check after `GetNamespaceID` is removed.
+  - Removal tests: the helper row of task 1.4 fails when `n.Validate` is removed. The two missing-namespace rows of task 1.4 fail when the no-row check after `GetNamespaceByID` is removed.
   - Denial-entry test: the helper row of task 1.6 asserts the one failure entry with the reason `principal.break-glass-notice-failed`.
 - [x] 2.6 `internal/store/postgres/principals.go`, `DisablePrincipal` (line 288): read the row at the start of the transaction, and refuse a break-glass row with ErrBreakGlassNeedsNotice. Add a defense-in-depth comment that names the service and the handler as the other layers.
 - [x] 2.7 `internal/store/sqlite/principals.go`: the same as tasks 2.5 and 2.6 (`DisablePrincipal` at line 307). Done: `internal/store/sqlite/breakglass_notice.go` and `internal/store/sqlite/principals.go`.
@@ -163,9 +156,24 @@ The transaction queues notices. Delivery uses the existing outbox worker.
   housekeeping catalog for the scheduled sweep, expiry on use and the host
   sweep. Keep audit attribution. Cover failed inserts, denied use, retry and
   replay with the original dedupe key in both stores.
-- [ ] 5.3 Update the missing namespace fixture of 1.4. Both baselines now have a
+- [x] 5.3 Update the missing namespace fixture of 1.4. Both baselines now have a
   foreign key from `principals.namespace_id` to `namespaces.id`. Keep the foreign
   key enabled. Verify the stored ID, including after a rename or name reuse.
+  - The live fixture gives the peer a grant under the current name. Grants use names.
+    The replacement has no working account. The installation has two.
+    Check the stored ID, count, audit and both outboxes. Replay uses enabled
+    accounts without passkeys and checks the restored owner.
+  - `TestBreakGlassDisableNamespace` and the two namespace replay cases of
+    `TestRevocationConformance` cover SQLite and PostgreSQL. The missing
+    owner cases fail without the no-row check. The different owner case
+    fails without the reverse ID check.
+  - [ ] Exercise simultaneous rename and revocation during a disable and a send.
+    A grant can change after the service check. On PostgreSQL, a concurrent
+    rename outside the audit lock could change the name between the
+    reverse lookup and the count. SQLite serializes writers. The worker checks access before each
+    attempt. Access can change between that check and the network write.
+  - [ ] Drive a disable notice through a delivery retry after name reuse.
+    Check both directions for disclosure of identifiers and metadata.
 - [x] 5.4 Check the complete bootstrap identity against the current Done: `principal.IsBootstrapIdentity` is the one definition, and `firstadminsvc.IsBootstrap` calls it. The write transaction checks the bootstrap subject, no token, no job, no principal kind and no IdP subject again (`notifystore.CheckActor`, hostile table `TestCheckActorHostile`, conformance rows "bootstrap commit", "lookalike bootstrap", "bootstrap with token", "bootstrap with IdP subject", "unknown actor"). Grant reach and proof stay outside the transaction, as section 5 states.
   `firstadminsvc.IsBootstrap`. Check the actor, grant reach, namespace and proof
   at the write. Document any interval between the checks and the commit.

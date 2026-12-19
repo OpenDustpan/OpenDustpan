@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	storefixture "opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/notify/notifytest"
@@ -147,4 +148,23 @@ func TestBreakGlassNamespaceNoticeEmptyID(t *testing.T) {
 	if err != nil || count != 0 {
 		t.Fatalf("disable notices = %d, %v; want 0", count, err)
 	}
+}
+
+func TestBreakGlassDisableNamespace(t *testing.T) {
+	t.Parallel()
+
+	storefixture.RunDisableNamespace(t, func(t *testing.T) storefixture.DisableNamespaceFixture {
+		t.Helper()
+		s := open(t)
+		return storefixture.DisableNamespaceFixture{
+			Store: s, Outbox: s.Notifications(), Rename: unmanagedDomain{s: s}.RenameNamespace,
+			ForeignKeyError: "FOREIGN KEY constraint failed",
+		}
+	})
+}
+
+// RenameNamespace changes the label before the backup.
+func (s *revocationStore) RenameNamespace(t *testing.T, oldName, newName string) {
+	t.Helper()
+	unmanagedDomain{s: s.Store}.RenameNamespace(t, oldName, newName)
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -28,6 +30,7 @@ import (
 type disableReads struct {
 	*sqlite.Store
 
+	log         bytes.Buffer
 	reads       int
 	failure     error
 	invalidKind bool
@@ -66,13 +69,16 @@ func disableHandlerLogged(t *testing.T, denied bool, accounts int, logger *slog.
 	if accounts == 2 {
 		f.seedWorkingBreakGlass(t, "bg-b")
 	}
-	reads := &disableReads{Store: st, reads: 0, failure: nil, invalidKind: false, readErr: nil}
+	reads := &disableReads{log: bytes.Buffer{}, Store: st, reads: 0, failure: nil, invalidKind: false, readErr: nil}
 	svc, err := principal.NewService(principal.Config{
 		Store: reads, Guard: allowAllGuard{}, GroupReach: allowAllReach{}, Now: disableClock,
 		TempAdmins: nil, Namespaces: nil, Tokens: nil, NewID: nil,
 	})
 	if err != nil {
 		t.Fatal("create principal service")
+	}
+	if logger == nil {
+		logger = slog.New(slog.NewJSONHandler(&reads.log, nil))
 	}
 	opts := principalHandlerOptions{
 		now: disableClock, authenticator: floorAuth{"operator-token": floorIdentity("operator", "Operator")},
@@ -323,5 +329,29 @@ func checkDisableWarn(t *testing.T, logs string, want int) {
 	}
 	if n != want {
 		t.Fatalf("%d refusal log lines, want %d", n, want)
+	}
+}
+
+var errPrivateNamespace = errors.New("ns-private-read-canary")
+
+func TestBreakGlassDisableMissingNamespace(t *testing.T) {
+	t.Parallel()
+	h, s := disableHandler(t, false, 2)
+	canary := errPrivateNamespace.Error()
+	s.failure = errors.Join(principal.ErrBreakGlassNoticeFailed, namespace.ErrNotFound, errPrivateNamespace)
+	before := len(serverEntries(t, s.Store))
+	status, body := floorCall(t, h, http.MethodPost, floorPath(http.MethodPost, "prn-bg-a"), "operator-token")
+	var got errorAnswer
+	const code = errcode.PrincipalBreakGlassNoticeFailed
+	if status != http.StatusInternalServerError || json.Unmarshal([]byte(body), &got) != nil ||
+		got != (errorAnswer{Code: 500, ErrorCode: code, Message: "The server could not disable the principal."}) {
+		t.Fatal("want an opaque notice failure")
+	}
+	checkNoDisable(t, s.Store)
+	checkDisableFailureEntry(t, s.Store, before, code)
+	entry := fmt.Sprintf("%+v", serverEntries(t, s.Store)[0])
+	if strings.Contains(entry, canary) || strings.Contains(body, canary) ||
+		strings.Contains(s.log.String(), canary) || strings.Count(s.log.String(), "break-glass disable refused") != 1 {
+		t.Fatal("want one refusal warning and no namespace read detail")
 	}
 }
