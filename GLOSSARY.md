@@ -1007,10 +1007,10 @@ The person who saved a trigger last. The server sets it from the sign-in of the 
 _Avoid_: Owner of the trigger, creator
 _Copy says_: "last saver".
 
-**Namespace service principal**:
-The built-in principal of a namespace for a start that no person makes. Its subject is `system:namespace-service:<namespace>`. It holds `unit:run-plan` on the units of its own namespace and no other action. It has no token and no session, and no grant changes what it holds. It appears as the subject in the audit entry of a start by a trigger.
-_Avoid_: Trigger user, robot, bot account
-_Copy says_: "namespace service principal".
+**Reserved subject**:
+A subject that no principal can have. The server refuses it at the principal API, at sign-in, for a token and in the authorizer. The prefix `system:namespace-service:` is reserved: it was the subject of a built-in principal that the server no longer has. A start that no person makes acts as the run-as principal of its automation, or does not start.
+_Avoid_: Namespace service principal, trigger user, robot, bot account
+_Copy says_: "reserved subject".
 
 **Housekeeping principal**:
 A built-in principal of the kind `service` and the source `builtin`. The server makes one for each automatic task, for example the sweep of expired tokens. Its subject is `housekeeping:<purpose>`. Each one holds one or two roles of its own, through stored grants that a user can list and revoke. Part 3, `housekeeping-principals`, refuses a token and a trust rule for it. A created namespace gets the grants of the housekeeping principals that act inside a namespace.
