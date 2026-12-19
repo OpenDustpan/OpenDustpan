@@ -3,6 +3,7 @@ package launcher
 import (
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -174,10 +175,13 @@ type PodContainer struct {
 	Name  string
 	Image string
 	// RunAsUser and RunAsGroup are the numeric user and group. Zero is root.
-	RunAsUser                int64
-	RunAsGroup               int64
-	RunAsNonRoot             bool
-	Privileged               bool
+	RunAsUser    int64
+	RunAsGroup   int64
+	RunAsNonRoot bool
+	Privileged   bool
+	// AllowPrivilegeEscalation is true also when the container does not set
+	// the field: Kubernetes then allows privilege escalation. The adapter
+	// fills true for an unset field.
 	AllowPrivilegeEscalation bool
 	// AddCapabilities and DropCapabilities are the capabilities of the
 	// security context.
@@ -190,11 +194,14 @@ type PodContainer struct {
 // the API server admitted it. It names no Kubernetes type, so that this
 // package needs no Kubernetes client.
 type PodTemplate struct {
-	ShareProcessNamespace        bool
-	HostNetwork                  bool
-	HostPID                      bool
-	HostIPC                      bool
-	ServiceAccount               string
+	ShareProcessNamespace bool
+	HostNetwork           bool
+	HostPID               bool
+	HostIPC               bool
+	ServiceAccount        string
+	// AutomountServiceAccountToken is true also when the pod does not set
+	// the field: Kubernetes then mounts the token. The adapter fills true for
+	// an unset field.
 	AutomountServiceAccountToken bool
 	// SeccompRuntimeDefault is true when the pod sets the seccomp profile
 	// RuntimeDefault.
@@ -269,6 +276,9 @@ func (p *OperationPod) Template() (PodTemplate, error) {
 // any field that this file holds, and the refusal of NewOperationPod when the
 // admitted pod fails a check.
 func CheckAdmittedPod(want *OperationPod, admitted *PodTemplate) error {
+	// Defense in depth: for a zero want, the check of the service account and
+	// the comparison below also refuse. This check stays so that a zero
+	// OperationPod never counts as a checked pod. It does not rely on them.
 	if want == nil || admitted == nil || len(want.tmpl.Containers) == 0 {
 		return refuse(RefusedAdmittedMismatch, "no checked pod to compare")
 	}
@@ -522,6 +532,27 @@ func checkMounts(c *PodContainer) error {
 		}
 	}
 
+	return checkMountNesting(c)
+}
+
+// checkMountNesting refuses a container with a mount path that is the same as
+// another mount path, or is under it. A mount under the checkout would put a
+// volume of the helper on a path that the workload can change.
+func checkMountNesting(c *PodContainer) error {
+	for i := range c.Mounts {
+		for j := range c.Mounts {
+			if i == j {
+				continue
+			}
+
+			a, b := c.Mounts[i].Path, c.Mounts[j].Path
+			if a == b || strings.HasPrefix(a, strings.TrimSuffix(b, "/")+"/") {
+				return refuse(RefusedVolume, "the container %q mounts the volume %q in the mount of the volume %q",
+					c.Name, c.Mounts[i].Volume, c.Mounts[j].Volume)
+			}
+		}
+	}
+
 	return nil
 }
 
@@ -539,7 +570,7 @@ func checkMount(name string, m *PodMount, rules map[string]mountRule, seen map[s
 		return refuse(RefusedVolume, "the container %q mounts the volume %q two times", name, m.Volume)
 	case rule.readOnly && !m.ReadOnly:
 		return refuse(RefusedVolume, "the container %q mounts the volume %q with write access", name, m.Volume)
-	case !strings.HasPrefix(m.Path, "/") || strings.Contains(m.Path, ".."):
+	case !path.IsAbs(m.Path) || path.Clean(m.Path) != m.Path || strings.Contains(m.Path, ".."):
 		return refuse(RefusedVolume, "the container %q mounts the volume %q at a path that is not clean", name,
 			m.Volume)
 	}
@@ -645,9 +676,10 @@ type ContainerState struct {
 // recorded UID uid. It returns nil only when the API server answered NotFound,
 // when it returned a pod with another UID (the pod with uid no longer
 // exists), or when it returned the pod with uid and each of its containers
-// has a terminated state. It returns ErrNotEnded for an empty uid, for a pod
-// with no container state, and for a container that has not terminated. A
-// report of the workload is not an input: it is never evidence alone.
+// has a terminated state. It returns ErrNotEnded for an empty uid, for a read
+// with no state of the container copy,
+// helper or workload, and for a container that has not terminated. A report
+// of the workload is not an input: it is never evidence alone.
 func CheckPodEnded(uid string, read *PodRead) error {
 	switch {
 	case uid == "":
@@ -660,8 +692,16 @@ func CheckPodEnded(uid string, read *PodRead) error {
 		return fmt.Errorf("%w: the read of the pod has no UID", ErrNotEnded)
 	case read.UID != uid:
 		return nil
-	case len(read.Containers) == 0:
-		return fmt.Errorf("%w: the pod %s has no container state", ErrNotEnded, uid)
+	}
+
+	// Defense in depth: the adapter puts a state for each container of the pod
+	// in the read. This check stays so that a read that leaves out a container
+	// of the pod of an operation never counts as ended. It does not rely on
+	// the adapter.
+	for _, name := range []string{ContainerCopy, ContainerHelper, ContainerWorkload} {
+		if !slices.ContainsFunc(read.Containers, func(c ContainerState) bool { return c.Name == name }) {
+			return fmt.Errorf("%w: the read of the pod %s has no state of the container %q", ErrNotEnded, uid, name)
+		}
 	}
 
 	for _, c := range read.Containers {
