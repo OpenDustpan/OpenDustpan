@@ -2285,6 +2285,7 @@ const pkg/source.MaxFilterJSON untyped int = 1048576
 const pkg/source.MaxPatterns untyped int = 64
 const pkg/stack.DefaultLease time.Duration = 300000000000
 const pkg/stack.DefaultMaxCheckpointBytes untyped int = 33554432
+const pkg/stack.DefaultSupersededGraceMinutes int = 60
 const pkg/stack.InventoryTool untyped string = "pulumi"
 const pkg/stack.KindDestroy pkg/stack.UpdateKind = "destroy"
 const pkg/stack.KindImport pkg/stack.UpdateKind = "import"
@@ -2298,6 +2299,8 @@ const pkg/stack.MaxCursorBytes untyped int = 512
 const pkg/stack.MaxLease time.Duration = 300000000000
 const pkg/stack.MaxPageLimit untyped int = 1000
 const pkg/stack.MaxStateDepth untyped int = 100
+const pkg/stack.MaxSupersededGraceMinutes untyped int = 10080
+const pkg/stack.MinSupersededGraceMinutes int = 60
 const pkg/stack.RefusalBadPath untyped string = "bad-path"
 const pkg/stack.RefusalDeadline untyped string = "deadline"
 const pkg/stack.RefusalDenied untyped string = "denied"
@@ -2309,6 +2312,7 @@ const pkg/stack.ResourceReplaced pkg/stack.ResourceChangeKind = "replaced"
 const pkg/stack.ResourceUpdated pkg/stack.ResourceChangeKind = "updated"
 const pkg/stack.SecretsProvidersMember untyped string = "secrets_providers"
 const pkg/stack.ServiceSecretsProvider untyped string = "service"
+const pkg/stack.SettingSupersededGraceMinutes untyped string = "stack.supersededGraceMinutes"
 const pkg/stack.StatusCanceled pkg/stack.UpdateStatus = "cancelled"
 const pkg/stack.StatusFailed pkg/stack.UpdateStatus = "failed"
 const pkg/stack.StatusNotStarted pkg/stack.UpdateStatus = "not started"
@@ -5322,6 +5326,7 @@ func pkg/stack.ParseProjectName(s string) (pkg/stack.ProjectName, error)
 func pkg/stack.ParseRef(ns string, project string, stack string) (pkg/stack.Ref, error)
 func pkg/stack.ParseStackVersion(s string) (int64, error)
 func pkg/stack.ParseStateSelector(raw string) (pkg/stack.StateSelector, error)
+func pkg/stack.ParseSupersededGrace(value string) (time.Duration, error)
 func pkg/stack.ParseUpdateID(s string) (pkg/stack.UpdateID, error)
 func pkg/stack.ParseUpdateKind(s string) (pkg/stack.UpdateKind, error)
 func pkg/stack.PlainValue(plaintext []byte) any
@@ -5332,6 +5337,7 @@ func pkg/stack.RunningUpdateConflict(id string) error
 func pkg/stack.SecretCiphertextOf(ctx context.Context, deployment []byte, path string) ([]byte, []string, error)
 func pkg/stack.SecretsProvider(deployment []byte) string
 func pkg/stack.StateID(id pkg/stack.ID, version int64) string
+func pkg/stack.SupersededGraceReducesSecurity(old string, next string) bool
 func pkg/stack.TagChangeBatches(changes []pkg/audit.Change) [][]pkg/audit.Change
 func pkg/stack.TagChanges(old map[string]string, next map[string]string) []pkg/audit.Change
 func pkg/stack.TooLargeMessage(err error) (string, bool)
@@ -7537,7 +7543,7 @@ type pkg/stack.UpdateKind string
 type pkg/stack.UpdateStatus string
 type pkg/stack.UpdateStore interface{ActiveUpdate(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.Update, error); ActiveUpdatesInNamespace(ctx context.Context, ns pkg/namespace.Name) ([]pkg/stack.Update, error); CreateUpdate(ctx context.Context, u pkg/stack.Update, key pkg/stack.UpdateKey, fence pkg/namespace.Fence) error; GetUpdate(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID) (pkg/stack.Update, error); ListUpdates(ctx context.Context, ref pkg/stack.Ref, page pkg/stack.Page) ([]pkg/stack.Update, error); SaveUpdate(ctx context.Context, u pkg/stack.Update, fence pkg/namespace.Fence) error; StartUpdate(ctx context.Context, u pkg/stack.Update, fence pkg/namespace.Fence) (pkg/stack.Update, error)}
 type pkg/stack.Updates struct{}
-type pkg/stack.UpdatesConfig struct{Updates pkg/stack.UpdateStore; Membership pkg/stack.Membership; Checkpoints pkg/stack.CheckpointStore; Events pkg/stack.EventStore; Namespaces *pkg/namespace.Service; Tokens pkg/stack.TokenChecker; Stacks pkg/stack.CheckpointStacks; Blobs pkg/blob.Store; Refusals internal/scopeaudit.Recorder; Now func() time.Time; Logger *log/slog.Logger; MaxCheckpointBytes int; Journal *pkg/stack.JournalEntries; Replayer pkg/stack.JournalReplayer; ManualLocks pkg/stack.ManualLocks; Sealer pkg/secret.ItemSealer; BlobGuard pkg/backup/blobguard.Leases; OnDeleteWait pkg/backup/blobguard.WaitCounter; CheckpointSweep pkg/stack.SweepAccess}
+type pkg/stack.UpdatesConfig struct{Updates pkg/stack.UpdateStore; Membership pkg/stack.Membership; Checkpoints pkg/stack.CheckpointStore; Events pkg/stack.EventStore; Namespaces *pkg/namespace.Service; Tokens pkg/stack.TokenChecker; Stacks pkg/stack.CheckpointStacks; Blobs pkg/blob.Store; Refusals internal/scopeaudit.Recorder; Now func() time.Time; Logger *log/slog.Logger; MaxCheckpointBytes int; Journal *pkg/stack.JournalEntries; Replayer pkg/stack.JournalReplayer; ManualLocks pkg/stack.ManualLocks; Sealer pkg/secret.ItemSealer; BlobGuard pkg/backup/blobguard.Leases; OnDeleteWait pkg/backup/blobguard.WaitCounter; CheckpointSweep pkg/stack.SweepAccess; SupersededGrace func(ctx context.Context) (time.Duration, error)}
 type pkg/stack.VersionBlame struct{Stack pkg/stack.ID; Changes []pkg/stack.ResourceChange; Version int}
 type pkg/stack/replayertest.Case struct{Name string; Base []byte; Batches [][]byte; Export []byte}
 type pkg/stack/stackhistorytest.Factory func(t *testing.T) pkg/stack/stackhistorytest.Store
@@ -8685,6 +8691,7 @@ var pkg/stack.ErrReadDeadline error
 var pkg/stack.ErrResourceNotFound error
 var pkg/stack.ErrStaleCheckpoint error
 var pkg/stack.ErrStateBound error
+var pkg/stack.ErrSupersededGrace error
 var pkg/stack.ErrTooLarge error
 var pkg/stack.ErrUnreadableState error
 var pkg/stack.ErrUpdateConflict error
