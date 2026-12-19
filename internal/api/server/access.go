@@ -852,14 +852,14 @@ func (h *Handler) resolveGrantObject(_ http.ResponseWriter, r *http.Request) (id
 	// grant by a text that is not a grant ID, and it does not rely on them.
 	// The refusal answers 404 like an unknown grant, and writes an entry.
 	if !access.ValidGrantID(id) {
-		h.auditGrantRefusal(r, p, id)
+		h.auditGrantRefusal(r, p, id, grantRefusalInvalidID)
 
 		return identity.Object{}, errUnknownGrant()
 	}
 
 	g, err := h.access.GetGrant(r.Context(), id)
 	if errors.Is(err, access.ErrNotFound) {
-		h.auditGrantRefusal(r, p, id)
+		h.auditGrantRefusal(r, p, id, grantRefusalUnknown)
 
 		return identity.Object{}, errUnknownGrant()
 	}
@@ -870,7 +870,7 @@ func (h *Handler) resolveGrantObject(_ http.ResponseWriter, r *http.Request) (id
 
 	actions, known := grantAccessActions(g.Object)
 	if !known {
-		h.auditGrantRefusal(r, p, id)
+		h.auditGrantRefusal(r, p, id, grantRefusalNoActions)
 
 		return identity.Object{}, errUnknownGrant()
 	}
@@ -892,14 +892,65 @@ func errUnknownGrant() error {
 	return fmt.Errorf("revoke grant: %w", access.ErrNotFound)
 }
 
-// auditGrantRefusal writes the failure entry of a revoke by ID that found no
-// grant, in the installation scope. The object is "grant:<id>" for a valid
-// ID, and "grant:invalid" for any other text.
-func (h *Handler) auditGrantRefusal(r *http.Request, p identity.Principal, id string) {
-	h.appendServerChange(r, p, serverChange{
-		at: h.access.Now(), action: identity.ActionServerManageAccess, object: access.GrantIDRef(id),
-		outcome: audit.OutcomeFailure,
+// auditGrantRefusal writes the denied entry of a revoke by ID that found no
+// grant, in the installation scope, through the shared denial limiter. The
+// reason names "grant:<id>" for a valid ID, and "grant:invalid" for any other
+// text.
+func (h *Handler) auditGrantRefusal(r *http.Request, p identity.Principal, id string, cause grantRefusal) {
+	h.recordGrantRefusal(r, p, refusedGrant{
+		object: identity.ServerObject(), action: identity.ActionServerManageAccess, id: id, cause: cause,
 	})
+}
+
+// grantRefusal is the cause of a refused revoke by grant ID. Each cause is a
+// fixed code of the key of the denial limiter, so a flood of one cause cannot
+// hide another cause in the same window.
+type grantRefusal string
+
+// The causes of a refused revoke by grant ID.
+const (
+	// grantRefusalInvalidID is an ID that does not have the shape of a grant ID.
+	grantRefusalInvalidID grantRefusal = "grant-id-invalid"
+	// grantRefusalUnknown is a grant ID that names no grant.
+	grantRefusalUnknown grantRefusal = "grant-unknown"
+	// grantRefusalNoActions is a grant whose object has no grant actions.
+	grantRefusalNoActions grantRefusal = "grant-object-unknown"
+)
+
+// reason returns the fixed sentence of the cause.
+func (c grantRefusal) reason() string {
+	switch c {
+	case grantRefusalInvalidID:
+		return "the ID is not a grant ID"
+	case grantRefusalUnknown:
+		return "no grant has this ID"
+	case grantRefusalNoActions:
+		return "the object of the grant has no grant actions"
+	default:
+		return "the grant ID was refused"
+	}
+}
+
+// recordGrantRefusal writes the denied entry of a refused revoke by grant ID
+// through the shared denial limiter: a caller can repeat the refusal, so the
+// first refusal of a window for the caller, the action and the cause writes
+// the entry, and the next entry of that key holds the count of the others.
+// The reason names the grant as access.GrantIDRef gives it, so the entry
+// never holds request text that is not a grant ID.
+func (h *Handler) recordGrantRefusal(r *http.Request, p identity.Principal, g refusedGrant) {
+	h.guard.RecordKeyed(r.Context(), r, p, denials.Denial{
+		Action: g.action, Object: g.object, ReasonWithin: nil, Window: 0,
+		Reason: "revoke of " + access.GrantIDRef(g.id) + " refused: " + g.cause.reason(),
+	}, denials.KeyHint{Code: string(g.cause), ByClient: false})
+}
+
+// refusedGrant is one refused revoke by grant ID: the action and the object
+// that the entry names, the ID of the request and the cause.
+type refusedGrant struct {
+	object identity.Object
+	action identity.Action
+	id     string
+	cause  grantRefusal
 }
 
 // serveRevokeGrantByID serves DELETE /api/server/grants/{id}: it ends any
@@ -927,7 +978,7 @@ func (h *Handler) serveRevokeGrantByID(
 		// The same refusal and the same failure entry as an ID that is not
 		// a grant ID. The object of the entry is the ID of the request.
 		h.writeError(ctx, w, errUnknownGrant())
-		h.auditGrantRefusal(r, p, id)
+		h.auditGrantRefusal(r, p, id, grantRefusalNoActions)
 
 		return
 	}
@@ -936,9 +987,8 @@ func (h *Handler) serveRevokeGrantByID(
 	// check the shape of the ID too. This check does not rely on them.
 	if !access.ValidGrantID(id) {
 		h.writeError(ctx, w, errUnknownGrant())
-		h.appendObjectChange(r, p, obj, serverChange{
-			at: h.access.Now(), action: actions.manage, object: access.GrantIDRef(id),
-			outcome: audit.OutcomeFailure,
+		h.recordGrantRefusal(r, p, refusedGrant{
+			object: obj, action: actions.manage, id: id, cause: grantRefusalInvalidID,
 		})
 
 		return
