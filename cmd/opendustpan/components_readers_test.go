@@ -109,7 +109,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"issuerBaseURL": {"checkSettings": "api", "newIssuerService": "api"},
 	"proxies":       {"routes": "all"},
 	"ipAllowlists": {
-		"checkTLSAndAllowlist": "api", "newServerExtras": "api", "newPulumiHandler": "api",
+		"checkTLSAndAllowlist": "api", "newPulumiHandler": "api",
 		"newAuthPorts": "api", "newTFEHandler": "api",
 		// The lock of the option applies to the settings service. Only the API
 		// reads the switch that it locks.
