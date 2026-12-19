@@ -16,6 +16,10 @@ package server
 //     collection:manage-access,
 //   - /api/server/namespaces/{namespace}/unit-grants?tool=&unit=:
 //     unit:manage-access. A unit name can hold '/', so the unit is a query.
+//   - /api/server/namespaces/{namespace}/profiles/{profile}/grants: one
+//     profile, by its prf- ID only, namespace:manage-access on the profile.
+//   - /api/server/namespaces/{namespace}/profile-folders/{folder}/grants: one
+//     profile folder, namespace:manage-access on the folder.
 //
 // A grant can give only actions that the granter holds on the object
 // (access.ErrEscalation, 403). A revoke ends a grant and keeps its row for
@@ -300,6 +304,12 @@ const (
 	namespaceGrantsPath  = "/api/server/namespaces/{namespace}/grants"
 	collectionGrantsPath = "/api/server/namespaces/{namespace}/collections/{collection}/grants"
 	unitGrantsPath       = "/api/server/namespaces/{namespace}/unit-grants"
+	// profileGrantsPath holds the grants on one profile. The path names the
+	// profile by its prf- ID only: the grant follows the ID, so a rename
+	// keeps it.
+	profileGrantsPath = "/api/server/namespaces/{namespace}/profiles/{profile}/grants"
+	// profileFolderGrantsPath holds the grants on one profile folder.
+	profileFolderGrantsPath = "/api/server/namespaces/{namespace}/profile-folders/{folder}/grants"
 	// principalGrantsPath holds the grants on one service principal. Their
 	// action is server:manage-access, which only a grant on the
 	// installation gives: a grant on a principal lets its holder act as
@@ -381,6 +391,8 @@ func (h *Handler) grantRoutes() []Route {
 		{resolveNamespacePath, namespaceGrantsPath, identity.ActionNamespaceManageAccess, true},
 		{resolveCollectionPath, collectionGrantsPath, identity.ActionCollectionManageAccess, true},
 		{resolveUnitQuery, unitGrantsPath, identity.ActionUnitManageAccess, false},
+		{resolveProfilePath, profileGrantsPath, identity.ActionNamespaceManageAccess, false},
+		{resolveProfileFolderPath, profileFolderGrantsPath, identity.ActionNamespaceManageAccess, false},
 		{resolvePrincipalPath, principalGrantsPath, identity.ActionServerManageAccess, true},
 	}
 
@@ -452,6 +464,30 @@ func resolveCollectionPath(_ http.ResponseWriter, r *http.Request) (identity.Obj
 	}
 
 	return obj, nil
+}
+
+// resolveProfilePath returns the profile that the path names by its prf- ID:
+// profile/<namespace>/<prf-ID>. A name, or any other text, answers
+// identity.ErrInvalidObject: a grant follows the ID, never the name.
+func resolveProfilePath(_ http.ResponseWriter, r *http.Request) (identity.Object, error) {
+	ns, err := namespace.ParseName(r.PathValue("namespace"))
+	if err != nil {
+		return identity.Object{}, err
+	}
+
+	return identity.ProfileObject(ns, r.PathValue("profile"))
+}
+
+// resolveProfileFolderPath returns the profile folder that the path names:
+// profile-folder/<namespace>/<folder>. A text that is not a folder name
+// answers identity.ErrInvalidObject.
+func resolveProfileFolderPath(_ http.ResponseWriter, r *http.Request) (identity.Object, error) {
+	ns, err := namespace.ParseName(r.PathValue("namespace"))
+	if err != nil {
+		return identity.Object{}, err
+	}
+
+	return identity.ProfileFolderObject(ns, r.PathValue("folder"))
 }
 
 // resolveUnitQuery returns the unit that the namespace in the path and the

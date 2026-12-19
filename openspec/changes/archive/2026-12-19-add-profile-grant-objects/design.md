@@ -32,7 +32,11 @@ or two segments. The first segment of a name with two segments is its folder.
    resolves to the namespace, so a caller with no access gets `403` whether
    the profile exists or not, and a caller with `profile:read` on the
    namespace gets `404`.
-8. **The gate key.** `profile/<namespace>/<prf-ID>`. No compatibility code: no
+8. **Opens and sessions.** An open checks `profile:open` on the profile and
+   on each profile that it imports, before it reads each revision. The read
+   of an open session checks `profile:open` on the root profile of the
+   session, which the server reads for the caller that owns the session.
+9. **The gate key.** `profile/<namespace>/<prf-ID>`. No compatibility code: no
    tag shipped a gate on a profile.
 
 ## Structure
@@ -85,7 +89,7 @@ API endpoints (each takes the body and answers of the other grant routes):
 | Method and path | Action, on | Answers |
 | --- | --- | --- |
 | `GET /api/server/namespaces/{namespace}/profiles/{profileID}/grants` | `namespace:manage-access`, the profile | `200` page with `limit` and `cursor`; `400` for a name in place of the ID; `404` for a profile that is not live |
-| `POST /api/server/namespaces/{namespace}/profiles/{profileID}/grants` | `namespace:manage-access`, the profile; fresh sign-in | `201` grant; `400`; `403`; `404`; `409` |
+| `POST /api/server/namespaces/{namespace}/profiles/{profileID}/grants` | `namespace:manage-access`, the profile; no fresh sign-in, as for a unit | `201` grant; `400`; `403`; `404`; `409` |
 | `DELETE /api/server/namespaces/{namespace}/profiles/{profileID}/grants/{id}` | `namespace:manage-access`, the profile | `204`; `404` |
 | `GET`, `POST /api/server/namespaces/{namespace}/profile-folders/{folder}/grants` | `namespace:manage-access`, the folder | as above; `400` for a folder that is not a folder name |
 | `DELETE /api/server/namespaces/{namespace}/profile-folders/{folder}/grants/{id}` | `namespace:manage-access`, the folder | `204`; `404` |
@@ -111,4 +115,5 @@ stores `profile-folder/<namespace>/<folder>` and `profile-folder`.
 | Authorizer | A profile that is not live leaves the chain; a bad folder fails; a failed read fails; no port gives no profile. | `TestProfileGrantDeletedProfile`, `TestProfileGrantHostileAuthorizer` |
 | Reach | No port fails; the in-write read fails without the reads. | `TestProfileGrantReach`, `TestWriteReachProfileFolderFailsClosed` |
 | Service | A grant needs a live profile and data actions only. | `TestProfileGrantService` |
-| HTTP handler | The grant route takes a `prf-` ID or a folder name; each profile route resolves the object of the profile; a refusal writes a denied entry. | the route tests of the second pull request |
+| HTTP handler | The grant route takes a `prf-` ID or a folder name; each profile route resolves the object of the profile; a refusal writes a denied entry. | `TestProfileGrantRoutes`, `TestEachProfileRouteResolvesTheProfile` |
+| Profile service | Each action on one profile is checked on its object at the point of use, also for each imported profile of an open. | `TestServiceChecksTheProfileObject` |
