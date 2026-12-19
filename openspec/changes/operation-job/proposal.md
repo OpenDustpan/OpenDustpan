@@ -44,17 +44,17 @@ Open questions: none. The questions that were considered:
 
 1. The private signaling and handoff protocol between the helper and the
    workload, and how credential delivery of ADR 134 decision 7 crosses the
-   container boundary. Answered: ADR 426 decision 1 (owner, 18 December
+   container boundary. Answered: ADR 427 decision 1 (owner, 18 December
    2026, issue #4843). A Unix socket on a memory-backed `emptyDir` that only
    the helper can write, a peer check with `SO_PEERCRED` and a key for each
    claim. Credentials reach the workload only through this socket. No
    loopback mTLS, no file handoff.
-2. The independent evidence of termination. Answered: ADR 426 decision 2
+2. The independent evidence of termination. Answered: ADR 427 decision 2
    (owner, 18 December 2026). The Kubernetes API: every container of the
    pod terminated, or no pod with the recorded UID exists. A report of the
    workload is never evidence alone.
 3. The size limit of a file that the helper reads from the shared volume.
-   Answered: ADR 426 decision 3 (owner, 18 December 2026). 16 MiB. The
+   Answered: ADR 427 decision 3 (owner, 18 December 2026). 16 MiB. The
    helper refuses a larger file.
 4. The adversarial second pass by a model of another provider
    (`openspec/project.md`, proposal rule 6). A model of another provider is
@@ -91,7 +91,7 @@ Not fixed by this change:
    process that a `tool` step starts can still ask during that step. This is
    the remaining risk that the launcher already names for a pod with all
    capabilities dropped. Owner: the lead, with ADR 134 decision 7.
-2. **A pod that is deleted with no grace counts as ended.** ADR 426
+2. **A pod that is deleted with no grace counts as ended.** ADR 427
    decision 2 accepts "no pod with that UID" as evidence. On a partitioned
    node, the containers can still run. The fence of the claim stops writes
    of the old claim after a takeover. Owner: operation-lifecycle.

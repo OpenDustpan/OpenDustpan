@@ -1197,11 +1197,11 @@ One run of a tool that the user selects, with its operation and its context (ADR
 _Avoid_: Run (alone), execution, call
 
 **Helper**:
-The container of the pod of an operation that keeps the job session and the private files of the claim (ADR 416 decision 3). It makes the privileged checks. It runs the launcher and no user command. It serves the handoff socket on a memory-backed volume and gives credentials to the workload only through that socket (ADR 426 decision 1). It reads a result or a log file from the checkout only after the file checks of ADR 426 decision 3.
+The container of the pod of an operation that keeps the job session and the private files of the claim (ADR 416 decision 3). It makes the privileged checks. It runs the launcher and no user command. It serves the handoff socket on a memory-backed volume and gives credentials to the workload only through that socket (ADR 427 decision 1). It reads a result or a log file from the checkout only after the file checks of ADR 427 decision 3.
 _Avoid_: Sidecar, agent, init container, credentials helper (that is the mode of the launcher that OpenTofu and git start)
 
 **Workload**:
-The container of the pod of an operation that runs all user code (ADR 416 decision 3). User code is preparation, the tool and completion. It runs as a user ID other than the user ID of the helper. It mounts the checkout, the secrets volume and its own temporary home. It never mounts the private volume of the helper or the identity of the coordinator. A report of the workload is never evidence of termination alone (ADR 426 decision 2).
+The container of the pod of an operation that runs all user code (ADR 416 decision 3). User code is preparation, the tool and completion. It runs as a user ID other than the user ID of the helper. It mounts the checkout, the secrets volume and its own temporary home. It never mounts the private volume of the helper or the identity of the coordinator. A report of the workload is never evidence of termination alone (ADR 427 decision 2).
 _Avoid_: Main container, user container, job container, payload
 
 **Supervisor**:

@@ -16,7 +16,7 @@ Changes:
 
 Changed by:
 
-- ADR 426 extends decision 3: the handoff socket, the evidence of termination and the size limit of a read.
+- ADR 427 extends decision 3: the handoff socket, the evidence of termination and the size limit of a read.
 
 ## Context
 
