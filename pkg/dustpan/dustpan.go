@@ -661,7 +661,7 @@ type Server struct {
 	// tokens runs the inactivity disable of access tokens and accounts on a
 	// schedule (ADR 53), or is nil when the store keeps no tokens.
 	tokens      *accesstoken.Service
-	tempAdmins  *tempadmin.Service
+	tempAdmins  *tempAdminSweep
 	shipper     *audit.Shipper
 	beforeServe func(ctx context.Context) error
 	// flushDenials writes the counts of refused requests that the limiter still
@@ -1106,7 +1106,7 @@ func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error)
 		authz = identity.JobTokenRule{Next: authz, Units: units, UnitIDs: unitIDs}
 	}
 
-	marks, marked, err := tempAdminDecorator(authn, cfg.namespaceStore, cfg.now, cfg.logger)
+	marks, marked, err := tempAdminDecorator(authn, authz, cfg.namespaceStore, cfg.now, cfg.logger)
 	if err != nil {
 		return none, err
 	}
@@ -1160,7 +1160,8 @@ func jobTokenPorts(cfg *settings) (*jobtoken.Service, *jobunits.Service, error) 
 // store keeps no records or no principals: then next stays as it is. A store
 // with records and no audit entries is an error.
 func tempAdminDecorator(
-	next identity.Authenticator, store namespace.Store, now func() time.Time, logger *slog.Logger,
+	next identity.Authenticator, authz identity.Authorizer, store namespace.Store, now func() time.Time,
+	logger *slog.Logger,
 ) (*tempadmin.Decorator, bool, error) {
 	records, ok := store.(tempadmin.Store)
 	if !ok {
@@ -1177,9 +1178,15 @@ func tempAdminDecorator(
 		return nil, false, err
 	}
 
+	expiry, err := housekeepingPrincipalOf("temp-admin-expiry")
+	if err != nil {
+		return nil, false, err
+	}
+
 	dec, err := tempadmin.NewDecorator(tempadmin.DecoratorConfig{
 		Next: next, Records: records, Principals: principals, Request: requestOf,
-		Expirer: records, Audit: entries, Now: now, Logger: logger,
+		Expirer: records, Audit: entries, ExpiryPrincipal: expiry, ExpiryAuthorizer: authz,
+		Now: now, Logger: logger,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("temporary administrator authenticator: %w", err)
@@ -1266,7 +1273,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		observed: observed,
 		chain:    mount.chain,
 		ready:    mount.ready, drainPeriod: cfg.drainPeriod,
-		tokens: svc.tokens, tempAdmins: svc.tempAdmins, grantExpiry: svc.grantExpiry,
+		tokens: svc.tokens, tempAdmins: tempAdminSweepOf(cfg, svc.tempAdmins), grantExpiry: svc.grantExpiry,
 		shipper:     shipper,
 		beforeServe: cfg.beforeServe,
 		deleted:     svc.deleted, claimSweeper: svc.claimSweeper,
@@ -2723,14 +2730,24 @@ func (s *Server) sweepOnce(ctx context.Context) {
 	}
 }
 
-// sweepTokensOnce runs the inactivity disable once and counts the result.
-// While a change of the chain waits, it skips one run.
+// sweepTokensOnce runs the inactivity disable once as the housekeeping
+// principal of the token sweep, and counts the result. A revoked grant of the
+// principal fails the run with a denied entry. While a change of the chain
+// waits, it skips one run.
 func (s *Server) sweepTokensOnce(ctx context.Context) {
 	if s.chainChangeWaits(ctx) {
 		return
 	}
 
-	res, err := s.tokens.SweepInactive(ctx, accesstoken.SweepEntry())
+	sweeper, err := housekeepingPrincipalOf("token-sweep")
+	if err != nil {
+		s.observed.ObserveSweep(metrics.SweepFailure)
+		s.logger.WarnContext(ctx, "inactivity disable failed: no housekeeping principal")
+
+		return
+	}
+
+	res, err := s.tokens.SweepScheduled(ctx, sweeper)
 
 	switch {
 	case err != nil && !errors.Is(ctx.Err(), context.Canceled):
@@ -2747,36 +2764,10 @@ func (s *Server) sweepTokensOnce(ctx context.Context) {
 }
 
 // sweepTempAdminsOnce disables the temporary administrators whose fixed
-// time ended, each with its expiry entry, and counts the result.
+// time ended, as the housekeeping principal of their expiry, each with its
+// expiry entry, and counts the result.
 func (s *Server) sweepTempAdminsOnce(ctx context.Context) {
-	done, err := s.tempAdmins.Sweep(ctx, audit.Entry{
-		FenceVersion:  0,
-		At:            time.Time{},
-		Namespace:     "",
-		Subject:       "",
-		IDPSubject:    "",
-		TokenID:       "",
-		Action:        "",
-		Object:        "",
-		Version:       "",
-		ValuePath:     "",
-		ValueCount:    nil,
-		Changes:       nil,
-		SourceIP:      "",
-		UserAgent:     "",
-		Channel:       audit.ChannelAPI,
-		Kind:          "",
-		Outcome:       "",
-		RequestID:     "",
-		ObjectID:      "",
-		PrevHash:      "",
-		Hash:          "",
-		Sequence:      0,
-		Reason:        "",
-		PrincipalKind: "",
-		JobID:         "",
-		Origin:        nil,
-	})
+	done, err := s.tempAdmins.run(ctx)
 
 	switch {
 	case err != nil && !errors.Is(ctx.Err(), context.Canceled):
@@ -3736,7 +3727,7 @@ func defaultAuthorizer(cfg *settings) (identity.Authorizer, error) {
 		return nil, fmt.Errorf("authorizer: %w", err)
 	}
 
-	return withSettingsPort(authz, cfg), nil
+	return withSettingsPort(authorizerWithProfiles(authz, cfg), cfg), nil
 }
 
 // withSettingsPort gives authz the settings service when the server keeps
@@ -3858,7 +3849,7 @@ func newAccessService(cfg *settings) (*access.Service, error) {
 			return nil, fmt.Errorf("access authorizer: %w", err)
 		}
 
-		authz = withSettingsPort(authz, cfg)
+		authz = withSettingsPort(authorizerWithProfiles(authz, cfg), cfg)
 	}
 
 	reach, reachErr := reachConfig(cfg)

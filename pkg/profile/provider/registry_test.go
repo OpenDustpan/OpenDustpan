@@ -23,7 +23,10 @@ func named(name string, k provider.Kind) *fake {
 func TestProviderRegistry(t *testing.T) {
 	t.Parallel()
 
-	_, err := provider.NewRegistry(clock, newLogin(nil, nil), newLogin(nil, nil))
+	_, err := provider.NewRegistry(
+		clock,
+		provider.Adapters{Providers: []provider.Provider{newLogin(nil, nil), newLogin(nil, nil)}, Rotators: nil},
+	)
 	if !errors.Is(err, profile.ErrConflict) || !strings.Contains(err.Error(), "login/test") {
 		t.Errorf("duplicate registration = %v, want a conflict naming login/test", err)
 	}
@@ -129,7 +132,7 @@ func TestNewRegistry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := provider.NewRegistry(clock, tc.ps...)
+			_, err := provider.NewRegistry(clock, provider.Adapters{Providers: tc.ps, Rotators: nil})
 			if !errors.Is(err, tc.want) || (tc.want == nil) != (err == nil) {
 				t.Errorf("NewRegistry = %v, want %v", err, tc.want)
 			}

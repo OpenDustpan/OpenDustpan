@@ -656,12 +656,12 @@ func (s *Store) UpdateStackTags(
 		// Check the entry, with the changes that it will hold, before the first
 		// write: a hostile tag key returns audit.ErrInvalidEntry, and no driver
 		// error for the key hides it.
-		entry, due, err := tagChangeEntry(u.Entry, id, stack.TagChanges(before, u.Tags))
+		entries, err := tagChangeEntries(u.Entry, id, stack.TagChanges(before, u.Tags))
 		if err != nil {
 			return err
 		}
 
-		if err := replaceStackTags(ctx, q, id, u, tagEntry{entry: entry, due: due}); err != nil {
+		if err := replaceStackTags(ctx, q, id, u, entries); err != nil {
 			return err
 		}
 
@@ -689,16 +689,9 @@ func stackTags(ctx context.Context, q *db.Queries, id string) (map[string]string
 	return tags, nil
 }
 
-// tagEntry is the audit entry of a tag update, and whether the update owes it.
-type tagEntry struct {
-	entry audit.Entry
-	due   bool
-}
-
 // replaceStackTags replaces the tag rows of the stack ID with u.Tags, stamps
-// the stack and appends the entry of the update when it is due, in the
-// transaction of q.
-func replaceStackTags(ctx context.Context, q *db.Queries, id string, u stack.TagUpdate, te tagEntry) error {
+// the stack and appends the entries of the update, in the transaction of q.
+func replaceStackTags(ctx context.Context, q *db.Queries, id string, u stack.TagUpdate, entries []audit.Entry) error {
 	if err := q.DeleteStackTags(ctx, id); err != nil {
 		return fmt.Errorf("delete stack tags: %w", err)
 	}
@@ -715,8 +708,8 @@ func replaceStackTags(ctx context.Context, q *db.Queries, id string, u stack.Tag
 		return err
 	}
 
-	if te.due {
-		if _, err := appendAuditEntry(ctx, q, te.entry); err != nil {
+	for i := range entries {
+		if _, err := appendAuditEntry(ctx, q, entries[i]); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 	}
@@ -724,28 +717,33 @@ func replaceStackTags(ctx context.Context, q *db.Queries, id string, u stack.Tag
 	return nil
 }
 
-// tagChangeEntry returns e with the stable stack ID and changes, ready to
-// append, and false when changes is empty and no entry is due. It returns audit.ErrInvalidEntry
-// when the entry with its changes fails validation, for example for a tag key
-// that holds a line break, a hidden character, invalid UTF-8 or too many
-// bytes.
+// tagChangeEntries returns the audit entries of a tag update: e with the
+// stable stack ID and one batch of changes (stack.TagChangeBatches) each,
+// ready to append. It returns no entry when changes is empty. It returns
+// audit.ErrInvalidEntry when an entry with its changes fails validation, for
+// example for a tag key that holds a line break, a hidden character, invalid
+// UTF-8 or too many bytes.
 //
 // Defense in depth: the service checks the tag names, and the audit package
 // checks each change text. This check stays so that a caller of the store
 // cannot write a change that no other layer saw.
-func tagChangeEntry(e audit.Entry, id string, changes []audit.Change) (audit.Entry, bool, error) {
-	if len(changes) == 0 {
-		return e, false, nil
+func tagChangeEntries(e audit.Entry, id string, changes []audit.Change) ([]audit.Entry, error) {
+	batches := stack.TagChangeBatches(changes)
+	entries := make([]audit.Entry, 0, len(batches))
+
+	for _, batch := range batches {
+		entry := e
+		entry.ObjectID = id
+		entry.Changes = batch
+
+		if err := entry.Validate(); err != nil {
+			return nil, fmt.Errorf("audit entry: %w", err)
+		}
+
+		entries = append(entries, entry)
 	}
 
-	e.ObjectID = id
-	e.Changes = changes
-
-	if err := e.Validate(); err != nil {
-		return e, false, fmt.Errorf("audit entry: %w", err)
-	}
-
-	return e, true, nil
+	return entries, nil
 }
 
 // insertStackTags writes one row per tag, keyed by the stack ID. A nil or
