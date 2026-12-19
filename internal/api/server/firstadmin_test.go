@@ -19,6 +19,7 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/firstadminsvc"
 	"opendustpan.org/opendustpan/internal/ident"
@@ -339,7 +340,7 @@ func newFAFixture(t *testing.T) faFixture {
 			PasskeySignIn:       nil,
 			PasskeyBeginLimiter: nil,
 			PasskeyLimiter:      nil,
-		},
+		}, ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,

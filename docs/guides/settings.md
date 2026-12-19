@@ -84,7 +84,10 @@ A change that makes the scope less secure needs a fresh sign-in. The field
 token never gives a fresh sign-in, also the bootstrap admin token. Make the
 change in the console, or with a console session that signed in a short time
 ago. When the installation has no console sign-in, the change needs no fresh
-sign-in.
+sign-in. The field `consoleSignIn` of the capabilities document shows whether
+the installation has one, and why. The audit entry of such a change holds the
+change `freshStep` with the value `not asked: the installation has no console
+sign-in: <condition>`, for example `no-public-url`.
 
 For the key `signIn.localPassword.enabled`, the server counts a change to
 `"true"`, or to empty, as a change that reduces security. A change to

@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/jobproxysvc"
 	"opendustpan.org/opendustpan/internal/metrics"
@@ -69,6 +70,8 @@ type serverHandlerInputs struct {
 	// session policy. signIn is the console sign-in, nil with no provider.
 	policies *session.Policies
 	signIn   *serverapi.SignIn
+	// consoleSignIn is the condition that decides whether signIn is set.
+	consoleSignIn consolesignin.Condition
 	// sessionKeys is the session key ring, or nil.
 	sessionKeys *sessionkeysvc.Ring
 
@@ -130,38 +133,38 @@ func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 	}
 
 	handler, err := serverapi.NewHandler(&serverapi.Config{
-		GitHost:            in.forgeService,
-		Idempotency:        in.idempotency,
-		Authenticator:      in.authenticator,
-		Authorizer:         in.authorizer,
-		Logger:             in.logger,
-		Namespaces:         in.namespaces,
-		Backups:            in.backups,
-		Restores:           in.restores,
-		Maintenance:        in.maintenance,
-		Metrics:            in.observed,
-		Version:            in.version,
-		Schema:             schemaReporterOf(in.store),
-		Journal:            journalReporterOf(in.store),
-		Principals:         in.principals,
-		Access:             in.access,
-		Reach:              in.reach,
-		Tokens:             in.tokens,
-		IPAllowlists:       in.extras.allow,
-		Gates:              gatesPort(in.gates),
-		SessionPolicy:      in.policies,
-		SessionKeys:        in.sessionKeys,
-		Audit:              in.extras.audit,
-		CheckpointEpochs:   checkpointEpochsOf(in.chain),
-		OnAuditFailure:     in.observed.IncAuditAppendFailure,
-		DenialLimiter:      in.denialLimiter,
-		DeletedUnits:       in.deleted,
-		TempAdmins:         tempReaderOf(in.store),
-		Now:                in.now,
-		AuditChain:         auditChainPort(in.chain),
-		AuditSinks:         auditSinksOf(in.shipper),
-		Workers:            in.workers,
-		SignIn:             withPasskeys(in.signIn, in.extras.passkeys),
+		GitHost:          in.forgeService,
+		Idempotency:      in.idempotency,
+		Authenticator:    in.authenticator,
+		Authorizer:       in.authorizer,
+		Logger:           in.logger,
+		Namespaces:       in.namespaces,
+		Backups:          in.backups,
+		Restores:         in.restores,
+		Maintenance:      in.maintenance,
+		Metrics:          in.observed,
+		Version:          in.version,
+		Schema:           schemaReporterOf(in.store),
+		Journal:          journalReporterOf(in.store),
+		Principals:       in.principals,
+		Access:           in.access,
+		Reach:            in.reach,
+		Tokens:           in.tokens,
+		IPAllowlists:     in.extras.allow,
+		Gates:            gatesPort(in.gates),
+		SessionPolicy:    in.policies,
+		SessionKeys:      in.sessionKeys,
+		Audit:            in.extras.audit,
+		CheckpointEpochs: checkpointEpochsOf(in.chain),
+		OnAuditFailure:   in.observed.IncAuditAppendFailure,
+		DenialLimiter:    in.denialLimiter,
+		DeletedUnits:     in.deleted,
+		TempAdmins:       tempReaderOf(in.store),
+		Now:              in.now,
+		AuditChain:       auditChainPort(in.chain),
+		AuditSinks:       auditSinksOf(in.shipper),
+		Workers:          in.workers,
+		SignIn:           withPasskeys(in.signIn, in.extras.passkeys), ConsoleSignIn: in.consoleSignIn,
 		Preferences:        newPreferencesService(in.store, in.now),
 		GitHostLinks:       newForgeLinkService(in.store, in.now),
 		LocalUsers:         in.extras.localUsers,

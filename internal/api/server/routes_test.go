@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/devcode"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/oauth"
@@ -437,7 +438,7 @@ func newServiceBackedHandlerAt(
 			},
 			DevCode:  devCode,
 			DevAdmin: bootstrapAdmin,
-		},
+		}, ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:   fakeEpochs{},
 		DenialLimiter:      nil,
 		Preferences:        preferences.NewService(st, st, nil),
@@ -1815,6 +1816,7 @@ func TestNewHandlerRequiresDependencies(t *testing.T) {
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
@@ -2009,6 +2011,7 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
@@ -2065,6 +2068,7 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
@@ -2182,17 +2186,17 @@ func newRouteLocalUsers(t *testing.T, st *sqlite.Store) *localusersvc.Service {
 	seedRouteLocalUser(t, st)
 
 	svc, err := localusersvc.New(localusersvc.Config{
-		Log:         nil,
-		Store:       st,
-		Principals:  principals,
-		NoPublicURL: false,
-		Hasher:      hasher,
-		Blocklist:   blocklist.Embedded(),
-		Audit:       st,
-		Locks:       st,
-		Keys:        st,
-		Settings:    nil,
-		SSO:         nil,
+		Log:           nil,
+		Store:         st,
+		Principals:    principals,
+		ConsoleSignIn: consolesignin.Stored,
+		Hasher:        hasher,
+		Blocklist:     blocklist.Embedded(),
+		Audit:         st,
+		Locks:         st,
+		Keys:          st,
+		Settings:      nil,
+		SSO:           nil,
 		Reach: access.ReachConfig{
 			Settings: access.FixedSettings(true),
 			Grants:   st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st,
