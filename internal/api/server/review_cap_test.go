@@ -68,7 +68,7 @@ func TestReviewOfACollectionOverTheCap(t *testing.T) {
 	})
 
 	rec := f.asToken(t, "alice", http.MethodGet,
-		"/api/server/namespaces/acme/collections/payments/access-review", nil)
+		"/api/dustpan/v1/namespaces/acme/collections/payments/access-review", nil)
 
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusUnprocessableEntity, rec.Body.String())
@@ -93,5 +93,36 @@ func TestReviewOfACollectionOverTheCap(t *testing.T) {
 
 	if !strings.Contains(body.Message, access.SettingCollectionUnitCap) {
 		t.Fatalf("message = %q, want the setting key %q", body.Message, access.SettingCollectionUnitCap)
+	}
+}
+
+// TestReviewOfACollectionUnderTheCap proves that the export of a collection
+// with fewer units than its cap answers 200 with a page of the export: a
+// list of grants and a snapshot time.
+func TestReviewOfACollectionUnderTheCap(t *testing.T) {
+	t.Parallel()
+
+	f := newAccessFixturePorts(t, accessPorts{
+		collections: capCollections{count: 1}, settings: capSettings{value: "2"}, authzSettings: nil,
+	})
+
+	rec := f.asToken(t, "alice", http.MethodGet,
+		"/api/dustpan/v1/namespaces/acme/collections/payments/access-review", nil)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+
+	var page struct {
+		AsOfMs *int64            `json:"asOfMs"`
+		Grants []json.RawMessage `json:"grants"`
+	}
+
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body.String(), err)
+	}
+
+	if page.Grants == nil || page.AsOfMs == nil {
+		t.Fatalf("page = %s, want a list of grants and a snapshot time", rec.Body.String())
 	}
 }
