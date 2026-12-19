@@ -489,6 +489,13 @@ func TestRoute(t *testing.T) {
 		}
 	}
 
+	warning := sample()
+	warning.Type = notify.TokenExpiryWarning
+	all := []notify.Subscription{sub("sub-1", "broken", shopScope, notify.SubscriptionStateActive)}
+	if got, err := notify.Route(t.Context(), warning, all, reader{}, nil); err != nil || len(got) != 0 {
+		t.Fatal("a personal warning reached the subscription reader")
+	}
+
 	subs := []notify.Subscription{
 		sub("sub-1", "alice", shopScope, notify.SubscriptionStateActive, "job.*"),
 		sub("sub-2", "alice", shopScope, notify.SubscriptionStateSuspended, "job.*"),
@@ -1121,6 +1128,13 @@ func TestBeforeAttempt(t *testing.T) {
 		return s
 	}
 
+	warning := sample()
+	warning.Type = notify.TokenExpiryWarning
+	refusal := notify.BeforeAttempt(t.Context(), d("alice", ""), sub("alice", nil), warning, access)
+	if !errors.Is(refusal, notify.ErrNoAccess) {
+		t.Fatal("a stored delivery can send a personal warning")
+	}
+
 	notice := d("alice", "alice@example.com")
 	notice.Subscription = ""
 
@@ -1583,5 +1597,16 @@ func TestBreakGlassDisabledScope(t *testing.T) {
 	n.Scope = notify.NewNamespaceScope("", "team-a")
 	if !errors.Is(n.Scope.Validate(), notify.ErrInvalid) || !errors.Is(n.Validate(), notify.ErrInvalid) {
 		t.Fatal("missing namespace ID accepted")
+	}
+}
+
+func TestTokenExpiryWarning(t *testing.T) {
+	t.Parallel()
+
+	n := sample()
+	n.Type, n.Scope = notify.TokenExpiryWarning, notify.ServerScope()
+	n.Recipients = []notify.Recipient{{Principal: "prn-owner", Group: "", Admins: false}}
+	if !slices.Contains(notify.Types(), notify.Type("token.expiry-warning")) || n.Validate() != nil {
+		t.Fatal("missing token warning type")
 	}
 }
