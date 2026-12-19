@@ -152,6 +152,14 @@ func TestRetractAndRollbackAnswers(t *testing.T) {
 	}
 
 	wantTag(t, f, path, "stable", 1)
+
+	// A path revision that is not a number from 1 to the largest 32-bit
+	// number is refused at the boundary, before the service reads it.
+	for _, rev := range []string{"0", "-1", "x", "2147483648", "9223372036854775807"} {
+		wantCode(t, "retract of revision "+rev, f.do(t, send("admin", http.MethodPost,
+			path+"/revisions/"+rev+"/retract", `{"replacement":1,"reason":"r"}`)), http.StatusBadRequest)
+	}
+
 	wantCode(t, "tag on a retracted revision", f.do(t, send("admin", http.MethodPut, path+"/tags/canary",
 		`{"revision":2}`)), http.StatusBadRequest)
 	wantCode(t, "rollback to a retracted revision", f.do(t, send("admin", http.MethodPost, path+"/rollback",
