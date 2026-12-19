@@ -11,6 +11,7 @@ const pkg/access.GrantIDPrefix untyped string = "grt-"
 const pkg/access.HeaderDiscoveryGrant untyped string = "X-Dustpan-Grant-Id"
 const pkg/access.HolderGroup untyped string = "group"
 const pkg/access.LimitKindAccessLimit pkg/access.LimitKind = "access limit"
+const pkg/access.LimitKindApprovalDefault pkg/access.LimitKind = "approval default"
 const pkg/access.LimitKindApprovalRule pkg/access.LimitKind = "approval rule"
 const pkg/access.LimitKindGate pkg/access.LimitKind = "gate"
 const pkg/access.MaxCollectionUnitCap untyped int = 100000
@@ -6087,7 +6088,7 @@ type pkg/gate.SchemaVersion struct{Subject string; Major int; Minor int}
 type pkg/gate.Scope struct{}
 type pkg/gate.Service struct{}
 type pkg/gate.ServiceConfig struct{Store pkg/gate.Store; Engine pkg/gate.Engine; Producers []pkg/gate.Producer; Units pkg/gate.UnitSource; Subjects pkg/gate.SubjectSource; Fences pkg/gate.FenceSource; KindReader pkg/gate.KindReader; IsDev pkg/gate.DevSubjectMatcher; BreakGlass pkg/gate.BreakGlassStore; Now func() time.Time; Log *log/slog.Logger}
-type pkg/gate.Settings interface{ApprovalDefault(ctx context.Context, scope pkg/gate.Scope) (pkg/gate.ApprovalDefault, error); CarryOver(ctx context.Context, scope pkg/gate.Scope) (pkg/gate.CarryOverSetting, error); DeleteApprovalDefault(ctx context.Context, scope pkg/gate.Scope, prev int64, fence pkg/namespace.Fence, e pkg/audit.Entry) error; PutApprovalDefault(ctx context.Context, d pkg/gate.ApprovalDefault, prev int64, fence pkg/namespace.Fence, e pkg/audit.Entry) (int64, error); PutCarryOver(ctx context.Context, s pkg/gate.CarryOverSetting, prev int64, fence pkg/namespace.Fence, e pkg/audit.Entry) (int64, error)}
+type pkg/gate.Settings interface{ApprovalDefault(ctx context.Context, scope pkg/gate.Scope) (pkg/gate.ApprovalDefault, error); CarryOver(ctx context.Context, scope pkg/gate.Scope) (pkg/gate.CarryOverSetting, error); DeleteApprovalDefault(ctx context.Context, scope pkg/gate.Scope, prev int64, fence pkg/namespace.Fence, e pkg/audit.Entry) error; ListApprovalDefaultsEveryScope(ctx context.Context) ([]pkg/gate.ApprovalDefault, error); PutApprovalDefault(ctx context.Context, d pkg/gate.ApprovalDefault, prev int64, fence pkg/namespace.Fence, e pkg/audit.Entry) (int64, error); PutCarryOver(ctx context.Context, s pkg/gate.CarryOverSetting, prev int64, fence pkg/namespace.Fence, e pkg/audit.Entry) (int64, error)}
 type pkg/gate.Signature struct{Subject string "json:\"subject\""; At time.Time "json:\"at\""; CarriedFrom *pkg/gate.CarriedFrom "json:\"carriedFrom\""}
 type pkg/gate.SourceFacts struct{Kind pkg/gate.SourceKind "json:\"kind\""; Ref string "json:\"ref\""; Protected bool "json:\"protected\""; Commit string "json:\"commit\""; UpstreamUnit string "json:\"upstreamUnit\""}
 type pkg/gate.SourceKind string
