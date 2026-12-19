@@ -2059,15 +2059,15 @@ func checkStoreOptions(cfg *settings) error {
 // or has no check of the binary minimum, and declarations of settings that
 // are not valid.
 func checkOptionalStores(cfg *settings) error {
+	if err := checkAuditStores(cfg); err != nil {
+		return err
+	}
+
 	// The readiness probe and the start check of a restore read the check of
 	// the binary minimum. A store without it does not start, so no check is
 	// skipped.
 	if _, ok := cfg.namespaceStore.(minimumChecker); !ok {
 		return errNoMinimumCheck
-	}
-
-	if err := checkAuditStores(cfg); err != nil {
-		return err
 	}
 
 	return checkSettingDeclarations(cfg)
