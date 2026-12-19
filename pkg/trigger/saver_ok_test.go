@@ -45,6 +45,7 @@ func TestSaverOKFollowsTheSourceRead(t *testing.T) {
 				Units:      u,
 				Fences:     newFences(),
 				Limits:     newLimits(),
+				Pools:      &jobsPool{none: false, err: nil},
 				Now:        func() time.Time { return time.UnixMilli(1_800_000_000_000).UTC() },
 				NewID:      func() trigger.ID { return "trg-1" },
 			})

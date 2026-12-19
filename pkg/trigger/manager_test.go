@@ -28,6 +28,7 @@ type managerRig struct {
 	disp   *fakeDispatcher
 	fences *fakeFences
 	limits *fakeLimits
+	pools  *jobsPool
 }
 
 func newManagerRig(t *testing.T) *managerRig {
@@ -35,7 +36,7 @@ func newManagerRig(t *testing.T) *managerRig {
 
 	r := &managerRig{
 		m: nil, store: newStore(), authz: newAuthz(), units: newUnits(), savers: newSaverCheck(),
-		disp: newDispatcher(), fences: newFences(), limits: newLimits(),
+		disp: newDispatcher(), fences: newFences(), limits: newLimits(), pools: &jobsPool{none: false, err: nil},
 	}
 
 	// ada holds every action on units a and b.
@@ -48,8 +49,8 @@ func newManagerRig(t *testing.T) *managerRig {
 	m, err := trigger.NewManager(trigger.ManagerConfig{
 		Records: nil, Tokens: nil,
 		Store: r.store, Dispatcher: r.disp, Authorizer: r.authz, Savers: r.savers, Units: r.units, Fences: r.fences,
-		Limits: r.limits,
-		Now:    func() time.Time { return time.UnixMilli(1_800_000_000_000).UTC() },
+		Limits: r.limits, Pools: r.pools,
+		Now: func() time.Time { return time.UnixMilli(1_800_000_000_000).UTC() },
 		NewID: func() trigger.ID {
 			n++
 
@@ -101,7 +102,7 @@ func TestNewManagerNeedsPorts(t *testing.T) {
 	full := trigger.ManagerConfig{
 		Records: nil, Tokens: nil,
 		Store: r.store, Dispatcher: r.disp, Authorizer: r.authz, Savers: r.savers, Units: r.units, Fences: r.fences,
-		Limits: r.limits, Now: nil, NewID: nil,
+		Limits: r.limits, Pools: r.pools, Now: nil, NewID: nil,
 	}
 
 	for name, mutate := range map[string]func(*trigger.ManagerConfig){
@@ -112,6 +113,7 @@ func TestNewManagerNeedsPorts(t *testing.T) {
 		"no units":      func(c *trigger.ManagerConfig) { c.Units = nil },
 		"no fences":     func(c *trigger.ManagerConfig) { c.Fences = nil },
 		"no limits":     func(c *trigger.ManagerConfig) { c.Limits = nil },
+		"no pools":      func(c *trigger.ManagerConfig) { c.Pools = nil },
 	} {
 		cfg := full
 		mutate(&cfg)

@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
@@ -380,6 +381,16 @@ func (h *Handler) recordSaveRefusal(r *http.Request, p identity.Principal, obj i
 				Window:       0,
 			},
 		)
+		return
+	}
+	if errors.Is(err, runner.ErrPoolRequired) && !errors.Is(err, identity.ErrDenied) {
+		h.guard.Record(r.Context(), r, p, refusal.Denial{
+			Action:       trigger.SettingsAction,
+			Object:       obj,
+			Reason:       errcode.RunnerPoolRequired,
+			ReasonWithin: nil,
+			Window:       0,
+		})
 		return
 	}
 	limitErr, ok := errors.AsType[*trigger.LimitError](err)

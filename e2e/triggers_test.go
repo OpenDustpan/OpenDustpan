@@ -176,6 +176,8 @@ func runTriggersOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	fx.webID = unitIDOf(ctx, t, env, fx.admin.token.Secret, "web")
 	fx.dbID = unitIDOf(ctx, t, env, fx.admin.token.Secret, "db")
 
+	fx.refusesASaveWithoutAPool(ctx, t)
+
 	first := fx.savesAndReads(ctx, t)
 	fx.refusesALoop(ctx, t)
 	fx.firesATrigger(ctx, t, first)
@@ -399,18 +401,41 @@ func (fx *triggersFixture) refusesALoop(ctx context.Context, t *testing.T) {
 	})
 }
 
-func (fx *triggersFixture) checkPoolDenial(ctx context.Context, t *testing.T) {
+// checkPoolDenial checks that the audit log holds a denied entry of action
+// with the code of the pool refusal. what names the request for the message.
+func (fx *triggersFixture) checkPoolDenial(ctx context.Context, t *testing.T, action, what string) {
 	t.Helper()
 	entries := readAuditEntries(ctx, t, fx.env, refusalNamespace)
 
 	for i := range entries {
 		entry := &entries[i]
-		if entry.Outcome == "denied" && entry.Action == "unit:run-plan" &&
+		if entry.Outcome == "denied" && entry.Action == action &&
 			strings.HasPrefix(entry.Reason, "runner.pool-required on POST ") {
 			return
 		}
 	}
-	t.Fatal("missing audit denial for a trigger fired without a jobs pool")
+	t.Fatalf("missing audit denial for %s without a jobs pool", what)
+}
+
+// refusesASaveWithoutAPool saves a trigger in a namespace with no runner pool
+// for jobs, reads the 409 and its audit entry, and then makes the pool that the
+// later steps use.
+func (fx *triggersFixture) refusesASaveWithoutAPool(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "save a trigger without a jobs pool", Method: http.MethodPost, Path: fx.triggers(fx.webID),
+		Body: `{"kind":"schedule","frequency":{"preset":"daily"}}`, Want: http.StatusConflict,
+		Check: inDoc(`"errorCode":"runner.pool-required"`, `"feature":"run-triggers"`, `"purpose":"jobs"`),
+	})
+	fx.checkPoolDenial(ctx, t, "unit:manage", "a trigger saved")
+	fx.env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: triggersAgent, Name: "create the runner pool", Method: http.MethodPost,
+		Path: "/api/dustpan/v1/namespaces/" + refusalNamespace + "/runner-pools",
+		Body: `{"name":"ci","purpose":"jobs"}`,
+		Want: http.StatusCreated, Scheme: "token", Check: nil,
+	})
 }
 
 // firesATrigger fires the trigger by hand and reads the job.
@@ -427,16 +452,23 @@ func (fx *triggersFixture) firesATrigger(ctx context.Context, t *testing.T, firs
 		Want: http.StatusUnprocessableEntity, Check: inDoc(`"errorCode":"job.unsupported"`),
 	})
 
-	// The bootstrap administrator can name the location. A missing pool
-	// must refuse the start before the same request succeeds with a pool.
+	// The bootstrap administrator can name the location. A person can delete
+	// the last pool after the save, so the start checks the pool again: a
+	// missing pool must refuse the start before the same request succeeds with
+	// a pool.
+	fx.env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: triggersAgent, Name: "delete the runner pool", Method: http.MethodDelete,
+		Path: "/api/dustpan/v1/namespaces/" + refusalNamespace + "/runner-pools/ci", Body: "",
+		Want: http.StatusNoContent, Scheme: "token", Check: nil,
+	})
 	fx.env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: triggersAgent, Scheme: "token", Name: "fire without a jobs pool",
 		Method: http.MethodPost, Path: fire, Body: body, Want: http.StatusConflict,
 		Check: inDoc(`"errorCode":"runner.pool-required"`, `"feature":"run-triggers"`, `"purpose":"jobs"`),
 	})
-	fx.checkPoolDenial(ctx, t)
+	fx.checkPoolDenial(ctx, t, "unit:run-plan", "a trigger fired")
 	fx.env.APIStepA(ctx, t, e2e.APIStepSpec{
-		UserAgent: triggersAgent, Name: "create the runner pool", Method: http.MethodPost,
+		UserAgent: triggersAgent, Name: "create the runner pool again", Method: http.MethodPost,
 		Path: "/api/dustpan/v1/namespaces/" + refusalNamespace + "/runner-pools",
 		Body: `{"name":"ci","purpose":"jobs"}`,
 		Want: http.StatusCreated, Scheme: "token", Check: nil,

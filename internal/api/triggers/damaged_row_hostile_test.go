@@ -176,6 +176,7 @@ func newSpyRigLogged(
 		Units:      lenientUnits{inv: liar},
 		Fences:     fences{},
 		Limits:     newLimits(),
+		Pools:      &jobsPool{none: false, err: nil},
 		Now:        func() time.Time { return time.Unix(1_800_000_000, 0) },
 		NewID:      func() trigger.ID { return "trg-1" },
 	})

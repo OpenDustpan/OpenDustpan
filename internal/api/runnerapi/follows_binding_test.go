@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
@@ -15,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
@@ -62,6 +64,7 @@ func (p *followsPlan) manager(t *testing.T, auth identity.Authorizer, check trig
 			Authorizer: auth,
 			Store:      p.Store,
 			Limits:     limits,
+			Pools:      jobsPoolOf{},
 			Now:        followsNow,
 			NewID:      func() trigger.ID { return p.row.ID },
 		},
@@ -307,4 +310,26 @@ func (p *followsPlan) disableActor(t *testing.T) {
 func (p *followsPlan) GetPrincipal(ctx context.Context, id string) (principal.Principal, error) {
 	p.actorReads++
 	return p.records.GetPrincipal(ctx, id)
+}
+
+// jobsPoolOf gives each namespace one runner pool for jobs, so that a trigger
+// save passes the pool check.
+type jobsPoolOf struct{}
+
+// Pools implements trigger.PoolReader.
+func (jobsPoolOf) Pools(_ context.Context, ns namespace.Name) ([]runner.Pool, error) {
+	return []runner.Pool{
+		{
+			ID:             "pool-1",
+			Namespace:      ns,
+			Name:           "jobs",
+			Purpose:        runner.PurposeJobs,
+			Lease:          0,
+			Concurrency:    0,
+			Isolation:      nil,
+			GitCredentials: runner.GitCredentials{Mode: "", Helper: ""},
+			CreatedAt:      time.Time{},
+			UpdatedAt:      time.Time{},
+		},
+	}, nil
 }

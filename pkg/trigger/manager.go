@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 // IDPrefix starts every trigger ID that the server makes.
@@ -91,6 +92,9 @@ type ManagerConfig struct {
 	// Limits reads the live trigger limits and counts for the check before
 	// the write.
 	Limits LimitReader
+	// Pools reads the runner pools of a namespace. A trigger starts plans on
+	// a runner, so a save needs a runner pool for jobs.
+	Pools PoolReader
 	// Now is the clock, and time.Now when nil.
 	Now func() time.Time
 	// NewID makes the ID of a new trigger, and IDPrefix with random letters
@@ -111,6 +115,7 @@ type Manager struct {
 	units      Units
 	fences     Fences
 	limits     LimitReader
+	pools      PoolReader
 	now        func() time.Time
 	newID      func() ID
 }
@@ -119,15 +124,15 @@ type Manager struct {
 // a required port is nil.
 func NewManager(cfg ManagerConfig) (*Manager, error) {
 	if cfg.Store == nil || cfg.Dispatcher == nil || cfg.Authorizer == nil || cfg.Savers == nil || cfg.Units == nil ||
-		cfg.Fences == nil || cfg.Limits == nil {
+		cfg.Fences == nil || cfg.Limits == nil || cfg.Pools == nil {
 		return nil, fmt.Errorf("%w: a manager needs a store, a dispatcher, an authorizer, a saver check, units, "+
-			"fences and a limit reader", ErrInvalid)
+			"fences, a limit reader and a pool reader", ErrInvalid)
 	}
 
 	m := &Manager{
 		records: cfg.Records, tokens: cfg.Tokens,
 		store: cfg.Store, dispatcher: cfg.Dispatcher, authorizer: cfg.Authorizer, savers: cfg.Savers,
-		units: cfg.Units, fences: cfg.Fences, limits: cfg.Limits, now: cfg.Now, newID: cfg.NewID,
+		units: cfg.Units, fences: cfg.Fences, limits: cfg.Limits, pools: cfg.Pools, now: cfg.Now, newID: cfg.NewID,
 	}
 
 	if m.now == nil {
@@ -420,6 +425,13 @@ func (m *Manager) save(ctx context.Context, c *saveCall) (Trigger, error) {
 		return Trigger{}, err
 	}
 
+	// The pool check runs after the checks of the input and of the actions of
+	// the caller, so a caller without the actions gets the denial, not 409.
+	err = m.checkPool(ctx, t.Unit.Namespace)
+	if err != nil {
+		return Trigger{}, err
+	}
+
 	fence, err := m.fences.Fence(ctx, t.Unit.Namespace)
 	if err != nil {
 		return Trigger{}, fmt.Errorf("fence of %s: %w", t.Unit.Namespace, err)
@@ -482,6 +494,31 @@ func (m *Manager) build(ctx context.Context, c *saveCall) (Trigger, identity.Obj
 	t.Source = source
 
 	return t, obj, nil
+}
+
+// checkPool refuses a save in a namespace that has no runner pool for jobs:
+// a trigger starts plans on a runner only, so its starts could never run. It
+// returns an error that wraps runner.ErrPoolRequired. A failed read refuses the
+// save. The job service checks the pool again at each start, because a person
+// can delete the last pool after the save.
+func (m *Manager) checkPool(ctx context.Context, ns namespace.Name) error {
+	pools, err := m.pools.Pools(ctx, ns)
+	if err != nil {
+		return fmt.Errorf("read the runner pools of %s: %w", ns, err)
+	}
+
+	// Defense in depth: the store lists the pools of ns only. This check does
+	// not rely on it: a pool of another namespace, or a pool for another
+	// purpose, does not count.
+	for i := range pools {
+		if pools[i].Namespace == ns && pools[i].Purpose == runner.PurposeJobs {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: namespace %s has no runner pool for jobs, so a trigger cannot start a plan: "+
+		"make one with POST /api/dustpan/v1/namespaces/{namespace}/runner-pools and the purpose jobs",
+		runner.ErrPoolRequired, ns)
 }
 
 // checkLimits refuses a save of t that would exceed a trigger limit, before

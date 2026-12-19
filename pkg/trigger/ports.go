@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 // Writer saves triggers. A store must enforce both write paths so that a
@@ -57,6 +58,13 @@ type Writer interface {
 	// caller checks the actions on the unit, and on the source unit of a
 	// follows trigger.
 	Put(ctx context.Context, t Trigger, fence namespace.Fence, e audit.Entry) error
+}
+
+// PoolReader reads the runner pools of a namespace. runner.PoolStore
+// implements it.
+type PoolReader interface {
+	// Pools returns the runner pools of ns.
+	Pools(ctx context.Context, ns namespace.Name) ([]runner.Pool, error)
 }
 
 // Store keeps the triggers. A SQL adapter serves it from the database of the

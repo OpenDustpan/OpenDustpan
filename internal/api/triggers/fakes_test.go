@@ -23,6 +23,7 @@ import (
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
@@ -464,6 +465,8 @@ type rig struct {
 	// the manager, so that a test can turn off one layer.
 	limits        *fakeLimits
 	managerLimits *fakeLimits
+	// pools is the pool reader of the manager.
+	pools *jobsPool
 	// parts are the other parts of the handler, so that a test can build
 	// the handler again with one part changed.
 	parts *rigParts
@@ -517,6 +520,7 @@ func newRigGuarded(
 		inv:           fakeInventory{probe: nil, gone: map[string]bool{}, extra: map[string]coreinventory.Entry{}},
 		limits:        newLimits(),
 		managerLimits: newLimits(),
+		pools:         &jobsPool{none: false, err: nil},
 		parts:         nil,
 	}
 
@@ -530,9 +534,17 @@ func newRigGuarded(
 	n := 0
 
 	manager, err := trigger.NewManager(trigger.ManagerConfig{
-		Records: nil, Tokens: nil,
-		Store: r.store, Dispatcher: r.disp, Authorizer: authz, Savers: r.savers, Units: unitsPort{inv: r.inv},
-		Fences: fences{}, Limits: r.managerLimits, Now: func() time.Time { return time.Unix(1_800_000_000, 0) },
+		Records:    nil,
+		Tokens:     nil,
+		Store:      r.store,
+		Dispatcher: r.disp,
+		Authorizer: authz,
+		Savers:     r.savers,
+		Units:      unitsPort{inv: r.inv},
+		Fences:     fences{},
+		Limits:     r.managerLimits,
+		Pools:      r.pools,
+		Now:        func() time.Time { return time.Unix(1_800_000_000, 0) },
 		NewID: func() trigger.ID {
 			n++
 
@@ -724,4 +736,35 @@ func (l *fakeLimits) count() int {
 	defer l.mu.Unlock()
 
 	return l.calls
+}
+
+// jobsPool is a runner.PoolStore stand-in that gives each namespace one runner
+// pool for jobs, or none when none is set.
+type jobsPool struct {
+	none bool
+	err  error
+}
+
+// Pools implements trigger.PoolReader.
+func (p *jobsPool) Pools(_ context.Context, ns namespace.Name) ([]runner.Pool, error) {
+	if p.err != nil {
+		return nil, p.err
+	}
+	if p.none {
+		return nil, nil
+	}
+	return []runner.Pool{
+		{
+			ID:             "pool-1",
+			Namespace:      ns,
+			Name:           "jobs",
+			Purpose:        runner.PurposeJobs,
+			Lease:          0,
+			Concurrency:    0,
+			Isolation:      nil,
+			GitCredentials: runner.GitCredentials{Mode: "", Helper: ""},
+			CreatedAt:      time.Time{},
+			UpdatedAt:      time.Time{},
+		},
+	}, nil
 }

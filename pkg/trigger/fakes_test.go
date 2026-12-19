@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
@@ -439,4 +440,35 @@ func (l *fakeLimits) set(usage trigger.LimitUsage, err error) {
 	defer l.mu.Unlock()
 
 	l.usage, l.err = usage, err
+}
+
+// jobsPool is a runner.PoolStore stand-in that gives each namespace one runner
+// pool for jobs, or none when none is set.
+type jobsPool struct {
+	none bool
+	err  error
+}
+
+// Pools implements trigger.PoolReader.
+func (p *jobsPool) Pools(_ context.Context, ns namespace.Name) ([]runner.Pool, error) {
+	if p.err != nil {
+		return nil, p.err
+	}
+	if p.none {
+		return nil, nil
+	}
+	return []runner.Pool{
+		{
+			ID:             "pool-1",
+			Namespace:      ns,
+			Name:           "jobs",
+			Purpose:        runner.PurposeJobs,
+			Lease:          0,
+			Concurrency:    0,
+			Isolation:      nil,
+			GitCredentials: runner.GitCredentials{Mode: "", Helper: ""},
+			CreatedAt:      time.Time{},
+			UpdatedAt:      time.Time{},
+		},
+	}, nil
 }
