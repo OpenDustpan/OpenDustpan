@@ -3,11 +3,14 @@ package principal_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -17,6 +20,7 @@ type noticeSpy struct {
 	principal.Store
 
 	actorErr error
+	writeErr error
 	reads    int
 	writes   int
 }
@@ -40,6 +44,9 @@ func (s *noticeSpy) DisableBreakGlassWithNotice(
 	_ notify.Notification,
 ) error {
 	s.writes++
+	if s.writeErr != nil {
+		return s.writeErr
+	}
 	return s.actorErr
 }
 
@@ -79,7 +86,7 @@ func TestDisableActorAndCapability(t *testing.T) {
 	e := testEntry()
 	ctx := t.Context()
 	const id = "prn-target"
-	spy := &noticeSpy{Store: st, actorErr: nil, reads: 0, writes: 0}
+	spy := &noticeSpy{Store: st, actorErr: nil, writeErr: nil, reads: 0, writes: 0}
 	svc := noticeService(t, spy)
 	if !svc.WritesBreakGlassNotice() || svc.DisableBreakGlass(ctx, e, bootstrap, id) != nil || spy.writes != 1 {
 		t.Fatal("valid bootstrap caller refused")
@@ -155,7 +162,7 @@ func TestDisableBreakGlassServiceGuards(t *testing.T) {
 	if err := st.CreatePrincipal(t.Context(), actor, storetest.ServerChange(time.Unix(0, 0), "@server")); err != nil {
 		t.Fatal(err)
 	}
-	spy := &noticeSpy{Store: st, actorErr: nil, reads: 0, writes: 0}
+	spy := &noticeSpy{Store: st, actorErr: nil, writeErr: nil, reads: 0, writes: 0}
 	svc := noticeService(t, spy)
 	ctx := t.Context()
 	var bootstrap identity.Principal
@@ -192,7 +199,7 @@ func TestDisableGrantBeforeLookup(t *testing.T) {
 	st := openStore(t)
 	storeBreakGlass(t, st, "prn-target", "target")
 	storeBreakGlass(t, st, "prn-spare", "spare")
-	spy := &noticeSpy{Store: st, actorErr: nil, reads: 0, writes: 0}
+	spy := &noticeSpy{Store: st, actorErr: nil, writeErr: nil, reads: 0, writes: 0}
 	svc := noticeService(t, spy)
 	var caller identity.Principal
 	caller.Subject = "spare"
@@ -212,5 +219,65 @@ func TestDisableGrantBeforeLookup(t *testing.T) {
 	caller.Admin = true
 	if err := svc.DisableBreakGlass(ctx, e, caller, "prn-target"); err != nil || spy.writes != 1 {
 		t.Fatal("valid account refused")
+	}
+}
+
+// TestDisableBreakGlassServiceBoundary sends hostile IDs and subjects to the
+// boundary check of the service. The spy store accepts every write, so only
+// the service can refuse.
+func TestDisableBreakGlassServiceBoundary(t *testing.T) {
+	t.Parallel()
+	st := openStore(t)
+	storeBreakGlass(t, st, "prn-target", "target")
+	storeBreakGlass(t, st, "prn-spare", "spare")
+	spy := &noticeSpy{Store: st, actorErr: nil, writeErr: nil, reads: 0, writes: 0}
+	svc := noticeService(t, spy)
+	var bootstrap identity.Principal
+	bootstrap.Admin = true
+	bootstrap.Subject = "admin"
+	for _, tc := range []struct {
+		name    string
+		id      string
+		subject string
+	}{
+		{"no prefix", "target", "admin"},
+		{"slash", "prn-a/b", "admin"},
+		{"65 bytes", "prn-" + strings.Repeat("a", 61), "admin"},
+		{"empty subject", "prn-target", ""},
+		{"CR subject", "prn-target", "admin\r"},
+		{"LF subject", "prn-target", "admin\n"},
+		{"257-byte subject", "prn-target", strings.Repeat("a", 257)},
+		{"invalid UTF-8 subject", "prn-target", "admin\xff"},
+	} {
+		caller := bootstrap
+		caller.Subject = tc.subject
+		e := testEntry()
+		e.Subject = tc.subject
+		err := svc.DisableBreakGlass(t.Context(), e, caller, tc.id)
+		if !errors.Is(err, principal.ErrInvalid) || spy.writes != 0 || spy.reads != 0 {
+			t.Errorf("%s: error = %v, writes %d, reads %d; want ErrInvalid and no store call",
+				tc.name, err, spy.writes, spy.reads)
+		}
+	}
+}
+
+// TestDisableBreakGlassPassThrough checks that the service returns the error
+// of the store with each cause in its chain. The service cannot see a missing
+// namespace row, so it must not hide that cause.
+func TestDisableBreakGlassPassThrough(t *testing.T) {
+	t.Parallel()
+	st := openStore(t)
+	storeBreakGlass(t, st, "prn-target", "target")
+	storeBreakGlass(t, st, "prn-spare", "spare")
+	spy := &noticeSpy{Store: st, actorErr: nil, writeErr: nil, reads: 0, writes: 0}
+	spy.writeErr = fmt.Errorf("%w: %w", principal.ErrBreakGlassNoticeFailed, namespace.ErrNotFound)
+	svc := noticeService(t, spy)
+	var bootstrap identity.Principal
+	bootstrap.Admin = true
+	bootstrap.Subject = "admin"
+	err := svc.DisableBreakGlass(t.Context(), testEntry(), bootstrap, "prn-target")
+	if !errors.Is(err, principal.ErrBreakGlassNoticeFailed) || !errors.Is(err, namespace.ErrNotFound) ||
+		spy.writes != 1 {
+		t.Fatalf("disable error = %v, writes %d; want both causes and one write", err, spy.writes)
 	}
 }

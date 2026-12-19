@@ -211,6 +211,21 @@ func (h *Handler) beginPasskeySignIn(w http.ResponseWriter, r *http.Request, _ i
 		return
 	}
 
+	// Login CSRF: refuse a start of another site before the budget and before
+	// a challenge row is written. It spends nothing. The start takes no body,
+	// so the check reads the Origin and Sec-Fetch-Site headers only.
+	//
+	// Defense in depth: the end of the ceremony checks the origin of the
+	// response against the public URL, and the end route runs the full check.
+	// This check stays so that a page of another site cannot fill the
+	// challenge rows of an address of a visitor.
+	if !h.signIn.checker.SignInFromOrigin(r) {
+		h.recordOtherSiteSignIn(ctx, r, signInWebauthnAuditActor)
+		h.writeError(ctx, w, errPasskeySignInFailed)
+
+		return
+	}
+
 	if err := h.admitPasskeyStart(ctx); err != nil {
 		h.writeError(ctx, w, err)
 
@@ -250,6 +265,20 @@ func (h *Handler) finishPasskeySignIn(w http.ResponseWriter, r *http.Request, _ 
 
 	if h.signIn == nil || h.signIn.passkeySignIn == nil || h.signIn.service == nil {
 		h.writeError(ctx, w, errPasskeySignInUnavailable)
+
+		return
+	}
+
+	// Login CSRF: refuse a request of another site before the budget and
+	// before the body is read. It spends nothing and leaves the challenge.
+	//
+	// Defense in depth: the service checks the origin in the response of the
+	// authenticator against the public URL, and ends only a challenge that it
+	// stored. This check stays so that a change to the service never lets a
+	// page of another site sign a browser in.
+	if !h.signIn.checker.SignInFromBody(r) {
+		h.recordOtherSiteSignIn(ctx, r, signInWebauthnAuditActor)
+		h.writeError(ctx, w, errPasskeySignInFailed)
 
 		return
 	}

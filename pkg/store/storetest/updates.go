@@ -66,6 +66,10 @@ func RunUpdates(t *testing.T, newStore UpdatesFactory) {
 		},
 		{name: "a tags update that changes no key appends no entry", test: testUpdateTagsWithoutChangeAppendsNothing},
 		{
+			name: "a tags update of more keys than one entry holds records each key",
+			test: testUpdateManyTagsRecordsEachKey,
+		},
+		{
 			name: "a tags update with a refused audit entry changes nothing",
 			test: testUpdateTagsRefusedEntryChangesNothing,
 		},

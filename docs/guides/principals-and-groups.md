@@ -126,14 +126,14 @@ The server has one housekeeping principal for each automatic task, for example
 the sweep of expired tokens. Each one has the kind `service` and the source
 `builtin`. To list them, send
 `GET /api/server/principals?kind=service&source=builtin`. To see what one of
-them may do, send `GET /api/server/access-review?subject=principal:<id>` with
+them may do, send `GET /api/dustpan/v1/access-review?subject=principal:<id>` with
 the `id` of the principal. Each row has a role, an object, the creator and a
 time. A created namespace gives a grant to each of the five housekeeping
 principals that act inside a namespace. A role on the installation holds no
 action inside a namespace. So `housekeeping:agent-reaper` holds two roles:
 `housekeeping-agent-reveal-sweep` on the installation and
 `housekeeping-agent-run-reaper` on each namespace. The access review of the namespace,
-`GET /api/server/namespaces/{namespace}/access-review?subject=principal:<id>`,
+`GET /api/dustpan/v1/namespaces/{namespace}/access-review?subject=principal:<id>`,
 lists it. The route `GET /api/server/principals/{principal}/grants` lists the
 grants on the principal as an object, not the grants that it holds. A later
 change refuses a token and a trust rule for a housekeeping principal.
@@ -153,6 +153,19 @@ of the following eight principals one grant on `@server`:
 `housekeeping:history-retention` holds a grant in each namespace, but the
 server does not run the retention of history yet. The end of a retention
 period does not redact a history item, and this principal makes no change.
+
+The sweep of inactive tokens, the expiry of temporary administrators and the
+rotation of issuer keys each run as their own principal:
+`housekeeping:token-sweep`, `housekeeping:temp-admin-expiry` and
+`housekeeping:issuer-rotation`. Each audit entry of a run has the principal as
+its subject. Before a run changes a record, the server checks the stored grant
+of the principal. When you revoke the grant, the next run changes nothing and
+writes one audit entry with the outcome `denied`. The entry names the
+principal and the action that it does not hold. The other tasks continue to
+run. A temporary administrator whose period ended cannot sign in, also when
+the grant of `housekeeping:temp-admin-expiry` is revoked. To start a task
+again, grant its role to its principal again, for example the role
+`housekeeping-token-sweep` on `@server`.
 
 The access review shows the install time and the creator of each grant.
 `@server` means the server itself. It appears as the creator in the access
@@ -452,7 +465,7 @@ The message names the group, the principal and the missing actions on
 objects that you can read. The server stores no token and no rule. A
 refused rotation leaves the old token unchanged, and a refused update leaves
 the stored rule unchanged. Use
-`GET /api/server/principals/{id}/access-review` to check the grants.
+`GET /api/dustpan/v1/principals/{id}/access-review` to check the grants.
 
 ## The mass removal alert
 

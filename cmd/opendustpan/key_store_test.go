@@ -130,7 +130,11 @@ func TestServeKeyFileStartsOnEmptyStore(t *testing.T) {
 			// a flag, so the database goes in the variable.
 			t.Setenv("DUSTPAN_DATABASE", backend.database(t, dir))
 
-			args := []string{"--key-encryption-key-file", keyPath, "--listen", "127.0.0.1:0"}
+			// The test PostgreSQL URL uses sslmode=disable, so serve needs the opt-in.
+			// The opt-in has no effect with SQLite.
+			args := []string{
+				"--key-encryption-key-file", keyPath, "--listen", "127.0.0.1:0", "--allow-insecure-database",
+			}
 
 			logs, err := startServerLogs(t, args...)
 			if err != nil {

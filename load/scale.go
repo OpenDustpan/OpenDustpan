@@ -280,6 +280,8 @@ func startProcs(ctx context.Context, sf scaleFlags, shared procStore) ([]*server
 		"PATH=" + os.Getenv("PATH"),
 		"DUSTPAN_ADMIN_TOKEN=" + harnessToken(),
 		"DUSTPAN_DATABASE=" + shared.pgURL,
+		// The test database URL uses sslmode=disable, so serve needs the opt-in.
+		"DUSTPAN_ALLOW_INSECURE_DATABASE=true",
 		"DUSTPAN_KEY_ENCRYPTION_KEY=" + base64.StdEncoding.EncodeToString(key),
 		"AWS_ACCESS_KEY_ID=" + os.Getenv(s3AccessEnv),
 		"AWS_SECRET_ACCESS_KEY=" + os.Getenv("DUSTPAN_TEST_S3_SECRET_KEY"),
