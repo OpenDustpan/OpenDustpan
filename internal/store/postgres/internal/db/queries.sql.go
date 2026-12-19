@@ -18069,6 +18069,43 @@ func (q *Queries) ListBreakGlassNamespaceScopes(ctx context.Context) ([]string, 
 	return items, nil
 }
 
+const listBreakGlassSignIns = `-- name: ListBreakGlassSignIns :many
+SELECT id, last_sign_in_at_ms::bigint AS last_sign_in_at_ms FROM principals
+WHERE break_glass
+  AND kind = 'person'
+  AND namespace_id IS NULL
+  AND deleted_at_ms IS NULL
+  AND last_sign_in_at_ms IS NOT NULL
+ORDER BY id
+`
+
+type ListBreakGlassSignInsRow struct {
+	ID             string
+	LastSignInAtMs int64
+}
+
+// The last sign-in of each live break-glass person of the installation that
+// signed in at least once. A sign-in of a break-glass account is its test.
+func (q *Queries) ListBreakGlassSignIns(ctx context.Context) ([]ListBreakGlassSignInsRow, error) {
+	rows, err := q.db.Query(ctx, listBreakGlassSignIns)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListBreakGlassSignInsRow
+	for rows.Next() {
+		var i ListBreakGlassSignInsRow
+		if err := rows.Scan(&i.ID, &i.LastSignInAtMs); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCollectionUnitIDs = `-- name: ListCollectionUnitIDs :many
 SELECT m.unit_id
 FROM collection_members AS m

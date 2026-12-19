@@ -93,6 +93,7 @@ type Service struct {
 	tempAdmins        TempAdmins
 	tokens            Tokens
 	installationReach InstallationReach
+	testPeriod        breakGlassTestPeriod
 	now               func() time.Time
 	newID             func(prefix string) string
 }
@@ -125,6 +126,7 @@ func NewService(cfg Config) (*Service, error) {
 		tempAdmins:        cfg.TempAdmins,
 		tokens:            cfg.Tokens,
 		installationReach: nil,
+		testPeriod:        nil,
 		now:               now,
 		newID:             newID,
 	}, nil

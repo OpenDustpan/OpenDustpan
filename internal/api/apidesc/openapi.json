@@ -842,6 +842,12 @@
           "id": {
             "type": "string"
           },
+          "lastTestAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "passkeys": {
             "items": {
               "$ref": "#/components/schemas/Passkey"
@@ -849,6 +855,12 @@
             "type": "array"
           },
           "subject": {
+            "type": "string"
+          },
+          "testDue": {
+            "type": "boolean"
+          },
+          "testDueAt": {
             "type": "string"
           }
         },
@@ -858,8 +870,11 @@
           "displayName",
           "enabled",
           "id",
+          "lastTestAt",
           "passkeys",
-          "subject"
+          "subject",
+          "testDue",
+          "testDueAt"
         ],
         "type": "object"
       },
@@ -4860,6 +4875,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "testPeriod": {
+            "type": "string"
+          },
           "working": {
             "format": "int64",
             "type": "integer"
@@ -4869,6 +4887,7 @@
           "accounts",
           "floor",
           "missing",
+          "testPeriod",
           "working"
         ],
         "type": "object"
