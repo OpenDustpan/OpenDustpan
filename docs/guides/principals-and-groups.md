@@ -154,6 +154,19 @@ of the following eight principals one grant on `@server`:
 server does not run the retention of history yet. The end of a retention
 period does not redact a history item, and this principal makes no change.
 
+The sweep of inactive tokens, the expiry of temporary administrators and the
+rotation of issuer keys each run as their own principal:
+`housekeeping:token-sweep`, `housekeeping:temp-admin-expiry` and
+`housekeeping:issuer-rotation`. Each audit entry of a run has the principal as
+its subject. Before a run changes a record, the server checks the stored grant
+of the principal. When you revoke the grant, the next run changes nothing and
+writes one audit entry with the outcome `denied`. The entry names the
+principal and the action that it does not hold. The other tasks continue to
+run. A temporary administrator whose period ended cannot sign in, also when
+the grant of `housekeeping:temp-admin-expiry` is revoked. To start a task
+again, grant its role to its principal again, for example the role
+`housekeeping-token-sweep` on `@server`.
+
 The access review shows the install time and the creator of each grant.
 `@server` means the server itself. It appears as the creator in the access
 review and as the subject of each of the eight audit entries. The server
