@@ -11,8 +11,8 @@ Roadmap: `docs/roadmap.md:472` (Schedules).
 The user path this change must make work:
 
 1. **Server start.** Start three opendustpan serve instances on one PostgreSQL database and one S3 bucket behind the round-robin proxy.
-2. **API.** Set each job schedule to a 10 s interval through the NEW test-only constructor in the test build.
-3. **E2e.** Run 60 s and read durable_operations start keys through ANY /api/server/instances with an access token to check at most 1 row per key.
+2. **API.** Set each job schedule to a 10 s interval through a trigger in the test database only.
+3. **E2e.** Run 60 s and read the durable_operations start keys and the logs of all instances to check at most 1 row and 1 claim per key.
 4. **Docs page.** Read docs/guides/high-availability.md for the supported layout and the measured figures.
 
 Errors the person may hit, and the one command that helps:
@@ -29,7 +29,7 @@ Evidence for the claims above:
 
 ## What Changes
 
-- Add a NEW test-only 10 s schedule interval value that production builds refuse.
+- Set a 10 s schedule interval in the test database only. The binary has no setting for it.
 - Add the exit-test step: run 60 s on three instances and count durable_operations start keys.
 - Document the measured tick figures with the date and no SLA.
 
@@ -104,6 +104,6 @@ Questions considered and answered:
 - How do two instances avoid running the same tick twice? ADR 72 decision 3: one conditional UPDATE claims a due schedule row and moves next_run_at forward. No leader election and no instance registry per ADR 72 decision 2.
 - Which claim expires after 30 s? ADR 72 decision 2: the lease with expiry and fencing token sits on the tick durable operation, not on the schedule row. The schedule row has no expiry. ADR 280 decision 8: the lease stays at 30 s.
 - Does the start key hold the holder instance? No. Start keys stay deterministic with no instance ID per ADR 72 decision 2 and ADR 166 decision 7. The count checks one row per start key in durable_operations.
-- How does the test set a 10 s interval without a new flag? The interval is a NEW test-only constructor value, not a stored setting and not a flag. A production build refuses it. ADR 280 decision 8 forbids only a lease flag.
+- How does the test set a 10 s interval without a new flag? A trigger in the test database sets it, so the binary has no code path for it. Main shipped this in `e2e/ha_schedules_test.go` (`haFastSchedules`), and it replaces the test-only constructor of the first draft. ADR 280 decision 8 forbids only a lease flag.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.
