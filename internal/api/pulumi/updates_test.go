@@ -782,6 +782,7 @@ func newUpdateFixtureWithAuthenticator(
 
 	handler, err := pulumi.NewHandler(pulumi.Config{
 		Placer:                  placer,
+		Registry:                nil,
 		StateGuard:              guard,
 		SessionPolicy:           nil,
 		DisablePulumiJournaling: false,
@@ -3050,6 +3051,7 @@ func TestNegativeDeltaCutoffFails(t *testing.T) {
 
 	_, err = pulumi.NewHandler(pulumi.Config{
 		Placer:                  newFake().placer(),
+		Registry:                nil,
 		StateGuard:              stategate.Off("the test keeps no gates"),
 		SessionPolicy:           nil,
 		DisablePulumiJournaling: false,
