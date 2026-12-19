@@ -290,13 +290,14 @@ func newCertificate(tb testing.TB, ip net.IP) (tls.Certificate, *x509.CertPool) 
 }
 
 // LDAPSURL returns the ldaps:// URL of the TLS listener, with the address
-// 127.0.0.1.
+// of the directory: 127.0.0.1, or the address of StartOn.
 func (s *Server) LDAPSURL() string {
 	return "ldaps://" + s.tlsLn.Addr().String()
 }
 
 // PlainURL returns the ldap:// URL of the plain listener, with the address
-// 127.0.0.1. The listener offers StartTLS.
+// of the directory: 127.0.0.1, or the address of StartOn. The listener offers
+// StartTLS.
 func (s *Server) PlainURL() string {
 	return "ldap://" + s.plainLn.Addr().String()
 }
