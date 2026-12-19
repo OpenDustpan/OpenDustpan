@@ -60,11 +60,25 @@ type sourceBody struct {
 	ID string `json:"id"`
 }
 
+// selection distinguishes an omitted manual-only binding from a null,
+// empty or repeated selection. The manager checks the ID and authority.
+type selection string
+
+func (id *selection) UnmarshalJSON(data []byte) error {
+	var value string
+	if *id != "" || json.Unmarshal(data, &value) != nil || value == "" {
+		return trigger.ErrRunAs
+	}
+	*id = selection(value)
+	return nil
+}
+
 // saveBody is the body of the requests that create and replace a trigger. The
 // server fixes the unit, from the path, and the last saver, from the caller. A
 // client never sends them, and a field that is not in this type fails the
 // request.
 type saveBody struct {
+	RunAsID   selection      `json:"runAsPrincipal,omitempty"`
 	Kind      trigger.Kind   `json:"kind"`
 	Frequency *frequencyBody `json:"frequency"`
 	Source    *sourceBody    `json:"source"`
@@ -73,6 +87,7 @@ type saveBody struct {
 
 // triggerResponse is the answered document of a trigger.
 type triggerResponse struct {
+	RunAsID   string           `json:"runAsPrincipal,omitempty"`
 	ID        string           `json:"id"`
 	Namespace string           `json:"namespace"`
 	Unit      unitResponse     `json:"unit"`
@@ -171,6 +186,7 @@ func (h *Handler) createTrigger(w http.ResponseWriter, r *http.Request, p identi
 
 	in, err := h.saveInput(w, r, t)
 	if err != nil {
+		h.recordSaveRefusal(r, p, t.obj, err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -183,7 +199,7 @@ func (h *Handler) createTrigger(w http.ResponseWriter, r *http.Request, p identi
 	got, err := h.manager.Create(ctx, p, requestInfo(r), in)
 	if err != nil {
 		h.manageError(r, p, err)
-		h.recordLimitRefusal(r, p, t.obj, err)
+		h.recordSaveRefusal(r, p, t.obj, err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -207,6 +223,7 @@ func (h *Handler) replaceTrigger(w http.ResponseWriter, r *http.Request, p ident
 
 	in, err := h.saveInput(w, r, t)
 	if err != nil {
+		h.recordSaveRefusal(r, p, t.obj, err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -220,7 +237,7 @@ func (h *Handler) replaceTrigger(w http.ResponseWriter, r *http.Request, p ident
 	got, err := h.manager.Replace(ctx, p, requestInfo(r), t.trigger.ID, in)
 	if err != nil {
 		h.manageError(r, p, err)
-		h.recordLimitRefusal(r, p, t.obj, err)
+		h.recordSaveRefusal(r, p, t.obj, err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -346,10 +363,25 @@ func (h *Handler) recordFireRefusal(r *http.Request, p identity.Principal, obj i
 	})
 }
 
-// recordLimitRefusal writes the audit entry of a save that a trigger limit
-// refused. The entry names the effective limit, so an administrator can see
-// which limit stopped the save without a read of the settings.
-func (h *Handler) recordLimitRefusal(r *http.Request, p identity.Principal, obj identity.Object, err error) {
+// recordSaveRefusal records a binding or limit refusal. Only a limit
+// refusal includes the effective value. A binding refusal never names
+// the selected principal.
+func (h *Handler) recordSaveRefusal(r *http.Request, p identity.Principal, obj identity.Object, err error) {
+	if errors.Is(err, trigger.ErrRunAs) {
+		h.guard.Record(
+			r.Context(),
+			r,
+			p,
+			refusal.Denial{
+				Action:       trigger.SettingsAction,
+				Object:       obj,
+				Reason:       "trigger.run-as-denied",
+				ReasonWithin: nil,
+				Window:       0,
+			},
+		)
+		return
+	}
 	limitErr, ok := errors.AsType[*trigger.LimitError](err)
 	if !ok {
 		return
@@ -414,6 +446,9 @@ func decodeBody(raw []byte, v any) error {
 	dec.DisallowUnknownFields()
 
 	if err := dec.Decode(v); err != nil {
+		if errors.Is(err, trigger.ErrRunAs) {
+			return trigger.ErrRunAs
+		}
 		return fmt.Errorf("%w: send one JSON object with a known field set", errBody)
 	}
 
@@ -476,6 +511,7 @@ func (h *Handler) saveInput(w http.ResponseWriter, r *http.Request, t *target) (
 	}
 
 	in := trigger.SaveInput{
+		RunAsID:   string(body.RunAsID),
 		Namespace: t.ns.Name, UnitID: t.unit.UnitID, Kind: kind, Frequency: trigger.Frequency{Preset: "", Cron: ""},
 		SourceID: "", Enabled: true,
 	}
@@ -507,7 +543,8 @@ func (h *Handler) toResponse(
 	r *http.Request, p identity.Principal, got *trigger.Trigger, t *target,
 ) (triggerResponse, error) {
 	out := triggerResponse{
-		ID: string(got.ID), Namespace: got.Unit.Namespace.String(),
+		RunAsID: "",
+		ID:      string(got.ID), Namespace: got.Unit.Namespace.String(),
 		Unit: unitResponse{ID: t.unit.UnitID, Tool: toolLabel(t.unit.Tool), Name: t.unit.Name},
 		Kind: got.Kind, Frequency: nil, Source: nil, Enabled: got.Enabled, LastSaver: got.LastSaver,
 		NeedsNewSave: !h.manager.SaverOK(r.Context(), got),
@@ -526,6 +563,9 @@ func (h *Handler) toResponse(
 	}
 
 	if got.Kind == trigger.KindFollows {
+		if got.RunAsID != "" && h.manager.MayBind(r.Context(), p, got.RunAsID) {
+			out.RunAsID = got.RunAsID
+		}
 		out.Source = h.sourceResponse(r, p, got.Source)
 	}
 

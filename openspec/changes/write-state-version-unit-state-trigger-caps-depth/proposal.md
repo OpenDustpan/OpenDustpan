@@ -21,7 +21,7 @@ Errors the person may hit, and the one command that helps:
 | --- | --- | --- |
 | Save above the per-unit cap is refused with 422 and the cap number 20. | Save refused: unit already has 20 triggers. Remove a trigger or ask an administrator to raise the cap. Check caps with `GET /api/dustpan/v1/settings`. | `GET /api/dustpan/v1/settings` |
 | Save above the per-source cap is refused with 422 and the cap number 50. | Save refused: source already has 50 followers. Remove a follower or ask an administrator to raise the cap. Check caps with `GET /api/dustpan/v1/settings`. | `GET /api/dustpan/v1/settings` |
-| Save that makes a follows cycle is refused with 422 and names the loop path. | Save refused: the follows chain makes a cycle through the named units in order. Change the source to break the loop, then save again. | `PUT /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}` |
+| Save that makes a follows cycle is refused with 409 and names the loop path. | Save refused: the follows chain makes a cycle through the named units in order. Change the source to break the loop, then save again. | `PUT /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}` |
 
 Evidence for the claims above:
 
@@ -95,6 +95,8 @@ Questions considered and answered:
 
 - What are the caps and when does a changed cap apply? ADR 267 decision 20: 20 per unit, 50 per source, changeable by an administrator. Caps are read at each save with no cache.
 - How are cycles refused? ADR 267 decisions 7, 10 and 17: refuse at save, serialize writes of a namespace, name the loop in order.
+- Which status does a cycle refusal have? 409 with `trigger.cycle`. ADR 267 names no status. Main answers 409 (`internal/api/triggers/serve.go`), the golden tests and `e2e/trigger_caps_test.go` require it, and `docs/guides/run-triggers.md` documents it. A cap refusal keeps 422 with `trigger.invalid`. The earlier text of this change said 422 for a cycle; main settles it.
+- When can the depth guard run? Only when a follows trigger starts a plan with no person. Main refuses each such start with `trigger.run-as-denied` until jobs and output reads act as the run-as principal of the trigger (ADR 369 decision 7, ADR 370; the `job-service-unit-settings-pool` and `run-triggers` changes build that). The depth tasks wait for that work. The save-time limits ship without them.
 - Where does depth 10 come from? The pack roadmap scope fixes it. ADR 267 decision 17 names only the guard.
 - Does this change need an observer port for state writes? No. The PM decision says publishUnitState is the one write path, and this change adds no observer.
 
