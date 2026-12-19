@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"testing"
+
+	"opendustpan.org/opendustpan/pkg/backup"
 )
 
 // ExecForTest runs one statement on the database with the given arguments. A
@@ -30,4 +33,35 @@ func (s *Store) HoldForTest(ctx context.Context, query string) (func() error, er
 	}
 
 	return func() error { return tx.Commit(ctx) }, nil
+}
+
+// HideReplayNamespace keeps the foreign key on the backing table. Only the
+// lookup after the staged disable sees a missing namespace.
+func (s *Store) HideReplayNamespace(t *testing.T, area backup.StagingArea) {
+	t.Helper()
+	schema, err := areaSchema(area)
+	if err != nil {
+		t.Fatal("resolve the staged schema")
+	}
+	ns := stagingTable(schema, "namespaces")
+	query := "ALTER TABLE " + ns + " RENAME TO notice_owners; CREATE VIEW " + ns +
+		" AS SELECT name, primary_installation, failover_version, created_at_ms, " +
+		"allow_forced_writes, allow_unlocked_writes, id, output_sharing_default, " +
+		"source_filter FROM " + stagingTable(schema, "notice_owners") +
+		" WHERE name <> 'renamed' OR NOT EXISTS (SELECT 1 FROM " + stagingTable(schema, "principals") +
+		" WHERE disabled_at_ms IS NOT NULL)"
+	if _, err = s.pool.Exec(t.Context(), query); err != nil {
+		t.Fatal("prepare the staged namespace lookup")
+	}
+}
+
+// DisableNoticeCount counts every scope, including a row with an unknown owner.
+func (s *Store) DisableNoticeCount(t *testing.T) int {
+	t.Helper()
+	const query = "SELECT COUNT(*) FROM notifications WHERE type = 'break-glass.disabled'"
+	var count int
+	if err := s.pool.QueryRow(t.Context(), query).Scan(&count); err != nil {
+		t.Fatal("count disable notices")
+	}
+	return count
 }
