@@ -26,7 +26,10 @@ func TestNotificationConformance(t *testing.T) {
 		s := open(t, base)
 		st := s.Notifications()
 
-		return notifytest.Harness{Outbox: st, Subscriptions: st, Deliveries: st, Domain: sinkDomain{s: s}}
+		return notifytest.Harness{
+			Outbox: st, Subscriptions: st, Deliveries: st, Domain: sinkDomain{s: s},
+			Objects: nil, Units: nil,
+		}
 	})
 }
 
@@ -70,7 +73,10 @@ func TestWiredSinkStoreConformance(t *testing.T) {
 			t.Fatal("the wired sink store is not a notify.Subscriptions")
 		}
 
-		return notifytest.Harness{Outbox: st, Subscriptions: wired, Deliveries: st, Domain: sinkDomain{s: s}}
+		return notifytest.Harness{
+			Outbox: st, Subscriptions: wired, Deliveries: st, Domain: sinkDomain{s: s},
+			Objects: nil, Units: nil,
+		}
 	})
 }
 
@@ -150,6 +156,28 @@ func (s *revocationStore) SeedExpiryNotice(t *testing.T, n notify.Notification) 
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestNotificationFilterObjectsConformance runs the suite of the reads of the
+// units and the collections that a notification filter names.
+func TestNotificationFilterObjectsConformance(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	notifytest.RunFilterObjects(t, func(t *testing.T) notifytest.Harness {
+		t.Helper()
+
+		s := open(t, base)
+		st := s.Notifications()
+
+		return notifytest.Harness{
+			Outbox: st, Subscriptions: st, Deliveries: st, Domain: sinkDomain{s: s}, Objects: st, Units: s,
+		}
+	})
 }
 
 func TestBreakGlassDisableNamespace(t *testing.T) {

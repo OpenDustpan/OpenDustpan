@@ -5669,15 +5669,35 @@ UPDATE notification_cursors
 SET sequence = sqlc.arg(to_sequence)
 WHERE name = sqlc.arg(name) AND scope = sqlc.arg(scope) AND sequence = sqlc.arg(from_sequence);
 
+-- name: GetNotificationFilterCollection :one
+-- The collection with the stable ID in the namespace with the stable ID: an
+-- object entry of a notification filter. A collection of another namespace
+-- has no row here.
+SELECT c.namespace, c.name
+FROM collections AS c
+JOIN namespaces AS n ON n.name = c.namespace
+WHERE c.id = sqlc.arg(id) AND n.id = sqlc.arg(namespace_id);
+
+-- name: GetNotificationFilterUnit :one
+-- The live unit with the stable ID in the namespace with the stable ID, with
+-- the stable ID of its collection: what a notification filter reads of a
+-- unit. A unit of another namespace has no row here.
+SELECT i.namespace, i.tool, i.name, i.unit_id, CAST(COALESCE(c.id, '') AS TEXT) AS collection_id
+FROM inventory AS i
+JOIN namespaces AS n ON n.name = i.namespace
+LEFT JOIN collection_members AS m ON m.unit_id = i.unit_id AND m.namespace = i.namespace
+LEFT JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
+WHERE i.unit_id = sqlc.arg(unit_id) AND n.id = sqlc.arg(namespace_id);
+
 -- name: GetNotificationSubscription :one
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
 WHERE s.id = sqlc.arg(id);
 
 -- name: ListNotificationSubscriptions :many
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
@@ -5685,7 +5705,7 @@ WHERE s.scope = sqlc.arg(scope)
 ORDER BY s.id;
 
 -- name: ListNotificationSubscriptionsOfSink :many
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
@@ -5695,9 +5715,10 @@ ORDER BY s.id;
 -- name: InsertNotificationSubscription :execrows
 -- A subscription with the same ID is not written.
 INSERT INTO notification_subscriptions (
-    id, scope, sink_id, types, objects, min_severity, state, reason, created_by, version
+    id, scope, sink_id, types, objects, tools, min_severity, state, reason, created_by, version
 ) VALUES (
-    sqlc.arg(id), sqlc.arg(scope), sqlc.arg(sink_id), sqlc.arg(types), sqlc.arg(objects), sqlc.arg(min_severity),
+    sqlc.arg(id), sqlc.arg(scope), sqlc.arg(sink_id), sqlc.arg(types), sqlc.arg(objects), sqlc.arg(tools),
+    sqlc.arg(min_severity),
     sqlc.arg(state), sqlc.arg(reason), sqlc.arg(created_by), 1
 )
 ON CONFLICT (id) DO NOTHING;
@@ -5707,6 +5728,7 @@ ON CONFLICT (id) DO NOTHING;
 -- version guards the replace.
 UPDATE notification_subscriptions
 SET sink_id = sqlc.arg(sink_id), types = sqlc.arg(types), objects = sqlc.arg(objects),
+    tools = sqlc.arg(tools),
     min_severity = sqlc.arg(min_severity), state = sqlc.arg(state), reason = sqlc.arg(reason),
     created_by = sqlc.arg(created_by), version = notification_subscriptions.version + 1
 WHERE notification_subscriptions.id = sqlc.arg(id) AND notification_subscriptions.scope = sqlc.arg(scope)

@@ -58,6 +58,7 @@ type Config struct {
 	Deliveries    notify.Deliveries
 	Fetcher       notify.Fetcher
 	Reader        notify.Reader
+	Objects       notify.FilterObjects
 	Fencer        Fencer
 	Sealer        notify.SinkSealer
 	Senders       map[notify.SinkKind]notify.Sender
@@ -84,6 +85,7 @@ func New(cfg Config) (*Dispatcher, error) {
 		{"deliveries", cfg.Deliveries == nil},
 		{"fetcher", cfg.Fetcher == nil},
 		{"reader", cfg.Reader == nil},
+		{"filter objects", cfg.Objects == nil},
 		{"fencer", cfg.Fencer == nil},
 		{"actor", cfg.Actor == ""},
 		{"logger", cfg.Logger == nil},
