@@ -37,10 +37,15 @@ func certPEM(t *testing.T, ca bool) []byte {
 	var subject pkix.Name
 
 	subject.CommonName = "Test CA"
-	tmpl.SerialNumber = big.NewInt(time.Now().UnixNano())
+	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
+	if err != nil {
+		t.Fatalf("serial: %v", err)
+	}
+
+	tmpl.SerialNumber = serial
 	tmpl.Subject = subject
-	tmpl.NotBefore = time.Now().Add(-time.Hour)
-	tmpl.NotAfter = time.Now().Add(time.Hour)
+	tmpl.NotBefore = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	tmpl.NotAfter = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 	tmpl.BasicConstraintsValid = true
 	tmpl.IsCA = ca
 	tmpl.KeyUsage = x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature

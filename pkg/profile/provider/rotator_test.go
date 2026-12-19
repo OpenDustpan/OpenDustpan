@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/profile/provider"
@@ -583,20 +582,16 @@ func TestRegistryRotateDeadline(t *testing.T) {
 			func(ctx context.Context, _ provider.RetireRequest) error { block(ctx); return nil },
 		)
 		r := rotatorRegistry(t, rot)
-		start := time.Now()
 
 		// A rotator that ignores its deadline cannot hold the caller past
-		// MaxTimeout.
+		// MaxTimeout. Without the deadline, each call waits for release,
+		// and the bubble fails as a deadlock.
 		if _, err := r.Rotate(t.Context(), "hostile", rotateRequest()); !errors.Is(err, provider.ErrUnavailable) {
 			t.Errorf("Rotate = %v, want ErrUnavailable", err)
 		}
 
 		if err := r.Retire(t.Context(), "hostile", retireRequest()); !errors.Is(err, provider.ErrUnavailable) {
 			t.Errorf("Retire = %v, want ErrUnavailable", err)
-		}
-
-		if since := time.Since(start); since > 2*provider.MaxTimeout {
-			t.Errorf("the calls took %v", since)
 		}
 
 		// Let the goroutines of the rotator end inside the bubble.
