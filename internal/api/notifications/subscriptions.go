@@ -170,16 +170,29 @@ func (h *Handler) subscriptionWriter(
 // names a unit or a collection which the namespace does not hold.
 const reasonFilterObject = "the filter names a unit or a collection that the namespace does not hold"
 
+// reasonFilterObjectHidden is the reason of the denial entry of a filter entry
+// that names a unit or a collection which the caller cannot read.
+const reasonFilterObjectHidden = "the filter names a unit or a collection that the caller cannot read"
+
 // recordObjectRefusal writes the denial entry of err when the service refused
-// a filter entry with an ID that the namespace does not hold. Such an ID can be
-// the ID of a unit of another namespace, so the refusal is a security event.
+// a filter entry with an ID that the namespace does not hold, or with an ID of
+// a unit or a collection that the caller cannot read. Such an ID can be the ID
+// of a unit of another namespace or of a hidden unit, so the refusal is a
+// security event.
 func (h *Handler) recordObjectRefusal(r *http.Request, p identity.Principal, obj identity.Object, err error) {
-	if !errors.Is(err, subscriptionsvc.ErrObjectNotInNamespace) {
+	var reason string
+
+	switch {
+	case errors.Is(err, subscriptionsvc.ErrObjectNotInNamespace):
+		reason = reasonFilterObject
+	case errors.Is(err, subscriptionsvc.ErrObjectNotReadable):
+		reason = reasonFilterObjectHidden
+	default:
 		return
 	}
 
 	h.guard.Record(r.Context(), r, p, refusal.Denial{
-		Action: identity.ActionNamespaceManageNotifications, Object: obj, Reason: reasonFilterObject,
+		Action: identity.ActionNamespaceManageNotifications, Object: obj, Reason: reason,
 		ReasonWithin: nil, Window: 0,
 	})
 }
@@ -465,7 +478,10 @@ func objectsOf(body []filterObjectBody) ([]notify.ObjectEntry, error) {
 // errors of the sink service.
 func subscriptionErrors(err error) (problem.Problem, bool) {
 	switch {
-	case errors.Is(err, subscriptionsvc.ErrObjectNotInNamespace):
+	case errors.Is(err, subscriptionsvc.ErrObjectNotInNamespace),
+		errors.Is(err, subscriptionsvc.ErrObjectNotReadable):
+		// The same answer for both, so that it does not tell whether a unit
+		// that the caller cannot read exists.
 		return problem.New(http.StatusNotFound, errcode.SinkSubscriptionObjectNotFound,
 			"the namespace holds no unit or collection with an ID of the filter: "+
 				"use the ID of a unit or a collection of this namespace"), true
@@ -528,11 +544,11 @@ func (h *Handler) writeDeliveryError(ctx context.Context, w http.ResponseWriter,
 
 // listSubscriptions serves GET /subscriptions.
 func (h *Handler) listSubscriptions(
-	w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	ctx := r.Context()
 
-	all, err := h.subscriptions.List(ctx, obj.Namespace())
+	all, err := h.subscriptions.List(ctx, p, obj.Namespace())
 	if err != nil {
 		h.writeSubscriptionError(ctx, w, err)
 
@@ -551,11 +567,11 @@ func (h *Handler) listSubscriptions(
 
 // getSubscription serves GET /subscriptions/{subscription_id}.
 func (h *Handler) getSubscription(
-	w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	ctx := r.Context()
 
-	s, err := h.subscriptions.Get(ctx, obj.Namespace(), r.PathValue("subscription_id"))
+	s, err := h.subscriptions.Get(ctx, p, obj.Namespace(), r.PathValue("subscription_id"))
 	if err != nil {
 		h.writeSubscriptionError(ctx, w, err)
 

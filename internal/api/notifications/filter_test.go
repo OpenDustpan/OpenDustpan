@@ -198,3 +198,65 @@ func wantNoFilterWrite(t *testing.T, f fixture) {
 		t.Error("no denial entry for a filter entry that the namespace does not hold")
 	}
 }
+
+// TestSubscriptionFilterHidesUnreadableUnits is the hostile table of the
+// handler for a unit that the caller cannot read: a write that names it
+// answers as for an unknown ID, stores nothing and writes a denial entry, and
+// a read shows no reference for it. Remove the read check of the service and
+// the write stores the unit, and the read shows its name.
+func TestSubscriptionFilterHidesUnreadableUnits(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	sink := f.makeWebhook(t)
+	unit := f.makeWorkspace(t, "acme", "network")
+	body := `{"sink":"` + sink.ID + `","filter":{"objects":[{"kind":"unit","id":"` + unit + `"}]}}`
+
+	got := f.do(t, send("nounits", http.MethodPost, subscriptionsBase, body))
+	wantCode(t, "create by a caller who cannot read the unit", got, http.StatusNotFound)
+	errcodetest.CheckAnswer(t, errcodetest.ShapeCamelCase, http.StatusNotFound, []byte(got.body),
+		errcodetest.Want{Code: errcode.SinkSubscriptionObjectNotFound, Args: nil, RequestBody: []byte(body)})
+
+	if strings.Contains(got.body, "network") {
+		t.Errorf("answer %q names the unit that the caller cannot read", got.body)
+	}
+
+	if subs := f.storedSubscriptions(t); len(subs) != 0 {
+		t.Fatalf("stored %d subscriptions, want none", len(subs))
+	}
+
+	denied := false
+
+	entries := f.entries(t)
+	for i := range entries {
+		if entries[i].Outcome == audit.OutcomeDenied && strings.Contains(entries[i].Reason, "cannot read") {
+			denied = true
+		}
+	}
+
+	if !denied {
+		t.Error("no denial entry for a filter entry that the caller cannot read")
+	}
+
+	got = f.do(t, send("admin", http.MethodPost, subscriptionsBase, body))
+	wantCode(t, "create by a caller who can read the unit", got, http.StatusCreated)
+	made := decode[subscriptionWire](t, got)
+
+	for _, path := range []string{subscriptionsBase, subscriptionsBase + "/" + made.ID} {
+		got = f.do(t, send("nounits", http.MethodGet, path, ""))
+		wantCode(t, "read "+path, got, http.StatusOK)
+
+		if strings.Contains(got.body, "network") {
+			t.Errorf("read %s: answer %q names the unit that the caller cannot read", path, got.body)
+		}
+
+		if !strings.Contains(got.body, unit) {
+			t.Errorf("read %s: answer %q does not keep the entry of the unit", path, got.body)
+		}
+	}
+
+	got = f.do(t, send("admin", http.MethodGet, subscriptionsBase+"/"+made.ID, ""))
+	if !strings.Contains(got.body, "opentofu:acme/network") {
+		t.Errorf("read by a caller who can read the unit: answer %q has no reference", got.body)
+	}
+}

@@ -193,7 +193,9 @@ Each object entry of an answer has `kind`, `id`, `reference` and `missing`.
 `reference` is the current reference, for example `opentofu:shop/network` or
 `shop/core`, and is a label only. `missing` is `true` when the namespace no
 longer holds the workspace, the stack or the collection. Such an entry
-selects nothing. Read the stable ID of a workspace or a stack from the
+selects nothing. An answer shows `reference` only when the caller can read
+the workspace or the stack (`unit:read`), or the collection
+(`collection:read`). For any other entry, `reference` is absent. Read the stable ID of a workspace or a stack from the
 [inventory API](inventory-api.md) (`unitID`), and the ID of a collection from the
 collection answers of the same API (`id`).
 | `state` | `active` or `suspended`. A suspended subscription sends nothing. |
@@ -227,9 +229,12 @@ An object entry that is a text, such as `opentofu:shop/network` or the pattern
 `opentofu:shop/*`, answers 400 `sink.subscription-invalid`. Name the workspace
 or the stack by its ID, or use `tools` to select each workspace or stack of a
 tool. An ID that the namespace does not hold answers 404
-`sink.subscription-object-not-found`. The answer is the same for an unknown ID
-and for an ID of another namespace, and the server writes a denied entry to the
-audit log.
+`sink.subscription-object-not-found`. To name a workspace or a stack, the
+caller needs `unit:read` on it. To name a collection, the caller needs
+`collection:read` on it. An ID that the caller cannot read answers the same
+404. The answer is the same for an unknown ID, for an ID of another namespace
+and for an ID that the caller cannot read, and the server writes a denied entry
+to the audit log.
 
 ### Change a subscription
 
@@ -335,7 +340,7 @@ and the count of the repeats is in the next entry of that key
 | 400 | `request.page-token-invalid` | `pageToken` does not belong to this subscription |
 | 404 | `sink.not-found` | No destination with this ID in the namespace |
 | 404 | `sink.subscription-not-found` | No subscription with this ID in the namespace |
-| 404 | `sink.subscription-object-not-found` | An object entry of the filter names a workspace, a stack or a collection that the namespace does not hold |
+| 404 | `sink.subscription-object-not-found` | An object entry names a workspace, a stack or a collection that the namespace does not hold or that the caller cannot read |
 | 404 | `sink.delivery-not-found` | No delivery with this ID in the namespace |
 | 409 | `sink.subscription-conflict` | The subscription changed since you read it |
 | 409 | `sink.delivery-not-redeliverable` | The delivery is pending, or its subscription does not send it now |

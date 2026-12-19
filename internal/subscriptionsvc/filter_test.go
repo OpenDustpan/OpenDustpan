@@ -3,6 +3,7 @@ package subscriptionsvc_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -113,7 +114,7 @@ func filterService(t *testing.T, objects fakeObjects, list []notify.Subscription
 	svc, err := subscriptionsvc.NewService(subscriptionsvc.Config{
 		Subscriptions: recordingSubs{subscriptionPort: nil, puts: puts, list: list},
 		Deliveries:    fakeDeliveries{Deliveries: nil, rows: nil, countErr: nil},
-		Namespaces:    fakeNamespaces{}, Objects: objects, Now: at,
+		Namespaces:    fakeNamespaces{}, Objects: objects, Authorizer: allowAll(), Now: at,
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
@@ -262,7 +263,7 @@ func TestListShowsTheCurrentReference(t *testing.T) {
 
 	svc, _ := filterService(t, fakeObjects{renamed: true, gone: false}, []notify.Subscription{stored})
 
-	got, err := svc.Get(t.Context(), "acme", "sub-1")
+	got, err := svc.Get(t.Context(), filterCaller().Principal, "acme", "sub-1")
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
@@ -275,7 +276,7 @@ func TestListShowsTheCurrentReference(t *testing.T) {
 	stored.Filter = objectsFilter(entryOf(t, notify.EntryUnit, acmeUnit))
 	svc, _ = filterService(t, fakeObjects{renamed: false, gone: true}, []notify.Subscription{stored})
 
-	got, err = svc.Get(t.Context(), "acme", "sub-1")
+	got, err = svc.Get(t.Context(), filterCaller().Principal, "acme", "sub-1")
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
@@ -283,5 +284,224 @@ func TestListShowsTheCurrentReference(t *testing.T) {
 	if e := got.Filter.Objects[0]; !e.Missing() || e.Reference() != "" {
 		t.Fatalf("entry of a deleted unit: missing %t reference %q, want missing and no reference", e.Missing(),
 			e.Reference())
+	}
+}
+
+// fakeAuthz is an identity.Authorizer that denies the read of the units and
+// the collections in hidden, and answers err for every other check when err is
+// set.
+type fakeAuthz struct {
+	identity.Authorizer
+
+	hidden map[string]bool
+	err    error
+}
+
+func (a fakeAuthz) Authorize(
+	_ context.Context, _ identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if a.err != nil {
+		return a.err
+	}
+
+	switch {
+	case action == identity.ActionUnitRead && obj.IsUnit() && a.hidden[obj.String()]:
+		return fmt.Errorf("%w: unit", identity.ErrDenied)
+	case action == identity.ActionCollectionRead && obj.IsCollection() && a.hidden[obj.CollectionID()]:
+		return fmt.Errorf("%w: collection", identity.ErrDenied)
+	default:
+		return nil
+	}
+}
+
+// allowAll returns the authorizer that allows each read.
+func allowAll() fakeAuthz {
+	return fakeAuthz{Authorizer: nil, hidden: nil, err: nil}
+}
+
+// foreignObjects answers the reference of a unit of another namespace for the
+// unit acmeUnit: a store that answers the wrong unit.
+type foreignObjects struct {
+	fakeObjects
+}
+
+func (f foreignObjects) FilterReference(ctx context.Context, scope notify.Scope, e notify.ObjectEntry) (string, error) {
+	if e.Kind() == notify.EntryUnit && e.ID() == acmeUnit {
+		return "opentofu:other/network", nil
+	}
+
+	return f.fakeObjects.FilterReference(ctx, scope, e)
+}
+
+// swappedObjects answers the reference of a collection for the unit acmeUnit:
+// a store that answers an object of another kind.
+type swappedObjects struct {
+	fakeObjects
+}
+
+func (f swappedObjects) FilterReference(ctx context.Context, scope notify.Scope, e notify.ObjectEntry) (string, error) {
+	if e.Kind() == notify.EntryUnit && e.ID() == acmeUnit {
+		return "acme/core", nil
+	}
+
+	return f.fakeObjects.FilterReference(ctx, scope, e)
+}
+
+func authzService(t *testing.T, objects notify.FilterObjects, authz identity.Authorizer, list []notify.Subscription) (
+	*subscriptionsvc.Service, *[]notify.Subscription,
+) {
+	t.Helper()
+
+	puts := &[]notify.Subscription{}
+
+	svc, err := subscriptionsvc.NewService(subscriptionsvc.Config{
+		Subscriptions: recordingSubs{subscriptionPort: nil, puts: puts, list: list},
+		Deliveries:    fakeDeliveries{Deliveries: nil, rows: nil, countErr: nil},
+		Namespaces:    fakeNamespaces{}, Objects: objects, Authorizer: authz, Now: at,
+	})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	return svc, puts
+}
+
+var errAuthzDown = errors.New("authorizer down")
+
+// TestWriteRefusesObjectsTheCallerCannotRead is the hostile table of the
+// service for the read of each entry: a create or a replace that names a unit
+// or a collection that the writer cannot read stores nothing. Remove the read
+// check of resolveFilter and the hidden unit is stored with its name.
+func TestWriteRefusesObjectsTheCallerCannotRead(t *testing.T) {
+	t.Parallel()
+
+	stored := notify.Subscription{
+		ID: "sub-1", Scope: notify.NewNamespaceScope("ns-acme", "acme"), Sink: "snk-1",
+		Filter: objectsFilter(), State: notify.SubscriptionStateActive, Reason: "", CreatedBy: "prn-alice",
+		Version: 1,
+	}
+
+	cases := []struct {
+		name    string
+		objects notify.FilterObjects
+		authz   fakeAuthz
+		filter  notify.Filter
+		want    error
+	}{
+		{
+			"a hidden unit", noObjects(),
+			fakeAuthz{Authorizer: nil, hidden: map[string]bool{"opentofu:acme/network": true}, err: nil},
+			objectsFilter(entryOf(t, notify.EntryUnit, acmeUnit)), subscriptionsvc.ErrObjectNotReadable,
+		},
+		{
+			"a hidden collection", noObjects(),
+			fakeAuthz{Authorizer: nil, hidden: map[string]bool{acmeCol: true}, err: nil},
+			objectsFilter(entryOf(t, notify.EntryCollection, acmeCol)), subscriptionsvc.ErrObjectNotReadable,
+		},
+		{
+			"a store reference of another namespace",
+			foreignObjects{fakeObjects: noObjects()},
+			allowAll(),
+			objectsFilter(entryOf(t, notify.EntryUnit, acmeUnit)), subscriptionsvc.ErrObjectNotReadable,
+		},
+		{
+			"a store reference of another kind",
+			swappedObjects{fakeObjects: noObjects()},
+			allowAll(),
+			objectsFilter(entryOf(t, notify.EntryUnit, acmeUnit)), subscriptionsvc.ErrObjectNotReadable,
+		},
+		{
+			"an authorizer that cannot decide", noObjects(),
+			fakeAuthz{Authorizer: nil, hidden: nil, err: errAuthzDown},
+			objectsFilter(entryOf(t, notify.EntryUnit, acmeUnit)), errAuthzDown,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			svc, puts := authzService(t, tc.objects, tc.authz, []notify.Subscription{stored})
+
+			_, err := svc.Create(t.Context(), filterCaller(), "acme",
+				subscriptionsvc.New{Sink: "snk-1", Filter: tc.filter})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Create err = %v, want %v", err, tc.want)
+			}
+
+			_, err = svc.Replace(t.Context(), filterCaller(), "acme", "sub-1", subscriptionsvc.Change{
+				Version: 1, Sink: "snk-1", Filter: tc.filter, State: notify.SubscriptionStateActive,
+			})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Replace err = %v, want %v", err, tc.want)
+			}
+
+			if len(*puts) != 0 {
+				t.Fatalf("stored %d subscriptions, want none", len(*puts))
+			}
+		})
+	}
+}
+
+// TestReadHidesTheReferenceOfHiddenObjects shows that a reader who cannot
+// read a unit or a collection of a filter sees its entry with no reference,
+// also not the stored one. Remove the read check of showFilter and the name
+// shows.
+func TestReadHidesTheReferenceOfHiddenObjects(t *testing.T) {
+	t.Parallel()
+
+	unit, err := entryOf(t, notify.EntryUnit, acmeUnit).WithReference("opentofu:acme/network")
+	if err != nil {
+		t.Fatalf("reference: %v", err)
+	}
+
+	col, err := entryOf(t, notify.EntryCollection, acmeCol).WithReference("acme/core")
+	if err != nil {
+		t.Fatalf("reference: %v", err)
+	}
+
+	stored := notify.Subscription{
+		ID: "sub-1", Scope: notify.NewNamespaceScope("ns-acme", "acme"), Sink: "snk-1",
+		Filter: objectsFilter(unit, col), State: notify.SubscriptionStateActive, Reason: "",
+		CreatedBy: "prn-alice", Version: 1,
+	}
+
+	authz := fakeAuthz{Authorizer: nil, hidden: map[string]bool{"opentofu:acme/network": true, acmeCol: true}, err: nil}
+
+	for _, objects := range []notify.FilterObjects{noObjects(), foreignObjects{fakeObjects: noObjects()}} {
+		svc, _ := authzService(t, objects, authz, []notify.Subscription{stored})
+		wantHiddenEntries(t, svc)
+	}
+
+	svc, _ := authzService(t, noObjects(), fakeAuthz{Authorizer: nil, hidden: nil, err: errAuthzDown},
+		[]notify.Subscription{stored})
+
+	if _, err := svc.List(t.Context(), filterCaller().Principal, "acme"); !errors.Is(err, errAuthzDown) {
+		t.Fatalf("List with an authorizer that cannot decide: err = %v, want %v", err, errAuthzDown)
+	}
+}
+
+// wantHiddenEntries checks that List and Get of sub-1 show each object entry
+// with no reference and not missing.
+func wantHiddenEntries(t *testing.T, svc *subscriptionsvc.Service) {
+	t.Helper()
+
+	listed, err := svc.List(t.Context(), filterCaller().Principal, "acme")
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("List = %d subscriptions, %v, want 1", len(listed), err)
+	}
+
+	got, err := svc.Get(t.Context(), filterCaller().Principal, "acme", "sub-1")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	for _, objects := range [][]notify.ObjectEntry{listed[0].Filter.Objects, got.Filter.Objects} {
+		for _, e := range objects {
+			if e.Reference() != "" || e.Missing() {
+				t.Fatalf("entry %s %s: reference %q missing %t, want no reference and not missing", e.Kind(),
+					e.ID(), e.Reference(), e.Missing())
+			}
+		}
 	}
 }

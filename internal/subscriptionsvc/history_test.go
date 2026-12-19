@@ -153,7 +153,7 @@ func newService(t *testing.T, rows []notify.Delivery) *subscriptionsvc.Service {
 
 	svc, err := subscriptionsvc.NewService(subscriptionsvc.Config{
 		Subscriptions: fakeSubs{nil}, Deliveries: fakeDeliveries{Deliveries: nil, rows: rows, countErr: nil},
-		Namespaces: fakeNamespaces{}, Objects: noObjects(), Now: at,
+		Namespaces: fakeNamespaces{}, Objects: noObjects(), Authorizer: allowAll(), Now: at,
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
@@ -370,7 +370,7 @@ func TestHistoryReturnsTheCountError(t *testing.T) {
 			svc, err := subscriptionsvc.NewService(subscriptionsvc.Config{
 				Subscriptions: fakeSubs{nil},
 				Deliveries:    fakeDeliveries{Deliveries: nil, rows: historyRows(at(), 1, 5), countErr: errCount},
-				Namespaces:    fakeNamespaces{}, Objects: noObjects(), Now: at,
+				Namespaces:    fakeNamespaces{}, Objects: noObjects(), Authorizer: allowAll(), Now: at,
 			})
 			if err != nil {
 				t.Fatalf("new service: %v", err)
@@ -429,13 +429,13 @@ func TestListRefusesAnEmptyNamespaceID(t *testing.T) {
 	svc, err := subscriptionsvc.NewService(subscriptionsvc.Config{
 		Subscriptions: fakeSubs{nil},
 		Deliveries:    fakeDeliveries{Deliveries: nil, rows: nil, countErr: nil},
-		Namespaces:    noIDNamespaces{}, Objects: noObjects(), Now: at,
+		Namespaces:    noIDNamespaces{}, Objects: noObjects(), Authorizer: allowAll(), Now: at,
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
 
-	_, listErr := svc.List(t.Context(), "acme")
+	_, listErr := svc.List(t.Context(), filterCaller().Principal, "acme")
 	if !errors.Is(listErr, notify.ErrInvalid) {
 		t.Fatalf("List of a namespace without an ID = %v, want notify.ErrInvalid", listErr)
 	}
@@ -445,7 +445,7 @@ func TestNewServiceNeedsItsPorts(t *testing.T) {
 	t.Parallel()
 
 	_, err := subscriptionsvc.NewService(subscriptionsvc.Config{
-		Subscriptions: nil, Deliveries: nil, Namespaces: nil, Objects: nil, Now: nil,
+		Subscriptions: nil, Deliveries: nil, Namespaces: nil, Objects: nil, Authorizer: nil, Now: nil,
 	})
 	if !errors.Is(err, subscriptionsvc.ErrMissingDependency) {
 		t.Fatalf("NewService = %v, want ErrMissingDependency", err)

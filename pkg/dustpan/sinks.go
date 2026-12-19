@@ -218,7 +218,7 @@ func newSubscriptionService(svc services, cfg *settings) (*subscriptionsvc.Servi
 
 	service, err := subscriptionsvc.NewService(subscriptionsvc.Config{
 		Subscriptions: subscriptions, Deliveries: deliveries, Namespaces: svc.namespaces, Objects: cfg.sinks.objects,
-		Now: cfg.now,
+		Authorizer: cfg.authorizer, Now: cfg.now,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("subscription service: %w", err)
