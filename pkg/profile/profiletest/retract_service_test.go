@@ -237,6 +237,34 @@ func TestRetractNeedsNoOpenWithNoTag(t *testing.T) {
 	}
 }
 
+// TestRetractRefusesRetracted proves the two service checks of a retracted
+// revision before the store: a second retract of a revision answers
+// ErrConflict, and a replacement that is retracted answers ErrInvalid also
+// when no tag moves.
+func TestRetractRefusesRetracted(t *testing.T) {
+	t.Parallel()
+
+	fx := newTagFixture(t)
+
+	if _, err := fx.retractAs(t, "admin", "why", 2, 1); err != nil {
+		t.Fatalf("Retract revision 2: %v", err)
+	}
+
+	if _, err := fx.retractAs(t, "admin", "why", 2, 1); !errors.Is(err, profile.ErrConflict) {
+		t.Errorf("second Retract of revision 2 = %v, want ErrConflict", err)
+	}
+
+	if _, err := fx.retractAs(t, "admin", "why", 1, 2); !errors.Is(err, profile.ErrInvalid) {
+		t.Errorf("Retract with the retracted replacement 2 = %v, want ErrInvalid", err)
+	}
+
+	// The service refuses both before the store: the store guards are a
+	// second layer that this test does not rely on.
+	if got := fx.retracts.Load(); got != 1 {
+		t.Errorf("Store.Retract calls = %d, want 1", got)
+	}
+}
+
 // TestRollback is the table of a rollback on the service layer.
 func TestRollback(t *testing.T) {
 	t.Parallel()

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 
@@ -65,8 +66,12 @@ func (h *Handler) rollback(w http.ResponseWriter, r *http.Request, p identity.Pr
 func (h *Handler) retract(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
 
+	// Defense in depth: the service refuses a number that is not below the
+	// newest revision. The upper bound stays so that a number above the
+	// 32-bit page limit of the stores never reaches them, and does not rely on
+	// the service.
 	number, err := strconv.Atoi(r.PathValue("revision"))
-	if err != nil || number < 1 {
+	if err != nil || number < 1 || number > math.MaxInt32 {
 		h.writeError(ctx, w, problem.BadRequest(errcode.RequestInvalidPath, "revision must be a number of 1 or more"))
 
 		return
