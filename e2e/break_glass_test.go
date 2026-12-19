@@ -128,9 +128,9 @@ func checkDisableNotices(ctx context.Context, t *testing.T, env *e2e.Env, id str
 
 	var found []notify.Notification
 
-	for _, n := range notes {
-		if n.Type == notify.BreakGlassDisabled {
-			found = append(found, n)
+	for i := range notes {
+		if notes[i].Type == notify.BreakGlassDisabled {
+			found = append(found, notes[i])
 		}
 	}
 
