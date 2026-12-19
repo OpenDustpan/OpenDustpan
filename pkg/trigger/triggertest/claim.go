@@ -526,15 +526,18 @@ func caseClaimThenStart(t *testing.T, h Harness, rec *Recorder) {
 
 	must(t, "claim", h.Store.ClaimDue(t.Context(), claimOf("h1", past[0]), fence, claimEntry(h.Now(t))))
 
-	one, err := h.Dispatcher.Scheduled(t.Context(), acme, "h1", past[0])
-	must(t, "start", err)
+	// The claimed slot passes the slot check, and the start is then refused:
+	// a schedule trigger has no run-as principal. A start that repeats, as
+	// after a crash between the claim and the start, is refused too.
+	for _, name := range []string{"start", "second start"} {
+		id, err := h.Dispatcher.Scheduled(t.Context(), acme, "h1", past[0])
+		wantErr(t, name, err, trigger.ErrRunAs)
+		if id != "" {
+			t.Errorf("%s started job %q", name, id)
+		}
+	}
 
-	// An instance that lost the claim does not start. A start that repeats
-	// anyway, as after a crash between the claim and the start, gives the same job.
-	again, err := h.Dispatcher.Scheduled(t.Context(), acme, "h1", past[0])
-	must(t, "second start", err)
-
-	if one != again || len(rec.Jobs()) != 1 {
-		t.Errorf("jobs = %v, first %q again %q, want one job", rec.Jobs(), one, again)
+	if len(rec.Jobs()) != 0 {
+		t.Errorf("jobs = %v, want none", rec.Jobs())
 	}
 }
