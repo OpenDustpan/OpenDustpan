@@ -44,6 +44,10 @@ type Config struct {
 	// the end of the window to the time of the delete plus Retention. Zero
 	// means DeletedRetention. A value below zero is refused.
 	Retention time.Duration
+	// Notifier receives the notifications profile.deleted and
+	// profile.restored after the write. Nil sends none, and logs each one
+	// that it does not send.
+	Notifier noticeOutbox
 	// Logger receives the warning of an audit entry that could not be
 	// written. Nil means that the warning goes nowhere. A warning holds no
 	// value and no error text.
@@ -64,6 +68,7 @@ type Service struct {
 	evaluator  Evaluator
 	now        func() time.Time
 	retention  time.Duration
+	notifier   noticeOutbox
 	logger     *slog.Logger
 	// freshGuard says if a reveal needs a fresh authentication. Its check
 	// returns ErrFreshRequired, so a refusal of the guard means that the
@@ -207,8 +212,17 @@ func NewService(cfg Config, opts ...Option) (*Service, error) {
 	}
 
 	s := &Service{
-		store: cfg.Store, namespaces: cfg.Namespaces, sealer: cfg.Sealer, audit: cfg.Audit, authz: cfg.Authorizer,
-		sessions: cfg.Sessions, evaluator: cfg.Evaluator, now: now, retention: retention, logger: logger,
+		store:      cfg.Store,
+		namespaces: cfg.Namespaces,
+		sealer:     cfg.Sealer,
+		audit:      cfg.Audit,
+		authz:      cfg.Authorizer,
+		sessions:   cfg.Sessions,
+		evaluator:  cfg.Evaluator,
+		now:        now,
+		retention:  retention,
+		notifier:   cfg.Notifier,
+		logger:     logger,
 		freshGuard: guard,
 	}
 

@@ -43,6 +43,7 @@ const pkg/access.RoleHousekeepingHistoryRetention untyped string = "housekeeping
 const pkg/access.RoleHousekeepingIssuerRotation untyped string = "housekeeping-issuer-rotation"
 const pkg/access.RoleHousekeepingJobReconcile untyped string = "housekeeping-job-reconcile"
 const pkg/access.RoleHousekeepingNameLockPrune untyped string = "housekeeping-name-lock-prune"
+const pkg/access.RoleHousekeepingProfilePurge untyped string = "housekeeping-profile-purge"
 const pkg/access.RoleHousekeepingSavedViewCleanup untyped string = "housekeeping-saved-view-cleanup"
 const pkg/access.RoleHousekeepingTempAdminExpiry untyped string = "housekeeping-temp-admin-expiry"
 const pkg/access.RoleHousekeepingTokenSweep untyped string = "housekeeping-token-sweep"
@@ -824,6 +825,7 @@ const pkg/identity.ActionNamespaceUseGitHostConnection pkg/identity.Action = "na
 const pkg/identity.ActionPrincipalManageTokens pkg/identity.Action = "principal:manage-tokens"
 const pkg/identity.ActionProfileManage pkg/identity.Action = "profile:manage"
 const pkg/identity.ActionProfileOpen pkg/identity.Action = "profile:open"
+const pkg/identity.ActionProfilePurge pkg/identity.Action = "profile:purge"
 const pkg/identity.ActionProfileRead pkg/identity.Action = "profile:read"
 const pkg/identity.ActionProfileWrite pkg/identity.Action = "profile:write"
 const pkg/identity.ActionRegistryManage pkg/identity.Action = "registry:manage"
@@ -1486,6 +1488,8 @@ const pkg/notify.MembershipMassRemoval pkg/notify.Type = "membership.mass-remova
 const pkg/notify.NoURLRefPrefix untyped string = "itm-nourl-"
 const pkg/notify.OnCallHandoff pkg/notify.Type = "on-call.handoff"
 const pkg/notify.OnCallSyncFailed pkg/notify.Type = "on-call.sync-failed"
+const pkg/notify.ProfileDeleted pkg/notify.Type = "profile.deleted"
+const pkg/notify.ProfileRestored pkg/notify.Type = "profile.restored"
 const pkg/notify.ReasonCreatorAccess untyped string = "the creator lost access"
 const pkg/notify.ReasonFenceMismatch untyped string = "the fence names another ID than the scope of the row"
 const pkg/notify.ReasonScopeMismatch untyped string = "the subscription is in another scope"
@@ -1747,6 +1751,7 @@ const pkg/profile.KeyBits untyped int = 2048
 const pkg/profile.KeyDeleted pkg/profile.KeyState = "deleted"
 const pkg/profile.KeyNext pkg/profile.KeyState = "next"
 const pkg/profile.KeyRetired pkg/profile.KeyState = "retired"
+const pkg/profile.KindRetentionExpiry pkg/durable.Kind = "profile.retention-expiry"
 const pkg/profile.MaxActiveSigning time.Duration = 15552000000000000
 const pkg/profile.MaxAudienceBytes untyped int = 255
 const pkg/profile.MaxDepth untyped int = 32
@@ -1786,6 +1791,9 @@ const pkg/profile.ProxyCA pkg/profile.ProxyType = "ca"
 const pkg/profile.ProxyClientCertificate pkg/profile.ProxyType = "client-certificate"
 const pkg/profile.ProxyHeader pkg/profile.ProxyType = "header"
 const pkg/profile.ProxyQuery pkg/profile.ProxyType = "query"
+const pkg/profile.RetentionExpiryInterval time.Duration = 3600000000000
+const pkg/profile.RetentionExpiryName untyped string = "profile.retention-expiry"
+const pkg/profile.RetentionExpiryVersion untyped int = 1
 const pkg/profile.RetiredKeyKeep time.Duration = 604800000000000
 const pkg/profile.RotateEmergency pkg/profile.RotationKind = "emergency"
 const pkg/profile.RotateNormal pkg/profile.RotationKind = "normal"
@@ -2964,6 +2972,7 @@ func (*pkg/profile.Service).List(ctx context.Context, a *pkg/profile.Actor, q pk
 func (*pkg/profile.Service).ListDeleted(ctx context.Context, a *pkg/profile.Actor, q pkg/profile.DeletedFilter) (pkg/profile.DeletedPage, error)
 func (*pkg/profile.Service).Locate(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, action pkg/identity.Action) (pkg/profile.Profile, error)
 func (*pkg/profile.Service).Open(ctx context.Context, a *pkg/profile.Actor, in pkg/profile.OpenInput) (pkg/profile.Opened, error)
+func (*pkg/profile.Service).Purge(ctx context.Context, by *pkg/profile.Actor) ([]pkg/profile.Deleted, error)
 func (*pkg/profile.Service).Read(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, o pkg/profile.ReadOptions) (pkg/profile.View, error)
 func (*pkg/profile.Service).ReadSession(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, id string, paths []string) (pkg/profile.SessionData, error)
 func (*pkg/profile.Service).Restore(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, id pkg/profile.ID, reason string) (pkg/profile.Profile, error)
@@ -6836,7 +6845,7 @@ type pkg/profile.Actor struct{Principal pkg/identity.Principal; By pkg/audit.Ent
 type pkg/profile.Anchor struct{Namespace pkg/namespace.Name; ID pkg/profile.ID; Latest int}
 type pkg/profile.At struct{Number int}
 type pkg/profile.Change struct{Base int; Document []byte; Reason string}
-type pkg/profile.Config struct{Store pkg/profile.Store; Namespaces pkg/namespace.Store; Sealer pkg/profile.Sealer; Audit pkg/audit.Store; Authorizer pkg/identity.Authorizer; Sessions pkg/profile.Sessions; Evaluator pkg/profile.Evaluator; Now func() time.Time; Retention time.Duration; Logger *log/slog.Logger}
+type pkg/profile.Config struct{Store pkg/profile.Store; Namespaces pkg/namespace.Store; Sealer pkg/profile.Sealer; Audit pkg/audit.Store; Authorizer pkg/identity.Authorizer; Sessions pkg/profile.Sessions; Evaluator pkg/profile.Evaluator; Now func() time.Time; Retention time.Duration; Notifier pkg/profile.noticeOutbox; Logger *log/slog.Logger}
 type pkg/profile.Consumer string
 type pkg/profile.CopyCheck struct{At time.Time; URL string; Steps []pkg/profile.CopyStep; Verified []pkg/profile.KeyID; OK bool}
 type pkg/profile.CopyStep struct{Name string; Detail string; OK bool}

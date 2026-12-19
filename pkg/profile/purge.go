@@ -1,0 +1,160 @@
+package profile
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
+)
+
+// The name, the kind, the version and the interval of the schedule of the
+// purge of deleted profiles. The name and the kind match, as for the other
+// schedules of the server.
+const (
+	// RetentionExpiryName is the name of the schedule of the purge.
+	RetentionExpiryName = "profile.retention-expiry"
+	// KindRetentionExpiry is the durable kind of the operation that one tick of
+	// the schedule starts.
+	KindRetentionExpiry durable.Kind = RetentionExpiryName
+	// RetentionExpiryVersion is the version of KindRetentionExpiry.
+	RetentionExpiryVersion = 1
+	// RetentionExpiryInterval is the time between two ticks of the schedule.
+	RetentionExpiryInterval = time.Hour
+)
+
+// noticeOutbox appends notifications to the outbox of a namespace.
+// notify.Outbox implements it.
+type noticeOutbox interface {
+	Append(ctx context.Context, fence namespace.Fence, ns []notify.Notification) error
+}
+
+// Purge runs one pass of the purge as the principal of by: it reads at most
+// MaxPurgePage deleted profiles whose retention period ended, and purges each
+// one in its own transaction, with an audit entry of the action
+// profile:purge. A profile that a restore took back before the purge is not
+// an error. Each purge needs profile:purge on the namespace of the profile:
+// a refusal writes an audit entry with the outcome denied and keeps the
+// profile. It returns the profiles that it purged, and an error when a read
+// or a purge failed. The next run tries a failed or denied profile again.
+func (s *Service) Purge(ctx context.Context, by *Actor) ([]Deleted, error) {
+	now := s.now().UTC()
+
+	due, err := s.store.Expired(ctx, now, MaxPurgePage)
+	if err != nil {
+		return nil, fmt.Errorf("list expired profiles: %w", err)
+	}
+
+	var (
+		purged []Deleted
+		errs   []error
+	)
+
+	for i := range due {
+		purgeErr := s.purgeOne(ctx, by, &due[i], now)
+
+		switch {
+		case purgeErr == nil:
+			purged = append(purged, due[i])
+		case errors.Is(purgeErr, errPurgeDenied), errors.Is(purgeErr, ErrNotFound):
+			// The entry of the denial is in the audit log. A not found profile
+			// is one that a restore took back after the read.
+		default:
+			errs = append(errs, purgeErr)
+		}
+	}
+
+	return purged, errors.Join(errs...)
+}
+
+// errPurgeDenied marks a purge that the authorizer refused. Purge counts it
+// and does not return it.
+var errPurgeDenied = errors.New("purge denied")
+
+// purgeOne purges the deleted profile d as the principal of by.
+func (s *Service) purgeOne(ctx context.Context, by *Actor, d *Deleted, now time.Time) error {
+	fence, err := s.fence(ctx, d.Namespace)
+	if err != nil {
+		return err
+	}
+
+	e := s.entry(by, record{
+		ns: d.Namespace, action: identity.ActionProfilePurge, id: d.ID, name: d.Name, rev: 0,
+		kind: audit.KindChange, reason: "the retention period ended at " + d.PurgeAfter.UTC().Format(time.RFC3339),
+	})
+
+	// Each purge needs the stored grant of its namespace: a revoke stops the
+	// purge of that namespace only. An error of the authorizer denies too.
+	authErr := s.authz.Authorize(ctx, by.Principal, identity.ActionProfilePurge, identity.NamespaceObject(d.Namespace))
+	if authErr != nil {
+		e.Kind, e.Outcome = audit.KindSecurity, audit.OutcomeDenied
+		e.Reason = "denied: " + by.Principal.Subject + " may not " + string(identity.ActionProfilePurge)
+
+		if _, appendErr := s.audit.Append(ctx, fence, e); appendErr != nil {
+			return fmt.Errorf("record denied purge of %s: %w", d.ID, appendErr)
+		}
+
+		return fmt.Errorf("%w: %s: %w", errPurgeDenied, d.ID, authErr)
+	}
+
+	at := Anchor{Namespace: d.Namespace, ID: d.ID, Latest: 0}
+	if err = s.store.Purge(ctx, at, now, fence, []audit.Entry{e}); err != nil {
+		return fmt.Errorf("purge profile %s: %w", d.ID, err)
+	}
+
+	return nil
+}
+
+// notice is one notification of a change of a profile.
+type notice struct {
+	typ     notify.Type
+	p       Profile
+	summary string
+	attrs   map[string]string
+}
+
+// notifyChange appends the notification n after the write that it reports. A
+// failure is logged and never fails the write.
+func (s *Service) notifyChange(ctx context.Context, a *Actor, n notice) {
+	if s.notifier == nil {
+		s.logger.LogAttrs(ctx, slog.LevelInfo, "profile: the notice was not sent: the server has no outbox",
+			slog.String("type", string(n.typ)), slog.String("profile", string(n.p.ID)))
+
+		return
+	}
+
+	ns, err := s.namespaces.GetNamespace(ctx, n.p.Namespace)
+	if err != nil {
+		s.logger.LogAttrs(ctx, slog.LevelWarn, "profile: could not read the namespace of a notice",
+			slog.String("type", string(n.typ)), slog.String("profile", string(n.p.ID)))
+
+		return
+	}
+
+	at := s.now().UTC()
+	attrs := map[string]string{"namespace": ns.Name.String(), "profile": string(n.p.Name), "profile-id": string(n.p.ID)}
+
+	maps.Copy(attrs, n.attrs)
+
+	note := notify.Notification{
+		ID: ident.NewID(notify.IDPrefix), Type: n.typ, Scope: notify.NewNamespaceScope(ns.ID, ns.Name),
+		Object: identity.NamespaceObject(ns.Name).String(), ObjectID: string(n.p.ID), Subject: a.Principal.Subject,
+		Agent: "", Severity: notify.SeverityInfo, Summary: n.summary, Links: nil, Attributes: attrs,
+		Recipients: []notify.Recipient{{Principal: "", Group: "", Admins: true}},
+		DedupeKey:  string(n.typ) + ":" + string(n.p.ID) + ":" + at.Format(time.RFC3339Nano), At: at, Sequence: 0,
+	}
+
+	if err = s.notifier.Append(ctx, ns.Fence(), []notify.Notification{note.Fit()}); err != nil {
+		s.logger.LogAttrs(ctx, slog.LevelWarn, "profile: could not append a notice",
+			slog.String("type", string(n.typ)), slog.String("profile", string(n.p.ID)),
+			slog.String("error", err.Error()))
+	}
+}

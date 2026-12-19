@@ -45,7 +45,7 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 		return headertest.Probe{
 			ETag: etag, Replayed: nil,
 			Send: func(headers map[string]string) headertest.Answer {
-				r := send("admin", method, target, body)
+				r := withPatchType(send("admin", method, target, body))
 				for k, v := range headers {
 					r = r.withHeader(k, v)
 				}
@@ -117,6 +117,33 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 
 			return p
 		},
+		"listDeletedProfiles": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			return probe(t, http.MethodGet, deletedBase, "", "")
+		},
+		"restoreProfile": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			path, _ := fresh(t)
+			wantCode(t, "delete", f.do(t, send("admin", http.MethodDelete, path, "")), http.StatusNoContent)
+
+			return probe(t, http.MethodPost, path+"/restore", "", "")
+		},
+		"getProfileSettings": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			path, etag := fresh(t)
+
+			return probe(t, http.MethodGet, path+"/settings", "", etag)
+		},
+		"updateProfileSettings": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			path, etag := fresh(t)
+
+			return probe(t, http.MethodPatch, path+"/settings", `{"deletionProtection": false}`, etag)
+		},
 		"readProfileSession": func(t *testing.T) headertest.Probe {
 			t.Helper()
 
@@ -155,6 +182,20 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 		})
 	}
 }
+
+// withPatchType returns r with the media type of a JSON Merge Patch when r is
+// a PATCH.
+func withPatchType(r request) request {
+	if r.method != http.MethodPatch {
+		return r
+	}
+
+	return r.withHeader("Content-Type", "application/merge-patch+json")
+}
+
+// deletedBase is the collection of the deleted profiles of the fixture
+// namespace.
+const deletedBase = "/api/dustpan/v1/namespaces/acme/deleted-profiles"
 
 // sessionBase is the session collection of the fixture namespace.
 const sessionBase = "/api/dustpan/v1/namespaces/acme/profile-sessions"

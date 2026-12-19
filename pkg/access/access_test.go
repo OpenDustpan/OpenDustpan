@@ -800,6 +800,7 @@ func checkSiteAdministratorActions(t *testing.T) {
 		identity.ActionServerSweepAgentReveals,
 		identity.ActionJobReconcile,
 		identity.ActionNamespaceManageAgentRuns,
+		identity.ActionProfilePurge,
 	}
 
 	// unit:redact is not in the list: the data family holds it, so the site

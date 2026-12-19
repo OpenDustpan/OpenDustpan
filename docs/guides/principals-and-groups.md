@@ -128,7 +128,7 @@ the sweep of expired tokens. Each one has the kind `service` and the source
 `GET /api/server/principals?kind=service&source=builtin`. To see what one of
 them may do, send `GET /api/server/access-review?subject=principal:<id>` with
 the `id` of the principal. Each row has a role, an object, the creator and a
-time. A created namespace gives a grant to each of the five housekeeping
+time. A created namespace gives a grant to each of the six housekeeping
 principals that act inside a namespace. A role on the installation holds no
 action inside a namespace. So `housekeeping:agent-reaper` holds two roles:
 `housekeeping-agent-reveal-sweep` on the installation and
@@ -138,7 +138,7 @@ lists it. The route `GET /api/server/principals/{principal}/grants` lists the
 grants on the principal as an object, not the grants that it holds. A later
 change refuses a token and a trust rule for a housekeeping principal.
 
-The server creates 12 housekeeping principals at install time. It gives each
+The server creates 13 housekeeping principals at install time. It gives each
 of the following eight principals one grant on `@server`:
 
 - `housekeeping:agent-reaper`
@@ -149,6 +149,12 @@ of the following eight principals one grant on `@server`:
 - `housekeeping:name-lock-prune`
 - `housekeeping:temp-admin-expiry`
 - `housekeeping:token-sweep`
+
+`housekeeping:profile-purge` holds the role `housekeeping-profile-purge` in
+each namespace. It purges each deleted profile whose recovery window ended,
+with the action `profile:purge`. A revoke of its grant on a namespace stops
+the purge of the profiles of that namespace, and each run then writes an
+audit entry with the outcome `denied`.
 
 `housekeeping:history-retention` holds a grant in each namespace, but the
 server does not run the retention of history yet. The end of a retention

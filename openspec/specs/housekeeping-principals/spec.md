@@ -19,11 +19,11 @@ The server SHALL write, in the transaction of each namespace creation, one store
 
 #### Scenario: New namespace
 - **WHEN** an operator creates a namespace
-- **THEN** the namespace has one stored grant of each of the roles `housekeeping-agent-run-reaper`, `housekeeping-history-retention`, `housekeeping-issuer-rotation`, `housekeeping-job-reconcile` and `housekeeping-saved-view-cleanup`, each with a creator and a time
+- **THEN** the namespace has one stored grant of each of the roles `housekeeping-agent-run-reaper`, `housekeeping-history-retention`, `housekeeping-issuer-rotation`, `housekeeping-job-reconcile`, `housekeeping-profile-purge` and `housekeeping-saved-view-cleanup`, each with a creator and a time
 
 #### Scenario: Revoked grant stays revoked
 - **WHEN** an operator revokes one of these grants and then creates another namespace
-- **THEN** the revoked grant stays revoked and the new namespace has its own five grants
+- **THEN** the revoked grant stays revoked and the new namespace has its own six grants
 
 ### Requirement: No role granted on the installation holds a namespace action
 

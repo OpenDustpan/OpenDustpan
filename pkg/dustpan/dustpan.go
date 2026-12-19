@@ -717,6 +717,9 @@ type Server struct {
 	// the schedule job.artifact-sweep. It is nil without the ports that it
 	// needs.
 	artifactSweeper *job.ArtifactSweeper
+	// profilePurger purges the deleted profiles whose recovery window ended.
+	// Its zero value runs nothing: the server keeps no profiles.
+	profilePurger profilePurger
 	// supersededSweeper deletes the marked checkpoint blobs that a later save
 	// replaced: the schedule stack.superseded-checkpoint-sweep. It is nil
 	// without the update service.
@@ -1274,8 +1277,8 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		signInProviders:  bindingOf(cfg, mount.signIn),
 		kind:             newKindState(cfg), instances: newInstanceState(cfg),
 		durable:      cfg.durableStore,
-		durableOwner: durableOwner(cfg),
-		reconciler:   reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
+		durableOwner: durableOwner(cfg), profilePurger: workers.purger,
+		reconciler: reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery,
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
@@ -1297,6 +1300,8 @@ type assembleWorkersOut struct {
 	reconciler *job.Reconciler
 	sweeper    *job.ArtifactSweeper
 	notifier   notifyRunner
+	// purger purges the deleted profiles whose recovery window ended.
+	purger profilePurger
 }
 
 // assembleWorkers starts the background flushers and sweepers of assemble:
@@ -1314,7 +1319,14 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
-	out := assembleWorkersOut{flush: flushDenials, reconciler: reconciler, sweeper: artifactSweeper, notifier: nil}
+	purger, err := newProfilePurger(svc, cfg)
+	if err != nil {
+		return assembleWorkersOut{}, err
+	}
+
+	out := assembleWorkersOut{
+		flush: flushDenials, reconciler: reconciler, sweeper: artifactSweeper, notifier: nil, purger: purger,
+	}
 
 	dispatcher, started, err := newNotifyWorker(cfg, svc, observed)
 	if err != nil {
@@ -1683,13 +1695,20 @@ func newProfileAPIs(
 		return profileAPIs{}, err
 	}
 
+	// The outbox is nil when the store of the sinks keeps none: the profile
+	// service then sends no notice and logs each one.
+	var outbox notify.Outbox
+	if ob, ok := cfg.sinks.store.(notify.Outbox); ok {
+		outbox = ob
+	}
+
 	profiles, err := newProfileHandler(profileInputs{
 		store: cfg.profiles.store, openSessions: cfg.profiles.sessions, entries: cfg.namespaceStore,
 		namespaces: svc.namespaces, sealer: svc.secrets,
 		authenticator: cfg.authenticator, authorizer: cfg.authorizer,
 		sessions: cfg.sessionCookies, policies: policies, idempotency: idem,
 		denialLimiter: cfg.denialLimiter, onFailure: onFailure, logger: cfg.logger, now: cfg.now,
-		retention: cfg.softDeleteRetention, fresh: freshPolicyOf(cfg),
+		retention: cfg.softDeleteRetention, notifier: outbox, fresh: freshPolicyOf(cfg),
 	})
 	if err != nil {
 		return profileAPIs{}, err
