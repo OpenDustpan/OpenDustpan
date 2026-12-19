@@ -1659,6 +1659,7 @@ const pkg/principal.AuditActionMappingPut untyped string = "group-mapping:put"
 const pkg/principal.AuditActionMassRemovalAlert untyped string = "principal:mass-removal-alert"
 const pkg/principal.ChangeNoticeDedupeKey untyped string = "notice.dedupe-key"
 const pkg/principal.ChangeNoticeType untyped string = "notice.type"
+const pkg/principal.DefaultBreakGlassTestPeriod time.Duration = 2592000000000000
 const pkg/principal.DefaultLimit untyped int = 100
 const pkg/principal.DefaultRemovalAlertCount untyped int = 10
 const pkg/principal.DefaultRemovalAlertPercent untyped int = 20
@@ -1678,6 +1679,7 @@ const pkg/principal.KindPerson pkg/principal.Kind = "person"
 const pkg/principal.KindService pkg/principal.Kind = "service"
 const pkg/principal.KindWorkload pkg/principal.Kind = "workload"
 const pkg/principal.LocalSubjectPrefix untyped string = "local:"
+const pkg/principal.MaxBreakGlassTestPeriod time.Duration = 3888000000000000
 const pkg/principal.MaxCursorLength untyped int = 512
 const pkg/principal.MaxGroupClaimValueBytes untyped int = 256
 const pkg/principal.MaxGroupClaimValues untyped int = 1000
@@ -1697,6 +1699,7 @@ const pkg/principal.MembershipSourceLocal pkg/principal.MembershipSource = "loca
 const pkg/principal.MembershipSourceSCIM pkg/principal.MembershipSource = "scim"
 const pkg/principal.MembershipStateActive pkg/principal.MembershipState = "active"
 const pkg/principal.MembershipStateSuspended pkg/principal.MembershipState = "suspended"
+const pkg/principal.MinBreakGlassTestPeriod time.Duration = 86400000000000
 const pkg/principal.MinRemovalAlertCount untyped int = 1
 const pkg/principal.MinRemovalAlertPercent untyped int = 1
 const pkg/principal.MinRemovalAlertWindow time.Duration = 60000000000
@@ -1713,6 +1716,7 @@ const pkg/principal.NoticeAttrWorkingRemaining untyped string = "working.remaini
 const pkg/principal.ReasonNoWorkingBreakGlass untyped string = "principal.no-working-break-glass"
 const pkg/principal.RemovalSourceIdentityProvider pkg/principal.RemovalSourceKind = "identity-provider"
 const pkg/principal.RemovalSourceSCIMToken pkg/principal.RemovalSourceKind = "scim-token"
+const pkg/principal.SettingBreakGlassTestPeriod untyped string = "principal.breakGlassTestPeriod"
 const pkg/principal.SettingRemovalAlertCount untyped string = "principal.removalAlertCount"
 const pkg/principal.SettingRemovalAlertPercent untyped string = "principal.removalAlertPercent"
 const pkg/principal.SettingRemovalAlertWindow untyped string = "principal.removalAlertWindow"
@@ -2906,6 +2910,7 @@ func (*pkg/preferences.Service).Get(ctx context.Context, caller pkg/identity.Pri
 func (*pkg/preferences.Service).Object(ctx context.Context, caller pkg/identity.Principal) string
 func (*pkg/preferences.Service).Update(ctx context.Context, caller pkg/identity.Principal, patch pkg/preferences.Patch, e pkg/audit.Entry, ifMatch *int64) (pkg/preferences.Result, error)
 func (*pkg/principal.Service).AddMember(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, groupID string, principalID string) (pkg/principal.Membership, error)
+func (*pkg/principal.Service).BreakGlassTestPeriodNow(ctx context.Context) time.Duration
 func (*pkg/principal.Service).CountWorkingBreakGlass(ctx context.Context, at time.Time) (int64, error)
 func (*pkg/principal.Service).CreateAgent(ctx context.Context, e pkg/audit.Entry, in pkg/principal.AgentInput) (pkg/principal.Principal, error)
 func (*pkg/principal.Service).CreateGroup(ctx context.Context, e pkg/audit.Entry, in pkg/principal.GroupInput) (pkg/principal.Group, error)
@@ -2923,6 +2928,7 @@ func (*pkg/principal.Service).GetAgentRecord(ctx context.Context, principalID st
 func (*pkg/principal.Service).GetGroup(ctx context.Context, id string) (pkg/principal.Group, error)
 func (*pkg/principal.Service).GetNamespacePrincipal(ctx context.Context, ns pkg/namespace.Name, id string) (pkg/principal.Principal, error)
 func (*pkg/principal.Service).GetPrincipal(ctx context.Context, id string) (pkg/principal.Principal, error)
+func (*pkg/principal.Service).LastBreakGlassTests(ctx context.Context, accounts []pkg/principal.Principal) (map[string]time.Time, error)
 func (*pkg/principal.Service).ListBreakGlassAccounts(ctx context.Context) ([]pkg/principal.Principal, error)
 func (*pkg/principal.Service).ListGroups(ctx context.Context, req pkg/principal.PageRequest) (pkg/principal.Page[pkg/principal.Group], error)
 func (*pkg/principal.Service).ListGroupsOf(ctx context.Context, principalID string, req pkg/principal.PageRequest) (pkg/principal.Page[pkg/principal.Group], error)
@@ -2938,6 +2944,7 @@ func (*pkg/principal.Service).SignInPrincipal(ctx context.Context, e pkg/audit.E
 func (*pkg/principal.Service).UpdateGroup(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string, c pkg/principal.GroupUpdate) (pkg/principal.Group, error)
 func (*pkg/principal.Service).UpdateNamespacePrincipal(ctx context.Context, e pkg/audit.Entry, ns pkg/namespace.Name, id string, c pkg/principal.Change) (pkg/principal.Principal, error)
 func (*pkg/principal.Service).UpdatePrincipal(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string, c pkg/principal.Change) (pkg/principal.Principal, error)
+func (*pkg/principal.Service).WithBreakGlassTestPeriod(read func(ctx context.Context) (time.Duration, error)) *pkg/principal.Service
 func (*pkg/principal.Service).WithInstallationReach(reach pkg/principal.InstallationReach) *pkg/principal.Service
 func (*pkg/principal.Service).WritesBreakGlassNotice() bool
 func (*pkg/profile.CopyCheck).AddStep(name string, detail string, ok bool)
@@ -4826,6 +4833,8 @@ func pkg/preferences.ParseStored(text string) (pkg/preferences.Settings, []strin
 func pkg/preferences.Text(s string) *string
 func pkg/preferences/preferencestest.Run(t *testing.T, newStore pkg/preferences/preferencestest.Factory)
 func pkg/principal.BreakGlassDisableNotice(id string, kind string, actor string, at time.Time) (pkg/notify.Notification, error)
+func pkg/principal.BreakGlassTestDue(created time.Time, last time.Time, now time.Time, period time.Duration) (time.Time, bool, error)
+func pkg/principal.BreakGlassTestSettingDeclarations() []pkg/setting.Declaration
 func pkg/principal.DefaultRemovalAlertLimits() pkg/principal.RemovalAlertLimits
 func pkg/principal.Enforce(ctx context.Context, c *pkg/principal.BreakGlassChange) error
 func pkg/principal.GroupRef(id string) string
@@ -4841,6 +4850,7 @@ func pkg/principal.MemberRef(groupID string, principalID string) string
 func pkg/principal.NewBreakGlassChange(end pkg/principal.endReader, id string, swap pkg/principal.swapReader) *pkg/principal.BreakGlassChange
 func pkg/principal.NewBreakGlassWrite(r pkg/principal.writeReader, ns pkg/namespace.Name) *pkg/principal.BreakGlassChange
 func pkg/principal.NewService(cfg pkg/principal.Config) (*pkg/principal.Service, error)
+func pkg/principal.ParseBreakGlassTestPeriod(value string) (time.Duration, error)
 func pkg/principal.ParseKind(s string) (pkg/principal.Kind, error)
 func pkg/principal.ParseMembershipSource(s string) (pkg/principal.MembershipSource, error)
 func pkg/principal.ParseMembershipState(s string) (pkg/principal.MembershipState, error)
@@ -4869,6 +4879,7 @@ func pkg/principal/principaltest.LastBreakGlassOfNamespaceRefused(t *testing.T, 
 func pkg/principal/principaltest.Run(t *testing.T, newStore pkg/principal/principaltest.Factory)
 func pkg/principal/principaltest.RunBreakGlassNoticeRollback(t *testing.T, s pkg/principal.Store, out pkg/notify.Outbox, inject func(), table string)
 func pkg/principal/principaltest.RunBreakGlassNoticeStore(t *testing.T, open func(t *testing.T) (pkg/principal.Store, pkg/notify.Outbox))
+func pkg/principal/principaltest.RunBreakGlassSignIns(t *testing.T, newStore func(t *testing.T) pkg/principal.Store)
 func pkg/principal/principaltest.RunGroupClaims(t *testing.T, fixture func(t *testing.T) pkg/principal/principaltest.GroupClaimsFixture)
 func pkg/principal/principaltest.RunGroupMapper(t *testing.T, fixture func(t *testing.T) pkg/principal/principaltest.GroupMapperFixture)
 func pkg/principal/principaltest.RunGroupMappingStore(t *testing.T, newStore func(t *testing.T) pkg/principal/principaltest.GroupMappingStore)
@@ -6754,6 +6765,7 @@ type pkg/principal.AgentSponsor struct{PrincipalID string; SponsorID string; Add
 type pkg/principal.AgentStore interface{CreateAgentRecord(ctx context.Context, p pkg/principal.Principal, sponsors []pkg/principal.AgentSponsor, record pkg/principal.AgentRecord, e pkg/audit.Entry) error; GetAgentRecord(ctx context.Context, principalID string) (pkg/principal.AgentRecord, []pkg/principal.AgentSponsor, error); pkg/audit.ServerStore}
 type pkg/principal.BreakGlassChange struct{}
 type pkg/principal.BreakGlassNoticeStore interface{DisableBreakGlassWithNotice(ctx context.Context, id string, e pkg/audit.Entry, n pkg/notify.Notification) error}
+type pkg/principal.BreakGlassSignInReader interface{LastBreakGlassSignIns(ctx context.Context) (map[string]time.Time, error)}
 type pkg/principal.Change struct{DisplayName *string}
 type pkg/principal.Config struct{Store pkg/principal.Store; Guard pkg/principal.Guard; GroupReach pkg/principal.GroupReach; Namespaces pkg/principal.Namespaces; Tokens pkg/principal.Tokens; TempAdmins pkg/principal.TempAdmins; Now func() time.Time; NewID func(prefix string) string}
 type pkg/principal.DevGuard struct{}

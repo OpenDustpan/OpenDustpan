@@ -78,10 +78,12 @@ type AccessStorePorts interface {
 	tempadmin.Store
 }
 
-// principalStorePorts holds the principal records and the transactional disable.
+// principalStorePorts holds the principal records, the transactional disable
+// and the read of the break-glass sign-ins.
 type principalStorePorts interface {
 	principal.Store
 	principal.BreakGlassNoticeStore
+	principal.BreakGlassSignInReader
 }
 
 // hostRecoveryStorePorts holds the ports of a host recovery: the write of the

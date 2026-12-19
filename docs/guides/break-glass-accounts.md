@@ -105,10 +105,19 @@ its passkeys, and the live count:
 
 ```json
 {
-  "accounts": [{"id": "prn-...", "subject": "break-glass:recovery", "enabled": true, "passkeys": []}],
+  "accounts": [{
+    "id": "prn-...",
+    "subject": "break-glass:recovery",
+    "enabled": true,
+    "passkeys": [],
+    "lastTestAt": "2026-12-01T09:00:00Z",
+    "testDueAt": "2026-12-31T09:00:00Z",
+    "testDue": false
+  }],
   "working": 1,
   "missing": 1,
-  "floor": 2
+  "floor": 2,
+  "testPeriod": "720h0m0s"
 }
 ```
 
@@ -117,6 +126,32 @@ time. `missing` is the count that the installation needs to reach `floor`,
 and `0` at or above it. The count reads the rows at the request time, so an
 account that stops working, by a suspended passkey or a revoked grant, leaves
 the count without a write.
+
+## Test each account
+
+Sign in with each break-glass account at a regular interval, so that you know
+that its passkey and its grant work before you need them. A test is a real
+sign-in of the account with a reason, as in [Sign in and the alert](#sign-in-and-the-alert).
+A refused sign-in is not a test.
+
+The list of the accounts shows the state of the test of each account:
+
+- `lastTestAt` is the time of the last sign-in of the account, or `null` when
+  the account never signed in.
+- `testDueAt` is the time at which the next test is due: the last sign-in, or
+  the creation of the account when it never signed in, plus the test period.
+- `testDue` is `true` when the time of the request is at or after
+  `testDueAt`.
+
+`testPeriod` on the list is the effective test period. The setting
+`principal.breakGlassTestPeriod` holds it. Its default is `720h0m0s`
+(30 days). It takes 24 hours to 1080 hours (45 days), as a Go duration in whole
+seconds. `GET /api/dustpan/v1/settings` shows its effective value and the layer
+that gave it. A change to a longer period needs a fresh sign-in. A value that
+the server cannot read gives the default of 30 days, never a longer period.
+
+When the server cannot read the sign-ins, the list answers an error and shows
+no account. It never shows an account as tested without the read.
 
 ## Rotate a passkey
 

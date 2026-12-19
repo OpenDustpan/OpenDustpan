@@ -3618,6 +3618,10 @@ func newPrincipalService(cfg *settings, grants *access.Service) (*principal.Serv
 		svc = svc.WithInstallationReach(noInstallationReach{})
 	}
 
+	if settingsSvc := newSettingService(cfg, cfg.namespaceStore); settingsSvc != nil {
+		svc = svc.WithBreakGlassTestPeriod(breakGlassTestPeriodOf(settingsSvc))
+	}
+
 	return svc, nil
 }
 

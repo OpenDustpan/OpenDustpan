@@ -318,6 +318,66 @@ func runBreakGlassPasskeyOnStore(t *testing.T, env *e2e.Env) {
 	if !hasBreakGlassEntry(entries, reason) {
 		t.Fatalf("no sign-in entry of break-glass:ana with the reason %q in %d entries", reason, len(entries))
 	}
+
+	checkBreakGlassTestShown(t, env, ids[0], ids[1])
+}
+
+// breakGlassTestListDoc is the part of the list of the break-glass accounts
+// that the step of the regular test reads.
+type breakGlassTestListDoc struct {
+	Accounts []struct {
+		ID         string  `json:"id"`
+		LastTestAt *string `json:"lastTestAt"`
+		TestDueAt  string  `json:"testDueAt"`
+		TestDue    bool    `json:"testDue"`
+	} `json:"accounts"`
+	TestPeriod string `json:"testPeriod"`
+}
+
+// checkBreakGlassTestShown reads the list of the break-glass accounts after the
+// sign-in of tested. The list shows the sign-in as the last test of tested,
+// due again after the default period of 30 days, and no test of untested.
+func checkBreakGlassTestShown(t *testing.T, env *e2e.Env, tested, untested string) {
+	t.Helper()
+
+	status, body, err := env.ServerAPIStatus(t.Context(), http.MethodGet, "/api/dustpan/v1/break-glass/accounts", "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("list the break-glass accounts = %d, %v: %s", status, err, body)
+	}
+
+	var doc breakGlassTestListDoc
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatalf("decode the break-glass accounts: %v", err)
+	}
+
+	if doc.TestPeriod != "720h0m0s" {
+		t.Fatalf("test period = %q, want 720h0m0s from the default", doc.TestPeriod)
+	}
+
+	found := 0
+
+	for i := range doc.Accounts {
+		a := &doc.Accounts[i]
+
+		switch a.ID {
+		case tested:
+			found++
+
+			if a.LastTestAt == nil || a.TestDue || a.TestDueAt == "" {
+				t.Fatalf("account %s = %+v, want a last test and no due test", tested, *a)
+			}
+		case untested:
+			found++
+
+			if a.LastTestAt != nil || a.TestDue || a.TestDueAt == "" {
+				t.Fatalf("account %s = %+v, want no test yet and no due test", untested, *a)
+			}
+		}
+	}
+
+	if found != 2 {
+		t.Fatalf("the list holds %d of the accounts %s and %s: %s", found, tested, untested, body)
+	}
 }
 
 // checkBreakGlassLimitSetting reads the settings resource and checks that it
