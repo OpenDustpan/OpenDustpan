@@ -4797,3 +4797,15 @@ decisions:
   accepted_artifact: "docs/adr/0424-a-notification-filter-stores-stable-ids-and-a-tools-selector.md"
   evidence:
   - "docs/adr/0424-a-notification-filter-stores-stable-ids-and-a-tools-selector.md"
+- id: "adr-0429"
+  title: "ADR 429: The housekeeping namespace roles grow with each housekeeping purpose"
+  decision: "1. **The list grows with each purpose (2026-12-19).** Each housekeeping purpose that acts inside a namespace has one namespace role. A new purpose that follows ADR 370 decision 2 and ADR 394 decision 2 adds its own role. ADR 394 decision 1 lists the roles of 22 November 2026. It is not a limit.\n2. **Each namespace creation writes each grant.** The rule of ADR 394 decision 1 applies to each role of the list. Each new namespace gets one stored grant for each role, with a creator and a time. A person can list, audit and revoke each grant.\n3. **The purge of deleted profiles is the sixth role.** `housekeeping-profile-purge` holds only `profile:purge`. No other built-in role holds `profile:purge`."
+  reason: "ADR 370 decision 2 gives each housekeeping purpose its own built-in service principal. ADR 394 decision 2 gives each sweep its own narrow action. ADR 394 decision 1 names five namespace roles. These are the roles of the housekeeping purposes that acted inside a namespace on 22 November 2026. Each namespace creation writes one stored grant for each of them."
+  scope:
+  - "docs/adr/0429-the-housekeeping-namespace-roles-grow-with-each-housekeeping-purpose.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-19"
+  accepted_artifact: "docs/adr/0429-the-housekeeping-namespace-roles-grow-with-each-housekeeping-purpose.md"
+  evidence:
+  - "docs/adr/0429-the-housekeeping-namespace-roles-grow-with-each-housekeeping-purpose.md"
