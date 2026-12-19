@@ -87,6 +87,7 @@ func TestPlannerStartHTTP(t *testing.T) {
 		{"plan", http.StatusCreated, ""},
 		{"apply", http.StatusForbidden, "unit:run-apply"},
 		{"destroy", http.StatusForbidden, "unit:run-destroy"},
+		{"refresh", http.StatusForbidden, "unit:run-apply"},
 		{"operation-canary", http.StatusBadRequest, ""},
 	} {
 		t.Run(tc.op, func(t *testing.T) {
