@@ -119,7 +119,7 @@ persons and services.
   principal and a role with principal actions only. Otherwise the server
   answers 400.
 - **The export of a service principal lists who can act as it.**
-  `GET /api/server/principals/{id}/access-review` lists the holders of
+  `GET /api/dustpan/v1/principals/{id}/access-review` lists the holders of
   `principal:manage-tokens` on the principal. The audit entry of each grant
   to a service principal names the same holders in the change
   `tokenManagers`. The audit entry of each grant to a group names the same

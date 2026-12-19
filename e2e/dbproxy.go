@@ -108,7 +108,8 @@ func openProxiedPostgresStore(
 	directURI := schemaURL(tb, base, schema)
 	proxy, proxiedURI := startDBProxy(ctx, tb, directURI)
 
-	st, err := dustpan.OpenStore(ctx, proxiedURI)
+	// The test database uses sslmode=disable, so the open needs the opt-in.
+	st, err := dustpan.OpenStore(ctx, proxiedURI, dustpan.WithStoreInsecureTransport())
 	if err != nil {
 		dropSchema(ctx, tb, base, schema)
 		tb.Fatalf("open postgres store through proxy: %v", err)
