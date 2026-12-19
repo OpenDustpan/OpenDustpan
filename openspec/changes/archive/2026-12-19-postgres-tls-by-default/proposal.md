@@ -44,6 +44,8 @@ The persona is the operator who installs the server with an external PostgreSQL 
 
 ## What main already does
 
+The fallback refusal landed on main before this change was built: `postgres.CheckNoFallback` and `refuseFallback` in `internal/store/postgres/transport.go`, the call in `Store.prepare` (`internal/store/postgres/postgres.go`), `dustpan.CheckPostgreSQLTransport` and `dustpan.ErrStoreTransportFallback` (`pkg/dustpan/store_errors.go`), and `checkDatabaseTransport` in `cmd/opendustpan/main.go`, which `serve` and `host create-temp-admin` call. `TestOpenRefusesAFallbackTransport` exists in `internal/store/postgres/tls_policy_test.go`. This change keeps those layers, moves the classifier to `internal/store/pgtransport`, and adds the rest.
+
 - `serve` opens the store through `openStore` (`cmd/opendustpan/main.go:738 (func serveFlags.run)`)
 - `openStore` is a variable that calls `dustpan.OpenStore` (`pkg/dustpan/builtin_store_handle.go:155 (func OpenStore)`)
 - `poolConfig` parses the URL with the pgx pool parser and checks no TLS setting (`internal/store/postgres/postgres.go:214 (func poolConfig)`)

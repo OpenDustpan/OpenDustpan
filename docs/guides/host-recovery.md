@@ -62,7 +62,10 @@ opendustpan host create-temp-admin --database "$DUSTPAN_DATABASE" \
 ```
 
 The command refuses a database URL with `sslmode=prefer`, `sslmode=allow` or
-no `sslmode`, as the server does. See [TLS versions](../reference/tls.md).
+no `sslmode`, as the server does. It also refuses a mode below
+`sslmode=verify-full` unless you set `--allow-insecure-database`
+(`DUSTPAN_ALLOW_INSECURE_DATABASE`). Give it the same value as the server.
+See [TLS versions](../reference/tls.md#postgresql-transport).
 
 The command prints the person, the secret of a new personal access token,
 and its fixed expiry:
