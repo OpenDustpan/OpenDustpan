@@ -750,6 +750,21 @@ CREATE TABLE break_glass_reviews (
     CHECK (state IN ('pending', 'accepted', 'disputed'))
 ) STRICT;
 
+CREATE TABLE gate_break_glass_passes (
+    id             TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 24 AND id GLOB 'bgp-*' AND substr(id, 5) NOT GLOB '*[^a-z0-9]*'),
+    namespace_id   TEXT    NOT NULL,
+    holder         TEXT    NOT NULL,
+    unit_id        TEXT    NOT NULL,
+    operation_kind TEXT    NOT NULL,
+    record_id      TEXT    NOT NULL,
+    reason         TEXT    NOT NULL,
+    issued_at_ms   INTEGER NOT NULL,
+    expires_at_ms  INTEGER NOT NULL CHECK (expires_at_ms - issued_at_ms = 900000),
+    used_at_ms     INTEGER NOT NULL DEFAULT 0,
+    used_record_id TEXT    NOT NULL DEFAULT '',
+    CHECK ((used_at_ms = 0) = (used_record_id = ''))
+) STRICT;
+
 CREATE TABLE gate_records (
     id            TEXT    NOT NULL PRIMARY KEY,
     namespace_id  TEXT    NOT NULL,

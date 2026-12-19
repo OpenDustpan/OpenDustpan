@@ -297,6 +297,7 @@ const pkg/backup.TableFirstAdministrator untyped string = "first_administrator"
 const pkg/backup.TableFirstAdministratorCodes untyped string = "first_administrator_codes"
 const pkg/backup.TableForgeAccountLinks untyped string = "forge_account_links"
 const pkg/backup.TableForgeLinkRequests untyped string = "forge_link_requests"
+const pkg/backup.TableGateBreakGlassPasses untyped string = "gate_break_glass_passes"
 const pkg/backup.TableGitHostAppRegistrations untyped string = "git_host_app_registrations"
 const pkg/backup.TableGitHostEventReceiptCount untyped string = "git_host_event_receipt_count"
 const pkg/backup.TableGitHostEventReceipts untyped string = "git_host_event_receipts"
@@ -579,6 +580,7 @@ const pkg/gate.AuditSetAccessLimit untyped string = "namespace:set-access-limit"
 const pkg/gate.AuditSetApprovalDefault untyped string = "namespace:set-approval-default"
 const pkg/gate.AuditSetApprovalRule untyped string = "namespace:set-approval-rule"
 const pkg/gate.AuditSetGate untyped string = "namespace:set-gate"
+const pkg/gate.BreakGateErrorAction untyped string = "namespace:break-gate-error"
 const pkg/gate.BreakGlassPassWindow time.Duration = 900000000000
 const pkg/gate.BudgetExceeded pkg/gate.BudgetLevel = "exceeded"
 const pkg/gate.BudgetOK pkg/gate.BudgetLevel = "ok"
@@ -3468,9 +3470,12 @@ func (pkg/gate.Approvers).Empty() bool
 func (pkg/gate.Approvers).NamesNobody() bool
 func (pkg/gate.Approvers).Validate() error
 func (pkg/gate.BreakGlassPass).ExpiresAt() time.Time
+func (pkg/gate.BreakGlassPass).ID() string
 func (pkg/gate.BreakGlassPass).IssuedAt() time.Time
 func (pkg/gate.BreakGlassPass).Key() pkg/gate.BreakGlassKey
 func (pkg/gate.BreakGlassPass).Reason() string
+func (pkg/gate.BreakGlassPass).Record() pkg/gate.RecordID
+func (pkg/gate.BreakGlassPass).Valid() bool
 func (pkg/gate.BreakGlassPass).ValidAt(at time.Time) bool
 func (pkg/gate.Facts).MarshalJSON() ([]byte, error)
 func (pkg/gate.FreshAuth).MarshalJSON() ([]byte, error)
@@ -4351,7 +4356,9 @@ func pkg/freshstep.NewGuard(p pkg/freshstep.Policy, check func(ctx context.Conte
 func pkg/freshstep.NewPolicy(read func(ctx context.Context) (bool, error)) pkg/freshstep.SettingPolicy
 func pkg/gate.ApprovalOutcome(id pkg/gate.ID) pkg/gate.Outcome
 func pkg/gate.BlueprintScope(name string, version int) (pkg/gate.Scope, error)
+func pkg/gate.BreakGlassUseEntry(rec pkg/gate.Record, key pkg/gate.BreakGlassKey) pkg/audit.Entry
 func pkg/gate.BuiltinID(name pkg/gate.ID) pkg/gate.ID
+func pkg/gate.CheckPassID(s string) error
 func pkg/gate.ClientEncryptedChange(current string) *pkg/gate.StateChange
 func pkg/gate.Code(err error) (string, bool)
 func pkg/gate.CollectionScope(ns pkg/namespace.Name, c pkg/collection.Name) pkg/gate.Scope
@@ -4361,10 +4368,12 @@ func pkg/gate.DefaultRequirements(defaults []pkg/gate.ApprovalDefault) ([]pkg/ga
 func pkg/gate.GroupsOf(point pkg/gate.DecisionPoint) []pkg/gate.Group
 func pkg/gate.InstallationScope() pkg/gate.Scope
 func pkg/gate.LimitedAuthorizer(inner pkg/identity.Authorizer, svc *pkg/gate.Service) pkg/identity.Authorizer
+func pkg/gate.LoadBreakGlassPass(id string, reason string, key pkg/gate.BreakGlassKey, record pkg/gate.RecordID, at time.Time) (pkg/gate.BreakGlassPass, error)
 func pkg/gate.NamespaceScope(ns pkg/namespace.Name) pkg/gate.Scope
 func pkg/gate.NewBreakGlassKey(holder string, unit pkg/identity.Object, kind pkg/gate.OperationKind) (pkg/gate.BreakGlassKey, error)
-func pkg/gate.NewBreakGlassPass(reason string, kind pkg/gate.OperationKind, holder string, unit pkg/identity.Object, at time.Time) (pkg/gate.BreakGlassPass, error)
+func pkg/gate.NewBreakGlassPass(reason string, key pkg/gate.BreakGlassKey, record pkg/gate.RecordID, at time.Time) (pkg/gate.BreakGlassPass, error)
 func pkg/gate.NewConfigService(cfg pkg/gate.ConfigServiceConfig) (*pkg/gate.ConfigService, error)
+func pkg/gate.NewPassID() string
 func pkg/gate.NewPruneRequest(cutoff time.Time, batch int) (pkg/gate.PruneRequest, error)
 func pkg/gate.NewRecordID() pkg/gate.RecordID
 func pkg/gate.NewService(cfg pkg/gate.ServiceConfig) (*pkg/gate.Service, error)
@@ -4408,6 +4417,7 @@ func pkg/gate/gatetest.EngineAccessActions() []string
 func pkg/gate/gatetest.EngineCases() []pkg/gate/gatetest.EngineCase
 func pkg/gate/gatetest.EngineRunnableCases() []string
 func pkg/gate/gatetest.RunApprovers(t *testing.T, newProduction pkg/gate/gatetest.Factory, newDev pkg/gate/gatetest.Factory)
+func pkg/gate/gatetest.RunBreakGlassStore(t *testing.T, newHarness pkg/gate/gatetest.Factory)
 func pkg/gate/gatetest.RunEngine(t *testing.T, newEngine pkg/gate/gatetest.EngineFactory)
 func pkg/gate/gatetest.RunObjects[T pkg/gate.Object](t *testing.T, newHarness pkg/gate/gatetest.Factory)
 func pkg/gate/gatetest.RunStore(t *testing.T, newHarness pkg/gate/gatetest.Factory)
@@ -5959,9 +5969,9 @@ type pkg/gate.Approvers struct{Groups []string "json:\"groups\""; GroupIDs []str
 type pkg/gate.ApproversError struct{Reason pkg/gate.ApproversReason; Count int64; People int64}
 type pkg/gate.ApproversReason int
 type pkg/gate.BlueprintVersion struct{Name string; Version int}
-type pkg/gate.BreakGlassKey struct{Holder string; UnitID string; Kind pkg/gate.OperationKind}
+type pkg/gate.BreakGlassKey struct{Holder string; Namespace pkg/namespace.Name; UnitID string; Kind pkg/gate.OperationKind}
 type pkg/gate.BreakGlassPass struct{}
-type pkg/gate.BreakGlassStore interface{Consume(ctx context.Context, key pkg/gate.BreakGlassKey, now time.Time) (pkg/gate.BreakGlassPass, error); Issue(ctx context.Context, pass pkg/gate.BreakGlassPass) error}
+type pkg/gate.BreakGlassStore interface{IssueBreakGlassPass(ctx context.Context, pass pkg/gate.BreakGlassPass, fence pkg/namespace.Fence, e pkg/audit.Entry) error; UseBreakGlassPass(ctx context.Context, key pkg/gate.BreakGlassKey, rec pkg/gate.Record, fence pkg/namespace.Fence, check func(pkg/gate.BreakGlassPass) error) (pkg/gate.BreakGlassPass, error)}
 type pkg/gate.BudgetFacts struct{Available bool "json:\"available\""; Level pkg/gate.BudgetLevel "json:\"level\""; PercentUsed int64 "json:\"percentUsed\""}
 type pkg/gate.BudgetLevel string
 type pkg/gate.CarriedFrom struct{Revision int "json:\"revision\""; Digest string "json:\"digest\""; At time.Time "json:\"at\""; Scope pkg/gate.Scope "json:\"scope\""}
@@ -6050,7 +6060,7 @@ type pkg/gate.SourceKind string
 type pkg/gate.State string
 type pkg/gate.StateChange struct{Current string; Resources int64; Removed []string; Unavailable string}
 type pkg/gate.StateFacts struct{Available bool "json:\"available\""; Resources int64 "json:\"resources\""; Removed []string "json:\"removed\""}
-type pkg/gate.StateWrite struct{Principal pkg/identity.Principal; Unit pkg/identity.Object; Operation pkg/gate.OperationKind; Action pkg/identity.Action; Source pkg/gate.SourceKind; PlanLock bool; State *pkg/gate.StateChange}
+type pkg/gate.StateWrite struct{Principal pkg/identity.Principal; Unit pkg/identity.Object; Operation pkg/gate.OperationKind; Action pkg/identity.Action; Source pkg/gate.SourceKind; PlanLock bool; State *pkg/gate.StateChange; BreakGlass string}
 type pkg/gate.Store interface{AccessLimits() pkg/gate.Objects[pkg/gate.AccessLimit]; ApprovalRules() pkg/gate.Objects[pkg/gate.ApprovalRule]; Gates() pkg/gate.Objects[pkg/gate.Gate]; OwnershipRules() pkg/gate.Objects[pkg/gate.OwnershipRule]; PathSets() pkg/gate.Objects[pkg/gate.PathSet]; Records() pkg/gate.Records; Settings() pkg/gate.Settings; Snapshot(ctx context.Context, scopes []pkg/gate.Scope) (pkg/gate.Config, error)}
 type pkg/gate.Subject struct{ID string; PrincipalID string; GroupIDs []string; Kind pkg/gate.PrincipalKind; Credential pkg/gate.CredentialKind; AuthAt time.Time; BreakGlassAccount bool; Job *pkg/gate.JobClaim}
 type pkg/gate.SubjectSource interface{Subject(ctx context.Context, p pkg/identity.Principal) (pkg/gate.Subject, error)}

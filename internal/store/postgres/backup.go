@@ -623,7 +623,23 @@ func pgEmptiedTables() []pgCopyTable {
 		pgEmptiedAgentTables(),
 		pgCopyClaimTables(),
 		pgMFAEmptiedTables(),
+		pgBreakGlassPassTables(),
 	)
+}
+
+// pgBreakGlassPassTables lists the table of the break-glass passes of gates
+// in error: a backup leaves it out, and a restore empties it.
+func pgBreakGlassPassTables() []pgCopyTable {
+	return []pgCopyTable{
+		{
+			table: backup.TableGateBreakGlassPasses,
+			columns: []string{
+				"id", pgColNamespaceID, pgColHolder, pgColUnitID, "operation_kind", "record_id", pgColReason,
+				"issued_at_ms", pgColExpiresAtMs, "used_at_ms", "used_record_id",
+			},
+			orderBy: []string{"id"},
+		},
+	}
 }
 
 // pgSessionKeyTables lists the table of the session key ring: a backup
