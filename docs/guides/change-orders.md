@@ -121,6 +121,6 @@ The entry of a close has the reason.
 To list the grants that give you an action on the namespace:
 
 ```sh
-curl -H "Authorization: token $TOKEN" \
+curl -H "Authorization: Bearer $TOKEN" \
   "https://dustpan.example/api/dustpan/v1/me/access?object=acme"
 ```

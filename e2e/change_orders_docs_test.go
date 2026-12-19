@@ -107,7 +107,7 @@ func changeOrderGuideScenario(ctx context.Context, t *testing.T, env *e2e.Env) {
 	})
 	env.APIStep(ctx, t, token, e2e.APIStepSpec{
 		UserAgent: changeOrderGuideAgent, Name: "list the grants of the caller", Method: http.MethodGet,
-		Path: "/api/dustpan/v1/me/access?object=" + e2e.Namespace, Body: "", Want: http.StatusOK, Scheme: "token",
+		Path: "/api/dustpan/v1/me/access?object=" + e2e.Namespace, Body: "", Want: http.StatusOK, Scheme: "",
 		Check: freezeGuideBodyHas("changeorder:author"),
 	})
 }
