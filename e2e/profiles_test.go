@@ -84,6 +84,11 @@ func profileStep(t *testing.T, env *e2e.Env, c profileCall) {
 		headers["Idempotency-Key"] = c.key
 	}
 
+	// A change of the settings is a JSON Merge Patch.
+	if c.method == http.MethodPatch {
+		headers["Content-Type"] = "application/merge-patch+json"
+	}
+
 	env.APIStepWithHeaders(t.Context(), t, e2e.APIStepSpec{
 		UserAgent: profileAgent,
 		Name:      c.name,

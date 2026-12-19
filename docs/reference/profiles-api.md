@@ -462,7 +462,7 @@ audit entry with the outcome `failure`:
 | Status | When |
 | --- | --- |
 | 400 `profile.invalid` | The path holds a name. Read the ID with `GET /deleted-profiles` |
-| 404 `profile.not-found` | No deleted profile has the ID, or its window ended, or the purge removed it |
+| 404 `profile.not-found` | No deleted profile has the ID, or its window ended, or the purge deleted it |
 | 409 `profile.conflict` | A live profile holds the name. The message names that profile. Delete it first |
 | 409 `profile.conflict` | The newest revision reads a profile that is not live. The message names it. Restore it first |
 | 422 `profile.limit` | The namespace holds 1,000 live profiles |
