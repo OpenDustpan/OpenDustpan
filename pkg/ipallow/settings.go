@@ -14,6 +14,9 @@ const (
 	// SettingInstallation is the installation list: CIDRs or addresses joined
 	// with ",". Empty means that no one set a list.
 	SettingInstallation = "ipAllowlist.installation"
+	// SettingNamespace is the list of one namespace: CIDRs or addresses
+	// joined with ",". A namespace with no value has no list.
+	SettingNamespace = "ipAllowlist.namespace"
 )
 
 // MaxListBytes is the largest encoded IP list that the service
@@ -46,6 +49,50 @@ func SettingDeclarations() []setting.Declaration {
 			Limit: MaxListBytes,
 		},
 	}
+}
+
+// NamespaceSettingDeclarations returns the declaration of the namespace list.
+// The database layer holds it in the settings of each namespace.
+func NamespaceSettingDeclarations() []setting.Declaration {
+	return []setting.Declaration{
+		{
+			Key: SettingNamespace, Level: setting.LevelNamespace, Kind: setting.KindString, Default: "",
+			Secret: false, Database: true, StaticCredentialHost: false, Apply: setting.ApplyLive,
+			Check: checkNamespaceList,
+			// The first list of a namespace narrows the access. A clear, or a
+			// list that admits an address that the old list did not admit,
+			// widens it.
+			ReducesSecurity: namespaceListReducesSecurity,
+			Doc: fmt.Sprintf("The list of the namespace: at most %d CIDRs or addresses, joined with a comma. "+
+				"Delete the value to remove the list.", MaxEntries),
+			Limit: MaxListBytes,
+		},
+	}
+}
+
+// namespaceListReducesSecurity reports whether the change of the list of a
+// namespace from old to next lets in an address that the old list refused. A
+// namespace with no list lets each address in, so its first list never
+// widens the access.
+func namespaceListReducesSecurity(old, next string) bool {
+	if old == "" {
+		return false
+	}
+
+	return listReducesSecurity(old, next)
+}
+
+// checkNamespaceList accepts a list that ParseList accepts. It refuses an
+// empty value: the namespace scope holds no empty list, and the delete of the
+// value removes the list.
+func checkNamespaceList(value string) error {
+	if value == "" {
+		return fmt.Errorf("%w: no addresses, delete the value to remove the list", ErrInvalidList)
+	}
+
+	_, err := DecodeList(value)
+
+	return err
 }
 
 // listReducesSecurity reports whether the change of the installation list

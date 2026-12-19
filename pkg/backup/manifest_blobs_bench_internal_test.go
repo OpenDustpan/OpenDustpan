@@ -3,7 +3,6 @@ package backup
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -67,18 +66,18 @@ func benchBlobCount(b *testing.B) int {
 	return n
 }
 
-// storedOf builds the manifest entry of each reference as the copy of a plain
-// blob builds it. The copy itself is not in the measure.
-func storedOf(ordered []BlobRef) []ManifestBlob {
-	stored := make([]ManifestBlob, 0, len(ordered))
+// copiedOf returns the blob list that copyBlobs returns for ordered when
+// each blob is plain and none is damaged. The copy itself is not in the
+// measure.
+func copiedOf(b *testing.B, exported []BlobRef) copiedBlobs {
+	b.Helper()
 
-	for _, ref := range ordered {
-		stored = append(stored, ManifestBlob{
-			Key: ref.Key, Size: ref.Size, MD5: hex.EncodeToString(ref.MD5[:]), Sealed: ref.Sealed,
-		})
+	ordered, err := orderBlobs(exported)
+	if err != nil {
+		b.Fatalf("order the blobs: %v", err)
 	}
 
-	return stored
+	return copiedBlobs{refs: ordered, skipped: nil}
 }
 
 // BenchmarkManifestBlobs measures the stages of a backup that hold the blob
@@ -104,7 +103,7 @@ func BenchmarkManifestBlobs(b *testing.B) {
 		svc := serviceOver(&discardTarget{Store: nil})
 		meter := membench.Start()
 
-		stored := storedOf(orderBlobs(exported))
+		stored := copiedOf(b, exported)
 		input := manifestInput{
 			startedAt: time.Time{}, kind: "", id: id, sum: emptySummary(), files: nil, ordered: stored,
 			damaged: nil, size: 0, sha: [sha256.Size]byte{}, prefix: prefix,

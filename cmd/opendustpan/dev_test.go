@@ -235,6 +235,8 @@ func devPost(t *testing.T, url, code string) (int, []*http.Cookie) {
 		t.Fatalf("request: %v", err)
 	}
 
+	req.Header.Set("Content-Type", "application/json")
+
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("sign in: %v", err)
