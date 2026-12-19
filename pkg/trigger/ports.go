@@ -233,8 +233,9 @@ type Dispatcher interface {
 	// slot), so two instances that fire the same slot start one job. It
 	// returns ErrNotFound for an unknown trigger, ErrInvalid for a trigger
 	// that is not a schedule trigger or a slot outside its current frequency
-	// (including zero), ErrDisabled for a trigger that is off, and the errors
-	// of Starter.StartPlan.
+	// (including zero), and ErrDisabled for a trigger that is off. A schedule
+	// trigger has no run-as principal yet, so a slot that passes these checks
+	// returns ErrRunAs, starts no job and writes one audit entry.
 	Scheduled(ctx context.Context, ns namespace.Name, id ID, slot time.Time) (job.ID, error)
 	// Upstream checks the event and returns one outcome per enabled follower
 	// in ID order. It returns ErrInvalid for a malformed event and

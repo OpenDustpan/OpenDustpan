@@ -46,7 +46,7 @@ func claimCases() []suiteCase {
 		{"claim: a claim names the stored trigger in the audit entry, not the caller", caseClaimAuditObjectID},
 		{"claim: of many claims of one slot at once exactly one succeeds", caseClaimConcurrent},
 		{"claim: a claim of a stored row that fails its checks is invalid", caseClaimCorruptRow},
-		{"claim: a claim and a start of one slot give one job", caseClaimThenStart},
+		{"claim: a claimed slot gets the run-as refusal, and a repeat gets it again", caseClaimThenStart},
 	}
 }
 
@@ -526,15 +526,19 @@ func caseClaimThenStart(t *testing.T, h Harness, rec *Recorder) {
 
 	must(t, "claim", h.Store.ClaimDue(t.Context(), claimOf("h1", past[0]), fence, claimEntry(h.Now(t))))
 
-	one, err := h.Dispatcher.Scheduled(t.Context(), acme, "h1", past[0])
-	must(t, "start", err)
+	// The schedule has no run-as principal, so the claimed slot starts no
+	// job. A start that repeats, as after a crash between the claim and the
+	// start, gets the same refusal.
+	for range 2 {
+		id, err := h.Dispatcher.Scheduled(t.Context(), acme, "h1", past[0])
+		wantErr(t, "start", err, trigger.ErrRunAs)
 
-	// An instance that lost the claim does not start. A start that repeats
-	// anyway, as after a crash between the claim and the start, gives the same job.
-	again, err := h.Dispatcher.Scheduled(t.Context(), acme, "h1", past[0])
-	must(t, "second start", err)
+		if id != "" {
+			t.Errorf("start gave job %q, want none", id)
+		}
+	}
 
-	if one != again || len(rec.Jobs()) != 1 {
-		t.Errorf("jobs = %v, first %q again %q, want one job", rec.Jobs(), one, again)
+	if len(rec.Jobs()) != 0 {
+		t.Errorf("jobs = %v, want none", rec.Jobs())
 	}
 }

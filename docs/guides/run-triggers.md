@@ -181,42 +181,33 @@ minute start two jobs.
 A manual lock on the unit does not make the fire fail. The job waits with the
 wait reason `locked` until a person deletes the lock.
 
-## The namespace service principal
+## Starts that no person makes
 
-A start that no person makes needs a principal. Every namespace has one built-in
-principal for it: the namespace service principal. The subject of the principal
-is `system:namespace-service:` and the name of the namespace, and it shows
-as the subject in the audit entry of such a start, with the trigger ID and the
-last saver.
+A start that no person makes acts as the run-as principal of its trigger, never
+as a built-in principal of the namespace. In this version, the server refuses
+each such start:
 
-The principal has these limits:
+- A `schedule` trigger has no run-as principal yet. A due slot starts no plan.
+- A `follows` trigger can name a service principal in `runAsPrincipal`. Jobs and
+  output reads do not yet enforce that selection, so an apply of the source
+  starts no plan.
 
-- It holds `unit:run-plan` on the stacks and workspaces of its own namespace,
-  and no other action.
-- It has no token and no session. Nobody signs in as it, and no request can
-  present it.
-- No grant gives it more. The principal API refuses the subject, the grant API
-  and the token API refuse the principal, and the check of the action ignores
-  any grant, role or administrator flag that names it.
+Each refusal writes an audit entry with the outcome `denied`, the reason
+`trigger.run-as-denied` and the trigger ID. The subject of the entry is the
+service principal of a `follows` trigger when the server can resolve it, and
+`system` in all other cases. To run the plan now, fire the trigger by hand
+(see "Fire a trigger").
 
-A plan that a trigger starts without a person does not read the outputs of
-other units with the grants of that principal, because it holds no read action.
-When such a plan reads the outputs of the source unit, the server uses the
-current grants of the last saver. If the last saver lost `unit:read` on the
-source, or if the principal of the last saver is missing, deleted or disabled,
-the read fails. For a fire by hand, the grants of the caller and the grants of
-the last saver must both allow the read, so a caller without access to the source
-gains none through a trigger. The server does not yet read outputs of another
-unit for a job, so this check has no effect in this version.
-
-The principal does not hold `unit:read-secrets`. So a plan that a trigger starts
-without a person can decrypt the secrets of its own unit only when its code
-comes from a protected branch, and a plan that a push to a review request starts
-gets none.
+A plan that you fire by hand acts as you. When such a plan reads the outputs of
+the source unit, the grants of the caller and the current grants of the last
+saver must both allow the read, so a caller without access to the source gains
+none through a trigger. If the last saver lost `unit:read` on the source, or if
+the principal of the last saver is missing, deleted or disabled, the read fails.
 
 ## Audit
 
 Each save, replace and delete of a trigger writes an audit entry in the
 namespace, with the action `unit:manage` and the trigger ID. Each start that the
 check of the last saver refuses writes an entry with the outcome `denied`. The
-audit entry of a start names the trigger and the last saver.
+audit entry of a start names the trigger and the last saver. Each start that no
+person makes writes the entry of "Starts that no person makes".

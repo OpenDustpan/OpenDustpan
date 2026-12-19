@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"testing"
 
-	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
@@ -27,7 +26,7 @@ func caseUpstreamPool(t *testing.T, h Harness, rec *Recorder) {
 	if len(entries) != 1 {
 		t.Fatalf("got %d refusals, want one", len(entries))
 	}
-	if entries[0].Reason != "trigger.run-as-denied" || entries[0].Version != event.Version {
+	if entries[0].Reason != runAsDenied || entries[0].Version != event.Version {
 		t.Fatal("wrong automatic refusal")
 	}
 }
@@ -57,7 +56,8 @@ func caseUpstreamPoolDenied(t *testing.T, h Harness, rec *Recorder) {
 }
 
 // caseScheduledPool checks that a due schedule slot without a runner pool
-// starts no job and writes the audit entry with the code.
+// starts no job. The run-as refusal comes first, so the entry has its reason
+// and not the code of the pool.
 func caseScheduledPool(t *testing.T, h Harness, rec *Recorder) {
 	t.Helper()
 	a := unit(acme, "a")
@@ -68,7 +68,10 @@ func caseScheduledPool(t *testing.T, h Harness, rec *Recorder) {
 	)
 	rec.FailFor(a, fmt.Errorf("private planner detail: %w", runner.ErrPoolRequired))
 	id, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
-	wantErr(t, "scheduled", err, runner.ErrPoolRequired)
+	wantErr(t, "scheduled", err, trigger.ErrRunAs)
+	if errors.Is(err, runner.ErrPoolRequired) {
+		t.Fatalf("scheduled = %v, want no pool refusal", err)
+	}
 	if id != "" || len(rec.Starts()) != 0 {
 		t.Fatalf("unexpected start: %q", id)
 	}
@@ -76,23 +79,5 @@ func caseScheduledPool(t *testing.T, h Harness, rec *Recorder) {
 	if len(entries) != 1 {
 		t.Fatalf("got %d refusals, want one", len(entries))
 	}
-	checkPoolRefusal(t, entries[0], "", a.ID, "s1")
-}
-
-func checkPoolRefusal(t *testing.T, e audit.Entry, version, unitID string, id trigger.ID) {
-	t.Helper()
-	subject := identity.NamespaceServiceSubject(acme)
-	if version != "" {
-		subject = followsSubject
-	}
-	if e.Version != version || e.Reason != "runner.pool-required" || e.Outcome != audit.OutcomeDenied ||
-		e.Subject != subject || e.ObjectID != unitID {
-		t.Fatalf("incorrect pool refusal: %+v", e)
-	}
-	for _, change := range e.Changes {
-		if change.Key == "trigger" && change.New == string(id) {
-			return
-		}
-	}
-	t.Fatalf("missing trigger ID: %+v", e)
+	checkScheduleRefusal(t, &entries[0], a.ID)
 }

@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -148,17 +149,13 @@ func TestDispatcherRefusalIsAuditedAndFailsClosed(t *testing.T) {
 			r := newDispatcherRig(t, nil)
 			r.savers.err = tt.saverErr
 
-			slot, err := trigger.NextSlot(r.store.triggers["s1"], time.UnixMilli(1_800_000_000_000))
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = r.d.Scheduled(t.Context(), acme, "s1", slot)
+			_, err := r.d.Manual(t.Context(), personActor("user:grace"), manualOf("s1"))
 			if err == nil {
-				t.Fatal("Scheduled = nil, want a refusal")
+				t.Fatal("Manual = nil, want a refusal")
 			}
 
 			if errors.Is(err, trigger.ErrSaverDenied) != tt.wantDenied {
-				t.Errorf("Scheduled = %v, want denied %v", err, tt.wantDenied)
+				t.Errorf("Manual = %v, want denied %v", err, tt.wantDenied)
 			}
 
 			if r.audit.calls != tt.wantAudit || r.starter.started != 0 {
@@ -330,14 +327,27 @@ func TestDispatcherAuditsARunAsRefusalOfTheStarter(t *testing.T) {
 	r := newDispatcherRig(t, nil)
 	r.starter.err = fmt.Errorf("start plan: %w", trigger.ErrRunAs)
 
-	slot, err := trigger.NextSlot(r.store.triggers["s1"], time.UnixMilli(1_800_000_000_000))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = r.d.Scheduled(t.Context(), acme, "s1", slot)
+	_, err := r.d.Manual(t.Context(), personActor("user:grace"), manualOf("s1"))
 	if !errors.Is(err, trigger.ErrRunAs) || r.audit.calls != 1 ||
 		r.audit.entries[0].Reason != "trigger.run-as-denied" || r.audit.entries[0].Outcome != audit.OutcomeDenied {
-		t.Fatalf("Scheduled = %v with %d audit calls; want one run-as denial", err, r.audit.calls)
+		t.Fatalf("Manual = %v with %d audit calls; want one run-as denial", err, r.audit.calls)
+	}
+}
+
+// personActor returns the actor of a person with the subject subject.
+func personActor(subject string) job.Actor {
+	var a job.Actor
+	a.Principal.Subject = subject
+
+	return a
+}
+
+// manualOf returns a manual request for the trigger id of acme.
+func manualOf(id trigger.ID) trigger.ManualRequest {
+	return trigger.ManualRequest{
+		Namespace: acme, Trigger: id, Now: time.UnixMilli(1_800_000_000_000), Reason: "test run",
+		Location: noLocation(), IdempotencyKey: "",
+		Request: trigger.RequestInfo{Channel: "", SourceIP: "", UserAgent: "", RequestID: ""},
 	}
 }
 
@@ -369,4 +379,83 @@ func (r *followsRecord) damage(mode string, row *trigger.Trigger) int {
 		wantReads = 0
 	}
 	return wantReads
+}
+
+// TestDispatcherScheduledFailsClosed sends a due schedule slot straight to the
+// dispatcher. A schedule trigger has no run-as principal, so the slot gets
+// ErrRunAs and one denied entry, even with a saver that holds its access and a
+// starter that would accept the plan. The entry names no service identity of
+// the namespace.
+func TestDispatcherScheduledFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	r := newDispatcherRig(t, nil)
+
+	id, err := r.d.Scheduled(t.Context(), acme, "s1", firstSlot(t, r))
+	checkNoStart(t, r, id, err)
+
+	// The audit store is down: the refusal holds and names both causes.
+	if !errors.Is(err, trigger.ErrRunAs) || !errors.Is(err, errAuditDown) || r.audit.calls != 1 {
+		t.Fatalf("Scheduled = %v with %d audit calls, want one run-as entry", err, r.audit.calls)
+	}
+
+	e := r.audit.entries[0]
+	if e.Subject != "system" || e.Subject == identity.NamespaceServiceSubject(acme) || e.PrincipalKind != "" ||
+		e.Reason != "trigger.run-as-denied" || e.Outcome != audit.OutcomeDenied || len(e.Changes) != 1 {
+		t.Errorf("entry = %+v, want one run-as denial by the system", e)
+	}
+}
+
+// TestDispatcherScheduledRefusesADamagedRow stores schedule rows that the row
+// checks refuse. The refusal comes before the actor, so the row gets no start
+// and no entry with a principal from it.
+func TestDispatcherScheduledRefusesADamagedRow(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]func(*trigger.Trigger){
+		"a run-as value": func(row *trigger.Trigger) { row.RunAsID = "prn-ci" },
+		"a source unit":  func(row *trigger.Trigger) { row.Source = unit("a") },
+	}
+
+	for name, mutate := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newDispatcherRig(t, nil)
+			slot := firstSlot(t, r)
+			row := r.store.triggers["s1"]
+			mutate(&row)
+			r.store.triggers["s1"] = row
+
+			id, err := r.d.Scheduled(t.Context(), acme, "s1", slot)
+			checkNoStart(t, r, id, err)
+
+			if r.audit.calls != 0 || errors.Is(err, errAuditDown) {
+				t.Errorf("Scheduled = %v with %d audit calls, want a row refusal", err, r.audit.calls)
+			}
+		})
+	}
+}
+
+// firstSlot returns the first slot of the schedule s1 of the rig.
+func firstSlot(t *testing.T, r *dispatcherRig) time.Time {
+	t.Helper()
+
+	slot, err := trigger.NextSlot(r.store.triggers["s1"], time.UnixMilli(1_800_000_000_000))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return slot
+}
+
+// checkNoStart checks that a refused start reached no saver check and no
+// starter.
+func checkNoStart(t *testing.T, r *dispatcherRig, id job.ID, err error) {
+	t.Helper()
+
+	if id != "" || err == nil || r.starter.started != 0 || r.savers.started != 0 {
+		t.Fatalf("Scheduled = %q, %v, %d starts, %d saver checks; want a refusal and no check",
+			id, err, r.starter.started, r.savers.started)
+	}
 }

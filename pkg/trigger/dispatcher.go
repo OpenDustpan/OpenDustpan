@@ -308,17 +308,21 @@ func (d *dispatcher) start(ctx context.Context, t *Trigger, p startPlan) (job.ID
 		}
 	}
 
-	// Defense in depth: a configured resolver can identify the actor for
-	// audit, but neither jobs nor source reads enforce this binding yet.
-	// A manual fire carries its own caller.
-	if t.Kind == KindFollows && p.actor == nil {
-		return "", d.refuse(ctx, t, &actor, &p, ErrRunAs)
-	}
-
 	return d.startAuthorized(ctx, t, &p, &actor)
 }
 
+// startAuthorized starts the plan for actor after the checks of start.
 func (d *dispatcher) startAuthorized(ctx context.Context, t *Trigger, p *startPlan, actor *job.Actor) (job.ID, error) {
+	// Defense in depth: actorOf gives an automatic start no actor except the
+	// run-as service of a follows trigger. This check does not rely on
+	// actorOf: a configured resolver can identify the actor for audit, but
+	// neither jobs nor source reads enforce the binding yet, so no automatic
+	// start of any kind runs. The job starter refuses it too. A manual fire
+	// carries its own caller.
+	if p.actor == nil {
+		return "", d.refuse(ctx, t, actor, p, ErrRunAs)
+	}
+
 	id, err := d.starter.StartPlan(ctx, *actor, t.Unit, PlanRequest{
 		Trigger: t.ID, Kind: t.Kind, IdempotencyKey: p.key,
 		Reason: fmt.Sprintf("trigger %s (%s): %s", t.ID, t.Kind, p.cause), Source: p.source, Saver: t.LastSaver,
@@ -341,29 +345,28 @@ func (d *dispatcher) startAuthorized(ctx context.Context, t *Trigger, p *startPl
 	return id, nil
 }
 
-// actorOf keeps manual fires and schedules separate from automatic follows plans.
+// actorOf returns the caller of a manual fire, and the stored run-as service of
+// an automatic follows start. An automatic start of any other kind has no
+// run-as principal, so it gets ErrRunAs and never a service identity of the
+// namespace.
 func (d *dispatcher) actorOf(ctx context.Context, t *Trigger, given *job.Actor) (job.Actor, error) {
 	if given != nil {
 		return *given, nil
 	}
 
-	if t.Kind == KindFollows {
-		var actor job.Actor
-		if t.Enabled && d.follows != nil {
-			p, err := serviceActor(ctx, d.follows, t.Unit.Namespace, t.RunAsID)
-			if err == nil {
-				actor.Principal = p
-				return actor, nil
-			}
-		}
+	if t.Kind != KindFollows || !t.Enabled || d.follows == nil {
 		return job.Actor{}, ErrRunAs
 	}
-	p, err := identity.NamespaceService(t.Unit.Namespace)
+
+	p, err := serviceActor(ctx, d.follows, t.Unit.Namespace, t.RunAsID)
 	if err != nil {
-		return job.Actor{}, fmt.Errorf("trigger %s: %w", t.ID, err)
+		return job.Actor{}, ErrRunAs
 	}
 
-	return job.Actor{Principal: p, Agent: "", Mode: "", ConfirmAuth: "", AuthAt: time.Time{}}, nil
+	var actor job.Actor
+	actor.Principal = p
+
+	return actor, nil
 }
 
 // refuse writes the audit entry of a refused start and returns the error of

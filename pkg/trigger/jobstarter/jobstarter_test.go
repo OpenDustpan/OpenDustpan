@@ -130,7 +130,9 @@ func TestStartPlanRequest(t *testing.T) {
 	actor := noActor()
 	actor.Principal = principal
 
-	for _, source := range []job.SourceKind{"", job.SourceSchedule, job.SourceForge} {
+	// Only a manual fire starts: it has no source kind. TestStartPlanErrors
+	// covers the refusal of each automatic source kind.
+	for _, source := range []job.SourceKind{""} {
 		jobs := newJobs(nil)
 
 		s, err := jobstarter.New(jobs, newUnits(nil))
@@ -202,6 +204,9 @@ func TestStartPlanErrors(t *testing.T) {
 	}{
 		{"an automatic follower", newJobs(nil), newUnits(errDown), automatic, trigger.ErrRunAs, 0},
 		{"a follower with a schedule source", newJobs(nil), newUnits(errDown), disguised, trigger.ErrRunAs, 0},
+		{"a schedule slot", newJobs(nil), newUnits(nil), plan(job.SourceSchedule), trigger.ErrRunAs, 0},
+		{"a forge event", newJobs(nil), newUnits(nil), plan(job.SourceForge), trigger.ErrRunAs, 0},
+		{"an API source", newJobs(nil), newUnits(nil), plan(job.SourceAPI), trigger.ErrRunAs, 0},
 		{
 			"a trigger source with a schedule kind",
 			newJobs(nil),
@@ -279,7 +284,8 @@ func TestStartPlanRequestFacts(t *testing.T) {
 		Channel: "api", SourceIP: "192.0.2.7", UserAgent: "probe-agent", RequestID: "req-1",
 	}
 
-	if _, err := s.StartPlan(t.Context(), noActor(), testUnit(), req); err != nil {
+	_, err = s.StartPlan(t.Context(), noActor(), testUnit(), req)
+	if err != nil {
 		t.Fatalf("StartPlan = %v", err)
 	}
 
@@ -289,12 +295,14 @@ func TestStartPlanRequestFacts(t *testing.T) {
 		t.Errorf("job request = %+v, want the facts of the request", got)
 	}
 
-	if _, err := s.StartPlan(t.Context(), noActor(), testUnit(), plan(job.SourceSchedule)); err != nil {
-		t.Fatalf("StartPlan = %v", err)
+	// A start that no person makes gets no job, so it gives no request to
+	// the job service.
+	_, err = s.StartPlan(t.Context(), noActor(), testUnit(), plan(job.SourceSchedule))
+	if !errors.Is(err, trigger.ErrRunAs) {
+		t.Fatalf("StartPlan = %v, want %v", err, trigger.ErrRunAs)
 	}
 
-	got = jobs.req
-	if got.Channel != "" || got.SourceIP != "" || got.UserAgent != "" || got.RequestID != "" {
-		t.Errorf("job request = %+v, want no facts for a start that no person makes", got)
+	if jobs.calls != 1 {
+		t.Errorf("job service calls = %d, want only the manual fire", jobs.calls)
 	}
 }

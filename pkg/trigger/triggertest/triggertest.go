@@ -194,8 +194,6 @@ const (
 	otherZoneOffset = 3600
 	// concurrentRounds is the number of rounds of the case with two saves at once.
 	concurrentRounds = 50
-	// three is the count in the cases with three starts or three refusals.
-	three = 3
 	// oneDay is the distance of two slots of a daily schedule.
 	oneDay = 24 * time.Hour
 )
