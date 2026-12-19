@@ -26,8 +26,8 @@ action for that object.
 | `GET /api/dustpan/v1/namespaces/{namespace}/unit-access-review?tool=<tool>&unit=<name>` | `unit:read-access` | The unit |
 | `GET /api/dustpan/v1/principals/{principal}/access-review` | `server:read-access` on the principal | The principal |
 
-The API description at `GET /api/dustpan/v1/openapi.json` lists these routes
-under the tag `access-review`, with their query parameters and the shape of a
+The API description of the server (`openapi.json`) lists these routes under
+the tag `access-review`, with their query parameters and the shape of a
 page. The generated clients have one method for each route.
 
 The principal route works for a service principal only. For any other kind
