@@ -130,6 +130,17 @@ func (s *Service) checkStreamAdmission(
 		return noAdmission(), lockErr
 	}
 
+	// A write under a lock that another token or job of the same subject took
+	// is refused. A lock that the HTTP backend takes stores no token, but a
+	// lock that the TFE API takes on the same unit can.
+	//
+	// Defense in depth: the HTTP backend handler refuses this write too, from
+	// its own read of the workspace. This check does not rely on that refusal
+	// or on the lock ID that the write names.
+	if bindErr := w.refuseOtherBinding(in.Holder, LockTokenFrom(ctx), JobFrom(ctx)); bindErr != nil {
+		return noAdmission(), fmt.Errorf("write state of %s: %w", w.Ref, bindErr)
+	}
+
 	unlocked, used, err := declareOverrides(
 		w,
 		in.Holder,

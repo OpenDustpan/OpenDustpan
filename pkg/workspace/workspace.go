@@ -160,6 +160,14 @@ func (l Lock) TakenBy(tokenID, jobID string) bool {
 	}
 }
 
+// Bound reports whether the lock stores the token or the job that took it. A
+// state write under a bound lock passes only for that token or that job (see
+// Workspace.refuseOtherBinding). A lock with no stored token and no job binds
+// only its holder subject.
+func (l Lock) Bound() bool {
+	return l.TokenID != "" || l.JobID != ""
+}
+
 // Locked reports whether the lock is held.
 func (l Lock) Locked() bool {
 	return l.Holder != ""
@@ -363,6 +371,26 @@ func (w Workspace) unlockBound(now time.Time, holder, tokenID, jobID string) (Wo
 	}
 
 	return w.released(now, holder, ReleaseNormal), nil
+}
+
+// refuseOtherBinding refuses a state write of the holder subject under a
+// bound lock of that subject, when the caller is not the stored token or the
+// job that took the lock: ErrLockTokenMismatch, which matches
+// ErrLockedByOther. tokenID and jobID name the caller. Each is empty when the
+// caller has none, and an empty ID never matches an ID that the lock holds,
+// so a caller that names no token fails closed. A free workspace, a lock of
+// another subject and a lock that is not bound give nil: the subject check of
+// the write applies to them.
+func (w Workspace) refuseOtherBinding(holder, tokenID, jobID string) error {
+	if !w.Lock.Locked() || w.Lock.Holder != holder || !w.Lock.Bound() {
+		return nil
+	}
+
+	if w.Lock.TakenBy(tokenID, jobID) {
+		return nil
+	}
+
+	return lockRefused(w.Lock, fmt.Errorf("%w: held by %s", ErrLockTokenMismatch, w.Lock.Holder))
 }
 
 // forceUnlock releases the lock whoever holds it, and records a forced
