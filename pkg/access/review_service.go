@@ -581,6 +581,14 @@ func (s *Service) reviewScope(ctx context.Context, obj identity.Object) (ReviewS
 		return scope, grantAccess, err
 	}
 
+	// A profile folder holds the profiles whose name starts with it, and the
+	// export cannot list them yet. It fails closed: a partial answer is
+	// never given.
+	if kind == ObjectProfileFolder {
+		return scope, nil, fmt.Errorf("%w: object %q has no access review: export the namespace %q",
+			ErrInvalid, obj.String(), obj.Namespace().String())
+	}
+
 	if nsErr := s.reviewNamespace(ctx, obj); nsErr != nil {
 		return scope, nil, nsErr
 	}
@@ -588,8 +596,9 @@ func (s *Service) reviewScope(ctx context.Context, obj identity.Object) (ReviewS
 	if kind == ObjectNamespace {
 		scope.Namespace = obj.Namespace().String()
 	} else {
-		// A unit export follows the stable ID of the unit, as its grants do.
-		if obj, err = s.existingUnit(ctx, obj); err != nil {
+		// A unit export follows the stable ID of the unit, as its grants do. A
+		// profile export needs a live profile.
+		if obj, err = s.existingObject(ctx, obj); err != nil {
 			return scope, nil, err
 		}
 

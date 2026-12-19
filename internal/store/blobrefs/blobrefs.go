@@ -77,12 +77,15 @@ type ReleaseRow struct {
 
 // Collector gathers the references of a backup. The zero value is ready.
 //
-// The collector keeps one set of the keys it added and one of the keys it listed
-// as not copied, so that a backup of a million chunks does not compare each key
-// with every earlier key.
+// The collector keeps no set of the keys that it added: the key of a log chunk
+// and the key of a plan part belong to one row, and a registry file is added
+// once for each namespace and content hash. So the memory of the collector
+// grows only with the references. The backup service sorts the references and
+// drops a key that two rows name with the same bytes. It refuses a key that
+// two rows name with other bytes. The collector keeps one set of the keys that
+// it listed as not copied, which are few.
 type Collector struct {
 	refs       []backup.BlobRef
-	added      map[string]struct{}
 	unverified map[string]struct{}
 	// regFiles holds one registry file entry per unique SHA-256 content key
 	// of each namespace, so the backup manifest can name the copied files by
@@ -103,7 +106,7 @@ type Collector struct {
 // references of all rows stay in one slice and no copy of it is made.
 func NewCollector(first []backup.BlobRef) *Collector {
 	return &Collector{
-		refs: first, added: nil, unverified: nil, regFiles: nil, seenRegFiles: nil, regTotals: nil,
+		refs: first, unverified: nil, regFiles: nil, seenRegFiles: nil, regTotals: nil,
 	}
 }
 
@@ -270,6 +273,12 @@ func (c *Collector) Release(row ReleaseRow) error {
 			return limitErr
 		}
 
+		// A namespace holds one blob for each content hash, so a hash that
+		// two releases name gives one reference.
+		if c.registryFileSeen(hash, row) {
+			continue
+		}
+
 		c.add(key.String(), row.Release.Files[i].Size, sum[:])
 		c.addRegistryFile(hash, row.Release.Files[i].Size, row)
 	}
@@ -287,7 +296,7 @@ func (c *Collector) Release(row ReleaseRow) error {
 // whose store snapshot holds such a file, also when a caller uses the
 // collector with no service.
 func (c *Collector) checkRegistryFile(hash string, size int64, row ReleaseRow) error {
-	if _, dup := c.seenRegFiles[row.NamespaceID+"\x00"+hash]; dup {
+	if c.registryFileSeen(hash, row) {
 		return nil
 	}
 
@@ -299,15 +308,23 @@ func (c *Collector) checkRegistryFile(hash string, size int64, row ReleaseRow) e
 	return nil
 }
 
+// registryFileSeen reports whether the collector already holds the registry
+// file hash of the namespace of row.
+func (c *Collector) registryFileSeen(hash string, row ReleaseRow) bool {
+	_, seen := c.seenRegFiles[row.NamespaceID+"\x00"+hash]
+
+	return seen
+}
+
 // addRegistryFile records one manifest entry per unique SHA-256 content key
 // of each namespace, keeping the first release and version that names a
 // shared key.
 func (c *Collector) addRegistryFile(hash string, size int64, row ReleaseRow) {
-	seen := row.NamespaceID + "\x00" + hash
-
-	if _, dup := c.seenRegFiles[seen]; dup {
+	if c.registryFileSeen(hash, row) {
 		return
 	}
+
+	seen := row.NamespaceID + "\x00" + hash
 
 	if c.seenRegFiles == nil {
 		c.seenRegFiles = make(map[string]struct{})
@@ -338,25 +355,16 @@ func (c *Collector) list(key string) {
 }
 
 // add adds a reference when the size and the MD5 are those of stored bytes,
-// and lists the key as not copied otherwise. A key that two rows name once is
-// added once: the content is the same, because the key follows the content for
-// a registry file, and a chunk or a plan part belongs to one row.
+// and lists the key as not copied otherwise. It keeps no set of the added
+// keys: Release adds a registry file once for each namespace and content hash,
+// and a chunk or a plan part belongs to one row. The backup service drops a
+// key that two references name with the same bytes after its sort.
 func (c *Collector) add(key string, size int64, md5sum []byte) {
 	if size <= 0 || len(md5sum) != md5Size {
 		c.list(key)
 
 		return
 	}
-
-	if _, dup := c.added[key]; dup {
-		return
-	}
-
-	if c.added == nil {
-		c.added = make(map[string]struct{})
-	}
-
-	c.added[key] = struct{}{}
 
 	var sum [md5Size]byte
 
