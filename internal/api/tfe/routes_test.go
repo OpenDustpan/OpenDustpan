@@ -723,7 +723,7 @@ func stubSecondState() string {
 }
 
 func (stubWorkspaces) ReadResources(
-	_ context.Context, id workspace.StateVersionID, cursor string, size int, filter string,
+	ctx context.Context, id workspace.StateVersionID, cursor string, size int, filter string,
 ) (workspace.StatePage, error) {
 	raw, _, err := stubResourceBytes(id)
 	if err != nil {
@@ -736,7 +736,12 @@ func (stubWorkspaces) ReadResources(
 		return workspace.StatePage{}, fmt.Errorf("read resources of %s: %w", id, workspace.ErrClientEncrypted)
 	}
 
-	return workspace.ListStateResources(raw, nil, cursor, size, filter)
+	return workspace.ListStateResources(
+		ctx,
+		raw,
+		nil,
+		workspace.StateListQuery{Cursor: cursor, Size: size, Filter: filter},
+	)
 }
 
 func (stubWorkspaces) ReadResource(

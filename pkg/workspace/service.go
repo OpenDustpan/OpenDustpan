@@ -1782,7 +1782,7 @@ func (s *Service) ReadResources(
 		return StatePage{}, err
 	}
 
-	page, err := ListStateResources(state, previous, cursor, size, filter)
+	page, err := ListStateResources(ctx, state, previous, StateListQuery{Cursor: cursor, Size: size, Filter: filter})
 	if err != nil {
 		return StatePage{}, fmt.Errorf("read resources of %s: %w", id, err)
 	}

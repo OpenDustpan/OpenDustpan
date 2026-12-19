@@ -5154,7 +5154,7 @@ func pkg/stack.EmptyGuard() pkg/stack.DeleteGuard
 func pkg/stack.EscapePointerToken(s string) string
 func pkg/stack.KnownOperationIDs(stored []string) ([]int64, error)
 func pkg/stack.ListPage(ctx context.Context, list func(context.Context, pkg/stack.Filter) ([]pkg/stack.Stack, error), q pkg/stack.PageQuery) ([]pkg/stack.Stack, error)
-func pkg/stack.ListStateResources(current []byte, previous []byte, cursor string, limit int, filter string) (pkg/stack.StatePage, error)
+func pkg/stack.ListStateResources(ctx context.Context, current []byte, previous []byte, q pkg/stack.StateListQuery) (pkg/stack.StatePage, error)
 func pkg/stack.NewCollectionMembership(units pkg/stack.UnitCollections) pkg/stack.CollectionMembership
 func pkg/stack.NewCompletedCheckpoint(cp *pkg/stack.Checkpoint, u *pkg/stack.Update, running bool) (pkg/stack.CompletedCheckpoint, error)
 func pkg/stack.NewJournalBatchRef(key string, sum []byte, size int64) (pkg/stack.JournalBatchRef, error)
@@ -5366,7 +5366,7 @@ func pkg/workspace.DiffStates(ctx context.Context, from pkg/workspace.StateWithM
 func pkg/workspace.ExtractSensitiveMarks(rendering []byte) (pkg/workspace.SensitiveMarks, error)
 func pkg/workspace.IsClientEncrypted(state []byte) (bool, error)
 func pkg/workspace.JobFrom(ctx context.Context) string
-func pkg/workspace.ListStateResources(current []byte, previous []byte, cursor string, size int, filter string) (pkg/workspace.StatePage, error)
+func pkg/workspace.ListStateResources(ctx context.Context, current []byte, previous []byte, q pkg/workspace.StateListQuery) (pkg/workspace.StatePage, error)
 func pkg/workspace.LockPassFrom(ctx context.Context) time.Time
 func pkg/workspace.LockTokenFrom(ctx context.Context) string
 func pkg/workspace.NewClaimRegistry(cfg pkg/workspace.ClaimRegistryConfig) (*pkg/workspace.ClaimRegistry, error)
@@ -7329,6 +7329,7 @@ type pkg/stack.StateAtReader interface{StateAt(ctx context.Context, id pkg/stack
 type pkg/stack.StateDetail struct{URN string; Type string; Provider string; Parent string; Inputs any; Outputs any; Masked []string}
 type pkg/stack.StateDiff struct{Added []string; Removed []string; Changed []pkg/stack.StateDiffChanged; NextCursor string; Incomplete bool; Reason string}
 type pkg/stack.StateDiffChanged struct{URN string; ChangedPaths []string; ChangedSecrets []string}
+type pkg/stack.StateListQuery struct{Cursor string; Limit int; Filter string}
 type pkg/stack.StateOutputs struct{Outputs any; Masked []string}
 type pkg/stack.StatePage struct{Resources []pkg/stack.StateResource; NextCursor string; Incomplete bool; Reason string}
 type pkg/stack.StateResource struct{URN string; Type string; Provider string; Parent string; Changed bool}
@@ -7650,6 +7651,7 @@ type pkg/workspace.StateDetail struct{Address string; Type string; Provider stri
 type pkg/workspace.StateDiff struct{Added []string; Removed []string; Changed []pkg/workspace.StateDiffChanged; NextCursor string; Incomplete bool}
 type pkg/workspace.StateDiffChanged struct{Address string; ChangedPaths []string; ChangedSecrets []string}
 type pkg/workspace.StateInstance struct{Attributes any}
+type pkg/workspace.StateListQuery struct{Cursor string; Size int; Filter string}
 type pkg/workspace.StatePage struct{Resources []pkg/workspace.StateResource; NextCursor string; Incomplete bool}
 type pkg/workspace.StateResource struct{Address string; Type string; Provider string; Module string; Changed bool}
 type pkg/workspace.StateStatus string

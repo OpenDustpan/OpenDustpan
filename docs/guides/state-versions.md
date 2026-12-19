@@ -225,6 +225,23 @@ A refused reveal writes one audit entry of the kind `reveal` with the outcome
 the state version. A refused diff logs both state versions, because the answer
 does not tell which of the two states is too deep or too large.
 
+### Cost of a resource list
+
+The server decodes the whole state for each of these routes. The list of
+resources decodes the state version and the version before it. The size cap
+of a state version (32 MiB by default) bounds the cost of one list. These
+numbers come from one measurement on one machine, with both versions near the
+size cap:
+
+| Shape of the state | Size of each version | Memory that the list allocates | Time |
+| --- | --- | --- | --- |
+| Resources with values of about 4 KB | 31.7 MB | 0.46 GiB | 0.4 to 0.5 seconds |
+| Resources with values of about 20 bytes | 27 to 29 MB | 1.1 GiB (OpenTofu), 1.5 GiB (Pulumi) | 2.9 to 3.1 seconds |
+
+When the client closes the request, the server stops the work. The decode
+checks the request each time that it reads 64 KiB of the state. The list
+checks the request again after the decode and before each resource.
+
 To get the state itself, use the routes that do not mask: the download of a
 state version for OpenTofu, and the export of a stack for Pulumi. Both need
 `unit:read-secrets` when they answer secret values.
