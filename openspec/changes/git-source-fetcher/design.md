@@ -10,7 +10,7 @@ The decisions D1 to D6 are in `proposal.md`. The points below are how the code a
 
 - One exchange is two requests: `GET <repository>/info/refs?service=git-upload-pack` and `POST <repository>/git-upload-pack`. Both carry `Git-Protocol: version=2`.
 - The body of the POST is: `command=fetch`, `agent=opendustpan` when the host advertises `agent`, `object-format=<format>` when the host advertises it, a delimiter packet, `no-progress`, `ofs-delta`, `want <commit>`, `deepen 1`, `done`, a flush packet.
-- The answer is an optional `shallow-info` section and the `packfile` section. In the `packfile` section, stream code 1 is the pack, 2 is progress text that the client reads over, and 3 is a fatal error of the host.
+- The answer is an optional `shallow-info` section and the `packfile` section. In the `packfile` section, stream code 1 is the pack, 2 is progress text that the client reads over, and 3 is a fatal error of the host. The progress text and the pack packets with no pack data count against a limit of 1 MiB, with the length of each packet: the request asks for no progress, and these bytes do not count against the pack limit.
 - Memory: the client holds one read buffer of 131,040 bytes, the size of two pkt-lines of the largest size. It gives each part of the pack to the writer from that buffer, with no buffer of its own. The memory and the number of allocations do not grow with the pack: the benchmark measures 128 allocations for a pack of 1 MiB and for one of 64 MiB.
 - Time: the adapter sets one deadline for the whole fetch (30 minutes by default), and the client ends a request when the host sends no byte for the idle time (1 minute by default). The idle time does not run while the writer works, so a slow blob store does not end a fetch.
 

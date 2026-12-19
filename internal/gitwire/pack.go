@@ -19,6 +19,12 @@ const (
 	sectionPackfile   = "packfile"
 	shallowPrefix     = "shallow "
 	maxShallowEntries = 1024
+	// maxSideBytes is the largest number of bytes of the packfile section
+	// that are not pack data: the progress text and the packets with no
+	// pack data, with the length of each packet. The request asks for no
+	// progress, so a Git host sends little or none. Without this limit,
+	// such bytes would not count against the pack limit.
+	maxSideBytes = 1 << 20
 )
 
 // The stream codes of the packfile section.
@@ -143,6 +149,8 @@ func skipShallow(p *pktReader, f ObjectFormat) error {
 // progress text. It returns ErrRemote for the fatal error stream of the Git
 // host.
 func readBands(p *pktReader, sink *packSink) error {
+	var side int
+
 	for {
 		kind, data, err := p.next()
 
@@ -155,17 +163,41 @@ func readBands(p *pktReader, sink *packSink) error {
 			return fmt.Errorf("%w: the pack stream has a packet that is not data", ErrProtocol)
 		}
 
-		switch data[0] {
-		case bandPack:
-			if _, err = sink.Write(data[1:]); err != nil {
-				return err
-			}
-		case bandProgress:
-		case bandError:
-			return fmt.Errorf("%w: %s", ErrRemote, logtext.Clean(string(data[1:])))
-		default:
-			return fmt.Errorf("%w: the pack stream has the unknown stream code %d", ErrProtocol, data[0])
+		n, err := readBand(data, sink)
+		if err != nil {
+			return err
 		}
+
+		if side += n; side > maxSideBytes {
+			return fmt.Errorf("%w: the pack stream has more than %d bytes that are not pack data", ErrProtocol,
+				maxSideBytes)
+		}
+	}
+}
+
+// readBand reads one packet of the packfile section, which data holds after
+// its length. It writes the pack data to sink, and returns the number of
+// bytes of the packet that count against maxSideBytes: the bytes of a
+// progress packet and of a pack packet with no pack data, with the length of
+// the packet.
+func readBand(data []byte, sink *packSink) (int, error) {
+	switch data[0] {
+	case bandPack:
+		if _, err := sink.Write(data[1:]); err != nil {
+			return 0, err
+		}
+
+		if len(data) == 1 {
+			return lengthSize + len(data), nil
+		}
+
+		return 0, nil
+	case bandProgress:
+		return lengthSize + len(data), nil
+	case bandError:
+		return 0, fmt.Errorf("%w: %s", ErrRemote, logtext.Clean(string(data[1:])))
+	default:
+		return 0, fmt.Errorf("%w: the pack stream has the unknown stream code %d", ErrProtocol, data[0])
 	}
 }
 
