@@ -5206,6 +5206,7 @@ func pkg/stack/stacktest.OutputCiphertextsCaseNames() []string
 func pkg/stack/stacktest.PlacedAll() pkg/stack/stacktest.Membership
 func pkg/stack/stacktest.RunOutputCiphertexts(t *testing.T, newHarness pkg/stack/stacktest.OutputCiphertextsFactory)
 func pkg/store/storetest.AddPortableRows(t *testing.T, files map[string][]byte, descs []pkg/backup.PortableFile, sum pkg/backup.Summary, table string, rows ...map[string]any) (map[string][]byte, []pkg/backup.PortableFile, pkg/backup.Summary)
+func pkg/store/storetest.BenchLimitGroups(b *testing.B, s pkg/store/storetest.LimitGroupsBenchStore)
 func pkg/store/storetest.BenchUnitLookup(b *testing.B, s pkg/store/storetest.Store)
 func pkg/store/storetest.CheckSwapRetryAfterKeep(t *testing.T, s pkg/store/storetest.StagedAreaStore, settings pkg/setting.Store, install func(hook func(context.Context) error), tc pkg/store/storetest.SwapRetryCase)
 func pkg/store/storetest.DevAgentPrincipalRow(id string) map[string]any
@@ -7435,6 +7436,7 @@ type pkg/store/storetest.KindFactory func(t *testing.T) pkg/installation.KindSto
 type pkg/store/storetest.LateKeyFactory func(t *testing.T) pkg/store/storetest.LateKeyRig
 type pkg/store/storetest.LateKeyRig struct{Store pkg/store/storetest.LateKeyStore; Jobs internal/store/jobstore.Runner; SetAttemptDeadline func(d time.Duration)}
 type pkg/store/storetest.LateKeyStore interface{CreateNamespace(ctx context.Context, ns pkg/namespace.Namespace) error; CreateStack(ctx context.Context, st pkg/stack.Stack, fence pkg/namespace.Fence) error; GetItemKey(ctx context.Context, ref pkg/secret.ItemRef) (pkg/secret.ItemKey, error); pkg/stack.UpdateStore}
+type pkg/store/storetest.LimitGroupsBenchStore interface{pkg/gate.Store; pkg/namespace.Store; pkg/principal.GroupStore}
 type pkg/store/storetest.LiveMarkerFactory func(t *testing.T) pkg/store/storetest.LiveMarkerStore
 type pkg/store/storetest.LiveMarkerStore interface{SetMarker(ctx context.Context, table string, column string, id string, value *int64) error; pkg/store/storetest.RevocationStore; pkg/store/storetest.WorkspaceStore; pkg/access.RoleStore}
 type pkg/store/storetest.NullEndedWitness interface{StoredEndedAtMs(ctx context.Context, table string, id string) (ms int64, valid bool, err error)}
