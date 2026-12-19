@@ -99,6 +99,15 @@ var operationLabels = map[string]apidesc.Label{
 		WithETag().
 		On(apidesc.KindNamespace).
 		WithBodies(settingsPatchSchema, settingsSchema),
+	apidesc.Pattern(http.MethodGet, ipAllowlistViewPath): apidesc.Name("getNamespaceIPAllowlist", tagSettings).
+		WithETag().
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.NoBody, settingsSchema),
+	apidesc.Pattern(http.MethodPatch, ipAllowlistViewPath): apidesc.Name("updateNamespaceIPAllowlist", tagSettings).
+		WithKey().WithIfMatchRequired().
+		WithETag().
+		On(apidesc.KindNamespace).
+		WithBodies(settingsPatchSchema, settingsSchema),
 }
 
 // The bodies that several routes share. The types of the bodies are the types
