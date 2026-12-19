@@ -4247,7 +4247,6 @@ func pkg/dustpan.WithProfileSessions(st pkg/profile.Sessions) pkg/dustpan.Option
 func pkg/dustpan.WithProfileStore(st pkg/profile.Store) pkg/dustpan.Option
 func pkg/dustpan.WithPublicURL(raw string) pkg/dustpan.Option
 func pkg/dustpan.WithRegistry(releases pkg/registry.Store, keys pkg/registry.KeyStore) pkg/dustpan.Option
-func pkg/dustpan.WithRegistryURLKey(key []byte) pkg/dustpan.Option
 func pkg/dustpan.WithRetention(r pkg/history.RetentionSettings) pkg/dustpan.Option
 func pkg/dustpan.WithRunners(s pkg/dustpan.RunnerStores) pkg/dustpan.Option
 func pkg/dustpan.WithSQLite(path string, opts ...pkg/dustpan.StoreOption) pkg/dustpan.Option
