@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"opendustpan.org/opendustpan/internal/pagetoken"
 )
 
 // deletedWire is the part of a deleted profile that the tests read.
@@ -240,5 +242,21 @@ func TestDeletedListPages(t *testing.T) {
 	}
 
 	wantCode(t, "a forged page token", f.do(t, get("reader", deletedBase+"?pageToken=forged")), http.StatusBadRequest)
+
+	// A token with the fingerprint of this query and a cursor that is not a
+	// name and an ID: only the checks of the cursor refuse it.
+	for _, cursor := range []struct{ name, id string }{{"a", "not an id"}, {"A B", "prf-a"}} {
+		token, err := pagetoken.Encode(struct {
+			Name        string `json:"n"`
+			ID          string `json:"i"`
+			Fingerprint string `json:"f"`
+		}{cursor.name, cursor.id, "deleted\x00acme"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		wantCode(t, "a page token with the cursor "+cursor.name+" "+cursor.id,
+			f.do(t, get("reader", deletedBase+"?pageToken="+url.QueryEscape(token))), http.StatusBadRequest)
+	}
 	wantCode(t, "a page size of 0", f.do(t, get("reader", deletedBase+"?pageSize=0")), http.StatusBadRequest)
 }
