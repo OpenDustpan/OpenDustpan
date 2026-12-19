@@ -87,6 +87,7 @@ func newIPAllowlistAPIServer(t *testing.T) *dustpan.Server {
 		dustpan.WithAuthenticator(authn),
 		dustpan.WithIPAllowlists(true),
 		dustpan.WithIPAllowlistStore(st),
+		dustpan.WithIdempotencyStore(st.Idempotency(testWrapper(t))),
 		dustpan.WithSettings(st.SettingStore(), access.SettingDeclarations(), nil),
 		dustpan.WithClock(func() time.Time { return time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC) }),
 	)...)
@@ -133,31 +134,28 @@ func serveIPAllowAPI(t *testing.T, srv *dustpan.Server, req ipAPIRequest) (int, 
 }
 
 // TestIPAllowlistAPIThroughHandler proves the API, the store and the gate
-// work together: PUT stores a list for acme that GET shows, a client address
-// outside the list is refused on a namespace route, and DELETE lifts the
-// refusal.
+// work together: PATCH of the namespace settings stores a list for acme that
+// GET shows, a client address outside the list is refused on a namespace
+// route, and the delete of the value lifts the refusal.
 func TestIPAllowlistAPIThroughHandler(t *testing.T) {
 	t.Parallel()
 
 	srv := newIPAllowlistAPIServer(t)
 	inside := "198.51.100.7:1234"
 	outside := "192.0.2.10:5678"
-	allowlistPath := "/api/server/namespaces/acme/ip-allowlist"
 	switchesPath := "/api/dustpan/v1/namespaces/acme/override-switches"
 
-	code, body := serveIPAllowAPI(t, srv, ipAPIRequest{
-		method: http.MethodPut, path: allowlistPath, remote: inside, body: `{"cidrs":["198.51.100.0/24"]}`,
+	code, body := patchNamespaceList(t, srv, namespaceListPatch{
+		ns: "acme", token: adminToken, remote: inside, list: "198.51.100.0/24",
 	})
-	if code != http.StatusOK || !strings.Contains(body, `"optedIn":true`) ||
-		!strings.Contains(body, "198.51.100.0/24") {
-		t.Fatalf("PUT answers %d %s, want 200 with the stored list", code, body)
+	if code != http.StatusOK || !strings.Contains(body, `"value":"198.51.100.0/24"`) {
+		t.Fatalf("PATCH answers %d %s, want 200 with the stored list", code, body)
 	}
 
 	code, body = serveIPAllowAPI(t, srv, ipAPIRequest{
-		method: http.MethodGet, path: allowlistPath, remote: inside, body: "",
+		method: http.MethodGet, path: "/api/dustpan/v1/namespaces/acme/settings", remote: inside, body: "",
 	})
-	if code != http.StatusOK || !strings.Contains(body, `"optedIn":true`) ||
-		!strings.Contains(body, "198.51.100.0/24") {
+	if code != http.StatusOK || !strings.Contains(body, `"value":"198.51.100.0/24"`) {
 		t.Fatalf("GET answers %d %s, want 200 with the stored list", code, body)
 	}
 
@@ -172,17 +170,17 @@ func TestIPAllowlistAPIThroughHandler(t *testing.T) {
 		t.Fatalf("403 body %q leaks the list", body)
 	}
 
-	code, body = serveIPAllowAPI(t, srv, ipAPIRequest{
-		method: http.MethodDelete, path: allowlistPath, remote: inside, body: "",
+	code, body = patchNamespaceList(t, srv, namespaceListPatch{
+		ns: "acme", token: adminToken, remote: inside, list: "",
 	})
-	if code != http.StatusNoContent {
-		t.Fatalf("DELETE answers %d, want %d: %s", code, http.StatusNoContent, body)
+	if code != http.StatusOK {
+		t.Fatalf("delete answers %d, want %d: %s", code, http.StatusOK, body)
 	}
 
 	code, body = serveIPAllowAPI(t, srv, ipAPIRequest{
 		method: http.MethodGet, path: switchesPath, remote: outside, body: "",
 	})
 	if code != http.StatusOK {
-		t.Fatalf("outside address after DELETE answers %d, want %d: %s", code, http.StatusOK, body)
+		t.Fatalf("outside address after the delete answers %d, want %d: %s", code, http.StatusOK, body)
 	}
 }

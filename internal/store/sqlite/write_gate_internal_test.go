@@ -5,32 +5,13 @@ import (
 	"errors"
 	"sync"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/internal/stucktest"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
-
-// gateWait bounds each wait of the tests below. It is a safety net against a
-// hung test, not a synchronization: every step waits for a channel.
-const gateWait = 30 * time.Second
-
-func recvWithin[T any](t *testing.T, ch <-chan T, what string) T {
-	t.Helper()
-
-	select {
-	case v := <-ch:
-		return v
-	case <-time.After(gateWait):
-		t.Fatalf("timed out waiting for %s", what)
-	}
-
-	var zero T
-
-	return zero
-}
 
 // gateCall is a call of the store that a test starts in its own goroutine.
 type gateCall struct {
@@ -78,12 +59,16 @@ type gateRig struct {
 	t       *testing.T
 	s       *Store
 	blocked chan struct{}
+	// deadline ends every wait of the test. Each step waits for a channel:
+	// the deadline is a safety net against a hung test, not a
+	// synchronization.
+	deadline stucktest.Deadline
 }
 
 func newGateRig(t *testing.T) *gateRig {
 	t.Helper()
 
-	r := &gateRig{t: t, s: openInternalTemplated(t), blocked: make(chan struct{}, 8)}
+	r := &gateRig{t: t, s: openInternalTemplated(t), blocked: make(chan struct{}, 8), deadline: stucktest.Start(t)}
 	r.s.enterGate.onBlock = func() { r.blocked <- struct{}{} }
 
 	return r
@@ -93,7 +78,7 @@ func newGateRig(t *testing.T) *gateRig {
 func (r *gateRig) waitBlocked(what string) {
 	r.t.Helper()
 
-	recvWithin(r.t, r.blocked, what)
+	stucktest.Receive(r.deadline, r.blocked, what)
 }
 
 // running is a call that the rig started.
@@ -115,7 +100,7 @@ func (r *gateRig) start(ctx context.Context, c gateCall) running {
 func (r *gateRig) wait(run running, what string) error {
 	r.t.Helper()
 
-	return recvWithin(r.t, run.done, what)
+	return stucktest.Receive(r.deadline, run.done, what)
 }
 
 // assertPending fails when the call has returned or has run its body.
@@ -171,7 +156,7 @@ func (r *gateRig) holdCheckedWrite() func() {
 		endOnce.Do(func() {
 			close(free)
 
-			endErr = recvWithin(r.t, done, "the first write to end")
+			endErr = stucktest.Receive(r.deadline, done, "the first write to end")
 		})
 
 		return endErr
@@ -186,7 +171,7 @@ func (r *gateRig) holdCheckedWrite() func() {
 		}
 	})
 
-	recvWithin(r.t, entered, "the first write to run")
+	stucktest.Receive(r.deadline, entered, "the first write to run")
 
 	return func() {
 		if err := end(); err != nil {
@@ -331,7 +316,7 @@ func TestEnterCanceledInFlight(t *testing.T) {
 	r := newGateRig(t)
 	release := r.holdCheckedWrite()
 
-	ctx, cancel := context.WithTimeout(t.Context(), gateWait)
+	ctx, cancel := r.deadline.Context()
 	enterRun := r.start(ctx, gateEnters()[0])
 
 	r.waitBlocked("the enter to wait")
@@ -346,7 +331,7 @@ func TestEnterCanceledInFlight(t *testing.T) {
 	// probe takes the gate only, because the write in flight holds the
 	// database write lock. The time limit keeps a failed release from
 	// hanging the test.
-	probeCtx, probeCancel := context.WithTimeout(t.Context(), gateWait)
+	probeCtx, probeCancel := r.deadline.Context()
 	defer probeCancel()
 
 	probe, err := r.s.holdWrite(probeCtx)

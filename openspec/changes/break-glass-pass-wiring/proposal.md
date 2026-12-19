@@ -4,15 +4,15 @@ version: 6
 
 ## Why
 
-**Persona: site administrator.** A site administrator needs to let one named person write state when a gate is in error, with a record of who did it and why. The pkg/gate decision layer holds the pass logic. The pack shows no store, no audit writer, no grant check point, no route field and no proof kind for it. No ADR in the pack decides these shapes, so each one is an open question for the owner.
+**Persona: site administrator.** A site administrator needs to let one named person write state when a gate is in error, with a record of who did it and why. The pkg/gate decision layer holds the pass logic. Main has no store, no audit writer, no grant check point, no route field and no proof kind for it. Owner ADR 373 decision 3 and ADR 230 decisions 2, 3 and 5 decide these shapes (updated 2026-12-19).
 
 The user path this change must make work:
 
-1. **API.** The administrator proves fresh authentication and asks for a break-glass pass for one unit with a reason. The server returns a pass that works once, for 15 minutes.
-2. **API.** The developer sends the pass on the Pulumi update-create request or on the TFE state-version request.
+1. **API.** The person whose write a gate in error refused proves fresh authentication and asks for a break-glass pass with `POST /api/dustpan/v1/namespaces/{namespace}/decision-records/{id}/break-glass` and a reason (ADR 230 decision 3). The server returns a pass that works once, for 15 minutes, for that person, unit and operation kind (ADR 224 decision 13).
+2. **CLI.** The person sends the ID of the pass in the header X-Dustpan-Break-Glass-Pass on the next write. OpenTofu sends it with the `headers` setting of its HTTP backend.
 3. **API.** The administrator reads the audit entry of the issue and of the use of the pass.
 4. **Docs page.** A docs page explains the pass, the 15-minute limit, the single use and the audit entry.
-5. **E2e.** BLOCKED by the owner decision on the route field and the proof kind: the e2e step against the real Pulumi CLI and OpenTofu cannot name its route field yet.
+5. **E2e.** The e2e step drives the real OpenTofu CLI through the HTTP backend: a gate in error refuses the write, the person gets a pass, and the write with the pass goes through once.
 
 Errors the person may hit, and the one command that helps:
 
@@ -30,11 +30,12 @@ Evidence for the claims above:
 
 ## What Changes
 
-- After the owner decides: add the store of the pass and its baseline place.
-- After the owner decides: write the audit entry of the issue and of the use of a pass.
-- After the owner decides: check a grant where a pass is issued.
-- After the owner decides: add the route field on the Pulumi update-create route and the TFE state-version routes.
-- After the owner decides: add the fresh-authentication proof kind.
+- Add the table of the passes to the baseline of each dialect (ADR 373 decision 3). A backup leaves it out and a restore empties it.
+- Write the audit entry of the kind `override` of the issue and of the use of a pass, each in the transaction of its row (ADR 230 decision 5, ADR 373 decision 3).
+- Check the grant `namespace:break-gate-error` where a pass is issued (ADR 230 decision 2). The action is in no built-in role.
+- Read the header X-Dustpan-Break-Glass-Pass on the state write routes that a gate checks (ADR 373 decision 3).
+- Ask for a fresh authentication of ADR 227 decision 1 at the issue (ADR 373 decision 3).
+- The decision record of a write that a pass lets through names the pass. A refused attempt names no pass.
 
 Out of scope:
 
