@@ -1201,10 +1201,9 @@ func (s *Service) backup(ctx context.Context, run backupRun) error {
 		return keyErr
 	}
 
-	ordered, err := orderBlobs(exported.sum.Blobs)
+	ordered, err := s.orderExportedBlobs(ctx, id, exported.sum.Blobs)
 	if err != nil {
-		return fmt.Errorf("backup %s: the data names one blob key with different bytes: "+
-			"delete the row that names it: %w", id, err)
+		return err
 	}
 
 	copied, damaged, err := s.copyBlobs(ctx, ordered, run.policy, exported.sum.RegistryFiles)
@@ -1237,6 +1236,22 @@ func (s *Service) backup(ctx context.Context, run backupRun) error {
 		sha:       exported.sha,
 		prefix:    run.prefix,
 	})
+}
+
+// orderExportedBlobs orders the blob references of the export of backup id
+// with orderBlobs. A key that two references name with different bytes stops
+// the backup before the first copy, with a warning in the log.
+func (s *Service) orderExportedBlobs(ctx context.Context, id ID, refs []BlobRef) ([]BlobRef, error) {
+	ordered, err := orderBlobs(refs)
+	if err != nil {
+		s.logger.WarnContext(ctx, "backup refused: the data names one blob key with different bytes",
+			slog.String("backup", id.String()), slog.String("error", err.Error()))
+
+		return nil, fmt.Errorf("backup %s: the data names one blob key with different bytes: "+
+			"delete the row that names it: %w", id, err)
+	}
+
+	return ordered, nil
 }
 
 // copyBlobs copies each blob of ordered with copyBlob, in order, and returns
@@ -1324,6 +1339,11 @@ func damagedOf(
 // sealed bytes of a sealed blob. The entry must name the key of ref.
 func recordCopy(ref *BlobRef, copied ManifestBlob) error {
 	sum, err := hex.DecodeString(copied.MD5)
+
+	// Defense in depth: the copy builds the entry from the key of ref and
+	// from the MD5 of the bytes that it stored. This check stays so that a
+	// new copy path cannot write a reference with another key or an MD5 of
+	// another length into the blob list of the manifest.
 	if err != nil || len(sum) != len(ref.MD5) || copied.Key != ref.Key {
 		return fmt.Errorf("%w: the copy of blob %q has an entry that is not valid", ErrCorrupt, truncateKey(ref.Key))
 	}
