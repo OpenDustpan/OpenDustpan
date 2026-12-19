@@ -95,6 +95,7 @@ func runIPAllowlistOnStore(t *testing.T, cli, tofu e2e.Install, store e2e.Store)
 	checkIPAllowlistLeavesOpenAlone(ctx, t, env)
 	checkIPAllowlistListsLeaveOut(ctx, t, env)
 	checkIPAllowlistDelete(ctx, t, env)
+	checkNamespaceListWithCLIs(ctx, t, env, tofu)
 	checkIPAllowlistInstallationList(ctx, t, env, tofu)
 }
 
@@ -566,6 +567,78 @@ func checkIPAllowlistDelete(ctx context.Context, t *testing.T, env *e2e.Env) {
 		method: http.MethodGet, path: "/api/dustpan/v1/namespaces/locked/override-switches", body: "",
 		want: http.StatusOK,
 	})
+}
+
+// checkNamespaceListWithCLIs proves the list of a namespace with the real
+// Pulumi CLI and OpenTofu. The setting ipAllowlist.enabled alone turns the
+// lists on: the server has no lock. The site administrator sets the list of
+// the namespace of the CLIs through the view to ipAllowlistSource only. Both
+// CLIs then fail from the default address, and the units route answers 200
+// from the source and 403 access.ip-not-allowed from the default address.
+// The delete of the list from the source lets both CLIs run again.
+func checkNamespaceListWithCLIs(ctx context.Context, t *testing.T, env *e2e.Env, tofu e2e.Install) {
+	t.Helper()
+
+	view := "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/settings/ip-allowlist"
+	unitsPath := "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/units"
+
+	if runs := runCLIsInNamespace(ctx, t, env, tofu, "ipallow-before"); !runs.pulumi || !runs.tofu {
+		t.Fatalf("CLIs before the namespace list: %+v, want both to pass", runs)
+	}
+
+	patchLocked(ctx, t, env, lockedPatch{
+		route: view, source: "", body: `{"ipAllowlist.namespace":"` + ipAllowlistSource + `/32"}`,
+	})
+
+	if runs := runCLIsInNamespace(ctx, t, env, tofu, "ipallow-outside"); runs.pulumi || runs.tofu {
+		t.Fatalf("CLIs outside the namespace list: %+v, want both to fail", runs)
+	}
+
+	status, body, err := env.ServerAPIStatusFrom(ctx, ipAllowlistSource, env.TokenA(), http.MethodGet, unitsPath, "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("the units route from %s answers %d, %v: %s, want 200", ipAllowlistSource, status, err, body)
+	}
+
+	status, body, err = env.ServerAPIStatus(ctx, http.MethodGet, unitsPath, "")
+	if err != nil || status != http.StatusForbidden || !strings.Contains(body, `"errorCode":"access.ip-not-allowed"`) {
+		t.Fatalf("the units route from the default address answers %d, %v: %s, want 403 access.ip-not-allowed",
+			status, err, body)
+	}
+
+	patchLocked(
+		ctx,
+		t,
+		env,
+		lockedPatch{route: view, source: ipAllowlistSource, body: `{"ipAllowlist.namespace":null}`},
+	)
+
+	if runs := runCLIsInNamespace(ctx, t, env, tofu, "ipallow-after"); !runs.pulumi || !runs.tofu {
+		t.Fatalf("CLIs after the delete of the namespace list: %+v, want both to pass", runs)
+	}
+}
+
+// runCLIsInNamespace runs the Pulumi CLI and OpenTofu with an access token
+// from the default address on the namespace of the CLIs, and answers whether
+// each one passed. The Pulumi CLI makes the stack named stack in the
+// namespace: a list of all the stacks would pass, because a list leaves out
+// a namespace that refuses the address.
+func runCLIsInNamespace(ctx context.Context, t *testing.T, env *e2e.Env, tofu e2e.Install, stack string) cliRuns {
+	t.Helper()
+
+	qualified := e2e.Namespace + "/" + e2e.Project + "/" + stack
+
+	pulumiRun, err := env.Run(ctx, []string{"PULUMI_ACCESS_TOKEN=" + env.TokenA()},
+		"stack", "init", qualified, "--no-select")
+	if err != nil {
+		t.Fatalf("pulumi stack init %s: %v", qualified, err)
+	}
+
+	tofuRun, err := env.RunTofuWithToken(ctx, t, tofu, env.TokenA(), "init", "-input=false", "-no-color")
+	if err != nil {
+		t.Fatalf("tofu init: %v", err)
+	}
+
+	return cliRuns{pulumi: pulumiRun.ExitCode == 0, tofu: tofuRun.ExitCode == 0}
 }
 
 // checkIPAllowlistInstallationList proves the installation list with the real
