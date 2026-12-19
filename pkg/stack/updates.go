@@ -947,18 +947,13 @@ func (s *Updates) Import(ctx context.Context, ref Ref, subject string, in Checkp
 // audit.ErrInvalidEntry before any update exists. A restore that ends failed
 // writes no entry.
 func (s *Updates) Restore(ctx context.Context, ref Ref, version int64, subject string, e audit.Entry) (Update, error) {
-	st, err := s.stacks.GetStack(ctx, ref)
-	if err != nil {
-		return Update{}, fmt.Errorf("restore %s: %w", ref, err)
-	}
-
-	if entryErr := checkRestoreTemplate(e, st, s.clock()); entryErr != nil {
-		return Update{}, fmt.Errorf("restore %s: %w", ref, entryErr)
-	}
-
-	in, err := s.restoreInput(ctx, ref, version)
+	in, stackID, err := s.restoreInput(ctx, ref, version)
 	if err != nil {
 		return Update{}, err
+	}
+
+	if entryErr := checkRestoreTemplate(e, ref.Namespace, stackID, s.clock()); entryErr != nil {
+		return Update{}, fmt.Errorf("restore %s: %w", ref, entryErr)
 	}
 
 	u, err := s.Create(
@@ -989,7 +984,7 @@ func (s *Updates) Restore(ctx context.Context, ref Ref, version int64, subject s
 	}
 
 	return s.completeAudited(closing, ref, u.ID, started.Token, func(done Update) audit.Entry {
-		return restoreEntry(e, st, done)
+		return restoreEntry(e, stackID, done)
 	})
 }
 
@@ -1805,20 +1800,20 @@ func (s *Updates) validate(in CheckpointInput) error {
 // has no checkpoint, before any update exists. A sequenced save keeps the
 // versioned bytes the CLI sent, so the copy holds the inner deployment they
 // wrap, as a new unsequenced save.
-func (s *Updates) restoreInput(ctx context.Context, ref Ref, version int64) (CheckpointInput, error) {
+func (s *Updates) restoreInput(ctx context.Context, ref Ref, version int64) (CheckpointInput, ID, error) {
 	src, err := s.checkpoints.CheckpointByVersion(ctx, ref, version)
 	if err != nil {
-		return CheckpointInput{}, fmt.Errorf("restore %s version %d: %w", ref, version, err)
+		return CheckpointInput{}, "", fmt.Errorf("restore %s version %d: %w", ref, version, err)
 	}
 
 	bl, err := s.blobs.scope(src.NamespaceID, src.StackID)
 	if err != nil {
-		return CheckpointInput{}, fmt.Errorf("restore %s version %d: %w", ref, version, err)
+		return CheckpointInput{}, "", fmt.Errorf("restore %s version %d: %w", ref, version, err)
 	}
 
 	resolved, err := s.resolveCheckpoint(ctx, bl, src)
 	if err != nil {
-		return CheckpointInput{}, fmt.Errorf("restore %s version %d: %w", ref, version, err)
+		return CheckpointInput{}, "", fmt.Errorf("restore %s version %d: %w", ref, version, err)
 	}
 
 	inner := innerDeployment(resolved)
@@ -1831,7 +1826,7 @@ func (s *Updates) restoreInput(ctx context.Context, ref Ref, version int64) (Che
 		Invalid:       inner.Invalid,
 	}
 
-	return in, s.validate(in)
+	return in, src.StackID, s.validate(in)
 }
 
 // transition applies change to the stored update and saves the result. The

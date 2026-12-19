@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // The keys of the changes that the audit entry of a restore holds.
@@ -23,9 +24,9 @@ const (
 )
 
 // checkRestoreTemplate returns audit.ErrInvalidEntry when the template e of the
-// audit entry of a restore of the stack st is not an entry of the kind change
-// with the outcome success in the namespace of st, or names another unit ID
-// than st. The check runs before the
+// audit entry of a restore of the stack with the ID stackID in the namespace
+// ns is not an entry of the kind change with the outcome success in ns, or
+// names another unit ID than stackID. The check runs before the
 // restore makes an update, so a bad entry writes nothing. It refuses a
 // template, it never changes one.
 //
@@ -33,13 +34,13 @@ const (
 // again in the transaction of the end of the update. This check stays so that
 // a new caller of the service cannot start a restore whose entry the store
 // will refuse, and it does not rely on the store.
-func checkRestoreTemplate(e audit.Entry, st Stack, now time.Time) error {
-	if e.Namespace != st.Ref.Namespace {
+func checkRestoreTemplate(e audit.Entry, ns namespace.Name, stackID ID, now time.Time) error {
+	if e.Namespace != ns {
 		return fmt.Errorf("%w: the entry of a restore names namespace %q, the stack is in %q",
-			audit.ErrInvalidEntry, e.Namespace, st.Ref.Namespace)
+			audit.ErrInvalidEntry, e.Namespace, ns)
 	}
 
-	if e.ObjectID != "" && e.ObjectID != st.ID.String() {
+	if e.ObjectID != "" && e.ObjectID != stackID.String() {
 		return fmt.Errorf("%w: the entry of a restore names another unit", audit.ErrInvalidEntry)
 	}
 
@@ -58,18 +59,19 @@ func checkRestoreTemplate(e audit.Entry, st Stack, now time.Time) error {
 	return nil
 }
 
-// restoreEntry returns the audit entry of the ended restore u of the stack st,
+// restoreEntry returns the audit entry of the ended restore u of the stack with
+// the ID stackID,
 // from the template e that the caller filled with the facts of the request.
 // The entry holds the end time of u, the stack ID, the new version as its
 // version, and one change each for the version that the restore copied, the
 // new version and the update. The changes of e come first: the caller can add
 // the decision record of the state.write gates there.
-func restoreEntry(e audit.Entry, st Stack, u Update) audit.Entry {
+func restoreEntry(e audit.Entry, stackID ID, u Update) audit.Entry {
 	version := strconv.FormatInt(u.Version, 10)
 
 	out := e
 	out.At = u.EndedAt
-	out.ObjectID = st.ID.String()
+	out.ObjectID = stackID.String()
 	out.Version = version
 	out.Changes = append(slices.Clone(e.Changes),
 		audit.Change{
