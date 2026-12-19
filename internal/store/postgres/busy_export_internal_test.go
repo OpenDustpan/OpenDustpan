@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"opendustpan.org/opendustpan/internal/stucktest"
 )
 
 // SetStateLockWaitForTest sets the bound of the wait of an enter of
@@ -61,7 +63,7 @@ func HoldCheckedWriteForTest(t *testing.T, s *Store) func() {
 func CancelLockWaiterForTest(t *testing.T, s *Store) func() {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(t.Context(), lockWaitLimit)
+	ctx, cancel := stucktest.Start(t).Context()
 	done := make(chan error, 1)
 
 	go func() {

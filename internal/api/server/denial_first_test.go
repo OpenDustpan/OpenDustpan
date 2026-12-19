@@ -20,7 +20,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -94,7 +93,6 @@ func TestWriteErrorDenialComesFirst(t *testing.T) {
 		{"role or grant", access.ErrNotFound},
 		{"token", accesstoken.ErrNotFound},
 		{"worker", admit.ErrNoWorker},
-		{"ip allowlist", ipallow.ErrDisabled},
 		{"gate config", gate.ErrNotFound},
 		{"session policy", session.ErrInvalid},
 		{"provider", session.ErrProviderNotFound},

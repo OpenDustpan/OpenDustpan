@@ -60,6 +60,12 @@ type DecoratorConfig struct {
 	Expirer Expirer
 	// Audit appends the sign-in entry of each use. Required.
 	Audit audit.ServerStore
+	// ExpiryPrincipal is the housekeeping principal that ends a record at its
+	// first use after the expiry. Required: no expiry runs without a principal
+	// that holds a stored grant. Audit takes the entry of its denial.
+	ExpiryPrincipal identity.Principal
+	// ExpiryAuthorizer decides the stored grants of ExpiryPrincipal. Required.
+	ExpiryAuthorizer identity.Authorizer
 	// Now returns the current time. Nil means time.Now.
 	Now func() time.Time
 	// Logger takes a warning for each record that a use after the expiry
@@ -85,6 +91,7 @@ type Decorator struct {
 	request    RequestOf
 	expirer    Expirer
 	audit      audit.ServerStore
+	expiry     housekeeper
 	now        func() time.Time
 	logger     *slog.Logger
 }
@@ -107,6 +114,11 @@ func NewDecorator(cfg DecoratorConfig) (*Decorator, error) {
 		return nil, fmt.Errorf("%w: audit store", ErrMissingDependency)
 	}
 
+	expiry := housekeeper{principal: cfg.ExpiryPrincipal, authorizer: cfg.ExpiryAuthorizer, audit: cfg.Audit}
+	if err := expiry.check(); err != nil {
+		return nil, err
+	}
+
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
@@ -124,7 +136,7 @@ func NewDecorator(cfg DecoratorConfig) (*Decorator, error) {
 
 	return &Decorator{
 		next: cfg.Next, records: cfg.Records, principals: cfg.Principals, request: request,
-		expirer: cfg.Expirer, audit: cfg.Audit, now: now, logger: logger,
+		expirer: cfg.Expirer, audit: cfg.Audit, expiry: expiry, now: now, logger: logger,
 	}, nil
 }
 
@@ -288,35 +300,18 @@ func (d *Decorator) ownsRecord(ctx context.Context, subject string, rec TempAdmi
 func (d *Decorator) expire(ctx context.Context, rec TempAdmin) error {
 	now := d.Now()
 	req := d.request(ctx)
+	refused := fmt.Errorf("%w: %w", identity.ErrUnauthenticated, ErrExpired)
 
-	err := d.expirer.ExpireTempAdmin(ctx, rec.PrincipalID, expireEntry(audit.Entry{
-		FenceVersion:  0,
-		At:            time.Time{},
-		Namespace:     "",
-		Subject:       SweepSubject,
-		IDPSubject:    "",
-		TokenID:       "",
-		Action:        "",
-		Object:        "",
-		Version:       "",
-		ValuePath:     "",
-		ValueCount:    nil,
-		Changes:       nil,
-		SourceIP:      req.SourceIP,
-		UserAgent:     "",
-		Channel:       audit.ChannelAPI,
-		Kind:          "",
-		Outcome:       "",
-		RequestID:     req.RequestID,
-		ObjectID:      "",
-		PrevHash:      "",
-		Hash:          "",
-		Sequence:      0,
-		Reason:        "",
-		PrincipalKind: "",
-		JobID:         "",
-		Origin:        nil,
-	}, now, Ref(rec.PrincipalID)))
+	// The use is refused in each case. A denial of the housekeeping principal
+	// keeps the record as it is, writes the denied entry, and the next use or
+	// sweep tries again.
+	if err := d.expiry.authorize(ctx, now, Ref(rec.PrincipalID), req); err != nil {
+		d.logger.WarnContext(ctx, "temporary administrator expiry denied", slog.String("principal", rec.PrincipalID))
+
+		return refused
+	}
+
+	err := d.expirer.ExpireTempAdmin(ctx, rec.PrincipalID, expireEntry(d.expiry.entry(req), now, Ref(rec.PrincipalID)))
 
 	switch {
 	case err == nil:
@@ -326,7 +321,7 @@ func (d *Decorator) expire(ctx context.Context, rec TempAdmin) error {
 		d.logger.WarnContext(ctx, "temporary administrator expiry failed", slog.String("principal", rec.PrincipalID))
 	}
 
-	return fmt.Errorf("%w: %w", identity.ErrUnauthenticated, ErrExpired)
+	return refused
 }
 
 // appendSignIn writes the sign-in entry of one request of a temporary
