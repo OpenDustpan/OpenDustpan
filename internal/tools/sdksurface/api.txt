@@ -2646,7 +2646,7 @@ func (*pkg/gate.ConfigService).Gates(ctx context.Context, scope pkg/gate.Scope) 
 func (*pkg/gate.ConfigService).PutAccessLimit(ctx context.Context, l pkg/gate.AccessLimit, prev int64, e pkg/audit.Entry) (pkg/gate.AccessLimit, error)
 func (*pkg/gate.ConfigService).PutApprovalDefault(ctx context.Context, d pkg/gate.ApprovalDefault, prev int64, e pkg/audit.Entry) (pkg/gate.ApprovalDefault, error)
 func (*pkg/gate.ConfigService).PutApprovalRule(ctx context.Context, r pkg/gate.ApprovalRule, prev int64, e pkg/audit.Entry) (pkg/gate.ApprovalRule, error)
-func (*pkg/gate.ConfigService).PutGate(ctx context.Context, g pkg/gate.Gate, prev int64, reason string, heldLocks []string, e pkg/audit.Entry) (pkg/gate.Gate, error)
+func (*pkg/gate.ConfigService).PutGate(ctx context.Context, g pkg/gate.Gate, prev int64, reason string, e pkg/audit.Entry) (pkg/gate.Gate, error)
 func (*pkg/gate.FreshAuth).UnmarshalJSON(data []byte) error
 func (*pkg/gate.PolicyID).UnmarshalText(text []byte) error
 func (*pkg/gate.RecordID).UnmarshalText(text []byte) error
@@ -4350,6 +4350,7 @@ func pkg/gate.DecisionPoints() []pkg/gate.DecisionPoint
 func pkg/gate.DefaultRequirement() pkg/gate.RequirementName
 func pkg/gate.DefaultRequirements(defaults []pkg/gate.ApprovalDefault) ([]pkg/gate.Requirement, error)
 func pkg/gate.GroupsOf(point pkg/gate.DecisionPoint) []pkg/gate.Group
+func pkg/gate.HeldLockChanges(id pkg/gate.ID, locks []string) []pkg/audit.Change
 func pkg/gate.InstallationScope() pkg/gate.Scope
 func pkg/gate.LimitedAuthorizer(inner pkg/identity.Authorizer, svc *pkg/gate.Service) pkg/identity.Authorizer
 func pkg/gate.NamespaceScope(ns pkg/namespace.Name) pkg/gate.Scope
