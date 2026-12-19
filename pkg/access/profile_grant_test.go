@@ -350,6 +350,29 @@ func TestProfileGrantNamespaceAdmin(t *testing.T) {
 	}
 }
 
+// TestProfileGrantNeedsManageAccess proves that the grant check on a
+// profile or a folder is namespace:manage-access and not a data action: a
+// maintainer of the namespace holds each action of viewer, so only the
+// manage-access check refuses its grant of viewer.
+func TestProfileGrantNeedsManageAccess(t *testing.T) {
+	t.Parallel()
+
+	f := newProfileFixture(t)
+	maintainer := f.person(t, "maintainer")
+	f.person(t, "grantee")
+
+	f.grant(t, prn("maintainer"), access.RoleMaintainer, identity.NamespaceObject("acme"))
+
+	for _, obj := range []identity.Object{f.aws, f.payments} {
+		_, err := f.svc.Grant(t.Context(), testEntry(), maintainer, access.GrantInput{
+			ExpiresAt: nil, Object: obj, Role: access.RoleViewer, Subject: prn("grantee"),
+		})
+		if !errors.Is(err, identity.ErrDenied) {
+			t.Errorf("grant by a maintainer on %q = %v, want ErrDenied", obj.String(), err)
+		}
+	}
+}
+
 // TestProfileGrantListObjects proves that a grant on a profile or a folder
 // gives no list scope: a scope holds no set of profiles.
 func TestProfileGrantListObjects(t *testing.T) {
