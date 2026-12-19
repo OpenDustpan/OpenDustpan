@@ -72,6 +72,18 @@ func testToolLockUnderManualLock(t *testing.T, s Store) {
 
 		f.forceRemove(t, target)
 	}
+
+	// A tool lock with no ID does not match the empty lock ID of a workspace
+	// with no tool lock: it is a new lock too.
+	f.lock(t, manuallock.UnitTarget(f.web), alice, testReason)
+
+	w := f.workspaceOf(t, s)
+	w.Revision++
+	w.Lock = toolLock("")
+
+	if err := s.SaveWorkspace(t.Context(), w, f.ns.Fence()); !errors.Is(err, manuallock.ErrLocked) {
+		t.Fatalf("tool lock with no ID under a unit lock = %v, want manuallock.ErrLocked", err)
+	}
 }
 
 // testToolLockPhasePass proves that a phase that started before the manual lock
