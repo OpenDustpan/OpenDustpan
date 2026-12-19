@@ -399,7 +399,7 @@ func (h *Handler) recordFireRefusal(r *http.Request, p identity.Principal, obj i
 	})
 }
 
-// recordSaveRefusal records a binding or limit refusal. Only a limit
+// recordSaveRefusal records a binding, pool or limit refusal. Only a limit
 // refusal includes the effective value. A binding refusal never names
 // the selected principal.
 func (h *Handler) recordSaveRefusal(r *http.Request, p identity.Principal, obj identity.Object, err error) {
@@ -416,6 +416,16 @@ func (h *Handler) recordSaveRefusal(r *http.Request, p identity.Principal, obj i
 				Window:       0,
 			},
 		)
+		return
+	}
+	if errors.Is(err, runner.ErrPoolRequired) && !errors.Is(err, identity.ErrDenied) {
+		h.guard.Record(r.Context(), r, p, refusal.Denial{
+			Action:       trigger.SettingsAction,
+			Object:       obj,
+			Reason:       errcode.RunnerPoolRequired,
+			ReasonWithin: nil,
+			Window:       0,
+		})
 		return
 	}
 	limitErr, ok := errors.AsType[*trigger.LimitError](err)

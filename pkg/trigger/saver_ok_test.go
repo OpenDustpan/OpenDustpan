@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/testutil/schedulepools"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
@@ -37,7 +38,7 @@ func TestSaverOKFollowsTheSourceRead(t *testing.T) {
 			}
 
 			m, err := trigger.NewManager(trigger.ManagerConfig{
-				Pools:   nil,
+				Pools:   schedulepools.New(),
 				Records: nil, Tokens: nil,
 				Store:      newStore(),
 				Dispatcher: newDispatcher(),

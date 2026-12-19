@@ -175,6 +175,7 @@ func runTriggersOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	})
 	fx.webID = unitIDOf(ctx, t, env, fx.admin.token.Secret, "web")
 	fx.dbID = unitIDOf(ctx, t, env, fx.admin.token.Secret, "db")
+	fx.refusesASaveWithoutAPool(ctx, t)
 
 	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
 		UserAgent: triggersAgent,
@@ -410,18 +411,34 @@ func (fx *triggersFixture) refusesALoop(ctx context.Context, t *testing.T) {
 	})
 }
 
-func (fx *triggersFixture) checkPoolDenial(ctx context.Context, t *testing.T) {
+// checkPoolDenial checks that the audit log holds a denied entry of action
+// with the code of the pool refusal. what names the request for the message.
+func (fx *triggersFixture) checkPoolDenial(ctx context.Context, t *testing.T, action, what string) {
 	t.Helper()
 	entries := readAuditEntries(ctx, t, fx.env, refusalNamespace)
 
 	for i := range entries {
 		entry := &entries[i]
-		if entry.Outcome == "denied" && entry.Action == "unit:run-plan" &&
+		if entry.Outcome == "denied" && entry.Action == action &&
 			strings.HasPrefix(entry.Reason, "runner.pool-required on POST ") {
 			return
 		}
 	}
-	t.Fatal("missing audit denial for a trigger fired without a jobs pool")
+	t.Fatalf("missing audit denial for %s without a jobs pool", what)
+}
+
+// refusesASaveWithoutAPool saves a trigger in a namespace with no runner pool
+// for jobs, reads the 409 and its audit entry.
+func (fx *triggersFixture) refusesASaveWithoutAPool(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "save a trigger without a jobs pool", Method: http.MethodPost, Path: fx.triggers(fx.webID),
+		Body: `{"kind":"follows","source":{"id":"` + fx.dbID + `"}}`, Want: http.StatusConflict,
+		Check: inDoc(`"errorCode":"runner.pool-required"`, `"feature":"run-triggers"`, `"purpose":"jobs"`),
+	})
+	fx.checkPoolDenial(ctx, t, "unit:manage", "a trigger saved")
 }
 
 func (fx *triggersFixture) createJobsPool(ctx context.Context, t *testing.T) {
@@ -465,7 +482,7 @@ func (fx *triggersFixture) firesATrigger(ctx context.Context, t *testing.T, firs
 		Method: http.MethodPost, Path: fire, Body: body, Want: http.StatusConflict,
 		Check: inDoc(`"errorCode":"runner.pool-required"`, `"feature":"run-triggers"`, `"purpose":"jobs"`),
 	})
-	fx.checkPoolDenial(ctx, t)
+	fx.checkPoolDenial(ctx, t, "unit:run-plan", "a trigger fired")
 	fx.createJobsPool(ctx, t)
 
 	// The extra action of a location is outside the actions of a role today, so

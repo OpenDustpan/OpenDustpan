@@ -7,6 +7,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/internal/testutil/schedulepools"
 	"opendustpan.org/opendustpan/internal/triggersvc"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -52,9 +53,11 @@ func (p *followsPlan) manager(t *testing.T, auth identity.Authorizer, check trig
 	default:
 		t.Fatal("missing trigger limits")
 	}
+	pools := schedulepools.New()
+	pools.Rows[0].Namespace = p.row.Unit.Namespace
 	m, err := trigger.NewManager(
 		trigger.ManagerConfig{
-			Pools:   nil,
+			Pools:   pools,
 			Records: p, Tokens: svc,
 			Fences:     p,
 			Dispatcher: p.dispatch,
