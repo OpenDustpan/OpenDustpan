@@ -176,7 +176,7 @@ func invalidListError(err error, keyErr *setting.KeyError) error {
 	var reason string
 
 	switch {
-	case keyErr != nil && keyErr.Key == ipallow.SettingInstallation && errors.Is(err, setting.ErrInvalidValue):
+	case keyErr != nil && isListKey(keyErr.Key) && errors.Is(err, setting.ErrInvalidValue):
 		reason = keyErr.Reason
 	case errors.Is(err, ipallow.ErrInvalidList):
 		reason = err.Error()
@@ -188,6 +188,11 @@ func invalidListError(err error, keyErr *setting.KeyError) error {
 		status: http.StatusBadRequest, code: errcode.IPAllowlistInvalidCIDR, args: nil,
 		message: "the IP allowlist is not valid: " + reason,
 	}
+}
+
+// isListKey reports whether key holds an IP allowlist.
+func isListKey(key string) bool {
+	return key == ipallow.SettingInstallation || key == ipallow.SettingNamespace
 }
 
 // settingsOf converts a resource to its wire form.
@@ -352,7 +357,7 @@ func manageAction(obj identity.Object) identity.Action {
 // getSettings serves GET /api/dustpan/v1/settings and the namespace form. It
 // answers 200 with each declared setting of the scope and the revision, which
 // is also the ETag.
-func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object) {
+func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
 
 	if h.settings == nil {
@@ -370,7 +375,7 @@ func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request, _ identity
 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("ETag", settingsETag(res.Revision))
-	h.writeJSON(ctx, w, http.StatusOK, h.scopeSettings(obj, res))
+	h.writeJSON(ctx, w, http.StatusOK, h.scopeSettings(obj, h.readableSettings(ctx, p, obj, res)))
 }
 
 // patchSettings serves PATCH /api/dustpan/v1/settings and the namespace form.
@@ -397,7 +402,9 @@ func (h *Handler) patchSettings(w http.ResponseWriter, r *http.Request, p identi
 	}
 
 	h.keyed(w, r, p, keyedCall{
-		build:    func(result any) (idempotency.Answer, error) { return h.settingsAnswer(obj, result) },
+		build: func(result any) (idempotency.Answer, error) {
+			return h.settingsAnswer(ctx, p, obj, result)
+		},
 		serve:    func(w http.ResponseWriter, r *http.Request) { h.writeSettingsPatch(w, r, p, obj) },
 		required: true,
 	})
@@ -408,14 +415,17 @@ func (h *Handler) patchSettings(w http.ResponseWriter, r *http.Request, p identi
 var errSettingsResult = errors.New("the settings change passed a result of another type")
 
 // settingsAnswer makes the stored answer of a change from its result. The
-// stored answer and the sent answer are one.
-func (h *Handler) settingsAnswer(obj identity.Object, result any) (idempotency.Answer, error) {
+// stored answer and the sent answer are one. It leaves out each setting that
+// p may not read.
+func (h *Handler) settingsAnswer(
+	ctx context.Context, p identity.Principal, obj identity.Object, result any,
+) (idempotency.Answer, error) {
 	res, ok := result.(setting.Result)
 	if !ok {
 		return idempotency.Answer{}, errSettingsResult
 	}
 
-	answer, err := jsonAnswer(http.StatusOK, 0, h.scopeSettings(obj, res.Resource), "")
+	answer, err := jsonAnswer(http.StatusOK, 0, h.scopeSettings(obj, h.readableSettings(ctx, p, obj, res.Resource)), "")
 	if err != nil {
 		return idempotency.Answer{}, err
 	}
@@ -465,7 +475,7 @@ func (h *Handler) writeSettingsPatch(
 		return
 	}
 
-	answer, err := h.settingsAnswer(obj, res)
+	answer, err := h.settingsAnswer(ctx, p, obj, res)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -475,29 +485,70 @@ func (h *Handler) writeSettingsPatch(
 	writeAnswer(w, answer)
 }
 
-// settingExtraActions maps an installation setting to the action that a change
-// of it needs besides server:manage-settings. The restore access setting
-// widens which restores replace the access tables, so only a holder of the
-// action that guards that replace may change it.
-func settingExtraActions() map[string]identity.Action {
+// settingExtraActions maps a setting of the level to the action that a change
+// of it needs besides the manage-settings action of the scope. The restore
+// access setting widens which restores replace the access tables, so only a
+// holder of the action that guards that replace may change it. The list of a
+// namespace shows and sets the network reach of the namespace, so only a
+// holder of namespace:manage-ip-allowlist may change it.
+func settingExtraActions(level setting.Level) map[string]identity.Action {
+	if level == setting.LevelNamespace {
+		return map[string]identity.Action{
+			ipallow.SettingNamespace: identity.ActionNamespaceManageIPAllowlist,
+		}
+	}
+
 	return map[string]identity.Action{
 		backup.SettingRestoreAccessTables: identity.ActionServerRestoreAccess,
 	}
 }
 
+// readableSettings returns res without each setting whose extra action
+// (settingExtraActions) p does not hold on the object of the scope. The list
+// of a namespace shows the network layout of the operator, so only a holder of
+// namespace:manage-ip-allowlist reads it. Fail closed: with no authorizer, or
+// on any error of the check, the setting is left out.
+func (h *Handler) readableSettings(
+	ctx context.Context, p identity.Principal, obj identity.Object, res setting.Resource,
+) setting.Resource {
+	scope := settingScope(obj)
+	if scope.IsInstallation() {
+		return res
+	}
+
+	extra := settingExtraActions(scope.Level())
+	target := identity.NamespaceObject(scope.Namespace)
+	items := make([]setting.Item, 0, len(res.Items))
+
+	for i := range res.Items {
+		action, ok := extra[res.Items[i].Key]
+		if ok && (h.authz == nil || h.authz.Authorize(ctx, p, action, target) != nil) {
+			continue
+		}
+
+		items = append(items, res.Items[i])
+	}
+
+	return setting.Resource{Items: items, Revision: res.Revision}
+}
+
 // authorizeSettingEdits checks, at the point of use, the extra action of each
-// edit of patch on the installation. The route authorized server:manage-settings
-// already. Defense in depth: this check does not rely on the route row, the
-// fresh-step rule of the settings service or the restore step, and it fails
-// closed when the server has no authorizer. A denied edit changes nothing.
+// edit of patch, on the object of the scope. The route authorized the
+// manage-settings action of the scope already. Defense in depth: this check
+// does not rely on the route row, the fresh-step rule of the settings service
+// or the restore step, and it fails closed when the server has no authorizer.
+// A denied edit changes nothing.
 func (h *Handler) authorizeSettingEdits(
 	ctx context.Context, p identity.Principal, obj identity.Object, patch setting.Patch,
 ) error {
-	if obj.Namespace() != "" {
-		return nil
+	scope := settingScope(obj)
+	target := identity.ServerObject()
+
+	if !scope.IsInstallation() {
+		target = identity.NamespaceObject(scope.Namespace)
 	}
 
-	extra := settingExtraActions()
+	extra := settingExtraActions(scope.Level())
 
 	for _, edit := range patch {
 		action, ok := extra[edit.Key]
@@ -509,7 +560,7 @@ func (h *Handler) authorizeSettingEdits(
 			return identity.ErrDenied
 		}
 
-		if err := h.authz.Authorize(ctx, p, action, identity.ServerObject()); err != nil {
+		if err := h.authz.Authorize(ctx, p, action, target); err != nil {
 			return fmt.Errorf("change setting %s: %w", edit.Key, err)
 		}
 	}
@@ -619,9 +670,17 @@ func (h *Handler) refuseSettings(
 	// refusal of the caller as well.
 	// A change that the server cannot check for a lock-out is refused, and
 	// the refusal is a denial with an entry too.
-	if refused || errors.Is(err, errReauthenticate) || errors.Is(err, errSignInPathUnknown) {
+	// The check of the extra action of a key refuses a caller that the route
+	// let in. Fail closed: the refusal is a denial with an entry.
+	denied := errors.Is(err, identity.ErrDenied)
+
+	if refused || denied || errors.Is(err, errReauthenticate) || errors.Is(err, errSignInPathUnknown) {
 		outcome := audit.OutcomeFailure
 		reason := ""
+
+		if denied {
+			outcome = audit.OutcomeDenied
+		}
 
 		if isSettingsLockout(err) {
 			// The server refused the change on a rule, so the entry says denied

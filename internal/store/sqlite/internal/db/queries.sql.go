@@ -9595,11 +9595,15 @@ func (q *Queries) GetNamespaceID(ctx context.Context, name string) (string, erro
 }
 
 const getNamespaceIPAllowlist = `-- name: GetNamespaceIPAllowlist :one
-SELECT ip_allowlist
-FROM namespaces
-WHERE name = ?
+SELECT CAST(COALESCE(s.value, '') AS TEXT) AS ip_allowlist
+FROM namespaces AS n
+LEFT JOIN settings AS s ON s.scope_id = n.id AND s.key = 'ipAllowlist.namespace'
+WHERE n.name = ?
 `
 
+// Reads the IP allowlist of one namespace from the setting
+// ipAllowlist.namespace of its settings: empty when the namespace has no
+// list. No row means that no namespace has the name.
 func (q *Queries) GetNamespaceIPAllowlist(ctx context.Context, name string) (string, error) {
 	row := q.db.QueryRowContext(ctx, getNamespaceIPAllowlist, name)
 	var ip_allowlist string
@@ -24836,10 +24840,11 @@ func (q *Queries) MoveTriggerNextSlot(ctx context.Context, arg MoveTriggerNextSl
 }
 
 const namespacesWithList = `-- name: NamespacesWithList :many
-SELECT name, ip_allowlist
-FROM namespaces
-WHERE ip_allowlist <> ''
-ORDER BY name
+SELECT n.name, s.value AS ip_allowlist
+FROM settings AS s
+JOIN namespaces AS n ON n.id = s.scope_id
+WHERE s.key = 'ipAllowlist.namespace' AND s.value <> ''
+ORDER BY n.name
 LIMIT ?1
 `
 
@@ -24848,7 +24853,8 @@ type NamespacesWithListRow struct {
 	IpAllowlist string
 }
 
-// Lists the namespaces that have an IP allowlist, with the list, at most lim of them.
+// Lists the namespaces that have an IP allowlist (the setting
+// ipAllowlist.namespace), with the list, at most lim of them.
 func (q *Queries) NamespacesWithList(ctx context.Context, lim int64) ([]NamespacesWithListRow, error) {
 	rows, err := q.db.QueryContext(ctx, namespacesWithList, lim)
 	if err != nil {
@@ -28272,26 +28278,6 @@ func (q *Queries) SetNameLock(ctx context.Context, arg SetNameLockParams) error 
 		arg.Sub,
 	)
 	return err
-}
-
-const setNamespaceIPAllowlist = `-- name: SetNamespaceIPAllowlist :execrows
-UPDATE namespaces
-SET ip_allowlist = ?
-WHERE name = ?
-`
-
-type SetNamespaceIPAllowlistParams struct {
-	IpAllowlist string
-	Name        string
-}
-
-// Replaces the IP allowlist of one namespace (ADR 55, decision 8).
-func (q *Queries) SetNamespaceIPAllowlist(ctx context.Context, arg SetNamespaceIPAllowlistParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, setNamespaceIPAllowlist, arg.IpAllowlist, arg.Name)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
 }
 
 const setNamespaceOutputSharingDefault = `-- name: SetNamespaceOutputSharingDefault :execrows

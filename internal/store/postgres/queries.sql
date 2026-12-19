@@ -46,23 +46,23 @@ SET allow_forced_writes = $1, allow_unlocked_writes = $2
 WHERE name = $3;
 
 -- name: GetNamespaceIPAllowlist :one
-SELECT ip_allowlist
-FROM namespaces
-WHERE name = $1;
+-- Reads the IP allowlist of one namespace from the setting
+-- ipAllowlist.namespace of its settings: empty when the namespace has no
+-- list. No row means that no namespace has the name.
+SELECT COALESCE(s.value, '')::text AS ip_allowlist
+FROM namespaces AS n
+LEFT JOIN settings AS s ON s.scope_id = n.id AND s.key = 'ipAllowlist.namespace'
+WHERE n.name = $1;
 
 -- name: NamespacesWithList :many
--- Lists the namespaces that have an IP allowlist, with the list, at most lim of them.
-SELECT name, ip_allowlist
-FROM namespaces
-WHERE ip_allowlist <> ''
-ORDER BY name
+-- Lists the namespaces that have an IP allowlist (the setting
+-- ipAllowlist.namespace), with the list, at most lim of them.
+SELECT n.name, s.value AS ip_allowlist
+FROM settings AS s
+JOIN namespaces AS n ON n.id = s.scope_id
+WHERE s.key = 'ipAllowlist.namespace' AND s.value <> ''
+ORDER BY n.name
 LIMIT sqlc.arg('lim');
-
--- name: SetNamespaceIPAllowlist :execrows
--- Replaces the IP allowlist of one namespace (ADR 55, decision 8).
-UPDATE namespaces
-SET ip_allowlist = $1
-WHERE name = $2;
 
 -- name: GetNamespaceOutputSharingDefault :one
 SELECT output_sharing_default

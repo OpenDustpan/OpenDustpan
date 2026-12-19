@@ -53,7 +53,7 @@ func (s *Store) HideReplayNamespace(t *testing.T, area backup.StagingArea) {
 	// to the same row that the foreign key references.
 	_, execErr := conn.ExecContext(t.Context(), `ALTER TABLE namespaces RENAME TO notice_owners;
  CREATE VIEW namespaces AS SELECT name, primary_installation, failover_version, created_at_ms,
- allow_forced_writes, allow_unlocked_writes, id, ip_allowlist, output_sharing_default, source_filter
+ allow_forced_writes, allow_unlocked_writes, id, output_sharing_default, source_filter
  FROM notice_owners WHERE name <> 'renamed'
  OR NOT EXISTS (SELECT 1 FROM principals WHERE disabled_at_ms IS NOT NULL);
  CREATE TRIGGER fence_owners INSTEAD OF UPDATE OF failover_version ON namespaces

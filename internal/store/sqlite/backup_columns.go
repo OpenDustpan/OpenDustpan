@@ -94,7 +94,6 @@ func sqliteBackupTables() []sqliteBackupTable {
 				backupColCreatedAtMs,
 				"allow_forced_writes",
 				"allow_unlocked_writes",
-				"ip_allowlist",
 				"id",
 				"output_sharing_default",
 				"source_filter",

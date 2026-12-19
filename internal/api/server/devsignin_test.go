@@ -189,7 +189,6 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 		Access:             d.accessFor(t, parts),
 		Tokens:             d.tokens,
 		Audit:              d.st,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      d.policies,
 		SessionKeys:        nil,

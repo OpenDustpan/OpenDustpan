@@ -46,7 +46,7 @@ func (s *Store) HideReplayNamespace(t *testing.T, area backup.StagingArea) {
 	ns := stagingTable(schema, "namespaces")
 	query := "ALTER TABLE " + ns + " RENAME TO notice_owners; CREATE VIEW " + ns +
 		" AS SELECT name, primary_installation, failover_version, created_at_ms, " +
-		"allow_forced_writes, allow_unlocked_writes, id, ip_allowlist, output_sharing_default, " +
+		"allow_forced_writes, allow_unlocked_writes, id, output_sharing_default, " +
 		"source_filter FROM " + stagingTable(schema, "notice_owners") +
 		" WHERE name <> 'renamed' OR NOT EXISTS (SELECT 1 FROM " + stagingTable(schema, "principals") +
 		" WHERE disabled_at_ms IS NOT NULL)"

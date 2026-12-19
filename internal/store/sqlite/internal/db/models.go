@@ -889,7 +889,6 @@ type Namespace struct {
 	CreatedAtMs          int64
 	AllowForcedWrites    bool
 	AllowUnlockedWrites  bool
-	IpAllowlist          string
 	ID                   string
 	OutputSharingDefault string
 	SourceFilter         string
