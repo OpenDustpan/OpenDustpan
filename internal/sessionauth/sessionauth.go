@@ -202,7 +202,8 @@ func (c *Checker) Now() time.Time {
 //   - The Sec-Fetch-Site header, when present, must not be cross-site.
 //
 // A request with neither header comes from a client that is not a browser,
-// for example curl, and passes when its media type is JSON.
+// for example curl, and passes when its media type is JSON. A nil Checker
+// refuses every request: SignInFromOrigin refuses it.
 func (c *Checker) SignInFromBody(r *http.Request) bool {
 	mediaType, _, err := mime.ParseMediaType(apidesc.Header(r, "Content-Type"))
 	if err != nil || mediaType != jsonMediaType {
@@ -220,7 +221,14 @@ func (c *Checker) SignInFromBody(r *http.Request) bool {
 //   - The Origin header, when present, must be an allowed origin. "null" is
 //     not one.
 //   - The Sec-Fetch-Site header, when present, must not be cross-site.
+//
+// A nil Checker refuses every request.
 func (c *Checker) SignInFromOrigin(r *http.Request) bool {
+	// Fail closed: a route that has no checker refuses the sign-in.
+	if c == nil {
+		return false
+	}
+
 	if origin := apidesc.Header(r, "Origin"); origin != "" && !slices.Contains(c.origins, origin) {
 		return false
 	}

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -150,5 +151,23 @@ func TestSignInFromOriginRefusesAnotherSite(t *testing.T) {
 				t.Fatalf("SignInFromOrigin = %t, want %t", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestSignInChecksOfANilCheckerRefuse proves that both sign-in checks fail
+// closed with no checker: a request that a checker passes is refused.
+func TestSignInChecksOfANilCheckerRefuse(t *testing.T) {
+	t.Parallel()
+
+	var c *sessionauth.Checker
+
+	headers := map[string]string{"Content-Type": "application/json", "Origin": consoleOrigin}
+
+	if c.SignInFromBody(request(t, http.MethodPost, "", headers)) {
+		t.Fatal("SignInFromBody of a nil checker = true, want false")
+	}
+
+	if c.SignInFromOrigin(request(t, http.MethodPost, "", headers)) {
+		t.Fatal("SignInFromOrigin of a nil checker = true, want false")
 	}
 }

@@ -211,7 +211,7 @@ func (h *Handler) beginPasskeySignIn(w http.ResponseWriter, r *http.Request, _ i
 	// response against the public URL, and the end route runs the full check.
 	// This check stays so that a page of another site cannot fill the
 	// challenge rows of an address of a visitor.
-	if h.signIn.checker == nil || !h.signIn.checker.SignInFromOrigin(r) {
+	if !h.signIn.checker.SignInFromOrigin(r) {
 		h.recordOtherSiteSignIn(ctx, r, signInWebauthnAuditActor)
 		h.writeError(ctx, w, errPasskeySignInFailed)
 
@@ -268,7 +268,7 @@ func (h *Handler) finishPasskeySignIn(w http.ResponseWriter, r *http.Request, _ 
 	// authenticator against the public URL, and ends only a challenge that it
 	// stored. This check stays so that a change to the service never lets a
 	// page of another site sign a browser in.
-	if h.signIn.checker == nil || !h.signIn.checker.SignInFromBody(r) {
+	if !h.signIn.checker.SignInFromBody(r) {
 		h.recordOtherSiteSignIn(ctx, r, signInWebauthnAuditActor)
 		h.writeError(ctx, w, errPasskeySignInFailed)
 
