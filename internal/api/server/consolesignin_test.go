@@ -174,3 +174,47 @@ func readCapabilities(t *testing.T, h http.Handler, auth string) capabilitiesDoc
 
 	return doc
 }
+
+// TestConsoleSignInOffFailsClosed sends each condition, the hostile ones
+// included, directly to the answer, the audit cause and the fresh-step record
+// of a server with no console sign-in, as if the check of NewHandler failed.
+// A known cause keeps its own answer. Each other value, a condition that turns
+// the sign-in on included, gets the answer and the cause of a missing public
+// URL, so it is still a refusal and no record names a value that the server
+// did not check.
+func TestConsoleSignInOffFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		c     consolesignin.Condition
+		code  string
+		cause consolesignin.Condition
+	}{
+		{consolesignin.NoPublicURL, "local-user.public-url-required", consolesignin.NoPublicURL},
+		{consolesignin.PublicURLNotUsable, "local-user.public-url-not-usable", consolesignin.PublicURLNotUsable},
+		{consolesignin.NoSessions, "local-user.store-keeps-no-sessions", consolesignin.NoSessions},
+		{consolesignin.NoProviders, "local-user.store-keeps-no-providers", consolesignin.NoProviders},
+		{"", "local-user.public-url-required", consolesignin.NoPublicURL},
+		{"unknown", "local-user.public-url-required", consolesignin.NoPublicURL},
+		{"NO-SESSIONS", "local-user.public-url-required", consolesignin.NoPublicURL},
+		{"store-keeps-no-sessions\r\nx", "local-user.public-url-required", consolesignin.NoPublicURL},
+		{consolesignin.Provider, "local-user.public-url-required", consolesignin.NoPublicURL},
+		{consolesignin.Dev, "local-user.public-url-required", consolesignin.NoPublicURL},
+		{consolesignin.Stored, "local-user.public-url-required", consolesignin.NoPublicURL},
+	}
+
+	for _, tc := range cases {
+		got := apiserver.ConsoleSignInOffForTest(tc.c)
+		if got.Status != http.StatusForbidden || got.Code != tc.code {
+			t.Errorf("answer for %q = %d %s, want 403 %s", tc.c, got.Status, got.Code, tc.code)
+		}
+
+		if got.Cause != tc.cause {
+			t.Errorf("audit cause for %q = %q, want %q", tc.c, got.Cause, tc.cause)
+		}
+
+		if want := "not asked: the installation has no console sign-in: " + string(tc.cause); got.Skip != want {
+			t.Errorf("fresh-step record for %q = %v, want %q", tc.c, got.Skip, want)
+		}
+	}
+}

@@ -369,3 +369,24 @@ func AuditRefusedRestoreForTest(r *http.Request, h *Handler, p identity.Principa
 func CheckConsoleSignInForTest(signIn *SignIn, c consolesignin.Condition) error {
 	return checkConsoleSignIn(signIn, c)
 }
+
+// ConsoleSignInOff is what a server with no console sign-in names for a
+// condition: the status and the error code of the answer of a password check,
+// the cause in its audit reason, and the value of the record of a fresh step
+// that the server did not ask for.
+type ConsoleSignInOff struct {
+	Code   string
+	Cause  consolesignin.Condition
+	Skip   any
+	Status int
+}
+
+// ConsoleSignInOffForTest returns what a server with no console sign-in
+// names for the condition c.
+func ConsoleSignInOffForTest(c consolesignin.Condition) ConsoleSignInOff {
+	answer := consoleSignInOffError(c)
+
+	return ConsoleSignInOff{
+		Code: answer.code, Cause: consoleSignInOffCause(c), Skip: freshStepSkipped(c).New, Status: answer.status,
+	}
+}
