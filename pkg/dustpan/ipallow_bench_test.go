@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 // benchAllowAll is an identity.Authorizer that allows every request. The
@@ -129,7 +130,10 @@ func newIPAllowlistBenchServer(b *testing.B, on bool) (*dustpan.Server, *sqlite.
 
 	fence := namespace.Fence{Namespace: nsName, FailoverVersion: 1}
 
-	if setErr := st.SetNamespaceList(ctx, nsName, list, fence, entry); setErr != nil {
+	setErr := storetest.SetIPAllowlist(ctx, st.SettingStore(), storetest.IPAllowlistChange{
+		Namespace: nsName, List: list, Fence: fence, Entry: entry,
+	})
+	if setErr != nil {
 		b.Fatalf("set list: %v", setErr)
 	}
 

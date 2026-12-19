@@ -14,6 +14,12 @@ const sinkRecovery = 30 * time.Second
 
 var errSinkLag = errors.New("audit sink delivery is not ready")
 
+// A store can read the first pending entry of every scope in one statement.
+// The probe must refuse a failed batch without a second, less strict read.
+type sinkLagReader interface {
+	AuditSinkLag(ctx context.Context, sink string, now time.Time) (float64, error)
+}
+
 // addSinkProbe checks only the API. The worker must keep shipping entries
 // while the API is out of rotation. No sinks means no extra store reads.
 func (rd *readiness) addSinkProbe(cfg *settings) {
@@ -32,8 +38,14 @@ func (rd *readiness) addSinkProbe(cfg *settings) {
 		}
 
 		probe := &sinkLagProbe{
-			clock: clock, shipper: cfg.auditShipper, targets: cfg.auditSinks,
+			clock: clock, readLag: nil, targets: cfg.auditSinks,
 			turn: make(chan struct{}, 1), failed: false, clearSince: time.Time{},
+		}
+		if cfg.auditShipper != nil {
+			probe.readLag = cfg.auditShipper.Lag
+			if reader, ok := cfg.namespaceStore.(sinkLagReader); ok {
+				probe.readLag = reader.AuditSinkLag
+			}
 		}
 		part.pings = append(part.pings, readinessCheck{name: "sink-lag", ping: probe})
 	}
@@ -43,7 +55,7 @@ func (rd *readiness) addSinkProbe(cfg *settings) {
 // newer failure with an older result. Waiting consumes the same probe budget.
 type sinkLagProbe struct {
 	clock      blob.DatabaseClock
-	shipper    *audit.Shipper
+	readLag    func(context.Context, string, time.Time) (float64, error)
 	targets    []audit.ShipSink
 	turn       chan struct{}
 	failed     bool
@@ -92,7 +104,7 @@ func (p *sinkLagProbe) Ping(ctx context.Context) error {
 // sample fails closed on a missing clock or an incomplete read. Never
 // substitute process time or expose a sink name or a driver error.
 func (p *sinkLagProbe) sample(ctx context.Context) (time.Time, bool) {
-	if p.clock == nil || p.shipper == nil || ctx.Err() != nil {
+	if p.clock == nil || p.readLag == nil || ctx.Err() != nil {
 		return time.Time{}, false
 	}
 
@@ -102,7 +114,7 @@ func (p *sinkLagProbe) sample(ctx context.Context) (time.Time, bool) {
 	}
 
 	for _, sink := range p.targets {
-		lag, err := p.shipper.Lag(ctx, sink.Name, now)
+		lag, err := p.readLag(ctx, sink.Name, now)
 		if err != nil || ctx.Err() != nil || lag > serverapi.AuditSinkMaxLagSeconds {
 			return time.Time{}, false
 		}

@@ -25,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/jobcheck"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/schema"
+	"opendustpan.org/opendustpan/internal/stucktest"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/access/accesstest"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -1062,10 +1063,12 @@ func TestIPAllowlistConformance(t *testing.T) {
 		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
 	}
 
-	storetest.RunIPAllowlist(t, func(t *testing.T) storetest.IPAllowlistStore {
+	storetest.RunIPAllowlist(t, func(t *testing.T) storetest.IPAllowlistFixture {
 		t.Helper()
 
-		return open(t, base)
+		s := open(t, base)
+
+		return storetest.IPAllowlistFixture{IPAllowlistStore: s, Settings: s.SettingStore()}
 	})
 }
 
@@ -1410,13 +1413,13 @@ func newRestoreAuditServices(
 }
 
 // waitRestoreSucceeded polls the restore id until it succeeds, failing on
-// any other end state. The wait ends on the state change. The limit
-// storetest.StuckTestLimit only ends a stuck test.
+// any other end state. The wait ends on the state change. The shared
+// deadline of stucktest only ends a stuck test.
 func waitRestoreSucceeded(t *testing.T, restores *backup.RestoreService, id backup.RestoreID) {
 	t.Helper()
 
 	ctx := t.Context()
-	deadline := time.Now().Add(storetest.StuckTestLimit)
+	deadline := stucktest.Start(t).At()
 
 	for {
 		row, getErr := restores.Get(ctx, id)

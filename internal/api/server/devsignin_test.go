@@ -189,7 +189,6 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 		Access:             d.accessFor(t, parts),
 		Tokens:             d.tokens,
 		Audit:              d.st,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      d.policies,
 		SessionKeys:        nil,
@@ -309,6 +308,8 @@ func (e devEnv) post(t *testing.T, body string) *httptest.ResponseRecorder {
 	t.Helper()
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, devCodeRoute, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+
 	rec := httptest.NewRecorder()
 	e.handler.ServeHTTP(rec, req)
 
@@ -804,6 +805,8 @@ func postTo(t *testing.T, handler testHandler, body string) *httptest.ResponseRe
 	t.Helper()
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, devCodeRoute, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 

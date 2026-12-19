@@ -5,12 +5,16 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 const bgBroken = `context.unit.nothing == "x"`
@@ -20,46 +24,197 @@ func bgNow() time.Time { return time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC) }
 
 var errDiskGone = errors.New("disk gone")
 
+// bgPasses is the pass store of the tests: the SQLite adapter, with counts.
+// failWith makes each Use fail. lie makes the store call the check with the
+// pass that lie gives, as a store whose statement matches too much would.
+// skipCheck makes the store skip the check and return the pass that lie
+// gives, as a hostile store would.
+type bgPasses struct {
+	inner gate.BreakGlassStore
+
+	mu     sync.Mutex
+	issued int
+	used   int
+
+	calls     atomic.Int64
+	failWith  error
+	lie       func() gate.BreakGlassPass
+	skipCheck bool
+}
+
+func newBGPasses(inner gate.BreakGlassStore) *bgPasses {
+	return &bgPasses{
+		inner: inner, mu: sync.Mutex{}, issued: 0, used: 0, calls: atomic.Int64{}, failWith: nil, lie: nil,
+		skipCheck: false,
+	}
+}
+
+func (b *bgPasses) IssueBreakGlassPass(
+	ctx context.Context, p gate.BreakGlassPass, fence namespace.Fence, e audit.Entry,
+) error {
+	if err := b.inner.IssueBreakGlassPass(ctx, p, fence, e); err != nil {
+		return err
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.issued++
+
+	return nil
+}
+
+func (b *bgPasses) UseBreakGlassPass(
+	ctx context.Context, key gate.BreakGlassKey, rec gate.Record, fence namespace.Fence,
+	check func(gate.BreakGlassPass) error,
+) (gate.BreakGlassPass, error) {
+	b.calls.Add(1)
+
+	if b.failWith != nil {
+		return gate.BreakGlassPass{}, b.failWith
+	}
+
+	inner := check
+	if b.lie != nil {
+		inner = func(gate.BreakGlassPass) error {
+			if b.skipCheck {
+				return nil
+			}
+
+			return check(b.lie())
+		}
+	}
+
+	p, err := b.inner.UseBreakGlassPass(ctx, key, rec, fence, inner)
+	if err != nil {
+		return gate.BreakGlassPass{}, err
+	}
+
+	b.mu.Lock()
+	b.used++
+	b.mu.Unlock()
+
+	if b.lie != nil {
+		return b.lie(), nil
+	}
+
+	return p, nil
+}
+
+// unused counts the passes that no Use used.
+func (b *bgPasses) unused() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.issued - b.used
+}
+
 // bgEnv is a service with a pass store and a clock that the test moves.
 type bgEnv struct {
 	swEnv
 
-	store *memBreakGlassStore
+	store *bgPasses
 	clock *time.Time
+	// last is the ID of the last pass that issue issued.
+	last *string
 }
 
+// newBGEnv returns a bgEnv whose pass store is the SQLite adapter, changed by
+// setup when it is not nil.
 func newBGEnv(t *testing.T) bgEnv {
 	t.Helper()
 
-	st := newMemBreakGlassStore()
-	now := bgNow()
-
-	e := newBreakGlassSWEnv(t, swSetup{
-		units: swUnits{collections: nil, labels: nil}, engineErr: nil, wrap: nil, kinds: fixedKind("production"),
-		breakGlass: st, now: func() time.Time { return now },
-	})
-
-	return bgEnv{swEnv: e, store: st, clock: &now}
+	return newBGEnvWith(t, nil, nil)
 }
 
-// change returns a write change with a break-glass for the unit web.
+func newBGEnvWith(t *testing.T, wrap func(*sqlite.Store) gate.Store, setup func(*bgPasses)) bgEnv {
+	t.Helper()
+
+	now := bgNow()
+	passes := newBGPasses(nil)
+
+	e := newBreakGlassSWEnv(t, swSetup{
+		units: swUnits{collections: nil, labels: nil}, engineErr: nil, wrap: wrap, kinds: fixedKind("production"),
+		breakGlass: func(st *sqlite.Store) gate.BreakGlassStore {
+			passes.inner = st
+			if setup != nil {
+				setup(passes)
+			}
+
+			return passes
+		},
+		now: func() time.Time { return now },
+	})
+
+	last := gate.NewPassID()
+
+	return bgEnv{swEnv: e, store: passes, clock: &now, last: &last}
+}
+
+// bgUnit returns the unit "name" of acme with the stable ID id.
+func bgUnit(t *testing.T, name, id string) identity.Object {
+	t.Helper()
+
+	u, err := identity.UnitObject("opentofu", "acme", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return u.WithUnitID(id)
+}
+
+// bgPass makes a pass and fails the test on an error.
+func bgPass(
+	t *testing.T, holder string, kind gate.OperationKind, unit identity.Object, at time.Time,
+) gate.BreakGlassPass {
+	t.Helper()
+
+	key, err := gate.NewBreakGlassKey(holder, unit, kind)
+	if err != nil {
+		t.Fatalf("NewBreakGlassKey: %v", err)
+	}
+
+	p, err := gate.NewBreakGlassPass("incident 42: the gate text is broken", key, gate.NewRecordID(), at)
+	if err != nil {
+		t.Fatalf("NewBreakGlassPass: %v", err)
+	}
+
+	return p
+}
+
+// bgIssueEntry returns the audit entry of the issue of a pass in acme.
+func bgIssueEntry() audit.Entry {
+	e := swEntry()
+	e.Action, e.Kind, e.Object = gate.BreakGateErrorAction, audit.KindOverride, "opentofu/acme/web"
+
+	return e
+}
+
+// change returns a write change of alice with the last pass that issue
+// issued, for the unit web.
 func (e bgEnv) change(t *testing.T) gate.Change {
 	t.Helper()
 
 	c := swChange(t, e.fence)
+	c.Subject.PrincipalID = "prn-alice"
 	c.Units = []identity.Object{bgUnit(t, "web", "ws-test-web")}
 	c.Operation = gate.OperationApply
-	c.BreakGlass = "audit-1"
+	c.BreakGlass = *e.last
 
 	return c
 }
 
-func (e bgEnv) issue(t *testing.T, holder string, kind gate.OperationKind, unit identity.Object) {
+func (e bgEnv) issue(t *testing.T, holder string, kind gate.OperationKind, unit identity.Object) gate.BreakGlassPass {
 	t.Helper()
 
-	if err := e.store.Issue(t.Context(), bgPass(t, holder, kind, unit, bgNow())); err != nil {
+	p := bgPass(t, holder, kind, unit, bgNow())
+	if err := e.store.IssueBreakGlassPass(t.Context(), p, e.fence, bgIssueEntry()); err != nil {
 		t.Fatal(err)
 	}
+
+	*e.last = p.ID()
+
+	return p
 }
 
 func TestBreakGlassErrorPassesOnce(t *testing.T) {
@@ -67,7 +222,7 @@ func TestBreakGlassErrorPassesOnce(t *testing.T) {
 
 	e := newBGEnv(t)
 	e.putGate(t, newSWGate(atUnit, "broken", bgBroken, gate.OutcomeDeny, "x"))
-	e.issue(t, "alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
+	e.issue(t, "prn-alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
 
 	d, err := e.svc.Evaluate(t.Context(), e.change(t))
 	if err != nil {
@@ -90,8 +245,12 @@ func TestBreakGlassErrorPassesOnce(t *testing.T) {
 		t.Errorf("Record.Units = %+v, want the gate error in the unit results", rec.Units)
 	}
 
-	if rec.BreakGlass != "audit-1" {
-		t.Errorf("Record.BreakGlass = %q, want audit-1: the next record names the break-glass", rec.BreakGlass)
+	if rec.BreakGlass != *e.last {
+		t.Errorf("Record.BreakGlass = %q, want %q: the next record names the pass", rec.BreakGlass, *e.last)
+	}
+
+	if !slices.ContainsFunc(rec.Units[0].Gates, func(g gate.PolicyResult) bool { return g.BrokenBy == *e.last }) {
+		t.Errorf("Record.Units = %+v, want the gate in error broken by the pass", rec.Units)
 	}
 
 	if e.store.unused() != 0 {
@@ -104,7 +263,7 @@ func TestBreakGlassReplayRefuses(t *testing.T) {
 
 	e := newBGEnv(t)
 	e.putGate(t, newSWGate(atUnit, "broken", bgBroken, gate.OutcomeDeny, "x"))
-	e.issue(t, "alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
+	e.issue(t, "prn-alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
 
 	if _, err := e.svc.Evaluate(t.Context(), e.change(t)); err != nil {
 		t.Fatal(err)
@@ -122,10 +281,11 @@ func TestBreakGlassReplayRefuses(t *testing.T) {
 		t.Errorf("refusal = %v, want the message %q", err, noValidMessage)
 	}
 
-	// Both records name the attempt. The result tells them apart.
+	// Only the record of the use names the pass: a refused attempt names no
+	// pass, so a caller cannot make a record name a pass that it did not use.
 	for _, r := range e.records(t) {
-		if r.BreakGlass != "audit-1" {
-			t.Errorf("Record.BreakGlass = %q (result %q), want audit-1: a refused attempt is named too",
+		if (r.BreakGlass != "") != (r.Result == gate.ResultWarn) {
+			t.Errorf("Record.BreakGlass = %q (result %q), want the pass on the passed record only",
 				r.BreakGlass, r.Result)
 		}
 	}
@@ -164,7 +324,7 @@ func TestBreakGlassExpiryRefuses(t *testing.T) {
 	} {
 		e := newBGEnv(t)
 		e.putGate(t, newSWGate(atUnit, "broken", bgBroken, gate.OutcomeDeny, "x"))
-		e.issue(t, "alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
+		e.issue(t, "prn-alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
 
 		*e.clock = bgNow().Add(after)
 
@@ -175,7 +335,7 @@ func TestBreakGlassExpiryRefuses(t *testing.T) {
 
 	e := newBGEnv(t)
 	e.putGate(t, newSWGate(atUnit, "broken", bgBroken, gate.OutcomeDeny, "x"))
-	e.issue(t, "alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
+	e.issue(t, "prn-alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
 
 	*e.clock = bgNow().Add(gate.BreakGlassPassWindow - time.Second)
 
@@ -188,6 +348,12 @@ func TestBreakGlassBadReasonRefuses(t *testing.T) {
 	t.Parallel()
 
 	web := bgUnit(t, "web", "ws-test-web")
+	rec := gate.NewRecordID()
+
+	key, err := gate.NewBreakGlassKey("prn-alice", web, gate.OperationApply)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for name, reason := range map[string]string{
 		"empty":         "",
@@ -202,29 +368,13 @@ func TestBreakGlassBadReasonRefuses(t *testing.T) {
 		"line sep":      "a\u2028b",
 		"invalid UTF-8": "a\xffb",
 	} {
-		_, err := gate.NewBreakGlassPass(
-			reason,
-			gate.OperationApply,
-			"alice",
-			web,
-			bgNow(),
-		)
-		if !errors.Is(
-			err,
-			gate.ErrInvalid,
-		) {
+		_, err = gate.NewBreakGlassPass(reason, key, rec, bgNow())
+		if !errors.Is(err, gate.ErrInvalid) {
 			t.Errorf("%s: NewBreakGlassPass = %v, want ErrInvalid", name, err)
 		}
 	}
 
-	_, err := gate.NewBreakGlassPass(
-		strings.Repeat("é", 500),
-		gate.OperationApply,
-		"alice",
-		web,
-		bgNow(),
-	)
-	if err != nil {
+	if _, err = gate.NewBreakGlassPass(strings.Repeat("é", 500), key, rec, bgNow()); err != nil {
 		t.Errorf("500 characters: NewBreakGlassPass = %v, want nil", err)
 	}
 
@@ -239,27 +389,42 @@ func TestBreakGlassBadReasonRefuses(t *testing.T) {
 		kind   gate.OperationKind
 		holder string
 		unit   identity.Object
+		record gate.RecordID
 		at     time.Time
 	}{
-		"unknown kind":        {"explode", "alice", web, bgNow()},
-		"empty kind":          {"", "alice", web, bgNow()},
-		"empty holder":        {gate.OperationApply, "", web, bgNow()},
-		"holder with newline": {gate.OperationApply, "al\nice", web, bgNow()},
-		"unit without its ID": {gate.OperationApply, "alice", noID, bgNow()},
-		"object that no unit": {gate.OperationApply, "alice", ns, bgNow()},
-		"zero issue time":     {gate.OperationApply, "alice", web, time.Time{}},
+		"unknown kind":         {"explode", "prn-alice", web, rec, bgNow()},
+		"empty kind":           {"", "prn-alice", web, rec, bgNow()},
+		"empty holder":         {gate.OperationApply, "", web, rec, bgNow()},
+		"holder with newline":  {gate.OperationApply, "prn-al\nice", web, rec, bgNow()},
+		"holder that is no ID": {gate.OperationApply, "alice", web, rec, bgNow()},
+		"holder of 129 bytes":  {gate.OperationApply, "prn-" + strings.Repeat("a", 125), web, rec, bgNow()},
+		"holder with a slash":  {gate.OperationApply, "prn-a/b", web, rec, bgNow()},
+		"unit without its ID":  {gate.OperationApply, "prn-alice", noID, rec, bgNow()},
+		"unit ID with a space": {gate.OperationApply, "prn-alice", bgUnit(t, "web", "ws test"), rec, bgNow()},
+		"object that no unit":  {gate.OperationApply, "prn-alice", ns, rec, bgNow()},
+		"no record":            {gate.OperationApply, "prn-alice", web, "", bgNow()},
+		"record that is no ID": {gate.OperationApply, "prn-alice", web, "audit-1", bgNow()},
+		"zero issue time":      {gate.OperationApply, "prn-alice", web, rec, time.Time{}},
 	} {
-		_, err = gate.NewBreakGlassPass(
-			"reason",
-			tc.kind,
-			tc.holder,
-			tc.unit,
-			tc.at,
-		)
-		if !errors.Is(
-			err,
-			gate.ErrInvalid,
-		) {
+		k, keyErr := gate.NewBreakGlassKey(tc.holder, tc.unit, tc.kind)
+		if keyErr == nil {
+			_, keyErr = gate.NewBreakGlassPass("reason", k, tc.record, tc.at)
+		}
+
+		if !errors.Is(keyErr, gate.ErrInvalid) {
+			t.Errorf("%s: NewBreakGlassKey and NewBreakGlassPass = %v, want ErrInvalid", name, keyErr)
+		}
+	}
+
+	// A key that no constructor made is checked again by the pass.
+	for name, k := range map[string]gate.BreakGlassKey{
+		"no holder":           {Holder: "", Namespace: "acme", UnitID: "ws-test-web", Kind: gate.OperationApply},
+		"no namespace":        {Holder: "prn-alice", Namespace: "", UnitID: "ws-test-web", Kind: gate.OperationApply},
+		"the installation":    {Holder: "prn-alice", Namespace: "@server", UnitID: "ws-test-web", Kind: gate.OperationApply},
+		"a unit ID with a LF": {Holder: "prn-alice", Namespace: "acme", UnitID: "ws\nweb", Kind: gate.OperationApply},
+		"no kind":             {Holder: "prn-alice", Namespace: "acme", UnitID: "ws-test-web", Kind: ""},
+	} {
+		if _, err = gate.NewBreakGlassPass("reason", k, rec, bgNow()); !errors.Is(err, gate.ErrInvalid) {
 			t.Errorf("%s: NewBreakGlassPass = %v, want ErrInvalid", name, err)
 		}
 	}
@@ -316,18 +481,18 @@ func TestBreakGlassDenyStillRefuses(t *testing.T) {
 		e := newBGEnv(t)
 		e.putGate(t, newSWGate(atUnit, "broken", bgBroken, gate.OutcomeDeny, "x"))
 		tc.extra(t, e)
-		e.issue(t, "alice", gate.OperationApply, web)
+		e.issue(t, "prn-alice", gate.OperationApply, web)
 
 		if _, err := e.svc.Evaluate(t.Context(), e.change(t)); !errors.Is(err, tc.want) {
 			t.Errorf("%s: Evaluate = %v, want %v", name, err, tc.want)
 		}
 
-		if e.store.unused() != 1 || e.store.consumes.Load() != 0 {
+		if e.store.unused() != 1 || e.store.calls.Load() != 0 {
 			t.Errorf(
 				"%s: unused = %d, consumes = %d, want 1 and 0: no pass is used",
 				name,
 				e.store.unused(),
-				e.store.consumes.Load(),
+				e.store.calls.Load(),
 			)
 		}
 	}
@@ -335,7 +500,7 @@ func TestBreakGlassDenyStillRefuses(t *testing.T) {
 	// A deny alone, with no gate in error, also refuses and uses no pass.
 	e := newBGEnv(t)
 	e.putGate(t, newSWGate(atUnit, "no-apply", "", gate.OutcomeDeny, "no"))
-	e.issue(t, "alice", gate.OperationApply, web)
+	e.issue(t, "prn-alice", gate.OperationApply, web)
 
 	if _, err := e.svc.Evaluate(t.Context(), e.change(t)); !errors.Is(err, gate.ErrDenied) || e.store.unused() != 1 {
 		t.Errorf("deny alone: Evaluate = %v, unused = %d, want ErrDenied and 1", err, e.store.unused())
@@ -345,27 +510,32 @@ func TestBreakGlassDenyStillRefuses(t *testing.T) {
 func TestBreakGlassEngineFailureStillRefuses(t *testing.T) {
 	t.Parallel()
 
-	st := newMemBreakGlassStore()
+	passes := newBGPasses(nil)
+	now := bgNow()
 	e := newBreakGlassSWEnv(t, swSetup{
 		units: swUnits{collections: nil, labels: nil}, engineErr: errEngineDown, wrap: nil,
-		kinds: fixedKind("production"), breakGlass: st, now: nil,
+		kinds: fixedKind("production"),
+		breakGlass: func(st *sqlite.Store) gate.BreakGlassStore {
+			passes.inner = st
+
+			return passes
+		},
+		now: func() time.Time { return now },
 	})
 	e.putGate(t, newSWGate(atUnit, "any", "", gate.OutcomeDeny, "x"))
 
-	err := st.Issue(
-		t.Context(),
-		bgPass(t, "alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"), bgNow()),
-	)
-	if err != nil {
+	p := bgPass(t, "prn-alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"), bgNow())
+	if err := passes.IssueBreakGlassPass(t.Context(), p, e.fence, bgIssueEntry()); err != nil {
 		t.Fatal(err)
 	}
 
 	c := swChange(t, e.fence)
+	c.Subject.PrincipalID = "prn-alice"
 	c.Units = []identity.Object{bgUnit(t, "web", "ws-test-web")}
-	c.Operation, c.BreakGlass = gate.OperationApply, "audit-1"
+	c.Operation, c.BreakGlass = gate.OperationApply, p.ID()
 
-	if _, err := e.svc.Evaluate(t.Context(), c); !errors.Is(err, gate.ErrUnavailable) || st.consumes.Load() != 0 {
-		t.Fatalf("Evaluate = %v, consumes = %d, want ErrUnavailable and 0", err, st.consumes.Load())
+	if _, err := e.svc.Evaluate(t.Context(), c); !errors.Is(err, gate.ErrUnavailable) || passes.calls.Load() != 0 {
+		t.Fatalf("Evaluate = %v, uses = %d, want ErrUnavailable and 0", err, passes.calls.Load())
 	}
 }
 
@@ -377,7 +547,7 @@ func TestBreakGlassMissingStateStillRefuses(t *testing.T) {
 	e := newBGEnv(t)
 	e.putGate(t, newSWGate(atUnit, "keep", "context.state.available && context.state.resources > 0",
 		gate.OutcomeDeny, "keep"))
-	e.issue(t, "alice", gate.OperationRollback, bgUnit(t, "web", "ws-test-web"))
+	e.issue(t, "prn-alice", gate.OperationRollback, bgUnit(t, "web", "ws-test-web"))
 
 	c := e.change(t)
 	c.Operation = gate.OperationRollback
@@ -398,11 +568,12 @@ func TestBreakGlassWrongUnitOrKindRefuses(t *testing.T) {
 		kind   gate.OperationKind
 		unit   identity.Object
 	}{
-		"another unit":                 {"alice", gate.OperationApply, bgUnit(t, "other", "ws-test-other")},
-		"another kind":                 {"alice", gate.OperationDestroy, web},
-		"another holder":               {"bob", gate.OperationApply, web},
-		"a name that looks like an ID": {"alice", gate.OperationApply, bgUnit(t, "web", "web")},
-		"a prefix of the unit ID":      {"alice", gate.OperationApply, bgUnit(t, "web", "ws-test-we")},
+		"another unit":                 {"prn-alice", gate.OperationApply, bgUnit(t, "other", "ws-test-other")},
+		"another kind":                 {"prn-alice", gate.OperationDestroy, web},
+		"another holder":               {"prn-bob", gate.OperationApply, web},
+		"a prefix of the holder":       {"prn-alic", gate.OperationApply, web},
+		"a name that looks like an ID": {"prn-alice", gate.OperationApply, bgUnit(t, "web", "web")},
+		"a prefix of the unit ID":      {"prn-alice", gate.OperationApply, bgUnit(t, "web", "ws-test-we")},
 	} {
 		e := newBGEnv(t)
 		e.putGate(t, newSWGate(atUnit, "broken", bgBroken, gate.OutcomeDeny, "x"))
@@ -433,13 +604,32 @@ func TestBreakGlassChangeShapeRefuses(t *testing.T) {
 	badKind := e.change(t)
 	badKind.Operation = "explode"
 
-	for name, c := range map[string]gate.Change{"two units": two, "unit with no ID": noID, "unknown kind": badKind} {
-		if _, err := e.svc.Evaluate(t.Context(), c); !errors.Is(err, gate.ErrInvalid) {
+	service := e.change(t)
+	service.Subject.Kind = gate.PrincipalService
+
+	agent := e.change(t)
+	agent.Subject.Kind = gate.PrincipalAgent
+
+	noRecord := e.change(t)
+	noRecord.Subject.PrincipalID = ""
+
+	for name, c := range map[string]gate.Change{
+		"two units": two, "unit with no ID": noID, "unknown kind": badKind, "a service": service,
+		"an agent": agent, "a principal with no record": noRecord,
+	} {
+		_, err := e.svc.Evaluate(t.Context(), c)
+		if !errors.Is(err, gate.ErrInvalid) {
 			t.Errorf("%s: Evaluate = %v, want ErrInvalid", name, err)
+		}
+
+		// Bad client input is a refusal, not a fault of the server.
+		var refusal *gate.RefusalError
+		if !errors.As(err, &refusal) || refusal == nil {
+			t.Errorf("%s: Evaluate = %v, want a *gate.RefusalError", name, err)
 		}
 	}
 
-	if e.store.consumes.Load() != 0 || len(e.records(t)) != 0 {
+	if e.store.calls.Load() != 0 || len(e.records(t)) != 0 {
 		t.Error("a change of a bad shape used a pass or wrote a record")
 	}
 }
@@ -465,7 +655,7 @@ func TestBreakGlassNoErrorNeedsNoPass(t *testing.T) {
 		t.Fatalf("Evaluate(no gate in error) = %v, want nil", err)
 	}
 
-	if e.store.consumes.Load() != 0 {
+	if e.store.calls.Load() != 0 {
 		t.Error("a write with no gate in error used a pass")
 	}
 
@@ -479,13 +669,13 @@ func TestBreakGlassSkipPathUsesNoPass(t *testing.T) {
 
 	e := newBGEnv(t)
 	e.putGate(t, newSWGate(atUnit, "broken-skip", bgBroken, gate.OutcomeDeny, "x").skippingErrors())
-	e.issue(t, "alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
+	e.issue(t, "prn-alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
 
 	if _, err := e.svc.Evaluate(t.Context(), e.change(t)); err != nil {
 		t.Fatalf("Evaluate(gate in error with onError skip) = %v, want nil", err)
 	}
 
-	if e.store.consumes.Load() != 0 || e.store.unused() != 1 {
+	if e.store.calls.Load() != 0 || e.store.unused() != 1 {
 		t.Error("the skip path used a pass")
 	}
 }
@@ -507,54 +697,29 @@ func (n noRuleStore) Snapshot(ctx context.Context, scopes []gate.Scope) (gate.Co
 func TestBreakGlassMissingRuleStillRefuses(t *testing.T) {
 	t.Parallel()
 
-	st := newMemBreakGlassStore()
-	now := bgNow()
-
-	e := bgEnv{
-		swEnv: newBreakGlassSWEnv(t, swSetup{
-			units: swUnits{collections: nil, labels: nil}, engineErr: nil, kinds: fixedKind("production"),
-			wrap:       func(s *sqlite.Store) gate.Store { return noRuleStore{Store: s} },
-			breakGlass: st, now: func() time.Time { return now },
-		}),
-		store: st, clock: &now,
-	}
+	e := newBGEnvWith(t, func(s *sqlite.Store) gate.Store { return noRuleStore{Store: s} }, nil)
 
 	e.putRule(t)
 	e.putGate(t, newSWGate(atUnit, "broken", bgBroken, gate.OutcomeDeny, "x"))
 	e.putGate(t, newSWGate(atUnit, "needs-gone", "", gate.ApprovalOutcome("two-eyes"), "review"))
-	e.issue(t, "alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
+	e.issue(t, "prn-alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
 
 	if _, err := e.svc.Evaluate(t.Context(), e.change(t)); !errors.Is(err, gate.ErrRuleFailed) {
 		t.Fatalf("Evaluate = %v, want ErrRuleFailed", err)
 	}
 
-	if st.unused() != 1 || st.consumes.Load() != 0 {
-		t.Errorf("unused = %d, consumes = %d, want 1 and 0: no pass is used", st.unused(), st.consumes.Load())
+	if e.store.unused() != 1 || e.store.calls.Load() != 0 {
+		t.Errorf("unused = %d, uses = %d, want 1 and 0: no pass is used", e.store.unused(), e.store.calls.Load())
 	}
 }
 
-// wrongPassStore is a hostile store: its Consume uses a pass and returns the
-// pass that make gives, whatever the key and the time are.
-type wrongPassStore struct {
-	*memBreakGlassStore
-
-	make func(t *testing.T) gate.BreakGlassPass
-	t    *testing.T
-}
-
-func (w wrongPassStore) Consume(
-	ctx context.Context, key gate.BreakGlassKey, now time.Time,
-) (gate.BreakGlassPass, error) {
-	if _, err := w.memBreakGlassStore.Consume(ctx, key, now); err != nil {
-		return gate.BreakGlassPass{}, err
-	}
-
-	return w.make(w.t), nil
-}
-
-// TestBreakGlassHostileStoreRefuses checks that the service checks the key and
-// the window of the pass that a store returns: a store that returns a pass of
-// another key or an expired pass does not let the write through.
+// TestBreakGlassHostileStoreRefuses checks that the service checks the ID,
+// the key, the namespace and the window of the pass that a store finds: a
+// store whose statement matches a pass of another key, or an expired pass,
+// does not let the write through. Each row runs twice. In the first run the
+// store calls the check in its transaction: the check refuses, the store
+// rolls back and the pass stays unused. In the second run the store skips
+// the check: the service checks the pass that the store returns again.
 func TestBreakGlassHostileStoreRefuses(t *testing.T) {
 	t.Parallel()
 
@@ -564,55 +729,92 @@ func TestBreakGlassHostileStoreRefuses(t *testing.T) {
 		"a pass of another holder": func(t *testing.T) gate.BreakGlassPass {
 			t.Helper()
 
-			return bgPass(t, "bob", gate.OperationApply, web, bgNow())
+			return bgPass(t, "prn-bob", gate.OperationApply, web, bgNow())
 		},
 		"a pass of another operation": func(t *testing.T) gate.BreakGlassPass {
 			t.Helper()
 
-			return bgPass(t, "alice", gate.OperationDestroy, web, bgNow())
+			return bgPass(t, "prn-alice", gate.OperationDestroy, web, bgNow())
 		},
 		"a pass of another unit": func(t *testing.T) gate.BreakGlassPass {
 			t.Helper()
 
-			return bgPass(t, "alice", gate.OperationApply, bgUnit(t, "other", "ws-test-other"), bgNow())
+			return bgPass(t, "prn-alice", gate.OperationApply, bgUnit(t, "other", "ws-test-other"), bgNow())
+		},
+		"a pass of another namespace": func(t *testing.T) gate.BreakGlassPass {
+			t.Helper()
+
+			u, err := identity.UnitObject("opentofu", "globex", "web")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			return bgPass(t, "prn-alice", gate.OperationApply, u.WithUnitID("ws-test-web"), bgNow())
 		},
 		"an expired pass": func(t *testing.T) gate.BreakGlassPass {
 			t.Helper()
 
-			return bgPass(t, "alice", gate.OperationApply, web, bgNow().Add(-2*gate.BreakGlassPassWindow))
+			return bgPass(t, "prn-alice", gate.OperationApply, web, bgNow().Add(-2*gate.BreakGlassPassWindow))
+		},
+		// The pass of the right key with another ID: the right row is not the
+		// row that the store found.
+		"a pass with another ID": func(t *testing.T) gate.BreakGlassPass {
+			t.Helper()
+
+			return bgPass(t, "prn-alice", gate.OperationApply, web, bgNow())
 		},
 	} {
-		st := newMemBreakGlassStore()
-		now := bgNow()
-
-		e := bgEnv{
-			swEnv: newBreakGlassSWEnv(t, swSetup{
-				units: swUnits{collections: nil, labels: nil}, engineErr: nil, wrap: nil,
-				kinds:      fixedKind("production"),
-				breakGlass: wrongPassStore{memBreakGlassStore: st, make: mk, t: t},
-				now:        func() time.Time { return now },
-			}),
-			store: st, clock: &now,
+		for _, skip := range []bool{false, true} {
+			checkHostileStore(t, hostileStore{name: name, skip: skip, lie: func() gate.BreakGlassPass { return mk(t) }})
 		}
+	}
+}
 
-		e.putGate(t, newSWGate(atUnit, "broken", bgBroken, gate.OutcomeDeny, "x"))
-		e.issue(t, "alice", gate.OperationApply, web)
+// hostileStore is one row of TestBreakGlassHostileStoreRefuses: the store
+// finds the pass that lie gives, and with skip it skips the check.
+type hostileStore struct {
+	name string
+	skip bool
+	lie  func() gate.BreakGlassPass
+}
 
-		_, err := e.svc.Evaluate(t.Context(), e.change(t))
-		if !errors.Is(err, gate.ErrUnavailable) {
-			t.Errorf("%s: Evaluate = %v, want ErrUnavailable", name, err)
-		}
+// checkHostileStore runs one write through a gate in error with the store of
+// h.
+func checkHostileStore(t *testing.T, h hostileStore) {
+	t.Helper()
 
-		var refusal *gate.RefusalError
-		if !errors.As(err, &refusal) ||
-			!slices.Contains(refusal.Messages, "The break-glass pass could not be checked, so the write is refused.") {
-			t.Errorf("%s: refusal = %v, want the message \"The break-glass pass could not be checked...\"", name, err)
-		}
+	name, skip, lie := h.name, h.skip, h.lie
 
-		if rec := e.newestRecord(t); rec.BreakGlass != "audit-1" {
-			t.Errorf("%s: Record.BreakGlass = %q, want audit-1: the refused record names the attempt",
-				name, rec.BreakGlass)
-		}
+	e := newBGEnvWith(t, nil, func(b *bgPasses) {
+		b.lie = lie
+		b.skipCheck = skip
+	})
+
+	e.putGate(t, newSWGate(atUnit, "broken", bgBroken, gate.OutcomeDeny, "x"))
+	e.issue(t, "prn-alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
+
+	_, err := e.svc.Evaluate(t.Context(), e.change(t))
+	if !errors.Is(err, gate.ErrUnavailable) {
+		t.Errorf("%s (skip check %v): Evaluate = %v, want ErrUnavailable", name, skip, err)
+	}
+
+	var refusal *gate.RefusalError
+	if !errors.As(err, &refusal) ||
+		!slices.Contains(refusal.Messages, "The break-glass pass could not be checked, so the write is refused.") {
+		t.Errorf("%s (skip check %v): refusal = %v, want the message of a pass that could not be checked",
+			name, skip, err)
+	}
+
+	if skip {
+		return
+	}
+
+	if e.store.unused() != 1 {
+		t.Errorf("%s: unused = %d, want 1: the check in the transaction rolls the use back", name, e.store.unused())
+	}
+
+	if rec := e.newestRecord(t); rec.BreakGlass != "" || rec.Result != gate.ResultError {
+		t.Errorf("%s: Record = %q %q, want the refused record with no pass", name, rec.BreakGlass, rec.Result)
 	}
 }
 
@@ -625,7 +827,7 @@ func TestBreakGlassWarnMessageFailureStillPasses(t *testing.T) {
 	e := newBGEnv(t)
 	e.putGate(t, newSWGate(atUnit, "broken", bgBroken, gate.OutcomeDeny, "x"))
 	e.putGate(t, newSWGate(atUnit, "careful", "", gate.OutcomeWarn, "take care of {{unit.nothing}}"))
-	e.issue(t, "alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
+	e.issue(t, "prn-alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
 
 	d, err := e.svc.Evaluate(t.Context(), e.change(t))
 	if err != nil {
@@ -637,39 +839,109 @@ func TestBreakGlassWarnMessageFailureStillPasses(t *testing.T) {
 	}
 }
 
-// TestBreakGlassBadAuditIDRefuses sends a hostile audit entry ID to the
-// service. Each one refuses with ErrInvalid before the store is read, and no
-// pass is used.
-func TestBreakGlassBadAuditIDRefuses(t *testing.T) {
+// TestBreakGlassBadPassIDRefuses sends a hostile pass ID to the service.
+// Each one is a refusal of the kind ErrInvalid before the store is read, and
+// no pass is used.
+func TestBreakGlassBadPassIDRefuses(t *testing.T) {
 	t.Parallel()
 
 	for name, id := range map[string]string{
-		"newline":       "audit\n1",
-		"NUL":           "audit\x001",
-		"escape":        "audit\x1b[31m1",
-		"bidi override": "audit\u202e1",
-		"too long":      strings.Repeat("a", 129),
-		"invalid UTF-8": "audit\xff1",
-		"space":         "audit 1",
-		"slash":         "audit/1",
-		"non-ASCII":     "audité",
-		"leading dash":  "-audit",
-		"leading dot":   ".audit",
+		"an audit entry ID": "audit-1",
+		"newline":           "bgp-aaaaaaaaaaaaaaaaaaa\n",
+		"NUL":               "bgp-aaaaaaaaaaaaaaaaaaa\x00",
+		"escape":            "bgp-aaaaaaaaaaaaaaaa\x1b[31m",
+		"bidi override":     "bgp-aaaaaaaaaaaaaaaaaa\u202e",
+		"too long":          "bgp-aaaaaaaaaaaaaaaaaaaaa",
+		"too short":         "bgp-aaaaaaaaaaaaaaaaaaa",
+		"upper case":        "bgp-AAAAAAAAAAAAAAAAAAAA",
+		"invalid UTF-8":     "bgp-aaaaaaaaaaaaaaaaaaa\xff",
+		"space":             "bgp-aaaaaaaaaa aaaaaaaaa",
+		"slash":             "bgp-aaaaaaaaaa/aaaaaaaaa",
+		"SQL text":          "bgp-' OR '1'='1' --aaaa",
+		"another prefix":    "gdr-aaaaaaaaaaaaaaaaaaaa",
+		"no prefix":         "aaaaaaaaaaaaaaaaaaaaaaaa",
 	} {
 		e := newBGEnv(t)
 		e.putGate(t, newSWGate(atUnit, "broken", bgBroken, gate.OutcomeDeny, "x"))
-		e.issue(t, "alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
+		e.issue(t, "prn-alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
 
 		c := e.change(t)
 		c.BreakGlass = id
 
-		if _, err := e.svc.Evaluate(t.Context(), c); !errors.Is(err, gate.ErrInvalid) {
+		_, err := e.svc.Evaluate(t.Context(), c)
+		if !errors.Is(err, gate.ErrInvalid) {
 			t.Errorf("%s: Evaluate = %v, want ErrInvalid", name, err)
 		}
 
-		if e.store.unused() != 1 || e.store.consumes.Load() != 0 || len(e.records(t)) != 0 {
-			t.Errorf("%s: unused = %d, consumes = %d, records = %d, want 1, 0 and 0",
-				name, e.store.unused(), e.store.consumes.Load(), len(e.records(t)))
+		var refusal *gate.RefusalError
+		if !errors.As(err, &refusal) || refusal == nil {
+			t.Errorf("%s: Evaluate = %v, want a *gate.RefusalError", name, err)
 		}
+
+		if e.store.unused() != 1 || e.store.calls.Load() != 0 || len(e.records(t)) != 0 {
+			t.Errorf("%s: unused = %d, uses = %d, records = %d, want 1, 0 and 0",
+				name, e.store.unused(), e.store.calls.Load(), len(e.records(t)))
+		}
+	}
+}
+
+// TestBreakGlassUseStoresRecordAndEntry checks that a passed write stores its
+// record and the audit entry of the use in the transaction of the use: the
+// record names the pass, and the entry of the kind override names the pass and
+// the record.
+func TestBreakGlassUseStoresRecordAndEntry(t *testing.T) {
+	t.Parallel()
+
+	e := newBGEnv(t)
+	e.putGate(t, newSWGate(atUnit, "broken", bgBroken, gate.OutcomeDeny, "x"))
+	p := e.issue(t, "prn-alice", gate.OperationApply, bgUnit(t, "web", "ws-test-web"))
+
+	d, err := e.svc.Evaluate(t.Context(), e.change(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if recs := e.records(t); len(recs) != 1 || recs[0].ID != d.Record || recs[0].BreakGlass != p.ID() {
+		t.Fatalf("records = %+v, want the one record %q that names the pass", recs, d.Record)
+	}
+
+	checkUseEntry(t, e, map[string]string{
+		"pass.id": p.ID(), "record.id": string(d.Record), "operation.kind": "apply",
+	})
+}
+
+// checkUseEntry fails the test unless acme holds an entry of the use of a pass
+// by alice, of the kind override, with the changes want.
+func checkUseEntry(t *testing.T, e bgEnv, want map[string]string) {
+	t.Helper()
+
+	listing, err := e.swEnv.store.List(t.Context(), "acme", audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var use *audit.Entry
+
+	for i := range listing.Entries {
+		en := &listing.Entries[i]
+		if en.Action == gate.BreakGateErrorAction && en.Kind == audit.KindOverride && en.Subject == "alice" {
+			use = en
+		}
+	}
+
+	if use == nil {
+		t.Fatal("no audit entry of the use")
+	}
+
+	for _, c := range use.Changes {
+		if w, ok := want[c.Key]; ok && c.New != w {
+			t.Errorf("entry change %s = %q, want %q", c.Key, c.New, w)
+		}
+
+		delete(want, c.Key)
+	}
+
+	if len(want) != 0 {
+		t.Errorf("entry lacks the changes %v", want)
 	}
 }
