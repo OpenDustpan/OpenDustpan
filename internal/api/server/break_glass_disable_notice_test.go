@@ -303,7 +303,7 @@ func TestBreakGlassDisableMissingNamespace(t *testing.T) {
 	var got errorAnswer
 	const code = errcode.PrincipalBreakGlassNoticeFailed
 	if status != http.StatusInternalServerError || json.Unmarshal([]byte(body), &got) != nil ||
-		got != (errorAnswer{Code: 500, ErrorCode: code, Message: "The server could not disable the principal."}) {
+		got != (errorAnswer{Code: 500, ErrorCode: code, Message: "The server could not change the break-glass account."}) {
 		t.Fatal("want an opaque notice failure")
 	}
 	checkNoDisable(t, s.Store)
