@@ -566,9 +566,13 @@ func (p *followsPlan) refusalCase(t *testing.T, e *env, mode string) followsDeni
 	case "bound":
 		want, reason = trigger.ErrRunAs, "trigger.run-as-denied"
 	case "revoked":
-		f, entry := storetest.GrantWrite(t, p.records, identity.NamespaceObject(ns), followsNow(), "grant:test")
-		if err := p.records.RevokeGrant(t.Context(), "grt-"+access.RolePlanner, f, entry, nil); err != nil {
-			t.Fatal(err)
+		// Both roles hold unit:run-plan: maintainer holds the actions of
+		// planner. So the saver loses the start action only when both grants go.
+		for _, role := range []string{access.RoleMaintainer, access.RolePlanner} {
+			f, entry := storetest.GrantWrite(t, p.records, identity.NamespaceObject(ns), followsNow(), "grant:test")
+			if err := p.records.RevokeGrant(t.Context(), "grt-"+role, f, entry, nil); err != nil {
+				t.Fatal(err)
+			}
 		}
 	default:
 		p.foreign = true
