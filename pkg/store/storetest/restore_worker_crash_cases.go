@@ -270,7 +270,7 @@ func newCrashRig(t *testing.T, r *workerRig, at crashPoint, dropper RestoreAreaD
 	c.id = r.start(t, a, false, false)
 	c.aDone = runAsync(t, a, gate)
 	<-c.aDone
-	waitReached(t, gate, c.aDone)
+	r.waitReached(t, gate, c.aDone)
 
 	return c
 }

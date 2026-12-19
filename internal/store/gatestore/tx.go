@@ -181,6 +181,37 @@ type Tx interface {
 	FindRefusal(ctx context.Context, ns namespace.Name, key string, since time.Time) (RecordRow, bool, error)
 	// UpdateRefusal sets the count, the last refusal and the body of a record.
 	UpdateRefusal(ctx context.Context, r RecordRow) error
+	// InsertPass stores a new break-glass pass of the namespace ns. It
+	// returns gate.ErrConflict for a used ID and namespace.ErrNotFound for a
+	// namespace that does not exist.
+	InsertPass(ctx context.Context, ns namespace.Name, p PassRow) error
+	// UsePass marks the pass u.ID of the namespace ns used, with one
+	// conditional statement, and returns its row. It returns false, and
+	// changes nothing, when no unused pass of ns has the ID and the whole
+	// key, or when u.AtMs is outside the window of the pass.
+	UsePass(ctx context.Context, ns namespace.Name, u PassUse) (PassRow, bool, error)
+}
+
+// PassRow is the stored form of a break-glass pass.
+type PassRow struct {
+	ID         string
+	Holder     string
+	UnitID     string
+	Kind       string
+	Record     string
+	Reason     string
+	IssuedAtMs int64
+}
+
+// PassUse is the use of a pass that UsePass looks for: the ID, the whole
+// key, the time of the use and the record that the use stores.
+type PassUse struct {
+	ID     string
+	Holder string
+	UnitID string
+	Kind   string
+	AtMs   int64
+	Record string
 }
 
 // Runner opens the transactions of an adapter.

@@ -242,9 +242,11 @@ func openPostgresStore(ctx context.Context, dsn string, config storeConfig) (*Bu
 	}
 
 	// Defense in depth: serve and host create-temp-admin check the URL
-	// before the open, and postgres.Open refuses a fallback mode too; this
-	// check stays so that an SDK caller of OpenStore cannot skip it.
-	if err := CheckPostgreSQLTransport(dsn); err != nil {
+	// before the open with the same rule, and postgres.Open refuses a
+	// fallback mode too; this check stays so that an SDK caller of OpenStore
+	// cannot skip it.
+	transport, err := checkPostgresTransport(dsn, config)
+	if err != nil {
 		return nil, err
 	}
 
@@ -259,7 +261,7 @@ func openPostgresStore(ctx context.Context, dsn string, config storeConfig) (*Bu
 		ports:                 st,
 		options:               func(cfg *settings) []Option { return postgresStoreOptions(cfg, st) },
 		settingStore:          st.SettingStore(),
-		settingDeclarations:   postgres.SettingDeclarations(),
+		settingDeclarations:   append(postgres.SettingDeclarations(), postgres.TransportSettingDeclaration(transport)),
 		minimumBinaryVersions: minimumBinaryVersionsOf(st),
 		close: func() error {
 			st.CloseContext(context.WithoutCancel(ctx))

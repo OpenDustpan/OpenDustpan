@@ -40,6 +40,8 @@ func WithDurableStore(s DurableStore) Option {
 // of each job match, so the operation key names its schedule and its tick.
 const (
 	inactivityScheduleName  = "inactivity-disable"
+	expiryWarningName       = "token-expiry-warning"
+	tokenWarningInterval    = time.Hour
 	deletedScheduleName     = "deleted-sweep"
 	signInPruneScheduleName = "signin-prune"
 	idempotencyScheduleName = "idempotency-sweep"
@@ -56,11 +58,12 @@ const (
 const jobStepName = "run"
 
 const (
-	kindInactivity  durable.Kind = inactivityScheduleName
-	kindDeleted     durable.Kind = deletedScheduleName
-	kindSignInPrune durable.Kind = signInPruneScheduleName
-	kindIdempotency durable.Kind = idempotencyScheduleName
-	kindAuditChain  durable.Kind = auditChainScheduleName
+	kindInactivity   durable.Kind = inactivityScheduleName
+	kindTokenWarning durable.Kind = expiryWarningName
+	kindDeleted      durable.Kind = deletedScheduleName
+	kindSignInPrune  durable.Kind = signInPruneScheduleName
+	kindIdempotency  durable.Kind = idempotencyScheduleName
+	kindAuditChain   durable.Kind = auditChainScheduleName
 
 	kindNameLockPrune durable.Kind = nameLockPruneScheduleName
 )
@@ -86,6 +89,13 @@ func (s *Server) servicePruneSchedules() []durable.ScheduleSpec {
 		specs = append(specs, durable.ScheduleSpec{
 			Name: inactivityScheduleName, Kind: kindInactivity, Version: jobScheduleVersion,
 			Interval: s.inactivityEvery, Input: nil,
+		})
+	}
+
+	if s.tokenWarnings != nil {
+		specs = append(specs, durable.ScheduleSpec{
+			Name: expiryWarningName, Kind: kindTokenWarning, Version: jobScheduleVersion,
+			Interval: tokenWarningInterval, Input: nil,
 		})
 	}
 
@@ -173,6 +183,10 @@ func (s *Server) jobKinds() []durable.KindSpec {
 
 	if s.tokens != nil {
 		kinds = append(kinds, jobKind(kindInactivity, s.sweepOnce))
+	}
+
+	if s.tokenWarnings != nil {
+		kinds = append(kinds, s.tokenWarningKind())
 	}
 
 	if s.deleted != nil {

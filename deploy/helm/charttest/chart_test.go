@@ -46,6 +46,7 @@ func TestTemplateGolden(t *testing.T) {
 		{name: "numeric-secret-key", values: "ci/numeric-secret-key-values.yaml"},
 		{name: "ha", values: "ci/ha.yaml"},
 		{name: "plain-http", values: "ci/plain-http-values.yaml"},
+		{name: "insecure-database", values: "ci/insecure-database-values.yaml"},
 	}
 
 	for _, tc := range tests {

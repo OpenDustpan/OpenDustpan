@@ -8,12 +8,12 @@ package server
 // contains it (with inheritedFrom). Each object kind has its own route and
 // its own read-access action, checked on that object:
 //
-//   - /api/server/access-review: server:read-access, every grant,
-//   - /api/server/namespaces/{namespace}/access-review:
+//   - /api/dustpan/v1/access-review: server:read-access, every grant,
+//   - /api/dustpan/v1/namespaces/{namespace}/access-review:
 //     namespace:read-access,
-//   - /api/server/namespaces/{namespace}/collections/{collection}/access-review:
+//   - /api/dustpan/v1/namespaces/{namespace}/collections/{collection}/access-review:
 //     collection:read-access,
-//   - /api/server/namespaces/{namespace}/unit-access-review?tool=&unit=:
+//   - /api/dustpan/v1/namespaces/{namespace}/unit-access-review?tool=&unit=:
 //     unit:read-access.
 //
 // With no from and to, an export is a snapshot of the grants that were
@@ -136,13 +136,13 @@ func callerPageFault(err error, page callerPage) error {
 
 // Route paths of the access review and the caller access.
 const (
-	serverReviewPath     = "/api/server/access-review"
-	namespaceReviewPath  = "/api/server/namespaces/{namespace}/access-review"
-	collectionReviewPath = "/api/server/namespaces/{namespace}/collections/{collection}/access-review"
-	unitReviewPath       = "/api/server/namespaces/{namespace}/unit-access-review"
+	serverReviewPath     = "/api/dustpan/v1/access-review"
+	namespaceReviewPath  = "/api/dustpan/v1/namespaces/{namespace}/access-review"
+	collectionReviewPath = "/api/dustpan/v1/namespaces/{namespace}/collections/{collection}/access-review"
+	unitReviewPath       = "/api/dustpan/v1/namespaces/{namespace}/unit-access-review"
 	// principalReviewPath answers who holds principal:manage-tokens on one
 	// service principal, and so can act as it.
-	principalReviewPath = "/api/server/principals/{principal}/access-review"
+	principalReviewPath = "/api/dustpan/v1/principals/{principal}/access-review"
 	callerAccessPath    = "/api/dustpan/v1/me/access"
 	callerGrantsPath    = "/api/dustpan/v1/me/grants"
 	// callerObjectsPath lists, by kind, the objects where the caller can do an action.
@@ -577,7 +577,7 @@ func reviewAuditObject(obj identity.Object, req access.ReviewRequest, asOf *time
 
 // reviewRequest reads the query of an export.
 func reviewRequest(r *http.Request) (access.ReviewRequest, error) {
-	page, err := pageRequest(r)
+	page, err := cursorPage(r)
 	if err != nil {
 		return access.ReviewRequest{}, err
 	}

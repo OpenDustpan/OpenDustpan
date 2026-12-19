@@ -11,14 +11,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// Rules reads the lists of the namespaces. The Store port of this package
-// satisfies it. NamespaceList reads the list of one namespace, for the check
-// of one object. NamespacesWithList reads every list, for a scope that covers
-// every object.
-type Rules interface {
-	NamespaceList(ctx context.Context, ns namespace.Name) (List, error)
-	NamespacesWithList(ctx context.Context) ([]NamedList, error)
-}
+// Rules reads the lists of the namespaces: the Store port of this package.
+// NamespaceList reads the list of one namespace, for the check of one object.
+// NamespacesWithList reads every list, for a scope that covers every object.
+type Rules = Store
 
 // Gate is an identity.Authorizer decorator that refuses requests from client
 // addresses outside the allowlist of the namespace of the object. It runs in

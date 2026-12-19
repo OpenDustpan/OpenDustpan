@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/membench"
 	"opendustpan.org/opendustpan/internal/store/blobrefs"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/registry"
@@ -581,9 +582,16 @@ func TestCollectorScales(t *testing.T) {
 	}
 }
 
+// BenchmarkCollectorChunks measures the collection of the chunks of a large
+// backup: the time, the heap that stays live with the collector, the highest
+// heap and the bytes allocated.
 func BenchmarkCollectorChunks(b *testing.B) {
+	b.ReportAllocs()
+
 	for range b.N {
-		collectChunks(b, manyChunks)
+		meter := membench.Start()
+		c := collectChunks(b, manyChunks)
+		meter.Stop(b, c)
 	}
 }
 
@@ -608,11 +616,11 @@ func TestCollectorKeepsUnverifiedUnique(t *testing.T) {
 	)
 }
 
-// TestNewCollectorFirstIsNotInDedupSet checks that the references that the
-// caller gives to NewCollector stay in the list, also when a row names the
-// same key: the collector drops a repeated key only among the rows that it
-// adds itself.
-func TestNewCollectorFirstIsNotInDedupSet(t *testing.T) {
+// TestCollectorKeepsEveryReferenceOfTheRows checks that the collector keeps
+// the references that the caller gives to NewCollector and every reference of
+// the rows that it adds, also when two of them name the same key: it keeps no
+// set of the keys. The backup service drops a repeated key after its sort.
+func TestCollectorKeepsEveryReferenceOfTheRows(t *testing.T) {
 	t.Parallel()
 
 	row := chunkRow(0, true, false, 5, md5Bytes(t))
@@ -628,16 +636,21 @@ func TestNewCollectorFirstIsNotInDedupSet(t *testing.T) {
 	}
 
 	collector := blobrefs.NewCollector([]backup.BlobRef{refs[0]})
-	if err := collector.Chunk(row); err != nil {
-		t.Fatalf("Chunk = %v", err)
+
+	for range 2 {
+		if err := collector.Chunk(row); err != nil {
+			t.Fatalf("Chunk = %v", err)
+		}
 	}
 
-	// The same row twice adds one reference; the first reference stays.
-	if err := collector.Chunk(row); err != nil {
-		t.Fatalf("Chunk = %v", err)
+	got := collector.Refs()
+	if len(got) != 3 {
+		t.Fatalf("refs = %d, want 3 (the given first reference and one reference for each row)", len(got))
 	}
 
-	if got := len(collector.Refs()); got != 2 {
-		t.Errorf("refs = %d, want 2 (the given first reference and one reference of the row)", got)
+	for i := range got {
+		if got[i] != refs[0] {
+			t.Errorf("refs[%d] = %+v, want %+v", i, got[i], refs[0])
+		}
 	}
 }
