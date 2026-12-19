@@ -20,16 +20,20 @@ action for that object.
 
 | Route | Action | Object |
 | --- | --- | --- |
-| `GET /api/server/access-review` | `server:read-access` | The installation |
-| `GET /api/server/namespaces/{namespace}/access-review` | `namespace:read-access` | The namespace |
-| `GET /api/server/namespaces/{namespace}/collections/{collection}/access-review` | `collection:read-access` | The collection |
-| `GET /api/server/namespaces/{namespace}/unit-access-review?tool=<tool>&unit=<name>` | `unit:read-access` | The unit |
-| `GET /api/server/principals/{principal}/access-review` | `server:read-access` on the principal | The principal |
+| `GET /api/dustpan/v1/access-review` | `server:read-access` | The installation |
+| `GET /api/dustpan/v1/namespaces/{namespace}/access-review` | `namespace:read-access` | The namespace |
+| `GET /api/dustpan/v1/namespaces/{namespace}/collections/{collection}/access-review` | `collection:read-access` | The collection |
+| `GET /api/dustpan/v1/namespaces/{namespace}/unit-access-review?tool=<tool>&unit=<name>` | `unit:read-access` | The unit |
+| `GET /api/dustpan/v1/principals/{principal}/access-review` | `server:read-access` on the principal | The principal |
+
+The API description of the server (`openapi.json`) lists these routes under
+the tag `access-review`, with their query parameters and the shape of a
+page. The generated clients have one method for each route.
 
 The principal route works for a service principal only. For any other kind
 of principal, the answer is `400`. The unit route needs both `tool` and `unit`.
 
-The collection route, `GET /api/server/namespaces/{namespace}/collections/{collection}/access-review`,
+The collection route, `GET /api/dustpan/v1/namespaces/{namespace}/collections/{collection}/access-review`,
 lists the grants on the collection, the grants on each unit that is in the
 collection, and the grants on the namespace and on the installation. A grant on
 the namespace or the installation appears only when its role gives a data action
@@ -70,7 +74,7 @@ The time is set on the first page, and the later pages keep it.
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" \
-  "https://dustpan.example.com/api/server/namespaces/acme/access-review?limit=100"
+  "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/access-review?limit=100"
 ```
 
 A personal access token works here too. To review one collection, name it in
@@ -78,7 +82,7 @@ the path:
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" \
-  "https://dustpan.example.com/api/server/namespaces/acme/collections/payments/access-review?limit=100"
+  "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/collections/payments/access-review?limit=100"
 ```
 
 The answer holds these top-level fields:
@@ -135,7 +139,7 @@ history includes the grants that ended in the window.
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" \
-  "https://dustpan.example.com/api/server/namespaces/acme/access-review?from=1767225600000&to=1767830400000"
+  "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/access-review?from=1767225600000&to=1767830400000"
 ```
 
 A history has `asOfMs` set to `null`, and it has no `memberCount`.
@@ -148,7 +152,7 @@ member.
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" \
-  "https://dustpan.example.com/api/server/namespaces/acme/access-review?subject=principal:prn-..."
+  "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/access-review?subject=principal:prn-..."
 ```
 
 ## Show the members of a group
@@ -159,7 +163,7 @@ has the `via` field.
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" \
-  "https://dustpan.example.com/api/server/namespaces/acme/access-review?expand=members"
+  "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/access-review?expand=members"
 ```
 
 ## Where a membership comes from
@@ -188,7 +192,7 @@ page and keep the `grants` array. Follow `nextCursor` until it is empty.
 cursor=""
 while :; do
   page=$(curl -s -H "Authorization: Bearer $TOKEN" \
-    "https://dustpan.example.com/api/server/namespaces/acme/access-review?limit=1000${cursor:+&cursor=$cursor}")
+    "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/access-review?limit=1000${cursor:+&cursor=$cursor}")
   printf '%s\n' "$page" >> review-acme.jsonl
   cursor=$(printf '%s' "$page" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("nextCursor",""))')
   [ -z "$cursor" ] && break
@@ -243,7 +247,7 @@ collection and find the grant with this ID:
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" \
-"https://dustpan.example.com/api/server/namespaces/acme/collections/payments/access-review?limit=100"
+"https://dustpan.example.com/api/dustpan/v1/namespaces/acme/collections/payments/access-review?limit=100"
 ```
 
 To stop the discovery, revoke the grant with

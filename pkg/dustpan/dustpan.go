@@ -76,6 +76,7 @@ import (
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/internal/storecheck"
+	"opendustpan.org/opendustpan/internal/tokenwarnsvc"
 	"opendustpan.org/opendustpan/internal/unmanaged"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -746,6 +747,7 @@ type Server struct {
 	ipLock ipAllowlistLockStart
 	// notifyDispatcher routes the notification outbox to deliveries.
 	notifyDispatcher notifyRunner
+	tokenWarnings    *tokenwarnsvc.Service
 }
 
 // services holds the domain services that NewServer wires together.
@@ -1244,14 +1246,13 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		return nil, err
 	}
 
-	flushDenials := workers.flush
 	reconciler := workers.reconciler
 	artifactSweeper := workers.sweeper
 
 	started := newStartState()
 
 	srv := &Server{
-		flushDenials: flushDenials,
+		flushDenials: workers.flush,
 		handler:      withStartGate(handlers.served, started, cfg.logger),
 		started:      started,
 		ungated:      handlers.ungated, mounted: &mount, root: handlers.root, manualLocks: svc.manualLocks,
@@ -1289,21 +1290,23 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		components: cfg.components, nameLocks: nameLocksOf(cfg), closeBuiltin: nil,
 		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery,
 		watch: cfg.watch, auditChainEvery: cfg.auditChainInterval, stateWrite: newStateWriteStart(cfg, svc),
-		notifyDispatcher: workers.notifier,
+		notifyDispatcher: workers.notifier, tokenWarnings: workers.warnings,
 	}
+
 	cfg.watch.attach(srv, observed.Registry())
 
 	return srv, nil
 }
 
 // assembleWorkersOut holds the background workers of assemble: the denial
-// flusher, the job reconciler with its artifact sweeper, and the notification
-// dispatcher.
+// flusher, the job reconciler with its artifact sweeper, the token warning
+// service and the notification dispatcher.
 type assembleWorkersOut struct {
 	flush      func(context.Context)
 	reconciler *job.Reconciler
 	sweeper    *job.ArtifactSweeper
 	notifier   notifyRunner
+	warnings   *tokenwarnsvc.Service
 }
 
 // assembleWorkers starts the background flushers and sweepers of assemble:
@@ -1321,7 +1324,16 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
-	out := assembleWorkersOut{flush: flushDenials, reconciler: reconciler, sweeper: artifactSweeper, notifier: nil}
+	out := assembleWorkersOut{
+		warnings:   nil,
+		flush:      flushDenials,
+		reconciler: reconciler,
+		sweeper:    artifactSweeper,
+		notifier:   nil,
+	}
+	if warnErr := out.configureTokenWarnings(cfg, svc.tokens); warnErr != nil {
+		return assembleWorkersOut{}, warnErr
+	}
 
 	dispatcher, started, err := newNotifyWorker(cfg, svc, observed)
 	if err != nil {
@@ -3715,7 +3727,7 @@ func defaultAuthorizer(cfg *settings) (identity.Authorizer, error) {
 		return nil, fmt.Errorf("authorizer: %w", err)
 	}
 
-	return withSettingsPort(authz, cfg), nil
+	return withSettingsPort(authorizerWithProfiles(authz, cfg), cfg), nil
 }
 
 // withSettingsPort gives authz the settings service when the server keeps
@@ -3837,7 +3849,7 @@ func newAccessService(cfg *settings) (*access.Service, error) {
 			return nil, fmt.Errorf("access authorizer: %w", err)
 		}
 
-		authz = withSettingsPort(authz, cfg)
+		authz = withSettingsPort(authorizerWithProfiles(authz, cfg), cfg)
 	}
 
 	reach, reachErr := reachConfig(cfg)

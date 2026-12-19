@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 )
 
 // ExecForTest runs one statement on the database with the given arguments. A
@@ -35,6 +38,32 @@ func (s *Store) HoldForTest(ctx context.Context, query string) (func() error, er
 	return func() error { return tx.Commit(ctx) }, nil
 }
 
+// AppendBreakGlassNamespaceNoticeForTest runs the helper that appends the
+// namespace copy of a break-glass disable notice in one write transaction of
+// the store. A test calls it with an empty namespace ID, which the disable
+// transaction never gives, to reach the check of the helper alone.
+func AppendBreakGlassNamespaceNoticeForTest(
+	ctx context.Context, s *Store, id namespace.ID, name namespace.Name, n notify.Notification,
+) error {
+	return s.inTx(ctx, func(q *db.Queries) error {
+		return appendBreakGlassNamespaceNotice(ctx, q, id, name, n)
+	})
+}
+
+// CountDisableNoticesForTest counts the break-glass.disabled notices of every
+// scope with raw SQL.
+func (s *Store) CountDisableNoticesForTest(ctx context.Context) (int64, error) {
+	var n int64
+	const query = "SELECT count(*) FROM notifications WHERE type = $1"
+
+	row := s.pool.QueryRow(ctx, query, string(notify.BreakGlassDisabled))
+	if err := row.Scan(&n); err != nil {
+		return 0, fmt.Errorf("count disable notices: %w", err)
+	}
+
+	return n, nil
+}
+
 // HideReplayNamespace keeps the foreign key on the backing table. Only the
 // lookup after the staged disable sees a missing namespace.
 func (s *Store) HideReplayNamespace(t *testing.T, area backup.StagingArea) {
@@ -46,7 +75,7 @@ func (s *Store) HideReplayNamespace(t *testing.T, area backup.StagingArea) {
 	ns := stagingTable(schema, "namespaces")
 	query := "ALTER TABLE " + ns + " RENAME TO notice_owners; CREATE VIEW " + ns +
 		" AS SELECT name, primary_installation, failover_version, created_at_ms, " +
-		"allow_forced_writes, allow_unlocked_writes, id, ip_allowlist, output_sharing_default, " +
+		"allow_forced_writes, allow_unlocked_writes, id, output_sharing_default, " +
 		"source_filter FROM " + stagingTable(schema, "notice_owners") +
 		" WHERE name <> 'renamed' OR NOT EXISTS (SELECT 1 FROM " + stagingTable(schema, "principals") +
 		" WHERE disabled_at_ms IS NOT NULL)"

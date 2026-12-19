@@ -8,107 +8,55 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"opendustpan.org/opendustpan/internal/store/pgtransport"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
-// ErrTransportFallback reports a database URL whose sslmode lets a host fall
-// back to plain text: allow, prefer, or no sslmode, which pgx reads as prefer.
-var ErrTransportFallback = errors.New("the database URL can fall back to plain text")
-
-// fallbackError names the effective sslmode and the host of a refused
-// fallback. It holds no other part of the URL.
-type fallbackError struct {
-	mode string
-	host string
-}
-
-// Error answers the text of the refusal with the one fix.
-func (e fallbackError) Error() string {
-	return fmt.Sprintf(
-		"the database URL uses sslmode %s for host %s, which can fall back to plain text. "+
-			"Set sslmode=verify-full in the database URL, with sslrootcert=<file> for a private CA. "+
-			"To accept a connection without verified TLS, set sslmode=disable, require or verify-ca",
-		e.mode, e.host,
-	)
-}
-
-// Unwrap answers ErrTransportFallback.
-func (e fallbackError) Unwrap() error { return ErrTransportFallback }
+var (
+	// ErrTransportFallback reports a database URL whose sslmode lets a host
+	// fall back to plain text: allow, prefer, or no sslmode, which pgx reads
+	// as prefer.
+	ErrTransportFallback = pgtransport.ErrFallback
+	// ErrTransportUnknown reports a database URL whose parsed TLS
+	// configuration has a shape that is not one of the known modes.
+	ErrTransportUnknown = pgtransport.ErrUnknown
+)
 
 // CheckNoFallback parses url with the pgx pool parser and refuses a host that
-// pgx can reach with TLS and also without TLS. It opens no connection. pgx
-// reads the files that the URL names (sslrootcert, sslcert, sslkey) during
-// the parse.
+// pgx can reach with TLS and also without TLS, and a TLS configuration of an
+// unknown shape. It opens no connection. pgx reads the files that the URL
+// names (sslrootcert, sslcert, sslkey) during the parse.
 func CheckNoFallback(url string) error {
+	_, err := ParseTransport(url)
+
+	return err
+}
+
+// ParseTransport parses url with the store's own parser and classifies the
+// transport of each host. It fails with ErrTransportFallback or
+// ErrTransportUnknown as refuseFallback does. It opens no connection.
+func ParseTransport(url string) (pgtransport.Transport, error) {
 	cfg, _, err := poolConfig(url)
 	if err != nil {
-		return err
+		return pgtransport.Transport{}, err
 	}
 
-	return refuseFallback(&cfg.ConnConfig.Config)
+	return pgtransport.Of(&cfg.ConnConfig.Config)
 }
 
 // refuseFallback refuses a host of cfg that has one connection attempt with
 // TLS and another one without TLS. pgx makes such a pair for sslmode prefer
-// (TLS first) and allow (plain text first). The check reads the parsed
-// configuration, not the URL text, so PGSSLMODE and a service file count as
-// pgx applies them. A Unix socket has no TLS attempt, so it passes.
+// (TLS first) and allow (plain text first). It also refuses a TLS
+// configuration of a shape that pgx makes for no known mode, and a nil
+// configuration. The check reads the parsed configuration, not the URL text,
+// so PGSSLMODE and a service file count as pgx applies them. A Unix socket
+// has no TLS attempt, so it passes. The store accepts every other mode: the
+// SDK opener and the commands decide whether a mode below verify-full may
+// start.
 func refuseFallback(cfg *pgconn.Config) error {
-	if cfg == nil {
-		return fmt.Errorf("%w: no connection configuration", ErrTransportFallback)
-	}
+	_, err := pgtransport.Of(cfg)
 
-	type attempts struct {
-		firstTLS bool
-		tls      bool
-		plain    bool
-	}
-
-	order := []string{}
-	hosts := map[string]attempts{}
-	add := func(host string, port uint16, hasTLS bool) {
-		key := databaseAddress(host, port)
-
-		a, ok := hosts[key]
-		if !ok {
-			a = attempts{firstTLS: hasTLS, tls: false, plain: false}
-			order = append(order, key)
-		}
-
-		if hasTLS {
-			a.tls = true
-		} else {
-			a.plain = true
-		}
-
-		hosts[key] = a
-	}
-
-	add(cfg.Host, cfg.Port, cfg.TLSConfig != nil)
-
-	for _, fallback := range cfg.Fallbacks {
-		if fallback == nil {
-			continue
-		}
-
-		add(fallback.Host, fallback.Port, fallback.TLSConfig != nil)
-	}
-
-	for _, key := range order {
-		a := hosts[key]
-		if !a.tls || !a.plain {
-			continue
-		}
-
-		mode := "allow"
-		if a.firstTLS {
-			mode = "prefer"
-		}
-
-		return fallbackError{mode: mode, host: stripControl(key)}
-	}
-
-	return nil
+	return err
 }
 
 // stripControl removes the control characters of s, so a host name of the URL

@@ -7,6 +7,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 // TestNamespacesWithListQueryLimit checks the LIMIT of the query itself: with
@@ -42,7 +43,10 @@ func TestNamespacesWithListQueryLimit(t *testing.T) {
 			t.Fatalf("create namespace %s: %v", name, createErr)
 		}
 
-		if setErr := s.SetNamespaceList(ctx, name, list, ns.Fence(), ipallowLimitEntry(name)); setErr != nil {
+		setErr := storetest.SetIPAllowlist(ctx, s.SettingStore(), storetest.IPAllowlistChange{
+			Namespace: name, List: list, Fence: ns.Fence(), Entry: ipallowLimitEntry(name),
+		})
+		if setErr != nil {
 			t.Fatalf("set IP allowlist of %s: %v", name, setErr)
 		}
 	}

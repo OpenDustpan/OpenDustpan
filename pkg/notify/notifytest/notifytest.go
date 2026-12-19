@@ -104,6 +104,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a ref of a sink names one value for good", testSinkSecretRefs},
 		{"the store keeps only values sealed for the sink", testSinkSecretsSealed},
 		{"concurrent appends make one gap-free sequence", testConcurrentAppend},
+		{"concurrent token warnings have one sequence", testConcurrentWarning},
 		{"concurrent moves of one cursor have one winner", testConcurrentCursor},
 		{"concurrent claims never take one delivery twice", testConcurrentClaim},
 		{"concurrent redelivers at the last redelivery: exactly one wins", testConcurrentRedeliver},
