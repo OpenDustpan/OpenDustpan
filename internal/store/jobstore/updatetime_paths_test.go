@@ -488,7 +488,7 @@ func (f *fakeTx) SettingValue(context.Context, string) (string, bool, error) { r
 
 // PrincipalKind implements jobstore.Tx: no principal row, so the rule of the
 // approver refuses an approval of the authentication none.
-func (f *fakeTx) PrincipalKind(context.Context, string) (identity.Kind, bool, error) {
+func (f *fakeTx) PrincipalKind(context.Context, string, string) (identity.Kind, bool, error) {
 	return "", false, nil
 }
 

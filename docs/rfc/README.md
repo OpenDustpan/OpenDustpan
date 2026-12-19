@@ -190,5 +190,5 @@ both together.
 | [143](0143-previews-of-protected-units-from-untrusted-branches.md) | Previews of protected units from untrusted branches | discussing |
 | [144](0144-one-kubernetes-job-per-step.md) | One Kubernetes Job per runner step | dropped |
 | [145](0145-one-environment-per-operation.md) | One disposable environment per operation | accepted |
-| [146](0146-the-stored-form-of-a-notification-filter.md) | The stored form of a notification filter, and where name patterns fit | draft |
+| [146](0146-the-stored-form-of-a-notification-filter.md) | The stored form of a notification filter, and where name patterns fit | accepted (ADR 424) |
 | [147](0147-profile-entries-api.md) | An entries API to edit one value of a profile | draft |

@@ -263,9 +263,9 @@ func (h *Handler) getPlanPart(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
-	plan := planToApply(&j, sp.claim.Phase)
-	if plan == nil {
-		h.writeError(ctx, w, fmt.Errorf("%w: job %s has no plan to apply", runner.ErrNotFound, j.ID))
+	plan, err := h.checkedPlanToApply(r, &j, &sp, &c.session)
+	if err != nil {
+		h.writeError(ctx, w, err)
 
 		return
 	}
@@ -308,14 +308,13 @@ func (h *Handler) getPlanPart(w http.ResponseWriter, r *http.Request, c *call) {
 }
 
 // planToApply returns the plan that the phase at index phase applies: the plan
-// of the nearest plan phase before it that stored one. It returns nil when
-// there is none.
+// of the plan phase right before it. It returns nil when the phase before it
+// is not a plan phase or stored no plan. The claim of an apply phase takes the
+// plan of the same phase, and an older plan phase never counts.
 func planToApply(j *job.Job, phase int) *job.PlanRef {
-	for i := min(phase, len(j.Phases)) - 1; i >= 0; i-- {
-		if p := &j.Phases[i]; p.Kind == job.PhasePlan && p.Plan != nil {
-			return p.Plan
-		}
+	if phase < 1 || phase > len(j.Phases) || j.Phases[phase-1].Kind != job.PhasePlan {
+		return nil
 	}
 
-	return nil
+	return j.Phases[phase-1].Plan
 }
