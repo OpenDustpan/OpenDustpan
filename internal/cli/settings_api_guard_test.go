@@ -32,6 +32,8 @@ func TestOnlyKnownSettingsTakeDatabaseValues(t *testing.T) {
 		"password.requireLettersAndDigits",
 		"password.resetLifetime",
 		"principal.breakGlassTestPeriod",
+		"profileCACertificates",
+		"profileProviderNetworks",
 		"principal.removalAlertCount",
 		"principal.removalAlertPercent",
 		"principal.removalAlertWindow",

@@ -580,12 +580,12 @@ func TestBackupCopyBlobsRecordsMissingAndDamagedBlobs(t *testing.T) {
 
 	s := backupService(source, target, nil)
 
-	stored, entries, err := s.copyBlobs(t.Context(), refs, recordDamage, nil)
+	copied, entries, err := s.copyBlobs(t.Context(), slices.Clone(refs), recordDamage, nil)
 	if err != nil {
 		t.Fatalf("copyBlobs = %v", err)
 	}
 
-	if len(stored) != 1 || stored[0].Key != whole {
+	if stored := slices.Collect(copied.all()); len(stored) != 1 || stored[0].Key != whole {
 		t.Fatalf("stored = %+v, want only %s", stored, whole)
 	}
 

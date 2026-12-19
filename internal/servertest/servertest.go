@@ -804,7 +804,8 @@ func (c *Cluster) openBuiltin(t *testing.T, database string) *dustpan.BuiltinSto
 		return nil
 	}
 
-	builtin, err := dustpan.OpenStore(t.Context(), database)
+	// The test database uses sslmode=disable, so the open needs the opt-in.
+	builtin, err := dustpan.OpenStore(t.Context(), database, dustpan.WithStoreInsecureTransport())
 	if err != nil {
 		t.Fatalf("open the built-in store: %v", err)
 	}
