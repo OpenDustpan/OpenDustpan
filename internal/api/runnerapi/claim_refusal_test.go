@@ -344,6 +344,29 @@ func TestReleaseClaimRecordsAnotherReason(t *testing.T) {
 	}
 }
 
+// TestReleaseClaimFailsWhenTheReleasedEntryFails proves that a release whose
+// claim-released entry cannot be appended answers an error, and that the
+// release stays: the claim is not given back twice and not taken again.
+func TestReleaseClaimFailsWhenTheReleasedEntryFails(t *testing.T) {
+	t.Parallel()
+
+	re := newRefusalEnv(t)
+	re.aud.setFail(true)
+
+	status, body := re.release(protocol.ReleaseRequest{Reason: "image pull failed", ExitCode: nil})
+	if status < http.StatusInternalServerError {
+		t.Fatalf("release = %d %s, want an error answer", status, body)
+	}
+
+	if got := re.rc.releaseReasons(); len(got) != 1 || got[0] != job.ReleaseGiveBack {
+		t.Fatalf("release reasons = %v, want [give-back]: the release stays", got)
+	}
+
+	if n := len(claimReleasedEntries(re.aud.testAudit)); n != 0 {
+		t.Fatalf("claim-released entries = %d, want 0", n)
+	}
+}
+
 // checkGiveBackRecorded checks that the release was a give-back with no
 // claim-refused entry, and that one claim-released entry holds the reason.
 func (re *refusalEnv) checkGiveBackRecorded(t *testing.T, reason string) {

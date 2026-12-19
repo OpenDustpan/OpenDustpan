@@ -30,6 +30,9 @@ var errNoReleaseAudit = errors.New("the server has no audit store for the entry 
 // refuses before the release. The record cleans the reason again so that a new
 // caller that skips the check writes no CR, LF, control rune or long text.
 func (h *Handler) recordClaimRelease(r *http.Request, rn *runner.Runner, claim durable.Claim, reason string) error {
+	// Defense in depth: NewHandler refuses a handler with no audit store. This
+	// check stays so that a handler built another way never releases a claim
+	// with no record of it.
 	if h.audit == nil {
 		return errNoReleaseAudit
 	}

@@ -811,9 +811,9 @@ func (h *Handler) releaseClaim(w http.ResponseWriter, r *http.Request, c *call) 
 		return
 	}
 
+	// The log line holds no reason: the claim-released entry holds it.
 	h.logger.InfoContext(ctx, "runner released a claim", slog.String("runner", c.runner.ID),
-		slog.String("operation", string(claim.Operation)),
-		slog.String("reason", runner.SafeReleaseReason(req.Reason)))
+		slog.String("operation", string(claim.Operation)))
 	w.WriteHeader(http.StatusNoContent)
 }
 
