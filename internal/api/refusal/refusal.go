@@ -610,6 +610,10 @@ func objectKind(obj identity.Object) string {
 		return "unit:" + Clean(obj.Tool(), maxSubjectBytes)
 	case obj.IsCollection():
 		return "collection"
+	case obj.IsProfile():
+		return "profile"
+	case obj.IsProfileFolder():
+		return "profile-folder"
 	case obj.IsPrincipal():
 		return "principal"
 	case obj.IsCaller():

@@ -328,11 +328,11 @@ func reachConfig(cfg *settings) (access.ReachConfig, error) {
 		return none, err
 	}
 
-	reach := access.ReachConfig{
+	reach := reachWithProfiles(access.ReachConfig{
 		Grants: stores, Roles: stores, Callers: stores, Principals: stores, Collections: collections, Units: stores,
 		Settings: nil,
 		Now:      nil,
-	}
+	}, cfg)
 
 	// The service is set only when it is not nil, so that a nil service does not
 	// become a non-nil port. A nil port makes the reach fail closed.
