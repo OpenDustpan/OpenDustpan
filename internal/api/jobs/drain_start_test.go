@@ -30,7 +30,7 @@ func TestDurableStartsRefusedWhileDraining(t *testing.T) {
 		logs:      nil,
 		cursors:   nil,
 	}
-	h := newWorkerHandler(t, newAuthorizer(readsNamespace()...), deps, workers)
+	h := newWorkerHandler(t, newAuthorizer(startsPlan()...), deps, workers)
 
 	rec := post(t, h, testToken, goodBody, "Idempotency-Key", "key-drain-1")
 	if rec.Code != http.StatusServiceUnavailable {
