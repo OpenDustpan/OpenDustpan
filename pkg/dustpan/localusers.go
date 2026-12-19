@@ -8,6 +8,7 @@ import (
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/authgate"
+	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/removalalertsvc"
@@ -116,7 +117,7 @@ func wireBreakGlassLimit(
 		onAuditFailure = deps.observed.IncAuditAppendFailure
 	}
 
-	failed := breakGlassLimitFailedOf(serverAudit, cfg.logger, cfg.now, onAuditFailure)
+	failed := breakGlassLimitFailedOf(serverAudit, cfg.breakGlassLimitLimiter, cfg.logger, cfg.now, onAuditFailure)
 
 	if err := deps.signIn.Sessions.SetBreakGlassLimit(breakGlassLimitOf(settingsSvc), failed); err != nil {
 		return fmt.Errorf("break-glass session limit: %w", err)
@@ -202,42 +203,135 @@ func removalAlertServiceOf(
 const breakGlassLimitReason = "the break-glass session limit could not be read; " +
 	"break-glass sessions are refused until it can be read"
 
-// breakGlassLimitFailedOf returns the recorder of a failed read of the limit
-// of a break-glass session: one ERROR log line with the error, and one audit
-// entry of the kind security with the outcome failure in the scope of the
-// installation. A failed append writes a second ERROR line and counts in
-// onAuditFailure: the refusal of the session does not wait for the record.
-func breakGlassLimitFailedOf(
-	entries audit.ServerStore, logger *slog.Logger, now func() time.Time, onAuditFailure func(),
-) func(ctx context.Context, err error) {
-	return func(ctx context.Context, err error) {
-		logger.ErrorContext(ctx, "break-glass session limit: read failed, the session is refused",
-			slog.String("setting", session.SettingBreakGlassMaxLength), slog.String("error", err.Error()))
-
-		entry := breakGlassLimitEntry(now().UTC(), audit.ChannelFrom(ctx))
-
-		// The record must survive a canceled request: it explains a refusal.
-		if _, appendErr := entries.AppendServer(context.WithoutCancel(ctx), entry); appendErr != nil {
-			logger.ErrorContext(ctx, "break-glass session limit: the audit entry of the failed read was not written",
-				slog.String("error", appendErr.Error()))
-
-			if onAuditFailure != nil {
-				onAuditFailure()
-			}
-		}
+// breakGlassLimitKey is the key of the failed reads of the limit of a
+// break-glass session in their limiter. A failed read is a fault of the
+// installation, not of one caller, so all failed reads share one key.
+func breakGlassLimitKey() denylimit.Key {
+	return denylimit.Key{
+		Principal: history.ServerSubject, Action: session.ActionBreakGlassLimitUnread,
+		Kind: "setting:" + session.SettingBreakGlassMaxLength, Scope: string(audit.ServerScope),
 	}
 }
 
+// breakGlassLimitAudit writes the audit entries of the failed reads of the
+// limit of a break-glass session through a denial limiter: each request of a
+// break-glass session reads the limit again, so a caller can repeat the
+// refusal. The first failed read of a window writes the entry. The limiter
+// counts each later failed read of the window, and the next entry carries the
+// count, so no failed read leaves the count.
+type breakGlassLimitAudit struct {
+	entries        audit.ServerStore
+	limiter        *denylimit.Limiter
+	logger         *slog.Logger
+	now            func() time.Time
+	onAuditFailure func()
+}
+
+// breakGlassLimitFailedOf returns the recorder of a failed read of the limit
+// of a break-glass session: one ERROR log line with the error for each failed
+// read, and an audit entry of the kind security with the outcome failure in
+// the scope of the installation, within the bound of limiter. A failed append
+// writes a second ERROR line, counts in onAuditFailure and gives the write
+// back to the limiter: the refusal of the session does not wait for the
+// record.
+func breakGlassLimitFailedOf(
+	entries audit.ServerStore, limiter *denylimit.Limiter, logger *slog.Logger, now func() time.Time,
+	onAuditFailure func(),
+) func(ctx context.Context, err error) {
+	a := breakGlassLimitAudit{
+		entries: entries, limiter: limiter, logger: logger, now: now, onAuditFailure: onAuditFailure,
+	}
+
+	return a.record
+}
+
+// record writes the records of one failed read.
+func (a breakGlassLimitAudit) record(ctx context.Context, err error) {
+	a.logger.ErrorContext(ctx, "break-glass session limit: read failed, the session is refused",
+		slog.String("setting", session.SettingBreakGlassMaxLength), slog.String("error", err.Error()))
+
+	// The record must survive a canceled request: it explains a refusal.
+	ctx = context.WithoutCancel(ctx)
+	key := breakGlassLimitKey()
+	decision := a.limiter.Allow(key)
+
+	a.writePendings(ctx, decision.Flush)
+
+	if !decision.Write {
+		return
+	}
+
+	entry := breakGlassLimitEntry(a.now().UTC(), audit.ChannelFrom(ctx), decision.Suppressed)
+	if !a.append(ctx, entry) {
+		a.limiter.Release(key, decision)
+	}
+}
+
+// flush writes the counts that the limiter still holds. The server calls it
+// once at shutdown.
+func (a breakGlassLimitAudit) flush(ctx context.Context) {
+	a.writePendings(ctx, a.limiter.Drain())
+}
+
+// writePendings writes one entry for each count of pendings with the key of
+// the failed reads. A count that fails to append goes back to the limiter.
+//
+// Defense in depth: the limiter holds only the key of the failed reads. This
+// check stays so that a count of another key never gets the label of this
+// entry; it does not rely on the limiter.
+func (a breakGlassLimitAudit) writePendings(ctx context.Context, pendings []denylimit.Pending) {
+	var failed []denylimit.Pending
+
+	for _, p := range pendings {
+		if p.Overflow || p.Key != breakGlassLimitKey() || p.Suppressed <= 0 {
+			continue
+		}
+
+		if !a.append(ctx, breakGlassLimitEntry(a.now().UTC(), audit.ChannelFrom(ctx), p.Suppressed)) {
+			failed = append(failed, p)
+		}
+	}
+
+	if len(failed) > 0 {
+		a.limiter.Hold(failed)
+	}
+}
+
+// append writes e and reports whether the store kept it. A failed append
+// writes an ERROR line and counts in onAuditFailure.
+func (a breakGlassLimitAudit) append(ctx context.Context, e audit.Entry) bool {
+	if _, err := a.entries.AppendServer(ctx, e); err != nil {
+		a.logger.ErrorContext(ctx, "break-glass session limit: the audit entry of the failed read was not written",
+			slog.String("error", err.Error()))
+
+		if a.onAuditFailure != nil {
+			a.onAuditFailure()
+		}
+
+		return false
+	}
+
+	return true
+}
+
 // breakGlassLimitEntry returns the audit entry of a failed read of the limit
-// of a break-glass session at the time at.
-func breakGlassLimitEntry(at time.Time, channel audit.Channel) audit.Entry {
+// of a break-glass session at the time at. further is the count of the other
+// failed reads that the entry stands for, which the limiter did not record
+// one by one.
+func breakGlassLimitEntry(at time.Time, channel audit.Channel, further int) audit.Entry {
+	reason := breakGlassLimitReason
+	if further > 0 {
+		reason = fmt.Sprintf("%s; %d further failed reads in the last window were not recorded one by one",
+			reason, further)
+	}
+
 	return audit.Entry{
 		At: at, Namespace: audit.ServerScope, Subject: history.ServerSubject, IDPSubject: "", TokenID: "",
 		Action: session.ActionBreakGlassLimitUnread, Object: "setting:" + session.SettingBreakGlassMaxLength,
 		Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "",
 		Channel: channel, Kind: audit.KindSecurity, Outcome: audit.OutcomeFailure, RequestID: "", ObjectID: "",
 		PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: "", JobID: "",
-		Reason: breakGlassLimitReason, Origin: nil,
+		Reason: reason, Origin: nil,
 	}
 }
 

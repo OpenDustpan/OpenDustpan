@@ -54,4 +54,4 @@ Questions considered:
 - Refuse, or keep the stricter value? Answered in "Policy": the precedent `tempadmin.ResolveSessionLimit` and step 5 of the security rules.
 - Does a refusal of the break-glass session lock out the last path in? Only while the setting cannot be read. The guide tells the operator to read the setting. The static layer can set a valid value.
 - Does the count of removals stop during the failure? No. The service counts over 24 hours, the longest window.
-- Can the audit entries flood? One entry for each request of a break-glass session, which only the one person of the account sends, and one for each removal call of a sign-in. Both are bounded by the requests of people.
+- Can the audit entries flood? Each request of a break-glass session reads the limit, and the holder of the session can repeat it. So the audit entries of the failed reads go through a denial limiter of their own, with the window of the shared one: one entry for each window, and the next entry carries the count. This is the rule for a refusal that a caller can repeat. The removal alert writes one entry for each removal call of a sign-in, which the removals of people bound.

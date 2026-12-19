@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -43,6 +44,14 @@ func (a *limitAudit) AppendServer(_ context.Context, e audit.Entry) (audit.Entry
 	return e, nil
 }
 
+// setErr makes each later append fail with err, or work for a nil err.
+func (a *limitAudit) setErr(err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.err = err
+}
+
 func (a *limitAudit) stored() []audit.Entry {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -61,7 +70,7 @@ func TestBreakGlassLimitFailedRecords(t *testing.T) {
 	logs := &bytes.Buffer{}
 	at := time.Date(2026, time.December, 18, 12, 0, 0, 0, time.UTC)
 
-	failed := breakGlassLimitFailedOf(entries, slog.New(slog.NewTextHandler(logs, nil)),
+	failed := breakGlassLimitFailedOf(entries, defaultDenialLimiter(), slog.New(slog.NewTextHandler(logs, nil)),
 		func() time.Time { return at }, func() { t.Error("the audit append counted as failed") })
 
 	// A canceled request still gets its record: it explains a refusal.
@@ -100,8 +109,8 @@ func TestBreakGlassLimitFailedAppendFails(t *testing.T) {
 	logs := &bytes.Buffer{}
 	counted := 0
 
-	failed := breakGlassLimitFailedOf(entries, slog.New(slog.NewTextHandler(logs, nil)), time.Now,
-		func() { counted++ })
+	failed := breakGlassLimitFailedOf(entries, defaultDenialLimiter(), slog.New(slog.NewTextHandler(logs, nil)),
+		time.Now, func() { counted++ })
 
 	failed(t.Context(), session.ErrBreakGlassLimitUnread)
 
@@ -111,6 +120,120 @@ func TestBreakGlassLimitFailedAppendFails(t *testing.T) {
 
 	if n := strings.Count(logs.String(), "level=ERROR"); n != 2 {
 		t.Fatalf("ERROR lines = %d, want 2: %q", n, logs.String())
+	}
+}
+
+// TestBreakGlassLimitFailedReadsGoThroughTheLimiter proves that each request
+// of a break-glass session can repeat the failed read, but the audit log gets
+// one entry for each window of the limiter. The limiter counts each later
+// failed read, and the next entry carries the count, also at shutdown. An
+// entry that fails to append gives its write back, so the next failed read
+// writes it.
+func TestBreakGlassLimitFailedReadsGoThroughTheLimiter(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+
+	clock := time.Date(2026, time.December, 18, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return clock
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		clock = clock.Add(d)
+	}
+
+	entries := &limitAudit{err: nil, entries: nil, mu: sync.Mutex{}}
+	limiter := denylimit.New(denylimit.Config{Window: time.Minute, MaxKeys: 0, MaxFlush: 0,
+		MaxKeysPerPrincipal: 0, Now: now})
+	logs := &bytes.Buffer{}
+	rec := breakGlassLimitAudit{
+		entries: entries, limiter: limiter, logger: slog.New(slog.NewTextHandler(logs, nil)), now: now,
+		onAuditFailure: func() {},
+	}
+
+	// A hostile caller repeats a request of a break-glass session 100 times in
+	// one window: one entry, and each read keeps its ERROR line.
+	for range 100 {
+		rec.record(t.Context(), session.ErrBreakGlassLimitUnread)
+	}
+
+	if got := entries.stored(); len(got) != 1 || got[0].Reason != breakGlassLimitReason {
+		t.Fatalf("entries after 100 failed reads in one window = %+v, want one entry with the fixed reason", got)
+	}
+
+	if n := strings.Count(logs.String(), "level=ERROR"); n != 100 {
+		t.Fatalf("ERROR lines = %d, want 100", n)
+	}
+
+	// The next window: its first entry carries the 99 counted reads.
+	advance(2 * time.Minute)
+	rec.record(t.Context(), session.ErrBreakGlassLimitUnread)
+
+	got := entries.stored()
+	if len(got) != 2 || !strings.Contains(got[1].Reason, "99 further failed reads") {
+		t.Fatalf("entries after the next window = %+v, want one new entry with the count of 99", got)
+	}
+
+	// A failed append gives the write back: the next failed read writes the
+	// entry with the count of the read whose entry failed.
+	advance(2 * time.Minute)
+	entries.setErr(errLimitStore)
+	rec.record(t.Context(), session.ErrBreakGlassLimitUnread)
+	entries.setErr(nil)
+	rec.record(t.Context(), session.ErrBreakGlassLimitUnread)
+
+	got = entries.stored()
+	if len(got) != 3 || !strings.Contains(got[2].Reason, "1 further failed reads") {
+		t.Fatalf("entries after a failed append = %+v, want one entry that carries the failed one", got)
+	}
+
+	// The counts of the open window go out at shutdown.
+	rec.record(t.Context(), session.ErrBreakGlassLimitUnread)
+	rec.flush(t.Context())
+
+	got = entries.stored()
+	if len(got) != 4 || !strings.Contains(got[3].Reason, "1 further failed reads") {
+		t.Fatalf("entries after the flush = %+v, want the count of the open window", got)
+	}
+
+	for _, e := range got {
+		if e.Action != session.ActionBreakGlassLimitUnread || e.Outcome != audit.OutcomeFailure {
+			t.Fatalf("entry = %+v, want the failure entry of the break-glass limit read", e)
+		}
+	}
+}
+
+// TestBreakGlassLimitPendingsOfAnotherKeyAreSkipped proves that the writer of
+// the counts writes no entry for a count of another key or for an overflow
+// count, even when a limiter that another gate shares gives one.
+func TestBreakGlassLimitPendingsOfAnotherKeyAreSkipped(t *testing.T) {
+	t.Parallel()
+
+	entries := &limitAudit{err: nil, entries: nil, mu: sync.Mutex{}}
+	rec := breakGlassLimitAudit{
+		entries: entries, limiter: defaultDenialLimiter(), logger: slog.New(slog.DiscardHandler), now: time.Now,
+		onAuditFailure: func() {},
+	}
+
+	other := breakGlassLimitKey()
+	other.Action = "principal:sign-in"
+
+	rec.writePendings(t.Context(), []denylimit.Pending{
+		{Key: other, Suppressed: 5, Overflow: false, Network: "", First: ""},
+		{Key: denylimit.Key{Principal: "", Action: "", Kind: "", Scope: ""}, Suppressed: 7, Overflow: true,
+			Network: "", First: ""},
+		{Key: breakGlassLimitKey(), Suppressed: 3, Overflow: false, Network: "", First: ""},
+	})
+
+	got := entries.stored()
+	if len(got) != 1 || !strings.Contains(got[0].Reason, "3 further failed reads") {
+		t.Fatalf("entries = %+v, want only the count of the key of the failed reads", got)
 	}
 }
 

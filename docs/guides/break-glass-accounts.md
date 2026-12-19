@@ -162,11 +162,15 @@ When the server cannot read a valid value of the setting, it fails closed:
   read the value again.
 - A break-glass sign-in answers 503 with the error code
   `break-glass.limit-unavailable` and sets no session cookie.
-- Each failed read writes one ERROR log line with the error, and one audit
-  entry in the scope of the installation with the action
+- Each failed read writes one ERROR log line with the error.
+- The first failed read of a 1-minute window writes one audit entry in the
+  scope of the installation with the action
   `session:break-glass-limit-unread`, the object
   `setting:session.breakGlassMaxLength`, the kind `security` and the outcome
-  `failure`.
+  `failure`. The server counts the later failed reads of the window, and the
+  next entry gives the count in its reason, for example
+  `...; 12 further failed reads in the last window were not recorded one by one`.
+  At shutdown the server writes the counts that no entry gives yet.
 
 The server never uses the default of 1 hour in place of a value that it
 cannot read. The sessions of other people do not read the setting, so they
