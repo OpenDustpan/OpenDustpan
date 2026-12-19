@@ -313,6 +313,20 @@ protected. A sign-in applies the group claims of the identity provider with
 this function. A claim for a protected group adds no membership. The server
 writes an audit entry with the action `group-claim:refuse-member` for it.
 
+When the group claims of a person no longer name a protected group, the
+server suspends the membership in that group. It does not end it. The person
+loses the rights of the group at once, the server keeps the record of the
+membership with the state `suspended`, and the server writes an audit entry
+with the action `group-claim:suspend-member` and the reason
+`the group is protected`. If the server cannot check whether the group is
+protected, it suspends the membership. A later sign-in does not change a
+suspended membership, also when the claims name the group again. The
+suspension counts for the [mass removal alert](#the-mass-removal-alert), as an
+ended membership does. The server keeps the last site administrator: when a
+suspension would leave no site administrator, the membership stays active and
+the server writes `group-claim:refuse-member` with the reason
+`the removal would leave no site administrator`.
+
 A claim add also runs the cover check of a member add through the API. A group
 can hold `principal:manage-tokens` on a service principal of a namespace, and
 that group is not protected. The reach of the person that the claim adds must
