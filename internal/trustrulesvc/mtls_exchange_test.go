@@ -727,6 +727,15 @@ func TestMtlsExchangePrincipalHostile(t *testing.T) {
 	cases := map[string]editedPrincipals{
 		"disabled": {Principals: nil, edit: func(p *principal.Principal) { p.DisabledAt = exchangeNow() }, err: nil},
 		"missing":  {Principals: nil, edit: nil, err: principal.ErrNotFound},
+		"housekeeping source": {
+			Principals: nil, edit: func(p *principal.Principal) { p.Source = principal.SourceBuiltin }, err: nil,
+		},
+		"housekeeping subject": {
+			Principals: nil, edit: func(p *principal.Principal) { p.Subject = "Housekeeping:token-sweep" }, err: nil,
+		},
+		"housekeeping ID": {
+			Principals: nil, edit: func(p *principal.Principal) { p.ID = "prn-housekeeping-planted" }, err: nil,
+		},
 	}
 
 	for name, fake := range cases {

@@ -673,6 +673,7 @@ func (a *Authorizer) heldActions(ctx context.Context, p identity.Principal, obj 
 	}
 
 	grants = confineInstallationGrants(grants, chain)
+	grants = confineHousekeepingGrants(p.Subject, grants)
 
 	roles, err := a.rolesOf(ctx, grants)
 	if err != nil {

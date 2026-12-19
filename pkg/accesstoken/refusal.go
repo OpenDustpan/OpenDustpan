@@ -30,6 +30,8 @@ const (
 	ReasonPrincipalDisabled Reason = "principal disabled"
 	// ReasonNamespaceService is a token of the namespace service principal.
 	ReasonNamespaceService Reason = "namespace service principal"
+	// ReasonHousekeeping is a token of a housekeeping principal.
+	ReasonHousekeeping Reason = "housekeeping principal"
 	// ReasonTokenInactive is a token that the policy counts as inactive.
 	ReasonTokenInactive Reason = "token inactive"
 	// ReasonAccountInactive is a token whose account the policy counts as inactive.
@@ -43,8 +45,18 @@ const (
 // Reasons returns every Reason, in a fixed order.
 func Reasons() []Reason {
 	return []Reason{
-		ReasonNotSecret, ReasonUnknown, ReasonExpired, ReasonRevoked, ReasonDisabled, ReasonPrincipalDisabled,
-		ReasonNamespaceService, ReasonTokenInactive, ReasonAccountInactive, ReasonUnknownKind, ReasonMakerPath,
+		ReasonNotSecret,
+		ReasonUnknown,
+		ReasonExpired,
+		ReasonRevoked,
+		ReasonDisabled,
+		ReasonPrincipalDisabled,
+		ReasonNamespaceService,
+		ReasonHousekeeping,
+		ReasonTokenInactive,
+		ReasonAccountInactive,
+		ReasonUnknownKind,
+		ReasonMakerPath,
 	}
 }
 
