@@ -1790,6 +1790,28 @@ func newDeleteHandlerWithAudit(
 ) (*pulumi.Handler, *recordingStackStore, *memBlob) {
 	t.Helper()
 
+	return buildDeleteHandler(t, deleteFixtureOptions{
+		deleteErr: deleteErr, audit: auditStore, state: nil,
+		authz: selectiveAuthorizer{deny: map[identity.Action]bool{}},
+	})
+}
+
+// deleteFixtureOptions is what buildDeleteHandler takes: the error of the
+// store delete, the audit store, the reader of the latest checkpoint (nil for
+// none) and the authorizer.
+type deleteFixtureOptions struct {
+	deleteErr error
+	audit     audit.Store
+	state     stack.LatestState
+	authz     identity.Authorizer
+}
+
+// buildDeleteHandler builds the delete handler of the options.
+func buildDeleteHandler(t *testing.T, o deleteFixtureOptions) (*pulumi.Handler, *recordingStackStore, *memBlob) {
+	t.Helper()
+
+	deleteErr, auditStore := o.deleteErr, o.audit
+
 	namespaces, err := namespace.NewService(
 		namespace.Config{Store: homedNamespaceStore{}, Now: nil, Installation: "test-region"},
 	)
@@ -1810,7 +1832,7 @@ func newDeleteHandlerWithAudit(
 	}
 
 	stacks, err := stack.NewService(
-		stack.Config{Store: stores, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil},
+		stack.Config{Store: stores, Namespaces: namespaces, Now: nil, State: o.state, Retention: 0, ManualLocks: nil},
 	)
 	if err != nil {
 		t.Fatalf("stack service: %v", err)
@@ -1854,7 +1876,7 @@ func newDeleteHandlerWithAudit(
 		Namespaces:              namespaces,
 		Authenticator:           tokenAuthenticator{},
 		Sessions:                nil,
-		Authorizer:              selectiveAuthorizer{deny: map[identity.Action]bool{}},
+		Authorizer:              o.authz,
 		AddressGate:             nil,
 		Logger:                  slog.New(slog.DiscardHandler),
 		BaseURL:                 baseurl.Resolver{},

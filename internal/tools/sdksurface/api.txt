@@ -876,6 +876,7 @@ const pkg/identity.ActionTokenManageOwn pkg/identity.Action = "token:manage-own"
 const pkg/identity.ActionUnitClaimRegister pkg/identity.Action = "unit:claim-register"
 const pkg/identity.ActionUnitDecrypt pkg/identity.Action = "unit:decrypt"
 const pkg/identity.ActionUnitDefineSteps pkg/identity.Action = "unit:define-steps"
+const pkg/identity.ActionUnitDeleteForced pkg/identity.Action = "unit:delete-forced"
 const pkg/identity.ActionUnitEncrypt pkg/identity.Action = "unit:encrypt"
 const pkg/identity.ActionUnitLock pkg/identity.Action = "unit:lock"
 const pkg/identity.ActionUnitManage pkg/identity.Action = "unit:manage"
@@ -3105,6 +3106,7 @@ func (*pkg/stack.Service).Delete(ctx context.Context, ref pkg/stack.Ref, e pkg/a
 func (*pkg/stack.Service).ForceDelete(ctx context.Context, ref pkg/stack.Ref, e pkg/audit.Entry) error
 func (*pkg/stack.Service).Get(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.Stack, error)
 func (*pkg/stack.Service).GetStack(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.Stack, error)
+func (*pkg/stack.Service).HasResources(ctx context.Context, ref pkg/stack.Ref) (bool, error)
 func (*pkg/stack.Service).List(ctx context.Context, filter pkg/stack.Filter) ([]pkg/stack.Stack, error)
 func (*pkg/stack.Service).Page(ctx context.Context, q pkg/stack.PageQuery) ([]pkg/stack.Stack, error)
 func (*pkg/stack.Service).PurgeDeleted(ctx context.Context, ns pkg/namespace.Name, id pkg/stack.ID, e pkg/audit.Entry) (pkg/namespace.ID, error)
@@ -8464,6 +8466,7 @@ var pkg/stack.ErrCheckpointMismatch error
 var pkg/stack.ErrCheckpointNoKey error
 var pkg/stack.ErrCheckpointUnavailable error
 var pkg/stack.ErrConcurrentModification error
+var pkg/stack.ErrDeleteOverride error
 var pkg/stack.ErrHasResources error
 var pkg/stack.ErrInvalidDelta error
 var pkg/stack.ErrInvalidName error
