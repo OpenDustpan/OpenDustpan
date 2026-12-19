@@ -3014,11 +3014,13 @@ func (*pkg/profile.Service).Delete(ctx context.Context, a *pkg/profile.Actor, t 
 func (*pkg/profile.Service).Get(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (pkg/profile.Profile, error)
 func (*pkg/profile.Service).List(ctx context.Context, a *pkg/profile.Actor, q pkg/profile.Filter) (pkg/profile.Page, error)
 func (*pkg/profile.Service).Locate(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, action pkg/identity.Action) (pkg/profile.Profile, error)
+func (*pkg/profile.Service).Object(ctx context.Context, ns pkg/namespace.Name, ref pkg/profile.Ref) (pkg/identity.Object, error)
 func (*pkg/profile.Service).Open(ctx context.Context, a *pkg/profile.Actor, in pkg/profile.OpenInput) (pkg/profile.Opened, error)
 func (*pkg/profile.Service).Read(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, o pkg/profile.ReadOptions) (pkg/profile.View, error)
 func (*pkg/profile.Service).ReadSession(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, id string, paths []string) (pkg/profile.SessionData, error)
 func (*pkg/profile.Service).Revisions(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, page pkg/profile.RevisionPage) ([]pkg/profile.Revision, error)
 func (*pkg/profile.Service).Save(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, in pkg/profile.Change) (pkg/profile.Profile, pkg/profile.Revision, error)
+func (*pkg/profile.Service).SessionObject(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name, id string) (pkg/identity.Object, error)
 func (*pkg/profile/provider.BlockError).Error() string
 func (*pkg/profile/provider.BlockError).Unwrap() error
 func (*pkg/profile/provider.Registry).Retire(ctx context.Context, name string, req pkg/profile/provider.RetireRequest) error
@@ -4506,7 +4508,7 @@ func pkg/gate.ParseRequirementName(s string) (pkg/gate.RequirementName, error)
 func pkg/gate.ParseRuleID(s string) (pkg/gate.ID, error)
 func pkg/gate.ParseSchemaVersion(s string) (pkg/gate.SchemaVersion, error)
 func pkg/gate.ParseScopeKey(s string) (pkg/gate.Scope, error)
-func pkg/gate.ProfileScope(ns pkg/namespace.Name, name string) (pkg/gate.Scope, error)
+func pkg/gate.ProfileScope(ns pkg/namespace.Name, id string) (pkg/gate.Scope, error)
 func pkg/gate.PrunedChange(n int64) pkg/audit.Change
 func pkg/gate.Reason(e pkg/audit.Entry) string
 func pkg/gate.ResolveGroups(ctx context.Context, dir pkg/gate.GroupResolver, names []string) ([]pkg/gate.GroupRef, error)
@@ -5047,6 +5049,7 @@ func pkg/profile.NewService(cfg pkg/profile.Config, opts ...pkg/profile.Option) 
 func pkg/profile.NewSession(p pkg/profile.SessionParams) (pkg/profile.Session, error)
 func pkg/profile.NewSessionID() string
 func pkg/profile.NormalizeIssuer(raw string) string
+func pkg/profile.ObjectOf(ns pkg/namespace.Name, id pkg/profile.ID) (pkg/identity.Object, error)
 func pkg/profile.ParseDocument(text []byte) (*pkg/profile.Document, error)
 func pkg/profile.ParseID(s string) (pkg/profile.ID, error)
 func pkg/profile.ParseKeyID(s string) (pkg/profile.KeyID, error)

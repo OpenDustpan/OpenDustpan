@@ -72,6 +72,22 @@ Planned: directory sync of persons and groups from an identity provider.
 The actions split, for example, reading a unit from reading its secrets.
 The built-in roles use that split, for example `viewer` and `auditor`.
 
+- **Grant objects.** A grant names one object: the installation (`@server`),
+  a namespace (`<namespace>`), a collection (`<namespace>/<collection>`), a
+  unit (`<tool>:<namespace>/<name>`), a profile
+  (`profile/<namespace>/<prf-ID>`), a profile folder
+  (`profile-folder/<namespace>/<folder>`) or a service principal
+  (`principal:<id>`). A grant on an object also gives its actions on each
+  object that the object holds: a namespace holds its collections, units,
+  profile folders and profiles, and a profile folder holds each profile whose
+  name starts with the folder.
+- **A grant follows the stable ID.** A grant on a unit, a collection or a
+  profile names the stable ID of the object, so a rename keeps the grant. A
+  grant on an object that someone deletes gives nothing, also after someone
+  makes an object with the same name. A profile folder is a name, not an
+  object with an ID: a grant on it reaches each profile that has the folder
+  in its name now.
+
 ## Access tokens
 
 The server issues access tokens that it stores (`odp_` secrets) for
