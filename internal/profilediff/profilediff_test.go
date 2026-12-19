@@ -136,20 +136,20 @@ func target(ns namespace.Name, name string) profile.Target {
 	return profile.Target{Namespace: ns, Ref: profile.RefByName(profile.Name(name))}
 }
 
-// createWith creates the profile name in ns with the documents of docs, one
-// revision each. A document sets each secret again with $secret, so a value
+// createWith creates the profile name in ns with the document first, and one
+// more revision for each document of more. A document sets each secret again with $secret, so a value
 // that stays the same has a new sealed text.
-func (f fixture) createWith(t *testing.T, ns namespace.Name, name string, docs ...string) {
+func (f fixture) createWith(t *testing.T, ns namespace.Name, name, first string, more ...string) {
 	t.Helper()
 
 	_, _, err := f.svc.Create(t.Context(), actor("admin"), ns, profile.NewProfile{
-		Name: profile.Name(name), Document: []byte(docs[0]), Reason: "",
+		Name: profile.Name(name), Document: []byte(first), Reason: "",
 	})
 	if err != nil {
 		t.Fatalf("create %s: %v", name, err)
 	}
 
-	for i, d := range docs[1:] {
+	for i, d := range more {
 		_, _, err = f.svc.Save(t.Context(), actor("admin"), target(ns, name), profile.Change{
 			Base: i + 1, Document: []byte(d), Reason: "",
 		})
