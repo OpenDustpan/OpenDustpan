@@ -164,10 +164,10 @@ func IsHousekeepingSubject(subject string) bool {
 var ErrHousekeepingPrincipal = errors.New("a housekeeping principal has no credential")
 
 // IsHousekeepingPrincipal reports whether the principal with the given ID,
-// subject and source is a housekeeping principal or looks like one: the subject starts with the reserved prefix in any
-// case, the ID
-// starts with the ID prefix of a housekeeping principal in any case, or the
-// source is builtin. It does not read the closed list of purposes, so that a
+// subject and source is a housekeeping principal or looks like one: the
+// subject starts with the reserved prefix in any case, the ID starts with the
+// ID prefix of a housekeeping principal in any case, or the source is
+// builtin. It does not read the closed list of purposes, so that a
 // changed or restored row is refused too. An empty id or source checks only
 // the other values.
 func IsHousekeepingPrincipal(id, subject string, source Source) bool {
@@ -179,8 +179,8 @@ func IsHousekeepingPrincipal(id, subject string, source Source) bool {
 
 // RefuseHousekeepingCredential returns an error that wraps
 // ErrHousekeepingPrincipal when the principal with the given ID, subject and
-// source is a housekeeping principal or looks like one (IsHousekeepingPrincipal), and nil for each other principal. It
-// writes no
+// source is a housekeeping principal or looks like one
+// (IsHousekeepingPrincipal), and nil for each other principal. It writes no
 // audit entry: the caller writes it.
 func RefuseHousekeepingCredential(id, subject string, source Source) error {
 	if !IsHousekeepingPrincipal(id, subject, source) {
