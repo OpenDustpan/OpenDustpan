@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/api/jobs"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -208,11 +207,11 @@ func plannerPost(t *testing.T, h http.Handler, op string) *httptest.ResponseReco
 func TestPlannerDisabledBeforeCreate(t *testing.T) {
 	t.Parallel()
 	w := plannerWorld(t)
-	r := newRig(t, func(cfg *job.ServiceConfig, _ *rig) {
+	r := newRig(t, func(cfg *job.ServiceConfig, fixture *rig) {
 		cfg.Authorizer = w.authz
 		cfg.Principals = dustpan.NewJobApprovalReaders(w.store).Principals
 		cfg.Fences = revokeAtFence{FenceSource: cfg.Fences, revoke: func() {
-			entry := storetest.ServerChange(time.Now(), "principal:prn-ada")
+			entry := storetest.ServerChange(fixture.now, "principal:prn-ada")
 			if err := w.store.DisablePrincipal(t.Context(), "prn-ada", entry); err != nil {
 				t.Fatal(err)
 			}
