@@ -69,10 +69,10 @@ func exchange(t *testing.T, tc *handoffCase) (string, *handoffServer) {
 		uid: workloadUID, key: testKey(),
 		deadline: func(wait time.Duration) time.Time {
 			if tc.late {
-				return time.Now().Add(-time.Second)
+				return pastDeadline()
 			}
 
-			return time.Now().Add(wait)
+			return futureDeadline().Add(wait)
 		},
 		peer: func(*net.UnixConn) (uint32, error) { return tc.uid, tc.peerErr },
 		step: func() (handoffGrant, bool) { return testGrant(), tc.toolRun },
@@ -133,6 +133,14 @@ func readAnswer(t *testing.T, conn net.Conn) string {
 
 	return answer
 }
+
+// pastDeadline is a deadline that passed long ago: a read with it times out
+// at once.
+func pastDeadline() time.Time { return time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC) }
+
+// futureDeadline is a deadline far after any run of the tests: a read with
+// it waits for the peer.
+func futureDeadline() time.Time { return time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC) }
 
 func keyLine() string { return hex.EncodeToString(testKey()) + "\n" }
 
@@ -275,9 +283,11 @@ func TestOperationHandoffConfig(t *testing.T) {
 	t.Parallel()
 
 	ok := handoffConfig{
-		uid: workloadUID, key: testKey(), deadline: time.Now().Add,
-		peer: func(*net.UnixConn) (uint32, error) { return 0, nil },
-		step: func() (handoffGrant, bool) { return handoffGrant{files: nil}, false },
+		uid:      workloadUID,
+		key:      testKey(),
+		deadline: func(wait time.Duration) time.Time { return futureDeadline().Add(wait) },
+		peer:     func(*net.UnixConn) (uint32, error) { return 0, nil },
+		step:     func() (handoffGrant, bool) { return handoffGrant{files: nil}, false },
 	}
 
 	short, noPeer, noStep, noDeadline := ok, ok, ok, ok
