@@ -7,8 +7,12 @@ const portColProfileID = "profile_id"
 // points to.
 const portColTargetID = "target_id"
 
+// portColLabelKey is the column that holds the key of a label.
+const portColLabelKey = "label_key"
+
 // portableProfileTables is the portable description of the profile tables
-// (profiles, profile_revisions, profile_references and profile_tags), in the
+// (profiles, profile_revisions, profile_references, profile_tags and
+// profile_labels), in the
 // order of Tables.
 func portableProfileTables() []PortableTable {
 	return []PortableTable{
@@ -60,6 +64,16 @@ func portableProfileTables() []PortableTable {
 				{Name: portColNumber, Kind: KindInteger},
 				{Name: "updated_by", Kind: KindText},
 				{Name: portColUpdatedAtMs, Kind: KindTime},
+			},
+		},
+		{
+			Table:   "profile_labels",
+			OrderBy: []string{portColNamespaceID, portColProfileID, portColLabelKey},
+			Columns: []Column{
+				{Name: portColNamespaceID, Kind: KindText},
+				{Name: portColProfileID, Kind: KindText},
+				{Name: portColLabelKey, Kind: KindText},
+				{Name: "label_value", Kind: KindText},
 			},
 		},
 	}

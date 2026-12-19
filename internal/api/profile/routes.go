@@ -50,6 +50,8 @@ const (
 	openPath      = profilePath + "/open"
 	tagsPath      = profilePath + "/tags"
 	tagPath       = tagsPath + "/{tag}"
+	labelsPath    = profilePath + "/labels"
+	labelKeysPath = v1Prefix + "/namespaces/{namespace}/profile-labels"
 	sessionsPath  = v1Prefix + "/namespaces/{namespace}/profile-sessions"
 	sessionPath   = sessionsPath + "/{session}"
 )
@@ -82,6 +84,11 @@ func (h *Handler) buildRoutes() []Route {
 		h.keyedRoute(http.MethodDelete, tagPath, write, h.deleteTag, func(identity.Object) answerFunc {
 			return deletedAnswer()
 		}),
+		h.readRoute(labelsPath, read, h.getLabels),
+		h.keyedRoute(http.MethodPatch, labelsPath, write, h.patchLabels, func(identity.Object) answerFunc {
+			return labelsAnswer()
+		}),
+		h.readRoute(labelKeysPath, read, h.listLabelKeys),
 		h.keyedSecretRoute(
 			http.MethodPost,
 			openPath,

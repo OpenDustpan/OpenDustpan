@@ -134,6 +134,9 @@ const (
 	// ProfileTagChanged reports a create, a move or a delete of a revision
 	// tag of a profile, with the revision before and after.
 	ProfileTagChanged Type = "profile.tag-changed"
+	// ProfileLabelChanged reports a change of the labels of a profile, with
+	// the keys that changed.
+	ProfileLabelChanged Type = "profile.label-changed"
 	// SinkTest is the fixed message of the test route of a sink. A person
 	// sends it to check a sink. It reports no event.
 	SinkTest Type = "sink.test"
@@ -150,7 +153,7 @@ func Types() []Type {
 		IssuerKeyNext, IssuerKeyRevoked, IssuerKeyCopyMissing,
 		SignInLocked,
 		MembershipMassRemoval,
-		ProfileTagChanged,
+		ProfileTagChanged, ProfileLabelChanged,
 		SinkTest,
 	}
 }

@@ -4712,6 +4712,31 @@ SET number = sqlc.arg(next), updated_by = sqlc.arg(updated_by), updated_at_ms = 
 WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id) AND name = sqlc.arg(name)
   AND number = sqlc.arg(base);
 
+-- name: DeleteProfileLabels :exec
+-- Deletes each label of a profile, before the write of its new labels.
+DELETE FROM profile_labels
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id);
+
+-- name: InsertProfileLabel :exec
+INSERT INTO profile_labels (namespace_id, profile_id, label_key, label_value)
+VALUES (sqlc.arg(namespace_id), sqlc.arg(profile_id), sqlc.arg(label_key), sqlc.arg(label_value));
+
+-- name: ListProfileLabelValues :many
+-- Each label key and value of the live profiles of a namespace, once, in key
+-- order and value order.
+SELECT DISTINCT l.label_key, l.label_value
+FROM profile_labels l
+JOIN profiles p ON p.namespace_id = l.namespace_id AND p.id = l.profile_id
+WHERE l.namespace_id = sqlc.arg(namespace_id) AND p.deleted_at_ms = 0
+ORDER BY l.label_key, l.label_value;
+
+-- name: ListProfileLabels :many
+-- The labels of a profile, in key order.
+SELECT label_key, label_value
+FROM profile_labels
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id)
+ORDER BY label_key;
+
 -- name: MoveProfileLatest :execrows
 -- Moves the newest revision from base to next. It changes no row when the
 -- newest revision is another.
