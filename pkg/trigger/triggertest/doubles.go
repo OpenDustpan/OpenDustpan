@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
@@ -51,6 +52,30 @@ func NewDoubles() *Doubles {
 	}
 }
 
+const (
+	selectedID     = "prn-ci"
+	followsSubject = "ci-plan"
+)
+
+// GetPrincipal returns the service of the test namespace.
+func (*Doubles) GetPrincipal(context.Context, string) (principal.Principal, error) {
+	var p principal.Principal
+	p.Subject, p.DisplayName, p.Kind, p.Source = followsSubject, "CI", principal.KindService, principal.SourceLocal
+	p.ID, p.Namespace, p.CreatedAt, p.UpdatedAt = selectedID, acme, at(0), at(0)
+	return p, nil
+}
+
+// The dispatcher suite exercises starts independently of the save checks.
+type selectedStore struct{ trigger.Store }
+
+func (s selectedStore) Followers(ctx context.Context, u graph.Unit) ([]trigger.Trigger, error) {
+	rows, err := s.Store.Followers(ctx, u)
+	for i := range rows {
+		rows[i].RunAsID = selectedID
+	}
+	return rows, err
+}
+
 // Dispatcher returns a trigger.Dispatcher over store, starter, fences and the
 // doubles.
 //
@@ -58,7 +83,8 @@ func NewDoubles() *Doubles {
 func (d *Doubles) Dispatcher(store trigger.Store, starter trigger.Starter, fences trigger.Fences,
 ) (trigger.Dispatcher, error) {
 	disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
-		Store: store, Starter: starter, Savers: d, Units: d, Audit: d, Fences: fences, Versions: d,
+		Follows: d,
+		Store:   selectedStore{store}, Starter: starter, Savers: d, Units: d, Audit: d, Fences: fences, Versions: d,
 		Now: func() time.Time { return at(0) },
 	})
 	if err != nil {
