@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // stateWriteSchema returns the version of the fact schema of state.write.
@@ -50,6 +50,10 @@ type StateWrite struct {
 	// adapter, or nil when the server holds no new state for the write. The
 	// guard puts it into the facts state.resources and state.removed.
 	State *StateChange
+	// BreakGlass is the ID of the break-glass pass that the request
+	// presents, or empty. The adapter reads it from the header
+	// X-Dustpan-Break-Glass-Pass and does not check it: the guard does.
+	BreakGlass string
 }
 
 // GuardStateWrite checks the access limits of the action of w, then
@@ -138,7 +142,7 @@ func (s *Service) guardSubjectWrite(ctx context.Context, w StateWrite, subject S
 	return s.Evaluate(ctx, Change{
 		Point: PointStateWrite, Namespace: w.Unit.Namespace(), Ref: ChangeRef{Kind: ChangeStateWrite, ID: ""},
 		Subject: subject, Source: w.Source, Author: subject.ID, Operation: w.Operation,
-		Units: []identity.Object{w.Unit}, Holders: nil, PlanLock: w.PlanLock, BreakGlass: "", Fence: fence,
+		Units: []identity.Object{w.Unit}, Holders: nil, PlanLock: w.PlanLock, BreakGlass: w.BreakGlass, Fence: fence,
 		State: w.State,
 	})
 }
@@ -231,18 +235,21 @@ func (s *Service) evaluateStateWrite(ctx context.Context, c Change, policy Appro
 	}
 
 	rec := run.record()
-	if setsPass {
-		run.applyBreakGlass(ctx, &rec, passKey)
-	}
 
-	if err = s.store.Records().Put(ctx, rec, c.Fence); err != nil {
-		// The record ID is known, but the record is not stored. The refusal
-		// names the ID so that the person can tell support which write failed.
-		return Decision{}, &RefusalError{
-			Err:      fmt.Errorf("%w: write the decision record: %w", ErrUnavailable, err),
-			Record:   rec.ID,
-			Messages: []string{"The decision record could not be written, so the write is refused."},
-			Job:      nil,
+	// A used pass stores the record in the transaction of the use, so a pass
+	// is never used with no record. Every other record is stored here.
+	stored := setsPass && run.applyBreakGlass(ctx, &rec, passKey)
+
+	if !stored {
+		if err = s.store.Records().Put(ctx, rec, c.Fence); err != nil {
+			// The record ID is known, but the record is not stored. The refusal
+			// names the ID so that the person can tell support which write failed.
+			return Decision{}, &RefusalError{
+				Err:      fmt.Errorf("%w: write the decision record: %w", ErrUnavailable, err),
+				Record:   rec.ID,
+				Messages: []string{"The decision record could not be written, so the write is refused."},
+				Job:      nil,
+			}
 		}
 	}
 
@@ -891,23 +898,23 @@ func factText(v any) string {
 }
 
 // breakGlassKey checks the break-glass of c and returns the key of its pass
-// and true, or false when c sets no break-glass. It returns ErrUnavailable when no store
-// is wired, so that nothing reads the configuration and no pass is used.
+// and true, or false when c sets no break-glass. A pass ID that is not valid,
+// a change of more than one unit and a holder that is not the stable ID of a
+// person are a *RefusalError of the kind ErrInvalid: the input of the client
+// is bad. It returns ErrUnavailable when no store is wired, so that nothing
+// reads the configuration and no pass is used.
 func (s *Service) breakGlassKey(c Change) (BreakGlassKey, bool, error) {
 	if c.BreakGlass == "" {
 		return noBreakGlassKey(), false, nil
 	}
 
-	// Boundary check of the audit entry ID, by allowlist: 1 to
-	// breakGlassRefMax ASCII letters, digits, -, _ and ., not starting with -
-	// or . . The ID goes into the decision record, so any other ID is refused
-	// before any store call. Defense in depth: the handler that reads the ID
-	// may check it too; this check does not rely on it, and it runs before the
-	// key and Consume.
-	if !ident.Valid(c.BreakGlass, breakGlassRefMax) {
-		return noBreakGlassKey(), false, fmt.Errorf(
-			"%w: the audit entry ID of a break-glass: %w", ErrInvalid, ident.Check(c.BreakGlass, breakGlassRefMax),
-		)
+	// Boundary check of the pass ID, by allowlist. The ID goes into the
+	// decision record and into a store query, so any other text is refused
+	// before any store call. Defense in depth: the HTTP adapter reads the
+	// header as it is and the store reads the ID by a placeholder; this check
+	// does not rely on either.
+	if err := CheckPassID(c.BreakGlass); err != nil {
+		return noBreakGlassKey(), false, breakGlassRefusal(err)
 	}
 
 	if _, ok := s.breakGlass.(unwiredBreakGlassStore); ok {
@@ -917,67 +924,144 @@ func (s *Service) breakGlassKey(c Change) (BreakGlassKey, bool, error) {
 	}
 
 	if len(c.Units) != 1 {
-		return noBreakGlassKey(), false, fmt.Errorf(
-			"%w: a break-glass names exactly one unit, not %d",
-			ErrInvalid,
-			len(c.Units),
-		)
+		return noBreakGlassKey(), false, breakGlassRefusal(fmt.Errorf(
+			"%w: a break-glass names exactly one unit, not %d", ErrInvalid, len(c.Units),
+		))
 	}
 
-	key, err := NewBreakGlassKey(c.Subject.ID, c.Units[0], c.Operation)
+	// A pass is for a person only: the issue route gives one to a person in
+	// a session, and the pass names the stable ID of that person. Defense in
+	// depth: the store matches the holder of the row too; this check stays
+	// so that a service, an agent or a principal with no record never
+	// reaches the store with a pass.
+	if c.Subject.Kind != PrincipalPerson || c.Subject.PrincipalID == "" {
+		return noBreakGlassKey(), false, breakGlassRefusal(fmt.Errorf(
+			"%w: only a person with a principal record can use a break-glass pass", ErrInvalid,
+		))
+	}
+
+	key, err := NewBreakGlassKey(c.Subject.PrincipalID, c.Units[0], c.Operation)
 	if err != nil {
-		return noBreakGlassKey(), false, err
+		return noBreakGlassKey(), false, breakGlassRefusal(err)
 	}
 
 	return key, true, nil
 }
 
+// breakGlassRefusal returns the refusal of a bad break-glass input. It has no
+// record: the input is refused before any evaluation.
+func breakGlassRefusal(err error) error {
+	return &RefusalError{
+		Err: err, Record: "",
+		Messages: []string{"The break-glass pass of the request is not valid, so the write is refused."},
+		Job:      nil,
+	}
+}
+
 // applyBreakGlass passes the gates in error of the run when the change sets
-// a break-glass and one pass of key is valid. It uses the pass last, after
-// each other check, and only when a gate in error is the sole reason of the
-// refusal. A deny, an approval and an engine failure never pass. The record
-// names the break-glass.
+// a break-glass and the pass of the change is valid for key. It uses the pass
+// last, after each other check, and only when a gate in error is the sole
+// reason of the refusal. A deny, an approval and an engine failure never
+// pass. It returns true when the store used the pass: the store then stored
+// rec, which names the pass, in the transaction of the use. It returns false
+// when no pass was used: the caller stores rec. The refusal of the run says
+// whether the write passes.
 //
-// Defense in depth: this function checks the refusal, onlyErrors, the key
-// and the window of the pass itself. It does not rely on the decision above
-// it or on the store, because a store that skips a check must not pass a deny
-// or a pass of another holder, unit or operation. The error kind check stays
-// so that a new caller cannot pass an engine failure or a deny.
-func (r *stateWriteRun) applyBreakGlass(ctx context.Context, rec *Record, key BreakGlassKey) {
+// Defense in depth: this function checks the refusal, onlyErrors, the key,
+// the ID, the namespace and the window of the pass itself, in the
+// transaction of the use. It does not rely on the decision above it or on the
+// store, because a store that skips a check must not pass a deny or a pass of
+// another holder, unit or operation. The error kind check stays so that a new
+// caller cannot pass an engine failure or a deny.
+func (r *stateWriteRun) applyBreakGlass(ctx context.Context, rec *Record, key BreakGlassKey) bool {
 	if r.refusal == nil || !r.onlyErrors || !errors.Is(r.refusal.Err, ErrRuleFailed) {
+		return false
+	}
+
+	passed := passedRecord(*rec, r.change.BreakGlass)
+	// The time of the use is the time of the record: the store checks the
+	// window of the pass at rec.At.
+	check := passCheck(r.change.BreakGlass, key, rec.Namespace, rec.At)
+
+	pass, err := r.svc.breakGlass.UseBreakGlassPass(ctx, key, passed, r.change.Fence, check)
+	if err != nil {
+		r.refuseBreakGlass(err)
+
+		return false
+	}
+
+	// The store stored passed in the transaction of the use.
+	*rec = passed
+
+	// Defense in depth: the store calls check in the transaction. This check
+	// stays so that a store that skips the call cannot pass the write with a
+	// pass of another key or an expired pass. The record stays, and the
+	// write is refused.
+	if err = check(pass); err != nil {
+		r.refuseBreakGlass(err)
+
+		return true
+	}
+
+	r.refusal = nil
+	r.warnings = passed.Warnings
+
+	return true
+}
+
+// passCheck returns the check of a pass that a store found for the pass id,
+// key and namespace ns, at the time at of the use.
+func passCheck(id string, key BreakGlassKey, ns namespace.Name, at time.Time) func(BreakGlassPass) error {
+	return func(p BreakGlassPass) error {
+		if p.ID() != id || p.Key() != key || p.Key().Namespace != ns || !p.ValidAt(at) {
+			return fmt.Errorf("%w: the store found a pass that is not for this change or is not valid",
+				ErrUnavailable)
+		}
+
+		return nil
+	}
+}
+
+// refuseBreakGlass keeps the refusal of the run for a pass that is not found,
+// with a message, and replaces it with a refusal of the kind ErrUnavailable
+// for any other error of the pass.
+func (r *stateWriteRun) refuseBreakGlass(err error) {
+	if errors.Is(err, ErrNotFound) {
+		r.refusal.Messages = append(r.refusal.Messages, "No valid break-glass pass: it is missing, used or expired.")
+
 		return
 	}
 
-	// The record names the attempt, so a refused attempt is visible too.
-	// Result says whether the pass passed.
-	rec.BreakGlass = r.change.BreakGlass
-
-	now := r.svc.now()
-	pass, err := r.svc.breakGlass.Consume(ctx, key, now)
-
-	if err == nil && (pass.Key() != key || !pass.ValidAt(now)) {
-		// Defense in depth: the store matches the key and the window too.
-		// This check stays so that a store that skips one cannot pass the
-		// write with a pass of another key or an expired pass.
-		err = fmt.Errorf("%w: the store returned a pass that is not for this change or is not valid", ErrUnavailable)
+	r.refusal = &RefusalError{
+		Err: fmt.Errorf("%w: break-glass pass: %w", ErrUnavailable, err), Record: "",
+		Messages: []string{"The break-glass pass could not be checked, so the write is refused."},
+		Job:      nil,
 	}
+}
 
-	switch {
-	case err == nil:
-		r.refusal = nil
-		// The gate still errs, and its error stays in the unit results of
-		// the record. The write passes, so the result is a warning, which
-		// the state guard admits.
-		rec.Result = ResultWarn
-		rec.Warnings = append(rec.Warnings, "a break-glass pass let the write through a gate in error")
-		r.warnings = rec.Warnings
-	case errors.Is(err, ErrNotFound):
-		r.refusal.Messages = append(r.refusal.Messages, "No valid break-glass pass: it is missing, used or expired.")
-	default:
-		r.refusal = &RefusalError{
-			Err: fmt.Errorf("%w: break-glass pass: %w", ErrUnavailable, err), Record: "",
-			Messages: []string{"The break-glass pass could not be checked, so the write is refused."},
-			Job:      nil,
+// passedRecord returns a copy of rec for a write that the pass id lets
+// through a gate in error. The gate still errs, and its error stays in
+// the unit results with the pass in BrokenBy. The write passes, so the result
+// is a warning, which the state guard admits. rec is not changed.
+func passedRecord(rec Record, id string) Record {
+	out := rec
+	out.Units = make([]UnitResult, len(rec.Units))
+
+	for i := range rec.Units {
+		u := rec.Units[i]
+		u.Gates = slices.Clone(u.Gates)
+		for j := range u.Gates {
+			if u.Gates[j].Error && !u.Gates[j].Skipped {
+				u.Gates[j].BrokenBy = id
+			}
 		}
+
+		out.Units[i] = u
 	}
+
+	out.BreakGlass = id
+	out.Result = ResultWarn
+	out.Warnings = append(slices.Clone(rec.Warnings), "a break-glass pass let the write through a gate in error")
+
+	return out
 }
