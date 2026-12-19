@@ -706,6 +706,9 @@ linters:
         - github.com/jackc/pgx/v5.Row
         - github.com/jackc/pgx/v5.Tx
         - github.com/jackc/pgx/v5.BatchResults
+        # The private VFS of the SQLite store checks each file that SQLite
+        # opens. The VFS interface of the driver requires this return type.
+        - github.com/ncruces/go-sqlite3/vfs.File
 
     misspell:
       locale: US

@@ -767,7 +767,7 @@ func (s *Store) capture(ctx context.Context) (string, error) {
 		return "", err
 	}
 
-	vacuum := "VACUUM INTO " + quoteLiteral(snap)
+	vacuum := "VACUUM INTO " + quoteLiteral(vacuumTarget(snap, snap))
 
 	if _, err := statementOf(vacuum).exec(ctx, s.conn); err != nil {
 		removeSnapshot(snap)
@@ -1437,6 +1437,17 @@ func removeSnapshotErr(path string) error {
 	}
 
 	return errors.Join(errs...)
+}
+
+// vacuumTarget answers the URI of a VACUUM INTO target at path. The modeof
+// parameter gives the target file and its rollback journal the mode of the
+// file at modeOf, so no file of the copy is open to group or other users while
+// SQLite writes it. Without it, SQLite makes a new file with the default mode
+// of the process, and the private VFS refuses such a file.
+func vacuumTarget(path, modeOf string) string {
+	return (&url.URL{
+		Scheme: fileScheme, Path: path, RawQuery: encodeDSNQuery(url.Values{"modeof": {modeOf}}),
+	}).String()
 }
 
 // quoteLiteral quotes s as a SQL string literal. VACUUM INTO takes no bound
