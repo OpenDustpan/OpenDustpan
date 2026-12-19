@@ -446,6 +446,9 @@ func (k AgentConnections) Delete(ctx context.Context, e audit.Entry) error {
 	}
 
 	return k.s.inServerAuditTx(ctx, func(tx serverAuditTx) error {
+		if cancelErr := tx.q.CancelAgentPendingProbes(ctx); cancelErr != nil {
+			return agent.ErrProbeStore
+		}
 		n, err := tx.q.DeleteAgentConnectionCurrent(ctx)
 		if err != nil {
 			return fmt.Errorf("delete connection: %w", err)
