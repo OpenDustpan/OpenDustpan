@@ -1,5 +1,5 @@
 ---
-version: 5
+version: 6
 ---
 
 Issue: #1288.
@@ -23,19 +23,19 @@ Errors the person may hit, and the one command that helps:
 
 Evidence for the claims above:
 
-- The registry protocol uses a per-instance HMAC key set through dustpan.WithRegistryURLKey with no binary flag. Proof: pkg/dustpan/registry.go:47 (func WithRegistryURLKey); issue #1288 body: A URL that one instance made fails on another instance
+- The registry protocol uses a per-instance HMAC key set through dustpan.WithRegistryURLKey with no binary flag. Without it each process makes a random key at start. Proof: pkg/dustpan/registry.go:47 (func WithRegistryURLKey), pkg/dustpan/registry.go:180 (the random key in newRegistryProtocol); issue #1288 body: A URL that one instance made fails on another instance
+- Main has the session key ring with the port `sessionkeysvc.PurposeKeys`, which every instance reads from the database. Proof: internal/sessionkeysvc/purpose.go (PurposeKeys), pkg/dustpan/sessionkeys.go (newSessionRing).
 - Main already has the error code for a bad signature. Proof: internal/errcode/catalog_registry.go:25 registry.signature-invalid
 
 ## What Changes
 
-- Derive the registry file URL HMAC key from the stored key-encryption key plus the stable installation database ID on every instance.
-- Verify a signed URL on any instance with a 300 second expiry plus 60 second skew, a v=1 version field, and the registry.signature-invalid refusal.
-- Remove the per-instance random key from the server start path; keep dustpan.WithRegistryURLKey for tests and embedders only.
+- Sign each file URL of the registry protocols (provider file, mirror file, module archive) with the purpose key `opendustpan registry-file-url v1` of the session key ring (owner decision, ADR 420 and NEW ADR 426). The URL names the session key version in `kid`.
+- Verify a signed URL on any instance with a 300 second expiry plus 60 second skew, a v=1 version field, and the registry.signature-invalid refusal (403, with a denied audit entry through the denial limiter). A ring that cannot give a key answers 503 with Retry-After 5.
+- Remove the per-instance random key and the option dustpan.WithRegistryURLKey (no tag shipped it, ADR 322). A server with a registry store and no session key ring does not start.
 
 Out of scope:
 
-- Rotation UI beyond a key-encryption key change.
-- Module file URLs; only provider file URLs are signed today.
+- Rotation UI: the session key routes rotate the ring already.
 - Cross-installation forwarding and replication.
 
 Depends on:
@@ -78,6 +78,14 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: The change adds no table, no column and no migration.
 - Conflict: none.
 
+**ADR 420: Purpose keys: a key for one purpose can come from a key version** (owner-tagged).
+
+- Decisions that apply: 3, 4, 5, 6.
+- Changed by: NEW ADR 426 extends decision 4. Current rule: this ADR, with ADR 426.
+- Quote: "A change that adds a purpose key adds a row to this catalog with a new ADR, and names the label, the parent, the salt and the use in its design."
+- Effect: the change adds ADR 426 with the row `opendustpan registry-file-url v1`, and follows each limit of decision 3: one parent, HKDF in the ring code, a fixed label, never stored, the key ID and the label in the MAC input, the prefix `rf1.`.
+- Conflict: none.
+
 ## Open questions
 
 none
@@ -85,7 +93,9 @@ none
 Questions considered and answered:
 
 - Can each instance keep its own random signing key? No. ADR 280 decision 1 requires that any instance serves the installation.
-- Where does the shared key live? Derived from the stored key-encryption key. ADR 322 decisions 1 and 2 forbid schema work before the first tag.
-- How does rotation work? A key-encryption key change ends in-flight URLs within 360 seconds. The client asks for a fresh URL.
+- Where does the shared key come from? The owner decided (2026-12-18): signed URLs use the same signing key ring as the session of a person, with a purpose key for each use (ADR 217 and ADR 297 as ADR 420 changes them). An earlier version of this proposal derived the key from the key-encryption key and the installation ID. ADR 420 decision 3.1 allows a purpose key only from one key version, and the key-encryption key wraps the session keys, so that version is replaced.
+- How does rotation work? A new session key version does not end issued URLs: the verify accepts each version that is not retired. A retire of each version, or a restore, ends issued URLs within 1 minute. The client asks for a fresh URL with tofu init.
+- Does the MAC cover the namespace ID or the name? The name in the path. The verify reads no database, and the URL is not stored: it lives 360 seconds at most. A rename in that time ends the URL, which is safe.
+- Does a sign need the registry read grant? Yes: the download document, the mirror version document and the module download routes check registry:read before the sign step. The sign step is not a separate API.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.
