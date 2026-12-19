@@ -11,6 +11,7 @@ func ServeFlags() []*Setting {
 		"config",
 		"database",
 		"database-allow-wide-file-mode",
+		AllowInsecureDatabaseFlag,
 		"installation",
 		"components",
 		"listen",

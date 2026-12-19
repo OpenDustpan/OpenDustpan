@@ -153,6 +153,10 @@ app.kubernetes.io/part-of: opendustpan
 - name: DUSTPAN_ALLOW_PLAIN_HTTP
   value: "true"
 {{- end }}
+{{- if eq (toString .Values.database.allowInsecureTransport) "true" }}
+- name: DUSTPAN_ALLOW_INSECURE_DATABASE
+  value: "true"
+{{- end }}
 {{- with .Values.server.extraEnv }}
 {{- toYaml . | nindent 0 }}
 {{- end }}

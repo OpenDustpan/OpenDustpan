@@ -85,6 +85,13 @@ database:
     # postgres://opendustpan@db.example:5432/opendustpan?sslmode=verify-full
     # The URL holds the password, so it never goes in a value of this file.
     key: database-url
+  # The server starts only when each host of the database URL uses
+  # sslmode=verify-full. Set true to accept sslmode=verify-ca, require or
+  # disable, or a Unix socket, for example for a test database in a trusted
+  # network. The server never accepts sslmode=allow, prefer or a URL with no
+  # sslmode. With true, the server writes a warning to the log at each start.
+  # Sets DUSTPAN_ALLOW_INSECURE_DATABASE.
+  allowInsecureTransport: false
 
 # The key-encryption key. The server stops at start without one. Make it
 # once with `opendustpan key generate --out <file>`, put it in a Secret, and
