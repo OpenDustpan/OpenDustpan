@@ -111,6 +111,9 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"ipAllowlists": {
 		"checkTLSAndAllowlist": "api", "newServerExtras": "api", "newPulumiHandler": "api",
 		"newAuthPorts": "api", "newTFEHandler": "api",
+		// The address gate of the tool-neutral adapters checks the namespace of
+		// the path before the lookup. The worker component serves no such route.
+		"routeAddressGate": "api",
 		// The lock of the option applies to the settings service. Only the API
 		// reads the switch that it locks.
 		"ipAllowlistStatic": "api",

@@ -146,6 +146,7 @@ func newSinksHandler(svc services, cfg *settings, onFailure func()) (http.Handle
 	}
 
 	handler, err := notificationsapi.NewHandler(notificationsapi.Config{
+		AddressGate:    routeAddressGate(cfg),
 		Sinks:          service,
 		Subscriptions:  subscriptionService,
 		Principals:     principals,
