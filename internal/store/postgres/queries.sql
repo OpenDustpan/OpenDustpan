@@ -4750,6 +4750,26 @@ FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
 WHERE c.job_id = sqlc.arg(job_id) AND c.state = 'accepted' AND w.namespace = sqlc.arg(namespace)
 ORDER BY c.workspace_id, c.seq;
 
+-- name: ListWorkspaceClaimJobs :many
+-- The IDs of the jobs that hold an accepted claim in a workspace of one
+-- namespace, each one time, in ascending order, only the IDs after after_job,
+-- at most max_rows. A claim of the local wrapper has no job and is not listed.
+SELECT DISTINCT c.job_id
+FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
+WHERE c.state = 'accepted' AND c.job_id <> '' AND c.job_id > sqlc.arg(after_job) AND w.namespace = sqlc.arg(namespace)
+ORDER BY c.job_id
+LIMIT sqlc.arg(max_rows)::bigint;
+
+-- name: LockJobForClaimEnd :one
+-- The run of one job, for the check before its claims end: the namespace,
+-- the state, the current phase and the operation of that phase. It holds the
+-- row of the job until the transaction ends, so that the job cannot move to
+-- another phase or operation between the check and the end of the claims.
+SELECT n.name AS namespace, j.state, j.current_phase, j.current_operation
+FROM jobs AS j JOIN namespaces AS n ON n.id = j.namespace_id
+WHERE j.id = sqlc.arg(id)
+FOR SHARE OF j;
+
 -- name: ListWorkspaceClaimTouches :many
 SELECT version_id, addresses, finalized_at_ms, all_addresses FROM workspace_claim_touches WHERE workspace_id = $1 ORDER BY seq;
 
