@@ -8790,6 +8790,9 @@
               }
             ]
           },
+          "runAsPrincipal": {
+            "type": "string"
+          },
           "source": {
             "oneOf": [
               {
@@ -10598,6 +10601,9 @@
           },
           "needsNewSave": {
             "type": "boolean"
+          },
+          "runAsPrincipal": {
+            "type": "string"
           },
           "source": {
             "$ref": "#/components/schemas/TriggerUnit"

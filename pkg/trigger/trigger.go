@@ -190,6 +190,9 @@ type Trigger struct {
 	LastSaver string
 	// LastSaverID is the ID of the principal record of LastSaver.
 	LastSaverID string
+	// RunAsID is the stable ID of the service principal for an automatic follows plan. An empty ID permits no automatic
+	// start.
+	RunAsID string
 }
 
 // Validate returns an error that wraps ErrInvalid when t is not a valid
@@ -213,6 +216,11 @@ func (t Trigger) Validate() error {
 		return err
 	}
 
+	if t.RunAsID != "" {
+		if _, err := identity.ParsePrincipalObject(t.RunAsID); err != nil || t.Kind != KindFollows {
+			return ErrRunAs
+		}
+	}
 	return t.validateKind()
 }
 
