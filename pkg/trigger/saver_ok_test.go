@@ -37,6 +37,7 @@ func TestSaverOKFollowsTheSourceRead(t *testing.T) {
 			}
 
 			m, err := trigger.NewManager(trigger.ManagerConfig{
+				Records: nil, Tokens: nil,
 				Store:      newStore(),
 				Dispatcher: newDispatcher(),
 				Authorizer: a,
