@@ -43,7 +43,6 @@ func freshApproveRig(t *testing.T, policy freshstep.Policy, kind identity.Kind) 
 	return proofRig(t, policy, kind, nil)
 }
 
-
 func proofRig(t *testing.T, policy freshstep.Policy, kind identity.Kind, configure func(*jobsapi.Config)) *approveRig {
 	t.Helper()
 	r := newApproveRig(t, holdsApprove()...)
@@ -61,7 +60,7 @@ func proofRig(t *testing.T, policy freshstep.Policy, kind identity.Kind, configu
 
 	cfg := jobsapi.Config{
 		AddressGate: nil,
-		Principals: requesterIDs{},
+		Principals:  requesterIDs{},
 		Namespaces:  namespaces, Jobs: newFakeJobs(j), Units: nil, Artifacts: nil, Starter: r.svc,
 		Workers: nil, Pools: nil, Runners: nil,
 		Authenticator: kindAuthenticator{kind: kind}, Authorizer: r.authz,
