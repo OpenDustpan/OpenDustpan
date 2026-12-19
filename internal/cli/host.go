@@ -17,7 +17,8 @@ func HostCreateTempAdminCommand(run RunFunc) Command {
 		Path:     []string{commandHost, commandCreateTempAdmin},
 		Synopsis: "Create a temporary administrator for one named person.",
 		Settings: SettingsFor(
-			"database", "reason", "recovery-mode", "disable-host-recovery", "allow-tls12", "tls12-destinations",
+			"database", AllowInsecureDatabaseFlag, "reason", "recovery-mode", "disable-host-recovery", "allow-tls12",
+			"tls12-destinations",
 		),
 		Run: run,
 	}

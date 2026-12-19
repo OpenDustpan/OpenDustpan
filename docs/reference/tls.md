@@ -51,23 +51,53 @@ proxy, which needs TLS 1.3 or its own key.
 It takes `--allow-tls12` and `--tls12-destinations`, with the same variables
 and file keys as `serve`. Give it the same values as the server.
 
+### PostgreSQL transport
+
+`serve`, `host create-temp-admin` and the SDK open a PostgreSQL database only
+when each host of the URL uses `sslmode=verify-full`. Only this mode checks
+the certificate chain and the host name. `sslmode=require` accepts any
+certificate. `sslmode=verify-ca` accepts a certificate of any host that the
+CA signed. With no `sslrootcert`, `verify-full` uses the system roots. For a
+private CA, add `sslrootcert=<file>`. `sslrootcert=system` sets
+`verify-full`. The check reads the configuration that the database client
+parses, so the `PGSSLMODE` variable counts for a URL with no `sslmode`.
+
+The setting `--allow-insecure-database` (`DUSTPAN_ALLOW_INSECURE_DATABASE`,
+file key `database.allowInsecureTransport`) also accepts `sslmode=verify-ca`,
+`sslmode=require`, `sslmode=disable` and a Unix socket. A Unix socket never
+has TLS. With the setting and such a mode, `serve` logs one warning at each
+start:
+
+```json
+{"level":"WARN","msg":"the database connection has no verified TLS","mode":"disable","host":"db.example:5432","setting":"allow-insecure-database"}
+```
+
+The start audit entry holds the setting with its value and its layer. The
+read-only setting `database.postgres.tlsMode` of the settings API shows the
+mode: `verify-full`, `verify-ca`, `require`, `unix-socket` or `disable`. With
+two or more hosts, it shows the weakest one. `opendustpan doctor` runs the
+same check, and warns with the setting.
+
 ### PostgreSQL URLs that can fall back to plain text
 
 With `sslmode=prefer` and `sslmode=allow`, the database client also tries a
 connection without TLS. A URL with no `sslmode` gets `prefer`. With these
 modes, a TLS handshake that fails on the version can give a plain-text
 connection with no error. So `serve`, `host create-temp-admin` and the SDK
-refuse these URLs and stop before they open the database:
+refuse these URLs and stop before they open the database, also with
+`--allow-insecure-database`:
 
-```
+```text
 the database URL uses sslmode prefer for host db.example:5432, which can fall back to plain text.
 Set sslmode=verify-full in the database URL, with sslrootcert=<file> for a private CA.
-To accept a connection without verified TLS, set sslmode=disable, require or verify-ca
+To accept a connection without verified TLS, set sslmode=disable, require or verify-ca,
+and --allow-insecure-database (DUSTPAN_ALLOW_INSECURE_DATABASE).
 ```
 
 Set `sslmode=verify-full` in the database URL. For a private CA, add
 `sslrootcert=<file>`. The modes `verify-ca`, `require` and `disable` do not
-fall back, so the server accepts them, but they do not verify the server.
+fall back, but they do not verify the server, so they need
+`--allow-insecure-database`.
 
 When the URL names two or more hosts that require TLS 1.3, the database
 client does not say which host refused the version. The error then names

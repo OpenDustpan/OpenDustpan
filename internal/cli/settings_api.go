@@ -70,7 +70,7 @@ func SettingDeclarations() []setting.Declaration {
 		out = append(out, setting.Declaration{
 			Key: s.File, Level: setting.LevelInstallation, Kind: kindOf(s.Kind), Default: defaultOf(s),
 			Secret: s.Sensitive, Database: false, StaticCredentialHost: s.StaticCredentialHost,
-			Apply: setting.ApplyRestart, Check: nil, ReducesSecurity: nil, Doc: docOf(s),
+			Apply: setting.ApplyRestart, Check: nil, ReducesSecurity: reducesSecurityOf(s), Doc: docOf(s),
 			Limit: 0,
 		})
 	}
@@ -118,6 +118,18 @@ func defaultOf(s *Setting) string {
 	}
 
 	return s.Default
+}
+
+// reducesSecurityOf answers the check of a weaker change for a setting that
+// ReducesSecurity marks: a change of a bool to a value other than off. It answers nil
+// for any other setting.
+func reducesSecurityOf(s *Setting) func(old, next string) bool {
+	if !s.ReducesSecurity {
+		return nil
+	}
+
+	// Fail closed: any value other than "false" counts as on.
+	return func(old, next string) bool { return old != next && next != valueFalse }
 }
 
 // docOf answers the one-line description of s for the resource: the help
