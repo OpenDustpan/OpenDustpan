@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/setting"
+	"opendustpan.org/opendustpan/pkg/stack"
 )
 
 const sinkLagKey = "audit-sink-max-lag-seconds"
@@ -81,6 +82,28 @@ func decisionRecordRetentionDeclaration() setting.Declaration {
 	}
 }
 
+// supersededGraceDeclaration declares the grace period of superseded
+// checkpoint blobs for the settings resource of the installation. The
+// database layer holds it, and the sweep reads it at each run. A shorter
+// period is weaker.
+func supersededGraceDeclaration() setting.Declaration {
+	return setting.Declaration{
+		Key: stack.SettingSupersededGraceMinutes, Level: setting.LevelInstallation, Kind: setting.KindInt,
+		Default: strconv.Itoa(stack.DefaultSupersededGraceMinutes), Secret: false, Database: true,
+		StaticCredentialHost: false, Apply: setting.ApplyLive,
+		Check: func(value string) error {
+			_, err := stack.ParseSupersededGrace(value)
+
+			return err
+		},
+		ReducesSecurity: stack.SupersededGraceReducesSecurity,
+		Doc: fmt.Sprintf("The minutes that a checkpoint blob that a later save replaced stays before the "+
+			"sweep deletes it: %d to %d. The sweep reads the value at each run, about every 15 minutes.",
+			stack.MinSupersededGraceMinutes, stack.MaxSupersededGraceMinutes),
+		Limit: 0,
+	}
+}
+
 // triggerLimitDeclaration uses the same bounds as the trigger write.
 func triggerLimitDeclaration(key string, fallback int, doc string) setting.Declaration {
 	return setting.Declaration{
@@ -121,7 +144,8 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 		out = append(out, sinkLagDeclaration())
 	}
 
-	out = append(out, decisionRecordRetentionDeclaration(), drainPeriodDeclaration(cfg.drainPeriod),
+	out = append(out, supersededGraceDeclaration(), decisionRecordRetentionDeclaration(),
+		drainPeriodDeclaration(cfg.drainPeriod),
 		setting.FreshAuthEnabledDeclaration(),
 		triggerLimitDeclaration(triggerlimit.UnitKey, triggerlimit.UnitDefault,
 			"The maximum number of triggers on one unit. A lower limit keeps existing triggers."),
@@ -239,5 +263,24 @@ func restoreAccessSettingReader(cfg *settings) func(context.Context) (string, er
 		}
 
 		return item.Value, nil
+	}
+}
+
+// supersededGraceOf returns the reader of the setting
+// stack.supersededGraceMinutes from the settings service: the effective
+// value, read at each run of the sweep. With no settings service the default
+// applies, as the settings API shows it.
+func supersededGraceOf(svc *setting.Service) func(context.Context) (time.Duration, error) {
+	return func(ctx context.Context) (time.Duration, error) {
+		if svc == nil {
+			return time.Duration(stack.DefaultSupersededGraceMinutes) * time.Minute, nil
+		}
+
+		item, err := svc.Effective(ctx, setting.InstallationScope(), stack.SettingSupersededGraceMinutes)
+		if err != nil {
+			return 0, fmt.Errorf("read the setting %s: %w", stack.SettingSupersededGraceMinutes, err)
+		}
+
+		return stack.ParseSupersededGrace(item.Value)
 	}
 }
