@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 // ErrPodRefused reports a pod of an operation that the coordinator must not
@@ -271,11 +273,21 @@ func (p *OperationPod) Template() (PodTemplate, error) {
 
 // CheckAdmittedPod checks the pod that the API server admitted against want,
 // before the handoff. A mutating admission can change the service account,
-// add a container or a volume, or change a security context. It returns a
-// *PodRefusalError with RefusedAdmittedMismatch when admitted differs from want in
-// any field that this file holds, and the refusal of NewOperationPod when the
-// admitted pod fails a check.
-func CheckAdmittedPod(want *OperationPod, admitted *PodTemplate) error {
+// add a container or a volume, or change a security context. check is the
+// effective pod check of the pool.
+//
+// With runner.PodCheckDesigned, it ignores a container, an init container or
+// a volume that the admission added and that the design does not name. It
+// still refuses an added container with the name of a designed container, an
+// added container that mounts a designed volume, and an ephemeral container.
+// With runner.PodCheckStrict, or with any other value, it refuses each
+// container and each volume that the design does not name, with
+// RefusedVolume.
+//
+// Then it returns a *PodRefusalError with RefusedAdmittedMismatch when the
+// designed parts of admitted differ from want in any field that this file
+// holds, and the refusal of NewOperationPod when they fail a check.
+func CheckAdmittedPod(want *OperationPod, admitted *PodTemplate, check runner.PodCheck) error {
 	// Defense in depth: for a zero want, the check of the service account and
 	// the comparison below also refuse. This check stays so that a zero
 	// OperationPod never counts as a checked pod. It does not rely on them.
@@ -288,16 +300,147 @@ func CheckAdmittedPod(want *OperationPod, admitted *PodTemplate) error {
 			admitted.ServiceAccount, want.tmpl.ServiceAccount)
 	}
 
+	d := newDesign(&want.tmpl, check)
+
+	designed, err := d.parts(admitted)
+	if err != nil {
+		return err
+	}
+
 	// Defense in depth: the comparison below refuses each change of a
 	// checked field. This check stays so that an admitted pod passes the same
 	// rules as a new pod, also when a later change of the comparison misses a
 	// field. It does not rely on the comparison.
-	if err := checkPod(admitted); err != nil {
+	if err := checkPod(&designed); err != nil {
 		return err
 	}
 
-	if !samePod(&want.tmpl, admitted) {
+	if !samePod(&want.tmpl, &designed) {
 		return refuse(RefusedAdmittedMismatch, "the admitted pod differs from the pod that the coordinator built")
+	}
+
+	return nil
+}
+
+// design holds the names of the designed containers and volumes of a pod,
+// and whether the check refuses a part that the cluster added.
+type design struct {
+	init       []PodContainer
+	containers []PodContainer
+	names      map[string]bool
+	volumes    map[string]bool
+	// refuseAdded is true for the strict pod check, and for an empty or
+	// unknown pod check: only the known default ignores added parts.
+	refuseAdded bool
+}
+
+// newDesign returns the design of want for the pod check check.
+func newDesign(want *PodTemplate, check runner.PodCheck) design {
+	d := design{
+		init: want.InitContainers, containers: want.Containers, names: map[string]bool{}, volumes: map[string]bool{},
+		// Fail closed: only the known default ignores added parts. An empty or
+		// an unknown pod check counts as strict.
+		refuseAdded: check != runner.PodCheckDesigned,
+	}
+
+	for i := range want.Volumes {
+		d.volumes[want.Volumes[i].Name] = true
+	}
+
+	all := slices.Concat(want.InitContainers, want.Containers)
+	for i := range all {
+		d.names[all[i].Name] = true
+	}
+
+	return d
+}
+
+// parts returns a copy of admitted with only the containers, the init
+// containers and the volumes that the design names. It refuses an added part
+// when refuseAdded is true. It always refuses an added container with the
+// name of a designed container, and an added container that mounts a
+// designed volume. It keeps each ephemeral container, so that checkPod
+// refuses it.
+func (d *design) parts(admitted *PodTemplate) (PodTemplate, error) {
+	out := clonePod(admitted)
+
+	var err error
+
+	if out.InitContainers, err = d.keep(d.init, out.InitContainers); err != nil {
+		return PodTemplate{}, err
+	}
+
+	if out.Containers, err = d.keep(d.containers, out.Containers); err != nil {
+		return PodTemplate{}, err
+	}
+
+	volumes := make([]PodVolume, 0, len(out.Volumes))
+
+	for i := range out.Volumes {
+		v := &out.Volumes[i]
+
+		switch {
+		case d.volumes[v.Name]:
+			volumes = append(volumes, *v)
+		case d.refuseAdded:
+			return PodTemplate{}, refuse(RefusedVolume,
+				"the pod check %s refuses the volume %q, which the design does not name", runner.PodCheckStrict, v.Name)
+		default:
+			// The cluster added the volume, and the pod check is designed:
+			// the check ignores it. A designed container that mounts it
+			// still fails the check of its mounts.
+		}
+	}
+
+	out.Volumes = volumes
+
+	return out, nil
+}
+
+// keep returns the containers of got whose name is in want, and checks each
+// other container of got with checkAdded.
+func (d *design) keep(want, got []PodContainer) ([]PodContainer, error) {
+	out := make([]PodContainer, 0, len(want))
+
+	for i := range got {
+		c := &got[i]
+
+		if slices.ContainsFunc(want, func(w PodContainer) bool { return w.Name == c.Name }) {
+			out = append(out, *c)
+
+			continue
+		}
+
+		if err := d.checkAdded(c); err != nil {
+			return nil, err
+		}
+	}
+
+	return out, nil
+}
+
+// checkAdded checks a container that the design of its list does not name.
+func (d *design) checkAdded(c *PodContainer) error {
+	// An added container cannot take the name of a designed container, also
+	// in another list of containers: a check by name, for example of the
+	// evidence of termination, must find only the designed container.
+	if d.names[c.Name] {
+		return refuse(RefusedAdmittedMismatch,
+			"the admitted pod has an added container with the name %q of a designed container", c.Name)
+	}
+
+	if d.refuseAdded {
+		return refuse(RefusedVolume,
+			"the pod check %s refuses the container %q, which the design does not name", runner.PodCheckStrict, c.Name)
+	}
+
+	// An added container cannot reach a designed volume: the secrets, the
+	// handoff socket, the private files, the token or the checkout.
+	for _, m := range c.Mounts {
+		if d.volumes[m.Volume] {
+			return refuse(RefusedAdmittedMismatch, "the added container %q mounts the designed volume %q",
+				c.Name, m.Volume)
+		}
 	}
 
 	return nil

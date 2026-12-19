@@ -1,6 +1,6 @@
 # 427. The pod of an operation: the handoff, the evidence of termination and the size of a read
 
-Status: accepted · 2026-12-18. Records decisions of the project owner of 18 December 2026 on the three open questions of the operation-job change of [RFC 145](../rfc/0145-one-environment-per-operation.md).
+Status: accepted · 2026-12-18. Records decisions of the project owner of 18 December 2026 on the three open questions of the operation-job change of [RFC 145](../rfc/0145-one-environment-per-operation.md). Decision 4 records a decision of the project owner of 19 December 2026 on the follow-up issue #5441.
 
 Changes:
 
@@ -19,6 +19,12 @@ workload can be hostile.
 The design of the change proposed three answers. The project owner accepted
 them on 18 December 2026.
 
+A mutating admission webhook of the cluster can add a container or a volume
+to the pod after the coordinator builds it, for example a service mesh
+sidecar or the token volume of a cloud workload identity. The first design
+refused each such part, so a cluster with such a webhook could run no
+operation. The project owner decided this question on 19 December 2026.
+
 ## Decision
 
 1. **The handoff is a Unix socket (owner).** The helper serves a Unix
@@ -35,6 +41,25 @@ them on 18 December 2026.
 3. **A helper read from the shared volume has a limit of 16 MiB (owner).**
    The helper refuses a file on the shared volume that is larger than
    16 MiB, and reads nothing from it.
+4. **The check of the admitted pod ignores parts that the cluster adds, by
+   default (owner, 19 December 2026).** The check verifies only the parts
+   that OpenDustpan designs: its own containers, volumes and mounts. It
+   ignores a container or a volume that the cluster added and that the
+   design does not name. It still refuses a designed part that is missing
+   or changed. A part that the cluster adds cannot take the name of a
+   designed part. A designed container that gets one more mount counts as
+   changed. A container that the cluster adds cannot mount a designed
+   volume. A runner pool setting, the pod check, is `designed` by default.
+   The value `strict` also refuses a pod with any container or volume that the
+   design does not name (the strict check), and the refusal writes an audit entry with the
+   outcome denied. The API shows the effective value of the setting.
+
+   Reason: the cluster administrator configures the webhooks that add these
+   parts. That person can reach the secrets of the pod by other means. A
+   refusal by default protects the administrator from their own cluster at
+   a real cost: each cluster with a mesh or a cloud workload identity would
+   refuse each operation. A team that wants the stronger guarantee turns on
+   the strict check.
 
 ## Consequences
 
@@ -48,6 +73,20 @@ them on 18 December 2026.
   has that evidence.
 - The helper refuses a result or a log file above 16 MiB. A tool that writes a
   larger file fails the read. The helper names the limit in the refusal.
+- On a cluster with a mesh sidecar, operations run with the default check.
+  A container that the cluster adds runs in the pod of the operation beside
+  the helper and the workload, with no mount of a designed volume.
+- A webhook that mounts its volume into each container, also into the helper
+  or the workload, changes a designed container. The default check refuses
+  that pod. The operator excludes the namespace of the runner from that
+  webhook.
+- Decision 2 does not change: a container that the cluster adds counts for
+  the evidence of termination. A sidecar that does not terminate keeps the
+  operation from ending until the pod with the recorded UID no longer
+  exists.
+- A pool with the strict check on such a cluster gets a refusal for each
+  operation until the operator excludes the namespace of the runner from
+  the webhook.
 - The other refusals of the operation-job change stay in force: the pod
   template, the secrets volume of ADR 416 decision 3, the service account
   and the file checks of a read.

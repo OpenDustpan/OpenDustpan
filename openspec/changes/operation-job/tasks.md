@@ -15,10 +15,12 @@
 - [x] 1.9 SECURITY. Default service account for a preview maps to `TestOperationPreviewIdentity`. Show failure on main. Send a preview of an untrusted ref with no service account and with an unflagged one straight to the coordinator, as if the decision of operation-preview failed. Remove the check and show the test fails. Check the audit record in `TestOperationPreviewIdentityDeniedAudit`.
 - [ ] 1.10 SECURITY. Handoff socket peer refused maps to `TestOperationHandoffSocket`. Show failure on main. Connect with another user ID, a wrong key, a long key, no key, and outside a step of the role `tool`. Remove each check and show the test fails. Check the audit record in `TestOperationHandoffSocketDeniedAudit`.
 - [x] 1.11 SECURITY. Evidence of termination maps to `TestOperationPodEnded`. Show failure on main. Send each read straight to `launcher.CheckPodEnded`. Remove each check and show the test fails.
+- [x] 1.12 SECURITY. Parts that the cluster adds maps to `TestOperationAddedParts`. Show failure on main. Send each admitted pod straight to `launcher.CheckAdmittedPod` with each pod check: an added sidecar and volume, an added container with a designed name, an added mount in a designed container, an added container that mounts a designed volume, and an unknown pod check. Remove each guard and show the test fails. Check the audit record in `TestOperationAddedPartsDeniedAudit`.
+- [x] 1.13 The pool setting `podCheck`: the store keeps it (conformance suite), the API shows its effective value and refuses an unknown value, an update writes the old and new value in the audit entry, and the claim carries it to the coordinator. Check: `TestPoolPodCheck` in the conformance suite and the API tests.
 
 ## 2. Integration
 
 - [ ] 2.1 Use operation-settings and the separate dustpan-runner adapter. Keep dispatch off until operation-preview and operation-lifecycle pass. Check: the e2e step `TestE2EOperationPod` in `e2e/` passes on a cluster with Restricted admission.
 - [ ] 2.2 Add the section "The pod of an operation" to `docs/guides/runners.md` with each refusal and the one command that helps. Have an operator follow it and record the feedback in the pull request. Check: `make docs-lint` and `make docs-commands-check` pass.
-- [x] 2.3 Add the terms "Helper", "Workload", "Supervisor" and "Invocation" to `GLOSSARY.md`, each with its _Avoid_ line. Check: `make docs-lint` passes and each term is in `GLOSSARY.md`.
+- [x] 2.3 Add the terms "Helper", "Workload", "Supervisor", "Invocation" and "Pod check" to `GLOSSARY.md`, each with its _Avoid_ line. Check: `make docs-lint` passes and each term is in `GLOSSARY.md`.
 - [ ] 2.4 Check: `make check` passes with zero findings.

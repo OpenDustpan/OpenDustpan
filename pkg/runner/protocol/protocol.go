@@ -326,6 +326,11 @@ type Work struct {
 	ServiceAccount string   `json:"serviceAccount,omitempty"`
 	Deadline       Duration `json:"deadline"`
 	Grace          Duration `json:"grace"`
+	// PodCheck is the effective pod check of the pool: "designed" or
+	// "strict". The coordinator passes it to the check of the admitted pod
+	// of an operation. That check counts an empty or unknown value as
+	// "strict".
+	PodCheck string `json:"podCheck"`
 }
 
 // HandoffResponse holds the handoff token of a claim. The runner gives it to

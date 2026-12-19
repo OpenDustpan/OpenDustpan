@@ -575,6 +575,7 @@ func (h *Handler) claimPhase(
 		Operation: string(claim.Claim.Operation), Token: claim.Claim.Token, ExpiresAt: claim.Claim.ExpiresAt.UTC(),
 		Lease: protocol.FromStd(lease), Job: string(claim.Job), Phase: claim.Phase, Sweep: "", Image: "",
 		ServiceAccount: "", Deadline: protocol.FromStd(limits.Deadline), Grace: protocol.FromStd(limits.Grace),
+		PodCheck: string(pool.EffectivePodCheck()),
 	}, true, nil
 }
 
@@ -626,6 +627,7 @@ func (h *Handler) claimSweep(
 		Operation: string(s.Claim.Operation), Token: s.Claim.Token, ExpiresAt: s.Claim.ExpiresAt.UTC(),
 		Lease: protocol.FromStd(lease), Job: "", Phase: 0, Sweep: s.Work.Sweep, Image: s.Work.Image,
 		ServiceAccount: "", Deadline: protocol.FromStd(s.Work.Deadline), Grace: protocol.FromStd(s.Work.Grace),
+		PodCheck: string(pool.EffectivePodCheck()),
 	}, true, nil
 }
 

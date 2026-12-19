@@ -1839,6 +1839,9 @@
           "name": {
             "type": "string"
           },
+          "podCheck": {
+            "type": "string"
+          },
           "purpose": {
             "type": "string"
           }
@@ -1849,6 +1852,7 @@
           "isolation",
           "lease",
           "name",
+          "podCheck",
           "purpose"
         ],
         "type": "object"
@@ -8535,6 +8539,9 @@
           "namespace": {
             "type": "string"
           },
+          "podCheck": {
+            "type": "string"
+          },
           "purpose": {
             "type": "string"
           },
@@ -8555,6 +8562,7 @@
           "lease",
           "name",
           "namespace",
+          "podCheck",
           "purpose",
           "readOnly",
           "updatedAt"
@@ -11931,6 +11939,12 @@
               "null"
             ]
           },
+          "podCheck": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "purpose": {
             "type": [
               "string",
@@ -11944,6 +11958,7 @@
           "isolation",
           "lease",
           "name",
+          "podCheck",
           "purpose"
         ],
         "type": "object"
