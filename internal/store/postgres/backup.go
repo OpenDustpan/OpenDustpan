@@ -167,7 +167,7 @@ func pgCopyStackTables() []pgCopyTable {
 			table: "namespaces",
 			columns: []string{
 				pgColName, "primary_installation", "failover_version", pgColCreatedAtMs,
-				"allow_forced_writes", "allow_unlocked_writes", "ip_allowlist", "id", "output_sharing_default",
+				"allow_forced_writes", "allow_unlocked_writes", "id", "output_sharing_default",
 				"source_filter",
 			},
 			orderBy: []string{pgColName},

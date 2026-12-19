@@ -987,10 +987,12 @@ func TestVersionHistoryConformance(t *testing.T) {
 func TestIPAllowlistConformance(t *testing.T) {
 	t.Parallel()
 
-	storetest.RunIPAllowlist(t, func(t *testing.T) storetest.IPAllowlistStore {
+	storetest.RunIPAllowlist(t, func(t *testing.T) storetest.IPAllowlistFixture {
 		t.Helper()
 
-		return open(t)
+		s := open(t)
+
+		return storetest.IPAllowlistFixture{IPAllowlistStore: s, Settings: s.SettingStore()}
 	})
 }
 

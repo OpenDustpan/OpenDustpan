@@ -216,37 +216,75 @@ func checkIPAllowlistCreateUnit(ctx context.Context, t *testing.T, env *e2e.Env)
 	return ""
 }
 
+// lockedSettingsRoute is the settings resource of the locked namespace. The
+// setting ipAllowlist.namespace in it holds the list of the namespace.
+const lockedSettingsRoute = "/api/dustpan/v1/namespaces/locked/settings"
+
 // checkIPAllowlistEmpty reads the list of the locked namespace before any
-// rule: the feature is on and the namespace has not opted in.
+// rule: the namespace has not opted in, so the setting has its default.
 func checkIPAllowlistEmpty(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
 
-	body := ipAllowlistCall(ctx, t, env, ipAllowlistStep{
-		step:   "read the empty allowlist",
-		method: http.MethodGet, path: "/api/server/namespaces/locked/ip-allowlist", body: "",
-		want: http.StatusOK,
-	})
+	_, doc := settingsRead(ctx, t, env, lockedSettingsRoute)
 
-	if !strings.Contains(body, `"enabled":true`) {
-		t.Fatalf("read the empty allowlist: body %s has no \"enabled\":true", body)
+	for _, item := range doc.Settings {
+		if item.Key != "ipAllowlist.namespace" {
+			continue
+		}
+
+		if item.Value != "" || item.Source != "default" {
+			t.Fatalf("read the empty allowlist: %+v, want an empty value from the default", item)
+		}
+
+		return
 	}
 
-	if !strings.Contains(body, `"optedIn":false`) {
-		t.Fatalf("read the empty allowlist: body %s has no \"optedIn\":false", body)
-	}
+	t.Fatalf("read the empty allowlist: the settings of the namespace hold no ipAllowlist.namespace: %+v", doc)
 }
 
-// checkIPAllowlistSet writes the list of the locked namespace. No rule
-// exists yet, so the bootstrap admin writes from the default source.
+// checkIPAllowlistSet writes the list of the locked namespace through its
+// settings. No rule exists yet, so the bootstrap admin writes from the
+// default source.
 func checkIPAllowlistSet(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
 
-	ipAllowlistCall(ctx, t, env, ipAllowlistStep{
-		step:   "set the allowlist",
-		method: http.MethodPut, path: "/api/server/namespaces/locked/ip-allowlist",
-		body: `{"cidrs":["127.0.0.2/32"]}`,
-		want: http.StatusOK,
-	})
+	patchNamespaceSettings(ctx, t, env, "", `{"ipAllowlist.namespace":"127.0.0.2/32"}`)
+
+	_, doc := settingsRead(ctx, t, env, lockedSettingsRoute)
+
+	for _, item := range doc.Settings {
+		if item.Key == "ipAllowlist.namespace" && (item.Value != "127.0.0.2/32" || item.Source != "database") {
+			t.Fatalf("set the allowlist: %+v, want 127.0.0.2/32 from the database", item)
+		}
+	}
+}
+
+// patchNamespaceSettings changes the settings of the locked namespace with a
+// fresh sign-in, from source, or from the default source when source is
+// empty.
+func patchNamespaceSettings(ctx context.Context, t *testing.T, env *e2e.Env, source, body string) {
+	t.Helper()
+
+	env.PrepareFreshAdmin(ctx, t)
+
+	resp, _ := settingsRead(ctx, t, env, lockedSettingsRoute)
+
+	var (
+		status int
+		answer string
+	)
+
+	if source == "" {
+		status, answer = env.FreshAdminMergePatch(ctx, t, lockedSettingsRoute, resp.Header.Get("ETag"), body)
+	} else {
+		status, answer = env.FreshAdminMergePatchFrom(ctx, t, e2e.MergePatchRequest{
+			Source: source, Path: lockedSettingsRoute, IfMatch: resp.Header.Get("ETag"), Body: body,
+		})
+	}
+
+	if status != http.StatusOK {
+		t.Fatalf("PATCH %s %s answers %d %s, want 200", lockedSettingsRoute, body, status, answer)
+	}
 }
 
 // checkIPAllowlistRefusesOutside reads the locked namespace and the three
@@ -474,11 +512,7 @@ func serverGetFrom(ctx context.Context, t *testing.T, env *e2e.Env, source, path
 func checkIPAllowlistDelete(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
 
-	ipAllowlistCallFrom(ctx, t, env, ipAllowlistSource, ipAllowlistStep{
-		step:   "delete the allowlist",
-		method: http.MethodDelete, path: "/api/server/namespaces/locked/ip-allowlist", body: "",
-		want: http.StatusNoContent,
-	})
+	patchNamespaceSettings(ctx, t, env, ipAllowlistSource, `{"ipAllowlist.namespace":null}`)
 	ipAllowlistCall(ctx, t, env, ipAllowlistStep{
 		step:   "read the unlocked namespace from the default source",
 		method: http.MethodGet, path: "/api/dustpan/v1/namespaces/locked/override-switches", body: "",
