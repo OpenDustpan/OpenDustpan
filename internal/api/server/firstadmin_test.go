@@ -333,7 +333,7 @@ func newFAFixture(t *testing.T) faFixture {
 			Admin:               nil,
 			PasswordProviders:   nil,
 			Origins:             []string{signInBase},
-			Providers:           nil,
+			Providers:           corpProviders(),
 			PasswordLimiter:     nil,
 			Passkeys:            nil,
 			PasskeySignIn:       nil,

@@ -104,6 +104,15 @@ func (h hideProtection) Get(ctx context.Context, ns namespace.Name, ref profile.
 	return p, err
 }
 
+// acceptDelete is a store whose Delete answers success and changes nothing,
+// as if the checks of the store were removed. A refusal with it comes from
+// the service alone.
+type acceptDelete struct{ *mem }
+
+func (acceptDelete) Delete(context.Context, profile.Deletion, namespace.Fence, []audit.Entry) error {
+	return nil
+}
+
 func TestDeleteRefusals(t *testing.T) {
 	t.Parallel()
 
@@ -142,6 +151,23 @@ func TestDeleteRefusals(t *testing.T) {
 		{
 			name: "deletion protection, the service check removed",
 			wrap: func(m *mem) profile.Store { return hideProtection{m} },
+			setup: func(t *testing.T, f fixture, p profile.Profile) {
+				t.Helper()
+				protect(t, f, p, true)
+			},
+			caller: "manager", want: profile.ErrDeletionProtected, audited: audit.OutcomeFailure,
+		},
+		{
+			name: "in use, the store check removed", wrap: func(m *mem) profile.Store { return acceptDelete{m} },
+			setup: func(t *testing.T, f fixture, p profile.Profile) {
+				t.Helper()
+				addReader(t, f, "app", p.ID)
+			},
+			caller: "manager", want: profile.ErrInUse, audited: audit.OutcomeFailure,
+		},
+		{
+			name: "deletion protection, the store check removed",
+			wrap: func(m *mem) profile.Store { return acceptDelete{m} },
 			setup: func(t *testing.T, f fixture, p profile.Profile) {
 				t.Helper()
 				protect(t, f, p, true)
