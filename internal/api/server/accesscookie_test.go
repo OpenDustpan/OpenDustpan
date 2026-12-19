@@ -111,8 +111,9 @@ func TestSignInSetsAccessCookie(t *testing.T) {
 		t.Fatalf("fact = %+v, want the kind sso with a time", fact)
 	}
 
-	// The session cookie alone authenticates, with no fact.
-	if _, none := readFresh(t, e.handler, sess, nil); none.FreshKind != "" || none.FreshAt != nil {
+	// The session cookie alone authenticates, with no fact. The embedded
+	// handler sends no access cookie of the jar of the test handler.
+	if _, none := readFresh(t, e.handler.Handler, sess, nil); none.FreshKind != "" || none.FreshAt != nil {
 		t.Fatalf("fact with no access cookie = %+v, want none", none)
 	}
 }

@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
@@ -156,7 +157,8 @@ func (e keyedSettingsEnv) patch(t *testing.T, p keyedPatch) response {
 	}
 
 	if p.session {
-		e.sessions.start(t, req, p.age)
+		sess, secret := e.sessions.start(t, req, p.age)
+		e.h.seal(t, &sess, secret, sessionauth.SignInSSO)
 	} else {
 		req.Header.Set("Authorization", "Bearer test-token")
 	}

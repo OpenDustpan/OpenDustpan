@@ -34,6 +34,11 @@ type reauthenticateError struct {
 }
 
 func (e reauthenticateError) Error() string {
+	if e.url == signInWebauthnBeginPath {
+		return fmt.Sprintf("the sign-in of this console session is older than %s or gives no fresh step, so sign "+
+			"in again with a passkey through POST %s before this change", e.window, signInWebauthnBeginPath)
+	}
+
 	if e.url == localSignInPath {
 		return fmt.Sprintf("the sign-in of this console session is older than %s, so sign in again with the "+
 			"password through POST %s before this change", e.window, localSignInPath)
@@ -120,6 +125,21 @@ func newFreshWindow(d time.Duration) (freshWindow, bool) {
 // asksEachTime reports whether w is 0: a window of 0 asks for a fresh
 // authentication at each step, so no sign-in passes.
 func (w freshWindow) asksEachTime() bool { return w == 0 }
+
+// limit returns the verdict v of a step under w: under a window of 0, a step
+// that passed is stale.
+func (w freshWindow) limit(v sessionauth.StepVerdict) sessionauth.StepVerdict {
+	// Defense in depth: sessionauth.Fresh refuses a window of 0 in
+	// sessionauth.CheckStep, and each other caller of Fresh (the TFE, the
+	// issuer, the profile and the Pulumi paths) refuses with it. This check
+	// stays, so that this route cannot pass a step if Fresh accepts a window
+	// of 0 again.
+	if w.asksEachTime() && v == sessionauth.StepPassed {
+		return sessionauth.StepStale
+	}
+
+	return v
+}
 
 // duration returns w as a time.Duration for the comparison of
 // sessionauth.Fresh.
@@ -256,9 +276,15 @@ func (h *Handler) freshRequired(ctx context.Context) bool {
 	return h.freshGuard.Require(ctx, "") != nil
 }
 
-// checkSignInFreshness runs the sign-in age check of checkFreshAuth with
+// checkSignInFreshness runs the fresh step check of checkFreshAuth with
 // no policy. It is the proof of a person, and the setting does not turn it
 // off. A caller that uses it for a step asks the policy first.
+//
+// It reads the sealed fresh fact of the access cookie of the session, never
+// the time of the sign-in alone: the kind of the fact must count for the
+// sign-in method of the session (sessionauth.CheckStep). A person with no
+// step that counts gets errNoFactorStep. A missing, forged, expired or
+// foreign access cookie gives no fact, so the request needs a new step.
 func (h *Handler) checkSignInFreshness(r *http.Request) error {
 	caller, ok := sessionFromRequest(r)
 	if !ok {
@@ -270,27 +296,39 @@ func (h *Handler) checkSignInFreshness(r *http.Request) error {
 	}
 
 	window := h.freshnessWindow(r.Context())
-
-	if window.asksEachTime() {
-		// Defense in depth: sessionauth.Fresh refuses a window of 0 at the
-		// comparison below, and each other caller of Fresh (the TFE, the
-		// issuer, the profile and the Pulumi paths) refuses with it. This
-		// check stays, so that this route cannot pass a sign-in if a new
-		// caller of Fresh accepts a window of 0 again.
-		return reauthenticateError{
-			url:    reauthenticateURL(caller.Match.Session.Provider),
-			window: window.duration(),
-		}
-	}
-
-	// A sign-in after now has a negative age and is refused like a stale one.
-	if sessionauth.Fresh(h.signIn.sessions.Now(), caller.Match.Session.AuthTime, window.duration()) {
-		return nil
-	}
-
-	return reauthenticateError{
+	stale := reauthenticateError{
 		url:    reauthenticateURL(caller.Match.Session.Provider),
 		window: window.duration(),
+	}
+
+	verdict, facts, err := h.stepVerdict(r, &caller, h.signIn.sessions.Now(), window.duration())
+	if err != nil {
+		// Fail closed: a lookup that cannot answer gives no step.
+		return fmt.Errorf("check the fresh step: %w", err)
+	}
+
+	// Outside OIDC, SAML and CAS, a person with a passkey does the step with
+	// the passkey: a new password or a new plain OAuth 2.0 sign-in gives none.
+	if facts.HasFactor && facts.Method != sessionauth.StepMethodSSO {
+		stale.url = signInWebauthnBeginPath
+	}
+
+	verdict = window.limit(verdict)
+
+	// A fact after now has a negative age and is refused like a stale one.
+	switch verdict {
+	case sessionauth.StepPassed:
+		return nil
+	case sessionauth.StepStale:
+		return stale
+	case sessionauth.StepNoFactor:
+		return errNoFactorStep
+	case sessionauth.StepRefused:
+		// An agent and an unknown method get no step.
+		return errFreshStepRequired
+	default:
+		// An unknown verdict gives no step (fail closed).
+		return fmt.Errorf("unknown fresh step verdict %d: %w", verdict, errFreshStepRequired)
 	}
 }
 
