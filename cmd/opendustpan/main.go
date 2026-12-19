@@ -2012,6 +2012,9 @@ var errHashBudget = fmt.Errorf(
 // largest uint32, so one hash at the highest memory cost always fits and the
 // value converts with no overflow.
 func hashBudgetOf(kib int64) (uint32, error) {
+	// Defense in depth: argon2id.NewBudget refuses a budget below the floor
+	// too; this check stays so that serve stops with an error that names the
+	// flag before it opens a store, and it does not rely on that check.
 	if kib < localuser.MinHashMemoryBudgetKiB || kib > math.MaxUint32 {
 		return 0, errHashBudget
 	}
