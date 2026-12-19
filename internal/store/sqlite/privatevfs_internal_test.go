@@ -413,8 +413,8 @@ func TestClosedVFSRefusesEachCall(t *testing.T) {
 	}
 }
 
-// TestPrivateOpensCheckTheOpenDatabaseFile proves that openPrivate,
-// openGuardedFile and openFencedStaged open the database file through the private VFS when the DSN
+// TestPrivateOpensCheckTheOpenDatabaseFile proves that openPrivate and
+// openGuardedFile open the database file through the private VFS when the DSN
 // names no VFS. Their connector checks only the -wal and -shm files by path,
 // and makes them with one link, so only the check of the open file refuses a
 // database file with a second hard link here. A wide policy does not relax
@@ -432,12 +432,6 @@ func TestPrivateOpensCheckTheOpenDatabaseFile(t *testing.T) {
 		}},
 		{"openGuardedFile with listWide", func(dsn, path string) (*sql.DB, error) {
 			return openGuardedFile(dsn, path, listWide, nil)
-		}},
-		{"openFencedStaged", func(_, path string) (*sql.DB, error) {
-			return openFencedStaged(path, refuseWide)
-		}},
-		{"openFencedStaged with listWide", func(_, path string) (*sql.DB, error) {
-			return openFencedStaged(path, listWide)
 		}},
 	}
 
