@@ -1955,6 +1955,8 @@ const pkg/runner.MinLease time.Duration = 30000000000
 const pkg/runner.MinNonce untyped int = 32
 const pkg/runner.NonceTTL time.Duration = 120000000000
 const pkg/runner.OfflineAfter time.Duration = 120000000000
+const pkg/runner.PodCheckDesigned pkg/runner.PodCheck = "designed"
+const pkg/runner.PodCheckStrict pkg/runner.PodCheck = "strict"
 const pkg/runner.PoolIDPrefix untyped string = "rp-"
 const pkg/runner.ProofWindow time.Duration = 60000000000
 const pkg/runner.ProtocolVersion untyped int = 1
@@ -3021,6 +3023,7 @@ func (*pkg/runner.JoinToken).CheckUse(now time.Time) error
 func (*pkg/runner.Pool).Allows(k pkg/runner.Isolation) bool
 func (*pkg/runner.Pool).EffectiveConcurrency() int
 func (*pkg/runner.Pool).EffectiveLease() time.Duration
+func (*pkg/runner.Pool).EffectivePodCheck() pkg/runner.PodCheck
 func (*pkg/runner.Pool).ReadOnly() bool
 func (*pkg/runner.Pool).Validate() error
 func (*pkg/runner.Runner).CanRejoin(now time.Time) bool
@@ -3850,6 +3853,7 @@ func (pkg/runner.Key).ID() string
 func (pkg/runner.Key).RotationDue(now time.Time) bool
 func (pkg/runner.Key).Validate() error
 func (pkg/runner.Kind).Valid() bool
+func (pkg/runner.PodCheck).Valid() bool
 func (pkg/runner.ProxySettings).AllowedRanges() []string
 func (pkg/runner.ProxySettings).UpstreamURL() string
 func (pkg/runner.Purpose).Valid() bool
@@ -4648,7 +4652,7 @@ func pkg/jobtoken.StepDeadline(stepStart time.Time, stepTimeout time.Duration, g
 func pkg/jobtoken/jobtokentest.CaseNames() []string
 func pkg/jobtoken/jobtokentest.Run(t *testing.T, newHarness pkg/jobtoken/jobtokentest.Factory)
 func pkg/launcher.BuildEnv(in pkg/launcher.EnvInput) ([]string, error)
-func pkg/launcher.CheckAdmittedPod(want *pkg/launcher.OperationPod, admitted *pkg/launcher.PodTemplate) error
+func pkg/launcher.CheckAdmittedPod(want *pkg/launcher.OperationPod, admitted *pkg/launcher.PodTemplate, check pkg/runner.PodCheck) error
 func pkg/launcher.CheckPodEnded(uid string, read *pkg/launcher.PodRead) error
 func pkg/launcher.CheckSandboxSpec(iso pkg/runner.Isolation, spec *pkg/runner.SandboxSpec) error
 func pkg/launcher.Command(bin string, a *pkg/launcher.Args) []string
@@ -7045,8 +7049,9 @@ type pkg/runner.KubernetesJob struct{Name string; Namespace string; Labels map[s
 type pkg/runner.Limits struct{Deadline time.Duration; Grace time.Duration}
 type pkg/runner.MemberLister interface{Runners(ctx context.Context, pool string) ([]pkg/runner.Runner, error)}
 type pkg/runner.MemberStore interface{Heartbeat(ctx context.Context, id string, rel pkg/runner.Release, now time.Time) (pkg/runner.Runner, error); Join(ctx context.Context, j pkg/runner.Joining, fence pkg/namespace.Fence, e pkg/runner.JoinAudit) (pkg/runner.Joined, error); LookupJoin(ctx context.Context, sha256 string) (pkg/runner.JoinToken, pkg/runner.Pool, error); Retire(ctx context.Context, id string, now time.Time, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; RotateKey(ctx context.Context, r pkg/runner.Rotation, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/runner.Runner, error); Runner(ctx context.Context, id string) (pkg/runner.Runner, error); Runners(ctx context.Context, pool string) ([]pkg/runner.Runner, error); SetDraining(ctx context.Context, id string, draining bool, fence pkg/namespace.Fence, e []pkg/audit.Entry) error}
+type pkg/runner.PodCheck string
 type pkg/runner.PodIdentity struct{Namespace string; Name string; UID string; ServiceAccount string; Job string; Labels map[string]string}
-type pkg/runner.Pool struct{ID string; Namespace pkg/namespace.Name; Name string; Purpose pkg/runner.Purpose; Lease time.Duration; Concurrency int; Isolation []pkg/runner.Isolation; GitCredentials pkg/runner.GitCredentials; CreatedAt time.Time; UpdatedAt time.Time}
+type pkg/runner.Pool struct{ID string; Namespace pkg/namespace.Name; Name string; Purpose pkg/runner.Purpose; Lease time.Duration; Concurrency int; Isolation []pkg/runner.Isolation; GitCredentials pkg/runner.GitCredentials; PodCheck pkg/runner.PodCheck; CreatedAt time.Time; UpdatedAt time.Time}
 type pkg/runner.PoolProxyStore interface{ProxySettings(ctx context.Context, poolID string) (pkg/runner.ProxySettingsRecord, error); SetProxySettings(ctx context.Context, f pkg/namespace.Fence, poolID string, rec pkg/runner.ProxySettingsRecord, e pkg/audit.Entry) (pkg/runner.ProxySettingsRecord, error)}
 type pkg/runner.PoolReader interface{Pool(ctx context.Context, id string) (pkg/runner.Pool, error)}
 type pkg/runner.PoolStore interface{CreateJoinToken(ctx context.Context, t pkg/runner.JoinToken, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/runner.JoinToken, error); CreatePool(ctx context.Context, p pkg/runner.Pool, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/runner.Pool, error); DeletePool(ctx context.Context, id string, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; JoinTokens(ctx context.Context, pool string) ([]pkg/runner.JoinToken, error); Pool(ctx context.Context, id string) (pkg/runner.Pool, error); Pools(ctx context.Context, ns pkg/namespace.Name) ([]pkg/runner.Pool, error); RevokeJoinToken(ctx context.Context, id string, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; UpdatePool(ctx context.Context, p pkg/runner.Pool, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/runner.Pool, error)}
@@ -7120,7 +7125,7 @@ type pkg/runner/protocol.StepEnd struct{ExitCode int "json:\"exitCode\""; Starte
 type pkg/runner/protocol.Submodule struct{Path string "json:\"path\""; Commit string "json:\"commit\""; PackSHA256 string "json:\"packSha256\""; PackSize int64 "json:\"packSize\""}
 type pkg/runner/protocol.SweepFailure string
 type pkg/runner/protocol.UpstreamCredentialResponse struct{Username string "json:\"username\""; Password string "json:\"password\""}
-type pkg/runner/protocol.Work struct{Operation string "json:\"operation\""; Token int64 "json:\"token\""; ExpiresAt time.Time "json:\"expiresAt\""; Lease pkg/runner/protocol.Duration "json:\"lease\""; Job string "json:\"job,omitempty\""; Phase int "json:\"phase,omitempty\""; Sweep string "json:\"sweep,omitempty\""; Image string "json:\"image,omitempty\""; ServiceAccount string "json:\"serviceAccount,omitempty\""; Deadline pkg/runner/protocol.Duration "json:\"deadline\""; Grace pkg/runner/protocol.Duration "json:\"grace\""}
+type pkg/runner/protocol.Work struct{Operation string "json:\"operation\""; Token int64 "json:\"token\""; ExpiresAt time.Time "json:\"expiresAt\""; Lease pkg/runner/protocol.Duration "json:\"lease\""; Job string "json:\"job,omitempty\""; Phase int "json:\"phase,omitempty\""; Sweep string "json:\"sweep,omitempty\""; Image string "json:\"image,omitempty\""; ServiceAccount string "json:\"serviceAccount,omitempty\""; Deadline pkg/runner/protocol.Duration "json:\"deadline\""; Grace pkg/runner/protocol.Duration "json:\"grace\""; PodCheck string "json:\"podCheck\""}
 type pkg/runner/runnertest.Canceler interface{Cancel(ctx context.Context, c pkg/durable.Claim) error; CancelAged(ctx context.Context, c pkg/durable.Claim, age time.Duration) error; CancelUntimed(ctx context.Context, c pkg/durable.Claim) error}
 type pkg/runner/runnertest.Domain interface{AuditEntries(ctx context.Context, ns pkg/namespace.Name) ([]pkg/audit.Entry, error); BumpFence(ctx context.Context, fence pkg/namespace.Fence) (pkg/namespace.Fence, error); ClaimLease(ctx context.Context, kind pkg/durable.Kind, owner string, lease time.Duration) (pkg/durable.Claim, error); CreateNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Fence, error); End(ctx context.Context, c pkg/durable.Claim) error; Shorten(ctx context.Context, c pkg/durable.Claim, lease time.Duration) (pkg/durable.Claim, error); Takeover(ctx context.Context, c pkg/durable.Claim) (pkg/durable.Claim, error); UsePool(ctx context.Context, fence pkg/namespace.Fence, id string) error}
 type pkg/runner/runnertest.Factory func(t *testing.T) pkg/runner/runnertest.Harness

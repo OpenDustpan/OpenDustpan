@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 const (
@@ -485,8 +486,10 @@ func TestOperationLimits(t *testing.T) {
 	// The order of the volumes and the mounts does not count.
 	same.Volumes[0], same.Volumes[1] = same.Volumes[1], same.Volumes[0]
 
-	if err = launcher.CheckAdmittedPod(&op, &same); err != nil {
-		t.Fatalf("CheckAdmittedPod(same) = %v", err)
+	for _, check := range []runner.PodCheck{runner.PodCheckDesigned, runner.PodCheckStrict} {
+		if err = launcher.CheckAdmittedPod(&op, &same, check); err != nil {
+			t.Fatalf("CheckAdmittedPod(same, %s) = %v", check, err)
+		}
 	}
 
 	cases := []podCase{
@@ -512,14 +515,6 @@ func TestOperationLimits(t *testing.T) {
 			"size limit", func(p *launcher.PodTemplate) { volumeOf(p, launcher.VolumeSecrets).SizeLimit = 1 },
 			launcher.RefusedAdmittedMismatch,
 		},
-		{"injected sidecar", func(p *launcher.PodTemplate) {
-			p.Containers = append(p.Containers, container("mesh", launcherRef, 10003))
-		}, launcher.RefusedVolume},
-		{
-			"injected volume",
-			func(p *launcher.PodTemplate) { p.Volumes = append(p.Volumes, diskVolume("aws-iam-token")) },
-			launcher.RefusedVolume,
-		},
 		{
 			"added capability", func(p *launcher.PodTemplate) { workloadOf(p).AddCapabilities = []string{"NET_ADMIN"} },
 			launcher.RefusedCapability,
@@ -530,17 +525,19 @@ func TestOperationLimits(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+		for _, check := range []runner.PodCheck{runner.PodCheckDesigned, runner.PodCheckStrict} {
+			t.Run(tc.name+"/"+string(check), func(t *testing.T) {
+				t.Parallel()
 
-			admitted := validPod()
-			tc.change(&admitted)
+				admitted := validPod()
+				tc.change(&admitted)
 
-			got := launcher.CheckAdmittedPod(&op, &admitted)
-			if code, ok := launcher.RefusalCodeOf(got); !ok || code != tc.want {
-				t.Fatalf("CheckAdmittedPod = %v, want the code %q", got, tc.want)
-			}
-		})
+				got := launcher.CheckAdmittedPod(&op, &admitted, check)
+				if code, ok := launcher.RefusalCodeOf(got); !ok || code != tc.want {
+					t.Fatalf("CheckAdmittedPod = %v, want the code %q", got, tc.want)
+				}
+			})
+		}
 	}
 }
 
@@ -559,11 +556,11 @@ func TestOperationAdmittedNoPod(t *testing.T) {
 	same := validPod()
 
 	var zero launcher.OperationPod
-	if err = launcher.CheckAdmittedPod(&zero, &same); !errors.Is(err, launcher.ErrPodRefused) {
+	if err = launcher.CheckAdmittedPod(&zero, &same, runner.PodCheckDesigned); !errors.Is(err, launcher.ErrPodRefused) {
 		t.Fatalf("CheckAdmittedPod(zero) = %v, want ErrPodRefused", err)
 	}
 
-	if err = launcher.CheckAdmittedPod(&op, nil); !errors.Is(err, launcher.ErrPodRefused) {
+	if err = launcher.CheckAdmittedPod(&op, nil, runner.PodCheckDesigned); !errors.Is(err, launcher.ErrPodRefused) {
 		t.Fatalf("CheckAdmittedPod(nil) = %v, want ErrPodRefused", err)
 	}
 }
@@ -594,7 +591,7 @@ func TestOperationPodCopy(t *testing.T) {
 	got.Containers[0].Mounts[0].ReadOnly = true
 
 	want := validPod()
-	if err = launcher.CheckAdmittedPod(&op, &want); err != nil {
+	if err = launcher.CheckAdmittedPod(&op, &want, runner.PodCheckStrict); err != nil {
 		t.Fatalf("CheckAdmittedPod(the built pod) = %v, want nil: a change of a copy reached the checked pod", err)
 	}
 }

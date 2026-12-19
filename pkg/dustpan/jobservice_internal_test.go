@@ -247,7 +247,8 @@ func poolsOf(pools ...runner.Pool) fakePools {
 
 func testPool(id, ns, name string, purpose runner.Purpose) runner.Pool {
 	return runner.Pool{
-		ID: id, Namespace: namespace.Name(ns), Name: name, Purpose: purpose, Lease: 0, Concurrency: 0,
+		PodCheck: "",
+		ID:       id, Namespace: namespace.Name(ns), Name: name, Purpose: purpose, Lease: 0, Concurrency: 0,
 		Isolation: nil, GitCredentials: runner.GitCredentials{Mode: "", Helper: ""}, CreatedAt: time.Time{},
 		UpdatedAt: time.Time{},
 	}

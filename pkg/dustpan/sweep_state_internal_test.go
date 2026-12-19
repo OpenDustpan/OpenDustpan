@@ -157,6 +157,7 @@ func seedSweepTarget(t *testing.T, f sweepFixture) (namespace.Name, unmanaged.Sc
 	now := sweepTestNow()
 
 	pool, err := f.store.Runners().CreatePool(ctx, runner.Pool{
+		PodCheck:    "",
 		ID:          "",
 		Namespace:   name,
 		Name:        "sweepers",
