@@ -3,12 +3,10 @@ package dustpan_test
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -203,6 +201,7 @@ func newIPAllowlistAccessServer(t *testing.T) *dustpan.Server {
 		dustpan.WithSettings(st.SettingStore(), access.SettingDeclarations(), nil),
 		dustpan.WithIPAllowlists(true),
 		dustpan.WithIPAllowlistStore(st),
+		dustpan.WithIdempotencyStore(st.Idempotency(testWrapper(t))),
 		dustpan.WithClock(func() time.Time { return time.Unix(0, 0).UTC() }),
 	)...)
 	if err != nil {
@@ -214,43 +213,28 @@ func newIPAllowlistAccessServer(t *testing.T) *dustpan.Server {
 	return srv
 }
 
-// serveIPAllowlistAccess serves one IP allowlist request with token and
-// answers its status and body.
+// serveIPAllowlistAccess sets (method PUT) or deletes (method DELETE) the
+// list of acme with token from an address inside the list, through the
+// namespace settings, and answers the status and the body.
 func serveIPAllowlistAccess(
 	t *testing.T, srv *dustpan.Server, method, token string,
 ) (int, string) {
 	t.Helper()
 
-	req := httptest.NewRequestWithContext(
-		t.Context(),
-		method,
-		"/api/server/namespaces/acme/ip-allowlist",
-		strings.NewReader(`{"cidrs":["198.51.100.0/24"]}`),
-	)
-	req.RemoteAddr = "198.51.100.7:1234"
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	// A change of a list needs a console session with a recent sign-in: the
-	// installation administrator signs in as the person of its token.
-	if token == instAdminToken && needsConsole(method, req.URL.Path) {
-		addConsole(t, srv, req, "prn-instadmin")
+	list := "198.51.100.0/24"
+	if method == http.MethodDelete {
+		list = ""
 	}
 
-	rec := httptest.NewRecorder()
-	startedHandler(t, srv).ServeHTTP(rec, req)
-
-	body, err := io.ReadAll(rec.Result().Body)
-	if err != nil {
-		t.Fatalf("read body: %v", err)
-	}
-
-	return rec.Code, string(body)
+	return patchNamespaceList(t, srv, namespaceListPatch{
+		ns: "acme", token: token, remote: "198.51.100.7:1234", list: list,
+	})
 }
 
 // TestIPAllowlistNeedsInstallationGrant proves the allowlist action lives in
 // the administration family: a principal whose only grant is the admin role
-// on one namespace gets 403 on PUT and DELETE, while a principal with an
-// installation-level administration grant gets 200 on PUT and 204 on DELETE.
+// on one namespace gets 403 when it sets or deletes the list, while a
+// principal with an installation-level administration grant gets 200.
 func TestIPAllowlistNeedsInstallationGrant(t *testing.T) {
 	t.Parallel()
 
@@ -268,8 +252,8 @@ func TestIPAllowlistNeedsInstallationGrant(t *testing.T) {
 		t.Fatalf("installation admin PUT answers %d, want %d: %s", code, http.StatusOK, body)
 	}
 
-	if code, body := serveIPAllowlistAccess(t, srv, http.MethodDelete, instAdminToken); code != http.StatusNoContent {
-		t.Fatalf("installation admin DELETE answers %d, want %d: %s", code, http.StatusNoContent, body)
+	if code, body := serveIPAllowlistAccess(t, srv, http.MethodDelete, instAdminToken); code != http.StatusOK {
+		t.Fatalf("installation admin DELETE answers %d, want %d: %s", code, http.StatusOK, body)
 	}
 }
 

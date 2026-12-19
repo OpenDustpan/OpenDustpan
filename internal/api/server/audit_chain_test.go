@@ -127,7 +127,6 @@ func newAuditChainHandlerWorkers(
 		AuditSinks:         nil,
 		SignIn:             sessions.signIn(),
 		Journal:            nil,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,

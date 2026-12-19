@@ -119,7 +119,7 @@ persons and services.
   principal and a role with principal actions only. Otherwise the server
   answers 400.
 - **The export of a service principal lists who can act as it.**
-  `GET /api/server/principals/{id}/access-review` lists the holders of
+  `GET /api/dustpan/v1/principals/{id}/access-review` lists the holders of
   `principal:manage-tokens` on the principal. The audit entry of each grant
   to a service principal names the same holders in the change
   `tokenManagers`. The audit entry of each grant to a group names the same
@@ -448,8 +448,8 @@ An administrator with the action `server:manage-settings` changes the setting.
 The option `--ip-allowlists` locks the switch: `--ip-allowlists=true` locks it on and `--ip-allowlists=false` locks it off.
 While a lock is set, the setting does not change until the next start.
 A lock to off writes a warning to the log and an audit entry at each start.
-Each namespace opts in with its own list through three routes: GET, PUT and DELETE on `/api/server/namespaces/{namespace}/ip-allowlist`.
-These routes need the action `namespace:manage-ip-allowlist` on the namespace.
+Each namespace opts in with its own list: the setting `ipAllowlist.namespace` in the settings of the namespace (`/api/dustpan/v1/namespaces/{namespace}/settings`).
+A read and a change of this setting need the action `namespace:manage-ip-allowlist` on the namespace, in addition to the settings actions.
 The action is in the administration family.
 Only a grant on the installation holds it.
 A namespace admin can not read the list.
@@ -463,6 +463,8 @@ It names neither the list nor the namespace.
 An unknown address is denied.
 The installation list and the namespace lists apply to the bootstrap admin token.
 Every change is audited in the chain of the namespace in the same transaction.
+A refused change of a caller without `namespace:manage-ip-allowlist` writes an audit entry with the outcome `denied`.
+A stored list that does not decode denies every request to the namespace.
 The check runs in the authorization step of every route that calls Authorize.
 The Pulumi update-lease routes and the OpenTofu upload-capability routes carry no principal.
 They get an address-only check against the list of the namespace of the stack or workspace.
@@ -489,7 +491,7 @@ An installation list that holds none of the addresses that the operator uses loc
 Every credential from outside the list gets 403, the bootstrap admin token included.
 To recover, restart the server with `--ip-allowlists=false`.
 The lock to off turns every list off.
-Set the installation list again with `PATCH /api/dustpan/v1/settings`, and delete a rule of a namespace with `DELETE /api/server/namespaces/{namespace}/ip-allowlist`.
+Set the installation list again with `PATCH /api/dustpan/v1/settings`, and delete a rule of a namespace with `{"ipAllowlist.namespace": null}` in `PATCH /api/dustpan/v1/namespaces/{namespace}/settings`.
 Then start without the option, or with `--ip-allowlists=true`.
 To stop the whole feature, restart with `--ip-allowlists=false`.
 The rules and the lists stay stored and do not apply.

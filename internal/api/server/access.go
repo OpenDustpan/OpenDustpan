@@ -775,7 +775,8 @@ type grantActions struct {
 // grantAccessActions returns the manage-access action and the read action
 // of the object of a grant. The read action is what lets a caller see the
 // grant: server:read-access on the installation, else the read action of
-// the namespace, the collection or the unit.
+// the namespace, the collection or the unit, and profile:read for a profile
+// or a profile folder.
 func grantAccessActions(obj identity.Object) (grantActions, bool) {
 	kind, isGrant := access.KindOf(obj)
 	if !isGrant {
@@ -802,6 +803,13 @@ func grantAccessActions(obj identity.Object) (grantActions, bool) {
 		return grantActions{
 			manage: identity.ActionUnitManageAccess,
 			read:   identity.ActionUnitRead,
+		}, true
+	case access.ObjectProfile, access.ObjectProfileFolder:
+		// A profile and a profile folder have no manage-access action of
+		// their own: the namespace administrator manages their grants.
+		return grantActions{
+			manage: identity.ActionNamespaceManageAccess,
+			read:   identity.ActionProfileRead,
 		}, true
 	default:
 		return grantActions{manage: "", read: ""}, false

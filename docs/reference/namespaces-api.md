@@ -8,7 +8,7 @@ The path starts with `/api/server`.
 A created namespace gets five grants for the housekeeping principals. The
 access review of the namespace lists them with the `subject` filter of each
 principal
-(`GET /api/server/namespaces/{namespace}/access-review?subject=principal:<id>`).
+(`GET /api/dustpan/v1/namespaces/{namespace}/access-review?subject=principal:<id>`).
 
 ## List the namespaces
 

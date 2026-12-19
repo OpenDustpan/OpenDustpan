@@ -125,7 +125,7 @@ func postgresFileSink(t *testing.T) dustpan.Option {
 
 func runPostgresSinkWorker(t *testing.T, database string, count int) {
 	t.Helper()
-	st, err := dustpan.OpenStore(t.Context(), database)
+	st, err := dustpan.OpenStore(t.Context(), database, dustpan.WithStoreInsecureTransport())
 	if err != nil {
 		t.Fatal(err)
 	}
