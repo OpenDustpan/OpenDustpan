@@ -5,7 +5,7 @@ The job start path checks the caller action per operation in one mapping functio
 ## Decisions
 
 1. **Authorize by operation.** Check authorization at job start by operation: plan maps to unit:run-plan, apply and destroy map to their write actions, unknown operations fail closed with 400 and create no job.
-2. **Gate secrets on pinned SHA.** Read branch protection of the pinned SHA at job start and open unit secrets only when that SHA is on a protected branch; a read error or timeout runs masked; a missing commit runs masked.
+2. **Secrets only from trusted code (ADR 213 decision 2, changed by ADR 353).** The job token of a plan job decrypts and reads unmasked state only when the starter holds `unit:read-secrets`, or the server resolved the commit from the head of a branch in `protectedBranches` and the source is trusted. A hash in the request never passes. Main already sets `Spec.RefProtected` false for a pinned revision and refuses a start whose source filter it cannot read (`fixRefProtected` in `pkg/job/service.go`). The check at each decrypt and each unmasked state read is missing. The earlier text ("read branch protection of the pinned SHA") contradicted ADR 213 decision 2 and is replaced.
 3. **Order the writes.** Keep the operation check, the queue insert and the audit entry in one store transaction; no out-of-band retry queue is added.
 
 ## Structure

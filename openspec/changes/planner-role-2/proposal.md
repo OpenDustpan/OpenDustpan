@@ -46,6 +46,9 @@ Depends on:
 - add-job-service-routes-start-1
 - job-service-unit-settings-pool
 - open-profile-serve-open-sessions
+- change-order-core-api (task 1.6: no `changeorder:*` action exists on main)
+- a stored display part of a plan and the plan upload of the launcher (task 1.5)
+- a real runner in the e2e suite (tasks 1.10 and 4.2: the runner e2e uses a fake runner)
 
 ## Usability
 
@@ -77,7 +80,12 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-none
+Open questions: 1
+
+1. **Is the secret rule of a plan job on by default, or an opt-in setting?** ADR 212 decision 1 and ADR 213 decision 2 say that a plan job that a planner starts decrypts the secrets of its unit only from trusted code. ADR 353 (owner, 2026-11-07) changes ADR 213 decision 2 and says "Every control is a setting that a team turns on" and "Until a team turns a setting on, a unit behaves as it does on `main`". On main no plan job is masked: the job token decrypts whatever the source. No ADR says whether the rule of ADR 213 decision 2 is one of the controls of ADR 353, and the docs page `docs/guides/planner-role.md` already states the rule as on.
+   - Option A: on by default for each plan job whose starter lacks `unit:read-secrets`, as ADR 212 decision 1 and ADR 213 decision 2 say. Cost: a planner plan on an unlisted branch that needs a secret fails with `job.ErrSecretsWithheld` after the upgrade.
+   - Option B: an opt-in setting with today's behavior as the default, as ADR 353 decisions 1 and 2 say for its controls. Cost: the planner role does not limit secret reads until a team turns the setting on; the docs page must say so.
+   - Tasks 1.4, 1.11 and 2.4 wait for the answer.
 
 Questions considered and answered:
 
