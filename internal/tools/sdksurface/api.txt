@@ -7539,7 +7539,7 @@ type pkg/trigger.LimitError struct{Followers bool; Limit int}
 type pkg/trigger.LimitReader interface{LimitUsage(ctx context.Context, unit pkg/graph.Unit, source pkg/graph.Unit) (pkg/trigger.LimitUsage, error)}
 type pkg/trigger.LimitUsage struct{UnitLimit int; UnitCount int64; SourceLimit int; SourceCount int64}
 type pkg/trigger.Manager struct{}
-type pkg/trigger.ManagerConfig struct{Records pkg/trigger.runAsRecords; Tokens *pkg/accesstoken.Service; Store pkg/trigger.Store; Dispatcher pkg/trigger.Dispatcher; Authorizer pkg/identity.Authorizer; Savers pkg/trigger.SaverCheck; Units pkg/trigger.Units; Fences pkg/trigger.Fences; Limits pkg/trigger.LimitReader; Now func() time.Time; NewID func() pkg/trigger.ID}
+type pkg/trigger.ManagerConfig struct{Pools pkg/runner.PoolStore; Records pkg/trigger.runAsRecords; Tokens *pkg/accesstoken.Service; Store pkg/trigger.Store; Dispatcher pkg/trigger.Dispatcher; Authorizer pkg/identity.Authorizer; Savers pkg/trigger.SaverCheck; Units pkg/trigger.Units; Fences pkg/trigger.Fences; Limits pkg/trigger.LimitReader; Now func() time.Time; NewID func() pkg/trigger.ID}
 type pkg/trigger.ManualRequest struct{Namespace pkg/namespace.Name; Trigger pkg/trigger.ID; Now time.Time; Reason string; Location pkg/job.Location; IdempotencyKey string; Request pkg/trigger.RequestInfo}
 type pkg/trigger.Outcome struct{Trigger pkg/trigger.ID; Job pkg/job.ID; Err error}
 type pkg/trigger.OutputRead struct{Namespace pkg/namespace.Name; Trigger pkg/trigger.ID; Unit pkg/graph.Unit; Source pkg/identity.Object; Secret bool; Caller *pkg/identity.Principal}
