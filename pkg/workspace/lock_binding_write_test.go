@@ -167,7 +167,7 @@ func TestStreamedWriteUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 
 			_, err := f.svc.WriteState(
 				callerContext(t, tc), f.ws.ID,
-				workspace.StreamInput{Holder: "alice", LockID: lockID, MD5: ""},
+				workspace.StreamInput{Holder: "alice", LockID: lockID, MD5: "", ExpectCurrent: nil},
 				streamAuthority(allow, record), strings.NewReader(`{"serial":1,"lineage":"lin-bind"}`),
 			)
 			checkBindingErr(t, tc, err)
