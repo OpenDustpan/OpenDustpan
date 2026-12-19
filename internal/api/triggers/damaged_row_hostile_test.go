@@ -168,6 +168,7 @@ func newSpyRigLogged(
 	}
 
 	manager, err := trigger.NewManager(trigger.ManagerConfig{
+		Pools:   nil,
 		Records: nil, Tokens: nil,
 		Store:      inner,
 		Dispatcher: &dispatcher{mu: sync.Mutex{}, reqs: nil, subjs: nil, err: nil},

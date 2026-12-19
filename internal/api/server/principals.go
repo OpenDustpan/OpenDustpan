@@ -822,8 +822,21 @@ func decodeChange(w http.ResponseWriter, r *http.Request, dst any, bad error, em
 // pageRequest reads the query parameters limit, cursor and prefix of a
 // list route. A limit that is not a number answers 400.
 func pageRequest(r *http.Request) (principal.PageRequest, error) {
+	req, err := cursorPage(r)
+	if err != nil {
+		return principal.PageRequest{}, err
+	}
+
+	req.Prefix = queryOf(r).Get("prefix")
+
+	return req, nil
+}
+
+// cursorPage reads the query parameters limit and cursor of a list route
+// that takes no prefix. A limit that is not a number answers 400.
+func cursorPage(r *http.Request) (principal.PageRequest, error) {
 	q := queryOf(r)
-	req := principal.PageRequest{Prefix: q.Get("prefix"), Cursor: q.Get("cursor"), Limit: 0}
+	req := principal.PageRequest{Prefix: "", Cursor: q.Get("cursor"), Limit: 0}
 
 	if raw := q.Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
