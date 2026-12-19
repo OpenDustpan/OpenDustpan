@@ -200,6 +200,9 @@ type hostFlags struct {
 	// database connection, with the same rule as serve.
 	allowTLS12        bool
 	tls12Destinations string
+	// allowInsecureDatabase lets the command open a PostgreSQL store with a
+	// transport below verify-full, with the same rule as serve.
+	allowInsecureDatabase bool
 	// storeOptions are the options of the open of the store, built from the
 	// flags after the parse.
 	storeOptions []dustpan.StoreOption
@@ -231,9 +234,9 @@ func hostCreateTempAdmin(ctx context.Context, args []string, stdout, stderr io.W
 }
 
 // registerHost registers the flags of host create-temp-admin. The recovery
-// mode reads its variable with lookup. It returns the error of the bool
-// variable of --allow-tls12 when it holds a value that is not a bool, so the
-// command stops before it opens the store.
+// mode reads its variable with lookup. It returns the error of each bool
+// variable (--allow-insecure-database, --allow-tls12) that holds a value that
+// is not a bool, so the command stops before it opens the store.
 func (f *hostFlags) registerHost(fs *flag.FlagSet, lookup cli.LookupFunc) error {
 	f.register(fs)
 	cli.ByFlag("reason").String(fs, &f.reason)
@@ -243,8 +246,9 @@ func (f *hostFlags) registerHost(fs *flag.FlagSet, lookup cli.LookupFunc) error 
 	mode := cli.ByFlag("recovery-mode")
 	fs.StringVar(&f.mode, mode.Flag, cli.EnvWith(lookup, mode.Env, mode.Default), mode.Help)
 	cli.ByFlag("tls12-destinations").String(fs, &f.tls12Destinations)
+	insecureErr := cli.ByFlag(cli.AllowInsecureDatabaseFlag).Bool(fs, &f.allowInsecureDatabase)
 
-	return cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
+	return errors.Join(insecureErr, cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12))
 }
 
 // parseHostFlags registers and parses the flags of host create-temp-admin,
@@ -322,8 +326,8 @@ func hostCreateTempAdminWithIO(
 	return nil
 }
 
-// setUpStore checks that the database URL is set and cannot fall back to
-// plain text, and builds the options of the open of
+// setUpStore checks that the database URL is set and that its transport
+// passes the rule of serve, and builds the options of the open of
 // the store from the TLS flags, with the same rules as serve. It opens no
 // store.
 func (f *hostFlags) setUpStore() error {
@@ -331,7 +335,7 @@ func (f *hostFlags) setUpStore() error {
 		return errNoDatabase
 	}
 
-	if err := checkDatabaseTransport(f.database); err != nil {
+	if err := checkDatabaseTransport(f.database, f.allowInsecureDatabase); err != nil {
 		return fmt.Errorf("host create-temp-admin: %w", err)
 	}
 
@@ -341,6 +345,9 @@ func (f *hostFlags) setUpStore() error {
 	}
 
 	f.storeOptions = []dustpan.StoreOption{dustpan.WithStoreTLSPolicy(policy)}
+	if f.allowInsecureDatabase {
+		f.storeOptions = append(f.storeOptions, dustpan.WithStoreInsecureTransport())
+	}
 
 	return nil
 }

@@ -68,6 +68,9 @@ type Setting struct {
 	// file and in the flag: a flag shows in a process list, so a secret
 	// comes from a variable or a *_FILE key only.
 	NoPasswordInFile bool
+	// ReducesSecurity marks a bool setting whose value true weakens a
+	// default guard. The settings resource shows it with mayReduceSecurity.
+	ReducesSecurity bool
 }
 
 // The errors of a URL setting. Each error names the setting, never the
@@ -153,6 +156,14 @@ func (s *Setting) CheckURL(value string) error {
 // configuration file and in the flag and answers it.
 func (s *Setting) WithNoPasswordInFile() *Setting {
 	s.NoPasswordInFile = true
+
+	return s
+}
+
+// WithReducesSecurity marks a bool setting whose value true weakens a
+// default guard, and answers it.
+func (s *Setting) WithReducesSecurity() *Setting {
+	s.ReducesSecurity = true
 
 	return s
 }

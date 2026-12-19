@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -80,6 +81,11 @@ type Service struct {
 	// refusal of the guard means that the change needs the check of the
 	// caller.
 	freshGuard freshstep.Guard
+	// housekeeper is the service principal of the scheduled rotation and
+	// copy check, and housekeeping takes the entry of its denial. With no
+	// housekeeper, each scheduled run is refused.
+	housekeeper  identity.Principal
+	housekeeping audit.Store
 
 	mu    sync.Mutex
 	cache map[cacheKey]cachedKey
@@ -87,7 +93,9 @@ type Service struct {
 
 // options holds the values that the options of NewService set.
 type options struct {
-	freshPolicy freshstep.Policy
+	freshPolicy  freshstep.Policy
+	housekeeper  identity.Principal
+	housekeeping audit.Store
 }
 
 // Option changes a Service that NewService makes.
@@ -100,6 +108,17 @@ func WithFreshPolicy(p freshstep.Policy) Option {
 	return func(o *options) { o.freshPolicy = p }
 }
 
+// WithHousekeeping sets the service principal p that runs the scheduled
+// rotation and copy check (RotateAll), and the audit store entries that
+// takes the entry of a denial. A Service without it refuses each scheduled
+// run: no schedule acts without a principal that holds a stored grant.
+func WithHousekeeping(p identity.Principal, entries audit.Store) Option {
+	return func(o *options) {
+		o.housekeeper = p
+		o.housekeeping = entries
+	}
+}
+
 // refuseFresh is the check of the fresh step guard. The check of the caller
 // needs the old and the next settings, so the guard only says that a step is
 // needed.
@@ -107,16 +126,23 @@ func refuseFresh(context.Context, string) error {
 	return profile.ErrFreshRequired
 }
 
-// newFreshGuard runs opts and returns the fresh step guard of their policy.
-// A nil policy requires a step (fail closed).
-func newFreshGuard(opts []Option) (freshstep.Guard, error) {
-	o := options{freshPolicy: nil}
+// optionsOf runs opts and returns their values.
+func optionsOf(opts []Option) options {
+	var noPrincipal identity.Principal
+
+	o := options{freshPolicy: nil, housekeeper: noPrincipal, housekeeping: nil}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&o)
 		}
 	}
 
+	return o
+}
+
+// newFreshGuard returns the fresh step guard of their policy.
+// A nil policy requires a step (fail closed).
+func newFreshGuard(o options) (freshstep.Guard, error) {
 	policy := o.freshPolicy
 	if policy == nil {
 		policy = freshstep.PolicyFunc(nil)
@@ -175,7 +201,9 @@ func NewService(cfg Config, opts ...Option) (*Service, error) {
 		return nil, err
 	}
 
-	guard, err := newFreshGuard(opts)
+	o := optionsOf(opts)
+
+	guard, err := newFreshGuard(o)
 	if err != nil {
 		return nil, err
 	}
@@ -184,6 +212,7 @@ func NewService(cfg Config, opts ...Option) (*Service, error) {
 		store: cfg.Store, namespaces: cfg.Namespaces, sealer: cfg.Sealer, authz: cfg.Authorizer,
 		notifier: cfg.Notifier, fetcher: cfg.Fetcher, issuerBase: cfg.IssuerBaseURL,
 		publicURL: publicURL, now: now, log: log, freshGuard: guard,
+		housekeeper: o.housekeeper, housekeeping: o.housekeeping,
 		mu: sync.Mutex{}, cache: map[cacheKey]cachedKey{},
 	}
 

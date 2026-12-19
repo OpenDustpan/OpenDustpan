@@ -141,7 +141,7 @@ Stored schema (internal/store/sqlite/migrations/0168_baseline.sql and internal/s
 
 No new key and no new index. The backup grants row has 15 members, with `approved_reach` between `condition` and `created_at_ms`.
 
-API. The existing access-review routes (GET /api/server/access-review, GET /api/server/namespaces/{namespace}/access-review, GET /api/server/namespaces/{namespace}/collections/{collection}/access-review, GET /api/server/namespaces/{namespace}/unit-access-review and GET /api/server/principals/{principal}/access-review) keep their actions, status codes, error codes, paging and ETag. Each grant row gets the field `approvedReach` (NEW): a JSON array of objects `{"action": "<action>", "object": "<object>"}`, in the order of `ApprovedReach`, and `[]` for the empty set.
+API. The existing access-review routes (GET /api/dustpan/v1/access-review, GET /api/dustpan/v1/namespaces/{namespace}/access-review, GET /api/dustpan/v1/namespaces/{namespace}/collections/{collection}/access-review, GET /api/dustpan/v1/namespaces/{namespace}/unit-access-review and GET /api/dustpan/v1/principals/{principal}/access-review) keep their actions, status codes, error codes, paging and ETag. Each grant row gets the field `approvedReach` (NEW): a JSON array of objects `{"action": "<action>", "object": "<object>"}`, in the order of `ApprovedReach`, and `[]` for the empty set.
 
 ## Store and backup
 

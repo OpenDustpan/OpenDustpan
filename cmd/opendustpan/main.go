@@ -51,6 +51,7 @@ import (
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/internal/clientip"
+	"opendustpan.org/opendustpan/internal/egress/providernet"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/instance"
 	"opendustpan.org/opendustpan/internal/logguard"
@@ -377,6 +378,8 @@ type serveFlags struct {
 	gitHostAllowedRanges      string
 	allowPlainConnections     bool
 	egressPublicOnly          bool
+	profileProviderNetworks   string
+	profileCACertificates     string
 	blobDir                   string
 	blobStore                 string
 	s3Endpoint                string
@@ -405,8 +408,11 @@ type serveFlags struct {
 	// databaseAllowWideFileMode lets serve start on a SQLite database file
 	// that group or other users can access. The default is off.
 	databaseAllowWideFileMode bool
-	auditChain                string
-	softDeleteRetention       string
+	// allowInsecureDatabase lets serve open a PostgreSQL store with a
+	// transport below verify-full. The default is off.
+	allowInsecureDatabase bool
+	auditChain            string
+	softDeleteRetention   string
 	// retention is softDeleteRetention after the check.
 	retention time.Duration
 	// planRetention and jobLogRetention are the retention flags. jobRetention is
@@ -490,8 +496,8 @@ func (f *serveFlags) check() error {
 		return err
 	}
 
-	if _, err := egress.ParseAllowedRanges(splitList(f.gitHostAllowedRanges)); err != nil {
-		return fmt.Errorf("invalid --git-host-allowed-ranges: %w", err)
+	if err := f.checkEgressFlags(); err != nil {
+		return err
 	}
 
 	ranges, parseErr := egress.ParseAllowedRanges(splitList(f.auditSinkAllowedRanges))
@@ -589,12 +595,13 @@ func (f *serveFlags) register(fs *flag.FlagSet) error {
 	cli.ByFlag("config").String(fs, &f.config)
 	f.common.register(fs)
 	wideErr := cli.ByFlag("database-allow-wide-file-mode").Bool(fs, &f.databaseAllowWideFileMode)
+	insecureErr := cli.ByFlag(cli.AllowInsecureDatabaseFlag).Bool(fs, &f.allowInsecureDatabase)
 	netErr := f.registerNet(fs)
 	limitsErr := f.registerLimits(fs)
 	storageErr := f.registerStorage(fs)
 	f.registerKey(fs)
 
-	return errors.Join(wideErr, netErr, limitsErr, storageErr)
+	return errors.Join(wideErr, insecureErr, netErr, limitsErr, storageErr)
 }
 
 // resolveLayers reads the configuration file that --config names and
@@ -688,6 +695,8 @@ func (f *serveFlags) registerNet(fs *flag.FlagSet) error {
 	cli.ByFlag("git-host-allowed-ranges").String(fs, &f.gitHostAllowedRanges)
 	plainConnErr := cli.ByFlag("allow-plain-connections").Bool(fs, &f.allowPlainConnections)
 	egressErr := cli.ByFlag("egress-public-only").Bool(fs, &f.egressPublicOnly)
+	cli.ByFlag("profile-provider-networks").String(fs, &f.profileProviderNetworks)
+	cli.ByFlag("profile-ca-certificates").String(fs, &f.profileCACertificates)
 	cli.ByFlag("oidc-issuer").String(fs, &f.oidcIssuer)
 	cli.ByFlag("oidc-provider").String(fs, &f.oidcProvider)
 	cli.ByFlag("oidc-display-name").String(fs, &f.oidcDisplayName)
@@ -746,9 +755,11 @@ func (f *serveFlags) run(ctx context.Context, stderr io.Writer) error {
 		return err
 	}
 
-	if dbErr := checkDatabaseFlag(f.database); dbErr != nil {
+	if dbErr := checkDatabaseFlag(f.database, f.allowInsecureDatabase); dbErr != nil {
 		return dbErr
 	}
+
+	warnInsecureDatabase(ctx, logger, cli.DatabaseSettings{URL: f.database, AllowInsecure: f.allowInsecureDatabase})
 
 	authn, authErr := adminAuthenticator(cli.LayeredLookup(os.LookupEnv, f.file))
 	if authErr != nil {
@@ -846,12 +857,15 @@ func (f *serveFlags) databaseStoreOptions(p tlspolicy.Policy) []dustpan.StoreOpt
 	if f.databaseAllowWideFileMode {
 		opts = append(opts, dustpan.WithStoreAllowWideFileMode())
 	}
+	if f.allowInsecureDatabase {
+		opts = append(opts, dustpan.WithStoreInsecureTransport())
+	}
 	return opts
 }
 
 // checkDatabaseFlag rejects a --database value with an unknown form before
 // serve resolves the key file, so the backend error keeps its precedence.
-func checkDatabaseFlag(database string) error {
+func checkDatabaseFlag(database string, allowInsecure bool) error {
 	switch {
 	case strings.TrimSpace(database) == "":
 		return errNoDatabase
@@ -865,28 +879,51 @@ func checkDatabaseFlag(database string) error {
 
 		return nil
 	case strings.HasPrefix(database, "postgres://"), strings.HasPrefix(database, "postgresql://"):
-		return checkDatabaseTransport(database)
+		return checkDatabaseTransport(database, allowInsecure)
 	default:
 		return errUnknownBackend
 	}
 }
 
-// checkDatabaseTransport refuses a PostgreSQL URL whose sslmode can fall back
-// to plain text, before the store opens. A value of another form passes: the
-// form checks of the caller and of the store refuse it.
+// checkDatabaseTransport refuses a PostgreSQL URL whose transport the start
+// does not accept, before the store opens: a host below sslmode verify-full
+// without --allow-insecure-database, and a sslmode that can fall back to plain
+// text with or without it. A value of another form passes: the form checks of
+// the caller and of the store refuse it.
 // Defense in depth: dustpan.OpenStore and the PostgreSQL store refuse such a
 // URL too; this check stays so that serve and host create-temp-admin stop
 // before they open the store, and do not rely on those checks.
-func checkDatabaseTransport(database string) error {
-	if !strings.HasPrefix(database, "postgres://") && !strings.HasPrefix(database, "postgresql://") {
+func checkDatabaseTransport(database string, allowInsecure bool) error {
+	if !cli.IsPostgresURL(database) {
 		return nil
 	}
 
-	if err := dustpan.CheckPostgreSQLTransport(database); err != nil {
+	if _, err := cli.DatabaseTransport(cli.DatabaseSettings{URL: database, AllowInsecure: allowInsecure}); err != nil {
 		return fmt.Errorf("check --database: %w", err)
 	}
 
 	return nil
+}
+
+// warnInsecureDatabase logs one warning when --allow-insecure-database is set
+// and the PostgreSQL URL has a host below sslmode verify-full. The line names
+// the mode, the host and the setting, never another part of the URL.
+func warnInsecureDatabase(ctx context.Context, logger *slog.Logger, s cli.DatabaseSettings) {
+	if !s.AllowInsecure || !cli.IsPostgresURL(s.URL) {
+		return
+	}
+
+	transport, err := cli.DatabaseTransport(s)
+	if err != nil || transport.Verified() {
+		return
+	}
+
+	// The text is the same as cli.DatabaseTransportWarning, which doctor
+	// prints; a test checks that the two agree.
+	logger.WarnContext(ctx, "the database connection has no verified TLS",
+		slog.String("mode", string(transport.Mode)),
+		slog.String("host", transport.Host),
+		slog.String("setting", cli.AllowInsecureDatabaseFlag))
 }
 
 // isTerminal reports whether stdin and stderr are both character devices, so
@@ -2213,4 +2250,29 @@ func blobStoreKind(v string) string {
 	default:
 		return "other"
 	}
+}
+
+// checkEgressFlags stops the start for a range of a Git host or a value of
+// the profile provider settings that does not parse.
+func (f *serveFlags) checkEgressFlags() error {
+	if _, err := egress.ParseAllowedRanges(splitList(f.gitHostAllowedRanges)); err != nil {
+		return fmt.Errorf("invalid --git-host-allowed-ranges: %w", err)
+	}
+
+	return checkProviderSettings(f.profileProviderNetworks, f.profileCACertificates)
+}
+
+// checkProviderSettings stops the start for a value of the profile provider
+// settings that does not parse. The message names the flag and never holds
+// the value.
+func checkProviderSettings(networks, cas string) error {
+	if err := providernet.CheckNetworks(networks); err != nil {
+		return fmt.Errorf("invalid --profile-provider-networks: %w", err)
+	}
+
+	if _, err := providernet.ParseCACertificates(cas); err != nil {
+		return fmt.Errorf("invalid --profile-ca-certificates: %w", err)
+	}
+
+	return nil
 }
