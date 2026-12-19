@@ -152,9 +152,9 @@ vuln: ## Known vulnerabilities in the code paths we call (reads the database at 
 # files and the Semgrep default ignores, which skip test files, because the
 # rules in .semgrep are about test files.
 #
-# The third command runs the test cases of the rule
-# tests-no-wall-clock-assertion: each ruleid line must match and each ok line
-# must not.
+# The third and the fourth command run the test cases of the rules
+# tests-no-wall-clock-assertion and store-no-raw-sql-call: each ruleid line
+# must match and each ok line must not.
 semgrep: ## Semgrep registry rules for Go, the Dockerfile, the workflows and secrets.
 	semgrep scan --error --metrics=off --disable-version-check --quiet \
 		--config p/golang --config p/dockerfile --config p/github-actions --config p/secrets \
@@ -163,6 +163,8 @@ semgrep: ## Semgrep registry rules for Go, the Dockerfile, the workflows and sec
 		--x-ignore-semgrepignore-files --config .semgrep .
 	semgrep --test --metrics=off --disable-version-check \
 		--config .semgrep/tests-no-wall-clock-assertion.yml .semgrep/tests-no-wall-clock-assertion.go
+	semgrep --test --metrics=off --disable-version-check \
+		--config .semgrep/store-no-raw-sql-call.yml .semgrep/store-no-raw-sql-call.go
 
 # The vulnerability database and the misconfiguration checks come from
 # mirror.gcr.io on each run. No telemetry is sent. Each accepted finding is an
@@ -308,7 +310,7 @@ release-verify: ## Check the archives and SHA256SUMS of one version: VERSION=vX.
 # word and cannot escape into the command. The empty check and the two reads
 # use "$$VAR", which the shell expands; no value is pasted into the command.
 export PR_BODY_FILE PR_COMMITS_FILE
-ai-pr-spec-check: ## Fail an AI-authored pull request that names no spec-ready OpenSpec change (needs PR_BODY_FILE and PR_COMMITS_FILE).
+ai-pr-spec-check: ## Check the OpenSpec link or maintenance evidence of an AI-authored pull request (needs PR_BODY_FILE and PR_COMMITS_FILE).
 	@if [ -z "$$PR_BODY_FILE" ] || [ -z "$$PR_COMMITS_FILE" ]; then echo "usage: make ai-pr-spec-check PR_BODY_FILE=<body-file> PR_COMMITS_FILE=<commits-file>" >&2; exit 1; fi
 	bash scripts/check-ai-pr-spec.sh "$$PR_BODY_FILE" "$$PR_COMMITS_FILE"
 

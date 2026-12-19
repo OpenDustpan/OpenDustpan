@@ -1,5 +1,5 @@
 # The checks of the PR body, apart from the CI suite: the issue link, and the
-# change link of an AI-authored pull request.
+# change link or maintenance evidence of an AI-authored pull request.
 # The default activity types of the pull_request event do not include edited,
 # and a re-run reads the body that the old event holds, so a check in ci.yml
 # needed a new push after an edit of the body. This workflow runs the check
@@ -63,7 +63,7 @@ jobs:
           make pr-body-check PR_BODY_FILE="$RUNNER_TEMP/pr-body.md"
       # The body and both commit IDs go through environment variables, so the
       # shell never interpolates them.
-      - name: Check that an AI-authored pull request links a spec-ready change
+      - name: Check the OpenSpec link or maintenance evidence
         if: ${{ github.event_name == 'pull_request' }}
         env:
           PR_BODY: ${{ github.event.pull_request.body }}

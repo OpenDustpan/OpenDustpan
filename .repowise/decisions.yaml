@@ -1202,6 +1202,7 @@ decisions:
   scope:
   - "CLAUDE.md"
   - "GLOSSARY.md"
+  - "internal/modeladapter"
   - "pkg/egress"
   currency: "active"
   source: "adr"
@@ -4772,3 +4773,27 @@ decisions:
   accepted_artifact: "docs/adr/0422-opentofu-providers-and-modules-have-no-yank.md"
   evidence:
   - "docs/adr/0422-opentofu-providers-and-modules-have-no-yank.md"
+- id: "adr-0423"
+  title: "ADR 423: Maintenance pull requests give evidence"
+  decision: "1. **Keep the link for a new or changed capability (owner, 2026-12-18).** A pull request that includes feature work still needs a ready change. A supplied link still goes through the check.\n2. **Accept evidence for maintenance (owner, 2026-12-18).** A bug fix, a flaky test, a test fake or fixture, tooling, CI, lint or a refactor that preserves behavior can use one explicit category and give the failure, fix and check with evidence. The body format is in CONTRIBUTING.md.\n\nLater changes, from the status line of ADR 423: Decided by the project owner on 18 December 2026."
+  reason: "The PostgreSQL service could not start when the registry refused the pull. Switching registries kept the image digest. The project rules exempt this CI fix from a new OpenSpec change, but the check required a link."
+  scope:
+  - "docs/adr/0423-maintenance-pull-requests-give-evidence.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-18"
+  accepted_artifact: "docs/adr/0423-maintenance-pull-requests-give-evidence.md"
+  evidence:
+  - "docs/adr/0423-maintenance-pull-requests-give-evidence.md"
+- id: "adr-0424"
+  title: "ADR 424: A notification filter stores stable IDs and a tools selector, and no name patterns"
+  decision: "1. **Stable IDs only (owner, 2026-12-18).** An object entry of a notification filter names one unit or one collection by its stable ID. The store may keep the reference of the entity next to the ID, for display only. A rename keeps the match. A unit or a collection that someone deletes and makes again has a new ID, and the old entry does not match it.\n2. **A tools selector (owner, 2026-12-18).** A filter has a list of tools, for example `pulumi` and `opentofu`. A notification of a unit matches when the tool of the unit is in the list. This replaces the pattern \"each unit of one tool in the namespace\". A tool is not an entity that a user can rename.\n3. **No name patterns (owner, 2026-12-18).** A filter stores no name pattern and no name prefix. The server refuses a request that sends an object entry that ends in `/*`. The Pulumi project prefix (`pulumi:acme/web/*`) goes. A team that wants a group of stacks makes a collection and names the collection in the filter.\n4. **No exemption (owner, 2026-12-18).** ADR 391 decision 2 applies to the notification filter with no exemption. No name decides a match of a filter."
+  reason: "ADR 145 decision 14 lets a subscription filter select by object: \"a unit reference or `opentofu:shop/*`\". The store keeps each object entry as text, and the match compares the text with the reference of the notification. A rename of a unit stops the subscription with no message. A unit that someone deletes and makes again with the same name gets the subscriptions of the old unit."
+  scope:
+  - "docs/adr/0424-a-notification-filter-stores-stable-ids-and-a-tools-selector.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-18"
+  accepted_artifact: "docs/adr/0424-a-notification-filter-stores-stable-ids-and-a-tools-selector.md"
+  evidence:
+  - "docs/adr/0424-a-notification-filter-stores-stable-ids-and-a-tools-selector.md"

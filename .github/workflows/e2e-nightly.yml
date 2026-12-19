@@ -117,6 +117,9 @@ jobs:
   # releases. A red run does not mean that the server broke, and it does not
   # block a release.
   upgrade-latest:
+    permissions:
+      contents: read
+      packages: read
     name: upgrade-latest
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-26.04
@@ -125,7 +128,10 @@ jobs:
       postgres:
         # The Go test cache does not see the image. The digest makes sure that
         # the image changes only in a commit, not under cached test results.
-        image: public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+        image: ghcr.io/opendustpan/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_PASSWORD: postgres
         # A fixed port keeps DUSTPAN_TEST_POSTGRES_URL the same from job to job,
