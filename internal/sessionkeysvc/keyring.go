@@ -164,6 +164,7 @@ type Ring struct {
 	sealLimit    uint64
 	lastReload   time.Time
 	lastOnDemand time.Time
+	lastStaleOK  time.Time
 	lastStaleLog time.Time
 }
 
@@ -204,7 +205,7 @@ func BuildRing(c RingConfig) (*Ring, error) {
 		store: c.Store, wrapper: c.Wrapper, clock: c.Clock, setting: c.Setting, logger: c.Logger,
 		kick: make(chan struct{}, 1), reloadMu: sync.Mutex{}, mu: sync.Mutex{}, keys: nil,
 		sealCounts: map[string]uint64{}, sealLimit: limit, lastReload: time.Time{},
-		lastOnDemand: time.Time{}, lastStaleLog: time.Time{},
+		lastOnDemand: time.Time{}, lastStaleOK: time.Time{}, lastStaleLog: time.Time{},
 	}
 
 	return r, nil
@@ -856,9 +857,37 @@ func (r *Ring) freshLocked(ctx context.Context, now time.Time) error {
 	return session.ErrRingStale
 }
 
+// reloadIfStale reads the ring again when its last reload is older than
+// RingStaleAfter, at most once each KeyOnDemandReloadEvery on the clock of
+// the ring. Run reloads on the system clock; this read covers a ring whose
+// clock moved further than Run saw. A reload that fails changes nothing: the
+// stale check after it still refuses.
+func (r *Ring) reloadIfStale(ctx context.Context) {
+	now := r.clock()
+
+	r.mu.Lock()
+	stale := now.Sub(r.lastReload) > session.RingStaleAfter
+	due := stale && (now.Before(r.lastStaleOK) || now.Sub(r.lastStaleOK) >= session.KeyOnDemandReloadEvery)
+
+	if due {
+		r.lastStaleOK = now
+	}
+	r.mu.Unlock()
+
+	if !due {
+		return
+	}
+
+	if err := r.Reload(ctx); err != nil {
+		r.logger.ErrorContext(ctx, "reload a stale session key ring", slog.String("error", err.Error()))
+	}
+}
+
 // sealingKey returns the version that seals now: the newest version whose
 // SealsFrom is not after now.
 func (r *Ring) sealingKey(ctx context.Context) (*ringKey, error) {
+	r.reloadIfStale(ctx)
+
 	now := r.clock()
 
 	r.mu.Lock()
@@ -913,6 +942,8 @@ func (r *Ring) openingKey(ctx context.Context, id string) (*ringKey, error) {
 	if session.ValidKeyID(id) != nil {
 		return nil, errKeyUnknown
 	}
+
+	r.reloadIfStale(ctx)
 
 	now := r.clock()
 

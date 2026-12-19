@@ -85,6 +85,7 @@ const (
 	pgColObjectID    = "object_id"
 	pgColResourceKey = "resource_key"
 	pgColPrincipalID = "principal_id"
+	pgColProbeID     = "probe_id"
 	pgColDisplayName = "display_name"
 	pgColProviderID  = "provider_id"
 	pgColSink        = "sink"
@@ -734,8 +735,13 @@ func pgEmptiedAgentTables() []pgCopyTable {
 	return []pgCopyTable{
 		{
 			table:   "agent_connection_pending",
-			columns: []string{"probe_id", pgColProxyDocument, pgColVersion, pgColCreatedAtMs},
-			orderBy: []string{"probe_id"},
+			columns: []string{pgColProbeID, pgColProxyDocument, pgColVersion, pgColCreatedAtMs},
+			orderBy: []string{pgColProbeID},
+		},
+		{
+			table:   "agent_probes",
+			columns: []string{pgColProbeID, "started_at_ms", "document_hash", pgColState},
+			orderBy: []string{pgColProbeID},
 		},
 	}
 }
