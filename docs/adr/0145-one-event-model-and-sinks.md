@@ -23,6 +23,7 @@ Changed by:
 - ADR 262 extends: the open question on the first chat tools.
 - ADR 315 extends: the event lock.held-too-long.
 - ADR 334 changes decisions 13 and 20: no legacy host path. The strict host list applies at save time and at send time.
+- ADR 424 changes decision 14: a filter selects by the stable ID of a unit or a collection and by tool. No name pattern.
 
 ## Context
 

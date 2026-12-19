@@ -3372,6 +3372,14 @@ ON CONFLICT (provider_id) DO NOTHING;
 -- name: GetOIDCProviderIssuer :one
 SELECT issuer FROM oidc_providers WHERE provider_id = ?;
 
+-- name: CancelAgentPendingProbes :exec
+UPDATE agent_probes SET state = 'canceled'
+WHERE state = 'pending' AND document_hash <> '';
+
+-- name: CancelAgentProbe :execrows
+UPDATE agent_probes SET state = 'canceled'
+WHERE probe_id = ? AND state = 'pending';
+
 -- name: CreateAgentSecretItem :execrows
 INSERT INTO agent_secret_items (ref, name, ciphertext, created_at_ms, changed_at_ms, last_used_at_ms)
 VALUES (?, ?, ?, ?, ?, 0);
@@ -3414,6 +3422,10 @@ SELECT document, version
 FROM agent_connection_pending
 WHERE probe_id = ?;
 
+-- name: GetAgentProbe :one
+SELECT probe_id, started_at_ms, document_hash, state FROM agent_probes
+WHERE probe_id = ?;
+
 -- name: GetAgentSecretItem :one
 SELECT ref, name, created_at_ms, changed_at_ms, last_used_at_ms
 FROM agent_secret_items
@@ -3431,6 +3443,11 @@ VALUES (?, ?);
 -- name: InsertAgentEgressAllowlistRule :exec
 INSERT INTO agent_egress_allowlist_rules (id, cidr, port, http)
 VALUES (?, ?, ?, ?);
+
+-- name: InsertAgentProbe :execrows
+INSERT INTO agent_probes (probe_id, started_at_ms, document_hash, state)
+VALUES (?, ?, ?, 'pending')
+ON CONFLICT (probe_id) DO NOTHING;
 
 -- name: InsertAgentSecretRef :exec
 INSERT INTO agent_secret_refs (ref, secret)
@@ -3450,6 +3467,14 @@ ORDER BY id;
 SELECT cidr, port, http
 FROM agent_egress_allowlist_rules
 ORDER BY id;
+
+-- name: ListAgentPendingProbes :many
+SELECT probe_id FROM agent_probes
+WHERE state = 'pending' AND document_hash <> '';
+
+-- name: ListAgentProbeStarts :many
+SELECT started_at_ms FROM agent_probes
+WHERE started_at_ms > ? ORDER BY started_at_ms DESC LIMIT 6;
 
 -- name: ListAgentSecretItems :many
 SELECT ref, name, created_at_ms, changed_at_ms, last_used_at_ms
