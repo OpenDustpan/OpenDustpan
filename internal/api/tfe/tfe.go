@@ -331,8 +331,8 @@ type Config struct {
 	// access tokens only, so a route that needs a fresh authentication refuses
 	// every request.
 	Sessions *sessionauth.Checker
-	// SessionPolicy gives the token freshness window of the session policy.
-	// Nil means session.DefaultTokenFreshness.
+	// SessionPolicy gives the fresh-authentication window of the session policy.
+	// Nil means session.DefaultFreshAuth.
 	SessionPolicy SessionPolicy
 	// StateGuard checks each write of state against the access limits and
 	// the gates of state.write. It is required. A server whose store keeps
