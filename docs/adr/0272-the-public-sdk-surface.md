@@ -5,6 +5,7 @@ Status: accepted · 2026-10-22. Decisions 1 to 3 are owner decisions. Supersedes
 Changed by:
 
 - ADR 364 extends decision 4: the care for the exported surface applies to packages under `internal/` too, not only to the SDK.
+- ADR 430 changes decision 4: two packages in `pkg/` for the runner only carry no stability promise.
 
 ## Context
 

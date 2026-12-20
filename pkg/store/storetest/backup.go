@@ -764,7 +764,7 @@ func seedBackupDelivery(t *testing.T, s BackupStore, acme namespace.Namespace, c
 
 	sub := notify.Subscription{
 		ID: seedSubscriptionID, Scope: notify.NewNamespaceScope(acme.ID, acme.Name), Sink: "snk-seedhook",
-		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, MinSeverity: 0},
+		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, Tools: nil, MinSeverity: 0},
 		State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: "prn-alice", Version: 0,
 	}
 

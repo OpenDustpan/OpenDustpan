@@ -109,8 +109,10 @@ func writeConfigFile(out *strings.Builder) {
 	out.WriteString("\n")
 	out.WriteString("A bool environment variable takes `true`, `false`, `1`, `0`, `t` or `f`, in any\n")
 	out.WriteString("letter case. An empty value is the same as an unset variable. Any other value,\n")
-	out.WriteString("for example `yes` or `on`, stops the start. The error names the variable and\n")
-	out.WriteString("the accepted values.\n")
+	out.WriteString("for example `yes` or `on`, stops the start. Each other command, for example\n")
+	out.WriteString("`backup` or `host create-temp-admin`, stops too, before it sends a request or\n")
+	out.WriteString("opens a store. The error names the variable and the accepted values, never\n")
+	out.WriteString("the value.\n")
 	out.WriteString("\n")
 	writeConfigValues(out)
 

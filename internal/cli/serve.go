@@ -14,6 +14,7 @@ func ServeFlags() []*Setting {
 		AllowInsecureDatabaseFlag,
 		"installation",
 		"components",
+		"instance-name",
 		"listen",
 		"console-dir",
 		"allowed-origins",

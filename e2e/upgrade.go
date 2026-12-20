@@ -446,6 +446,7 @@ func plainBackendConfig(binPath, dbURL, blobDir, tokens string, cert backendCert
 		deltaCutoff:       0,
 		auditChain:        "",
 		components:        "",
+		instanceName:      "",
 		publicURL:         "",
 		auditSinks:        nil,
 	}
@@ -590,6 +591,12 @@ func (e *Env) SetServerBinary(path string) {
 // uses: on or off.
 func (e *Env) SetAuditChain(setting string) {
 	e.backendCfg.auditChain = setting
+}
+
+// SetInstanceName sets the --instance-name value that the next StartServer
+// uses. Empty starts the server with no instance name.
+func (e *Env) SetInstanceName(name string) {
+	e.backendCfg.instanceName = name
 }
 
 // TryServe runs binPath `serve` once on the database, blob directory,
