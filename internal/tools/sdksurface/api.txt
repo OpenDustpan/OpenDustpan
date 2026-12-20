@@ -2723,7 +2723,7 @@ func (*pkg/gate.ConfigService).DeleteApprovalRule(ctx context.Context, ref pkg/g
 func (*pkg/gate.ConfigService).DeleteGate(ctx context.Context, ref pkg/gate.ObjectRef, reason string, e pkg/audit.Entry) error
 func (*pkg/gate.ConfigService).Gate(ctx context.Context, scope pkg/gate.Scope, id pkg/gate.ID) (pkg/gate.Gate, error)
 func (*pkg/gate.ConfigService).Gates(ctx context.Context, scope pkg/gate.Scope) ([]pkg/gate.Gate, error)
-func (*pkg/gate.ConfigService).PutAccessLimit(ctx context.Context, l pkg/gate.AccessLimit, prev int64, e pkg/audit.Entry) (pkg/gate.AccessLimit, error)
+func (*pkg/gate.ConfigService).PutAccessLimit(ctx context.Context, l pkg/gate.AccessLimit, prev int64, caller pkg/identity.Principal, e pkg/audit.Entry) (pkg/gate.AccessLimit, error)
 func (*pkg/gate.ConfigService).PutApprovalDefault(ctx context.Context, d pkg/gate.ApprovalDefault, prev int64, e pkg/audit.Entry) (pkg/gate.ApprovalDefault, error)
 func (*pkg/gate.ConfigService).PutApprovalRule(ctx context.Context, r pkg/gate.ApprovalRule, prev int64, e pkg/audit.Entry) (pkg/gate.ApprovalRule, error)
 func (*pkg/gate.ConfigService).PutGate(ctx context.Context, g pkg/gate.Gate, prev int64, reason string, e pkg/audit.Entry) (pkg/gate.Gate, error)
@@ -3629,6 +3629,7 @@ func (pkg/gate.Scope).UnitID() string
 func (pkg/gate.Scope).WithUnitID(id string) (pkg/gate.Scope, error)
 func (pkg/gate.Subject).PolicyPrincipal() string
 func (pkg/gate.UnitRef).MarshalText() ([]byte, error)
+func (pkg/gate/limitgroups.Reach).CheckLimitGroupReach(ctx context.Context, caller pkg/identity.Principal, text string) error
 func (pkg/graph.Completeness).Complete() bool
 func (pkg/graph.Direction).Valid() bool
 func (pkg/graph.Unit).String() string
@@ -4569,6 +4570,7 @@ func pkg/gate/gatetest.RunnableCases() []string
 func pkg/gate/gatetest.StoreCases() []pkg/gate/gatetest.StoreCase
 func pkg/gate/jobgate.New(cfg pkg/gate/jobgate.Config) (*pkg/gate/jobgate.Decider, error)
 func pkg/gate/limitgroups.New(store pkg/gate.Store, groups pkg/gate/limitgroups.Directory) *pkg/gate/limitgroups.Reader
+func pkg/gate/limitgroups.NewReach(authz pkg/identity.Authorizer) pkg/gate/limitgroups.Reach
 func pkg/graph.BlastRadius(ctx context.Context, s pkg/graph.Sources, start pkg/graph.Unit, hops int, maxNodes int) (pkg/graph.WalkResult, error)
 func pkg/graph.Dependents(ctx context.Context, s pkg/graph.Sources, start pkg/graph.Unit) (pkg/graph.WalkResult, error)
 func pkg/graph.Focus(ctx context.Context, s pkg/graph.Sources, q pkg/graph.FocusQuery) (pkg/graph.FocusView, error)
@@ -6175,7 +6177,7 @@ type pkg/gate.CheckError struct{Diagnostics []pkg/gate.Diagnostic}
 type pkg/gate.CheckedWith struct{Engine string; Schema pkg/gate.SchemaVersion}
 type pkg/gate.Config struct{Gates []pkg/gate.Gate; AccessLimits []pkg/gate.AccessLimit; ApprovalRules []pkg/gate.ApprovalRule; OwnershipRules []pkg/gate.OwnershipRule; PathSets []pkg/gate.PathSet; ApprovalDefaults []pkg/gate.ApprovalDefault; CarryOver []pkg/gate.CarryOverSetting}
 type pkg/gate.ConfigService struct{}
-type pkg/gate.ConfigServiceConfig struct{Store pkg/gate.Store; Namespaces pkg/gate.NamespaceSource; Approvers pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver; Engine pkg/gate.Engine; Now func() time.Time}
+type pkg/gate.ConfigServiceConfig struct{Store pkg/gate.Store; Namespaces pkg/gate.NamespaceSource; Approvers pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver; Engine pkg/gate.Engine; LimitGroups func(ctx context.Context, caller pkg/identity.Principal, text string) error; Now func() time.Time}
 type pkg/gate.CostFacts struct{Available bool "json:\"available\""; DeltaMonthly int64 "json:\"deltaMonthly\""; TotalMonthly int64 "json:\"totalMonthly\""; Currency string "json:\"currency\""}
 type pkg/gate.CredentialKind string
 type pkg/gate.Decision struct{Record pkg/gate.RecordID; Result pkg/gate.Result; Requirements []pkg/gate.Requirement; Warnings []string; AutoApply bool}
@@ -6281,6 +6283,7 @@ type pkg/gate/jobgate.Config struct{Config pkg/gate/jobgate.Snapshotter; Members
 type pkg/gate/jobgate.Decider struct{}
 type pkg/gate/jobgate.Snapshotter interface{Snapshot(ctx context.Context, scopes []pkg/gate.Scope) (pkg/gate.Config, error)}
 type pkg/gate/limitgroups.Directory interface{GetGroup(ctx context.Context, id string) (pkg/principal.Group, error)}
+type pkg/gate/limitgroups.Reach struct{}
 type pkg/gate/limitgroups.Reader struct{}
 type pkg/graph.Access interface{Readable(ctx context.Context, units []pkg/graph.Unit) (map[pkg/graph.Unit]bool, error)}
 type pkg/graph.Completeness struct{Since time.Time; Hidden int; Truncated bool}
