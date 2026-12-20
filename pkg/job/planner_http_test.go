@@ -70,6 +70,7 @@ func plannerHandler(t *testing.T, w *housekeepingWorld, r *rig, starter job.Star
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
 		Now:            nil,
 		FreshPolicy:    nil,
+		AddressGate:    nil,
 	})
 	if err != nil {
 		t.Fatal(err)
