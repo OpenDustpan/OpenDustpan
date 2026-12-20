@@ -782,14 +782,15 @@ func (v *ProfileEntry) UnmarshalJSON(data []byte) error {
 
 // ProfileRevision is a schema of the API description.
 type ProfileRevision struct {
-	Author    string         `json:"author"`
-	CreatedAt string         `json:"createdAt"`
-	Document  *string        `json:"document,omitempty"`
-	Entries   []ProfileEntry `json:"entries,omitempty"`
-	Profile   string         `json:"profile"`
-	Reason    *string        `json:"reason,omitempty"`
-	Revision  int64          `json:"revision"`
-	Sha256    string         `json:"sha256"`
+	Author    string           `json:"author"`
+	CreatedAt string           `json:"createdAt"`
+	Document  *string          `json:"document,omitempty"`
+	Entries   []ProfileEntry   `json:"entries,omitempty"`
+	Profile   string           `json:"profile"`
+	Reason    *string          `json:"reason,omitempty"`
+	Retracted *RetractionEntry `json:"retracted,omitempty"`
+	Revision  int64            `json:"revision"`
+	Sha256    string           `json:"sha256"`
 }
 
 // UnmarshalJSON checks that the required members are there.
@@ -818,6 +819,25 @@ func (v *PutGitHostAppRequest) UnmarshalJSON(data []byte) error {
 	}
 
 	type plain PutGitHostAppRequest
+
+	return json.Unmarshal(data, (*plain)(v))
+}
+
+// RetractionEntry is a schema of the API description.
+type RetractionEntry struct {
+	Reason      string `json:"reason"`
+	Replacement int64  `json:"replacement"`
+	RetractedAt string `json:"retractedAt"`
+	RetractedBy string `json:"retractedBy"`
+}
+
+// UnmarshalJSON checks that the required members are there.
+func (v *RetractionEntry) UnmarshalJSON(data []byte) error {
+	if err := requireFields(data, []string{"reason", "replacement", "retractedAt", "retractedBy"}, []string{"reason", "replacement", "retractedAt", "retractedBy"}); err != nil {
+		return fmt.Errorf("RetractionEntry: %w", err)
+	}
+
+	type plain RetractionEntry
 
 	return json.Unmarshal(data, (*plain)(v))
 }

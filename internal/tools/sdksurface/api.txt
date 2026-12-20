@@ -1587,6 +1587,7 @@ const pkg/notify.NoURLRefPrefix untyped string = "itm-nourl-"
 const pkg/notify.OnCallHandoff pkg/notify.Type = "on-call.handoff"
 const pkg/notify.OnCallSyncFailed pkg/notify.Type = "on-call.sync-failed"
 const pkg/notify.ProfileLabelChanged pkg/notify.Type = "profile.label-changed"
+const pkg/notify.ProfileRevisionRetracted pkg/notify.Type = "profile.revision-retracted"
 const pkg/notify.ProfileTagChanged pkg/notify.Type = "profile.tag-changed"
 const pkg/notify.ReasonCreatorAccess untyped string = "the creator lost access"
 const pkg/notify.ReasonFenceMismatch untyped string = "the fence names another ID than the scope of the row"
@@ -3125,7 +3126,9 @@ func (*pkg/profile.Service).Open(ctx context.Context, a *pkg/profile.Actor, in p
 func (*pkg/profile.Service).Read(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, o pkg/profile.ReadOptions) (pkg/profile.View, error)
 func (*pkg/profile.Service).ReadSession(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, id string, paths []string) (pkg/profile.SessionData, error)
 func (*pkg/profile.Service).Restore(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, id pkg/profile.ID, reason string) (pkg/profile.Profile, error)
+func (*pkg/profile.Service).Retract(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, number int, replacement int) (pkg/profile.Profile, pkg/profile.Revision, error)
 func (*pkg/profile.Service).Revisions(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, page pkg/profile.RevisionPage) ([]pkg/profile.Revision, error)
+func (*pkg/profile.Service).Rollback(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, base int, to int) (pkg/profile.Profile, pkg/profile.Revision, error)
 func (*pkg/profile.Service).Save(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, in pkg/profile.Change) (pkg/profile.Profile, pkg/profile.Revision, error)
 func (*pkg/profile.Service).SessionObject(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name, id string) (pkg/identity.Object, error)
 func (*pkg/profile.Service).SetSettings(ctx context.Context, a *pkg/profile.Actor, at pkg/profile.Anchor, set pkg/profile.Settings, reason string) (pkg/profile.Profile, error)
@@ -4008,6 +4011,7 @@ func (pkg/profile.Name).Folder() string
 func (pkg/profile.Name).String() string
 func (pkg/profile.Profile).ETag() string
 func (pkg/profile.Ref).String() string
+func (pkg/profile.Retract).Check() error
 func (pkg/profile.RotationPlan).Deleted() []pkg/profile.KeyID
 func (pkg/profile.RotationPlan).Empty() bool
 func (pkg/profile.RotationPlan).Promoted() bool
@@ -7229,9 +7233,11 @@ type pkg/profile.ReadOptions struct{Fresh func() error; Revision int; Tag pkg/pr
 type pkg/profile.Ref struct{ID pkg/profile.ID; Name pkg/profile.Name}
 type pkg/profile.Referrer struct{ID pkg/profile.ID; Name pkg/profile.Name; Revision int}
 type pkg/profile.Removal struct{IfLatest int; Reason string}
-type pkg/profile.Revision struct{Profile pkg/profile.ID; Number int; Document []byte; SHA256 string; Author string; CreatedAt time.Time; Reason string; Reads []pkg/profile.ID}
+type pkg/profile.Retract struct{Namespace pkg/namespace.Name; Profile pkg/profile.ID; Number int; Latest int; Tags []pkg/profile.TagName; Record pkg/profile.Retraction}
+type pkg/profile.Retraction struct{Replacement int; Reason string; By string; At time.Time}
+type pkg/profile.Revision struct{Profile pkg/profile.ID; Number int; Document []byte; SHA256 string; Author string; CreatedAt time.Time; Reason string; Reads []pkg/profile.ID; Retracted *pkg/profile.Retraction}
 type pkg/profile.RevisionPage struct{Before int; Limit int}
-type pkg/profile.RevisionStore interface{Referrers(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID) ([]pkg/profile.Referrer, error); Revision(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID, at pkg/profile.At) (pkg/profile.Revision, error); Revisions(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID, before int, limit int) ([]pkg/profile.Revision, error); Save(ctx context.Context, at pkg/profile.Anchor, r pkg/profile.Revision, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error)}
+type pkg/profile.RevisionStore interface{Referrers(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID) ([]pkg/profile.Referrer, error); Retract(ctx context.Context, r pkg/profile.Retract, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Revision(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID, at pkg/profile.At) (pkg/profile.Revision, error); Revisions(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID, before int, limit int) ([]pkg/profile.Revision, error); Save(ctx context.Context, at pkg/profile.Anchor, r pkg/profile.Revision, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error)}
 type pkg/profile.RotationKind string
 type pkg/profile.RotationOptions struct{Kind pkg/profile.RotationKind; Promote bool}
 type pkg/profile.RotationPlan struct{Moves []pkg/profile.KeyMove; NewActive bool; NewNext bool}

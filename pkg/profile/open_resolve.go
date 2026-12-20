@@ -279,6 +279,10 @@ func (r *openResolver) resolveRoot(ctx context.Context, root Profile) (*profileT
 		return nil, fmt.Errorf("read revision of %s: %w", root.Name, err)
 	}
 
+	if retractErr := refuseRetracted(rev, root.Name); retractErr != nil {
+		return nil, retractErr
+	}
+
 	doc, err := ParseDocument(rev.Document)
 	if err != nil {
 		return nil, fmt.Errorf("stored revision %d of %s: %w", rev.Number, root.Name, err)
@@ -314,6 +318,10 @@ func (r *openResolver) resolve(ctx context.Context, id ID, depth int) (*profileT
 	rev, err := r.svc.store.Revision(ctx, r.ns, id, At{Number: 0, Tag: ""})
 	if err != nil {
 		return nil, fmt.Errorf("read revision of %s: %w", p.Name, err)
+	}
+
+	if retractErr := refuseRetracted(rev, p.Name); retractErr != nil {
+		return nil, retractErr
 	}
 
 	doc, err := ParseDocument(rev.Document)
@@ -534,4 +542,20 @@ func splitJoined(path string) []string {
 type templateLeaf struct {
 	leaf   mergeLeaf
 	source string
+}
+
+// refuseRetracted refuses an open that reads a retracted revision. The
+// service and the store never retract the newest revision, and an open reads
+// only newest revisions, but a restored backup can hold a retraction of one.
+//
+// Defense in depth: the retract of the service and of the store refuses the
+// newest revision too; this check stays so that an open does not rely on
+// them, and fails closed on a retraction that a restore brought.
+func refuseRetracted(rev Revision, name Name) error {
+	if rev.Retracted != nil {
+		return fmt.Errorf("%w: revision %d of %s is retracted: roll back to a revision that is not retracted",
+			ErrInvalid, rev.Number, name)
+	}
+
+	return nil
 }

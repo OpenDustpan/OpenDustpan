@@ -137,6 +137,9 @@ const (
 	// ProfileLabelChanged reports a change of the labels of a profile, with
 	// the keys that changed.
 	ProfileLabelChanged Type = "profile.label-changed"
+	// ProfileRevisionRetracted reports a retracted revision of a profile,
+	// with its replacement and the tags that moved.
+	ProfileRevisionRetracted Type = "profile.revision-retracted"
 	// BreakGlassDeleted reports a stored break-glass delete to scope administrators.
 	BreakGlassDeleted Type = "break-glass.deleted"
 	// TokenExpiryWarning is a personal notice for the owner of an access token.
@@ -157,7 +160,7 @@ func Types() []Type {
 		IssuerKeyNext, IssuerKeyRevoked, IssuerKeyCopyMissing,
 		SignInLocked,
 		MembershipMassRemoval,
-		ProfileTagChanged, ProfileLabelChanged, TokenExpiryWarning,
+		ProfileTagChanged, ProfileLabelChanged, ProfileRevisionRetracted, TokenExpiryWarning,
 		SinkTest,
 	}
 }

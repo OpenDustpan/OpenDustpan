@@ -7802,6 +7802,9 @@
           "reason": {
             "type": "string"
           },
+          "retracted": {
+            "$ref": "#/components/schemas/RetractionEntry"
+          },
           "revision": {
             "format": "int64",
             "type": "integer"
@@ -8875,6 +8878,60 @@
         "required": [
           "code",
           "text"
+        ],
+        "type": "object"
+      },
+      "RetractProfileRevisionRequest": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "replacement": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "RetractionEntry": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "replacement": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "retractedAt": {
+            "type": "string"
+          },
+          "retractedBy": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "replacement",
+          "retractedAt",
+          "retractedBy"
+        ],
+        "type": "object"
+      },
+      "RollbackProfileRequest": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision"
         ],
         "type": "object"
       },
@@ -22468,6 +22525,164 @@
         "x-dustpan-actions": [
           {
             "action": "profile:read",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/profiles/{profile}/revisions/{revision}/retract": {
+      "post": {
+        "operationId": "retractProfileRevision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetractProfileRevisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileRevision"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "profiles"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "profile:manage",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/profiles/{profile}/rollback": {
+      "post": {
+        "operationId": "rollbackProfile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatchRequired"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RollbackProfileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Profile"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "profiles"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "profile:write",
             "object": "namespace"
           }
         ]

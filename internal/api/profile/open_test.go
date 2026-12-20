@@ -329,8 +329,15 @@ func storeImport(t *testing.T, f fixture, name, target, doc string) {
 	}
 
 	r := profile.Revision{
-		Profile: p.ID, Number: p.Latest + 1, Document: []byte(doc), SHA256: fmt.Sprintf("%064x", p.Latest+1),
-		Author: "admin", CreatedAt: p.UpdatedAt.Add(time.Second), Reason: "", Reads: []profile.ID{tp.ID},
+		Profile:   p.ID,
+		Number:    p.Latest + 1,
+		Document:  []byte(doc),
+		SHA256:    fmt.Sprintf("%064x", p.Latest+1),
+		Author:    "admin",
+		CreatedAt: p.UpdatedAt.Add(time.Second),
+		Reason:    "",
+		Reads:     []profile.ID{tp.ID},
+		Retracted: nil,
 	}
 	e := audit.Entry{
 		At: r.CreatedAt, Namespace: ns.Name, Subject: "admin", IDPSubject: "", TokenID: "",

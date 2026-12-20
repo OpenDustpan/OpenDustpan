@@ -1,0 +1,212 @@
+package profile
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/notify"
+)
+
+// Rollback saves the document of the revision to as a new revision on top of
+// the revision base that the caller read. It is a save: it needs
+// profile:write, the reads of the document must still resolve, and a routing
+// change against the newest revision also needs profile:open. A refusal of
+// profile:open writes an audit entry with the outcome denied. The revision to
+// must not be retracted and must not be the newest revision. The reason of the
+// new revision and of its audit entry is a.By.Reason.
+func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int) (Profile, Revision, error) {
+	p, prev, err := s.prepare(ctx, a, t, base, a.By.Reason)
+	if err != nil {
+		return Profile{}, Revision{}, err
+	}
+
+	if to < 1 || to >= p.Latest {
+		return Profile{}, Revision{}, fmt.Errorf(
+			"%w: roll back to a revision from 1 to %d: revision %d is the newest revision", ErrInvalid,
+			p.Latest-1, p.Latest,
+		)
+	}
+
+	doc, err := s.openableDocument(ctx, p, to)
+	if err != nil {
+		return Profile{}, Revision{}, err
+	}
+
+	reads, err := s.resolveReads(
+		ctx,
+		a,
+		readsJob{ns: p.Namespace, id: p.ID, name: p.Name, doc: doc, before: prev.reads},
+	)
+	if err != nil {
+		return Profile{}, Revision{}, err
+	}
+
+	updated, r, err := s.commit(ctx, a, p, pending{
+		prev: prev.doc, doc: doc, reason: a.By.Reason, reads: reads,
+		changes: []audit.Change{{Key: "rollback to", Old: nil, New: itoa(to), Layer: "", TakesEffect: ""}},
+	})
+	if routing, ok := errors.AsType[*RoutingError](err); ok {
+		return Profile{}, Revision{}, s.refuse(ctx, a, p, identity.ActionProfileOpen, routing)
+	}
+
+	return updated, r, err
+}
+
+// Retract marks revision number of a profile as retracted: nobody opens it,
+// imports it, tags it or rolls back to it. Its tags move to replacement, or,
+// with a replacement of 0, to the newest earlier revision that is not
+// retracted. It needs profile:manage, and a reason in a.By.Reason. The newest
+// revision is never retracted: a person rolls back first. A move of the tags
+// that is a routing change also needs profile:open, and a refusal writes an
+// audit entry with the outcome denied. The retract writes an audit entry with
+// each moved tag, and sends the notification profile.revision-retracted.
+func (s *Service) Retract(ctx context.Context, a *Actor, t Target, number, replacement int) (Profile, Revision, error) {
+	p, err := s.findAuthorized(ctx, a, t, identity.ActionProfileManage)
+	if err != nil {
+		return Profile{}, Revision{}, err
+	}
+
+	reason := a.By.Reason
+	if strings.TrimSpace(reason) == "" {
+		return Profile{}, Revision{}, fmt.Errorf("%w: a retract needs a reason", ErrInvalid)
+	}
+
+	if reasonErr := audit.ValidateReason(reason); reasonErr != nil {
+		return Profile{}, Revision{}, fmt.Errorf("%w: %w", ErrInvalid, reasonErr)
+	}
+
+	r, err := s.retractable(ctx, p, number)
+	if err != nil {
+		return Profile{}, Revision{}, err
+	}
+
+	if replacement == 0 {
+		if replacement, err = s.earlierReplacement(ctx, p, number); err != nil {
+			return Profile{}, Revision{}, err
+		}
+	}
+
+	tags, err := s.store.Tags(ctx, p.Namespace, p.ID)
+	if err != nil {
+		return Profile{}, Revision{}, fmt.Errorf("read tags of %s: %w", p.Name, err)
+	}
+
+	moving := tagNames(tags, number)
+
+	// Each tag of the revision moves to the replacement: a tag move that is
+	// a routing change needs profile:open. The replacement must not be
+	// retracted, also when no tag moves.
+	if len(moving) > 0 {
+		err = s.checkMoveRouting(ctx, a, p, number, replacement)
+	} else {
+		_, err = s.openableDocument(ctx, p, replacement)
+	}
+
+	if err != nil {
+		return Profile{}, Revision{}, err
+	}
+
+	return s.writeRetract(ctx, a, p, r, Retract{
+		Namespace: p.Namespace, Profile: p.ID, Number: number, Latest: p.Latest, Tags: moving,
+		Record: Retraction{Replacement: replacement, Reason: reason, By: a.Principal.Subject, At: s.now().UTC()},
+	})
+}
+
+// retractable reads revision number of p and refuses the newest revision with
+// ErrInvalid and a retracted revision with ErrConflict.
+func (s *Service) retractable(ctx context.Context, p Profile, number int) (Revision, error) {
+	if number < 1 || number >= p.Latest {
+		return Revision{}, fmt.Errorf("%w: revision %d is the newest revision of %s or does not exist: latest is "+
+			"never retracted, so roll back first", ErrInvalid, number, p.Name)
+	}
+
+	r, err := s.store.Revision(ctx, p.Namespace, p.ID, At{Number: number, Tag: ""})
+	if err != nil {
+		return Revision{}, fmt.Errorf("read revision %d of %s: %w", number, p.Name, err)
+	}
+
+	if r.Retracted != nil {
+		return Revision{}, fmt.Errorf("%w: revision %d of %s is retracted already", ErrConflict, number, p.Name)
+	}
+
+	return r, nil
+}
+
+// earlierReplacement answers the newest revision of p before number that is
+// not retracted. With none, it answers ErrInvalid: the caller names a
+// replacement.
+func (s *Service) earlierReplacement(ctx context.Context, p Profile, number int) (int, error) {
+	revs, err := s.store.Revisions(ctx, p.Namespace, p.ID, number, number)
+	if err != nil {
+		return 0, fmt.Errorf("list revisions of %s: %w", p.Name, err)
+	}
+
+	for i := range revs {
+		if revs[i].Retracted == nil {
+			return revs[i].Number, nil
+		}
+	}
+
+	return 0, fmt.Errorf("%w: revision %d of %s has no earlier revision that is not retracted: name a replacement",
+		ErrInvalid, number, p.Name)
+}
+
+// writeRetract stores the retract rt of revision r of p with its audit entry,
+// and sends the notification.
+func (s *Service) writeRetract(
+	ctx context.Context,
+	a *Actor,
+	p Profile,
+	r Revision,
+	rt Retract,
+) (Profile, Revision, error) {
+	fence, err := s.fence(ctx, p.Namespace)
+	if err != nil {
+		return Profile{}, Revision{}, err
+	}
+
+	e := s.entry(a, record{
+		ns: p.Namespace, action: identity.ActionProfileManage, id: p.ID, name: p.Name, rev: rt.Number,
+		kind: audit.KindChange, reason: rt.Record.Reason,
+	})
+	e.Changes = append(e.Changes,
+		audit.Change{Key: "retracted", Old: nil, New: itoa(rt.Number), Layer: "", TakesEffect: ""},
+		audit.Change{Key: "replacement", Old: nil, New: itoa(rt.Record.Replacement), Layer: "", TakesEffect: ""})
+
+	for _, name := range rt.Tags {
+		e.Changes = append(e.Changes, tagAuditChange(name, rt.Number, rt.Record.Replacement))
+	}
+
+	if err = s.store.Retract(ctx, rt, fence, []audit.Entry{e}); err != nil {
+		return Profile{}, Revision{}, fmt.Errorf("retract revision %d of %s: %w", rt.Number, p.Name, err)
+	}
+
+	record := rt.Record
+	r.Retracted = &record
+
+	s.notify(ctx, &notice{
+		typ: notify.ProfileRevisionRetracted, p: p, subject: a.Principal.Subject,
+		summary: "Revision " + itoa(rt.Number) + " of profile " + string(p.Name) + " in namespace " +
+			p.Namespace.String() + " was retracted. Its tags moved to revision " + itoa(rt.Record.Replacement) + ".",
+		dedupe: itoa(rt.Number),
+		attrs: map[string]string{
+			"revision": itoa(rt.Number), "replacement": itoa(rt.Record.Replacement),
+			"tags": strings.Join(tagStrings(rt.Tags), ","),
+		},
+	})
+
+	return p, r, nil
+}
+
+func tagStrings(tags []TagName) []string {
+	out := make([]string, 0, len(tags))
+	for _, t := range tags {
+		out = append(out, string(t))
+	}
+
+	return out
+}

@@ -179,6 +179,7 @@ func profileScenario(t *testing.T, env *e2e.Env, tool string) {
 	profileWrites(t, env, one, &tag)
 	profileTags(t, env, one)
 	profileLabels(t, env, one, tool)
+	profileRollbackAndRetract(t, env, one, &tag)
 	profileKeyedCreate(t, env, tool)
 	profileProxyExport(t, env, tool)
 	profileImportChecks(t, env, tool)
@@ -401,6 +402,27 @@ func profileLabels(t *testing.T, env *e2e.Env, one, tool string) {
 
 		return nil
 	}))
+}
+
+// profileRollbackAndRetract rolls back to revision 1, which makes revision 4,
+// retracts revision 2, and checks that a rollback to the retracted revision
+// is refused.
+func profileRollbackAndRetract(t *testing.T, env *e2e.Env, one string, tag *profileTag) {
+	t.Helper()
+
+	profileStep(t, env, profileRequest("roll back to revision 1", http.MethodPost, one+"/rollback",
+		http.StatusCreated).withBody(`{"revision":1,"reason":"e2e"}`).withTag(tag.etag).checking(tag.remember))
+	profileStep(t, env, profileRequest("the rollback made revision 4", http.MethodGet, one+"/revisions/4",
+		http.StatusOK).checking(profileMasked(`"revision":4`, `$sealed`)))
+	profileStep(t, env, profileRequest("a retract of the newest revision is refused", http.MethodPost,
+		one+"/revisions/4/retract", http.StatusBadRequest).withBody(`{"reason":"e2e"}`).
+		checking(profileMasked(`profile.invalid`)))
+	profileStep(t, env, profileRequest("retract revision 2", http.MethodPost, one+"/revisions/2/retract",
+		http.StatusOK).withBody(`{"replacement":4,"reason":"e2e"}`).
+		checking(profileMasked(`"retracted":{"replacement":4`)))
+	profileStep(t, env, profileRequest("a rollback to a retracted revision is refused", http.MethodPost,
+		one+"/rollback", http.StatusBadRequest).withBody(`{"revision":2}`).withTag(tag.etag).
+		checking(profileMasked(`retracted`)))
 }
 
 // profileKeyedCreate sends one create with an Idempotency-Key two times. The

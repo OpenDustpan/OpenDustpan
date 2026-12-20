@@ -1331,6 +1331,17 @@ CREATE TABLE profile_references (
     CONSTRAINT profile_references_check CHECK ((target_id <> profile_id))
 );
 
+CREATE TABLE profile_retractions (
+    namespace_id text NOT NULL,
+    profile_id text NOT NULL,
+    number bigint NOT NULL,
+    replacement bigint NOT NULL,
+    reason text NOT NULL,
+    retracted_by text NOT NULL,
+    retracted_at_ms bigint NOT NULL,
+    CONSTRAINT profile_retractions_check CHECK (((replacement <> number) AND (reason <> ''::text) AND (retracted_by <> ''::text)))
+);
+
 CREATE TABLE profile_revisions (
     namespace_id text NOT NULL,
     profile_id text NOT NULL,
@@ -2477,6 +2488,9 @@ ALTER TABLE ONLY profile_labels
 ALTER TABLE ONLY profile_references
     ADD CONSTRAINT profile_references_pkey PRIMARY KEY (namespace_id, profile_id, number, target_id);
 
+ALTER TABLE ONLY profile_retractions
+    ADD CONSTRAINT profile_retractions_pkey PRIMARY KEY (namespace_id, profile_id, number);
+
 ALTER TABLE ONLY profile_revisions
     ADD CONSTRAINT profile_revisions_pkey PRIMARY KEY (namespace_id, profile_id, number);
 
@@ -3106,6 +3120,12 @@ ALTER TABLE ONLY profile_references
 
 ALTER TABLE ONLY profile_references
     ADD CONSTRAINT profile_references_namespace_id_target_id_fkey FOREIGN KEY (namespace_id, target_id) REFERENCES profiles(namespace_id, id);
+
+ALTER TABLE ONLY profile_retractions
+    ADD CONSTRAINT profile_retractions_namespace_id_profile_id_number_fkey FOREIGN KEY (namespace_id, profile_id, number) REFERENCES profile_revisions(namespace_id, profile_id, number);
+
+ALTER TABLE ONLY profile_retractions
+    ADD CONSTRAINT profile_retractions_namespace_id_profile_id_replacement_fkey FOREIGN KEY (namespace_id, profile_id, replacement) REFERENCES profile_revisions(namespace_id, profile_id, number);
 
 ALTER TABLE ONLY profile_revisions
     ADD CONSTRAINT profile_revisions_namespace_id_profile_id_fkey FOREIGN KEY (namespace_id, profile_id) REFERENCES profiles(namespace_id, id);

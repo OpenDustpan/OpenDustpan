@@ -11,8 +11,7 @@ const portColTargetID = "target_id"
 const portColLabelKey = "label_key"
 
 // portableProfileTables is the portable description of the profile tables
-// (profiles, profile_revisions, profile_references, profile_tags and
-// profile_labels), in the
+// (profiles, profile_revisions, profile_references and profile_tags), in the
 // order of Tables.
 func portableProfileTables() []PortableTable {
 	return []PortableTable{
@@ -68,6 +67,14 @@ func portableProfileTables() []PortableTable {
 				{Name: portColUpdatedAtMs, Kind: KindTime},
 			},
 		},
+	}
+}
+
+// portableProfileMetaTables is the portable description of the tables that
+// describe profiles and their revisions (profile_labels and
+// profile_retractions), in the order of Tables.
+func portableProfileMetaTables() []PortableTable {
+	return []PortableTable{
 		{
 			Table:   "profile_labels",
 			OrderBy: []string{portColNamespaceID, portColProfileID, portColLabelKey},
@@ -76,6 +83,19 @@ func portableProfileTables() []PortableTable {
 				{Name: portColProfileID, Kind: KindText},
 				{Name: portColLabelKey, Kind: KindText},
 				{Name: "label_value", Kind: KindText},
+			},
+		},
+		{
+			Table:   "profile_retractions",
+			OrderBy: []string{portColNamespaceID, portColProfileID, portColNumber},
+			Columns: []Column{
+				{Name: portColNamespaceID, Kind: KindText},
+				{Name: portColProfileID, Kind: KindText},
+				{Name: portColNumber, Kind: KindInteger},
+				{Name: "replacement", Kind: KindInteger},
+				{Name: portColReason, Kind: KindText},
+				{Name: "retracted_by", Kind: KindText},
+				{Name: "retracted_at_ms", Kind: KindTime},
 			},
 		},
 	}

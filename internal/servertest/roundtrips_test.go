@@ -1363,15 +1363,16 @@ func requestFlows() []requestFlow {
 			run := h.startUpdate()
 			h.measure(func() { h.call(http.MethodPost, run.path+"/cancel", "", http.StatusOK) })
 		}},
-		// The budget is 31. The wrapper reads the profile in a fenced
+		// The budget is 32. The wrapper reads the profile in a fenced
 		// transaction to authorize the object of the profile (4). The open
 		// reads the root again in a fenced transaction (4), reads the
-		// namespace (1), and resolves the root, its revision and the reads
-		// of the revision in another fenced transaction (6). The seal reads the data key of the root
-		// and makes it on the first open of the profile (7). The write
-		// stores the session and its audit entry in the fenced transaction
-		// of the namespace (9), which rereads the root.
-		{"profile open", 31 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		// namespace (1), and resolves the root, its revision, its retraction
+		// and the reads of the revision in another fenced transaction (7).
+		// The seal reads the data key of the root and makes it on the first
+		// open of the profile (7). The write stores the session and its audit
+		// entry in the fenced transaction of the namespace (9), which rereads
+		// the root.
+		{"profile open", 32 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			name := h.nextProfile()
 			h.createProfile(name)
 			h.measure(func() { h.openProfile(name) })
@@ -2028,7 +2029,7 @@ func restoreModel() costModel {
 			stagedAuditChainTrips + changeOrderTablesTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips +
 			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips -
-			profileTagTrips - profileLabelTrips,
+			profileTagTrips - profileLabelTrips - profileRetractionTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2276,6 +2277,13 @@ const profileTagTrips = 2
 // so the table holds no row. It adds 9 round trips, 2 fewer than perTable
 // gives, as for profile_tags. The count does not grow with the units.
 const profileLabelTrips = 2
+
+// profileRetractionTrips is the change in the fixed part for
+// profile_retractions, the table of the retracted revisions. No revision of
+// this test is retracted, so the table holds no row. It adds 9 round trips, 2
+// fewer than perTable gives, as for profile_tags. The count does not grow with
+// the units.
+const profileRetractionTrips = 2
 
 // sessionKeyTableTrips is the change in the fixed part for session_keys, the
 // table of the session key ring. A backup holds none of its rows, and the
