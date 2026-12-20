@@ -52,7 +52,7 @@ func TestInScopeMatchesEachLevel(t *testing.T) {
 		{"the unit by its ID", unitWithID, true},
 		{"another unit with the same name and another ID", mustScope(unit.WithUnitID("ws-other")), false},
 		{"a blueprint", mustScope(gate.BlueprintScope("base", 1)), false},
-		{"a profile", mustScope(gate.ProfileScope("acme", "base")), false},
+		{"a profile", mustScope(gate.ProfileScope("acme", "prf-base")), false},
 	}
 
 	for _, tc := range cases {
