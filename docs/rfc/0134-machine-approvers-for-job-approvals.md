@@ -251,6 +251,8 @@ Decision text, in the form that ADR 14 asks (strict STE for the ADR itself, to b
 5. **Where the field lives.** The rule field `machineIds` and the gate field need an API change (`approvers` of an approval rule and an approval default, the console form). The tool-neutral APIs may break before 1.0 (ADR 73), and the approval API has no compatibility need.
 6. **The `destroy` approval and ADR 385 decision 2.** The owner decision of 15 November says an access token approves a `destroy` with the setting off. Under owner decision 7 it does so only when named. Is this the owner's intent for the earlier sentence, or must the earlier rule (any token that holds the grant) stay for a `destroy`? The words of decision 7 say "A group or `job:approve` alone does not count", and the PM reads this as the narrowing. Recommendation: the narrowing, and the ADR says so.
 
+   Answered (owner, 2026-12-19): the narrowing. "Everything should only accept a bot that's named explicitly." [ADR 431](../adr/0431-a-destroy-approval-accepts-a-machine-only-when-named.md) records it.
+
 ## Checklist
 
 - [x] Tolerates asynchronous replication between installations: a job approval is one write of one namespace, under its fence, with its audit entry in the same transaction. This RFC adds no write path, and no write waits for another installation (ADR 248 decisions 3, 6 and 9).

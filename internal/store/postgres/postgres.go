@@ -509,6 +509,10 @@ func (s *Store) CreateStackPlaced(
 	}
 
 	e := p.Entry
+	// The entry of the create names the stable ID of the new stack, so that
+	// it still names the stack after a rename. The store sets it from the
+	// stack that it writes, whatever the caller set.
+	e.ObjectID = st.ID.String()
 
 	return s.inLockedFencedAuditedTx(ctx, fence, e, func(q *db.Queries) error {
 		if err := createStackRows(ctx, q, st, causeOfEntry(fence, e)); err != nil {

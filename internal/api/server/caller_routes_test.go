@@ -736,6 +736,10 @@ func ownTokenScenarios() map[string]headertest.Scenario {
 		"createOwnToken": scenario(http.MethodPost, "", ownTokenBody(), created),
 		"deleteOwnToken": scenario(http.MethodDelete, "{id}", "", revoked),
 		"rotateOwnToken": scenario(http.MethodPost, "/rotate", `{}`, created),
+		"setOwnTokenIPAllowlist": scenario(
+			http.MethodPut, "/ip-allowlist", `{"cidrs":["10.0.0.0/8"]}`, nil,
+		),
+		"deleteOwnTokenIPAllowlist": scenario(http.MethodDelete, "/ip-allowlist", "", nil),
 	}
 }
 

@@ -120,6 +120,7 @@ func newGuardHandler(t *testing.T) (*Handler, *guardBundles) {
 	}
 
 	return &Handler{
+		addresses:      nil,
 		namespaces:     nil,
 		rules:          svc,
 		exchanger:      nil,

@@ -114,7 +114,10 @@ func newReloadFixture(t *testing.T, text string, env map[string]string, args ...
 
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	f.register(fs)
+
+	if err := f.register(fs); err != nil {
+		t.Fatalf("register serve flags: %v", err)
+	}
 
 	args = append([]string{"--config", path}, args...)
 	if err := fs.Parse(args); err != nil {

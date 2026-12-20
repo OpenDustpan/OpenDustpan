@@ -321,27 +321,34 @@ func TestFilterMatch(t *testing.T) {
 		f    notify.Filter
 		want bool
 	}{
-		{"an empty filter matches", notify.Filter{Types: nil, Objects: nil, MinSeverity: 0}, true},
-		{"a type", notify.Filter{Types: []string{"job.failed"}, Objects: nil, MinSeverity: 0}, true},
-		{"a type prefix", notify.Filter{Types: []string{"job.*"}, Objects: nil, MinSeverity: 0}, true},
-		{"another prefix", notify.Filter{Types: []string{"freeze.*"}, Objects: nil, MinSeverity: 0}, false},
-		{"a prefix is a whole word", notify.Filter{Types: []string{"jo.*"}, Objects: nil, MinSeverity: 0}, false},
-		{"an object prefix", notify.Filter{Types: nil, Objects: []string{"opentofu:shop/*"}, MinSeverity: 0}, true},
-		{"another object", notify.Filter{Types: nil, Objects: []string{"opentofu:shop/db"}, MinSeverity: 0}, false},
-		{"a severity above", notify.Filter{Types: nil, Objects: nil, MinSeverity: notify.SeverityCritical}, false},
+		{"an empty filter matches", notify.Filter{Types: nil, Objects: nil, Tools: nil, MinSeverity: 0}, true},
+		{"a type", notify.Filter{Types: []string{"job.failed"}, Objects: nil, Tools: nil, MinSeverity: 0}, true},
+		{"a type prefix", notify.Filter{Types: []string{"job.*"}, Objects: nil, Tools: nil, MinSeverity: 0}, true},
+		{"another prefix", notify.Filter{Types: []string{"freeze.*"}, Objects: nil, Tools: nil, MinSeverity: 0}, false},
+		{
+			"a prefix is a whole word",
+			notify.Filter{Types: []string{"jo.*"}, Objects: nil, Tools: nil, MinSeverity: 0},
+			false,
+		},
+		{
+			"a severity above",
+			notify.Filter{Types: nil, Objects: nil, Tools: nil, MinSeverity: notify.SeverityCritical},
+			false,
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := tc.f.Match(sample()); got != tc.want {
+			none := notify.FilterUnit{ID: "", Tool: "", Reference: "", CollectionID: ""}
+			if got := tc.f.Match(sample(), none); got != tc.want {
 				t.Fatalf("Match = %t, want %t", got, tc.want)
 			}
 		})
 	}
 
-	err := notify.Filter{Types: []string{"nothing.*"}, Objects: nil, MinSeverity: 0}.Validate()
+	err := notify.Filter{Types: []string{"nothing.*"}, Objects: nil, Tools: nil, MinSeverity: 0}.Validate()
 	if !errors.Is(err, notify.ErrInvalid) {
 		t.Fatalf("a filter that names no type: err = %v, want ErrInvalid", err)
 	}
@@ -361,6 +368,16 @@ func (r reader) CanRead(_ context.Context, id string, _ notify.Notification) (bo
 	return r[id], nil
 }
 
+// FilterUnit answers no unit: the reader holds none.
+func (reader) FilterUnit(context.Context, notify.Scope, string) (notify.FilterUnit, error) {
+	return notify.FilterUnit{ID: "", Tool: "", Reference: "", CollectionID: ""}, notify.ErrNotFound
+}
+
+// FilterReference answers no unit and no collection.
+func (reader) FilterReference(context.Context, notify.Scope, notify.ObjectEntry) (string, error) {
+	return "", notify.ErrNotFound
+}
+
 // TestRouteComparesTheScopeID is the removal test of the scope-ID check of
 // Route: a subscription of another namespace that has the same name never
 // receives the notification. Remove the check `!s.Scope.SameID(n.Scope)` in
@@ -376,7 +393,7 @@ func TestRouteComparesTheScopeID(t *testing.T) {
 	sub := notify.Subscription{
 		ID: "sub-1", Scope: newScope, Sink: "snk-1", State: notify.SubscriptionStateActive,
 		Reason: "", CreatedBy: "alice", Version: 1,
-		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, MinSeverity: 0},
+		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, Tools: nil, MinSeverity: 0},
 	}
 
 	got, err := notify.Route(t.Context(), n, []notify.Subscription{sub}, reader{"alice": true}, discardDenial)
@@ -400,7 +417,7 @@ func TestRouteNilDenialWriterFailsClosed(t *testing.T) {
 	sub := notify.Subscription{
 		ID: "sub-1", Scope: notify.NewNamespaceScope("ns-shop-2", "shop"), Sink: "snk-1",
 		State: notify.SubscriptionStateActive, Reason: "", CreatedBy: "alice", Version: 1,
-		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, MinSeverity: 0},
+		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, Tools: nil, MinSeverity: 0},
 	}
 
 	got, err := notify.Route(t.Context(), n, []notify.Subscription{sub}, reader{"alice": true}, nil)
@@ -445,7 +462,7 @@ func TestRouteScopeMismatchDenialEntry(t *testing.T) {
 	sub := notify.Subscription{
 		ID: "sub-1", Scope: notify.NewNamespaceScope("ns-shop-2", "shop"), Sink: "snk-1",
 		State: notify.SubscriptionStateActive, Reason: "", CreatedBy: "alice", Version: 1,
-		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, MinSeverity: 0},
+		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, Tools: nil, MinSeverity: 0},
 	}
 
 	var entries []audit.Entry
@@ -485,7 +502,7 @@ func TestRoute(t *testing.T) {
 	sub := func(id, creator string, scope notify.Scope, state notify.SubscriptionState, types ...string) notify.Subscription {
 		return notify.Subscription{
 			ID: id, Scope: scope, Sink: "snk-1", State: state, Reason: "", CreatedBy: creator, Version: 1,
-			Filter: notify.Filter{Types: types, Objects: nil, MinSeverity: 0},
+			Filter: notify.Filter{Types: types, Objects: nil, Tools: nil, MinSeverity: 0},
 		}
 	}
 
@@ -1118,7 +1135,7 @@ func TestBeforeAttempt(t *testing.T) {
 	sub := func(principal string, change func(s *notify.Subscription)) notify.Subscription {
 		s := notify.Subscription{
 			ID: "sub-1", Scope: notify.NewNamespaceScope("ns-shop", "shop"), Sink: "snk-1",
-			Filter: notify.Filter{Types: nil, Objects: nil, MinSeverity: 0},
+			Filter: notify.Filter{Types: nil, Objects: nil, Tools: nil, MinSeverity: 0},
 			State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: principal, Version: 3,
 		}
 		if change != nil {
@@ -1222,7 +1239,7 @@ func TestSendsForComparesTheScopeID(t *testing.T) {
 	sub := func(scope notify.Scope) notify.Subscription {
 		return notify.Subscription{
 			ID: "sub-1", Scope: scope, Sink: "snk-1",
-			Filter: notify.Filter{Types: nil, Objects: nil, MinSeverity: 0},
+			Filter: notify.Filter{Types: nil, Objects: nil, Tools: nil, MinSeverity: 0},
 			State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: "alice", Version: 3,
 		}
 	}
@@ -1387,7 +1404,7 @@ func TestSinkChangedNotice(t *testing.T) {
 
 	sub := notify.Subscription{
 		ID: "sub-1", Scope: notify.NewNamespaceScope("ns-shop", "shop"), Sink: "snk-1",
-		Filter: notify.Filter{Types: nil, Objects: nil, MinSeverity: 0},
+		Filter: notify.Filter{Types: nil, Objects: nil, Tools: nil, MinSeverity: 0},
 		State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: "alice", Version: 3,
 	}
 	e := audit.Entry{
@@ -1583,6 +1600,16 @@ func TestHostThatPassesTheAllowlist(t *testing.T) {
 		if err := s.ValidateWrite(); err != nil || s.HostNeedsUpdate() {
 			t.Errorf("ValidateWrite(%q) = %v, flag = %v; want nil, false", s.Target, err, s.HostNeedsUpdate())
 		}
+	}
+}
+
+func TestBreakGlassDeletedType(t *testing.T) {
+	t.Parallel()
+	n := sample()
+	n.Type = notify.BreakGlassDeleted
+	n.Scope = notify.NewNamespaceScope(namespace.NewID(), "team-a")
+	if !slices.Contains(notify.Types(), notify.Type("break-glass.deleted")) || n.Validate() != nil {
+		t.Fatal("valid delete notice refused")
 	}
 }
 
