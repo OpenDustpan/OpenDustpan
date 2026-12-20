@@ -91,6 +91,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/drift"
+	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/forgelink"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -185,6 +186,11 @@ type settings struct {
 	// keys each client address, so many addresses must not fill the table of
 	// the denials of signed-in principals.
 	allowlistLimiter *denylimit.Limiter
+	// breakGlassLimitLimiter is the limiter of the audit entries of the failed
+	// reads of the limit of a break-glass session. It is not the shared
+	// limiter: its one key is the fault of the installation, and its entries
+	// have their own label.
+	breakGlassLimitLimiter *denylimit.Limiter
 	// devRefusal holds the one recorder of the refused dev sign-ins.
 	devRefusal *devRefusalState
 	// stackRefusals records the refusals of the stack blob scope. newServices
@@ -760,6 +766,9 @@ type Server struct {
 	stateWrite stateWriteStart
 	// ipLock is what the start needs to record a lock of the IP allowlists to off.
 	ipLock ipAllowlistLockStart
+	// signInPath is what the start needs to check that a sign-in path
+	// remains when the static layer turns the password sign-in off.
+	signInPath signInPathStart
 	// notifyDispatcher routes the notification outbox to deliveries.
 	notifyDispatcher notifyRunner
 	tokenWarnings    *tokenwarnsvc.Service
@@ -767,6 +776,9 @@ type Server struct {
 
 // services holds the domain services that NewServer wires together.
 type services struct {
+	// forgeSvc is the Git host service, or nil when no Git host store is set.
+	// prepareBackground sets it.
+	forgeSvc   *forge.Service
 	jobReads   *outputsharesvc.JobReads
 	namespaces *namespace.Service
 	stacks     *stack.Service
@@ -825,6 +837,7 @@ func defaultSettings() *settings {
 		denialLimiter:           defaultDenialLimiter(),
 		giveBackCounter:         claimdenial.New(nil),
 		allowlistLimiter:        defaultDenialLimiter(),
+		breakGlassLimitLimiter:  defaultDenialLimiter(),
 		devRefusal:              new(devRefusalState),
 		stackRefusals:           nil,
 		settingsConfig:          settingsConfig{store: nil, declarations: nil, static: nil},
@@ -1306,7 +1319,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		durableOwner: durableOwner(cfg),
 		reconciler:   reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
-		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery,
+		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
 		components: cfg.components, nameLocks: nameLocksOf(cfg), closeBuiltin: nil,
 		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery,
@@ -1422,6 +1435,12 @@ func prepareBackground(cfg *settings, svc *services) (*metrics.ServerMetrics, *a
 	cfg.auditShipper = shipper
 
 	if svc.issuer, err = newIssuerService(*svc, cfg); err != nil {
+		return nil, nil, err
+	}
+
+	// The runner protocol and the routes of the Git host use the one service,
+	// so it is built before the adapters.
+	if svc.forgeSvc, err = newGitHostService(cfg, svc.namespaces, observed); err != nil {
 		return nil, nil, err
 	}
 
@@ -2421,6 +2440,7 @@ func newServices(cfg *settings, tokens *accesstoken.Service, authz identity.Auth
 	}
 
 	return services{
+		forgeSvc:    nil,
 		manualLocks: manual,
 		namespaces:  namespaces,
 		stacks:      stacks,
@@ -2656,9 +2676,15 @@ func denialFlusher(
 
 	flush := joinFlushers(rec.WithLimiter(cfg.denialLimiter), allowlist)
 
+	breakGlass := breakGlassLimitAudit{
+		entries: serverAudit, limiter: cfg.breakGlassLimitLimiter, logger: cfg.logger, now: cfg.now,
+		onAuditFailure: func() { observed.IncAuditAppendFailure() },
+	}
+
 	return func(ctx context.Context) {
 		flush(ctx)
 		flushGiveBacks(ctx, cfg, serverAudit)
+		breakGlass.flush(ctx)
 	}, nil
 }
 
@@ -3497,6 +3523,7 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 		installation: cfg.installation.String(), owner: durableOwner(cfg), lease: cfg.operationLease,
 		now: cfg.now, logger: cfg.logger, accessSetting: restoreAccessSettingReader(cfg),
 		accessSettingStatic: restoreAccessSettingStaticReader(cfg),
+		signInPath:          signInPathOf(cfg),
 	})
 	if err != nil {
 		return none, err

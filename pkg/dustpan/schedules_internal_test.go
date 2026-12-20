@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/tokenwarnsvc"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -29,6 +30,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
@@ -216,6 +218,10 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		stateWrite: stateWriteStart{
 			effective: stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 			audit:     nil,
+		},
+		signInPath: signInPathStart{
+			path: signinpath.Rule{}, static: setting.StaticValue{Source: "", Value: "", By: ""}, reader: nil,
+			audit: nil, api: false,
 		},
 	}
 }

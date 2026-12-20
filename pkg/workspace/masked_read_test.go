@@ -115,7 +115,7 @@ func tofuMaskedReadFixture(t *testing.T) (fixture, identity.Object, workspace.St
 	sv, err := f.svc.WriteState(
 		t.Context(),
 		f.ws.ID,
-		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: ""},
+		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: "", ExpectCurrent: nil},
 		streamAuthority(noOverrides(), nil),
 		strings.NewReader(tofuSecretState),
 	)

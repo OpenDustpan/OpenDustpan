@@ -111,6 +111,19 @@ The other order is refused too: while the key is `"false"`, a disable or a
 delete of the last enabled identity provider gets 409 with the code
 `local-user.no-sign-in-path` (see [Console sign-in](console-sign-in.md)).
 
+The server checks this rule again in the database transaction of each
+change. So a change of the key to `"false"` and a disable of the last
+provider that run at the same time cannot both pass: one of them gets the
+refusal. An enabled provider counts also when the server cannot reach it.
+
+The server does not start when the static layer (a flag, a variable or the
+configuration file) sets the key to `"false"` and the installation has no
+identity provider. The start error names the key. Add an identity provider
+to the configuration, or delete the static value, then start the server
+again. The server writes an audit entry with the outcome `denied` for the
+refused start. A process that runs only the worker component serves no
+sign-in, so its start does not check the key.
+
 ## Refusals
 
 Each refusal changes nothing. Read the resource again with

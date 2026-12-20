@@ -495,6 +495,7 @@ func configFor(t *testing.T, s stores, opts serveOptions) (runnerapi.Config, *op
 		JobTokens:                  nil,
 		JobBlocker:                 nil,
 		Starters:                   nil,
+		Forges:                     nil,
 		Authenticator:              adminAuthenticator{},
 		Authorizer:                 opts.authz,
 		Sessions:                   nil,

@@ -443,8 +443,9 @@ const (
 	// runs git reaches only public repositories. It is the default.
 	GitCredentialsNone GitCredentialMode = "none"
 	// GitCredentialsForge makes the launcher the git credential helper of
-	// the step. It answers a short-lived read-only token of the forge
-	// connection of the job, for the hosts of that connection only.
+	// the step. It answers a short-lived token of the forge connection of
+	// the job that reads only the repository of the code location of the
+	// job, for the host of that repository only.
 	GitCredentialsForge GitCredentialMode = "forge"
 	// GitCredentialsCustom names a credential helper program of the team,
 	// in the image of the step. Git starts it with no shell.

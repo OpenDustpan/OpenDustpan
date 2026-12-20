@@ -44,6 +44,31 @@ func TestStateWriteFactsChecksTheChangeAgain(t *testing.T) {
 			change("sv-1", nil), ErrInvalid,
 		},
 		{
+			"a force-write with a state change", OperationForceWrite,
+			[]identity.Object{unit},
+			change("sv-1", nil), ErrInvalid,
+		},
+		{
+			"a state import with a state change", OperationStateImport,
+			[]identity.Object{unit},
+			change("sv-1", nil), ErrInvalid,
+		},
+		{
+			"an unlocked write with a control character in the current version", OperationUnlockedWrite,
+			[]identity.Object{unit},
+			change("sv-1\x1b", nil), ErrInvalid,
+		},
+		{
+			"an unlocked write with an address with a newline", OperationUnlockedWrite,
+			[]identity.Object{unit},
+			change("", []string{"a\nb"}), ErrInvalid,
+		},
+		{
+			"an unlocked write of two units", OperationUnlockedWrite,
+			[]identity.Object{unit, other},
+			change("", nil), ErrInvalid,
+		},
+		{
 			"no current version", OperationRollback,
 			[]identity.Object{unit},
 			change("", nil), ErrInvalid,
@@ -108,5 +133,50 @@ func TestStateWriteFactsChecksTheChangeAgain(t *testing.T) {
 				t.Fatalf("stateWriteFacts() built facts %+v and a document from a change that is not valid", f.State)
 			}
 		})
+	}
+}
+
+// TestStateWriteFactsOfAnUnlockedWrite proves that an unlocked write fills
+// the state facts from its change, also as the first state of its unit, with
+// no current version.
+func TestStateWriteFactsOfAnUnlockedWrite(t *testing.T) {
+	t.Parallel()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, current := range []string{"", "sv-1"} {
+		c := Change{
+			Point:     PointStateWrite,
+			Namespace: "acme",
+			Ref:       ChangeRef{Kind: ChangeStateWrite, ID: ""},
+			Subject: Subject{
+				ID: "alice", PrincipalID: "", GroupIDs: nil, Kind: PrincipalPerson, Credential: CredentialAccessToken,
+				AuthAt: time.Time{}, BreakGlassAccount: false, Job: nil,
+			},
+			Source:     SourceCLI,
+			Author:     "alice",
+			Operation:  OperationUnlockedWrite,
+			Units:      []identity.Object{unit},
+			Holders:    nil,
+			PlanLock:   false,
+			BreakGlass: "",
+			Fence:      namespace.Fence{Namespace: "acme", FailoverVersion: 1},
+			State: &StateChange{
+				Current: current, Resources: 2, Removed: []string{"t.b", "t.a", "t.b"}, Unavailable: "",
+				encryptedVersion: "",
+			},
+		}
+
+		f, _, err := stateWriteFacts(c, unit, "", nil)
+		if err != nil {
+			t.Fatalf("stateWriteFacts(current %q) = %v", current, err)
+		}
+
+		if !f.State.Available || f.State.Resources != 2 || strings.Join(f.State.Removed, ",") != "t.a,t.b" {
+			t.Fatalf("state facts = %+v, want available, 2 resources, t.a and t.b removed", f.State)
+		}
 	}
 }

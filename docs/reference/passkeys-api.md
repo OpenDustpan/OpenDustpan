@@ -205,7 +205,9 @@ A good break-glass sign-in does these things in one database transaction:
 
 If one of these writes fails, none of them stays, and the person gets no
 session. The session ends 1 hour after the sign-in, or at the limit of the
-setting `session.breakGlassMaxLength`.
+setting `session.breakGlassMaxLength`. When the server cannot read a valid
+value of that setting, the answer is 503 with the error code
+`break-glass.limit-unavailable` and no session cookie.
 
 ### Which answer a refusal gets
 
@@ -244,6 +246,7 @@ client selects its text from `errorCode`.
 | 429 | `mfa.rate-limited` | The person started too many ceremonies. The header `Retry-After` holds the wait in seconds |
 | 429 | `mfa.sign-in-source-limit` | The source address holds 20 open sign-in challenges, or its site group (the /48 of an IPv6 address) holds 80. A challenge ends after 5 minutes |
 | 429 | `auth.rate-limited` | The source address used the budget of the starts or of the failed responses of the sign-in with a passkey |
+| 503 | `break-glass.limit-unavailable` | The server cannot read a valid value of `session.breakGlassMaxLength` |
 | 503 | `mfa.unavailable` | The store of the passkeys cannot answer |
 
 ## Audit

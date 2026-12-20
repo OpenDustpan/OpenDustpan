@@ -217,6 +217,7 @@ func storeRawRetention(t *testing.T, store setting.Store, value string) {
 				JobID: "", Origin: nil,
 			},
 			IfMatch: 0, Fresh: true, AtMs: 1_700_000_000_000,
+			Guards: nil,
 		})
 	if err != nil {
 		t.Fatalf("store raw %q: %v", value, err)

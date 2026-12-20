@@ -201,6 +201,7 @@ func (s *RestoreService) swapDecision(ctx context.Context, in restoreInput) Swap
 	}
 
 	d.SettingStatic = s.accessSettingIsStatic(ctx)
+	d.Guard = s.guard
 
 	if !in.KeepAccessTables {
 		return d
