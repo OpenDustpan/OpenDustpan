@@ -337,6 +337,7 @@ func newTestHandler(t *testing.T) *apitaudit.Handler {
 	}
 
 	handler, err := apitaudit.NewHandler(apitaudit.Config{
+		AddressGate:    nil,
 		OnAuditFailure: nil,
 		Namespaces:     namespaces,
 		Entries:        entries,
@@ -381,6 +382,7 @@ func newEnforcingHandlerWithSessions(
 	}
 
 	handler, err := apitaudit.NewHandler(apitaudit.Config{
+		AddressGate:    nil,
 		OnAuditFailure: nil,
 		Namespaces:     namespaces,
 		Entries:        entries,
@@ -536,6 +538,7 @@ func TestListEntriesAnswers404ForAnUnknownNamespaceFirst(t *testing.T) {
 	}
 
 	handler, err := apitaudit.NewHandler(apitaudit.Config{
+		AddressGate:    nil,
 		OnAuditFailure: nil,
 		Namespaces:     namespaces,
 		Entries:        entries,

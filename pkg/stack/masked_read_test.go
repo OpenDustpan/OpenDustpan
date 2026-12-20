@@ -274,6 +274,7 @@ func countFixture(t *testing.T, maxCheckpointBytes int) (updatesFixture, *counti
 	sealer := secrettest.NewMemorySealer()
 
 	svc, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace: nil,
 		CheckpointSweep: stacktest.CheckpointSweep(t),
 		Membership:      stacktest.PlacedAll(),
 		Sealer:          sealer, BlobGuard: blobguardtest.None{}, OnDeleteWait: nil, ManualLocks: nil,

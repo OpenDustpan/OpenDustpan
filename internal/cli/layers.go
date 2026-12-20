@@ -96,7 +96,7 @@ type Layer struct {
 //
 // A variable that is empty or holds only whitespace is not set, for every
 // type, so the next layer wins. The value of any other variable keeps the
-// rules of Env, EnvBool and EnvInt: a bool is true for true or 1, and a bad
+// rules of Env, Setting.Bool and EnvInt: a bool is true for true or 1, and a bad
 // int is -1, so the caller refuses it with the flag name.
 func Resolve(fs *flag.FlagSet, settings []*Setting, lookup LookupFunc, file ConfigFile) ([]Resolved, error) {
 	visited := map[string]bool{}
@@ -106,6 +106,9 @@ func Resolve(fs *flag.FlagSet, settings []*Setting, lookup LookupFunc, file Conf
 	out := make([]Resolved, 0, len(settings))
 
 	for _, setting := range settings {
+		// Defense in depth: Setting.Bool refuses the same value when the
+		// command registers its flags. This check stays because Resolve reads
+		// the variables with its own lookup, and it does not rely on that one.
 		if err := checkEnvBool(setting, lookup); err != nil {
 			return nil, err
 		}
@@ -314,24 +317,17 @@ func redact(r Resolved) Resolved {
 // put in the wrong variable, and the value can hold CR, LF or a terminal
 // escape.
 func checkEnvBool(setting *Setting, lookup LookupFunc) error {
-	if setting.Kind != KindBool || setting.Env == "" {
+	if setting.Kind != KindBool {
 		return nil
 	}
 
-	raw, ok := lookupSet(lookup, setting.Env)
-	if !ok {
-		return nil
-	}
+	_, err := setting.envBool(lookup)
 
-	if _, err := parseEnvBool(raw); err != nil {
-		return fmt.Errorf("%w: %s: set true, false, 1 or 0", err, setting.Env)
-	}
-
-	return nil
+	return err
 }
 
 // envValue answers the raw value of a variable in the text form of the flag
-// of setting, with the rules of Env, EnvBool and EnvInt.
+// of setting, with the rules of Env, Setting.Bool and EnvInt.
 func envValue(setting *Setting, raw string) string {
 	if setting.Kind == KindBool {
 		// Resolve refuses a value that is not a bool before it calls this, so
