@@ -91,6 +91,7 @@ func loggedUpdateFixture(t *testing.T, authz identity.Authorizer, buf *bytes.Buf
 
 	handler, err := pulumi.NewHandler(pulumi.Config{
 		Placer:                  newFake().placer(),
+		Registry:                nil,
 		StateGuard:              stategate.Off("the test keeps no gates"),
 		SessionPolicy:           nil,
 		DisablePulumiJournaling: false,

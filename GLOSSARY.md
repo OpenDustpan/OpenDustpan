@@ -662,6 +662,10 @@ _Avoid_: Break-glass, backdoor
 The break-glass recovery mode `bootstrap` of the setting `--recovery-mode`, and the default. The operator recovers through the bootstrap administrator or the host command (ADR 57, ADR 372).
 _Avoid_: Mode 1
 
+**Signed plugin URL**:
+The download URL of a private Pulumi plugin that the registry lookup gives to the Pulumi CLI. A token in its path names one version of one plugin of one namespace, the principal that asked for it and its expiry. A MAC under a purpose key of the session key ring signs the token. The URL is valid for 300 seconds, and the server authorizes the principal again at the download.
+_Avoid_: Presigned URL (the server stores nothing for it), download token (it is not an access token)
+
 **Signed-request recovery**:
 The break-glass recovery mode `signed-request` of the setting `--recovery-mode`. The operator signs a recovery request offline with the offline operator key and sends it to a route of the server. The route makes a temporary administrator (ADR 295, ADR 372). "Over the network" describes the route, not the mode.
 _Avoid_: Mode 2, break-glass mode 2

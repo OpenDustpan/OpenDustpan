@@ -1466,12 +1466,12 @@ func newAdapters(
 		return adapters{}, err
 	}
 
-	api, err := newPulumiHandler(svc, cfg, observed, pulumiDeps{base: base, gate: gate, policies: console.policies})
+	api, err := newPulumiHandler(svc, cfg, observed, pulumiDeps{base: base, gate: gate, console: console})
 	if err != nil {
 		return adapters{}, err
 	}
 
-	neutral, err := newNeutralHandlers(svc, cfg, observed, console.policies)
+	neutral, err := newNeutralHandlers(svc, cfg, observed, console)
 	if err != nil {
 		return adapters{}, err
 	}
@@ -1561,7 +1561,7 @@ type neutralHandlers struct {
 // newNeutralHandlers builds the tool-neutral inventory API, audit API and
 // context API.
 func newNeutralHandlers(
-	svc services, cfg *settings, observed *metrics.ServerMetrics, policies *session.Policies,
+	svc services, cfg *settings, observed *metrics.ServerMetrics, console consoleParts,
 ) (neutralHandlers, error) {
 	onFailure := func() { observed.IncAuditAppendFailure() }
 
@@ -1585,7 +1585,7 @@ func newNeutralHandlers(
 		return neutralHandlers{}, err
 	}
 
-	profileAPI, err := newProfileAPIs(svc, cfg, onFailure, policies)
+	profileAPI, err := newProfileAPIs(svc, cfg, onFailure, console.policies)
 	if err != nil {
 		return neutralHandlers{}, err
 	}
@@ -1595,7 +1595,7 @@ func newNeutralHandlers(
 		return neutralHandlers{}, err
 	}
 
-	registries, err := newRegistryHandler(svc, cfg, onFailure)
+	registries, err := newRegistryHandler(svc, cfg, console.ring, onFailure)
 	if err != nil {
 		return neutralHandlers{}, err
 	}
@@ -1605,7 +1605,7 @@ func newNeutralHandlers(
 		return neutralHandlers{}, err
 	}
 
-	settingAPIs, err := newNamespaceSettingHandlers(svc, cfg, onFailure, policies)
+	settingAPIs, err := newNamespaceSettingHandlers(svc, cfg, onFailure, console.policies)
 	if err != nil {
 		return neutralHandlers{}, err
 	}
@@ -3093,9 +3093,13 @@ func isLoopbackListenAddr(addr string) bool {
 // domain services: the base URL resolver, the body gate and the session
 // policy service. The policy service is nil for a store with no sessions.
 type pulumiDeps struct {
-	base     baseurl.Resolver
-	gate     *bodygate.Gate
-	policies *session.Policies
+	base baseurl.Resolver
+	gate *bodygate.Gate
+	// console holds the session policy service, nil for a store with no
+	// sessions, and the session key ring, nil for a store with no session
+	// keys. The registry lookup signs the plugin download URLs with a purpose
+	// key of the ring.
+	console consoleParts
 }
 
 // newPulumiHandler builds the Pulumi CLI API from the domain services.
@@ -3105,7 +3109,7 @@ type pulumiDeps struct {
 func newPulumiHandler(
 	svc services, cfg *settings, observed *metrics.ServerMetrics, deps pulumiDeps,
 ) (http.Handler, error) {
-	base, gate, policies := deps.base, deps.gate, deps.policies
+	base, gate, policies := deps.base, deps.gate, deps.console.policies
 
 	entries, err := auditStoreOf(cfg)
 	if err != nil {
@@ -3116,6 +3120,17 @@ func newPulumiHandler(
 	var sessionPolicy pulumi.SessionPolicy
 	if policies != nil {
 		sessionPolicy = policies
+	}
+
+	regSvc, err := newRegistryService(cfg, deps.console.ring, func() { observed.IncAuditAppendFailure() })
+	if err != nil {
+		return nil, err
+	}
+
+	// A nil *service.Service must not become a non-nil interface.
+	var lookup pulumi.RegistryLookup
+	if regSvc != nil {
+		lookup = regSvc
 	}
 
 	handler, err := pulumi.NewHandler(pulumi.Config{
@@ -3145,6 +3160,7 @@ func newPulumiHandler(
 		DisablePulumiJournaling: cfg.disablePulumiJournaling,
 		StateGuard:              svc.stateWrite.guard,
 		Placer:                  newStackPlacer(svc),
+		Registry:                lookup,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("api: %w", err)
