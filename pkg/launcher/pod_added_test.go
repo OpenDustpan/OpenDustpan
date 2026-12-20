@@ -90,6 +90,19 @@ func addedPartCases() []addedPartCase {
 		{"designed volume two times", func(p *launcher.PodTemplate) {
 			p.Volumes = append(p.Volumes, memVolume(launcher.VolumeHandoff))
 		}, launcher.RefusedVolume, launcher.RefusedVolume},
+		{"second home volume as a hostPath volume", func(p *launcher.PodTemplate) {
+			p.Volumes = append(p.Volumes, launcher.PodVolume{
+				Name: launcher.VolumeHome, Kind: launcher.VolumeHostPath, Medium: "", SizeLimit: 0,
+			})
+		}, launcher.RefusedVolume, launcher.RefusedHostPath},
+		{"second handoff volume and host network", func(p *launcher.PodTemplate) {
+			p.Volumes = append(p.Volumes, memVolume(launcher.VolumeHandoff))
+			p.HostNetwork = true
+		}, launcher.RefusedVolume, launcher.RefusedSharedNamespace},
+		{"second handoff volume and another field", func(p *launcher.PodTemplate) {
+			p.Volumes = append(p.Volumes, memVolume(launcher.VolumeHandoff))
+			p.OtherFields = []string{"spec.priorityClassName"}
+		}, launcher.RefusedVolume, launcher.RefusedField},
 		{"designed volume missing", func(p *launcher.PodTemplate) {
 			p.Volumes = p.Volumes[1:]
 		}, launcher.RefusedVolume, launcher.RefusedVolume},

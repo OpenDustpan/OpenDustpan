@@ -462,12 +462,13 @@ func (d *design) splitVolumes(vols []PodVolume) ([]PodVolume, error) {
 		v := &vols[i]
 
 		switch {
-		case d.volumes[v.Name] && seen[v.Name]:
+		case d.volumes[v.Name] && seen[v.Name] && !d.refuseAdded:
 			// Defense in depth: checkPod refuses a volume that is in the pod
 			// two times too. This check stays so that an added volume with
 			// the name of a designed volume is refused here, before any
 			// mount of it counts as a designed mount. It does not rely on
-			// checkPod.
+			// checkPod. The strict check leaves the duplicate to checkPod,
+			// so that it keeps the codes that it always had.
 			return nil, refuse(RefusedVolume,
 				"the admitted pod has an added volume with the name %q of a designed volume", v.Name)
 		case d.volumes[v.Name]:

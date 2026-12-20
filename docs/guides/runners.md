@@ -124,11 +124,11 @@ tells the coordinator what to do with these parts:
 | A container or an init container with its own name that mounts no volume of the table above | Ignored | Refused: `volume` |
 | A volume with its own name | Ignored | Refused: `volume` |
 | A read-only mount in `copy`, `helper` or `workload` of a volume that the cluster added, outside each mount path of the pod template | Ignored | Refused: `volume` |
-| An environment variable in `copy`, `helper` or `workload` with a name that the pod template does not use | Ignored | Refused: `admitted-mismatch` |
+| An environment variable in `copy`, `helper` or `workload` with a name that the pod template does not use | Ignored | Refused: `field` for a value with `$(`, else `admitted-mismatch` |
 | A mount of a volume of the table above, in any container | Refused: `volume` | Refused: `volume`, or `private-volume` when the workload mounts `private` or `token` |
 | A mount in `copy`, `helper` or `workload` with write access, or of a volume that is not in the pod | Refused: `volume` | Refused: `volume` |
 | A mount in `copy`, `helper` or `workload` on a mount path of the pod template, inside one, or above one (for example `/` or `/dustpan`) | Refused: `volume` | Refused: `volume` |
-| An environment variable in `copy`, `helper` or `workload` with the name of an environment variable of the pod template, or with a name that is not valid | Refused: `volume` | Refused: `field` for a second variable with the same name in a container or a name that is not valid, else `admitted-mismatch` |
+| An environment variable in `copy`, `helper` or `workload` with the name of an environment variable of the pod template, or with a name that is not valid | Refused: `volume` | Refused: `field` for a second variable with the same name in a container, a name that is not valid, or a value with `$(`, else `admitted-mismatch` |
 | A container with the name `copy`, `helper` or `workload` | Refused: `volume` | Refused: `volume` in the same list of containers, `admitted-mismatch` in another list |
 | A volume with the name of a volume of the table above | Refused: `volume` | Refused: `volume` |
 
