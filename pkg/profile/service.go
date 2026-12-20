@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -39,7 +40,11 @@ type Config struct {
 	// Evaluator computes the expressions of an open. It is required: Open
 	// fails without it.
 	Evaluator Evaluator
-	Now       func() time.Time
+	// Notifier receives the notifications of the changes of tags, labels
+	// and retractions. Nil means that the service sends none, and logs each
+	// one that it does not send.
+	Notifier notify.Outbox
+	Now      func() time.Time
 	// Retention is the recovery window of a deleted profile: a delete sets
 	// the end of the window to the time of the delete plus Retention. Zero
 	// means DeletedRetention. A value below zero is refused.
@@ -62,6 +67,7 @@ type Service struct {
 	authz      identity.Authorizer
 	sessions   Sessions
 	evaluator  Evaluator
+	notifier   notify.Outbox
 	now        func() time.Time
 	retention  time.Duration
 	logger     *slog.Logger
@@ -150,7 +156,8 @@ type RevisionPage struct {
 	Limit  int
 }
 
-// ReadOptions selects what a read answers. Revision 0 is the newest. Reveal
+// ReadOptions selects what a read answers. Revision 0 and no Tag is the
+// newest. Reveal
 // also answers the plain text of each secret: it needs profile:open and a
 // fresh authentication, and writes an audit entry of the kind reveal before
 // it answers. If the entry fails, no value leaves.
@@ -159,9 +166,13 @@ type RevisionPage struct {
 // that refuses the reveal. A reveal with no Fresh fails with ErrFreshRequired.
 // A refused reveal writes an entry of the kind reveal with the outcome
 // failure.
+//
+// Tag names the revision by a tag in place of Revision. At most one of them
+// is set.
 type ReadOptions struct {
 	Fresh    func() error
 	Revision int
+	Tag      TagName
 	Reveal   bool
 }
 
@@ -207,8 +218,17 @@ func NewService(cfg Config, opts ...Option) (*Service, error) {
 	}
 
 	s := &Service{
-		store: cfg.Store, namespaces: cfg.Namespaces, sealer: cfg.Sealer, audit: cfg.Audit, authz: cfg.Authorizer,
-		sessions: cfg.Sessions, evaluator: cfg.Evaluator, now: now, retention: retention, logger: logger,
+		store:      cfg.Store,
+		namespaces: cfg.Namespaces,
+		sealer:     cfg.Sealer,
+		audit:      cfg.Audit,
+		authz:      cfg.Authorizer,
+		sessions:   cfg.Sessions,
+		evaluator:  cfg.Evaluator,
+		notifier:   cfg.Notifier,
+		now:        now,
+		retention:  retention,
+		logger:     logger,
 		freshGuard: guard,
 	}
 
@@ -344,9 +364,11 @@ func (s *Service) Read(ctx context.Context, a *Actor, t Target, o ReadOptions) (
 		}
 	}
 
-	r, err := s.store.Revision(ctx, t.Namespace, p.ID, At{Number: o.Revision})
+	at := At{Number: o.Revision, Tag: o.Tag}
+
+	r, err := s.store.Revision(ctx, t.Namespace, p.ID, at)
 	if err != nil {
-		return View{}, fmt.Errorf("read revision %d of %s: %w", o.Revision, p.Name, err)
+		return View{}, fmt.Errorf("read %s of %s: %w", describeAt(at), p.Name, err)
 	}
 
 	doc, err := ParseDocument(r.Document)
@@ -696,7 +718,7 @@ func (s *Service) prepare(
 			ErrConflict, number, p.Name, p.Latest)
 	}
 
-	r, err := s.store.Revision(ctx, t.Namespace, p.ID, At{Number: number})
+	r, err := s.store.Revision(ctx, t.Namespace, p.ID, At{Number: number, Tag: ""})
 	if err != nil {
 		return Profile{}, base{}, fmt.Errorf("read revision %d of %s: %w", number, p.Name, err)
 	}

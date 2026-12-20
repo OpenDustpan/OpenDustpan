@@ -91,7 +91,7 @@ func newFixture(t *testing.T) fixture {
 			"writeonly":  {write},
 			"manageonly": {manage},
 		},
-		Sessions: memSessions{m: m}, Evaluator: stubEvaluator{}, Now: nil, Retention: 0, Logger: nil,
+		Sessions: memSessions{m: m}, Evaluator: stubEvaluator{}, Notifier: nil, Now: nil, Retention: 0, Logger: nil,
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -146,7 +146,7 @@ func (f fixture) create(t *testing.T) profile.Profile {
 // readOf returns the options of a read. A reveal passes its fresh
 // authentication check.
 func readOf(reveal bool) profile.ReadOptions {
-	return profile.ReadOptions{Fresh: func() error { return nil }, Revision: 0, Reveal: reveal}
+	return profile.ReadOptions{Fresh: func() error { return nil }, Revision: 0, Tag: "", Reveal: reveal}
 }
 
 // errNotFresh is the refusal of the fresh authentication check of a test.
@@ -174,7 +174,7 @@ func TestRevealNeedsAFreshAuthentication(t *testing.T) {
 			before := len(f.m.entries[f.ns])
 
 			v, err := f.svc.Read(t.Context(), actor("admin"), target,
-				profile.ReadOptions{Fresh: tc.fresh, Revision: 0, Reveal: true})
+				profile.ReadOptions{Fresh: tc.fresh, Revision: 0, Tag: "", Reveal: true})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("reveal: error = %v, want %v", err, tc.want)
 			}
@@ -206,7 +206,7 @@ func TestCreateSealsSecrets(t *testing.T) {
 		t.Errorf("stored document = %s", r.Document)
 	}
 
-	stored, err := f.m.Revision(t.Context(), f.ns, p.ID, profile.At{Number: 1})
+	stored, err := f.m.Revision(t.Context(), f.ns, p.ID, profile.At{Number: 1, Tag: ""})
 	if err != nil {
 		t.Fatalf("Revision: %v", err)
 	}
@@ -494,7 +494,7 @@ func TestSaveRules(t *testing.T) {
 		t.Fatalf("Create other: %v", err)
 	}
 
-	theirs, err := f.m.Revision(t.Context(), f.ns, other.ID, profile.At{Number: 1})
+	theirs, err := f.m.Revision(t.Context(), f.ns, other.ID, profile.At{Number: 1, Tag: ""})
 	if err != nil {
 		t.Fatalf("Revision: %v", err)
 	}
@@ -504,7 +504,7 @@ func TestSaveRules(t *testing.T) {
 	}
 
 	// The sealed text of this profile can be sent back.
-	mine, err := f.m.Revision(t.Context(), f.ns, p.ID, profile.At{Number: 1})
+	mine, err := f.m.Revision(t.Context(), f.ns, p.ID, profile.At{Number: 1, Tag: ""})
 	if err != nil {
 		t.Fatalf("Revision: %v", err)
 	}

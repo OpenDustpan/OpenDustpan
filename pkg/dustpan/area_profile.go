@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -84,6 +85,9 @@ type profileInputs struct {
 	retention time.Duration
 	// fresh decides whether a change asks for a fresh authentication.
 	fresh freshstep.Policy
+	// notifier receives the notifications of profile changes, or is nil:
+	// then the service sends none and logs each one.
+	notifier notify.Outbox
 }
 
 // newProfileHandler builds the profile API, or returns nil when no profile
@@ -118,6 +122,7 @@ func newProfileHandler(in profileInputs) (http.Handler, error) {
 		Authorizer: in.authorizer,
 		Sessions:   in.openSessions,
 		Evaluator:  evaluator,
+		Notifier:   in.notifier,
 		Now:        in.now,
 		Retention:  in.retention,
 		Logger:     in.logger,

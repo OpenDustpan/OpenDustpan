@@ -12,6 +12,7 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -81,12 +82,14 @@ func newSessionPolicyHandler(t *testing.T, authz identity.Authorizer) (*sqlite.S
 		Audit:              st,
 		OnAuditFailure:     nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      policies,
 		SessionKeys:        nil,
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,

@@ -119,7 +119,7 @@ func testRestoreProfileRevisionDuringSwap(t *testing.T, newStore RestoreFactory)
 		apply()
 	}
 
-	got, err := moving.store.Revision(ctx, acme.Name, moving.id, profile.At{Number: 0})
+	got, err := moving.store.Revision(ctx, acme.Name, moving.id, profile.At{Number: 0, Tag: ""})
 	if err != nil {
 		t.Fatalf("newest revision during the restore: %v, want revision 5 or 7", err)
 	}
@@ -132,7 +132,7 @@ func testRestoreProfileRevisionDuringSwap(t *testing.T, newStore RestoreFactory)
 		t.Fatalf("apply the older backup: %v", err)
 	}
 
-	after, err := moving.store.Revision(ctx, acme.Name, moving.id, profile.At{Number: 0})
+	after, err := moving.store.Revision(ctx, acme.Name, moving.id, profile.At{Number: 0, Tag: ""})
 	if err != nil || after.Number != 5 {
 		t.Fatalf("newest revision after the restore = %+v, %v, want revision 5", after, err)
 	}

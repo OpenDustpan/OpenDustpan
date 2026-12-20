@@ -24,6 +24,7 @@ func coverageProfileRoutes(tb testing.TB) []RouteRef {
 		Authorizer: coverageAuthorizer{},
 		Sessions:   struct{ profile.Sessions }{nil},
 		Evaluator:  struct{ profile.Evaluator }{nil},
+		Notifier:   nil,
 		Now:        nil,
 		Retention:  0,
 		Logger:     nil,

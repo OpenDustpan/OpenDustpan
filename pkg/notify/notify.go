@@ -110,7 +110,7 @@ const (
 	IncidentOpened        Type = "incident.opened"
 	IncidentChanged       Type = "incident.changed"
 	IncidentResolved      Type = "incident.resolved"
-	LockHeldLong          Type = "lock.held-long"
+	LockHeldTooLong       Type = "lock.held-too-long"
 	SubscriptionSuspended Type = "subscription.suspended"
 	// IssuerKeyNext reports a new next key of the OIDC issuer of a
 	// namespace, with the time when it becomes active.
@@ -131,6 +131,9 @@ const (
 	MembershipMassRemoval Type = "membership.mass-removal"
 	// BreakGlassDisabled reports a stored break-glass disable to scope administrators.
 	BreakGlassDisabled Type = "break-glass.disabled"
+	// ProfileTagChanged reports a create, a move or a delete of a revision
+	// tag of a profile, with the revision before and after.
+	ProfileTagChanged Type = "profile.tag-changed"
 	// BreakGlassDeleted reports a stored break-glass delete to scope administrators.
 	BreakGlassDeleted Type = "break-glass.deleted"
 	// TokenExpiryWarning is a personal notice for the owner of an access token.
@@ -147,10 +150,11 @@ func Types() []Type {
 		FreezeUpcoming, FreezeStarted, FreezeEnded,
 		BreakGlassUsed, BreakGlassNotice, BreakGlassReviewed, BreakGlassDisabled, BreakGlassDeleted,
 		OnCallHandoff, OnCallSyncFailed, CostEstimated, BudgetThreshold,
-		IncidentOpened, IncidentChanged, IncidentResolved, LockHeldLong, SubscriptionSuspended,
+		IncidentOpened, IncidentChanged, IncidentResolved, LockHeldTooLong, SubscriptionSuspended,
 		IssuerKeyNext, IssuerKeyRevoked, IssuerKeyCopyMissing,
 		SignInLocked,
 		MembershipMassRemoval,
+		ProfileTagChanged,
 		TokenExpiryWarning,
 		SinkTest,
 	}

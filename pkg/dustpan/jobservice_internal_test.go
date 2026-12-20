@@ -247,7 +247,8 @@ func poolsOf(pools ...runner.Pool) fakePools {
 
 func testPool(id, ns, name string, purpose runner.Purpose) runner.Pool {
 	return runner.Pool{
-		ID: id, Namespace: namespace.Name(ns), Name: name, Purpose: purpose, Lease: 0, Concurrency: 0,
+		PodCheck: "",
+		ID:       id, Namespace: namespace.Name(ns), Name: name, Purpose: purpose, Lease: 0, Concurrency: 0,
 		Isolation: nil, GitCredentials: runner.GitCredentials{Mode: "", Helper: ""}, CreatedAt: time.Time{},
 		UpdatedAt: time.Time{},
 	}
@@ -1162,6 +1163,7 @@ func TestNewJobServiceNeedsTheDenialAuditor(t *testing.T) {
 	}
 
 	svc := services{
+		forgeSvc:     nil,
 		jobReads:     nil,
 		namespaces:   namespaces,
 		stacks:       nil,
@@ -1177,6 +1179,7 @@ func TestNewJobServiceNeedsTheDenialAuditor(t *testing.T) {
 		deleted:      nil,
 		claimSweeper: nil,
 		grantExpiry:  nil,
+		changeOrders: nil,
 		access:       nil,
 		tempAdmins:   nil,
 		issuer:       nil,

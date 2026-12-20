@@ -1061,14 +1061,31 @@ func callerPageCode(err error) string {
 	}
 }
 
+// classifyAccessCoded maps a bad caller page to 400 and a grant to a
+// housekeeping principal of a role out of its purpose to 422 with the purpose.
+func classifyAccessCoded(err error) (failure, bool) {
+	if code := callerPageCode(err); code != "" {
+		return failCoded(http.StatusBadRequest, err.Error(), code), true
+	}
+
+	if out, ok := errors.AsType[*access.OutOfPurposeError](err); ok {
+		return failCoded(http.StatusUnprocessableEntity, out.Error(), errcode.AccessGrantOutOfPurpose,
+			errcode.Identifier("purpose", out.Purpose)), true
+	}
+
+	return fail(0, ""), false
+}
+
 // classifyAccess maps the role and grant errors to their status and
 // message: a bad body or role answers 400, an escalation 403, an unknown
 // role or grant 404, a taken name or grant, a built-in role, a role in use,
 // the end of the last site administrator and a unit that moved to another
 // collection during the request 409, and a store with no access or review port 501.
+// A grant to a housekeeping principal of a role out of its purpose answers 422
+// with the purpose.
 func classifyAccess(err error) (failure, bool) {
-	if code := callerPageCode(err); code != "" {
-		return failCoded(http.StatusBadRequest, err.Error(), code), true
+	if f, ok := classifyAccessCoded(err); ok {
+		return f, true
 	}
 
 	switch {

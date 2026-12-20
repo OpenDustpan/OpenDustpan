@@ -571,7 +571,7 @@ func TestRestoreMeetsTheManualLock(t *testing.T) {
 
 	svc := withManualLocks(t, f, answering(heldCollectionLock()))
 
-	_, err := svc.Restore(ctx, f.ws.ID, first.ID, "alice")
+	_, err := svc.Restore(ctx, f.ws.ID, first.ID, "alice", restoreTemplate(f.ws))
 	checkLockedError(t, err)
 	checkHistoryTotal(t, f, 2)
 
@@ -579,7 +579,7 @@ func TestRestoreMeetsTheManualLock(t *testing.T) {
 		t.Fatalf("lock before the manual lock: %v", lockErr)
 	}
 
-	if _, err := svc.Restore(ctx, f.ws.ID, first.ID, "alice"); err != nil {
+	if _, err := svc.Restore(ctx, f.ws.ID, first.ID, "alice", restoreTemplate(f.ws)); err != nil {
 		t.Fatalf("restore under the lock of the caller: %v", err)
 	}
 }
@@ -610,7 +610,7 @@ func TestStreamedUnlockedWriteMeetsTheManualLock(t *testing.T) {
 	_, err := svc.WriteState(
 		ctx,
 		f.ws.ID,
-		workspace.StreamInput{Holder: "alice", LockID: "", MD5: ""},
+		workspace.StreamInput{Holder: "alice", LockID: "", MD5: "", ExpectCurrent: nil},
 		streamAuthority(allow, func(workspace.Override, int64) error { recorded++; return nil }),
 		strings.NewReader(streamDoc("lin-m", 1)),
 	)
@@ -630,7 +630,7 @@ func TestStreamedUnlockedWriteMeetsTheManualLock(t *testing.T) {
 	_, err = svc.WriteState(
 		ctx,
 		f.ws.ID,
-		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: ""},
+		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: "", ExpectCurrent: nil},
 		streamAuthority(allow, nil),
 		strings.NewReader(streamDoc("lin-m", 1)),
 	)

@@ -1196,6 +1196,15 @@ type ProfileRevision struct {
 	Reason         string
 }
 
+type ProfileTag struct {
+	NamespaceID string
+	ProfileID   string
+	Name        string
+	Number      int64
+	UpdatedBy   string
+	UpdatedAtMs int64
+}
+
 type ProxyRuleSet struct {
 	NamespaceID string
 	ScopeKind   string
@@ -1393,6 +1402,7 @@ type RunnerPool struct {
 	Isolation   string
 	GitMode     string
 	GitHelper   string
+	PodCheck    string
 	CreatedAtMs int64
 	UpdatedAtMs int64
 }

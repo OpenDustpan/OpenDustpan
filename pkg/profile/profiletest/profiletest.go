@@ -41,6 +41,11 @@ type Store struct {
 	// other revisions that name it and its open sessions. The cases of the
 	// purge check that a purge leaves none.
 	Remnants func(t *testing.T, ns namespace.Name, id profile.ID) int
+	// RenameTag gives the stored tag from of the profile id the name to, with
+	// a raw write of the database and no check. It stands for a hostile row
+	// of a restored backup. A store that leaves it nil skips the cases that
+	// use it.
+	RenameTag func(t *testing.T, id profile.ID, from, to string)
 }
 
 // Factory returns a fresh, empty store for one subtest.
@@ -83,6 +88,7 @@ func Run(t *testing.T, newStore Factory) {
 	runCases(t, newStore, cases)
 	runCases(t, newStore, referrerCases())
 	runCases(t, newStore, lifecycleCases())
+	runCases(t, newStore, tagCases())
 
 	// The cases of the sessions run on a store that holds Sessions. A store
 	// with no Sessions skips them.

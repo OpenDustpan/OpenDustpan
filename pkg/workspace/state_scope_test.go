@@ -245,7 +245,7 @@ func TestStateBlobReadsRefuseOtherNamespaces(t *testing.T) {
 
 			svc := serviceWith(t, e.fixture, rewriteStates{StateStore: e.store, content: e.foreign(), superseded: ""})
 
-			_, err := svc.Restore(t.Context(), e.ws.ID, e.sv.ID, "alice")
+			_, err := svc.Restore(t.Context(), e.ws.ID, e.sv.ID, "alice", restoreTemplate(e.ws))
 
 			return err
 		}},

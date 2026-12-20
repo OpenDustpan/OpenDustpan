@@ -20,12 +20,14 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -358,6 +360,14 @@ func manageAction(obj identity.Object) identity.Action {
 // answers 200 with each declared setting of the scope and the revision, which
 // is also the ETag.
 func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
+	h.getSettingsOf(w, r, p, obj, wholeResource)
+}
+
+// getSettingsOf serves a read of the settings of obj that group shows: each
+// setting of the scope for the whole resource, or the settings of a view.
+func (h *Handler) getSettingsOf(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, group settingsGroup,
+) {
 	ctx := r.Context()
 
 	if h.settings == nil {
@@ -375,7 +385,7 @@ func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request, p identity
 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("ETag", settingsETag(res.Revision))
-	h.writeJSON(ctx, w, http.StatusOK, h.scopeSettings(obj, h.readableSettings(ctx, p, obj, res)))
+	h.writeJSON(ctx, w, http.StatusOK, group.of(h.scopeSettings(obj, h.readableSettings(ctx, p, obj, res))))
 }
 
 // patchSettings serves PATCH /api/dustpan/v1/settings and the namespace form.
@@ -393,6 +403,15 @@ func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request, p identity
 // another body or another If-Match is refused with 422. The caller is
 // authorized before this handler runs: a replay never skips that check.
 func (h *Handler) patchSettings(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
+	h.patchSettingsOf(w, r, p, obj, wholeResource)
+}
+
+// patchSettingsOf serves a change of the settings of obj that group shows. A
+// view takes only the keys of its group: any other key answers 400
+// settings.key-unknown, and nothing changes.
+func (h *Handler) patchSettingsOf(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, group settingsGroup,
+) {
 	ctx := r.Context()
 
 	if h.settings == nil {
@@ -403,9 +422,11 @@ func (h *Handler) patchSettings(w http.ResponseWriter, r *http.Request, p identi
 
 	h.keyed(w, r, p, keyedCall{
 		build: func(result any) (idempotency.Answer, error) {
-			return h.settingsAnswer(ctx, p, obj, result)
+			return h.settingsAnswer(ctx, p, settingsTarget{obj: obj, group: group}, result)
 		},
-		serve:    func(w http.ResponseWriter, r *http.Request) { h.writeSettingsPatch(w, r, p, obj) },
+		serve: func(w http.ResponseWriter, r *http.Request) {
+			h.writeSettingsPatch(w, r, p, settingsTarget{obj: obj, group: group})
+		},
 		required: true,
 	})
 }
@@ -418,14 +439,17 @@ var errSettingsResult = errors.New("the settings change passed a result of anoth
 // stored answer and the sent answer are one. It leaves out each setting that
 // p may not read.
 func (h *Handler) settingsAnswer(
-	ctx context.Context, p identity.Principal, obj identity.Object, result any,
+	ctx context.Context, p identity.Principal, target settingsTarget, result any,
 ) (idempotency.Answer, error) {
 	res, ok := result.(setting.Result)
 	if !ok {
 		return idempotency.Answer{}, errSettingsResult
 	}
 
-	answer, err := jsonAnswer(http.StatusOK, 0, h.scopeSettings(obj, h.readableSettings(ctx, p, obj, res.Resource)), "")
+	obj := target.obj
+	body := target.group.of(h.scopeSettings(obj, h.readableSettings(ctx, p, obj, res.Resource)))
+
+	answer, err := jsonAnswer(http.StatusOK, 0, body, "")
 	if err != nil {
 		return idempotency.Answer{}, err
 	}
@@ -438,14 +462,21 @@ func (h *Handler) settingsAnswer(
 
 // writeSettingsPatch runs the change of a PATCH and writes its answer.
 func (h *Handler) writeSettingsPatch(
-	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, target settingsTarget,
 ) {
 	ctx := r.Context()
+	obj := target.obj
 	scope := settingScope(obj)
 
 	patch, revision, err := h.readSettingsPatch(w, r, scope)
 	if err != nil {
 		h.refuseSettings(w, r, p, obj, err)
+
+		return
+	}
+
+	if groupErr := target.group.holds(patch); groupErr != nil {
+		h.refuseSettings(w, r, p, obj, settingsError(groupErr))
 
 		return
 	}
@@ -475,7 +506,7 @@ func (h *Handler) writeSettingsPatch(
 		return
 	}
 
-	answer, err := h.settingsAnswer(ctx, p, obj, res)
+	answer, err := h.settingsAnswer(ctx, p, target, res)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -604,7 +635,21 @@ func (h *Handler) readSettingsPatch(
 // applySettings applies patch. A change that reduces security first answers
 // setting.ErrFreshStepRequired from the service, with nothing written. Then
 // the request proves a fresh authentication, and the change runs again with it.
+//
+// Each error of a change goes through settingsChangeError here, once, so the
+// change with the fresh authentication gets the same answers as the first
+// one.
 func (h *Handler) applySettings(
+	r *http.Request, p identity.Principal, obj identity.Object, patch setting.Patch, revision int64,
+) (setting.Result, error) {
+	res, err := h.runSettingsChange(r, p, obj, patch, revision)
+
+	return res, settingsChangeError(err)
+}
+
+// runSettingsChange runs the change of applySettings and returns the errors
+// of the service as they are.
+func (h *Handler) runSettingsChange(
 	r *http.Request, p identity.Principal, obj identity.Object, patch setting.Patch, revision int64,
 ) (setting.Result, error) {
 	scope := settingScope(obj)
@@ -612,18 +657,38 @@ func (h *Handler) applySettings(
 
 	res, err := h.settings.Patch(r.Context(), scope, patch, req)
 	if !errors.Is(err, setting.ErrFreshStepRequired) {
-		return res, settingsError(err)
+		return res, err
 	}
 
 	if freshErr := h.requireFreshStep(r); freshErr != nil {
 		return setting.Result{Resource: setting.Resource{Items: nil, Revision: 0}, Changed: nil}, freshErr
 	}
 
+	// The server did not ask for the fresh step because the installation has
+	// no console sign-in. The audit entry of the change records it and the
+	// cause, so a person can see why the change needed no step.
+	if h.signIn == nil {
+		req.Entry.Changes = append(req.Entry.Changes, freshStepSkipped(h.consoleSignIn))
+	}
+
 	req.Fresh = true
 
-	res, err = h.settings.Patch(r.Context(), scope, patch, req)
+	return h.settings.Patch(r.Context(), scope, patch, req)
+}
 
-	return res, settingsError(err)
+// settingsChangeError maps an error of a settings change to its answer. The
+// transaction of a change applies the rule of a sign-in path, so a refusal of
+// the rule gets the answer of the rule; any other error goes to
+// settingsError.
+func settingsChangeError(err error) error {
+	switch {
+	case errors.Is(err, localuser.ErrNoSignInPath):
+		return errNoSignInPath
+	case errors.Is(err, localuser.ErrSignInPathUnavailable):
+		return errSignInPathUnknown
+	default:
+		return settingsError(err)
+	}
 }
 
 // requireFreshStep checks the fresh authentication of the request for a
@@ -695,4 +760,19 @@ func (h *Handler) refuseSettings(
 	}
 
 	h.writeError(r.Context(), w, err)
+}
+
+// freshStepSkippedKey is the key of the audit change that records a fresh step
+// that the server did not ask for.
+const freshStepSkippedKey = "freshStep"
+
+// freshStepSkipped returns the audit change of a change of a setting that
+// needed a fresh step, on an installation with no console sign-in for the
+// cause c.
+func freshStepSkipped(c consolesignin.Condition) audit.Change {
+	return audit.Change{
+		Key: freshStepSkippedKey, Old: nil,
+		New:   "not asked: the installation has no console sign-in: " + string(consoleSignInOffCause(c)),
+		Layer: "", TakesEffect: "",
+	}
 }

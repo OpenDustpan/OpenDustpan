@@ -66,7 +66,7 @@ func newPoolHandler(
 		Pools:          pools,
 		Runners:        nil,
 		Authenticator:  tokenAuthenticator{},
-		Authorizer:     newAuthorizer(holdsBoth()...),
+		Authorizer:     newAuthorizer(append(holdsBoth(), planHold)...),
 		Audit:          newTestAudit(),
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
@@ -90,7 +90,8 @@ func TestJobDocumentNamesThePool(t *testing.T) {
 
 	pool := func(ns namespace.Name) runner.Pool {
 		return runner.Pool{
-			ID: "pool-1", Namespace: ns, Name: "main", Purpose: runner.PurposeJobs, Lease: 0, Concurrency: 0,
+			PodCheck: "",
+			ID:       "pool-1", Namespace: ns, Name: "main", Purpose: runner.PurposeJobs, Lease: 0, Concurrency: 0,
 			Isolation: nil, GitCredentials: runner.GitCredentials{Mode: "", Helper: ""}, CreatedAt: time.Time{},
 			UpdatedAt: time.Time{},
 		}
@@ -182,7 +183,8 @@ func TestStartAnswersTheCommittedJobWhenThePoolReadFails(t *testing.T) {
 	t.Parallel()
 
 	other := runner.Pool{
-		ID: "pool-1", Namespace: "other", Name: "main", Purpose: runner.PurposeJobs, Lease: 0, Concurrency: 0,
+		PodCheck: "",
+		ID:       "pool-1", Namespace: "other", Name: "main", Purpose: runner.PurposeJobs, Lease: 0, Concurrency: 0,
 		Isolation: nil, GitCredentials: runner.GitCredentials{Mode: "", Helper: ""}, CreatedAt: time.Time{},
 		UpdatedAt: time.Time{},
 	}

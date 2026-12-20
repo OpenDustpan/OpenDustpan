@@ -950,6 +950,19 @@ CREATE TABLE profile_revisions (
     CHECK (number >= 1)
 ) STRICT;
 
+CREATE TABLE profile_tags (
+    namespace_id  TEXT    NOT NULL,
+    profile_id    TEXT    NOT NULL,
+    name          TEXT    NOT NULL,
+    number        INTEGER NOT NULL,
+    updated_by    TEXT    NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (namespace_id, profile_id, name),
+    FOREIGN KEY (namespace_id, profile_id, number) REFERENCES profile_revisions (namespace_id, profile_id, number),
+    CHECK (name <> 'latest' AND length(name) BETWEEN 1 AND 63),
+    CHECK (updated_by <> '')
+) STRICT;
+
 CREATE TABLE proxy_rule_sets (
     namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
     scope_kind    TEXT    NOT NULL,
@@ -974,10 +987,12 @@ CREATE TABLE runner_pools (
     isolation      TEXT    NOT NULL,
     git_mode       TEXT    NOT NULL,
     git_helper     TEXT    NOT NULL,
+    pod_check      TEXT    NOT NULL DEFAULT 'designed',
     created_at_ms  INTEGER NOT NULL,
     updated_at_ms  INTEGER NOT NULL,
     UNIQUE (namespace_id, name),
-    CHECK (purpose IN ('jobs', 'sweeps'))
+    CHECK (purpose IN ('jobs', 'sweeps')),
+    CHECK (pod_check IN ('designed', 'strict'))
 ) STRICT;
 
 CREATE TABLE runner_pool_proxy_settings (

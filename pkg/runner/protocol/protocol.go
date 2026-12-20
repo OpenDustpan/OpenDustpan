@@ -326,6 +326,11 @@ type Work struct {
 	ServiceAccount string   `json:"serviceAccount,omitempty"`
 	Deadline       Duration `json:"deadline"`
 	Grace          Duration `json:"grace"`
+	// PodCheck is the effective pod check of the pool: "designed" or
+	// "strict". The coordinator passes it to the check of the admitted pod
+	// of an operation. That check counts an empty or unknown value as
+	// "strict".
+	PodCheck string `json:"podCheck"`
 }
 
 // HandoffResponse holds the handoff token of a claim. The runner gives it to
@@ -359,14 +364,20 @@ const (
 	// ReleaseReasonLauncherExit is a claim whose launcher ended with an exit
 	// code that asks for a release (64, 65, 66 or 67). It needs ExitCode.
 	ReleaseReasonLauncherExit = "launcher-exit"
+	// ReleaseReasonOperationPodRefused is a claim whose pod of an operation the
+	// coordinator refused, before the create or before the handoff. It needs
+	// Refusal, and has no exit code.
+	ReleaseReasonOperationPodRefused = "operation-pod-refused"
 )
 
-// ReleaseRequest gives back a claim. Reason is for people, except the two
+// ReleaseRequest gives back a claim. Reason is for people, except the three
 // values above. ExitCode is the exit code of the launcher, and only
-// ReleaseReasonLauncherExit takes it.
+// ReleaseReasonLauncherExit takes it. Refusal is the refusal code of the pod
+// of an operation, and only ReleaseReasonOperationPodRefused takes it.
 type ReleaseRequest struct {
 	Reason   string `json:"reason"`
 	ExitCode *int   `json:"exitCode,omitempty"`
+	Refusal  string `json:"refusal,omitempty"`
 }
 
 // SessionRequest exchanges a handoff token for a job session. Proof is the
@@ -500,6 +511,26 @@ type CredentialsResponse struct {
 	// Files are the credential files of the profile, by their name in the
 	// profile. Each value is masked in the log.
 	Files []CredentialFile `json:"files,omitempty"`
+	// Git is the git credential of the step, or nil. The server sets it only
+	// for a pool with the git credential mode forge.
+	Git *GitCredential `json:"git,omitempty"`
+}
+
+// GitCredential is the git credential of one step. The server gives it only
+// in the git credential mode forge. Token reads only the repository of the
+// code location of the job, and it expires at ExpiresAt, at most one hour
+// after the server made it. The launcher gives Username and Token to git
+// only for Host, and only over HTTPS.
+type GitCredential struct {
+	// Host is the host of the git address of the repository, with its port
+	// when the address has one.
+	Host string `json:"host"`
+	// Username is the user name that the Git host expects with Token.
+	Username string `json:"username"`
+	// Token is the secret. The launcher masks it in the log.
+	Token string `json:"token"`
+	// ExpiresAt is the time after which the Git host refuses Token.
+	ExpiresAt time.Time `json:"expiresAt"`
 }
 
 // CredentialFile is one credential file of a profile. PathVariable is the

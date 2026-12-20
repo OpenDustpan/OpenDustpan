@@ -9,11 +9,14 @@ To try the commands on your machine, see [Start a local server for these guides]
 An IP allowlist limits the client addresses that may use an installation or a
 namespace. A request from another address gets `403`.
 
-An installation can hold two kinds of list. The installation list is a setting
-of the installation, and it applies to every request that uses a credential or
-starts a sign-in. A namespace list is a rule of one namespace, and it applies
-only when the switch `ipAllowlist.enabled` is on. A request must pass the
-installation list first, then the namespace list.
+An installation can hold two kinds of list. The installation list is the
+setting `ipAllowlist.installation` of the installation, and it applies to every
+request that uses a credential or starts a sign-in. A namespace list is the
+setting `ipAllowlist.namespace` of one namespace. The setting
+`ipAllowlist.enabled` alone turns all the lists on. The option
+`--ip-allowlists` only locks it. A request must pass the installation list
+first, then the namespace list. Each list is at most 64 entries and 4096
+bytes.
 
 The examples use a token in `$TOKEN` and the host `dustpan.example.com`. The
 [security model](../explanation/security-model.md) explains the rules in more
@@ -175,6 +178,11 @@ read in `If-Match`, an `Idempotency-Key`, and the content type
 {"ipAllowlist.namespace": "10.0.0.0/8,2001:db8::/32,192.0.2.7"}
 ```
 
+The view `/api/dustpan/v1/namespaces/{namespace}/settings/ip-allowlist`
+does the same with `GET` and `PATCH`. It shows only the settings
+`ipAllowlist.*`, and it has the same revision, `ETag`, audit entry and rules as
+the settings of the namespace.
+
 The value is a list of addresses or networks, joined with a comma:
 
 - Each item is a CIDR, such as `10.0.0.0/8`, or a single address, such as
@@ -240,6 +248,30 @@ check the address after they check the capability token.
 
 The response format depends on the route. For example, the OpenTofu HTTP
 state endpoint returns `403` with the text `permission denied`.
+
+## Which credentials the lists apply to
+
+When the setting `ipAllowlist.enabled` is on, the lists apply to every
+credential of a principal:
+
+- a console session, an access token and a token from the token exchange,
+- a SCIM token, a job token and a runner token,
+- the bootstrap administrator token.
+
+No option exempts a credential. Before you turn the lists on, or before you
+set the list of a namespace, add the networks of your runners, your SCIM
+clients and your workloads to the lists. Otherwise their requests get `403`
+with the code `access.ip-not-allowed`.
+
+A request must pass each list that is on and that applies to it: the
+installation list, the list of the namespace of the object and the list of the
+access token. Any list that refuses the address refuses the request.
+
+The installation list applies to the break-glass accounts too. If no address of
+a break-glass person is in the installation list, the way out is host recovery
+on the host of the server: see [host recovery](host-recovery.md). The check of
+the working break-glass accounts does not count network reach: a change of a
+list never answers `principal.no-working-break-glass`.
 
 ## What a list shows
 

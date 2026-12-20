@@ -105,10 +105,19 @@ its passkeys, and the live count:
 
 ```json
 {
-  "accounts": [{"id": "prn-...", "subject": "break-glass:recovery", "enabled": true, "passkeys": []}],
+  "accounts": [{
+    "id": "prn-...",
+    "subject": "break-glass:recovery",
+    "enabled": true,
+    "passkeys": [],
+    "lastTestAt": "2026-12-01T09:00:00Z",
+    "testDueAt": "2026-12-31T09:00:00Z",
+    "testDue": false
+  }],
   "working": 1,
   "missing": 1,
-  "floor": 2
+  "floor": 2,
+  "testPeriod": "720h0m0s"
 }
 ```
 
@@ -117,6 +126,33 @@ time. `missing` is the count that the installation needs to reach `floor`,
 and `0` at or above it. The count reads the rows at the request time, so an
 account that stops working, by a suspended passkey or a revoked grant, leaves
 the count without a write.
+
+## Test each account
+
+Sign in with each break-glass account at a regular interval, so that you know
+that its passkey and its grant work before you need them. A test is a real
+sign-in of the account with a reason, as in [Sign in and the alert](#sign-in-and-the-alert).
+A refused sign-in is not a test.
+
+The list of the accounts shows the state of the test of each account:
+
+- `lastTestAt` is the time of the last sign-in of the account, or `null` when
+  the account never signed in.
+- `testDueAt` is the time at which the next test is due: the last sign-in, or
+  the creation of the account when it never signed in, plus the test period.
+- `testDue` is `true` when the time of the request is at or after
+  `testDueAt`.
+
+`testPeriod` on the list is the effective test period. The setting
+`principal.breakGlassTestPeriod` holds it. Its default is `720h0m0s`
+(30 days). It takes 24 hours to 1080 hours (45 days), as a Go duration in whole
+seconds. `GET /api/dustpan/v1/settings` shows its effective value and the layer
+that gave it. A change to a longer period needs a fresh sign-in.
+
+When the server cannot read the sign-ins or the test period, the list answers
+an error and shows no account. It never shows an account as tested, or a
+default period in place of the stored one, without the read. An add of an
+account that cannot read the test period stores no account.
 
 ## Rotate a passkey
 
@@ -154,8 +190,28 @@ The sessions of other people keep the limits of the session policy.
 The setting `session.breakGlassMaxLength` holds the limit. Its default is
 `1h0m0s`. It takes 5 minutes to 12 hours, as a Go duration in whole seconds.
 `GET /api/dustpan/v1/settings` shows its effective value and the layer that
-gave it. A change to a longer limit needs a fresh sign-in. A value that the
-server cannot read gives the default of 1 hour, never no limit.
+gave it. A change to a longer limit needs a fresh sign-in.
+
+When the server cannot read a valid value of the setting, it fails closed:
+
+- Each request of a break-glass session answers 401 until the server can
+  read the value again.
+- A break-glass sign-in answers 503 with the error code
+  `break-glass.limit-unavailable` and sets no session cookie.
+- Each failed read writes one ERROR log line with the error.
+- The first failed read of a 1-minute window writes one audit entry in the
+  scope of the installation with the action
+  `session:break-glass-limit-unread`, the object
+  `setting:session.breakGlassMaxLength`, the kind `security` and the outcome
+  `failure`. The server counts the later failed reads of the window, and the
+  next entry gives the count in its reason, for example
+  `...; 12 further failed reads in the last window were not recorded one by one`.
+  At shutdown the server writes the counts that no entry gives yet.
+
+The server never uses the default of 1 hour in place of a value that it
+cannot read. The sessions of other people do not read the setting, so they
+are not refused. To find the cause, read the setting with
+`GET /api/dustpan/v1/settings`.
 
 ## The alert after failed assertions
 

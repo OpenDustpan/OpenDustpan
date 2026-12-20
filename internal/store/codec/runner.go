@@ -13,7 +13,8 @@ import (
 
 // RunnerPoolRow is the column representation of a runner pool. NamespaceID is
 // the stable ID of the namespace, and NamespaceName its name now. LeaseMs and
-// Concurrency are 0 when the pool takes the default.
+// Concurrency are 0 when the pool takes the default. PodCheck holds the
+// effective pod check.
 type RunnerPoolRow struct {
 	ID            string
 	NamespaceID   string
@@ -25,6 +26,7 @@ type RunnerPoolRow struct {
 	Isolation     string
 	GitMode       string
 	GitHelper     string
+	PodCheck      string
 	CreatedAtMs   int64
 	UpdatedAtMs   int64
 }
@@ -151,7 +153,8 @@ func PoolToRow(p *runner.Pool) (RunnerPoolRow, error) {
 		ID: p.ID, NamespaceID: "", NamespaceName: p.Namespace.String(), Name: p.Name,
 		Purpose: string(p.Purpose), LeaseMs: p.Lease.Milliseconds(), Concurrency: int64(p.Concurrency),
 		Isolation: string(isolation), GitMode: string(mode), GitHelper: p.GitCredentials.Helper,
-		CreatedAtMs: RunnerMillis(p.CreatedAt), UpdatedAtMs: RunnerMillis(p.UpdatedAt),
+		PodCheck: string(p.EffectivePodCheck()), CreatedAtMs: RunnerMillis(p.CreatedAt),
+		UpdatedAtMs: RunnerMillis(p.UpdatedAt),
 	}, nil
 }
 
@@ -166,11 +169,21 @@ func PoolFromRow(r RunnerPoolRow) (runner.Pool, error) {
 		isolation = nil
 	}
 
+	// Defense in depth: the column has a check of its values, and the
+	// coordinator counts an unknown value as strict. This check stays so that
+	// a row of another version never reaches the API or a claim with a value
+	// that the server does not know. It does not rely on the column check.
+	podCheck := runner.PodCheck(r.PodCheck)
+	if !podCheck.Valid() {
+		return runner.Pool{}, fmt.Errorf("%w: pool %s has an unknown pod check", ErrCorruptRow, r.ID)
+	}
+
 	return runner.Pool{
 		ID: r.ID, Namespace: namespace.Name(r.NamespaceName), Name: r.Name, Purpose: runner.Purpose(r.Purpose),
 		Lease: time.Duration(r.LeaseMs) * time.Millisecond, Concurrency: int(r.Concurrency),
 		Isolation:      isolation,
 		GitCredentials: runner.GitCredentials{Mode: runner.GitCredentialMode(r.GitMode), Helper: r.GitHelper},
+		PodCheck:       podCheck,
 		CreatedAt:      RunnerTime(r.CreatedAtMs), UpdatedAt: RunnerTime(r.UpdatedAtMs),
 	}, nil
 }

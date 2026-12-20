@@ -1244,6 +1244,21 @@ var errPrincipalReadFailed = errors.New("select principal: the database is not a
 // cannot run.
 var errFloorCountFailed = errors.New("count working break-glass accounts: the database is not available")
 
+// signInReadFails is the failID that makes the read of the break-glass
+// sign-ins fail with a store error.
+const signInReadFails = "prn-sign-ins-unreadable"
+
+// LastBreakGlassSignIns fails with principal.ErrBreakGlassUnavailable when
+// failID is signInReadFails, as the store answers a read that cannot run.
+func (s readFailPrincipals) LastBreakGlassSignIns(ctx context.Context) (map[string]time.Time, error) {
+	if s.failID == signInReadFails {
+		return nil, fmt.Errorf("read the break-glass sign-ins: %w: %w",
+			principal.ErrBreakGlassUnavailable, errPrincipalReadFailed)
+	}
+
+	return s.Store.LastBreakGlassSignIns(ctx)
+}
+
 func (s readFailPrincipals) GetPrincipal(ctx context.Context, id string) (principal.Principal, error) {
 	if s.failID != "" && id == s.failID {
 		return principal.Principal{}, errPrincipalReadFailed
@@ -1278,8 +1293,8 @@ func TestBreakGlassRotateReadFailureReason(t *testing.T) {
 		entries:  func(st *sqlite.Store) auditStore { return st },
 		passkeys: nil, tweak: nil, links: noGitHostLinks,
 		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: nil, logger: nil,
-		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: id,
-		groupCountFails:  false,
+		noSignIn: "", getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: id,
+		groupCountFails: false, testPeriod: nil,
 		beforeTokenWrite: nil,
 	})
 	f.seedSessionAdmin(t, "admin")

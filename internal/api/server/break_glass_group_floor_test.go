@@ -463,8 +463,8 @@ func TestBreakGlassFloorGroupHostileCallers(t *testing.T) {
 			entries:  func(st *sqlite.Store) auditStore { return st },
 			passkeys: nil, tweak: nil, links: noGitHostLinks,
 			ports: accessPorts{collections: nil, settings: nil, authzSettings: nil},
-			now:   nil, logger: nil, noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil,
-			principalReadFails: "", groupCountFails: true,
+			now:   nil, logger: nil, noSignIn: "", getGrantErr: nil, afterRevoke: nil, tokenList: nil,
+			principalReadFails: "", groupCountFails: true, testPeriod: nil,
 			beforeTokenWrite: nil,
 		})
 		f.seed(t, "boss", access.RoleSiteAdministrator, identity.ServerObject())
@@ -519,9 +519,9 @@ func TestBreakGlassFloorGroupAuditFailure(t *testing.T) {
 				entries:  func(st *sqlite.Store) auditStore { return st },
 				passkeys: nil, tweak: nil, links: noGitHostLinks,
 				ports: accessPorts{collections: nil, settings: nil, authzSettings: nil},
-				now:   nil, logger: slog.New(slog.NewTextHandler(&logs, nil)), noSignIn: false,
+				now:   nil, logger: slog.New(slog.NewTextHandler(&logs, nil)), noSignIn: "",
 				getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
-				groupCountFails:  false,
+				groupCountFails: false, testPeriod: nil,
 				beforeTokenWrite: nil,
 			})
 			f.seed(t, "boss", access.RoleSiteAdministrator, identity.ServerObject())

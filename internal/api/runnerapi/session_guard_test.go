@@ -258,7 +258,8 @@ func (f fakeSweeps) Claim(ctx context.Context, req durable.ClaimRequest) (runner
 		Claim: op.Claim, Fence: namespace.Fence{Namespace: "acme", FailoverVersion: 1},
 		Work: runner.Work{
 			Operation: string(op.ID), Token: op.Claim.Token, ExpiresAt: op.Claim.ExpiresAt, Lease: req.Lease, Job: "",
-			Phase: 0, Sweep: "sweep-1", Image: "", ServiceAccount: "", Deadline: time.Minute, Grace: time.Minute,
+			Phase: 0, Sweep: "sweep-1", Image: "", ServiceAccount: "", UntrustedPreview: false, Deadline: time.Minute,
+			Grace: time.Minute,
 		},
 	}, nil
 }

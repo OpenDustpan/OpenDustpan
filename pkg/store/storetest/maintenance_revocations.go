@@ -500,7 +500,8 @@ func revMustJoinToken(t *testing.T, s RevocationStore, fence namespace.Fence) (r
 	entries := []audit.Entry{revEntryIn(fence.Namespace, "namespace:"+fence.Namespace.String(), revAt(3))}
 
 	pool, err := s.RunnerPools().CreatePool(ctx, runner.Pool{
-		ID: "", Namespace: fence.Namespace, Name: "prod", Purpose: runner.PurposeJobs, Lease: 0, Concurrency: 0,
+		PodCheck: "",
+		ID:       "", Namespace: fence.Namespace, Name: "prod", Purpose: runner.PurposeJobs, Lease: 0, Concurrency: 0,
 		Isolation: nil, GitCredentials: runner.GitCredentials{Mode: "", Helper: ""}, CreatedAt: revAt(3),
 		UpdatedAt: revAt(3),
 	}, fence, entries)
@@ -1044,7 +1045,12 @@ func revocationCases() []revocationCase {
 				e := revEntry("sign-in-provider:"+revProvider, revAt(10))
 				e.Action = "server:manage-sign-in"
 
-				return s.DisableProviderConfig(t.Context(), revProvider, 1, revAt(10), e)
+				return s.DisableProviderConfig(
+					t.Context(),
+					disableOf(revProvider, 1, revAt(10)),
+					e,
+					nil,
+				)
 			},
 			check: func(t *testing.T, s RevocationStore, _ revFixture) {
 				t.Helper()
@@ -1061,7 +1067,7 @@ func revocationCases() []revocationCase {
 				e := revEntry("sign-in-provider:"+revSpareProvider, revAt(10))
 				e.Action = "server:manage-sign-in"
 
-				return s.DeleteProviderConfig(t.Context(), revSpareProvider, e)
+				return s.DeleteProviderConfig(t.Context(), revSpareProvider, e, nil)
 			},
 			check: func(t *testing.T, s RevocationStore, _ revFixture) {
 				t.Helper()
@@ -1216,7 +1222,7 @@ func testGrantsRefused(t *testing.T, s RevocationStore) {
 				e := revEntry("sign-in-provider:"+revProvider, revAt(20))
 				e.Action = "server:manage-sign-in"
 
-				return s.UpdateProviderConfig(t.Context(), p, e)
+				return s.UpdateProviderConfig(t.Context(), p, e, nil)
 			},
 		},
 		{
@@ -1426,7 +1432,12 @@ func testRevocationsHostileInput(t *testing.T, s RevocationStore) {
 		{
 			name: "a provider that does not exist",
 			run: func() error {
-				return s.DisableProviderConfig(ctx, "none", 1, revAt(10), revEntry("sign-in-provider:none", revAt(10)))
+				return s.DisableProviderConfig(
+					ctx,
+					disableOf("none", 1, revAt(10)),
+					revEntry("sign-in-provider:none", revAt(10)),
+					nil,
+				)
 			},
 			want: session.ErrProviderNotFound,
 		},
@@ -1435,10 +1446,9 @@ func testRevocationsHostileInput(t *testing.T, s RevocationStore) {
 			run: func() error {
 				return s.DisableProviderConfig(
 					ctx,
-					revProvider,
-					7,
-					revAt(10),
+					disableOf(revProvider, 7, revAt(10)),
 					revEntry("sign-in-provider:x", revAt(10)),
+					nil,
 				)
 			},
 			want: session.ErrProviderChanged,
@@ -1640,7 +1650,8 @@ func revStayDisableProvider(t *testing.T, s RevocationStore, _ revFixture) {
 	t.Helper()
 
 	e := revEntry("sign-in-provider:"+revProvider, revAt(37))
-	if err := s.DisableProviderConfig(t.Context(), revProvider, 1, revAt(37), e); err != nil {
+	d := disableOf(revProvider, 1, revAt(37))
+	if err := s.DisableProviderConfig(t.Context(), d, e, nil); err != nil {
 		t.Fatalf("disable the provider in maintenance mode: %v", err)
 	}
 }
@@ -1649,7 +1660,7 @@ func revStayDeleteProvider(t *testing.T, s RevocationStore, _ revFixture) {
 	t.Helper()
 
 	e := revEntry("sign-in-provider:"+revSpareProvider, revAt(38))
-	if err := s.DeleteProviderConfig(t.Context(), revSpareProvider, e); err != nil {
+	if err := s.DeleteProviderConfig(t.Context(), revSpareProvider, e, nil); err != nil {
 		t.Fatalf("delete the provider in maintenance mode: %v", err)
 	}
 
@@ -1988,7 +1999,7 @@ func testRefusedProviderDeleteJournalsNothing(t *testing.T, s RevocationStore) {
 		e := revEntry("sign-in-provider:"+tc.id, revAt(50))
 		e.Action = "server:manage-sign-in"
 
-		if err := s.DeleteProviderConfig(t.Context(), tc.id, e); !errors.Is(err, tc.want) {
+		if err := s.DeleteProviderConfig(t.Context(), tc.id, e, nil); !errors.Is(err, tc.want) {
 			t.Fatalf("%s: delete err = %v, want %v", tc.name, err, tc.want)
 		}
 

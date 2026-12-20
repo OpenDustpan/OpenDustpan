@@ -3,17 +3,20 @@ package dustpan
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/authgate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
+	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/removalalertsvc"
 	"opendustpan.org/opendustpan/internal/store/groupclaims"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/localuser"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/localuser/argon2id"
 	"opendustpan.org/opendustpan/pkg/localuser/blocklist"
 	"opendustpan.org/opendustpan/pkg/notify"
@@ -44,8 +47,8 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 
 	settingsSvc := newSettingService(cfg, cfg.namespaceStore)
 
-	if deps.signIn != nil && settingsSvc != nil {
-		deps.signIn.Sessions.SetBreakGlassLimit(breakGlassLimitOf(settingsSvc))
+	if setErr := wireBreakGlassLimit(cfg, deps, settingsSvc, serverAudit); setErr != nil {
+		return none, setErr
 	}
 
 	localUsers, err := newLocalUserService(cfg, principals, settingsSvc, deps.signIn)
@@ -90,6 +93,30 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 		audit: serverAudit, settings: settingsSvc, localUsers: localUsers.service,
 		passkeys: passkeys.service,
 	}, nil
+}
+
+// wireBreakGlassLimit gives the sessions of the sign-in the reader of the
+// break-glass session limit and the recorder of a failed read. Without the
+// sign-in or the settings service it sets nothing, and the default applies.
+func wireBreakGlassLimit(
+	cfg *settings, deps installationDeps, settingsSvc *setting.Service, serverAudit audit.ServerStore,
+) error {
+	if deps.signIn == nil || settingsSvc == nil {
+		return nil
+	}
+
+	var onAuditFailure func()
+	if deps.observed != nil {
+		onAuditFailure = deps.observed.IncAuditAppendFailure
+	}
+
+	failed := breakGlassLimitFailedOf(serverAudit, cfg.breakGlassLimitLimiter, cfg.logger, cfg.now, onAuditFailure)
+
+	if err := deps.signIn.Sessions.SetBreakGlassLimit(breakGlassLimitOf(settingsSvc), failed); err != nil {
+		return fmt.Errorf("break-glass session limit: %w", err)
+	}
+
+	return nil
 }
 
 // wireSignIn builds the removal alert service and the sign-in service over
@@ -142,6 +169,13 @@ func removalAlertServiceOf(
 	outbox, outboxOK := cfg.sinks.store.(notify.Outbox)
 
 	if !logOK || !membersOK || !outboxOK {
+		// The removal alert is off for a store that cannot keep its records.
+		// The warning line is the record of that choice: a store of the SDK
+		// may leave these ports out, and the built-in stores implement them.
+		cfg.logger.Warn("removal alert: off, the store does not keep its records",
+			slog.Bool("removal_log", logOK), slog.Bool("member_count", membersOK),
+			slog.Bool("notification_outbox", outboxOK))
+
 		return none, nil
 	}
 
@@ -156,9 +190,148 @@ func removalAlertServiceOf(
 	return removalAlertWiring{service: svc}, nil
 }
 
+// breakGlassLimitReason is the reason of the audit entry of a failed read of
+// the limit of a break-glass session. It is fixed text: the error of the read
+// goes to the log line only, because it can hold text of the store.
+const breakGlassLimitReason = "the break-glass session limit could not be read; " +
+	"break-glass sessions are refused until it can be read"
+
+// breakGlassLimitKey is the key of the failed reads of the limit of a
+// break-glass session in their limiter. A failed read is a fault of the
+// installation, not of one caller, so all failed reads share one key.
+func breakGlassLimitKey() denylimit.Key {
+	return denylimit.Key{
+		Principal: history.ServerSubject, Action: session.ActionBreakGlassLimitUnread,
+		Kind: "setting:" + session.SettingBreakGlassMaxLength, Scope: string(audit.ServerScope),
+	}
+}
+
+// breakGlassLimitAudit writes the audit entries of the failed reads of the
+// limit of a break-glass session through a denial limiter: each request of a
+// break-glass session reads the limit again, so a caller can repeat the
+// refusal. The first failed read of a window writes the entry. The limiter
+// counts each later failed read of the window, and the next entry carries the
+// count, so no failed read leaves the count.
+type breakGlassLimitAudit struct {
+	entries        audit.ServerStore
+	limiter        *denylimit.Limiter
+	logger         *slog.Logger
+	now            func() time.Time
+	onAuditFailure func()
+}
+
+// breakGlassLimitFailedOf returns the recorder of a failed read of the limit
+// of a break-glass session: one ERROR log line with the error for each failed
+// read, and an audit entry of the kind security with the outcome failure in
+// the scope of the installation, within the bound of limiter. A failed append
+// writes a second ERROR line, counts in onAuditFailure and gives the write
+// back to the limiter: the refusal of the session does not wait for the
+// record.
+func breakGlassLimitFailedOf(
+	entries audit.ServerStore, limiter *denylimit.Limiter, logger *slog.Logger, now func() time.Time,
+	onAuditFailure func(),
+) func(ctx context.Context, err error) {
+	a := breakGlassLimitAudit{
+		entries: entries, limiter: limiter, logger: logger, now: now, onAuditFailure: onAuditFailure,
+	}
+
+	return a.record
+}
+
+// record writes the records of one failed read.
+func (a breakGlassLimitAudit) record(ctx context.Context, err error) {
+	a.logger.ErrorContext(ctx, "break-glass session limit: read failed, the session is refused",
+		slog.String("setting", session.SettingBreakGlassMaxLength), slog.String("error", err.Error()))
+
+	// The record must survive a canceled request: it explains a refusal.
+	ctx = context.WithoutCancel(ctx)
+	key := breakGlassLimitKey()
+	decision := a.limiter.Allow(key)
+
+	a.writePendings(ctx, decision.Flush)
+
+	if !decision.Write {
+		return
+	}
+
+	entry := breakGlassLimitEntry(a.now().UTC(), audit.ChannelFrom(ctx), decision.Suppressed)
+	if !a.append(ctx, entry) {
+		a.limiter.Release(key, decision)
+	}
+}
+
+// flush writes the counts that the limiter still holds. The server calls it
+// once at shutdown.
+func (a breakGlassLimitAudit) flush(ctx context.Context) {
+	a.writePendings(ctx, a.limiter.Drain())
+}
+
+// writePendings writes one entry for each count of pendings with the key of
+// the failed reads. A count that fails to append goes back to the limiter.
+//
+// Defense in depth: the limiter holds only the key of the failed reads. This
+// check stays so that a count of another key never gets the label of this
+// entry; it does not rely on the limiter.
+func (a breakGlassLimitAudit) writePendings(ctx context.Context, pendings []denylimit.Pending) {
+	var failed []denylimit.Pending
+
+	for _, p := range pendings {
+		if p.Overflow || p.Key != breakGlassLimitKey() || p.Suppressed <= 0 {
+			continue
+		}
+
+		if !a.append(ctx, breakGlassLimitEntry(a.now().UTC(), audit.ChannelFrom(ctx), p.Suppressed)) {
+			failed = append(failed, p)
+		}
+	}
+
+	if len(failed) > 0 {
+		a.limiter.Hold(failed)
+	}
+}
+
+// append writes e and reports whether the store kept it. A failed append
+// writes an ERROR line and counts in onAuditFailure.
+func (a breakGlassLimitAudit) append(ctx context.Context, e audit.Entry) bool {
+	if _, err := a.entries.AppendServer(ctx, e); err != nil {
+		a.logger.ErrorContext(ctx, "break-glass session limit: the audit entry of the failed read was not written",
+			slog.String("error", err.Error()))
+
+		if a.onAuditFailure != nil {
+			a.onAuditFailure()
+		}
+
+		return false
+	}
+
+	return true
+}
+
+// breakGlassLimitEntry returns the audit entry of a failed read of the limit
+// of a break-glass session at the time at. further is the count of the other
+// failed reads that the entry stands for, which the limiter did not record
+// one by one.
+func breakGlassLimitEntry(at time.Time, channel audit.Channel, further int) audit.Entry {
+	reason := breakGlassLimitReason
+	if further > 0 {
+		reason = fmt.Sprintf("%s; %d further failed reads in the last window were not recorded one by one",
+			reason, further)
+	}
+
+	return audit.Entry{
+		At: at, Namespace: audit.ServerScope, Subject: history.ServerSubject, IDPSubject: "", TokenID: "",
+		Action: session.ActionBreakGlassLimitUnread, Object: "setting:" + session.SettingBreakGlassMaxLength,
+		Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "",
+		Channel: channel, Kind: audit.KindSecurity, Outcome: audit.OutcomeFailure, RequestID: "", ObjectID: "",
+		PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: "", JobID: "",
+		Reason: reason, Origin: nil,
+	}
+}
+
 // breakGlassLimitOf returns the reader of the limit of a break-glass session
 // from the settings service: the effective value of the setting, whatever
-// layer holds it. A reader that fails makes the sessions use the default.
+// layer holds it. A reader that fails makes the sessions refuse each
+// break-glass session until the read works again.
 func breakGlassLimitOf(settingsSvc *setting.Service) session.BreakGlassLimit {
 	return func(ctx context.Context) (time.Duration, error) {
 		item, err := settingsSvc.Effective(ctx, setting.InstallationScope(), session.SettingBreakGlassMaxLength)
@@ -170,10 +343,25 @@ func breakGlassLimitOf(settingsSvc *setting.Service) session.BreakGlassLimit {
 	}
 }
 
+// breakGlassTestPeriodOf returns the reader of the break-glass test period
+// from the settings service: the effective value of the setting, whatever
+// layer holds it. A reader that fails makes the read of the period fail.
+func breakGlassTestPeriodOf(settingsSvc *setting.Service) func(context.Context) (time.Duration, error) {
+	return func(ctx context.Context) (time.Duration, error) {
+		item, err := settingsSvc.Effective(ctx, setting.InstallationScope(), principal.SettingBreakGlassTestPeriod)
+		if err != nil {
+			return 0, fmt.Errorf("read the break-glass test period: %w", err)
+		}
+
+		return principal.ParseBreakGlassTestPeriod(item.Value)
+	}
+}
+
 // removalAlertLimitsOf returns the reader of the removal alert limits from
 // the settings service: the effective value of each setting, whatever layer
-// holds it. A reader that fails makes the service use the default limits. A
-// nil settings service gives a nil reader, and the defaults apply.
+// holds it. A reader that fails makes the service store no removal and write
+// the record of the failed read. A nil settings service gives a nil reader,
+// and the defaults apply: then no setting exists to read.
 func removalAlertLimitsOf(settingsSvc *setting.Service) removalalertsvc.Limits {
 	if settingsSvc == nil {
 		return nil
@@ -258,7 +446,7 @@ func newLocalUserService(
 		subjects = found
 	}
 
-	budget, err := argon2id.NewBudget(localuser.DefaultHashMemoryBudgetKiB)
+	budget, err := argon2id.NewBudget(cfg.passwordHashBudgetKiB)
 	if err != nil {
 		return none, fmt.Errorf("password hash budget: %w", err)
 	}
@@ -283,14 +471,14 @@ func newLocalUserService(
 		Principals: principals,
 		// Without a console sign-in the server has no session origin: the
 		// policy shows the cause.
-		NoPublicURL: signIn == nil,
-		Hasher:      hasher,
-		Blocklist:   blocklist.Embedded(),
-		Audit:       entries,
-		Locks:       locks,
-		Keys:        keys,
-		Settings:    settingsPort,
-		SSO:         identityProviders(cfg, signIn), Reach: reach, Subjects: subjects,
+		ConsoleSignIn: consoleSignInOf(cfg, signIn),
+		Hasher:        hasher,
+		Blocklist:     blocklist.Embedded(),
+		Audit:         entries,
+		Locks:         locks,
+		Keys:          keys,
+		Settings:      settingsPort,
+		SSO:           identityProviders(cfg, signIn), Reach: reach, Subjects: subjects,
 		Kind: cfg.installationKind,
 		Now:  cfg.now,
 		Log:  cfg.logger,
@@ -374,4 +562,25 @@ func coverCheckOf(grants *access.Service) groupclaims.CoverCheck {
 	}
 
 	return grants.GroupReachCheck
+}
+
+// consoleSignInOf returns the condition of the console sign-in of cfg for the
+// local-user service. A sign-in that exists with a condition that is not on,
+// or a condition that is on with no sign-in, gives the cause of a missing
+// public URL: the password sign-in stays off.
+func consoleSignInOf(cfg *settings, signIn *serverapi.SignIn) consolesignin.Condition {
+	c := cfg.consoleSignIn
+
+	// Defense in depth: newConsoleSignIn sets the condition from the same
+	// checks that build signIn. This check stays so that a change to one of
+	// them never turns the password sign-in on with no console sign-in.
+	if signIn != nil && c.On() {
+		return c
+	}
+
+	if signIn == nil && c.Off() {
+		return c
+	}
+
+	return consolesignin.NoPublicURL
 }

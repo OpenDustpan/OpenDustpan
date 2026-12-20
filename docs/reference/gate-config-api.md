@@ -247,6 +247,7 @@ names both.
 | `onError` | `fail` or `skip`. An empty value means `fail`. |
 | `final` | `true` stops a narrower scope from shadowing the gate or passing it with a break-glass |
 | `reason` | A request only. The reason of a change that makes a final gate weaker. At most 1 KiB, in one line. |
+| `acceptHeldLocks` | A request only. `true` saves a gate at `state.write` while tools hold locks on stacks or workspaces in its scope. See [Held locks](#held-locks). |
 
 An answer also holds `id`, `version`, and `checkedWith`: the `engine` and the
 `schema` that the gate passed when the server saved it. An answer shows the
@@ -300,6 +301,35 @@ A gate with the outcome `approval:<rule ID>` needs the approval rule at its scop
 or at a wider scope. The server refuses the delete of an approval rule that a
 stored gate names.
 
+### Held locks
+
+A gate at `state.write` runs when a tool takes a lock. A lock that a tool holds
+now was taken under the gates of that time. A new gate does not change it: the
+holder can write state under the lock until it ends. The new gate applies at
+the next lock.
+
+So the save of a gate at `state.write` checks the tool locks that are held on
+the stacks and workspaces in its scope. When a lock is held, the save answers
+409 with the code `gate.held-locks` and stores nothing. The field `heldLocks` of
+the answer lists each lock: the unit (`unitID`, `tool`, `namespace`, `name`),
+the `holder` and the time `since`. Repeat the save with `"acceptHeldLocks": true`
+to save the gate. The audit entry of the save names each held lock. A manual
+lock does not count: it does not pass the gates.
+
+```json
+{
+  "message": "1 lock is held on units in the scope of the gate. A held lock is not changed by the gate. Send acceptHeldLocks true to save the gate",
+  "code": 409,
+  "errorCode": "gate.held-locks",
+  "heldLocks": [
+    {"unitID": "ws-...", "tool": "opentofu", "namespace": "acme", "name": "net", "holder": "alice", "since": "2026-12-18T09:00:00Z"}
+  ]
+}
+```
+
+A gate at another decision point does not meet a held lock, so its save checks
+no lock.
+
 ## The access limit document
 
 | Field | Content |
@@ -351,7 +381,9 @@ Each answer holds the field `errorCode`.
 | 404 | `gate.not-found` | The object does not exist at the scope, or another scope holds it | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"` |
 | 404 | `unit.not-found` | A `PUT` names a stack or a workspace that does not exist now, or a deleted one | Make the stack or the workspace first, then repeat the call |
 | 409 | `gate.version-conflict` | The stored version is not the version of `If-Match` | Read the version with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-default"`, then repeat the change with `If-Match` |
+| 409 | `gate.held-locks` | A gate at `state.write`, and tools hold locks on stacks or workspaces in its scope. The answer lists each lock. The server stores nothing. | Repeat the call with `"acceptHeldLocks": true` in the body (see [Held locks](#held-locks)) |
 | 409 | `gate.final` | A final gate forbids the change, or the change needs a reason. For an approval rule: a wider scope holds a rule with the same ID. | List the rules of the wider scope with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/approval-rules"`, then choose another ID |
 | 422 | `gate.invalid` | A field is not valid, an ID is not valid, or the engine refuses the policy. The message names the first problem. | Fix the field that the message names, then repeat the call |
 | 422 | `gate.limit` | A condition, an `unless` clause or a policy is over 4 KiB, or the scope holds the most objects of the kind. For approval rules the most is 64. | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"`, then delete an object that you do not need |
-| 503 | `gate.unavailable` | The server has no policy engine, or the engine does not answer. The server stores nothing. | Check the server with `curl "$SERVER/health/ready"`, then repeat the call |
+| 403 | `gate.limit-group-reach` | An access limit names a group, and the caller may not manage groups with `server:manage-groups`. The server stores nothing. | Ask a holder of `server:manage-groups` to save the limit |
+| 503 | `gate.unavailable` | The server has no policy engine, or the engine does not answer. For a gate at `state.write`: the server cannot read the held locks. For an access limit that names a group: the server cannot decide if the caller may manage groups. The server stores nothing. | Check the server with `curl "$SERVER/health/ready"`, then repeat the call |

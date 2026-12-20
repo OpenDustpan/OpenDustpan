@@ -39,6 +39,20 @@ func TestProfileConformance(t *testing.T) {
 
 				return n
 			},
+			RenameTag: func(t *testing.T, id profile.ID, from, to string) {
+				t.Helper()
+
+				err := s.ExecForTest(
+					t.Context(),
+					"UPDATE profile_tags SET name = $1 WHERE profile_id = $2 AND name = $3",
+					to,
+					string(id),
+					from,
+				)
+				if err != nil {
+					t.Fatalf("rename the stored tag %s: %v", from, err)
+				}
+			},
 		}
 	})
 }

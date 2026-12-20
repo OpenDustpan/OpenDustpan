@@ -258,6 +258,7 @@ func testNow() time.Time {
 
 func work(lease time.Duration) protocol.Work {
 	return protocol.Work{
+		PodCheck:  "",
 		Operation: testOp, Token: 1, ExpiresAt: testNow().Add(lease), Lease: protocol.FromStd(lease),
 		Job: "job-1", Phase: 1, Sweep: "", Image: "", ServiceAccount: "",
 		Deadline: protocol.FromStd(time.Hour), Grace: protocol.FromStd(time.Minute),

@@ -60,6 +60,7 @@ var settingFields = map[string]string{ //nolint:gochecknoglobals // A fixed decl
 	"ldap-allowed-ranges":             "ldapProviders",
 	"ldap-no-auto-create":             "ldapProviders",
 	"blob-cache-bytes":                "blobCacheBytes",
+	"password-hash-memory-budget-kib": "passwordHashBudgetKiB",
 	"max-checkpoint-bytes":            "maxCheckpointBytes",
 	"checkpoint-delta-cutoff":         "checkpointDeltaCutoff",
 	"disable-pulumi-journaling":       "disablePulumiJournaling",
@@ -104,7 +105,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"newServerExtras":       "api",
 		"newSignIn":             "api",
 		"newTrustRuleService":   "api",
-		"storedSignInReady":     "api",
+		"signInCondition":       "api",
 	},
 	"issuerBaseURL": {"checkSettings": "api", "newIssuerService": "api"},
 	"proxies":       {"routes": "all"},
@@ -125,26 +126,37 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	},
 	"oidcProviders": {
 		"bindingOf":             "api",
-		"hasStaticSignIn":       "api",
+		"signInCondition":       "api",
 		"identityProviders":     "api",
 		"newProviderAdmin":      "api",
 		"staticSignInProviders": "api",
+		// The rule of a sign-in path applies to the changes of the API, to
+		// the restore of the installation API and to the start of a process
+		// with the api component.
+		"signInPathOf": "api",
 	},
 	"ldapProviders": {
 		"bindingOf":         "api",
-		"hasStaticSignIn":   "api",
+		"signInCondition":   "api",
 		"identityProviders": "api",
 		"ldapIDs":           "api",
 		"newProviderAdmin":  "api",
 		"passwordProviders": "api",
+		// The rule of a sign-in path applies to the changes of the API, to
+		// the restore of the installation API and to the start of a process
+		// with the api component.
+		"signInPathOf": "api",
 	},
 	// The cache wraps the blob store that the purge of deleted objects also uses.
-	"blobCacheBytes":              {"wrapBlobCache": "all"},
-	"maxCheckpointBytes":          {"journalWriter": "api", "newUpdateService": "api"},
-	"checkpointDeltaCutoff":       {"newPulumiHandler": "api"},
-	"disablePulumiJournaling":     {"newPulumiHandler": "api"},
-	"maxSecretBatchBytes":         {"newServices": "api"},
-	"maxStateBytes":               {"newTFEHandler": "api", "newWorkspaceService": "api"},
+	"blobCacheBytes":          {"wrapBlobCache": "all"},
+	"maxCheckpointBytes":      {"journalWriter": "api", "newUpdateService": "api"},
+	"checkpointDeltaCutoff":   {"newPulumiHandler": "api"},
+	"disablePulumiJournaling": {"newPulumiHandler": "api"},
+	"maxSecretBatchBytes":     {"newServices": "api"},
+	// The settings resource of the api component shows the bound of one state
+	// version as the bound of the read of the state facts.
+	"maxStateBytes":               {"newTFEHandler": "api", "newWorkspaceService": "api", "settingDeclarations": "api"},
+	"passwordHashBudgetKiB":       {"newLocalUserService": "api"},
 	"maxBodyBytesInFlight":        {"newAdapters": "api", "newPulumiHandler": "api"},
 	"maxPluginSpools":             {"newRegistryService": "api"},
 	"maxPluginSpoolsPerPrincipal": {"newRegistryService": "api"},
@@ -169,9 +181,17 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// subscription service of the api component and the dispatcher of the
 	// worker component both read the units of a filter.
 	"sinks": {
-		"allHandlers": "api", "mountAPI": "api", "newSinksHandler": "api",
-		"newNotifyDispatcher": "worker", "newNotifyWorker": "worker", "newSubscriptionService": "api",
-		"removalAlertServiceOf": "api", "resolveFilterObjects": "all", "sinkSenders": "api",
+		"allHandlers":            "api",
+		"mountAPI":               "api",
+		"newSinksHandler":        "api",
+		"newNotifyDispatcher":    "worker",
+		"newNotifyWorker":        "worker",
+		"newSubscriptionService": "api",
+		"newProfileAPIs":         "api",
+		"removalAlertServiceOf":  "api",
+		"sinkSenders":            "api",
+		"lockWatchOf":            "worker",
+		"resolveFilterObjects":   "all",
 		"configureTokenWarnings": "worker",
 	},
 }

@@ -89,6 +89,47 @@
         ],
         "type": "object"
       },
+      "AccessGrantOutOfPurposeError": {
+        "description": "The error answer with the code access.grant-out-of-purpose.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/AccessGrantOutOfPurposeErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "access.grant-out-of-purpose"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "AccessGrantOutOfPurposeErrorArgs": {
+        "description": "The arguments of the text of the error with the code access.grant-out-of-purpose.",
+        "properties": {
+          "purpose": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "purpose"
+        ],
+        "type": "object"
+      },
       "AccessLimit": {
         "properties": {
           "id": {
@@ -1041,6 +1082,12 @@
           "id": {
             "type": "string"
           },
+          "lastTestAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "passkeys": {
             "items": {
               "$ref": "#/components/schemas/Passkey"
@@ -1048,6 +1095,12 @@
             "type": "array"
           },
           "subject": {
+            "type": "string"
+          },
+          "testDue": {
+            "type": "boolean"
+          },
+          "testDueAt": {
             "type": "string"
           }
         },
@@ -1057,8 +1110,11 @@
           "displayName",
           "enabled",
           "id",
+          "lastTestAt",
           "passkeys",
-          "subject"
+          "subject",
+          "testDue",
+          "testDueAt"
         ],
         "type": "object"
       },
@@ -1085,6 +1141,12 @@
           },
           "errorCode": {
             "type": "string"
+          },
+          "heldLocks": {
+            "items": {
+              "$ref": "#/components/schemas/HeldLock"
+            },
+            "type": "array"
           },
           "message": {
             "type": "string"
@@ -1324,6 +1386,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "consoleSignIn": {
+            "$ref": "#/components/schemas/ConsoleSignInBody"
+          },
           "installationKind": {
             "type": "string"
           },
@@ -1333,6 +1398,169 @@
         },
         "required": [
           "apiVersion"
+        ],
+        "type": "object"
+      },
+      "ChangeOrder": {
+        "properties": {
+          "authors": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeOrderActor"
+            },
+            "type": "array"
+          },
+          "closure": {
+            "$ref": "#/components/schemas/ChangeOrderClosure"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "creator": {
+            "$ref": "#/components/schemas/ChangeOrderActor"
+          },
+          "description": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "idleTimeoutSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/ChangeOrderRevision"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChangeOrderState"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "authors",
+          "createdAt",
+          "creator",
+          "description",
+          "expiresAt",
+          "id",
+          "idleTimeoutSeconds",
+          "namespace",
+          "revision",
+          "state",
+          "title",
+          "updatedAt",
+          "version"
+        ],
+        "type": "object"
+      },
+      "ChangeOrderActor": {
+        "properties": {
+          "principalID": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "principalID",
+          "subject"
+        ],
+        "type": "object"
+      },
+      "ChangeOrderClosure": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "by": {
+            "$ref": "#/components/schemas/ChangeOrderActor"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "by",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "ChangeOrderRevision": {
+        "properties": {
+          "number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "units": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeOrderUnit"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "number",
+          "units"
+        ],
+        "type": "object"
+      },
+      "ChangeOrderState": {
+        "enum": [
+          "planning",
+          "plan-failed",
+          "in-review",
+          "approved",
+          "applying",
+          "partially-applied",
+          "applied",
+          "closed",
+          "expired"
+        ],
+        "type": "string"
+      },
+      "ChangeOrderUnit": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "unitID": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "tool",
+          "unitID"
         ],
         "type": "object"
       },
@@ -1371,6 +1599,22 @@
           "complete",
           "expiryCount",
           "id"
+        ],
+        "type": "object"
+      },
+      "CloseChangeOrderRequest": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "reason",
+          "version"
         ],
         "type": "object"
       },
@@ -1431,6 +1675,21 @@
         "required": [
           "planBinding",
           "verdict"
+        ],
+        "type": "object"
+      },
+      "ConsoleSignInBody": {
+        "properties": {
+          "condition": {
+            "type": "string"
+          },
+          "configured": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "condition",
+          "configured"
         ],
         "type": "object"
       },
@@ -1771,6 +2030,27 @@
         ],
         "type": "object"
       },
+      "CreateChangeOrderRequest": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "units": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "title",
+          "units"
+        ],
+        "type": "object"
+      },
       "CreateCollectionRequest": {
         "properties": {
           "name": {
@@ -2038,6 +2318,9 @@
           "name": {
             "type": "string"
           },
+          "podCheck": {
+            "type": "string"
+          },
           "purpose": {
             "type": "string"
           }
@@ -2048,6 +2331,7 @@
           "isolation",
           "lease",
           "name",
+          "podCheck",
           "purpose"
         ],
         "type": "object"
@@ -2957,6 +3241,7 @@
         "discriminator": {
           "mapping": {
             "access.collection-unit-cap": "#/components/schemas/AccessCollectionUnitCapError",
+            "access.grant-out-of-purpose": "#/components/schemas/AccessGrantOutOfPurposeError",
             "backup.already-running": "#/components/schemas/BackupAlreadyRunningError",
             "backup.corrupt": "#/components/schemas/BackupCorruptError",
             "backup.registry-files-too-large": "#/components/schemas/BackupRegistryFilesTooLargeError",
@@ -2995,6 +3280,9 @@
         "oneOf": [
           {
             "$ref": "#/components/schemas/AccessCollectionUnitCapError"
+          },
+          {
+            "$ref": "#/components/schemas/AccessGrantOutOfPurposeError"
           },
           {
             "$ref": "#/components/schemas/BackupAlreadyRunningError"
@@ -3101,6 +3389,7 @@
         "enum": [
           "access.collection-unit-cap",
           "access.denied",
+          "access.grant-out-of-purpose",
           "access.ip-not-allowed",
           "access.last-site-administrator",
           "access.no-action",
@@ -3123,8 +3412,19 @@
           "backup.registry-files-too-large",
           "backup.still-running",
           "backup.too-many-unverified",
+          "break-glass.limit-unavailable",
           "break-glass.not-found",
           "break-glass.self-review",
+          "changeorder.agent-denied",
+          "changeorder.applying",
+          "changeorder.conflict",
+          "changeorder.finished",
+          "changeorder.invalid",
+          "changeorder.limit",
+          "changeorder.not-author",
+          "changeorder.not-found",
+          "changeorder.reason-required",
+          "changeorder.transition",
           "claim.ended",
           "collection.already-exists",
           "collection.changed",
@@ -3153,6 +3453,7 @@
           "gate.approvers-user-missing",
           "gate.denied",
           "gate.final",
+          "gate.held-locks",
           "gate.invalid",
           "gate.limit",
           "gate.limit-group-reach",
@@ -3229,11 +3530,14 @@
           "local-user.outside-reach",
           "local-user.own-account",
           "local-user.password-sign-in-off",
+          "local-user.public-url-not-usable",
           "local-user.public-url-required",
           "local-user.reason-required",
           "local-user.second-factor-required",
           "local-user.session-ended",
           "local-user.sign-in-failed",
+          "local-user.store-keeps-no-providers",
+          "local-user.store-keeps-no-sessions",
           "local-user.unavailable",
           "lock.already-locked",
           "lock.bulk-size",
@@ -3318,6 +3622,7 @@
           "principal.break-glass-notice-unavailable",
           "principal.break-glass-password",
           "principal.disabled",
+          "principal.housekeeping",
           "principal.invalid",
           "principal.managed-by-directory",
           "principal.no-working-break-glass",
@@ -3738,6 +4043,9 @@
       },
       "Gate": {
         "properties": {
+          "acceptHeldLocks": {
+            "type": "boolean"
+          },
           "checkedWith": {
             "$ref": "#/components/schemas/GateCheckedWith"
           },
@@ -4247,6 +4555,37 @@
           "id",
           "kind",
           "login"
+        ],
+        "type": "object"
+      },
+      "HeldLock": {
+        "properties": {
+          "holder": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "since": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "unitID": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "holder",
+          "name",
+          "namespace",
+          "since",
+          "tool",
+          "unitID"
         ],
         "type": "object"
       },
@@ -5156,6 +5495,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "testPeriod": {
+            "type": "string"
+          },
           "working": {
             "format": "int64",
             "type": "integer"
@@ -5165,7 +5507,31 @@
           "accounts",
           "floor",
           "missing",
+          "testPeriod",
           "working"
+        ],
+        "type": "object"
+      },
+      "ListChangeOrdersResponse": {
+        "properties": {
+          "changeOrders": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeOrder"
+            },
+            "type": "array"
+          },
+          "leftOut": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "nextPageToken": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "changeOrders",
+          "leftOut",
+          "nextPageToken"
         ],
         "type": "object"
       },
@@ -5511,6 +5877,20 @@
         },
         "required": [
           "revisions"
+        ],
+        "type": "object"
+      },
+      "ListProfileTagsResponse": {
+        "properties": {
+          "tags": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileTag"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tags"
         ],
         "type": "object"
       },
@@ -7404,6 +7784,29 @@
         ],
         "type": "object"
       },
+      "ProfileTag": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "updatedBy": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "revision",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
       "ProviderRelease": {
         "properties": {
           "corruptFiles": {
@@ -7682,6 +8085,21 @@
         },
         "required": [
           "namespace"
+        ],
+        "type": "object"
+      },
+      "PutProfileTagRequest": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision"
         ],
         "type": "object"
       },
@@ -8710,6 +9128,9 @@
           "namespace": {
             "type": "string"
           },
+          "podCheck": {
+            "type": "string"
+          },
           "purpose": {
             "type": "string"
           },
@@ -8730,6 +9151,7 @@
           "lease",
           "name",
           "namespace",
+          "podCheck",
           "purpose",
           "readOnly",
           "updatedAt"
@@ -12123,6 +12545,12 @@
               "null"
             ]
           },
+          "podCheck": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "purpose": {
             "type": [
               "string",
@@ -12136,6 +12564,7 @@
           "isolation",
           "lease",
           "name",
+          "podCheck",
           "purpose"
         ],
         "type": "object"
@@ -16312,6 +16741,318 @@
         ]
       }
     },
+    "/api/dustpan/v1/namespaces/{namespace}/change-orders": {
+      "get": {
+        "operationId": "listChangeOrders",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Keeps the change orders with an author of this principal ID.",
+            "in": "query",
+            "name": "author",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The largest number of change orders on the page, 1 to 100.",
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The nextPageToken of the page before, for the same namespace.",
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Keeps the change orders in this state. One of the states must match.",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "description": "Keeps the change orders that hold the unit with this unit ID.",
+            "in": "query",
+            "name": "unit",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListChangeOrdersResponse"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "change-orders"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "changeorder:read",
+            "object": "unit"
+          }
+        ]
+      },
+      "post": {
+        "operationId": "createChangeOrder",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateChangeOrderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeOrder"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "change-orders"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "changeorder:read",
+            "object": "unit"
+          },
+          {
+            "action": "changeorder:author",
+            "object": "unit"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/change-orders/{id}": {
+      "get": {
+        "operationId": "getChangeOrder",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeOrder"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "change-orders"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "changeorder:read",
+            "object": "unit"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/change-orders/{id}/close": {
+      "post": {
+        "operationId": "closeChangeOrder",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloseChangeOrderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeOrder"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "change-orders"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "changeorder:read",
+            "object": "unit"
+          },
+          {
+            "action": "changeorder:author",
+            "object": "unit"
+          }
+        ]
+      }
+    },
     "/api/dustpan/v1/namespaces/{namespace}/collections": {
       "get": {
         "operationId": "listCollections",
@@ -19764,6 +20505,14 @@
             "object": "unit"
           },
           {
+            "action": "unit:run-apply",
+            "object": "unit"
+          },
+          {
+            "action": "unit:run-destroy",
+            "object": "unit"
+          },
+          {
             "action": "namespace:break-freeze",
             "object": "namespace"
           }
@@ -21476,6 +22225,265 @@
         "x-dustpan-actions": [
           {
             "action": "profile:read",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/profiles/{profile}/tags": {
+      "get": {
+        "operationId": "listProfileTags",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListProfileTagsResponse"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "profiles"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "profile:read",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/profiles/{profile}/tags/{tag}": {
+      "delete": {
+        "operationId": "deleteProfileTag",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tag",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Why the tag is deleted. The audit record holds it.",
+            "in": "query",
+            "name": "reason",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "profiles"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "profile:write",
+            "object": "namespace"
+          }
+        ]
+      },
+      "get": {
+        "operationId": "getProfileTag",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tag",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileTag"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "profiles"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "profile:read",
+            "object": "namespace"
+          }
+        ]
+      },
+      "put": {
+        "operationId": "putProfileTag",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tag",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutProfileTagRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileTag"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "profiles"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "profile:write",
             "object": "namespace"
           }
         ]
@@ -23703,6 +24711,130 @@
         "x-dustpan-actions": [
           {
             "action": "namespace:manage-settings",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/settings/ip-allowlist": {
+      "get": {
+        "operationId": "getNamespaceIPAllowlist",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "settings"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read-settings",
+            "object": "namespace"
+          },
+          {
+            "action": "namespace:manage-ip-allowlist",
+            "object": "namespace"
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "updateNamespaceIPAllowlist",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatchRequired"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/merge-patch+json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "settings"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-settings",
+            "object": "namespace"
+          },
+          {
+            "action": "namespace:manage-ip-allowlist",
             "object": "namespace"
           }
         ]
@@ -28619,6 +29751,49 @@
         "x-dustpan-actions": []
       }
     },
+    "/api/dustpan/v1/plugin-downloads/{token}/{file}": {
+      "get": {
+        "operationId": "downloadSignedPluginArchive",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "file",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "security": [],
+        "tags": [
+          "registry"
+        ],
+        "x-dustpan-actions": []
+      }
+    },
     "/api/dustpan/v1/principals/{principal}/access-review": {
       "get": {
         "operationId": "listPrincipalAccessReview",
@@ -30039,6 +31214,9 @@
     },
     {
       "name": "capabilities"
+    },
+    {
+      "name": "change-orders"
     },
     {
       "name": "collections"

@@ -22,7 +22,7 @@ type ProfileSeeder interface {
 
 // profileTables returns the profile tables in backup.Tables.
 func profileTables() []string {
-	return []string{"profiles", "profile_revisions", "profile_references"}
+	return []string{"profiles", "profile_revisions", "profile_references", "profile_tags"}
 }
 
 // seededProfiles names what seedBackupProfiles wrote.
@@ -80,6 +80,17 @@ func seedBackupProfiles(t *testing.T, s BackupStore, acme namespace.Namespace) *
 		t.Fatalf("save profile %s: %v", seeded.kept, err)
 	}
 
+	// A tag names the first revision, so the round trip carries a tag that
+	// is not latest.
+	stable := profile.TagMove{
+		Namespace: acme.Name, Profile: keptID, Name: "stable", From: 0, To: 1, By: "alice", At: now(),
+	}
+
+	err = store.SetTag(ctx, stable, acme.Fence(), []audit.Entry{lifecycleEntry(acme.Name, "profile:write")})
+	if err != nil {
+		t.Fatalf("tag profile %s: %v", seeded.kept, err)
+	}
+
 	// The third revision reads nothing, so the delete of the read profile is
 	// not in use.
 	at.Latest = 2
@@ -122,7 +133,7 @@ func checkProfileRowCounts(t *testing.T, s BackupStore, sum backup.Summary) {
 		return
 	}
 
-	want := map[string]int64{"profiles": 2, "profile_revisions": 4, "profile_references": 1}
+	want := map[string]int64{"profiles": 2, "profile_revisions": 4, "profile_references": 1, "profile_tags": 1}
 	for _, table := range profileTables() {
 		if got := sum.RowCounts[table]; got != want[table] {
 			t.Errorf("exported rows of %q = %d, want %d", table, got, want[table])
@@ -150,7 +161,7 @@ func checkRestoredProfiles(t *testing.T, dst RestoreStore, acme namespace.Namesp
 	}
 
 	for number := 1; number <= 3; number++ {
-		r, revErr := store.Revision(ctx, acme.Name, kept.ID, profile.At{Number: number})
+		r, revErr := store.Revision(ctx, acme.Name, kept.ID, profile.At{Number: number, Tag: ""})
 		if revErr != nil || string(r.Document) != profileDocument || r.Number != number {
 			t.Fatalf("restored revision %d = %+v, %v, want the document as written", number, r, revErr)
 		}
@@ -162,6 +173,7 @@ func checkRestoredProfiles(t *testing.T, dst RestoreStore, acme namespace.Namesp
 
 	checkRestoredReads(t, store, acme, kept.ID, seeded)
 	checkRestoredDeleted(t, store, acme, seeded)
+	checkRestoredTag(t, store, acme, kept.ID)
 }
 
 // checkRestoredDeleted checks that the deleted profile is in the list of
@@ -183,6 +195,17 @@ func checkRestoredDeleted(t *testing.T, store profile.Store, acme namespace.Name
 	}
 }
 
+// checkRestoredTag checks that the tag stable of the kept profile still names
+// revision 1 after a restore.
+func checkRestoredTag(t *testing.T, store profile.Store, acme namespace.Namespace, kept profile.ID) {
+	t.Helper()
+
+	tagged, err := store.Revision(t.Context(), acme.Name, kept, profile.At{Number: 0, Tag: "stable"})
+	if err != nil || tagged.Number != 1 {
+		t.Errorf("restored tag stable = revision %d, %v, want 1", tagged.Number, err)
+	}
+}
+
 // checkRestoredReads checks that revision 2 of the kept profile still reads
 // the deleted profile after a restore.
 func checkRestoredReads(
@@ -190,7 +213,7 @@ func checkRestoredReads(
 ) {
 	t.Helper()
 
-	newest, err := store.Revision(t.Context(), acme.Name, kept, profile.At{Number: 2})
+	newest, err := store.Revision(t.Context(), acme.Name, kept, profile.At{Number: 2, Tag: ""})
 	if err != nil || !slices.Equal(newest.Reads, []profile.ID{seeded.id[seeded.gone]}) {
 		t.Errorf("restored reads of revision 2 = %v, %v, want the deleted profile", newest.Reads, err)
 	}

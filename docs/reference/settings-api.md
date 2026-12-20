@@ -16,6 +16,14 @@ The paths of the API start with `/api/dustpan/v1`.
 | `PATCH /settings` | `server:manage-settings` | The installation | Each setting after the change |
 | `GET /namespaces/{namespace}/settings` | `namespace:read-settings` | The namespace | Each setting of the namespace |
 | `PATCH /namespaces/{namespace}/settings` | `namespace:manage-settings` | The namespace | Each setting after the change |
+| `GET /namespaces/{namespace}/settings/ip-allowlist` | `namespace:read-settings` and `namespace:manage-ip-allowlist` | The namespace | The settings `ipAllowlist.*` of the namespace |
+| `PATCH /namespaces/{namespace}/settings/ip-allowlist` | `namespace:manage-settings` and `namespace:manage-ip-allowlist` | The namespace | The settings `ipAllowlist.*` after the change |
+
+The view `/namespaces/{namespace}/settings/ip-allowlist` reads and changes
+the settings resource of the namespace: the same revision, `ETag`, audit entry
+and rules. It shows and takes only the settings whose key starts with
+`ipAllowlist.`. A `PATCH` of the view that names another key answers `400`
+`settings.key-unknown` and changes nothing.
 
 The `installation-operator` role holds the two actions of the installation.
 The `admin` role holds the two actions of a namespace. The `site-administrator`
@@ -249,6 +257,20 @@ The database layer holds each setting of a namespace.
 | Key | Kind | Default | Apply | Meaning |
 | --- | --- | --- | --- | --- |
 | `ipAllowlist.namespace` | `string` | empty | `live` | The IP allowlist of the namespace: at most 64 CIDRs or addresses, joined with a comma, and at most 4096 bytes. An empty value is refused: send `null` to delete the list. A read and a change also need `namespace:manage-ip-allowlist` on the namespace. A delete, or a list that lets in an address that the old list did not let in, counts as a change that reduces security. See [IP allowlists](../guides/ip-allowlists.md#set-the-list-of-a-namespace). |
+
+### Bounds of the state facts
+
+The server reads the state in the body of some writes to give the gates the
+facts `state.resources` and `state.removed`. It declares each bound of that
+read as a read-only setting. The source is `default`, and a `PATCH` of one
+answers 409 with `settings.static-only`.
+
+| Key | Kind | Default | Apply | Meaning |
+| --- | --- | --- | --- | --- |
+| `gates.stateFacts.maxBytes` | `int` | `33554432` | `restart` | The largest state, in bytes, that the server reads to give the gates the state facts of a write. It is the bound of one state version, so `--max-state-bytes` changes it too. A larger state is refused. |
+| `gates.stateFacts.maxDepth` | `int` | `100` | `restart` | The deepest nesting of a written state that the server reads for the state facts. A deeper state is refused. |
+| `gates.stateFacts.maxInstances` | `int` | `100000` | `restart` | The most resource instances in one state that the server counts for the state facts. A state with more is refused. |
+| `gates.stateFacts.readTimeout` | `string` | `30s` | `restart` | The longest time that the server reads the body of a written state for the state facts. |
 
 ### Bounds of a PostgreSQL store
 

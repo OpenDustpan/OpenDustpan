@@ -45,6 +45,13 @@ func pgCopyProfileTables() []pgCopyTable {
 			orderBy: []string{pgColNamespaceID, pgColProfileID, pgColNumber, pgColTargetID},
 		},
 		{
+			table: "profile_tags",
+			columns: []string{
+				pgColNamespaceID, pgColProfileID, pgColName, pgColNumber, pgColUpdatedBy, pgColUpdatedAtMs,
+			},
+			orderBy: []string{pgColNamespaceID, pgColProfileID, pgColName},
+		},
+		{
 			table: "issuer_keys",
 			columns: []string{
 				pgColNamespaceID, "id", pgColState, "public_key", "sealed", pgColCreatedAtMs, "activated_at_ms",

@@ -1316,7 +1316,10 @@ func requestFlows() []requestFlow {
 			body := `{"version":3,"deployment":` + deployment(3) + `}`
 			h.measureStackCall(http.MethodPost, "/import", body, http.StatusOK)
 		}},
-		{"pulumi stack restore", 75 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		// The restore appends its audit entry in the transaction that ends the
+		// restore update: one read of the namespace, one read of the last entry
+		// of the chain and one insert.
+		{"pulumi stack restore", 78 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			run := h.startUpdate()
 			h.save(run, 1)
@@ -1344,12 +1347,17 @@ func requestFlows() []requestFlow {
 		// and the working count. The budget of 5 is measured with PostgreSQL:
 		// 5 round trips. The route also reads the reach setting twice, once
 		// for the authorizer of the route and once for the principal service
-		// that lists the persons, which adds 2 * reachSettingReadTrips.
-		{"break-glass list", 5 + 2*reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
-			h.measure(func() {
-				h.call(http.MethodGet, "/api/dustpan/v1/break-glass/accounts", "", http.StatusOK)
-			})
-		}},
+		// that lists the persons, which adds 2 * reachSettingReadTrips. The
+		// test state of the accounts adds 1 read of the last sign-ins and one
+		// read of the setting of the test period (settingReadTrips).
+		{
+			"break-glass list", 5 + 1 + 2*reachSettingReadTrips + settingReadTrips + allowlistSwitchReadTrips,
+			func(h *rtHarness) {
+				h.measure(func() {
+					h.call(http.MethodGet, "/api/dustpan/v1/break-glass/accounts", "", http.StatusOK)
+				})
+			},
+		},
 		{"pulumi cancel", 36 + reachSettingReadTrips + 1, func(h *rtHarness) {
 			h.newStack()
 			run := h.startUpdate()
@@ -2018,14 +2026,22 @@ func restoreModel() costModel {
 			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips +
 			stagedAuditChainTrips + changeOrderTablesTrips +
-			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips -
-			jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips,
+			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips +
+			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips -
+			profileTagTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
 		perUnit:      0,
 	}
 }
+
+// restoredSignInPathTrips is the change in the fixed part for the rule of a
+// sign-in path in the swap transaction: it reads the installation settings of
+// the restored data with one statement. The backup of this test does not hold
+// the password sign-in at "false", so the rule does not count the providers.
+// The count does not grow with the units.
+const restoredSignInPathTrips = 1
 
 // maintenanceScanSavedTrips is the change in the fixed part for the scan of
 // the active work: each of the 2 scans of a restore read the stacks of the
@@ -2247,6 +2263,13 @@ const mfaEmptiedTableTrips = 2
 // 4 statements of one step check), 2 fewer than perTable gives. The count
 // does not grow with the units.
 const profileReferenceTrips = 2
+
+// profileTagTrips is the change in the fixed part for profile_tags, the table
+// of the revision tags of each profile. No profile of this test has a tag, so
+// the table holds no row. Measured against the restore before the table: it
+// adds 9 round trips, 2 fewer than perTable gives, as for
+// profile_references. The count does not grow with the units.
+const profileTagTrips = 2
 
 // sessionKeyTableTrips is the change in the fixed part for session_keys, the
 // table of the session key ring. A backup holds none of its rows, and the

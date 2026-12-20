@@ -41,7 +41,7 @@ func testCreateAndGet(t *testing.T, s Store) {
 func checkFirstRevision(t *testing.T, s Store, p profile.Profile) {
 	t.Helper()
 
-	r, err := s.Profiles.Revision(t.Context(), p.Namespace, p.ID, profile.At{Number: 1})
+	r, err := s.Profiles.Revision(t.Context(), p.Namespace, p.ID, profile.At{Number: 1, Tag: ""})
 	if err != nil || r.Number != 1 || r.Author != subject || r.Profile != p.ID {
 		t.Errorf("Revision 1 = %+v, %v", r, err)
 	}
@@ -75,7 +75,7 @@ func testOtherNamespace(t *testing.T, s Store) {
 	_, err := s.Profiles.Get(t.Context(), b.Name, profile.RefByID(p.ID))
 	wantErr(t, "Get in other namespace", err, profile.ErrNotFound)
 
-	_, err = s.Profiles.Revision(t.Context(), b.Name, p.ID, profile.At{Number: 1})
+	_, err = s.Profiles.Revision(t.Context(), b.Name, p.ID, profile.At{Number: 1, Tag: ""})
 	wantErr(t, "Revision in other namespace", err, profile.ErrNotFound)
 
 	_, err = s.Profiles.Get(t.Context(), a.Name, profile.RefByName("missing"))
@@ -322,12 +322,12 @@ func testSave(t *testing.T, s Store) {
 		t.Errorf("Get after save = %+v, %v", got, err)
 	}
 
-	r, err := s.Profiles.Revision(t.Context(), ns.Name, p.ID, profile.At{Number: 0})
+	r, err := s.Profiles.Revision(t.Context(), ns.Name, p.ID, profile.At{Number: 0, Tag: ""})
 	if err != nil || r.Number != 2 || r.Author != "bob" || !strings.Contains(string(r.Document), "b: 2") {
 		t.Errorf("newest revision = %+v, %v", r, err)
 	}
 
-	old, err := s.Profiles.Revision(t.Context(), ns.Name, p.ID, profile.At{Number: 1})
+	old, err := s.Profiles.Revision(t.Context(), ns.Name, p.ID, profile.At{Number: 1, Tag: ""})
 	if err != nil || strings.Contains(string(old.Document), "b: 2") {
 		t.Errorf("revision 1 changed: %+v, %v", old, err)
 	}
@@ -374,13 +374,13 @@ func testRevisionRead(t *testing.T, s Store) {
 	ns := newNamespace(t, s, "acme")
 	p := create(t, s, ns, "aws-prod")
 
-	_, err := s.Profiles.Revision(t.Context(), ns.Name, p.ID, profile.At{Number: secondRevision})
+	_, err := s.Profiles.Revision(t.Context(), ns.Name, p.ID, profile.At{Number: secondRevision, Tag: ""})
 	wantErr(t, "revision 2", err, profile.ErrNotFound)
 
-	_, err = s.Profiles.Revision(t.Context(), ns.Name, p.ID, profile.At{Number: -1})
+	_, err = s.Profiles.Revision(t.Context(), ns.Name, p.ID, profile.At{Number: -1, Tag: ""})
 	wantErr(t, "revision -1", err, profile.ErrInvalid)
 
-	r, err := s.Profiles.Revision(t.Context(), ns.Name, p.ID, profile.At{Number: 0})
+	r, err := s.Profiles.Revision(t.Context(), ns.Name, p.ID, profile.At{Number: 0, Tag: ""})
 	if err != nil || r.Number != 1 {
 		t.Errorf("revision 0 = %+v, %v", r, err)
 	}
@@ -423,7 +423,7 @@ func testDelete(t *testing.T, s Store) {
 	_, err := s.Profiles.Get(t.Context(), ns.Name, profile.RefByID(p.ID))
 	wantErr(t, "Get after delete", err, profile.ErrNotFound)
 
-	_, err = s.Profiles.Revision(t.Context(), ns.Name, p.ID, profile.At{Number: 1})
+	_, err = s.Profiles.Revision(t.Context(), ns.Name, p.ID, profile.At{Number: 1, Tag: ""})
 	wantErr(t, "Revision after delete", err, profile.ErrNotFound)
 
 	err = s.Profiles.Delete(t.Context(), deletion(ns.Name, p.ID, 0), ns.Fence(), entries(ns.Name, "profile:manage"))
@@ -468,7 +468,7 @@ func testDocumentBytes(t *testing.T, s Store) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	got, err := s.Profiles.Revision(t.Context(), ns.Name, p.ID, profile.At{Number: 1})
+	got, err := s.Profiles.Revision(t.Context(), ns.Name, p.ID, profile.At{Number: 1, Tag: ""})
 	if err != nil || !bytes.Equal(got.Document, r.Document) || got.SHA256 != r.SHA256 || got.Reason != "first" {
 		t.Errorf("revision = %+v, %v, want the document, the hash and the reason as stored", got, err)
 	}
