@@ -752,6 +752,10 @@ _Avoid_: Frozen membership, locked membership
 An account of one named person that does not depend on the identity provider. The person signs in with a passkey or a hardware key. Each installation has at least two, unless a self-hosted operator disables break-glass.
 _Avoid_: Emergency account, break-glass login
 
+**Break-glass test**:
+A real sign-in of a break-glass account, with a reason, that shows that its passkey and its grant work. The last sign-in of the account is its last test. The next test is due one test period after the last test, or after the creation of an account that never signed in. The setting `principal.breakGlassTestPeriod` holds the period: 30 days by default, at most 45 days (ADR 70). A refused sign-in is not a test.
+_Avoid_: Drill, health check
+
 **Admin access report**:
 A periodic report of who holds each sensitive installation action and through which path. It lists the protected and trusted groups, the break-glass accounts, the suspended memberships, the refused adds, and the changes. A reviewer acknowledges it.
 _Avoid_: Access review, audit report
