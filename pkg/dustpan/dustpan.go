@@ -306,6 +306,9 @@ type settings struct {
 	// instanceID names this server process in the sink leases of its audit
 	// shipper. See WithInstanceID.
 	instanceID string
+	// instanceName is the stable ID of the version row of this process.
+	// Empty means the instance ID. See WithInstanceName.
+	instanceName string
 	// auditShipper ships to auditSinks. assemble sets it before it mounts
 	// the adapters, so the installation API lists it.
 	auditShipper *audit.Shipper
@@ -891,6 +894,7 @@ func defaultSettings() *settings {
 		ipAllowlists:                defaultIPAllowlistSettings(),
 		auditSinks:                  nil,
 		instanceID:                  "",
+		instanceName:                "",
 		auditShipper:                nil,
 		auditSigner:                 nil,
 		durableStore:                nil,
@@ -2051,6 +2055,7 @@ func checkSettings(cfg *settings) (baseurl.Resolver, error) {
 		checkIssuerBaseURL(cfg.issuerBaseURL),
 		checkRetention(cfg.softDeleteRetention),
 		checkJobRetention(cfg.jobRetention),
+		checkInstanceName(cfg.instanceName),
 	)
 }
 
