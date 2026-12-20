@@ -4856,7 +4856,6 @@ func pkg/maintenance.Kinds() []string
 func pkg/maintenance.NewService(cfg pkg/maintenance.Config) (*pkg/maintenance.Service, error)
 func pkg/maintenance.NewWatcher(store pkg/maintenance.Store, now func() time.Time, limit time.Duration) *pkg/maintenance.Watcher
 func pkg/maintenance.ParseState(s string) (pkg/maintenance.State, error)
-func pkg/maintenance.ReducingRoutes() []pkg/maintenance.ReducingRoute
 func pkg/manuallock.CollectionTarget(ref pkg/collection.Ref) pkg/manuallock.Target
 func pkg/manuallock.LockForPhase(locks []pkg/manuallock.Lock, started time.Time) (pkg/manuallock.Lock, error)
 func pkg/manuallock.NamespaceTarget(ns pkg/namespace.Name) pkg/manuallock.Target
@@ -6718,7 +6717,6 @@ type pkg/maintenance.CanceledError struct{Err error; Canceled []string}
 type pkg/maintenance.Config struct{Store pkg/maintenance.Store; Namespaces *pkg/namespace.Service; Stacks *pkg/stack.Service; Updates *pkg/stack.Updates; Workspaces *pkg/workspace.Service; Hold func(ctx context.Context) (bool, error)}
 type pkg/maintenance.EnterOptions struct{Force bool; Writer pkg/maintenance.StateWriter}
 type pkg/maintenance.EnterResult struct{Canceled []string}
-type pkg/maintenance.ReducingRoute struct{Method string; Pattern string; Actions []string; Kind string}
 type pkg/maintenance.Revocation struct{ID int64; Kind string; Target string; EndReason string; Actor string; Object string; At time.Time}
 type pkg/maintenance.Service struct{}
 type pkg/maintenance.State string

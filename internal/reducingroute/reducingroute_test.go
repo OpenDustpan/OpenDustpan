@@ -1,10 +1,11 @@
-package maintenance_test
+package reducingroute_test
 
 import (
 	"slices"
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/reducingroute"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 )
 
@@ -16,7 +17,7 @@ func TestReducingRoutesList(t *testing.T) {
 
 	seen := map[string]bool{}
 
-	for _, r := range maintenance.ReducingRoutes() {
+	for _, r := range reducingroute.Routes() {
 		key := r.Method + " " + r.Pattern
 		t.Run(key, func(t *testing.T) {
 			t.Parallel()
@@ -53,7 +54,7 @@ func TestKindsWithoutRoute(t *testing.T) {
 	}
 
 	routed := map[string]bool{}
-	for _, r := range maintenance.ReducingRoutes() {
+	for _, r := range reducingroute.Routes() {
 		routed[r.Kind] = true
 	}
 
@@ -70,7 +71,7 @@ func TestKindsWithoutRoute(t *testing.T) {
 func TestReducingRoutesHoldNoPrincipalDelete(t *testing.T) {
 	t.Parallel()
 
-	for _, r := range maintenance.ReducingRoutes() {
+	for _, r := range reducingroute.Routes() {
 		key := r.Method + " " + r.Pattern
 		if key == "DELETE /api/server/principals/{id}" ||
 			key == "DELETE /api/server/namespaces/{namespace}/principals/{id}" {

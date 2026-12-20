@@ -606,7 +606,7 @@ func (h *Handler) ownTokenRoutes() []Route {
 			// secretID here in the same change, with a review.
 			//
 			// The revoke is on the list of reducing routes
-			// (pkg/maintenance/reducing.go), so it passes HandleReducing: its
+			// (internal/reducingroute), so it passes HandleReducing: its
 			// record is written in maintenance mode, as its write is.
 			Serve: h.keyedOwnToken(
 				h.serveTokenChange(identity.ActionTokenManageOwn, revokeToken(accesstoken.ScopeOwn)),
@@ -637,7 +637,7 @@ type idemHandle func(w http.ResponseWriter, r *http.Request, c idempotent.Call) 
 // secret: the record keeps the ID of the token that the write made in place
 // of the answer, and a replay answers 409 with that ID. handle is the method
 // of the middleware that the route picks: Handle, or HandleReducing for a
-// route that only reduces access (pkg/maintenance/reducing.go). The route
+// route that only reduces access (internal/reducingroute). The route
 // picks it, and the request does not.
 func (h *Handler) keyedOwnToken(
 	serve RouteHandler, build func(result any) (idempotency.Answer, error), secretID func(result any) string,
