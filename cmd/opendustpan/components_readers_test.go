@@ -171,9 +171,9 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"newNotifyWorker":        "worker",
 		"newSubscriptionService": "api",
 		"removalAlertServiceOf":  "api",
-	"sinkSenders":            "api",
+		"sinkSenders":            "api",
 		"lockWatchOf":            "worker",
-	"resolveFilterObjects": "all",
+		"resolveFilterObjects":   "all",
 		"configureTokenWarnings": "worker",
 	},
 }
