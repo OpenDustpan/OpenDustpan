@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -648,6 +649,13 @@ func (h *Handler) applySettings(
 		return setting.Result{Resource: setting.Resource{Items: nil, Revision: 0}, Changed: nil}, freshErr
 	}
 
+	// The server did not ask for the fresh step because the installation has
+	// no console sign-in. The audit entry of the change records it and the
+	// cause, so a person can see why the change needed no step.
+	if h.signIn == nil {
+		req.Entry.Changes = append(req.Entry.Changes, freshStepSkipped(h.consoleSignIn))
+	}
+
 	req.Fresh = true
 
 	res, err = h.settings.Patch(r.Context(), scope, patch, req)
@@ -724,4 +732,19 @@ func (h *Handler) refuseSettings(
 	}
 
 	h.writeError(r.Context(), w, err)
+}
+
+// freshStepSkippedKey is the key of the audit change that records a fresh step
+// that the server did not ask for.
+const freshStepSkippedKey = "freshStep"
+
+// freshStepSkipped returns the audit change of a change of a setting that
+// needed a fresh step, on an installation with no console sign-in for the
+// cause c.
+func freshStepSkipped(c consolesignin.Condition) audit.Change {
+	return audit.Change{
+		Key: freshStepSkippedKey, Old: nil,
+		New:   "not asked: the installation has no console sign-in: " + string(consoleSignInOffCause(c)),
+		Layer: "", TakesEffect: "",
+	}
 }

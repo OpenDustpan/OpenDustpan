@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/jobproxysvc"
 	"opendustpan.org/opendustpan/internal/metrics"
@@ -69,6 +70,8 @@ type serverHandlerInputs struct {
 	// session policy. signIn is the console sign-in, nil with no provider.
 	policies *session.Policies
 	signIn   *serverapi.SignIn
+	// consoleSignIn is the condition that decides whether signIn is set.
+	consoleSignIn consolesignin.Condition
 	// sessionKeys is the session key ring, or nil.
 	sessionKeys *sessionkeysvc.Ring
 
@@ -168,6 +171,7 @@ func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 		AuditSinks:         auditSinksOf(in.shipper),
 		Workers:            in.workers,
 		SignIn:             withPasskeys(in.signIn, in.extras.passkeys),
+		ConsoleSignIn:      in.consoleSignIn,
 		Preferences:        newPreferencesService(in.store, in.now),
 		GitHostLinks:       newForgeLinkService(in.store, in.now),
 		LocalUsers:         in.extras.localUsers,

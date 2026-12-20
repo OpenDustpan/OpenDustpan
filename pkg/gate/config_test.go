@@ -164,12 +164,13 @@ func newConfigService(t *testing.T) (*gate.ConfigService, *recordingStore) {
 	st := &recordingStore{Store: nil, writes: nil, rule: nil, def: nil}
 
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
-		Store:      st,
-		Namespaces: fakeNamespaces{},
-		Approvers:  fakeGroups{},
-		Users:      fakeUsers{},
-		Engine:     nil,
-		Now:        configNow,
+		Store:       st,
+		Namespaces:  fakeNamespaces{},
+		Approvers:   fakeGroups{},
+		Users:       fakeUsers{},
+		Engine:      nil,
+		LimitGroups: allowReach,
+		Now:         configNow,
 	})
 	if err != nil {
 		t.Fatalf("NewConfigService() = %v", err)
@@ -459,12 +460,13 @@ func TestNewConfigServiceNeedsPorts(t *testing.T) {
 
 	_, err := gate.NewConfigService(
 		gate.ConfigServiceConfig{
-			Store:      nil,
-			Namespaces: fakeNamespaces{},
-			Approvers:  fakeGroups{},
-			Users:      nil,
-			Engine:     nil,
-			Now:        nil,
+			Store:       nil,
+			Namespaces:  fakeNamespaces{},
+			Approvers:   fakeGroups{},
+			Users:       nil,
+			Engine:      nil,
+			LimitGroups: nil,
+			Now:         nil,
 		},
 	)
 	if !errors.Is(err, gate.ErrInvalid) {
@@ -475,12 +477,13 @@ func TestNewConfigServiceNeedsPorts(t *testing.T) {
 
 	_, err = gate.NewConfigService(
 		gate.ConfigServiceConfig{
-			Store:      st,
-			Namespaces: nil,
-			Approvers:  fakeGroups{},
-			Users:      nil,
-			Engine:     nil,
-			Now:        nil,
+			Store:       st,
+			Namespaces:  nil,
+			Approvers:   fakeGroups{},
+			Users:       nil,
+			Engine:      nil,
+			LimitGroups: nil,
+			Now:         nil,
 		},
 	)
 	if !errors.Is(err, gate.ErrInvalid) {
@@ -489,12 +492,13 @@ func TestNewConfigServiceNeedsPorts(t *testing.T) {
 
 	_, err = gate.NewConfigService(
 		gate.ConfigServiceConfig{
-			Store:      st,
-			Namespaces: fakeNamespaces{},
-			Approvers:  nil,
-			Users:      nil,
-			Engine:     nil,
-			Now:        nil,
+			Store:       st,
+			Namespaces:  fakeNamespaces{},
+			Approvers:   nil,
+			Users:       nil,
+			Engine:      nil,
+			LimitGroups: nil,
+			Now:         nil,
 		},
 	)
 	if !errors.Is(err, gate.ErrInvalid) {

@@ -208,6 +208,16 @@ type StateStore interface {
 	FinalizeStateVersionExpecting(
 		ctx context.Context, sv StateVersion, fence namespace.Fence, expect StateVersionID,
 	) error
+	// FinalizeRestore finalizes the restored version sv as
+	// FinalizeStateVersionExpecting does with *expect, or as
+	// FinalizeStateVersion does when expect is nil, and appends the audit entry
+	// e of the restore in the same transaction. It returns
+	// audit.ErrInvalidEntry, and writes nothing, if e fails validation or names
+	// another namespace than fence. Every error of those two methods keeps its
+	// meaning. On any error the version is not current and e is not stored.
+	FinalizeRestore(
+		ctx context.Context, sv StateVersion, fence namespace.Fence, expect *StateVersionID, e audit.Entry,
+	) error
 	// FinalizeStateVersionForClaim works as FinalizeStateVersionExpecting
 	// with c.Expect, and also checks in the same transaction, after it locks
 	// the workspace row, that the claim c.ClaimID is live: the claim is on the
@@ -1886,14 +1896,24 @@ func (s *Service) DiffStates(
 // the history, as `tofu state push -force` does. A retried restore answers
 // the version the first call made current and writes nothing new, but still
 // needs the workspace unlocked or held by holder.
-func (s *Service) Restore(ctx context.Context, id ID, from StateVersionID, holder string) (StateVersion, error) {
-	return s.restoreChecked(ctx, id, from, holder, nil)
+//
+// The new version and the audit entry of the restore commit in one
+// transaction. e is the template of that entry: an entry of the kind change
+// with the outcome success in the namespace of the workspace, which the caller
+// fills with the facts of the request. The service adds the time, the unit
+// ID, the new version, and the changes restored-from and state-version. A
+// template that does not fit gives audit.ErrInvalidEntry before the restore
+// writes anything. A retried restore writes no second entry.
+func (s *Service) Restore(
+	ctx context.Context, id ID, from StateVersionID, holder string, e audit.Entry,
+) (StateVersion, error) {
+	return s.restoreChecked(ctx, id, from, holder, restoreWrite{expect: nil, entry: e})
 }
 
-// restoreChecked is Restore with an optional expected current version. A nil expect
-// skips the check.
+// restoreChecked is Restore with an optional expected current version in rw.
+// A nil expect skips the check.
 func (s *Service) restoreChecked(
-	ctx context.Context, id ID, from StateVersionID, holder string, expect *StateVersionID,
+	ctx context.Context, id ID, from StateVersionID, holder string, rw restoreWrite,
 ) (StateVersion, error) {
 	if holder == "" {
 		return StateVersion{}, fmt.Errorf("%w: restore without a holder", ErrNotLocked)
@@ -1913,6 +1933,10 @@ func (s *Service) restoreChecked(
 		return StateVersion{}, fmt.Errorf("restore %s: %w", id, err)
 	}
 
+	if entryErr := checkRestoreTemplate(rw.entry, w, s.clock()); entryErr != nil {
+		return StateVersion{}, fmt.Errorf("restore %s: %w", id, entryErr)
+	}
+
 	// The stripe saves a second copy on this instance. Two instances can
 	// both pass the retry check for the same holder and source. The store
 	// checks again in the finalize transaction. On ErrAlreadyRestored we
@@ -1929,7 +1953,7 @@ func (s *Service) restoreChecked(
 		return StateVersion{}, err
 	}
 
-	sv, err := s.copyState(ctx, w, src, expect)
+	sv, err := s.copyState(ctx, w, src, rw)
 	if errors.Is(err, ErrAlreadyRestored) {
 		sv, err = s.answerDuplicateRestore(ctx, id, from, holder, err)
 	}
@@ -2283,7 +2307,7 @@ func (s *Service) mapRestoreLockError(ctx context.Context, id ID, holder string,
 // same lock cannot slip in between: a mismatch gives ErrConcurrentModification
 // and writes nothing.
 func (s *Service) copyState(
-	ctx context.Context, w Workspace, src StateVersion, expect *StateVersionID,
+	ctx context.Context, w Workspace, src StateVersion, rw restoreWrite,
 ) (StateVersion, error) {
 	outputs, err := s.openRestoreOutputs(ctx, w, src)
 	if err != nil {
@@ -2355,7 +2379,7 @@ func (s *Service) copyState(
 	sv.Content = key
 	sv.ClientEncrypted = encrypted
 
-	if err := s.finalizeRestore(ctx, sv, fence, expect); err != nil {
+	if err := s.states.FinalizeRestore(ctx, sv, fence, rw.expect, restoreEntry(rw.entry, w, src, sv)); err != nil {
 		return StateVersion{}, s.refusedRestore(ctx, w, sv, fence, err)
 	}
 
@@ -2398,16 +2422,12 @@ func (s *Service) restoredClientEncrypted(
 	return NewClientEncrypted(meta.ClientEncrypted), nil
 }
 
-// finalizeRestore finalizes the restored version sv. With expect set, it also
-// checks the current version in the finalize transaction.
-func (s *Service) finalizeRestore(
-	ctx context.Context, sv StateVersion, fence namespace.Fence, expect *StateVersionID,
-) error {
-	if expect == nil {
-		return s.states.FinalizeStateVersion(ctx, sv, fence)
-	}
-
-	return s.states.FinalizeStateVersionExpecting(ctx, sv, fence, *expect)
+// restoreWrite is what the finalize of a restore needs beyond the version:
+// the expected current version, or nil for no check, and the template of the
+// audit entry.
+type restoreWrite struct {
+	expect *StateVersionID
+	entry  audit.Entry
 }
 
 // refusedRestore cleans up after the failed finalize of the restored version
@@ -2427,7 +2447,9 @@ func (s *Service) refusedRestore(
 			s.blobs.delete(ctx, w.NamespaceID, w.ID, sv.Content),
 			s.states.DiscardStateVersion(ctx, sv.ID, fence),
 		)
-	case rejected(err):
+	case rejected(err), errors.Is(err, audit.ErrInvalidEntry):
+		// The store refused the entry of the restore before it wrote
+		// anything, so the blob is an orphan too.
 		return errors.Join(err, s.blobs.delete(ctx, w.NamespaceID, w.ID, sv.Content))
 	default:
 		return err

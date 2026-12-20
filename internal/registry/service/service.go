@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/registry/pluginurl"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -121,6 +122,10 @@ type Config struct {
 	// at the same time. Zero means DefaultMaxPluginSpoolsPerPrincipal. A download with
 	// no caller counts against MaxPluginSpools only. New refuses a negative value.
 	MaxPluginSpoolsPerPrincipal int
+	// PluginURLs signs the download URLs of the registry lookup of the Pulumi
+	// CLI with a purpose key of the session key ring. Nil means no signer:
+	// the lookup and the signed download answer ErrNoSigner.
+	PluginURLs *pluginurl.Signer
 }
 
 // DefaultMaxPluginSpoolsPerPrincipal is the default bound of the plugin downloads
@@ -185,6 +190,8 @@ type Service struct {
 	// production, which means the temporary directory of the system. A test of
 	// the package sets it to check that no spool file keeps a name.
 	spoolDir string
+	// pluginURLs signs the plugin download URLs, or is nil.
+	pluginURLs *pluginurl.Signer
 }
 
 // checkConfig returns ErrMissingDependency for the first port of cfg that is nil.
@@ -252,6 +259,7 @@ func New(cfg Config) (*Service, error) {
 		maxModule:  cfg.MaxModuleArchiveBytes,
 		spoolBlob:  nil,
 		spools:     newSpoolGate(cfg.MaxPluginSpools, cfg.MaxPluginSpoolsPerPrincipal),
+		pluginURLs: cfg.PluginURLs,
 		spoolDir:   "",
 	}
 

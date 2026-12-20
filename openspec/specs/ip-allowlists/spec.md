@@ -320,7 +320,7 @@ The server SHALL check the client address against the IP allowlist of the namesp
 
 #### Scenario: Caller with no read on the namespace
 - **WHEN** a signed-in caller with a grant on a collection or a unit of `acme` only, and no read on `acme`, reads an object of `acme` from an address outside the allowlist of `acme`
-- **THEN** the server answers the same 403 for an object that exists and for one that does not exist, before it reads the object
+- **THEN** the server answers the same 403 for an object that exists and for one that does not exist, before it reads the object<<<<<<< ours
 
 ### Requirement: View of the namespace list
 
@@ -357,3 +357,31 @@ The documentation SHALL describe the path of an administrator from the setting c
 #### Scenario: Real CLIs
 - **WHEN** the Pulumi CLI and OpenTofu call the units route with an access token from a denied address and from an allowed address
 - **THEN** the denied call gets 403 and the allowed call passes
+||||||| original
+
+=======
+
+### Requirement: View of the namespace list
+
+The server SHALL show the namespace list with the view `/api/dustpan/v1/namespaces/{namespace}/settings/ip-allowlist`. The view SHALL add no rule.
+
+#### Scenario: Same change, two paths
+- **WHEN** a person sets the key through the view and another person sets it through the namespace settings
+- **THEN** both changes give the same revision, `ETag` and audit entry
+
+#### Scenario: Token caller
+- **WHEN** a request to the view carries an access token and widens the list while the fresh step is on
+- **THEN** the server answers 403 with error code mfa.fresh-step-required, as the namespace settings route does
+
+#### Scenario: Key outside the view
+- **WHEN** a change through the view names a setting whose key does not start with `ipAllowlist.`
+- **THEN** the server answers 400 with error code settings.key-unknown and changes nothing
+
+### Requirement: Actions of the namespace list
+
+The settings actions and the action `namespace:manage-ip-allowlist` SHALL govern a read and a change of the namespace list.
+
+#### Scenario: Action of the list
+- **WHEN** a caller has `namespace:read-settings` but not `namespace:manage-ip-allowlist`
+- **THEN** the server answers 403 for the read of the list
+>>>>>>> theirs

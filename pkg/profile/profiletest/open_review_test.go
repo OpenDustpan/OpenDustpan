@@ -211,8 +211,9 @@ func TestOpenResolveFailureWritesOneFailureEntry(t *testing.T) {
 			return "root"
 		},
 		"import cycle": func(fx openFixture) string {
+			createOpenProfile(t, fx, "b", secretDoc(""))
 			createOpenProfile(t, fx, "a", secretDoc("imports: [b]\n"))
-			createOpenProfile(t, fx, "b", secretDoc("imports: [a]\n"))
+			storeOpenRevision(t, fx, "b", "schemaVersion: 1\nimports: [a]\nvalues:\n  y: 2\n", "a")
 
 			return "a"
 		},

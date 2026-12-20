@@ -231,12 +231,17 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 		return Profile{}, Revision{}, err
 	}
 
-	fence, err := s.fence(ctx, ns)
+	id := NewID()
+
+	reads, err := s.resolveReads(ctx, a, readsJob{ns: ns, id: id, name: in.Name, doc: doc, before: nil})
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
 
-	id := NewID()
+	fence, err := s.fence(ctx, ns)
+	if err != nil {
+		return Profile{}, Revision{}, err
+	}
 
 	stored, err := s.seal(ctx, a, sealJob{ns: ns, id: id, before: nil, doc: doc})
 	if err != nil {
@@ -248,7 +253,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 		ID: id, Namespace: ns, Name: in.Name, Latest: 1, CreatedAt: at, CreatedBy: a.Principal.Subject, UpdatedAt: at,
 	}
 	r := newRevision(id, 1, stored, at)
-	r.Author, r.Reason = a.Principal.Subject, in.Reason
+	r.Author, r.Reason, r.Reads = a.Principal.Subject, in.Reason, reads
 	e := s.entry(a, record{
 		ns: ns, action: identity.ActionProfileWrite, id: id, name: in.Name, rev: 1, kind: audit.KindChange,
 		reason: in.Reason,
@@ -352,7 +357,16 @@ func (s *Service) Save(ctx context.Context, a *Actor, t Target, in Change) (Prof
 		return Profile{}, Revision{}, err
 	}
 
-	return s.commit(ctx, a, p, pending{prev: prev, doc: doc, reason: in.Reason})
+	reads, err := s.resolveReads(
+		ctx,
+		a,
+		readsJob{ns: p.Namespace, id: p.ID, name: p.Name, doc: doc, before: prev.reads},
+	)
+	if err != nil {
+		return Profile{}, Revision{}, err
+	}
+
+	return s.commit(ctx, a, p, pending{prev: prev.doc, doc: doc, reason: in.Reason, reads: reads})
 }
 
 // Delete removes a profile.
@@ -401,6 +415,15 @@ type pending struct {
 	prev   *Document
 	doc    *Document
 	reason string
+	// reads are the reads of doc, which resolveReads checked.
+	reads []ID
+}
+
+// base is the newest revision that a save builds on: its document and its
+// reads.
+type base struct {
+	doc   *Document
+	reads []ID
 }
 
 // sealJob is one document that the service seals for a profile. before is
@@ -664,38 +687,38 @@ func (s *Service) prepare(
 	ctx context.Context,
 	a *Actor,
 	t Target,
-	base int,
+	number int,
 	reason string,
-) (Profile, *Document, error) {
+) (Profile, base, error) {
 	p, err := s.findAuthorized(ctx, a, t, identity.ActionProfileWrite)
 	if err != nil {
-		return Profile{}, nil, err
+		return Profile{}, base{}, err
 	}
 
-	if base < 1 {
-		return Profile{}, nil, fmt.Errorf("%w: name the revision that you read: send If-Match", ErrInvalid)
+	if number < 1 {
+		return Profile{}, base{}, fmt.Errorf("%w: name the revision that you read: send If-Match", ErrInvalid)
 	}
 
 	if err = audit.ValidateReason(reason); err != nil {
-		return Profile{}, nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+		return Profile{}, base{}, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 
-	if p.Latest != base {
-		return Profile{}, nil, fmt.Errorf("%w: revision %d is not the newest revision of %s (%d): read it again",
-			ErrConflict, base, p.Name, p.Latest)
+	if p.Latest != number {
+		return Profile{}, base{}, fmt.Errorf("%w: revision %d is not the newest revision of %s (%d): read it again",
+			ErrConflict, number, p.Name, p.Latest)
 	}
 
-	r, err := s.store.Revision(ctx, t.Namespace, p.ID, At{Number: base})
+	r, err := s.store.Revision(ctx, t.Namespace, p.ID, At{Number: number})
 	if err != nil {
-		return Profile{}, nil, fmt.Errorf("read revision %d of %s: %w", base, p.Name, err)
+		return Profile{}, base{}, fmt.Errorf("read revision %d of %s: %w", number, p.Name, err)
 	}
 
 	prev, err := ParseDocument(r.Document)
 	if err != nil {
-		return Profile{}, nil, fmt.Errorf("stored revision %d of %s: %w", base, p.Name, err)
+		return Profile{}, base{}, fmt.Errorf("stored revision %d of %s: %w", number, p.Name, err)
 	}
 
-	return p, prev, nil
+	return p, base{doc: prev, reads: r.Reads}, nil
 }
 
 // commit seals the document of ch and adds it as the next revision of p.
@@ -713,7 +736,7 @@ func (s *Service) commit(ctx context.Context, a *Actor, p Profile, ch pending) (
 	at := s.now().UTC()
 	number := p.Latest + 1
 	r := newRevision(p.ID, number, stored, at)
-	r.Author, r.Reason = a.Principal.Subject, ch.reason
+	r.Author, r.Reason, r.Reads = a.Principal.Subject, ch.reason, ch.reads
 	e := s.entry(a, record{
 		ns: p.Namespace, action: identity.ActionProfileWrite, id: p.ID, name: p.Name, rev: number,
 		kind: audit.KindChange, reason: ch.reason,
@@ -749,6 +772,6 @@ func newRevision(id ID, number int, text []byte, at time.Time) Revision {
 
 	return Revision{
 		Profile: id, Number: number, Document: text, SHA256: hex.EncodeToString(sum[:]),
-		Author: "", CreatedAt: at, Reason: "",
+		Author: "", CreatedAt: at, Reason: "", Reads: nil,
 	}
 }
