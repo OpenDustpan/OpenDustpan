@@ -1200,6 +1200,26 @@ _Avoid_: Isolation level, sandbox type, runtime
 The static binary `dustpan-launcher` that runs the steps of one claim inside the Kubernetes Job or the sandbox (ADR 130 decision 1, ADR 134). Each claim is of one phase or one sweep. It is pure Go with no cgo, for Linux on each `GOARCH` of the release. It needs no shell, no git and no C library from the image of the team. It starts each step as an argument list, with no shell, in its own process group. It opens the job session and checks the source snapshot before the first step. It gives credentials to the steps of the role `tool` only, and masks secret values in each log. It is also the credentials helper of OpenTofu and the git credential helper of the mode `forge`. The runner never holds a credential of a step (ADR 133 decision 13). The release of a runner is the release of its launcher (ADR 132 decision 1).
 _Avoid_: Executor (that is write-back or runners, ADR 100 decision 19), runner binary, shim
 
+**Invocation**:
+One run of a tool that the user selects, with its operation and its context (ADR 416 decision 1). The server checks its scope before dispatch. Each authorized invocation gets one disposable environment: one Kubernetes Job with a helper and a workload. The tool decides how much work one invocation does. A change of authority needs a new decision and a fresh environment.
+_Avoid_: Run (alone), execution, call
+
+**Helper**:
+The container of the pod of an operation that keeps the job session and the private files of the claim (ADR 416 decision 3). It makes the privileged checks. It runs the launcher and no user command. It serves the handoff socket on a memory-backed volume and gives credentials to the workload only through that socket (ADR 427 decision 1). It reads a result or a log file from the checkout only after the file checks of ADR 427 decision 3.
+_Avoid_: Sidecar, agent, init container, credentials helper (that is the mode of the launcher that OpenTofu and git start)
+
+**Workload**:
+The container of the pod of an operation that runs all user code (ADR 416 decision 3). User code is preparation, the tool and completion. It runs as a user ID other than the user ID of the helper. It mounts the checkout, the secrets volume and its own temporary home. It never mounts the private volume of the helper or the identity of the coordinator. A report of the workload is never evidence of termination alone (ADR 427 decision 2).
+_Avoid_: Main container, user container, job container, payload
+
+**Supervisor**:
+The process 1 of the workload (ADR 416 decision 3, ADR 414 decision 2). It starts each step and ends the processes of each step when the step ends. It deletes the credentials of a step from the secrets volume at the end of the step. It connects to the handoff socket of the helper with the key of the claim.
+_Avoid_: Init, reaper, entrypoint, wrapper
+
+**Pod check**:
+The runner pool setting that tells which parts of the admitted pod of an operation the coordinator checks (ADR 427 decision 4). `designed`, the default, checks each container, volume and mount that the design names, and ignores a container or a volume that the cluster added. `strict` also refuses each container or volume that the design does not name. The API shows the effective value.
+_Avoid_: Strict mode (alone), admission mode, injection policy
+
 **Job proxy**:
 A proxy between one runner job and the network (ADR 327). It runs next to each job of a unit with proxy rules. A proxy rule must allow the host, the method and the path of a request. Else the job proxy refuses the request. Only the job proxy holds the key of the CA of the job. It applies the outbound guard to each rule host, also through an upstream proxy. How it adds a credential, so that the job never holds that credential, is a proposal (RFC 16).
 _Avoid_: Egress proxy, egress gateway, sidecar (as the name of the feature), firewall
