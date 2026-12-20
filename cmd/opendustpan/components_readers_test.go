@@ -104,7 +104,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"newServerExtras":       "api",
 		"newSignIn":             "api",
 		"newTrustRuleService":   "api",
-		"storedSignInReady":     "api",
+		"signInCondition":       "api",
 	},
 	"issuerBaseURL": {"checkSettings": "api", "newIssuerService": "api"},
 	"proxies":       {"routes": "all"},
@@ -125,14 +125,14 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	},
 	"oidcProviders": {
 		"bindingOf":             "api",
-		"hasStaticSignIn":       "api",
+		"signInCondition":       "api",
 		"identityProviders":     "api",
 		"newProviderAdmin":      "api",
 		"staticSignInProviders": "api",
 	},
 	"ldapProviders": {
 		"bindingOf":         "api",
-		"hasStaticSignIn":   "api",
+		"signInCondition":   "api",
 		"identityProviders": "api",
 		"ldapIDs":           "api",
 		"newProviderAdmin":  "api",
@@ -169,9 +169,16 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// subscription service of the api component and the dispatcher of the
 	// worker component both read the units of a filter.
 	"sinks": {
-		"allHandlers": "api", "mountAPI": "api", "newSinksHandler": "api",
-		"newNotifyDispatcher": "worker", "newNotifyWorker": "worker", "newSubscriptionService": "api",
-		"removalAlertServiceOf": "api", "resolveFilterObjects": "all", "sinkSenders": "api",
+		"allHandlers":            "api",
+		"mountAPI":               "api",
+		"newSinksHandler":        "api",
+		"newNotifyDispatcher":    "worker",
+		"newNotifyWorker":        "worker",
+		"newSubscriptionService": "api",
+		"removalAlertServiceOf":  "api",
+		"sinkSenders":            "api",
+		"lockWatchOf":            "worker",
+		"resolveFilterObjects":   "all",
 		"configureTokenWarnings": "worker",
 	},
 }

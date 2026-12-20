@@ -67,7 +67,94 @@ func insertProfileRevision(ctx context.Context, q *db.Queries, nsID string, r pr
 		return fmt.Errorf("insert profile revision: %w", err)
 	}
 
+	return insertProfileReads(ctx, q, nsID, r)
+}
+
+// insertProfileReads stores the reads of r. Each read must name a live
+// profile of the namespace with the stable ID nsID.
+//
+// Defense in depth: the service resolves each read from a name of the
+// document in this namespace; this check stays so that a new caller cannot
+// store a read of another namespace, of a deleted profile or of the profile
+// itself, and does not rely on the service.
+func insertProfileReads(ctx context.Context, q *db.Queries, nsID string, r profile.Revision) error {
+	if err := profile.CheckReads(r.Profile, r.Reads); err != nil {
+		return err
+	}
+
+	for _, id := range r.Reads {
+		_, err := liveProfile(ctx, q, nsID, id)
+		if errors.Is(err, profile.ErrNotFound) {
+			return fmt.Errorf("%w: read %s names no live profile of the namespace", profile.ErrInvalid, id)
+		}
+
+		if err != nil {
+			return err
+		}
+
+		err = q.InsertProfileReference(ctx, db.InsertProfileReferenceParams{
+			NamespaceID: nsID, ProfileID: string(r.Profile), Number: int64(r.Number), TargetID: string(id),
+		})
+		if err != nil {
+			return fmt.Errorf("insert profile reference: %w", err)
+		}
+	}
+
 	return nil
+}
+
+// profileReads reads the reads of revision number of the profile id.
+func profileReads(ctx context.Context, q *db.Queries, nsID string, id profile.ID, number int) ([]profile.ID, error) {
+	rows, err := q.ListProfileReferences(ctx, db.ListProfileReferencesParams{
+		NamespaceID: nsID, ProfileID: string(id), Number: int64(number),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("select profile references: %w", err)
+	}
+
+	if len(rows) == 0 {
+		return nil, nil
+	}
+
+	out := make([]profile.ID, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, profile.ID(row))
+	}
+
+	return out, nil
+}
+
+// Referrers implements profile.Store.
+func (p *Profiles) Referrers(ctx context.Context, ns namespace.Name, id profile.ID) ([]profile.Referrer, error) {
+	p.store.mu.RLock()
+	defer p.store.mu.RUnlock()
+
+	nsID, err := profileNamespaceID(ctx, p.store.queries, ns)
+	if errors.Is(err, profile.ErrNotFound) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	rows, err := p.store.queries.ListProfileReferrers(ctx, db.ListProfileReferrersParams{
+		NamespaceID: nsID, TargetID: string(id),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("select profile referrers: %w", err)
+	}
+
+	var out []profile.Referrer
+
+	for _, row := range rows {
+		out = append(
+			out,
+			profile.Referrer{ID: profile.ID(row.ID), Name: profile.Name(row.Name), Revision: int(row.Latest)},
+		)
+	}
+
+	return out, nil
 }
 
 // Create implements profile.Store.
@@ -256,8 +343,9 @@ func (p *Profiles) Revision(
 		}
 
 		rev = codec.ProfileRevisionFromRow(codec.ProfileRevisionRow(got))
+		rev.Reads, err = profileReads(ctx, q, nsID, id, number)
 
-		return nil
+		return err
 	})
 	if err != nil {
 		return profile.Revision{}, err
@@ -302,7 +390,13 @@ func (p *Profiles) Revisions(
 
 		out = make([]profile.Revision, 0, len(rows))
 		for n := range rows {
-			out = append(out, codec.ProfileRevisionFromRow(codec.ProfileRevisionRow(rows[n])))
+			rev := codec.ProfileRevisionFromRow(codec.ProfileRevisionRow(rows[n]))
+
+			if rev.Reads, err = profileReads(ctx, q, nsID, id, rev.Number); err != nil {
+				return err
+			}
+
+			out = append(out, rev)
 		}
 
 		return nil

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+
+	"opendustpan.org/opendustpan/pkg/audit"
 )
 
 // MaxRollbackInstances is the largest count of resource instances that the
@@ -183,20 +185,33 @@ func stateInstancesOf(doc any, id StateVersionID) (map[string]struct{}, error) {
 }
 
 // RestoreExpecting works as Restore, and also finalizes the restored version
-// only if the current state version is expectCurrent. The store checks it in
+// only if the current state version is want.Current. The store checks it in
 // the finalize transaction, under the lock of the workspace row, so a write by
 // the same holder under the same lock cannot slip in between the read of the
-// current version and the finalize. An empty expectCurrent is an error: the
+// current version and the finalize. An empty want.Current is an error: the
 // caller must name the version that its gate decision read. A mismatch fails
 // with ErrConcurrentModification, and the service writes nothing. A retried
 // restore answers the version the first call made current before it checks, as
-// Restore does.
+// Restore does. want.Entry is the template of the audit entry of the restore,
+// as for Restore.
 func (s *Service) RestoreExpecting(
-	ctx context.Context, id ID, from StateVersionID, holder string, expectCurrent StateVersionID,
+	ctx context.Context, id ID, from StateVersionID, holder string, want ExpectedRestore,
 ) (StateVersion, error) {
-	if expectCurrent == "" {
+	if want.Current == "" {
 		return StateVersion{}, fmt.Errorf("%w: restore %s without the expected current version", ErrInvalidState, id)
 	}
 
-	return s.restoreChecked(ctx, id, from, holder, &expectCurrent)
+	expect := want.Current
+
+	return s.restoreChecked(ctx, id, from, holder, restoreWrite{expect: &expect, entry: want.Entry})
+}
+
+// ExpectedRestore is what RestoreExpecting needs beyond the source version and
+// the holder.
+type ExpectedRestore struct {
+	// Current is the state version that must still be current when the
+	// restore commits.
+	Current StateVersionID
+	// Entry is the template of the audit entry of the restore.
+	Entry audit.Entry
 }

@@ -1,7 +1,14 @@
 package backup
 
+// portColProfileID is the column that holds the ID of a profile.
+const portColProfileID = "profile_id"
+
+// portColTargetID is the column that holds the ID of the object that a row
+// points to.
+const portColTargetID = "target_id"
+
 // portableProfileTables is the portable description of the profile tables
-// (profiles and profile_revisions) and of the tables of the issuer
+// (profiles, profile_revisions and profile_references) and of the tables of the issuer
 // (issuer_keys and issuer_settings), in the order of Tables.
 func portableProfileTables() []PortableTable {
 	return []PortableTable{
@@ -21,16 +28,26 @@ func portableProfileTables() []PortableTable {
 		},
 		{
 			Table:   "profile_revisions",
-			OrderBy: []string{portColNamespaceID, "profile_id", portColNumber},
+			OrderBy: []string{portColNamespaceID, portColProfileID, portColNumber},
 			Columns: []Column{
 				{Name: portColNamespaceID, Kind: KindText},
-				{Name: "profile_id", Kind: KindText},
+				{Name: portColProfileID, Kind: KindText},
 				{Name: portColNumber, Kind: KindInteger},
 				{Name: "document", Kind: KindText},
 				{Name: "document_sha256", Kind: KindText},
 				{Name: "author", Kind: KindText},
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: portColReason, Kind: KindText},
+			},
+		},
+		{
+			Table:   "profile_references",
+			OrderBy: []string{portColNamespaceID, portColProfileID, portColNumber, portColTargetID},
+			Columns: []Column{
+				{Name: portColNamespaceID, Kind: KindText},
+				{Name: portColProfileID, Kind: KindText},
+				{Name: portColNumber, Kind: KindInteger},
+				{Name: portColTargetID, Kind: KindText},
 			},
 		},
 		{

@@ -24,7 +24,7 @@ func TestStartRefusesRefProtectedField(t *testing.T) {
 
 	for _, value := range []string{"true", "false", "null", `"yes"`} {
 		starter := newFakeStarter(t)
-		h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+		h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, nil)
 
 		b := `{"unit":{"tool":"opentofu","name":"net"},"operation":"plan","pool":"ci",` +
 			`"location":{"repository":"acme/infra","ref":"main","directory":"net"},` +
@@ -61,7 +61,7 @@ func TestStartPinnedRevisionReachesTheService(t *testing.T) {
 	const revision = "0123456789abcdef0123456789abcdef01234567"
 
 	starter := newFakeStarter(t)
-	h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+	h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, nil)
 
 	b := `{"unit":{"tool":"opentofu","name":"net"},"operation":"plan","pool":"ci",` +
 		`"location":{"repository":"acme/infra","ref":"main","revision":"` + revision + `","directory":"net"},` +
@@ -103,7 +103,7 @@ func TestStartSourceFilterUnavailable(t *testing.T) {
 	starter := newFakeStarter(t)
 	starter.err = &job.SourceFilterError{Namespace: ns, Err: errFilterDriver}
 	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
-	h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, entries)
+	h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, entries)
 
 	rec := post(t, h, testToken, goodBody)
 	if rec.Code != http.StatusServiceUnavailable {

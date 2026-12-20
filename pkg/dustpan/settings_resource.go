@@ -8,6 +8,7 @@ import (
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/tofuhttp"
+	"opendustpan.org/opendustpan/internal/lockwatchsvc"
 	"opendustpan.org/opendustpan/internal/triggerlimit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -198,6 +199,7 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 			"The maximum number of triggers on one unit. A lower limit keeps existing triggers."),
 		triggerLimitDeclaration(triggerlimit.SourceKey, triggerlimit.SourceDefault,
 			"The maximum number of followers of one source unit. A lower limit keeps existing followers."))
+	out = append(out, lockwatchsvc.SettingDeclarations()...)
 
 	return out
 }

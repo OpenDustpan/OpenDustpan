@@ -632,6 +632,26 @@ func (s *fakeBackupStore) StartUpdate(
 	return u, nil
 }
 
+// SaveUpdateWithEntry implements stack.UpdateStore. The fake keeps no audit
+// entries: it checks the entry as the adapters do and saves the update.
+func (s *fakeBackupStore) SaveUpdateWithEntry(
+	ctx context.Context, u stack.Update, fence namespace.Fence, e audit.Entry,
+) error {
+	s.mu.Lock()
+	stackID, err := s.stackIDOf(u.Ref)
+	s.mu.Unlock()
+
+	if err != nil {
+		return stack.ErrUpdateNotFound
+	}
+
+	if err := stack.CheckRestoreEntry(u, stack.ID(stackID), e); err != nil {
+		return err
+	}
+
+	return s.SaveUpdate(ctx, u, fence)
+}
+
 // SaveUpdate implements stack.UpdateStore. An ended mutating update moves the
 // stack version and the inventory entry in the same locked step.
 func (s *fakeBackupStore) SaveUpdate(_ context.Context, u stack.Update, fence namespace.Fence) error {
@@ -1927,6 +1947,19 @@ func (s *fakeBackupStore) FinalizeStateVersionExpecting(
 	_ context.Context, sv workspace.StateVersion, fence namespace.Fence, expect workspace.StateVersionID,
 ) error {
 	return backupFinalize(s, sv, fence, &expect)
+}
+
+// FinalizeRestore implements workspace.StateStore. The fake keeps no audit
+// entries: it checks the entry as the adapters do and finalizes.
+func (s *fakeBackupStore) FinalizeRestore(
+	_ context.Context, sv workspace.StateVersion, fence namespace.Fence,
+	expect *workspace.StateVersionID, e audit.Entry,
+) error {
+	if err := workspace.CheckRestoreEntry(sv, e); err != nil {
+		return err
+	}
+
+	return backupFinalize(s, sv, fence, expect)
 }
 
 // FinalizeStateVersionForClaim implements workspace.StateStore. The fake keeps

@@ -16,6 +16,14 @@ The paths of the API start with `/api/dustpan/v1`.
 | `PATCH /settings` | `server:manage-settings` | The installation | Each setting after the change |
 | `GET /namespaces/{namespace}/settings` | `namespace:read-settings` | The namespace | Each setting of the namespace |
 | `PATCH /namespaces/{namespace}/settings` | `namespace:manage-settings` | The namespace | Each setting after the change |
+| `GET /namespaces/{namespace}/settings/ip-allowlist` | `namespace:read-settings` and `namespace:manage-ip-allowlist` | The namespace | The settings `ipAllowlist.*` of the namespace |
+| `PATCH /namespaces/{namespace}/settings/ip-allowlist` | `namespace:manage-settings` and `namespace:manage-ip-allowlist` | The namespace | The settings `ipAllowlist.*` after the change |
+
+The view `/namespaces/{namespace}/settings/ip-allowlist` reads and changes
+the settings resource of the namespace: the same revision, `ETag`, audit entry
+and rules. It shows and takes only the settings whose key starts with
+`ipAllowlist.`. A `PATCH` of the view that names another key answers `400`
+`settings.key-unknown` and changes nothing.
 
 The `installation-operator` role holds the two actions of the installation.
 The `admin` role holds the two actions of a namespace. The `site-administrator`
