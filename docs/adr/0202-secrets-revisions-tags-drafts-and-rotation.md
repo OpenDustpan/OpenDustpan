@@ -11,6 +11,7 @@ Changed by:
 - ADR 225 changes decisions 6 and 7: the change rule and the open rule become
   gates.
 - ADR 341 changes decision 2: a taint that reaches a secret source in any export key is a routing change.
+- ADR 432 changes decision 5: the diff answers `changed` or `unchanged` for a secret path only to a caller with `profile:open` on both sides.
 
 ## Context
 

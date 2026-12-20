@@ -546,3 +546,48 @@ func TestDeleteAndRevisions(t *testing.T) {
 		t.Errorf("Get after delete: error = %v, want ErrNotFound", err)
 	}
 }
+
+// TestMayOpenChecksTheProfileObject shows that MayOpen answers for the
+// object of the profile: true with profile:open on that profile, false with
+// profile:open on another profile only.
+func TestMayOpenChecksTheProfileObject(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "app", importDoc())
+	createOpenProfile(t, fx, "other", importDoc())
+
+	obj, err := profile.ObjectOf(fx.ns, mustID(t, fx, "app"))
+	if err != nil {
+		t.Fatalf("ObjectOf: %v", err)
+	}
+
+	fx.grants["opener "+obj.String()] = []identity.Action{read, open}
+
+	for name, want := range map[string]bool{"app": true, "other": false} {
+		got, err := fx.svc.MayOpen(t.Context(), openActor("opener"),
+			profile.Target{Namespace: fx.ns, Ref: profile.RefByName(profile.Name(name))})
+		if err != nil || got != want {
+			t.Errorf("MayOpen(%s) = %v, %v, want %v", name, got, err, want)
+		}
+	}
+}
+
+// TestMayOpenFailsClosed shows that an error of the authorizer that is not a
+// denial is an error of MayOpen, never a yes.
+func TestMayOpenFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "app", importDoc())
+
+	fx.svc = rebuildOpenService(t, fx, func(cfg *profile.Config) {
+		cfg.Authorizer = brokenOpenAuthz{grants: grantsFunc(fx.grants)}
+	})
+
+	got, err := fx.svc.MayOpen(t.Context(), openActor("admin"),
+		profile.Target{Namespace: fx.ns, Ref: profile.RefByName("app")})
+	if got || !errors.Is(err, errAuthorizerDown) {
+		t.Errorf("MayOpen = %v, %v, want false and %v", got, err, errAuthorizerDown)
+	}
+}

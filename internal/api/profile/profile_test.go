@@ -26,6 +26,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/expr"
+	"opendustpan.org/opendustpan/internal/profilediff"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -309,12 +310,18 @@ func buildFixtureOn(
 
 	idem := middleware(t, store, clock)
 
+	diffs, err := profilediff.New(svc, secrets)
+	if err != nil {
+		t.Fatalf("diff service: %v", err)
+	}
+
 	hcfg := apiprofile.Config{
 		AddressGate:    nil,
 		Audit:          newTestAudit(),
 		Namespaces:     nil,
 		OnAuditFailure: nil,
 		Profiles:       svc,
+		Diffs:          diffs,
 		Opens:          nil,
 		Authenticator:  testAuthn{},
 		Authorizer:     authz,
@@ -772,6 +779,7 @@ func TestEscapedSlashNames(t *testing.T) {
 		{"delete tag", http.MethodDelete, "/tags/stable", "writer", "", false, http.StatusNoContent},
 		{"get labels", http.MethodGet, "/labels", "reader", "", false, http.StatusOK},
 		{"patch labels", http.MethodPatch, "/labels", "writer", `{"labels":{"env":"prod"}}`, false, http.StatusOK},
+		{"diff", http.MethodGet, "/diff?from=1", "reader", "", false, http.StatusOK},
 		{"delete", http.MethodDelete, "", "admin", "", false, http.StatusNoContent},
 	}
 
@@ -1095,6 +1103,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 		Namespaces:     nil,
 		OnAuditFailure: nil,
 		Profiles:       nil,
+		Diffs:          nil,
 		Opens:          nil,
 		Authenticator:  nil,
 		Authorizer:     nil,

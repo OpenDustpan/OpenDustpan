@@ -23,6 +23,7 @@ relative to `/api/dustpan/v1/namespaces/{namespace}`.
 | `GET /profiles/{profile}/revisions/{revision}` | `profile:read`, the profile | The document and the entries of one revision. `revision` is a number, `latest` or a tag. |
 | `POST /profiles/{profile}/rollback` | `profile:write` | The profile, with the new revision. A save of the document of an earlier revision |
 | `POST /profiles/{profile}/revisions/{revision}/retract` | `profile:manage` | The retracted revision |
+| `GET /profiles/{profile}/diff` | `profile:read`, and `profile:open` with `showSecrets` | The change of the text and of each secret path between two revisions |
 | `GET /profiles/{profile}/tags` | `profile:read` | The tags of the profile: `latest` first, then the other tags by name |
 | `GET /profiles/{profile}/tags/{tag}` | `profile:read` | One tag and the revision that it names |
 | `PUT /profiles/{profile}/tags/{tag}` | `profile:write` | Creates or moves the tag. The answer is the tag |
@@ -378,6 +379,57 @@ retract on a stale read answers 412.
 
 The retract writes an audit entry with the revision, the replacement and each
 tag that moved, and sends the notification `profile.revision-retracted`.
+
+## Diff
+
+`GET /profiles/{profile}/diff` compares two revisions of one profile, or of
+two profiles of one namespace. The query values:
+
+| Value | Meaning |
+| --- | --- |
+| `from` | Required. The revision to compare from: a number, `latest` or a tag |
+| `to` | The revision to compare to: a number, `latest` or a tag. The default is `latest` |
+| `toProfile` | Another profile of the namespace, by name or ID, for the side `to`. The default is the profile of the path |
+| `showSecrets` | `true` also answers the value of each secret. It needs `profile:open` and a fresh sign-in, as a read with `showSecrets` |
+
+```json
+{
+  "from": {"profile": "prf-k3v9q2m7x4t8p1w6z5r0", "name": "payments/aws-prod", "revision": 6},
+  "to": {"profile": "prf-k3v9q2m7x4t8p1w6z5r0", "name": "payments/aws-prod", "revision": 8},
+  "text": " schemaVersion: 1\n values:\n-  region: eu-west-1\n+  region: us-east-1\n",
+  "secrets": [{"path": "db.password", "change": "unchanged"}]
+}
+```
+
+`text` holds each line of both documents with ` `, `-` or `+` in front. It is
+empty when the documents are equal. With more than 1000 changed lines, it
+shows each old line with `-` and each new line with `+`. A secret shows as a
+`$sealed` value in the text.
+
+`secrets` holds each path of a static secret of either side, with `change`:
+`added` or `removed` for a path on one side. For a path on both sides, the
+answer depends on the caller:
+
+- A caller with `profile:open` on both sides gets `unchanged` or `changed`.
+  The server opens the sealed values in memory to compare them, so a value
+  that a person set again to the same text is `unchanged`, also between two
+  profiles.
+- Each other caller gets `present`. The server opens no value. So a caller
+  who may write a secret but not open it cannot save a guess and use the
+  diff to learn if the guess is the value.
+
+Without `showSecrets`, the answer holds no value. With it, each item also
+holds `from` and `to`, the answer has `Cache-Control: no-store`, and each side
+writes an audit entry of the kind `reveal`.
+
+| Answer | When |
+| --- | --- |
+| 400 | No `from`, a `from` or `to` that is not a revision or a tag, or a `showSecrets` that is not `true` or `false` |
+| 403 | The caller lacks `profile:read`, or `profile:open` with `showSecrets`. A reveal with an old sign-in answers `mfa.fresh-step-required` |
+| 404 | A profile, a revision or a tag that does not exist |
+
+The diff compares the text. It does not compare the hosts that the blocks
+of the two revisions reach after the expressions run.
 
 ## Labels
 
