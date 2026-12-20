@@ -85,6 +85,10 @@ The server SHALL check the collection of a lock or a state write on the read of 
 - **WHEN** a lock of the TFE-compatible API loses the compare-and-swap and the next read shows no collection
 - **THEN** the server answers 409 `unit.no-collection` and calls the service one time
 
+#### Scenario: State POST of the OpenTofu HTTP backend
+- **WHEN** a state POST of the OpenTofu HTTP backend, with or without a lock ID, names an existing workspace that no collection holds
+- **THEN** the server answers 409 with the move command, writes one denied audit entry with the reason "workspace is in no collection", and stores no state
+
 ### Requirement: No implicit collection
 
 If a CLI create finds no collection, then the server SHALL make neither a collection nor a unit.
@@ -228,3 +232,10 @@ When an administrator changes or deletes a placement rule, the server SHALL keep
 #### Scenario: Rule change does not move
 - **WHEN** an administrator changes the rule that placed a stack
 - **THEN** the stack stays in its collection
+
+### Requirement: The entry of a stack create names the stable stack ID
+A placed stack create SHALL append one audit entry of the kind `change` with the action `collection:create-unit` in the transaction of the create, and the entry SHALL hold the stable ID of the new stack as its object ID. A create that the store refuses SHALL append no such entry.
+
+#### Scenario: A create and two refused creates
+- **WHEN** a stack is made in a collection, then the same name is made again, and then a stack is made into a collection ID that is not stored
+- **THEN** the namespace has one `collection:create-unit` entry, with the ID of the first stack

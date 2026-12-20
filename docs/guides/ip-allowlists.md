@@ -313,6 +313,63 @@ the process, they do not authenticate a credential and they do not read a
 token. The path must match exactly, in lower case, in its decoded and its
 escaped form. Any other path, including `/api/server/metrics`, is checked.
 
+## Set the list of an access token
+
+An access token can have its own list. A request with the token from an
+address outside the list gets `403` with the code `access.ip-not-allowed`
+and the scope `token`. The answer does not name the token. The token list
+applies when the setting `ipAllowlist.enabled` is on, in addition to the
+installation list and the namespace lists: a request must pass each list.
+
+Who sets the list:
+
+- The maker of a personal token, with
+  `PUT /api/dustpan/v1/me/tokens/{id}/ip-allowlist`.
+- A holder of `principal:manage-tokens` on the service principal of a service
+  token, with `PUT /api/server/service-tokens/{id}/ip-allowlist`. This route
+  answers the same `403` for a token that does not exist, a personal token and
+  a caller without the action.
+
+No other person sets the list of a personal token. A change asks for no fresh
+sign-in, as a revoke does.
+
+```sh
+curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
+  -d '{"cidrs":["203.0.113.0/24"]}' \
+  "https://dustpan.example.com/api/dustpan/v1/me/tokens/tok-0123/ip-allowlist"
+```
+
+The answer is `200` with the token. Its field `ipAllowlist` holds the list,
+and `[]` when the token has none. `GET /api/dustpan/v1/me/tokens` shows the
+field for each token. The body follows the rules of a namespace list: at most
+64 entries, at most 4096 bytes, and no empty list. A bad list gets `400` with
+the code `ip-allowlist.invalid-cidr`.
+
+`DELETE` on the same path deletes the list and answers `204`.
+
+A request made with the token itself can only narrow the list of that token.
+A list that lets in an address that the stored list does not let in, and a
+delete of the list, get `403` with the code `ip-allowlist.widen-refused`, and
+the list stays. A request made with another token, or from a console session,
+can widen the list.
+
+A rotation keeps the list: the new token gets the list of the old token.
+
+Each change writes an audit entry `token:set-ip-allowlist` or
+`token:remove-ip-allowlist` with the caller and the token. A refused change
+writes the same action with the outcome `failure`.
+
+### Recovery when a token list excludes a runner
+
+A CI pipeline whose runner is outside the list of its token gets `403` with
+`access.ip-not-allowed`. The token itself cannot widen its list. To recover:
+
+1. Sign in to the console as the maker of the token, or as a holder of
+   `principal:manage-tokens` for a service token.
+2. Delete the list of the token, or set a list that holds the address of the
+   runner.
+3. Or revoke the token and make a new one.
+
 ## Audit
 
 Each change to a list writes one entry. The action is `namespace:set-ip-allowlist`
@@ -371,10 +428,11 @@ lists that you do not need until 1000 namespaces or fewer have a list.
 
 | Code | Status | Meaning |
 | --- | --- | --- |
-| `access.ip-not-allowed` | `403` | The client address is not in the installation list or in the list of the namespace. For the installation list, the message names the scope `installation`. |
+| `access.ip-not-allowed` | `403` | The client address is not in the installation list, in the list of the namespace or in the list of the access token. For the installation list, the message names the scope `installation`, and for the token list the scope `token`. |
 | `ip-allowlist.empty-list` | `400` | The change leaves the lists on with an installation list that is empty or does not decode. The message names `ipAllowlist.installation`. |
 | `ip-allowlist.caller-not-listed` | `400` | The change leaves the lists on with an installation list that does not hold the address of the caller. The address is the one that the gate checks. |
 | `ip-allowlist.invalid-cidr` | `400` | An entry of a list is not a CIDR or an address, or the list holds more than 64 entries. The message names the entry. |
+| `ip-allowlist.widen-refused` | `403` | A request made with an access token would widen or delete the list of that same token. The list stays. |
 | `mfa.fresh-step-required` | `403` | The change needs a fresh sign-in. |
 | `access.denied` | `403` | The caller does not hold the action. |
 

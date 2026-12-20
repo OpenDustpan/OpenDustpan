@@ -6,6 +6,8 @@ Changed by:
 
 - ADR 139 extends decision 4: go-containerregistry to get and unpack images.
 - ADR 330 extends decision 6: one route from a sandbox, to the job proxy.
+- ADR 430 changes decision 4: Firecracker boots an upstream longterm kernel that CI builds and each runner release ships.
+- ADR 430 changes decision 6: a sandbox of a claim with proxy rules has no network.
 
 ## Context
 

@@ -952,7 +952,7 @@ func (s *Service) CheckGroupGrants(
 	limit, lifted, err := s.limits.LimitLiftedBy(ctx, groupID, newName, change)
 	if err != nil {
 		return fmt.Errorf(
-			"%w: read the access limits, gates and approval rules that name the group %q: %w",
+			"%w: read the access limits, gates, approval rules and approval defaults that name the group %q: %w",
 			ErrEscalation, groupID, err,
 		)
 	}
@@ -970,6 +970,14 @@ func (s *Service) CheckGroupGrants(
 		)
 	}
 
+	// A scope holds one approval default, so its ref has no ID.
+	if limit.ID == "" {
+		return fmt.Errorf(
+			"%w: %s of %s names the group %q: only a site administrator can %s",
+			ErrEscalation, kind, limit.Scope, groupID, groupChangeText(change),
+		)
+	}
+
 	return fmt.Errorf(
 		"%w: %s %q of %s names the group %q: only a site administrator can %s",
 		ErrEscalation, kind, limit.ID, limit.Scope, groupID, groupChangeText(change),
@@ -984,7 +992,7 @@ func limitKindText(kind LimitKind) string {
 		kind = LimitKindAccessLimit
 	}
 
-	if kind == LimitKindAccessLimit || kind == LimitKindApprovalRule {
+	if kind == LimitKindAccessLimit || kind == LimitKindApprovalRule || kind == LimitKindApprovalDefault {
 		return "an " + string(kind)
 	}
 

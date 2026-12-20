@@ -17,7 +17,9 @@ type FetcherHarness struct {
 
 // outboxHarness returns the part of h that the shared helpers use.
 func (h FetcherHarness) outboxHarness() Harness {
-	return Harness{Outbox: h.Outbox, Subscriptions: nil, Deliveries: nil, Domain: h.Domain}
+	return Harness{
+		Outbox: h.Outbox, Subscriptions: nil, Deliveries: nil, Domain: h.Domain, Objects: nil, Units: nil,
+	}
 }
 
 // RunFetcher executes the conformance suite of notify.Fetcher.

@@ -67,7 +67,8 @@ func newRefusalHandler(
 	}
 
 	handler, err := driftapi.NewHandler(driftapi.Config{
-		Namespaces: namespaces, Units: fakeUnits{liar: false}, Results: newResults(), Checker: newChecker(),
+		AddressGate: nil,
+		Namespaces:  namespaces, Units: fakeUnits{liar: false}, Results: newResults(), Checker: newChecker(),
 		Workers: nil, Authenticator: tokenAuthenticator{}, Authorizer: authz,
 		Audit: records, OnAuditFailure: nil, DenialLimiter: limiter,
 		Sessions: nil, Logger: slog.New(slog.DiscardHandler),
@@ -333,5 +334,67 @@ func TestAuthorizerErrorAnswersTheSameForAnyNamespace(t *testing.T) {
 		if rec.Code != http.StatusInternalServerError {
 			t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusInternalServerError, rec.Body.String())
 		}
+	}
+}
+
+// unitGrantOnly refuses the namespace read by policy, and allows every other
+// check, as for a principal with a grant on a collection or a unit only. It
+// does not check the client address.
+type unitGrantOnly struct{}
+
+func (unitGrantOnly) Authorize(
+	_ context.Context,
+	_ identity.Principal,
+	action identity.Action,
+	_ identity.Object,
+) error {
+	if action == identity.ActionNamespaceRead {
+		return identity.ErrDenied
+	}
+
+	return nil
+}
+
+func (unitGrantOnly) ListObjects(context.Context, identity.Principal, identity.Action) (identity.Scope, error) {
+	return identity.Scope{}, errNoListing
+}
+
+// refusedAddresses is a policy-free address gate that refuses every address.
+type refusedAddresses struct{}
+
+func (refusedAddresses) CheckAddress(context.Context, namespace.Name) error {
+	return errors.Join(identity.ErrDenied, ipallow.ErrAddressNotAllowed)
+}
+
+// TestAddressGateRefusesWithNoNamespaceRead proves that a principal without
+// read on the namespace, with a grant on a unit only, gets the same 403 from a
+// refused client address for a unit that exists and for one that does not.
+// The address gate asks no policy, so the policy refusal of the namespace
+// read does not let the request reach the unit lookup.
+func TestAddressGateRefusesWithNoNamespaceRead(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, newAuthorizer(), func(cfg *driftapi.Config) {
+		cfg.Authorizer = unitGrantOnly{}
+		cfg.AddressGate = refusedAddresses{}
+	})
+
+	const base = "/api/dustpan/v1/namespaces/acme/units/"
+
+	for _, path := range []string{base + testUnitID, base + "ws-absent"} {
+		for _, q := range []request{
+			{method: http.MethodGet, path: path + "/drift", token: testToken, body: "", headers: nil},
+			{method: http.MethodPost, path: path + "/drift-checks", token: testToken, body: "", headers: nil},
+		} {
+			rec := r.serve(t, q)
+			errcodetest.Check(t, rec.Code, rec.Body.Bytes(), errcodetest.Cause{
+				Name: q.method + " " + q.path, Err: nil, Code: errcode.AccessIPNotAllowed, Message: "forbidden",
+				Fixed: true,
+			})
+		}
+	}
+
+	if r.checker.calls() != 0 {
+		t.Fatalf("the checker got %d calls, want none", r.checker.calls())
 	}
 }

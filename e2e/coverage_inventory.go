@@ -60,6 +60,7 @@ func coverageInventoryRoutes(tb testing.TB, namespaces *namespace.Service) []Rou
 	}
 
 	handler, err := inventoryapi.NewHandler(inventoryapi.Config{
+		AddressGate:   nil,
 		Placements:    placements,
 		OutputSharing: coverageSharing(tb),
 		Outputs:       outputs,

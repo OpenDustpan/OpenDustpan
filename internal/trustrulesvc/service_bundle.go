@@ -137,7 +137,9 @@ func errNoBundleStore() error {
 }
 
 // bundleSaveEntry is the entry of a bundle save. The PEM text is long, so
-// the entry names the version and the active pointer and not the CAs.
+// the entry names its length and not the CAs. The store adds the version, the
+// change of the active pointer and the retired versions in the transaction of
+// the write.
 func (s *Service) bundleSaveEntry(e audit.Entry, ns namespace.Name, f *trustrule.BundleFields) audit.Entry {
 	out := s.bundleEntry(e, ns, "", ActionBundleSave)
 	out.Changes = []audit.Change{

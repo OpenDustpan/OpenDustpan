@@ -96,6 +96,7 @@ func runIPAllowlistOnStore(t *testing.T, cli, tofu e2e.Install, store e2e.Store)
 	checkIPAllowlistListsLeaveOut(ctx, t, env)
 	checkIPAllowlistDelete(ctx, t, env)
 	checkNamespaceListWithCLIs(ctx, t, env, tofu)
+	checkTokenIPAllowlist(ctx, t, env, tofu)
 	checkIPAllowlistInstallationList(ctx, t, env, tofu)
 }
 
@@ -712,13 +713,21 @@ type cliRuns struct {
 func runCLIsWithToken(ctx context.Context, t *testing.T, env *e2e.Env, tofu e2e.Install) cliRuns {
 	t.Helper()
 
-	pulumiRun, err := env.Run(ctx, []string{"PULUMI_ACCESS_TOKEN=" + env.TokenA()},
+	return runCLIsWith(ctx, t, env, tofu, env.TokenA())
+}
+
+// runCLIsWith runs the Pulumi CLI and OpenTofu with the access token
+// from the default address and answers whether each one passed.
+func runCLIsWith(ctx context.Context, t *testing.T, env *e2e.Env, tofu e2e.Install, token string) cliRuns {
+	t.Helper()
+
+	pulumiRun, err := env.Run(ctx, []string{"PULUMI_ACCESS_TOKEN=" + token},
 		"stack", "ls", "--json", "--all")
 	if err != nil {
 		t.Fatalf("pulumi stack ls: %v", err)
 	}
 
-	tofuRun, err := env.RunTofuWithToken(ctx, t, tofu, env.TokenA(), "init", "-input=false", "-no-color")
+	tofuRun, err := env.RunTofuWithToken(ctx, t, tofu, token, "init", "-input=false", "-no-color")
 	if err != nil {
 		t.Fatalf("tofu init: %v", err)
 	}

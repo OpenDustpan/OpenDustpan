@@ -492,6 +492,11 @@ func (noRefusals) RecordMismatch(context.Context, namespace.ID, string) error {
 	return nil
 }
 
+// RecordInvalidRecord implements scopeaudit.IntegrityRecorder.
+func (noRefusals) RecordInvalidRecord(context.Context, namespace.ID, string) error {
+	return nil
+}
+
 // jobParts are the stores of the jobs of one database.
 type jobParts struct {
 	jobs interface {
