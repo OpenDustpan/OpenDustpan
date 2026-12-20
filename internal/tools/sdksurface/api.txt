@@ -96,6 +96,7 @@ const pkg/accesstoken.PolicyRef untyped string = "token-policy"
 const pkg/accesstoken.ReasonAccountInactive pkg/accesstoken.Reason = "account inactive"
 const pkg/accesstoken.ReasonDisabled pkg/accesstoken.Reason = "disabled"
 const pkg/accesstoken.ReasonExpired pkg/accesstoken.Reason = "expired"
+const pkg/accesstoken.ReasonHousekeeping pkg/accesstoken.Reason = "housekeeping principal"
 const pkg/accesstoken.ReasonMakerLostPath untyped string = "the maker of the service token has no act-as path to its principal"
 const pkg/accesstoken.ReasonMakerLostPathAtUse untyped string = "the maker of the service token has no act-as path to its principal at its use"
 const pkg/accesstoken.ReasonMakerPath pkg/accesstoken.Reason = "maker without path"
@@ -2439,6 +2440,8 @@ func (*pkg/access.Authorizer).WithSettingsPort(settings pkg/access.Settings) *pk
 func (*pkg/access.CollectionUnitCapError).Error() string
 func (*pkg/access.CollectionUnitCapError).Unwrap() error
 func (*pkg/access.NamespaceDefault).CheckOwner(ns pkg/namespace.Name) error
+func (*pkg/access.OutOfPurposeError).Error() string
+func (*pkg/access.OutOfPurposeError).Unwrap() error
 func (*pkg/access.Service).Access(ctx context.Context, p pkg/identity.Principal, obj pkg/identity.Object) (pkg/access.Access, error)
 func (*pkg/access.Service).Authorizer() *pkg/access.Authorizer
 func (*pkg/access.Service).CallerGrants(ctx context.Context, p pkg/identity.Principal, req pkg/access.CallerGrantsRequest) (pkg/access.ReviewPage, error)
@@ -5006,6 +5009,7 @@ func pkg/principal.IsBootstrapIdentity(p pkg/identity.Principal) bool
 func pkg/principal.IsBootstrapSubject(s string) bool
 func pkg/principal.IsBuiltinHousekeeping(p pkg/principal.Principal) bool
 func pkg/principal.IsDevSubject(s string) bool
+func pkg/principal.IsHousekeepingPrincipal(id string, subject string, source pkg/principal.Source) bool
 func pkg/principal.IsHousekeepingSubject(subject string) bool
 func pkg/principal.IsLocalSubject(s string) bool
 func pkg/principal.MemberRef(groupID string, principalID string) string
@@ -5021,6 +5025,7 @@ func pkg/principal.ParseRemovalAlertWindow(value string) (time.Duration, error)
 func pkg/principal.ParseSource(s string) (pkg/principal.Source, error)
 func pkg/principal.Ref(id string) string
 func pkg/principal.RefuseDevSubjects(next pkg/identity.Authenticator) pkg/principal.DevGuard
+func pkg/principal.RefuseHousekeepingCredential(id string, subject string, source pkg/principal.Source) error
 func pkg/principal.RefuseHousekeepingMember(id string, subject string) error
 func pkg/principal.RefuseNamespaceServiceSubjects(next pkg/identity.Authenticator) pkg/principal.NamespaceServiceGuard
 func pkg/principal.RemovalAlertSettingDeclarations() []pkg/setting.Declaration
@@ -5626,6 +5631,7 @@ type pkg/access.Namespaces interface{GetNamespace(ctx context.Context, name pkg/
 type pkg/access.ObjectKind string
 type pkg/access.ObjectsPage struct{Action pkg/identity.Action; NextCursor string; Objects []pkg/identity.Object; Excluded []pkg/namespace.Name; Total int64; All bool}
 type pkg/access.ObjectsRequest struct{Kind pkg/access.ObjectKind; Action pkg/identity.Action; Cursor string; Limit int}
+type pkg/access.OutOfPurposeError struct{Purpose string; Role string}
 type pkg/access.Page struct{Grants []pkg/access.ListedGrant; NextCursor string; Total int64}
 type pkg/access.PageRequest struct{Cursor string; Holder string; Role string; Limit int}
 type pkg/access.PrincipalNamespaces interface{GetPrincipal(ctx context.Context, id string) (pkg/principal.Principal, error); ListNamespacePrincipals(ctx context.Context, ns pkg/namespace.Name, q pkg/principal.Query) ([]pkg/principal.Principal, int64, error)}
@@ -7906,6 +7912,7 @@ var pkg/access.ErrCollectionMissing error
 var pkg/access.ErrCollectionReview error
 var pkg/access.ErrCollectionUnitCap error
 var pkg/access.ErrEscalation error
+var pkg/access.ErrGrantOutOfPurpose error
 var pkg/access.ErrHousekeepingInstall error
 var pkg/access.ErrInUse error
 var pkg/access.ErrInvalid error
@@ -8495,6 +8502,7 @@ var pkg/principal.ErrBreakGlassPassword error
 var pkg/principal.ErrBreakGlassUnavailable error
 var pkg/principal.ErrDisabled error
 var pkg/principal.ErrHousekeepingMember error
+var pkg/principal.ErrHousekeepingPrincipal error
 var pkg/principal.ErrInvalid error
 var pkg/principal.ErrManagedByDirectory error
 var pkg/principal.ErrMissingDependency error

@@ -135,8 +135,15 @@ action inside a namespace. So `housekeeping:agent-reaper` holds two roles:
 `housekeeping-agent-run-reaper` on each namespace. The access review of the namespace,
 `GET /api/dustpan/v1/namespaces/{namespace}/access-review?subject=principal:<id>`,
 lists it. The route `GET /api/server/principals/{principal}/grants` lists the
-grants on the principal as an object, not the grants that it holds. A later
-change refuses a token and a trust rule for a housekeeping principal.
+grants on the principal as an object, not the grants that it holds.
+
+A housekeeping principal acts only in the server. The server refuses an access
+token, a session and a trust rule for one. A request for a token of a
+housekeeping principal gets `403` with the code `principal.housekeeping`. A
+grant to a housekeeping principal of a role that its purpose does not hold gets
+`422` with the code `access.grant-out-of-purpose` and the name of the purpose.
+Only the roles in this guide are roles of a purpose. To see them, send
+`GET /api/dustpan/v1/access-review?subject=principal:<id>`.
 
 The server creates 12 housekeeping principals at install time. It gives each
 of the following eight principals one grant on `@server`:

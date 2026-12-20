@@ -114,6 +114,7 @@ type ErrorCode string
 const (
 	ErrorCodeAccessCollectionUnitCap               ErrorCode = "access.collection-unit-cap"
 	ErrorCodeAccessDenied                          ErrorCode = "access.denied"
+	ErrorCodeAccessGrantOutOfPurpose               ErrorCode = "access.grant-out-of-purpose"
 	ErrorCodeAccessIpNotAllowed                    ErrorCode = "access.ip-not-allowed"
 	ErrorCodeAccessLastSiteAdministrator           ErrorCode = "access.last-site-administrator"
 	ErrorCodeAccessNoAction                        ErrorCode = "access.no-action"
@@ -334,6 +335,7 @@ const (
 	ErrorCodePrincipalBreakGlassNoticeUnavailable  ErrorCode = "principal.break-glass-notice-unavailable"
 	ErrorCodePrincipalBreakGlassPassword           ErrorCode = "principal.break-glass-password"
 	ErrorCodePrincipalDisabled                     ErrorCode = "principal.disabled"
+	ErrorCodePrincipalHousekeeping                 ErrorCode = "principal.housekeeping"
 	ErrorCodePrincipalInvalid                      ErrorCode = "principal.invalid"
 	ErrorCodePrincipalManagedByDirectory           ErrorCode = "principal.managed-by-directory"
 	ErrorCodePrincipalNoWorkingBreakGlass          ErrorCode = "principal.no-working-break-glass"

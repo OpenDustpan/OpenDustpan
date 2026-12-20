@@ -45,6 +45,17 @@ func TestWriteErrorTokenAndPrincipalCodes(t *testing.T) {
 			"kind gets no token", accesstoken.ErrNoTokenForKind, http.StatusBadRequest,
 			errcode.TokenKindHasNone, nil, "",
 		},
+		{
+			"housekeeping principal gets no token",
+			fmt.Errorf("%w: %w", accesstoken.ErrNoTokenForKind, principal.ErrHousekeepingPrincipal),
+			http.StatusForbidden, errcode.PrincipalHousekeeping, nil, "",
+		},
+		{
+			"grant out of purpose", &access.OutOfPurposeError{Purpose: "artifact-sweep", Role: "admin"},
+			http.StatusUnprocessableEntity, errcode.AccessGrantOutOfPurpose,
+			map[string]any{"purpose": "artifact-sweep"},
+			"",
+		},
 		{"token not found", accesstoken.ErrNotFound, http.StatusNotFound, errcode.TokenNotFound, nil, ""},
 		{
 			"token principal not found", accesstoken.ErrPrincipalNotFound, http.StatusNotFound,

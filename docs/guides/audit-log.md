@@ -435,6 +435,7 @@ An entry never holds the value, its digest or a part of it.
 | `disabled` | The inactivity sweep disabled the token. |
 | `principal disabled` | The principal of the token is disabled or deleted. |
 | `namespace service principal` | The token belongs to a reserved subject, which no token can act as. |
+| `housekeeping principal` | The token belongs to a housekeeping principal, which acts only in the server. No token can act as it. |
 | `token inactive` | The token was not used for longer than the inactivity period of the policy. |
 | `account inactive` | The account of the person was not used for longer than the inactivity period. |
 | `unknown kind` | The token has a kind that this version does not know. |
