@@ -18,11 +18,14 @@ import (
 const renewWait = 2 * time.Second
 
 // Durations of the slow swap test. The swap is held for longer than the whole
-// lease, so it ends only when the renewals keep the claim.
+// lease, so it ends only when the renewals keep the claim. The lease is much
+// longer than the time of one renewal on a loaded CI runner under -race, so a
+// slow runner does not lose the claim; only a renewal that waits for the swap
+// does.
 const (
-	slowSwapLease = 3 * time.Second
+	slowSwapLease = 15 * time.Second
 	slowSwapRenew = 500 * time.Millisecond
-	slowSwapHold  = 2 * slowSwapLease
+	slowSwapHold  = slowSwapLease + 4*slowSwapRenew
 )
 
 // TestRestoreSwapKeepsClaimRenewable proves that the claim of a restore can

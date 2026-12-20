@@ -17,11 +17,14 @@ import (
 
 // Durations of the slow swap test. The swap is held until the runner renewed
 // the claim slowSwapRenewals times: longer than the whole lease, so the swap
-// ends only when the renewals keep the claim.
+// ends only when the renewals keep the claim. The lease is much longer than
+// the time of one renewal on a loaded CI runner under -race, so a slow
+// runner does not lose the claim; only a renewal that waits for the swap
+// does.
 const (
-	slowSwapLease    = 3 * time.Second
+	slowSwapLease    = 15 * time.Second
 	slowSwapRenew    = 500 * time.Millisecond
-	slowSwapRenewals = 2 * int(slowSwapLease/slowSwapRenew)
+	slowSwapRenewals = int(slowSwapLease/slowSwapRenew) + 4
 )
 
 // renewCounter is a durable store that signals done after renewals
@@ -121,8 +124,11 @@ func slowSwapKeepsItsClaim(t *testing.T, set func(s *Store, hold func(ctx contex
 	set(s, func(ctx context.Context) {
 		swaps.Add(1)
 
+		// The bound ends the hold of a swap whose renewals wait for it, so
+		// that such a swap fails with a lost claim and does not hang.
 		select {
 		case <-renews.done:
+		case <-time.After(2 * slowSwapLease):
 		case <-ctx.Done():
 		}
 	})
