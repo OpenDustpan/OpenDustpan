@@ -35,7 +35,8 @@ const (
 	// drop all capabilities.
 	RefusedCapability PodRefusalCode = "capability"
 	// RefusedVolume: a volume, a mount or a container that the pod of an
-	// operation does not name.
+	// operation does not name, or a part that the cluster added and that
+	// reaches a designed part.
 	RefusedVolume PodRefusalCode = "volume"
 	// RefusedPrivateVolume: the private volume of the helper, the token of
 	// the pod, or an automatic service account token in the workload.
@@ -171,6 +172,15 @@ type PodMount struct {
 	ReadOnly bool
 }
 
+// PodEnv is one environment variable of a container with a literal value. An
+// environment variable that takes its value from another source (valueFrom)
+// is a field that this type does not hold: the adapter puts it in
+// PodTemplate.OtherFields, and the check refuses it.
+type PodEnv struct {
+	Name  string
+	Value string
+}
+
 // PodContainer is one container of a pod, with the fields of its security
 // context that the checks read.
 type PodContainer struct {
@@ -190,6 +200,8 @@ type PodContainer struct {
 	AddCapabilities  []string
 	DropCapabilities []string
 	Mounts           []PodMount
+	// Env holds the environment variables of the container, in their order.
+	Env []PodEnv
 }
 
 // PodTemplate is the pod of an operation as the coordinator fills it, or as
@@ -244,8 +256,9 @@ type OperationPod struct {
 //     root, is privileged, or can escalate (RefusedPrivileged), or keeps a capability (RefusedCapability),
 //   - runs the helper and the workload as the same user (RefusedSameUser),
 //   - has an image with no digest (RefusedImage),
-//   - has an ephemeral container (RefusedVolume), or sets a field that
-//     this type does not hold (RefusedField).
+//   - has an ephemeral container (RefusedVolume), sets a field that this type
+//     does not hold, or has an environment variable with a name that is not
+//     valid or that is there two times (RefusedField).
 //
 // The helper and the workload must also differ in group, and the pod sets no
 // fsGroup and no supplementalGroups (RefusedSameUser).
@@ -273,16 +286,25 @@ func (p *OperationPod) Template() (PodTemplate, error) {
 
 // CheckAdmittedPod checks the pod that the API server admitted against want,
 // before the handoff. A mutating admission can change the service account,
-// add a container or a volume, or change a security context. check is the
-// effective pod check of the pool.
+// add a container, a volume, a mount or an environment variable, or change a
+// security context. check is the effective pod check of the pool.
 //
-// With runner.PodCheckDesigned, it ignores a container, an init container or
-// a volume that the admission added and that the design does not name. It
-// still refuses an added container with the name of a designed container, an
-// added container that mounts a designed volume, and an ephemeral container.
-// With runner.PodCheckStrict, or with any other value, it refuses each
-// container and each volume that the design does not name, with
-// RefusedVolume.
+// With runner.PodCheckDesigned, it ignores each part that the admission added
+// and that leaves the designed parts as they are: a container, an init
+// container, a volume, and a mount or an environment variable in a designed
+// container. It refuses, with RefusedVolume, an added part that:
+//   - mounts a designed volume, in any container,
+//   - is a mount in a designed container that is not read-only, or that mounts
+//     a volume that the design does not name and the admission did not add,
+//   - is a mount in a designed container whose path is a designed mount path,
+//     is inside one, or holds one,
+//   - is an environment variable in a designed container with the name of a
+//     designed environment variable,
+//   - takes the name of a designed container or volume.
+//
+// It also refuses an ephemeral container. With runner.PodCheckStrict, or with
+// any other value, it refuses each container, volume, mount and environment
+// variable that the design does not name, with RefusedVolume.
 //
 // Then it returns a *PodRefusalError with RefusedAdmittedMismatch when the
 // designed parts of admitted differ from want in any field that this file
@@ -307,6 +329,14 @@ func CheckAdmittedPod(want *OperationPod, admitted *PodTemplate, check runner.Po
 		return err
 	}
 
+	// Defense in depth: parts refuses each added part that reaches a designed
+	// part. This check stays so that a later change of parts that keeps or
+	// drops an added part by mistake still refuses it. It reads the full
+	// admitted pod and does not rely on parts.
+	if err := checkAddedReach(&want.tmpl, admitted); err != nil {
+		return err
+	}
+
 	// Defense in depth: the comparison below refuses each change of a
 	// checked field. This check stays so that an admitted pod passes the same
 	// rules as a new pod, also when a later change of the comparison misses a
@@ -322,13 +352,19 @@ func CheckAdmittedPod(want *OperationPod, admitted *PodTemplate, check runner.Po
 	return nil
 }
 
-// design holds the names of the designed containers and volumes of a pod,
-// and whether the check refuses a part that the cluster added.
+// design holds the designed containers, volumes, mount paths and environment
+// variables of a pod, and whether the check refuses a part that the cluster
+// added.
 type design struct {
 	init       []PodContainer
 	containers []PodContainer
 	names      map[string]bool
 	volumes    map[string]bool
+	// paths holds the mount path of each mount of each designed container.
+	paths []string
+	// env holds the name of each environment variable of each designed
+	// container.
+	env map[string]bool
 	// refuseAdded is true for the strict pod check, and for an empty or
 	// unknown pod check: only the known default ignores added parts.
 	refuseAdded bool
@@ -338,6 +374,7 @@ type design struct {
 func newDesign(want *PodTemplate, check runner.PodCheck) design {
 	d := design{
 		init: want.InitContainers, containers: want.Containers, names: map[string]bool{}, volumes: map[string]bool{},
+		paths: nil, env: map[string]bool{},
 		// Fail closed: only the known default ignores added parts. An empty or
 		// an unknown pod check counts as strict.
 		refuseAdded: check != runner.PodCheckDesigned,
@@ -350,70 +387,107 @@ func newDesign(want *PodTemplate, check runner.PodCheck) design {
 	all := slices.Concat(want.InitContainers, want.Containers)
 	for i := range all {
 		d.names[all[i].Name] = true
+
+		for _, m := range all[i].Mounts {
+			d.paths = append(d.paths, m.Path)
+		}
+
+		for _, e := range all[i].Env {
+			d.env[e.Name] = true
+		}
 	}
 
 	return d
 }
 
-// parts returns a copy of admitted with only the containers, the init
-// containers and the volumes that the design names. It refuses an added part
-// when refuseAdded is true. It always refuses an added container with the
-// name of a designed container, and an added container that mounts a
-// designed volume. It keeps each ephemeral container, so that checkPod
-// refuses it.
+// parts returns a copy of admitted with only the designed parts: the
+// containers, the init containers and the volumes that the design names, and
+// in each designed container only its designed mounts and environment
+// variables. It refuses an added part when refuseAdded is true, and an added
+// part that breaks a limit of CheckAdmittedPod. It keeps each ephemeral
+// container, so that checkPod refuses it.
 func (d *design) parts(admitted *PodTemplate) (PodTemplate, error) {
 	out := clonePod(admitted)
 
-	var err error
-
-	if out.InitContainers, err = d.keep(d.init, out.InitContainers); err != nil {
+	volumes, added, err := d.splitVolumes(out.Volumes)
+	if err != nil {
 		return PodTemplate{}, err
-	}
-
-	if out.Containers, err = d.keep(d.containers, out.Containers); err != nil {
-		return PodTemplate{}, err
-	}
-
-	volumes := make([]PodVolume, 0, len(out.Volumes))
-
-	for i := range out.Volumes {
-		v := &out.Volumes[i]
-
-		switch {
-		case d.volumes[v.Name]:
-			volumes = append(volumes, *v)
-		case d.refuseAdded:
-			return PodTemplate{}, refuse(RefusedVolume,
-				"the pod check %s refuses the volume %q, which the design does not name", runner.PodCheckStrict, v.Name)
-		default:
-			// The cluster added the volume, and the pod check is designed:
-			// the check ignores it. A designed container that mounts it
-			// still fails the check of its mounts.
-		}
 	}
 
 	out.Volumes = volumes
 
+	if out.InitContainers, err = d.keep(d.init, out.InitContainers, added); err != nil {
+		return PodTemplate{}, err
+	}
+
+	if out.Containers, err = d.keep(d.containers, out.Containers, added); err != nil {
+		return PodTemplate{}, err
+	}
+
 	return out, nil
 }
 
-// keep returns the containers of got whose name is in want, and checks each
-// other container of got with checkAdded.
-func (d *design) keep(want, got []PodContainer) ([]PodContainer, error) {
+// splitVolumes returns the designed volumes of vols, and the names of the
+// volumes that the cluster added.
+func (d *design) splitVolumes(vols []PodVolume) ([]PodVolume, map[string]bool, error) {
+	volumes := make([]PodVolume, 0, len(vols))
+	added := map[string]bool{}
+	seen := map[string]bool{}
+
+	for i := range vols {
+		v := &vols[i]
+
+		switch {
+		case d.volumes[v.Name] && seen[v.Name]:
+			// Defense in depth: checkPod refuses a volume that is in the pod
+			// two times too. This check stays so that an added volume with
+			// the name of a designed volume is refused here, before any
+			// mount of it counts as a designed mount. It does not rely on
+			// checkPod.
+			return nil, nil, refuse(RefusedVolume,
+				"the admitted pod has an added volume with the name %q of a designed volume", v.Name)
+		case d.volumes[v.Name]:
+			volumes = append(volumes, *v)
+		case d.refuseAdded:
+			return nil, nil, refuse(RefusedVolume,
+				"the pod check %s refuses the volume %q, which the design does not name", runner.PodCheckStrict, v.Name)
+		default:
+			// The cluster added the volume, and the pod check is designed:
+			// the check ignores it. A mount of it in a designed container
+			// must pass checkAddedMount.
+			added[v.Name] = true
+		}
+
+		seen[v.Name] = true
+	}
+
+	return volumes, added, nil
+}
+
+// keep returns the containers of got whose name is in want, with only their
+// designed mounts and environment variables. It checks each other container
+// of got with checkAdded.
+func (d *design) keep(want, got []PodContainer, added map[string]bool) ([]PodContainer, error) {
 	out := make([]PodContainer, 0, len(want))
 
 	for i := range got {
 		c := &got[i]
 
-		if slices.ContainsFunc(want, func(w PodContainer) bool { return w.Name == c.Name }) {
-			out = append(out, *c)
+		w := slices.IndexFunc(want, func(w PodContainer) bool { return w.Name == c.Name })
+		if w < 0 {
+			if err := d.checkAdded(c); err != nil {
+				return nil, err
+			}
 
 			continue
 		}
 
-		if err := d.checkAdded(c); err != nil {
+		kept, err := d.trim(&want[w], c, added)
+		if err != nil {
 			return nil, err
 		}
+
+		out = append(out, kept)
 	}
 
 	return out, nil
@@ -425,7 +499,7 @@ func (d *design) checkAdded(c *PodContainer) error {
 	// in another list of containers: a check by name, for example of the
 	// evidence of termination, must find only the designed container.
 	if d.names[c.Name] {
-		return refuse(RefusedAdmittedMismatch,
+		return refuse(RefusedVolume,
 			"the admitted pod has an added container with the name %q of a designed container", c.Name)
 	}
 
@@ -438,13 +512,290 @@ func (d *design) checkAdded(c *PodContainer) error {
 	// handoff socket, the private files, the token or the checkout.
 	for _, m := range c.Mounts {
 		if d.volumes[m.Volume] {
-			return refuse(RefusedAdmittedMismatch, "the added container %q mounts the designed volume %q",
+			return refuse(RefusedVolume, "the added container %q mounts the designed volume %q",
 				c.Name, m.Volume)
 		}
 	}
 
 	return nil
 }
+
+// trim returns a copy of the admitted container got with only the mounts and
+// the environment variables of the designed container want. It refuses an
+// added mount or an added environment variable when refuseAdded is true, and
+// one that breaks a limit of CheckAdmittedPod.
+func (d *design) trim(want, got *PodContainer, added map[string]bool) (PodContainer, error) {
+	out := *got
+	out.Mounts = make([]PodMount, 0, len(want.Mounts))
+	out.Env = make([]PodEnv, 0, len(want.Env))
+	seen := map[string]bool{}
+
+	for i := range got.Mounts {
+		m := &got.Mounts[i]
+
+		if d.volumes[m.Volume] {
+			// Defense in depth: checkMounts refuses a mount of a volume that
+			// the rules of the container do not give, or a second mount of a
+			// volume, and checkAddedReach refuses both too. This check stays
+			// so that a mount of a designed volume is never dropped as an
+			// added mount. It does not rely on them.
+			if !slices.ContainsFunc(want.Mounts, func(w PodMount) bool { return w.Volume == m.Volume }) ||
+				seen[m.Volume] {
+				return PodContainer{}, refuse(RefusedVolume,
+					"the container %q has an added mount of the designed volume %q", got.Name, m.Volume)
+			}
+
+			seen[m.Volume] = true
+			out.Mounts = append(out.Mounts, *m)
+
+			continue
+		}
+
+		if err := d.checkAddedMount(got.Name, m, added); err != nil {
+			return PodContainer{}, err
+		}
+	}
+
+	names := map[string]bool{}
+
+	for _, e := range got.Env {
+		if slices.ContainsFunc(want.Env, func(w PodEnv) bool { return w.Name == e.Name }) && !names[e.Name] {
+			names[e.Name] = true
+			out.Env = append(out.Env, e)
+
+			continue
+		}
+
+		if err := d.checkAddedEnv(got.Name, e.Name); err != nil {
+			return PodContainer{}, err
+		}
+	}
+
+	return out, nil
+}
+
+// checkAddedMount checks a mount m in the designed container name that mounts
+// no designed volume. added holds the volumes that the cluster added.
+func (d *design) checkAddedMount(name string, m *PodMount, added map[string]bool) error {
+	switch {
+	// Defense in depth: with the strict pod check, splitVolumes refuses each
+	// added volume before this check runs, and a mount of no volume fails the
+	// next case. This check stays so that a strict check never accepts an
+	// added mount, also when a later change of splitVolumes keeps an added
+	// volume. It does not rely on splitVolumes.
+	case d.refuseAdded:
+		return refuse(RefusedVolume, "the pod check %s refuses the mount of the volume %q in the container %q",
+			runner.PodCheckStrict, m.Volume, name)
+	case !added[m.Volume]:
+		return refuse(RefusedVolume,
+			"the container %q mounts the volume %q, which the design does not name and the cluster did not add",
+			name, m.Volume)
+	case !m.ReadOnly:
+		return refuse(RefusedVolume, "the container %q has an added mount of the volume %q that is not read-only",
+			name, m.Volume)
+	case !cleanPath(m.Path):
+		return refuse(RefusedVolume, "the container %q mounts the volume %q at a path that is not clean", name,
+			m.Volume)
+	}
+
+	for _, p := range d.paths {
+		if pathsOverlap(m.Path, p) {
+			return refuse(RefusedVolume,
+				"the container %q has an added mount of the volume %q on the designed mount path %q",
+				name, m.Volume, p)
+		}
+	}
+
+	return nil
+}
+
+// checkAddedEnv checks an environment variable with the name env in the
+// designed container name that the design of that container does not name,
+// or that is there a second time.
+func (d *design) checkAddedEnv(name, env string) error {
+	switch {
+	case d.refuseAdded:
+		return refuse(RefusedVolume, "the pod check %s refuses an added environment variable in the container %q",
+			runner.PodCheckStrict, name)
+	case d.env[env]:
+		return refuse(RefusedVolume,
+			"the container %q has an added environment variable with the name %q of a designed environment variable",
+			name, env)
+	case !envName.MatchString(env):
+		return refuse(RefusedVolume, "the container %q has an added environment variable with a name that is not valid",
+			name)
+	}
+
+	return nil
+}
+
+// checkAddedReach checks the full admitted pod for an added part that reaches
+// a designed part. It does not use the design type or parts. It refuses,
+// with RefusedVolume:
+//   - a mount of a designed volume, in any container, that the container
+//     with the same name in want does not have, or that is there more times
+//     than in want (the comparison of samePod checks the path and the access
+//     of a designed mount),
+//   - a mount of another volume in a container with a designed name that is
+//     not read-only, that mounts a volume that admitted does not have, whose
+//     path is not clean, or whose path overlaps a mount path of want,
+//   - an environment variable in a container with a designed name whose name
+//     is the name of an environment variable of want, more times than want
+//     has it in that container, or whose name is not valid.
+func checkAddedReach(want, admitted *PodTemplate) error {
+	r := newReach(want, admitted)
+
+	all := slices.Concat(admitted.InitContainers, admitted.Containers, admitted.EphemeralContainers)
+	for i := range all {
+		if err := r.check(&all[i]); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// reachKey names a volume or an environment variable of one container.
+type reachKey struct{ container, name string }
+
+// reach holds what checkAddedReach counts from want, and the volumes of the
+// admitted pod.
+type reach struct {
+	wantVolumes map[string]bool
+	podVolumes  map[string]bool
+	wantNames   map[string]bool
+	wantEnv     map[string]bool
+	wantPaths   []string
+	// mounts and envs count the designed mounts by container and volume, and
+	// the designed environment variables by container and name. check
+	// decreases them.
+	mounts map[reachKey]int
+	envs   map[reachKey]int
+}
+
+func newReach(want, admitted *PodTemplate) reach {
+	r := reach{
+		wantVolumes: map[string]bool{}, podVolumes: map[string]bool{}, wantNames: map[string]bool{},
+		wantEnv: map[string]bool{}, wantPaths: nil, mounts: map[reachKey]int{}, envs: map[reachKey]int{},
+	}
+
+	for i := range want.Volumes {
+		r.wantVolumes[want.Volumes[i].Name] = true
+	}
+
+	for i := range admitted.Volumes {
+		r.podVolumes[admitted.Volumes[i].Name] = true
+	}
+
+	all := slices.Concat(want.InitContainers, want.Containers)
+	for i := range all {
+		c := &all[i]
+		r.wantNames[c.Name] = true
+
+		for _, m := range c.Mounts {
+			r.mounts[reachKey{c.Name, m.Volume}]++
+			r.wantPaths = append(r.wantPaths, m.Path)
+		}
+
+		for _, e := range c.Env {
+			r.envs[reachKey{c.Name, e.Name}]++
+			r.wantEnv[e.Name] = true
+		}
+	}
+
+	return r
+}
+
+// check checks the mounts and the environment variables of one admitted
+// container c.
+func (r *reach) check(c *PodContainer) error {
+	for i := range c.Mounts {
+		if err := r.checkMount(c.Name, &c.Mounts[i]); err != nil {
+			return err
+		}
+	}
+
+	if !r.wantNames[c.Name] {
+		return nil
+	}
+
+	for _, e := range c.Env {
+		if err := r.checkEnv(c.Name, e.Name); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// checkMount checks one mount m of the admitted container name.
+func (r *reach) checkMount(name string, m *PodMount) error {
+	if r.wantVolumes[m.Volume] {
+		k := reachKey{name, m.Volume}
+		if r.mounts[k] == 0 {
+			return refuse(RefusedVolume, "the container %q mounts the designed volume %q, which the design "+
+				"does not give it there", name, m.Volume)
+		}
+
+		r.mounts[k]--
+
+		return nil
+	}
+
+	if !r.wantNames[name] {
+		return nil
+	}
+
+	if !m.ReadOnly || !r.podVolumes[m.Volume] || !cleanPath(m.Path) ||
+		slices.ContainsFunc(r.wantPaths, func(p string) bool { return pathsOverlap(m.Path, p) }) {
+		return refuse(RefusedVolume, "the container %q has an added mount of the volume %q that reaches "+
+			"a designed part", name, m.Volume)
+	}
+
+	return nil
+}
+
+// checkEnv checks one environment variable env of the admitted container
+// name, which has a designed name.
+func (r *reach) checkEnv(name, env string) error {
+	if !r.wantEnv[env] {
+		if !envName.MatchString(env) {
+			return refuse(RefusedVolume, "the container %q has an added environment variable with a name "+
+				"that is not valid", name)
+		}
+
+		return nil
+	}
+
+	k := reachKey{name, env}
+	if r.envs[k] == 0 {
+		return refuse(RefusedVolume, "the container %q has an added environment variable with the name %q "+
+			"of a designed environment variable", name, env)
+	}
+
+	r.envs[k]--
+
+	return nil
+}
+
+// pathsOverlap reports whether the clean absolute paths a and b are the same
+// path, or one is inside the other.
+func pathsOverlap(a, b string) bool {
+	under := func(x, y string) bool { return strings.HasPrefix(x, strings.TrimSuffix(y, "/")+"/") }
+
+	return a == b || under(a, b) || under(b, a)
+}
+
+// cleanPath reports whether p is an absolute path in its clean form, with no
+// "..".
+func cleanPath(p string) bool {
+	return path.IsAbs(p) && path.Clean(p) == p && !strings.Contains(p, "..")
+}
+
+// envName matches the name of an environment variable that the check accepts:
+// a letter or an underscore, then letters, digits, underscores, dots and
+// hyphens, at most 256 characters.
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,255}$`)
 
 // checkPod runs each check of NewOperationPod on t.
 func checkPod(t *PodTemplate) error {
@@ -648,7 +999,32 @@ func checkContainer(c *PodContainer) error {
 		return refuse(RefusedImage, "the image of the container %q has no SHA-256 digest", c.Name)
 	}
 
+	if err := checkEnv(c); err != nil {
+		return err
+	}
+
 	return checkMounts(c)
+}
+
+// checkEnv checks that each environment variable of c has a valid name, and
+// that no name is there two times. A second variable with the same name would
+// replace the first one in the container.
+func checkEnv(c *PodContainer) error {
+	seen := map[string]bool{}
+
+	for _, e := range c.Env {
+		switch {
+		case !envName.MatchString(e.Name):
+			return refuse(RefusedField, "the container %q has an environment variable with a name that is not valid",
+				c.Name)
+		case seen[e.Name]:
+			return refuse(RefusedField, "the container %q has the environment variable %q two times", c.Name, e.Name)
+		}
+
+		seen[e.Name] = true
+	}
+
+	return nil
 }
 
 // dropsAll reports whether caps is exactly ALL.
@@ -713,7 +1089,7 @@ func checkMount(name string, m *PodMount, rules map[string]mountRule, seen map[s
 		return refuse(RefusedVolume, "the container %q mounts the volume %q two times", name, m.Volume)
 	case rule.readOnly && !m.ReadOnly:
 		return refuse(RefusedVolume, "the container %q mounts the volume %q with write access", name, m.Volume)
-	case !path.IsAbs(m.Path) || path.Clean(m.Path) != m.Path || strings.Contains(m.Path, ".."):
+	case !cleanPath(m.Path):
 		return refuse(RefusedVolume, "the container %q mounts the volume %q at a path that is not clean", name,
 			m.Volume)
 	}
@@ -741,6 +1117,7 @@ func cloneContainers(cs []PodContainer) []PodContainer {
 		out[i].AddCapabilities = slices.Clone(cs[i].AddCapabilities)
 		out[i].DropCapabilities = slices.Clone(cs[i].DropCapabilities)
 		out[i].Mounts = slices.Clone(cs[i].Mounts)
+		out[i].Env = slices.Clone(cs[i].Env)
 	}
 
 	return out
@@ -785,7 +1162,7 @@ func sameContainers(a, b []PodContainer) bool {
 			x.RunAsGroup == y.RunAsGroup && x.RunAsNonRoot == y.RunAsNonRoot && x.Privileged == y.Privileged &&
 			x.AllowPrivilegeEscalation == y.AllowPrivilegeEscalation &&
 			slices.Equal(x.AddCapabilities, y.AddCapabilities) &&
-			slices.Equal(x.DropCapabilities, y.DropCapabilities) && slices.Equal(xm, ym)
+			slices.Equal(x.DropCapabilities, y.DropCapabilities) && slices.Equal(xm, ym) && slices.Equal(x.Env, y.Env)
 	})
 }
 

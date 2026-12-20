@@ -6764,7 +6764,8 @@ type pkg/launcher.MemoryVolume interface{Prepare(dir string) (string, error)}
 type pkg/launcher.Mode string
 type pkg/launcher.OperationPod struct{}
 type pkg/launcher.Owner struct{UID uint32; GID uint32}
-type pkg/launcher.PodContainer struct{Name string; Image string; RunAsUser int64; RunAsGroup int64; RunAsNonRoot bool; Privileged bool; AllowPrivilegeEscalation bool; AddCapabilities []string; DropCapabilities []string; Mounts []pkg/launcher.PodMount}
+type pkg/launcher.PodContainer struct{Name string; Image string; RunAsUser int64; RunAsGroup int64; RunAsNonRoot bool; Privileged bool; AllowPrivilegeEscalation bool; AddCapabilities []string; DropCapabilities []string; Mounts []pkg/launcher.PodMount; Env []pkg/launcher.PodEnv}
+type pkg/launcher.PodEnv struct{Name string; Value string}
 type pkg/launcher.PodMount struct{Volume string; Path string; ReadOnly bool}
 type pkg/launcher.PodRead struct{NotFound bool; UID string; Containers []pkg/launcher.ContainerState}
 type pkg/launcher.PodRefusalCode string

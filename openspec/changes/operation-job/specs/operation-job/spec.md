@@ -25,7 +25,7 @@ The system SHALL check each designed part of the admitted pod, and SHALL check t
 
 #### Scenario: Added part that changes a designed part
 
-- **WHEN** a mutating admission adds a container with the name of a designed container, a mount to a designed container, or a container that mounts a designed volume
+- **WHEN** a mutating admission adds a container with the name of a designed container, a container that mounts a designed volume, or a mount or an environment variable in a designed container that breaks a limit of ADR 434 decision 2
 - **THEN** the coordinator must withhold the handoff and write an audit entry with the outcome denied, with each value of the pod check
 
 #### Scenario: Strict pod check

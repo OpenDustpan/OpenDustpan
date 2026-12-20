@@ -52,35 +52,35 @@ func addedPartCases() []addedPartCase {
 				Name: "agent-socket", Kind: launcher.VolumeHostPath, Medium: "", SizeLimit: 0,
 			})
 		}, accepted, launcher.RefusedVolume},
-		{"added volume mounted in the workload", func(p *launcher.PodTemplate) {
+		{"added volume mounted read-only in the workload", func(p *launcher.PodTemplate) {
 			p.Volumes = append(p.Volumes, diskVolume("aws-iam-token"))
 			workloadOf(p).Mounts = append(workloadOf(p).Mounts, mount("aws-iam-token", "/var/run/secrets/aws", true))
-		}, launcher.RefusedVolume, launcher.RefusedVolume},
-		{"added volume mounted in the helper", func(p *launcher.PodTemplate) {
+		}, accepted, launcher.RefusedVolume},
+		{"added volume mounted read-only in the helper", func(p *launcher.PodTemplate) {
 			p.Volumes = append(p.Volumes, diskVolume("aws-iam-token"))
 			helperOf(p).Mounts = append(helperOf(p).Mounts, mount("aws-iam-token", "/var/run/secrets/aws", true))
-		}, launcher.RefusedVolume, launcher.RefusedVolume},
+		}, accepted, launcher.RefusedVolume},
 		{"added container mounts the secrets volume", func(p *launcher.PodTemplate) {
 			p.Containers = append(p.Containers,
 				container("mesh", launcherRef, 10003, mount(launcher.VolumeSecrets, "/steal", true)))
-		}, launcher.RefusedAdmittedMismatch, launcher.RefusedVolume},
+		}, launcher.RefusedVolume, launcher.RefusedVolume},
 		{"added container mounts the checkout", func(p *launcher.PodTemplate) {
 			p.Containers = append(p.Containers,
 				container("mesh", launcherRef, 10003, mount(launcher.VolumeCheckout, "/work", false)))
-		}, launcher.RefusedAdmittedMismatch, launcher.RefusedVolume},
+		}, launcher.RefusedVolume, launcher.RefusedVolume},
 		{"added init container mounts the launcher volume", func(p *launcher.PodTemplate) {
 			p.InitContainers = append(p.InitContainers,
 				container("swap", launcherRef, 10003, mount(launcher.VolumeLauncher, "/dustpan/bin", false)))
-		}, launcher.RefusedAdmittedMismatch, launcher.RefusedVolume},
+		}, launcher.RefusedVolume, launcher.RefusedVolume},
 		{"added container with the name of the helper", func(p *launcher.PodTemplate) {
 			p.Containers = append(p.Containers, container(launcher.ContainerHelper, launcherRef, helperUID))
 		}, launcher.RefusedVolume, launcher.RefusedVolume},
 		{"added init container with the name of the workload", func(p *launcher.PodTemplate) {
 			p.InitContainers = append(p.InitContainers, container(launcher.ContainerWorkload, workloadRef, workloadUID))
-		}, launcher.RefusedAdmittedMismatch, launcher.RefusedAdmittedMismatch},
+		}, launcher.RefusedVolume, launcher.RefusedVolume},
 		{"added container with the name of the copy container", func(p *launcher.PodTemplate) {
 			p.Containers = append(p.Containers, container(launcher.ContainerCopy, launcherRef, helperUID))
-		}, launcher.RefusedAdmittedMismatch, launcher.RefusedAdmittedMismatch},
+		}, launcher.RefusedVolume, launcher.RefusedVolume},
 		{"helper replaced by an image with the same name", func(p *launcher.PodTemplate) {
 			helperOf(p).Image = workloadRef
 		}, launcher.RefusedAdmittedMismatch, launcher.RefusedAdmittedMismatch},

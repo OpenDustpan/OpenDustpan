@@ -111,23 +111,45 @@ longer exists. A report of the workload alone is not enough.
 
 ### Parts that the cluster adds
 
-A mutating admission webhook of the cluster can add a container, an init
-container or a volume to the pod after the coordinator builds it, for
-example a service mesh sidecar. The setting `podCheck` of the runner pool
+A mutating admission webhook of the cluster can add parts to the pod after
+the coordinator builds it: a container, an init container, a volume, or a
+mount or an environment variable in the helper, the workload or `copy`. A
+service mesh adds a sidecar. A cloud workload identity webhook adds a token
+volume, mounts it read-only in each container, and adds environment
+variables that name the token file. The setting `podCheck` of the runner pool
 tells the coordinator what to do with these parts:
 
-| `podCheck` | A container or a volume that the cluster added |
+| `podCheck` | A part that the cluster added |
 | --- | --- |
-| `designed` (the default) | The coordinator ignores it. Each container, volume and mount in the table above must still be there and unchanged. |
+| `designed` (the default) | The coordinator ignores it. Each container, volume, mount and environment variable of the pod template must still be there and unchanged. |
 | `strict` | The coordinator refuses the pod with the code `volume`. |
 
-With both values, the coordinator refuses the pod when the cluster:
+With `designed`, the coordinator refuses the pod with the code `volume` when
+a part that the cluster added:
 
-- adds a container with the name `copy`, `helper` or `workload`,
-- adds a container that mounts a volume of the table above,
-- adds a mount to the helper, the workload or `copy`, for example the token
-  volume of a cloud workload identity,
-- changes or deletes a container, a volume or a mount of the table above.
+- mounts a volume of the table above, in any container,
+- is a mount in the helper, the workload or `copy` that is not read-only, or
+  that mounts a volume that is not in the pod,
+- is a mount in the helper, the workload or `copy` whose path is a mount path
+  of the pod template, is inside one, or holds one, for example `/` or
+  `/dustpan`,
+- is an environment variable in the helper, the workload or `copy` with the
+  name of an environment variable of the pod template, or with a name that
+  is not valid,
+- has the name `copy`, `helper` or `workload`, or the name of a volume of the
+  table above.
+
+With both values, the coordinator refuses the pod when the cluster changes
+or deletes a container, a volume, a mount or an environment variable of the
+pod template, or a field of a container, for example the image or the
+security context.
+
+The workload can read each part that the cluster adds, for example the token
+of the cloud identity of the pod. The cluster administrator decides that
+reach. The credentials that OpenDustpan gives a step still go only through
+the helper. To keep the cloud identity of the cluster out of the workload,
+set `podCheck` to `strict`, or exclude the namespace of the Jobs from the
+webhook.
 
 The coordinator counts the workload as ended only when each container of
 the pod terminated, also a container that the cluster added. A sidecar that
@@ -171,12 +193,12 @@ and the code. After 3 refusals, the phase fails.
 | `capability` | A container adds a capability, or does not drop `ALL`. | Drop `ALL` and add nothing. |
 | `same-user` | The helper and the workload have the same user or group, or the pod sets `fsGroup` or `supplementalGroups`. | Give the workload its own user and group, and delete `fsGroup` and `supplementalGroups`. |
 | `image` | An image has no SHA-256 digest. | Name each image with `@sha256:` and its digest. |
-| `volume` | The pod template has a volume, a mount, a container or an ephemeral container that the table above does not name. Or the cluster added such a container or volume and the pool sets `podCheck` to `strict`. Or a mount path of a container is not clean, or is inside another mount path of that container. | Delete it from the pod template. Give each mount its own clean path. For a part that the cluster adds, exclude the namespace of the Jobs from the mutating webhook, or set `podCheck` to `designed`. |
+| `volume` | The pod template has a volume, a mount, a container or an ephemeral container that the table above does not name. Or the cluster added a part and the pool sets `podCheck` to `strict`. Or the cluster added a part that reaches a part of the pod template (see "Parts that the cluster adds"). Or a mount path of a container is not clean, or is inside another mount path of that container. | Delete it from the pod template. Give each mount its own clean path. For a part that the cluster adds, exclude the namespace of the Jobs from the mutating webhook, or set `podCheck` to `designed`. Or change the webhook so that it adds only read-only mounts on other paths. |
 | `private-volume` | The workload mounts `private` or `token`, or the pod mounts the service account token automatically. | Delete the mount, and set `automountServiceAccountToken: false`. |
 | `secrets-volume` | The `secrets`, `handoff` or `private` volume is not in memory, or has no size limit. | Set `medium: Memory` and a size limit on the volume. |
 | `workspace-reuse` | The `checkout` volume is not a new `emptyDir` on disk, or it holds a file before the first step. | Use an `emptyDir` with no medium for the checkout. |
 | `field` | The template sets a field that the checks do not know, for example a lifecycle hook, a probe or `hostUsers`. | Delete the field from the pod template. |
-| `admitted-mismatch` | An admission controller changed the pod: the service account, an image, a user, a mount or a size limit. Or it added a container with the name of a container of the pod, or a container that mounts a volume of the table above. | Exclude the namespace of the Jobs from the mutating webhook, or change the webhook so that it does not change these fields. |
+| `admitted-mismatch` | An admission controller changed the pod: the service account, an image, a user, a mount, an environment variable or a size limit. | Exclude the namespace of the Jobs from the mutating webhook, or change the webhook so that it does not change these fields. |
 | `preview-identity` | A preview of an untrusted ref names no service account, or a service account that is not allowed for untrusted previews. | Name a service account in the list of accounts for untrusted previews of the coordinator. The default service account of the pool is never used. |
 
 The supervisor checks that the `secrets` volume is in memory before it asks
