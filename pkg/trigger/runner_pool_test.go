@@ -139,8 +139,8 @@ func TestTriggerPoolCheckRefusesAWrongUnitRow(t *testing.T) {
 					Store: r.store, Dispatcher: r.disp, Authorizer: r.authz, Savers: r.savers,
 					Units:  misroutedUnits{fakeUnits: r.units, damage: tc.damage},
 					Fences: r.fences, Limits: r.limits,
-					Now:    func() time.Time { return time.UnixMilli(1_800_000_000_000).UTC() },
-					NewID:  func() trigger.ID { return "trg-1" },
+					Now:   func() time.Time { return time.UnixMilli(1_800_000_000_000).UTC() },
+					NewID: func() trigger.ID { return "trg-1" },
 				})
 				if err != nil {
 					t.Fatalf("NewManager = %v", err)
