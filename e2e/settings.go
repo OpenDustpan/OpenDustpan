@@ -40,6 +40,9 @@ func settingsAllowEntries() []AllowEntry {
 	return append(entries, ipAllowlistViewAllowEntries()...)
 }
 
+// ipAllowlistsTest is the test that covers the routes of the IP allowlists.
+const ipAllowlistsTest = "TestIPAllowlists"
+
 // ipAllowlistViewAllowEntries returns the routes of the view of the IP
 // allowlist of a namespace. The steps of TestIPAllowlists set and read the
 // list of a namespace through the view.
@@ -50,8 +53,8 @@ func ipAllowlistViewAllowEntries() []AllowEntry {
 	const view = "/api/dustpan/v1/namespaces/{namespace}/settings/ip-allowlist"
 
 	return []AllowEntry{
-		{Method: http.MethodGet, Path: view, CoveringTest: "TestIPAllowlists", Reason: reason},
-		{Method: http.MethodPatch, Path: view, CoveringTest: "TestIPAllowlists", Reason: reason},
+		{Method: http.MethodGet, Path: view, CoveringTest: ipAllowlistsTest, Reason: reason},
+		{Method: http.MethodPatch, Path: view, CoveringTest: ipAllowlistsTest, Reason: reason},
 	}
 }
 
