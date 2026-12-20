@@ -60,7 +60,10 @@ func (s *Store) CreateUpdate(
 			return keyErr
 		}
 
-		row := codec.ToUpdateRow(u, stack.ID(stackID))
+		row, rowErr := codec.ToUpdateRow(u, stack.ID(stackID))
+		if rowErr != nil {
+			return rowErr
+		}
 
 		err = q.CreateUpdate(ctx, db.CreateUpdateParams{
 			StackID:          row.StackID,
@@ -1230,7 +1233,10 @@ func allocateVersion(ctx context.Context, q *db.Queries, stackID string) (int64,
 
 // saveUpdate writes u if the store holds u.Revision-1.
 func saveUpdate(ctx context.Context, q *db.Queries, u stack.Update, stackID string) error {
-	row := codec.ToUpdateRow(u, stack.ID(stackID))
+	row, err := codec.ToUpdateRow(u, stack.ID(stackID))
+	if err != nil {
+		return err
+	}
 
 	n, err := q.SaveUpdate(ctx, db.SaveUpdateParams{
 		Status:           row.Status,

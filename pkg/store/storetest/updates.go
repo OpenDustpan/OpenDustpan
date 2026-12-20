@@ -111,7 +111,7 @@ func RunUpdates(t *testing.T, newStore UpdatesFactory) {
 		{name: "concurrent writes of one journal batch: one winner", test: testJournalConcurrentWinner},
 		{name: "journal version round trip", test: testJournalVersionRoundTrip},
 		{name: "CLI version round trip", test: testCLIVersionRoundTrip},
-		{name: "CLI version hostile values", test: testCLIVersionHostileValues},
+		{name: "CLI version hostile values are refused", test: testCLIVersionHostileValues},
 		{name: "journal version of a new update is zero", test: testJournalVersionDefaultsToZero},
 		{name: "count of running journaled updates", test: testCountRunningJournaledUpdates},
 		{name: "missing update is ErrUpdateNotFound", test: testMissingUpdate},
@@ -761,9 +761,9 @@ func testCLIVersionRoundTrip(t *testing.T, f fixture) {
 
 // testCLIVersionHostileValues sends hostile CLI versions straight to the
 // store, as if the handler and the domain check did not run. Defense in depth:
-// the adapter must bind each value as data, so a value with SQL text, a
-// control byte or a length over the domain bound reads back unchanged, and no
-// value changes another row or the table.
+// the adapter refuses each value that no release has with
+// stack.ErrInvalidCLIVersion, keeps the update as it was, and changes no other
+// row.
 func testCLIVersionHostileValues(t *testing.T, f fixture) {
 	t.Helper()
 
@@ -783,18 +783,18 @@ func testCLIVersionHostileValues(t *testing.T, f fixture) {
 		u := started(t, f.create(t, f.ref, fmt.Sprintf("h%d", i), preview()))
 		u.CLIVersion = value
 
-		got, err := f.s.StartUpdate(t.Context(), u, f.fence)
-		if err != nil {
-			t.Fatalf("start update with CLI version %q: %v", value, err)
+		if _, err := f.s.StartUpdate(t.Context(), u, f.fence); !errors.Is(err, stack.ErrInvalidCLIVersion) {
+			t.Fatalf("start update with CLI version %q = %v, want ErrInvalidCLIVersion", value, err)
 		}
 
-		read, err := f.s.GetUpdate(t.Context(), f.ref, got.ID)
+		read, err := f.s.GetUpdate(t.Context(), f.ref, u.ID)
 		if err != nil {
-			t.Fatalf("get update with CLI version %q: %v", value, err)
+			t.Fatalf("get update after the refused start with CLI version %q: %v", value, err)
 		}
 
-		if read.CLIVersion != value {
-			t.Fatalf("CLI version %q read back as %q, want it unchanged", value, read.CLIVersion)
+		if read.CLIVersion != "" || read.Status != stack.StatusNotStarted {
+			t.Fatalf("refused start with CLI version %q stored %q with status %q, want no change",
+				value, read.CLIVersion, read.Status)
 		}
 	}
 

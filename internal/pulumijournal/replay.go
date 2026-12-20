@@ -53,6 +53,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -94,6 +95,39 @@ func NewReplayer(now func() time.Time, cliVersion string) *Replayer {
 	return &Replayer{now: now, cliVersion: cliVersion}
 }
 
+// ErrCLIVersion reports a replayer whose CLI version is neither empty nor a
+// release version such as v3.268.0. The replay writes nothing.
+var ErrCLIVersion = errors.New("pulumijournal: the CLI version of the manifest is not a release version")
+
+// maxManifestCLIVersionBytes bounds the CLI version of the manifest: a leading
+// v and the 32 bytes that the update store allows.
+const maxManifestCLIVersionBytes = 33
+
+// manifestCLIVersionParts is the number of dot-separated parts of a release
+// version: major, minor and patch.
+const manifestCLIVersionParts = 3
+
+// validManifestCLIVersion reports whether version is empty or a release
+// version of three dot-separated numbers of digits with an optional leading v.
+func validManifestCLIVersion(version string) bool {
+	if version == "" {
+		return true
+	}
+	if len(version) > maxManifestCLIVersionBytes {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(version, "v"), ".")
+	if len(parts) != manifestCLIVersionParts {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" || strings.Trim(part, "0123456789") != "" {
+			return false
+		}
+	}
+	return true
+}
+
 // WithCLIVersion returns a copy of the replayer that writes version in the
 // manifest of each deployment it builds, in place of the version that the
 // constructor got. It does not change the receiver.
@@ -118,6 +152,14 @@ func (r *Replayer) WithCLIVersion(version string) *Replayer {
 // update are held in memory, because they are the replay state. The base
 // resources are held one at a time.
 func (r *Replayer) Replay(ctx context.Context, openBase OpenBase, batches [][]byte, out io.Writer) error {
+	// Defense in depth: the update service stores and builds with only a
+	// version that its own check allows, and the HTTP handler stores only a
+	// version that its allowlist parsed. This check stays so that a new caller
+	// cannot write another value into the manifest.
+	if !validManifestCLIVersion(r.cliVersion) {
+		return ErrCLIVersion
+	}
+
 	state := newReplayState(openBase, r)
 	decode := func(entry JournalEntry) error {
 		if err := state.countEntry(entry); err != nil {

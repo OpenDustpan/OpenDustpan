@@ -6,11 +6,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/pulumijournal"
 )
@@ -126,11 +126,13 @@ func firstDifference(a, b string) int {
 	return n
 }
 
-// TestReplayerWithCLIVersionEscapesHostileValues sends hostile versions
-// straight to WithCLIVersion, as if the handler and the domain check did not
-// run. Defense in depth: the replayer must still write one valid JSON document
-// with the value escaped, and a magic of fixed length.
-func TestReplayerWithCLIVersionEscapesHostileValues(t *testing.T) {
+// TestReplayerWithCLIVersionRefusesHostileValues sends hostile versions
+// straight to WithCLIVersion, as if the handler, the store and the domain
+// checks did not run. Defense in depth: the replayer refuses each value that
+// is not a release version with ErrCLIVersion and writes nothing. A release
+// version with the leading v, as the CLI writes it, gives one valid JSON
+// document with a magic of fixed length.
+func TestReplayerWithCLIVersionRefusesHostileValues(t *testing.T) {
 	t.Parallel()
 
 	now := func() time.Time {
@@ -141,12 +143,15 @@ func TestReplayerWithCLIVersionEscapesHostileValues(t *testing.T) {
 		"carriage return":  "3.268.0\r\nX-Injected: 1",
 		"quote and brace":  `3.268.0","magic":"x"}}`,
 		"long value":       strings.Repeat("9", 200),
+		"long digits":      "v" + strings.Repeat("9", 31) + ".1.2",
 		"pre-release":      "3.268.0-rc1",
 		"nul and newline":  "3.268.0\x00\n",
 		"invalid UTF-8":    "3.268.\xff",
 		"markup":           "<script>3.268.0</script>",
 		"sql quote":        "3.268.0'; DROP TABLE updates;--",
-		"leading v":        "v3.268.0",
+		"two parts":        "v3.268",
+		"empty part":       "v3..0",
+		"double v":         "vv3.268.0",
 		"non-ASCII digits": "٣.٢.٠",
 	}
 
@@ -155,22 +160,22 @@ func TestReplayerWithCLIVersionEscapesHostileValues(t *testing.T) {
 			t.Parallel()
 
 			out, err := replayWithVersion(now, value)
-			if !utf8.ValidString(value) {
-				// Fail closed: the encoder refuses the value and the replay
-				// writes no deployment.
-				if err == nil {
-					t.Fatalf("replay with version %q succeeded, want an error", value)
-				}
-
-				return
+			if !errors.Is(err, pulumijournal.ErrCLIVersion) || out != "" {
+				t.Fatalf("replay with version %q = %v with %d bytes, want ErrCLIVersion and no output",
+					value, err, len(out))
 			}
-
-			if err != nil {
-				t.Fatalf("replay with version %q: %v", value, err)
-			}
-
-			checkEscapedManifest(t, out, value)
 		})
+	}
+
+	for _, value := range []string{"v3.268.0", "3.268.0", ""} {
+		out, err := replayWithVersion(now, value)
+		if err != nil {
+			t.Fatalf("replay with version %q: %v", value, err)
+		}
+
+		if value != "" {
+			checkEscapedManifest(t, out, value)
+		}
 	}
 }
 
