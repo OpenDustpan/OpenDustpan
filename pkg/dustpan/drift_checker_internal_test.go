@@ -212,6 +212,7 @@ func newCheckerStarter(t *testing.T, b checkerBackend, now func() time.Time) che
 		deleted:      nil,
 		claimSweeper: nil,
 		grantExpiry:  nil,
+		changeOrders: nil,
 		access:       nil,
 		tempAdmins:   nil,
 		issuer:       nil,

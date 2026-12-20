@@ -506,6 +506,12 @@ func (s *Service) checkPrincipal(ctx context.Context, id string, ns namespace.Na
 	}
 
 	switch {
+	case principal.IsHousekeepingPrincipal(p.ID, p.Subject, p.Source):
+		// Defense in depth: a housekeeping principal belongs to no namespace,
+		// so the namespace case below refuses it too, and the exchange
+		// refuses it again. This case stays so that a changed row of a
+		// restore never gets a rule.
+		return fmt.Errorf("%w: principal %q: %w", trustrule.ErrPrincipal, id, principal.ErrHousekeepingPrincipal)
 	case p.Kind != principal.KindService:
 		return fmt.Errorf("%w: principal %q is a %s, not a service principal", trustrule.ErrPrincipal, id, p.Kind)
 	case p.Namespace != ns:

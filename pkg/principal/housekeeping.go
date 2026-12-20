@@ -158,6 +158,38 @@ func IsHousekeepingSubject(subject string) bool {
 	return len(subject) >= len(prefix) && strings.EqualFold(subject[:len(prefix)], prefix)
 }
 
+// ErrHousekeepingPrincipal reports a credential, a session, an access token
+// or a trust rule for a housekeeping principal. Only the server acts as a
+// housekeeping principal, in its own process: no credential resolves to one.
+var ErrHousekeepingPrincipal = errors.New("a housekeeping principal has no credential")
+
+// IsHousekeepingPrincipal reports whether the principal with the given ID,
+// subject and source is a housekeeping principal or looks like one: the
+// subject starts with the reserved prefix in any case, the ID starts with the
+// ID prefix of a housekeeping principal in any case, or the source is
+// builtin. It does not read the closed list of purposes, so that a
+// changed or restored row is refused too. An empty id or source checks only
+// the other values.
+func IsHousekeepingPrincipal(id, subject string, source Source) bool {
+	idHousekeeping := len(id) >= len(housekeepingIDPrefix) &&
+		strings.EqualFold(id[:len(housekeepingIDPrefix)], housekeepingIDPrefix)
+
+	return idHousekeeping || source == SourceBuiltin || IsHousekeepingSubject(subject)
+}
+
+// RefuseHousekeepingCredential returns an error that wraps
+// ErrHousekeepingPrincipal when the principal with the given ID, subject and
+// source is a housekeeping principal or looks like one
+// (IsHousekeepingPrincipal), and nil for each other principal. It writes no
+// audit entry: the caller writes it.
+func RefuseHousekeepingCredential(id, subject string, source Source) error {
+	if !IsHousekeepingPrincipal(id, subject, source) {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %q acts only in the process of the server", ErrHousekeepingPrincipal, subject)
+}
+
 // ErrHousekeepingMember reports a group membership of a housekeeping
 // principal. A housekeeping principal holds only the grants of its purpose,
 // and a membership gives it the grants of the group. An error with this

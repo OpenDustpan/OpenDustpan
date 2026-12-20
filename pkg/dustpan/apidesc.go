@@ -44,6 +44,7 @@ func (a adapters) allHandlers() []namedHandler {
 		{name: "triggers", handler: a.triggers, label: metrics.AdapterServer},
 		{name: "unitsettings", handler: a.unitSettings, label: metrics.AdapterServer},
 		{name: "drift", handler: a.drift, label: metrics.AdapterServer},
+		{name: "changeorders", handler: a.changeOrders, label: metrics.AdapterServer},
 		{name: "registry", handler: a.registry, label: metrics.AdapterServer},
 		{name: "sourcefilter", handler: a.sourceFilter, label: metrics.AdapterServer},
 		{name: "trustrules", handler: a.trustRules, label: metrics.AdapterServer},

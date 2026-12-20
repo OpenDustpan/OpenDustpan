@@ -32,6 +32,9 @@ const (
 	LocalUserOwnAccount = "local-user.own-account"
 	// LocalUserPasswordSignInOff means that the password sign-in is off on the installation.
 	LocalUserPasswordSignInOff = "local-user.password-sign-in-off"
+	// LocalUserPublicURLNotUsable means that the public URL is not https and not http on a loopback host, so the
+	// password sign-in is off.
+	LocalUserPublicURLNotUsable = "local-user.public-url-not-usable"
 	// LocalUserPublicURLRequired means that the server has no public URL, so the password sign-in is off.
 	LocalUserPublicURLRequired = "local-user.public-url-required"
 	// LocalUserReasonRequired means that the change needs a reason.
@@ -42,6 +45,10 @@ const (
 	LocalUserSessionEnded = "local-user.session-ended"
 	// LocalUserSignInFailed means that the user name or the password is wrong.
 	LocalUserSignInFailed = "local-user.sign-in-failed"
+	// LocalUserStoreKeepsNoProviders means that the store keeps no sign-in providers, so the password sign-in is off.
+	LocalUserStoreKeepsNoProviders = "local-user.store-keeps-no-providers"
+	// LocalUserStoreKeepsNoSessions means that the store keeps no console sessions, so the password sign-in is off.
+	LocalUserStoreKeepsNoSessions = "local-user.store-keeps-no-sessions"
 	// LocalUserUnavailable means that the server keeps no local users, or a store of the local users cannot answer.
 	LocalUserUnavailable = "local-user.unavailable"
 )
@@ -86,6 +93,11 @@ func localUserSpecs() []Spec {
 		{Code: LocalUserOwnAccount, Meaning: "an administrator cannot reset or remove the own password", Args: nil},
 		{Code: LocalUserPasswordSignInOff, Meaning: "the password sign-in is off on the installation", Args: nil},
 		{
+			Code:    LocalUserPublicURLNotUsable,
+			Meaning: "the public URL is not https and not http on a loopback host, so the password sign-in is off",
+			Args:    nil,
+		},
+		{
 			Code:    LocalUserPublicURLRequired,
 			Meaning: "the server has no public URL, so the password sign-in is off",
 			Args:    nil,
@@ -94,6 +106,16 @@ func localUserSpecs() []Spec {
 		{Code: LocalUserSecondFactorRequired, Meaning: "the password sign-in needs a second factor", Args: nil},
 		{Code: LocalUserSessionEnded, Meaning: "another change ended the session of the change", Args: nil},
 		{Code: LocalUserSignInFailed, Meaning: "the user name or the password is wrong", Args: nil},
+		{
+			Code:    LocalUserStoreKeepsNoProviders,
+			Meaning: "the store keeps no sign-in providers, so the password sign-in is off",
+			Args:    nil,
+		},
+		{
+			Code:    LocalUserStoreKeepsNoSessions,
+			Meaning: "the store keeps no console sessions, so the password sign-in is off",
+			Args:    nil,
+		},
 		{
 			Code:    LocalUserUnavailable,
 			Meaning: "the server keeps no local users, or a store of the local users cannot answer",

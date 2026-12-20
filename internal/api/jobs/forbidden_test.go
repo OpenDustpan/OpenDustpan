@@ -22,7 +22,7 @@ func TestForbiddenCodes(t *testing.T) {
 
 			starter := newFakeStarter(t)
 			starter.err = cause.Err
-			h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+			h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, nil)
 
 			rec := post(t, h, testToken, goodBody)
 
@@ -58,7 +58,7 @@ func TestForbiddenAccessLimit(t *testing.T) {
 
 			starter := newFakeStarter(t)
 			starter.err = cause.Err
-			h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+			h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, nil)
 
 			rec := post(t, h, testToken, goodBody)
 

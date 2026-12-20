@@ -14,12 +14,14 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/errcode/errcodetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/gate/cedargo"
+	"opendustpan.org/opendustpan/pkg/gate/limitgroups"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -298,6 +300,7 @@ func gateHandler(
 		AuditChain:         nil,
 		AuditSinks:         nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
@@ -1129,12 +1132,13 @@ func TestGateConfigDeniedWriteKeepsDefault(t *testing.T) {
 	}
 
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
-		Store:      handler.env.store,
-		Namespaces: nss,
-		Approvers:  testApprovers{},
-		Users:      testApprovers{},
-		Engine:     nil,
-		Now:        nil,
+		Store:       handler.env.store,
+		Namespaces:  nss,
+		Approvers:   testApprovers{},
+		Users:       testApprovers{},
+		Engine:      nil,
+		LimitGroups: limitgroups.NewReach(authz).CheckLimitGroupReach,
+		Now:         nil,
 	})
 	if err != nil {
 		t.Fatalf("gate config service: %v", err)

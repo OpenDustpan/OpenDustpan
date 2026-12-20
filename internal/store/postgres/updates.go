@@ -15,6 +15,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/inventory"
@@ -198,25 +199,48 @@ func (s *Store) StartUpdate(ctx context.Context, u stack.Update, fence namespace
 // transaction.
 func (s *Store) SaveUpdate(ctx context.Context, u stack.Update, fence namespace.Fence) error {
 	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		locked, err := lockStack(ctx, q, u.Ref)
-		if err != nil {
-			return err
-		}
-
-		if saveErr := saveUpdate(ctx, q, u, locked.ID); saveErr != nil {
-			return saveErr
-		}
-
-		if journalErr := finishJournalEnd(ctx, q, locked.ID, u); journalErr != nil {
-			return journalErr
-		}
-
-		if !u.Mutates() || !u.Status.Terminal() || u.Version == 0 {
-			return nil
-		}
-
-		return endMutatingUpdate(ctx, q, s.logger, u, locked.ID)
+		return s.saveUpdateTx(ctx, q, u, nil)
 	})
+}
+
+// SaveUpdateWithEntry implements stack.UpdateStore. It saves u as SaveUpdate
+// does and appends the audit entry e of the restore u in the same
+// transaction, after it checks e against u and the stack ID that the
+// transaction locked.
+func (s *Store) SaveUpdateWithEntry(ctx context.Context, u stack.Update, fence namespace.Fence, e audit.Entry) error {
+	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
+		return s.saveUpdateTx(ctx, q, u, &e)
+	})
+}
+
+// saveUpdateTx saves u in the transaction of q. When restore is set, it is the
+// audit entry of the restore u, and the save refuses it unless it fits u and
+// the locked stack.
+func (s *Store) saveUpdateTx(ctx context.Context, q *db.Queries, u stack.Update, restore *audit.Entry) error {
+	locked, err := lockStack(ctx, q, u.Ref)
+	if err != nil {
+		return err
+	}
+
+	if restore != nil {
+		if entryErr := stack.CheckRestoreEntry(u, stack.ID(locked.ID), *restore); entryErr != nil {
+			return entryErr
+		}
+	}
+
+	if saveErr := saveUpdate(ctx, q, u, locked.ID); saveErr != nil {
+		return saveErr
+	}
+
+	if journalErr := finishJournalEnd(ctx, q, locked.ID, u); journalErr != nil {
+		return journalErr
+	}
+
+	if !u.Mutates() || !u.Status.Terminal() || u.Version == 0 {
+		return nil
+	}
+
+	return endMutatingUpdate(ctx, q, s.logger, u, locked.ID)
 }
 
 // endMutatingUpdate moves the stack version and the inventory entry of the

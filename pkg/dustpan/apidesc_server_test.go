@@ -79,6 +79,7 @@ func newModuleServer(t *testing.T, extra ...dustpan.Option) *dustpan.Server {
 		dustpan.WithDurableStore(p.st.DurableOperations()),
 		dustpan.WithJobStore(p.st.Jobs()),
 		dustpan.WithDriftStore(p.st.DriftResults()),
+		dustpan.WithChangeOrderStore(p.st),
 		dustpan.WithTriggerStore(p.st.Triggers(), p.st.TriggerLimits()),
 		dustpan.WithUnitSettingsStore(p.st.UnitSettings()),
 		dustpan.WithRunners(p.st.Runners()),

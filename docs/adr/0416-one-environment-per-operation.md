@@ -4,6 +4,7 @@ Status: accepted · 2026-12-15. Records decisions of the project owner of 15 Dec
 
 Changed by:
 
+- ADR 427 extends decision 3: the handoff socket, the evidence of termination and the size limit of a read.
 - ADR 429 extends decision 4: the owner decides the goal and the exit test of milestone 9.
 
 Changes:

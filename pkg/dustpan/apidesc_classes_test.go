@@ -25,6 +25,8 @@ import (
 var outsideByDesign = []string{
 	// The Pulumi Cloud-compatible API.
 	"/api/capabilities", "/api/stacks/", "/api/user", "/api/user/",
+	// The registry lookup of the Pulumi CLI.
+	"/api/registry/",
 	// The TFE-compatible API and its discovery document.
 	"/api/v2/", "/.well-known/terraform.json",
 	// The OpenTofu HTTP backend.

@@ -16,6 +16,7 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/store/jobcheck"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -222,6 +223,7 @@ func newRestoreFixtureWorkers(
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
@@ -709,6 +711,7 @@ func TestRestoreUnknownIDAuthBeforeExistence(t *testing.T) {
 		SessionPolicy:     nil,
 		SessionKeys:       nil,
 		SignIn:            nil,
+		ConsoleSignIn:     consolesignin.NoPublicURL,
 		CheckpointEpochs:  nil,
 		DenialLimiter:     nil,
 		Instances:         nil,
@@ -963,6 +966,7 @@ func TestRestoreWithoutTargetAnswers503(t *testing.T) {
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
@@ -1191,6 +1195,7 @@ func checkAccessModeAuditEntry(t *testing.T, deny map[identity.Action]bool, sett
 		Now:                nil,
 		CheckpointEpochs:   nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		Authenticator:      tokenAuthenticator{},
 		Authorizer:         selectiveAuthorizer{deny: deny},
 		Logger:             slog.New(slog.DiscardHandler),
@@ -1343,6 +1348,7 @@ func checkRestoreAuditSurvivesSwap(t *testing.T, deny map[identity.Action]bool, 
 		Now:                nil,
 		CheckpointEpochs:   nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		Authenticator:      tokenAuthenticator{},
 		Authorizer:         selectiveAuthorizer{deny: deny},
 		Logger:             slog.New(slog.DiscardHandler),

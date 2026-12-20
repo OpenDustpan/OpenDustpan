@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -189,6 +190,11 @@ func (g *pulumiGateRun) restoreGate() {
 	id = g.put("renamed", "rollback", gate.OutcomeWarn)
 	restoreStackVersion(g.t, g.env, g.org, 1, http.StatusOK)
 	g.remove("renamed", id)
+
+	// The restore wrote one audit entry with the decision record of the gate.
+	checkRestoreAudit(g.t, func(path string) (int, string, error) {
+		return g.env.APIStatus(ctx, http.MethodGet, path, "")
+	}, restoreAuditWant{org: g.org, from: "1", version: strconv.Itoa(latest + 1), gatePrefix: "gdr-"})
 	g.step(step("gate: stack history shows the restore", historyShowsKinds("restore"),
 		"stack", "history", "--json", "--stack", renamed))
 }
