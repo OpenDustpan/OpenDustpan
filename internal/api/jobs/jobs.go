@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -78,6 +79,10 @@ type Config struct {
 	Runners       runner.MemberLister
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate route.AddressChecker
 	// Audit keeps the entries of the requests that the Authorizer refuses. Nil
 	// writes none.
 	Audit audit.Store
@@ -111,6 +116,7 @@ type Config struct {
 
 // Handler serves the jobs API under /api/dustpan/v1/.
 type Handler struct {
+	addresses  route.AddressChecker
 	namespaces *namespace.Service
 	jobs       job.Store
 	units      coreinventory.Reader
@@ -180,6 +186,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		authn:      cfg.Authenticator,
 		sessions:   cfg.Sessions,
 		guard:      recorder.WithLimiter(cfg.DenialLimiter).WithSurface("jobs"),
+		addresses:  cfg.AddressGate,
 		logger:     cfg.Logger,
 		freshGuard: newDestroyFreshGuard(cfg.FreshPolicy),
 		mux:        newPatternMux(),
@@ -194,8 +201,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 	h.streams = newStreamLimiter(h.logs.PerPrincipal, h.logs.Total)
 	h.routes = h.buildRoutes()
 	for i := range h.routes {
-		route := &h.routes[i]
-		h.mux.HandleFunc(route.Method+" "+route.Path, h.enforce(*route))
+		rt := &h.routes[i]
+		h.mux.HandleFunc(rt.Method+" "+rt.Path, h.enforce(*rt))
 	}
 
 	return h, nil

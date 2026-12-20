@@ -238,6 +238,7 @@ func CoverageAllowlist() []AllowEntry {
 		accessAllowEntries(),
 		reviewAllowEntries(),
 		tokenAllowEntries(),
+		tokenListAllowEntries(),
 		tokenPolicyAllowEntries(),
 		sessionPolicyAllowEntries(),
 		sessionKeyAllowEntries(),

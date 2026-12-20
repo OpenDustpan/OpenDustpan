@@ -271,6 +271,8 @@ including a disable at expiry, can create a new notification ID with the
 original dedupe key.
 The attributes `restore.id` and `journal.id` identify the restore operation and
 the revocation entry of a replayed notice.
+A sink dedupes `break-glass.deleted` on `dedupeKey` too, as for
+`break-glass.disabled`. A restore never replays a delete.
 
 `GET /subscriptions/{subscription_id}/deliveries` answers one page of the
 deliveries of the subscription, newest `createdAt` first. The query parameters:
