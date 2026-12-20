@@ -240,7 +240,7 @@ The delete is refused in these cases:
 | --- | --- | --- |
 | The last enabled break-glass account | `409` | `principal.no-working-break-glass` |
 | The last site administrator | `409` | `access.last-site-administrator` |
-| A namespace service subject | `400` | `principal.reserved-subject` |
+| A subject with the prefix `system:namespace-service:` | `400` | `principal.reserved-subject` |
 
 The refusal of the last site administrator writes an audit entry with the
 outcome `failure` and the reason `access.last-site-administrator`.
@@ -418,6 +418,13 @@ or the limits, or a limit does not parse, only a site administrator can make
 the change. The refusal names the limit, its scope and the group. The refusal
 of a limit of a namespace that the caller cannot read does not name the
 limit, but it shows that some access limit names the group.
+
+An approval rule and the approval default of a namespace, a collection or a
+unit name their approver groups by ID. An add of a member to such a group
+makes the member an approver, so it needs a site administrator too. A delete
+of a member, the delete of the group and a rename do not make an approver, so
+they keep the `server:manage-groups` check. The refusal of an approval
+default names its scope, because a scope holds one default.
 
 Add a member:
 

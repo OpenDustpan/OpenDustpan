@@ -176,44 +176,39 @@ minute start two jobs.
 | 409 | `trigger.fire-conflict` | See above. |
 | 409 | `job.frozen` | A change freeze of the namespace is active. |
 | 409 | `runner.pool-required` | The namespace has no pool for jobs or the selected pool cannot run jobs there. |
-| 422 | `job.unsupported` | The server cannot start the plan, for example for a unit of a tool that has no plan step. |
+| 422 | `job.unsupported` | The server cannot start the plan, for example for a Pulumi stack: no runner runs the Pulumi CLI yet. |
 | 429 | `job.limit` | The stack or workspace has too many open jobs. |
 
 A manual lock on the unit does not make the fire fail. The job waits with the
 wait reason `locked` until a person deletes the lock.
 
-## The namespace service principal
+## The principal of a start
 
-A start that no person makes needs a principal. Every namespace has one built-in
-principal for it: the namespace service principal. The subject of the principal
-is `system:namespace-service:` and the name of the namespace, and it shows
-as the subject in the audit entry of such a start, with the trigger ID and the
-last saver.
+A start that no person makes acts as the run-as principal of its trigger, a
+service principal that the person who saves the trigger selects. The server has
+no built-in principal for such a start, and no rule in code gives a principal
+an action: every action comes from a stored grant.
 
-The principal has these limits:
+In this version, a start that no person makes does not reach the job service:
 
-- It holds `unit:run-plan` on the stacks and workspaces of its own namespace,
-  and no other action.
-- It has no token and no session. Nobody signs in as it, and no request can
-  present it.
-- No grant gives it more. The principal API refuses the subject, the grant API
-  and the token API refuse the principal, and the check of the action ignores
-  any grant, role or administrator flag that names it.
+- A `follows` trigger can name its run-as principal, but the job service cannot
+  check it yet, so an apply of the source starts no plan.
+- A `schedule` trigger has no run-as principal, so a time of its frequency
+  starts no plan.
 
-A plan that a trigger starts without a person does not read the outputs of
-other units with the grants of that principal, because it holds no read action.
-When such a plan reads the outputs of the source unit, the server uses the
-current grants of the last saver. If the last saver lost `unit:read` on the
-source, or if the principal of the last saver is missing, deleted or disabled,
-the read fails. For a fire by hand, the grants of the caller and the grants of
-the last saver must both allow the read, so a caller without access to the source
-gains none through a trigger. The server does not yet read outputs of another
-unit for a job, so this check has no effect in this version.
+Each such refusal writes a denied audit entry with the reason
+`trigger.run-as-denied`. A fire by hand acts as the caller.
 
-The principal does not hold `unit:read-secrets`. So a plan that a trigger starts
-without a person can decrypt the secrets of its own unit only when its code
-comes from a protected branch, and a plan that a push to a review request starts
-gets none.
+The subject prefix `system:namespace-service:` is reserved. The server refuses a
+principal, a sign-in and a token with such a subject, and the check of an action
+denies such a subject every action.
+
+When a plan that a trigger starts reads the outputs of the source unit, the
+grants of the caller and the grants of the last saver must both allow the read,
+so a caller without access to the source gains none through a trigger. If the
+last saver lost `unit:read` on the source, or if the principal of the last saver
+is missing, deleted or disabled, the read fails. The server does not yet read
+outputs of another unit for a job, so this check has no effect in this version.
 
 ## Audit
 

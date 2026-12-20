@@ -419,6 +419,15 @@ For each refused group, the server writes one audit entry with the action
 `group-claim:refuse-member`, and the sign-in goes on. The memberships that a
 person made with the API stay as they are.
 
+A membership from an LDAP sign-in has the source `ldap` and the provider ID.
+A mapping of an LDAP provider has the source `ldap` too. A sign-in through
+another kind of provider uses the source `claim`, so a mapping of the source
+`claim` never applies to an LDAP sign-in.
+
+Each removal counts for the
+[mass removal alert](principals-and-groups.md#the-mass-removal-alert) with
+the source kind `identity-provider` and the provider ID.
+
 A sign-in fails when the server cannot store the membership changes. No
 session starts then.
 

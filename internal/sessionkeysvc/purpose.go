@@ -38,6 +38,13 @@ func PurposePluginDownloadURL() Purpose {
 	return Purpose{label: "opendustpan plugin-download-url v1"}
 }
 
+// PurposeRegistryFileURL returns the purpose of the signed file URLs of the
+// OpenTofu registry protocols: a provider file, a mirror file and a module
+// archive.
+func PurposeRegistryFileURL() Purpose {
+	return Purpose{label: "opendustpan registry-file-url v1"}
+}
+
 // String returns the purpose label.
 func (p Purpose) String() string {
 	return p.label
@@ -45,7 +52,7 @@ func (p Purpose) String() string {
 
 // Purposes returns each declared purpose, in label order.
 func Purposes() []Purpose {
-	return []Purpose{PurposePluginDownloadURL()}
+	return []Purpose{PurposePluginDownloadURL(), PurposeRegistryFileURL()}
 }
 
 // validPurpose returns ErrInvalid for the zero Purpose and for a label
