@@ -4873,6 +4873,7 @@ func pkg/job/jobtest.NewRecorderHarnessWithRetention(t *testing.T, parts pkg/job
 func pkg/job/jobtest.Run(t *testing.T, newHarness pkg/job/jobtest.Factory)
 func pkg/job/jobtest.RunArtifactSweep(t *testing.T, newHarness pkg/job/jobtest.ArtifactSweepFactory)
 func pkg/job/jobtest.RunCancelRollback(t *testing.T, setup func(*testing.T) pkg/job/jobtest.CancelFault)
+func pkg/job/jobtest.RunInventoryRestore(t *testing.T, h pkg/job/jobtest.Harness, dst pkg/inventory.Reader, jobs pkg/job.Store, save func() func())
 func pkg/job/jobtest.RunRecorder(t *testing.T, newHarness pkg/job/jobtest.RecorderFactory)
 func pkg/job/jobtest.RunRedactionStore(t *testing.T, newFixture pkg/job/jobtest.RedactionStoreFactory)
 func pkg/job/jobtest.RunUnitReadFailure(t *testing.T, newFixture func(t *testing.T) pkg/job/jobtest.UnitReadFailure)
@@ -5589,6 +5590,7 @@ func pkg/store/storetest.RunInstances(t *testing.T, newStore pkg/store/storetest
 func pkg/store/storetest.RunItemKeyBackup(t *testing.T, newRig pkg/store/storetest.ItemKeyBackupFactory)
 func pkg/store/storetest.RunJobBackup(t *testing.T, newBackup func(t *testing.T) pkg/store/storetest.JobBackup)
 func pkg/store/storetest.RunJobClaimEnd(t *testing.T, newWorld pkg/store/storetest.JobClaimEndFactory)
+func pkg/store/storetest.RunJobInventoryRestore(t *testing.T, h pkg/job/jobtest.Harness, src pkg/store/storetest.JobInventoryStore, dst pkg/store/storetest.JobInventoryStore, jobs pkg/job.Store)
 func pkg/store/storetest.RunJobRestoreReconcile(t *testing.T, newPair func(t *testing.T) (src pkg/store/storetest.JobBackup, dst pkg/store/storetest.JobBackup))
 func pkg/store/storetest.RunKeepSetRules(t *testing.T, newUpdates pkg/store/storetest.UpdatesFactory, newWorkspaces pkg/store/storetest.WorkspaceFactory)
 func pkg/store/storetest.RunKind(t *testing.T, newStore pkg/store/storetest.KindFactory)
@@ -7825,9 +7827,10 @@ type pkg/store/storetest.IssuerSeeder interface{IssuerPorts() pkg/store/storetes
 type pkg/store/storetest.ItemKeyBackupFactory func(t *testing.T, in pkg/store/storetest.ItemKeyBackupInput) *pkg/store/storetest.ItemKeyBackupRig
 type pkg/store/storetest.ItemKeyBackupInput struct{Key pkg/secret.Wrapper; Target pkg/blob.Store}
 type pkg/store/storetest.ItemKeyBackupRig struct{Store interface{pkg/namespace.Store; pkg/secret.KeyStore; pkg/secret.ItemKeyStore}; Backups *pkg/backup.Service; Restores *pkg/backup.RestoreService; Live pkg/blob.Store}
-type pkg/store/storetest.JobBackup struct{Store interface{ApplyStaging(ctx context.Context) error; pkg/store/storetest.PortableStore}; Jobs pkg/job.Store; Domain pkg/job/jobtest.Domain; Namespaces pkg/job.NamespaceReader}
+type pkg/store/storetest.JobBackup struct{Store pkg/store/storetest.JobInventoryStore; Jobs pkg/job.Store; Domain pkg/job/jobtest.Domain; Namespaces pkg/job.NamespaceReader}
 type pkg/store/storetest.JobClaimEndFactory func(t *testing.T) pkg/store/storetest.JobClaimEndWorld
 type pkg/store/storetest.JobClaimEndWorld struct{Claims pkg/workspace.ClaimStore; Jobs pkg/job.Store; Durable pkg/durable.Store; Fence pkg/namespace.Fence; Unit pkg/identity.Object}
+type pkg/store/storetest.JobInventoryStore interface{ApplyStaging(ctx context.Context) error; pkg/store/storetest.PortableStore}
 type pkg/store/storetest.JobTokenHolder interface{HasJobToken(t *testing.T, d pkg/jobtoken.Digest) bool; IssueRestoreJobToken(t *testing.T, ns pkg/namespace.Name) pkg/jobtoken.Digest}
 type pkg/store/storetest.KeyEraser interface{EraseCheckpointKeys(ctx context.Context) error}
 type pkg/store/storetest.KindEraser interface{EraseKindForTest(ctx context.Context) error}

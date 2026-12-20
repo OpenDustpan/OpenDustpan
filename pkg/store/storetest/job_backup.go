@@ -16,11 +16,7 @@ import (
 // exports and stages the portable format, its job store, and the way to make
 // a namespace and a unit.
 type JobBackup struct {
-	Store interface {
-		PortableStore
-		// ApplyStaging swaps the staged data into the live data.
-		ApplyStaging(ctx context.Context) error
-	}
+	Store  JobInventoryStore
 	Jobs   job.Store
 	Domain jobtest.Domain
 	// Namespaces reads the namespaces of the database, for the fence of a
@@ -120,4 +116,32 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 			t.Errorf("job %s: Spec.Defaulted after the restore = %v, want %v", id, got.Spec.Defaulted, list)
 		}
 	}
+}
+
+// JobInventoryStore can stage a portable backup, apply it, and read the
+// inventory through its BackupStore.
+type JobInventoryStore interface {
+	PortableStore
+	ApplyStaging(ctx context.Context) error
+}
+
+// RunJobInventoryRestore reads the inventory before any job reconcile.
+func RunJobInventoryRestore(t *testing.T, h jobtest.Harness, src, dst JobInventoryStore, jobs job.Store) {
+	t.Helper()
+
+	jobtest.RunInventoryRestore(t, h, dst, jobs, func() func() {
+		files, sum, descs := PortableFiles(t, src)
+		return func() {
+			t.Helper()
+			for _, target := range []JobInventoryStore{src, dst} {
+				_, err := target.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, target))
+				if err != nil {
+					t.Fatalf("stage the job backup: %v", err)
+				}
+				if err = target.ApplyStaging(t.Context()); err != nil {
+					t.Fatalf("apply the job backup: %v", err)
+				}
+			}
+		}
+	})
 }

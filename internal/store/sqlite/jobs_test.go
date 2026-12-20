@@ -796,6 +796,14 @@ func TestJobBackupKeepsTheDefaultedValues(t *testing.T) {
 	})
 }
 
+func TestJobInventoryRestore(t *testing.T) {
+	t.Parallel()
+
+	r := newRecorderHarness(t)
+	dst := open(t)
+	storetest.RunJobInventoryRestore(t, r.h.Harness, r.store, dst, dst.Jobs())
+}
+
 func TestJobRestoreIsReconciled(t *testing.T) {
 	t.Parallel()
 
