@@ -101,8 +101,8 @@ type readinessSettings struct {
 	blobs       pinger
 	watch       *workerWatch
 	chainSource *auditChain
-	// minimum checks the binary version against the minimum of the schema, or
-	// is nil for a store without the check.
+	// minimum checks the binary version against the minimum of the schema.
+	// A nil check fails the probe.
 	minimum minimumChecker
 	// writable checks that the database accepts writes, or is nil for a
 	// store without the check.
@@ -203,14 +203,26 @@ func (p minimumPing) Ping(ctx context.Context) error {
 	return nil
 }
 
-// minimumChecks returns the readiness check of the binary minimum, or none
-// for a store without the check.
+// minimumChecks returns the readiness check of the binary minimum. With a nil
+// checker the check fails each probe, so the process never reports ready
+// without the check.
 func minimumChecks(checker minimumChecker) []readinessCheck {
+	// Defense in depth: NewServer refuses a store without the check. This
+	// check stays so that a new caller of the probe cannot skip the minimum.
 	if checker == nil {
-		return nil
+		return []readinessCheck{{name: checkMinimum, ping: noMinimumPing{}}}
 	}
 
 	return []readinessCheck{{name: checkMinimum, ping: minimumPing{checker: checker}}}
+}
+
+// noMinimumPing is the readiness check of a probe that has no check of the
+// binary minimum. It always fails.
+type noMinimumPing struct{}
+
+// Ping returns errNoMinimumCheck.
+func (noMinimumPing) Ping(context.Context) error {
+	return errNoMinimumCheck
 }
 
 // writeChecker checks that the database accepts writes. It returns false for

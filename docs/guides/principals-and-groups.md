@@ -233,7 +233,7 @@ The delete is refused in these cases:
 | --- | --- | --- |
 | The last enabled break-glass account | `409` | `principal.no-working-break-glass` |
 | The last site administrator | `409` | `access.last-site-administrator` |
-| A namespace service subject | `400` | `principal.reserved-subject` |
+| A subject with the prefix `system:namespace-service:` | `400` | `principal.reserved-subject` |
 
 The refusal of the last site administrator writes an audit entry with the
 outcome `failure` and the reason `access.last-site-administrator`.

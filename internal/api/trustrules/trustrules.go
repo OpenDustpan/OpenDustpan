@@ -58,6 +58,10 @@ type Config struct {
 	OnMtlsRefused func(reason string)
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate route.AddressChecker
 	// Audit keeps the entries of the requests that the Authorizer refuses.
 	Audit audit.Store
 	// OnAuditFailure, when set, runs once for each refusal whose entry could not
@@ -99,6 +103,7 @@ func (cfg Config) validate() error {
 
 // Handler serves the trust rule routes.
 type Handler struct {
+	addresses      route.AddressChecker
 	namespaces     *namespace.Service
 	rules          *trustrulesvc.Service
 	exchanger      *trustrulesvc.Exchanger
@@ -152,6 +157,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		authn:          cfg.Authenticator,
 		sessions:       cfg.Sessions,
 		guard:          recorder.WithLimiter(cfg.DenialLimiter).WithSurface("trustrules"),
+		addresses:      cfg.AddressGate,
 		audit:          cfg.Audit,
 		onAuditFailure: cfg.OnAuditFailure,
 		logger:         cfg.Logger,
@@ -269,7 +275,7 @@ func resolveNamespace(_ http.ResponseWriter, r *http.Request) (identity.Object, 
 // resolves the namespace, authorizes the checks of Route, and only then runs
 // the handler.
 func (h *Handler) enforce(rt Route) http.HandlerFunc {
-	guard := route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard}
+	guard := route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard, Addresses: h.addresses}
 
 	return route.Enforce(guard, h.writeError, route.Steps[identity.Object]{
 		Scope:   rt.Scope,
