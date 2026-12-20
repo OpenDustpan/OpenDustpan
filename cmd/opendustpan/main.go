@@ -1394,6 +1394,23 @@ func (f *serveFlags) logComponents(ctx context.Context, logger *slog.Logger) err
 	return nil
 }
 
+// limitOptions returns the NewServer options of the size limits, the plugin
+// spools, the blob cache, the password hash memory budget and the checkpoint
+// delta cutoff. checkFlags checked each value.
+func (f *serveFlags) limitOptions() []dustpan.Option {
+	return []dustpan.Option{
+		dustpan.WithMaxCheckpointBytes(int(f.maxCheckpointBytes)),
+		dustpan.WithMaxSecretBatchBytes(int(f.maxSecretBatchBytes)),
+		dustpan.WithMaxStateBytes(f.maxStateBytes),
+		dustpan.WithMaxBodyBytesInFlight(f.maxBodyBytesInFlight),
+		dustpan.WithMaxPluginSpools(int(f.maxPluginSpools)),
+		dustpan.WithMaxPluginSpoolsPerPrincipal(int(f.maxPluginSpoolsPerPrincipal)),
+		dustpan.WithBlobCache(f.blobCacheBytes),
+		dustpan.WithPasswordHashMemoryBudget(f.passwordHashBudget),
+		dustpan.WithCheckpointDeltaCutoff(int(f.checkpointDeltaCutoff)),
+	}
+}
+
 // serverOptions returns the NewServer options for the opened store, blob
 // store, authenticator, key wrapper and logger, with the audit chain
 // setting and the signed audit checkpoints.
@@ -1449,15 +1466,6 @@ func (f *serveFlags) serverOptions(
 		dustpan.WithPublicURL(f.publicURL),
 		dustpan.WithIssuerBaseURL(f.issuerBaseURL),
 		dustpan.WithVersion(version),
-		dustpan.WithMaxCheckpointBytes(int(f.maxCheckpointBytes)),
-		dustpan.WithMaxSecretBatchBytes(int(f.maxSecretBatchBytes)),
-		dustpan.WithMaxStateBytes(f.maxStateBytes),
-		dustpan.WithMaxBodyBytesInFlight(f.maxBodyBytesInFlight),
-		dustpan.WithMaxPluginSpools(int(f.maxPluginSpools)),
-		dustpan.WithMaxPluginSpoolsPerPrincipal(int(f.maxPluginSpoolsPerPrincipal)),
-		dustpan.WithBlobCache(f.blobCacheBytes),
-		dustpan.WithPasswordHashMemoryBudget(f.passwordHashBudget),
-		dustpan.WithCheckpointDeltaCutoff(int(f.checkpointDeltaCutoff)),
 		dustpan.WithDisablePulumiJournaling(f.disablePulumiJournaling),
 		dustpan.WithAuditChain(chain),
 		dustpan.WithSoftDeleteRetention(f.retention),
@@ -1466,7 +1474,7 @@ func (f *serveFlags) serverOptions(
 		// the static layer of the settings resource carries it, not an option.
 		dustpan.WithInstanceID(f.instanceID),
 		dustpan.WithInstanceName(f.instanceName),
-	}, append(signIn, checkpoints...)...)
+	}, append(append(f.limitOptions(), signIn...), checkpoints...)...)
 
 	tail, tailErr := f.storeOptions(st)
 	if tailErr != nil {

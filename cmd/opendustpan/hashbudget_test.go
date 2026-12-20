@@ -38,7 +38,7 @@ func TestServeChecksThePasswordHashBudget(t *testing.T) {
 			args = append(args, "--password-hash-memory-budget-kib="+tc.value)
 		}
 
-		if err := newTestFlagSet(&f).Parse(args); err != nil {
+		if err := newTestFlagSet(t, &f).Parse(args); err != nil {
 			t.Fatalf("parse %q: %v", tc.value, err)
 		}
 
