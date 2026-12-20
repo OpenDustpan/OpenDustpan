@@ -13,7 +13,6 @@ import (
 	"opendustpan.org/opendustpan/internal/store/groupclaims"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/localuser/argon2id"
 	"opendustpan.org/opendustpan/pkg/localuser/blocklist"
 	"opendustpan.org/opendustpan/pkg/notify"
@@ -23,11 +22,10 @@ import (
 )
 
 // serverExtras holds the parts of the installation API that newServerHandler
-// builds after the principals: the IP allowlists, the audit store of the
-// installation, the settings service, the local user service and the
-// passkey service. passkeys is nil when the server keeps no passkeys.
+// builds after the principals: the audit store of the installation, the
+// settings service, the local user service and the passkey service. passkeys
+// is nil when the server keeps no passkeys.
 type serverExtras struct {
-	allow      *ipallow.Service
 	audit      audit.ServerStore
 	settings   *setting.Service
 	localUsers *localusersvc.Service
@@ -36,12 +34,7 @@ type serverExtras struct {
 
 // newServerExtras builds the serverExtras of cfg.
 func newServerExtras(cfg *settings, deps installationDeps, principals *principal.Service) (serverExtras, error) {
-	none := serverExtras{allow: nil, audit: nil, settings: nil, localUsers: nil, passkeys: nil}
-
-	allow, err := newIPAllowlistService(cfg.ipAllowlists, deps.services.namespaces, cfg.now, ipAllowlistSwitch(cfg))
-	if err != nil {
-		return none, err
-	}
+	none := serverExtras{audit: nil, settings: nil, localUsers: nil, passkeys: nil}
 
 	serverAudit, err := serverAuditOf(cfg.namespaceStore)
 	if err != nil {
@@ -93,7 +86,7 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 	}
 
 	return serverExtras{
-		allow: allow, audit: serverAudit, settings: settingsSvc, localUsers: localUsers.service,
+		audit: serverAudit, settings: settingsSvc, localUsers: localUsers.service,
 		passkeys: passkeys.service,
 	}, nil
 }
@@ -327,11 +320,11 @@ func reachConfig(cfg *settings) (access.ReachConfig, error) {
 		return none, err
 	}
 
-	reach := access.ReachConfig{
+	reach := reachWithProfiles(access.ReachConfig{
 		Grants: stores, Roles: stores, Callers: stores, Principals: stores, Collections: collections, Units: stores,
 		Settings: nil,
 		Now:      nil,
-	}
+	}, cfg)
 
 	// The service is set only when it is not nil, so that a nil service does not
 	// become a non-nil port. A nil port makes the reach fail closed.

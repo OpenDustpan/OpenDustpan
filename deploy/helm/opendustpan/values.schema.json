@@ -289,6 +289,9 @@
       "properties": {
         "existingSecret": {
           "$ref": "#/definitions/requiredSecretRef"
+        },
+        "allowInsecureTransport": {
+          "type": "boolean"
         }
       }
     },
@@ -695,6 +698,7 @@
                         "DUSTPAN_TLS_KEY",
                         "DUSTPAN_PUBLIC_URL",
                         "DUSTPAN_ALLOW_PLAIN_HTTP",
+                        "DUSTPAN_ALLOW_INSECURE_DATABASE",
                         "DUSTPAN_TRUSTED_PROXIES",
                         "DUSTPAN_TRUSTED_PROXY_HEADER",
                         "DUSTPAN_INSTALLATION",

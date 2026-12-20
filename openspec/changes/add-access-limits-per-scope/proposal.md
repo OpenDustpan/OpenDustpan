@@ -15,13 +15,13 @@ The user path this change must make work:
 1. **Docs page.** Open `docs/guides/roles-and-grants.md` and read the section on grant expiry.
 2. **API.** `POST /api/server/namespaces/{namespace}/grants` with `subject`, `role` and `expiresAt`. The answer holds `expiresAt`.
 3. **API.** After `expiresAt`, a call that only that grant allowed gets 403.
-4. **API.** `GET /api/server/namespaces/{namespace}/access-review` shows the grant with `effectiveUntilMs` equal to its expiry.
+4. **API.** `GET /api/dustpan/v1/namespaces/{namespace}/access-review` shows the grant with `effectiveUntilMs` equal to its expiry.
 
 Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| Grant past expiresAt gives no access | 403 with access.denied; the access review shows the end time of the grant. Ask an administrator for a new grant. | `GET /api/server/namespaces/{namespace}/access-review` |
+| Grant past expiresAt gives no access | 403 with access.denied; the access review shows the end time of the grant. Ask an administrator for a new grant. | `GET /api/dustpan/v1/namespaces/{namespace}/access-review` |
 | expiresAt in the past or more than 366 days ahead | 400 with the grant body error that names expiresAt. | `POST /api/server/namespaces/{namespace}/grants` |
 
 Evidence for the claims above:

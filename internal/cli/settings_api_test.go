@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/cli"
+	"opendustpan.org/opendustpan/internal/egress/providernet"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/egress/plainconn"
 	"opendustpan.org/opendustpan/pkg/ipallow"
@@ -28,6 +29,8 @@ func TestSettingDeclarationsAreValidAndCoverTheFileKeys(t *testing.T) {
 		"branding.preset":                      true,
 		ipallow.SettingEnabled:                 true,
 		plainconn.SettingAllowPlainConnections: true,
+		providernet.SettingNetworks:            true,
+		providernet.SettingCACertificates:      true,
 	}
 
 	for _, s := range cli.ServeSettings() {

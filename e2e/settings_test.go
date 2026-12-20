@@ -172,6 +172,7 @@ func settingsScenario(t *testing.T, env *e2e.Env) {
 	settingsDefaults(t, doc)
 	settingsChange(ctx, t, env, first)
 	settingsRefusals(ctx, t, env)
+	settingsProviderNetworks(ctx, t, env)
 	settingsRemovalAlert(ctx, t, env)
 	settingsNamespace(ctx, t, env)
 	settingsAudit(ctx, t, env)
@@ -239,6 +240,14 @@ func settingsFreshStep(ctx context.Context, t *testing.T, env *e2e.Env) {
 	resp, doc := settingsPatch(ctx, t, env, settingsReq{path: settingsRoute, ifMatch: tag, body: weaker})
 	if resp.Status != http.StatusForbidden || doc.ErrorCode != "mfa.fresh-step-required" {
 		t.Fatalf("PATCH with an access token answers %d %q (%s), want 403 mfa.fresh-step-required",
+			resp.Status, doc.ErrorCode, resp.Body)
+	}
+
+	wider := `{"profileProviderNetworks":"vault.internal:8200=ns-e2e"}`
+
+	resp, doc = settingsPatch(ctx, t, env, settingsReq{path: settingsRoute, ifMatch: tag, body: wider})
+	if resp.Status != http.StatusForbidden || doc.ErrorCode != "mfa.fresh-step-required" {
+		t.Fatalf("PATCH of a wider network list answers %d %q (%s), want 403 mfa.fresh-step-required",
 			resp.Status, doc.ErrorCode, resp.Body)
 	}
 
@@ -446,6 +455,54 @@ func settingsRefusals(ctx context.Context, t *testing.T, env *e2e.Env) {
 	settingsMediaAndCredential(ctx, t, env, tag)
 }
 
+// settingsProviderNetworks proves the settings of the profile provider
+// calls: the first read shows each one empty by default, unlocked, with a
+// database layer. A loopback or link-local entry and a bundle that is not a CA
+// bundle answer 400 and change nothing. A listed host:port is stored and read
+// back from the database, and a clear removes it.
+func settingsProviderNetworks(ctx context.Context, t *testing.T, env *e2e.Env) {
+	t.Helper()
+
+	before, doc := settingsRead(ctx, t, env, settingsRoute)
+	tag := before.Header.Get("ETag")
+
+	for _, key := range []string{"profileProviderNetworks", "profileCACertificates"} {
+		item := settingFor(t, doc, key)
+		if item.Source != "default" || item.Locked || !item.DatabaseLayer || item.Value != "" || item.Apply != "live" {
+			t.Fatalf("%s = %+v, want the empty default, unlocked, with a database layer", key, item)
+		}
+	}
+
+	for _, body := range []string{
+		`{"profileProviderNetworks":"127.0.0.1:8200=*"}`,
+		`{"profileProviderNetworks":"169.254.169.254:80=*"}`,
+		`{"profileProviderNetworks":"0.0.0.0/0=*"}`,
+		`{"profileCACertificates":"bm90IGEgYnVuZGxl"}`,
+	} {
+		settingsWant(ctx, t, env, settingsReq{settingsRoute, tag, body},
+			settingsAnswer{http.StatusBadRequest, "settings.value-invalid"})
+	}
+
+	if after, _ := settingsRead(ctx, t, env, settingsRoute); after.Header.Get("ETag") != tag {
+		t.Fatalf("ETag after the refused changes = %q, want %q", after.Header.Get("ETag"), tag)
+	}
+
+	// The fresh step of a wider list runs while the fresh step is on: see
+	// settingsFreshStep. Here it is off, so the change passes.
+	wider := `{"profileProviderNetworks":"vault.internal:8200=ns-e2e"}`
+	settingsWant(ctx, t, env, settingsReq{settingsRoute, tag, wider}, settingsAnswer{http.StatusOK, ""})
+
+	changed, doc := settingsRead(ctx, t, env, settingsRoute)
+	if item := settingFor(t, doc, "profileProviderNetworks"); item.Value != "vault.internal:8200=ns-e2e" ||
+		item.Source != "database" {
+		t.Fatalf("profileProviderNetworks = %+v, want the listed host from the database", item)
+	}
+
+	cleared := `{"profileProviderNetworks":""}`
+	settingsWant(ctx, t, env, settingsReq{settingsRoute, changed.Header.Get("ETag"), cleared},
+		settingsAnswer{http.StatusOK, ""})
+}
+
 // settingsRemovalAlert proves the three settings of the removal alert: one
 // patch sets them, the resource shows each value from the database, and each
 // one refuses a value outside its bounds. Each value is tighter than the
@@ -577,12 +634,14 @@ func settingsAudit(ctx context.Context, t *testing.T, env *e2e.Env) {
 		}
 	}
 
-	// Three changes (the set, the delete and the removal alert settings), and
-	// fourteen refusals that the server attributes to a change: the eight of
-	// settingsRefusals, the request with the wrong media type and the five of
-	// the removal alert settings. A stale revision changes nothing and writes
-	// none. The refusal in the scope of the namespace is not in this scope.
-	if counts["success"] != 3 || counts["failure"] != 14 {
-		t.Fatalf("settings entries by outcome = %v, want 3 successes and 14 failures", counts)
+	// Five changes (the set, the delete, the set and the clear of the provider
+	// networks, and the removal alert settings), and eighteen refusals that the
+	// server attributes to a change: the eight of settingsRefusals, the request
+	// with the wrong media type, the four of the provider settings and the
+	// five of the removal alert settings. A stale revision changes nothing and
+	// writes none. The refusal in the scope of the namespace is not in this
+	// scope.
+	if counts["success"] != 5 || counts["failure"] != 18 {
+		t.Fatalf("settings entries by outcome = %v, want 5 successes and 18 failures", counts)
 	}
 }
