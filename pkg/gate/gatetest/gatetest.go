@@ -709,6 +709,17 @@ func settingsCases(fx *fixtures) []StoreCase {
 			Checks:   "DeleteApprovalDefault at the installation returns ErrInvalid.",
 		},
 		{
+			Name:     "approval-default-list-every-scope",
+			Port:     PortSettings,
+			Method:   gate.Settings.ListApprovalDefaultsEveryScope,
+			Kinds:    nil,
+			Scopes:   []gate.Scope{fx.acme, fx.globex, fx.webProd},
+			Policies: nil,
+			Want:     nil,
+			Checks: "ListApprovalDefaultsEveryScope returns the approval default of each scope that sets one, " +
+				"with its scope, version and approvers, once each, and no setting of another kind.",
+		},
+		{
 			Name: "carry-over-default-off", Port: PortSettings, Method: gate.Settings.CarryOver, Kinds: nil,
 			Scopes: []gate.Scope{fx.installation, fx.acme}, Policies: nil, Want: nil,
 			Checks: "A scope with no stored setting returns off with version 0.",

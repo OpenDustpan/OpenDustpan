@@ -8823,6 +8823,35 @@ func (q *Queries) GetJobByKey(ctx context.Context, arg GetJobByKeyParams) (GetJo
 	return i, err
 }
 
+const getJobForClaimEnd = `-- name: GetJobForClaimEnd :one
+SELECT n.name AS namespace, j.state, j.current_phase, j.current_operation
+FROM jobs AS j JOIN namespaces AS n ON n.id = j.namespace_id
+WHERE j.id = ?1
+`
+
+type GetJobForClaimEndRow struct {
+	Namespace        string
+	State            string
+	CurrentPhase     int64
+	CurrentOperation string
+}
+
+// The run of one job, for the check before its claims end: the namespace,
+// the state, the current phase and the operation of that phase. The write
+// transaction of the end holds the one write lock of the database, so no
+// other write can change the row between the check and the end.
+func (q *Queries) GetJobForClaimEnd(ctx context.Context, id string) (GetJobForClaimEndRow, error) {
+	row := q.db.QueryRowContext(ctx, getJobForClaimEnd, id)
+	var i GetJobForClaimEndRow
+	err := row.Scan(
+		&i.Namespace,
+		&i.State,
+		&i.CurrentPhase,
+		&i.CurrentOperation,
+	)
+	return i, err
+}
+
 const getJobFreeze = `-- name: GetJobFreeze :one
 SELECT f.id, n.name AS namespace, f.reason, f.starts_at_ms, f.ends_at_ms, f.created_by, f.ended_by
 FROM job_freezes AS f
@@ -23860,6 +23889,53 @@ func (q *Queries) ListUnitGateObjectKeys(ctx context.Context, arg ListUnitGateOb
 	return items, nil
 }
 
+const listUnitProxyRuleSets = `-- name: ListUnitProxyRuleSets :many
+SELECT p.unit_id, p.document, p.digest, p.version, p.updated_at_ms
+FROM proxy_rule_sets AS p
+JOIN namespaces AS n ON n.id = p.namespace_id
+WHERE n.name = ?1 AND p.scope_kind = 'unit'
+ORDER BY p.unit_id
+`
+
+type ListUnitProxyRuleSetsRow struct {
+	UnitID      string
+	Document    string
+	Digest      string
+	Version     int64
+	UpdatedAtMs int64
+}
+
+// The proxy rule set of each unit of the namespace, in the order of the unit
+// ID. The set of the namespace itself is not in the result.
+func (q *Queries) ListUnitProxyRuleSets(ctx context.Context, namespace string) ([]ListUnitProxyRuleSetsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listUnitProxyRuleSets, namespace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnitProxyRuleSetsRow
+	for rows.Next() {
+		var i ListUnitProxyRuleSetsRow
+		if err := rows.Scan(
+			&i.UnitID,
+			&i.Document,
+			&i.Digest,
+			&i.Version,
+			&i.UpdatedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUnmanagedScans = `-- name: ListUnmanagedScans :many
 SELECT s.id, n.name AS namespace, s.seq, s.target, s.target_id, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
        s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
@@ -24163,6 +24239,46 @@ func (q *Queries) ListWorkspaceBlameSummaries(ctx context.Context, arg ListWorks
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWorkspaceClaimJobs = `-- name: ListWorkspaceClaimJobs :many
+SELECT DISTINCT c.job_id
+FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
+WHERE c.state = 'accepted' AND c.job_id <> '' AND c.job_id > ?1 AND w.namespace = ?2
+ORDER BY c.job_id
+LIMIT ?3
+`
+
+type ListWorkspaceClaimJobsParams struct {
+	AfterJob  string
+	Namespace string
+	MaxRows   int64
+}
+
+// The IDs of the jobs that hold an accepted claim in a workspace of one
+// namespace, each one time, in ascending order, only the IDs after after_job,
+// at most max_rows. A claim of the local wrapper has no job and is not listed.
+func (q *Queries) ListWorkspaceClaimJobs(ctx context.Context, arg ListWorkspaceClaimJobsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listWorkspaceClaimJobs, arg.AfterJob, arg.Namespace, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var job_id string
+		if err := rows.Scan(&job_id); err != nil {
+			return nil, err
+		}
+		items = append(items, job_id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

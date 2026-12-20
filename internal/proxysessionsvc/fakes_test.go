@@ -146,6 +146,10 @@ func (m *memRules) Delete(context.Context, rulestore.Scope, int64, namespace.Fen
 	return errNotUsed
 }
 
+func (m *memRules) ListUnits(context.Context, namespace.Name) ([]rulestore.Stored, error) {
+	return nil, errNotUsed
+}
+
 func (m *memRules) set(scope rulestore.Scope, doc string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

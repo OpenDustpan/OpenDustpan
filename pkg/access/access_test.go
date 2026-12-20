@@ -542,20 +542,16 @@ func TestUnclassifiedActionIsDenied(t *testing.T) {
 	assertChecks(t, f.authz, admin, []check{{identity.ServerObject(), identity.Action("server:future"), true}})
 }
 
-// unclassifiedActions holds the actions that wait for classification.
-// They stay unclassified: no role holds them, and the policy check
-// denies them to every principal that is not an administrator, until
-// their feature classifies them. server:manage-audit waits because its
-// scope work is planned separately: its route has landed and works for
-// the administrator flag only. This is the one table:
+// unclassifiedActions holds the actions that no role holds. The policy
+// check denies them to every principal that is not an administrator. Most
+// of them wait for their feature to classify them. runner:join and
+// runner:claim stay here on purpose: only a join token holds runner:join,
+// and only a runner key or a job session holds runner:claim, never the
+// role of a person. This is the one table:
 // TestActionsWithoutRoutesAreUnclassified and
 // TestEveryCoreActionIsClassifiedOrListed both read it.
 func unclassifiedActions() []identity.Action {
 	return []identity.Action{
-		identity.ActionServerManageAudit,
-		identity.ActionUnitRunApply,
-		identity.ActionUnitRunDestroy,
-		identity.ActionUnitWriteBack,
 		identity.ActionRunnerClaim,
 		identity.ActionAgentUse,
 		identity.ActionAgentStartRun,
@@ -1155,9 +1151,10 @@ func TestUnitRedactAuthorizationEndToEnd(t *testing.T) {
 		}, id, req)
 
 		// A principal with no job:read gets the answer for an unknown job. The
-		// built-in viewer and writer roles hold no job:read.
+		// built-in viewer and writer roles hold job:read, so they get the
+		// refusal of unit:redact.
 		var notFound error
-		if subject != "jobreader" {
+		if subject == "logreader" {
 			notFound = job.ErrNotFound
 		}
 
