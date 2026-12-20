@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/changeorders"
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -714,7 +715,7 @@ func TestAddressGateRefusesWithNoNamespaceRead(t *testing.T) {
 func checkGateCase(t *testing.T, g gateCase, q gateRequest) {
 	t.Helper()
 
-	gate := &switchGate{mu: sync.Mutex{}, err: nil}
+	gate := &switchGate{mu: sync.Mutex{}, err: nil, asked: nil}
 	r := newRigWithGate(t, gate)
 	o := r.create(t, "ws-0")
 	r.authz.grant("orders-only",
@@ -743,7 +744,11 @@ func checkGateCase(t *testing.T, g gateCase, q gateRequest) {
 		}
 	}
 
-	checkNamespaceReadDenial(t, r.audit.denials())
+	if got := gate.names(); !slices.Equal(got, []string{"acme"}) {
+		t.Errorf("the gate checked the namespaces %q, want only the namespace in the path %q", got, "acme")
+	}
+
+	checkNamespaceReadDenial(t, r.audit.denials(), refusal.ReasonFor(g.err))
 
 	if n := r.service.seen(); n != before {
 		t.Errorf("the service saw %d calls of a refused request, want 0", n-before)
@@ -751,8 +756,9 @@ func checkGateCase(t *testing.T, g gateCase, q gateRequest) {
 }
 
 // checkNamespaceReadDenial checks that denials holds one entry, for the
-// namespace read on the namespace acme, with a reason.
-func checkNamespaceReadDenial(t *testing.T, denials []audit.Entry) {
+// namespace read on the namespace acme. Its reason starts with reason and
+// then names the route.
+func checkNamespaceReadDenial(t *testing.T, denials []audit.Entry, reason string) {
 	t.Helper()
 
 	if len(denials) != 1 {
@@ -762,9 +768,10 @@ func checkNamespaceReadDenial(t *testing.T, denials []audit.Entry) {
 	d := denials[0]
 	wantObject := identity.NamespaceObject("acme").String()
 
-	if d.Action != string(identity.ActionNamespaceRead) || d.Object != wantObject || d.Reason == "" {
-		t.Errorf("denial = %s %s %q, want %s %s with a reason",
-			d.Action, d.Object, d.Reason, identity.ActionNamespaceRead, wantObject)
+	if d.Action != string(identity.ActionNamespaceRead) || d.Object != wantObject ||
+		!strings.HasPrefix(d.Reason, reason+" on ") {
+		t.Errorf("denial = %s %s %q, want %s %s %q",
+			d.Action, d.Object, d.Reason, identity.ActionNamespaceRead, wantObject, reason+" on ...")
 	}
 }
 

@@ -457,15 +457,27 @@ type addressChecker interface {
 // switchGate is a policy-free address gate. It allows every address until
 // fail sets an error, and then returns that error for every address.
 type switchGate struct {
-	mu  sync.Mutex
-	err error
+	mu    sync.Mutex
+	err   error
+	asked []string
 }
 
-func (g *switchGate) CheckAddress(context.Context, namespace.Name) error {
+func (g *switchGate) CheckAddress(_ context.Context, name namespace.Name) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
+	g.asked = append(g.asked, name.String())
+
 	return g.err
+}
+
+// names returns the namespace names that the gate was asked about since the
+// last fail, in order.
+func (g *switchGate) names() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return slices.Clone(g.asked)
 }
 
 func (g *switchGate) fail(err error) {
@@ -473,6 +485,7 @@ func (g *switchGate) fail(err error) {
 	defer g.mu.Unlock()
 
 	g.err = err
+	g.asked = nil
 }
 
 // newRigWithGate is newRig with gate as the address gate of the handler.
