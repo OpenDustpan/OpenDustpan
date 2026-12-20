@@ -28,6 +28,7 @@ func container(name, image string, uid int64, mounts ...launcher.PodMount) launc
 	return launcher.PodContainer{
 		Name: name, Image: image, RunAsUser: uid, RunAsGroup: uid, RunAsNonRoot: true, Privileged: false,
 		AllowPrivilegeEscalation: false, AddCapabilities: nil, DropCapabilities: []string{"ALL"}, Mounts: mounts,
+		Env: nil,
 	}
 }
 
@@ -42,9 +43,10 @@ func diskVolume(name string) launcher.PodVolume {
 	return launcher.PodVolume{Name: name, Kind: launcher.VolumeEmptyDir, Medium: "", SizeLimit: 0}
 }
 
-// validPod returns the pod of an operation that passes each check.
+// validPod returns the pod of an operation that passes each check. The helper
+// and the workload each have one designed environment variable.
 func validPod() launcher.PodTemplate {
-	return launcher.PodTemplate{
+	p := launcher.PodTemplate{
 		ShareProcessNamespace: false, HostNetwork: false, HostPID: false, HostIPC: false,
 		ServiceAccount: unitAccount, AutomountServiceAccountToken: false, SeccompRuntimeDefault: true,
 		FSGroup: 0, SupplementalGroups: nil, OtherFields: nil, EphemeralContainers: nil,
@@ -76,6 +78,10 @@ func validPod() launcher.PodTemplate {
 			diskVolume(launcher.VolumeHome), diskVolume(launcher.VolumeLauncher),
 		},
 	}
+	helperOf(&p).Env = []launcher.PodEnv{{Name: "HANDOFF_SOCKET", Value: "/dustpan/handoff/socket"}}
+	workloadOf(&p).Env = []launcher.PodEnv{{Name: "HOME", Value: workloadHome}}
+
+	return p
 }
 
 func helperOf(p *launcher.PodTemplate) *launcher.PodContainer   { return &p.Containers[0] }
