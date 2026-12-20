@@ -1,8 +1,12 @@
 package sqlite_test
 
 import (
+	"errors"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/internal/store/sqlite"
+	storefixture "opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/notify/notifytest"
@@ -19,7 +23,10 @@ func TestNotificationConformance(t *testing.T) {
 		s := open(t)
 		st := s.Notifications()
 
-		return notifytest.Harness{Outbox: st, Subscriptions: st, Deliveries: st, Domain: sinkDomain{s: s}}
+		return notifytest.Harness{
+			Outbox: st, Subscriptions: st, Deliveries: st, Domain: sinkDomain{s: s},
+			Objects: nil, Units: nil,
+		}
 	})
 }
 
@@ -53,7 +60,10 @@ func TestWiredSinkStoreConformance(t *testing.T) {
 			t.Fatal("the wired sink store is not a notify.Subscriptions")
 		}
 
-		return notifytest.Harness{Outbox: st, Subscriptions: wired, Deliveries: st, Domain: sinkDomain{s: s}}
+		return notifytest.Harness{
+			Outbox: st, Subscriptions: wired, Deliveries: st, Domain: sinkDomain{s: s},
+			Objects: nil, Units: nil,
+		}
 	})
 }
 
@@ -98,6 +108,37 @@ func TestBreakGlassNoticeStoreRollback(t *testing.T) {
 	}
 }
 
+func TestBreakGlassDeleteNoticeStore(t *testing.T) {
+	t.Parallel()
+
+	principaltest.RunBreakGlassDeleteNoticeStore(t, func(t *testing.T) (principal.Store, notify.Outbox) {
+		t.Helper()
+		s := open(t)
+		out := s.Notifications()
+		return s, out
+	})
+}
+
+func TestBreakGlassDeleteNoticeStoreRollback(t *testing.T) {
+	t.Parallel()
+
+	for table, ddl := range map[string]string{
+		"notifications": failNoticeInsert,
+		"audit_entries": `CREATE TRIGGER fail_disable BEFORE INSERT ON audit_entries
+ BEGIN SELECT RAISE(ABORT, 'injected disable failure'); END`,
+	} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			s := open(t)
+			principaltest.RunBreakGlassDeleteNoticeRollback(t, s, s.Notifications(), func() {
+				if err := s.ExecForTest(t.Context(), ddl); err != nil {
+					t.Fatal("create the failure trigger")
+				}
+			}, table)
+		})
+	}
+}
+
 const failNoticeInsert = `CREATE TRIGGER fail_disable BEFORE INSERT ON notifications
  BEGIN SELECT RAISE(ABORT, 'injected disable failure'); END`
 
@@ -122,4 +163,62 @@ func (s *revocationStore) SeedExpiryNotice(t *testing.T, n notify.Notification) 
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestBreakGlassNamespaceNoticeEmptyID sends a namespace copy with an empty
+// namespace ID straight to the helper of the disable transaction. The helper
+// refuses it with notify.ErrInvalid, and no notice exists in any scope.
+func TestBreakGlassNamespaceNoticeEmptyID(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	const target = "prn-target"
+	n, err := principal.BreakGlassDisableNotice(target, principal.NoticeActorBootstrap,
+		principal.NoticeActorBootstrap, time.Unix(100, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = sqlite.AppendBreakGlassNamespaceNoticeForTest(t.Context(), s, "", "team", n)
+	if !errors.Is(err, notify.ErrInvalid) {
+		t.Fatalf("append error = %v, want notify.ErrInvalid", err)
+	}
+	count, err := s.CountDisableNoticesForTest(t.Context())
+	if err != nil || count != 0 {
+		t.Fatalf("disable notices = %d, %v; want 0", count, err)
+	}
+}
+
+// TestNotificationFilterObjectsConformance runs the suite of the reads of the
+// units and the collections that a notification filter names.
+func TestNotificationFilterObjectsConformance(t *testing.T) {
+	t.Parallel()
+
+	notifytest.RunFilterObjects(t, func(t *testing.T) notifytest.Harness {
+		t.Helper()
+
+		s := open(t)
+		st := s.Notifications()
+
+		return notifytest.Harness{
+			Outbox: st, Subscriptions: st, Deliveries: st, Domain: sinkDomain{s: s}, Objects: st, Units: s,
+		}
+	})
+}
+
+func TestBreakGlassDisableNamespace(t *testing.T) {
+	t.Parallel()
+
+	storefixture.RunDisableNamespace(t, func(t *testing.T) storefixture.DisableNamespaceFixture {
+		t.Helper()
+		s := open(t)
+		return storefixture.DisableNamespaceFixture{
+			Store: s, Outbox: s.Notifications(), Rename: unmanagedDomain{s: s}.RenameNamespace,
+			ForeignKeyError: "FOREIGN KEY constraint failed",
+		}
+	})
+}
+
+// RenameNamespace changes the label before the backup.
+func (s *revocationStore) RenameNamespace(t *testing.T, oldName, newName string) {
+	t.Helper()
+	unmanagedDomain{s: s.Store}.RenameNamespace(t, oldName, newName)
 }

@@ -2,11 +2,15 @@
 
 ### Requirement: Registry
 
-The server SHALL keep one registry keyed by provider kind plus adapter name and refuse a duplicate pair at start.
+The server SHALL keep one registry keyed by provider kind plus adapter name, and by rotator name, and refuse a duplicate at start.
 
 #### Scenario: Duplicate registration
 - **WHEN** two adapters register the same kind and name
 - **THEN** the server refuses to start and names the pair.
+
+#### Scenario: Duplicate rotator
+- **WHEN** two rotators register the same name
+- **THEN** the registry answers ErrConflict and names the rotator.
 
 ### Requirement: Unknown pair
 
@@ -83,3 +87,23 @@ When a Rotator or TokenSource call runs, the server SHALL apply the same error t
 #### Scenario: Rotator error map
 - **WHEN** a Rotator call meets a refused, missing, timed-out or oversize answer
 - **THEN** each failure maps to its sentinel with no partial credential stored.
+
+### Requirement: Rotator conformance
+
+The RunRotator suite SHALL check that a rotator writes only the slot of the request, makes one credential for one rotation ID, uses the server-made credential of the request, returns nil for a Retire of a gone credential, and leaves the request and the remote system as they were on a failure.
+
+#### Scenario: Same rotation ID
+- **WHEN** Rotate runs twice with one rotation ID
+- **THEN** both calls return the same credential and the remote system made one credential.
+
+#### Scenario: Full slots
+- **WHEN** each slot holds a credential and the server retires one slot and rotates into it
+- **THEN** the credential of each other slot stays valid at the remote system.
+
+### Requirement: Rotator request guard
+
+Before a Rotate or a Retire reaches a rotator, the registry SHALL refuse a rotation ID that is not valid, a slot outside the slots of the spec, a plain or missing server-made credential and inputs that the spec refuses, and SHALL refuse a result that breaks the spec.
+
+#### Scenario: Hostile request
+- **WHEN** a request holds a hostile rotation ID, slot, credential or input
+- **THEN** the registry answers ErrInvalid, the rotator is not called, and the message holds no value of the request.

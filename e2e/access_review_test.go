@@ -428,7 +428,7 @@ func readHousekeepingInstallState(ctx context.Context, t *testing.T, env *e2e.En
 func readInstallGrantIDs(ctx context.Context, t *testing.T, env *e2e.Env) housekeepingInstallState {
 	t.Helper()
 
-	rows := reviewOf(ctx, t, env, "/api/server/access-review", url.Values{})
+	rows := reviewOf(ctx, t, env, "/api/dustpan/v1/access-review", url.Values{})
 
 	var state housekeepingInstallState
 
@@ -565,15 +565,15 @@ func checkReviewScopes(ctx context.Context, t *testing.T, env *e2e.Env, f review
 		query url.Values
 		want  []string
 	}{
-		{"/api/server/access-review", url.Values{}, sorted(
+		{"/api/dustpan/v1/access-review", url.Values{}, sorted(
 			"installation-operator@@server<", "site-administrator@@server<", "account-administrator@@server<",
 			"writer@review<", "auditor@review<", "maintainer@pulumi:review/web/prod<",
 		)},
-		{"/api/server/namespaces/review/access-review", url.Values{}, sorted(
+		{"/api/dustpan/v1/namespaces/review/access-review", url.Values{}, sorted(
 			"account-administrator@@server<@server", "site-administrator@@server<@server",
 			"writer@review<", "auditor@review<", "maintainer@pulumi:review/web/prod<",
 		)},
-		{"/api/server/namespaces/review/unit-access-review", url.Values{"tool": {"pulumi"}, "unit": {"web/prod"}}, sorted(
+		{"/api/dustpan/v1/namespaces/review/unit-access-review", url.Values{"tool": {"pulumi"}, "unit": {"web/prod"}}, sorted(
 			"account-administrator@@server<@server", "site-administrator@@server<@server",
 			"writer@review<review", "auditor@review<review",
 			"maintainer@pulumi:review/web/prod<",
@@ -585,7 +585,7 @@ func checkReviewScopes(ctx context.Context, t *testing.T, env *e2e.Env, f review
 		}
 	}
 
-	rows := seedReviewOf(ctx, t, env, "/api/server/access-review", url.Values{})
+	rows := seedReviewOf(ctx, t, env, "/api/dustpan/v1/access-review", url.Values{})
 	for i := range rows {
 		// The site administrator of the fresh sessions is not part of the seed.
 		if rows[i].GrantID == "grt-e2e-fresh-admin" {
@@ -629,7 +629,7 @@ func isGroupRow(f reviewFixture, r *e2eReviewRow) bool {
 func checkReviewPrincipal(ctx context.Context, t *testing.T, env *e2e.Env, f reviewFixture) {
 	t.Helper()
 
-	rows := reviewOf(ctx, t, env, "/api/server/access-review", url.Values{"subject": {f.carolRef}})
+	rows := reviewOf(ctx, t, env, "/api/dustpan/v1/access-review", url.Values{"subject": {f.carolRef}})
 	if len(rows) != 5 {
 		t.Fatalf("rows of carol = %q, want 5", reviewRoles(rows))
 	}
@@ -654,7 +654,13 @@ func checkReviewPrincipal(ctx context.Context, t *testing.T, env *e2e.Env, f rev
 		t.Fatalf("rows of carol through a group = %d, want 2", via)
 	}
 
-	group := reviewOf(ctx, t, env, "/api/server/namespaces/review/access-review", url.Values{"subject": {f.groupRef}})
+	group := reviewOf(
+		ctx,
+		t,
+		env,
+		"/api/dustpan/v1/namespaces/review/access-review",
+		url.Values{"subject": {f.groupRef}},
+	)
 	want := sorted("account-administrator@@server<@server", "writer@review<")
 	if got := reviewRoles(group); !slices.Equal(got, want) {
 		t.Fatalf("rows of the group = %q", got)
@@ -666,7 +672,7 @@ func checkReviewPrincipal(ctx context.Context, t *testing.T, env *e2e.Env, f rev
 func checkReviewExpand(ctx context.Context, t *testing.T, env *e2e.Env, f reviewFixture) {
 	t.Helper()
 
-	rows := reviewOf(ctx, t, env, "/api/server/namespaces/review/access-review", url.Values{"expand": {"members"}})
+	rows := reviewOf(ctx, t, env, "/api/dustpan/v1/namespaces/review/access-review", url.Values{"expand": {"members"}})
 
 	members := 0
 
@@ -701,12 +707,13 @@ func checkReviewHistory(ctx context.Context, t *testing.T, env *e2e.Env, f revie
 		http.MethodDelete, "/api/server/groups/" + f.reviewers.ID + "/members/" + f.carol.ID, "", http.StatusNoContent,
 	}, nil)
 
-	if rows := seedReviewOf(ctx, t, env, "/api/server/access-review", url.Values{}); len(rows) != 5 {
+	if rows := seedReviewOf(ctx, t, env, "/api/dustpan/v1/access-review", url.Values{}); len(rows) != 5 {
 		t.Fatalf("snapshot after the revoke = %q, want 5 rows, with the site administrator of the fresh sessions",
 			reviewRoles(rows))
 	}
 
-	if rows := reviewOf(ctx, t, env, "/api/server/access-review", url.Values{"subject": {f.carolRef}}); len(rows) != 2 {
+	carol := url.Values{"subject": {f.carolRef}}
+	if rows := reviewOf(ctx, t, env, "/api/dustpan/v1/access-review", carol); len(rows) != 2 {
 		t.Fatalf("snapshot of carol after she left = %q, want her 2 own rows", reviewRoles(rows))
 	}
 
@@ -715,7 +722,7 @@ func checkReviewHistory(ctx context.Context, t *testing.T, env *e2e.Env, f revie
 		"to":   {strconv.FormatInt(time.Now().UnixMilli()+1, 10)},
 	}
 
-	rows := seedReviewOf(ctx, t, env, "/api/server/access-review", window)
+	rows := seedReviewOf(ctx, t, env, "/api/dustpan/v1/access-review", window)
 	if len(rows) != 6 {
 		t.Fatalf("history = %q, want 6 rows, with the site administrator of the fresh sessions", reviewRoles(rows))
 	}
@@ -751,7 +758,7 @@ func checkReviewHistory(ctx context.Context, t *testing.T, env *e2e.Env, f revie
 func checkCarolHistory(ctx context.Context, t *testing.T, env *e2e.Env, window url.Values) {
 	t.Helper()
 
-	rows := reviewOf(ctx, t, env, "/api/server/access-review", window)
+	rows := reviewOf(ctx, t, env, "/api/dustpan/v1/access-review", window)
 	for i := range rows {
 		r := &rows[i]
 
@@ -773,12 +780,12 @@ func checkReviewRefusals(ctx context.Context, t *testing.T, env *e2e.Env) {
 		"from=1", "to=2", "from=5&to=5", "from=x&to=2", "subject=carol", "limit=0", "cursor=%21",
 	} {
 		principalCall(ctx, t, env, principalStep{
-			http.MethodGet, "/api/server/access-review?" + query, "", http.StatusBadRequest,
+			http.MethodGet, "/api/dustpan/v1/access-review?" + query, "", http.StatusBadRequest,
 		}, nil)
 	}
 
 	principalCall(ctx, t, env, principalStep{
-		http.MethodGet, "/api/server/namespaces/missing/access-review", "", http.StatusNotFound,
+		http.MethodGet, "/api/dustpan/v1/namespaces/missing/access-review", "", http.StatusNotFound,
 	}, nil)
 }
 
@@ -1024,7 +1031,7 @@ func checkDeletedUnitInHistory(ctx context.Context, t *testing.T, env *e2e.Env, 
 	window = maps.Clone(window)
 	window.Set("to", strconv.FormatInt(time.Now().UnixMilli()+1, 10))
 
-	rows := reviewOf(ctx, t, env, "/api/server/access-review", window)
+	rows := reviewOf(ctx, t, env, "/api/dustpan/v1/access-review", window)
 	for i := range rows {
 		r := &rows[i]
 		if r.GrantID == f.unitGrant.ID && (r.ObjectState != "deleted" || r.Object != "pulumi:review/web/prod") {

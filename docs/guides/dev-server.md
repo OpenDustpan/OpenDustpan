@@ -55,6 +55,13 @@ A server that is not a `dev` server refuses their sessions and tokens.
 It works one time, and it stops 10 minutes after the start or when `dev` stops.
 Open the link at once.
 
+The console sends the code to `POST /api/dustpan/v1/sign-in/dev-code` as a JSON body.
+The server refuses a request that another site can send, so that a page of another site cannot sign your browser in.
+The request must have the media type `application/json`.
+When the browser sends an `Origin` header, it must be one of the allowed origins of the console.
+When the browser sends `Sec-Fetch-Site`, it must not be `cross-site`.
+A request that fails this check gets `403`, spends no unit of the failure budget and does not spend the code.
+
 The link works only from a loopback address or with `--tls`.
 The session cookie is `Secure`, and a browser keeps it on plain HTTP only for a loopback name.
 So the link names `localhost` and the port of the server when `dev` runs without `--tls`.

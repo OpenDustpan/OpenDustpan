@@ -101,7 +101,7 @@ both together.
 | [50](0050-policy-authoring.md) | Policy authoring, testing and starter packs | draft; decision records, simulate and starter packs accepted (ADR 229) |
 | [51](0051-change-management-integrations.md) | Change management and portal integrations | draft; Backstage plugin accepted (ADR 247) |
 | [52](0052-console-core.md) | Console core views and navigation | draft; the console reads the capabilities document (ADR 211) |
-| [53](0053-terraform-cli.md) | Terraform CLI support | draft |
+| [53](0053-terraform-cli.md) | Terraform CLI support | dropped |
 | [54](0054-sources-beyond-git.md) | Sources other than git | draft |
 | [55](0055-environment-promotion.md) | Environment promotion and comparison | discussing; proposal of 2026-10-30; words decided by ADR 286 |
 | [56](0056-upgrade-pull-requests.md) | Upgrade pull requests for providers, modules and blueprints | discussing; proposal of 2026-10-30 |
@@ -191,3 +191,4 @@ both together.
 | [144](0144-one-kubernetes-job-per-step.md) | One Kubernetes Job per runner step | dropped |
 | [145](0145-one-environment-per-operation.md) | One disposable environment per operation | accepted |
 | [146](0146-the-stored-form-of-a-notification-filter.md) | The stored form of a notification filter, and where name patterns fit | accepted (ADR 424) |
+| [147](0147-profile-entries-api.md) | An entries API to edit one value of a profile | draft |

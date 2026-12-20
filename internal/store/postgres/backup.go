@@ -48,6 +48,7 @@ const (
 	pgColEndedAtMs   = "ended_at_ms"
 	pgColError       = "error"
 	pgColName        = "name"
+	pgColDescription = "description"
 	pgColKey         = "key"
 	pgColIssuer      = "issuer"
 	pgColNamespace   = "namespace"
@@ -141,6 +142,7 @@ func pgCopyTables() []pgCopyTable {
 	tables = append(tables, pgCopyMFATables()...)
 	tables = append(tables, pgCopySavedViewTables()...)
 	tables = append(tables, pgCopyDriftTables()...)
+	tables = append(tables, pgCopyChangeOrderTables()...)
 	tables = append(tables, pgCopyUnitSettingsTables()...)
 	tables = append(tables, pgCopyGitHostTables()...)
 	tables = append(tables, pgCopyRegistryTables()...)
@@ -168,7 +170,7 @@ func pgCopyStackTables() []pgCopyTable {
 			table: "namespaces",
 			columns: []string{
 				pgColName, "primary_installation", "failover_version", pgColCreatedAtMs,
-				"allow_forced_writes", "allow_unlocked_writes", "ip_allowlist", "id", "output_sharing_default",
+				"allow_forced_writes", "allow_unlocked_writes", "id", "output_sharing_default",
 				"source_filter",
 			},
 			orderBy: []string{pgColName},
@@ -619,11 +621,40 @@ func pgProfileOpenSessionColumns() []string {
 func pgEmptiedTables() []pgCopyTable {
 	return slices.Concat(
 		pgEmptiedBaseTables(),
+		pgJobSweepTables(),
 		pgSessionKeyTables(),
 		pgEmptiedAgentTables(),
 		pgCopyClaimTables(),
 		pgMFAEmptiedTables(),
+		pgBreakGlassPassTables(),
 	)
+}
+
+// pgJobSweepTables lists the table of the place of the walk of the job
+// artifact sweep: a backup leaves it out, and a restore empties it.
+func pgJobSweepTables() []pgCopyTable {
+	return []pgCopyTable{
+		{
+			table:   backup.TableJobArtifactSweepCursor,
+			columns: []string{"id", "after_job_id", pgColUpdatedAtMs},
+			orderBy: []string{"id"},
+		},
+	}
+}
+
+// pgBreakGlassPassTables lists the table of the break-glass passes of gates
+// in error: a backup leaves it out, and a restore empties it.
+func pgBreakGlassPassTables() []pgCopyTable {
+	return []pgCopyTable{
+		{
+			table: backup.TableGateBreakGlassPasses,
+			columns: []string{
+				"id", pgColNamespaceID, pgColHolder, pgColUnitID, "operation_kind", "record_id", pgColReason,
+				"issued_at_ms", pgColExpiresAtMs, "used_at_ms", "used_record_id",
+			},
+			orderBy: []string{"id"},
+		},
+	}
 }
 
 // pgSessionKeyTables lists the table of the session key ring: a backup
@@ -2506,11 +2537,11 @@ func backupConflict(ctx context.Context, q *db.Queries, id backup.ID) error {
 }
 
 // checkStagedFeatureRows checks the rows of the staged features that have rules
-// of their own: the drift results, the unit settings, the registry, the Git host connections,
+// of their own: the drift results, the change orders, the unit settings, the registry, the Git host connections,
 // the notification sinks, the triggers, the self-service blueprints, the trust rules, the
 // break-glass reviews, the sweep targets and the sweeps.
 func checkStagedFeatureRows(ctx context.Context, pool db.DBTX, staging string, restoreAt time.Time) error {
-	if err := checkStagedDriftResults(ctx, pool, staging); err != nil {
+	if err := checkStagedDriftAndChangeOrders(ctx, pool, staging); err != nil {
 		return err
 	}
 

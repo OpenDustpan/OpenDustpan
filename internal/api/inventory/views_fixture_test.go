@@ -299,6 +299,7 @@ func newViewFixtureWith(t *testing.T, opts viewFixtureOptions) *viewFixture {
 	}
 
 	handler, err := newCheckedHandler(t, apiinventory.Config{
+		AddressGate:   nil,
 		Placements:    nil,
 		OutputSharing: nil,
 		Outputs:       nil,

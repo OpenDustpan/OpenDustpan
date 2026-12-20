@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/graph"
@@ -40,9 +41,10 @@ type StorePorts interface {
 }
 
 // UnitStorePorts holds the ports of namespaces, stacks, secrets, workspaces,
-// collections and placement rules.
+// collections, placement rules and change orders.
 type UnitStorePorts interface {
 	graph.EdgeReader
+	changeorder.Store
 	namespace.Store
 	stackStorePorts
 	secret.KeyStore
@@ -242,9 +244,11 @@ func openPostgresStore(ctx context.Context, dsn string, config storeConfig) (*Bu
 	}
 
 	// Defense in depth: serve and host create-temp-admin check the URL
-	// before the open, and postgres.Open refuses a fallback mode too; this
-	// check stays so that an SDK caller of OpenStore cannot skip it.
-	if err := CheckPostgreSQLTransport(dsn); err != nil {
+	// before the open with the same rule, and postgres.Open refuses a
+	// fallback mode too; this check stays so that an SDK caller of OpenStore
+	// cannot skip it.
+	transport, err := checkPostgresTransport(dsn, config)
+	if err != nil {
 		return nil, err
 	}
 
@@ -259,7 +263,7 @@ func openPostgresStore(ctx context.Context, dsn string, config storeConfig) (*Bu
 		ports:                 st,
 		options:               func(cfg *settings) []Option { return postgresStoreOptions(cfg, st) },
 		settingStore:          st.SettingStore(),
-		settingDeclarations:   postgres.SettingDeclarations(),
+		settingDeclarations:   append(postgres.SettingDeclarations(), postgres.TransportSettingDeclaration(transport)),
 		minimumBinaryVersions: minimumBinaryVersionsOf(st),
 		close: func() error {
 			st.CloseContext(context.WithoutCancel(ctx))

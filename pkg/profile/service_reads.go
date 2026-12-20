@@ -93,7 +93,7 @@ func (s *Service) resolveTargets(ctx context.Context, job readsJob, refs []refer
 
 // requireNewReads checks profile:open for each read of targets that the
 // revision before did not have. A denial writes an audit entry with the
-// outcome denied.
+// outcome denied, and a check that fails writes one with the outcome failure.
 func (s *Service) requireNewReads(ctx context.Context, a *Actor, job readsJob, targets []readTarget) error {
 	for i := range targets {
 		target := &targets[i]
@@ -101,15 +101,18 @@ func (s *Service) requireNewReads(ctx context.Context, a *Actor, job readsJob, t
 			continue
 		}
 
-		// The object of profile:open is the namespace that holds the
-		// profile: no grant names one profile yet.
-		err := s.require(ctx, a, job.ns, identity.ActionProfileOpen)
+		// The object of profile:open is the profile that the document
+		// reads, so a grant on that profile or on its namespace allows it.
+		err := s.requireProfile(ctx, a, job.ns, target.p.ID, identity.ActionProfileOpen)
 		if err == nil {
 			continue
 		}
 
+		// Fail closed: a check that cannot answer refuses the save, and the
+		// audit log records the refusal with the outcome failure.
 		if !errors.Is(err, identity.ErrDenied) {
-			return err
+			return s.refuseReads(ctx, a, job, audit.OutcomeFailure,
+				fmt.Errorf("check profile:open on %s: %w", target.p.Name, err))
 		}
 
 		return s.refuseReads(ctx, a, job, audit.OutcomeDenied,

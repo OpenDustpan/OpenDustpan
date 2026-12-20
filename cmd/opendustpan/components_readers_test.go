@@ -109,8 +109,11 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"issuerBaseURL": {"checkSettings": "api", "newIssuerService": "api"},
 	"proxies":       {"routes": "all"},
 	"ipAllowlists": {
-		"checkTLSAndAllowlist": "api", "newServerExtras": "api", "newPulumiHandler": "api",
+		"checkTLSAndAllowlist": "api", "newPulumiHandler": "api",
 		"newAuthPorts": "api", "newTFEHandler": "api",
+		// The address gate of the tool-neutral adapters checks the namespace of
+		// the path before the lookup. The worker component serves no such route.
+		"routeAddressGate": "api",
 		// The lock of the option applies to the settings service. Only the API
 		// reads the switch that it locks.
 		"ipAllowlistStatic": "api",
@@ -160,11 +163,14 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// worker component sends with the same senders and ports, so the ports
 	// flag is not api-only. allHandlers names the adapter field of the same
 	// name for the description of the routes. The removal alert service
-	// writes to the outbox of the sinks for the sign-in routes only.
+	// writes to the outbox of the sinks for the sign-in routes only. The
+	// subscription service of the api component and the dispatcher of the
+	// worker component both read the units of a filter.
 	"sinks": {
 		"allHandlers": "api", "mountAPI": "api", "newSinksHandler": "api",
 		"newNotifyDispatcher": "worker", "newNotifyWorker": "worker", "newSubscriptionService": "api",
-		"newProfileAPIs": "api", "removalAlertServiceOf": "api", "sinkSenders": "api",
+		"newProfileAPIs": "api", "removalAlertServiceOf": "api", "resolveFilterObjects": "all", "sinkSenders": "api",
+		"configureTokenWarnings": "worker",
 	},
 }
 

@@ -687,11 +687,11 @@ and the shim of the earlier design. Keep the existing profiles and blueprints
 guide and document when a team needs separate operations for distinct
 identities.
 
-**Goal and exit test.** The owner has not decided the new goal of milestone 9.
-It is an open owner question in [RFC 145](rfc/0145-one-environment-per-operation.md).
-Until the owner decides, the exit test of
-[ADR 304](adr/0304-native-run-all-fan-out-applies-in-milestone-9.md) stays in
-force. A multi-workspace Terragrunt operation on a runner stays disabled
+**Goal and exit test.** The goal is run-all on OpenDustpan runners, with one
+environment per operation (owner, 2026-12-19). The exit test is in
+[ADR 429](adr/0429-the-exit-test-of-milestone-9-for-one-environment-per-operation.md).
+Its steps 4 and 5 wait for questions 2 and 3 of
+[RFC 145](rfc/0145-one-environment-per-operation.md). A multi-workspace Terragrunt operation on a runner stays disabled
 until the owner decides ADR 401 decision 3 again
 ([ADR 416](adr/0416-one-environment-per-operation.md) decision 5).
 

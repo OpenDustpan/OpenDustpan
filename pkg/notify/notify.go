@@ -134,6 +134,10 @@ const (
 	// ProfileTagChanged reports a create, a move or a delete of a revision
 	// tag of a profile, with the revision before and after.
 	ProfileTagChanged Type = "profile.tag-changed"
+	// BreakGlassDeleted reports a stored break-glass delete to scope administrators.
+	BreakGlassDeleted Type = "break-glass.deleted"
+	// TokenExpiryWarning is a personal notice for the owner of an access token.
+	TokenExpiryWarning = Type("token.expiry-warning")
 	// SinkTest is the fixed message of the test route of a sink. A person
 	// sends it to check a sink. It reports no event.
 	SinkTest Type = "sink.test"
@@ -144,13 +148,14 @@ func Types() []Type {
 	return []Type{
 		JobStarted, JobAwaitingApproval, JobSucceeded, JobFailed, JobCanceled, JobRejected, JobExpired,
 		FreezeUpcoming, FreezeStarted, FreezeEnded,
-		BreakGlassUsed, BreakGlassNotice, BreakGlassReviewed, BreakGlassDisabled,
+		BreakGlassUsed, BreakGlassNotice, BreakGlassReviewed, BreakGlassDisabled, BreakGlassDeleted,
 		OnCallHandoff, OnCallSyncFailed, CostEstimated, BudgetThreshold,
 		IncidentOpened, IncidentChanged, IncidentResolved, LockHeldLong, SubscriptionSuspended,
 		IssuerKeyNext, IssuerKeyRevoked, IssuerKeyCopyMissing,
 		SignInLocked,
 		MembershipMassRemoval,
 		ProfileTagChanged,
+		TokenExpiryWarning,
 		SinkTest,
 	}
 }
@@ -227,9 +232,9 @@ func (l Link) valid() bool {
 // Recipient names a person or a group that a notice is for. Exactly one
 // field is set. Admins names the administrators of the scope of the
 // notification: each principal that holds the action to manage the
-// notifications of the scope (see Contacts.Admins). A subscription routes
-// every notification. A recipient routes a notice also to the personal
-// contacts of each person.
+// notifications of the scope (see Contacts.Admins). Token expiry warnings
+// are personal only. The subscription dispatcher skips them. Delivery
+// to the personal contacts of a recipient is not available yet.
 type Recipient struct {
 	Principal string
 	Group     string

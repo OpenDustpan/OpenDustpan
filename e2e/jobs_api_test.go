@@ -243,6 +243,13 @@ func aDamagedJobIsRefusedAndCanceled(ctx context.Context, t *testing.T, env *e2e
 
 	env.DamageJob(ctx, t, started.ID)
 
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "list a damaged job", Method: http.MethodGet, Path: jobsRoute, Body: "",
+		Want: http.StatusOK, Scheme: "token", Check: func(body string) error {
+			return checkDamagedListed(body, started.ID)
+		},
+	})
+
 	for _, step := range []struct {
 		name, method, path, body string
 	}{
@@ -269,6 +276,49 @@ func aDamagedJobIsRefusedAndCanceled(ctx context.Context, t *testing.T, env *e2e
 		Path: jobPath(e2e.Namespace, started.ID) + "/cancel", Body: `{"reason":"damaged"}`,
 		Want: http.StatusOK, Scheme: "token", Check: nil,
 	})
+}
+
+// damagedPage is the part of a job list that checkDamagedListed reads.
+type damagedPage struct {
+	Jobs        []jobDoc    `json:"jobs"`
+	Damaged     int         `json:"damaged"`
+	DamagedJobs damagedRows `json:"damagedJobs"`
+}
+
+// damagedRows is the object of the damaged rows of a job list.
+type damagedRows struct {
+	Rows []damagedRow `json:"rows"`
+}
+
+// damagedRow is one entry of damagedJobs in a job list.
+type damagedRow struct {
+	ID     string     `json:"id"`
+	Reason string     `json:"reason"`
+	Unit   jobDocUnit `json:"unit"`
+}
+
+// checkDamagedListed checks that the job list in body names the damaged job
+// id with a reason, and does not hold it in jobs.
+func checkDamagedListed(body, id string) error {
+	var page damagedPage
+	if err := json.Unmarshal([]byte(body), &page); err != nil {
+		return fmt.Errorf("%w: list %s: %w", errJobDoc, body, err)
+	}
+
+	for i := range page.Jobs {
+		if page.Jobs[i].ID == id {
+			return fmt.Errorf("%w: the damaged job %s is in jobs: %s", errJobDoc, id, body)
+		}
+	}
+
+	for _, row := range page.DamagedJobs.Rows {
+		if row.ID == id && row.Reason != "" && row.Unit.Name == jobsUnit && page.Damaged == len(page.DamagedJobs.Rows) {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: damagedJobs does not name %s with a reason and the unit %s: %s", errJobDoc, id,
+		jobsUnit, body)
 }
 
 // approvalsRoute returns the route that records the verdicts of the job id.
@@ -669,6 +719,16 @@ func refusesBadStarts(ctx context.Context, t *testing.T, env *e2e.Env) {
 			Body: step.body, Want: step.want, Scheme: "token", Check: withCode(step.code),
 		})
 	}
+
+	// No runner runs the Pulumi CLI yet, so a plan of a live stack is refused
+	// before the server stores a job.
+	createStack(ctx, t, env, e2e.Namespace+"/"+jobsUnit+"/prod")
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "a start of a plan of a Pulumi stack", Method: http.MethodPost,
+		Path: jobsRoute, Body: strings.Replace(startBody(jobsPool, "plan"), `"tool":"opentofu","name":"`+jobsUnit+`"`,
+			`"tool":"pulumi","name":"`+jobsUnit+`/prod"`, 1),
+		Want: http.StatusUnprocessableEntity, Scheme: "token", Check: withCode("job.unsupported"),
+	})
 
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "a start on a unit that does not exist", Method: http.MethodPost,

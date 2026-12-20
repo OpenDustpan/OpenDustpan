@@ -55,6 +55,8 @@ type fakeUnits struct {
 	admitErr error
 	// created counts the calls of Create that made the unit.
 	created int
+	// written counts the state writes that reached WriteState.
+	written int
 	// lockJobs holds the job ID of each lock request.
 	lockJobs []string
 	// forced holds the audit entry template of each force-unlock.
@@ -87,6 +89,7 @@ func newFakeUnits(exists bool) *fakeUnits {
 		lockErr:   nil,
 		admitErr:  nil,
 		created:   0,
+		written:   0,
 		lockJobs:  nil,
 		forced:    nil,
 	}
@@ -241,6 +244,8 @@ func (f *fakeUnits) WriteState(
 	defer f.mu.Unlock()
 
 	var none workspace.StateVersion
+
+	f.written++
 
 	if f.writeErr != nil {
 		return none, f.writeErr

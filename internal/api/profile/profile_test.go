@@ -67,6 +67,10 @@ func grantsOf(subject string) []identity.Action {
 		return []identity.Action{manage}
 	case "opener":
 		return []identity.Action{open}
+	case "oneprofile":
+		// The holder of a grant on one profile: its own authorizer decides
+		// by the object.
+		return []identity.Action{read, write, open}
 	default:
 		return nil
 	}
@@ -218,6 +222,23 @@ func buildFixtureWith(
 ) fixture {
 	t.Helper()
 
+	parts := newFixtureParts(t)
+
+	denied := map[identity.Action]bool{}
+	for _, a := range deny {
+		denied[a] = true
+	}
+
+	parts.authz, parts.denied = testAuthz{deny: denied}, denied
+
+	return buildFixtureOn(t, parts, middleware, tweak)
+}
+
+// newFixtureParts opens a store with the namespace acme and the secret
+// service. The caller sets the authorizer.
+func newFixtureParts(t *testing.T) fixtureParts {
+	t.Helper()
+
 	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -250,12 +271,28 @@ func buildFixtureWith(
 		t.Fatalf("secret service: %v", err)
 	}
 
-	denied := map[identity.Action]bool{}
-	for _, a := range deny {
-		denied[a] = true
-	}
+	return fixtureParts{store: store, namespaces: namespaces, secrets: secrets, authz: nil, denied: nil}
+}
 
-	authz := testAuthz{deny: denied}
+// fixtureParts holds what buildFixtureOn builds the service and the handler
+// over: the store, the namespace and secret services and the authorizer of
+// both the service and the handler.
+type fixtureParts struct {
+	store      *sqlite.Store
+	namespaces *namespace.Service
+	secrets    *secret.Service
+	authz      identity.Authorizer
+	denied     map[identity.Action]bool
+}
+
+// buildFixtureOn builds the service and the handler over parts.
+func buildFixtureOn(
+	t *testing.T, parts fixtureParts, middleware func(*testing.T, *sqlite.Store, *testClock) *idempotent.Middleware,
+	tweak func(cfg *apiprofile.Config, store *sqlite.Store, namespaces *namespace.Service),
+) fixture {
+	t.Helper()
+
+	store, namespaces, secrets, authz, denied := parts.store, parts.namespaces, parts.secrets, parts.authz, parts.denied
 
 	reads := &atomic.Int64{}
 
@@ -273,6 +310,7 @@ func buildFixtureWith(
 	idem := middleware(t, store, clock)
 
 	hcfg := apiprofile.Config{
+		AddressGate:    nil,
 		Audit:          newTestAudit(),
 		Namespaces:     nil,
 		OnAuditFailure: nil,
@@ -1050,6 +1088,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 	t.Parallel()
 
 	_, err := apiprofile.NewHandler(apiprofile.Config{
+		AddressGate:    nil,
 		Audit:          newTestAudit(),
 		Namespaces:     nil,
 		OnAuditFailure: nil,
