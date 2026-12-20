@@ -310,6 +310,7 @@ func buildFixtureOn(
 	idem := middleware(t, store, clock)
 
 	hcfg := apiprofile.Config{
+		AddressGate:    nil,
 		Audit:          newTestAudit(),
 		Namespaces:     nil,
 		OnAuditFailure: nil,
@@ -1078,6 +1079,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 	t.Parallel()
 
 	_, err := apiprofile.NewHandler(apiprofile.Config{
+		AddressGate:    nil,
 		Audit:          newTestAudit(),
 		Namespaces:     nil,
 		OnAuditFailure: nil,

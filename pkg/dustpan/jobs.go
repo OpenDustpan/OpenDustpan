@@ -82,17 +82,14 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 	}
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
-		Namespaces: svc.namespaces,
-		Jobs:       cfg.jobStore,
-		Units:      cfg.inventoryReader,
-		Artifacts:  artifacts,
+		AddressGate: routeAddressGate(cfg),
+		Namespaces:  svc.namespaces,
+		Jobs:        cfg.jobStore,
+		Units:       cfg.inventoryReader,
+		Artifacts:   artifacts,
 		Logs: &jobsapi.LogOptions{
-			Poll:         0,
-			MaxLife:      0,
-			WriteTimeout: 0,
-			PerPrincipal: 0,
-			Total:        0,
-			Stopping:     cfg.streamStop.isStopping,
+			Poll: 0, MaxLife: 0, WriteTimeout: 0, PerPrincipal: 0, Total: 0,
+			Stopping: cfg.streamStop.isStopping,
 		},
 		Cursors:        cfg.secretWrapper,
 		Approvers:      jobApprovers(cfg),
