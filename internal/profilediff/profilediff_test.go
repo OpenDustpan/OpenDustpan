@@ -108,7 +108,7 @@ func newFixture(t *testing.T) fixture {
 	svc, err := profile.NewService(profile.Config{
 		Store: store.Profiles(), Namespaces: store, Sealer: sealer, Audit: store,
 		Authorizer: g,
-		Sessions:   store.ProfileSessions(), Evaluator: eval, Notifier: nil, Now: nil, Logger: nil,
+		Sessions:   store.ProfileSessions(), Evaluator: eval, Notifier: nil, Now: nil, Retention: 0, Logger: nil,
 	})
 	if err != nil {
 		t.Fatalf("profile service: %v", err)
