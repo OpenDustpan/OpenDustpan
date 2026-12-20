@@ -82,14 +82,14 @@ func (h *Handler) buildRoutes() []Route {
 			return savedAnswer(http.StatusCreated)
 		})),
 		h.onProfile(h.readRoute(revisionsPath+"/{revision}", read, h.readRevision)),
-		h.readRoute(tagsPath, read, h.listTags),
-		h.readRoute(tagPath, read, h.getTag),
-		h.keyedRoute(http.MethodPut, tagPath, write, h.putTag, func(identity.Object) answerFunc {
+		h.onProfile(h.readRoute(tagsPath, read, h.listTags)),
+		h.onProfile(h.readRoute(tagPath, read, h.getTag)),
+		h.onProfile(h.keyedRoute(http.MethodPut, tagPath, write, h.putTag, func(identity.Object) answerFunc {
 			return tagAnswer()
-		}),
-		h.keyedRoute(http.MethodDelete, tagPath, write, h.deleteTag, func(identity.Object) answerFunc {
+		})),
+		h.onProfile(h.keyedRoute(http.MethodDelete, tagPath, write, h.deleteTag, func(identity.Object) answerFunc {
 			return deletedAnswer()
-		}),
+		})),
 		h.onProfile(h.keyedSecretRoute(
 			http.MethodPost,
 			openPath,
