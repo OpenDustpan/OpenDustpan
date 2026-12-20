@@ -233,6 +233,7 @@ func writeTargets(t *testing.T, w *contextWorld) []writeTarget {
 	logger := slog.New(slog.DiscardHandler)
 
 	units, err := inventoryapi.NewHandler(inventoryapi.Config{
+		AddressGate:    nil,
 		Placements:     nil,
 		OutputSharing:  nil,
 		Outputs:        nil,
@@ -263,6 +264,7 @@ func writeTargets(t *testing.T, w *contextWorld) []writeTarget {
 	}
 
 	contexts, err := contextapi.NewHandler(contextapi.Config{
+		AddressGate:    nil,
 		Audit:          st,
 		OnAuditFailure: nil,
 		Namespaces:     namespaces,

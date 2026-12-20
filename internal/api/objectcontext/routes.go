@@ -155,7 +155,7 @@ func (h *Handler) RegisteredPatterns() []string {
 // kit returns the route steps that this API shares with the other
 // tool-neutral APIs.
 func (h *Handler) kit() route.Guard {
-	return route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard}
+	return route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard, Addresses: h.addresses}
 }
 
 // enforce wraps one route table row in the shared wrapper: it
@@ -212,7 +212,7 @@ func (h *Handler) authorizeTarget(r *http.Request, p identity.Principal, rt Rout
 		}
 	}
 
-	g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard}
+	g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: h.addresses}
 	checks := route.Checks{
 		Namespace:     identity.NamespaceObject(t.ns.Name),
 		Reads:         reads,
@@ -233,9 +233,10 @@ func (h *Handler) authorizeTarget(r *http.Request, p identity.Principal, rt Rout
 // does not exist. A policy refusal continues, so that the later check records
 // it once. It asks through Decide, which writes no entry.
 //
-// Defense in depth: AuthorizeObject checks the allowlist again on the found
+// Defense in depth: the shared route wrapper checks the address before the
+// lookup, and AuthorizeObject checks the allowlist again on the found
 // namespace. This check stays so that the order of the lookup never decides
-// the answer.
+// the answer, also when the wrapper changes.
 func (h *Handler) checkAddress(
 	ctx context.Context, r *http.Request, p identity.Principal,
 ) error {

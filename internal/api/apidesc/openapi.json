@@ -329,6 +329,12 @@
           "id": {
             "type": "string"
           },
+          "ipAllowlist": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "kind": {
             "type": "string"
           },
@@ -365,6 +371,7 @@
           "expiresInDays",
           "expiryWarning",
           "id",
+          "ipAllowlist",
           "kind",
           "lastUsedAt",
           "name",
@@ -3192,6 +3199,7 @@
           "ip-allowlist.caller-not-listed",
           "ip-allowlist.empty-list",
           "ip-allowlist.invalid-cidr",
+          "ip-allowlist.widen-refused",
           "issuer.conflict",
           "issuer.invalid",
           "issuer.key-expired",
@@ -6298,6 +6306,12 @@
           "id": {
             "type": "string"
           },
+          "ipAllowlist": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "kind": {
             "type": "string"
           },
@@ -6337,6 +6351,7 @@
           "expiresInDays",
           "expiryWarning",
           "id",
+          "ipAllowlist",
           "kind",
           "lastUsedAt",
           "name",
@@ -9738,6 +9753,23 @@
           "keys",
           "purposes",
           "rotation"
+        ],
+        "type": "object"
+      },
+      "SetOwnTokenIPAllowlistRequest": {
+        "properties": {
+          "cidrs": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "cidrs"
         ],
         "type": "object"
       },
@@ -15419,6 +15451,99 @@
         ],
         "responses": {
           "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "me"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "token:manage-own",
+            "object": "caller"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/me/tokens/{id}/ip-allowlist": {
+      "delete": {
+        "operationId": "deleteOwnTokenIPAllowlist",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "me"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "token:manage-own",
+            "object": "caller"
+          }
+        ]
+      },
+      "put": {
+        "operationId": "setOwnTokenIPAllowlist",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetOwnTokenIPAllowlistRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessToken"
+                }
+              }
+            },
             "description": "The request succeeded."
           },
           "default": {

@@ -96,9 +96,13 @@ func parseRunnerPoolsFlags(args []string, stderr io.Writer) (runnerPoolsFlags, s
 
 	ByFlag("server").String(fs, &f.server)
 	ByFlag("ca-file").String(fs, &f.caFile)
-	ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
+	tls12Err := ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
 	ByFlag("namespace").String(fs, &f.ns)
 	ByFlag("output").String(fs, &f.output)
+
+	if tls12Err != nil {
+		return f, "", fmt.Errorf("read settings: %w", tls12Err)
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return f, "", fmt.Errorf("parse flags: %w", err)
