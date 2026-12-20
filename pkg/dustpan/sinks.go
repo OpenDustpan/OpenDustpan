@@ -29,6 +29,7 @@ type sinkSettings struct {
 	senders        []notify.Sender
 	ports          egress.Ports
 	reader         notify.Reader
+	objects        notify.FilterObjects
 }
 
 func defaultSinkSettings() sinkSettings {
@@ -40,7 +41,37 @@ func defaultSinkSettings() sinkSettings {
 		senders: nil,
 		ports:   egress.Ports{},
 		reader:  nil,
+		objects: nil,
 	}
+}
+
+// WithFilterObjects sets the reader of the units and the collections that a
+// notification filter names by their stable IDs. The subscription routes use
+// it to check each ID of a filter, and the dispatcher uses it to match a
+// notification of a unit. Without the option, the server uses the sink store
+// of WithSinkStore when that store implements notify.FilterObjects, as both
+// built-in stores do, and refuses to start the subscription routes otherwise.
+func WithFilterObjects(objects notify.FilterObjects) Option {
+	return func(o *settings) { o.sinks.objects = objects }
+}
+
+// resolveFilterObjects sets the reader of the units of a notification filter
+// to the sink store when WithFilterObjects gave none and the sink store
+// implements notify.FilterObjects. It returns ErrMissingOption when neither
+// gives one.
+func resolveFilterObjects(cfg *settings) error {
+	if cfg.sinks.objects != nil {
+		return nil
+	}
+
+	objects, ok := cfg.sinks.store.(notify.FilterObjects)
+	if !ok {
+		return fmt.Errorf("no reader of the units of a notification filter: %w", ErrMissingOption)
+	}
+
+	cfg.sinks.objects = objects
+
+	return nil
 }
 
 // WithSinkStore sets the store of notification sinks. With it, and with a
@@ -146,6 +177,7 @@ func newSinksHandler(svc services, cfg *settings, onFailure func()) (http.Handle
 	}
 
 	handler, err := notificationsapi.NewHandler(notificationsapi.Config{
+		AddressGate:    routeAddressGate(cfg),
 		Sinks:          service,
 		Subscriptions:  subscriptionService,
 		Principals:     principals,
@@ -181,9 +213,13 @@ func newSubscriptionService(svc services, cfg *settings) (*subscriptionsvc.Servi
 		return nil, fmt.Errorf("sink store keeps no deliveries: %w", ErrMissingOption)
 	}
 
+	if err := resolveFilterObjects(cfg); err != nil {
+		return nil, err
+	}
+
 	service, err := subscriptionsvc.NewService(subscriptionsvc.Config{
-		Subscriptions: subscriptions, Deliveries: deliveries, Namespaces: svc.namespaces,
-		Now: cfg.now,
+		Subscriptions: subscriptions, Deliveries: deliveries, Namespaces: svc.namespaces, Objects: cfg.sinks.objects,
+		Authorizer: cfg.authorizer, Now: cfg.now,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("subscription service: %w", err)

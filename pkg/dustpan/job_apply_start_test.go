@@ -42,6 +42,12 @@ func TestApplyStartRefusals(t *testing.T) {
 			"Pulumi stack", "admin", `{` + stack + `,"operation":"apply",` + location + `}`,
 			http.StatusUnprocessableEntity, "job.unsupported",
 		},
+		// No runner runs the Pulumi CLI: a plan of a live stack is refused too,
+		// and stores no job.
+		{
+			"Pulumi stack plan", "admin", `{` + stack + `,"operation":"plan",` + location + `}`,
+			http.StatusUnprocessableEntity, "job.unsupported",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

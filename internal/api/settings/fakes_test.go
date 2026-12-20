@@ -322,6 +322,7 @@ func connection(ns namespace.Name, id string) forge.ConnectionRecord {
 // jobsPool is a runner pool for jobs.
 func jobsPool(id string, ns namespace.Name) runner.Pool {
 	return runner.Pool{
+		PodCheck:    "",
 		ID:          id,
 		Namespace:   ns,
 		Name:        "ci",

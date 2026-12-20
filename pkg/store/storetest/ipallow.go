@@ -11,6 +11,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // IPAllowlistStore is every port the IP allowlist suite exercises: namespaces
@@ -25,8 +27,16 @@ type IPAllowlistStore interface {
 	backup.Applier
 }
 
+// IPAllowlistFixture is a store of the suite with its settings store, the one
+// write path of the list of a namespace.
+type IPAllowlistFixture struct {
+	IPAllowlistStore
+
+	Settings setting.Store
+}
+
 // IPAllowlistFactory returns a fresh, empty store for one subtest.
-type IPAllowlistFactory func(t *testing.T) IPAllowlistStore
+type IPAllowlistFactory func(t *testing.T) IPAllowlistFixture
 
 // RunIPAllowlist executes the conformance suite of the IP allowlist port
 // (ipallow.Store) against stores produced by newStore.
@@ -34,12 +44,15 @@ func RunIPAllowlist(t *testing.T, newStore IPAllowlistFactory) {
 	t.Helper()
 
 	cases := []struct {
-		test func(t *testing.T, s IPAllowlistStore)
+		test func(t *testing.T, s IPAllowlistFixture)
 		name string
 	}{
 		{name: "a new namespace has no rule", test: testIPAllowlistNewNamespaceEmpty},
 		{name: "set then get round trips IPv4 and IPv6", test: testIPAllowlistRoundTrip},
 		{name: "set replaces the list", test: testIPAllowlistReplace},
+		{name: "the list is the setting of the namespace", test: testIPAllowlistIsTheSetting},
+		{name: "the longest list is stored whole", test: testIPAllowlistLongestList},
+		{name: "a list write runs no count of working break-glass accounts", test: testIPAllowlistNoBreakGlassCount},
 		{name: "the zero list removes the rule", test: testIPAllowlistZeroRemoves},
 		{name: "no namespace has a list", test: testIPAllowlistNamespacesWithListEmpty},
 		{name: "two namespaces with a list and one without", test: testIPAllowlistNamespacesWithListOrder},
@@ -105,7 +118,7 @@ func ipAllowlistEntry(ns namespace.Name) audit.Entry {
 // mustSetIPAllowlist parses items and stores them for ns with the fence of
 // ns, failing the test on error.
 func mustSetIPAllowlist(
-	t *testing.T, s IPAllowlistStore, ns namespace.Namespace, items []string, e audit.Entry,
+	t *testing.T, s IPAllowlistFixture, ns namespace.Namespace, items []string, e audit.Entry,
 ) ipallow.List {
 	t.Helper()
 
@@ -114,7 +127,10 @@ func mustSetIPAllowlist(
 		t.Fatalf("parse list %q: %v", items, err)
 	}
 
-	if err := s.SetNamespaceList(t.Context(), ns.Name, l, ns.Fence(), e); err != nil {
+	err = SetIPAllowlist(t.Context(), s.Settings, IPAllowlistChange{
+		Namespace: ns.Name, List: l, Fence: ns.Fence(), Entry: e,
+	})
+	if err != nil {
 		t.Fatalf("set list %q: %v", items, err)
 	}
 
@@ -122,7 +138,7 @@ func mustSetIPAllowlist(
 }
 
 // auditTotal returns the entry count of the chain of ns.
-func auditTotal(t *testing.T, s IPAllowlistStore, ns namespace.Name) int64 {
+func auditTotal(t *testing.T, s IPAllowlistFixture, ns namespace.Name) int64 {
 	t.Helper()
 
 	entries := audittest.All(t, s, ns)
@@ -131,7 +147,7 @@ func auditTotal(t *testing.T, s IPAllowlistStore, ns namespace.Name) int64 {
 }
 
 // testIPAllowlistNewNamespaceEmpty checks a new namespace holds the zero List.
-func testIPAllowlistNewNamespaceEmpty(t *testing.T, s IPAllowlistStore) {
+func testIPAllowlistNewNamespaceEmpty(t *testing.T, s IPAllowlistFixture) {
 	t.Helper()
 
 	ns := newNamespace(t, s, "acme")
@@ -148,7 +164,7 @@ func testIPAllowlistNewNamespaceEmpty(t *testing.T, s IPAllowlistStore) {
 
 // testIPAllowlistRoundTrip checks a set list reads back with IPv4 and IPv6
 // entries.
-func testIPAllowlistRoundTrip(t *testing.T, s IPAllowlistStore) {
+func testIPAllowlistRoundTrip(t *testing.T, s IPAllowlistFixture) {
 	t.Helper()
 
 	ns := newNamespace(t, s, "acme")
@@ -164,8 +180,102 @@ func testIPAllowlistRoundTrip(t *testing.T, s IPAllowlistStore) {
 	}
 }
 
+// testIPAllowlistIsTheSetting checks that the list of a namespace is the
+// value of the setting ipallow.SettingNamespace in the settings of the
+// namespace, and that the settings of another namespace hold no list.
+func testIPAllowlistIsTheSetting(t *testing.T, s IPAllowlistFixture) {
+	t.Helper()
+
+	ns := newNamespace(t, s, "acme")
+	other := newNamespace(t, s, "beta")
+	want := mustSetIPAllowlist(t, s, ns, []string{"10.0.0.0/8"}, ipAllowlistEntry(ns.Name))
+
+	stored, err := s.Settings.Load(t.Context(), setting.NamespaceScope(ns.Name))
+	if err != nil {
+		t.Fatalf("load the settings of the namespace: %v", err)
+	}
+
+	if got := stored.Values[ipallow.SettingNamespace]; got != want.Encode() {
+		t.Fatalf("setting %s = %q, want %q", ipallow.SettingNamespace, got, want.Encode())
+	}
+
+	otherList, err := s.NamespaceList(t.Context(), other.Name)
+	if err != nil {
+		t.Fatalf("get the list of the other namespace: %v", err)
+	}
+
+	if !otherList.IsEmpty() {
+		t.Fatalf("list of the other namespace = %v, want no rule", otherList.Strings())
+	}
+}
+
+// testIPAllowlistLongestList checks that the store keeps a list of
+// ipallow.MaxEntries IPv6 entries in their longest form, which is over the
+// limit of 1024 bytes of other settings and under ipallow.MaxListBytes.
+func testIPAllowlistLongestList(t *testing.T, s IPAllowlistFixture) {
+	t.Helper()
+
+	items := make([]string, 0, ipallow.MaxEntries)
+	for i := range ipallow.MaxEntries {
+		items = append(items, fmt.Sprintf("ffff:ffff:ffff:ffff:ffff:ffff:ffff:%04x/128", 0x1000+i))
+	}
+
+	ns := newNamespace(t, s, "acme")
+	want := mustSetIPAllowlist(t, s, ns, items, ipAllowlistEntry(ns.Name))
+
+	if size := len(want.Encode()); size <= 1024 || size > ipallow.MaxListBytes {
+		t.Fatalf("the longest list holds %d bytes, want more than 1024 and at most %d", size, ipallow.MaxListBytes)
+	}
+
+	got, err := s.NamespaceList(t.Context(), ns.Name)
+	if err != nil {
+		t.Fatalf("get list: %v", err)
+	}
+
+	if got.Encode() != want.Encode() {
+		t.Fatalf("list = %d bytes, want the %d bytes of the stored list", len(got.Encode()), len(want.Encode()))
+	}
+}
+
+// testIPAllowlistNoBreakGlassCount checks that a write of the list of a
+// namespace does not count network reach: with one working break-glass
+// account, below the floor of working accounts, a list that holds no address
+// of that account is stored, and the count of working accounts stays.
+func testIPAllowlistNoBreakGlassCount(t *testing.T, s IPAllowlistFixture) {
+	t.Helper()
+
+	seeder, ok := any(s.IPAllowlistStore).(breakGlassSeeder)
+	if !ok {
+		t.Fatal("the store does not store break-glass accounts")
+	}
+
+	counter, ok := any(s.IPAllowlistStore).(principal.WorkingBreakGlassCounter)
+	if !ok {
+		t.Fatal("the store does not count working break-glass accounts")
+	}
+
+	seedWorkingBreakGlass(t, seeder, "prn-bg-1")
+
+	before := workingCount(t, counter)
+	if before >= principal.FloorWorkingPaths {
+		t.Fatalf("working accounts = %d, want fewer than the floor %d", before, principal.FloorWorkingPaths)
+	}
+
+	ns := newNamespace(t, s, "acme")
+	want := mustSetIPAllowlist(t, s, ns, []string{"203.0.113.0/24"}, ipAllowlistEntry(ns.Name))
+
+	got, err := s.NamespaceList(t.Context(), ns.Name)
+	if err != nil || got.Encode() != want.Encode() {
+		t.Fatalf("list = %q, %v; want %q", got.Encode(), err, want.Encode())
+	}
+
+	if after := workingCount(t, counter); after != before {
+		t.Fatalf("working accounts after the list write = %d, want %d", after, before)
+	}
+}
+
 // testIPAllowlistReplace checks a second set replaces the first list.
-func testIPAllowlistReplace(t *testing.T, s IPAllowlistStore) {
+func testIPAllowlistReplace(t *testing.T, s IPAllowlistFixture) {
 	t.Helper()
 
 	ns := newNamespace(t, s, "acme")
@@ -183,7 +293,7 @@ func testIPAllowlistReplace(t *testing.T, s IPAllowlistStore) {
 }
 
 // testIPAllowlistZeroRemoves checks the zero List removes the rule.
-func testIPAllowlistZeroRemoves(t *testing.T, s IPAllowlistStore) {
+func testIPAllowlistZeroRemoves(t *testing.T, s IPAllowlistFixture) {
 	t.Helper()
 
 	ns := newNamespace(t, s, "acme")
@@ -191,7 +301,10 @@ func testIPAllowlistZeroRemoves(t *testing.T, s IPAllowlistStore) {
 
 	entry := ipAllowlistEntry(ns.Name)
 
-	if err := s.SetNamespaceList(t.Context(), ns.Name, ipallow.List{}, ns.Fence(), entry); err != nil {
+	err := SetIPAllowlist(t.Context(), s.Settings, IPAllowlistChange{
+		Namespace: ns.Name, List: ipallow.List{}, Fence: ns.Fence(), Entry: entry,
+	})
+	if err != nil {
 		t.Fatalf("remove the rule: %v", err)
 	}
 
@@ -207,7 +320,7 @@ func testIPAllowlistZeroRemoves(t *testing.T, s IPAllowlistStore) {
 
 // testIPAllowlistNamespacesWithListEmpty checks a store with no list answers
 // an empty result.
-func testIPAllowlistNamespacesWithListEmpty(t *testing.T, s IPAllowlistStore) {
+func testIPAllowlistNamespacesWithListEmpty(t *testing.T, s IPAllowlistFixture) {
 	t.Helper()
 
 	newNamespace(t, s, "acme")
@@ -224,7 +337,7 @@ func testIPAllowlistNamespacesWithListEmpty(t *testing.T, s IPAllowlistStore) {
 
 // testIPAllowlistNamespacesWithListOrder checks the result holds only the
 // namespaces with a list, in name order.
-func testIPAllowlistNamespacesWithListOrder(t *testing.T, s IPAllowlistStore) {
+func testIPAllowlistNamespacesWithListOrder(t *testing.T, s IPAllowlistFixture) {
 	t.Helper()
 
 	beta := newNamespace(t, s, "beta")
@@ -247,13 +360,15 @@ func testIPAllowlistNamespacesWithListOrder(t *testing.T, s IPAllowlistStore) {
 
 // testIPAllowlistNamespacesWithListRemoved checks a namespace that lost its
 // list is not in the result.
-func testIPAllowlistNamespacesWithListRemoved(t *testing.T, s IPAllowlistStore) {
+func testIPAllowlistNamespacesWithListRemoved(t *testing.T, s IPAllowlistFixture) {
 	t.Helper()
 
 	acme := newNamespace(t, s, "acme")
 	mustSetIPAllowlist(t, s, acme, []string{"10.0.0.0/8"}, ipAllowlistEntry(acme.Name))
 
-	err := s.SetNamespaceList(t.Context(), acme.Name, ipallow.List{}, acme.Fence(), ipAllowlistEntry(acme.Name))
+	err := SetIPAllowlist(t.Context(), s.Settings, IPAllowlistChange{
+		Namespace: acme.Name, List: ipallow.List{}, Fence: acme.Fence(), Entry: ipAllowlistEntry(acme.Name),
+	})
 	if err != nil {
 		t.Fatalf("remove the rule: %v", err)
 	}
@@ -270,11 +385,13 @@ func testIPAllowlistNamespacesWithListRemoved(t *testing.T, s IPAllowlistStore) 
 
 // testIPAllowlistNamespacesWithListSkipsEmpty checks a namespace whose name
 // sorts first and whose list is empty is not in the result.
-func testIPAllowlistNamespacesWithListSkipsEmpty(t *testing.T, s IPAllowlistStore) {
+func testIPAllowlistNamespacesWithListSkipsEmpty(t *testing.T, s IPAllowlistFixture) {
 	t.Helper()
 
 	first := newNamespace(t, s, "aardvark")
-	err := s.SetNamespaceList(t.Context(), first.Name, ipallow.List{}, first.Fence(), ipAllowlistEntry(first.Name))
+	err := SetIPAllowlist(t.Context(), s.Settings, IPAllowlistChange{
+		Namespace: first.Name, List: ipallow.List{}, Fence: first.Fence(), Entry: ipAllowlistEntry(first.Name),
+	})
 	if err != nil {
 		t.Fatalf("set the empty list: %v", err)
 	}
@@ -306,7 +423,7 @@ func namedListNames(lists []ipallow.NamedList) []namespace.Name {
 // testIPAllowlistNamespacesWithListCarriesList checks that each namespace in
 // the result comes with the list that was set for it, IPv4 and IPv6 entries
 // included, and never with the list of another namespace.
-func testIPAllowlistNamespacesWithListCarriesList(t *testing.T, s IPAllowlistStore) {
+func testIPAllowlistNamespacesWithListCarriesList(t *testing.T, s IPAllowlistFixture) {
 	t.Helper()
 
 	acme := newNamespace(t, s, "acme")
@@ -335,7 +452,7 @@ func testIPAllowlistNamespacesWithListCarriesList(t *testing.T, s IPAllowlistSto
 
 // testIPAllowlistNamespacesWithListReplaced checks that the result carries
 // the current list of a namespace after a replace, not the first one.
-func testIPAllowlistNamespacesWithListReplaced(t *testing.T, s IPAllowlistStore) {
+func testIPAllowlistNamespacesWithListReplaced(t *testing.T, s IPAllowlistFixture) {
 	t.Helper()
 
 	acme := newNamespace(t, s, "acme")
@@ -353,7 +470,7 @@ func testIPAllowlistNamespacesWithListReplaced(t *testing.T, s IPAllowlistStore)
 }
 
 // setManyLists makes n namespaces that each have a list.
-func setManyLists(t *testing.T, s IPAllowlistStore, n int) {
+func setManyLists(t *testing.T, s IPAllowlistFixture, n int) {
 	t.Helper()
 
 	for i := range n {
@@ -364,7 +481,7 @@ func setManyLists(t *testing.T, s IPAllowlistStore, n int) {
 
 // testIPAllowlistNamespacesWithListAtLimit checks that a store with exactly
 // ipallow.MaxNamespacesWithList lists returns each name, in name order.
-func testIPAllowlistNamespacesWithListAtLimit(t *testing.T, s IPAllowlistStore) {
+func testIPAllowlistNamespacesWithListAtLimit(t *testing.T, s IPAllowlistFixture) {
 	t.Helper()
 
 	setManyLists(t, s, ipallow.MaxNamespacesWithList)
@@ -383,7 +500,7 @@ func testIPAllowlistNamespacesWithListAtLimit(t *testing.T, s IPAllowlistStore) 
 
 // testIPAllowlistNamespacesWithListPastLimit checks that one list past
 // ipallow.MaxNamespacesWithList gives ErrTooManyLists and no names.
-func testIPAllowlistNamespacesWithListPastLimit(t *testing.T, s IPAllowlistStore) {
+func testIPAllowlistNamespacesWithListPastLimit(t *testing.T, s IPAllowlistFixture) {
 	t.Helper()
 
 	setManyLists(t, s, ipallow.MaxNamespacesWithList+1)
@@ -400,7 +517,7 @@ func testIPAllowlistNamespacesWithListPastLimit(t *testing.T, s IPAllowlistStore
 
 // testIPAllowlistUnknownNamespace checks both methods report ErrNotFound for
 // an unknown namespace.
-func testIPAllowlistUnknownNamespace(t *testing.T, s IPAllowlistStore) {
+func testIPAllowlistUnknownNamespace(t *testing.T, s IPAllowlistFixture) {
 	t.Helper()
 
 	if _, err := s.NamespaceList(t.Context(), "ghost"); !errors.Is(err, namespace.ErrNotFound) {
@@ -409,7 +526,9 @@ func testIPAllowlistUnknownNamespace(t *testing.T, s IPAllowlistStore) {
 
 	ghost := namespace.Fence{Namespace: "ghost", FailoverVersion: 1}
 
-	err := s.SetNamespaceList(t.Context(), "ghost", ipallow.List{}, ghost, ipAllowlistEntry("ghost"))
+	err := SetIPAllowlist(t.Context(), s.Settings, IPAllowlistChange{
+		Namespace: "ghost", List: ipallow.List{}, Fence: ghost, Entry: ipAllowlistEntry("ghost"),
+	})
 	if !errors.Is(err, namespace.ErrNotFound) {
 		t.Fatalf("set the list of an unknown namespace: err = %v, want ErrNotFound", err)
 	}
@@ -417,7 +536,7 @@ func testIPAllowlistUnknownNamespace(t *testing.T, s IPAllowlistStore) {
 
 // testIPAllowlistStaleFence checks a write with a stale fence is refused, and
 // that the list is unchanged and no audit entry is appended.
-func testIPAllowlistStaleFence(t *testing.T, s IPAllowlistStore) {
+func testIPAllowlistStaleFence(t *testing.T, s IPAllowlistFixture) {
 	t.Helper()
 
 	ns := newNamespace(t, s, "acme")
@@ -430,7 +549,9 @@ func testIPAllowlistStaleFence(t *testing.T, s IPAllowlistStore) {
 		t.Fatalf("parse list: %v", err)
 	}
 
-	setErr := s.SetNamespaceList(t.Context(), ns.Name, next, stale, ipAllowlistEntry(ns.Name))
+	setErr := SetIPAllowlist(t.Context(), s.Settings, IPAllowlistChange{
+		Namespace: ns.Name, List: next, Fence: stale, Entry: ipAllowlistEntry(ns.Name),
+	})
 	if !errors.Is(setErr, namespace.ErrFenced) {
 		t.Fatalf("set with a stale fence: err = %v, want ErrFenced", setErr)
 	}
@@ -451,7 +572,7 @@ func testIPAllowlistStaleFence(t *testing.T, s IPAllowlistStore) {
 
 // testIPAllowlistAuditEntry checks the entry of a list change appears in the
 // chain of the namespace with the action and the stamped time.
-func testIPAllowlistAuditEntry(t *testing.T, s IPAllowlistStore) {
+func testIPAllowlistAuditEntry(t *testing.T, s IPAllowlistFixture) {
 	t.Helper()
 
 	ns := newNamespace(t, s, "acme")
@@ -477,7 +598,7 @@ func testIPAllowlistAuditEntry(t *testing.T, s IPAllowlistStore) {
 // testIPAllowlistInvalidEntry checks an entry that fails validation and an
 // entry of another namespace each fail with audit.ErrInvalidEntry, and the
 // list is unchanged.
-func testIPAllowlistInvalidEntry(t *testing.T, s IPAllowlistStore) {
+func testIPAllowlistInvalidEntry(t *testing.T, s IPAllowlistFixture) {
 	t.Helper()
 
 	ns := newNamespace(t, s, "acme")
@@ -497,7 +618,9 @@ func testIPAllowlistInvalidEntry(t *testing.T, s IPAllowlistStore) {
 	for i := range refused {
 		e := &refused[i]
 
-		err := s.SetNamespaceList(t.Context(), ns.Name, next, ns.Fence(), *e)
+		err := SetIPAllowlist(t.Context(), s.Settings, IPAllowlistChange{
+			Namespace: ns.Name, List: next, Fence: ns.Fence(), Entry: *e,
+		})
 		if !errors.Is(err, audit.ErrInvalidEntry) {
 			t.Fatalf("set with entry %+v: err = %v, want ErrInvalidEntry", e, err)
 		}
@@ -514,7 +637,7 @@ func testIPAllowlistInvalidEntry(t *testing.T, s IPAllowlistStore) {
 }
 
 // testIPAllowlistBackupRoundTrip exports a store whose namespace holds a
-// list, checks the namespaces file carries it, and stages and applies the
+// list, checks the settings file carries it, and stages and applies the
 // export into a fresh store: the restored store holds the same list.
 func testIPAllowlistBackupRoundTrip(t *testing.T, newStore IPAllowlistFactory) {
 	t.Helper()
@@ -525,16 +648,16 @@ func testIPAllowlistBackupRoundTrip(t *testing.T, newStore IPAllowlistFactory) {
 
 	sink, sum, files := exportPortable(t, ipAllowlistPortable(t, src))
 
-	namespaces := readPortableLines(
+	settings := readPortableLines(
 		t,
-		backup.PortablePath("namespaces"),
-		sink.files[backup.PortablePath("namespaces")].Bytes(),
+		backup.PortablePath("settings"),
+		sink.files[backup.PortablePath("settings")].Bytes(),
 	)
-	acme := findPortableRow(t, namespaces, "name", ns.Name.String())
+	row := findPortableRow(t, settings, "key", ipallow.SettingNamespace)
 
-	raw, isText := acme["ip_allowlist"].(string)
-	if !isText || raw != want.Encode() {
-		t.Fatalf("ip_allowlist = %v, want %q for the namespace with a list", acme["ip_allowlist"], want.Encode())
+	raw, isText := row["value"].(string)
+	if !isText || raw != want.Encode() || row["scope_id"] != ns.ID.String() {
+		t.Fatalf("settings row = %v, want %q in the scope of the namespace", row, want.Encode())
 	}
 
 	dst := newStore(t)
@@ -561,11 +684,11 @@ func testIPAllowlistBackupRoundTrip(t *testing.T, newStore IPAllowlistFactory) {
 // ipAllowlistPortable returns s as a portable restore store for the backup
 // round trip, which uses the shared export helpers.
 func ipAllowlistPortable( //nolint:ireturn // The shared export helpers take the interface.
-	t *testing.T, s IPAllowlistStore,
+	t *testing.T, s IPAllowlistFixture,
 ) PortableRestoreStore {
 	t.Helper()
 
-	ps, ok := any(s).(PortableRestoreStore)
+	ps, ok := any(s.IPAllowlistStore).(PortableRestoreStore)
 	if !ok {
 		t.Fatal("the store does not export the portable format")
 	}

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -94,6 +95,8 @@ func runIPAllowlistOnStore(t *testing.T, cli, tofu e2e.Install, store e2e.Store)
 	checkIPAllowlistLeavesOpenAlone(ctx, t, env)
 	checkIPAllowlistListsLeaveOut(ctx, t, env)
 	checkIPAllowlistDelete(ctx, t, env)
+	checkNamespaceListWithCLIs(ctx, t, env, tofu)
+	checkTokenIPAllowlist(ctx, t, env, tofu)
 	checkIPAllowlistInstallationList(ctx, t, env, tofu)
 }
 
@@ -216,37 +219,122 @@ func checkIPAllowlistCreateUnit(ctx context.Context, t *testing.T, env *e2e.Env)
 	return ""
 }
 
+// lockedSettingsRoute is the settings resource of the locked namespace. The
+// setting ipAllowlist.namespace in it holds the list of the namespace.
+const lockedSettingsRoute = "/api/dustpan/v1/namespaces/locked/settings"
+
+// lockedListView is the view of the IP allowlist of the locked namespace. It
+// reads and changes the same settings resource.
+const lockedListView = lockedSettingsRoute + "/ip-allowlist"
+
 // checkIPAllowlistEmpty reads the list of the locked namespace before any
-// rule: the feature is on and the namespace has not opted in.
+// rule: the namespace has not opted in, so the setting has its default.
 func checkIPAllowlistEmpty(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
 
-	body := ipAllowlistCall(ctx, t, env, ipAllowlistStep{
-		step:   "read the empty allowlist",
-		method: http.MethodGet, path: "/api/server/namespaces/locked/ip-allowlist", body: "",
-		want: http.StatusOK,
-	})
+	_, doc := settingsRead(ctx, t, env, lockedSettingsRoute)
 
-	if !strings.Contains(body, `"enabled":true`) {
-		t.Fatalf("read the empty allowlist: body %s has no \"enabled\":true", body)
+	for _, item := range doc.Settings {
+		if item.Key != "ipAllowlist.namespace" {
+			continue
+		}
+
+		if item.Value != "" || item.Source != "default" {
+			t.Fatalf("read the empty allowlist: %+v, want an empty value from the default", item)
+		}
+
+		return
 	}
 
-	if !strings.Contains(body, `"optedIn":false`) {
-		t.Fatalf("read the empty allowlist: body %s has no \"optedIn\":false", body)
-	}
+	t.Fatalf("read the empty allowlist: the settings of the namespace hold no ipAllowlist.namespace: %+v", doc)
 }
 
-// checkIPAllowlistSet writes the list of the locked namespace. No rule
-// exists yet, so the bootstrap admin writes from the default source.
+// checkIPAllowlistSet writes the list of the locked namespace through the
+// view of the list. No rule exists yet, so the site administrator writes from
+// the default source. The default source is outside the new list, so the read
+// back through the view leaves from ipAllowlistSource.
 func checkIPAllowlistSet(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
 
-	ipAllowlistCall(ctx, t, env, ipAllowlistStep{
-		step:   "set the allowlist",
-		method: http.MethodPut, path: "/api/server/namespaces/locked/ip-allowlist",
-		body: `{"cidrs":["127.0.0.2/32"]}`,
-		want: http.StatusOK,
-	})
+	set := lockedPatch{route: lockedListView, source: "", body: `{"ipAllowlist.namespace":"127.0.0.2/32"}`}
+	patchLocked(ctx, t, env, set)
+
+	doc := settingsReadFrom(ctx, t, env, ipAllowlistSource, lockedListView)
+
+	if len(doc.Settings) == 0 {
+		t.Fatalf("the view of the list shows no setting: %+v", doc)
+	}
+
+	for _, item := range doc.Settings {
+		if item.Key == "ipAllowlist.namespace" && (item.Value != "127.0.0.2/32" || item.Source != "database") {
+			t.Fatalf("set the allowlist: %+v, want 127.0.0.2/32 from the database", item)
+		}
+	}
+}
+
+// lockedPatch is one change of the settings of the locked namespace: the
+// route (the settings or the view of the list), the local source address
+// (empty for the default address) and the merge patch.
+type lockedPatch struct {
+	route, source, body string
+}
+
+// patchNamespaceSettings changes the settings of the locked namespace with a
+// fresh sign-in, from source, or from the default source when source is
+// empty.
+func patchNamespaceSettings(ctx context.Context, t *testing.T, env *e2e.Env, source, body string) {
+	t.Helper()
+
+	patchLocked(ctx, t, env, lockedPatch{route: lockedSettingsRoute, source: source, body: body})
+}
+
+// patchLocked sends p with a fresh sign-in of the site administrator.
+func patchLocked(ctx context.Context, t *testing.T, env *e2e.Env, p lockedPatch) {
+	t.Helper()
+
+	source, body := p.source, p.body
+
+	env.PrepareFreshAdmin(ctx, t)
+
+	var (
+		status int
+		answer string
+	)
+
+	if source == "" {
+		resp, _ := settingsRead(ctx, t, env, p.route)
+		status, answer = env.FreshAdminMergePatch(ctx, t, p.route, resp.Header.Get("ETag"), body)
+	} else {
+		// The default source can be outside the list, so the read of the
+		// revision leaves from source too.
+		doc := settingsReadFrom(ctx, t, env, source, p.route)
+		status, answer = env.FreshAdminMergePatchFrom(ctx, t, e2e.MergePatchRequest{
+			Source: source, Path: p.route, IfMatch: `"` + strconv.FormatInt(doc.Revision, 10) + `"`,
+			Body: body,
+		})
+	}
+
+	if status != http.StatusOK {
+		t.Fatalf("PATCH %s %s answers %d %s, want 200", p.route, body, status, answer)
+	}
+}
+
+// settingsReadFrom reads the settings resource path with the administrator
+// token from the local address source, and fails unless it answers 200.
+func settingsReadFrom(ctx context.Context, t *testing.T, env *e2e.Env, source, path string) settingsDoc {
+	t.Helper()
+
+	status, body, err := env.ServerAPIStatusFrom(ctx, source, env.AdminToken(), http.MethodGet, path, "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("GET %s from %s answers %d, %v: %s, want 200", path, source, status, err, body)
+	}
+
+	var doc settingsDoc
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatalf("decode the settings: %v: %s", err, body)
+	}
+
+	return doc
 }
 
 // checkIPAllowlistRefusesOutside reads the locked namespace and the three
@@ -474,16 +562,84 @@ func serverGetFrom(ctx context.Context, t *testing.T, env *e2e.Env, source, path
 func checkIPAllowlistDelete(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
 
-	ipAllowlistCallFrom(ctx, t, env, ipAllowlistSource, ipAllowlistStep{
-		step:   "delete the allowlist",
-		method: http.MethodDelete, path: "/api/server/namespaces/locked/ip-allowlist", body: "",
-		want: http.StatusNoContent,
-	})
+	patchNamespaceSettings(ctx, t, env, ipAllowlistSource, `{"ipAllowlist.namespace":null}`)
 	ipAllowlistCall(ctx, t, env, ipAllowlistStep{
 		step:   "read the unlocked namespace from the default source",
 		method: http.MethodGet, path: "/api/dustpan/v1/namespaces/locked/override-switches", body: "",
 		want: http.StatusOK,
 	})
+}
+
+// checkNamespaceListWithCLIs proves the list of a namespace with the real
+// Pulumi CLI and OpenTofu. The setting ipAllowlist.enabled alone turns the
+// lists on: the server has no lock. The site administrator sets the list of
+// the namespace of the CLIs through the view to ipAllowlistSource only. Both
+// CLIs then fail from the default address, and the units route answers 200
+// from the source and 403 access.ip-not-allowed from the default address.
+// The delete of the list from the source lets both CLIs run again.
+func checkNamespaceListWithCLIs(ctx context.Context, t *testing.T, env *e2e.Env, tofu e2e.Install) {
+	t.Helper()
+
+	view := "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/settings/ip-allowlist"
+	unitsPath := "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/units"
+
+	if runs := runCLIsInNamespace(ctx, t, env, tofu, "ipallow-before"); !runs.pulumi || !runs.tofu {
+		t.Fatalf("CLIs before the namespace list: %+v, want both to pass", runs)
+	}
+
+	patchLocked(ctx, t, env, lockedPatch{
+		route: view, source: "", body: `{"ipAllowlist.namespace":"` + ipAllowlistSource + `/32"}`,
+	})
+
+	if runs := runCLIsInNamespace(ctx, t, env, tofu, "ipallow-outside"); runs.pulumi || runs.tofu {
+		t.Fatalf("CLIs outside the namespace list: %+v, want both to fail", runs)
+	}
+
+	status, body, err := env.ServerAPIStatusFrom(ctx, ipAllowlistSource, env.TokenA(), http.MethodGet, unitsPath, "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("the units route from %s answers %d, %v: %s, want 200", ipAllowlistSource, status, err, body)
+	}
+
+	status, body, err = env.ServerAPIStatus(ctx, http.MethodGet, unitsPath, "")
+	if err != nil || status != http.StatusForbidden || !strings.Contains(body, `"errorCode":"access.ip-not-allowed"`) {
+		t.Fatalf("the units route from the default address answers %d, %v: %s, want 403 access.ip-not-allowed",
+			status, err, body)
+	}
+
+	patchLocked(
+		ctx,
+		t,
+		env,
+		lockedPatch{route: view, source: ipAllowlistSource, body: `{"ipAllowlist.namespace":null}`},
+	)
+
+	if runs := runCLIsInNamespace(ctx, t, env, tofu, "ipallow-after"); !runs.pulumi || !runs.tofu {
+		t.Fatalf("CLIs after the delete of the namespace list: %+v, want both to pass", runs)
+	}
+}
+
+// runCLIsInNamespace runs the Pulumi CLI and OpenTofu with an access token
+// from the default address on the namespace of the CLIs, and answers whether
+// each one passed. The Pulumi CLI makes the stack named stack in the
+// namespace: a list of all the stacks would pass, because a list leaves out
+// a namespace that refuses the address.
+func runCLIsInNamespace(ctx context.Context, t *testing.T, env *e2e.Env, tofu e2e.Install, stack string) cliRuns {
+	t.Helper()
+
+	qualified := e2e.Namespace + "/" + e2e.Project + "/" + stack
+
+	pulumiRun, err := env.Run(ctx, []string{"PULUMI_ACCESS_TOKEN=" + env.TokenA()},
+		"stack", "init", qualified, "--no-select")
+	if err != nil {
+		t.Fatalf("pulumi stack init %s: %v", qualified, err)
+	}
+
+	tofuRun, err := env.RunTofuWithToken(ctx, t, tofu, env.TokenA(), "init", "-input=false", "-no-color")
+	if err != nil {
+		t.Fatalf("tofu init: %v", err)
+	}
+
+	return cliRuns{pulumi: pulumiRun.ExitCode == 0, tofu: tofuRun.ExitCode == 0}
 }
 
 // checkIPAllowlistInstallationList proves the installation list with the real
@@ -557,13 +713,21 @@ type cliRuns struct {
 func runCLIsWithToken(ctx context.Context, t *testing.T, env *e2e.Env, tofu e2e.Install) cliRuns {
 	t.Helper()
 
-	pulumiRun, err := env.Run(ctx, []string{"PULUMI_ACCESS_TOKEN=" + env.TokenA()},
+	return runCLIsWith(ctx, t, env, tofu, env.TokenA())
+}
+
+// runCLIsWith runs the Pulumi CLI and OpenTofu with the access token
+// from the default address and answers whether each one passed.
+func runCLIsWith(ctx context.Context, t *testing.T, env *e2e.Env, tofu e2e.Install, token string) cliRuns {
+	t.Helper()
+
+	pulumiRun, err := env.Run(ctx, []string{"PULUMI_ACCESS_TOKEN=" + token},
 		"stack", "ls", "--json", "--all")
 	if err != nil {
 		t.Fatalf("pulumi stack ls: %v", err)
 	}
 
-	tofuRun, err := env.RunTofuWithToken(ctx, t, tofu, env.TokenA(), "init", "-input=false", "-no-color")
+	tofuRun, err := env.RunTofuWithToken(ctx, t, tofu, token, "init", "-input=false", "-no-color")
 	if err != nil {
 		t.Fatalf("tofu init: %v", err)
 	}

@@ -1,6 +1,7 @@
 package profiletest
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -26,6 +27,8 @@ func labelCases() []struct {
 		{"labels that are not valid or above the limit are refused and change nothing", testLabelInvalid},
 		{"labels of an unknown profile are not found", testLabelNotFound},
 		{"a stale fence or a bad audit entry refuses a label change", testLabelFenced},
+		{"a stored label that is not valid fails the read", testLabelStoredInvalid},
+		{"labels keep the byte order of their keys under any collation", testLabelByteOrder},
 	}
 }
 
@@ -235,4 +238,67 @@ func testLabelFenced(t *testing.T, s Store) {
 	wantErr(t, "SetLabels with no entry", err, profile.ErrInvalid)
 
 	wantLabels(t, s, ns.Name, p)
+}
+
+// testLabelStoredInvalid changes a stored label to one that the service
+// refuses, as a hostile restored row can. Each read of the labels fails
+// closed with ErrInvalid and answers no label.
+func testLabelStoredInvalid(t *testing.T, s Store) {
+	t.Helper()
+
+	if s.SetStoredLabel == nil {
+		t.Skip("the store has no raw write of a label")
+	}
+
+	for i, bad := range []profile.Label{
+		{Key: "bad key", Value: "x"},
+		{Key: "env", Value: "x\r\ny"},
+		{Key: "\u00fcml", Value: "x"},
+		{Key: "env", Value: "<script>"},
+	} {
+		ns := newNamespace(t, s, fmt.Sprintf("acme%d", i))
+		p := create(t, s, ns, "a")
+		setLabels(t, s, ns, labelChange(ns.Name, p, nil, labels("env=prod")))
+
+		s.SetStoredLabel(t, p.ID, "env", bad.Key, bad.Value)
+
+		got, err := s.Profiles.Labels(t.Context(), ns.Name, p.ID)
+		if !errors.Is(err, profile.ErrInvalid) || got != nil {
+			t.Errorf("Labels with the stored label %q=%q = %v, %v, want no label and %v",
+				bad.Key, bad.Value, got, err, profile.ErrInvalid)
+		}
+
+		keys, err := s.Profiles.LabelKeys(t.Context(), ns.Name)
+		if !errors.Is(err, profile.ErrInvalid) || keys != nil {
+			t.Errorf("LabelKeys with the stored label %q=%q = %v, %v, want no key and %v",
+				bad.Key, bad.Value, keys, err, profile.ErrInvalid)
+		}
+	}
+}
+
+// testLabelByteOrder gives the label columns a collation that sorts "app"
+// before "Env", and shows that the store still reads the labels in the byte
+// order that a label change needs: a second change on the set it read is
+// accepted.
+func testLabelByteOrder(t *testing.T, s Store) {
+	t.Helper()
+
+	if s.LabelCollation == nil {
+		t.Skip("the store keeps one order of the labels")
+	}
+
+	s.LabelCollation(t)
+
+	ns := newNamespace(t, s, "acme")
+	p := create(t, s, ns, "a")
+	setLabels(t, s, ns, labelChange(ns.Name, p, nil, labels("Env=prod", "app=web")))
+	wantLabels(t, s, ns.Name, p, "Env=prod", "app=web")
+
+	setLabels(t, s, ns, labelChange(ns.Name, p, labels("Env=prod", "app=web"), labels("Env=prod", "app=api")))
+	wantLabels(t, s, ns.Name, p, "Env=prod", "app=api")
+
+	keys, err := s.Profiles.LabelKeys(t.Context(), ns.Name)
+	if err != nil || fmt.Sprint(keys) != "[{Env [prod]} {app [api]}]" {
+		t.Errorf("LabelKeys = %v, %v, want Env before app", keys, err)
+	}
 }

@@ -426,6 +426,12 @@ type Tokens interface {
 	// stays in the server: a caller that gives a token to a runner refuses
 	// it.
 	RepoToken(ctx context.Context, repo string) (Token, error)
+	// GitURL returns the https address of repo for the git protocol, for
+	// example https://github.com/acme/infra.git. It makes no call to the
+	// forge. The source fetch of the server sends the token of RepoToken
+	// only to the host of this address. It returns ErrInvalid for a
+	// repository name that fails the check of the other methods.
+	GitURL(repo string) (string, error)
 }
 
 // Events checks an event that the forge sent to the server.

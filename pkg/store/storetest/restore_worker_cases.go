@@ -17,6 +17,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/jobcheck"
+	"opendustpan.org/opendustpan/internal/stucktest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
@@ -149,6 +150,9 @@ type workerRig struct {
 	// lease is the lease of the restore operations of the services of the
 	// rig: heldLease, unless a case sets another.
 	lease time.Duration
+	// deadline ends every wait of the case. The waits end on a state change:
+	// the deadline only ends a stuck case.
+	deadline stucktest.Deadline
 }
 
 // newWorkerRig opens a store, seeds a namespace with a data key and an item
@@ -193,6 +197,7 @@ func newWorkerRig(t *testing.T, newStore RestoreFactory) *workerRig {
 		seed:     noSeed(),
 		failover: 0,
 		lease:    heldLease,
+		deadline: stucktest.Start(t),
 	}
 
 	r.seed = seedItemKeyBackup(
@@ -288,6 +293,7 @@ func (r *workerRig) service(t *testing.T, w workerService) *backup.RestoreServic
 		CleanupLockWait: w.lockWait, RetryBase: time.Millisecond, Now: nil, Logger: nil,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("restore service of %s: %v", w.owner, err)
@@ -350,7 +356,7 @@ func (r *workerRig) driveToEnd(
 ) backup.RestoreRecord {
 	t.Helper()
 
-	deadline := time.Now().Add(StuckTestLimit)
+	deadline := r.deadline.At()
 
 	for {
 		row, err := restores.Get(t.Context(), id)
@@ -379,14 +385,14 @@ func (r *workerRig) driveToEnd(
 
 // waitReached waits until the gate stops its holder. A run that ends before
 // the gate fails the case at once.
-func waitReached(t *testing.T, g *stepGate, done <-chan struct{}) {
+func (r *workerRig) waitReached(t *testing.T, g *stepGate, done <-chan struct{}) {
 	t.Helper()
 
 	select {
 	case <-g.reached:
 		return
 	case <-done:
-	case <-time.After(StuckTestLimit):
+	case <-time.After(r.deadline.Remaining()):
 	}
 
 	select {
@@ -919,7 +925,7 @@ func testWorkerTakeover(t *testing.T, newStore RestoreFactory, step string) {
 	id := r.start(t, a, false, false)
 	aDone := runAsync(t, a, gate)
 	<-aDone
-	waitReached(t, gate, aDone)
+	r.waitReached(t, gate, aDone)
 
 	r.driveToEnd(t, b, id)
 	r.mustRestoredOnce(t, id, restoredCheck{areas: true})
@@ -944,7 +950,7 @@ func testWorkerStaleHolder(t *testing.T, newStore RestoreFactory, step string) {
 
 	id := r.start(t, a, false, false)
 	aDone := runAsync(t, a, gate)
-	waitReached(t, gate, aDone)
+	r.waitReached(t, gate, aDone)
 
 	r.driveToEnd(t, b, id)
 	ended := r.mustRestoredOnce(t, id, restoredCheck{areas: true})
@@ -982,7 +988,7 @@ func testWorkerOtherStart(t *testing.T, newStore RestoreFactory, step string) {
 
 	id := r.start(t, a, false, false)
 	aDone := runAsync(t, a, gate)
-	waitReached(t, gate, aDone)
+	r.waitReached(t, gate, aDone)
 
 	held := r.opOf(t, id)
 
@@ -1068,7 +1074,7 @@ func testWorkerSwapKill(t *testing.T, newStore RestoreFactory) {
 	id := r.start(t, a, false, false)
 	aDone := runAsync(t, a, gate)
 	<-aDone
-	waitReached(t, gate, aDone)
+	r.waitReached(t, gate, aDone)
 
 	// The swap either committed with its step record or changed nothing.
 	// Either way the restore ends once, with one swap.
@@ -1122,7 +1128,7 @@ func cancelBefore(
 
 	id := r.start(t, a, spec.checkOnly, false)
 	aDone := runAsync(t, a, gate)
-	waitReached(t, gate, aDone)
+	r.waitReached(t, gate, aDone)
 
 	if err := c.Cancel(t.Context(), id); err != nil {
 		t.Fatalf("cancel restore %s before the %s step: %v", id, step, err)
@@ -1172,7 +1178,7 @@ func testWorkerCancelAfterSwap(t *testing.T, newStore RestoreFactory) {
 
 	id := r.start(t, a, false, false)
 	aDone := runAsync(t, a, gate)
-	waitReached(t, gate, aDone)
+	r.waitReached(t, gate, aDone)
 
 	if err := c.Cancel(t.Context(), id); !errors.Is(err, backup.ErrRestoreSwapped) {
 		t.Fatalf("cancel after the swap: err = %v, want ErrRestoreSwapped", err)
@@ -1234,7 +1240,7 @@ func testWorkerOverwritingBlobs(t *testing.T, newStore RestoreFactory) {
 
 	id := r.start(t, a, false, false)
 	aDone := runAsync(t, a, gate)
-	waitReached(t, gate, aDone)
+	r.waitReached(t, gate, aDone)
 
 	// The live key holds other bytes after the pre-backup took its copy. The
 	// store would replace the key, because it ignores conditional writes. The
@@ -1297,7 +1303,7 @@ func testWorkerDeleterInFlight(t *testing.T, newStore RestoreFactory) {
 
 	id := r.start(t, a, false, false)
 	aDone := runAsync(t, a, gate)
-	waitReached(t, gate, aDone)
+	r.waitReached(t, gate, aDone)
 
 	// A deleter that listed the keys before the swap deletes a key that the
 	// restored data names.
@@ -1338,7 +1344,7 @@ func testWorkerKeepsBlobDeleteLease(t *testing.T, newStore RestoreFactory) {
 	// The restore runs to the after-apply step and defers: the live lease
 	// holds it back before it checks the named blobs. A swap that dropped the
 	// lease lets the restore finish here.
-	runUntilDeferred(t, a)
+	r.runUntilDeferred(t, a)
 
 	op := r.opOf(t, id)
 
@@ -1365,10 +1371,10 @@ func testWorkerKeepsBlobDeleteLease(t *testing.T, newStore RestoreFactory) {
 // runUntilDeferred runs the restore worker until its operation defers on a
 // step, as a live blob delete lease makes the after-apply step do. It fails
 // the case when the restore finishes or never defers.
-func runUntilDeferred(t *testing.T, restores *backup.RestoreService) {
+func (r *workerRig) runUntilDeferred(t *testing.T, restores *backup.RestoreService) {
 	t.Helper()
 
-	deadline := time.Now().Add(StuckTestLimit)
+	deadline := r.deadline.At()
 
 	for {
 		runErr := restores.RunOnce(t.Context())

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/stucktest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
@@ -629,6 +630,26 @@ func (s *fakeBackupStore) StartUpdate(
 	s.data.updates[stackID][u.ID.String()] = u
 
 	return u, nil
+}
+
+// SaveUpdateWithEntry implements stack.UpdateStore. The fake keeps no audit
+// entries: it checks the entry as the adapters do and saves the update.
+func (s *fakeBackupStore) SaveUpdateWithEntry(
+	ctx context.Context, u stack.Update, fence namespace.Fence, e audit.Entry,
+) error {
+	s.mu.Lock()
+	stackID, err := s.stackIDOf(u.Ref)
+	s.mu.Unlock()
+
+	if err != nil {
+		return stack.ErrUpdateNotFound
+	}
+
+	if err := stack.CheckRestoreEntry(u, stack.ID(stackID), e); err != nil {
+		return err
+	}
+
+	return s.SaveUpdate(ctx, u, fence)
 }
 
 // SaveUpdate implements stack.UpdateStore. An ended mutating update moves the
@@ -1926,6 +1947,19 @@ func (s *fakeBackupStore) FinalizeStateVersionExpecting(
 	_ context.Context, sv workspace.StateVersion, fence namespace.Fence, expect workspace.StateVersionID,
 ) error {
 	return backupFinalize(s, sv, fence, &expect)
+}
+
+// FinalizeRestore implements workspace.StateStore. The fake keeps no audit
+// entries: it checks the entry as the adapters do and finalizes.
+func (s *fakeBackupStore) FinalizeRestore(
+	_ context.Context, sv workspace.StateVersion, fence namespace.Fence,
+	expect *workspace.StateVersionID, e audit.Entry,
+) error {
+	if err := workspace.CheckRestoreEntry(sv, e); err != nil {
+		return err
+	}
+
+	return backupFinalize(s, sv, fence, expect)
 }
 
 // FinalizeStateVersionForClaim implements workspace.StateStore. The fake keeps
@@ -3284,7 +3318,7 @@ func staleFinish(t *testing.T, s *fakeBackupStore) error {
 
 	stale := fakeOperationClaim(t, s, r, "first", 20*time.Millisecond)
 
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := stucktest.Start(t).At()
 
 	for {
 		_, err := s.DurableOperationsPort().Claim(t.Context(), durable.ClaimRequest{

@@ -46,6 +46,7 @@ func stringSetting(flag, env, def, help, reference string) *Setting {
 		StepInput:            false,
 
 		NoPasswordInFile: false,
+		ReducesSecurity:  false,
 	}
 }
 
@@ -68,6 +69,7 @@ func boolSetting(flag, env, help, reference string) *Setting {
 		StepInput:            false,
 
 		NoPasswordInFile: false,
+		ReducesSecurity:  false,
 	}
 }
 
@@ -89,6 +91,7 @@ func intSetting(flag, env, def, help, reference string) *Setting {
 		StepInput:            false,
 
 		NoPasswordInFile: false,
+		ReducesSecurity:  false,
 	}
 }
 
@@ -111,6 +114,7 @@ func envSetting(env, doc string) *Setting {
 		StepInput:            false,
 
 		NoPasswordInFile: false,
+		ReducesSecurity:  false,
 	}
 }
 
@@ -144,11 +148,16 @@ var Settings = []*Setting{
 		"(none: `serve` stops without it). `sqlite:<path>` or `postgres://...` for PostgreSQL 18 or later. The server checks the failover settings of the URL, for example `target_session_attrs` and `pool_max_conn_lifetime`. It sets a default for each one that the URL does not name: see [Database settings for a failover](../guides/several-instances.md#database-settings-for-a-failover)."+
 			" The server refuses `sslmode=prefer`, `sslmode=allow` and a URL with no `sslmode`, because these modes can fall back to plain text: "+
 			"set `sslmode=verify-full`, see [TLS versions](tls.md#postgresql-urls-that-can-fall-back-to-plain-text)."+
+			" Without `--allow-insecure-database`, it also refuses each host that does not use `sslmode=verify-full`, "+
+			"see [TLS versions](tls.md#postgresql-transport)."+
 			" With `sqlite:<path>`, the server makes the database file with mode 0600. It refuses to start when "+
 			"the group or others can access the database file, `<path>-wal` or `<path>-shm`. The error names the "+
 			"file. Run `chmod 600` on each of the three files. You can also change the mount permissions of the "+
 			"volume (Docker or Kubernetes), so that only the owner can access the files. `serve` with "+
-			"`--database-allow-wide-file-mode` starts anyway. The host command has no such flag.",
+			"`--database-allow-wide-file-mode` starts anyway. The host command has no such flag."+
+			" The server also checks each file that SQLite opens (the database file, `<path>-wal` and each "+
+			"rollback journal) on the open file, not only on the path. So a file that another process puts at "+
+			"the path after the check is refused too.",
 	).WithFile("database").WithStaticCredentialHost().WithSensitive().WithNoPasswordInFile(),
 	boolSetting(
 		"database-allow-wide-file-mode", "DUSTPAN_DATABASE_ALLOW_WIDE_FILE_MODE",
@@ -161,6 +170,18 @@ var Settings = []*Setting{
 			"place of the `-wal` or `-shm` file. It still refuses a staged restore file with a wider mode. It "+
 			"has no effect with a PostgreSQL database",
 	).WithFile("database-allow-wide-file-mode"),
+	boolSetting(
+		AllowInsecureDatabaseFlag, "DUSTPAN_ALLOW_INSECURE_DATABASE",
+		"open a PostgreSQL database with sslmode verify-ca, require or disable, or on a Unix socket "+
+			"(DUSTPAN_ALLOW_INSECURE_DATABASE)",
+		"(none: off). Without it, `serve` and `host create-temp-admin` refuse to start unless each host of a "+
+			"PostgreSQL `--database` URL uses `sslmode=verify-full`. Set `true` only for a local test database or "+
+			"a trusted network: the server then accepts `sslmode=verify-ca`, `sslmode=require`, "+
+			"`sslmode=disable` and a Unix socket. It never accepts `sslmode=allow`, `sslmode=prefer` or a URL "+
+			"with no `sslmode`. The server writes a warning to the log at each start with it. The settings "+
+			"resource shows the effective mode as `database.postgres.tlsMode`. It has no effect with a SQLite "+
+			"database",
+	).WithFile("database.allowInsecureTransport").WithReducesSecurity(),
 	stringSetting(
 		"installation", "DUSTPAN_INSTALLATION", "local",
 		"name of this installation, the primary installation of the namespaces it creates (DUSTPAN_INSTALLATION)",
@@ -175,6 +196,17 @@ var Settings = []*Setting{
 			"on each route except the probes and the metrics route. An unknown name stops the start. "+
 			"See the several instances guide (docs/guides/several-instances.md)",
 	).WithFile("components"),
+	stringSetting(
+		"instance-name", "DUSTPAN_INSTANCE_NAME", "",
+		"stable name of this server process for its instance version row (DUSTPAN_INSTANCE_NAME)",
+		referenceNone+": the version row uses the instance ID, which each start makes new. 1 to 64 lowercase "+
+			"letters, digits, dots and dashes. The name starts and ends with a letter or a digit, and does not "+
+			"start with `ins-`. With a name, the version row of the process uses the name in place of the "+
+			"instance ID. So a restart after a crash replaces its own row. Give each process its own name, for "+
+			"example its pod name. Two processes that run with the same name replace and delete the row of the "+
+			"other. The leases and the claims of the process keep the instance ID of each start. "+
+			"See the several instances guide (docs/guides/several-instances.md)",
+	).WithFile("instance-name"),
 	stringSetting(
 		"listen", "DUSTPAN_LISTEN", ":8080",
 		"listen address of the server (DUSTPAN_LISTEN)",
@@ -313,6 +345,33 @@ var Settings = []*Setting{
 			"password with no encryption. The settings resource also holds it, and a value from a flag, a "+
 			"variable or this file locks it",
 	).WithFile("egress.allowPlainConnections"),
+	stringSetting(
+		"profile-provider-networks", "DUSTPAN_PROFILE_PROVIDER_NETWORKS", "",
+		"private destinations that a profile provider can reach, each with its namespace IDs "+
+			"(DUSTPAN_PROFILE_PROVIDER_NETWORKS)",
+		"(none: a profile provider reaches public addresses only). Entries joined with `;`. Each entry is a "+
+			"CIDR range or a `host:port`, then `=` and the namespaces that can use it. Give the namespace IDs "+
+			"joined with `,`, or `*` for each namespace, for example `vault.internal:8200=ns-a1b2;10.20.0.0/16=*`. "+
+			"An entry opens "+
+			"private-network addresses only. These are RFC 1918 and unique local addresses. An IPv4 range has at "+
+			"least 8 bits, and an IPv6 range has at least 32 bits. The server always refuses loopback, link-local, "+
+			"cloud metadata, unspecified and multicast addresses, also inside a range. It checks the resolved "+
+			"address of each connection. A change that opens a destination for a namespace needs a fresh "+
+			"sign-in step. The settings resource also holds it, and a value from a flag, a variable or this file "+
+			"locks it. This version stores the setting. No profile provider calls the network yet.",
+	).WithFile("profileProviderNetworks"),
+	stringSetting(
+		"profile-ca-certificates", "DUSTPAN_PROFILE_CA_CERTIFICATES", "",
+		"base64 PEM bundle of CA certificates that each profile provider call trusts in addition to the "+
+			"system roots (DUSTPAN_PROFILE_CA_CERTIFICATES)",
+		"(none: a profile provider call trusts the system roots only). A PEM bundle of at most 16 CA "+
+			"certificates, encoded with base64 on one line, for example the output of `base64 -w0 ca.pem`. "+
+			"The server refuses a block that is not a certificate, a certificate that is not a CA and text "+
+			"outside the blocks. There is no option to skip the check of a certificate. A change that adds a "+
+			"certificate needs a fresh sign-in step. The settings resource also holds it, and a value from a "+
+			"flag, a variable or this file locks it. This version stores the setting. No profile provider calls "+
+			"the network yet.",
+	).WithFile("profileCACertificates"),
 	boolSetting(
 		"egress-public-only", "DUSTPAN_EGRESS_PUBLIC_ONLY",
 		"refuse private addresses for a model URL, also when the egress allowlist has a rule for them "+
@@ -376,6 +435,13 @@ var Settings = []*Setting{
 		"(none: `serve` stops without a key). Make a file with `opendustpan key generate --out <path>`",
 	).WithFile("key-encryption-key-file").
 		WithDoc("A file that holds that value. Only its owner can read it."),
+	intSetting(
+		"password-hash-memory-budget-kib", "DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB", "81920",
+		"memory in KiB that the password hashes of one instance share, at least 65536 "+
+			"(DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB)",
+		"`81920` (80 MiB). At least `65536` (64 MiB), so one hash at the highest memory cost always fits. "+
+			"A password sign-in that finds no room waits at most 2 seconds and then answers `429`",
+	).WithFile("password.hashMemoryBudgetKiB"),
 	intSetting(
 		"max-checkpoint-bytes", "DUSTPAN_MAX_CHECKPOINT_BYTES", "33554432",
 		"largest checkpoint in bytes, 0 means the default of 33554432 (32 MiB) (DUSTPAN_MAX_CHECKPOINT_BYTES)",

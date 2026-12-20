@@ -48,6 +48,10 @@ type Config struct {
 	Opens         OpenService
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate route.AddressChecker
 	// Audit keeps the entries of the requests that the Authorizer refuses. Nil
 	// writes none.
 	Audit audit.Store
@@ -65,8 +69,8 @@ type Config struct {
 	// Sessions checks the console session cookie of a request with no
 	// Authorization header. Nil accepts access tokens only.
 	Sessions *sessionauth.Checker
-	// SessionPolicy gives the token freshness window of the session policy.
-	// Nil means session.DefaultTokenFreshness.
+	// SessionPolicy gives the fresh-authentication window of the session policy.
+	// Nil means session.DefaultFreshAuth.
 	SessionPolicy SessionPolicy
 	// Idempotency serves the Idempotency-Key header. Nil makes every request
 	// with the header answer 400.
@@ -90,16 +94,17 @@ type DiffService interface {
 
 // Handler serves the profile API.
 type Handler struct {
-	profiles *profile.Service
+	addresses route.AddressChecker
+	profiles  *profile.Service
 	diffs    DiffService
-	opens    OpenService
-	authn    identity.Authenticator
-	authz    identity.Authorizer
-	guard    *refusal.Recorder
-	sessions *sessionauth.Checker
-	policy   SessionPolicy
-	idem     *idempotent.Middleware
-	logger   *slog.Logger
+	opens     OpenService
+	authn     identity.Authenticator
+	authz     identity.Authorizer
+	guard     *refusal.Recorder
+	sessions  *sessionauth.Checker
+	policy    SessionPolicy
+	idem      *idempotent.Middleware
+	logger    *slog.Logger
 	// freshGuard asks for a fresh authentication when the policy requires
 	// one. NewHandler sets a guard that always requires the step (fail
 	// closed); SetFreshPolicy replaces it.
@@ -142,6 +147,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		authn:      cfg.Authenticator,
 		authz:      cfg.Authorizer,
 		guard:      recorder.WithLimiter(cfg.DenialLimiter).WithSurface("profile"),
+		addresses:  cfg.AddressGate,
 		sessions:   cfg.Sessions,
 		policy:     cfg.SessionPolicy,
 		idem:       cfg.Idempotency,

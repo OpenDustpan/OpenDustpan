@@ -3,7 +3,8 @@
 This guide shows how a platform team publishes an OpenTofu provider or an
 OpenTofu module to OpenDustpan, and how `tofu init` installs it. The registry
 holds the providers and the modules that a team builds itself. It does not
-copy them from a public registry.
+copy them from a public registry. For a Pulumi plugin, see
+[Publish and install a private Pulumi plugin](../registry/pulumi-plugins.md).
 
 Each version of a provider is signed. The server checks the signature when you
 publish, and OpenTofu checks it again when it installs the provider. A module
@@ -186,8 +187,19 @@ The lock file holds the `zh:` hash of each archive that the server serves.
 The server does not unpack an archive, so it serves no `h1:` hash.
 
 OpenTofu downloads the files of a release without the token. The download
-document holds signed addresses for them. An address is valid for 15 minutes
-and for one file of one release.
+document holds signed addresses for them. An address is valid for 300 seconds
+and for one file of one release. A server accepts an address up to 60 seconds
+after its end, for the difference between the clocks of two servers, so an
+address works for at most 360 seconds.
+
+The key of the signed addresses comes from the session key ring (see
+[Session keys](session-keys.md)), which each server of the installation reads
+from the database. So each server accepts an address that another server
+gave out. An address that someone changed, that ended, or that names a retired
+session key gets 403 with the code `registry.signature-invalid`, and the
+server writes a denied audit entry. Run `tofu init` again to get new
+addresses. When the server cannot read the session key ring, the download
+document and the files get 503 with `Retry-After: 5`.
 
 Before sending a provider file, the server checks its SHA-256 digest
 against the published release. A mismatch returns HTTP 500 and the server
@@ -277,7 +289,7 @@ an older version that a trusted key signed. If you pin one of these versions,
 `tofu init` fails. Register the key again to serve them again.
 
 A signed address that the server gave out before the removal stays valid for
-its 15 minutes. After that time the registry serves no file of these releases.
+its 360 seconds at most. After that time the registry serves no file of these releases.
 
 Always remove a revoked key. Do not update it: the registry has no route to
 replace the bytes of a key, and it refuses a key with the fingerprint of a
@@ -433,7 +445,7 @@ module "vpc" {
 
 OpenTofu asks for the versions of the module, selects the highest version that
 fits, and downloads the archive from a signed address. The address is valid for
-15 minutes. The token for `tofu init` needs the action `registry:read`, as for
+300 seconds, with 60 seconds for the clocks, as for a provider file. The token for `tofu init` needs the action `registry:read`, as for
 a provider.
 
 List the modules of a namespace, and the versions of one module:
@@ -515,7 +527,7 @@ A request has at most one manifest file. To find the cause, run
 | All files of one namespace, for a backup and a restore | 2 GiB |
 | Archives for one version | 64 |
 | Trusted keys for one namespace | 16 |
-| Validity of a signed file address | 15 minutes |
+| Validity of a signed file address | 300 seconds, and 60 more seconds for the difference between the clocks of two servers |
 | Pulumi plugin downloads at the same time, for the server | 8, set by `--max-plugin-spools` (`DUSTPAN_MAX_PLUGIN_SPOOLS`). A download over the limit gets 503 with `Retry-After` |
 | Pulumi plugin downloads at the same time, for one principal | 2, set by `--max-plugin-spools-per-principal` (`DUSTPAN_MAX_PLUGIN_SPOOLS_PER_PRINCIPAL`). A provider download with a signed URL has no principal and counts against the server limit only |
 
@@ -528,10 +540,6 @@ A request has at most one manifest file. To find the cause, run
   or when the files of one namespace are together larger than 2 GiB, because a
   restore refuses the same sizes. The refusal has the code
   `backup.registry-files-too-large`.
-- A signed file address is valid only on the server process that made it, because
-  each server process makes its own signing key at start. Behind one address with
-  several server processes, use one server process for the registry, or set one shared key
-  with the option `WithRegistryURLKey` of the library.
 - The registry does not copy a provider from a public registry. To use a
   provider that you do not build, keep using the public registry.
 - The registry has no route to remove the flag of a damaged provider file. Publish

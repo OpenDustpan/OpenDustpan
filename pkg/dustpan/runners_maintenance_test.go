@@ -48,7 +48,8 @@ func seedRunnerRows(t *testing.T, st *sqlite.Store) runnerRows {
 	now := time.Now().UTC()
 
 	p, err := st.Runners().CreatePool(ctx, runner.Pool{
-		ID: "", Namespace: "acme", Name: "builds", Purpose: runner.PurposeJobs, Lease: runner.DefaultLease,
+		PodCheck: "",
+		ID:       "", Namespace: "acme", Name: "builds", Purpose: runner.PurposeJobs, Lease: runner.DefaultLease,
 		Concurrency: 2, Isolation: []runner.Isolation{runner.IsolationKubernetes},
 		GitCredentials: runner.GitCredentials{Mode: runner.GitCredentialsForge, Helper: ""},
 		CreatedAt:      now, UpdatedAt: now,

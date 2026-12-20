@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 )
@@ -29,6 +30,16 @@ type capabilitiesResponse struct {
 	APIVersion             string               `json:"apiVersion"`
 	InstallationKind       string               `json:"installationKind,omitempty"`
 	StateWriteGates        *stateWriteGatesBody `json:"stateWriteGates,omitempty"`
+	ConsoleSignIn          *consoleSignInBody   `json:"consoleSignIn,omitempty"`
+}
+
+// consoleSignInBody is the effective value of the console sign-in on the
+// wire: whether the installation has one, and the condition that decides it.
+// Without a console sign-in, a change of a setting that reduces security
+// needs no fresh step.
+type consoleSignInBody struct {
+	Configured bool                    `json:"configured"`
+	Condition  consolesignin.Condition `json:"condition"`
 }
 
 // stateWriteGatesBody is the effective value of the state.write gates on the
@@ -59,11 +70,12 @@ func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request, _ identit
 	ctx := r.Context()
 	doc := capabilitiesResponse{
 		APIVersion: apiVersion, InstallationKind: "", StateWriteGates: nil,
-		AuditSinkMaxLagSeconds: 0,
+		AuditSinkMaxLagSeconds: 0, ConsoleSignIn: nil,
 	}
 
 	if h.mayReadCaller(r) {
 		doc.InstallationKind = h.installationKind().String()
+		doc.ConsoleSignIn = &consoleSignInBody{Configured: h.signIn != nil, Condition: h.consoleSignIn}
 
 		if h.auditSinks != nil {
 			doc.AuditSinkMaxLagSeconds = AuditSinkMaxLagSeconds

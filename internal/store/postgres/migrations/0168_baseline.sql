@@ -180,6 +180,41 @@ CREATE TABLE break_glass_reviews (
     CONSTRAINT break_glass_reviews_use_kind_check CHECK ((use_kind = ANY (ARRAY['freeze-break'::text, 'account-session'::text, 'temp-admin'::text])))
 );
 
+CREATE TABLE change_order_units (
+    change_order_id text NOT NULL,
+    revision bigint NOT NULL,
+    unit_id text NOT NULL,
+    tool text NOT NULL,
+    name text NOT NULL,
+    "position" bigint NOT NULL
+);
+
+CREATE TABLE change_orders (
+    id text NOT NULL,
+    namespace_id text NOT NULL,
+    title text NOT NULL,
+    description text NOT NULL,
+    creator_id text NOT NULL,
+    creator_subject text NOT NULL,
+    creator_kind text NOT NULL,
+    state text NOT NULL,
+    version bigint NOT NULL,
+    revision bigint NOT NULL,
+    closed_by_id text DEFAULT ''::text NOT NULL,
+    closed_by_subject text DEFAULT ''::text NOT NULL,
+    closed_by_kind text DEFAULT ''::text NOT NULL,
+    close_reason text DEFAULT ''::text NOT NULL,
+    closed_at_ms bigint,
+    created_at_ms bigint NOT NULL,
+    updated_at_ms bigint NOT NULL,
+    CONSTRAINT change_orders_close_reason_check CHECK (((closed_at_ms IS NULL) OR (length(btrim(close_reason)) > 0))),
+    CONSTRAINT change_orders_description_check CHECK ((octet_length(description) <= 16384)),
+    CONSTRAINT change_orders_revision_check CHECK (((revision >= 1) AND (revision <= 100))),
+    CONSTRAINT change_orders_state_check CHECK ((state = ANY (ARRAY['planning'::text, 'plan-failed'::text, 'in-review'::text, 'approved'::text, 'applying'::text, 'partially-applied'::text, 'applied'::text, 'closed'::text, 'expired'::text]))),
+    CONSTRAINT change_orders_title_check CHECK (((char_length(title) >= 1) AND (char_length(title) <= 200))),
+    CONSTRAINT change_orders_version_check CHECK ((version >= 1))
+);
+
 CREATE TABLE checkpoints (
     update_id text NOT NULL,
     lease_digest bytea NOT NULL,
@@ -333,6 +368,23 @@ CREATE TABLE forge_link_requests (
     used_at_ms bigint NOT NULL,
     CONSTRAINT forge_link_requests_check CHECK (((expires_at_ms > created_at_ms) AND (proved_at_ms >= 0) AND (used_at_ms >= 0))),
     CONSTRAINT forge_link_requests_token_sha256_check CHECK ((length(token_sha256) = 64))
+);
+
+CREATE TABLE gate_break_glass_passes (
+    id text NOT NULL,
+    namespace_id text NOT NULL,
+    holder text NOT NULL,
+    unit_id text NOT NULL,
+    operation_kind text NOT NULL,
+    record_id text NOT NULL,
+    reason text NOT NULL,
+    issued_at_ms bigint NOT NULL,
+    expires_at_ms bigint NOT NULL,
+    used_at_ms bigint DEFAULT 0 NOT NULL,
+    used_record_id text DEFAULT ''::text NOT NULL,
+    CONSTRAINT gate_break_glass_passes_check CHECK (((expires_at_ms - issued_at_ms) = 900000)),
+    CONSTRAINT gate_break_glass_passes_check1 CHECK (((used_at_ms = 0) = (used_record_id = ''::text))),
+    CONSTRAINT gate_break_glass_passes_id_check CHECK ((id ~ '^bgp-[a-z0-9]{20}$'::text))
 );
 
 CREATE TABLE gate_objects (
@@ -737,6 +789,13 @@ CREATE TABLE item_keys (
     CONSTRAINT item_keys_shredded_at_ms_check CHECK ((shredded_at_ms >= 0))
 );
 
+CREATE TABLE job_artifact_sweep_cursor (
+    id integer NOT NULL,
+    after_job_id text NOT NULL,
+    updated_at_ms bigint NOT NULL,
+    CONSTRAINT job_artifact_sweep_cursor_id_check CHECK ((id = 1))
+);
+
 CREATE TABLE job_freezes (
     id text NOT NULL,
     namespace_id text NOT NULL,
@@ -987,7 +1046,6 @@ CREATE TABLE namespaces (
     created_at_ms bigint NOT NULL,
     allow_forced_writes boolean DEFAULT false NOT NULL,
     allow_unlocked_writes boolean DEFAULT false NOT NULL,
-    ip_allowlist text DEFAULT ''::text NOT NULL,
     id text NOT NULL,
     output_sharing_default text DEFAULT 'nobody'::text NOT NULL,
     source_filter text DEFAULT ''::text NOT NULL,
@@ -1057,6 +1115,7 @@ CREATE TABLE notification_subscriptions (
     sink_id text NOT NULL,
     types text NOT NULL,
     objects text NOT NULL,
+    tools text NOT NULL,
     min_severity bigint NOT NULL,
     state text NOT NULL,
     reason text NOT NULL,
@@ -1530,8 +1589,10 @@ CREATE TABLE runner_pools (
     isolation text NOT NULL,
     git_mode text NOT NULL,
     git_helper text NOT NULL,
+    pod_check text DEFAULT 'designed'::text NOT NULL,
     created_at_ms bigint NOT NULL,
     updated_at_ms bigint NOT NULL,
+    CONSTRAINT runner_pools_pod_check_check CHECK ((pod_check = ANY (ARRAY['designed'::text, 'strict'::text]))),
     CONSTRAINT runner_pools_purpose_check CHECK ((purpose = ANY (ARRAY['jobs'::text, 'sweeps'::text])))
 );
 
@@ -1655,7 +1716,7 @@ CREATE TABLE settings (
     value text NOT NULL,
     updated_at_ms bigint NOT NULL,
     CONSTRAINT settings_key_check CHECK (((char_length(key) >= 1) AND (char_length(key) <= 64))),
-    CONSTRAINT settings_value_check CHECK ((CASE WHEN key = 'ipAllowlist.installation' THEN octet_length(value) <= 4096 ELSE octet_length(value) <= 1024 END))
+    CONSTRAINT settings_value_check CHECK ((CASE WHEN (key = ANY (ARRAY['ipAllowlist.installation'::text, 'ipAllowlist.namespace'::text])) THEN octet_length(value) <= 4096 ELSE octet_length(value) <= 1024 END))
 );
 
 CREATE TABLE settings_state (
@@ -2124,6 +2185,12 @@ ALTER TABLE ONLY blob_purges
 ALTER TABLE ONLY break_glass_reviews
     ADD CONSTRAINT break_glass_reviews_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY change_order_units
+    ADD CONSTRAINT change_order_units_pkey PRIMARY KEY (change_order_id, revision, unit_id);
+
+ALTER TABLE ONLY change_orders
+    ADD CONSTRAINT change_orders_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY checkpoints
     ADD CONSTRAINT checkpoints_pkey PRIMARY KEY (stack_id, update_id);
 
@@ -2174,6 +2241,9 @@ ALTER TABLE ONLY forge_account_links
 
 ALTER TABLE ONLY forge_link_requests
     ADD CONSTRAINT forge_link_requests_pkey PRIMARY KEY (token_sha256);
+
+ALTER TABLE ONLY gate_break_glass_passes
+    ADD CONSTRAINT gate_break_glass_passes_pkey PRIMARY KEY (id);
 
 ALTER TABLE ONLY gate_objects
     ADD CONSTRAINT gate_objects_pkey PRIMARY KEY (namespace_id, scope_key, kind, id);
@@ -2261,6 +2331,9 @@ ALTER TABLE ONLY issuer_settings
 
 ALTER TABLE ONLY item_keys
     ADD CONSTRAINT item_keys_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY job_artifact_sweep_cursor
+    ADD CONSTRAINT job_artifact_sweep_cursor_pkey PRIMARY KEY (id);
 
 ALTER TABLE ONLY job_freezes
     ADD CONSTRAINT job_freezes_pkey PRIMARY KEY (id);
@@ -2632,6 +2705,10 @@ CREATE INDEX break_glass_reviews_due ON break_glass_reviews USING btree (state, 
 
 CREATE UNIQUE INDEX break_glass_reviews_use ON break_glass_reviews USING btree (use_kind, use_ref);
 
+CREATE INDEX change_order_units_unit ON change_order_units USING btree (unit_id);
+
+CREATE INDEX change_orders_namespace_state ON change_orders USING btree (namespace_id, state);
+
 CREATE INDEX checkpoint_supersedes_age ON checkpoint_supersedes USING btree (stack_id, superseded_at_ms);
 
 CREATE INDEX collection_members_collection ON collection_members USING btree (namespace, collection_key);
@@ -2882,6 +2959,12 @@ ALTER TABLE ONLY agent_sponsor
 
 ALTER TABLE ONLY agent_sponsor
     ADD CONSTRAINT agent_sponsor_sponsor_id_fkey FOREIGN KEY (sponsor_id) REFERENCES principals(id);
+
+ALTER TABLE ONLY change_order_units
+    ADD CONSTRAINT change_order_units_change_order_id_fkey FOREIGN KEY (change_order_id) REFERENCES change_orders(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY change_orders
+    ADD CONSTRAINT change_orders_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
 
 ALTER TABLE ONLY checkpoints
     ADD CONSTRAINT checkpoints_stack_id_fkey FOREIGN KEY (stack_id) REFERENCES stacks(id) ON DELETE CASCADE;

@@ -33,6 +33,17 @@ type e2eGroup struct {
 	ClosedToIdentityProvider bool   `json:"closedToIdentityProvider"`
 	// Protected is a pointer, so that a missing field is not a false flag.
 	Protected *bool `json:"protected"`
+	// ProtectedBy names one grant that makes the group protected, or is
+	// null.
+	ProtectedBy *e2eProtectionCause `json:"protectedBy"`
+}
+
+// e2eProtectionCause is the cause of the protected flag of a group.
+type e2eProtectionCause struct {
+	GrantID string   `json:"grantID"`
+	Action  string   `json:"action"`
+	Object  string   `json:"object"`
+	ActAs   []string `json:"actAs"`
 }
 
 // TestPrincipalsAndGroups drives every principal and group route of the
@@ -131,6 +142,7 @@ func runPrincipalsOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	checkPrincipalChanges(ctx, t, env, fx)
 	checkPrincipalPaging(ctx, t, env, fx)
 	checkHousekeepingPrincipals(ctx, t, env)
+	checkHousekeepingRefusals(ctx, t, env)
 
 	for _, step := range []principalStep{
 		{http.MethodDelete, members + "/" + alice.ID, "", http.StatusNoContent},
@@ -261,7 +273,7 @@ func checkHousekeepingPrincipals(ctx context.Context, t *testing.T, env *e2e.Env
 
 	server := housekeepingReview{
 		role:   principal.HousekeepingPurpose.InstallationRole,
-		path:   "/api/server/access-review",
+		path:   "/api/dustpan/v1/access-review",
 		object: "@server",
 	}
 	if n, want := checkHousekeepingGrants(ctx, t, env, server), server.holders(); n != want {
@@ -274,7 +286,7 @@ func checkHousekeepingPrincipals(ctx context.Context, t *testing.T, env *e2e.Env
 
 	ns := housekeepingReview{
 		role:   principal.HousekeepingPurpose.NamespaceRole,
-		path:   "/api/server/namespaces/" + housekeepingNamespace + "/access-review",
+		path:   "/api/dustpan/v1/namespaces/" + housekeepingNamespace + "/access-review",
 		object: housekeepingNamespace,
 	}
 	if n, want := checkHousekeepingGrants(ctx, t, env, ns), ns.holders(); n != want {
@@ -620,10 +632,6 @@ var freshAuthRules = []freshAuthRule{
 	{
 		regexp.MustCompile(`^/api/dustpan/v1/git-host-apps/[^/]+/confirm-rotation$`),
 		[]string{http.MethodPost},
-	},
-	{
-		regexp.MustCompile(`^/api/server/namespaces/[^/]+/ip-allowlist$`),
-		[]string{http.MethodPut, http.MethodDelete},
 	},
 	{
 		// An approval default and an approval rule of a namespace, of a

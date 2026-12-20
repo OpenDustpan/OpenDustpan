@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +41,7 @@ func bundleCases() []suiteCase {
 		{"DeleteBundleVersionRefusesTheActiveVersion", testDeleteActive},
 		{"DeleteBundleVersionOfAnUnknownVersionIsNotFound", testDeleteUnknownVersion},
 		{"DeleteBundleVersionRefusesAStaleFence", testDeleteVersionStaleFence},
+		{"BundleEntriesNameEachVersionThatAWriteMadeRetiredOrDeleted", testBundleEntriesNameVersions},
 	}
 }
 
@@ -603,4 +605,122 @@ func testDeleteVersionStaleFence(t *testing.T, h Harness) {
 	if got := mustGetBundle(t, h); len(got.Versions) != versionsAfterRotate {
 		t.Errorf("versions = %d, want 2", len(got.Versions))
 	}
+}
+
+// changeOf returns the change of key in e, and false when e has none.
+func changeOf(e *audit.Entry, key string) (audit.Change, bool) {
+	for _, c := range e.Changes {
+		if c.Key == key {
+			return c, true
+		}
+	}
+
+	return audit.Change{Key: "", Old: nil, New: "", Layer: "", TakesEffect: ""}, false
+}
+
+// oldOf returns the old value of c, or "" when it has none.
+func oldOf(c audit.Change) string {
+	if c.Old == nil {
+		return ""
+	}
+
+	return *c.Old
+}
+
+// versionChanges is the version changes that a bundle entry must hold. An
+// empty value means no such change.
+type versionChanges struct {
+	made, deleted, activeOld, activeNew, retired string
+}
+
+// checkVersionChanges checks the version changes of the bundle entry e: the
+// version that the write made or deleted, the change of the active version,
+// and the retired versions.
+func checkVersionChanges(t *testing.T, e *audit.Entry, want versionChanges) {
+	t.Helper()
+
+	v, ok := changeOf(e, "version")
+	if !ok || v.New != want.made || oldOf(v) != want.deleted {
+		t.Errorf("%s entry version change = %+v (%t), want %+v", e.Action, v, ok, want)
+	}
+
+	a, ok := changeOf(e, "active")
+	if ok != (want.activeNew != "") || (ok && (a.New != want.activeNew || oldOf(a) != want.activeOld)) {
+		t.Errorf("%s entry active change = %+v (%t), want %+v", e.Action, a, ok, want)
+	}
+
+	r, ok := changeOf(e, "retired")
+	if ok != (want.retired != "") || (ok && (oldOf(r) != want.retired || r.New != "")) {
+		t.Errorf("%s entry retired change = %+v (%t), want %+v", e.Action, r, ok, want)
+	}
+}
+
+// testBundleEntriesNameVersions saves 6 bundles, rotates, and deletes a
+// retired version. The bundle history can be built again from the audit log:
+// each entry names the version that it made or deleted, the change of the
+// active version, and each version that a write retired.
+func testBundleEntriesNameVersions(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := h.Namespace(t, nsAcme)
+
+	for range trustrule.MaxBundleVersions + 1 {
+		_, err := h.Bundles.SaveBundle(t.Context(), nsAcme, saveFields(testCA(t)), fence, bundleEntry(nsAcme, "save"))
+		if err != nil {
+			t.Fatalf("save: %v", err)
+		}
+	}
+
+	b := mustGetBundle(t, h)
+
+	_, err := h.Bundles.RotateBundle(t.Context(), nsAcme, rotateFields(testCA(t), 0, b.Revision), fence,
+		bundleEntry(nsAcme, "rotate"))
+	if err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+
+	const deleted = 4
+
+	err = h.Bundles.DeleteBundleVersion(t.Context(), nsAcme, deleted, fence, bundleEntry(nsAcme, "delete"))
+	if err != nil {
+		t.Fatalf("delete version %d: %v", deleted, err)
+	}
+
+	entries := bundleEntries(t, h)
+
+	const writes = trustrule.MaxBundleVersions + 3 // the saves, the rotate and the delete
+
+	if len(entries) != writes {
+		t.Fatalf("bundle entries = %d, want %d", len(entries), writes)
+	}
+
+	// The first save makes the bundle with version 1 active.
+	checkVersionChanges(
+		t,
+		&entries[0],
+		versionChanges{made: "1", deleted: "", activeOld: "", activeNew: "1", retired: ""},
+	)
+
+	// Saves 2 to 5 keep version 1 active and retire nothing.
+	for i := 1; i < trustrule.MaxBundleVersions; i++ {
+		checkVersionChanges(t, &entries[i], versionChanges{
+			made: strconv.Itoa(i + 1), deleted: "", activeOld: "", activeNew: "", retired: "",
+		})
+	}
+
+	// Save 6 retires version 2, the oldest version that is not active.
+	checkVersionChanges(t, &entries[trustrule.MaxBundleVersions], versionChanges{
+		made: "6", deleted: "", activeOld: "", activeNew: "", retired: "2",
+	})
+
+	// The rotate makes version 7 active. Version 1 is no longer active, so it
+	// is now the oldest version that the rotate can retire.
+	checkVersionChanges(t, &entries[trustrule.MaxBundleVersions+1], versionChanges{
+		made: "7", deleted: "", activeOld: "1", activeNew: "7", retired: "1",
+	})
+
+	// The delete names the deleted version.
+	checkVersionChanges(t, &entries[writes-1], versionChanges{
+		made: "", deleted: strconv.Itoa(deleted), activeOld: "", activeNew: "", retired: "",
+	})
 }

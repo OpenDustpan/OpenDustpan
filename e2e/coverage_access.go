@@ -33,7 +33,7 @@ func delegationAllowEntries() []AllowEntry {
 		{http.MethodGet, grants},
 		{http.MethodPost, grants},
 		{http.MethodDelete, grants + "/{id}"},
-		{http.MethodGet, root + "/access-review"},
+		{http.MethodGet, "/api/dustpan/v1/principals/{principal}/access-review"},
 	}
 
 	out := make([]AllowEntry, 0, len(routes))
@@ -113,6 +113,8 @@ func accessAllowEntries() []AllowEntry {
 		"/api/server/namespaces/{namespace}/grants",
 		"/api/server/namespaces/{namespace}/collections/{collection}/grants",
 		"/api/server/namespaces/{namespace}/unit-grants",
+		"/api/server/namespaces/{namespace}/profiles/{profile}/grants",
+		"/api/server/namespaces/{namespace}/profile-folders/{folder}/grants",
 	}
 
 	roleRoutes := []struct{ method, path string }{
@@ -140,6 +142,30 @@ func accessAllowEntries() []AllowEntry {
 	for _, r := range routes {
 		out = append(out, AllowEntry{
 			Method: r.method, Path: r.path, CoveringTest: accessCoveringTest, Reason: reason,
+		})
+	}
+
+	return out
+}
+
+// tokenListAllowEntries returns the routes of the own IP allowlist of an
+// access token. The token step of TestIPAllowlists drives each one through
+// the real binary, and runs the Pulumi CLI and OpenTofu with the token.
+func tokenListAllowEntries() []AllowEntry {
+	reason := "Operator and console route: no CLI manages the IP allowlist of an access token. " +
+		"The harness step calls it through the real binary and runs the CLIs with the token."
+
+	routes := []struct{ method, path string }{
+		{http.MethodPut, "/api/dustpan/v1/me/tokens/{id}/ip-allowlist"},
+		{http.MethodDelete, "/api/dustpan/v1/me/tokens/{id}/ip-allowlist"},
+		{http.MethodPut, "/api/server/service-tokens/{id}/ip-allowlist"},
+		{http.MethodDelete, "/api/server/service-tokens/{id}/ip-allowlist"},
+	}
+
+	out := make([]AllowEntry, 0, len(routes))
+	for _, r := range routes {
+		out = append(out, AllowEntry{
+			Method: r.method, Path: r.path, CoveringTest: ipAllowlistsTest, Reason: reason,
 		})
 	}
 
@@ -221,10 +247,10 @@ func reviewAllowEntries() []AllowEntry {
 		"The harness step calls it through the real binary and checks the answer."
 
 	paths := []string{
-		"/api/server/access-review",
-		"/api/server/namespaces/{namespace}/access-review",
-		"/api/server/namespaces/{namespace}/collections/{collection}/access-review",
-		"/api/server/namespaces/{namespace}/unit-access-review",
+		"/api/dustpan/v1/access-review",
+		"/api/dustpan/v1/namespaces/{namespace}/access-review",
+		"/api/dustpan/v1/namespaces/{namespace}/collections/{collection}/access-review",
+		"/api/dustpan/v1/namespaces/{namespace}/unit-access-review",
 		"/api/dustpan/v1/me/access",
 		"/api/dustpan/v1/me/access/objects",
 		"/api/dustpan/v1/me/grants",

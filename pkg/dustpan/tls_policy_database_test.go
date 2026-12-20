@@ -96,3 +96,51 @@ func TestOpenStoreRefusesAFallbackTransport(t *testing.T) {
 		t.Fatalf("verify-full: %v", err)
 	}
 }
+
+// TestOpenStoreRefusesAnInsecureTransport proves that the SDK opener refuses
+// each mode below verify-full before it connects, as if the command checks
+// failed, and that WithStoreInsecureTransport lets the open go on to the
+// connection. Remove the check and the error is a connection error.
+func TestOpenStoreRefusesAnInsecureTransport(t *testing.T) {
+	t.Parallel()
+
+	for _, dsn := range []string{
+		"postgres://127.0.0.1:1/app?sslmode=disable&connect_timeout=1",
+		"postgres://127.0.0.1:1/app?sslmode=require&connect_timeout=1",
+		"postgres://127.0.0.1:1/app?sslmode=verify-ca&connect_timeout=1",
+		"postgres:///app?host=" + t.TempDir() + "&connect_timeout=1",
+	} {
+		err := openRefused(t, dsn)
+		if !errors.Is(err, dustpan.ErrStoreTransportNotVerified) ||
+			!strings.Contains(err.Error(), "sslmode=verify-full") {
+			t.Fatalf("%s: err = %v, want ErrStoreTransportNotVerified with the fix", dsn, err)
+		}
+
+		err = openRefused(t, dsn, dustpan.WithStoreInsecureTransport())
+		if errors.Is(err, dustpan.ErrStoreTransportNotVerified) || errors.Is(err, dustpan.ErrStoreTransportFallback) {
+			t.Fatalf("%s: with the option, err = %v, want a connection error", dsn, err)
+		}
+	}
+
+	err := openRefused(t, "postgres://127.0.0.1:1/app?sslmode=prefer", dustpan.WithStoreInsecureTransport())
+	if !errors.Is(err, dustpan.ErrStoreTransportFallback) {
+		t.Fatalf("prefer with the option: err = %v, want ErrStoreTransportFallback", err)
+	}
+}
+
+// openRefused opens dsn with opts, fails the test when the store opens, and
+// answers the error of the open.
+func openRefused(t *testing.T, dsn string, opts ...dustpan.StoreOption) error {
+	t.Helper()
+
+	st, err := dustpan.OpenStore(t.Context(), dsn, opts...)
+	if err == nil {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+
+		t.Fatalf("%s: the store opened", dsn)
+	}
+
+	return err
+}

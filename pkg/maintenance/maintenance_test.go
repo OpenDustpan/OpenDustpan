@@ -256,6 +256,12 @@ func (*fakeUpdates) StartUpdate(
 	return u, nil
 }
 
+func (f *fakeUpdates) SaveUpdateWithEntry(
+	ctx context.Context, u stack.Update, fence namespace.Fence, _ audit.Entry,
+) error {
+	return f.SaveUpdate(ctx, u, fence)
+}
+
 func (f *fakeUpdates) SaveUpdate(_ context.Context, u stack.Update, _ namespace.Fence) error {
 	stored, ok := f.updates[u.ID]
 	if !ok {
@@ -500,6 +506,12 @@ func (fakeStates) FinalizeStateVersionExpecting(
 	return nil
 }
 
+func (fakeStates) FinalizeRestore(
+	context.Context, workspace.StateVersion, namespace.Fence, *workspace.StateVersionID, audit.Entry,
+) error {
+	return nil
+}
+
 func (fakeStates) FinalizeStateVersionForClaim(
 	context.Context, workspace.StateVersion, namespace.Fence, workspace.ClaimFinalize,
 ) error {
@@ -653,6 +665,7 @@ func newFixtureWith(
 	}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace:    nil,
 		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),
@@ -827,6 +840,7 @@ func TestNewServiceRequiresDependencies(t *testing.T) {
 	}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace:    nil,
 		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),

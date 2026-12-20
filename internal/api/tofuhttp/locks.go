@@ -164,7 +164,9 @@ func (h *Handler) lockWorkspace(w http.ResponseWriter, r *http.Request, c call) 
 	// state version after the apply would leave resources that no stored state
 	// records. The workspace must exist first, because the gates read its
 	// facts.
-	if !h.guardStateWrite(ctx, w, c, stateCheck{action: identity.ActionUnitWrite, op: gate.OperationLock}) {
+	if !h.guardStateWrite(ctx, w, c, stateCheck{
+		action: identity.ActionUnitWrite, op: gate.OperationLock, state: nil, stateErr: nil,
+	}) {
 		return
 	}
 

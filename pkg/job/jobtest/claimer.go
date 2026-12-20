@@ -856,7 +856,9 @@ func testReleaseRefusalBound(t *testing.T, h Harness) {
 
 	f := setUp(t, h)
 
-	for i, reason := range []job.ReleaseReason{job.ReleaseStepUserRefused, job.ReleaseLauncherExit} {
+	for i, reason := range []job.ReleaseReason{
+		job.ReleaseStepUserRefused, job.ReleaseLauncherExit, job.ReleaseOperationPodRefused,
+	} {
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationPlan, steps: nil})
 
 		refuseBelowBound(t, h, &j, reason)

@@ -65,7 +65,8 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 // audit entry with the outcome denied. The retract writes an audit entry with
 // each moved tag, and sends the notification profile.revision-retracted.
 func (s *Service) Retract(ctx context.Context, a *Actor, t Target, number, replacement int) (Profile, Revision, error) {
-	if err := s.require(ctx, a, t.Namespace, identity.ActionProfileManage); err != nil {
+	p, err := s.findAuthorized(ctx, a, t, identity.ActionProfileManage)
+	if err != nil {
 		return Profile{}, Revision{}, err
 	}
 
@@ -74,13 +75,8 @@ func (s *Service) Retract(ctx context.Context, a *Actor, t Target, number, repla
 		return Profile{}, Revision{}, fmt.Errorf("%w: a retract needs a reason", ErrInvalid)
 	}
 
-	if err := audit.ValidateReason(reason); err != nil {
-		return Profile{}, Revision{}, fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
-	if err != nil {
-		return Profile{}, Revision{}, fmt.Errorf("get profile %s: %w", t.Ref, err)
+	if reasonErr := audit.ValidateReason(reason); reasonErr != nil {
+		return Profile{}, Revision{}, fmt.Errorf("%w: %w", ErrInvalid, reasonErr)
 	}
 
 	r, err := s.retractable(ctx, p, number)

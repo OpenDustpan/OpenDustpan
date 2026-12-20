@@ -7,6 +7,7 @@ import "slices"
 const (
 	portColIPAllowlist   = "ip_allowlist"
 	portColName          = "name"
+	portColDescription   = "description"
 	portColIssuer        = "issuer"
 	portColNameKey       = "name_key"
 	portColCreatedAtMs   = "created_at_ms"
@@ -89,7 +90,6 @@ func portableSpec() []PortableTable {
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: "allow_forced_writes", Kind: KindBool},
 				{Name: "allow_unlocked_writes", Kind: KindBool},
-				{Name: portColIPAllowlist, Kind: KindText},
 				{Name: "id", Kind: KindText},
 				{Name: portColOutputSharingDefault, Kind: KindText},
 				{Name: portColSourceFilter, Kind: KindText},
@@ -846,6 +846,7 @@ func portableSpec() []PortableTable {
 		portableMFATables(),
 		portableSavedViewTables(),
 		portableDriftTables(),
+		portableChangeOrderTables(),
 		portableUnitSettingsTables(),
 		portableGitHostTables(),
 		portableRegistryTables(),

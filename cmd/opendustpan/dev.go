@@ -28,6 +28,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
@@ -71,19 +72,21 @@ type devFlags struct {
 	noJournaling             bool
 }
 
-// register registers the flags of dev. The flags read no variable.
-func (f *devFlags) register(fs *flag.FlagSet) {
+// register registers the flags of dev. The flags read no variable, so the
+// bool flags return no error today. The errors stay so that a variable that a
+// dev flag gets later is checked too.
+func (f *devFlags) register(fs *flag.FlagSet) error {
 	cli.DevByFlag("data-dir").String(fs, &f.dataDir)
-	cli.DevByFlag("demo").Bool(fs, &f.demo)
-	cli.DevByFlag("ephemeral").Bool(fs, &f.ephemeral)
+	demoErr := cli.DevByFlag("demo").Bool(fs, &f.demo)
+	ephemeralErr := cli.DevByFlag("ephemeral").Bool(fs, &f.ephemeral)
 	cli.DevByFlag("listen").String(fs, &f.listen)
-	cli.DevByFlag("tls").Bool(fs, &f.tls)
+	tlsErr := cli.DevByFlag("tls").Bool(fs, &f.tls)
 	cli.DevByFlag("hostname").List(fs, &f.hostnames)
 	cli.DevByFlag("admin-token-file").String(fs, &f.adminTokenFile)
 	cli.DevByFlag("console-dir").String(fs, &f.consoleDir)
 	cli.DevByFlag("log-level").String(fs, &f.logLevel)
 	cli.DevByFlag("log-format").String(fs, &f.logFormat)
-	cli.DevByFlag("disable-pulumi-journaling").Bool(fs, &f.noJournaling)
+	journalErr := cli.DevByFlag("disable-pulumi-journaling").Bool(fs, &f.noJournaling)
 	cli.DevByFlag("max-checkpoint-bytes").Int64(fs, &f.maxCheckpoint)
 	cli.DevByFlag("max-secret-batch-bytes").Int64(fs, &f.maxSecretBatch)
 	cli.DevByFlag("max-state-bytes").Int64(fs, &f.maxState)
@@ -91,6 +94,8 @@ func (f *devFlags) register(fs *flag.FlagSet) {
 	cli.DevByFlag("max-plugin-spools").Int64(fs, &f.pluginSpools)
 	cli.DevByFlag("max-plugin-spools-per-principal").Int64(fs, &f.pluginSpoolsPerPrincipal)
 	cli.DevByFlag("blob-cache-bytes").Int64(fs, &f.blobCache)
+
+	return errors.Join(demoErr, ephemeralErr, tlsErr, journalErr)
 }
 
 // check refuses settings that are wrong together or out of range.
@@ -173,7 +178,10 @@ func devWithProcess(ctx context.Context, args []string, stderr io.Writer, proc d
 	fs := flag.NewFlagSet("dev", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	setDevUsage(fs, stderr)
-	f.register(fs)
+
+	if err := f.register(fs); err != nil {
+		return fmt.Errorf("read settings: %w", err)
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -960,6 +968,9 @@ func (r *devRun) serveFlags(serverURL string, cert devCert, instanceID string) (
 	f.maxSecretBatchBytes = r.flags.maxSecretBatch
 	f.maxStateBytes = r.flags.maxState
 	f.blobCacheBytes = r.flags.blobCache
+	// dev takes no flag for the hash budget: it uses the default of serve.
+	f.passwordHashBudgetKiB = localuser.DefaultHashMemoryBudgetKiB
+	f.passwordHashBudget = localuser.DefaultHashMemoryBudgetKiB
 	f.maxBodyBytesInFlight = r.flags.maxBodyFlight
 	f.maxPluginSpools = r.flags.pluginSpools
 	f.maxPluginSpoolsPerPrincipal = r.flags.pluginSpoolsPerPrincipal

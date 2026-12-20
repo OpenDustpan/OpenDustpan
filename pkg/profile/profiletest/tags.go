@@ -1,6 +1,7 @@
 package profiletest
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -27,6 +28,7 @@ func tagCases() []struct {
 		{"a profile holds at most the limit of tags besides latest", testTagLimit},
 		{"a stale fence or a bad audit entry refuses a tag move", testTagFenced},
 		{"a tag move appends its audit entry", testTagAudited},
+		{"a stored tag name that is not valid fails the read", testTagStoredNameInvalid},
 	}
 }
 
@@ -277,5 +279,29 @@ func testTagAudited(t *testing.T, s Store) {
 
 	if len(l.Entries) == 0 || l.Entries[0].Reason != "tag stable" {
 		t.Errorf("newest audit entry = %+v, want the entry of the tag move", l.Entries)
+	}
+}
+
+// testTagStoredNameInvalid renames a stored tag to a name that the service
+// refuses, as a hostile restored row can. The read of the tags fails closed
+// with ErrInvalid and answers no tag.
+func testTagStoredNameInvalid(t *testing.T, s Store) {
+	t.Helper()
+
+	if s.RenameTag == nil {
+		t.Skip("the store has no raw write of a tag")
+	}
+
+	for i, bad := range []string{"1st", "Stable", "a b", "a/b"} {
+		ns := newNamespace(t, s, fmt.Sprintf("acme%d", i))
+		p := threeRevisions(t, s, ns)
+		setTag(t, s, ns, tagMove(ns.Name, p, "stable", 0, 1))
+
+		s.RenameTag(t, p.ID, "stable", bad)
+
+		got, err := s.Profiles.Tags(t.Context(), ns.Name, p.ID)
+		if !errors.Is(err, profile.ErrInvalid) || got != nil {
+			t.Errorf("Tags with the stored tag %q = %v, %v, want no tag and %v", bad, got, err, profile.ErrInvalid)
+		}
 	}
 }

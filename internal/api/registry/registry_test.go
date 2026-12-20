@@ -31,8 +31,10 @@ import (
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/pagetoken"
 	"opendustpan.org/opendustpan/internal/registry/pgpfixture"
+	"opendustpan.org/opendustpan/internal/registry/pluginurl"
 	"opendustpan.org/opendustpan/internal/registry/releasecheck"
 	"opendustpan.org/opendustpan/internal/registry/service"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
@@ -226,6 +228,21 @@ func newFixtureWithAuthorizers(
 ) fixture {
 	t.Helper()
 
+	ring := sessionkeytest.NewRingHarness(t)
+
+	signer, err := pluginurl.NewSigner(ring.Ring.PurposeKeys(), time.Now)
+	if err != nil {
+		t.Fatalf("plugin URL signer: %v", err)
+	}
+
+	return newFixtureWithSigner(t, signer, fixtureAuthorizers(override, handlerAuthz, deny))
+}
+
+// newFixtureWithSigner builds the fixture with the plugin URL signer, which
+// may be nil, and the authorizers authz.
+func newFixtureWithSigner(t *testing.T, signer *pluginurl.Signer, authz fixtureAuthz) fixture {
+	t.Helper()
+
 	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -262,8 +279,6 @@ func newFixtureWithAuthorizers(
 
 	keys := &failingKeys{KeyStore: store.RegistryKeys(), fail: atomic.Bool{}}
 
-	authz := fixtureAuthorizers(override, handlerAuthz, deny)
-
 	svc, err := service.New(service.Config{
 		Store:                 registryStore,
 		Keys:                  keys,
@@ -284,6 +299,7 @@ func newFixtureWithAuthorizers(
 		MaxPluginSpools:       0,
 		// One principal holds every slot in the spool tests of this package.
 		MaxPluginSpoolsPerPrincipal: service.DefaultMaxPluginSpools,
+		PluginURLs:                  signer,
 	})
 	if err != nil {
 		t.Fatalf("registry service: %v", err)
@@ -298,7 +314,8 @@ func newFixtureWithAuthorizers(
 	}
 
 	handler, err := apiregistry.NewHandler(apiregistry.Config{
-		Service: svc, Authenticator: testAuthn{}, Authorizer: authz.handler, Audit: store,
+		AddressGate: nil,
+		Service:     svc, Authenticator: testAuthn{}, Authorizer: authz.handler, Audit: store,
 		Namespaces: namespaces, OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil, Idempotency: idem,
 		Logger: slog.New(slog.DiscardHandler),
 	})
@@ -1216,13 +1233,36 @@ func routeTarget(rt apiregistry.Route) string {
 	).Replace(rt.Path)
 }
 
+// signedDownloadPattern is the pattern of the signed plugin download.
+const signedDownloadPattern = "GET /api/dustpan/v1/plugin-downloads/{token}/{file}"
+
+// isSignedDownload reports whether rt is the signed plugin download, the one
+// public route: the token of the path is its authorization, and the service
+// authorizes the principal that asked for the URL again. It fails t when that
+// route is not public or declares an action.
+func isSignedDownload(t *testing.T, rt apiregistry.Route) bool {
+	t.Helper()
+
+	if rt.Method+" "+rt.Path != signedDownloadPattern {
+		return false
+	}
+
+	if rt.Scope != route.ScopePublic || len(rt.Actions) != 0 || rt.Resolve != nil {
+		t.Fatalf("route %q must be public with no actions", rt.Path)
+	}
+
+	return true
+}
+
 func TestRoutesDeclareActions(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
 	byPattern := map[string]apiregistry.Route{}
 
-	for _, rt := range f.handler.Routes() {
+	routes := slices.DeleteFunc(f.handler.Routes(), func(rt apiregistry.Route) bool { return isSignedDownload(t, rt) })
+
+	for _, rt := range routes {
 		pattern := rt.Method + " " + rt.Path
 		if _, dup := byPattern[pattern]; dup {
 			t.Fatalf("duplicate route %q", pattern)
@@ -1248,7 +1288,12 @@ func TestRoutesDeclareActions(t *testing.T) {
 		}
 	}
 
-	for _, pattern := range f.handler.RegisteredPatterns() {
+	served := slices.DeleteFunc(
+		f.handler.RegisteredPatterns(),
+		func(p string) bool { return p == signedDownloadPattern },
+	)
+
+	for _, pattern := range served {
 		if _, ok := byPattern[pattern]; !ok {
 			t.Fatalf("served route %q has no declared action", pattern)
 		}
@@ -1316,7 +1361,8 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 	t.Parallel()
 
 	_, err := apiregistry.NewHandler(apiregistry.Config{
-		Service: nil, Authenticator: nil, Authorizer: nil, Audit: nil, Namespaces: nil,
+		AddressGate: nil,
+		Service:     nil, Authenticator: nil, Authorizer: nil, Audit: nil, Namespaces: nil,
 		OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil, Idempotency: nil, Logger: nil,
 	})
 	if err == nil {

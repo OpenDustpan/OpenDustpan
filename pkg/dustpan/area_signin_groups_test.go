@@ -197,7 +197,7 @@ func seedClaimGroups(t *testing.T, st *sqlite.Store) map[string]string {
 		}
 
 		mapping := principal.GroupMapping{
-			CreatedAt: at, Source: principal.MembershipSourceClaim, SourceID: "tls-ldap", ClaimValue: name,
+			CreatedAt: at, Source: principal.MembershipSourceLDAP, SourceID: "tls-ldap", ClaimValue: name,
 			GroupID: g.ID, CreatedBy: "admin",
 		}
 

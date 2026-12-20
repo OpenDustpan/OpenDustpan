@@ -672,3 +672,174 @@ func checkNamespaceReplay(t *testing.T, s RevocationStore, name namespace.Name, 
 		t.Fatal("namespace replay differs from the server notice")
 	}
 }
+
+// testBreakGlassDeleteInMaintenance proves that both deletes with notice of a
+// break-glass account are refused in maintenance mode with
+// maintenance.ErrInMaintenance: no delete, no audit entry and no notice is
+// stored. The disable stays the way to remove a break-glass account there.
+func testBreakGlassDeleteInMaintenance(t *testing.T, s RevocationStore) {
+	t.Helper()
+
+	const ns = namespace.Name("maintenance-delete")
+
+	revBreakGlass(t, s, "prn-bg1")
+	revBreakGlass(t, s, "prn-bg2")
+	revNamespaceNamed(t, s, ns)
+	revBreakGlassIn(t, s, "prn-ns1", ns)
+	revBreakGlassIn(t, s, "prn-ns2", ns)
+
+	port, ok := any(s).(principal.BreakGlassNoticeStore)
+	if !ok {
+		t.Fatal("the store must support break-glass notices")
+	}
+
+	revEnter(t, s)
+
+	server, inNs := revAuditTotal(t, s), revAuditTotalIn(t, s, ns)
+	notices := len(disableRows(t, s, notify.ServerScope()))
+	at := revAt(10)
+
+	const actor = principal.NoticeActorBootstrap
+
+	n, err := principal.BreakGlassDeleteNotice("prn-bg1", actor, actor, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = port.DeleteBreakGlassWithNotice(t.Context(), "prn-bg1", ServerChange(at, principal.Ref("prn-bg1")), n)
+	if !errors.Is(err, maintenance.ErrInMaintenance) {
+		t.Fatalf("delete of a break-glass account in maintenance mode: err = %v, want ErrInMaintenance", err)
+	}
+
+	n, err = principal.BreakGlassDeleteNotice("prn-ns1", actor, actor, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fence := namespace.Fence{Namespace: ns, FailoverVersion: 1}
+
+	nsEntry := ServerChange(at, principal.Ref("prn-ns1"))
+	nsEntry.Namespace = ns
+
+	err = port.DeleteNamespaceBreakGlassWithNotice(t.Context(), "prn-ns1", fence, nsEntry, n)
+	if !errors.Is(err, maintenance.ErrInMaintenance) {
+		t.Fatalf("delete of a namespace break-glass account in maintenance mode: err = %v, want ErrInMaintenance", err)
+	}
+
+	if revAuditTotal(t, s) != server || revAuditTotalIn(t, s, ns) != inNs ||
+		len(disableRows(t, s, notify.ServerScope())) != notices {
+		t.Fatal("a refused delete in maintenance mode stored an audit entry or a notice")
+	}
+
+	if got := countEnabledBreakGlass(t, s, "prn-bg1", "prn-bg2", "prn-ns1", "prn-ns2"); got != 4 {
+		t.Fatalf("enabled break-glass accounts after the refused deletes = %d, want 4", got)
+	}
+}
+
+type namespaceReplayStore interface {
+	RevocationStore
+	StagedAreaStore
+	RenameNamespace(t *testing.T, oldName, newName string)
+	HideReplayNamespace(t *testing.T, area backup.StagingArea)
+	DisableNoticeCount(t *testing.T) int
+}
+
+const replayTarget = "prn-replay-owner"
+
+type namespaceReplay struct {
+	store  namespaceReplayStore
+	staged StagedArea
+	owner  notify.Scope
+	other  notify.Scope
+}
+
+func stageNamespaceReplay(t *testing.T, s RevocationStore) namespaceReplay {
+	t.Helper()
+	r, ok := s.(namespaceReplayStore)
+	if !ok {
+		t.Fatal("missing namespace replay fixture")
+	}
+	revNamespaceNamed(t, s, "team")
+	owner, err := s.GetNamespace(t.Context(), "team")
+	if err != nil {
+		t.Fatal("read the original namespace")
+	}
+	revBreakGlassIn(t, s, replayTarget, "team")
+	revBreakGlassIn(t, s, "prn-replay-peer", "team")
+	r.RenameNamespace(t, "team", "renamed")
+	revNamespaceNamed(t, s, "team")
+	replacement, err := s.GetNamespace(t.Context(), "team")
+	if err != nil || replacement.ID == owner.ID {
+		t.Fatal("reuse the former name with a different ID")
+	}
+	x := StageRestoreArea(t, r)
+	if err = disableForReplay(t, s, replayTarget, revAt(10)); err != nil {
+		t.Fatal("disable the namespace account")
+	}
+	return namespaceReplay{
+		store: r, staged: x, owner: notify.NewNamespaceScope(owner.ID, "renamed"),
+		other: notify.NewNamespaceScope(replacement.ID, "team"),
+	}
+}
+
+func testReplayNamespaceReuse(t *testing.T, s RevocationStore) {
+	t.Helper()
+	f := stageNamespaceReplay(t, s)
+	x := f.staged
+	if _, err := f.store.ApplyRestoreArea(t.Context(), x.Swap, x.Area, backup.PlainSwap(false)); err != nil {
+		t.Fatal("restore the renamed namespace")
+	}
+	revPrincipalDisabled(t, s, replayTarget)
+	rows := disableRows(t, s, notify.ServerScope())
+	if len(rows) != 1 || rows[0].Attributes["namespace.id"] != f.owner.ID().String() ||
+		rows[0].Attributes["restore.id"] != string(x.ID) || rows[0].Attributes["principal.id"] != replayTarget {
+		t.Fatal("wrong replay owner, restore or account")
+	}
+	checkNamespaceReplay(t, s, f.owner.Name(), rows[0])
+	if len(disableRows(t, s, f.other)) != 0 || f.store.DisableNoticeCount(t) != 2 {
+		t.Fatal("the replacement namespace received a replay")
+	}
+}
+
+func testReplayMissingNamespace(t *testing.T, s RevocationStore) {
+	t.Helper()
+	f := stageNamespaceReplay(t, s)
+	x := f.staged
+	server := notify.ServerScope()
+	before, copyBefore := disableRows(t, s, server), disableRows(t, s, f.owner)
+	if len(before) != 1 || len(copyBefore) != 1 {
+		t.Fatal("want both live notices")
+	}
+	target := replayPrincipal(t, s, replayTarget)
+	peer := replayPrincipal(t, s, "prn-replay-peer")
+	f.store.HideReplayNamespace(t, x.Area)
+	_, err := f.store.ApplyRestoreArea(t.Context(), x.Swap, x.Area, backup.PlainSwap(false))
+	if !errors.Is(err, principal.ErrBreakGlassNoticeFailed) || !errors.Is(err, namespace.ErrNotFound) ||
+		errors.Is(err, notify.ErrInvalid) {
+		t.Fatal("want a missing namespace at replay")
+	}
+	if target != replayPrincipal(t, s, replayTarget) || peer != replayPrincipal(t, s, "prn-replay-peer") ||
+		f.store.DisableNoticeCount(t) != 2 {
+		t.Fatal("failed replay changed a live account or the notice count")
+	}
+	checkLiveCopies(t, f, before[0], copyBefore[0])
+}
+
+func checkLiveCopies(t *testing.T, f namespaceReplay, server, owner notify.Notification) {
+	t.Helper()
+	after, copyAfter := disableRows(t, f.store, server.Scope), disableRows(t, f.store, owner.Scope)
+	if len(after) != 1 || after[0].ID != server.ID || len(copyAfter) != 1 || copyAfter[0].ID != owner.ID ||
+		!maps.Equal(after[0].Attributes, server.Attributes) || !maps.Equal(copyAfter[0].Attributes, owner.Attributes) ||
+		len(disableRows(t, f.store, f.other)) != 0 || len(revReplayEntries(t, f.store)) != 0 {
+		t.Fatal("failed replay changed the live outbox or audit")
+	}
+}
+
+func replayPrincipal(t *testing.T, s RevocationStore, id string) principal.Principal {
+	t.Helper()
+	p, err := s.GetPrincipal(t.Context(), id)
+	if err != nil {
+		t.Fatal("read the live account")
+	}
+	return p
+}

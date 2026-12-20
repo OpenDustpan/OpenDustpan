@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -134,17 +135,17 @@ func (f *fixture) serviceWith(t *testing.T, reach access.ReachConfig) *localuser
 	t.Helper()
 
 	svc, err := localusersvc.New(localusersvc.Config{
-		Log:         nil,
-		Store:       f.store,
-		Principals:  f.principals,
-		NoPublicURL: false,
-		Hasher:      f.hasher,
-		Blocklist:   blocklist.Embedded(),
-		Audit:       f.store,
-		Locks:       f.store,
-		Keys:        f.store,
-		Settings:    f.settings,
-		SSO:         func(context.Context) (bool, error) { return f.sso, nil }, Reach: reach,
+		Log:           nil,
+		Store:         f.store,
+		Principals:    f.principals,
+		ConsoleSignIn: consolesignin.Stored,
+		Hasher:        f.hasher,
+		Blocklist:     blocklist.Embedded(),
+		Audit:         f.store,
+		Locks:         f.store,
+		Keys:          f.store,
+		Settings:      f.settings,
+		SSO:           func(context.Context) (bool, error) { return f.sso, nil }, Reach: reach,
 		Subjects: f.store,
 		Kind:     installation.KindProduction,
 		Now:      nil,

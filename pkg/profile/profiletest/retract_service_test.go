@@ -386,3 +386,86 @@ func TestRollbackRoutingChangeIsAudited(t *testing.T) {
 
 	wantOneDenied(t, fx, before)
 }
+
+// TestRetractChecksTheProfileObject shows that a retract checks
+// profile:manage on the object of the profile: a grant on app allows it, and
+// a grant on another profile does not.
+func TestRetractChecksTheProfileObject(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		manageOn string
+		want     error
+	}{
+		{name: "manage on the profile", manageOn: "app", want: nil},
+		{name: "manage on another profile", manageOn: "c", want: identity.ErrDenied},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fx := newTagFixture(t)
+
+			obj, err := profile.ObjectOf(fx.ns, mustID(t, fx.openFixture, tc.manageOn))
+			if err != nil {
+				t.Fatalf("ObjectOf: %v", err)
+			}
+
+			fx.grants["keeper "+obj.String()] = []identity.Action{read, manage}
+
+			if _, err = fx.retractAs(t, "keeper", "a secret in a plain value", 1, 3); !errors.Is(err, tc.want) {
+				t.Fatalf("retract of revision 1 of app: got %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestOpenRefusesARetractedNewestRevision marks the newest revision of base
+// retracted in the memory store, as a restored backup can, and shows that an
+// open of base and an open of a profile that imports base fail closed with
+// ErrInvalid and an access entry with the outcome failure.
+func TestOpenRefusesARetractedNewestRevision(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"base", "root"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fx := newOpenFixture(t)
+			createOpenProfile(t, fx, "base", "schemaVersion: 1\nvalues:\n  region: eu-west-1\n")
+			createOpenProfile(t, fx, "root", "schemaVersion: 1\nimports: [base]\n")
+
+			base := mustID(t, fx, "base")
+
+			fx.m.mu.Lock()
+			stored, ok := fx.m.profiles[base]
+
+			if ok {
+				stored.revisions[len(stored.revisions)-1].Retracted = &profile.Retraction{
+					Replacement: 0, Reason: "restored", By: "admin", At: openNow(),
+				}
+			}
+
+			fx.m.mu.Unlock()
+
+			if !ok {
+				t.Fatalf("profile base %s is not in the memory store", base)
+			}
+
+			failures := entriesWithOutcome(fx, audit.OutcomeFailure)
+
+			_, err := openAs(t, fx, "admin", openSpec{
+				ref: profile.RefByName(profile.Name(name)), paths: nil, consumer: profile.OpenConsumerAPI, duration: 0,
+			})
+			if !errors.Is(err, profile.ErrInvalid) {
+				t.Fatalf("open of %s: got %v, want %v", name, err, profile.ErrInvalid)
+			}
+
+			if got := entriesWithOutcome(fx, audit.OutcomeFailure); got != failures+1 {
+				t.Errorf("failure entries = %d, want %d", got, failures+1)
+			}
+		})
+	}
+}
