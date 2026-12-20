@@ -302,6 +302,56 @@ func TestSaveKeptImportNeedsNoOpen(t *testing.T) {
 	}
 }
 
+// TestSaveNewImportChecksTheImportedProfile shows that the profile:open
+// check of a new import is on the object of the imported profile: a grant on
+// that profile allows the import, and a grant on another profile does not.
+// The writer may open a in both cases.
+func TestSaveNewImportChecksTheImportedProfile(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		openOn string
+		want   error
+	}{
+		{name: "open on the imported profile", openOn: "b", want: nil},
+		{name: "open on another profile", openOn: "c", want: identity.ErrDenied},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fx := newOpenFixture(t)
+			chain(t, fx, "a")
+			chain(t, fx, "b")
+			chain(t, fx, "c")
+			fx.grants["writer"] = []identity.Action{read, write}
+
+			obj, err := profile.ObjectOf(fx.ns, mustID(t, fx, tc.openOn))
+			if err != nil {
+				t.Fatalf("ObjectOf: %v", err)
+			}
+
+			fx.grants["writer "+obj.String()] = []identity.Action{open}
+
+			// The new import is a routing change of a, which needs
+			// profile:open on a too.
+			self, err := profile.ObjectOf(fx.ns, mustID(t, fx, "a"))
+			if err != nil {
+				t.Fatalf("ObjectOf: %v", err)
+			}
+
+			fx.grants["writer "+self.String()] = []identity.Action{open}
+
+			_, err = saveAs(t, fx, "writer", "a", importDoc("b"))
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("save with a new import of b: got %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 func mustID(t *testing.T, fx openFixture, name string) profile.ID {
 	t.Helper()
 
