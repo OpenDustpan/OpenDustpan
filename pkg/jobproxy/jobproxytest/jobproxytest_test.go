@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -74,6 +75,10 @@ func (f *fakeStore) Put(
 		return rulestore.Stored{}, err
 	}
 
+	if err := rulestore.CheckJoin(scope, doc, f.others(scope)); err != nil {
+		return rulestore.Stored{}, err
+	}
+
 	s := rulestore.Stored{
 		Scope:     scope,
 		Document:  bytes.Clone(doc),
@@ -109,6 +114,47 @@ func (f *fakeStore) Delete(
 	f.audit[scope.Namespace] = append(f.audit[scope.Namespace], e)
 
 	return nil
+}
+
+func (f *fakeStore) ListUnits(_ context.Context, ns namespace.Name) ([]rulestore.Stored, error) {
+	if err := rulestore.ValidScope(rulestore.Scope{Namespace: ns, UnitID: ""}); err != nil {
+		return nil, err
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.unitsOf(ns), nil
+}
+
+// unitsOf returns the unit sets of ns in unit ID order, with f.mu held.
+func (f *fakeStore) unitsOf(ns namespace.Name) []rulestore.Stored {
+	out := []rulestore.Stored{}
+
+	for scope, s := range f.sets {
+		if scope.Namespace == ns && scope.UnitID != "" {
+			out = append(out, copyStored(s))
+		}
+	}
+
+	slices.SortFunc(out, func(a, b rulestore.Stored) int { return strings.Compare(a.Scope.UnitID, b.Scope.UnitID) })
+
+	return out
+}
+
+// others returns the stored sets that a set of scope is joined with, with
+// f.mu held.
+func (f *fakeStore) others(scope rulestore.Scope) []rulestore.Stored {
+	if scope.UnitID == "" {
+		return f.unitsOf(scope.Namespace)
+	}
+
+	s, ok := f.sets[rulestore.Scope{Namespace: scope.Namespace, UnitID: ""}]
+	if !ok {
+		return nil
+	}
+
+	return []rulestore.Stored{copyStored(s)}
 }
 
 // check runs the checks that each write shares, with f.mu held.

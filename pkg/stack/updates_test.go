@@ -854,7 +854,7 @@ func newUpdatesWith(t *testing.T, clk *clock, blobs blob.Store, logger *slog.Log
 		clk,
 		blobs,
 		logger,
-		updatesFixtureOptions{guard: blobguardtest.None{}, wait: nil, wrap: nil},
+		updatesFixtureOptions{guard: blobguardtest.None{}, wait: nil, wrap: nil, grace: nil},
 	)
 }
 
@@ -865,7 +865,7 @@ func newUpdatesGuarded(
 ) updatesFixture {
 	t.Helper()
 
-	return newUpdatesFull(t, clk, blobs, logger, updatesFixtureOptions{guard: guard, wait: nil, wrap: nil})
+	return newUpdatesFull(t, clk, blobs, logger, updatesFixtureOptions{guard: guard, wait: nil, wrap: nil, grace: nil})
 }
 
 // newUpdatesWaiting is newUpdatesGuarded with wait as the hook of the refused
@@ -875,7 +875,7 @@ func newUpdatesWaiting(
 ) updatesFixture {
 	t.Helper()
 
-	return newUpdatesFull(t, clk, nil, nil, updatesFixtureOptions{guard: guard, wait: wait, wrap: nil})
+	return newUpdatesFull(t, clk, nil, nil, updatesFixtureOptions{guard: guard, wait: wait, wrap: nil, grace: nil})
 }
 
 // newUpdatesWrapped is newUpdatesWith with a wrap of the checkpoint store: a
@@ -890,7 +890,7 @@ func newUpdatesWrapped(
 		clk,
 		blobs,
 		nil,
-		updatesFixtureOptions{guard: blobguardtest.None{}, wait: nil, wrap: wrap},
+		updatesFixtureOptions{guard: blobguardtest.None{}, wait: nil, wrap: wrap, grace: nil},
 	)
 }
 
@@ -901,6 +901,8 @@ type updatesFixtureOptions struct {
 	guard blobguard.Leases
 	wait  blobguard.WaitCounter
 	wrap  func(*memUpdates) stack.CheckpointStore
+	// grace reads the grace period of the sweep; nil applies the default.
+	grace func(context.Context) (time.Duration, error)
 }
 
 // newUpdatesFull builds the fixture with the guard and the wrap of opts.
@@ -909,7 +911,7 @@ func newUpdatesFull(
 ) updatesFixture {
 	t.Helper()
 
-	guard, wait, wrap := opts.guard, opts.wait, opts.wrap
+	guard, wait, wrap, grace := opts.guard, opts.wait, opts.wrap, opts.grace
 
 	ns := namespace.Namespace{
 		ID:                  namespace.NewID(),
@@ -946,6 +948,7 @@ func newUpdatesFull(
 	sealer := secrettest.NewMemorySealer()
 
 	svc, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace:    grace,
 		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             sealer,
@@ -2385,6 +2388,7 @@ func (f updatesFixture) withStacks(t *testing.T, stacks stack.CheckpointStacks) 
 	t.Helper()
 
 	svc, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace:    nil,
 		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             f.sealer,
@@ -2493,6 +2497,7 @@ func (f updatesFixture) withKeepSetHook(t *testing.T, before func()) *stack.Upda
 	t.Helper()
 
 	svc, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace: nil,
 		CheckpointSweep: stacktest.CheckpointSweep(t),
 		Membership:      stacktest.PlacedAll(),
 		Sealer:          secrettest.NewMemorySealer(),
@@ -2516,6 +2521,7 @@ func (f updatesFixture) withKeepSetHookAndGuard(t *testing.T, guard blobguard.Le
 	t.Helper()
 
 	svc, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace: nil,
 		CheckpointSweep: stacktest.CheckpointSweep(t),
 		Membership:      stacktest.PlacedAll(),
 		Sealer:          secrettest.NewMemorySealer(),

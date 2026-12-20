@@ -12,26 +12,40 @@ relative to `/api/dustpan/v1/namespaces/{namespace}`.
 
 ## Paths
 
-| Method and path | Action | Answer |
+| Method and path | Action, on | Answer |
 | --- | --- | --- |
-| `GET /profiles` | `profile:read` | One page of the profiles of the namespace |
-| `POST /profiles` | `profile:write` | The new profile, with revision 1 |
-| `GET /profiles/{profile}` | `profile:read` | The profile |
-| `DELETE /profiles/{profile}` | `profile:manage` | No body |
-| `GET /profiles/{profile}/revisions` | `profile:read` | One page of the revisions, newest first |
-| `POST /profiles/{profile}/revisions` | `profile:write` | The profile, with the new revision |
-| `GET /profiles/{profile}/revisions/{revision}` | `profile:read` | The document and the entries of one revision. `revision` is a number or `latest`. |
-| `POST /profiles/{profile}/open` | `profile:open` | The session ID and its end. Never a value |
-| `GET /profile-sessions/{session}` | `profile:open` | The values of the session, with the secrets |
+| `GET /profiles` | `profile:read`, the namespace | One page of the profiles of the namespace |
+| `POST /profiles` | `profile:write`, the namespace | The new profile, with revision 1 |
+| `GET /profiles/{profile}` | `profile:read`, the profile | The profile |
+| `DELETE /profiles/{profile}` | `profile:manage`, the profile | No body |
+| `GET /profiles/{profile}/revisions` | `profile:read`, the profile | One page of the revisions, newest first |
+| `POST /profiles/{profile}/revisions` | `profile:write`, the profile | The profile, with the new revision |
+| `GET /profiles/{profile}/revisions/{revision}` | `profile:read`, the profile | The document and the entries of one revision. `revision` is a number or `latest`. |
+| `POST /profiles/{profile}/open` | `profile:open`, the profile and each profile that it imports | The session ID and its end. Never a value |
+| `GET /profile-sessions/{session}` | `profile:open`, the profile that the session opened | The values of the session, with the secrets |
 
 A write or a delete does not need `profile:read`. A caller with only
 `profile:write` can save a revision, and a caller with only `profile:manage`
 can delete a profile.
 
 The built-in roles give `profile:read` to each role that holds
-`namespace:read`. The role `admin` holds all the profile actions. A grant
-of a profile action works on a namespace. A grant on one profile does not
-exist yet.
+`namespace:read`. The role `admin` holds all the profile actions.
+
+The object of an action on one profile is `profile/<namespace>/<prf-ID>`. The
+server checks the action with the grants on the profile, on its profile
+folder (the first segment of a name with two segments), on the namespace and
+on the installation. So a grant on the namespace gives the action on each
+profile of the namespace. A grant on one profile names its ID, so a rename
+keeps the grant, and a grant on a deleted profile gives nothing. A grant on
+the folder `payments` (`profile-folder/<namespace>/payments`) gives the action
+on each profile whose name starts with `payments/`. To give a grant on one
+profile or one folder, see
+[Roles and grants](../guides/roles-and-grants.md).
+
+A list and a create act on the namespace. A caller with a grant on one profile
+only gets 403 on `GET /profiles`: it reads the profile by its name or its ID.
+A caller with no access gets 403 for a profile that does not exist too. A
+caller that holds `profile:read` on the namespace gets 404 for it.
 
 ## Names and IDs
 
