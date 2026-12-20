@@ -304,7 +304,11 @@ func (p *OperationPod) Template() (PodTemplate, error) {
 //
 // It also refuses an ephemeral container. With runner.PodCheckStrict, or with
 // any other value, it refuses each container, volume, mount and environment
-// variable that the design does not name, with RefusedVolume.
+// variable that the design does not name, with the codes that the strict
+// check always had: RefusedVolume for an added container or volume,
+// RefusedAdmittedMismatch for an added container with a designed name in
+// another list or an added environment variable, and the code of the failed
+// rule of NewOperationPod for an added mount.
 //
 // Then it returns a *PodRefusalError with RefusedAdmittedMismatch when the
 // designed parts of admitted differ from want in any field that this file
@@ -332,9 +336,13 @@ func CheckAdmittedPod(want *OperationPod, admitted *PodTemplate, check runner.Po
 	// Defense in depth: parts refuses each added part that reaches a designed
 	// part. This check stays so that a later change of parts that keeps or
 	// drops an added part by mistake still refuses it. It reads the full
-	// admitted pod and does not rely on parts.
-	if err := checkAddedReach(&want.tmpl, admitted); err != nil {
-		return err
+	// admitted pod and does not rely on parts. The strict check keeps each
+	// designed container whole, so checkPod and samePod refuse each added
+	// part there, with the codes that the strict check always had.
+	if !d.refuseAdded {
+		if err := checkAddedReach(&want.tmpl, admitted); err != nil {
+			return err
+		}
 	}
 
 	// Defense in depth: the comparison below refuses each change of a
@@ -482,6 +490,14 @@ func (d *design) keep(want, got []PodContainer, added map[string]bool) ([]PodCon
 			continue
 		}
 
+		if d.refuseAdded {
+			// The strict check keeps the designed container whole: checkPod
+			// and samePod refuse each added mount and environment variable.
+			out = append(out, *c)
+
+			continue
+		}
+
 		kept, err := d.trim(&want[w], c, added)
 		if err != nil {
 			return nil, err
@@ -499,8 +515,14 @@ func (d *design) checkAdded(c *PodContainer) error {
 	// in another list of containers: a check by name, for example of the
 	// evidence of termination, must find only the designed container.
 	if d.names[c.Name] {
-		return refuse(RefusedVolume,
-			"the admitted pod has an added container with the name %q of a designed container", c.Name)
+		// The strict check keeps the code that it always had.
+		code := RefusedVolume
+		if d.refuseAdded {
+			code = RefusedAdmittedMismatch
+		}
+
+		return refuse(code, "the admitted pod has an added container with the name %q of a designed container",
+			c.Name)
 	}
 
 	if d.refuseAdded {
@@ -578,11 +600,10 @@ func (d *design) trim(want, got *PodContainer, added map[string]bool) (PodContai
 // no designed volume. added holds the volumes that the cluster added.
 func (d *design) checkAddedMount(name string, m *PodMount, added map[string]bool) error {
 	switch {
-	// Defense in depth: with the strict pod check, splitVolumes refuses each
-	// added volume before this check runs, and a mount of no volume fails the
-	// next case. This check stays so that a strict check never accepts an
-	// added mount, also when a later change of splitVolumes keeps an added
-	// volume. It does not rely on splitVolumes.
+	// Defense in depth: with the strict pod check, keep does not call trim,
+	// and splitVolumes refuses each added volume. This check stays so that a
+	// strict check never accepts an added mount, also when a later change
+	// calls trim for it. It does not rely on keep or splitVolumes.
 	case d.refuseAdded:
 		return refuse(RefusedVolume, "the pod check %s refuses the mount of the volume %q in the container %q",
 			runner.PodCheckStrict, m.Volume, name)
@@ -614,6 +635,10 @@ func (d *design) checkAddedMount(name string, m *PodMount, added map[string]bool
 // or that is there a second time.
 func (d *design) checkAddedEnv(name, env string) error {
 	switch {
+	// Defense in depth: with the strict pod check, keep does not call trim,
+	// and samePod refuses an added environment variable. This check stays so
+	// that a strict check never accepts one, also when a later change calls
+	// trim for it. It does not rely on keep or samePod.
 	case d.refuseAdded:
 		return refuse(RefusedVolume, "the pod check %s refuses an added environment variable in the container %q",
 			runner.PodCheckStrict, name)

@@ -5,8 +5,9 @@
 ## Decisions
 
 1. **Trim each designed container.** `design.parts` keeps in each designed container only the mounts of designed volumes and the environment variables that the designed container names. It checks each other mount with `checkAddedMount` and each other environment variable with `checkAddedEnv` before it drops it. `checkPod` and `samePod` then see only designed parts, as for an added container.
-2. **A second layer reads the full pod.** `checkAddedReach` does not use the `design` type. It counts the mounts of designed volumes by container and volume, and the designed environment variable names by container, over the full admitted pod. It checks each other mount in a container with a designed name. It runs in both modes.
-3. **Code `volume` for each limit.** Each refusal of an added part uses `RefusedVolume`, as ADR 434 decision 2 says.
+2. **A second layer reads the full pod.** `checkAddedReach` does not use the `design` type. It counts the mounts of designed volumes by container and volume, and the designed environment variable names by container, over the full admitted pod. It checks each other mount in a container with a designed name. It runs with the pod check `designed`.
+3. **Code `volume` for each limit with `designed`.** Each refusal of an added part uses `RefusedVolume`, as ADR 434 decision 2 says.
+4. **The strict check keeps its codes.** With `strict`, `keep` does not trim a designed container, and an added container with a designed name in another list keeps `RefusedAdmittedMismatch`. `checkPod` and `samePod` refuse each added mount and environment variable with the codes of main.
 
 ## Structure
 
@@ -35,7 +36,7 @@ func CheckAdmittedPod(want *OperationPod, admitted *PodTemplate, check runner.Po
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
-| Boundary: `design.parts` (`splitVolumes`, `checkAdded`, `trim`, `checkAddedMount`, `checkAddedEnv`) | Each limit of ADR 434 decision 2 | `TestLayerParts`, `TestLayerPartsStrict`, `TestLayerAddedMountStrict` send each hostile pod straight to the layer |
+| Boundary: `design.parts` (`splitVolumes`, `checkAdded`, `trim`, `checkAddedMount`, `checkAddedEnv`) | Each limit of ADR 434 decision 2 | `TestLayerParts`, `TestLayerPartsStrict`, `TestLayerAddedMountStrict`, `TestLayerStrictKeepsCodes` send each hostile pod straight to the layer |
 | Independent re-check: `checkAddedReach` | Mounts of designed volumes, added mounts (read-only, a volume of the pod, clean path, no overlap), designed environment variable names, valid names | `TestLayerReach` sends each hostile pod straight to the layer |
 | Shared checks: `checkPod` and `samePod` | A kept designed part that fails a rule or differs from the built pod; a name that is not valid or two times | `TestOperationEnvNames`, `TestLayerSamePodEnv` |
 | End to end: `CheckAdmittedPod` | All layers, with each pod check | `TestOperationClusterParts`, `TestOperationAddedParts` |

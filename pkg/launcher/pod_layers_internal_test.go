@@ -226,9 +226,9 @@ func TestLayerReach(t *testing.T) {
 	}
 }
 
-// TestLayerPartsStrict proves that design.parts refuses each added mount and
+// TestLayerPartsStrict proves that design.trim refuses each added mount and
 // each added environment variable with the strict pod check and with an
-// unknown pod check.
+// unknown pod check, as if keep called it for the strict check.
 func TestLayerPartsStrict(t *testing.T) {
 	t.Parallel()
 
@@ -243,15 +243,47 @@ func TestLayerPartsStrict(t *testing.T) {
 				t.Parallel()
 
 				d := newDesign(&want, check)
-				admitted := layerPod()
-				change(&admitted)
+				admitted := layerAdmitted(change)
 
-				_, err := d.parts(&admitted)
+				_, err := d.trim(&want.Containers[workloadIdx], &admitted.Containers[workloadIdx],
+					map[string]bool{layerAdded: true})
 				if code, ok := RefusalCodeOf(err); !ok || code != RefusedVolume {
-					t.Fatalf("parts = %v, want the code %q", err, RefusedVolume)
+					t.Fatalf("trim = %v, want the code %q", err, RefusedVolume)
 				}
 			})
 		}
+	}
+}
+
+// TestLayerStrictKeepsCodes proves that design.parts keeps each designed
+// container whole with the strict pod check, so that the shared checks
+// refuse an added mount or environment variable with the codes that the
+// strict check always had, and that an added container with a designed name
+// in another list keeps the code admitted-mismatch.
+func TestLayerStrictKeepsCodes(t *testing.T) {
+	t.Parallel()
+
+	want := layerPod()
+	d := newDesign(&want, runner.PodCheckStrict)
+
+	admitted := layerPod()
+	addEnv(PodEnv{Name: "AWS_ROLE_ARN", Value: "arn"})(&admitted)
+
+	got, err := d.parts(&admitted)
+	if err != nil {
+		t.Fatalf("parts = %v, want the container kept whole", err)
+	}
+
+	if len(got.Containers[workloadIdx].Env) != 2 {
+		t.Fatalf("parts trimmed the workload with the strict check: %+v", got.Containers[workloadIdx].Env)
+	}
+
+	admitted = layerPod()
+	admitted.InitContainers = append(admitted.InitContainers, layerContainer(ContainerWorkload, 10002, nil))
+
+	_, err = d.parts(&admitted)
+	if code, ok := RefusalCodeOf(err); !ok || code != RefusedAdmittedMismatch {
+		t.Fatalf("parts = %v, want the code %q", err, RefusedAdmittedMismatch)
 	}
 }
 

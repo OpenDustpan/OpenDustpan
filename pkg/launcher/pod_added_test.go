@@ -77,10 +77,10 @@ func addedPartCases() []addedPartCase {
 		}, launcher.RefusedVolume, launcher.RefusedVolume},
 		{"added init container with the name of the workload", func(p *launcher.PodTemplate) {
 			p.InitContainers = append(p.InitContainers, container(launcher.ContainerWorkload, workloadRef, workloadUID))
-		}, launcher.RefusedVolume, launcher.RefusedVolume},
+		}, launcher.RefusedVolume, launcher.RefusedAdmittedMismatch},
 		{"added container with the name of the copy container", func(p *launcher.PodTemplate) {
 			p.Containers = append(p.Containers, container(launcher.ContainerCopy, launcherRef, helperUID))
-		}, launcher.RefusedVolume, launcher.RefusedVolume},
+		}, launcher.RefusedVolume, launcher.RefusedAdmittedMismatch},
 		{"helper replaced by an image with the same name", func(p *launcher.PodTemplate) {
 			helperOf(p).Image = workloadRef
 		}, launcher.RefusedAdmittedMismatch, launcher.RefusedAdmittedMismatch},

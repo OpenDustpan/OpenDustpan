@@ -119,30 +119,23 @@ volume, mounts it read-only in each container, and adds environment
 variables that name the token file. The setting `podCheck` of the runner pool
 tells the coordinator what to do with these parts:
 
-| `podCheck` | A part that the cluster added |
-| --- | --- |
-| `designed` (the default) | The coordinator ignores it. Each container, volume, mount and environment variable of the pod template must still be there and unchanged. |
-| `strict` | The coordinator refuses the pod with the code `volume`. |
-
-With `designed`, the coordinator refuses the pod with the code `volume` when
-a part that the cluster added:
-
-- mounts a volume of the table above, in any container,
-- is a mount in the helper, the workload or `copy` that is not read-only, or
-  that mounts a volume that is not in the pod,
-- is a mount in the helper, the workload or `copy` whose path is a mount path
-  of the pod template, is inside one, or holds one, for example `/` or
-  `/dustpan`,
-- is an environment variable in the helper, the workload or `copy` with the
-  name of an environment variable of the pod template, or with a name that
-  is not valid,
-- has the name `copy`, `helper` or `workload`, or the name of a volume of the
-  table above.
+| A part that the cluster added | `designed` (the default) | `strict` |
+| --- | --- | --- |
+| A container or an init container with its own name that mounts no volume of the table above | Ignored | Refused: `volume` |
+| A volume with its own name | Ignored | Refused: `volume` |
+| A read-only mount in `copy`, `helper` or `workload` of a volume that the cluster added, outside each mount path of the pod template | Ignored | Refused: `volume` |
+| An environment variable in `copy`, `helper` or `workload` with a name that the pod template does not use | Ignored | Refused: `admitted-mismatch` |
+| A mount of a volume of the table above, in any container | Refused: `volume` | Refused: `volume`, or `private-volume` when the workload mounts `private` or `token` |
+| A mount in `copy`, `helper` or `workload` with write access, of a volume that is not in the pod, or whose path is a mount path of the pod template, is inside one, or holds one (for example `/` or `/dustpan`) | Refused: `volume` | Refused: `volume` |
+| An environment variable in `copy`, `helper` or `workload` with the name of an environment variable of the pod template, or with a name that is not valid | Refused: `volume` | Refused: `field` for a second variable with the same name in a container or a name that is not valid, else `admitted-mismatch` |
+| A container with the name `copy`, `helper` or `workload` | Refused: `volume` | Refused: `volume` in the same list of containers, `admitted-mismatch` in another list |
+| A volume with the name of a volume of the table above | Refused: `volume` | Refused: `volume` |
 
 With both values, the coordinator refuses the pod when the cluster changes
 or deletes a container, a volume, a mount or an environment variable of the
 pod template, or a field of a container, for example the image or the
-security context.
+security context. The code is `admitted-mismatch`, or the code of the check
+that fails first, for example `image`.
 
 The workload can read each part that the cluster adds, for example the token
 of the cloud identity of the pod. The cluster administrator decides that
@@ -198,7 +191,7 @@ and the code. After 3 refusals, the phase fails.
 | `secrets-volume` | The `secrets`, `handoff` or `private` volume is not in memory, or has no size limit. | Set `medium: Memory` and a size limit on the volume. |
 | `workspace-reuse` | The `checkout` volume is not a new `emptyDir` on disk, or it holds a file before the first step. | Use an `emptyDir` with no medium for the checkout. |
 | `field` | The template sets a field that the checks do not know, for example a lifecycle hook, a probe or `hostUsers`. | Delete the field from the pod template. |
-| `admitted-mismatch` | An admission controller changed the pod: the service account, an image, a user, a mount, an environment variable or a size limit. | Exclude the namespace of the Jobs from the mutating webhook, or change the webhook so that it does not change these fields. |
+| `admitted-mismatch` | An admission controller changed the pod: the service account, an image, a user, a mount, an environment variable or a size limit. Or the pool sets `podCheck` to `strict`, and the cluster added an environment variable, or a container with the name of a container of the pod in another list of containers. | Exclude the namespace of the Jobs from the mutating webhook, or change the webhook so that it does not change these fields. |
 | `preview-identity` | A preview of an untrusted ref names no service account, or a service account that is not allowed for untrusted previews. | Name a service account in the list of accounts for untrusted previews of the coordinator. The default service account of the pool is never used. |
 
 The supervisor checks that the `secrets` volume is in memory before it asks

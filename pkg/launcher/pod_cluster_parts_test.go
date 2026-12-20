@@ -57,7 +57,7 @@ func clusterPartCases() []addedPartCase {
 		}, accepted, launcher.RefusedVolume},
 		{"added env var only", func(p *launcher.PodTemplate) {
 			workloadOf(p).Env = append(workloadOf(p).Env, identityEnv()[0])
-		}, accepted, launcher.RefusedVolume},
+		}, accepted, launcher.RefusedAdmittedMismatch},
 
 		// It mounts a designed volume, in any container.
 		{"added mount of the secrets volume in the helper", func(p *launcher.PodTemplate) {
@@ -65,7 +65,7 @@ func clusterPartCases() []addedPartCase {
 		}, launcher.RefusedVolume, launcher.RefusedVolume},
 		{"added mount of the private volume in the workload", func(p *launcher.PodTemplate) {
 			workloadOf(p).Mounts = append(workloadOf(p).Mounts, mount(launcher.VolumePrivate, "/steal", true))
-		}, launcher.RefusedVolume, launcher.RefusedVolume},
+		}, launcher.RefusedVolume, launcher.RefusedPrivateVolume},
 		{"second mount of the checkout in the workload", func(p *launcher.PodTemplate) {
 			workloadOf(p).Mounts = append(workloadOf(p).Mounts, mount(launcher.VolumeCheckout, "/other", true))
 		}, launcher.RefusedVolume, launcher.RefusedVolume},
@@ -111,16 +111,16 @@ func clusterPartCases() []addedPartCase {
 		// It takes the name of a designed environment variable.
 		{"added env var with the name of a designed env var", func(p *launcher.PodTemplate) {
 			workloadOf(p).Env = append(workloadOf(p).Env, launcher.PodEnv{Name: "HOME", Value: "/tmp"})
-		}, launcher.RefusedVolume, launcher.RefusedVolume},
+		}, launcher.RefusedVolume, launcher.RefusedField},
 		{"added env var first with the name of a designed env var", func(p *launcher.PodTemplate) {
 			workloadOf(p).Env = append([]launcher.PodEnv{{Name: "HOME", Value: "/tmp"}}, workloadOf(p).Env...)
-		}, launcher.RefusedVolume, launcher.RefusedVolume},
+		}, launcher.RefusedVolume, launcher.RefusedField},
 		{"added env var with the name of a designed env var of the helper", func(p *launcher.PodTemplate) {
 			workloadOf(p).Env = append(workloadOf(p).Env, launcher.PodEnv{Name: "DUSTPAN_HANDOFF", Value: "/tmp/s"})
-		}, launcher.RefusedVolume, launcher.RefusedVolume},
+		}, launcher.RefusedVolume, launcher.RefusedAdmittedMismatch},
 		{"added env var with a name that is not valid", func(p *launcher.PodTemplate) {
 			workloadOf(p).Env = append(workloadOf(p).Env, launcher.PodEnv{Name: "1=BAD", Value: ""})
-		}, launcher.RefusedVolume, launcher.RefusedVolume},
+		}, launcher.RefusedVolume, launcher.RefusedField},
 
 		// It takes the name of a designed container or volume.
 		{"added volume with the name of the secrets volume", func(p *launcher.PodTemplate) {
@@ -139,7 +139,7 @@ func clusterPartCases() []addedPartCase {
 		}, launcher.RefusedAdmittedMismatch, launcher.RefusedAdmittedMismatch},
 		{"designed env var replaced by an added one", func(p *launcher.PodTemplate) {
 			workloadOf(p).Env = identityEnv()
-		}, launcher.RefusedAdmittedMismatch, launcher.RefusedVolume},
+		}, launcher.RefusedAdmittedMismatch, launcher.RefusedAdmittedMismatch},
 		{"designed mount deleted", func(p *launcher.PodTemplate) {
 			workloadOf(p).Mounts = workloadOf(p).Mounts[1:]
 		}, launcher.RefusedVolume, launcher.RefusedVolume},
@@ -159,8 +159,8 @@ func clusterPartCases() []addedPartCase {
 // TestOperationClusterParts proves that the default pod check ignores a
 // mount and an environment variable that the cluster adds to a designed
 // container, and refuses each one that breaks a limit, with the code volume.
-// The strict check refuses each added part. Each case goes straight to
-// CheckAdmittedPod.
+// The strict check refuses each added part with the codes that it always
+// had. Each case goes straight to CheckAdmittedPod.
 func TestOperationClusterParts(t *testing.T) {
 	t.Parallel()
 

@@ -14,7 +14,7 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | The webhook adds a mount with write access, a mount on a designed path, or an environment variable with a designed name | The audit entry `claim-refused` has the outcome denied and the refusal code `volume`. | `opendustpan runner pools list --namespace acme`, then change the webhook or exclude the namespace of the Jobs from it |
-| The pool sets `strict` and the webhook adds any part | The audit entry `claim-refused` has the outcome denied and the refusal code `volume`. | `curl -X PATCH .../runner-pools/build -d '{"podCheck":"designed"}'` |
+| The pool sets `strict` and the webhook adds any part | The audit entry `claim-refused` has the outcome denied and the refusal code `volume` (an added volume), or `admitted-mismatch` (an added environment variable). | `curl -X PATCH .../runner-pools/build -d '{"podCheck":"designed"}'` |
 
 Evidence for the claims above:
 
@@ -28,8 +28,8 @@ Evidence for the claims above:
 - `launcher.CheckAdmittedPod` with `designed` ignores a read-only mount of a volume that the cluster added, and an environment variable that the cluster added, in a designed container (`copy`, `helper`, `workload`). It refuses each limit of ADR 434 decision 2 with the code `volume`.
 - A second, independent layer (`checkAddedReach`) reads the full admitted pod and refuses each added part that reaches a designed part.
 - `NewOperationPod` refuses an environment variable with a name that is not valid, or a name that is there two times, with the code `field`.
-- An added container with a designed name, an added container that mounts a designed volume, and an added volume with a designed name now get the code `volume` (was `admitted-mismatch`), as ADR 434 decision 2 says.
-- The strict check does not change: it refuses each added part with the code `volume`. The evidence of termination does not change.
+- With `designed`, an added container with a designed name and an added container that mounts a designed volume now get the code `volume` (was `admitted-mismatch`), as ADR 434 decision 2 says.
+- The strict check does not change, also not its codes: it keeps each designed container whole, and the shared checks refuse each added part with the code that they gave before. The evidence of termination does not change.
 - `docs/guides/runners.md`, section "Parts that the cluster adds", and the refusal table change.
 
 Out of scope:
@@ -70,7 +70,7 @@ Open questions: none.
 
 Questions considered and answered:
 
-- Which code does each limit use? ADR 434 decision 2: `volume`. A change of a designed field keeps its current code, because the comparison cannot tell which added part made the change, and the strict check must not change. The lead session of the PM was told of this reading on 20 December 2026.
+- Which code does each limit use? ADR 434 decision 2: `volume`, with the pod check `designed`. A change of a designed field keeps its current code, because the comparison cannot tell which added part made the change. The strict check keeps each code that it had, because ADR 434 says that it does not change. The lead session of the PM agreed to this reading on 20 December 2026.
 - Does the rule cover the helper and `copy`? Yes. ADR 434 decision 1 says "a designed container", and the archived change `pod-check-general-rule-adr` records the answer "Yes: the owner accepted the rule for each designed container."
 - A designed mount path of which container? The check uses the mount paths of all designed containers. This refuses more than the paths of one container, and no known webhook mounts on `/work`, `/dustpan` or `/home/workload`.
 - A designed environment variable name of which container? The names of all designed containers, for the same reason.
