@@ -189,7 +189,13 @@ func TestRefusedReadWritesOneDenialEntry(t *testing.T) {
 			store := newTestAudit()
 			handler := newHandlerWithGuard(
 				t, tc.authz, newFakeStore(), nil,
-				guardOptions{records: store, limiter: writingLimiter()},
+				guardOptions{
+					records:         store,
+					limiter:         writingLimiter(),
+					collections:     nil,
+					collectionReads: nil,
+					noCollections:   false,
+				},
 			)
 
 			rec := serve(t, handler, request{
@@ -213,7 +219,9 @@ func TestCheckAddressRefusesAnAddressOutsideTheAllowlist(t *testing.T) {
 	store := newTestAudit()
 	handler := newHandlerWithGuard(
 		t, addressRefused{}, newFakeStore(), nil,
-		guardOptions{records: store, limiter: writingLimiter()},
+		guardOptions{
+			records: store, limiter: writingLimiter(), collections: nil, collectionReads: nil, noCollections: false,
+		},
 	)
 
 	req := httptest.NewRequestWithContext(
@@ -242,7 +250,9 @@ func TestCheckAddressRefusesAnAuthorizerError(t *testing.T) {
 	store := newTestAudit()
 	handler := newHandlerWithGuard(
 		t, authorizationFailed{}, newFakeStore(), nil,
-		guardOptions{records: store, limiter: writingLimiter()},
+		guardOptions{
+			records: store, limiter: writingLimiter(), collections: nil, collectionReads: nil, noCollections: false,
+		},
 	)
 
 	req := httptest.NewRequestWithContext(
@@ -293,7 +303,9 @@ func TestAuthorizerErrorAnswersTheSameForAnyNamespace(t *testing.T) {
 	store := newTestAudit()
 	handler := newHandlerWithGuard(
 		t, authorizationFailed{}, newFakeStore(), nil,
-		guardOptions{records: store, limiter: writingLimiter()},
+		guardOptions{
+			records: store, limiter: writingLimiter(), collections: nil, collectionReads: nil, noCollections: false,
+		},
 	)
 
 	known := serve(t, handler, request{

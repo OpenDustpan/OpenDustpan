@@ -325,7 +325,20 @@ The rules:
 When the last approval arrives, the job goes to `queued`, and the server dispatches
 the apply phase when no freeze, lock or other change holds the unit. If the state of
 the unit changed after the plan, the dispatch refuses the approvals, and the job plans
-again. The
+again.
+
+Before the dispatch of a phase that changes, the server reads the approval defaults
+again. A default that adds a requirement moves the job back to `awaiting-approval`. A
+default that you removed or lowered does not release a job. If the server cannot read
+the defaults, the job stays `queued` with the wait reason `approval-defaults`, and the
+audit log gets a denied entry for each check. Read the job to see the wait reason:
+
+```sh
+curl -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+  "https://dustpan.example/api/dustpan/v1/namespaces/acme/jobs/$JOB_ID"
+```
+
+The
 [jobs API reference](../reference/jobs-api.md) lists the errors.
 
 ### The fresh fact of a console session

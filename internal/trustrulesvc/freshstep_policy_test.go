@@ -24,7 +24,7 @@ func policyService(t *testing.T, bundles *guardBundleStore, opts ...trustrulesvc
 		Store: &fakeStore{created: nil, entries: nil, deleted: nil}, Namespaces: fakeNamespaces{},
 		Principals: people, Authorizer: authz, Reach: newFakeReach(),
 		InstallationURLs: []string{"https://dustpan.example.com"}, OwnIssuer: nil, CheckURL: nil,
-		Bundles: bundles, Sessions: guardSessionPolicy{window: session.DefaultTokenFreshness},
+		Bundles: bundles, Sessions: guardSessionPolicy{window: session.DefaultFreshAuth},
 		Now: exchangeNow,
 	}, opts...)
 	if err != nil {

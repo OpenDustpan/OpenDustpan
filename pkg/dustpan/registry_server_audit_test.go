@@ -48,3 +48,24 @@ func TestRegistryService_NeedsServerAudit(t *testing.T) {
 		t.Fatalf("error = %q, want it to name the installation audit entries", err)
 	}
 }
+
+// TestRegistryProtocol_NeedsSessionKeys builds the registry protocol with a
+// registry store and no session key ring. The wiring refuses it with
+// ErrMissingOption: with no ring the server cannot sign a file URL that each
+// instance verifies. It fails when the ring check is removed.
+func TestRegistryProtocol_NeedsSessionKeys(t *testing.T) {
+	t.Parallel()
+
+	st, blobs, _ := requireServerPorts(t)
+
+	err := dustpan.NewRegistryProtocolWithoutRingForTest(
+		"https://registry.example.com",
+		dustpan.WithNamespaceStore(st),
+		dustpan.WithRegistry(st.Registry(), st.RegistryKeys()),
+		dustpan.WithBlobStore(blobs),
+		dustpan.WithAuthorizer(identity.AdminOnly{}),
+	)
+	if !errors.Is(err, dustpan.ErrMissingOption) || !strings.Contains(err.Error(), "session key ring") {
+		t.Fatalf("registry protocol with no session key ring = %v, want ErrMissingOption", err)
+	}
+}
