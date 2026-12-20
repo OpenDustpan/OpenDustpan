@@ -377,7 +377,7 @@ round 1 has its answer in ADR 429. The effects of option D on that test:
   operation and 2 jobs. The call record of the test provider shows no call
   of a member with the credential of the other group. A state write of
   group 1 with the token of group 2 has a refusal and a denied audit entry.
-- Step 7 gets one more fact for a stated order: a failed group leaves each
+- Step 7 has one more fact for a stated order: a failed group leaves each
   later group not started, with a record.
 
 Only the owner can change ADR 429. This note changes no ADR.
