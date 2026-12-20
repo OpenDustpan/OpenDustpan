@@ -1355,21 +1355,25 @@ func requestFlows() []requestFlow {
 			run := h.startUpdate()
 			h.measure(func() { h.call(http.MethodPost, run.path+"/cancel", "", http.StatusOK) })
 		}},
-		// The budget is 28. The wrapper reads the namespace for the grant
-		// (1). The resolve reads the root in a fenced transaction (4) and
-		// its revision in another (5). The seal reads the data key of the
-		// root and makes it on the first open of the profile (7). The write
+		// The budget is 30. The wrapper reads the profile in a fenced
+		// transaction to authorize the object of the profile (4). The open
+		// reads the root again in a fenced transaction (4), reads the
+		// namespace (1), and resolves the root and its revision in another
+		// fenced transaction (5). The seal reads the data key of the root
+		// and makes it on the first open of the profile (7). The write
 		// stores the session and its audit entry in the fenced transaction
-		// of the namespace (11), which rereads the root and counts the live
-		// sessions of the owner.
-		{"profile open", 28 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		// of the namespace (9), which rereads the root.
+		{"profile open", 30 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			name := h.nextProfile()
 			h.createProfile(name)
 			h.measure(func() { h.openProfile(name) })
 		}},
-		// The budget is 5. The read runs in a fenced transaction (4) and
-		// reads the data key of the root to unseal the session (1).
-		{"profile session read", 5 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		// The budget is 9. The wrapper reads the session in a fenced
+		// transaction (4) to authorize the profile that the session opened:
+		// a grant on one profile reaches its sessions. The read runs in a
+		// fenced transaction (8) and reads the data key of the root to unseal
+		// the session (9).
+		{"profile session read", 9 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			name := h.nextProfile()
 			h.createProfile(name)
 			id := h.openProfile(name)

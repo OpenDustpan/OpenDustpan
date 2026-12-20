@@ -1,34 +1,41 @@
 ## Context
 
-ADR 330 decision 2 sets the placement of the job proxy for each isolation kind. The change `job-proxy-runtime-guard` starts the proxy over the `runner.Sandbox` port and tests it with a fake sandbox. This change adds the route that makes the proxy the only exit, and the e2e step that proves it with the real runner.
+ADR 330 decision 2 sets the placement of the job proxy for each isolation kind. ADR 430 (owner, 2026-12-19) changes how a sandbox with proxy rules reaches the proxy: the sandbox has no network, and a Unix socket or a vsock port carries the proxy traffic. The change `job-proxy-runtime-guard` starts the proxy over the `runner.Sandbox` port and tests it with a fake sandbox. This change makes the proxy the only exit, and adds the e2e step that proves it with the real runner.
 
 ## Decisions
 
-1. **One route, drop the rest.** For a claim of a unit with proxy rules on `firecracker` or `gvisor`, the coordinator sets one route in the network namespace of the sandbox, to the proxy address, and drops each other packet, DNS included. The tool sends the name in the CONNECT and needs no DNS.
-2. **Probe before the first step.** The launcher opens a TCP connection to the server directly, with a limit of 2 seconds. An open connection ends the claim with `network-not-isolated` and exit code 72.
-3. **No proxy on `process`.** A unit with proxy rules never runs on `process` isolation. The start fails with `runner.ErrIsolation`.
-4. **Least right.** The route step needs `CAP_NET_ADMIN` in the network namespace of the sandbox. The proxy runs as a user of its own with no capability and no access to the step sandbox.
-5. **Linux only.** The code uses the standard library and the `unix` constraint, with no new build tag.
-6. **Probe rule: isolated only on a positive drop signal.** The probe reports `Isolated` only for two results of the dial: the dial reaches the limit of the probe while the context of the claim is still live (a dropped SYN gets no answer), or the dial fails at once with `ENETUNREACH` (the namespace has no route to the server, which is the one-route design). Each other result fails closed and runs no step: a connection that opens, `ECONNREFUSED` (an answer came back, so a route exists), `EHOSTUNREACH`, a DNS error, an address that is not an IP literal and a port, a context of the claim that ended, and each error that the probe does not know. A fail-closed result ends the claim with `network-not-isolated` and exit code 72, and the log names the class of the result, not the address. The coordinator gives the launcher the address of the server as an IP literal, resolved on the host, because the sandbox has no DNS.
-7. **Where the parts live.** The adapters, the drop ruleset and the call site of `NewCoordinator` live in `dustpan-runner` (ADR 282 decision 4). See "Where each part lives" in the proposal.
+1. **No network, one socket (owner, 2026-12-19, tentative).** For a claim of a unit with proxy rules on `gvisor`, the sandbox runs with networking off and has loopback only. On `firecracker`, the microVM has no network card. The job proxy of the claim listens on a Unix socket of the claim on the host. `gvisor` gets that socket by a bind mount. `firecracker` reaches it through one vsock port. The tool sends the name in the CONNECT and needs no DNS.
+2. **A loopback forwarder.** A new mode of `dustpan-launcher` runs in the sandbox before the first step. It listens on a loopback TCP address and copies each connection, in both directions, to the socket or the vsock port. It reads no byte of the traffic and adds no rule: the job proxy applies the rules. It refuses an address that is not loopback. The four proxy variables name its address.
+3. **Probe before the first step (does not change).** The launcher opens a TCP connection to the server directly, with a limit of 2 seconds. An open connection ends the claim with `network-not-isolated` and exit code 72.
+4. **No proxy on `process`.** A unit with proxy rules never runs on `process` isolation. The start fails with `runner.ErrIsolation`.
+5. **No network right.** The runner needs no `CAP_NET_ADMIN` and sets no route and no drop table. The proxy runs as a user of its own with no capability and no access to the step sandbox. The coordinator makes the socket of a claim in a directory of that claim that other users of the host cannot read.
+6. **Linux only.** The code uses the standard library and the `unix` constraint, with no new build tag.
+7. **Probe rule: isolated only on a positive drop signal.** The probe reports `Isolated` only for two results of the dial: the dial reaches the limit of the probe while the context of the claim is still live (a dropped SYN gets no answer), or the dial fails at once with `ENETUNREACH` (the sandbox has no route to the server, which is the no-network design). Each other result fails closed and runs no step: a connection that opens, `ECONNREFUSED` (an answer came back, so a route exists), `EHOSTUNREACH`, a DNS error, an address that is not an IP literal and a port, a context of the claim that ended, and each error that the probe does not know. A fail-closed result ends the claim with `network-not-isolated` and exit code 72, and the log names the class of the result, not the address. The coordinator gives the launcher the address of the server as an IP literal, resolved on the host, because the sandbox has no DNS.
+8. **A narrow export for the runner only (owner, 2026-12-19).** Only the parts that `dustpan-runner` calls move to `pkg/runner/runneronly/`: the read of the proxy variables, the probe, the refusal of `process` and the coordinator. Each package doc says that the package is for the runner of OpenDustpan only, is not for direct integration, and can change in any release without notice. The SDK surface check lists the packages, so each change shows in a diff. They are not frozen.
+9. **The Firecracker kernel (owner, 2026-12-19).** An upstream longterm kernel of kernel.org, with the recommended guest configuration of Firecracker. The CI of `dustpan-runner` builds it from a pinned release and checksum. Each runner release ships the kernel that its CI built.
+10. **Where the parts live.** The adapters, the kernel build and the call site of the coordinator live in `dustpan-runner` (ADR 282 decision 4). See "Where each part lives" in the proposal.
 
 ## Structure
 
-The route is a value that only the constructor makes, from the proxy address and the namespace name. A caller cannot make a route with no drop rule, because the drop is part of the same value.
+The coordinator gets a socket directory, not a host address. It makes the socket path of each claim from the claim ID, so a caller cannot give two claims one socket. The forwarder takes a socket path or a vsock port, and a loopback address. Its constructor refuses an address that is not loopback.
 
 ## Risks
 
-- A drop rule that the host kernel ignores. The probe is the second layer.
-- A route left after a proxy restart. The route is removed with the sandbox, and a restart of the proxy fails the phase.
+- A sandbox that gets a network by a fault of the adapter. The probe is the second layer.
+- A second host socket in the sandbox. The adapter mounts only the socket of the claim, and the e2e step in `dustpan-runner` lists the mounts.
+- A forwarder that listens on a non-loopback address would let a neighbor use the proxy. Its constructor refuses it, and the sandbox has no other interface.
+- The `runsc` flag for a host socket and the vsock mapping of Firecracker are not yet checked against the pinned releases. Task 5.2 confirms them.
 
 ## Layers (defense in depth)
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
-| route | One route to the proxy, drop of other packets. | Remove the drop and run a step that opens a direct TCP connection; the test fails when it connects. |
+| no network (dustpan-runner) | `runsc` with networking off; no network card in the microVM. | A step dials the server, a public address and UDP 53 directly. Each one fails. The test fails when the adapter gives the sandbox a network. |
+| one socket | The coordinator makes one socket for each claim, and the adapter mounts only that one. | Two claims on one pool. A step of claim A connects to the socket path of claim B. The connection fails. |
+| forwarder | Listens on loopback only, and copies bytes only to the socket of the claim. | Start the forwarder with `0.0.0.0:3128` and with a host name. Each start fails. Remove the check and the test fails. |
+| proxy | The job proxy applies the rules of the claim to each request that comes over the socket. | A request to a host that the rules do not allow, sent over the socket. The proxy refuses it. |
 | probe | Launcher tries a direct connection to the server before the first step. | Fake a host that allows the direct connection; the claim ends with `network-not-isolated` and exit code 72. |
-| probe rule | Only a timeout at the probe limit or `ENETUNREACH` counts as isolated. | One table of dial results (refused, host unreachable, DNS error, host name, canceled context, unknown error) against `Probe`; each one gives `Isolated: false`. Remove the rule and the test fails. |
-| drop (dustpan-runner) | `netdev` ingress table, policy `drop`, on the host end of the link. | A step dials the server, a public address and UDP 53 directly; each one fails, and the test fails when the table is removed. |
+| probe rule | Only a timeout at the probe limit or `ENETUNREACH` counts as isolated. | One table of dial results (refused, host unreachable, DNS error, host name, canceled context, unknown error) against `Probe`. Each one gives `Isolated: false`. Remove the rule and the test fails. |
 | refusal | `process` isolation refuses a unit with proxy rules. | Start such a unit on a `process` pool; the start fails with `runner.ErrIsolation`. |
 
 ## Quality attributes
@@ -41,14 +48,16 @@ The route is a value that only the constructor makes, from the proxy address and
 
 | Boundary | STRIDE | Threat | Control | Test |
 | --- | --- | --- | --- | --- |
-| Step sandbox to the network | T | A step opens a direct connection around the proxy. | limit | One route to the proxy, drop of other packets. | A step with a direct connection fails. |
-| Host rights | E | The route step runs with more rights than it needs. | limit | `CAP_NET_ADMIN` in the sandbox namespace only. | A test lists the rights of the coordinator process. |
+| Step sandbox to the network | T | A step opens a direct connection around the proxy. | The sandbox has no network. The probe checks it. | A step with a direct connection fails. |
+| Step sandbox to the host socket | E | A step uses the socket to reach the host or another claim. | The socket leads only to the job proxy of the claim. The proxy applies the rules. | A connection to the socket of another claim fails. A request outside the rules is refused. |
+| Host rights | E | The runner needs a network right on the host. | No route and no drop table, so no `CAP_NET_ADMIN`. | The e2e step in `dustpan-runner` runs the runner without `CAP_NET_ADMIN`. |
 
 ## Failure modes
 
 | Step | Failure | Retry | State after |
 | --- | --- | --- | --- |
-| Set the route | The runner lacks the right or the rule fails. | No retry; the operator fixes the right and starts a new job. | Claim failed before any step starts. |
-| Probe | The direct connection opens. | No retry; the operator fixes the rules. | Phase failed with `network-not-isolated`, exit code 72. |
+| Make the socket | The socket directory is missing or the proxy cannot listen. | No retry; the operator fixes the directory and starts a new job. | Claim failed before any step starts; the message names the path. |
+| Start the forwarder | The socket is not in the sandbox, or the loopback address is in use. | No retry. | Claim failed before any step starts; the message names the path or the address. |
+| Probe | The direct connection opens. | No retry; the operator fixes the isolation of the pool. | Phase failed with `network-not-isolated`, exit code 72. |
 | Probe | The dial gives a result that is not a positive drop signal. | No retry. | Phase failed with `network-not-isolated`, exit code 72; the log names the class of the result. |
-| Apply the drop table | `nft` is missing, the kernel has no `netdev` ingress, or the namespace has a second interface. | No retry. | `Check` or `Start` fails before any step; the message names the missing part. |
+| Proxy restart | The proxy of the claim stops during a phase. | No retry. | Phase failed. The sandbox still has no network. |

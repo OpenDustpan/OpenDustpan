@@ -242,16 +242,15 @@ func (c *Checker) jobGrants(
 		Unit:   graph.Unit{Namespace: u.Namespace(), Tool: u.Tool(), ID: u.UnitID()},
 		Source: req.Producer.Unit, Secret: req.Secrets, Caller: nil,
 	}
-	// Only a manual caller or the service of this namespace can start a
-	// trigger job. Refuse an unknown source before checking any grants.
+	// Only a manual caller can start a trigger job. No principal that the
+	// server makes starts one, so a job with an automatic source reads no
+	// outputs. Refuse an unknown source before checking any grants.
 	var validStart bool
 	switch j.Source {
 	case job.SourceAPI:
 		validStart = !identity.IsNamespaceServiceSubject(j.StartedBy)
 		in.Caller = &caller
-	case job.SourceSchedule, job.SourceForge, job.SourceTrigger:
-		validStart = j.StartedBy == identity.NamespaceServiceSubject(u.Namespace())
-	case job.SourceAgent, job.SourceSelfService:
+	case job.SourceSchedule, job.SourceForge, job.SourceTrigger, job.SourceAgent, job.SourceSelfService:
 		validStart = false
 	default:
 		return g

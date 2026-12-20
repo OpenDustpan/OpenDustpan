@@ -120,12 +120,18 @@ func runAccessOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	bobSubject := "principal:" + bob.ID
 	opsSubject := "group:" + ops.ID + "#member"
 
+	// A grant on one profile names its prf- ID; a grant on a profile folder
+	// names the first segment of a profile name.
+	profileID := createGrantsProfile(ctx, t, env, "payments/aws")
+
 	for _, k := range []struct {
 		path, object, subject, role string
 	}{
 		{"/api/server/grants", "@server", bobSubject, "viewer"},
 		{"/api/server/namespaces/grants/grants", "grants", opsSubject, role.ID},
 		{"/api/server/namespaces/grants/unit-grants", "pulumi:grants/web/prod", bobSubject, "maintainer"},
+		{"/api/server/namespaces/grants/profiles/" + profileID + "/grants", "profile/grants/" + profileID, bobSubject, "viewer"},
+		{"/api/server/namespaces/grants/profile-folders/payments/grants", "profile-folder/grants/payments", opsSubject, "viewer"},
 	} {
 		checkGrantRoutes(ctx, t, env, grantKind{path: k.path, object: k.object, subject: k.subject, role: k.role})
 	}
@@ -140,6 +146,31 @@ func runAccessOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	checkLastSiteAdministratorKept(ctx, t, env)
 	checkTokenReachRefusal(ctx, t, env)
 	checkMemberSignsIn(ctx, t, env)
+}
+
+// createGrantsProfile makes the profile name in the namespace grants with the
+// bootstrap admin token and returns its prf- ID.
+func createGrantsProfile(ctx context.Context, t *testing.T, env *e2e.Env, name string) string {
+	t.Helper()
+
+	body, err := json.Marshal(map[string]string{"name": name, "document": "schemaVersion: 1\n"})
+	if err != nil {
+		t.Fatalf("encode profile body: %v", err)
+	}
+
+	var created struct {
+		ID string `json:"id"`
+	}
+
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/dustpan/v1/namespaces/grants/profiles", string(body), http.StatusCreated,
+	}, &created)
+
+	if !strings.HasPrefix(created.ID, "prf-") {
+		t.Fatalf("profile %s has the ID %q, want a prf- ID", name, created.ID)
+	}
+
+	return created.ID
 }
 
 // checkTokenReachRefusal gives a person the account-administrator role and

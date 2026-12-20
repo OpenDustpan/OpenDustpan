@@ -47,6 +47,7 @@ func newDriftHandler(svc services, cfg *settings, onFailure func(), starter job.
 	}
 
 	handler, err := driftapi.NewHandler(driftapi.Config{
+		AddressGate:    routeAddressGate(cfg),
 		Namespaces:     svc.namespaces,
 		Units:          cfg.inventoryReader,
 		Results:        cfg.driftStore,

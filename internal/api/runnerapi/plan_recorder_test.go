@@ -49,6 +49,11 @@ func (noRefusals) RecordMismatch(context.Context, namespace.ID, string) error {
 	return nil
 }
 
+// RecordInvalidRecord implements scopeaudit.IntegrityRecorder.
+func (noRefusals) RecordInvalidRecord(context.Context, namespace.ID, string) error {
+	return nil
+}
+
 // commitSpy is the real plan recorder with a record of the error of each
 // CommitPlan call, so that a case can show which path of the recorder
 // answered.
