@@ -36,7 +36,7 @@ Errors the person may hit, and the one command that helps:
 - A NEW method `DeleteNamespaceBreakGlassWithNotice` of the same port, for an account of a namespace. It checks the fence in the transaction of the delete.
 - A NEW method `DeleteBreakGlass` of `principal.Service`. It uses the same input checks, the same actor rules and the same recipients as `DisableBreakGlass`.
 - A NEW method `DeleteNamespaceBreakGlass(ctx, e, caller, ns, id)` of `principal.Service`. It runs `checkInNamespace` and the steps of `removeStoredPrincipal`, then calls `DeleteNamespaceBreakGlassWithNotice`.
-- `DeleteNamespaceBreakGlassWithNotice` runs in PostgreSQL in the NEW helper `inLockedFencedAuditedTxOf` (design decision 3). It is `inLockedFencedAuditedTx` (main) with an `*audit.Entry` that fn may change: the lock of @server first, then the namespace row.
+- `DeleteNamespaceBreakGlassWithNotice` runs in PostgreSQL in the helper `inLockedFencedAuditedTxOf` (main, design decision 3). It is `inLockedFencedAuditedTx` (main) with an `*audit.Entry` that fn may change: the lock of @server first, then the namespace row.
 - The four notice errors of break-glass-disable-notice get text that names no single operation (design decision 7). The doc comment of `ErrBreakGlassNeedsNotice` names the three methods that may disable or delete a break-glass account: `DisableBreakGlassWithNotice`, `DeleteBreakGlassWithNotice` and `DeleteNamespaceBreakGlassWithNotice`.
 - Each refused delete of a break-glass account writes one Warn log line with the account ID and the cause, as each refused disable does in break-glass-disable-notice.
 - `Service.DeletePrincipal`, `Service.removeStoredPrincipal`, `endNamespacePrincipal`, `Store.DeletePrincipal` and `Store.DeleteNamespacePrincipal` refuse a break-glass target with `ErrBreakGlassNeedsNotice`.
@@ -56,13 +56,8 @@ Out of scope:
 Depends on:
 
 - break-glass-disable-notice
-- PR #4775 (branch `pm/break-glass-disable-notice-wiring`). It adds to break-glass-disable-notice the names that this change uses: the port `BreakGlassNoticeStore`, `DisableBreakGlass`, `DisableBreakGlassWithNotice`, and the errors `ErrNotBreakGlass`, `ErrBreakGlassNeedsNotice`, `ErrBreakGlassNoticeFailed`, `ErrBreakGlassNoticeUnavailable` and `ErrBreakGlassActorRefused` with their codes. On 2026-12-06 (main d1b4b37f1), PR #4775 is open, and main has none of these names. Merge order: PR #4775, then PR #4789. The build of this change starts only after the code of break-glass-disable-notice is on main (task 0.1).
-- PR #4814 (Fixes #4804). It moves the plain `DeleteNamespacePrincipal` of PostgreSQL to `inLockedFencedAuditedTx`, and its conformance row deletes a break-glass person with that plain delete. On 2026-12-06 (main d1b4b37f1), PR #4814 is open, and on main `DeleteNamespacePrincipal` (`internal/store/postgres/principals_namespace.go:63`) runs in `inFencedAuditedTx`. Merge order: PR #4814 before the build of this change. Task 0.5 confirms it. Task 1.7 then moves its row to `DeleteNamespaceBreakGlassWithNotice` and `DisableBreakGlassWithNotice`. Task 1.2a uses `principaltest.RunParallelWrites` of PR #4814 with the PostgreSQL `WriteHolder`, in this order:
-  1. `HoldAuditWrites` holds `audit_entries` in EXCLUSIVE MODE.
-  2. `WaitForLockWaiters(t, 2)` waits, with a limit of 1 minute and `t.Fatalf` on timeout.
-  3. The release of the lock comes before `wg.Wait`.
-
-  With the fix, the first writer waits on the lock of `audit_entries`. The second writer waits on the lock of @server (`pg_advisory_xact_lock(418581342580)`). Without the lock of @server on the namespace delete, both writers wait on a lock. Both commit, and the row fails with "0 refused". This failure holds only while `DisableBreakGlassWithNotice` does not lock the namespace row.
+- PR #5248 (merged to main on 2026-12-18) carries the code of break-glass-disable-notice: the port `BreakGlassNoticeStore`, `DisableBreakGlass`, `DisableBreakGlassWithNotice`, and the errors `ErrNotBreakGlass`, `ErrBreakGlassNeedsNotice`, `ErrBreakGlassNoticeFailed`, `ErrBreakGlassNoticeUnavailable` and `ErrBreakGlassActorRefused` with their codes. PR #4775 was closed in its favor. The merge-order blocker is resolved (rule of 2026-12-18: follow main).
+- PR #4814 (merged to main on 2026-12-06). On main, the plain `DeleteNamespacePrincipal` of PostgreSQL runs in `inLockedFencedAuditedTx`, and `principaltest.RunParallelWrites` and the PostgreSQL `WriteHolder` exist. Main also has `inLockedFencedAuditedTxOf`, the helper with an `*audit.Entry` that design decision 3 names, so this change adds no new helper.
 
 ## Usability
 

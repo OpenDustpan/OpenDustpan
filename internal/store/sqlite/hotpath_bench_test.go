@@ -41,6 +41,11 @@ func (hotpathNoRefusals) RecordMismatch(context.Context, namespace.ID, string) e
 	return nil
 }
 
+// RecordInvalidRecord implements scopeaudit.IntegrityRecorder.
+func (hotpathNoRefusals) RecordInvalidRecord(context.Context, namespace.ID, string) error {
+	return nil
+}
+
 // openHotpathStore returns a fresh SQLite store in a temporary directory with
 // the namespace acme, and the fence of that namespace.
 func openHotpathStore(b *testing.B) (*sqlite.Store, namespace.Fence) {

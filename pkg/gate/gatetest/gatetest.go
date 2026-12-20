@@ -108,7 +108,7 @@ func newFixtures() fixtures {
 		acmeNet:      must(gate.UnitScope("acme", "opentofu", "net")),
 		globexNet:    must(gate.UnitScope("globex", "opentofu", "net")),
 		blueprintWeb: must(gate.BlueprintScope("web", 1)),
-		profileBase:  must(gate.ProfileScope("acme", "base")),
+		profileBase:  must(gate.ProfileScope("acme", "prf-base")),
 		webLive:      must(gate.UnitScope("acme", "pulumi", "web/live")),
 		ghost:        must(gate.UnitScope("acme", "opentofu", "ghost")),
 	}

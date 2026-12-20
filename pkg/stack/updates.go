@@ -298,6 +298,12 @@ type UpdatesConfig struct {
 	// authorizer or no audit log is a construction error, and the sweep has no
 	// default principal.
 	CheckpointSweep SweepAccess
+	// SupersededGrace reads the grace period of the sweep of superseded
+	// checkpoint blobs at each run, the setting
+	// SettingSupersededGraceMinutes. Nil applies
+	// DefaultSupersededGraceMinutes. An error stops the sweep before it
+	// reads a mark.
+	SupersededGrace func(ctx context.Context) (time.Duration, error)
 }
 
 // ManualLocks is the read side of the manual locks of the shared core. The
@@ -340,6 +346,7 @@ type Updates struct {
 	onDeleteWait   blobguard.WaitCounter
 	sealer         secret.ItemSealer
 	sweep          SweepAccess
+	grace          func(ctx context.Context) (time.Duration, error)
 	skipMu         sync.Mutex
 	skipLogged     string
 	stateAt        StateAtReader
@@ -416,6 +423,7 @@ func buildUpdates(cfg *UpdatesConfig, access blobAccess) *Updates {
 		onDeleteWait:   cfg.OnDeleteWait,
 		sealer:         cfg.Sealer,
 		sweep:          cfg.CheckpointSweep,
+		grace:          cfg.SupersededGrace,
 		skipMu:         sync.Mutex{},
 		skipLogged:     "",
 		stateAt:        nil,

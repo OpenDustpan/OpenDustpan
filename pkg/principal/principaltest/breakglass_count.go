@@ -182,7 +182,7 @@ func LastBreakGlassOfNamespaceRefused(t *testing.T, s principal.Store) {
 	wantErr(t, "disable of the last break-glass person of a namespace",
 		disableWithNotice(ctx, store, "prn-last-1"), principal.ErrNoWorkingBreakGlass)
 	wantErr(t, "delete of the last break-glass person of a namespace",
-		store.DeleteNamespacePrincipal(ctx, "prn-last-1", fenceOf(lastBreakGlassScope), nsEntry(lastBreakGlassScope)),
+		deleteNamespaceWithNotice(ctx, store, lastBreakGlassScope, "prn-last-1"),
 		principal.ErrNoWorkingBreakGlass)
 	wantEnabled(t, store, "prn-last-1")
 
@@ -196,7 +196,7 @@ func LastBreakGlassOfNamespaceRefused(t *testing.T, s principal.Store) {
 	wantErr(t, "disable of the one break-glass person of a namespace that is left",
 		disableWithNotice(ctx, store, "prn-last-2"), principal.ErrNoWorkingBreakGlass)
 	wantErr(t, "delete of the one break-glass person of a namespace that is left",
-		store.DeleteNamespacePrincipal(ctx, "prn-last-2", fenceOf(lastBreakGlassScope), nsEntry(lastBreakGlassScope)),
+		deleteNamespaceWithNotice(ctx, store, lastBreakGlassScope, "prn-last-2"),
 		principal.ErrNoWorkingBreakGlass)
 	wantEnabled(t, store, "prn-last-2")
 
@@ -623,7 +623,7 @@ func countDeleted(t *testing.T, s workingBreakGlassStore, n int) {
 	id := countID("prn-deleted", n)
 	countWorkingAccount(t, s, id)
 
-	if err := s.DeletePrincipal(t.Context(), id, entry()); err != nil {
+	if err := deleteWithNotice(t.Context(), s, id); err != nil {
 		t.Fatalf("delete break-glass account: %v", err)
 	}
 }
