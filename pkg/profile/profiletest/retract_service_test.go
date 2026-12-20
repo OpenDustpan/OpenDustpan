@@ -421,3 +421,51 @@ func TestRetractChecksTheProfileObject(t *testing.T) {
 		})
 	}
 }
+
+// TestOpenRefusesARetractedNewestRevision marks the newest revision of base
+// retracted in the memory store, as a restored backup can, and shows that an
+// open of base and an open of a profile that imports base fail closed with
+// ErrInvalid and an access entry with the outcome failure.
+func TestOpenRefusesARetractedNewestRevision(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"base", "root"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fx := newOpenFixture(t)
+			createOpenProfile(t, fx, "base", "schemaVersion: 1\nvalues:\n  region: eu-west-1\n")
+			createOpenProfile(t, fx, "root", "schemaVersion: 1\nimports: [base]\n")
+
+			base := mustID(t, fx, "base")
+
+			fx.m.mu.Lock()
+			stored, ok := fx.m.profiles[base]
+
+			if ok {
+				stored.revisions[len(stored.revisions)-1].Retracted = &profile.Retraction{
+					Replacement: 0, Reason: "restored", By: "admin", At: openNow(),
+				}
+			}
+
+			fx.m.mu.Unlock()
+
+			if !ok {
+				t.Fatalf("profile base %s is not in the memory store", base)
+			}
+
+			failures := entriesWithOutcome(fx, audit.OutcomeFailure)
+
+			_, err := openAs(t, fx, "admin", openSpec{
+				ref: profile.RefByName(profile.Name(name)), paths: nil, consumer: profile.OpenConsumerAPI, duration: 0,
+			})
+			if !errors.Is(err, profile.ErrInvalid) {
+				t.Fatalf("open of %s: got %v, want %v", name, err, profile.ErrInvalid)
+			}
+
+			if got := entriesWithOutcome(fx, audit.OutcomeFailure); got != failures+1 {
+				t.Errorf("failure entries = %d, want %d", got, failures+1)
+			}
+		})
+	}
+}
