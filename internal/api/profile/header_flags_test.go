@@ -138,6 +138,25 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 
 			return probe(t, http.MethodDelete, path+"/tags/stable", "", "")
 		},
+		"getProfileLabels": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			path, _ := fresh(t)
+
+			return probe(t, http.MethodGet, path+"/labels", "", "")
+		},
+		"updateProfileLabels": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			path, _ := fresh(t)
+
+			return probe(t, http.MethodPatch, path+"/labels", `{"labels":{"env":"prod"}}`, "")
+		},
+		"listProfileLabelKeys": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			return probe(t, http.MethodGet, "/api/dustpan/v1/namespaces/acme/profile-labels", "", "")
+		},
 		"openProfile": func(t *testing.T) headertest.Probe {
 			t.Helper()
 

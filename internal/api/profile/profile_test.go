@@ -770,6 +770,8 @@ func TestEscapedSlashNames(t *testing.T) {
 		{"get tag", http.MethodGet, "/tags/stable", "reader", "", false, http.StatusOK},
 		{"put tag", http.MethodPut, "/tags/canary", "writer", `{"revision":1}`, false, http.StatusOK},
 		{"delete tag", http.MethodDelete, "/tags/stable", "writer", "", false, http.StatusNoContent},
+		{"get labels", http.MethodGet, "/labels", "reader", "", false, http.StatusOK},
+		{"patch labels", http.MethodPatch, "/labels", "writer", `{"labels":{"env":"prod"}}`, false, http.StatusOK},
 		{"delete", http.MethodDelete, "", "admin", "", false, http.StatusNoContent},
 	}
 

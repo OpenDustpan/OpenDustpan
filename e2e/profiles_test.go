@@ -178,6 +178,7 @@ func profileScenario(t *testing.T, env *e2e.Env, tool string) {
 	profileOpenFlow(t, env, one, tool)
 	profileWrites(t, env, one, &tag)
 	profileTags(t, env, one)
+	profileLabels(t, env, one, tool)
 	profileKeyedCreate(t, env, tool)
 	profileProxyExport(t, env, tool)
 	profileImportChecks(t, env, tool)
@@ -377,6 +378,29 @@ func profileTags(t *testing.T, env *e2e.Env, one string) {
 		http.StatusBadRequest).withBody(`{"revision":1}`).checking(profileMasked(`profile.invalid`)))
 	profileStep(t, env, profileRequest("delete the tag stable", http.MethodDelete, one+"/tags/stable?reason=e2e",
 		http.StatusNoContent))
+}
+
+// profileLabels sets two labels, reads them and the label keys of the
+// namespace, and deletes one label with a JSON Merge Patch.
+func profileLabels(t *testing.T, env *e2e.Env, one, tool string) {
+	t.Helper()
+
+	profileStep(t, env, profileRequest("label the profile ("+tool+")", http.MethodPatch, one+"/labels?reason=e2e",
+		http.StatusOK).withBody(`{"labels":{"team":"payments","tool":"`+tool+`"}}`).
+		checking(profileMasked(`"team":"payments"`, `"tool":"`+tool+`"`)))
+	profileStep(t, env, profileRequest("read the labels ("+tool+")", http.MethodGet, one+"/labels",
+		http.StatusOK).checking(profileMasked(`"team":"payments"`)))
+	profileStep(t, env, profileRequest("the label keys of the namespace hold the label ("+tool+")",
+		http.MethodGet, contextNamespace+"/profile-labels", http.StatusOK).
+		checking(profileMasked(`"key":"team"`, `"payments"`)))
+	profileStep(t, env, profileRequest("delete a label with null ("+tool+")", http.MethodPatch, one+"/labels",
+		http.StatusOK).withBody(`{"labels":{"team":null}}`).checking(func(body string) error {
+		if strings.Contains(body, "team") {
+			return fmt.Errorf("%w: the label team is still there: %s", errAnswerLacksFragment, body)
+		}
+
+		return nil
+	}))
 }
 
 // profileKeyedCreate sends one create with an Idempotency-Key two times. The

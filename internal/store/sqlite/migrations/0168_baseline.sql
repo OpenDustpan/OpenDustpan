@@ -905,6 +905,16 @@ CREATE TABLE profiles (
     CHECK (latest >= 1)
 ) STRICT;
 
+CREATE TABLE profile_labels (
+    namespace_id TEXT NOT NULL,
+    profile_id   TEXT NOT NULL,
+    label_key    TEXT NOT NULL,
+    label_value  TEXT NOT NULL,
+    PRIMARY KEY (namespace_id, profile_id, label_key),
+    FOREIGN KEY (namespace_id, profile_id) REFERENCES profiles (namespace_id, id),
+    CHECK (length(label_key) BETWEEN 1 AND 128 AND length(label_value) <= 256)
+) STRICT;
+
 CREATE TABLE profile_open_sessions (
     namespace_id    TEXT    NOT NULL REFERENCES namespaces (id),
     id              TEXT    NOT NULL CHECK (substr(id, 1, 4) = 'pos-' AND length(id) > 4),
@@ -2209,6 +2219,8 @@ CREATE INDEX imports_created ON imports (namespace_id, created_at_ms, id);
 CREATE INDEX import_ledger_order ON import_ledger (namespace_id, import_id, import_unit_id, committed_at_ms, version);
 
 CREATE INDEX inventory_labels_namespace ON inventory_labels (namespace, unit_id);
+
+CREATE INDEX profile_labels_key ON profile_labels (namespace_id, label_key, label_value);
 
 CREATE INDEX profile_open_sessions_expiry ON profile_open_sessions (expires_at_ms);
 

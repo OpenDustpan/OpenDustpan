@@ -1163,6 +1163,13 @@ type Profile struct {
 	DeletedAtMs int64
 }
 
+type ProfileLabel struct {
+	NamespaceID string
+	ProfileID   string
+	LabelKey    string
+	LabelValue  string
+}
+
 type ProfileOpenSession struct {
 	NamespaceID   string
 	ID            string

@@ -298,3 +298,50 @@ func TestTagRoutesCheckTheProfileObject(t *testing.T) {
 		})
 	}
 }
+
+// TestLabelRoutesCheckTheProfileObject proves that each label route on one
+// profile checks its action on profile/<namespace>/<prf-ID>, at the route
+// and again in the service. In the mode "service only", the route check
+// allows by the action only, so the service alone refuses the labels of a
+// profile with no grant.
+func TestLabelRoutesCheckTheProfileObject(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"route and service", "service only"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
+			allowed := ""
+			checked := []string{}
+
+			parts := newFixtureParts(t)
+			parts.authz = oneProfileAuthz{allowed: &allowed, checked: &checked}
+			parts.denied = map[identity.Action]bool{}
+
+			f := buildFixtureOn(t, parts, noMiddleware,
+				func(cfg *apiprofile.Config, _ *sqlite.Store, _ *namespace.Service) {
+					if mode == "service only" {
+						cfg.Authorizer = testAuthz{deny: map[identity.Action]bool{}}
+					}
+				})
+
+			aws := f.create(t, "payments/aws", minimalDoc)
+			f.create(t, "dev", minimalDoc)
+			allowed = "profile/acme/" + aws.ID
+
+			escaped := base + "/" + url.PathEscape("payments/aws")
+			team := `{"labels":{"team":"payments"}}`
+
+			wantCode(t, "label the profile", f.do(t, send("oneprofile", http.MethodPatch,
+				escaped+"/labels?reason=owner", team)), http.StatusOK)
+			wantCode(t, "read the labels", f.do(t, get("oneprofile", escaped+"/labels")), http.StatusOK)
+
+			for _, r := range []request{
+				get("oneprofile", base+"/dev/labels"),
+				send("oneprofile", http.MethodPatch, base+"/dev/labels?reason=owner", team),
+			} {
+				wantCode(t, r.method+" "+r.target, f.do(t, r), http.StatusForbidden)
+			}
+		})
+	}
+}
