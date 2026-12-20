@@ -4,6 +4,7 @@ Status: accepted · 2026-12-15. Records decisions of the project owner of 15 Dec
 
 Changed by:
 
+- ADR 427 extends decision 3: the handoff socket, the evidence of termination and the size limit of a read.
 - ADR 429 extends decision 4: the owner decides the goal and the exit test of milestone 9.
 
 Changes:
@@ -17,10 +18,6 @@ Changes:
 - Changes ADR 304 decision 7: no shim. The TFE-compatible API adapter still has no run-all logic.
 - Changes ADR 304 decision 8: remove only the fan-out job rule.
 - Supersedes ADR 401 decisions 1, 2, 4, 5 and 8: Terragrunt owns discovery, order and failure handling. Decisions 3, 6 and 7 stay in force.
-
-Changed by:
-
-- ADR 427 extends decision 3: the handoff socket, the evidence of termination and the size limit of a read.
 
 ## Context
 
