@@ -25,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/pulumijournal"
 	"opendustpan.org/opendustpan/internal/token"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -81,6 +82,8 @@ type memUpdateStore struct {
 	// collection, as the real stores do in their transaction.
 	placement *placementSwitch
 	mu        sync.Mutex
+	// restores holds the audit entry of each restore, in the order written.
+	restores []audit.Entry
 }
 
 // placementSwitch is the collection membership of a test: every stack is in a
@@ -109,6 +112,7 @@ func newMemUpdateStore() *memUpdateStore {
 		stacks:       nil,
 		placement:    nil,
 		mu:           sync.Mutex{},
+		restores:     nil,
 	}
 }
 
@@ -188,6 +192,27 @@ func (m *memUpdateStore) StartUpdate(_ context.Context, u stack.Update, _ namesp
 	m.updates[u.ID] = u
 
 	return u, nil
+}
+
+// SaveUpdateWithEntry saves u as SaveUpdate does and keeps the audit entry e
+// of the restore.
+func (m *memUpdateStore) SaveUpdateWithEntry(
+	ctx context.Context, u stack.Update, fence namespace.Fence, e audit.Entry,
+) error {
+	if err := e.Validate(); err != nil {
+		return fmt.Errorf("audit entry: %w", err)
+	}
+
+	if err := m.SaveUpdate(ctx, u, fence); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.restores = append(m.restores, e)
+
+	return nil
 }
 
 func (m *memUpdateStore) SaveUpdate(_ context.Context, u stack.Update, _ namespace.Fence) error {
@@ -783,6 +808,7 @@ func newUpdateFixtureWithAuthenticator(
 
 	handler, err := pulumi.NewHandler(pulumi.Config{
 		Placer:                  placer,
+		Registry:                nil,
 		StateGuard:              guard,
 		SessionPolicy:           nil,
 		DisablePulumiJournaling: false,
@@ -2349,7 +2375,7 @@ func seedHistoryFields(t *testing.T, f updateFixture) historySeed {
 		t.Fatalf("complete: %v", completeErr)
 	}
 
-	restored, restoreErr := f.updates.Restore(t.Context(), f.ref, 1, "tester")
+	restored, restoreErr := f.updates.Restore(t.Context(), f.ref, 1, "tester", restoreTemplate(f.ref))
 	if restoreErr != nil {
 		t.Fatalf("restore: %v", restoreErr)
 	}
@@ -3052,6 +3078,7 @@ func TestNegativeDeltaCutoffFails(t *testing.T) {
 
 	_, err = pulumi.NewHandler(pulumi.Config{
 		Placer:                  newFake().placer(),
+		Registry:                nil,
 		StateGuard:              stategate.Off("the test keeps no gates"),
 		SessionPolicy:           nil,
 		DisablePulumiJournaling: false,

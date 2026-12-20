@@ -57,6 +57,7 @@ func RunWorkspace(t *testing.T, newStore WorkspaceFactory) {
 		releaseAuditCases(),
 		lastReleaseCases(),
 		workspacePageCases(),
+		restoreAuditCases(),
 	)
 
 	for _, tc := range cases {
@@ -4897,7 +4898,7 @@ func testRestoreAcrossServicesWritesOnce(t *testing.T, s WorkspaceStore) {
 
 	for i := range callers {
 		wg.Go(func() {
-			restored, err := services[i%len(services)].Restore(ctx, w.ID, first.ID, "alice")
+			restored, err := services[i%len(services)].Restore(ctx, w.ID, first.ID, "alice", restoreTemplate(ns.Name))
 			ids[i], errs[i] = restored.ID, err
 		})
 	}

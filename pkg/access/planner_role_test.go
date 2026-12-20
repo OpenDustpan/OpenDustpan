@@ -67,8 +67,9 @@ func TestPlannerRole(t *testing.T) {
 }
 
 // TestPlannerActionSet pins the actions of planner as a set: exactly the
-// actions of viewer, unit:run-plan, job:read-plans and job:read-logs. A new action in the
-// role, or a viewer action that leaves it, fails this test.
+// actions of viewer, unit:run-plan, job:read-plans, job:read-logs and
+// changeorder:author, which follows unit:run-plan. A new action in the role,
+// or a viewer action that leaves it, fails this test.
 func TestPlannerActionSet(t *testing.T) {
 	t.Parallel()
 
@@ -76,7 +77,8 @@ func TestPlannerActionSet(t *testing.T) {
 	planner, _ := access.BuiltInRole(access.RolePlanner)
 
 	want := slices.Clone(viewer.Actions)
-	want = append(want, identity.ActionUnitRunPlan, identity.ActionJobReadPlans, identity.ActionJobReadLogs)
+	want = append(want, identity.ActionUnitRunPlan, identity.ActionJobReadPlans, identity.ActionJobReadLogs,
+		identity.ActionChangeOrderAuthor)
 	slices.Sort(want)
 
 	got := slices.Clone(planner.Actions)
@@ -84,7 +86,8 @@ func TestPlannerActionSet(t *testing.T) {
 
 	if !slices.Equal(got, want) {
 		t.Errorf(
-			"planner actions = %v, want the viewer actions, unit:run-plan, job:read-plans and job:read-logs: %v",
+			"planner actions = %v, want the viewer actions, unit:run-plan, job:read-plans, job:read-logs and "+
+				"changeorder:author: %v",
 			got,
 			want,
 		)

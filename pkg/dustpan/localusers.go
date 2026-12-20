@@ -7,6 +7,7 @@ import (
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/authgate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/removalalertsvc"
@@ -297,14 +298,14 @@ func newLocalUserService(
 		Principals: principals,
 		// Without a console sign-in the server has no session origin: the
 		// policy shows the cause.
-		NoPublicURL: signIn == nil,
-		Hasher:      hasher,
-		Blocklist:   blocklist.Embedded(),
-		Audit:       entries,
-		Locks:       locks,
-		Keys:        keys,
-		Settings:    settingsPort,
-		SSO:         identityProviders(cfg, signIn), Reach: reach, Subjects: subjects,
+		ConsoleSignIn: consoleSignInOf(cfg, signIn),
+		Hasher:        hasher,
+		Blocklist:     blocklist.Embedded(),
+		Audit:         entries,
+		Locks:         locks,
+		Keys:          keys,
+		Settings:      settingsPort,
+		SSO:           identityProviders(cfg, signIn), Reach: reach, Subjects: subjects,
 		Kind: cfg.installationKind,
 		Now:  cfg.now,
 		Log:  cfg.logger,
@@ -388,4 +389,25 @@ func coverCheckOf(grants *access.Service) groupclaims.CoverCheck {
 	}
 
 	return grants.GroupReachCheck
+}
+
+// consoleSignInOf returns the condition of the console sign-in of cfg for the
+// local-user service. A sign-in that exists with a condition that is not on,
+// or a condition that is on with no sign-in, gives the cause of a missing
+// public URL: the password sign-in stays off.
+func consoleSignInOf(cfg *settings, signIn *serverapi.SignIn) consolesignin.Condition {
+	c := cfg.consoleSignIn
+
+	// Defense in depth: newConsoleSignIn sets the condition from the same
+	// checks that build signIn. This check stays so that a change to one of
+	// them never turns the password sign-in on with no console sign-in.
+	if signIn != nil && c.On() {
+		return c
+	}
+
+	if signIn == nil && c.Off() {
+		return c
+	}
+
+	return consolesignin.NoPublicURL
 }

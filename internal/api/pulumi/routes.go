@@ -105,6 +105,7 @@ func (h *Handler) buildRoutes() []Route {
 	routes = append(routes, h.stateRoutes()...)
 	routes = append(routes, h.updateCancelRoute(), h.updateRestoreRoute())
 	routes = append(routes, h.updateJournalRoutes()...)
+	routes = append(routes, h.registryRoutes()...)
 
 	return routes
 }

@@ -177,10 +177,12 @@ func TestServiceChecksTheProfileObject(t *testing.T) {
 	allowed = "profile/acme/" + aws.ID
 
 	// A save that adds an import is a routing change: it needs profile:open
-	// on the profile that the save changes, which the grant gives.
-	wantCode(t, "save a routing change", f.do(t, send("oneprofile", http.MethodPost, base+"/"+aws.ID+"/revisions",
-		jsonString(t, map[string]string{"document": "schemaVersion: 1\nimports: [dev]\n"})).
-		withHeader("If-Match", aws.ETag)), http.StatusCreated)
+	// on the profile that the save changes, which the grant gives. The new
+	// import also needs profile:open on dev, which the grant does not give.
+	wantCode(t, "save a new import of a profile with no grant",
+		f.do(t, send("oneprofile", http.MethodPost, base+"/"+aws.ID+"/revisions",
+			jsonString(t, map[string]string{"document": "schemaVersion: 1\nimports: [dev]\n"})).
+			withHeader("If-Match", aws.ETag)), http.StatusForbidden)
 
 	for _, r := range []request{
 		get("oneprofile", base+"/dev"),

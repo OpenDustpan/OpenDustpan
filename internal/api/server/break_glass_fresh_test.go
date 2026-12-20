@@ -1293,7 +1293,7 @@ func TestBreakGlassRotateReadFailureReason(t *testing.T) {
 		entries:  func(st *sqlite.Store) auditStore { return st },
 		passkeys: nil, tweak: nil, links: noGitHostLinks,
 		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: nil, logger: nil,
-		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: id,
+		noSignIn: "", getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: id,
 		groupCountFails: false, testPeriod: nil,
 		beforeTokenWrite: nil,
 	})

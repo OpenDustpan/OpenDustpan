@@ -134,6 +134,10 @@ func post(t *testing.T, h http.Handler, token, body string, headers ...string) *
 
 func readsNamespace() []string { return []string{string(identity.ActionNamespaceRead) + " acme"} }
 
+const planHold = "unit:run-plan opentofu:acme/net"
+
+func startsPlan() []string { return append(readsNamespace(), planHold) }
+
 func TestStartRouteIsDeclared(t *testing.T) {
 	t.Parallel()
 
@@ -189,7 +193,10 @@ func checkPostRoute(t *testing.T, h testHandler) {
 
 	declares := found.Scope == jobsapi.ScopeAuthorized &&
 		slices.Equal(found.Writes, []identity.Action{
-			identity.ActionUnitRunPlan, identity.ActionNamespaceBreakFreeze,
+			identity.ActionUnitRunPlan,
+			identity.ActionUnitRunApply,
+			identity.ActionUnitRunDestroy,
+			identity.ActionNamespaceBreakFreeze,
 		}) && len(found.Reads) == 0
 	serves := found.Resolve != nil && found.Serve != nil
 
@@ -210,10 +217,18 @@ func checkStartOperation(t *testing.T, ops []apidesc.Operation) {
 
 		// The wrapper reads the namespace of the path first, then the job
 		// service checks the start action on the unit of the body.
-		wantActions := []string{"namespace:read", "unit:run-plan", "namespace:break-freeze"}
+		wantActions := []string{
+			"namespace:read",
+			"unit:run-plan",
+			"unit:run-apply",
+			"unit:run-destroy",
+			"namespace:break-freeze",
+		}
 		wantObjects := map[string]string{
 			"namespace:read":         apidesc.KindNamespace,
 			"unit:run-plan":          apidesc.KindUnit,
+			"unit:run-apply":         apidesc.KindUnit,
+			"unit:run-destroy":       apidesc.KindUnit,
 			"namespace:break-freeze": apidesc.KindNamespace,
 		}
 
@@ -234,7 +249,7 @@ func TestStartJob(t *testing.T) {
 	t.Parallel()
 
 	starter := newFakeStarter(t)
-	h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+	h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, nil)
 
 	rec := post(t, h, testToken, goodBody, "Idempotency-Key", "key-1", "Dustpan-Channel", "console")
 	if rec.Code != http.StatusCreated {
@@ -304,7 +319,7 @@ func TestStartJobReplay(t *testing.T) {
 
 	starter := newFakeStarter(t)
 	starter.created = false
-	h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+	h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, nil)
 
 	rec := post(t, h, testToken, goodBody, "Idempotency-Key", "key-1")
 	if rec.Code != http.StatusCreated || rec.Header().Get("Idempotent-Replayed") != "true" {
@@ -399,7 +414,7 @@ func TestStartRefusesHostileBodies(t *testing.T) {
 			t.Parallel()
 
 			starter := newFakeStarter(t)
-			h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+			h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, nil)
 
 			rec := post(t, h, testToken, tt.body)
 			if rec.Code != http.StatusBadRequest ||
@@ -433,7 +448,7 @@ func TestStartRefusesABadKey(t *testing.T) {
 			t.Parallel()
 
 			starter := newFakeStarter(t)
-			h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+			h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, nil)
 
 			rec := post(t, h, testToken, goodBody, tt.headers...)
 			if rec.Code != http.StatusBadRequest ||
@@ -469,7 +484,7 @@ func TestStartRefusesAReservedKeyPrefix(t *testing.T) {
 			t.Parallel()
 
 			starter := newFakeStarter(t)
-			h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+			h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, nil)
 
 			rec := post(t, h, testToken, goodBody, "Idempotency-Key", tc.key)
 			if rec.Code != tc.want {
@@ -521,7 +536,7 @@ func TestStartPoolRequired(t *testing.T) {
 	starter := newFakeStarter(t)
 	starter.err = fmt.Errorf("plan: %w", runner.ErrPoolRequired)
 	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
-	h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, entries)
+	h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, entries)
 	rec := post(t, h, testToken, goodBody)
 	checkErrorBody(t, rec.Body.String(), "runner.pool-required", "runner-pools")
 	for _, field := range []string{`"purpose":"jobs"`, `"feature":"job-start"`} {
@@ -590,7 +605,7 @@ func TestStartMapsTheErrorsOfTheService(t *testing.T) {
 
 			starter := newFakeStarter(t)
 			starter.err = tt.err
-			h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+			h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, nil)
 
 			rec := post(t, h, testToken, goodBody)
 			if rec.Code != tt.status {
@@ -611,7 +626,7 @@ func TestStartRefusalOfAFailedUnitReadHidesTheDriver(t *testing.T) {
 	starter := newFakeStarter(t)
 	starter.err = fmt.Errorf("job job-1: read the unit: %w: %w: %s",
 		job.ErrInvalid, job.ErrUnitOutsideFence, errDriver.Error())
-	h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+	h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, nil)
 
 	rec := post(t, h, testToken, goodBody)
 	if rec.Code != http.StatusBadRequest {
@@ -638,7 +653,13 @@ func TestStartAnswersApplyAndDestroyAsUnsupported(t *testing.T) {
 
 			starter := newFakeStarter(t)
 			starter.err = fmt.Errorf("%w: this server starts plan jobs only, not %s", job.ErrUnsupported, op)
-			h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+			h := newStartHandler(
+				t,
+				newAuthorizer(append(readsNamespace(), "unit:run-"+string(op)+" opentofu:acme/net")...),
+				newFakeJobs(),
+				starter,
+				nil,
+			)
 
 			body := strings.Replace(goodBody, `"operation":"plan"`, `"operation":"`+string(op)+`"`, 1)
 
@@ -748,7 +769,7 @@ func TestStartDeniedWritesTheAuditEntry(t *testing.T) {
 			starter := newFakeStarter(t)
 			starter.err = tt.err
 			entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
-			h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, entries)
+			h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, entries)
 
 			rec := post(t, h, testToken, goodBody)
 			if rec.Code != tt.status {
@@ -786,7 +807,7 @@ func TestStartWritesNoDenialForOtherErrors(t *testing.T) {
 		starter := newFakeStarter(t)
 		starter.err = err
 		entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
-		h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, entries)
+		h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, entries)
 
 		post(t, h, testToken, goodBody)
 
@@ -806,7 +827,7 @@ func TestStartWritesNoSecondDenialForARecordedRefusal(t *testing.T) {
 	starter := newFakeStarter(t)
 	starter.err = &job.DenialRecordedError{Err: &job.FrozenError{Freeze: "frz-1"}}
 	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
-	h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, entries)
+	h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, entries)
 
 	rec := post(t, h, testToken, goodBody)
 	if rec.Code != http.StatusConflict {
@@ -856,7 +877,7 @@ func TestStartPassesThePoolAndTheLocation(t *testing.T) {
 			t.Parallel()
 
 			starter := newFakeStarter(t)
-			h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+			h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, nil)
 
 			if rec := post(t, h, testToken, tt.body); rec.Code != http.StatusCreated {
 				t.Fatalf("status = %d %s, want 201", rec.Code, rec.Body.String())
@@ -878,7 +899,7 @@ func TestStartRefusesAJobOfAnotherNamespace(t *testing.T) {
 
 	starter := newFakeStarter(t)
 	starter.started.Spec.Unit = unitOf(t, "other", testUnit)
-	h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+	h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, nil)
 
 	rec := post(t, h, testToken, goodBody)
 	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), testJob) {
@@ -896,5 +917,28 @@ func TestGetJobAnswersTheETag(t *testing.T) {
 
 	if rec.Code != http.StatusOK || rec.Header().Get("ETag") != `"v3"` {
 		t.Fatalf("status = %d, ETag = %q; want 200 and \"v3\"", rec.Code, rec.Header().Get("ETag"))
+	}
+}
+
+var errStartActionRead = errors.New("read-canary")
+
+func TestStartActionReadFailure(t *testing.T) {
+	t.Parallel()
+	starter := newFakeStarter(t)
+	entries := newTestAudit()
+	authz := newAuthorizer(startsPlan()...)
+	authz.fail[planHold] = errStartActionRead
+	h := newStartHandler(t, authz, newFakeJobs(), starter, entries)
+	rec := post(t, h, testToken, goodBody)
+	if rec.Code != http.StatusInternalServerError || starter.calls() != 0 || len(entries.entries) != 1 {
+		t.Fatalf("status %d, starts %d, entries %d", rec.Code, starter.calls(), len(entries.entries))
+	}
+	e := entries.entries[0]
+	if e.Namespace != "acme" || e.Subject != "ada" || e.Object != "opentofu:acme/net" || e.Action != "unit:run-plan" ||
+		e.Outcome != audit.OutcomeDenied || e.Reason != "authorization failed on POST "+jobsURLPattern {
+		t.Error("wrong authorization failure entry")
+	}
+	if strings.Contains(rec.Body.String(), "read-canary") || strings.Contains(fmt.Sprintf("%+v", e), "read-canary") {
+		t.Error("read error reached the answer or audit")
 	}
 }

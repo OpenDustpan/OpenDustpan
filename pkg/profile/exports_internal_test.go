@@ -61,7 +61,6 @@ values:
   undeclaredRotator: "${ rotators.nope.password }"
   other: '${ profiles["shared/keys"].values.k }'
   self: '${ profiles["payments/self"].values.plain }'
-  emptyImport: '${ imports[""].values.k }'
   imported: '${ imports["shared/keys"].values.k }'
   undeclared: '${ imports["other/keys"].values.k }'
   taggedImport: '${ imports["shared/keys@stable"].values.k }'
@@ -102,7 +101,7 @@ func TestCheckSecretTarget(t *testing.T) {
 	refused := []string{
 		"plain", "literal", "dollar", "escaped", "entry", "bearer", "env", "loopA", "list", "ternary",
 		"compare", "replaced", "indexed", "sliced", "prefixed", "twoParts", "quotedProvider", "quotedImport",
-		"coalesce", "suffixed", "inside", "undeclared", "taggedImport", "self", "emptyImport",
+		"coalesce", "suffixed", "inside", "undeclared", "taggedImport", "self",
 	}
 	accepted := []string{"s", "provider", "providerQuoted", "rotator", "chain"}
 

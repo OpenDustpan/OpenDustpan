@@ -7,6 +7,7 @@ import (
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -85,4 +86,25 @@ func changeEntry(a changeAudit) audit.Entry {
 		kind:       audit.KindChange,
 		outcome:    audit.OutcomeSuccess,
 	})
+}
+
+// gateDecisionChange is the key of the change that names the decision record
+// of the state.write gates in the audit entry of a restore.
+const gateDecisionChange = "gate-decision"
+
+// restoreEntry returns the template of the audit entry of a restore of the
+// stack obj by the principal p: an entry of the kind change for unit:write,
+// with the facts of the request r. When the state.write gates wrote the
+// decision record that allowed the restore, the change gate-decision names
+// it. The update service adds the time, the stack ID, the new version and the
+// versions of the restore.
+func restoreEntry(r *http.Request, p identity.Principal, obj identity.Object, record gate.RecordID) audit.Entry {
+	e := changeEntry(changeAudit{request: r, principal: p, object: obj, action: identity.ActionUnitWrite})
+	if record != "" {
+		e.Changes = []audit.Change{
+			{Key: gateDecisionChange, Old: nil, New: string(record), Layer: "", TakesEffect: ""},
+		}
+	}
+
+	return e
 }
