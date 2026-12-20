@@ -172,6 +172,7 @@ func joinLabels() map[string]apidesc.Label {
 	maps.Copy(labels, breakGlassOperationLabels())
 	maps.Copy(labels, firstAdministratorOperationLabels())
 	maps.Copy(labels, callerOperationLabels())
+	maps.Copy(labels, tokenListOperationLabels())
 	maps.Copy(labels, reviewOperationLabels())
 	maps.Copy(labels, backupOperationLabels())
 	maps.Copy(labels, auditChainOperationLabels())

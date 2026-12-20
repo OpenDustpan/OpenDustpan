@@ -55,6 +55,10 @@ type Config struct {
 	Writer        *objectcontext.Writer
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate route.AddressChecker
 	// Audit keeps the entries of the requests that the Authorizer refuses. Nil
 	// writes none.
 	Audit audit.Store
@@ -71,6 +75,7 @@ type Config struct {
 
 // Handler serves the context API under /api/dustpan/v1/.
 type Handler struct {
+	addresses   route.AddressChecker
 	namespaces  *namespace.Service
 	units       coreinventory.Reader
 	deleted     coreinventory.DeletedReader
@@ -128,6 +133,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		sessions:    cfg.Sessions,
 		authz:       cfg.Authorizer,
 		guard:       recorder.WithLimiter(cfg.DenialLimiter).WithSurface("context"),
+		addresses:   cfg.AddressGate,
 		logger:      cfg.Logger,
 		mux:         route.NewMux(),
 		routes:      nil,

@@ -7,6 +7,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/identity/identitytest"
 )
 
 // allowEverything is an authorizer of an embedder that allows every check.
@@ -22,14 +23,12 @@ func (allowEverything) ListObjects(_ context.Context, _ identity.Principal, _ id
 
 // TestWiredAuthorizerKeepsTheNamespaceServiceRule wires an authorizer that
 // allows everything, as an embedder can, and proves that the wired authorizer
-// still gives the namespace service principal its one action only.
+// still denies a principal with a reserved subject every action, also the one
+// action that the removed namespace service principal held.
 func TestWiredAuthorizerKeepsTheNamespaceServiceRule(t *testing.T) {
 	t.Parallel()
 
-	svc, err := identity.NamespaceService("acme")
-	if err != nil {
-		t.Fatalf("namespace service principal: %v", err)
-	}
+	svc := identitytest.ReservedPrincipal("acme")
 
 	own, err := identity.UnitObject("pulumi", "acme", "web/prod")
 	if err != nil {
@@ -42,7 +41,7 @@ func TestWiredAuthorizerKeepsTheNamespaceServiceRule(t *testing.T) {
 		obj    identity.Object
 		allow  bool
 	}{
-		{name: "the one action", action: identity.ActionUnitRunPlan, obj: own, allow: true},
+		{name: "the action of the removed principal", action: identity.ActionUnitRunPlan, obj: own, allow: false},
 		{name: "a read of the unit", action: identity.ActionUnitRead, obj: own, allow: false},
 		{name: "a self action", action: identity.ActionTokenManageOwn, obj: identity.CallerObject(), allow: false},
 		{name: "a server action", action: identity.ActionServerBackup, obj: identity.ServerObject(), allow: false},
