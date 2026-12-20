@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-12-18. Records decisions of the project owner of 18 December 2026 on the three open questions of the operation-job change of [RFC 145](../rfc/0145-one-environment-per-operation.md). Decision 4 records a decision of the project owner of 19 December 2026 on the follow-up issue #5441.
 
+Changed by:
+
+- ADR 434 changes decision 4: the check also ignores a read-only mount and an environment variable that the cluster adds to a designed container.
+
 Changes:
 
 - Extends ADR 416 decision 3: the handoff socket, the evidence of termination and the size limit of a read.
