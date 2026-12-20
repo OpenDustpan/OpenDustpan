@@ -98,6 +98,14 @@ var (
 		status: http.StatusTooManyRequests, code: errcode.MFASignInSourceLimit, args: nil,
 		message: "this address holds the most open sign-ins: wait 5 minutes and try again",
 	}
+	// errBreakGlassLimitUnavailable is the answer of a break-glass sign-in
+	// when the limit of its session cannot be read: no cookie and no session
+	// that the client can use.
+	errBreakGlassLimitUnavailable = &codedError{
+		status: http.StatusServiceUnavailable, code: errcode.BreakGlassLimitUnavailable, args: nil,
+		message: "the break-glass session limit cannot be read: check the setting " +
+			"session.breakGlassMaxLength with GET /api/dustpan/v1/settings",
+	}
 	errPasskeySignInUnavailable = &codedError{
 		status: http.StatusServiceUnavailable, code: errcode.MFAUnavailable, args: nil,
 		message: "the passkeys cannot answer: try again later",
@@ -348,8 +356,17 @@ func (h *Handler) completePasskey(
 	case err == nil:
 		length := h.sessionLength(ctx, res.Session)
 		if res.BreakGlass {
-			// The cookie of a break-glass session ends at its limit too.
-			length = min(length, h.signIn.sessions.BreakGlassMaxLength(ctx))
+			// The cookie of a break-glass session ends at its limit too. A
+			// limit that cannot be read fails closed: the answer holds no
+			// cookie, and the sessions service recorded the failed read.
+			limit, limitErr := h.signIn.sessions.BreakGlassMaxLength(ctx)
+			if limitErr != nil {
+				h.writeError(ctx, w, errBreakGlassLimitUnavailable)
+
+				return
+			}
+
+			length = min(length, limit)
 		}
 
 		http.SetCookie(w, sessionCookie(res.Secret.Reveal(), length))

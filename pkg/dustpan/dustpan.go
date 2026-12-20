@@ -186,6 +186,11 @@ type settings struct {
 	// keys each client address, so many addresses must not fill the table of
 	// the denials of signed-in principals.
 	allowlistLimiter *denylimit.Limiter
+	// breakGlassLimitLimiter is the limiter of the audit entries of the failed
+	// reads of the limit of a break-glass session. It is not the shared
+	// limiter: its one key is the fault of the installation, and its entries
+	// have their own label.
+	breakGlassLimitLimiter *denylimit.Limiter
 	// devRefusal holds the one recorder of the refused dev sign-ins.
 	devRefusal *devRefusalState
 	// stackRefusals records the refusals of the stack blob scope. newServices
@@ -829,6 +834,7 @@ func defaultSettings() *settings {
 		denialLimiter:           defaultDenialLimiter(),
 		giveBackCounter:         claimdenial.New(nil),
 		allowlistLimiter:        defaultDenialLimiter(),
+		breakGlassLimitLimiter:  defaultDenialLimiter(),
 		devRefusal:              new(devRefusalState),
 		stackRefusals:           nil,
 		settingsConfig:          settingsConfig{store: nil, declarations: nil, static: nil},
@@ -2667,9 +2673,15 @@ func denialFlusher(
 
 	flush := joinFlushers(rec.WithLimiter(cfg.denialLimiter), allowlist)
 
+	breakGlass := breakGlassLimitAudit{
+		entries: serverAudit, limiter: cfg.breakGlassLimitLimiter, logger: cfg.logger, now: cfg.now,
+		onAuditFailure: func() { observed.IncAuditAppendFailure() },
+	}
+
 	return func(ctx context.Context) {
 		flush(ctx)
 		flushGiveBacks(ctx, cfg, serverAudit)
+		breakGlass.flush(ctx)
 	}, nil
 }
 

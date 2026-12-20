@@ -215,20 +215,111 @@ func TestRecordDedupesTheGroups(t *testing.T) {
 	}
 }
 
-// TestRecordDefaultsWhenTheReaderFails proves that a reader that fails gives
-// the default limits, never no limit. A reader that fails answers the zero
-// value with its error.
-func TestRecordDefaultsWhenTheReaderFails(t *testing.T) {
+// TestRecordFailsClosedWhenTheReaderFails proves that a reader that fails
+// gives no default: Record returns ErrLimitsUnread, decides no alert, still
+// counts the removals, and writes one ERROR line and one audit entry of the
+// failed read for each call.
+func TestRecordFailsClosedWhenTheReaderFails(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture()
 	f.limits = principal.RemovalAlertLimits{Count: 0, Percent: 0, Window: 0}
 	f.limitsErr = errLimits
+	svc := f.service(t)
 
-	f.record(t, f.service(t), idpSource(), "grp-a", 10)
+	for i := range 10 {
+		err := svc.Record(t.Context(), idpSource(), []string{"grp-a"})
+		if !errors.Is(err, removalalertsvc.ErrLimitsUnread) || !errors.Is(err, errLimits) {
+			t.Fatalf("Record call %d = %v, want ErrLimitsUnread and the reader error", i+1, err)
+		}
+	}
+
+	if got := len(f.outbox.stored()); got != 0 {
+		t.Fatalf("alerts = %d, want 0 while the limits cannot be read", got)
+	}
+
+	if got := len(f.log.stored()); got != 10 {
+		t.Fatalf("stored removals = %d, want 10: a failed read still counts", got)
+	}
+
+	checkLimitsUnreadEntries(t, f, 10)
+}
+
+// checkLimitsUnreadEntries checks that the audit log holds want entries of a
+// failed read of the limits, with fixed text and no text of the reader error,
+// and that the log holds want ERROR lines.
+func checkLimitsUnreadEntries(t *testing.T, f *fixture, want int) {
+	t.Helper()
+
+	entries := f.audit.stored()
+	if len(entries) != want {
+		t.Fatalf("audit entries = %d, want %d", len(entries), want)
+	}
+
+	for i := range entries {
+		if !isLimitsUnreadEntry(&entries[i]) {
+			t.Fatalf("entry %d = %+v, want the failure entry of the read with fixed text", i, entries[i])
+		}
+	}
+
+	if n := f.logs.errorsWith("limits could not be read"); n != want {
+		t.Fatalf("ERROR lines = %d, want %d", n, want)
+	}
+}
+
+// isLimitsUnreadEntry reports whether e is the entry of a failed read of the
+// limits, with fixed text and no text of the reader error.
+func isLimitsUnreadEntry(e *audit.Entry) bool {
+	return e.Outcome == audit.OutcomeFailure && e.Kind == audit.KindSecurity &&
+		e.Action == principal.AuditActionMassRemovalAlert &&
+		e.Object == "setting:"+principal.SettingRemovalAlertCount &&
+		strings.Contains(e.Reason, "could not be read") && !strings.Contains(e.Reason, errLimits.Error())
+}
+
+// TestRecordAlertsAfterTheReadWorksAgain proves that the removals that a
+// failed read counted reach the alert once a read works again.
+func TestRecordAlertsAfterTheReadWorksAgain(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture()
+	f.limitsErr = errLimits
+	svc := f.service(t)
+
+	for range 9 {
+		err := svc.Record(t.Context(), idpSource(), []string{"grp-a"})
+		if !errors.Is(err, removalalertsvc.ErrLimitsUnread) {
+			t.Fatalf("Record() = %v, want ErrLimitsUnread", err)
+		}
+	}
+
+	f.limitsErr = nil
+
+	if err := svc.Record(t.Context(), idpSource(), []string{"grp-a"}); err != nil {
+		t.Fatalf("Record() after the read works = %v", err)
+	}
 
 	if got := len(f.outbox.stored()); got != 1 {
-		t.Fatalf("alerts = %d, want 1", got)
+		t.Fatalf("alerts = %d, want 1 at the tenth counted removal", got)
+	}
+}
+
+// TestRecordCountsWhenTheEntryOfTheFailedReadFails proves that a failed append
+// of the entry of a failed read still counts the removals and returns both
+// errors.
+func TestRecordCountsWhenTheEntryOfTheFailedReadFails(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture()
+	f.limitsErr = errLimits
+	f.audit.err = errAudit
+
+	err := f.service(t).Record(t.Context(), idpSource(), []string{"grp-a", "grp-b"})
+	if !errors.Is(err, removalalertsvc.ErrLimitsUnread) || !errors.Is(err, errAudit) {
+		t.Fatalf("Record() = %v, want ErrLimitsUnread and the audit error", err)
+	}
+
+	if got := len(f.log.stored()); got != 2 {
+		t.Fatalf("stored removals = %d, want 2", got)
 	}
 }
 
@@ -247,9 +338,68 @@ func TestRecordDefaultsWithNoReader(t *testing.T) {
 	}
 }
 
-// TestRecordDefaults proves that a value outside the bounds gives the
-// default limits, and that a value inside them is used.
-func TestRecordDefaults(t *testing.T) {
+// TestRecordLimitsOutsideTheBounds sends each value outside the bounds of a
+// limit straight from the reader, as if the setting check and the parse had
+// failed: each one fails closed with ErrLimitsUnread and no alert, never the
+// default limits.
+func TestRecordLimitsOutsideTheBounds(t *testing.T) {
+	t.Parallel()
+
+	window := 15 * time.Minute
+
+	cases := []struct {
+		limits principal.RemovalAlertLimits
+		name   string
+	}{
+		{name: "a count below the bounds", limits: principal.RemovalAlertLimits{Count: 0, Percent: 20, Window: window}},
+		{
+			name:   "a count above the bounds",
+			limits: principal.RemovalAlertLimits{Count: 10001, Percent: 20, Window: window},
+		},
+		{name: "a negative count", limits: principal.RemovalAlertLimits{Count: -1, Percent: 20, Window: window}},
+		{
+			name:   "a percent below the bounds",
+			limits: principal.RemovalAlertLimits{Count: 10, Percent: 0, Window: window},
+		},
+		{
+			name:   "a percent above the bounds",
+			limits: principal.RemovalAlertLimits{Count: 10, Percent: 101, Window: window},
+		},
+		{name: "a window below the bounds", limits: principal.RemovalAlertLimits{Count: 10, Percent: 20, Window: 0}},
+		{
+			name:   "a negative window",
+			limits: principal.RemovalAlertLimits{Count: 10, Percent: 20, Window: -time.Hour},
+		},
+		{
+			name:   "a window above the bounds",
+			limits: principal.RemovalAlertLimits{Count: 10, Percent: 20, Window: 25 * time.Hour},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture()
+			f.limits = tc.limits
+
+			err := f.service(t).Record(t.Context(), idpSource(), []string{"grp-a"})
+			if !errors.Is(err, removalalertsvc.ErrLimitsUnread) {
+				t.Fatalf("Record() = %v, want ErrLimitsUnread", err)
+			}
+
+			if got := len(f.outbox.stored()); got != 0 {
+				t.Fatalf("alerts = %d, want 0", got)
+			}
+
+			checkLimitsUnreadEntries(t, f, 1)
+		})
+	}
+}
+
+// TestRecordLimitsInsideTheBounds proves that a value inside the bounds is
+// used.
+func TestRecordLimitsInsideTheBounds(t *testing.T) {
 	t.Parallel()
 
 	window := 15 * time.Minute
@@ -262,36 +412,6 @@ func TestRecordDefaults(t *testing.T) {
 		members int64
 		want    int
 	}{
-		{
-			name:   "a count below the bounds",
-			limits: principal.RemovalAlertLimits{Count: 0, Percent: 20, Window: window},
-			group:  "grp-a", members: 100, calls: 10, want: 1,
-		},
-		{
-			name:   "a count above the bounds",
-			limits: principal.RemovalAlertLimits{Count: 10001, Percent: 20, Window: window},
-			group:  "grp-a", members: 100, calls: 10, want: 1,
-		},
-		{
-			name:   "a percent below the bounds",
-			limits: principal.RemovalAlertLimits{Count: 10, Percent: 0, Window: window},
-			group:  "grp-a", members: 100, calls: 10, want: 1,
-		},
-		{
-			name:   "a percent above the bounds",
-			limits: principal.RemovalAlertLimits{Count: 10, Percent: 101, Window: window},
-			group:  "grp-a", members: 100, calls: 10, want: 1,
-		},
-		{
-			name:   "a window below the bounds",
-			limits: principal.RemovalAlertLimits{Count: 10, Percent: 20, Window: 0},
-			group:  "grp-a", members: 100, calls: 10, want: 1,
-		},
-		{
-			name:   "a window above the bounds",
-			limits: principal.RemovalAlertLimits{Count: 10, Percent: 20, Window: 25 * time.Hour},
-			group:  "grp-a", members: 100, calls: 10, want: 1,
-		},
 		{
 			name:   "a count of five",
 			limits: principal.RemovalAlertLimits{Count: 5, Percent: 20, Window: window},
