@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/apidesc/apidesctest"
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -141,6 +142,16 @@ func (h testHandler) sealAt(
 // newCheckedHandler is NewHandler with the check of the success statuses.
 func newCheckedHandler(t *testing.T, cfg *apiserver.Config) (testHandler, error) {
 	t.Helper()
+
+	// Many fixtures set or clear the sign-in after they fill the config. The
+	// condition follows the sign-in here; TestNewHandlerRefusesAConditionThat
+	// DoesNotMatch checks the refusal of a mismatch.
+	if cfg != nil && (cfg.SignIn != nil) != cfg.ConsoleSignIn.On() {
+		cfg.ConsoleSignIn = consolesignin.NoPublicURL
+		if cfg.SignIn != nil {
+			cfg.ConsoleSignIn = consolesignin.Stored
+		}
+	}
 
 	h, err := apiserver.NewHandler(cfg)
 	if err != nil {

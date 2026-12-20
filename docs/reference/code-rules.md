@@ -82,10 +82,11 @@ suffix" for each reason that gets this text.
   condition. It does not read the setting of built-in MFA or the list of SSO
   providers. This rule stays because such a server has no sign-in step to
   ask for.
-- The rule has no effective value in the API. The unmounted sign-in routes
-  of the server show its condition. Each change that the rule lets through
-  writes the normal audit entry of a settings change with the changed keys.
-  The server writes no separate record that it skipped the step.
+- The effective value is the field `consoleSignIn` of the capabilities
+  document: `configured` and the `condition` that decides it. Each change
+  that the rule lets through writes the normal audit entry of a settings
+  change with the changed keys, and the change `freshStep` with the value
+  `not asked: the installation has no console sign-in: <condition>`.
 - A server that has a console sign-in answers 403 with the code
   `mfa.fresh-step-required` to a change with no fresh authentication
   ([Changes that need a fresh sign-in](../guides/settings.md#changes-that-need-a-fresh-sign-in)).
@@ -266,8 +267,9 @@ suffix" for each reason that gets this text.
 - An administrator cannot reset their own password through the administrator
   route. The server answers 403 with the code `local-user.own-account` and
   writes an audit entry with the outcome `denied` and the change cause
-  `own account`. When the server has no public URL, the answer is
-  `local-user.public-url-required` first, and when password sign-in is off,
+  `own account`. When the server has no console sign-in, the answer is the
+  error code of the cause first (for example `local-user.public-url-required`
+  when the server has no public URL), and when password sign-in is off,
   the answer is `local-user.password-sign-in-off`. The service refuses the
   delete of the own password too, but no administrator route calls it. A person changes
   their own password with the change-password route.

@@ -62,6 +62,7 @@ import (
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/claimdenial"
 	"opendustpan.org/opendustpan/internal/clientip"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/devsignin"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -303,6 +304,10 @@ type settings struct {
 	// audit and Pulumi APIs. newAdapters sets it before it builds them; nil
 	// means no console sign-in.
 	sessionCookies *sessionauth.Checker
+	// consoleSignIn is the condition that decides whether the server has a
+	// console sign-in. newAdapters sets it with sessionCookies. Empty before
+	// that, which is off.
+	consoleSignIn consolesignin.Condition
 	// instanceID names this server process in the sink leases of its audit
 	// shipper. See WithInstanceID.
 	instanceID string
@@ -872,6 +877,7 @@ func defaultSettings() *settings {
 		claimTiming:                 claimTiming{lease: 0, every: 0},
 		signInHTTPClient:            nil,
 		sessionCookies:              nil,
+		consoleSignIn:               "",
 		version:                     "",
 		maxCheckpointBytes:          0,
 		maxSecretBatchBytes:         0,
@@ -3497,8 +3503,9 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 		cursors: cfg.secretWrapper, fresh: freshPolicyOf(cfg),
 		backups: deps.backups, restores: restores, checks: checks, maintenance: deps.maint,
 		observed: deps.observed, chain: deps.chain, policies: deps.policies, signIn: deps.signIn,
-		sessionKeys: deps.sessionKeys,
-		principals:  principals, gates: svc.gates, proxyRules: svc.proxyRules, forgeService: svc.gitHost.service,
+		consoleSignIn: cfg.consoleSignIn,
+		sessionKeys:   deps.sessionKeys,
+		principals:    principals, gates: svc.gates, proxyRules: svc.proxyRules, forgeService: svc.gitHost.service,
 		agent:       svc.agent,
 		idempotency: svc.gitHost.idem, extras: svc.extras,
 		shipper: cfg.auditShipper, workers: cfg.watch, instances: cfg.instanceStore,
