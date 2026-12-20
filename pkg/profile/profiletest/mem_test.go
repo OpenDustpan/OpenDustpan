@@ -30,7 +30,7 @@ func TestMemoryStore(t *testing.T) {
 
 		return profiletest.Store{
 			Profiles: m, Namespaces: memNamespaces{m: m}, Audit: memAudit{m: m}, Records: m.records,
-			Sessions: memSessions{m: m},
+			Sessions: memSessions{m: m}, RenameTag: nil,
 		}
 	})
 }

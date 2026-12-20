@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/agentsvc"
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -106,11 +107,11 @@ func newAgentFixture(t *testing.T, authz identity.Authorizer) agentFixture {
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,

@@ -153,6 +153,9 @@ var families = map[identity.Action]Family{
 	// A change of the audit chain. Off also needs the administration
 	// action below.
 	identity.ActionServerSetAuditChain: FamilyOperator,
+	// The audit checkpoints of the installation. They cover the log of every
+	// namespace, so a change of them is an operator action.
+	identity.ActionServerManageAudit: FamilyOperator,
 	// The GitHub App of the installation and the map of its installations: the
 	// operator registers the app and assigns each installation to a namespace.
 	identity.ActionServerReadGitHost:   FamilyOperator,
@@ -215,6 +218,9 @@ var families = map[identity.Action]Family{
 	identity.ActionCollectionReadAccess:              FamilyData,
 	identity.ActionUnitRead:                          FamilyData,
 	identity.ActionUnitRunPlan:                       FamilyData,
+	identity.ActionUnitRunApply:                      FamilyData,
+	identity.ActionUnitRunDestroy:                    FamilyData,
+	identity.ActionUnitWriteBack:                     FamilyData,
 	identity.ActionUnitWrite:                         FamilyData,
 	identity.ActionUnitManage:                        FamilyData,
 	identity.ActionUnitEncrypt:                       FamilyData,
@@ -234,8 +240,11 @@ var families = map[identity.Action]Family{
 	identity.ActionUnitRedact:                        FamilyData,
 	identity.ActionUnitReadAccess:                    FamilyData,
 	identity.ActionUnitSetContext:                    FamilyData,
+	identity.ActionCollectionSetContext:              FamilyData,
 	identity.ActionNamespaceSetContext:               FamilyData,
 	identity.ActionJobRead:                           FamilyData,
+	identity.ActionChangeOrderRead:                   FamilyData,
+	identity.ActionChangeOrderAuthor:                 FamilyData,
 	identity.ActionJobReadLogs:                       FamilyData,
 	identity.ActionJobReadPlans:                      FamilyData,
 	identity.ActionJobCancel:                         FamilyData,
@@ -416,12 +425,18 @@ const maxSubjectIDLength = 64
 type ObjectKind string
 
 // Object kinds. The installation holds every namespace and every
-// principal. Each of namespace, collection and unit holds the next.
+// principal. Each of namespace, collection and unit holds the next. A
+// namespace holds each profile folder and each profile of the namespace,
+// and a profile folder holds each profile whose name starts with it.
 const (
 	ObjectInstallation ObjectKind = "installation"
 	ObjectNamespace    ObjectKind = "namespace"
 	ObjectCollection   ObjectKind = "collection"
 	ObjectUnit         ObjectKind = "unit"
+	// ObjectProfile is one profile, keyed by its stable ID.
+	ObjectProfile ObjectKind = "profile"
+	// ObjectProfileFolder is one profile folder of a namespace.
+	ObjectProfileFolder ObjectKind = "profile-folder"
 	// ObjectPrincipal is one service principal.
 	ObjectPrincipal ObjectKind = "principal"
 )
@@ -439,6 +454,10 @@ func KindOf(obj identity.Object) (ObjectKind, bool) {
 		return ObjectUnit, true
 	case obj.IsCollection():
 		return ObjectCollection, true
+	case obj.IsProfile():
+		return ObjectProfile, true
+	case obj.IsProfileFolder():
+		return ObjectProfileFolder, true
 	case obj.Namespace() != "":
 		return ObjectNamespace, true
 	default:

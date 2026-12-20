@@ -33,7 +33,9 @@ permissions:
 # has its own group, so it never replaces a pending push run for the same
 # commit. A merge group has no pull request number, so its group holds the
 # commit of the merge group. The push run after a merge can have the same
-# commit, so the merge-group suffix keeps the two groups apart.
+# commit, so the merge-group suffix keeps the two groups apart. When the queue
+# makes a new merge group for a pull request, cancel-stale-merge-group.yml
+# cancels the run of its older merge group.
 # cancel-closed-pr.yml must keep the group of a pull request.
 concurrency:
   group: ${{ github.event_name == 'push' && 'ci-main' || format('ci-{0}{1}{2}', github.event.pull_request.number || github.sha, github.event_name == 'schedule' && '-schedule' || '', github.event_name == 'merge_group' && '-merge-group' || '') }}

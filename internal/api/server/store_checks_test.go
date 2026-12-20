@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/admit/admittest"
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/storecheck"
@@ -98,7 +99,6 @@ func newStoreCheckFixtureWithTarget(
 		Tokens:             nil,
 		Access:             nil,
 		Audit:              st,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
@@ -108,6 +108,7 @@ func newStoreCheckFixtureWithTarget(
 		DeletedUnits:       nil,
 		AuditSinks:         nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		DenialLimiter:      nil,
 		Instances:          nil,
 		StoreChecks:        svc,

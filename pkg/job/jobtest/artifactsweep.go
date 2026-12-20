@@ -25,6 +25,10 @@ type ArtifactSweepHarness struct {
 
 	// Names is the job.ArtifactKeyStore under test.
 	Names job.ArtifactKeyStore
+	// DamageCursor stores a place of the walk that is not a job ID, past the
+	// check of Names, as a damaged row or a restored row of another version
+	// would hold it.
+	DamageCursor func(t *testing.T)
 	// Clock reads the clock of the database.
 	Clock blob.DatabaseClock
 	// Audit takes the audit entry of each run of the sweep.
@@ -56,7 +60,7 @@ func RunArtifactSweep(t *testing.T, newHarness ArtifactSweepFactory) {
 		{"sweep: a chunk attempt whose confirm comes after the sweep of its blob is refused", testSweepStalledChunk},
 		{"sweep: each run appends one audit entry and lists the keys that it deleted", testSweepRecordsItsRun},
 		{"sweep: an instance clock that runs fast deletes nothing", testSweepFastInstanceClock},
-	}, sweepPlanPartCases())
+	}, sweepPlanPartCases(), sweepCursorCases())
 
 	runArtifactSweepCases(t, newHarness, cases)
 
@@ -597,10 +601,19 @@ func tappedSweeper(
 	tap := &auditTap{inner: h.Audit, mu: sync.Mutex{}, entries: nil}
 
 	s, err := job.NewArtifactSweeper(job.ArtifactSweeperConfig{
-		Jobs: h.Jobs, Names: h.Names, Blobs: artifacts, Namespaces: h.Namespaces, Guard: newGuardSwitch(clk),
-		Clock: aheadClock{inner: h.Clock, ahead: ahead}, Operations: h.Durable, Audit: tap,
-		Principal: HousekeepingPrincipal(t, "artifact-sweep"), Authorizer: AllowAll{}, Logger: nil,
-		Now: func() time.Time { return clk.Now().Add(ahead + instance) }, OnDeleteWait: nil,
+		Jobs:         h.Jobs,
+		Names:        h.Names,
+		Blobs:        artifacts,
+		Namespaces:   h.Namespaces,
+		Guard:        newGuardSwitch(clk),
+		Clock:        aheadClock{inner: h.Clock, ahead: ahead},
+		Operations:   h.Durable,
+		Audit:        tap,
+		Principal:    HousekeepingPrincipal(t, "artifact-sweep"),
+		Authorizer:   AllowAll{},
+		Logger:       nil,
+		Now:          func() time.Time { return clk.Now().Add(ahead + instance) },
+		OnDeleteWait: nil,
 	})
 	if err != nil {
 		t.Fatalf("artifact sweeper: %v", err)

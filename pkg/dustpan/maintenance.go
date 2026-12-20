@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/reducingroute"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -76,7 +77,7 @@ const runnerAPIPrefix = "/api/dustpan/v1/namespaces/"
 const maintenanceAPIPath = "/api/dustpan/v1/maintenance"
 
 // newReducingRunnerRoutes returns the routes of the runner management API
-// that pass the maintenance gate: the routes of maintenance.ReducingRoutes
+// that pass the maintenance gate: the routes of reducingroute.Routes
 // under the prefix of that API, which today are the retire of a runner and
 // the revoke of a join token. They only reduce access, so incident response
 // can cut a runner at any time. Every other route of the API stays refused.
@@ -84,7 +85,7 @@ func newReducingRunnerRoutes() *http.ServeMux {
 	mux := http.NewServeMux()
 	noop := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 
-	for _, route := range maintenance.ReducingRoutes() {
+	for _, route := range reducingroute.Routes() {
 		if strings.HasPrefix(route.Pattern, runnerAPIPrefix) {
 			mux.Handle(route.Method+" "+route.Pattern, noop)
 		}

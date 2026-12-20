@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -278,7 +279,7 @@ func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext
 	switch {
 	case finishErr == nil, errors.Is(finishErr, durable.ErrStepDone), errors.Is(finishErr, ErrRestoreNotRunning):
 		if !swapped && finishErr == nil {
-			s.appendEvents(ctx, in, restoreEndFailed)
+			s.appendEvents(ctx, in, restoreEndFailed, refusalReason(cause))
 		}
 
 		s.logRestore(ctx, restoreOutcome{
@@ -377,7 +378,10 @@ const (
 // writes the entry of the end, with the outcome failure, which says how the
 // restore ended and that the live data did not change. A lost
 // entry does not change the end: the log line keeps the record.
-func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, end string) {
+//
+// reason is the reason of the end entry. It is empty, except for a restore
+// that a rule refused: the entry then says denied and names the rule.
+func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, end, reason string) {
 	store, ok := s.live.(serverAuditAppender)
 	if !ok {
 		return
@@ -399,9 +403,25 @@ func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, end 
 	last := s.restoreAuditEntry(in, endBeforeSwapAuditObject(in, end))
 	last.Outcome = audit.OutcomeFailure
 
+	if reason != "" {
+		last.Outcome, last.Reason = audit.OutcomeDenied, reason
+	}
+
 	if _, err := store.AppendServer(ctx, last); err != nil {
 		s.logger.ErrorContext(ctx, "audit append failed", slog.String("restore_id", in.ID.String()))
 	}
+}
+
+// refusalReason returns the reason of the end entry of a restore that cause
+// stopped: the text of the rule when a rule refused the backup, and empty for
+// any other cause. The text is a server constant, so it holds nothing from
+// the backup.
+func refusalReason(cause error) string {
+	if errors.Is(cause, localuser.ErrNoSignInPath) {
+		return "the backup was refused: " + localuser.ErrNoSignInPath.Error()
+	}
+
+	return ""
 }
 
 // cleanAfterFailure deletes the temporary blob keys of the claim token of sc
@@ -660,10 +680,9 @@ func (s *RestoreService) stepCheck(ctx context.Context, sc durable.StepContext, 
 	// the start ran on another instance, and a binary below the minimum must
 	// not swap in data that it staged. The swap checks it again in its own
 	// transaction. The error is a retry, so a newer worker can take it.
-	if checker, ok := s.live.(installation.MinimumChecker); ok {
-		if err := checker.CheckBinaryMinimum(ctx); err != nil {
-			return nil, fmt.Errorf("check the binary of restore %s: %w", in.ID, err)
-		}
+	// RestoreLive holds the check, so no live store skips it.
+	if err := s.live.CheckBinaryMinimum(ctx); err != nil {
+		return nil, fmt.Errorf("check the binary of restore %s: %w", in.ID, err)
 	}
 
 	check := backupKeyCheck{target: s.target, peeker: s.live, id: in.BackupID, manifest: manifest, key: s.key}

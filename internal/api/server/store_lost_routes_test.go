@@ -21,6 +21,8 @@ func (l lostInstances) RegisterInstance(context.Context, installation.Instance) 
 
 func (l lostInstances) UnregisterInstance(context.Context, string) error { return l.err }
 
+func (l lostInstances) CheckBinaryMinimum(context.Context) error { return l.err }
+
 func (l lostInstances) DeleteInstance(context.Context, string) error { return l.err }
 
 func (l lostInstances) ListInstances(context.Context) ([]installation.Instance, error) {

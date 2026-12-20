@@ -288,6 +288,7 @@ func (r *workerRig) loggedService(t *testing.T) (*backup.RestoreService, *locked
 		),
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("restore service with a logger: %v", err)

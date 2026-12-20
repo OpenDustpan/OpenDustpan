@@ -10,11 +10,13 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
+	"opendustpan.org/opendustpan/pkg/notify"
 )
 
 // TestNoWorkingBreakGlassIsKept drives the disable and the delete of break-glass
 // accounts through the real binary, on each store. The disable of one of two
-// works. The disable and the delete of the last enabled one answer 409 with the
+// works, and so does the delete of one of two, with one break-glass.deleted
+// notice in the outbox of @server. The disable and the delete of the last enabled one answer 409 with the
 // code principal.no-working-break-glass, and the account stays enabled.
 func TestNoWorkingBreakGlassIsKept(t *testing.T) {
 	t.Parallel()
@@ -72,12 +74,16 @@ func runNoWorkingBreakGlassOnStore(t *testing.T, cli e2e.Install, store e2e.Stor
 
 	checkReady(ctx, t, env)
 
-	ids := env.SeedBreakGlass(ctx, t, "first", "second")
-	first, second := ids[0], ids[1]
+	ids := env.SeedBreakGlass(ctx, t, "first", "second", "third")
+	first, second, third := ids[0], ids[1], ids[2]
 
 	principalCall(ctx, t, env, principalStep{
 		http.MethodPost, "/api/server/principals/" + first + "/disable", "", http.StatusOK,
 	}, nil)
+
+	deleteOneOfTwo(ctx, t, env, third)
+
+	checkDisableNotices(ctx, t, env, first)
 
 	for _, step := range []principalStep{
 		{http.MethodPost, "/api/server/principals/" + second + "/disable", "", http.StatusConflict},
@@ -108,5 +114,64 @@ func runNoWorkingBreakGlassOnStore(t *testing.T, cli e2e.Install, store e2e.Stor
 
 	if state.DisabledAt != nil {
 		t.Fatalf("the last break-glass account is disabled at %q after the refused requests", *state.DisabledAt)
+	}
+
+	// The refused disable of the last account writes no second notice.
+	checkDisableNotices(ctx, t, env, first)
+}
+
+// checkDisableNotices reads the outbox of the installation. It holds exactly
+// one notice of the type break-glass.disabled, for the account id. The seeded
+// accounts have no passkey and no hardware key, so the notice says that no
+// working break-glass account stays.
+func checkDisableNotices(ctx context.Context, t *testing.T, env *e2e.Env, id string) {
+	t.Helper()
+
+	_, notes := env.ServerRecords(ctx, t)
+
+	var found []notify.Notification
+
+	for i := range notes {
+		if notes[i].Type == notify.BreakGlassDisabled {
+			found = append(found, notes[i])
+		}
+	}
+
+	if len(found) != 1 {
+		t.Fatalf("the outbox holds %d notices of the type %s, want 1", len(found), notify.BreakGlassDisabled)
+	}
+
+	if got := found[0].Attributes["principal.id"]; got != id {
+		t.Fatalf("the notice names the account %q, want %q", got, id)
+	}
+
+	if got := found[0].Attributes["working.remaining"]; got != "0" {
+		t.Fatalf("the notice says %q working accounts stay, want 0", got)
+	}
+}
+
+// deleteOneOfTwo deletes the break-glass account id, one of two enabled
+// accounts, and reads its one break-glass.deleted notice in the outbox of
+// @server.
+func deleteOneOfTwo(ctx context.Context, t *testing.T, env *e2e.Env, id string) {
+	t.Helper()
+
+	step := principalStep{http.MethodDelete, "/api/server/principals/" + id, "", http.StatusNoContent}
+	if status, resp := freshServerCall(ctx, t, env, step); status != step.want {
+		t.Fatalf("%s %s answers %d, want %d (%s)", step.method, step.path, status, step.want, resp)
+	}
+
+	_, notes := env.ServerRecords(ctx, t)
+
+	found := 0
+
+	for i := range notes {
+		if notes[i].Type == "break-glass.deleted" && notes[i].Attributes["principal.id"] == id {
+			found++
+		}
+	}
+
+	if found != 1 {
+		t.Fatalf("break-glass.deleted notices of %s in the outbox of @server = %d, want 1", id, found)
 	}
 }

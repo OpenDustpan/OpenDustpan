@@ -34,6 +34,8 @@ Set the value in `DUSTPAN_KEY_ENCRYPTION_KEY`, or in a file that `DUSTPAN_KEY_EN
 
 Give each instance the same key. The server makes no key, so an instance with a different key file cannot read a secret that another instance encrypts.
 
+The key-encryption key also opens the session keys in the database (see [Session keys](session-keys.md)). Each instance signs the file addresses of the OpenTofu registry with a key of that ring. So `tofu init` through the load balancer can download a file from any instance. An address is valid for 300 seconds, and each instance accepts 60 more seconds for the difference between the clocks. Keep the clocks of the hosts within 60 seconds of each other, for example with NTP.
+
 When the database holds secrets, a start with a different key stops with an error. The error names the wrapper IDs of the database and of the server. Start the instance with the key that wrapped the database. No command rewraps a database yet. When the database holds no secrets yet, the start cannot compare the keys. Two keys then stay in use without an error.
 
 ## Bootstrap admin tokens
@@ -154,10 +156,26 @@ You can replace the instances of one installation one at a time. A release can s
 
 Each instance writes one row at start-up: its instance ID, the version of its binary and its start time. A clean stop deletes the row. The row is not a lease. Nothing renews it, and nothing reads it to decide that an instance is live. An instance that dies without a clean stop leaves its row.
 
+### Give each instance a stable name
+
+By default, each start makes a new instance ID. So an instance that stops after a crash, an out-of-memory kill or a container restart leaves its row. Set `--instance-name` (`DUSTPAN_INSTANCE_NAME`) to give an instance a stable name. The row of the instance then uses the name in place of the instance ID. When the instance starts again with the same name, it replaces its own row, so no old row stays.
+
+```sh
+opendustpan serve --instance-name=server-a
+```
+
+A name has 1 to 64 lowercase letters, digits, dots and dashes. It starts and ends with a letter or a digit, and it does not start with `ins-`. The server refuses any other value at start and names the flag.
+
+The Helm chart sets the name to the pod name. A pod name stays the same when its container starts again. A pod that Kubernetes moves to another node gets a new name, so its old row stays. Delete that row as the next section shows.
+
+Give each instance its own name. Two instances that run with the same name use one row. The start of one replaces the row of the other. The clean stop of one deletes it. The start log line `instance` shows the instance ID and the ID of the row (`version_row_id`). When a start replaces a row with the same name, the server writes one log line. The line gives the start time and the binary version of the replaced row. The leases and the claims of an instance keep the instance ID of each start, so two instances with one name never share a lease.
+
+### List and delete the rows
+
 `GET /api/server/instances` lists the rows, oldest start first. It needs the action `server:read-instances`.
 
 ```json
-{"instances": [{"id": "ins-4q2n7xk5b6d3m1p0a8wz", "binaryVersion": "v0.3.0", "startedAt": "2026-10-20T08:00:00Z"}]}
+{"instances": [{"id": "ins-4q2n7xk5b6d3m1p0a8wz", "binaryVersion": "v0.3.0", "startedAt": "2026-10-20T08:00:00Z"}, {"id": "server-a", "binaryVersion": "v0.3.0", "startedAt": "2026-10-20T08:05:00Z"}]}
 ```
 
 `DELETE /api/server/instances/{id}` deletes one row and answers 204. It needs the action `server:delete-instance`. It writes one entry in the audit log of the installation (the scope `@server`), with the action and the ID in the value path `/instances/{id}`. It does not stop the instance. Use it for the row of an instance that died.

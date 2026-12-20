@@ -94,7 +94,7 @@ func noRecorderCases() []noRecorderCase {
 				_, err := f.svc.WriteState(
 					t.Context(),
 					f.ws.ID,
-					workspace.StreamInput{Holder: "alice", LockID: "", MD5: ""},
+					workspace.StreamInput{Holder: "alice", LockID: "", MD5: "", ExpectCurrent: nil},
 					streamAuthority(unlockedOnly, nil),
 					strings.NewReader(streamDoc("lin-old", 2)),
 				)

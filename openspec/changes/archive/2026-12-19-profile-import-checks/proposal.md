@@ -71,9 +71,8 @@ reads it. Restore, purge, the taint over referrers and a later
   `profile:open` on the root profile and on each profile that the open
   evaluates". The issue reads it as: a save that adds an import needs
   `profile:open` on the imported profile. The change checks it for each new
-  read. The object of `profile:open` stays the namespace: no grant on one
-  profile exists yet (ADR 313 decision 3 decides its form; issue #1008 builds
-  it).
+  read. The object of `profile:open` is the profile that the save reads
+  (ADR 313 decision 3 decides its form; issue #1008 built it).
 - ADR 202 decision 9 (not owner-tagged; Changed by ADR 341 on decision 2
   only): "**Referrers** lists the profiles that import the profile or read it
   with `profiles[...]`". The index stores these reads. The route is out of

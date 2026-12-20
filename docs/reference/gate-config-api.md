@@ -86,6 +86,20 @@ console again and repeat the call with the session (see
 [Sign in for a change](#sign-in-for-a-change)). A read works with a token. The
 server writes an audit entry for each successful change.
 
+## List starter packs
+
+`GET /namespaces/{namespace}/gate-packs` needs `namespace:read-gates` on
+the namespace. It lists the starter packs that ship with the server.
+The list is the same for each namespace. The request makes no gate.
+
+```json
+{"packs":[{"id":"change-plan","version":1,"framework":"designed against SOC 2 CC8.1"}]}
+```
+
+The example gate in version 1 uses `evaluate` mode. It matches at
+`change.planned` when the plan summary is unavailable for review.
+The pack has no approval rule.
+
 ## The installation
 
 The installation holds gates, access limits and approval rules. They act on every
@@ -340,4 +354,5 @@ Each answer holds the field `errorCode`.
 | 409 | `gate.final` | A final gate forbids the change, or the change needs a reason. For an approval rule: a wider scope holds a rule with the same ID. | List the rules of the wider scope with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/approval-rules"`, then choose another ID |
 | 422 | `gate.invalid` | A field is not valid, an ID is not valid, or the engine refuses the policy. The message names the first problem. | Fix the field that the message names, then repeat the call |
 | 422 | `gate.limit` | A condition, an `unless` clause or a policy is over 4 KiB, or the scope holds the most objects of the kind. For approval rules the most is 64. | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"`, then delete an object that you do not need |
-| 503 | `gate.unavailable` | The server has no policy engine, or the engine does not answer. The server stores nothing. | Check the server with `curl "$SERVER/health/ready"`, then repeat the call |
+| 403 | `gate.limit-group-reach` | An access limit names a group, and the caller may not manage groups with `server:manage-groups`. The server stores nothing. | Ask a holder of `server:manage-groups` to save the limit |
+| 503 | `gate.unavailable` | The server has no policy engine, or the engine does not answer. For an access limit that names a group: the server cannot decide if the caller may manage groups. The server stores nothing. | Check the server with `curl "$SERVER/health/ready"`, then repeat the call |

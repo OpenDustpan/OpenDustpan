@@ -71,6 +71,15 @@ type placementAddFlags struct {
 	position   int64
 }
 
+// registerAll registers the server flags in server and the flags of the rule.
+// It returns the error of the server flags, so the command stops before it
+// sends a request.
+func (p *placementAddFlags) registerAll(fs *flag.FlagSet, server *serverFlags) error {
+	p.register(fs)
+
+	return server.register(fs)
+}
+
 func (p *placementAddFlags) register(fs *flag.FlagSet) {
 	ByFlag("tool").String(fs, &p.tool)
 	ByFlag("project").String(fs, &p.project)
@@ -209,8 +218,10 @@ func PlacementAdd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	f.register(fs)
-	pf.register(fs)
+
+	if err := pf.registerAll(fs, &f); err != nil {
+		return fmt.Errorf("read settings: %w", err)
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -342,7 +353,10 @@ func PlacementList(ctx context.Context, args []string, stdout, stderr io.Writer)
 
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	f.register(fs)
+
+	if err := f.register(fs); err != nil {
+		return fmt.Errorf("read settings: %w", err)
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -411,7 +425,10 @@ func PlacementDelete(ctx context.Context, args []string, stdout, stderr io.Write
 
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	f.register(fs)
+
+	if err := f.register(fs); err != nil {
+		return fmt.Errorf("read settings: %w", err)
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)

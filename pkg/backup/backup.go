@@ -80,6 +80,11 @@ const (
 	// it: the code lives 10 minutes and names a person of the installation
 	// that made it. The marker table, TableFirstAdministrator, travels.
 	TableFirstAdministratorCodes = "first_administrator_codes"
+	// TableGateBreakGlassPasses holds the break-glass passes of gates in
+	// error. A pass lives 15 minutes and is used once, so a backup leaves it
+	// out and a restore empties it: a restored pass that a write used after
+	// the backup would work again.
+	TableGateBreakGlassPasses = "gate_break_glass_passes"
 	// TableGitHostEventReceiptCount holds the one row that counts the rows of
 	// TableGitHostEventReceipts. A restore leaves it empty, as it leaves the
 	// receipts empty.
@@ -89,8 +94,12 @@ const (
 	TableGitHostEventReceipts = "git_host_event_receipts"
 	TableIdempotencyRecords   = "idempotency_records"
 	TableIdempotencyServerKey = "idempotency_server_key"
-	TableJobTokens            = "job_tokens"
-	TableLocalUserResets      = "local_user_resets"
+	// TableJobArtifactSweepCursor holds the place of the walk of the job
+	// artifact sweep: a hint and not state. A backup leaves it out and a
+	// restore empties it, so the next walk starts at the newest job.
+	TableJobArtifactSweepCursor = "job_artifact_sweep_cursor"
+	TableJobTokens              = "job_tokens"
+	TableLocalUserResets        = "local_user_resets"
 	// TableMFAPendingSignIns holds the pending sign-ins that wait for a
 	// second factor. A row lives for minutes, so a backup leaves it out and a
 	// restore cancels each pending sign-in.
@@ -253,6 +262,8 @@ var Tables = []string{
 	TableTOTPFactors,
 	"saved_views",
 	"drift_results",
+	"change_orders",
+	"change_order_units",
 	"unit_settings",
 	"unit_defaults",
 	TableGitHostAppRegistrations,

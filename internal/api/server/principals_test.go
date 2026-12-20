@@ -17,6 +17,7 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -355,12 +356,12 @@ func (options principalHandlerOptions) withPolicy(
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		Audit:              entries,
 		SignIn:             signIn,
+		ConsoleSignIn:      consolesignin.Stored,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
@@ -1697,7 +1698,6 @@ func TestPrincipalListFailsWhenTempAdminReadFails(t *testing.T) {
 		Access:             nil,
 		Tokens:             nil,
 		Audit:              newTestAudit(),
-		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
@@ -1708,6 +1708,7 @@ func TestPrincipalListFailsWhenTempAdminReadFails(t *testing.T) {
 		Now:                nil,
 		AuditSinks:         nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		TempAdmins:         failingTempAdmins{err: errTempAdminList},
 		Authenticator:      tokenAuthenticator{},
 		Authorizer:         selectiveAuthorizer{deny: map[identity.Action]bool{}},
@@ -1800,7 +1801,6 @@ func TestTempAdminFlagFollowsThePrincipalID(t *testing.T) {
 		Access:             nil,
 		Tokens:             nil,
 		Audit:              newTestAudit(),
-		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
@@ -1811,6 +1811,7 @@ func TestTempAdminFlagFollowsThePrincipalID(t *testing.T) {
 		Now:                nil,
 		AuditSinks:         nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		TempAdmins:         fixedTempAdmins{records: &records},
 		Authenticator:      tokenAuthenticator{},
 		Authorizer:         selectiveAuthorizer{deny: map[identity.Action]bool{}},

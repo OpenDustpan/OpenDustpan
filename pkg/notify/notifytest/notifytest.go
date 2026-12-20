@@ -29,12 +29,16 @@ import (
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
-// Harness is one fresh, empty database for one case.
+// Harness is one fresh, empty database for one case. Objects and Units are
+// for RunFilterObjects only: Run does not read them, and they can be nil.
+// Units makes the units and the collections in the database of Objects.
 type Harness struct {
 	Outbox        notify.Outbox
 	Subscriptions notify.Subscriptions
 	Deliveries    notify.Deliveries
 	Domain        Domain
+	Objects       notify.FilterObjects
+	Units         filterUnitStore
 }
 
 // Domain makes the rows that notifications need and that other ports own,
@@ -104,6 +108,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a ref of a sink names one value for good", testSinkSecretRefs},
 		{"the store keeps only values sealed for the sink", testSinkSecretsSealed},
 		{"concurrent appends make one gap-free sequence", testConcurrentAppend},
+		{"concurrent token warnings have one sequence", testConcurrentWarning},
 		{"concurrent moves of one cursor have one winner", testConcurrentCursor},
 		{"concurrent claims never take one delivery twice", testConcurrentClaim},
 		{"concurrent redelivers at the last redelivery: exactly one wins", testConcurrentRedeliver},
@@ -249,7 +254,7 @@ func subscription(sinkID string) notify.Subscription { return subscriptionIn(sho
 func subscriptionIn(scope namespace.Name, sinkID string) notify.Subscription {
 	return notify.Subscription{
 		ID: "sub-1", Scope: scopeFor(scope), Sink: sinkID,
-		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, MinSeverity: 0},
+		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, Tools: nil, MinSeverity: 0},
 		State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: creatorID("alice"), Version: 0,
 	}
 }

@@ -66,6 +66,10 @@ func RunUpdates(t *testing.T, newStore UpdatesFactory) {
 		},
 		{name: "a tags update that changes no key appends no entry", test: testUpdateTagsWithoutChangeAppendsNothing},
 		{
+			name: "a tags update of more keys than one entry holds records each key",
+			test: testUpdateManyTagsRecordsEachKey,
+		},
+		{
 			name: "a tags update with a refused audit entry changes nothing",
 			test: testUpdateTagsRefusedEntryChangesNothing,
 		},
@@ -112,6 +116,14 @@ func RunUpdates(t *testing.T, newStore UpdatesFactory) {
 		{name: "update of missing stack is ErrNotFound", test: testUpdateMissingStack},
 		{name: "stale fence is ErrFenced on every write", test: testUpdateWritesFenced},
 		{name: "start assigns versions and ending moves the stack", test: testStartVersions},
+		{
+			name: "the end of a restore appends its audit entry in the same transaction",
+			test: testSaveUpdateWithEntryAppends,
+		},
+		{
+			name: "the end of a restore refuses a hostile entry and writes nothing",
+			test: testSaveUpdateWithEntryRefusesHostile,
+		},
 		{name: "one mutating update runs per stack", test: testOneRunning},
 		{name: "concurrent starts admit exactly one", test: testConcurrentStarts},
 		{name: "stale revision is ErrConcurrentModification", test: testStaleRevision},

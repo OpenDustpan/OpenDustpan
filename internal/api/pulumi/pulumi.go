@@ -107,8 +107,8 @@ type Config struct {
 	// Sessions checks the console session cookie of a request with no
 	// Authorization header. Nil accepts access tokens only.
 	Sessions *sessionauth.Checker
-	// SessionPolicy gives the token freshness window of the session policy.
-	// Nil means session.DefaultTokenFreshness.
+	// SessionPolicy gives the fresh-authentication window of the session policy.
+	// Nil means session.DefaultFreshAuth.
 	SessionPolicy SessionPolicy
 	AddressGate   AddressGate
 	Logger        *slog.Logger
@@ -148,6 +148,10 @@ type Config struct {
 	// rule that matches it. Nil means the server keeps no placement rules: it
 	// then refuses to make a stack.
 	Placer *Placer
+	// Registry resolves the registry lookup of a private plugin and signs its
+	// download URL. Nil means the server keeps no registry: it serves no
+	// registry route.
+	Registry RegistryLookup
 }
 
 // Handler serves the Pulumi CLI API under /api/.
@@ -173,6 +177,8 @@ type Handler struct {
 	// audit entry of each refusal.
 	admit  *stategate.Admitter
 	placer *Placer
+	// registry resolves the registry lookup of a plugin, or is nil.
+	registry RegistryLookup
 	// freshGuard asks for a fresh authentication when the policy requires
 	// one. NewHandler sets a guard that always requires the step (fail
 	// closed); SetFreshPolicy replaces it.
@@ -251,6 +257,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		guard:          recorder.WithLimiter(cfg.DenialLimiter).WithSurface("pulumi"),
 		admit:          admit,
 		placer:         cfg.Placer,
+		registry:       cfg.Registry,
 		freshGuard:     freshstep.Guard{},
 		mux:            newPatternMux(),
 		routes:         nil,
@@ -813,12 +820,13 @@ func (h *Handler) createStack(w http.ResponseWriter, r *http.Request, p identity
 	h.writeJSON(ctx, w, http.StatusOK, createStackResponse{})
 }
 
-// The limits of the tags that the Pulumi CLI sets: at most maxTagCount tags,
-// a name of 1 to maxTagNameBytes bytes of letters, digits and "-", "_", ".",
-// ":", and a value of at most maxTagValueBytes bytes of UTF-8 text. A value
-// may hold a line break: the CLI sends a multi-line description unchanged.
+// The limits of the tags that the Pulumi CLI sets: a name of 1 to
+// maxTagNameBytes bytes of letters, digits and "-", "_", ".", ":", and a
+// value of at most maxTagValueBytes bytes of UTF-8 text. A value may hold a
+// line break: the CLI sends a multi-line description unchanged. The CLI sets
+// no limit on the number of tags, so this handler sets none either: the body
+// limit (maxBodyBytes) bounds the number of tags of one request.
 const (
-	maxTagCount      = 64
 	maxTagNameBytes  = 40
 	maxTagValueBytes = 256
 )
@@ -833,10 +841,6 @@ var errTagBoundary = errors.New("tags")
 // same tags. This check stays so that a new route or a change in the service
 // cannot let a hostile tag past the HTTP boundary; it does not rely on them.
 func checkTagBoundary(tags map[string]string) error {
-	if len(tags) > maxTagCount {
-		return fmt.Errorf("%w: more than %d tags", errTagBoundary, maxTagCount)
-	}
-
 	for name, value := range tags {
 		if !validTagNameBytes(name) {
 			return fmt.Errorf("%w: a tag name must have 1 to %d bytes of letters, digits, hyphen, "+

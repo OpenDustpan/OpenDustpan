@@ -17,6 +17,7 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/pagetoken"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -435,7 +436,6 @@ func newListHandlerWith(
 		Tokens:             nil,
 		Audit:              newTestAudit(),
 		OnAuditFailure:     nil,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
@@ -443,6 +443,7 @@ func newListHandlerWith(
 		AuditChain:         nil,
 		AuditSinks:         nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
@@ -806,7 +807,6 @@ func TestNamespaceListWithoutPager(t *testing.T) {
 		Tokens:             nil,
 		Audit:              newTestAudit(),
 		OnAuditFailure:     nil,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
@@ -814,6 +814,7 @@ func TestNamespaceListWithoutPager(t *testing.T) {
 		AuditChain:         nil,
 		AuditSinks:         nil,
 		SignIn:             nil,
+		ConsoleSignIn:      consolesignin.NoPublicURL,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,

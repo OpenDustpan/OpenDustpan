@@ -66,8 +66,17 @@ func (p *Profiles) Tags(ctx context.Context, ns namespace.Name, id profile.ID) (
 
 		out = make([]profile.Tag, 0, len(rows))
 		for _, row := range rows {
+			// Defense in depth: the service and the HTTP handler check each
+			// tag name before a write, and the schema checks its length. A
+			// restored row comes from outside the process and skips those
+			// checks, so the read checks the name again and fails closed.
+			name, err := profile.ParseTagName(row.Name)
+			if err != nil {
+				return fmt.Errorf("stored tag of profile %s: %w", id, err)
+			}
+
 			out = append(out, profile.Tag{
-				Name: profile.TagName(row.Name), Revision: int(row.Number), UpdatedBy: row.UpdatedBy,
+				Name: name, Revision: int(row.Number), UpdatedBy: row.UpdatedBy,
 				UpdatedAt: codec.FromMillis(row.UpdatedAtMs),
 			})
 		}

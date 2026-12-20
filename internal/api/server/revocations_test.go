@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
+	"opendustpan.org/opendustpan/internal/reducingroute"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 )
@@ -70,7 +71,7 @@ func TestReducingRoutesAnswerInMaintenanceMode(t *testing.T) {
 func serverReducingKeys() []string {
 	var keys []string
 
-	for _, r := range maintenance.ReducingRoutes() {
+	for _, r := range reducingroute.Routes() {
 		if strings.HasPrefix(r.Pattern, "/api/server/sign-in-providers") {
 			continue
 		}
@@ -86,7 +87,10 @@ func serverReducingKeys() []string {
 // notReductions holds the routes whose shape looks like an access reduction
 // and that the list leaves out on purpose, each with its reason.
 func notReductions() map[string]string {
-	return map[string]string{}
+	return map[string]string{
+		"DELETE /api/dustpan/v1/me/tokens/{id}/ip-allowlist": "the delete of the IP allowlist of a token " +
+			"lets the token in from more addresses: it widens access",
+	}
 }
 
 // allServerRoutes returns the routes of the handler of these tests and the
@@ -137,7 +141,7 @@ func TestReductionShapedRoutesAreOnTheList(t *testing.T) {
 	t.Parallel()
 
 	listed := map[string]bool{}
-	for _, r := range maintenance.ReducingRoutes() {
+	for _, r := range reducingroute.Routes() {
 		listed[r.Method+" "+r.Pattern] = true
 	}
 
@@ -148,7 +152,7 @@ func TestReductionShapedRoutesAreOnTheList(t *testing.T) {
 		}
 
 		if reason := notReductions()[key]; reason == "" {
-			t.Errorf("%s has the shape of an access reduction and is not on maintenance.ReducingRoutes; "+
+			t.Errorf("%s has the shape of an access reduction and is not on reducingroute.Routes; "+
 				"add it there, or name it in notReductions with a reason", key)
 		}
 	}
@@ -171,7 +175,7 @@ func TestReducingListMatchesRoutes(t *testing.T) {
 		registered[route.Method+" "+route.Path] = actions
 	}
 
-	for _, r := range maintenance.ReducingRoutes() {
+	for _, r := range reducingroute.Routes() {
 		if !strings.HasPrefix(r.Pattern, "/api/server/") && !strings.HasPrefix(r.Pattern, "/api/dustpan/v1/me/") {
 			continue
 		}
@@ -249,5 +253,76 @@ func TestWideningRoutesStayRefusedInMaintenanceMode(t *testing.T) {
 
 	if found != len(widening) {
 		t.Fatalf("found %d of the %d widening routes in the table", found, len(widening))
+	}
+}
+
+// controlPathWrites holds the write routes of the installation API that
+// answer success in maintenance mode and are not on the list of reducing
+// routes, each with its reason. A write runs in maintenance mode only when its
+// store method uses the control path.
+func controlPathWrites() map[string]string {
+	return map[string]string{
+		"POST /api/dustpan/v1/maintenance/enter": "it changes the installation state itself",
+		"POST /api/dustpan/v1/maintenance/leave": "it changes the installation state itself",
+		"POST /api/dustpan/v1/backups": "a backup reads the data and records its run in the backup registry, " +
+			"a control table, so an operator can take one in maintenance mode",
+		"POST /api/dustpan/v1/restores/{id}/cancel": "a restore runs in maintenance mode, so its cancel must too",
+		"POST /api/dustpan/v1/store-checks": "a store check reads the data and records its run in a control " +
+			"table",
+		"POST /api/server/audit/checkpoint-epochs": "the audit log and its checkpoints have no installation " +
+			"state check: maintenance mode never stops the audit log",
+		"POST /api/dustpan/v1/deleted-units/sweep": "the seed of this test holds no deleted unit, so the " +
+			"sweep purges nothing and writes no row",
+	}
+}
+
+// TestControlPathWritesAreOnTheList proves the converse of
+// TestReducingRoutesAnswerInMaintenanceMode: each write route of the
+// installation API that still answers success in maintenance mode is on the
+// list of reducing routes, or is named in controlPathWrites with a reason. So
+// a store method that moves to the control path with no entry on the list
+// fails here.
+func TestControlPathWritesAreOnTheList(t *testing.T) {
+	t.Parallel()
+
+	listed := map[string]bool{}
+	for _, r := range reducingroute.Routes() {
+		listed[r.Method+" "+r.Pattern] = true
+	}
+
+	for _, route := range newTestHandler(t).Routes() {
+		if route.Method == http.MethodGet || route.Method == http.MethodHead {
+			continue
+		}
+
+		key := route.Method + " " + route.Path
+
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+
+			h, st := newServiceBackedHandlerOf(
+				t,
+				tokenAuthenticator{},
+				selectiveAuthorizer{deny: map[identity.Action]bool{}},
+				failedSeed(),
+			)
+
+			if err := st.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
+				t.Fatalf("enter maintenance mode: %v", err)
+			}
+
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, routeRequest(t, route, "test-token"))
+
+			if rec.Code < 200 || rec.Code > 299 {
+				return
+			}
+
+			_, named := controlPathWrites()[key]
+			if listed[key] == named {
+				t.Errorf("%s answers %d in maintenance mode: on the list of reducing routes=%v, "+
+					"in controlPathWrites=%v; it must be in exactly one of them", key, rec.Code, listed[key], named)
+			}
+		})
 	}
 }

@@ -157,11 +157,16 @@ func TestProtectedReadsTheObjectOfEachAction(t *testing.T) {
 
 			r := Reach{
 				entries: map[string]*reachEntry{
-					"target": {object: tc.obj, actions: map[identity.Action]bool{tc.act: true}},
+					"target": {
+						object:  tc.obj,
+						actions: map[identity.Action]bool{tc.act: true},
+						causes:  map[identity.Action]reachCause{},
+					},
 				},
 				collections: nil,
 				units:       nil,
 				principals:  tc.port,
+				profiles:    nil,
 				settings:    nil,
 			}
 
@@ -170,8 +175,8 @@ func TestProtectedReadsTheObjectOfEachAction(t *testing.T) {
 				t.Fatalf("protected of %s on %q = %v, want %v", tc.act, tc.obj.String(), err, tc.wantErr)
 			}
 
-			if got != tc.want {
-				t.Errorf("protected of %s on %q = %t, want %t", tc.act, tc.obj.String(), got, tc.want)
+			if got.protected != tc.want {
+				t.Errorf("protected of %s on %q = %t, want %t", tc.act, tc.obj.String(), got.protected, tc.want)
 			}
 		})
 	}
@@ -184,7 +189,7 @@ func TestProtectedReadsTheObjectOfEachAction(t *testing.T) {
 func TestProtectedKindRefusesAnUnknownKind(t *testing.T) {
 	t.Parallel()
 
-	r := Reach{entries: nil, collections: nil, units: nil, principals: nil, settings: nil}
+	r := Reach{entries: nil, collections: nil, units: nil, principals: nil, profiles: nil, settings: nil}
 
 	got, err := r.protectedKind(t.Context(), identity.ServerObject(), ObjectKind("future-kind"))
 	if !errors.Is(err, ErrInvalid) {
@@ -203,7 +208,8 @@ func TestProtectedSkipsANilEntry(t *testing.T) {
 	t.Parallel()
 
 	r := Reach{
-		entries: map[string]*reachEntry{"nil": nil}, collections: nil, units: nil, principals: nil, settings: nil,
+		entries: map[string]*reachEntry{"nil": nil}, collections: nil, units: nil, principals: nil, profiles: nil,
+		settings: nil,
 	}
 
 	got, err := r.protected(t.Context())
@@ -211,7 +217,7 @@ func TestProtectedSkipsANilEntry(t *testing.T) {
 		t.Fatalf("protected with a nil entry = %v, want no error", err)
 	}
 
-	if got {
+	if got.protected {
 		t.Error("protected with a nil entry = true, want false")
 	}
 }

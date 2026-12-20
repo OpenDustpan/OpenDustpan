@@ -3,6 +3,7 @@ package setting
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -24,6 +25,7 @@ type Service struct {
 	static     Static
 	namespaces Namespaces
 	now        func() time.Time
+	guards     []Guard
 }
 
 // NewService returns a Service. static is the static layer of the
@@ -38,7 +40,18 @@ func NewService(store Store, registry *Registry, static Static, namespaces Names
 		static = NoStatic{}
 	}
 
-	return &Service{store: store, registry: registry, static: static, namespaces: namespaces, now: now}
+	return &Service{
+		store: store, registry: registry, static: static, namespaces: namespaces, now: now, guards: nil,
+	}
+}
+
+// WithGuards returns a copy of s whose changes also run guards, in the
+// transaction of each change. s does not change.
+func (s *Service) WithGuards(guards ...Guard) *Service {
+	out := *s
+	out.guards = append(slices.Clone(s.guards), guards...)
+
+	return &out
 }
 
 // Registry returns the declarations of the service.
@@ -121,7 +134,7 @@ func (s *Service) Patch(ctx context.Context, scope Scope, patch Patch, req Patch
 
 	res, err := s.store.Update(ctx, scope, fence, ChangeInput{
 		Registry: s.registry, Static: s.static, Patch: patch, Entry: entry,
-		IfMatch: req.IfMatch, Fresh: req.Fresh, AtMs: at.UnixMilli(),
+		IfMatch: req.IfMatch, Fresh: req.Fresh, AtMs: at.UnixMilli(), Guards: slices.Clone(s.guards),
 	})
 	if err != nil {
 		return none, fmt.Errorf("change settings: %w", err)

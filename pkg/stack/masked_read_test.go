@@ -235,7 +235,7 @@ func newMaskedReader(t *testing.T, body string) maskedReader {
 }
 
 // read calls ReadMasked with the arguments of r, sink and cursor.
-func (r maskedReader) read(t *testing.T, sink stack.RefusalSink, cursor string) (stack.MaskedPage, error) {
+func (r *maskedReader) read(t *testing.T, sink stack.RefusalSink, cursor string) (stack.MaskedPage, error) {
 	t.Helper()
 
 	return r.f.svc.ReadMasked(t.Context(), stack.ReadMaskedArgs{
@@ -274,6 +274,7 @@ func countFixture(t *testing.T, maxCheckpointBytes int) (updatesFixture, *counti
 	sealer := secrettest.NewMemorySealer()
 
 	svc, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace: nil,
 		CheckpointSweep: stacktest.CheckpointSweep(t),
 		Membership:      stacktest.PlacedAll(),
 		Sealer:          sealer, BlobGuard: blobguardtest.None{}, OnDeleteWait: nil, ManualLocks: nil,

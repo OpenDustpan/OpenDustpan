@@ -37,6 +37,7 @@ func coveragePulumiRoutes(tb testing.TB, namespaces *namespace.Service) []RouteR
 	}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace: nil,
 		CheckpointSweep: stacktest.CheckpointSweep(tb),
 		Sealer:          secrettest.NewMemorySealer(),
 		ManualLocks:     nil,
@@ -73,6 +74,7 @@ func coveragePulumiRoutes(tb testing.TB, namespaces *namespace.Service) []RouteR
 
 	handler, err := pulumiapi.NewHandler(pulumiapi.Config{
 		Placer:                  nil,
+		Registry:                nil,
 		SessionPolicy:           nil,
 		DisablePulumiJournaling: false,
 		Stacks:                  stacks,

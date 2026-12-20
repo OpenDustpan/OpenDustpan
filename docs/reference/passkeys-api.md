@@ -137,6 +137,17 @@ bytes. The server checks the response against the relying party ID and the
 origin of the public URL of the server. It never reads the `Origin` header, the
 `Host` header or the `Referer` header for this check.
 
+Both routes refuse a request that another site can send, so that a page of
+another site cannot sign your browser in. When the browser sends an `Origin`
+header, it must be one of the allowed origins of the console. When the browser
+sends `Sec-Fetch-Site`, it must not be `cross-site`. `POST /sign-in/passkey/finish`
+also needs the media type `application/json`. `POST /sign-in/passkey/begin`
+takes no body, so it reads no media type. A request that fails this check gets
+`401` with the code `mfa.sign-in-failed` before the server reads the store. It
+spends no unit of a budget, writes no challenge, and the server writes a
+denied audit entry. A client that is not a browser, for example curl, sends
+neither header.
+
 A good sign-in answers 204 and sets the session cookie. The server records it as
 a sign-in with the method `passkey` and two factors: the passkey, and the user
 verification on the device. A sign-in with a passkey is a fresh sign-in, so the
@@ -194,7 +205,9 @@ A good break-glass sign-in does these things in one database transaction:
 
 If one of these writes fails, none of them stays, and the person gets no
 session. The session ends 1 hour after the sign-in, or at the limit of the
-setting `session.breakGlassMaxLength`.
+setting `session.breakGlassMaxLength`. When the server cannot read a valid
+value of that setting, the answer is 503 with the error code
+`break-glass.limit-unavailable` and no session cookie.
 
 ### Which answer a refusal gets
 
@@ -220,7 +233,7 @@ client selects its text from `errorCode`.
 | 400 | `mfa.ceremony-failed` | The response failed a check of the protocol: the origin, the relying party ID, the signature, a flag or the user verification |
 | 400 | `mfa.break-glass-reason-required` | The sign-in of a break-glass account has no reason, or the reason is not valid text |
 | 401 | `mfa.sign-in-failed` | The sign-in with a passkey failed. The answer has one text for every cause |
-| 401 | `mfa.fresh-step-required` | The sign-in of the console session is older than the token freshness window. The answer can hold `reauthenticate` |
+| 401 | `mfa.fresh-step-required` | The sign-in of the console session is older than the fresh-authentication window. The answer can hold `reauthenticate` |
 | 403 | `mfa.fresh-step-required` | The request has an access token and no console session |
 | 403 | `mfa.session-required` | The route needs the console session of a person |
 | 403 | `mfa.ceremony-wrong-person` | The ceremony belongs to another person or to another console session |
@@ -233,6 +246,7 @@ client selects its text from `errorCode`.
 | 429 | `mfa.rate-limited` | The person started too many ceremonies. The header `Retry-After` holds the wait in seconds |
 | 429 | `mfa.sign-in-source-limit` | The source address holds 20 open sign-in challenges, or its site group (the /48 of an IPv6 address) holds 80. A challenge ends after 5 minutes |
 | 429 | `auth.rate-limited` | The source address used the budget of the starts or of the failed responses of the sign-in with a passkey |
+| 503 | `break-glass.limit-unavailable` | The server cannot read a valid value of `session.breakGlassMaxLength` |
 | 503 | `mfa.unavailable` | The store of the passkeys cannot answer |
 
 ## Audit

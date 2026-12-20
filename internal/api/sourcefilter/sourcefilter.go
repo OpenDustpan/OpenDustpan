@@ -39,6 +39,10 @@ type Config struct {
 	Filters       source.Filters
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate route.AddressChecker
 	// Audit keeps the entries of the requests that the Authorizer refuses.
 	Audit audit.Store
 	// OnAuditFailure, when set, runs once for each refusal whose entry could not
@@ -78,6 +82,7 @@ func (cfg Config) validate() error {
 
 // Handler serves the source filter routes.
 type Handler struct {
+	addresses  route.AddressChecker
 	namespaces *namespace.Service
 	filters    source.Filters
 	authn      identity.Authenticator
@@ -121,6 +126,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		authn:      cfg.Authenticator,
 		sessions:   cfg.Sessions,
 		guard:      recorder.WithLimiter(cfg.DenialLimiter).WithSurface("sourcefilter"),
+		addresses:  cfg.AddressGate,
 		logger:     cfg.Logger,
 		now:        now,
 		mux:        route.NewMux(),
@@ -191,7 +197,7 @@ func resolveNamespace(_ http.ResponseWriter, r *http.Request) (identity.Object, 
 // resolves the namespace, authorizes the checks of Route, and only then runs
 // the handler.
 func (h *Handler) enforce(rt Route) http.HandlerFunc {
-	guard := route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard}
+	guard := route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard, Addresses: h.addresses}
 
 	return route.Enforce(guard, h.writeError, route.Steps[identity.Object]{
 		Scope:   rt.Scope,

@@ -31,6 +31,7 @@ func settingsKeyedChange(value string) setting.ChangeInput {
 			JobID: "", Origin: nil,
 		},
 		IfMatch: 0, Fresh: true, AtMs: 1_700_000_000_000,
+		Guards: nil,
 	}
 }
 

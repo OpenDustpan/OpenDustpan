@@ -51,6 +51,7 @@ func newPoolHandler(
 	}
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
+		AddressGate:    nil,
 		Principals:     nil,
 		Namespaces:     namespaces,
 		Jobs:           jobs,
@@ -65,7 +66,7 @@ func newPoolHandler(
 		Pools:          pools,
 		Runners:        nil,
 		Authenticator:  tokenAuthenticator{},
-		Authorizer:     newAuthorizer(holdsBoth()...),
+		Authorizer:     newAuthorizer(append(holdsBoth(), planHold)...),
 		Audit:          newTestAudit(),
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,

@@ -60,14 +60,17 @@ import (
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/internal/changeordersvc"
 	"opendustpan.org/opendustpan/internal/claimdenial"
 	"opendustpan.org/opendustpan/internal/clientip"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/devsignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
 	"opendustpan.org/opendustpan/internal/issuersvc"
 	"opendustpan.org/opendustpan/internal/jobunits"
+	"opendustpan.org/opendustpan/internal/lockwatchsvc"
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/internal/pulumijournal"
@@ -76,6 +79,7 @@ import (
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/internal/storecheck"
+	"opendustpan.org/opendustpan/internal/tokenwarnsvc"
 	"opendustpan.org/opendustpan/internal/unmanaged"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -84,8 +88,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/blob"
 	blobcache "opendustpan.org/opendustpan/pkg/blob/cache"
+	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/drift"
+	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/forgelink"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -180,6 +186,11 @@ type settings struct {
 	// keys each client address, so many addresses must not fill the table of
 	// the denials of signed-in principals.
 	allowlistLimiter *denylimit.Limiter
+	// breakGlassLimitLimiter is the limiter of the audit entries of the failed
+	// reads of the limit of a break-glass session. It is not the shared
+	// limiter: its one key is the fault of the installation, and its entries
+	// have their own label.
+	breakGlassLimitLimiter *denylimit.Limiter
 	// devRefusal holds the one recorder of the refused dev sign-ins.
 	devRefusal *devRefusalState
 	// stackRefusals records the refusals of the stack blob scope. newServices
@@ -232,6 +243,7 @@ type settings struct {
 	triggerLimits        trigger.LimitReader
 	unitSettingsStore    unitsettings.Store
 	driftStore           drift.Store
+	changeOrderStore     changeorder.Store
 	savedViewStore       savedview.Store
 	settingsConfig       settingsConfig
 	gitHost              gitHostSettings
@@ -302,9 +314,16 @@ type settings struct {
 	// audit and Pulumi APIs. newAdapters sets it before it builds them; nil
 	// means no console sign-in.
 	sessionCookies *sessionauth.Checker
+	// consoleSignIn is the condition that decides whether the server has a
+	// console sign-in. newAdapters sets it with sessionCookies. Empty before
+	// that, which is off.
+	consoleSignIn consolesignin.Condition
 	// instanceID names this server process in the sink leases of its audit
 	// shipper. See WithInstanceID.
 	instanceID string
+	// instanceName is the stable ID of the version row of this process.
+	// Empty means the instance ID. See WithInstanceName.
+	instanceName string
 	// auditShipper ships to auditSinks. assemble sets it before it mounts
 	// the adapters, so the installation API lists it.
 	auditShipper *audit.Shipper
@@ -660,7 +679,7 @@ type Server struct {
 	// tokens runs the inactivity disable of access tokens and accounts on a
 	// schedule (ADR 53), or is nil when the store keeps no tokens.
 	tokens      *accesstoken.Service
-	tempAdmins  *tempadmin.Service
+	tempAdmins  *tempAdminSweep
 	shipper     *audit.Shipper
 	beforeServe func(ctx context.Context) error
 	// flushDenials writes the counts of refused requests that the limiter still
@@ -732,7 +751,10 @@ type Server struct {
 	// recordPruneEvery is the period of that schedule.
 	recordPruneEvery time.Duration
 	// issuer is the OIDC issuer, or nil. The schedule issuer.rotate calls it.
-	issuer          *issuersvc.Service
+	issuer *issuersvc.Service
+	// lockWatch finds the locks that are held for too long, or is nil. The
+	// schedule lock-held-too-long calls it.
+	lockWatch       *lockwatchsvc.Service
 	inactivityEvery time.Duration
 	deletedEvery    time.Duration
 	// components are the components this process runs. watch reads the
@@ -744,12 +766,19 @@ type Server struct {
 	stateWrite stateWriteStart
 	// ipLock is what the start needs to record a lock of the IP allowlists to off.
 	ipLock ipAllowlistLockStart
+	// signInPath is what the start needs to check that a sign-in path
+	// remains when the static layer turns the password sign-in off.
+	signInPath signInPathStart
 	// notifyDispatcher routes the notification outbox to deliveries.
 	notifyDispatcher notifyRunner
+	tokenWarnings    *tokenwarnsvc.Service
 }
 
 // services holds the domain services that NewServer wires together.
 type services struct {
+	// forgeSvc is the Git host service, or nil when no Git host store is set.
+	// prepareBackground sets it.
+	forgeSvc   *forge.Service
 	jobReads   *outputsharesvc.JobReads
 	namespaces *namespace.Service
 	stacks     *stack.Service
@@ -787,6 +816,9 @@ type services struct {
 	// grantExpiry ends the grants whose expiry passed, or is nil when the store
 	// does not end grants. assemble sets it.
 	grantExpiry *grantExpirySweeper
+	// changeOrders is the change order service, or nil when the server has
+	// no change order store. prepareBackground sets it.
+	changeOrders *changeordersvc.Service
 	// access keeps the roles and grants, or is nil when the store keeps
 	// none. NewServer sets it after newServices. The installation API and
 	// the token service share it.
@@ -805,6 +837,7 @@ func defaultSettings() *settings {
 		denialLimiter:           defaultDenialLimiter(),
 		giveBackCounter:         claimdenial.New(nil),
 		allowlistLimiter:        defaultDenialLimiter(),
+		breakGlassLimitLimiter:  defaultDenialLimiter(),
 		devRefusal:              new(devRefusalState),
 		stackRefusals:           nil,
 		settingsConfig:          settingsConfig{store: nil, declarations: nil, static: nil},
@@ -836,6 +869,7 @@ func defaultSettings() *settings {
 		triggerLimits:           nil,
 		unitSettingsStore:       nil,
 		driftStore:              nil,
+		changeOrderStore:        nil,
 		savedViewStore:          nil,
 		gitHost: gitHostSettings{
 			store:       nil,
@@ -867,6 +901,7 @@ func defaultSettings() *settings {
 		claimTiming:                 claimTiming{lease: 0, every: 0},
 		signInHTTPClient:            nil,
 		sessionCookies:              nil,
+		consoleSignIn:               "",
 		version:                     "",
 		maxCheckpointBytes:          0,
 		maxSecretBatchBytes:         0,
@@ -889,6 +924,7 @@ func defaultSettings() *settings {
 		ipAllowlists:                defaultIPAllowlistSettings(),
 		auditSinks:                  nil,
 		instanceID:                  "",
+		instanceName:                "",
 		auditShipper:                nil,
 		auditSigner:                 nil,
 		durableStore:                nil,
@@ -1104,7 +1140,7 @@ func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error)
 		authz = identity.JobTokenRule{Next: authz, Units: units, UnitIDs: unitIDs}
 	}
 
-	marks, marked, err := tempAdminDecorator(authn, cfg.namespaceStore, cfg.now, cfg.logger)
+	marks, marked, err := tempAdminDecorator(authn, authz, cfg.namespaceStore, cfg.now, cfg.logger)
 	if err != nil {
 		return none, err
 	}
@@ -1158,7 +1194,8 @@ func jobTokenPorts(cfg *settings) (*jobtoken.Service, *jobunits.Service, error) 
 // store keeps no records or no principals: then next stays as it is. A store
 // with records and no audit entries is an error.
 func tempAdminDecorator(
-	next identity.Authenticator, store namespace.Store, now func() time.Time, logger *slog.Logger,
+	next identity.Authenticator, authz identity.Authorizer, store namespace.Store, now func() time.Time,
+	logger *slog.Logger,
 ) (*tempadmin.Decorator, bool, error) {
 	records, ok := store.(tempadmin.Store)
 	if !ok {
@@ -1175,9 +1212,15 @@ func tempAdminDecorator(
 		return nil, false, err
 	}
 
+	expiry, err := housekeepingPrincipalOf("temp-admin-expiry")
+	if err != nil {
+		return nil, false, err
+	}
+
 	dec, err := tempadmin.NewDecorator(tempadmin.DecoratorConfig{
 		Next: next, Records: records, Principals: principals, Request: requestOf,
-		Expirer: records, Audit: entries, Now: now, Logger: logger,
+		Expirer: records, Audit: entries, ExpiryPrincipal: expiry, ExpiryAuthorizer: authz,
+		Now: now, Logger: logger,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("temporary administrator authenticator: %w", err)
@@ -1237,14 +1280,13 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		return nil, err
 	}
 
-	flushDenials := workers.flush
 	reconciler := workers.reconciler
 	artifactSweeper := workers.sweeper
 
 	started := newStartState()
 
 	srv := &Server{
-		flushDenials: flushDenials,
+		flushDenials: workers.flush,
 		handler:      withStartGate(handlers.served, started, cfg.logger),
 		started:      started,
 		ungated:      handlers.ungated, mounted: &mount, root: handlers.root, manualLocks: svc.manualLocks,
@@ -1265,7 +1307,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		observed: observed,
 		chain:    mount.chain,
 		ready:    mount.ready, drainPeriod: cfg.drainPeriod,
-		tokens: svc.tokens, tempAdmins: svc.tempAdmins, grantExpiry: svc.grantExpiry,
+		tokens: svc.tokens, tempAdmins: tempAdminSweepOf(cfg, svc.tempAdmins), grantExpiry: svc.grantExpiry,
 		shipper:     shipper,
 		beforeServe: cfg.beforeServe,
 		deleted:     svc.deleted, claimSweeper: svc.claimSweeper,
@@ -1277,26 +1319,28 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		durableOwner: durableOwner(cfg),
 		reconciler:   reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
-		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery,
+		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
 		components: cfg.components, nameLocks: nameLocksOf(cfg), closeBuiltin: nil,
 		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery,
 		watch: cfg.watch, auditChainEvery: cfg.auditChainInterval, stateWrite: newStateWriteStart(cfg, svc),
-		notifyDispatcher: workers.notifier,
+		notifyDispatcher: workers.notifier, lockWatch: lockWatchOf(cfg), tokenWarnings: workers.warnings,
 	}
+
 	cfg.watch.attach(srv, observed.Registry())
 
 	return srv, nil
 }
 
 // assembleWorkersOut holds the background workers of assemble: the denial
-// flusher, the job reconciler with its artifact sweeper, and the notification
-// dispatcher.
+// flusher, the job reconciler with its artifact sweeper, the token warning
+// service and the notification dispatcher.
 type assembleWorkersOut struct {
 	flush      func(context.Context)
 	reconciler *job.Reconciler
 	sweeper    *job.ArtifactSweeper
 	notifier   notifyRunner
+	warnings   *tokenwarnsvc.Service
 }
 
 // assembleWorkers starts the background flushers and sweepers of assemble:
@@ -1314,7 +1358,16 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
-	out := assembleWorkersOut{flush: flushDenials, reconciler: reconciler, sweeper: artifactSweeper, notifier: nil}
+	out := assembleWorkersOut{
+		warnings:   nil,
+		flush:      flushDenials,
+		reconciler: reconciler,
+		sweeper:    artifactSweeper,
+		notifier:   nil,
+	}
+	if warnErr := out.configureTokenWarnings(cfg, svc.tokens); warnErr != nil {
+		return assembleWorkersOut{}, warnErr
+	}
 
 	dispatcher, started, err := newNotifyWorker(cfg, svc, observed)
 	if err != nil {
@@ -1344,7 +1397,10 @@ func prepareBackground(cfg *settings, svc *services) (*metrics.ServerMetrics, *a
 
 	cfg.watch = newWorkerWatch(cfg)
 
-	registerBlobPurgeMetrics(observed.Registry(), cfg)
+	if err := registerBlobPurgeMetrics(observed.Registry(), cfg); err != nil {
+		return nil, nil, err
+	}
+
 	registerNameLockMetrics(observed.Registry(), cfg)
 
 	deleted, err := newDeletedSweeper(*svc, cfg, observed)
@@ -1364,6 +1420,13 @@ func prepareBackground(cfg *settings, svc *services) (*metrics.ServerMetrics, *a
 		return nil, nil, err
 	}
 
+	changeOrders, err := newChangeOrderService(cfg, *svc)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	svc.changeOrders = changeOrders.service
+
 	shipper, err := newAuditShipper(cfg, observed)
 	if err != nil {
 		return nil, nil, err
@@ -1372,6 +1435,12 @@ func prepareBackground(cfg *settings, svc *services) (*metrics.ServerMetrics, *a
 	cfg.auditShipper = shipper
 
 	if svc.issuer, err = newIssuerService(*svc, cfg); err != nil {
+		return nil, nil, err
+	}
+
+	// The runner protocol and the routes of the Git host use the one service,
+	// so it is built before the adapters.
+	if svc.forgeSvc, err = newGitHostService(cfg, svc.namespaces, observed); err != nil {
 		return nil, nil, err
 	}
 
@@ -1440,12 +1509,12 @@ func newAdapters(
 		return adapters{}, err
 	}
 
-	api, err := newPulumiHandler(svc, cfg, observed, pulumiDeps{base: base, gate: gate, policies: console.policies})
+	api, err := newPulumiHandler(svc, cfg, observed, pulumiDeps{base: base, gate: gate, console: console})
 	if err != nil {
 		return adapters{}, err
 	}
 
-	neutral, err := newNeutralHandlers(svc, cfg, observed, console.policies)
+	neutral, err := newNeutralHandlers(svc, cfg, observed, console)
 	if err != nil {
 		return adapters{}, err
 	}
@@ -1455,7 +1524,7 @@ func newAdapters(
 		return adapters{}, err
 	}
 
-	tfeAPI, err := newTFEHandler(cfg, svc, observed, tfeDeps{base: base, gate: gate, policies: console.policies})
+	tfeAPI, err := newTFEHandler(cfg, svc, observed, tfeDeps{base: base, gate: gate, console: console})
 	if err != nil {
 		return adapters{}, err
 	}
@@ -1520,6 +1589,8 @@ type neutralHandlers struct {
 	unitSettings http.Handler
 	// drift is nil when no drift store is set.
 	drift http.Handler
+	// changeOrders is nil when no change order store is set.
+	changeOrders http.Handler
 	// registry is nil when no registry store is set.
 	registry http.Handler
 	// sourceFilter is nil when no store of the source filter is set.
@@ -1535,7 +1606,7 @@ type neutralHandlers struct {
 // newNeutralHandlers builds the tool-neutral inventory API, audit API and
 // context API.
 func newNeutralHandlers(
-	svc services, cfg *settings, observed *metrics.ServerMetrics, policies *session.Policies,
+	svc services, cfg *settings, observed *metrics.ServerMetrics, console consoleParts,
 ) (neutralHandlers, error) {
 	onFailure := func() { observed.IncAuditAppendFailure() }
 
@@ -1559,7 +1630,7 @@ func newNeutralHandlers(
 		return neutralHandlers{}, err
 	}
 
-	profileAPI, err := newProfileAPIs(svc, cfg, onFailure, policies)
+	profileAPI, err := newProfileAPIs(svc, cfg, onFailure, console.policies)
 	if err != nil {
 		return neutralHandlers{}, err
 	}
@@ -1569,7 +1640,7 @@ func newNeutralHandlers(
 		return neutralHandlers{}, err
 	}
 
-	registries, err := newRegistryHandler(svc, cfg, onFailure)
+	registries, err := newRegistryHandler(svc, cfg, console.ring, onFailure)
 	if err != nil {
 		return neutralHandlers{}, err
 	}
@@ -1579,7 +1650,7 @@ func newNeutralHandlers(
 		return neutralHandlers{}, err
 	}
 
-	settingAPIs, err := newNamespaceSettingHandlers(svc, cfg, onFailure, policies)
+	settingAPIs, err := newNamespaceSettingHandlers(svc, cfg, onFailure, console.policies)
 	if err != nil {
 		return neutralHandlers{}, err
 	}
@@ -1597,8 +1668,8 @@ func newNeutralHandlers(
 		jobs:            jobAPIs.jobs,
 		triggers:        late.triggers,
 		unitSettings:    late.unitSettings,
-		drift:           jobAPIs.drift,
 		registry:        registries,
+		drift:           jobAPIs.drift, changeOrders: jobAPIs.changeOrders,
 
 		sourceFilter: settingAPIs.sourceFilter,
 		trustRules:   settingAPIs.trustRules,
@@ -1646,6 +1717,7 @@ func newStateHandler(svc services, cfg *settings, onFailure func()) (http.Handle
 	_, _ = rand.Read(key)
 
 	handler, err := state.NewHandler(state.Config{
+		AddressGate:    routeAddressGate(cfg),
 		Namespaces:     svc.namespaces,
 		Stacks:         svc.stacks,
 		StackStates:    svc.updates,
@@ -1694,7 +1766,8 @@ func newProfileAPIs(
 		store: cfg.profiles.store, openSessions: cfg.profiles.sessions, entries: cfg.namespaceStore,
 		namespaces: svc.namespaces, sealer: svc.secrets,
 		authenticator: cfg.authenticator, authorizer: cfg.authorizer,
-		sessions: cfg.sessionCookies, policies: policies, idempotency: idem,
+		addressGate: routeAddressGate(cfg),
+		sessions:    cfg.sessionCookies, policies: policies, idempotency: idem,
 		denialLimiter: cfg.denialLimiter, onFailure: onFailure, logger: cfg.logger, now: cfg.now,
 		fresh: freshPolicyOf(cfg), notifier: profileOutbox,
 	})
@@ -1757,21 +1830,26 @@ func newNamespaceSettingHandlers(
 	return out, nil
 }
 
-// jobAPIs holds the jobs API and the drift API, which share one job service.
+// jobAPIs holds the jobs API and the drift API, which share one job service,
+// and the change order API, whose change orders hold the units of jobs.
 type jobAPIs struct {
-	jobs  http.Handler
-	drift http.Handler
+	jobs         http.Handler
+	drift        http.Handler
+	changeOrders http.Handler
 }
 
-// newJobAndDriftHandlers builds the jobs API and the drift API. One job service
-// starts the jobs of the jobs API and the drift checks.
+// newJobAndDriftHandlers builds the jobs API, the drift API and the change
+// order API. One job service starts the jobs of the jobs API and the drift
+// checks.
 func newJobAndDriftHandlers(svc services, cfg *settings, onFailure func()) (jobAPIs, error) {
 	var starter job.Starter
+
+	none := jobAPIs{jobs: nil, drift: nil, changeOrders: nil}
 
 	if cfg.jobStore != nil {
 		service, err := newJobService(svc, cfg)
 		if err != nil {
-			return jobAPIs{jobs: nil, drift: nil}, err
+			return none, err
 		}
 
 		starter = service
@@ -1779,21 +1857,28 @@ func newJobAndDriftHandlers(svc services, cfg *settings, onFailure func()) (jobA
 
 	jobs, err := newJobsHandler(svc, cfg, onFailure, starter)
 	if err != nil {
-		return jobAPIs{jobs: nil, drift: nil}, err
+		return none, err
 	}
 
 	drifts, err := newDriftHandler(svc, cfg, onFailure, starter)
 	if err != nil {
-		return jobAPIs{jobs: nil, drift: nil}, err
+		return none, err
 	}
 
-	return jobAPIs{jobs: jobs, drift: drifts}, nil
+	changeOrders, err := newChangeOrderHandler(svc, cfg, onFailure)
+	if err != nil {
+		return none, err
+	}
+
+	return jobAPIs{jobs: jobs, drift: drifts, changeOrders: changeOrders.handler}, nil
 }
 
 // newReadiness builds the readiness probe: it pings the store and the blob
 // store, and counts its failures on observed.
 func newReadiness(cfg *settings, observed *metrics.ServerMetrics, chain *auditChain) *readiness {
-	// A store without the check leaves minimum nil: the probe skips the check.
+	// Defense in depth: checkOptionalStores refuses a store without the check
+	// of the binary minimum at the start. This assertion leaves minimum nil
+	// for such a store, and the probe then fails its check binary-minimum.
 	var minimum minimumChecker
 	if checker, ok := cfg.namespaceStore.(minimumChecker); ok {
 		minimum = checker
@@ -1897,9 +1982,13 @@ func newMaintenance(
 // settings, the services and the metrics: the external base URL, the body gate
 // and the session policy service, nil for a store with no session policy.
 type tfeDeps struct {
-	base     baseurl.Resolver
-	gate     *bodygate.Gate
-	policies *session.Policies
+	base baseurl.Resolver
+	gate *bodygate.Gate
+	// console holds the session policy service, nil for a store with no
+	// session policy, and the session key ring, nil for a store with no
+	// session keys. The registry protocol signs its file URLs with a purpose
+	// key of the ring.
+	console consoleParts
 }
 
 // newTFEHandler returns the TFE-compatible API handler that OpenTofu speaks
@@ -1910,14 +1999,16 @@ type tfeDeps struct {
 func newTFEHandler(
 	cfg *settings, svc services, observed *metrics.ServerMetrics, deps tfeDeps,
 ) (*tfe.Handler, error) {
-	base, gate, policies := deps.base, deps.gate, deps.policies
+	base, gate, policies := deps.base, deps.gate, deps.console.policies
 
 	entries, err := auditStoreOf(cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	registryProtocol, err := newRegistryProtocol(cfg, base.String(), func() { observed.IncAuditAppendFailure() })
+	registryProtocol, err := newRegistryProtocol(
+		cfg, base.String(), deps.console.ring, func() { observed.IncAuditAppendFailure() },
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -2033,6 +2124,7 @@ func checkSettings(cfg *settings) (baseurl.Resolver, error) {
 		checkIssuerBaseURL(cfg.issuerBaseURL),
 		checkRetention(cfg.softDeleteRetention),
 		checkJobRetention(cfg.jobRetention),
+		checkInstanceName(cfg.instanceName),
 	)
 }
 
@@ -2063,11 +2155,19 @@ func checkStoreOptions(cfg *settings) error {
 	}
 }
 
-// checkOptionalStores refuses a namespace store that keeps no audit entries,
-// and declarations of settings that are not valid.
+// checkOptionalStores refuses a namespace store that keeps no audit entries
+// or has no check of the binary minimum, and declarations of settings that
+// are not valid.
 func checkOptionalStores(cfg *settings) error {
 	if err := checkAuditStores(cfg); err != nil {
 		return err
+	}
+
+	// The readiness probe and the start check of a restore read the check of
+	// the binary minimum. A store without it does not start, so no check is
+	// skipped.
+	if _, ok := cfg.namespaceStore.(minimumChecker); !ok {
+		return errNoMinimumCheck
 	}
 
 	return checkSettingDeclarations(cfg)
@@ -2223,6 +2323,7 @@ func newUpdateService(
 	}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace: supersededGraceOf(newSettingService(cfg, cfg.namespaceStore)),
 		CheckpointSweep: stack.SweepAccess{
 			Principal: sweepPrincipal, Authorizer: cfg.authorizer, Audit: sweepAudit,
 		},
@@ -2346,14 +2447,15 @@ func newServices(cfg *settings, tokens *accesstoken.Service, authz identity.Auth
 	}
 
 	return services{
+		forgeSvc:    nil,
 		manualLocks: manual,
 		namespaces:  namespaces,
 		stacks:      stacks,
 		updates:     updates,
 		secrets:     secrets,
 		workspaces:  workspaces,
-		jobReads:    nil,
-		tokens:      nil, tempAdmins: nil, deleted: nil, claimSweeper: nil, access: nil, collections: nil,
+		jobReads:    nil, changeOrders: nil,
+		tokens: nil, tempAdmins: nil, deleted: nil, claimSweeper: nil, access: nil, collections: nil,
 		grantExpiry: nil, placements: nil, gates: nil, stateWrite: stateWriteGates{svc: nil, guard: nil}, issuer: nil,
 	}, nil
 }
@@ -2581,9 +2683,15 @@ func denialFlusher(
 
 	flush := joinFlushers(rec.WithLimiter(cfg.denialLimiter), allowlist)
 
+	breakGlass := breakGlassLimitAudit{
+		entries: serverAudit, limiter: cfg.breakGlassLimitLimiter, logger: cfg.logger, now: cfg.now,
+		onAuditFailure: func() { observed.IncAuditAppendFailure() },
+	}
+
 	return func(ctx context.Context) {
 		flush(ctx)
 		flushGiveBacks(ctx, cfg, serverAudit)
+		breakGlass.flush(ctx)
 	}, nil
 }
 
@@ -2718,14 +2826,24 @@ func (s *Server) sweepOnce(ctx context.Context) {
 	}
 }
 
-// sweepTokensOnce runs the inactivity disable once and counts the result.
-// While a change of the chain waits, it skips one run.
+// sweepTokensOnce runs the inactivity disable once as the housekeeping
+// principal of the token sweep, and counts the result. A revoked grant of the
+// principal fails the run with a denied entry. While a change of the chain
+// waits, it skips one run.
 func (s *Server) sweepTokensOnce(ctx context.Context) {
 	if s.chainChangeWaits(ctx) {
 		return
 	}
 
-	res, err := s.tokens.SweepInactive(ctx, accesstoken.SweepEntry())
+	sweeper, err := housekeepingPrincipalOf("token-sweep")
+	if err != nil {
+		s.observed.ObserveSweep(metrics.SweepFailure)
+		s.logger.WarnContext(ctx, "inactivity disable failed: no housekeeping principal")
+
+		return
+	}
+
+	res, err := s.tokens.SweepScheduled(ctx, sweeper)
 
 	switch {
 	case err != nil && !errors.Is(ctx.Err(), context.Canceled):
@@ -2742,36 +2860,10 @@ func (s *Server) sweepTokensOnce(ctx context.Context) {
 }
 
 // sweepTempAdminsOnce disables the temporary administrators whose fixed
-// time ended, each with its expiry entry, and counts the result.
+// time ended, as the housekeeping principal of their expiry, each with its
+// expiry entry, and counts the result.
 func (s *Server) sweepTempAdminsOnce(ctx context.Context) {
-	done, err := s.tempAdmins.Sweep(ctx, audit.Entry{
-		FenceVersion:  0,
-		At:            time.Time{},
-		Namespace:     "",
-		Subject:       "",
-		IDPSubject:    "",
-		TokenID:       "",
-		Action:        "",
-		Object:        "",
-		Version:       "",
-		ValuePath:     "",
-		ValueCount:    nil,
-		Changes:       nil,
-		SourceIP:      "",
-		UserAgent:     "",
-		Channel:       audit.ChannelAPI,
-		Kind:          "",
-		Outcome:       "",
-		RequestID:     "",
-		ObjectID:      "",
-		PrevHash:      "",
-		Hash:          "",
-		Sequence:      0,
-		Reason:        "",
-		PrincipalKind: "",
-		JobID:         "",
-		Origin:        nil,
-	})
+	done, err := s.tempAdmins.run(ctx)
 
 	switch {
 	case err != nil && !errors.Is(ctx.Err(), context.Canceled):
@@ -3070,9 +3162,13 @@ func isLoopbackListenAddr(addr string) bool {
 // domain services: the base URL resolver, the body gate and the session
 // policy service. The policy service is nil for a store with no sessions.
 type pulumiDeps struct {
-	base     baseurl.Resolver
-	gate     *bodygate.Gate
-	policies *session.Policies
+	base baseurl.Resolver
+	gate *bodygate.Gate
+	// console holds the session policy service, nil for a store with no
+	// sessions, and the session key ring, nil for a store with no session
+	// keys. The registry lookup signs the plugin download URLs with a purpose
+	// key of the ring.
+	console consoleParts
 }
 
 // newPulumiHandler builds the Pulumi CLI API from the domain services.
@@ -3082,7 +3178,7 @@ type pulumiDeps struct {
 func newPulumiHandler(
 	svc services, cfg *settings, observed *metrics.ServerMetrics, deps pulumiDeps,
 ) (http.Handler, error) {
-	base, gate, policies := deps.base, deps.gate, deps.policies
+	base, gate, policies := deps.base, deps.gate, deps.console.policies
 
 	entries, err := auditStoreOf(cfg)
 	if err != nil {
@@ -3093,6 +3189,17 @@ func newPulumiHandler(
 	var sessionPolicy pulumi.SessionPolicy
 	if policies != nil {
 		sessionPolicy = policies
+	}
+
+	regSvc, err := newRegistryService(cfg, deps.console.ring, func() { observed.IncAuditAppendFailure() })
+	if err != nil {
+		return nil, err
+	}
+
+	// A nil *service.Service must not become a non-nil interface.
+	var lookup pulumi.RegistryLookup
+	if regSvc != nil {
+		lookup = regSvc
 	}
 
 	handler, err := pulumi.NewHandler(pulumi.Config{
@@ -3122,6 +3229,7 @@ func newPulumiHandler(
 		DisablePulumiJournaling: cfg.disablePulumiJournaling,
 		StateGuard:              svc.stateWrite.guard,
 		Placer:                  newStackPlacer(svc),
+		Registry:                lookup,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("api: %w", err)
@@ -3150,6 +3258,7 @@ func newAuditHandler(svc services, cfg *settings, onFailure func()) (http.Handle
 	}
 
 	handler, err := auditapi.NewHandler(auditapi.Config{
+		AddressGate:   routeAddressGate(cfg),
 		Namespaces:    svc.namespaces,
 		Entries:       entries,
 		EntryReader:   reader,
@@ -3198,6 +3307,7 @@ func newContextHandler(svc services, cfg *settings, onFailure func()) (http.Hand
 	}
 
 	handler, err := contextapi.NewHandler(contextapi.Config{
+		AddressGate:   routeAddressGate(cfg),
 		Namespaces:    svc.namespaces,
 		Units:         cfg.inventoryReader,
 		Deleted:       deleted,
@@ -3337,6 +3447,7 @@ func newInventoryHandler(svc services, cfg *settings, onFailure func()) (http.Ha
 	}
 
 	handler, err := inventoryapi.NewHandler(inventoryapi.Config{
+		AddressGate:   routeAddressGate(cfg),
 		Views:         views,
 		OutputSharing: outputSharing,
 		Outputs:       outputs,
@@ -3419,6 +3530,7 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 		installation: cfg.installation.String(), owner: durableOwner(cfg), lease: cfg.operationLease,
 		now: cfg.now, logger: cfg.logger, accessSetting: restoreAccessSettingReader(cfg),
 		accessSettingStatic: restoreAccessSettingStaticReader(cfg),
+		signInPath:          signInPathOf(cfg),
 	})
 	if err != nil {
 		return none, err
@@ -3455,8 +3567,9 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 		cursors: cfg.secretWrapper, fresh: freshPolicyOf(cfg),
 		backups: deps.backups, restores: restores, checks: checks, maintenance: deps.maint,
 		observed: deps.observed, chain: deps.chain, policies: deps.policies, signIn: deps.signIn,
-		sessionKeys: deps.sessionKeys,
-		principals:  principals, gates: svc.gates, proxyRules: svc.proxyRules, forgeService: svc.gitHost.service,
+		consoleSignIn: cfg.consoleSignIn,
+		sessionKeys:   deps.sessionKeys,
+		principals:    principals, gates: svc.gates, proxyRules: svc.proxyRules, forgeService: svc.gitHost.service,
 		agent:       svc.agent,
 		idempotency: svc.gitHost.idem, extras: svc.extras,
 		shipper: cfg.auditShipper, workers: cfg.watch, instances: cfg.instanceStore,
@@ -3731,7 +3844,7 @@ func defaultAuthorizer(cfg *settings) (identity.Authorizer, error) {
 		return nil, fmt.Errorf("authorizer: %w", err)
 	}
 
-	return withSettingsPort(authz, cfg), nil
+	return withSettingsPort(authorizerWithProfiles(authz, cfg), cfg), nil
 }
 
 // withSettingsPort gives authz the settings service when the server keeps
@@ -3853,7 +3966,7 @@ func newAccessService(cfg *settings) (*access.Service, error) {
 			return nil, fmt.Errorf("access authorizer: %w", err)
 		}
 
-		authz = withSettingsPort(authz, cfg)
+		authz = withSettingsPort(authorizerWithProfiles(authz, cfg), cfg)
 	}
 
 	reach, reachErr := reachConfig(cfg)
@@ -4467,7 +4580,7 @@ func mountAPI(mux *rootMux, a adapters, cfg *settings) error {
 	// rest of the prefix. The tool adapters are refused in maintenance mode.
 	for _, h := range []http.Handler{
 		a.inventory, a.context, a.decisionRecords, a.profiles, a.issuer, a.sinks, a.registry, a.jobs, a.triggers,
-		a.unitSettings, a.drift, a.sourceFilter, a.trustRules, a.selfService, a.state,
+		a.unitSettings, a.drift, a.changeOrders, a.sourceFilter, a.trustRules, a.selfService, a.state,
 	} {
 		mountV1(mux, h, wrapV1)
 	}

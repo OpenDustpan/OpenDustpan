@@ -50,7 +50,11 @@ type registryFlags struct {
 func (f *registryFlags) parse(command string, op *apidesc.Operation, args []string, stderr io.Writer) error {
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	f.register(fs)
+
+	if err := f.register(fs); err != nil {
+		return fmt.Errorf("read settings: %w", err)
+	}
+
 	fs.StringVar(&f.ns, "namespace", "", "Namespace name")
 	if strings.Contains(op.Path, "{version}") {
 		fs.StringVar(&f.kind, "kind", "", "provider, module or plugin")

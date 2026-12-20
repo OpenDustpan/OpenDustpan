@@ -111,7 +111,8 @@ steps above, then continue with the next section.
 1. Read the blocking claim ID and the address from the job reason or from the
    claim list.
 2. Wait until the blocking claim ends. A claim of a runner job ends when its job
-   ends. The claim list shows the state `ended` and the field `endedAt` for the
+   ends, or within 30 seconds after the claim of its runner on the job ends
+   (for example, the runner stops and its lease expires). The claim list shows the state `ended` and the field `endedAt` for the
    blocking claim.
 3. Start a new job for the workspace. A blocked job does not come back, so the
    new job gets a new job ID and registers its own claims.

@@ -63,8 +63,9 @@ type ldapFlags struct {
 	subjectFailureLimitSet bool
 }
 
-// register binds the LDAP flags of fs to l.
-func (l *ldapFlags) register(fs *flag.FlagSet) {
+// register binds the LDAP flags of fs to l. It returns the error of each bool
+// variable that holds a value that is not a bool.
+func (l *ldapFlags) register(fs *flag.FlagSet) error {
 	for _, s := range []struct {
 		flag string
 		into *string
@@ -94,9 +95,11 @@ func (l *ldapFlags) register(fs *flag.FlagSet) {
 		cli.ByFlag(s.flag).String(fs, s.into)
 	}
 
-	cli.ByFlag("ldap-start-tls").Bool(fs, &l.startTLS)
-	cli.ByFlag("ldap-no-auto-create").Bool(fs, &l.noAutoCreate)
+	startTLSErr := cli.ByFlag("ldap-start-tls").Bool(fs, &l.startTLS)
+	noAutoCreateErr := cli.ByFlag("ldap-no-auto-create").Bool(fs, &l.noAutoCreate)
 	cli.ByFlag(ldapSubjectFailureLimitFlag).Int64(fs, &l.subjectFailureLimit)
+
+	return errors.Join(startTLSErr, noAutoCreateErr)
 }
 
 // partial reports whether l sets a setting of a provider with no URL. The

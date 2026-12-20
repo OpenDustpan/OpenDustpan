@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // Errors of the sign-in providers that the API manages.
@@ -488,23 +489,31 @@ type ProviderConfigStore interface {
 	// ErrInvalidProvider for a provider that fails Validate. The creation
 	// time stays. When p is disabled, the same write ends every active
 	// session of a principal whose subject starts with SubjectPrefix(p.ID),
-	// at e.At with ReasonEnded, and writes e through WithSessionsEnded.
-	UpdateProviderConfig(ctx context.Context, p ProviderConfig, e audit.Entry) error
-	// DisableProviderConfig sets the provider id to disabled when its stored
-	// version is version, and sets the version to version+1 and the update
-	// time to updatedAt. Nothing else of the provider changes. In the same
-	// write it ends every active session of a principal whose subject starts
-	// with SubjectPrefix(id), at e.At with ReasonEnded, and writes e through
-	// WithSessionsEnded. It only narrows access, so it runs in maintenance
-	// mode, and UpdateProviderConfig, which can enable a provider and change
-	// its issuer and client, does not. It returns ErrProviderNotFound for an
-	// unknown ID and ErrProviderChanged for another stored version.
-	DisableProviderConfig(ctx context.Context, id string, version int64, updatedAt time.Time, e audit.Entry) error
+	// at e.At with ReasonEnded, and writes e through WithSessionsEnded. When
+	// p is disabled, the same transaction also applies path after the write
+	// and returns localuser.ErrNoSignInPath or
+	// localuser.ErrSignInPathUnavailable, with no change, when path refuses.
+	UpdateProviderConfig(ctx context.Context, p ProviderConfig, e audit.Entry, guard setting.Guard) error
+	// DisableProviderConfig sets the provider p.ID to disabled when its stored
+	// version is p.Version-1, and sets the version to p.Version and the update
+	// time to p.UpdatedAt. Nothing else of the provider changes, and the other
+	// fields of p are not read. In the same write it ends every active session
+	// of a principal whose subject starts with SubjectPrefix(p.ID), at e.At
+	// with ReasonEnded, and writes e through WithSessionsEnded. It only narrows
+	// access, so it runs in maintenance mode, and UpdateProviderConfig, which
+	// can enable a provider and change its issuer and client, does not. It
+	// returns ErrProviderNotFound for an unknown ID and ErrProviderChanged for
+	// another stored version. The same transaction applies guard after the
+	// write and returns its refusal, with no change; a nil guard applies the
+	// strictest rule of the store.
+	DisableProviderConfig(ctx context.Context, p ProviderConfig, e audit.Entry, guard setting.Guard) error
 	// DeleteProviderConfig deletes the provider id. It returns
 	// ErrProviderNotFound for an unknown ID, and ErrProviderInUse while a
 	// principal, also a deleted one, has a subject that starts with
-	// SubjectPrefix(id).
-	DeleteProviderConfig(ctx context.Context, id string, e audit.Entry) error
+	// SubjectPrefix(id). The same transaction applies path after the delete
+	// and returns localuser.ErrNoSignInPath or
+	// localuser.ErrSignInPathUnavailable, with no change, when path refuses.
+	DeleteProviderConfig(ctx context.Context, id string, e audit.Entry, guard setting.Guard) error
 }
 
 // ProviderSessionStore creates the sessions of the stored providers.

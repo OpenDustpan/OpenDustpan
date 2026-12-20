@@ -276,7 +276,10 @@ func (f *serveFlags) resolveReload(data []byte) ([]cli.Resolved, error) {
 
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	scratch.register(fs)
+
+	if registerErr := scratch.register(fs); registerErr != nil {
+		return nil, fmt.Errorf("read settings: %w", registerErr)
+	}
 
 	if parseErr := fs.Parse(f.args); parseErr != nil {
 		return nil, fmt.Errorf("parse flags: %w", parseErr)
@@ -295,7 +298,7 @@ func (f *serveFlags) resolveReload(data []byte) ([]cli.Resolved, error) {
 	// snapshot. It did not change since the start, which checked it, so
 	// only a value from the flag or the file gets the check again.
 	if databaseSource(resolved) != cli.SourceEnv {
-		if dbErr := checkDatabaseFlag(scratch.database); dbErr != nil {
+		if dbErr := checkDatabaseFlag(scratch.database, scratch.allowInsecureDatabase); dbErr != nil {
 			return nil, dbErr
 		}
 	}

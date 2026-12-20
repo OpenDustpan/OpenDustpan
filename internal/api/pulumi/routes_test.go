@@ -443,6 +443,17 @@ func newTestHandler(t *testing.T) *pulumi.Handler {
 func newTestHandlerWithBaseURL(t *testing.T, base baseurl.Resolver) *pulumi.Handler {
 	t.Helper()
 
+	return newTestHandlerWith(t, base, stubAuthenticator{}, stubAuthorizer{}, okLookup{})
+}
+
+// newTestHandlerWith builds the test handler with the base URL base, the
+// authenticator authn and the registry lookup lookup.
+func newTestHandlerWith(
+	t *testing.T, base baseurl.Resolver, authn identity.Authenticator, authz identity.Authorizer,
+	lookup pulumi.RegistryLookup,
+) *pulumi.Handler {
+	t.Helper()
+
 	namespaces, err := namespace.NewService(
 		namespace.Config{Store: stubNamespaceStore{}, Now: nil, Installation: "test-region"},
 	)
@@ -466,6 +477,7 @@ func newTestHandlerWithBaseURL(t *testing.T, base baseurl.Resolver) *pulumi.Hand
 
 	handler, err := pulumi.NewHandler(pulumi.Config{
 		Placer:                  newFake().placer(),
+		Registry:                lookup,
 		StateGuard:              stategate.Off("the test keeps no gates"),
 		SessionPolicy:           nil,
 		DisablePulumiJournaling: false,
@@ -473,8 +485,8 @@ func newTestHandlerWithBaseURL(t *testing.T, base baseurl.Resolver) *pulumi.Hand
 		Updates:                 newUnusedUpdates(t, namespaces),
 		Secrets:                 newTestSecrets(t, namespaces),
 		Namespaces:              namespaces,
-		Authenticator:           stubAuthenticator{},
-		Authorizer:              stubAuthorizer{},
+		Authenticator:           authn,
+		Authorizer:              authz,
 		Sessions:                nil,
 		AddressGate:             nil,
 		Logger:                  slog.New(slog.DiscardHandler),
@@ -558,6 +570,7 @@ func newPlacingHandler(
 	handler, err := pulumi.NewHandler(pulumi.Config{
 		StateGuard:              guard,
 		Placer:                  placer,
+		Registry:                okLookup{},
 		SessionPolicy:           nil,
 		DisablePulumiJournaling: false,
 		Stacks:                  stacks,
@@ -795,7 +808,15 @@ func routeRequest(t *testing.T, route pulumi.Route, token string) *http.Request 
 		"{version}", "1",
 		"{at}", "1760000000000",
 		"{urn}", "urn:pulumi:dev::web::custom:resource:Type::res1",
+		"{source}", "private",
+		"{publisher}", "acme",
+		"{name}", "payments",
 	).Replace(route.Path)
+
+	// The registry lookup takes a whole version.
+	if strings.HasPrefix(route.Path, "/api/registry/") {
+		path = strings.TrimSuffix(path, "/1") + "/1.0.0"
+	}
 
 	target := path
 
@@ -1819,6 +1840,7 @@ func newDeleteHandlerWithAudit(
 	blobs := newMemBlob()
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace:    nil,
 		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),
@@ -1845,6 +1867,7 @@ func newDeleteHandlerWithAudit(
 
 	handler, err := pulumi.NewHandler(pulumi.Config{
 		Placer:                  newFake().placer(),
+		Registry:                okLookup{},
 		StateGuard:              stategate.Off("the test keeps no gates"),
 		SessionPolicy:           nil,
 		DisablePulumiJournaling: false,
@@ -2250,6 +2273,7 @@ func newUnusedUpdates(t *testing.T, namespaces *namespace.Service) *stack.Update
 	stores := unusedUpdateStores{UpdateStore: nil, CheckpointStore: nil, EventStore: nil}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace:    nil,
 		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),
@@ -2351,6 +2375,7 @@ func newEnforcingUpdates(t *testing.T, namespaces *namespace.Service) *stack.Upd
 	stores := emptyCheckpointStore{UpdateStore: nil, EventStore: nil}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace:    nil,
 		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),

@@ -10,7 +10,7 @@ package server
 // The list holds the providers of the configuration of the server too,
 // with the source "static": the API never changes them. No answer holds a
 // client secret, only clientSecretSet. A change from a console session
-// needs a sign-in inside the token freshness window.
+// needs a sign-in inside the fresh-authentication window.
 
 import (
 	"errors"
@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -276,7 +277,7 @@ func (h *Handler) createProvider(
 ) (session.ProviderConfig, error) {
 	var none session.ProviderConfig
 
-	if err := h.checkTokenFreshness(r); err != nil {
+	if err := h.checkFreshAuth(r); err != nil {
 		return none, err
 	}
 
@@ -344,7 +345,7 @@ func (h *Handler) changeSignInProvider(
 func (h *Handler) changeProvider(
 	w http.ResponseWriter, r *http.Request, caller identity.Principal, id string,
 ) (session.ProviderConfig, error) {
-	if err := h.checkTokenFreshness(r); err != nil {
+	if err := h.checkFreshAuth(r); err != nil {
 		return session.ProviderConfig{}, err
 	}
 
@@ -407,7 +408,7 @@ func (h *Handler) deleteSignInProvider(
 	ctx := r.Context()
 	id := r.PathValue("id")
 
-	err := h.checkTokenFreshness(r)
+	err := h.checkFreshAuth(r)
 	if err == nil {
 		err = h.checkProviderRemovalLockout(ctx, id)
 	}
@@ -437,6 +438,8 @@ func (h *Handler) failProviderChange(
 		object = session.ProviderRef(id)
 	}
 
+	err = providerLockoutError(err)
+
 	outcome, reason := audit.OutcomeFailure, ""
 	if isProviderLockout(err) {
 		// The server refused the change on a rule, or could not check the
@@ -452,6 +455,20 @@ func (h *Handler) failProviderChange(
 		outcome: outcome,
 	}, reason)
 	h.writeError(r.Context(), w, err)
+}
+
+// providerLockoutError returns the refusal of the rule of a sign-in path for
+// an error of the store, and err as it is for any other error. The
+// transaction of a disable or a delete applies the rule after the write.
+func providerLockoutError(err error) error {
+	switch {
+	case errors.Is(err, localuser.ErrNoSignInPath):
+		return errProviderNoSignInPath
+	case errors.Is(err, localuser.ErrSignInPathUnavailable):
+		return errSignInPathUnknown
+	default:
+		return err
+	}
 }
 
 // invalidProviderRef is the audit object of a refused change of a provider
