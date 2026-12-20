@@ -1,11 +1,15 @@
 package trigger_test
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
@@ -88,5 +92,66 @@ func TestTriggerStartWithoutRunnerPoolStartsNoJob(t *testing.T) {
 	})
 	if !errors.Is(err, runner.ErrPoolRequired) || id != "" {
 		t.Fatalf("Fire = %q, %v; want no job and the pool refusal", id, err)
+	}
+}
+
+// misroutedUnits returns a bad row for the unit "b": the unit of another
+// namespace or another unit ID.
+type misroutedUnits struct {
+	*fakeUnits
+
+	damage func(*graph.Unit)
+}
+
+func (u misroutedUnits) Find(ctx context.Context, ns namespace.Name, unitID string) (graph.Unit, error) {
+	got, err := u.fakeUnits.Find(ctx, ns, unitID)
+	if err == nil && unitID == "b" {
+		u.damage(&got)
+	}
+
+	return got, err
+}
+
+// TestTriggerPoolCheckRefusesAWrongUnitRow checks that a lookup that returns
+// the unit of another namespace or another unit ID never reaches the pool read
+// or the write, for a trigger of each kind.
+func TestTriggerPoolCheckRefusesAWrongUnitRow(t *testing.T) {
+	t.Parallel()
+
+	inputs := map[string]trigger.SaveInput{
+		"follows":  followsInput("b", "a"),
+		"schedule": scheduleInput("b"),
+	}
+	for _, tc := range []struct {
+		name   string
+		damage func(*graph.Unit)
+	}{
+		{"namespace", func(u *graph.Unit) { u.Namespace = "other" }},
+		{"unit", func(u *graph.Unit) { u.ID = "c" }},
+	} {
+		for kind, in := range inputs {
+			t.Run(tc.name+" "+kind, func(t *testing.T) {
+				t.Parallel()
+
+				r := newManagerRig(t)
+				m, err := trigger.NewManager(trigger.ManagerConfig{
+					Pools: r.pools, Records: nil, Tokens: nil,
+					Store: r.store, Dispatcher: r.disp, Authorizer: r.authz, Savers: r.savers,
+					Units:  misroutedUnits{fakeUnits: r.units, damage: tc.damage},
+					Fences: r.fences, Limits: r.limits,
+					Now:    func() time.Time { return time.UnixMilli(1_800_000_000_000).UTC() },
+					NewID:  func() trigger.ID { return "trg-1" },
+				})
+				if err != nil {
+					t.Fatalf("NewManager = %v", err)
+				}
+
+				_, err = m.Create(t.Context(), person(ada), reqInfo(), in)
+				if !errors.Is(err, trigger.ErrInvalid) || len(r.pools.Reads) != 0 || r.store.callCount() != 0 {
+					t.Fatalf("Create = %v with %d pool reads and %d writes, want ErrInvalid and none",
+						err, len(r.pools.Reads), r.store.callCount())
+				}
+			})
+		}
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
@@ -125,5 +127,34 @@ func checkPoolAnswer(t *testing.T, body, code string) {
 	}](t, body)
 	if got.Code != code || got.Args["purpose"] != "jobs" || got.Args["feature"] != "run-triggers" {
 		t.Fatalf("answer = %s, want %s with purpose jobs and feature run-triggers", body, code)
+	}
+}
+
+// TestTriggerDenialWithPoolCauseWritesOneEntry checks the audit of a save
+// refusal that is a denial and also wraps runner.ErrPoolRequired. The handler
+// writes the one entry of the denial and never a second entry with the code of
+// the pool refusal, and the answer does not name the pool.
+func TestTriggerDenialWithPoolCauseWritesOneEntry(t *testing.T) {
+	t.Parallel()
+
+	store := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+	r := newRigGuarded(t, newAuthorizer(holdsAll()...), slog.New(slog.DiscardHandler), nil,
+		guardOptions{records: store, limiter: writingLimiter()})
+	r.savers.err = &trigger.DeniedError{
+		Action: trigger.SettingsAction, Object: identity.NamespaceObject("acme"), Cause: runner.ErrPoolRequired,
+	}
+	writes := r.storeWrites()
+
+	code, body, _ := do(t, r, http.MethodPost, basePath, `{"kind":"review-request-push"}`)
+	if r.storeWrites() != writes {
+		t.Fatalf("the refused save wrote %d triggers", r.storeWrites()-writes)
+	}
+	if (code != http.StatusForbidden && code != http.StatusNotFound) || strings.Contains(body, "pool") {
+		t.Fatalf("status = %d %s, want the denial and no word of the pool", code, body)
+	}
+
+	got := store.denied()
+	if len(got) != 1 || strings.HasPrefix(got[0].Reason, "runner.pool-required") {
+		t.Fatalf("denied entries = %+v, want the one entry of the denial", got)
 	}
 }
