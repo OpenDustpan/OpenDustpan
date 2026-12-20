@@ -370,7 +370,8 @@ type profilePurge struct {
 
 // purgeProfileRows deletes the rows of the deleted profile t in foreign-key
 // order: the reads that name it, its own reads, its open sessions, its
-// labels, its tags, its revisions, its data key and the profile row.
+// labels, its tags, its retractions, its revisions, its data key and the
+// profile row.
 func purgeProfileRows(ctx context.Context, q *db.Queries, t profilePurge) error {
 	id := string(t.id)
 
@@ -403,6 +404,13 @@ func purgeProfileRows(ctx context.Context, q *db.Queries, t profilePurge) error 
 	err = q.DeleteProfileTagsOfProfile(ctx, db.DeleteProfileTagsOfProfileParams{NamespaceID: t.nsID, ProfileID: id})
 	if err != nil {
 		return fmt.Errorf("delete tags of profile %s: %w", id, err)
+	}
+
+	err = q.DeleteProfileRetractionsOfProfile(ctx, db.DeleteProfileRetractionsOfProfileParams{
+		NamespaceID: t.nsID, ProfileID: id,
+	})
+	if err != nil {
+		return fmt.Errorf("delete retractions of profile %s: %w", id, err)
 	}
 
 	err = q.DeleteProfileRevisions(ctx, db.DeleteProfileRevisionsParams{NamespaceID: t.nsID, ProfileID: id})

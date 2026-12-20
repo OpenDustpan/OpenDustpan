@@ -47,7 +47,7 @@ func RevealValue(state []byte, marks SensitiveMarks, path string) (any, []string
 // of every resource instance, masked with marks. With no kept marks for the
 // version, every attribute value is a marker.
 func MaskedPaths(state []byte, marks SensitiveMarks) ([]string, error) {
-	doc, err := decodeBoundedState(state)
+	doc, err := decodeBoundedState(context.Background(), state)
 	if err != nil {
 		return nil, err
 	}

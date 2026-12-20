@@ -77,6 +77,18 @@ var operationLabels = map[string]apidesc.Label{
 		On(apidesc.KindNamespace).
 		WithBodies(apidesc.NoBody, apidesc.Typed[listLabelKeysResponse]("ListProfileLabelKeysResponse",
 			apidesc.Named[labelKeyEntry]("ProfileLabelKey"))),
+	apidesc.Pattern(http.MethodPost, rollbackPath): apidesc.Name("rollbackProfile", tagProfiles).
+		WithStatus(http.StatusCreated).
+		WithIfMatchRequired().
+		WithETag().
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.Typed[rollbackBody]("RollbackProfileRequest"), profileBody),
+	apidesc.Pattern(http.MethodPost, retractPath): apidesc.Name("retractProfileRevision", tagProfiles).
+		WithIfMatch().
+		WithETag().
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.Typed[retractBody]("RetractProfileRevisionRequest"),
+			apidesc.Typed[revisionEntry]("ProfileRevision", profileNames...)),
 	apidesc.Pattern(http.MethodPost, openPath): apidesc.Name("openProfile", tagProfiles).
 		WithStatus(http.StatusCreated).
 		On(apidesc.KindNamespace).

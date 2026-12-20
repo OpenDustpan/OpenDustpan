@@ -141,7 +141,7 @@ func storeOpenRevision(t *testing.T, fx openFixture, name, doc string, imports .
 
 	r := profile.Revision{
 		Profile: p.ID, Number: p.Latest + 1, Document: []byte(doc), SHA256: "", Author: "admin",
-		CreatedAt: openNow(), Reason: "", Reads: reads,
+		CreatedAt: openNow(), Reason: "", Reads: reads, Retracted: nil,
 	}
 
 	at := profile.Anchor{Namespace: fx.ns, ID: p.ID, Latest: p.Latest}

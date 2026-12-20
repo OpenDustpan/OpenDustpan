@@ -33,7 +33,7 @@ func instancesDoc(n int) string {
 func TestRollbackChangeCountsInstances(t *testing.T) {
 	t.Parallel()
 
-	got, err := rollbackChangeOf([]byte(instancesDoc(1)), "sv-next", []byte(instancesDoc(10)), "sv-cur")
+	got, err := rollbackChangeOf(t.Context(), []byte(instancesDoc(1)), "sv-next", []byte(instancesDoc(10)), "sv-cur")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestRollbackChangeNamesKeysOfForEach(t *testing.T) {
 	cur := `{"resources":[{"type":"t","name":"a","instances":[{"index_key":"x"},{}]},{"type":"t","name":"b"}]}`
 	next := `{"resources":[]}`
 
-	got, err := rollbackChangeOf([]byte(next), "sv-next", []byte(cur), "sv-cur")
+	got, err := rollbackChangeOf(t.Context(), []byte(next), "sv-next", []byte(cur), "sv-cur")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestRollbackChangeLimit(t *testing.T) {
 	atLimit := instancesDoc(MaxRollbackInstances)
 	above := instancesDoc(MaxRollbackInstances + 1)
 
-	got, err := rollbackChangeOf([]byte(instancesDoc(1)), "sv-next", []byte(atLimit), "sv-cur")
+	got, err := rollbackChangeOf(t.Context(), []byte(instancesDoc(1)), "sv-next", []byte(atLimit), "sv-cur")
 	if err != nil || got.Resources != 1 || len(got.Removed) != MaxRollbackInstances-1 {
 		t.Fatalf("at the limit: change with %d removed, err %v", len(got.Removed), err)
 	}
@@ -83,7 +83,7 @@ func TestRollbackChangeLimit(t *testing.T) {
 		"the restored state": {above, atLimit},
 		"the current state":  {atLimit, above},
 	} {
-		_, err = rollbackChangeOf([]byte(args[0]), "sv-next", []byte(args[1]), "sv-cur")
+		_, err = rollbackChangeOf(t.Context(), []byte(args[0]), "sv-next", []byte(args[1]), "sv-cur")
 		if !errors.Is(err, ErrTooManyResources) {
 			t.Fatalf("%s above the limit: err = %v, want ErrTooManyResources", name, err)
 		}
@@ -234,7 +234,7 @@ func checkRollbackRefusal(t *testing.T, doc string, want encryptionOutcome) {
 		"restored": {doc, plain},
 		"current":  {plain, doc},
 	} {
-		change, err := rollbackChangeOf([]byte(args[0]), "sv-next", []byte(args[1]), "sv-cur")
+		change, err := rollbackChangeOf(t.Context(), []byte(args[0]), "sv-next", []byte(args[1]), "sv-cur")
 
 		switch want {
 		case outcomeError:
@@ -265,7 +265,7 @@ func TestRollbackChangeNeverReadsALookAlikeAsEncrypted(t *testing.T) {
 	plain := `{"resources":[]}`
 
 	for name, args := range map[string][2]string{"restored": {spoof, plain}, "current": {plain, spoof}} {
-		got, err := rollbackChangeOf([]byte(args[0]), "sv-next", []byte(args[1]), "sv-cur")
+		got, err := rollbackChangeOf(t.Context(), []byte(args[0]), "sv-next", []byte(args[1]), "sv-cur")
 		if !errors.Is(err, ErrInvalidState) || got.Encrypted {
 			t.Fatalf("%s spoof: change %+v, err %v, want ErrInvalidState and no Encrypted", name, got, err)
 		}
@@ -288,7 +288,7 @@ func TestRollbackChangeReadsDeepState(t *testing.T) {
 
 	deep := deepResourceDoc(MaxStateDepth + 50)
 
-	got, err := rollbackChangeOf([]byte(deep), "sv-next", []byte(instancesDoc(2)), "sv-cur")
+	got, err := rollbackChangeOf(t.Context(), []byte(deep), "sv-next", []byte(instancesDoc(2)), "sv-cur")
 	if err != nil {
 		t.Fatalf("deep restored state: err = %v, want nil", err)
 	}
@@ -297,11 +297,11 @@ func TestRollbackChangeReadsDeepState(t *testing.T) {
 		t.Fatalf("resources = %d, want 1", got.Resources)
 	}
 
-	if _, err := rollbackChangeOf([]byte(instancesDoc(2)), "sv-next", []byte(deep), "sv-cur"); err != nil {
+	if _, err := rollbackChangeOf(t.Context(), []byte(instancesDoc(2)), "sv-next", []byte(deep), "sv-cur"); err != nil {
 		t.Fatalf("deep current state: err = %v, want nil", err)
 	}
 
-	if _, err := decodeBoundedState([]byte(deep)); !errors.Is(err, ErrStateBound) {
+	if _, err := decodeBoundedState(t.Context(), []byte(deep)); !errors.Is(err, ErrStateBound) {
 		t.Fatalf("masked decode: err = %v, want ErrStateBound", err)
 	}
 }
@@ -329,11 +329,13 @@ func TestMaskedReadersRefuseDeepState(t *testing.T) {
 		}
 	}
 
-	if _, err := ListStateResources(plain, deep, "", 10, ""); !errors.Is(err, ErrStateBound) {
+	query := StateListQuery{Cursor: "", Size: 10, Filter: ""}
+
+	if _, err := ListStateResources(t.Context(), plain, deep, query); !errors.Is(err, ErrStateBound) {
 		t.Fatalf("list previous: err = %v, want ErrStateBound", err)
 	}
 
-	if _, err := ListStateResources(deep, plain, "", 10, ""); !errors.Is(err, ErrStateBound) {
+	if _, err := ListStateResources(t.Context(), deep, plain, query); !errors.Is(err, ErrStateBound) {
 		t.Fatalf("list current: err = %v, want ErrStateBound", err)
 	}
 }

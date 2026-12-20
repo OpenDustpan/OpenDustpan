@@ -4960,6 +4960,31 @@ FROM profile_labels
 WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id)
 ORDER BY label_key;
 
+-- name: DeleteProfileRetractionsOfProfile :exec
+-- The final delete of the retractions of a profile.
+DELETE FROM profile_retractions
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id);
+
+-- name: GetProfileRetraction :one
+SELECT namespace_id, profile_id, number, replacement, reason, retracted_by, retracted_at_ms
+FROM profile_retractions
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id) AND number = sqlc.arg(number);
+
+-- name: InsertProfileRetraction :exec
+INSERT INTO profile_retractions (
+    namespace_id, profile_id, number, replacement, reason, retracted_by, retracted_at_ms
+) VALUES (
+    sqlc.arg(namespace_id), sqlc.arg(profile_id), sqlc.arg(number), sqlc.arg(replacement), sqlc.arg(reason),
+    sqlc.arg(retracted_by), sqlc.arg(retracted_at_ms)
+);
+
+-- name: ListProfileRetractions :many
+-- The retractions of a profile, in revision order.
+SELECT namespace_id, profile_id, number, replacement, reason, retracted_by, retracted_at_ms
+FROM profile_retractions
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id)
+ORDER BY number;
+
 -- name: MoveProfileLatest :execrows
 -- Moves the newest revision from base to next. It changes no row when the
 -- newest revision is another.

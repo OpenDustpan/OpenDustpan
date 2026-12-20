@@ -500,11 +500,96 @@ func (m *mem) LabelKeys(_ context.Context, ns namespace.Name) ([]profile.LabelKe
 	return out, nil
 }
 
+func (m *mem) Retract(ctx context.Context, r profile.Retract, f namespace.Fence, es []audit.Entry) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := r.Check(); err != nil {
+		return err
+	}
+
+	if r.Namespace != f.Namespace {
+		return fmt.Errorf("%w: the retract names another namespace than the fence", profile.ErrInvalid)
+	}
+
+	if err := m.begin(f, es); err != nil {
+		return err
+	}
+
+	p, err := m.live(r.Namespace, r.Profile)
+	if err != nil {
+		return err
+	}
+
+	if checkErr := checkMemRetract(p, r); checkErr != nil {
+		return checkErr
+	}
+
+	record := r.Record
+	retracted := p.revisions[r.Number-1]
+	retracted.Retracted = &record
+
+	written := profile.Written{Profile: p.Profile, Revision: &retracted, Tag: nil, Labels: nil}
+	if finishErr := m.finish(ctx, written); finishErr != nil {
+		return finishErr
+	}
+
+	p.revisions[r.Number-1] = retracted
+
+	for _, name := range r.Tags {
+		p.tags[name] = profile.Tag{Name: name, Revision: record.Replacement, UpdatedBy: record.By, UpdatedAt: record.At}
+	}
+
+	m.entries[f.Namespace] = append(m.entries[f.Namespace], es...)
+
+	return nil
+}
+
+// checkMemRetract checks the newest revision, the revision, the replacement
+// and the tags of a retract of p.
+func checkMemRetract(p *memProfile, r profile.Retract) error {
+	if p.Latest != r.Latest {
+		return profile.ErrConflict
+	}
+
+	if r.Number > len(p.revisions) || r.Record.Replacement > len(p.revisions) {
+		return profile.ErrNotFound
+	}
+
+	if p.revisions[r.Number-1].Retracted != nil {
+		return profile.ErrConflict
+	}
+
+	if p.revisions[r.Record.Replacement-1].Retracted != nil {
+		return profile.ErrInvalid
+	}
+
+	var tags []profile.TagName
+
+	for name, tag := range p.tags {
+		if tag.Revision == r.Number {
+			tags = append(tags, name)
+		}
+	}
+
+	slices.Sort(tags)
+
+	if !slices.Equal(tags, r.Tags) {
+		return profile.ErrConflict
+	}
+
+	return nil
+}
+
 // checkMemTagMove checks the revision, the current tag and the limit of a tag
 // move of p.
 func checkMemTagMove(p *memProfile, mv profile.TagMove) error {
 	if mv.To > len(p.revisions) {
 		return profile.ErrNotFound
+	}
+
+	if mv.To > 0 && p.revisions[mv.To-1].Retracted != nil {
+		return profile.ErrInvalid
 	}
 
 	if cur, ok := p.tags[mv.Name]; (ok && cur.Revision != mv.From) || (!ok && mv.From != 0) {

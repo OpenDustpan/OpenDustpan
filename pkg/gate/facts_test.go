@@ -1,11 +1,13 @@
 package gate_test
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/gate/cedargo"
 )
 
 func TestSchemaVersion(t *testing.T) {
@@ -197,5 +199,69 @@ func TestApproversEmpty(t *testing.T) {
 
 	if (gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: true, UserIDs: nil}).Empty() {
 		t.Fatal("unitOwners is an entry")
+	}
+}
+
+// TestPathSetTruncation checks the document that the engine receives.
+// The document marker alone does not say when the path facts were computed.
+func TestPathSetTruncation(t *testing.T) {
+	t.Parallel()
+
+	f := plannedFacts()
+	f.Change.Paths = nil
+	f.Document.Truncated = []string{"change.paths"}
+
+	computed := gate.PolicyID{Scope: unitScope(t), ID: "network"}
+	missing := gate.PolicyID{Scope: unitScope(t), ID: "missing"}
+	const trimmed = `context.document.truncated.contains("change.paths") && context.change.paths.isEmpty() && `
+
+	policies := gate.PolicySet{
+		Schema: gate.Schema{Version: f.Schema, PathSets: []gate.ID{"network"}},
+		Policies: []gate.Policy{
+			{
+				ID: computed, Version: 1, Kind: gate.PolicyGate, Point: gate.PointChangePlanned,
+				Condition: trimmed + `context.paths.available && context.paths.touches["network"] &&` +
+					` context.paths.only["network"]`,
+				Unless: "", Text: "",
+			},
+			{
+				ID: missing, Version: 1, Kind: gate.PolicyGate, Point: gate.PointChangePlanned,
+				Condition: trimmed + `!context.paths.available`, Unless: "", Text: "",
+			},
+		},
+	}
+	engine := cedargo.New()
+	req := gate.Request{
+		ID: "planned", Principal: "alice", Groups: nil, Action: f.Schema.Subject,
+		Resource: unitRef(t).Object, Facts: &f, Access: nil,
+	}
+
+	check := func(want gate.PolicyID) {
+		t.Helper()
+
+		answers, err := engine.Evaluate(t.Context(), policies, []gate.Request{req})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(answers) != 1 || len(answers[0].Diagnostics) != 0 ||
+			!slices.Equal(answers[0].Matched, []gate.PolicyID{want}) {
+			t.Fatalf("answers = %v, want only %v with no diagnostic", answers, want)
+		}
+	}
+
+	check(computed)
+
+	f.Paths = gate.PathFacts{Available: false, Touches: nil, Only: nil}
+	check(missing)
+
+	var doc gate.Facts
+	if err := json.Unmarshal(marshal(t, &f), &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	if doc.Paths.Available || doc.Paths.Touches == nil || doc.Paths.Only == nil ||
+		len(doc.Paths.Touches)+len(doc.Paths.Only) != 0 {
+		t.Fatal("unavailable path facts must have two empty records")
 	}
 }

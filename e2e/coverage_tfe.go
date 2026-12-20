@@ -194,7 +194,7 @@ func (coverageWorkspaces) StateVersionWorkspace(
 }
 
 func (coverageWorkspaces) ReadResources(
-	_ context.Context, _ workspace.StateVersionID, _ string, _ int, _ string,
+	_ context.Context, _ workspace.StateVersionID, _ workspace.StateListQuery,
 ) (workspace.StatePage, error) {
 	return workspace.StatePage{}, workspace.ErrStateVersionNotFound
 }

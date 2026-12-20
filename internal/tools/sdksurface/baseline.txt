@@ -1050,8 +1050,6 @@ pkg/stack: StateDetail is not reachable
 pkg/stack: StateDiff is not reachable
 pkg/stack: StateDiffChanged is not reachable
 pkg/stack: StateOutputs is not reachable
-pkg/stack: StatePage is not reachable
-pkg/stack: StateResource is not reachable
 pkg/stack: StateSelector is not reachable
 pkg/stack: SupersededSweepResult is not reachable
 pkg/stack: SweepAccess is not reachable

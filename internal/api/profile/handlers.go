@@ -64,6 +64,17 @@ type revisionEntry struct {
 	Reason    string       `json:"reason,omitempty"`
 	Document  *string      `json:"document,omitempty"`
 	Entries   []entryValue `json:"entries,omitempty"`
+	// Retracted is set for a retracted revision: nobody opens, imports,
+	// tags or rolls back to it.
+	Retracted *retractionEntry `json:"retracted,omitempty"`
+}
+
+// retractionEntry is the record of a retracted revision.
+type retractionEntry struct {
+	Replacement int    `json:"replacement"`
+	Reason      string `json:"reason"`
+	RetractedBy string `json:"retractedBy"`
+	RetractedAt string `json:"retractedAt"`
 }
 
 // jsonValue is a value of any JSON type. It has its own type so that the
@@ -93,10 +104,19 @@ func toProfile(p profile.Profile) profileEntry {
 }
 
 func toRevision(r profile.Revision) revisionEntry {
-	return revisionEntry{
+	out := revisionEntry{
 		Profile: string(r.Profile), Revision: r.Number, SHA256: r.SHA256, Author: r.Author,
-		CreatedAt: formatTime(r.CreatedAt), Reason: r.Reason, Document: nil, Entries: nil,
+		CreatedAt: formatTime(r.CreatedAt), Reason: r.Reason, Document: nil, Entries: nil, Retracted: nil,
 	}
+
+	if r.Retracted != nil {
+		out.Retracted = &retractionEntry{
+			Replacement: r.Retracted.Replacement, Reason: r.Retracted.Reason, RetractedBy: r.Retracted.By,
+			RetractedAt: formatTime(r.Retracted.At),
+		}
+	}
+
+	return out
 }
 
 func toEntries(entries []profile.Entry, secrets map[string]string) []entryValue {

@@ -1192,6 +1192,16 @@ type ProfileReference struct {
 	TargetID    string
 }
 
+type ProfileRetraction struct {
+	NamespaceID   string
+	ProfileID     string
+	Number        int64
+	Replacement   int64
+	Reason        string
+	RetractedBy   string
+	RetractedAtMs int64
+}
+
 type ProfileRevision struct {
 	NamespaceID    string
 	ProfileID      string

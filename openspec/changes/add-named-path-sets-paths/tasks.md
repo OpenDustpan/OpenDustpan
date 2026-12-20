@@ -8,6 +8,7 @@
 - [ ] 1.2 Failing validation tests in NEW pkg/gate/pathset_test.go for count, ID grammar, shadow rule and size caps, through NewPathSet (NEW). Check: `go test ./pkg/gate/ -run TestPathSetValidation -count=1`
 - [ ] 1.3 Failing authorization tests in pkg/gate/service_test.go with 403 and denial audit. Check: `go test ./pkg/gate/ -run TestPathSetAuthz -count=1`
 - [ ] 1.4 Failing truncation tests in pkg/gate/facts_test.go that mark path facts unavailable. Check: `go test ./pkg/gate/ -run TestPathSetTruncation -count=1`
+  - [ ] Test the producer with an incomplete path list and stale touches and only entries. No producer on main computes path facts from change.paths. The document.truncated marker records later size limits. TestPathSetTruncation checks Cedar with supplied facts only.
 - [ ] 1.5 Failing race tests in NEW pkg/gate/pathset_race_test.go for one ID at two scopes and save against scope delete. Check: `go test ./pkg/gate/ -run TestPathSetScopeRace -count=1`
 - [ ] 1.6 Failing encoding tests in pkg/gate/fuzz_test.go for hostile pattern text and traversal paths. Check: `go test ./pkg/gate/ -run TestPathSetHostileInput -count=1`
 

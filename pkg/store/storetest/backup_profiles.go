@@ -22,7 +22,14 @@ type ProfileSeeder interface {
 
 // profileTables returns the profile tables in backup.Tables.
 func profileTables() []string {
-	return []string{"profiles", "profile_revisions", "profile_references", "profile_tags", "profile_labels"}
+	return []string{
+		"profiles",
+		"profile_revisions",
+		"profile_references",
+		"profile_tags",
+		"profile_labels",
+		"profile_retractions",
+	}
 }
 
 // seededProfiles names what seedBackupProfiles wrote.
@@ -102,6 +109,18 @@ func seedBackupProfiles(t *testing.T, s BackupStore, acme namespace.Namespace) *
 		t.Fatalf("label profile %s: %v", seeded.kept, err)
 	}
 
+	// Revision 1 is retracted, so its tag moves to revision 2 and the round
+	// trip carries a retraction.
+	retraction := profile.Retract{
+		Namespace: acme.Name, Profile: keptID, Number: 1, Latest: 2, Tags: []profile.TagName{"stable"},
+		Record: profile.Retraction{Replacement: 2, Reason: "retracted", By: "alice", At: now()},
+	}
+
+	err = store.Retract(ctx, retraction, acme.Fence(), []audit.Entry{lifecycleEntry(acme.Name, "profile:manage")})
+	if err != nil {
+		t.Fatalf("retract revision 1 of %s: %v", seeded.kept, err)
+	}
+
 	// The third revision reads nothing, so the delete of the read profile is
 	// not in use.
 	at.Latest = 2
@@ -130,7 +149,7 @@ func backupRevision(id profile.ID, number int, reason string) profile.Revision {
 	return profile.Revision{
 		Profile: id, Number: number, Document: []byte(profileDocument), SHA256: fmt.Sprintf("%064x", number),
 		Author: "alice", CreatedAt: now().Add(time.Duration(number) * time.Second), Reason: reason,
-		Reads: nil,
+		Reads: nil, Retracted: nil,
 	}
 }
 
@@ -146,7 +165,7 @@ func checkProfileRowCounts(t *testing.T, s BackupStore, sum backup.Summary) {
 
 	want := map[string]int64{
 		"profiles": 2, "profile_revisions": 4, "profile_references": 1, "profile_tags": 1,
-		"profile_labels": 2,
+		"profile_labels": 2, "profile_retractions": 1,
 	}
 	for _, table := range profileTables() {
 		if got := sum.RowCounts[table]; got != want[table] {
@@ -222,13 +241,18 @@ func checkRestoredLabels(t *testing.T, store profile.Store, acme namespace.Names
 }
 
 // checkRestoredTag checks that the tag stable of the kept profile still names
-// revision 1 after a restore.
+// revision 2, and that revision 1 is still retracted, after a restore.
 func checkRestoredTag(t *testing.T, store profile.Store, acme namespace.Namespace, kept profile.ID) {
 	t.Helper()
 
 	tagged, err := store.Revision(t.Context(), acme.Name, kept, profile.At{Number: 0, Tag: "stable"})
-	if err != nil || tagged.Number != 1 {
-		t.Errorf("restored tag stable = revision %d, %v, want 1", tagged.Number, err)
+	if err != nil || tagged.Number != 2 {
+		t.Errorf("restored tag stable = revision %d, %v, want 2", tagged.Number, err)
+	}
+
+	first, err := store.Revision(t.Context(), acme.Name, kept, profile.At{Number: 1, Tag: ""})
+	if err != nil || first.Retracted == nil || first.Retracted.Replacement != 2 {
+		t.Errorf("restored revision 1 = %+v, %v, want it retracted for revision 2", first.Retracted, err)
 	}
 }
 

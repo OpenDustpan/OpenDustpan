@@ -80,7 +80,7 @@ type Lifecycle interface {
 	Expired(ctx context.Context, now time.Time, limit int) ([]Deleted, error)
 	// Purge is the final delete of the deleted profile at.ID whose recovery
 	// window ended at or before dueBy. In one transaction it deletes the
-	// revisions, the tags, the labels, every read of the profile and every read of
+	// revisions, the retractions, the tags, the labels, every read of the profile and every read of
 	// another revision that names it, its open sessions, its data key (the key of
 	// the scope of the namespace and the profile ID) and the profile row.
 	// The audit entries stay. ErrNotFound for a profile that is live,
@@ -116,6 +116,14 @@ type RevisionStore interface {
 	// never its own referrer. An unknown namespace or profile reads as an
 	// empty list.
 	Referrers(ctx context.Context, ns namespace.Name, id ID) ([]Referrer, error)
+	// Retract marks revision r.Number as retracted with r.Record, and moves
+	// each of its tags to r.Record.Replacement. ErrInvalid for a retract that
+	// Retract.Check refuses, that names another namespace than the fence, or
+	// whose replacement is retracted; ErrNotFound for an unknown profile,
+	// revision or replacement; ErrConflict when the newest revision is not
+	// r.Latest, when the revision is retracted, or when the tags of the
+	// revision are not r.Tags.
+	Retract(ctx context.Context, r Retract, fence namespace.Fence, e []audit.Entry) error
 }
 
 // TagStore reads and moves the revision tags of a live profile. Each write
@@ -125,7 +133,8 @@ type TagStore interface {
 	// holds latest. ErrNotFound for an unknown profile.
 	Tags(ctx context.Context, ns namespace.Name, id ID) ([]Tag, error)
 	// SetTag creates, moves or deletes one tag of a live profile, as m
-	// says. ErrInvalid for a move that TagMove.Check refuses, ErrConflict when
+	// says. ErrInvalid for a move that TagMove.Check refuses or to a
+	// retracted revision, ErrConflict when
 	// the tag does not name m.From (a From of 0: when the tag exists),
 	// ErrNotFound for an unknown profile or an unknown revision m.To, ErrLimit
 	// for a new tag above MaxTags.
@@ -151,7 +160,8 @@ type LabelStore interface {
 
 // Written is what a write of the store passes to the idempotency.Completion
 // of its context: the profile after the write and the revision that the
-// write made. SetTag passes the profile and the tag after the move, or a nil
+// write made. Retract passes the profile and the retracted revision. SetTag passes the profile and the tag after the
+// move, or a nil
 // Tag for a delete. SetLabels passes the profile and the labels after the
 // write. Restore and SetSettings pass the profile with a nil Revision. Delete
 // and Purge pass the zero value. A write that finds no Completion passes

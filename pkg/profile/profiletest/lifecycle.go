@@ -548,6 +548,7 @@ func testPurgeLeavesNothing(t *testing.T, s Store) {
 	sessionID := putSession(t, s, ns, target.ID)
 	setTag(t, s, ns, tagMove(ns.Name, target, "stable", 0, 1))
 	setLabels(t, s, ns, labelChange(ns.Name, target, nil, labels("env=prod")))
+	target = retractFirst(t, s, ns, target)
 
 	remove(t, s, ns, target)
 	beforeEntries := auditCount(t, s, ns.Name)
@@ -669,4 +670,22 @@ func testSettingsRefused(t *testing.T, s Store) {
 	if err != nil || !got.DeletionProtection || got.Latest != 1 {
 		t.Errorf("settings at the newest revision = %+v, %v, want protection on at revision 1", got, err)
 	}
+}
+
+// retractFirst saves a second revision of p and retracts revision 1, whose
+// tag stable moves to revision 2. It returns p after the save.
+func retractFirst(t *testing.T, s Store, ns namespace.Namespace, p profile.Profile) profile.Profile {
+	t.Helper()
+
+	p = save(t, s, ns, p, "second")
+
+	r := profile.Retract{
+		Namespace: ns.Name, Profile: p.ID, Number: 1, Latest: p.Latest, Tags: []profile.TagName{"stable"},
+		Record: profile.Retraction{Replacement: 2, Reason: "retracted", By: subject, At: epoch()},
+	}
+	if err := s.Profiles.Retract(t.Context(), r, ns.Fence(), entries(ns.Name, "profile:manage")); err != nil {
+		t.Fatalf("retract revision 1 of %s: %v", p.Name, err)
+	}
+
+	return p
 }

@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 )
 
 // oneProfileAuthz allows the subject "admin" every action, and the subject
@@ -339,6 +340,95 @@ func TestLabelRoutesCheckTheProfileObject(t *testing.T) {
 			for _, r := range []request{
 				get("oneprofile", base+"/dev/labels"),
 				send("oneprofile", http.MethodPatch, base+"/dev/labels?reason=owner", team),
+			} {
+				wantCode(t, r.method+" "+r.target, f.do(t, r), http.StatusForbidden)
+			}
+		})
+	}
+}
+
+// allOnOneProfileAuthz gives "oneprofile" every action on one profile object
+// only, as a grant of the owner role on that profile does.
+type allOnOneProfileAuthz struct{ allowed *string }
+
+func (a allOnOneProfileAuthz) Authorize(
+	_ context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if p.Subject == "admin" || p.Subject == "oneprofile" && obj.String() == *a.allowed {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %s may not %s on %q", identity.ErrDenied, p.Subject, action, obj.String())
+}
+
+func (allOnOneProfileAuthz) ListObjects(
+	_ context.Context,
+	p identity.Principal,
+	_ identity.Action,
+) (identity.Scope, error) {
+	return identity.AdminScope(p), nil
+}
+
+// allowEachAction allows each action on each object: a route check that lets
+// each request through to the service.
+type allowEachAction struct{}
+
+func (allowEachAction) Authorize(context.Context, identity.Principal, identity.Action, identity.Object) error {
+	return nil
+}
+
+func (allowEachAction) ListObjects(_ context.Context, p identity.Principal, _ identity.Action) (identity.Scope, error) {
+	return identity.AdminScope(p), nil
+}
+
+// TestRollbackAndRetractCheckTheProfileObject proves that a rollback and a
+// retract check their action on profile/<namespace>/<prf-ID>, at the route
+// and again in the service. In the mode "service only", the route check
+// allows by the action only, so the service alone refuses a profile with no
+// grant.
+func TestRollbackAndRetractCheckTheProfileObject(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"route and service", "service only"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
+			allowed := ""
+
+			parts := newFixtureParts(t)
+			parts.authz = allOnOneProfileAuthz{allowed: &allowed}
+			parts.denied = map[identity.Action]bool{}
+
+			f := buildFixtureOn(t, parts, noMiddleware,
+				func(cfg *apiprofile.Config, _ *sqlite.Store, _ *namespace.Service) {
+					if mode == "service only" {
+						cfg.Authorizer = allowEachAction{}
+					}
+				})
+
+			app := appWithThree(t, f, "payments/aws")
+			dev := f.create(t, "dev", minimalDoc)
+
+			aws, err := f.store.Profiles().Get(t.Context(), "acme", profile.RefByName("payments/aws"))
+			if err != nil {
+				t.Fatalf("get payments/aws: %v", err)
+			}
+
+			allowed = "profile/acme/" + string(aws.ID)
+
+			rolled := f.do(t, send("oneprofile", http.MethodPost, app.path+"/rollback",
+				`{"revision":1,"reason":"back"}`).withHeader("If-Match", app.etag))
+			wantCode(t, "roll back the profile", rolled, http.StatusCreated)
+
+			wantCode(t, "retract a revision of the profile", f.do(t, send("oneprofile", http.MethodPost,
+				app.path+"/revisions/2/retract", `{"replacement":1,"reason":"a secret in a plain value"}`).
+				withHeader("If-Match", rolled.header.Get("ETag"))), http.StatusOK)
+
+			for _, r := range []request{
+				send("oneprofile", http.MethodPost, base+"/dev/rollback", `{"revision":1,"reason":"back"}`).
+					withHeader("If-Match", dev.ETag),
+				send("oneprofile", http.MethodPost, base+"/dev/revisions/1/retract",
+					`{"replacement":0,"reason":"r"}`).withHeader("If-Match", dev.ETag),
 			} {
 				wantCode(t, r.method+" "+r.target, f.do(t, r), http.StatusForbidden)
 			}
