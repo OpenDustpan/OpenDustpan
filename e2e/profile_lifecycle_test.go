@@ -54,7 +54,7 @@ func profileRestoreFlow(t *testing.T, env *e2e.Env, id, tool string) {
 	profileStep(t, env, profileRequest("restore the profile ("+tool+")",
 		http.MethodPost, one+"/restore", http.StatusOK).checking(profileMasked(`"name":"e2e-`+tool+`"`)))
 	profileStep(t, env, profileRequest("read the restored profile", http.MethodGet, one, http.StatusOK).
-		checking(profileMasked(`"revision":3`)))
+		checking(profileMasked(`"revision":4`)))
 	profileStep(t, env, profileRequest("open the restored profile",
 		http.MethodPost, one+"/open", http.StatusCreated).withBody(`{"consumer":"api"}`).
 		checking(profileMasked(`"expiresAt"`)))
