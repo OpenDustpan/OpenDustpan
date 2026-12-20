@@ -131,6 +131,17 @@ func layerCases() []layerCase {
 			"added mount at a path that is not clean",
 			addMount(workloadIdx, layerMount(layerAdded, "/aws/../work", true)), true, true,
 		},
+		{
+			"added mount at a path with a trailing slash", addMount(workloadIdx, layerMount(layerAdded, "/aws/", true)),
+			true, true,
+		},
+		{
+			"added mount at a path with two slashes", addMount(workloadIdx, layerMount(layerAdded, "//aws", true)),
+			true, true,
+		},
+		{"added mount at a dot path", addMount(workloadIdx, layerMount(layerAdded, "/aws/.", true)), true, true},
+		{"added mount at a relative path", addMount(workloadIdx, layerMount(layerAdded, "aws", true)), true, true},
+		{"added mount at an empty path", addMount(workloadIdx, layerMount(layerAdded, "", true)), true, true},
 		// It takes the name of a designed environment variable.
 		{"designed env var two times", addEnv(PodEnv{Name: "HOME", Value: "/tmp"}), true, true},
 		{
@@ -141,7 +152,17 @@ func layerCases() []layerCase {
 		// It takes the name of a designed container or volume.
 		{"added container with a designed name in another list", func(p *PodTemplate) {
 			p.InitContainers = append(p.InitContainers, layerContainer(ContainerWorkload, 10002, nil))
-		}, true, false},
+		}, true, true},
+		{"added ephemeral container with a designed name", func(p *PodTemplate) {
+			p.EphemeralContainers = append(p.EphemeralContainers, layerContainer(ContainerHelper, 10001, nil))
+		}, false, true},
+		{"designed container moved to the init containers", func(p *PodTemplate) {
+			p.InitContainers = append(p.InitContainers, p.Containers[workloadIdx])
+			p.Containers = p.Containers[:workloadIdx]
+		}, true, true},
+		{"added container with a designed name two times", func(p *PodTemplate) {
+			p.Containers = append(p.Containers, layerContainer(ContainerWorkload, 10002, nil))
+		}, false, true},
 		{"added volume with a designed name", func(p *PodTemplate) {
 			p.Volumes = append(p.Volumes, layerVolume(VolumeSecrets, VolumeEmptyDir, "", 0))
 		}, true, false},

@@ -666,14 +666,23 @@ func (d *design) checkAddedEnv(name, env string) error {
 //     path is not clean, or whose path overlaps a mount path of want,
 //   - an environment variable in a container with a designed name whose name
 //     is the name of an environment variable of want, more times than want
-//     has it in that container, or whose name is not valid.
+//     has it in that container, or whose name is not valid,
+//   - a container with a designed name in another list of containers than in
+//     want, or there a second time.
 func checkAddedReach(want, admitted *PodTemplate) error {
 	r := newReach(want, admitted)
+	seen := map[string]bool{}
 
-	all := slices.Concat(admitted.InitContainers, admitted.Containers, admitted.EphemeralContainers)
-	for i := range all {
-		if err := r.check(&all[i]); err != nil {
-			return err
+	lists := [][]PodContainer{admitted.InitContainers, admitted.Containers, admitted.EphemeralContainers}
+	for list, cs := range lists {
+		for i := range cs {
+			if err := r.checkName(list, cs[i].Name, seen); err != nil {
+				return err
+			}
+
+			if err := r.check(&cs[i]); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -689,8 +698,11 @@ type reach struct {
 	wantVolumes map[string]bool
 	podVolumes  map[string]bool
 	wantNames   map[string]bool
-	wantEnv     map[string]bool
-	wantPaths   []string
+	// wantList holds the list of each designed container: 0 for the init
+	// containers, 1 for the containers.
+	wantList  map[string]int
+	wantEnv   map[string]bool
+	wantPaths []string
 	// mounts and envs count the designed mounts by container and volume, and
 	// the designed environment variables by container and name. check
 	// decreases them.
@@ -701,7 +713,8 @@ type reach struct {
 func newReach(want, admitted *PodTemplate) reach {
 	r := reach{
 		wantVolumes: map[string]bool{}, podVolumes: map[string]bool{}, wantNames: map[string]bool{},
-		wantEnv: map[string]bool{}, wantPaths: nil, mounts: map[reachKey]int{}, envs: map[reachKey]int{},
+		wantList: map[string]int{},
+		wantEnv:  map[string]bool{}, wantPaths: nil, mounts: map[reachKey]int{}, envs: map[reachKey]int{},
 	}
 
 	for i := range want.Volumes {
@@ -710,6 +723,14 @@ func newReach(want, admitted *PodTemplate) reach {
 
 	for i := range admitted.Volumes {
 		r.podVolumes[admitted.Volumes[i].Name] = true
+	}
+
+	for i := range want.InitContainers {
+		r.wantList[want.InitContainers[i].Name] = 0
+	}
+
+	for i := range want.Containers {
+		r.wantList[want.Containers[i].Name] = 1
 	}
 
 	all := slices.Concat(want.InitContainers, want.Containers)
@@ -729,6 +750,25 @@ func newReach(want, admitted *PodTemplate) reach {
 	}
 
 	return r
+}
+
+// checkName refuses a container with a designed name that is in another
+// list of containers than in want, or that is there a second time. The
+// counts of check then belong to the designed container only.
+func (r *reach) checkName(list int, name string, seen map[string]bool) error {
+	want, ok := r.wantList[name]
+
+	switch {
+	case !ok:
+		return nil
+	case want != list || seen[name]:
+		return refuse(RefusedVolume,
+			"the admitted pod has an added container with the name %q of a designed container", name)
+	}
+
+	seen[name] = true
+
+	return nil
 }
 
 // check checks the mounts and the environment variables of one admitted

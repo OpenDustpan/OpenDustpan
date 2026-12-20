@@ -126,7 +126,8 @@ tells the coordinator what to do with these parts:
 | A read-only mount in `copy`, `helper` or `workload` of a volume that the cluster added, outside each mount path of the pod template | Ignored | Refused: `volume` |
 | An environment variable in `copy`, `helper` or `workload` with a name that the pod template does not use | Ignored | Refused: `admitted-mismatch` |
 | A mount of a volume of the table above, in any container | Refused: `volume` | Refused: `volume`, or `private-volume` when the workload mounts `private` or `token` |
-| A mount in `copy`, `helper` or `workload` with write access, of a volume that is not in the pod, or whose path is a mount path of the pod template, is inside one, or holds one (for example `/` or `/dustpan`) | Refused: `volume` | Refused: `volume` |
+| A mount in `copy`, `helper` or `workload` with write access, or of a volume that is not in the pod | Refused: `volume` | Refused: `volume` |
+| A mount in `copy`, `helper` or `workload` on a mount path of the pod template, inside one, or above one (for example `/` or `/dustpan`) | Refused: `volume` | Refused: `volume` |
 | An environment variable in `copy`, `helper` or `workload` with the name of an environment variable of the pod template, or with a name that is not valid | Refused: `volume` | Refused: `field` for a second variable with the same name in a container or a name that is not valid, else `admitted-mismatch` |
 | A container with the name `copy`, `helper` or `workload` | Refused: `volume` | Refused: `volume` in the same list of containers, `admitted-mismatch` in another list |
 | A volume with the name of a volume of the table above | Refused: `volume` | Refused: `volume` |
@@ -143,6 +144,12 @@ reach. The credentials that OpenDustpan gives a step still go only through
 the helper. To keep the cloud identity of the cluster out of the workload,
 set `podCheck` to `strict`, or exclude the namespace of the Jobs from the
 webhook.
+
+A read-only mount does not block a connection to a Unix socket. With
+`designed`, an added `hostPath` volume that holds a socket of the node, for
+example the socket of the container runtime, gives the workload that
+socket. Do not let a webhook mount a socket of the node into the pods of the
+runner, or set `podCheck` to `strict`.
 
 The coordinator counts the workload as ended only when each container of
 the pod terminated, also a container that the cluster added. A sidecar that
@@ -191,7 +198,7 @@ and the code. After 3 refusals, the phase fails.
 | `secrets-volume` | The `secrets`, `handoff` or `private` volume is not in memory, or has no size limit. | Set `medium: Memory` and a size limit on the volume. |
 | `workspace-reuse` | The `checkout` volume is not a new `emptyDir` on disk, or it holds a file before the first step. | Use an `emptyDir` with no medium for the checkout. |
 | `field` | The template sets a field that the checks do not know, for example a lifecycle hook, a probe or `hostUsers`. | Delete the field from the pod template. |
-| `admitted-mismatch` | An admission controller changed the pod: the service account, an image, a user, a mount, an environment variable or a size limit. Or the pool sets `podCheck` to `strict`, and the cluster added an environment variable, or a container with the name of a container of the pod in another list of containers. | Exclude the namespace of the Jobs from the mutating webhook, or change the webhook so that it does not change these fields. |
+| `admitted-mismatch` | An admission controller changed the pod: the service account, an image, a user, a mount, an environment variable or a size limit. Or the pool sets `podCheck` to `strict`, and the cluster added an environment variable. Or, with `strict`, the cluster added a container with the name of a container of the pod in another list. | Exclude the namespace of the Jobs from the mutating webhook, or change the webhook so that it does not change these fields. |
 | `preview-identity` | A preview of an untrusted ref names no service account, or a service account that is not allowed for untrusted previews. | Name a service account in the list of accounts for untrusted previews of the coordinator. The default service account of the pool is never used. |
 
 The supervisor checks that the `secrets` volume is in memory before it asks
