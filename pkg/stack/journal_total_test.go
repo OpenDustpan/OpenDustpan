@@ -162,14 +162,8 @@ func TestJournalAppendCountsARetryOnce(t *testing.T) {
 		t.Fatalf("retry of stored batch %d near the bound: %v", seq-1, retryErr)
 	}
 
-	if newErr := w.Append(
-		t.Context(),
-		journalBatchFor(totalBatch(seq)),
-		fence(),
-	); !errors.Is(
-		newErr,
-		stack.ErrTooLarge,
-	) {
+	newErr := w.Append(t.Context(), journalBatchFor(totalBatch(seq)), fence())
+	if !errors.Is(newErr, stack.ErrTooLarge) {
 		t.Fatalf("new batch %d past the bound = %v, want ErrTooLarge", seq, newErr)
 	}
 }
