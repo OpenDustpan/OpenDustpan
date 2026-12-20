@@ -24,6 +24,10 @@ const (
 	methodDelete = "DELETE"
 )
 
+// namespaceManageAccess is the action that manages the grants on a namespace,
+// on a profile and on a profile folder.
+const namespaceManageAccess = "namespace:manage-access"
+
 // ReducingRoutes returns the list of the routes that only reduce access, a
 // new slice each call. It is the only list: the maintenance gate, the
 // journal kinds and the route tests read it. The gate lets these routes pass
@@ -32,7 +36,26 @@ const (
 // change of a sign-in provider that only disables it depends on the body, so
 // only the delete of a provider is on the list.
 func ReducingRoutes() []ReducingRoute {
-	return append(runnerReducingRoutes(), serverReducingRoutes()...)
+	return append(append(runnerReducingRoutes(), serverReducingRoutes()...), profileGrantReducingRoutes()...)
+}
+
+// profileGrantReducingRoutes returns the revokes of a grant on one profile
+// and on one profile folder. Both take namespace:manage-access: a profile
+// has no manage-access action of its own.
+func profileGrantReducingRoutes() []ReducingRoute {
+	patterns := []string{
+		"/api/server/namespaces/{namespace}/profiles/{profile}/grants/{id}",
+		"/api/server/namespaces/{namespace}/profile-folders/{folder}/grants/{id}",
+	}
+
+	out := make([]ReducingRoute, 0, len(patterns))
+	for _, pattern := range patterns {
+		out = append(out, ReducingRoute{
+			Method: methodDelete, Pattern: pattern, Actions: []string{namespaceManageAccess}, Kind: RevokedGrant,
+		})
+	}
+
+	return out
 }
 
 // runnerReducingRoutes returns the entries of the runner management API.
@@ -78,14 +101,14 @@ func serverReducingRoutes() []ReducingRoute {
 			Method:  methodDelete,
 			Pattern: "/api/server/grants/{id}",
 			Actions: []string{
-				"server:manage-access", "namespace:manage-access", "collection:manage-access", "unit:manage-access",
+				"server:manage-access", namespaceManageAccess, "collection:manage-access", "unit:manage-access",
 			},
 			Kind: RevokedGrant,
 		},
 		{
 			Method:  methodDelete,
 			Pattern: "/api/server/namespaces/{namespace}/grants/{id}",
-			Actions: []string{"namespace:manage-access"},
+			Actions: []string{namespaceManageAccess},
 			Kind:    RevokedGrant,
 		},
 		{

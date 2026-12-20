@@ -34,6 +34,9 @@ type placedRecorder struct {
 
 	mu      sync.Mutex
 	creates int
+	// last is the stack and the placement of the last placed create.
+	last     stack.Stack
+	lastPlan stack.Placement
 }
 
 func (r *placedRecorder) CreateStack(context.Context, stack.Stack, namespace.Fence) error {
@@ -45,11 +48,17 @@ func (r *placedRecorder) CreateStack(context.Context, stack.Stack, namespace.Fen
 	return nil
 }
 
-func (r *placedRecorder) CreateStackPlaced(context.Context, stack.Stack, stack.Placement, namespace.Fence) error {
+func (r *placedRecorder) CreateStackPlaced(
+	_ context.Context,
+	st stack.Stack,
+	p stack.Placement,
+	_ namespace.Fence,
+) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	r.creates++
+	r.last, r.lastPlan = st, p
 
 	return nil
 }
@@ -189,7 +198,12 @@ func recordingPlacedService(t *testing.T) (*stack.Service, *placedRecorder, stac
 		t.Fatalf("namespace service: %v", err)
 	}
 
-	rec := &placedRecorder{Store: inner, mu: sync.Mutex{}, creates: 0}
+	var (
+		noStack     stack.Stack
+		noPlacement stack.Placement
+	)
+
+	rec := &placedRecorder{Store: inner, mu: sync.Mutex{}, creates: 0, last: noStack, lastPlan: noPlacement}
 
 	svc, err := stack.NewService(stack.Config{
 		Store: rec, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil,
@@ -268,5 +282,38 @@ func TestCreatePlacedNeedsAPlacedStore(t *testing.T) {
 
 	if _, err = svc.Get(t.Context(), ref); !errors.Is(err, stack.ErrNotFound) {
 		t.Fatalf("Get after the refusal = %v, want ErrNotFound", err)
+	}
+}
+
+// TestCreatePlacedEntryNamesTheStackID proves that the service gives the
+// store a create entry that names the stable ID of the new stack and the time
+// of the create, so the entry still names the stack after a rename. The test
+// fails when the service stops setting the ID.
+func TestCreatePlacedEntryNamesTheStackID(t *testing.T) {
+	t.Parallel()
+
+	svc, rec, ref := recordingPlacedService(t)
+
+	var entry audit.Entry
+
+	entry.ObjectID = "stk-from-the-caller"
+
+	p := stack.Placement{
+		Collection: collection.Ref{Namespace: "acme", Name: "payments"}, CollectionID: "col-1", Entry: entry,
+	}
+
+	if _, err := svc.CreatePlaced(t.Context(), ref, nil, p); err != nil {
+		t.Fatalf("CreatePlaced = %v", err)
+	}
+
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+
+	if rec.last.ID == "" || rec.lastPlan.Entry.ObjectID != rec.last.ID.String() {
+		t.Fatalf("create entry object ID = %q, want the stack ID %q", rec.lastPlan.Entry.ObjectID, rec.last.ID)
+	}
+
+	if !rec.lastPlan.Entry.At.Equal(rec.last.CreatedAt) {
+		t.Fatalf("create entry time = %v, want the create time %v", rec.lastPlan.Entry.At, rec.last.CreatedAt)
 	}
 }

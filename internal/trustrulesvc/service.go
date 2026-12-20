@@ -119,7 +119,7 @@ type Reach interface {
 // and Authorizer are required. Bundles is the store of the trust bundles of
 // each namespace; nil means the server keeps no bundle, and each bundle
 // write is refused. Sessions gives the session policy of the installation:
-// nil means the default window of session.DefaultTokenFreshness.
+// nil means the default window of session.DefaultFreshAuth.
 type Config struct {
 	Store      trustrule.Store
 	Bundles    trustrule.BundleStore
@@ -730,7 +730,7 @@ func (s *Service) checkFresh(ctx context.Context, _ string) error {
 		return ErrFreshRequired
 	}
 
-	window := session.DefaultTokenFreshness
+	window := session.DefaultFreshAuth
 
 	if s.sessions != nil {
 		policy, err := s.sessions.Policy(ctx)
@@ -738,7 +738,7 @@ func (s *Service) checkFresh(ctx context.Context, _ string) error {
 			return err
 		}
 
-		window = policy.TokenFreshness
+		window = policy.FreshAuth
 	}
 
 	// A sign-in after now has a negative age and is refused like an old one.

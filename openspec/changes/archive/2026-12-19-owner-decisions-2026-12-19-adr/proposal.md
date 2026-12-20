@@ -6,7 +6,7 @@ The project owner decided four groups of open questions on 19 December 2026. No 
 
 ## What Changes
 
-- ADR 426: a destroy approval accepts a machine only when the approval requirement names it. It changes ADR 385 decision 2 (question 6 of RFC 134).
+- ADR 431: a destroy approval accepts a machine only when the approval requirement names it. It changes ADR 385 decision 2 (question 6 of RFC 134).
 - ADR 428: a unit job token and a discovery job token may make the two read-only start-up organization reads of OpenTofu, for the organization of the job only. The right is a stored grant that the API, the console and the docs show. It changes ADR 401 decision 3 and ADR 100 decision 20.
 - ADR 429: milestone 9 keeps its goal (run-all on runners) with one environment per operation, and gets a new exit test. It changes ADR 304 decision 3 and extends ADR 416 decision 4 (question 1 of RFC 145).
 - ADR 430: the sandbox of a claim with proxy rules has no network. A mounted Unix socket (gVisor) or a vsock port (Firecracker) carries the proxy traffic. Firecracker boots an upstream longterm kernel that CI builds. Two runner-only packages in `pkg/` carry no stability promise. It changes ADR 330 decision 2, ADR 137 decisions 4 and 6, and ADR 272 decision 4.

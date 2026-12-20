@@ -4,7 +4,7 @@ Status: accepted · 2026-11-15. Decided by the project owner (owner, 2026-11-15)
 
 Changed by:
 
-- ADR 426 changes decision 2: an access token approves a `destroy` only when the approval requirement names its principal by stable ID.
+- ADR 431 changes decision 2: an access token approves a `destroy` only when the approval requirement names its principal by stable ID.
 
 Changes:
 
