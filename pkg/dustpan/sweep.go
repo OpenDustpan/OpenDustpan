@@ -73,12 +73,13 @@ func newDeletedSweeper(
 }
 
 // registerBlobPurgeMetrics adds the blob purge gauges to registry. The gauges
-// read the store at scrape time. Without a store that counts the blob purge
-// records, nothing is added.
-func registerBlobPurgeMetrics(registry *metrics.Registry, cfg *settings) {
+// read the store at scrape time. An inventory reader that does not count the
+// blob purge records gets ErrMissingOption: the server does not start without
+// the gauges.
+func registerBlobPurgeMetrics(registry *metrics.Registry, cfg *settings) error {
 	counter, ok := cfg.inventoryReader.(inventory.BlobPurgeCounter)
 	if !ok {
-		return
+		return fmt.Errorf("inventory reader counts no blob purge records: %w", ErrMissingOption)
 	}
 
 	metrics.RegisterBlobPurgeBacklog(registry, func(ctx context.Context) (int64, time.Time, error) {
@@ -86,6 +87,8 @@ func registerBlobPurgeMetrics(registry *metrics.Registry, cfg *settings) {
 
 		return backlog.Pending, backlog.OldestPurgedAt, err
 	}, cfg.now)
+
+	return nil
 }
 
 // Sweep runs one retention sweep with the audit entry e and counts its
