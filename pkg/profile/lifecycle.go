@@ -76,6 +76,19 @@ type DeletedCursor struct {
 	ID   ID
 }
 
+// ExpiredCursor is the position after the last deleted profile of a page of
+// Expired: the end of its recovery window, its namespace and its ID.
+type ExpiredCursor struct {
+	PurgeAfter time.Time
+	Namespace  namespace.Name
+	ID         ID
+}
+
+// ExpiredCursorOf returns the cursor after d.
+func ExpiredCursorOf(d *Deleted) *ExpiredCursor {
+	return &ExpiredCursor{PurgeAfter: d.PurgeAfter, Namespace: d.Namespace, ID: d.ID}
+}
+
 // DeletedPage is one page of deleted profiles. Next is nil on the last page.
 type DeletedPage struct {
 	Next     *DeletedCursor

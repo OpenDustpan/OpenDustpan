@@ -46,6 +46,7 @@ const pkg/access.RoleHousekeepingHistoryRetention untyped string = "housekeeping
 const pkg/access.RoleHousekeepingIssuerRotation untyped string = "housekeeping-issuer-rotation"
 const pkg/access.RoleHousekeepingJobReconcile untyped string = "housekeeping-job-reconcile"
 const pkg/access.RoleHousekeepingNameLockPrune untyped string = "housekeeping-name-lock-prune"
+const pkg/access.RoleHousekeepingProfilePurge untyped string = "housekeeping-profile-purge"
 const pkg/access.RoleHousekeepingSavedViewCleanup untyped string = "housekeeping-saved-view-cleanup"
 const pkg/access.RoleHousekeepingTempAdminExpiry untyped string = "housekeeping-temp-admin-expiry"
 const pkg/access.RoleHousekeepingTokenSweep untyped string = "housekeeping-token-sweep"
@@ -873,6 +874,7 @@ const pkg/identity.ActionNamespaceUseGitHostConnection pkg/identity.Action = "na
 const pkg/identity.ActionPrincipalManageTokens pkg/identity.Action = "principal:manage-tokens"
 const pkg/identity.ActionProfileManage pkg/identity.Action = "profile:manage"
 const pkg/identity.ActionProfileOpen pkg/identity.Action = "profile:open"
+const pkg/identity.ActionProfilePurge pkg/identity.Action = "profile:purge"
 const pkg/identity.ActionProfileRead pkg/identity.Action = "profile:read"
 const pkg/identity.ActionProfileWrite pkg/identity.Action = "profile:write"
 const pkg/identity.ActionRegistryManage pkg/identity.Action = "registry:manage"
@@ -1586,7 +1588,9 @@ const pkg/notify.MembershipMassRemoval pkg/notify.Type = "membership.mass-remova
 const pkg/notify.NoURLRefPrefix untyped string = "itm-nourl-"
 const pkg/notify.OnCallHandoff pkg/notify.Type = "on-call.handoff"
 const pkg/notify.OnCallSyncFailed pkg/notify.Type = "on-call.sync-failed"
+const pkg/notify.ProfileDeleted pkg/notify.Type = "profile.deleted"
 const pkg/notify.ProfileLabelChanged pkg/notify.Type = "profile.label-changed"
+const pkg/notify.ProfileRestored pkg/notify.Type = "profile.restored"
 const pkg/notify.ProfileRevisionRetracted pkg/notify.Type = "profile.revision-retracted"
 const pkg/notify.ProfileTagChanged pkg/notify.Type = "profile.tag-changed"
 const pkg/notify.ReasonCreatorAccess untyped string = "the creator lost access"
@@ -1859,6 +1863,7 @@ const pkg/profile.KeyBits untyped int = 2048
 const pkg/profile.KeyDeleted pkg/profile.KeyState = "deleted"
 const pkg/profile.KeyNext pkg/profile.KeyState = "next"
 const pkg/profile.KeyRetired pkg/profile.KeyState = "retired"
+const pkg/profile.KindRetentionExpiry pkg/durable.Kind = "profile.retention-expiry"
 const pkg/profile.MaxActiveSigning time.Duration = 15552000000000000
 const pkg/profile.MaxAudienceBytes untyped int = 255
 const pkg/profile.MaxDepth untyped int = 32
@@ -1876,6 +1881,7 @@ const pkg/profile.MaxProviderBlocks untyped int = 64
 const pkg/profile.MaxProxyExports untyped int = 64
 const pkg/profile.MaxPublishedKeys untyped int = 4
 const pkg/profile.MaxPurgePage untyped int = 100
+const pkg/profile.MaxPurgeScan untyped int = 10000
 const pkg/profile.MaxResultBytes untyped int = 4194304
 const pkg/profile.MaxRetiredKeys untyped int = 2
 const pkg/profile.MaxRotatorBlocks untyped int = 16
@@ -1900,6 +1906,9 @@ const pkg/profile.ProxyCA pkg/profile.ProxyType = "ca"
 const pkg/profile.ProxyClientCertificate pkg/profile.ProxyType = "client-certificate"
 const pkg/profile.ProxyHeader pkg/profile.ProxyType = "header"
 const pkg/profile.ProxyQuery pkg/profile.ProxyType = "query"
+const pkg/profile.RetentionExpiryInterval time.Duration = 3600000000000
+const pkg/profile.RetentionExpiryName untyped string = "profile.retention-expiry"
+const pkg/profile.RetentionExpiryVersion untyped int = 1
 const pkg/profile.RetiredKeyKeep time.Duration = 604800000000000
 const pkg/profile.RotateEmergency pkg/profile.RotationKind = "emergency"
 const pkg/profile.RotateNormal pkg/profile.RotationKind = "normal"
@@ -3124,6 +3133,7 @@ func (*pkg/profile.Service).Locate(ctx context.Context, a *pkg/profile.Actor, t 
 func (*pkg/profile.Service).MayOpen(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (bool, error)
 func (*pkg/profile.Service).Object(ctx context.Context, ns pkg/namespace.Name, ref pkg/profile.Ref) (pkg/identity.Object, error)
 func (*pkg/profile.Service).Open(ctx context.Context, a *pkg/profile.Actor, in pkg/profile.OpenInput) (pkg/profile.Opened, error)
+func (*pkg/profile.Service).Purge(ctx context.Context, by *pkg/profile.Actor) ([]pkg/profile.Deleted, error)
 func (*pkg/profile.Service).Read(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, o pkg/profile.ReadOptions) (pkg/profile.View, error)
 func (*pkg/profile.Service).ReadSession(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, id string, paths []string) (pkg/profile.SessionData, error)
 func (*pkg/profile.Service).Restore(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, id pkg/profile.ID, reason string) (pkg/profile.Profile, error)
@@ -5202,6 +5212,7 @@ func pkg/profile.ClaimsSupported() []string
 func pkg/profile.DefaultIssuerSettings(ns pkg/namespace.Name) pkg/profile.IssuerSettings
 func pkg/profile.DefaultSubjectTemplate() []string
 func pkg/profile.EvalKindOf(v any) string
+func pkg/profile.ExpiredCursorOf(d *pkg/profile.Deleted) *pkg/profile.ExpiredCursor
 func pkg/profile.ExportsFor(doc *pkg/profile.Document, consumer pkg/profile.Consumer) (pkg/profile.Exports, error)
 func pkg/profile.IssuerAtOrUnder(base string, iss string) bool
 func pkg/profile.NeedsFreshStep(old pkg/profile.IssuerSettings, next pkg/profile.IssuerSettings) bool
@@ -7197,6 +7208,7 @@ type pkg/profile.Document struct{}
 type pkg/profile.Entry struct{Path string; Secret bool; Final bool; NeverStore bool; Description string; Kind string; Value any}
 type pkg/profile.Evaluation struct{Value any; Kind string; Paths [][]string}
 type pkg/profile.Evaluator interface{Eval(ctx context.Context, source string, values map[string]any) (pkg/profile.Evaluation, error)}
+type pkg/profile.ExpiredCursor struct{PurgeAfter time.Time; Namespace pkg/namespace.Name; ID pkg/profile.ID}
 type pkg/profile.Exports map[string]any
 type pkg/profile.Filter struct{Namespace pkg/namespace.Name; Folder string; After pkg/profile.Name; Limit int}
 type pkg/profile.ID string
@@ -7218,7 +7230,7 @@ type pkg/profile.Label struct{Key string; Value string}
 type pkg/profile.LabelChange struct{Namespace pkg/namespace.Name; Profile pkg/profile.ID; Before []pkg/profile.Label; After []pkg/profile.Label}
 type pkg/profile.LabelKey struct{Key string; Values []string}
 type pkg/profile.LabelStore interface{LabelKeys(ctx context.Context, ns pkg/namespace.Name) ([]pkg/profile.LabelKey, error); Labels(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID) ([]pkg/profile.Label, error); SetLabels(ctx context.Context, c pkg/profile.LabelChange, fence pkg/namespace.Fence, e []pkg/audit.Entry) error}
-type pkg/profile.Lifecycle interface{Delete(ctx context.Context, d pkg/profile.Deletion, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Expired(ctx context.Context, now time.Time, limit int) ([]pkg/profile.Deleted, error); ListDeleted(ctx context.Context, q pkg/profile.DeletedFilter) (pkg/profile.DeletedPage, error); Purge(ctx context.Context, at pkg/profile.Anchor, dueBy time.Time, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Restore(ctx context.Context, at pkg/profile.Anchor, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error); SetSettings(ctx context.Context, at pkg/profile.Anchor, s pkg/profile.Settings, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error)}
+type pkg/profile.Lifecycle interface{Delete(ctx context.Context, d pkg/profile.Deletion, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Expired(ctx context.Context, now time.Time, after *pkg/profile.ExpiredCursor, limit int) ([]pkg/profile.Deleted, error); ListDeleted(ctx context.Context, q pkg/profile.DeletedFilter) (pkg/profile.DeletedPage, error); Purge(ctx context.Context, at pkg/profile.Anchor, dueBy time.Time, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Restore(ctx context.Context, at pkg/profile.Anchor, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error); SetSettings(ctx context.Context, at pkg/profile.Anchor, s pkg/profile.Settings, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error)}
 type pkg/profile.Name string
 type pkg/profile.NamespaceResolver interface{NamespaceByID(ctx context.Context, id pkg/namespace.ID) (pkg/namespace.Namespace, error)}
 type pkg/profile.NewProfile struct{Name pkg/profile.Name; Document []byte; Reason string}

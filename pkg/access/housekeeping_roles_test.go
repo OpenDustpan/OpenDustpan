@@ -61,6 +61,10 @@ func housekeepingRoles() []housekeepingRoleCase {
 			actions: []identity.Action{identity.ActionServerPruneNameLocks},
 		},
 		{
+			role:    access.RoleHousekeepingProfilePurge,
+			actions: []identity.Action{identity.ActionProfilePurge},
+		},
+		{
 			role:    access.RoleHousekeepingSavedViewCleanup,
 			actions: []identity.Action{identity.ActionViewDelete},
 		},
@@ -177,6 +181,7 @@ func TestHousekeepingActionsInNoOtherRole(t *testing.T) {
 		identity.ActionServerPruneNameLocks,
 		identity.ActionServerExpireTemporaryAdministrators,
 		identity.ActionServerExpireGrants,
+		identity.ActionProfilePurge,
 	}
 
 	for _, a := range exclusive {

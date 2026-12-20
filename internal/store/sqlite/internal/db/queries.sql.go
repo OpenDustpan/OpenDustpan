@@ -18924,13 +18924,19 @@ SELECT p.namespace_id, p.id, p.name, p.latest, p.created_by, p.created_at_ms, p.
 FROM profiles AS p
 JOIN namespaces AS n ON n.id = p.namespace_id
 WHERE p.deleted_at_ms <> 0 AND p.purge_after_ms <= ?1
+  AND (p.purge_after_ms > ?2
+    OR (p.purge_after_ms = ?2 AND (n.name > ?3
+      OR (n.name = ?3 AND p.id > ?4))))
 ORDER BY p.purge_after_ms, n.name, p.id
-LIMIT ?2
+LIMIT ?5
 `
 
 type ListExpiredProfilesParams struct {
-	NowMs     int64
-	PageLimit int64
+	NowMs          int64
+	AfterMs        int64
+	AfterNamespace string
+	AfterID        string
+	PageLimit      int64
 }
 
 type ListExpiredProfilesRow struct {
@@ -18948,9 +18954,18 @@ type ListExpiredProfilesRow struct {
 }
 
 // The deleted profiles of every namespace whose recovery window ended at or
-// before now_ms, the oldest end first, with the name of the namespace.
+// before now_ms, the oldest end first, then by the name of the namespace and
+// the ID in byte order, after the position (after_ms, after_namespace,
+// after_id), with the name of the namespace. An after_ms of -1 reads from the
+// start.
 func (q *Queries) ListExpiredProfiles(ctx context.Context, arg ListExpiredProfilesParams) ([]ListExpiredProfilesRow, error) {
-	rows, err := q.db.QueryContext(ctx, listExpiredProfiles, arg.NowMs, arg.PageLimit)
+	rows, err := q.db.QueryContext(ctx, listExpiredProfiles,
+		arg.NowMs,
+		arg.AfterMs,
+		arg.AfterNamespace,
+		arg.AfterID,
+		arg.PageLimit,
+	)
 	if err != nil {
 		return nil, err
 	}

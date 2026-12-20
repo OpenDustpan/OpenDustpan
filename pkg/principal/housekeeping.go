@@ -91,6 +91,10 @@ func housekeepingPurposeList() []HousekeepingPurpose {
 			installationRole: "housekeeping-name-lock-prune", namespaceRole: "",
 		},
 		{
+			name: "profile-purge", subject: "housekeeping:profile-purge",
+			installationRole: "", namespaceRole: "housekeeping-profile-purge",
+		},
+		{
 			name: "saved-view-cleanup", subject: "housekeeping:saved-view-cleanup",
 			installationRole: "", namespaceRole: "housekeeping-saved-view-cleanup",
 		},

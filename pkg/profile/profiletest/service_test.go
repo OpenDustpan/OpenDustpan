@@ -43,11 +43,13 @@ func (scopedSealer) Decrypt(_ context.Context, sc secret.Scope, in [][]byte) ([]
 	return out, nil
 }
 
-// grants allows each subject the listed actions.
+// grants allows each subject the listed actions. The key of a grant on
+// every object is the subject. The key of a grant on one object is the
+// subject, a space and the wire form of the object.
 type grants map[string][]identity.Action
 
 func (g grants) Authorize(_ context.Context, p identity.Principal, a identity.Action, o identity.Object) error {
-	if slices.Contains(g[p.Subject], a) {
+	if slices.Contains(g[p.Subject], a) || slices.Contains(g[p.Subject+" "+o.String()], a) {
 		return nil
 	}
 
