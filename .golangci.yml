@@ -322,7 +322,7 @@ linters:
             - "**/internal/cron/**"
             - "**/pkg/idempotency/**"
             - "**/pkg/manuallock/**"
-            - "**/internal/changeorder/**"
+            - "**/pkg/changeorder/**"
             - "**/pkg/profile/**"
             - "**/internal/*svc/**"
             - "!**/*_test.go"
@@ -355,7 +355,6 @@ linters:
           # imports the job package, so the job model cannot leak into the
           # rules of a change order.
           files:
-            - "**/internal/changeorder/**"
             - "**/pkg/changeorder/**"
           deny:
             - pkg: opendustpan.org/opendustpan/pkg/job

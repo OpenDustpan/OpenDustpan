@@ -428,6 +428,7 @@ func createRows(ctx context.Context, store Store, st Stack, p Placement, fence n
 	}
 
 	p.Entry.At = st.CreatedAt
+	p.Entry.ObjectID = st.ID.String()
 
 	return placed.CreateStackPlaced(ctx, st, p, fence)
 }

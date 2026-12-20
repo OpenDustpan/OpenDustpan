@@ -331,6 +331,7 @@ These refusals write an entry:
 - A grant, a role or a membership add that gives more than the principal who makes it holds. The `action` is the action of the route. A refusal that names the missing actions writes `outside the reach of the caller: ` and then each missing action with its object, for example `outside the reach of the caller: server:backup on the installation`. A refusal with no missing action keeps `grant gives more than the granter holds`.
 - A create or a rotation of a token whose service principal reaches outside the reach of the caller. The `reason` names the missing actions and their objects, as above.
 - A `pulumi stack rm --force` of a stack that still holds resources, by a caller without `unit:delete-forced`. The `action` is `unit:delete-forced`. See [Deleted units](deleted-units.md).
+- A revoke by grant ID (`DELETE /api/server/grants/{id}`) that finds no grant. The ID is not a grant ID, names no grant, or names a grant whose object has no grant actions. The client gets 404. The `reason` names the grant as `grant:<id>`, or `grant:invalid` for text that is not a grant ID, and the cause, for example `revoke of grant:grt-1 refused: no grant has this ID`. Each cause has its own key in the limit on repeated denials below.
 - A state write or a force-unlock that the workspace refuses because the forced-write or unlocked-write switch is off or not granted. A write without the lock to a workspace that no one has locked is such a refusal in two cases. The switch is off, or the principal lacks `unit:write-unlocked`. The client still gets its lock conflict. A write that is refused only because another principal holds the lock writes no entry here. The `action` is `unit:write-forced` or `unit:write-unlocked`, the `kind` is `override` and the `reason` is `override refused`.
 
 The `reason` says which refusal it was.
@@ -606,7 +607,7 @@ The approval sets the chain to the setting of the server that receives it.
 Sign in to the console before maintenance mode starts.
 Maintenance mode starts when the server restarts with a different `--audit-chain`, and it refuses a new sign-in.
 So sign in first and restart the server with the new setting.
-Then approve the change before the sign-in is older than the token freshness window of the session policy (15 minutes by default).
+Then approve the change before the sign-in is older than the fresh-authentication window of the session policy (15 minutes by default).
 See [Console sign-in](console-sign-in.md) for the window.
 
 The approval needs a console session with a recent sign-in, in both directions.

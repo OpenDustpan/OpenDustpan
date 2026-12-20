@@ -24,6 +24,12 @@ var (
 	// ErrConflict is the error for a write that names a version that is not
 	// the stored version.
 	ErrConflict = errors.New("the proxy rule set changed since it was read")
+	// ErrScopeConflict is the error for a proxy rule set that cannot be
+	// joined with the stored set of another scope of a unit: the two sets use
+	// one ID, or give one host and port two modes. The error that wraps it
+	// wraps jobproxy.ErrInvalid too, and its text names the proxy rule and the
+	// other scope.
+	ErrScopeConflict = errors.New("the proxy rule set conflicts with the proxy rule set of another scope")
 )
 
 // unitIDPattern is the shape of a stable unit ID in a scope.
@@ -118,6 +124,11 @@ type RuleStore interface {
 	//     the scope.
 	//   - ErrConflict when c.Expected is not the stored version (0 when the
 	//     scope has a set already).
+	//   - ErrScopeConflict (and jobproxy.ErrInvalid) when the document cannot
+	//     be joined with the stored set of another scope of a unit (see
+	//     CheckJoin): for a unit scope the set of its namespace, for a
+	//     namespace scope the set of each of its units. The check reads those
+	//     sets in the transaction of the write.
 	//   - namespace.ErrFenced when the fence is stale or belongs to another
 	//     namespace than the scope.
 	Put(ctx context.Context, c Change, fence namespace.Fence, e audit.Entry) (Stored, error)
@@ -125,4 +136,61 @@ type RuleStore interface {
 	// when the scope has none, and jobproxy.ErrInvalid, ErrConflict and
 	// namespace.ErrFenced as Put does. On an error it changes nothing.
 	Delete(ctx context.Context, scope Scope, expected int64, fence namespace.Fence, e audit.Entry) error
+	// ListUnits returns the stored proxy rule set of each unit of the
+	// namespace ns, in the order of the unit ID. It returns no set of the
+	// namespace itself and no set of another namespace, and an empty list for
+	// a namespace with no unit set. It returns jobproxy.ErrInvalid for a name
+	// that is not a valid namespace name.
+	ListUnits(ctx context.Context, ns namespace.Name) ([]Stored, error)
+}
+
+// CheckJoin returns an error that wraps ErrScopeConflict and
+// jobproxy.ErrInvalid when doc, the proxy rule set of scope, cannot be joined
+// by jobproxy.Join with others, the stored sets of the other scopes:
+//   - for a unit scope, others holds the set of its namespace, or nothing;
+//   - for a namespace scope, others holds the set of each unit of it.
+//
+// The join puts the namespace set first, as the proxy session does, so the
+// proxy rule that the error names is the one of the unit set. It returns the
+// error of jobproxy.Parse for a document that does not parse, doc and a stored
+// set both, so a stored set that is not valid fails closed.
+func CheckJoin(scope Scope, doc []byte, others []Stored) error {
+	set, err := jobproxy.Parse(doc)
+	if err != nil {
+		return fmt.Errorf("proxy rule set: %w", err)
+	}
+
+	for i := range others {
+		other := &others[i]
+
+		stored, parseErr := jobproxy.Parse(other.Document)
+		if parseErr != nil {
+			return fmt.Errorf("stored proxy rule set of %s: %w", scopeLabel(other.Scope), parseErr)
+		}
+
+		// The order of the proxy session: the namespace set first.
+		var joinErr error
+		if scope.UnitID == "" {
+			_, joinErr = jobproxy.Join(set, stored)
+		} else {
+			_, joinErr = jobproxy.Join(stored, set)
+		}
+
+		if joinErr != nil {
+			return fmt.Errorf("%w: %s and %s: %w", ErrScopeConflict, scopeLabel(scope), scopeLabel(other.Scope),
+				joinErr)
+		}
+	}
+
+	return nil
+}
+
+// scopeLabel names scope in the text of an error: "the namespace set" or
+// "the set of unit <ID>".
+func scopeLabel(scope Scope) string {
+	if scope.UnitID == "" {
+		return "the namespace set"
+	}
+
+	return "the set of unit " + scope.UnitID
 }

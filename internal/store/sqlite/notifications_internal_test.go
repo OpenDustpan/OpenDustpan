@@ -20,7 +20,7 @@ const (
 	insertAcmeCounter   = `INSERT INTO notification_sequences (scope, last_sequence) VALUES ('ns-acme', 1)`
 	notificationColumns = `(scope, sequence, id, type, object, object_id, subject, agent, severity, summary, links,
 		attributes, recipients, dedupe_key, at_ms)`
-	subscriptionColumns = `(id, scope, sink_id, types, objects, min_severity, state, reason, created_by, version)`
+	subscriptionColumns = `(id, scope, sink_id, types, objects, tools, min_severity, state, reason, created_by, version)`
 	deliveryColumns     = `(id, scope, notification_id, subscription_id, sink_id, contact, principal, state, attempts,
 		created_at_ms, redeliveries, next_at_ms, last_error, delivered_at_ms, owner, lease_until_ms, version)`
 )
@@ -74,7 +74,7 @@ func TestCheckStagedNotificationsRefusesBadRows(t *testing.T) {
 		{
 			"a subscription whose scope is the name of a live namespace", true,
 			[]string{`INSERT INTO notification_subscriptions ` + subscriptionColumns + `
-					VALUES ('sub-1', 'acme', 'snk-aaaaaaaa', '[]', '[]', 0, 'active', '', 'prn-alice', 1)`},
+					VALUES ('sub-1', 'acme', 'snk-aaaaaaaa', '[]', '[]', '[]', 0, 'active', '', 'prn-alice', 1)`},
 			"a scope that names no namespace of the backup",
 		},
 		{
@@ -107,13 +107,13 @@ func TestCheckStagedNotificationsRefusesBadRows(t *testing.T) {
 		{
 			"a subscription whose sink is missing", false,
 			[]string{`INSERT INTO notification_subscriptions ` + subscriptionColumns + `
-					VALUES ('sub-1', '@server', 'snk-none', '[]', '[]', 0, 'active', '', 'prn-alice', 1)`},
+					VALUES ('sub-1', '@server', 'snk-none', '[]', '[]', '[]', 0, 'active', '', 'prn-alice', 1)`},
 			"sink is missing",
 		},
 		{
 			"a subscription whose sink is in another scope", true,
 			[]string{`INSERT INTO notification_subscriptions ` + subscriptionColumns + `
-					VALUES ('sub-1', '@server', 'snk-aaaaaaaa', '[]', '[]', 0, 'active', '', 'prn-alice', 1)`},
+					VALUES ('sub-1', '@server', 'snk-aaaaaaaa', '[]', '[]', '[]', 0, 'active', '', 'prn-alice', 1)`},
 			"sink is missing or in another scope",
 		},
 		{
@@ -134,7 +134,7 @@ func TestCheckStagedNotificationsRefusesBadRows(t *testing.T) {
 			"a delivery that names a subscription of another scope", true,
 			[]string{
 				`INSERT INTO notification_subscriptions ` + subscriptionColumns + `
-					VALUES ('sub-1', 'ns-acme', 'snk-aaaaaaaa', '[]', '[]', 0, 'active', '', 'prn-alice', 1)`,
+					VALUES ('sub-1', 'ns-acme', 'snk-aaaaaaaa', '[]', '[]', '[]', 0, 'active', '', 'prn-alice', 1)`,
 				`INSERT INTO notification_deliveries ` + deliveryColumns + `
 					VALUES ('dlv-1', '@server', 'ntf-1', 'sub-1', '', '', 'alice', 'pending', 0, 1, 0, 1, '', 0, '', 0, 1)`,
 			},
@@ -266,7 +266,7 @@ func TestCheckStagedNotificationsAcceptsGoodRows(t *testing.T) {
 			VALUES ('ns-acme', 1, 'ntf-1', 'job.failed', 'o', '', '', '', 2, 'x', '[]', '{}', '[]', 'k', 1)`,
 		`INSERT INTO notification_cursors (name, scope, sequence) VALUES ('dispatch', 'ns-acme', 1)`,
 		`INSERT INTO notification_subscriptions ` + subscriptionColumns + `
-			VALUES ('sub-1', 'ns-acme', 'snk-aaaaaaaa', '[]', '[]', 0, 'active', '', 'prn-alice', 1)`,
+			VALUES ('sub-1', 'ns-acme', 'snk-aaaaaaaa', '[]', '[]', '[]', 0, 'active', '', 'prn-alice', 1)`,
 		`INSERT INTO notification_deliveries ` + deliveryColumns + `
 			VALUES ('dlv-1', 'ns-acme', 'ntf-1', 'sub-1', 'snk-aaaaaaaa', '', 'alice', 'pending', 0, 1, 0, 1, '', 0, '', 0, 1)`,
 		`INSERT INTO notification_deliveries ` + deliveryColumns + `
