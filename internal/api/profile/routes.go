@@ -92,10 +92,10 @@ func (h *Handler) buildRoutes() []Route {
 		h.onProfile(h.keyedRoute(http.MethodDelete, tagPath, write, h.deleteTag, func(identity.Object) answerFunc {
 			return deletedAnswer()
 		})),
-		h.readRoute(labelsPath, read, h.getLabels),
-		h.keyedRoute(http.MethodPatch, labelsPath, write, h.patchLabels, func(identity.Object) answerFunc {
+		h.onProfile(h.readRoute(labelsPath, read, h.getLabels)),
+		h.onProfile(h.keyedRoute(http.MethodPatch, labelsPath, write, h.patchLabels, func(identity.Object) answerFunc {
 			return labelsAnswer()
-		}),
+		})),
 		h.readRoute(labelKeysPath, read, h.listLabelKeys),
 		h.onProfile(h.keyedSecretRoute(
 			http.MethodPost,

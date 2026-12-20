@@ -53,17 +53,13 @@ func (s *Service) LabelKeys(ctx context.Context, a *Actor, ns namespace.Name) ([
 func (s *Service) UpdateLabels(
 	ctx context.Context, a *Actor, t Target, patch map[string]*string,
 ) (Profile, []Label, error) {
-	if err := s.require(ctx, a, t.Namespace, identity.ActionProfileWrite); err != nil {
-		return Profile{}, nil, err
-	}
-
-	if err := checkLabelPatch(patch, a.By.Reason); err != nil {
-		return Profile{}, nil, err
-	}
-
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
+	p, err := s.findAuthorized(ctx, a, t, identity.ActionProfileWrite)
 	if err != nil {
-		return Profile{}, nil, fmt.Errorf("get profile %s: %w", t.Ref, err)
+		return Profile{}, nil, err
+	}
+
+	if patchErr := checkLabelPatch(patch, a.By.Reason); patchErr != nil {
+		return Profile{}, nil, patchErr
 	}
 
 	before, err := s.store.Labels(ctx, t.Namespace, p.ID)
