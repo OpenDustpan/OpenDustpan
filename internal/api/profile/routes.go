@@ -213,7 +213,7 @@ func (h *Handler) sessionObject(r *http.Request, p identity.Principal, obj ident
 // kit returns the route steps that this API shares with the other
 // tool-neutral APIs.
 func (h *Handler) kit() route.Guard {
-	return route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard}
+	return route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard, Addresses: h.addresses}
 }
 
 // enforce wraps one route table row in the shared wrapper: it
