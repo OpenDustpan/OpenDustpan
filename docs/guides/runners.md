@@ -130,7 +130,7 @@ tells the coordinator what to do with these parts:
 | A mount in `copy`, `helper` or `workload` on a mount path of the pod template, inside one, or above one (for example `/` or `/dustpan`) | Refused: `volume` | Refused: `volume` |
 | An environment variable in `copy`, `helper` or `workload` with the name of an environment variable of the pod template, or with a name that is not valid | Refused: `volume` | Refused: `field` for a second variable with the same name in a container, a name that is not valid, or a value with `$(`, else `admitted-mismatch` |
 | A container with the name `copy`, `helper` or `workload` | Refused: `volume` | Refused: `volume` in the same list of containers, `admitted-mismatch` in another list |
-| A volume with the name of a volume of the table above | Refused: `volume` | Refused: `volume` |
+| A volume with the name of a volume of the table above | Refused: `volume` | Refused: `volume`, or the code of the volume check that fails first |
 
 With both values, the coordinator refuses the pod when the cluster changes
 or deletes a container, a volume, a mount or an environment variable of the
@@ -150,6 +150,11 @@ A read-only mount does not block a connection to a Unix socket. With
 example the socket of the container runtime, gives the workload that
 socket. Do not let a webhook mount a socket of the node into the pods of the
 runner, or set `podCheck` to `strict`.
+
+An added read-only mount can also cover a path of the image that is not a
+mount path of the pod template, for example `/etc/ssl/certs` in the helper.
+Let a webhook mount only on the paths that you expect, or set `podCheck` to
+`strict`.
 
 An added environment variable can also change how a program in the helper
 or the workload runs, for example `LD_PRELOAD` or `HTTPS_PROXY`. With
