@@ -246,6 +246,7 @@ var Tables = []string{
 	"job_log_chunks",
 	"profiles",
 	"profile_revisions",
+	"profile_references",
 	"issuer_keys",
 	"issuer_settings",
 	"manual_locks",

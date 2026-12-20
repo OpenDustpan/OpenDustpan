@@ -280,6 +280,35 @@ much rather than too little: an index that the server cannot compute counts
 as a read of the whole tree. A create with a provider block is a routing
 change.
 
+## Imports and reads of other profiles
+
+A document reads another profile of the same namespace in two ways: an item
+of `imports`, and `profiles["<name>"]` in an expression. Each name is a string
+literal, with an optional `@<tag>` or `@<number>`. A save checks each read
+from the text of the document:
+
+- A computed name, for example `profiles[values.name]` or `profiles.shared`,
+  answers 400 with the error code `profile.invalid`. The same rule applies to
+  `imports["<name>"]`.
+- A profile that does not exist answers 400. A tag other than `latest`
+  answers 400, because a profile has no other tags yet. A revision number
+  that the profile does not have answers 400. The message names the read.
+- A read that the revision before did not have needs `profile:open` on the
+  profile that it reads, as well as `profile:write`. Without it, the answer is
+  403 with the error code `access.denied`. A save that keeps a read needs no
+  new check for it.
+- A read back to the saved profile, directly or through other profiles,
+  answers 422 with the error code `profile.import-cycle`. The message names
+  the cycle, for example `b -> a -> b`. A profile that imports itself is a
+  cycle.
+- A chain of reads of more than 16 levels below the saved profile answers 422
+  with the error code `profile.limit`, and the message names the chain.
+
+Each refusal writes an audit entry with the outcome `failure`, or `denied`
+for a missing `profile:open`. The entry names the profile and never a value.
+An open checks cycles and the depth again, because a later revision of an
+imported profile can make a cycle.
+
 ## Concurrency
 
 Each answer that returns one profile has an `ETag` header and an `etag`
@@ -352,13 +381,15 @@ errors, `errorCode`.
 
 | Status | When |
 | --- | --- |
-| 400 | A bad name, document, body or query value |
+| 400 | A bad name, document, body or query value. A read of a profile, a tag or a revision that does not exist, or a computed name in `profiles[...]` |
 | 401 | No valid token |
 | 403 | The caller lacks the action (`access.denied`). The IP allowlist refuses the address (`access.ip-not-allowed`). A session check fails (`session.csrf`, `session.other-site`). A routing change lacks `profile:open` (`profile.routing-change-needs-open`). A console session has an old sign-in (`mfa.fresh-step-required`) |
 | 404 | An unknown namespace, profile, revision or session |
 | 409 | A name in use, a request with a key whose first request has not ended, or a replay of an open key (`request.idempotency-key-replayed-secret`) |
 | 412 | `If-Match` does not match the newest revision |
 | 422 | A document above a limit, a `schemaVersion` above 1, or a key that a request with another body used |
+| 422 | A save whose chain of imports is deeper than 16 levels (`profile.limit`) |
+| 422 | A save whose imports or `profiles[...]` reads make a cycle (`profile.import-cycle`) |
 | 422 | An open that a provider block stops (`profile.provider`), a never-store path (`profile.never-store`), or a changed final value (`profile.final`) |
 | 422 | An open that reads outside `values` (`profile.reference`), an import cycle (`profile.import-cycle`), or a result above a limit (`profile.limit`) |
 | 428 | A write with no `If-Match` |

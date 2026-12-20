@@ -347,6 +347,8 @@ How-to guides:
   the units that a delete keeps until its retention period ends.
 - [Manual locks](docs/guides/manual-locks.md): stop OpenTofu locks and Pulumi updates on a
   stack, a workspace or a collection, with a reason, and end the lock.
+- [Long-held locks](docs/guides/long-held-locks.md): get one notification when a
+  lock or a manual lock stays on a stack or workspace past the namespace limit.
 - [Approval defaults and approval rules](docs/guides/approval-rules.md): turn on
   approval before apply for a namespace, and store named approval rules.
 - [Gates and access limits on state writes](docs/guides/state-write-gates.md):

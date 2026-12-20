@@ -222,6 +222,10 @@ func checkIPAllowlistCreateUnit(ctx context.Context, t *testing.T, env *e2e.Env)
 // setting ipAllowlist.namespace in it holds the list of the namespace.
 const lockedSettingsRoute = "/api/dustpan/v1/namespaces/locked/settings"
 
+// lockedListView is the view of the IP allowlist of the locked namespace. It
+// reads and changes the same settings resource.
+const lockedListView = lockedSettingsRoute + "/ip-allowlist"
+
 // checkIPAllowlistEmpty reads the list of the locked namespace before any
 // rule: the namespace has not opted in, so the setting has its default.
 func checkIPAllowlistEmpty(ctx context.Context, t *testing.T, env *e2e.Env) {
@@ -244,16 +248,21 @@ func checkIPAllowlistEmpty(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Fatalf("read the empty allowlist: the settings of the namespace hold no ipAllowlist.namespace: %+v", doc)
 }
 
-// checkIPAllowlistSet writes the list of the locked namespace through its
-// settings. No rule exists yet, so the site administrator writes from the
-// default source. The default source is outside the new list, so the read
-// back leaves from ipAllowlistSource.
+// checkIPAllowlistSet writes the list of the locked namespace through the
+// view of the list. No rule exists yet, so the site administrator writes from
+// the default source. The default source is outside the new list, so the read
+// back through the view leaves from ipAllowlistSource.
 func checkIPAllowlistSet(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
 
-	patchNamespaceSettings(ctx, t, env, "", `{"ipAllowlist.namespace":"127.0.0.2/32"}`)
+	set := lockedPatch{route: lockedListView, source: "", body: `{"ipAllowlist.namespace":"127.0.0.2/32"}`}
+	patchLocked(ctx, t, env, set)
 
-	doc := settingsReadFrom(ctx, t, env, ipAllowlistSource, lockedSettingsRoute)
+	doc := settingsReadFrom(ctx, t, env, ipAllowlistSource, lockedListView)
+
+	if len(doc.Settings) == 0 {
+		t.Fatalf("the view of the list shows no setting: %+v", doc)
+	}
 
 	for _, item := range doc.Settings {
 		if item.Key == "ipAllowlist.namespace" && (item.Value != "127.0.0.2/32" || item.Source != "database") {
@@ -262,11 +271,27 @@ func checkIPAllowlistSet(ctx context.Context, t *testing.T, env *e2e.Env) {
 	}
 }
 
+// lockedPatch is one change of the settings of the locked namespace: the
+// route (the settings or the view of the list), the local source address
+// (empty for the default address) and the merge patch.
+type lockedPatch struct {
+	route, source, body string
+}
+
 // patchNamespaceSettings changes the settings of the locked namespace with a
 // fresh sign-in, from source, or from the default source when source is
 // empty.
 func patchNamespaceSettings(ctx context.Context, t *testing.T, env *e2e.Env, source, body string) {
 	t.Helper()
+
+	patchLocked(ctx, t, env, lockedPatch{route: lockedSettingsRoute, source: source, body: body})
+}
+
+// patchLocked sends p with a fresh sign-in of the site administrator.
+func patchLocked(ctx context.Context, t *testing.T, env *e2e.Env, p lockedPatch) {
+	t.Helper()
+
+	source, body := p.source, p.body
 
 	env.PrepareFreshAdmin(ctx, t)
 
@@ -276,20 +301,20 @@ func patchNamespaceSettings(ctx context.Context, t *testing.T, env *e2e.Env, sou
 	)
 
 	if source == "" {
-		resp, _ := settingsRead(ctx, t, env, lockedSettingsRoute)
-		status, answer = env.FreshAdminMergePatch(ctx, t, lockedSettingsRoute, resp.Header.Get("ETag"), body)
+		resp, _ := settingsRead(ctx, t, env, p.route)
+		status, answer = env.FreshAdminMergePatch(ctx, t, p.route, resp.Header.Get("ETag"), body)
 	} else {
 		// The default source can be outside the list, so the read of the
 		// revision leaves from source too.
-		doc := settingsReadFrom(ctx, t, env, source, lockedSettingsRoute)
+		doc := settingsReadFrom(ctx, t, env, source, p.route)
 		status, answer = env.FreshAdminMergePatchFrom(ctx, t, e2e.MergePatchRequest{
-			Source: source, Path: lockedSettingsRoute, IfMatch: `"` + strconv.FormatInt(doc.Revision, 10) + `"`,
+			Source: source, Path: p.route, IfMatch: `"` + strconv.FormatInt(doc.Revision, 10) + `"`,
 			Body: body,
 		})
 	}
 
 	if status != http.StatusOK {
-		t.Fatalf("PATCH %s %s answers %d %s, want 200", lockedSettingsRoute, body, status, answer)
+		t.Fatalf("PATCH %s %s answers %d %s, want 200", p.route, body, status, answer)
 	}
 }
 

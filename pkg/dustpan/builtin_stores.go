@@ -462,6 +462,7 @@ func sharedStoreOptions(cfg *settings, st builtinStore, jobs job.Store, limits t
 		WithTriggerStore(st.Triggers(), limits),
 		WithSavedViewStore(st.SavedViews()),
 		WithDriftStore(st.DriftResults()),
+		WithChangeOrderStore(st),
 		WithGitHostStore(st.GitHost()),
 		WithRegistry(st.Registry(), st.RegistryKeys()),
 		WithSinkStore(st.NotificationSinks()),

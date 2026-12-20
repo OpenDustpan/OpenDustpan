@@ -14,6 +14,7 @@ import (
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
@@ -70,10 +71,41 @@ var noDevAdmin = identity.Principal{
 	Admin: false, TokenID: "", TokenExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
 }
 
-// hasStaticSignIn reports whether cfg names a sign-in that needs no stored
-// provider: a provider of the configuration, or the dev sign-in.
-func hasStaticSignIn(cfg *settings) bool {
-	return len(cfg.oidcProviders) > 0 || len(cfg.ldapProviders) > 0 || cfg.devSignIn != nil
+// signInCondition returns the condition that decides whether cfg has a
+// console sign-in. A provider of the configuration or the dev sign-in turns it
+// on. Otherwise the store must keep the sign-in providers and the sessions,
+// and cfg must have a usable public URL. The first condition that fails is
+// the cause, in the order that the person must fix them.
+func signInCondition(cfg *settings, policies *session.Policies) consolesignin.Condition {
+	switch {
+	case len(cfg.oidcProviders) > 0 || len(cfg.ldapProviders) > 0:
+		return consolesignin.Provider
+	case cfg.devSignIn != nil:
+		return consolesignin.Dev
+	}
+
+	if _, ok := cfg.namespaceStore.(providerStores); !ok {
+		return consolesignin.NoProviders
+	}
+
+	if _, ok := cfg.namespaceStore.(session.Store); !ok || policies == nil {
+		return consolesignin.NoSessions
+	}
+
+	if cfg.publicURL == "" {
+		return consolesignin.NoPublicURL
+	}
+
+	resolver, err := baseurl.Parse(cfg.publicURL)
+	if err != nil {
+		return consolesignin.PublicURLNotUsable
+	}
+
+	if _, err = signInOrigin(resolver.String()); err != nil {
+		return consolesignin.PublicURLNotUsable
+	}
+
+	return consolesignin.Stored
 }
 
 // newSignIn returns the console sign-in of cfg, or nil when cfg has none.
@@ -85,7 +117,7 @@ func newSignIn(
 	cfg *settings, policies *session.Policies, tokens *accesstoken.Service, gates signInGates,
 ) (*serverapi.SignIn, error) {
 	stores, stored := cfg.namespaceStore.(providerStores)
-	if !hasStaticSignIn(cfg) && (!stored || !storedSignInReady(cfg, policies)) {
+	if !signInCondition(cfg, policies).On() {
 		return nil, nil //nolint:nilnil // No provider is a valid setup: the sign-in routes stay unmounted.
 	}
 
@@ -202,24 +234,6 @@ func staticSignInProviders(cfg *settings, base string) ([]serverapi.SignInProvid
 	return providers, nil
 }
 
-// storedSignInReady reports whether cfg can run the console sign-in with
-// only the providers of the API: the store keeps sessions, and cfg has a
-// public URL with HTTPS (HTTP only on a loopback host).
-func storedSignInReady(cfg *settings, policies *session.Policies) bool {
-	if _, ok := cfg.namespaceStore.(session.Store); !ok || policies == nil {
-		return false
-	}
-
-	resolver, err := baseurl.Parse(cfg.publicURL)
-	if err != nil {
-		return false
-	}
-
-	_, err = signInOrigin(resolver.String())
-
-	return err == nil
-}
-
 // newConsoleSignIn builds the session policy service and the console
 // sign-in of cfg, and sets the session cookie check of cfg for the APIs
 // other than the installation API. A session applies the account
@@ -253,6 +267,10 @@ func newConsoleSignIn(
 	if cfg.sessionCookies, err = sessionCookies(signIn, cfg); err != nil {
 		return nil, nil, err
 	}
+
+	// The API, the local-user policy and the audit log name this condition,
+	// so a person can see why the server has a console sign-in or not.
+	cfg.consoleSignIn = signInCondition(cfg, policies)
 
 	return policies, signIn, nil
 }

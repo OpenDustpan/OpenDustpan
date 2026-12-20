@@ -432,6 +432,7 @@ func NewEnvWithBinary(ctx context.Context, tb testing.TB, cli Install, store Sto
 func plainBackendConfig(binPath, dbURL, blobDir, tokens string, cert backendCert) backendConfig {
 	return backendConfig{
 		signIn:            nil,
+		ldap:              nil,
 		disableJournaling: false,
 		bin:               binPath,
 		dbURL:             dbURL,

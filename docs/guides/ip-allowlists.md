@@ -175,6 +175,11 @@ read in `If-Match`, an `Idempotency-Key`, and the content type
 {"ipAllowlist.namespace": "10.0.0.0/8,2001:db8::/32,192.0.2.7"}
 ```
 
+The view `/api/dustpan/v1/namespaces/{namespace}/settings/ip-allowlist`
+does the same with `GET` and `PATCH`. It shows only the settings
+`ipAllowlist.*`, and it has the same revision, `ETag`, audit entry and rules as
+the settings of the namespace.
+
 The value is a list of addresses or networks, joined with a comma:
 
 - Each item is a CIDR, such as `10.0.0.0/8`, or a single address, such as

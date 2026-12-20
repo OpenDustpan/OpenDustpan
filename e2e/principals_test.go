@@ -33,6 +33,17 @@ type e2eGroup struct {
 	ClosedToIdentityProvider bool   `json:"closedToIdentityProvider"`
 	// Protected is a pointer, so that a missing field is not a false flag.
 	Protected *bool `json:"protected"`
+	// ProtectedBy names one grant that makes the group protected, or is
+	// null.
+	ProtectedBy *e2eProtectionCause `json:"protectedBy"`
+}
+
+// e2eProtectionCause is the cause of the protected flag of a group.
+type e2eProtectionCause struct {
+	GrantID string   `json:"grantID"`
+	Action  string   `json:"action"`
+	Object  string   `json:"object"`
+	ActAs   []string `json:"actAs"`
 }
 
 // TestPrincipalsAndGroups drives every principal and group route of the

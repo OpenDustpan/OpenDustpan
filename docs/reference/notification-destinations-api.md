@@ -173,7 +173,7 @@ need `namespace:manage-notifications`.
 | `id` | `sub-...` |
 | `namespace` | The namespace |
 | `sink` | The ID of the destination. It is a destination of the same namespace. |
-| `filter.types` | Notification types. An entry that ends in `.*` selects a family of types. An empty list selects every type. At most 50 entries. |
+| `filter.types` | Notification types. An entry that ends in `.*` selects a family of types. An empty list selects every type. At most 50 entries. The type `lock.held-too-long` reports a lock that stays on a stack or workspace past the limit of its namespace, see [Long-held locks](../guides/long-held-locks.md). |
 | `filter.objects` | Object entries. Each entry is an object with `kind` and `id`. `{"kind":"unit","id":"ws-..."}` names one workspace or stack by its stable ID. `{"kind":"collection","id":"col-..."}` names one collection by its stable ID. `{"kind":"settings"}` names the notices about the destinations and the subscriptions of the namespace. At most 50 entries. |
 | `filter.tools` | Tools: `opentofu`, `pulumi` or both. A tool selects the notifications of each workspace or stack of that tool. At most 50 entries. |
 | `filter.minSeverity` | `info`, `warning` or `critical`. The answer shows `info` for a filter with no severity. |

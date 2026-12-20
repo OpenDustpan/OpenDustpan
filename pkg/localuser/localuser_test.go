@@ -33,6 +33,9 @@ func TestErrorsAreDistinct(t *testing.T) {
 		localuser.ErrBreakGlass,
 		localuser.ErrPasswordSignInOff,
 		localuser.ErrPublicURLRequired,
+		localuser.ErrPublicURLNotUsable,
+		localuser.ErrStoreKeepsNoSessions,
+		localuser.ErrStoreKeepsNoProviders,
 		localuser.ErrUnavailable,
 		localuser.ErrHashBusy,
 	}
