@@ -175,6 +175,9 @@ type backendConfig struct {
 	// runs servers that have only some components. Empty keeps the default,
 	// which runs all of them.
 	components string
+	// instanceName passes --instance-name with this value when set, so a
+	// test restarts the server with a stable instance name.
+	instanceName string
 	// signIn turns on the console sign-in through a test OpenID provider
 	// when it is not nil.
 	signIn *binarySignIn
@@ -593,6 +596,10 @@ func serveArgs(cfg backendConfig, port string) []string {
 		args = append(args, "--components", cfg.components)
 	}
 
+	if cfg.instanceName != "" {
+		args = append(args, "--instance-name", cfg.instanceName)
+	}
+
 	if cfg.publicURL != "" && cfg.signIn == nil {
 		args = append(args, "--public-url", cfg.publicURL)
 	}
@@ -853,6 +860,7 @@ func (e *Env) MigrateDatabase(ctx context.Context, tb testing.TB, dbURL string) 
 		deltaCutoff:       0,
 		auditChain:        "",
 		components:        "",
+		instanceName:      "",
 		publicURL:         "",
 		auditSinks:        nil,
 	}
@@ -1353,6 +1361,7 @@ func binaryBackendConfig(in envInput, bin, dbURL string, setup blobSetup, cert b
 		disableJournaling: in.disableJournaling,
 		auditChain:        "",
 		components:        "",
+		instanceName:      "",
 		signIn:            nil,
 		publicURL:         "",
 		auditSinks:        nil,

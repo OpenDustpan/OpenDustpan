@@ -103,6 +103,51 @@ func contextOwners(owners []string, from string) func(string) error {
 	}
 }
 
+// contextIdentityDataWire is the data of the identity section.
+type contextIdentityDataWire struct {
+	Collection string `json:"collection"`
+}
+
+// contextIdentitySectionWire is the identity section of a document.
+type contextIdentitySectionWire struct {
+	Data contextIdentityDataWire `json:"data"`
+}
+
+// contextIdentitySectionsWire holds the identity section of a document.
+type contextIdentitySectionsWire struct {
+	Identity contextIdentitySectionWire `json:"identity"`
+}
+
+// contextIdentityWire is the part of a context document that names the
+// collection of the unit.
+type contextIdentityWire struct {
+	Sections contextIdentitySectionsWire `json:"sections"`
+}
+
+// unitCollection returns the collection of the unit of the context path unit,
+// as its identity section names it. The scenario sets the context of that
+// collection, so the unit reads it through its chain.
+func unitCollection(t *testing.T, env *e2e.Env, unit string) string {
+	t.Helper()
+
+	status, body, err := env.APIStatus(t.Context(), http.MethodGet, unit+"?include=identity", "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("GET %s?include=identity = %d, %v (%s)", unit, status, err, body)
+	}
+
+	var doc contextIdentityWire
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatalf("decode the identity of %s: %v (%s)", unit, err, body)
+	}
+
+	name := doc.Sections.Identity.Data.Collection
+	if name == "" {
+		t.Fatalf("the unit of %s is in no collection: %s", unit, body)
+	}
+
+	return name
+}
+
 // contextScenario drives the context routes of the e2e namespace over the
 // API as the platform engineer, principal A. It sets the owners and the
 // on-call text on the namespace, and checks that the unit made by the tool
@@ -113,6 +158,7 @@ func contextScenario(t *testing.T, env *e2e.Env, tool, unitID string) {
 	t.Helper()
 
 	unit := contextNamespace + "/units/" + unitID + "/context"
+	collection := contextNamespace + "/collections/" + unitCollection(t, env, unit) + "/context"
 	inherited := []string{"group:platform"}
 
 	calls := []contextCall{
@@ -128,6 +174,35 @@ func contextScenario(t *testing.T, env *e2e.Env, tool, unitID string) {
 		{
 			name: "the " + tool + " unit inherits the owners of the namespace", method: http.MethodGet, path: unit,
 			body: "", want: http.StatusOK, check: contextOwners(inherited, "namespace"),
+		},
+		{
+			name: "set owners on the collection of the unit", method: http.MethodPatch, path: collection,
+			body: `{"owners":["group:payments"]}`, want: http.StatusOK,
+			check: collectionHolds(`"kind":"collection"`),
+		},
+		{
+			name: "read the collection context", method: http.MethodGet, path: collection, body: "",
+			want: http.StatusOK, check: contextOwners([]string{"group:payments"}, "collection"),
+		},
+		{
+			name: "the " + tool + " unit inherits the owners of its collection", method: http.MethodGet, path: unit,
+			body: "", want: http.StatusOK, check: contextOwners([]string{"group:payments"}, "collection"),
+		},
+		{
+			name: "clear the context of the collection", method: http.MethodDelete, path: collection, body: "",
+			want: http.StatusNoContent, check: nil,
+		},
+		{
+			name: "the unit inherits the owners of the namespace again", method: http.MethodGet, path: unit,
+			body: "", want: http.StatusOK, check: contextOwners(inherited, "namespace"),
+		},
+		{
+			name:   "an unknown collection is not found",
+			method: http.MethodPatch,
+			path:   contextNamespace + "/collections/absent/context",
+			body:   `{"owners":["group:payments"]}`,
+			want:   http.StatusNotFound,
+			check:  nil,
 		},
 		{
 			name: "the unit sets its own owners", method: http.MethodPatch, path: unit,

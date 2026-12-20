@@ -51,11 +51,38 @@ type Route struct {
 // patterns that NewHandler registers and of what each pattern enforces. The
 // paths hold the unit ID and no tool.
 func (h *Handler) buildRoutes() []Route {
-	return h.contextRoutes(
-		"/api/dustpan/v1/namespaces/{namespace}/context",
-		"/api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/context",
-		h.resolveUnitByID,
-	)
+	routes := h.contextRoutes(namespaceContextPath, unitContextPath, h.resolveUnitByID)
+
+	return append(routes, h.collectionContextRoutes(collectionContextPath)...)
+}
+
+// collectionContextRoutes returns the three rows of the context routes of a
+// collection. The path names the collection by its name; the route resolves
+// its stable ID before any authorization check.
+func (h *Handler) collectionContextRoutes(path string) []Route {
+	read := []identity.Action{identity.ActionCollectionRead}
+	set := []identity.Action{identity.ActionCollectionSetContext}
+
+	return []Route{
+		{
+			Method: http.MethodGet, Path: path, Scope: route.ScopeAuthorized,
+			Actions: nil,
+			Resolve: h.resolveCollection, Serve: h.readContext,
+			Reads: read,
+		},
+		{
+			Method: http.MethodPatch, Path: path, Scope: route.ScopeAuthorized,
+			Actions: set,
+			Resolve: h.resolveCollection, Serve: h.patchContext,
+			Reads: read,
+		},
+		{
+			Method: http.MethodDelete, Path: path, Scope: route.ScopeAuthorized,
+			Actions: set,
+			Resolve: h.resolveCollection, Serve: h.deleteContext,
+			Reads: read,
+		},
+	}
 }
 
 // contextRoutes returns the six rows of the context routes for one pair of
@@ -128,7 +155,7 @@ func (h *Handler) RegisteredPatterns() []string {
 // kit returns the route steps that this API shares with the other
 // tool-neutral APIs.
 func (h *Handler) kit() route.Guard {
-	return route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard}
+	return route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard, Addresses: h.addresses}
 }
 
 // enforce wraps one route table row in the shared wrapper: it
@@ -185,7 +212,7 @@ func (h *Handler) authorizeTarget(r *http.Request, p identity.Principal, rt Rout
 		}
 	}
 
-	g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard}
+	g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: h.addresses}
 	checks := route.Checks{
 		Namespace:     identity.NamespaceObject(t.ns.Name),
 		Reads:         reads,
@@ -206,9 +233,10 @@ func (h *Handler) authorizeTarget(r *http.Request, p identity.Principal, rt Rout
 // does not exist. A policy refusal continues, so that the later check records
 // it once. It asks through Decide, which writes no entry.
 //
-// Defense in depth: AuthorizeObject checks the allowlist again on the found
+// Defense in depth: the shared route wrapper checks the address before the
+// lookup, and AuthorizeObject checks the allowlist again on the found
 // namespace. This check stays so that the order of the lookup never decides
-// the answer.
+// the answer, also when the wrapper changes.
 func (h *Handler) checkAddress(
 	ctx context.Context, r *http.Request, p identity.Principal,
 ) error {

@@ -325,7 +325,10 @@ type restoreHooks struct {
 
 // restoreHooksOf returns the hooks of a restore of in.
 func restoreHooksOf(in restoreInputs) (restoreHooks, error) {
-	admit := restoreMinimumAdmit(in.store)
+	admit, err := restoreMinimumAdmit(in.store)
+	if err != nil {
+		return restoreHooks{}, err
+	}
 
 	var steps []restoreStep
 	if in.chain != nil {
@@ -356,7 +359,10 @@ func restoreLiveError(store any) error {
 		}
 	}
 
-	_, ok := store.(backup.PortableExporter)
+	_, ok := store.(minimumChecker)
+	check("MinimumChecker", ok)
+
+	_, ok = store.(backup.PortableExporter)
 	check("PortableExporter", ok)
 
 	_, ok = store.(backup.KeyPeeker)

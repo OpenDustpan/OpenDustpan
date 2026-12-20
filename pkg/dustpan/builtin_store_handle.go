@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/graph"
@@ -40,9 +41,10 @@ type StorePorts interface {
 }
 
 // UnitStorePorts holds the ports of namespaces, stacks, secrets, workspaces,
-// collections and placement rules.
+// collections, placement rules and change orders.
 type UnitStorePorts interface {
 	graph.EdgeReader
+	changeorder.Store
 	namespace.Store
 	stackStorePorts
 	secret.KeyStore
