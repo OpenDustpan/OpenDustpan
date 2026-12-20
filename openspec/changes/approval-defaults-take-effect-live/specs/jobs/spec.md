@@ -30,7 +30,7 @@ Before the server dispatches a queued job, it SHALL read the approval defaults o
 
 #### Scenario: The recheck fails closed
 - **WHEN** the server cannot read the approval defaults at the dispatch
-- **THEN** the job is not dispatched and the reason of the job says that the defaults cannot be read
+- **THEN** the job is not dispatched, it stays `queued` with the wait reason `approval-defaults`, and the audit log holds a denied entry of the check
 
 ### Requirement: The audit entry of a start names the policy version
 

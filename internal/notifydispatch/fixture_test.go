@@ -36,6 +36,7 @@ type notifStore interface {
 	notify.Subscriptions
 	notify.Deliveries
 	notify.Fetcher
+	notify.FilterObjects
 }
 
 type testReader struct {
@@ -214,7 +215,7 @@ func (r *rig) dispatcher() *notifydispatch.Dispatcher {
 	now := r.now
 	d, err := notifydispatch.New(notifydispatch.Config{
 		Outbox: r.st, Subscriptions: r.st, Deliveries: r.st, Fetcher: r.st,
-		Reader: r.reader, Fencer: r.fencer, Sealer: r.sealer, Senders: r.senders,
+		Reader: r.reader, Objects: r.st, Fencer: r.fencer, Sealer: r.sealer, Senders: r.senders,
 		Ports: egress.Ports{}, Actor: "@server", Now: func() time.Time { return now },
 		Logger: slog.New(slog.DiscardHandler),
 	})
@@ -280,7 +281,7 @@ const aliceID = "prn-alice"
 func (r *rig) sub(id, sink string) notify.Subscription {
 	return notify.Subscription{
 		ID: id, Scope: r.scope, Sink: sink,
-		Filter: notify.Filter{Types: nil, Objects: nil, MinSeverity: 0},
+		Filter: notify.Filter{Types: nil, Objects: nil, Tools: nil, MinSeverity: 0},
 		State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: aliceID, Version: 0,
 	}
 }
