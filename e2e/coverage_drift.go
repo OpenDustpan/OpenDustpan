@@ -17,6 +17,7 @@ func coverageDriftRoutes(tb testing.TB, namespaces *namespace.Service) []RouteRe
 	tb.Helper()
 
 	handler, err := driftapi.NewHandler(driftapi.Config{
+		AddressGate:    nil,
 		Namespaces:     namespaces,
 		Workers:        nil,
 		Units:          coverageReader{},

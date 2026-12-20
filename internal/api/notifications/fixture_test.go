@@ -480,6 +480,7 @@ func buildFixtureParts(t *testing.T, parts fixtureParts, deny ...identity.Action
 	logs := &logBuffer{mu: sync.Mutex{}, buf: bytes.Buffer{}}
 
 	cfg := apinotifications.Config{
+		AddressGate:    nil,
 		Sinks:          svc,
 		Subscriptions:  subscriptionSvc,
 		Principals:     store,
