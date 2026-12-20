@@ -4895,3 +4895,15 @@ decisions:
   accepted_artifact: "docs/adr/0432-a-profile-diff-compares-secret-values-only-for-a-caller-who-may-open-both-sides.md"
   evidence:
   - "docs/adr/0432-a-profile-diff-compares-secret-values-only-for-a-caller-who-may-open-both-sides.md"
+- id: "adr-0434"
+  title: "ADR 434: The pod check ignores each part that the cluster adds, also inside a designed container"
+  decision: "1. **One rule for each part that the cluster adds (owner).** With the pod check `designed`, the coordinator verifies only what OpenDustpan designs. It ignores each part that the cluster adds and that leaves the designed parts as they are: a container, an init container, a volume, a mount in a designed container and an environment variable in a designed container. The strict check does not change: it refuses each part that the design does not name.\n2. **The limits of an added part (owner).** The coordinator refuses the pod, with the code `volume` and a denied audit entry, in each of these cases for a part that the cluster adds: - It mounts a designed volume, in any container. - It is a mount in a designed container that is not read-only, or that mounts a volume that the design does not name and the cluster did not add. - It is a mount in a designed container whose path is a designed mount path, is inside one, or holds one. - It is an environment variable in a designed container with the name of a designed environment variable. - It takes the name of a designed container or volume. - It changes or deletes a designed container, volume, mount or field, for example the image, the command, the security context or a designed environment variable.\n3. **The evidence of termination does not change.** A container that the cluster adds counts for the evidence of termination (ADR 427 decision 2)."
+  reason: "ADR 427 decision 4 lets the pod check ignore a container or a volume that the cluster adds. Its reason names the cost of a refusal by default: \"each cluster with a mesh or a cloud workload identity would refuse each operation.\""
+  scope:
+  - "docs/adr/0434-the-pod-check-ignores-each-part-that-the-cluster-adds.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-20"
+  accepted_artifact: "docs/adr/0434-the-pod-check-ignores-each-part-that-the-cluster-adds.md"
+  evidence:
+  - "docs/adr/0434-the-pod-check-ignores-each-part-that-the-cluster-adds.md"
