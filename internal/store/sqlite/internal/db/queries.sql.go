@@ -17634,6 +17634,46 @@ func (q *Queries) ListBlobPurgesAfter(ctx context.Context, arg ListBlobPurgesAft
 	return items, nil
 }
 
+const listBreakGlassSignIns = `-- name: ListBreakGlassSignIns :many
+SELECT id, CAST(last_sign_in_at_ms AS INTEGER) AS last_sign_in_at_ms FROM principals
+WHERE break_glass = 1
+  AND kind = 'person'
+  AND namespace_id IS NULL
+  AND deleted_at_ms IS NULL
+  AND last_sign_in_at_ms IS NOT NULL
+ORDER BY id
+`
+
+type ListBreakGlassSignInsRow struct {
+	ID             string
+	LastSignInAtMs int64
+}
+
+// The last sign-in of each live break-glass person of the installation that
+// signed in at least once. A sign-in of a break-glass account is its test.
+func (q *Queries) ListBreakGlassSignIns(ctx context.Context) ([]ListBreakGlassSignInsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listBreakGlassSignIns)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListBreakGlassSignInsRow
+	for rows.Next() {
+		var i ListBreakGlassSignInsRow
+		if err := rows.Scan(&i.ID, &i.LastSignInAtMs); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listChangeOrderUnits = `-- name: ListChangeOrderUnits :many
 SELECT unit_id, tool, name
 FROM change_order_units
@@ -17761,46 +17801,6 @@ func (q *Queries) ListChangeOrders(ctx context.Context, arg ListChangeOrdersPara
 			&i.CreatedAtMs,
 			&i.UpdatedAtMs,
 		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listBreakGlassSignIns = `-- name: ListBreakGlassSignIns :many
-SELECT id, CAST(last_sign_in_at_ms AS INTEGER) AS last_sign_in_at_ms FROM principals
-WHERE break_glass = 1
-  AND kind = 'person'
-  AND namespace_id IS NULL
-  AND deleted_at_ms IS NULL
-  AND last_sign_in_at_ms IS NOT NULL
-ORDER BY id
-`
-
-type ListBreakGlassSignInsRow struct {
-	ID             string
-	LastSignInAtMs int64
-}
-
-// The last sign-in of each live break-glass person of the installation that
-// signed in at least once. A sign-in of a break-glass account is its test.
-func (q *Queries) ListBreakGlassSignIns(ctx context.Context) ([]ListBreakGlassSignInsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listBreakGlassSignIns)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListBreakGlassSignInsRow
-	for rows.Next() {
-		var i ListBreakGlassSignInsRow
-		if err := rows.Scan(&i.ID, &i.LastSignInAtMs); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
