@@ -5,17 +5,24 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// spyBreakGlassStore counts its Consume calls and returns no pass.
+// spyBreakGlassStore counts its Use calls and returns no pass.
 type spyBreakGlassStore struct {
-	consumes int
+	uses int
 }
 
-func (*spyBreakGlassStore) Issue(context.Context, BreakGlassPass) error { return nil }
+func (*spyBreakGlassStore) IssueBreakGlassPass(context.Context, BreakGlassPass, namespace.Fence, audit.Entry) error {
+	return nil
+}
 
-func (s *spyBreakGlassStore) Consume(context.Context, BreakGlassKey, time.Time) (BreakGlassPass, error) {
-	s.consumes++
+func (s *spyBreakGlassStore) UseBreakGlassPass(
+	context.Context, BreakGlassKey, Record, namespace.Fence, func(BreakGlassPass) error,
+) (BreakGlassPass, error) {
+	s.uses++
 
 	var none BreakGlassPass
 
@@ -33,7 +40,7 @@ func TestApplyBreakGlassOnlyPassesRuleFailed(t *testing.T) {
 		"an engine down":   ErrUnavailable,
 		"an invalid input": ErrInvalid,
 	} {
-		spy := &spyBreakGlassStore{consumes: 0}
+		spy := &spyBreakGlassStore{uses: 0}
 		var (
 			svc Service
 			run stateWriteRun
@@ -44,13 +51,14 @@ func TestApplyBreakGlassOnlyPassesRuleFailed(t *testing.T) {
 		run.svc, run.onlyErrors = &svc, true
 		run.refusal = &RefusalError{Err: refusalErr, Record: "", Messages: nil, Job: nil}
 
-		key := BreakGlassKey{Holder: "alice", UnitID: "ws-1", Kind: OperationApply}
+		key := BreakGlassKey{Holder: "prn-alice", Namespace: "acme", UnitID: "ws-1", Kind: OperationApply}
 
-		run.applyBreakGlass(t.Context(), &rec, key)
+		stored := run.applyBreakGlass(t.Context(), &rec, key)
 
-		if spy.consumes != 0 || run.refusal == nil || !errors.Is(run.refusal.Err, refusalErr) || rec.BreakGlass != "" {
-			t.Errorf("%s: consumes = %d, refusal = %v, want no pass used and the refusal kept",
-				name, spy.consumes, run.refusal)
+		if stored || spy.uses != 0 || run.refusal == nil || !errors.Is(run.refusal.Err, refusalErr) ||
+			rec.BreakGlass != "" {
+			t.Errorf("%s: uses = %d, refusal = %v, want no pass used and the refusal kept",
+				name, spy.uses, run.refusal)
 		}
 	}
 }
@@ -105,7 +113,7 @@ func TestDecideOnlyErrors(t *testing.T) {
 func TestApplyBreakGlassNoRefusalUsesNoPass(t *testing.T) {
 	t.Parallel()
 
-	spy := &spyBreakGlassStore{consumes: 0}
+	spy := &spyBreakGlassStore{uses: 0}
 	var (
 		svc Service
 		run stateWriteRun
@@ -115,10 +123,47 @@ func TestApplyBreakGlassNoRefusalUsesNoPass(t *testing.T) {
 	svc.breakGlass, svc.now = spy, time.Now
 	run.svc, run.onlyErrors, run.refusal = &svc, true, nil
 
-	run.applyBreakGlass(t.Context(), &rec, BreakGlassKey{Holder: "alice", UnitID: "ws-1", Kind: OperationApply})
+	stored := run.applyBreakGlass(t.Context(), &rec,
+		BreakGlassKey{Holder: "prn-alice", Namespace: "acme", UnitID: "ws-1", Kind: OperationApply})
 
-	if spy.consumes != 0 || run.refusal != nil || rec.BreakGlass != "" {
-		t.Errorf("consumes = %d, refusal = %v, BreakGlass = %q, want no pass used and no change",
-			spy.consumes, run.refusal, rec.BreakGlass)
+	if stored || spy.uses != 0 || run.refusal != nil || rec.BreakGlass != "" {
+		t.Errorf("uses = %d, refusal = %v, BreakGlass = %q, want no pass used and no change",
+			spy.uses, run.refusal, rec.BreakGlass)
+	}
+}
+
+// TestPassedRecordKeepsTheInput checks that passedRecord changes a copy only:
+// a refused record that the caller stores never names a pass.
+func TestPassedRecordKeepsTheInput(t *testing.T) {
+	t.Parallel()
+
+	var (
+		rec   Record
+		inErr PolicyResult
+	)
+
+	inErr.Error = true
+	skipped := inErr
+	skipped.Skipped = true
+
+	var fine PolicyResult
+
+	var unit UnitResult
+
+	unit.Gates, unit.Result = []PolicyResult{inErr, skipped, fine}, ResultError
+	rec.Units = []UnitResult{unit}
+	rec.Result, rec.Warnings = ResultError, []string{"w"}
+
+	out := passedRecord(rec, "bgp-aaaaaaaaaaaaaaaaaaaa")
+
+	if rec.Result != ResultError || rec.BreakGlass != "" || len(rec.Warnings) != 1 ||
+		rec.Units[0].Gates[0].BrokenBy != "" {
+		t.Errorf("passedRecord changed its input: %+v", rec)
+	}
+
+	g := out.Units[0].Gates
+	if out.Result != ResultWarn || out.BreakGlass != "bgp-aaaaaaaaaaaaaaaaaaaa" || g[0].BrokenBy == "" ||
+		g[1].BrokenBy != "" || g[2].BrokenBy != "" {
+		t.Errorf("passedRecord = %+v, want warn, the pass, and BrokenBy on the gate in error that is not skipped", out)
 	}
 }

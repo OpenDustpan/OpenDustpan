@@ -672,3 +672,111 @@ func checkNamespaceReplay(t *testing.T, s RevocationStore, name namespace.Name, 
 		t.Fatal("namespace replay differs from the server notice")
 	}
 }
+
+type namespaceReplayStore interface {
+	RevocationStore
+	StagedAreaStore
+	RenameNamespace(t *testing.T, oldName, newName string)
+	HideReplayNamespace(t *testing.T, area backup.StagingArea)
+	DisableNoticeCount(t *testing.T) int
+}
+
+const replayTarget = "prn-replay-owner"
+
+type namespaceReplay struct {
+	store  namespaceReplayStore
+	staged StagedArea
+	owner  notify.Scope
+	other  notify.Scope
+}
+
+func stageNamespaceReplay(t *testing.T, s RevocationStore) namespaceReplay {
+	t.Helper()
+	r, ok := s.(namespaceReplayStore)
+	if !ok {
+		t.Fatal("missing namespace replay fixture")
+	}
+	revNamespaceNamed(t, s, "team")
+	owner, err := s.GetNamespace(t.Context(), "team")
+	if err != nil {
+		t.Fatal("read the original namespace")
+	}
+	revBreakGlassIn(t, s, replayTarget, "team")
+	revBreakGlassIn(t, s, "prn-replay-peer", "team")
+	r.RenameNamespace(t, "team", "renamed")
+	revNamespaceNamed(t, s, "team")
+	replacement, err := s.GetNamespace(t.Context(), "team")
+	if err != nil || replacement.ID == owner.ID {
+		t.Fatal("reuse the former name with a different ID")
+	}
+	x := StageRestoreArea(t, r)
+	if err = disableForReplay(t, s, replayTarget, revAt(10)); err != nil {
+		t.Fatal("disable the namespace account")
+	}
+	return namespaceReplay{
+		store: r, staged: x, owner: notify.NewNamespaceScope(owner.ID, "renamed"),
+		other: notify.NewNamespaceScope(replacement.ID, "team"),
+	}
+}
+
+func testReplayNamespaceReuse(t *testing.T, s RevocationStore) {
+	t.Helper()
+	f := stageNamespaceReplay(t, s)
+	x := f.staged
+	if _, err := f.store.ApplyRestoreArea(t.Context(), x.Swap, x.Area, backup.PlainSwap(false)); err != nil {
+		t.Fatal("restore the renamed namespace")
+	}
+	revPrincipalDisabled(t, s, replayTarget)
+	rows := disableRows(t, s, notify.ServerScope())
+	if len(rows) != 1 || rows[0].Attributes["namespace.id"] != f.owner.ID().String() ||
+		rows[0].Attributes["restore.id"] != string(x.ID) || rows[0].Attributes["principal.id"] != replayTarget {
+		t.Fatal("wrong replay owner, restore or account")
+	}
+	checkNamespaceReplay(t, s, f.owner.Name(), rows[0])
+	if len(disableRows(t, s, f.other)) != 0 || f.store.DisableNoticeCount(t) != 2 {
+		t.Fatal("the replacement namespace received a replay")
+	}
+}
+
+func testReplayMissingNamespace(t *testing.T, s RevocationStore) {
+	t.Helper()
+	f := stageNamespaceReplay(t, s)
+	x := f.staged
+	server := notify.ServerScope()
+	before, copyBefore := disableRows(t, s, server), disableRows(t, s, f.owner)
+	if len(before) != 1 || len(copyBefore) != 1 {
+		t.Fatal("want both live notices")
+	}
+	target := replayPrincipal(t, s, replayTarget)
+	peer := replayPrincipal(t, s, "prn-replay-peer")
+	f.store.HideReplayNamespace(t, x.Area)
+	_, err := f.store.ApplyRestoreArea(t.Context(), x.Swap, x.Area, backup.PlainSwap(false))
+	if !errors.Is(err, principal.ErrBreakGlassNoticeFailed) || !errors.Is(err, namespace.ErrNotFound) ||
+		errors.Is(err, notify.ErrInvalid) {
+		t.Fatal("want a missing namespace at replay")
+	}
+	if target != replayPrincipal(t, s, replayTarget) || peer != replayPrincipal(t, s, "prn-replay-peer") ||
+		f.store.DisableNoticeCount(t) != 2 {
+		t.Fatal("failed replay changed a live account or the notice count")
+	}
+	checkLiveCopies(t, f, before[0], copyBefore[0])
+}
+
+func checkLiveCopies(t *testing.T, f namespaceReplay, server, owner notify.Notification) {
+	t.Helper()
+	after, copyAfter := disableRows(t, f.store, server.Scope), disableRows(t, f.store, owner.Scope)
+	if len(after) != 1 || after[0].ID != server.ID || len(copyAfter) != 1 || copyAfter[0].ID != owner.ID ||
+		!maps.Equal(after[0].Attributes, server.Attributes) || !maps.Equal(copyAfter[0].Attributes, owner.Attributes) ||
+		len(disableRows(t, f.store, f.other)) != 0 || len(revReplayEntries(t, f.store)) != 0 {
+		t.Fatal("failed replay changed the live outbox or audit")
+	}
+}
+
+func replayPrincipal(t *testing.T, s RevocationStore, id string) principal.Principal {
+	t.Helper()
+	p, err := s.GetPrincipal(t.Context(), id)
+	if err != nil {
+		t.Fatal("read the live account")
+	}
+	return p
+}

@@ -11,6 +11,8 @@ import (
 )
 
 const (
+	// settingTrue is the text of a bool setting that is on.
+	settingTrue = "true"
 	// adminTokenMinBytes is the shortest bootstrap admin token that doctor
 	// accepts.
 	adminTokenMinBytes = 32
@@ -126,7 +128,38 @@ func databaseCheck(d doctorSettings) checkResult {
 		}
 	}
 
-	return checkResult{statusPass, nameDatabase, "the database is set"}
+	return databaseTransportCheck(d)
+}
+
+// databaseTransportCheck runs the transport rule of serve on a PostgreSQL
+// database URL: it fails with the text of serve, and warns when
+// --allow-insecure-database lets a mode below verify-full start. It opens no
+// connection. pgx reads the files that the URL names during the parse.
+func databaseTransportCheck(d doctorSettings) checkResult {
+	database := d.value("database")
+	if !cli.IsPostgresURL(database) {
+		return checkResult{statusPass, nameDatabase, "the database is set"}
+	}
+
+	transport, err := cli.DatabaseTransport(cli.DatabaseSettings{
+		URL: database, AllowInsecure: d.value(cli.AllowInsecureDatabaseFlag) == settingTrue,
+	})
+	if err != nil {
+		return checkResult{statusFail, nameDatabase, err.Error()}
+	}
+
+	if !transport.Verified() {
+		return checkResult{
+			statusWarn, nameDatabase,
+			fmt.Sprintf(
+				"%s: the database URL uses sslmode %s for host %s, and --%s is set. "+
+					"Set sslmode=verify-full in the database URL to verify the server",
+				cli.DatabaseTransportWarning, transport.Mode, transport.Host, cli.AllowInsecureDatabaseFlag,
+			),
+		}
+	}
+
+	return checkResult{statusPass, nameDatabase, "the database is set and uses sslmode verify-full"}
 }
 
 // adminTokenCheck checks that the operator set a bootstrap admin token and
@@ -200,7 +233,7 @@ func listenCheck(d doctorSettings) checkResult {
 		TLSCert:        d.value("tls-cert"),
 		TLSKey:         d.value("tls-key"),
 		PublicURL:      d.value("public-url"),
-		AllowPlainHTTP: d.value(cli.AllowPlainHTTPFlag) == "true",
+		AllowPlainHTTP: d.value(cli.AllowPlainHTTPFlag) == settingTrue,
 	})
 	if err != nil {
 		return checkResult{statusFail, nameListen, err.Error()}

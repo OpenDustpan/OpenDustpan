@@ -68,7 +68,6 @@ func newNamespaceHandler(t *testing.T, authz identity.Authorizer) testHandler {
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,

@@ -51,8 +51,9 @@ type releaseKind struct {
 // checkRelease reads the reason and the exit code of a release with an
 // allowlist. step-user-refused has no exit code. launcher-exit has an exit
 // code that asks for a release. Any other exit code, or an exit code with
-// another reason of the two, returns runner.ErrInvalid. Any other reason text
-// is a plain give-back with no entry.
+// another reason of the two, returns runner.ErrInvalid. Any other reason is a
+// plain give-back: runner.CheckReleaseReason checks its text, and the release
+// writes the entry claim-released with it.
 //
 // Defense in depth: job.DurableClaimer.Release checks the value of its reason
 // too, and the coordinator checks the exit code before it sends it. This check
@@ -73,6 +74,10 @@ func checkRelease(req *protocol.ReleaseRequest) (releaseKind, error) {
 
 		return releaseKind{reason: job.ReleaseLauncherExit, recorded: true}, nil
 	default:
+		if err := runner.CheckReleaseReason(req.Reason); err != nil {
+			return releaseKind{}, err
+		}
+
 		return releaseKind{reason: job.ReleaseGiveBack, recorded: false}, nil
 	}
 }

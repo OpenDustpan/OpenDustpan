@@ -65,7 +65,6 @@ func newInstanceHandler(
 		Tokens:             nil,
 		Access:             nil,
 		Audit:              st,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,

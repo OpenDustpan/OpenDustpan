@@ -103,11 +103,18 @@ type serverHandlerInputs struct {
 // the upgrade check reads, and the principal service when the store keeps
 // principals.
 func newServerHandler(in *serverHandlerInputs) (http.Handler, error) {
-	if in.principals != nil && !in.principals.WritesBreakGlassNotice() && in.logger != nil {
-		in.logger.Warn("break-glass disable notice: the principal store cannot write the notice " +
+	warnNoBreakGlassNotice(in.logger, in.principals)
+	return buildServerHandler(in)
+}
+
+// warnNoBreakGlassNotice writes one Warn line when the principal store cannot
+// write the break-glass disable notice in the transaction of the disable.
+// Each disable of a break-glass account is then refused.
+func warnNoBreakGlassNotice(logger *slog.Logger, principals *principal.Service) {
+	if principals != nil && !principals.WritesBreakGlassNotice() && logger != nil {
+		logger.Warn("break-glass disable notice: the principal store cannot write the notice " +
 			"in the transaction of the disable, so each disable of a break-glass account is refused")
 	}
-	return buildServerHandler(in)
 }
 
 func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
@@ -133,38 +140,38 @@ func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 	}
 
 	handler, err := serverapi.NewHandler(&serverapi.Config{
-		GitHost:          in.forgeService,
-		Idempotency:      in.idempotency,
-		Authenticator:    in.authenticator,
-		Authorizer:       in.authorizer,
-		Logger:           in.logger,
-		Namespaces:       in.namespaces,
-		Backups:          in.backups,
-		Restores:         in.restores,
-		Maintenance:      in.maintenance,
-		Metrics:          in.observed,
-		Version:          in.version,
-		Schema:           schemaReporterOf(in.store),
-		Journal:          journalReporterOf(in.store),
-		Principals:       in.principals,
-		Access:           in.access,
-		Reach:            in.reach,
-		Tokens:           in.tokens,
-		IPAllowlists:     in.extras.allow,
-		Gates:            gatesPort(in.gates),
-		SessionPolicy:    in.policies,
-		SessionKeys:      in.sessionKeys,
-		Audit:            in.extras.audit,
-		CheckpointEpochs: checkpointEpochsOf(in.chain),
-		OnAuditFailure:   in.observed.IncAuditAppendFailure,
-		DenialLimiter:    in.denialLimiter,
-		DeletedUnits:     in.deleted,
-		TempAdmins:       tempReaderOf(in.store),
-		Now:              in.now,
-		AuditChain:       auditChainPort(in.chain),
-		AuditSinks:       auditSinksOf(in.shipper),
-		Workers:          in.workers,
-		SignIn:           withPasskeys(in.signIn, in.extras.passkeys), ConsoleSignIn: in.consoleSignIn,
+		GitHost:            in.forgeService,
+		Idempotency:        in.idempotency,
+		Authenticator:      in.authenticator,
+		Authorizer:         in.authorizer,
+		Logger:             in.logger,
+		Namespaces:         in.namespaces,
+		Backups:            in.backups,
+		Restores:           in.restores,
+		Maintenance:        in.maintenance,
+		Metrics:            in.observed,
+		Version:            in.version,
+		Schema:             schemaReporterOf(in.store),
+		Journal:            journalReporterOf(in.store),
+		Principals:         in.principals,
+		Access:             in.access,
+		Reach:              in.reach,
+		Tokens:             in.tokens,
+		Gates:              gatesPort(in.gates),
+		SessionPolicy:      in.policies,
+		SessionKeys:        in.sessionKeys,
+		Audit:              in.extras.audit,
+		CheckpointEpochs:   checkpointEpochsOf(in.chain),
+		OnAuditFailure:     in.observed.IncAuditAppendFailure,
+		DenialLimiter:      in.denialLimiter,
+		DeletedUnits:       in.deleted,
+		TempAdmins:         tempReaderOf(in.store),
+		Now:                in.now,
+		AuditChain:         auditChainPort(in.chain),
+		AuditSinks:         auditSinksOf(in.shipper),
+		Workers:            in.workers,
+		SignIn:             withPasskeys(in.signIn, in.extras.passkeys),
+		ConsoleSignIn:      in.consoleSignIn,
 		Preferences:        newPreferencesService(in.store, in.now),
 		GitHostLinks:       newForgeLinkService(in.store, in.now),
 		LocalUsers:         in.extras.localUsers,

@@ -135,7 +135,7 @@ func (s *Service) ExpiredAt(ctx context.Context, now time.Time) ([]TempAdmin, er
 // Sweep ends every record that ends at or before the time of the Service
 // clock and that did not end yet, each with an entry from e, and returns
 // the principal IDs it ended, ordered by expiry. The entry names the
-// subject of e, or SweepSubject when e names none. When the Service has
+// subject of e. An entry with no subject is ErrMissingDependency. When the Service has
 // Reviews, it opens the review of each record that it ends, and then of
 // each earlier ended record whose review is not marked as opened, so a
 // failed open retries at the next sweep. OpenReview makes no second review
@@ -146,15 +146,17 @@ func (s *Service) ExpiredAt(ctx context.Context, now time.Time) ([]TempAdmin, er
 // next record, and at the end returns ErrSweepIncomplete with the IDs it
 // ended.
 func (s *Service) Sweep(ctx context.Context, e audit.Entry) ([]string, error) {
+	// No fallback subject: the schedule passes the entry of its housekeeping
+	// principal through SweepScheduled, and the host command passes its own.
+	if e.Subject == "" {
+		return nil, fmt.Errorf("%w: the sweep entry names no subject", ErrMissingDependency)
+	}
+
 	now := s.Now()
 
 	expired, err := s.ExpiredAt(ctx, now)
 	if err != nil {
 		return nil, err
-	}
-
-	if e.Subject == "" {
-		e.Subject = SweepSubject
 	}
 
 	var done []string
@@ -346,8 +348,8 @@ func change(e audit.Entry, at time.Time, object string) audit.Entry {
 }
 
 // expireEntry completes the entry e of the caller for the expiry of one
-// record at the time at. The subject stays the subject of e: SweepSubject
-// for the server, HostSubject for the host command.
+// record at the time at. The subject stays the subject of e: the
+// housekeeping principal for the server, HostSubject for the host command.
 func expireEntry(e audit.Entry, at time.Time, object string) audit.Entry {
 	e.At = at
 	e.Namespace = audit.ServerScope
@@ -358,8 +360,3 @@ func expireEntry(e audit.Entry, at time.Time, object string) audit.Entry {
 
 	return e
 }
-
-// SweepSubject is the subject of the audit entries of an expiry that the
-// server runs on its own schedule. It starts with '@', which no subject of
-// a principal holds, so it never names a principal.
-const SweepSubject = "@server"

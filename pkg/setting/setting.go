@@ -210,7 +210,10 @@ func (d Declaration) Validate() error {
 		return err
 	}
 
-	if d.Database {
+	// An empty default of a string setting means "no value", so the check of
+	// the declaration does not apply to it. This lets a declaration refuse an
+	// empty value from the API: the delete of the value is the way to clear it.
+	if d.Database && (d.Kind != KindString || d.Default != "") {
 		if err := d.CheckValue(d.Default); err != nil {
 			return fmt.Errorf("%w: default of %s: %w", ErrInvalidDeclaration, d.Key, err)
 		}

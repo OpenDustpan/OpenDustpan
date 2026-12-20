@@ -447,7 +447,6 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
