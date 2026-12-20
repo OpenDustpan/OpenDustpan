@@ -89,6 +89,16 @@ var operationLabels = map[string]apidesc.Label{
 		On(apidesc.KindNamespace).
 		WithBodies(apidesc.Typed[retractBody]("RetractProfileRevisionRequest"),
 			apidesc.Typed[revisionEntry]("ProfileRevision", profileNames...)),
+	apidesc.Pattern(http.MethodGet, diffPath): apidesc.Name("diffProfileRevisions", tagProfiles).
+		On(apidesc.KindNamespace).
+		WithQuery(
+			apidesc.StringParam("from", "The revision to compare from: a number, latest or a tag."),
+			apidesc.StringParam("to", "The revision to compare to: a number, latest or a tag. The default is latest."),
+			apidesc.StringParam("toProfile", "Another profile of the namespace, by name or ID, for the side to."),
+			showSecretsQuery,
+		).
+		WithBodies(apidesc.NoBody, apidesc.Typed[diffResponse]("ProfileDiff",
+			apidesc.Named[diffSide]("ProfileDiffSide"), apidesc.Named[diffSecret]("ProfileDiffSecret"))),
 	apidesc.Pattern(http.MethodPost, openPath): apidesc.Name("openProfile", tagProfiles).
 		WithStatus(http.StatusCreated).
 		On(apidesc.KindNamespace).

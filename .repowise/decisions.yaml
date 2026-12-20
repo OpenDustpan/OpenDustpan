@@ -4883,6 +4883,18 @@ decisions:
   accepted_artifact: "docs/adr/0431-a-destroy-approval-accepts-a-machine-only-when-named.md"
   evidence:
   - "docs/adr/0431-a-destroy-approval-accepts-a-machine-only-when-named.md"
+- id: "adr-0432"
+  title: "ADR 432: A profile diff compares secret values only for a caller who may open both sides"
+  decision: "1. **Compare only with `profile:open` on both sides (owner, 2026-12-19).** The diff compares the values of a secret path only for a caller with `profile:open` on both sides. The sides are both revisions of one profile, or both profiles with `toProfile`. It then answers `changed` or `unchanged`, with no value.\n2. **`present` for each other caller (owner, 2026-12-19).** A caller without `profile:open` on both sides gets `present` for a path on both sides. It gets `added` or `removed` for a path on one side. The server opens no value for that caller.\n3. **Write-only use stays (owner, 2026-12-19).** A caller can save a secret without the right to open it. The diff gives such a caller no yes or no answer about a value."
+  reason: "ADR 202 decision 5 says what a diff answers for each secret path. A diff of two revisions, or of two profiles of one namespace, answers \"for each path of a static secret, `changed` or `unchanged`, with no value\". ADR 203 decision 12 gives the diff with no secret value to `profile:read`."
+  scope:
+  - "docs/adr/0432-a-profile-diff-compares-secret-values-only-for-a-caller-who-may-open-both-sides.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-19"
+  accepted_artifact: "docs/adr/0432-a-profile-diff-compares-secret-values-only-for-a-caller-who-may-open-both-sides.md"
+  evidence:
+  - "docs/adr/0432-a-profile-diff-compares-secret-values-only-for-a-caller-who-may-open-both-sides.md"
 - id: "adr-0433"
   title: "ADR 433: The housekeeping namespace roles grow with each housekeeping purpose"
   decision: "1. **The list grows with each purpose (2026-12-19).** Each housekeeping purpose that acts inside a namespace has one namespace role. A new purpose that follows ADR 370 decision 2 and ADR 394 decision 2 adds its own role. ADR 394 decision 1 lists the roles of 22 November 2026. It is not a limit.\n2. **Each namespace creation writes each grant.** The rule of ADR 394 decision 1 applies to each role of the list. Each new namespace gets one stored grant for each role, with a creator and a time. A person can list, audit and revoke each grant.\n3. **The purge of deleted profiles is the sixth role.** `housekeeping-profile-purge` holds only `profile:purge`. No other built-in role holds `profile:purge`."

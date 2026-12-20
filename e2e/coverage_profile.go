@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	profileapi "opendustpan.org/opendustpan/internal/api/profile"
+	"opendustpan.org/opendustpan/internal/profilediff"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/profile"
 )
@@ -33,9 +34,15 @@ func coverageProfileRoutes(tb testing.TB) []RouteRef {
 		tb.Fatalf("profile service: %v", err)
 	}
 
+	diffs, err := profilediff.New(svc, struct{ profile.Sealer }{nil})
+	if err != nil {
+		tb.Fatalf("diff service: %v", err)
+	}
+
 	handler, err := profileapi.NewHandler(profileapi.Config{
 		AddressGate:   nil,
 		Profiles:      svc,
+		Diffs:         diffs,
 		Opens:         nil,
 		Authenticator: coverageAuthenticator{},
 		Authorizer:    coverageAuthorizer{},

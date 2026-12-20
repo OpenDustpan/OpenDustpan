@@ -185,6 +185,7 @@ func profileScenario(t *testing.T, env *e2e.Env, tool string) {
 	profileTags(t, env, one)
 	profileLabels(t, env, one, tool)
 	profileRollbackAndRetract(t, env, one, &tag)
+	profileDiff(t, env, one)
 	profileKeyedCreate(t, env, tool)
 	profileProxyExport(t, env, tool)
 	imported := profileImportChecks(t, env, tool)
@@ -430,6 +431,21 @@ func profileRollbackAndRetract(t *testing.T, env *e2e.Env, one string, tag *prof
 	profileStep(t, env, profileRequest("a rollback to a retracted revision is refused", http.MethodPost,
 		one+"/rollback", http.StatusBadRequest).withBody(`{"revision":2}`).withTag(tag.etag).
 		checking(profileMasked(`retracted`)))
+}
+
+// profileDiff compares revision 1 with the newest revision: the answer
+// names the changed lines and the change of each secret path, with no value.
+func profileDiff(t *testing.T, env *e2e.Env, one string) {
+	t.Helper()
+
+	profileStep(t, env, profileRequest("diff revision 1 and the newest revision", http.MethodGet,
+		one+"/diff?from=1&to=latest", http.StatusOK).
+		checking(profileMasked(`"revision":1`, `"revision":4`, `"path":"db.password","change":"unchanged"`)))
+	profileStep(t, env, profileRequest("diff revision 2 and revision 3", http.MethodGet,
+		one+"/diff?from=2&to=3", http.StatusOK).
+		checking(profileMasked(`"path":"db.password","change":"removed"`, `+  region: eu-central-1`)))
+	profileStep(t, env, profileRequest("a diff with no from is refused", http.MethodGet, one+"/diff",
+		http.StatusBadRequest))
 }
 
 // profileKeyedCreate sends one create with an Idempotency-Key two times. The

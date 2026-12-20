@@ -3130,6 +3130,7 @@ func (*pkg/profile.Service).Labels(ctx context.Context, a *pkg/profile.Actor, t 
 func (*pkg/profile.Service).List(ctx context.Context, a *pkg/profile.Actor, q pkg/profile.Filter) (pkg/profile.Page, error)
 func (*pkg/profile.Service).ListDeleted(ctx context.Context, a *pkg/profile.Actor, q pkg/profile.DeletedFilter) (pkg/profile.DeletedPage, error)
 func (*pkg/profile.Service).Locate(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, action pkg/identity.Action) (pkg/profile.Profile, error)
+func (*pkg/profile.Service).MayOpen(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (bool, error)
 func (*pkg/profile.Service).Object(ctx context.Context, ns pkg/namespace.Name, ref pkg/profile.Ref) (pkg/identity.Object, error)
 func (*pkg/profile.Service).Open(ctx context.Context, a *pkg/profile.Actor, in pkg/profile.OpenInput) (pkg/profile.Opened, error)
 func (*pkg/profile.Service).Purge(ctx context.Context, by *pkg/profile.Actor) ([]pkg/profile.Deleted, error)

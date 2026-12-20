@@ -11,6 +11,7 @@ import (
 	profileapi "opendustpan.org/opendustpan/internal/api/profile"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/expr"
+	"opendustpan.org/opendustpan/internal/profilediff"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
@@ -117,7 +118,13 @@ func newProfileHandler(in profileInputs) (http.Handler, error) {
 		sessionPolicy = in.policies
 	}
 
+	diffs, err := profilediff.New(profiles, in.sealer)
+	if err != nil {
+		return nil, fmt.Errorf("profile diff service: %w", err)
+	}
+
 	handler, err := profileapi.NewHandler(profileapi.Config{
+		Diffs:         diffs,
 		AddressGate:   in.addressGate,
 		Idempotency:   in.idempotency,
 		SessionPolicy: sessionPolicy,
