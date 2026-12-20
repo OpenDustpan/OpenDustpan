@@ -863,7 +863,7 @@ func (stubWorkspaces) Open(_ context.Context, sv workspace.StateVersion) (io.Rea
 // Restore makes the stub state current again as a new, forced version, so
 // the route tests prove authorization, not the state rules.
 func (stubWorkspaces) Restore(
-	ctx context.Context, id workspace.ID, from workspace.StateVersionID, _ string,
+	ctx context.Context, id workspace.ID, from workspace.StateVersionID, _ string, _ audit.Entry,
 ) (workspace.StateVersion, error) {
 	src, err := stubWorkspaces{}.ReadState(ctx, from)
 	if err != nil {
@@ -913,18 +913,18 @@ func (stubWorkspaces) RestoreExpecting(
 	id workspace.ID,
 	from workspace.StateVersionID,
 	by string,
-	expectCurrent workspace.StateVersionID,
+	want workspace.ExpectedRestore,
 ) (workspace.StateVersion, error) {
 	cur, err := stubWorkspaces{}.Current(ctx, id)
 	if err != nil {
 		return workspace.StateVersion{}, err
 	}
 
-	if cur.ID != expectCurrent {
+	if cur.ID != want.Current {
 		return workspace.StateVersion{}, workspace.ErrConcurrentModification
 	}
 
-	return stubWorkspaces{}.Restore(ctx, id, from, by)
+	return stubWorkspaces{}.Restore(ctx, id, from, by, want.Entry)
 }
 
 // History serves the stub state of ws-test123 as a list of one, so the list
@@ -2002,7 +2002,7 @@ func (errorWorkspaces) Open(_ context.Context, _ workspace.StateVersion) (io.Rea
 }
 
 func (errorWorkspaces) Restore(
-	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string,
+	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string, _ audit.Entry,
 ) (workspace.StateVersion, error) {
 	return workspace.StateVersion{}, errTestInternal
 }
@@ -2014,7 +2014,7 @@ func (errorWorkspaces) ReadRollbackChange(
 }
 
 func (errorWorkspaces) RestoreExpecting(
-	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string, _ workspace.StateVersionID,
+	_ context.Context, _ workspace.ID, _ workspace.StateVersionID, _ string, _ workspace.ExpectedRestore,
 ) (workspace.StateVersion, error) {
 	return workspace.StateVersion{}, errTestInternal
 }

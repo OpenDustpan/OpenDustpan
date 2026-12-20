@@ -2313,6 +2313,9 @@ const pkg/stack.ResourceCreated pkg/stack.ResourceChangeKind = "created"
 const pkg/stack.ResourceDeleted pkg/stack.ResourceChangeKind = "deleted"
 const pkg/stack.ResourceReplaced pkg/stack.ResourceChangeKind = "replaced"
 const pkg/stack.ResourceUpdated pkg/stack.ResourceChangeKind = "updated"
+const pkg/stack.RestoreChangeFrom untyped string = "restored-from"
+const pkg/stack.RestoreChangeUpdate untyped string = "update"
+const pkg/stack.RestoreChangeVersion untyped string = "state-version"
 const pkg/stack.SecretsProvidersMember untyped string = "secrets_providers"
 const pkg/stack.ServiceSecretsProvider untyped string = "service"
 const pkg/stack.SettingSupersededGraceMinutes untyped string = "stack.supersededGraceMinutes"
@@ -2418,6 +2421,8 @@ const pkg/workspace.ResourceCreated pkg/workspace.ResourceChangeKind = "created"
 const pkg/workspace.ResourceDeleted pkg/workspace.ResourceChangeKind = "deleted"
 const pkg/workspace.ResourceReplaced pkg/workspace.ResourceChangeKind = "replaced"
 const pkg/workspace.ResourceUpdated pkg/workspace.ResourceChangeKind = "updated"
+const pkg/workspace.RestoreChangeFrom untyped string = "restored-from"
+const pkg/workspace.RestoreChangeVersion untyped string = "state-version"
 const pkg/workspace.StatusFinalized pkg/workspace.StateStatus = "finalized"
 const pkg/workspace.StatusPending pkg/workspace.StateStatus = "pending"
 const pkg/workspace.SweepGracePeriod time.Duration = 3600000000000
@@ -3217,7 +3222,7 @@ func (*pkg/stack.Updates).OutputCheckpoint(ctx context.Context, ref pkg/stack.Re
 func (*pkg/stack.Updates).PreviousDeployment(ctx context.Context, ref pkg/stack.Ref, st pkg/stack.SelectedState) ([]byte, error)
 func (*pkg/stack.Updates).ReadMasked(ctx context.Context, args pkg/stack.ReadMaskedArgs) (pkg/stack.MaskedPage, error)
 func (*pkg/stack.Updates).Renew(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID, tok internal/token.Token, d time.Duration) (pkg/stack.Update, error)
-func (*pkg/stack.Updates).Restore(ctx context.Context, ref pkg/stack.Ref, version int64, subject string) (pkg/stack.Update, error)
+func (*pkg/stack.Updates).Restore(ctx context.Context, ref pkg/stack.Ref, version int64, subject string, e pkg/audit.Entry) (pkg/stack.Update, error)
 func (*pkg/stack.Updates).SaveCheckpoint(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID, tok internal/token.Token, in pkg/stack.CheckpointInput) error
 func (*pkg/stack.Updates).SaveCheckpointDelta(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID, tok internal/token.Token, in pkg/stack.DeltaInput) error
 func (*pkg/stack.Updates).SelectCheckpoint(ctx context.Context, ref pkg/stack.Ref, sel pkg/stack.StateSelector) (pkg/stack.Checkpoint, error)
@@ -3361,9 +3366,9 @@ func (*pkg/workspace.Service).ReadState(ctx context.Context, id pkg/workspace.St
 func (*pkg/workspace.Service).ReadStateAt(ctx context.Context, id pkg/workspace.ID, req pkg/workspace.StateAtRequest) (pkg/workspace.StateAtRead, error)
 func (*pkg/workspace.Service).ReadStateForClaim(ctx context.Context, id pkg/workspace.ID, jobID string) (pkg/workspace.StateVersion, error)
 func (*pkg/workspace.Service).RepeatsRelease(w pkg/workspace.Workspace, q pkg/workspace.ReleaseRepeat) bool
-func (*pkg/workspace.Service).Restore(ctx context.Context, id pkg/workspace.ID, from pkg/workspace.StateVersionID, holder string) (pkg/workspace.StateVersion, error)
+func (*pkg/workspace.Service).Restore(ctx context.Context, id pkg/workspace.ID, from pkg/workspace.StateVersionID, holder string, e pkg/audit.Entry) (pkg/workspace.StateVersion, error)
 func (*pkg/workspace.Service).RestoreDeleted(ctx context.Context, ns pkg/namespace.Name, id pkg/workspace.ID, newName pkg/workspace.Name, e pkg/audit.Entry) (pkg/workspace.Ref, error)
-func (*pkg/workspace.Service).RestoreExpecting(ctx context.Context, id pkg/workspace.ID, from pkg/workspace.StateVersionID, holder string, expectCurrent pkg/workspace.StateVersionID) (pkg/workspace.StateVersion, error)
+func (*pkg/workspace.Service).RestoreExpecting(ctx context.Context, id pkg/workspace.ID, from pkg/workspace.StateVersionID, holder string, want pkg/workspace.ExpectedRestore) (pkg/workspace.StateVersion, error)
 func (*pkg/workspace.Service).SetOverrides(ctx context.Context, id pkg/workspace.ID, ov pkg/namespace.Overrides) (pkg/workspace.Workspace, error)
 func (*pkg/workspace.Service).StateClientEncrypted(ctx context.Context, id pkg/workspace.StateVersionID) (bool, error)
 func (*pkg/workspace.Service).StateVersionWorkspace(ctx context.Context, id pkg/workspace.StateVersionID) (pkg/workspace.ID, error)
@@ -5318,6 +5323,7 @@ func pkg/stack.BlobFamily() internal/scopeaudit.Family
 func pkg/stack.CheckCheckpointBlobKey(ns pkg/namespace.ID, stackID pkg/stack.ID, update pkg/stack.UpdateID, key pkg/blob.Key) error
 func pkg/stack.CheckJournalBlobKey(ns pkg/namespace.ID, stackID pkg/stack.ID, update pkg/stack.UpdateID, key pkg/blob.Key) error
 func pkg/stack.CheckJournalSequenceIDs(seqs []int64) error
+func pkg/stack.CheckRestoreEntry(u pkg/stack.Update, stackID pkg/stack.ID, e pkg/audit.Entry) error
 func pkg/stack.CheckServiceSecrets(deployment []byte) error
 func pkg/stack.CheckTagValues(tags map[string]string) error
 func pkg/stack.CheckTags(tags map[string]string) error
@@ -5541,6 +5547,7 @@ func pkg/unitsettings/unitsettingstest.Run(t *testing.T, newHarness pkg/unitsett
 func pkg/workspace.CheckClaimEntry(fence pkg/namespace.Fence, entry pkg/audit.Entry) error
 func pkg/workspace.CheckRenewable(c *pkg/workspace.Claim, r pkg/workspace.ClaimRenewal) error
 func pkg/workspace.CheckRenewed(c *pkg/workspace.Claim, r pkg/workspace.ClaimRenewal) error
+func pkg/workspace.CheckRestoreEntry(sv pkg/workspace.StateVersion, e pkg/audit.Entry) error
 func pkg/workspace.ClaimEndEntry(c *pkg/workspace.ClaimEnd) (pkg/audit.Entry, error)
 func pkg/workspace.ClaimRefusalEntry(ns pkg/namespace.Name, ws pkg/workspace.Name, c *pkg/workspace.Claim, at time.Time) (pkg/audit.Entry, error)
 func pkg/workspace.DiffStates(ctx context.Context, from pkg/workspace.StateWithMarks, to pkg/workspace.StateWithMarks, cursor string, size int) (pkg/workspace.StateDiff, error)
@@ -7559,7 +7566,7 @@ type pkg/stack.UpdateID string
 type pkg/stack.UpdateKey struct{NewKey pkg/stack.NewItemKeyFunc}
 type pkg/stack.UpdateKind string
 type pkg/stack.UpdateStatus string
-type pkg/stack.UpdateStore interface{ActiveUpdate(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.Update, error); ActiveUpdatesInNamespace(ctx context.Context, ns pkg/namespace.Name) ([]pkg/stack.Update, error); CreateUpdate(ctx context.Context, u pkg/stack.Update, key pkg/stack.UpdateKey, fence pkg/namespace.Fence) error; GetUpdate(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID) (pkg/stack.Update, error); ListUpdates(ctx context.Context, ref pkg/stack.Ref, page pkg/stack.Page) ([]pkg/stack.Update, error); SaveUpdate(ctx context.Context, u pkg/stack.Update, fence pkg/namespace.Fence) error; StartUpdate(ctx context.Context, u pkg/stack.Update, fence pkg/namespace.Fence) (pkg/stack.Update, error)}
+type pkg/stack.UpdateStore interface{ActiveUpdate(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.Update, error); ActiveUpdatesInNamespace(ctx context.Context, ns pkg/namespace.Name) ([]pkg/stack.Update, error); CreateUpdate(ctx context.Context, u pkg/stack.Update, key pkg/stack.UpdateKey, fence pkg/namespace.Fence) error; GetUpdate(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID) (pkg/stack.Update, error); ListUpdates(ctx context.Context, ref pkg/stack.Ref, page pkg/stack.Page) ([]pkg/stack.Update, error); SaveUpdate(ctx context.Context, u pkg/stack.Update, fence pkg/namespace.Fence) error; SaveUpdateWithEntry(ctx context.Context, u pkg/stack.Update, fence pkg/namespace.Fence, e pkg/audit.Entry) error; StartUpdate(ctx context.Context, u pkg/stack.Update, fence pkg/namespace.Fence) (pkg/stack.Update, error)}
 type pkg/stack.Updates struct{}
 type pkg/stack.UpdatesConfig struct{Updates pkg/stack.UpdateStore; Membership pkg/stack.Membership; Checkpoints pkg/stack.CheckpointStore; Events pkg/stack.EventStore; Namespaces *pkg/namespace.Service; Tokens pkg/stack.TokenChecker; Stacks pkg/stack.CheckpointStacks; Blobs pkg/blob.Store; Refusals internal/scopeaudit.Recorder; Now func() time.Time; Logger *log/slog.Logger; MaxCheckpointBytes int; Journal *pkg/stack.JournalEntries; Replayer pkg/stack.JournalReplayer; ManualLocks pkg/stack.ManualLocks; Sealer pkg/secret.ItemSealer; BlobGuard pkg/backup/blobguard.Leases; OnDeleteWait pkg/backup/blobguard.WaitCounter; CheckpointSweep pkg/stack.SweepAccess; SupersededGrace func(ctx context.Context) (time.Duration, error)}
 type pkg/stack.VersionBlame struct{Stack pkg/stack.ID; Changes []pkg/stack.ResourceChange; Version int}
@@ -7819,6 +7826,7 @@ type pkg/workspace.ClaimWorkspaces interface{GetWorkspaceByID(ctx context.Contex
 type pkg/workspace.ClientEncrypted uint8
 type pkg/workspace.Config struct{Workspaces pkg/workspace.Store; States pkg/workspace.StateStore; Blobs pkg/blob.Store; Namespaces *pkg/namespace.Service; OutOfScope internal/scopeaudit.Recorder; Sealer pkg/workspace.Sealer; Logger *log/slog.Logger; BlobGuard pkg/backup/blobguard.Leases; OnDeleteWait pkg/backup/blobguard.WaitCounter; Now func() time.Time; MaxStateBytes int64; MaxPendingVersions int; Retention time.Duration; ManualLocks pkg/workspace.ManualLocks; BlobSweep pkg/workspace.SweepAccess}
 type pkg/workspace.DeletedStore interface{PurgeWorkspace(ctx context.Context, id pkg/workspace.ID, fence pkg/namespace.Fence, dueBy time.Time, e pkg/audit.Entry) error; RestoreWorkspace(ctx context.Context, id pkg/workspace.ID, newName pkg/workspace.Name, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/workspace.Ref, error)}
+type pkg/workspace.ExpectedRestore struct{Current pkg/workspace.StateVersionID; Entry pkg/audit.Entry}
 type pkg/workspace.ID string
 type pkg/workspace.ItemBlame struct{Workspace pkg/workspace.ID; StateVersion pkg/workspace.StateVersionID; Changes []pkg/workspace.ResourceChange; Ordinal int64; ResourceCount int64; Opaque bool; LineageChanged bool}
 type pkg/workspace.ItemSummary struct{Ordinal int64; ResourceCount int64; Created int64; Updated int64; Replaced int64; Deleted int64; Opaque bool; LineageChanged bool}
@@ -7868,7 +7876,7 @@ type pkg/workspace.StateInstance struct{Attributes any}
 type pkg/workspace.StatePage struct{Resources []pkg/workspace.StateResource; NextCursor string; Incomplete bool}
 type pkg/workspace.StateResource struct{Address string; Type string; Provider string; Module string; Changed bool}
 type pkg/workspace.StateStatus string
-type pkg/workspace.StateStore interface{CountPendingStateVersions(ctx context.Context, workspace pkg/workspace.ID) (int, error); CreateStateVersion(ctx context.Context, sv pkg/workspace.StateVersion, fence pkg/namespace.Fence, maxPending int) error; CurrentStateVersion(ctx context.Context, workspace pkg/workspace.ID) (pkg/workspace.StateVersion, error); DeleteExpiredPendingStateVersions(ctx context.Context, workspace pkg/workspace.ID, before time.Time, fence pkg/namespace.Fence) ([]pkg/workspace.StateVersion, error); DiscardStateVersion(ctx context.Context, id pkg/workspace.StateVersionID, fence pkg/namespace.Fence) error; FenceAndUnlock(ctx context.Context, w pkg/workspace.Workspace, sv pkg/workspace.StateVersion, expect pkg/workspace.StateVersionID, fence pkg/namespace.Fence, e pkg/audit.Entry) error; FinalizeStateVersion(ctx context.Context, sv pkg/workspace.StateVersion, fence pkg/namespace.Fence) error; FinalizeStateVersionExpecting(ctx context.Context, sv pkg/workspace.StateVersion, fence pkg/namespace.Fence, expect pkg/workspace.StateVersionID) error; FinalizeStateVersionForClaim(ctx context.Context, sv pkg/workspace.StateVersion, fence pkg/namespace.Fence, c pkg/workspace.ClaimFinalize) error; GetStateVersion(ctx context.Context, id pkg/workspace.StateVersionID) (pkg/workspace.StateVersion, error); GetStateVersions(ctx context.Context, ids []pkg/workspace.StateVersionID) ([]pkg/workspace.StateVersion, error); GetWorkspaceStateVersion(ctx context.Context, ns pkg/namespace.Name, ws pkg/workspace.ID, id pkg/workspace.StateVersionID) (pkg/workspace.StateVersion, error); ListStateVersions(ctx context.Context, workspace pkg/workspace.ID, page pkg/workspace.Page) ([]pkg/workspace.StateVersion, int, error); RecordUploadAttempt(ctx context.Context, id pkg/workspace.StateVersionID, key pkg/blob.Key, fence pkg/namespace.Fence) (pkg/blob.Key, error); ReferencedContentKeys(ctx context.Context, workspace pkg/workspace.ID) ([]pkg/blob.Key, error); SaveSensitiveMarks(ctx context.Context, id pkg/workspace.StateVersionID, marks pkg/workspace.SensitiveMarks, fence pkg/namespace.Fence) error}
+type pkg/workspace.StateStore interface{CountPendingStateVersions(ctx context.Context, workspace pkg/workspace.ID) (int, error); CreateStateVersion(ctx context.Context, sv pkg/workspace.StateVersion, fence pkg/namespace.Fence, maxPending int) error; CurrentStateVersion(ctx context.Context, workspace pkg/workspace.ID) (pkg/workspace.StateVersion, error); DeleteExpiredPendingStateVersions(ctx context.Context, workspace pkg/workspace.ID, before time.Time, fence pkg/namespace.Fence) ([]pkg/workspace.StateVersion, error); DiscardStateVersion(ctx context.Context, id pkg/workspace.StateVersionID, fence pkg/namespace.Fence) error; FenceAndUnlock(ctx context.Context, w pkg/workspace.Workspace, sv pkg/workspace.StateVersion, expect pkg/workspace.StateVersionID, fence pkg/namespace.Fence, e pkg/audit.Entry) error; FinalizeRestore(ctx context.Context, sv pkg/workspace.StateVersion, fence pkg/namespace.Fence, expect *pkg/workspace.StateVersionID, e pkg/audit.Entry) error; FinalizeStateVersion(ctx context.Context, sv pkg/workspace.StateVersion, fence pkg/namespace.Fence) error; FinalizeStateVersionExpecting(ctx context.Context, sv pkg/workspace.StateVersion, fence pkg/namespace.Fence, expect pkg/workspace.StateVersionID) error; FinalizeStateVersionForClaim(ctx context.Context, sv pkg/workspace.StateVersion, fence pkg/namespace.Fence, c pkg/workspace.ClaimFinalize) error; GetStateVersion(ctx context.Context, id pkg/workspace.StateVersionID) (pkg/workspace.StateVersion, error); GetStateVersions(ctx context.Context, ids []pkg/workspace.StateVersionID) ([]pkg/workspace.StateVersion, error); GetWorkspaceStateVersion(ctx context.Context, ns pkg/namespace.Name, ws pkg/workspace.ID, id pkg/workspace.StateVersionID) (pkg/workspace.StateVersion, error); ListStateVersions(ctx context.Context, workspace pkg/workspace.ID, page pkg/workspace.Page) ([]pkg/workspace.StateVersion, int, error); RecordUploadAttempt(ctx context.Context, id pkg/workspace.StateVersionID, key pkg/blob.Key, fence pkg/namespace.Fence) (pkg/blob.Key, error); ReferencedContentKeys(ctx context.Context, workspace pkg/workspace.ID) ([]pkg/blob.Key, error); SaveSensitiveMarks(ctx context.Context, id pkg/workspace.StateVersionID, marks pkg/workspace.SensitiveMarks, fence pkg/namespace.Fence) error}
 type pkg/workspace.StateVersion struct{CreatedAt time.Time; FinalizedAt time.Time; UploadExpiresAt time.Time; Upload internal/token.Digest; ID pkg/workspace.StateVersionID; Workspace pkg/workspace.ID; Holder string; LockID string; Lineage string; Status pkg/workspace.StateStatus; Content pkg/blob.Key; Outputs []byte; MD5 [16]byte; Serial int64; Size int64; Received pkg/workspace.UploadReceipt; Force bool; UnlockedWrite bool; Sealed bool; ClientEncrypted pkg/workspace.ClientEncrypted; SensitiveMarks pkg/workspace.SensitiveMarks; RestoredFrom pkg/workspace.StateVersionID; FenceBy string; Origin pkg/identity.StateOrigin}
 type pkg/workspace.StateVersionID string
 type pkg/workspace.StateWithMarks struct{State []byte; Marks pkg/workspace.SensitiveMarks}
