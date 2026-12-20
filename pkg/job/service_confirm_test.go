@@ -398,17 +398,19 @@ func TestServiceActionsConfirmNeedsAStarterID(t *testing.T) {
 
 	readers := []struct {
 		name string
-		ids  job.PrincipalIDs
+		// ids makes a new reader for each subtest: the subtests run in
+		// parallel, and the fake records each call with no lock.
+		ids func() job.PrincipalIDs
 	}{
-		{"reader with no ID", &fakePrincipalIDs{id: "", err: nil, asked: nil}},
-		{"no reader", nil},
+		{"reader with no ID", func() job.PrincipalIDs { return &fakePrincipalIDs{id: "", err: nil, asked: nil} }},
+		{"no reader", func() job.PrincipalIDs { return nil }},
 	}
 
 	for _, reader := range readers {
 		for _, v := range []job.Verdict{job.VerdictApprove, job.VerdictReject} {
 			t.Run(reader.name+" "+string(v), func(t *testing.T) {
 				t.Parallel()
-				checkNoStarterID(t, reader.ids, v)
+				checkNoStarterID(t, reader.ids(), v)
 			})
 		}
 	}

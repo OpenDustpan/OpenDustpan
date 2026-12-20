@@ -789,6 +789,13 @@ CREATE TABLE item_keys (
     CONSTRAINT item_keys_shredded_at_ms_check CHECK ((shredded_at_ms >= 0))
 );
 
+CREATE TABLE job_artifact_sweep_cursor (
+    id integer NOT NULL,
+    after_job_id text NOT NULL,
+    updated_at_ms bigint NOT NULL,
+    CONSTRAINT job_artifact_sweep_cursor_id_check CHECK ((id = 1))
+);
+
 CREATE TABLE job_freezes (
     id text NOT NULL,
     namespace_id text NOT NULL,
@@ -1108,6 +1115,7 @@ CREATE TABLE notification_subscriptions (
     sink_id text NOT NULL,
     types text NOT NULL,
     objects text NOT NULL,
+    tools text NOT NULL,
     min_severity bigint NOT NULL,
     state text NOT NULL,
     reason text NOT NULL,
@@ -2283,6 +2291,9 @@ ALTER TABLE ONLY issuer_settings
 
 ALTER TABLE ONLY item_keys
     ADD CONSTRAINT item_keys_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY job_artifact_sweep_cursor
+    ADD CONSTRAINT job_artifact_sweep_cursor_pkey PRIMARY KEY (id);
 
 ALTER TABLE ONLY job_freezes
     ADD CONSTRAINT job_freezes_pkey PRIMARY KEY (id);

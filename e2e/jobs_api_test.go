@@ -720,6 +720,16 @@ func refusesBadStarts(ctx context.Context, t *testing.T, env *e2e.Env) {
 		})
 	}
 
+	// No runner runs the Pulumi CLI yet, so a plan of a live stack is refused
+	// before the server stores a job.
+	createStack(ctx, t, env, e2e.Namespace+"/"+jobsUnit+"/prod")
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "a start of a plan of a Pulumi stack", Method: http.MethodPost,
+		Path: jobsRoute, Body: strings.Replace(startBody(jobsPool, "plan"), `"tool":"opentofu","name":"`+jobsUnit+`"`,
+			`"tool":"pulumi","name":"`+jobsUnit+`/prod"`, 1),
+		Want: http.StatusUnprocessableEntity, Scheme: "token", Check: withCode("job.unsupported"),
+	})
+
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "a start on a unit that does not exist", Method: http.MethodPost,
 		Path: jobsRoute, Body: strings.Replace(startBody(jobsPool, "plan"), jobsUnit, "no-such", 1),

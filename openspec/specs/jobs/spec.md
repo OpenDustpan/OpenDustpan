@@ -196,6 +196,19 @@ The server SHALL write a denied audit entry when a job start or a drift check st
 - **WHEN** a caller starts a job or a drift check with an https repository URL whose host is an IP address, a number or `localhost`
 - **THEN** the server answers 400 `job.invalid` and writes one denied entry with the fixed reason and without the URL
 
+### Requirement: The server starts jobs only of a tool that a runner runs
+
+The server SHALL refuse the start of a job of a unit whose tool has no e2e step and no runner that runs its CLI. In this version, the server SHALL start jobs only of OpenTofu workspaces. A start of a job of a Pulumi stack SHALL fail with 422 and the code `job.unsupported`, SHALL store no job, and SHALL write a denied audit entry. The check SHALL be an allowlist of tools, so that an unknown tool is refused too.
+
+#### Scenario: A plan of a Pulumi stack
+- **WHEN** a caller with `unit:run-plan` on a live Pulumi stack starts a plan job of the stack
+- **THEN** the server answers 422 with the code `job.unsupported`, stores no job, and writes a denied audit entry with the reason "the server cannot start this job"
+
+#### Scenario: A plan of an OpenTofu workspace
+- **WHEN** a caller with `unit:run-plan` on a live OpenTofu workspace starts a plan job of the workspace
+- **THEN** the planner passes the tool check and the job starts as before
+
+
 ### Requirement: The job list names each damaged row
 
 The job list SHALL answer, for each stored job row of the page that the server cannot decode and whose unit the caller may list, the job ID, the kind of the damage, the state of the row and the unit. Each value SHALL come from a column of the row or from the inventory, and never from the body of the row. The count `damaged` SHALL equal the number of these entries.

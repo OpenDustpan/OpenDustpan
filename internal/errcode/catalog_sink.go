@@ -31,6 +31,9 @@ const (
 	SinkSubscriptionInvalid = "sink.subscription-invalid"
 	// SinkSubscriptionNotFound means that the subscription does not exist in the namespace.
 	SinkSubscriptionNotFound = "sink.subscription-not-found"
+	// SinkSubscriptionObjectNotFound means that a filter entry of the subscription names a unit or a collection
+	// that the namespace does not hold.
+	SinkSubscriptionObjectNotFound = "sink.subscription-object-not-found"
 	// SinkSubscriptionSinkNotFound means that the subscription names a notification destination that the namespace
 	// does not hold.
 	SinkSubscriptionSinkNotFound = "sink.subscription-sink-not-found"
@@ -71,6 +74,11 @@ func sinkSpecs() []Spec {
 		},
 		{Code: SinkSubscriptionInvalid, Meaning: "the subscription is not valid", Args: nil},
 		{Code: SinkSubscriptionNotFound, Meaning: "the subscription does not exist in the namespace", Args: nil},
+		{
+			Code:    SinkSubscriptionObjectNotFound,
+			Meaning: "a filter entry of the subscription names a unit or a collection that the namespace does not hold",
+			Args:    nil,
+		},
 		{
 			Code:    SinkSubscriptionSinkNotFound,
 			Meaning: "the subscription names a notification destination that the namespace does not hold",

@@ -49,7 +49,7 @@ const (
 // ClaimsOf builds the claims of an access cookie from the stored session s
 // that a sign-in started at now, and from the method of the sign-in. It sets
 // a kind and a time only for a step that happened in this sign-in. An SSO
-// time that is zero, after now, or older than MaxTokenFreshness gives no
+// time that is zero, after now, or older than MaxFreshAuth gives no
 // fact. An unknown method gives no fact.
 func ClaimsOf(s session.Session, how SignInMethod, now time.Time) session.Claims {
 	c := session.Claims{
@@ -70,7 +70,7 @@ func ClaimsOf(s session.Session, how SignInMethod, now time.Time) session.Claims
 		c.FreshKind, c.FreshAt = session.FreshPassword, now
 	case SignInSSO:
 		at := wireMilli(s.AuthTime)
-		if !at.IsZero() && !at.After(now) && now.Sub(at) <= session.MaxTokenFreshness {
+		if !at.IsZero() && !at.After(now) && now.Sub(at) <= session.MaxFreshAuth {
 			c.FreshKind, c.FreshAt = session.FreshSSO, at
 		}
 	case SignInNoStep:

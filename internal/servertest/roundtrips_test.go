@@ -1992,6 +1992,10 @@ const attemptClaimTrips = 23
 // The fixed part takes sessionKeyTableTrips off for session_keys, the table
 // of the session key ring, which a restore leaves empty.
 //
+// The fixed part takes jobSweepCursorTrips off for job_artifact_sweep_cursor,
+// the place of the walk of the job artifact sweep, which a restore leaves
+// empty.
+//
 // The fixed part also holds attemptClaimTrips, and perTable holds the
 // claimReadTrips of the claim read for the table file of each table: the
 // backup that the restore holds reads the claim before each put under
@@ -2011,7 +2015,7 @@ func restoreModel() costModel {
 			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips +
 			stagedAuditChainTrips + changeOrderTablesTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips -
-			breakGlassPassTableTrips,
+			jobSweepCursorTrips - breakGlassPassTableTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2236,6 +2240,12 @@ const mfaEmptiedTableTrips = 2
 // restore only reads it for its column check, 1 round trip, where perOther
 // gives 2.
 const sessionKeyTableTrips = 1
+
+// jobSweepCursorTrips is the change in the fixed part for
+// job_artifact_sweep_cursor, the place of the walk of the job artifact sweep.
+// A backup holds none of its rows, and the restore only reads it for its
+// column check, 1 round trip, where perOther gives 2.
+const jobSweepCursorTrips = 1
 
 // breakGlassPassTableTrips is the change in the fixed part for
 // gate_break_glass_passes, the emptied table of the break-glass passes of

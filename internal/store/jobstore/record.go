@@ -922,6 +922,47 @@ func (s *Store) ArtifactNames(ctx context.Context, ns namespace.Name, id job.ID)
 	return out, nil
 }
 
+// SweepCursors keeps the place of the walk of the job artifact sweep. The
+// Runner of each SQL adapter implements it; the store forwards to it.
+type SweepCursors interface {
+	ArtifactSweepCursor(ctx context.Context) (job.ID, error)
+	SetArtifactSweepCursor(ctx context.Context, after job.ID) error
+}
+
+// errNoSweepCursors is the answer of a store whose Runner keeps no place of
+// the walk. The sweep then fails closed: it stores no place.
+var errNoSweepCursors = fmt.Errorf("%w: the store keeps no place of the walk of the artifact sweep",
+	job.ErrUnsupported)
+
+// ArtifactSweepCursor implements job.ArtifactKeyStore.
+func (s *Store) ArtifactSweepCursor(ctx context.Context) (job.ID, error) {
+	c, ok := s.run.(SweepCursors)
+	if !ok {
+		return "", errNoSweepCursors
+	}
+
+	after, err := c.ArtifactSweepCursor(ctx)
+	if err != nil {
+		return "", fmt.Errorf("read the place of the walk: %w", err)
+	}
+
+	return after, nil
+}
+
+// SetArtifactSweepCursor implements job.ArtifactKeyStore.
+func (s *Store) SetArtifactSweepCursor(ctx context.Context, after job.ID) error {
+	c, ok := s.run.(SweepCursors)
+	if !ok {
+		return errNoSweepCursors
+	}
+
+	if err := c.SetArtifactSweepCursor(ctx, after); err != nil {
+		return fmt.Errorf("store the place of the walk: %w", err)
+	}
+
+	return nil
+}
+
 // storedPartKinds returns, for each plan of ids that has parts, the kinds of its
 // parts. A reserved plan has no entry. A row that does not decode is
 // ErrDamaged, so the sweep deletes nothing for a job whose plan it cannot read.
