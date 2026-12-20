@@ -86,7 +86,10 @@ func serverReducingKeys() []string {
 // notReductions holds the routes whose shape looks like an access reduction
 // and that the list leaves out on purpose, each with its reason.
 func notReductions() map[string]string {
-	return map[string]string{}
+	return map[string]string{
+		"DELETE /api/dustpan/v1/me/tokens/{id}/ip-allowlist": "the delete of the IP allowlist of a token " +
+			"lets the token in from more addresses: it widens access",
+	}
 }
 
 // allServerRoutes returns the routes of the handler of these tests and the

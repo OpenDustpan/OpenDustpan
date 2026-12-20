@@ -225,6 +225,35 @@ type BreakGlassReview struct {
 	Version               int64
 }
 
+type ChangeOrder struct {
+	ID              string
+	NamespaceID     string
+	Title           string
+	Description     string
+	CreatorID       string
+	CreatorSubject  string
+	CreatorKind     string
+	State           string
+	Version         int64
+	Revision        int64
+	ClosedByID      string
+	ClosedBySubject string
+	ClosedByKind    string
+	CloseReason     string
+	ClosedAtMs      sql.NullInt64
+	CreatedAtMs     int64
+	UpdatedAtMs     int64
+}
+
+type ChangeOrderUnit struct {
+	ChangeOrderID string
+	Revision      int64
+	UnitID        string
+	Tool          string
+	Name          string
+	Position      int64
+}
+
 type Checkpoint struct {
 	StackID       string
 	UpdateID      string
@@ -721,6 +750,12 @@ type Job struct {
 	CreatedAtMs      int64
 	UpdatedAtMs      int64
 	StateChangedAtMs int64
+}
+
+type JobArtifactSweepCursor struct {
+	ID          int64
+	AfterJobID  string
+	UpdatedAtMs int64
 }
 
 type JobFreeze struct {

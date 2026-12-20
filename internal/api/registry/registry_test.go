@@ -314,7 +314,8 @@ func newFixtureWithSigner(t *testing.T, signer *pluginurl.Signer, authz fixtureA
 	}
 
 	handler, err := apiregistry.NewHandler(apiregistry.Config{
-		Service: svc, Authenticator: testAuthn{}, Authorizer: authz.handler, Audit: store,
+		AddressGate: nil,
+		Service:     svc, Authenticator: testAuthn{}, Authorizer: authz.handler, Audit: store,
 		Namespaces: namespaces, OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil, Idempotency: idem,
 		Logger: slog.New(slog.DiscardHandler),
 	})
@@ -1360,7 +1361,8 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 	t.Parallel()
 
 	_, err := apiregistry.NewHandler(apiregistry.Config{
-		Service: nil, Authenticator: nil, Authorizer: nil, Audit: nil, Namespaces: nil,
+		AddressGate: nil,
+		Service:     nil, Authenticator: nil, Authorizer: nil, Audit: nil, Namespaces: nil,
 		OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil, Idempotency: nil, Logger: nil,
 	})
 	if err == nil {

@@ -1244,9 +1244,17 @@ func newArtifactSweeper(svc services, cfg *settings) (*job.ArtifactSweeper, bool
 	}
 
 	s, err := job.NewArtifactSweeper(job.ArtifactSweeperConfig{
-		Jobs: cfg.jobStore, Names: ports.names, Blobs: blobs, Namespaces: jobNamespaces{namespaces: svc.namespaces},
-		Guard: ports.guard, Clock: ports.clock, Operations: cfg.durableStore, Audit: ports.entries,
-		Principal: principal.Housekeeping(purpose), Authorizer: cfg.authorizer, Logger: log,
+		Jobs:         cfg.jobStore,
+		Names:        ports.names,
+		Blobs:        blobs,
+		Namespaces:   jobNamespaces{namespaces: svc.namespaces},
+		Guard:        ports.guard,
+		Clock:        ports.clock,
+		Operations:   cfg.durableStore,
+		Audit:        ports.entries,
+		Principal:    principal.Housekeeping(purpose),
+		Authorizer:   cfg.authorizer,
+		Logger:       log,
 		Now:          cfg.now,
 		OnDeleteWait: blobDeleteWait(cfg.observed),
 	})

@@ -139,7 +139,8 @@ func newRegistryHandler(
 	}
 
 	handler, err := registryapi.NewHandler(registryapi.Config{
-		Service: regSvc, Authenticator: cfg.authenticator, Authorizer: cfg.authorizer,
+		AddressGate: routeAddressGate(cfg),
+		Service:     regSvc, Authenticator: cfg.authenticator, Authorizer: cfg.authorizer,
 		Audit: entries, Namespaces: svc.namespaces,
 		OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter, Sessions: cfg.sessionCookies,
 		Idempotency: idem, Logger: cfg.logger,

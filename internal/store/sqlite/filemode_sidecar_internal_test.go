@@ -203,10 +203,12 @@ func TestPrivateConnectorRefusesWideSidecarFile(t *testing.T) {
 	t.Parallel()
 
 	path := writeDatabaseStub(t)
+	// modeof gives each file that SQLite makes the mode of the database file,
+	// as the DSNs of the store do: the private VFS refuses a wide journal.
 	dsn := (&url.URL{
 		Scheme:   fileScheme,
 		Path:     path,
-		RawQuery: url.Values{"_pragma": {"journal_mode(wal)"}}.Encode(),
+		RawQuery: encodeDSNQuery(url.Values{"_pragma": {"journal_mode(wal)"}, "modeof": {path}}),
 	}).String()
 
 	// The first connection makes the -wal and -shm files, and stays open.
