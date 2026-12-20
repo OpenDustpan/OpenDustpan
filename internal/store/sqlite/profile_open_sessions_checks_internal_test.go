@@ -34,8 +34,9 @@ func TestProfileOpenSessionChecksRefuseABadRow(t *testing.T) {
 	for _, stmt := range []string{
 		`INSERT INTO namespaces (name, primary_installation, failover_version, created_at_ms, id)
 			VALUES ('acme', 'eu-west', 1, 0, 'ns-pos')`,
-		`INSERT INTO profiles (namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms)
-			VALUES ('ns-pos', 'prf-1', 'base', 1, 'prn-1', 0, 0, 0)`,
+		`INSERT INTO profiles (namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms,
+			purge_after_ms, deletion_protection)
+			VALUES ('ns-pos', 'prf-1', 'base', 1, 'prn-1', 0, 0, 0, 0, 0)`,
 	} {
 		if _, err := s.conn.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("seed %q: %v", stmt, err)

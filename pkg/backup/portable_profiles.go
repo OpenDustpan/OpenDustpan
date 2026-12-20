@@ -28,6 +28,8 @@ func portableProfileTables() []PortableTable {
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: portColUpdatedAtMs, Kind: KindTime},
 				{Name: "deleted_at_ms", Kind: KindTime},
+				{Name: "purge_after_ms", Kind: KindTime},
+				{Name: "deletion_protection", Kind: KindBool},
 			},
 		},
 		{
