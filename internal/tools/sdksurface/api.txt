@@ -1150,6 +1150,7 @@ const pkg/job.ReconcileVersion untyped int = 1
 const pkg/job.RedactMarker untyped string = "[redacted]"
 const pkg/job.ReleaseGiveBack pkg/job.ReleaseReason = "give-back"
 const pkg/job.ReleaseLauncherExit pkg/job.ReleaseReason = "launcher-exit"
+const pkg/job.ReleaseOperationPodRefused pkg/job.ReleaseReason = "operation-pod-refused"
 const pkg/job.ReleaseStepUserRefused pkg/job.ReleaseReason = "step-user-refused"
 const pkg/job.ReservedEnvPrefix untyped string = "DUSTPAN_"
 const pkg/job.RoleHook pkg/job.StepRole = "hook"
@@ -1225,6 +1226,9 @@ const pkg/jobtoken.MaxLifetime time.Duration = 5570520000000000
 const pkg/jobtoken.SecretLength int = 47
 const pkg/jobtoken.SecretPrefix untyped string = "odj_"
 const pkg/launcher.Binary untyped string = "dustpan-launcher"
+const pkg/launcher.ContainerCopy untyped string = "copy"
+const pkg/launcher.ContainerHelper untyped string = "helper"
+const pkg/launcher.ContainerWorkload untyped string = "workload"
 const pkg/launcher.DefaultBinDir untyped string = "/dustpan/bin"
 const pkg/launcher.DefaultSecretsDir untyped string = "/dustpan/secrets"
 const pkg/launcher.DefaultWorkDir untyped string = "/dustpan/work"
@@ -1274,7 +1278,9 @@ const pkg/launcher.MaxHelperRequest untyped int = 1024
 const pkg/launcher.MaxMaskLen untyped int = 65536
 const pkg/launcher.MaxMaskValues untyped int = 256
 const pkg/launcher.MaxSecretsDirBytes int = 55
+const pkg/launcher.MaxSharedRead untyped int = 16777216
 const pkg/launcher.MaxStepIndex untyped int = 9999
+const pkg/launcher.MediumMemory untyped string = "Memory"
 const pkg/launcher.MinMaskLen untyped int = 4
 const pkg/launcher.ModeBinary untyped int = 457
 const pkg/launcher.ModeCopy pkg/launcher.Mode = "copy"
@@ -1286,6 +1292,26 @@ const pkg/launcher.ModeRun pkg/launcher.Mode = "run"
 const pkg/launcher.ModeSocket untyped int = 384
 const pkg/launcher.ModeStepChild pkg/launcher.Mode = "step-child"
 const pkg/launcher.ModeSweepHelper pkg/launcher.Mode = "sweep-helper"
+const pkg/launcher.RefusedAdmittedMismatch pkg/launcher.PodRefusalCode = "admitted-mismatch"
+const pkg/launcher.RefusedCapability pkg/launcher.PodRefusalCode = "capability"
+const pkg/launcher.RefusedField pkg/launcher.PodRefusalCode = "field"
+const pkg/launcher.RefusedHostPath pkg/launcher.PodRefusalCode = "host-path"
+const pkg/launcher.RefusedImage pkg/launcher.PodRefusalCode = "image"
+const pkg/launcher.RefusedPreviewIdentity pkg/launcher.PodRefusalCode = "preview-identity"
+const pkg/launcher.RefusedPrivateVolume pkg/launcher.PodRefusalCode = "private-volume"
+const pkg/launcher.RefusedPrivileged pkg/launcher.PodRefusalCode = "privileged"
+const pkg/launcher.RefusedSameUser pkg/launcher.PodRefusalCode = "same-user"
+const pkg/launcher.RefusedSecretsVolume pkg/launcher.PodRefusalCode = "secrets-volume"
+const pkg/launcher.RefusedSharedNamespace pkg/launcher.PodRefusalCode = "shared-namespace"
+const pkg/launcher.RefusedVolume pkg/launcher.PodRefusalCode = "volume"
+const pkg/launcher.RefusedWorkspaceReuse pkg/launcher.PodRefusalCode = "workspace-reuse"
+const pkg/launcher.SharedChanged pkg/launcher.SharedCheck = "changed"
+const pkg/launcher.SharedHardLink pkg/launcher.SharedCheck = "hard-link"
+const pkg/launcher.SharedMissing pkg/launcher.SharedCheck = "missing"
+const pkg/launcher.SharedName pkg/launcher.SharedCheck = "name"
+const pkg/launcher.SharedNotRegular pkg/launcher.SharedCheck = "not-regular"
+const pkg/launcher.SharedSymlink pkg/launcher.SharedCheck = "symlink"
+const pkg/launcher.SharedTooLarge pkg/launcher.SharedCheck = "too-large"
 const pkg/launcher.SocketFixedBytes int = 52
 const pkg/launcher.SocketHelper untyped string = "helper.sock"
 const pkg/launcher.StepChild untyped string = "dustpan-step-child"
@@ -1294,6 +1320,16 @@ const pkg/launcher.StepRootBytes int = 32
 const pkg/launcher.SweepHelper untyped string = "dustpan-sweep-helper"
 const pkg/launcher.ToolOpenTofu pkg/launcher.Tool = "opentofu"
 const pkg/launcher.ToolPulumi pkg/launcher.Tool = "pulumi"
+const pkg/launcher.VolumeCheckout untyped string = "checkout"
+const pkg/launcher.VolumeEmptyDir pkg/launcher.VolumeKind = "emptyDir"
+const pkg/launcher.VolumeHandoff untyped string = "handoff"
+const pkg/launcher.VolumeHome untyped string = "home"
+const pkg/launcher.VolumeHostPath pkg/launcher.VolumeKind = "hostPath"
+const pkg/launcher.VolumeLauncher untyped string = "launcher"
+const pkg/launcher.VolumePrivate untyped string = "private"
+const pkg/launcher.VolumeProjected pkg/launcher.VolumeKind = "projected"
+const pkg/launcher.VolumeSecrets untyped string = "secrets"
+const pkg/launcher.VolumeToken untyped string = "token"
 const pkg/launcher/helper.KindGit untyped string = "git"
 const pkg/launcher/helper.KindOpenTofu untyped string = "opentofu"
 const pkg/launcher/helper.MaxAnswer untyped int = 16384
@@ -1544,6 +1580,7 @@ const pkg/notify.MembershipMassRemoval pkg/notify.Type = "membership.mass-remova
 const pkg/notify.NoURLRefPrefix untyped string = "itm-nourl-"
 const pkg/notify.OnCallHandoff pkg/notify.Type = "on-call.handoff"
 const pkg/notify.OnCallSyncFailed pkg/notify.Type = "on-call.sync-failed"
+const pkg/notify.ProfileTagChanged pkg/notify.Type = "profile.tag-changed"
 const pkg/notify.ReasonCreatorAccess untyped string = "the creator lost access"
 const pkg/notify.ReasonFenceMismatch untyped string = "the fence names another ID than the scope of the row"
 const pkg/notify.ReasonScopeMismatch untyped string = "the subscription is in another scope"
@@ -1837,6 +1874,7 @@ const pkg/profile.MaxSessionOwnerBytes untyped int = 256
 const pkg/profile.MaxSessionPathBytes untyped int = 1024
 const pkg/profile.MaxSessionPaths untyped int = 1024
 const pkg/profile.MaxSubjectBytes untyped int = 600
+const pkg/profile.MaxTags untyped int = 32
 const pkg/profile.MaxTokenLifetime time.Duration = 3600000000000
 const pkg/profile.MinNextKeyAge time.Duration = 7200000000000
 const pkg/profile.MinSessionDuration time.Duration = 60000000000
@@ -1857,6 +1895,7 @@ const pkg/profile.RotateNormal pkg/profile.RotationKind = "normal"
 const pkg/profile.RotateScheduled pkg/profile.RotationKind = "scheduled"
 const pkg/profile.SchemaVersion untyped int = 1
 const pkg/profile.SessionIDPrefix untyped string = "pos-"
+const pkg/profile.TagLatest pkg/profile.TagName = "latest"
 const pkg/profile/provider.DefaultTimeout time.Duration = 10000000000
 const pkg/profile/provider.KindLogin pkg/profile/provider.Kind = "login"
 const pkg/profile/provider.KindOutputs pkg/profile/provider.Kind = "outputs"
@@ -1999,6 +2038,8 @@ const pkg/runner.MinLease time.Duration = 30000000000
 const pkg/runner.MinNonce untyped int = 32
 const pkg/runner.NonceTTL time.Duration = 120000000000
 const pkg/runner.OfflineAfter time.Duration = 120000000000
+const pkg/runner.PodCheckDesigned pkg/runner.PodCheck = "designed"
+const pkg/runner.PodCheckStrict pkg/runner.PodCheck = "strict"
 const pkg/runner.PoolIDPrefix untyped string = "rp-"
 const pkg/runner.ProofWindow time.Duration = 60000000000
 const pkg/runner.ProtocolVersion untyped int = 1
@@ -2082,6 +2123,13 @@ const pkg/runner/protocol.HelperDeniedLimit pkg/runner/protocol.HelperDeniedReas
 const pkg/runner/protocol.HelperDeniedPeer pkg/runner/protocol.HelperDeniedReason = "peer"
 const pkg/runner/protocol.HelperDeniedPeerCred pkg/runner/protocol.HelperDeniedReason = "peercred"
 const pkg/runner/protocol.HelperDeniedRequest pkg/runner/protocol.HelperDeniedReason = "request"
+const pkg/runner/protocol.HelperDeniedSharedChanged pkg/runner/protocol.HelperDeniedReason = "shared-changed"
+const pkg/runner/protocol.HelperDeniedSharedHardLink pkg/runner/protocol.HelperDeniedReason = "shared-hard-link"
+const pkg/runner/protocol.HelperDeniedSharedMissing pkg/runner/protocol.HelperDeniedReason = "shared-missing"
+const pkg/runner/protocol.HelperDeniedSharedName pkg/runner/protocol.HelperDeniedReason = "shared-name"
+const pkg/runner/protocol.HelperDeniedSharedNotRegular pkg/runner/protocol.HelperDeniedReason = "shared-not-regular"
+const pkg/runner/protocol.HelperDeniedSharedSymlink pkg/runner/protocol.HelperDeniedReason = "shared-symlink"
+const pkg/runner/protocol.HelperDeniedSharedTooLarge pkg/runner/protocol.HelperDeniedReason = "shared-too-large"
 const pkg/runner/protocol.MaxBody untyped int = 4194304
 const pkg/runner/protocol.MaxHelperDenialCount untyped int = 2147483647
 const pkg/runner/protocol.MaxLogBytesPerPhase untyped int = 1073741824
@@ -2116,6 +2164,7 @@ const pkg/runner/protocol.PathSessionStepEnd untyped string = "/runner/v1/sessio
 const pkg/runner/protocol.PathSessionSweepReport untyped string = "/runner/v1/session/sweep-report"
 const pkg/runner/protocol.Prefix untyped string = "/runner/v1"
 const pkg/runner/protocol.ReleaseReasonLauncherExit untyped string = "launcher-exit"
+const pkg/runner/protocol.ReleaseReasonOperationPodRefused untyped string = "operation-pod-refused"
 const pkg/runner/protocol.ReleaseReasonStepUserRefused untyped string = "step-user-refused"
 const pkg/runner/protocol.SweepFailureCapRounds pkg/runner/protocol.SweepFailure = "cap-rounds"
 const pkg/runner/protocol.SweepFailureCapTime pkg/runner/protocol.SweepFailure = "cap-time"
@@ -2855,6 +2904,11 @@ func (*pkg/job.TriggerRef).Validate() error
 func (*pkg/jobtoken.Service).Authenticate(ctx context.Context, secret string) (pkg/identity.Principal, pkg/identity.Object, error)
 func (*pkg/jobtoken.Service).AuthenticateToken(ctx context.Context, raw string) (pkg/identity.Principal, error)
 func (*pkg/jobtoken.Service).Issue(ctx context.Context, req *pkg/jobtoken.IssueRequest) (pkg/jobtoken.Secret, error)
+func (*pkg/launcher.OperationPod).Template() (pkg/launcher.PodTemplate, error)
+func (*pkg/launcher.PodRefusalError).Error() string
+func (*pkg/launcher.PodRefusalError).Unwrap() error
+func (*pkg/launcher.SharedRefusalError).Error() string
+func (*pkg/launcher.SharedRefusalError).Unwrap() error
 func (*pkg/launcher.StreamMasker).Add(value []byte) error
 func (*pkg/launcher.StreamMasker).Close() error
 func (*pkg/launcher.StreamMasker).Mask(p []byte) error
@@ -3056,6 +3110,9 @@ func (*pkg/profile.Service).ReadSession(ctx context.Context, a *pkg/profile.Acto
 func (*pkg/profile.Service).Revisions(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, page pkg/profile.RevisionPage) ([]pkg/profile.Revision, error)
 func (*pkg/profile.Service).Save(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, in pkg/profile.Change) (pkg/profile.Profile, pkg/profile.Revision, error)
 func (*pkg/profile.Service).SessionObject(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name, id string) (pkg/identity.Object, error)
+func (*pkg/profile.Service).SetTag(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, name pkg/profile.TagName, revision int) (pkg/profile.Profile, pkg/profile.Tag, error)
+func (*pkg/profile.Service).Tag(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, name pkg/profile.TagName) (pkg/profile.Profile, pkg/profile.Tag, error)
+func (*pkg/profile.Service).Tags(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (pkg/profile.Profile, []pkg/profile.Tag, error)
 func (*pkg/profile/provider.BlockError).Error() string
 func (*pkg/profile/provider.BlockError).Unwrap() error
 func (*pkg/profile/provider.Registry).Retire(ctx context.Context, name string, req pkg/profile/provider.RetireRequest) error
@@ -3088,6 +3145,7 @@ func (*pkg/runner.JoinToken).CheckUse(now time.Time) error
 func (*pkg/runner.Pool).Allows(k pkg/runner.Isolation) bool
 func (*pkg/runner.Pool).EffectiveConcurrency() int
 func (*pkg/runner.Pool).EffectiveLease() time.Duration
+func (*pkg/runner.Pool).EffectivePodCheck() pkg/runner.PodCheck
 func (*pkg/runner.Pool).ReadOnly() bool
 func (*pkg/runner.Pool).Validate() error
 func (*pkg/runner.Runner).CanRejoin(now time.Time) bool
@@ -3778,6 +3836,7 @@ func (pkg/jobtoken.Secret).GoString() string
 func (pkg/jobtoken.Secret).Reveal() string
 func (pkg/jobtoken.Secret).String() string
 func (pkg/jobtoken.Token).Validate() error
+func (pkg/launcher.PodRefusalCode).Valid() bool
 func (pkg/launcher.StepUser).Owner() pkg/launcher.Owner
 func (pkg/launcher.TmpfsVolume).Prepare(dir string) (string, error)
 func (pkg/launcher/proxy.UpstreamProxy).GoString() string
@@ -3914,6 +3973,8 @@ func (pkg/principal.NamespaceServiceGuard).AdminSubjects() []string
 func (pkg/principal.NamespaceServiceGuard).AuthenticateToken(ctx context.Context, token string) (pkg/identity.Principal, error)
 func (pkg/principal.Principal).Validate() error
 func (pkg/principal.Removal).Validate() error
+func (pkg/profile.At).Check() error
+func (pkg/profile.At).Newest() bool
 func (pkg/profile.Discovery).MarshalJSON() ([]byte, error)
 func (pkg/profile.IssuerSettings).ETag() string
 func (pkg/profile.Key).Info() pkg/profile.KeyInfo
@@ -3941,6 +4002,7 @@ func (pkg/profile.Session).Root() pkg/profile.ID
 func (pkg/profile.Session).Sealed() []byte
 func (pkg/profile.SessionOwner).Valid() error
 func (pkg/profile.SettingsPatch).Apply(s pkg/profile.IssuerSettings) (pkg/profile.IssuerSettings, error)
+func (pkg/profile.TagMove).Check() error
 func (pkg/profile/provider.Kind).Valid() bool
 func (pkg/profile/provider.Type).Valid() bool
 func (pkg/registry.Address).Label() string
@@ -3970,6 +4032,7 @@ func (pkg/runner.Key).ID() string
 func (pkg/runner.Key).RotationDue(now time.Time) bool
 func (pkg/runner.Key).Validate() error
 func (pkg/runner.Kind).Valid() bool
+func (pkg/runner.PodCheck).Valid() bool
 func (pkg/runner.ProxySettings).AllowedRanges() []string
 func (pkg/runner.ProxySettings).UpstreamURL() string
 func (pkg/runner.Purpose).Valid() bool
@@ -4411,6 +4474,7 @@ func pkg/dustpan.WithNamespaceStore(s pkg/namespace.Store) pkg/dustpan.Option
 func pkg/dustpan.WithNotifyReader(r pkg/notify.Reader) pkg/dustpan.Option
 func pkg/dustpan.WithOIDCProvider(p pkg/dustpan.OIDCProvider) pkg/dustpan.Option
 func pkg/dustpan.WithOperationLease(d time.Duration) pkg/dustpan.Option
+func pkg/dustpan.WithPasswordHashMemoryBudget(kib uint32) pkg/dustpan.Option
 func pkg/dustpan.WithPostgreSQL(dsn string, opts ...pkg/dustpan.StoreOption) pkg/dustpan.Option
 func pkg/dustpan.WithProfileSessions(st pkg/profile.Sessions) pkg/dustpan.Option
 func pkg/dustpan.WithProfileStore(st pkg/profile.Store) pkg/dustpan.Option
@@ -4798,6 +4862,9 @@ func pkg/jobtoken.StepDeadline(stepStart time.Time, stepTimeout time.Duration, g
 func pkg/jobtoken/jobtokentest.CaseNames() []string
 func pkg/jobtoken/jobtokentest.Run(t *testing.T, newHarness pkg/jobtoken/jobtokentest.Factory)
 func pkg/launcher.BuildEnv(in pkg/launcher.EnvInput) ([]string, error)
+func pkg/launcher.CheckAdmittedPod(want *pkg/launcher.OperationPod, admitted *pkg/launcher.PodTemplate, check pkg/runner.PodCheck) error
+func pkg/launcher.CheckEmptyCheckout(root *os.Root) error
+func pkg/launcher.CheckPodEnded(uid string, read *pkg/launcher.PodRead) error
 func pkg/launcher.CheckSandboxSpec(iso pkg/runner.Isolation, spec *pkg/runner.SandboxSpec) error
 func pkg/launcher.Command(bin string, a *pkg/launcher.Args) []string
 func pkg/launcher.CopyBinary(src string, dest string) error
@@ -4806,12 +4873,18 @@ func pkg/launcher.DispositionFor(c pkg/launcher.ExitCode) pkg/launcher.Dispositi
 func pkg/launcher.GitConfig(helper string) ([]byte, error)
 func pkg/launcher.HelpRequested(argv []string) bool
 func pkg/launcher.NewMasker(out pkg/launcher.Emit) *pkg/launcher.StreamMasker
+func pkg/launcher.NewOperationPod(t *pkg/launcher.PodTemplate) (pkg/launcher.OperationPod, error)
 func pkg/launcher.OpenTofuAnswer(host string, serverURL string, token string) ([]byte, error)
 func pkg/launcher.OpenTofuConfig() []byte
 func pkg/launcher.Parse(argv []string) (pkg/launcher.Args, error)
 func pkg/launcher.ParseProxyFlags(rest []string) (string, pkg/tlspolicy.Policy, error)
+func pkg/launcher.PodRefusalCodes() []pkg/launcher.PodRefusalCode
 func pkg/launcher.PulumiCredentials(serverURL string, token string) ([]byte, error)
 func pkg/launcher.ReadHandoff(f *os.File) (string, error)
+func pkg/launcher.ReadShared(root *os.Root, name string) ([]byte, error)
+func pkg/launcher.RefusalCodeOf(err error) (pkg/launcher.PodRefusalCode, bool)
+func pkg/launcher.SharedCheckOf(err error) (pkg/launcher.SharedCheck, bool)
+func pkg/launcher.SharedChecks() []pkg/launcher.SharedCheck
 func pkg/launcher.Usage() string
 func pkg/launcher.ValidHandoffToken(s string) bool
 func pkg/launcher/helper.Run(ctx context.Context, c *pkg/launcher/helper.Call) error
@@ -5117,6 +5190,7 @@ func pkg/profile.ParseName(s string) (pkg/profile.Name, error)
 func pkg/profile.ParseOpenConsumer(s string) (pkg/profile.OpenConsumer, error)
 func pkg/profile.ParseRef(s string) (pkg/profile.Ref, error)
 func pkg/profile.ParseSessionID(s string) (string, error)
+func pkg/profile.ParseTagName(s string) (pkg/profile.TagName, error)
 func pkg/profile.PlanRotation(keys []pkg/profile.Key, now time.Time, o pkg/profile.RotationOptions) (pkg/profile.RotationPlan, error)
 func pkg/profile.PrincipalOwner(subject string) pkg/profile.SessionOwner
 func pkg/profile.RefByID(id pkg/profile.ID) pkg/profile.Ref
@@ -5225,6 +5299,7 @@ func pkg/runner.RenewEvery(d time.Duration) time.Duration
 func pkg/runner.RotateChallenge(runnerID string, next pkg/runner.Key) []byte
 func pkg/runner.SafeReleaseReason(s string) string
 func pkg/runner.ServiceAccountFor(p pkg/runner.Purpose, w *pkg/runner.Work, sa *pkg/runner.ServiceAccounts) (string, error)
+func pkg/runner.ServiceAccountForOperation(p pkg/runner.Purpose, w *pkg/runner.Work, sa *pkg/runner.ServiceAccounts) (string, error)
 func pkg/runner.SessionChallenge(serverURL string, handoffToken string, k pkg/runner.Key) []byte
 func pkg/runner.StepUserCapabilities() pkg/runner.CapabilitySets
 func pkg/runner.SweepKind(pool string) pkg/durable.Kind
@@ -5237,6 +5312,7 @@ func pkg/runner/client.CryptoRandom(r io.Reader, log *log/slog.Logger) func(n in
 func pkg/runner/client.New(cfg pkg/runner/client.Config) (*pkg/runner/client.Loop, error)
 func pkg/runner/client.Run(ctx context.Context, cfg pkg/runner/client.Config, handle pkg/runner/client.Handler) error
 func pkg/runner/protocol.FromStd(d time.Duration) pkg/runner/protocol.Duration
+func pkg/runner/protocol.HelperDeniedReasons() []pkg/runner/protocol.HelperDeniedReason
 func pkg/runner/protocol.NeedsNonce(p string) bool
 func pkg/runner/runnertest.Run(t *testing.T, newHarness pkg/runner/runnertest.Factory)
 func pkg/runner/runnertest.RunPoolProxyStore(t *testing.T, newHarness pkg/runner/runnertest.ProxyFactory)
@@ -6648,6 +6724,7 @@ type pkg/jobtoken/jobtokentest.Harness struct{Store pkg/jobtoken.Store; Namespac
 type pkg/jobtoken/jobtokentest.Operation struct{ID pkg/durable.ID; State pkg/durable.State; Token int64; LeaseEnd time.Time}
 type pkg/jobtoken/jobtokentest.Starter struct{ID string; Principal pkg/identity.Principal}
 type pkg/launcher.Args struct{Mode pkg/launcher.Mode; Server string; Handoff pkg/runner.Handoff; Coordinator string; CAFile string; TokenFile string; WorkDir string; SecretsDir string; Dest string; HelperArgs []string; StepUser *pkg/launcher.StepUser; AllowTLS12 bool; TLS12Destinations []string}
+type pkg/launcher.ContainerState struct{Name string; Terminated bool}
 type pkg/launcher.Delivery string
 type pkg/launcher.Disposition string
 type pkg/launcher.Emit func(masked []byte) error
@@ -6656,12 +6733,23 @@ type pkg/launcher.ExitCode int
 type pkg/launcher.Masker interface{Add(value []byte) error; Close() error; Mask(p []byte) error}
 type pkg/launcher.MemoryVolume interface{Prepare(dir string) (string, error)}
 type pkg/launcher.Mode string
+type pkg/launcher.OperationPod struct{}
 type pkg/launcher.Owner struct{UID uint32; GID uint32}
+type pkg/launcher.PodContainer struct{Name string; Image string; RunAsUser int64; RunAsGroup int64; RunAsNonRoot bool; Privileged bool; AllowPrivilegeEscalation bool; AddCapabilities []string; DropCapabilities []string; Mounts []pkg/launcher.PodMount}
+type pkg/launcher.PodMount struct{Volume string; Path string; ReadOnly bool}
+type pkg/launcher.PodRead struct{NotFound bool; UID string; Containers []pkg/launcher.ContainerState}
+type pkg/launcher.PodRefusalCode string
+type pkg/launcher.PodRefusalError struct{Code pkg/launcher.PodRefusalCode; Detail string}
+type pkg/launcher.PodTemplate struct{ShareProcessNamespace bool; HostNetwork bool; HostPID bool; HostIPC bool; ServiceAccount string; AutomountServiceAccountToken bool; SeccompRuntimeDefault bool; FSGroup int64; SupplementalGroups []int64; OtherFields []string; EphemeralContainers []pkg/launcher.PodContainer; InitContainers []pkg/launcher.PodContainer; Containers []pkg/launcher.PodContainer; Volumes []pkg/launcher.PodVolume}
+type pkg/launcher.PodVolume struct{Name string; Kind pkg/launcher.VolumeKind; Medium string; SizeLimit int64}
+type pkg/launcher.SharedCheck string
+type pkg/launcher.SharedRefusalError struct{Check pkg/launcher.SharedCheck; Name string}
 type pkg/launcher.StepUser struct{UID uint32 "json:\"uid\""; GID uint32 "json:\"gid\""}
 type pkg/launcher.StreamMasker struct{}
 type pkg/launcher.TmpfsVolume struct{}
 type pkg/launcher.TokenSource interface{GitToken(ctx context.Context, host string) (string, error); Token(ctx context.Context, host string) (string, error)}
 type pkg/launcher.Tool string
+type pkg/launcher.VolumeKind string
 type pkg/launcher/helper.Answer struct{Token string "json:\"token,omitempty\""; Username string "json:\"username,omitempty\""}
 type pkg/launcher/helper.Call struct{Mode pkg/launcher.Mode; Args []string; Stdin io.Reader; Stdout io.Writer; Socket string; Dial pkg/launcher/helper.Dialer}
 type pkg/launcher/helper.Dialer func(ctx context.Context, path string) (net.Conn, error)
@@ -7062,9 +7150,9 @@ type pkg/principal/principaltest.UnchangedDisableRead func(ctx context.Context, 
 type pkg/principal/principaltest.WriteHolder interface{HoldAuditWrites(t *testing.T) (release func()); WaitForLockWaiters(t *testing.T, n int)}
 type pkg/profile.Actor struct{Principal pkg/identity.Principal; By pkg/audit.Entry}
 type pkg/profile.Anchor struct{Namespace pkg/namespace.Name; ID pkg/profile.ID; Latest int}
-type pkg/profile.At struct{Number int}
+type pkg/profile.At struct{Number int; Tag pkg/profile.TagName}
 type pkg/profile.Change struct{Base int; Document []byte; Reason string}
-type pkg/profile.Config struct{Store pkg/profile.Store; Namespaces pkg/namespace.Store; Sealer pkg/profile.Sealer; Audit pkg/audit.Store; Authorizer pkg/identity.Authorizer; Sessions pkg/profile.Sessions; Evaluator pkg/profile.Evaluator; Now func() time.Time; Logger *log/slog.Logger}
+type pkg/profile.Config struct{Store pkg/profile.Store; Namespaces pkg/namespace.Store; Sealer pkg/profile.Sealer; Audit pkg/audit.Store; Authorizer pkg/identity.Authorizer; Sessions pkg/profile.Sessions; Evaluator pkg/profile.Evaluator; Notifier pkg/notify.Outbox; Now func() time.Time; Logger *log/slog.Logger}
 type pkg/profile.Consumer string
 type pkg/profile.CopyCheck struct{At time.Time; URL string; Steps []pkg/profile.CopyStep; Verified []pkg/profile.KeyID; OK bool}
 type pkg/profile.CopyStep struct{Name string; Detail string; OK bool}
@@ -7102,12 +7190,13 @@ type pkg/profile.Page struct{Profiles []pkg/profile.Profile; Next pkg/profile.Na
 type pkg/profile.Profile struct{ID pkg/profile.ID; Namespace pkg/namespace.Name; Name pkg/profile.Name; Latest int; CreatedAt time.Time; CreatedBy string; UpdatedAt time.Time}
 type pkg/profile.ProxyExport struct{Type pkg/profile.ProxyType; Name string; Value string; User string; Password string; Certificate string; Key string; Certificates string}
 type pkg/profile.ProxyType string
-type pkg/profile.ReadOptions struct{Fresh func() error; Revision int; Reveal bool}
+type pkg/profile.ReadOptions struct{Fresh func() error; Revision int; Tag pkg/profile.TagName; Reveal bool}
 type pkg/profile.Ref struct{ID pkg/profile.ID; Name pkg/profile.Name}
 type pkg/profile.Referrer struct{ID pkg/profile.ID; Name pkg/profile.Name; Revision int}
 type pkg/profile.Removal struct{IfLatest int; Reason string}
 type pkg/profile.Revision struct{Profile pkg/profile.ID; Number int; Document []byte; SHA256 string; Author string; CreatedAt time.Time; Reason string; Reads []pkg/profile.ID}
 type pkg/profile.RevisionPage struct{Before int; Limit int}
+type pkg/profile.RevisionStore interface{Referrers(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID) ([]pkg/profile.Referrer, error); Revision(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID, at pkg/profile.At) (pkg/profile.Revision, error); Revisions(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID, before int, limit int) ([]pkg/profile.Revision, error); Save(ctx context.Context, at pkg/profile.Anchor, r pkg/profile.Revision, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error)}
 type pkg/profile.RotationKind string
 type pkg/profile.RotationOptions struct{Kind pkg/profile.RotationKind; Promote bool}
 type pkg/profile.RotationPlan struct{Moves []pkg/profile.KeyMove; NewActive bool; NewNext bool}
@@ -7122,16 +7211,20 @@ type pkg/profile.SessionParams struct{ID string; Namespace pkg/namespace.Name; R
 type pkg/profile.SessionWritten struct{Session pkg/profile.Session}
 type pkg/profile.Sessions interface{Delete(ctx context.Context, id string, owner pkg/profile.SessionOwner, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Get(ctx context.Context, ns pkg/namespace.Name, id string, owner pkg/profile.SessionOwner, now time.Time) (pkg/profile.Session, error); Put(ctx context.Context, s pkg/profile.Session, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Sweep(ctx context.Context, now time.Time, limit int) (int, error)}
 type pkg/profile.SettingsPatch struct{IssuerURL *string; SubjectTemplate *[]string; AllowBlockSubjects *bool; IncludeActorName *bool}
-type pkg/profile.Store interface{Create(ctx context.Context, p pkg/profile.Profile, r pkg/profile.Revision, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error); Delete(ctx context.Context, at pkg/profile.Anchor, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Get(ctx context.Context, ns pkg/namespace.Name, ref pkg/profile.Ref) (pkg/profile.Profile, error); List(ctx context.Context, q pkg/profile.Filter) (pkg/profile.Page, error); Referrers(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID) ([]pkg/profile.Referrer, error); Revision(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID, at pkg/profile.At) (pkg/profile.Revision, error); Revisions(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID, before int, limit int) ([]pkg/profile.Revision, error); Save(ctx context.Context, at pkg/profile.Anchor, r pkg/profile.Revision, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error)}
+type pkg/profile.Store interface{Create(ctx context.Context, p pkg/profile.Profile, r pkg/profile.Revision, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error); Delete(ctx context.Context, at pkg/profile.Anchor, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Get(ctx context.Context, ns pkg/namespace.Name, ref pkg/profile.Ref) (pkg/profile.Profile, error); List(ctx context.Context, q pkg/profile.Filter) (pkg/profile.Page, error); pkg/profile.RevisionStore; pkg/profile.TagStore}
+type pkg/profile.Tag struct{Name pkg/profile.TagName; Revision int; UpdatedBy string; UpdatedAt time.Time}
+type pkg/profile.TagMove struct{Namespace pkg/namespace.Name; Profile pkg/profile.ID; Name pkg/profile.TagName; From int; To int; By string; At time.Time}
+type pkg/profile.TagName string
+type pkg/profile.TagStore interface{SetTag(ctx context.Context, m pkg/profile.TagMove, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Tags(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID) ([]pkg/profile.Tag, error)}
 type pkg/profile.Target struct{Namespace pkg/namespace.Name; Ref pkg/profile.Ref}
 type pkg/profile.Token struct{IssuedAt time.Time; ExpiresAt time.Time; Entry pkg/audit.Entry; Value string; ID string; Issuer string; Subject string; Audience string; KeyID pkg/profile.KeyID; Warnings []string}
 type pkg/profile.View struct{Profile pkg/profile.Profile; Revision pkg/profile.Revision; Entries []pkg/profile.Entry; Secrets map[string]string}
-type pkg/profile.Written struct{Revision *pkg/profile.Revision; Profile pkg/profile.Profile}
+type pkg/profile.Written struct{Revision *pkg/profile.Revision; Profile pkg/profile.Profile; Tag *pkg/profile.Tag}
 type pkg/profile/profiletest.Expect struct{Now time.Time; Issuer string; Audience string}
 type pkg/profile/profiletest.Factory func(t *testing.T) pkg/profile/profiletest.Store
 type pkg/profile/profiletest.IssuerFactory func(t *testing.T) pkg/profile/profiletest.IssuerStore
 type pkg/profile/profiletest.IssuerStore struct{Issuer pkg/profile.IssuerStore; Namespaces pkg/namespace.Store}
-type pkg/profile/profiletest.Store struct{Profiles pkg/profile.Store; Namespaces pkg/namespace.Store; Audit pkg/audit.Store; Records pkg/idempotency.Store; Sessions pkg/profile.Sessions}
+type pkg/profile/profiletest.Store struct{Profiles pkg/profile.Store; Namespaces pkg/namespace.Store; Audit pkg/audit.Store; Records pkg/idempotency.Store; Sessions pkg/profile.Sessions; RenameTag func(t *testing.T, id pkg/profile.ID, from string, to string)}
 type pkg/profile/provider.Adapters struct{Providers []pkg/profile/provider.Provider; Rotators []pkg/profile/provider.Rotator}
 type pkg/profile/provider.Block struct{Name string; Use string; Inputs pkg/profile/provider.Value; Login string; Timeout time.Duration}
 type pkg/profile/provider.BlockError struct{Err error; Block string; Use string; Message string}
@@ -7244,8 +7337,9 @@ type pkg/runner.KubernetesJob struct{Name string; Namespace string; Labels map[s
 type pkg/runner.Limits struct{Deadline time.Duration; Grace time.Duration}
 type pkg/runner.MemberLister interface{Runners(ctx context.Context, pool string) ([]pkg/runner.Runner, error)}
 type pkg/runner.MemberStore interface{Heartbeat(ctx context.Context, id string, rel pkg/runner.Release, now time.Time) (pkg/runner.Runner, error); Join(ctx context.Context, j pkg/runner.Joining, fence pkg/namespace.Fence, e pkg/runner.JoinAudit) (pkg/runner.Joined, error); LookupJoin(ctx context.Context, sha256 string) (pkg/runner.JoinToken, pkg/runner.Pool, error); Retire(ctx context.Context, id string, now time.Time, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; RotateKey(ctx context.Context, r pkg/runner.Rotation, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/runner.Runner, error); Runner(ctx context.Context, id string) (pkg/runner.Runner, error); Runners(ctx context.Context, pool string) ([]pkg/runner.Runner, error); SetDraining(ctx context.Context, id string, draining bool, fence pkg/namespace.Fence, e []pkg/audit.Entry) error}
+type pkg/runner.PodCheck string
 type pkg/runner.PodIdentity struct{Namespace string; Name string; UID string; ServiceAccount string; Job string; Labels map[string]string}
-type pkg/runner.Pool struct{ID string; Namespace pkg/namespace.Name; Name string; Purpose pkg/runner.Purpose; Lease time.Duration; Concurrency int; Isolation []pkg/runner.Isolation; GitCredentials pkg/runner.GitCredentials; CreatedAt time.Time; UpdatedAt time.Time}
+type pkg/runner.Pool struct{ID string; Namespace pkg/namespace.Name; Name string; Purpose pkg/runner.Purpose; Lease time.Duration; Concurrency int; Isolation []pkg/runner.Isolation; GitCredentials pkg/runner.GitCredentials; PodCheck pkg/runner.PodCheck; CreatedAt time.Time; UpdatedAt time.Time}
 type pkg/runner.PoolProxyStore interface{ProxySettings(ctx context.Context, poolID string) (pkg/runner.ProxySettingsRecord, error); SetProxySettings(ctx context.Context, f pkg/namespace.Fence, poolID string, rec pkg/runner.ProxySettingsRecord, e pkg/audit.Entry) (pkg/runner.ProxySettingsRecord, error)}
 type pkg/runner.PoolReader interface{Pool(ctx context.Context, id string) (pkg/runner.Pool, error)}
 type pkg/runner.PoolStore interface{CreateJoinToken(ctx context.Context, t pkg/runner.JoinToken, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/runner.JoinToken, error); CreatePool(ctx context.Context, p pkg/runner.Pool, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/runner.Pool, error); DeletePool(ctx context.Context, id string, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; JoinTokens(ctx context.Context, pool string) ([]pkg/runner.JoinToken, error); Pool(ctx context.Context, id string) (pkg/runner.Pool, error); Pools(ctx context.Context, ns pkg/namespace.Name) ([]pkg/runner.Pool, error); RevokeJoinToken(ctx context.Context, id string, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; UpdatePool(ctx context.Context, p pkg/runner.Pool, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/runner.Pool, error)}
@@ -7259,7 +7353,7 @@ type pkg/runner.Runner struct{ID string; Pool string; Namespace pkg/namespace.Na
 type pkg/runner.Sandbox interface{Check(ctx context.Context) error; Isolation() pkg/runner.Isolation; Start(ctx context.Context, spec pkg/runner.SandboxSpec, handoffToken io.Reader) (pkg/runner.SandboxHandle, error)}
 type pkg/runner.SandboxHandle interface{Destroy(ctx context.Context) error; Interrupt(ctx context.Context) error; Wait(ctx context.Context) (int, error)}
 type pkg/runner.SandboxSpec struct{Name string; Image string; Args []string; Env []string; Deadline time.Duration; Grace time.Duration; MemoryVolumeSize int64; CPU int; Memory int64; StepUID uint32; StepGID uint32}
-type pkg/runner.ServiceAccounts struct{Own string; Sweep string; Default string; Allowed []string}
+type pkg/runner.ServiceAccounts struct{Own string; Sweep string; Default string; Allowed []string; Previews []string}
 type pkg/runner.Session struct{ID string; Kind pkg/runner.SessionKind; Operation string; Token int64; Runner string; Key pkg/runner.Key; CreatedAt time.Time; StepUser *pkg/runner.StepUser}
 type pkg/runner.SessionCancel struct{Requested bool; At time.Time}
 type pkg/runner.SessionKind string
@@ -7277,7 +7371,7 @@ type pkg/runner.SweepOperationStore interface{Extend(ctx context.Context, c pkg/
 type pkg/runner.SweepReportStore interface{StoreSweepReport(ctx context.Context, c pkg/durable.Claim, fence pkg/namespace.Fence, r io.Reader) error}
 type pkg/runner.SweepScopeReader interface{Fence(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Fence, error); Scope(ctx context.Context, kind pkg/durable.Kind) (pkg/runner.Pool, pkg/namespace.Fence, error)}
 type pkg/runner.SweepStateStore interface{MarkClaimed(ctx context.Context, sweep string, c pkg/durable.Claim, fence pkg/namespace.Fence) error; MarkReleased(ctx context.Context, sweep string, c pkg/durable.Claim, fence pkg/namespace.Fence) error}
-type pkg/runner.Work struct{Operation string; Token int64; ExpiresAt time.Time; Lease time.Duration; Job pkg/job.ID; Phase int; Sweep string; Image string; ServiceAccount string; Deadline time.Duration; Grace time.Duration}
+type pkg/runner.Work struct{Operation string; Token int64; ExpiresAt time.Time; Lease time.Duration; Job pkg/job.ID; Phase int; Sweep string; Image string; ServiceAccount string; UntrustedPreview bool; Deadline time.Duration; Grace time.Duration}
 type pkg/runner/client.Answer struct{Status int; RetryAfter time.Duration; Body io.ReadCloser}
 type pkg/runner/client.Config struct{Server string; Transport pkg/runner/client.Transport; RunnerID string; Key crypto/ed25519.PrivateKey; Release string; Lease time.Duration; Wait time.Duration; Ticker func(d time.Duration) (<-chan time.Time, func()); Now func() time.Time; Random func(n int64) int64; Logger *log/slog.Logger}
 type pkg/runner/client.Error struct{Status int; Code string; Message string; RetryAfter time.Duration}
@@ -7309,7 +7403,7 @@ type pkg/runner/protocol.PollRequest struct{Wait pkg/runner/protocol.Duration "j
 type pkg/runner/protocol.ProxyAssignment struct{Namespace string "json:\"namespace\""; Unit string "json:\"unit\""; Operation string "json:\"operation\""; Rules []pkg/runner/protocol.ProxyRule "json:\"rules\""; RulesDigest string "json:\"rulesDigest\""; ServerHost string "json:\"serverHost\""; AllowedRanges []string "json:\"allowedRanges\""; UpstreamURL string "json:\"upstreamURL\""}
 type pkg/runner/protocol.ProxyRule struct{Scope string "json:\"scope\""; ID string "json:\"id\""; Operations []string "json:\"operations\""; Host string "json:\"host\""; Port int "json:\"port\""; Mode string "json:\"mode\""; Methods []string "json:\"methods\""; Paths []string "json:\"paths\""; Credential string "json:\"credential,omitempty\""; ClientCertificate string "json:\"clientCertificate,omitempty\""; ServerTrust string "json:\"serverTrust\""}
 type pkg/runner/protocol.ProxySessionResponse struct{Session string "json:\"session\""; ExpiresAt time.Time "json:\"expiresAt\""; Lease pkg/runner/protocol.Duration "json:\"lease\""; Assignment pkg/runner/protocol.ProxyAssignment "json:\"assignment\""}
-type pkg/runner/protocol.ReleaseRequest struct{Reason string "json:\"reason\""; ExitCode *int "json:\"exitCode,omitempty\""}
+type pkg/runner/protocol.ReleaseRequest struct{Reason string "json:\"reason\""; ExitCode *int "json:\"exitCode,omitempty\""; Refusal string "json:\"refusal,omitempty\""}
 type pkg/runner/protocol.RenewResponse struct{ExpiresAt time.Time "json:\"expiresAt\""; Canceled bool "json:\"canceled,omitempty\""; SessionOpen bool "json:\"sessionOpen,omitempty\""}
 type pkg/runner/protocol.RotateRequest struct{PublicKey []byte "json:\"publicKey\""; NextProof []byte "json:\"nextProof\""}
 type pkg/runner/protocol.SessionRequest struct{HandoffToken string "json:\"handoffToken\""; PublicKey []byte "json:\"publicKey\""; Proof []byte "json:\"proof\""; Release string "json:\"release\""; StepUser encoding/json.RawMessage "json:\"stepUser,omitempty\""}
@@ -7320,7 +7414,7 @@ type pkg/runner/protocol.StepEnd struct{ExitCode int "json:\"exitCode\""; Starte
 type pkg/runner/protocol.Submodule struct{Path string "json:\"path\""; Commit string "json:\"commit\""; PackSHA256 string "json:\"packSha256\""; PackSize int64 "json:\"packSize\""}
 type pkg/runner/protocol.SweepFailure string
 type pkg/runner/protocol.UpstreamCredentialResponse struct{Username string "json:\"username\""; Password string "json:\"password\""}
-type pkg/runner/protocol.Work struct{Operation string "json:\"operation\""; Token int64 "json:\"token\""; ExpiresAt time.Time "json:\"expiresAt\""; Lease pkg/runner/protocol.Duration "json:\"lease\""; Job string "json:\"job,omitempty\""; Phase int "json:\"phase,omitempty\""; Sweep string "json:\"sweep,omitempty\""; Image string "json:\"image,omitempty\""; ServiceAccount string "json:\"serviceAccount,omitempty\""; Deadline pkg/runner/protocol.Duration "json:\"deadline\""; Grace pkg/runner/protocol.Duration "json:\"grace\""}
+type pkg/runner/protocol.Work struct{Operation string "json:\"operation\""; Token int64 "json:\"token\""; ExpiresAt time.Time "json:\"expiresAt\""; Lease pkg/runner/protocol.Duration "json:\"lease\""; Job string "json:\"job,omitempty\""; Phase int "json:\"phase,omitempty\""; Sweep string "json:\"sweep,omitempty\""; Image string "json:\"image,omitempty\""; ServiceAccount string "json:\"serviceAccount,omitempty\""; Deadline pkg/runner/protocol.Duration "json:\"deadline\""; Grace pkg/runner/protocol.Duration "json:\"grace\""; PodCheck string "json:\"podCheck\""}
 type pkg/runner/runnertest.Canceler interface{Cancel(ctx context.Context, c pkg/durable.Claim) error; CancelAged(ctx context.Context, c pkg/durable.Claim, age time.Duration) error; CancelUntimed(ctx context.Context, c pkg/durable.Claim) error}
 type pkg/runner/runnertest.Domain interface{AuditEntries(ctx context.Context, ns pkg/namespace.Name) ([]pkg/audit.Entry, error); BumpFence(ctx context.Context, fence pkg/namespace.Fence) (pkg/namespace.Fence, error); ClaimLease(ctx context.Context, kind pkg/durable.Kind, owner string, lease time.Duration) (pkg/durable.Claim, error); CreateNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Fence, error); End(ctx context.Context, c pkg/durable.Claim) error; Shorten(ctx context.Context, c pkg/durable.Claim, lease time.Duration) (pkg/durable.Claim, error); Takeover(ctx context.Context, c pkg/durable.Claim) (pkg/durable.Claim, error); UsePool(ctx context.Context, fence pkg/namespace.Fence, id string) error}
 type pkg/runner/runnertest.Factory func(t *testing.T) pkg/runner/runnertest.Harness
@@ -8335,9 +8429,12 @@ var pkg/launcher.ErrHelperRequest error
 var pkg/launcher.ErrMaskerClosed error
 var pkg/launcher.ErrMaskerFull error
 var pkg/launcher.ErrNoCredentials error
+var pkg/launcher.ErrNotEnded error
 var pkg/launcher.ErrPeerCred error
+var pkg/launcher.ErrPodRefused error
 var pkg/launcher.ErrSandbox error
 var pkg/launcher.ErrSecretsDirLong error
+var pkg/launcher.ErrSharedRefused error
 var pkg/launcher.ErrUnsafeHelper error
 var pkg/launcher.ErrUsage error
 var pkg/launcher/helper.ErrNoLauncher error
@@ -8617,6 +8714,7 @@ var pkg/runner.ErrLimit error
 var pkg/runner.ErrNotFound error
 var pkg/runner.ErrPoolInUse error
 var pkg/runner.ErrPoolRequired error
+var pkg/runner.ErrPreviewIdentity error
 var pkg/runner.ErrPurpose error
 var pkg/runner.ErrReplay error
 var pkg/runner.ErrReportTooLarge error

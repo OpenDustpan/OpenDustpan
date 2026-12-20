@@ -177,6 +177,7 @@ func profileScenario(t *testing.T, env *e2e.Env, tool string) {
 	profileGrantOnOne(t, env, tool, tag.id)
 	profileOpenFlow(t, env, one, tool)
 	profileWrites(t, env, one, &tag)
+	profileTags(t, env, one)
 	profileKeyedCreate(t, env, tool)
 	profileProxyExport(t, env, tool)
 	profileImportChecks(t, env, tool)
@@ -354,6 +355,28 @@ func profileWrites(t *testing.T, env *e2e.Env, one string, tag *profileTag) {
 		profileRequest("the revisions list newest first", http.MethodGet, one+"/revisions", http.StatusOK).
 			checking(profileMasked(`"revision":3`, `"reason":"e2e"`)),
 	)
+}
+
+// profileTags names revision 1 with a tag, reads the revision by the tag,
+// moves the tag, and deletes it. Nobody moves latest.
+func profileTags(t *testing.T, env *e2e.Env, one string) {
+	t.Helper()
+
+	profileStep(t, env, profileRequest("tag revision 1 as stable", http.MethodPut, one+"/tags/stable",
+		http.StatusOK).withBody(`{"revision":1,"reason":"e2e"}`).
+		checking(profileMasked(`"name":"stable"`, `"revision":1`)))
+	profileStep(t, env, profileRequest("the tags list latest first", http.MethodGet, one+"/tags", http.StatusOK).
+		checking(profileMasked(`"name":"latest","revision":3`, `"name":"stable","revision":1`)))
+	profileStep(t, env, profileRequest("read the revision of the tag", http.MethodGet, one+"/revisions/stable",
+		http.StatusOK).checking(profileMasked(`"revision":1`, `$sealed`)))
+	profileStep(t, env, profileRequest("move the tag stable to revision 2", http.MethodPut, one+"/tags/stable",
+		http.StatusOK).withBody(`{"revision":2}`))
+	profileStep(t, env, profileRequest("read the tag stable", http.MethodGet, one+"/tags/stable", http.StatusOK).
+		checking(profileMasked(`"revision":2`)))
+	profileStep(t, env, profileRequest("nobody moves latest", http.MethodPut, one+"/tags/latest",
+		http.StatusBadRequest).withBody(`{"revision":1}`).checking(profileMasked(`profile.invalid`)))
+	profileStep(t, env, profileRequest("delete the tag stable", http.MethodDelete, one+"/tags/stable?reason=e2e",
+		http.StatusNoContent))
 }
 
 // profileKeyedCreate sends one create with an Idempotency-Key two times. The

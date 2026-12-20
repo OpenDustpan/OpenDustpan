@@ -29,6 +29,7 @@ const (
 const (
 	changeExitCode = "exitCode"
 	changeRelease  = "release"
+	changeRefusal  = "refusal"
 )
 
 // refusalAuditTimeout bounds the append of the entry of a refused claim. The append
@@ -60,9 +61,15 @@ type releaseKind struct {
 // does not rely on either of them.
 func checkRelease(req *protocol.ReleaseRequest) (releaseKind, error) {
 	switch req.Reason {
+	case protocol.ReleaseReasonOperationPodRefused:
+		return checkPodRefusal(req)
 	case protocol.ReleaseReasonStepUserRefused:
 		if req.ExitCode != nil {
 			return releaseKind{}, fmt.Errorf("%w: the reason %s has no exit code", runner.ErrInvalid, req.Reason)
+		}
+
+		if req.Refusal != "" {
+			return releaseKind{}, fmt.Errorf("%w: the reason %s has no refusal code", runner.ErrInvalid, req.Reason)
 		}
 
 		return releaseKind{reason: job.ReleaseStepUserRefused, recorded: true}, nil
@@ -72,14 +79,37 @@ func checkRelease(req *protocol.ReleaseRequest) (releaseKind, error) {
 				runner.ErrInvalid, req.Reason)
 		}
 
+		if req.Refusal != "" {
+			return releaseKind{}, fmt.Errorf("%w: the reason %s has no refusal code", runner.ErrInvalid, req.Reason)
+		}
+
 		return releaseKind{reason: job.ReleaseLauncherExit, recorded: true}, nil
 	default:
 		if err := runner.CheckReleaseReason(req.Reason); err != nil {
 			return releaseKind{}, err
 		}
 
+		// Defense in depth: the cases above take a refusal code only with its own
+		// reason. This check stays so that a refusal code never rides on a plain
+		// give-back with no entry. It does not rely on the coordinator.
+		if req.Refusal != "" {
+			return releaseKind{}, fmt.Errorf("%w: a refusal code needs the reason %s", runner.ErrInvalid,
+				protocol.ReleaseReasonOperationPodRefused)
+		}
+
 		return releaseKind{reason: job.ReleaseGiveBack, recorded: false}, nil
 	}
+}
+
+// checkPodRefusal checks a release with the reason operation-pod-refused: it
+// needs a refusal code from launcher.PodRefusalCodes and no exit code.
+func checkPodRefusal(req *protocol.ReleaseRequest) (releaseKind, error) {
+	if req.ExitCode != nil || !launcher.PodRefusalCode(req.Refusal).Valid() {
+		return releaseKind{}, fmt.Errorf("%w: the reason %s needs a known refusal code and no exit code",
+			runner.ErrInvalid, req.Reason)
+	}
+
+	return releaseKind{reason: job.ReleaseOperationPodRefused, recorded: true}, nil
 }
 
 // asksForRelease reports whether the exit code of the launcher has the
@@ -159,6 +189,10 @@ func (h *Handler) recordClaimRefusal(
 
 	if req.ExitCode != nil {
 		e.Changes = append(e.Changes, auditChange(changeExitCode, strconv.Itoa(*req.ExitCode)))
+	}
+
+	if req.Refusal != "" {
+		e.Changes = append(e.Changes, auditChange(changeRefusal, req.Refusal))
 	}
 
 	e.Changes = append(e.Changes, auditChange(changeRelease, result))

@@ -326,6 +326,11 @@ type Work struct {
 	ServiceAccount string   `json:"serviceAccount,omitempty"`
 	Deadline       Duration `json:"deadline"`
 	Grace          Duration `json:"grace"`
+	// PodCheck is the effective pod check of the pool: "designed" or
+	// "strict". The coordinator passes it to the check of the admitted pod
+	// of an operation. That check counts an empty or unknown value as
+	// "strict".
+	PodCheck string `json:"podCheck"`
 }
 
 // HandoffResponse holds the handoff token of a claim. The runner gives it to
@@ -359,14 +364,20 @@ const (
 	// ReleaseReasonLauncherExit is a claim whose launcher ended with an exit
 	// code that asks for a release (64, 65, 66 or 67). It needs ExitCode.
 	ReleaseReasonLauncherExit = "launcher-exit"
+	// ReleaseReasonOperationPodRefused is a claim whose pod of an operation the
+	// coordinator refused, before the create or before the handoff. It needs
+	// Refusal, and has no exit code.
+	ReleaseReasonOperationPodRefused = "operation-pod-refused"
 )
 
-// ReleaseRequest gives back a claim. Reason is for people, except the two
+// ReleaseRequest gives back a claim. Reason is for people, except the three
 // values above. ExitCode is the exit code of the launcher, and only
-// ReleaseReasonLauncherExit takes it.
+// ReleaseReasonLauncherExit takes it. Refusal is the refusal code of the pod
+// of an operation, and only ReleaseReasonOperationPodRefused takes it.
 type ReleaseRequest struct {
 	Reason   string `json:"reason"`
 	ExitCode *int   `json:"exitCode,omitempty"`
+	Refusal  string `json:"refusal,omitempty"`
 }
 
 // SessionRequest exchanges a handoff token for a job session. Proof is the
@@ -608,7 +619,8 @@ type StepEnd struct {
 	HelperDenials []HelperDenial `json:"helperDenials,omitempty"`
 }
 
-// HelperDeniedReason is why the helper socket of a step refused a connection.
+// HelperDeniedReason is why the helper socket of a step refused a connection,
+// or why the helper of an operation refused a file of the shared volume.
 type HelperDeniedReason string
 
 // The reasons of a refused helper connection.
@@ -625,7 +637,35 @@ const (
 	// HelperDeniedDeadline is a connection with no full line before the read
 	// deadline.
 	HelperDeniedDeadline HelperDeniedReason = "deadline"
+	// HelperDeniedSharedName is a read of the shared checkout volume with a
+	// name that is not local and clean.
+	HelperDeniedSharedName HelperDeniedReason = "shared-name"
+	// HelperDeniedSharedSymlink is a symbolic link on the shared volume.
+	HelperDeniedSharedSymlink HelperDeniedReason = "shared-symlink"
+	// HelperDeniedSharedNotRegular is a FIFO, a device, a socket or a
+	// directory on the shared volume.
+	HelperDeniedSharedNotRegular HelperDeniedReason = "shared-not-regular"
+	// HelperDeniedSharedHardLink is a file with more than one hard link on the
+	// shared volume.
+	HelperDeniedSharedHardLink HelperDeniedReason = "shared-hard-link"
+	// HelperDeniedSharedTooLarge is a file above 16 MiB on the shared volume.
+	HelperDeniedSharedTooLarge HelperDeniedReason = "shared-too-large"
+	// HelperDeniedSharedChanged is a file that another file replaced between
+	// the check and the open.
+	HelperDeniedSharedChanged HelperDeniedReason = "shared-changed"
+	// HelperDeniedSharedMissing is a file that is not on the shared volume.
+	HelperDeniedSharedMissing HelperDeniedReason = "shared-missing"
 )
+
+// HelperDeniedReasons returns each reason of a refused helper connection or
+// read, in a fixed order.
+func HelperDeniedReasons() []HelperDeniedReason {
+	return []HelperDeniedReason{
+		HelperDeniedPeer, HelperDeniedPeerCred, HelperDeniedRequest, HelperDeniedLimit, HelperDeniedDeadline,
+		HelperDeniedSharedName, HelperDeniedSharedSymlink, HelperDeniedSharedNotRegular, HelperDeniedSharedHardLink,
+		HelperDeniedSharedTooLarge, HelperDeniedSharedChanged, HelperDeniedSharedMissing,
+	}
+}
 
 // MaxHelperDenialCount is the largest count of one reason in a step end.
 const MaxHelperDenialCount = 1<<31 - 1

@@ -31,7 +31,9 @@ denied, the claim, the pod and the reason.
    `OtherFields` (for example a lifecycle hook, a probe, `command`, `env`,
    `hostUsers`, `runtimeClassName`, `sysctls`, `procMount`, `subPath` or a
    `hostPort`), and the constructor refuses it.
-   The design names these volumes and mounts only:
+   A mount path must be absolute and clean, and no mount path of a
+   container can be the same as another mount path of that container or be
+   under it. The design names these volumes and mounts only:
 
    | Volume | Source | Helper | Workload | Copy |
    | --- | --- | --- | --- | --- |
@@ -206,7 +208,8 @@ The function returns nil only when the read is NotFound, when it names a pod
 with another UID, or when it names the pod with the UID `uid` and every
 container of it terminated. "Every container" holds the init containers, the
 containers and the ephemeral containers. A container that has no terminated
-state, and an empty list of containers, count as not ended. A report of the
+state, and a read with no state of `copy`, `helper` or `workload`, count as
+not ended. A report of the
 workload is not an input of this function.
 
 ### The shared-volume read (ADR 427 decision 3)
@@ -215,8 +218,16 @@ workload is not an input of this function.
 3 says. It refuses a name that is not local, a symbolic link, a file that is
 not regular (FIFO, device, socket, directory), a file with more than one hard
 link, a file above `MaxSharedRead` (16 MiB), and a file whose device and
-inode change between the check and the open. Each refusal wraps
-`launcher.ErrSharedRefused` and names the check.
+inode change between the check and the open. A name that the root cannot
+resolve inside the volume, for example through a parent directory that is a
+link out of the volume, is refused with the check `missing`. Each refusal
+wraps `launcher.ErrSharedRefused` and names the check.
+
+The helper counts each refusal by its check in the step end (`HelperDenials`,
+reasons `shared-<check>`). The server checks the reasons with an allowlist
+and writes one audit entry with the outcome denied that names each reason and
+its count. `CheckEmptyCheckout` refuses a checkout that holds a file before
+the first step, with the refusal code `workspace-reuse`.
 
 ### The service account (design rule 4)
 

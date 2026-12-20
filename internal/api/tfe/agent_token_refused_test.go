@@ -77,7 +77,8 @@ func (s *stubPools) readCount() int {
 // testPool returns a pool for jobs with the ID id in the namespace ns.
 func testPool(id string, ns namespace.Name) runner.Pool {
 	return runner.Pool{
-		ID: id, Namespace: ns, Name: "prod", Purpose: runner.PurposeJobs, Lease: 0, Concurrency: 0,
+		PodCheck: "",
+		ID:       id, Namespace: ns, Name: "prod", Purpose: runner.PurposeJobs, Lease: 0, Concurrency: 0,
 		Isolation: nil, GitCredentials: runner.GitCredentials{Mode: "", Helper: ""},
 		CreatedAt: time.Time{}, UpdatedAt: time.Time{},
 	}

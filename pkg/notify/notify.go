@@ -131,6 +131,9 @@ const (
 	MembershipMassRemoval Type = "membership.mass-removal"
 	// BreakGlassDisabled reports a stored break-glass disable to scope administrators.
 	BreakGlassDisabled Type = "break-glass.disabled"
+	// ProfileTagChanged reports a create, a move or a delete of a revision
+	// tag of a profile, with the revision before and after.
+	ProfileTagChanged Type = "profile.tag-changed"
 	// BreakGlassDeleted reports a stored break-glass delete to scope administrators.
 	BreakGlassDeleted Type = "break-glass.deleted"
 	// TokenExpiryWarning is a personal notice for the owner of an access token.
@@ -151,6 +154,7 @@ func Types() []Type {
 		IssuerKeyNext, IssuerKeyRevoked, IssuerKeyCopyMissing,
 		SignInLocked,
 		MembershipMassRemoval,
+		ProfileTagChanged,
 		TokenExpiryWarning,
 		SinkTest,
 	}

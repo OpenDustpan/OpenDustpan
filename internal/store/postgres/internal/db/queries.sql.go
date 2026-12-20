@@ -2471,6 +2471,25 @@ func (q *Queries) CountPrincipalsWithSubjectPrefix(ctx context.Context, prefix s
 	return count, err
 }
 
+const countProfileTags = `-- name: CountProfileTags :one
+SELECT COUNT(*)
+FROM profile_tags
+WHERE namespace_id = $1 AND profile_id = $2
+`
+
+type CountProfileTagsParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The number of tags of a profile. latest is not a row.
+func (q *Queries) CountProfileTags(ctx context.Context, arg CountProfileTagsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countProfileTags, arg.NamespaceID, arg.ProfileID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countPurgedImport = `-- name: CountPurgedImport :one
 SELECT COUNT(*)
 FROM imports_purged
@@ -5612,6 +5631,34 @@ func (q *Queries) DeleteProfileOpenSession(ctx context.Context, arg DeleteProfil
 		arg.ID,
 		arg.OwnerKind,
 		arg.OwnerID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteProfileTag = `-- name: DeleteProfileTag :execrows
+DELETE FROM profile_tags
+WHERE namespace_id = $1 AND profile_id = $2 AND name = $3
+  AND number = $4
+`
+
+type DeleteProfileTagParams struct {
+	NamespaceID string
+	ProfileID   string
+	Name        string
+	Number      int64
+}
+
+// Deletes a tag that names the revision number. It changes no row when the tag
+// names another revision or does not exist.
+func (q *Queries) DeleteProfileTag(ctx context.Context, arg DeleteProfileTagParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteProfileTag,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.Name,
+		arg.Number,
 	)
 	if err != nil {
 		return 0, err
@@ -11442,6 +11489,32 @@ func (q *Queries) GetProfileRevision(ctx context.Context, arg GetProfileRevision
 	return i, err
 }
 
+const getProfileTag = `-- name: GetProfileTag :one
+SELECT namespace_id, profile_id, name, number, updated_by, updated_at_ms
+FROM profile_tags
+WHERE namespace_id = $1 AND profile_id = $2 AND name = $3
+`
+
+type GetProfileTagParams struct {
+	NamespaceID string
+	ProfileID   string
+	Name        string
+}
+
+func (q *Queries) GetProfileTag(ctx context.Context, arg GetProfileTagParams) (ProfileTag, error) {
+	row := q.db.QueryRow(ctx, getProfileTag, arg.NamespaceID, arg.ProfileID, arg.Name)
+	var i ProfileTag
+	err := row.Scan(
+		&i.NamespaceID,
+		&i.ProfileID,
+		&i.Name,
+		&i.Number,
+		&i.UpdatedBy,
+		&i.UpdatedAtMs,
+	)
+	return i, err
+}
+
 const getProxyRuleSet = `-- name: GetProxyRuleSet :one
 SELECT p.document, p.digest, p.version, p.updated_at_ms
 FROM proxy_rule_sets AS p
@@ -12174,7 +12247,7 @@ func (q *Queries) GetRunnerNamed(ctx context.Context, arg GetRunnerNamedParams) 
 
 const getRunnerPool = `-- name: GetRunnerPool :one
 SELECT p.id, p.namespace_id, n.name AS namespace_name, p.name, p.purpose, p.lease_ms, p.concurrency, p.isolation,
-       p.git_mode, p.git_helper, p.created_at_ms, p.updated_at_ms
+       p.git_mode, p.git_helper, p.pod_check, p.created_at_ms, p.updated_at_ms
 FROM runner_pools p
 JOIN namespaces n ON n.id = p.namespace_id
 WHERE p.id = $1
@@ -12191,6 +12264,7 @@ type GetRunnerPoolRow struct {
 	Isolation     string
 	GitMode       string
 	GitHelper     string
+	PodCheck      string
 	CreatedAtMs   int64
 	UpdatedAtMs   int64
 }
@@ -12209,6 +12283,7 @@ func (q *Queries) GetRunnerPool(ctx context.Context, id string) (GetRunnerPoolRo
 		&i.Isolation,
 		&i.GitMode,
 		&i.GitHelper,
+		&i.PodCheck,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 	)
@@ -16268,6 +16343,35 @@ func (q *Queries) InsertProfileRevision(ctx context.Context, arg InsertProfileRe
 	return err
 }
 
+const insertProfileTag = `-- name: InsertProfileTag :exec
+INSERT INTO profile_tags (namespace_id, profile_id, name, number, updated_by, updated_at_ms)
+VALUES (
+    $1, $2, $3, $4, $5,
+    $6
+)
+`
+
+type InsertProfileTagParams struct {
+	NamespaceID string
+	ProfileID   string
+	Name        string
+	Number      int64
+	UpdatedBy   string
+	UpdatedAtMs int64
+}
+
+func (q *Queries) InsertProfileTag(ctx context.Context, arg InsertProfileTagParams) error {
+	_, err := q.db.Exec(ctx, insertProfileTag,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.Name,
+		arg.Number,
+		arg.UpdatedBy,
+		arg.UpdatedAtMs,
+	)
+	return err
+}
+
 const insertProxyRuleSet = `-- name: InsertProxyRuleSet :execrows
 INSERT INTO proxy_rule_sets (namespace_id, scope_kind, unit_id, document, digest, version, updated_at_ms)
 VALUES (
@@ -16740,10 +16844,10 @@ func (q *Queries) InsertRunnerJoinToken(ctx context.Context, arg InsertRunnerJoi
 const insertRunnerPool = `-- name: InsertRunnerPool :exec
 
 INSERT INTO runner_pools (id, namespace_id, name, purpose, lease_ms, concurrency, isolation, git_mode, git_helper,
-                          created_at_ms, updated_at_ms)
+                          pod_check, created_at_ms, updated_at_ms)
 VALUES ($1, $2, $3, $4, $5,
         $6, $7, $8, $9,
-        $10, $11)
+        $10, $11, $12)
 `
 
 type InsertRunnerPoolParams struct {
@@ -16756,6 +16860,7 @@ type InsertRunnerPoolParams struct {
 	Isolation   string
 	GitMode     string
 	GitHelper   string
+	PodCheck    string
 	CreatedAtMs int64
 	UpdatedAtMs int64
 }
@@ -16773,6 +16878,7 @@ func (q *Queries) InsertRunnerPool(ctx context.Context, arg InsertRunnerPoolPara
 		arg.Isolation,
 		arg.GitMode,
 		arg.GitHelper,
+		arg.PodCheck,
 		arg.CreatedAtMs,
 		arg.UpdatedAtMs,
 	)
@@ -22798,6 +22904,46 @@ func (q *Queries) ListProfileRevisions(ctx context.Context, arg ListProfileRevis
 	return items, nil
 }
 
+const listProfileTags = `-- name: ListProfileTags :many
+SELECT namespace_id, profile_id, name, number, updated_by, updated_at_ms
+FROM profile_tags
+WHERE namespace_id = $1 AND profile_id = $2
+ORDER BY name
+`
+
+type ListProfileTagsParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The tags of a profile, ordered by name.
+func (q *Queries) ListProfileTags(ctx context.Context, arg ListProfileTagsParams) ([]ProfileTag, error) {
+	rows, err := q.db.Query(ctx, listProfileTags, arg.NamespaceID, arg.ProfileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProfileTag
+	for rows.Next() {
+		var i ProfileTag
+		if err := rows.Scan(
+			&i.NamespaceID,
+			&i.ProfileID,
+			&i.Name,
+			&i.Number,
+			&i.UpdatedBy,
+			&i.UpdatedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listQuotaReservationKeys = `-- name: ListQuotaReservationKeys :many
 SELECT blueprint, kind, scope
 FROM quota_reservation_keys
@@ -23428,7 +23574,7 @@ func (q *Queries) ListRunnerJoinTokens(ctx context.Context, poolID string) ([]Ru
 
 const listRunnerPools = `-- name: ListRunnerPools :many
 SELECT p.id, p.namespace_id, n.name AS namespace_name, p.name, p.purpose, p.lease_ms, p.concurrency, p.isolation,
-       p.git_mode, p.git_helper, p.created_at_ms, p.updated_at_ms
+       p.git_mode, p.git_helper, p.pod_check, p.created_at_ms, p.updated_at_ms
 FROM runner_pools p
 JOIN namespaces n ON n.id = p.namespace_id
 WHERE n.name = $1
@@ -23446,6 +23592,7 @@ type ListRunnerPoolsRow struct {
 	Isolation     string
 	GitMode       string
 	GitHelper     string
+	PodCheck      string
 	CreatedAtMs   int64
 	UpdatedAtMs   int64
 }
@@ -23470,6 +23617,7 @@ func (q *Queries) ListRunnerPools(ctx context.Context, namespace string) ([]List
 			&i.Isolation,
 			&i.GitMode,
 			&i.GitHelper,
+			&i.PodCheck,
 			&i.CreatedAtMs,
 			&i.UpdatedAtMs,
 		); err != nil {
@@ -26361,6 +26509,41 @@ func (q *Queries) MoveProfileLatest(ctx context.Context, arg MoveProfileLatestPa
 		arg.UpdatedAtMs,
 		arg.NamespaceID,
 		arg.ID,
+		arg.Base,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const moveProfileTag = `-- name: MoveProfileTag :execrows
+UPDATE profile_tags
+SET number = $1, updated_by = $2, updated_at_ms = $3
+WHERE namespace_id = $4 AND profile_id = $5 AND name = $6
+  AND number = $7
+`
+
+type MoveProfileTagParams struct {
+	Next        int64
+	UpdatedBy   string
+	UpdatedAtMs int64
+	NamespaceID string
+	ProfileID   string
+	Name        string
+	Base        int64
+}
+
+// Moves a tag from the revision base to the revision next. It changes no row
+// when the tag names another revision or does not exist.
+func (q *Queries) MoveProfileTag(ctx context.Context, arg MoveProfileTagParams) (int64, error) {
+	result, err := q.db.Exec(ctx, moveProfileTag,
+		arg.Next,
+		arg.UpdatedBy,
+		arg.UpdatedAtMs,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.Name,
 		arg.Base,
 	)
 	if err != nil {
@@ -31691,8 +31874,8 @@ const updateRunnerPool = `-- name: UpdateRunnerPool :exec
 UPDATE runner_pools
 SET name = $1, lease_ms = $2, concurrency = $3,
     isolation = $4, git_mode = $5, git_helper = $6,
-    updated_at_ms = $7
-WHERE id = $8
+    pod_check = $7, updated_at_ms = $8
+WHERE id = $9
 `
 
 type UpdateRunnerPoolParams struct {
@@ -31702,6 +31885,7 @@ type UpdateRunnerPoolParams struct {
 	Isolation   string
 	GitMode     string
 	GitHelper   string
+	PodCheck    string
 	UpdatedAtMs int64
 	ID          string
 }
@@ -31714,6 +31898,7 @@ func (q *Queries) UpdateRunnerPool(ctx context.Context, arg UpdateRunnerPoolPara
 		arg.Isolation,
 		arg.GitMode,
 		arg.GitHelper,
+		arg.PodCheck,
 		arg.UpdatedAtMs,
 		arg.ID,
 	)

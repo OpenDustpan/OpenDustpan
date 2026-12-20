@@ -18,12 +18,6 @@ const (
 	readProfiles = "profiles"
 )
 
-// tagLatest is the tag that names the newest revision of a profile.
-const tagLatest = "latest"
-
-// maxTagLength is the longest name of a revision tag.
-const maxTagLength = 63
-
 // reference is one read of another profile that a document holds: an item
 // of imports, or a profiles["<name>"] read in an expression. The name is a
 // literal of the document.
@@ -218,11 +212,7 @@ func validAt(at string) bool {
 		return n >= 1 && strconv.Itoa(n) == at
 	}
 
-	if at == "" || len(at) > maxTagLength || at[0] < 'a' || at[0] > 'z' {
-		return false
-	}
-
-	return validSegment(at)
+	return validTag(at)
 }
 
 // profileReads returns the profiles["<name>"] reads of the expressions in n.
