@@ -219,3 +219,110 @@ func TestHelperFailsClosed(t *testing.T) {
 		}
 	}
 }
+
+// gitAnswerOf returns the answer line of a launcher that gives the token and
+// the user name.
+func gitAnswerOf(t *testing.T, username, token string) string {
+	t.Helper()
+
+	line, err := json.Marshal(helper.Answer{Token: token, Username: username})
+	if err != nil {
+		t.Fatalf("encode the answer: %v", err)
+	}
+
+	return string(line)
+}
+
+// TestGitHelperUsername proves that the git helper prints the user name of
+// the answer of the launcher, and its own default for an answer with none.
+func TestGitHelperUsername(t *testing.T) {
+	t.Parallel()
+
+	const stdin = "protocol=https\nhost=git.example.com\n\n"
+
+	cases := []struct {
+		name     string
+		username string
+		want     string
+	}{
+		{"a user name in the answer", "oauth2", "username=oauth2\npassword=" + sampleAnswer + "\n"},
+		{"no user name in the answer", "", "username=x-access-token\npassword=" + sampleAnswer + "\n"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			sock, _ := fakeLauncher(t, gitAnswerOf(t, tc.username, sampleAnswer))
+
+			got, err := call(t, sock, launcher.ModeGitHelper, stdin, "get")
+			if err != nil || got != tc.want {
+				t.Fatalf("helper = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+
+	t.Run("no token in the answer prints nothing", func(t *testing.T) {
+		t.Parallel()
+
+		sock, _ := fakeLauncher(t, gitAnswerOf(t, "oauth2", ""))
+
+		got, err := call(t, sock, launcher.ModeGitHelper, stdin, "get")
+		if err != nil || got != "" {
+			t.Fatalf("helper = %q, %v; want no output", got, err)
+		}
+	})
+}
+
+// TestGitHelperHostileAnswer sends an answer with a hostile user name or
+// token straight to the git helper, as if each check of the server and of
+// the launcher had failed. Git reads one key=value line for each field, so a
+// line break in a value would add a line, for example another host. The
+// helper prints nothing and returns an error that holds neither value.
+//
+// Removal test: remove the user name check or the token check of
+// checkGitAnswer, and the rows of that field print the hostile value.
+func TestGitHelperHostileAnswer(t *testing.T) {
+	t.Parallel()
+
+	const stdin = "protocol=https\nhost=git.example.com\n\n"
+
+	cases := []struct {
+		name     string
+		username string
+		token    string
+		err      error
+	}{
+		{"a user name with LF", "u\nhost=evil.example.com", sampleAnswer, helper.ErrUsage},
+		{"a user name with CR", "u\rx", sampleAnswer, helper.ErrUsage},
+		{"a user name with NUL", "u\x00x", sampleAnswer, helper.ErrUsage},
+		{"a user name with an escape", "u\x1b[2J", sampleAnswer, helper.ErrUsage},
+		{"a user name with a colon", "u:x", sampleAnswer, helper.ErrUsage},
+		{"a user name with an equals sign", "u=x", sampleAnswer, helper.ErrUsage},
+		{"a token with an escape", "oauth2", sampleAnswer + "\x1b[2J", helper.ErrUsage},
+		{"a token with a tab", "oauth2", sampleAnswer + "\tx", helper.ErrUsage},
+		{"a token with DEL", "oauth2", sampleAnswer + "\x7f", helper.ErrUsage},
+		{"a token with a C1 control", "oauth2", sampleAnswer + "\u0085", helper.ErrUsage},
+		// The read of the answer refuses these three before the git check.
+		{"a token with LF", "oauth2", sampleAnswer + "\nhost=evil.example.com", helper.ErrNoLauncher},
+		{"a token with CR", "oauth2", sampleAnswer + "\r", helper.ErrNoLauncher},
+		{"a token with NUL", "oauth2", sampleAnswer + "\x00", helper.ErrNoLauncher},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			sock, _ := fakeLauncher(t, gitAnswerOf(t, tc.username, tc.token))
+
+			got, err := call(t, sock, launcher.ModeGitHelper, stdin, "get")
+			if !errors.Is(err, tc.err) || got != "" {
+				t.Fatalf("helper = %q, %v; want no output and %v", got, err, tc.err)
+			}
+
+			if strings.Contains(err.Error(), sampleAnswer) || strings.Contains(err.Error(), "evil") {
+				t.Fatalf("the error holds a value of the answer: %v", err)
+			}
+		})
+	}
+}

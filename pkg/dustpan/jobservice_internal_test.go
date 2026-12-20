@@ -1162,6 +1162,7 @@ func TestNewJobServiceNeedsTheDenialAuditor(t *testing.T) {
 	}
 
 	svc := services{
+		forgeSvc:     nil,
 		jobReads:     nil,
 		namespaces:   namespaces,
 		stacks:       nil,
