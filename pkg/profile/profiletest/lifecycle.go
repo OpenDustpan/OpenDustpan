@@ -721,8 +721,7 @@ func testExpiredTies(t *testing.T, s Store) {
 	acme := newNamespace(t, s, "acme")
 	beta := newNamespace(t, s, "beta")
 	end := epoch().Add(time.Hour)
-
-	var want []profile.ID
+	want := make([]profile.ID, 0, 3)
 
 	for _, name := range []string{"one", "two"} {
 		p := create(t, s, acme, name)
