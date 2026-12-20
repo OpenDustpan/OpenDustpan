@@ -28,6 +28,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
@@ -967,6 +968,9 @@ func (r *devRun) serveFlags(serverURL string, cert devCert, instanceID string) (
 	f.maxSecretBatchBytes = r.flags.maxSecretBatch
 	f.maxStateBytes = r.flags.maxState
 	f.blobCacheBytes = r.flags.blobCache
+	// dev takes no flag for the hash budget: it uses the default of serve.
+	f.passwordHashBudgetKiB = localuser.DefaultHashMemoryBudgetKiB
+	f.passwordHashBudget = localuser.DefaultHashMemoryBudgetKiB
 	f.maxBodyBytesInFlight = r.flags.maxBodyFlight
 	f.maxPluginSpools = r.flags.pluginSpools
 	f.maxPluginSpoolsPerPrincipal = r.flags.pluginSpoolsPerPrincipal

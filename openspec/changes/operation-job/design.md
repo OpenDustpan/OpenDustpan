@@ -218,8 +218,16 @@ workload is not an input of this function.
 3 says. It refuses a name that is not local, a symbolic link, a file that is
 not regular (FIFO, device, socket, directory), a file with more than one hard
 link, a file above `MaxSharedRead` (16 MiB), and a file whose device and
-inode change between the check and the open. Each refusal wraps
-`launcher.ErrSharedRefused` and names the check.
+inode change between the check and the open. A name that the root cannot
+resolve inside the volume, for example through a parent directory that is a
+link out of the volume, is refused with the check `missing`. Each refusal
+wraps `launcher.ErrSharedRefused` and names the check.
+
+The helper counts each refusal by its check in the step end (`HelperDenials`,
+reasons `shared-<check>`). The server checks the reasons with an allowlist
+and writes one audit entry with the outcome denied that names each reason and
+its count. `CheckEmptyCheckout` refuses a checkout that holds a file before
+the first step, with the refusal code `workspace-reuse`.
 
 ### The service account (design rule 4)
 

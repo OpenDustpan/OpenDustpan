@@ -17,7 +17,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
-	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/localuser/argon2id"
 	"opendustpan.org/opendustpan/pkg/localuser/blocklist"
 	"opendustpan.org/opendustpan/pkg/notify"
@@ -447,7 +446,7 @@ func newLocalUserService(
 		subjects = found
 	}
 
-	budget, err := argon2id.NewBudget(localuser.DefaultHashMemoryBudgetKiB)
+	budget, err := argon2id.NewBudget(cfg.passwordHashBudgetKiB)
 	if err != nil {
 		return none, fmt.Errorf("password hash budget: %w", err)
 	}
