@@ -87,6 +87,14 @@ func checkPoolRefusal(t *testing.T, tc *poolCase, answer limitAnswer, got []audi
 			strings.Contains(answer.body, "pool") {
 			t.Fatalf("status = %d %s, want the denial and no word of the pool", answer.code, answer.body)
 		}
+		if len(got) != tc.denied {
+			t.Fatalf("denied entries = %+v, want %d", got, tc.denied)
+		}
+		for i := range got {
+			if strings.HasPrefix(got[i].Reason, "runner.pool-required") {
+				t.Fatalf("entry %d = %+v, want the denial without the code of the pool refusal", i, got[i])
+			}
+		}
 		return
 	}
 
