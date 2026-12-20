@@ -66,7 +66,7 @@ func newPoolHandler(
 		Pools:          pools,
 		Runners:        nil,
 		Authenticator:  tokenAuthenticator{},
-		Authorizer:     newAuthorizer(holdsBoth()...),
+		Authorizer:     newAuthorizer(append(holdsBoth(), planHold)...),
 		Audit:          newTestAudit(),
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,

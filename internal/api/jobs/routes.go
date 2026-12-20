@@ -160,7 +160,7 @@ func (h *Handler) buildRoutes() []Route {
 	if h.starter != nil {
 		routes = append(routes, Route{
 			Method: http.MethodPost, Path: jobsPath, Scope: ScopeAuthorized, Reads: nil, Actions: nil, Filters: nil,
-			Writes: []identity.Action{identity.ActionUnitRunPlan, identity.ActionNamespaceBreakFreeze},
+			Writes: startActions(),
 			// The service checks namespace:break-freeze only for a break-glass
 			// start. The service resolves the ID of the active freeze that the
 			// start passes.
@@ -236,6 +236,14 @@ func (h *Handler) freezeRoutes() []Route {
 			IdempotencyKey: false, ETag: false, ServesDamaged: false,
 			Resolve: h.resolveNamespace, Serve: h.endFreeze,
 		},
+	}
+}
+
+// startActions lists the runner actions and the optional break-glass action.
+func startActions() []identity.Action {
+	return []identity.Action{
+		identity.ActionUnitRunPlan, identity.ActionUnitRunApply,
+		identity.ActionUnitRunDestroy, identity.ActionNamespaceBreakFreeze,
 	}
 }
 

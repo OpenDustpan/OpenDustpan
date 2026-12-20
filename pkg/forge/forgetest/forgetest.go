@@ -402,6 +402,8 @@ func cases() []testCase {
 		// Skips when Connection.Auth is not AuthToken.
 		{"repo token of a token connection is not scoped", forge.CapGitAccess, caseRepoTokenOfAToken},
 		{"a forge with repo-token also lists git-access", forge.CapRepoToken, caseRepoTokenImpliesGitAccess},
+		{"git address of a repository is an https address", forge.CapGitAccess, caseGitURL},
+		{"git address of an invalid repository name is invalid", forge.CapGitAccess, caseGitURLInvalid},
 
 		// Rotation.
 		{"rotate self answers a new token that check accepts", forge.CapSelfRotate, nil},
