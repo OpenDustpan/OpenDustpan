@@ -70,7 +70,7 @@ func (s *Store) keepAccessTx(
 
 	previous, drop := previousSchema(live, plan.previous)
 
-	return swapSchemas(
+	return s.swapSchemas(
 		ctx,
 		tx,
 		srv,
@@ -84,7 +84,7 @@ func (s *Store) keepAccessTx(
 // of the staging area, and fences the restored namespaces, in tx. It sets
 // kept.ExpiredUpdateLeases. The installation, backups and restores tables
 // live in the control schema, which the swap never renames.
-func swapSchemas(
+func (s *Store) swapSchemas(
 	ctx context.Context, tx pgx.Tx, srv serverAuditTx, names swapNames, kept *backup.KeepAccessResult,
 ) error {
 	live, previous, staging := names.live, names.previous, names.staging
@@ -97,7 +97,7 @@ func swapSchemas(
 		return fmt.Errorf("move staged schema live: %w", err)
 	}
 
-	if err := keepControlTables(ctx, tx, srv, live, previous); err != nil {
+	if err := s.keepControlTables(ctx, tx, srv, live, previous); err != nil {
 		return err
 	}
 

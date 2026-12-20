@@ -220,6 +220,7 @@ const pkg/backup.MaxReportedApprovers untyped int = 100
 const pkg/backup.MaxReportedBlobKeys untyped int = 10
 const pkg/backup.MaxReportedSubjectBytes untyped int = 255
 const pkg/backup.MaxRestoreEvents untyped int = 1000
+const pkg/backup.MaxSwapRollbacks untyped int = 3
 const pkg/backup.MaxUnverifiedKeys untyped int = 10000
 const pkg/backup.OperationKeyPrefix untyped string = "backup:"
 const pkg/backup.OperationKind pkg/durable.Kind = "backup"
@@ -1365,6 +1366,12 @@ const pkg/launcher/proxy.ReasonUpstreamFailed pkg/launcher/proxy.Reason = "upstr
 const pkg/launcher/run.DefaultChunkSize untyped int = 262144
 const pkg/launcher/run.DefaultFlushEvery time.Duration = 2000000000
 const pkg/launcher/run.DefaultRetry time.Duration = 1000000000
+const pkg/launcher/run.HandoffCredentials untyped string = "credentials"
+const pkg/launcher/run.HandoffKeyBytes untyped int = 32
+const pkg/launcher/run.HandoffReadTimeout time.Duration = 5000000000
+const pkg/launcher/run.HandoffSandbox untyped string = "sandbox"
+const pkg/launcher/run.MaxHandoffLine untyped int = 128
+const pkg/launcher/run.SocketHandoff untyped string = "handoff.sock"
 const pkg/launcher/stepchild.HelperSocket untyped string = "helper.sock"
 const pkg/launcher/stepchild.MaxFileName untyped int = 63
 const pkg/launcher/stepchild.MaxRun time.Duration = 5000000000
@@ -1837,6 +1844,7 @@ const pkg/profile.ConsumerJobProxy pkg/profile.Consumer = "job-proxy"
 const pkg/profile.ConsumerLauncher pkg/profile.Consumer = "launcher"
 const pkg/profile.DefaultSessionDuration time.Duration = 7200000000000
 const pkg/profile.DefaultTokenLifetime time.Duration = 300000000000
+const pkg/profile.DeletedRetention time.Duration = 2592000000000000
 const pkg/profile.EvalBoolean untyped string = "boolean"
 const pkg/profile.EvalList untyped string = "list"
 const pkg/profile.EvalMap untyped string = "map"
@@ -1867,6 +1875,7 @@ const pkg/profile.MaxProfiles untyped int = 1000
 const pkg/profile.MaxProviderBlocks untyped int = 64
 const pkg/profile.MaxProxyExports untyped int = 64
 const pkg/profile.MaxPublishedKeys untyped int = 4
+const pkg/profile.MaxPurgePage untyped int = 100
 const pkg/profile.MaxResultBytes untyped int = 4194304
 const pkg/profile.MaxRetiredKeys untyped int = 2
 const pkg/profile.MaxRotatorBlocks untyped int = 16
@@ -2121,6 +2130,7 @@ const pkg/runner/protocol.HeaderPackSHA256 untyped string = "Dustpan-Pack-SHA256
 const pkg/runner/protocol.HeaderProof untyped string = "Dustpan-Proof"
 const pkg/runner/protocol.HeaderRelease untyped string = "Dustpan-Release"
 const pkg/runner/protocol.HelperDeniedDeadline pkg/runner/protocol.HelperDeniedReason = "deadline"
+const pkg/runner/protocol.HelperDeniedKey pkg/runner/protocol.HelperDeniedReason = "key"
 const pkg/runner/protocol.HelperDeniedLimit pkg/runner/protocol.HelperDeniedReason = "limit"
 const pkg/runner/protocol.HelperDeniedPeer pkg/runner/protocol.HelperDeniedReason = "peer"
 const pkg/runner/protocol.HelperDeniedPeerCred pkg/runner/protocol.HelperDeniedReason = "peercred"
@@ -2132,6 +2142,7 @@ const pkg/runner/protocol.HelperDeniedSharedName pkg/runner/protocol.HelperDenie
 const pkg/runner/protocol.HelperDeniedSharedNotRegular pkg/runner/protocol.HelperDeniedReason = "shared-not-regular"
 const pkg/runner/protocol.HelperDeniedSharedSymlink pkg/runner/protocol.HelperDeniedReason = "shared-symlink"
 const pkg/runner/protocol.HelperDeniedSharedTooLarge pkg/runner/protocol.HelperDeniedReason = "shared-too-large"
+const pkg/runner/protocol.HelperDeniedStep pkg/runner/protocol.HelperDeniedReason = "step"
 const pkg/runner/protocol.MaxBody untyped int = 4194304
 const pkg/runner/protocol.MaxHelperDenialCount untyped int = 2147483647
 const pkg/runner/protocol.MaxLogBytesPerPhase untyped int = 1073741824
@@ -3098,6 +3109,8 @@ func (*pkg/profile.Document).Entries() []pkg/profile.Entry
 func (*pkg/profile.Document).Seal(seal func(plain [][]byte) ([][]byte, error)) ([]byte, error)
 func (*pkg/profile.Document).Secrets() ([]pkg/profile.Secret, error)
 func (*pkg/profile.Document).Text() []byte
+func (*pkg/profile.InUseError).Error() string
+func (*pkg/profile.InUseError).Unwrap() error
 func (*pkg/profile.RoutingError).Error() string
 func (*pkg/profile.RoutingError).Unwrap() error
 func (*pkg/profile.Service).Create(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, in pkg/profile.NewProfile) (pkg/profile.Profile, pkg/profile.Revision, error)
@@ -3106,16 +3119,19 @@ func (*pkg/profile.Service).Get(ctx context.Context, a *pkg/profile.Actor, t pkg
 func (*pkg/profile.Service).LabelKeys(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name) ([]pkg/profile.LabelKey, error)
 func (*pkg/profile.Service).Labels(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (pkg/profile.Profile, []pkg/profile.Label, error)
 func (*pkg/profile.Service).List(ctx context.Context, a *pkg/profile.Actor, q pkg/profile.Filter) (pkg/profile.Page, error)
+func (*pkg/profile.Service).ListDeleted(ctx context.Context, a *pkg/profile.Actor, q pkg/profile.DeletedFilter) (pkg/profile.DeletedPage, error)
 func (*pkg/profile.Service).Locate(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, action pkg/identity.Action) (pkg/profile.Profile, error)
 func (*pkg/profile.Service).Object(ctx context.Context, ns pkg/namespace.Name, ref pkg/profile.Ref) (pkg/identity.Object, error)
 func (*pkg/profile.Service).Open(ctx context.Context, a *pkg/profile.Actor, in pkg/profile.OpenInput) (pkg/profile.Opened, error)
 func (*pkg/profile.Service).Read(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, o pkg/profile.ReadOptions) (pkg/profile.View, error)
 func (*pkg/profile.Service).ReadSession(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, id string, paths []string) (pkg/profile.SessionData, error)
+func (*pkg/profile.Service).Restore(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, id pkg/profile.ID, reason string) (pkg/profile.Profile, error)
 func (*pkg/profile.Service).Retract(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, number int, replacement int) (pkg/profile.Profile, pkg/profile.Revision, error)
 func (*pkg/profile.Service).Revisions(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, page pkg/profile.RevisionPage) ([]pkg/profile.Revision, error)
 func (*pkg/profile.Service).Rollback(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, base int, to int) (pkg/profile.Profile, pkg/profile.Revision, error)
 func (*pkg/profile.Service).Save(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, in pkg/profile.Change) (pkg/profile.Profile, pkg/profile.Revision, error)
 func (*pkg/profile.Service).SessionObject(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name, id string) (pkg/identity.Object, error)
+func (*pkg/profile.Service).SetSettings(ctx context.Context, a *pkg/profile.Actor, at pkg/profile.Anchor, set pkg/profile.Settings, reason string) (pkg/profile.Profile, error)
 func (*pkg/profile.Service).SetTag(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, name pkg/profile.TagName, revision int) (pkg/profile.Profile, pkg/profile.Tag, error)
 func (*pkg/profile.Service).Tag(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, name pkg/profile.TagName) (pkg/profile.Profile, pkg/profile.Tag, error)
 func (*pkg/profile.Service).Tags(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (pkg/profile.Profile, []pkg/profile.Tag, error)
@@ -4314,6 +4330,7 @@ func pkg/backup.ValidRegistryFileHash(hash string) bool
 func pkg/backup.ValidateCleanupDeferral(id pkg/backup.RestoreID, wait string, entries []pkg/audit.Entry) error
 func pkg/backup.ValidateRestoreEvent(object string) error
 func pkg/backup.ValidateSwapDecision(d pkg/backup.SwapDecision) error
+func pkg/backup.ValidateSwapTry(id pkg/backup.RestoreID, entries []pkg/audit.Entry) error
 func pkg/backup.VerifyRegistryFileContent(hash string, content []byte) error
 func pkg/backup.WarningFor(code pkg/backup.RestoreWarningCode) (pkg/backup.RestoreWarning, bool)
 func pkg/backup.WritePortable(ctx context.Context, sink pkg/backup.PortableSink, read pkg/backup.PortableReader) ([]pkg/backup.PortableFile, map[string]int64, error)
@@ -5177,6 +5194,7 @@ func pkg/profile.CheckLabels(labels []pkg/profile.Label) error
 func pkg/profile.CheckMove(m pkg/profile.KeyMove) error
 func pkg/profile.CheckOpenPath(path string) error
 func pkg/profile.CheckReads(self pkg/profile.ID, reads []pkg/profile.ID) error
+func pkg/profile.CheckRestoreReads(doc []byte, reads []pkg/profile.ID, live func(pkg/profile.Name) (pkg/profile.ID, error)) error
 func pkg/profile.ClaimsSupported() []string
 func pkg/profile.DefaultIssuerSettings(ns pkg/namespace.Name) pkg/profile.IssuerSettings
 func pkg/profile.DefaultSubjectTemplate() []string
@@ -5955,7 +5973,7 @@ type pkg/backup.RestoreID string
 type pkg/backup.RestoreLive interface{pkg/installation.MinimumChecker; pkg/backup.PortableExporter; pkg/backup.KeyPeeker; pkg/backup.KindReader; pkg/backup.Fencer; pkg/backup.RestoreOperations; pkg/backup.RestoreStaging}
 type pkg/backup.RestoreMaintenance interface{EnterWith(ctx context.Context, opts pkg/maintenance.EnterOptions) (pkg/maintenance.EnterResult, error); Get(ctx context.Context) (pkg/maintenance.State, error); Held(ctx context.Context) (bool, error); LeaveWith(ctx context.Context, w pkg/maintenance.StateWriter) error; RecheckWith(ctx context.Context, opts pkg/maintenance.EnterOptions) (pkg/maintenance.EnterResult, error)}
 type pkg/backup.RestoreMaintenanceResult struct{Entered bool "json:\"entered\""; Canceled []string "json:\"canceled\""; Token int64 "json:\"token\""}
-type pkg/backup.RestoreOperations interface{AppendRestoreAudit(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, entries []pkg/audit.Entry) ([]pkg/audit.Entry, error); CheckRestoreFence(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID) error; ConfirmRestoreMaintenance(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, want pkg/maintenance.State, canceled []string) (entered bool, err error); DeferRestoreCleanup(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, wait string, entries []pkg/audit.Entry) (int, error); FailEndedRestores(ctx context.Context, endedAt time.Time, leave bool) ([]pkg/backup.RestoreRecord, error); FinishRestore(ctx context.Context, f pkg/durable.StepFence, end pkg/backup.RestoreEnd) (pkg/backup.RestoreRecord, error); GetRestore(ctx context.Context, id pkg/backup.RestoreID) (pkg/backup.RestoreRecord, error); ListRestores(ctx context.Context) ([]pkg/backup.RestoreRecord, error); MarkRestoreApplying(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, preBackupID pkg/backup.ID, result []byte) error; RecordRestoreEvent(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, object string) error; RecordRestoreReport(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, report pkg/backup.DevStripReport) error; RestoreEvents(ctx context.Context, id pkg/backup.RestoreID) ([]string, error); RestoreMaintenanceEntered(ctx context.Context, id pkg/backup.RestoreID) (bool, error); SetRestoreMaintenance(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, expected pkg/maintenance.State, next pkg/maintenance.State) error; StartRestore(ctx context.Context, r pkg/backup.RestoreRecord, start pkg/durable.StartRequest) error}
+type pkg/backup.RestoreOperations interface{AppendRestoreAudit(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, entries []pkg/audit.Entry) ([]pkg/audit.Entry, error); CheckRestoreFence(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID) error; ConfirmRestoreMaintenance(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, want pkg/maintenance.State, canceled []string) (entered bool, err error); CountRestoreSwap(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, entries []pkg/audit.Entry) (int, error); DeferRestoreCleanup(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, wait string, entries []pkg/audit.Entry) (int, error); FailEndedRestores(ctx context.Context, endedAt time.Time, leave bool) ([]pkg/backup.RestoreRecord, error); FinishRestore(ctx context.Context, f pkg/durable.StepFence, end pkg/backup.RestoreEnd) (pkg/backup.RestoreRecord, error); GetRestore(ctx context.Context, id pkg/backup.RestoreID) (pkg/backup.RestoreRecord, error); ListRestores(ctx context.Context) ([]pkg/backup.RestoreRecord, error); MarkRestoreApplying(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, preBackupID pkg/backup.ID, result []byte) error; RecordRestoreEvent(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, object string) error; RecordRestoreReport(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, report pkg/backup.DevStripReport) error; RestoreEvents(ctx context.Context, id pkg/backup.RestoreID) ([]string, error); RestoreMaintenanceEntered(ctx context.Context, id pkg/backup.RestoreID) (bool, error); SetRestoreMaintenance(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, expected pkg/maintenance.State, next pkg/maintenance.State) error; StartRestore(ctx context.Context, r pkg/backup.RestoreRecord, start pkg/durable.StartRequest) error}
 type pkg/backup.RestoreRecord struct{StartedAt time.Time; EndedAt time.Time; ID pkg/backup.RestoreID; BackupID pkg/backup.ID; PreBackupID pkg/backup.ID; RequestedBy string; Error string; State pkg/backup.RestoreState; DevReport *pkg/backup.DevStripReport; CleanupWait string; CleanupDeferrals int}
 type pkg/backup.RestoreRequest struct{BackupID pkg/backup.ID; PreBackupID pkg/backup.ID; CheckOnly bool; Force bool; RequestedBy string; KeepAccessTables bool}
 type pkg/backup.RestoreService struct{}
@@ -7161,10 +7179,15 @@ type pkg/profile.Actor struct{Principal pkg/identity.Principal; By pkg/audit.Ent
 type pkg/profile.Anchor struct{Namespace pkg/namespace.Name; ID pkg/profile.ID; Latest int}
 type pkg/profile.At struct{Number int; Tag pkg/profile.TagName}
 type pkg/profile.Change struct{Base int; Document []byte; Reason string}
-type pkg/profile.Config struct{Store pkg/profile.Store; Namespaces pkg/namespace.Store; Sealer pkg/profile.Sealer; Audit pkg/audit.Store; Authorizer pkg/identity.Authorizer; Sessions pkg/profile.Sessions; Evaluator pkg/profile.Evaluator; Notifier pkg/notify.Outbox; Now func() time.Time; Logger *log/slog.Logger}
+type pkg/profile.Config struct{Store pkg/profile.Store; Namespaces pkg/namespace.Store; Sealer pkg/profile.Sealer; Audit pkg/audit.Store; Authorizer pkg/identity.Authorizer; Sessions pkg/profile.Sessions; Evaluator pkg/profile.Evaluator; Notifier pkg/notify.Outbox; Now func() time.Time; Retention time.Duration; Logger *log/slog.Logger}
 type pkg/profile.Consumer string
 type pkg/profile.CopyCheck struct{At time.Time; URL string; Steps []pkg/profile.CopyStep; Verified []pkg/profile.KeyID; OK bool}
 type pkg/profile.CopyStep struct{Name string; Detail string; OK bool}
+type pkg/profile.Deleted struct{pkg/profile.Profile; DeletedAt time.Time; PurgeAfter time.Time}
+type pkg/profile.DeletedCursor struct{Name pkg/profile.Name; ID pkg/profile.ID}
+type pkg/profile.DeletedFilter struct{Namespace pkg/namespace.Name; After pkg/profile.DeletedCursor; Limit int}
+type pkg/profile.DeletedPage struct{Next *pkg/profile.DeletedCursor; Profiles []pkg/profile.Deleted}
+type pkg/profile.Deletion struct{pkg/profile.Anchor; PurgeAfter time.Time}
 type pkg/profile.Discovery struct{Issuer string; JWKSURI string; ResponseTypesSupported []string; SubjectTypesSupported []string; IDTokenSigningAlgValuesSupported []string; ScopesSupported []string; ClaimsSupported []string}
 type pkg/profile.Document struct{}
 type pkg/profile.Entry struct{Path string; Secret bool; Final bool; NeverStore bool; Description string; Kind string; Value any}
@@ -7173,6 +7196,7 @@ type pkg/profile.Evaluator interface{Eval(ctx context.Context, source string, va
 type pkg/profile.Exports map[string]any
 type pkg/profile.Filter struct{Namespace pkg/namespace.Name; Folder string; After pkg/profile.Name; Limit int}
 type pkg/profile.ID string
+type pkg/profile.InUseError struct{Profile pkg/profile.Name; Referrers []pkg/profile.Referrer}
 type pkg/profile.Issuer interface{Adapter(ctx context.Context, o pkg/profile.OpenContext, block string, aud string, body []byte) (pkg/profile.Token, error); Login(ctx context.Context, o pkg/profile.OpenContext, block string, aud string, lifetime time.Duration) (pkg/profile.Token, error)}
 type pkg/profile.IssuerSettings struct{UpdatedAt time.Time; CopyCheck *pkg/profile.CopyCheck; Namespace pkg/namespace.Name; IssuerURL string; UpdatedBy string; SubjectTemplate []string; Version int64; AllowBlockSubjects bool; IncludeActorName bool}
 type pkg/profile.IssuerSettingsStore interface{GetIssuerSettings(ctx context.Context, ns pkg/namespace.Name) (pkg/profile.IssuerSettings, error); IssuerURLs(ctx context.Context) ([]string, error); PutIssuerSettings(ctx context.Context, s pkg/profile.IssuerSettings, ifVersion int64, f pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.IssuerSettings, error); RecordCopyCheck(ctx context.Context, ns pkg/namespace.Name, c pkg/profile.CopyCheck, f pkg/namespace.Fence, e []pkg/audit.Entry) error}
@@ -7190,6 +7214,7 @@ type pkg/profile.Label struct{Key string; Value string}
 type pkg/profile.LabelChange struct{Namespace pkg/namespace.Name; Profile pkg/profile.ID; Before []pkg/profile.Label; After []pkg/profile.Label}
 type pkg/profile.LabelKey struct{Key string; Values []string}
 type pkg/profile.LabelStore interface{LabelKeys(ctx context.Context, ns pkg/namespace.Name) ([]pkg/profile.LabelKey, error); Labels(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID) ([]pkg/profile.Label, error); SetLabels(ctx context.Context, c pkg/profile.LabelChange, fence pkg/namespace.Fence, e []pkg/audit.Entry) error}
+type pkg/profile.Lifecycle interface{Delete(ctx context.Context, d pkg/profile.Deletion, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Expired(ctx context.Context, now time.Time, limit int) ([]pkg/profile.Deleted, error); ListDeleted(ctx context.Context, q pkg/profile.DeletedFilter) (pkg/profile.DeletedPage, error); Purge(ctx context.Context, at pkg/profile.Anchor, dueBy time.Time, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Restore(ctx context.Context, at pkg/profile.Anchor, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error); SetSettings(ctx context.Context, at pkg/profile.Anchor, s pkg/profile.Settings, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error)}
 type pkg/profile.Name string
 type pkg/profile.NamespaceResolver interface{NamespaceByID(ctx context.Context, id pkg/namespace.ID) (pkg/namespace.Namespace, error)}
 type pkg/profile.NewProfile struct{Name pkg/profile.Name; Document []byte; Reason string}
@@ -7200,7 +7225,7 @@ type pkg/profile.Opened struct{SessionID string; ExpiresAt time.Time}
 type pkg/profile.Option func(*pkg/profile.options)
 type pkg/profile.OwnerKind string
 type pkg/profile.Page struct{Profiles []pkg/profile.Profile; Next pkg/profile.Name}
-type pkg/profile.Profile struct{ID pkg/profile.ID; Namespace pkg/namespace.Name; Name pkg/profile.Name; Latest int; CreatedAt time.Time; CreatedBy string; UpdatedAt time.Time}
+type pkg/profile.Profile struct{ID pkg/profile.ID; Namespace pkg/namespace.Name; Name pkg/profile.Name; Latest int; CreatedAt time.Time; CreatedBy string; UpdatedAt time.Time; DeletionProtection bool}
 type pkg/profile.ProxyExport struct{Type pkg/profile.ProxyType; Name string; Value string; User string; Password string; Certificate string; Key string; Certificates string}
 type pkg/profile.ProxyType string
 type pkg/profile.ReadOptions struct{Fresh func() error; Revision int; Tag pkg/profile.TagName; Reveal bool}
@@ -7225,8 +7250,9 @@ type pkg/profile.SessionOwner struct{Kind pkg/profile.OwnerKind; ID string}
 type pkg/profile.SessionParams struct{ID string; Namespace pkg/namespace.Name; Root pkg/profile.ID; Owner pkg/profile.SessionOwner; Consumer pkg/profile.OpenConsumer; Paths []string; Sealed []byte; CreatedAt time.Time; ExpiresAt time.Time}
 type pkg/profile.SessionWritten struct{Session pkg/profile.Session}
 type pkg/profile.Sessions interface{Delete(ctx context.Context, id string, owner pkg/profile.SessionOwner, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Get(ctx context.Context, ns pkg/namespace.Name, id string, owner pkg/profile.SessionOwner, now time.Time) (pkg/profile.Session, error); Put(ctx context.Context, s pkg/profile.Session, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Sweep(ctx context.Context, now time.Time, limit int) (int, error)}
+type pkg/profile.Settings struct{DeletionProtection bool}
 type pkg/profile.SettingsPatch struct{IssuerURL *string; SubjectTemplate *[]string; AllowBlockSubjects *bool; IncludeActorName *bool}
-type pkg/profile.Store interface{Create(ctx context.Context, p pkg/profile.Profile, r pkg/profile.Revision, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error); Delete(ctx context.Context, at pkg/profile.Anchor, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Get(ctx context.Context, ns pkg/namespace.Name, ref pkg/profile.Ref) (pkg/profile.Profile, error); List(ctx context.Context, q pkg/profile.Filter) (pkg/profile.Page, error); pkg/profile.RevisionStore; pkg/profile.TagStore; pkg/profile.LabelStore}
+type pkg/profile.Store interface{Create(ctx context.Context, p pkg/profile.Profile, r pkg/profile.Revision, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error); Get(ctx context.Context, ns pkg/namespace.Name, ref pkg/profile.Ref) (pkg/profile.Profile, error); List(ctx context.Context, q pkg/profile.Filter) (pkg/profile.Page, error); pkg/profile.RevisionStore; pkg/profile.TagStore; pkg/profile.LabelStore; pkg/profile.Lifecycle}
 type pkg/profile.Tag struct{Name pkg/profile.TagName; Revision int; UpdatedBy string; UpdatedAt time.Time}
 type pkg/profile.TagMove struct{Namespace pkg/namespace.Name; Profile pkg/profile.ID; Name pkg/profile.TagName; From int; To int; By string; At time.Time}
 type pkg/profile.TagName string
@@ -7239,7 +7265,7 @@ type pkg/profile/profiletest.Expect struct{Now time.Time; Issuer string; Audienc
 type pkg/profile/profiletest.Factory func(t *testing.T) pkg/profile/profiletest.Store
 type pkg/profile/profiletest.IssuerFactory func(t *testing.T) pkg/profile/profiletest.IssuerStore
 type pkg/profile/profiletest.IssuerStore struct{Issuer pkg/profile.IssuerStore; Namespaces pkg/namespace.Store}
-type pkg/profile/profiletest.Store struct{Profiles pkg/profile.Store; Namespaces pkg/namespace.Store; Audit pkg/audit.Store; Records pkg/idempotency.Store; Sessions pkg/profile.Sessions; RenameTag func(t *testing.T, id pkg/profile.ID, from string, to string); SetStoredLabel func(t *testing.T, id pkg/profile.ID, key string, newKey string, newValue string); LabelCollation func(t *testing.T)}
+type pkg/profile/profiletest.Store struct{Profiles pkg/profile.Store; Namespaces pkg/namespace.Store; Audit pkg/audit.Store; Records pkg/idempotency.Store; Sessions pkg/profile.Sessions; Keys pkg/secret.KeyStore; Remnants func(t *testing.T, ns pkg/namespace.Name, id pkg/profile.ID) int; RenameTag func(t *testing.T, id pkg/profile.ID, from string, to string); SetStoredLabel func(t *testing.T, id pkg/profile.ID, key string, newKey string, newValue string); LabelCollation func(t *testing.T)}
 type pkg/profile/provider.Adapters struct{Providers []pkg/profile/provider.Provider; Rotators []pkg/profile/provider.Rotator}
 type pkg/profile/provider.Block struct{Name string; Use string; Inputs pkg/profile/provider.Value; Login string; Timeout time.Duration}
 type pkg/profile/provider.BlockError struct{Err error; Block string; Use string; Message string}
@@ -8151,11 +8177,13 @@ var pkg/backup.ErrRestoreExists error
 var pkg/backup.ErrRestoreNotFound error
 var pkg/backup.ErrRestoreNotRunning error
 var pkg/backup.ErrRestoreRunning error
+var pkg/backup.ErrRestoreSwapTryInvalid error
 var pkg/backup.ErrRestoreSwapped error
 var pkg/backup.ErrSchemaBeforeBaseline error
 var pkg/backup.ErrSchemaMismatch error
 var pkg/backup.ErrSchemaRead error
 var pkg/backup.ErrStillRunning error
+var pkg/backup.ErrSwapRollbackLimit error
 var pkg/backup.ErrTooLarge error
 var pkg/backup.ErrTooManyUnverified error
 var pkg/backup.Tables []string
@@ -8473,6 +8501,7 @@ var pkg/launcher/proxy.ErrGuardRefused error
 var pkg/launcher/proxy.ErrRecordsLost error
 var pkg/launcher/proxy.ErrResolveFailed error
 var pkg/launcher/proxy.ErrServe error
+var pkg/launcher/run.ErrHandoffSandbox error
 var pkg/launcher/run.ErrHelperSocket error
 var pkg/launcher/run.ErrStepChild error
 var pkg/launcher/run.ErrStepCredential error
@@ -8660,10 +8689,12 @@ var pkg/principal.ErrNotSignInTarget error
 var pkg/principal.ErrReservedSubject error
 var pkg/principal.ErrTempAdminRead error
 var pkg/profile.ErrConflict error
+var pkg/profile.ErrDeletionProtected error
 var pkg/profile.ErrFileVariable error
 var pkg/profile.ErrFinal error
 var pkg/profile.ErrFreshRequired error
 var pkg/profile.ErrImportCycle error
+var pkg/profile.ErrInUse error
 var pkg/profile.ErrInvalid error
 var pkg/profile.ErrIssuerKeyExpired error
 var pkg/profile.ErrIssuerKeyMissing error

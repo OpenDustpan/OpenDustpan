@@ -154,7 +154,7 @@ func (p *Profiles) Retract(ctx context.Context, r profile.Retract, fence namespa
 		record := r.Record
 		rev.Retracted = &record
 		written = profile.Written{
-			Profile: codec.ProfileFromRow(r.Namespace, codec.ProfileRow(row)), Revision: &rev, Tag: nil, Labels: nil,
+			Profile: profileOf(r.Namespace, row), Revision: &rev, Tag: nil, Labels: nil,
 		}
 
 		return nil

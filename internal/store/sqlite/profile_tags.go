@@ -121,7 +121,7 @@ func (p *Profiles) SetTag(ctx context.Context, m profile.TagMove, fence namespac
 			return err
 		}
 
-		written.Profile = codec.ProfileFromRow(m.Namespace, codec.ProfileRow(row))
+		written.Profile = profileOf(m.Namespace, row)
 		if m.To > 0 {
 			written.Tag = &profile.Tag{Name: m.Name, Revision: m.To, UpdatedBy: m.By, UpdatedAt: m.At}
 		}

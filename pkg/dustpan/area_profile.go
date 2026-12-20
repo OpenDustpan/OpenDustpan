@@ -80,6 +80,9 @@ type profileInputs struct {
 	onFailure     func()
 	logger        *slog.Logger
 	now           func() time.Time
+	// retention is the recovery window of a deleted profile: the
+	// soft-delete retention of the units. Zero means the default of 30 days.
+	retention time.Duration
 	// fresh decides whether a change asks for a fresh authentication.
 	fresh freshstep.Policy
 	// notifier receives the notifications of profile changes, or is nil:
@@ -121,6 +124,7 @@ func newProfileHandler(in profileInputs) (http.Handler, error) {
 		Evaluator:  evaluator,
 		Notifier:   in.notifier,
 		Now:        in.now,
+		Retention:  in.retention,
 		Logger:     in.logger,
 	}, profile.WithFreshPolicy(in.fresh))
 	if err != nil {

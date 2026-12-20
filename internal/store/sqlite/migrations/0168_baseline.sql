@@ -161,7 +161,8 @@ CREATE TABLE restores (
 , dev_report TEXT NOT NULL DEFAULT '', maintenance_entered INTEGER NOT NULL DEFAULT 0
     CHECK (maintenance_entered IN (0, 1)), audit_events TEXT NOT NULL DEFAULT '[]',
     cleanup_deferrals INTEGER NOT NULL DEFAULT 0 CHECK (cleanup_deferrals >= 0),
-    cleanup_wait TEXT NOT NULL DEFAULT '') STRICT;
+    cleanup_wait TEXT NOT NULL DEFAULT '',
+    swap_tries INTEGER NOT NULL DEFAULT 0 CHECK (swap_tries >= 0)) STRICT;
 
 CREATE TABLE update_journal_sequences (
     stack_id  TEXT    NOT NULL,
@@ -901,8 +902,12 @@ CREATE TABLE profiles (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     deleted_at_ms INTEGER NOT NULL,
+    purge_after_ms INTEGER NOT NULL,
+    deletion_protection INTEGER NOT NULL,
     PRIMARY KEY (namespace_id, id),
-    CHECK (latest >= 1)
+    CHECK (latest >= 1),
+    CHECK (deletion_protection IN (0, 1)),
+    CHECK ((deleted_at_ms = 0 AND purge_after_ms = 0) OR (deleted_at_ms <> 0 AND purge_after_ms > deleted_at_ms))
 ) STRICT;
 
 CREATE TABLE profile_labels (
@@ -2242,6 +2247,8 @@ CREATE INDEX profile_open_sessions_expiry ON profile_open_sessions (expires_at_m
 CREATE INDEX profile_references_target ON profile_references (namespace_id, target_id);
 
 CREATE UNIQUE INDEX profiles_live_name ON profiles (namespace_id, name) WHERE deleted_at_ms = 0;
+
+CREATE INDEX profiles_purge_after ON profiles (purge_after_ms) WHERE deleted_at_ms <> 0;
 
 CREATE INDEX runner_join_tokens_pool ON runner_join_tokens (pool_id, created_at_ms, id);
 

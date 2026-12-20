@@ -40,7 +40,7 @@ func (s *folderStore) Get(_ context.Context, ns namespace.Name, ref profile.Ref)
 func storedProfile(id profile.ID, ns namespace.Name, name profile.Name) profile.Profile {
 	return profile.Profile{
 		ID: id, Namespace: ns, Name: name, Latest: 1,
-		CreatedAt: time.Unix(0, 0), CreatedBy: "prn-1", UpdatedAt: time.Unix(0, 0),
+		CreatedAt: time.Unix(0, 0), CreatedBy: "prn-1", UpdatedAt: time.Unix(0, 0), DeletionProtection: false,
 	}
 }
 

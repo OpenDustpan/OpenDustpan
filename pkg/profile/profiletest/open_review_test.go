@@ -27,9 +27,19 @@ func rebuildOpenService(t *testing.T, fx openFixture, mutate func(*profile.Confi
 	}
 
 	cfg := profile.Config{
-		Store: fx.m, Namespaces: memNamespaces{m: fx.m}, Sealer: scopedSealer{}, Audit: memAudit{m: fx.m},
-		Authorizer: grantsFunc(fx.grants), Sessions: memSessions{m: fx.m}, Evaluator: eval, Notifier: nil, Now: openNow,
-		Logger: nil,
+		Store:      fx.m,
+		Namespaces: memNamespaces{m: fx.m},
+		Sealer:     scopedSealer{},
+		Audit:      memAudit{m: fx.m},
+		Authorizer: grantsFunc(
+			fx.grants,
+		),
+		Sessions:  memSessions{m: fx.m},
+		Evaluator: eval,
+		Notifier:  nil,
+		Now:       openNow,
+		Retention: 0,
+		Logger:    nil,
 	}
 	mutate(&cfg)
 

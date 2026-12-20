@@ -45,6 +45,10 @@ type Config struct {
 	// one that it does not send.
 	Notifier notify.Outbox
 	Now      func() time.Time
+	// Retention is the recovery window of a deleted profile: a delete sets
+	// the end of the window to the time of the delete plus Retention. Zero
+	// means DeletedRetention. A value below zero is refused.
+	Retention time.Duration
 	// Logger receives the warning of an audit entry that could not be
 	// written. Nil means that the warning goes nowhere. A warning holds no
 	// value and no error text.
@@ -65,6 +69,7 @@ type Service struct {
 	evaluator  Evaluator
 	notifier   notify.Outbox
 	now        func() time.Time
+	retention  time.Duration
 	logger     *slog.Logger
 	// freshGuard says if a reveal needs a fresh authentication. Its check
 	// returns ErrFreshRequired, so a refusal of the guard means that the
@@ -144,13 +149,6 @@ type Change struct {
 	Reason   string
 }
 
-// Removal is the content of a delete. A non-zero IfLatest names the
-// revision that the caller read.
-type Removal struct {
-	IfLatest int
-	Reason   string
-}
-
 // RevisionPage selects revisions: those with a number below Before (0 means
 // from the newest), at most Limit.
 type RevisionPage struct {
@@ -204,6 +202,11 @@ func NewService(cfg Config, opts ...Option) (*Service, error) {
 		now = time.Now
 	}
 
+	retention, err := retentionOf(cfg.Retention)
+	if err != nil {
+		return nil, err
+	}
+
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
@@ -224,11 +227,25 @@ func NewService(cfg Config, opts ...Option) (*Service, error) {
 		evaluator:  cfg.Evaluator,
 		notifier:   cfg.Notifier,
 		now:        now,
+		retention:  retention,
 		logger:     logger,
 		freshGuard: guard,
 	}
 
 	return s, nil
+}
+
+// retentionOf returns the recovery window that the setting d gives: zero
+// means DeletedRetention, and a value below zero is refused with ErrInvalid.
+func retentionOf(d time.Duration) (time.Duration, error) {
+	switch {
+	case d < 0:
+		return 0, fmt.Errorf("%w: a retention below zero", ErrInvalid)
+	case d == 0:
+		return DeletedRetention, nil
+	default:
+		return d, nil
+	}
 }
 
 // Create makes the profile with revision 1. A document with a routing
@@ -271,6 +288,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 	at := s.now().UTC()
 	p := Profile{
 		ID: id, Namespace: ns, Name: in.Name, Latest: 1, CreatedAt: at, CreatedBy: a.Principal.Subject, UpdatedAt: at,
+		DeletionProtection: false,
 	}
 	r := newRevision(id, 1, stored, at)
 	r.Author, r.Reason, r.Reads = a.Principal.Subject, in.Reason, reads
@@ -398,36 +416,6 @@ func (s *Service) Save(ctx context.Context, a *Actor, t Target, in Change) (Prof
 	}
 
 	return s.commit(ctx, a, p, pending{prev: prev.doc, doc: doc, reason: in.Reason, reads: reads, changes: nil})
-}
-
-// Delete removes a profile.
-func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) error {
-	p, err := s.findAuthorized(ctx, a, t, identity.ActionProfileManage)
-	if err != nil {
-		return err
-	}
-
-	if err = audit.ValidateReason(in.Reason); err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-
-	fence, err := s.fence(ctx, t.Namespace)
-	if err != nil {
-		return err
-	}
-
-	e := s.entry(a, record{
-		ns: t.Namespace, action: identity.ActionProfileManage, id: p.ID, name: p.Name, rev: 0,
-		kind: audit.KindChange, reason: in.Reason,
-	})
-
-	at := Anchor{Namespace: t.Namespace, ID: p.ID, Latest: in.IfLatest}
-
-	if err = s.store.Delete(ctx, at, fence, []audit.Entry{e}); err != nil {
-		return fmt.Errorf("delete profile %s: %w", p.Name, err)
-	}
-
-	return nil
 }
 
 // record is what the audit entry of one write names.

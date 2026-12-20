@@ -462,40 +462,6 @@ func checkNextRevision(row db.Profile, at profile.Anchor, r profile.Revision) er
 	return nil
 }
 
-// Delete implements profile.Store.
-func (p *Profiles) Delete(ctx context.Context, at profile.Anchor, fence namespace.Fence, e []audit.Entry) error {
-	var written profile.Written
-
-	return p.inAuditedTx(ctx, fence, e, &written, func(q *db.Queries) error {
-		nsID, err := profileNamespaceID(ctx, q, at.Namespace)
-		if err != nil {
-			return err
-		}
-
-		row, err := liveProfile(ctx, q, nsID, at.ID)
-		if err != nil {
-			return err
-		}
-
-		if at.Latest > 0 && int(row.Latest) != at.Latest {
-			return fmt.Errorf("%w: the newest revision is %d, not %d", profile.ErrConflict, row.Latest, at.Latest)
-		}
-
-		n, err := q.MarkProfileDeleted(ctx, db.MarkProfileDeletedParams{
-			DeletedAtMs: e[0].At.UnixMilli(), NamespaceID: nsID, ID: string(at.ID), IfLatest: int64(at.Latest),
-		})
-		if err != nil {
-			return fmt.Errorf("delete profile: %w", err)
-		}
-
-		if n == 0 {
-			return fmt.Errorf("%w: the profile changed", profile.ErrConflict)
-		}
-
-		return nil
-	})
-}
-
 // read runs fn in one read-only snapshot. The reads of a profile are two or
 // three statements that must see one state: a restore swap between them
 // would read as not found.

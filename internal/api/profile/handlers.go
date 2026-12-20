@@ -388,8 +388,8 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request, p identity.Princi
 	}
 
 	resp := listResponse{Profiles: make([]profileEntry, 0, len(page.Profiles)), NextPageToken: ""}
-	for _, pr := range page.Profiles {
-		resp.Profiles = append(resp.Profiles, toProfile(pr))
+	for i := range page.Profiles {
+		resp.Profiles = append(resp.Profiles, toProfile(page.Profiles[i]))
 	}
 
 	if page.Next != "" {
