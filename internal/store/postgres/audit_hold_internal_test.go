@@ -5,14 +5,12 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"opendustpan.org/opendustpan/internal/stucktest"
 )
 
 // lockWaitPoll is the interval between two reads of the lock waiters.
 const lockWaitPoll = 10 * time.Millisecond
-
-// lockWaitLimit bounds the wait for the lock waiters, so that a case that
-// never gets them fails and does not hang.
-const lockWaitLimit = time.Minute
 
 // HoldAuditWrites implements storetest.AuditWriteHolder. It takes the lock
 // EXCLUSIVE on audit_entries in a transaction of its own. That lock lets a
@@ -54,7 +52,7 @@ func (s *Store) HoldAuditWrites(t *testing.T) func() {
 func (s *Store) WaitForLockWaiters(t *testing.T, n int) {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(t.Context(), lockWaitLimit)
+	ctx, cancel := stucktest.Start(t).Context()
 	defer cancel()
 
 	const waiters = "SELECT count(*) FROM pg_stat_activity" +

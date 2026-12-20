@@ -68,7 +68,7 @@ type Config struct {
 	// Sessions checks the console session cookie of a request with no
 	// Authorization header. Optional: nil accepts access tokens only.
 	Sessions *sessionauth.Checker
-	// SessionPolicy gives the token freshness window. Optional.
+	// SessionPolicy gives the fresh-authentication window. Optional.
 	SessionPolicy SessionPolicy
 	Logger        *slog.Logger
 }

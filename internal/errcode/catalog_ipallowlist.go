@@ -13,6 +13,9 @@ const (
 	// allowlists on with an installation list that does not contain the address
 	// of the caller.
 	IPAllowlistCallerNotListed = "ip-allowlist.caller-not-listed"
+	// IPAllowlistWidenRefused means that a request made with an access token
+	// would widen or remove the IP allowlist of that same token.
+	IPAllowlistWidenRefused = "ip-allowlist.widen-refused"
 )
 
 // ipAllowlistSpecs are the codes of the IP allowlist.
@@ -27,6 +30,12 @@ func ipAllowlistSpecs() []Spec {
 			Code: IPAllowlistEmptyList,
 			Meaning: "the change would leave the IP allowlists on with an installation list that is empty " +
 				"or does not decode",
+			Args: nil,
+		},
+		{
+			Code: IPAllowlistWidenRefused,
+			Meaning: "a request made with an access token would widen or remove the IP allowlist of " +
+				"that same token",
 			Args: nil,
 		},
 		{

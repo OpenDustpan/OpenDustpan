@@ -20,7 +20,7 @@ CREATE TABLE namespaces (
     primary_installation      TEXT    NOT NULL,
     failover_version INTEGER NOT NULL,
     created_at_ms    INTEGER NOT NULL
-, allow_forced_writes INTEGER NOT NULL DEFAULT 0, allow_unlocked_writes INTEGER NOT NULL DEFAULT 0, ip_allowlist TEXT NOT NULL DEFAULT '', id TEXT NOT NULL, output_sharing_default TEXT NOT NULL DEFAULT 'nobody'
+, allow_forced_writes INTEGER NOT NULL DEFAULT 0, allow_unlocked_writes INTEGER NOT NULL DEFAULT 0, id TEXT NOT NULL, output_sharing_default TEXT NOT NULL DEFAULT 'nobody'
     CHECK (output_sharing_default IN ('nobody', 'namespace')), source_filter TEXT NOT NULL DEFAULT ''
     CHECK (length(CAST(source_filter AS BLOB)) <= 1048576 AND (source_filter = '' OR json_valid(source_filter)))) STRICT;
 
@@ -436,6 +436,47 @@ CREATE TABLE blob_purges (
     PRIMARY KEY (tool, unit_id)
 ) STRICT;
 
+CREATE TABLE change_orders (
+    id                TEXT    NOT NULL PRIMARY KEY,
+    namespace_id      TEXT    NOT NULL REFERENCES namespaces (id),
+    title             TEXT    NOT NULL,
+    description       TEXT    NOT NULL,
+    creator_id        TEXT    NOT NULL,
+    creator_subject   TEXT    NOT NULL,
+    creator_kind      TEXT    NOT NULL,
+    state             TEXT    NOT NULL,
+    version           INTEGER NOT NULL,
+    revision          INTEGER NOT NULL,
+    closed_by_id      TEXT    NOT NULL DEFAULT '',
+    closed_by_subject TEXT    NOT NULL DEFAULT '',
+    closed_by_kind    TEXT    NOT NULL DEFAULT '',
+    close_reason      TEXT    NOT NULL DEFAULT '',
+    closed_at_ms      INTEGER,
+    created_at_ms     INTEGER NOT NULL,
+    updated_at_ms     INTEGER NOT NULL,
+    CHECK (state IN ('planning', 'plan-failed', 'in-review', 'approved', 'applying', 'partially-applied',
+                     'applied', 'closed', 'expired')),
+    CHECK (length(title) BETWEEN 1 AND 200),
+    CHECK (length(CAST(description AS BLOB)) <= 16384),
+    CHECK (version >= 1),
+    CHECK (revision BETWEEN 1 AND 100),
+    CHECK (closed_at_ms IS NULL OR length(trim(close_reason)) > 0)
+) STRICT;
+
+CREATE INDEX change_orders_namespace_state ON change_orders (namespace_id, state);
+
+CREATE TABLE change_order_units (
+    change_order_id TEXT    NOT NULL REFERENCES change_orders (id) ON DELETE CASCADE,
+    revision        INTEGER NOT NULL,
+    unit_id         TEXT    NOT NULL,
+    tool            TEXT    NOT NULL,
+    name            TEXT    NOT NULL,
+    position        INTEGER NOT NULL,
+    PRIMARY KEY (change_order_id, revision, unit_id)
+) STRICT;
+
+CREATE INDEX change_order_units_unit ON change_order_units (unit_id);
+
 CREATE TABLE collections (
     id            TEXT    NOT NULL UNIQUE,
     namespace     TEXT    NOT NULL REFERENCES namespaces (name),
@@ -748,6 +789,21 @@ CREATE TABLE break_glass_reviews (
     version                 INTEGER NOT NULL,
     CHECK (use_kind IN ('freeze-break', 'account-session', 'temp-admin')),
     CHECK (state IN ('pending', 'accepted', 'disputed'))
+) STRICT;
+
+CREATE TABLE gate_break_glass_passes (
+    id             TEXT    NOT NULL PRIMARY KEY CHECK (length(id) = 24 AND id GLOB 'bgp-*' AND substr(id, 5) NOT GLOB '*[^a-z0-9]*'),
+    namespace_id   TEXT    NOT NULL,
+    holder         TEXT    NOT NULL,
+    unit_id        TEXT    NOT NULL,
+    operation_kind TEXT    NOT NULL,
+    record_id      TEXT    NOT NULL,
+    reason         TEXT    NOT NULL,
+    issued_at_ms   INTEGER NOT NULL,
+    expires_at_ms  INTEGER NOT NULL CHECK (expires_at_ms - issued_at_ms = 900000),
+    used_at_ms     INTEGER NOT NULL DEFAULT 0,
+    used_record_id TEXT    NOT NULL DEFAULT '',
+    CHECK ((used_at_ms = 0) = (used_record_id = ''))
 ) STRICT;
 
 CREATE TABLE gate_records (
@@ -1142,6 +1198,15 @@ CREATE TABLE jobs (
     created_at_ms     INTEGER NOT NULL,
     updated_at_ms     INTEGER NOT NULL
 , state_changed_at_ms INTEGER NOT NULL DEFAULT 0) STRICT;
+
+-- The place of the walk of the job artifact sweep: the ID of the last job that
+-- the walk of a run read. The table has at most one row. A backup leaves it out
+-- and a restore empties it, so the next walk starts at the newest job.
+CREATE TABLE job_artifact_sweep_cursor (
+    id            INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    after_job_id  TEXT    NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+) STRICT;
 
 CREATE TABLE job_freezes (
     id            TEXT    NOT NULL PRIMARY KEY,
@@ -1634,6 +1699,7 @@ CREATE TABLE notification_subscriptions (
     sink_id      TEXT    NOT NULL,
     types        TEXT    NOT NULL,
     objects      TEXT    NOT NULL,
+    tools        TEXT    NOT NULL,
     min_severity INTEGER NOT NULL,
     state        TEXT    NOT NULL,
     reason       TEXT    NOT NULL,
@@ -1665,7 +1731,7 @@ CREATE TABLE notification_deliveries (
 CREATE TABLE settings (
     scope_id      TEXT    NOT NULL,
     key           TEXT    NOT NULL CHECK (length(key) BETWEEN 1 AND 64),
-    value         TEXT    NOT NULL CHECK (CASE WHEN key = 'ipAllowlist.installation' THEN length(CAST(value AS BLOB)) <= 4096 ELSE length(CAST(value AS BLOB)) <= 1024 END),
+    value         TEXT    NOT NULL CHECK (CASE WHEN key IN ('ipAllowlist.installation', 'ipAllowlist.namespace') THEN length(CAST(value AS BLOB)) <= 4096 ELSE length(CAST(value AS BLOB)) <= 1024 END),
     updated_at_ms INTEGER NOT NULL,
     PRIMARY KEY (scope_id, key)
 ) STRICT;

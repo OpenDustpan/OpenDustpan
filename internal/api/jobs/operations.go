@@ -61,6 +61,7 @@ var operationLabels = map[string]apidesc.Label{
 	).On(apidesc.KindUnit).WithBodies(apidesc.Typed[redactBody](
 		"RedactJobLogRequest",
 		apidesc.Named[substitutionBody]("JobLogSubstitution"),
+		apidesc.DescribeField[substitutionBody]("match", matchDescription),
 	), apidesc.Typed[redactResponse]("RedactJobLogResponse", apidesc.Named[logRef]("JobLog"))),
 	apidesc.Pattern(http.MethodGet, freezesPath): apidesc.Name(
 		"listFreezes",
@@ -115,7 +116,10 @@ var jobSchema = apidesc.Typed[jobResponse]("Job", jobDeclarations...)
 //
 //nolint:gochecknoglobals // A fixed value; Go has no constant structs.
 var jobListSchema = apidesc.Typed[listJobsResponse](
-	"ListJobsResponse", append([]apidesc.Declaration{apidesc.Named[jobResponse]("Job")}, jobDeclarations...)...,
+	"ListJobsResponse", append([]apidesc.Declaration{
+		apidesc.Named[jobResponse]("Job"), apidesc.Named[damagedJobsResponse]("DamagedJobs"),
+		apidesc.Named[damagedJobResponse]("DamagedJob"),
+	}, jobDeclarations...)...,
 )
 
 // Operations returns the routes of this adapter that the description of the

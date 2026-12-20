@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 // IDPrefix starts every trigger ID that the server makes.
@@ -80,6 +81,8 @@ type SaveInput struct {
 
 // ManagerConfig holds the ports of a Manager.
 type ManagerConfig struct {
+	// Pools lists current runner pools. Without it, a schedule save fails closed.
+	Pools      runner.PoolStore
 	Records    runAsRecords
 	Tokens     *accesstoken.Service
 	Store      Store
@@ -102,6 +105,7 @@ type ManagerConfig struct {
 // checks the actions of that person at each call. The adapters of the REST API
 // call it, and it is the only place that decides who may change a trigger.
 type Manager struct {
+	pools      runner.PoolStore
 	records    runAsRecords
 	tokens     *accesstoken.Service
 	store      Store
@@ -125,6 +129,7 @@ func NewManager(cfg ManagerConfig) (*Manager, error) {
 	}
 
 	m := &Manager{
+		pools:   cfg.Pools,
 		records: cfg.Records, tokens: cfg.Tokens,
 		store: cfg.Store, dispatcher: cfg.Dispatcher, authorizer: cfg.Authorizer, savers: cfg.Savers,
 		units: cfg.Units, fences: cfg.Fences, limits: cfg.Limits, now: cfg.Now, newID: cfg.NewID,
@@ -152,6 +157,7 @@ func NewManager(cfg ManagerConfig) (*Manager, error) {
 //   - ErrInvalid for a value that fails validation;
 //   - ErrCycle (a *CycleError with the names of the units) for a loop;
 //   - a *LimitError when the save would exceed a trigger limit;
+//   - runner.ErrPoolRequired for a schedule without a jobs pool in its namespace;
 //   - the errors of Store.Put.
 func (m *Manager) Create(ctx context.Context, caller identity.Principal, info RequestInfo, in SaveInput,
 ) (Trigger, error) {
@@ -425,6 +431,12 @@ func (m *Manager) save(ctx context.Context, c *saveCall) (Trigger, error) {
 		return Trigger{}, fmt.Errorf("fence of %s: %w", t.Unit.Namespace, err)
 	}
 
+	if t.Kind == KindSchedule {
+		err = m.checkSchedulePool(ctx, c, &t, obj)
+		if err != nil {
+			return Trigger{}, err
+		}
+	}
 	err = m.put(ctx, c, t, fence, obj)
 	if errors.Is(err, ErrUnitGone) {
 		// A delete removed the source after build found it, and the store
@@ -524,7 +536,7 @@ func checkCaller(caller identity.Principal) error {
 	// Authorizer denies it every action but the start of a plan. The server
 	// principal never saves or fires a trigger.
 	if identity.IsNamespaceServiceSubject(caller.Subject) {
-		return fmt.Errorf("%w: the namespace service principal cannot change or fire a trigger", identity.ErrDenied)
+		return fmt.Errorf("%w: a reserved subject cannot change or fire a trigger", identity.ErrDenied)
 	}
 
 	return nil

@@ -38,7 +38,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/inventory"
-	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/localuser/argon2id"
 	"opendustpan.org/opendustpan/pkg/localuser/blocklist"
@@ -298,7 +297,7 @@ func routeReach(st *sqlite.Store) access.ReachConfig {
 		Collections: nil,
 		Units:       st,
 		Now:         nil,
-	}
+	}.WithProfiles(stubProfiles{})
 }
 
 // noReach returns the reach config of a handler whose test serves no group
@@ -352,18 +351,6 @@ func newServiceBackedHandlerAt(
 		t.Fatalf("seed namespace: %v", seedErr)
 	}
 
-	allow, err := ipallow.NewService(
-		ipallow.Config{
-			Store:      st,
-			Namespaces: namespaces,
-			Now:        nil,
-			Enabled:    func(context.Context) (bool, error) { return true, nil },
-		},
-	)
-	if err != nil {
-		t.Fatalf("ip allowlist service: %v", err)
-	}
-
 	sessionPolicies, err := session.NewPolicies(session.PolicyConfig{Store: st, Now: nil})
 	if err != nil {
 		t.Fatalf("session policy service: %v", err)
@@ -412,7 +399,6 @@ func newServiceBackedHandlerAt(
 		DeletedUnits:     stubSweeper{},
 		AuditChain:       stubAuditChain{},
 		AuditSinks:       nil,
-		IPAllowlists:     allow,
 		Gates:            nil,
 		SessionPolicy:    sessionPolicies,
 		SessionKeys:      nil,
@@ -578,7 +564,7 @@ func seedRouteTokens(t *testing.T, st *sqlite.Store) *accesstoken.Service {
 			Settings: access.FixedSettings(true),
 			Grants:   st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
 			Now: nil,
-		},
+		}.WithProfiles(stubProfiles{}),
 		Logger: nil,
 		Now:    nil,
 		NewID:  nil,
@@ -606,14 +592,47 @@ func (stubCollections) CollectionID(_ context.Context, obj identity.Object) (str
 	return "", false, nil
 }
 
+// mustObject parses the object reference raw.
+func mustObject(t *testing.T, raw string) identity.Object {
+	t.Helper()
+
+	obj, err := identity.ParseObject(raw)
+	if err != nil {
+		t.Fatalf("parse object %q: %v", raw, err)
+	}
+
+	return obj
+}
+
+// stubProfiles answers the profile testProfileID of each namespace as live
+// in the folder testProfileFolder, so that a grant on it is accepted.
+type stubProfiles struct{}
+
+func (stubProfiles) ProfileFolder(_ context.Context, obj identity.Object) (string, bool, error) {
+	if obj.ProfileID() == testProfileID {
+		return testProfileFolder, true, nil
+	}
+
+	return "", false, nil
+}
+
+// testProfileID and testProfileFolder name the profile and the folder of the
+// seeded grants.
+const (
+	testProfileID     = "prf-routes"
+	testProfileFolder = "payments"
+)
+
 // Grant IDs that seedRouteAccess writes, one on each object kind, so each
 // revoke route answers 204 in the generic enforcement tests.
 const (
-	testServerGrantID     = "grt-routes-server"
-	testNamespaceGrantID  = "grt-routes-namespace"
-	testCollectionGrantID = "grt-routes-collection"
-	testUnitGrantID       = "grt-routes-unit"
-	testPrincipalGrantID  = "grt-routes-principal"
+	testProfileGrantID       = "grt-routes-profile"
+	testProfileFolderGrantID = "grt-routes-profile-folder"
+	testServerGrantID        = "grt-routes-server"
+	testNamespaceGrantID     = "grt-routes-namespace"
+	testCollectionGrantID    = "grt-routes-collection"
+	testUnitGrantID          = "grt-routes-unit"
+	testPrincipalGrantID     = "grt-routes-principal"
 )
 
 // testCollection and testUnitName name the collection and the unit of the
@@ -680,6 +699,16 @@ func seedRouteAccess(t *testing.T, st *sqlite.Store) *access.Service {
 		},
 		{
 			ExpiresAt: nil,
+			CreatedAt: at, Condition: nil, Object: mustObject(t, "profile/"+testNamespace+"/"+testProfileID),
+			ID: testProfileGrantID, Role: access.RoleViewer, CreatedBy: "admin", Subject: other,
+		},
+		{
+			ExpiresAt: nil,
+			CreatedAt: at, Condition: nil, Object: mustObject(t, "profile-folder/"+testNamespace+"/"+testProfileFolder),
+			ID: testProfileFolderGrantID, Role: access.RoleViewer, CreatedBy: "admin", Subject: other,
+		},
+		{
+			ExpiresAt: nil,
 			CreatedAt: at, Condition: nil, Object: identity.PrincipalObject(testOtherPrincipalID),
 			ID: testPrincipalGrantID, Role: access.RoleTokenManager, CreatedBy: "admin",
 			Subject: access.Subject{Kind: access.SubjectPrincipal, ID: testPrincipalID},
@@ -708,13 +737,15 @@ func seedRouteAccess(t *testing.T, st *sqlite.Store) *access.Service {
 		t.Fatalf("access authorizer: %v", err)
 	}
 
+	authz = authz.WithProfiles(stubProfiles{})
+
 	svc, err := access.NewService(access.ServiceConfig{
 		Store: st, Directory: st, Namespaces: st, Authorizer: authz,
 		Reach: access.ReachConfig{
 			Settings: access.FixedSettings(true),
 			Grants:   st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
 			Now: nil,
-		},
+		}.WithProfiles(stubProfiles{}),
 		Now: nil, NewID: nil,
 		BootstrapAdmins: nil, Settings: nil, LimitGroups: nil,
 	})
@@ -832,7 +863,6 @@ func seedRoutePrincipals(t *testing.T, st *sqlite.Store) *principal.Service {
 //nolint:gochecknoglobals,gosec // A constant table of request bodies; G101 reads "token" in the paths.
 var routeBodies = map[string]string{
 	"PUT /api/dustpan/v1/namespaces/{namespace}/override-switches": `{"allowForcedWrites":false,"allowUnlockedWrites":false}`,
-	"PUT /api/server/namespaces/{namespace}/ip-allowlist":          `{"cidrs":["10.0.0.0/8"]}`,
 	"POST /api/server/namespaces":                                  `{"name":"acme"}`,
 	"POST /api/dustpan/v1/store-checks":                            `{"target":"blobs"}`,
 	"POST /api/dustpan/v1/local-users":                             `{"userName":"routeuser","displayName":"","reason":"route test"}`,
@@ -851,6 +881,8 @@ var routeBodies = map[string]string{
 	"POST /api/server/namespaces/{namespace}/grants":                          routeGrantBody,
 	"POST /api/server/namespaces/{namespace}/collections/{collection}/grants": routeGrantBody,
 	"POST /api/server/namespaces/{namespace}/unit-grants":                     routeGrantBody,
+	"POST /api/server/namespaces/{namespace}/profiles/{profile}/grants":       routeGrantBody,
+	"POST /api/server/namespaces/{namespace}/profile-folders/{folder}/grants": routeGrantBody,
 	"POST /api/server/tokens":                                                 `{"principalID":"` + testPrincipalID + `","name":"ci"}`,
 	"POST /api/server/tokens/{id}/rotate":                                     `{}`,
 	"POST /api/server/service-tokens":                                         `{"principalID":"` + testOtherPrincipalID + `","name":"ci"}`,
@@ -862,6 +894,8 @@ var routeBodies = map[string]string{
 	"POST /api/server/principals/{principal}/tokens/{id}/rotate":              `{}`,
 	"POST /api/server/principals/{principal}/grants":                          routePrincipalGrantBody,
 	"POST /api/dustpan/v1/me/tokens/{id}/rotate":                              `{}`,
+	"PUT /api/dustpan/v1/me/tokens/{id}/ip-allowlist":                         `{"cidrs":["10.0.0.0/8"]}`,
+	"PUT /api/server/service-tokens/{id}/ip-allowlist":                        `{"cidrs":["10.0.0.0/8"]}`,
 	"PATCH /api/server/token-policy":                                          `{"inactivitySeconds":0}`,
 	"PATCH /api/server/session-policy":                                        `{"idleSeconds":900}`,
 	"PATCH /api/dustpan/v1/me/preferences":                                    `{"theme":"terminal"}`,
@@ -1252,6 +1286,8 @@ func routeRequest(t *testing.T, route apiserver.Route, token string) *http.Reque
 	path = strings.ReplaceAll(path, "{namespace}", testNamespace)
 	path = strings.ReplaceAll(path, "{principal}", owner.principal)
 	path = strings.ReplaceAll(path, "{collection}", testCollection)
+	path = strings.ReplaceAll(path, "{profile}", testProfileID)
+	path = strings.ReplaceAll(path, "{folder}", testProfileFolder)
 	path = strings.ReplaceAll(path, "{provider}", testProvider)
 
 	path += routeQuery(route.Path)
@@ -1263,12 +1299,16 @@ func routeRequest(t *testing.T, route apiserver.Route, token string) *http.Reque
 
 	req := httptest.NewRequestWithContext(t.Context(), route.Method, path, body)
 
-	// The resolvers and the handlers read the path values, which the mux
-	// sets in production.
+	// The resolvers and the handlers read the pattern and the path values,
+	// which the mux sets in production. The query of a described route reads
+	// the names that the label of the pattern declares.
+	req.Pattern = route.Method + " " + route.Path
 	req.SetPathValue("namespace", testNamespace)
 	req.SetPathValue("id", id)
 	req.SetPathValue("principal", owner.principal)
 	req.SetPathValue("collection", testCollection)
+	req.SetPathValue("profile", testProfileID)
+	req.SetPathValue("folder", testProfileFolder)
 	req.SetPathValue("provider", testProvider)
 
 	if token != "" {
@@ -1319,6 +1359,10 @@ func routePrincipalIDs(path string) routeOwner {
 		return routeOwner{principal: testPrincipalID, id: testDisablePrincipalID, ofOne: true}
 	}
 
+	if path == "/api/dustpan/v1/principals/{principal}/access-review" {
+		return routeOwner{principal: testOtherPrincipalID, id: "", ofOne: false}
+	}
+
 	if !strings.HasPrefix(path, "/api/server/principals/{principal}/") {
 		return routeOwner{principal: testPrincipalID, id: "", ofOne: false}
 	}
@@ -1355,6 +1399,10 @@ func routeGrantID(path, id string) string {
 		return testUnitGrantID
 	case strings.Contains(path, "/collections/"):
 		return testCollectionGrantID
+	case strings.Contains(path, "/profiles/"):
+		return testProfileGrantID
+	case strings.Contains(path, "/profile-folders/"):
+		return testProfileFolderGrantID
 	case strings.HasPrefix(path, "/api/server/namespaces/") && strings.Contains(path, "/grants"):
 		return testNamespaceGrantID
 	case strings.HasPrefix(path, "/api/server/grants"):
@@ -1409,8 +1457,6 @@ func freshAuthRoutes() []string {
 		"DELETE /api/server/groups/{id}/members/{principal}",
 		"DELETE /api/server/groups/{id}",
 		"POST /api/dustpan/v1/audit/chain",
-		"PUT /api/server/namespaces/{namespace}/ip-allowlist",
-		"DELETE /api/server/namespaces/{namespace}/ip-allowlist",
 		"POST /api/dustpan/v1/local-users/reset",
 		"POST /api/dustpan/v1/me/password",
 	}
@@ -1471,7 +1517,7 @@ func wantOtherSuccessStatus(route apiserver.Route) int {
 	}
 
 	if route.Method == http.MethodGet &&
-		route.Path == "/api/server/namespaces/{namespace}/collections/{collection}/access-review" {
+		route.Path == "/api/dustpan/v1/namespaces/{namespace}/collections/{collection}/access-review" {
 		// The export of a collection waits for the units inside it (ADR 52).
 		return http.StatusNotImplemented
 	}
@@ -1810,7 +1856,6 @@ func TestNewHandlerRequiresDependencies(t *testing.T) {
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
@@ -2004,7 +2049,6 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
@@ -2060,7 +2104,6 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
@@ -2197,7 +2240,7 @@ func newRouteLocalUsers(t *testing.T, st *sqlite.Store) *localusersvc.Service {
 			Settings: access.FixedSettings(true),
 			Grants:   st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st,
 			Now: nil,
-		},
+		}.WithProfiles(stubProfiles{}),
 		Subjects: st,
 		Kind:     installation.KindProduction,
 		Now:      nil,

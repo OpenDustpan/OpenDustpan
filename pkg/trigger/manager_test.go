@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/cron"
+	"opendustpan.org/opendustpan/internal/testutil/schedulepools"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/identity/identitytest"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -21,6 +23,7 @@ import (
 // managerRig holds a Manager and the fakes behind it.
 type managerRig struct {
 	m      *trigger.Manager
+	pools  *schedulepools.Store
 	store  *fakeStore
 	authz  *fakeAuthz
 	units  *fakeUnits
@@ -34,8 +37,15 @@ func newManagerRig(t *testing.T) *managerRig {
 	t.Helper()
 
 	r := &managerRig{
-		m: nil, store: newStore(), authz: newAuthz(), units: newUnits(), savers: newSaverCheck(),
-		disp: newDispatcher(), fences: newFences(), limits: newLimits(),
+		m:      nil,
+		pools:  schedulepools.New(),
+		store:  newStore(),
+		authz:  newAuthz(),
+		units:  newUnits(),
+		savers: newSaverCheck(),
+		disp:   newDispatcher(),
+		fences: newFences(),
+		limits: newLimits(),
 	}
 
 	// ada holds every action on units a and b.
@@ -46,6 +56,7 @@ func newManagerRig(t *testing.T) *managerRig {
 	n := 0
 
 	m, err := trigger.NewManager(trigger.ManagerConfig{
+		Pools:   r.pools,
 		Records: nil, Tokens: nil,
 		Store: r.store, Dispatcher: r.disp, Authorizer: r.authz, Savers: r.savers, Units: r.units, Fences: r.fences,
 		Limits: r.limits,
@@ -99,6 +110,7 @@ func TestNewManagerNeedsPorts(t *testing.T) {
 	r := newManagerRig(t)
 
 	full := trigger.ManagerConfig{
+		Pools:   r.pools,
 		Records: nil, Tokens: nil,
 		Store: r.store, Dispatcher: r.disp, Authorizer: r.authz, Savers: r.savers, Units: r.units, Fences: r.fences,
 		Limits: r.limits, Now: nil, NewID: nil,
@@ -120,6 +132,17 @@ func TestNewManagerNeedsPorts(t *testing.T) {
 			t.Errorf("%s: NewManager = %v, want ErrInvalid", name, err)
 		}
 	}
+	// A caller can omit the pool store for other trigger kinds. A schedule
+	// needs a successful read to distinguish an empty list from a failure.
+	full.Pools = nil
+	m, err := trigger.NewManager(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = m.Create(t.Context(), person(ada), reqInfo(), scheduleInput("a"))
+	if err == nil || errors.Is(err, runner.ErrPoolRequired) || r.store.callCount() != 0 {
+		t.Fatal("missing pool store did not stop the save with a server error")
+	}
 }
 
 func TestManagerCreate(t *testing.T) {
@@ -139,8 +162,8 @@ func TestManagerCreate(t *testing.T) {
 		t.Fatalf("Create = %+v, want %+v", got, want)
 	}
 
-	if r.store.callCount() != 1 || r.savers.saves != 1 {
-		t.Fatalf("store writes %d, saver checks %d; want 1 and 1", r.store.callCount(), r.savers.saves)
+	if r.store.callCount() != 1 || r.savers.saves != 2 {
+		t.Fatalf("store writes %d, saver checks %d; want 1 and 2", r.store.callCount(), r.savers.saves)
 	}
 
 	checkCreateAudit(t, r.store.calls[0].entry)
@@ -203,10 +226,7 @@ func createRefusals(t *testing.T) []createRefusal {
 	jobToken := person(ada)
 	jobToken.Credential = identity.CredentialJobToken
 
-	service, err := identity.NamespaceService(acme)
-	if err != nil {
-		t.Fatalf("NamespaceService = %v", err)
-	}
+	service := identitytest.ReservedPrincipal(acme)
 
 	return []createRefusal{
 		{
@@ -685,10 +705,7 @@ func TestManagerFire(t *testing.T) {
 	)
 	wantErr(t, "Fire of an unknown trigger", err, trigger.ErrNotFound)
 
-	service, err := identity.NamespaceService(acme)
-	if err != nil {
-		t.Fatalf("NamespaceService = %v", err)
-	}
+	service := identitytest.ReservedPrincipal(acme)
 
 	_, err = r.m.Fire(
 		t.Context(),

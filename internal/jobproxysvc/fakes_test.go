@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -45,10 +46,14 @@ type memStore struct {
 	entries []audit.Entry
 	// failPut makes each Put fail with this error, as a lost audit entry does.
 	failPut error
+	// failList makes each ListUnits fail with this error.
+	failList error
 }
 
 func newMemStore() *memStore {
-	return &memStore{mu: sync.Mutex{}, sets: map[rulestore.Scope]rulestore.Stored{}, entries: nil, failPut: nil}
+	return &memStore{
+		mu: sync.Mutex{}, sets: map[rulestore.Scope]rulestore.Stored{}, entries: nil, failPut: nil, failList: nil,
+	}
 }
 
 func (m *memStore) Get(_ context.Context, scope rulestore.Scope) (rulestore.Stored, error) {
@@ -91,6 +96,41 @@ func (m *memStore) Put(
 
 func (m *memStore) Delete(context.Context, rulestore.Scope, int64, namespace.Fence, audit.Entry) error {
 	return nil
+}
+
+// ListUnits returns the unit sets of ns in unit ID order. It runs no join
+// check, so the tests of the service show the check of the service alone.
+func (m *memStore) ListUnits(_ context.Context, ns namespace.Name) ([]rulestore.Stored, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.failList != nil {
+		return nil, m.failList
+	}
+
+	out := []rulestore.Stored{}
+
+	for scope, s := range m.sets {
+		if scope.Namespace == ns && scope.UnitID != "" {
+			s.Document = bytes.Clone(s.Document)
+			out = append(out, s)
+		}
+	}
+
+	slices.SortFunc(out, func(a, b rulestore.Stored) int { return strings.Compare(a.Scope.UnitID, b.Scope.UnitID) })
+
+	return out, nil
+}
+
+// store sets doc as the set of scope with no check, as a store that skips
+// the join check would.
+func (m *memStore) store(scope rulestore.Scope, doc []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.sets[scope] = rulestore.Stored{
+		Scope: scope, Document: bytes.Clone(doc), Digest: rulestore.DocumentDigest(doc), Version: 1, UpdatedAt: 0,
+	}
 }
 
 func (m *memStore) auditEntries() []audit.Entry {

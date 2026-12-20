@@ -34,7 +34,8 @@ No line shows a key, a token or a database URL.
 | --- | --- |
 | The key-encryption key is set. A key file exists, has mode 0600 or stricter, the owner can read it, and has the size of a base64 key of 32 bytes. A file with mode 0000 fails, because `serve` cannot read it. | `fail` |
 | The key file is not in the directory of the SQLite file or of the blobs. `doctor` resolves symbolic links first. | `warn` |
-| The database is set. | `fail` |
+| The database is set. For a PostgreSQL URL, each host uses `sslmode=verify-full`, or you set `--allow-insecure-database` and the URL uses `sslmode=verify-ca`, `require` or `disable`, or a Unix socket. `serve` refuses to start in the other cases, with the same text. `doctor` parses the URL and opens no connection. It reads the files that the URL names, for example `sslrootcert`. | `fail` |
+| The database URL uses a mode below `sslmode=verify-full`, because you set `--allow-insecure-database` (`DUSTPAN_ALLOW_INSECURE_DATABASE`). | `warn` |
 | You set a bootstrap admin token (`DUSTPAN_ADMIN_TOKEN` or `DUSTPAN_ADMIN_TOKEN_FILE`), and each token has at least 32 bytes. With no admin token, `serve` exits with `no admin token is set`, so the check fails. To make a token, run `openssl rand -hex 32`. | `fail` |
 | A backup target is set. | `warn` |
 | The listen address is not loopback, and you set no TLS, and `--public-url` is not an `https` address of a proxy, and you did not set `--allow-plain-http`. `serve` refuses to start in this case, with the same text. | `fail` |

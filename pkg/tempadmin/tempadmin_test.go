@@ -507,13 +507,39 @@ func sweepAfterExpiry(t *testing.T, store *fakeStore) *tempadmin.Service {
 	return later
 }
 
-// serverEntry is the entry of the server for a sweep: it names no
-// subject, so the sweep names SweepSubject.
+// expirySubject is the subject of the housekeeping principal that ends the
+// temporary administrators.
+const expirySubject = "housekeeping:temp-admin-expiry"
+
+// serverEntry is the entry of the schedule for a sweep: it names the
+// housekeeping principal of the expiry.
 func serverEntry() audit.Entry {
 	e := callerEntry()
-	e.Subject = ""
+	e.Subject = expirySubject
 
 	return e
+}
+
+// allowExpiry is an identity.Authorizer that allows every action.
+type allowExpiry struct{}
+
+// Authorize implements identity.Authorizer.
+func (allowExpiry) Authorize(context.Context, identity.Principal, identity.Action, identity.Object) error {
+	return nil
+}
+
+// ListObjects implements identity.Authorizer.
+func (allowExpiry) ListObjects(context.Context, identity.Principal, identity.Action) (identity.Scope, error) {
+	return identity.Every(), nil
+}
+
+// testExpiryPrincipal returns the housekeeping principal of the expiry.
+func testExpiryPrincipal() identity.Principal {
+	return identity.Principal{
+		Subject: expirySubject, DisplayName: expirySubject, Admin: false, TokenID: "",
+		TokenExpiresAt: time.Time{}, TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
+		Kind: identity.KindService, Credential: "", JobID: "",
+	}
 }
 
 // requireExpirySubjects proves each expiry entry carries the sweep subject.
@@ -523,8 +549,8 @@ func requireExpirySubjects(t *testing.T, store *fakeStore) {
 	for i := range store.entries[2:] {
 		e := store.entries[2:][i]
 
-		if e.Subject != tempadmin.SweepSubject {
-			t.Fatalf("expiry subject = %q, want %q", e.Subject, tempadmin.SweepSubject)
+		if e.Subject != expirySubject {
+			t.Fatalf("expiry subject = %q, want %q", e.Subject, expirySubject)
 		}
 	}
 }
@@ -597,14 +623,15 @@ func signInDecorator(
 	t.Helper()
 
 	dec, err := tempadmin.NewDecorator(tempadmin.DecoratorConfig{
-		Next:       fakeAuthn{principal: caller},
-		Records:    store,
-		Principals: store,
-		Request:    testRequest,
-		Expirer:    store,
-		Audit:      audits,
-		Now:        func() time.Time { return baseTime().Add(time.Hour) },
-		Logger:     nil,
+		Next:            fakeAuthn{principal: caller},
+		Records:         store,
+		Principals:      store,
+		Request:         testRequest,
+		Expirer:         store,
+		Audit:           audits,
+		ExpiryPrincipal: testExpiryPrincipal(), ExpiryAuthorizer: allowExpiry{},
+		Now:    func() time.Time { return baseTime().Add(time.Hour) },
+		Logger: nil,
 	})
 	if err != nil {
 		t.Fatalf("new decorator: %v", err)
@@ -760,14 +787,15 @@ func TestDecoratorLeavesOtherCallersAlone(t *testing.T) {
 
 	newDecorator := func(p identity.Principal) *tempadmin.Decorator {
 		dec, err := tempadmin.NewDecorator(tempadmin.DecoratorConfig{
-			Next:       fakeAuthn{principal: p},
-			Records:    store,
-			Principals: store,
-			Request:    nil,
-			Expirer:    store,
-			Audit:      audits,
-			Now:        nil,
-			Logger:     nil,
+			Next:            fakeAuthn{principal: p},
+			Records:         store,
+			Principals:      store,
+			Request:         nil,
+			Expirer:         store,
+			Audit:           audits,
+			ExpiryPrincipal: testExpiryPrincipal(), ExpiryAuthorizer: allowExpiry{},
+			Now:    nil,
+			Logger: nil,
 		})
 		if err != nil {
 			t.Fatalf("new decorator: %v", err)
@@ -867,14 +895,15 @@ func TestDecoratorLeavesAJobTokenAlone(t *testing.T) {
 	}
 
 	dec, err := tempadmin.NewDecorator(tempadmin.DecoratorConfig{
-		Next:       fakeAuthn{principal: starter},
-		Records:    records,
-		Principals: store,
-		Request:    nil,
-		Expirer:    store,
-		Audit:      audits,
-		Now:        func() time.Time { return baseTime().Add(time.Hour) },
-		Logger:     nil,
+		Next:            fakeAuthn{principal: starter},
+		Records:         records,
+		Principals:      store,
+		Request:         nil,
+		Expirer:         store,
+		Audit:           audits,
+		ExpiryPrincipal: testExpiryPrincipal(), ExpiryAuthorizer: allowExpiry{},
+		Now:    func() time.Time { return baseTime().Add(time.Hour) },
+		Logger: nil,
 	})
 	if err != nil {
 		t.Fatalf("new decorator: %v", err)
@@ -930,13 +959,14 @@ func TestDecoratorDeniesAnExpiredRecordAndDisablesIt(t *testing.T) {
 			Credential:             "",
 			JobID:                  "",
 		}},
-		Records:    store,
-		Principals: store,
-		Request:    nil,
-		Expirer:    store,
-		Audit:      audits,
-		Now:        func() time.Time { return rec.ExpiresAt },
-		Logger:     nil,
+		Records:         store,
+		Principals:      store,
+		Request:         nil,
+		Expirer:         store,
+		Audit:           audits,
+		ExpiryPrincipal: testExpiryPrincipal(), ExpiryAuthorizer: allowExpiry{},
+		Now:    func() time.Time { return rec.ExpiresAt },
+		Logger: nil,
 	})
 	if err != nil {
 		t.Fatalf("new decorator: %v", err)
@@ -987,14 +1017,15 @@ func TestDecoratorKeepsBootstrapSubjectsVisible(t *testing.T) {
 	}
 
 	dec, err := tempadmin.NewDecorator(tempadmin.DecoratorConfig{
-		Next:       inner,
-		Records:    store,
-		Principals: store,
-		Request:    nil,
-		Expirer:    store,
-		Audit:      audits,
-		Now:        nil,
-		Logger:     nil,
+		Next:            inner,
+		Records:         store,
+		Principals:      store,
+		Request:         nil,
+		Expirer:         store,
+		Audit:           audits,
+		ExpiryPrincipal: testExpiryPrincipal(), ExpiryAuthorizer: allowExpiry{},
+		Now:    nil,
+		Logger: nil,
 	})
 	if err != nil {
 		t.Fatalf("new decorator: %v", err)
@@ -1504,8 +1535,14 @@ func expiredUseLog(t *testing.T, fail error) string {
 			Credential: "",
 			JobID:      "",
 		}},
-		Records: store, Principals: store, Request: nil, Expirer: store, Audit: newFakeAudit(),
-		Now: func() time.Time { return rec.ExpiresAt }, Logger: testLogger(&logs),
+		Records:         store,
+		Principals:      store,
+		Request:         nil,
+		Expirer:         store,
+		Audit:           newFakeAudit(),
+		ExpiryPrincipal: testExpiryPrincipal(), ExpiryAuthorizer: allowExpiry{},
+		Now:    func() time.Time { return rec.ExpiresAt },
+		Logger: testLogger(&logs),
 	})
 	if err != nil {
 		t.Fatalf("new decorator: %v", err)

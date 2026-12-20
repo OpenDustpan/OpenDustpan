@@ -164,67 +164,69 @@ appears to come from the proxy's address. Use `--trusted-proxies` and
 
 ## Set the list of a namespace
 
-`PUT /api/server/namespaces/{namespace}/ip-allowlist` sets the list. The caller
-needs `namespace:manage-ip-allowlist` on the namespace, with a fresh sign-in.
-The answer is `200` with the list as stored.
-
-Set the list in the console. A stored access token gets `403` with `mfa.fresh-step-required`. The body is:
+The list of a namespace is the setting `ipAllowlist.namespace` of the
+settings of the namespace. `PATCH /api/dustpan/v1/namespaces/{namespace}/settings`
+sets it. The caller needs `namespace:manage-settings` and
+`namespace:manage-ip-allowlist` on the namespace. Send the revision that you
+read in `If-Match`, an `Idempotency-Key`, and the content type
+`application/merge-patch+json`:
 
 ```json
-{"cidrs":["10.0.0.0/8","2001:db8::/32","192.0.2.7"]}
+{"ipAllowlist.namespace": "10.0.0.0/8,2001:db8::/32,192.0.2.7"}
 ```
 
-
-The body holds `cidrs`, a list of addresses or networks:
+The value is a list of addresses or networks, joined with a comma:
 
 - Each item is a CIDR, such as `10.0.0.0/8`, or a single address, such as
-  `192.0.2.7`. A single address is stored as `/32` for IPv4, or `/128` for IPv6.
-- The host bits of a CIDR are dropped. `10.1.2.3/8` is stored as `10.0.0.0/8`.
-- A duplicate is dropped. The order of the other items is kept.
-- The list holds at most 64 distinct entries.
-- The body is at most 16 KiB.
-- An empty list gets `400`. To delete the list, use `DELETE`.
+  `192.0.2.7`.
+- The list holds at most 64 entries.
+- The value is at most 4096 bytes.
+- An empty value gets `400`. To delete the list, send `null`.
 
-An item that is not a CIDR or an address, a 65th entry, or an empty list gets
-`400` with the code `ip-allowlist.invalid-cidr`, and the message names the
-item.
+An item that is not a CIDR or an address, a 65th entry, an empty value or a
+value over 4096 bytes gets `400` with the code `ip-allowlist.invalid-cidr`.
+The message names the item or the limit.
+
+The first list of a namespace and a narrower list need no fresh sign-in. A
+change that lets in an address that the old list did not let in needs a fresh
+sign-in when the setting `freshAuthEnabled` is on. A stored access token then
+gets `403` with `mfa.fresh-step-required`. Make the change in the console.
+
+Each change writes an audit entry `namespace:manage-settings` in the audit
+log of the namespace, with the old and the new value. A refusal of a caller
+without `namespace:manage-ip-allowlist` writes an audit entry with the outcome
+`denied`.
 
 ## Read the list
 
-`GET /api/server/namespaces/{namespace}/ip-allowlist` returns the state of the
-list. The caller needs `namespace:manage-ip-allowlist`.
+`GET /api/dustpan/v1/namespaces/{namespace}/settings` shows the setting
+`ipAllowlist.namespace` with its value and its source. The caller needs
+`namespace:read-settings` and `namespace:manage-ip-allowlist`. For a caller
+without `namespace:manage-ip-allowlist`, the answer does not show the setting.
 
-```json
-{"enabled": true, "optedIn": true, "cidrs": ["10.0.0.0/8", "2001:db8::/32", "192.0.2.7/32"]}
-```
+- The source `database` and a value: the namespace holds the list.
+- The source `default` and the value `""`: the namespace has no list.
 
-| Field | Meaning |
-| --- | --- |
-| `enabled` | The feature is on for the installation. |
-| `optedIn` | The namespace holds a list. |
-| `cidrs` | The stored list. It is `[]` when there is none. |
+The list applies when the setting `ipAllowlist.enabled` of the installation
+is on and the namespace holds a list. A namespace with no list allows every
+address that the installation list allows. An unknown namespace answers `404`
+with the code `namespace.not-found`.
 
-The API has no single field for the effective state. The list applies when all
-three of these are true:
-
-1. `enabled` is `true`.
-2. `optedIn` is `true`.
-3. The client address is in one of the `cidrs`.
-
-A namespace with no list allows every address that the installation list
-allows. An unknown namespace answers `404` with the code `namespace.not-found`.
-
-When the feature is off, `GET` still returns the stored list, with `enabled`
-set to `false`. The list stays stored and does not apply.
+When the feature is off, the list stays stored and does not apply.
 
 ## Delete the list
 
-A stored access token gets `403` with `mfa.fresh-step-required`. Delete the list in the console.
+Send `null` for the key:
 
-`DELETE /api/server/namespaces/{namespace}/ip-allowlist` deletes the list. It
-answers `204`. The caller needs `namespace:manage-ip-allowlist`, with a fresh
-sign-in. The delete works when the feature is off. A delete of a namespace that
-has no list answers `204` and writes no audit entry.
+```json
+{"ipAllowlist.namespace": null}
+```
+
+The delete lets in each address, so it needs a fresh sign-in when the setting
+`freshAuthEnabled` is on. The caller needs `namespace:manage-settings` and
+`namespace:manage-ip-allowlist`. The delete works when the feature is off. A
+delete of a namespace that has no list changes nothing and writes no audit
+entry.
 
 ## What the list applies to
 
@@ -278,6 +280,63 @@ Three health probe paths are outside the installation list: `/health/live`,
 the process, they do not authenticate a credential and they do not read a
 token. The path must match exactly, in lower case, in its decoded and its
 escaped form. Any other path, including `/api/server/metrics`, is checked.
+
+## Set the list of an access token
+
+An access token can have its own list. A request with the token from an
+address outside the list gets `403` with the code `access.ip-not-allowed`
+and the scope `token`. The answer does not name the token. The token list
+applies when the setting `ipAllowlist.enabled` is on, in addition to the
+installation list and the namespace lists: a request must pass each list.
+
+Who sets the list:
+
+- The maker of a personal token, with
+  `PUT /api/dustpan/v1/me/tokens/{id}/ip-allowlist`.
+- A holder of `principal:manage-tokens` on the service principal of a service
+  token, with `PUT /api/server/service-tokens/{id}/ip-allowlist`. This route
+  answers the same `403` for a token that does not exist, a personal token and
+  a caller without the action.
+
+No other person sets the list of a personal token. A change asks for no fresh
+sign-in, as a revoke does.
+
+```sh
+curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
+  -d '{"cidrs":["203.0.113.0/24"]}' \
+  "https://dustpan.example.com/api/dustpan/v1/me/tokens/tok-0123/ip-allowlist"
+```
+
+The answer is `200` with the token. Its field `ipAllowlist` holds the list,
+and `[]` when the token has none. `GET /api/dustpan/v1/me/tokens` shows the
+field for each token. The body follows the rules of a namespace list: at most
+64 entries, at most 4096 bytes, and no empty list. A bad list gets `400` with
+the code `ip-allowlist.invalid-cidr`.
+
+`DELETE` on the same path deletes the list and answers `204`.
+
+A request made with the token itself can only narrow the list of that token.
+A list that lets in an address that the stored list does not let in, and a
+delete of the list, get `403` with the code `ip-allowlist.widen-refused`, and
+the list stays. A request made with another token, or from a console session,
+can widen the list.
+
+A rotation keeps the list: the new token gets the list of the old token.
+
+Each change writes an audit entry `token:set-ip-allowlist` or
+`token:remove-ip-allowlist` with the caller and the token. A refused change
+writes the same action with the outcome `failure`.
+
+### Recovery when a token list excludes a runner
+
+A CI pipeline whose runner is outside the list of its token gets `403` with
+`access.ip-not-allowed`. The token itself cannot widen its list. To recover:
+
+1. Sign in to the console as the maker of the token, or as a holder of
+   `principal:manage-tokens` for a service token.
+2. Delete the list of the token, or set a list that holds the address of the
+   runner.
+3. Or revoke the token and make a new one.
 
 ## Audit
 
@@ -337,10 +396,11 @@ lists that you do not need until 1000 namespaces or fewer have a list.
 
 | Code | Status | Meaning |
 | --- | --- | --- |
-| `access.ip-not-allowed` | `403` | The client address is not in the installation list or in the list of the namespace. For the installation list, the message names the scope `installation`. |
+| `access.ip-not-allowed` | `403` | The client address is not in the installation list, in the list of the namespace or in the list of the access token. For the installation list, the message names the scope `installation`, and for the token list the scope `token`. |
 | `ip-allowlist.empty-list` | `400` | The change leaves the lists on with an installation list that is empty or does not decode. The message names `ipAllowlist.installation`. |
 | `ip-allowlist.caller-not-listed` | `400` | The change leaves the lists on with an installation list that does not hold the address of the caller. The address is the one that the gate checks. |
 | `ip-allowlist.invalid-cidr` | `400` | An entry of a list is not a CIDR or an address, or the list holds more than 64 entries. The message names the entry. |
+| `ip-allowlist.widen-refused` | `403` | A request made with an access token would widen or delete the list of that same token. The list stays. |
 | `mfa.fresh-step-required` | `403` | The change needs a fresh sign-in. |
 | `access.denied` | `403` | The caller does not hold the action. |
 
