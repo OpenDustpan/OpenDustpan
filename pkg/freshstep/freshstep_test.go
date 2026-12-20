@@ -25,7 +25,7 @@ func freshCallees() []string {
 		"Fresh",
 		"RequireFresh",
 		"requireFresh",
-		"checkTokenFreshness",
+		"checkFreshAuth",
 		"checkSignInFreshness",
 		"requireAlwaysFresh",
 	}
@@ -71,7 +71,7 @@ func freshCallSites() []freshSite {
 
 		// A gated check (see gatedFreshChecks) that calls the age check after
 		// the guard.
-		{"internal/api/server/freshness.go", "Handler.checkTokenFreshness", "checkSignInFreshness"},
+		{"internal/api/server/freshness.go", "Handler.checkFreshAuth", "checkSignInFreshness"},
 
 		// The callers of a gated check.
 		{"pkg/accesstoken/service.go", "Service.Create", "requireFresh"},
@@ -85,16 +85,16 @@ func freshCallSites() []freshSite {
 		{"internal/api/server/tokens.go", "rotateToken", "requireFresh"},
 		{"internal/api/server/tokens.go", "freshFirst", "requireFresh"},
 		{"internal/api/server/tokenpolicy.go", "changeTokenPolicy", "requireFresh"},
-		{"internal/api/server/sessionpolicy.go", "Handler.setSessionPolicy", "checkTokenFreshness"},
-		{"internal/api/server/providers.go", "Handler.createProvider", "checkTokenFreshness"},
-		{"internal/api/server/sessionkeys.go", "Handler.rotate", "checkTokenFreshness"},
-		{"internal/api/server/providers.go", "Handler.changeProvider", "checkTokenFreshness"},
-		{"internal/api/server/providers.go", "Handler.deleteSignInProvider", "checkTokenFreshness"},
-		{"internal/api/server/githost_app.go", "Handler.registerGitHostApp", "checkTokenFreshness"},
-		{"internal/api/server/githost_app.go", "Handler.endGitHostRotation", "checkTokenFreshness"},
-		{"internal/api/server/githost_app.go", "Handler.removeGitHostApp", "checkTokenFreshness"},
-		{"internal/api/server/githost_app.go", "Handler.assign", "checkTokenFreshness"},
-		{"internal/api/server/githost_app.go", "Handler.unassignGitHostInstallation", "checkTokenFreshness"},
+		{"internal/api/server/sessionpolicy.go", "Handler.setSessionPolicy", "checkFreshAuth"},
+		{"internal/api/server/providers.go", "Handler.createProvider", "checkFreshAuth"},
+		{"internal/api/server/sessionkeys.go", "Handler.rotate", "checkFreshAuth"},
+		{"internal/api/server/providers.go", "Handler.changeProvider", "checkFreshAuth"},
+		{"internal/api/server/providers.go", "Handler.deleteSignInProvider", "checkFreshAuth"},
+		{"internal/api/server/githost_app.go", "Handler.registerGitHostApp", "checkFreshAuth"},
+		{"internal/api/server/githost_app.go", "Handler.endGitHostRotation", "checkFreshAuth"},
+		{"internal/api/server/githost_app.go", "Handler.removeGitHostApp", "checkFreshAuth"},
+		{"internal/api/server/githost_app.go", "Handler.assign", "checkFreshAuth"},
+		{"internal/api/server/githost_app.go", "Handler.unassignGitHostInstallation", "checkFreshAuth"},
 	}
 }
 
@@ -108,7 +108,7 @@ func gatedFreshChecks() []freshSite {
 		{"pkg/profile/service.go", "Service.requireFresh", ""},
 		{"internal/trustrulesvc/service.go", "requireFresh", ""},
 		{"internal/api/server/freshness.go", "requireFresh", ""},
-		{"internal/api/server/freshness.go", "Handler.checkTokenFreshness", ""},
+		{"internal/api/server/freshness.go", "Handler.checkFreshAuth", ""},
 	}
 }
 

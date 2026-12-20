@@ -42,6 +42,8 @@ func coverageSinkRoutes(tb testing.TB) []RouteRef {
 		Subscriptions: struct{ subscriptionPort }{nil},
 		Deliveries:    struct{ notify.Deliveries }{nil},
 		Namespaces:    coverageNamespaces(tb),
+		Objects:       struct{ notify.FilterObjects }{nil},
+		Authorizer:    coverageAuthorizer{},
 		Now:           nil,
 	})
 	if err != nil {
@@ -49,6 +51,7 @@ func coverageSinkRoutes(tb testing.TB) []RouteRef {
 	}
 
 	handler, err := notificationsapi.NewHandler(notificationsapi.Config{
+		AddressGate:    nil,
 		Sinks:          svc,
 		Subscriptions:  subscriptions,
 		Principals:     coveragePrincipals{},

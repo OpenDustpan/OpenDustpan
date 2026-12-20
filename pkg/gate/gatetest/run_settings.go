@@ -23,6 +23,7 @@ func settingsRunners() map[string]runner {
 		"approval-default-delete-none":            once(caseDefaultDeleteNone),
 		"approval-default-delete-stale":           once(caseDefaultDeleteStale),
 		"approval-default-delete-at-installation": once(caseDefaultDeleteInstallation),
+		"approval-default-list-every-scope":       once(caseDefaultListEveryScope),
 		"carry-over-default-off":                  once(caseCarryOverOff),
 		"carry-over-round-trip":                   once(caseCarryOverRoundTrip),
 		"carry-over-off-deletes":                  once(caseCarryOverDeletes),
@@ -162,6 +163,60 @@ func caseDefaultDeleteInstallation(t *testing.T, e *env) {
 
 	err := e.h.Store.Settings().DeleteApprovalDefault(t.Context(), e.fx.installation, 1, zeroFence(), serverEntry())
 	wantErr(t, "DeleteApprovalDefault(installation)", err, gate.ErrInvalid)
+}
+
+// caseDefaultListEveryScope stores the approval defaults of two namespaces,
+// and of a unit when the Domain can place one, and a setting of another kind.
+// The list holds each default once, with its scope and its approvers, and
+// holds no setting of another kind.
+func caseDefaultListEveryScope(t *testing.T, e *env) {
+	t.Helper()
+
+	s := e.h.Store.Settings()
+
+	got, err := s.ListApprovalDefaultsEveryScope(t.Context())
+	mustNil(t, "ListApprovalDefaultsEveryScope(none)", err)
+
+	if len(got) != 0 {
+		t.Fatalf("ListApprovalDefaultsEveryScope(none) = %d defaults, want 0", len(got))
+	}
+
+	want := map[string]int{e.fx.acme.Key(): 1, e.fx.globex.Key(): 2}
+	scopes := []gate.Scope{e.fx.acme, e.fx.globex}
+
+	if e.placement() {
+		want[e.fx.webProd.Key()] = 3
+		scopes = append(scopes, e.fx.webProd)
+	}
+
+	for _, scope := range scopes {
+		e.mustPutDefault(scope, want[scope.Key()])
+	}
+
+	_, err = s.PutCarryOver(t.Context(), carryOver(e.fx.acme, gate.CarryOverOn), 0, e.acme, entry("acme"))
+	mustNil(t, "PutCarryOver(acme)", err)
+
+	got, err = s.ListApprovalDefaultsEveryScope(t.Context())
+	mustNil(t, "ListApprovalDefaultsEveryScope()", err)
+
+	have := map[string]int{}
+
+	for i := range got {
+		d := &got[i]
+		if _, dup := have[d.Scope.Key()]; dup {
+			t.Fatalf("ListApprovalDefaultsEveryScope() holds %s twice", d.Scope.Key())
+		}
+
+		have[d.Scope.Key()] = d.Count
+
+		if !slices.Equal(d.Approvers.Groups, []string{"sre"}) || d.Version != 1 {
+			t.Fatalf("ListApprovalDefaultsEveryScope() = %+v for %s, want the stored default", d, d.Scope.Key())
+		}
+	}
+
+	if fmt.Sprint(have) != fmt.Sprint(want) {
+		t.Fatalf("ListApprovalDefaultsEveryScope() = %v, want %v", have, want)
+	}
 }
 
 func caseCarryOverOff(t *testing.T, e *env) {

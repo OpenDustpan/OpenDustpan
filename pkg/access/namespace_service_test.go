@@ -6,17 +6,15 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/identity/identitytest"
 )
 
-// nsService returns the principal that the server builds for the namespace
-// acme, changed by edit.
+// nsService returns a principal with the reserved subject of acme, in the form
+// that the removed namespace service principal had, changed by edit.
 func nsService(tb testing.TB, edit func(*identity.Principal)) identity.Principal {
 	tb.Helper()
 
-	p, err := identity.NamespaceService("acme")
-	if err != nil {
-		tb.Fatalf("namespace service principal of acme: %v", err)
-	}
+	p := identitytest.ReservedPrincipal("acme")
 
 	if edit != nil {
 		edit(&p)
@@ -25,9 +23,10 @@ func nsService(tb testing.TB, edit func(*identity.Principal)) identity.Principal
 	return p
 }
 
-// TestNamespaceServicePrincipalAuthorize sends hostile principals straight to
-// the Authorizer. Only the principal that the server builds, with its one
-// action on a unit of its own namespace, gets through.
+// TestNamespaceServicePrincipalAuthorize sends principals with the reserved
+// subject straight to the Authorizer. Each one is denied, also in the form of
+// the removed namespace service principal with the action that it held: code
+// gives no principal a grant.
 func TestNamespaceServicePrincipalAuthorize(t *testing.T) {
 	t.Parallel()
 
@@ -42,7 +41,7 @@ func TestNamespaceServicePrincipalAuthorize(t *testing.T) {
 		obj    identity.Object
 		allow  bool
 	}{
-		{"the one allowed case", nsService(t, nil), identity.ActionUnitRunPlan, own, true},
+		{"the action that the removed principal held", nsService(t, nil), identity.ActionUnitRunPlan, own, false},
 		{"other namespace", nsService(t, nil), identity.ActionUnitRunPlan, other, false},
 		{
 			"namespace object",
@@ -174,7 +173,7 @@ func TestNamespaceServicePrincipalIgnoresStoredGrants(t *testing.T) {
 	p := nsService(t, nil)
 
 	assertChecks(t, f.authz, p, []check{
-		{own, identity.ActionUnitRunPlan, true},
+		{own, identity.ActionUnitRunPlan, false},
 		{own, identity.ActionUnitRead, false},
 		{own, identity.ActionUnitReadSecrets, false},
 		{identity.NamespaceObject("acme"), identity.ActionNamespaceRead, false},
