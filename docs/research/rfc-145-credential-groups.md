@@ -49,7 +49,8 @@ different credentials, and keep one trust domain for each credential set
   writes only the members of that group. A member of another group is a
   source of outputs only, through the output read path that main has.
 - **Option 3B stays: one digest over all groups, one signature of each
-  approver.** The server makes one decision for each group when it
+  approver.** The approval record is on the operation and cascades to the
+  run of each workspace, as the owner answered. The server makes one decision for each group when it
   dispatches the apply of that group, and records it. A person signs again
   only when a group must plan again after another group applied.
 - **The user states the order between groups. The server does not infer
@@ -363,10 +364,11 @@ Limit: a dependency that uses mock outputs and reads nothing leaves no
 record. The server cannot see it. Round 1 says the same for one
 environment.
 
-### Point 3. The exit test and the wording of step 3 of ADR 304
+### Point 3. The exit test of milestone 9
 
-ADR 429 replaced the exit test of ADR 304 on 2026-12-19, so point 5 of
-round 1 has its answer in ADR 429. The effects of option D on that test:
+ADR 429 replaced the exit test of ADR 304 on 2026-12-19. Its steps 4 and 5
+wait for this research, because step 4 says "1 operation in 1 environment".
+The effects of option D on that test:
 
 - Steps 1 to 4 stay. Step 4 has 3 units with one credential set, so it has
   one group, one job and one environment.
@@ -380,6 +382,40 @@ round 1 has its answer in ADR 429. The effects of option D on that test:
 - Step 7 has one more fact for a stated order: a failed group leaves each
   later group not started, with a record.
 
+Proposed words for steps 4 and 5, and for one new step, under option D.
+The steps after it move down by one number.
+
+> 4. **Run-all on a runner, one credential group.** `terragrunt run --all
+>    apply` over 3 units with the same pool, identity and profiles runs as
+>    1 operation. Pass: the suite finds 1 credential group, 1 job for each
+>    phase and 1 environment for each phase, no discovery job and no change
+>    order that the server made by itself. Each of the 3 workspaces has 1
+>    new state version and 1 history entry. The token reaches only the
+>    member set that the server stored before dispatch. A request for a
+>    workspace outside the set has a refusal and a denied audit entry.
+> 5. **Run-all on a runner, two credential groups.** The same command over
+>    3 units, where 1 unit has other profiles than the other 2, runs as 1
+>    operation. Pass: the start response lists 2 groups with their members
+>    before any code runs. The suite finds 1 environment for each group and
+>    each phase, and no discovery job. The call record of the test provider
+>    has no call for a member with the credential of the other group. A
+>    state write or a lock of a member of group 1 with the token of group 2
+>    has a refusal and a denied audit entry. A read of the outputs of a
+>    member of group 1 with the token of group 2 passes only under a
+>    sharing rule of that member.
+> 6. **The review holds.** Pass: the operation holds one approval record
+>    with one digest over the commit and the plan of each member. The run
+>    of each workspace shows that approval and links to it. No workspace
+>    applies before its own plan passes the gates of its own workspace (ADR
+>    224 and ADR 395 decision 1). The apply of each workspace uses its
+>    approved plan. The call record of the test provider has no apply call
+>    before the approval. A new commit, or a new plan of one member, voids
+>    the approval for each member. An access token that no requirement
+>    names by stable ID cannot approve.
+
+The step "a failure in one unit" needs one more fact for a stated order: a
+failed group leaves each later group not started, with a record.
+
 Only the owner can change ADR 429. This note changes no ADR.
 
 ### Point 4. Precedent for a rollout over accounts
@@ -390,6 +426,15 @@ that the user declares, outputs through the platform, and an approval at
 each unit of execution.
 
 ## Part 5. Option 3B with groups
+
+On 2026-12-20 the owner also answered point 4 of round 1. The object of
+the approval is a record on the multi-workspace operation. It cascades to
+the run of each workspace: each run shows the approval and links to it.
+"It should work the same as any other run?" So the approval rules of each
+workspace decide who can approve for that workspace, and a bot approves
+only when the requirement names it by stable ID (ADR 431 decision 2). This
+replaces the sentence of round 1 that no bot signs until RFC 134 has its
+answer.
 
 The lead asks: one signature over all groups, or one for each group?
 
@@ -405,8 +450,12 @@ Recommended:
    pool and the identity), its members and the plan binding of each member.
    It also holds the stated order. The approver sees the full blast radius
    on one page and signs one digest.
-2. **Requirements stay with each member.** A signature fills a slot for
-   each member whose requirement lists the approver, as in 3B point 3.
+2. **Requirements stay with each member, and the approval cascades.** The
+   approval record is on the operation. A signature fills a slot for each
+   member whose requirement lists the approver, as in 3B point 3. The
+   server writes the result on the run of each member, with a link to the
+   record of the operation. A member whose own rules the signatures do not
+   meet stays not approved, also when each other member is approved.
 3. **One recorded decision for each group.** In the transaction that
    dispatches the apply of a group, the server checks again each member of
    that group: the signatures are on the current revision, the gates of the
@@ -448,11 +497,66 @@ precedent of the platforms.
 4. A group that read outputs which the operation changes: plan again in a
    new revision after the source applies?
 5. One signed digest over all groups with one recorded decision for each
-   group, or one signature for each group?
+   group, or one signature for each group? The answer of the owner on
+   point 4 of round 1 (one record on the operation that cascades to each
+   run) fits the first form.
 6. A default limit on the number of groups of one operation.
+7. The words of steps 4, 5 and 6 of the exit test in Part 4, point 3.
 
-Points 4 and 5 of round 1 stay with the owner. This note does not decide
-them.
+## Part 8. The whole answer, for one ADR
+
+This list joins both notes. "Accepted" marks an answer of the owner of
+2026-12-20. "Recommended" marks a point that waits for the owner.
+
+1. **Member set (accepted).** The server stores the member set before
+   dispatch. The default set holds the units of the namespace whose stored
+   code location is the repository of the operation and whose stored
+   directory is the directory of the operation or below it. An explicit
+   list of stable unit IDs can only make it narrower. The limits are 100
+   members and one namespace.
+2. **Starter (accepted with 2B).** The server checks the starter on each
+   member, alone, at the start and on each request. It combines no grants.
+   A member that the starter cannot run refuses the start by name. The
+   three layers that refuse an agent principal stay.
+3. **Credential groups (recommended).** The server groups the members by
+   stored pool, identity and resolved profile revisions. Each group has its
+   own disposable environment for each phase, with native Terragrunt
+   limited to the directories of its members.
+4. **Token (recommended).** The token of a group is the token of the
+   starter, limited to the members of the group for state writes, locks and
+   full state reads. A read of the outputs of another unit uses the sharing
+   rule of that unit. A request outside this reach fails closed with a
+   denied audit entry.
+5. **Order (recommended).** No order is the default. The user can state an
+   order between groups in trusted input. A failed group stops each later
+   group. A group that read outputs which the operation changes plans again
+   in a new revision after its source applies.
+6. **Plans and digest (accepted as 3B).** The plan phase stores one plan
+   for each member with its binding. One set revision holds the commit, the
+   context of each group, the members and each binding. A new commit, a new
+   plan or a change of context voids the signatures.
+7. **Approval record (accepted).** The record is on the operation and
+   cascades to the run of each workspace. The rules of each workspace
+   decide who approves for it. A bot approves only when the requirement
+   names it by stable ID.
+8. **Dispatch of an apply (recommended).** The server makes and records one
+   decision for each group, in the dispatch transaction. The apply runs in
+   a fresh environment.
+9. **Enforcement (accepted as 3B).** The backend lets a member write state
+   only when it is in the signed revision, its own gates passed and its
+   state version is the version that its plan read. The approval floor is
+   the second layer.
+10. **Partial failure (accepted as 3B).** Terragrunt owns the order and the
+    failures inside a group. The server records each member as applied,
+    failed or not started. The operation ends `partially-applied`, and a
+    retry is a new revision.
+11. **Blast radius (recommended).** The start response and the page of the
+    operation show the groups, their members, their authority and the order
+    before any code runs.
+12. **Residual risks to state in the guide.** All members of one group are
+    one trust domain. The server cannot prove that the tool applied the
+    stored plan to the cloud API. A plan with mock outputs is exact and can
+    be wrong.
 
 ## Limits of this note
 
