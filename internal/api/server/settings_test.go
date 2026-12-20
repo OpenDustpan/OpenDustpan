@@ -933,6 +933,10 @@ func settingsScenarios() map[string]headertest.Scenario {
 		"updateSettings":          scenario(http.MethodPatch, settingsURL, `{"test.label":"blue"}`),
 		"getNamespaceSettings":    scenario(http.MethodGet, settingsNSURL, ""),
 		"updateNamespaceSettings": scenario(http.MethodPatch, settingsNSURL, `{"test.nsLimit":9}`),
+		// The test registry declares no key of the group, so the change of the
+		// view is the empty patch.
+		"getNamespaceIPAllowlist":    scenario(http.MethodGet, settingsNSURL+"/ip-allowlist", ""),
+		"updateNamespaceIPAllowlist": scenario(http.MethodPatch, settingsNSURL+"/ip-allowlist", `{}`),
 	}
 }
 

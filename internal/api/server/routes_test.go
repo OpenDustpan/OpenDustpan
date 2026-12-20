@@ -902,6 +902,7 @@ var routeBodies = map[string]string{
 	"PATCH /api/dustpan/v1/me/preferences":                                    `{"theme":"terminal"}`,
 	"PATCH /api/dustpan/v1/settings":                                          `{"test.label":"blue"}`,
 	"PATCH /api/dustpan/v1/namespaces/{namespace}/settings":                   `{"test.nsLimit":9}`,
+	"PATCH /api/dustpan/v1/namespaces/{namespace}/settings/ip-allowlist":      `{}`,
 }
 
 // routeGrantBody is the body of each grant route: a role that no seeded
@@ -1331,7 +1332,8 @@ func setRouteContentType(req *http.Request, route apiserver.Route) {
 	switch route.Path {
 	case "/api/dustpan/v1/me/preferences":
 		req.Header.Set("Content-Type", "application/merge-patch+json")
-	case "/api/dustpan/v1/settings", "/api/dustpan/v1/namespaces/{namespace}/settings":
+	case "/api/dustpan/v1/settings", "/api/dustpan/v1/namespaces/{namespace}/settings",
+		"/api/dustpan/v1/namespaces/{namespace}/settings/ip-allowlist":
 		req.Header.Set("Content-Type", "application/merge-patch+json")
 		req.Header.Set("If-Match", `"0"`)
 		req.Header.Set(idempotent.Header, sessionKey())

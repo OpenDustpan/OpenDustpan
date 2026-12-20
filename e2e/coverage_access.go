@@ -165,7 +165,7 @@ func tokenListAllowEntries() []AllowEntry {
 	out := make([]AllowEntry, 0, len(routes))
 	for _, r := range routes {
 		out = append(out, AllowEntry{
-			Method: r.method, Path: r.path, CoveringTest: "TestIPAllowlists", Reason: reason,
+			Method: r.method, Path: r.path, CoveringTest: ipAllowlistsTest, Reason: reason,
 		})
 	}
 
