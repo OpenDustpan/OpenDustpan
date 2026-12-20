@@ -1367,7 +1367,10 @@ func prepareBackground(cfg *settings, svc *services) (*metrics.ServerMetrics, *a
 
 	cfg.watch = newWorkerWatch(cfg)
 
-	registerBlobPurgeMetrics(observed.Registry(), cfg)
+	if err := registerBlobPurgeMetrics(observed.Registry(), cfg); err != nil {
+		return nil, nil, err
+	}
+
 	registerNameLockMetrics(observed.Registry(), cfg)
 
 	deleted, err := newDeletedSweeper(*svc, cfg, observed)
@@ -1809,7 +1812,9 @@ func newJobAndDriftHandlers(svc services, cfg *settings, onFailure func()) (jobA
 // newReadiness builds the readiness probe: it pings the store and the blob
 // store, and counts its failures on observed.
 func newReadiness(cfg *settings, observed *metrics.ServerMetrics, chain *auditChain) *readiness {
-	// A store without the check leaves minimum nil: the probe skips the check.
+	// Defense in depth: checkOptionalStores refuses a store without the check
+	// of the binary minimum at the start. This assertion leaves minimum nil
+	// for such a store, and the probe then fails its check binary-minimum.
 	var minimum minimumChecker
 	if checker, ok := cfg.namespaceStore.(minimumChecker); ok {
 		minimum = checker
@@ -2086,11 +2091,19 @@ func checkStoreOptions(cfg *settings) error {
 	}
 }
 
-// checkOptionalStores refuses a namespace store that keeps no audit entries,
-// and declarations of settings that are not valid.
+// checkOptionalStores refuses a namespace store that keeps no audit entries
+// or has no check of the binary minimum, and declarations of settings that
+// are not valid.
 func checkOptionalStores(cfg *settings) error {
 	if err := checkAuditStores(cfg); err != nil {
 		return err
+	}
+
+	// The readiness probe and the start check of a restore read the check of
+	// the binary minimum. A store without it does not start, so no check is
+	// skipped.
+	if _, ok := cfg.namespaceStore.(minimumChecker); !ok {
+		return errNoMinimumCheck
 	}
 
 	return checkSettingDeclarations(cfg)

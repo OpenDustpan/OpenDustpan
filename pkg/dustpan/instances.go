@@ -185,14 +185,21 @@ func (s *Server) unregisterInstance(ctx context.Context) {
 // binary version of the live schema. Both SQL adapters meet it.
 type minimumChecker = installation.MinimumChecker
 
+// errNoMinimumCheck reports a store that cannot check the binary minimum.
+var errNoMinimumCheck = fmt.Errorf("the namespace store has no check of the binary minimum "+
+	"(installation.MinimumChecker): %w", ErrMissingOption)
+
 // restoreMinimumAdmit returns the start check of a restore: it refuses a
 // restore on a binary below the minimum binary version of the live schema. The
-// swap checks the minimum again in its own transaction. The store of a server
-// without the check admits every restore, as before.
-func restoreMinimumAdmit(store any) func(context.Context) error {
+// swap checks the minimum again in its own transaction. A store without the
+// check returns errNoMinimumCheck, so the server does not start.
+func restoreMinimumAdmit(store any) (func(context.Context) error, error) {
+	// Defense in depth: the restore service checks that the store is a
+	// backup.RestoreLive, which holds the check. This check stays so that a
+	// new caller cannot skip the minimum.
 	checker, ok := store.(minimumChecker)
-	if !ok {
-		return nil
+	if !ok || checker == nil {
+		return nil, errNoMinimumCheck
 	}
 
 	return func(ctx context.Context) error {
@@ -201,7 +208,7 @@ func restoreMinimumAdmit(store any) func(context.Context) error {
 		}
 
 		return nil
-	}
+	}, nil
 }
 
 // admitBoth returns the check that passes only when first and second pass. A
