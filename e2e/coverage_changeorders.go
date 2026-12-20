@@ -28,6 +28,7 @@ func coverageChangeOrderRoutes(tb testing.TB, namespaces *namespace.Service) []R
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
 		Sessions:       nil,
+		AddressGate:    nil,
 		Logger:         slog.New(slog.DiscardHandler),
 	})
 	if err != nil {

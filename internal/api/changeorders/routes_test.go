@@ -2,6 +2,7 @@ package changeorders_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 )
 
 // answerOf returns the error answer of rec.
@@ -649,51 +651,120 @@ func TestCloseAnswer(t *testing.T) {
 	wantError(t, send(`{"reason":"again","version":2}`), http.StatusConflict, errcode.ChangeOrderFinished)
 }
 
+// errGateStore is a failure of the store of the IP allowlists.
+var errGateStore = errors.New("allowlist store down")
+
+// gateCase is one answer of the address gate: its error and the answer that
+// the handler must give.
+type gateCase struct {
+	name   string
+	err    error
+	status int
+	code   string
+}
+
+// gateRequest is one request of a caller with no read on the namespace.
+type gateRequest struct {
+	name, method, path, body string
+}
+
 // TestAddressGateRefusesWithNoNamespaceRead proves that a caller without read
-// on the namespace, with a grant on the change orders only, gets the same 403
-// from a refused client address for a change order that exists and for one
-// that does not. The address gate asks no policy, so the policy refusal of
-// the namespace read does not let the request reach the lookup.
+// on the namespace, with a grant on the change orders only, is stopped by the
+// address gate before any lookup, body decode or idempotency step. A refused
+// address gets the same 403 for a change order that exists and for one that
+// does not. A gate error fails closed with 500. Each case writes one denial
+// entry for the namespace read on the namespace. The address gate asks no
+// policy, so the policy refusal of the namespace read does not let the
+// request continue.
 func TestAddressGateRefusesWithNoNamespaceRead(t *testing.T) {
 	t.Parallel()
 
-	paths := map[string]string{
-		"known change order":   basePath + "/{id}",
-		"unknown change order": basePath + "/cho-aaaaaaaaaaaaaaaaaaaaaaaaaa",
-		"list":                 basePath,
+	gates := []gateCase{
+		{
+			name: "refused address", err: errors.Join(identity.ErrDenied, ipallow.ErrAddressNotAllowed),
+			status: http.StatusForbidden, code: errcode.AccessIPNotAllowed,
+		},
+		{name: "allowlist store error", err: errGateStore, status: http.StatusInternalServerError, code: ""},
 	}
 
-	for name, path := range paths {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+	unknown := basePath + "/cho-aaaaaaaaaaaaaaaaaaaaaaaaaa"
+	closeBody := `{"reason":"done","version":1}`
+	requests := []gateRequest{
+		{"get known change order", http.MethodGet, basePath + "/{id}", ""},
+		{"get unknown change order", http.MethodGet, unknown, ""},
+		{"list", http.MethodGet, basePath, ""},
+		{"create", http.MethodPost, basePath, "{create}"},
+		{"close known change order", http.MethodPost, basePath + "/{id}/close", closeBody},
+		{"close unknown change order", http.MethodPost, unknown + "/close", closeBody},
+	}
 
-			gate := &switchGate{mu: sync.Mutex{}, refuse: false, asked: 0}
-			r := newRigWithGate(t, gate)
-			o := r.create(t, "ws-0")
-			r.authz.grant("orders-only",
-				string(identity.ActionChangeOrderRead)+" acme", string(identity.ActionChangeOrderAuthor)+" acme")
-			gate.refuseAll()
-			before := r.service.seen()
+	for _, g := range gates {
+		for _, q := range requests {
+			t.Run(g.name+", "+q.name, func(t *testing.T) {
+				t.Parallel()
 
-			rec := r.serve(t, request{
-				method: http.MethodGet, path: strings.Replace(path, "{id}", o.ID, 1),
-				token: "tok-orders-only", body: "", headers: nil,
+				checkGateCase(t, g, q)
 			})
-			d := answerOf(t, rec)
+		}
+	}
+}
 
-			if rec.Code != http.StatusForbidden || d.ErrorCode != errcode.AccessIPNotAllowed {
-				t.Errorf("answer = %d %q (%s), want 403 %q", rec.Code, d.ErrorCode, d.Message,
-					errcode.AccessIPNotAllowed)
-			}
+// checkGateCase sends q with the address gate set to fail with g.err, and
+// checks the answer, the denial entry and that the service saw no call.
+func checkGateCase(t *testing.T, g gateCase, q gateRequest) {
+	t.Helper()
 
-			if n := len(r.audit.denials()); n != 1 {
-				t.Errorf("%d denial entries, want 1", n)
-			}
+	gate := &switchGate{mu: sync.Mutex{}, err: nil}
+	r := newRigWithGate(t, gate)
+	o := r.create(t, "ws-0")
+	r.authz.grant("orders-only",
+		string(identity.ActionChangeOrderRead)+" acme", string(identity.ActionChangeOrderAuthor)+" acme")
+	gate.fail(g.err)
+	before := r.service.seen()
 
-			if n := r.service.seen(); n != before {
-				t.Errorf("the service saw %d calls of a refused request, want 0", n-before)
-			}
-		})
+	body := q.body
+	if body == "{create}" {
+		body = createBody(t, "ws-0")
+	}
+
+	rec := r.serve(t, request{
+		method: q.method, path: strings.Replace(q.path, "{id}", o.ID, 1),
+		token: "tok-orders-only", body: body,
+		headers: map[string]string{"Idempotency-Key": "key-" + q.name},
+	})
+
+	if rec.Code != g.status {
+		t.Errorf("answer = %d %s, want %d", rec.Code, rec.Body, g.status)
+	}
+
+	if g.code != "" {
+		if d := answerOf(t, rec); d.ErrorCode != g.code {
+			t.Errorf("error code = %q (%s), want %q", d.ErrorCode, d.Message, g.code)
+		}
+	}
+
+	checkNamespaceReadDenial(t, r.audit.denials())
+
+	if n := r.service.seen(); n != before {
+		t.Errorf("the service saw %d calls of a refused request, want 0", n-before)
+	}
+}
+
+// checkNamespaceReadDenial checks that denials holds one entry, for the
+// namespace read on the namespace acme, with a reason.
+func checkNamespaceReadDenial(t *testing.T, denials []audit.Entry) {
+	t.Helper()
+
+	if len(denials) != 1 {
+		t.Fatalf("%d denial entries, want 1", len(denials))
+	}
+
+	d := denials[0]
+	wantObject := identity.NamespaceObject("acme").String()
+
+	if d.Action != string(identity.ActionNamespaceRead) || d.Object != wantObject || d.Reason == "" {
+		t.Errorf("denial = %s %s %q, want %s %s with a reason",
+			d.Action, d.Object, d.Reason, identity.ActionNamespaceRead, wantObject)
 	}
 }
 

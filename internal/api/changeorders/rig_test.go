@@ -455,30 +455,24 @@ type addressChecker interface {
 }
 
 // switchGate is a policy-free address gate. It allows every address until
-// refuse is set, and then refuses every address.
+// fail sets an error, and then returns that error for every address.
 type switchGate struct {
-	mu     sync.Mutex
-	refuse bool
-	asked  int
+	mu  sync.Mutex
+	err error
 }
 
 func (g *switchGate) CheckAddress(context.Context, namespace.Name) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	g.asked++
-	if g.refuse {
-		return errors.Join(identity.ErrDenied, ipallow.ErrAddressNotAllowed)
-	}
-
-	return nil
+	return g.err
 }
 
-func (g *switchGate) refuseAll() {
+func (g *switchGate) fail(err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	g.refuse = true
+	g.err = err
 }
 
 // newRigWithGate is newRig with gate as the address gate of the handler.
@@ -524,15 +518,8 @@ func newRigWithGate(t *testing.T, gate addressChecker) *rig {
 	handler, err := changeorders.NewHandler(changeorders.Config{
 		Namespaces: namespaces, Units: fakeUnits{}, Orders: store, Service: spy, Idempotency: idem,
 		Authenticator: tokenAuthenticator{}, Authorizer: authz, Audit: auditStore, OnAuditFailure: nil,
-		DenialLimiter: nil, Sessions: nil, Logger: logger, AddressGate: nil,
+		DenialLimiter: nil, Sessions: nil, Logger: logger, AddressGate: gate,
 	})
-	if gate != nil {
-		handler, err = changeorders.NewHandler(changeorders.Config{
-			Namespaces: namespaces, Units: fakeUnits{}, Orders: store, Service: spy, Idempotency: idem,
-			Authenticator: tokenAuthenticator{}, Authorizer: authz, Audit: auditStore, OnAuditFailure: nil,
-			DenialLimiter: nil, Sessions: nil, Logger: logger, AddressGate: gate,
-		})
-	}
 	if err != nil {
 		t.Fatalf("handler: %v", err)
 	}
