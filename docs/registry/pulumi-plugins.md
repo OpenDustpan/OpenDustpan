@@ -1,12 +1,12 @@
-# Publish and download a private Pulumi plugin
+# Publish and install a private Pulumi plugin
 
 This page shows how a platform team publishes a private Pulumi resource plugin
-to OpenDustpan, and how a person or a job downloads the archive with an HTTP
-request. The registry holds the plugins that a team builds itself. It does not
+to OpenDustpan, and how a person or a job installs it with the Pulumi CLI or
+downloads the archive with an HTTP request. The registry holds the plugins that a team builds itself. It does not
 copy them from a public source.
 
-The Pulumi CLI `plugin install` command does not work with a private route yet.
-See [The Pulumi CLI](#the-pulumi-cli).
+To install a plugin with `pulumi plugin install`, see
+[Install with the Pulumi CLI](#install-with-the-pulumi-cli).
 
 Each version of a plugin is signed. The server checks the signature and the
 SHA-256 of each archive when you publish. The server checks the SHA-256 of the
@@ -207,15 +207,65 @@ The server sends the archive only when the caller holds `registry:read` in the
 namespace. A caller with no token gets 401. A caller with no read access, or a
 URL of another namespace, gets 404.
 
-## The Pulumi CLI
+## Install with the Pulumi CLI
 
-The `pulumi plugin install` command does not work with a private route yet. For
-a server that is not a public plugin server, the CLI sends a credential only
-when the address of the server holds a user name and a password before the host
-name. It never sends an access token. The plugin route reads the access token
-in the `Authorization` header only, so the CLI gets 401. A later change will
-add a way to install from a private route. Until then, download the archive
-with the command of step 3.
+Log in to OpenDustpan with a token that holds `registry:read` in the namespace,
+then install the plugin with the `<namespace>/<name>` form:
+
+```text
+pulumi login https://dustpan.example.com
+pulumi plugin install resource acme/payments 1.0.0
+```
+
+The CLI asks the registry lookup of the backend,
+`GET /api/registry/packages/private/acme/payments/versions/1.0.0`, with the
+access token of the login. The answer holds a signed download URL. The CLI
+adds the archive name of its platform to the URL and downloads the archive
+with no credential. `latest` in place of the version selects the highest
+version that is not retracted or revoked. An exact version that is retracted
+still installs, so a pinned install keeps working. A revoked version never
+installs.
+
+The end-to-end suite proves this path with the Pulumi CLI 3.250.0 and later.
+The Pulumi CLI 3.200.0 does not ask the backend and fails with "package
+acme/payments@1.0.0 not found".
+
+Notes:
+
+1. Use the `<namespace>/<name>` form. A bare name such as `payments` can
+   install a public plugin of that name with no request to the server, for
+   example `random`.
+2. Run `pulumi plugin install` before `pulumi up` on a new machine or a CI
+   runner. `pulumi up` installs a missing plugin from the download URL of the
+   SDK of the plugin, not through the registry lookup.
+3. Do not use `--server`. With it, the CLI does not ask the registry lookup,
+   and it sends no token, so the download fails.
+4. The Pulumi CLI prints the signed URL in the text of a failed download and
+   at `-v=1`. The URL is valid for 300 seconds, and a server accepts 60
+   seconds more for the clocks of two servers. It downloads one version of one
+   plugin only. Its payload names the namespace, the plugin, the version and
+   the principal that asked for it. It holds no secret.
+5. The server signs the URL with a key of the session key ring (see
+   [Session keys](../guides/session-keys.md)). A new session key version does
+   not end a URL. A rotation that retires every version, and a restore of a
+   backup, end each URL within 1 minute. They end the console sessions of
+   those versions too.
+
+At the download, the server checks again that the principal who asked for the
+URL holds `registry:read` in the namespace, that the version is not revoked,
+and the SHA-256 of the stored archive. The answer has the header
+`X-Dustpan-Archive-SHA256` with the SHA-256 that the server checked. The
+download of step 3 has the same header.
+
+The Pulumi CLI shows only the status of a refused download, not its text:
+
+| Status | Cause | What to do |
+| --- | --- | --- |
+| 404 from the lookup ("package acme/payments@1.0.0 not found") | The token has no `registry:read` in `acme`, or the namespace, the plugin or the version does not exist, or the version is revoked. | List the versions with `GET /api/dustpan/v1/namespaces/acme/registry/releases`. |
+| 403 at the download | The URL expired, changed, or names a retired session key version. | Run `pulumi plugin install resource acme/payments 1.0.0` again. |
+| 404 at the download | The principal that asked for the URL lost `registry:read`, or the platform has no archive. | Ask an administrator for the grant, or publish the archive of the platform. |
+| 409 at the download | The version was revoked after the lookup. | Install another version. |
+| 503 | The server cannot sign or check a URL now, or it sends the largest number of downloads. | Run the command again after the `Retry-After` time. |
 
 ## What the registry refuses at download
 

@@ -116,6 +116,12 @@ func runTofuGuideCommands(t *testing.T, cli e2e.Install, store e2e.Store) {
 		t.Fatalf("the restore left the current state version %s, want a new version", restored.Data.ID)
 	}
 
+	// The restore wrote one audit entry that names both versions and the
+	// decision record of the state.write gates.
+	checkRestoreAudit(t, func(path string) (int, string, error) {
+		return env.TFEStatusA(ctx, http.MethodGet, path, "")
+	}, restoreAuditWant{org: e2e.Namespace, from: older.Data.ID, version: restored.Data.ID, gatePrefix: "gdr-"})
+
 	// The command of the page "Retry after a rollback".
 	runDoctorCommand(t, env)
 }

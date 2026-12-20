@@ -154,6 +154,12 @@ func (m *mem) Create(
 		return profile.Profile{}, profile.ErrInvalid
 	}
 
+	if err := m.checkReads(p.Namespace, p.ID, r.Reads); err != nil {
+		return profile.Profile{}, err
+	}
+
+	r.Reads = slices.Clone(r.Reads)
+
 	count := 0
 
 	for _, q := range m.profiles {
@@ -302,6 +308,12 @@ func (m *mem) Save(
 		return profile.Profile{}, profile.ErrInvalid
 	}
 
+	if readsErr := m.checkReads(ns, id, r.Reads); readsErr != nil {
+		return profile.Profile{}, readsErr
+	}
+
+	r.Reads = slices.Clone(r.Reads)
+
 	updated := p.Profile
 	updated.Latest, updated.UpdatedAt = r.Number, r.CreatedAt
 
@@ -315,6 +327,27 @@ func (m *mem) Save(
 	m.entries[f.Namespace] = append(m.entries[f.Namespace], es...)
 
 	return p.Profile, nil
+}
+
+func (m *mem) Referrers(_ context.Context, ns namespace.Name, id profile.ID) ([]profile.Referrer, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var out []profile.Referrer
+
+	for _, p := range m.profiles {
+		if p.Namespace != ns || p.deleted || p.ID == id {
+			continue
+		}
+
+		if newest := p.revisions[len(p.revisions)-1]; slices.Contains(newest.Reads, id) {
+			out = append(out, profile.Referrer{ID: p.ID, Name: p.Name, Revision: newest.Number})
+		}
+	}
+
+	slices.SortFunc(out, func(a, b profile.Referrer) int { return strings.Compare(string(a.Name), string(b.Name)) })
+
+	return out, nil
 }
 
 func (m *mem) Delete(ctx context.Context, at profile.Anchor, f namespace.Fence, es []audit.Entry) error {
@@ -344,6 +377,22 @@ func (m *mem) Delete(ctx context.Context, at profile.Anchor, f namespace.Fence, 
 
 	p.deleted = true
 	m.entries[f.Namespace] = append(m.entries[f.Namespace], es...)
+
+	return nil
+}
+
+// checkReads refuses reads that are not valid, or that name no live profile
+// of ns.
+func (m *mem) checkReads(ns namespace.Name, self profile.ID, reads []profile.ID) error {
+	if err := profile.CheckReads(self, reads); err != nil {
+		return err
+	}
+
+	for _, id := range reads {
+		if _, err := m.live(ns, id); err != nil {
+			return fmt.Errorf("%w: read %s names no profile of the namespace", profile.ErrInvalid, id)
+		}
+	}
 
 	return nil
 }

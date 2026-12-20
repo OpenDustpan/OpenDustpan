@@ -162,7 +162,19 @@ var (
 	ErrPasswordSignInOff = errors.New("password sign-in is off on this installation")
 	// ErrPublicURLRequired reports a password sign-in or a redeem of a code on
 	// a server that has no public URL: the console sign-in cannot start.
-	ErrPublicURLRequired = errors.New("password sign-in is off because the server has no usable public URL")
+	ErrPublicURLRequired = errors.New("password sign-in is off because the server has no public URL")
+	// ErrPublicURLNotUsable reports a password sign-in or a redeem of a code
+	// on a server whose public URL is not https and not http on a loopback
+	// host: the console sign-in cannot start.
+	ErrPublicURLNotUsable = errors.New("password sign-in is off because the public URL of the server is not usable")
+	// ErrStoreKeepsNoSessions reports a password sign-in or a redeem of a
+	// code on a server whose store keeps no console sessions.
+	ErrStoreKeepsNoSessions = errors.New("password sign-in is off because the store of the server keeps no sessions")
+	// ErrStoreKeepsNoProviders reports a password sign-in or a redeem of a
+	// code on a server whose store keeps no sign-in providers.
+	ErrStoreKeepsNoProviders = errors.New(
+		"password sign-in is off because the store of the server keeps no sign-in providers",
+	)
 	// ErrUnavailable reports that the store or the hasher cannot answer.
 	// The sign-in fails closed on it.
 	ErrUnavailable = errors.New("local user store unavailable")

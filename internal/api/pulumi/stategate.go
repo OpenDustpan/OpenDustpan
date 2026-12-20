@@ -58,6 +58,17 @@ func checkCancel() stateCheck {
 func (h *Handler) guardStateWrite(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, check stateCheck,
 ) bool {
+	_, ok := h.admitStateWrite(w, r, p, obj, check)
+
+	return ok
+}
+
+// admitStateWrite is guardStateWrite that also returns the ID of the decision
+// record of an allowed write, or an empty ID when no gate wrote a record. A
+// write that keeps the record in its own audit entry uses it.
+func (h *Handler) admitStateWrite(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, check stateCheck,
+) (gate.RecordID, bool) {
 	ctx := r.Context()
 
 	// The facts of the group state stay not available: State is nil. The
@@ -73,11 +84,11 @@ func (h *Handler) guardStateWrite(
 
 	switch {
 	case out.Allowed:
-		return true
+		return out.Record, true
 	case out.Unavailable != nil:
 		h.writeError(ctx, w, out.Unavailable)
 
-		return false
+		return "", false
 	}
 
 	// Each refusal answers 403, whatever its code: the write did not happen,
@@ -87,5 +98,5 @@ func (h *Handler) guardStateWrite(
 	// it, so the write stays refused.
 	h.writeFailure(ctx, w, coded(http.StatusForbidden, out.Detail, out.Code))
 
-	return false
+	return "", false
 }
