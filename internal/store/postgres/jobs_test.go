@@ -839,6 +839,19 @@ func TestJobBackupKeepsTheDefaultedValues(t *testing.T) {
 	})
 }
 
+func TestJobInventoryRestore(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL job restore test", envURL)
+	}
+
+	r := newRecorderHarness(t, base)
+	dst := open(t, base)
+	storetest.RunJobInventoryRestore(t, r.h.Harness, r.store, dst, dst.Jobs())
+}
+
 func TestJobRestoreIsReconciled(t *testing.T) {
 	t.Parallel()
 
