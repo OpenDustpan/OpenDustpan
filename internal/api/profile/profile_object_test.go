@@ -1,0 +1,245 @@
+package profile_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"testing"
+
+	apiprofile "opendustpan.org/opendustpan/internal/api/profile"
+	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
+)
+
+// oneProfileAuthz allows the subject "admin" every action, and the subject
+// "oneprofile" profile:read, profile:write and profile:open on one profile
+// object only, as a grant on that profile does. It records each object that
+// it checks for oneprofile.
+type oneProfileAuthz struct {
+	allowed *string
+	checked *[]string
+}
+
+func (a oneProfileAuthz) Authorize(
+	_ context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if p.Subject == "admin" {
+		return nil
+	}
+
+	*a.checked = append(*a.checked, obj.String())
+
+	if p.Subject == "oneprofile" && obj.String() == *a.allowed && action != manage {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %s may not %s on %q", identity.ErrDenied, p.Subject, action, obj.String())
+}
+
+func (oneProfileAuthz) ListObjects(_ context.Context, p identity.Principal, _ identity.Action) (identity.Scope, error) {
+	return identity.AdminScope(p), nil
+}
+
+// TestEachProfileRouteResolvesTheProfile proves that each route on one
+// profile checks its action on profile/<namespace>/<prf-ID>, by the name, by
+// the escaped name and by the ID, and that a list and a create stay on the
+// namespace. A refused route writes a denied entry that names the object.
+func TestEachProfileRouteResolvesTheProfile(t *testing.T) {
+	t.Parallel()
+
+	allowed := ""
+	checked := []string{}
+	parts := newFixtureParts(t)
+	parts.authz = oneProfileAuthz{allowed: &allowed, checked: &checked}
+	parts.denied = map[identity.Action]bool{}
+
+	f := buildFixtureOn(
+		t,
+		parts,
+		noMiddleware,
+		func(cfg *apiprofile.Config, store *sqlite.Store, ns *namespace.Service) {
+			cfg.Audit, cfg.Namespaces = store, ns
+		},
+	)
+
+	aws := f.create(t, "payments/aws", minimalDoc)
+	dev := f.create(t, "dev", minimalDoc)
+	allowed = "profile/acme/" + aws.ID
+
+	escaped := base + "/" + url.PathEscape("payments/aws")
+
+	for _, target := range []string{
+		escaped, base + "/" + aws.ID, escaped + "/revisions", base + "/" + aws.ID + "/revisions/1",
+	} {
+		wantCode(t, "read "+target, f.do(t, get("oneprofile", target)), http.StatusOK)
+	}
+
+	for _, target := range []string{
+		base + "/dev", base + "/" + dev.ID, base + "/dev/revisions", base + "/dev/revisions/1",
+		base + "/absent", base,
+	} {
+		wantCode(t, "read "+target, f.do(t, get("oneprofile", target)), http.StatusForbidden)
+	}
+
+	opened := f.do(t, send("oneprofile", http.MethodPost, escaped+"/open", openBody(t)))
+	wantCode(t, "open the profile", opened, http.StatusCreated)
+
+	var wire openWire
+	if err := json.Unmarshal([]byte(opened.body), &wire); err != nil || wire.SessionID == "" {
+		t.Fatalf("open answers %s: %v", opened.body, err)
+	}
+
+	wantCode(t, "read the session", f.do(t, get("oneprofile", sessionBase+"/"+wire.SessionID)), http.StatusOK)
+	wantCode(t, "open another profile", f.do(t, send("oneprofile", http.MethodPost, base+"/dev/open", openBody(t))),
+		http.StatusForbidden)
+	wantCode(t, "save the profile", f.do(t, send("oneprofile", http.MethodPost, escaped+"/revisions",
+		jsonString(t, map[string]string{"document": minimalDoc})).withHeader("If-Match", aws.ETag)), http.StatusCreated)
+	wantCode(t, "delete the profile", f.do(t, send("oneprofile", http.MethodDelete, escaped, "").
+		withHeader("If-Match", `"`+aws.ID+`.2"`)), http.StatusForbidden)
+
+	wantCode(t, "create", f.do(t, send("oneprofile", http.MethodPost, base,
+		jsonString(t, map[string]string{"name": "new", "document": minimalDoc}))), http.StatusForbidden)
+
+	for _, want := range []string{allowed, "profile/acme/" + dev.ID, "acme"} {
+		if !slices.Contains(checked, want) {
+			t.Errorf("checked objects %v hold no %q", checked, want)
+		}
+	}
+
+	denied := deniedObjects(t, f.store)
+	// The reads of dev and the refused delete of aws (profile:manage) each
+	// name the object of their profile.
+	for _, want := range []string{"profile/acme/" + dev.ID, allowed} {
+		if !slices.Contains(denied, want) {
+			t.Errorf("denied entries name %v, want %s", denied, want)
+		}
+	}
+}
+
+// deniedObjects returns the object of each denied entry of entries.
+func deniedObjects(t *testing.T, entries audit.Store) []string {
+	t.Helper()
+
+	listing, err := entries.List(t.Context(), "acme", audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatalf("list entries: %v", err)
+	}
+
+	var out []string
+
+	for i := range listing.Entries {
+		if listing.Entries[i].Outcome == audit.OutcomeDenied {
+			out = append(out, listing.Entries[i].Object)
+		}
+	}
+
+	return out
+}
+
+// TestServiceChecksTheProfileObject proves the check at the point of use: the
+// route lets each request through, and the service alone refuses each action
+// on a profile that the caller holds no grant on, by the name and by the ID.
+func TestServiceChecksTheProfileObject(t *testing.T) {
+	t.Parallel()
+
+	allowed := ""
+	checked := []string{}
+
+	parts := newFixtureParts(t)
+	parts.authz = oneProfileAuthz{allowed: &allowed, checked: &checked}
+	parts.denied = map[identity.Action]bool{}
+
+	// The route check of this fixture allows by the action only.
+	f := buildFixtureOn(t, parts, noMiddleware, func(cfg *apiprofile.Config, _ *sqlite.Store, _ *namespace.Service) {
+		cfg.Authorizer = testAuthz{deny: map[identity.Action]bool{}}
+	})
+
+	aws := f.create(t, "payments/aws", minimalDoc)
+	dev := f.create(t, "dev", minimalDoc)
+	allowed = "profile/acme/" + aws.ID
+
+	wantCode(t, "read the granted profile", f.do(t, get("oneprofile", base+"/"+aws.ID)), http.StatusOK)
+
+	sessionID := openAs(t, f, "oneprofile", base+"/"+aws.ID+"/open")
+	wantCode(t, "read the session", f.do(t, get("oneprofile", sessionBase+"/"+sessionID)), http.StatusOK)
+
+	// The grant moves to another profile: the read of the session checks the
+	// profile that the session opened, and the service refuses it.
+	allowed = "profile/acme/" + dev.ID
+	wantCode(t, "read the session after the grant moved", f.do(t, get("oneprofile", sessionBase+"/"+sessionID)),
+		http.StatusForbidden)
+
+	allowed = "profile/acme/" + aws.ID
+
+	// A save that adds an import is a routing change: it needs profile:open
+	// on the profile that the save changes, which the grant gives.
+	wantCode(t, "save a routing change", f.do(t, send("oneprofile", http.MethodPost, base+"/"+aws.ID+"/revisions",
+		jsonString(t, map[string]string{"document": "schemaVersion: 1\nimports: [dev]\n"})).
+		withHeader("If-Match", aws.ETag)), http.StatusCreated)
+
+	for _, r := range []request{
+		get("oneprofile", base+"/dev"),
+		get("oneprofile", base+"/"+dev.ID),
+		get("oneprofile", base+"/dev/revisions"),
+		get("oneprofile", base+"/dev/revisions/1"),
+		// A profile that does not exist: the service checks the namespace
+		// first, so the caller gets the refusal and not a not found.
+		get("oneprofile", base+"/missing"),
+		get("oneprofile", base+"/prf-missing"),
+		send("oneprofile", http.MethodPost, base+"/dev/open", openBody(t)),
+		send("oneprofile", http.MethodPost, base+"/dev/revisions",
+			jsonString(t, map[string]string{"document": minimalDoc})).withHeader("If-Match", dev.ETag),
+	} {
+		wantCode(t, r.method+" "+r.target, f.do(t, r), http.StatusForbidden)
+	}
+}
+
+// TestOpenChecksEachImport proves that an open checks profile:open on each
+// profile that the opened profile imports: a grant on the importer alone
+// does not open the values of a profile that the caller holds no grant on.
+func TestOpenChecksEachImport(t *testing.T) {
+	t.Parallel()
+
+	allowed := ""
+	checked := []string{}
+
+	parts := newFixtureParts(t)
+	parts.authz = oneProfileAuthz{allowed: &allowed, checked: &checked}
+	parts.denied = map[identity.Action]bool{}
+
+	f := buildFixtureOn(t, parts, noMiddleware, nil)
+
+	dev := f.create(t, "dev", "schemaVersion: 1\nvalues:\n  region: eu-west-1\n")
+	importer := f.create(t, "importer", "schemaVersion: 1\nimports: [dev]\nvalues:\n  x: 1\n")
+	allowed = "profile/acme/" + importer.ID
+
+	wantCode(t, "open the importer", f.do(t, send("oneprofile", http.MethodPost, base+"/importer/open", openBody(t))),
+		http.StatusForbidden)
+
+	if !slices.Contains(checked, "profile/acme/"+dev.ID) {
+		t.Errorf("checked objects %v hold no import %s", checked, dev.ID)
+	}
+}
+
+// openAs opens the profile of the open path target as subject and returns
+// the session ID.
+func openAs(t *testing.T, f fixture, subject, target string) string {
+	t.Helper()
+
+	got := f.do(t, send(subject, http.MethodPost, target, openBody(t)))
+	if got.code != http.StatusCreated {
+		t.Fatalf("open %s as %s: %d %s, want 201", target, subject, got.code, got.body)
+	}
+
+	var wire openWire
+	if err := json.Unmarshal([]byte(got.body), &wire); err != nil || wire.SessionID == "" {
+		t.Fatalf("open answers %s: %v", got.body, err)
+	}
+
+	return wire.SessionID
+}

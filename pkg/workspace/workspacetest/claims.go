@@ -81,6 +81,14 @@ const (
 	claimTouchAtMs = claimNowMs + 3_600_000
 	// claimTouchedAddress is the address of the touch cases.
 	claimTouchedAddress = "aws_instance.a"
+	// claimLongCause is the length of the long cause of the case that sends
+	// unknown causes.
+	claimLongCause = 4096
+	// claimJobA, claimJobB and claimJobC are the jobs of the case that lists
+	// the jobs of the claims.
+	claimJobA = "job-a"
+	claimJobB = "job-b"
+	claimJobC = "job-c"
 	// claimEarlierVersion is the ID of a version before the base in the touch
 	// cases.
 	claimEarlierVersion = "sv-0"
@@ -137,6 +145,9 @@ func RunClaimStore(t *testing.T, newBackend ClaimBackendFactory) {
 		{"hostile claim records", claimHostileRecords},
 		{"rollback on a failing transaction", claimRollback},
 		{"release by job", claimReleaseByJob},
+		{"release by job for a lost run", claimReleaseLostRun},
+		{"release by job refuses an unknown cause", claimReleaseUnknownCause},
+		{"list the jobs of the claims", claimListJobs},
 		{"lease set at register", claimLeaseAtRegister},
 		{"expire by lease end", claimExpire},
 		{"expire is bounded", claimExpireBounded},
@@ -636,7 +647,8 @@ func (w *claimWorld) wantRefusalAudit(t *testing.T, refused *workspace.Claim) {
 func (w *claimWorld) wantRefusedStays(t *testing.T, refused *workspace.Claim) {
 	t.Helper()
 
-	if n, err := w.registry.ReleaseByJob(t.Context(), w.acme, refused.JobID, w.now()); err != nil || n != 0 {
+	n, err := w.registry.ReleaseByJob(t.Context(), w.acme, refused.JobID, workspace.ClaimEndedByJob, w.now())
+	if err != nil || n != 0 {
 		t.Fatalf("release of the refused job = %d, %v, want 0", n, err)
 	}
 
@@ -831,7 +843,7 @@ func claimStaleFence(t *testing.T, w *claimWorld) {
 			return w.backend.WithClaims(t.Context(), w.wsAcme, stale, func(workspace.ClaimTx) error { return nil })
 		}},
 		{"EndClaimsByJob", func() error {
-			_, endErr := w.backend.EndClaimsByJob(t.Context(), stale, claimJob1, claimNow())
+			_, endErr := w.backend.EndClaimsByJob(t.Context(), stale, claimJob1, workspace.ClaimEndedByJob, claimNow())
 
 			return endErr
 		}},
@@ -1117,7 +1129,7 @@ func claimReleaseByJob(t *testing.T, w *claimWorld) {
 		{"job of the namespace", claimJob1, 1},
 		{"job already ended", claimJob1, 0},
 	} {
-		n, err := w.registry.ReleaseByJob(t.Context(), w.acme, c.job, end)
+		n, err := w.registry.ReleaseByJob(t.Context(), w.acme, c.job, workspace.ClaimEndedByJob, end)
 		if err != nil || n != c.want {
 			t.Fatalf("%s: released = %d, %v, want %d", c.name, n, err, c.want)
 		}
@@ -1126,6 +1138,129 @@ func claimReleaseByJob(t *testing.T, w *claimWorld) {
 	w.checkReleased(t, end)
 
 	w.wantEndEntry(t, firstJobClaim, workspace.ClaimEndedByJob, claimJob1)
+}
+
+// claimReleaseLostRun proves that a release for the end of the durable claim
+// of the job ends the accepted claims of the job and writes one audit entry
+// for each that names that cause.
+func claimReleaseLostRun(t *testing.T, w *claimWorld) {
+	t.Helper()
+
+	lost := w.register(t, claimJob1, "aws_instance.a").ID
+	w.register(t, claimJob2, "aws_instance.b")
+
+	if _, err := w.registry.Register(t.Context(), w.otherRequest(claimJob1, "aws_instance.a"), w.other); err != nil {
+		t.Fatalf("register on the other namespace: %v", err)
+	}
+
+	end := claimNow().Add(time.Minute)
+
+	n, err := w.registry.ReleaseByJob(t.Context(), w.acme, claimJob1, workspace.ClaimEndedByLostRun, end)
+	if err != nil || n != 1 {
+		t.Fatalf("release for a lost run = %d, %v, want 1", n, err)
+	}
+
+	w.checkReleased(t, end)
+	w.wantEndEntry(t, lost, workspace.ClaimEndedByLostRun, claimJob1)
+
+	// A later job takes the freed address.
+	if c := w.register(t, "job-3", "aws_instance.a"); c.State != workspace.ClaimAccepted {
+		t.Fatalf("claim after the release = %+v, want accepted", c)
+	}
+}
+
+// claimReleaseUnknownCause sends a cause that the code did not write straight
+// to the registry and straight to the store. Each layer refuses it with
+// ErrClaimInvalid and ends no claim.
+func claimReleaseUnknownCause(t *testing.T, w *claimWorld) {
+	t.Helper()
+
+	id := w.register(t, claimJob1, "aws_instance.a").ID
+	end := claimNow().Add(time.Minute)
+
+	for _, cause := range []string{"", "the job ended\nforged", "operator said so", strings.Repeat("x", claimLongCause)} {
+		if n, err := w.registry.ReleaseByJob(t.Context(), w.acme, claimJob1, cause, end); !errors.Is(
+			err, workspace.ErrClaimInvalid,
+		) || n != 0 {
+			t.Errorf("registry release with cause %q = %d, %v, want 0 and ErrClaimInvalid", cause, n, err)
+		}
+
+		if n, err := w.backend.EndClaimsByJob(t.Context(), w.acme, claimJob1, cause, end); !errors.Is(
+			err, workspace.ErrClaimInvalid,
+		) || n != 0 {
+			t.Errorf("store end with cause %q = %d, %v, want 0 and ErrClaimInvalid", cause, n, err)
+		}
+
+		// A job with no claim builds no audit entry: only the check of the
+		// store itself can refuse the cause.
+		if n, err := w.backend.EndClaimsByJob(t.Context(), w.acme, "job-unknown", cause, end); !errors.Is(
+			err, workspace.ErrClaimInvalid,
+		) || n != 0 {
+			t.Errorf("store end of a job with no claim, cause %q = %d, %v, want 0 and ErrClaimInvalid", cause, n, err)
+		}
+	}
+
+	if got := w.list(t, w.wsAcme); len(got) != 1 || got[0].ID != id || got[0].State != workspace.ClaimAccepted {
+		t.Fatalf("claims after the refused ends = %+v, want claim %s accepted", got, id)
+	}
+
+	if entries := w.entriesOf(t, id); len(entries) != 1 {
+		t.Fatalf("claim %s has %d audit entries, want only the accept entry", id, len(entries))
+	}
+}
+
+// claimListJobs proves the list of the jobs that hold an accepted claim: each
+// job one time, in ascending order, after the cursor, bounded, in the
+// namespace only, and never a claim of the local wrapper, an ended claim or a
+// refused claim.
+func claimListJobs(t *testing.T, w *claimWorld) {
+	t.Helper()
+
+	w.register(t, claimJobC, "aws_instance.c1")
+	w.register(t, claimJobA, "aws_instance.a1")
+	w.register(t, claimJobA, "aws_instance.a2")
+	w.register(t, claimJobB, "aws_instance.b1")
+	w.register(t, "job-d", "aws_instance.d1")
+	w.registerWrapper(t, "aws_instance.w1")
+
+	// job-e is refused: it overlaps the claim of job-b.
+	if _, err := w.registry.Register(t.Context(), w.request("job-e", "aws_instance.b1"), w.acme); !errors.Is(
+		err, workspace.ErrClaimOverlap,
+	) {
+		t.Fatalf("register an overlap: %v, want ErrClaimOverlap", err)
+	}
+
+	_, err := w.registry.ReleaseByJob(t.Context(), w.acme, "job-d", workspace.ClaimEndedByJob, claimNow())
+	if err != nil {
+		t.Fatalf("release job-d: %v", err)
+	}
+
+	if _, err := w.registry.Register(t.Context(), w.otherRequest("job-z", "aws_instance.z"), w.other); err != nil {
+		t.Fatalf("register on the other namespace: %v", err)
+	}
+
+	for _, c := range []struct {
+		name  string
+		after string
+		limit int
+		want  []string
+	}{
+		{"all", "", 10, []string{claimJobA, claimJobB, claimJobC}},
+		{"bounded", "", 2, []string{claimJobA, claimJobB}},
+		{"after a cursor", claimJobA, 10, []string{claimJobB, claimJobC}},
+		{"after the last", claimJobC, 10, []string{}},
+		{"limit of zero", "", 0, []string{}},
+		{"negative limit", "", -1, []string{}},
+	} {
+		got, err := w.registry.ClaimJobs(t.Context(), w.acme.Namespace, c.after, c.limit)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+
+		if got == nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s: jobs = %#v, want %#v", c.name, got, c.want)
+		}
+	}
 }
 
 // registerWrapper registers a claim with no job, the claim of the local
@@ -1604,7 +1739,7 @@ func claimEndedFrees(t *testing.T, w *claimWorld) {
 
 	released := claimNow().Add(time.Second)
 
-	n, err := w.registry.ReleaseByJob(t.Context(), w.acme, claimJob1, released)
+	n, err := w.registry.ReleaseByJob(t.Context(), w.acme, claimJob1, workspace.ClaimEndedByJob, released)
 	if err != nil || n != 1 {
 		t.Fatalf("release = %d, %v, want 1", n, err)
 	}

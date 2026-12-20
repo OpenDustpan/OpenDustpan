@@ -117,6 +117,7 @@ func RunRevocations(t *testing.T, newStore RevocationFactory) {
 		{name: "the host sweep disables a break-glass account once", test: testHostSweepNotice},
 		{name: "a break-glass replay without a restore ID fails", test: testDisableReplayWithoutID},
 		{name: "the last break-glass account stays in maintenance mode", test: testBreakGlassInMaintenance},
+		{name: "a break-glass delete is refused in maintenance mode", test: testBreakGlassDeleteInMaintenance},
 		{name: "a restore replays a disable but keeps one break-glass account", test: testRestoreKeepsOneBreakGlass},
 		{
 			name: "the expiry of a break-glass temporary administrator with another account disables it",

@@ -56,7 +56,7 @@ func (g *guardBundleStore) DeleteBundleVersion(
 	return nil
 }
 
-// guardSessionPolicy answers the token freshness window of the tests.
+// guardSessionPolicy answers the fresh-authentication window of the tests.
 type guardSessionPolicy struct {
 	window time.Duration
 }
@@ -64,7 +64,7 @@ type guardSessionPolicy struct {
 func (g guardSessionPolicy) Policy(_ context.Context) (session.Policy, error) {
 	return session.Policy{
 		UpdatedAt: time.Time{}, Limits: session.Limits{Idle: 0, MaxLength: 0},
-		TokenFreshness: g.window, TokenFreshnessDefault: false,
+		FreshAuth: g.window, FreshAuthDefault: false,
 	}, nil
 }
 
@@ -81,7 +81,7 @@ func guardFixture(t *testing.T, bundles *guardBundleStore) *trustrulesvc.Service
 		Store: &fakeStore{created: nil, entries: nil, deleted: nil}, Namespaces: fakeNamespaces{},
 		Principals: people, Authorizer: authz, Reach: reach,
 		InstallationURLs: []string{"https://dustpan.example.com"}, OwnIssuer: nil, CheckURL: nil,
-		Bundles: bundles, Sessions: guardSessionPolicy{window: session.DefaultTokenFreshness},
+		Bundles: bundles, Sessions: guardSessionPolicy{window: session.DefaultFreshAuth},
 		Now: exchangeNow,
 	})
 	if err != nil {
@@ -137,7 +137,7 @@ func (c bundleGuardCase) contextOf(t *testing.T) context.Context {
 
 	switch c.session {
 	case "stale":
-		at := exchangeNow().Add(-session.DefaultTokenFreshness - time.Minute)
+		at := exchangeNow().Add(-session.DefaultFreshAuth - time.Minute)
 		ctx := sessionauth.WithSession(t.Context())
 
 		return sessionauth.WithSignIn(ctx, sessionauth.SignIn{At: at, Provider: "password"})

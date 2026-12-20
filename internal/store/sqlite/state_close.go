@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // stateCloseTx runs the close of the jobs that wait for a state version over
@@ -91,7 +92,8 @@ func updateJobRow(ctx context.Context, q *db.Queries, r jobstore.Row, prev int64
 	// state ends its claims in the same transaction, so no claim outlives its
 	// job, whichever path ended the job.
 	if r.State.Terminal() {
-		if _, err = endJobClaims(ctx, q, r.Namespace, string(r.ID), time.UnixMilli(r.UpdatedMs)); err != nil {
+		why := claimEnd{at: time.UnixMilli(r.UpdatedMs), cause: workspace.ClaimEndedByJob}
+		if _, err = endJobClaims(ctx, q, r.Namespace, string(r.ID), why); err != nil {
 			return false, err
 		}
 	}

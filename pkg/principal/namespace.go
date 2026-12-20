@@ -152,6 +152,14 @@ func (s *Service) endNamespacePrincipal(ctx context.Context, e audit.Entry, p Pr
 		return err
 	}
 
+	// Defense in depth: DeletePrincipal and removeStoredPrincipal refuse a
+	// break-glass record, and the store refuses a plain delete of a
+	// break-glass row. This check stays so that a new caller of this function
+	// cannot delete one without its notice. It does not rely on those layers.
+	if p.BreakGlass {
+		return ErrBreakGlassNeedsNotice
+	}
+
 	return s.store.DeleteNamespacePrincipal(ctx, p.ID, fence, namespaceChange(e, s.Now(), p.Namespace, Ref(p.ID)))
 }
 

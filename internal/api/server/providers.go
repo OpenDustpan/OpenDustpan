@@ -10,7 +10,7 @@ package server
 // The list holds the providers of the configuration of the server too,
 // with the source "static": the API never changes them. No answer holds a
 // client secret, only clientSecretSet. A change from a console session
-// needs a sign-in inside the token freshness window.
+// needs a sign-in inside the fresh-authentication window.
 
 import (
 	"errors"
@@ -277,7 +277,7 @@ func (h *Handler) createProvider(
 ) (session.ProviderConfig, error) {
 	var none session.ProviderConfig
 
-	if err := h.checkTokenFreshness(r); err != nil {
+	if err := h.checkFreshAuth(r); err != nil {
 		return none, err
 	}
 
@@ -345,7 +345,7 @@ func (h *Handler) changeSignInProvider(
 func (h *Handler) changeProvider(
 	w http.ResponseWriter, r *http.Request, caller identity.Principal, id string,
 ) (session.ProviderConfig, error) {
-	if err := h.checkTokenFreshness(r); err != nil {
+	if err := h.checkFreshAuth(r); err != nil {
 		return session.ProviderConfig{}, err
 	}
 
@@ -408,7 +408,7 @@ func (h *Handler) deleteSignInProvider(
 	ctx := r.Context()
 	id := r.PathValue("id")
 
-	err := h.checkTokenFreshness(r)
+	err := h.checkFreshAuth(r)
 	if err == nil {
 		err = h.checkProviderRemovalLockout(ctx, id)
 	}
