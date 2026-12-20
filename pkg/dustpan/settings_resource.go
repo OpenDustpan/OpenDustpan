@@ -228,7 +228,11 @@ func newSettingService(cfg *settings, namespaces setting.Namespaces) *setting.Se
 		return nil
 	}
 
-	return setting.NewService(cfg.settingsConfig.store, registry, ipAllowlistStatic(cfg), namespaces, cfg.now)
+	// Each change of the settings applies the rule of a sign-in path in its
+	// transaction, so a change and a concurrent disable or delete of the last
+	// identity provider cannot both pass.
+	return setting.NewService(cfg.settingsConfig.store, registry, ipAllowlistStatic(cfg), namespaces, cfg.now).
+		WithGuards(signInPathOf(cfg))
 }
 
 // restoreAccessSettingStaticReader returns the reader that says whether the

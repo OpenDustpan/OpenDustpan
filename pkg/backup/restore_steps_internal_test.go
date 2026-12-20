@@ -59,6 +59,7 @@ func cancelLogService(recorder *cancelLogRecorder) *RestoreService {
 		key:    nil, installation: "", afterApply: nil, admit: nil, allowDev: false, devHint: "", lease: 0,
 		lockWait: 0, now: nil, logger: slog.New(recorder), runner: nil,
 		accessSetting: nil, accessSettingStatic: nil, decide: nil,
+		guard: nil,
 	}
 }
 
@@ -168,6 +169,7 @@ func TestRestoreWriterCheckLogsTheAttempt(t *testing.T) {
 		afterApply:   nil, admit: nil, allowDev: false, devHint: "", lease: 0, lockWait: 0, now: nil,
 		logger: slog.New(recorder), runner: nil,
 		accessSetting: nil, accessSettingStatic: nil, decide: nil,
+		guard: nil,
 	}
 
 	unit := "pulumi:acme/web/prod"
