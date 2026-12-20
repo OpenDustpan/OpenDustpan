@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -437,6 +438,8 @@ func (h *Handler) failProviderChange(
 		object = session.ProviderRef(id)
 	}
 
+	err = providerLockoutError(err)
+
 	outcome, reason := audit.OutcomeFailure, ""
 	if isProviderLockout(err) {
 		// The server refused the change on a rule, or could not check the
@@ -452,6 +455,20 @@ func (h *Handler) failProviderChange(
 		outcome: outcome,
 	}, reason)
 	h.writeError(r.Context(), w, err)
+}
+
+// providerLockoutError returns the refusal of the rule of a sign-in path for
+// an error of the store, and err as it is for any other error. The
+// transaction of a disable or a delete applies the rule after the write.
+func providerLockoutError(err error) error {
+	switch {
+	case errors.Is(err, localuser.ErrNoSignInPath):
+		return errProviderNoSignInPath
+	case errors.Is(err, localuser.ErrSignInPathUnavailable):
+		return errSignInPathUnknown
+	default:
+		return err
+	}
 }
 
 // invalidProviderRef is the audit object of a refused change of a provider

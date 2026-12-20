@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -228,6 +229,9 @@ type restoreInputs struct {
 	accessSetting func(ctx context.Context) (string, error)
 	// accessSettingStatic says whether the static layer sets that setting.
 	accessSettingStatic func(ctx context.Context) (bool, error)
+	// signInPath is the rule of a sign-in path that the swap of a restore
+	// applies to the restored rows.
+	signInPath setting.Guard
 }
 
 // newRestoreService builds the installation restore service when a backup
@@ -305,6 +309,7 @@ func newRestoreService(in restoreInputs) (*backup.RestoreService, error) {
 		Logger:          in.logger,
 
 		AccessSetting: in.accessSetting, AccessSettingStatic: in.accessSettingStatic,
+		Guard: in.signInPath,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("restore service: %w", err)

@@ -66,6 +66,22 @@ type ChangeInput struct {
 	Fresh bool
 	// AtMs is the time of the change in Unix milliseconds.
 	AtMs int64
+	// Guards check the rules that tie the settings to other rows of the
+	// store. Change calls each one in the transaction of the change, after
+	// the checks of the edits and before the write.
+	Guards []Guard
+}
+
+// Guard checks a rule that ties the settings of a scope to other rows of the
+// store, for example the identity providers. Change calls it in the
+// transaction of a change, with the resource as it is after the change, so
+// two concurrent changes cannot both pass a rule that only one of them
+// keeps. tx is the transaction of the change: a guard that reads more rows
+// asks tx for a reader of its own package, and fails closed when tx is not
+// one. A guard that returns an error stops the change, and the change writes
+// nothing.
+type Guard interface {
+	CheckChange(ctx context.Context, tx Tx, scope Scope, after Resource) error
 }
 
 // Result is the answer of a change.
@@ -126,7 +142,7 @@ func Read(reg *Registry, scope Scope, static Static, stored Stored) Resource {
 //
 // The checks run in this order: the revision (ErrPreconditionFailed), then
 // each edit (ErrUnknownKey, ErrInvalidValue, ErrStaticOnly, ErrLocked), then
-// the fresh authentication (ErrFreshStepRequired).
+// the fresh authentication (ErrFreshStepRequired), then each guard of in.
 func Change(ctx context.Context, tx Tx, scope Scope, in ChangeInput) (Result, error) {
 	none := Result{Resource: Resource{Items: nil, Revision: 0}, Changed: nil}
 
@@ -154,6 +170,12 @@ func Change(ctx context.Context, tx Tx, scope Scope, in ChangeInput) (Result, er
 	}
 
 	write := revisionWrite{scope: scope, atMs: in.AtMs, revision: stored.Revision + 1}
+
+	after := Stored{Values: next, Revision: write.revision, Digest: stored.Digest}
+	if err := checkGuards(ctx, tx, scope, in, after); err != nil {
+		return none, err
+	}
+
 	if err := writeChange(ctx, tx, write, changed); err != nil {
 		return none, err
 	}
@@ -162,7 +184,6 @@ func Change(ctx context.Context, tx Tx, scope Scope, in ChangeInput) (Result, er
 		return none, fmt.Errorf("append audit entry: %w", err)
 	}
 
-	after := Stored{Values: next, Revision: write.revision, Digest: stored.Digest}
 	keys := make([]string, 0, len(changed))
 
 	for _, edit := range changed {
@@ -170,6 +191,28 @@ func Change(ctx context.Context, tx Tx, scope Scope, in ChangeInput) (Result, er
 	}
 
 	return Result{Resource: Read(in.Registry, scope, in.Static, after), Changed: keys}, nil
+}
+
+// checkGuards calls each guard of in with the resource of scope after the
+// change. The first refusal stops the change.
+func checkGuards(ctx context.Context, tx Tx, scope Scope, in ChangeInput, after Stored) error {
+	if len(in.Guards) == 0 {
+		return nil
+	}
+
+	res := Read(in.Registry, scope, in.Static, after)
+
+	for _, g := range in.Guards {
+		if g == nil {
+			continue
+		}
+
+		if err := g.CheckChange(ctx, tx, scope, res); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // planEdits checks the edits of in against the declarations and the static

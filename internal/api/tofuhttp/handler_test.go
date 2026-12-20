@@ -61,6 +61,13 @@ type fakeUnits struct {
 	lockJobs []string
 	// forced holds the audit entry template of each force-unlock.
 	forced []audit.Entry
+	// change and changeErr are what ReadWriteChange answers.
+	change    workspace.RollbackChange
+	changeErr error
+	// expects holds the ExpectCurrent of each WriteState, "-" for none.
+	expects []string
+	// maxState is what MaxStateBytes answers.
+	maxState int64
 }
 
 // newFakeUnits returns a service whose unit exists, unlocked, with both switches on.
@@ -92,7 +99,27 @@ func newFakeUnits(exists bool) *fakeUnits {
 		written:   0,
 		lockJobs:  nil,
 		forced:    nil,
+		change:    workspace.RollbackChange{Current: "sv-1", Resources: 1, Removed: []string{}, Encrypted: false},
+		changeErr: nil,
+		expects:   nil,
+		maxState:  1 << 20,
 	}
+}
+
+// ReadWriteChange answers the change of the fake.
+func (f *fakeUnits) ReadWriteChange(context.Context, workspace.ID, []byte) (workspace.RollbackChange, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.change, f.changeErr
+}
+
+// MaxStateBytes answers the bound of the fake.
+func (f *fakeUnits) MaxStateBytes() int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.maxState
 }
 
 // Get returns the unit, or ErrNotFound when it does not exist yet.
@@ -245,6 +272,12 @@ func (f *fakeUnits) WriteState(
 
 	var none workspace.StateVersion
 
+	expect := "-"
+	if in.ExpectCurrent != nil {
+		expect = in.ExpectCurrent.String()
+	}
+
+	f.expects = append(f.expects, expect)
 	f.written++
 
 	if f.writeErr != nil {

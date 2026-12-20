@@ -57,6 +57,7 @@ func SeedInstallationSetting(tb testing.TB, st *sqlite.Store, key, value string)
 				JobID: "", Origin: nil,
 			},
 			IfMatch: stored.Revision, Fresh: true, AtMs: 1_700_000_000_000,
+			Guards: nil,
 		},
 	)
 	if err != nil {

@@ -122,6 +122,9 @@ A principal has these fields:
 
 ### Find the housekeeping principals
 
+The explanation page [Housekeeping principals](../explanation/housekeeping-principals.md)
+lists each housekeeping principal, its roles and when it runs.
+
 The server has one housekeeping principal for each automatic task, for example
 the sweep of expired tokens. Each one has the kind `service` and the source
 `builtin`. To list them, send
@@ -561,6 +564,23 @@ writes race. The limits count the removals of each source on its own, so
 removals that are spread across providers do not add up. A marker with a time
 after the removal counts as no marker, and the server writes an audit entry
 with the code `principal.removal-alert-marker-invalid`.
+
+When the server cannot read a valid value of one of the three settings, it
+fails closed. It does not use the defaults in place of the stored values:
+
+- It still counts the removals, over the longest window of 24 hours, so that
+  an alert can follow when the server can read the settings again.
+- It decides no alert while it cannot read them.
+- It writes one ERROR log line with the error, and one audit entry in the
+  scope of the installation with the action `principal:mass-removal-alert`,
+  the object `setting:principal.removalAlertCount`, the kind `security` and
+  the outcome `failure`.
+- It then records a failed alert, as the next paragraph says.
+
+A store that keeps no removal log, no member count or no notification outbox
+turns the alert off. The server then writes one WARN log line at start,
+`removal alert: off`, that names each missing part. The built-in SQLite and
+PostgreSQL stores keep all three.
 
 When the alert cannot be written, the sign-in goes on, the server writes an
 ERROR log line and an audit entry of the failed alert, and it tries the alert

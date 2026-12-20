@@ -423,12 +423,27 @@ Add an identity provider first. While the key is `"false"`, the server also
 refuses to disable or delete the last enabled identity provider, with 409 and
 the same code.
 
-A static value of the key, or a restored backup, can still leave the password
-sign-in off with no identity provider. A break-glass account signs in with a
+The server checks the rule in the database transaction of each change, so
+two changes that run at the same time cannot both pass.
+
+The server does not start when a static value sets the key to `"false"` and
+the installation has no identity provider: no OIDC or LDAP provider in the
+configuration, and no enabled stored provider. The start error names the
+key. Add an identity provider to the configuration, or delete the static
+value, then start the server again.
+
+A restore refuses a backup that holds the key at `"false"` and no enabled
+identity provider, when the configuration of this server has none either.
+The restore fails with the text "the password sign-in is off and the
+installation has no identity provider, so nobody could sign in", changes no
+live data, and writes an audit entry with the outcome `denied`. Add an
+identity provider to the configuration before the restore, or restore
+another backup.
+
+To get access back after a lock-out, a break-glass account signs in with a
 passkey and not with the password sign-in, so its console session can set the
 key back to `"true"` (see [Keep a break-glass account](break-glass-accounts.md)).
-With no break-glass account, use [Host recovery](host-recovery.md), or delete
-the static value and restart the server.
+With no break-glass account, use [Host recovery](host-recovery.md).
 
 `password.minLength` is a JSON number, for example `{"password.minLength": 20}`.
 The other values are JSON strings or booleans as the table shows. The
