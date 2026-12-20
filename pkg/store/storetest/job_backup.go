@@ -118,7 +118,8 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 	}
 }
 
-// JobInventoryStore can apply a staged portable backup and read the inventory.
+// JobInventoryStore can stage a portable backup, apply it, and read the
+// inventory through its BackupStore.
 type JobInventoryStore interface {
 	PortableStore
 	ApplyStaging(ctx context.Context) error

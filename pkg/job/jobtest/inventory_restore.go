@@ -50,7 +50,8 @@ func RunInventoryRestore(t *testing.T, h Harness, dst inventory.Reader, jobs job
 		checkForeignFilters(t, reader, other)
 	}
 
-	// Change only one part of the destination claim after the backup.
+	// Change one part of the live claim on the source store after the backup.
+	// The restore must not make the job show running again.
 	c := a.Claim.Claim
 	for _, tc := range []struct {
 		name, owner string
