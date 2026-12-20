@@ -27,6 +27,7 @@ import (
 
 	denials "opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/authgate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -227,13 +228,48 @@ var errLocalUsersUnavailable = &codedError{
 	message: "this server keeps no local users",
 }
 
-// errPublicURLRequired is the answer of a route that checks a password or a
-// code on a server that has no console sign-in. The sign-in needs the public
+// Answers of a route that checks a password or a code on a server that has
+// no console sign-in, one for each cause. The sign-in needs a usable public
 // URL for the origin of its session cookie and for the check of the request
-// origin, so the answer names the flag.
-var errPublicURLRequired = &codedError{
-	status: http.StatusForbidden, code: errcode.LocalUserPublicURLRequired, args: nil,
-	message: "password sign-in is off because the server has no usable public URL: start the server with --public-url",
+// origin, and a store that keeps sessions and sign-in providers. Each answer
+// names its cause and the one change that helps.
+var (
+	errPublicURLRequired = &codedError{
+		status: http.StatusForbidden, code: errcode.LocalUserPublicURLRequired, args: nil,
+		message: "password sign-in is off because the server has no public URL: start the server with --public-url",
+	}
+	errPublicURLNotUsable = &codedError{
+		status: http.StatusForbidden, code: errcode.LocalUserPublicURLNotUsable, args: nil,
+		message: "password sign-in is off because the public URL is not https and not http on a loopback host: " +
+			"start the server with an https --public-url",
+	}
+	errStoreKeepsNoSessions = &codedError{
+		status: http.StatusForbidden, code: errcode.LocalUserStoreKeepsNoSessions, args: nil,
+		message: "password sign-in is off because the store of the server keeps no console sessions: " +
+			"use a store that keeps sessions, for example the store of dustpan.OpenStore",
+	}
+	errStoreKeepsNoProviders = &codedError{
+		status: http.StatusForbidden, code: errcode.LocalUserStoreKeepsNoProviders, args: nil,
+		message: "password sign-in is off because the store of the server keeps no sign-in providers: " +
+			"use a store that keeps them, for example the store of dustpan.OpenStore",
+	}
+)
+
+// consoleSignInOffError returns the answer of a password check for the cause
+// c of no console sign-in. An unknown cause gets the answer of a missing
+// public URL: it fails closed.
+func consoleSignInOffError(c consolesignin.Condition) *codedError {
+	answers := map[consolesignin.Condition]*codedError{
+		consolesignin.PublicURLNotUsable: errPublicURLNotUsable,
+		consolesignin.NoSessions:         errStoreKeepsNoSessions,
+		consolesignin.NoProviders:        errStoreKeepsNoProviders,
+	}
+
+	if answer, ok := answers[c]; ok {
+		return answer
+	}
+
+	return errPublicURLRequired
 }
 
 // errLocalUserBody is the answer of a body that is not the JSON object of the
@@ -327,7 +363,7 @@ func (h *Handler) admitPassword(r *http.Request) error {
 	if h.signIn == nil {
 		h.recordPublicURLRequired(ctx, r)
 
-		return errPublicURLRequired
+		return consoleSignInOffError(h.consoleSignIn)
 	}
 
 	if h.signIn.passwords == nil {
@@ -337,9 +373,10 @@ func (h *Handler) admitPassword(r *http.Request) error {
 	return h.signIn.passwords.Admit(ctx)
 }
 
-// reasonPublicURLRequired is the reason of the audit entry of a password check
-// that the server refuses because it has no console sign-in.
-const reasonPublicURLRequired = "password sign-in without a usable public URL"
+// reasonPublicURLRequired is the start of the reason of the audit entry of a
+// password check that the server refuses because it has no console sign-in.
+// The reason ends with the cause.
+const reasonPublicURLRequired = "password sign-in without a console sign-in: "
 
 // recordPublicURLRequired writes the denied entry of a password check that a
 // server with no console sign-in refuses. The recorder bounds the entries for
@@ -352,8 +389,13 @@ func (h *Handler) recordPublicURLRequired(ctx context.Context, r *http.Request) 
 	// Every caller has the one actor subject, so the limiter keys the entry by
 	// the client address. One client cannot hide the refusal of another.
 	h.guard.RecordKeyed(ctx, r, p, denials.Denial{
-		Action: identity.Action(session.ActionSignIn), Object: identity.ServerObject(), Reason: reasonPublicURLRequired,
-		ReasonWithin: nil, Window: 0,
+		Action: identity.Action(
+			session.ActionSignIn,
+		),
+		Object:       identity.ServerObject(),
+		Reason:       reasonPublicURLRequired + string(consoleSignInOffCause(h.consoleSignIn)),
+		ReasonWithin: nil,
+		Window:       0,
 	}, denials.KeyHint{Code: "", ByClient: true})
 }
 
@@ -404,7 +446,7 @@ func (h *Handler) passwordSignIn(w http.ResponseWriter, r *http.Request, _ ident
 	// serves a sign-in with no session service.
 	if h.signIn == nil {
 		h.recordPublicURLRequired(ctx, r)
-		h.writeError(ctx, w, errPublicURLRequired)
+		h.writeError(ctx, w, consoleSignInOffError(h.consoleSignIn))
 
 		return
 	}
@@ -873,10 +915,10 @@ func localUserErrors() []localUserMapping {
 				message: "password sign-in is off on this installation",
 			},
 		},
-		{
-			err:    localuser.ErrPublicURLRequired,
-			answer: errPublicURLRequired,
-		},
+		{err: localuser.ErrPublicURLRequired, answer: errPublicURLRequired},
+		{err: localuser.ErrPublicURLNotUsable, answer: errPublicURLNotUsable},
+		{err: localuser.ErrStoreKeepsNoSessions, answer: errStoreKeepsNoSessions},
+		{err: localuser.ErrStoreKeepsNoProviders, answer: errStoreKeepsNoProviders},
 		{
 			err: localuser.ErrSecondFactorRequired,
 			answer: &codedError{
@@ -1004,4 +1046,16 @@ func credentialErrors() []localUserMapping {
 var errCodeInvalid = &codedError{
 	status: http.StatusBadRequest, code: errcode.LocalUserCodeInvalid, args: nil,
 	message: "the code is not valid, was used or expired: ask an administrator for a new code",
+}
+
+// consoleSignInOffCause returns c when c is a known cause of no console
+// sign-in, and the cause of a missing public URL otherwise, the same cause as
+// the answer of consoleSignInOffError. The audit reason so never holds a value
+// that the configuration did not check.
+func consoleSignInOffCause(c consolesignin.Condition) consolesignin.Condition {
+	if c.Off() {
+		return c
+	}
+
+	return consolesignin.NoPublicURL
 }

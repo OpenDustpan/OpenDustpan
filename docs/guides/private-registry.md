@@ -3,7 +3,8 @@
 This guide shows how a platform team publishes an OpenTofu provider or an
 OpenTofu module to OpenDustpan, and how `tofu init` installs it. The registry
 holds the providers and the modules that a team builds itself. It does not
-copy them from a public registry.
+copy them from a public registry. For a Pulumi plugin, see
+[Publish and install a private Pulumi plugin](../registry/pulumi-plugins.md).
 
 Each version of a provider is signed. The server checks the signature when you
 publish, and OpenTofu checks it again when it installs the provider. A module

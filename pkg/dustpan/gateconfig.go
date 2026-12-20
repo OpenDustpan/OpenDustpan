@@ -11,6 +11,7 @@ import (
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/jobproxysvc"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/gate/limitgroups"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -34,7 +35,10 @@ func newGateConfigService(
 		Approvers:  dirs.Groups,
 		Users:      dirs.Users,
 		Engine:     newGateEngine(),
-		Now:        cfg.now,
+		// The service checks the groups of an access limit for each save
+		// path, with the same decision as the route.
+		LimitGroups: limitgroups.NewReach(cfg.authorizer).CheckLimitGroupReach,
+		Now:         cfg.now,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("gate config service: %w", err)
