@@ -12131,7 +12131,7 @@ func (q *Queries) GetRunnerNamed(ctx context.Context, arg GetRunnerNamedParams) 
 
 const getRunnerPool = `-- name: GetRunnerPool :one
 SELECT p.id, p.namespace_id, n.name AS namespace_name, p.name, p.purpose, p.lease_ms, p.concurrency, p.isolation,
-       p.git_mode, p.git_helper, p.created_at_ms, p.updated_at_ms
+       p.git_mode, p.git_helper, p.pod_check, p.created_at_ms, p.updated_at_ms
 FROM runner_pools p
 JOIN namespaces n ON n.id = p.namespace_id
 WHERE p.id = $1
@@ -12148,6 +12148,7 @@ type GetRunnerPoolRow struct {
 	Isolation     string
 	GitMode       string
 	GitHelper     string
+	PodCheck      string
 	CreatedAtMs   int64
 	UpdatedAtMs   int64
 }
@@ -12166,6 +12167,7 @@ func (q *Queries) GetRunnerPool(ctx context.Context, id string) (GetRunnerPoolRo
 		&i.Isolation,
 		&i.GitMode,
 		&i.GitHelper,
+		&i.PodCheck,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 	)
@@ -16697,10 +16699,10 @@ func (q *Queries) InsertRunnerJoinToken(ctx context.Context, arg InsertRunnerJoi
 const insertRunnerPool = `-- name: InsertRunnerPool :exec
 
 INSERT INTO runner_pools (id, namespace_id, name, purpose, lease_ms, concurrency, isolation, git_mode, git_helper,
-                          created_at_ms, updated_at_ms)
+                          pod_check, created_at_ms, updated_at_ms)
 VALUES ($1, $2, $3, $4, $5,
         $6, $7, $8, $9,
-        $10, $11)
+        $10, $11, $12)
 `
 
 type InsertRunnerPoolParams struct {
@@ -16713,6 +16715,7 @@ type InsertRunnerPoolParams struct {
 	Isolation   string
 	GitMode     string
 	GitHelper   string
+	PodCheck    string
 	CreatedAtMs int64
 	UpdatedAtMs int64
 }
@@ -16730,6 +16733,7 @@ func (q *Queries) InsertRunnerPool(ctx context.Context, arg InsertRunnerPoolPara
 		arg.Isolation,
 		arg.GitMode,
 		arg.GitHelper,
+		arg.PodCheck,
 		arg.CreatedAtMs,
 		arg.UpdatedAtMs,
 	)
@@ -23385,7 +23389,7 @@ func (q *Queries) ListRunnerJoinTokens(ctx context.Context, poolID string) ([]Ru
 
 const listRunnerPools = `-- name: ListRunnerPools :many
 SELECT p.id, p.namespace_id, n.name AS namespace_name, p.name, p.purpose, p.lease_ms, p.concurrency, p.isolation,
-       p.git_mode, p.git_helper, p.created_at_ms, p.updated_at_ms
+       p.git_mode, p.git_helper, p.pod_check, p.created_at_ms, p.updated_at_ms
 FROM runner_pools p
 JOIN namespaces n ON n.id = p.namespace_id
 WHERE n.name = $1
@@ -23403,6 +23407,7 @@ type ListRunnerPoolsRow struct {
 	Isolation     string
 	GitMode       string
 	GitHelper     string
+	PodCheck      string
 	CreatedAtMs   int64
 	UpdatedAtMs   int64
 }
@@ -23427,6 +23432,7 @@ func (q *Queries) ListRunnerPools(ctx context.Context, namespace string) ([]List
 			&i.Isolation,
 			&i.GitMode,
 			&i.GitHelper,
+			&i.PodCheck,
 			&i.CreatedAtMs,
 			&i.UpdatedAtMs,
 		); err != nil {
@@ -31648,8 +31654,8 @@ const updateRunnerPool = `-- name: UpdateRunnerPool :exec
 UPDATE runner_pools
 SET name = $1, lease_ms = $2, concurrency = $3,
     isolation = $4, git_mode = $5, git_helper = $6,
-    updated_at_ms = $7
-WHERE id = $8
+    pod_check = $7, updated_at_ms = $8
+WHERE id = $9
 `
 
 type UpdateRunnerPoolParams struct {
@@ -31659,6 +31665,7 @@ type UpdateRunnerPoolParams struct {
 	Isolation   string
 	GitMode     string
 	GitHelper   string
+	PodCheck    string
 	UpdatedAtMs int64
 	ID          string
 }
@@ -31671,6 +31678,7 @@ func (q *Queries) UpdateRunnerPool(ctx context.Context, arg UpdateRunnerPoolPara
 		arg.Isolation,
 		arg.GitMode,
 		arg.GitHelper,
+		arg.PodCheck,
 		arg.UpdatedAtMs,
 		arg.ID,
 	)

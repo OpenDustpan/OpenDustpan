@@ -251,7 +251,7 @@ func (c *Coordinator) refuseStepUser(ctx context.Context, log io.Writer, operati
 	startErr := failStart(log, ReasonStartFailed, errors.Join(ErrStepUserRefused, cause))
 
 	relErr := c.release(ctx, operation, &protocol.ReleaseRequest{
-		Reason: protocol.ReleaseReasonStepUserRefused, ExitCode: nil,
+		Reason: protocol.ReleaseReasonStepUserRefused, ExitCode: nil, Refusal: "",
 	})
 
 	return errors.Join(startErr, relErr)
@@ -527,7 +527,7 @@ func (p *Phase) releaseAfterExit(ctx context.Context, out Outcome, stopErr error
 
 	code := out.ExitCode
 	err := releaseClaim(ctx, p.opener, p.logger, p.operation, &protocol.ReleaseRequest{
-		Reason: protocol.ReleaseReasonLauncherExit, ExitCode: &code,
+		Reason: protocol.ReleaseReasonLauncherExit, ExitCode: &code, Refusal: "",
 	})
 	out.Released = err == nil
 

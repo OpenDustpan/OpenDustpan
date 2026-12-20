@@ -1391,6 +1391,7 @@ type RunnerPool struct {
 	Isolation   string
 	GitMode     string
 	GitHelper   string
+	PodCheck    string
 	CreatedAtMs int64
 	UpdatedAtMs int64
 }
