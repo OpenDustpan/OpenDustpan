@@ -5504,6 +5504,7 @@ func pkg/stack.TagChangeBatches(changes []pkg/audit.Change) [][]pkg/audit.Change
 func pkg/stack.TagChanges(old map[string]string, next map[string]string) []pkg/audit.Change
 func pkg/stack.TooLargeMessage(err error) (string, bool)
 func pkg/stack.UpdateItem(ns pkg/namespace.Name, stackID pkg/stack.ID, id pkg/stack.UpdateID) (pkg/secret.ItemRef, error)
+func pkg/stack.ValidCLIVersion(s string) bool
 func pkg/stack/batchreadertest.Run(t *testing.T, r pkg/stack.BatchReader)
 func pkg/stack/replayertest.Equal(t *testing.T, what string, got []byte, want []byte)
 func pkg/stack/replayertest.LoadCorpus(t *testing.T, corpus io/fs.FS) []pkg/stack/replayertest.Case
@@ -7716,7 +7717,7 @@ type pkg/stack.SelectedState struct{Checkpoint pkg/stack.Checkpoint; Version int
 type pkg/stack.Service struct{}
 type pkg/stack.Stack struct{CreatedAt time.Time; UpdatedAt time.Time; Tags map[string]string; Ref pkg/stack.Ref; ID pkg/stack.ID; NamespaceID pkg/namespace.ID; Version int64}
 type pkg/stack.Started struct{Token internal/token.Token; Update pkg/stack.Update}
-type pkg/stack.StartedBy struct{TokenID string; JobID string}
+type pkg/stack.StartedBy struct{TokenID string; JobID string; CLIVersion string}
 type pkg/stack.StateAt struct{EndedAt time.Time; CreatedBy string; Names pkg/inventory.Names; Version int; Running int}
 type pkg/stack.StateAtReader interface{StateAt(ctx context.Context, id pkg/stack.ID, at time.Time) (pkg/stack.StateAt, error)}
 type pkg/stack.StateDetail struct{URN string; Type string; Provider string; Parent string; Inputs any; Outputs any; Masked []string}
@@ -7737,7 +7738,7 @@ type pkg/stack.TagFilter struct{Name string; Value string; HasValue bool}
 type pkg/stack.TagUpdate struct{Tags map[string]string; UpdatedAt time.Time; Entry pkg/audit.Entry}
 type pkg/stack.TokenChecker interface{CheckActive(ctx context.Context, id string) error}
 type pkg/stack.UnitCollections interface{UnitCollection(ctx context.Context, unit pkg/collection.UnitRef) (pkg/collection.Ref, error)}
-type pkg/stack.Update struct{CreatedAt time.Time; StartedAt time.Time; EndedAt time.Time; Lease pkg/stack.Lease; ID pkg/stack.UpdateID; Kind pkg/stack.UpdateKind; Status pkg/stack.UpdateStatus; Ref pkg/stack.Ref; DryRun bool; Version int64; Revision int64; CreatedBy string; TokenID string; JobID string; GitHead string; RestoredFrom int64; JournalVersion int64; CheckpointBytes int64}
+type pkg/stack.Update struct{CreatedAt time.Time; StartedAt time.Time; EndedAt time.Time; Lease pkg/stack.Lease; ID pkg/stack.UpdateID; Kind pkg/stack.UpdateKind; Status pkg/stack.UpdateStatus; Ref pkg/stack.Ref; DryRun bool; Version int64; Revision int64; CreatedBy string; TokenID string; JobID string; GitHead string; RestoredFrom int64; JournalVersion int64; CLIVersion string; CheckpointBytes int64}
 type pkg/stack.UpdateConflictError struct{Active pkg/stack.UpdateID}
 type pkg/stack.UpdateID string
 type pkg/stack.UpdateKey struct{NewKey pkg/stack.NewItemKeyFunc}
@@ -8886,6 +8887,7 @@ var pkg/stack.ErrCheckpointUnavailable error
 var pkg/stack.ErrConcurrentModification error
 var pkg/stack.ErrDeleteOverride error
 var pkg/stack.ErrHasResources error
+var pkg/stack.ErrInvalidCLIVersion error
 var pkg/stack.ErrInvalidDelta error
 var pkg/stack.ErrInvalidName error
 var pkg/stack.ErrInvalidScope error

@@ -706,8 +706,8 @@ func (r cliVersionReplayer) Replay(
 	return r.inner.Replay(ctx, openBase, batches, out)
 }
 
-func (r cliVersionReplayer) WithCLIVersion(version string) stack.CLIVersionReplay {
-	return stack.CLIVersionReplay{Replayer: cliVersionReplayer{inner: r.inner.WithCLIVersion(version)}}
+func (r cliVersionReplayer) WithCLIVersion(version string) struct{ stack.JournalReplayer } {
+	return struct{ stack.JournalReplayer }{JournalReplayer: cliVersionReplayer{inner: r.inner.WithCLIVersion(version)}}
 }
 
 // TestJournalBuildNamesTheCLIVersion checks that the build gives the CLI

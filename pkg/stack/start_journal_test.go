@@ -254,6 +254,8 @@ func newStartJournalFixture(t *testing.T) (*stack.Updates, stack.Ref) {
 
 	svc, err := stack.NewUpdates(stack.UpdatesConfig{
 		Membership:         stacktest.PlacedAll(),
+		CheckpointSweep:    stacktest.CheckpointSweep(t),
+		SupersededGrace:    nil,
 		Updates:            store,
 		Checkpoints:        store,
 		Events:             store,

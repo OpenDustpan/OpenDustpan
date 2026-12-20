@@ -24,19 +24,6 @@
             "Vary",
             "X-Request-Id"
           ]
-        },
-        {
-          "status": 403,
-          "responseKeys": [
-            "code",
-            "errorCode",
-            "message"
-          ],
-          "headers": [
-            "Content-Type: application/json",
-            "Vary",
-            "X-Request-Id"
-          ]
         }
       ]
     },
@@ -323,19 +310,6 @@
             "Vary",
             "X-Request-Id"
           ]
-        },
-        {
-          "status": 422,
-          "responseKeys": [
-            "code",
-            "errorCode",
-            "message"
-          ],
-          "headers": [
-            "Content-Type: application/json",
-            "Vary",
-            "X-Request-Id"
-          ]
         }
       ]
     },
@@ -459,19 +433,6 @@
           ]
         },
         {
-          "status": 403,
-          "responseKeys": [
-            "code",
-            "errorCode",
-            "message"
-          ],
-          "headers": [
-            "Content-Type: application/json",
-            "Vary",
-            "X-Request-Id"
-          ]
-        },
-        {
           "status": 409,
           "responseKeys": [
             "code",
@@ -493,19 +454,6 @@
           "status": 200,
           "responseKeys": [
             "updateID"
-          ],
-          "headers": [
-            "Content-Type: application/json",
-            "Vary",
-            "X-Request-Id"
-          ]
-        },
-        {
-          "status": 409,
-          "responseKeys": [
-            "code",
-            "errorCode",
-            "message"
           ],
           "headers": [
             "Content-Type: application/json",
@@ -536,19 +484,6 @@
       "answers": [
         {
           "status": 200,
-          "headers": [
-            "Content-Type: application/json",
-            "Vary",
-            "X-Request-Id"
-          ]
-        },
-        {
-          "status": 403,
-          "responseKeys": [
-            "code",
-            "errorCode",
-            "message"
-          ],
           "headers": [
             "Content-Type: application/json",
             "Vary",
@@ -623,19 +558,6 @@
       "answers": [
         {
           "status": 200,
-          "headers": [
-            "Content-Type: application/json",
-            "Vary",
-            "X-Request-Id"
-          ]
-        },
-        {
-          "status": 403,
-          "responseKeys": [
-            "code",
-            "errorCode",
-            "message"
-          ],
           "headers": [
             "Content-Type: application/json",
             "Vary",

@@ -83,8 +83,8 @@ func (s *Updates) buildJournalCheckpoint(
 	// ran the update. A replayer without the method keeps the version that it
 	// was built with, the same as a start that stored no version.
 	replayer := s.replayer
-	if versioned, ok := s.replayer.(CLIVersionedReplayer); ok {
-		replayer = versioned.WithCLIVersion(manifestCLIVersion(u.CLIVersion)).Replayer
+	if versioned, ok := s.replayer.(cliVersionedReplayer); ok {
+		replayer = versioned.WithCLIVersion(manifestCLIVersion(u.CLIVersion)).JournalReplayer
 	}
 
 	if err := replayer.Replay(buildCtx, open, batches, &out); err != nil {
