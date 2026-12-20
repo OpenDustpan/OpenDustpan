@@ -695,6 +695,9 @@ func (s *Service) render(
 			continue
 		}
 
+		// The map is exact only for unique IDs. jobproxy.Join below refuses an
+		// ID that two scopes use, so no answer is built from a map in which a
+		// later scope took the ID of an earlier one.
 		for i := range set.Rules {
 			scopes[set.Rules[i].ID] = sc.label
 		}

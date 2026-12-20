@@ -41,8 +41,8 @@ inside out:
 4. `principal.RefuseNamespaceServiceSubjects`.
 
 The authorizer chain: the configured authorizer, `identity.SelfAllowed`,
-`identity.NamespaceServiceRule`, then the IP allowlist gate when the feature
-is on.
+`identity.NamespaceServiceRule` (it denies every action of a reserved subject),
+then the IP allowlist gate when the feature is on.
 
 `TestNewServerAuthenticatorChain` checks this order through a real request.
 When you change the chain, change the test in the same commit.

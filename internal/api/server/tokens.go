@@ -116,6 +116,9 @@ type tokenResponse struct {
 	// imminent (3 days or less), at the time of the answer (ADR 53,
 	// decision 11).
 	ExpiryWarning string `json:"expiryWarning"`
+	// IPAllowlist is the own IP allowlist of the token, as CIDR text, and
+	// [] when the token has none.
+	IPAllowlist []string `json:"ipAllowlist"`
 }
 
 // newTokenResponse is the answer of a create: the token and its secret,
@@ -241,6 +244,7 @@ func tokenOf(t accesstoken.Token, now time.Time) tokenResponse {
 		ReplacedBy:    t.ReplacedBy,
 		CreatedBy:     t.CreatedBy,
 		ExpiryWarning: string(t.ExpiryWarningAt(now)),
+		IPAllowlist:   t.IPAllowlist().Strings(),
 	}
 }
 
@@ -351,7 +355,7 @@ func (h *Handler) tokenRoutes() []Route {
 				opaqueTokenState(revokeToken(accesstoken.ScopePersonal)),
 			),
 		},
-	}, h.serviceTokenRoutes()...)
+	}, append(h.serviceTokenRoutes(), h.tokenListRoutes()...)...)
 }
 
 // serviceTokenRoutes returns the rows of the tokens of service principals.
@@ -1087,7 +1091,7 @@ func classifyTokenRequest(err error) (failure, bool) {
 		return failCoded(http.StatusTooManyRequests, "too many failed sign-ins from this address: try again later",
 			errcode.AuthRateLimited), true
 	case errors.Is(err, errTokenBody), errors.Is(err, errRotateBody), errors.Is(err, errPolicyBody),
-		errors.Is(err, errBreakGlassGone), errors.Is(err, errPrincipalTokenBody):
+		errors.Is(err, errBreakGlassGone), errors.Is(err, errPrincipalTokenBody), errors.Is(err, errTokenListBody):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestBodyInvalid), true
 	case errors.Is(err, errTokenQuery), errors.Is(err, errOwnTokenQuery), errors.Is(err, errOwnTokenStatus):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestInvalidQuery), true
