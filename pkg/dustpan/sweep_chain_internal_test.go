@@ -27,6 +27,7 @@ func sweepChainServer(
 
 	return &Server{
 		notifyDispatcher:     nil,
+		profilePurger:        noProfilePurger(),
 		lockWatch:            nil,
 		tokenWarnings:        nil,
 		sessionKeys:          nil,

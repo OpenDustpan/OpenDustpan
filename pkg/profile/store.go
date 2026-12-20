@@ -75,9 +75,11 @@ type Lifecycle interface {
 	// Limit below 1. An unknown namespace reads as an empty page.
 	ListDeleted(ctx context.Context, q DeletedFilter) (DeletedPage, error)
 	// Expired reads at most limit deleted profiles of every namespace whose
-	// recovery window ended at or before now, the oldest end first.
-	// ErrInvalid for a limit below 1 or above MaxPurgePage.
-	Expired(ctx context.Context, now time.Time, limit int) ([]Deleted, error)
+	// recovery window ended at or before now, the oldest end first, then by
+	// the name of the namespace and the ID, in byte order. A non-nil after
+	// reads the profiles after that position only. ErrInvalid for a limit
+	// below 1 or above MaxPurgePage.
+	Expired(ctx context.Context, now time.Time, after *ExpiredCursor, limit int) ([]Deleted, error)
 	// Purge is the final delete of the deleted profile at.ID whose recovery
 	// window ended at or before dueBy. In one transaction it deletes the
 	// revisions, the retractions, the tags, the labels, every read of the profile and every read of

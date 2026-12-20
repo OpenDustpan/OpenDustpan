@@ -651,6 +651,10 @@ const (
 	// ActionProfileManage allows deleting a profile. Its object is the
 	// namespace that holds the profile.
 	ActionProfileManage Action = "profile:manage"
+	// ActionProfilePurge allows the final delete of a deleted profile whose
+	// recovery window ended. Only the housekeeping role of the purge of
+	// profiles holds it. Its object is the namespace that holds the profile.
+	ActionProfilePurge Action = "profile:purge"
 
 	// ActionNamespaceManageNotifications allows creating, changing, deleting
 	// and testing the notification sinks of a namespace. Its object is the
@@ -775,7 +779,7 @@ func Actions() []Action {
 		ActionNamespaceManageSweeps, ActionNamespaceStartSweep, ActionServerLinkNamespaces,
 		ActionUnitSetContext, ActionCollectionSetContext, ActionNamespaceSetContext,
 		ActionBlueprintRead, ActionBlueprintSetContext, ActionUnitRedact,
-		ActionProfileRead, ActionProfileWrite, ActionProfileOpen, ActionProfileManage,
+		ActionProfileRead, ActionProfileWrite, ActionProfileOpen, ActionProfileManage, ActionProfilePurge,
 		ActionNamespaceManageNotifications, ActionViewCreate, ActionViewRead, ActionViewDelete,
 		ActionNamespaceReadGitHostConnections, ActionNamespaceManageGitHostConnections,
 		ActionNamespaceUseGitHostConnection, ActionServerReadGitHost, ActionServerManageGitHost,

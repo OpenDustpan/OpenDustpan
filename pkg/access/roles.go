@@ -82,6 +82,9 @@ const (
 	RoleHousekeepingJobReconcile = "housekeeping-job-reconcile"
 	// RoleHousekeepingNameLockPrune prunes expired name locks.
 	RoleHousekeepingNameLockPrune = "housekeeping-name-lock-prune"
+	// RoleHousekeepingProfilePurge purges the deleted profiles of a
+	// namespace whose recovery window ended.
+	RoleHousekeepingProfilePurge = "housekeeping-profile-purge"
 	// RoleHousekeepingSavedViewCleanup deletes expired saved views.
 	RoleHousekeepingSavedViewCleanup = "housekeeping-saved-view-cleanup"
 	// RoleHousekeepingTempAdminExpiry expires temporary administrators.
@@ -180,6 +183,10 @@ var builtInDescriptions = []struct {
 	{
 		RoleHousekeepingNameLockPrune,
 		"Prunes expired name locks.",
+	},
+	{
+		RoleHousekeepingProfilePurge,
+		"Purges deleted profiles after their recovery window.",
 	},
 	{
 		RoleHousekeepingSavedViewCleanup,
@@ -289,6 +296,7 @@ func housekeepingOnlyActions() []identity.Action {
 		identity.ActionServerSweepAgentReveals,
 		identity.ActionJobReconcile,
 		identity.ActionNamespaceManageAgentRuns,
+		identity.ActionProfilePurge,
 	}
 }
 
@@ -425,6 +433,7 @@ func housekeepingRoleActions() []housekeepingRole {
 		{id: RoleHousekeepingIssuerRotation, actions: []identity.Action{identity.ActionNamespaceManageIssuer}},
 		{id: RoleHousekeepingJobReconcile, actions: []identity.Action{identity.ActionJobReconcile}},
 		{id: RoleHousekeepingNameLockPrune, actions: []identity.Action{identity.ActionServerPruneNameLocks}},
+		{id: RoleHousekeepingProfilePurge, actions: []identity.Action{identity.ActionProfilePurge}},
 		{id: RoleHousekeepingSavedViewCleanup, actions: []identity.Action{identity.ActionViewDelete}},
 		{
 			id:      RoleHousekeepingTempAdminExpiry,
