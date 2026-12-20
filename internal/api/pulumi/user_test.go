@@ -234,6 +234,7 @@ func newUserHandlerWithOptions(
 
 	handler, err := pulumi.NewHandler(pulumi.Config{
 		Placer:                  newFake().placer(),
+		Registry:                nil,
 		StateGuard:              stategate.Off("the test keeps no gates"),
 		SessionPolicy:           nil,
 		DisablePulumiJournaling: false,

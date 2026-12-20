@@ -221,6 +221,15 @@ No flag takes these values, because flags show in process lists.
 | `DUSTPAN_LOG_OTLP_HEADERS` | Extra headers of each request of an `otlp:` log sink, in the same form. Optional. |
 | `DUSTPAN_LOG_OTLP_HEADERS_FILE` | A file that holds those headers. Only its owner can read it. When you set both, `DUSTPAN_LOG_OTLP_HEADERS` wins. |
 
+The server reads the files of `DUSTPAN_OIDC_CLIENT_SECRET_FILE`,
+`DUSTPAN_LDAP_BIND_PASSWORD_FILE`, `DUSTPAN_AUDIT_WEBHOOK_SECRET_FILE`,
+`DUSTPAN_LOG_WEBHOOK_SECRET_FILE`, `DUSTPAN_AUDIT_OTLP_HEADERS_FILE` and
+`DUSTPAN_LOG_OTLP_HEADERS_FILE` with these rules. The file must be a regular
+file of 64 KiB or less. A named pipe or a directory stops the start. A link in
+the name of the file must point to a file in the same directory, for example
+the links of a Kubernetes secret volume. A link to a file in another directory
+stops the start.
+
 After the start reads its settings, `serve` clears these variables from its own
 environment, so that a child process does not inherit them: each variable in the
 table above, each other sensitive setting, and the variables that a library

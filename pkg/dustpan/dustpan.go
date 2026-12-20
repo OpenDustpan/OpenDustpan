@@ -60,14 +60,17 @@ import (
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/internal/changeordersvc"
 	"opendustpan.org/opendustpan/internal/claimdenial"
 	"opendustpan.org/opendustpan/internal/clientip"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/devsignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
 	"opendustpan.org/opendustpan/internal/issuersvc"
 	"opendustpan.org/opendustpan/internal/jobunits"
+	"opendustpan.org/opendustpan/internal/lockwatchsvc"
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/internal/pulumijournal"
@@ -85,6 +88,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/blob"
 	blobcache "opendustpan.org/opendustpan/pkg/blob/cache"
+	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/drift"
 	"opendustpan.org/opendustpan/pkg/forgelink"
@@ -233,6 +237,7 @@ type settings struct {
 	triggerLimits        trigger.LimitReader
 	unitSettingsStore    unitsettings.Store
 	driftStore           drift.Store
+	changeOrderStore     changeorder.Store
 	savedViewStore       savedview.Store
 	settingsConfig       settingsConfig
 	gitHost              gitHostSettings
@@ -303,6 +308,10 @@ type settings struct {
 	// audit and Pulumi APIs. newAdapters sets it before it builds them; nil
 	// means no console sign-in.
 	sessionCookies *sessionauth.Checker
+	// consoleSignIn is the condition that decides whether the server has a
+	// console sign-in. newAdapters sets it with sessionCookies. Empty before
+	// that, which is off.
+	consoleSignIn consolesignin.Condition
 	// instanceID names this server process in the sink leases of its audit
 	// shipper. See WithInstanceID.
 	instanceID string
@@ -736,7 +745,10 @@ type Server struct {
 	// recordPruneEvery is the period of that schedule.
 	recordPruneEvery time.Duration
 	// issuer is the OIDC issuer, or nil. The schedule issuer.rotate calls it.
-	issuer          *issuersvc.Service
+	issuer *issuersvc.Service
+	// lockWatch finds the locks that are held for too long, or is nil. The
+	// schedule lock-held-too-long calls it.
+	lockWatch       *lockwatchsvc.Service
 	inactivityEvery time.Duration
 	deletedEvery    time.Duration
 	// components are the components this process runs. watch reads the
@@ -792,6 +804,9 @@ type services struct {
 	// grantExpiry ends the grants whose expiry passed, or is nil when the store
 	// does not end grants. assemble sets it.
 	grantExpiry *grantExpirySweeper
+	// changeOrders is the change order service, or nil when the server has
+	// no change order store. prepareBackground sets it.
+	changeOrders *changeordersvc.Service
 	// access keeps the roles and grants, or is nil when the store keeps
 	// none. NewServer sets it after newServices. The installation API and
 	// the token service share it.
@@ -841,6 +856,7 @@ func defaultSettings() *settings {
 		triggerLimits:           nil,
 		unitSettingsStore:       nil,
 		driftStore:              nil,
+		changeOrderStore:        nil,
 		savedViewStore:          nil,
 		gitHost: gitHostSettings{
 			store:       nil,
@@ -872,6 +888,7 @@ func defaultSettings() *settings {
 		claimTiming:                 claimTiming{lease: 0, every: 0},
 		signInHTTPClient:            nil,
 		sessionCookies:              nil,
+		consoleSignIn:               "",
 		version:                     "",
 		maxCheckpointBytes:          0,
 		maxSecretBatchBytes:         0,
@@ -1294,7 +1311,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		components: cfg.components, nameLocks: nameLocksOf(cfg), closeBuiltin: nil,
 		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery,
 		watch: cfg.watch, auditChainEvery: cfg.auditChainInterval, stateWrite: newStateWriteStart(cfg, svc),
-		notifyDispatcher: workers.notifier, tokenWarnings: workers.warnings,
+		notifyDispatcher: workers.notifier, lockWatch: lockWatchOf(cfg), tokenWarnings: workers.warnings,
 	}
 
 	cfg.watch.attach(srv, observed.Registry())
@@ -1390,6 +1407,13 @@ func prepareBackground(cfg *settings, svc *services) (*metrics.ServerMetrics, *a
 		return nil, nil, err
 	}
 
+	changeOrders, err := newChangeOrderService(cfg, *svc)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	svc.changeOrders = changeOrders.service
+
 	shipper, err := newAuditShipper(cfg, observed)
 	if err != nil {
 		return nil, nil, err
@@ -1466,12 +1490,12 @@ func newAdapters(
 		return adapters{}, err
 	}
 
-	api, err := newPulumiHandler(svc, cfg, observed, pulumiDeps{base: base, gate: gate, policies: console.policies})
+	api, err := newPulumiHandler(svc, cfg, observed, pulumiDeps{base: base, gate: gate, console: console})
 	if err != nil {
 		return adapters{}, err
 	}
 
-	neutral, err := newNeutralHandlers(svc, cfg, observed, console.policies)
+	neutral, err := newNeutralHandlers(svc, cfg, observed, console)
 	if err != nil {
 		return adapters{}, err
 	}
@@ -1546,6 +1570,8 @@ type neutralHandlers struct {
 	unitSettings http.Handler
 	// drift is nil when no drift store is set.
 	drift http.Handler
+	// changeOrders is nil when no change order store is set.
+	changeOrders http.Handler
 	// registry is nil when no registry store is set.
 	registry http.Handler
 	// sourceFilter is nil when no store of the source filter is set.
@@ -1561,7 +1587,7 @@ type neutralHandlers struct {
 // newNeutralHandlers builds the tool-neutral inventory API, audit API and
 // context API.
 func newNeutralHandlers(
-	svc services, cfg *settings, observed *metrics.ServerMetrics, policies *session.Policies,
+	svc services, cfg *settings, observed *metrics.ServerMetrics, console consoleParts,
 ) (neutralHandlers, error) {
 	onFailure := func() { observed.IncAuditAppendFailure() }
 
@@ -1585,7 +1611,7 @@ func newNeutralHandlers(
 		return neutralHandlers{}, err
 	}
 
-	profileAPI, err := newProfileAPIs(svc, cfg, onFailure, policies)
+	profileAPI, err := newProfileAPIs(svc, cfg, onFailure, console.policies)
 	if err != nil {
 		return neutralHandlers{}, err
 	}
@@ -1595,7 +1621,7 @@ func newNeutralHandlers(
 		return neutralHandlers{}, err
 	}
 
-	registries, err := newRegistryHandler(svc, cfg, onFailure)
+	registries, err := newRegistryHandler(svc, cfg, console.ring, onFailure)
 	if err != nil {
 		return neutralHandlers{}, err
 	}
@@ -1605,7 +1631,7 @@ func newNeutralHandlers(
 		return neutralHandlers{}, err
 	}
 
-	settingAPIs, err := newNamespaceSettingHandlers(svc, cfg, onFailure, policies)
+	settingAPIs, err := newNamespaceSettingHandlers(svc, cfg, onFailure, console.policies)
 	if err != nil {
 		return neutralHandlers{}, err
 	}
@@ -1623,8 +1649,8 @@ func newNeutralHandlers(
 		jobs:            jobAPIs.jobs,
 		triggers:        late.triggers,
 		unitSettings:    late.unitSettings,
-		drift:           jobAPIs.drift,
 		registry:        registries,
+		drift:           jobAPIs.drift, changeOrders: jobAPIs.changeOrders,
 
 		sourceFilter: settingAPIs.sourceFilter,
 		trustRules:   settingAPIs.trustRules,
@@ -1785,21 +1811,26 @@ func newNamespaceSettingHandlers(
 	return out, nil
 }
 
-// jobAPIs holds the jobs API and the drift API, which share one job service.
+// jobAPIs holds the jobs API and the drift API, which share one job service,
+// and the change order API, whose change orders hold the units of jobs.
 type jobAPIs struct {
-	jobs  http.Handler
-	drift http.Handler
+	jobs         http.Handler
+	drift        http.Handler
+	changeOrders http.Handler
 }
 
-// newJobAndDriftHandlers builds the jobs API and the drift API. One job service
-// starts the jobs of the jobs API and the drift checks.
+// newJobAndDriftHandlers builds the jobs API, the drift API and the change
+// order API. One job service starts the jobs of the jobs API and the drift
+// checks.
 func newJobAndDriftHandlers(svc services, cfg *settings, onFailure func()) (jobAPIs, error) {
 	var starter job.Starter
+
+	none := jobAPIs{jobs: nil, drift: nil, changeOrders: nil}
 
 	if cfg.jobStore != nil {
 		service, err := newJobService(svc, cfg)
 		if err != nil {
-			return jobAPIs{jobs: nil, drift: nil}, err
+			return none, err
 		}
 
 		starter = service
@@ -1807,15 +1838,20 @@ func newJobAndDriftHandlers(svc services, cfg *settings, onFailure func()) (jobA
 
 	jobs, err := newJobsHandler(svc, cfg, onFailure, starter)
 	if err != nil {
-		return jobAPIs{jobs: nil, drift: nil}, err
+		return none, err
 	}
 
 	drifts, err := newDriftHandler(svc, cfg, onFailure, starter)
 	if err != nil {
-		return jobAPIs{jobs: nil, drift: nil}, err
+		return none, err
 	}
 
-	return jobAPIs{jobs: jobs, drift: drifts}, nil
+	changeOrders, err := newChangeOrderHandler(svc, cfg, onFailure)
+	if err != nil {
+		return none, err
+	}
+
+	return jobAPIs{jobs: jobs, drift: drifts, changeOrders: changeOrders.handler}, nil
 }
 
 // newReadiness builds the readiness probe: it pings the store and the blob
@@ -2398,8 +2434,8 @@ func newServices(cfg *settings, tokens *accesstoken.Service, authz identity.Auth
 		updates:     updates,
 		secrets:     secrets,
 		workspaces:  workspaces,
-		jobReads:    nil,
-		tokens:      nil, tempAdmins: nil, deleted: nil, claimSweeper: nil, access: nil, collections: nil,
+		jobReads:    nil, changeOrders: nil,
+		tokens: nil, tempAdmins: nil, deleted: nil, claimSweeper: nil, access: nil, collections: nil,
 		grantExpiry: nil, placements: nil, gates: nil, stateWrite: stateWriteGates{svc: nil, guard: nil}, issuer: nil,
 	}, nil
 }
@@ -3100,9 +3136,13 @@ func isLoopbackListenAddr(addr string) bool {
 // domain services: the base URL resolver, the body gate and the session
 // policy service. The policy service is nil for a store with no sessions.
 type pulumiDeps struct {
-	base     baseurl.Resolver
-	gate     *bodygate.Gate
-	policies *session.Policies
+	base baseurl.Resolver
+	gate *bodygate.Gate
+	// console holds the session policy service, nil for a store with no
+	// sessions, and the session key ring, nil for a store with no session
+	// keys. The registry lookup signs the plugin download URLs with a purpose
+	// key of the ring.
+	console consoleParts
 }
 
 // newPulumiHandler builds the Pulumi CLI API from the domain services.
@@ -3112,7 +3152,7 @@ type pulumiDeps struct {
 func newPulumiHandler(
 	svc services, cfg *settings, observed *metrics.ServerMetrics, deps pulumiDeps,
 ) (http.Handler, error) {
-	base, gate, policies := deps.base, deps.gate, deps.policies
+	base, gate, policies := deps.base, deps.gate, deps.console.policies
 
 	entries, err := auditStoreOf(cfg)
 	if err != nil {
@@ -3123,6 +3163,17 @@ func newPulumiHandler(
 	var sessionPolicy pulumi.SessionPolicy
 	if policies != nil {
 		sessionPolicy = policies
+	}
+
+	regSvc, err := newRegistryService(cfg, deps.console.ring, func() { observed.IncAuditAppendFailure() })
+	if err != nil {
+		return nil, err
+	}
+
+	// A nil *service.Service must not become a non-nil interface.
+	var lookup pulumi.RegistryLookup
+	if regSvc != nil {
+		lookup = regSvc
 	}
 
 	handler, err := pulumi.NewHandler(pulumi.Config{
@@ -3152,6 +3203,7 @@ func newPulumiHandler(
 		DisablePulumiJournaling: cfg.disablePulumiJournaling,
 		StateGuard:              svc.stateWrite.guard,
 		Placer:                  newStackPlacer(svc),
+		Registry:                lookup,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("api: %w", err)
@@ -3488,8 +3540,9 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 		cursors: cfg.secretWrapper, fresh: freshPolicyOf(cfg),
 		backups: deps.backups, restores: restores, checks: checks, maintenance: deps.maint,
 		observed: deps.observed, chain: deps.chain, policies: deps.policies, signIn: deps.signIn,
-		sessionKeys: deps.sessionKeys,
-		principals:  principals, gates: svc.gates, proxyRules: svc.proxyRules, forgeService: svc.gitHost.service,
+		consoleSignIn: cfg.consoleSignIn,
+		sessionKeys:   deps.sessionKeys,
+		principals:    principals, gates: svc.gates, proxyRules: svc.proxyRules, forgeService: svc.gitHost.service,
 		agent:       svc.agent,
 		idempotency: svc.gitHost.idem, extras: svc.extras,
 		shipper: cfg.auditShipper, workers: cfg.watch, instances: cfg.instanceStore,
@@ -4500,7 +4553,7 @@ func mountAPI(mux *rootMux, a adapters, cfg *settings) error {
 	// rest of the prefix. The tool adapters are refused in maintenance mode.
 	for _, h := range []http.Handler{
 		a.inventory, a.context, a.decisionRecords, a.profiles, a.issuer, a.sinks, a.registry, a.jobs, a.triggers,
-		a.unitSettings, a.drift, a.sourceFilter, a.trustRules, a.selfService, a.state,
+		a.unitSettings, a.drift, a.changeOrders, a.sourceFilter, a.trustRules, a.selfService, a.state,
 	} {
 		mountV1(mux, h, wrapV1)
 	}

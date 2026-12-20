@@ -101,7 +101,7 @@ type downGateStore struct {
 }
 
 func (downGateStore) PutAccessLimit(
-	context.Context, gate.AccessLimit, int64, audit.Entry,
+	context.Context, gate.AccessLimit, int64, identity.Principal, audit.Entry,
 ) (gate.AccessLimit, error) {
 	return gate.AccessLimit{}, errGateStoreDown
 }

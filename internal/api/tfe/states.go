@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -493,16 +494,18 @@ func (h *Handler) restoreStateVersion(
 		return
 	}
 
-	expect, ok := h.guardRestore(w, r, p, obj, src)
+	expect, record, ok := h.guardRestore(w, r, p, obj, src)
 	if !ok {
 		return
 	}
 
+	want := workspace.ExpectedRestore{Current: expect, Entry: restoreEntry(r, p, obj, record)}
+
 	// The stored token of the caller lets the domain check the binding of
 	// the lock again.
-	restored, err := h.restoreVersion(lockCallerContext(ctx, p), src.Workspace, from, p.Subject, expect)
+	restored, err := h.restoreVersion(lockCallerContext(ctx, p), src.Workspace, from, p.Subject, want)
 	if err != nil {
-		h.recordChangedRestore(r, p, obj, expect, err)
+		h.recordChangedRestore(r, p, obj, want.Current, err)
 		h.recordLockBindingRefusal(r, p, obj, err)
 
 		if errors.Is(err, workspace.ErrLockedByOther) {
@@ -925,27 +928,51 @@ func (h *Handler) rollbackState(
 	}, nil
 }
 
-// restoreVersion restores the version from. An empty expect restores with no
-// check of the current version (the gates are off). A set expect restores only
+// restoreVersion restores the version from, with the template want.Entry of
+// the audit entry of the restore. An empty want.Current restores with no check
+// of the current version (the gates are off). A set want.Current restores only
 // if that version is still the current one.
 func (h *Handler) restoreVersion(
-	ctx context.Context, id workspace.ID, from workspace.StateVersionID, holder string, expect workspace.StateVersionID,
+	ctx context.Context, id workspace.ID, from workspace.StateVersionID, holder string,
+	want workspace.ExpectedRestore,
 ) (workspace.StateVersion, error) {
-	if expect == "" {
-		return h.workspaces.Restore(ctx, id, from, holder)
+	if want.Current == "" {
+		return h.workspaces.Restore(ctx, id, from, holder, want.Entry)
 	}
 
-	return h.workspaces.RestoreExpecting(ctx, id, from, holder, expect)
+	return h.workspaces.RestoreExpecting(ctx, id, from, holder, want)
 }
+
+// restoreEntry returns the template of the audit entry of a restore of the
+// unit obj by the principal p: an entry of the kind change for unit:write,
+// with the facts of the request r. When the state.write gates wrote the
+// decision record that allowed the restore, the change gate-decision names
+// it. The workspace service adds the time, the unit ID, the new version and
+// the versions of the restore.
+func restoreEntry(r *http.Request, p identity.Principal, obj identity.Object, record gate.RecordID) audit.Entry {
+	e := changeEntry(r, p, obj, identity.ActionUnitWrite)
+	if record != "" {
+		e.Changes = []audit.Change{
+			{Key: gateDecisionChange, Old: nil, New: string(record), Layer: "", TakesEffect: ""},
+		}
+	}
+
+	return e
+}
+
+// gateDecisionChange is the key of the change that names the decision record
+// of the state.write gates in the audit entry of a restore.
+const gateDecisionChange = "gate-decision"
 
 // guardRestore asks the state guard about the restore of the version from. It
 // returns the current version that the facts came from, which the restore must
-// still find, and true when the restore may go on. With the gates off no gate
-// reads a fact, so the server reads no state and the expected version is empty.
+// still find, the ID of the decision record of the gates, and true when the
+// restore may go on. With the gates off no gate reads a fact, so the server
+// reads no state, the expected version is empty and so is the record ID.
 func (h *Handler) guardRestore(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 	src workspace.StateVersion,
-) (workspace.StateVersionID, bool) {
+) (workspace.StateVersionID, gate.RecordID, bool) {
 	check := newStateCheck(identity.ActionUnitWrite, gate.OperationRollback)
 	expect := workspace.StateVersionID("")
 
@@ -956,7 +983,9 @@ func (h *Handler) guardRestore(
 		}
 	}
 
-	return expect, h.guardStateWrite(w, r, p, obj, check)
+	record, ok := h.admitStateWrite(w, r, p, obj, check)
+
+	return expect, record, ok
 }
 
 // recordChangedRestore writes the denied audit entry of a restore that found
