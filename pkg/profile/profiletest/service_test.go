@@ -546,3 +546,29 @@ func TestDeleteAndRevisions(t *testing.T) {
 		t.Errorf("Get after delete: error = %v, want ErrNotFound", err)
 	}
 }
+
+// TestMayOpenChecksTheProfileObject shows that MayOpen answers for the
+// object of the profile: true with profile:open on that profile, false with
+// profile:open on another profile only.
+func TestMayOpenChecksTheProfileObject(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "app", importDoc())
+	createOpenProfile(t, fx, "other", importDoc())
+
+	obj, err := profile.ObjectOf(fx.ns, mustID(t, fx, "app"))
+	if err != nil {
+		t.Fatalf("ObjectOf: %v", err)
+	}
+
+	fx.grants["opener "+obj.String()] = []identity.Action{read, open}
+
+	for name, want := range map[string]bool{"app": true, "other": false} {
+		got, err := fx.svc.MayOpen(t.Context(), openActor("opener"),
+			profile.Target{Namespace: fx.ns, Ref: profile.RefByName(profile.Name(name))})
+		if err != nil || got != want {
+			t.Errorf("MayOpen(%s) = %v, %v, want %v", name, got, err, want)
+		}
+	}
+}

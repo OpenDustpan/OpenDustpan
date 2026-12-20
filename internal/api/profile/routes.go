@@ -106,7 +106,7 @@ func (h *Handler) buildRoutes() []Route {
 		h.onProfile(h.keyedRoute(http.MethodPost, retractPath, manage, h.retract, func(identity.Object) answerFunc {
 			return retractedAnswer()
 		})),
-		h.readRoute(diffPath, read, h.diff),
+		h.onProfile(h.readRoute(diffPath, read, h.diff)),
 		h.onProfile(h.keyedSecretRoute(
 			http.MethodPost,
 			openPath,

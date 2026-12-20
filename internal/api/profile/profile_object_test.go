@@ -435,3 +435,57 @@ func TestRollbackAndRetractCheckTheProfileObject(t *testing.T) {
 		})
 	}
 }
+
+// TestDiffChecksTheProfileObject proves that the diff route checks
+// profile:read on profile/<namespace>/<prf-ID>, at the route and again in
+// the service, which reads each side. In the mode "service only", the route
+// check lets each request through, so the service alone refuses a profile
+// with no grant.
+func TestDiffChecksTheProfileObject(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"route and service", "service only"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
+			allowed := ""
+
+			parts := newFixtureParts(t)
+			parts.authz = allOnOneProfileAuthz{allowed: &allowed}
+			parts.denied = map[identity.Action]bool{}
+
+			f := buildFixtureOn(t, parts, noMiddleware,
+				func(cfg *apiprofile.Config, _ *sqlite.Store, _ *namespace.Service) {
+					if mode == "service only" {
+						cfg.Authorizer = allowEachAction{}
+					}
+				})
+
+			app := appWithThree(t, f, "payments/aws")
+			appWithThreeNamed(t, f, "dev")
+
+			aws, err := f.store.Profiles().Get(t.Context(), "acme", profile.RefByName("payments/aws"))
+			if err != nil {
+				t.Fatalf("get payments/aws: %v", err)
+			}
+
+			allowed = "profile/acme/" + string(aws.ID)
+
+			wantCode(t, "diff the profile", f.do(t, get("oneprofile", app.path+"/diff?from=1&to=2")), http.StatusOK)
+			wantCode(t, "diff another profile", f.do(t, get("oneprofile", base+"/dev/diff?from=1&to=2")),
+				http.StatusForbidden)
+			wantCode(t, "diff the profile with another profile", f.do(t, get("oneprofile",
+				app.path+"/diff?from=1&toProfile=dev&to=1")), http.StatusForbidden)
+		})
+	}
+}
+
+// appWithThreeNamed makes the profile name with two revisions, as admin.
+func appWithThreeNamed(t *testing.T, f fixture, name string) {
+	t.Helper()
+
+	p := f.create(t, name, minimalDoc)
+	got := f.do(t, send("admin", http.MethodPost, base+"/"+url.PathEscape(name)+"/revisions",
+		jsonString(t, map[string]string{"document": plainDoc})).withHeader("If-Match", p.ETag))
+	wantCode(t, "save revision 2 of "+name, got, http.StatusCreated)
+}
