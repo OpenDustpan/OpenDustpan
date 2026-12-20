@@ -3,6 +3,7 @@ package profiletest
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,7 @@ func lifecycleCases() []struct {
 		{"a stale fence refuses restore, purge and settings", testLifecycleFenced},
 		{"deleted profiles list by name and page", testListDeleted},
 		{"expired profiles list across namespaces, the oldest end first", testExpired},
+		{"expired profiles with the same end page by namespace, then by ID", testExpiredTies},
 		{"a purge before the end of the window changes nothing", testPurgeEarly},
 		{"a purge leaves no revision, no read and no data key", testPurgeLeavesNothing},
 		{"settings on a stale or unknown profile are refused", testSettingsRefused},
@@ -482,7 +484,7 @@ func testExpired(t *testing.T, s Store) {
 	deleteUntil(t, s, beta, early, epoch().Add(time.Hour))
 	deleteUntil(t, s, acme, kept, epoch().Add(longAfter))
 
-	got, err := s.Profiles.Expired(t.Context(), epoch().Add(2*time.Hour), bigPage)
+	got, err := s.Profiles.Expired(t.Context(), epoch().Add(2*time.Hour), nil, bigPage)
 	if err != nil {
 		t.Fatalf("Expired: %v", err)
 	}
@@ -492,13 +494,10 @@ func testExpired(t *testing.T, s Store) {
 		t.Fatalf("Expired = %+v, want early of beta, then late of acme", got)
 	}
 
-	first, err := s.Profiles.Expired(t.Context(), epoch().Add(2*time.Hour), 1)
-	if err != nil || len(first) != 1 || first[0].ID != early.ID {
-		t.Errorf("Expired with limit 1 = %+v, %v, want early", first, err)
-	}
+	wantExpiredPages(t, s, early.ID, late.ID)
 
 	for _, limit := range []int{0, profile.MaxPurgePage + 1} {
-		_, err = s.Profiles.Expired(t.Context(), epoch(), limit)
+		_, err = s.Profiles.Expired(t.Context(), epoch(), nil, limit)
 		wantErr(t, "Expired with a limit out of range", err, profile.ErrInvalid)
 	}
 }
@@ -688,4 +687,74 @@ func retractFirst(t *testing.T, s Store, ns namespace.Namespace, p profile.Profi
 	}
 
 	return p
+}
+
+// wantExpiredPages reads the expired profiles at two hours after the epoch,
+// one at a time: first, then second after it, then none.
+func wantExpiredPages(t *testing.T, s Store, first, second profile.ID) {
+	t.Helper()
+
+	now := epoch().Add(2 * time.Hour)
+
+	page, err := s.Profiles.Expired(t.Context(), now, nil, 1)
+	if err != nil || len(page) != 1 || page[0].ID != first {
+		t.Fatalf("Expired with limit 1 = %+v, %v, want %s", page, err, first)
+	}
+
+	page, err = s.Profiles.Expired(t.Context(), now, profile.ExpiredCursorOf(&page[0]), 1)
+	if err != nil || len(page) != 1 || page[0].ID != second {
+		t.Fatalf("Expired after %s = %+v, %v, want %s", first, page, err, second)
+	}
+
+	page, err = s.Profiles.Expired(t.Context(), now, profile.ExpiredCursorOf(&page[0]), 1)
+	if err != nil || len(page) != 0 {
+		t.Errorf("Expired after %s = %+v, %v, want no profile", second, page, err)
+	}
+}
+
+// testExpiredTies deletes two profiles of acme and one of beta with the same
+// end of the window, and reads them one at a time: the cursor breaks the tie
+// by the name of the namespace, then by the ID, and skips no profile.
+func testExpiredTies(t *testing.T, s Store) {
+	t.Helper()
+
+	acme := newNamespace(t, s, "acme")
+	beta := newNamespace(t, s, "beta")
+	end := epoch().Add(time.Hour)
+	want := make([]profile.ID, 0, 3)
+
+	for _, name := range []string{"one", "two"} {
+		p := create(t, s, acme, name)
+		deleteUntil(t, s, acme, p, end)
+		want = append(want, p.ID)
+	}
+
+	slices.Sort(want)
+
+	b := create(t, s, beta, "three")
+	deleteUntil(t, s, beta, b, end)
+	want = append(want, b.ID)
+
+	var (
+		got   []profile.ID
+		after *profile.ExpiredCursor
+	)
+
+	for range len(want) + 1 {
+		page, err := s.Profiles.Expired(t.Context(), end, after, 1)
+		if err != nil {
+			t.Fatalf("Expired: %v", err)
+		}
+
+		if len(page) == 0 {
+			break
+		}
+
+		got = append(got, page[0].ID)
+		after = profile.ExpiredCursorOf(&page[0])
+	}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("expired profiles one at a time = %v, want %v", got, want)
+	}
 }

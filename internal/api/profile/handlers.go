@@ -1,9 +1,7 @@
 package profile
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -260,16 +258,7 @@ func profileAnswer(status int, p profile.Profile, rev *profile.Revision) (idempo
 	r := toRevision(*rev)
 	entry.LatestRevision = &r
 
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(entry); err != nil {
-		return idempotency.Answer{}, fmt.Errorf("encode profile: %w", err)
-	}
-
-	return idempotency.Answer{
-		Headers: map[string]string{headerContentType: contentTypeJSON, "ETag": p.ETag()},
-		Body:    buf.Bytes(),
-		Status:  status,
-	}, nil
+	return jsonAnswer(status, p.ETag(), entry)
 }
 
 // send writes the answer that build makes for the result of a write.

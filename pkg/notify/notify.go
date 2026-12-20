@@ -131,6 +131,11 @@ const (
 	MembershipMassRemoval Type = "membership.mass-removal"
 	// BreakGlassDisabled reports a stored break-glass disable to scope administrators.
 	BreakGlassDisabled Type = "break-glass.disabled"
+	// ProfileDeleted reports the delete of a profile, with the end of its
+	// recovery window.
+	ProfileDeleted Type = "profile.deleted"
+	// ProfileRestored reports the restore of a deleted profile.
+	ProfileRestored Type = "profile.restored"
 	// ProfileTagChanged reports a create, a move or a delete of a revision
 	// tag of a profile, with the revision before and after.
 	ProfileTagChanged Type = "profile.tag-changed"
@@ -160,6 +165,7 @@ func Types() []Type {
 		IssuerKeyNext, IssuerKeyRevoked, IssuerKeyCopyMissing,
 		SignInLocked,
 		MembershipMassRemoval,
+		ProfileDeleted, ProfileRestored,
 		ProfileTagChanged, ProfileLabelChanged, ProfileRevisionRetracted, TokenExpiryWarning,
 		SinkTest,
 	}

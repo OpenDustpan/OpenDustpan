@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 )
 
 // Removal is the content of a delete. A non-zero IfLatest names the
@@ -77,6 +78,13 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 		return fmt.Errorf("delete profile %s: %w", p.Name, err)
 	}
 
+	until := d.PurgeAfter.UTC().Format(time.RFC3339)
+	s.notifyChange(ctx, a, lifecycleNotice{
+		typ: notify.ProfileDeleted, p: p,
+		summary: "The profile " + string(p.Name) + " was deleted. A restore can bring it back until " + until + ".",
+		attrs:   map[string]string{"purge-after": until},
+	})
+
 	return nil
 }
 
@@ -122,6 +130,10 @@ func (s *Service) Restore(ctx context.Context, a *Actor, ns namespace.Name, id I
 
 		return Profile{}, fmt.Errorf("restore profile %s: %w", id, err)
 	}
+
+	s.notifyChange(ctx, a, lifecycleNotice{
+		typ: notify.ProfileRestored, p: p, summary: "The profile " + string(p.Name) + " was restored.", attrs: nil,
+	})
 
 	return p, nil
 }
