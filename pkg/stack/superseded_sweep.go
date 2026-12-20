@@ -10,7 +10,6 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
-	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
@@ -134,7 +133,10 @@ func (s *Updates) recordSweepDenied(ctx context.Context) error {
 }
 
 // SweepSuperseded deletes the checkpoint blobs that a later save of the same
-// update replaced, after the grace period of a mark. It acts as the principal
+// update replaced, after the grace period of a mark: the setting
+// SettingSupersededGraceMinutes, which it reads at each run. A grace that it
+// cannot read, or that is outside the bounds, deletes nothing and returns the
+// error. It acts as the principal
 // of CheckpointSweep and asks the authorizer for the action
 // identity.ActionServerSweepCheckpoints on the installation before it reads a
 // mark. A denied run changes nothing, writes an audit entry with the outcome
@@ -166,7 +168,12 @@ func (s *Updates) SweepSuperseded(ctx context.Context) (SupersededSweepResult, e
 		return res, fmt.Errorf("sweep superseded checkpoint blobs: %w", err)
 	}
 
-	olderThan := now.Add(-blob.UnnamedGracePeriod)
+	grace, err := s.supersededGrace(ctx)
+	if err != nil {
+		return res, fmt.Errorf("sweep superseded checkpoint blobs: %w", err)
+	}
+
+	olderThan := now.Add(-grace)
 
 	var after SupersededCursor
 

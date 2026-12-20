@@ -1,6 +1,7 @@
 package profiletest_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -299,6 +300,138 @@ func TestSaveKeptImportNeedsNoOpen(t *testing.T) {
 
 	if _, err := saveAs(t, fx, "writer", "a", "schemaVersion: 1\nimports: [b]\nvalues:\n  x: 2\n"); err != nil {
 		t.Fatalf("save that keeps the import: %v", err)
+	}
+}
+
+// TestSaveNewImportChecksTheImportedProfile shows that the profile:open
+// check of a new import is on the object of the imported profile: a grant on
+// that profile allows the import, and a grant on another profile does not.
+// The writer may open a in both cases.
+func TestSaveNewImportChecksTheImportedProfile(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		openOn string
+		want   error
+	}{
+		{name: "open on the imported profile", openOn: "b", want: nil},
+		{name: "open on another profile", openOn: "c", want: identity.ErrDenied},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fx := newOpenFixture(t)
+			chain(t, fx, "a")
+			chain(t, fx, "b")
+			chain(t, fx, "c")
+			fx.grants["writer"] = []identity.Action{read, write}
+
+			obj, err := profile.ObjectOf(fx.ns, mustID(t, fx, tc.openOn))
+			if err != nil {
+				t.Fatalf("ObjectOf: %v", err)
+			}
+
+			fx.grants["writer "+obj.String()] = []identity.Action{open}
+
+			// The new import is a routing change of a, which needs
+			// profile:open on a too.
+			self, err := profile.ObjectOf(fx.ns, mustID(t, fx, "a"))
+			if err != nil {
+				t.Fatalf("ObjectOf: %v", err)
+			}
+
+			fx.grants["writer "+self.String()] = []identity.Action{open}
+
+			_, err = saveAs(t, fx, "writer", "a", importDoc("b"))
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("save with a new import of b: got %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// brokenOpenAuthz grants like grantsFunc, and fails each profile:open check
+// with an error that is not a denial.
+type brokenOpenAuthz struct{ grants grantsFunc }
+
+var errAuthorizerDown = errors.New("authorizer down")
+
+func (b brokenOpenAuthz) Authorize(
+	ctx context.Context, p identity.Principal, act identity.Action, o identity.Object,
+) error {
+	if act == open {
+		return errAuthorizerDown
+	}
+
+	return b.grants.Authorize(ctx, p, act, o)
+}
+
+func (b brokenOpenAuthz) ListObjects(
+	ctx context.Context, p identity.Principal, act identity.Action,
+) (identity.Scope, error) {
+	return b.grants.ListObjects(ctx, p, act)
+}
+
+// TestSaveNewImportFailsClosedWhenTheCheckFails shows that an error of the
+// profile:open check of a new read refuses the save, stores no revision and
+// writes an audit entry with the outcome failure.
+func TestSaveNewImportFailsClosedWhenTheCheckFails(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	chain(t, fx, "a")
+	chain(t, fx, "b")
+
+	fx.svc = rebuildOpenService(t, fx, func(cfg *profile.Config) {
+		cfg.Authorizer = brokenOpenAuthz{grants: grantsFunc(fx.grants)}
+	})
+
+	// A new read of b in a document with no routing change of its own: the
+	// read check is the first profile:open check of the save.
+	_, err := saveAs(t, fx, "admin", "a", "schemaVersion: 1\nvalues:\n  x: '${ profiles[\"b\"].values.x }'\n")
+	if !errors.Is(err, errAuthorizerDown) {
+		t.Fatalf("save with a new read: got %v, want %v", err, errAuthorizerDown)
+	}
+
+	p, err := fx.m.Get(t.Context(), fx.ns, profile.RefByName("a"))
+	if err != nil {
+		t.Fatalf("get a: %v", err)
+	}
+
+	if p.Latest != 1 {
+		t.Errorf("latest revision of a: got %d, want 1", p.Latest)
+	}
+
+	if e := lastEntry(t, fx); e.Outcome != audit.OutcomeFailure {
+		t.Errorf("outcome of the last entry: got %q, want %q", e.Outcome, audit.OutcomeFailure)
+	}
+}
+
+// TestSaveKeptNameOfANewProfileNeedsOpen shows that the check compares the
+// IDs of the reads and not their names: a profile that is deleted and made
+// again with the same name is a new read, so a save that keeps the name needs
+// profile:open on the new profile.
+func TestSaveKeptNameOfANewProfileNeedsOpen(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	chain(t, fx, "a", "b")
+
+	target := profile.Target{Namespace: fx.ns, Ref: profile.RefByName("b")}
+	removal := profile.Removal{IfLatest: 1, Reason: ""}
+	if err := fx.svc.Delete(t.Context(), openActor("admin"), target, removal); err != nil {
+		t.Fatalf("delete b: %v", err)
+	}
+
+	createOpenProfile(t, fx, "b", "schemaVersion: 1\nvalues:\n  x: 1\n")
+	fx.grants["writer"] = []identity.Action{read, write}
+
+	_, err := saveAs(t, fx, "writer", "a", "schemaVersion: 1\nimports: [b]\nvalues:\n  x: 2\n")
+	if !errors.Is(err, identity.ErrDenied) {
+		t.Fatalf("save that keeps the name of a new profile: got %v, want %v", err, identity.ErrDenied)
 	}
 }
 

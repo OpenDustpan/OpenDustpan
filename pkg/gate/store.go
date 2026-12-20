@@ -151,6 +151,12 @@ type Settings interface {
 	// HoldsApprovalDefault. The service asks for a fresh authentication
 	// before it calls DeleteApprovalDefault.
 	DeleteApprovalDefault(ctx context.Context, scope Scope, prev int64, fence namespace.Fence, e audit.Entry) error
+	// ListApprovalDefaultsEveryScope returns the approval default of each
+	// scope of the installation that sets one. The order of the scopes is
+	// not defined. It returns the default of a deleted unit too, because a
+	// restore brings it back. The group guard reads it to find the
+	// defaults that name a group.
+	ListApprovalDefaultsEveryScope(ctx context.Context) ([]ApprovalDefault, error)
 	// CarryOver returns the signature carry-over setting of scope. With
 	// none stored, it returns CarryOverOff with version 0.
 	CarryOver(ctx context.Context, scope Scope) (CarryOverSetting, error)

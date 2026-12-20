@@ -822,8 +822,21 @@ func decodeChange(w http.ResponseWriter, r *http.Request, dst any, bad error, em
 // pageRequest reads the query parameters limit, cursor and prefix of a
 // list route. A limit that is not a number answers 400.
 func pageRequest(r *http.Request) (principal.PageRequest, error) {
+	req, err := cursorPage(r)
+	if err != nil {
+		return principal.PageRequest{}, err
+	}
+
+	req.Prefix = queryOf(r).Get("prefix")
+
+	return req, nil
+}
+
+// cursorPage reads the query parameters limit and cursor of a list route
+// that takes no prefix. A limit that is not a number answers 400.
+func cursorPage(r *http.Request) (principal.PageRequest, error) {
 	q := queryOf(r)
-	req := principal.PageRequest{Prefix: q.Get("prefix"), Cursor: q.Get("cursor"), Limit: 0}
+	req := principal.PageRequest{Prefix: "", Cursor: q.Get("cursor"), Limit: 0}
 
 	if raw := q.Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
@@ -1107,12 +1120,36 @@ func (h *Handler) deletePrincipal(
 		return failed(object), err
 	}
 
-	err = svc.DeletePrincipal(r.Context(), e, caller, r.PathValue("id"))
+	// The read only selects the method. If the flag changes after the read,
+	// the store refuses: a plain delete of a break-glass row returns
+	// ErrBreakGlassNeedsNotice, and a delete with notice of another row
+	// returns ErrNotBreakGlass.
+	run := svc.DeletePrincipal
+	if target.BreakGlass {
+		run = svc.DeleteBreakGlass
+	}
+
+	err = run(r.Context(), e, caller, r.PathValue("id"))
 	if err != nil {
+		if target.BreakGlass {
+			h.warnBreakGlassDelete(r.Context(), r.PathValue("id"), err)
+		}
+
 		return failed(object), err
 	}
 
 	return ok(http.StatusNoContent, nil, object), nil
+}
+
+// warnBreakGlassDelete writes the Warn line of a refused delete of the
+// break-glass account id, with the type of the cause.
+func (h *Handler) warnBreakGlassDelete(ctx context.Context, id string, err error) {
+	h.logger.WarnContext(
+		ctx,
+		"break-glass delete refused",
+		slog.String("account", id),
+		slog.String("cause", causeType(err)),
+	)
 }
 
 // enablePrincipal serves POST /api/server/principals/{id}/enable: it
@@ -1631,7 +1668,11 @@ func disableFailureCode(err error) string {
 
 func classifyDisable(err error) (failure, bool) {
 	if code := disableFailureCode(err); code != "" {
-		return failCoded(http.StatusInternalServerError, "The server could not disable the principal.", code), true
+		return failCoded(
+			http.StatusInternalServerError,
+			"The server could not change the break-glass account.",
+			code,
+		), true
 	}
 	return fail(0, ""), false
 }

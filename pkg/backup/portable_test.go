@@ -361,7 +361,7 @@ func readNamespaceRowFilter(t *testing.T, id, setting, filter any) (int, error) 
 		t.Fatalf("new table writer: %v", err)
 	}
 
-	row := []any{"acme", "eu-west", int64(1), int64(1000), false, false, "", id, setting, filter}
+	row := []any{"acme", "eu-west", int64(1), int64(1000), false, false, id, setting, filter}
 	if writeErr := tw.WriteRow(row); writeErr != nil {
 		t.Fatalf("write row: %v", writeErr)
 	}

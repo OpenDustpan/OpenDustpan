@@ -72,7 +72,7 @@ func TestServeParsesTheAuditSinkRanges(t *testing.T) {
 
 	var f serveFlags
 
-	fs := newTestFlagSet(&f)
+	fs := newTestFlagSet(t, &f)
 
 	if err := fs.Parse([]string{"--audit-sink-allowed-ranges", "10.20.0.0/16, 192.168.0.0/16"}); err != nil {
 		t.Fatalf("parse flags: %v", err)

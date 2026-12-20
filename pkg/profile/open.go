@@ -53,7 +53,7 @@ type sessionPayload struct {
 	Values map[string]sessionLeaf `json:"values"`
 }
 
-// Open checks profile:open on the namespace, merges the root profile with
+// Open checks profile:open on the root profile, merges the root profile with
 // its imports, seals the result with the data key of the root profile and
 // stores one session. It answers the session ID and its end, never a value.
 // It writes one audit entry of the kind access. A denial and a refusal write
@@ -64,7 +64,12 @@ func (s *Service) Open(ctx context.Context, a *Actor, in OpenInput) (Opened, err
 		return Opened{}, err
 	}
 
-	if authErr := resolver.authorize(ctx); authErr != nil {
+	rootRef, obj, err := s.openRoot(ctx, in)
+	if err != nil {
+		return Opened{}, err
+	}
+
+	if authErr := resolver.authorize(ctx, obj); authErr != nil {
 		return Opened{}, authErr
 	}
 
@@ -73,10 +78,11 @@ func (s *Service) Open(ctx context.Context, a *Actor, in OpenInput) (Opened, err
 		return Opened{}, err
 	}
 
-	root, err := s.store.Get(ctx, in.Namespace, in.Ref)
-	if err != nil {
-		return Opened{}, fmt.Errorf("get profile %s: %w", in.Ref, err)
+	if rootRef == nil {
+		return Opened{}, fmt.Errorf("get profile %s: %w", in.Ref, ErrNotFound)
 	}
+
+	root := *rootRef
 
 	tree, err := resolver.resolveRoot(ctx, root)
 	if err != nil {
@@ -188,6 +194,28 @@ func (s *Service) sealOpen(
 	return out[0], nil
 }
 
+// openRoot reads the root profile of an open and returns the object that the
+// open checks: the object of the root profile, and the namespace with a nil
+// profile when no live profile has the name or the ID. It returns the store
+// errors.
+func (s *Service) openRoot(ctx context.Context, in OpenInput) (*Profile, identity.Object, error) {
+	root, err := s.store.Get(ctx, in.Namespace, in.Ref)
+	if errors.Is(err, ErrNotFound) {
+		return nil, identity.NamespaceObject(in.Namespace), nil
+	}
+
+	if err != nil {
+		return nil, identity.Object{}, fmt.Errorf("get profile %s: %w", in.Ref, err)
+	}
+
+	obj, err := ObjectOf(in.Namespace, root.ID)
+	if err != nil {
+		return nil, identity.Object{}, err
+	}
+
+	return &root, obj, nil
+}
+
 // ReadSession checks profile:open again and answers the values of the live
 // session id for the principal that opened it, or one path of it. A read
 // writes no audit entry. A read after the grant ended answers a denial and
@@ -224,20 +252,50 @@ func (s *Service) ReadSession(
 
 	owner := PrincipalOwner(a.Principal.Subject)
 
-	if err := s.require(ctx, a, ns, identity.ActionProfileOpen); err != nil {
-		if errors.Is(err, identity.ErrDenied) {
-			return SessionData{}, s.denySessionRead(ctx, a, ns, id)
-		}
+	sess, getErr := s.sessions.Get(ctx, ns, id, owner, s.now().UTC())
 
+	// The check names the root profile of the session, and the namespace
+	// when there is no session.
+	var root *ID
+	if getErr == nil {
+		r := sess.Root()
+		root = &r
+	}
+
+	if err := s.authorizeSessionRead(ctx, a, ns, id, root); err != nil {
 		return SessionData{}, err
 	}
 
-	sess, err := s.sessions.Get(ctx, ns, id, owner, s.now().UTC())
-	if err != nil {
-		return SessionData{}, fmt.Errorf("read open session: %w", err)
+	if getErr != nil {
+		return SessionData{}, fmt.Errorf("read open session: %w", getErr)
 	}
 
 	return s.openSessionValues(ctx, ns, sess, paths)
+}
+
+// authorizeSessionRead checks profile:open for a read of the session id.
+// The check names the root profile root of the session. With no session
+// (root is nil) it names the namespace, so a caller with no access gets the
+// refusal first and learns nothing. A denial deletes the session.
+func (s *Service) authorizeSessionRead(ctx context.Context, a *Actor, ns namespace.Name, id string, root *ID) error {
+	obj := identity.NamespaceObject(ns)
+
+	if root != nil {
+		var err error
+		if obj, err = ObjectOf(ns, *root); err != nil {
+			return err
+		}
+	}
+
+	if err := s.requireOn(ctx, a, obj, identity.ActionProfileOpen); err != nil {
+		if errors.Is(err, identity.ErrDenied) {
+			return s.denySessionRead(ctx, a, ns, id)
+		}
+
+		return err
+	}
+
+	return nil
 }
 
 // denySessionRead deletes the session after a refused read and answers the

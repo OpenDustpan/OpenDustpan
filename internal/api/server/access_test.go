@@ -303,7 +303,7 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 	// The reach setting decides the chain of a namespace object. A test that
 	// sets it gives the authorizer its port here; without the port the
 	// default true applies.
-	authz = withReachSettingPort(authz, parts.ports.authzSettings)
+	authz = withReachSettingPort(authz, parts.ports.authzSettings).WithProfiles(stubProfiles{})
 
 	grants, err := access.NewService(access.ServiceConfig{
 		Store:      readFailStore{Store: st, err: parts.getGrantErr, afterRevoke: parts.afterRevoke},
@@ -314,7 +314,7 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 			Settings: access.FixedSettings(true),
 			Grants:   st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
 			Now: nil,
-		},
+		}.WithProfiles(stubProfiles{}),
 		Now: parts.now, NewID: nil,
 		BootstrapAdmins: []string{"admin"}, Settings: parts.ports.settings, LimitGroups: nil,
 	})
@@ -446,7 +446,6 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,
-		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,

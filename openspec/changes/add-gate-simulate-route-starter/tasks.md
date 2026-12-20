@@ -17,7 +17,7 @@
 
 ## 3. Side effects (computed from main)
 
-- [ ] 3.1 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and then the clients (`make clients-generate`). Never edit a generated file by hand. Check: the named files change in the same pull request. Confirmed by: the driver's gates.
+- [x] 3.1 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and then the clients (`make clients-generate`). Never edit a generated file by hand. Check: the named files change in the same pull request. Confirmed by: the driver's gates.
 
 ## 4. Definition of done
 
@@ -25,3 +25,13 @@
 - [ ] 4.2 Add an e2e step in NEW file e2e/gate_simulate_test.go against the real server and the real directory with a personal access token, for the route POST /api/dustpan/v1/namespaces/{namespace}/gates/simulate and the pack install route. Check: e2e step posts drafts to POST /api/dustpan/v1/namespaces/{namespace}/gates/simulate and installs one pack with a personal access token against the real server.
 - [ ] 4.3 Agent pre-run (human run-through in person-steps (add-gate-simulate-route-starter 4.3)): Run the usability check from the docs page. Check: Persona follows the docs page alone and each error names the one command that helps. Record the transcript in the pull request body.
 - [ ] 4.4 Run make check with zero findings. Check: make check passes with zero findings. Confirmed by: CI (the agent runs the fast checks only).
+
+## Starter pack list only
+
+- [x] Ship the change-plan example in `internal/gatepack/change_plan_v1.go` with its two offline cases. Check: `TestStarterPacks` in `internal/gatepack/packs_test.go` runs `gate.RunTestFile` with the linked engine. `TestStarterPackRefusals` and `TestRunTestFileRefusals` check the data and the expected matches.
+- [x] Keep the pack and its test cases in `internal/gatepack/packs.go`. Check: `make sdk-surface` passes with the same baseline. The generated snapshot adds only `gate.RunTestFile` from `pkg/gate/packs.go`. `TestPackCopies` and `TestRunTestFileCopies` check independent lists and fact documents for the shipped cases.
+- [x] Check the list on both stores in `e2e/gate_packs_test.go`. Check: `TestGatePackCatalog` uses the same personal token before and after grant removal. The list needs no stored gate or decision record.
+- [x] Record the list as an API route that neither CLI calls in `e2e/coverage_gate.go`. Check: `TestGatePackCoverage` fails if the route has no entry for `TestGatePackCatalog`. The real server test still runs on both stores.
+- [x] Check `internal/api/server/gate_packs.go`, `gate_config.go` and `operations.go`. Check: remove the read action and run `TestListGatePacks` in `internal/api/server/gate_packs_test.go`. It must fail. That test and `TestGatePackFailedAuthorization` check the denial entries.
+- [x] Check the list example in `docs/reference/gate-config-api.md` with `make docs-lint`.
+- [ ] The full change still needs the install transaction, version history and replay. Resolve the simulate action difference with ADR 230 before that work. The gate configuration and decision record read changes are archived.

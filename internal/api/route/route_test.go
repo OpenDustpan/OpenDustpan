@@ -89,9 +89,10 @@ func guard(t *testing.T, seen *[]string, authz authorizer) route.Guard {
 	}
 
 	return route.Guard{
-		Tokens:   tokens{Authenticator: nil, seen: seen},
-		Sessions: nil,
-		Refusals: recorder,
+		Addresses: nil,
+		Tokens:    tokens{Authenticator: nil, seen: seen},
+		Sessions:  nil,
+		Refusals:  recorder,
 	}
 }
 

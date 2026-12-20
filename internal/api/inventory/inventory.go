@@ -88,6 +88,10 @@ type Config struct {
 	Moves         MoveChecker
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate route.AddressChecker
 	// Audit keeps the entries of the requests that the Authorizer refuses. Nil
 	// writes none.
 	Audit audit.Store
@@ -120,6 +124,7 @@ type Config struct {
 
 // Handler serves the inventory API under /api/inventory/.
 type Handler struct {
+	addresses     route.AddressChecker
 	namespaces    *namespace.Service
 	units         coreinventory.Reader
 	deleted       coreinventory.DeletedReader
@@ -218,6 +223,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		sessions:      cfg.Sessions,
 		authz:         cfg.Authorizer,
 		guard:         recorder.WithLimiter(cfg.DenialLimiter).WithSurface("inventory"),
+		addresses:     cfg.AddressGate,
 		publicURL:     publicURL,
 		logger:        cfg.Logger,
 		now:           clockOf(cfg.Now),

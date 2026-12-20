@@ -124,14 +124,12 @@ func TestTriggerReadRechecksSaverAfterLoad(t *testing.T) {
 
 func TestTriggerReadAuthority(t *testing.T) {
 	t.Parallel()
+	// A trigger job starts only by a manual fire. Its read follows the
+	// trigger and the grants of its caller.
 	f, s := newTriggerRead(t)
-	f.jobs.current.Source = job.SourceTrigger
-	f.jobs.current.StartedBy = identity.NamespaceServiceSubject("acme")
-	f.request.Caller.Subject = f.jobs.current.StartedBy
-	f.authz.errs[identity.ActionUnitReadOutputs] = identity.ErrDenied
 	d, err := f.checker.CheckRead(t.Context(), f.request)
 	if err != nil || d.Kind != outputshare.ReadByJob || d.Rule != "rule-1" || d.Secrets {
-		t.Fatalf("automatic read = %+v, %v", d, err)
+		t.Fatalf("read of a manual trigger job = %+v, %v", d, err)
 	}
 	f.request.Attachment.Attachment = "att-1"
 	if _, err = f.checker.CheckRead(t.Context(), f.request); !errors.Is(err, outputshare.ErrInvalid) {
@@ -174,6 +172,19 @@ func TestTriggerReadRefusesInvalidJob(t *testing.T) {
 			j.Source = job.SourceSchedule
 			j.StartedBy = service
 			j.Trigger = nil
+			s.allowed = service
+		}},
+		// No principal that the server makes starts a trigger job. A job
+		// that the removed namespace service principal started reads nothing,
+		// also when the authorizer allows the subject.
+		{"trigger start by the removed service principal", func(j *job.Job, s *triggerReads) {
+			j.Source = job.SourceTrigger
+			j.StartedBy = service
+			s.allowed = service
+		}},
+		{"schedule start by the removed service principal", func(j *job.Job, s *triggerReads) {
+			j.Source = job.SourceSchedule
+			j.StartedBy = service
 			s.allowed = service
 		}},
 		{"forge start by the service without a trigger", func(j *job.Job, s *triggerReads) {

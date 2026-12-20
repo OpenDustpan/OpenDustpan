@@ -20,6 +20,7 @@ const (
 	backupColEndedAtMs   = "ended_at_ms"
 	backupColError       = "error"
 	backupColName        = "name"
+	backupColDescription = "description"
 	backupColIssuer      = "issuer"
 	backupColNameKey     = "name_key"
 	backupColNamespace   = "namespace"
@@ -94,7 +95,6 @@ func sqliteBackupTables() []sqliteBackupTable {
 				backupColCreatedAtMs,
 				"allow_forced_writes",
 				"allow_unlocked_writes",
-				"ip_allowlist",
 				"id",
 				"output_sharing_default",
 				"source_filter",
@@ -478,6 +478,7 @@ func sqliteLaterBackupTables() []sqliteBackupTable {
 		sqliteMFABackupTables(),
 		sqliteSavedViewBackupTables(),
 		sqliteDriftBackupTables(),
+		sqliteChangeOrderBackupTables(),
 		sqliteUnitSettingsBackupTables(),
 		sqliteGitHostBackupTables(),
 		sqliteRegistryBackupTables(),
@@ -726,16 +727,43 @@ func sqliteBlobDeleteLeaseControlTables() []sqliteBackupTable {
 	}
 }
 
+// sqliteJobSweepTables lists the table of the place of the walk of the job
+// artifact sweep: a backup leaves it out, and a restore empties it.
+func sqliteJobSweepTables() []sqliteBackupTable {
+	return []sqliteBackupTable{
+		{
+			table:   backup.TableJobArtifactSweepCursor,
+			columns: []string{"id", "after_job_id", backupColUpdatedAtMs},
+		},
+	}
+}
+
 // sqliteEmptiedTables lists the column list of every table of
 // backup.EmptiedTables. CheckCoverage compares each list with the live schema.
 func sqliteEmptiedTables() []sqliteBackupTable {
 	return slices.Concat(
 		sqliteEmptiedBaseTables(),
+		sqliteJobSweepTables(),
 		sqliteSessionKeyTables(),
 		sqliteClaimBackupTables(),
 		sqliteAgentEmptiedTables(),
 		sqliteMFAEmptiedTables(),
+		sqliteBreakGlassPassTables(),
 	)
+}
+
+// sqliteBreakGlassPassTables lists the table of the break-glass passes of
+// gates in error: a backup leaves it out, and a restore empties it.
+func sqliteBreakGlassPassTables() []sqliteBackupTable {
+	return []sqliteBackupTable{
+		{
+			table: backup.TableGateBreakGlassPasses,
+			columns: []string{
+				"id", backupColNamespaceID, backupColHolder, backupColUnitID, "operation_kind", "record_id",
+				backupColReason, "issued_at_ms", backupColExpiresAtMs, "used_at_ms", "used_record_id",
+			},
+		},
+	}
 }
 
 // sqliteSessionKeyTables lists the table of the session key ring: a backup

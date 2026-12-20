@@ -99,6 +99,8 @@ func RunRevocations(t *testing.T, newStore RevocationFactory) {
 		{name: "a refused delete of a provider journals nothing", test: testRefusedProviderDeleteJournalsNothing},
 		{name: "the replay of a runner retire ends the claim of the runner", test: testRunnerRetireEndsClaim},
 		{name: "a restore applies only the revocations of its own stay", test: testRevocationStayIsBounded},
+		{name: "a replay refuses a missing namespace", test: testReplayMissingNamespace},
+		{name: "a replay targets the renamed namespace after name reuse", test: testReplayNamespaceReuse},
 		{name: "a restore refuses hostile journal rows and applies the rest", test: testReplayRefusesHostileRows},
 		{name: "the sweep of temporary administrators expires in maintenance mode", test: testTempAdminSweepRuns},
 		{name: "a break-glass expiry replay reuses the restored key", test: testExpiryReplayHeldKey},
@@ -115,6 +117,7 @@ func RunRevocations(t *testing.T, newStore RevocationFactory) {
 		{name: "the host sweep disables a break-glass account once", test: testHostSweepNotice},
 		{name: "a break-glass replay without a restore ID fails", test: testDisableReplayWithoutID},
 		{name: "the last break-glass account stays in maintenance mode", test: testBreakGlassInMaintenance},
+		{name: "a break-glass delete is refused in maintenance mode", test: testBreakGlassDeleteInMaintenance},
 		{name: "a restore replays a disable but keeps one break-glass account", test: testRestoreKeepsOneBreakGlass},
 		{
 			name: "the expiry of a break-glass temporary administrator with another account disables it",

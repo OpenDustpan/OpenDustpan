@@ -645,6 +645,36 @@ func tagListed(name, value string) func(e2e.Result) error {
 	}
 }
 
+// manyTags is the number of tags that manyTagSteps sets: more than the 64
+// tags that the server once refused. The Pulumi CLI sets no limit on the
+// number of tags of a stack.
+const manyTags = 70
+
+// manyTagSteps returns the steps that set n tags on the selected stack, one
+// stack tag set each, as a person does, and then list each of them.
+func manyTagSteps(n int) []e2e.StepSpec {
+	steps := make([]e2e.StepSpec, 0, n+1)
+	names := make([]string, 0, n)
+
+	for i := range n {
+		name := fmt.Sprintf("bulk-%02d", i)
+		names = append(names, name)
+		steps = append(steps, step("stack tag set "+name, nil, "stack", "tag", "set", name, "v"+name))
+	}
+
+	steps = append(steps, step(fmt.Sprintf("stack tag ls lists %d tags", n), func(r e2e.Result) error {
+		for _, name := range names {
+			if err := tagListed(name, "v"+name)(r); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}, "stack", "tag", "ls"))
+
+	return steps
+}
+
 // tagAbsent checks that the tag table lists no line for name.
 func tagAbsent(name string) func(e2e.Result) error {
 	return func(r e2e.Result) error {
@@ -1090,6 +1120,10 @@ func pulumiScenario(t *testing.T, env *e2e.Env) {
 	resourcedPath := fmt.Sprintf("/api/stacks/%s/%s/resourced", org, e2e.Project)
 
 	for _, s := range pulumiSetupSteps(env, org, qualified, stackPath) {
+		env.Step(ctx, t, s)
+	}
+
+	for _, s := range manyTagSteps(manyTags) {
 		env.Step(ctx, t, s)
 	}
 

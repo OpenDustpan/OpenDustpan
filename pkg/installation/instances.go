@@ -72,7 +72,10 @@ func checkInstanceField(name, value string) error {
 
 // InstanceStore is the port of the instance version rows. The rows live in
 // the control tables, which a restore never replaces and a backup leaves out.
+// It holds the check of the binary minimum too: a store without that check
+// cannot be an InstanceStore, so no server skips the check.
 type InstanceStore interface {
+	MinimumChecker
 	// RegisterInstance writes the row of inst. A row with the same ID is
 	// replaced, so a process that starts again with its ID writes one row.
 	// It returns ErrInvalidInstance, and changes nothing, when inst fails
@@ -92,9 +95,11 @@ type InstanceStore interface {
 }
 
 // MinimumChecker is the check of the binary version of a store against the
-// minimum binary version of the live schema. Both built-in stores meet it,
-// and their black-box tests pin that. The server uses it for the start check
-// of a restore and for the readiness probe, so a store that lacks it skips both.
+// minimum binary version of the live schema. InstanceStore and the live store
+// of a restore embed it, and the conformance suite RunBinaryMinimum checks it.
+// The server uses it for the start check of a restore, for the restore worker
+// and for the readiness probe. The server does not start with a store that
+// lacks it.
 type MinimumChecker interface {
 	// CheckBinaryMinimum returns an error that wraps
 	// schema.ErrBinaryBelowMinimum when the binary of the store is below the

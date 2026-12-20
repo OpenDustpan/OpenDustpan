@@ -103,6 +103,12 @@ func (d *dispatcher) Scheduled(ctx context.Context, ns namespace.Name, id ID, sl
 		return "", err
 	}
 
+	// Defense in depth: a valid row from the store must also match the
+	// requested schedule. Never attribute a pool denial to another trigger.
+	if t.Unit.Namespace != ns || t.ID != id {
+		return "", ErrInvalid
+	}
+
 	if t.Kind != KindSchedule {
 		return "", fmt.Errorf("%w: trigger %s is not a schedule trigger", ErrInvalid, id)
 	}

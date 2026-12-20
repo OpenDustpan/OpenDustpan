@@ -277,7 +277,8 @@ func (e *env) newMtlsServerWith(
 	}
 
 	h, err := trustrules.NewHandler(trustrules.Config{
-		Exchanger: exchanger, MtlsExchanger: cfgMtls, MtlsGuard: cfgGuard,
+		AddressGate: nil,
+		Exchanger:   exchanger, MtlsExchanger: cfgMtls, MtlsGuard: cfgGuard,
 		Namespaces: namespaces, Rules: rules, Authenticator: tokenAuthenticator{}, Authorizer: authz,
 		Audit: e.audit, OnAuditFailure: nil, OnMtlsRefused: o.onRefused, DenialLimiter: nil, Sessions: nil,
 		Logger: slog.New(slog.DiscardHandler), Now: nil,

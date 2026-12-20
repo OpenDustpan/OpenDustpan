@@ -48,6 +48,11 @@ func (f fakeLimits) LimitLiftedBy(
 		return access.LimitRef{ID: "", Scope: "", Kind: ""}, false, nil
 	}
 
+	// A scope holds one approval default, so its ref has no ID.
+	if f.kind == access.LimitKindApprovalDefault {
+		return access.LimitRef{ID: "", Scope: "namespace/acme", Kind: f.kind}, true, nil
+	}
+
 	return access.LimitRef{ID: "lim-1", Scope: "namespace/acme", Kind: f.kind}, true, nil
 }
 
@@ -349,6 +354,23 @@ func TestCheckGroupGrantsNamesTheKindOfTheObject(t *testing.T) {
 			caller: carol, group: ops, kind: access.LimitKindApprovalRule, want: access.ErrEscalation,
 			wants: []string{"an approval rule that you cannot read", ops.ID},
 			hides: []string{"lim-1", "namespace/acme", "acme"},
+		},
+		{
+			name:   "an approval default that the caller may read names its kind and scope",
+			caller: acct, group: readers, kind: access.LimitKindApprovalDefault, want: access.ErrEscalation,
+			wants: []string{`an approval default of namespace/acme names the group`, readers.ID},
+			hides: []string{`""`},
+		},
+		{
+			name:   "an approval default that the caller may not read names no scope",
+			caller: carol, group: ops, kind: access.LimitKindApprovalDefault, want: access.ErrEscalation,
+			wants: []string{"an approval default that you cannot read", ops.ID},
+			hides: []string{"namespace/acme", "acme"},
+		},
+		{
+			name:   "a site administrator passes an approval default",
+			caller: admin(), group: readers, kind: access.LimitKindApprovalDefault, want: nil,
+			wants: nil, hides: nil,
 		},
 		{
 			name:   "a site administrator passes a gate",

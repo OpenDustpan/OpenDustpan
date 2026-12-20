@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/store/pgtransport"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/setting"
@@ -15,7 +16,12 @@ import (
 func newBoundsSettingsEnv(t *testing.T) settingsEnv {
 	t.Helper()
 
-	registry, err := setting.NewRegistry(postgres.SettingDeclarations())
+	registry, err := setting.NewRegistry(append(
+		postgres.SettingDeclarations(),
+		postgres.TransportSettingDeclaration(
+			pgtransport.Transport{Mode: pgtransport.ModeVerifyFull, Host: "db.example:5432"},
+		),
+	))
 	if err != nil {
 		t.Fatalf("registry: %v", err)
 	}
@@ -38,8 +44,8 @@ func newBoundsSettingsEnv(t *testing.T) settingsEnv {
 }
 
 // TestSettingsShowThePostgresBounds proves that the settings resource answers
-// each bound of the PostgreSQL store with the value of the code and the
-// source "default", and that a change of one is refused as for each setting
+// each bound of the PostgreSQL store and its transport mode with the value of
+// the code and the source "default", and that a change of one is refused as for each setting
 // that only the static layer can set.
 func TestSettingsShowThePostgresBounds(t *testing.T) {
 	t.Parallel()
@@ -63,6 +69,7 @@ func TestSettingsShowThePostgresBounds(t *testing.T) {
 		{"database.postgres.schemaChange.statementTimeout", "10m0s"},
 		{"database.postgres.schemaChange.idleInTransactionTimeout", "1m0s"},
 		{"database.postgres.migration.timeout", "15m0s"},
+		{"database.postgres.tlsMode", "verify-full"},
 	}
 
 	for _, tc := range tests {
