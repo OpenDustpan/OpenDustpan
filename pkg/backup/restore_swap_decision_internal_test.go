@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
 )
@@ -27,6 +28,12 @@ func (a *applyRecorder) ApplyRestoreArea(
 	a.applied++
 
 	return KeepAccessResult{ExpiredUpdateLeases: 0}, a.err
+}
+
+// CountRestoreSwap implements RestoreOperations: each swap try is the first,
+// so the step goes on to the decision.
+func (a *applyRecorder) CountRestoreSwap(context.Context, durable.StepFence, RestoreID, []audit.Entry) (int, error) {
+	return 0, nil
 }
 
 // TestStepSwapRefusesAnInvalidDecision proves that the swap step checks the
@@ -70,7 +77,7 @@ func TestStepSwapRefusesAnInvalidDecision(t *testing.T) {
 			svc := &RestoreService{
 				live: live, operations: nil, canceler: nil, backups: nil, maintenance: nil, blobs: nil,
 				leases: nil, target: nil, key: nil, installation: "", afterApply: nil, admit: nil,
-				allowDev: false, devHint: "", lease: 0, lockWait: 0, now: nil,
+				allowDev: false, devHint: "", lease: 0, lockWait: 0, now: time.Now,
 				logger: slog.New(slog.DiscardHandler), runner: nil, accessSetting: nil,
 				accessSettingStatic: nil,
 				decide:              func(context.Context, restoreInput) SwapDecision { return tc.decision },
@@ -122,7 +129,7 @@ func TestStepSwapFailsTheOperationAtOnce(t *testing.T) {
 	svc := &RestoreService{
 		live: live, operations: nil, canceler: nil, backups: nil, maintenance: nil, blobs: nil,
 		leases: nil, target: nil, key: nil, installation: "", afterApply: nil, admit: nil,
-		allowDev: false, devHint: "", lease: 0, lockWait: 0, now: nil,
+		allowDev: false, devHint: "", lease: 0, lockWait: 0, now: time.Now,
 		logger: slog.New(slog.DiscardHandler), runner: nil, accessSetting: nil,
 		accessSettingStatic: nil,
 		decide: func(context.Context, restoreInput) SwapDecision {
@@ -210,7 +217,7 @@ func TestStepSwapFailsTheOperationOnStoreRefusal(t *testing.T) {
 	svc := &RestoreService{
 		live: live, operations: nil, canceler: nil, backups: nil, maintenance: nil, blobs: nil,
 		leases: nil, target: nil, key: nil, installation: "", afterApply: nil, admit: nil,
-		allowDev: false, devHint: "", lease: 0, lockWait: 0, now: nil,
+		allowDev: false, devHint: "", lease: 0, lockWait: 0, now: time.Now,
 		logger: slog.New(slog.DiscardHandler), runner: nil, accessSetting: nil,
 		accessSettingStatic: nil,
 		decide: func(context.Context, restoreInput) SwapDecision {

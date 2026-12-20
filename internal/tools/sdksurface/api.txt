@@ -220,6 +220,7 @@ const pkg/backup.MaxReportedApprovers untyped int = 100
 const pkg/backup.MaxReportedBlobKeys untyped int = 10
 const pkg/backup.MaxReportedSubjectBytes untyped int = 255
 const pkg/backup.MaxRestoreEvents untyped int = 1000
+const pkg/backup.MaxSwapRollbacks untyped int = 3
 const pkg/backup.MaxUnverifiedKeys untyped int = 10000
 const pkg/backup.OperationKeyPrefix untyped string = "backup:"
 const pkg/backup.OperationKind pkg/durable.Kind = "backup"
@@ -4310,6 +4311,7 @@ func pkg/backup.ValidRegistryFileHash(hash string) bool
 func pkg/backup.ValidateCleanupDeferral(id pkg/backup.RestoreID, wait string, entries []pkg/audit.Entry) error
 func pkg/backup.ValidateRestoreEvent(object string) error
 func pkg/backup.ValidateSwapDecision(d pkg/backup.SwapDecision) error
+func pkg/backup.ValidateSwapTry(id pkg/backup.RestoreID, entries []pkg/audit.Entry) error
 func pkg/backup.VerifyRegistryFileContent(hash string, content []byte) error
 func pkg/backup.WarningFor(code pkg/backup.RestoreWarningCode) (pkg/backup.RestoreWarning, bool)
 func pkg/backup.WritePortable(ctx context.Context, sink pkg/backup.PortableSink, read pkg/backup.PortableReader) ([]pkg/backup.PortableFile, map[string]int64, error)
@@ -5951,7 +5953,7 @@ type pkg/backup.RestoreID string
 type pkg/backup.RestoreLive interface{pkg/installation.MinimumChecker; pkg/backup.PortableExporter; pkg/backup.KeyPeeker; pkg/backup.KindReader; pkg/backup.Fencer; pkg/backup.RestoreOperations; pkg/backup.RestoreStaging}
 type pkg/backup.RestoreMaintenance interface{EnterWith(ctx context.Context, opts pkg/maintenance.EnterOptions) (pkg/maintenance.EnterResult, error); Get(ctx context.Context) (pkg/maintenance.State, error); Held(ctx context.Context) (bool, error); LeaveWith(ctx context.Context, w pkg/maintenance.StateWriter) error; RecheckWith(ctx context.Context, opts pkg/maintenance.EnterOptions) (pkg/maintenance.EnterResult, error)}
 type pkg/backup.RestoreMaintenanceResult struct{Entered bool "json:\"entered\""; Canceled []string "json:\"canceled\""; Token int64 "json:\"token\""}
-type pkg/backup.RestoreOperations interface{AppendRestoreAudit(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, entries []pkg/audit.Entry) ([]pkg/audit.Entry, error); CheckRestoreFence(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID) error; ConfirmRestoreMaintenance(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, want pkg/maintenance.State, canceled []string) (entered bool, err error); DeferRestoreCleanup(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, wait string, entries []pkg/audit.Entry) (int, error); FailEndedRestores(ctx context.Context, endedAt time.Time, leave bool) ([]pkg/backup.RestoreRecord, error); FinishRestore(ctx context.Context, f pkg/durable.StepFence, end pkg/backup.RestoreEnd) (pkg/backup.RestoreRecord, error); GetRestore(ctx context.Context, id pkg/backup.RestoreID) (pkg/backup.RestoreRecord, error); ListRestores(ctx context.Context) ([]pkg/backup.RestoreRecord, error); MarkRestoreApplying(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, preBackupID pkg/backup.ID, result []byte) error; RecordRestoreEvent(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, object string) error; RecordRestoreReport(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, report pkg/backup.DevStripReport) error; RestoreEvents(ctx context.Context, id pkg/backup.RestoreID) ([]string, error); RestoreMaintenanceEntered(ctx context.Context, id pkg/backup.RestoreID) (bool, error); SetRestoreMaintenance(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, expected pkg/maintenance.State, next pkg/maintenance.State) error; StartRestore(ctx context.Context, r pkg/backup.RestoreRecord, start pkg/durable.StartRequest) error}
+type pkg/backup.RestoreOperations interface{AppendRestoreAudit(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, entries []pkg/audit.Entry) ([]pkg/audit.Entry, error); CheckRestoreFence(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID) error; ConfirmRestoreMaintenance(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, want pkg/maintenance.State, canceled []string) (entered bool, err error); CountRestoreSwap(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, entries []pkg/audit.Entry) (int, error); DeferRestoreCleanup(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, wait string, entries []pkg/audit.Entry) (int, error); FailEndedRestores(ctx context.Context, endedAt time.Time, leave bool) ([]pkg/backup.RestoreRecord, error); FinishRestore(ctx context.Context, f pkg/durable.StepFence, end pkg/backup.RestoreEnd) (pkg/backup.RestoreRecord, error); GetRestore(ctx context.Context, id pkg/backup.RestoreID) (pkg/backup.RestoreRecord, error); ListRestores(ctx context.Context) ([]pkg/backup.RestoreRecord, error); MarkRestoreApplying(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, preBackupID pkg/backup.ID, result []byte) error; RecordRestoreEvent(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, object string) error; RecordRestoreReport(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, report pkg/backup.DevStripReport) error; RestoreEvents(ctx context.Context, id pkg/backup.RestoreID) ([]string, error); RestoreMaintenanceEntered(ctx context.Context, id pkg/backup.RestoreID) (bool, error); SetRestoreMaintenance(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, expected pkg/maintenance.State, next pkg/maintenance.State) error; StartRestore(ctx context.Context, r pkg/backup.RestoreRecord, start pkg/durable.StartRequest) error}
 type pkg/backup.RestoreRecord struct{StartedAt time.Time; EndedAt time.Time; ID pkg/backup.RestoreID; BackupID pkg/backup.ID; PreBackupID pkg/backup.ID; RequestedBy string; Error string; State pkg/backup.RestoreState; DevReport *pkg/backup.DevStripReport; CleanupWait string; CleanupDeferrals int}
 type pkg/backup.RestoreRequest struct{BackupID pkg/backup.ID; PreBackupID pkg/backup.ID; CheckOnly bool; Force bool; RequestedBy string; KeepAccessTables bool}
 type pkg/backup.RestoreService struct{}
@@ -8145,11 +8147,13 @@ var pkg/backup.ErrRestoreExists error
 var pkg/backup.ErrRestoreNotFound error
 var pkg/backup.ErrRestoreNotRunning error
 var pkg/backup.ErrRestoreRunning error
+var pkg/backup.ErrRestoreSwapTryInvalid error
 var pkg/backup.ErrRestoreSwapped error
 var pkg/backup.ErrSchemaBeforeBaseline error
 var pkg/backup.ErrSchemaMismatch error
 var pkg/backup.ErrSchemaRead error
 var pkg/backup.ErrStillRunning error
+var pkg/backup.ErrSwapRollbackLimit error
 var pkg/backup.ErrTooLarge error
 var pkg/backup.ErrTooManyUnverified error
 var pkg/backup.Tables []string
