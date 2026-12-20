@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/jobproxysvc"
 	"opendustpan.org/opendustpan/internal/oauth"
@@ -29,6 +30,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/gate/limitgroups"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -345,12 +347,13 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 	}
 
 	gates, err := gate.NewConfigService(gate.ConfigServiceConfig{
-		Store:      st,
-		Namespaces: namespaces,
-		Approvers:  testApprovers{},
-		Users:      testApprovers{},
-		Engine:     engine,
-		Now:        clock.Now,
+		Store:       st,
+		Namespaces:  namespaces,
+		Approvers:   testApprovers{},
+		Users:       testApprovers{},
+		Engine:      engine,
+		LimitGroups: limitgroups.NewReach(authz).CheckLimitGroupReach,
+		Now:         clock.Now,
 	})
 	if err != nil {
 		t.Fatalf("gate config service: %v", err)
@@ -435,6 +438,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		InstallationKind:   "",
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 		SignIn:             signIn,
+		ConsoleSignIn:      consolesignin.Stored,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
@@ -1397,7 +1401,7 @@ func TestSignInProviderDown(t *testing.T) {
 					Issuer: "", ClientID: "", Scopes: nil, AutoCreate: true, Stored: false,
 				},
 			},
-		},
+		}, ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:  nil,
 		DenialLimiter:     nil,
 		Instances:         nil,

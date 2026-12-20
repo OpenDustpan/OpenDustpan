@@ -1316,7 +1316,10 @@ func requestFlows() []requestFlow {
 			body := `{"version":3,"deployment":` + deployment(3) + `}`
 			h.measureStackCall(http.MethodPost, "/import", body, http.StatusOK)
 		}},
-		{"pulumi stack restore", 75 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		// The restore appends its audit entry in the transaction that ends the
+		// restore update: one read of the namespace, one read of the last entry
+		// of the chain and one insert.
+		{"pulumi stack restore", 78 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			run := h.startUpdate()
 			h.save(run, 1)
@@ -1355,15 +1358,15 @@ func requestFlows() []requestFlow {
 			run := h.startUpdate()
 			h.measure(func() { h.call(http.MethodPost, run.path+"/cancel", "", http.StatusOK) })
 		}},
-		// The budget is 30. The wrapper reads the profile in a fenced
+		// The budget is 31. The wrapper reads the profile in a fenced
 		// transaction to authorize the object of the profile (4). The open
 		// reads the root again in a fenced transaction (4), reads the
-		// namespace (1), and resolves the root and its revision in another
-		// fenced transaction (5). The seal reads the data key of the root
+		// namespace (1), and resolves the root, its revision and the reads
+		// of the revision in another fenced transaction (6). The seal reads the data key of the root
 		// and makes it on the first open of the profile (7). The write
 		// stores the session and its audit entry in the fenced transaction
 		// of the namespace (9), which rereads the root.
-		{"profile open", 30 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"profile open", 31 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			name := h.nextProfile()
 			h.createProfile(name)
 			h.measure(func() { h.openProfile(name) })
@@ -2019,7 +2022,7 @@ func restoreModel() costModel {
 			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips +
 			stagedAuditChainTrips + changeOrderTablesTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips +
-			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips,
+			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2245,6 +2248,15 @@ const mfaFactorStepTrips = 10
 // The restore only reads each of them for its column check, 1 round trip,
 // and perOther gives 2, so the fixed part takes 1 off for each.
 const mfaEmptiedTableTrips = 2
+
+// profileReferenceTrips is the change in the fixed part for
+// profile_references, the table of the reads of each profile revision. No
+// profile of this test reads another, so the table holds no row. Measured
+// against the restore before the table: it adds 9 round trips (2 column
+// checks, 1 check of the NOT NULL columns, 1 row count, 1 export read and the
+// 4 statements of one step check), 2 fewer than perTable gives. The count
+// does not grow with the units.
+const profileReferenceTrips = 2
 
 // sessionKeyTableTrips is the change in the fixed part for session_keys, the
 // table of the session key ring. A backup holds none of its rows, and the

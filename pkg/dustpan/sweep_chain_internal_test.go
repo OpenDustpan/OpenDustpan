@@ -27,6 +27,7 @@ func sweepChainServer(
 
 	return &Server{
 		notifyDispatcher:     nil,
+		lockWatch:            nil,
 		tokenWarnings:        nil,
 		sessionKeys:          nil,
 		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil, namespaces: nil},

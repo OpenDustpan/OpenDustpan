@@ -15,6 +15,7 @@ import (
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/cli"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/devcode"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/mfasvc"
@@ -93,7 +94,7 @@ func coverageSignInRoutes(tb testing.TB) []RouteRef {
 		Agent:              nil,
 		SignIn: coverageSignIn(
 			coverageSignInService(tb, st, principals, sessions), sessions, admin, code, coveragePasskeys(tb, st),
-		),
+		), ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:  nil,
 		Cursors:           nil,
 		InstallationKind:  installation.KindDev,
@@ -186,17 +187,17 @@ func coverageLocalUsers(
 	}
 
 	svc, err := localusersvc.New(localusersvc.Config{
-		Log:         nil,
-		Store:       st,
-		Principals:  principals,
-		NoPublicURL: false,
-		Hasher:      hasher,
-		Blocklist:   blocklist.Embedded(),
-		Audit:       st,
-		Locks:       st,
-		Keys:        st,
-		Settings:    nil,
-		SSO:         nil,
+		Log:           nil,
+		Store:         st,
+		Principals:    principals,
+		ConsoleSignIn: consolesignin.Stored,
+		Hasher:        hasher,
+		Blocklist:     blocklist.Embedded(),
+		Audit:         st,
+		Locks:         st,
+		Keys:          st,
+		Settings:      nil,
+		SSO:           nil,
 		Reach: access.ReachConfig{
 			Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st,
 			Settings: settings,

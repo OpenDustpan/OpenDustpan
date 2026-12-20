@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -50,7 +51,7 @@ var (
 	errOtherNamespace = errors.New("the job is in another namespace than the request")
 )
 
-// maxOperationEcho bounds the text of an operation that a refusal repeats.
+// maxOperationEcho bounds the verdict in an approval refusal.
 const maxOperationEcho = 32
 
 // startBody is the body of the request that starts a job. The server fixes
@@ -92,7 +93,10 @@ type locationRequest struct {
 // the manual locks of the namespace. The source kind of the job is always
 // api: no field of the body changes it.
 func (h *Handler) startJob(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
-	ctx := r.Context()
+	// Do not reuse the subjects and roles from the namespace check.
+	// The service must read them again before each write attempt.
+	ctx := access.WithoutRequestCache(r.Context())
+	r = r.WithContext(ctx)
 
 	key, err := idempotencyKey(r)
 	if err != nil {
@@ -461,8 +465,7 @@ func (h *Handler) startRequest(r *http.Request, t *target, b *startBody, key str
 
 	op := job.Operation(b.Operation)
 	if !op.Valid() {
-		return job.StartRequest{}, fmt.Errorf("%w: the operation %q is not one of plan, apply, destroy, refresh",
-			job.ErrInvalid, refusal.Clean(b.Operation, maxOperationEcho))
+		return job.StartRequest{}, fmt.Errorf("%w: use plan, apply, destroy or refresh", job.ErrInvalid)
 	}
 
 	labels, err := startLabels(b.RequiredLabels)
@@ -494,7 +497,7 @@ func (h *Handler) startRequest(r *http.Request, t *target, b *startBody, key str
 }
 
 // refusalsOf runs the checks of the body whose refusal writes an audit
-// entry: the code location, then the break-glass reason.
+// entry: the code location, the break-glass reason and the operation.
 func (h *Handler) refusalsOf(
 	r *http.Request, p identity.Principal, req job.StartRequest, b *startBody,
 ) (job.StartRequest, error) {
@@ -502,7 +505,26 @@ func (h *Handler) refusalsOf(
 		return job.StartRequest{}, err
 	}
 
-	return h.breakGlassOf(r, p, req, b)
+	req, err := h.breakGlassOf(r, p, req, b)
+	if err != nil {
+		return job.StartRequest{}, err
+	}
+	err = h.authorizeStart(r, p, &req)
+
+	return req, err
+}
+
+// authorizeStart checks the runner operation before admission or a call to
+// the starter. Defense in depth: the service checks the resolved unit and
+// the planned executor again. The recorder writes one entry on failure.
+func (h *Handler) authorizeStart(r *http.Request, p identity.Principal, req *job.StartRequest) error {
+	var spec job.Spec
+	spec.Unit, spec.Operation, spec.Executor = req.Unit, req.Operation, job.ExecutorRunner
+	needs, err := job.StartRequirements(spec, nil)
+	if err != nil {
+		return err
+	}
+	return h.guard.Authorize(r.Context(), r, p, needs[0].Action, req.Unit)
 }
 
 // checkLocation refuses a code location whose repository job.CheckRepository

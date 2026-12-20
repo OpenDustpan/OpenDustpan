@@ -22,7 +22,11 @@ The setting `signIn.localPassword.enabled` turns the password sign-in on or
 off. Its value is `"true"`, `"false"`, or empty. When it is empty, the
 password sign-in is on when the installation has no identity provider, and
 off when it has one. The policy route shows the effective value and where it
-comes from (`default` or `set`):
+comes from (`default` or `set`). When the server has no console sign-in, the
+password sign-in is off whatever the setting says, and the source names the
+cause: `no-public-url`, `public-url-not-usable`, `store-keeps-no-sessions` or
+`store-keeps-no-providers` (see
+[Console sign-in](console-sign-in.md#why-the-server-has-no-console-sign-in)):
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" \
