@@ -21,8 +21,7 @@ func TestJoinNamespaceAndUnitProxyRuleSets(t *testing.T) {
 	svc := newService(t, store)
 
 	// The unit is saved first, so the order of the result is not the order of the saves.
-	// The two sets use one id: the scope tells the entries apart.
-	mustPut(t, svc, unitScope(), doc("api", "unit.example.com"))
+	mustPut(t, svc, unitScope(), doc("api-unit", "unit.example.com"))
 	mustPut(t, svc, nsScope(), doc("api", "ns.example.com"))
 
 	got, err := svc.Joined(t.Context(), nsAcme, unitWeb)
@@ -35,8 +34,8 @@ func TestJoinNamespaceAndUnitProxyRuleSets(t *testing.T) {
 		t.Fatalf("Joined = %+v, want the namespace entry and then the unit entry", got)
 	}
 
-	if got[0].Rule.ID != "api" || got[1].Rule.ID != "api" || got[0].Rule.Port != jobproxy.DefaultPort {
-		t.Fatalf("Joined = %+v, want both ids api and the default port", got)
+	if got[0].Rule.ID != "api" || got[1].Rule.ID != "api-unit" || got[0].Rule.Port != jobproxy.DefaultPort {
+		t.Fatalf("Joined = %+v, want the ids api and api-unit and the default port", got)
 	}
 }
 

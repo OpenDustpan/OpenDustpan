@@ -7,8 +7,9 @@ the log of a phase, and approve or reject a job that waits for approval.
 
 This version starts plan jobs of OpenTofu workspaces on runners. It does not accept an
 apply or a destroy yet: a start with the operation `apply` or `destroy` fails with 422 and
-the code `job.unsupported`. The server defines the plan
-step of a Pulumi stack too, but no runner runs it yet. No route
+the code `job.unsupported`. It does not start jobs of a Pulumi stack yet, because no
+runner runs the Pulumi CLI: a start for a stack fails with 422 and the code
+`job.unsupported`, and the server writes a denied audit entry. No route
 cancels jobs yet. The [drift API](drift-api.md) starts a drift
 check, which is a job with the operation `refresh` and the purpose `drift-check`.
 The job document has the field `purpose` for such a job.
@@ -59,7 +60,7 @@ steps or the profile of a job. The server sets them.
 
 | Field | Content |
 | --- | --- |
-| `unit` | `tool` (`pulumi` or `opentofu`) and `name` identify the stack or workspace. The name has no control character. |
+| `unit` | `tool` (`opentofu`) and `name`: the workspace to plan. The name has no control character. A start with the tool `pulumi` fails with 422 and the code `job.unsupported`. |
 | `operation` | Use `plan`. The server checks the action for `apply`, `destroy` or `refresh` before it refuses an unsupported operation with 422. An unknown operation gives 400 `job.invalid`. |
 | `pool` | Optional. The name of a runner pool of the namespace. The pool runs jobs, not sweeps. With no pool, the server uses the only pool of the namespace that runs jobs. With no such pool, the start fails with 409 `runner.pool-required`. With more than one and no selection, it fails with 422 `job.unsupported`. A request that names a pool also needs `namespace:manage-runners` on the namespace. |
 | `location` | Where the program and the config are in git. Give `repository` and `ref`. The fields `connection`, `directory` and `revision` are optional. The directory is relative and stays in the repository. The revision is a commit ID. The `repository` is a path such as `acme/infra`, or an `https://` URL with no user name, password, query or fragment. The host of the URL is a DNS name. An IP address such as `10.0.0.5` or `[fd00::1]`, a number such as `2130706433`, and `localhost` are refused. Any other form fails with 400 and the code `job.invalid`. The error does not repeat the value. Other forms include `ssh://`, `file://`, `git@host:r.git`, and an `https://` URL with a user name or a password. The credential helper of the runner pool gives the credentials for the code. A request with no code location takes the code location of the settings of the unit. A unit with no code location in its settings fails with 422 and the code `job.unsupported`. A request that names a location, also one with only `revision`, needs `unit:define-steps` on the workspace. A caller without the permission gets 403 before the location check. A request with only `revision` then fails the location check with 400 and the code `job.invalid`, because it has no repository. A `connection` must belong to the namespace. The server keeps no connections in this version, so a request that names one gets the same 403 as a refused workspace. |
@@ -121,11 +122,8 @@ API can set them.
 
 The server does not decide the steps from the request. For an OpenTofu
 workspace, the plan steps are `tofu init -input=false` and
-`tofu plan -input=false -out=tfplan`. For a Pulumi stack, the plan step is
-`pulumi preview --non-interactive --stack=<namespace>/<project>/<stack>`. It
-changes no resource. A Pulumi job has no stored plan, so `job:read-plans` shows
-nothing for it. The preview is in the log of the step, and the Pulumi CLI masks
-it only. A caller reads the log with `job:read-logs`. A job starts with
+`tofu plan -input=false -out=tfplan`. They change no resource. The server
+starts no job of a Pulumi stack in this version. A job starts with
 no profile, so a runner gives it no secrets of a profile.
 
 ### Retry a start
@@ -287,7 +285,11 @@ Each job has the form of [the job document](#the-job-document).
 | `pageSize` | The largest number of jobs on the page, from 1 to 200. The default is 50 |
 | `pageToken` | The `nextPageToken` of the page before, for the same query |
 
-The answer is `{"jobs": [...], "nextPageToken": "..."}`. The field `nextPageToken`
+The answer is `{"jobs": [...], "damaged": N, "damagedJobs": {"rows": [...]}, "nextPageToken": "..."}`.
+The list `damagedJobs.rows` holds the stored rows that the page read and that the server
+cannot read, for the units that the caller may list. Each entry has `id`, `reason`,
+`state` and `unit`. The field `damaged` is the number of these entries. See
+[damaged jobs](../guides/jobs.md#damaged-jobs). The field `nextPageToken`
 is not in the answer of the last page. The token is opaque: the server seals its cursor, so a token never names a job. A token works for the query that made it. A
 token that was changed, or that another query made, gets 400 with the code
 `request.page-token-invalid`. A value that is not valid gets 400 with the code
@@ -388,7 +390,7 @@ schedule.
 | `operation` | `plan`, `apply`, `destroy` or `refresh` |
 | `executor` | `runner` or `write-back` |
 | `state` | `queued`, `awaiting-approval`, `dispatched`, `running`, `canceling`, `awaiting-state`, `succeeded`, `failed`, `canceled`, `rejected`, `blocked` or `expired` |
-| `wait` | Why a queued job does not dispatch: `unit-busy`, `frozen` or `locked`. The field is not there when nothing holds the job. |
+| `wait` | Why a queued job does not dispatch: `unit-busy`, `frozen`, `locked` or `approval-defaults`. `approval-defaults` means that the server cannot read the approval defaults of the unit before the dispatch of a phase that changes. The job stays queued, and the server reads the defaults again at its next check. The field is not there when nothing holds the job. |
 | `reason` | Why a job that ended did end, or why a job that plans again did so. The field is not there for a job that runs. |
 | `location` | Where the program and the config of the stack or workspace are in git: `connection`, `repository`, `ref`, `directory` and `revision`. The field `source` says where the effective location came from: `request`, `unit` or `namespace`. `namespace` means that the default connection of the namespace gave the connection. A stored `repository` that the server does not accept is answered empty, so the answer never holds credentials. |
 | `pool` | The name of the runner pool of a runner job. A start request takes the same value. The field is not there when the pool no longer exists. It is not there when the pool belongs to another namespace. A `POST` that made the job cannot always read the pool. Then the answer is 201 with no `pool`. The server writes a warning with the job ID to its log. A `GET` that cannot read the pool answers 500. |

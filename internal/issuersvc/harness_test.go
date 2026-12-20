@@ -122,6 +122,20 @@ func (o *outbox) types() []notify.Type {
 	return out
 }
 
+// rotationSubject is the subject of the housekeeping principal of the
+// scheduled rotation.
+const rotationSubject = "housekeeping:issuer-rotation"
+
+// rotationPrincipal returns the housekeeping principal of the scheduled
+// rotation.
+func rotationPrincipal() identity.Principal {
+	return identity.Principal{
+		Subject: rotationSubject, DisplayName: rotationSubject, Admin: false, TokenID: "",
+		TokenExpiresAt: time.Time{}, TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
+		Kind: identity.KindService, Credential: "", JobID: "",
+	}
+}
+
 // harness is a service over a real SQLite store with one namespace.
 type harness struct {
 	t      *testing.T
@@ -175,6 +189,7 @@ func newHarness(t *testing.T, opts ...options) *harness {
 		Store: st.Issuer(), Namespaces: st, Sealer: scopedSealer{}, Notifier: h.outbox, Fetcher: nil,
 		Authorizer: grants{
 			alice: allActions(), "rita": {identity.ActionNamespaceRead},
+			rotationSubject: {identity.ActionNamespaceManageIssuer},
 		},
 		IssuerBaseURL: issuerHost, PublicURL: "https://api.example.com", Now: h.clock.Now, Log: nil,
 	}
@@ -183,7 +198,7 @@ func newHarness(t *testing.T, opts ...options) *harness {
 		o(&cfg, h)
 	}
 
-	h.svc, err = issuersvc.NewService(cfg)
+	h.svc, err = issuersvc.NewService(cfg, issuersvc.WithHousekeeping(rotationPrincipal(), st))
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}

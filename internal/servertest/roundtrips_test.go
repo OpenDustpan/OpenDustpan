@@ -104,6 +104,8 @@ const (
 	// traceRequest counts the round trips on the HTTP serve goroutine of a
 	// request. A background poller runs on another goroutine, so it does not count.
 	traceRequest
+	// Each readiness check runs on its own goroutine. Count only the sink probe.
+	traceSinkProbe
 	// traceBackup counts the round trips with a pkg/backup frame on a
 	// goroutine that does not serve a request. The poll of the status of an
 	// operation serves a request, so it does not count.
@@ -270,8 +272,9 @@ func (*roundTripTracer) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCo
 
 // stackFacts is what the tracer reads in the stack of a round trip.
 type stackFacts struct {
-	serving bool
-	backing bool
+	serving   bool
+	sinkProbe bool
+	backing   bool
 	// polling is true for a round trip of a loop whose turn count follows the
 	// clock: a claim attempt or a heartbeat of the durable runner.
 	polling bool
@@ -290,6 +293,7 @@ func inspectStack() stackFacts {
 	for {
 		frame, more := frames.Next()
 
+		facts.sinkProbe = facts.sinkProbe || strings.HasSuffix(frame.Function, "/pkg/dustpan.(*sinkLagProbe).Ping")
 		facts.serving = facts.serving || strings.HasPrefix(frame.Function, serveFrame)
 		facts.backing = facts.backing || strings.Contains(frame.Function, backupFrame)
 		facts.polling = facts.polling || isTimerLoopFrame(frame.Function)
@@ -324,6 +328,8 @@ var timerLoopMethod = regexp.MustCompile(`\)\.(?:Claim|Beat)(?:\.func\d+(?:\.\d+
 // accepts reports whether a round trip with the facts counts in the mode.
 func (m traceMode) accepts(facts stackFacts) bool {
 	switch m {
+	case traceSinkProbe:
+		return facts.sinkProbe
 	case traceRequest:
 		return facts.serving
 	case traceBackup:
@@ -1986,6 +1992,10 @@ const attemptClaimTrips = 23
 // The fixed part takes sessionKeyTableTrips off for session_keys, the table
 // of the session key ring, which a restore leaves empty.
 //
+// The fixed part takes jobSweepCursorTrips off for job_artifact_sweep_cursor,
+// the place of the walk of the job artifact sweep, which a restore leaves
+// empty.
+//
 // The fixed part also holds attemptClaimTrips, and perTable holds the
 // claimReadTrips of the claim read for the table file of each table: the
 // backup that the restore holds reads the claim before each put under
@@ -2003,8 +2013,9 @@ func restoreModel() costModel {
 			firstAdministratorTrips + claimTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips +
 			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips +
-			stagedAuditChainTrips +
-			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips,
+			stagedAuditChainTrips + changeOrderTablesTrips +
+			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips -
+			jobSweepCursorTrips - breakGlassPassTableTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2230,6 +2241,18 @@ const mfaEmptiedTableTrips = 2
 // gives 2.
 const sessionKeyTableTrips = 1
 
+// jobSweepCursorTrips is the change in the fixed part for
+// job_artifact_sweep_cursor, the place of the walk of the job artifact sweep.
+// A backup holds none of its rows, and the restore only reads it for its
+// column check, 1 round trip, where perOther gives 2.
+const jobSweepCursorTrips = 1
+
+// breakGlassPassTableTrips is the change in the fixed part for
+// gate_break_glass_passes, the emptied table of the break-glass passes of
+// gates in error. The restore only reads it for its column check, 1 round
+// trip, and perOther gives 2, so the fixed part takes 1 off.
+const breakGlassPassTableTrips = 1
+
 // blobDeleteLeaseTrips is the number of round trips that the waits for the
 // blob deleters add to a restore. The restore takes the exclusive lock of the
 // blob delete leases two times and counts the live leases one time: 3
@@ -2360,6 +2383,15 @@ const agentProbeTableTrips = 1
 // the tables that the dev strip does not count. No run measured one table
 // alone, so the constant holds only the sum. A backup matched the model.
 const redactionTablesTrips = -4
+
+// changeOrderTablesTrips is the change in the fixed part for the tables
+// change_orders and change_order_units, which are in Tables. The dev strip
+// counts no rows in them, so each costs 2 round trips fewer than a table in
+// the model, 4 fewer in all. The check of the staged change orders reads the
+// staged units and the staged change orders, one query each, 2 more in all.
+// The runs save no change order, so the tables are empty. The count does not
+// grow with the units.
+const changeOrderTablesTrips = -2*2 + 2
 
 // removalAlertTrips is the change in the fixed part for the table
 // member_removal_alerts. Like member_removals, it costs 2 round trips fewer

@@ -16,7 +16,8 @@ A trigger starts a plan and nothing else. It cannot start an apply, a refresh or
 a destroy. The plan is a job like any other job, so the gates, the approval
 rules, the change freezes and the manual locks of the namespace apply to it.
 
-To fire a trigger, the namespace needs a runner pool with the purpose `jobs`.
+The namespace needs a runner pool with the purpose `jobs` to save a
+`schedule` trigger or to fire any trigger.
 Use the [command to make a pool](runner-pools.md#make-a-pool).
 
 ## What this version does
@@ -175,7 +176,7 @@ minute start two jobs.
 | 409 | `trigger.fire-conflict` | See above. |
 | 409 | `job.frozen` | A change freeze of the namespace is active. |
 | 409 | `runner.pool-required` | The namespace has no pool for jobs or the selected pool cannot run jobs there. |
-| 422 | `job.unsupported` | The server cannot start the plan, for example for a unit of a tool that has no plan step. |
+| 422 | `job.unsupported` | The server cannot start the plan, for example for a Pulumi stack: no runner runs the Pulumi CLI yet. |
 | 429 | `job.limit` | The stack or workspace has too many open jobs. |
 
 A manual lock on the unit does not make the fire fail. The job waits with the

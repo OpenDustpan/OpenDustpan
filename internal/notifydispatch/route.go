@@ -91,7 +91,13 @@ func (d *Dispatcher) routeNotifications(
 	)
 
 	for i := range ns {
-		matched, err := notify.Route(ctx, ns[i], subs, d.cfg.Reader, nil)
+		matched, err := notify.Route(
+			ctx,
+			ns[i],
+			subs,
+			routePorts{Reader: d.cfg.Reader, FilterObjects: d.cfg.Objects},
+			nil,
+		)
 		if err != nil {
 			return nil, 0, fmt.Errorf("route %s: %w", ns[i].ID, err)
 		}
@@ -114,4 +120,10 @@ func newDelivery(scope notify.Scope, id string, sub *notify.Subscription, now ti
 		Attempts: 0, CreatedAt: now, Redeliveries: 0, NextAt: now, LastError: "",
 		DeliveredAt: time.Time{}, Owner: "", LeaseUntil: time.Time{}, Version: 0,
 	}
+}
+
+// routePorts gives notify.Route the reader and the units of the dispatcher.
+type routePorts struct {
+	notify.Reader
+	notify.FilterObjects
 }

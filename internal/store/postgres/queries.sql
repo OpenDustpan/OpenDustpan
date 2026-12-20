@@ -46,23 +46,23 @@ SET allow_forced_writes = $1, allow_unlocked_writes = $2
 WHERE name = $3;
 
 -- name: GetNamespaceIPAllowlist :one
-SELECT ip_allowlist
-FROM namespaces
-WHERE name = $1;
+-- Reads the IP allowlist of one namespace from the setting
+-- ipAllowlist.namespace of its settings: empty when the namespace has no
+-- list. No row means that no namespace has the name.
+SELECT COALESCE(s.value, '')::text AS ip_allowlist
+FROM namespaces AS n
+LEFT JOIN settings AS s ON s.scope_id = n.id AND s.key = 'ipAllowlist.namespace'
+WHERE n.name = $1;
 
 -- name: NamespacesWithList :many
--- Lists the namespaces that have an IP allowlist, with the list, at most lim of them.
-SELECT name, ip_allowlist
-FROM namespaces
-WHERE ip_allowlist <> ''
-ORDER BY name
+-- Lists the namespaces that have an IP allowlist (the setting
+-- ipAllowlist.namespace), with the list, at most lim of them.
+SELECT n.name, s.value AS ip_allowlist
+FROM settings AS s
+JOIN namespaces AS n ON n.id = s.scope_id
+WHERE s.key = 'ipAllowlist.namespace' AND s.value <> ''
+ORDER BY n.name
 LIMIT sqlc.arg('lim');
-
--- name: SetNamespaceIPAllowlist :execrows
--- Replaces the IP allowlist of one namespace (ADR 55, decision 8).
-UPDATE namespaces
-SET ip_allowlist = $1
-WHERE name = $2;
 
 -- name: GetNamespaceOutputSharingDefault :one
 SELECT output_sharing_default
@@ -3208,6 +3208,22 @@ FROM blob_purges;
 SELECT sequence FROM audit_sink_cursors
 WHERE sink = $1 AND namespace = $2;
 
+-- name: ListAuditSinkPending :many
+-- Read the first undelivered entry by sequence in each scope. An absent
+-- cursor starts at zero. Keep the origin fields for the same check as After.
+SELECT pending.at_ms, pending.agent_run, pending.agent_session, pending.tool,
+       pending.args_digest, pending.break_glass, pending.delegation_id, pending.secret_stage
+FROM (SELECT name FROM namespaces UNION ALL SELECT sqlc.arg(installation)::text) AS scope
+LEFT JOIN audit_sink_cursors c ON c.namespace = scope.name AND c.sink = sqlc.arg(sink)
+CROSS JOIN LATERAL (
+    SELECT e.at_ms, e.agent_run, e.agent_session, e.tool, e.args_digest,
+           e.break_glass, e.delegation_id, e.secret_stage
+    FROM audit_entries e
+    WHERE e.namespace = scope.name AND e.sequence > COALESCE(c.sequence, 0)
+    ORDER BY e.sequence
+    LIMIT 1
+) AS pending;
+
 -- name: AdvanceAuditSinkCursor :exec
 -- Moves the cursor of a sink in a namespace up to a sequence. A cursor that
 -- is already at the sequence or higher stays, so two instances that ship
@@ -4168,6 +4184,94 @@ SELECT id
 FROM namespaces
 WHERE name = $1;
 
+-- name: LockChangeOrderCreates :exec
+-- Takes a lock for the rest of the transaction, so two creates of change
+-- orders in one namespace count the open change orders one after the other.
+-- The fence holds the row of the namespace FOR SHARE, so a row lock FOR
+-- UPDATE here could deadlock two creates.
+SELECT pg_advisory_xact_lock(
+  hashtextextended('change-order-creates:' || current_schema() || ':' || sqlc.arg(namespace)::text, 0));
+
+-- name: CountOpenChangeOrders :one
+-- The count of the change orders of the namespace that are not terminal.
+SELECT count(*) FROM change_orders
+WHERE namespace_id = sqlc.arg('namespace_id') AND state NOT IN ('applied', 'closed', 'expired');
+
+-- name: CountOpenChangeOrdersOfUnit :one
+-- The count of the change orders that are not terminal and whose current
+-- revision holds the unit.
+SELECT count(*) FROM change_order_units AS u
+JOIN change_orders AS o ON o.id = u.change_order_id AND o.revision = u.revision
+WHERE u.unit_id = sqlc.arg('unit_id') AND o.state NOT IN ('applied', 'closed', 'expired');
+
+-- name: GetChangeOrder :one
+-- One change order with the name of its namespace. A row of a namespace
+-- that no longer exists is not found.
+SELECT o.id, n.name AS namespace_name, o.title, o.description, o.creator_id, o.creator_subject, o.creator_kind,
+       o.state, o.version, o.revision, o.closed_by_id, o.closed_by_subject, o.closed_by_kind, o.close_reason,
+       o.closed_at_ms, o.created_at_ms, o.updated_at_ms
+FROM change_orders AS o
+JOIN namespaces AS n ON n.id = o.namespace_id
+WHERE o.id = sqlc.arg('id');
+
+-- name: GetChangeOrderUnitOfNamespace :many
+-- The inventory rows of the unit ID in the namespace, each with a flag
+-- that the unit is deleted.
+SELECT i.tool, i.name,
+       EXISTS (SELECT 1 FROM inventory_deleted AS d WHERE d.tool = i.tool AND d.unit_id = i.unit_id) AS deleted
+FROM inventory AS i
+WHERE i.namespace = sqlc.arg('namespace') AND i.unit_id = sqlc.arg('unit_id');
+
+-- name: InsertChangeOrder :exec
+INSERT INTO change_orders (
+    id, namespace_id, title, description, creator_id, creator_subject, creator_kind, state, version, revision,
+    created_at_ms, updated_at_ms
+) VALUES (
+    sqlc.arg('id'), sqlc.arg('namespace_id'), sqlc.arg('title'), sqlc.arg('description'), sqlc.arg('creator_id'),
+    sqlc.arg('creator_subject'), sqlc.arg('creator_kind'), sqlc.arg('state'), sqlc.arg('version'),
+    sqlc.arg('revision'), sqlc.arg('created_at_ms'), sqlc.arg('updated_at_ms')
+);
+
+-- name: InsertChangeOrderUnit :exec
+INSERT INTO change_order_units (change_order_id, revision, unit_id, tool, name, position)
+VALUES (sqlc.arg('change_order_id'), sqlc.arg('revision'), sqlc.arg('unit_id'), sqlc.arg('tool'), sqlc.arg('name'),
+        sqlc.arg('position'));
+
+-- name: ListChangeOrderUnits :many
+SELECT unit_id, tool, name
+FROM change_order_units
+WHERE change_order_id = sqlc.arg('change_order_id') AND revision = sqlc.arg('revision')
+ORDER BY position;
+
+-- name: ListChangeOrders :many
+-- One page of the change orders of the namespace, after the cursor. An
+-- empty states value keeps each state; else it holds the states as
+-- '|planning|closed|'.
+SELECT o.id, n.name AS namespace_name, o.title, o.description, o.creator_id, o.creator_subject, o.creator_kind,
+       o.state, o.version, o.revision, o.closed_by_id, o.closed_by_subject, o.closed_by_kind, o.close_reason,
+       o.closed_at_ms, o.created_at_ms, o.updated_at_ms
+FROM change_orders AS o
+JOIN namespaces AS n ON n.id = o.namespace_id
+WHERE o.namespace_id = sqlc.arg('namespace_id')
+  AND (sqlc.arg('states')::text = '' OR strpos(sqlc.arg('states')::text, '|' || o.state || '|') > 0)
+  AND (sqlc.arg('author')::text = '' OR o.creator_id = sqlc.arg('author'))
+  AND (sqlc.arg('unit_id')::text = '' OR EXISTS (
+      SELECT 1 FROM change_order_units AS u
+      WHERE u.change_order_id = o.id AND u.revision = o.revision AND u.unit_id = sqlc.arg('unit_id')))
+  AND (o.created_at_ms > sqlc.arg('after_ms') OR (o.created_at_ms = sqlc.arg('after_ms') AND o.id COLLATE "C" > sqlc.arg('after_id')::text))
+ORDER BY o.created_at_ms, o.id COLLATE "C"
+LIMIT sqlc.arg('page_limit')::bigint;
+
+-- name: UpdateChangeOrderEnd :execrows
+-- Writes the end of a change order when its version is the version that
+-- the transaction read.
+UPDATE change_orders
+SET state = sqlc.arg('state'), version = sqlc.arg('new_version'), closed_by_id = sqlc.arg('closed_by_id'),
+    closed_by_subject = sqlc.arg('closed_by_subject'), closed_by_kind = sqlc.arg('closed_by_kind'),
+    close_reason = sqlc.arg('close_reason'), closed_at_ms = sqlc.arg('closed_at_ms'),
+    updated_at_ms = sqlc.arg('updated_at_ms')
+WHERE id = sqlc.arg('id') AND version = sqlc.arg('old_version');
+
 -- name: GetCollectionNameByID :one
 SELECT name
 FROM collections
@@ -4559,6 +4663,30 @@ WHERE namespace_id = sqlc.arg(namespace_id) AND level = 'unit' AND unit_id = sql
 DELETE FROM gate_objects
 WHERE namespace_id = sqlc.arg(namespace_id) AND scope_key = sqlc.arg(scope_key);
 
+-- name: InsertGateBreakGlassPass :exec
+-- The issue of a break-glass pass. A pass ends 15 minutes after its issue.
+INSERT INTO gate_break_glass_passes (id, namespace_id, holder, unit_id, operation_kind, record_id, reason,
+                                     issued_at_ms, expires_at_ms)
+VALUES (sqlc.arg(id), sqlc.arg(namespace_id), sqlc.arg(holder), sqlc.arg(unit_id), sqlc.arg(operation_kind),
+        sqlc.arg(record_id), sqlc.arg(reason), sqlc.arg(issued_at_ms), sqlc.arg(expires_at_ms));
+
+-- name: UseGateBreakGlassPass :one
+-- The use of a break-glass pass, in one conditional statement: it marks the
+-- pass used only when the whole key matches, the pass is unused and the time
+-- of the use is in the window of the pass. It returns no row for a missing,
+-- a used, an expired and a foreign pass.
+UPDATE gate_break_glass_passes
+SET used_at_ms = sqlc.arg(used_at_ms), used_record_id = sqlc.arg(used_record_id)
+WHERE id = sqlc.arg(id)
+  AND namespace_id = sqlc.arg(namespace_id)
+  AND holder = sqlc.arg(holder)
+  AND unit_id = sqlc.arg(unit_id)
+  AND operation_kind = sqlc.arg(operation_kind)
+  AND used_at_ms = 0
+  AND issued_at_ms <= sqlc.arg(window_start_ms)
+  AND expires_at_ms > sqlc.arg(window_end_ms)
+RETURNING id, holder, unit_id, operation_kind, record_id, reason, issued_at_ms;
+
 -- name: InsertGateRecord :exec
 INSERT INTO gate_records (id, namespace_id, point, change_kind, change_id, at_ms, last_at_ms, count, refusal_key, body)
 VALUES (sqlc.arg(id), sqlc.arg(namespace_id), sqlc.arg(point), sqlc.arg(change_kind), sqlc.arg(change_id),
@@ -4709,6 +4837,26 @@ SELECT c.id, c.workspace_id, c.job_id, w.name
 FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
 WHERE c.job_id = sqlc.arg(job_id) AND c.state = 'accepted' AND w.namespace = sqlc.arg(namespace)
 ORDER BY c.workspace_id, c.seq;
+
+-- name: ListWorkspaceClaimJobs :many
+-- The IDs of the jobs that hold an accepted claim in a workspace of one
+-- namespace, each one time, in ascending order, only the IDs after after_job,
+-- at most max_rows. A claim of the local wrapper has no job and is not listed.
+SELECT DISTINCT c.job_id
+FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
+WHERE c.state = 'accepted' AND c.job_id <> '' AND c.job_id > sqlc.arg(after_job) AND w.namespace = sqlc.arg(namespace)
+ORDER BY c.job_id
+LIMIT sqlc.arg(max_rows)::bigint;
+
+-- name: LockJobForClaimEnd :one
+-- The run of one job, for the check before its claims end: the namespace,
+-- the state, the current phase and the operation of that phase. It holds the
+-- row of the job until the transaction ends, so that the job cannot move to
+-- another phase or operation between the check and the end of the claims.
+SELECT n.name AS namespace, j.state, j.current_phase, j.current_operation
+FROM jobs AS j JOIN namespaces AS n ON n.id = j.namespace_id
+WHERE j.id = sqlc.arg(id)
+FOR SHARE OF j;
 
 -- name: ListWorkspaceClaimTouches :many
 SELECT version_id, addresses, finalized_at_ms, all_addresses FROM workspace_claim_touches WHERE workspace_id = $1 ORDER BY seq;
@@ -5215,6 +5363,15 @@ VALUES (
     sqlc.arg(scope_kind), sqlc.arg(unit_id), sqlc.arg(document), sqlc.arg(digest), 1, sqlc.arg(updated_at_ms)
 )
 ON CONFLICT (namespace_id, scope_kind, unit_id) DO NOTHING;
+
+-- name: ListUnitProxyRuleSets :many
+-- The proxy rule set of each unit of the namespace, in the order of the unit
+-- ID. The set of the namespace itself is not in the result.
+SELECT p.unit_id, p.document, p.digest, p.version, p.updated_at_ms
+FROM proxy_rule_sets AS p
+JOIN namespaces AS n ON n.id = p.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND p.scope_kind = 'unit'
+ORDER BY p.unit_id COLLATE "C";
 
 -- name: UpdateProxyRuleSet :execrows
 -- A row of another version than the one that the caller read is not written.
@@ -6205,15 +6362,35 @@ UPDATE notification_cursors
 SET sequence = sqlc.arg(to_sequence)
 WHERE name = sqlc.arg(name) AND scope = sqlc.arg(scope) AND sequence = sqlc.arg(from_sequence);
 
+-- name: GetNotificationFilterCollection :one
+-- The collection with the stable ID in the namespace with the stable ID: an
+-- object entry of a notification filter. A collection of another namespace
+-- has no row here.
+SELECT c.namespace, c.name
+FROM collections AS c
+JOIN namespaces AS n ON n.name = c.namespace
+WHERE c.id = sqlc.arg(id) AND n.id = sqlc.arg(namespace_id);
+
+-- name: GetNotificationFilterUnit :one
+-- The live unit with the stable ID in the namespace with the stable ID, with
+-- the stable ID of its collection: what a notification filter reads of a
+-- unit. A unit of another namespace has no row here.
+SELECT i.namespace, i.tool, i.name, i.unit_id, CAST(COALESCE(c.id, '') AS TEXT) AS collection_id
+FROM inventory AS i
+JOIN namespaces AS n ON n.name = i.namespace
+LEFT JOIN collection_members AS m ON m.unit_id = i.unit_id AND m.namespace = i.namespace
+LEFT JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
+WHERE i.unit_id = sqlc.arg(unit_id) AND n.id = sqlc.arg(namespace_id);
+
 -- name: GetNotificationSubscription :one
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
 WHERE s.id = sqlc.arg(id);
 
 -- name: ListNotificationSubscriptions :many
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
@@ -6221,7 +6398,7 @@ WHERE s.scope = sqlc.arg(scope)
 ORDER BY s.id COLLATE "C";
 
 -- name: ListNotificationSubscriptionsOfSink :many
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
@@ -6231,9 +6408,10 @@ ORDER BY s.id COLLATE "C";
 -- name: InsertNotificationSubscription :execrows
 -- A subscription with the same ID is not written.
 INSERT INTO notification_subscriptions (
-    id, scope, sink_id, types, objects, min_severity, state, reason, created_by, version
+    id, scope, sink_id, types, objects, tools, min_severity, state, reason, created_by, version
 ) VALUES (
-    sqlc.arg(id), sqlc.arg(scope), sqlc.arg(sink_id), sqlc.arg(types), sqlc.arg(objects), sqlc.arg(min_severity),
+    sqlc.arg(id), sqlc.arg(scope), sqlc.arg(sink_id), sqlc.arg(types), sqlc.arg(objects), sqlc.arg(tools),
+    sqlc.arg(min_severity),
     sqlc.arg(state), sqlc.arg(reason), sqlc.arg(created_by), 1
 )
 ON CONFLICT (id) DO NOTHING;
@@ -6243,6 +6421,7 @@ ON CONFLICT (id) DO NOTHING;
 -- version guards the replace.
 UPDATE notification_subscriptions
 SET sink_id = sqlc.arg(sink_id), types = sqlc.arg(types), objects = sqlc.arg(objects),
+    tools = sqlc.arg(tools),
     min_severity = sqlc.arg(min_severity), state = sqlc.arg(state), reason = sqlc.arg(reason),
     created_by = sqlc.arg(created_by), version = notification_subscriptions.version + 1
 WHERE notification_subscriptions.id = sqlc.arg(id) AND notification_subscriptions.scope = sqlc.arg(scope)
@@ -6798,6 +6977,19 @@ JOIN job_logs AS l ON l.id = c.log_id AND l.namespace_id = c.namespace_id
 JOIN namespaces AS n ON n.id = c.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND l.job_id = sqlc.arg(job_id) AND c.confirmed = 1
 ORDER BY c.blob_key;
+
+-- name: GetJobArtifactSweepCursor :one
+-- The place of the walk of the job artifact sweep: the ID of the last job that
+-- the walk of a run read. No row means that the next walk starts at the newest
+-- job.
+SELECT after_job_id FROM job_artifact_sweep_cursor WHERE id = 1;
+
+-- name: SetJobArtifactSweepCursor :exec
+-- Stores the place of the walk of the job artifact sweep in the one row.
+INSERT INTO job_artifact_sweep_cursor (id, after_job_id, updated_at_ms)
+VALUES (1, $1, $2)
+ON CONFLICT (id) DO UPDATE
+SET after_job_id = EXCLUDED.after_job_id, updated_at_ms = EXCLUDED.updated_at_ms;
 
 -- name: InsertJobToken :exec
 INSERT INTO job_tokens (

@@ -38,17 +38,17 @@ server does not store them, and an operator cannot change them.
 
 | Role | What it holds |
 | --- | --- |
-| `viewer` | Read the namespace, the collections, the units, the outputs (the action `unit:read-outputs`), the profiles and the gates. Read the runner pools, the runners and the source filter (`namespace:read-runners`). Manage its own saved views. |
+| `viewer` | Read the namespace, the collections, the units, the outputs (the action `unit:read-outputs`), the profiles and the gates. Read the runner pools, the runners and the source filter (`namespace:read-runners`). Read jobs (`job:read`). Manage its own saved views. |
 | `auditor` | Everything in `viewer`, plus the audit log and the access of each object. |
 | `secret-viewer` | Everything in `viewer`, plus read the secrets of a unit. |
-| `planner` | Everything in `viewer`, plus plan jobs and their logs. |
-| `writer` | Everything in `viewer`, plus write, encrypt and decrypt state, read secrets and set the context of a unit. |
+| `planner` | Everything in `viewer`, plus start jobs that only plan (`unit:run-plan`), and read their masked plans (`job:read-plans`) and their logs (`job:read-logs`). |
+| `writer` | Everything in `planner`, plus write, encrypt and decrypt state, read secrets and set the context of a unit. |
 | `maintainer` | Everything in `writer`, plus manage, move, restore and lock units. It also manages collections and their units. It reads and uses the git host connections and the placement rules. It manages runner pools and runners (`namespace:manage-runners`), and defines custom steps (`unit:define-steps`). |
-| `admin` | Every action of the data family. This includes the management of access on the namespace. |
-| `installation-operator` | Every action of the operator family for the installation, except `namespace:break-freeze`. |
+| `admin` | Every action of the data family. This includes the management of access on the namespace, and the start of jobs that apply, destroy or write back (`unit:run-apply`, `unit:run-destroy`, `unit:write-back`). |
+| `installation-operator` | Every action of the operator family for the installation, except `namespace:break-freeze`. This includes the change of the audit checkpoints (`server:manage-audit`). |
 | `freeze-breaker` | The action `namespace:break-freeze`, granted on the installation. It lets the holder start a job through an active freeze with a `breakFreezeReason`. It holds no other action. Grant it with `POST /api/server/grants` and the body `{"subject":"principal:<id>","role":"freeze-breaker"}`. See the [freeze guide](freeze.md). |
 | `account-administrator` | The administration family, except the sign-in management and the access restore, plus the data family and the delegation family. It makes the tokens of each service principal whose reach is inside its own reach. |
-| `site-administrator` | The operator, administration, data and delegation families. It holds each action of these families, except the actions of the caller's own access. No built-in role holds an action that no family lists, for example `unit:run-apply`, `unit:run-destroy`, `unit:write-back` and `runner:claim`. Only the bootstrap admin token passes these actions. |
+| `site-administrator` | The operator, administration, data and delegation families. It holds each action of these families, except the actions of the caller's own access and the housekeeping actions. No built-in role holds an action that no family lists. `runner:join` and `runner:claim` are in no family on purpose: only a join token, a runner key or a job session holds them. |
 | `token-manager` | The action `principal:manage-tokens`, which issues service tokens. |
 
 The `planner` role cannot apply, destroy, approve, cancel or read secrets. The [planner role guide](planner-role.md) describes the role in detail.
@@ -217,7 +217,7 @@ for each request and keeps no allow, so a personal access token whose only
 grant ended gets `403` on the next CLI command. To see which grants a token
 still holds, read an [access review](access-review.md) of an object with the
 `subject` filter, for example
-`GET /api/server/namespaces/{namespace}/access-review?subject=principal:<id>`.
+`GET /api/dustpan/v1/namespaces/{namespace}/access-review?subject=principal:<id>`.
 
 ```sh
 curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
@@ -236,7 +236,7 @@ its ID:
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" \
-  "https://dustpan.example.com/api/server/access-review?subject=principal:<id>"
+  "https://dustpan.example.com/api/dustpan/v1/access-review?subject=principal:<id>"
 curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
   https://dustpan.example.com/api/server/grants/grt-...
 ```
@@ -250,7 +250,7 @@ collection to find the missing grant:
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" \
-  "https://dustpan.example.com/api/server/namespaces/acme/collections/payments/access-review?limit=100"
+  "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/collections/payments/access-review?limit=100"
 ```
 
 A token with a grant on a collection or on a unit in a namespace also
@@ -288,7 +288,7 @@ the grant on `@server`, read the access review of the installation:
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" \
-  https://dustpan.example.com/api/server/access-review
+  https://dustpan.example.com/api/dustpan/v1/access-review
 ```
 
 To read the value and its source, use `GET /api/dustpan/v1/settings`. To restore

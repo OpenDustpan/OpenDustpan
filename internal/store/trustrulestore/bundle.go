@@ -3,8 +3,11 @@ package trustrulestore
 import (
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/trustrule"
 )
@@ -169,6 +172,75 @@ func PlanBundle(stored BundleRow, vs []VersionRow, w BundleWrite) (BundlePlan, e
 	}
 
 	return plan, nil
+}
+
+// The keys of the changes that a bundle write adds to its audit entry.
+const (
+	// ChangeVersion is the version that the write made (New) or deleted (Old).
+	ChangeVersion = "version"
+	// ChangeActive is the active version before (Old) and after (New) the
+	// write. A write that keeps the active version has no such change.
+	ChangeActive = "active"
+	// ChangeRetired lists the versions that a save or a rotate deleted to keep
+	// at most trustrule.MaxBundleVersions versions, in Old, oldest first.
+	ChangeRetired = "retired"
+)
+
+// PlanChanges returns the changes of the audit entry of the write of plan to
+// the stored bundle row: the new version, the change of the active version and
+// the versions that the write retires. A stored row with no ID means that the
+// write makes the bundle, so the active version has no old value. The store
+// adds the changes in the transaction of the write, so the entry names what
+// the write did and not what the caller asked.
+func PlanChanges(stored BundleRow, plan BundlePlan) []audit.Change {
+	out := []audit.Change{versionMade(plan.Next)}
+
+	switch {
+	case stored.ID == "":
+		out = append(out, audit.Change{
+			Key: ChangeActive, Old: nil, New: strconv.FormatInt(plan.Active, 10), Layer: "", TakesEffect: "",
+		})
+	case stored.Active != plan.Active:
+		old := strconv.FormatInt(stored.Active, 10)
+		out = append(out, audit.Change{
+			Key: ChangeActive, Old: &old, New: strconv.FormatInt(plan.Active, 10), Layer: "", TakesEffect: "",
+		})
+	default:
+		// The write keeps the active version: no change to name.
+	}
+
+	if len(plan.Retired) > 0 {
+		retired := numberList(plan.Retired)
+		out = append(out, audit.Change{Key: ChangeRetired, Old: &retired, New: "", Layer: "", TakesEffect: ""})
+	}
+
+	return out
+}
+
+// DeleteChanges returns the change of the audit entry of the delete of
+// version: the deleted version in Old.
+func DeleteChanges(version int64) []audit.Change {
+	old := strconv.FormatInt(version, 10)
+
+	return []audit.Change{{Key: ChangeVersion, Old: &old, New: "", Layer: "", TakesEffect: ""}}
+}
+
+// versionMade returns the change of a version that a write made.
+func versionMade(n int64) audit.Change {
+	return audit.Change{Key: ChangeVersion, Old: nil, New: strconv.FormatInt(n, 10), Layer: "", TakesEffect: ""}
+}
+
+// numberList returns the numbers in ascending order, separated by commas.
+func numberList(numbers []int64) string {
+	sorted := slices.Clone(numbers)
+	slices.Sort(sorted)
+
+	parts := make([]string, 0, len(sorted))
+	for _, n := range sorted {
+		parts = append(parts, strconv.FormatInt(n, 10))
+	}
+
+	return strings.Join(parts, ",")
 }
 
 // Bundle returns the bundle of the stored rows, or ErrCorrupt when they do not
