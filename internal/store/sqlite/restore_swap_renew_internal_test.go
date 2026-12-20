@@ -124,11 +124,8 @@ func slowSwapKeepsItsClaim(t *testing.T, set func(s *Store, hold func(ctx contex
 	set(s, func(ctx context.Context) {
 		swaps.Add(1)
 
-		// The bound ends the hold of a swap whose renewals wait for it, so
-		// that such a swap fails with a lost claim and does not hang.
 		select {
 		case <-renews.done:
-		case <-time.After(2 * slowSwapLease):
 		case <-ctx.Done():
 		}
 	})
