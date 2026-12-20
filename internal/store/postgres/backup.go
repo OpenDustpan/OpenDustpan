@@ -48,6 +48,7 @@ const (
 	pgColEndedAtMs   = "ended_at_ms"
 	pgColError       = "error"
 	pgColName        = "name"
+	pgColDescription = "description"
 	pgColKey         = "key"
 	pgColIssuer      = "issuer"
 	pgColNamespace   = "namespace"
@@ -141,6 +142,7 @@ func pgCopyTables() []pgCopyTable {
 	tables = append(tables, pgCopyMFATables()...)
 	tables = append(tables, pgCopySavedViewTables()...)
 	tables = append(tables, pgCopyDriftTables()...)
+	tables = append(tables, pgCopyChangeOrderTables()...)
 	tables = append(tables, pgCopyUnitSettingsTables()...)
 	tables = append(tables, pgCopyGitHostTables()...)
 	tables = append(tables, pgCopyRegistryTables()...)
@@ -290,8 +292,8 @@ func pgCopyScopeTables() []pgCopyTable {
 		},
 		{
 			table:   "inventory_labels",
-			columns: []string{pgColNamespace, pgColUnitID, "label_key", "label_value"},
-			orderBy: []string{pgColUnitID, "label_key"},
+			columns: []string{pgColNamespace, pgColUnitID, pgColLabelKey, "label_value"},
+			orderBy: []string{pgColUnitID, pgColLabelKey},
 		},
 		{
 			table:   "inventory_deleted",
@@ -473,7 +475,7 @@ func pgRestoreColumns() []string {
 	return []string{
 		"id", pgColState, "backup_id", "pre_backup_id", "requested_by",
 		pgColStartedAtMs, pgColEndedAtMs, "error", "dev_report", "maintenance_entered", "audit_events",
-		"cleanup_deferrals", "cleanup_wait",
+		"cleanup_deferrals", "cleanup_wait", "swap_tries",
 	}
 }
 
@@ -619,12 +621,25 @@ func pgProfileOpenSessionColumns() []string {
 func pgEmptiedTables() []pgCopyTable {
 	return slices.Concat(
 		pgEmptiedBaseTables(),
+		pgJobSweepTables(),
 		pgSessionKeyTables(),
 		pgEmptiedAgentTables(),
 		pgCopyClaimTables(),
 		pgMFAEmptiedTables(),
 		pgBreakGlassPassTables(),
 	)
+}
+
+// pgJobSweepTables lists the table of the place of the walk of the job
+// artifact sweep: a backup leaves it out, and a restore empties it.
+func pgJobSweepTables() []pgCopyTable {
+	return []pgCopyTable{
+		{
+			table:   backup.TableJobArtifactSweepCursor,
+			columns: []string{"id", "after_job_id", pgColUpdatedAtMs},
+			orderBy: []string{"id"},
+		},
+	}
 }
 
 // pgBreakGlassPassTables lists the table of the break-glass passes of gates
@@ -2522,11 +2537,11 @@ func backupConflict(ctx context.Context, q *db.Queries, id backup.ID) error {
 }
 
 // checkStagedFeatureRows checks the rows of the staged features that have rules
-// of their own: the drift results, the unit settings, the registry, the Git host connections,
+// of their own: the drift results, the change orders, the unit settings, the registry, the Git host connections,
 // the notification sinks, the triggers, the self-service blueprints, the trust rules, the
 // break-glass reviews, the sweep targets and the sweeps.
 func checkStagedFeatureRows(ctx context.Context, pool db.DBTX, staging string, restoreAt time.Time) error {
-	if err := checkStagedDriftResults(ctx, pool, staging); err != nil {
+	if err := checkStagedDriftAndChangeOrders(ctx, pool, staging); err != nil {
 		return err
 	}
 

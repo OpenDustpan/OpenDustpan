@@ -1019,14 +1019,12 @@ func (a *failingHelperAudit) Append(ctx context.Context, fence namespace.Fence, 
 func TestStepEndHelperDenialsAreChecked(t *testing.T) {
 	t.Parallel()
 
-	six := []protocol.HelperDenial{
-		{Reason: protocol.HelperDeniedPeer, Count: 1},
-		{Reason: protocol.HelperDeniedPeerCred, Count: 1},
-		{Reason: protocol.HelperDeniedRequest, Count: 1},
-		{Reason: protocol.HelperDeniedLimit, Count: 1},
-		{Reason: protocol.HelperDeniedDeadline, Count: 1},
-		{Reason: protocol.HelperDeniedPeer, Count: 1},
+	tooMany := make([]protocol.HelperDenial, 0, len(protocol.HelperDeniedReasons())+1)
+	for _, r := range protocol.HelperDeniedReasons() {
+		tooMany = append(tooMany, protocol.HelperDenial{Reason: r, Count: 1})
 	}
+
+	tooMany = append(tooMany, protocol.HelperDenial{Reason: protocol.HelperDeniedPeer, Count: 1})
 
 	hostile := []struct {
 		name    string
@@ -1038,7 +1036,7 @@ func TestStepEndHelperDenialsAreChecked(t *testing.T) {
 			{Reason: protocol.HelperDeniedPeer, Count: 1},
 			{Reason: protocol.HelperDeniedPeer, Count: 2},
 		}},
-		{"six entries", six},
+		{"more entries than reasons", tooMany},
 		{"count of zero", []protocol.HelperDenial{{Reason: protocol.HelperDeniedPeer, Count: 0}}},
 		{"negative count", []protocol.HelperDenial{{Reason: protocol.HelperDeniedPeer, Count: -1}}},
 		{"count above the maximum", []protocol.HelperDenial{
@@ -3241,4 +3239,102 @@ func (c cancelAfterLookup) CheckHandoffToken(
 	now time.Time,
 ) error {
 	return forwardHandoffCheck(ctx, c.SessionStore, sum, kind, now)
+}
+
+// TestOperationSharedVolumeDeniedAudit proves that the refusals of the helper
+// read of the shared volume reach the audit log: a step end that counts them
+// writes one entry with the outcome denied that names each check.
+func TestOperationSharedVolumeDeniedAudit(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, nil)
+			l := s.launch()
+
+			denials := []protocol.HelperDenial{
+				{Reason: protocol.HelperDeniedSharedSymlink, Count: 1},
+				{Reason: protocol.HelperDeniedSharedHardLink, Count: 1},
+				{Reason: protocol.HelperDeniedSharedNotRegular, Count: 1},
+				{Reason: protocol.HelperDeniedSharedTooLarge, Count: 2},
+			}
+
+			l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
+			l.expect(t, "end with shared read refusals", helperDenialEnd(l, denials), http.StatusNoContent, "")
+
+			got := log.helperDenialEntries()
+			if len(got) != 1 || got[0].Outcome != audit.OutcomeDenied {
+				t.Fatalf("helper denial entries = %+v, want 1 denied", got)
+			}
+
+			for _, want := range []string{
+				"shared-symlink 1", "shared-hard-link 1", "shared-not-regular 1",
+				"shared-too-large 2",
+			} {
+				if !strings.Contains(got[0].Reason, want) {
+					t.Fatalf("entry reason = %q, want %q", got[0].Reason, want)
+				}
+			}
+		})
+	}
+}
+
+// checkHelperDenialEntry ends a step with denials and checks the one denied
+// entry that names each reason and its count.
+func checkHelperDenialEntry(t *testing.T, b backend, denials []protocol.HelperDenial, want ...string) {
+	t.Helper()
+
+	s, log := newAuditedSessionEnv(t, b, nil)
+	l := s.launch()
+
+	l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
+	l.expect(t, "end with handoff refusals", helperDenialEnd(l, denials), http.StatusNoContent, "")
+
+	got := log.helperDenialEntries()
+	if len(got) != 1 || got[0].Outcome != audit.OutcomeDenied {
+		t.Fatalf("helper denial entries = %+v, want 1 denied", got)
+	}
+
+	for _, w := range want {
+		if !strings.Contains(got[0].Reason, w) {
+			t.Fatalf("entry reason = %q, want %q", got[0].Reason, w)
+		}
+	}
+}
+
+// TestOperationHandoffSocketDeniedAudit proves that the refusals of the
+// handoff socket reach the audit log: another user, a wrong key and a request
+// outside a tool step.
+func TestOperationHandoffSocketDeniedAudit(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkHelperDenialEntry(t, b, []protocol.HelperDenial{
+				{Reason: protocol.HelperDeniedPeer, Count: 1},
+				{Reason: protocol.HelperDeniedKey, Count: 3},
+				{Reason: protocol.HelperDeniedStep, Count: 1},
+			}, "peer 1", "key 3", "step 1")
+		})
+	}
+}
+
+// TestOperationStepCredentialsDeniedAudit proves the entry of a refused request
+// for the credentials of a step that does not run: the request of a later
+// step for the credential of an earlier step gets the reason step.
+func TestOperationStepCredentialsDeniedAudit(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkHelperDenialEntry(t, b, []protocol.HelperDenial{{Reason: protocol.HelperDeniedStep, Count: 2}},
+				"step 2")
+		})
+	}
 }

@@ -222,6 +222,24 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
 
 ## Structure
 
+Rewritten 2026-12-18 to match main: `pkg/registry` is part of the public SDK
+and imports no `internal` package, and the purpose-key port is
+`sessionkeysvc.PurposeKeys` in `internal/sessionkeysvc`. So the signer lives in
+the NEW package `internal/registry/pluginurl` (`Signer`, `NewSigner`, `Claims`,
+`NewClaims`, `Verified`, `Platform`, the reason sentinels and
+`ErrUnavailable`), with the names below mapped: `PluginURLSigner` is
+`pluginurl.Signer`, `VerifiedPluginURL` is `pluginurl.Verified`,
+`PluginURLValidity` and `PluginURLClockSkew` are `pluginurl.Validity` and
+`pluginurl.ClockSkew`. The claims name the namespace ID and the namespace
+name; the download reads the namespace by name and refuses a record with
+another ID. The claims also name the subject, the kind and the
+administrator flag of the issuer, so the download authorizes the same
+principal again. The service methods are `ResolvePluginPackage`,
+`VerifyPluginURL` and `OpenSignedPluginArchive`, which reuses
+`ResolvePluginArchive` and `StreamPluginArchive`: the issuer is authorized
+again in both, the revoked check and the SHA-256 check run as for the token
+route.
+
 - The NEW unexported type `pluginURLClaims` in NEW file `pkg/registry/pluginurl.go`
   holds the fields of the payload. Only `newPluginURLClaims` makes one, and it
   checks each field with the allowlists of decision 2 and a non-zero

@@ -55,6 +55,10 @@ type Config struct {
 	Issuer        *issuersvc.Service
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate route.AddressChecker
 	// Audit keeps the entries of the requests that the Authorizer refuses.
 	Audit audit.Store
 	// Namespaces reads the namespace of an entry that the shared denial limiter
@@ -68,20 +72,21 @@ type Config struct {
 	// Sessions checks the console session cookie of a request with no
 	// Authorization header. Optional: nil accepts access tokens only.
 	Sessions *sessionauth.Checker
-	// SessionPolicy gives the token freshness window. Optional.
+	// SessionPolicy gives the fresh-authentication window. Optional.
 	SessionPolicy SessionPolicy
 	Logger        *slog.Logger
 }
 
 // Handler serves the issuer routes.
 type Handler struct {
-	issuer   *issuersvc.Service
-	authn    identity.Authenticator
-	authz    identity.Authorizer
-	guard    *refusal.Recorder
-	sessions *sessionauth.Checker
-	policy   SessionPolicy
-	logger   *slog.Logger
+	addresses route.AddressChecker
+	issuer    *issuersvc.Service
+	authn     identity.Authenticator
+	authz     identity.Authorizer
+	guard     *refusal.Recorder
+	sessions  *sessionauth.Checker
+	policy    SessionPolicy
+	logger    *slog.Logger
 	// freshGuard asks for a fresh authentication when the policy requires
 	// one. NewHandler sets a guard that always requires the step (fail
 	// closed); SetFreshPolicy replaces it.
@@ -115,6 +120,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		authn:      cfg.Authenticator,
 		authz:      cfg.Authorizer,
 		guard:      recorder.WithLimiter(cfg.DenialLimiter).WithSurface("issuer"),
+		addresses:  cfg.AddressGate,
 		sessions:   cfg.Sessions,
 		policy:     cfg.SessionPolicy,
 		logger:     cfg.Logger,

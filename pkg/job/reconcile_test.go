@@ -116,22 +116,29 @@ func TestReconcileRechecksTheDefaultsFailsOnMain(t *testing.T) {
 		name          string
 		read          func(context.Context, *job.Job) (job.Decision, error)
 		withoutWriter bool
+		holdErr       error
+		// held is the number of entries that come with the wait.
+		held int
 	}{
-		{"missing", nil, false},
-		{"missing writer", decisionFor(job.PhaseApply, "default"), true},
+		{"missing", nil, false, nil, 1},
+		{"missing writer", decisionFor(job.PhaseApply, "default"), true, nil, 0},
 		{"failed", func(context.Context, *job.Job) (job.Decision, error) {
 			return job.Decision{Allow: true, Reason: "", Gates: nil, PolicyVersion: ""}, errFreezeReadBroken
-		}, false},
+		}, false, nil, 1},
+		{"failed and the wait not stored", func(context.Context, *job.Job) (job.Decision, error) {
+			return job.Decision{Allow: true, Reason: "", Gates: nil, PolicyVersion: ""}, errFreezeReadBroken
+		}, false, job.ErrConflict, 0},
 		{"deny", func(context.Context, *job.Job) (job.Decision, error) {
 			return job.Decision{Allow: false, Reason: "private input", Gates: nil, PolicyVersion: ""}, nil
-		}, false},
-		{"foreign", decisionFor(job.PhaseApply, "default/namespace/other"), false},
-		{"wrong phase", decisionFor(job.PhaseDeliver, "default"), false},
+		}, false, nil, 1},
+		{"foreign", decisionFor(job.PhaseApply, "default/namespace/other"), false, nil, 1},
+		{"wrong phase", decisionFor(job.PhaseDeliver, "default"), false, nil, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := new(queuedStore)
 			s.queued = *newFreezeJob(unit.WithUnitID("unt-abc"))
+			s.holdErr = tc.holdErr
 			cfg := reconcilerConfig(func(c *job.ReconcilerConfig) {
 				store := defaultsFixture(s)
 				c.Store = store
@@ -150,9 +157,39 @@ func TestReconcileRechecksTheDefaultsFailsOnMain(t *testing.T) {
 			if err != nil || res != reconcileResult(0, 1) || s.applied.Load() != 0 {
 				t.Fatalf("recheck: %+v %v", res, err)
 			}
-			checkDefaultRefusal(t, s, cfg.Principal.Subject)
+			checkRecheckEntries(t, s, tc.held, cfg.Principal.Subject)
 		})
 	}
+}
+
+// TestRecheckKeepsAShownWait proves that a job that already shows the
+// approval default wait gets the denied entry only, with no new version.
+func TestRecheckKeepsAShownWait(t *testing.T) {
+	t.Parallel()
+	unit, err := identity.UnitObject("opentofu", "acme", "network")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := new(queuedStore)
+	s.queued = *newFreezeJob(unit.WithUnitID("unt-abc"))
+	s.queued.Wait = job.WaitApprovalDefaults
+	cfg := reconcilerConfig(func(c *job.ReconcilerConfig) {
+		c.Store = defaultsFixture(s)
+		c.Namespaces = acmeNamespaces{}
+		c.Recheck = func(context.Context, *job.Job) (job.Decision, error) {
+			return job.Decision{Allow: true, Reason: "", Gates: nil, PolicyVersion: ""}, errFreezeReadBroken
+		}
+		c.Now = freezeTestNow
+	})
+	r, err := job.NewReconciler(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.Reconcile(t.Context())
+	if err != nil || res != reconcileResult(0, 1) || s.applied.Load() != 0 || len(s.held) != 0 {
+		t.Fatalf("recheck: %+v %v, held %d", res, err, len(s.held))
+	}
+	checkDefaultRefusal(t, s, cfg.Principal.Subject)
 }
 
 func decisionFor(kind job.PhaseKind, name string) func(context.Context, *job.Job) (job.Decision, error) {
@@ -182,6 +219,17 @@ func defaultsFixture(s *queuedStore) freezingStore {
 func (s *queuedStore) RequireDefaults(context.Context, *job.Job, []job.Gate, namespace.Fence, audit.Entry) error {
 	s.applied.Add(1)
 	return s.denyErr
+}
+
+// HoldDefaults records the entry of the approval default wait.
+func (s *queuedStore) HoldDefaults(_ context.Context, _ *job.Job, _ namespace.Fence, e audit.Entry) error {
+	if s.holdErr != nil {
+		return s.holdErr
+	}
+
+	s.held = append(s.held, e)
+
+	return nil
 }
 
 func TestRecheckNeedsCurrentAuthority(t *testing.T) {
@@ -302,6 +350,41 @@ func TestQueuedDefaultsCheckStoredBinding(t *testing.T) {
 	}
 }
 
+// checkRecheckEntries checks the one denied entry of a failed recheck. held
+// entries come with the wait in the job: a store with the gate writer shows
+// the wait. Any other store, and a failed write of the wait, give the entry
+// alone.
+func checkRecheckEntries(t *testing.T, s *queuedStore, held int, subject string) {
+	t.Helper()
+
+	if len(s.held) != held {
+		t.Fatalf("held = %d, want %d", len(s.held), held)
+	}
+
+	if held > 0 {
+		takeHeld(t, s)
+	}
+
+	if len(s.held) != 0 {
+		t.Fatalf("held = %d, want none", len(s.held))
+	}
+
+	checkDefaultRefusal(t, s, subject)
+}
+
+// takeHeld fails the test unless the store holds the entry of the approval
+// default wait and no entry without the wait. It moves the entry to the
+// denials, for checkDefaultRefusal.
+func takeHeld(t *testing.T, s *queuedStore) {
+	t.Helper()
+
+	if len(s.denied) != 0 || len(s.held) != 1 {
+		t.Fatalf("denials = %d, held = %d; want the entry with the wait only", len(s.denied), len(s.held))
+	}
+
+	s.denied, s.held = s.held, nil
+}
+
 func checkDefaultRefusal(t *testing.T, s *queuedStore, subject string) {
 	t.Helper()
 
@@ -342,6 +425,7 @@ func TestReconcileRefusesAJobWithOtherPhases(t *testing.T) {
 	if err != nil || res != reconcileResult(0, 1) || s.applied.Load() != 0 {
 		t.Fatalf("other phases: %+v %v", res, err)
 	}
+	takeHeld(t, s)
 	checkDefaultRefusal(t, s, cfg.Principal.Subject)
 }
 

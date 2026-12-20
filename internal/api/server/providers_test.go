@@ -17,6 +17,7 @@ import (
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/oauth/oauthtest"
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -191,8 +192,9 @@ func newProviderEnvLockout(
 	e := newSignInEnvWith(t, signInEnvOptions{
 		autoCreate: true, noPolicyRoutes: false, noGateEngine: false, authz: nil, namespaces: nil, hostile: nil,
 		passwords: passwords, failPolicyRead: nil, idempotency: lockout != nil, failTempAdminRead: false,
-		wrapGates: nil,
-		lockout:   lockout,
+		wrapGates:     nil,
+		wrapUnitLocks: nil,
+		lockout:       lockout,
 		stored: func(st *sqlite.Store, clock *envClock) (*session.ProviderAdmin, apiserver.StoredProviders) {
 			beta = oauthtest.New(t, oauthtest.Config{
 				Now: clock.Now, ClientID: "dustpan-beta", ClientSecret: betaSecret, RedirectURI: betaCallback,
@@ -224,6 +226,9 @@ func newProviderEnvLockout(
 
 			admin, err = session.NewProviderAdmin(session.ProviderAdminConfig{
 				Store: configs, Binder: st, Secrets: secrets, Now: clock.Now, Static: static,
+				// A lockout env takes the providers of the configuration out of
+				// the sign-in, so its rule has none.
+				Guard: signinpath.New(lockout == nil, nil),
 			})
 			if err != nil {
 				t.Fatalf("provider admin: %v", err)

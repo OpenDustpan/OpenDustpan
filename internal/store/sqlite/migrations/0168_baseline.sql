@@ -161,7 +161,8 @@ CREATE TABLE restores (
 , dev_report TEXT NOT NULL DEFAULT '', maintenance_entered INTEGER NOT NULL DEFAULT 0
     CHECK (maintenance_entered IN (0, 1)), audit_events TEXT NOT NULL DEFAULT '[]',
     cleanup_deferrals INTEGER NOT NULL DEFAULT 0 CHECK (cleanup_deferrals >= 0),
-    cleanup_wait TEXT NOT NULL DEFAULT '') STRICT;
+    cleanup_wait TEXT NOT NULL DEFAULT '',
+    swap_tries INTEGER NOT NULL DEFAULT 0 CHECK (swap_tries >= 0)) STRICT;
 
 CREATE TABLE update_journal_sequences (
     stack_id  TEXT    NOT NULL,
@@ -435,6 +436,47 @@ CREATE TABLE blob_purges (
     purged_at_ms  INTEGER NOT NULL, namespace_id TEXT NOT NULL,
     PRIMARY KEY (tool, unit_id)
 ) STRICT;
+
+CREATE TABLE change_orders (
+    id                TEXT    NOT NULL PRIMARY KEY,
+    namespace_id      TEXT    NOT NULL REFERENCES namespaces (id),
+    title             TEXT    NOT NULL,
+    description       TEXT    NOT NULL,
+    creator_id        TEXT    NOT NULL,
+    creator_subject   TEXT    NOT NULL,
+    creator_kind      TEXT    NOT NULL,
+    state             TEXT    NOT NULL,
+    version           INTEGER NOT NULL,
+    revision          INTEGER NOT NULL,
+    closed_by_id      TEXT    NOT NULL DEFAULT '',
+    closed_by_subject TEXT    NOT NULL DEFAULT '',
+    closed_by_kind    TEXT    NOT NULL DEFAULT '',
+    close_reason      TEXT    NOT NULL DEFAULT '',
+    closed_at_ms      INTEGER,
+    created_at_ms     INTEGER NOT NULL,
+    updated_at_ms     INTEGER NOT NULL,
+    CHECK (state IN ('planning', 'plan-failed', 'in-review', 'approved', 'applying', 'partially-applied',
+                     'applied', 'closed', 'expired')),
+    CHECK (length(title) BETWEEN 1 AND 200),
+    CHECK (length(CAST(description AS BLOB)) <= 16384),
+    CHECK (version >= 1),
+    CHECK (revision BETWEEN 1 AND 100),
+    CHECK (closed_at_ms IS NULL OR length(trim(close_reason)) > 0)
+) STRICT;
+
+CREATE INDEX change_orders_namespace_state ON change_orders (namespace_id, state);
+
+CREATE TABLE change_order_units (
+    change_order_id TEXT    NOT NULL REFERENCES change_orders (id) ON DELETE CASCADE,
+    revision        INTEGER NOT NULL,
+    unit_id         TEXT    NOT NULL,
+    tool            TEXT    NOT NULL,
+    name            TEXT    NOT NULL,
+    position        INTEGER NOT NULL,
+    PRIMARY KEY (change_order_id, revision, unit_id)
+) STRICT;
+
+CREATE INDEX change_order_units_unit ON change_order_units (unit_id);
 
 CREATE TABLE collections (
     id            TEXT    NOT NULL UNIQUE,
@@ -864,6 +906,16 @@ CREATE TABLE profiles (
     CHECK (latest >= 1)
 ) STRICT;
 
+CREATE TABLE profile_labels (
+    namespace_id TEXT NOT NULL,
+    profile_id   TEXT NOT NULL,
+    label_key    TEXT NOT NULL,
+    label_value  TEXT NOT NULL,
+    PRIMARY KEY (namespace_id, profile_id, label_key),
+    FOREIGN KEY (namespace_id, profile_id) REFERENCES profiles (namespace_id, id),
+    CHECK (length(label_key) BETWEEN 1 AND 128 AND length(label_value) <= 256)
+) STRICT;
+
 CREATE TABLE profile_open_sessions (
     namespace_id    TEXT    NOT NULL REFERENCES namespaces (id),
     id              TEXT    NOT NULL CHECK (substr(id, 1, 4) = 'pos-' AND length(id) > 4),
@@ -880,6 +932,17 @@ CREATE TABLE profile_open_sessions (
     CHECK (expires_at_ms > created_at_ms)
 ) STRICT;
 
+CREATE TABLE profile_references (
+    namespace_id TEXT    NOT NULL,
+    profile_id   TEXT    NOT NULL,
+    number       INTEGER NOT NULL,
+    target_id    TEXT    NOT NULL,
+    PRIMARY KEY (namespace_id, profile_id, number, target_id),
+    FOREIGN KEY (namespace_id, profile_id, number) REFERENCES profile_revisions (namespace_id, profile_id, number),
+    FOREIGN KEY (namespace_id, target_id) REFERENCES profiles (namespace_id, id),
+    CHECK (target_id <> profile_id)
+) STRICT;
+
 CREATE TABLE profile_revisions (
     namespace_id  TEXT    NOT NULL,
     profile_id    TEXT    NOT NULL,
@@ -892,6 +955,19 @@ CREATE TABLE profile_revisions (
     PRIMARY KEY (namespace_id, profile_id, number),
     FOREIGN KEY (namespace_id, profile_id) REFERENCES profiles (namespace_id, id),
     CHECK (number >= 1)
+) STRICT;
+
+CREATE TABLE profile_tags (
+    namespace_id  TEXT    NOT NULL,
+    profile_id    TEXT    NOT NULL,
+    name          TEXT    NOT NULL,
+    number        INTEGER NOT NULL,
+    updated_by    TEXT    NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (namespace_id, profile_id, name),
+    FOREIGN KEY (namespace_id, profile_id, number) REFERENCES profile_revisions (namespace_id, profile_id, number),
+    CHECK (name <> 'latest' AND length(name) BETWEEN 1 AND 63),
+    CHECK (updated_by <> '')
 ) STRICT;
 
 CREATE TABLE proxy_rule_sets (
@@ -918,10 +994,12 @@ CREATE TABLE runner_pools (
     isolation      TEXT    NOT NULL,
     git_mode       TEXT    NOT NULL,
     git_helper     TEXT    NOT NULL,
+    pod_check      TEXT    NOT NULL DEFAULT 'designed',
     created_at_ms  INTEGER NOT NULL,
     updated_at_ms  INTEGER NOT NULL,
     UNIQUE (namespace_id, name),
-    CHECK (purpose IN ('jobs', 'sweeps'))
+    CHECK (purpose IN ('jobs', 'sweeps')),
+    CHECK (pod_check IN ('designed', 'strict'))
 ) STRICT;
 
 CREATE TABLE runner_pool_proxy_settings (
@@ -1157,6 +1235,15 @@ CREATE TABLE jobs (
     created_at_ms     INTEGER NOT NULL,
     updated_at_ms     INTEGER NOT NULL
 , state_changed_at_ms INTEGER NOT NULL DEFAULT 0) STRICT;
+
+-- The place of the walk of the job artifact sweep: the ID of the last job that
+-- the walk of a run read. The table has at most one row. A backup leaves it out
+-- and a restore empties it, so the next walk starts at the newest job.
+CREATE TABLE job_artifact_sweep_cursor (
+    id            INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    after_job_id  TEXT    NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+) STRICT;
 
 CREATE TABLE job_freezes (
     id            TEXT    NOT NULL PRIMARY KEY,
@@ -1649,6 +1736,7 @@ CREATE TABLE notification_subscriptions (
     sink_id      TEXT    NOT NULL,
     types        TEXT    NOT NULL,
     objects      TEXT    NOT NULL,
+    tools        TEXT    NOT NULL,
     min_severity INTEGER NOT NULL,
     state        TEXT    NOT NULL,
     reason       TEXT    NOT NULL,
@@ -2133,7 +2221,11 @@ CREATE INDEX import_ledger_order ON import_ledger (namespace_id, import_id, impo
 
 CREATE INDEX inventory_labels_namespace ON inventory_labels (namespace, unit_id);
 
+CREATE INDEX profile_labels_key ON profile_labels (namespace_id, label_key, label_value);
+
 CREATE INDEX profile_open_sessions_expiry ON profile_open_sessions (expires_at_ms);
+
+CREATE INDEX profile_references_target ON profile_references (namespace_id, target_id);
 
 CREATE UNIQUE INDEX profiles_live_name ON profiles (namespace_id, name) WHERE deleted_at_ms = 0;
 

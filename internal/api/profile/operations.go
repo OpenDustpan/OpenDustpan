@@ -53,6 +53,30 @@ var operationLabels = map[string]apidesc.Label{
 		On(apidesc.KindNamespace).
 		WithQuery(showSecretsQuery).
 		WithBodies(apidesc.NoBody, apidesc.Typed[revisionEntry]("ProfileRevision", profileNames...)),
+	apidesc.Pattern(http.MethodGet, tagsPath): apidesc.Name("listProfileTags", tagProfiles).WithETag().
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.NoBody, apidesc.Typed[listTagsResponse]("ListProfileTagsResponse", tagNames()...)),
+	apidesc.Pattern(http.MethodGet, tagPath): apidesc.Name("getProfileTag", tagProfiles).
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.NoBody, tagBodyOut),
+	apidesc.Pattern(http.MethodPut, tagPath): apidesc.Name("putProfileTag", tagProfiles).
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.Typed[tagBody]("PutProfileTagRequest"), tagBodyOut),
+	apidesc.Pattern(http.MethodDelete, tagPath): apidesc.Name("deleteProfileTag", tagProfiles).
+		On(apidesc.KindNamespace).
+		WithQuery(apidesc.StringParam("reason", "Why the tag is deleted. The audit record holds it.")).
+		WithBodies(apidesc.NoBody, apidesc.NoBody),
+	apidesc.Pattern(http.MethodGet, labelsPath): apidesc.Name("getProfileLabels", tagProfiles).
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.NoBody, labelsBodyOut),
+	apidesc.Pattern(http.MethodPatch, labelsPath): apidesc.Name("updateProfileLabels", tagProfiles).
+		On(apidesc.KindNamespace).
+		WithQuery(apidesc.StringParam("reason", "Why the labels change. The audit record holds it.")).
+		WithBodies(apidesc.Typed[labelsPatch]("UpdateProfileLabelsRequest"), labelsBodyOut),
+	apidesc.Pattern(http.MethodGet, labelKeysPath): apidesc.Name("listProfileLabelKeys", tagProfiles).
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.NoBody, apidesc.Typed[listLabelKeysResponse]("ListProfileLabelKeysResponse",
+			apidesc.Named[labelKeyEntry]("ProfileLabelKey"))),
 	apidesc.Pattern(http.MethodPost, openPath): apidesc.Name("openProfile", tagProfiles).
 		WithStatus(http.StatusCreated).
 		On(apidesc.KindNamespace).
@@ -89,12 +113,20 @@ func queryOf(r *http.Request) apidesc.Query {
 	return apidesc.QueryOf(r, operationLabels)
 }
 
+// tagNames returns the declaration of the tag inside the list of tags. A
+// function keeps the fixed values out of package state.
+func tagNames() []apidesc.Declaration {
+	return []apidesc.Declaration{apidesc.Named[tagEntry]("ProfileTag")}
+}
+
 // The bodies that several routes share.
 //
 //nolint:gochecknoglobals // Fixed values; Go has no constant structs.
 var (
-	profileBody  = apidesc.Typed[profileEntry]("Profile", profileNames...)
-	profileNames = []apidesc.Declaration{
+	profileBody   = apidesc.Typed[profileEntry]("Profile", profileNames...)
+	tagBodyOut    = apidesc.Typed[tagEntry]("ProfileTag")
+	labelsBodyOut = apidesc.Typed[labelsBody]("ProfileLabels")
+	profileNames  = []apidesc.Declaration{
 		apidesc.Named[revisionEntry]("ProfileRevision"),
 		apidesc.Named[entryValue]("ProfileEntry"),
 		apidesc.Declare[jsonValue](map[string]any{"description": "Any JSON value."}),

@@ -38,6 +38,11 @@ const maxRetries = 3
 // refresh.
 var ErrOperation = errors.New("the operation must be plan, apply, destroy or refresh")
 
+// ErrNotJoinable reports stored proxy rule sets of a namespace and a unit that
+// jobproxy.Join refuses. A save refuses such a set, so the error marks a
+// stored value that is not valid: a read fails closed.
+var ErrNotJoinable = errors.New("the stored proxy rule sets of the namespace and the unit cannot be joined")
+
 // ErrMissing reports a dependency that the Config of New does not give.
 var ErrMissing = errors.New("a dependency is missing")
 
@@ -189,19 +194,16 @@ func checkDocument(doc []byte) error {
 
 // Put saves req.Document as the proxy rule set of req.Scope and returns the
 // stored set. It returns jobproxy.ErrInvalid for a document that fails the
-// checks, rulestore.ErrConflict when req.IfMatch is not the stored digest,
+// checks, rulestore.ErrScopeConflict (with jobproxy.ErrInvalid) for a
+// document that cannot be joined with the stored set of another scope of a
+// unit (the namespace set for a unit, each unit set for the namespace),
+// rulestore.ErrConflict when req.IfMatch is not the stored digest,
 // and namespace.ErrNotFound or inventory.ErrUnitNotFound for a scope that does
 // not exist. The audit entry of the save holds the old and the new digest, and
 // the store appends it in the transaction of the save, so a save with no
 // audit entry does not happen.
 func (s *Service) Put(ctx context.Context, req PutRequest) (Set, error) {
-	// Defense in depth: the handler checks the document too; this check stays
-	// so that a new caller cannot store a document that it did not check.
-	if err := checkDocument(req.Document); err != nil {
-		return Set{}, err
-	}
-
-	if err := s.checkScope(ctx, req.Scope); err != nil {
+	if err := s.checkSave(ctx, req); err != nil {
 		return Set{}, err
 	}
 
@@ -243,8 +245,10 @@ func (s *Service) Put(ctx context.Context, req PutRequest) (Set, error) {
 }
 
 // Joined returns the proxy rules of the namespace set, then the proxy rules of
-// the unit set, each with its scope. Two scopes can use one ID: the scope tells
-// the entries apart. A unit with no set in both scopes has no proxy rules.
+// the unit set, each with its scope. It joins the two sets with jobproxy.Join,
+// as the proxy session does, so a proxy rule ID names one entry. It returns
+// ErrNotJoinable when the stored sets cannot be joined. A unit with no set in
+// both scopes has no proxy rules.
 func (s *Service) Joined(ctx context.Context, ns namespace.Name, unitID string) ([]Entry, error) {
 	scopes := []struct {
 		label string
@@ -259,6 +263,7 @@ func (s *Service) Joined(ctx context.Context, ns namespace.Name, unitID string) 
 	}
 
 	out := []Entry{}
+	sets := make([]jobproxy.RuleSet, 0, len(scopes))
 
 	for _, sc := range scopes {
 		rules, err := s.parsed(ctx, sc.scope)
@@ -266,9 +271,20 @@ func (s *Service) Joined(ctx context.Context, ns namespace.Name, unitID string) 
 			return nil, err
 		}
 
+		sets = append(sets, jobproxy.RuleSet{Rules: rules})
+
 		for i := range rules {
 			out = append(out, Entry{Scope: sc.label, Rule: rules[i]})
 		}
+	}
+
+	// Fail closed: the proxy session joins the sets with jobproxy.Join and
+	// refuses sets that it cannot join. A read shows the same join, so it never
+	// shows proxy rules that no session can use.
+	if _, err := jobproxy.Join(sets...); err != nil {
+		// The text keeps the cause, but the error does not wrap
+		// jobproxy.ErrInvalid: the cause is a stored value, not the request.
+		return nil, fmt.Errorf("%w: %s", ErrNotJoinable, err.Error())
 	}
 
 	return out, nil
@@ -298,6 +314,57 @@ func (s *Service) Rendered(
 	}
 
 	return out, nil
+}
+
+// checkSave runs the checks of a save before the write: the document, the
+// scope and the join with the stored sets of the other scopes.
+func (s *Service) checkSave(ctx context.Context, req PutRequest) error {
+	// Defense in depth: the handler checks the document too; this check stays
+	// so that a new caller cannot store a document that it did not check.
+	if err := checkDocument(req.Document); err != nil {
+		return err
+	}
+
+	if err := s.checkScope(ctx, req.Scope); err != nil {
+		return err
+	}
+
+	// Defense in depth: the store runs the same check in the transaction of
+	// the write. This check stays so that the refusal does not rely on the
+	// store, and it answers before the write starts.
+	return s.checkJoin(ctx, req.Scope, req.Document)
+}
+
+// checkJoin returns rulestore.ErrScopeConflict when doc, the set of scope,
+// cannot be joined with the stored sets of the other scopes of a unit.
+func (s *Service) checkJoin(ctx context.Context, scope rulestore.Scope, doc []byte) error {
+	var others []rulestore.Stored
+
+	if scope.UnitID == "" {
+		units, err := s.store.ListUnits(ctx, scope.Namespace)
+		if err != nil {
+			return fmt.Errorf("read proxy rule sets of units: %w", err)
+		}
+
+		others = units
+	} else {
+		stored, err := s.store.Get(ctx, rulestore.Scope{Namespace: scope.Namespace, UnitID: ""})
+
+		switch {
+		case errors.Is(err, rulestore.ErrNotFound):
+			// The namespace has no set: nothing to join.
+		case err != nil:
+			return fmt.Errorf("read proxy rule set: %w", err)
+		default:
+			others = []rulestore.Stored{stored}
+		}
+	}
+
+	if err := rulestore.CheckJoin(scope, doc, others); err != nil {
+		return fmt.Errorf("save proxy rule set: %w", err)
+	}
+
+	return nil
 }
 
 // checkScope checks that the namespace and, for a unit scope, the unit exist.

@@ -52,10 +52,14 @@ func restoreOperationCases() []restoreCase {
 		{name: "cleanup waits are counted under the fence up to the limit", test: testRestoreOpDeferCleanup},
 		{name: "a stale or foreign fence counts no cleanup wait", test: testRestoreOpDeferCleanupFence},
 		{name: "a cleanup deferral that is not valid changes nothing", test: testRestoreOpDeferCleanupRefused},
+		{name: "swap tries are counted under the fence up to the limit", test: testRestoreOpCountSwap},
+		{name: "a stale, foreign or recorded fence counts no swap try", test: testRestoreOpCountSwapFence},
+		{name: "a swap try that is not valid changes nothing", test: testRestoreOpCountSwapRefused},
 		{name: "ended operations fail their running restore rows", test: testRestoreOpFailEnded},
 		{name: "live operations keep their running restore rows", test: testRestoreOpFailEndedLive},
 	}...)
 	cases = append(cases, restoreStagingCases()...)
+	cases = append(cases, signInPathCases()...)
 
 	return append(cases, restoreWorkerCases()...)
 }
@@ -1346,6 +1350,188 @@ func testRestoreOpDeferCleanupRefused(t *testing.T, newStore RestoreFactory) {
 	row, err := s.GetRestore(ctx, id)
 	if err != nil || row.CleanupDeferrals != 0 || row.CleanupWait != "" {
 		t.Fatalf("restore row after the refusals = %+v, %v; want no deferral", row, err)
+	}
+}
+
+// swapTry is the input of one CountRestoreSwap call.
+type swapTry struct {
+	id      backup.RestoreID
+	entries []audit.Entry
+}
+
+// validSwapTry returns a valid swap try of restore id.
+func validSwapTry(id backup.RestoreID) swapTry {
+	return swapTry{
+		id: id,
+		entries: []audit.Entry{
+			ServerChange(now(), "restore "+id.String()+" swap rolled back"),
+			ServerChange(now(), "restore "+id.String()+" swap stopped"),
+		},
+	}
+}
+
+// run counts the swap try of d under fence f.
+func (d swapTry) run(ctx context.Context, ops backup.RestoreOperations, f durable.StepFence) (int, error) {
+	earlier, err := ops.CountRestoreSwap(ctx, f, d.id, d.entries)
+	if err != nil {
+		return earlier, fmt.Errorf("count the swap try of restore %s: %w", d.id, err)
+	}
+
+	return earlier, nil
+}
+
+// swapTryRun counts the swap tries of one restore under one fence, from the
+// last server entry before the first try.
+type swapTryRun struct {
+	s      RestoreStore
+	fence  durable.StepFence
+	d      swapTry
+	before audit.Entry
+}
+
+// mustCount counts one swap try and fails unless the count of the earlier
+// tries is want and the last server entry has the sequence of the entry
+// before the first try plus added.
+func (r *swapTryRun) mustCount(t *testing.T, want int, added int64) audit.Entry {
+	t.Helper()
+
+	got, err := r.d.run(t.Context(), restorePortsOf(t, r.s).ops, r.fence)
+	if err != nil || got != want {
+		t.Fatalf("swap try after %d earlier tries: count %d, error %v", want, got, err)
+	}
+
+	last := lastServerEntry(t, r.s)
+	if last.Sequence != r.before.Sequence+added {
+		t.Fatalf("entry after the swap try after %d = %+v, want sequence %d", want, last, r.before.Sequence+added)
+	}
+
+	return last
+}
+
+func testRestoreOpCountSwap(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	s := newStore(t)
+	r := mustApplyingRestoreOp(t, s)
+	fence := r.held.Claim.Step(backup.RestoreStepSwap)
+	d := validSwapTry(r.id)
+	run := swapTryRun{s: s, fence: fence, d: d, before: lastServerEntry(t, s)}
+
+	// The first try has no earlier try and adds no entry.
+	run.mustCount(t, 0, 0)
+
+	if last := run.mustCount(t, 1, 1); last.Object != d.entries[0].Object {
+		t.Fatalf("entry after the first rollback = %+v, want the first entry", last)
+	}
+
+	for want := 2; want < backup.MaxSwapRollbacks; want++ {
+		run.mustCount(t, want, 1)
+	}
+
+	if last := run.mustCount(t, backup.MaxSwapRollbacks, 2); last.Object != d.entries[1].Object {
+		t.Fatalf("entry at the limit = %+v, want the last entry", last)
+	}
+
+	// Past the limit the count stays and no entry is added.
+	run.mustCount(t, backup.MaxSwapRollbacks+1, 2)
+	run.mustCount(t, backup.MaxSwapRollbacks+1, 2)
+
+	// A swap try records no step.
+	mustLackStep(t, s.DurableOperationsPort(), r.held.ID, backup.RestoreStepSwap)
+}
+
+func testRestoreOpCountSwapFence(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	s := newStore(t)
+	ctx := t.Context()
+	r := mustApplyingRestoreOp(t, s)
+	fence := r.held.Claim.Step(backup.RestoreStepSwap)
+
+	// A replaced holder counts nothing.
+	taken := replaceClaim(t, s.DurableOperationsPort(), r.held)
+
+	if _, err := validSwapTry(r.id).run(ctx, r.ops, fence); !errors.Is(err, durable.ErrClaimLost) {
+		t.Fatalf("swap try by the replaced holder: error = %v, want ErrClaimLost", err)
+	}
+
+	// The fence of restore id cannot count the swap of another restore.
+	live := taken.Claim.Step(backup.RestoreStepSwap)
+
+	if _, err := validSwapTry(backup.MintRestoreID()).run(ctx, r.ops, live); !errors.Is(err, durable.ErrClaimLost) {
+		t.Fatalf("swap try of another restore: error = %v, want ErrClaimLost", err)
+	}
+
+	if got, err := validSwapTry(r.id).run(ctx, r.ops, live); err != nil || got != 0 {
+		t.Fatalf("swap try by the live holder: count %d, error %v, want 0", got, err)
+	}
+
+	// A recorded swap step refuses the count: the swap committed.
+	if err := s.DurableOperationsPort().RecordStep(ctx, live, nil); err != nil {
+		t.Fatalf("record the swap step: %v", err)
+	}
+
+	if _, err := validSwapTry(r.id).run(ctx, r.ops, live); !errors.Is(err, durable.ErrStepDone) {
+		t.Fatalf("swap try after the swap step: error = %v, want ErrStepDone", err)
+	}
+}
+
+func testRestoreOpCountSwapRefused(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	// A checking restore has no swap to count.
+	checking := newStore(t)
+	checkingOps := restorePortsOf(t, checking).ops
+	checkingID := mustStartRestoreOp(t, checkingOps)
+	checkingFence := mustClaimRestoreOp(t, checking.DurableOperationsPort(), "instance-a").
+		Claim.Step(backup.RestoreStepSwap)
+
+	if _, err := validSwapTry(checkingID).run(t.Context(), checkingOps, checkingFence); !errors.Is(
+		err, backup.ErrRestoreNotRunning,
+	) {
+		t.Fatalf("swap try of a checking restore: error = %v, want ErrRestoreNotRunning", err)
+	}
+
+	// The bad inputs go to an applying restore under a live fence, so only
+	// the checks of the input can refuse them.
+	s := newStore(t)
+	ctx := t.Context()
+	r := mustApplyingRestoreOp(t, s)
+	fence := r.held.Claim.Step(backup.RestoreStepSwap)
+
+	bad := map[string]func(d *swapTry){
+		"a bad ID":      func(d *swapTry) { d.id = "rst-'; DROP SCHEMA public; --" },
+		"no entries":    func(d *swapTry) { d.entries = nil },
+		"one entry":     func(d *swapTry) { d.entries = d.entries[:1] },
+		"three entries": func(d *swapTry) { d.entries = append(d.entries, d.entries[0]) },
+	}
+
+	for name, mutate := range bad {
+		d := validSwapTry(r.id)
+		mutate(&d)
+
+		if _, err := d.run(ctx, r.ops, fence); !errors.Is(err, backup.ErrRestoreSwapTryInvalid) {
+			t.Fatalf("swap try with %s: error = %v, want ErrRestoreSwapTryInvalid", name, err)
+		}
+	}
+
+	badEntries := map[string]func(d *swapTry){
+		"a first entry with no action": func(d *swapTry) { d.entries[0].Action = "" },
+		"a last entry with no action":  func(d *swapTry) { d.entries[1].Action = "" },
+	}
+
+	for name, mutate := range badEntries {
+		d := validSwapTry(r.id)
+		mutate(&d)
+
+		if _, err := d.run(ctx, r.ops, fence); err == nil {
+			t.Fatalf("swap try with %s: no error, want a refusal", name)
+		}
+	}
+
+	// No refusal counted a try: the next valid try has no earlier try.
+	if got, err := validSwapTry(r.id).run(ctx, r.ops, fence); err != nil || got != 0 {
+		t.Fatalf("swap try after the refusals: count %d, error %v, want 0", got, err)
 	}
 }
 

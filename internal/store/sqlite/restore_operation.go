@@ -401,6 +401,106 @@ func (s *Store) RecordRestoreEvent(
 	})
 }
 
+// CountRestoreSwap implements backup.RestoreOperations.
+func (s *Store) CountRestoreSwap(
+	ctx context.Context, f durable.StepFence, id backup.RestoreID, entries []audit.Entry,
+) (int, error) {
+	// Defense in depth: the service passes a valid ID and entries; these
+	// checks stay so that no caller passes a count of entries other than two,
+	// or an audit entry that is not valid. They do not rely on the service.
+	if err := backup.ValidateSwapTry(id, entries); err != nil {
+		return 0, err
+	}
+
+	for i := range entries {
+		if err := validServerEntry(entries[i]); err != nil {
+			return 0, err
+		}
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var earlier int
+
+	err := s.inControlTx(ctx, func(q *db.Queries) error {
+		var (
+			changed  bool
+			countErr error
+		)
+
+		earlier, changed, countErr = countSwapTry(ctx, q, f, id)
+		if countErr != nil || !changed {
+			return countErr
+		}
+
+		return appendSwapTryEntries(ctx, q, earlier, entries)
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	return earlier, nil
+}
+
+// appendSwapTryEntries appends entries[0] when earlier is 1 and entries[1]
+// when earlier is MaxSwapRollbacks, in the transaction of q.
+func appendSwapTryEntries(ctx context.Context, q *db.Queries, earlier int, entries []audit.Entry) error {
+	if earlier == 1 {
+		if _, err := appendAuditEntry(ctx, q, entries[0]); err != nil {
+			return err
+		}
+	}
+
+	if earlier == backup.MaxSwapRollbacks {
+		if _, err := appendAuditEntry(ctx, q, entries[1]); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// countSwapTry counts one swap try of the applying restore id under the
+// fence f, in the transaction of q. It returns the count of the tries before
+// it and true, or that count and false when the count is at its limit
+// already: that count stays as it is.
+func countSwapTry(ctx context.Context, q *db.Queries, f durable.StepFence, id backup.RestoreID) (int, bool, error) {
+	if _, _, err := fencedRestore(ctx, q, f, id); err != nil {
+		return 0, false, err
+	}
+
+	row, err := q.GetRestoreSwapTries(ctx, id.String())
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, backup.ErrRestoreNotFound
+	}
+
+	if err != nil {
+		return 0, false, fmt.Errorf("select restore: %w", err)
+	}
+
+	if row.State != string(backup.RestoreApplying) {
+		return 0, false, backup.ErrRestoreNotRunning
+	}
+
+	if row.SwapTries > backup.MaxSwapRollbacks {
+		return int(row.SwapTries), false, nil
+	}
+
+	next, err := q.CountRestoreSwap(ctx, db.CountRestoreSwapParams{
+		MaxTries: backup.MaxSwapRollbacks + 1, ID: id.String(),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, backup.ErrRestoreNotRunning
+	}
+
+	if err != nil {
+		return 0, false, fmt.Errorf("count the swap try of restore %s: %w", id, err)
+	}
+
+	return int(next) - 1, true, nil
+}
+
 // CheckRestoreFence implements backup.RestoreOperations.
 func (s *Store) CheckRestoreFence(ctx context.Context, f durable.StepFence, id backup.RestoreID) error {
 	s.mu.RLock()
@@ -969,6 +1069,12 @@ func (s *Store) ApplyRestoreArea(
 			return s.checkWidenedSetting(ctx, d)
 		},
 		after: func(ctx context.Context, tx *sql.Tx, kept backup.KeepAccessResult) error {
+			// The rows of the staged file are the rows that the rename puts
+			// live, with the kept access tables and settings already copied.
+			if pathErr := checkRestoredSignInPath(ctx, db.New(tx), d); pathErr != nil {
+				return pathErr
+			}
+
 			recorded, recordErr := withStagedSetting(ctx, tx, d)
 			if recordErr != nil {
 				return recordErr
@@ -978,12 +1084,89 @@ func (s *Store) ApplyRestoreArea(
 		},
 	}
 
+	// The first pass and the swap run one after the other, so that a holder
+	// that lost its claim cannot write the staged file while another holder
+	// swaps it.
+	s.areaSwapMu.Lock()
+	defer s.areaSwapMu.Unlock()
+
+	if passErr := s.copyDurableFirstPass(ctx, f, a, path); passErr != nil {
+		return backup.KeepAccessResult{}, passErr
+	}
+
+	if s.swapBeforeLockHook != nil {
+		s.swapBeforeLockHook(ctx)
+	}
+
 	kept, err := s.swapStaged(ctx, plan)
 	if err != nil {
 		return backup.KeepAccessResult{}, err
 	}
 
 	return kept, nil
+}
+
+// copyDurableFirstPass copies the durable operations and steps of the live
+// database into the staged file at path of the area a, before the store write
+// lock: the first pass of the copy of the control tables. A renewal of the
+// claim of the restore does not wait for it. The swap copies the changes of
+// the rows after this pass under the lock. It checks f and the state of the
+// swap first, so a holder that lost its claim writes nothing.
+//
+// Defense in depth: the swap checks f again under the store write lock, and
+// its second pass makes the rows equal to the live rows whatever rows this
+// pass left. This check stays so that a stale holder does not write the
+// staged file, and it does not rely on the check of the swap.
+func (s *Store) copyDurableFirstPass(
+	ctx context.Context, f durable.StepFence, a backup.StagingArea, path string,
+) error {
+	err := s.runTx(ctx, func(q *db.Queries) error {
+		if _, _, fenceErr := fencedRestore(ctx, q, f, a.Restore); fenceErr != nil {
+			return fenceErr
+		}
+
+		return checkSwapState(ctx, q, a, path)
+	}, nil)
+	if err != nil {
+		return err
+	}
+
+	conn, err := openStagedFirstPass(path)
+	if err != nil {
+		return err
+	}
+
+	defer func() {
+		if closeErr := conn.Close(); closeErr != nil {
+			_ = closeErr
+		}
+	}()
+
+	if attachErr := attachLiveDatabase(ctx, conn, s.path); attachErr != nil {
+		return attachErr
+	}
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("copy durable operations into the staging area %s: %w", a, err)
+	}
+
+	for _, stmt := range durableBulkCopy() {
+		if _, execErr := statementOf(stmt).exec(ctx, tx); execErr != nil {
+			return errors.Join(fmt.Errorf("copy durable operations into the staging area %s: %w", a, execErr),
+				tx.Rollback())
+		}
+	}
+
+	if s.swapInFirstPassHook != nil {
+		s.swapInFirstPassHook(ctx)
+	}
+
+	if commitErr := tx.Commit(); commitErr != nil {
+		return fmt.Errorf("copy durable operations into the staging area %s: %w", a, commitErr)
+	}
+
+	return nil
 }
 
 // checkWidenedSetting refuses a swap that widens when the live row of the

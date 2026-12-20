@@ -379,7 +379,7 @@ func TestBodyRefusesDamagedGateScope(t *testing.T) {
 		{"another namespace", "namespace/other", "default/namespace/other"},
 		{"wrong requirement", "collection/acme/ops", "default/namespace/acme"},
 		{"another unit", "unit/acme/opentofu/other", "default/unit/acme/opentofu/other"},
-		{"level with no approval default", "profile/acme/ops", "default/profile/acme/ops"},
+		{"level with no approval default", "profile/acme/prf-ops", "default/profile/acme/prf-ops"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

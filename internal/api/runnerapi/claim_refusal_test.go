@@ -223,11 +223,11 @@ func TestReleaseClaimAuditsARefusal(t *testing.T) {
 		req  protocol.ReleaseRequest
 		exit string
 	}{
-		{"step user refused", protocol.ReleaseRequest{Reason: "step-user-refused", ExitCode: nil}, ""},
-		{"launcher exit 64", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(64)}, "64"},
-		{"launcher exit 65", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(65)}, "65"},
-		{"launcher exit 66", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(66)}, "66"},
-		{"launcher exit 67", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(67)}, "67"},
+		{"step user refused", protocol.ReleaseRequest{Reason: "step-user-refused", ExitCode: nil, Refusal: ""}, ""},
+		{"launcher exit 64", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(64), Refusal: ""}, "64"},
+		{"launcher exit 65", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(65), Refusal: ""}, "65"},
+		{"launcher exit 66", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(66), Refusal: ""}, "66"},
+		{"launcher exit 67", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(67), Refusal: ""}, "67"},
 	}
 
 	for _, tc := range recorded {
@@ -291,13 +291,19 @@ func TestReleaseClaimRefusesHostileRequests(t *testing.T) {
 		name string
 		req  any
 	}{
-		{"launcher exit 0", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(0)}},
-		{"launcher exit 1", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(1)}},
-		{"launcher exit 68", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(68)}},
-		{"launcher exit negative", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(-67)}},
-		{"launcher exit above 255", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(256 + 67)}},
-		{"launcher exit with none", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: nil}},
-		{"refusal with an exit code", protocol.ReleaseRequest{Reason: "step-user-refused", ExitCode: new(67)}},
+		{"launcher exit 0", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(0), Refusal: ""}},
+		{"launcher exit 1", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(1), Refusal: ""}},
+		{"launcher exit 68", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(68), Refusal: ""}},
+		{"launcher exit negative", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(-67), Refusal: ""}},
+		{
+			"launcher exit above 255",
+			protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(256 + 67), Refusal: ""},
+		},
+		{"launcher exit with none", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: nil, Refusal: ""}},
+		{
+			"refusal with an exit code",
+			protocol.ReleaseRequest{Reason: "step-user-refused", ExitCode: new(67), Refusal: ""},
+		},
 	}
 
 	for _, tc := range tests {
@@ -334,7 +340,7 @@ func TestReleaseClaimRecordsAnotherReason(t *testing.T) {
 
 			re := newRefusalEnv(t)
 
-			status, body := re.release(protocol.ReleaseRequest{Reason: reason, ExitCode: nil})
+			status, body := re.release(protocol.ReleaseRequest{Reason: reason, ExitCode: nil, Refusal: ""})
 			if status != http.StatusNoContent {
 				t.Fatalf("release = %d %s, want 204", status, body)
 			}
@@ -353,7 +359,7 @@ func TestReleaseClaimFailsWhenTheReleasedEntryFails(t *testing.T) {
 	re := newRefusalEnv(t)
 	re.aud.setFail(true)
 
-	status, body := re.release(protocol.ReleaseRequest{Reason: "image pull failed", ExitCode: nil})
+	status, body := re.release(protocol.ReleaseRequest{Reason: "image pull failed", ExitCode: nil, Refusal: ""})
 	if status < http.StatusInternalServerError {
 		t.Fatalf("release = %d %s, want an error answer", status, body)
 	}
@@ -478,7 +484,7 @@ func claimReleasedEntries(a *testAudit) []audit.Entry {
 func TestReleaseClaimAuditsAFailedRelease(t *testing.T) {
 	t.Parallel()
 
-	req := protocol.ReleaseRequest{Reason: "step-user-refused", ExitCode: nil}
+	req := protocol.ReleaseRequest{Reason: "step-user-refused", ExitCode: nil, Refusal: ""}
 
 	t.Run("release fails", func(t *testing.T) {
 		t.Parallel()
@@ -522,7 +528,7 @@ func TestReleaseClaimFailsThePhaseAfterThreeRefusals(t *testing.T) {
 	t.Parallel()
 
 	re := newRefusalEnv(t)
-	req := protocol.ReleaseRequest{Reason: "step-user-refused", ExitCode: nil}
+	req := protocol.ReleaseRequest{Reason: "step-user-refused", ExitCode: nil, Refusal: ""}
 
 	for n := 1; n <= job.MaxRefusals; n++ {
 		if n > 1 {

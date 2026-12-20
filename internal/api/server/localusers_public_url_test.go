@@ -7,15 +7,42 @@ import (
 	"testing"
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
+// offCause is a cause of no console sign-in with the code and the words of
+// its answer.
+type offCause struct {
+	cause consolesignin.Condition
+	code  string
+	hint  string
+}
+
+// offCauses returns the four causes of no console sign-in.
+func offCauses() []offCause {
+	return []offCause{
+		{consolesignin.NoPublicURL, errcode.LocalUserPublicURLRequired, "--public-url"},
+		{consolesignin.PublicURLNotUsable, errcode.LocalUserPublicURLNotUsable, "https --public-url"},
+		{consolesignin.NoSessions, errcode.LocalUserStoreKeepsNoSessions, "keeps sessions"},
+		{consolesignin.NoProviders, errcode.LocalUserStoreKeepsNoProviders, "keeps them"},
+	}
+}
+
 // newNoPublicURLFixture builds a handler that keeps local users and has no
 // console sign-in, as a server with no public URL does.
 func newNoPublicURLFixture(t *testing.T) accessFixture {
+	t.Helper()
+
+	return newOffFixture(t, consolesignin.NoPublicURL)
+}
+
+// newOffFixture builds a handler that keeps local users and has no console
+// sign-in for the cause.
+func newOffFixture(t *testing.T, cause consolesignin.Condition) accessFixture {
 	t.Helper()
 
 	return newAccessFixtureAll(t, accessFixtureParts{
@@ -26,13 +53,13 @@ func newNoPublicURLFixture(t *testing.T) accessFixture {
 		ports:              accessPorts{collections: nil, settings: nil, authzSettings: nil},
 		now:                nil,
 		logger:             nil,
-		noSignIn:           true,
+		noSignIn:           cause,
 		getGrantErr:        nil,
 		afterRevoke:        nil,
 		tokenList:          nil,
 		principalReadFails: "",
-		groupCountFails:    false,
-		beforeTokenWrite:   nil,
+		groupCountFails:    false, testPeriod: nil,
+		beforeTokenWrite: nil,
 	})
 }
 
@@ -43,8 +70,6 @@ func newNoPublicURLFixture(t *testing.T) accessFixture {
 // request gets the same answer as a good one and nothing reaches the store.
 func TestNoPublicURLAnswersTheCause(t *testing.T) {
 	t.Parallel()
-
-	f := newNoPublicURLFixture(t)
 
 	const secret = "hostile-secret-value-81"
 
@@ -90,13 +115,17 @@ func TestNoPublicURLAnswersTheCause(t *testing.T) {
 		{"sign in empty body", "/api/dustpan/v1/sign-in/password", ``, "", ""},
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+	for _, cause := range offCauses() {
+		f := newOffFixture(t, cause.cause)
 
-			rec := sendHostile(t, f, tc)
-			wantPublicURLAnswer(t, rec, secret)
-		})
+		for _, tc := range cases {
+			t.Run(string(cause.cause)+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				rec := sendHostile(t, f, tc)
+				wantOffAnswer(t, rec, secret, cause)
+			})
+		}
 	}
 }
 
@@ -125,9 +154,18 @@ func sendHostile(t *testing.T, f accessFixture, tc hostileCase) *httptest.Respon
 	return rec
 }
 
-// wantPublicURLAnswer fails unless rec is the 403 answer that names the code
-// and the flag, echoes none of the request and sets no session cookie.
+// wantPublicURLAnswer fails unless rec is the 403 answer of a missing public
+// URL.
 func wantPublicURLAnswer(t *testing.T, rec *httptest.ResponseRecorder, secret string) {
+	t.Helper()
+
+	wantOffAnswer(t, rec, secret, offCauses()[0])
+}
+
+// wantOffAnswer fails unless rec is the 403 answer that names the code and
+// the change of the cause, echoes none of the request and sets no session
+// cookie.
+func wantOffAnswer(t *testing.T, rec *httptest.ResponseRecorder, secret string, cause offCause) {
 	t.Helper()
 
 	body := rec.Body.String()
@@ -136,8 +174,8 @@ func wantPublicURLAnswer(t *testing.T, rec *httptest.ResponseRecorder, secret st
 		t.Fatalf("status = %d, want 403; body %s", rec.Code, body)
 	}
 
-	if !strings.Contains(body, errcode.LocalUserPublicURLRequired) || !strings.Contains(body, "--public-url") {
-		t.Fatalf("body = %s, want the code and the flag", body)
+	if errorCodeOf(t, body) != cause.code || !strings.Contains(body, cause.hint) {
+		t.Fatalf("body = %s, want the code %s and %q", body, cause.code, cause.hint)
 	}
 
 	if strings.Contains(body, secret) {
@@ -171,7 +209,7 @@ func deniedPublicURLEntries(t *testing.T, f accessFixture) []audit.Entry {
 	for i := range entries {
 		e := entries[i]
 		if e.Outcome == audit.OutcomeDenied && e.Action == session.ActionSignIn &&
-			strings.Contains(e.Reason, "without a usable public URL") {
+			strings.Contains(e.Reason, "without a console sign-in: ") {
 			out = append(out, e)
 		}
 	}
@@ -203,6 +241,33 @@ func TestNoPublicURLWritesADeniedEntry(t *testing.T) {
 
 			if got[0].Subject != "sign-in:local" || strings.Contains(got[0].Reason, tc.body) {
 				t.Fatalf("entry = %+v, want the subject sign-in:local and no body", got[0])
+			}
+		})
+	}
+}
+
+// TestConsoleSignInOffEntryNamesTheCause proves that the denied entry of each
+// cause names that cause, so an operator who asks why a sign-in failed sees
+// the real rule and not a missing public URL.
+func TestConsoleSignInOffEntryNamesTheCause(t *testing.T) {
+	t.Parallel()
+
+	for _, cause := range offCauses() {
+		t.Run(string(cause.cause), func(t *testing.T) {
+			t.Parallel()
+
+			f := newOffFixture(t, cause.cause)
+
+			rec := sendHostile(t, f, publicURLRoutes()[1])
+			wantOffAnswer(t, rec, "never-in-the-body", cause)
+
+			got := deniedPublicURLEntries(t, f)
+			if len(got) != 1 ||
+				!strings.HasPrefix(
+					got[0].Reason,
+					"password sign-in without a console sign-in: "+string(cause.cause)+" ",
+				) {
+				t.Fatalf("entries = %+v, want one entry that names %q", got, cause.cause)
 			}
 		})
 	}
@@ -273,7 +338,7 @@ func publicURLEntries(t *testing.T, f accessFixture) []audit.Entry {
 
 	all := serverEntries(t, f.store)
 	for i := range all {
-		if all[i].Outcome == audit.OutcomeDenied && strings.Contains(all[i].Reason, "public URL") {
+		if all[i].Outcome == audit.OutcomeDenied && strings.Contains(all[i].Reason, "without a console sign-in") {
 			out = append(out, all[i])
 		}
 	}

@@ -61,8 +61,9 @@ var publicRoutes = map[string]string{
 	"GET /oidc/{nsid}/.well-known/openid-configuration":                "issuer discovery for a cloud trust policy",
 	"GET /oidc/{nsid}/jwks":                                            "issuer keys for a cloud trust policy",
 	"POST /webhooks/{hookID}":                                          "the signature of the delivery, checked against the event secret of the registration, is the credential",
-	"/":                                                                "the files of the web console, with WithConsoleDir",
-	"/api/dustpan/v1/":                                                 "the 404 answer for a path under the prefix that no handler serves",
+	"GET /api/dustpan/v1/plugin-downloads/{token}/{file}":              "the signed token of the path is the credential, and the server authorizes the principal that asked for it again",
+	"/":                "the files of the web console, with WithConsoleDir",
+	"/api/dustpan/v1/": "the 404 answer for a path under the prefix that no handler serves",
 }
 
 // rootPrefixes maps each path-only pattern of the root mux, other than the

@@ -952,7 +952,7 @@ func (s *Service) CheckGroupGrants(
 	limit, lifted, err := s.limits.LimitLiftedBy(ctx, groupID, newName, change)
 	if err != nil {
 		return fmt.Errorf(
-			"%w: read the access limits, gates and approval rules that name the group %q: %w",
+			"%w: read the access limits, gates, approval rules and approval defaults that name the group %q: %w",
 			ErrEscalation, groupID, err,
 		)
 	}
@@ -970,6 +970,14 @@ func (s *Service) CheckGroupGrants(
 		)
 	}
 
+	// A scope holds one approval default, so its ref has no ID.
+	if limit.ID == "" {
+		return fmt.Errorf(
+			"%w: %s of %s names the group %q: only a site administrator can %s",
+			ErrEscalation, kind, limit.Scope, groupID, groupChangeText(change),
+		)
+	}
+
 	return fmt.Errorf(
 		"%w: %s %q of %s names the group %q: only a site administrator can %s",
 		ErrEscalation, kind, limit.ID, limit.Scope, groupID, groupChangeText(change),
@@ -984,7 +992,7 @@ func limitKindText(kind LimitKind) string {
 		kind = LimitKindAccessLimit
 	}
 
-	if kind == LimitKindAccessLimit || kind == LimitKindApprovalRule {
+	if kind == LimitKindAccessLimit || kind == LimitKindApprovalRule || kind == LimitKindApprovalDefault {
 		return "an " + string(kind)
 	}
 
@@ -1413,7 +1421,7 @@ func (s *Service) checkGrant(ctx context.Context, in GrantInput, role Role) (nam
 		return none, fmt.Errorf("%w: object %q takes no grant", ErrInvalid, in.Object.String())
 	}
 
-	if err := s.checkSubject(ctx, in.Subject); err != nil {
+	if err := s.checkSubject(ctx, in.Subject, role); err != nil {
 		return none, err
 	}
 
@@ -2060,8 +2068,9 @@ func (r *principalReachError) Unwrap() []error {
 // checkSubject returns principal.ErrNotFound when the subject does not
 // exist, and ErrInvalid for an unknown subject kind. It returns ErrInvalid,
 // wrapped with principal.ErrReservedSubject, for a principal record with the
-// subject of the namespace service principal.
-func (s *Service) checkSubject(ctx context.Context, subject Subject) error {
+// subject of the namespace service principal, and an *OutOfPurposeError for
+// a grant of role to a housekeeping principal out of its purpose.
+func (s *Service) checkSubject(ctx context.Context, subject Subject, role Role) error {
 	switch subject.Kind {
 	case SubjectPrincipal:
 		p, err := s.directory.GetPrincipal(ctx, subject.ID)
@@ -2077,6 +2086,13 @@ func (s *Service) checkSubject(ctx context.Context, subject Subject) error {
 		if identity.IsNamespaceServiceSubject(p.Subject) {
 			return fmt.Errorf("%w: %s is the namespace service principal, which takes no grant: %w",
 				ErrInvalid, subject.String(), principal.ErrReservedSubject)
+		}
+
+		// Defense in depth: the authorizer honors no grant of a housekeeping
+		// principal out of its purpose. This check stays so that such a grant
+		// is never stored, and an access review never lists one.
+		if err := refuseHousekeepingRole(p, role); err != nil {
+			return err
 		}
 	case SubjectGroup:
 		if _, err := s.directory.GetGroup(ctx, subject.ID); err != nil {

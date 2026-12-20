@@ -282,6 +282,7 @@ func newLockFixture(t *testing.T, authz identity.Authorizer) lockFixture {
 	}
 
 	handler, err := newCheckedHandler(t, apiinventory.Config{
+		AddressGate:    nil,
 		Placements:     nil,
 		OutputSharing:  nil,
 		Outputs:        nil,

@@ -170,7 +170,8 @@ func ensurePool(t *testing.T, s *sqlite.Store, fence namespace.Fence, name strin
 	at := time.UnixMilli(1_700_000_000_000).UTC()
 
 	_, err = s.Runners().CreatePool(ctx, runner.Pool{
-		ID: "", Namespace: fence.Namespace, Name: name, Purpose: purpose, Lease: runner.DefaultLease,
+		PodCheck: "",
+		ID:       "", Namespace: fence.Namespace, Name: name, Purpose: purpose, Lease: runner.DefaultLease,
 		Concurrency: 2, Isolation: []runner.Isolation{runner.IsolationKubernetes},
 		GitCredentials: runner.GitCredentials{Mode: runner.GitCredentialsForge, Helper: ""},
 		CreatedAt:      at, UpdatedAt: at,
@@ -1071,6 +1072,7 @@ func unmanagedBackupServices(
 		AllowDevHint: "", Owner: "", Lease: 0, CleanupLockWait: 0, RetryBase: time.Millisecond, Now: nil, Logger: nil,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)

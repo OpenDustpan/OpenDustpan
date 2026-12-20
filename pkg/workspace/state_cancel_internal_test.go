@@ -252,6 +252,25 @@ func TestRollbackChangeKeepsTheEndOfTheContext(t *testing.T) {
 	}
 }
 
+// TestWriteChangeKeepsTheEndOfTheContext proves that the change of a write,
+// whose decode stops because its context ended, returns the error of the
+// context and not ErrInvalidState: the written state is not invalid. The
+// decode of the current state stops the same way.
+func TestWriteChangeKeepsTheEndOfTheContext(t *testing.T) {
+	t.Parallel()
+
+	state := cancelState(2, 1)
+
+	for _, cancelAt := range []int{1, 4} {
+		ctx := &countCtx{calls: 0, cancelAt: cancelAt}
+
+		_, err := writeChangeOf(ctx, state, state, "sv-cur")
+		if !errors.Is(err, context.Canceled) || errors.Is(err, ErrInvalidState) {
+			t.Fatalf("cancel at %d: err = %v, want context.Canceled and not ErrInvalidState", cancelAt, err)
+		}
+	}
+}
+
 // TestReadMergeUploadKeepsTheEndOfTheContext proves that the decode of a merge
 // upload that stops because its context ended returns the error of the
 // context, not a bad state: the upload is valid.

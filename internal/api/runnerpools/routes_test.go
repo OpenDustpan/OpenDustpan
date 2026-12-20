@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/api/runnerpools"
+	"opendustpan.org/opendustpan/internal/reducingroute"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/maintenance"
 )
 
 // TestRouteTable proves the rules of the route table: the table and the mux
@@ -94,7 +94,7 @@ func TestRoutesRefuseARequestWithNoCredential(t *testing.T) {
 }
 
 // TestReducingListMatchesRunnerRoutes proves that each entry of
-// maintenance.ReducingRoutes under the runner management prefix is a
+// reducingroute.Routes under the runner management prefix is a
 // registered route with the actions that the list names, and that each
 // route of the table that retires or revokes is on the list.
 func TestReducingListMatchesRunnerRoutes(t *testing.T) {
@@ -114,7 +114,7 @@ func TestReducingListMatchesRunnerRoutes(t *testing.T) {
 
 	listed := map[string]bool{}
 
-	for _, r := range maintenance.ReducingRoutes() {
+	for _, r := range reducingroute.Routes() {
 		if !strings.HasPrefix(r.Pattern, "/api/dustpan/v1/namespaces/") {
 			continue
 		}
@@ -140,7 +140,7 @@ func TestReducingListMatchesRunnerRoutes(t *testing.T) {
 			strings.HasSuffix(path, "/disable")
 
 		if shaped && !listed[key] {
-			t.Errorf("%s retires or revokes and is not on maintenance.ReducingRoutes (method %s)", key, method)
+			t.Errorf("%s retires or revokes and is not on reducingroute.Routes (method %s)", key, method)
 		}
 	}
 }

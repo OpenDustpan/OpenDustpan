@@ -129,7 +129,13 @@ func newObjectService(t *testing.T, engine gate.Engine) (*gate.ConfigService, *o
 	st := &objectStore{Store: nil, writes: nil, stored: nil, gates: recordedGates{Objects: nil, store: nil}}
 
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
-		Store: st, Namespaces: fakeNamespaces{}, Approvers: fakeGroups{}, Users: nil, Engine: engine, Now: configNow,
+		Store:       st,
+		Namespaces:  fakeNamespaces{},
+		Approvers:   fakeGroups{},
+		Users:       nil,
+		Engine:      engine,
+		LimitGroups: allowReach,
+		Now:         configNow,
 	})
 	if err != nil {
 		t.Fatalf("NewConfigService() = %v", err)
@@ -497,7 +503,7 @@ func TestAccessLimitWrites(t *testing.T) {
 
 			svc, st := newObjectService(t, tt.engine)
 
-			got, err := svc.PutAccessLimit(t.Context(), tt.limit, 0, callerEntry())
+			got, err := svc.PutAccessLimit(t.Context(), tt.limit, 0, callerPrincipal(), callerEntry())
 			if !errors.Is(err, tt.want) {
 				t.Fatalf("PutAccessLimit() = %v, want %v", err, tt.want)
 			}
@@ -536,7 +542,7 @@ func checkLimitRoundTrip(t *testing.T, svc *gate.ConfigService, st *objectStore,
 func profileScope(t *testing.T) gate.Scope {
 	t.Helper()
 
-	s, err := gate.ProfileScope("acme", "base")
+	s, err := gate.ProfileScope("acme", "prf-base")
 	if err != nil {
 		t.Fatalf("ProfileScope() = %v", err)
 	}
@@ -599,10 +605,11 @@ func newInstallationFixture(t *testing.T) installationFixture {
 		Namespaces: countingNamespaces{
 			reads: f.reads,
 		},
-		Approvers: fakeGroups{},
-		Users:     nil,
-		Engine:    engine,
-		Now:       configNow,
+		Approvers:   fakeGroups{},
+		Users:       nil,
+		Engine:      engine,
+		LimitGroups: allowReach,
+		Now:         configNow,
 	})
 	if err != nil {
 		t.Fatalf("NewConfigService() = %v", err)
@@ -645,7 +652,7 @@ func installationWrites(t *testing.T) []installationWrite {
 		return f.svc.DeleteGate(ctx, gate.ObjectRef{Scope: s, ID: "freeze", Version: 1}, "", callerEntry())
 	}
 	setLimit := func(f installationFixture, s gate.Scope) error {
-		_, err := f.svc.PutAccessLimit(ctx, goodLimit(s), 0, callerEntry())
+		_, err := f.svc.PutAccessLimit(ctx, goodLimit(s), 0, callerPrincipal(), callerEntry())
 
 		return err
 	}
@@ -1002,8 +1009,13 @@ func TestConfigInstallationLimitPassesThrough(t *testing.T) {
 	var fences []namespace.Fence
 
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
-		Store:      limitedStore{Store: nil, rules: limitedRules{Objects: nil, fences: &fences}},
-		Namespaces: fakeNamespaces{}, Approvers: fakeGroups{}, Users: nil, Engine: nil, Now: configNow,
+		Store:       limitedStore{Store: nil, rules: limitedRules{Objects: nil, fences: &fences}},
+		Namespaces:  fakeNamespaces{},
+		Approvers:   fakeGroups{},
+		Users:       nil,
+		Engine:      nil,
+		LimitGroups: allowReach,
+		Now:         configNow,
 	})
 	if err != nil {
 		t.Fatalf("NewConfigService() = %v", err)

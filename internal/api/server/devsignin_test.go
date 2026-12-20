@@ -14,6 +14,7 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/devcode"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -190,6 +191,7 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 		Tokens:             d.tokens,
 		Audit:              d.st,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      d.policies,
 		SessionKeys:        nil,
 		CheckpointEpochs:   nil,
@@ -217,7 +219,7 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 			PasskeySignIn:       nil,
 			PasskeyBeginLimiter: nil,
 			PasskeyLimiter:      nil,
-		},
+		}, ConsoleSignIn: consolesignin.Stored,
 		InstallationKind:  parts.kind,
 		StateWriteGates:   parts.stateWrite,
 		Workers:           nil,

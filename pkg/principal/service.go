@@ -93,6 +93,7 @@ type Service struct {
 	tempAdmins        TempAdmins
 	tokens            Tokens
 	installationReach InstallationReach
+	testPeriod        breakGlassTestPeriod
 	now               func() time.Time
 	newID             func(prefix string) string
 }
@@ -125,6 +126,7 @@ func NewService(cfg Config) (*Service, error) {
 		tempAdmins:        cfg.TempAdmins,
 		tokens:            cfg.Tokens,
 		installationReach: nil,
+		testPeriod:        nil,
 		now:               now,
 		newID:             newID,
 	}, nil
@@ -412,6 +414,14 @@ func (s *Service) DeletePrincipal(ctx context.Context, e audit.Entry, caller ide
 
 	if err = refuseBuiltinPrincipal(p); err != nil {
 		return fmt.Errorf("delete principal %q: %w", id, err)
+	}
+
+	// Defense in depth: the HTTP handler sends a break-glass target to
+	// DeleteBreakGlass, and the store refuses a plain delete of a break-glass
+	// row. This check stays so that a new caller cannot delete one without
+	// its notice. It does not rely on those layers.
+	if p.BreakGlass {
+		return fmt.Errorf("delete principal %q: %w", id, ErrBreakGlassNeedsNotice)
 	}
 
 	if p.Namespace == "" {
@@ -1022,8 +1032,8 @@ const housekeepingMemberCause = "a housekeeping principal holds no membership"
 // member returns the principal with the ID principalID, for the add of a
 // member, and the zero Principal when no such principal exists: the store
 // refuses the membership then. It refuses a principal that cannot be a
-// member of a group: a principal of a namespace, and a record with the
-// subject of the namespace service principal.
+// member of a group: a principal of a namespace, and a record with a
+// reserved subject.
 func (s *Service) member(ctx context.Context, principalID string) (Principal, error) {
 	p, err := s.store.GetPrincipal(ctx, principalID)
 	if errors.Is(err, ErrNotFound) {
@@ -1049,7 +1059,7 @@ func (s *Service) member(ctx context.Context, principalID string) (Principal, er
 }
 
 // refuseServiceRecord returns ErrReservedSubject when the principal with the
-// ID id exists and has the subject of a namespace service principal. No record
+// ID id exists and has a reserved subject. No record
 // should have it, so no API changes one that a restore or a row of another
 // version put in the store. An unknown principal returns nil: the store
 // reports it.
@@ -1325,6 +1335,14 @@ func (s *Service) removeStoredPrincipal(
 	// Refuse a changed row before the store checks its source again.
 	if err = refuseBuiltinPrincipal(p); err != nil {
 		return fmt.Errorf("delete principal %q: %w", id, err)
+	}
+
+	// Defense in depth: the HTTP handler sends a break-glass target to
+	// DeleteBreakGlass, and the store refuses a plain delete of a break-glass
+	// row. This check stays so that a new caller cannot delete one without
+	// its notice. It does not rely on those layers.
+	if p.BreakGlass {
+		return fmt.Errorf("delete principal %q: %w", id, ErrBreakGlassNeedsNotice)
 	}
 
 	if p.Namespace == "" {

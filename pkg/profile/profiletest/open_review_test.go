@@ -28,7 +28,7 @@ func rebuildOpenService(t *testing.T, fx openFixture, mutate func(*profile.Confi
 
 	cfg := profile.Config{
 		Store: fx.m, Namespaces: memNamespaces{m: fx.m}, Sealer: scopedSealer{}, Audit: memAudit{m: fx.m},
-		Authorizer: grantsFunc(fx.grants), Sessions: memSessions{m: fx.m}, Evaluator: eval, Now: openNow,
+		Authorizer: grantsFunc(fx.grants), Sessions: memSessions{m: fx.m}, Evaluator: eval, Notifier: nil, Now: openNow,
 		Logger: nil,
 	}
 	mutate(&cfg)
@@ -211,8 +211,9 @@ func TestOpenResolveFailureWritesOneFailureEntry(t *testing.T) {
 			return "root"
 		},
 		"import cycle": func(fx openFixture) string {
+			createOpenProfile(t, fx, "b", secretDoc(""))
 			createOpenProfile(t, fx, "a", secretDoc("imports: [b]\n"))
-			createOpenProfile(t, fx, "b", secretDoc("imports: [a]\n"))
+			storeOpenRevision(t, fx, "b", "schemaVersion: 1\nimports: [a]\nvalues:\n  y: 2\n", "a")
 
 			return "a"
 		},

@@ -54,7 +54,7 @@ func newProviderAdmin(cfg *settings, s providerStores) (*session.ProviderAdmin, 
 	static = append(static, ldapIDs(cfg)...)
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
-		Store: s, Binder: s, Secrets: secrets, Now: cfg.now, Static: static,
+		Store: s, Binder: s, Secrets: secrets, Now: cfg.now, Static: static, Guard: signInPathOf(cfg),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("sign-in provider service: %w", err)

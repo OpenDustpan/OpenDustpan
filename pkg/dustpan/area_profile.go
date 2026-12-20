@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -63,6 +65,11 @@ type profileInputs struct {
 
 	authenticator identity.Authenticator
 	authorizer    identity.Authorizer
+	// addressGate checks the client address against the IP allowlist of the
+	// namespace in the path, with no policy, or is nil with no allowlist store.
+	addressGate interface {
+		CheckAddress(ctx context.Context, ns namespace.Name) error
+	}
 	// sessions checks the console session cookie, or is nil with no
 	// console sign-in. policies is the session policy service, or nil.
 	sessions    *sessionauth.Checker
@@ -75,6 +82,9 @@ type profileInputs struct {
 	now           func() time.Time
 	// fresh decides whether a change asks for a fresh authentication.
 	fresh freshstep.Policy
+	// notifier receives the notifications of profile changes, or is nil:
+	// then the service sends none and logs each one.
+	notifier notify.Outbox
 }
 
 // newProfileHandler builds the profile API, or returns nil when no profile
@@ -109,6 +119,7 @@ func newProfileHandler(in profileInputs) (http.Handler, error) {
 		Authorizer: in.authorizer,
 		Sessions:   in.openSessions,
 		Evaluator:  evaluator,
+		Notifier:   in.notifier,
 		Now:        in.now,
 		Logger:     in.logger,
 	}, profile.WithFreshPolicy(in.fresh))
@@ -123,6 +134,7 @@ func newProfileHandler(in profileInputs) (http.Handler, error) {
 	}
 
 	handler, err := profileapi.NewHandler(profileapi.Config{
+		AddressGate:   in.addressGate,
 		Idempotency:   in.idempotency,
 		SessionPolicy: sessionPolicy,
 		Profiles:      profiles,

@@ -318,7 +318,10 @@ func (s *Store) workCopy(ctx context.Context, plan swapPlan) (string, error) {
 		return "", clearErr
 	}
 
-	if _, execErr := statementOf(`VACUUM INTO ?`).exec(ctx, conn, work); execErr != nil {
+	// modeof gives the copy the mode of the staged file while SQLite writes
+	// it. checkWorkCopy sets the mode again after the copy, and it does not
+	// rely on this parameter.
+	if _, execErr := statementOf(`VACUUM INTO ?`).exec(ctx, conn, vacuumTarget(work, plan.staged)); execErr != nil {
 		removeSnapshot(work)
 
 		return "", fmt.Errorf("copy staged file for the swap: %w", backup.ErrExportRead)
@@ -474,15 +477,36 @@ func (s *Store) fenceStagedFile(
 }
 
 // openFencedStaged opens the staged file at path in rollback-journal mode
-// with one pooled connection, so ATTACH holds for the fence.
+// with one pooled connection, so ATTACH holds for the fence. The file must
+// exist. Each transaction of the connection begins IMMEDIATE: it takes the
+// write lock of each attached database at its start.
 func openFencedStaged(path string) (*sql.DB, error) {
+	return openStaged(path, "immediate")
+}
+
+// openStagedFirstPass opens the staged file at path as openFencedStaged
+// does, but each transaction of the connection begins DEFERRED: it takes the
+// write lock of a database only at its first write. The first pass of the
+// copy of the durable operations and steps writes only the staged file and
+// reads the attached live database, so the live database stays open for
+// the writes of the store, the renewal of the claim of the restore too.
+func openStagedFirstPass(path string) (*sql.DB, error) {
+	return openStaged(path, "deferred")
+}
+
+// openStaged opens the staged file at path with one pooled connection whose
+// transactions begin in the mode txlock.
+func openStaged(path, txlock string) (*sql.DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("fence staged namespaces: %w", err)
 	}
 
 	query := url.Values{}
-	query.Set("_txlock", "immediate")
+	// The staged file must exist: an open never makes a new file in its
+	// place, for example after the rename of a swap moved it.
+	query.Set("mode", "rw")
+	query.Set("_txlock", txlock)
 	query.Add("_pragma", "busy_timeout(10000)")
 	query.Add("_pragma", "journal_mode(delete)")
 	query.Add("_pragma", "foreign_keys(on)")
@@ -788,6 +812,38 @@ const durableOperationColumns = `id, start_key, kind, input, version, state, att
 	`last_error, claim_owner, claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, ` +
 	`updated_at_ms, required_labels`
 
+// durableStepColumns lists every column of durable_steps, for the copy of the
+// control tables.
+const durableStepColumns = `operation_id, name, seq, result, done_at_ms`
+
+// qualifiedColumns returns the comma-separated columns, each qualified with
+// alias. columns and alias are fixed names of this file.
+func qualifiedColumns(columns, alias string) string {
+	parts := strings.Split(columns, ",")
+	for i := range parts {
+		parts[i] = alias + "." + strings.TrimSpace(parts[i])
+	}
+
+	return strings.Join(parts, ", ")
+}
+
+// durableBulkCopy is the first pass of the copy of the durable operations and
+// steps: it replaces their rows in the staged file (main) with the rows of
+// the live database (live). The swap runs it before the store write lock, so
+// the claim of the restore stays renewable, and its rows can be older than
+// the last committed rows. The second pass in keepControlStatements, under
+// the lock, makes them equal.
+func durableBulkCopy() []string {
+	return []string{
+		`DELETE FROM main.durable_steps`,
+		`DELETE FROM main.durable_operations`,
+		`INSERT INTO main.durable_operations (` + durableOperationColumns + `) ` +
+			`SELECT ` + durableOperationColumns + ` FROM live.durable_operations`,
+		`INSERT INTO main.durable_steps (` + durableStepColumns + `) ` +
+			`SELECT ` + durableStepColumns + ` FROM live.durable_steps`,
+	}
+}
+
 // durableScheduleColumns lists every column of durable_schedules, for the
 // copy of the control tables.
 const durableScheduleColumns = `name, interval_ms, next_run_at_ms, last_claimed_at_ms`
@@ -799,7 +855,7 @@ const backupColumns = `id, state, started_at_ms, ended_at_ms, target, error, att
 // restoreColumns lists the columns of restores, for the copy of the control
 // tables.
 const restoreColumns = `id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report, ` +
-	`maintenance_entered, audit_events, cleanup_deferrals, cleanup_wait`
+	`maintenance_entered, audit_events, cleanup_deferrals, cleanup_wait, swap_tries`
 
 // keepControlStatements replace the rows of each table of
 // backup.ControlTables in the staged file (main) with the rows of the live
@@ -809,10 +865,22 @@ const restoreColumns = `id, state, backup_id, pre_backup_id, requested_by, start
 // restores rows describe this installation, so the running restore stays
 // readable during the swap.
 //
+// The durable operations and steps grow with the age of the installation, so
+// their copy is the second pass of durableBulkCopy: it deletes each staged
+// row that no live row equals in all columns, and inserts each live row whose
+// key the staged file does not hold. A delete of an operation deletes its
+// steps too. After the pass, the rows are equal in the two files, whatever
+// rows the first pass left, so the work under the store write lock does not
+// grow with the count of rows that did not change.
+//
 //nolint:gochecknoglobals // A fixed list of SQL statements: Go has no constant slices.
 var keepControlStatements = []string{
-	`DELETE FROM main.durable_steps`,
-	`DELETE FROM main.durable_operations`,
+	`DELETE FROM main.durable_operations AS t WHERE NOT EXISTS (SELECT 1 FROM live.durable_operations AS l ` +
+		`WHERE l.id = t.id AND (` + qualifiedColumns(durableOperationColumns, "l") + `) IS (` +
+		qualifiedColumns(durableOperationColumns, "t") + `))`,
+	`DELETE FROM main.durable_steps AS t WHERE NOT EXISTS (SELECT 1 FROM live.durable_steps AS l ` +
+		`WHERE l.operation_id = t.operation_id AND l.name = t.name AND (` +
+		qualifiedColumns(durableStepColumns, "l") + `) IS (` + qualifiedColumns(durableStepColumns, "t") + `))`,
 	`DELETE FROM main.durable_schedules`,
 	`DELETE FROM main.sign_in_failures`,
 	`DELETE FROM main.mfa_totp_attempts`,
@@ -833,9 +901,12 @@ var keepControlStatements = []string{
 	`DELETE FROM main.name_lock_key`,
 	`DELETE FROM main.used_tickets`,
 	`INSERT INTO main.durable_operations (` + durableOperationColumns + `) ` +
-		`SELECT ` + durableOperationColumns + ` FROM live.durable_operations`,
-	`INSERT INTO main.durable_steps (operation_id, name, seq, result, done_at_ms) ` +
-		`SELECT operation_id, name, seq, result, done_at_ms FROM live.durable_steps`,
+		`SELECT ` + qualifiedColumns(durableOperationColumns, "l") + ` FROM live.durable_operations AS l ` +
+		`WHERE NOT EXISTS (SELECT 1 FROM main.durable_operations AS t WHERE t.id = l.id)`,
+	`INSERT INTO main.durable_steps (` + durableStepColumns + `) ` +
+		`SELECT ` + qualifiedColumns(durableStepColumns, "l") + ` FROM live.durable_steps AS l ` +
+		`WHERE NOT EXISTS (SELECT 1 FROM main.durable_steps AS t ` +
+		`WHERE t.operation_id = l.operation_id AND t.name = l.name)`,
 	`INSERT INTO main.durable_schedules (` + durableScheduleColumns + `) ` +
 		`SELECT ` + durableScheduleColumns + ` FROM live.durable_schedules`,
 	`INSERT INTO main.sign_in_failures (` + signInFailureColumns + `) ` +

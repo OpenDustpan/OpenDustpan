@@ -119,7 +119,7 @@ type Reach interface {
 // and Authorizer are required. Bundles is the store of the trust bundles of
 // each namespace; nil means the server keeps no bundle, and each bundle
 // write is refused. Sessions gives the session policy of the installation:
-// nil means the default window of session.DefaultTokenFreshness.
+// nil means the default window of session.DefaultFreshAuth.
 type Config struct {
 	Store      trustrule.Store
 	Bundles    trustrule.BundleStore
@@ -506,6 +506,12 @@ func (s *Service) checkPrincipal(ctx context.Context, id string, ns namespace.Na
 	}
 
 	switch {
+	case principal.IsHousekeepingPrincipal(p.ID, p.Subject, p.Source):
+		// Defense in depth: a housekeeping principal belongs to no namespace,
+		// so the namespace case below refuses it too, and the exchange
+		// refuses it again. This case stays so that a changed row of a
+		// restore never gets a rule.
+		return fmt.Errorf("%w: principal %q: %w", trustrule.ErrPrincipal, id, principal.ErrHousekeepingPrincipal)
 	case p.Kind != principal.KindService:
 		return fmt.Errorf("%w: principal %q is a %s, not a service principal", trustrule.ErrPrincipal, id, p.Kind)
 	case p.Namespace != ns:
@@ -730,7 +736,7 @@ func (s *Service) checkFresh(ctx context.Context, _ string) error {
 		return ErrFreshRequired
 	}
 
-	window := session.DefaultTokenFreshness
+	window := session.DefaultFreshAuth
 
 	if s.sessions != nil {
 		policy, err := s.sessions.Policy(ctx)
@@ -738,7 +744,7 @@ func (s *Service) checkFresh(ctx context.Context, _ string) error {
 			return err
 		}
 
-		window = policy.TokenFreshness
+		window = policy.FreshAuth
 	}
 
 	// A sign-in after now has a negative age and is refused like an old one.

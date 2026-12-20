@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -228,6 +229,9 @@ type restoreInputs struct {
 	accessSetting func(ctx context.Context) (string, error)
 	// accessSettingStatic says whether the static layer sets that setting.
 	accessSettingStatic func(ctx context.Context) (bool, error)
+	// signInPath is the rule of a sign-in path that the swap of a restore
+	// applies to the restored rows.
+	signInPath setting.Guard
 }
 
 // newRestoreService builds the installation restore service when a backup
@@ -305,6 +309,7 @@ func newRestoreService(in restoreInputs) (*backup.RestoreService, error) {
 		Logger:          in.logger,
 
 		AccessSetting: in.accessSetting, AccessSettingStatic: in.accessSettingStatic,
+		Guard: in.signInPath,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("restore service: %w", err)
@@ -325,7 +330,10 @@ type restoreHooks struct {
 
 // restoreHooksOf returns the hooks of a restore of in.
 func restoreHooksOf(in restoreInputs) (restoreHooks, error) {
-	admit := restoreMinimumAdmit(in.store)
+	admit, err := restoreMinimumAdmit(in.store)
+	if err != nil {
+		return restoreHooks{}, err
+	}
 
 	var steps []restoreStep
 	if in.chain != nil {
@@ -356,7 +364,10 @@ func restoreLiveError(store any) error {
 		}
 	}
 
-	_, ok := store.(backup.PortableExporter)
+	_, ok := store.(minimumChecker)
+	check("MinimumChecker", ok)
+
+	_, ok = store.(backup.PortableExporter)
 	check("PortableExporter", ok)
 
 	_, ok = store.(backup.KeyPeeker)

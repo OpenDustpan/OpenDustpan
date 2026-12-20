@@ -174,10 +174,14 @@ func profileScenario(t *testing.T, env *e2e.Env, tool string) {
 	one := profilesBase + "/" + tag.id
 
 	profileReads(t, env, one, tool)
+	profileGrantOnOne(t, env, tool, tag.id)
 	profileOpenFlow(t, env, one, tool)
 	profileWrites(t, env, one, &tag)
+	profileTags(t, env, one)
+	profileLabels(t, env, one, tool)
 	profileKeyedCreate(t, env, tool)
 	profileProxyExport(t, env, tool)
+	profileImportChecks(t, env, tool)
 
 	profileStep(t, env, profileRequest("a write with a stale tag is refused",
 		http.MethodDelete, one, http.StatusPreconditionFailed).withTag(`"`+tag.id+`.1"`))
@@ -186,6 +190,108 @@ func profileScenario(t *testing.T, env *e2e.Env, tool string) {
 	profileStep(t, env, profileRequest("delete the profile",
 		http.MethodDelete, one, http.StatusNoContent).withTag(tag.etag))
 	profileStep(t, env, profileRequest("the deleted profile is not found", http.MethodGet, one, http.StatusNotFound))
+}
+
+// profileImportChecks saves imports: the save refuses an import of a profile
+// that does not exist, and an import that makes a cycle.
+func profileImportChecks(t *testing.T, env *e2e.Env, tool string) {
+	t.Helper()
+
+	var base profileTag
+
+	baseName, importer := "e2e-base-"+tool, "e2e-importer-"+tool
+	plain := "schemaVersion: 1\nvalues:\n  region: eu-west-1\n"
+
+	profileStep(t, env, profileRequest("create a profile to import ("+tool+")",
+		http.MethodPost, profilesBase, http.StatusCreated).
+		withBody(profileJSON(t, map[string]string{"name": baseName, "document": plain})).checking(base.remember))
+	profileStep(t, env, profileRequest("create a profile that imports it ("+tool+")",
+		http.MethodPost, profilesBase, http.StatusCreated).
+		withBody(profileJSON(t, map[string]string{
+			"name": importer, "document": "schemaVersion: 1\nimports: [" + baseName + "]\n",
+		})))
+	profileStep(t, env, profileRequest("an import of a profile that does not exist is refused ("+tool+")",
+		http.MethodPost, profilesBase, http.StatusBadRequest).
+		withBody(profileJSON(t, map[string]string{
+			"name": "e2e-orphan-" + tool, "document": "schemaVersion: 1\nimports: [e2e-absent]\n",
+		})).checking(profileMasked("e2e-absent")))
+	profileStep(t, env, profileRequest("an import that makes a cycle is refused ("+tool+")",
+		http.MethodPost, profilesBase+"/"+base.id+"/revisions", http.StatusUnprocessableEntity).
+		withTag(base.etag).
+		withBody(profileJSON(t, map[string]string{"document": "schemaVersion: 1\nimports: [" + importer + "]\n"})).
+		checking(profileMasked("profile.import-cycle")))
+}
+
+// profileJSON encodes body as JSON.
+func profileJSON(t *testing.T, body map[string]string) string {
+	t.Helper()
+
+	out, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("encode profile body: %v", err)
+	}
+
+	return string(out)
+}
+
+// profileGrantOnOne gives a service principal the role viewer on the one
+// profile id, keyed by its ID, and proves that its token reads that profile,
+// by the ID and by the name, and gets 403 on another profile of the namespace
+// and on the list.
+func profileGrantOnOne(t *testing.T, env *e2e.Env, tool, id string) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	other, err := json.Marshal(map[string]string{"name": "e2e-" + tool + "-other", "document": "schemaVersion: 1\n"})
+	if err != nil {
+		t.Fatalf("encode profile body: %v", err)
+	}
+
+	profileStep(t, env, profileRequest("create another profile ("+tool+")",
+		http.MethodPost, profilesBase, http.StatusCreated).withBody(string(other)))
+
+	var reader e2ePrincipal
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/principals", `{"subject":"profile-reader-` + tool + `","kind":"service"}`,
+		http.StatusCreated,
+	}, &reader)
+
+	var token e2eToken
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/service-tokens", `{"principalID":"` + reader.ID + `","name":"ci"}`,
+		http.StatusCreated,
+	}, &token)
+
+	grants := "/api/server/namespaces/" + e2e.Namespace + "/profiles/" + id + "/grants"
+	body := `{"subject":"principal:` + reader.ID + `","role":"viewer"}`
+
+	var g e2eGrant
+	principalCall(ctx, t, env, principalStep{http.MethodPost, grants, body, http.StatusCreated}, &g)
+
+	if want := "profile/" + e2e.Namespace + "/" + id; g.Object != want {
+		t.Fatalf("grant object = %q, want %q", g.Object, want)
+	}
+
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/namespaces/" + e2e.Namespace + "/profiles/e2e-" + tool + "/grants", body,
+		http.StatusBadRequest,
+	}, nil)
+
+	for _, step := range []struct {
+		name, path string
+		want       int
+	}{
+		{"the granted profile by its ID", profilesBase + "/" + id, http.StatusOK},
+		{"the granted profile by its name", profilesBase + "/e2e-" + tool, http.StatusOK},
+		{"another profile", profilesBase + "/e2e-" + tool + "-other", http.StatusForbidden},
+		{"the list", profilesBase, http.StatusForbidden},
+	} {
+		env.APIStep(ctx, t, token.Secret, e2e.APIStepSpec{
+			UserAgent: profileAgent, Name: "a grant on one profile reads " + step.name + " (" + tool + ")",
+			Method: http.MethodGet, Path: step.path, Body: "", Want: step.want, Check: nil, Scheme: "token",
+		})
+	}
 }
 
 // profileReads reads the profile in each way, and checks that no read holds
@@ -250,6 +356,51 @@ func profileWrites(t *testing.T, env *e2e.Env, one string, tag *profileTag) {
 		profileRequest("the revisions list newest first", http.MethodGet, one+"/revisions", http.StatusOK).
 			checking(profileMasked(`"revision":3`, `"reason":"e2e"`)),
 	)
+}
+
+// profileTags names revision 1 with a tag, reads the revision by the tag,
+// moves the tag, and deletes it. Nobody moves latest.
+func profileTags(t *testing.T, env *e2e.Env, one string) {
+	t.Helper()
+
+	profileStep(t, env, profileRequest("tag revision 1 as stable", http.MethodPut, one+"/tags/stable",
+		http.StatusOK).withBody(`{"revision":1,"reason":"e2e"}`).
+		checking(profileMasked(`"name":"stable"`, `"revision":1`)))
+	profileStep(t, env, profileRequest("the tags list latest first", http.MethodGet, one+"/tags", http.StatusOK).
+		checking(profileMasked(`"name":"latest","revision":3`, `"name":"stable","revision":1`)))
+	profileStep(t, env, profileRequest("read the revision of the tag", http.MethodGet, one+"/revisions/stable",
+		http.StatusOK).checking(profileMasked(`"revision":1`, `$sealed`)))
+	profileStep(t, env, profileRequest("move the tag stable to revision 2", http.MethodPut, one+"/tags/stable",
+		http.StatusOK).withBody(`{"revision":2}`))
+	profileStep(t, env, profileRequest("read the tag stable", http.MethodGet, one+"/tags/stable", http.StatusOK).
+		checking(profileMasked(`"revision":2`)))
+	profileStep(t, env, profileRequest("nobody moves latest", http.MethodPut, one+"/tags/latest",
+		http.StatusBadRequest).withBody(`{"revision":1}`).checking(profileMasked(`profile.invalid`)))
+	profileStep(t, env, profileRequest("delete the tag stable", http.MethodDelete, one+"/tags/stable?reason=e2e",
+		http.StatusNoContent))
+}
+
+// profileLabels sets two labels, reads them and the label keys of the
+// namespace, and deletes one label with a JSON Merge Patch.
+func profileLabels(t *testing.T, env *e2e.Env, one, tool string) {
+	t.Helper()
+
+	profileStep(t, env, profileRequest("label the profile ("+tool+")", http.MethodPatch, one+"/labels?reason=e2e",
+		http.StatusOK).withBody(`{"labels":{"team":"payments","tool":"`+tool+`"}}`).
+		checking(profileMasked(`"team":"payments"`, `"tool":"`+tool+`"`)))
+	profileStep(t, env, profileRequest("read the labels ("+tool+")", http.MethodGet, one+"/labels",
+		http.StatusOK).checking(profileMasked(`"team":"payments"`)))
+	profileStep(t, env, profileRequest("the label keys of the namespace hold the label ("+tool+")",
+		http.MethodGet, contextNamespace+"/profile-labels", http.StatusOK).
+		checking(profileMasked(`"key":"team"`, `"payments"`)))
+	profileStep(t, env, profileRequest("delete a label with null ("+tool+")", http.MethodPatch, one+"/labels",
+		http.StatusOK).withBody(`{"labels":{"team":null}}`).checking(func(body string) error {
+		if strings.Contains(body, "team") {
+			return fmt.Errorf("%w: the label team is still there: %s", errAnswerLacksFragment, body)
+		}
+
+		return nil
+	}))
 }
 
 // profileKeyedCreate sends one create with an Idempotency-Key two times. The

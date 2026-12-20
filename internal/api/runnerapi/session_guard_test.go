@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // replica serves a second handler over the same stores, with the dependencies
@@ -257,7 +258,8 @@ func (f fakeSweeps) Claim(ctx context.Context, req durable.ClaimRequest) (runner
 		Claim: op.Claim, Fence: namespace.Fence{Namespace: "acme", FailoverVersion: 1},
 		Work: runner.Work{
 			Operation: string(op.ID), Token: op.Claim.Token, ExpiresAt: op.Claim.ExpiresAt, Lease: req.Lease, Job: "",
-			Phase: 0, Sweep: "sweep-1", Image: "", ServiceAccount: "", Deadline: time.Minute, Grace: time.Minute,
+			Phase: 0, Sweep: "sweep-1", Image: "", ServiceAccount: "", UntrustedPreview: false, Deadline: time.Minute,
+			Grace: time.Minute,
 		},
 	}, nil
 }
@@ -682,7 +684,8 @@ func TestApplyPhaseCallsDeniedWithoutAcceptedClaim(t *testing.T) {
 				// The session opened with the accepted claim. It ends, as the claim of
 				// a runner that the server no longer serves does.
 				now := time.UnixMilli(w.clock.Load()).UTC()
-				if _, err := w.registry.ReleaseByJob(t.Context(), w.env.fence, jobID, now); err != nil {
+				_, err := w.registry.ReleaseByJob(t.Context(), w.env.fence, jobID, workspace.ClaimEndedByJob, now)
+				if err != nil {
 					t.Fatalf("release: %v", err)
 				}
 

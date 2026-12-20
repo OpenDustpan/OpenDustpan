@@ -47,6 +47,12 @@ type WorkspaceService interface {
 	GetByID(ctx context.Context, id workspace.ID) (workspace.Workspace, error)
 	// Create creates an unlocked workspace without state.
 	Create(ctx context.Context, ref workspace.Ref, p workspace.Placement) (workspace.Workspace, error)
+	// ReadWriteChange reads the change that a write of the plain state next
+	// makes in the workspace id, for the state facts of the gates. See
+	// workspace.Service.ReadWriteChange.
+	ReadWriteChange(ctx context.Context, id workspace.ID, next []byte) (workspace.RollbackChange, error)
+	// MaxStateBytes returns the largest size of one state version.
+	MaxStateBytes() int64
 	// AdmitFirstWrite returns the error that WriteState would return for a
 	// workspace called ref that does not exist yet, and nil when the write could
 	// go on. It writes nothing.

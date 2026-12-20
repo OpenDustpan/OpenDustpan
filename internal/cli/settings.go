@@ -154,7 +154,10 @@ var Settings = []*Setting{
 			"the group or others can access the database file, `<path>-wal` or `<path>-shm`. The error names the "+
 			"file. Run `chmod 600` on each of the three files. You can also change the mount permissions of the "+
 			"volume (Docker or Kubernetes), so that only the owner can access the files. `serve` with "+
-			"`--database-allow-wide-file-mode` starts anyway. The host command has no such flag.",
+			"`--database-allow-wide-file-mode` starts anyway. The host command has no such flag."+
+			" The server also checks each file that SQLite opens (the database file, `<path>-wal` and each "+
+			"rollback journal) on the open file, not only on the path. So a file that another process puts at "+
+			"the path after the check is refused too.",
 	).WithFile("database").WithStaticCredentialHost().WithSensitive().WithNoPasswordInFile(),
 	boolSetting(
 		"database-allow-wide-file-mode", "DUSTPAN_DATABASE_ALLOW_WIDE_FILE_MODE",
@@ -193,6 +196,17 @@ var Settings = []*Setting{
 			"on each route except the probes and the metrics route. An unknown name stops the start. "+
 			"See the several instances guide (docs/guides/several-instances.md)",
 	).WithFile("components"),
+	stringSetting(
+		"instance-name", "DUSTPAN_INSTANCE_NAME", "",
+		"stable name of this server process for its instance version row (DUSTPAN_INSTANCE_NAME)",
+		referenceNone+": the version row uses the instance ID, which each start makes new. 1 to 64 lowercase "+
+			"letters, digits, dots and dashes. The name starts and ends with a letter or a digit, and does not "+
+			"start with `ins-`. With a name, the version row of the process uses the name in place of the "+
+			"instance ID. So a restart after a crash replaces its own row. Give each process its own name, for "+
+			"example its pod name. Two processes that run with the same name replace and delete the row of the "+
+			"other. The leases and the claims of the process keep the instance ID of each start. "+
+			"See the several instances guide (docs/guides/several-instances.md)",
+	).WithFile("instance-name"),
 	stringSetting(
 		"listen", "DUSTPAN_LISTEN", ":8080",
 		"listen address of the server (DUSTPAN_LISTEN)",
@@ -421,6 +435,13 @@ var Settings = []*Setting{
 		"(none: `serve` stops without a key). Make a file with `opendustpan key generate --out <path>`",
 	).WithFile("key-encryption-key-file").
 		WithDoc("A file that holds that value. Only its owner can read it."),
+	intSetting(
+		"password-hash-memory-budget-kib", "DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB", "81920",
+		"memory in KiB that the password hashes of one instance share, at least 65536 "+
+			"(DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB)",
+		"`81920` (80 MiB). At least `65536` (64 MiB), so one hash at the highest memory cost always fits. "+
+			"A password sign-in that finds no room waits at most 2 seconds and then answers `429`",
+	).WithFile("password.hashMemoryBudgetKiB"),
 	intSetting(
 		"max-checkpoint-bytes", "DUSTPAN_MAX_CHECKPOINT_BYTES", "33554432",
 		"largest checkpoint in bytes, 0 means the default of 33554432 (32 MiB) (DUSTPAN_MAX_CHECKPOINT_BYTES)",

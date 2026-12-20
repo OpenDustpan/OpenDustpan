@@ -215,7 +215,8 @@ func (c *sweepClaimer) Claim(ctx context.Context, req durable.ClaimRequest) (Swe
 		Fence: fence,
 		Work: Work{
 			Operation: string(op.ID), Token: op.Claim.Token, ExpiresAt: op.Claim.ExpiresAt, Lease: req.Lease,
-			Job: "", Phase: 0, Sweep: op.Key, Image: "", ServiceAccount: "", Deadline: 0, Grace: 0,
+			Job: "", Phase: 0, Sweep: op.Key, Image: "", ServiceAccount: "", UntrustedPreview: false, Deadline: 0,
+			Grace: 0,
 		},
 	}, nil
 }

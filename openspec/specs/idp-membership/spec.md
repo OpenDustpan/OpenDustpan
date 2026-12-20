@@ -48,3 +48,32 @@ If the one function refuses an add from a group claim at sign-in, then the serve
 #### Scenario: Claim skipped
 - **WHEN** A group claim names a protected group that refuses the add.
 - **THEN** The person signs in with no new membership and one audit entry names the group and the rule.
+
+### Requirement: A claim removal from a protected group suspends the membership
+
+When the group claims of a person no longer name a protected group, the server SHALL suspend the membership of that source and source ID and SHALL NOT end it. The server SHALL treat a group whose protection it cannot check as protected. The server SHALL NOT end or activate a suspended membership from a group claim.
+
+#### Scenario: Protected group
+- **WHEN** the claims of a sign-in no longer name a protected group of the person
+- **THEN** the membership has the state `suspended`, the person loses the rights of the group, the result lists the group in `Suspended`, and one audit entry `group-claim:suspend-member` names the group
+
+#### Scenario: Check fails
+- **WHEN** the protected check fails or gives no answer for the group
+- **THEN** the membership is suspended and not ended
+
+#### Scenario: Named again
+- **WHEN** a later sign-in names the group again or still does not name it
+- **THEN** the membership stays suspended and no audit entry is written
+
+### Requirement: The source of a membership from a sign-in
+
+The server SHALL apply the group values of an LDAP sign-in with the membership source `ldap`, and the group values of each other sign-in method with the source `claim`. The server SHALL change no membership for a provider whose method kind has no source.
+
+#### Scenario: LDAP sign-in
+- **WHEN** a person signs in through an LDAP provider that returns groups
+- **THEN** the memberships change with the source `ldap` and the provider ID, and the removals count with the kind `identity-provider` and the provider ID
+
+#### Scenario: A kind with no source
+- **WHEN** the group values of a provider with a local method kind reach the apply step
+- **THEN** no membership changes and the sign-in fails
+

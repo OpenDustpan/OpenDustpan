@@ -24,6 +24,7 @@ func coverageProfileRoutes(tb testing.TB) []RouteRef {
 		Authorizer: coverageAuthorizer{},
 		Sessions:   struct{ profile.Sessions }{nil},
 		Evaluator:  struct{ profile.Evaluator }{nil},
+		Notifier:   nil,
 		Now:        nil,
 		Logger:     nil,
 	})
@@ -32,6 +33,7 @@ func coverageProfileRoutes(tb testing.TB) []RouteRef {
 	}
 
 	handler, err := profileapi.NewHandler(profileapi.Config{
+		AddressGate:   nil,
 		Profiles:      svc,
 		Opens:         nil,
 		Authenticator: coverageAuthenticator{},

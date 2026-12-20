@@ -180,6 +180,41 @@ CREATE TABLE break_glass_reviews (
     CONSTRAINT break_glass_reviews_use_kind_check CHECK ((use_kind = ANY (ARRAY['freeze-break'::text, 'account-session'::text, 'temp-admin'::text])))
 );
 
+CREATE TABLE change_order_units (
+    change_order_id text NOT NULL,
+    revision bigint NOT NULL,
+    unit_id text NOT NULL,
+    tool text NOT NULL,
+    name text NOT NULL,
+    "position" bigint NOT NULL
+);
+
+CREATE TABLE change_orders (
+    id text NOT NULL,
+    namespace_id text NOT NULL,
+    title text NOT NULL,
+    description text NOT NULL,
+    creator_id text NOT NULL,
+    creator_subject text NOT NULL,
+    creator_kind text NOT NULL,
+    state text NOT NULL,
+    version bigint NOT NULL,
+    revision bigint NOT NULL,
+    closed_by_id text DEFAULT ''::text NOT NULL,
+    closed_by_subject text DEFAULT ''::text NOT NULL,
+    closed_by_kind text DEFAULT ''::text NOT NULL,
+    close_reason text DEFAULT ''::text NOT NULL,
+    closed_at_ms bigint,
+    created_at_ms bigint NOT NULL,
+    updated_at_ms bigint NOT NULL,
+    CONSTRAINT change_orders_close_reason_check CHECK (((closed_at_ms IS NULL) OR (length(btrim(close_reason)) > 0))),
+    CONSTRAINT change_orders_description_check CHECK ((octet_length(description) <= 16384)),
+    CONSTRAINT change_orders_revision_check CHECK (((revision >= 1) AND (revision <= 100))),
+    CONSTRAINT change_orders_state_check CHECK ((state = ANY (ARRAY['planning'::text, 'plan-failed'::text, 'in-review'::text, 'approved'::text, 'applying'::text, 'partially-applied'::text, 'applied'::text, 'closed'::text, 'expired'::text]))),
+    CONSTRAINT change_orders_title_check CHECK (((char_length(title) >= 1) AND (char_length(title) <= 200))),
+    CONSTRAINT change_orders_version_check CHECK ((version >= 1))
+);
+
 CREATE TABLE checkpoints (
     update_id text NOT NULL,
     lease_digest bytea NOT NULL,
@@ -754,6 +789,13 @@ CREATE TABLE item_keys (
     CONSTRAINT item_keys_shredded_at_ms_check CHECK ((shredded_at_ms >= 0))
 );
 
+CREATE TABLE job_artifact_sweep_cursor (
+    id integer NOT NULL,
+    after_job_id text NOT NULL,
+    updated_at_ms bigint NOT NULL,
+    CONSTRAINT job_artifact_sweep_cursor_id_check CHECK ((id = 1))
+);
+
 CREATE TABLE job_freezes (
     id text NOT NULL,
     namespace_id text NOT NULL,
@@ -1073,6 +1115,7 @@ CREATE TABLE notification_subscriptions (
     sink_id text NOT NULL,
     types text NOT NULL,
     objects text NOT NULL,
+    tools text NOT NULL,
     min_severity bigint NOT NULL,
     state text NOT NULL,
     reason text NOT NULL,
@@ -1272,6 +1315,22 @@ CREATE TABLE profile_open_sessions (
     CONSTRAINT profile_open_sessions_sealed_check CHECK ((length(sealed) > 0))
 );
 
+CREATE TABLE profile_labels (
+    namespace_id text NOT NULL,
+    profile_id text NOT NULL,
+    label_key text NOT NULL,
+    label_value text NOT NULL,
+    CONSTRAINT profile_labels_check CHECK (((length(label_key) >= 1) AND (length(label_key) <= 128) AND (length(label_value) <= 256)))
+);
+
+CREATE TABLE profile_references (
+    namespace_id text NOT NULL,
+    profile_id text NOT NULL,
+    number bigint NOT NULL,
+    target_id text NOT NULL,
+    CONSTRAINT profile_references_check CHECK ((target_id <> profile_id))
+);
+
 CREATE TABLE profile_revisions (
     namespace_id text NOT NULL,
     profile_id text NOT NULL,
@@ -1282,6 +1341,17 @@ CREATE TABLE profile_revisions (
     created_at_ms bigint NOT NULL,
     reason text NOT NULL,
     CONSTRAINT profile_revisions_number_check CHECK ((number >= 1))
+);
+
+CREATE TABLE profile_tags (
+    namespace_id text NOT NULL,
+    profile_id text NOT NULL,
+    name text NOT NULL,
+    number bigint NOT NULL,
+    updated_by text NOT NULL,
+    updated_at_ms bigint NOT NULL,
+    CONSTRAINT profile_tags_name_check CHECK (((name <> 'latest'::text) AND (length(name) >= 1) AND (length(name) <= 63))),
+    CONSTRAINT profile_tags_updated_by_check CHECK ((updated_by <> ''::text))
 );
 
 CREATE TABLE profiles (
@@ -1508,8 +1578,10 @@ CREATE TABLE runner_pools (
     isolation text NOT NULL,
     git_mode text NOT NULL,
     git_helper text NOT NULL,
+    pod_check text DEFAULT 'designed'::text NOT NULL,
     created_at_ms bigint NOT NULL,
     updated_at_ms bigint NOT NULL,
+    CONSTRAINT runner_pools_pod_check_check CHECK ((pod_check = ANY (ARRAY['designed'::text, 'strict'::text]))),
     CONSTRAINT runner_pools_purpose_check CHECK ((purpose = ANY (ARRAY['jobs'::text, 'sweeps'::text])))
 );
 
@@ -2102,6 +2174,12 @@ ALTER TABLE ONLY blob_purges
 ALTER TABLE ONLY break_glass_reviews
     ADD CONSTRAINT break_glass_reviews_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY change_order_units
+    ADD CONSTRAINT change_order_units_pkey PRIMARY KEY (change_order_id, revision, unit_id);
+
+ALTER TABLE ONLY change_orders
+    ADD CONSTRAINT change_orders_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY checkpoints
     ADD CONSTRAINT checkpoints_pkey PRIMARY KEY (stack_id, update_id);
 
@@ -2242,6 +2320,9 @@ ALTER TABLE ONLY issuer_settings
 
 ALTER TABLE ONLY item_keys
     ADD CONSTRAINT item_keys_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY job_artifact_sweep_cursor
+    ADD CONSTRAINT job_artifact_sweep_cursor_pkey PRIMARY KEY (id);
 
 ALTER TABLE ONLY job_freezes
     ADD CONSTRAINT job_freezes_pkey PRIMARY KEY (id);
@@ -2387,8 +2468,17 @@ ALTER TABLE ONLY principals
 ALTER TABLE ONLY profile_open_sessions
     ADD CONSTRAINT profile_open_sessions_pkey PRIMARY KEY (namespace_id, id);
 
+ALTER TABLE ONLY profile_labels
+    ADD CONSTRAINT profile_labels_pkey PRIMARY KEY (namespace_id, profile_id, label_key);
+
+ALTER TABLE ONLY profile_references
+    ADD CONSTRAINT profile_references_pkey PRIMARY KEY (namespace_id, profile_id, number, target_id);
+
 ALTER TABLE ONLY profile_revisions
     ADD CONSTRAINT profile_revisions_pkey PRIMARY KEY (namespace_id, profile_id, number);
+
+ALTER TABLE ONLY profile_tags
+    ADD CONSTRAINT profile_tags_pkey PRIMARY KEY (namespace_id, profile_id, name);
 
 ALTER TABLE ONLY profiles
     ADD CONSTRAINT profiles_pkey PRIMARY KEY (namespace_id, id);
@@ -2601,6 +2691,10 @@ CREATE INDEX break_glass_reviews_due ON break_glass_reviews USING btree (state, 
 
 CREATE UNIQUE INDEX break_glass_reviews_use ON break_glass_reviews USING btree (use_kind, use_ref);
 
+CREATE INDEX change_order_units_unit ON change_order_units USING btree (unit_id);
+
+CREATE INDEX change_orders_namespace_state ON change_orders USING btree (namespace_id, state);
+
 CREATE INDEX checkpoint_supersedes_age ON checkpoint_supersedes USING btree (stack_id, superseded_at_ms);
 
 CREATE INDEX collection_members_collection ON collection_members USING btree (namespace, collection_key);
@@ -2753,7 +2847,11 @@ CREATE INDEX principals_namespace ON principals USING btree (namespace_id, subje
 
 CREATE UNIQUE INDEX principals_subject ON principals USING btree (subject COLLATE "C") WHERE (deleted_at_ms IS NULL);
 
+CREATE INDEX profile_labels_key ON profile_labels USING btree (namespace_id, label_key, label_value);
+
 CREATE INDEX profile_open_sessions_expiry ON profile_open_sessions USING btree (expires_at_ms);
+
+CREATE INDEX profile_references_target ON profile_references USING btree (namespace_id, target_id);
 
 CREATE UNIQUE INDEX profiles_live_name ON profiles USING btree (namespace_id, name) WHERE (deleted_at_ms = 0);
 
@@ -2847,6 +2945,12 @@ ALTER TABLE ONLY agent_sponsor
 
 ALTER TABLE ONLY agent_sponsor
     ADD CONSTRAINT agent_sponsor_sponsor_id_fkey FOREIGN KEY (sponsor_id) REFERENCES principals(id);
+
+ALTER TABLE ONLY change_order_units
+    ADD CONSTRAINT change_order_units_change_order_id_fkey FOREIGN KEY (change_order_id) REFERENCES change_orders(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY change_orders
+    ADD CONSTRAINT change_orders_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
 
 ALTER TABLE ONLY checkpoints
     ADD CONSTRAINT checkpoints_stack_id_fkey FOREIGN KEY (stack_id) REFERENCES stacks(id) ON DELETE CASCADE;
@@ -2989,8 +3093,20 @@ ALTER TABLE ONLY profile_open_sessions
 ALTER TABLE ONLY profile_open_sessions
     ADD CONSTRAINT profile_open_sessions_namespace_id_root_profile_id_fkey FOREIGN KEY (namespace_id, root_profile_id) REFERENCES profiles(namespace_id, id);
 
+ALTER TABLE ONLY profile_labels
+    ADD CONSTRAINT profile_labels_namespace_id_profile_id_fkey FOREIGN KEY (namespace_id, profile_id) REFERENCES profiles(namespace_id, id);
+
+ALTER TABLE ONLY profile_references
+    ADD CONSTRAINT profile_references_namespace_id_profile_id_number_fkey FOREIGN KEY (namespace_id, profile_id, number) REFERENCES profile_revisions(namespace_id, profile_id, number);
+
+ALTER TABLE ONLY profile_references
+    ADD CONSTRAINT profile_references_namespace_id_target_id_fkey FOREIGN KEY (namespace_id, target_id) REFERENCES profiles(namespace_id, id);
+
 ALTER TABLE ONLY profile_revisions
     ADD CONSTRAINT profile_revisions_namespace_id_profile_id_fkey FOREIGN KEY (namespace_id, profile_id) REFERENCES profiles(namespace_id, id);
+
+ALTER TABLE ONLY profile_tags
+    ADD CONSTRAINT profile_tags_namespace_id_profile_id_number_fkey FOREIGN KEY (namespace_id, profile_id, number) REFERENCES profile_revisions(namespace_id, profile_id, number);
 
 ALTER TABLE ONLY proxy_rule_sets
     ADD CONSTRAINT proxy_rule_sets_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
@@ -3194,7 +3310,9 @@ CREATE TABLE restores (
     audit_events text DEFAULT '[]'::text NOT NULL,
     cleanup_deferrals integer DEFAULT 0 NOT NULL,
     cleanup_wait text DEFAULT ''::text NOT NULL,
-    CONSTRAINT restores_cleanup_deferrals CHECK ((cleanup_deferrals >= 0))
+    swap_tries integer DEFAULT 0 NOT NULL,
+    CONSTRAINT restores_cleanup_deferrals CHECK ((cleanup_deferrals >= 0)),
+    CONSTRAINT restores_swap_tries CHECK ((swap_tries >= 0))
 );
 
 CREATE TABLE store_checks (

@@ -543,6 +543,103 @@ func deferCleanupRow(ctx context.Context, q *db.Queries, id backup.RestoreID, wa
 	return int(next), nil
 }
 
+// CountRestoreSwap implements backup.RestoreOperations.
+func (s *Store) CountRestoreSwap(
+	ctx context.Context, f durable.StepFence, id backup.RestoreID, entries []audit.Entry,
+) (int, error) {
+	// Defense in depth: the service passes a valid ID and entries; these
+	// checks stay so that no caller passes a count of entries other than two,
+	// or an audit entry that is not valid. They do not rely on the service.
+	if err := backup.ValidateSwapTry(id, entries); err != nil {
+		return 0, err
+	}
+
+	for i := range entries {
+		if err := validServerEntry(entries[i]); err != nil {
+			return 0, err
+		}
+	}
+
+	var earlier int
+
+	err := runServerAuditTx(ctx, s.inControlTx, func(tx serverAuditTx) error {
+		var (
+			changed  bool
+			countErr error
+		)
+
+		earlier, changed, countErr = countSwapTry(ctx, tx.q, f, id)
+		if countErr != nil || !changed {
+			return countErr
+		}
+
+		return appendSwapTryEntries(ctx, tx, earlier, entries)
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	return earlier, nil
+}
+
+// appendSwapTryEntries appends entries[0] when earlier is 1 and entries[1]
+// when earlier is MaxSwapRollbacks, in the transaction of tx.
+func appendSwapTryEntries(ctx context.Context, tx serverAuditTx, earlier int, entries []audit.Entry) error {
+	if earlier == 1 {
+		if _, err := appendServerEntry(ctx, tx, entries[0]); err != nil {
+			return err
+		}
+	}
+
+	if earlier == backup.MaxSwapRollbacks {
+		if _, err := appendServerEntry(ctx, tx, entries[1]); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// countSwapTry counts one swap try of the applying restore id under the
+// fence f, in the transaction of q. It returns the count of the tries before
+// it and true, or that count and false when the count is at its limit
+// already: that count stays as it is.
+func countSwapTry(ctx context.Context, q *db.Queries, f durable.StepFence, id backup.RestoreID) (int, bool, error) {
+	if _, _, err := fencedRestore(ctx, q, f, id); err != nil {
+		return 0, false, err
+	}
+
+	row, err := q.GetRestoreSwapTries(ctx, id.String())
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, backup.ErrRestoreNotFound
+	}
+
+	if err != nil {
+		return 0, false, fmt.Errorf("select restore: %w", err)
+	}
+
+	if row.State != string(backup.RestoreApplying) {
+		return 0, false, backup.ErrRestoreNotRunning
+	}
+
+	if row.SwapTries > backup.MaxSwapRollbacks {
+		return int(row.SwapTries), false, nil
+	}
+
+	next, err := q.CountRestoreSwap(ctx, db.CountRestoreSwapParams{
+		MaxTries: backup.MaxSwapRollbacks + 1, ID: id.String(),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, backup.ErrRestoreNotRunning
+	}
+
+	if err != nil {
+		return 0, false, fmt.Errorf("count the swap try of restore %s: %w", id, err)
+	}
+
+	return int(next) - 1, true, nil
+}
+
 // CheckRestoreFence implements backup.RestoreOperations.
 func (s *Store) CheckRestoreFence(ctx context.Context, f durable.StepFence, id backup.RestoreID) error {
 	return s.inControlTx(ctx, func(q *db.Queries) error {
@@ -985,6 +1082,12 @@ func (s *Store) ApplyRestoreArea(
 			row, now, fenceErr := fencedRestore(ctx, q, f, a.Restore)
 			if fenceErr != nil {
 				return fenceErr
+			}
+
+			// The swap has put the restored schema in place, so q reads the
+			// rows that the commit makes live.
+			if pathErr := checkRestoredSignInPath(ctx, q, d); pathErr != nil {
+				return pathErr
 			}
 
 			recorded, recordErr := withSwappedSetting(ctx, tx, d)

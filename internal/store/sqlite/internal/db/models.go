@@ -225,6 +225,35 @@ type BreakGlassReview struct {
 	Version               int64
 }
 
+type ChangeOrder struct {
+	ID              string
+	NamespaceID     string
+	Title           string
+	Description     string
+	CreatorID       string
+	CreatorSubject  string
+	CreatorKind     string
+	State           string
+	Version         int64
+	Revision        int64
+	ClosedByID      string
+	ClosedBySubject string
+	ClosedByKind    string
+	CloseReason     string
+	ClosedAtMs      sql.NullInt64
+	CreatedAtMs     int64
+	UpdatedAtMs     int64
+}
+
+type ChangeOrderUnit struct {
+	ChangeOrderID string
+	Revision      int64
+	UnitID        string
+	Tool          string
+	Name          string
+	Position      int64
+}
+
 type Checkpoint struct {
 	StackID       string
 	UpdateID      string
@@ -723,6 +752,12 @@ type Job struct {
 	StateChangedAtMs int64
 }
 
+type JobArtifactSweepCursor struct {
+	ID          int64
+	AfterJobID  string
+	UpdatedAtMs int64
+}
+
 type JobFreeze struct {
 	ID          string
 	NamespaceID string
@@ -987,6 +1022,7 @@ type NotificationSubscription struct {
 	SinkID      string
 	Types       string
 	Objects     string
+	Tools       string
 	MinSeverity int64
 	State       string
 	Reason      string
@@ -1127,6 +1163,13 @@ type Profile struct {
 	DeletedAtMs int64
 }
 
+type ProfileLabel struct {
+	NamespaceID string
+	ProfileID   string
+	LabelKey    string
+	LabelValue  string
+}
+
 type ProfileOpenSession struct {
 	NamespaceID   string
 	ID            string
@@ -1140,6 +1183,13 @@ type ProfileOpenSession struct {
 	ExpiresAtMs   int64
 }
 
+type ProfileReference struct {
+	NamespaceID string
+	ProfileID   string
+	Number      int64
+	TargetID    string
+}
+
 type ProfileRevision struct {
 	NamespaceID    string
 	ProfileID      string
@@ -1149,6 +1199,15 @@ type ProfileRevision struct {
 	Author         string
 	CreatedAtMs    int64
 	Reason         string
+}
+
+type ProfileTag struct {
+	NamespaceID string
+	ProfileID   string
+	Name        string
+	Number      int64
+	UpdatedBy   string
+	UpdatedAtMs int64
 }
 
 type ProxyRuleSet struct {
@@ -1266,6 +1325,7 @@ type Restore struct {
 	AuditEvents        string
 	CleanupDeferrals   int64
 	CleanupWait        string
+	SwapTries          int64
 }
 
 type Role struct {
@@ -1348,6 +1408,7 @@ type RunnerPool struct {
 	Isolation   string
 	GitMode     string
 	GitHelper   string
+	PodCheck    string
 	CreatedAtMs int64
 	UpdatedAtMs int64
 }

@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -39,7 +40,11 @@ type Config struct {
 	// Evaluator computes the expressions of an open. It is required: Open
 	// fails without it.
 	Evaluator Evaluator
-	Now       func() time.Time
+	// Notifier receives the notifications of the changes of tags, labels
+	// and retractions. Nil means that the service sends none, and logs each
+	// one that it does not send.
+	Notifier notify.Outbox
+	Now      func() time.Time
 	// Logger receives the warning of an audit entry that could not be
 	// written. Nil means that the warning goes nowhere. A warning holds no
 	// value and no error text.
@@ -58,6 +63,7 @@ type Service struct {
 	authz      identity.Authorizer
 	sessions   Sessions
 	evaluator  Evaluator
+	notifier   notify.Outbox
 	now        func() time.Time
 	logger     *slog.Logger
 	// freshGuard says if a reveal needs a fresh authentication. Its check
@@ -152,7 +158,8 @@ type RevisionPage struct {
 	Limit  int
 }
 
-// ReadOptions selects what a read answers. Revision 0 is the newest. Reveal
+// ReadOptions selects what a read answers. Revision 0 and no Tag is the
+// newest. Reveal
 // also answers the plain text of each secret: it needs profile:open and a
 // fresh authentication, and writes an audit entry of the kind reveal before
 // it answers. If the entry fails, no value leaves.
@@ -161,9 +168,13 @@ type RevisionPage struct {
 // that refuses the reveal. A reveal with no Fresh fails with ErrFreshRequired.
 // A refused reveal writes an entry of the kind reveal with the outcome
 // failure.
+//
+// Tag names the revision by a tag in place of Revision. At most one of them
+// is set.
 type ReadOptions struct {
 	Fresh    func() error
 	Revision int
+	Tag      TagName
 	Reveal   bool
 }
 
@@ -204,8 +215,17 @@ func NewService(cfg Config, opts ...Option) (*Service, error) {
 	}
 
 	s := &Service{
-		store: cfg.Store, namespaces: cfg.Namespaces, sealer: cfg.Sealer, audit: cfg.Audit, authz: cfg.Authorizer,
-		sessions: cfg.Sessions, evaluator: cfg.Evaluator, now: now, logger: logger, freshGuard: guard,
+		store:      cfg.Store,
+		namespaces: cfg.Namespaces,
+		sealer:     cfg.Sealer,
+		audit:      cfg.Audit,
+		authz:      cfg.Authorizer,
+		sessions:   cfg.Sessions,
+		evaluator:  cfg.Evaluator,
+		notifier:   cfg.Notifier,
+		now:        now,
+		logger:     logger,
+		freshGuard: guard,
 	}
 
 	return s, nil
@@ -231,12 +251,17 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 		return Profile{}, Revision{}, err
 	}
 
-	fence, err := s.fence(ctx, ns)
+	id := NewID()
+
+	reads, err := s.resolveReads(ctx, a, readsJob{ns: ns, id: id, name: in.Name, doc: doc, before: nil})
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
 
-	id := NewID()
+	fence, err := s.fence(ctx, ns)
+	if err != nil {
+		return Profile{}, Revision{}, err
+	}
 
 	stored, err := s.seal(ctx, a, sealJob{ns: ns, id: id, before: nil, doc: doc})
 	if err != nil {
@@ -248,7 +273,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 		ID: id, Namespace: ns, Name: in.Name, Latest: 1, CreatedAt: at, CreatedBy: a.Principal.Subject, UpdatedAt: at,
 	}
 	r := newRevision(id, 1, stored, at)
-	r.Author, r.Reason = a.Principal.Subject, in.Reason
+	r.Author, r.Reason, r.Reads = a.Principal.Subject, in.Reason, reads
 	e := s.entry(a, record{
 		ns: ns, action: identity.ActionProfileWrite, id: id, name: in.Name, rev: 1, kind: audit.KindChange,
 		reason: in.Reason,
@@ -263,7 +288,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 }
 
 // Locate finds the profile that a write or a delete acts on. It checks action
-// on the namespace, which is the action of the route, and not profile:read:
+// on the profile, which is the action of the route, and not profile:read:
 // a caller that may only write can still save. The action must be
 // profile:write or profile:manage.
 func (s *Service) Locate(ctx context.Context, a *Actor, t Target, action identity.Action) (Profile, error) {
@@ -271,30 +296,12 @@ func (s *Service) Locate(ctx context.Context, a *Actor, t Target, action identit
 		return Profile{}, fmt.Errorf("%w: locate needs profile:write or profile:manage", ErrInvalid)
 	}
 
-	if err := s.require(ctx, a, t.Namespace, action); err != nil {
-		return Profile{}, err
-	}
-
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
-	if err != nil {
-		return Profile{}, fmt.Errorf("get profile %s: %w", t.Ref, err)
-	}
-
-	return p, nil
+	return s.findAuthorized(ctx, a, t, action)
 }
 
 // Get reads the metadata of one profile.
 func (s *Service) Get(ctx context.Context, a *Actor, t Target) (Profile, error) {
-	if err := s.require(ctx, a, t.Namespace, identity.ActionProfileRead); err != nil {
-		return Profile{}, err
-	}
-
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
-	if err != nil {
-		return Profile{}, fmt.Errorf("get profile %s: %w", t.Ref, err)
-	}
-
-	return p, nil
+	return s.findAuthorized(ctx, a, t, identity.ActionProfileRead)
 }
 
 // List reads one page of profiles of the namespace in q.
@@ -328,24 +335,22 @@ func (s *Service) Revisions(ctx context.Context, a *Actor, t Target, page Revisi
 
 // Read reads one revision of a profile.
 func (s *Service) Read(ctx context.Context, a *Actor, t Target, o ReadOptions) (View, error) {
-	if err := s.require(ctx, a, t.Namespace, identity.ActionProfileRead); err != nil {
+	p, err := s.findAuthorized(ctx, a, t, identity.ActionProfileRead)
+	if err != nil {
 		return View{}, err
 	}
 
 	if o.Reveal {
-		if err := s.authorizeReveal(ctx, a, t, o); err != nil {
-			return View{}, err
+		if revealErr := s.authorizeReveal(ctx, a, t, p.ID, o); revealErr != nil {
+			return View{}, revealErr
 		}
 	}
 
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
-	if err != nil {
-		return View{}, fmt.Errorf("get profile %s: %w", t.Ref, err)
-	}
+	at := At{Number: o.Revision, Tag: o.Tag}
 
-	r, err := s.store.Revision(ctx, t.Namespace, p.ID, At{Number: o.Revision})
+	r, err := s.store.Revision(ctx, t.Namespace, p.ID, at)
 	if err != nil {
-		return View{}, fmt.Errorf("read revision %d of %s: %w", o.Revision, p.Name, err)
+		return View{}, fmt.Errorf("read %s of %s: %w", describeAt(at), p.Name, err)
 	}
 
 	doc, err := ParseDocument(r.Document)
@@ -374,22 +379,27 @@ func (s *Service) Save(ctx context.Context, a *Actor, t Target, in Change) (Prof
 		return Profile{}, Revision{}, err
 	}
 
-	return s.commit(ctx, a, p, pending{prev: prev, doc: doc, reason: in.Reason})
+	reads, err := s.resolveReads(
+		ctx,
+		a,
+		readsJob{ns: p.Namespace, id: p.ID, name: p.Name, doc: doc, before: prev.reads},
+	)
+	if err != nil {
+		return Profile{}, Revision{}, err
+	}
+
+	return s.commit(ctx, a, p, pending{prev: prev.doc, doc: doc, reason: in.Reason, reads: reads})
 }
 
 // Delete removes a profile.
 func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) error {
-	if err := s.require(ctx, a, t.Namespace, identity.ActionProfileManage); err != nil {
+	p, err := s.findAuthorized(ctx, a, t, identity.ActionProfileManage)
+	if err != nil {
 		return err
 	}
 
-	if err := audit.ValidateReason(in.Reason); err != nil {
+	if err = audit.ValidateReason(in.Reason); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
-	if err != nil {
-		return fmt.Errorf("get profile %s: %w", t.Ref, err)
 	}
 
 	fence, err := s.fence(ctx, t.Namespace)
@@ -427,6 +437,15 @@ type pending struct {
 	prev   *Document
 	doc    *Document
 	reason string
+	// reads are the reads of doc, which resolveReads checked.
+	reads []ID
+}
+
+// base is the newest revision that a save builds on: its document and its
+// reads.
+type base struct {
+	doc   *Document
+	reads []ID
 }
 
 // sealJob is one document that the service seals for a profile. before is
@@ -509,7 +528,7 @@ func (s *Service) seal(ctx context.Context, a *Actor, job sealJob) ([]byte, erro
 	}
 
 	if changes := RoutingChanges(job.before, after); len(changes) > 0 {
-		if authErr := s.require(ctx, a, job.ns, identity.ActionProfileOpen); authErr != nil {
+		if authErr := s.requireProfile(ctx, a, job.ns, job.id, identity.ActionProfileOpen); authErr != nil {
 			if errors.Is(authErr, identity.ErrDenied) {
 				return nil, &RoutingError{Changes: changes}
 			}
@@ -556,8 +575,8 @@ func (s *Service) checkSealed(ctx context.Context, sc secret.Scope, doc *Documen
 // authorizeReveal checks that the caller may reveal: it needs profile:open,
 // and then a fresh authentication. A refusal of profile:open writes the denied
 // entry, and a refusal of the fresh authentication writes the failure entry.
-func (s *Service) authorizeReveal(ctx context.Context, a *Actor, t Target, o ReadOptions) error {
-	if err := s.require(ctx, a, t.Namespace, identity.ActionProfileOpen); err != nil {
+func (s *Service) authorizeReveal(ctx context.Context, a *Actor, t Target, id ID, o ReadOptions) error {
+	if err := s.requireProfile(ctx, a, t.Namespace, id, identity.ActionProfileOpen); err != nil {
 		if errors.Is(err, identity.ErrDenied) {
 			err = errors.Join(err, s.recordDenied(ctx, a, t))
 		}
@@ -690,42 +709,38 @@ func (s *Service) prepare(
 	ctx context.Context,
 	a *Actor,
 	t Target,
-	base int,
+	number int,
 	reason string,
-) (Profile, *Document, error) {
-	if err := s.require(ctx, a, t.Namespace, identity.ActionProfileWrite); err != nil {
-		return Profile{}, nil, err
-	}
-
-	if base < 1 {
-		return Profile{}, nil, fmt.Errorf("%w: name the revision that you read: send If-Match", ErrInvalid)
-	}
-
-	if err := audit.ValidateReason(reason); err != nil {
-		return Profile{}, nil, fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
+) (Profile, base, error) {
+	p, err := s.findAuthorized(ctx, a, t, identity.ActionProfileWrite)
 	if err != nil {
-		return Profile{}, nil, fmt.Errorf("get profile %s: %w", t.Ref, err)
+		return Profile{}, base{}, err
 	}
 
-	if p.Latest != base {
-		return Profile{}, nil, fmt.Errorf("%w: revision %d is not the newest revision of %s (%d): read it again",
-			ErrConflict, base, p.Name, p.Latest)
+	if number < 1 {
+		return Profile{}, base{}, fmt.Errorf("%w: name the revision that you read: send If-Match", ErrInvalid)
 	}
 
-	r, err := s.store.Revision(ctx, t.Namespace, p.ID, At{Number: base})
+	if err = audit.ValidateReason(reason); err != nil {
+		return Profile{}, base{}, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+
+	if p.Latest != number {
+		return Profile{}, base{}, fmt.Errorf("%w: revision %d is not the newest revision of %s (%d): read it again",
+			ErrConflict, number, p.Name, p.Latest)
+	}
+
+	r, err := s.store.Revision(ctx, t.Namespace, p.ID, At{Number: number, Tag: ""})
 	if err != nil {
-		return Profile{}, nil, fmt.Errorf("read revision %d of %s: %w", base, p.Name, err)
+		return Profile{}, base{}, fmt.Errorf("read revision %d of %s: %w", number, p.Name, err)
 	}
 
 	prev, err := ParseDocument(r.Document)
 	if err != nil {
-		return Profile{}, nil, fmt.Errorf("stored revision %d of %s: %w", base, p.Name, err)
+		return Profile{}, base{}, fmt.Errorf("stored revision %d of %s: %w", number, p.Name, err)
 	}
 
-	return p, prev, nil
+	return p, base{doc: prev, reads: r.Reads}, nil
 }
 
 // commit seals the document of ch and adds it as the next revision of p.
@@ -743,7 +758,7 @@ func (s *Service) commit(ctx context.Context, a *Actor, p Profile, ch pending) (
 	at := s.now().UTC()
 	number := p.Latest + 1
 	r := newRevision(p.ID, number, stored, at)
-	r.Author, r.Reason = a.Principal.Subject, ch.reason
+	r.Author, r.Reason, r.Reads = a.Principal.Subject, ch.reason, ch.reads
 	e := s.entry(a, record{
 		ns: p.Namespace, action: identity.ActionProfileWrite, id: p.ID, name: p.Name, rev: number,
 		kind: audit.KindChange, reason: ch.reason,
@@ -779,6 +794,6 @@ func newRevision(id ID, number int, text []byte, at time.Time) Revision {
 
 	return Revision{
 		Profile: id, Number: number, Document: text, SHA256: hex.EncodeToString(sum[:]),
-		Author: "", CreatedAt: at, Reason: "",
+		Author: "", CreatedAt: at, Reason: "", Reads: nil,
 	}
 }

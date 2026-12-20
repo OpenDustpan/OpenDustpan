@@ -432,7 +432,7 @@ func writeStateOf(t *testing.T, f fixture, w workspace.Workspace, state string) 
 
 	sv, err := f.svc.WriteState(
 		t.Context(), w.ID,
-		workspace.StreamInput{Holder: "alice", LockID: "lock-" + w.ID.String(), MD5: ""},
+		workspace.StreamInput{Holder: "alice", LockID: "lock-" + w.ID.String(), MD5: "", ExpectCurrent: nil},
 		streamAuthority(noOverrides(), nil), strings.NewReader(state),
 	)
 	if err != nil {

@@ -122,6 +122,9 @@ A principal has these fields:
 
 ### Find the housekeeping principals
 
+The explanation page [Housekeeping principals](../explanation/housekeeping-principals.md)
+lists each housekeeping principal, its roles and when it runs.
+
 The server has one housekeeping principal for each automatic task, for example
 the sweep of expired tokens. Each one has the kind `service` and the source
 `builtin`. To list them, send
@@ -135,8 +138,15 @@ action inside a namespace. So `housekeeping:agent-reaper` holds two roles:
 `housekeeping-agent-run-reaper` on each namespace. The access review of the namespace,
 `GET /api/dustpan/v1/namespaces/{namespace}/access-review?subject=principal:<id>`,
 lists it. The route `GET /api/server/principals/{principal}/grants` lists the
-grants on the principal as an object, not the grants that it holds. A later
-change refuses a token and a trust rule for a housekeeping principal.
+grants on the principal as an object, not the grants that it holds.
+
+A housekeeping principal acts only in the server. The server refuses an access
+token, a session and a trust rule for one. A request for a token of a
+housekeeping principal gets `403` with the code `principal.housekeeping`. A
+grant to a housekeeping principal of a role that its purpose does not hold gets
+`422` with the code `access.grant-out-of-purpose` and the name of the purpose.
+Only the roles in this guide are roles of a purpose. To see them, send
+`GET /api/dustpan/v1/access-review?subject=principal:<id>`.
 
 The server creates 12 housekeeping principals at install time. It gives each
 of the following eight principals one grant on `@server`:
@@ -233,7 +243,7 @@ The delete is refused in these cases:
 | --- | --- | --- |
 | The last enabled break-glass account | `409` | `principal.no-working-break-glass` |
 | The last site administrator | `409` | `access.last-site-administrator` |
-| A namespace service subject | `400` | `principal.reserved-subject` |
+| A subject with the prefix `system:namespace-service:` | `400` | `principal.reserved-subject` |
 
 The refusal of the last site administrator writes an audit entry with the
 outcome `failure` and the reason `access.last-site-administrator`.
@@ -267,8 +277,8 @@ the same name, without regard to case, gets `409` with the code
 | `GET /api/server/principals/{id}/groups` | `server:read-principals` | `200`, the groups of a principal |
 
 A group has `id` (with the prefix `grp-`), `name`, `description`, `source`,
-`createdAt`, `updatedAt`, `memberCount`, `closedToIdentityProvider` and
-`protected`.
+`createdAt`, `updatedAt`, `memberCount`, `closedToIdentityProvider`,
+`protected` and `protectedBy`.
 
 `protected` is `true` when the group holds a sensitive action on the
 installation or on a principal of the installation through its own grants. A
@@ -282,6 +292,26 @@ the principal again. This classification is one of the
 [code rules](../reference/code-rules.md) that no grant, setting or
 administrator can change.
 
+`protectedBy` names one grant that makes the group protected, so that you
+can see why the group is protected:
+
+| Field | Value |
+| --- | --- |
+| `grantID` | The ID of the grant. Revoke it with `DELETE /api/server/grants/{id}`. |
+| `action` | The sensitive action that the grant gives. |
+| `object` | The object of the action: `@server` for the installation, or a principal of the installation. |
+| `actAs` | The IDs of the service principals that the group acts as to reach the holder of the grant, in order. It is empty when the group holds the grant itself. |
+
+`protectedBy` is `null` when the group is not protected. It is also `null`
+when you may not read the cause: to see the cause, you need
+`server:read-access` on the object of the grant, and `server:read-principals`
+on each service principal in `actAs`. The `protected` flag stays the same.
+When several grants
+make the group protected, the server names the grant with the shortest
+`actAs` list, then the lowest grant ID. Revoke that grant and read the group
+again to see the next grant. After a write that the server stored, a failed
+check shows the group as protected with `protectedBy: null`.
+
 The server stores a new group before it checks whether the group is
 protected. A new group holds no grant, so it is not protected.
 
@@ -290,33 +320,43 @@ These actions are sensitive:
 | Action | Why it is sensitive |
 | --- | --- |
 | `installation:manage-gates` | Saves and deletes the gates, the access limits and the approval rules that act on every namespace. |
+| `installation:read-gates` | Reads the gates, the access limits, the approval rules and the decision records of every namespace. |
 | `installation:store-check` | Runs the deep check of the blob store, and writes throwaway objects in it. |
-| `server:backup` | Starts a backup, and reads the data of the installation. |
-| `server:delete-instance` | Deletes the version row of a server process. |
-| `server:maintenance` | Changes the installation between normal operation and maintenance mode. |
-| `server:manage-git-host` | Registers the Git host app of the installation, and maps its installations to namespaces. |
-| `server:manage-settings` | Changes the settings of the installation. |
-| `server:observe` | Reads the metrics of the installation. |
-| `server:restore` | Starts a restore, and replaces the data of the installation. |
-| `server:set-audit-chain` | Approves a change of the audit chain, on or off. |
+| `namespace:break-freeze` | Starts a job through an active change freeze. |
 | `namespace:manage-ip-allowlist` | Changes the addresses that can reach a namespace. |
+| `principal:manage-tokens` | Makes the tokens of a service principal, and so acts as that principal with its grants. |
+| `server:backup` | Starts a backup, and reads the data of the installation. |
 | `server:create-namespace` | Creates a namespace, and gives its creator the admin role on it. |
+| `server:delete-instance` | Deletes the version row of a server process. |
 | `server:disable-audit-chain` | Turns the audit chain off. |
+| `server:expire-grants` | Ends the grants that are past their end time. |
+| `server:expire-temporary-administrators` | Ends the temporary administrators whose time is over. |
+| `server:maintenance` | Changes the installation between normal operation and maintenance mode. |
 | `server:manage-access` | Gives roles on the installation. |
+| `server:manage-audit` | Changes how the audit log protects itself, for example a new epoch of the signed audit checkpoints. |
+| `server:manage-git-host` | Registers the Git host app of the installation, and maps its installations to namespaces. |
 | `server:manage-groups` | Creates groups, changes their members, and so changes who holds the grants of each group. |
 | `server:manage-principals` | Creates, changes and deletes principals. |
 | `server:manage-roles` | Defines the actions that a custom role gives. |
 | `server:manage-service-tokens` | Makes the tokens of a service principal, and so acts as that principal with its grants. No route declares it, and a stored role can hold it. |
+| `server:manage-settings` | Changes the settings of the installation. |
 | `server:manage-sign-in` | Changes the sign-in settings, and so who can sign in to the installation. |
 | `server:manage-token-policy` | Changes the token policy, and so how long a token works. |
 | `server:manage-tokens` | Revokes the personal tokens of other persons. |
+| `server:observe` | Reads the metrics of the installation. |
+| `server:prune-name-locks` | Deletes the expired name locks of the installation. |
+| `server:restore` | Starts a restore, and replaces the data of the installation. |
 | `server:restore-access` | Lets a restore replace the access tables, and so who has access. |
-| `principal:manage-tokens` | Makes the tokens of a service principal, and so acts as that principal with its grants. |
+| `server:set-audit-chain` | Approves a change of the audit chain, on or off. |
+| `server:sweep-agent-reveals` | Deletes the expired agent reveals of the installation. |
+| `server:sweep-artifacts` | Deletes the expired job artifacts of the installation. |
+| `server:sweep-blobs` | Deletes the expired blobs of the installation. |
+| `server:sweep-checkpoints` | Deletes the superseded checkpoints of the installation. |
 
 Each `server:read-*` action is not in the table:
 `server:read-principals`, `server:read-access`, `server:read-tokens`,
-`server:read-audit`, `server:read-settings`, `server:read-instances` and
-`server:read-git-host`. A read-only action cannot raise a privilege, so a
+`server:read-audit`, `server:read-settings`, `server:read-instances`,
+`server:read-git-host` and `server:read-first-administrator`. A read-only action cannot raise a privilege, so a
 group that holds one is not protected.
 
 The server shows the `protected` flag on the group list and the group read.
@@ -325,6 +365,21 @@ to a protected group. If it cannot check the group, it treats the group as
 protected. A sign-in applies the group claims of the identity provider with
 this function. A claim for a protected group adds no membership. The server
 writes an audit entry with the action `group-claim:refuse-member` for it.
+
+When the group claims of a person no longer name a protected group, the
+server suspends the membership in that group. It does not end it. The person
+loses the rights of the group at once, the server keeps the record of the
+membership with the state `suspended`, and the server writes an audit entry
+with the action `group-claim:suspend-member` and the reason
+`the group is protected`. If the server cannot check whether the group is
+protected, it suspends the membership, and the reason is
+`the group is protected (the protection check failed)`. A later sign-in does not change a
+suspended membership, also when the claims name the group again. The
+suspension counts for the [mass removal alert](#the-mass-removal-alert), as an
+ended membership does. The server keeps the last site administrator: when a
+suspension would leave no site administrator, the membership stays active and
+the server writes `group-claim:refuse-member` with the reason
+`the removal would leave no site administrator`.
 
 A claim add also runs the cover check of a member add through the API. A group
 can hold `principal:manage-tokens` on a service principal of a namespace, and
@@ -411,6 +466,13 @@ or the limits, or a limit does not parse, only a site administrator can make
 the change. The refusal names the limit, its scope and the group. The refusal
 of a limit of a namespace that the caller cannot read does not name the
 limit, but it shows that some access limit names the group.
+
+An approval rule and the approval default of a namespace, a collection or a
+unit name their approver groups by ID. An add of a member to such a group
+makes the member an approver, so it needs a site administrator too. A delete
+of a member, the delete of the group and a rename do not make an approver, so
+they keep the `server:manage-groups` check. The refusal of an approval
+default names its scope, because a scope holds one default.
 
 Add a member:
 
@@ -502,6 +564,23 @@ writes race. The limits count the removals of each source on its own, so
 removals that are spread across providers do not add up. A marker with a time
 after the removal counts as no marker, and the server writes an audit entry
 with the code `principal.removal-alert-marker-invalid`.
+
+When the server cannot read a valid value of one of the three settings, it
+fails closed. It does not use the defaults in place of the stored values:
+
+- It still counts the removals, over the longest window of 24 hours, so that
+  an alert can follow when the server can read the settings again.
+- It decides no alert while it cannot read them.
+- It writes one ERROR log line with the error, and one audit entry in the
+  scope of the installation with the action `principal:mass-removal-alert`,
+  the object `setting:principal.removalAlertCount`, the kind `security` and
+  the outcome `failure`.
+- It then records a failed alert, as the next paragraph says.
+
+A store that keeps no removal log, no member count or no notification outbox
+turns the alert off. The server then writes one WARN log line at start,
+`removal alert: off`, that names each missing part. The built-in SQLite and
+PostgreSQL stores keep all three.
 
 When the alert cannot be written, the sign-in goes on, the server writes an
 ERROR log line and an audit entry of the failed alert, and it tries the alert

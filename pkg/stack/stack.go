@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -42,6 +43,11 @@ var (
 	// ErrHasResources reports that a stack still manages resources, so a
 	// delete without force is refused.
 	ErrHasResources = errors.New("stack still contains resources")
+	// ErrDeleteOverride reports a forced delete of a stack that still manages
+	// resources whose audit entry does not name the action
+	// unit:delete-forced: the caller did not check that action.
+	ErrDeleteOverride = errors.New("the delete of a stack that still manages resources needs the action " +
+		"unit:delete-forced")
 	// ErrPlacementUnsupported reports that the store cannot make a stack and
 	// put it in a collection in one transaction, so the service makes no stack.
 	ErrPlacementUnsupported = errors.New("the store cannot put a new stack in a collection")
@@ -422,6 +428,7 @@ func createRows(ctx context.Context, store Store, st Stack, p Placement, fence n
 	}
 
 	p.Entry.At = st.CreatedAt
+	p.Entry.ObjectID = st.ID.String()
 
 	return placed.CreateStackPlaced(ctx, st, p, fence)
 }
@@ -562,12 +569,31 @@ func (s *Service) Delete(ctx context.Context, ref Ref, e audit.Entry) error {
 	return nil
 }
 
+// HasResources reports whether the latest checkpoint of the stack identified
+// by ref manages resources. A checkpoint that the service cannot read counts
+// as one with resources. A stack with no checkpoint, and a service with no
+// state reader, has none.
+func (s *Service) HasResources(ctx context.Context, ref Ref) (bool, error) {
+	if s.state == nil {
+		return false, nil
+	}
+
+	guard, err := s.deleteGuard(ctx, ref)
+	if err != nil {
+		return false, fmt.Errorf("count resources of stack %s: %w", ref, err)
+	}
+
+	return guard.HasResources, nil
+}
+
 // ForceDelete soft-deletes the stack identified by ref, as Delete does, even
 // when the stack still manages resources. The write is fenced on the
 // namespace's failover version and only allowed in its primary installation. It
-// writes the audit entry e as Delete does. It returns ErrNotFound if the
-// stack does not exist, and ErrUpdateConflict while a mutating update of the
-// stack runs or while a manual lock covers the stack.
+// writes the audit entry e as Delete does. When the stack still manages
+// resources, e must name the action unit:delete-forced, which the caller
+// checked; else it returns ErrDeleteOverride and changes nothing. It returns
+// ErrNotFound if the stack does not exist, and ErrUpdateConflict while a
+// mutating update of the stack runs or while a manual lock covers the stack.
 func (s *Service) ForceDelete(ctx context.Context, ref Ref, e audit.Entry) error {
 	ns, err := s.namespaces.WritableHere(ctx, ref.Namespace)
 	if err != nil {
@@ -576,6 +602,20 @@ func (s *Service) ForceDelete(ctx context.Context, ref Ref, e audit.Entry) error
 
 	if lockErr := s.checkManualLock(ctx, ref, ""); lockErr != nil {
 		return fmt.Errorf("delete stack %s: %w", ref, lockErr)
+	}
+
+	// Defense in depth: the handler checks unit:delete-forced before it calls
+	// ForceDelete and names it in e. This check stays so that a caller that
+	// skips the authorization still cannot delete a stack with resources.
+	if e.Action != string(identity.ActionUnitDeleteForced) {
+		has, hasErr := s.HasResources(ctx, ref)
+		if hasErr != nil {
+			return fmt.Errorf("delete stack %s: %w", ref, hasErr)
+		}
+
+		if has {
+			return fmt.Errorf("delete stack %s: %w", ref, ErrDeleteOverride)
+		}
 	}
 
 	e.At = s.now().UTC()
