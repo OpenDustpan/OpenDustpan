@@ -987,6 +987,7 @@ type NotificationSubscription struct {
 	SinkID      string
 	Types       string
 	Objects     string
+	Tools       string
 	MinSeverity int64
 	State       string
 	Reason      string

@@ -8823,6 +8823,35 @@ func (q *Queries) GetJobByKey(ctx context.Context, arg GetJobByKeyParams) (GetJo
 	return i, err
 }
 
+const getJobForClaimEnd = `-- name: GetJobForClaimEnd :one
+SELECT n.name AS namespace, j.state, j.current_phase, j.current_operation
+FROM jobs AS j JOIN namespaces AS n ON n.id = j.namespace_id
+WHERE j.id = ?1
+`
+
+type GetJobForClaimEndRow struct {
+	Namespace        string
+	State            string
+	CurrentPhase     int64
+	CurrentOperation string
+}
+
+// The run of one job, for the check before its claims end: the namespace,
+// the state, the current phase and the operation of that phase. The write
+// transaction of the end holds the one write lock of the database, so no
+// other write can change the row between the check and the end.
+func (q *Queries) GetJobForClaimEnd(ctx context.Context, id string) (GetJobForClaimEndRow, error) {
+	row := q.db.QueryRowContext(ctx, getJobForClaimEnd, id)
+	var i GetJobForClaimEndRow
+	err := row.Scan(
+		&i.Namespace,
+		&i.State,
+		&i.CurrentPhase,
+		&i.CurrentOperation,
+	)
+	return i, err
+}
+
 const getJobFreeze = `-- name: GetJobFreeze :one
 SELECT f.id, n.name AS namespace, f.reason, f.starts_at_ms, f.ends_at_ms, f.created_by, f.ended_by
 FROM job_freezes AS f
@@ -9765,6 +9794,71 @@ func (q *Queries) GetNotificationDelivery(ctx context.Context, id string) (GetNo
 	return i, err
 }
 
+const getNotificationFilterCollection = `-- name: GetNotificationFilterCollection :one
+SELECT c.namespace, c.name
+FROM collections AS c
+JOIN namespaces AS n ON n.name = c.namespace
+WHERE c.id = ?1 AND n.id = ?2
+`
+
+type GetNotificationFilterCollectionParams struct {
+	ID          string
+	NamespaceID string
+}
+
+type GetNotificationFilterCollectionRow struct {
+	Namespace string
+	Name      string
+}
+
+// The collection with the stable ID in the namespace with the stable ID: an
+// object entry of a notification filter. A collection of another namespace
+// has no row here.
+func (q *Queries) GetNotificationFilterCollection(ctx context.Context, arg GetNotificationFilterCollectionParams) (GetNotificationFilterCollectionRow, error) {
+	row := q.db.QueryRowContext(ctx, getNotificationFilterCollection, arg.ID, arg.NamespaceID)
+	var i GetNotificationFilterCollectionRow
+	err := row.Scan(&i.Namespace, &i.Name)
+	return i, err
+}
+
+const getNotificationFilterUnit = `-- name: GetNotificationFilterUnit :one
+SELECT i.namespace, i.tool, i.name, i.unit_id, CAST(COALESCE(c.id, '') AS TEXT) AS collection_id
+FROM inventory AS i
+JOIN namespaces AS n ON n.name = i.namespace
+LEFT JOIN collection_members AS m ON m.unit_id = i.unit_id AND m.namespace = i.namespace
+LEFT JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
+WHERE i.unit_id = ?1 AND n.id = ?2
+`
+
+type GetNotificationFilterUnitParams struct {
+	UnitID      string
+	NamespaceID string
+}
+
+type GetNotificationFilterUnitRow struct {
+	Namespace    string
+	Tool         string
+	Name         string
+	UnitID       string
+	CollectionID string
+}
+
+// The live unit with the stable ID in the namespace with the stable ID, with
+// the stable ID of its collection: what a notification filter reads of a
+// unit. A unit of another namespace has no row here.
+func (q *Queries) GetNotificationFilterUnit(ctx context.Context, arg GetNotificationFilterUnitParams) (GetNotificationFilterUnitRow, error) {
+	row := q.db.QueryRowContext(ctx, getNotificationFilterUnit, arg.UnitID, arg.NamespaceID)
+	var i GetNotificationFilterUnitRow
+	err := row.Scan(
+		&i.Namespace,
+		&i.Tool,
+		&i.Name,
+		&i.UnitID,
+		&i.CollectionID,
+	)
+	return i, err
+}
+
 const getNotificationIDByDedupe = `-- name: GetNotificationIDByDedupe :one
 SELECT id FROM notifications WHERE scope = ?1 AND dedupe_key = ?2
 `
@@ -9842,7 +9936,7 @@ func (q *Queries) GetNotificationSink(ctx context.Context, id string) (GetNotifi
 }
 
 const getNotificationSubscription = `-- name: GetNotificationSubscription :one
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
@@ -9856,6 +9950,7 @@ type GetNotificationSubscriptionRow struct {
 	SinkID      string
 	Types       string
 	Objects     string
+	Tools       string
 	MinSeverity int64
 	State       string
 	Reason      string
@@ -9873,6 +9968,7 @@ func (q *Queries) GetNotificationSubscription(ctx context.Context, id string) (G
 		&i.SinkID,
 		&i.Types,
 		&i.Objects,
+		&i.Tools,
 		&i.MinSeverity,
 		&i.State,
 		&i.Reason,
@@ -14877,10 +14973,11 @@ func (q *Queries) InsertNotificationSinkSecret(ctx context.Context, arg InsertNo
 
 const insertNotificationSubscription = `-- name: InsertNotificationSubscription :execrows
 INSERT INTO notification_subscriptions (
-    id, scope, sink_id, types, objects, min_severity, state, reason, created_by, version
+    id, scope, sink_id, types, objects, tools, min_severity, state, reason, created_by, version
 ) VALUES (
     ?1, ?2, ?3, ?4, ?5, ?6,
-    ?7, ?8, ?9, 1
+    ?7,
+    ?8, ?9, ?10, 1
 )
 ON CONFLICT (id) DO NOTHING
 `
@@ -14891,6 +14988,7 @@ type InsertNotificationSubscriptionParams struct {
 	SinkID      string
 	Types       string
 	Objects     string
+	Tools       string
 	MinSeverity int64
 	State       string
 	Reason      string
@@ -14905,6 +15003,7 @@ func (q *Queries) InsertNotificationSubscription(ctx context.Context, arg Insert
 		arg.SinkID,
 		arg.Types,
 		arg.Objects,
+		arg.Tools,
 		arg.MinSeverity,
 		arg.State,
 		arg.Reason,
@@ -20673,7 +20772,7 @@ func (q *Queries) ListNotificationSinks(ctx context.Context, namespace string) (
 }
 
 const listNotificationSubscriptions = `-- name: ListNotificationSubscriptions :many
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
@@ -20688,6 +20787,7 @@ type ListNotificationSubscriptionsRow struct {
 	SinkID      string
 	Types       string
 	Objects     string
+	Tools       string
 	MinSeverity int64
 	State       string
 	Reason      string
@@ -20711,6 +20811,7 @@ func (q *Queries) ListNotificationSubscriptions(ctx context.Context, scope strin
 			&i.SinkID,
 			&i.Types,
 			&i.Objects,
+			&i.Tools,
 			&i.MinSeverity,
 			&i.State,
 			&i.Reason,
@@ -20731,7 +20832,7 @@ func (q *Queries) ListNotificationSubscriptions(ctx context.Context, scope strin
 }
 
 const listNotificationSubscriptionsOfSink = `-- name: ListNotificationSubscriptionsOfSink :many
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
@@ -20751,6 +20852,7 @@ type ListNotificationSubscriptionsOfSinkRow struct {
 	SinkID      string
 	Types       string
 	Objects     string
+	Tools       string
 	MinSeverity int64
 	State       string
 	Reason      string
@@ -20774,6 +20876,7 @@ func (q *Queries) ListNotificationSubscriptionsOfSink(ctx context.Context, arg L
 			&i.SinkID,
 			&i.Types,
 			&i.Objects,
+			&i.Tools,
 			&i.MinSeverity,
 			&i.State,
 			&i.Reason,
@@ -23860,6 +23963,53 @@ func (q *Queries) ListUnitGateObjectKeys(ctx context.Context, arg ListUnitGateOb
 	return items, nil
 }
 
+const listUnitProxyRuleSets = `-- name: ListUnitProxyRuleSets :many
+SELECT p.unit_id, p.document, p.digest, p.version, p.updated_at_ms
+FROM proxy_rule_sets AS p
+JOIN namespaces AS n ON n.id = p.namespace_id
+WHERE n.name = ?1 AND p.scope_kind = 'unit'
+ORDER BY p.unit_id
+`
+
+type ListUnitProxyRuleSetsRow struct {
+	UnitID      string
+	Document    string
+	Digest      string
+	Version     int64
+	UpdatedAtMs int64
+}
+
+// The proxy rule set of each unit of the namespace, in the order of the unit
+// ID. The set of the namespace itself is not in the result.
+func (q *Queries) ListUnitProxyRuleSets(ctx context.Context, namespace string) ([]ListUnitProxyRuleSetsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listUnitProxyRuleSets, namespace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnitProxyRuleSetsRow
+	for rows.Next() {
+		var i ListUnitProxyRuleSetsRow
+		if err := rows.Scan(
+			&i.UnitID,
+			&i.Document,
+			&i.Digest,
+			&i.Version,
+			&i.UpdatedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUnmanagedScans = `-- name: ListUnmanagedScans :many
 SELECT s.id, n.name AS namespace, s.seq, s.target, s.target_id, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
        s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
@@ -24163,6 +24313,46 @@ func (q *Queries) ListWorkspaceBlameSummaries(ctx context.Context, arg ListWorks
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWorkspaceClaimJobs = `-- name: ListWorkspaceClaimJobs :many
+SELECT DISTINCT c.job_id
+FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
+WHERE c.state = 'accepted' AND c.job_id <> '' AND c.job_id > ?1 AND w.namespace = ?2
+ORDER BY c.job_id
+LIMIT ?3
+`
+
+type ListWorkspaceClaimJobsParams struct {
+	AfterJob  string
+	Namespace string
+	MaxRows   int64
+}
+
+// The IDs of the jobs that hold an accepted claim in a workspace of one
+// namespace, each one time, in ascending order, only the IDs after after_job,
+// at most max_rows. A claim of the local wrapper has no job and is not listed.
+func (q *Queries) ListWorkspaceClaimJobs(ctx context.Context, arg ListWorkspaceClaimJobsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listWorkspaceClaimJobs, arg.AfterJob, arg.Namespace, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var job_id string
+		if err := rows.Scan(&job_id); err != nil {
+			return nil, err
+		}
+		items = append(items, job_id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -29884,16 +30074,18 @@ func (q *Queries) UpdateNotificationSink(ctx context.Context, arg UpdateNotifica
 const updateNotificationSubscription = `-- name: UpdateNotificationSubscription :execrows
 UPDATE notification_subscriptions
 SET sink_id = ?1, types = ?2, objects = ?3,
-    min_severity = ?4, state = ?5, reason = ?6,
-    created_by = ?7, version = notification_subscriptions.version + 1
-WHERE notification_subscriptions.id = ?8 AND notification_subscriptions.scope = ?9
-  AND notification_subscriptions.version = ?10
+    tools = ?4,
+    min_severity = ?5, state = ?6, reason = ?7,
+    created_by = ?8, version = notification_subscriptions.version + 1
+WHERE notification_subscriptions.id = ?9 AND notification_subscriptions.scope = ?10
+  AND notification_subscriptions.version = ?11
 `
 
 type UpdateNotificationSubscriptionParams struct {
 	SinkID      string
 	Types       string
 	Objects     string
+	Tools       string
 	MinSeverity int64
 	State       string
 	Reason      string
@@ -29910,6 +30102,7 @@ func (q *Queries) UpdateNotificationSubscription(ctx context.Context, arg Update
 		arg.SinkID,
 		arg.Types,
 		arg.Objects,
+		arg.Tools,
 		arg.MinSeverity,
 		arg.State,
 		arg.Reason,

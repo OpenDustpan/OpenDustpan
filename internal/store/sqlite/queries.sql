@@ -4259,6 +4259,25 @@ FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
 WHERE c.job_id = sqlc.arg(job_id) AND c.state = 'accepted' AND w.namespace = sqlc.arg(namespace)
 ORDER BY c.workspace_id, c.seq;
 
+-- name: ListWorkspaceClaimJobs :many
+-- The IDs of the jobs that hold an accepted claim in a workspace of one
+-- namespace, each one time, in ascending order, only the IDs after after_job,
+-- at most max_rows. A claim of the local wrapper has no job and is not listed.
+SELECT DISTINCT c.job_id
+FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
+WHERE c.state = 'accepted' AND c.job_id <> '' AND c.job_id > sqlc.arg(after_job) AND w.namespace = sqlc.arg(namespace)
+ORDER BY c.job_id
+LIMIT sqlc.arg(max_rows);
+
+-- name: GetJobForClaimEnd :one
+-- The run of one job, for the check before its claims end: the namespace,
+-- the state, the current phase and the operation of that phase. The write
+-- transaction of the end holds the one write lock of the database, so no
+-- other write can change the row between the check and the end.
+SELECT n.name AS namespace, j.state, j.current_phase, j.current_operation
+FROM jobs AS j JOIN namespaces AS n ON n.id = j.namespace_id
+WHERE j.id = sqlc.arg(id);
+
 -- name: ListWorkspaceClaimTouches :many
 SELECT version_id, addresses, finalized_at_ms, all_addresses FROM workspace_claim_touches WHERE workspace_id = ? ORDER BY seq;
 
@@ -4753,6 +4772,15 @@ VALUES (
     sqlc.arg(scope_kind), sqlc.arg(unit_id), sqlc.arg(document), sqlc.arg(digest), 1, sqlc.arg(updated_at_ms)
 )
 ON CONFLICT (namespace_id, scope_kind, unit_id) DO NOTHING;
+
+-- name: ListUnitProxyRuleSets :many
+-- The proxy rule set of each unit of the namespace, in the order of the unit
+-- ID. The set of the namespace itself is not in the result.
+SELECT p.unit_id, p.document, p.digest, p.version, p.updated_at_ms
+FROM proxy_rule_sets AS p
+JOIN namespaces AS n ON n.id = p.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND p.scope_kind = 'unit'
+ORDER BY p.unit_id;
 
 -- name: UpdateProxyRuleSet :execrows
 -- A row of another version than the one that the caller read is not written.
@@ -5693,15 +5721,35 @@ UPDATE notification_cursors
 SET sequence = sqlc.arg(to_sequence)
 WHERE name = sqlc.arg(name) AND scope = sqlc.arg(scope) AND sequence = sqlc.arg(from_sequence);
 
+-- name: GetNotificationFilterCollection :one
+-- The collection with the stable ID in the namespace with the stable ID: an
+-- object entry of a notification filter. A collection of another namespace
+-- has no row here.
+SELECT c.namespace, c.name
+FROM collections AS c
+JOIN namespaces AS n ON n.name = c.namespace
+WHERE c.id = sqlc.arg(id) AND n.id = sqlc.arg(namespace_id);
+
+-- name: GetNotificationFilterUnit :one
+-- The live unit with the stable ID in the namespace with the stable ID, with
+-- the stable ID of its collection: what a notification filter reads of a
+-- unit. A unit of another namespace has no row here.
+SELECT i.namespace, i.tool, i.name, i.unit_id, CAST(COALESCE(c.id, '') AS TEXT) AS collection_id
+FROM inventory AS i
+JOIN namespaces AS n ON n.name = i.namespace
+LEFT JOIN collection_members AS m ON m.unit_id = i.unit_id AND m.namespace = i.namespace
+LEFT JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
+WHERE i.unit_id = sqlc.arg(unit_id) AND n.id = sqlc.arg(namespace_id);
+
 -- name: GetNotificationSubscription :one
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
 WHERE s.id = sqlc.arg(id);
 
 -- name: ListNotificationSubscriptions :many
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
@@ -5709,7 +5757,7 @@ WHERE s.scope = sqlc.arg(scope)
 ORDER BY s.id;
 
 -- name: ListNotificationSubscriptionsOfSink :many
-SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
 FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
@@ -5719,9 +5767,10 @@ ORDER BY s.id;
 -- name: InsertNotificationSubscription :execrows
 -- A subscription with the same ID is not written.
 INSERT INTO notification_subscriptions (
-    id, scope, sink_id, types, objects, min_severity, state, reason, created_by, version
+    id, scope, sink_id, types, objects, tools, min_severity, state, reason, created_by, version
 ) VALUES (
-    sqlc.arg(id), sqlc.arg(scope), sqlc.arg(sink_id), sqlc.arg(types), sqlc.arg(objects), sqlc.arg(min_severity),
+    sqlc.arg(id), sqlc.arg(scope), sqlc.arg(sink_id), sqlc.arg(types), sqlc.arg(objects), sqlc.arg(tools),
+    sqlc.arg(min_severity),
     sqlc.arg(state), sqlc.arg(reason), sqlc.arg(created_by), 1
 )
 ON CONFLICT (id) DO NOTHING;
@@ -5731,6 +5780,7 @@ ON CONFLICT (id) DO NOTHING;
 -- version guards the replace.
 UPDATE notification_subscriptions
 SET sink_id = sqlc.arg(sink_id), types = sqlc.arg(types), objects = sqlc.arg(objects),
+    tools = sqlc.arg(tools),
     min_severity = sqlc.arg(min_severity), state = sqlc.arg(state), reason = sqlc.arg(reason),
     created_by = sqlc.arg(created_by), version = notification_subscriptions.version + 1
 WHERE notification_subscriptions.id = sqlc.arg(id) AND notification_subscriptions.scope = sqlc.arg(scope)
