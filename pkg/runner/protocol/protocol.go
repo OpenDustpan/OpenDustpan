@@ -637,6 +637,13 @@ const (
 	// HelperDeniedDeadline is a connection with no full line before the read
 	// deadline.
 	HelperDeniedDeadline HelperDeniedReason = "deadline"
+	// HelperDeniedKey is a peer of the handoff socket of an operation with a
+	// key that is not the key of the claim.
+	HelperDeniedKey HelperDeniedReason = "key"
+	// HelperDeniedStep is a request for credentials on the handoff socket
+	// while no step of the role tool runs, or after the supervisor reported a
+	// secrets volume that is not in memory.
+	HelperDeniedStep HelperDeniedReason = "step"
 	// HelperDeniedSharedName is a read of the shared checkout volume with a
 	// name that is not local and clean.
 	HelperDeniedSharedName HelperDeniedReason = "shared-name"
@@ -661,9 +668,20 @@ const (
 // read, in a fixed order.
 func HelperDeniedReasons() []HelperDeniedReason {
 	return []HelperDeniedReason{
-		HelperDeniedPeer, HelperDeniedPeerCred, HelperDeniedRequest, HelperDeniedLimit, HelperDeniedDeadline,
-		HelperDeniedSharedName, HelperDeniedSharedSymlink, HelperDeniedSharedNotRegular, HelperDeniedSharedHardLink,
-		HelperDeniedSharedTooLarge, HelperDeniedSharedChanged, HelperDeniedSharedMissing,
+		HelperDeniedPeer,
+		HelperDeniedPeerCred,
+		HelperDeniedRequest,
+		HelperDeniedLimit,
+		HelperDeniedDeadline,
+		HelperDeniedKey,
+		HelperDeniedStep,
+		HelperDeniedSharedName,
+		HelperDeniedSharedSymlink,
+		HelperDeniedSharedNotRegular,
+		HelperDeniedSharedHardLink,
+		HelperDeniedSharedTooLarge,
+		HelperDeniedSharedChanged,
+		HelperDeniedSharedMissing,
 	}
 }
 

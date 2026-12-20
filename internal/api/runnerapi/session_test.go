@@ -3280,3 +3280,61 @@ func TestOperationSharedVolumeDeniedAudit(t *testing.T) {
 		})
 	}
 }
+
+// checkHelperDenialEntry ends a step with denials and checks the one denied
+// entry that names each reason and its count.
+func checkHelperDenialEntry(t *testing.T, b backend, denials []protocol.HelperDenial, want ...string) {
+	t.Helper()
+
+	s, log := newAuditedSessionEnv(t, b, nil)
+	l := s.launch()
+
+	l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
+	l.expect(t, "end with handoff refusals", helperDenialEnd(l, denials), http.StatusNoContent, "")
+
+	got := log.helperDenialEntries()
+	if len(got) != 1 || got[0].Outcome != audit.OutcomeDenied {
+		t.Fatalf("helper denial entries = %+v, want 1 denied", got)
+	}
+
+	for _, w := range want {
+		if !strings.Contains(got[0].Reason, w) {
+			t.Fatalf("entry reason = %q, want %q", got[0].Reason, w)
+		}
+	}
+}
+
+// TestOperationHandoffSocketDeniedAudit proves that the refusals of the
+// handoff socket reach the audit log: another user, a wrong key and a request
+// outside a tool step.
+func TestOperationHandoffSocketDeniedAudit(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkHelperDenialEntry(t, b, []protocol.HelperDenial{
+				{Reason: protocol.HelperDeniedPeer, Count: 1},
+				{Reason: protocol.HelperDeniedKey, Count: 3},
+				{Reason: protocol.HelperDeniedStep, Count: 1},
+			}, "peer 1", "key 3", "step 1")
+		})
+	}
+}
+
+// TestOperationStepCredentialsDeniedAudit proves the entry of a refused request
+// for the credentials of a step that does not run: the request of a later
+// step for the credential of an earlier step gets the reason step.
+func TestOperationStepCredentialsDeniedAudit(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkHelperDenialEntry(t, b, []protocol.HelperDenial{{Reason: protocol.HelperDeniedStep, Count: 2}},
+				"step 2")
+		})
+	}
+}
