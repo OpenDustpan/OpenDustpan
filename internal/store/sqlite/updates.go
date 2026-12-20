@@ -335,6 +335,7 @@ func (s *Store) ActiveUpdatesInNamespace(ctx context.Context, ns namespace.Name)
 			TokenID:          row.TokenID,
 			JobID:            row.JobID,
 			GitHead:          row.GitHead,
+			CLIVersion:       row.CliVersion,
 			JournalVersion:   row.JournalVersion,
 			CheckpointBytes:  row.CheckpointBytes,
 		}, ref)

@@ -28,7 +28,13 @@ func (f *Fetcher) TerraformPlugin(ctx context.Context) (string, error) {
 			"pulumi-resource-terraform-v6.0.2-linux-amd64.tar.gz": "50be82256af2eb0efa71267c4614ae564f9c6b9f1cc6ab0905ca7b0e984cfcda",
 			"pulumi-resource-terraform-v6.0.2-linux-arm64.tar.gz": "1fe9a1904fc6ba3471277caad39da2ff170a7d3a88d2a5cc3ebc053a109476cb",
 		},
-		parseLatest: nil, checksums: nil, LatestURL: "", versionsEnv: "", archiveBinary: nil, defaults: nil,
+		parseLatest:   nil,
+		checksums:     nil,
+		LatestURL:     "",
+		versionsEnv:   "",
+		archiveBinary: nil,
+		defaults:      nil,
+		journal:       nil,
 	}
 	file := tool.archive(TerraformPluginVersion, runtime.GOOS, runtime.GOARCH)
 	if _, ok := tool.pinned[file]; !ok {

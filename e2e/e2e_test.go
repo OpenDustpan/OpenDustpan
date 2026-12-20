@@ -1142,6 +1142,31 @@ func createSecondNamespaceThroughAPI(t *testing.T, env *e2e.Env, name string) {
 	env.SeedCatchAllPlacement(ctx, t, name)
 }
 
+func checkPulumiPreviews(t *testing.T, env *e2e.Env) {
+	t.Helper()
+
+	ctx := t.Context()
+	for _, s := range []e2e.StepSpec{
+		step("preview", nil, "preview", "--non-interactive"),
+		// A preview changes no resources, so it leaves no history.
+		step("stack history hides previews", historyHidesPreviews, "stack", "history", "--json"),
+	} {
+		env.Step(ctx, t, s)
+	}
+
+	// Previews take no lock, so two at once on one stack both work.
+	env.StepParallel(ctx, t, e2e.ParallelSpec{
+		Name:  "concurrent previews",
+		Check: nil,
+		Args: [][]string{
+			{"preview", "--non-interactive"},
+			{"preview", "--non-interactive"},
+		},
+		Env:  nil,
+		Envs: nil,
+	})
+}
+
 // pulumiScenario exercises login and stack management. A namespace is a
 // Pulumi organization, so every step that names or implies an organization
 // should resolve to the Namespace namespace.
@@ -1168,25 +1193,7 @@ func pulumiScenario(t *testing.T, env *e2e.Env) {
 		env.Step(ctx, t, s)
 	}
 
-	for _, s := range []e2e.StepSpec{
-		step("preview", nil, "preview", "--non-interactive"),
-		// A preview changes no resources, so it leaves no history.
-		step("stack history hides previews", historyHidesPreviews, "stack", "history", "--json"),
-	} {
-		env.Step(ctx, t, s)
-	}
-
-	// Previews take no lock, so two at once on one stack both work.
-	env.StepParallel(ctx, t, e2e.ParallelSpec{
-		Name:  "concurrent previews",
-		Check: nil,
-		Args: [][]string{
-			{"preview", "--non-interactive"},
-			{"preview", "--non-interactive"},
-		},
-		Env:  nil,
-		Envs: nil,
-	})
+	checkPulumiPreviews(t, env)
 
 	beforeID := stackIDBeforeRename(t, env, org)
 

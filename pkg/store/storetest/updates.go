@@ -731,6 +731,7 @@ func testCLIVersionRoundTrip(t *testing.T, f fixture) {
 	}
 
 	assertUpdate(t, f, got)
+	assertActiveInNamespace(t, f, got)
 
 	read, err := f.s.GetUpdate(t.Context(), f.ref, got.ID)
 	if err != nil {
@@ -3752,7 +3753,7 @@ func assertUpdate(t *testing.T, f fixture, want stack.Update) {
 }
 
 func sameUpdate(a, b stack.Update) bool {
-	return sameUpdateRecord(a, b) && sameUpdateTimes(a, b)
+	return sameUpdateRecord(a, b) && sameUpdateTimes(a, b) && a.CLIVersion == b.CLIVersion
 }
 
 // sameUpdateRecord compares the fields of an update that are not times.

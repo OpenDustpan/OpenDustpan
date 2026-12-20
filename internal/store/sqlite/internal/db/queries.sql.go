@@ -169,7 +169,7 @@ const activeUpdatesInNamespace = `-- name: ActiveUpdatesInNamespace :many
 SELECT st.project, st.name AS stack_name,
        u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
        CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -200,6 +200,7 @@ type ActiveUpdatesInNamespaceRow struct {
 	TokenID          string
 	JobID            string
 	GitHead          string
+	CliVersion       string
 	CheckpointBytes  int64
 }
 
@@ -235,6 +236,7 @@ func (q *Queries) ActiveUpdatesInNamespace(ctx context.Context, namespace string
 			&i.TokenID,
 			&i.JobID,
 			&i.GitHead,
+			&i.CliVersion,
 			&i.CheckpointBytes,
 		); err != nil {
 			return nil, err
