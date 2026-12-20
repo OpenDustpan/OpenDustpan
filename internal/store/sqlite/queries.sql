@@ -4818,6 +4818,46 @@ WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id
 ORDER BY number DESC
 LIMIT sqlc.arg(page_limit);
 
+-- name: CountProfileTags :one
+-- The number of tags of a profile. latest is not a row.
+SELECT COUNT(*)
+FROM profile_tags
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id);
+
+-- name: DeleteProfileTag :execrows
+-- Deletes a tag that names the revision number. It changes no row when the tag
+-- names another revision or does not exist.
+DELETE FROM profile_tags
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id) AND name = sqlc.arg(name)
+  AND number = sqlc.arg(number);
+
+-- name: GetProfileTag :one
+SELECT namespace_id, profile_id, name, number, updated_by, updated_at_ms
+FROM profile_tags
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id) AND name = sqlc.arg(name);
+
+-- name: InsertProfileTag :exec
+INSERT INTO profile_tags (namespace_id, profile_id, name, number, updated_by, updated_at_ms)
+VALUES (
+    sqlc.arg(namespace_id), sqlc.arg(profile_id), sqlc.arg(name), sqlc.arg(number), sqlc.arg(updated_by),
+    sqlc.arg(updated_at_ms)
+);
+
+-- name: ListProfileTags :many
+-- The tags of a profile, ordered by name.
+SELECT namespace_id, profile_id, name, number, updated_by, updated_at_ms
+FROM profile_tags
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id)
+ORDER BY name;
+
+-- name: MoveProfileTag :execrows
+-- Moves a tag from the revision base to the revision next. It changes no row
+-- when the tag names another revision or does not exist.
+UPDATE profile_tags
+SET number = sqlc.arg(next), updated_by = sqlc.arg(updated_by), updated_at_ms = sqlc.arg(updated_at_ms)
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id) AND name = sqlc.arg(name)
+  AND number = sqlc.arg(base);
+
 -- name: MoveProfileLatest :execrows
 -- Moves the newest revision from base to next. It changes no row when the
 -- newest revision is another.

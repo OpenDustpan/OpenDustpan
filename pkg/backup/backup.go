@@ -247,6 +247,7 @@ var Tables = []string{
 	"profiles",
 	"profile_revisions",
 	"profile_references",
+	"profile_tags",
 	"issuer_keys",
 	"issuer_settings",
 	"manual_locks",

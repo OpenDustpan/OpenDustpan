@@ -183,6 +183,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"newNotifyDispatcher":    "worker",
 		"newNotifyWorker":        "worker",
 		"newSubscriptionService": "api",
+		"newProfileAPIs":         "api",
 		"removalAlertServiceOf":  "api",
 		"sinkSenders":            "api",
 		"lockWatchOf":            "worker",

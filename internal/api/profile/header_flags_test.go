@@ -107,6 +107,37 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 
 			return probe(t, http.MethodGet, path+"/revisions/1", "", etag)
 		},
+		"listProfileTags": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			path, etag := fresh(t)
+
+			return probe(t, http.MethodGet, path+"/tags", "", etag)
+		},
+		"getProfileTag": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			path, _ := fresh(t)
+
+			return probe(t, http.MethodGet, path+"/tags/latest", "", "")
+		},
+		"putProfileTag": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			path, _ := fresh(t)
+
+			return probe(t, http.MethodPut, path+"/tags/stable", `{"revision": 1}`, "")
+		},
+		"deleteProfileTag": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			path, _ := fresh(t)
+
+			put := f.do(t, send("admin", http.MethodPut, path+"/tags/stable", `{"revision": 1}`))
+			wantCode(t, "put tag", put, http.StatusOK)
+
+			return probe(t, http.MethodDelete, path+"/tags/stable", "", "")
+		},
 		"openProfile": func(t *testing.T) headertest.Probe {
 			t.Helper()
 

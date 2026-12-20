@@ -299,7 +299,7 @@ func buildFixtureOn(
 	svc, err := profile.NewService(profile.Config{
 		Store: store.Profiles(), Namespaces: store, Sealer: secrets, Audit: store, Authorizer: authz,
 		Sessions:  countingSessions{Sessions: store.ProfileSessions(), reads: reads},
-		Evaluator: testEvaluator(t), Now: nil, Logger: nil,
+		Evaluator: testEvaluator(t), Notifier: nil, Now: nil, Logger: nil,
 	})
 	if err != nil {
 		t.Fatalf("profile service: %v", err)
@@ -763,8 +763,13 @@ func TestEscapedSlashNames(t *testing.T) {
 		{"get profile", http.MethodGet, "", "reader", "", false, http.StatusOK},
 		{"list revisions", http.MethodGet, "/revisions", "reader", "", false, http.StatusOK},
 		{"get revision 1", http.MethodGet, "/revisions/1", "reader", "", false, http.StatusOK},
+		{"get revision by tag", http.MethodGet, "/revisions/stable", "reader", "", false, http.StatusOK},
 		{"save revision", http.MethodPost, "/revisions", "writer", body, true, http.StatusCreated},
 		{"open", http.MethodPost, "/open", "admin", `{"consumer":"api"}`, false, http.StatusCreated},
+		{"list tags", http.MethodGet, "/tags", "reader", "", false, http.StatusOK},
+		{"get tag", http.MethodGet, "/tags/stable", "reader", "", false, http.StatusOK},
+		{"put tag", http.MethodPut, "/tags/canary", "writer", `{"revision":1}`, false, http.StatusOK},
+		{"delete tag", http.MethodDelete, "/tags/stable", "writer", "", false, http.StatusNoContent},
 		{"delete", http.MethodDelete, "", "admin", "", false, http.StatusNoContent},
 	}
 
@@ -774,6 +779,10 @@ func TestEscapedSlashNames(t *testing.T) {
 
 			f := newFixture(t)
 			created := f.create(t, "payments/aws-prod", minimalDoc)
+			escaped := base + "/" + url.PathEscape("payments/aws-prod")
+
+			tagged := f.do(t, send("admin", http.MethodPut, escaped+"/tags/stable", `{"revision":1}`))
+			wantCode(t, "tag stable", tagged, http.StatusOK)
 
 			build := func(target string) request {
 				r := send(tc.token, tc.method, target+tc.path, tc.body)
@@ -785,7 +794,7 @@ func TestEscapedSlashNames(t *testing.T) {
 			}
 
 			wantCode(t, "plain slash", f.do(t, build(base+"/payments/aws-prod")), http.StatusNotFound)
-			wantCode(t, "escaped slash", f.do(t, build(base+"/"+url.PathEscape("payments/aws-prod"))), tc.want)
+			wantCode(t, "escaped slash", f.do(t, build(escaped)), tc.want)
 		})
 	}
 }

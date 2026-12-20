@@ -245,3 +245,56 @@ func openAs(t *testing.T, f fixture, subject, target string) string {
 
 	return wire.SessionID
 }
+
+// TestTagRoutesCheckTheProfileObject proves that each tag route checks its
+// action on profile/<namespace>/<prf-ID>, at the route and again in the
+// service. In the mode "service only", the route check allows by the action
+// only, so the service alone refuses a tag of a profile with no grant.
+func TestTagRoutesCheckTheProfileObject(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"route and service", "service only"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
+			allowed := ""
+			checked := []string{}
+
+			parts := newFixtureParts(t)
+			parts.authz = oneProfileAuthz{allowed: &allowed, checked: &checked}
+			parts.denied = map[identity.Action]bool{}
+
+			f := buildFixtureOn(
+				t,
+				parts,
+				noMiddleware,
+				func(cfg *apiprofile.Config, _ *sqlite.Store, _ *namespace.Service) {
+					if mode == "service only" {
+						cfg.Authorizer = testAuthz{deny: map[identity.Action]bool{}}
+					}
+				},
+			)
+
+			aws := f.create(t, "payments/aws", minimalDoc)
+			f.create(t, "dev", minimalDoc)
+			allowed = "profile/acme/" + aws.ID
+
+			escaped := base + "/" + url.PathEscape("payments/aws")
+			stable := jsonString(t, map[string]int{"revision": 1})
+
+			wantCode(t, "list the tags", f.do(t, get("oneprofile", escaped+"/tags")), http.StatusOK)
+			wantCode(t, "set a tag", f.do(t, send("oneprofile", http.MethodPut, escaped+"/tags/stable", stable)),
+				http.StatusOK)
+			wantCode(t, "read the tag", f.do(t, get("oneprofile", escaped+"/tags/stable")), http.StatusOK)
+
+			for _, r := range []request{
+				get("oneprofile", base+"/dev/tags"),
+				get("oneprofile", base+"/dev/tags/latest"),
+				send("oneprofile", http.MethodPut, base+"/dev/tags/stable", stable),
+				send("oneprofile", http.MethodDelete, base+"/dev/tags/stable", ""),
+			} {
+				wantCode(t, r.method+" "+r.target, f.do(t, r), http.StatusForbidden)
+			}
+		})
+	}
+}
