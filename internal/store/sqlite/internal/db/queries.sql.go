@@ -29521,6 +29521,27 @@ func (q *Queries) SubjectsOfEnabledCaller(ctx context.Context, subject string) (
 	return items, nil
 }
 
+const suspendGroupMember = `-- name: SuspendGroupMember :execrows
+UPDATE group_members SET state = 'suspended', suspended_at_ms = ?
+WHERE group_id = ? AND principal_id = ? AND removed_at_ms IS NULL AND state = 'active'
+`
+
+type SuspendGroupMemberParams struct {
+	SuspendedAtMs int64
+	GroupID       string
+	PrincipalID   string
+}
+
+// Suspends the active membership of the principal in the group: the member
+// loses the rights of the group at once, and the record stays.
+func (q *Queries) SuspendGroupMember(ctx context.Context, arg SuspendGroupMemberParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, suspendGroupMember, arg.SuspendedAtMs, arg.GroupID, arg.PrincipalID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const suspendNotificationSubscription = `-- name: SuspendNotificationSubscription :exec
 UPDATE notification_subscriptions
 SET state = 'suspended', reason = ?1, version = notification_subscriptions.version + 1
@@ -29928,6 +29949,27 @@ func (q *Queries) UnitWorkspacesByIDs(ctx context.Context, ids []string) ([]Unit
 		return nil, err
 	}
 	return items, nil
+}
+
+const unsuspendGroupMember = `-- name: UnsuspendGroupMember :execrows
+UPDATE group_members SET state = 'active', suspended_at_ms = 0
+WHERE group_id = ? AND principal_id = ? AND removed_at_ms IS NULL AND state = 'suspended' AND suspended_at_ms = ?
+`
+
+type UnsuspendGroupMemberParams struct {
+	GroupID       string
+	PrincipalID   string
+	SuspendedAtMs int64
+}
+
+// Undoes SuspendGroupMember in the same transaction, for a suspension that the
+// last-site-administrator rule refuses.
+func (q *Queries) UnsuspendGroupMember(ctx context.Context, arg UnsuspendGroupMemberParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, unsuspendGroupMember, arg.GroupID, arg.PrincipalID, arg.SuspendedAtMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const updateBreakGlassReviewStep = `-- name: UpdateBreakGlassReviewStep :execrows

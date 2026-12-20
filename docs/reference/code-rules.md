@@ -62,6 +62,11 @@ suffix" for each reason that gets this text.
   group answers `protected: true`, and the server logs a warning with the
   group ID and the type of the error
   ([Groups](../guides/principals-and-groups.md#groups)).
+- A group claim that no longer names a protected group suspends the
+  membership and does not end it. When the server cannot tell whether the
+  group is protected, it suspends the membership. A group claim never ends or
+  activates a suspended membership
+  ([Groups](../guides/principals-and-groups.md#groups)).
 
 ## Settings changes that need a fresh sign-in
 
