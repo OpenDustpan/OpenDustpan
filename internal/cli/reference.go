@@ -220,6 +220,20 @@ func mustEnv(name string) *Setting {
 	return setting
 }
 
+// writeSecretFileRules writes the paragraph that gives the rules of the read
+// of a secret file: a regular file of 64 KiB or less, in the directory of its
+// name.
+func writeSecretFileRules(out *strings.Builder) {
+	out.WriteString("The server reads the files of `DUSTPAN_OIDC_CLIENT_SECRET_FILE`,\n")
+	out.WriteString("`DUSTPAN_LDAP_BIND_PASSWORD_FILE`, `DUSTPAN_AUDIT_WEBHOOK_SECRET_FILE`,\n")
+	out.WriteString("`DUSTPAN_LOG_WEBHOOK_SECRET_FILE`, `DUSTPAN_AUDIT_OTLP_HEADERS_FILE` and\n")
+	out.WriteString("`DUSTPAN_LOG_OTLP_HEADERS_FILE` with these rules. The file must be a regular\n")
+	out.WriteString("file of 64 KiB or less. A named pipe or a directory stops the start. A link in\n")
+	out.WriteString("the name of the file must point to a file in the same directory, for example\n")
+	out.WriteString("the links of a Kubernetes secret volume. A link to a file in another directory\n")
+	out.WriteString("stops the start.\n\n")
+}
+
 // writeClearedEnv writes the paragraph that says which variables serve clears.
 // The names of the external secrets come from ExternalSecretEnvs, so that the
 // text and the clear cannot differ.
@@ -257,6 +271,7 @@ func writeSecrets(out *strings.Builder) {
 	}
 
 	out.WriteString("\n")
+	writeSecretFileRules(out)
 	writeClearedEnv(out)
 	out.WriteString("\n")
 	out.WriteString("Make a key-encryption key with this command:\n")
