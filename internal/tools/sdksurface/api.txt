@@ -2373,6 +2373,7 @@ const pkg/stack.DefaultLease time.Duration = 300000000000
 const pkg/stack.DefaultMaxCheckpointBytes untyped int = 33554432
 const pkg/stack.DefaultSupersededGraceMinutes int = 60
 const pkg/stack.InventoryTool untyped string = "pulumi"
+const pkg/stack.JournalTotalFactor untyped int = 4
 const pkg/stack.KindDestroy pkg/stack.UpdateKind = "destroy"
 const pkg/stack.KindImport pkg/stack.UpdateKind = "import"
 const pkg/stack.KindPreview pkg/stack.UpdateKind = "preview"
