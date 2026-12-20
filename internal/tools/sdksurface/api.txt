@@ -3396,6 +3396,7 @@ func (pkg/access.Reach).ActionsOn(ctx context.Context, obj pkg/identity.Object) 
 func (pkg/access.Reach).Covers(ctx context.Context, other pkg/access.Reach) (bool, error)
 func (pkg/access.Reach).Has(ctx context.Context, action pkg/identity.Action, obj pkg/identity.Object) (bool, error)
 func (pkg/access.Reach).Missing(ctx context.Context, other pkg/access.Reach) ([]pkg/access.HeldAction, error)
+func (pkg/access.Reach).ProtectedBy(ctx context.Context, cause func(grantID string, held pkg/access.HeldAction, actAs []string)) (bool, error)
 func (pkg/access.ReachConfig).WithProfiles(profiles pkg/access.profileFolders) pkg/access.ReachConfig
 func (pkg/access.ReviewRow).Key() pkg/access.ReviewKey
 func (pkg/access.Role).Has(action pkg/identity.Action) bool
@@ -4062,6 +4063,7 @@ func pkg/access.FixedSettings(reaches bool) pkg/access.FixedSettingsPort
 func pkg/access.GrantIDRef(id string) string
 func pkg/access.GrantRef(g pkg/access.Grant) string
 func pkg/access.GroupReachOf(ctx context.Context, cfg pkg/access.ReachConfig, groupID string) (pkg/access.Reach, error)
+func pkg/access.GroupReaches(ctx context.Context, cfg pkg/access.ReachConfig, ids []string) (map[string]pkg/access.Reach, error)
 func pkg/access.HousekeepingSubject(s pkg/access.Subject) bool
 func pkg/access.InstallationGrantsReachNamespaces(ctx context.Context, settings pkg/access.Settings) (bool, error)
 func pkg/access.IsHousekeepingRefusal(err error) bool
