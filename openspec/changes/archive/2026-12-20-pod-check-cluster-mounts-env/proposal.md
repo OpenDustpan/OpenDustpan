@@ -27,7 +27,7 @@ Evidence for the claims above:
 - `launcher.PodContainer` gets the field `Env []PodEnv`. `PodEnv` holds a name and a literal value. An environment variable with `valueFrom` stays a field that the type does not hold (`OtherFields`), so the check refuses it.
 - `launcher.CheckAdmittedPod` with `designed` ignores a read-only mount of a volume that the cluster added, and an environment variable that the cluster added, in a designed container (`copy`, `helper`, `workload`). It refuses each limit of ADR 434 decision 2 with the code `volume`.
 - A second, independent layer (`checkAddedReach`) reads the full admitted pod and refuses each added part that reaches a designed part.
-- `NewOperationPod` refuses an environment variable with a name that is not valid, or a name that is there two times, with the code `field`.
+- `NewOperationPod` refuses an environment variable with a name that is not valid, a name that is there two times, or a value with `$(`, with the code `field`. Kubernetes expands `$(NAME)` from the variables before it, so an added variable could change such a value.
 - With `designed`, an added container with a designed name and an added container that mounts a designed volume now get the code `volume` (was `admitted-mismatch`), as ADR 434 decision 2 says.
 - The strict check does not change, also not its codes: it keeps each designed container whole, and the shared checks refuse each added part with the code that they gave before. The evidence of termination does not change.
 - `docs/guides/runners.md`, section "Parts that the cluster adds", and the refusal table change.

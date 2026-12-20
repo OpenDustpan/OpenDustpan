@@ -126,6 +126,22 @@ func clusterPartCases() []addedPartCase {
 		{"added volume with the name of the secrets volume", func(p *launcher.PodTemplate) {
 			p.Volumes = append(p.Volumes, diskVolume(launcher.VolumeSecrets))
 		}, launcher.RefusedVolume, launcher.RefusedVolume},
+		{"added init container with the name of the workload and an added volume", func(p *launcher.PodTemplate) {
+			p.InitContainers = append(p.InitContainers, container(launcher.ContainerWorkload, workloadRef, workloadUID))
+			p.Volumes = append(p.Volumes, diskVolume(identityVolume))
+		}, launcher.RefusedVolume, launcher.RefusedAdmittedMismatch},
+		{
+			"added init container with the name of the workload and a second secrets volume",
+			func(p *launcher.PodTemplate) {
+				p.InitContainers = append(
+					p.InitContainers,
+					container(launcher.ContainerWorkload, workloadRef, workloadUID),
+				)
+				p.Volumes = append(p.Volumes, diskVolume(launcher.VolumeSecrets))
+			},
+			launcher.RefusedVolume,
+			launcher.RefusedAdmittedMismatch,
+		},
 		{"added container with the name of the workload", func(p *launcher.PodTemplate) {
 			p.Containers = append(p.Containers, container(launcher.ContainerWorkload, workloadRef, workloadUID))
 		}, launcher.RefusedVolume, launcher.RefusedVolume},
@@ -218,6 +234,12 @@ func TestOperationEnvNames(t *testing.T) {
 		}, launcher.RefusedField},
 		{"empty env var name", func(p *launcher.PodTemplate) {
 			helperOf(p).Env = append(helperOf(p).Env, launcher.PodEnv{Name: "", Value: "x"})
+		}, launcher.RefusedField},
+		{"env var value that names another variable", func(p *launcher.PodTemplate) {
+			workloadOf(p).Env[0].Value = "$(PREFIX)/home"
+		}, launcher.RefusedField},
+		{"env var value with an escaped reference", func(p *launcher.PodTemplate) {
+			helperOf(p).Env[0].Value = "$$(PREFIX)"
 		}, launcher.RefusedField},
 		{"env var two times", func(p *launcher.PodTemplate) {
 			workloadOf(p).Env = append(workloadOf(p).Env, launcher.PodEnv{Name: "HOME", Value: "/tmp"})

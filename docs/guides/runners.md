@@ -151,6 +151,12 @@ example the socket of the container runtime, gives the workload that
 socket. Do not let a webhook mount a socket of the node into the pods of the
 runner, or set `podCheck` to `strict`.
 
+An added environment variable can also change how a program in the helper
+or the workload runs, for example `LD_PRELOAD` or `HTTPS_PROXY`. With
+`designed`, the coordinator accepts each added name that the pod template
+does not use. Let a webhook add only the variables that you expect, or set
+`podCheck` to `strict`.
+
 The coordinator counts the workload as ended only when each container of
 the pod terminated, also a container that the cluster added. A sidecar that
 does not terminate keeps the operation from ending until the pod no longer
@@ -197,7 +203,7 @@ and the code. After 3 refusals, the phase fails.
 | `private-volume` | The workload mounts `private` or `token`, or the pod mounts the service account token automatically. | Delete the mount, and set `automountServiceAccountToken: false`. |
 | `secrets-volume` | The `secrets`, `handoff` or `private` volume is not in memory, or has no size limit. | Set `medium: Memory` and a size limit on the volume. |
 | `workspace-reuse` | The `checkout` volume is not a new `emptyDir` on disk, or it holds a file before the first step. | Use an `emptyDir` with no medium for the checkout. |
-| `field` | The template sets a field that the checks do not know, for example a lifecycle hook, a probe or `hostUsers`. | Delete the field from the pod template. |
+| `field` | The template sets a field that the checks do not know, for example a lifecycle hook, a probe or `hostUsers`. Or an environment variable has a name that is not valid, is there two times, or has a value with `$(`. | Delete the field from the pod template. |
 | `admitted-mismatch` | An admission controller changed the pod: the service account, an image, a user, a mount, an environment variable or a size limit. Or the pool sets `podCheck` to `strict`, and the cluster added an environment variable. Or, with `strict`, the cluster added a container with the name of a container of the pod in another list. | Exclude the namespace of the Jobs from the mutating webhook, or change the webhook so that it does not change these fields. |
 | `preview-identity` | A preview of an untrusted ref names no service account, or a service account that is not allowed for untrusted previews. | Name a service account in the list of accounts for untrusted previews of the coordinator. The default service account of the pool is never used. |
 

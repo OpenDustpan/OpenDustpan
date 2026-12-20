@@ -7,6 +7,8 @@
 1. **Trim each designed container.** `design.parts` keeps in each designed container only the mounts of designed volumes and the environment variables that the designed container names. It checks each other mount with `checkAddedMount` and each other environment variable with `checkAddedEnv` before it drops it. `checkPod` and `samePod` then see only designed parts, as for an added container.
 2. **A second layer reads the full pod.** `checkAddedReach` does not use the `design` type. It counts the mounts of designed volumes by container and volume, and the designed environment variable names by container, over the full admitted pod. It checks each other mount in a container with a designed name. It runs with the pod check `designed`.
 3. **Code `volume` for each limit with `designed`.** Each refusal of an added part uses `RefusedVolume`, as ADR 434 decision 2 says.
+5. **No expansion into a designed value.** Kubernetes expands `$(NAME)` in an environment variable from the variables before it. `checkEnv` refuses a designed value with `$(` (code `field`). `checkAddedEnv` and `checkAddedReach` each refuse an added variable that a designed value names (code `volume`).
+6. **Containers before volumes.** `design.parts` checks the containers before it refuses a volume, so that the strict check keeps its codes when the cluster adds more than one part.
 4. **The strict check keeps its codes.** With `strict`, `keep` does not trim a designed container, and an added container with a designed name in another list keeps `RefusedAdmittedMismatch`. `checkPod` and `samePod` refuse each added mount and environment variable with the codes of main.
 
 ## Structure

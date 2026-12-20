@@ -416,14 +416,12 @@ func newDesign(want *PodTemplate, check runner.PodCheck) design {
 // container, so that checkPod refuses it.
 func (d *design) parts(admitted *PodTemplate) (PodTemplate, error) {
 	out := clonePod(admitted)
+	added := d.addedVolumes(out.Volumes)
 
-	volumes, added, err := d.splitVolumes(out.Volumes)
-	if err != nil {
-		return PodTemplate{}, err
-	}
+	var err error
 
-	out.Volumes = volumes
-
+	// The containers come before the volumes, so that the strict check gives
+	// the codes that it always had when the cluster adds more than one part.
 	if out.InitContainers, err = d.keep(d.init, out.InitContainers, added); err != nil {
 		return PodTemplate{}, err
 	}
@@ -432,14 +430,32 @@ func (d *design) parts(admitted *PodTemplate) (PodTemplate, error) {
 		return PodTemplate{}, err
 	}
 
+	if out.Volumes, err = d.splitVolumes(out.Volumes); err != nil {
+		return PodTemplate{}, err
+	}
+
 	return out, nil
 }
 
-// splitVolumes returns the designed volumes of vols, and the names of the
-// volumes that the cluster added.
-func (d *design) splitVolumes(vols []PodVolume) ([]PodVolume, map[string]bool, error) {
-	volumes := make([]PodVolume, 0, len(vols))
+// addedVolumes returns the names of the volumes of vols that the design does
+// not name. It refuses nothing: splitVolumes does.
+func (d *design) addedVolumes(vols []PodVolume) map[string]bool {
 	added := map[string]bool{}
+
+	for i := range vols {
+		if !d.volumes[vols[i].Name] {
+			added[vols[i].Name] = true
+		}
+	}
+
+	return added
+}
+
+// splitVolumes returns the designed volumes of vols. It refuses a second
+// volume with a designed name, and, when refuseAdded is true, each added
+// volume.
+func (d *design) splitVolumes(vols []PodVolume) ([]PodVolume, error) {
+	volumes := make([]PodVolume, 0, len(vols))
 	seen := map[string]bool{}
 
 	for i := range vols {
@@ -452,24 +468,23 @@ func (d *design) splitVolumes(vols []PodVolume) ([]PodVolume, map[string]bool, e
 			// the name of a designed volume is refused here, before any
 			// mount of it counts as a designed mount. It does not rely on
 			// checkPod.
-			return nil, nil, refuse(RefusedVolume,
+			return nil, refuse(RefusedVolume,
 				"the admitted pod has an added volume with the name %q of a designed volume", v.Name)
 		case d.volumes[v.Name]:
 			volumes = append(volumes, *v)
 		case d.refuseAdded:
-			return nil, nil, refuse(RefusedVolume,
+			return nil, refuse(RefusedVolume,
 				"the pod check %s refuses the volume %q, which the design does not name", runner.PodCheckStrict, v.Name)
 		default:
 			// The cluster added the volume, and the pod check is designed:
 			// the check ignores it. A mount of it in a designed container
 			// must pass checkAddedMount.
-			added[v.Name] = true
 		}
 
 		seen[v.Name] = true
 	}
 
-	return volumes, added, nil
+	return volumes, nil
 }
 
 // keep returns the containers of got whose name is in want, with only their
@@ -588,7 +603,7 @@ func (d *design) trim(want, got *PodContainer, added map[string]bool) (PodContai
 			continue
 		}
 
-		if err := d.checkAddedEnv(got.Name, e.Name); err != nil {
+		if err := d.checkAddedEnv(got.Name, e.Name, want.Env); err != nil {
 			return PodContainer{}, err
 		}
 	}
@@ -632,8 +647,9 @@ func (d *design) checkAddedMount(name string, m *PodMount, added map[string]bool
 
 // checkAddedEnv checks an environment variable with the name env in the
 // designed container name that the design of that container does not name,
-// or that is there a second time.
-func (d *design) checkAddedEnv(name, env string) error {
+// or that is there a second time. designed holds the designed environment
+// variables of that container.
+func (d *design) checkAddedEnv(name, env string, designed []PodEnv) error {
 	switch {
 	// Defense in depth: with the strict pod check, keep does not call trim,
 	// and samePod refuses an added environment variable. This check stays so
@@ -649,6 +665,15 @@ func (d *design) checkAddedEnv(name, env string) error {
 	case !envName.MatchString(env):
 		return refuse(RefusedVolume, "the container %q has an added environment variable with a name that is not valid",
 			name)
+	// Defense in depth: checkEnv refuses a designed value that names another
+	// variable, and checkAddedReach refuses this too. This check stays so
+	// that an added variable never changes a designed value through the
+	// expansion of $(NAME), also when a later change of checkEnv accepts such
+	// a value. It does not rely on checkEnv or checkAddedReach.
+	case slices.ContainsFunc(designed, func(w PodEnv) bool { return strings.Contains(w.Value, "$("+env+")") }):
+		return refuse(RefusedVolume,
+			"the container %q has an added environment variable %q that a designed environment variable names",
+			name, env)
 	}
 
 	return nil
@@ -703,6 +728,9 @@ type reach struct {
 	wantList  map[string]int
 	wantEnv   map[string]bool
 	wantPaths []string
+	// refs holds each name that a designed environment variable of a
+	// container names with $(NAME), by container.
+	refs map[reachKey]bool
 	// mounts and envs count the designed mounts by container and volume, and
 	// the designed environment variables by container and name. check
 	// decreases them.
@@ -712,9 +740,15 @@ type reach struct {
 
 func newReach(want, admitted *PodTemplate) reach {
 	r := reach{
-		wantVolumes: map[string]bool{}, podVolumes: map[string]bool{}, wantNames: map[string]bool{},
-		wantList: map[string]int{},
-		wantEnv:  map[string]bool{}, wantPaths: nil, mounts: map[reachKey]int{}, envs: map[reachKey]int{},
+		wantVolumes: map[string]bool{},
+		podVolumes:  map[string]bool{},
+		wantNames:   map[string]bool{},
+		wantList:    map[string]int{},
+		wantEnv:     map[string]bool{},
+		wantPaths:   nil,
+		refs:        map[reachKey]bool{},
+		mounts:      map[reachKey]int{},
+		envs:        map[reachKey]int{},
 	}
 
 	for i := range want.Volumes {
@@ -746,6 +780,10 @@ func newReach(want, admitted *PodTemplate) reach {
 		for _, e := range c.Env {
 			r.envs[reachKey{c.Name, e.Name}]++
 			r.wantEnv[e.Name] = true
+
+			for _, m := range envRef.FindAllStringSubmatch(e.Value, -1) {
+				r.refs[reachKey{c.Name, m[1]}] = true
+			}
 		}
 	}
 
@@ -829,6 +867,11 @@ func (r *reach) checkEnv(name, env string) error {
 				"that is not valid", name)
 		}
 
+		if r.refs[reachKey{name, env}] {
+			return refuse(RefusedVolume, "the container %q has an added environment variable %q that a designed "+
+				"environment variable names", name, env)
+		}
+
 		return nil
 	}
 
@@ -856,6 +899,10 @@ func pathsOverlap(a, b string) bool {
 func cleanPath(p string) bool {
 	return path.IsAbs(p) && path.Clean(p) == p && !strings.Contains(p, "..")
 }
+
+// envRef matches a reference $(NAME) to another variable in the value of an
+// environment variable. Kubernetes expands it from the variables before it.
+var envRef = regexp.MustCompile(`\$\(([^)]*)\)`)
 
 // envName matches the name of an environment variable that the check accepts:
 // a letter or an underscore, then letters, digits, underscores, dots and
@@ -1071,9 +1118,9 @@ func checkContainer(c *PodContainer) error {
 	return checkMounts(c)
 }
 
-// checkEnv checks that each environment variable of c has a valid name, and
-// that no name is there two times. A second variable with the same name would
-// replace the first one in the container.
+// checkEnv checks that each environment variable of c has a valid name, that
+// no name is there two times, and that no value holds "$(". A second variable
+// with the same name would replace the first one in the container.
 func checkEnv(c *PodContainer) error {
 	seen := map[string]bool{}
 
@@ -1084,6 +1131,11 @@ func checkEnv(c *PodContainer) error {
 				c.Name)
 		case seen[e.Name]:
 			return refuse(RefusedField, "the container %q has the environment variable %q two times", c.Name, e.Name)
+		case strings.Contains(e.Value, "$("):
+			// Kubernetes expands $(NAME) from the variables before it, so a
+			// variable that the cluster adds could change this value.
+			return refuse(RefusedField, "the container %q has the environment variable %q with a value that names "+
+				"another variable", c.Name, e.Name)
 		}
 
 		seen[e.Name] = true

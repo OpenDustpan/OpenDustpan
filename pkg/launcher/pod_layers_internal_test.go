@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"slices"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -348,4 +349,41 @@ func TestLayerAddedMountStrict(t *testing.T) {
 	if code, ok := RefusalCodeOf(err); !ok || code != RefusedVolume {
 		t.Fatalf("checkAddedMount = %v, want the code %q", err, RefusedVolume)
 	}
+}
+
+// TestLayerEnvReference sends an added environment variable that a designed
+// value names with $(NAME) straight to design.parts and to checkAddedReach,
+// as if checkEnv had accepted the designed value.
+func TestLayerEnvReference(t *testing.T) {
+	t.Parallel()
+
+	want := layerPod()
+	want.Containers[workloadIdx].Env[0].Value = "$(PREFIX)/home"
+
+	for name, at := range map[string]int{"before": 0, "after": 1} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			admitted := layerAdmitted(func(p *PodTemplate) {
+				p.Containers[workloadIdx].Env = slices.Clone(want.Containers[workloadIdx].Env)
+				p.Containers[workloadIdx].Env = slices.Insert(p.Containers[workloadIdx].Env, at,
+					PodEnv{Name: "PREFIX", Value: "/dustpan/secrets"})
+			})
+
+			d := newDesign(&want, runner.PodCheckDesigned)
+			if _, err := d.parts(&admitted); !isVolume(err) {
+				t.Fatalf("parts = %v, want the code %q", err, RefusedVolume)
+			}
+
+			if err := checkAddedReach(&want, &admitted); !isVolume(err) {
+				t.Fatalf("checkAddedReach = %v, want the code %q", err, RefusedVolume)
+			}
+		})
+	}
+}
+
+func isVolume(err error) bool {
+	code, ok := RefusalCodeOf(err)
+
+	return ok && code == RefusedVolume
 }
