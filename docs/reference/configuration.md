@@ -128,8 +128,10 @@ rule, never the value.
 
 A bool environment variable takes `true`, `false`, `1`, `0`, `t` or `f`, in any
 letter case. An empty value is the same as an unset variable. Any other value,
-for example `yes` or `on`, stops the start. The error names the variable and
-the accepted values.
+for example `yes` or `on`, stops the start. Each other command, for example
+`backup` or `host create-temp-admin`, stops too, before it sends a request or
+opens a store. The error names the variable and the accepted values, never
+the value.
 
 A string value that YAML reads as a number, a bool or a date needs quotes,
 for example `"8080"`, `"true"` or `"2026-10-14"`. The JSON shape of
