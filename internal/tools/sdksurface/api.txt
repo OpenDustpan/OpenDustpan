@@ -3091,8 +3091,10 @@ func (*pkg/secret.ItemKeyBlobs).Delete(ctx context.Context, ns pkg/namespace.ID,
 func (*pkg/secret.ItemKeyBlobs).Garbage(ctx context.Context, ns pkg/namespace.ID, named pkg/secret.ItemKeyBlobNamer, now time.Time) ([]pkg/blob.Key, error)
 func (*pkg/secret.ItemKeyBlobs).Get(ctx context.Context, ns pkg/namespace.ID, key pkg/blob.Key, want pkg/secret.ItemKeyBlobInfo) ([]byte, error)
 func (*pkg/secret.ItemKeyBlobs).Key(ns pkg/namespace.ID, id pkg/secret.ItemKeyID, version int, attempt string) (pkg/blob.Key, error)
+func (*pkg/secret.ItemKeyBlobs).KeyOfRecord(ctx context.Context, ns pkg/namespace.ID, id pkg/secret.ItemKeyID, info pkg/secret.ItemKeyBlobInfo) (pkg/blob.Key, error)
 func (*pkg/secret.ItemKeyBlobs).NewKey(ns pkg/namespace.ID, id pkg/secret.ItemKeyID, version int) (pkg/blob.Key, string, error)
 func (*pkg/secret.ItemKeyBlobs).Put(ctx context.Context, ns pkg/namespace.ID, key pkg/blob.Key, wrapped []byte) error
+func (*pkg/secret.ItemKeyBlobs).RefuseInvalidRecord(ctx context.Context, ns pkg/namespace.ID, err error) error
 func (*pkg/secret.ItemKeyBlobs).Versions(ctx context.Context, ns pkg/namespace.ID, id pkg/secret.ItemKeyID) ([]pkg/blob.Key, error)
 func (*pkg/secret.ItemKeySealer).NewItemKey(ctx context.Context, tx pkg/secret.ItemKeyTx, ref pkg/secret.ItemRef, fence pkg/namespace.Fence) (pkg/secret.ItemKey, error)
 func (*pkg/secret.ItemKeySealer).OpenContent(ctx context.Context, ref pkg/secret.ItemRef, binding []byte, r io.Reader) (io.ReadCloser, error)
@@ -3118,7 +3120,9 @@ func (*pkg/secret/secrettest.MemorySealer).OpenContents(ctx context.Context, ref
 func (*pkg/secret/secrettest.MemorySealer).SealContent(_ context.Context, ref pkg/secret.ItemRef, binding []byte, r io.Reader) (io.Reader, error)
 func (*pkg/secret/secrettest.MemorySealer).SealContents(ctx context.Context, ref pkg/secret.ItemRef, parts []pkg/secret.ContentPart) ([][]byte, error)
 func (*pkg/secret/secrettest.MemorySealer).Shred(ref pkg/secret.ItemRef)
+func (*pkg/secret/secrettest.MismatchCounts).InvalidOf(ns pkg/namespace.ID) int
 func (*pkg/secret/secrettest.MismatchCounts).Of(ns pkg/namespace.ID) int
+func (*pkg/secret/secrettest.MismatchCounts).RecordInvalidRecord(_ context.Context, ns pkg/namespace.ID, op string) error
 func (*pkg/secret/secrettest.MismatchCounts).RecordMismatch(_ context.Context, ns pkg/namespace.ID, op string) error
 func (*pkg/session.Policies).Now() time.Time
 func (*pkg/session.Policies).Policy(ctx context.Context) (pkg/session.Policy, error)
