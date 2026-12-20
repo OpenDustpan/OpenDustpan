@@ -223,7 +223,7 @@ func permanentRestoreError(err error) bool {
 
 	for _, sentinel := range []error{
 		ErrCorrupt, ErrSchemaMismatch, ErrSchemaBeforeBaseline, ErrNotFound, ErrInvalidID, ErrFailed,
-		ErrCleanupDeferralLimit,
+		ErrCleanupDeferralLimit, ErrSwapRollbackLimit,
 		ErrDevBackupRefused, ErrDevStripIncomplete, ErrRestoreAccessMismatch, ErrManifestKindInvalid,
 		ErrInvalidRestoreID, ErrKeyUnchecked, ErrPreBackupForeign, maintenance.ErrActiveWork,
 		principal.ErrNoWorkingBreakGlass, principal.ErrBreakGlassPassword, secret.ErrKeyNotConfigured,
@@ -1091,6 +1091,10 @@ func (s *RestoreService) stepSwap(ctx context.Context, sc durable.StepContext, i
 		return nil, err
 	}
 
+	if err := s.countSwapTry(ctx, sc, in); err != nil {
+		return nil, err
+	}
+
 	// The decision is made once, here, and the store records it in the swap
 	// transaction. Nothing is stored before that, so a retry of this step
 	// decides again and the record cannot differ from the action. Only a
@@ -1129,6 +1133,42 @@ func (s *RestoreService) stepSwap(ctx context.Context, sc durable.StepContext, i
 	}
 
 	return nil, nil
+}
+
+// countSwapTry counts the swap try of in on the restore row, under the fence
+// of the step, with an audit entry at the first rollback and at the limit.
+// Each earlier try rolled back: a swap that commits records its step. When
+// MaxSwapRollbacks tries rolled back, it returns ErrSwapRollbackLimit, which
+// ends the restore failed before the swap: the live data stays as it was. It
+// returns the error of the count write as it is.
+func (s *RestoreService) countSwapTry(ctx context.Context, sc durable.StepContext, in restoreInput) error {
+	limit := strconv.Itoa(MaxSwapRollbacks)
+	entries := []audit.Entry{
+		s.restoreAuditEntry(in, "restore "+in.ID.String()+
+			" swap rolled back and did not change the live data; the swap tries again, at most "+limit+" rollbacks"),
+		s.restoreAuditEntry(in, "restore "+in.ID.String()+" swap rolled back "+limit+
+			" times; the restore ends failed and the live data did not change"),
+	}
+
+	earlier, err := s.live.CountRestoreSwap(ctx, sc.Fence, in.ID, entries)
+	if err != nil {
+		return fmt.Errorf("count the swap try of restore %s: %w", in.ID, err)
+	}
+
+	if earlier > 0 {
+		s.logger.WarnContext(ctx, "restore swap tries again after a rollback",
+			slog.String("restore_id", in.ID.String()), slog.Int("rollbacks", earlier),
+			slog.Int("limit", MaxSwapRollbacks))
+	}
+
+	// Defense in depth: the store stops the count at the limit, and this
+	// check uses >= so that a count above the limit from another writer also
+	// ends the tries. It does not rely on the store.
+	if earlier >= MaxSwapRollbacks {
+		return fmt.Errorf("swap of restore %s after %d rollbacks: %w", in.ID, earlier, ErrSwapRollbackLimit)
+	}
+
+	return nil
 }
 
 // stepAfterApply runs the after-apply hook, checks that each blob that the

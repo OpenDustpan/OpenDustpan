@@ -3316,7 +3316,9 @@ CREATE TABLE restores (
     audit_events text DEFAULT '[]'::text NOT NULL,
     cleanup_deferrals integer DEFAULT 0 NOT NULL,
     cleanup_wait text DEFAULT ''::text NOT NULL,
-    CONSTRAINT restores_cleanup_deferrals CHECK ((cleanup_deferrals >= 0))
+    swap_tries integer DEFAULT 0 NOT NULL,
+    CONSTRAINT restores_cleanup_deferrals CHECK ((cleanup_deferrals >= 0)),
+    CONSTRAINT restores_swap_tries CHECK ((swap_tries >= 0))
 );
 
 CREATE TABLE store_checks (

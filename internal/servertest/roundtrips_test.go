@@ -2018,7 +2018,7 @@ func restoreModel() costModel {
 			removalAlertTrips + stagedPrincipalCheckTrips + stagedHousekeepingMemberCheckTrips +
 			stagedHousekeepingTrips + swapHousekeepingTrips +
 			stagedGrantIDCheckTrips + stagedStackTagCheckTrips + stagedTriggerClockTrips +
-			unitStateTrips +
+			unitStateTrips + swapFirstPassTrips + swapTryCountTrips +
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
@@ -2370,6 +2370,24 @@ const breakGlassFloorTrips = 5
 // CountBreakGlassWithPassword runs once for each restore, after the swap. The
 // count is fixed: it does not grow with the units or the tables.
 const breakGlassPasswordTrips = 1
+
+// swapFirstPassTrips is the number of round trips of the first pass of the
+// copy of the durable operations and steps, before the lock of the control
+// tables: one delete and one copy for each of the 2 tables. The second pass
+// under the lock makes as many statements as the copy of those tables made
+// before, so it adds none. The count does not grow with the units.
+const swapFirstPassTrips = 4
+
+// swapTryCountTrips is the number of round trips of the count of one try of
+// the swap step on the restore row, in its own transaction: begin, the
+// advisory lock of the server audit scope, the clock, the read of the
+// operation and of the step for the fence, the read of the count, the count,
+// and commit. The count does not grow with the units.
+const swapTryCountTrips = 9
+
+// swapRollbackEntryTrips is the number of round trips of the audit entry that
+// the count of a swap try appends at the first rollback.
+const swapRollbackEntryTrips = 2
 
 // droppedRunnerCredentialTrips is the number of round trips of the read of
 // the runner credentials that the swap drops: one read of the handoff tokens

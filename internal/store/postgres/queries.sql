@@ -1827,6 +1827,23 @@ SELECT state, maintenance_entered
 FROM restores
 WHERE id = $1;
 
+-- name: CountRestoreSwap :one
+-- Counts one try of the swap of one applying restore. The count stops at
+-- max_tries. A restore that is not applying matches no row.
+-- Defense in depth: countSwapTry returns before this query when the count is
+-- at the limit already. The LEAST cap stays so that a caller that skips that
+-- check cannot count past the limit; it does not rely on that check.
+UPDATE restores
+SET swap_tries = LEAST(swap_tries + 1, sqlc.arg(max_tries)::integer)
+WHERE id = sqlc.arg(id) AND state = 'applying'
+RETURNING swap_tries;
+
+-- name: GetRestoreSwapTries :one
+-- Reads the count of the swap tries of one restore and its state.
+SELECT state, swap_tries
+FROM restores
+WHERE id = $1;
+
 -- name: DeferRestoreCleanup :one
 -- Counts one cleanup wait of one applying restore and stores the reason of the
 -- wait. The count stops at max_deferrals. A restore that is not applying

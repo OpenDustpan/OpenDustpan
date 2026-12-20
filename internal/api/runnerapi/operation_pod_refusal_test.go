@@ -179,3 +179,28 @@ func TestOperationPodRefusalHostileRequests(t *testing.T) {
 		})
 	}
 }
+
+// TestOperationSecretsVolumeDeniedAudit proves the entry of a helper that ended
+// with exit code 67 because the secrets volume is not in memory: the
+// coordinator releases the claim with the reason launcher-exit, and the server
+// writes one denied entry with the exit code.
+func TestOperationSecretsVolumeDeniedAudit(t *testing.T) {
+	t.Parallel()
+
+	re := newRefusalEnv(t)
+
+	req := protocol.ReleaseRequest{
+		Reason: protocol.ReleaseReasonLauncherExit, ExitCode: new(int(dlauncher.ExitSandbox)),
+		Refusal: "",
+	}
+	if status, body := re.release(req); status != http.StatusNoContent {
+		t.Fatalf("release = %d %s, want 204", status, body)
+	}
+
+	entries := claimRefusedEntries(re.aud.testAudit)
+	if len(entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(entries))
+	}
+
+	checkRefusalEntry(t, re, &entries[0], protocol.ReleaseReasonLauncherExit, "67")
+}

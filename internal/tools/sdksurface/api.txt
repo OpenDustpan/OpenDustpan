@@ -221,6 +221,7 @@ const pkg/backup.MaxReportedApprovers untyped int = 100
 const pkg/backup.MaxReportedBlobKeys untyped int = 10
 const pkg/backup.MaxReportedSubjectBytes untyped int = 255
 const pkg/backup.MaxRestoreEvents untyped int = 1000
+const pkg/backup.MaxSwapRollbacks untyped int = 3
 const pkg/backup.MaxUnverifiedKeys untyped int = 10000
 const pkg/backup.OperationKeyPrefix untyped string = "backup:"
 const pkg/backup.OperationKind pkg/durable.Kind = "backup"
@@ -1367,6 +1368,12 @@ const pkg/launcher/proxy.ReasonUpstreamFailed pkg/launcher/proxy.Reason = "upstr
 const pkg/launcher/run.DefaultChunkSize untyped int = 262144
 const pkg/launcher/run.DefaultFlushEvery time.Duration = 2000000000
 const pkg/launcher/run.DefaultRetry time.Duration = 1000000000
+const pkg/launcher/run.HandoffCredentials untyped string = "credentials"
+const pkg/launcher/run.HandoffKeyBytes untyped int = 32
+const pkg/launcher/run.HandoffReadTimeout time.Duration = 5000000000
+const pkg/launcher/run.HandoffSandbox untyped string = "sandbox"
+const pkg/launcher/run.MaxHandoffLine untyped int = 128
+const pkg/launcher/run.SocketHandoff untyped string = "handoff.sock"
 const pkg/launcher/stepchild.HelperSocket untyped string = "helper.sock"
 const pkg/launcher/stepchild.MaxFileName untyped int = 63
 const pkg/launcher/stepchild.MaxRun time.Duration = 5000000000
@@ -2130,6 +2137,7 @@ const pkg/runner/protocol.HeaderPackSHA256 untyped string = "Dustpan-Pack-SHA256
 const pkg/runner/protocol.HeaderProof untyped string = "Dustpan-Proof"
 const pkg/runner/protocol.HeaderRelease untyped string = "Dustpan-Release"
 const pkg/runner/protocol.HelperDeniedDeadline pkg/runner/protocol.HelperDeniedReason = "deadline"
+const pkg/runner/protocol.HelperDeniedKey pkg/runner/protocol.HelperDeniedReason = "key"
 const pkg/runner/protocol.HelperDeniedLimit pkg/runner/protocol.HelperDeniedReason = "limit"
 const pkg/runner/protocol.HelperDeniedPeer pkg/runner/protocol.HelperDeniedReason = "peer"
 const pkg/runner/protocol.HelperDeniedPeerCred pkg/runner/protocol.HelperDeniedReason = "peercred"
@@ -2141,6 +2149,7 @@ const pkg/runner/protocol.HelperDeniedSharedName pkg/runner/protocol.HelperDenie
 const pkg/runner/protocol.HelperDeniedSharedNotRegular pkg/runner/protocol.HelperDeniedReason = "shared-not-regular"
 const pkg/runner/protocol.HelperDeniedSharedSymlink pkg/runner/protocol.HelperDeniedReason = "shared-symlink"
 const pkg/runner/protocol.HelperDeniedSharedTooLarge pkg/runner/protocol.HelperDeniedReason = "shared-too-large"
+const pkg/runner/protocol.HelperDeniedStep pkg/runner/protocol.HelperDeniedReason = "step"
 const pkg/runner/protocol.MaxBody untyped int = 4194304
 const pkg/runner/protocol.MaxHelperDenialCount untyped int = 2147483647
 const pkg/runner/protocol.MaxLogBytesPerPhase untyped int = 1073741824
@@ -4326,6 +4335,7 @@ func pkg/backup.ValidRegistryFileHash(hash string) bool
 func pkg/backup.ValidateCleanupDeferral(id pkg/backup.RestoreID, wait string, entries []pkg/audit.Entry) error
 func pkg/backup.ValidateRestoreEvent(object string) error
 func pkg/backup.ValidateSwapDecision(d pkg/backup.SwapDecision) error
+func pkg/backup.ValidateSwapTry(id pkg/backup.RestoreID, entries []pkg/audit.Entry) error
 func pkg/backup.VerifyRegistryFileContent(hash string, content []byte) error
 func pkg/backup.WarningFor(code pkg/backup.RestoreWarningCode) (pkg/backup.RestoreWarning, bool)
 func pkg/backup.WritePortable(ctx context.Context, sink pkg/backup.PortableSink, read pkg/backup.PortableReader) ([]pkg/backup.PortableFile, map[string]int64, error)
@@ -5968,7 +5978,7 @@ type pkg/backup.RestoreID string
 type pkg/backup.RestoreLive interface{pkg/installation.MinimumChecker; pkg/backup.PortableExporter; pkg/backup.KeyPeeker; pkg/backup.KindReader; pkg/backup.Fencer; pkg/backup.RestoreOperations; pkg/backup.RestoreStaging}
 type pkg/backup.RestoreMaintenance interface{EnterWith(ctx context.Context, opts pkg/maintenance.EnterOptions) (pkg/maintenance.EnterResult, error); Get(ctx context.Context) (pkg/maintenance.State, error); Held(ctx context.Context) (bool, error); LeaveWith(ctx context.Context, w pkg/maintenance.StateWriter) error; RecheckWith(ctx context.Context, opts pkg/maintenance.EnterOptions) (pkg/maintenance.EnterResult, error)}
 type pkg/backup.RestoreMaintenanceResult struct{Entered bool "json:\"entered\""; Canceled []string "json:\"canceled\""; Token int64 "json:\"token\""}
-type pkg/backup.RestoreOperations interface{AppendRestoreAudit(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, entries []pkg/audit.Entry) ([]pkg/audit.Entry, error); CheckRestoreFence(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID) error; ConfirmRestoreMaintenance(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, want pkg/maintenance.State, canceled []string) (entered bool, err error); DeferRestoreCleanup(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, wait string, entries []pkg/audit.Entry) (int, error); FailEndedRestores(ctx context.Context, endedAt time.Time, leave bool) ([]pkg/backup.RestoreRecord, error); FinishRestore(ctx context.Context, f pkg/durable.StepFence, end pkg/backup.RestoreEnd) (pkg/backup.RestoreRecord, error); GetRestore(ctx context.Context, id pkg/backup.RestoreID) (pkg/backup.RestoreRecord, error); ListRestores(ctx context.Context) ([]pkg/backup.RestoreRecord, error); MarkRestoreApplying(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, preBackupID pkg/backup.ID, result []byte) error; RecordRestoreEvent(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, object string) error; RecordRestoreReport(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, report pkg/backup.DevStripReport) error; RestoreEvents(ctx context.Context, id pkg/backup.RestoreID) ([]string, error); RestoreMaintenanceEntered(ctx context.Context, id pkg/backup.RestoreID) (bool, error); SetRestoreMaintenance(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, expected pkg/maintenance.State, next pkg/maintenance.State) error; StartRestore(ctx context.Context, r pkg/backup.RestoreRecord, start pkg/durable.StartRequest) error}
+type pkg/backup.RestoreOperations interface{AppendRestoreAudit(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, entries []pkg/audit.Entry) ([]pkg/audit.Entry, error); CheckRestoreFence(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID) error; ConfirmRestoreMaintenance(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, want pkg/maintenance.State, canceled []string) (entered bool, err error); CountRestoreSwap(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, entries []pkg/audit.Entry) (int, error); DeferRestoreCleanup(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, wait string, entries []pkg/audit.Entry) (int, error); FailEndedRestores(ctx context.Context, endedAt time.Time, leave bool) ([]pkg/backup.RestoreRecord, error); FinishRestore(ctx context.Context, f pkg/durable.StepFence, end pkg/backup.RestoreEnd) (pkg/backup.RestoreRecord, error); GetRestore(ctx context.Context, id pkg/backup.RestoreID) (pkg/backup.RestoreRecord, error); ListRestores(ctx context.Context) ([]pkg/backup.RestoreRecord, error); MarkRestoreApplying(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, preBackupID pkg/backup.ID, result []byte) error; RecordRestoreEvent(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, object string) error; RecordRestoreReport(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, report pkg/backup.DevStripReport) error; RestoreEvents(ctx context.Context, id pkg/backup.RestoreID) ([]string, error); RestoreMaintenanceEntered(ctx context.Context, id pkg/backup.RestoreID) (bool, error); SetRestoreMaintenance(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, expected pkg/maintenance.State, next pkg/maintenance.State) error; StartRestore(ctx context.Context, r pkg/backup.RestoreRecord, start pkg/durable.StartRequest) error}
 type pkg/backup.RestoreRecord struct{StartedAt time.Time; EndedAt time.Time; ID pkg/backup.RestoreID; BackupID pkg/backup.ID; PreBackupID pkg/backup.ID; RequestedBy string; Error string; State pkg/backup.RestoreState; DevReport *pkg/backup.DevStripReport; CleanupWait string; CleanupDeferrals int}
 type pkg/backup.RestoreRequest struct{BackupID pkg/backup.ID; PreBackupID pkg/backup.ID; CheckOnly bool; Force bool; RequestedBy string; KeepAccessTables bool}
 type pkg/backup.RestoreService struct{}
@@ -8170,11 +8180,13 @@ var pkg/backup.ErrRestoreExists error
 var pkg/backup.ErrRestoreNotFound error
 var pkg/backup.ErrRestoreNotRunning error
 var pkg/backup.ErrRestoreRunning error
+var pkg/backup.ErrRestoreSwapTryInvalid error
 var pkg/backup.ErrRestoreSwapped error
 var pkg/backup.ErrSchemaBeforeBaseline error
 var pkg/backup.ErrSchemaMismatch error
 var pkg/backup.ErrSchemaRead error
 var pkg/backup.ErrStillRunning error
+var pkg/backup.ErrSwapRollbackLimit error
 var pkg/backup.ErrTooLarge error
 var pkg/backup.ErrTooManyUnverified error
 var pkg/backup.Tables []string
@@ -8492,6 +8504,7 @@ var pkg/launcher/proxy.ErrGuardRefused error
 var pkg/launcher/proxy.ErrRecordsLost error
 var pkg/launcher/proxy.ErrResolveFailed error
 var pkg/launcher/proxy.ErrServe error
+var pkg/launcher/run.ErrHandoffSandbox error
 var pkg/launcher/run.ErrHelperSocket error
 var pkg/launcher/run.ErrStepChild error
 var pkg/launcher/run.ErrStepCredential error
