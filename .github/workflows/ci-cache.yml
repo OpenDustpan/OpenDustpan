@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   tool-cache:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       # These four values must change together with the scan job of ci.yml.

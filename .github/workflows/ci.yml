@@ -41,7 +41,7 @@ concurrency:
   group: ${{ github.event_name == 'push' && 'ci-main' || format('ci-{0}{1}{2}', github.event.pull_request.number || github.sha, github.event_name == 'schedule' && '-schedule' || '', github.event_name == 'merge_group' && '-merge-group' || '') }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Each job has its own GitHub-hosted runner (ubuntu-26.04), so the jobs share
+# Each job has its own GitHub-hosted runner (ubuntu-latest), so the jobs share
 # no disk and no port. The Go build cache (with the test results) and the Go
 # module cache are kept with the GitHub Actions cache. The actions
 # go-cache-restore and go-cache-save in .github/actions hold the keys and the
@@ -75,7 +75,7 @@ concurrency:
 # accepts "skipped". If the changes job fails, each job runs (fail closed).
 jobs:
   changes:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       code: ${{ steps.classify.outputs.code }}
@@ -174,7 +174,7 @@ jobs:
 
   # The checks that need no database. They run apart from the tests.
   lint:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -283,7 +283,7 @@ jobs:
   # secrets in any file, docs too, so it runs on each event that lint runs on.
   # It needs no Go toolchain.
   semgrep:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -302,7 +302,7 @@ jobs:
   golangci-lint:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -328,7 +328,7 @@ jobs:
   golangci-lint-journal:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     env:
       GO_CACHE_FROM: golangci-lint
     timeout-minutes: 30
@@ -352,7 +352,7 @@ jobs:
   nilaway:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -383,7 +383,7 @@ jobs:
       packages: read
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -440,7 +440,7 @@ jobs:
     name: go (S3 suite)
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
       # The S3-compatible server of the pkg/blob/s3 suite: RustFS 1.0.4. The
@@ -523,7 +523,7 @@ jobs:
     name: go (build)
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -543,7 +543,7 @@ jobs:
   go:
     needs: [ go-shard, go-s3, go-build ]
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Each part passed
@@ -566,7 +566,7 @@ jobs:
   bench:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.bench == 'true') }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -585,7 +585,7 @@ jobs:
   journal-test:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.journal == 'true') }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     env:
       GO_CACHE_FROM: go-shard-1
     timeout-minutes: 60
@@ -611,7 +611,7 @@ jobs:
   # With no entry (the cache removed it), each test goes to a shard by the
   # hash of its name.
   test-times:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       store-sqlite: ${{ steps.read.outputs.store-sqlite }}
@@ -686,7 +686,7 @@ jobs:
   store-sqlite-shard:
     needs: [ changes, test-times ]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.store == 'true') }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -746,7 +746,7 @@ jobs:
     name: store (sqlite)
     needs: store-sqlite-shard
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       # Only a run on main whose shards all passed saves the test times.
@@ -775,7 +775,7 @@ jobs:
     permissions: *postgres-permissions
     needs: [ changes, test-times ]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.store == 'true') }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -884,7 +884,7 @@ jobs:
     name: store (postgres)
     needs: store-postgres-shard
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       # Only a run on main whose shards all passed saves the test times.
@@ -914,7 +914,7 @@ jobs:
   # pinned here. Change a version together with its checksum and the Makefile.
   scan:
     if: ${{ github.event_name != 'schedule' }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       GO_CACHE_FROM: lint
@@ -1042,7 +1042,7 @@ jobs:
   chart-lint:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.chart == 'true') }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1072,7 +1072,7 @@ jobs:
     permissions: *postgres-permissions
     needs: [ changes, test-times ]
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.e2e == 'true') }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 70
     strategy:
       fail-fast: false
@@ -1179,7 +1179,7 @@ jobs:
   e2e:
     needs: e2e-shard
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       GO_CACHE_FROM: e2e
@@ -1243,7 +1243,7 @@ jobs:
     permissions: *postgres-permissions
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.e2e == 'true') }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     env:
       GO_CACHE_FROM: e2e
     timeout-minutes: 70
@@ -1269,7 +1269,7 @@ jobs:
     permissions: *postgres-permissions
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.e2e == 'true') }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     env:
       GO_CACHE_FROM: e2e
     timeout-minutes: 60
@@ -1310,7 +1310,7 @@ jobs:
     permissions: *postgres-permissions
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.e2e == 'true') }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     env:
       GO_CACHE_FROM: e2e
     timeout-minutes: 40
@@ -1338,7 +1338,7 @@ jobs:
     permissions: *postgres-permissions
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.e2e == 'true') }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     env:
       GO_CACHE_FROM: e2e
     timeout-minutes: 40

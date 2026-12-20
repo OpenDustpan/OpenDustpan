@@ -26,7 +26,7 @@ permissions:
 
 jobs:
   remove:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Remove the cache entries of the pull request

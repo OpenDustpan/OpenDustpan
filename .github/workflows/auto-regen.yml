@@ -54,7 +54,7 @@ permissions:
 
 jobs:
   find:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -87,7 +87,7 @@ jobs:
   dispatch:
     needs: find
     if: ${{ needs.find.outputs.prs != '[]' && needs.find.outputs.prs != '' }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read

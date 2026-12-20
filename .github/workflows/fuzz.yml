@@ -29,7 +29,7 @@ concurrency:
 
 jobs:
   fuzz:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
@@ -103,7 +103,7 @@ jobs:
   report:
     needs: fuzz
     if: ${{ failure() }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     # The download of an artifact of the same run needs no permission.
     permissions:

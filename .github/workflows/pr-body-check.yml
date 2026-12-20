@@ -43,7 +43,7 @@ jobs:
   pr-body-check:
     name: pr-body-check
     if: ${{ github.event.pull_request.user.login != 'dependabot[bot]' }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       # The change link check reads the author email of each commit of the

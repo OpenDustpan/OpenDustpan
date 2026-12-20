@@ -38,7 +38,7 @@ jobs:
   archives-build:
     # Same guard as the publish job: a tag event in the main repository.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'OpenDustpan/OpenDustpan'
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
@@ -81,7 +81,7 @@ jobs:
     # Reads the files that the build job stored, not the build directory.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'OpenDustpan/OpenDustpan'
     needs: archives-build
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
@@ -116,7 +116,7 @@ jobs:
     # Fork runs and pull_request runs stop here and read no token.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'OpenDustpan/OpenDustpan'
     needs: archives-verify
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
@@ -329,7 +329,7 @@ jobs:
     # draft: no one can download from a draft until a person publishes it.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'OpenDustpan/OpenDustpan'
     needs: [archives-verify, publish]
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:

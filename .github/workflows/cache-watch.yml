@@ -41,7 +41,7 @@ concurrency:
 
 jobs:
   sweep:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       actions: write
@@ -95,7 +95,7 @@ jobs:
   usage:
     needs: sweep
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: read

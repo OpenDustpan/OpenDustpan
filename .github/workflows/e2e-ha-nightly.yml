@@ -26,7 +26,7 @@ jobs:
       packages: read
     # A scheduled run uses the default branch. A run by hand must use it too.
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     services:
       postgres:

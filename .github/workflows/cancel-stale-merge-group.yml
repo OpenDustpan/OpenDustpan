@@ -29,7 +29,7 @@ permissions: {}
 
 jobs:
   cancel-stale:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       # Read the runs of ci.yml and cancel a run.
