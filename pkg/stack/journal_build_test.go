@@ -816,7 +816,8 @@ func checkBuildRefusesStoredCLIVersion(t *testing.T, stored string) {
 		t.Fatalf("start journaled update: %v", err)
 	}
 
-	if appendErr := f.svc.AppendJournal(ctx, f.ref, s.Update.ID, s.Token, journalBatch(beginEntry(1, 1))); appendErr != nil {
+	batch := journalBatch(beginEntry(1, 1))
+	if appendErr := f.svc.AppendJournal(ctx, f.ref, s.Update.ID, s.Token, batch); appendErr != nil {
 		t.Fatalf("append journal batch: %v", appendErr)
 	}
 
