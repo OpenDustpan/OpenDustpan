@@ -115,6 +115,7 @@ func writeSetting(t *testing.T, store setting.Store, scope setting.Scope, fence 
 			Registry: settingtest.Registry(), Static: nil,
 			Patch: setting.Patch{{Key: settingtest.KeyNSLimit, Value: strconv.Itoa(n%9000 + 1), Delete: false}},
 			Entry: raceEntry("namespace:manage-settings"), IfMatch: stored.Revision, Fresh: false, AtMs: 1,
+			Guards: nil,
 		}
 
 		_, err = store.Update(t.Context(), scope, fence, in)

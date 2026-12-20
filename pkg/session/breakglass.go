@@ -77,42 +77,87 @@ func breakGlassSettingDeclarations() []setting.Declaration {
 	}
 }
 
-// BreakGlassLimit reads the effective limit of a break-glass session. An error
-// or a value that is not valid makes the service use DefaultBreakGlassMaxLength.
+// ErrBreakGlassLimitUnread reports that the server could not read a valid
+// limit of a break-glass session. The session check fails closed: no session
+// of a break-glass account authenticates while the limit is unknown.
+var ErrBreakGlassLimitUnread = errors.New("the break-glass session limit could not be read")
+
+// BreakGlassLimit reads the effective limit of a break-glass session. An
+// error, or a value that is not valid, makes each check of a break-glass
+// session fail closed with ErrBreakGlassLimitUnread.
 type BreakGlassLimit func(ctx context.Context) (time.Duration, error)
 
-// SetBreakGlassLimit sets the reader of the limit of a break-glass session.
-// Without a reader, the limit is DefaultBreakGlassMaxLength.
-func (s *Sessions) SetBreakGlassLimit(read BreakGlassLimit) {
+// SetBreakGlassLimit sets the reader of the limit of a break-glass session
+// and the recorder of a failed read. Without a reader, the limit is
+// DefaultBreakGlassMaxLength. failed records one failed read: a reader error
+// or a value outside the bounds, as an error that wraps
+// ErrBreakGlassLimitUnread. The record is the log line and the audit entry
+// that a person reads to learn why a break-glass session was refused. It
+// returns ErrMissingDependency for a reader without a recorder, so that no
+// failed read goes without a record.
+func (s *Sessions) SetBreakGlassLimit(read BreakGlassLimit, failed func(ctx context.Context, err error)) error {
+	if read != nil && failed == nil {
+		return fmt.Errorf("%w: recorder of a failed break-glass limit read", ErrMissingDependency)
+	}
+
 	s.breakGlass = read
+	s.breakGlassFailed = failed
+
+	return nil
 }
 
 // BreakGlassMaxLength returns the limit of a break-glass session now. It
-// fails toward the default: a reader that fails, or that answers a value
-// outside the bounds, gives DefaultBreakGlassMaxLength, never no limit.
-func (s *Sessions) BreakGlassMaxLength(ctx context.Context) time.Duration {
+// fails closed: a reader that fails, or that answers a value outside the
+// bounds, gives an error that wraps ErrBreakGlassLimitUnread, never the
+// default and never no limit. Each failure goes to the recorder first.
+func (s *Sessions) BreakGlassMaxLength(ctx context.Context) (time.Duration, error) {
 	if s.breakGlass == nil {
-		return DefaultBreakGlassMaxLength
+		return DefaultBreakGlassMaxLength, nil
 	}
 
 	d, err := s.breakGlass(ctx)
-	if err != nil || d < MinBreakGlassMaxLength || d > MaxBreakGlassMaxLength {
-		return DefaultBreakGlassMaxLength
+
+	var fail error
+
+	switch {
+	case err != nil:
+		fail = fmt.Errorf("%w: %w", ErrBreakGlassLimitUnread, err)
+	case d < MinBreakGlassMaxLength || d > MaxBreakGlassMaxLength || d%time.Second != 0:
+		// Defense in depth: the setting check and the reader parse the value
+		// too. This check stays so that a reader that answers a value out of
+		// the bounds never sets the limit; it does not rely on them.
+		fail = fmt.Errorf("%w: the value is outside %s to %s",
+			ErrBreakGlassLimitUnread, MinBreakGlassMaxLength, MaxBreakGlassMaxLength)
+	default:
+		return d, nil
 	}
 
-	return d
+	// SetBreakGlassLimit refuses a reader without a recorder. This check
+	// stays so that a Sessions value built another way still fails closed.
+	if s.breakGlassFailed != nil {
+		s.breakGlassFailed(ctx, fail)
+	}
+
+	return 0, fail
 }
 
 // limitsFor returns the limits that apply to a session of the owner o. A
 // break-glass account has a maximum length of at most the break-glass limit,
-// and an idle limit within it.
-func (s *Sessions) limitsFor(ctx context.Context, o *Owner, l Limits) Limits {
+// and an idle limit within it. It returns an error that wraps
+// ErrBreakGlassLimitUnread when the limit of a break-glass account cannot be
+// read.
+func (s *Sessions) limitsFor(ctx context.Context, o *Owner, l Limits) (Limits, error) {
 	if !o.BreakGlass {
-		return l
+		return l, nil
 	}
 
-	l.MaxLength = min(l.MaxLength, s.BreakGlassMaxLength(ctx))
+	limit, err := s.BreakGlassMaxLength(ctx)
+	if err != nil {
+		return Limits{}, err
+	}
+
+	l.MaxLength = min(l.MaxLength, limit)
 	l.Idle = min(l.Idle, l.MaxLength)
 
-	return l
+	return l, nil
 }

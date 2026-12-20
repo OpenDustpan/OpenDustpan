@@ -197,6 +197,7 @@ func newCheckerStarter(t *testing.T, b checkerBackend, now func() time.Time) che
 
 	// The job service reads the namespace service and the gate service only.
 	svc := services{
+		forgeSvc:     nil,
 		jobReads:     nil,
 		namespaces:   namespaces,
 		stacks:       nil,

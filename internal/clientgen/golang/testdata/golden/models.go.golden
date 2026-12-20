@@ -137,6 +137,7 @@ const (
 	ErrorCodeBackupRegistryFilesTooLarge           ErrorCode = "backup.registry-files-too-large"
 	ErrorCodeBackupStillRunning                    ErrorCode = "backup.still-running"
 	ErrorCodeBackupTooManyUnverified               ErrorCode = "backup.too-many-unverified"
+	ErrorCodeBreakGlassLimitUnavailable            ErrorCode = "break-glass.limit-unavailable"
 	ErrorCodeBreakGlassNotFound                    ErrorCode = "break-glass.not-found"
 	ErrorCodeBreakGlassSelfReview                  ErrorCode = "break-glass.self-review"
 	ErrorCodeChangeorderAgentDenied                ErrorCode = "changeorder.agent-denied"

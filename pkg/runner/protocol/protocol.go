@@ -500,6 +500,26 @@ type CredentialsResponse struct {
 	// Files are the credential files of the profile, by their name in the
 	// profile. Each value is masked in the log.
 	Files []CredentialFile `json:"files,omitempty"`
+	// Git is the git credential of the step, or nil. The server sets it only
+	// for a pool with the git credential mode forge.
+	Git *GitCredential `json:"git,omitempty"`
+}
+
+// GitCredential is the git credential of one step. The server gives it only
+// in the git credential mode forge. Token reads only the repository of the
+// code location of the job, and it expires at ExpiresAt, at most one hour
+// after the server made it. The launcher gives Username and Token to git
+// only for Host, and only over HTTPS.
+type GitCredential struct {
+	// Host is the host of the git address of the repository, with its port
+	// when the address has one.
+	Host string `json:"host"`
+	// Username is the user name that the Git host expects with Token.
+	Username string `json:"username"`
+	// Token is the secret. The launcher masks it in the log.
+	Token string `json:"token"`
+	// ExpiresAt is the time after which the Git host refuses Token.
+	ExpiresAt time.Time `json:"expiresAt"`
 }
 
 // CredentialFile is one credential file of a profile. PathVariable is the
