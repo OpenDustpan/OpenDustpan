@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ctxread"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -163,11 +164,11 @@ func (s *Service) readStateDoc(ctx context.Context, sv StateVersion) (map[string
 	if closeErr != nil {
 		return nil, fmt.Errorf("close state %s: %w", sv.ID, closeErr)
 	}
-	return decodeStateObject(data)
+	return decodeStateObject(ctx, data)
 }
 
-func decodeStateObject(data []byte) (map[string]any, error) {
-	doc, err := decodeBoundedState(data)
+func decodeStateObject(ctx context.Context, data []byte) (map[string]any, error) {
+	doc, err := decodeBoundedState(ctx, data)
 	if err != nil {
 		return nil, err
 	}
@@ -950,7 +951,9 @@ func (s *Service) resolveMergeClaim(
 // readMergeUpload reads at most the state size limit of the request bytes,
 // checks them against the declared MD5, and decodes the state object. A body
 // over the limit is ErrTooLarge, as in Upload.
-func (s *Service) readMergeUpload(sv StateVersion, content io.Reader) ([]byte, map[string]any, error) {
+func (s *Service) readMergeUpload(
+	ctx context.Context, sv StateVersion, content io.Reader,
+) ([]byte, map[string]any, error) {
 	data, readErr := io.ReadAll(io.LimitReader(content, s.maxState+1))
 	if readErr != nil {
 		return nil, nil, fmt.Errorf("read upload of %s: %w", sv.ID, readErr)
@@ -965,7 +968,12 @@ func (s *Service) readMergeUpload(sv StateVersion, content io.Reader) ([]byte, m
 	if uploadDigest.MD5 != sv.MD5 {
 		return nil, nil, fmt.Errorf("%w: upload of %s", ErrChecksumMismatch, sv.ID)
 	}
-	uploadDoc, decodeErr := decodeStateObject(data)
+	uploadDoc, decodeErr := decodeStateObject(ctx, data)
+	if ctxread.Ended(decodeErr) {
+		// The read stopped because its context ended. The upload is not a
+		// bad state.
+		return nil, nil, fmt.Errorf("read upload of %s: %w", sv.ID, decodeErr)
+	}
 	if decodeErr != nil {
 		return nil, nil, fmt.Errorf("%w: %w", errBadState, decodeErr)
 	}
@@ -1198,7 +1206,7 @@ func (s *Service) mergeClaimUpload(
 	if wsErr != nil {
 		return StateVersion{}, wsErr
 	}
-	data, uploadDoc, readErr := s.readMergeUpload(sv, content)
+	data, uploadDoc, readErr := s.readMergeUpload(ctx, sv, content)
 	if readErr != nil {
 		return StateVersion{}, readErr
 	}
