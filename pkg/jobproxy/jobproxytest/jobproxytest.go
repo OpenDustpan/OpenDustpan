@@ -141,7 +141,7 @@ func wantNotFound(t *testing.T, h Harness, scope rulestore.Scope) {
 
 // cases lists the rules of the RuleStore port. Each name states one rule.
 func cases() []suiteCase {
-	return []suiteCase{
+	return append([]suiteCase{
 		{"put then get returns the document, its digest and version 1", putThenGet},
 		{"a second put at the read version gives version 2", putTwice},
 		{"put with version 0 of a scope with a set returns conflict", putCreateConflict},
@@ -160,7 +160,7 @@ func cases() []suiteCase {
 		{"delete of a scope with no set returns not found", deleteMissing},
 		{"delete with a stale version or fence changes nothing", deleteStale},
 		{"a change of the returned document does not change the stored one", storedIsACopy},
-	}
+	}, joinCases()...)
 }
 
 func putThenGet(t *testing.T, h Harness) {

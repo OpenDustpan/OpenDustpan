@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sync"
@@ -94,11 +95,24 @@ type ClaimStore interface {
 	// ListClaims returns the claims of the workspace ws in accept order,
 	// oldest first. A workspace with no claims gives an empty list.
 	ListClaims(ctx context.Context, ws ID) ([]Claim, error)
+	// ListClaimJobs returns the IDs of the jobs that hold an accepted claim
+	// in a workspace of the namespace ns, in ascending order, each one time,
+	// only the IDs after the ID after, and at most limit of them. An empty
+	// after starts at the first ID. A limit below 1 lists none. A claim of
+	// the local wrapper has no job and is never listed.
+	ListClaimJobs(ctx context.Context, ns namespace.Name, after string, limit int) ([]string, error)
 	// EndClaimsByJob marks each accepted claim of the job ended at the time
 	// at, in the workspaces of the namespace of the fence, in one fenced
-	// transaction. It returns the count of claims it ended. An empty job ID
-	// ends nothing.
-	EndClaimsByJob(ctx context.Context, fence namespace.Fence, jobID string, at time.Time) (int, error)
+	// transaction, with one audit entry for each that names cause. It
+	// returns the count of claims it ended. An empty job ID ends nothing. It
+	// returns an error that matches ErrClaimInvalid, and ends nothing, for a
+	// cause that ValidClaimEndCause refuses. A SQL adapter ends nothing, and
+	// returns 0, while the current phase of the job holds a live durable
+	// claim at the clock of the store: it checks the job and the operation of
+	// its phase in the same transaction, so that a renewal or a takeover
+	// cannot commit between the check and the end (storetest.RunJobClaimEnd).
+	// MemoryClaimStore holds no jobs and does not check this.
+	EndClaimsByJob(ctx context.Context, fence namespace.Fence, jobID, cause string, at time.Time) (int, error)
 	// ExpireClaims marks each accepted claim of the namespace of the fence
 	// whose lease ended before now as ended at now, in one fenced transaction,
 	// with one audit entry for each. A claim with no lease (a claim of a job)
@@ -287,14 +301,56 @@ func (m *MemoryClaimStore) ListClaims(_ context.Context, ws ID) ([]Claim, error)
 	return cloneClaims(m.claims[ws]), nil
 }
 
+// ListClaimJobs implements ClaimStore.
+func (m *MemoryClaimStore) ListClaimJobs(
+	ctx context.Context, ns namespace.Name, after string, limit int,
+) ([]string, error) {
+	if limit < 1 {
+		return []string{}, nil
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	seen := map[string]bool{}
+
+	for ws, list := range m.claims {
+		w, err := m.workspaces.GetWorkspaceByID(ctx, ws)
+		if err != nil || w.Ref.Namespace != ns {
+			continue
+		}
+
+		for i := range list {
+			if list[i].State == ClaimAccepted && list[i].JobID != "" && list[i].JobID > after {
+				seen[list[i].JobID] = true
+			}
+		}
+	}
+
+	out := slices.Sorted(maps.Keys(seen))
+	if out == nil {
+		out = []string{}
+	}
+
+	if len(out) > limit {
+		out = out[:limit]
+	}
+
+	return out, nil
+}
+
 // EndClaimsByJob implements ClaimStore.
 func (m *MemoryClaimStore) EndClaimsByJob(
-	ctx context.Context, fence namespace.Fence, jobID string, at time.Time,
+	ctx context.Context, fence namespace.Fence, jobID, cause string, at time.Time,
 ) (int, error) {
+	if !ValidClaimEndCause(cause) {
+		return 0, fmt.Errorf("%w: unknown cause of the end of the claims of job %s", ErrClaimInvalid, jobID)
+	}
+
 	ended := at.UTC().Truncate(time.Millisecond)
 
 	return m.endWhere(ctx, fence, &endSpec{
-		at: ended, cause: ClaimEndedByJob, limit: math.MaxInt,
+		at: ended, cause: cause, limit: math.MaxInt,
 		match: func(c *Claim) bool { return jobID != "" && c.JobID == jobID && c.State == ClaimAccepted },
 	})
 }

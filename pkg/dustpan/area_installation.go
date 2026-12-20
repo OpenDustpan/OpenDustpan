@@ -112,8 +112,8 @@ func newServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 // Each disable of a break-glass account is then refused.
 func warnNoBreakGlassNotice(logger *slog.Logger, principals *principal.Service) {
 	if principals != nil && !principals.WritesBreakGlassNotice() && logger != nil {
-		logger.Warn("break-glass disable notice: the principal store cannot write the notice " +
-			"in the transaction of the disable, so each disable of a break-glass account is refused")
+		logger.Warn("break-glass notice: the principal store cannot write the notice " +
+			"in the transaction of the change, so each disable and each delete of a break-glass account is refused")
 	}
 }
 

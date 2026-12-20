@@ -68,8 +68,9 @@ func newRefusalHandler(
 	}
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
-		Principals: nil,
-		Namespaces: namespaces, Jobs: newFakeJobs(runningJob(t, testJob)), Units: nil, Artifacts: nil,
+		AddressGate: nil,
+		Principals:  nil,
+		Namespaces:  namespaces, Jobs: newFakeJobs(runningJob(t, testJob)), Units: nil, Artifacts: nil,
 		Starter: nil, Freezes: nil, Workers: nil, Pools: nil, Runners: nil,
 		Authenticator: tokenAuthenticator{}, Authorizer: authz,
 		Audit: records, OnAuditFailure: nil, DenialLimiter: limiter,
@@ -319,5 +320,78 @@ func TestAuthorizerErrorAnswersTheSameForAnyNamespace(t *testing.T) {
 		if rec.Code != http.StatusInternalServerError {
 			t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusInternalServerError, rec.Body.String())
 		}
+	}
+}
+
+// unitGrantOnly refuses the namespace read by policy, and allows every other
+// check, as for a principal with a grant on a collection or a unit only. It
+// does not check the client address.
+type unitGrantOnly struct{}
+
+func (unitGrantOnly) Authorize(
+	_ context.Context,
+	_ identity.Principal,
+	action identity.Action,
+	_ identity.Object,
+) error {
+	if action == identity.ActionNamespaceRead {
+		return identity.ErrDenied
+	}
+
+	return nil
+}
+
+func (unitGrantOnly) ListObjects(context.Context, identity.Principal, identity.Action) (identity.Scope, error) {
+	return identity.Scope{}, errNoListing
+}
+
+// refusedAddresses is a policy-free address gate that refuses every address.
+type refusedAddresses struct{}
+
+func (refusedAddresses) CheckAddress(context.Context, namespace.Name) error {
+	return errors.Join(identity.ErrDenied, ipallow.ErrAddressNotAllowed)
+}
+
+// TestAddressGateRefusesWithNoNamespaceRead proves that a principal without
+// read on the namespace, with a grant on a unit only, gets the same 403 from a
+// refused client address for a job that exists and for one that does not.
+// The address gate asks no policy, so the policy refusal of the namespace
+// read does not let the request reach the job store.
+func TestAddressGateRefusesWithNoNamespaceRead(t *testing.T) {
+	t.Parallel()
+
+	namespaces, err := namespace.NewService(
+		namespace.Config{Store: fakeNamespaces{}, Now: nil, Installation: "test-region"},
+	)
+	if err != nil {
+		t.Fatalf("namespace service: %v", err)
+	}
+
+	store := newFakeJobs(runningJob(t, testJob))
+
+	handler, err := jobsapi.NewHandler(jobsapi.Config{
+		Principals:  nil,
+		AddressGate: refusedAddresses{},
+		Namespaces:  namespaces, Jobs: store, Units: nil, Artifacts: nil,
+		Starter: nil, Freezes: nil, Workers: nil, Pools: nil, Runners: nil,
+		Authenticator: tokenAuthenticator{}, Authorizer: unitGrantOnly{},
+		Audit: newTestAudit(), OnAuditFailure: nil, DenialLimiter: nil,
+		Sessions: nil, Logger: slog.New(slog.DiscardHandler), Now: nil,
+		Logs: nil, Cursors: nil, Approvers: gate.ApproverPolicy{Production: false, IsDev: nil},
+		FreshPolicy: nil,
+	})
+	if err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+
+	for _, path := range []string{jobPath("acme", testJob), jobPath("acme", "job-unknownunknownunknow")} {
+		rec := serve(t, handler, request{method: http.MethodGet, path: path, token: testToken})
+		errcodetest.Check(t, rec.Code, rec.Body.Bytes(), errcodetest.Cause{
+			Name: "read " + path, Err: nil, Code: errcode.AccessIPNotAllowed, Message: "forbidden", Fixed: true,
+		})
+	}
+
+	if got := store.called(); len(got) != 0 {
+		t.Errorf("job store calls = %q, want none", got)
 	}
 }

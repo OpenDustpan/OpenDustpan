@@ -25,7 +25,9 @@ func serveFlagSet(t *testing.T, args ...string) *flag.FlagSet {
 	for _, s := range cli.ServeFlags() {
 		switch s.Kind {
 		case cli.KindBool:
-			s.Bool(fs, new(bool))
+			if err := s.Bool(fs, new(bool)); err != nil {
+				t.Fatalf("register %s: %v", s.Name(), err)
+			}
 		case cli.KindInt:
 			s.Int64(fs, new(int64))
 		case cli.KindString:

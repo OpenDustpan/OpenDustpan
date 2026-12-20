@@ -39,8 +39,10 @@ type claimGroupStore interface {
 }
 
 // SeedClaimGroups stores the groups, a mapping of each to the directory group
-// of its name at provider, and the close or the operator grant that the group
-// asks for. No route writes a mapping, so this is a direct store write. It
+// of its name at the LDAP provider provider, and the close or the operator
+// grant that the group asks for. The mapping has the source ldap, so a
+// sign-in adds a membership only when it applies the groups with that
+// source. No route writes a mapping, so this is a direct store write. It
 // returns the group IDs by name.
 func (e *Env) SeedClaimGroups(
 	ctx context.Context, tb testing.TB, provider string, groups []ClaimGroup,
@@ -92,7 +94,7 @@ func seedClaimGroup(
 	}
 
 	mapping := principal.GroupMapping{
-		CreatedAt: at, Source: principal.MembershipSourceClaim, SourceID: provider, ClaimValue: cg.Name, GroupID: id,
+		CreatedAt: at, Source: principal.MembershipSourceLDAP, SourceID: provider, ClaimValue: cg.Name, GroupID: id,
 		CreatedBy: Subject,
 	}
 

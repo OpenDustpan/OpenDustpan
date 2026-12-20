@@ -921,7 +921,7 @@ func (e signInEnv) staleSession(t *testing.T) *http.Cookie {
 
 	e.clock.Add(10 * time.Minute)
 	e.readSession(t, sess)
-	e.clock.Add(session.DefaultTokenFreshness - 10*time.Minute + time.Minute)
+	e.clock.Add(session.DefaultFreshAuth - 10*time.Minute + time.Minute)
 
 	if code, _ := e.readSession(t, sess); code != http.StatusOK {
 		t.Fatalf("stale session = %d, want an active session", code)
@@ -930,11 +930,11 @@ func (e signInEnv) staleSession(t *testing.T) *http.Cookie {
 	return sess
 }
 
-// TestSignInTokenFreshness proves that a console session creates a token
+// TestSignInFreshAuth proves that a console session creates a token
 // while its sign-in is fresh, and that each route that creates or rotates
 // a token answers 403 with the code and the path of a new sign-in once the
-// sign-in is older than the token freshness window.
-func TestSignInTokenFreshness(t *testing.T) {
+// sign-in is older than the fresh-authentication window.
+func TestSignInFreshAuth(t *testing.T) {
 	t.Parallel()
 
 	e := newSignInEnv(t, true)
@@ -1058,7 +1058,7 @@ func TestSignInFreshnessWindowZeroAsksEachTime(t *testing.T) {
 	fresh := e.signIn(t)
 
 	_, err := e.store.UpdateSessionPolicy(t.Context(), func(old session.Policy) (session.Policy, audit.Entry, error) {
-		old.TokenFreshness, old.TokenFreshnessDefault, old.UpdatedAt = 0, false, e.clock.Now()
+		old.FreshAuth, old.FreshAuthDefault, old.UpdatedAt = 0, false, e.clock.Now()
 
 		return old, policyChangeEntry(e.clock.Now()), nil
 	})
@@ -1492,7 +1492,7 @@ func (e signInEnv) freshSignIn(t *testing.T) *http.Cookie {
 }
 
 // TestSignInSessionPolicyChangeNeedsAFreshSignIn proves that a console
-// session whose sign-in is older than the token freshness window cannot
+// session whose sign-in is older than the fresh-authentication window cannot
 // change the session policy: it answers 403 with the code and the path of a
 // new sign-in, and the policy stays. A fresh session changes it.
 func TestSignInSessionPolicyChangeNeedsAFreshSignIn(t *testing.T) {
@@ -1501,7 +1501,7 @@ func TestSignInSessionPolicyChangeNeedsAFreshSignIn(t *testing.T) {
 	e := newSignInEnv(t, true)
 	stale := e.staleSession(t)
 
-	rec := e.sendWithSession(t, http.MethodPatch, stale, "/api/server/session-policy", `{"tokenFreshnessSeconds":0}`)
+	rec := e.sendWithSession(t, http.MethodPatch, stale, "/api/server/session-policy", `{"freshAuthSeconds":0}`)
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "/api/server/sign-in/corp?fresh=1") {
 		t.Fatalf("policy change from a stale session = %d %s, want 403 with the path of a new sign-in",
 			rec.Code, rec.Body.String())
@@ -1512,20 +1512,20 @@ func TestSignInSessionPolicyChangeNeedsAFreshSignIn(t *testing.T) {
 		t.Fatalf("read the policy: %v", err)
 	}
 
-	if !policy.TokenFreshnessDefault {
-		t.Fatalf("token freshness after a refused change = %s (default %t), want the default",
-			policy.TokenFreshness, policy.TokenFreshnessDefault)
+	if !policy.FreshAuthDefault {
+		t.Fatalf("fresh-authentication window after a refused change = %s (default %t), want the default",
+			policy.FreshAuth, policy.FreshAuthDefault)
 	}
 
 	rec = e.sendWithSession(t, http.MethodPatch, e.freshSignIn(t), "/api/server/session-policy",
-		`{"tokenFreshnessSeconds":600}`)
+		`{"freshAuthSeconds":600}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("policy change from a fresh session = %d %s, want 200", rec.Code, rec.Body.String())
 	}
 }
 
 // TestSignInFreshnessWithNoPolicyService proves that a token change from a
-// console session uses the default token freshness window when the
+// console session uses the default fresh-authentication window when the
 // handler has no session policy service: it fails closed.
 func TestSignInFreshnessWithNoPolicyService(t *testing.T) {
 	t.Parallel()
@@ -1609,7 +1609,7 @@ func TestSignInPolicyEntriesNameTheSession(t *testing.T) {
 		target, body, key string
 	}{
 		{"/api/server/token-policy", `{"inactivitySeconds":0}`, "inactivitySeconds"},
-		{"/api/server/session-policy", `{"tokenFreshnessSeconds":600}`, "tokenFreshnessSeconds"},
+		{"/api/server/session-policy", `{"freshAuthSeconds":600}`, "freshAuthSeconds"},
 	} {
 		if rec := e.sendWithSession(t, http.MethodPatch, sess, tc.target, tc.body); rec.Code != http.StatusOK {
 			t.Fatalf("PATCH %s from a session = %d %s, want 200", tc.target, rec.Code, rec.Body.String())

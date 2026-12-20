@@ -1120,12 +1120,36 @@ func (h *Handler) deletePrincipal(
 		return failed(object), err
 	}
 
-	err = svc.DeletePrincipal(r.Context(), e, caller, r.PathValue("id"))
+	// The read only selects the method. If the flag changes after the read,
+	// the store refuses: a plain delete of a break-glass row returns
+	// ErrBreakGlassNeedsNotice, and a delete with notice of another row
+	// returns ErrNotBreakGlass.
+	run := svc.DeletePrincipal
+	if target.BreakGlass {
+		run = svc.DeleteBreakGlass
+	}
+
+	err = run(r.Context(), e, caller, r.PathValue("id"))
 	if err != nil {
+		if target.BreakGlass {
+			h.warnBreakGlassDelete(r.Context(), r.PathValue("id"), err)
+		}
+
 		return failed(object), err
 	}
 
 	return ok(http.StatusNoContent, nil, object), nil
+}
+
+// warnBreakGlassDelete writes the Warn line of a refused delete of the
+// break-glass account id, with the type of the cause.
+func (h *Handler) warnBreakGlassDelete(ctx context.Context, id string, err error) {
+	h.logger.WarnContext(
+		ctx,
+		"break-glass delete refused",
+		slog.String("account", id),
+		slog.String("cause", causeType(err)),
+	)
 }
 
 // enablePrincipal serves POST /api/server/principals/{id}/enable: it
@@ -1644,7 +1668,11 @@ func disableFailureCode(err error) string {
 
 func classifyDisable(err error) (failure, bool) {
 	if code := disableFailureCode(err); code != "" {
-		return failCoded(http.StatusInternalServerError, "The server could not disable the principal.", code), true
+		return failCoded(
+			http.StatusInternalServerError,
+			"The server could not change the break-glass account.",
+			code,
+		), true
 	}
 	return fail(0, ""), false
 }

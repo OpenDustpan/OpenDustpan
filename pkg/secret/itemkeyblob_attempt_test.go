@@ -252,7 +252,143 @@ func TestItemKeyBlobsGetRefusesBlobInfoOfAnotherKey(t *testing.T) {
 	}
 
 	if n := len(rec.mismatchCalls()) + len(rec.refusals()); n != 0 {
-		t.Errorf("refused reads wrote %d records, want 0", n)
+		t.Errorf("refused reads wrote %d mismatch or scope records, want 0", n)
+	}
+
+	// Each refusal writes one record of an invalid record, in the namespace
+	// of the call. The test fails when the record of this layer is removed.
+	invalid := rec.invalidCalls()
+	if len(invalid) != len(cases) {
+		t.Fatalf("refused reads wrote %d invalid-record records, want %d", len(invalid), len(cases))
+	}
+
+	for _, r := range invalid {
+		if r.ns != nsA || r.op != "get" {
+			t.Errorf("invalid-record record = %+v, want get in %s", r, nsA)
+		}
+	}
+}
+
+// TestItemKeyBlobsKeyOfRecordRefusesARecordWithNoValidBlob sends KeyOfRecord
+// the blob info of stored records that name no valid blob, as if the store
+// adapter had not checked the row. Each case fails closed with
+// ErrInvalidItemRef and writes one record of an invalid record. The test fails
+// when the record of this layer is removed.
+func TestItemKeyBlobsKeyOfRecordRefusesARecordWithNoValidBlob(t *testing.T) {
+	t.Parallel()
+
+	id := secret.NewItemKeyID()
+	cases := map[string]secret.ItemKeyBlobInfo{
+		"no blob key at all": {Version: 0, Attempt: "", Size: 0, MD5: [16]byte{}},
+		"no attempt part":    {Version: 1, Attempt: "", Size: 10, MD5: [16]byte{1}},
+		"a version of zero":  {Version: 0, Attempt: testAttempt, Size: 10, MD5: [16]byte{1}},
+		"a version over the limit": {
+			Version: secret.MaxItemKeyVersion + 1,
+			Attempt: testAttempt,
+			Size:    10,
+			MD5:     [16]byte{1},
+		},
+		"an attempt part with a slash":  {Version: 1, Attempt: "../../other/x", Size: 10, MD5: [16]byte{1}},
+		"an attempt part with a break":  {Version: 1, Attempt: "aaaaaaaaaa\naaaaaaaaa", Size: 10, MD5: [16]byte{1}},
+		"an attempt part in upper case": {Version: 1, Attempt: "AAAAAAAAAAAAAAAAAAAA", Size: 10, MD5: [16]byte{1}},
+	}
+
+	for name, info := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			b, store, rec := newItemKeyBlobs(t)
+
+			key, err := b.KeyOfRecord(t.Context(), nsA, id, info)
+			if !errors.Is(err, secret.ErrInvalidItemRef) || key != "" {
+				t.Fatalf("key of record = %q, %v, want ErrInvalidItemRef", key, err)
+			}
+
+			if n := store.callCount(); n != 0 {
+				t.Errorf("the refusal reached the store %d times, want 0", n)
+			}
+
+			if got := rec.invalidCalls(); len(got) != 1 || got[0].ns != nsA || got[0].op != "get" {
+				t.Errorf("invalid-record records = %+v, want one get in %s", got, nsA)
+			}
+		})
+	}
+}
+
+// TestItemKeyBlobsKeyOfRecordAcceptsAValidRecord checks that a record that
+// names a valid blob gives its key and writes no record.
+func TestItemKeyBlobsKeyOfRecordAcceptsAValidRecord(t *testing.T) {
+	t.Parallel()
+
+	b, _, rec := newItemKeyBlobs(t)
+	id := secret.NewItemKeyID()
+	key := mustKey(t, b, nsA, id, 3)
+	info := infoOf(t, key, []byte("wrapped"))
+
+	got, err := b.KeyOfRecord(t.Context(), nsA, id, info)
+	if err != nil || got != key {
+		t.Fatalf("key of record = %q, %v, want %q", got, err, key)
+	}
+
+	if n := len(rec.invalidCalls()); n != 0 {
+		t.Errorf("a valid record wrote %d invalid-record records, want 0", n)
+	}
+}
+
+// TestItemKeyBlobsKeyOfRecordFailsClosedWhenTheRecorderFails checks that a
+// failed record of the refusal still refuses the read, and that the error
+// names both.
+func TestItemKeyBlobsKeyOfRecordFailsClosedWhenTheRecorderFails(t *testing.T) {
+	t.Parallel()
+
+	rec := newFakeRecorder(errAuditDown)
+
+	b, err := secret.NewItemKeyBlobs(newMemBlobs(), rec, rec)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+
+	info := secret.ItemKeyBlobInfo{Version: 1, Attempt: "", Size: 10, MD5: [16]byte{1}}
+
+	key, err := b.KeyOfRecord(t.Context(), nsA, secret.NewItemKeyID(), info)
+	if !errors.Is(err, secret.ErrInvalidItemRef) || !errors.Is(err, errAuditDown) || key != "" {
+		t.Fatalf("key of record = %q, %v, want ErrInvalidItemRef and the record failure", key, err)
+	}
+}
+
+// TestItemKeyBlobsInvalidRecordAuditEndToEnd checks that the refusal of a
+// record with no blob key reaches the audit store through the recorder of the
+// package, and that the entry holds no part of the record.
+func TestItemKeyBlobsInvalidRecordAuditEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	entries := &fakeServerStore{err: nil, entries: nil}
+
+	rec, err := scopeaudit.New(entries, secret.ItemKeyFamily(), nil)
+	if err != nil {
+		t.Fatalf("recorder: %v", err)
+	}
+
+	b, err := secret.NewItemKeyBlobs(newMemBlobs(), rec, rec)
+	if err != nil {
+		t.Fatalf("blobs: %v", err)
+	}
+
+	id := secret.NewItemKeyID()
+	info := secret.ItemKeyBlobInfo{Version: 1, Attempt: "", Size: 10, MD5: [16]byte{1}}
+
+	if _, keyErr := b.KeyOfRecord(t.Context(), nsA, id, info); !errors.Is(keyErr, secret.ErrInvalidItemRef) {
+		t.Fatalf("key of record err = %v, want ErrInvalidItemRef", keyErr)
+	}
+
+	if len(entries.entries) != 1 {
+		t.Fatalf("entries = %+v, want 1", entries.entries)
+	}
+
+	e := entries.entries[0]
+	if e.Action != scopeaudit.ActionInvalidRecord || e.Kind != audit.KindSecurity ||
+		e.Outcome != audit.OutcomeDenied || e.Object != string(nsA) || strings.Contains(e.Reason, string(id)) {
+		t.Errorf("entry = %+v", e)
 	}
 }
 

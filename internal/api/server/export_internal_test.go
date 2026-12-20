@@ -419,3 +419,7 @@ func LimitStepForTest(d time.Duration, v sessionauth.StepVerdict) sessionauth.St
 func SetProviderAdminForTest(h *Handler, admin *session.ProviderAdmin) {
 	h.signIn.admin = admin
 }
+
+// RefusalReasonForTest calls refusalReason, the reason of the failure entry
+// of a refused change.
+func RefusalReasonForTest(err error) string { return refusalReason(err) }
