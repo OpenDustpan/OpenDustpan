@@ -175,6 +175,10 @@ spec:
           env:
             - name: DUSTPAN_LISTEN
               value: ":8080"
+            - name: DUSTPAN_INSTANCE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
             - name: DUSTPAN_DATABASE
               valueFrom:
                 secretKeyRef:

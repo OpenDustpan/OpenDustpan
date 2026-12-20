@@ -258,6 +258,12 @@ func (s *ItemKeySealer) openItemKey(ctx context.Context, ref ItemRef) ([]byte, I
 
 	rec, err := s.index.GetItemKey(ctx, ref)
 	if err != nil {
+		if errors.Is(err, ErrInvalidItemRef) {
+			// checkRef accepted ref, so the index refused the stored record:
+			// for example a record that names no blob key.
+			err = s.refuseInvalidRecord(ctx, ref, err)
+		}
+
 		return nil, "", fmt.Errorf("item key of %s: %w", ref, err)
 	}
 
@@ -295,7 +301,13 @@ func (s *ItemKeySealer) openItemKey(ctx context.Context, ref ItemRef) ([]byte, I
 	// The record names the blob version and the attempt part. A blob of
 	// another version or another attempt, for example a stray or planted
 	// blob, is never read.
-	blobKey, err := s.blobs.Key(ns.ID, rec.ID, rec.Blob.Version, rec.Blob.Attempt)
+	//
+	// Defense in depth: the store adapter refuses a stored record with no
+	// valid blob, and Get compares the record with the key. This check stays
+	// so that an index that does not check its rows still cannot make the
+	// sealer read a blob that the record does not name, and the refusal has
+	// its audit entry.
+	blobKey, err := s.blobs.KeyOfRecord(ctx, ns.ID, rec.ID, rec.Blob)
 	if err != nil {
 		return nil, "", fmt.Errorf("item key blob of %s: %w", ref, err)
 	}
@@ -321,6 +333,19 @@ func (s *ItemKeySealer) openItemKey(ctx context.Context, ref ItemRef) ([]byte, I
 	}
 
 	return key, rec.ID, nil
+}
+
+// refuseInvalidRecord writes the refusal of a stored record of ref that the
+// index refused with err, in the namespace of ref, and returns err. When the
+// namespace cannot be read, the refusal cannot name it, so it returns err
+// joined with that failure.
+func (s *ItemKeySealer) refuseInvalidRecord(ctx context.Context, ref ItemRef, err error) error {
+	ns, nsErr := s.namespaces.GetNamespace(ctx, ref.Scope.Namespace)
+	if nsErr != nil {
+		return errors.Join(err, fmt.Errorf("record the refusal: %w", nsErr))
+	}
+
+	return s.blobs.RefuseInvalidRecord(ctx, ns.ID, err)
 }
 
 // createItemKey makes a new item key for ref and stores its blob and, through

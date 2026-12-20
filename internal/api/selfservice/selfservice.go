@@ -45,7 +45,11 @@ type Config struct {
 	Blueprints    *selfservicesvc.Blueprints
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
-	Audit         audit.Store
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate route.AddressChecker
+	Audit       audit.Store
 	// Namespaces gives the namespace of each refused request, so that its
 	// denial is written in that namespace.
 	Namespaces     refusal.Namespaces
@@ -59,6 +63,7 @@ type Config struct {
 
 // Handler serves the blueprint API.
 type Handler struct {
+	addresses  route.AddressChecker
 	blueprints *selfservicesvc.Blueprints
 	authn      identity.Authenticator
 	sessions   *sessionauth.Checker
@@ -105,6 +110,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		authn:      cfg.Authenticator,
 		sessions:   cfg.Sessions,
 		guard:      recorder.WithLimiter(cfg.DenialLimiter).WithSurface("selfservice"),
+		addresses:  cfg.AddressGate,
 		logger:     cfg.Logger,
 		now:        now,
 		mux:        route.NewMux(),
@@ -193,7 +199,7 @@ func (h *Handler) Routes() []Route {
 // enforce wraps one row in the shared route enforcement. The namespace read
 // comes first for every row, as in the other APIs.
 func (h *Handler) enforce(rw Route) http.HandlerFunc {
-	guard := route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard}
+	guard := route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard, Addresses: h.addresses}
 
 	return route.Enforce(guard, h.writeError, route.Steps[target]{
 		Scope:   rw.Scope,

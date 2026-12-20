@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -63,6 +64,11 @@ type profileInputs struct {
 
 	authenticator identity.Authenticator
 	authorizer    identity.Authorizer
+	// addressGate checks the client address against the IP allowlist of the
+	// namespace in the path, with no policy, or is nil with no allowlist store.
+	addressGate interface {
+		CheckAddress(ctx context.Context, ns namespace.Name) error
+	}
 	// sessions checks the console session cookie, or is nil with no
 	// console sign-in. policies is the session policy service, or nil.
 	sessions    *sessionauth.Checker
@@ -123,6 +129,7 @@ func newProfileHandler(in profileInputs) (http.Handler, error) {
 	}
 
 	handler, err := profileapi.NewHandler(profileapi.Config{
+		AddressGate:   in.addressGate,
 		Idempotency:   in.idempotency,
 		SessionPolicy: sessionPolicy,
 		Profiles:      profiles,

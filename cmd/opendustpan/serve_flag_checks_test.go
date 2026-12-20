@@ -20,7 +20,7 @@ func parseCheckFlags(t *testing.T, args ...string) *serveFlags {
 
 	var f serveFlags
 
-	fs := newTestFlagSet(&f)
+	fs := newTestFlagSet(t, &f)
 	if err := fs.Parse(args); err != nil {
 		t.Fatalf("parse flags: %v", err)
 	}
