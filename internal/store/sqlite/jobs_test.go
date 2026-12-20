@@ -712,7 +712,20 @@ func TestArtifactSweepConformance(t *testing.T) {
 
 		r := newRecorderHarness(t)
 
-		return jobtest.ArtifactSweepHarness{RecorderHarness: r.h, Names: r.names, Clock: r.store, Audit: r.store}
+		return jobtest.ArtifactSweepHarness{
+			RecorderHarness: r.h, Names: r.names, Clock: r.store, Audit: r.store,
+			DamageCursor: func(t *testing.T) {
+				t.Helper()
+
+				// The row holds a place that is not a job ID, past the check
+				// of the store.
+				const q = `INSERT INTO job_artifact_sweep_cursor (id, after_job_id, updated_at_ms) ` +
+					`VALUES (1, '../not-a-job', 0) ON CONFLICT (id) DO UPDATE SET after_job_id = '../not-a-job'`
+				if _, err := sqlite.DB(r.store).ExecContext(t.Context(), q); err != nil {
+					t.Fatalf("damage the place of the walk: %v", err)
+				}
+			},
+		}
 	})
 }
 

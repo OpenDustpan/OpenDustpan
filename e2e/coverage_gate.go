@@ -134,8 +134,8 @@ const installationPath = "/api/dustpan/v1"
 const gateObjectCoveringTest = "TestGateRoutes"
 
 // gateObjectAllowEntries returns the routes of the gates and the access limits
-// of a namespace, of a collection, of a unit and of the installation. The steps of
-// gateObjectCoveringTest drive each one through the real server on each store.
+// of a namespace, a collection, a unit and the installation, plus the namespace
+// starter pack list. Each covering test uses the real server.
 func gateObjectAllowEntries() []AllowEntry {
 	reason := "Operator and console route: no CLI manages gates or access limits. " +
 		"The harness step calls it through the real server and checks the answer."
@@ -151,7 +151,15 @@ func gateObjectAllowEntries() []AllowEntry {
 
 	const item = "/{id}"
 
-	out := make([]AllowEntry, 0, 2*4*len(bases))
+	out := make([]AllowEntry, 0, 2*4*len(bases)+1)
+
+	// TestGatePackCatalog checks the list with a personal token before and after grant removal.
+	out = append(out, AllowEntry{
+		Method:       http.MethodGet,
+		Path:         namespacePath + "/gate-packs",
+		CoveringTest: "TestGatePackCatalog",
+		Reason:       "Neither CLI lists starter gate packs. The test calls the route on each store.",
+	})
 
 	for _, base := range bases {
 		for _, kind := range []string{"/gates", "/access-limits"} {

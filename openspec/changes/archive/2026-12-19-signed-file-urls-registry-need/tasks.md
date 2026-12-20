@@ -1,0 +1,21 @@
+## 0. Confirm against the code first
+
+- [x] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+
+## 1. Tests and build
+
+- [x] 1.1 Add the tests of the signer in internal/api/tfe: the NEW top-level test `TestCrossInstanceURLVerifies` (two rings over one key store, as two instances over one database), and the hostile cases of tamper, expiry, v=2, a repeated member, an overlong query, a missing prefix, another installation, a retired version and a key ID outside the form (`TestRegistryFileSignature`, `TestModuleFileSignature`, `TestRegistrySignedURLKeyRefusals`, `TestRegistrySignedURLClockSkew`, `TestSignedPayloadSeparatesKindsAndFields`). Check: `go test ./internal/api/tfe -run 'TestCrossInstanceURLVerifies|Signed|Signature' -count=1` passes.
+- [x] 1.2 Rewritten for the owner decision of 2026-12-18 (signed URLs use the session key ring with a purpose key; ADR 420, NEW ADR 426): add the purpose `sessionkeysvc.PurposeRegistryFileURL` (`opendustpan registry-file-url v1`) and its conformance cases, pass the session key ring to the registry protocol in pkg/dustpan/registry.go (func newRegistryProtocol), and remove the random key and `dustpan.WithRegistryURLKey`. A registry with no ring does not start: the NEW test `TestRegistryProtocol_NeedsSessionKeys` in pkg/dustpan. Check: `go test ./pkg/dustpan -run TestRegistryProtocol_NeedsSessionKeys -count=1` passes.
+- [x] 1.3 Build the sign and verify steps in NEW file internal/api/tfe/registry_signedurl.go: a netstring MAC input of the format, the kind, the expiry and the address, the v=1 check, a 2048 byte query cap, 300 seconds plus 60 seconds of skew, and the 403 `registry.signature-invalid` refusal with a denied audit entry through the denial limiter. Use them for the provider download document, the mirror version document, the module download and both file routes. Check: `go test ./internal/api/tfe -count=1` passes.
+- [x] 1.4 SECURITY. The sign step runs only inside the routes that check `registry:read` (the download document, the mirror version document and the module download); the verify step asks the ring for a version that is not retired. Rewritten from the earlier `TestSignFileURLWithoutReadGrantRefused`: there is no separate sign API, and the existing route tests refuse each route without the grant before any URL is made. Check: `go test ./internal/api/tfe -run 'TestRegistry' -count=1` passes.
+
+## 2. Side effects (computed from main)
+
+- [x] 2.1 Regenerate the generated files that the change touches with their generators: `go run ./cmd/sdksurface -write` (the removed option), `make adr-index` and `make adr-decisions` (ADR 426). The API description of the tool-neutral API does not change: `go test ./pkg/dustpan -run TestAPIDescriptionGolden` passes. Check: the named files change in the same pull request.
+
+## 3. Definition of done
+
+- [x] 3.1 The registry protocol routes sign with the ring of the store and verify on any instance. A ring that cannot give a key answers 503 with Retry-After 5 (`TestRegistrySignedURLRingStale`). Check: `go test ./internal/api/tfe -run 'TestCrossInstanceURLVerifies|TestRegistrySignedURLRingStale' -count=1` passes.
+- [x] 3.2 Add an e2e step in the NEW file e2e/signed_file_urls_registry_need_test.go that signs a provider file URL on one server binary and fetches the file from a second binary on the same PostgreSQL database, and gets 403 registry.signature-invalid and a denied audit entry for a changed URL and for v=2. The nightly HA run (E2E_INSTANCES=3) runs each tofu init of the registry steps through the round-robin proxy. Check: `E2E_SERVER=binary go test -tags e2e -run TestRegistrySignedURLOnAnotherProcess ./e2e/` passes.
+- [x] 3.3 Update the several-instances guide, the private registry guide (validity, refusals, the removed one-instance note), the session keys guide and the security model. The pages add no command. Check: `make docs-lint` passes on each edited guide.
+- [x] 3.4 Run the usability check and the fast checks. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).

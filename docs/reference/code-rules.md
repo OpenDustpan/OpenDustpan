@@ -187,7 +187,8 @@ suffix" for each reason that gets this text.
   covers the create and the revoke of a grant, the create and the update of
   a role, the delete, the enable and the disable of a principal, the changes
   of a group and of its members, a group change that would lift an access
-  limit, a gate or an approval rule that names the group, the grants on a
+  limit, a gate, an approval rule or an approval default that names the
+  group, the grants on a
   service principal, and the delegation and token actions. The server
   answers 403.
   The code depends on the path:

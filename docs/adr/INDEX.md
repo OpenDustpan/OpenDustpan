@@ -385,9 +385,10 @@ that the named part applies, and the later ADR adds to it.
 | [417](0417-sources-of-execution-settings.md) | Sources of execution settings | accepted | extends ADR 411 decision 4 | - | this ADR |
 | [418](0418-preview-execution-settings.md) | Execution settings for a preview | accepted | extends ADR 353 decision 4; extends ADR 411 decision 2; extends ADR 413 decision 2 | - | this ADR |
 | [419](0419-registry-version-transitions.md) | Registry version transitions and grants | accepted | extends ADR 345 decision 1 | ADR 422 changes decision 1 | this ADR, with ADR 422 |
-| [420](0420-purpose-keys-derived-from-a-key-version.md) | Purpose keys: a key for one purpose can come from a key version | accepted | extends ADR 151 decision 1; changes ADR 217 decision 1; changes ADR 297 decision 10 | - | this ADR |
+| [420](0420-purpose-keys-derived-from-a-key-version.md) | Purpose keys: a key for one purpose can come from a key version | accepted | extends ADR 151 decision 1; changes ADR 217 decision 1; changes ADR 297 decision 10 | ADR 426 extends decision 4 | this ADR, with ADR 426 |
 | [421](0421-the-codex-commit-email-marks-an-ai-authored-pull-request.md) | The Codex commit email marks an AI-authored pull request | accepted | extends ADR 375 decision 1 | - | this ADR |
 | [422](0422-opentofu-providers-and-modules-have-no-yank.md) | OpenTofu providers and modules have no yank | accepted | changes ADR 419 decision 1 | - | this ADR |
 | [423](0423-maintenance-pull-requests-give-evidence.md) | Maintenance pull requests give evidence | accepted | changes ADR 375 decision 1 | - | this ADR |
 | [424](0424-a-notification-filter-stores-stable-ids-and-a-tools-selector.md) | A notification filter stores stable IDs and a tools selector, and no name patterns | accepted | changes ADR 145 decision 14; extends ADR 362 decision 1; extends ADR 391 decision 2 | - | this ADR |
 | [425](0425-the-temporary-administrator-session-limit-is-a-setting.md) | The temporary administrator session limit is a setting | accepted | changes ADR 245 decision 10 | - | this ADR |
+| [426](0426-registry-file-urls-use-a-purpose-key-of-the-session-key-ring.md) | Registry file URLs use a purpose key of the session key ring | accepted | extends ADR 420 decision 4 | - | this ADR |

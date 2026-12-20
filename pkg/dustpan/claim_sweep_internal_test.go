@@ -135,6 +135,7 @@ func (w *sweepWorld) sweeper(list fakeSweepNamespaces, perRun int) *claimSweeper
 		maxPerRun:  perRun,
 		cursor:     atomic.Int64{},
 		every:      time.Second,
+		lapsed:     nil,
 	}
 }
 
@@ -224,7 +225,7 @@ func TestClaimSweeperRotatesTheFirstNamespace(t *testing.T) {
 
 	s := &claimSweeper{
 		claims: expirer, namespaces: fakeSweepNamespaces{list: list, err: nil}, logger: slog.New(slog.DiscardHandler),
-		maxPerRun: 2, every: time.Second, cursor: atomic.Int64{},
+		maxPerRun: 2, every: time.Second, cursor: atomic.Int64{}, lapsed: nil,
 	}
 
 	for range 3 {
@@ -250,7 +251,7 @@ func TestClaimSweeperWithNoNamespace(t *testing.T) {
 	expirer := &pendingExpirer{pending: map[namespace.Name]int{}, asked: nil}
 	s := &claimSweeper{
 		claims: expirer, namespaces: fakeSweepNamespaces{list: nil, err: nil}, logger: slog.New(slog.DiscardHandler),
-		maxPerRun: 2, every: time.Second, cursor: atomic.Int64{},
+		maxPerRun: 2, every: time.Second, cursor: atomic.Int64{}, lapsed: nil,
 	}
 
 	s.sweepOnce(t.Context())
