@@ -268,7 +268,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 }
 
 // Locate finds the profile that a write or a delete acts on. It checks action
-// on the namespace, which is the action of the route, and not profile:read:
+// on the profile, which is the action of the route, and not profile:read:
 // a caller that may only write can still save. The action must be
 // profile:write or profile:manage.
 func (s *Service) Locate(ctx context.Context, a *Actor, t Target, action identity.Action) (Profile, error) {
@@ -276,30 +276,12 @@ func (s *Service) Locate(ctx context.Context, a *Actor, t Target, action identit
 		return Profile{}, fmt.Errorf("%w: locate needs profile:write or profile:manage", ErrInvalid)
 	}
 
-	if err := s.require(ctx, a, t.Namespace, action); err != nil {
-		return Profile{}, err
-	}
-
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
-	if err != nil {
-		return Profile{}, fmt.Errorf("get profile %s: %w", t.Ref, err)
-	}
-
-	return p, nil
+	return s.findAuthorized(ctx, a, t, action)
 }
 
 // Get reads the metadata of one profile.
 func (s *Service) Get(ctx context.Context, a *Actor, t Target) (Profile, error) {
-	if err := s.require(ctx, a, t.Namespace, identity.ActionProfileRead); err != nil {
-		return Profile{}, err
-	}
-
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
-	if err != nil {
-		return Profile{}, fmt.Errorf("get profile %s: %w", t.Ref, err)
-	}
-
-	return p, nil
+	return s.findAuthorized(ctx, a, t, identity.ActionProfileRead)
 }
 
 // List reads one page of profiles of the namespace in q.
@@ -333,19 +315,15 @@ func (s *Service) Revisions(ctx context.Context, a *Actor, t Target, page Revisi
 
 // Read reads one revision of a profile.
 func (s *Service) Read(ctx context.Context, a *Actor, t Target, o ReadOptions) (View, error) {
-	if err := s.require(ctx, a, t.Namespace, identity.ActionProfileRead); err != nil {
+	p, err := s.findAuthorized(ctx, a, t, identity.ActionProfileRead)
+	if err != nil {
 		return View{}, err
 	}
 
 	if o.Reveal {
-		if err := s.authorizeReveal(ctx, a, t, o); err != nil {
-			return View{}, err
+		if revealErr := s.authorizeReveal(ctx, a, t, p.ID, o); revealErr != nil {
+			return View{}, revealErr
 		}
-	}
-
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
-	if err != nil {
-		return View{}, fmt.Errorf("get profile %s: %w", t.Ref, err)
 	}
 
 	r, err := s.store.Revision(ctx, t.Namespace, p.ID, At{Number: o.Revision})
@@ -393,17 +371,13 @@ func (s *Service) Save(ctx context.Context, a *Actor, t Target, in Change) (Prof
 
 // Delete removes a profile.
 func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) error {
-	if err := s.require(ctx, a, t.Namespace, identity.ActionProfileManage); err != nil {
+	p, err := s.findAuthorized(ctx, a, t, identity.ActionProfileManage)
+	if err != nil {
 		return err
 	}
 
-	if err := audit.ValidateReason(in.Reason); err != nil {
+	if err = audit.ValidateReason(in.Reason); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
-	if err != nil {
-		return fmt.Errorf("get profile %s: %w", t.Ref, err)
 	}
 
 	fence, err := s.fence(ctx, t.Namespace)
@@ -532,7 +506,7 @@ func (s *Service) seal(ctx context.Context, a *Actor, job sealJob) ([]byte, erro
 	}
 
 	if changes := RoutingChanges(job.before, after); len(changes) > 0 {
-		if authErr := s.require(ctx, a, job.ns, identity.ActionProfileOpen); authErr != nil {
+		if authErr := s.requireProfile(ctx, a, job.ns, job.id, identity.ActionProfileOpen); authErr != nil {
 			if errors.Is(authErr, identity.ErrDenied) {
 				return nil, &RoutingError{Changes: changes}
 			}
@@ -579,8 +553,8 @@ func (s *Service) checkSealed(ctx context.Context, sc secret.Scope, doc *Documen
 // authorizeReveal checks that the caller may reveal: it needs profile:open,
 // and then a fresh authentication. A refusal of profile:open writes the denied
 // entry, and a refusal of the fresh authentication writes the failure entry.
-func (s *Service) authorizeReveal(ctx context.Context, a *Actor, t Target, o ReadOptions) error {
-	if err := s.require(ctx, a, t.Namespace, identity.ActionProfileOpen); err != nil {
+func (s *Service) authorizeReveal(ctx context.Context, a *Actor, t Target, id ID, o ReadOptions) error {
+	if err := s.requireProfile(ctx, a, t.Namespace, id, identity.ActionProfileOpen); err != nil {
 		if errors.Is(err, identity.ErrDenied) {
 			err = errors.Join(err, s.recordDenied(ctx, a, t))
 		}
@@ -716,7 +690,8 @@ func (s *Service) prepare(
 	number int,
 	reason string,
 ) (Profile, base, error) {
-	if err := s.require(ctx, a, t.Namespace, identity.ActionProfileWrite); err != nil {
+	p, err := s.findAuthorized(ctx, a, t, identity.ActionProfileWrite)
+	if err != nil {
 		return Profile{}, base{}, err
 	}
 
@@ -724,13 +699,8 @@ func (s *Service) prepare(
 		return Profile{}, base{}, fmt.Errorf("%w: name the revision that you read: send If-Match", ErrInvalid)
 	}
 
-	if err := audit.ValidateReason(reason); err != nil {
+	if err = audit.ValidateReason(reason); err != nil {
 		return Profile{}, base{}, fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
-	if err != nil {
-		return Profile{}, base{}, fmt.Errorf("get profile %s: %w", t.Ref, err)
 	}
 
 	if p.Latest != number {

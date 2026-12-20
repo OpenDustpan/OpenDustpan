@@ -174,6 +174,7 @@ func profileScenario(t *testing.T, env *e2e.Env, tool string) {
 	one := profilesBase + "/" + tag.id
 
 	profileReads(t, env, one, tool)
+	profileGrantOnOne(t, env, tool, tag.id)
 	profileOpenFlow(t, env, one, tool)
 	profileWrites(t, env, one, &tag)
 	profileKeyedCreate(t, env, tool)
@@ -229,6 +230,66 @@ func profileJSON(t *testing.T, body map[string]string) string {
 	}
 
 	return string(out)
+}
+
+// profileGrantOnOne gives a service principal the role viewer on the one
+// profile id, keyed by its ID, and proves that its token reads that profile,
+// by the ID and by the name, and gets 403 on another profile of the namespace
+// and on the list.
+func profileGrantOnOne(t *testing.T, env *e2e.Env, tool, id string) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	other, err := json.Marshal(map[string]string{"name": "e2e-" + tool + "-other", "document": "schemaVersion: 1\n"})
+	if err != nil {
+		t.Fatalf("encode profile body: %v", err)
+	}
+
+	profileStep(t, env, profileRequest("create another profile ("+tool+")",
+		http.MethodPost, profilesBase, http.StatusCreated).withBody(string(other)))
+
+	var reader e2ePrincipal
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/principals", `{"subject":"profile-reader-` + tool + `","kind":"service"}`,
+		http.StatusCreated,
+	}, &reader)
+
+	var token e2eToken
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/service-tokens", `{"principalID":"` + reader.ID + `","name":"ci"}`,
+		http.StatusCreated,
+	}, &token)
+
+	grants := "/api/server/namespaces/" + e2e.Namespace + "/profiles/" + id + "/grants"
+	body := `{"subject":"principal:` + reader.ID + `","role":"viewer"}`
+
+	var g e2eGrant
+	principalCall(ctx, t, env, principalStep{http.MethodPost, grants, body, http.StatusCreated}, &g)
+
+	if want := "profile/" + e2e.Namespace + "/" + id; g.Object != want {
+		t.Fatalf("grant object = %q, want %q", g.Object, want)
+	}
+
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/namespaces/" + e2e.Namespace + "/profiles/e2e-" + tool + "/grants", body,
+		http.StatusBadRequest,
+	}, nil)
+
+	for _, step := range []struct {
+		name, path string
+		want       int
+	}{
+		{"the granted profile by its ID", profilesBase + "/" + id, http.StatusOK},
+		{"the granted profile by its name", profilesBase + "/e2e-" + tool, http.StatusOK},
+		{"another profile", profilesBase + "/e2e-" + tool + "-other", http.StatusForbidden},
+		{"the list", profilesBase, http.StatusForbidden},
+	} {
+		env.APIStep(ctx, t, token.Secret, e2e.APIStepSpec{
+			UserAgent: profileAgent, Name: "a grant on one profile reads " + step.name + " (" + tool + ")",
+			Method: http.MethodGet, Path: step.path, Body: "", Want: step.want, Check: nil, Scheme: "token",
+		})
+	}
 }
 
 // profileReads reads the profile in each way, and checks that no read holds

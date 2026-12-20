@@ -23,7 +23,10 @@ func TestNotificationConformance(t *testing.T) {
 		s := open(t)
 		st := s.Notifications()
 
-		return notifytest.Harness{Outbox: st, Subscriptions: st, Deliveries: st, Domain: sinkDomain{s: s}}
+		return notifytest.Harness{
+			Outbox: st, Subscriptions: st, Deliveries: st, Domain: sinkDomain{s: s},
+			Objects: nil, Units: nil,
+		}
 	})
 }
 
@@ -57,7 +60,10 @@ func TestWiredSinkStoreConformance(t *testing.T) {
 			t.Fatal("the wired sink store is not a notify.Subscriptions")
 		}
 
-		return notifytest.Harness{Outbox: st, Subscriptions: wired, Deliveries: st, Domain: sinkDomain{s: s}}
+		return notifytest.Harness{
+			Outbox: st, Subscriptions: wired, Deliveries: st, Domain: sinkDomain{s: s},
+			Objects: nil, Units: nil,
+		}
 	})
 }
 
@@ -148,6 +154,23 @@ func TestBreakGlassNamespaceNoticeEmptyID(t *testing.T) {
 	if err != nil || count != 0 {
 		t.Fatalf("disable notices = %d, %v; want 0", count, err)
 	}
+}
+
+// TestNotificationFilterObjectsConformance runs the suite of the reads of the
+// units and the collections that a notification filter names.
+func TestNotificationFilterObjectsConformance(t *testing.T) {
+	t.Parallel()
+
+	notifytest.RunFilterObjects(t, func(t *testing.T) notifytest.Harness {
+		t.Helper()
+
+		s := open(t)
+		st := s.Notifications()
+
+		return notifytest.Harness{
+			Outbox: st, Subscriptions: st, Deliveries: st, Domain: sinkDomain{s: s}, Objects: st, Units: s,
+		}
+	})
 }
 
 func TestBreakGlassDisableNamespace(t *testing.T) {
