@@ -11,23 +11,50 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
-// Errors of a disable with a transactional notice.
+// Errors of a disable or a delete with a transactional notice.
 var (
-	ErrNotBreakGlass               = errors.New("the principal is not a break-glass account")
-	ErrBreakGlassNeedsNotice       = errors.New("a break-glass account needs a disable notice")
-	ErrBreakGlassActorRefused      = errors.New("the actor of the break-glass disable is not known")
-	ErrBreakGlassNoticeFailed      = errors.New("the break-glass disable notice could not be stored")
-	ErrBreakGlassNoticeUnavailable = errors.New("the store cannot write the break-glass disable notice")
+	// ErrNotBreakGlass reports a notice write for a principal that is not a
+	// break-glass account.
+	ErrNotBreakGlass = errors.New("the principal is not a break-glass account")
+	// ErrBreakGlassNeedsNotice reports a plain disable or delete of a
+	// break-glass account. Only DisableBreakGlassWithNotice,
+	// DeleteBreakGlassWithNotice and DeleteNamespaceBreakGlassWithNotice
+	// disable or delete one.
+	ErrBreakGlassNeedsNotice = errors.New("a break-glass account is disabled or deleted only with its notice")
+	// ErrBreakGlassActorRefused reports an actor that the notice cannot name.
+	ErrBreakGlassActorRefused = errors.New("the actor of the break-glass change is not known")
+	// ErrBreakGlassNoticeFailed reports a notice that the store could not append.
+	ErrBreakGlassNoticeFailed = errors.New("the break-glass notice could not be stored")
+	// ErrBreakGlassNoticeUnavailable reports a store that cannot write the
+	// disable or the delete and its notice in one transaction.
+	ErrBreakGlassNoticeUnavailable = errors.New("the store cannot write the break-glass notice")
 )
 
-// BreakGlassNoticeStore commits the disable, audit and scope notices together.
-// A failed write or a duplicate key returns ErrBreakGlassNoticeFailed.
-// The transaction checks the actor, target and last enabled account again.
+// BreakGlassNoticeStore commits the disable or the delete of a break-glass
+// account, its audit entry and its scope notices together. A failed write or
+// a duplicate key returns ErrBreakGlassNoticeFailed. The transaction checks
+// the actor, the target and the last enabled account again.
 type BreakGlassNoticeStore interface {
 	DisableBreakGlassWithNotice(ctx context.Context, id string, e audit.Entry, n notify.Notification) error
+	// DeleteBreakGlassWithNotice deletes the break-glass account id of the
+	// installation, writes the audit entry e and appends the notice n, in one
+	// transaction. It returns the errors of DisableBreakGlassWithNotice. It
+	// returns maintenance.ErrInMaintenance in maintenance mode, and ErrInvalid
+	// for an account of a namespace. Each error changes nothing.
+	DeleteBreakGlassWithNotice(ctx context.Context, id string, e audit.Entry, n notify.Notification) error
+	// DeleteNamespaceBreakGlassWithNotice deletes the break-glass account id
+	// of the namespace of fence, writes the audit entry e and appends the
+	// notice n, in one transaction. It checks fence in that transaction. It
+	// returns the errors of DeleteBreakGlassWithNotice, ErrInvalid when fence
+	// does not name the namespace of the account, and namespace.ErrFenced on
+	// a stale fence. Each error changes nothing.
+	DeleteNamespaceBreakGlassWithNotice(
+		ctx context.Context, id string, fence namespace.Fence, e audit.Entry, n notify.Notification,
+	) error
 }
 
 // WritesBreakGlassNotice reports support for the atomic disable.
@@ -44,6 +71,7 @@ const (
 	NoticeAttrActorKind        = "actor.kind"
 	NoticeAttrActorID          = "actor.id"
 	NoticeAttrDisabledAt       = "disabled.at"
+	NoticeAttrDeletedAt        = "deleted.at"
 	NoticeAttrNamespaceID      = "namespace.id"
 	NoticeAttrWorkingRemaining = "working.remaining"
 	NoticeAttrRestoreID        = "restore.id"
@@ -55,6 +83,25 @@ const (
 // BreakGlassDisableNotice builds the server notice. The store supplies the
 // count and the namespace ID from the write transaction.
 func BreakGlassDisableNotice(id, kind, actor string, at time.Time) (notify.Notification, error) {
+	return breakGlassNotice(notify.BreakGlassDisabled, id, kind, actor, at)
+}
+
+// BreakGlassDeleteNotice builds the server notice of a delete. It has the
+// shape of BreakGlassDisableNotice, with the type break-glass.deleted and the
+// attribute deleted.at.
+func BreakGlassDeleteNotice(id, kind, actor string, at time.Time) (notify.Notification, error) {
+	return breakGlassNotice(notify.BreakGlassDeleted, id, kind, actor, at)
+}
+
+// breakGlassNotice builds the server notice of type t. The type is fixed by
+// the two callers: it selects the verb of the summary and the time attribute.
+func breakGlassNotice(t notify.Type, id, kind, actor string, at time.Time) (notify.Notification, error) {
+	verb, atKey := "disabled", NoticeAttrDisabledAt
+	if t == notify.BreakGlassDeleted {
+		verb, atKey = "deleted", NoticeAttrDeletedAt
+	} else if t != notify.BreakGlassDisabled {
+		return notify.Notification{}, ErrInvalid
+	}
 	if !ValidID(id) || at.IsZero() {
 		return notify.Notification{}, ErrInvalid
 	}
@@ -70,22 +117,22 @@ func BreakGlassDisableNotice(id, kind, actor string, at time.Time) (notify.Notif
 	}
 	return notify.Notification{
 		ID:       ident.NewID(notify.IDPrefix),
-		Type:     notify.BreakGlassDisabled,
+		Type:     t,
 		Scope:    notify.ServerScope(),
 		Object:   Ref(id),
 		ObjectID: id,
 		Subject:  "",
 		Agent:    "",
 		Severity: notify.SeverityWarning,
-		Summary:  fmt.Sprintf("Break-glass account %s was disabled by %s %s.", id, kind, actor),
+		Summary:  fmt.Sprintf("Break-glass account %s was %s by %s %s.", id, verb, kind, actor),
 		Attributes: map[string]string{
 			NoticeAttrPrincipalID: id, NoticeAttrActorKind: kind, NoticeAttrActorID: actor,
-			NoticeAttrDisabledAt: at.UTC().Format(time.RFC3339Nano),
+			atKey: at.UTC().Format(time.RFC3339Nano),
 		},
 		Recipients: []notify.Recipient{{Admins: true, Principal: "", Group: ""}},
 		DedupeKey: fmt.Sprintf(
 			"%s/%s/%d",
-			notify.BreakGlassDisabled,
+			t,
 			id,
 			at.UnixMilli(),
 		),

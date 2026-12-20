@@ -430,6 +430,7 @@ func newEnv(t *testing.T, actions []identity.Action) *testEnv {
 	}
 
 	handler, err := selfserviceapi.NewHandler(selfserviceapi.Config{
+		AddressGate:    nil,
 		Blueprints:     svc,
 		Authenticator:  authenticator{},
 		Authorizer:     authz,

@@ -108,6 +108,37 @@ func TestBreakGlassNoticeStoreRollback(t *testing.T) {
 	}
 }
 
+func TestBreakGlassDeleteNoticeStore(t *testing.T) {
+	t.Parallel()
+
+	principaltest.RunBreakGlassDeleteNoticeStore(t, func(t *testing.T) (principal.Store, notify.Outbox) {
+		t.Helper()
+		s := open(t)
+		out := s.Notifications()
+		return s, out
+	})
+}
+
+func TestBreakGlassDeleteNoticeStoreRollback(t *testing.T) {
+	t.Parallel()
+
+	for table, ddl := range map[string]string{
+		"notifications": failNoticeInsert,
+		"audit_entries": `CREATE TRIGGER fail_disable BEFORE INSERT ON audit_entries
+ BEGIN SELECT RAISE(ABORT, 'injected disable failure'); END`,
+	} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			s := open(t)
+			principaltest.RunBreakGlassDeleteNoticeRollback(t, s, s.Notifications(), func() {
+				if err := s.ExecForTest(t.Context(), ddl); err != nil {
+					t.Fatal("create the failure trigger")
+				}
+			}, table)
+		})
+	}
+}
+
 const failNoticeInsert = `CREATE TRIGGER fail_disable BEFORE INSERT ON notifications
  BEGIN SELECT RAISE(ABORT, 'injected disable failure'); END`
 

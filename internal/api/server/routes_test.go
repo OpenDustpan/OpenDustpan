@@ -894,6 +894,8 @@ var routeBodies = map[string]string{
 	"POST /api/server/principals/{principal}/tokens/{id}/rotate":              `{}`,
 	"POST /api/server/principals/{principal}/grants":                          routePrincipalGrantBody,
 	"POST /api/dustpan/v1/me/tokens/{id}/rotate":                              `{}`,
+	"PUT /api/dustpan/v1/me/tokens/{id}/ip-allowlist":                         `{"cidrs":["10.0.0.0/8"]}`,
+	"PUT /api/server/service-tokens/{id}/ip-allowlist":                        `{"cidrs":["10.0.0.0/8"]}`,
 	"PATCH /api/server/token-policy":                                          `{"inactivitySeconds":0}`,
 	"PATCH /api/server/session-policy":                                        `{"idleSeconds":900}`,
 	"PATCH /api/dustpan/v1/me/preferences":                                    `{"theme":"terminal"}`,
