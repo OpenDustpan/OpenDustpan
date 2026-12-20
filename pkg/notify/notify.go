@@ -131,6 +131,8 @@ const (
 	MembershipMassRemoval Type = "membership.mass-removal"
 	// BreakGlassDisabled reports a stored break-glass disable to scope administrators.
 	BreakGlassDisabled Type = "break-glass.disabled"
+	// BreakGlassDeleted reports a stored break-glass delete to scope administrators.
+	BreakGlassDeleted Type = "break-glass.deleted"
 	// TokenExpiryWarning is a personal notice for the owner of an access token.
 	TokenExpiryWarning = Type("token.expiry-warning")
 	// SinkTest is the fixed message of the test route of a sink. A person
@@ -143,7 +145,7 @@ func Types() []Type {
 	return []Type{
 		JobStarted, JobAwaitingApproval, JobSucceeded, JobFailed, JobCanceled, JobRejected, JobExpired,
 		FreezeUpcoming, FreezeStarted, FreezeEnded,
-		BreakGlassUsed, BreakGlassNotice, BreakGlassReviewed, BreakGlassDisabled,
+		BreakGlassUsed, BreakGlassNotice, BreakGlassReviewed, BreakGlassDisabled, BreakGlassDeleted,
 		OnCallHandoff, OnCallSyncFailed, CostEstimated, BudgetThreshold,
 		IncidentOpened, IncidentChanged, IncidentResolved, LockHeldTooLong, SubscriptionSuspended,
 		IssuerKeyNext, IssuerKeyRevoked, IssuerKeyCopyMissing,

@@ -224,6 +224,22 @@ var devColumnDecisions = map[string]devDecision{
 		strip:  false,
 		reason: "ID of the job that redacted the item, as history; a record grants no authority",
 	},
+	"change_orders.creator_id": {
+		strip:  false,
+		reason: "record of who created the change order; the record grants no action on a unit or a namespace",
+	},
+	"change_orders.creator_subject": {
+		strip:  false,
+		reason: "record of who created the change order; the record grants no action on a unit or a namespace",
+	},
+	"change_orders.creator_kind": {
+		strip:  false,
+		reason: "record of who created the change order; the record grants no action on a unit or a namespace",
+	},
+	"change_orders.closed_by_subject": {
+		strip:  false,
+		reason: "record of who closed the change order; the record grants no action on a unit or a namespace",
+	},
 	"unmanaged_scans.started_by": {
 		strip:  false,
 		reason: "history text of who started the sweep; a sweep grants no authority",

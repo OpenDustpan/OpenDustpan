@@ -36,7 +36,7 @@ func TestSettingsPatchRetentionFreshStep(t *testing.T) {
 	t.Parallel()
 
 	e := newKeyedSettingsEnvWith(t, retentionRegistry(t))
-	stale := session.DefaultTokenFreshness + time.Minute
+	stale := session.DefaultFreshAuth + time.Minute
 
 	set := func(_, value string) string { return `{"` + gate.RetentionKey + `":` + value + `}` }
 

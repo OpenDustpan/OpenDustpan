@@ -209,11 +209,44 @@ func (s *Store) ListClaims(ctx context.Context, ws workspace.ID) ([]workspace.Cl
 	return readWorkspaceClaims(ctx, s.queries, ws)
 }
 
+// ListClaimJobs implements workspace.ClaimStore.
+func (s *Store) ListClaimJobs(
+	ctx context.Context, ns namespace.Name, after string, limit int,
+) ([]string, error) {
+	if limit < 1 {
+		return []string{}, nil
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	jobs, err := s.queries.ListWorkspaceClaimJobs(ctx, db.ListWorkspaceClaimJobsParams{
+		AfterJob: after, Namespace: ns.String(), MaxRows: int64(limit),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("select the jobs of the claims: %w", err)
+	}
+
+	if jobs == nil {
+		jobs = []string{}
+	}
+
+	return jobs, nil
+}
+
 // EndClaimsByJob implements workspace.ClaimStore. Each ended claim writes an
 // audit entry in the same transaction.
 func (s *Store) EndClaimsByJob(
-	ctx context.Context, fence namespace.Fence, jobID string, at time.Time,
+	ctx context.Context, fence namespace.Fence, jobID, cause string, at time.Time,
 ) (int, error) {
+	// Defense in depth: the registry checks the cause before it calls the
+	// store, and the audit entry checks it again. This check stays so that a
+	// new caller of the store cannot end a claim for a cause that the code
+	// did not write, and it does not rely on them.
+	if !workspace.ValidClaimEndCause(cause) {
+		return 0, fmt.Errorf("%w: unknown cause of the end of the claims of job %s", workspace.ErrClaimInvalid, jobID)
+	}
+
 	if jobID == "" {
 		return 0, nil
 	}
@@ -224,9 +257,24 @@ func (s *Store) EndClaimsByJob(
 	var n int
 
 	err := s.inFencedTx(ctx, fence, func(q *db.Queries) error {
+		// Defense in depth: the claim expiry reads the job and its operation
+		// before it calls the store, and ends nothing for a live run. This
+		// check stays so that a renewal or a takeover between that read and
+		// this end, a server clock that runs ahead of the clock of the store,
+		// or a new caller of the store cannot end the claims of a job whose
+		// phase holds a live durable claim. It does not rely on that read.
+		live, liveErr := jobPhaseClaimLive(ctx, q, fence.Namespace, jobID)
+		if liveErr != nil {
+			return liveErr
+		}
+
+		if live {
+			return nil
+		}
+
 		var endErr error
 
-		n, endErr = endJobClaims(ctx, q, fence.Namespace, jobID, at)
+		n, endErr = endJobClaims(ctx, q, fence.Namespace, jobID, claimEnd{at: at, cause: cause})
 
 		return endErr
 	})
@@ -398,7 +446,7 @@ type endingClaim struct {
 // The store of jobs calls it in the transaction that moves a job to a
 // terminal state, so a claim never outlives its job.
 func endJobClaims(
-	ctx context.Context, q *db.Queries, ns namespace.Name, jobID string, at time.Time,
+	ctx context.Context, q *db.Queries, ns namespace.Name, jobID string, why claimEnd,
 ) (int, error) {
 	rows, err := q.ListJobWorkspaceClaims(ctx, db.ListJobWorkspaceClaimsParams{
 		JobID: jobID, Namespace: ns.String(),
@@ -412,7 +460,7 @@ func endJobClaims(
 		ending[i] = endingClaim(rows[i])
 	}
 
-	return endClaims(ctx, q, ns, ending, claimEnd{at: at, cause: workspace.ClaimEndedByJob})
+	return endClaims(ctx, q, ns, ending, why)
 }
 
 // endClaims ends each claim of ending that is still accepted and appends one

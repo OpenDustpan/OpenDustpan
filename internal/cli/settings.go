@@ -154,7 +154,10 @@ var Settings = []*Setting{
 			"the group or others can access the database file, `<path>-wal` or `<path>-shm`. The error names the "+
 			"file. Run `chmod 600` on each of the three files. You can also change the mount permissions of the "+
 			"volume (Docker or Kubernetes), so that only the owner can access the files. `serve` with "+
-			"`--database-allow-wide-file-mode` starts anyway. The host command has no such flag.",
+			"`--database-allow-wide-file-mode` starts anyway. The host command has no such flag."+
+			" The server also checks each file that SQLite opens (the database file, `<path>-wal` and each "+
+			"rollback journal) on the open file, not only on the path. So a file that another process puts at "+
+			"the path after the check is refused too.",
 	).WithFile("database").WithStaticCredentialHost().WithSensitive().WithNoPasswordInFile(),
 	boolSetting(
 		"database-allow-wide-file-mode", "DUSTPAN_DATABASE_ALLOW_WIDE_FILE_MODE",

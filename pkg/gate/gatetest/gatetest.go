@@ -108,7 +108,7 @@ func newFixtures() fixtures {
 		acmeNet:      must(gate.UnitScope("acme", "opentofu", "net")),
 		globexNet:    must(gate.UnitScope("globex", "opentofu", "net")),
 		blueprintWeb: must(gate.BlueprintScope("web", 1)),
-		profileBase:  must(gate.ProfileScope("acme", "base")),
+		profileBase:  must(gate.ProfileScope("acme", "prf-base")),
 		webLive:      must(gate.UnitScope("acme", "pulumi", "web/live")),
 		ghost:        must(gate.UnitScope("acme", "opentofu", "ghost")),
 	}
@@ -707,6 +707,17 @@ func settingsCases(fx *fixtures) []StoreCase {
 			Policies: nil,
 			Want:     gate.ErrInvalid,
 			Checks:   "DeleteApprovalDefault at the installation returns ErrInvalid.",
+		},
+		{
+			Name:     "approval-default-list-every-scope",
+			Port:     PortSettings,
+			Method:   gate.Settings.ListApprovalDefaultsEveryScope,
+			Kinds:    nil,
+			Scopes:   []gate.Scope{fx.acme, fx.globex, fx.webProd},
+			Policies: nil,
+			Want:     nil,
+			Checks: "ListApprovalDefaultsEveryScope returns the approval default of each scope that sets one, " +
+				"with its scope, version and approvers, once each, and no setting of another kind.",
 		},
 		{
 			Name: "carry-over-default-off", Port: PortSettings, Method: gate.Settings.CarryOver, Kinds: nil,
