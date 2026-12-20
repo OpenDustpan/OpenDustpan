@@ -1363,15 +1363,16 @@ func requestFlows() []requestFlow {
 			run := h.startUpdate()
 			h.measure(func() { h.call(http.MethodPost, run.path+"/cancel", "", http.StatusOK) })
 		}},
-		// The budget is 31. The wrapper reads the profile in a fenced
+		// The budget is 32. The wrapper reads the profile in a fenced
 		// transaction to authorize the object of the profile (4). The open
 		// reads the root again in a fenced transaction (4), reads the
-		// namespace (1), and resolves the root, its revision and the reads
-		// of the revision in another fenced transaction (6). The seal reads the data key of the root
-		// and makes it on the first open of the profile (7). The write
-		// stores the session and its audit entry in the fenced transaction
-		// of the namespace (9), which rereads the root.
-		{"profile open", 31 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		// namespace (1), and resolves the root, its revision, its retraction
+		// and the reads of the revision in another fenced transaction (7).
+		// The seal reads the data key of the root and makes it on the first
+		// open of the profile (7). The write stores the session and its audit
+		// entry in the fenced transaction of the namespace (9), which rereads
+		// the root.
+		{"profile open", 32 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			name := h.nextProfile()
 			h.createProfile(name)
 			h.measure(func() { h.openProfile(name) })
