@@ -175,9 +175,13 @@ _Avoid_: Cluster, instance (one server process), deployment
 _Copy says_: "installation", explained once: "one OpenDustpan setup, with its database, its blob store and its key-encryption key". For one program, write "the server".
 
 **Instance**:
-One server process of an installation. Each start makes a new instance ID, `ins-` and 20 characters, which the start log shows. The instance ID is the subject of the audit entries that the process writes on its own (ADR 63). Each start also writes the version row of the instance: the instance ID, the version of its binary and the start time. A clean stop deletes the row, and an administrator can delete the row of a process that died. The row is not a lease: nothing renews it, and nothing reads it to decide that an instance is live.
+One server process of an installation. Each start makes a new instance ID, `ins-` and 20 characters, which the start log shows. The instance ID is the subject of the audit entries that the process writes on its own (ADR 63). Each start also writes the version row of the instance: its ID, the version of its binary and the start time. The ID of the row is the instance name when the operator sets one, else the instance ID. A clean stop deletes the row, and an administrator can delete the row of a process that died. The row is not a lease: nothing renews it, and nothing reads it to decide that an instance is live.
 _Avoid_: Node, replica (alone), host
 _Copy says_: "server process". Never write "instance" in copy.
+
+**Instance name**:
+A stable name that the operator gives to one server process with `--instance-name`. The version row of the instance uses the name in place of the instance ID, so a start after a crash replaces its own row. The instance ID still names the process in its audit entries, its leases and its claims. Two live processes must not share a name.
+_Avoid_: Instance ID (for the name), hostname
 
 **Component**:
 A part of the server that a process runs: `api` or `worker` (ADR 249). One process runs one or more components, and a start flag selects the components. All components run by default. A component is a setting of one process. A module switch is a setting of the installation.
@@ -1007,10 +1011,10 @@ The person who saved a trigger last. The server sets it from the sign-in of the 
 _Avoid_: Owner of the trigger, creator
 _Copy says_: "last saver".
 
-**Namespace service principal**:
-The built-in principal of a namespace for a start that no person makes. Its subject is `system:namespace-service:<namespace>`. It holds `unit:run-plan` on the units of its own namespace and no other action. It has no token and no session, and no grant changes what it holds. It appears as the subject in the audit entry of a start by a trigger.
-_Avoid_: Trigger user, robot, bot account
-_Copy says_: "namespace service principal".
+**Reserved subject**:
+A subject that no principal can have. The server refuses it at the principal API, at sign-in, for a token and in the authorizer. The prefix `system:namespace-service:` is reserved: it was the subject of a built-in principal that the server no longer has. A start that no person makes acts as the run-as principal of its automation, or does not start.
+_Avoid_: Namespace service principal, trigger user, robot, bot account
+_Copy says_: "reserved subject".
 
 **Housekeeping principal**:
 A built-in principal of the kind `service` and the source `builtin`. The server makes one for each automatic task, for example the sweep of expired tokens. Its subject is `housekeeping:<purpose>`. Each one holds one or two roles of its own, through stored grants that a user can list and revoke. Part 3, `housekeeping-principals`, refuses a token and a trust rule for it. A created namespace gets the grants of the housekeeping principals that act inside a namespace.

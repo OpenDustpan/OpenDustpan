@@ -2,6 +2,7 @@ package dustpan
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"sync"
@@ -222,6 +223,38 @@ func allowlistAddressGate(
 		return denyAddressGate{err: err}
 	}
 	return gate
+}
+
+// routeAddressGate returns the address-only gate for the tool-neutral
+// adapters: the shared route wrapper and the adapter address checks run it
+// before the lookup of the object, with no policy.
+func routeAddressGate(cfg *settings) adapterAddressGate {
+	return adapterAddressGate{
+		gate: allowlistAddressGate(cfg.ipAllowlists, ipAllowlistSwitch(cfg), ipAllowlistSwitchError(cfg)),
+	}
+}
+
+// adapterAddressGate is the address-only gate of the tool-neutral adapters.
+// A server with no store of IP allowlists has no gate: then no namespace has
+// a list, and CheckAddress allows every address, as the authorizer does.
+type adapterAddressGate struct {
+	gate interface {
+		CheckAddress(ctx context.Context, ns namespace.Name) error
+	}
+}
+
+// CheckAddress checks the client address in ctx against the IP allowlist of
+// the namespace ns.
+func (g adapterAddressGate) CheckAddress(ctx context.Context, ns namespace.Name) error {
+	if g.gate == nil {
+		return nil
+	}
+
+	if err := g.gate.CheckAddress(ctx, ns); err != nil {
+		return fmt.Errorf("check the ip allowlist: %w", err)
+	}
+
+	return nil
 }
 
 // denyAddressGate refuses every address check with err.
