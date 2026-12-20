@@ -2135,6 +2135,7 @@ const pkg/secret.MaxItemKeyVersion untyped int = 1048576
 const pkg/secret.MaxWrappedItemKeyBytes untyped int = 4096
 const pkg/session.AccessCookie untyped string = "__Host-dustpan_access"
 const pkg/session.AccessLifetime time.Duration = 300000000000
+const pkg/session.ActionBreakGlassLimitUnread untyped string = "session:break-glass-limit-unread"
 const pkg/session.ActionGenerationBumped untyped string = "session:generation-bumped"
 const pkg/session.ActionSignIn untyped string = "session:sign-in"
 const pkg/session.ActionSignOut untyped string = "session:sign-out"
@@ -3147,10 +3148,10 @@ func (*pkg/session.ProviderAdmin).Static(id string) bool
 func (*pkg/session.ProviderAdmin).Update(ctx context.Context, e pkg/audit.Entry, id string, c pkg/session.ProviderChange) (pkg/session.ProviderConfig, error)
 func (*pkg/session.Sessions).Authenticate(ctx context.Context, secret pkg/session.Secret) (pkg/session.Match, error)
 func (*pkg/session.Sessions).BeginRequest(ctx context.Context, in pkg/session.Begin) error
-func (*pkg/session.Sessions).BreakGlassMaxLength(ctx context.Context) time.Duration
+func (*pkg/session.Sessions).BreakGlassMaxLength(ctx context.Context) (time.Duration, error)
 func (*pkg/session.Sessions).Now() time.Time
 func (*pkg/session.Sessions).PruneRequests(ctx context.Context) (int64, error)
-func (*pkg/session.Sessions).SetBreakGlassLimit(read pkg/session.BreakGlassLimit)
+func (*pkg/session.Sessions).SetBreakGlassLimit(read pkg/session.BreakGlassLimit, failed func(ctx context.Context, err error)) error
 func (*pkg/session.Sessions).SignOut(ctx context.Context, e pkg/audit.Entry, principalID string, id string) error
 func (*pkg/session.Sessions).Start(ctx context.Context, e pkg/audit.Entry, in pkg/session.Start) (pkg/session.Session, pkg/session.Secret, error)
 func (*pkg/session.Sessions).TakeRequest(ctx context.Context, state pkg/session.Secret) (pkg/session.Request, error)
@@ -6641,7 +6642,7 @@ type pkg/launcher.StreamMasker struct{}
 type pkg/launcher.TmpfsVolume struct{}
 type pkg/launcher.TokenSource interface{GitToken(ctx context.Context, host string) (string, error); Token(ctx context.Context, host string) (string, error)}
 type pkg/launcher.Tool string
-type pkg/launcher/helper.Answer struct{Token string "json:\"token,omitempty\""}
+type pkg/launcher/helper.Answer struct{Token string "json:\"token,omitempty\""; Username string "json:\"username,omitempty\""}
 type pkg/launcher/helper.Call struct{Mode pkg/launcher.Mode; Args []string; Stdin io.Reader; Stdout io.Writer; Socket string; Dial pkg/launcher/helper.Dialer}
 type pkg/launcher/helper.Dialer func(ctx context.Context, path string) (net.Conn, error)
 type pkg/launcher/helper.Request struct{Kind string "json:\"kind\""; Host string "json:\"host\""}
@@ -7266,10 +7267,11 @@ type pkg/runner/protocol.Assignment struct{Namespace string "json:\"namespace\""
 type pkg/runner/protocol.CleanupMode string
 type pkg/runner/protocol.CredentialFile struct{Name string "json:\"name\""; Content []byte "json:\"content\""; PathVariable string "json:\"pathVariable,omitempty\""}
 type pkg/runner/protocol.CredentialsRequest struct{Step string "json:\"step\""}
-type pkg/runner/protocol.CredentialsResponse struct{Token string "json:\"token,omitempty\""; ExpiresAt time.Time "json:\"expiresAt\""; Files []pkg/runner/protocol.CredentialFile "json:\"files,omitempty\""}
+type pkg/runner/protocol.CredentialsResponse struct{Token string "json:\"token,omitempty\""; ExpiresAt time.Time "json:\"expiresAt\""; Files []pkg/runner/protocol.CredentialFile "json:\"files,omitempty\""; Git *pkg/runner/protocol.GitCredential "json:\"git,omitempty\""}
 type pkg/runner/protocol.Duration int64
 type pkg/runner/protocol.Error struct{Code string "json:\"code\""; Message string "json:\"message\""; Supported string "json:\"supported,omitempty\""}
 type pkg/runner/protocol.Finish struct{Succeeded bool "json:\"succeeded\""; Message string "json:\"message,omitempty\""}
+type pkg/runner/protocol.GitCredential struct{Host string "json:\"host\""; Username string "json:\"username\""; Token string "json:\"token\""; ExpiresAt time.Time "json:\"expiresAt\""}
 type pkg/runner/protocol.HandoffResponse struct{HandoffToken string "json:\"handoffToken\""; ExpiresAt time.Time "json:\"expiresAt\""}
 type pkg/runner/protocol.Heartbeat struct{Claims []string "json:\"claims\""; Free int "json:\"free\""}
 type pkg/runner/protocol.HeartbeatResponse struct{Cancel []string "json:\"cancel,omitempty\""; Lost []string "json:\"lost,omitempty\""; RotateKey bool "json:\"rotateKey,omitempty\""; Draining bool "json:\"draining,omitempty\""}
@@ -8639,6 +8641,7 @@ var pkg/secret.ErrStreamLimit error
 var pkg/secret.ErrTooLarge error
 var pkg/secret.ErrWrapperMismatch error
 var pkg/session.ErrAlreadyExists error
+var pkg/session.ErrBreakGlassLimitUnread error
 var pkg/session.ErrCookieExpired error
 var pkg/session.ErrCookieKeyUnknown error
 var pkg/session.ErrCookieMalformed error

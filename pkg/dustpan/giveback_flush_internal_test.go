@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // TestShutdownFlushWritesGiveBackCounts proves that the flush at shutdown
@@ -101,4 +102,44 @@ func newGiveBackFlushServer(t *testing.T) (*settings, func(context.Context)) {
 	}
 
 	return cfg, flush
+}
+
+// TestShutdownFlushWritesBreakGlassLimitCounts proves that the flush at
+// shutdown writes the count of the failed reads of the break-glass session
+// limit that no entry carries yet, so that no failed read leaves the count
+// when the server stops.
+func TestShutdownFlushWritesBreakGlassLimitCounts(t *testing.T) {
+	t.Parallel()
+
+	cfg, flush := newGiveBackFlushServer(t)
+
+	serverAudit, err := serverAuditOf(cfg.namespaceStore)
+	if err != nil {
+		t.Fatalf("server audit: %v", err)
+	}
+
+	failed := breakGlassLimitFailedOf(serverAudit, cfg.breakGlassLimitLimiter, cfg.logger, cfg.now, func() {})
+
+	// Three failed reads in one window: the first writes its entry, and the
+	// limiter holds the count of the other two.
+	for range 3 {
+		failed(t.Context(), session.ErrBreakGlassLimitUnread)
+	}
+
+	flush(t.Context())
+
+	chain, isChain := cfg.namespaceStore.(audit.ChainStore)
+	if !isChain {
+		t.Fatalf("the namespace store %T keeps no audit chain", cfg.namespaceStore)
+	}
+
+	last, ok, err := chain.LastEntry(t.Context(), audit.ServerScope)
+	if err != nil || !ok {
+		t.Fatalf("LastEntry = %v, %v", ok, err)
+	}
+
+	if last.Action != session.ActionBreakGlassLimitUnread || last.Outcome != audit.OutcomeFailure ||
+		!strings.Contains(last.Reason, "2 further failed reads") {
+		t.Fatalf("last entry = %+v, want the failure entry of the limit read with the count 2", last)
+	}
 }

@@ -376,6 +376,13 @@ func newRunnerHandler(
 		return nil, err
 	}
 
+	// A server with no Git host service gives a nil interface, so that the
+	// protocol sees no opener of forge connections and gives no git credential.
+	var forges runnerapi.ForgeConnections
+	if svc.forgeSvc != nil {
+		forges = svc.forgeSvc
+	}
+
 	handler, err := runnerapi.NewHandler(runnerapi.Config{
 		Namespaces: svc.namespaces, Pools: cfg.runners, Members: cfg.runners, Handoffs: cfg.runners,
 		Claimer: claimer, Sweeps: sweeps.claimer, Operations: cfg.durableStore,
@@ -385,7 +392,7 @@ func newRunnerHandler(
 		Audit: neutralAudit, OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter,
 		Plans: deps.plans.plans, Artifacts: deps.plans.artifacts, OnHandoffRefusalSuppressed: nil,
 		JobTokens: deps.issuer.tokens, Starters: deps.issuer.starters, Proxies: proxies,
-		Claims: claims, JobBlocker: blocker,
+		Claims: claims, JobBlocker: blocker, Forges: forges,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("runner api: %w", err)

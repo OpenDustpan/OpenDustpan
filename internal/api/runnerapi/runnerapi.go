@@ -81,6 +81,10 @@ type Config struct {
 	// credentials path resolves the starter of the job before it issues the
 	// token of its step.
 	Starters StarterRecords
+	// Forges opens the forge connection of the code location of a job, for
+	// the git credential of a step of a pool with the git credential mode
+	// forge. Nil means this server gives no git credential.
+	Forges ForgeConnections
 
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
@@ -171,6 +175,9 @@ type Handler struct {
 	jobBlocker   JobBlocker
 	tokens       *jobtoken.Service
 	starters     StarterRecords
+	// forges opens the forge connection of a job for the git credential of a
+	// step, or is nil when the server gives none.
+	forges ForgeConnections
 	// authorizer checks that the starter of a job still holds the grant to
 	// run it, before the credentials path issues a token.
 	authorizer identity.Authorizer
@@ -351,6 +358,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		jobBlocker:          cfg.JobBlocker,
 		tokens:              cfg.JobTokens,
 		starters:            cfg.Starters,
+		forges:              cfg.Forges,
 		authorizer:          cfg.Authorizer,
 		logger:              cfg.Logger,
 		audit:               cfg.Audit,
