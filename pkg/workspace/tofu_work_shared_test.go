@@ -556,8 +556,10 @@ func (c *cancelOnCall) Err() error {
 // diffContextChecks is the count of context checks that the diff of the two
 // states below makes, the last one after the walk. The test fixes the count,
 // so that a removed check, among them the check after the walk, fails the
-// test. Add or remove a check on purpose, and change the count with it.
-const diffContextChecks = 18
+// test. Add or remove a check on purpose, and change the count with it. The
+// decode of each state checks the context once for each read of its reader
+// and once after the decode.
+const diffContextChecks = 26
 
 // TestDiffStatesChecksContextAfterTheWalk proves that a context that ends
 // during the walk never gives a diff. The state changes a value below a

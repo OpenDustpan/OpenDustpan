@@ -505,14 +505,21 @@ func TestListStateResourcesRefusesADeepPreviousState(t *testing.T) {
 	current := stateWithAttributes(`{"a":1}`)
 	deep := stateWithAttributes(nestedObject(workspace.MaxStateDepth + 5))
 
-	_, err := workspace.ListStateResources(current, deep, "", 10, "")
+	_, err := workspace.ListStateResources(
+		t.Context(),
+		current,
+		deep,
+		workspace.StateListQuery{Cursor: "", Size: 10, Filter: ""},
+	)
 	if !errors.Is(err, workspace.ErrStateBound) {
 		t.Fatalf("err = %v, want ErrStateBound", err)
 	}
 
 	// A previous state that is not JSON keeps the answer of a list with no
 	// previous state.
-	if _, err := workspace.ListStateResources(current, []byte("not json"), "", 10, ""); err != nil {
+	query := workspace.StateListQuery{Cursor: "", Size: 10, Filter: ""}
+
+	if _, err := workspace.ListStateResources(t.Context(), current, []byte("not json"), query); err != nil {
 		t.Fatalf("err = %v, want nil", err)
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"opendustpan.org/opendustpan/internal/ctxread"
 )
 
 // Masked state read for the console: a paged resource list, one resource
@@ -192,14 +194,21 @@ func normalizeValue(v any) any {
 }
 
 // decodeDeployment decodes deployment into a generic object with numbers
-// kept exact.
-func decodeDeployment(deployment []byte) (any, error) {
-	dec := json.NewDecoder(bytes.NewReader(deployment))
+// kept exact. The decode reads the document through a reader that checks ctx
+// once for each chunk, and checks ctx again before the depth walk, so a
+// canceled request stops the decode. It returns an error that matches the
+// error of ctx then.
+func decodeDeployment(ctx context.Context, deployment []byte) (any, error) {
+	dec := json.NewDecoder(ctxread.NewReader(ctx, bytes.NewReader(deployment)))
 	dec.UseNumber()
 
 	var doc any
 
 	if err := dec.Decode(&doc); err != nil {
+		return nil, fmt.Errorf("decode deployment: %w", err)
+	}
+
+	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("decode deployment: %w", err)
 	}
 
@@ -420,7 +429,23 @@ func matchStateFilter(urn, typ, filter string) bool {
 	return strings.Contains(urn, filter) || strings.Contains(typ, filter)
 }
 
-// ListStateResources returns one page of the masked resource list of the
+// StateListQuery names one page of a resource list: Cursor is "" or the
+// NextCursor of an earlier page, Limit is 1 to 500, and Filter is a substring
+// of the URN or of the resource type, or "" for no filter.
+type StateListQuery struct {
+	Cursor string
+	Limit  int
+	Filter string
+}
+
+// ListResources returns the page q of the masked resource list of the
+// deployment of c, with previous as the deployment of the previous version, as
+// ListStateResources does.
+func (c Checkpoint) ListResources(ctx context.Context, previous []byte, q StateListQuery) (StatePage, error) {
+	return ListStateResources(ctx, c.Deployment, previous, q)
+}
+
+// ListStateResources returns the page q of the masked resource list of the
 // current deployment. Previous is the deployment of the previous version,
 // or nil when there is none: every resource then counts as new. Cursor is
 // "" or the NextCursor of an earlier page; limit is 1 to 500. Filter is a
@@ -428,7 +453,13 @@ func matchStateFilter(urn, typ, filter string) bool {
 // never matches attribute values. Resources keep the order of the
 // deployment; matching across versions uses the URN. Paging applies after
 // the filter, so a page holds only matching resources.
-func ListStateResources(current, previous []byte, cursor string, limit int, filter string) (StatePage, error) {
+//
+// The list checks ctx in the decode of each document and once for each
+// resource that it walks, so a canceled request stops the work. It returns an
+// error that matches the error of ctx then.
+func ListStateResources(ctx context.Context, current, previous []byte, q StateListQuery) (StatePage, error) {
+	cursor, limit, filter := q.Cursor, q.Limit, q.Filter
+
 	offset, err := stateOffset(cursor)
 	if err != nil {
 		return StatePage{}, err
@@ -438,7 +469,7 @@ func ListStateResources(current, previous []byte, cursor string, limit int, filt
 		return StatePage{}, fmt.Errorf("%w: resource limit %d, want 1 to %d", ErrInvalidUpdate, limit, maxStateLimit)
 	}
 
-	doc, err := decodeDeployment(current)
+	doc, err := decodeDeployment(ctx, current)
 	if err != nil {
 		return StatePage{}, err
 	}
@@ -453,12 +484,15 @@ func ListStateResources(current, previous []byte, cursor string, limit int, filt
 		}, nil
 	}
 
-	marks, err := previousFingerprints(previous)
+	marks, err := previousFingerprints(ctx, previous)
 	if err != nil {
 		return StatePage{}, err
 	}
 
-	summaries := stateSummaries(entries, marks, filter)
+	summaries, err := stateSummaries(ctx, entries, marks, filter)
+	if err != nil {
+		return StatePage{}, err
+	}
 
 	page := StatePage{Resources: []StateResource{}, NextCursor: "", Incomplete: skipped > 0, Reason: ""}
 	if skipped > 0 {
@@ -482,11 +516,18 @@ func ListStateResources(current, previous []byte, cursor string, limit int, filt
 // stateSummaries returns the resource entries as summaries in deployment
 // order, with only the entries that match the filter. Matching across
 // versions uses the URN: a resource is new when marks holds no fingerprint
-// for it, or when the fingerprint differs.
-func stateSummaries(entries []map[string]any, marks map[string]string, filter string) []StateResource {
+// for it, or when the fingerprint differs. It checks ctx before each entry
+// and stops with the error of ctx when ctx has ended.
+func stateSummaries(
+	ctx context.Context, entries []map[string]any, marks map[string]string, filter string,
+) ([]StateResource, error) {
 	summaries := make([]StateResource, 0, len(entries))
 
 	for _, obj := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("list resources: %w", err)
+		}
+
 		urn := resourceField(obj, "urn")
 		typ := resourceField(obj, "type")
 
@@ -505,7 +546,7 @@ func stateSummaries(entries []map[string]any, marks map[string]string, filter st
 		})
 	}
 
-	return summaries
+	return summaries, nil
 }
 
 // previousFingerprints maps each URN of previous to its fingerprint, or
@@ -513,16 +554,20 @@ func stateSummaries(entries []map[string]any, marks map[string]string, filter st
 // A previous state that is past the bound of a masked read returns
 // ErrStateBound, so the list answers the bound and does not list every
 // resource as changed.
-func previousFingerprints(previous []byte) (map[string]string, error) {
+//
+// It checks ctx in the decode and before each entry, and stops with the error
+// of ctx when ctx has ended: a canceled read is not a previous state that does
+// not decode.
+func previousFingerprints(ctx context.Context, previous []byte) (map[string]string, error) {
 	marks := map[string]string{}
 
 	if len(previous) == 0 {
 		return marks, nil
 	}
 
-	doc, err := decodeDeployment(previous)
+	doc, err := decodeDeployment(ctx, previous)
 	if err != nil {
-		if errors.Is(err, ErrStateBound) {
+		if errors.Is(err, ErrStateBound) || ctxread.Ended(err) {
 			return nil, fmt.Errorf("read previous state: %w", err)
 		}
 
@@ -532,6 +577,10 @@ func previousFingerprints(previous []byte) (map[string]string, error) {
 	entries, _ := resourceList(doc)
 
 	for _, obj := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("read previous state: %w", err)
+		}
+
 		marks[resourceField(obj, "urn")] = fingerprintOf(obj)
 	}
 
@@ -554,8 +603,8 @@ func stateOffset(cursor string) (int, error) {
 
 // findResource returns the index in the resources array and the object of
 // the resource with urn, or ErrResourceNotFound.
-func findResource(deployment []byte, urn string) (int, map[string]any, error) {
-	doc, err := decodeDeployment(deployment)
+func findResource(ctx context.Context, deployment []byte, urn string) (int, map[string]any, error) {
+	doc, err := decodeDeployment(ctx, deployment)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -587,7 +636,7 @@ func findResource(deployment []byte, urn string) (int, map[string]any, error) {
 // ReadStateResource returns one resource of deployment with its inputs and
 // outputs masked. Missing inputs or outputs read as empty objects.
 func ReadStateResource(ctx context.Context, deployment []byte, urn string) (StateDetail, error) {
-	index, obj, err := findResource(deployment, urn)
+	index, obj, err := findResource(ctx, deployment, urn)
 	if err != nil {
 		return StateDetail{}, err
 	}
@@ -647,7 +696,7 @@ func ReadStateResource(ctx context.Context, deployment []byte, urn string) (Stat
 // deployment. A deployment without a stack resource or without outputs
 // reads as empty.
 func ReadStateOutputs(ctx context.Context, deployment []byte) (StateOutputs, error) {
-	doc, err := decodeDeployment(deployment)
+	doc, err := decodeDeployment(ctx, deployment)
 	if err != nil {
 		return StateOutputs{}, err
 	}
@@ -1116,12 +1165,12 @@ func DiffStates(ctx context.Context, from, to []byte, cursor string, limit int) 
 		return StateDiff{}, fmt.Errorf("%w: resource limit %d, want 1 to %d", ErrInvalidUpdate, limit, maxStateLimit)
 	}
 
-	fromDoc, err := decodeDeployment(from)
+	fromDoc, err := decodeDeployment(ctx, from)
 	if err != nil {
 		return StateDiff{}, err
 	}
 
-	toDoc, err := decodeDeployment(to)
+	toDoc, err := decodeDeployment(ctx, to)
 	if err != nil {
 		return StateDiff{}, err
 	}

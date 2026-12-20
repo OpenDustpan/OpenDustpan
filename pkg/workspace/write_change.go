@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+
+	"opendustpan.org/opendustpan/internal/ctxread"
 )
 
 // MaxStateBytes returns the largest size of one state version that the
@@ -43,7 +45,7 @@ func (s *Service) ReadWriteChange(ctx context.Context, id ID, next []byte) (Roll
 
 	current, err := s.states.CurrentStateVersion(ctx, id)
 	if errors.Is(err, ErrNoState) {
-		return writeChangeOf(next, nil, "")
+		return writeChangeOf(ctx, next, nil, "")
 	}
 
 	if err != nil {
@@ -73,13 +75,13 @@ func (s *Service) ReadWriteChange(ctx context.Context, id ID, next []byte) (Roll
 		return RollbackChange{}, err
 	}
 
-	return writeChangeOf(next, cur, current.ID)
+	return writeChangeOf(ctx, next, cur, current.ID)
 }
 
 // writeChangeOf computes the change of a write of next over the current state
 // cur, the version curID. A nil cur is a workspace with no state. It reads no
 // store.
-func writeChangeOf(next, cur []byte, curID StateVersionID) (RollbackChange, error) {
+func writeChangeOf(ctx context.Context, next, cur []byte, curID StateVersionID) (RollbackChange, error) {
 	encrypted, err := eitherEncrypted(next, cur, curID)
 	if err != nil {
 		return RollbackChange{}, err
@@ -91,8 +93,9 @@ func writeChangeOf(next, cur []byte, curID StateVersionID) (RollbackChange, erro
 
 	// The written state comes from the client, so its decode has a depth
 	// bound. The current state is read as the read of a rollback reads it.
-	nextDoc, err := decodeBoundedState(next)
-	if errors.Is(err, ErrStateBound) {
+	nextDoc, err := decodeBoundedState(ctx, next)
+	if errors.Is(err, ErrStateBound) || ctxread.Ended(err) {
+		// A read that stops because ctx ended is not an invalid state.
 		return RollbackChange{}, fmt.Errorf("read the written state: %w", err)
 	}
 
@@ -108,7 +111,7 @@ func writeChangeOf(next, cur []byte, curID StateVersionID) (RollbackChange, erro
 	curSet := map[string]struct{}{}
 
 	if cur != nil {
-		if curSet, err = stateInstances(cur, curID); err != nil {
+		if curSet, err = stateInstances(ctx, cur, curID); err != nil {
 			return RollbackChange{}, err
 		}
 	}

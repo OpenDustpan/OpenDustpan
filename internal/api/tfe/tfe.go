@@ -164,13 +164,13 @@ type StateReader interface {
 	History(ctx context.Context, id workspace.ID, page workspace.Page) ([]workspace.StateVersion, int, error)
 	// ReadResources returns one page of the masked resource list of the
 	// finalized state version id. A state the client encrypted fails with
-	// workspace.ErrClientEncrypted. Size is the page size, or zero for the
-	// default page; cursor is "" or the NextCursor of an earlier page.
-	// Filter is a substring of the address or of the resource type, or ""
-	// for no filter: it never matches attribute values. Paging applies after
-	// the filter, so a page holds only matching resources.
+	// workspace.ErrClientEncrypted. The size of q is the page size, or zero
+	// for the default page; its cursor is "" or the NextCursor of an earlier
+	// page. Its filter is a substring of the address or of the resource type,
+	// or "" for no filter: it never matches attribute values. Paging applies
+	// after the filter, so a page holds only matching resources.
 	ReadResources(
-		ctx context.Context, id workspace.StateVersionID, cursor string, size int, filter string,
+		ctx context.Context, id workspace.StateVersionID, q workspace.StateListQuery,
 	) (workspace.StatePage, error)
 	// ReadResource returns one resource of the finalized state version id
 	// with its instances masked. The address matches verbatim. A state the

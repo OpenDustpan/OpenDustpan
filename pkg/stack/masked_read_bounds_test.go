@@ -319,9 +319,11 @@ func (c shotContext) Err() error {
 const minErrCalls = 5
 
 // TestMaskedReadDeadlineSweep proves a deadline that ends the context at any
-// one call of Err never lets the read answer a page. The last three calls are
-// the checks after the decode, after the work scan and after the walk: they
-// refuse with the deadline error and report it to the sink.
+// one call of Err never lets the read answer a page, and never answers that
+// the deployment cannot be read: a deadline in the reads of the decode is a
+// deadline. The last three calls are the checks after the decode, after the
+// work scan and after the walk: they refuse with the deadline error and
+// report it to the sink.
 func TestMaskedReadDeadlineSweep(t *testing.T) {
 	t.Parallel()
 
@@ -354,6 +356,12 @@ func TestMaskedReadDeadlineSweep(t *testing.T) {
 		page, err := r.f.svc.ReadMasked(ctx, args)
 		if err == nil || len(page.Markers) != 0 {
 			t.Fatalf("deadline at call %d of %d: page %+v, err %v, want a refusal", k, total, page, err)
+		}
+
+		// The decode stops when the context ends. That is never a deployment
+		// that the server cannot read.
+		if errors.Is(err, stack.ErrUnreadableState) {
+			t.Fatalf("deadline at call %d of %d: err = %v, want no unreadable state", k, total, err)
 		}
 
 		if k >= total-2 {

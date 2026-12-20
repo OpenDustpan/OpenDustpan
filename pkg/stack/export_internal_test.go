@@ -15,7 +15,7 @@ import (
 // secret in the inputs and outputs of every resource, with the same maskValue
 // as the masked read. The tests hold the reveal lookup to this set.
 func MaskedPaths(deployment []byte) ([]string, error) {
-	doc, err := decodeDeployment(deployment)
+	doc, err := decodeDeployment(context.Background(), deployment)
 	if err != nil {
 		return nil, err
 	}
