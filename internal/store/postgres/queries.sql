@@ -3398,6 +3398,17 @@ SELECT p.kind, p.disabled_at_ms, COALESCE(g.generation, 1)::bigint AS generation
 FROM principals p LEFT JOIN principal_session_generations g ON g.principal_id = p.id
 WHERE p.id = $1 AND p.deleted_at_ms IS NULL;
 
+-- name: ListBreakGlassSignIns :many
+-- The last sign-in of each live break-glass person of the installation that
+-- signed in at least once. A sign-in of a break-glass account is its test.
+SELECT id, last_sign_in_at_ms::bigint AS last_sign_in_at_ms FROM principals
+WHERE break_glass
+  AND kind = 'person'
+  AND namespace_id IS NULL
+  AND deleted_at_ms IS NULL
+  AND last_sign_in_at_ms IS NOT NULL
+ORDER BY id;
+
 -- name: SetLastSignIn :exec
 UPDATE principals SET last_sign_in_at_ms = GREATEST(COALESCE(last_sign_in_at_ms, 0), sqlc.arg('at_ms')::bigint)
 WHERE id = sqlc.arg('id');
@@ -4964,14 +4975,14 @@ DELETE FROM workspace_blame_cursors WHERE workspace_id = $1;
 
 -- name: InsertRunnerPool :exec
 INSERT INTO runner_pools (id, namespace_id, name, purpose, lease_ms, concurrency, isolation, git_mode, git_helper,
-                          created_at_ms, updated_at_ms)
+                          pod_check, created_at_ms, updated_at_ms)
 VALUES (sqlc.arg(id), sqlc.arg(namespace_id), sqlc.arg(name), sqlc.arg(purpose), sqlc.arg(lease_ms),
         sqlc.arg(concurrency), sqlc.arg(isolation), sqlc.arg(git_mode), sqlc.arg(git_helper),
-        sqlc.arg(created_at_ms), sqlc.arg(updated_at_ms));
+        sqlc.arg(pod_check), sqlc.arg(created_at_ms), sqlc.arg(updated_at_ms));
 
 -- name: GetRunnerPool :one
 SELECT p.id, p.namespace_id, n.name AS namespace_name, p.name, p.purpose, p.lease_ms, p.concurrency, p.isolation,
-       p.git_mode, p.git_helper, p.created_at_ms, p.updated_at_ms
+       p.git_mode, p.git_helper, p.pod_check, p.created_at_ms, p.updated_at_ms
 FROM runner_pools p
 JOIN namespaces n ON n.id = p.namespace_id
 WHERE p.id = sqlc.arg(id);
@@ -4984,7 +4995,7 @@ WHERE namespace_id = sqlc.arg(namespace_id) AND name = sqlc.arg(name);
 
 -- name: ListRunnerPools :many
 SELECT p.id, p.namespace_id, n.name AS namespace_name, p.name, p.purpose, p.lease_ms, p.concurrency, p.isolation,
-       p.git_mode, p.git_helper, p.created_at_ms, p.updated_at_ms
+       p.git_mode, p.git_helper, p.pod_check, p.created_at_ms, p.updated_at_ms
 FROM runner_pools p
 JOIN namespaces n ON n.id = p.namespace_id
 WHERE n.name = sqlc.arg(namespace)
@@ -5000,7 +5011,7 @@ SELECT COUNT(*) FROM runner_pools WHERE namespace_id = sqlc.arg(namespace_id) AN
 UPDATE runner_pools
 SET name = sqlc.arg(name), lease_ms = sqlc.arg(lease_ms), concurrency = sqlc.arg(concurrency),
     isolation = sqlc.arg(isolation), git_mode = sqlc.arg(git_mode), git_helper = sqlc.arg(git_helper),
-    updated_at_ms = sqlc.arg(updated_at_ms)
+    pod_check = sqlc.arg(pod_check), updated_at_ms = sqlc.arg(updated_at_ms)
 WHERE id = sqlc.arg(id);
 
 -- name: DeleteRunnerPool :exec

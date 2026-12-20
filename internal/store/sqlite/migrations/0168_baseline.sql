@@ -993,10 +993,12 @@ CREATE TABLE runner_pools (
     isolation      TEXT    NOT NULL,
     git_mode       TEXT    NOT NULL,
     git_helper     TEXT    NOT NULL,
+    pod_check      TEXT    NOT NULL DEFAULT 'designed',
     created_at_ms  INTEGER NOT NULL,
     updated_at_ms  INTEGER NOT NULL,
     UNIQUE (namespace_id, name),
-    CHECK (purpose IN ('jobs', 'sweeps'))
+    CHECK (purpose IN ('jobs', 'sweeps')),
+    CHECK (pod_check IN ('designed', 'strict'))
 ) STRICT;
 
 CREATE TABLE runner_pool_proxy_settings (

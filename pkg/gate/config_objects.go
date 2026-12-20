@@ -3,6 +3,7 @@ package gate
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -66,8 +67,13 @@ func (s *ConfigService) Gate(ctx context.Context, scope Scope, id ID) (Gate, err
 
 // PutGate checks g with the engine, stores it at g.Scope and returns it with
 // its new version. With prev 0, g must be new, else prev is the stored
-// version. reason is the reason of a write that makes a final gate weaker. e
-// holds the caller: the service sets its namespace, time, object, kind,
+// version. reason is the reason of a write that makes a final gate weaker.
+// e holds the caller: the service sets its namespace, time, object, kind,
+// outcome and changes. The changes of e may hold only the changes of
+// HeldLockChanges for g: the locks that are held on units in the scope of the
+// gate and that the caller accepted. A held lock is not changed by the gate,
+// and the entry names each one. Any other change of e is refused with
+// ErrInvalid. e holds the caller: the service sets its namespace, time, object, kind,
 // outcome and changes. A change of the mode adds the old and the new mode to
 // the changes of the entry.
 //
@@ -86,6 +92,11 @@ func (s *ConfigService) PutGate(ctx context.Context, g Gate, prev int64, reason 
 	}
 
 	if err := validateReason(reason); err != nil {
+		return Gate{}, err
+	}
+
+	heldLocks, err := acceptedHeldLocks(g.ID, e.Changes)
+	if err != nil {
 		return Gate{}, err
 	}
 
@@ -110,6 +121,7 @@ func (s *ConfigService) PutGate(ctx context.Context, g Gate, prev int64, reason 
 	}
 
 	entry.Changes = withReason(entry.Changes, reason)
+	entry.Changes = append(entry.Changes, heldLocks...)
 
 	version, err := s.store.Gates().Put(ctx, g, prev, fence, entry)
 	if err != nil {
@@ -417,6 +429,86 @@ func validateReason(reason string) error {
 
 // withReason adds the reason to the changes of an entry. The store reads it
 // with Reason.
+// The limits of the held locks that the entry of a gate save names. The
+// caller names each lock in one line; a list over a limit is refused, never
+// cut, so that the entry never hides a lock that the save accepted.
+const (
+	// MaxHeldLocks is the most held locks that one gate save names.
+	MaxHeldLocks = 1000
+	// MaxHeldLockBytes is the largest size of the line of one held lock.
+	MaxHeldLockBytes = 512
+)
+
+// validateHeldLocks checks the lines of the held locks that a gate save
+// accepts. It returns ErrInvalid for an empty line, a line above
+// MaxHeldLockBytes or with a control character, and ErrLimit above
+// MaxHeldLocks.
+func validateHeldLocks(locks []string) error {
+	if len(locks) > MaxHeldLocks {
+		return fmt.Errorf("%w: the save names more than %d held locks", ErrLimit, MaxHeldLocks)
+	}
+
+	for _, l := range locks {
+		if l == "" || len(l) > MaxHeldLockBytes || hasControl(l) {
+			return fmt.Errorf("%w: a held lock of the save is not one line of at most %d bytes",
+				ErrInvalid, MaxHeldLockBytes)
+		}
+	}
+
+	return nil
+}
+
+// HeldLockChanges returns the changes that name the held locks that a save of
+// the gate id accepts, one line for each lock: the count, and the lines in one
+// value with a line break between two lines. It returns nil for no lock. The
+// caller of PutGate puts them in the changes of its entry.
+func HeldLockChanges(id ID, locks []string) []audit.Change {
+	if len(locks) == 0 {
+		return nil
+	}
+
+	return []audit.Change{
+		{Key: heldLocksCountKey(id), Old: nil, New: strconv.Itoa(len(locks)), Layer: "", TakesEffect: ""},
+		{Key: heldLocksKey(id), Old: nil, New: strings.Join(locks, "\n"), Layer: "", TakesEffect: ""},
+	}
+}
+
+func heldLocksCountKey(id ID) string { return "gate/" + string(id) + ".heldLocks.count" }
+
+func heldLocksKey(id ID) string { return "gate/" + string(id) + ".heldLocks" }
+
+// acceptedHeldLocks returns the changes of the held locks in changes, the
+// changes of the entry of a caller of PutGate. It returns ErrInvalid for any
+// other change, for a count that is not the count of the lines, and for a
+// line that validateHeldLocks refuses. The caller cannot put another change
+// in the entry of the service.
+func acceptedHeldLocks(id ID, changes []audit.Change) ([]audit.Change, error) {
+	if len(changes) == 0 {
+		return nil, nil
+	}
+
+	if len(changes) != 2 || changes[0].Key != heldLocksCountKey(id) || changes[1].Key != heldLocksKey(id) {
+		return nil, fmt.Errorf("%w: the entry of a gate save holds only the held locks of the gate", ErrInvalid)
+	}
+
+	for _, c := range changes {
+		if c.Old != nil || c.Layer != "" || c.TakesEffect != "" {
+			return nil, fmt.Errorf("%w: a change of the held locks holds only a new value", ErrInvalid)
+		}
+	}
+
+	lines := strings.Split(changes[1].New, "\n")
+	if err := validateHeldLocks(lines); err != nil {
+		return nil, err
+	}
+
+	if changes[0].New != strconv.Itoa(len(lines)) {
+		return nil, fmt.Errorf("%w: the count of the held locks is not the count of the lines", ErrInvalid)
+	}
+
+	return HeldLockChanges(id, lines), nil
+}
+
 func withReason(changes []audit.Change, reason string) []audit.Change {
 	if reason == "" {
 		return changes

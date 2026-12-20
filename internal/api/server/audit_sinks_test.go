@@ -78,6 +78,7 @@ func newAuditSinkHandler(t *testing.T, source apiserver.AuditSinkSource) testHan
 		OnAuditFailure:     nil,
 		DeletedUnits:       nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		AuditChain:         nil,

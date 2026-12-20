@@ -162,6 +162,15 @@ session, the bootstrap token or the HTTP backend took, binds only the
 principal. Each state version of that principal under it meets the check, with
 the access limit of the token that writes.
 
+A lock that a tool holds when you save a new gate was taken under the old
+gates. The new gate does not change it: the holder can write state versions
+under the lock until it ends. The new gate applies at the next lock. So the
+save of a gate at `state.write` answers 409 with the code `gate.held-locks`
+when tools hold locks in its scope, and the answer lists each lock with its
+holder and time. To save the gate, wait for the locks to end, or repeat the
+save with `"acceptHeldLocks": true`. The audit entry of the save names each
+held lock. See [Held locks](../reference/gate-config-api.md#held-locks).
+
 A state version with no lock on the HTTP backend holds no lock that met the
 check, so the server checks it before its write. OpenTofu sends it after the
 apply, so a refusal can leave resources that no stored state records. The

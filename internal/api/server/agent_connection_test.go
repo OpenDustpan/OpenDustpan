@@ -108,6 +108,7 @@ func newAgentFixture(t *testing.T, authz identity.Authorizer) agentFixture {
 		AuditChain:         nil,
 		AuditSinks:         nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		SignIn:             nil,

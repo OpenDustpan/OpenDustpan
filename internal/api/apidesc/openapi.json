@@ -1082,6 +1082,12 @@
           "id": {
             "type": "string"
           },
+          "lastTestAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "passkeys": {
             "items": {
               "$ref": "#/components/schemas/Passkey"
@@ -1089,6 +1095,12 @@
             "type": "array"
           },
           "subject": {
+            "type": "string"
+          },
+          "testDue": {
+            "type": "boolean"
+          },
+          "testDueAt": {
             "type": "string"
           }
         },
@@ -1098,8 +1110,11 @@
           "displayName",
           "enabled",
           "id",
+          "lastTestAt",
           "passkeys",
-          "subject"
+          "subject",
+          "testDue",
+          "testDueAt"
         ],
         "type": "object"
       },
@@ -1126,6 +1141,12 @@
           },
           "errorCode": {
             "type": "string"
+          },
+          "heldLocks": {
+            "items": {
+              "$ref": "#/components/schemas/HeldLock"
+            },
+            "type": "array"
           },
           "message": {
             "type": "string"
@@ -2297,6 +2318,9 @@
           "name": {
             "type": "string"
           },
+          "podCheck": {
+            "type": "string"
+          },
           "purpose": {
             "type": "string"
           }
@@ -2307,6 +2331,7 @@
           "isolation",
           "lease",
           "name",
+          "podCheck",
           "purpose"
         ],
         "type": "object"
@@ -3428,6 +3453,7 @@
           "gate.approvers-user-missing",
           "gate.denied",
           "gate.final",
+          "gate.held-locks",
           "gate.invalid",
           "gate.limit",
           "gate.limit-group-reach",
@@ -4015,6 +4041,9 @@
       },
       "Gate": {
         "properties": {
+          "acceptHeldLocks": {
+            "type": "boolean"
+          },
           "checkedWith": {
             "$ref": "#/components/schemas/GateCheckedWith"
           },
@@ -4524,6 +4553,37 @@
           "id",
           "kind",
           "login"
+        ],
+        "type": "object"
+      },
+      "HeldLock": {
+        "properties": {
+          "holder": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "since": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "unitID": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "holder",
+          "name",
+          "namespace",
+          "since",
+          "tool",
+          "unitID"
         ],
         "type": "object"
       },
@@ -5433,6 +5493,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "testPeriod": {
+            "type": "string"
+          },
           "working": {
             "format": "int64",
             "type": "integer"
@@ -5442,6 +5505,7 @@
           "accounts",
           "floor",
           "missing",
+          "testPeriod",
           "working"
         ],
         "type": "object"
@@ -9111,6 +9175,9 @@
           "namespace": {
             "type": "string"
           },
+          "podCheck": {
+            "type": "string"
+          },
           "purpose": {
             "type": "string"
           },
@@ -9131,6 +9198,7 @@
           "lease",
           "name",
           "namespace",
+          "podCheck",
           "purpose",
           "readOnly",
           "updatedAt"
@@ -12544,6 +12612,12 @@
               "null"
             ]
           },
+          "podCheck": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "purpose": {
             "type": [
               "string",
@@ -12557,6 +12631,7 @@
           "isolation",
           "lease",
           "name",
+          "podCheck",
           "purpose"
         ],
         "type": "object"

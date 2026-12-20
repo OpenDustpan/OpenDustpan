@@ -244,7 +244,8 @@ func createJobPool(t *testing.T, pools runner.PoolStore, ns namespace.Namespace,
 	t.Helper()
 
 	p := runner.Pool{
-		ID: "", Namespace: ns.Name, Name: "prod", Purpose: runner.PurposeJobs, Lease: 0, Concurrency: 0,
+		PodCheck: "",
+		ID:       "", Namespace: ns.Name, Name: "prod", Purpose: runner.PurposeJobs, Lease: 0, Concurrency: 0,
 		Isolation: nil, GitCredentials: runner.GitCredentials{Mode: "", Helper: ""}, CreatedAt: at, UpdatedAt: at,
 	}
 

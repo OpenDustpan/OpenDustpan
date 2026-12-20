@@ -69,6 +69,7 @@ func forbiddenHandler(t *testing.T, err error) testHandler {
 		AuditChain:         nil,
 		AuditSinks:         nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		SignIn:             nil,

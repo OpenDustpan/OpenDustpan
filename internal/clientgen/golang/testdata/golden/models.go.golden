@@ -178,6 +178,7 @@ const (
 	ErrorCodeGateApproversUserMissing              ErrorCode = "gate.approvers-user-missing"
 	ErrorCodeGateDenied                            ErrorCode = "gate.denied"
 	ErrorCodeGateFinal                             ErrorCode = "gate.final"
+	ErrorCodeGateHeldLocks                         ErrorCode = "gate.held-locks"
 	ErrorCodeGateInvalid                           ErrorCode = "gate.invalid"
 	ErrorCodeGateLimit                             ErrorCode = "gate.limit"
 	ErrorCodeGateLimitGroupReach                   ErrorCode = "gate.limit-group-reach"

@@ -1578,8 +1578,10 @@ CREATE TABLE runner_pools (
     isolation text NOT NULL,
     git_mode text NOT NULL,
     git_helper text NOT NULL,
+    pod_check text DEFAULT 'designed'::text NOT NULL,
     created_at_ms bigint NOT NULL,
     updated_at_ms bigint NOT NULL,
+    CONSTRAINT runner_pools_pod_check_check CHECK ((pod_check = ANY (ARRAY['designed'::text, 'strict'::text]))),
     CONSTRAINT runner_pools_purpose_check CHECK ((purpose = ANY (ARRAY['jobs'::text, 'sweeps'::text])))
 );
 
