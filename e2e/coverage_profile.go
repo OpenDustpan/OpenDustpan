@@ -32,6 +32,7 @@ func coverageProfileRoutes(tb testing.TB) []RouteRef {
 	}
 
 	handler, err := profileapi.NewHandler(profileapi.Config{
+		AddressGate:   nil,
 		Profiles:      svc,
 		Opens:         nil,
 		Authenticator: coverageAuthenticator{},
