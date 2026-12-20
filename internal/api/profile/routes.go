@@ -112,9 +112,11 @@ func (h *Handler) buildRoutes() []Route {
 			return restoredAnswer()
 		}),
 		h.onProfile(h.readRoute(settingsPath, read, h.readSettings)),
-		h.onProfile(h.keyedRoute(http.MethodPatch, settingsPath, manage, h.changeSettings, func(identity.Object) answerFunc {
-			return settingsAnswer()
-		})),
+		h.onProfile(
+			h.keyedRoute(http.MethodPatch, settingsPath, manage, h.changeSettings, func(identity.Object) answerFunc {
+				return settingsAnswer()
+			}),
+		),
 		h.onSession(h.readRoute(sessionPath, open, h.readSession)),
 	}
 }

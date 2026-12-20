@@ -119,7 +119,7 @@ type lifecycleNotice struct {
 func (s *Service) notifyChange(ctx context.Context, a *Actor, n lifecycleNotice) {
 	if s.notifier == nil {
 		s.logger.LogAttrs(ctx, slog.LevelInfo, "profile: the notice was not sent: the server has no outbox",
-			slog.String("type", string(n.typ)), slog.String("profile", string(n.p.ID)))
+			slog.String("type", string(n.typ)), slog.String(keyProfile, string(n.p.ID)))
 
 		return
 	}
@@ -127,13 +127,17 @@ func (s *Service) notifyChange(ctx context.Context, a *Actor, n lifecycleNotice)
 	ns, err := s.namespaces.GetNamespace(ctx, n.p.Namespace)
 	if err != nil {
 		s.logger.LogAttrs(ctx, slog.LevelWarn, "profile: could not read the namespace of a notice",
-			slog.String("type", string(n.typ)), slog.String("profile", string(n.p.ID)))
+			slog.String("type", string(n.typ)), slog.String(keyProfile, string(n.p.ID)))
 
 		return
 	}
 
 	at := s.now().UTC()
-	attrs := map[string]string{"namespace": ns.Name.String(), "profile": string(n.p.Name), "profile-id": string(n.p.ID)}
+	attrs := map[string]string{
+		"namespace":  ns.Name.String(),
+		keyProfile:   string(n.p.Name),
+		"profile-id": string(n.p.ID),
+	}
 
 	maps.Copy(attrs, n.attrs)
 
@@ -147,7 +151,7 @@ func (s *Service) notifyChange(ctx context.Context, a *Actor, n lifecycleNotice)
 
 	if err = s.notifier.Append(ctx, ns.Fence(), []notify.Notification{note.Fit()}); err != nil {
 		s.logger.LogAttrs(ctx, slog.LevelWarn, "profile: could not append a notice",
-			slog.String("type", string(n.typ)), slog.String("profile", string(n.p.ID)),
+			slog.String("type", string(n.typ)), slog.String(keyProfile, string(n.p.ID)),
 			slog.String("error", err.Error()))
 	}
 }
