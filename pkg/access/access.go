@@ -226,6 +226,7 @@ var families = map[identity.Action]Family{
 	identity.ActionUnitEncrypt:                       FamilyData,
 	identity.ActionUnitDecrypt:                       FamilyData,
 	identity.ActionUnitWriteForced:                   FamilyData,
+	identity.ActionUnitDeleteForced:                  FamilyData,
 	identity.ActionUnitWriteUnlocked:                 FamilyData,
 	identity.ActionUnitSetOverrides:                  FamilyData,
 	identity.ActionUnitReadSecrets:                   FamilyData,

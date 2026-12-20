@@ -60,6 +60,7 @@ var settingFields = map[string]string{ //nolint:gochecknoglobals // A fixed decl
 	"ldap-allowed-ranges":             "ldapProviders",
 	"ldap-no-auto-create":             "ldapProviders",
 	"blob-cache-bytes":                "blobCacheBytes",
+	"password-hash-memory-budget-kib": "passwordHashBudgetKiB",
 	"max-checkpoint-bytes":            "maxCheckpointBytes",
 	"checkpoint-delta-cutoff":         "checkpointDeltaCutoff",
 	"disable-pulumi-journaling":       "disablePulumiJournaling",
@@ -155,6 +156,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// The settings resource of the api component shows the bound of one state
 	// version as the bound of the read of the state facts.
 	"maxStateBytes":               {"newTFEHandler": "api", "newWorkspaceService": "api", "settingDeclarations": "api"},
+	"passwordHashBudgetKiB":       {"newLocalUserService": "api"},
 	"maxBodyBytesInFlight":        {"newAdapters": "api", "newPulumiHandler": "api"},
 	"maxPluginSpools":             {"newRegistryService": "api"},
 	"maxPluginSpoolsPerPrincipal": {"newRegistryService": "api"},
@@ -183,6 +185,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"newNotifyDispatcher":    "worker",
 		"newNotifyWorker":        "worker",
 		"newSubscriptionService": "api",
+		"newProfileAPIs":         "api",
 		"removalAlertServiceOf":  "api",
 		"sinkSenders":            "api",
 		"lockWatchOf":            "worker",

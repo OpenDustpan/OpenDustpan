@@ -364,7 +364,9 @@ func (g *httpGateRun) denyForceUnlock() {
 
 	const name = "http gate: force-unlock stops at a deny gate"
 
-	g.put("http-unlock-e2e", `context.operation.kind == "unlock"`, gate.OutcomeDeny, gate.ModeEnforce)
+	// B holds the lock, so the save accepts the held lock: the gate meets the
+	// force-unlock, not the lock that B took before it.
+	g.putWhileLocked("http-unlock-e2e", `context.operation.kind == "unlock"`, gate.OutcomeDeny, gate.ModeEnforce)
 	g.tofu(name, true, g.refusedBy(refusal{
 		step: name, method: "UNLOCK", shown: "Unexpected HTTP response code 403", wants: []string{freezeText},
 	}), "", "force-unlock", "-force", "e2e-lock-2")
