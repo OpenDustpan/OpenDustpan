@@ -4,7 +4,7 @@ Status: accepted · 2026-11-22. Records decisions of the project owner of 22 Nov
 
 Changed by:
 
-- ADR 432 changes decision 1: each new housekeeping purpose that acts inside a namespace adds its own namespace role.
+- ADR 433 changes decision 1: each new housekeeping purpose that acts inside a namespace adds its own namespace role.
 
 Changes:
 
