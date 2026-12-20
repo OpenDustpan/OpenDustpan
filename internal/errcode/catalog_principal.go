@@ -7,11 +7,11 @@ const (
 	PrincipalAlreadyExists = "principal.already-exists"
 	// PrincipalBreakGlassKind means that the principal is marked as a break-glass account but is not a person.
 	PrincipalBreakGlassKind = "principal.break-glass-kind"
-	// PrincipalBreakGlassNoticeFailed means that the store could not write the break-glass disable notice.
+	// PrincipalBreakGlassNoticeFailed means that the store could not write the break-glass notice.
 	PrincipalBreakGlassNoticeFailed = "principal.break-glass-notice-failed"
-	// PrincipalBreakGlassNoticeRefused means that the break-glass disable notice was refused.
+	// PrincipalBreakGlassNoticeRefused means that the break-glass notice was refused.
 	PrincipalBreakGlassNoticeRefused = "principal.break-glass-notice-refused"
-	// PrincipalBreakGlassNoticeUnavailable means that the store cannot write the break-glass disable notice.
+	// PrincipalBreakGlassNoticeUnavailable means that the store cannot write the break-glass notice.
 	PrincipalBreakGlassNoticeUnavailable = "principal.break-glass-notice-unavailable"
 	// PrincipalBreakGlassPassword means that a break-glass account has a local password.
 	PrincipalBreakGlassPassword = "principal.break-glass-password"
@@ -57,13 +57,13 @@ func principalSpecs() []Spec {
 		},
 		{
 			Code:    PrincipalBreakGlassNoticeFailed,
-			Meaning: "the store could not write the break-glass disable notice",
+			Meaning: "the store could not write the break-glass notice",
 			Args:    nil,
 		},
-		{Code: PrincipalBreakGlassNoticeRefused, Meaning: "the break-glass disable notice was refused", Args: nil},
+		{Code: PrincipalBreakGlassNoticeRefused, Meaning: "the break-glass notice was refused", Args: nil},
 		{
 			Code:    PrincipalBreakGlassNoticeUnavailable,
-			Meaning: "the store cannot write the break-glass disable notice",
+			Meaning: "the store cannot write the break-glass notice",
 			Args:    nil,
 		},
 		{Code: PrincipalBreakGlassPassword, Meaning: "a break-glass account has a local password", Args: nil},

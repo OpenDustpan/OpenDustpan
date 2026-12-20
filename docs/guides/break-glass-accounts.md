@@ -282,7 +282,8 @@ count as working.
 
 If the server cannot store the notice, the disable fails. The account stays
 enabled. At startup the server logs a warning if the principal store cannot
-write the notice in the disable transaction.
+write the notice in the transaction of the change. Such a store refuses each
+disable and each delete of a break-glass account.
 
 A restore that reapplies a disable can send the warning again. Its
 actor is `restore-replay`. Check the delivery history of the configured
@@ -296,6 +297,29 @@ sign in. The next use or sweep can retry the expiry.
 
 The caller must hold every action that the grants of the account give, as
 for every other principal. A caller that does not hold them gets 403.
+
+## Delete one of two accounts
+
+The delete of a break-glass account follows the same rule as the disable: the
+server refuses it when it would take the last enabled account of its scope. Delete
+an installation account with `DELETE /api/server/principals/{id}`. Delete a
+namespace account with the same route, or with
+`DELETE /api/server/namespaces/{namespace}/principals/{id}`. The namespace
+route answers 404 for an account of another namespace.
+
+A delete writes a warning named `break-glass.deleted` to the server outbox for
+the installation administrators. For a namespace account, the namespace
+administrators get a copy in the namespace outbox. The notice has the same
+shape as the disable warning: the account ID, the actor ID, the time in the
+attribute `deleted.at`, and the remaining working account count for that
+scope. The server stores the delete, its audit entry and the warning together
+or not at all. If the server cannot store the warning, the delete fails, the account
+stays, and the answer is 500 with the code `principal.break-glass-notice-failed`.
+
+Maintenance mode refuses the delete of a break-glass account with 503 and the
+code `maintenance.in-maintenance`. The audit log records the refused delete.
+To take a break-glass account out of use in maintenance mode, disable it with
+`POST /api/server/principals/{id}/disable`. A restore never replays a delete.
 
 ## Replace the last account
 
