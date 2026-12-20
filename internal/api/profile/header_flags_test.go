@@ -3,6 +3,7 @@ package profile_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -193,33 +194,6 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 
 			return p
 		},
-		"listDeletedProfiles": func(t *testing.T) headertest.Probe {
-			t.Helper()
-
-			return probe(t, http.MethodGet, deletedBase, "", "")
-		},
-		"restoreProfile": func(t *testing.T) headertest.Probe {
-			t.Helper()
-
-			path, _ := fresh(t)
-			wantCode(t, "delete", f.do(t, send("admin", http.MethodDelete, path, "")), http.StatusNoContent)
-
-			return probe(t, http.MethodPost, path+"/restore", "", "")
-		},
-		"getProfileSettings": func(t *testing.T) headertest.Probe {
-			t.Helper()
-
-			path, etag := fresh(t)
-
-			return probe(t, http.MethodGet, path+"/settings", "", etag)
-		},
-		"updateProfileSettings": func(t *testing.T) headertest.Probe {
-			t.Helper()
-
-			path, etag := fresh(t)
-
-			return probe(t, http.MethodPatch, path+"/settings", `{"deletionProtection": false}`, etag)
-		},
 		"readProfileSession": func(t *testing.T) headertest.Probe {
 			t.Helper()
 
@@ -238,6 +212,8 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 			return probe(t, http.MethodGet, sessionBase+"/"+wire.SessionID, "", "")
 		},
 	}
+
+	maps.Copy(scenarios, lifecycleHeaderScenarios(f, probe, fresh))
 
 	ops := f.handler.Operations()
 	if len(ops) != len(scenarios) {
@@ -303,4 +279,45 @@ func replayNamesSession(first, again headertest.Answer) bool {
 	}
 
 	return wire.SessionID != "" && strings.Contains(again.Body, wire.SessionID)
+}
+
+// headerProbe makes the probe of one request of the header check.
+type headerProbe func(t *testing.T, method, target, body, etag string) headertest.Probe
+
+// freshProfile creates a profile and returns its path and the ETag of its
+// first revision.
+type freshProfile func(t *testing.T) (string, string)
+
+// lifecycleHeaderScenarios are the header scenarios of the routes of the
+// deleted profiles and the settings of a profile.
+func lifecycleHeaderScenarios(f fixture, probe headerProbe, fresh freshProfile) map[string]headertest.Scenario {
+	return map[string]headertest.Scenario{
+		"listDeletedProfiles": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			return probe(t, http.MethodGet, deletedBase, "", "")
+		},
+		"restoreProfile": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			path, _ := fresh(t)
+			wantCode(t, "delete", f.do(t, send("admin", http.MethodDelete, path, "")), http.StatusNoContent)
+
+			return probe(t, http.MethodPost, path+"/restore", "", "")
+		},
+		"getProfileSettings": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			path, etag := fresh(t)
+
+			return probe(t, http.MethodGet, path+"/settings", "", etag)
+		},
+		"updateProfileSettings": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			path, etag := fresh(t)
+
+			return probe(t, http.MethodPatch, path+"/settings", `{"deletionProtection": false}`, etag)
+		},
+	}
 }

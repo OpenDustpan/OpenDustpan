@@ -482,7 +482,7 @@ func testExpired(t *testing.T, s Store) {
 	deleteUntil(t, s, beta, early, epoch().Add(time.Hour))
 	deleteUntil(t, s, acme, kept, epoch().Add(longAfter))
 
-	got, err := s.Profiles.Expired(t.Context(), epoch().Add(2*time.Hour), bigPage)
+	got, err := s.Profiles.Expired(t.Context(), epoch().Add(2*time.Hour), nil, bigPage)
 	if err != nil {
 		t.Fatalf("Expired: %v", err)
 	}
@@ -492,13 +492,10 @@ func testExpired(t *testing.T, s Store) {
 		t.Fatalf("Expired = %+v, want early of beta, then late of acme", got)
 	}
 
-	first, err := s.Profiles.Expired(t.Context(), epoch().Add(2*time.Hour), 1)
-	if err != nil || len(first) != 1 || first[0].ID != early.ID {
-		t.Errorf("Expired with limit 1 = %+v, %v, want early", first, err)
-	}
+	wantExpiredPages(t, s, early.ID, late.ID)
 
 	for _, limit := range []int{0, profile.MaxPurgePage + 1} {
-		_, err = s.Profiles.Expired(t.Context(), epoch(), limit)
+		_, err = s.Profiles.Expired(t.Context(), epoch(), nil, limit)
 		wantErr(t, "Expired with a limit out of range", err, profile.ErrInvalid)
 	}
 }
@@ -688,4 +685,27 @@ func retractFirst(t *testing.T, s Store, ns namespace.Namespace, p profile.Profi
 	}
 
 	return p
+}
+
+// wantExpiredPages reads the expired profiles at two hours after the epoch,
+// one at a time: first, then second after it, then none.
+func wantExpiredPages(t *testing.T, s Store, first, second profile.ID) {
+	t.Helper()
+
+	now := epoch().Add(2 * time.Hour)
+
+	page, err := s.Profiles.Expired(t.Context(), now, nil, 1)
+	if err != nil || len(page) != 1 || page[0].ID != first {
+		t.Fatalf("Expired with limit 1 = %+v, %v, want %s", page, err, first)
+	}
+
+	page, err = s.Profiles.Expired(t.Context(), now, profile.ExpiredCursorOf(&page[0]), 1)
+	if err != nil || len(page) != 1 || page[0].ID != second {
+		t.Fatalf("Expired after %s = %+v, %v, want %s", first, page, err, second)
+	}
+
+	page, err = s.Profiles.Expired(t.Context(), now, profile.ExpiredCursorOf(&page[0]), 1)
+	if err != nil || len(page) != 0 {
+		t.Errorf("Expired after %s = %+v, %v, want no profile", second, page, err)
+	}
 }

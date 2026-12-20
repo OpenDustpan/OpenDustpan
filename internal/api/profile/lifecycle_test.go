@@ -259,4 +259,6 @@ func TestDeletedListPages(t *testing.T) {
 			f.do(t, get("reader", deletedBase+"?pageToken="+url.QueryEscape(token))), http.StatusBadRequest)
 	}
 	wantCode(t, "a page size of 0", f.do(t, get("reader", deletedBase+"?pageSize=0")), http.StatusBadRequest)
+	wantCode(t, "a page size of 501", f.do(t, get("reader", deletedBase+"?pageSize=501")), http.StatusBadRequest)
+	wantCode(t, "a page size of 500", f.do(t, get("reader", deletedBase+"?pageSize=500")), http.StatusOK)
 }

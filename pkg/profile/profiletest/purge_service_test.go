@@ -2,6 +2,7 @@ package profiletest_test
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -186,4 +187,77 @@ func TestDeleteAndRestoreNotify(t *testing.T) {
 	if notes[0].Attributes["purge-after"] != lifecycleNow().Add(time.Hour).Format(time.RFC3339) {
 		t.Errorf("purgeAfter = %q, want the end of the window", notes[0].Attributes["purge-after"])
 	}
+}
+
+// TestPurgeSkipsADeniedNamespace holds more expired profiles than one page
+// in acme, whose purge grant is gone, and one later expired profile in beta,
+// whose grant stays. One pass purges the profile of beta: the denied
+// namespace does not stop the purge of the other namespaces. The pass writes
+// one denied entry for acme and keeps each profile of acme.
+func TestPurgeSkipsADeniedNamespace(t *testing.T) {
+	t.Parallel()
+
+	g := noPurgeGrants()
+	g[purgeSubject+" "+identity.NamespaceObject("beta").String()] = []identity.Action{identity.ActionProfilePurge}
+
+	f := newPurgeFixture(t, g)
+	beta := f.m.namespaces[f.ns]
+	beta.Name, beta.ID = "beta", namespace.NewID()
+	f.m.namespaces["beta"] = beta
+
+	for i := range profile.MaxPurgePage + 5 {
+		p, _, err := f.svc.Create(t.Context(), actor("writer"), f.ns,
+			newProfileInput(fmt.Sprintf("app-%03d", i), secretDoc, ""))
+		if err != nil {
+			t.Fatalf("Create in acme: %v", err)
+		}
+
+		err = f.svc.Delete(t.Context(), actor("manager"), f.target(profile.RefByID(p.ID)),
+			profile.Removal{IfLatest: 0, Reason: ""})
+		if err != nil {
+			t.Fatalf("Delete in acme: %v", err)
+		}
+	}
+
+	*f.clock = f.clock.Add(30 * time.Minute)
+
+	late, _, err := f.svc.Create(t.Context(), actor("writer"), "beta", newProfileInput("late", secretDoc, ""))
+	if err != nil {
+		t.Fatalf("Create in beta: %v", err)
+	}
+
+	err = f.svc.Delete(t.Context(), actor("manager"), profile.Target{Namespace: "beta", Ref: profile.RefByID(late.ID)},
+		profile.Removal{IfLatest: 0, Reason: ""})
+	if err != nil {
+		t.Fatalf("Delete in beta: %v", err)
+	}
+
+	*f.clock = f.clock.Add(2 * time.Hour)
+	denied := purgeEntriesWith(f, audit.OutcomeDenied)
+
+	purged, err := f.svc.Purge(t.Context(), purgeActor(t))
+	if err != nil || len(purged) != 1 || purged[0].ID != late.ID {
+		t.Fatalf("Purge = %v, %v, want late of beta", purged, err)
+	}
+
+	if got := purgeEntriesWith(f, audit.OutcomeDenied); got != denied+1 {
+		t.Errorf("denied purge entries = %d, want %d", got, denied+1)
+	}
+}
+
+// purgeEntriesWith counts the profile:purge entries of acme with outcome.
+func purgeEntriesWith(f purgeFixture, outcome audit.Outcome) int {
+	f.m.mu.Lock()
+	defer f.m.mu.Unlock()
+
+	n := 0
+
+	entries := f.m.entries[f.ns]
+	for i := range entries {
+		if entries[i].Action == string(identity.ActionProfilePurge) && entries[i].Outcome == outcome {
+			n++
+		}
+	}
+
+	return n
 }

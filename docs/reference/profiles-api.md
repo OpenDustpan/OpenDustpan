@@ -629,12 +629,15 @@ The server sends the notification `profile.restored`.
 
 The schedule `profile.retention-expiry` runs each hour. It purges each deleted
 profile whose window ended: in one transaction it deletes the revisions, the
-reads that name the profile, the open sessions, the data key and the profile.
-The audit entries stay. The purge runs as the housekeeping principal
+labels, the tags, the retractions, the reads that name the profile, the open
+sessions, the data key and the profile. The audit entries stay. One run purges
+at most 100 profiles. The purge runs as the housekeeping principal
 `housekeeping:profile-purge`, which holds `profile:purge` on each namespace
 through a stored grant. Each purge writes an audit entry with the action
 `profile:purge`. When the grant of a namespace is revoked, the purge keeps the
-profiles of that namespace and writes an entry with the outcome `denied`.
+profiles of that namespace, writes one entry with the outcome `denied` for
+that namespace in each run, and goes on with the profiles of the other
+namespaces.
 
 ### Deletion protection
 

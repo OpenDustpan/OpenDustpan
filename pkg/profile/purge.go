@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
@@ -30,42 +31,86 @@ const (
 	RetentionExpiryInterval = time.Hour
 )
 
-// Purge runs one pass of the purge as the principal of by: it reads at most
-// MaxPurgePage deleted profiles whose retention period ended, and purges each
-// one in its own transaction, with an audit entry of the action
-// profile:purge. A profile that a restore took back before the purge is not
-// an error. Each purge needs profile:purge on the namespace of the profile:
-// a refusal writes an audit entry with the outcome denied and keeps the
-// profile. It returns the profiles that it purged, and an error when a read
-// or a purge failed. The next run tries a failed or denied profile again.
+// Purge runs one pass of the purge as the principal of by. It reads the
+// deleted profiles whose retention period ended, page by page, and purges
+// each one in its own transaction, with an audit entry of the action
+// profile:purge, up to MaxPurgePage purges and MaxPurgeScan profiles read in
+// one pass. A profile that a restore took back before the purge is not an
+// error. Each purge needs profile:purge on the namespace of the profile: a
+// refusal writes an audit entry with the outcome denied and keeps the
+// profile, and the pass skips the other profiles of that namespace, so a
+// namespace with no grant does not stop the purge of the other namespaces.
+// It returns the profiles that it purged, and an error when a read or a
+// purge failed. The next pass tries a failed or denied profile again.
 func (s *Service) Purge(ctx context.Context, by *Actor) ([]Deleted, error) {
-	now := s.now().UTC()
-
-	due, err := s.store.Expired(ctx, now, MaxPurgePage)
-	if err != nil {
-		return nil, fmt.Errorf("list expired profiles: %w", err)
-	}
+	pass := purgePass{by: by, now: s.now().UTC(), denied: map[namespace.Name]bool{}, purged: nil, errs: nil}
 
 	var (
-		purged []Deleted
-		errs   []error
+		after *ExpiredCursor
+		read  int
 	)
 
-	for i := range due {
-		purgeErr := s.purgeOne(ctx, by, &due[i], now)
-
-		switch {
-		case purgeErr == nil:
-			purged = append(purged, due[i])
-		case errors.Is(purgeErr, errPurgeDenied), errors.Is(purgeErr, ErrNotFound):
-			// The entry of the denial is in the audit log. A not found profile
-			// is one that a restore took back after the read.
-		default:
-			errs = append(errs, purgeErr)
+	for len(pass.purged) < MaxPurgePage && read < MaxPurgeScan {
+		due, err := s.store.Expired(ctx, pass.now, after, MaxPurgePage)
+		if err != nil {
+			return pass.purged, errors.Join(append(pass.errs, fmt.Errorf("list expired profiles: %w", err))...)
 		}
+
+		read += len(due)
+
+		for i := range due {
+			if len(pass.purged) >= MaxPurgePage {
+				break
+			}
+
+			s.purgeDue(ctx, &pass, &due[i])
+		}
+
+		if len(due) < MaxPurgePage {
+			break
+		}
+
+		after = ExpiredCursorOf(&due[len(due)-1])
 	}
 
-	return purged, errors.Join(errs...)
+	return pass.purged, errors.Join(pass.errs...)
+}
+
+// MaxPurgeScan is the most deleted profiles that one pass of Purge reads.
+const MaxPurgeScan = 100 * MaxPurgePage
+
+// purgePass is the state of one pass of Purge: its principal and time, the
+// namespaces that denied the purge in the pass, the profiles that it purged
+// and the errors.
+type purgePass struct {
+	by     *Actor
+	now    time.Time
+	denied map[namespace.Name]bool
+	purged []Deleted
+	errs   []error
+}
+
+// purgeDue purges the deleted profile d, unless the pass found its namespace
+// denied, and records the outcome in the pass.
+func (s *Service) purgeDue(ctx context.Context, pass *purgePass, d *Deleted) {
+	if pass.denied[d.Namespace] {
+		return
+	}
+
+	err := s.purgeOne(ctx, pass.by, d, pass.now)
+
+	switch {
+	case err == nil:
+		pass.purged = append(pass.purged, *d)
+	case errors.Is(err, errPurgeDenied):
+		// The entry of the denial is in the audit log. The pass skips the
+		// other profiles of the namespace.
+		pass.denied[d.Namespace] = true
+	case errors.Is(err, ErrNotFound):
+		// A restore took the profile back after the read.
+	default:
+		pass.errs = append(pass.errs, err)
+	}
 }
 
 // errPurgeDenied marks a purge that the authorizer refused. Purge counts it
