@@ -386,3 +386,38 @@ func TestRollbackRoutingChangeIsAudited(t *testing.T) {
 
 	wantOneDenied(t, fx, before)
 }
+
+// TestRetractChecksTheProfileObject shows that a retract checks
+// profile:manage on the object of the profile: a grant on app allows it, and
+// a grant on another profile does not.
+func TestRetractChecksTheProfileObject(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		manageOn string
+		want     error
+	}{
+		{name: "manage on the profile", manageOn: "app", want: nil},
+		{name: "manage on another profile", manageOn: "c", want: identity.ErrDenied},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fx := newTagFixture(t)
+
+			obj, err := profile.ObjectOf(fx.ns, mustID(t, fx.openFixture, tc.manageOn))
+			if err != nil {
+				t.Fatalf("ObjectOf: %v", err)
+			}
+
+			fx.grants["keeper "+obj.String()] = []identity.Action{read, manage}
+
+			if _, err = fx.retractAs(t, "keeper", "a secret in a plain value", 1, 3); !errors.Is(err, tc.want) {
+				t.Fatalf("retract of revision 1 of app: got %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
