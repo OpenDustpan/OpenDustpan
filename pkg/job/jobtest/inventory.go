@@ -16,6 +16,7 @@ import (
 func inventoryCases() []suiteCase {
 	return []suiteCase{
 		{"QueryUnits requires a live phase claim for running", withInventory(testInventoryRunning)},
+		{"QueryUnits drops active jobs after deletion and recreation", withInventory(testInventoryDelete)},
 		{"QueryUnits tracks queued siblings through cancellation and dispatch", withInventory(testInventoryQueue)},
 		{"QueryUnits tracks approval and queued jobs independently", withInventory(testInventoryApproval)},
 		{"QueryUnits filters jobs and locks before paging", withInventory(testInventoryPages)},
@@ -498,4 +499,46 @@ func showsRunning(e *inventory.Entry) bool {
 	return slices.ContainsFunc(e.StatesOf(), func(st inventory.StateSince) bool {
 		return st.State == inventory.StateRunning
 	})
+}
+
+func testInventoryDelete(t *testing.T, h Harness, s inventory.Reader) {
+	t.Helper()
+
+	fence, err := h.Domain.CreateNamespace(t.Context(), "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	createStack := func() fixture {
+		t.Helper()
+
+		unit, err := h.Domain.CreateUnit(t.Context(), fence, "pulumi", "web/prod")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fixture{fence: fence, unit: unit}
+	}
+
+	f := createStack()
+	a := liveRunning(t, h, s, f)
+	queued := create(t, h, f, newJob(f.unit, job.OperationRefresh, ""), nil)
+	checkJobStates(t, s, f,
+		inventory.StateSince{State: inventory.StateRunning, Since: jobOf(t, h, a.Job.ID).StateChangedAt},
+		inventory.StateSince{State: inventory.StateQueued, Since: queued.StateChangedAt})
+
+	if err := h.Domain.RemoveUnit(t.Context(), fence, f.unit); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetUnit(t.Context(), f.unit.UnitID()); !errors.Is(err, inventory.ErrUnitNotFound) {
+		t.Fatalf("GetUnit after deletion = %v, want ErrUnitNotFound", err)
+	}
+	checkForeignFilters(t, s, f)
+
+	next := createStack()
+	if next.unit.UnitID() == f.unit.UnitID() {
+		t.Fatal("the new stack reused the deleted stack ID")
+	}
+	assertState(t, h, queued.ID, job.StateQueued)
+	assertState(t, h, a.Job.ID, job.StateRunning)
+	checkJobStates(t, s, next)
+	checkForeignFilters(t, s, next)
 }
