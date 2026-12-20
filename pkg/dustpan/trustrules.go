@@ -178,6 +178,7 @@ func newTrustRuleHandler(
 	}
 
 	handler, err := trustrules.NewHandler(trustrules.Config{
+		AddressGate:    routeAddressGate(cfg),
 		MtlsExchanger:  mtls,
 		MtlsGuard:      mtlsGuard,
 		OnMtlsRefused:  mtlsRefusedHook(cfg.observed),
