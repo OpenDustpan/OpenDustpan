@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -44,9 +43,6 @@ func (l Level) segments() (int, bool) {
 	}
 }
 
-// maxSegmentLength bounds a profile name in a scope key, before encoding.
-const maxSegmentLength = 300
-
 // MaxBlueprintNameBytes is the most bytes in the name of a blueprint. It
 // equals the bound of a self-service blueprint name, which a test of Self-service checks.
 const MaxBlueprintNameBytes = 63
@@ -64,7 +60,7 @@ const MaxScopeKeyLength = len("unit/") + 100 + len("/") + 100 + len("/") + 3*300
 //	collection/<namespace>/<collection>
 //	unit/<namespace>/<tool>/<name>
 //	blueprint/<blueprint>/<version number>
-//	profile/<namespace>/<profile>
+//	profile/<namespace>/<prf-ID>
 //
 // Each variable segment is percent-encoded, so a segment never holds '/'.
 // The Pulumi stack web/prod of acme has the key unit/acme/pulumi/web%2Fprod.
@@ -183,21 +179,16 @@ func BlueprintScope(name string, version int) (Scope, error) {
 	return Scope{level: LevelBlueprint, seg: [3]string{name, strconv.Itoa(version), ""}, unitID: ""}, nil
 }
 
-// ProfileScope returns the scope of the profile name of ns. No owner package
-// of profiles holds a name grammar yet, so the name is 1 to 300 bytes of
-// valid UTF-8.
-func ProfileScope(ns namespace.Name, name string) (Scope, error) {
-	if !validSegment(name) {
-		return Scope{}, fmt.Errorf("%w: profile scope %q", ErrInvalid, name)
+// ProfileScope returns the scope of the profile with the stable ID id in ns.
+// The key names the ID and never the name, so a rename keeps the
+// configuration of the profile. It returns ErrInvalid for a name, or for
+// any text that is not a profile ID.
+func ProfileScope(ns namespace.Name, id string) (Scope, error) {
+	if _, err := identity.ProfileObject(ns, id); err != nil {
+		return Scope{}, fmt.Errorf("%w: profile scope: %w", ErrInvalid, err)
 	}
 
-	return Scope{level: LevelProfile, seg: [3]string{ns.String(), name, ""}, unitID: ""}, nil
-}
-
-// validSegment reports whether s can be a profile segment: 1 to 300 bytes of
-// valid UTF-8.
-func validSegment(s string) bool {
-	return s != "" && len(s) <= maxSegmentLength && utf8.ValidString(s)
+	return Scope{level: LevelProfile, seg: [3]string{ns.String(), id, ""}, unitID: ""}, nil
 }
 
 // Level returns the level of s. The zero Scope has the empty level.

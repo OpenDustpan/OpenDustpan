@@ -117,6 +117,7 @@ func TestServerScopeWithBuiltInRoles(t *testing.T) {
 	seedRealPrincipal(t, st, "bob", "", identity.Object{})
 
 	handler, err := apitaudit.NewHandler(apitaudit.Config{
+		AddressGate:    nil,
 		OnAuditFailure: nil,
 		Namespaces:     namespaces,
 		Entries:        st,

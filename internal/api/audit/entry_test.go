@@ -140,6 +140,7 @@ func TestReadOneEntryWithoutReader(t *testing.T) {
 	}
 
 	handler, err := apitaudit.NewHandler(apitaudit.Config{
+		AddressGate:    nil,
 		OnAuditFailure: nil,
 		Namespaces:     namespaces,
 		Entries:        entries,
@@ -218,6 +219,7 @@ func TestReadOneEntryOfAnUnknownNamespaceAnswers404(t *testing.T) {
 	}
 
 	handler, err := apitaudit.NewHandler(apitaudit.Config{
+		AddressGate:    nil,
 		OnAuditFailure: nil,
 		Namespaces:     namespaces,
 		Entries:        entries,
@@ -250,6 +252,7 @@ func newReaderHandler(t *testing.T, reader audit.EntryReader) http.Handler {
 	}
 
 	handler, err := apitaudit.NewHandler(apitaudit.Config{
+		AddressGate:    nil,
 		OnAuditFailure: nil,
 		Namespaces:     namespaces,
 		Entries:        &memAuditStore{entries: map[namespace.Name][]audit.Entry{}, err: nil, lists: 0},

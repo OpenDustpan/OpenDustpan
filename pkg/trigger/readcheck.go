@@ -44,9 +44,8 @@ var (
 var ErrReadGrant = errors.New("a grant for the read of the outputs is missing")
 
 // OutputReadCheck decides check 2 of the read of an output for a job that a
-// trigger started. The namespace service principal that started the job
-// holds no read action, so the grants of the last saver of the trigger decide,
-// as they are now. The decision fails closed: a trigger that is gone, a
+// trigger started. The grants of the last saver of the trigger decide, as
+// they are now. The decision fails closed: a trigger that is gone, a
 // saver that is missing, deleted or disabled, and any error of a port deny.
 type OutputReadCheck struct {
 	store      Store

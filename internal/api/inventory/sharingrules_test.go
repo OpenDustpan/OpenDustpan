@@ -56,6 +56,7 @@ func newRulesFixtureWith(t *testing.T, routeAuthz, serviceAuthz identity.Authori
 	auditStore := &memAudit{mu: sync.Mutex{}, entries: nil}
 
 	handler, err := newCheckedHandler(t, apiinventory.Config{
+		AddressGate:   nil,
 		Placements:    nil,
 		OutputSharing: testOutputSharing(t, settings, nsStore, serviceAuthz),
 		Outputs:       nil,
