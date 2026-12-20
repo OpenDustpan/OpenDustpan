@@ -38,6 +38,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -64,6 +65,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
@@ -400,14 +402,19 @@ type serveFlags struct {
 	brandingPreset            string
 	// layer is the static layer of the settings resource. settingsSync records
 	// it in the store.
-	layer                       *cli.StaticLayer
-	settingsSync                func(ctx context.Context) error
-	components                  string
-	keyFile                     string
-	maxCheckpointBytes          int64
-	maxSecretBatchBytes         int64
-	maxStateBytes               int64
-	blobCacheBytes              int64
+	layer               *cli.StaticLayer
+	settingsSync        func(ctx context.Context) error
+	components          string
+	keyFile             string
+	maxCheckpointBytes  int64
+	maxSecretBatchBytes int64
+	maxStateBytes       int64
+	blobCacheBytes      int64
+	// passwordHashBudgetKiB is the memory that the password hashes of the
+	// instance share, in KiB.
+	passwordHashBudgetKiB int64
+	// passwordHashBudget is passwordHashBudgetKiB after checkFlags checked it.
+	passwordHashBudget          uint32
 	maxBodyBytesInFlight        int64
 	maxPluginSpools             int64
 	maxPluginSpoolsPerPrincipal int64
@@ -454,8 +461,9 @@ func (f *serveFlags) kind() installation.Kind {
 
 // check refuses settings that are wrong together or out of range: the TLS
 // pair, the log level and format, the size limits, the delta cutoff, the
-// soft-delete retention and the trusted proxies. It keeps the parsed
-// retention in f.retention.
+// soft-delete retention, the trusted proxies and the password hash budget. It
+// keeps the parsed retention in f.retention and the checked hash budget in
+// f.passwordHashBudget.
 // Serve runs it at start and on each reload of the configuration file.
 func (f *serveFlags) check() error {
 	if err := f.checkNames(); err != nil {
@@ -470,19 +478,7 @@ func (f *serveFlags) check() error {
 		return err
 	}
 
-	sizeLimits := []int64{
-		f.maxCheckpointBytes,
-		f.maxSecretBatchBytes,
-		f.maxStateBytes,
-		f.maxBodyBytesInFlight,
-		f.blobCacheBytes,
-	}
-
-	if err := checkSizeFlags(sizeLimits); err != nil {
-		return err
-	}
-
-	if err := checkCountFlags(f.checkpointDeltaCutoff, f.maxPluginSpools, f.maxPluginSpoolsPerPrincipal); err != nil {
+	if err := f.checkLimits(); err != nil {
 		return err
 	}
 
@@ -666,6 +662,7 @@ func (f *serveFlags) registerKey(fs *flag.FlagSet) {
 func (f *serveFlags) registerStorage(fs *flag.FlagSet) error {
 	cli.ByFlag("blob-store").String(fs, &f.blobStore)
 	cli.ByFlag("blob-cache-bytes").Int64(fs, &f.blobCacheBytes)
+	cli.ByFlag("password-hash-memory-budget-kib").Int64(fs, &f.passwordHashBudgetKiB)
 	cli.ByFlag("s3-endpoint").String(fs, &f.s3Endpoint)
 	cli.ByFlag("s3-region").String(fs, &f.s3Region)
 	cli.ByFlag("backup-target").String(fs, &f.backupTarget)
@@ -1397,6 +1394,23 @@ func (f *serveFlags) logComponents(ctx context.Context, logger *slog.Logger) err
 	return nil
 }
 
+// limitOptions returns the NewServer options of the size limits, the plugin
+// spools, the blob cache, the password hash memory budget and the checkpoint
+// delta cutoff. checkFlags checked each value.
+func (f *serveFlags) limitOptions() []dustpan.Option {
+	return []dustpan.Option{
+		dustpan.WithMaxCheckpointBytes(int(f.maxCheckpointBytes)),
+		dustpan.WithMaxSecretBatchBytes(int(f.maxSecretBatchBytes)),
+		dustpan.WithMaxStateBytes(f.maxStateBytes),
+		dustpan.WithMaxBodyBytesInFlight(f.maxBodyBytesInFlight),
+		dustpan.WithMaxPluginSpools(int(f.maxPluginSpools)),
+		dustpan.WithMaxPluginSpoolsPerPrincipal(int(f.maxPluginSpoolsPerPrincipal)),
+		dustpan.WithBlobCache(f.blobCacheBytes),
+		dustpan.WithPasswordHashMemoryBudget(f.passwordHashBudget),
+		dustpan.WithCheckpointDeltaCutoff(int(f.checkpointDeltaCutoff)),
+	}
+}
+
 // serverOptions returns the NewServer options for the opened store, blob
 // store, authenticator, key wrapper and logger, with the audit chain
 // setting and the signed audit checkpoints.
@@ -1452,14 +1466,6 @@ func (f *serveFlags) serverOptions(
 		dustpan.WithPublicURL(f.publicURL),
 		dustpan.WithIssuerBaseURL(f.issuerBaseURL),
 		dustpan.WithVersion(version),
-		dustpan.WithMaxCheckpointBytes(int(f.maxCheckpointBytes)),
-		dustpan.WithMaxSecretBatchBytes(int(f.maxSecretBatchBytes)),
-		dustpan.WithMaxStateBytes(f.maxStateBytes),
-		dustpan.WithMaxBodyBytesInFlight(f.maxBodyBytesInFlight),
-		dustpan.WithMaxPluginSpools(int(f.maxPluginSpools)),
-		dustpan.WithMaxPluginSpoolsPerPrincipal(int(f.maxPluginSpoolsPerPrincipal)),
-		dustpan.WithBlobCache(f.blobCacheBytes),
-		dustpan.WithCheckpointDeltaCutoff(int(f.checkpointDeltaCutoff)),
 		dustpan.WithDisablePulumiJournaling(f.disablePulumiJournaling),
 		dustpan.WithAuditChain(chain),
 		dustpan.WithSoftDeleteRetention(f.retention),
@@ -1468,7 +1474,7 @@ func (f *serveFlags) serverOptions(
 		// the static layer of the settings resource carries it, not an option.
 		dustpan.WithInstanceID(f.instanceID),
 		dustpan.WithInstanceName(f.instanceName),
-	}, append(signIn, checkpoints...)...)
+	}, append(append(f.limitOptions(), signIn...), checkpoints...)...)
 
 	tail, tailErr := f.storeOptions(st)
 	if tailErr != nil {
@@ -2059,6 +2065,56 @@ func parseRetention(s string) (time.Duration, error) {
 	}
 
 	return d, nil
+}
+
+// checkLimits refuses a size limit, a count or a password hash budget out of
+// its range. It keeps the checked hash budget in f.passwordHashBudget.
+func (f *serveFlags) checkLimits() error {
+	sizeLimits := []int64{
+		f.maxCheckpointBytes,
+		f.maxSecretBatchBytes,
+		f.maxStateBytes,
+		f.maxBodyBytesInFlight,
+		f.blobCacheBytes,
+	}
+
+	if err := checkSizeFlags(sizeLimits); err != nil {
+		return err
+	}
+
+	if err := checkCountFlags(f.checkpointDeltaCutoff, f.maxPluginSpools, f.maxPluginSpoolsPerPrincipal); err != nil {
+		return err
+	}
+
+	budget, err := hashBudgetOf(f.passwordHashBudgetKiB)
+	if err != nil {
+		return err
+	}
+
+	f.passwordHashBudget = budget
+
+	return nil
+}
+
+// errHashBudget reports a password hash memory budget out of its range.
+var errHashBudget = fmt.Errorf(
+	"--password-hash-memory-budget-kib must be from %d to %d: set a value in that range, or leave it out for %d",
+	localuser.MinHashMemoryBudgetKiB, uint32(math.MaxUint32), localuser.DefaultHashMemoryBudgetKiB,
+)
+
+// hashBudgetOf returns kib as the budget of the password hashes. It returns
+// errHashBudget unless kib is from localuser.MinHashMemoryBudgetKiB to the
+// largest uint32, so one hash at the highest memory cost always fits and the
+// value converts with no overflow.
+func hashBudgetOf(kib int64) (uint32, error) {
+	// Defense in depth: argon2id.NewBudget refuses a budget below the floor
+	// too; this check stays so that serve stops with an error that names the
+	// flag before it opens a store, and it does not rely on that check.
+	if kib < localuser.MinHashMemoryBudgetKiB || kib > math.MaxUint32 {
+		return 0, errHashBudget
+	}
+
+	return uint32(kib), nil
 }
 
 // checkSizeFlags rejects a negative large-body limit. Zero means the default,

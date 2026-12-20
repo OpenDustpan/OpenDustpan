@@ -4455,6 +4455,7 @@ func pkg/dustpan.WithNamespaceStore(s pkg/namespace.Store) pkg/dustpan.Option
 func pkg/dustpan.WithNotifyReader(r pkg/notify.Reader) pkg/dustpan.Option
 func pkg/dustpan.WithOIDCProvider(p pkg/dustpan.OIDCProvider) pkg/dustpan.Option
 func pkg/dustpan.WithOperationLease(d time.Duration) pkg/dustpan.Option
+func pkg/dustpan.WithPasswordHashMemoryBudget(kib uint32) pkg/dustpan.Option
 func pkg/dustpan.WithPostgreSQL(dsn string, opts ...pkg/dustpan.StoreOption) pkg/dustpan.Option
 func pkg/dustpan.WithProfileSessions(st pkg/profile.Sessions) pkg/dustpan.Option
 func pkg/dustpan.WithProfileStore(st pkg/profile.Store) pkg/dustpan.Option
