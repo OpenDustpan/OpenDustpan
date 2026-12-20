@@ -751,6 +751,9 @@ type Server struct {
 	// the schedule job.artifact-sweep. It is nil without the ports that it
 	// needs.
 	artifactSweeper *job.ArtifactSweeper
+	// profilePurger purges the deleted profiles whose recovery window ended.
+	// Its zero value runs nothing: the server keeps no profiles.
+	profilePurger profilePurger
 	// supersededSweeper deletes the marked checkpoint blobs that a later save
 	// replaced: the schedule stack.superseded-checkpoint-sweep. It is nil
 	// without the update service.
@@ -1332,8 +1335,8 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		signInProviders:  bindingOf(cfg, mount.signIn),
 		kind:             newKindState(cfg), instances: newInstanceState(cfg),
 		durable:      cfg.durableStore,
-		durableOwner: durableOwner(cfg),
-		reconciler:   reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
+		durableOwner: durableOwner(cfg), profilePurger: workers.purger,
+		reconciler: reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
@@ -1356,7 +1359,9 @@ type assembleWorkersOut struct {
 	reconciler *job.Reconciler
 	sweeper    *job.ArtifactSweeper
 	notifier   notifyRunner
-	warnings   *tokenwarnsvc.Service
+	// purger purges the deleted profiles whose recovery window ended.
+	purger   profilePurger
+	warnings *tokenwarnsvc.Service
 }
 
 // assembleWorkers starts the background flushers and sweepers of assemble:
@@ -1374,7 +1379,13 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
+	purger, err := newProfilePurger(svc, cfg)
+	if err != nil {
+		return assembleWorkersOut{}, err
+	}
+
 	out := assembleWorkersOut{
+		purger:     purger,
 		warnings:   nil,
 		flush:      flushDenials,
 		reconciler: reconciler,

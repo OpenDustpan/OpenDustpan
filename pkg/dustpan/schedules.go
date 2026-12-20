@@ -171,6 +171,7 @@ func (s *Server) jobSchedules() []durable.ScheduleSpec {
 	}
 
 	specs = append(specs, s.claimSweepSchedule()...)
+	specs = append(specs, s.profilePurgeSchedule()...)
 	specs = append(specs, s.grantExpirySchedule()...)
 	specs = append(specs, s.lockWatchSchedule()...)
 
@@ -228,6 +229,7 @@ func (s *Server) jobKinds() []durable.KindSpec {
 		kinds = append(kinds, s.supersededSweepKind())
 	}
 
+	kinds = append(kinds, s.profilePurgeKind()...)
 	kinds = append(kinds, s.lockWatchKind()...)
 
 	return append(kinds, s.issuerRotateKindSpec()...)

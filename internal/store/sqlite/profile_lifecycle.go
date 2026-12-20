@@ -291,7 +291,9 @@ func (p *Profiles) ListDeleted(ctx context.Context, f profile.DeletedFilter) (pr
 }
 
 // Expired implements profile.Store.
-func (p *Profiles) Expired(ctx context.Context, now time.Time, limit int) ([]profile.Deleted, error) {
+func (p *Profiles) Expired(
+	ctx context.Context, now time.Time, after *profile.ExpiredCursor, limit int,
+) ([]profile.Deleted, error) {
 	if limit < 1 || limit > profile.MaxPurgePage {
 		return nil, fmt.Errorf("%w: limit must be 1 to %d", profile.ErrInvalid, profile.MaxPurgePage)
 	}
@@ -299,9 +301,7 @@ func (p *Profiles) Expired(ctx context.Context, now time.Time, limit int) ([]pro
 	p.store.mu.RLock()
 	defer p.store.mu.RUnlock()
 
-	rows, err := p.store.queries.ListExpiredProfiles(ctx, db.ListExpiredProfilesParams{
-		NowMs: now.UnixMilli(), PageLimit: int64(limit),
-	})
+	rows, err := p.store.queries.ListExpiredProfiles(ctx, expiredParams(now, after, int64(limit)))
 	if err != nil {
 		return nil, fmt.Errorf("select expired profiles: %w", err)
 	}
@@ -484,4 +484,20 @@ func (p *Profiles) SetSettings(
 	}
 
 	return updated, nil
+}
+
+// expiredParams is the query of a page of Expired: from the start for a nil
+// after, else after its position.
+func expiredParams(now time.Time, after *profile.ExpiredCursor, limit int64) db.ListExpiredProfilesParams {
+	q := db.ListExpiredProfilesParams{
+		NowMs: now.UnixMilli(), AfterMs: -1, AfterNamespace: "", AfterID: "", PageLimit: limit,
+	}
+
+	if after != nil {
+		q.AfterMs, q.AfterNamespace, q.AfterID = after.PurgeAfter.UnixMilli(), after.Namespace.String(), string(
+			after.ID,
+		)
+	}
+
+	return q
 }

@@ -4817,12 +4817,18 @@ LIMIT sqlc.arg(page_limit);
 
 -- name: ListExpiredProfiles :many
 -- The deleted profiles of every namespace whose recovery window ended at or
--- before now_ms, the oldest end first, with the name of the namespace.
+-- before now_ms, the oldest end first, then by the name of the namespace and
+-- the ID in byte order, after the position (after_ms, after_namespace,
+-- after_id), with the name of the namespace. An after_ms of -1 reads from the
+-- start.
 SELECT p.namespace_id, p.id, p.name, p.latest, p.created_by, p.created_at_ms, p.updated_at_ms, p.deleted_at_ms,
        p.purge_after_ms, p.deletion_protection, n.name AS namespace_name
 FROM profiles AS p
 JOIN namespaces AS n ON n.id = p.namespace_id
 WHERE p.deleted_at_ms <> 0 AND p.purge_after_ms <= sqlc.arg(now_ms)
+  AND (p.purge_after_ms > sqlc.arg(after_ms)
+    OR (p.purge_after_ms = sqlc.arg(after_ms) AND (n.name > sqlc.arg(after_namespace)
+      OR (n.name = sqlc.arg(after_namespace) AND p.id > sqlc.arg(after_id)))))
 ORDER BY p.purge_after_ms, n.name, p.id
 LIMIT sqlc.arg(page_limit);
 

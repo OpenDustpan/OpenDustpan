@@ -103,6 +103,27 @@ var operationLabels = map[string]apidesc.Label{
 		WithStatus(http.StatusCreated).
 		On(apidesc.KindNamespace).
 		WithBodies(apidesc.Typed[openBody]("OpenProfileRequest"), apidesc.Typed[openResponse]("OpenProfileResponse")),
+	apidesc.Pattern(http.MethodGet, deletedPath): apidesc.Name("listDeletedProfiles", tagProfiles).
+		On(apidesc.KindNamespace).
+		WithQuery(
+			apidesc.IntegerParam("pageSize", "The largest number of deleted profiles on the page."),
+			apidesc.StringParam("pageToken", "The nextPageToken of the page before."),
+		).
+		WithBodies(apidesc.NoBody, apidesc.Typed[listDeletedResponse](
+			"ListDeletedProfilesResponse", apidesc.Named[deletedProfileEntry]("DeletedProfile"),
+		)),
+	apidesc.Pattern(http.MethodPost, restorePath): apidesc.Name("restoreProfile", tagProfiles).WithETag().
+		On(apidesc.KindNamespace).
+		WithQuery(apidesc.StringParam("reason", "Why the profile is restored. The audit record holds it.")).
+		WithBodies(apidesc.NoBody, profileBody),
+	apidesc.Pattern(http.MethodGet, settingsPath): apidesc.Name("getProfileSettings", tagProfiles).WithETag().
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.NoBody, apidesc.Typed[settingsBody]("ProfileSettings")),
+	apidesc.Pattern(http.MethodPatch, settingsPath): apidesc.Name("updateProfileSettings", tagProfiles).
+		WithIfMatch().WithETag().
+		On(apidesc.KindNamespace).
+		WithQuery(apidesc.StringParam("reason", "Why the settings change. The audit record holds it.")).
+		WithBodies(apidesc.Typed[settingsPatch]("UpdateProfileSettingsRequest"), apidesc.Typed[settingsBody]("ProfileSettings")),
 	apidesc.Pattern(http.MethodGet, sessionPath): apidesc.Name("readProfileSession", tagProfiles).
 		On(apidesc.KindNamespace).
 		WithQuery(
