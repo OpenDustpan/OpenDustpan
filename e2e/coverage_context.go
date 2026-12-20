@@ -23,6 +23,7 @@ func coverageContextRoutes(tb testing.TB, namespaces *namespace.Service) []Route
 	}
 
 	handler, err := contextapi.NewHandler(contextapi.Config{
+		AddressGate:   nil,
 		Namespaces:    namespaces,
 		Units:         coverageReader{},
 		Deleted:       coverageReader{},

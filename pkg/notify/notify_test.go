@@ -1603,6 +1603,16 @@ func TestHostThatPassesTheAllowlist(t *testing.T) {
 	}
 }
 
+func TestBreakGlassDeletedType(t *testing.T) {
+	t.Parallel()
+	n := sample()
+	n.Type = notify.BreakGlassDeleted
+	n.Scope = notify.NewNamespaceScope(namespace.NewID(), "team-a")
+	if !slices.Contains(notify.Types(), notify.Type("break-glass.deleted")) || n.Validate() != nil {
+		t.Fatal("valid delete notice refused")
+	}
+}
+
 func TestBreakGlassDisabledScope(t *testing.T) {
 	t.Parallel()
 	n := sample()

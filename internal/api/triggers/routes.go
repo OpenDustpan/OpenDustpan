@@ -221,7 +221,7 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 			return
 		}
 
-		g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard}
+		g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: nil}
 		checks := route.Checks{
 			Namespace:     identity.NamespaceObject(t.ns.Name),
 			Reads:         rt.Reads,

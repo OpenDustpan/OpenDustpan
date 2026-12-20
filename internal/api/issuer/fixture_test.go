@@ -225,7 +225,8 @@ func buildFixture(t *testing.T, o buildOptions) fixture {
 	}
 
 	cfg := apiissuer.Config{
-		Issuer: svc, Authenticator: testAuthn{}, Authorizer: authz, Audit: st.store, Namespaces: nil,
+		AddressGate: nil,
+		Issuer:      svc, Authenticator: testAuthn{}, Authorizer: authz, Audit: st.store, Namespaces: nil,
 		OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil, SessionPolicy: nil,
 		Logger: slog.New(slog.DiscardHandler),
 	}

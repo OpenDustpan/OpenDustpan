@@ -44,7 +44,7 @@ func (r *TriggerRef) Validate() error {
 	case !utf8.ValidString(r.Saver) || ident.HasHidden(r.Saver):
 		return fmt.Errorf("%w: the saver of a trigger has a byte that is not allowed", ErrInvalid)
 	case identity.IsNamespaceServiceSubject(r.Saver):
-		return fmt.Errorf("%w: a namespace service principal cannot be the saver of a trigger", ErrInvalid)
+		return fmt.Errorf("%w: a reserved subject cannot be the saver of a trigger", ErrInvalid)
 	default:
 		return nil
 	}
@@ -67,27 +67,20 @@ func (r *TriggerRef) validateID() error {
 }
 
 // checkTrigger checks the trigger of a start request against the actor and the
-// source kind. A start by the namespace service principal is the start of a
-// trigger and nothing else, and a start that carries a trigger is a manual
-// fire by a person (source api) or a start by the namespace service
-// principal. So no person can pass for a trigger, and the principal never
-// starts a job that no trigger owns.
+// source kind. A start that carries a trigger is a manual fire by a person
+// (source api) and nothing else: no automatic start reaches the job service
+// until a trigger has a run-as principal that the job service can check. So no
+// person can pass for a trigger, and no principal that the server makes starts
+// a job.
 func checkTrigger(a Actor, source SourceKind, ref *TriggerRef) error {
-	service := a.Principal.IsNamespaceService()
-
 	// Defense in depth: the principal API refuses this subject, and the
-	// Authorizer denies it every action unless the credential is the server
-	// credential. A name that looks like the principal but is not one gets no
-	// start here either.
-	if identity.IsNamespaceServiceSubject(a.Principal.Subject) && !service {
-		return fmt.Errorf("%w: the subject is reserved for the namespace service principal", identity.ErrDenied)
+	// Authorizer denies it every action. A principal with a reserved subject
+	// gets no start here either, whatever its credential.
+	if identity.IsNamespaceServiceSubject(a.Principal.Subject) {
+		return fmt.Errorf("%w: the subject is reserved", identity.ErrDenied)
 	}
 
 	if ref == nil {
-		if service {
-			return fmt.Errorf("%w: the namespace service principal starts jobs for triggers only", ErrInvalid)
-		}
-
 		return nil
 	}
 
@@ -96,21 +89,7 @@ func checkTrigger(a Actor, source SourceKind, ref *TriggerRef) error {
 		return err
 	}
 
-	if service {
-		return checkServiceSource(source)
-	}
-
 	return checkManualSource(a, source)
-}
-
-// checkServiceSource checks the source kind of a start by the namespace
-// service principal.
-func checkServiceSource(source SourceKind) error {
-	if source == SourceSchedule || source == SourceForge || source == SourceTrigger {
-		return nil
-	}
-
-	return fmt.Errorf("%w: a start by a trigger has the source schedule, forge or trigger", ErrInvalid)
 }
 
 // checkManualSource checks the source kind and the agent of a manual fire.
