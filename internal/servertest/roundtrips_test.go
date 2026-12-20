@@ -1992,6 +1992,10 @@ const attemptClaimTrips = 23
 // The fixed part takes sessionKeyTableTrips off for session_keys, the table
 // of the session key ring, which a restore leaves empty.
 //
+// The fixed part takes jobSweepCursorTrips off for job_artifact_sweep_cursor,
+// the place of the walk of the job artifact sweep, which a restore leaves
+// empty.
+//
 // The fixed part also holds attemptClaimTrips, and perTable holds the
 // claimReadTrips of the claim read for the table file of each table: the
 // backup that the restore holds reads the claim before each put under
@@ -2009,9 +2013,9 @@ func restoreModel() costModel {
 			firstAdministratorTrips + claimTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips +
 			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips +
-			stagedAuditChainTrips +
+			stagedAuditChainTrips + changeOrderTablesTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips -
-			breakGlassPassTableTrips,
+			jobSweepCursorTrips - breakGlassPassTableTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2237,6 +2241,12 @@ const mfaEmptiedTableTrips = 2
 // gives 2.
 const sessionKeyTableTrips = 1
 
+// jobSweepCursorTrips is the change in the fixed part for
+// job_artifact_sweep_cursor, the place of the walk of the job artifact sweep.
+// A backup holds none of its rows, and the restore only reads it for its
+// column check, 1 round trip, where perOther gives 2.
+const jobSweepCursorTrips = 1
+
 // breakGlassPassTableTrips is the change in the fixed part for
 // gate_break_glass_passes, the emptied table of the break-glass passes of
 // gates in error. The restore only reads it for its column check, 1 round
@@ -2373,6 +2383,15 @@ const agentProbeTableTrips = 1
 // the tables that the dev strip does not count. No run measured one table
 // alone, so the constant holds only the sum. A backup matched the model.
 const redactionTablesTrips = -4
+
+// changeOrderTablesTrips is the change in the fixed part for the tables
+// change_orders and change_order_units, which are in Tables. The dev strip
+// counts no rows in them, so each costs 2 round trips fewer than a table in
+// the model, 4 fewer in all. The check of the staged change orders reads the
+// staged units and the staged change orders, one query each, 2 more in all.
+// The runs save no change order, so the tables are empty. The count does not
+// grow with the units.
+const changeOrderTablesTrips = -2*2 + 2
 
 // removalAlertTrips is the change in the fixed part for the table
 // member_removal_alerts. Like member_removals, it costs 2 round trips fewer

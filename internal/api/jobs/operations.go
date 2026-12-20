@@ -61,6 +61,7 @@ var operationLabels = map[string]apidesc.Label{
 	).On(apidesc.KindUnit).WithBodies(apidesc.Typed[redactBody](
 		"RedactJobLogRequest",
 		apidesc.Named[substitutionBody]("JobLogSubstitution"),
+		apidesc.DescribeField[substitutionBody]("match", matchDescription),
 	), apidesc.Typed[redactResponse]("RedactJobLogResponse", apidesc.Named[logRef]("JobLog"))),
 	apidesc.Pattern(http.MethodGet, freezesPath): apidesc.Name(
 		"listFreezes",

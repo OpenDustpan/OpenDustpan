@@ -166,6 +166,20 @@ func NewRegistryServiceForTest(opts ...Option) error {
 	return err
 }
 
+// NewRegistryProtocolWithoutRingForTest builds the settings of the registry
+// protocol from opts as a server does, with the public URL publicURL and no
+// session key ring.
+func NewRegistryProtocolWithoutRingForTest(publicURL string, opts ...Option) error {
+	cfg := defaultSettings()
+	for _, opt := range opts {
+		opt(cfg)
+	}
+
+	_, err := newRegistryProtocol(cfg, publicURL, nil, func() {})
+
+	return err
+}
+
 // PlanJob runs the job planner of the server over the pools, as the job
 // service does at a start.
 func PlanJob(
