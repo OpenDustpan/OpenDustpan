@@ -510,6 +510,7 @@ func testPurgeLeavesNothing(t *testing.T, s Store) {
 	putKey(t, s, ns, keep.ID)
 
 	sessionID := putSession(t, s, ns, target.ID)
+	setTag(t, s, ns, tagMove(ns.Name, target, "stable", 0, 1))
 
 	remove(t, s, ns, target)
 	beforeEntries := auditCount(t, s, ns.Name)
@@ -534,7 +535,7 @@ func testPurgeLeavesNothing(t *testing.T, s Store) {
 		t.Errorf("data key of another profile after the purge: %v", err)
 	}
 
-	first, err := s.Profiles.Revision(t.Context(), ns.Name, reader.ID, profile.At{Number: 1})
+	first, err := s.Profiles.Revision(t.Context(), ns.Name, reader.ID, profile.At{Number: 1, Tag: ""})
 	if err != nil || len(first.Reads) != 0 {
 		t.Errorf("revision 1 of the reader after the purge = %v, %v, want no reads", first.Reads, err)
 	}

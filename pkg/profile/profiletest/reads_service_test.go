@@ -420,11 +420,14 @@ func TestSaveKeptNameOfANewProfileNeedsOpen(t *testing.T) {
 	fx := newOpenFixture(t)
 	chain(t, fx, "a", "b")
 
-	target := profile.Target{Namespace: fx.ns, Ref: profile.RefByName("b")}
-	removal := profile.Removal{IfLatest: 1, Reason: ""}
-	if err := fx.svc.Delete(t.Context(), openActor("admin"), target, removal); err != nil {
-		t.Fatalf("delete b: %v", err)
-	}
+	// The service and the store refuse the delete of a profile that a live
+	// profile reads. A restored backup can still hold that state, so the
+	// test marks b deleted in the memory store.
+	oldB := mustID(t, fx, "b")
+
+	fx.m.mu.Lock()
+	fx.m.profiles[oldB].deleted = true
+	fx.m.mu.Unlock()
 
 	createOpenProfile(t, fx, "b", "schemaVersion: 1\nvalues:\n  x: 1\n")
 	fx.grants["writer"] = []identity.Action{read, write}

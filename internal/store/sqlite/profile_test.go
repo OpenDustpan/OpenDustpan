@@ -59,7 +59,8 @@ SELECT
   (SELECT COUNT(*) FROM profile_revisions WHERE namespace_id = (SELECT id FROM ns) AND profile_id = ?2) +
   (SELECT COUNT(*) FROM profile_references WHERE namespace_id = (SELECT id FROM ns)
      AND (profile_id = ?2 OR target_id = ?2)) +
-  (SELECT COUNT(*) FROM profile_open_sessions WHERE namespace_id = (SELECT id FROM ns) AND root_profile_id = ?2)`
+  (SELECT COUNT(*) FROM profile_open_sessions WHERE namespace_id = (SELECT id FROM ns) AND root_profile_id = ?2) +
+  (SELECT COUNT(*) FROM profile_tags WHERE namespace_id = (SELECT id FROM ns) AND profile_id = ?2)`
 
 // profileRemnants runs profileRemnantsQuery on a raw handle of the database
 // at path.

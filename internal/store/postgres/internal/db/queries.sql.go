@@ -5706,6 +5706,22 @@ func (q *Queries) DeleteProfileTag(ctx context.Context, arg DeleteProfileTagPara
 	return result.RowsAffected(), nil
 }
 
+const deleteProfileTagsOfProfile = `-- name: DeleteProfileTagsOfProfile :exec
+DELETE FROM profile_tags
+WHERE namespace_id = $1 AND profile_id = $2
+`
+
+type DeleteProfileTagsOfProfileParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The final delete of the tags of a profile.
+func (q *Queries) DeleteProfileTagsOfProfile(ctx context.Context, arg DeleteProfileTagsOfProfileParams) error {
+	_, err := q.db.Exec(ctx, deleteProfileTagsOfProfile, arg.NamespaceID, arg.ProfileID)
+	return err
+}
+
 const deleteProxyRuleSet = `-- name: DeleteProxyRuleSet :execrows
 DELETE FROM proxy_rule_sets
 WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)

@@ -5393,6 +5393,11 @@ DELETE FROM profile_tags
 WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id) AND name = sqlc.arg(name)
   AND number = sqlc.arg(number);
 
+-- name: DeleteProfileTagsOfProfile :exec
+-- The final delete of the tags of a profile.
+DELETE FROM profile_tags
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id);
+
 -- name: GetProfileTag :one
 SELECT namespace_id, profile_id, name, number, updated_by, updated_at_ms
 FROM profile_tags

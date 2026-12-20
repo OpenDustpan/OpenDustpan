@@ -102,7 +102,7 @@ func (m *mem) Restore(
 		return profile.Profile{}, err
 	}
 
-	if err := m.finish(ctx, profile.Written{Profile: p.Profile, Revision: nil}); err != nil {
+	if err := m.finish(ctx, profile.Written{Profile: p.Profile, Revision: nil, Tag: nil}); err != nil {
 		return profile.Profile{}, err
 	}
 
@@ -287,7 +287,7 @@ func (m *mem) SetSettings(
 	updated := p.Profile
 	updated.DeletionProtection = set.DeletionProtection
 
-	if finishErr := m.finish(ctx, profile.Written{Profile: updated, Revision: nil}); finishErr != nil {
+	if finishErr := m.finish(ctx, profile.Written{Profile: updated, Revision: nil, Tag: nil}); finishErr != nil {
 		return profile.Profile{}, finishErr
 	}
 
@@ -298,7 +298,8 @@ func (m *mem) SetSettings(
 }
 
 // remnants counts what the memory store holds of the profile id of ns: the
-// profile, its sessions and each read of another revision that names it.
+// profile, its revisions, its tags, its sessions and each read of another
+// revision that names it.
 func (m *mem) remnants(t *testing.T, ns namespace.Name, id profile.ID) int {
 	t.Helper()
 
@@ -308,7 +309,7 @@ func (m *mem) remnants(t *testing.T, ns namespace.Name, id profile.ID) int {
 	n := 0
 
 	if p, ok := m.profiles[id]; ok && p.Namespace == ns {
-		n += 1 + len(p.revisions)
+		n += 1 + len(p.revisions) + len(p.tags)
 	}
 
 	for _, q := range m.profiles {

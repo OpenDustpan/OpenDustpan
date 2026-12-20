@@ -34,7 +34,7 @@ func newLifecycleFixture(t *testing.T, retention time.Duration, wrap func(*mem) 
 			"reader":  {read},
 			"manager": {read, manage},
 		},
-		Sessions: memSessions{m: f.m}, Evaluator: stubEvaluator{}, Now: lifecycleNow, Logger: nil,
+		Sessions: memSessions{m: f.m}, Evaluator: stubEvaluator{}, Notifier: nil, Now: lifecycleNow, Logger: nil,
 		Retention: retention,
 	})
 	if err != nil {
@@ -309,9 +309,17 @@ func TestNewServiceRefusesANegativeRetention(t *testing.T) {
 	m := newMem()
 
 	_, err := profile.NewService(profile.Config{
-		Store: m, Namespaces: memNamespaces{m: m}, Sealer: scopedSealer{}, Audit: memAudit{m: m},
-		Authorizer: grants{}, Sessions: memSessions{m: m}, Evaluator: stubEvaluator{}, Now: nil, Logger: nil,
-		Retention: -time.Hour,
+		Store:      m,
+		Namespaces: memNamespaces{m: m},
+		Sealer:     scopedSealer{},
+		Audit:      memAudit{m: m},
+		Authorizer: grants{},
+		Sessions:   memSessions{m: m},
+		Evaluator:  stubEvaluator{},
+		Notifier:   nil,
+		Now:        nil,
+		Logger:     nil,
+		Retention:  -time.Hour,
 	})
 	if !errors.Is(err, profile.ErrInvalid) {
 		t.Errorf("NewService error = %v, want ErrInvalid", err)
@@ -436,5 +444,51 @@ func TestSetSettings(t *testing.T) {
 	if len(e.Changes) != 2 || e.Changes[1].Key != "deletionProtection" || e.Changes[1].Old == nil ||
 		*e.Changes[1].Old != "false" || e.Changes[1].New != "true" {
 		t.Errorf("settings entry changes = %+v, want deletionProtection false to true", e.Changes)
+	}
+}
+
+// TestLifecycleChecksTheProfileObject shows that a delete and a change of
+// the settings check profile:manage on the object of the profile: a grant on
+// that profile allows them, and a grant on another profile does not.
+func TestLifecycleChecksTheProfileObject(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		manageOn string
+		want     error
+	}{
+		{name: "manage on the profile", manageOn: "app", want: nil},
+		{name: "manage on another profile", manageOn: "other", want: identity.ErrDenied},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fx := newOpenFixture(t)
+			createOpenProfile(t, fx, "app", importDoc())
+			createOpenProfile(t, fx, "other", importDoc())
+
+			obj, err := profile.ObjectOf(fx.ns, mustID(t, fx, tc.manageOn))
+			if err != nil {
+				t.Fatalf("ObjectOf: %v", err)
+			}
+
+			fx.grants["keeper "+obj.String()] = []identity.Action{read, manage}
+			app := mustID(t, fx, "app")
+
+			_, err = fx.svc.SetSettings(t.Context(), openActor("keeper"),
+				profile.Anchor{Namespace: fx.ns, ID: app, Latest: 0}, profile.Settings{DeletionProtection: false}, "")
+			if !errors.Is(err, tc.want) {
+				t.Errorf("SetSettings of app: got %v, want %v", err, tc.want)
+			}
+
+			err = fx.svc.Delete(t.Context(), openActor("keeper"),
+				profile.Target{Namespace: fx.ns, Ref: profile.RefByID(app)}, profile.Removal{IfLatest: 1, Reason: ""})
+			if !errors.Is(err, tc.want) {
+				t.Errorf("Delete of app: got %v, want %v", err, tc.want)
+			}
+		})
 	}
 }

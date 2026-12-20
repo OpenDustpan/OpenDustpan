@@ -25,17 +25,13 @@ type Removal struct {
 // ErrDeletionProtected while its deletion protection is on. Each of these
 // refusals writes an audit entry with the outcome failure.
 func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) error {
-	if err := s.require(ctx, a, t.Namespace, identity.ActionProfileManage); err != nil {
+	p, err := s.findAuthorized(ctx, a, t, identity.ActionProfileManage)
+	if err != nil {
 		return err
 	}
 
-	if err := audit.ValidateReason(in.Reason); err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
-	if err != nil {
-		return fmt.Errorf("get profile %s: %w", t.Ref, err)
+	if reasonErr := audit.ValidateReason(in.Reason); reasonErr != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, reasonErr)
 	}
 
 	fence, err := s.fence(ctx, t.Namespace)
@@ -150,17 +146,18 @@ func (s *Service) ListDeleted(ctx context.Context, a *Actor, q DeletedFilter) (D
 // needs profile:manage, as the delete that the deletion protection stops
 // does. reason goes to the audit entry.
 func (s *Service) SetSettings(ctx context.Context, a *Actor, at Anchor, set Settings, reason string) (Profile, error) {
-	if err := s.require(ctx, a, at.Namespace, identity.ActionProfileManage); err != nil {
+	p, err := s.findAuthorized(
+		ctx,
+		a,
+		Target{Namespace: at.Namespace, Ref: RefByID(at.ID)},
+		identity.ActionProfileManage,
+	)
+	if err != nil {
 		return Profile{}, err
 	}
 
-	if err := audit.ValidateReason(reason); err != nil {
-		return Profile{}, fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-
-	p, err := s.store.Get(ctx, at.Namespace, RefByID(at.ID))
-	if err != nil {
-		return Profile{}, fmt.Errorf("get profile %s: %w", at.ID, err)
+	if reasonErr := audit.ValidateReason(reason); reasonErr != nil {
+		return Profile{}, fmt.Errorf("%w: %w", ErrInvalid, reasonErr)
 	}
 
 	fence, err := s.fence(ctx, at.Namespace)

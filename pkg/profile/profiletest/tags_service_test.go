@@ -93,6 +93,7 @@ func newTagFixture(t *testing.T) tagFixture {
 		Evaluator:  stubEvaluator{},
 		Notifier:   notes,
 		Now:        openNow,
+		Retention:  0,
 		Logger:     nil,
 	})
 	if err != nil {

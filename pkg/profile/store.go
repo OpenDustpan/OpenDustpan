@@ -79,8 +79,8 @@ type Lifecycle interface {
 	Expired(ctx context.Context, now time.Time, limit int) ([]Deleted, error)
 	// Purge is the final delete of the deleted profile at.ID whose recovery
 	// window ended at or before dueBy. In one transaction it deletes the
-	// revisions, every read of the profile and every read of another
-	// revision that names it, its open sessions, its data key (the key of
+	// revisions, the tags, every read of the profile and every read of
+	// another revision that names it, its open sessions, its data key (the key of
 	// the scope of the namespace and the profile ID) and the profile row.
 	// The audit entries stay. ErrNotFound for a profile that is live,
 	// unknown, purged or still in its window. at.Latest must be 0.
