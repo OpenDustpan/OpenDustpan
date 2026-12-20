@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/internal/jobproxysvc"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/oauth/oauthtest"
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -31,6 +32,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/gate/limitgroups"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -132,8 +134,9 @@ func newSignInEnv(t *testing.T, autoCreate bool) signInEnv {
 	return newSignInEnvWith(t, signInEnvOptions{
 		autoCreate: autoCreate, noPolicyRoutes: false, noGateEngine: false, stored: nil, authz: nil, namespaces: nil,
 		hostile: nil, passwords: nil, failPolicyRead: nil, idempotency: false, failTempAdminRead: false,
-		wrapGates: nil,
-		lockout:   nil,
+		wrapGates:     nil,
+		wrapUnitLocks: nil,
+		lockout:       nil,
 	})
 }
 
@@ -170,6 +173,9 @@ type signInEnvOptions struct {
 	// wrapGates, when set, wraps the gate configuration port of the handler,
 	// for example to make one of its writes fail.
 	wrapGates func(apiserver.GateConfig) apiserver.GateConfig
+	// wrapUnitLocks, when set, wraps the reader of the unit locks of the
+	// handler, for example to make its read fail.
+	wrapUnitLocks func(apiserver.UnitLocks) apiserver.UnitLocks
 	// lockout, when set, gives the handler no provider of the configuration
 	// and a settings service with the settings of the password sign-in, so a
 	// test can reach the lock-out checks.
@@ -208,7 +214,9 @@ func lockoutSettings(
 		store = opts.wrapSettings(store)
 	}
 
-	return setting.NewService(store, reg, nil, st, nil)
+	// The server applies the rule of a sign-in path in the transaction of
+	// each change, as the built server does.
+	return setting.NewService(store, reg, nil, st, nil).WithGuards(signinpath.New(false, nil))
 }
 
 // gatePort is the gate configuration port of the handler of a signInEnv.
@@ -429,6 +437,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		AuditSinks:         nil,
 		AuditChain:         newFakeAuditChain(audit.ChainOn),
 		Gates:              gatePortOf(gates, opts.wrapGates),
+		UnitLocks:          unitLockReader{st: st, wrap: opts.wrapUnitLocks},
 		ProxyRules:         proxyRules,
 		SessionPolicy:      policyRoutes,
 		SessionKeys:        nil,
@@ -1377,6 +1386,7 @@ func TestSignInProviderDown(t *testing.T) {
 		AuditSinks:         nil,
 		AuditChain:         nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      policies,
 		SessionKeys:        nil,
 		InstallationKind:   "",
@@ -1535,8 +1545,9 @@ func TestSignInFreshnessWithNoPolicyService(t *testing.T) {
 	e := newSignInEnvWith(t, signInEnvOptions{
 		autoCreate: true, noPolicyRoutes: true, noGateEngine: false, stored: nil, authz: nil, namespaces: nil,
 		hostile: nil, passwords: nil, failPolicyRead: nil, idempotency: false, failTempAdminRead: false,
-		wrapGates: nil,
-		lockout:   nil,
+		wrapGates:     nil,
+		wrapUnitLocks: nil,
+		lockout:       nil,
 	})
 
 	created := e.postWithSession(t, e.signIn(t), "/api/dustpan/v1/me/tokens", ownTokenBody())
@@ -1952,6 +1963,7 @@ func TestSignInCallbackRefusesAHostileAssertion(t *testing.T) {
 				idempotency:       false,
 				failTempAdminRead: false,
 				wrapGates:         nil,
+				wrapUnitLocks:     nil,
 				lockout:           nil,
 			})
 
@@ -2040,6 +2052,7 @@ func TestSignInCallbackRefusesAFailedTempAdminRead(t *testing.T) {
 		namespaces: nil, hostile: nil, passwords: nil, failPolicyRead: nil, idempotency: false,
 		failTempAdminRead: true,
 		wrapGates:         nil,
+		wrapUnitLocks:     nil,
 		lockout:           nil,
 	})
 
@@ -2076,4 +2089,19 @@ func TestSignInCallbackRefusesAFailedTempAdminRead(t *testing.T) {
 	if reason != signinsvc.ReasonTargetLookup || outcome != audit.OutcomeFailure {
 		t.Fatalf("audit = %q %s, want %q failure", reason, outcome, signinsvc.ReasonTargetLookup)
 	}
+}
+
+// unitLockReader reads the held tool locks from the store of a test, or from
+// the reader that wrap returns around it.
+type unitLockReader struct {
+	st   *sqlite.Store
+	wrap func(apiserver.UnitLocks) apiserver.UnitLocks
+}
+
+func (r unitLockReader) ListUnits(ctx context.Context, ns namespace.Name) ([]inventory.Entry, error) {
+	if r.wrap != nil {
+		return r.wrap(r.st).ListUnits(ctx, ns)
+	}
+
+	return r.st.ListUnits(ctx, ns)
 }

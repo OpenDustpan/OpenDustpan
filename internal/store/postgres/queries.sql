@@ -3415,6 +3415,17 @@ SELECT p.kind, p.disabled_at_ms, COALESCE(g.generation, 1)::bigint AS generation
 FROM principals p LEFT JOIN principal_session_generations g ON g.principal_id = p.id
 WHERE p.id = $1 AND p.deleted_at_ms IS NULL;
 
+-- name: ListBreakGlassSignIns :many
+-- The last sign-in of each live break-glass person of the installation that
+-- signed in at least once. A sign-in of a break-glass account is its test.
+SELECT id, last_sign_in_at_ms::bigint AS last_sign_in_at_ms FROM principals
+WHERE break_glass
+  AND kind = 'person'
+  AND namespace_id IS NULL
+  AND deleted_at_ms IS NULL
+  AND last_sign_in_at_ms IS NOT NULL
+ORDER BY id;
+
 -- name: SetLastSignIn :exec
 UPDATE principals SET last_sign_in_at_ms = GREATEST(COALESCE(last_sign_in_at_ms, 0), sqlc.arg('at_ms')::bigint)
 WHERE id = sqlc.arg('id');

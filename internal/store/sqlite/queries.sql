@@ -3106,6 +3106,17 @@ SELECT p.kind, p.disabled_at_ms, CAST(COALESCE(g.generation, 1) AS INTEGER) AS g
 FROM principals p LEFT JOIN principal_session_generations g ON g.principal_id = p.id
 WHERE p.id = ? AND p.deleted_at_ms IS NULL;
 
+-- name: ListBreakGlassSignIns :many
+-- The last sign-in of each live break-glass person of the installation that
+-- signed in at least once. A sign-in of a break-glass account is its test.
+SELECT id, CAST(last_sign_in_at_ms AS INTEGER) AS last_sign_in_at_ms FROM principals
+WHERE break_glass = 1
+  AND kind = 'person'
+  AND namespace_id IS NULL
+  AND deleted_at_ms IS NULL
+  AND last_sign_in_at_ms IS NOT NULL
+ORDER BY id;
+
 -- name: SetLastSignIn :exec
 UPDATE principals SET last_sign_in_at_ms = MAX(COALESCE(last_sign_in_at_ms, 0), CAST(sqlc.arg('at_ms') AS INTEGER))
 WHERE id = sqlc.arg('id');

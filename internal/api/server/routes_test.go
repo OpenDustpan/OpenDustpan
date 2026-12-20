@@ -401,6 +401,7 @@ func newServiceBackedHandlerAt(
 		AuditChain:       stubAuditChain{},
 		AuditSinks:       nil,
 		Gates:            nil,
+		UnitLocks:        nil,
 		SessionPolicy:    sessionPolicies,
 		SessionKeys:      nil,
 		SignIn: &apiserver.SignIn{
@@ -1036,6 +1037,7 @@ func newRouteTestRestores(
 		Logger:              nil,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)
@@ -1860,6 +1862,7 @@ func TestNewHandlerRequiresDependencies(t *testing.T) {
 		AuditChain:         nil,
 		AuditSinks:         nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		SignIn:             nil,
@@ -2054,6 +2057,7 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 		AuditChain:         nil,
 		AuditSinks:         nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		SignIn:             nil,
@@ -2110,6 +2114,7 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 		AuditChain:         nil,
 		AuditSinks:         nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		SignIn:             nil,

@@ -1069,6 +1069,12 @@ func (s *Store) ApplyRestoreArea(
 			return s.checkWidenedSetting(ctx, d)
 		},
 		after: func(ctx context.Context, tx *sql.Tx, kept backup.KeepAccessResult) error {
+			// The rows of the staged file are the rows that the rename puts
+			// live, with the kept access tables and settings already copied.
+			if pathErr := checkRestoredSignInPath(ctx, db.New(tx), d); pathErr != nil {
+				return pathErr
+			}
+
 			recorded, recordErr := withStagedSetting(ctx, tx, d)
 			if recordErr != nil {
 				return recordErr

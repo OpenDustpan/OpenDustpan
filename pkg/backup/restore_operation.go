@@ -236,6 +236,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/maintenance"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 var (
@@ -833,6 +834,12 @@ type SwapDecision struct {
 	// setting. The row that the swap takes from the backup does not change the
 	// effective value then, so the restore writes no setting-change entry.
 	SettingStatic bool
+	// Guard is the rule of the settings that the swap applies to the rows
+	// that it puts live, in its transaction, for example that a sign-in path
+	// remains: a backup that breaks it is refused as corrupt. The service
+	// sets it from the configuration at each swap, and the store does not
+	// record it. nil makes the store apply its strictest rule.
+	Guard setting.Guard
 }
 
 // PlainSwap returns the decision of a swap that does not widen: it keeps the
@@ -843,7 +850,7 @@ func PlainSwap(keepAccess bool) SwapDecision {
 
 	return SwapDecision{
 		KeepAccessTables: keepAccess, Widened: false, KeepSettingKeys: kept[keepAccess], SettingBefore: "",
-		SettingAfter: "", SettingStatic: false,
+		SettingAfter: "", SettingStatic: false, Guard: nil,
 	}
 }
 
@@ -937,7 +944,7 @@ func DecodeRestoreSwapDecision(result []byte) (SwapDecision, error) {
 	return SwapDecision{
 		KeepAccessTables: out.KeepAccessTables, Widened: out.Widened,
 		KeepSettingKeys: out.KeepSettingKeys, SettingBefore: out.SettingBefore, SettingAfter: out.SettingAfter,
-		SettingStatic: out.SettingStatic,
+		SettingStatic: out.SettingStatic, Guard: nil,
 	}, nil
 }
 
@@ -965,6 +972,7 @@ func parseRestoreSwap(result []byte) (restoreSwapResult, error) {
 		!swapDecisionConsistent(SwapDecision{
 			KeepAccessTables: out.KeepAccessTables, Widened: out.Widened, KeepSettingKeys: out.KeepSettingKeys,
 			SettingBefore: out.SettingBefore, SettingAfter: out.SettingAfter, SettingStatic: out.SettingStatic,
+			Guard: nil,
 		}) {
 		return restoreSwapResult{}, fmt.Errorf("%w: the result of the swap step does not decode", ErrCorrupt)
 	}

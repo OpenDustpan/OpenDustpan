@@ -54,6 +54,7 @@ func runTofuHTTPStateWriteGate(t *testing.T, env *e2e.Env, backendEnv []string) 
 	g.denyLock()
 	g.evaluateLock()
 	g.denyUnlockedWrite()
+	g.denyUnlockedRemoval()
 	g.denyForceUnlock()
 	g.noGateLock()
 }
@@ -261,6 +262,94 @@ func (g *httpGateRun) denyUnlockedWrite() {
 		`{"allowForcedWrites":false,"allowUnlockedWrites":false}`)
 }
 
+// denyUnlockedRemoval proves that a state version with no lock fills the
+// state facts: a deny gate on state.removed stops a push that removes the
+// resource that it names, and lets a push that keeps it go on.
+func (g *httpGateRun) denyUnlockedRemoval() {
+	g.t.Helper()
+
+	pulled := g.env.Step(g.t.Context(), g.t, e2e.StepSpec{
+		Check: nil, Name: "http gate: state pull for the removal pushes",
+		Args: []string{"state", "pull"}, Env: g.backendEnv, Stdin: "", Fail: false, Redact: false,
+	}).Stdout
+	lineage, serial := overrideCurrent(g.t, g.env, "http gate: current state for the removal pushes", g.current)
+
+	nsSwitches := "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/override-switches"
+	unitSwitches := g.workspace + "/override-switches"
+
+	overrideSwitches(g.t, g.env, "http gate: turn on the namespace switches for the removal", nsSwitches,
+		`{"allowForcedWrites":false,"allowUnlockedWrites":true}`)
+	overrideSwitches(g.t, g.env, "http gate: turn on the unit switches for the removal", unitSwitches,
+		`{"allow-forced-writes":false,"allow-unlocked-writes":true}`)
+
+	g.tofu("http gate: unlocked push of two resources", false, nil,
+		stateWithResources(g.t, overridePushDocument(g.t, pulled, lineage, serial+1), "keep", "gone"),
+		"state", "push", "-lock=false", "-")
+
+	// The CLI can raise the serial of its push, so the next pushes follow the
+	// serial that the server holds now.
+	_, serial = overrideCurrent(g.t, g.env, "http gate: current state after the push of two resources", g.current)
+
+	const name = "http gate: unlocked push that removes a resource stops at a deny gate"
+
+	g.put("http-removed-e2e", `context.state.available && context.state.removed.contains("terraform_data.gone")`,
+		gate.OutcomeDeny, gate.ModeEnforce)
+	g.tofu(name, true, g.refusedBy(refusal{
+		step: name, method: http.MethodPost, shown: "HTTP error: 403",
+		wants: []string{freezeText, "resources may exist that no stored state records"},
+	}), stateWithResources(g.t, overridePushDocument(g.t, pulled, lineage, serial+1), "keep"),
+		"state", "push", "-lock=false", "-")
+
+	if after := g.stateSerial("http gate: state after the refused removal"); after != serial {
+		g.t.Fatalf("serial %d after a refused removal, want %d", after, serial)
+	}
+
+	g.tofu("http gate: unlocked push that keeps the resource", false, nil,
+		stateWithResources(g.t, overridePushDocument(g.t, pulled, lineage, serial+1), "keep", "gone"),
+		"state", "push", "-lock=false", "-")
+
+	g.remove("http-removed-e2e")
+
+	overrideSwitches(g.t, g.env, "http gate: turn off the unit switches after the removal", unitSwitches,
+		`{"allow-forced-writes":false,"allow-unlocked-writes":false}`)
+	overrideSwitches(g.t, g.env, "http gate: turn off the namespace switches after the removal", nsSwitches,
+		`{"allowForcedWrites":false,"allowUnlockedWrites":false}`)
+}
+
+// stateWithResources returns the state document doc with one terraform_data
+// resource of each name, with one instance each.
+func stateWithResources(t *testing.T, doc string, names ...string) string {
+	t.Helper()
+
+	var state map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(doc), &state); err != nil {
+		t.Fatalf("decode the push document: %v", err)
+	}
+
+	resources := make([]map[string]any, 0, len(names))
+	for _, n := range names {
+		resources = append(resources, map[string]any{
+			"mode": "managed", "type": "terraform_data", "name": n,
+			"provider":  `provider["terraform.io/builtin/terraform"]`,
+			"instances": []map[string]any{{"schema_version": 0, "attributes": map[string]any{"id": "e2e-" + n}}},
+		})
+	}
+
+	raw, err := json.Marshal(resources)
+	if err != nil {
+		t.Fatalf("encode the resources: %v", err)
+	}
+
+	state["resources"] = raw
+
+	out, err := json.Marshal(state)
+	if err != nil {
+		t.Fatalf("encode the push document: %v", err)
+	}
+
+	return string(out)
+}
+
 // denyForceUnlock proves that a deny gate stops a force-unlock of a lock that
 // another principal holds, and that the lock stays.
 func (g *httpGateRun) denyForceUnlock() {
@@ -275,7 +364,9 @@ func (g *httpGateRun) denyForceUnlock() {
 
 	const name = "http gate: force-unlock stops at a deny gate"
 
-	g.put("http-unlock-e2e", `context.operation.kind == "unlock"`, gate.OutcomeDeny, gate.ModeEnforce)
+	// B holds the lock, so the save accepts the held lock: the gate meets the
+	// force-unlock, not the lock that B took before it.
+	g.putWhileLocked("http-unlock-e2e", `context.operation.kind == "unlock"`, gate.OutcomeDeny, gate.ModeEnforce)
 	g.tofu(name, true, g.refusedBy(refusal{
 		step: name, method: "UNLOCK", shown: "Unexpected HTTP response code 403", wants: []string{freezeText},
 	}), "", "force-unlock", "-force", "e2e-lock-2")

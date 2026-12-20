@@ -314,6 +314,7 @@ func newFAFixture(t *testing.T) faFixture {
 		AuditChain:       nil,
 		AuditSinks:       nil,
 		Gates:            nil,
+		UnitLocks:        nil,
 		SessionPolicy:    policies,
 		SessionKeys:      nil,
 		SignIn: &apiserver.SignIn{

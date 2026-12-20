@@ -58,8 +58,8 @@ func newOffFixture(t *testing.T, cause consolesignin.Condition) accessFixture {
 		afterRevoke:        nil,
 		tokenList:          nil,
 		principalReadFails: "",
-		groupCountFails:    false,
-		beforeTokenWrite:   nil,
+		groupCountFails:    false, testPeriod: nil,
+		beforeTokenWrite: nil,
 	})
 }
 

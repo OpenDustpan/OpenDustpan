@@ -168,6 +168,7 @@ func newRestoreFixtureWorkers(
 		Logger:              nil,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)
@@ -219,6 +220,7 @@ func newRestoreFixtureWorkers(
 		AuditChain:         nil,
 		AuditSinks:         nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		SignIn:             nil,
@@ -706,6 +708,7 @@ func TestRestoreUnknownIDAuthBeforeExistence(t *testing.T) {
 		AuditChain:        nil,
 		AuditSinks:        nil,
 		Gates:             nil,
+		UnitLocks:         nil,
 		SessionPolicy:     nil,
 		SessionKeys:       nil,
 		SignIn:            nil,
@@ -960,6 +963,7 @@ func TestRestoreWithoutTargetAnswers503(t *testing.T) {
 		AuditChain:         nil,
 		AuditSinks:         nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		SignIn:             nil,
@@ -1161,6 +1165,7 @@ func checkAccessModeAuditEntry(t *testing.T, deny map[identity.Action]bool, sett
 		Logger:              nil,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)
@@ -1213,6 +1218,7 @@ func checkAccessModeAuditEntry(t *testing.T, deny map[identity.Action]bool, sett
 		DeletedUnits:       nil,
 		AuditSinks:         nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		DenialLimiter:      nil,
@@ -1313,6 +1319,7 @@ func checkRestoreAuditSurvivesSwap(t *testing.T, deny map[identity.Action]bool, 
 		Logger:              nil,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)
@@ -1365,6 +1372,7 @@ func checkRestoreAuditSurvivesSwap(t *testing.T, deny map[identity.Action]bool, 
 		DeletedUnits:       nil,
 		AuditSinks:         nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		DenialLimiter:      nil,

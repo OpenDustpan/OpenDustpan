@@ -59,6 +59,7 @@ func restoreOperationCases() []restoreCase {
 		{name: "live operations keep their running restore rows", test: testRestoreOpFailEndedLive},
 	}...)
 	cases = append(cases, restoreStagingCases()...)
+	cases = append(cases, signInPathCases()...)
 
 	return append(cases, restoreWorkerCases()...)
 }

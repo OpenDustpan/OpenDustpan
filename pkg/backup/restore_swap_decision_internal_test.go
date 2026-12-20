@@ -50,14 +50,17 @@ func TestStepSwapRefusesAnInvalidDecision(t *testing.T) {
 		{name: "keeps the access tables and no setting row", decision: SwapDecision{
 			KeepAccessTables: true, Widened: false, KeepSettingKeys: nil, SettingBefore: "", SettingAfter: "",
 			SettingStatic: false,
+			Guard:         nil,
 		}},
 		{name: "widens and keeps no setting row", decision: SwapDecision{
 			KeepAccessTables: false, Widened: true, KeepSettingKeys: nil, SettingBefore: "", SettingAfter: "",
 			SettingStatic: false,
+			Guard:         nil,
 		}},
 		{name: "both widens and keeps", decision: SwapDecision{
 			KeepAccessTables: true, Widened: true, KeepSettingKeys: KeptSettingKeys(), SettingBefore: "",
 			SettingAfter: "", SettingStatic: false,
+			Guard: nil,
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,6 +81,7 @@ func TestStepSwapRefusesAnInvalidDecision(t *testing.T) {
 				logger: slog.New(slog.DiscardHandler), runner: nil, accessSetting: nil,
 				accessSettingStatic: nil,
 				decide:              func(context.Context, restoreInput) SwapDecision { return tc.decision },
+				guard:               nil,
 			}
 
 			var op durable.Operation
@@ -132,8 +136,10 @@ func TestStepSwapFailsTheOperationAtOnce(t *testing.T) {
 			return SwapDecision{
 				KeepAccessTables: false, Widened: true, KeepSettingKeys: nil, SettingBefore: "", SettingAfter: "",
 				SettingStatic: false,
+				Guard:         nil,
 			}
 		},
+		guard: nil,
 	}
 
 	steps := []durable.Step{
@@ -218,8 +224,10 @@ func TestStepSwapFailsTheOperationOnStoreRefusal(t *testing.T) {
 			return SwapDecision{
 				KeepAccessTables: false, Widened: false, KeepSettingKeys: nil, SettingBefore: "", SettingAfter: "",
 				SettingStatic: false,
+				Guard:         nil,
 			}
 		},
+		guard: nil,
 	}
 
 	steps := []durable.Step{

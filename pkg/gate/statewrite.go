@@ -419,7 +419,8 @@ func (s *Service) stateWriteUnits(ctx context.Context, c Change) ([]unitEval, []
 }
 
 // checkStateChange checks the state change of c. A change is valid for a
-// rollback of exactly one unit. It returns ErrInvalid or ErrLimit.
+// rollback or an unlocked write of exactly one unit. It returns ErrInvalid or
+// ErrLimit.
 func checkStateChange(c Change) error {
 	if c.State == nil {
 		return nil

@@ -8,8 +8,10 @@
 // time of the removal counts as no marker and writes an audit entry. An alert
 // that fails to write leaves no marker, so the next removal of the source
 // tries the alert again. The limits are installation settings, and the service
-// reads them at each record. A reader that fails gives the default limits,
-// never no limit.
+// reads them at each record. A reader that fails, or that answers a value
+// outside the bounds, fails closed: the service still counts the removal, over
+// the longest window, writes an ERROR log line and an audit entry of the failed
+// read, and returns ErrLimitsUnread so that the caller records the failed alert.
 package removalalertsvc
 
 import (
@@ -33,6 +35,16 @@ import (
 // ErrMissingDependency reports a Config without a required port.
 var ErrMissingDependency = errors.New("removal alert service needs a dependency")
 
+// ErrLimitsUnread reports that the service could not read valid removal alert
+// limits. The removals are counted, and no alert is decided until a read works.
+var ErrLimitsUnread = errors.New("the removal alert limits could not be read")
+
+// limitsUnreadReason is the reason of the audit entry of a failed read of the
+// limits. It is fixed text: the error of the read goes to the log line only,
+// because it can hold text of the store.
+const limitsUnreadReason = "the removal alert limits could not be read; " +
+	"the removals are counted and no alert is decided until the read works"
+
 // The values of the attribute limit of an alert.
 const (
 	limitCount   = "count"
@@ -54,8 +66,9 @@ type MemberCounter interface {
 	ListMembers(ctx context.Context, groupID string, q principal.Query) ([]principal.Member, int64, error)
 }
 
-// Limits reads the limits of the removal alert. A reader that fails, or
-// that answers a value outside the bounds, gives the default limits.
+// Limits reads the limits of the removal alert. A reader that fails, or that
+// answers a value outside the bounds, makes Record fail closed with
+// ErrLimitsUnread.
 type Limits func(ctx context.Context) (principal.RemovalAlertLimits, error)
 
 // Config holds the ports of a Service.
@@ -72,8 +85,9 @@ type Config struct {
 	Logger *slog.Logger
 	// Now is the clock. The service reads it once for each removal.
 	Now func() time.Time
-	// Limits reads the removal alert limits. Nil, a reader that fails and
-	// a value outside the bounds give the default limits.
+	// Limits reads the removal alert limits. Nil gives the default limits:
+	// then no setting exists to read. A reader that fails and a value outside
+	// the bounds make Record fail closed with ErrLimitsUnread.
 	Limits Limits
 }
 
@@ -113,12 +127,62 @@ func New(cfg Config) (*Service, error) {
 // outbox, of the audit log or of the alert marker makes it return an error
 // that wraps the error, so the caller can record the failed alert. An alert
 // that fails to write leaves no marker, so the next removal of the source
-// tries the alert again.
+// tries the alert again. Limits that cannot be read are a failure too: the
+// removals are counted over the longest window, one ERROR line and one audit
+// entry record the failed read, and Record returns an error that wraps
+// ErrLimitsUnread.
 func (s *Service) Record(ctx context.Context, source principal.RemovalSource, groupIDs []string) error {
+	source.ID = alertText(source.ID)
+
+	limits, limitsErr := s.limits(ctx)
+
+	var recordErr error
+
+	if limitsErr != nil {
+		recordErr = s.limitsUnread(ctx, source, limitsErr)
+
+		// The removals still count, so that an alert can follow when a read
+		// works again. The longest window keeps every removal that a stored
+		// limit could count.
+		limits = principal.RemovalAlertLimits{Count: 0, Percent: 0, Window: principal.MaxRemovalAlertWindow}
+	}
+
 	for _, groupID := range dedupe(groupIDs) {
-		if err := s.recordOne(ctx, source, groupID); err != nil {
-			return err
+		var err error
+		if limitsErr != nil {
+			_, err = s.countOne(ctx, source, groupID, limits.Window)
+		} else {
+			err = s.recordOne(ctx, source, groupID, limits)
 		}
+
+		if err != nil {
+			return errors.Join(limitsErr, recordErr, err)
+		}
+	}
+
+	return errors.Join(limitsErr, recordErr)
+}
+
+// limitsUnread writes the ERROR line and the server audit entry of a failed
+// read of the limits. It returns the error of the audit log when the entry
+// fails.
+func (s *Service) limitsUnread(ctx context.Context, source principal.RemovalSource, readErr error) error {
+	s.cfg.Logger.LogAttrs(ctx, slog.LevelError, "removal alert: the limits could not be read",
+		slog.String("source_kind", string(source.Kind)), slog.String("source_id", source.ID),
+		slog.String("error", readErr.Error()))
+
+	entry := audit.Entry{
+		At: s.cfg.Now(), Namespace: audit.ServerScope, Subject: string(source.Kind) + ":" + source.ID,
+		IDPSubject: "", TokenID: "", Action: principal.AuditActionMassRemovalAlert,
+		Object: "setting:" + principal.SettingRemovalAlertCount, Version: "", ValuePath: "", ValueCount: nil,
+		Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI,
+		Kind: audit.KindSecurity, Outcome: audit.OutcomeFailure, RequestID: "", ObjectID: "",
+		PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: "", JobID: "",
+		Reason: limitsUnreadReason, Origin: nil,
+	}
+
+	if _, err := s.cfg.Audit.AppendServer(ctx, entry); err != nil {
+		return fmt.Errorf("append the entry of the failed limits read: %w", err)
 	}
 
 	return nil
@@ -127,28 +191,17 @@ func (s *Service) Record(ctx context.Context, source principal.RemovalSource, gr
 // recordOne stores one removal of one member from groupID and alerts the
 // administrators when its totals reach a limit and the source got no alert
 // in the window.
-func (s *Service) recordOne(ctx context.Context, source principal.RemovalSource, groupID string) error {
-	source.ID = alertText(source.ID)
+func (s *Service) recordOne(
+	ctx context.Context, source principal.RemovalSource, groupID string, limits principal.RemovalAlertLimits,
+) error {
 	groupID = alertText(groupID)
 
-	limits := s.limits(ctx)
-	at := s.cfg.Now()
-
-	_, total, err := s.cfg.Members.ListMembers(
-		ctx,
-		groupID,
-		principal.Query{After: "", Low: "", High: "", Limit: 1, InstallationOnly: false},
-	)
+	c, err := s.countOne(ctx, source, groupID, limits.Window)
 	if err != nil {
-		return fmt.Errorf("count the members of group %q: %w", groupID, err)
+		return err
 	}
 
-	totals, err := s.cfg.Log.AddRemoval(ctx, principal.Removal{
-		Source: source, GroupID: groupID, Removed: 1, MembersBefore: int(total) + 1, At: at,
-	}, limits.Window)
-	if err != nil {
-		return fmt.Errorf("store the removal of group %q: %w", groupID, err)
-	}
+	totals, at := c.totals, c.at
 
 	limit, percent, reached := atOrAbove(totals, limits)
 	if !reached {
@@ -171,6 +224,40 @@ func (s *Service) recordOne(ctx context.Context, source principal.RemovalSource,
 		source: source, groupID: groupID, totals: totals, percent: percent, limit: limit,
 		limits: limits, at: at,
 	})
+}
+
+// counted holds the totals of a source after one removal, and the time of
+// the removal.
+type counted struct {
+	totals principal.RemovalTotals
+	at     time.Time
+}
+
+// countOne stores one removal of one member from groupID and returns the
+// totals of the source over window.
+func (s *Service) countOne(
+	ctx context.Context, source principal.RemovalSource, groupID string, window time.Duration,
+) (counted, error) {
+	groupID = alertText(groupID)
+	at := s.cfg.Now()
+
+	_, total, err := s.cfg.Members.ListMembers(
+		ctx,
+		groupID,
+		principal.Query{After: "", Low: "", High: "", Limit: 1, InstallationOnly: false},
+	)
+	if err != nil {
+		return counted{}, fmt.Errorf("count the members of group %q: %w", groupID, err)
+	}
+
+	totals, err := s.cfg.Log.AddRemoval(ctx, principal.Removal{
+		Source: source, GroupID: groupID, Removed: 1, MembersBefore: int(total) + 1, At: at,
+	}, window)
+	if err != nil {
+		return counted{}, fmt.Errorf("store the removal of group %q: %w", groupID, err)
+	}
+
+	return counted{totals: totals, at: at}, nil
 }
 
 // invalidMarker writes the WARN line and the server audit entry of an alert
@@ -289,20 +376,28 @@ func (s *Service) alert(ctx context.Context, in alertInput) error {
 	return nil
 }
 
-// limits returns the removal alert limits of the settings. A reader that is
-// nil or that fails, and a value outside the bounds, give the default
-// limits, never no limit.
-func (s *Service) limits(ctx context.Context) principal.RemovalAlertLimits {
+// limits returns the removal alert limits of the settings. A nil reader
+// gives the default limits: then no setting exists to read. A reader that
+// fails, or a value outside the bounds, gives an error that wraps
+// ErrLimitsUnread, never the default and never no limit.
+func (s *Service) limits(ctx context.Context) (principal.RemovalAlertLimits, error) {
 	if s.cfg.Limits == nil {
-		return principal.DefaultRemovalAlertLimits()
+		return principal.DefaultRemovalAlertLimits(), nil
 	}
 
 	l, err := s.cfg.Limits(ctx)
-	if err != nil || !validLimits(l) {
-		return principal.DefaultRemovalAlertLimits()
+	if err != nil {
+		return principal.RemovalAlertLimits{}, fmt.Errorf("%w: %w", ErrLimitsUnread, err)
 	}
 
-	return l
+	// Defense in depth: the setting check and the reader parse each value
+	// too. This check stays so that a reader that answers a value out of the
+	// bounds never sets a limit; it does not rely on them.
+	if !validLimits(l) {
+		return principal.RemovalAlertLimits{}, fmt.Errorf("%w: a value is outside its bounds", ErrLimitsUnread)
+	}
+
+	return l, nil
 }
 
 // validLimits reports whether l holds a value inside the bounds of each

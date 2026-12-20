@@ -89,6 +89,7 @@ func coverageSignInRoutes(tb testing.TB) []RouteRef {
 		AuditSinks:         nil,
 		AuditChain:         nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		Agent:              nil,
@@ -262,7 +263,7 @@ func coverageProviderAdmin(tb testing.TB, st *sqlite.Store) *session.ProviderAdm
 	}
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
-		Store: st, Binder: st, Secrets: secrets, Now: nil, Static: nil,
+		Store: st, Binder: st, Secrets: secrets, Now: nil, Guard: nil, Static: nil,
 	})
 	if err != nil {
 		tb.Fatalf("sign-in provider service: %v", err)

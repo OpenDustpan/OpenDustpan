@@ -1084,6 +1084,12 @@ func (s *Store) ApplyRestoreArea(
 				return fenceErr
 			}
 
+			// The swap has put the restored schema in place, so q reads the
+			// rows that the commit makes live.
+			if pathErr := checkRestoredSignInPath(ctx, q, d); pathErr != nil {
+				return pathErr
+			}
+
 			recorded, recordErr := withSwappedSetting(ctx, tx, d)
 			if recordErr != nil {
 				return recordErr
