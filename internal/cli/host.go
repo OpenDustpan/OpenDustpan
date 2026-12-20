@@ -17,7 +17,8 @@ func HostCreateTempAdminCommand(run RunFunc) Command {
 		Path:     []string{commandHost, commandCreateTempAdmin},
 		Synopsis: "Create a temporary administrator for one named person.",
 		Settings: SettingsFor(
-			"database", "reason", "recovery-mode", "disable-host-recovery", "allow-tls12", "tls12-destinations",
+			"database", AllowInsecureDatabaseFlag, "reason", "recovery-mode", "disable-host-recovery", "allow-tls12",
+			"tls12-destinations",
 		),
 		Run: run,
 	}
@@ -60,6 +61,9 @@ func EnvBoolStrict(lookup LookupFunc, key string) (bool, error) {
 	case "", "false", "0":
 		return false, nil
 	default:
-		return false, fmt.Errorf("%w: %s=%q: set true, 1, false or 0", ErrBadBool, key, raw)
+		// The error names the variable, never the value: a wrong value can be a
+		// secret that was put in the wrong variable, and the value can hold CR,
+		// LF or a terminal escape.
+		return false, fmt.Errorf("%w: %s: set true, 1, false or 0", ErrBadBool, key)
 	}
 }

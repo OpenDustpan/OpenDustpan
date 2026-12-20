@@ -157,6 +157,10 @@ func (e *passkeySignInEnv) post(t *testing.T, target, body string, header http.H
 	t.Helper()
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, target, strings.NewReader(body))
+	if target == signInFinishTarget {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
 	maps.Copy(req.Header, header)
 
 	if e.remote != "" {
@@ -422,7 +426,7 @@ func TestPasskeySignInRefusals(t *testing.T) {
 		}),
 		{
 			name: "origin of the server only in a header", setup: nil, cred: lenaCredential,
-			header: http.Header{"Origin": {relyingOrigin}, "Host": {"dustpan.example.com"}},
+			header: http.Header{"Origin": {signInBase}, "Host": {"dustpan.example.com"}},
 			change: func(c webauthntest.Ceremony) webauthntest.Ceremony { return c.WithOrigin(evilOrigin) },
 		},
 		{
@@ -525,15 +529,16 @@ func hasRefusal(entries []audit.Entry) bool {
 }
 
 // TestPasskeySignInHeaderOriginIsNotTrusted checks that a header cannot
-// change the origin that the server checks: a response for the right origin
-// signs in whatever the header says.
+// change the origin that the service checks: a response for the right origin
+// signs in whatever the Referer says. A foreign Origin header is refused at
+// the route (TestPasskeySignInRefusesAnotherSite).
 func TestPasskeySignInHeaderOriginIsNotTrusted(t *testing.T) {
 	t.Parallel()
 
 	e := newPasskeySignInEnv(t)
 
-	rec := e.signIn(t, e.lena, "", http.Header{"Origin": {evilOrigin}, "Referer": {evilOrigin + "/"}}, nil)
-	signedIn(t, "sign-in with a header of another origin", rec)
+	rec := e.signIn(t, e.lena, "", http.Header{"Referer": {evilOrigin + "/"}}, nil)
+	signedIn(t, "sign-in with a Referer of another origin", rec)
 }
 
 // TestPasskeySignInReplay checks that a response works once: the challenge is
@@ -876,6 +881,48 @@ func TestPasskeySignInBreakGlass(t *testing.T) {
 
 	checkBreakGlassAlert(t, e.alerts(t))
 	checkBreakGlassEntry(t, serverEntries(t, e.f.store), breakGlassReasonText)
+}
+
+// TestPasskeySignInBreakGlassLimitUnread checks that a break-glass sign-in
+// whose session limit cannot be read answers 503 with no session cookie, as
+// if the sessions service had not refused it, and that the read goes to the
+// recorder of the failed read. A sign-in of another person does not read the
+// limit and is not refused.
+func TestPasskeySignInBreakGlassLimitUnread(t *testing.T) {
+	t.Parallel()
+
+	e := newPasskeySignInEnv(t)
+
+	var (
+		mu     sync.Mutex
+		failed int
+	)
+
+	read := func(context.Context) (time.Duration, error) { return 0, errSettingsRead }
+	record := func(context.Context, error) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		failed++
+	}
+
+	if err := e.f.sessions.SetBreakGlassLimit(read, record); err != nil {
+		t.Fatalf("SetBreakGlassLimit() = %v", err)
+	}
+
+	rec := e.signIn(t, e.ana, breakGlassReasonText, nil, nil)
+	want(t, "break-glass sign-in with an unread limit", rec, http.StatusServiceUnavailable,
+		errcode.BreakGlassLimitUnavailable)
+	noSession(t, "break-glass sign-in with an unread limit", rec)
+
+	signedIn(t, "sign-in of another person", e.signIn(t, e.lena, "", nil, nil))
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if failed != 1 {
+		t.Fatalf("failed reads = %d, want 1", failed)
+	}
 }
 
 func TestPasskeySignInBreakGlassReasonLimits(t *testing.T) {

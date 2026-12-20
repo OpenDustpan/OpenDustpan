@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync"
 
 	sqlite3 "github.com/ncruces/go-sqlite3"
 
@@ -46,10 +47,20 @@ func openGuarded(dsn string) (*sql.DB, error) {
 
 // openGuardedFile opens dsn like openGuarded. With a path in dbPath, each new
 // connection also runs the file mode layers of privateConnector, with policy,
-// for the database at dbPath.
+// for the database at dbPath, and SQLite opens each file of the database
+// through the private VFS of policy, which checks the open file.
 func openGuardedFile(
 	dsn, dbPath string, policy widePolicy, logger *slog.Logger,
 ) (*sql.DB, error) {
+	if dbPath != "" {
+		private, vfsErr := withPrivateVFS(dsn, policy)
+		if vfsErr != nil {
+			return nil, vfsErr
+		}
+
+		dsn = private
+	}
+
 	probe, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite probe: %w", err)
@@ -88,7 +99,7 @@ func (c guardedConnector) Connect(context.Context) (driver.Conn, error) {
 		return nil, errors.Join(errDriverShape, conn.Close())
 	}
 
-	return &guardedConn{inner: inner}, nil
+	return &guardedConn{inner: inner, mu: sync.Mutex{}, stmts: map[string]*cachedStmt{}}, nil
 }
 
 func (c guardedConnector) Driver() driver.Driver { return c.inner }
@@ -114,7 +125,42 @@ type innerStmt interface {
 // wrapper forwards.
 var errDriverShape = errors.New("the sqlite driver does not implement the forwarded interfaces")
 
-type guardedConn struct{ inner innerConn }
+// stmtCacheSize is the most prepared statements that one connection keeps
+// for reuse. The store has a fixed set of query texts, so the cache holds the
+// statements of the hot paths and stays bounded.
+const stmtCacheSize = 256
+
+// guardedConn wraps a driver connection. It keeps the prepared statements of
+// the connection for reuse: database/sql prepares each query again on each
+// call, because the driver has no QueryerContext, and SQLite then compiles
+// the text each time. A kept statement is reset and its bindings are cleared
+// when database/sql closes it, so no value of one call stays for the next.
+type guardedConn struct {
+	inner innerConn
+	// mu guards stmts. database/sql uses a connection from one goroutine at
+	// a time, but it may close a statement under the lock of the connection
+	// from another goroutine.
+	mu sync.Mutex
+	// stmts holds the kept statements by their query text.
+	stmts map[string]*cachedStmt
+}
+
+// cachedStmt is a prepared statement that a connection keeps.
+type cachedStmt struct {
+	query string
+	inner innerStmt
+	// inUse is true from the prepare that hands the statement out to its
+	// close. A second prepare of the same text in that time gets a statement
+	// of its own.
+	inUse bool
+}
+
+// resettable is what the SQLite driver statement implements to run again:
+// sqlite3_reset and sqlite3_clear_bindings.
+type resettable interface {
+	Reset() error
+	ClearBindings() error
+}
 
 func (c *guardedConn) Prepare(query string) (driver.Stmt, error) {
 	return c.prepareNamed(context.Background(), query)
@@ -124,7 +170,23 @@ func (c *guardedConn) PrepareContext(ctx context.Context, query string) (driver.
 	return c.prepareNamed(ctx, query)
 }
 
-func (c *guardedConn) Close() error { return translate(c.inner.Close()) }
+// Close finalizes the kept statements and closes the connection.
+func (c *guardedConn) Close() error {
+	c.mu.Lock()
+	stmts := c.stmts
+	c.stmts = map[string]*cachedStmt{}
+	c.mu.Unlock()
+
+	errs := make([]error, 0, len(stmts)+1)
+
+	for _, cs := range stmts {
+		errs = append(errs, cs.inner.Close())
+	}
+
+	errs = append(errs, c.inner.Close())
+
+	return translate(errors.Join(errs...))
+}
 
 func (c *guardedConn) Begin() (driver.Tx, error) {
 	return c.BeginTx(
@@ -201,6 +263,10 @@ func (c *guardedConn) CheckNamedValue(arg *driver.NamedValue) error {
 func (c *guardedConn) IsValid() bool { return c.inner.IsValid() }
 
 func (c *guardedConn) prepareNamed(ctx context.Context, query string) (driver.Stmt, error) {
+	if cs := c.takeCached(query); cs != nil {
+		return &guardedStmt{inner: cs.inner, conn: c, cached: cs, closed: false}, nil
+	}
+
 	st, err := forwardConnPrepare(ctx, c.inner, query)
 	if err != nil {
 		return nil, translate(err)
@@ -211,7 +277,86 @@ func (c *guardedConn) prepareNamed(ctx context.Context, query string) (driver.St
 		return nil, errDriverShape
 	}
 
-	return &guardedStmt{inner: inner}, nil
+	if cs := c.keep(query, inner); cs != nil {
+		return &guardedStmt{inner: inner, conn: c, cached: cs, closed: false}, nil
+	}
+
+	return &guardedStmt{inner: inner, conn: nil, cached: nil, closed: false}, nil
+}
+
+// takeCached returns the kept statement of query and marks it in use, or nil
+// when the connection keeps none or the kept one is in use.
+func (c *guardedConn) takeCached(query string) *cachedStmt {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	cs, ok := c.stmts[query]
+	if !ok || cs.inUse {
+		return nil
+	}
+
+	cs.inUse = true
+
+	return cs
+}
+
+// keep adds the new statement inner of query to the kept statements, in use,
+// and returns it. It returns nil when the connection keeps a statement of
+// query already, when the cache is full, or when the statement cannot reset.
+func (c *guardedConn) keep(query string, inner innerStmt) *cachedStmt {
+	if _, ok := inner.(resettable); !ok {
+		return nil
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if _, ok := c.stmts[query]; ok || len(c.stmts) >= stmtCacheSize {
+		return nil
+	}
+
+	cs := &cachedStmt{query: query, inner: inner, inUse: true}
+	c.stmts[query] = cs
+
+	return cs
+}
+
+// release resets the kept statement cs and clears its bindings, so that it
+// holds no value of the call that ends, and marks it free. When the reset
+// fails, the statement leaves the cache and is finalized. sqlite3_reset
+// returns the error of the last step, so a call that failed leaves the cache
+// too: the next prepare compiles the text again.
+func (c *guardedConn) release(cs *cachedStmt) error {
+	r, ok := cs.inner.(resettable)
+	if !ok {
+		return c.evict(cs)
+	}
+
+	// Defense in depth: the driver resets the statement and clears its
+	// bindings at the end of each exec and at the close of each rows. This
+	// reset stays so that a kept statement that a caller left in a step, or
+	// a binding that the driver did not clear, does not reach the next call.
+	if err := errors.Join(r.Reset(), r.ClearBindings()); err != nil {
+		return c.evict(cs)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	cs.inUse = false
+
+	return nil
+}
+
+// evict removes cs from the kept statements and finalizes it.
+func (c *guardedConn) evict(cs *cachedStmt) error {
+	c.mu.Lock()
+	if c.stmts[cs.query] == cs {
+		delete(c.stmts, cs.query)
+	}
+	c.mu.Unlock()
+
+	return translate(cs.inner.Close())
 }
 
 type guardedTx struct{ inner driver.Tx }
@@ -219,7 +364,17 @@ type guardedTx struct{ inner driver.Tx }
 func (t guardedTx) Commit() error   { return translate(t.inner.Commit()) }
 func (t guardedTx) Rollback() error { return translate(t.inner.Rollback()) }
 
-type guardedStmt struct{ inner innerStmt }
+// guardedStmt wraps a driver statement. A statement that its connection
+// keeps has conn and cached set: its close resets it for the next call, and
+// does not finalize it.
+type guardedStmt struct {
+	inner  innerStmt
+	conn   *guardedConn
+	cached *cachedStmt
+	// closed is true after the first close. A kept statement serves the
+	// next prepare after its close, so a second close must not touch it.
+	closed bool
+}
 
 // CheckNamedValue forwards to the driver statement. See guardedConn.
 func (s *guardedStmt) CheckNamedValue(arg *driver.NamedValue) error {
@@ -231,7 +386,21 @@ func (s *guardedStmt) CheckNamedValue(arg *driver.NamedValue) error {
 	return skipOrWrap(checker.CheckNamedValue(arg))
 }
 
-func (s *guardedStmt) Close() error  { return translate(s.inner.Close()) }
+// Close finalizes the statement, or hands a kept statement back to its
+// connection. A second close of a kept statement does nothing.
+func (s *guardedStmt) Close() error {
+	if s.closed {
+		return nil
+	}
+
+	s.closed = true
+
+	if s.cached == nil {
+		return translate(s.inner.Close())
+	}
+
+	return s.conn.release(s.cached)
+}
 func (s *guardedStmt) NumInput() int { return s.inner.NumInput() }
 
 func (s *guardedStmt) Exec(args []driver.Value) (driver.Result, error) {

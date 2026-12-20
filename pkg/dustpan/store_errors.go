@@ -2,8 +2,10 @@ package dustpan
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	"opendustpan.org/opendustpan/internal/store/pgtransport"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
@@ -35,7 +37,53 @@ var (
 	// ErrStoreTransportFallback reports a PostgreSQL URL whose sslmode can
 	// fall back to plain text: allow, prefer, or no sslmode.
 	ErrStoreTransportFallback = postgres.ErrTransportFallback
+	// ErrStoreTransportUnknown reports a PostgreSQL URL whose parsed TLS
+	// configuration has a shape that is not one of the known modes.
+	ErrStoreTransportUnknown = postgres.ErrTransportUnknown
+	// ErrStoreTransportNotVerified reports a PostgreSQL URL with a host that
+	// does not use sslmode verify-full, when the open has no
+	// WithStoreInsecureTransport.
+	ErrStoreTransportNotVerified = errors.New("the database connection does not verify the server")
 )
+
+// notVerifiedError names the effective mode and the host of a refused
+// transport. It holds no other part of the URL.
+type notVerifiedError struct {
+	transport pgtransport.Transport
+}
+
+// Error answers the text of the refusal with the fix.
+func (e notVerifiedError) Error() string {
+	return fmt.Sprintf(
+		"the database URL uses sslmode %s for host %s, which does not verify the server. "+
+			"Set sslmode=verify-full in the database URL, with sslrootcert=<file> for a private CA, "+
+			"or open the store with WithStoreInsecureTransport",
+		e.transport.Mode, e.transport.Host,
+	)
+}
+
+// Unwrap answers ErrStoreTransportNotVerified.
+func (e notVerifiedError) Unwrap() error { return ErrStoreTransportNotVerified }
+
+// checkPostgresTransport parses dsn and answers its transport. It refuses a
+// fallback mode and an unknown TLS shape always, and a mode below
+// verify-full unless config allows an insecure transport. It opens no
+// connection.
+func checkPostgresTransport(dsn string, config storeConfig) (pgtransport.Transport, error) {
+	transport, err := postgres.ParseTransport(dsn)
+	if err != nil {
+		return pgtransport.Transport{}, fmt.Errorf("check postgres transport: %w", err)
+	}
+
+	if !transport.Verified() && !config.allowInsecureTransport {
+		return pgtransport.Transport{}, fmt.Errorf(
+			"check postgres transport: %w",
+			notVerifiedError{transport: transport},
+		)
+	}
+
+	return transport, nil
+}
 
 // CheckPostgreSQLTransport parses the PostgreSQL URL dsn and refuses it with
 // ErrStoreTransportFallback when its sslmode lets a host fall back to plain

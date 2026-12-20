@@ -507,7 +507,7 @@ func refuseUnderNamespaceLock(ctx context.Context, q *db.Queries, ref workspace.
 	return fmt.Errorf("%w: %w", workspace.ErrLocked, &manuallock.LockedError{
 		Lock: lock,
 		Unit: collection.UnitRef{Namespace: ref.Namespace, Tool: workspace.InventoryTool, Name: ref.Name.String()},
-		Noun: "workspace",
+		Noun: lockNounWorkspace,
 		Name: ref.String(),
 	})
 }

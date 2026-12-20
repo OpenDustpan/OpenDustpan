@@ -275,6 +275,42 @@ func TestSetTagRoutingFromEmpty(t *testing.T) {
 	}
 }
 
+// TestSetTagRoutingChecksTheProfile shows that the profile:open check of a
+// tag move that changes routing is on the object of the tagged profile: a
+// grant on app allows it, and a grant on another profile does not.
+func TestSetTagRoutingChecksTheProfile(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		openOn string
+		want   error
+	}{
+		{name: "open on the tagged profile", openOn: "app", want: nil},
+		{name: "open on another profile", openOn: "c", want: identity.ErrDenied},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fx := newTagFixture(t)
+
+			obj, err := profile.ObjectOf(fx.ns, mustID(t, fx.openFixture, tc.openOn))
+			if err != nil {
+				t.Fatalf("ObjectOf: %v", err)
+			}
+
+			fx.grants["writer "+obj.String()] = []identity.Action{open}
+
+			_, err = fx.setTagAs(t, "writer", "canary", 2)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("new tag on a revision with an import: got %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 // TestSetTagLifecycle creates, moves and deletes a tag with profile:write
 // only, where no move is a routing change, and checks the audit entries, the
 // notifications and the read of the tag.

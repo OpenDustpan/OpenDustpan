@@ -57,6 +57,7 @@ func newUpdateFixtureWithGate(
 	mem := newMemUpdateStore()
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace:    nil,
 		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),
@@ -83,6 +84,7 @@ func newUpdateFixtureWithGate(
 
 	handler, err := pulumi.NewHandler(pulumi.Config{
 		Placer:                  newFake().placer(),
+		Registry:                nil,
 		StateGuard:              stategate.Off("the test keeps no gates"),
 		SessionPolicy:           nil,
 		DisablePulumiJournaling: false,
@@ -170,6 +172,7 @@ func newSecretFixtureWithGate(t *testing.T, authz identity.Authorizer, maxBatch 
 
 	handler, err := pulumi.NewHandler(pulumi.Config{
 		Placer:                  newFake().placer(),
+		Registry:                nil,
 		StateGuard:              stategate.Off("the test keeps no gates"),
 		SessionPolicy:           nil,
 		DisablePulumiJournaling: false,

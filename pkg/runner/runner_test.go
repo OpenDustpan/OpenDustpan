@@ -28,7 +28,8 @@ import (
 // pool returns a valid pool of the namespace acme for purpose.
 func pool(purpose runner.Purpose) runner.Pool {
 	return runner.Pool{
-		ID: "rp-1", Namespace: "acme", Name: "prod", Purpose: purpose, Lease: 0, Concurrency: 0,
+		PodCheck: "",
+		ID:       "rp-1", Namespace: "acme", Name: "prod", Purpose: purpose, Lease: 0, Concurrency: 0,
 		Isolation: nil, GitCredentials: runner.GitCredentials{Mode: "", Helper: ""},
 		CreatedAt: time.Time{}, UpdatedAt: time.Time{},
 	}
@@ -506,6 +507,7 @@ func (s *claimServer) Do(ctx context.Context, req *session.Request) (*client.Ans
 
 	if n < len(s.works) {
 		work, err := json.Marshal(protocol.Work{
+			PodCheck:  "",
 			Operation: fmt.Sprintf("op-%d", n+1), Token: 1, ExpiresAt: time.Unix(4_102_444_800, 0),
 			Lease: protocol.FromStd(runner.DefaultLease), Job: s.works[n], Phase: 1,
 			Image: "", ServiceAccount: "", Sweep: "", Deadline: 0, Grace: 0,

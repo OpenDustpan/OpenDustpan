@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/problem"
 	denials "opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
@@ -38,7 +39,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
-	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/preferences"
@@ -112,13 +112,14 @@ type Config struct {
 	// (audit.Store), because each access-review export writes an entry (ADR
 	// 52, decision 13). Without Access, nil writes no entry.
 	Audit audit.ServerStore
-	// IPAllowlists keeps the IP allowlist of each namespace. Nil means no
-	// allowlist store is configured: the IP allowlist routes are not mounted.
-	IPAllowlists *ipallow.Service
 	// Gates keeps the approval defaults and the approval rules of each
 	// namespace. Nil means the store keeps none: the approval default and
 	// approval rule routes are not mounted.
 	Gates GateConfig
+	// UnitLocks reads the tool locks that are held on units. The save of a
+	// gate at state.write reads it. Nil means no reader: such a save answers
+	// 503.
+	UnitLocks UnitLocks
 	// SessionPolicy keeps the session policy of the installation. Nil
 	// means the store keeps none: the session policy routes are not
 	// mounted. Both SQL adapters keep it.
@@ -178,6 +179,11 @@ type Config struct {
 	// session cookie authenticates nothing. With SignIn set, Principals is
 	// required.
 	SignIn *SignIn
+	// ConsoleSignIn is the condition that decides whether SignIn is set. It
+	// must turn the sign-in on when SignIn is set, and be a known cause of no
+	// sign-in otherwise. The capabilities document, the answers of the
+	// password routes and the audit log name it.
+	ConsoleSignIn consolesignin.Condition
 	// InstallationKind is the kind that the capabilities document answers
 	// to a signed-in caller. Empty means production.
 	InstallationKind installation.Kind
@@ -284,8 +290,8 @@ type Handler struct {
 	// sets it shorter.
 	lostMakerTimeout time.Duration
 	audit            audit.ServerStore
-	ipAllowlists     *ipallow.Service
 	gates            GateConfig
+	unitLocks        UnitLocks
 	sessions         *session.Policies
 	// sessionKeys is the session key ring of this replica, or nil.
 	sessionKeys    *sessionkeysvc.Ring
@@ -298,6 +304,7 @@ type Handler struct {
 	auditSinks     AuditSinkSource
 	workers        WorkerSource
 	signIn         *signInState
+	consoleSignIn  consolesignin.Condition
 	kind           installation.Kind
 	stateWrite     stategate.Effective
 	preferences    *preferences.Service
@@ -331,6 +338,7 @@ func NewHandler(cfg *Config) (*Handler, error) {
 	if cfg == nil {
 		var zero Config
 
+		zero.ConsoleSignIn = consolesignin.NoPublicURL
 		cfg = &zero
 	}
 
@@ -341,6 +349,10 @@ func NewHandler(cfg *Config) (*Handler, error) {
 	}
 
 	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
+
+	if err := checkConsoleSignIn(cfg.SignIn, cfg.ConsoleSignIn); err != nil {
 		return nil, err
 	}
 
@@ -388,8 +400,8 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		tempAdmins:       cfg.TempAdmins,
 		auditChain:       cfg.AuditChain,
 		audit:            cfg.Audit,
-		ipAllowlists:     cfg.IPAllowlists,
 		gates:            cfg.Gates,
+		unitLocks:        cfg.UnitLocks,
 		sessions:         cfg.SessionPolicy,
 		sessionKeys:      cfg.SessionKeys,
 		epochs:           cfg.CheckpointEpochs,
@@ -398,6 +410,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		auditSinks:       cfg.AuditSinks,
 		workers:          cfg.Workers,
 		signIn:           signIn,
+		consoleSignIn:    cfg.ConsoleSignIn,
 		kind:             cfg.InstallationKind,
 		gitHostLinks:     cfg.GitHostLinks,
 		stateWrite:       cfg.StateWriteGates,
@@ -668,6 +681,10 @@ func problemFor(err error) (problem.Problem, bool) {
 		return p, true
 	}
 
+	if p, ok := heldLocksProblem(err); ok {
+		return p, true
+	}
+
 	if coded, ok := errors.AsType[*codedError](err); ok {
 		// The catalog checks the code and the arguments. When it refuses, the
 		// bug is in the server and not in the request, so the writer answers
@@ -778,7 +795,7 @@ func classifyIdentity(err error) (failure, bool) {
 func classify(err error) failure {
 	for _, try := range []func(error) (failure, bool){
 		classifyDisable, classifyStoreCheck, classifyMaintenance, classifyBodyTooLarge, classifyNamespace, classifyBackup, classifyPrincipal, classifyReview, classifyIdentity, classifyPrincipalState, classifyWorker,
-		classifyIPAllowlist, classifyGateConfig, classifyProxyRules, classifySessionPolicy, classifySignIn, classifyProviders,
+		classifyGateConfig, classifyProxyRules, classifySessionPolicy, classifySignIn, classifyProviders,
 		classifyGitHost, classifyInstance, classifyAgent, classifyRequest,
 	} {
 		if f, ok := try(err); ok {
@@ -1047,4 +1064,16 @@ func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status i
 	if err := json.NewEncoder(w).Encode(body); err != nil {
 		h.logger.WarnContext(ctx, "write response failed", slog.String("error", err.Error()))
 	}
+}
+
+// checkConsoleSignIn returns ErrMissingDependency, wrapped, unless c turns the
+// sign-in on and signIn is set, or c is a known cause of no sign-in and
+// signIn is nil. It fails closed, so an answer, the capabilities document and
+// the audit log never name a condition that is not true.
+func checkConsoleSignIn(signIn *SignIn, c consolesignin.Condition) error {
+	if (signIn != nil && c.On()) || (signIn == nil && c.Off()) {
+		return nil
+	}
+
+	return fmt.Errorf("%w: console sign-in condition %q does not match the sign-in", ErrMissingDependency, c)
 }

@@ -113,6 +113,22 @@ The change or reset of a factor (a passkey begin, finish or removal, and the res
 - **WHEN** the setting is off and a caller with no fresh step resets a local user
 - **THEN** the server refuses with 403 `mfa.fresh-step-required`
 
+### Requirement: The session policy names the window freshAuthSeconds
+
+The session policy API SHALL show and change the one fresh-authentication window with the field `freshAuthSeconds`, and SHALL show with `freshAuthDefault` whether the server default applies. The audit entry of a change SHALL use the change key `freshAuthSeconds`. The API SHALL refuse the field `tokenFreshnessSeconds` as an unknown field.
+
+#### Scenario: Default window
+- **WHEN** no administrator set the window
+- **THEN** `GET /api/server/session-policy` answers `freshAuthSeconds` 900 and `freshAuthDefault` true
+
+#### Scenario: Change of the window
+- **WHEN** an administrator sends `PATCH /api/server/session-policy` with `{"freshAuthSeconds":0}`
+- **THEN** the answer has `freshAuthSeconds` 0 and `freshAuthDefault` false, and the audit entry has one change of `freshAuthSeconds` to 0
+
+#### Scenario: Old field name
+- **WHEN** a request sends `PATCH /api/server/session-policy` with `{"tokenFreshnessSeconds":60}`
+- **THEN** the answer is 400 and the policy does not change
+
 ### Requirement: The fresh step reads the sealed fact of the sign-in
 
 When a change needs a fresh step, the installation API SHALL read the fresh fact of the access cookie of the session, and SHALL NOT read the time of the sign-in alone. A missing, forged, expired or foreign access cookie SHALL give no fresh step.
@@ -152,3 +168,4 @@ An agent, a service and a workload SHALL never get a fresh step. A session of a 
 #### Scenario: Setting off
 - **WHEN** `freshAuthEnabled` is off
 - **THEN** a change of the one fresh-authentication window asks for no fresh step, as before
+

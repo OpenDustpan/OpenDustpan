@@ -77,7 +77,9 @@ type AccessLimitObjects interface {
 	// AccessLimit returns one access limit of scope, or gate.ErrNotFound.
 	AccessLimit(ctx context.Context, scope gate.Scope, id gate.ID) (gate.AccessLimit, error)
 	// PutAccessLimit checks and stores l, and returns it with its new version.
-	PutAccessLimit(ctx context.Context, l gate.AccessLimit, prev int64, e audit.Entry) (gate.AccessLimit, error)
+	PutAccessLimit(
+		ctx context.Context, l gate.AccessLimit, prev int64, caller identity.Principal, e audit.Entry,
+	) (gate.AccessLimit, error)
 	// DeleteAccessLimit removes the access limit ref at its version.
 	DeleteAccessLimit(ctx context.Context, ref gate.ObjectRef, e audit.Entry) error
 }
@@ -313,7 +315,7 @@ func (h *Handler) gateConfigRoutes() []Route {
 		return nil
 	}
 
-	return h.gateObjectRoutes()
+	return append(h.gateObjectRoutes(), h.gatePackRoute())
 }
 
 // readApprovalDefault serves GET {scope}/approval-default.

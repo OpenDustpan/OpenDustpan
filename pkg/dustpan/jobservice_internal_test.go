@@ -247,7 +247,8 @@ func poolsOf(pools ...runner.Pool) fakePools {
 
 func testPool(id, ns, name string, purpose runner.Purpose) runner.Pool {
 	return runner.Pool{
-		ID: id, Namespace: namespace.Name(ns), Name: name, Purpose: purpose, Lease: 0, Concurrency: 0,
+		PodCheck: "",
+		ID:       id, Namespace: namespace.Name(ns), Name: name, Purpose: purpose, Lease: 0, Concurrency: 0,
 		Isolation: nil, GitCredentials: runner.GitCredentials{Mode: "", Helper: ""}, CreatedAt: time.Time{},
 		UpdatedAt: time.Time{},
 	}
@@ -629,6 +630,44 @@ func TestPlanStepsRefuseOtherTools(t *testing.T) {
 
 	if _, err := planSteps(identity.Object{}); !errors.Is(err, job.ErrUnsupported) {
 		t.Errorf("planSteps(no unit) = %v, want ErrUnsupported", err)
+	}
+}
+
+// TestCheckRunnerToolRefusesToolsWithoutRunner sends each tool name straight
+// to the tool check of the planner: only OpenTofu passes.
+func TestCheckRunnerToolRefusesToolsWithoutRunner(t *testing.T) {
+	t.Parallel()
+
+	if err := checkRunnerTool("opentofu"); err != nil {
+		t.Fatalf("checkRunnerTool(opentofu) = %v, want nil", err)
+	}
+
+	for _, tool := range []string{"pulumi", "Pulumi", "OpenTofu", "terraform", "opentofu-x", "", "opentofu\n"} {
+		if err := checkRunnerTool(tool); !errors.Is(err, job.ErrUnsupported) {
+			t.Errorf("checkRunnerTool(%q) = %v, want ErrUnsupported", tool, err)
+		}
+	}
+}
+
+// TestPlannerRefusesAPulumiStack proves that the planner refuses a plan and a
+// drift check of a Pulumi stack because of its tool, before it reads the code
+// location or the pools. No runner runs the Pulumi CLI yet.
+func TestPlannerRefusesAPulumiStack(t *testing.T) {
+	t.Parallel()
+
+	unit := testUnit(t, "pulumi", "web/prod")
+
+	// With no location, a planner without the tool check would refuse the
+	// plan for the missing location, not for the tool.
+	var noLocation job.Location
+
+	for _, req := range []job.StartRequest{plannerRequest(unit), driftRequest(unit)} {
+		req.Location = noLocation
+
+		_, err := jobPlanner{pools: nil, connections: nil}.Plan(t.Context(), unit, &req)
+		if !errors.Is(err, job.ErrUnsupported) || !strings.Contains(err.Error(), "jobs of the tool") {
+			t.Errorf("Plan(pulumi, %s) = %v, want the ErrUnsupported refusal of the tool", req.Operation, err)
+		}
 	}
 }
 
@@ -1124,6 +1163,7 @@ func TestNewJobServiceNeedsTheDenialAuditor(t *testing.T) {
 	}
 
 	svc := services{
+		forgeSvc:     nil,
 		jobReads:     nil,
 		namespaces:   namespaces,
 		stacks:       nil,
@@ -1139,6 +1179,7 @@ func TestNewJobServiceNeedsTheDenialAuditor(t *testing.T) {
 		deleted:      nil,
 		claimSweeper: nil,
 		grantExpiry:  nil,
+		changeOrders: nil,
 		access:       nil,
 		tempAdmins:   nil,
 		issuer:       nil,

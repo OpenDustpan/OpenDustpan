@@ -109,14 +109,17 @@ var builtInDescriptions = []struct {
 	id          string
 	description string
 }{
-	{RoleViewer, "Reads namespaces, collections and units, and their state with secret values masked."},
+	{RoleViewer, "Reads namespaces, collections and units, their state with secret values masked, and jobs."},
 	{RoleAuditor, "Reads like a viewer, and reads the audit log and the access review."},
 	{RoleSecretViewer, "Reads like a viewer, and reveals secret values."},
 	{
 		RolePlanner,
 		"Reads like a viewer, starts jobs that only plan, and reads the masked plans and the job logs. Cannot apply or read secret values.",
 	},
-	{RoleWriter, "Reads, runs updates, plans and applies, reads secret values, and sets the context of units."},
+	{
+		RoleWriter,
+		"Holds the actions of planner, writes state, reads secret values, and sets the context of units.",
+	},
 	{
 		RoleMaintainer,
 		"Writes, and makes, renames, deletes, restores, unlocks and moves units, manages collections and runner pools, and defines custom steps.",
@@ -217,12 +220,25 @@ func viewerActions() []identity.Action {
 		identity.ActionViewCreate,
 		identity.ActionViewRead,
 		identity.ActionViewDelete,
+		identity.ActionJobRead,
 	}
 }
 
-// writerActions are the actions of RoleWriter.
-func writerActions() []identity.Action {
+// plannerActions are the actions of RolePlanner: the actions of RoleViewer,
+// the start of a job that only plans, and the read of the masked plans and of
+// the logs.
+func plannerActions() []identity.Action {
 	return append(viewerActions(),
+		identity.ActionUnitRunPlan,
+		identity.ActionJobReadPlans,
+		identity.ActionJobReadLogs,
+	)
+}
+
+// writerActions are the actions of RoleWriter: the actions of RolePlanner and
+// the write of state.
+func writerActions() []identity.Action {
+	return append(plannerActions(),
 		identity.ActionUnitWrite,
 		identity.ActionUnitEncrypt,
 		identity.ActionUnitDecrypt,
@@ -242,6 +258,7 @@ func maintainerActions() []identity.Action {
 		identity.ActionCollectionUpdate,
 		identity.ActionCollectionDelete,
 		identity.ActionCollectionCreateUnit,
+		identity.ActionCollectionSetContext,
 		identity.ActionNamespaceReadGitHostConnections,
 		identity.ActionNamespaceUseGitHostConnection,
 		identity.ActionNamespaceReadPlacementRules,
@@ -443,12 +460,7 @@ func readerActions(id string) []identity.Action {
 	case RoleSecretViewer:
 		return append(viewerActions(), identity.ActionUnitReadSecrets)
 	case RolePlanner:
-		return append(
-			viewerActions(),
-			identity.ActionUnitRunPlan,
-			identity.ActionJobReadPlans,
-			identity.ActionJobReadLogs,
-		)
+		return plannerActions()
 	default:
 		return nil
 	}
@@ -480,12 +492,30 @@ func BuiltInRole(id string) (Role, bool) {
 			ID:          d.id,
 			Name:        d.id,
 			Description: d.description,
-			Actions:     normalizeActions(builtInActions(d.id)),
+			Actions:     normalizeActions(withChangeOrderActions(builtInActions(d.id))),
 			BuiltIn:     true,
 		}, true
 	}
 
 	return Role{}, false //nolint:exhaustruct_v5 // The zero role answers no role.
+}
+
+// withChangeOrderActions returns actions with the change order actions that
+// follow the unit actions: changeorder:read for a role with unit:read, and
+// changeorder:author for a role with unit:run-plan. One rule for each role, so
+// a new built-in role gets the change order actions from its unit actions.
+func withChangeOrderActions(actions []identity.Action) []identity.Action {
+	out := slices.Clone(actions)
+
+	if slices.Contains(actions, identity.ActionUnitRead) {
+		out = append(out, identity.ActionChangeOrderRead)
+	}
+
+	if slices.Contains(actions, identity.ActionUnitRunPlan) {
+		out = append(out, identity.ActionChangeOrderAuthor)
+	}
+
+	return out
 }
 
 // epoch is the creation time of every built-in role: the Unix epoch, UTC.

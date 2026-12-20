@@ -74,17 +74,13 @@ func (s *Service) SetTag(
 ) (Profile, Tag, error) {
 	in := tagChange{Name: name, Revision: revision, Reason: a.By.Reason}
 
-	if err := s.require(ctx, a, t.Namespace, identity.ActionProfileWrite); err != nil {
-		return Profile{}, Tag{}, err
-	}
-
-	if err := checkTagChange(in); err != nil {
-		return Profile{}, Tag{}, err
-	}
-
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
+	p, err := s.findAuthorized(ctx, a, t, identity.ActionProfileWrite)
 	if err != nil {
-		return Profile{}, Tag{}, fmt.Errorf("get profile %s: %w", t.Ref, err)
+		return Profile{}, Tag{}, err
+	}
+
+	if checkErr := checkTagChange(in); checkErr != nil {
+		return Profile{}, Tag{}, checkErr
 	}
 
 	from, err := s.currentTag(ctx, p, in.Name)
@@ -175,7 +171,7 @@ func (s *Service) checkMoveRouting(ctx context.Context, a *Actor, p Profile, fro
 		return nil
 	}
 
-	authErr := s.require(ctx, a, p.Namespace, identity.ActionProfileOpen)
+	authErr := s.requireProfile(ctx, a, p.Namespace, p.ID, identity.ActionProfileOpen)
 	if authErr == nil {
 		return nil
 	}

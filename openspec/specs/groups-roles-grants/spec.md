@@ -100,3 +100,61 @@ The server SHALL have the installation setting `access.installationGrantsReachNa
 #### Scenario: A change before the next request is seen
 - **WHEN** an operator changes the setting after a request has read it, and a second request then starts
 - **THEN** the second request reads the new value, and the server keeps no value across requests
+
+### Requirement: The protected flag of a group names its cause
+
+The server SHALL answer, with the protected flag of a group, one grant that makes the group protected: the grant ID, the sensitive action, the object of the action and the act-as path to the holder of the grant. The server SHALL answer `null` for a group that is not protected. Of several grants, the server SHALL name the grant with the shortest act-as path, then the lowest grant ID.
+The server SHALL answer the cause only to a caller who may read the grant and each service principal of the act-as path, and SHALL answer `null` with the same protected flag to every other caller.
+
+#### Scenario: A grant of the group makes it protected
+- **WHEN** a group holds a grant of `server:manage-access` on the installation and an administrator reads the group
+- **THEN** the answer has `protected: true` and `protectedBy` with the grant ID, `server:manage-access`, `@server` and an empty `actAs`
+
+#### Scenario: A group that is not protected
+- **WHEN** an administrator reads a group with no sensitive grant
+- **THEN** the answer has `protected: false` and `protectedBy: null`
+
+#### Scenario: A caller who may not read the grant
+- **WHEN** a caller who holds `server:read-principals` but not `server:read-access` reads a protected group
+- **THEN** the answer has `protected: true` and `protectedBy: null`
+
+#### Scenario: The guide lists each sensitive action
+- **WHEN** a sensitive action is added to the code
+- **THEN** a test fails until the guide lists the action
+
+### Requirement: Job actions in the built-in data roles
+
+The server SHALL give the built-in data roles the job actions as a chain: `viewer` holds `job:read`; `planner` holds the actions of `viewer`, `unit:run-plan`, `job:read-plans` and `job:read-logs`; `writer` holds the actions of `planner`; `maintainer` holds the actions of `writer`, `unit:define-steps` and `namespace:manage-runners`.
+
+#### Scenario: Writer starts a plan
+- **WHEN** a person with the role `writer` on a namespace starts a plan job
+- **THEN** the authorizer allows `unit:run-plan` on the unit
+
+#### Scenario: Planner cannot apply
+- **WHEN** a person with only the role `planner` asks for the start of an apply job
+- **THEN** the authorizer refuses `unit:run-apply`
+
+### Requirement: Admin holds the job start actions
+
+The server SHALL classify `unit:run-apply`, `unit:run-destroy` and `unit:write-back` in the data family, so that `admin` holds them.
+
+#### Scenario: Admin starts an apply job
+- **WHEN** a person with the role `admin` on a namespace asks for the start of an apply job on a unit of the namespace
+- **THEN** the authorizer allows `unit:run-apply` on the unit
+
+### Requirement: Runner and audit actions in the built-in roles
+
+The server SHALL give `server:manage-audit` to `installation-operator` and `site-administrator`. No built-in role SHALL hold `runner:join` or `runner:claim`.
+
+#### Scenario: Site administrator changes the audit checkpoints
+- **WHEN** a person with the role `site-administrator` changes the audit checkpoints
+- **THEN** the authorizer allows `server:manage-audit` on the installation
+
+### Requirement: Custom roles hold the job start actions
+
+The server SHALL accept `unit:run-apply`, `unit:run-destroy`, `unit:write-back`, `job:read-plans` and `job:read-logs` in a custom role, and SHALL refuse `runner:join` and `runner:claim` in a custom role with `400` and an unknown action.
+
+#### Scenario: Custom role with the apply action
+- **WHEN** an administrator creates a custom role that holds `unit:run-apply`
+- **THEN** the server creates the role
+

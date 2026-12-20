@@ -71,13 +71,15 @@ func newOpenFixture(t *testing.T) openFixture {
 	return openFixture{svc: svc, m: m, ns: "acme", grants: grants}
 }
 
-// grantsFunc authorizes from a mutable map.
+// grantsFunc authorizes from a mutable map. The key of a grant on every
+// object is the subject. The key of a grant on one object is the subject, a
+// space and the wire form of the object.
 type grantsFunc map[string][]identity.Action
 
 func (g grantsFunc) Authorize(
 	_ context.Context, p identity.Principal, a identity.Action, o identity.Object,
 ) error {
-	if slices.Contains(g[p.Subject], a) {
+	if slices.Contains(g[p.Subject], a) || slices.Contains(g[p.Subject+" "+o.String()], a) {
 		return nil
 	}
 

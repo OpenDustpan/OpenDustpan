@@ -99,6 +99,15 @@ var operationLabels = map[string]apidesc.Label{
 		WithETag().
 		On(apidesc.KindNamespace).
 		WithBodies(settingsPatchSchema, settingsSchema),
+	apidesc.Pattern(http.MethodGet, ipAllowlistViewPath): apidesc.Name("getNamespaceIPAllowlist", tagSettings).
+		WithETag().
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.NoBody, settingsSchema),
+	apidesc.Pattern(http.MethodPatch, ipAllowlistViewPath): apidesc.Name("updateNamespaceIPAllowlist", tagSettings).
+		WithKey().WithIfMatchRequired().
+		WithETag().
+		On(apidesc.KindNamespace).
+		WithBodies(settingsPatchSchema, settingsSchema),
 }
 
 // The bodies that several routes share. The types of the bodies are the types
@@ -157,19 +166,23 @@ var allLabels = joinLabels()
 // joinLabels returns one table with the labels of operationLabels, of
 // gitHostOperationLabels, of the gate and access limit routes, of
 // storeCheckOperationLabels, of the local user routes, of the passkey routes,
-// of the break-glass routes, of the first administrator routes, of the backup
+// of the break-glass routes, of the first administrator routes, of the
+// access-review export routes, of the backup
 // and restore routes, of the maintenance routes, of the directory sign-in
 // routes, of the model connection routes and of the session key routes.
 func joinLabels() map[string]apidesc.Label {
 	labels := maps.Clone(operationLabels)
 	maps.Copy(labels, gitHostOperationLabels)
 	maps.Copy(labels, gateObjectLabels())
+	labels[apidesc.Pattern("GET", gatePacksPath)] = gatePackLabel()
 	maps.Copy(labels, storeCheckOperationLabels())
 	maps.Copy(labels, localUserOperationLabels())
 	maps.Copy(labels, passkeyOperationLabels())
 	maps.Copy(labels, breakGlassOperationLabels())
 	maps.Copy(labels, firstAdministratorOperationLabels())
 	maps.Copy(labels, callerOperationLabels())
+	maps.Copy(labels, tokenListOperationLabels())
+	maps.Copy(labels, reviewOperationLabels())
 	maps.Copy(labels, backupOperationLabels())
 	maps.Copy(labels, auditChainOperationLabels())
 	maps.Copy(labels, maintenanceOperationLabels())

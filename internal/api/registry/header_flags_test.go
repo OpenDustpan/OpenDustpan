@@ -227,6 +227,13 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 
 			return probe(t, f, http.MethodGet, base+"/plugins/"+file, nil)
 		},
+		"downloadSignedPluginArchive": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			p := newPublishedPlugin(t)
+
+			return probe(t, p.f, http.MethodGet, signedBase+issue(t, p)+"/"+pulumiArchive, nil)
+		},
 	}
 
 	f := newFixture(t)

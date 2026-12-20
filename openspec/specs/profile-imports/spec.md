@@ -28,7 +28,7 @@ When a create or a save holds an import or a `profiles[...]` read, the server SH
 
 ### Requirement: A new read needs profile:open
 
-If a save adds a read of a profile that the revision before did not read, and the caller lacks profile:open, then the server SHALL refuse the save with an error that wraps identity.ErrDenied and write an audit entry with the outcome denied.
+If a save adds a read of a profile that the revision before did not read, and the caller lacks profile:open on the profile that it reads, then the server SHALL refuse the save with an error that wraps identity.ErrDenied and write an audit entry with the outcome denied.
 
 #### Scenario: New import without open
 - **WHEN** a caller with profile:write and no profile:open saves a new import

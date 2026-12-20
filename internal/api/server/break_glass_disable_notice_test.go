@@ -1,14 +1,18 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -25,6 +30,7 @@ import (
 type disableReads struct {
 	*sqlite.Store
 
+	log         bytes.Buffer
 	reads       int
 	failure     error
 	invalidKind bool
@@ -49,6 +55,12 @@ func disableClock() time.Time {
 
 func disableHandler(t *testing.T, denied bool, accounts int) (testHandler, *disableReads) {
 	t.Helper()
+	return disableHandlerLogged(t, denied, accounts, nil)
+}
+
+// disableHandlerLogged is disableHandler with the logger of the handler.
+func disableHandlerLogged(t *testing.T, denied bool, accounts int, logger *slog.Logger) (testHandler, *disableReads) {
+	t.Helper()
 	st := openServerTemplateStore(t, filepath.Join(t.TempDir(), "dustpan.db"))
 	var f accessFixture
 	f.store = st
@@ -57,7 +69,7 @@ func disableHandler(t *testing.T, denied bool, accounts int) (testHandler, *disa
 	if accounts == 2 {
 		f.seedWorkingBreakGlass(t, "bg-b")
 	}
-	reads := &disableReads{Store: st, reads: 0, failure: nil, invalidKind: false, readErr: nil}
+	reads := &disableReads{log: bytes.Buffer{}, Store: st, reads: 0, failure: nil, invalidKind: false, readErr: nil}
 	svc, err := principal.NewService(principal.Config{
 		Store: reads, Guard: allowAllGuard{}, GroupReach: allowAllReach{}, Now: disableClock,
 		TempAdmins: nil, Namespaces: nil, Tokens: nil, NewID: nil,
@@ -65,9 +77,12 @@ func disableHandler(t *testing.T, denied bool, accounts int) (testHandler, *disa
 	if err != nil {
 		t.Fatal("create principal service")
 	}
+	if logger == nil {
+		logger = slog.New(slog.NewJSONHandler(&reads.log, nil))
+	}
 	opts := principalHandlerOptions{
 		now: disableClock, authenticator: floorAuth{"operator-token": floorIdentity("operator", "Operator")},
-		logger: nil, onAuditFailure: nil, tempAdmins: nil,
+		logger: logger, onAuditFailure: nil, tempAdmins: nil,
 	}
 	h := opts.withPolicy(
 		t,
@@ -236,18 +251,25 @@ func TestBreakGlassDisableFailure(t *testing.T) {
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			t.Parallel()
-			h, s := disableHandler(t, false, 2)
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			h, s := disableHandlerLogged(t, false, 2, logger)
 			s.failure = tc.failure
 			s.invalidKind = tc.failure == nil
 			before := len(serverEntries(t, s.Store))
 			status, body := floorCall(t, h, http.MethodPost, floorPath(http.MethodPost, "prn-bg-a"), "operator-token")
 			var got errorAnswer
 			if status != 500 || json.Unmarshal([]byte(body), &got) != nil || got.Code != 500 ||
-				got.ErrorCode != tc.code || got.Message != "The server could not disable the principal." {
+				got.ErrorCode != tc.code || got.Message != "The server could not change the break-glass account." {
 				t.Fatalf("disable response = %d, want 500 with %s", status, tc.code)
 			}
 			checkNoDisable(t, s.Store)
 			checkDisableFailureEntry(t, s.Store, before, tc.code)
+			wantLines := 0
+			if tc.failure != nil {
+				wantLines = 1
+			}
+			checkDisableWarn(t, logs.String(), wantLines)
 		})
 	}
 }
@@ -283,4 +305,53 @@ func TestBreakGlassDisableTargetReadFails(t *testing.T) {
 	}
 	checkNoDisable(t, s.Store)
 	checkDisableFailureEntry(t, s.Store, before, "")
+}
+
+// checkDisableWarn counts the Warn lines of a refused break-glass disable.
+// A store refusal writes one line that names the account. A stored kind that
+// the handler refuses before the write writes none.
+func checkDisableWarn(t *testing.T, logs string, want int) {
+	t.Helper()
+	n := 0
+	for line := range strings.SplitSeq(strings.TrimSpace(logs), "\n") {
+		var rec struct {
+			Level   string `json:"level"`
+			Msg     string `json:"msg"`
+			Account string `json:"account"`
+		}
+		if json.Unmarshal([]byte(line), &rec) != nil || rec.Msg != "break-glass disable refused" {
+			continue
+		}
+		if rec.Level != "WARN" || rec.Account != "prn-bg-a" {
+			t.Fatalf("refusal log line = %q, want WARN with the account prn-bg-a", line)
+		}
+		n++
+	}
+	if n != want {
+		t.Fatalf("%d refusal log lines, want %d", n, want)
+	}
+}
+
+var errPrivateNamespace = errors.New("ns-private-read-canary")
+
+func TestBreakGlassDisableMissingNamespace(t *testing.T) {
+	t.Parallel()
+	h, s := disableHandler(t, false, 2)
+	canary := errPrivateNamespace.Error()
+	s.failure = errors.Join(principal.ErrBreakGlassNoticeFailed, namespace.ErrNotFound, errPrivateNamespace)
+	before := len(serverEntries(t, s.Store))
+	status, body := floorCall(t, h, http.MethodPost, floorPath(http.MethodPost, "prn-bg-a"), "operator-token")
+	var got errorAnswer
+	const code = errcode.PrincipalBreakGlassNoticeFailed
+	if status != http.StatusInternalServerError || json.Unmarshal([]byte(body), &got) != nil ||
+		got != (errorAnswer{Code: 500, ErrorCode: code, Message: "The server could not change the break-glass account."}) {
+		t.Fatal("want an opaque notice failure")
+	}
+	checkNoDisable(t, s.Store)
+	checkDisableFailureEntry(t, s.Store, before, code)
+	entry := fmt.Sprintf("%+v", serverEntries(t, s.Store)[0])
+	if strings.Contains(entry, canary) || strings.Contains(body, canary) ||
+		strings.Contains(s.log.String(), canary) || strings.Count(s.log.String(), "break-glass disable refused") != 1 {
+		t.Fatal("want one refusal warning and no namespace read detail")
+	}
 }

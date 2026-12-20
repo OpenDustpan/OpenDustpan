@@ -398,7 +398,10 @@ func checkLifetime(t *testing.T, iss *issuer, res provider.Result, want time.Dur
 func TestRunThroughTheRegistry(t *testing.T) {
 	t.Parallel()
 
-	reg, err := provider.NewRegistry(clock, oidc.New(clock))
+	reg, err := provider.NewRegistry(
+		clock,
+		provider.Adapters{Providers: []provider.Provider{oidc.New(clock)}, Rotators: nil},
+	)
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}

@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -57,6 +56,9 @@ func AuthorizeWiredAllowlisted(
 	return ports.authorizer.Authorize(ctx, p, action, obj)
 }
 
+// errFixedReadOnly is returned by the writes of the fixtures.
+var errFixedReadOnly = errors.New("fixed allowlists are read only")
+
 // fixedSettingStore is a setting.Store that holds no database value and never
 // writes. With the static lock of WithIPAllowlists it gives the switch of the
 // lists the value of the lock.
@@ -86,16 +88,6 @@ type fixedAllowlists map[namespace.Name]ipallow.List
 // NamespaceList returns the list of ns, or no rule for another namespace.
 func (f fixedAllowlists) NamespaceList(_ context.Context, ns namespace.Name) (ipallow.List, error) {
 	return f[ns], nil
-}
-
-// errFixedReadOnly is returned by the write of fixedAllowlists.
-var errFixedReadOnly = errors.New("fixed allowlists are read only")
-
-// SetNamespaceList refuses every write: the fixture is read only.
-func (fixedAllowlists) SetNamespaceList(
-	context.Context, namespace.Name, ipallow.List, namespace.Fence, audit.Entry,
-) error {
-	return errFixedReadOnly
 }
 
 // NamespacesWithList lists each namespace of the fixture whose list is not

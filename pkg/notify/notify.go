@@ -110,7 +110,7 @@ const (
 	IncidentOpened        Type = "incident.opened"
 	IncidentChanged       Type = "incident.changed"
 	IncidentResolved      Type = "incident.resolved"
-	LockHeldLong          Type = "lock.held-long"
+	LockHeldTooLong       Type = "lock.held-too-long"
 	SubscriptionSuspended Type = "subscription.suspended"
 	// IssuerKeyNext reports a new next key of the OIDC issuer of a
 	// namespace, with the time when it becomes active.
@@ -140,6 +140,10 @@ const (
 	// ProfileRevisionRetracted reports a retracted revision of a profile,
 	// with its replacement and the tags that moved.
 	ProfileRevisionRetracted Type = "profile.revision-retracted"
+	// BreakGlassDeleted reports a stored break-glass delete to scope administrators.
+	BreakGlassDeleted Type = "break-glass.deleted"
+	// TokenExpiryWarning is a personal notice for the owner of an access token.
+	TokenExpiryWarning = Type("token.expiry-warning")
 	// SinkTest is the fixed message of the test route of a sink. A person
 	// sends it to check a sink. It reports no event.
 	SinkTest Type = "sink.test"
@@ -150,13 +154,13 @@ func Types() []Type {
 	return []Type{
 		JobStarted, JobAwaitingApproval, JobSucceeded, JobFailed, JobCanceled, JobRejected, JobExpired,
 		FreezeUpcoming, FreezeStarted, FreezeEnded,
-		BreakGlassUsed, BreakGlassNotice, BreakGlassReviewed, BreakGlassDisabled,
+		BreakGlassUsed, BreakGlassNotice, BreakGlassReviewed, BreakGlassDisabled, BreakGlassDeleted,
 		OnCallHandoff, OnCallSyncFailed, CostEstimated, BudgetThreshold,
-		IncidentOpened, IncidentChanged, IncidentResolved, LockHeldLong, SubscriptionSuspended,
+		IncidentOpened, IncidentChanged, IncidentResolved, LockHeldTooLong, SubscriptionSuspended,
 		IssuerKeyNext, IssuerKeyRevoked, IssuerKeyCopyMissing,
 		SignInLocked,
 		MembershipMassRemoval,
-		ProfileTagChanged, ProfileLabelChanged, ProfileRevisionRetracted,
+		ProfileTagChanged, ProfileLabelChanged, ProfileRevisionRetracted, TokenExpiryWarning,
 		SinkTest,
 	}
 }
@@ -233,9 +237,9 @@ func (l Link) valid() bool {
 // Recipient names a person or a group that a notice is for. Exactly one
 // field is set. Admins names the administrators of the scope of the
 // notification: each principal that holds the action to manage the
-// notifications of the scope (see Contacts.Admins). A subscription routes
-// every notification. A recipient routes a notice also to the personal
-// contacts of each person.
+// notifications of the scope (see Contacts.Admins). Token expiry warnings
+// are personal only. The subscription dispatcher skips them. Delivery
+// to the personal contacts of a recipient is not available yet.
 type Recipient struct {
 	Principal string
 	Group     string

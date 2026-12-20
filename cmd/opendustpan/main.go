@@ -51,6 +51,7 @@ import (
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/internal/clientip"
+	"opendustpan.org/opendustpan/internal/egress/providernet"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/instance"
 	"opendustpan.org/opendustpan/internal/logguard"
@@ -93,6 +94,11 @@ var (
 	errInstallationName = errors.New(
 		"invalid --installation (DUSTPAN_INSTALLATION): use 1 to 100 letters, digits, '-', '_' and '.', " +
 			"and do not start with '.' or '-'",
+	)
+	// errInstanceName reports an --instance-name value that is not valid.
+	errInstanceName = errors.New(
+		"invalid --instance-name (DUSTPAN_INSTANCE_NAME): use 1 to 64 lowercase letters, digits, '.' and '-', " +
+			"start and end with a letter or a digit, and do not start with 'ins-'",
 	)
 	// errTLSCertMissing reports --tls-key without --tls-cert.
 	errTLSCertMissing = errors.New(
@@ -263,7 +269,10 @@ func serveWith(ctx context.Context, args []string, stderr io.Writer, terminal bo
 
 	fs.SetOutput(stderr)
 	setServeUsage(fs, stderr)
-	f.register(fs)
+
+	if err := f.register(fs); err != nil {
+		return fmt.Errorf("read settings: %w", err)
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -341,6 +350,10 @@ type serveFlags struct {
 	// on its own (ADR 63 decision 10).
 	instanceID string
 
+	// instanceName is the stable name of the version row of this process
+	// (--instance-name). Empty means the instance ID.
+	instanceName string
+
 	// drainPeriod is the time between the stop and the shutdown, in which
 	// GET /health/ready answers 503. serveCommand sets
 	// dustpan.DefaultDrainPeriod; no flag sets it.
@@ -374,6 +387,8 @@ type serveFlags struct {
 	gitHostAllowedRanges      string
 	allowPlainConnections     bool
 	egressPublicOnly          bool
+	profileProviderNetworks   string
+	profileCACertificates     string
 	blobDir                   string
 	blobStore                 string
 	s3Endpoint                string
@@ -402,8 +417,11 @@ type serveFlags struct {
 	// databaseAllowWideFileMode lets serve start on a SQLite database file
 	// that group or other users can access. The default is off.
 	databaseAllowWideFileMode bool
-	auditChain                string
-	softDeleteRetention       string
+	// allowInsecureDatabase lets serve open a PostgreSQL store with a
+	// transport below verify-full. The default is off.
+	allowInsecureDatabase bool
+	auditChain            string
+	softDeleteRetention   string
 	// retention is softDeleteRetention after the check.
 	retention time.Duration
 	// planRetention and jobLogRetention are the retention flags. jobRetention is
@@ -487,8 +505,8 @@ func (f *serveFlags) check() error {
 		return err
 	}
 
-	if _, err := egress.ParseAllowedRanges(splitList(f.gitHostAllowedRanges)); err != nil {
-		return fmt.Errorf("invalid --git-host-allowed-ranges: %w", err)
+	if err := f.checkEgressFlags(); err != nil {
+		return err
 	}
 
 	ranges, parseErr := egress.ParseAllowedRanges(splitList(f.auditSinkAllowedRanges))
@@ -540,6 +558,17 @@ func (f *serveFlags) checkNames() error {
 		return fmt.Errorf("%w: %q", errInstallationName, f.installation)
 	}
 
+	// Defense in depth: the server and the store check the name too; this
+	// check stays so that the error names the flag and comes before the
+	// database opens. It rejects the value and never changes it. The error
+	// does not quote the value, so a control character never reaches the
+	// output.
+	if f.instanceName != "" {
+		if err := instance.CheckName(f.instanceName); err != nil {
+			return errInstanceName
+		}
+	}
+
 	return nil
 }
 
@@ -579,14 +608,20 @@ func checkProxyFlags(list, header string) error {
 	return nil
 }
 
-func (f *serveFlags) register(fs *flag.FlagSet) {
+// register registers the serve flags. It returns the error of each bool
+// variable that holds a value that is not a bool, so the start stops before
+// it reads the flags.
+func (f *serveFlags) register(fs *flag.FlagSet) error {
 	cli.ByFlag("config").String(fs, &f.config)
 	f.common.register(fs)
-	cli.ByFlag("database-allow-wide-file-mode").Bool(fs, &f.databaseAllowWideFileMode)
-	f.registerNet(fs)
-	f.registerLimits(fs)
-	f.registerStorage(fs)
+	wideErr := cli.ByFlag("database-allow-wide-file-mode").Bool(fs, &f.databaseAllowWideFileMode)
+	insecureErr := cli.ByFlag(cli.AllowInsecureDatabaseFlag).Bool(fs, &f.allowInsecureDatabase)
+	netErr := f.registerNet(fs)
+	limitsErr := f.registerLimits(fs)
+	storageErr := f.registerStorage(fs)
 	f.registerKey(fs)
+
+	return errors.Join(wideErr, insecureErr, netErr, limitsErr, storageErr)
 }
 
 // resolveLayers reads the configuration file that --config names and
@@ -628,20 +663,22 @@ func (f *serveFlags) registerKey(fs *flag.FlagSet) {
 // registerStorage registers the blob store, S3 and backup target flags.
 // Credentials never appear here: they come from AWS_ACCESS_KEY_ID,
 // AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN only.
-func (f *serveFlags) registerStorage(fs *flag.FlagSet) {
+func (f *serveFlags) registerStorage(fs *flag.FlagSet) error {
 	cli.ByFlag("blob-store").String(fs, &f.blobStore)
 	cli.ByFlag("blob-cache-bytes").Int64(fs, &f.blobCacheBytes)
 	cli.ByFlag("s3-endpoint").String(fs, &f.s3Endpoint)
 	cli.ByFlag("s3-region").String(fs, &f.s3Region)
 	cli.ByFlag("backup-target").String(fs, &f.backupTarget)
-	cli.ByFlag(cli.UnsafeAllowDevBackupsFlag).Bool(fs, &f.allowDevBackups)
+	devBackupsErr := cli.ByFlag(cli.UnsafeAllowDevBackupsFlag).Bool(fs, &f.allowDevBackups)
 	cli.ByFlag("audit-chain").String(fs, &f.auditChain)
 	cli.ByFlag("audit-sink").List(fs, &f.auditSinks)
 	cli.ByFlag("audit-sink-allowed-ranges").String(fs, &f.auditSinkAllowedRanges)
 	cli.ByFlag("destination-ports").String(fs, &f.destinationPorts)
-	cli.ByFlag("audit-checkpoints").Bool(fs, &f.auditCheckpoints)
+	checkpointsErr := cli.ByFlag("audit-checkpoints").Bool(fs, &f.auditCheckpoints)
 	cli.ByFlag("audit-signing-key-file").String(fs, &f.auditSigningKeyFile)
 	cli.ByFlag("audit-verify-keys-file").String(fs, &f.auditVerifyKeysFile)
+
+	return errors.Join(devBackupsErr, checkpointsErr)
 }
 
 // consoleHeaders answers the console header settings of the flags.
@@ -654,9 +691,11 @@ func (f *serveFlags) consoleHeaders() dustpan.ConsoleHeaders {
 	}
 }
 
-// registerNet registers the network and console flags.
-func (f *serveFlags) registerNet(fs *flag.FlagSet) {
+// registerNet registers the network and console flags. It returns the error of
+// each bool variable that holds a value that is not a bool.
+func (f *serveFlags) registerNet(fs *flag.FlagSet) error {
 	cli.ByFlag("components").String(fs, &f.components)
+	cli.ByFlag("instance-name").String(fs, &f.instanceName)
 	cli.ByFlag("listen").String(fs, &f.listen)
 	cli.ByFlag("console-dir").String(fs, &f.consoleDir)
 	cli.ByFlag("allowed-origins").String(fs, &f.origins)
@@ -667,32 +706,38 @@ func (f *serveFlags) registerNet(fs *flag.FlagSet) {
 	cli.ByFlag("tls-cert").String(fs, &f.tlsCert)
 	cli.ByFlag("tls-key").String(fs, &f.tlsKey)
 	cli.ByFlag("public-url").String(fs, &f.publicURL)
-	cli.ByFlag(cli.AllowPlainHTTPFlag).Bool(fs, &f.allowPlainHTTP)
-	cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
+	plainHTTPErr := cli.ByFlag(cli.AllowPlainHTTPFlag).Bool(fs, &f.allowPlainHTTP)
+	tls12Err := cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
 	cli.ByFlag("tls12-destinations").String(fs, &f.tls12Destinations)
 	cli.ByFlag("issuer-base-url").String(fs, &f.issuerBaseURL)
 	cli.ByFlag("trusted-proxies").String(fs, &f.trustedProxies)
 	cli.ByFlag("trusted-proxy-header").String(fs, &f.trustedProxyHeader)
-	cli.ByFlag("ip-allowlists").Bool(fs, &f.ipAllowlists)
+	allowlistsErr := cli.ByFlag("ip-allowlists").Bool(fs, &f.ipAllowlists)
 	cli.ByFlag("git-host-allowed-ranges").String(fs, &f.gitHostAllowedRanges)
-	cli.ByFlag("allow-plain-connections").Bool(fs, &f.allowPlainConnections)
-	cli.ByFlag("egress-public-only").Bool(fs, &f.egressPublicOnly)
+	plainConnErr := cli.ByFlag("allow-plain-connections").Bool(fs, &f.allowPlainConnections)
+	egressErr := cli.ByFlag("egress-public-only").Bool(fs, &f.egressPublicOnly)
+	cli.ByFlag("profile-provider-networks").String(fs, &f.profileProviderNetworks)
+	cli.ByFlag("profile-ca-certificates").String(fs, &f.profileCACertificates)
 	cli.ByFlag("oidc-issuer").String(fs, &f.oidcIssuer)
 	cli.ByFlag("oidc-provider").String(fs, &f.oidcProvider)
 	cli.ByFlag("oidc-display-name").String(fs, &f.oidcDisplayName)
 	cli.ByFlag("oidc-client-id").String(fs, &f.oidcClientID)
 	cli.ByFlag("oidc-scopes").String(fs, &f.oidcScopes)
-	cli.ByFlag("oidc-no-auto-create").Bool(fs, &f.oidcNoAutoCreate)
-	f.ldap.register(fs)
+	oidcErr := cli.ByFlag("oidc-no-auto-create").Bool(fs, &f.oidcNoAutoCreate)
+	ldapErr := f.ldap.register(fs)
 	cli.ByFlag("blob-dir").String(fs, &f.blobDir)
 	cli.ByFlag("log-level").String(fs, &f.logLevel)
 	cli.ByFlag("log-format").String(fs, &f.logFormat)
 	cli.ByFlag("branding-preset").String(fs, &f.brandingPreset)
 	cli.ByFlag("log-sink").List(fs, &f.logSinks)
+
+	return errors.Join(plainHTTPErr, tls12Err, allowlistsErr, plainConnErr, egressErr, oidcErr, ldapErr)
 }
 
-// registerLimits registers the large-body size flags.
-func (f *serveFlags) registerLimits(fs *flag.FlagSet) {
+// registerLimits registers the large-body size flags. It returns the error of
+// the bool variable of the journal setting when it holds a value that is not
+// a bool.
+func (f *serveFlags) registerLimits(fs *flag.FlagSet) error {
 	cli.ByFlag("max-checkpoint-bytes").Int64(fs, &f.maxCheckpointBytes)
 	cli.ByFlag("max-secret-batch-bytes").Int64(fs, &f.maxSecretBatchBytes)
 	cli.ByFlag("max-state-bytes").Int64(fs, &f.maxStateBytes)
@@ -700,9 +745,11 @@ func (f *serveFlags) registerLimits(fs *flag.FlagSet) {
 	cli.ByFlag("max-plugin-spools").Int64(fs, &f.maxPluginSpools)
 	cli.ByFlag("max-plugin-spools-per-principal").Int64(fs, &f.maxPluginSpoolsPerPrincipal)
 	cli.ByFlag("checkpoint-delta-cutoff").Int64(fs, &f.checkpointDeltaCutoff)
-	cli.ByFlag("disable-pulumi-journaling").Bool(fs, &f.disablePulumiJournaling)
+	journalErr := cli.ByFlag("disable-pulumi-journaling").Bool(fs, &f.disablePulumiJournaling)
 	cli.ByFlag("soft-delete-retention").String(fs, &f.softDeleteRetention)
 	f.registerJobRetention(fs)
+
+	return journalErr
 }
 
 // run opens the store, runs the start-up checks and serves until ctx is done.
@@ -729,9 +776,11 @@ func (f *serveFlags) run(ctx context.Context, stderr io.Writer) error {
 		return err
 	}
 
-	if dbErr := checkDatabaseFlag(f.database); dbErr != nil {
+	if dbErr := checkDatabaseFlag(f.database, f.allowInsecureDatabase); dbErr != nil {
 		return dbErr
 	}
+
+	warnInsecureDatabase(ctx, logger, cli.DatabaseSettings{URL: f.database, AllowInsecure: f.allowInsecureDatabase})
 
 	authn, authErr := adminAuthenticator(cli.LayeredLookup(os.LookupEnv, f.file))
 	if authErr != nil {
@@ -776,6 +825,16 @@ func (f *serveFlags) run(ctx context.Context, stderr io.Writer) error {
 	st = opened
 
 	return f.serveWithStores(ctx, opened, authn, wrapper, logger)
+}
+
+// versionRowID answers the ID of the version row of this process: the
+// instance name when --instance-name sets one, else the instance ID.
+func (f *serveFlags) versionRowID() string {
+	if f.instanceName != "" {
+		return f.instanceName
+	}
+
+	return f.instanceID
 }
 
 // writeStartEntry writes the start entry of ADR 63 decision 10: one audit
@@ -829,12 +888,15 @@ func (f *serveFlags) databaseStoreOptions(p tlspolicy.Policy) []dustpan.StoreOpt
 	if f.databaseAllowWideFileMode {
 		opts = append(opts, dustpan.WithStoreAllowWideFileMode())
 	}
+	if f.allowInsecureDatabase {
+		opts = append(opts, dustpan.WithStoreInsecureTransport())
+	}
 	return opts
 }
 
 // checkDatabaseFlag rejects a --database value with an unknown form before
 // serve resolves the key file, so the backend error keeps its precedence.
-func checkDatabaseFlag(database string) error {
+func checkDatabaseFlag(database string, allowInsecure bool) error {
 	switch {
 	case strings.TrimSpace(database) == "":
 		return errNoDatabase
@@ -848,28 +910,51 @@ func checkDatabaseFlag(database string) error {
 
 		return nil
 	case strings.HasPrefix(database, "postgres://"), strings.HasPrefix(database, "postgresql://"):
-		return checkDatabaseTransport(database)
+		return checkDatabaseTransport(database, allowInsecure)
 	default:
 		return errUnknownBackend
 	}
 }
 
-// checkDatabaseTransport refuses a PostgreSQL URL whose sslmode can fall back
-// to plain text, before the store opens. A value of another form passes: the
-// form checks of the caller and of the store refuse it.
+// checkDatabaseTransport refuses a PostgreSQL URL whose transport the start
+// does not accept, before the store opens: a host below sslmode verify-full
+// without --allow-insecure-database, and a sslmode that can fall back to plain
+// text with or without it. A value of another form passes: the form checks of
+// the caller and of the store refuse it.
 // Defense in depth: dustpan.OpenStore and the PostgreSQL store refuse such a
 // URL too; this check stays so that serve and host create-temp-admin stop
 // before they open the store, and do not rely on those checks.
-func checkDatabaseTransport(database string) error {
-	if !strings.HasPrefix(database, "postgres://") && !strings.HasPrefix(database, "postgresql://") {
+func checkDatabaseTransport(database string, allowInsecure bool) error {
+	if !cli.IsPostgresURL(database) {
 		return nil
 	}
 
-	if err := dustpan.CheckPostgreSQLTransport(database); err != nil {
+	if _, err := cli.DatabaseTransport(cli.DatabaseSettings{URL: database, AllowInsecure: allowInsecure}); err != nil {
 		return fmt.Errorf("check --database: %w", err)
 	}
 
 	return nil
+}
+
+// warnInsecureDatabase logs one warning when --allow-insecure-database is set
+// and the PostgreSQL URL has a host below sslmode verify-full. The line names
+// the mode, the host and the setting, never another part of the URL.
+func warnInsecureDatabase(ctx context.Context, logger *slog.Logger, s cli.DatabaseSettings) {
+	if !s.AllowInsecure || !cli.IsPostgresURL(s.URL) {
+		return
+	}
+
+	transport, err := cli.DatabaseTransport(s)
+	if err != nil || transport.Verified() {
+		return
+	}
+
+	// The text is the same as cli.DatabaseTransportWarning, which doctor
+	// prints; a test checks that the two agree.
+	logger.WarnContext(ctx, "the database connection has no verified TLS",
+		slog.String("mode", string(transport.Mode)),
+		slog.String("host", transport.Host),
+		slog.String("setting", cli.AllowInsecureDatabaseFlag))
 }
 
 // isTerminal reports whether stdin and stderr are both character devices, so
@@ -1301,7 +1386,8 @@ func (f *serveFlags) logComponents(ctx context.Context, logger *slog.Logger) err
 	}
 
 	logger.LogAttrs(ctx, slog.LevelInfo, "instance",
-		slog.String("instance_id", f.instanceID), slog.String("components", set.String()))
+		slog.String("instance_id", f.instanceID), slog.String("version_row_id", f.versionRowID()),
+		slog.String("components", set.String()))
 
 	for _, name := range cli.UnreadFlags(f.resolved, set.Strings()) {
 		logger.LogAttrs(ctx, slog.LevelInfo, "setting has no effect: no selected component reads it",
@@ -1381,6 +1467,7 @@ func (f *serveFlags) serverOptions(
 		// The flag --ip-allowlists is the static lock of the switch ipAllowlist.enabled:
 		// the static layer of the settings resource carries it, not an option.
 		dustpan.WithInstanceID(f.instanceID),
+		dustpan.WithInstanceName(f.instanceName),
 	}, append(signIn, checkpoints...)...)
 
 	tail, tailErr := f.storeOptions(st)
@@ -2196,4 +2283,29 @@ func blobStoreKind(v string) string {
 	default:
 		return "other"
 	}
+}
+
+// checkEgressFlags stops the start for a range of a Git host or a value of
+// the profile provider settings that does not parse.
+func (f *serveFlags) checkEgressFlags() error {
+	if _, err := egress.ParseAllowedRanges(splitList(f.gitHostAllowedRanges)); err != nil {
+		return fmt.Errorf("invalid --git-host-allowed-ranges: %w", err)
+	}
+
+	return checkProviderSettings(f.profileProviderNetworks, f.profileCACertificates)
+}
+
+// checkProviderSettings stops the start for a value of the profile provider
+// settings that does not parse. The message names the flag and never holds
+// the value.
+func checkProviderSettings(networks, cas string) error {
+	if err := providernet.CheckNetworks(networks); err != nil {
+		return fmt.Errorf("invalid --profile-provider-networks: %w", err)
+	}
+
+	if _, err := providernet.ParseCACertificates(cas); err != nil {
+		return fmt.Errorf("invalid --profile-ca-certificates: %w", err)
+	}
+
+	return nil
 }

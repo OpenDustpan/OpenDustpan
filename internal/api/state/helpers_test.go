@@ -291,7 +291,8 @@ func newEnv(t *testing.T, s setup) env {
 // config returns the Config of s, with the audit store a.
 func config(s setup, a *memAudit) state.Config {
 	return state.Config{
-		Namespaces: namespaces{ns: acme()}, Stacks: s.units, StackStates: s.units, Workspaces: tofu{u: s.units},
+		AddressGate: nil,
+		Namespaces:  namespaces{ns: acme()}, Stacks: s.units, StackStates: s.units, Workspaces: tofu{u: s.units},
 		Authenticator: tokens{}, Authorizer: s.authz, Audit: a, OnAuditFailure: nil,
 		DenialLimiter: s.limiter, Sessions: nil, CursorKey: bytes.Repeat([]byte{0x2a}, state.MinCursorKeyBytes),
 		Logger: slog.New(slog.DiscardHandler), Timeout: s.timeout,

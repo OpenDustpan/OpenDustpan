@@ -88,8 +88,11 @@ services:
     environment:
       # The postgres service has no TLS and is on the private Compose network.
       # The server refuses a URL with no sslmode, which can fall back to plain
-      # text, so the URL names sslmode=disable.
+      # text, so the URL names sslmode=disable. The server refuses a mode
+      # below verify-full without the opt-in below, and logs a warning at
+      # each start with it.
       DUSTPAN_DATABASE: postgres://dustpan:${OPENDUSTPAN_POSTGRES_PASSWORD:?run ./init.sh to make .env}@postgres:5432/dustpan?sslmode=disable
+      DUSTPAN_ALLOW_INSECURE_DATABASE: "true"
       DUSTPAN_ADMIN_TOKEN: ${OPENDUSTPAN_ADMIN_TOKEN:?run ./init.sh to make .env}
       DUSTPAN_KEY_ENCRYPTION_KEY: ${OPENDUSTPAN_KEY_ENCRYPTION_KEY:?run ./init.sh to make .env}
       DUSTPAN_BLOB_STORE: s3://dustpan

@@ -175,9 +175,15 @@ type backendConfig struct {
 	// runs servers that have only some components. Empty keeps the default,
 	// which runs all of them.
 	components string
+	// instanceName passes --instance-name with this value when set, so a
+	// test restarts the server with a stable instance name.
+	instanceName string
 	// signIn turns on the console sign-in through a test OpenID provider
 	// when it is not nil.
 	signIn *binarySignIn
+	// ldap turns on the LDAP provider LDAPTLSProvider of the flags when it is
+	// not nil.
+	ldap *binaryLDAP
 	// publicURL passes --public-url with this value when it is set and signIn
 	// is nil, so the provider registry of an OpenTofu run answers on the
 	// host of the recording proxy. The sign-in passes its own public URL.
@@ -429,8 +435,8 @@ func boundPortFromLogs(ctx context.Context, tb testing.TB, logs *lockedBuffer) s
 	return ""
 }
 
-// backendEnv returns the backend process environment: the test tokens and
-// key, over the current environment without the operator settings they
+// backendEnv returns the backend process environment: the test tokens, the
+// key and the opt-in of the test database transport, over the current environment without the operator settings they
 // replace. Other DUSTPAN_ settings are inherited. The S3 test credentials
 // reach the binary as AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY only, never
 // as a flag, so the binary reads them as operators set them.
@@ -442,6 +448,7 @@ func backendEnv(tokens string) []string {
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, "DUSTPAN_ADMIN_TOKEN=") ||
 			strings.HasPrefix(kv, "DUSTPAN_DATABASE=") ||
+			strings.HasPrefix(kv, allowInsecureDatabaseEnv+"=") ||
 			strings.HasPrefix(kv, "DUSTPAN_KEY_ENCRYPTION_KEY=") ||
 			strings.HasPrefix(kv, "DUSTPAN_KEY_ENCRYPTION_KEY_FILE=") ||
 			strings.HasPrefix(kv, disableJournalingEnv+"=") ||
@@ -453,10 +460,21 @@ func backendEnv(tokens string) []string {
 		out = append(out, kv)
 	}
 
-	out = append(out, "DUSTPAN_ADMIN_TOKEN="+tokens, "DUSTPAN_KEY_ENCRYPTION_KEY="+key)
+	// The test database URLs use sslmode=disable, so serve and the host
+	// command need the opt-in. It has no effect with a SQLite database.
+	out = append(
+		out,
+		"DUSTPAN_ADMIN_TOKEN="+tokens,
+		"DUSTPAN_KEY_ENCRYPTION_KEY="+key,
+		allowInsecureDatabaseEnv+"=true",
+	)
 
 	return append(out, s3CredentialEnv()...)
 }
+
+// allowInsecureDatabaseEnv is the variable that lets serve open a PostgreSQL
+// database with a transport below sslmode verify-full.
+const allowInsecureDatabaseEnv = "DUSTPAN_ALLOW_INSECURE_DATABASE"
 
 // backendServeEnv returns the environment for a `serve` child process: the
 // backend environment with DUSTPAN_DATABASE set to dbURL. Serve always reads
@@ -581,11 +599,17 @@ func serveArgs(cfg backendConfig, port string) []string {
 		args = append(args, "--components", cfg.components)
 	}
 
+	if cfg.instanceName != "" {
+		args = append(args, "--instance-name", cfg.instanceName)
+	}
+
 	if cfg.publicURL != "" && cfg.signIn == nil {
 		args = append(args, "--public-url", cfg.publicURL)
 	}
 
 	args = append(args, cfg.auditSinks.args()...)
+
+	args = append(args, cfg.ldap.args()...)
 
 	return append(args, cfg.signIn.args()...)
 }
@@ -719,6 +743,7 @@ func spawnBinaryBackend(ctx context.Context, cfg backendConfig, port string) (*e
 	cmd.Env = append(backendServeEnv(cfg.tokens, cfg.dbURL), cfg.signIn.env()...)
 	cmd.Env = append(cmd.Env, journalingServeEnv(cfg)...)
 	cmd.Env = append(cmd.Env, cfg.auditSinks.env()...)
+	cmd.Env = append(cmd.Env, cfg.ldap.env()...)
 
 	var out lockedBuffer
 
@@ -829,6 +854,7 @@ func (e *Env) MigrateDatabase(ctx context.Context, tb testing.TB, dbURL string) 
 	cfg := backendConfig{
 		disableJournaling: false,
 		signIn:            nil,
+		ldap:              nil,
 		bin:               e.binPath,
 		dbURL:             dbURL,
 		blobDir:           blobDir,
@@ -841,6 +867,7 @@ func (e *Env) MigrateDatabase(ctx context.Context, tb testing.TB, dbURL string) 
 		deltaCutoff:       0,
 		auditChain:        "",
 		components:        "",
+		instanceName:      "",
 		publicURL:         "",
 		auditSinks:        nil,
 	}
@@ -1177,6 +1204,10 @@ func binarySignInSetup(tb testing.TB, in envInput, proxy *recordingProxy, cfg *b
 	s := newSignInSetup(tb, proxy.publicURL(), nil)
 	cfg.signIn = writeBinarySignIn(tb, in.dir, s, in.signInSecretInVariable)
 
+	if in.ldap != nil {
+		cfg.ldap = writeBinaryLDAP(tb, in.dir, in.ldap)
+	}
+
 	return s
 }
 
@@ -1341,7 +1372,9 @@ func binaryBackendConfig(in envInput, bin, dbURL string, setup blobSetup, cert b
 		disableJournaling: in.disableJournaling,
 		auditChain:        "",
 		components:        "",
+		instanceName:      "",
 		signIn:            nil,
+		ldap:              nil,
 		publicURL:         "",
 		auditSinks:        nil,
 	}

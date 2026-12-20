@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-12-16. Records the decision of the project owner of 16 December 2026. The signed download URL of a Pulumi plugin gets its key from the session key ring. The rule of ADR 217 and ADR 297 changes to allow it, with the limits below.
 
+Changed by:
+
+- ADR 426 extends decision 4: the catalog gets the row `opendustpan registry-file-url v1`.
+
 Changes:
 
 - Changes ADR 217 decision 1: "The server never derives one key from another key" now applies to key versions. A purpose key under this ADR can come from a key version.

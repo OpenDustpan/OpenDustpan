@@ -53,27 +53,11 @@ func ipAllowlistConfig(o *settings) *ipAllowlistSettings {
 	return o.ipAllowlists
 }
 
-// newIPAllowlistService builds the IP allowlist service from validated
-// settings, or nil when no allowlist store is configured: an SDK user who
-// did not pass WithIPAllowlistStore gets no allowlist routes.
-func newIPAllowlistService(
-	allow *ipAllowlistSettings,
-	namespaces *namespace.Service,
-	now func() time.Time,
-	enabled func(context.Context) (bool, error),
-) (*ipallow.Service, error) {
-	if allow == nil || allow.store == nil {
-		return nil, nil //nolint:nilnil // No allowlist store is a valid setup: the routes stay unmounted.
-	}
-
-	svc, err := ipallow.NewService(ipallow.Config{
-		Store: allow.store, Namespaces: namespaces, Now: now, Enabled: enabled,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("ip allowlist service: %w", err)
-	}
-
-	return svc, nil
+// ipAllowlistNamespaceDeclarations returns the declaration of the list of a
+// namespace (ipAllowlist.namespace). The area declares it, so the gate and the
+// settings resource of each namespace read the same stored row.
+func ipAllowlistNamespaceDeclarations() []setting.Declaration {
+	return ipallow.NamespaceSettingDeclarations()
 }
 
 // ipAllowlistSwitch returns the switch that the gates and the service read:
@@ -239,6 +223,38 @@ func allowlistAddressGate(
 		return denyAddressGate{err: err}
 	}
 	return gate
+}
+
+// routeAddressGate returns the address-only gate for the tool-neutral
+// adapters: the shared route wrapper and the adapter address checks run it
+// before the lookup of the object, with no policy.
+func routeAddressGate(cfg *settings) adapterAddressGate {
+	return adapterAddressGate{
+		gate: allowlistAddressGate(cfg.ipAllowlists, ipAllowlistSwitch(cfg), ipAllowlistSwitchError(cfg)),
+	}
+}
+
+// adapterAddressGate is the address-only gate of the tool-neutral adapters.
+// A server with no store of IP allowlists has no gate: then no namespace has
+// a list, and CheckAddress allows every address, as the authorizer does.
+type adapterAddressGate struct {
+	gate interface {
+		CheckAddress(ctx context.Context, ns namespace.Name) error
+	}
+}
+
+// CheckAddress checks the client address in ctx against the IP allowlist of
+// the namespace ns.
+func (g adapterAddressGate) CheckAddress(ctx context.Context, ns namespace.Name) error {
+	if g.gate == nil {
+		return nil
+	}
+
+	if err := g.gate.CheckAddress(ctx, ns); err != nil {
+		return fmt.Errorf("check the ip allowlist: %w", err)
+	}
+
+	return nil
 }
 
 // denyAddressGate refuses every address check with err.

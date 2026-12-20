@@ -4,10 +4,12 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -232,5 +234,44 @@ func TestWithSettingsAcceptsNoDeclaration(t *testing.T) {
 
 	if _, err := dustpan.NewServer(opts...); err != nil {
 		t.Fatalf("NewServer: %v", err)
+	}
+}
+
+// TestStateFactsBoundSettings proves that the settings resource shows each
+// bound of the read of a written state for the state facts, with the value
+// that the server runs with, and refuses a change of one.
+func TestStateFactsBoundSettings(t *testing.T) {
+	t.Parallel()
+
+	ts := startSettingsServer(t, dustpan.DefaultDrainPeriod)
+	doc, etag := readSettings(t, ts.URL)
+
+	want := map[string]string{
+		"gates.stateFacts.maxBytes":     "33554432",
+		"gates.stateFacts.maxDepth":     "100",
+		"gates.stateFacts.maxInstances": "100000",
+		"gates.stateFacts.readTimeout":  "30s",
+	}
+
+	for key, value := range want {
+		item := itemOf(t, doc, key)
+
+		got := fmt.Sprint(item.Value)
+		if n, isNumber := item.Value.(float64); isNumber {
+			got = strconv.FormatFloat(n, 'f', -1, 64)
+		}
+
+		if got != value || item.Source != "default" {
+			t.Fatalf("%s = %v from %q, want %s from default", key, item.Value, item.Source, value)
+		}
+
+		if !item.Locked || item.DatabaseLayer || item.Apply != "restart" {
+			t.Fatalf("%s = %+v, want a locked read-only setting with apply restart", key, item)
+		}
+	}
+
+	status, body := patchSettings(t, ts.URL, etag, `{"gates.stateFacts.maxDepth":1000}`)
+	if status != http.StatusConflict || !strings.Contains(body, `"errorCode":"settings.static-only"`) {
+		t.Fatalf("PATCH gates.stateFacts.maxDepth = %d %s, want 409 settings.static-only", status, body)
 	}
 }
