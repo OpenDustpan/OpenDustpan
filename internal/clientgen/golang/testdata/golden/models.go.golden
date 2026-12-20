@@ -38,10 +38,11 @@ func requireFields(data []byte, required, notNull []string) error {
 
 // Capabilities is a schema of the API description.
 type Capabilities struct {
-	ApiVersion             string           `json:"apiVersion"`
-	AuditSinkMaxLagSeconds *int64           `json:"auditSinkMaxLagSeconds,omitempty"`
-	InstallationKind       *string          `json:"installationKind,omitempty"`
-	StateWriteGates        *StateWriteGates `json:"stateWriteGates,omitempty"`
+	ApiVersion             string             `json:"apiVersion"`
+	AuditSinkMaxLagSeconds *int64             `json:"auditSinkMaxLagSeconds,omitempty"`
+	ConsoleSignIn          *ConsoleSignInBody `json:"consoleSignIn,omitempty"`
+	InstallationKind       *string            `json:"installationKind,omitempty"`
+	StateWriteGates        *StateWriteGates   `json:"stateWriteGates,omitempty"`
 }
 
 // UnmarshalJSON checks that the required members are there.
@@ -51,6 +52,23 @@ func (v *Capabilities) UnmarshalJSON(data []byte) error {
 	}
 
 	type plain Capabilities
+
+	return json.Unmarshal(data, (*plain)(v))
+}
+
+// ConsoleSignInBody is a schema of the API description.
+type ConsoleSignInBody struct {
+	Condition  string `json:"condition"`
+	Configured bool   `json:"configured"`
+}
+
+// UnmarshalJSON checks that the required members are there.
+func (v *ConsoleSignInBody) UnmarshalJSON(data []byte) error {
+	if err := requireFields(data, []string{"condition", "configured"}, []string{"condition", "configured"}); err != nil {
+		return fmt.Errorf("ConsoleSignInBody: %w", err)
+	}
+
+	type plain ConsoleSignInBody
 
 	return json.Unmarshal(data, (*plain)(v))
 }
@@ -96,6 +114,7 @@ type ErrorCode string
 const (
 	ErrorCodeAccessCollectionUnitCap               ErrorCode = "access.collection-unit-cap"
 	ErrorCodeAccessDenied                          ErrorCode = "access.denied"
+	ErrorCodeAccessGrantOutOfPurpose               ErrorCode = "access.grant-out-of-purpose"
 	ErrorCodeAccessIpNotAllowed                    ErrorCode = "access.ip-not-allowed"
 	ErrorCodeAccessLastSiteAdministrator           ErrorCode = "access.last-site-administrator"
 	ErrorCodeAccessNoAction                        ErrorCode = "access.no-action"
@@ -120,6 +139,16 @@ const (
 	ErrorCodeBackupTooManyUnverified               ErrorCode = "backup.too-many-unverified"
 	ErrorCodeBreakGlassNotFound                    ErrorCode = "break-glass.not-found"
 	ErrorCodeBreakGlassSelfReview                  ErrorCode = "break-glass.self-review"
+	ErrorCodeChangeorderAgentDenied                ErrorCode = "changeorder.agent-denied"
+	ErrorCodeChangeorderApplying                   ErrorCode = "changeorder.applying"
+	ErrorCodeChangeorderConflict                   ErrorCode = "changeorder.conflict"
+	ErrorCodeChangeorderFinished                   ErrorCode = "changeorder.finished"
+	ErrorCodeChangeorderInvalid                    ErrorCode = "changeorder.invalid"
+	ErrorCodeChangeorderLimit                      ErrorCode = "changeorder.limit"
+	ErrorCodeChangeorderNotAuthor                  ErrorCode = "changeorder.not-author"
+	ErrorCodeChangeorderNotFound                   ErrorCode = "changeorder.not-found"
+	ErrorCodeChangeorderReasonRequired             ErrorCode = "changeorder.reason-required"
+	ErrorCodeChangeorderTransition                 ErrorCode = "changeorder.transition"
 	ErrorCodeClaimEnded                            ErrorCode = "claim.ended"
 	ErrorCodeCollectionAlreadyExists               ErrorCode = "collection.already-exists"
 	ErrorCodeCollectionChanged                     ErrorCode = "collection.changed"
@@ -224,11 +253,14 @@ const (
 	ErrorCodeLocalUserOutsideReach                 ErrorCode = "local-user.outside-reach"
 	ErrorCodeLocalUserOwnAccount                   ErrorCode = "local-user.own-account"
 	ErrorCodeLocalUserPasswordSignInOff            ErrorCode = "local-user.password-sign-in-off"
+	ErrorCodeLocalUserPublicUrlNotUsable           ErrorCode = "local-user.public-url-not-usable"
 	ErrorCodeLocalUserPublicUrlRequired            ErrorCode = "local-user.public-url-required"
 	ErrorCodeLocalUserReasonRequired               ErrorCode = "local-user.reason-required"
 	ErrorCodeLocalUserSecondFactorRequired         ErrorCode = "local-user.second-factor-required"
 	ErrorCodeLocalUserSessionEnded                 ErrorCode = "local-user.session-ended"
 	ErrorCodeLocalUserSignInFailed                 ErrorCode = "local-user.sign-in-failed"
+	ErrorCodeLocalUserStoreKeepsNoProviders        ErrorCode = "local-user.store-keeps-no-providers"
+	ErrorCodeLocalUserStoreKeepsNoSessions         ErrorCode = "local-user.store-keeps-no-sessions"
 	ErrorCodeLocalUserUnavailable                  ErrorCode = "local-user.unavailable"
 	ErrorCodeLockAlreadyLocked                     ErrorCode = "lock.already-locked"
 	ErrorCodeLockBulkSize                          ErrorCode = "lock.bulk-size"
@@ -313,6 +345,7 @@ const (
 	ErrorCodePrincipalBreakGlassNoticeUnavailable  ErrorCode = "principal.break-glass-notice-unavailable"
 	ErrorCodePrincipalBreakGlassPassword           ErrorCode = "principal.break-glass-password"
 	ErrorCodePrincipalDisabled                     ErrorCode = "principal.disabled"
+	ErrorCodePrincipalHousekeeping                 ErrorCode = "principal.housekeeping"
 	ErrorCodePrincipalInvalid                      ErrorCode = "principal.invalid"
 	ErrorCodePrincipalManagedByDirectory           ErrorCode = "principal.managed-by-directory"
 	ErrorCodePrincipalNoWorkingBreakGlass          ErrorCode = "principal.no-working-break-glass"

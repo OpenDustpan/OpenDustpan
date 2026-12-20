@@ -492,12 +492,30 @@ func BuiltInRole(id string) (Role, bool) {
 			ID:          d.id,
 			Name:        d.id,
 			Description: d.description,
-			Actions:     normalizeActions(builtInActions(d.id)),
+			Actions:     normalizeActions(withChangeOrderActions(builtInActions(d.id))),
 			BuiltIn:     true,
 		}, true
 	}
 
 	return Role{}, false //nolint:exhaustruct_v5 // The zero role answers no role.
+}
+
+// withChangeOrderActions returns actions with the change order actions that
+// follow the unit actions: changeorder:read for a role with unit:read, and
+// changeorder:author for a role with unit:run-plan. One rule for each role, so
+// a new built-in role gets the change order actions from its unit actions.
+func withChangeOrderActions(actions []identity.Action) []identity.Action {
+	out := slices.Clone(actions)
+
+	if slices.Contains(actions, identity.ActionUnitRead) {
+		out = append(out, identity.ActionChangeOrderRead)
+	}
+
+	if slices.Contains(actions, identity.ActionUnitRunPlan) {
+		out = append(out, identity.ActionChangeOrderAuthor)
+	}
+
+	return out
 }
 
 // epoch is the creation time of every built-in role: the Unix epoch, UTC.

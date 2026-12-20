@@ -98,7 +98,7 @@ The Fetcher adapter SHALL check the resolved address of each connection of a fet
 
 #### Scenario: A name that resolves to a private address
 - **WHEN** the host of the repository resolves to 10.0.0.5, 169.254.169.254, 127.0.0.1 or `::ffff:10.0.0.5`
-- **THEN** no connection opens, the fetch fails with an error that the caller can retry and whose text does not name the address rules, and the audit log holds a denied entry with the action `source:fetch` and the reason class `address-refused`
+- **THEN** no connection opens, the fetch fails with an error that the caller can retry and whose text is the text of a name that does not resolve, and the audit log holds a denied entry with the action `source:fetch`, the reason class `address-refused` and the host of the repository
 
 #### Scenario: A repository URL of another host
 - **WHEN** the repository of the request is an https URL whose host is not the host of the git address of the connection
@@ -111,3 +111,15 @@ The Fetcher adapter SHALL check the resolved address of each connection of a fet
 #### Scenario: An unknown commit
 - **WHEN** the Git host does not have the commit
 - **THEN** `Fetch` returns `source.ErrFetchFailed` with the message of the host
+
+#### Scenario: A Git host that repeats the token
+- **WHEN** the Git host that got the token answers an error line that holds the token
+- **THEN** `Fetch` returns `source.ErrFetchFailed`, and the error text does not hold the token
+
+#### Scenario: A Git host that repeats the token in another part of its answer
+- **WHEN** the Git host that got the token puts the token in a section name or in its object format
+- **THEN** `Fetch` returns an error of the same class, and the error text and the errors that it wraps do not hold the token
+
+#### Scenario: A caller that the adapter cannot audit
+- **WHEN** the audit entry of the caller has no subject
+- **THEN** `Fetch` returns an error before it opens the forge connection, and sends no request

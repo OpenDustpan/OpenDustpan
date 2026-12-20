@@ -11,6 +11,7 @@ import (
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/firstadminsvc"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -73,23 +74,23 @@ func coverageServerRoutes(tb testing.TB) []RouteRef {
 		Gates:              coverageGateConfig{},
 		SessionPolicy:      coverageSessionPolicies(tb),
 		SessionKeys:        coverageSessionKeys(tb),
-		SignIn:             nil,
-		CheckpointEpochs:   nil,
-		InstallationKind:   "",
-		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
-		StoreChecks:        coverageStoreChecks(tb),
-		Cursors:            nil,
-		Now:                nil,
-		Authenticator:      coverageAuthenticator{},
-		Authorizer:         coverageAuthorizer{},
-		Logger:             slog.New(slog.DiscardHandler),
-		Journal:            nil,
-		Tokens:             nil,
-		Audit:              coverageAuditStore{},
-		OnAuditFailure:     nil,
-		DenialLimiter:      nil,
-		LockRecorder:       nil,
-		NamespaceRecorder:  nil,
+		SignIn:             nil, ConsoleSignIn: consolesignin.NoPublicURL,
+		CheckpointEpochs:  nil,
+		InstallationKind:  "",
+		StateWriteGates:   stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
+		StoreChecks:       coverageStoreChecks(tb),
+		Cursors:           nil,
+		Now:               nil,
+		Authenticator:     coverageAuthenticator{},
+		Authorizer:        coverageAuthorizer{},
+		Logger:            slog.New(slog.DiscardHandler),
+		Journal:           nil,
+		Tokens:            nil,
+		Audit:             coverageAuditStore{},
+		OnAuditFailure:    nil,
+		DenialLimiter:     nil,
+		LockRecorder:      nil,
+		NamespaceRecorder: nil,
 	})
 	if err != nil {
 		tb.Fatalf("server handler: %v", err)
