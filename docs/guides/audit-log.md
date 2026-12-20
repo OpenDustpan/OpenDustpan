@@ -283,6 +283,17 @@ object is the ID of the namespace. The reason is
 `item key blob get refused: the size or the MD5 of the blob does not match its record`.
 The entry never holds the blob key or the bytes of the blob.
 
+The server writes one more entry of the kind `security` and the outcome
+`denied` when the stored record of an item key names no valid blob. For
+example, the record has no blob key, or its blob version or its size is out of
+range. No writer makes such a record, so the database or a person with write
+access to it changed the record. The server reads no blob and the read fails.
+The action is `blob:invalid-record`, in the installation log (`@server`), with
+the subject `server` and the ID of the namespace as the object. The reason is
+`item key blob get refused: the stored record names no valid blob`. The entry
+never holds the record, the blob key or the bytes of the blob. The answer to the
+caller does not change.
+
 For a Pulumi blob, the directory of the unit is the directory of one stack:
 `namespaces/<namespace ID>/pulumi/<stack ID>/`. A key in the directory of
 another stack of the same namespace is a refusal too. The server checks this

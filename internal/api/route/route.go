@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // The Authorization schemes that a tool-neutral API reads. Both carry an
@@ -34,11 +35,25 @@ const (
 
 // Guard runs the authentication and the authorization of a request. Tokens
 // and Refusals must be set. A nil Sessions refuses every request without an
-// Authorization header.
+// Authorization header. A nil Addresses skips the policy-free address check
+// before the lookup: the server sets it whenever it keeps IP allowlists.
 type Guard struct {
 	Tokens   identity.Authenticator
 	Sessions *sessionauth.Checker
 	Refusals *refusal.Recorder
+	// Addresses checks the client address against the IP allowlist of the
+	// namespace in the path, before the resolver reads the target. It asks no
+	// policy, so a principal that has no read on the namespace gets the same
+	// refusal as a principal that has it.
+	Addresses AddressChecker
+}
+
+// AddressChecker checks the client address in ctx against the IP allowlist
+// of the namespace ns, and asks no policy. It returns an error that matches
+// ipallow.ErrAddressNotAllowed for an address outside the list, and an
+// error for a store failure. ipallow.Gate implements it.
+type AddressChecker interface {
+	CheckAddress(ctx context.Context, ns namespace.Name) error
 }
 
 // Authenticate resolves the credential of r to a principal. It reads the
