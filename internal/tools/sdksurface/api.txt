@@ -5152,6 +5152,7 @@ func pkg/profile.CheckKeySet(keys []pkg/profile.Key) error
 func pkg/profile.CheckMove(m pkg/profile.KeyMove) error
 func pkg/profile.CheckOpenPath(path string) error
 func pkg/profile.CheckReads(self pkg/profile.ID, reads []pkg/profile.ID) error
+func pkg/profile.CheckRestoreReads(doc []byte, reads []pkg/profile.ID, live func(pkg/profile.Name) (pkg/profile.ID, error)) error
 func pkg/profile.ClaimsSupported() []string
 func pkg/profile.DefaultIssuerSettings(ns pkg/namespace.Name) pkg/profile.IssuerSettings
 func pkg/profile.DefaultSubjectTemplate() []string

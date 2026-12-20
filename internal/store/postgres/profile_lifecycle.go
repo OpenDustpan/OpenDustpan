@@ -209,7 +209,34 @@ func checkProfileRestorable(ctx context.Context, q *db.Queries, nsID string, row
 		}
 	}
 
-	return nil
+	// Defense in depth: the stored reads lose the read of a purged profile,
+	// so the loop above cannot see it. This check reads the document of the
+	// newest revision too, and does not rely on the stored reads alone.
+	return checkRestoreDocument(ctx, q, nsID, row, reads)
+}
+
+// checkRestoreDocument runs profile.CheckRestoreReads on the newest revision
+// of the deleted profile row, with the stored reads of that revision.
+func checkRestoreDocument(ctx context.Context, q *db.Queries, nsID string, row db.Profile, reads []profile.ID) error {
+	rev, err := q.GetProfileRevision(ctx, db.GetProfileRevisionParams{
+		NamespaceID: nsID, ProfileID: row.ID, Number: row.Latest,
+	})
+	if err != nil {
+		return fmt.Errorf("select newest revision of profile %s: %w", row.ID, err)
+	}
+
+	return profile.CheckRestoreReads([]byte(rev.Document), reads, func(name profile.Name) (profile.ID, error) {
+		got, getErr := q.GetLiveProfileByName(ctx, db.GetLiveProfileByNameParams{NamespaceID: nsID, Name: string(name)})
+		if errors.Is(getErr, pgx.ErrNoRows) {
+			return "", profile.ErrNotFound
+		}
+
+		if getErr != nil {
+			return "", fmt.Errorf("select profile by name: %w", getErr)
+		}
+
+		return profile.ID(got.ID), nil
+	})
 }
 
 // ListDeleted implements profile.Store.

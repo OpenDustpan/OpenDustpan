@@ -28,6 +28,7 @@ func lifecycleCases() []struct {
 		{"a restore onto a name in use is a conflict that names the live profile", testRestoreNameTaken},
 		{"a restore of a live, unknown or foreign profile is not found", testRestoreNotDeleted},
 		{"a restore of a profile that reads a deleted profile is a conflict", testRestoreReadsDeleted},
+		{"a restore of a profile that reads a purged profile is a conflict", testRestoreReadsPurged},
 		{"a delete of a profile that a live profile reads is in use", testDeleteInUse},
 		{"deletion protection refuses each delete until it is off", testDeletionProtection},
 		{"a delete needs a purge time after the delete", testDeletePurgeAfter},
@@ -245,6 +246,41 @@ func testRestoreReadsDeleted(t *testing.T, s Store) {
 	if _, err = restore(s, ns, app.ID, restoreTime()); err != nil {
 		t.Errorf("restore after the read profile is back: %v", err)
 	}
+}
+
+// testRestoreReadsPurged deletes a profile that imports shared, then deletes
+// and purges shared. The purge removes the stored read, so the restore reads
+// the document of the newest revision: it refuses the restore while shared
+// is not live, and also when a new profile takes the name shared.
+func testRestoreReadsPurged(t *testing.T, s Store) {
+	t.Helper()
+
+	ns := newNamespace(t, s, "acme")
+	base := create(t, s, ns, "shared")
+
+	p, r := newProfile(ns.Name, "app")
+	r.Document = []byte("schemaVersion: 1\nimports: [shared]\n")
+	r.Reads = []profile.ID{base.ID}
+
+	app, err := s.Profiles.Create(t.Context(), p, r, ns.Fence(), entries(ns.Name, "profile:write"))
+	if err != nil {
+		t.Fatalf("create app: %v", err)
+	}
+
+	remove(t, s, ns, app)
+	remove(t, s, ns, base)
+
+	if err = purge(s, ns, base.ID, purgeAfter()); err != nil {
+		t.Fatalf("purge shared: %v", err)
+	}
+
+	_, err = restore(s, ns, app.ID, restoreTime())
+	wantErr(t, "restore of a profile that reads a purged profile", err, profile.ErrConflict)
+
+	create(t, s, ns, "shared")
+
+	_, err = restore(s, ns, app.ID, restoreTime())
+	wantErr(t, "restore of a profile whose read name is now another profile", err, profile.ErrConflict)
 }
 
 func testDeleteInUse(t *testing.T, s Store) {
