@@ -78,7 +78,7 @@ func validPod() launcher.PodTemplate {
 			diskVolume(launcher.VolumeHome), diskVolume(launcher.VolumeLauncher),
 		},
 	}
-	helperOf(&p).Env = []launcher.PodEnv{{Name: "DUSTPAN_HANDOFF", Value: "/dustpan/handoff/socket"}}
+	helperOf(&p).Env = []launcher.PodEnv{{Name: "HANDOFF_SOCKET", Value: "/dustpan/handoff/socket"}}
 	workloadOf(&p).Env = []launcher.PodEnv{{Name: "HOME", Value: workloadHome}}
 
 	return p

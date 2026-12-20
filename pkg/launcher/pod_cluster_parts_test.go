@@ -116,7 +116,7 @@ func clusterPartCases() []addedPartCase {
 			workloadOf(p).Env = append([]launcher.PodEnv{{Name: "HOME", Value: "/tmp"}}, workloadOf(p).Env...)
 		}, launcher.RefusedVolume, launcher.RefusedField},
 		{"added env var with the name of a designed env var of the helper", func(p *launcher.PodTemplate) {
-			workloadOf(p).Env = append(workloadOf(p).Env, launcher.PodEnv{Name: "DUSTPAN_HANDOFF", Value: "/tmp/s"})
+			workloadOf(p).Env = append(workloadOf(p).Env, launcher.PodEnv{Name: "HANDOFF_SOCKET", Value: "/tmp/s"})
 		}, launcher.RefusedVolume, launcher.RefusedAdmittedMismatch},
 		{"added env var with a name that is not valid", func(p *launcher.PodTemplate) {
 			workloadOf(p).Env = append(workloadOf(p).Env, launcher.PodEnv{Name: "1=BAD", Value: ""})

@@ -39,7 +39,7 @@ func layerPod() PodTemplate {
 			layerContainer(ContainerCopy, 10001, nil, layerMount(VolumeLauncher, "/dustpan/bin", false)),
 		},
 		Containers: []PodContainer{
-			layerContainer(ContainerHelper, 10001, []PodEnv{{Name: "DUSTPAN_HANDOFF", Value: "/dustpan/handoff/s"}},
+			layerContainer(ContainerHelper, 10001, []PodEnv{{Name: "HANDOFF_SOCKET", Value: "/dustpan/handoff/s"}},
 				layerMount(VolumeCheckout, "/work", false),
 				layerMount(VolumeHandoff, "/dustpan/handoff", false),
 				layerMount(VolumePrivate, "/dustpan/private", false),
@@ -145,7 +145,7 @@ func layerCases() []layerCase {
 		// It takes the name of a designed environment variable.
 		{"designed env var two times", addEnv(PodEnv{Name: "HOME", Value: "/tmp"}), true, true},
 		{
-			"env var of the helper in the workload", addEnv(PodEnv{Name: "DUSTPAN_HANDOFF", Value: "/s"}),
+			"env var of the helper in the workload", addEnv(PodEnv{Name: "HANDOFF_SOCKET", Value: "/s"}),
 			true, true,
 		},
 		{"env var name that is not valid", addEnv(PodEnv{Name: "A=B", Value: ""}), true, true},
