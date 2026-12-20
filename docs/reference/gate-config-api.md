@@ -86,6 +86,20 @@ console again and repeat the call with the session (see
 [Sign in for a change](#sign-in-for-a-change)). A read works with a token. The
 server writes an audit entry for each successful change.
 
+## List starter packs
+
+`GET /namespaces/{namespace}/gate-packs` needs `namespace:read-gates` on
+the namespace. It lists the starter packs that ship with the server.
+The list is the same for each namespace. The request makes no gate.
+
+```json
+{"packs":[{"id":"change-plan","version":1,"framework":"designed against SOC 2 CC8.1"}]}
+```
+
+The example gate in version 1 uses `evaluate` mode. It matches at
+`change.planned` when the plan summary is unavailable for review.
+The pack has no approval rule.
+
 ## The installation
 
 The installation holds gates, access limits and approval rules. They act on every

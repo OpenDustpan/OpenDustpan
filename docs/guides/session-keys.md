@@ -38,7 +38,7 @@ labels:
     "onDemandReloadMinSeconds": 10, "retireAfterSeconds": 604860,
     "sealToRetireSeconds": 604800, "staleAfterSeconds": 300, "lastReloadAt": "…"
   },
-  "purposes": ["opendustpan plugin-download-url v1"]
+  "purposes": ["opendustpan plugin-download-url v1", "opendustpan registry-file-url v1"]
 }
 ```
 
@@ -150,11 +150,12 @@ When the installation requires a fresh step (the setting `freshAuthEnabled`),
 
 The ring also gives purpose keys. A purpose key comes from one version of the
 ring and works for one purpose only. The server computes it in memory and
-never stores it. The installation has one purpose:
+never stores it. The installation has two purposes:
 
 | Label | Use | What ends it |
 | --- | --- | --- |
 | `opendustpan plugin-download-url v1` | The signed download URL of a Pulumi plugin | The retirement of its version, `retireAll`, or a restore |
+| `opendustpan registry-file-url v1` | The signed addresses of the files of the OpenTofu registry: a provider file, a mirror file and a module archive | The retirement of its version, `retireAll`, or a restore |
 
 A value of a purpose stays valid for a shorter time than 604800 seconds
 (`sealToRetireSeconds`), so a normal rotation never ends it early.

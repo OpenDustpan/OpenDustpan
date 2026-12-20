@@ -1480,7 +1480,7 @@ func newAdapters(
 		return adapters{}, err
 	}
 
-	tfeAPI, err := newTFEHandler(cfg, svc, observed, tfeDeps{base: base, gate: gate, policies: console.policies})
+	tfeAPI, err := newTFEHandler(cfg, svc, observed, tfeDeps{base: base, gate: gate, console: console})
 	if err != nil {
 		return adapters{}, err
 	}
@@ -1915,9 +1915,13 @@ func newMaintenance(
 // settings, the services and the metrics: the external base URL, the body gate
 // and the session policy service, nil for a store with no session policy.
 type tfeDeps struct {
-	base     baseurl.Resolver
-	gate     *bodygate.Gate
-	policies *session.Policies
+	base baseurl.Resolver
+	gate *bodygate.Gate
+	// console holds the session policy service, nil for a store with no
+	// session policy, and the session key ring, nil for a store with no
+	// session keys. The registry protocol signs its file URLs with a purpose
+	// key of the ring.
+	console consoleParts
 }
 
 // newTFEHandler returns the TFE-compatible API handler that OpenTofu speaks
@@ -1928,14 +1932,16 @@ type tfeDeps struct {
 func newTFEHandler(
 	cfg *settings, svc services, observed *metrics.ServerMetrics, deps tfeDeps,
 ) (*tfe.Handler, error) {
-	base, gate, policies := deps.base, deps.gate, deps.policies
+	base, gate, policies := deps.base, deps.gate, deps.console.policies
 
 	entries, err := auditStoreOf(cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	registryProtocol, err := newRegistryProtocol(cfg, base.String(), func() { observed.IncAuditAppendFailure() })
+	registryProtocol, err := newRegistryProtocol(
+		cfg, base.String(), deps.console.ring, func() { observed.IncAuditAppendFailure() },
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -2241,6 +2247,7 @@ func newUpdateService(
 	}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace: supersededGraceOf(newSettingService(cfg, cfg.namespaceStore)),
 		CheckpointSweep: stack.SweepAccess{
 			Principal: sweepPrincipal, Authorizer: cfg.authorizer, Audit: sweepAudit,
 		},

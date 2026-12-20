@@ -6,5 +6,6 @@ sink.delivery-too-soon
 sink.subscription-conflict
 sink.subscription-invalid
 sink.subscription-not-found
+sink.subscription-object-not-found
 sink.subscription-sink-not-found
 sink.test-limit-unavailable

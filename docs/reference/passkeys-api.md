@@ -233,7 +233,7 @@ client selects its text from `errorCode`.
 | 400 | `mfa.ceremony-failed` | The response failed a check of the protocol: the origin, the relying party ID, the signature, a flag or the user verification |
 | 400 | `mfa.break-glass-reason-required` | The sign-in of a break-glass account has no reason, or the reason is not valid text |
 | 401 | `mfa.sign-in-failed` | The sign-in with a passkey failed. The answer has one text for every cause |
-| 401 | `mfa.fresh-step-required` | The sign-in of the console session is older than the token freshness window. The answer can hold `reauthenticate` |
+| 401 | `mfa.fresh-step-required` | The sign-in of the console session is older than the fresh-authentication window. The answer can hold `reauthenticate` |
 | 403 | `mfa.fresh-step-required` | The request has an access token and no console session |
 | 403 | `mfa.session-required` | The route needs the console session of a person |
 | 403 | `mfa.ceremony-wrong-person` | The ceremony belongs to another person or to another console session |
