@@ -5,6 +5,7 @@ gate.approvers-unmet
 gate.approvers-user-invalid
 gate.approvers-user-missing
 gate.final
+gate.held-locks
 gate.invalid
 gate.limit
 gate.limit-group-reach
