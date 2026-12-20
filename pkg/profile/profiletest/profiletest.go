@@ -31,6 +31,11 @@ type Store struct {
 	// Sessions is the store of open sessions. A store that leaves it nil skips
 	// the cases of the sessions.
 	Sessions profile.Sessions
+	// RenameTag gives the stored tag from of the profile id the name to, with
+	// a raw write of the database and no check. It stands for a hostile row
+	// of a restored backup. A store that leaves it nil skips the cases that
+	// use it.
+	RenameTag func(t *testing.T, id profile.ID, from, to string)
 }
 
 // Factory returns a fresh, empty store for one subtest.

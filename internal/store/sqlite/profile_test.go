@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/profile/profiletest"
 )
 
@@ -20,6 +21,20 @@ func TestProfileConformance(t *testing.T) {
 		return profiletest.Store{
 			Profiles: s.Profiles(), Namespaces: s, Audit: s, Records: s.Idempotency(wrapper),
 			Sessions: s.ProfileSessions(),
+			RenameTag: func(t *testing.T, id profile.ID, from, to string) {
+				t.Helper()
+
+				err := s.ExecForTest(
+					t.Context(),
+					"UPDATE profile_tags SET name = ? WHERE profile_id = ? AND name = ?",
+					to,
+					string(id),
+					from,
+				)
+				if err != nil {
+					t.Fatalf("rename the stored tag %s: %v", from, err)
+				}
+			},
 		}
 	})
 }
