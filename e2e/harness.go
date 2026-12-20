@@ -1943,6 +1943,15 @@ func (e *Env) APIStepWithHeaders(ctx context.Context, t *testing.T, spec APIStep
 	e.apiStepWith(ctx, t, e.token, spec, headers)
 }
 
+// APIStepAsWithHeaders is APIStep with extra request headers, for example
+// Idempotency-Key, sent with token.
+func (e *Env) APIStepAsWithHeaders(
+	ctx context.Context, t *testing.T, token string, spec APIStepSpec, headers map[string]string,
+) {
+	t.Helper()
+	e.apiStepWith(ctx, t, token, spec, headers)
+}
+
 // apiStepPause is the pause between two calls of APIStepUntil.
 const apiStepPause = 250 * time.Millisecond
 

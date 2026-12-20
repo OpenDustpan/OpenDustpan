@@ -132,6 +132,21 @@ type Revision struct {
 	CreatedAt time.Time
 	// Reason is an optional note of at most 500 characters.
 	Reason string
+	// Reads holds the ID of each profile that Document imports or reads
+	// with profiles[...], each once, in ID order. The service resolves the
+	// names of the document at the save. The store keeps them as the
+	// referrer index (Store.Referrers).
+	Reads []ID
+}
+
+// Referrer is a live profile whose newest revision imports a profile or
+// reads it with profiles[...].
+type Referrer struct {
+	ID   ID
+	Name Name
+	// Revision is the newest revision of the referrer, which holds the
+	// read.
+	Revision int
 }
 
 // Filter selects one page of profiles of a namespace, ordered by name.

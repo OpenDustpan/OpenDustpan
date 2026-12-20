@@ -40,13 +40,13 @@ func (r *rollbackWorkspaces) ReadRollbackChange(
 }
 
 func (r *rollbackWorkspaces) RestoreExpecting(
-	ctx context.Context, id workspace.ID, from workspace.StateVersionID, by string, expect workspace.StateVersionID,
+	ctx context.Context, id workspace.ID, from workspace.StateVersionID, by string, want workspace.ExpectedRestore,
 ) (workspace.StateVersion, error) {
 	if r.restoreErr != nil {
 		return workspace.StateVersion{}, r.restoreErr
 	}
 
-	return r.writeCounter.RestoreExpecting(ctx, id, from, by, expect)
+	return r.writeCounter.RestoreExpecting(ctx, id, from, by, want)
 }
 
 func restoreRoute() guardRoute {

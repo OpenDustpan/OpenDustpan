@@ -110,7 +110,7 @@ const (
 	IncidentOpened        Type = "incident.opened"
 	IncidentChanged       Type = "incident.changed"
 	IncidentResolved      Type = "incident.resolved"
-	LockHeldLong          Type = "lock.held-long"
+	LockHeldTooLong       Type = "lock.held-too-long"
 	SubscriptionSuspended Type = "subscription.suspended"
 	// IssuerKeyNext reports a new next key of the OIDC issuer of a
 	// namespace, with the time when it becomes active.
@@ -147,7 +147,7 @@ func Types() []Type {
 		FreezeUpcoming, FreezeStarted, FreezeEnded,
 		BreakGlassUsed, BreakGlassNotice, BreakGlassReviewed, BreakGlassDisabled, BreakGlassDeleted,
 		OnCallHandoff, OnCallSyncFailed, CostEstimated, BudgetThreshold,
-		IncidentOpened, IncidentChanged, IncidentResolved, LockHeldLong, SubscriptionSuspended,
+		IncidentOpened, IncidentChanged, IncidentResolved, LockHeldTooLong, SubscriptionSuspended,
 		IssuerKeyNext, IssuerKeyRevoked, IssuerKeyCopyMissing,
 		SignInLocked,
 		MembershipMassRemoval,

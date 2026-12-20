@@ -486,6 +486,14 @@ const (
 	// ActionServerExpireGrants allows the end of grants that are past their
 	// end time. Its object is the installation.
 	ActionServerExpireGrants Action = "server:expire-grants"
+	// ActionChangeOrderRead allows reading a change order. Its object is each
+	// unit of the change order: a caller reads a change order only when it
+	// can read each unit with this action.
+	ActionChangeOrderRead Action = "changeorder:read"
+	// ActionChangeOrderAuthor allows creating and closing a change order. Its
+	// object is each unit of the change order. Only an author of the change
+	// order closes it.
+	ActionChangeOrderAuthor Action = "changeorder:author"
 
 	// The actions below belong to features that have no routes yet. The
 	// access package classifies none of them, so the policy check denies
@@ -755,7 +763,7 @@ func Actions() []Action {
 		ActionServerManageSignIn, ActionServerRestoreAccess,
 		ActionServerSweepArtifacts, ActionServerSweepBlobs, ActionServerSweepCheckpoints,
 		ActionServerPruneNameLocks, ActionServerExpireTemporaryAdministrators, ActionServerSweepAgentReveals,
-		ActionServerExpireGrants,
+		ActionServerExpireGrants, ActionChangeOrderRead, ActionChangeOrderAuthor,
 		ActionUnitRunPlan,
 		ActionUnitRunApply, ActionUnitRunDestroy, ActionUnitWriteBack, ActionUnitDefineSteps,
 		ActionJobRead, ActionJobReadLogs, ActionJobReadPlans, ActionJobCancel, ActionJobApprove, ActionJobReconcile,
