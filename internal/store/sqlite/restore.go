@@ -318,7 +318,10 @@ func (s *Store) workCopy(ctx context.Context, plan swapPlan) (string, error) {
 		return "", clearErr
 	}
 
-	if _, execErr := statementOf(`VACUUM INTO ?`).exec(ctx, conn, work); execErr != nil {
+	// modeof gives the copy the mode of the staged file while SQLite writes
+	// it. checkWorkCopy sets the mode again after the copy, and it does not
+	// rely on this parameter.
+	if _, execErr := statementOf(`VACUUM INTO ?`).exec(ctx, conn, vacuumTarget(work, plan.staged)); execErr != nil {
 		removeSnapshot(work)
 
 		return "", fmt.Errorf("copy staged file for the swap: %w", backup.ErrExportRead)

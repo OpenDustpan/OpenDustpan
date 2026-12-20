@@ -17,7 +17,23 @@ const (
 	ClaimEndedByJob = "the job ended"
 	// ClaimEndedByExpiry is the cause of an end by lease expiry.
 	ClaimEndedByExpiry = "the lease expired"
+	// ClaimEndedByLostRun is the cause of an end that follows the end of the
+	// durable claim of the current phase of the job: the runner stopped, its
+	// lease expired or it gave the job back, and the job did not end.
+	ClaimEndedByLostRun = "the durable claim of the job ended"
 )
+
+// ValidClaimEndCause reports whether cause is one of the causes of an
+// automatic end of a claim. Each other text is refused, so that an audit
+// entry never holds a cause that the code did not write.
+func ValidClaimEndCause(cause string) bool {
+	switch cause {
+	case ClaimEndedByJob, ClaimEndedByExpiry, ClaimEndedByLostRun:
+		return true
+	default:
+		return false
+	}
+}
 
 // ClaimEnd names one automatic end of a claim: where it was, which claim and
 // job, why it ended and when.
@@ -36,6 +52,14 @@ type ClaimEnd struct {
 // append it in the transaction that ends the claim, so no claim ends without
 // its record. The entry holds IDs and names, never a secret.
 func ClaimEndEntry(c *ClaimEnd) (audit.Entry, error) {
+	// Defense in depth: the registry checks the cause before the store is
+	// called, and each store passes only a cause of the code. This check stays
+	// so that a new caller of a store cannot write another text into the
+	// reason of the entry, and it does not rely on them.
+	if !ValidClaimEndCause(c.Cause) {
+		return audit.Entry{}, fmt.Errorf("%w: unknown cause of the end of claim %s", ErrClaimInvalid, c.ClaimID)
+	}
+
 	unit, err := identity.UnitObject("opentofu", c.Namespace, c.Workspace.String())
 	if err != nil {
 		return audit.Entry{}, fmt.Errorf("unit of the claim %s: %w", c.ClaimID, err)

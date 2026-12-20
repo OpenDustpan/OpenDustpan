@@ -221,6 +221,11 @@ owner decides.
    What a person approves for `terragrunt run --all`, and how the apply of
    each workspace binds to its approved plan. This waits for question 2.
    Under research (owner, 2026-12-19).
+
+   The note [the token reach and the approval of a multi-workspace
+   operation](../research/rfc-145-multi-workspace-token-and-approval.md)
+   gives the facts, the options and a recommendation for questions 2 and 3.
+   It decides nothing.
 4. **The end of a preview exemption.** Whether an exemption of ADR 418
    decision 4 has an expiry. Decides: the owner.
 

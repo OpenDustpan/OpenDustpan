@@ -276,7 +276,10 @@ func (f *serveFlags) resolveReload(data []byte) ([]cli.Resolved, error) {
 
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	scratch.register(fs)
+
+	if registerErr := scratch.register(fs); registerErr != nil {
+		return nil, fmt.Errorf("read settings: %w", registerErr)
+	}
 
 	if parseErr := fs.Parse(f.args); parseErr != nil {
 		return nil, fmt.Errorf("parse flags: %w", parseErr)

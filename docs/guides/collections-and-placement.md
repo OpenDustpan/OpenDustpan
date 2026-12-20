@@ -189,6 +189,12 @@ CLI sends no collection, and you do not set one.
   stack again, add a last rule with the patterns `*` and `*`.
 - The server makes the stack and its place in the collection in one
   transaction. A stack never exists without its collection.
+- The same transaction writes one audit entry of the kind `change` with the
+  action `collection:create-unit`. The entry names the caller, the stack, its
+  stable stack ID and the rule that placed it. A refused create writes no
+  `change` entry. A change of the tags of a stack writes its own `change`
+  entry with the action `unit:manage`, which names each tag key that changed
+  and never a tag value.
 - A server that keeps no placement rules makes no stack. The answer is `501`
   with the code `placement.unavailable`.
 
