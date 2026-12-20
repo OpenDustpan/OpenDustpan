@@ -97,6 +97,7 @@ func (f *markFixture) startUpdate(t *testing.T, id string) stack.Update {
 	u := stack.Update{
 		TokenID:         "",
 		JournalVersion:  0,
+		CLIVersion:      "",
 		CreatedAt:       f.now,
 		StartedAt:       time.Time{},
 		EndedAt:         time.Time{},
