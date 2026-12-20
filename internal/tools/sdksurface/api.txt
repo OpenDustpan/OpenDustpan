@@ -3091,8 +3091,10 @@ func (*pkg/secret.ItemKeyBlobs).Delete(ctx context.Context, ns pkg/namespace.ID,
 func (*pkg/secret.ItemKeyBlobs).Garbage(ctx context.Context, ns pkg/namespace.ID, named pkg/secret.ItemKeyBlobNamer, now time.Time) ([]pkg/blob.Key, error)
 func (*pkg/secret.ItemKeyBlobs).Get(ctx context.Context, ns pkg/namespace.ID, key pkg/blob.Key, want pkg/secret.ItemKeyBlobInfo) ([]byte, error)
 func (*pkg/secret.ItemKeyBlobs).Key(ns pkg/namespace.ID, id pkg/secret.ItemKeyID, version int, attempt string) (pkg/blob.Key, error)
+func (*pkg/secret.ItemKeyBlobs).KeyOfRecord(ctx context.Context, ns pkg/namespace.ID, id pkg/secret.ItemKeyID, info pkg/secret.ItemKeyBlobInfo) (pkg/blob.Key, error)
 func (*pkg/secret.ItemKeyBlobs).NewKey(ns pkg/namespace.ID, id pkg/secret.ItemKeyID, version int) (pkg/blob.Key, string, error)
 func (*pkg/secret.ItemKeyBlobs).Put(ctx context.Context, ns pkg/namespace.ID, key pkg/blob.Key, wrapped []byte) error
+func (*pkg/secret.ItemKeyBlobs).RefuseInvalidRecord(ctx context.Context, ns pkg/namespace.ID, err error) error
 func (*pkg/secret.ItemKeyBlobs).Versions(ctx context.Context, ns pkg/namespace.ID, id pkg/secret.ItemKeyID) ([]pkg/blob.Key, error)
 func (*pkg/secret.ItemKeySealer).NewItemKey(ctx context.Context, tx pkg/secret.ItemKeyTx, ref pkg/secret.ItemRef, fence pkg/namespace.Fence) (pkg/secret.ItemKey, error)
 func (*pkg/secret.ItemKeySealer).OpenContent(ctx context.Context, ref pkg/secret.ItemRef, binding []byte, r io.Reader) (io.ReadCloser, error)
@@ -3118,7 +3120,9 @@ func (*pkg/secret/secrettest.MemorySealer).OpenContents(ctx context.Context, ref
 func (*pkg/secret/secrettest.MemorySealer).SealContent(_ context.Context, ref pkg/secret.ItemRef, binding []byte, r io.Reader) (io.Reader, error)
 func (*pkg/secret/secrettest.MemorySealer).SealContents(ctx context.Context, ref pkg/secret.ItemRef, parts []pkg/secret.ContentPart) ([][]byte, error)
 func (*pkg/secret/secrettest.MemorySealer).Shred(ref pkg/secret.ItemRef)
+func (*pkg/secret/secrettest.MismatchCounts).InvalidOf(ns pkg/namespace.ID) int
 func (*pkg/secret/secrettest.MismatchCounts).Of(ns pkg/namespace.ID) int
+func (*pkg/secret/secrettest.MismatchCounts).RecordInvalidRecord(_ context.Context, ns pkg/namespace.ID, op string) error
 func (*pkg/secret/secrettest.MismatchCounts).RecordMismatch(_ context.Context, ns pkg/namespace.ID, op string) error
 func (*pkg/session.Policies).Now() time.Time
 func (*pkg/session.Policies).Policy(ctx context.Context) (pkg/session.Policy, error)
@@ -4351,6 +4355,7 @@ func pkg/dustpan.WithInstallation(r pkg/namespace.InstallationName) pkg/dustpan.
 func pkg/dustpan.WithInstallationKind(kind pkg/installation.Kind) pkg/dustpan.Option
 func pkg/dustpan.WithInstallationKindStore(store pkg/installation.KindStore) pkg/dustpan.Option
 func pkg/dustpan.WithInstanceID(id string) pkg/dustpan.Option
+func pkg/dustpan.WithInstanceName(name string) pkg/dustpan.Option
 func pkg/dustpan.WithInstanceStore(store pkg/installation.InstanceStore) pkg/dustpan.Option
 func pkg/dustpan.WithInventoryReader(r pkg/inventory.Reader) pkg/dustpan.Option
 func pkg/dustpan.WithIssuerBaseURL(raw string) pkg/dustpan.Option
@@ -5408,6 +5413,7 @@ func pkg/store/storetest.RunAuditCheck(t *testing.T, newHarness pkg/store/storet
 func pkg/store/storetest.RunAuditCheckInMaintenance(t *testing.T, newStore func(t *testing.T) pkg/store/storetest.AuditCheckMaintenanceStore)
 func pkg/store/storetest.RunAuditInMaintenance(t *testing.T, newStore func(t *testing.T) pkg/store/storetest.AuditMaintenanceStore)
 func pkg/store/storetest.RunBackup(t *testing.T, newStore pkg/store/storetest.BackupFactory)
+func pkg/store/storetest.RunBinaryMinimum(t *testing.T, h pkg/store/storetest.ControlMinimumHarness)
 func pkg/store/storetest.RunBlobDelete(t *testing.T, newStore pkg/store/storetest.BlobDeleteFactory)
 func pkg/store/storetest.RunBreakGlassGroupWrites(t *testing.T, newStore pkg/store/storetest.BreakGlassWriteFactory)
 func pkg/store/storetest.RunBreakGlassOtherWrites(t *testing.T, newStore pkg/store/storetest.BreakGlassWriteFactory)
@@ -5819,7 +5825,7 @@ type pkg/backup.RestoreConfig struct{Live pkg/backup.RestoreLive; Operations pkg
 type pkg/backup.RestoreEnd struct{ID pkg/backup.RestoreID; State pkg/backup.RestoreState; Error string; EndedAt time.Time; DevReport *pkg/backup.DevStripReport; LeaveMaintenance bool}
 type pkg/backup.RestoreErrorCode string
 type pkg/backup.RestoreID string
-type pkg/backup.RestoreLive interface{pkg/backup.PortableExporter; pkg/backup.KeyPeeker; pkg/backup.KindReader; pkg/backup.Fencer; pkg/backup.RestoreOperations; pkg/backup.RestoreStaging}
+type pkg/backup.RestoreLive interface{pkg/installation.MinimumChecker; pkg/backup.PortableExporter; pkg/backup.KeyPeeker; pkg/backup.KindReader; pkg/backup.Fencer; pkg/backup.RestoreOperations; pkg/backup.RestoreStaging}
 type pkg/backup.RestoreMaintenance interface{EnterWith(ctx context.Context, opts pkg/maintenance.EnterOptions) (pkg/maintenance.EnterResult, error); Get(ctx context.Context) (pkg/maintenance.State, error); Held(ctx context.Context) (bool, error); LeaveWith(ctx context.Context, w pkg/maintenance.StateWriter) error; RecheckWith(ctx context.Context, opts pkg/maintenance.EnterOptions) (pkg/maintenance.EnterResult, error)}
 type pkg/backup.RestoreMaintenanceResult struct{Entered bool "json:\"entered\""; Canceled []string "json:\"canceled\""; Token int64 "json:\"token\""}
 type pkg/backup.RestoreOperations interface{AppendRestoreAudit(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, entries []pkg/audit.Entry) ([]pkg/audit.Entry, error); CheckRestoreFence(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID) error; ConfirmRestoreMaintenance(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, want pkg/maintenance.State, canceled []string) (entered bool, err error); DeferRestoreCleanup(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, wait string, entries []pkg/audit.Entry) (int, error); FailEndedRestores(ctx context.Context, endedAt time.Time, leave bool) ([]pkg/backup.RestoreRecord, error); FinishRestore(ctx context.Context, f pkg/durable.StepFence, end pkg/backup.RestoreEnd) (pkg/backup.RestoreRecord, error); GetRestore(ctx context.Context, id pkg/backup.RestoreID) (pkg/backup.RestoreRecord, error); ListRestores(ctx context.Context) ([]pkg/backup.RestoreRecord, error); MarkRestoreApplying(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, preBackupID pkg/backup.ID, result []byte) error; RecordRestoreEvent(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, object string) error; RecordRestoreReport(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, report pkg/backup.DevStripReport) error; RestoreEvents(ctx context.Context, id pkg/backup.RestoreID) ([]string, error); RestoreMaintenanceEntered(ctx context.Context, id pkg/backup.RestoreID) (bool, error); SetRestoreMaintenance(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, expected pkg/maintenance.State, next pkg/maintenance.State) error; StartRestore(ctx context.Context, r pkg/backup.RestoreRecord, start pkg/durable.StartRequest) error}
@@ -6345,7 +6351,7 @@ type pkg/identity/identitytest.AuthorizerFactory func(t *testing.T) pkg/identity
 type pkg/identity/identitytest.ListCheck struct{Authorizer pkg/identity.Authorizer; Principal pkg/identity.Principal; Action pkg/identity.Action; Every []pkg/identity.Object}
 type pkg/identity/identitytest.PolicyAuthorizer struct{}
 type pkg/installation.Instance struct{StartedAt time.Time; ID string; BinaryVersion string}
-type pkg/installation.InstanceStore interface{DeleteInstance(ctx context.Context, id string) error; ListInstances(ctx context.Context) ([]pkg/installation.Instance, error); RegisterInstance(ctx context.Context, inst pkg/installation.Instance) error; UnregisterInstance(ctx context.Context, id string) error}
+type pkg/installation.InstanceStore interface{DeleteInstance(ctx context.Context, id string) error; ListInstances(ctx context.Context) ([]pkg/installation.Instance, error); RegisterInstance(ctx context.Context, inst pkg/installation.Instance) error; UnregisterInstance(ctx context.Context, id string) error; pkg/installation.MinimumChecker}
 type pkg/installation.Kind string
 type pkg/installation.KindStore interface{ClaimKind(ctx context.Context, kind pkg/installation.Kind) (pkg/installation.Kind, error)}
 type pkg/installation.MinimumChecker interface{CheckBinaryMinimum(ctx context.Context) error}

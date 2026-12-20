@@ -34,6 +34,7 @@ import (
 // restore that runs as a durable operation. Every SQL store adapter serves
 // them from one database.
 type RestoreLive interface {
+	installation.MinimumChecker
 	PortableExporter
 	KeyPeeker
 	KindReader

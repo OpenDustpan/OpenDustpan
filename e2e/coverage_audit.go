@@ -18,6 +18,7 @@ func coverageAuditRoutes(tb testing.TB, namespaces *namespace.Service) []RouteRe
 	tb.Helper()
 
 	handler, err := auditapi.NewHandler(auditapi.Config{
+		AddressGate:    nil,
 		Namespaces:     namespaces,
 		Entries:        coverageAuditStore{},
 		EntryReader:    nil,

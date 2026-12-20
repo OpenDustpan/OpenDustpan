@@ -74,10 +74,6 @@ func dynamicEnvReadsAllowed() map[string]siteAllowance {
 			"the layered lookup of the settings; its name comes from the Settings table",
 			1,
 		},
-		"internal/cli/setting.go#EnvBool": {
-			"the layered lookup of the settings; its name comes from the Settings table",
-			1,
-		},
 		"internal/cli/setting.go#EnvInt": {
 			"the layered lookup of the settings; its name comes from the Settings table",
 			1,
@@ -152,6 +148,11 @@ func envReaderValuesAllowed() map[string]valueUse {
 			sites:  1,
 			reason: "the dev data directory finder reads the base of the user data directory",
 			vars:   []string{"LocalAppData", "XDG_DATA_HOME"},
+		},
+		"internal/cli/setting.go#Setting.Bool": {
+			sites:  1,
+			reason: "a bool flag reads its variable through the lookup; the name comes from the Settings table",
+			vars:   cli.DeclaredEnvs(),
 		},
 		"cmd/opendustpan/host.go#hostCreateTempAdmin": {
 			sites:  1,
