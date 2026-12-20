@@ -154,7 +154,7 @@ func encodeOpenAnswer(id string, expiresAt time.Time) (idempotency.Answer, error
 	buf.Write(text)
 
 	return idempotency.Answer{
-		Headers: map[string]string{"Content-Type": "application/json"},
+		Headers: map[string]string{headerContentType: contentTypeJSON},
 		Body:    []byte(buf.String()),
 		Status:  http.StatusCreated,
 	}, nil

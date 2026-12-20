@@ -1347,12 +1347,17 @@ func requestFlows() []requestFlow {
 		// and the working count. The budget of 5 is measured with PostgreSQL:
 		// 5 round trips. The route also reads the reach setting twice, once
 		// for the authorizer of the route and once for the principal service
-		// that lists the persons, which adds 2 * reachSettingReadTrips.
-		{"break-glass list", 5 + 2*reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
-			h.measure(func() {
-				h.call(http.MethodGet, "/api/dustpan/v1/break-glass/accounts", "", http.StatusOK)
-			})
-		}},
+		// that lists the persons, which adds 2 * reachSettingReadTrips. The
+		// test state of the accounts adds 1 read of the last sign-ins and one
+		// read of the setting of the test period (settingReadTrips).
+		{
+			"break-glass list", 5 + 1 + 2*reachSettingReadTrips + settingReadTrips + allowlistSwitchReadTrips,
+			func(h *rtHarness) {
+				h.measure(func() {
+					h.call(http.MethodGet, "/api/dustpan/v1/break-glass/accounts", "", http.StatusOK)
+				})
+			},
+		},
 		{"pulumi cancel", 36 + reachSettingReadTrips + 1, func(h *rtHarness) {
 			h.newStack()
 			run := h.startUpdate()
@@ -2022,7 +2027,8 @@ func restoreModel() costModel {
 			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips +
 			stagedAuditChainTrips + changeOrderTablesTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips +
-			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips,
+			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips -
+			profileTagTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2257,6 +2263,13 @@ const mfaEmptiedTableTrips = 2
 // 4 statements of one step check), 2 fewer than perTable gives. The count
 // does not grow with the units.
 const profileReferenceTrips = 2
+
+// profileTagTrips is the change in the fixed part for profile_tags, the table
+// of the revision tags of each profile. No profile of this test has a tag, so
+// the table holds no row. Measured against the restore before the table: it
+// adds 9 round trips, 2 fewer than perTable gives, as for
+// profile_references. The count does not grow with the units.
+const profileTagTrips = 2
 
 // sessionKeyTableTrips is the change in the fixed part for session_keys, the
 // table of the session key ring. A backup holds none of its rows, and the

@@ -17,7 +17,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
-	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/localuser/argon2id"
 	"opendustpan.org/opendustpan/pkg/localuser/blocklist"
 	"opendustpan.org/opendustpan/pkg/notify"
@@ -344,6 +343,20 @@ func breakGlassLimitOf(settingsSvc *setting.Service) session.BreakGlassLimit {
 	}
 }
 
+// breakGlassTestPeriodOf returns the reader of the break-glass test period
+// from the settings service: the effective value of the setting, whatever
+// layer holds it. A reader that fails makes the read of the period fail.
+func breakGlassTestPeriodOf(settingsSvc *setting.Service) func(context.Context) (time.Duration, error) {
+	return func(ctx context.Context) (time.Duration, error) {
+		item, err := settingsSvc.Effective(ctx, setting.InstallationScope(), principal.SettingBreakGlassTestPeriod)
+		if err != nil {
+			return 0, fmt.Errorf("read the break-glass test period: %w", err)
+		}
+
+		return principal.ParseBreakGlassTestPeriod(item.Value)
+	}
+}
+
 // removalAlertLimitsOf returns the reader of the removal alert limits from
 // the settings service: the effective value of each setting, whatever layer
 // holds it. A reader that fails makes the service store no removal and write
@@ -433,7 +446,7 @@ func newLocalUserService(
 		subjects = found
 	}
 
-	budget, err := argon2id.NewBudget(localuser.DefaultHashMemoryBudgetKiB)
+	budget, err := argon2id.NewBudget(cfg.passwordHashBudgetKiB)
 	if err != nil {
 		return none, fmt.Errorf("password hash budget: %w", err)
 	}

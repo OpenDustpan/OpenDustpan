@@ -836,6 +836,7 @@ func portableSpec() []PortableTable {
 		portableJobTables(),
 		portableJobArtifactTables(),
 		portableProfileTables(),
+		portableIssuerTables(),
 		portableManualLockTables(),
 		portablePreferenceTables(),
 		portableForgeLinkTables(),

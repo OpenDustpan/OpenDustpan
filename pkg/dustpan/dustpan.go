@@ -99,6 +99,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/jobtoken"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -212,6 +213,9 @@ type settings struct {
 	stateStore      workspace.StateStore
 	blobStore       blob.Store
 	blobCacheBytes  int64
+	// passwordHashBudgetKiB is the memory that the password hashes of the
+	// instance share. WithPasswordHashMemoryBudget sets it.
+	passwordHashBudgetKiB uint32
 	// scanStore is the sweep store: the targets and the sweeps. The server
 	// wires the sweep claimer only when it, the blob store, the durable store
 	// and the secret key store are set. It is nil otherwise, and a sweep pool
@@ -459,6 +463,17 @@ func WithScanStore(s unmanaged.ScanStore) Option {
 // object takes at most one eighth of maxBytes.
 func WithBlobCache(maxBytes int64) Option {
 	return func(o *settings) { o.blobCacheBytes = maxBytes }
+}
+
+// WithPasswordHashMemoryBudget sets the memory, in KiB, that the password
+// hashes of the instance share. The default is
+// localuser.DefaultHashMemoryBudgetKiB. NewServer refuses a value below
+// localuser.MinHashMemoryBudgetKiB, so one hash at the highest memory cost
+// always fits. A password sign-in that finds no room waits at most
+// localuser.HashWait and then answers 429. The settings resource shows the
+// value under the key password.hashMemoryBudgetKiB.
+func WithPasswordHashMemoryBudget(kib uint32) Option {
+	return func(o *settings) { o.passwordHashBudgetKiB = kib }
 }
 
 // WithIdempotencyStore sets the store of the replay records of the
@@ -855,6 +870,7 @@ func defaultSettings() *settings {
 		stateStore:              nil,
 		blobStore:               nil,
 		blobCacheBytes:          0,
+		passwordHashBudgetKiB:   localuser.DefaultHashMemoryBudgetKiB,
 		scanStore:               nil,
 		workspaceBlobs:          nil,
 		inventoryReader:         nil,
@@ -1755,6 +1771,13 @@ func newProfileAPIs(
 		return profileAPIs{}, err
 	}
 
+	// The outbox of the sink store receives the notifications of profile
+	// changes. A sink store with no outbox leaves it nil.
+	profileOutbox, hasOutbox := cfg.sinks.store.(notify.Outbox)
+	if !hasOutbox {
+		profileOutbox = nil
+	}
+
 	profiles, err := newProfileHandler(profileInputs{
 		store: cfg.profiles.store, openSessions: cfg.profiles.sessions, entries: cfg.namespaceStore,
 		namespaces: svc.namespaces, sealer: svc.secrets,
@@ -1762,7 +1785,7 @@ func newProfileAPIs(
 		addressGate: routeAddressGate(cfg),
 		sessions:    cfg.sessionCookies, policies: policies, idempotency: idem,
 		denialLimiter: cfg.denialLimiter, onFailure: onFailure, logger: cfg.logger, now: cfg.now,
-		fresh: freshPolicyOf(cfg),
+		fresh: freshPolicyOf(cfg), notifier: profileOutbox,
 	})
 	if err != nil {
 		return profileAPIs{}, err
@@ -3750,6 +3773,10 @@ func newPrincipalService(cfg *settings, grants *access.Service) (*principal.Serv
 		svc = svc.WithInstallationReach(installationReach)
 	} else {
 		svc = svc.WithInstallationReach(noInstallationReach{})
+	}
+
+	if settingsSvc := newSettingService(cfg, cfg.namespaceStore); settingsSvc != nil {
+		svc = svc.WithBreakGlassTestPeriod(breakGlassTestPeriodOf(settingsSvc))
 	}
 
 	return svc, nil

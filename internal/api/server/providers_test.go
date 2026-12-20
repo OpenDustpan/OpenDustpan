@@ -192,8 +192,9 @@ func newProviderEnvLockout(
 	e := newSignInEnvWith(t, signInEnvOptions{
 		autoCreate: true, noPolicyRoutes: false, noGateEngine: false, authz: nil, namespaces: nil, hostile: nil,
 		passwords: passwords, failPolicyRead: nil, idempotency: lockout != nil, failTempAdminRead: false,
-		wrapGates: nil,
-		lockout:   lockout,
+		wrapGates:     nil,
+		wrapUnitLocks: nil,
+		lockout:       lockout,
 		stored: func(st *sqlite.Store, clock *envClock) (*session.ProviderAdmin, apiserver.StoredProviders) {
 			beta = oauthtest.New(t, oauthtest.Config{
 				Now: clock.Now, ClientID: "dustpan-beta", ClientSecret: betaSecret, RedirectURI: betaCallback,

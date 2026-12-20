@@ -116,6 +116,10 @@ type Config struct {
 	// namespace. Nil means the store keeps none: the approval default and
 	// approval rule routes are not mounted.
 	Gates GateConfig
+	// UnitLocks reads the tool locks that are held on units. The save of a
+	// gate at state.write reads it. Nil means no reader: such a save answers
+	// 503.
+	UnitLocks UnitLocks
 	// SessionPolicy keeps the session policy of the installation. Nil
 	// means the store keeps none: the session policy routes are not
 	// mounted. Both SQL adapters keep it.
@@ -287,6 +291,7 @@ type Handler struct {
 	lostMakerTimeout time.Duration
 	audit            audit.ServerStore
 	gates            GateConfig
+	unitLocks        UnitLocks
 	sessions         *session.Policies
 	// sessionKeys is the session key ring of this replica, or nil.
 	sessionKeys    *sessionkeysvc.Ring
@@ -396,6 +401,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		auditChain:       cfg.AuditChain,
 		audit:            cfg.Audit,
 		gates:            cfg.Gates,
+		unitLocks:        cfg.UnitLocks,
 		sessions:         cfg.SessionPolicy,
 		sessionKeys:      cfg.SessionKeys,
 		epochs:           cfg.CheckpointEpochs,
@@ -672,6 +678,10 @@ func uncodedFailure(err error) (failure, bool) {
 // have a code. It never sees an error that wraps identity.ErrDenied.
 func problemFor(err error) (problem.Problem, bool) {
 	if p, ok := problem.Idempotency(err); ok {
+		return p, true
+	}
+
+	if p, ok := heldLocksProblem(err); ok {
 		return p, true
 	}
 

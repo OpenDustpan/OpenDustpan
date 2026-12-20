@@ -1,36 +1,38 @@
 ## 0. Confirm against the code first
 
 - [x] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.2 Rewrite the stale tasks to the current rules (2026-12-19, main 287a757). Main keeps stored sessions (`pkg/session/store.go`, `Store.CreateSession`), not the sealed cookies of ADR 297, so the reason and the expiry live with the stored session, not in a cookie. ADR 70 decision 26 now says a test every 30 days, with a setting of at most 45 days (owner comment on issue 628, 2026-10-15), not 90 days. The list of break-glass accounts (`GET /api/dustpan/v1/break-glass/accounts`, `internal/api/server/break_glass.go`) is the API of the break-glass accounts, so the test state goes there, not on the generic principal response. The guide `docs/guides/break-glass-accounts.md` holds the break-glass sign-in, so the docs go there, not to a new page. The e2e passkey sign-in exists (`e2e/passkeysignin_test.go`, `TestBreakGlassPasskey`), so the e2e step is not blocked.
 
-## 1. Failing tests first
+## 1. Done on main before this change
 
-- [ ] 1.1 Write failing tests for the reason limits, hostile characters, alert, audit failure, expiry, setting bound and per-request audit in pkg/session/breakglass_test.go. Check: TestBreakGlassReasonBounds, TestBreakGlassReasonControlChars, TestBreakGlassAuditFailureNoSession, TestBreakGlassLimitFromSetting and TestBreakGlassRequestAuditFailure fail on main
-- [ ] 1.2 Write failing tests for a failed assertion with a valid reason, the exempt sign-out, and a tampered cookie in pkg/session/breakglass_test.go. Check: TestBreakGlassBadAssertionNoAlert, TestBreakGlassSignOutExempt and TestBreakGlassTamperedCookie fail on main
-- [ ] 1.3 Write failing tests for the stale flag at 89 and 91 days, a refused sign-in, an account never signed in and an identity provider start in pkg/session/breakglass_test.go. Check: TestBreakGlassStaleFlag89And91Days, TestBreakGlassRefusedNotATest, TestBreakGlassNeverSignedIn and TestBreakGlassIdPStartedRefused fail on main
-- [ ] 1.4 Write a conformance test for the store method that records the last test in the NEW file pkg/store/storetest/breakglass_conformance_test.go (the conformance suite package pkg/store/storetest). Run it from the NEW test files internal/store/sqlite/breakglass_conformance_test.go and internal/store/postgres/breakglass_conformance_test.go. Check: `go test -timeout 60m ./pkg/store/...` fails on main
-- [ ] 1.5 Write a failing test for the early end by session generation in pkg/session/generation_test.go. Check: TestBreakGlassEarlyEnd fails on main
+- [x] 1.1 A break-glass sign-in needs a typed reason of 1 to 500 characters with no control or hidden character, and the passkey assertion is checked first. Evidence: `internal/signinsvc/passkey.go` (`CompletePasskey`, `breakGlassStart`), `TestPasskeySignInBreakGlassReasonLimits`, `TestPasskeySignInBreakGlassInvalidReason`, `TestCompletePasskeyBreakGlassNeedsAReason`.
+- [x] 1.2 The sign-in writes the alert audit entry and the `break-glass.used` notification in the transaction of the session. A failed write gives no session. Evidence: `internal/signinsvc/passkey.go` (`start.Alert`), `TestCompletePasskeyBreakGlassRaisesTheAlert`, the e2e step `TestBreakGlassPasskey`.
+- [x] 1.3 The session limit is the setting `session.breakGlassMaxLength` (default 1 hour, 5 minutes to 12 hours), absolute from the sign-in. Evidence: `pkg/session/breakglass.go`, `TestBreakGlassSessionEndsAtTheLimit`, `checkBreakGlassLimitSetting` in `e2e/passkeysignin_test.go`.
+- [x] 1.4 An administrator ends a session early with the session generation, and each request checks the generation. Evidence: `pkg/session/service.go` (the generation check of each session read), `pkg/session/generation_test.go`.
+- [x] 1.5 A sign-in through the identity provider never gives a session of a break-glass account. Evidence: `internal/signinsvc/service.go` (`SignInPrincipal` refuses a principal with `BreakGlass`), `internal/signinsvc/refuse.go`.
 
-## 2. Implementation
+## 2. The regular test (issue 628)
 
-- [ ] 2.1 Add the claims constructor, alert, notification, WARN line, generation read, setting read and expiry check in pkg/session. Check: `go test ./pkg/session/...`
-- [ ] 2.2 Edit the baseline migration of each dialect for the last-test column, add the store method and update the table list. Add the new file internal/store/sqlite/migrations/0001_baseline.sql and add the new file internal/store/postgres/migrations/0001_baseline.sql. The store port method is NEW in pkg/store/store.go. Add the adapter of each dialect in the NEW files internal/store/sqlite/breakglass.go and internal/store/postgres/breakglass.go. The conformance suite is pkg/store/storetest. Check: `sqlc diff` is clean and the conformance test passes on both adapters
-- [ ] 2.3 Add the last test time and the stale flag to the principal response in internal/api/server/principals.go. Check: `go test ./internal/api/server/...`
-- [ ] 2.4 Add the console banner with the docs link in the console repository (OpenDustpan/console), in the NEW file src/BreakGlassStaleBanner.tsx. Check: Browser test of the console repository shows the banner
+- [x] 2.1 Add the setting `principal.breakGlassTestPeriod`: default 30 days (`720h0m0s`), 24 hours to 45 days (`1080h0m0s`), in whole seconds. A longer period reduces security. A read of the period that fails, or a value outside the bounds, answers an error: the list and the add fail closed and never use the default in place of the stored value. Check: `TestParseBreakGlassTestPeriod`, `TestBreakGlassTestPeriodNow`, `TestBreakGlassListFailsClosedOnTestPeriodRead`, `TestBreakGlassAddFailsClosedOnTestPeriodRead`, `internal/cli/settings_api_guard_test.go`.
+- [x] 2.2 Add the port `principal.BreakGlassSignInReader` and its conformance suite `principaltest.RunBreakGlassSignIns`. Both SQL adapters run it. The last test is the last sign-in of the account: the column `principals.last_sign_in_at_ms`, which the session create sets in its own transaction, so a refused sign-in is not a test and the schema does not change. Check: `TestBreakGlassSignInConformance` in `internal/store/sqlite` and `internal/store/postgres`.
+- [x] 2.3 Add `Service.LastBreakGlassTests` and `principal.BreakGlassTestDue` with a hostile table: an account that is not a break-glass person of the installation, a store without the read, a read that fails, and a period outside the bounds. Check: `TestLastBreakGlassTestsHostile`, `TestBreakGlassTestDueHostile`, `TestBreakGlassTestDue` (29, 30 and 31 days, and an account that never signed in).
+- [x] 2.4 Show `lastTestAt`, `testDueAt` and `testDue` on each account of `GET /api/dustpan/v1/break-glass/accounts`, and the effective `testPeriod` on the list. A failed read answers an error and shows no account. Check: `TestBreakGlassListShowsTheTest`, `TestBreakGlassListFailsClosedOnSignInRead`.
+- [x] 2.5 Regenerate the API description and the clients with their generators. Check: `make generate`, `go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`, `go run ./cmd/sdksurface -write`.
+- [x] 2.6 Document the test in `docs/guides/break-glass-accounts.md` ("Test each account"). Check: `make docs-lint`.
+- [x] 2.7 Extend the e2e step `TestBreakGlassPasskey`: after the sign-in, the list shows the last test of the account and no test of the other account, with the period `720h0m0s`. Check: `make e2e E2E_FOCUS=TestBreakGlassPasskey`.
 
-## 3. Side effects (computed from main)
+## 3. The audit of each request of a break-glass session (issue 624)
 
-- [ ] 3.1 Set the round-trip budgets of each request flow that the change adds or changes, in `internal/servertest/roundtrips_conflict_test.go`, `internal/servertest/roundtrips_model_test.go`, `internal/servertest/roundtrips_test.go`. Check: the named files change in the same pull request
-- [x] 3.2 Not applicable: this change adds no ADR, so `docs/adr/INDEX.md` does not change.
+- [ ] 3.1 Keep the reason of a break-glass sign-in with its stored session: edit the baseline of each dialect in place, and update the backup table list. Check: `sqlc diff` is clean, and the session conformance suite proves the round trip in both adapters.
+- [ ] 3.2 Write one audit entry for each request of a break-glass session, with the session ID and the reason. When the write fails, answer 503 and do no work. The sign-out and the end of a session are exempt, so that a person can always end a session. Check: a hostile table at the session service and at the HTTP handler, each with a test that fails when its guard is removed.
+- [ ] 3.3 Document the audit of each request in `docs/guides/break-glass-accounts.md`, and extend `TestBreakGlassPasskey` to read the entry of a request of the session. Check: `make docs-lint` and `make e2e E2E_FOCUS=TestBreakGlassPasskey`.
 
-## 4. Definition of done
+## 4. Moved out of this change
 
-- [ ] 4.1 Wire the route with its authorization actions in the route declaration internal/api/server/passkeysignin.go:122 and its adapter file internal/api/server/passkeysignin.go. Check: The route test lists the sign-in route with its actions
-- [ ] 4.2 Extend TestBreakGlassPasskey in e2e/passkeysignin_test.go to verify the principals flag with the real binary over TLS. The existing test drives `POST /api/dustpan/v1/sign-in/passkey/finish` with a break-glass passkey credential and a typed reason and checks the session, alert and audit entry. Check: `make e2e` drives the sign-in with the real binary over TLS and reads the flag.
-- [ ] 4.3 Add the docs page in the same pull request, in the NEW file docs/guides/break-glass-sign-in.md. Check: `make docs-lint` and a test that runs each command
-- [ ] 4.4 Agent pre-run (human run-through in person-steps (break-glass-sign-in-typed 4.4)): Run the usability check. Check: The persona completes the path from the docs page and each error names one command. Record the transcript in the pull request body.
-- [ ] 4.5 Run the full check. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).
+- [x] 4.1 The console banner for `testDue` belongs to the repository `OpenDustpan/console` (ADR 8). It is a follow-up there, and this change does not build it.
+- [x] 4.2 The mark "used, not reviewed" and the review of a use belong to the break-glass review of ADR 142. They are not part of this change.
 
-## 5. Reason validation on the existing passkey route
+## 5. Definition of done
 
-- [x] 5.1 Check the original reason against the audit text rules before recording the trimmed reason. TestPasskeySignInBreakGlassReasonLimits covers one and 500 Unicode characters, the full audit reason and the bounded notification. TestPasskeySignInBreakGlassInvalidReason covers HTTP 400, no cookie and no alert. TestCompletePasskeyBreakGlassNeedsAReason checks refusal audits.
-- [ ] 5.2 The reason check alone does not provide sealed reason claims for later requests. Keep the session, expiry, generation and per-request audit tasks above open until those paths are verified.
+- [ ] 5.1 Run the full check. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).
+- [ ] 5.2 Agent pre-run of the usability check: the persona completes the path from the guide, and each error names one command. Record the transcript in the pull request body.

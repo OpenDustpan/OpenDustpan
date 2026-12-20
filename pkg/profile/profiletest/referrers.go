@@ -87,7 +87,7 @@ func wantReferrers(t *testing.T, s Store, ns namespace.Name, id profile.ID, want
 func wantReads(t *testing.T, s Store, p profile.Profile, number int, want ...profile.ID) {
 	t.Helper()
 
-	r, err := s.Profiles.Revision(t.Context(), p.Namespace, p.ID, profile.At{Number: number})
+	r, err := s.Profiles.Revision(t.Context(), p.Namespace, p.ID, profile.At{Number: number, Tag: ""})
 	if err != nil {
 		t.Fatalf("Revision %d of %s: %v", number, p.Name, err)
 	}

@@ -171,10 +171,25 @@ type accessFixtureParts struct {
 	// principal.ErrBreakGlassUnavailable, as the store answers a floor count
 	// that cannot run.
 	groupCountFails bool
+	// testPeriod, when not nil, is the read of the break-glass test period
+	// of the principal service.
+	testPeriod func(ctx context.Context) (time.Duration, error)
 	// beforeTokenWrite, when not nil, runs before each create and each
 	// rotation of a token reaches the store: after every check before the
 	// write, and before the check in the write transaction.
 	beforeTokenWrite func()
+}
+
+// withTestPeriod returns principals with read as the read of the
+// break-glass test period, or principals when read is nil.
+func withTestPeriod(
+	principals *principal.Service, read func(ctx context.Context) (time.Duration, error),
+) *principal.Service {
+	if read == nil {
+		return principals
+	}
+
+	return principals.WithBreakGlassTestPeriod(read)
 }
 
 // newAccessFixturePorts is newAccessFixture with the collection port and the
@@ -186,7 +201,7 @@ func newAccessFixturePorts(t *testing.T, ports accessPorts) accessFixture {
 		entries: func(st *sqlite.Store) auditStore { return st }, passkeys: nil, tweak: nil,
 		links: noGitHostLinks, ports: ports, now: nil, logger: nil,
 		noSignIn: "", getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
-		groupCountFails:  false,
+		groupCountFails: false, testPeriod: nil,
 		beforeTokenWrite: nil,
 	})
 }
@@ -204,7 +219,7 @@ func newAccessFixtureSignIn(
 		entries: entries, passkeys: passkeys, tweak: tweak, links: noGitHostLinks,
 		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: nil, logger: nil,
 		noSignIn: "", getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
-		groupCountFails:  false,
+		groupCountFails: false, testPeriod: nil,
 		beforeTokenWrite: nil,
 	})
 }
@@ -229,7 +244,7 @@ func newAccessFixtureLinks(
 		entries: entries, passkeys: nil, tweak: nil, links: links,
 		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: nil, logger: nil,
 		noSignIn: "", getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
-		groupCountFails:  false,
+		groupCountFails: false, testPeriod: nil,
 		beforeTokenWrite: nil,
 	})
 }
@@ -246,7 +261,7 @@ func newAccessFixtureClock(
 		entries: entries, passkeys: nil, tweak: nil, links: noGitHostLinks,
 		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: now, logger: logger,
 		noSignIn: "", getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
-		groupCountFails:  false,
+		groupCountFails: false, testPeriod: nil,
 		beforeTokenWrite: nil,
 	})
 }
@@ -350,7 +365,7 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 		})
 	}
 
-	principals = principals.WithInstallationReach(authz)
+	principals = withTestPeriod(principals.WithInstallationReach(authz), parts.testPeriod)
 
 	tokens, err := accesstoken.NewService(accesstoken.Config{
 		Makers:     grants,
@@ -448,6 +463,7 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 		AuditChain:         nil,
 		AuditSinks:         nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		SignIn:             consoleOf(parts, signIn),
