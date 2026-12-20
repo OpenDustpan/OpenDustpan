@@ -96,7 +96,7 @@ type DiffService interface {
 type Handler struct {
 	addresses route.AddressChecker
 	profiles  *profile.Service
-	diffs    DiffService
+	diffs     DiffService
 	opens     OpenService
 	authn     identity.Authenticator
 	authz     identity.Authorizer

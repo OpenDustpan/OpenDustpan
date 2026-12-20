@@ -38,6 +38,8 @@ func TestDiffAnswers(t *testing.T) {
 		{"no from", "reader", "", http.StatusBadRequest, []string{"from"}},
 		{"from that is not a revision or a tag", "reader", "?from=0", http.StatusBadRequest, nil},
 		{"to that is not a revision or a tag", "reader", "?from=1&to=Bad", http.StatusBadRequest, nil},
+		{"a revision with a sign", "reader", "?from=%2B1", http.StatusBadRequest, nil},
+		{"a revision with a leading zero", "reader", "?from=01", http.StatusBadRequest, nil},
 		{"showSecrets that is not a boolean", "reader", "?from=1&showSecrets=yes", http.StatusBadRequest, nil},
 		{"a toProfile that is not a name", "reader", "?from=1&toProfile=A%20B", http.StatusBadRequest, nil},
 		{"a toProfile that does not exist", "reader", "?from=1&toProfile=absent", http.StatusNotFound, nil},

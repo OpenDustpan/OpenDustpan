@@ -46,7 +46,9 @@ func sideOf(target profile.Target, raw, field string) (profilediff.Side, error) 
 		return side, nil
 	}
 
-	if n, err := strconv.Atoi(raw); err == nil && n >= 1 {
+	// A number must be written as Itoa writes it: no sign and no leading
+	// zero. The check refuses another spelling and does not change it.
+	if n, err := strconv.Atoi(raw); err == nil && n >= 1 && strconv.Itoa(n) == raw {
 		side.Revision = n
 
 		return side, nil

@@ -572,3 +572,22 @@ func TestMayOpenChecksTheProfileObject(t *testing.T) {
 		}
 	}
 }
+
+// TestMayOpenFailsClosed shows that an error of the authorizer that is not a
+// denial is an error of MayOpen, never a yes.
+func TestMayOpenFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "app", importDoc())
+
+	fx.svc = rebuildOpenService(t, fx, func(cfg *profile.Config) {
+		cfg.Authorizer = brokenOpenAuthz{grants: grantsFunc(fx.grants)}
+	})
+
+	got, err := fx.svc.MayOpen(t.Context(), openActor("admin"),
+		profile.Target{Namespace: fx.ns, Ref: profile.RefByName("app")})
+	if got || !errors.Is(err, errAuthorizerDown) {
+		t.Errorf("MayOpen = %v, %v, want false and %v", got, err, errAuthorizerDown)
+	}
+}

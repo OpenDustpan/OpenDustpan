@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	apiprofile "opendustpan.org/opendustpan/internal/api/profile"
@@ -488,4 +489,86 @@ func appWithThreeNamed(t *testing.T, f fixture, name string) {
 	got := f.do(t, send("admin", http.MethodPost, base+"/"+url.PathEscape(name)+"/revisions",
 		jsonString(t, map[string]string{"document": plainDoc})).withHeader("If-Match", p.ETag))
 	wantCode(t, "save revision 2 of "+name, got, http.StatusCreated)
+}
+
+// openOnOneProfileAuthz gives "oneprofile" profile:read on each profile and
+// profile:open on one profile object only.
+type openOnOneProfileAuthz struct{ allowed *string }
+
+func (a openOnOneProfileAuthz) Authorize(
+	_ context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	switch {
+	case p.Subject == "admin":
+		return nil
+	case p.Subject == "oneprofile" && action == read:
+		return nil
+	case p.Subject == "oneprofile" && action == open && obj.String() == *a.allowed:
+		return nil
+	}
+
+	return fmt.Errorf("%w: %s may not %s on %q", identity.ErrDenied, p.Subject, action, obj.String())
+}
+
+func (openOnOneProfileAuthz) ListObjects(
+	_ context.Context,
+	p identity.Principal,
+	_ identity.Action,
+) (identity.Scope, error) {
+	return identity.AdminScope(p), nil
+}
+
+// TestDiffComparesOnlyWithOpenOnBothSides gives the caller profile:read on
+// each profile and profile:open on app only. The handler compares the
+// secrets of app with itself, and answers present for app with copy in each
+// order: each side needs profile:open.
+func TestDiffComparesOnlyWithOpenOnBothSides(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"handler and service", "handler only"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			diffWithOpenOnOneSide(t, mode)
+		})
+	}
+}
+
+// diffWithOpenOnOneSide runs TestDiffComparesOnlyWithOpenOnBothSides. In the
+// mode "handler only", the diff service compares for each caller, so the
+// check of the handler alone answers present.
+func diffWithOpenOnOneSide(t *testing.T, mode string) {
+	t.Helper()
+
+	allowed := ""
+
+	parts := newFixtureParts(t)
+	parts.authz = openOnOneProfileAuthz{allowed: &allowed}
+	parts.denied = map[identity.Action]bool{}
+
+	f := buildFixtureOn(t, parts, noMiddleware, func(cfg *apiprofile.Config, _ *sqlite.Store, _ *namespace.Service) {
+		cfg.Authorizer = openOnOneProfileAuthz{allowed: &allowed}
+
+		if mode == "handler only" {
+			cfg.Diffs = forgetfulDiffs{next: cfg.Diffs}
+		}
+	})
+
+	app := f.create(t, "app", secretDoc)
+	f.create(t, "copy", secretDoc)
+	got := f.do(t, send("admin", http.MethodPost, base+"/app/revisions",
+		jsonString(t, map[string]string{"document": secretDoc})).withHeader("If-Match", app.ETag))
+	wantCode(t, "save revision 2 of app", got, http.StatusCreated)
+
+	allowed = "profile/acme/" + app.ID
+
+	for _, tc := range []struct{ name, target, want string }{
+		{"app with itself", base + "/app/diff?from=1&to=2", `{"path":"db.password","change":"unchanged"}`},
+		{"app with copy", base + "/app/diff?from=1&toProfile=copy&to=1", `{"path":"db.password","change":"present"}`},
+		{"copy with app", base + "/copy/diff?from=1&toProfile=app&to=1", `{"path":"db.password","change":"present"}`},
+	} {
+		got := f.do(t, get("oneprofile", tc.target))
+		if got.code != http.StatusOK || !strings.Contains(got.body, tc.want) {
+			t.Errorf("%s = %d %s, want %s", tc.name, got.code, got.body, tc.want)
+		}
+	}
 }

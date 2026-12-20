@@ -20,7 +20,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
-// grants authorizes each subject for its actions.
+// grants authorizes each subject for its actions. The key of a grant on
+// every object is the subject. The key of a grant on one object is the
+// subject, a space and the wire form of the object.
 type grants map[string][]identity.Action
 
 // errAuthorizerDown is the error of the authorizer for the subject "broken":
@@ -32,7 +34,7 @@ func (g grants) Authorize(_ context.Context, p identity.Principal, a identity.Ac
 		return errAuthorizerDown
 	}
 
-	if slices.Contains(g[p.Subject], a) {
+	if slices.Contains(g[p.Subject], a) || slices.Contains(g[p.Subject+" "+o.String()], a) {
 		return nil
 	}
 
@@ -49,6 +51,9 @@ type fixture struct {
 	store *sqlite.Store
 	svc   *profile.Service
 	diffs *profilediff.Service
+	// grants is the map of the authorizer: a test adds a grant to it before
+	// it calls the services.
+	grants grants
 }
 
 func newFixture(t *testing.T) fixture {
@@ -93,15 +98,17 @@ func newFixture(t *testing.T) fixture {
 		t.Fatalf("expr evaluator: %v", err)
 	}
 
+	g := grants{
+		"admin":  {identity.ActionProfileRead, identity.ActionProfileWrite, identity.ActionProfileOpen},
+		"reader": {identity.ActionProfileRead},
+		"writer": {identity.ActionProfileRead, identity.ActionProfileWrite},
+		"broken": {identity.ActionProfileRead},
+	}
+
 	svc, err := profile.NewService(profile.Config{
 		Store: store.Profiles(), Namespaces: store, Sealer: sealer, Audit: store,
-		Authorizer: grants{
-			"admin":  {identity.ActionProfileRead, identity.ActionProfileWrite, identity.ActionProfileOpen},
-			"reader": {identity.ActionProfileRead},
-			"writer": {identity.ActionProfileRead, identity.ActionProfileWrite},
-			"broken": {identity.ActionProfileRead},
-		},
-		Sessions: store.ProfileSessions(), Evaluator: eval, Notifier: nil, Now: nil, Logger: nil,
+		Authorizer: g,
+		Sessions:   store.ProfileSessions(), Evaluator: eval, Notifier: nil, Now: nil, Logger: nil,
 	})
 	if err != nil {
 		t.Fatalf("profile service: %v", err)
@@ -112,7 +119,7 @@ func newFixture(t *testing.T) fixture {
 		t.Fatalf("diff service: %v", err)
 	}
 
-	return fixture{store: store, svc: svc, diffs: diffs}
+	return fixture{store: store, svc: svc, diffs: diffs, grants: g}
 }
 
 func actor(subject string) *profile.Actor {
@@ -407,5 +414,54 @@ func TestNewRefusesMissingDependencies(t *testing.T) {
 
 	if _, err := profilediff.New(nil, nil); !errors.Is(err, profilediff.ErrMissingDependency) {
 		t.Errorf("New(nil, nil) = %v, want ErrMissingDependency", err)
+	}
+}
+
+// TestDiffComparesOnlyWithOpenOnBothSides gives the caller profile:read on
+// every profile and profile:open on app only. A diff of app with itself
+// compares the secrets. A diff of app with copy, in each order, answers
+// present: the open check of each side stays, so a grant on one side gives
+// no comparison with the other.
+func TestDiffComparesOnlyWithOpenOnBothSides(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.createWith(t, "acme", "app", docWith("eu", "p1"), docWith("us", "p1"))
+	f.createWith(t, "acme", "copy", docWith("eu", "p1"))
+
+	app, err := f.store.Profiles().Get(t.Context(), "acme", profile.RefByName("app"))
+	if err != nil {
+		t.Fatalf("get app: %v", err)
+	}
+
+	obj, err := profile.ObjectOf("acme", app.ID)
+	if err != nil {
+		t.Fatalf("ObjectOf: %v", err)
+	}
+
+	f.grants["half"] = []identity.Action{identity.ActionProfileRead}
+	f.grants["half "+obj.String()] = []identity.Action{identity.ActionProfileOpen}
+
+	tests := []struct {
+		name     string
+		from, to profilediff.Side
+		want     string
+	}{
+		{name: "app with itself", from: side("app", 1), to: side("app", 2), want: "db.password=unchanged"},
+		{name: "app with copy", from: side("app", 1), to: side("copy", 1), want: "db.password=present"},
+		{name: "copy with app", from: side("copy", 1), to: side("app", 1), want: "db.password=present"},
+	}
+
+	for _, tc := range tests {
+		got, err := f.diffs.Diff(t.Context(), actor("half"), profilediff.Request{
+			From: tc.from, To: tc.to, Reveal: false, Fresh: nil,
+		})
+		if err != nil {
+			t.Fatalf("%s: Diff: %v", tc.name, err)
+		}
+
+		if c := changes(&got); c != tc.want {
+			t.Errorf("%s: changes = %q, want %q", tc.name, c, tc.want)
+		}
 	}
 }
