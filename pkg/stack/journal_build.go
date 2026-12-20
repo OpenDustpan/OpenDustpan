@@ -156,6 +156,10 @@ func TooLargeMessage(err error) (string, bool) {
 		return batch.Message(), true
 	}
 
+	if total, ok := errors.AsType[*journalTotalError](err); ok {
+		return total.Message(), true
+	}
+
 	return ReplayBoundMessage(err)
 }
 

@@ -139,9 +139,9 @@ type Config struct {
 	// CheckpointDeltaCutoff is the checkpoint size in bytes from which the
 	// CLI sends delta uploads. Zero turns the delta capability off.
 	CheckpointDeltaCutoff int
-	// DisablePulumiJournaling turns journaling off. ADR 43 item 2 reads it when
-	// the version gate answers the journal version. Until that item lands,
-	// every update answers journalVersion 0.
+	// DisablePulumiJournaling turns journaling off. The version gate reads it
+	// when it answers the journal version: with it set, every update answers
+	// journalVersion 0.
 	DisablePulumiJournaling bool
 	// StateGuard checks each write of state at the decision point
 	// state.write: an import, a restore, a rename, a delete and a cancel of a

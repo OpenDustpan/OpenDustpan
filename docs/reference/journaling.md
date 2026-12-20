@@ -56,6 +56,7 @@ The build time bound answers 503.
 | Bound | Number | Measurement | Answer |
 | --- | --- | --- | --- |
 | Batch body | 8 MiB for one batch. A batch with one entry may hold up to 32 MiB, because the CLI cannot split one entry. | One benchmark run with 10,000 resources measured 4185585 bytes. | 413 |
+| Stored journal of one update | 4 times the checkpoint bound: 128 MiB with the default bound of 32 MiB | A journal holds the new states of the update and, in a write entry, a snapshot of the deployment, which fits the checkpoint bound. The factor leaves room for a few snapshots and for the JSON of the entries. The project has not measured a journal of this size. The batch that passes the bound is refused and the update fails, so the CLI does not split it. | 413 |
 | Journal entries in one update | 1118481 | 32 MiB holds 559240 smallest states of 60 bytes. A create or a destroy of each one needs 2 entries. One benchmark run measured the 60 bytes. | 413 |
 | Added links in one update | 559240 | Each smallest state adds 1 link. A no-op update on a large base adds no links, so it passes. | 413 |
 | New states in one update | 32 MiB | One benchmark run with 10,000 resources measured 2210000 new-state bytes. States that fit still fail when the built checkpoint itself is too large. | 413 |
