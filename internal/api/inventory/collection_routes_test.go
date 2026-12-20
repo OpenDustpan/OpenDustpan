@@ -65,6 +65,7 @@ func newCollectionRouteHandlerWith(t *testing.T, authz identity.Authorizer, rule
 	}
 
 	handler, err := newCheckedHandler(t, apiinventory.Config{
+		AddressGate:   nil,
 		Records:       nil,
 		Placements:    nil,
 		OutputSharing: nil,

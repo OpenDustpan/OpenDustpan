@@ -45,6 +45,10 @@ type Config struct {
 	EntryReader   audit.EntryReader
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate route.AddressChecker
 	// OnAuditFailure, when set, runs once for each refusal whose entry could not
 	// be written, so the server can count it. Entries is the store of the
 	// entries of the refusals.
@@ -61,6 +65,7 @@ type Config struct {
 
 // Handler serves the audit API under /api/audit/.
 type Handler struct {
+	addresses  route.AddressChecker
 	namespaces *namespace.Service
 	entries    audit.Store
 	reader     audit.EntryReader
@@ -104,6 +109,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		sessions:    cfg.Sessions,
 		authz:       cfg.Authorizer,
 		guard:       recorder.WithLimiter(cfg.DenialLimiter).WithSurface("audit"),
+		addresses:   cfg.AddressGate,
 		logger:      cfg.Logger,
 		mux:         route.NewMux(),
 		routes:      nil,
