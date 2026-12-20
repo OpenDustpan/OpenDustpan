@@ -211,6 +211,7 @@ func newExportHandler(
 	}
 
 	handler, err := apitaudit.NewHandler(apitaudit.Config{
+		AddressGate:    nil,
 		OnAuditFailure: nil,
 		Namespaces:     namespaces,
 		Entries:        entries,

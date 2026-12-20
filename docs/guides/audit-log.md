@@ -283,6 +283,17 @@ object is the ID of the namespace. The reason is
 `item key blob get refused: the size or the MD5 of the blob does not match its record`.
 The entry never holds the blob key or the bytes of the blob.
 
+The server writes one more entry of the kind `security` and the outcome
+`denied` when the stored record of an item key names no valid blob. For
+example, the record has no blob key, or its blob version or its size is out of
+range. No writer makes such a record, so the database or a person with write
+access to it changed the record. The server reads no blob and the read fails.
+The action is `blob:invalid-record`, in the installation log (`@server`), with
+the subject `server` and the ID of the namespace as the object. The reason is
+`item key blob get refused: the stored record names no valid blob`. The entry
+never holds the record, the blob key or the bytes of the blob. The answer to the
+caller does not change.
+
 For a Pulumi blob, the directory of the unit is the directory of one stack:
 `namespaces/<namespace ID>/pulumi/<stack ID>/`. A key in the directory of
 another stack of the same namespace is a refusal too. The server checks this
@@ -330,6 +341,7 @@ These refusals write an entry:
 - The removal of a manual lock by a principal that is not the holder, and a removal that finds the lock changed. The `action` is the action of the route: `unit:lock` for the removal, `unit:manage` for the force-unlock.
 - A grant, a role or a membership add that gives more than the principal who makes it holds. The `action` is the action of the route. A refusal that names the missing actions writes `outside the reach of the caller: ` and then each missing action with its object, for example `outside the reach of the caller: server:backup on the installation`. A refusal with no missing action keeps `grant gives more than the granter holds`.
 - A create or a rotation of a token whose service principal reaches outside the reach of the caller. The `reason` names the missing actions and their objects, as above.
+- A revoke by grant ID (`DELETE /api/server/grants/{id}`) that finds no grant. The ID is not a grant ID, names no grant, or names a grant whose object has no grant actions. The client gets 404. The `reason` names the grant as `grant:<id>`, or `grant:invalid` for text that is not a grant ID, and the cause, for example `revoke of grant:grt-1 refused: no grant has this ID`. Each cause has its own key in the limit on repeated denials below.
 - A state write or a force-unlock that the workspace refuses because the forced-write or unlocked-write switch is off or not granted. A write without the lock to a workspace that no one has locked is such a refusal in two cases. The switch is off, or the principal lacks `unit:write-unlocked`. The client still gets its lock conflict. A write that is refused only because another principal holds the lock writes no entry here. The `action` is `unit:write-forced` or `unit:write-unlocked`, the `kind` is `override` and the `reason` is `override refused`.
 
 The `reason` says which refusal it was.
@@ -392,7 +404,7 @@ An entry never holds the value, its digest or a part of it.
 | `revoked` | The token was revoked. |
 | `disabled` | The inactivity sweep disabled the token. |
 | `principal disabled` | The principal of the token is disabled or deleted. |
-| `namespace service principal` | The token belongs to the namespace service principal, which no token can act as. |
+| `namespace service principal` | The token belongs to a reserved subject, which no token can act as. |
 | `token inactive` | The token was not used for longer than the inactivity period of the policy. |
 | `account inactive` | The account of the person was not used for longer than the inactivity period. |
 | `unknown kind` | The token has a kind that this version does not know. |
@@ -605,7 +617,7 @@ The approval sets the chain to the setting of the server that receives it.
 Sign in to the console before maintenance mode starts.
 Maintenance mode starts when the server restarts with a different `--audit-chain`, and it refuses a new sign-in.
 So sign in first and restart the server with the new setting.
-Then approve the change before the sign-in is older than the token freshness window of the session policy (15 minutes by default).
+Then approve the change before the sign-in is older than the fresh-authentication window of the session policy (15 minutes by default).
 See [Console sign-in](console-sign-in.md) for the window.
 
 The approval needs a console session with a recent sign-in, in both directions.

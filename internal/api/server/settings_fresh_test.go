@@ -217,7 +217,7 @@ func TestSettingsPatchFreshStep(t *testing.T) {
 	)
 
 	weaker := `{"test.enabled":false}`
-	stale := session.DefaultTokenFreshness + time.Minute
+	stale := session.DefaultFreshAuth + time.Minute
 
 	refused := map[string]keyedPatch{
 		"an access token":               tokenPatch(settingsURL, `"1"`, "key-token-weaker", weaker),
@@ -352,7 +352,7 @@ func TestSettingsPatchSessionLimitFreshStep(t *testing.T) {
 
 	refused := map[string]keyedPatch{
 		"an access token":               tokenPatch(settingsURL, `"1"`, "key-limit-token", longer),
-		"a session with an old sign-in": sessionPatch(`"1"`, longer, session.DefaultTokenFreshness+time.Minute),
+		"a session with an old sign-in": sessionPatch(`"1"`, longer, session.DefaultFreshAuth+time.Minute),
 	}
 
 	for name, p := range refused {
@@ -445,7 +445,7 @@ func TestFreshAuthEnabledChangeNeedsStep(t *testing.T) {
 
 	// On to off needs a step.
 	turnOff := `{"freshAuthEnabled":false}`
-	stale := session.DefaultTokenFreshness + time.Minute
+	stale := session.DefaultFreshAuth + time.Minute
 
 	refused := map[string]keyedPatch{
 		"an access token":               tokenPatch(settingsURL, `"3"`, "key-turn-off-token", turnOff),

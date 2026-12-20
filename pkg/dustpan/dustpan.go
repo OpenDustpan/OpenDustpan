@@ -306,6 +306,9 @@ type settings struct {
 	// instanceID names this server process in the sink leases of its audit
 	// shipper. See WithInstanceID.
 	instanceID string
+	// instanceName is the stable ID of the version row of this process.
+	// Empty means the instance ID. See WithInstanceName.
+	instanceName string
 	// auditShipper ships to auditSinks. assemble sets it before it mounts
 	// the adapters, so the installation API lists it.
 	auditShipper *audit.Shipper
@@ -891,6 +894,7 @@ func defaultSettings() *settings {
 		ipAllowlists:                defaultIPAllowlistSettings(),
 		auditSinks:                  nil,
 		instanceID:                  "",
+		instanceName:                "",
 		auditShipper:                nil,
 		auditSigner:                 nil,
 		durableStore:                nil,
@@ -1363,7 +1367,10 @@ func prepareBackground(cfg *settings, svc *services) (*metrics.ServerMetrics, *a
 
 	cfg.watch = newWorkerWatch(cfg)
 
-	registerBlobPurgeMetrics(observed.Registry(), cfg)
+	if err := registerBlobPurgeMetrics(observed.Registry(), cfg); err != nil {
+		return nil, nil, err
+	}
+
 	registerNameLockMetrics(observed.Registry(), cfg)
 
 	deleted, err := newDeletedSweeper(*svc, cfg, observed)
@@ -1474,7 +1481,7 @@ func newAdapters(
 		return adapters{}, err
 	}
 
-	tfeAPI, err := newTFEHandler(cfg, svc, observed, tfeDeps{base: base, gate: gate, policies: console.policies})
+	tfeAPI, err := newTFEHandler(cfg, svc, observed, tfeDeps{base: base, gate: gate, console: console})
 	if err != nil {
 		return adapters{}, err
 	}
@@ -1665,6 +1672,7 @@ func newStateHandler(svc services, cfg *settings, onFailure func()) (http.Handle
 	_, _ = rand.Read(key)
 
 	handler, err := state.NewHandler(state.Config{
+		AddressGate:    routeAddressGate(cfg),
 		Namespaces:     svc.namespaces,
 		Stacks:         svc.stacks,
 		StackStates:    svc.updates,
@@ -1706,7 +1714,8 @@ func newProfileAPIs(
 		store: cfg.profiles.store, openSessions: cfg.profiles.sessions, entries: cfg.namespaceStore,
 		namespaces: svc.namespaces, sealer: svc.secrets,
 		authenticator: cfg.authenticator, authorizer: cfg.authorizer,
-		sessions: cfg.sessionCookies, policies: policies, idempotency: idem,
+		addressGate: routeAddressGate(cfg),
+		sessions:    cfg.sessionCookies, policies: policies, idempotency: idem,
 		denialLimiter: cfg.denialLimiter, onFailure: onFailure, logger: cfg.logger, now: cfg.now,
 		fresh: freshPolicyOf(cfg),
 	})
@@ -1805,7 +1814,9 @@ func newJobAndDriftHandlers(svc services, cfg *settings, onFailure func()) (jobA
 // newReadiness builds the readiness probe: it pings the store and the blob
 // store, and counts its failures on observed.
 func newReadiness(cfg *settings, observed *metrics.ServerMetrics, chain *auditChain) *readiness {
-	// A store without the check leaves minimum nil: the probe skips the check.
+	// Defense in depth: checkOptionalStores refuses a store without the check
+	// of the binary minimum at the start. This assertion leaves minimum nil
+	// for such a store, and the probe then fails its check binary-minimum.
 	var minimum minimumChecker
 	if checker, ok := cfg.namespaceStore.(minimumChecker); ok {
 		minimum = checker
@@ -1909,9 +1920,13 @@ func newMaintenance(
 // settings, the services and the metrics: the external base URL, the body gate
 // and the session policy service, nil for a store with no session policy.
 type tfeDeps struct {
-	base     baseurl.Resolver
-	gate     *bodygate.Gate
-	policies *session.Policies
+	base baseurl.Resolver
+	gate *bodygate.Gate
+	// console holds the session policy service, nil for a store with no
+	// session policy, and the session key ring, nil for a store with no
+	// session keys. The registry protocol signs its file URLs with a purpose
+	// key of the ring.
+	console consoleParts
 }
 
 // newTFEHandler returns the TFE-compatible API handler that OpenTofu speaks
@@ -1922,14 +1937,16 @@ type tfeDeps struct {
 func newTFEHandler(
 	cfg *settings, svc services, observed *metrics.ServerMetrics, deps tfeDeps,
 ) (*tfe.Handler, error) {
-	base, gate, policies := deps.base, deps.gate, deps.policies
+	base, gate, policies := deps.base, deps.gate, deps.console.policies
 
 	entries, err := auditStoreOf(cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	registryProtocol, err := newRegistryProtocol(cfg, base.String(), func() { observed.IncAuditAppendFailure() })
+	registryProtocol, err := newRegistryProtocol(
+		cfg, base.String(), deps.console.ring, func() { observed.IncAuditAppendFailure() },
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -2045,6 +2062,7 @@ func checkSettings(cfg *settings) (baseurl.Resolver, error) {
 		checkIssuerBaseURL(cfg.issuerBaseURL),
 		checkRetention(cfg.softDeleteRetention),
 		checkJobRetention(cfg.jobRetention),
+		checkInstanceName(cfg.instanceName),
 	)
 }
 
@@ -2075,11 +2093,19 @@ func checkStoreOptions(cfg *settings) error {
 	}
 }
 
-// checkOptionalStores refuses a namespace store that keeps no audit entries,
-// and declarations of settings that are not valid.
+// checkOptionalStores refuses a namespace store that keeps no audit entries
+// or has no check of the binary minimum, and declarations of settings that
+// are not valid.
 func checkOptionalStores(cfg *settings) error {
 	if err := checkAuditStores(cfg); err != nil {
 		return err
+	}
+
+	// The readiness probe and the start check of a restore read the check of
+	// the binary minimum. A store without it does not start, so no check is
+	// skipped.
+	if _, ok := cfg.namespaceStore.(minimumChecker); !ok {
+		return errNoMinimumCheck
 	}
 
 	return checkSettingDeclarations(cfg)
@@ -2235,6 +2261,7 @@ func newUpdateService(
 	}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace: supersededGraceOf(newSettingService(cfg, cfg.namespaceStore)),
 		CheckpointSweep: stack.SweepAccess{
 			Principal: sweepPrincipal, Authorizer: cfg.authorizer, Audit: sweepAudit,
 		},
@@ -3146,6 +3173,7 @@ func newAuditHandler(svc services, cfg *settings, onFailure func()) (http.Handle
 	}
 
 	handler, err := auditapi.NewHandler(auditapi.Config{
+		AddressGate:   routeAddressGate(cfg),
 		Namespaces:    svc.namespaces,
 		Entries:       entries,
 		EntryReader:   reader,
@@ -3194,6 +3222,7 @@ func newContextHandler(svc services, cfg *settings, onFailure func()) (http.Hand
 	}
 
 	handler, err := contextapi.NewHandler(contextapi.Config{
+		AddressGate:   routeAddressGate(cfg),
 		Namespaces:    svc.namespaces,
 		Units:         cfg.inventoryReader,
 		Deleted:       deleted,
@@ -3333,6 +3362,7 @@ func newInventoryHandler(svc services, cfg *settings, onFailure func()) (http.Ha
 	}
 
 	handler, err := inventoryapi.NewHandler(inventoryapi.Config{
+		AddressGate:   routeAddressGate(cfg),
 		Views:         views,
 		OutputSharing: outputSharing,
 		Outputs:       outputs,

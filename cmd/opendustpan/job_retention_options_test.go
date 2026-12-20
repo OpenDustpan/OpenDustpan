@@ -69,7 +69,7 @@ func TestServerOptionsCarryTheJobRetention(t *testing.T) {
 
 			var f serveFlags
 
-			if err := newTestFlagSet(&f).Parse(tc.args); err != nil {
+			if err := newTestFlagSet(t, &f).Parse(tc.args); err != nil {
 				t.Fatalf("parse %v: %v", tc.args, err)
 			}
 
