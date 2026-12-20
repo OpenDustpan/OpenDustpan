@@ -426,8 +426,17 @@ func TestSaveKeptNameOfANewProfileNeedsOpen(t *testing.T) {
 	oldB := mustID(t, fx, "b")
 
 	fx.m.mu.Lock()
-	fx.m.profiles[oldB].deleted = true
+	stored, ok := fx.m.profiles[oldB]
+
+	if ok {
+		stored.deleted = true
+	}
+
 	fx.m.mu.Unlock()
+
+	if !ok {
+		t.Fatalf("profile b %s is not in the memory store", oldB)
+	}
 
 	createOpenProfile(t, fx, "b", "schemaVersion: 1\nvalues:\n  x: 1\n")
 	fx.grants["writer"] = []identity.Action{read, write}
