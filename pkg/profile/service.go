@@ -41,7 +41,7 @@ type Config struct {
 	// fails without it.
 	Evaluator Evaluator
 	// Notifier receives the notifications of the changes of tags, labels
-	// and retractions. Nil means that the service sends none, and logs each
+	// deletions, restores and retractions. Nil means that the service sends none, and logs each
 	// one that it does not send.
 	Notifier notify.Outbox
 	Now      func() time.Time

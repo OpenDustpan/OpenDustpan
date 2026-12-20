@@ -226,6 +226,13 @@ owner decides.
    operation](../research/rfc-145-multi-workspace-token-and-approval.md)
    gives the facts, the options and a recommendation for questions 2 and 3.
    It decides nothing.
+
+   On 2026-12-20 the owner accepted the member set of option 2B and option
+   3B of that note. The owner did not accept that each member has the same
+   pool, identity and credential references. The note [a run-all operation
+   whose members have different
+   credentials](../research/rfc-145-credential-groups.md) gives the options
+   and a recommendation for that point. It decides nothing.
 4. **The end of a preview exemption.** Whether an exemption of ADR 418
    decision 4 has an expiry. Decides: the owner.
 

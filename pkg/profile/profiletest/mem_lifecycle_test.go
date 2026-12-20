@@ -193,7 +193,9 @@ func (m *mem) ListDeleted(_ context.Context, q profile.DeletedFilter) (profile.D
 	}, nil
 }
 
-func (m *mem) Expired(_ context.Context, now time.Time, limit int) ([]profile.Deleted, error) {
+func (m *mem) Expired(
+	_ context.Context, now time.Time, after *profile.ExpiredCursor, limit int,
+) ([]profile.Deleted, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -221,7 +223,25 @@ func (m *mem) Expired(_ context.Context, now time.Time, limit int) ([]profile.De
 		return strings.Compare(string(a.ID), string(b.ID))
 	})
 
+	if after != nil {
+		all = slices.DeleteFunc(all, func(d profile.Deleted) bool { return !expiredAfter(&d, after) })
+	}
+
 	return all[:min(limit, len(all))], nil
+}
+
+// expiredAfter reports whether d comes after the position of c in the order
+// of Expired.
+func expiredAfter(d *profile.Deleted, c *profile.ExpiredCursor) bool {
+	if c := d.PurgeAfter.Compare(c.PurgeAfter); c != 0 {
+		return c > 0
+	}
+
+	if c := strings.Compare(d.Namespace.String(), c.Namespace.String()); c != 0 {
+		return c > 0
+	}
+
+	return d.ID > c.ID
 }
 
 func (m *mem) Purge(

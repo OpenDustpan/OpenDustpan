@@ -71,7 +71,7 @@ No console screen and no CLI command change in this change.
 - `pkg/profile` service: `Delete` refuses a profile in use and a protected
   profile with an audit entry; `Restore`, `ListDeleted`, `SetSettings`;
   `Config.Retention` from `--soft-delete-retention`.
-- The purge schedule `profile.purge-sweep`, as the housekeeping principal of
+- The purge schedule `profile.retention-expiry`, as the housekeeping principal of
   the purpose `profile-purge`, with the new action `profile:purge` in the
   namespace role `housekeeping-profile-purge`.
 - The routes, the error codes, the notification types, the docs page and an

@@ -235,7 +235,8 @@ jobs:
             cat "$RUNNER_TEMP/sdk-added.txt"
             test ! -s "$RUNNER_TEMP/sdk-added.txt"
           fi
-      - name: No release path uses the journal recording build
+      - name: Guard the release while the separate recording build exists
+        if: ${{ hashFiles('internal/api/pulumi/journal_recording.go') != '' }}
         run: make journal-guard
       - name: Known vulnerabilities
         run: make vuln
@@ -320,11 +321,8 @@ jobs:
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() }}
 
-  # The journal recording build needs a second lint run, because some files
-  # are left out of that build and one run cannot hold both. The make target
-  # holds the build tag, so this file never names it and the release guard
-  # (make journal-guard) stays clean. The install-only step puts
-  # golangci-lint on the PATH and skips the lint cache of the action.
+  # Keep the required check names until the release build includes the
+  # journal and the branch rules can retire both checks together.
   golangci-lint-journal:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
@@ -344,8 +342,13 @@ jobs:
           version: v2.15.0
           install-only: true
           skip-cache: true
-      - name: Lint the journal recording build
-        run: make lint-journal-build LINT_FLAGS=--timeout=15m
+      - name: Lint the packages that negotiate, store and replay the journal
+        run: |
+          if [ -f internal/api/pulumi/journal_recording.go ]; then
+            make lint-journal-build LINT_FLAGS=--timeout=15m
+          else
+            golangci-lint run --timeout=15m ./internal/api/pulumi/... ./internal/pulumijournal/... ./pkg/dustpan/... ./pkg/stack/...
+          fi
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() }}
 
@@ -580,8 +583,7 @@ jobs:
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() }}
 
-  # The tests of the journal recording build. This build has its own tag, so
-  # the go job does not run these tests. The make target holds the tag.
+  # Run the same required job across the switch to one build.
   journal-test:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.journal == 'true') }}
@@ -596,8 +598,13 @@ jobs:
           go-version-file: go.mod
           cache: false
       - uses: ./.github/actions/go-cache-restore
-      - name: Journal route tests of the recording build
-        run: make journal-test
+      - name: Journal route, replay and checkpoint tests
+        run: |
+          if [ -f internal/api/pulumi/journal_recording.go ]; then
+            make journal-test
+          else
+            go test -race -count=1 -timeout 45m ./internal/api/pulumi/ ./internal/pulumijournal/ ./pkg/dustpan/ ./pkg/stack/
+          fi
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() }}
 
