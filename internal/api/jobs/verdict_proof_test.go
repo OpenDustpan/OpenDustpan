@@ -201,11 +201,11 @@ func editProof(name string, claims *session.Claims, m *session.Match) {
 	case "other session":
 		claims.SignInID = "ses-2"
 	case "short window":
-		m.Policy.TokenFreshness = time.Minute
+		m.Policy.FreshAuth = time.Minute
 	case "zero window":
-		m.Policy.TokenFreshness = 0
+		m.Policy.FreshAuth = 0
 	case "bad window":
-		m.Policy.TokenFreshness = time.Second
+		m.Policy.FreshAuth = time.Second
 	case "agent":
 		m.Owner.Kind = principal.KindAgent
 	case "unknown":

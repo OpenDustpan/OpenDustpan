@@ -749,7 +749,7 @@ func checkExpiryRefused(t *testing.T, baseContent, up string) {
 		t.Fatalf("expiry registry: %v", err)
 	}
 	fence := namespace.Fence{Namespace: ef.ws.Ref.Namespace, FailoverVersion: 1}
-	if _, err = reg.ReleaseByJob(ectx, fence, "job-a", *ef.now); err != nil {
+	if _, err = reg.ReleaseByJob(ectx, fence, "job-a", workspace.ClaimEndedByJob, *ef.now); err != nil {
 		t.Fatalf("expiry end claim: %v", err)
 	}
 	_, err = ef.svc.MergeStateUpload(ectx, pending.Version.ID, pending.Upload, strings.NewReader(up))
@@ -1839,7 +1839,7 @@ func endClaimOfJob(ctx context.Context, t *testing.T, f fixture, job string) {
 		t.Fatalf("registry: %v", err)
 	}
 	fence := namespace.Fence{Namespace: f.ws.Ref.Namespace, FailoverVersion: 1}
-	if _, err = reg.ReleaseByJob(ctx, fence, job, *f.now); err != nil {
+	if _, err = reg.ReleaseByJob(ctx, fence, job, workspace.ClaimEndedByJob, *f.now); err != nil {
 		t.Fatalf("end claim: %v", err)
 	}
 }

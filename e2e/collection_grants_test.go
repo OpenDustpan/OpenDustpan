@@ -802,7 +802,7 @@ func checkScopeReview(
 
 	principalCall(ctx, t, env, principalStep{
 		http.MethodGet,
-		"/api/server/namespaces/" + scopeNamespace + "/collections/team-a/access-review?limit=100",
+		"/api/dustpan/v1/namespaces/" + scopeNamespace + "/collections/team-a/access-review?limit=100",
 		"",
 		http.StatusOK,
 	}, &doc)

@@ -3,6 +3,8 @@ package stack_test
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -112,22 +114,71 @@ func TestUpdateTagsStampsTheEntry(t *testing.T) {
 	}
 }
 
-// TestUpdateTagsRefusesHostileTags proves that UpdateTags and CreatePlaced
-// return ErrInvalidTags, and call no store, for too many tags and for a tag
-// name or value that is not allowed.
-func TestUpdateTagsRefusesHostileTags(t *testing.T) {
+// TestUpdateTagsAcceptsManyTags proves that UpdateTags sets no limit on the
+// number of tags: the Pulumi CLI sets none, so 100 tags reach the store.
+func TestUpdateTagsAcceptsManyTags(t *testing.T) {
 	t.Parallel()
 
-	tooMany := make(map[string]string, 65)
-	for i := range 65 {
-		tooMany[strings.Repeat("k", 1)+string(rune('a'+i%26))+strings.Repeat("0", i/26)] = "v"
+	svc, rec, ref := tagService(t, time.Unix(100, 0))
+
+	tags := make(map[string]string, 100)
+	for i := range 100 {
+		tags["team-"+strconv.Itoa(i)] = "v"
 	}
+
+	if _, err := svc.UpdateTags(t.Context(), ref, tags, zeroEntry()); err != nil {
+		t.Fatalf("UpdateTags with 100 tags: %v", err)
+	}
+
+	if rec.count() != 1 || len(rec.updates[0].Tags) != 100 {
+		t.Fatalf("store updates = %d, want 1 with 100 tags", rec.count())
+	}
+}
+
+// TestTagChangeBatchesFitOneEntry proves that each batch of changes fits into
+// one audit entry, that the batches keep every change in order, and that no
+// change gives no batch.
+func TestTagChangeBatchesFitOneEntry(t *testing.T) {
+	t.Parallel()
+
+	for _, n := range []int{0, 1, audit.MaxChanges, audit.MaxChanges + 1, 3*audit.MaxChanges + 7} {
+		next := make(map[string]string, n)
+		for i := range n {
+			next["k"+strconv.Itoa(i)] = "v"
+		}
+
+		changes := stack.TagChanges(nil, next)
+		batches := stack.TagChangeBatches(changes)
+
+		if want := (n + audit.MaxChanges - 1) / audit.MaxChanges; len(batches) != want {
+			t.Fatalf("%d changes: %d batches, want %d", n, len(batches), want)
+		}
+
+		var joined []audit.Change
+		for _, b := range batches {
+			if len(b) == 0 || len(b) > audit.MaxChanges {
+				t.Fatalf("%d changes: a batch holds %d changes, want 1 to %d", n, len(b), audit.MaxChanges)
+			}
+
+			joined = append(joined, b...)
+		}
+
+		if !slices.EqualFunc(joined, changes, func(a, b audit.Change) bool { return a.Key == b.Key }) {
+			t.Fatalf("%d changes: the batches do not keep each change in order", n)
+		}
+	}
+}
+
+// TestUpdateTagsRefusesHostileTags proves that UpdateTags and CreatePlaced
+// return ErrInvalidTags, and call no store, for a tag name or value that is
+// not allowed.
+func TestUpdateTagsRefusesHostileTags(t *testing.T) {
+	t.Parallel()
 
 	cases := []struct {
 		name string
 		tags map[string]string
 	}{
-		{"65 tags", tooMany},
 		{"CR LF in the name", map[string]string{"evil\r\nInjected: yes": "v"}},
 		{"zero-width space", map[string]string{"a" + string(rune(0x200b)) + "b": "v"}},
 		{"invalid UTF-8", map[string]string{"bad\xffutf": "v"}},

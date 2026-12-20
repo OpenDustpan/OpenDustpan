@@ -19,6 +19,10 @@ import (
 // opendustpan dev. Only a handler that got a DevCode serves it.
 const devCodePath = "/api/dustpan/v1/sign-in/dev-code"
 
+// devCodeAuditActor is the fixed subject of the audit entry of a dev sign-in
+// that the check against login CSRF refused.
+const devCodeAuditActor = "sign-in:dev"
+
 // Names of the person that the one-time code signs in. The provider name is
 // part of the subject, as for each other person that a sign-in makes.
 const (
@@ -75,36 +79,8 @@ func (h *Handler) devCodeSignIn(w http.ResponseWriter, r *http.Request, _ identi
 
 	noStore(w)
 
-	// Defense in depth: devSignInRoutes mounts this route only for the kind
-	// dev, and the option of the server refuses a dev sign-in on another
-	// kind. This check stays so that a handler built by another path, or a
-	// change to the route table, never signs in on a production installation.
-	if h.kind != installation.KindDev {
-		h.writeError(ctx, w, errDevKind)
-
-		return
-	}
-
-	if h.signIn == nil || h.signIn.devCode == nil {
-		h.writeError(ctx, w, errDevCode)
-
-		return
-	}
-
-	if err := h.admitSignIn(ctx); err != nil {
+	if err := h.admitDevCode(r); err != nil {
 		h.writeError(ctx, w, err)
-
-		return
-	}
-
-	if h.access == nil {
-		h.writeError(ctx, w, errDevAccess)
-
-		return
-	}
-
-	if !h.signIn.devAdmin.Admin || h.signIn.devAdmin.Subject == "" {
-		h.writeError(ctx, w, errDevAdmin)
 
 		return
 	}
@@ -147,6 +123,51 @@ func (h *Handler) devCodeSignIn(w http.ResponseWriter, r *http.Request, _ identi
 	http.SetCookie(w, sessionCookie(secret.Reveal(), h.sessionLength(ctx, sess)))
 	h.setAccessCookie(ctx, w, &sess, sessionauth.SignInNoStep)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// admitDevCode runs the checks of a dev sign-in that come before the code is
+// read: the kind, the code, the origin of the request, the budget, the access
+// service and the administrator. It returns the error to answer.
+func (h *Handler) admitDevCode(r *http.Request) error {
+	ctx := r.Context()
+
+	// Defense in depth: devSignInRoutes mounts this route only for the kind
+	// dev, and the option of the server refuses a dev sign-in on another
+	// kind. This check stays so that a handler built by another path, or a
+	// change to the route table, never signs in on a production installation.
+	if h.kind != installation.KindDev {
+		return errDevKind
+	}
+
+	if h.signIn == nil || h.signIn.devCode == nil {
+		return errDevCode
+	}
+
+	// Login CSRF: refuse a request of another site before the budget and
+	// before the code is read. It spends nothing and does not spend the code.
+	//
+	// Defense in depth: the route is mounted only on the kind dev, and the
+	// code is a secret of the token file. This check stays so that a page of
+	// another site never signs a browser in, even with a code that leaked.
+	if !h.signIn.checker.SignInFromBody(r) {
+		h.recordOtherSiteSignIn(ctx, r, devCodeAuditActor)
+
+		return errDevCode
+	}
+
+	if err := h.admitSignIn(ctx); err != nil {
+		return err
+	}
+
+	if h.access == nil {
+		return errDevAccess
+	}
+
+	if !h.signIn.devAdmin.Admin || h.signIn.devAdmin.Subject == "" {
+		return errDevAdmin
+	}
+
+	return nil
 }
 
 // grantDevAdministrator gives the site-administrator role on the

@@ -169,6 +169,20 @@ A rotation is `PATCH` with `If-Match` and the body
 delete of the active version answers 409. Each save, rotation and delete of a
 version writes the audit entry `trust-bundle:save`, `trust-bundle:rotate` or
 `trust-bundle:delete`, with the object `trust-bundle:<id>`.
+The `changes` of the entry name the versions, so the history of the bundle
+can be built again from the audit log:
+
+- `version`: the new version number in `new` for a save or a rotation, and the
+  deleted version number in `old` for a delete.
+- `active`: the active version before (`old`) and after (`new`) the write. The
+  first save has no `old`. A save that keeps the active version has no such
+  change.
+- `retired`: the versions that a save or a rotation deleted to keep at most 5
+  versions, oldest first and separated by commas, in `old`. The active version
+  is never retired.
+
+A save and a rotation also hold `bytes`, the length of the PEM text, and a
+rotation holds `overlap`.
 
 | Status | `errorCode` | Cause |
 | --- | --- | --- |
@@ -278,7 +292,7 @@ Errors have the body `{"message": "...", "code": 400, "errorCode": "..."}`.
 | 403 | `trust-rule.principal-refused` | The principal is a principal of another namespace. The write names an object outside the namespace of the path. The refusal writes an audit entry. |
 | 401 | | The request has no valid credential. |
 | 403 | `access.denied` | The caller lacks the action of the route, or `principal:manage-tokens` on the principal. To see the rules of the namespace, send `GET .../trust-rules`. |
-| 403 | `token.outside-reach` | The reach of the caller does not cover the reach of the principal, as for a service token. This includes each protected group of the principal. For a group, the server counts only the actions that the caller holds without a path through the principal. This applies also to a holder of `principal:manage-tokens` on the principal. The message names the group and the missing actions. To see the grants, send `GET /api/server/principals/{id}/access-review`. |
+| 403 | `token.outside-reach` | The reach of the caller does not cover the reach of the principal, as for a service token. This includes each protected group of the principal. For a group, the server counts only the actions that the caller holds without a path through the principal. This applies also to a holder of `principal:manage-tokens` on the principal. The message names the group and the missing actions. To see the grants, send `GET /api/dustpan/v1/principals/{id}/access-review`. |
 | 403 | `trust-rule.sign-in-required` | The caller used an access token only to change a rule or a bundle. Sign in to the console. |
 | 403 | `mfa.fresh-step-required` | The caller signed in too long ago, or has no console session (for example the bootstrap admin token), to change a rule or a bundle. Sign in to the console again. To see the sign-in window, send `GET /api/dustpan/v1/me/preferences`. |
 | 404 | `namespace.not-found` | The namespace does not exist, or the caller cannot read it. The answer is the same for both. |
