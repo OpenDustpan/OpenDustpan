@@ -19830,6 +19830,14 @@
             "object": "unit"
           },
           {
+            "action": "unit:run-apply",
+            "object": "unit"
+          },
+          {
+            "action": "unit:run-destroy",
+            "object": "unit"
+          },
+          {
             "action": "namespace:break-freeze",
             "object": "namespace"
           }
