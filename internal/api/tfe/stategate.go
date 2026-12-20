@@ -40,6 +40,17 @@ func newStateCheck(action identity.Action, op gate.OperationKind) stateCheck {
 func (h *Handler) guardStateWrite(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, check stateCheck,
 ) bool {
+	_, ok := h.admitStateWrite(w, r, p, obj, check)
+
+	return ok
+}
+
+// admitStateWrite is guardStateWrite that also returns the ID of the decision
+// record of an allowed write, or an empty ID when no gate wrote a record. A
+// write that keeps the record in its own audit entry uses it.
+func (h *Handler) admitStateWrite(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, check stateCheck,
+) (gate.RecordID, bool) {
 	ctx := r.Context()
 
 	out := h.admit.Admit(ctx, stategate.Write{
@@ -53,11 +64,11 @@ func (h *Handler) guardStateWrite(
 
 	switch {
 	case out.Allowed:
-		return true
+		return out.Record, true
 	case out.Unavailable != nil:
 		h.writeError(ctx, w, out.Unavailable)
 
-		return false
+		return "", false
 	}
 
 	var answer errcode.Answer
@@ -67,12 +78,12 @@ func (h *Handler) guardStateWrite(
 		faultlog.LogInternal(ctx, h.logger, "error code failed", faultlog.CauseUnclassified, out.Code)
 		h.writeInternal(ctx, w)
 
-		return false
+		return "", false
 	}
 
 	h.writeAnswer(ctx, w, errorClass{
 		status: http.StatusForbidden, title: titleForbidden, detail: out.Detail, code: answer.Code(), args: nil,
 	}, answer, "")
 
-	return false
+	return "", false
 }

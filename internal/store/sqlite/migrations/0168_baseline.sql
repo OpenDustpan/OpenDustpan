@@ -922,6 +922,17 @@ CREATE TABLE profile_open_sessions (
     CHECK (expires_at_ms > created_at_ms)
 ) STRICT;
 
+CREATE TABLE profile_references (
+    namespace_id TEXT    NOT NULL,
+    profile_id   TEXT    NOT NULL,
+    number       INTEGER NOT NULL,
+    target_id    TEXT    NOT NULL,
+    PRIMARY KEY (namespace_id, profile_id, number, target_id),
+    FOREIGN KEY (namespace_id, profile_id, number) REFERENCES profile_revisions (namespace_id, profile_id, number),
+    FOREIGN KEY (namespace_id, target_id) REFERENCES profiles (namespace_id, id),
+    CHECK (target_id <> profile_id)
+) STRICT;
+
 CREATE TABLE profile_revisions (
     namespace_id  TEXT    NOT NULL,
     profile_id    TEXT    NOT NULL,
@@ -2186,6 +2197,8 @@ CREATE INDEX import_ledger_order ON import_ledger (namespace_id, import_id, impo
 CREATE INDEX inventory_labels_namespace ON inventory_labels (namespace, unit_id);
 
 CREATE INDEX profile_open_sessions_expiry ON profile_open_sessions (expires_at_ms);
+
+CREATE INDEX profile_references_target ON profile_references (namespace_id, target_id);
 
 CREATE UNIQUE INDEX profiles_live_name ON profiles (namespace_id, name) WHERE deleted_at_ms = 0;
 

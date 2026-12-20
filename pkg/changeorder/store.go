@@ -24,7 +24,10 @@ const (
 // Store is the persistence port of change orders. Each write takes the
 // fence of the namespace and checks it in its transaction, and appends its
 // audit entries in the same transaction. A change order is never in the
-// server scope, so a zero fence is refused. An error changes nothing.
+// server scope, so a zero fence is refused. An error changes nothing. When
+// ctx carries an idempotency.Completion, a create and a close store the
+// answer of the request with Completion.Finish as the last step of their
+// transaction, with the change order that they return as the result.
 type Store interface {
 	// CreateChangeOrder stores o in planning with revision 1. ErrInvalid for a bad
 	// field, a zero fence, a fence of another namespace, an audit entry of

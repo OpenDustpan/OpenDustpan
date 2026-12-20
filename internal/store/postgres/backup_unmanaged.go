@@ -35,7 +35,7 @@ func pgCopyUnmanagedTables() []pgCopyTable {
 				pgColNamespaceID,
 				pgColSeq,
 				pgColTarget,
-				"target_id",
+				pgColTargetID,
 				pgColKind,
 				pgColStatus,
 				"started_by",

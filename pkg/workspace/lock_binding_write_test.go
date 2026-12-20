@@ -197,7 +197,7 @@ func TestRestoreUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 			mustUnlock(t, f)
 			lockFor(t, f, tc)
 
-			_, err := f.svc.Restore(callerContext(t, tc), f.ws.ID, first.ID, "alice")
+			_, err := f.svc.Restore(callerContext(t, tc), f.ws.ID, first.ID, "alice", restoreTemplate(f.ws))
 			checkBindingErr(t, tc, err)
 		})
 	}
@@ -220,7 +220,7 @@ func TestRestoreOfAFreeWorkspaceReleasesItsOwnLock(t *testing.T) {
 	mustUnlock(t, f)
 
 	ctx := workspace.WithLockToken(t.Context(), "tok-a")
-	if _, err := f.svc.Restore(ctx, f.ws.ID, first.ID, "alice"); err != nil {
+	if _, err := f.svc.Restore(ctx, f.ws.ID, first.ID, "alice", restoreTemplate(f.ws)); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
 

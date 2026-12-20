@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -187,9 +188,11 @@ func (s *ConfigService) AccessLimit(ctx context.Context, scope Scope, id ID) (Ac
 // PutAccessLimit checks l with the engine, stores it at l.Scope and returns
 // it with its new version. The version rules and the entry follow PutGate.
 // It returns ErrInvalid for a limit that is not valid or that the engine
-// refuses, which includes a policy with the effect permit.
+// refuses, which includes a policy with the effect permit. It returns an
+// error that wraps ErrLimitGroupReach when the text names a group and caller
+// may not manage groups, and ErrUnavailable when that cannot be decided.
 func (s *ConfigService) PutAccessLimit(
-	ctx context.Context, l AccessLimit, prev int64, e audit.Entry,
+	ctx context.Context, l AccessLimit, prev int64, caller identity.Principal, e audit.Entry,
 ) (AccessLimit, error) {
 	if err := requireScope(l.Scope, useWrite); err != nil {
 		return AccessLimit{}, err
@@ -200,6 +203,10 @@ func (s *ConfigService) PutAccessLimit(
 	}
 
 	if err := s.checkPolicy(ctx, Schema{Version: accessSchema(), PathSets: nil}, accessLimitPolicy(l)); err != nil {
+		return AccessLimit{}, err
+	}
+
+	if err := s.checkLimitGroupReach(ctx, caller, l.Policy); err != nil {
 		return AccessLimit{}, err
 	}
 
@@ -220,6 +227,22 @@ func (s *ConfigService) PutAccessLimit(
 	l.Version = version
 
 	return l, nil
+}
+
+// checkLimitGroupReach checks that caller may name the groups of the text
+// of an access limit. Every save path of an access limit goes through
+// PutAccessLimit, so each one runs this check. With no port, it refuses:
+// fail closed.
+func (s *ConfigService) checkLimitGroupReach(ctx context.Context, caller identity.Principal, text string) error {
+	if s.reach == nil {
+		return fmt.Errorf("%w: no check of the groups of an access limit is configured", ErrUnavailable)
+	}
+
+	if err := s.reach(ctx, caller, text); err != nil {
+		return fmt.Errorf("check the groups of the access limit: %w", err)
+	}
+
+	return nil
 }
 
 // DeleteAccessLimit removes ref.ID of ref.Scope when its version is

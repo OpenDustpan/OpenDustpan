@@ -2342,6 +2342,18 @@ WHERE group_id = $2 AND principal_id = $3 AND removed_at_ms IS NULL;
 UPDATE group_members SET removed_at_ms = NULL
 WHERE group_id = $1 AND principal_id = $2 AND removed_at_ms = $3;
 
+-- name: SuspendGroupMember :execrows
+-- Suspends the active membership of the principal in the group: the member
+-- loses the rights of the group at once, and the record stays.
+UPDATE group_members SET state = 'suspended', suspended_at_ms = $1
+WHERE group_id = $2 AND principal_id = $3 AND removed_at_ms IS NULL AND state = 'active';
+
+-- name: UnsuspendGroupMember :execrows
+-- Undoes SuspendGroupMember in the same transaction, for a suspension that the
+-- last-site-administrator rule refuses.
+UPDATE group_members SET state = 'active', suspended_at_ms = 0
+WHERE group_id = $1 AND principal_id = $2 AND removed_at_ms IS NULL AND state = 'suspended' AND suspended_at_ms = $3;
+
 -- name: ListGroupMembers :many
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, (CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END)::text AS namespace,
   p.break_glass,
@@ -5247,6 +5259,11 @@ INSERT INTO profiles (
     sqlc.arg(created_at_ms), sqlc.arg(updated_at_ms), 0
 );
 
+-- name: InsertProfileReference :exec
+-- One read of a revision: the profile target_id that it imports or reads.
+INSERT INTO profile_references (namespace_id, profile_id, number, target_id)
+VALUES (sqlc.arg(namespace_id), sqlc.arg(profile_id), sqlc.arg(number), sqlc.arg(target_id));
+
 -- name: InsertProfileRevision :exec
 INSERT INTO profile_revisions (
     namespace_id, profile_id, number, document, document_sha256, author, created_at_ms, reason
@@ -5284,6 +5301,21 @@ WHERE namespace_id = sqlc.arg(namespace_id)
        OR substr(name, 1, length(CAST(sqlc.arg(folder) AS TEXT)) + 1) = CAST(sqlc.arg(folder) AS TEXT) || '/')
 ORDER BY name
 LIMIT sqlc.arg(page_limit);
+
+-- name: ListProfileReferences :many
+-- The reads of one revision, in ID order.
+SELECT target_id
+FROM profile_references
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id) AND number = sqlc.arg(number)
+ORDER BY target_id;
+
+-- name: ListProfileReferrers :many
+-- The live profiles whose newest revision reads target_id, ordered by name.
+SELECT p.id, p.name, p.latest
+FROM profile_references r
+JOIN profiles p ON p.namespace_id = r.namespace_id AND p.id = r.profile_id AND p.latest = r.number
+WHERE r.namespace_id = sqlc.arg(namespace_id) AND r.target_id = sqlc.arg(target_id) AND p.deleted_at_ms = 0
+ORDER BY p.name;
 
 -- name: GetProfileRevision :one
 SELECT namespace_id, profile_id, number, document, document_sha256, author, created_at_ms, reason
