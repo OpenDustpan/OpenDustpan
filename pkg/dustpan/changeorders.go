@@ -82,7 +82,7 @@ func newChangeOrderHandler(svc services, cfg *settings, onFailure func()) (chang
 		Namespaces: svc.namespaces, Units: cfg.inventoryReader, Orders: cfg.changeOrderStore,
 		Service: svc.changeOrders, Idempotency: idem, Authenticator: cfg.authenticator, Authorizer: cfg.authorizer,
 		Audit: entries, OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter, Sessions: cfg.sessionCookies,
-		Logger: cfg.logger,
+		Logger: cfg.logger, AddressGate: routeAddressGate(cfg),
 	})
 	if err != nil {
 		return none, fmt.Errorf("change order api: %w", err)

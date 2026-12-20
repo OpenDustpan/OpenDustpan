@@ -75,6 +75,10 @@ type Config struct {
 	DenialLimiter *denylimit.Limiter
 	Sessions      *sessionauth.Checker
 	Logger        *slog.Logger
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate route.AddressChecker
 }
 
 // Handler serves the change order API under /api/dustpan/v1/.
@@ -87,13 +91,14 @@ type Handler struct {
 	authn      identity.Authenticator
 	sessions   *sessionauth.Checker
 	guard      *refusal.Recorder
+	addresses  route.AddressChecker
 	logger     *slog.Logger
 	mux        *route.Mux
 	routes     []Route
 }
 
 // NewHandler returns a Handler. Every Config field except Idempotency,
-// OnAuditFailure, DenialLimiter and Sessions is required.
+// OnAuditFailure, DenialLimiter, Sessions and AddressGate is required.
 func NewHandler(cfg Config) (*Handler, error) {
 	switch {
 	case cfg.Audit == nil:
@@ -122,7 +127,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 	h := &Handler{
 		namespaces: cfg.Namespaces, units: cfg.Units, orders: cfg.Orders, service: cfg.Service,
 		idem: cfg.Idempotency, authn: cfg.Authenticator, sessions: cfg.Sessions,
-		guard: recorder.WithLimiter(cfg.DenialLimiter), logger: cfg.Logger, mux: route.NewMux(), routes: nil,
+		guard: recorder.WithLimiter(cfg.DenialLimiter), addresses: cfg.AddressGate, logger: cfg.Logger,
+		mux: route.NewMux(), routes: nil,
 	}
 
 	h.routes = h.buildRoutes()

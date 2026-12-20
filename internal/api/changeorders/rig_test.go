@@ -446,6 +446,46 @@ type rig struct {
 func newRig(t *testing.T) *rig {
 	t.Helper()
 
+	return newRigWithGate(t, nil)
+}
+
+// addressChecker is the address gate of the handler, as route.AddressChecker.
+type addressChecker interface {
+	CheckAddress(ctx context.Context, name namespace.Name) error
+}
+
+// switchGate is a policy-free address gate. It allows every address until
+// refuse is set, and then refuses every address.
+type switchGate struct {
+	mu     sync.Mutex
+	refuse bool
+	asked  int
+}
+
+func (g *switchGate) CheckAddress(context.Context, namespace.Name) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.asked++
+	if g.refuse {
+		return errors.Join(identity.ErrDenied, ipallow.ErrAddressNotAllowed)
+	}
+
+	return nil
+}
+
+func (g *switchGate) refuseAll() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.refuse = true
+}
+
+// newRigWithGate is newRig with gate as the address gate of the handler.
+// A nil gate gives the handler no address gate.
+func newRigWithGate(t *testing.T, gate addressChecker) *rig {
+	t.Helper()
+
 	namespaces, err := namespace.NewService(
 		namespace.Config{Store: fakeNamespaces{}, Now: nil, Installation: "test-region"},
 	)
@@ -484,8 +524,15 @@ func newRig(t *testing.T) *rig {
 	handler, err := changeorders.NewHandler(changeorders.Config{
 		Namespaces: namespaces, Units: fakeUnits{}, Orders: store, Service: spy, Idempotency: idem,
 		Authenticator: tokenAuthenticator{}, Authorizer: authz, Audit: auditStore, OnAuditFailure: nil,
-		DenialLimiter: nil, Sessions: nil, Logger: logger,
+		DenialLimiter: nil, Sessions: nil, Logger: logger, AddressGate: nil,
 	})
+	if gate != nil {
+		handler, err = changeorders.NewHandler(changeorders.Config{
+			Namespaces: namespaces, Units: fakeUnits{}, Orders: store, Service: spy, Idempotency: idem,
+			Authenticator: tokenAuthenticator{}, Authorizer: authz, Audit: auditStore, OnAuditFailure: nil,
+			DenialLimiter: nil, Sessions: nil, Logger: logger, AddressGate: gate,
+		})
+	}
 	if err != nil {
 		t.Fatalf("handler: %v", err)
 	}

@@ -157,7 +157,7 @@ type target struct {
 func (h *Handler) enforce(rt Route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		g := route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard}
+		g := route.Guard{Tokens: h.authn, Sessions: h.sessions, Refusals: h.guard, Addresses: h.addresses}
 
 		p, caller, err := g.Authenticate(r)
 		if err != nil {
@@ -482,26 +482,52 @@ func (b createBody) check() error {
 // change order. The answer is the same 403 for a name that exists and for a
 // name that does not exist. Every other result continues. It asks through
 // Decide, which writes no entry, and writes the entry of a refusal itself.
+// Before Decide, the address gate checks the address with no policy, so that
+// a principal without read on the namespace, for example one with a grant on
+// a unit only, gets the same 403.
 //
 // Defense in depth: the read check of the namespace checks the allowlist
 // again on the found namespace. This check stays so that the order of the
 // lookup never decides the answer.
 func (h *Handler) checkAddress(ctx context.Context, r *http.Request, p identity.Principal) error {
-	action := identity.ActionNamespaceRead
-
 	// An invalid name names no namespace and has no allowlist: the lookup
 	// that follows answers 404 for it.
-	if name, parseErr := namespace.ParseName(r.PathValue("namespace")); parseErr == nil {
-		obj := identity.NamespaceObject(name)
+	name, parseErr := namespace.ParseName(r.PathValue("namespace"))
+	if parseErr == nil {
+		return h.checkNamespaceAddress(ctx, r, p, name)
+	}
 
-		err := h.guard.Decide(ctx, p, action, obj)
-		if err != nil && (errors.Is(err, ipallow.ErrAddressNotAllowed) || !errors.Is(err, identity.ErrDenied)) {
+	return nil
+}
+
+// checkNamespaceAddress is the address check of checkAddress for the
+// namespace name.
+func (h *Handler) checkNamespaceAddress(
+	ctx context.Context, r *http.Request, p identity.Principal, name namespace.Name,
+) error {
+	action := identity.ActionNamespaceRead
+	obj := identity.NamespaceObject(name)
+
+	if h.addresses != nil {
+		if err := h.addresses.CheckAddress(ctx, name); err != nil {
 			h.guard.Record(ctx, r, p, refusal.Denial{
 				Action: action, Object: obj, Reason: refusal.ReasonFor(err), ReasonWithin: nil, Window: 0,
 			})
 
-			return fmt.Errorf("authorize %s: %w", action, err)
+			return fmt.Errorf("check address: %w", err)
 		}
+	}
+
+	// Defense in depth: the address gate above asks no policy. This
+	// decision stays so that a handler with no address gate still refuses
+	// an address that the allowlist gate of the authorizer refuses.
+	err := h.guard.Decide(ctx, p, action, obj)
+	if err != nil && (errors.Is(err, ipallow.ErrAddressNotAllowed) || !errors.Is(err, identity.ErrDenied)) {
+		h.guard.Record(ctx, r, p, refusal.Denial{
+			Action: action, Object: obj, Reason: refusal.ReasonFor(err), ReasonWithin: nil, Window: 0,
+		})
+
+		return fmt.Errorf("authorize %s: %w", action, err)
 	}
 
 	return nil

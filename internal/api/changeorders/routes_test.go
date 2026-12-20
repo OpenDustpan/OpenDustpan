@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -646,6 +647,54 @@ func TestCloseAnswer(t *testing.T) {
 
 	wantError(t, send(`{"reason":"","version":2}`), http.StatusBadRequest, errcode.ChangeOrderReasonRequired)
 	wantError(t, send(`{"reason":"again","version":2}`), http.StatusConflict, errcode.ChangeOrderFinished)
+}
+
+// TestAddressGateRefusesWithNoNamespaceRead proves that a caller without read
+// on the namespace, with a grant on the change orders only, gets the same 403
+// from a refused client address for a change order that exists and for one
+// that does not. The address gate asks no policy, so the policy refusal of
+// the namespace read does not let the request reach the lookup.
+func TestAddressGateRefusesWithNoNamespaceRead(t *testing.T) {
+	t.Parallel()
+
+	paths := map[string]string{
+		"known change order":   basePath + "/{id}",
+		"unknown change order": basePath + "/cho-aaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"list":                 basePath,
+	}
+
+	for name, path := range paths {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			gate := &switchGate{mu: sync.Mutex{}, refuse: false, asked: 0}
+			r := newRigWithGate(t, gate)
+			o := r.create(t, "ws-0")
+			r.authz.grant("orders-only",
+				string(identity.ActionChangeOrderRead)+" acme", string(identity.ActionChangeOrderAuthor)+" acme")
+			gate.refuseAll()
+			before := r.service.seen()
+
+			rec := r.serve(t, request{
+				method: http.MethodGet, path: strings.Replace(path, "{id}", o.ID, 1),
+				token: "tok-orders-only", body: "", headers: nil,
+			})
+			d := answerOf(t, rec)
+
+			if rec.Code != http.StatusForbidden || d.ErrorCode != errcode.AccessIPNotAllowed {
+				t.Errorf("answer = %d %q (%s), want 403 %q", rec.Code, d.ErrorCode, d.Message,
+					errcode.AccessIPNotAllowed)
+			}
+
+			if n := len(r.audit.denials()); n != 1 {
+				t.Errorf("%d denial entries, want 1", n)
+			}
+
+			if n := r.service.seen(); n != before {
+				t.Errorf("the service saw %d calls of a refused request, want 0", n-before)
+			}
+		})
+	}
 }
 
 // TestAddressRefusedBeforeLookup sends requests of a caller whose client
