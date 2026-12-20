@@ -158,7 +158,7 @@ func (p *Profiles) Restore(
 
 		row.DeletedAtMs, row.PurgeAfterMs = 0, 0
 		restored = profileOf(at.Namespace, row)
-		written = profile.Written{Profile: restored, Revision: nil, Tag: nil}
+		written = profile.Written{Profile: restored, Revision: nil, Tag: nil, Labels: nil}
 
 		return nil
 	})
@@ -371,8 +371,8 @@ type profilePurge struct {
 }
 
 // purgeProfileRows deletes the rows of the deleted profile t in foreign-key
-// order: the reads that name it, its own reads, its open sessions, its tags,
-// its revisions, its data key and the profile row.
+// order: the reads that name it, its own reads, its open sessions, its
+// labels, its tags, its revisions, its data key and the profile row.
 func purgeProfileRows(ctx context.Context, q *db.Queries, t profilePurge) error {
 	id := string(t.id)
 
@@ -395,6 +395,11 @@ func purgeProfileRows(ctx context.Context, q *db.Queries, t profilePurge) error 
 	})
 	if err != nil {
 		return fmt.Errorf("delete open sessions of profile %s: %w", id, err)
+	}
+
+	err = q.DeleteProfileLabels(ctx, db.DeleteProfileLabelsParams{NamespaceID: t.nsID, ProfileID: id})
+	if err != nil {
+		return fmt.Errorf("delete labels of profile %s: %w", id, err)
 	}
 
 	err = q.DeleteProfileTagsOfProfile(ctx, db.DeleteProfileTagsOfProfileParams{NamespaceID: t.nsID, ProfileID: id})
@@ -461,7 +466,7 @@ func (p *Profiles) SetSettings(
 
 		row.DeletionProtection = set.DeletionProtection
 		updated = profileOf(at.Namespace, row)
-		written = profile.Written{Profile: updated, Revision: nil, Tag: nil}
+		written = profile.Written{Profile: updated, Revision: nil, Tag: nil, Labels: nil}
 
 		return nil
 	})

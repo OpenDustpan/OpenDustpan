@@ -1277,6 +1277,7 @@ const pkg/launcher.MaxHelperRequest untyped int = 1024
 const pkg/launcher.MaxMaskLen untyped int = 65536
 const pkg/launcher.MaxMaskValues untyped int = 256
 const pkg/launcher.MaxSecretsDirBytes int = 55
+const pkg/launcher.MaxSharedRead untyped int = 16777216
 const pkg/launcher.MaxStepIndex untyped int = 9999
 const pkg/launcher.MediumMemory untyped string = "Memory"
 const pkg/launcher.MinMaskLen untyped int = 4
@@ -1303,6 +1304,13 @@ const pkg/launcher.RefusedSecretsVolume pkg/launcher.PodRefusalCode = "secrets-v
 const pkg/launcher.RefusedSharedNamespace pkg/launcher.PodRefusalCode = "shared-namespace"
 const pkg/launcher.RefusedVolume pkg/launcher.PodRefusalCode = "volume"
 const pkg/launcher.RefusedWorkspaceReuse pkg/launcher.PodRefusalCode = "workspace-reuse"
+const pkg/launcher.SharedChanged pkg/launcher.SharedCheck = "changed"
+const pkg/launcher.SharedHardLink pkg/launcher.SharedCheck = "hard-link"
+const pkg/launcher.SharedMissing pkg/launcher.SharedCheck = "missing"
+const pkg/launcher.SharedName pkg/launcher.SharedCheck = "name"
+const pkg/launcher.SharedNotRegular pkg/launcher.SharedCheck = "not-regular"
+const pkg/launcher.SharedSymlink pkg/launcher.SharedCheck = "symlink"
+const pkg/launcher.SharedTooLarge pkg/launcher.SharedCheck = "too-large"
 const pkg/launcher.SocketFixedBytes int = 52
 const pkg/launcher.SocketHelper untyped string = "helper.sock"
 const pkg/launcher.StepChild untyped string = "dustpan-step-child"
@@ -1571,6 +1579,7 @@ const pkg/notify.MembershipMassRemoval pkg/notify.Type = "membership.mass-remova
 const pkg/notify.NoURLRefPrefix untyped string = "itm-nourl-"
 const pkg/notify.OnCallHandoff pkg/notify.Type = "on-call.handoff"
 const pkg/notify.OnCallSyncFailed pkg/notify.Type = "on-call.sync-failed"
+const pkg/notify.ProfileLabelChanged pkg/notify.Type = "profile.label-changed"
 const pkg/notify.ProfileTagChanged pkg/notify.Type = "profile.tag-changed"
 const pkg/notify.ReasonCreatorAccess untyped string = "the creator lost access"
 const pkg/notify.ReasonFenceMismatch untyped string = "the fence names another ID than the scope of the row"
@@ -1850,6 +1859,7 @@ const pkg/profile.MaxDocumentBytes untyped int = 262144
 const pkg/profile.MaxEmergencyReason untyped int = 500
 const pkg/profile.MaxImports untyped int = 32
 const pkg/profile.MaxIssuerURLBytes untyped int = 2048
+const pkg/profile.MaxLabels untyped int = 32
 const pkg/profile.MaxLeaves untyped int = 4096
 const pkg/profile.MaxOpenDepth untyped int = 16
 const pkg/profile.MaxOpenRevisions untyped int = 64
@@ -2116,6 +2126,13 @@ const pkg/runner/protocol.HelperDeniedLimit pkg/runner/protocol.HelperDeniedReas
 const pkg/runner/protocol.HelperDeniedPeer pkg/runner/protocol.HelperDeniedReason = "peer"
 const pkg/runner/protocol.HelperDeniedPeerCred pkg/runner/protocol.HelperDeniedReason = "peercred"
 const pkg/runner/protocol.HelperDeniedRequest pkg/runner/protocol.HelperDeniedReason = "request"
+const pkg/runner/protocol.HelperDeniedSharedChanged pkg/runner/protocol.HelperDeniedReason = "shared-changed"
+const pkg/runner/protocol.HelperDeniedSharedHardLink pkg/runner/protocol.HelperDeniedReason = "shared-hard-link"
+const pkg/runner/protocol.HelperDeniedSharedMissing pkg/runner/protocol.HelperDeniedReason = "shared-missing"
+const pkg/runner/protocol.HelperDeniedSharedName pkg/runner/protocol.HelperDeniedReason = "shared-name"
+const pkg/runner/protocol.HelperDeniedSharedNotRegular pkg/runner/protocol.HelperDeniedReason = "shared-not-regular"
+const pkg/runner/protocol.HelperDeniedSharedSymlink pkg/runner/protocol.HelperDeniedReason = "shared-symlink"
+const pkg/runner/protocol.HelperDeniedSharedTooLarge pkg/runner/protocol.HelperDeniedReason = "shared-too-large"
 const pkg/runner/protocol.MaxBody untyped int = 4194304
 const pkg/runner/protocol.MaxHelperDenialCount untyped int = 2147483647
 const pkg/runner/protocol.MaxLogBytesPerPhase untyped int = 1073741824
@@ -2893,6 +2910,8 @@ func (*pkg/jobtoken.Service).Issue(ctx context.Context, req *pkg/jobtoken.IssueR
 func (*pkg/launcher.OperationPod).Template() (pkg/launcher.PodTemplate, error)
 func (*pkg/launcher.PodRefusalError).Error() string
 func (*pkg/launcher.PodRefusalError).Unwrap() error
+func (*pkg/launcher.SharedRefusalError).Error() string
+func (*pkg/launcher.SharedRefusalError).Unwrap() error
 func (*pkg/launcher.StreamMasker).Add(value []byte) error
 func (*pkg/launcher.StreamMasker).Close() error
 func (*pkg/launcher.StreamMasker).Mask(p []byte) error
@@ -3087,6 +3106,8 @@ func (*pkg/profile.RoutingError).Unwrap() error
 func (*pkg/profile.Service).Create(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, in pkg/profile.NewProfile) (pkg/profile.Profile, pkg/profile.Revision, error)
 func (*pkg/profile.Service).Delete(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, in pkg/profile.Removal) error
 func (*pkg/profile.Service).Get(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (pkg/profile.Profile, error)
+func (*pkg/profile.Service).LabelKeys(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name) ([]pkg/profile.LabelKey, error)
+func (*pkg/profile.Service).Labels(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (pkg/profile.Profile, []pkg/profile.Label, error)
 func (*pkg/profile.Service).List(ctx context.Context, a *pkg/profile.Actor, q pkg/profile.Filter) (pkg/profile.Page, error)
 func (*pkg/profile.Service).ListDeleted(ctx context.Context, a *pkg/profile.Actor, q pkg/profile.DeletedFilter) (pkg/profile.DeletedPage, error)
 func (*pkg/profile.Service).Locate(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, action pkg/identity.Action) (pkg/profile.Profile, error)
@@ -3102,6 +3123,7 @@ func (*pkg/profile.Service).SetSettings(ctx context.Context, a *pkg/profile.Acto
 func (*pkg/profile.Service).SetTag(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, name pkg/profile.TagName, revision int) (pkg/profile.Profile, pkg/profile.Tag, error)
 func (*pkg/profile.Service).Tag(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, name pkg/profile.TagName) (pkg/profile.Profile, pkg/profile.Tag, error)
 func (*pkg/profile.Service).Tags(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (pkg/profile.Profile, []pkg/profile.Tag, error)
+func (*pkg/profile.Service).UpdateLabels(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, patch map[string]*string) (pkg/profile.Profile, []pkg/profile.Label, error)
 func (*pkg/profile/provider.BlockError).Error() string
 func (*pkg/profile/provider.BlockError).Unwrap() error
 func (*pkg/profile/provider.Registry).Retire(ctx context.Context, name string, req pkg/profile/provider.RetireRequest) error
@@ -3972,6 +3994,7 @@ func (pkg/profile.Key).PublicKey() (*crypto/rsa.PublicKey, error)
 func (pkg/profile.KeyState).HoldsPrivate() bool
 func (pkg/profile.KeyState).Published() bool
 func (pkg/profile.KeyState).Valid() bool
+func (pkg/profile.LabelChange).Check() error
 func (pkg/profile.Name).Folder() string
 func (pkg/profile.Name).String() string
 func (pkg/profile.Profile).ETag() string
@@ -4851,6 +4874,7 @@ func pkg/jobtoken/jobtokentest.CaseNames() []string
 func pkg/jobtoken/jobtokentest.Run(t *testing.T, newHarness pkg/jobtoken/jobtokentest.Factory)
 func pkg/launcher.BuildEnv(in pkg/launcher.EnvInput) ([]string, error)
 func pkg/launcher.CheckAdmittedPod(want *pkg/launcher.OperationPod, admitted *pkg/launcher.PodTemplate, check pkg/runner.PodCheck) error
+func pkg/launcher.CheckEmptyCheckout(root *os.Root) error
 func pkg/launcher.CheckPodEnded(uid string, read *pkg/launcher.PodRead) error
 func pkg/launcher.CheckSandboxSpec(iso pkg/runner.Isolation, spec *pkg/runner.SandboxSpec) error
 func pkg/launcher.Command(bin string, a *pkg/launcher.Args) []string
@@ -4868,7 +4892,10 @@ func pkg/launcher.ParseProxyFlags(rest []string) (string, pkg/tlspolicy.Policy, 
 func pkg/launcher.PodRefusalCodes() []pkg/launcher.PodRefusalCode
 func pkg/launcher.PulumiCredentials(serverURL string, token string) ([]byte, error)
 func pkg/launcher.ReadHandoff(f *os.File) (string, error)
+func pkg/launcher.ReadShared(root *os.Root, name string) ([]byte, error)
 func pkg/launcher.RefusalCodeOf(err error) (pkg/launcher.PodRefusalCode, bool)
+func pkg/launcher.SharedCheckOf(err error) (pkg/launcher.SharedCheck, bool)
+func pkg/launcher.SharedChecks() []pkg/launcher.SharedCheck
 func pkg/launcher.Usage() string
 func pkg/launcher.ValidHandoffToken(s string) bool
 func pkg/launcher/helper.Run(ctx context.Context, c *pkg/launcher/helper.Call) error
@@ -5149,6 +5176,7 @@ func pkg/profile.CheckIssuerBaseURL(raw string) error
 func pkg/profile.CheckIssuerURL(raw string) error
 func pkg/profile.CheckKey(k pkg/profile.Key) error
 func pkg/profile.CheckKeySet(keys []pkg/profile.Key) error
+func pkg/profile.CheckLabels(labels []pkg/profile.Label) error
 func pkg/profile.CheckMove(m pkg/profile.KeyMove) error
 func pkg/profile.CheckOpenPath(path string) error
 func pkg/profile.CheckReads(self pkg/profile.ID, reads []pkg/profile.ID) error
@@ -5297,6 +5325,7 @@ func pkg/runner/client.CryptoRandom(r io.Reader, log *log/slog.Logger) func(n in
 func pkg/runner/client.New(cfg pkg/runner/client.Config) (*pkg/runner/client.Loop, error)
 func pkg/runner/client.Run(ctx context.Context, cfg pkg/runner/client.Config, handle pkg/runner/client.Handler) error
 func pkg/runner/protocol.FromStd(d time.Duration) pkg/runner/protocol.Duration
+func pkg/runner/protocol.HelperDeniedReasons() []pkg/runner/protocol.HelperDeniedReason
 func pkg/runner/protocol.NeedsNonce(p string) bool
 func pkg/runner/runnertest.Run(t *testing.T, newHarness pkg/runner/runnertest.Factory)
 func pkg/runner/runnertest.RunPoolProxyStore(t *testing.T, newHarness pkg/runner/runnertest.ProxyFactory)
@@ -6726,6 +6755,8 @@ type pkg/launcher.PodRefusalCode string
 type pkg/launcher.PodRefusalError struct{Code pkg/launcher.PodRefusalCode; Detail string}
 type pkg/launcher.PodTemplate struct{ShareProcessNamespace bool; HostNetwork bool; HostPID bool; HostIPC bool; ServiceAccount string; AutomountServiceAccountToken bool; SeccompRuntimeDefault bool; FSGroup int64; SupplementalGroups []int64; OtherFields []string; EphemeralContainers []pkg/launcher.PodContainer; InitContainers []pkg/launcher.PodContainer; Containers []pkg/launcher.PodContainer; Volumes []pkg/launcher.PodVolume}
 type pkg/launcher.PodVolume struct{Name string; Kind pkg/launcher.VolumeKind; Medium string; SizeLimit int64}
+type pkg/launcher.SharedCheck string
+type pkg/launcher.SharedRefusalError struct{Check pkg/launcher.SharedCheck; Name string}
 type pkg/launcher.StepUser struct{UID uint32 "json:\"uid\""; GID uint32 "json:\"gid\""}
 type pkg/launcher.StreamMasker struct{}
 type pkg/launcher.TmpfsVolume struct{}
@@ -7165,6 +7196,10 @@ type pkg/profile.KeyInfo struct{CreatedAt time.Time; ActivatedAt time.Time; Reti
 type pkg/profile.KeyMove struct{At time.Time; ID pkg/profile.KeyID; From pkg/profile.KeyState; To pkg/profile.KeyState}
 type pkg/profile.KeyState string
 type pkg/profile.Keys interface{Apply(ctx context.Context, ns pkg/namespace.Name, ch pkg/profile.KeyChange, f pkg/namespace.Fence, e []pkg/audit.Entry) error; History(ctx context.Context, ns pkg/namespace.Name) ([]pkg/profile.KeyInfo, error); Live(ctx context.Context, ns pkg/namespace.Name) ([]pkg/profile.Key, error); Published(ctx context.Context, ns pkg/namespace.Name) ([]pkg/profile.Key, error)}
+type pkg/profile.Label struct{Key string; Value string}
+type pkg/profile.LabelChange struct{Namespace pkg/namespace.Name; Profile pkg/profile.ID; Before []pkg/profile.Label; After []pkg/profile.Label}
+type pkg/profile.LabelKey struct{Key string; Values []string}
+type pkg/profile.LabelStore interface{LabelKeys(ctx context.Context, ns pkg/namespace.Name) ([]pkg/profile.LabelKey, error); Labels(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID) ([]pkg/profile.Label, error); SetLabels(ctx context.Context, c pkg/profile.LabelChange, fence pkg/namespace.Fence, e []pkg/audit.Entry) error}
 type pkg/profile.Lifecycle interface{Delete(ctx context.Context, d pkg/profile.Deletion, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Expired(ctx context.Context, now time.Time, limit int) ([]pkg/profile.Deleted, error); ListDeleted(ctx context.Context, q pkg/profile.DeletedFilter) (pkg/profile.DeletedPage, error); Purge(ctx context.Context, at pkg/profile.Anchor, dueBy time.Time, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Restore(ctx context.Context, at pkg/profile.Anchor, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error); SetSettings(ctx context.Context, at pkg/profile.Anchor, s pkg/profile.Settings, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error)}
 type pkg/profile.Name string
 type pkg/profile.NamespaceResolver interface{NamespaceByID(ctx context.Context, id pkg/namespace.ID) (pkg/namespace.Namespace, error)}
@@ -7201,7 +7236,7 @@ type pkg/profile.SessionWritten struct{Session pkg/profile.Session}
 type pkg/profile.Sessions interface{Delete(ctx context.Context, id string, owner pkg/profile.SessionOwner, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Get(ctx context.Context, ns pkg/namespace.Name, id string, owner pkg/profile.SessionOwner, now time.Time) (pkg/profile.Session, error); Put(ctx context.Context, s pkg/profile.Session, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Sweep(ctx context.Context, now time.Time, limit int) (int, error)}
 type pkg/profile.Settings struct{DeletionProtection bool}
 type pkg/profile.SettingsPatch struct{IssuerURL *string; SubjectTemplate *[]string; AllowBlockSubjects *bool; IncludeActorName *bool}
-type pkg/profile.Store interface{Create(ctx context.Context, p pkg/profile.Profile, r pkg/profile.Revision, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error); Get(ctx context.Context, ns pkg/namespace.Name, ref pkg/profile.Ref) (pkg/profile.Profile, error); List(ctx context.Context, q pkg/profile.Filter) (pkg/profile.Page, error); pkg/profile.RevisionStore; pkg/profile.TagStore; pkg/profile.Lifecycle}
+type pkg/profile.Store interface{Create(ctx context.Context, p pkg/profile.Profile, r pkg/profile.Revision, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error); Get(ctx context.Context, ns pkg/namespace.Name, ref pkg/profile.Ref) (pkg/profile.Profile, error); List(ctx context.Context, q pkg/profile.Filter) (pkg/profile.Page, error); pkg/profile.RevisionStore; pkg/profile.TagStore; pkg/profile.LabelStore; pkg/profile.Lifecycle}
 type pkg/profile.Tag struct{Name pkg/profile.TagName; Revision int; UpdatedBy string; UpdatedAt time.Time}
 type pkg/profile.TagMove struct{Namespace pkg/namespace.Name; Profile pkg/profile.ID; Name pkg/profile.TagName; From int; To int; By string; At time.Time}
 type pkg/profile.TagName string
@@ -7209,12 +7244,12 @@ type pkg/profile.TagStore interface{SetTag(ctx context.Context, m pkg/profile.Ta
 type pkg/profile.Target struct{Namespace pkg/namespace.Name; Ref pkg/profile.Ref}
 type pkg/profile.Token struct{IssuedAt time.Time; ExpiresAt time.Time; Entry pkg/audit.Entry; Value string; ID string; Issuer string; Subject string; Audience string; KeyID pkg/profile.KeyID; Warnings []string}
 type pkg/profile.View struct{Profile pkg/profile.Profile; Revision pkg/profile.Revision; Entries []pkg/profile.Entry; Secrets map[string]string}
-type pkg/profile.Written struct{Revision *pkg/profile.Revision; Profile pkg/profile.Profile; Tag *pkg/profile.Tag}
+type pkg/profile.Written struct{Revision *pkg/profile.Revision; Profile pkg/profile.Profile; Tag *pkg/profile.Tag; Labels []pkg/profile.Label}
 type pkg/profile/profiletest.Expect struct{Now time.Time; Issuer string; Audience string}
 type pkg/profile/profiletest.Factory func(t *testing.T) pkg/profile/profiletest.Store
 type pkg/profile/profiletest.IssuerFactory func(t *testing.T) pkg/profile/profiletest.IssuerStore
 type pkg/profile/profiletest.IssuerStore struct{Issuer pkg/profile.IssuerStore; Namespaces pkg/namespace.Store}
-type pkg/profile/profiletest.Store struct{Profiles pkg/profile.Store; Namespaces pkg/namespace.Store; Audit pkg/audit.Store; Records pkg/idempotency.Store; Sessions pkg/profile.Sessions; Keys pkg/secret.KeyStore; Remnants func(t *testing.T, ns pkg/namespace.Name, id pkg/profile.ID) int; RenameTag func(t *testing.T, id pkg/profile.ID, from string, to string)}
+type pkg/profile/profiletest.Store struct{Profiles pkg/profile.Store; Namespaces pkg/namespace.Store; Audit pkg/audit.Store; Records pkg/idempotency.Store; Sessions pkg/profile.Sessions; Keys pkg/secret.KeyStore; Remnants func(t *testing.T, ns pkg/namespace.Name, id pkg/profile.ID) int; RenameTag func(t *testing.T, id pkg/profile.ID, from string, to string); SetStoredLabel func(t *testing.T, id pkg/profile.ID, key string, newKey string, newValue string); LabelCollation func(t *testing.T)}
 type pkg/profile/provider.Adapters struct{Providers []pkg/profile/provider.Provider; Rotators []pkg/profile/provider.Rotator}
 type pkg/profile/provider.Block struct{Name string; Use string; Inputs pkg/profile/provider.Value; Login string; Timeout time.Duration}
 type pkg/profile/provider.BlockError struct{Err error; Block string; Use string; Message string}
@@ -8422,6 +8457,7 @@ var pkg/launcher.ErrPeerCred error
 var pkg/launcher.ErrPodRefused error
 var pkg/launcher.ErrSandbox error
 var pkg/launcher.ErrSecretsDirLong error
+var pkg/launcher.ErrSharedRefused error
 var pkg/launcher.ErrUnsafeHelper error
 var pkg/launcher.ErrUsage error
 var pkg/launcher/helper.ErrNoLauncher error

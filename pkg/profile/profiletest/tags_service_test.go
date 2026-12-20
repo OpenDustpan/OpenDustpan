@@ -40,12 +40,22 @@ func (n *tagNotes) all() []notify.Notification {
 	return append([]notify.Notification(nil), n.notes...)
 }
 
-// countedTags is a profile store that counts the calls of SetTag, so a test
-// shows that the service refused a write before the store.
+// countedTags is a profile store that counts the calls of SetTag and of
+// SetLabels, so a test shows that the service refused a write before the
+// store.
 type countedTags struct {
 	profile.Store
 
-	calls *atomic.Int64
+	calls  *atomic.Int64
+	labels *atomic.Int64
+}
+
+func (c countedTags) SetLabels(
+	ctx context.Context, ch profile.LabelChange, f namespace.Fence, es []audit.Entry,
+) error {
+	c.labels.Add(1)
+
+	return c.Store.SetLabels(ctx, ch, f, es)
 }
 
 func (c countedTags) SetTag(
@@ -63,8 +73,10 @@ type tagFixture struct {
 	openFixture
 
 	notes *tagNotes
-	// setTags counts the calls of Store.SetTag.
-	setTags *atomic.Int64
+	// setTags counts the calls of Store.SetTag, and setLabels the calls of
+	// Store.SetLabels.
+	setTags   *atomic.Int64
+	setLabels *atomic.Int64
 }
 
 func newTagFixture(t *testing.T) tagFixture {
@@ -78,12 +90,13 @@ func newTagFixture(t *testing.T) tagFixture {
 	acme.ID = namespace.NewID()
 	fx.m.namespaces[fx.ns] = acme
 
-	setTags := &atomic.Int64{}
+	setTags, setLabels := &atomic.Int64{}, &atomic.Int64{}
 
 	svc, err := profile.NewService(profile.Config{
 		Store: countedTags{
-			Store: fx.m,
-			calls: setTags,
+			Store:  fx.m,
+			calls:  setTags,
+			labels: setLabels,
 		},
 		Namespaces: memNamespaces{m: fx.m},
 		Sealer:     scopedSealer{},
@@ -112,7 +125,7 @@ func newTagFixture(t *testing.T) tagFixture {
 		}
 	}
 
-	return tagFixture{openFixture: fx, notes: notes, setTags: setTags}
+	return tagFixture{openFixture: fx, notes: notes, setTags: setTags, setLabels: setLabels}
 }
 
 func (fx tagFixture) target() profile.Target {

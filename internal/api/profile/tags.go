@@ -181,7 +181,7 @@ func (h *Handler) writeTag(
 		return
 	}
 
-	h.send(ctx, w, tagAnswer(), profile.Written{Profile: got, Revision: nil, Tag: &tag})
+	h.send(ctx, w, tagAnswer(), profile.Written{Profile: got, Revision: nil, Tag: &tag, Labels: nil})
 }
 
 // tagAnswer answers a PUT of a tag: 200 with the tag after the write.

@@ -547,6 +547,7 @@ func testPurgeLeavesNothing(t *testing.T, s Store) {
 
 	sessionID := putSession(t, s, ns, target.ID)
 	setTag(t, s, ns, tagMove(ns.Name, target, "stable", 0, 1))
+	setLabels(t, s, ns, labelChange(ns.Name, target, nil, labels("env=prod")))
 
 	remove(t, s, ns, target)
 	beforeEntries := auditCount(t, s, ns.Name)

@@ -5126,6 +5126,22 @@ func (q *Queries) DeletePrincipal(ctx context.Context, arg DeletePrincipalParams
 	return result.RowsAffected()
 }
 
+const deleteProfileLabels = `-- name: DeleteProfileLabels :exec
+DELETE FROM profile_labels
+WHERE namespace_id = ?1 AND profile_id = ?2
+`
+
+type DeleteProfileLabelsParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// Deletes each label of a profile, before the write of its new labels.
+func (q *Queries) DeleteProfileLabels(ctx context.Context, arg DeleteProfileLabelsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteProfileLabels, arg.NamespaceID, arg.ProfileID)
+	return err
+}
+
 const deleteProfileOpenSession = `-- name: DeleteProfileOpenSession :execrows
 DELETE FROM profile_open_sessions
 WHERE namespace_id = ?1 AND id = ?2
@@ -15558,6 +15574,28 @@ func (q *Queries) InsertProfile(ctx context.Context, arg InsertProfileParams) er
 	return err
 }
 
+const insertProfileLabel = `-- name: InsertProfileLabel :exec
+INSERT INTO profile_labels (namespace_id, profile_id, label_key, label_value)
+VALUES (?1, ?2, ?3, ?4)
+`
+
+type InsertProfileLabelParams struct {
+	NamespaceID string
+	ProfileID   string
+	LabelKey    string
+	LabelValue  string
+}
+
+func (q *Queries) InsertProfileLabel(ctx context.Context, arg InsertProfileLabelParams) error {
+	_, err := q.db.ExecContext(ctx, insertProfileLabel,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.LabelKey,
+		arg.LabelValue,
+	)
+	return err
+}
+
 const insertProfileOpenSession = `-- name: InsertProfileOpenSession :exec
 INSERT INTO profile_open_sessions (
     namespace_id, id, root_profile_id, owner_kind, owner_id, consumer, paths, sealed,
@@ -22382,6 +22420,85 @@ func (q *Queries) ListPrincipals(ctx context.Context, arg ListPrincipalsParams) 
 			&i.BreakGlass,
 			&i.GroupCount,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProfileLabelValues = `-- name: ListProfileLabelValues :many
+SELECT DISTINCT l.label_key, l.label_value
+FROM profile_labels l
+JOIN profiles p ON p.namespace_id = l.namespace_id AND p.id = l.profile_id
+WHERE l.namespace_id = ?1 AND p.deleted_at_ms = 0
+ORDER BY l.label_key, l.label_value
+`
+
+type ListProfileLabelValuesRow struct {
+	LabelKey   string
+	LabelValue string
+}
+
+// Each label key and value of the live profiles of a namespace, once, in key
+// order and value order.
+func (q *Queries) ListProfileLabelValues(ctx context.Context, namespaceID string) ([]ListProfileLabelValuesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProfileLabelValues, namespaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProfileLabelValuesRow
+	for rows.Next() {
+		var i ListProfileLabelValuesRow
+		if err := rows.Scan(&i.LabelKey, &i.LabelValue); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProfileLabels = `-- name: ListProfileLabels :many
+SELECT label_key, label_value
+FROM profile_labels
+WHERE namespace_id = ?1 AND profile_id = ?2
+ORDER BY label_key
+`
+
+type ListProfileLabelsParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+type ListProfileLabelsRow struct {
+	LabelKey   string
+	LabelValue string
+}
+
+// The labels of a profile, in key order.
+func (q *Queries) ListProfileLabels(ctx context.Context, arg ListProfileLabelsParams) ([]ListProfileLabelsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProfileLabels, arg.NamespaceID, arg.ProfileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProfileLabelsRow
+	for rows.Next() {
+		var i ListProfileLabelsRow
+		if err := rows.Scan(&i.LabelKey, &i.LabelValue); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

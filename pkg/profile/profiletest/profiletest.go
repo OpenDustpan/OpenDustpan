@@ -46,6 +46,15 @@ type Store struct {
 	// of a restored backup. A store that leaves it nil skips the cases that
 	// use it.
 	RenameTag func(t *testing.T, id profile.ID, from, to string)
+	// SetStoredLabel gives the stored label key of the profile id the key
+	// newKey and the value newValue, with a raw write of the database and no
+	// check. It stands for a hostile row of a restored backup. A store that
+	// leaves it nil skips the cases that use it.
+	SetStoredLabel func(t *testing.T, id profile.ID, key, newKey, newValue string)
+	// LabelCollation gives the label columns of the store a collation that
+	// does not sort by byte, as a database made with another locale has. A
+	// store whose order cannot change leaves it nil and skips the case.
+	LabelCollation func(t *testing.T)
 }
 
 // Factory returns a fresh, empty store for one subtest.
@@ -89,6 +98,7 @@ func Run(t *testing.T, newStore Factory) {
 	runCases(t, newStore, referrerCases())
 	runCases(t, newStore, lifecycleCases())
 	runCases(t, newStore, tagCases())
+	runCases(t, newStore, labelCases())
 
 	// The cases of the sessions run on a store that holds Sessions. A store
 	// with no Sessions skips them.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -29,8 +30,18 @@ func TestMemoryStore(t *testing.T) {
 		m := newMem()
 
 		return profiletest.Store{
-			Profiles: m, Namespaces: memNamespaces{m: m}, Audit: memAudit{m: m}, Records: m.records,
-			Sessions: memSessions{m: m}, Keys: memKeys{m: m}, Remnants: m.remnants, RenameTag: nil,
+			Profiles:   m,
+			Namespaces: memNamespaces{m: m},
+			Audit:      memAudit{m: m},
+			Records:    m.records,
+			Sessions: memSessions{
+				m: m,
+			},
+			Keys:           memKeys{m: m},
+			Remnants:       m.remnants,
+			RenameTag:      nil,
+			SetStoredLabel: nil,
+			LabelCollation: nil,
 		}
 	})
 }
@@ -41,6 +52,7 @@ type memProfile struct {
 
 	revisions  []profile.Revision
 	tags       map[profile.TagName]profile.Tag
+	labels     []profile.Label
 	deleted    bool
 	deletedAt  time.Time
 	purgeAfter time.Time
@@ -184,12 +196,13 @@ func (m *mem) Create(
 		return profile.Profile{}, profile.ErrLimit
 	}
 
-	if err := m.finish(ctx, profile.Written{Profile: p, Revision: &r, Tag: nil}); err != nil {
+	if err := m.finish(ctx, profile.Written{Profile: p, Revision: &r, Tag: nil, Labels: nil}); err != nil {
 		return profile.Profile{}, err
 	}
 
 	m.profiles[p.ID] = &memProfile{
-		Profile: p, revisions: []profile.Revision{r}, tags: map[profile.TagName]profile.Tag{}, deleted: false,
+		Profile: p, revisions: []profile.Revision{r}, tags: map[profile.TagName]profile.Tag{}, labels: nil,
+		deleted:   false,
 		deletedAt: time.Time{}, purgeAfter: time.Time{},
 	}
 	m.entries[f.Namespace] = append(m.entries[f.Namespace], es...)
@@ -335,7 +348,8 @@ func (m *mem) Save(
 	updated := p.Profile
 	updated.Latest, updated.UpdatedAt = r.Number, r.CreatedAt
 
-	if finishErr := m.finish(ctx, profile.Written{Profile: updated, Revision: &r, Tag: nil}); finishErr != nil {
+	written := profile.Written{Profile: updated, Revision: &r, Tag: nil, Labels: nil}
+	if finishErr := m.finish(ctx, written); finishErr != nil {
 		return profile.Profile{}, finishErr
 	}
 
@@ -391,7 +405,7 @@ func (m *mem) SetTag(ctx context.Context, mv profile.TagMove, f namespace.Fence,
 		return moveErr
 	}
 
-	written := profile.Written{Profile: p.Profile, Revision: nil, Tag: nil}
+	written := profile.Written{Profile: p.Profile, Revision: nil, Tag: nil, Labels: nil}
 	if mv.To > 0 {
 		written.Tag = &profile.Tag{Name: mv.Name, Revision: mv.To, UpdatedBy: mv.By, UpdatedAt: mv.At}
 	}
@@ -409,6 +423,81 @@ func (m *mem) SetTag(ctx context.Context, mv profile.TagMove, f namespace.Fence,
 	m.entries[f.Namespace] = append(m.entries[f.Namespace], es...)
 
 	return nil
+}
+
+func (m *mem) Labels(_ context.Context, ns namespace.Name, id profile.ID) ([]profile.Label, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	p, err := m.live(ns, id)
+	if err != nil {
+		return nil, err
+	}
+
+	return slices.Clone(p.labels), nil
+}
+
+func (m *mem) SetLabels(ctx context.Context, c profile.LabelChange, f namespace.Fence, es []audit.Entry) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := c.Check(); err != nil {
+		return err
+	}
+
+	if c.Namespace != f.Namespace {
+		return fmt.Errorf("%w: the change names another namespace than the fence", profile.ErrInvalid)
+	}
+
+	if err := m.begin(f, es); err != nil {
+		return err
+	}
+
+	p, err := m.live(c.Namespace, c.Profile)
+	if err != nil {
+		return err
+	}
+
+	if !slices.Equal(p.labels, c.Before) && (len(p.labels) > 0 || len(c.Before) > 0) {
+		return profile.ErrConflict
+	}
+
+	written := profile.Written{Profile: p.Profile, Revision: nil, Tag: nil, Labels: slices.Clone(c.After)}
+
+	if finishErr := m.finish(ctx, written); finishErr != nil {
+		return finishErr
+	}
+
+	p.labels = slices.Clone(c.After)
+	m.entries[f.Namespace] = append(m.entries[f.Namespace], es...)
+
+	return nil
+}
+
+func (m *mem) LabelKeys(_ context.Context, ns namespace.Name) ([]profile.LabelKey, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	values := map[string][]string{}
+
+	for _, p := range m.profiles {
+		if p.Namespace != ns || p.deleted {
+			continue
+		}
+
+		for _, l := range p.labels {
+			if !slices.Contains(values[l.Key], l.Value) {
+				values[l.Key] = append(values[l.Key], l.Value)
+			}
+		}
+	}
+
+	out := make([]profile.LabelKey, 0, len(values))
+	for _, k := range slices.Sorted(maps.Keys(values)) {
+		out = append(out, profile.LabelKey{Key: k, Values: slices.Sorted(slices.Values(values[k]))})
+	}
+
+	return out, nil
 }
 
 // checkMemTagMove checks the revision, the current tag and the limit of a tag

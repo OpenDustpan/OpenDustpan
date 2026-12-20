@@ -183,7 +183,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request, p identity.Prin
 		return
 	}
 
-	h.send(ctx, w, createdAnswer(obj), profile.Written{Profile: created, Revision: &rev, Tag: nil})
+	h.send(ctx, w, createdAnswer(obj), profile.Written{Profile: created, Revision: &rev, Tag: nil, Labels: nil})
 }
 
 // answerFunc makes the answer of a write from the result that the store
@@ -631,7 +631,7 @@ func (h *Handler) write(w http.ResponseWriter, r *http.Request, p identity.Princ
 		return
 	}
 
-	h.send(ctx, w, savedAnswer(op.status), profile.Written{Profile: updated, Revision: &rev, Tag: nil})
+	h.send(ctx, w, savedAnswer(op.status), profile.Written{Profile: updated, Revision: &rev, Tag: nil, Labels: nil})
 }
 
 // readOptions reads the revision path value and the showSecrets query value.

@@ -25,6 +25,9 @@ relative to `/api/dustpan/v1/namespaces/{namespace}`.
 | `GET /profiles/{profile}/tags/{tag}` | `profile:read` | One tag and the revision that it names |
 | `PUT /profiles/{profile}/tags/{tag}` | `profile:write` | Creates or moves the tag. The answer is the tag |
 | `DELETE /profiles/{profile}/tags/{tag}` | `profile:write` | No body |
+| `GET /profiles/{profile}/labels` | `profile:read` | The labels of the profile |
+| `PATCH /profiles/{profile}/labels` | `profile:write` | Changes the labels. The answer is the labels |
+| `GET /profile-labels` | `profile:read` | Each label key of the live profiles of the namespace, with its values |
 | `POST /profiles/{profile}/open` | `profile:open`, the profile and each profile that it imports | The session ID and its end. Never a value |
 | `GET /profile-sessions/{session}` | `profile:open`, the profile that the session opened | The values of the session, with the secrets |
 
@@ -324,6 +327,45 @@ after, and sends the notification `profile.tag-changed`. The notification
 names the namespace, the profile, the tag and the two revisions, and never a
 value.
 
+## Labels
+
+A label is a key and a value on a profile, for views, filters and search. A
+label grants nothing. A profile has 0 to 32 labels. A key has 1 to 128
+characters, and a value has 0 to 256 characters, of letters, digits and `.`,
+`_`, `:`, `/` and `-`, as a label of a unit. A label change needs
+`profile:write` only, and makes no revision.
+
+`PATCH /profiles/{profile}/labels` takes a JSON Merge Patch of the labels. A
+key with a value sets the label. A key with `null` deletes it. The query value
+`reason` goes to the audit entry:
+
+```json
+{"labels": {"team": "payments", "env": "prod", "old": null}}
+```
+
+The answer holds all the labels after the change:
+
+```json
+{"labels": {"env": "prod", "team": "payments"}}
+```
+
+`GET /profile-labels` answers each key of the live profiles of the namespace
+with its values, in order:
+
+```json
+{"labels": [{"key": "env", "values": ["dev", "prod"]}]}
+```
+
+| Answer | When |
+| --- | --- |
+| 400 `profile.invalid` | A body with no `labels` object, or a key or a value that breaks the rule |
+| 409 `profile.conflict` | Another request changed the labels at the same time. Read them again |
+| 422 `profile.limit` | The change gives the profile more than 32 labels |
+
+Each change writes an audit entry with each label before and after, and sends
+the notification `profile.label-changed` with the keys that changed. A patch
+that changes nothing writes no entry.
+
 ## Imports and reads of other profiles
 
 A document reads another profile of the same namespace in two ways: an item
@@ -376,7 +418,8 @@ revisions takes the same two values.
 Each write takes the header `Idempotency-Key`. The write routes are the
 create (`POST /profiles`), the save (`POST /profiles/{profile}/revisions`),
 the delete (`DELETE /profiles/{profile}`), the tag writes
-(`PUT` and `DELETE /profiles/{profile}/tags/{tag}`) and the open
+(`PUT` and `DELETE /profiles/{profile}/tags/{tag}`), the label change
+(`PATCH /profiles/{profile}/labels`) and the open
 (`POST /profiles/{profile}/open`). The header is optional. A client
 that retries a call that timed out sends the same key again, and the server
 does the write one time.
@@ -431,7 +474,7 @@ errors, `errorCode`.
 | 401 | No valid token |
 | 403 | The caller lacks the action (`access.denied`). The IP allowlist refuses the address (`access.ip-not-allowed`). A session check fails (`session.csrf`, `session.other-site`). A routing change lacks `profile:open` (`profile.routing-change-needs-open`). A console session has an old sign-in (`mfa.fresh-step-required`) |
 | 404 | An unknown namespace, profile, revision, tag or session |
-| 409 | A name in use, or a tag that another request changed at the same time (`profile.conflict`) |
+| 409 | A name in use, or a tag or labels that another request changed at the same time (`profile.conflict`) |
 | 409 | A request with a key whose first request has not ended, or a replay of an open key (`request.idempotency-key-replayed-secret`) |
 | 412 | `If-Match` does not match the newest revision |
 | 422 | A document above a limit, a `schemaVersion` above 1, or a key that a request with another body used |
@@ -443,7 +486,8 @@ errors, `errorCode`.
 
 ## Backups and deletes
 
-The profiles, their revisions and their tags are part of each backup. A delete frees the
+The profiles, their revisions, their tags and their labels are part of each
+backup. A delete frees the
 name at once and hides the profile. The revisions stay in the database. No
 route restores or purges a deleted profile yet.
 

@@ -167,7 +167,7 @@ func (p *Profiles) Create(
 		return profile.Profile{}, fmt.Errorf("%w: a new profile has revision 1 of its own", profile.ErrInvalid)
 	}
 
-	written := profile.Written{Profile: pr, Revision: &r, Tag: nil}
+	written := profile.Written{Profile: pr, Revision: &r, Tag: nil, Labels: nil}
 
 	err := p.inAuditedTx(ctx, fence, e, &written, func(q *db.Queries) error {
 		nsID, err := profileNamespaceID(ctx, q, pr.Namespace)
@@ -458,7 +458,7 @@ func (p *Profiles) Save(
 
 		row.Latest, row.UpdatedAtMs = int64(r.Number), codec.Millis(r.CreatedAt)
 		updated = codec.ProfileFromRow(at.Namespace, codec.ProfileRow(row))
-		written = profile.Written{Profile: updated, Revision: &r, Tag: nil}
+		written = profile.Written{Profile: updated, Revision: &r, Tag: nil, Labels: nil}
 
 		return nil
 	})

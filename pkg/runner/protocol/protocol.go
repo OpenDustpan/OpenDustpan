@@ -619,7 +619,8 @@ type StepEnd struct {
 	HelperDenials []HelperDenial `json:"helperDenials,omitempty"`
 }
 
-// HelperDeniedReason is why the helper socket of a step refused a connection.
+// HelperDeniedReason is why the helper socket of a step refused a connection,
+// or why the helper of an operation refused a file of the shared volume.
 type HelperDeniedReason string
 
 // The reasons of a refused helper connection.
@@ -636,7 +637,35 @@ const (
 	// HelperDeniedDeadline is a connection with no full line before the read
 	// deadline.
 	HelperDeniedDeadline HelperDeniedReason = "deadline"
+	// HelperDeniedSharedName is a read of the shared checkout volume with a
+	// name that is not local and clean.
+	HelperDeniedSharedName HelperDeniedReason = "shared-name"
+	// HelperDeniedSharedSymlink is a symbolic link on the shared volume.
+	HelperDeniedSharedSymlink HelperDeniedReason = "shared-symlink"
+	// HelperDeniedSharedNotRegular is a FIFO, a device, a socket or a
+	// directory on the shared volume.
+	HelperDeniedSharedNotRegular HelperDeniedReason = "shared-not-regular"
+	// HelperDeniedSharedHardLink is a file with more than one hard link on the
+	// shared volume.
+	HelperDeniedSharedHardLink HelperDeniedReason = "shared-hard-link"
+	// HelperDeniedSharedTooLarge is a file above 16 MiB on the shared volume.
+	HelperDeniedSharedTooLarge HelperDeniedReason = "shared-too-large"
+	// HelperDeniedSharedChanged is a file that another file replaced between
+	// the check and the open.
+	HelperDeniedSharedChanged HelperDeniedReason = "shared-changed"
+	// HelperDeniedSharedMissing is a file that is not on the shared volume.
+	HelperDeniedSharedMissing HelperDeniedReason = "shared-missing"
 )
+
+// HelperDeniedReasons returns each reason of a refused helper connection or
+// read, in a fixed order.
+func HelperDeniedReasons() []HelperDeniedReason {
+	return []HelperDeniedReason{
+		HelperDeniedPeer, HelperDeniedPeerCred, HelperDeniedRequest, HelperDeniedLimit, HelperDeniedDeadline,
+		HelperDeniedSharedName, HelperDeniedSharedSymlink, HelperDeniedSharedNotRegular, HelperDeniedSharedHardLink,
+		HelperDeniedSharedTooLarge, HelperDeniedSharedChanged, HelperDeniedSharedMissing,
+	}
+}
 
 // MaxHelperDenialCount is the largest count of one reason in a step end.
 const MaxHelperDenialCount = 1<<31 - 1

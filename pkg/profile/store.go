@@ -28,8 +28,8 @@ import (
 // a namespace. A deleted profile keeps its ID, its revisions and its data key
 // until a purge, and frees its name.
 //
-// The rules of a write above hold for each write of RevisionStore and
-// TagStore too.
+// The rules of a write above hold for each write of RevisionStore, TagStore
+// and LabelStore too.
 type Store interface {
 	// Create stores p with revision r, which has number 1, and returns the
 	// stored profile. ErrConflict for a name in use, ErrLimit above
@@ -46,6 +46,7 @@ type Store interface {
 
 	RevisionStore
 	TagStore
+	LabelStore
 	Lifecycle
 }
 
@@ -79,7 +80,7 @@ type Lifecycle interface {
 	Expired(ctx context.Context, now time.Time, limit int) ([]Deleted, error)
 	// Purge is the final delete of the deleted profile at.ID whose recovery
 	// window ended at or before dueBy. In one transaction it deletes the
-	// revisions, the tags, every read of the profile and every read of
+	// revisions, the tags, the labels, every read of the profile and every read of
 	// another revision that names it, its open sessions, its data key (the key of
 	// the scope of the namespace and the profile ID) and the profile row.
 	// The audit entries stay. ErrNotFound for a profile that is live,
@@ -131,16 +132,35 @@ type TagStore interface {
 	SetTag(ctx context.Context, m TagMove, fence namespace.Fence, e []audit.Entry) error
 }
 
+// LabelStore reads and replaces the labels of a profile. Each write follows
+// the rules of Store.
+type LabelStore interface {
+	// Labels reads the labels of a live profile, in key order. ErrNotFound
+	// for an unknown profile.
+	Labels(ctx context.Context, ns namespace.Name, id ID) ([]Label, error)
+	// SetLabels replaces the labels of a live profile with c.After.
+	// ErrInvalid for a change that LabelChange.Check refuses or that names
+	// another namespace than the fence, ErrConflict when the profile does not
+	// hold c.Before, ErrNotFound for an unknown profile.
+	SetLabels(ctx context.Context, c LabelChange, fence namespace.Fence, e []audit.Entry) error
+	// LabelKeys reads each label key of the live profiles of ns with its
+	// values, in key order and value order. An unknown namespace reads as an
+	// empty list.
+	LabelKeys(ctx context.Context, ns namespace.Name) ([]LabelKey, error)
+}
+
 // Written is what a write of the store passes to the idempotency.Completion
 // of its context: the profile after the write and the revision that the
 // write made. SetTag passes the profile and the tag after the move, or a nil
-// Tag for a delete. Restore and SetSettings pass the profile with a nil
-// Revision. Delete and Purge pass the zero value. A write that finds no
-// Completion passes nothing.
+// Tag for a delete. SetLabels passes the profile and the labels after the
+// write. Restore and SetSettings pass the profile with a nil Revision. Delete
+// and Purge pass the zero value. A write that finds no Completion passes
+// nothing.
 type Written struct {
 	Revision *Revision
 	Profile  Profile
 	Tag      *Tag
+	Labels   []Label
 }
 
 // Anchor names a live profile and the newest revision that the caller read.
