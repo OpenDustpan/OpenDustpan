@@ -74,7 +74,7 @@ func TestStartDenialNamesTheRefusedAction(t *testing.T) {
 			starter := newFakeStarter(t)
 			starter.err = tt.err
 			entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
-			h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, entries)
+			h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, entries)
 
 			if rec := post(t, h, testToken, goodBody); rec.Code == http.StatusCreated {
 				t.Fatalf("status = %d, want a refusal", rec.Code)

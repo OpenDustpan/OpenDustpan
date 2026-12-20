@@ -46,7 +46,8 @@ const openAPIPath = "/api/dustpan/v1/openapi.json"
 // the credential.
 func publicOperations() []string {
 	return []string{
-		"beginPasskeySignIn", "exchangeWorkloadToken", "finishPasskeySignIn", "getApiDescription", "getCapabilities",
+		"beginPasskeySignIn", "downloadSignedPluginArchive", "exchangeWorkloadToken", "finishPasskeySignIn",
+		"getApiDescription", "getCapabilities",
 		"redeemLocalUserCode", "signInWithPassword", "signInWithProviderPassword",
 	}
 }

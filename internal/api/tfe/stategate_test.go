@@ -80,19 +80,19 @@ func (c *writeCounter) ForceUnlockLock(
 }
 
 func (c *writeCounter) Restore(
-	ctx context.Context, id workspace.ID, from workspace.StateVersionID, by string,
+	ctx context.Context, id workspace.ID, from workspace.StateVersionID, by string, e audit.Entry,
 ) (workspace.StateVersion, error) {
 	c.bump()
 
-	return c.stubWorkspaces.Restore(ctx, id, from, by)
+	return c.stubWorkspaces.Restore(ctx, id, from, by, e)
 }
 
 func (c *writeCounter) RestoreExpecting(
-	ctx context.Context, id workspace.ID, from workspace.StateVersionID, by string, expect workspace.StateVersionID,
+	ctx context.Context, id workspace.ID, from workspace.StateVersionID, by string, want workspace.ExpectedRestore,
 ) (workspace.StateVersion, error) {
 	c.bump()
 
-	return c.stubWorkspaces.RestoreExpecting(ctx, id, from, by, expect)
+	return c.stubWorkspaces.RestoreExpecting(ctx, id, from, by, want)
 }
 
 func (c *writeCounter) Delete(ctx context.Context, ref workspace.Ref, e audit.Entry) error {

@@ -24,7 +24,7 @@ func TestRestoreRefusesAStoredVersionThatCannotBeRead(t *testing.T) {
 
 	plantCheckpoint(t, f, 1, `"notanobject"`)
 
-	_, err := f.svc.Restore(t.Context(), f.ref, 1, "bob@example.com")
+	_, err := f.svc.Restore(t.Context(), f.ref, 1, "bob@example.com", restoreTemplate(f.ref))
 	if !errors.Is(err, stack.ErrInvalidUpdate) {
 		t.Fatalf("restore of an unreadable version: err = %v, want ErrInvalidUpdate", err)
 	}

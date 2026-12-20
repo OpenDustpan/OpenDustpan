@@ -148,6 +148,10 @@ type Config struct {
 	// rule that matches it. Nil means the server keeps no placement rules: it
 	// then refuses to make a stack.
 	Placer *Placer
+	// Registry resolves the registry lookup of a private plugin and signs its
+	// download URL. Nil means the server keeps no registry: it serves no
+	// registry route.
+	Registry RegistryLookup
 }
 
 // Handler serves the Pulumi CLI API under /api/.
@@ -173,6 +177,8 @@ type Handler struct {
 	// audit entry of each refusal.
 	admit  *stategate.Admitter
 	placer *Placer
+	// registry resolves the registry lookup of a plugin, or is nil.
+	registry RegistryLookup
 	// freshGuard asks for a fresh authentication when the policy requires
 	// one. NewHandler sets a guard that always requires the step (fail
 	// closed); SetFreshPolicy replaces it.
@@ -251,6 +257,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		guard:          recorder.WithLimiter(cfg.DenialLimiter).WithSurface("pulumi"),
 		admit:          admit,
 		placer:         cfg.Placer,
+		registry:       cfg.Registry,
 		freshGuard:     freshstep.Guard{},
 		mux:            newPatternMux(),
 		routes:         nil,

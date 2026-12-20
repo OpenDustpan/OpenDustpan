@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -21,7 +22,7 @@ type ProfileSeeder interface {
 
 // profileTables returns the profile tables in backup.Tables.
 func profileTables() []string {
-	return []string{"profiles", "profile_revisions"}
+	return []string{"profiles", "profile_revisions", "profile_references"}
 }
 
 // seededProfiles names what seedBackupProfiles wrote.
@@ -69,7 +70,10 @@ func seedBackupProfiles(t *testing.T, s BackupStore, acme namespace.Namespace) *
 	keptID := seeded.id[seeded.kept]
 	at := profile.Anchor{Namespace: acme.Name, ID: keptID, Latest: 1}
 
+	// The second revision reads the profile that the seed deletes next, so
+	// the round trip carries a read of a deleted profile.
 	second := backupRevision(keptID, 2, "again")
+	second.Reads = []profile.ID{seeded.id[seeded.gone]}
 
 	_, err := store.Save(ctx, at, second, acme.Fence(), []audit.Entry{lifecycleEntry(acme.Name, "profile:write")})
 	if err != nil {
@@ -89,6 +93,7 @@ func backupRevision(id profile.ID, number int, reason string) profile.Revision {
 	return profile.Revision{
 		Profile: id, Number: number, Document: []byte(profileDocument), SHA256: fmt.Sprintf("%064x", number),
 		Author: "alice", CreatedAt: now().Add(time.Duration(number) * time.Second), Reason: reason,
+		Reads: nil,
 	}
 }
 
@@ -102,7 +107,7 @@ func checkProfileRowCounts(t *testing.T, s BackupStore, sum backup.Summary) {
 		return
 	}
 
-	want := map[string]int64{"profiles": 2, "profile_revisions": 3}
+	want := map[string]int64{"profiles": 2, "profile_revisions": 3, "profile_references": 1}
 	for _, table := range profileTables() {
 		if got := sum.RowCounts[table]; got != want[table] {
 			t.Errorf("exported rows of %q = %d, want %d", table, got, want[table])
@@ -137,5 +142,20 @@ func checkRestoredProfiles(t *testing.T, dst RestoreStore, acme namespace.Namesp
 
 	if _, err = store.Get(ctx, acme.Name, profile.RefByName(profile.Name(seeded.gone))); err == nil {
 		t.Errorf("restored deleted profile %s is live", seeded.gone)
+	}
+
+	checkRestoredReads(t, store, acme, kept.ID, seeded)
+}
+
+// checkRestoredReads checks that revision 2 of the kept profile still reads
+// the deleted profile after a restore.
+func checkRestoredReads(
+	t *testing.T, store profile.Store, acme namespace.Namespace, kept profile.ID, seeded *seededProfiles,
+) {
+	t.Helper()
+
+	newest, err := store.Revision(t.Context(), acme.Name, kept, profile.At{Number: 2})
+	if err != nil || !slices.Equal(newest.Reads, []profile.ID{seeded.id[seeded.gone]}) {
+		t.Errorf("restored reads of revision 2 = %v, %v, want the deleted profile", newest.Reads, err)
 	}
 }

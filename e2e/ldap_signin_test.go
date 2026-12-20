@@ -118,7 +118,15 @@ func (c ldapClient) do(t *testing.T, req *http.Request) (int, []byte) {
 func (c ldapClient) signIn(ctx context.Context, t *testing.T, provider string, want int) {
 	t.Helper()
 
-	body := `{"userName":"alice","password":"` + ldapE2EPassword + `"}`
+	c.signInWith(ctx, t, provider, ldapE2EPassword, want)
+}
+
+// signInWith signs alice in at provider with password, fails unless the
+// answer has the status want or holds the password, and returns the body.
+func (c ldapClient) signInWith(ctx context.Context, t *testing.T, provider, password string, want int) []byte {
+	t.Helper()
+
+	body := `{"userName":"alice","password":"` + password + `"}`
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		c.env.URL+"/api/dustpan/v1/sign-in/providers/"+provider+"/password", strings.NewReader(body))
@@ -133,9 +141,11 @@ func (c ldapClient) signIn(ctx context.Context, t *testing.T, provider string, w
 		t.Fatalf("sign-in at %s = %d %s, want %d", provider, status, got, want)
 	}
 
-	if strings.Contains(string(got), ldapE2EPassword) {
+	if strings.Contains(string(got), password) {
 		t.Fatalf("the answer of the sign-in at %s holds the password", provider)
 	}
+
+	return got
 }
 
 // checkSession reads the session of the browser and fails unless it is the
