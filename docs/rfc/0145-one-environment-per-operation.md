@@ -212,7 +212,7 @@ owner decides.
    method of ADR 304 decision 3. It does not supersede the goal of milestone
    9 or the exit test of ADR 304. Answered (owner, 2026-12-19): keep the
    goal and rewrite the exit test. The owner: "I'd say rewrite the test."
-   ADR 429 in pull request #5462 records the new exit test.
+   [ADR 429](../adr/0429-the-exit-test-of-milestone-9-for-one-environment-per-operation.md) records the new exit test.
 2. **ADR 401 decision 3.** Which workspaces a token of a multi-workspace
    Terragrunt operation reaches, and how the server fixes that set before
    dispatch. ADR 401 decision 3 stays in force until then. Under research
