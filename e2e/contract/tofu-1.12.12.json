@@ -388,6 +388,22 @@
             "Vary",
             "X-Request-Id"
           ]
+        },
+        {
+          "status": 422,
+          "responseKeys": [
+            "errors",
+            "errors.[]",
+            "errors.[].code",
+            "errors.[].detail",
+            "errors.[].status",
+            "errors.[].title"
+          ],
+          "headers": [
+            "Content-Type: application/vnd.api+json",
+            "Vary",
+            "X-Request-Id"
+          ]
         }
       ]
     },

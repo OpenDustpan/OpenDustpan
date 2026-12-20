@@ -262,33 +262,7 @@
       ]
     },
     {
-      "route": "PATCH /api/stacks/{namespace}/{project}/{stack}/update/{update}/checkpoint",
-      "answers": [
-        {
-          "status": 200,
-          "headers": [
-            "Content-Type: application/json",
-            "Vary",
-            "X-Request-Id"
-          ]
-        }
-      ]
-    },
-    {
-      "route": "PATCH /api/stacks/{namespace}/{project}/{stack}/update/{update}/checkpointdelta",
-      "answers": [
-        {
-          "status": 200,
-          "headers": [
-            "Content-Type: application/json",
-            "Vary",
-            "X-Request-Id"
-          ]
-        }
-      ]
-    },
-    {
-      "route": "PATCH /api/stacks/{namespace}/{project}/{stack}/update/{update}/checkpointverbatim",
+      "route": "PATCH /api/stacks/{namespace}/{project}/{stack}/update/{update}/journalentries",
       "answers": [
         {
           "status": 200,
@@ -313,6 +287,19 @@
         },
         {
           "status": 404,
+          "responseKeys": [
+            "code",
+            "errorCode",
+            "message"
+          ],
+          "headers": [
+            "Content-Type: application/json",
+            "Vary",
+            "X-Request-Id"
+          ]
+        },
+        {
+          "status": 422,
           "responseKeys": [
             "code",
             "errorCode",
@@ -480,6 +467,19 @@
           "status": 200,
           "responseKeys": [
             "updateID"
+          ],
+          "headers": [
+            "Content-Type: application/json",
+            "Vary",
+            "X-Request-Id"
+          ]
+        },
+        {
+          "status": 409,
+          "responseKeys": [
+            "code",
+            "errorCode",
+            "message"
           ],
           "headers": [
             "Content-Type: application/json",

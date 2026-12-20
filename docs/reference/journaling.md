@@ -3,14 +3,13 @@
 With journaling, the Pulumi CLI sends one small journal entry for each
 resource operation. The server builds the checkpoint of the update from
 the entries. Without journaling, the CLI saves checkpoints itself.
-The release build does not offer journaling yet. It answers journal
-version 0 to every update, so the CLI saves checkpoints.
+Journaling is on by default. The server answers a journal version above 0
+to a CLI from v3.250.0 to v3.268.0. A CLI newer than v3.268.0 saves
+checkpoints until the server upgrades to a binary that verified it.
 
 ## Setting
 
-The setting has an effect only on a build that offers journaling, such as
-a build made for recording. In that build, journaling is on. One setting
-turns it off. The flag is `--disable-pulumi-journaling`. The environment
+Journaling is on. One setting turns it off. The flag is `--disable-pulumi-journaling`. The environment
 variable is `DUSTPAN_DISABLE_PULUMI_JOURNALING`. The file key is
 `disable-pulumi-journaling`. The default is `false`, so journaling stays
 on. Set it to `true`. Restart the server. The server then answers journal

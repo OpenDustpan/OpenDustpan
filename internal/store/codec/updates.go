@@ -38,6 +38,7 @@ type UpdateRow struct {
 	CreatedBy        string
 	RestoredFrom     int64
 	JournalVersion   int64
+	CLIVersion       string
 	CheckpointBytes  int64
 	TokenID          string
 	// JobID is the job whose job token started the update, or empty. GitHead
@@ -110,6 +111,7 @@ func ToUpdateRow(u stack.Update, stackID stack.ID) UpdateRow {
 		CreatedBy:        u.CreatedBy,
 		RestoredFrom:     u.RestoredFrom,
 		JournalVersion:   u.JournalVersion,
+		CLIVersion:       u.CLIVersion,
 		CheckpointBytes:  u.CheckpointBytes,
 		TokenID:          u.TokenID,
 		JobID:            u.JobID,
@@ -151,6 +153,7 @@ func FromUpdateRow(row UpdateRow, ref stack.Ref) (stack.Update, error) {
 		CreatedBy:       row.CreatedBy,
 		RestoredFrom:    row.RestoredFrom,
 		JournalVersion:  row.JournalVersion,
+		CLIVersion:      row.CLIVersion,
 		CheckpointBytes: row.CheckpointBytes,
 		TokenID:         row.TokenID,
 		JobID:           row.JobID,

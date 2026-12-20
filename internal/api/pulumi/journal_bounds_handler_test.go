@@ -1,5 +1,3 @@
-//go:build journalrecording
-
 package pulumi_test
 
 import (

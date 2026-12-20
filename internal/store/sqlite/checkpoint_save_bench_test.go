@@ -176,6 +176,7 @@ func (f *benchSaveFixture) startBenchUpdate(b *testing.B, id string) stack.Updat
 	u := stack.Update{
 		TokenID:         "",
 		JournalVersion:  0,
+		CLIVersion:      "",
 		CreatedAt:       time.Now().UTC(),
 		StartedAt:       time.Time{},
 		EndedAt:         time.Time{},

@@ -28,6 +28,29 @@ type JournalReplayer interface {
 	) error
 }
 
+// CLIVersionReplay carries the replayer that a WithCLIVersion call returns.
+// The method wraps the replayer in it, because a method of a port returns a
+// concrete type, never an interface.
+type CLIVersionReplay struct {
+	// Replayer replays with version in the manifest of the checkpoint that
+	// it builds. It is never nil.
+	Replayer JournalReplayer
+}
+
+// CLIVersionedReplayer is a JournalReplayer that takes the CLI version of the
+// update before a replay. The build of a journaled update uses it when the
+// replayer implements it, so the manifest of the built checkpoint names the
+// CLI that ran the update. A replayer that does not implement it writes the
+// version that it was built with.
+type CLIVersionedReplayer interface {
+	JournalReplayer
+
+	// WithCLIVersion returns the replay of a replayer that writes version in
+	// the manifest of the checkpoint that it builds. It does not change the
+	// receiver.
+	WithCLIVersion(version string) CLIVersionReplay
+}
+
 // ReplayBound is the refusal of a replay past one of its bounds, for example
 // the number of entries of one update. A JournalReplayer returns an error
 // that holds one, so the server answers 413 and names the bound. Its method

@@ -70,8 +70,26 @@ func checkDeltaMaskedBodies(
 	ctx context.Context, env *e2e.Env, base, exported, firstExported string,
 ) func(e2e.Result) error {
 	return func(e2e.Result) error {
-		if !recordedDeltaPatchInSteps(env, []string{"up masked delta 1", "up masked delta 2"}) {
-			return fmt.Errorf("%w: no PATCH checkpointdelta answered 200 during the masked delta ups", errUnexpected)
+		steps := []string{"up masked delta 1", "up masked delta 2"}
+
+		inRange, err := cliSavesThroughJournal(env.Install())
+		if err != nil {
+			return err
+		}
+
+		// A CLI in the verified range journals on the delta-enabled server
+		// too: the journal route saves the state and the delta route stays
+		// unused. A CLI outside the range saves deltas.
+		var routeErr error
+
+		if inRange {
+			routeErr = checkMaskedJournalRoutes(env, steps)
+		} else {
+			routeErr = checkMaskedCheckpointRoutes(env, steps)
+		}
+
+		if routeErr != nil {
+			return routeErr
 		}
 
 		stackURN, latestErr := checkDeltaMaskedLatest(ctx, env, base, exported)
@@ -90,6 +108,38 @@ func checkDeltaMaskedBodies(
 
 		return checkDeltaMaskedVersionOne(ctx, env, base, firstExported, stackURN)
 	}
+}
+
+// checkMaskedJournalRoutes asserts that the journal route saved the state
+// during steps and the delta route stayed unused.
+func checkMaskedJournalRoutes(env *e2e.Env, steps []string) error {
+	const ups = "the masked delta ups"
+
+	if !recordedPatchInSteps(env, steps, "/journalentries") {
+		return fmt.Errorf("%w: no PATCH journalentries answered 200 during %s", errUnexpected, ups)
+	}
+
+	if recordedPatchInSteps(env, steps, "/checkpointdelta") {
+		return fmt.Errorf(
+			"%w: PATCH checkpointdelta answered 200 during %s of a CLI that journals",
+			errUnexpected,
+			ups,
+		)
+	}
+
+	return nil
+}
+
+// checkMaskedCheckpointRoutes asserts that the delta route saved the state
+// during steps.
+func checkMaskedCheckpointRoutes(env *e2e.Env, steps []string) error {
+	const ups = "the masked delta ups"
+
+	if !recordedPatchInSteps(env, steps, "/checkpointdelta") {
+		return fmt.Errorf("%w: no PATCH checkpointdelta answered 200 during %s", errUnexpected, ups)
+	}
+
+	return nil
 }
 
 // checkDeltaMaskedLatest proves the latest reads: the list holds the same

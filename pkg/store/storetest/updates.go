@@ -110,6 +110,8 @@ func RunUpdates(t *testing.T, newStore UpdatesFactory) {
 		{name: "journal batches give the key, the SHA-256 and the size", test: testJournalBatches},
 		{name: "concurrent writes of one journal batch: one winner", test: testJournalConcurrentWinner},
 		{name: "journal version round trip", test: testJournalVersionRoundTrip},
+		{name: "CLI version round trip", test: testCLIVersionRoundTrip},
+		{name: "CLI version hostile values", test: testCLIVersionHostileValues},
 		{name: "journal version of a new update is zero", test: testJournalVersionDefaultsToZero},
 		{name: "count of running journaled updates", test: testCountRunningJournaledUpdates},
 		{name: "missing update is ErrUpdateNotFound", test: testMissingUpdate},
@@ -347,6 +349,7 @@ func newUpdate(ref stack.Ref, id string, plan stack.Plan, createdBy string, rest
 		CheckpointBytes: 0,
 		JobID:           "",
 		GitHead:         "",
+		CLIVersion:      "",
 	}
 }
 
@@ -705,6 +708,103 @@ func testJournalVersionRoundTrip(t *testing.T, f fixture) {
 
 	got = f.end(t, got, stack.StatusSucceeded)
 	assertUpdate(t, f, got)
+}
+
+// testCLIVersionRoundTrip checks that the CLI version that StartUpdate stores
+// comes back from StartUpdate, GetUpdate and ListUpdates, and that a start
+// without a version returns an empty one.
+func testCLIVersionRoundTrip(t *testing.T, f fixture) {
+	t.Helper()
+
+	const cliVersion = "3.268.0"
+
+	u := started(t, f.create(t, f.ref, "u1", mutating()))
+	u.CLIVersion = cliVersion
+
+	got, err := f.s.StartUpdate(t.Context(), u, f.fence)
+	if err != nil {
+		t.Fatalf("start update with a CLI version: %v", err)
+	}
+
+	if got.CLIVersion != cliVersion {
+		t.Fatalf("start returned CLI version %q, want %q", got.CLIVersion, cliVersion)
+	}
+
+	assertUpdate(t, f, got)
+
+	read, err := f.s.GetUpdate(t.Context(), f.ref, got.ID)
+	if err != nil {
+		t.Fatalf("get update: %v", err)
+	}
+
+	if read.CLIVersion != cliVersion {
+		t.Fatalf("get update returned CLI version %q, want %q", read.CLIVersion, cliVersion)
+	}
+
+	list, err := f.s.ListUpdates(t.Context(), f.ref, stack.Page{Limit: 10, Offset: 0})
+	if err != nil {
+		t.Fatalf("list updates: %v", err)
+	}
+
+	if len(list) != 1 || list[0].CLIVersion != cliVersion {
+		t.Fatalf("list updates = %+v, want one update with CLI version %q", list, cliVersion)
+	}
+
+	bare := f.run(t, f.ref, "u2", preview())
+	assertUpdate(t, f, bare)
+
+	if bare.CLIVersion != "" {
+		t.Fatalf("update without a version answers CLI version %q, want none", bare.CLIVersion)
+	}
+}
+
+// testCLIVersionHostileValues sends hostile CLI versions straight to the
+// store, as if the handler and the domain check did not run. Defense in depth:
+// the adapter must bind each value as data, so a value with SQL text, a
+// control byte or a length over the domain bound reads back unchanged, and no
+// value changes another row or the table.
+func testCLIVersionHostileValues(t *testing.T, f fixture) {
+	t.Helper()
+
+	hostile := []string{
+		"3.268.0\r\nX-Injected: 1",
+		"3.268.0'; DROP TABLE updates;--",
+		`3.268.0" OR "1"="1`,
+		strings.Repeat("9", 33),
+		strings.Repeat("9", 200),
+		"3.268.0-rc1",
+		"<script>3.268.0</script>",
+	}
+
+	bare := f.run(t, f.ref, "bare", preview())
+
+	for i, value := range hostile {
+		u := started(t, f.create(t, f.ref, fmt.Sprintf("h%d", i), preview()))
+		u.CLIVersion = value
+
+		got, err := f.s.StartUpdate(t.Context(), u, f.fence)
+		if err != nil {
+			t.Fatalf("start update with CLI version %q: %v", value, err)
+		}
+
+		read, err := f.s.GetUpdate(t.Context(), f.ref, got.ID)
+		if err != nil {
+			t.Fatalf("get update with CLI version %q: %v", value, err)
+		}
+
+		if read.CLIVersion != value {
+			t.Fatalf("CLI version %q read back as %q, want it unchanged", value, read.CLIVersion)
+		}
+	}
+
+	other, err := f.s.GetUpdate(t.Context(), f.ref, bare.ID)
+	if err != nil {
+		t.Fatalf("get the other update after the hostile starts: %v", err)
+	}
+
+	if other.CLIVersion != "" {
+		t.Fatalf("a hostile start changed another update: CLI version %q", other.CLIVersion)
+	}
 }
 
 // testJournalVersionDefaultsToZero checks that an update that never started

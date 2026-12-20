@@ -77,6 +77,7 @@ func (s *Store) CreateUpdate(
 			TokenID:          row.TokenID,
 			JobID:            row.JobID,
 			GitHead:          row.GitHead,
+			CliVersion:       row.CLIVersion,
 		})
 		if err != nil {
 			if isForeignKeyViolation(err) {
@@ -121,7 +122,7 @@ func (s *Store) GetUpdate(ctx context.Context, ref stack.Ref, id stack.UpdateID)
 		return stack.Update{}, fmt.Errorf("select update: %w", err)
 	}
 
-	return codec.FromUpdateRow(fromGetUpdateRow(row), ref)
+	return codec.FromUpdateRow(fromUpdateRow(row), ref)
 }
 
 // StartUpdate implements stack.UpdateStore. The write lock taken when the
@@ -292,7 +293,7 @@ func (s *Store) ActiveUpdate(ctx context.Context, ref stack.Ref) (stack.Update, 
 		return stack.Update{}, fmt.Errorf("select active update: %w", err)
 	}
 
-	return codec.FromUpdateRow(fromActiveUpdateRow(row), ref)
+	return codec.FromUpdateRow(fromUpdateRow(db.GetUpdateRow(row)), ref)
 }
 
 // ActiveUpdatesInNamespace implements stack.UpdateStore. One statement reads
@@ -387,7 +388,7 @@ func (s *Store) ListUpdates(ctx context.Context, ref stack.Ref, page stack.Page)
 
 	converted := make([]codec.UpdateRow, 0, len(rows))
 	for i := range rows {
-		converted = append(converted, fromListUpdateRow(rows[i]))
+		converted = append(converted, fromUpdateRow(db.GetUpdateRow(rows[i])))
 	}
 
 	return codec.FromUpdateRows(converted, ref)
@@ -1156,6 +1157,7 @@ func saveUpdate(ctx context.Context, q *db.Queries, u stack.Update, stackID stri
 		JournalVersion:   row.JournalVersion,
 		TokenID:          row.TokenID,
 		JobID:            row.JobID,
+		CliVersion:       row.CLIVersion,
 		StackID:          row.StackID,
 		ID:               row.ID,
 		ExpectedRevision: row.Revision - 1,
@@ -1295,9 +1297,11 @@ func markSuperseded(
 	return nil
 }
 
-// fromGetUpdateRow converts a GetUpdate join row, with its history fields
-// and checkpoint size, into a codec row.
-func fromGetUpdateRow(row db.GetUpdateRow) codec.UpdateRow {
+// fromUpdateRow converts a join row with the history fields and the
+// checkpoint size into a codec row. The GetUpdate, ActiveUpdate and
+// ListUpdates queries share one column list, so their row types convert to
+// each other.
+func fromUpdateRow(row db.GetUpdateRow) codec.UpdateRow {
 	return codec.UpdateRow{
 		StackID:          row.StackID,
 		ID:               row.ID,
@@ -1317,58 +1321,7 @@ func fromGetUpdateRow(row db.GetUpdateRow) codec.UpdateRow {
 		JobID:            row.JobID,
 		GitHead:          row.GitHead,
 		JournalVersion:   row.JournalVersion,
-		CheckpointBytes:  row.CheckpointBytes,
-	}
-}
-
-// fromActiveUpdateRow converts an ActiveUpdate join row, with its history
-// fields and checkpoint size, into a codec row.
-func fromActiveUpdateRow(row db.ActiveUpdateRow) codec.UpdateRow {
-	return codec.UpdateRow{
-		StackID:          row.StackID,
-		ID:               row.ID,
-		Kind:             row.Kind,
-		Status:           row.Status,
-		LeaseDigest:      row.LeaseDigest,
-		Version:          row.Version,
-		Revision:         row.Revision,
-		LeaseExpiresAtMs: row.LeaseExpiresAtMs,
-		CreatedAtMs:      row.CreatedAtMs,
-		StartedAtMs:      row.StartedAtMs,
-		EndedAtMs:        row.EndedAtMs,
-		DryRun:           row.DryRun,
-		CreatedBy:        row.CreatedBy,
-		RestoredFrom:     row.RestoredFrom,
-		TokenID:          row.TokenID,
-		JobID:            row.JobID,
-		GitHead:          row.GitHead,
-		JournalVersion:   row.JournalVersion,
-		CheckpointBytes:  row.CheckpointBytes,
-	}
-}
-
-// fromListUpdateRow converts a ListUpdates join row, with its history fields
-// and checkpoint size, into a codec row.
-func fromListUpdateRow(row db.ListUpdatesRow) codec.UpdateRow {
-	return codec.UpdateRow{
-		StackID:          row.StackID,
-		ID:               row.ID,
-		Kind:             row.Kind,
-		Status:           row.Status,
-		LeaseDigest:      row.LeaseDigest,
-		Version:          row.Version,
-		Revision:         row.Revision,
-		LeaseExpiresAtMs: row.LeaseExpiresAtMs,
-		CreatedAtMs:      row.CreatedAtMs,
-		StartedAtMs:      row.StartedAtMs,
-		EndedAtMs:        row.EndedAtMs,
-		DryRun:           row.DryRun,
-		CreatedBy:        row.CreatedBy,
-		RestoredFrom:     row.RestoredFrom,
-		TokenID:          row.TokenID,
-		JobID:            row.JobID,
-		GitHead:          row.GitHead,
-		JournalVersion:   row.JournalVersion,
+		CLIVersion:       row.CliVersion,
 		CheckpointBytes:  row.CheckpointBytes,
 	}
 }

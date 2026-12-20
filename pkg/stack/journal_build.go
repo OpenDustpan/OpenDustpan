@@ -78,7 +78,16 @@ func (s *Updates) buildJournalCheckpoint(
 
 	var out bytes.Buffer
 
-	if err := s.replayer.Replay(buildCtx, open, batches, &out); err != nil {
+	// The build gives the CLI version of the update to the replayer when it
+	// takes one, so the manifest of the built checkpoint names the CLI that
+	// ran the update. A replayer without the method keeps the version that it
+	// was built with, the same as a start that stored no version.
+	replayer := s.replayer
+	if versioned, ok := s.replayer.(CLIVersionedReplayer); ok {
+		replayer = versioned.WithCLIVersion(manifestCLIVersion(u.CLIVersion)).Replayer
+	}
+
+	if err := replayer.Replay(buildCtx, open, batches, &out); err != nil {
 		if errors.Is(buildCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 			return zero, fmt.Errorf("build checkpoint of update %s: %w", u.ID, ErrJournalBuildTimeout)
 		}
@@ -86,6 +95,18 @@ func (s *Updates) buildJournalCheckpoint(
 	}
 
 	return s.builtCheckpoint(ref, u, out.Bytes())
+}
+
+// manifestCLIVersion returns the CLI version as the manifest of a deployment
+// records it. The update row holds the release without the leading v, and the
+// CLI writes its release with it, for example "v3.268.0". A start that stored
+// no version gives an empty manifest version.
+func manifestCLIVersion(version string) string {
+	if version == "" {
+		return ""
+	}
+
+	return "v" + version
 }
 
 // mapReplayBound maps a replay bound error to ErrTooLarge, so the handler

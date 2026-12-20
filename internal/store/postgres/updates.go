@@ -80,6 +80,7 @@ func (s *Store) CreateUpdate(
 			TokenID:          row.TokenID,
 			JobID:            row.JobID,
 			GitHead:          row.GitHead,
+			CliVersion:       row.CLIVersion,
 		})
 		if err != nil {
 			if isForeignKeyViolation(err) {
@@ -150,6 +151,7 @@ func (s *Store) GetUpdate(ctx context.Context, ref stack.Ref, id stack.UpdateID)
 		TokenID:          row.TokenID,
 		JobID:            row.JobID,
 		GitHead:          row.GitHead,
+		CLIVersion:       row.CliVersion,
 		JournalVersion:   row.JournalVersion,
 		CheckpointBytes:  row.CheckpointBytes,
 	}, ref)
@@ -320,6 +322,7 @@ func (s *Store) ActiveUpdate(ctx context.Context, ref stack.Ref) (stack.Update, 
 		TokenID:          row.TokenID,
 		JobID:            row.JobID,
 		GitHead:          row.GitHead,
+		CLIVersion:       row.CliVersion,
 		JournalVersion:   row.JournalVersion,
 		CheckpointBytes:  row.CheckpointBytes,
 	}, ref)
@@ -445,6 +448,7 @@ func listUpdatesWith(ctx context.Context, q *db.Queries, ref stack.Ref, page sta
 			TokenID:          rows[i].TokenID,
 			JobID:            rows[i].JobID,
 			GitHead:          rows[i].GitHead,
+			CLIVersion:       rows[i].CliVersion,
 			JournalVersion:   rows[i].JournalVersion,
 			CheckpointBytes:  rows[i].CheckpointBytes,
 		})
@@ -1238,6 +1242,7 @@ func saveUpdate(ctx context.Context, q *db.Queries, u stack.Update, stackID stri
 		JournalVersion:   row.JournalVersion,
 		TokenID:          row.TokenID,
 		JobID:            row.JobID,
+		CliVersion:       row.CLIVersion,
 		StackID:          row.StackID,
 		ID:               row.ID,
 		ExpectedRevision: row.Revision - 1,
