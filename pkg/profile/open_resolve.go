@@ -147,9 +147,9 @@ func parseAskedPaths(paths []string) (map[string][]string, error) {
 }
 
 // authorize checks that the caller may open: a job token never opens, and
-// the caller needs profile:open. A refusal writes one denied entry of the
-// kind access and no value.
-func (r *openResolver) authorize(ctx context.Context) error {
+// the caller needs profile:open on obj, the object of the root profile. A
+// refusal writes one denied entry of the kind access and no value.
+func (r *openResolver) authorize(ctx context.Context, obj identity.Object) error {
 	if r.actor.Principal.Credential == identity.CredentialJobToken {
 		err := fmt.Errorf("authorize %s: %w", identity.ActionProfileOpen, identity.ErrDenied)
 		r.recordDenied(ctx, audit.OutcomeDenied)
@@ -157,7 +157,7 @@ func (r *openResolver) authorize(ctx context.Context) error {
 		return err
 	}
 
-	if err := r.svc.require(ctx, r.actor, r.ns, identity.ActionProfileOpen); err != nil {
+	if err := r.svc.requireOn(ctx, r.actor, obj, identity.ActionProfileOpen); err != nil {
 		if errors.Is(err, identity.ErrDenied) {
 			r.recordDenied(ctx, audit.OutcomeDenied)
 		}
@@ -168,11 +168,12 @@ func (r *openResolver) authorize(ctx context.Context) error {
 	return nil
 }
 
-// recheck checks profile:open again before the open reads a revision. A grant
-// that ends during a long open stops the open at the next read: it fails
-// closed with identity.ErrDenied, and Open writes the denied entry.
-func (r *openResolver) recheck(ctx context.Context) error {
-	return r.svc.require(ctx, r.actor, r.ns, identity.ActionProfileOpen)
+// recheck checks profile:open on the profile id again before the open reads
+// a revision of it: the root profile and each profile that it imports. A
+// grant that ends during a long open stops the open at the next read: it
+// fails closed with identity.ErrDenied, and Open writes the denied entry.
+func (r *openResolver) recheck(ctx context.Context, id ID) error {
+	return r.svc.requireProfile(ctx, r.actor, r.ns, id, identity.ActionProfileOpen)
 }
 
 // recordDenied writes the denied entry of a refused open. A profile that is
@@ -269,11 +270,11 @@ func (s *Service) recordAccessRefused(
 
 // resolveRoot resolves the root profile and its imports.
 func (r *openResolver) resolveRoot(ctx context.Context, root Profile) (*profileTree, error) {
-	if err := r.recheck(ctx); err != nil {
+	if err := r.recheck(ctx, root.ID); err != nil {
 		return nil, err
 	}
 
-	rev, err := r.svc.store.Revision(ctx, r.ns, root.ID, At{Number: 0})
+	rev, err := r.svc.store.Revision(ctx, r.ns, root.ID, At{Number: 0, Tag: ""})
 	if err != nil {
 		return nil, fmt.Errorf("read revision of %s: %w", root.Name, err)
 	}
@@ -306,11 +307,11 @@ func (r *openResolver) resolve(ctx context.Context, id ID, depth int) (*profileT
 		return nil, fmt.Errorf("get profile %s: %w", id, err)
 	}
 
-	if recheckErr := r.recheck(ctx); recheckErr != nil {
+	if recheckErr := r.recheck(ctx, id); recheckErr != nil {
 		return nil, recheckErr
 	}
 
-	rev, err := r.svc.store.Revision(ctx, r.ns, id, At{Number: 0})
+	rev, err := r.svc.store.Revision(ctx, r.ns, id, At{Number: 0, Tag: ""})
 	if err != nil {
 		return nil, fmt.Errorf("read revision of %s: %w", p.Name, err)
 	}

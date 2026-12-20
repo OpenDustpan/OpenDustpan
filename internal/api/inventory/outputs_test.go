@@ -157,9 +157,10 @@ func newOutputsFixtureWith(
 	}
 
 	handler, err := apiinventory.NewHandler(apiinventory.Config{
-		Records:    nil,
-		Placements: nil,
-		Outputs:    reader, OutputSharing: nil, Views: nil, Namespaces: nsSvc, Units: reads,
+		AddressGate: nil,
+		Records:     nil,
+		Placements:  nil,
+		Outputs:     reader, OutputSharing: nil, Views: nil, Namespaces: nsSvc, Units: reads,
 		Deleted: &memDeleted{entries: nil}, History: nil, Lifecycles: testLifecycles(),
 		ReadScope: fixedScope{err: nil, ids: nil, all: true}, Collections: nil, Locks: nil, Moves: nil,
 		Authenticator: authn, Authorizer: authz, Audit: orTestAudit(auditStore),

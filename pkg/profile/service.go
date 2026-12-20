@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -39,15 +40,15 @@ type Config struct {
 	// Evaluator computes the expressions of an open. It is required: Open
 	// fails without it.
 	Evaluator Evaluator
-	Now       func() time.Time
+	// Notifier receives the notifications of the changes of tags, labels
+	// deletions, restores and retractions. Nil means that the service sends none, and logs each
+	// one that it does not send.
+	Notifier notify.Outbox
+	Now      func() time.Time
 	// Retention is the recovery window of a deleted profile: a delete sets
 	// the end of the window to the time of the delete plus Retention. Zero
 	// means DeletedRetention. A value below zero is refused.
 	Retention time.Duration
-	// Notifier receives the notifications profile.deleted and
-	// profile.restored after the write. Nil sends none, and logs each one
-	// that it does not send.
-	Notifier noticeOutbox
 	// Logger receives the warning of an audit entry that could not be
 	// written. Nil means that the warning goes nowhere. A warning holds no
 	// value and no error text.
@@ -66,9 +67,9 @@ type Service struct {
 	authz      identity.Authorizer
 	sessions   Sessions
 	evaluator  Evaluator
+	notifier   notify.Outbox
 	now        func() time.Time
 	retention  time.Duration
-	notifier   noticeOutbox
 	logger     *slog.Logger
 	// freshGuard says if a reveal needs a fresh authentication. Its check
 	// returns ErrFreshRequired, so a refusal of the guard means that the
@@ -155,7 +156,8 @@ type RevisionPage struct {
 	Limit  int
 }
 
-// ReadOptions selects what a read answers. Revision 0 is the newest. Reveal
+// ReadOptions selects what a read answers. Revision 0 and no Tag is the
+// newest. Reveal
 // also answers the plain text of each secret: it needs profile:open and a
 // fresh authentication, and writes an audit entry of the kind reveal before
 // it answers. If the entry fails, no value leaves.
@@ -164,9 +166,13 @@ type RevisionPage struct {
 // that refuses the reveal. A reveal with no Fresh fails with ErrFreshRequired.
 // A refused reveal writes an entry of the kind reveal with the outcome
 // failure.
+//
+// Tag names the revision by a tag in place of Revision. At most one of them
+// is set.
 type ReadOptions struct {
 	Fresh    func() error
 	Revision int
+	Tag      TagName
 	Reveal   bool
 }
 
@@ -219,9 +225,9 @@ func NewService(cfg Config, opts ...Option) (*Service, error) {
 		authz:      cfg.Authorizer,
 		sessions:   cfg.Sessions,
 		evaluator:  cfg.Evaluator,
+		notifier:   cfg.Notifier,
 		now:        now,
 		retention:  retention,
-		notifier:   cfg.Notifier,
 		logger:     logger,
 		freshGuard: guard,
 	}
@@ -300,7 +306,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 }
 
 // Locate finds the profile that a write or a delete acts on. It checks action
-// on the namespace, which is the action of the route, and not profile:read:
+// on the profile, which is the action of the route, and not profile:read:
 // a caller that may only write can still save. The action must be
 // profile:write or profile:manage.
 func (s *Service) Locate(ctx context.Context, a *Actor, t Target, action identity.Action) (Profile, error) {
@@ -308,30 +314,12 @@ func (s *Service) Locate(ctx context.Context, a *Actor, t Target, action identit
 		return Profile{}, fmt.Errorf("%w: locate needs profile:write or profile:manage", ErrInvalid)
 	}
 
-	if err := s.require(ctx, a, t.Namespace, action); err != nil {
-		return Profile{}, err
-	}
-
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
-	if err != nil {
-		return Profile{}, fmt.Errorf("get profile %s: %w", t.Ref, err)
-	}
-
-	return p, nil
+	return s.findAuthorized(ctx, a, t, action)
 }
 
 // Get reads the metadata of one profile.
 func (s *Service) Get(ctx context.Context, a *Actor, t Target) (Profile, error) {
-	if err := s.require(ctx, a, t.Namespace, identity.ActionProfileRead); err != nil {
-		return Profile{}, err
-	}
-
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
-	if err != nil {
-		return Profile{}, fmt.Errorf("get profile %s: %w", t.Ref, err)
-	}
-
-	return p, nil
+	return s.findAuthorized(ctx, a, t, identity.ActionProfileRead)
 }
 
 // List reads one page of profiles of the namespace in q.
@@ -365,24 +353,22 @@ func (s *Service) Revisions(ctx context.Context, a *Actor, t Target, page Revisi
 
 // Read reads one revision of a profile.
 func (s *Service) Read(ctx context.Context, a *Actor, t Target, o ReadOptions) (View, error) {
-	if err := s.require(ctx, a, t.Namespace, identity.ActionProfileRead); err != nil {
+	p, err := s.findAuthorized(ctx, a, t, identity.ActionProfileRead)
+	if err != nil {
 		return View{}, err
 	}
 
 	if o.Reveal {
-		if err := s.authorizeReveal(ctx, a, t, o); err != nil {
-			return View{}, err
+		if revealErr := s.authorizeReveal(ctx, a, t, p.ID, o); revealErr != nil {
+			return View{}, revealErr
 		}
 	}
 
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
-	if err != nil {
-		return View{}, fmt.Errorf("get profile %s: %w", t.Ref, err)
-	}
+	at := At{Number: o.Revision, Tag: o.Tag}
 
-	r, err := s.store.Revision(ctx, t.Namespace, p.ID, At{Number: o.Revision})
+	r, err := s.store.Revision(ctx, t.Namespace, p.ID, at)
 	if err != nil {
-		return View{}, fmt.Errorf("read revision %d of %s: %w", o.Revision, p.Name, err)
+		return View{}, fmt.Errorf("read %s of %s: %w", describeAt(at), p.Name, err)
 	}
 
 	doc, err := ParseDocument(r.Document)
@@ -530,7 +516,7 @@ func (s *Service) seal(ctx context.Context, a *Actor, job sealJob) ([]byte, erro
 	}
 
 	if changes := RoutingChanges(job.before, after); len(changes) > 0 {
-		if authErr := s.require(ctx, a, job.ns, identity.ActionProfileOpen); authErr != nil {
+		if authErr := s.requireProfile(ctx, a, job.ns, job.id, identity.ActionProfileOpen); authErr != nil {
 			if errors.Is(authErr, identity.ErrDenied) {
 				return nil, &RoutingError{Changes: changes}
 			}
@@ -577,8 +563,8 @@ func (s *Service) checkSealed(ctx context.Context, sc secret.Scope, doc *Documen
 // authorizeReveal checks that the caller may reveal: it needs profile:open,
 // and then a fresh authentication. A refusal of profile:open writes the denied
 // entry, and a refusal of the fresh authentication writes the failure entry.
-func (s *Service) authorizeReveal(ctx context.Context, a *Actor, t Target, o ReadOptions) error {
-	if err := s.require(ctx, a, t.Namespace, identity.ActionProfileOpen); err != nil {
+func (s *Service) authorizeReveal(ctx context.Context, a *Actor, t Target, id ID, o ReadOptions) error {
+	if err := s.requireProfile(ctx, a, t.Namespace, id, identity.ActionProfileOpen); err != nil {
 		if errors.Is(err, identity.ErrDenied) {
 			err = errors.Join(err, s.recordDenied(ctx, a, t))
 		}
@@ -714,7 +700,8 @@ func (s *Service) prepare(
 	number int,
 	reason string,
 ) (Profile, base, error) {
-	if err := s.require(ctx, a, t.Namespace, identity.ActionProfileWrite); err != nil {
+	p, err := s.findAuthorized(ctx, a, t, identity.ActionProfileWrite)
+	if err != nil {
 		return Profile{}, base{}, err
 	}
 
@@ -722,13 +709,8 @@ func (s *Service) prepare(
 		return Profile{}, base{}, fmt.Errorf("%w: name the revision that you read: send If-Match", ErrInvalid)
 	}
 
-	if err := audit.ValidateReason(reason); err != nil {
+	if err = audit.ValidateReason(reason); err != nil {
 		return Profile{}, base{}, fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
-	if err != nil {
-		return Profile{}, base{}, fmt.Errorf("get profile %s: %w", t.Ref, err)
 	}
 
 	if p.Latest != number {
@@ -736,7 +718,7 @@ func (s *Service) prepare(
 			ErrConflict, number, p.Name, p.Latest)
 	}
 
-	r, err := s.store.Revision(ctx, t.Namespace, p.ID, At{Number: number})
+	r, err := s.store.Revision(ctx, t.Namespace, p.ID, At{Number: number, Tag: ""})
 	if err != nil {
 		return Profile{}, base{}, fmt.Errorf("read revision %d of %s: %w", number, p.Name, err)
 	}

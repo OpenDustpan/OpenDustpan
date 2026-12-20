@@ -167,7 +167,7 @@ func (p *Profiles) Create(
 		return profile.Profile{}, fmt.Errorf("%w: a new profile has revision 1 of its own", profile.ErrInvalid)
 	}
 
-	written := profile.Written{Profile: pr, Revision: &r}
+	written := profile.Written{Profile: pr, Revision: &r, Tag: nil, Labels: nil}
 
 	err := p.inAuditedTx(ctx, fence, e, &written, func(q *db.Queries) error {
 		nsID, err := profileNamespaceID(ctx, q, pr.Namespace)
@@ -314,9 +314,8 @@ func (p *Profiles) Revision(
 	id profile.ID,
 	at profile.At,
 ) (profile.Revision, error) {
-	number := at.Number
-	if number < 0 {
-		return profile.Revision{}, fmt.Errorf("%w: revision number %d", profile.ErrInvalid, number)
+	if err := at.Check(); err != nil {
+		return profile.Revision{}, err
 	}
 
 	var rev profile.Revision
@@ -336,8 +335,9 @@ func (p *Profiles) Revision(
 			(*hook)()
 		}
 
-		if number == 0 {
-			number = int(row.Latest)
+		number, err := revisionNumber(ctx, q, row, at)
+		if err != nil {
+			return err
 		}
 
 		got, err := q.GetProfileRevision(ctx, db.GetProfileRevisionParams{
@@ -458,7 +458,7 @@ func (p *Profiles) Save(
 
 		row.Latest, row.UpdatedAtMs = int64(r.Number), codec.Millis(r.CreatedAt)
 		updated = codec.ProfileFromRow(at.Namespace, codec.ProfileRow(row))
-		written = profile.Written{Profile: updated, Revision: &r}
+		written = profile.Written{Profile: updated, Revision: &r, Tag: nil, Labels: nil}
 
 		return nil
 	})

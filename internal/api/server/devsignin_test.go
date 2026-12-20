@@ -14,6 +14,7 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/devcode"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -189,8 +190,8 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 		Access:             d.accessFor(t, parts),
 		Tokens:             d.tokens,
 		Audit:              d.st,
-		IPAllowlists:       nil,
 		Gates:              nil,
+		UnitLocks:          nil,
 		SessionPolicy:      d.policies,
 		SessionKeys:        nil,
 		CheckpointEpochs:   nil,
@@ -218,7 +219,7 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 			PasskeySignIn:       nil,
 			PasskeyBeginLimiter: nil,
 			PasskeyLimiter:      nil,
-		},
+		}, ConsoleSignIn: consolesignin.Stored,
 		InstallationKind:  parts.kind,
 		StateWriteGates:   parts.stateWrite,
 		Workers:           nil,
@@ -309,6 +310,8 @@ func (e devEnv) post(t *testing.T, body string) *httptest.ResponseRecorder {
 	t.Helper()
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, devCodeRoute, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+
 	rec := httptest.NewRecorder()
 	e.handler.ServeHTTP(rec, req)
 
@@ -804,6 +807,8 @@ func postTo(t *testing.T, handler testHandler, body string) *httptest.ResponseRe
 	t.Helper()
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, devCodeRoute, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 

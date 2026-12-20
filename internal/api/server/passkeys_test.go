@@ -39,7 +39,7 @@ const (
 
 // testFreshWindow is the freshness window of the passkey services of the route
 // tests: the default of the session policy.
-func testFreshWindow(context.Context) time.Duration { return session.DefaultTokenFreshness }
+func testFreshWindow(context.Context) time.Duration { return session.DefaultFreshAuth }
 
 // newRoutePasskeys returns the passkey service of the route tests, over st,
 // with no authorizer and no guard: only an administrator of the identity

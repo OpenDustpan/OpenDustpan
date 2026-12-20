@@ -10,8 +10,33 @@ issues its own console session.
 - The public URL of the server, with HTTPS. Set it with `--public-url`
   (`DUSTPAN_PUBLIC_URL`). The server refuses the sign-in without it.
   The password sign-in of a local user also needs it. Without it, the policy
-  shows `enabled: false` with the source `public-url`, and the sign-in answers
-  403 with `local-user.public-url-required`.
+  shows `enabled: false` with the source `no-public-url`, and the sign-in
+  answers 403 with `local-user.public-url-required`.
+- A store that keeps console sessions and sign-in providers. The built-in
+  SQLite and PostgreSQL stores keep both.
+
+### Why the server has no console sign-in
+
+The capabilities document (`GET /api/dustpan/v1/capabilities`) shows a
+signed-in caller the field `consoleSignIn`: `configured` says whether the
+installation has a console sign-in, and `condition` names the condition that
+decides it.
+
+| `condition` | Console sign-in | What decides it |
+| --- | --- | --- |
+| `provider` | yes | The configuration names an identity provider. |
+| `dev` | yes | The server runs the dev sign-in of `opendustpan dev`. |
+| `stored` | yes | The store keeps sessions and sign-in providers, and the public URL is usable. |
+| `store-keeps-no-providers` | no | The store of the server keeps no sign-in providers. |
+| `store-keeps-no-sessions` | no | The store of the server keeps no console sessions. |
+| `no-public-url` | no | The server has no public URL. Set `--public-url`. |
+| `public-url-not-usable` | no | The public URL is not `https`, and not `http` on a loopback host. |
+
+The server checks the four causes in the order of the table and shows the
+first one that applies. The local-user policy shows the same cause as its
+`enabledSource`, and the password routes answer the error code of the cause:
+`local-user.store-keeps-no-providers`, `local-user.store-keeps-no-sessions`,
+`local-user.public-url-required` or `local-user.public-url-not-usable`.
 - A client of the server at the provider: a client ID and a client secret.
 - The redirect URI of that client at the provider:
   `<public URL>/api/server/sign-in/<provider ID>/callback`.
@@ -342,7 +367,7 @@ on the same routes as with a token. An access token never creates or
 rotates a token: the request answers 403 with the error code
 `mfa.fresh-step-required`, and changes nothing. The bootstrap admin token is
 an access token for this rule, also on every change in the list below. The sign-in of the session
-must be fresh: the token freshness window of the session policy sets how old it
+must be fresh: the fresh-authentication window of the session policy sets how old it
 can be. The default is 15 minutes. A window of 0 asks for a fresh
 authentication at each step, so no sign-in passes. The other values are 60
 to 900 seconds.
@@ -428,7 +453,7 @@ example one that ended, answers 401 as before. A refused
 change adds a failure entry to the audit log.
 
 Set the window with `PATCH /api/server/session-policy` and the field
-`tokenFreshnessSeconds` (action `server:manage-sign-in`): 0, or 60 to
+`freshAuthSeconds` (action `server:manage-sign-in`): 0, or 60 to
 900 seconds. A change of the session policy from a console session
 also needs a sign-in inside the window, so an old session cannot change
 the window.

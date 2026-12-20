@@ -26,17 +26,13 @@ type Removal struct {
 // ErrDeletionProtected while its deletion protection is on. Each of these
 // refusals writes an audit entry with the outcome failure.
 func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) error {
-	if err := s.require(ctx, a, t.Namespace, identity.ActionProfileManage); err != nil {
+	p, err := s.findAuthorized(ctx, a, t, identity.ActionProfileManage)
+	if err != nil {
 		return err
 	}
 
-	if err := audit.ValidateReason(in.Reason); err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
-	if err != nil {
-		return fmt.Errorf("get profile %s: %w", t.Ref, err)
+	if reasonErr := audit.ValidateReason(in.Reason); reasonErr != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, reasonErr)
 	}
 
 	fence, err := s.fence(ctx, t.Namespace)
@@ -83,7 +79,7 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 	}
 
 	until := d.PurgeAfter.UTC().Format(time.RFC3339)
-	s.notifyChange(ctx, a, notice{
+	s.notifyChange(ctx, a, lifecycleNotice{
 		typ: notify.ProfileDeleted, p: p,
 		summary: "The profile " + string(p.Name) + " was deleted. A restore can bring it back until " + until + ".",
 		attrs:   map[string]string{"purge-after": until},
@@ -135,7 +131,7 @@ func (s *Service) Restore(ctx context.Context, a *Actor, ns namespace.Name, id I
 		return Profile{}, fmt.Errorf("restore profile %s: %w", id, err)
 	}
 
-	s.notifyChange(ctx, a, notice{
+	s.notifyChange(ctx, a, lifecycleNotice{
 		typ: notify.ProfileRestored, p: p, summary: "The profile " + string(p.Name) + " was restored.", attrs: nil,
 	})
 
@@ -162,17 +158,18 @@ func (s *Service) ListDeleted(ctx context.Context, a *Actor, q DeletedFilter) (D
 // needs profile:manage, as the delete that the deletion protection stops
 // does. reason goes to the audit entry.
 func (s *Service) SetSettings(ctx context.Context, a *Actor, at Anchor, set Settings, reason string) (Profile, error) {
-	if err := s.require(ctx, a, at.Namespace, identity.ActionProfileManage); err != nil {
+	p, err := s.findAuthorized(
+		ctx,
+		a,
+		Target{Namespace: at.Namespace, Ref: RefByID(at.ID)},
+		identity.ActionProfileManage,
+	)
+	if err != nil {
 		return Profile{}, err
 	}
 
-	if err := audit.ValidateReason(reason); err != nil {
-		return Profile{}, fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-
-	p, err := s.store.Get(ctx, at.Namespace, RefByID(at.ID))
-	if err != nil {
-		return Profile{}, fmt.Errorf("get profile %s: %w", at.ID, err)
+	if reasonErr := audit.ValidateReason(reason); reasonErr != nil {
+		return Profile{}, fmt.Errorf("%w: %w", ErrInvalid, reasonErr)
 	}
 
 	fence, err := s.fence(ctx, at.Namespace)

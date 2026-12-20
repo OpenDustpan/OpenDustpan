@@ -192,6 +192,21 @@ A version that is not finalized answers 404 with the code
 `state-version.not-found`. A lock that another principal holds answers 409 with
 the code `workspace.locked`.
 
+Each restore writes one entry of the kind `change` to the audit log, in the
+transaction that makes the restored version current. The entry names the
+principal, the version that the restore copied and the new version. A restore
+of a Pulumi stack with
+`POST /api/stacks/{namespace}/{project}/{stack}/restore/{version}` writes the
+same entry. To find it, run:
+
+```sh
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  "https://dustpan.example.com/api/audit/entries?organization=acme"
+```
+
+The [audit log guide](audit-log.md#restore-entries) lists each field of the
+entry.
+
 ## Masked reads of state
 
 The routes that read a resource, diff two states, or reveal one value open the

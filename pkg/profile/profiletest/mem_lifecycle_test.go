@@ -102,7 +102,7 @@ func (m *mem) Restore(
 		return profile.Profile{}, err
 	}
 
-	if err := m.finish(ctx, profile.Written{Profile: p.Profile, Revision: nil}); err != nil {
+	if err := m.finish(ctx, profile.Written{Profile: p.Profile, Revision: nil, Tag: nil, Labels: nil}); err != nil {
 		return profile.Profile{}, err
 	}
 
@@ -134,13 +134,27 @@ func (m *mem) restorable(p *memProfile) error {
 		return profile.ErrLimit
 	}
 
-	for _, id := range p.revisions[len(p.revisions)-1].Reads {
+	newest := p.revisions[len(p.revisions)-1]
+	for _, id := range newest.Reads {
 		if _, err := m.live(p.Namespace, id); err != nil {
 			return fmt.Errorf("%w: the profile reads %s, which is not live", profile.ErrConflict, id)
 		}
 	}
 
-	return nil
+	return profile.CheckRestoreReads(newest.Document, newest.Reads, func(name profile.Name) (profile.ID, error) {
+		return m.liveByName(p.Namespace, name)
+	})
+}
+
+// liveByName returns the ID of the live profile name of ns, or ErrNotFound.
+func (m *mem) liveByName(ns namespace.Name, name profile.Name) (profile.ID, error) {
+	for _, q := range m.profiles {
+		if q.Namespace == ns && !q.deleted && q.Name == name {
+			return q.ID, nil
+		}
+	}
+
+	return "", profile.ErrNotFound
 }
 
 func (m *mem) ListDeleted(_ context.Context, q profile.DeletedFilter) (profile.DeletedPage, error) {
@@ -287,7 +301,8 @@ func (m *mem) SetSettings(
 	updated := p.Profile
 	updated.DeletionProtection = set.DeletionProtection
 
-	if finishErr := m.finish(ctx, profile.Written{Profile: updated, Revision: nil}); finishErr != nil {
+	written := profile.Written{Profile: updated, Revision: nil, Tag: nil, Labels: nil}
+	if finishErr := m.finish(ctx, written); finishErr != nil {
 		return profile.Profile{}, finishErr
 	}
 
@@ -298,7 +313,8 @@ func (m *mem) SetSettings(
 }
 
 // remnants counts what the memory store holds of the profile id of ns: the
-// profile, its sessions and each read of another revision that names it.
+// profile, its revisions, its tags, its labels, its sessions and each read of another
+// revision that names it.
 func (m *mem) remnants(t *testing.T, ns namespace.Name, id profile.ID) int {
 	t.Helper()
 
@@ -308,7 +324,7 @@ func (m *mem) remnants(t *testing.T, ns namespace.Name, id profile.ID) int {
 	n := 0
 
 	if p, ok := m.profiles[id]; ok && p.Namespace == ns {
-		n += 1 + len(p.revisions)
+		n += 1 + len(p.revisions) + len(p.tags) + len(p.labels)
 	}
 
 	for _, q := range m.profiles {

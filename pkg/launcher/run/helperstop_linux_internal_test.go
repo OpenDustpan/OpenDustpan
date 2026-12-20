@@ -186,7 +186,7 @@ func TestStartStepHelperChecksBeforeBind(t *testing.T) {
 
 			sDir := makeStepDir(t, pathDir(t), "s-0")
 
-			s, err := inProcessIdentity(t).startStepHelper(sDir, tc.server(t), tc.token)
+			s, err := inProcessIdentity(t).startStepHelper(sDir, tc.server(t), tc.token, noGit())
 			if s != nil || !errors.Is(err, errHelperConfig) {
 				t.Fatalf("startStepHelper = %v, %v; want no helper and errHelperConfig", s, err)
 			}

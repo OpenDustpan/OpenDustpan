@@ -1200,11 +1200,19 @@ const seedDeployment = `{"manifest":{},"resources":[` +
 func (e *Env) SeedResources(ctx context.Context, tb testing.TB, stackName string) {
 	tb.Helper()
 
-	held := e.StartHeldUpdate(ctx, tb, Namespace, Project, stackName)
+	e.SeedResourcesIn(ctx, tb, Namespace, Project, stackName)
+}
+
+// SeedResourcesIn is SeedResources for the stack stackName of project in the
+// namespace ns.
+func (e *Env) SeedResourcesIn(ctx context.Context, tb testing.TB, ns, project, stackName string) {
+	tb.Helper()
+
+	held := e.StartHeldUpdate(ctx, tb, ns, project, stackName)
 
 	e.apiCall(ctx, tb, apiRequest{
 		Method: http.MethodPatch,
-		Path:   "/api/stacks/" + Namespace + "/" + Project + "/" + stackName + "/update/" + held.ID + "/checkpoint",
+		Path:   "/api/stacks/" + ns + "/" + project + "/" + stackName + "/update/" + held.ID + "/checkpoint",
 		Auth:   "update-token " + held.Lease,
 		Body:   `{"version":` + strconv.Itoa(seedSchemaVersion) + `,"deployment":` + seedDeployment + `}`,
 		Out:    nil,
@@ -1933,6 +1941,15 @@ func (e *Env) APIStep(ctx context.Context, t *testing.T, token string, spec APIS
 func (e *Env) APIStepWithHeaders(ctx context.Context, t *testing.T, spec APIStepSpec, headers map[string]string) {
 	t.Helper()
 	e.apiStepWith(ctx, t, e.token, spec, headers)
+}
+
+// APIStepAsWithHeaders is APIStep with extra request headers, for example
+// Idempotency-Key, sent with token.
+func (e *Env) APIStepAsWithHeaders(
+	ctx context.Context, t *testing.T, token string, spec APIStepSpec, headers map[string]string,
+) {
+	t.Helper()
+	e.apiStepWith(ctx, t, token, spec, headers)
 }
 
 // apiStepPause is the pause between two calls of APIStepUntil.

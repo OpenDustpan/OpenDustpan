@@ -20,12 +20,14 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -176,7 +178,7 @@ func invalidListError(err error, keyErr *setting.KeyError) error {
 	var reason string
 
 	switch {
-	case keyErr != nil && keyErr.Key == ipallow.SettingInstallation && errors.Is(err, setting.ErrInvalidValue):
+	case keyErr != nil && isListKey(keyErr.Key) && errors.Is(err, setting.ErrInvalidValue):
 		reason = keyErr.Reason
 	case errors.Is(err, ipallow.ErrInvalidList):
 		reason = err.Error()
@@ -188,6 +190,11 @@ func invalidListError(err error, keyErr *setting.KeyError) error {
 		status: http.StatusBadRequest, code: errcode.IPAllowlistInvalidCIDR, args: nil,
 		message: "the IP allowlist is not valid: " + reason,
 	}
+}
+
+// isListKey reports whether key holds an IP allowlist.
+func isListKey(key string) bool {
+	return key == ipallow.SettingInstallation || key == ipallow.SettingNamespace
 }
 
 // settingsOf converts a resource to its wire form.
@@ -352,7 +359,15 @@ func manageAction(obj identity.Object) identity.Action {
 // getSettings serves GET /api/dustpan/v1/settings and the namespace form. It
 // answers 200 with each declared setting of the scope and the revision, which
 // is also the ETag.
-func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object) {
+func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
+	h.getSettingsOf(w, r, p, obj, wholeResource)
+}
+
+// getSettingsOf serves a read of the settings of obj that group shows: each
+// setting of the scope for the whole resource, or the settings of a view.
+func (h *Handler) getSettingsOf(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, group settingsGroup,
+) {
 	ctx := r.Context()
 
 	if h.settings == nil {
@@ -370,7 +385,7 @@ func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request, _ identity
 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("ETag", settingsETag(res.Revision))
-	h.writeJSON(ctx, w, http.StatusOK, h.scopeSettings(obj, res))
+	h.writeJSON(ctx, w, http.StatusOK, group.of(h.scopeSettings(obj, h.readableSettings(ctx, p, obj, res))))
 }
 
 // patchSettings serves PATCH /api/dustpan/v1/settings and the namespace form.
@@ -388,6 +403,15 @@ func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request, _ identity
 // another body or another If-Match is refused with 422. The caller is
 // authorized before this handler runs: a replay never skips that check.
 func (h *Handler) patchSettings(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
+	h.patchSettingsOf(w, r, p, obj, wholeResource)
+}
+
+// patchSettingsOf serves a change of the settings of obj that group shows. A
+// view takes only the keys of its group: any other key answers 400
+// settings.key-unknown, and nothing changes.
+func (h *Handler) patchSettingsOf(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, group settingsGroup,
+) {
 	ctx := r.Context()
 
 	if h.settings == nil {
@@ -397,8 +421,12 @@ func (h *Handler) patchSettings(w http.ResponseWriter, r *http.Request, p identi
 	}
 
 	h.keyed(w, r, p, keyedCall{
-		build:    func(result any) (idempotency.Answer, error) { return h.settingsAnswer(obj, result) },
-		serve:    func(w http.ResponseWriter, r *http.Request) { h.writeSettingsPatch(w, r, p, obj) },
+		build: func(result any) (idempotency.Answer, error) {
+			return h.settingsAnswer(ctx, p, settingsTarget{obj: obj, group: group}, result)
+		},
+		serve: func(w http.ResponseWriter, r *http.Request) {
+			h.writeSettingsPatch(w, r, p, settingsTarget{obj: obj, group: group})
+		},
 		required: true,
 	})
 }
@@ -408,14 +436,20 @@ func (h *Handler) patchSettings(w http.ResponseWriter, r *http.Request, p identi
 var errSettingsResult = errors.New("the settings change passed a result of another type")
 
 // settingsAnswer makes the stored answer of a change from its result. The
-// stored answer and the sent answer are one.
-func (h *Handler) settingsAnswer(obj identity.Object, result any) (idempotency.Answer, error) {
+// stored answer and the sent answer are one. It leaves out each setting that
+// p may not read.
+func (h *Handler) settingsAnswer(
+	ctx context.Context, p identity.Principal, target settingsTarget, result any,
+) (idempotency.Answer, error) {
 	res, ok := result.(setting.Result)
 	if !ok {
 		return idempotency.Answer{}, errSettingsResult
 	}
 
-	answer, err := jsonAnswer(http.StatusOK, 0, h.scopeSettings(obj, res.Resource), "")
+	obj := target.obj
+	body := target.group.of(h.scopeSettings(obj, h.readableSettings(ctx, p, obj, res.Resource)))
+
+	answer, err := jsonAnswer(http.StatusOK, 0, body, "")
 	if err != nil {
 		return idempotency.Answer{}, err
 	}
@@ -428,14 +462,21 @@ func (h *Handler) settingsAnswer(obj identity.Object, result any) (idempotency.A
 
 // writeSettingsPatch runs the change of a PATCH and writes its answer.
 func (h *Handler) writeSettingsPatch(
-	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, target settingsTarget,
 ) {
 	ctx := r.Context()
+	obj := target.obj
 	scope := settingScope(obj)
 
 	patch, revision, err := h.readSettingsPatch(w, r, scope)
 	if err != nil {
 		h.refuseSettings(w, r, p, obj, err)
+
+		return
+	}
+
+	if groupErr := target.group.holds(patch); groupErr != nil {
+		h.refuseSettings(w, r, p, obj, settingsError(groupErr))
 
 		return
 	}
@@ -465,7 +506,7 @@ func (h *Handler) writeSettingsPatch(
 		return
 	}
 
-	answer, err := h.settingsAnswer(obj, res)
+	answer, err := h.settingsAnswer(ctx, p, target, res)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -475,29 +516,70 @@ func (h *Handler) writeSettingsPatch(
 	writeAnswer(w, answer)
 }
 
-// settingExtraActions maps an installation setting to the action that a change
-// of it needs besides server:manage-settings. The restore access setting
-// widens which restores replace the access tables, so only a holder of the
-// action that guards that replace may change it.
-func settingExtraActions() map[string]identity.Action {
+// settingExtraActions maps a setting of the level to the action that a change
+// of it needs besides the manage-settings action of the scope. The restore
+// access setting widens which restores replace the access tables, so only a
+// holder of the action that guards that replace may change it. The list of a
+// namespace shows and sets the network reach of the namespace, so only a
+// holder of namespace:manage-ip-allowlist may change it.
+func settingExtraActions(level setting.Level) map[string]identity.Action {
+	if level == setting.LevelNamespace {
+		return map[string]identity.Action{
+			ipallow.SettingNamespace: identity.ActionNamespaceManageIPAllowlist,
+		}
+	}
+
 	return map[string]identity.Action{
 		backup.SettingRestoreAccessTables: identity.ActionServerRestoreAccess,
 	}
 }
 
+// readableSettings returns res without each setting whose extra action
+// (settingExtraActions) p does not hold on the object of the scope. The list
+// of a namespace shows the network layout of the operator, so only a holder of
+// namespace:manage-ip-allowlist reads it. Fail closed: with no authorizer, or
+// on any error of the check, the setting is left out.
+func (h *Handler) readableSettings(
+	ctx context.Context, p identity.Principal, obj identity.Object, res setting.Resource,
+) setting.Resource {
+	scope := settingScope(obj)
+	if scope.IsInstallation() {
+		return res
+	}
+
+	extra := settingExtraActions(scope.Level())
+	target := identity.NamespaceObject(scope.Namespace)
+	items := make([]setting.Item, 0, len(res.Items))
+
+	for i := range res.Items {
+		action, ok := extra[res.Items[i].Key]
+		if ok && (h.authz == nil || h.authz.Authorize(ctx, p, action, target) != nil) {
+			continue
+		}
+
+		items = append(items, res.Items[i])
+	}
+
+	return setting.Resource{Items: items, Revision: res.Revision}
+}
+
 // authorizeSettingEdits checks, at the point of use, the extra action of each
-// edit of patch on the installation. The route authorized server:manage-settings
-// already. Defense in depth: this check does not rely on the route row, the
-// fresh-step rule of the settings service or the restore step, and it fails
-// closed when the server has no authorizer. A denied edit changes nothing.
+// edit of patch, on the object of the scope. The route authorized the
+// manage-settings action of the scope already. Defense in depth: this check
+// does not rely on the route row, the fresh-step rule of the settings service
+// or the restore step, and it fails closed when the server has no authorizer.
+// A denied edit changes nothing.
 func (h *Handler) authorizeSettingEdits(
 	ctx context.Context, p identity.Principal, obj identity.Object, patch setting.Patch,
 ) error {
-	if obj.Namespace() != "" {
-		return nil
+	scope := settingScope(obj)
+	target := identity.ServerObject()
+
+	if !scope.IsInstallation() {
+		target = identity.NamespaceObject(scope.Namespace)
 	}
 
-	extra := settingExtraActions()
+	extra := settingExtraActions(scope.Level())
 
 	for _, edit := range patch {
 		action, ok := extra[edit.Key]
@@ -509,7 +591,7 @@ func (h *Handler) authorizeSettingEdits(
 			return identity.ErrDenied
 		}
 
-		if err := h.authz.Authorize(ctx, p, action, identity.ServerObject()); err != nil {
+		if err := h.authz.Authorize(ctx, p, action, target); err != nil {
 			return fmt.Errorf("change setting %s: %w", edit.Key, err)
 		}
 	}
@@ -553,7 +635,21 @@ func (h *Handler) readSettingsPatch(
 // applySettings applies patch. A change that reduces security first answers
 // setting.ErrFreshStepRequired from the service, with nothing written. Then
 // the request proves a fresh authentication, and the change runs again with it.
+//
+// Each error of a change goes through settingsChangeError here, once, so the
+// change with the fresh authentication gets the same answers as the first
+// one.
 func (h *Handler) applySettings(
+	r *http.Request, p identity.Principal, obj identity.Object, patch setting.Patch, revision int64,
+) (setting.Result, error) {
+	res, err := h.runSettingsChange(r, p, obj, patch, revision)
+
+	return res, settingsChangeError(err)
+}
+
+// runSettingsChange runs the change of applySettings and returns the errors
+// of the service as they are.
+func (h *Handler) runSettingsChange(
 	r *http.Request, p identity.Principal, obj identity.Object, patch setting.Patch, revision int64,
 ) (setting.Result, error) {
 	scope := settingScope(obj)
@@ -561,18 +657,38 @@ func (h *Handler) applySettings(
 
 	res, err := h.settings.Patch(r.Context(), scope, patch, req)
 	if !errors.Is(err, setting.ErrFreshStepRequired) {
-		return res, settingsError(err)
+		return res, err
 	}
 
 	if freshErr := h.requireFreshStep(r); freshErr != nil {
 		return setting.Result{Resource: setting.Resource{Items: nil, Revision: 0}, Changed: nil}, freshErr
 	}
 
+	// The server did not ask for the fresh step because the installation has
+	// no console sign-in. The audit entry of the change records it and the
+	// cause, so a person can see why the change needed no step.
+	if h.signIn == nil {
+		req.Entry.Changes = append(req.Entry.Changes, freshStepSkipped(h.consoleSignIn))
+	}
+
 	req.Fresh = true
 
-	res, err = h.settings.Patch(r.Context(), scope, patch, req)
+	return h.settings.Patch(r.Context(), scope, patch, req)
+}
 
-	return res, settingsError(err)
+// settingsChangeError maps an error of a settings change to its answer. The
+// transaction of a change applies the rule of a sign-in path, so a refusal of
+// the rule gets the answer of the rule; any other error goes to
+// settingsError.
+func settingsChangeError(err error) error {
+	switch {
+	case errors.Is(err, localuser.ErrNoSignInPath):
+		return errNoSignInPath
+	case errors.Is(err, localuser.ErrSignInPathUnavailable):
+		return errSignInPathUnknown
+	default:
+		return settingsError(err)
+	}
 }
 
 // requireFreshStep checks the fresh authentication of the request for a
@@ -619,9 +735,17 @@ func (h *Handler) refuseSettings(
 	// refusal of the caller as well.
 	// A change that the server cannot check for a lock-out is refused, and
 	// the refusal is a denial with an entry too.
-	if refused || errors.Is(err, errReauthenticate) || errors.Is(err, errSignInPathUnknown) {
+	// The check of the extra action of a key refuses a caller that the route
+	// let in. Fail closed: the refusal is a denial with an entry.
+	denied := errors.Is(err, identity.ErrDenied)
+
+	if refused || denied || errors.Is(err, errReauthenticate) || errors.Is(err, errSignInPathUnknown) {
 		outcome := audit.OutcomeFailure
 		reason := ""
+
+		if denied {
+			outcome = audit.OutcomeDenied
+		}
 
 		if isSettingsLockout(err) {
 			// The server refused the change on a rule, so the entry says denied
@@ -636,4 +760,19 @@ func (h *Handler) refuseSettings(
 	}
 
 	h.writeError(r.Context(), w, err)
+}
+
+// freshStepSkippedKey is the key of the audit change that records a fresh step
+// that the server did not ask for.
+const freshStepSkippedKey = "freshStep"
+
+// freshStepSkipped returns the audit change of a change of a setting that
+// needed a fresh step, on an installation with no console sign-in for the
+// cause c.
+func freshStepSkipped(c consolesignin.Condition) audit.Change {
+	return audit.Change{
+		Key: freshStepSkippedKey, Old: nil,
+		New:   "not asked: the installation has no console sign-in: " + string(consoleSignInOffCause(c)),
+		Layer: "", TakesEffect: "",
+	}
 }

@@ -98,6 +98,14 @@ var (
 		status: http.StatusTooManyRequests, code: errcode.MFASignInSourceLimit, args: nil,
 		message: "this address holds the most open sign-ins: wait 5 minutes and try again",
 	}
+	// errBreakGlassLimitUnavailable is the answer of a break-glass sign-in
+	// when the limit of its session cannot be read: no cookie and no session
+	// that the client can use.
+	errBreakGlassLimitUnavailable = &codedError{
+		status: http.StatusServiceUnavailable, code: errcode.BreakGlassLimitUnavailable, args: nil,
+		message: "the break-glass session limit cannot be read: check the setting " +
+			"session.breakGlassMaxLength with GET /api/dustpan/v1/settings",
+	}
 	errPasskeySignInUnavailable = &codedError{
 		status: http.StatusServiceUnavailable, code: errcode.MFAUnavailable, args: nil,
 		message: "the passkeys cannot answer: try again later",
@@ -203,6 +211,21 @@ func (h *Handler) beginPasskeySignIn(w http.ResponseWriter, r *http.Request, _ i
 		return
 	}
 
+	// Login CSRF: refuse a start of another site before the budget and before
+	// a challenge row is written. It spends nothing. The start takes no body,
+	// so the check reads the Origin and Sec-Fetch-Site headers only.
+	//
+	// Defense in depth: the end of the ceremony checks the origin of the
+	// response against the public URL, and the end route runs the full check.
+	// This check stays so that a page of another site cannot fill the
+	// challenge rows of an address of a visitor.
+	if !h.signIn.checker.SignInFromOrigin(r) {
+		h.recordOtherSiteSignIn(ctx, r, signInWebauthnAuditActor)
+		h.writeError(ctx, w, errPasskeySignInFailed)
+
+		return
+	}
+
 	if err := h.admitPasskeyStart(ctx); err != nil {
 		h.writeError(ctx, w, err)
 
@@ -242,6 +265,20 @@ func (h *Handler) finishPasskeySignIn(w http.ResponseWriter, r *http.Request, _ 
 
 	if h.signIn == nil || h.signIn.passkeySignIn == nil || h.signIn.service == nil {
 		h.writeError(ctx, w, errPasskeySignInUnavailable)
+
+		return
+	}
+
+	// Login CSRF: refuse a request of another site before the budget and
+	// before the body is read. It spends nothing and leaves the challenge.
+	//
+	// Defense in depth: the service checks the origin in the response of the
+	// authenticator against the public URL, and ends only a challenge that it
+	// stored. This check stays so that a change to the service never lets a
+	// page of another site sign a browser in.
+	if !h.signIn.checker.SignInFromBody(r) {
+		h.recordOtherSiteSignIn(ctx, r, signInWebauthnAuditActor)
+		h.writeError(ctx, w, errPasskeySignInFailed)
 
 		return
 	}
@@ -319,8 +356,17 @@ func (h *Handler) completePasskey(
 	case err == nil:
 		length := h.sessionLength(ctx, res.Session)
 		if res.BreakGlass {
-			// The cookie of a break-glass session ends at its limit too.
-			length = min(length, h.signIn.sessions.BreakGlassMaxLength(ctx))
+			// The cookie of a break-glass session ends at its limit too. A
+			// limit that cannot be read fails closed: the answer holds no
+			// cookie, and the sessions service recorded the failed read.
+			limit, limitErr := h.signIn.sessions.BreakGlassMaxLength(ctx)
+			if limitErr != nil {
+				h.writeError(ctx, w, errBreakGlassLimitUnavailable)
+
+				return
+			}
+
+			length = min(length, limit)
 		}
 
 		http.SetCookie(w, sessionCookie(res.Secret.Reveal(), length))

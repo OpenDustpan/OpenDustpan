@@ -204,3 +204,36 @@ If the text of an access limit names a principal ID that no principal has, then 
 #### Scenario: A subject in place of an ID
 - **WHEN** a caller saves a limit that names a principal by its subject
 - **THEN** the server answers 422 with the code gate.invalid and stores nothing
+
+### Requirement: The config service checks the groups of an access limit
+
+The service that saves an access limit SHALL refuse a text that names a group when the caller may not manage groups, for every save path. Without a group check, it SHALL refuse every save of an access limit. A failed decision SHALL answer 503 with the code `gate.unavailable` and an audit entry with the outcome failure.
+
+#### Scenario: A save path that skips the handler
+- **WHEN** a caller who may not manage groups saves a limit that names a group through the service directly
+- **THEN** the service returns `ErrLimitGroupReach` and stores nothing
+
+#### Scenario: The decision fails
+- **WHEN** the access decision fails during the save of a limit that names a group
+- **THEN** the server answers 503 with the code `gate.unavailable`, stores nothing, and writes one audit entry with the outcome failure and no denied entry
+
+#### Scenario: No group check is configured
+- **WHEN** the service has no group check
+- **THEN** each save of an access limit fails with `ErrUnavailable`
+
+
+### Requirement: The group guard reads the approval defaults
+
+An add of a member to a group whose ID is in the approvers of an approval default SHALL need a site administrator. The refusal SHALL name the scope of the default and the group. A remove, a delete and a rename SHALL NOT be refused for an approval default. A read error of the defaults SHALL refuse the add.
+
+#### Scenario: An add to a group of an approval default
+- **WHEN** a caller with only `server:manage-groups` adds a member to a group that the approval default of the namespace acme names by ID
+- **THEN** the server answers 403, and the refusal names the approval default of `namespace/acme` and the group
+
+#### Scenario: A remove from a group of an approval default
+- **WHEN** the same caller removes a member from that group
+- **THEN** the group guard allows the remove on the grants check alone
+
+#### Scenario: The approval defaults cannot be read
+- **WHEN** the read of the approval defaults fails during an add of a member
+- **THEN** the server refuses the add

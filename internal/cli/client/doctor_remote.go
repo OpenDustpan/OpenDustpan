@@ -47,7 +47,7 @@ func remoteChecks(
 		return []checkResult{{statusFail, nameServerKind, err.Error()}}
 	}
 
-	client, err := newBackupHTTPClient(d.value("ca-file"), rerun, d.value("allow-tls12") == "true", stderr)
+	client, err := newBackupHTTPClient(d.value("ca-file"), rerun, d.value("allow-tls12") == settingTrue, stderr)
 	if err != nil {
 		return []checkResult{{statusFail, nameServerKind, err.Error()}}
 	}

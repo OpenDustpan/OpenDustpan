@@ -39,6 +39,45 @@ func TestProfileConformance(t *testing.T) {
 
 				return n
 			},
+			RenameTag: func(t *testing.T, id profile.ID, from, to string) {
+				t.Helper()
+
+				err := s.ExecForTest(
+					t.Context(),
+					"UPDATE profile_tags SET name = $1 WHERE profile_id = $2 AND name = $3",
+					to,
+					string(id),
+					from,
+				)
+				if err != nil {
+					t.Fatalf("rename the stored tag %s: %v", from, err)
+				}
+			},
+			SetStoredLabel: func(t *testing.T, id profile.ID, key, newKey, newValue string) {
+				t.Helper()
+
+				err := s.ExecForTest(
+					t.Context(),
+					"UPDATE profile_labels SET label_key = $1, label_value = $2 WHERE profile_id = $3 AND label_key = $4",
+					newKey,
+					newValue,
+					string(id),
+					key,
+				)
+				if err != nil {
+					t.Fatalf("change the stored label %s: %v", key, err)
+				}
+			},
+			LabelCollation: func(t *testing.T) {
+				t.Helper()
+
+				err := s.ExecForTest(t.Context(), `ALTER TABLE profile_labels
+					ALTER COLUMN label_key TYPE text COLLATE "und-x-icu",
+					ALTER COLUMN label_value TYPE text COLLATE "und-x-icu"`)
+				if err != nil {
+					t.Fatalf("give the label columns another collation: %v", err)
+				}
+			},
 		}
 	})
 }

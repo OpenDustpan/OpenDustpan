@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/authgate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -224,8 +225,8 @@ func (f *fixture) demoService(t *testing.T, kind installation.Kind) *localusersv
 	t.Helper()
 
 	svc, err := localusersvc.New(localusersvc.Config{
-		NoPublicURL: false,
-		Log:         nil,
+		ConsoleSignIn: consolesignin.Stored,
+		Log:           nil,
 		Store: demoFlag{
 			Stores: f.store,
 		},
@@ -482,9 +483,9 @@ func (f *fixture) serviceWithSubjects(t *testing.T, subjects localusersvc.Subjec
 	t.Helper()
 
 	svc, err := localusersvc.New(localusersvc.Config{
-		NoPublicURL: false,
-		Log:         nil,
-		Store:       f.store, Principals: f.principals, Hasher: f.hasher, Blocklist: blocklist.Embedded(),
+		ConsoleSignIn: consolesignin.Stored,
+		Log:           nil,
+		Store:         f.store, Principals: f.principals, Hasher: f.hasher, Blocklist: blocklist.Embedded(),
 		Audit: f.store, Locks: f.store, Keys: f.store, Settings: f.settings,
 		SSO: func(context.Context) (bool, error) { return false, nil }, Reach: f.storeReach(),
 		Kind: installation.KindProduction, Now: nil, Subjects: subjects,

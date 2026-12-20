@@ -175,6 +175,11 @@ const (
 	// is a unit. The unit and namespace override switches must allow it too
 	// (ADR 44, decisions 4 and 6).
 	ActionUnitWriteForced Action = "unit:write-forced"
+	// ActionUnitDeleteForced allows the delete of a unit that still manages
+	// resources, as pulumi stack rm --force asks for a stack. Its object is a
+	// unit. A delete of a unit with no resources needs unit:manage only. The
+	// delete of an OpenTofu workspace does not check it yet.
+	ActionUnitDeleteForced Action = "unit:delete-forced"
 	// ActionUnitWriteUnlocked allows a write to an unlocked unit, as with
 	// apply -lock=false. Its object is a unit. The override switches must
 	// allow it too (ADR 44, decisions 5 and 6).
@@ -481,6 +486,14 @@ const (
 	// ActionServerExpireGrants allows the end of grants that are past their
 	// end time. Its object is the installation.
 	ActionServerExpireGrants Action = "server:expire-grants"
+	// ActionChangeOrderRead allows reading a change order. Its object is each
+	// unit of the change order: a caller reads a change order only when it
+	// can read each unit with this action.
+	ActionChangeOrderRead Action = "changeorder:read"
+	// ActionChangeOrderAuthor allows creating and closing a change order. Its
+	// object is each unit of the change order. Only an author of the change
+	// order closes it.
+	ActionChangeOrderAuthor Action = "changeorder:author"
 
 	// The actions below belong to features that have no routes yet. The
 	// access package classifies none of them, so the policy check denies
@@ -728,7 +741,7 @@ func Actions() []Action {
 	catalog := []Action{
 		ActionNamespaceRead, ActionNamespaceAdmin, ActionNamespaceReadAudit,
 		ActionUnitRead, ActionUnitWrite, ActionUnitManage, ActionUnitEncrypt,
-		ActionUnitDecrypt, ActionUnitWriteForced, ActionUnitWriteUnlocked,
+		ActionUnitDecrypt, ActionUnitWriteForced, ActionUnitDeleteForced, ActionUnitWriteUnlocked,
 		ActionNamespaceSetOverrides, ActionNamespaceManageIPAllowlist,
 		ActionNamespaceReadGates, ActionNamespaceManageGates, ActionNamespaceManageProxyRules,
 		ActionUnitManageProxyRules, ActionUnitSetOverrides, ActionUnitReadSecrets,
@@ -754,7 +767,7 @@ func Actions() []Action {
 		ActionServerManageSignIn, ActionServerRestoreAccess,
 		ActionServerSweepArtifacts, ActionServerSweepBlobs, ActionServerSweepCheckpoints,
 		ActionServerPruneNameLocks, ActionServerExpireTemporaryAdministrators, ActionServerSweepAgentReveals,
-		ActionServerExpireGrants,
+		ActionServerExpireGrants, ActionChangeOrderRead, ActionChangeOrderAuthor,
 		ActionUnitRunPlan,
 		ActionUnitRunApply, ActionUnitRunDestroy, ActionUnitWriteBack, ActionUnitDefineSteps,
 		ActionJobRead, ActionJobReadLogs, ActionJobReadPlans, ActionJobCancel, ActionJobApprove, ActionJobReconcile,
@@ -797,7 +810,10 @@ const (
 // installation and has no namespace or unit. Their wire forms start with
 // '@', which namespace names never contain, so ParseObject rejects them and
 // they never equal a namespace. Use IsCaller and IsServer to test for them;
-// String alone also differs, but the methods state the intent.
+// String alone also differs, but the methods state the intent. A profile
+// reference is profile/<namespace>/<profile ID> and a profile folder
+// reference is profile-folder/<namespace>/<folder>: see ProfileObject and
+// ProfileFolderObject.
 type Object struct {
 	raw      string
 	ns       namespace.Name
@@ -816,6 +832,13 @@ type Object struct {
 	// collectionID is the stable ID of a collection reference, when the core
 	// resolved it (ADR 51). It is not part of the wire form.
 	collectionID string
+	// profileID is the stable ID of the profile that a profile reference
+	// names, and empty for every other reference. It is part of the wire
+	// form: a profile reference is keyed by the ID, so a rename keeps it.
+	profileID string
+	// profileFolder is the name of the profile folder that a profile folder
+	// reference names, and empty for every other reference.
+	profileFolder string
 	// principal is the ID of the principal that a principal reference
 	// names, and empty for every other reference.
 	principal string
@@ -834,7 +857,7 @@ func NamespaceObject(ns namespace.Name) Object {
 		isCollection: false,
 		collection:   "",
 		unitID:       "", collectionID: "",
-		principal: "",
+		profileID: "", profileFolder: "", principal: "",
 	}
 }
 
@@ -857,7 +880,7 @@ func CallerObject() Object {
 		collection:   "",
 		unitID:       "",
 		collectionID: "",
-		principal:    "",
+		profileID:    "", profileFolder: "", principal: "",
 	}
 }
 
@@ -879,7 +902,7 @@ func ServerObject() Object {
 		collection:   "",
 		unitID:       "",
 		collectionID: "",
-		principal:    "",
+		profileID:    "", profileFolder: "", principal: "",
 	}
 }
 
@@ -900,7 +923,7 @@ func PrincipalObject(id string) Object {
 	return Object{
 		raw: principalObjectPrefix + id, ns: namespace.Name(""), tool: "", unit: "",
 		isUnit: false, isCaller: false, isServer: false, isCollection: false, collection: "", unitID: "",
-		collectionID: "", principal: id,
+		collectionID: "", profileID: "", profileFolder: "", principal: id,
 	}
 }
 
@@ -933,7 +956,7 @@ func CollectionObject(ns namespace.Name, name string) Object {
 		collection:   name,
 		collectionID: "",
 		unitID:       "",
-		principal:    "",
+		profileID:    "", profileFolder: "", principal: "",
 	}
 }
 
@@ -962,12 +985,12 @@ func UnitObject(tool string, ns namespace.Name, name string) (Object, error) {
 		isCollection: false,
 		collection:   "",
 		unitID:       "", collectionID: "",
-		principal: "",
+		profileID: "", profileFolder: "", principal: "",
 	}, nil
 }
 
-// ParseObject parses s as a namespace, collection, unit, principal or
-// server reference. It rejects the caller reference form: use CallerObject
+// ParseObject parses s as a namespace, collection, unit, profile, profile
+// folder, principal or server reference. It rejects the caller reference form: use CallerObject
 // for it.
 func ParseObject(s string) (Object, error) {
 	if s == ServerObject().String() {
@@ -976,6 +999,10 @@ func ParseObject(s string) (Object, error) {
 
 	if id, ok := strings.CutPrefix(s, principalObjectPrefix); ok && !strings.Contains(id, "/") {
 		return ParsePrincipalObject(id)
+	}
+
+	if obj, ok, err := parseProfileForms(s); ok {
+		return obj, err
 	}
 
 	if !strings.Contains(s, ":") && strings.Contains(s, "/") {
@@ -999,7 +1026,7 @@ func ParseObject(s string) (Object, error) {
 			isCollection: false,
 			collection:   "",
 			unitID:       "", collectionID: "",
-			principal: "",
+			profileID: "", profileFolder: "", principal: "",
 		}, nil
 	}
 
@@ -1066,7 +1093,7 @@ func parseUnitObject(s string) (Object, error) {
 		isCollection: false,
 		collection:   "",
 		unitID:       "", collectionID: "",
-		principal: "",
+		profileID: "", profileFolder: "", principal: "",
 	}, nil
 }
 
@@ -1110,9 +1137,11 @@ func (o Object) IsUnit() bool {
 }
 
 // IsNamespace reports whether the reference names a namespace itself rather
-// than a unit, a collection, a principal, the caller or the installation.
+// than a unit, a collection, a profile, a profile folder, a principal, the
+// caller or the installation.
 func (o Object) IsNamespace() bool {
-	return o.ns != "" && !o.isUnit && !o.isCollection && !o.isCaller && !o.isServer && o.principal == ""
+	return o.ns != "" && !o.isUnit && !o.isCollection && !o.isCaller && !o.isServer && o.principal == "" &&
+		o.profileID == "" && o.profileFolder == ""
 }
 
 // IsCaller reports whether the reference names the authenticated caller
@@ -1376,7 +1405,9 @@ func withoutNamespaces(objs []Object, drop []namespace.Name) []Object {
 // leaves out, and true for every other object. Otherwise it compares the wire
 // forms: a namespace object is in Namespaces; a collection object is in
 // Collections or its namespace is in Namespaces; a unit object is in Units or
-// its namespace is in Namespaces; a principal object is in Principals. A unit
+// its namespace is in Namespaces; a profile or a profile folder object is in
+// the scope when its namespace is in Namespaces; a principal object is in
+// Principals. A unit
 // that the scope holds only through a collection gives false, because an
 // Object does not carry the collections of a unit. This is fail closed.
 func (s Scope) Contains(o Object) bool {
@@ -1400,6 +1431,11 @@ func (s Scope) Contains(o Object) bool {
 			containsObject(s.Namespaces, NamespaceObject(o.Namespace()))
 	case o.IsPrincipal():
 		return containsObject(s.Principals, o)
+	case o.IsProfile(), o.IsProfileFolder():
+		// A scope holds no set of profiles: a profile or a profile folder is
+		// in the scope only through its namespace. A grant on one profile or
+		// one folder gives no list, so this is fail closed.
+		return containsObject(s.Namespaces, NamespaceObject(o.Namespace()))
 	default:
 		return false
 	}

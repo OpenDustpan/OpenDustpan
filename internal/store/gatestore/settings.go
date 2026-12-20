@@ -60,6 +60,41 @@ func (s *Settings) ApprovalDefault(ctx context.Context, scope gate.Scope) (gate.
 	return out, nil
 }
 
+// ListApprovalDefaultsEveryScope implements gate.Settings.
+func (s *Settings) ListApprovalDefaultsEveryScope(ctx context.Context) ([]gate.ApprovalDefault, error) {
+	var out []gate.ApprovalDefault
+
+	err := s.run.Read(ctx, func(tx Tx) error {
+		rows, err := tx.ListEveryScope(ctx, KindApprovalDefault)
+		if err != nil {
+			return err
+		}
+
+		out = make([]gate.ApprovalDefault, 0, len(rows))
+
+		for _, row := range rows {
+			scope, perr := ParseScope(row.ScopeKey)
+			if perr != nil {
+				return perr
+			}
+
+			d, derr := decodeApprovalDefault(scope, row.Row)
+			if derr != nil {
+				return derr
+			}
+
+			out = append(out, d)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
 // PutApprovalDefault implements gate.Settings.
 func (s *Settings) PutApprovalDefault(
 	ctx context.Context, d gate.ApprovalDefault, prev int64, fence namespace.Fence, e audit.Entry,

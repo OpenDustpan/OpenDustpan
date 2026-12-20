@@ -27,6 +27,9 @@ import (
 // A profile is in one namespace. A name is unique among the live profiles of
 // a namespace. A deleted profile keeps its ID, its revisions and its data key
 // until a purge, and frees its name.
+//
+// The rules of a write above hold for each write of RevisionStore, TagStore
+// and LabelStore too.
 type Store interface {
 	// Create stores p with revision r, which has number 1, and returns the
 	// stored profile. ErrConflict for a name in use, ErrLimit above
@@ -40,24 +43,10 @@ type Store interface {
 	// List reads one page of live profiles ordered by name. ErrInvalid for
 	// a Limit below 1. An unknown namespace reads as an empty page.
 	List(ctx context.Context, q Filter) (Page, error)
-	// Revision reads the revision that at names, of a live profile. An At
-	// with Number 0 reads the newest revision. ErrNotFound, ErrInvalid for a
-	// negative number.
-	Revision(ctx context.Context, ns namespace.Name, id ID, at At) (Revision, error)
-	// Revisions reads the revisions of a live profile, newest first, with
-	// a number below before (0 means from the newest), at most limit.
-	// ErrNotFound for an unknown profile.
-	Revisions(ctx context.Context, ns namespace.Name, id ID, before, limit int) ([]Revision, error)
-	// Save adds revision r on top of the revision that at names and moves
-	// the newest revision to it. r.Number must be at.Latest+1. ErrConflict
-	// when at.Latest is not the newest revision, ErrNotFound, ErrInvalid. It
-	// returns the updated profile.
-	Save(ctx context.Context, at Anchor, r Revision, fence namespace.Fence, e []audit.Entry) (Profile, error)
-	// Referrers reads the live profiles of the namespace whose newest
-	// revision holds id in Revision.Reads, ordered by name. A profile is
-	// never its own referrer. An unknown namespace or profile reads as an
-	// empty list.
-	Referrers(ctx context.Context, ns namespace.Name, id ID) ([]Referrer, error)
+
+	RevisionStore
+	TagStore
+	LabelStore
 	Lifecycle
 }
 
@@ -91,8 +80,8 @@ type Lifecycle interface {
 	Expired(ctx context.Context, now time.Time, limit int) ([]Deleted, error)
 	// Purge is the final delete of the deleted profile at.ID whose recovery
 	// window ended at or before dueBy. In one transaction it deletes the
-	// revisions, every read of the profile and every read of another
-	// revision that names it, its open sessions, its data key (the key of
+	// revisions, the tags, the labels, every read of the profile and every read of
+	// another revision that names it, its open sessions, its data key (the key of
 	// the scope of the namespace and the profile ID) and the profile row.
 	// The audit entries stay. ErrNotFound for a profile that is live,
 	// unknown, purged or still in its window. at.Latest must be 0.
@@ -103,14 +92,75 @@ type Lifecycle interface {
 	SetSettings(ctx context.Context, at Anchor, s Settings, fence namespace.Fence, e []audit.Entry) (Profile, error)
 }
 
+// RevisionStore reads and writes the revisions of a live profile. Each write
+// follows the rules of Store.
+type RevisionStore interface {
+	// Revision reads the revision that at names, of a live profile. An At
+	// with Number 0 and no Tag, or with the Tag latest, reads the newest
+	// revision. An At with another Tag reads the revision that the tag names.
+	// ErrNotFound for an unknown profile, revision or tag, ErrInvalid for a
+	// negative number, a tag name that is not valid, or an At with both a
+	// Number and a Tag.
+	Revision(ctx context.Context, ns namespace.Name, id ID, at At) (Revision, error)
+	// Revisions reads the revisions of a live profile, newest first, with
+	// a number below before (0 means from the newest), at most limit.
+	// ErrNotFound for an unknown profile.
+	Revisions(ctx context.Context, ns namespace.Name, id ID, before, limit int) ([]Revision, error)
+	// Save adds revision r on top of the revision that at names and moves
+	// the newest revision to it. r.Number must be at.Latest+1. ErrConflict
+	// when at.Latest is not the newest revision, ErrNotFound, ErrInvalid. It
+	// returns the updated profile.
+	Save(ctx context.Context, at Anchor, r Revision, fence namespace.Fence, e []audit.Entry) (Profile, error)
+	// Referrers reads the live profiles of the namespace whose newest
+	// revision holds id in Revision.Reads, ordered by name. A profile is
+	// never its own referrer. An unknown namespace or profile reads as an
+	// empty list.
+	Referrers(ctx context.Context, ns namespace.Name, id ID) ([]Referrer, error)
+}
+
+// TagStore reads and moves the revision tags of a live profile. Each write
+// follows the rules of Store.
+type TagStore interface {
+	// Tags reads the tags of a live profile, ordered by name. The list never
+	// holds latest. ErrNotFound for an unknown profile.
+	Tags(ctx context.Context, ns namespace.Name, id ID) ([]Tag, error)
+	// SetTag creates, moves or deletes one tag of a live profile, as m
+	// says. ErrInvalid for a move that TagMove.Check refuses, ErrConflict when
+	// the tag does not name m.From (a From of 0: when the tag exists),
+	// ErrNotFound for an unknown profile or an unknown revision m.To, ErrLimit
+	// for a new tag above MaxTags.
+	SetTag(ctx context.Context, m TagMove, fence namespace.Fence, e []audit.Entry) error
+}
+
+// LabelStore reads and replaces the labels of a profile. Each write follows
+// the rules of Store.
+type LabelStore interface {
+	// Labels reads the labels of a live profile, in key order. ErrNotFound
+	// for an unknown profile.
+	Labels(ctx context.Context, ns namespace.Name, id ID) ([]Label, error)
+	// SetLabels replaces the labels of a live profile with c.After.
+	// ErrInvalid for a change that LabelChange.Check refuses or that names
+	// another namespace than the fence, ErrConflict when the profile does not
+	// hold c.Before, ErrNotFound for an unknown profile.
+	SetLabels(ctx context.Context, c LabelChange, fence namespace.Fence, e []audit.Entry) error
+	// LabelKeys reads each label key of the live profiles of ns with its
+	// values, in key order and value order. An unknown namespace reads as an
+	// empty list.
+	LabelKeys(ctx context.Context, ns namespace.Name) ([]LabelKey, error)
+}
+
 // Written is what a write of the store passes to the idempotency.Completion
 // of its context: the profile after the write and the revision that the
-// write made. Restore and SetSettings pass the profile with a nil Revision.
-// Delete and Purge pass the zero value. A write that finds no Completion
-// passes nothing.
+// write made. SetTag passes the profile and the tag after the move, or a nil
+// Tag for a delete. SetLabels passes the profile and the labels after the
+// write. Restore and SetSettings pass the profile with a nil Revision. Delete
+// and Purge pass the zero value. A write that finds no Completion passes
+// nothing.
 type Written struct {
 	Revision *Revision
 	Profile  Profile
+	Tag      *Tag
+	Labels   []Label
 }
 
 // Anchor names a live profile and the newest revision that the caller read.
@@ -122,10 +172,39 @@ type Anchor struct {
 	Latest    int
 }
 
-// At names a revision of a profile by its number. The zero value names the
-// newest revision.
+// At names a revision of a profile by its number or by a tag. The zero value
+// names the newest revision. At most one of Number and Tag is set.
 type At struct {
 	Number int
+	Tag    TagName
+}
+
+// Check refuses an At that names a negative number, a tag name that is not
+// valid, or both a number and a tag. It returns ErrInvalid.
+func (a At) Check() error {
+	if a.Number < 0 {
+		return fmt.Errorf("%w: revision number %d", ErrInvalid, a.Number)
+	}
+
+	if a.Tag == "" {
+		return nil
+	}
+
+	if a.Number != 0 {
+		return fmt.Errorf("%w: name a revision by its number or by a tag, not both", ErrInvalid)
+	}
+
+	if !validTag(string(a.Tag)) {
+		return fmt.Errorf("%w: tag %q is not a valid tag name", ErrInvalid, a.Tag)
+	}
+
+	return nil
+}
+
+// Newest reports whether a names the newest revision: no number and no tag,
+// or the tag latest.
+func (a At) Newest() bool {
+	return a.Number == 0 && (a.Tag == "" || a.Tag == TagLatest)
 }
 
 // CheckReads checks the reads of a revision of the profile self, as a store

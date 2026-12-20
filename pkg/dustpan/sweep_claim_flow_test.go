@@ -223,7 +223,7 @@ func (f *flowRunner) poll(waitMillis int64) *protocol.Work {
 func (f *flowRunner) release(operation string) {
 	f.tb.Helper()
 
-	status, body := f.releaseWith(operation, protocol.ReleaseRequest{Reason: "test", ExitCode: nil})
+	status, body := f.releaseWith(operation, protocol.ReleaseRequest{Reason: "test", ExitCode: nil, Refusal: ""})
 	if status != http.StatusOK && status != http.StatusNoContent {
 		f.tb.Fatalf("release = %d %s, want 204", status, body)
 	}
@@ -440,7 +440,8 @@ func seedSweepPool(t *testing.T, st *sqlite.Store) string {
 	entry := flowEntry("namespace:manage-runners")
 
 	pool, err := st.Runners().CreatePool(ctx, runner.Pool{
-		ID: "", Namespace: "acme", Name: "sweepers", Purpose: runner.PurposeSweeps, Lease: runner.DefaultLease,
+		PodCheck: "",
+		ID:       "", Namespace: "acme", Name: "sweepers", Purpose: runner.PurposeSweeps, Lease: runner.DefaultLease,
 		Concurrency: 2, Isolation: []runner.Isolation{runner.IsolationKubernetes},
 		GitCredentials: runner.GitCredentials{Mode: runner.GitCredentialsForge, Helper: ""},
 		CreatedAt:      now, UpdatedAt: now,
@@ -603,8 +604,8 @@ func TestSweepClaimRefusesARefusalReason(t *testing.T) {
 
 	exit := 67
 	for _, req := range []protocol.ReleaseRequest{
-		{Reason: protocol.ReleaseReasonStepUserRefused, ExitCode: nil},
-		{Reason: protocol.ReleaseReasonLauncherExit, ExitCode: &exit},
+		{Reason: protocol.ReleaseReasonStepUserRefused, ExitCode: nil, Refusal: ""},
+		{Reason: protocol.ReleaseReasonLauncherExit, ExitCode: &exit, Refusal: ""},
 	} {
 		if status, body := runnerClient.releaseWith(work.Operation, req); status != http.StatusBadRequest {
 			t.Fatalf("release with %s = %d %s, want 400", req.Reason, status, body)

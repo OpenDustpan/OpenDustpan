@@ -32,6 +32,10 @@ const (
 	maxBodyBytes = 1 << 20
 	// noStore is the Cache-Control of an answer that can hold a secret.
 	noStore = "no-store"
+	// headerContentType and contentTypeJSON make the Content-Type header of
+	// an answer that a write keeps for a replay.
+	headerContentType = "Content-Type"
+	contentTypeJSON   = "application/json"
 )
 
 // profileEntry is one profile as the API answers it. Revision is the number
@@ -177,7 +181,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request, p identity.Prin
 		return
 	}
 
-	h.send(ctx, w, createdAnswer(obj), profile.Written{Profile: created, Revision: &rev})
+	h.send(ctx, w, createdAnswer(obj), profile.Written{Profile: created, Revision: &rev, Tag: nil, Labels: nil})
 }
 
 // answerFunc makes the answer of a write from the result that the store
@@ -616,12 +620,12 @@ func (h *Handler) write(w http.ResponseWriter, r *http.Request, p identity.Princ
 		return
 	}
 
-	h.send(ctx, w, savedAnswer(op.status), profile.Written{Profile: updated, Revision: &rev})
+	h.send(ctx, w, savedAnswer(op.status), profile.Written{Profile: updated, Revision: &rev, Tag: nil, Labels: nil})
 }
 
 // readOptions reads the revision path value and the showSecrets query value.
 func readOptions(r *http.Request, revision string) (profile.ReadOptions, error) {
-	opts := profile.ReadOptions{Fresh: nil, Revision: 0, Reveal: false}
+	opts := profile.ReadOptions{Fresh: nil, Revision: 0, Tag: "", Reveal: false}
 
 	if raw := queryOf(r).Get("showSecrets"); raw != "" {
 		b, err := strconv.ParseBool(raw)
@@ -632,17 +636,25 @@ func readOptions(r *http.Request, revision string) (profile.ReadOptions, error) 
 		opts.Reveal = b
 	}
 
-	if revision != "" && revision != "latest" {
-		n, err := strconv.Atoi(revision)
-		if err != nil || n < 1 {
-			return opts, problem.BadRequest(
-				errcode.RequestInvalidPath,
-				"revision must be a number of 1 or more, or latest",
-			)
-		}
-
-		opts.Revision = n
+	if revision == "" || revision == string(profile.TagLatest) {
+		return opts, nil
 	}
+
+	if n, err := strconv.Atoi(revision); err == nil && n >= 1 {
+		opts.Revision = n
+
+		return opts, nil
+	}
+
+	tag, err := profile.ParseTagName(revision)
+	if err != nil {
+		return opts, problem.BadRequest(
+			errcode.RequestInvalidPath,
+			"revision must be a number of 1 or more, latest or a tag name",
+		)
+	}
+
+	opts.Tag = tag
 
 	return opts, nil
 }

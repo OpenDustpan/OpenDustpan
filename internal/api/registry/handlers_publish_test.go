@@ -84,13 +84,15 @@ func newGuardFixture(t *testing.T, deny ...identity.Action) guardFixture {
 		MaxModuleArchiveBytes:       0,
 		MaxPluginSpools:             0,
 		MaxPluginSpoolsPerPrincipal: 0,
+		PluginURLs:                  nil,
 	})
 	if err != nil {
 		t.Fatalf("registry service: %v", err)
 	}
 
 	handler, err := apiregistry.NewHandler(apiregistry.Config{
-		Service: svc, Authenticator: testAuthn{}, Authorizer: testAuthz{deny: denied},
+		AddressGate: nil,
+		Service:     svc, Authenticator: testAuthn{}, Authorizer: testAuthz{deny: denied},
 		Audit: store, Namespaces: namespaces, OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil,
 		Idempotency: nil, Logger: slog.New(slog.DiscardHandler),
 	})

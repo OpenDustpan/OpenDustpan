@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/jobproxysvc"
 	"opendustpan.org/opendustpan/internal/metrics"
@@ -69,6 +70,8 @@ type serverHandlerInputs struct {
 	// session policy. signIn is the console sign-in, nil with no provider.
 	policies *session.Policies
 	signIn   *serverapi.SignIn
+	// consoleSignIn is the condition that decides whether signIn is set.
+	consoleSignIn consolesignin.Condition
 	// sessionKeys is the session key ring, or nil.
 	sessionKeys *sessionkeysvc.Ring
 
@@ -100,11 +103,18 @@ type serverHandlerInputs struct {
 // the upgrade check reads, and the principal service when the store keeps
 // principals.
 func newServerHandler(in *serverHandlerInputs) (http.Handler, error) {
-	if in.principals != nil && !in.principals.WritesBreakGlassNotice() && in.logger != nil {
-		in.logger.Warn("break-glass disable notice: the principal store cannot write the notice " +
-			"in the transaction of the disable, so each disable of a break-glass account is refused")
-	}
+	warnNoBreakGlassNotice(in.logger, in.principals)
 	return buildServerHandler(in)
+}
+
+// warnNoBreakGlassNotice writes one Warn line when the principal store cannot
+// write the break-glass disable notice in the transaction of the disable.
+// Each disable of a break-glass account is then refused.
+func warnNoBreakGlassNotice(logger *slog.Logger, principals *principal.Service) {
+	if principals != nil && !principals.WritesBreakGlassNotice() && logger != nil {
+		logger.Warn("break-glass notice: the principal store cannot write the notice " +
+			"in the transaction of the change, so each disable and each delete of a break-glass account is refused")
+	}
 }
 
 func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
@@ -120,16 +130,7 @@ func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 		firstAdmin = firstAdminSvc
 	}
 
-	var lockRecorder serverapi.LockRecorder
-	if _, ok := in.store.(audit.ConditionalAppender); ok && in.extras.settings != nil {
-		lockRecorder = in.lockStatic
-	}
-	namespaceRecorder, ok := in.store.(audit.NamespaceRecorder)
-	if !ok {
-		namespaceRecorder = nil
-	}
-
-	handler, err := serverapi.NewHandler(&serverapi.Config{
+	handler, err := serverapi.NewHandler(withRecorders(withUnitLocks(&serverapi.Config{
 		GitHost:            in.forgeService,
 		Idempotency:        in.idempotency,
 		Authenticator:      in.authenticator,
@@ -147,8 +148,8 @@ func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 		Access:             in.access,
 		Reach:              in.reach,
 		Tokens:             in.tokens,
-		IPAllowlists:       in.extras.allow,
 		Gates:              gatesPort(in.gates),
+		UnitLocks:          nil,
 		SessionPolicy:      in.policies,
 		SessionKeys:        in.sessionKeys,
 		Audit:              in.extras.audit,
@@ -162,17 +163,22 @@ func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 		AuditSinks:         auditSinksOf(in.shipper),
 		Workers:            in.workers,
 		SignIn:             withPasskeys(in.signIn, in.extras.passkeys),
+		ConsoleSignIn:      in.consoleSignIn,
 		Preferences:        newPreferencesService(in.store, in.now),
 		GitHostLinks:       newForgeLinkService(in.store, in.now),
 		LocalUsers:         in.extras.localUsers,
 		FirstAdministrator: firstAdmin,
 		Settings:           in.extras.settings,
-		InstallationKind:   in.installationKind, StateWriteGates: in.stateWrite,
-		Instances: in.instances, StoreChecks: in.checks, Cursors: in.cursors,
-		ProxyRules: in.proxyRules, Agent: in.agent,
-		LockRecorder:      lockRecorder,
-		NamespaceRecorder: namespaceRecorder,
-	})
+		InstallationKind:   in.installationKind,
+		StateWriteGates:    in.stateWrite,
+		Instances:          in.instances,
+		StoreChecks:        in.checks,
+		Cursors:            in.cursors,
+		ProxyRules:         in.proxyRules,
+		Agent:              in.agent,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
+	}, in.store), in))
 	if err != nil {
 		return nil, fmt.Errorf("server api: %w", err)
 	}
@@ -243,6 +249,32 @@ func schemaReporterOf(store namespace.Store) serverapi.SchemaReporter {
 	}
 
 	return reporter
+}
+
+// withUnitLocks gives cfg the namespace store as the reader of the units and
+// their held tool locks, when the store keeps the inventory. Both SQL adapters
+// keep it. Without it, the save of a gate at state.write answers 503.
+// withRecorders sets the lock recorder and the namespace recorder of cfg from
+// the store of in, and returns cfg. Each one stays nil when the store cannot
+// record it.
+func withRecorders(cfg *serverapi.Config, in *serverHandlerInputs) *serverapi.Config {
+	if _, ok := in.store.(audit.ConditionalAppender); ok && in.extras.settings != nil {
+		cfg.LockRecorder = in.lockStatic
+	}
+
+	if recorder, ok := in.store.(audit.NamespaceRecorder); ok {
+		cfg.NamespaceRecorder = recorder
+	}
+
+	return cfg
+}
+
+func withUnitLocks(cfg *serverapi.Config, store namespace.Store) *serverapi.Config {
+	if reader, ok := store.(serverapi.UnitLocks); ok {
+		cfg.UnitLocks = reader
+	}
+
+	return cfg
 }
 
 // journalReporterOf returns the journal reporter of the namespace store, or

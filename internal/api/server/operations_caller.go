@@ -60,8 +60,8 @@ func callerOperationLabels() map[string]apidesc.Label {
 			On(apidesc.KindCaller).
 			WithQuery(page("grants")...).
 			WithBodies(apidesc.NoBody, apidesc.Typed[callerGrantsResponse](
-				"ListOwnGrantsResponse", apidesc.Named[reviewRowResponse]("OwnGrant"),
-				apidesc.Named[reviewViaResponse]("OwnGrantVia"),
+				"ListOwnGrantsResponse", apidesc.Named[reviewRowResponse]("AccessReviewRow"),
+				apidesc.Named[reviewViaResponse]("AccessReviewVia"),
 			)),
 		apidesc.Pattern(http.MethodGet, ownTokensPath): apidesc.Name("listOwnTokens", tagCaller).
 			On(apidesc.KindCaller).
@@ -89,5 +89,24 @@ func callerOperationLabels() map[string]apidesc.Label {
 					"OwnTokenRotation", token, apidesc.Named[newTokenResponse]("NewAccessToken"),
 				),
 			),
+	}
+}
+
+// tokenListOperationLabels names the routes of the own IP allowlist of an
+// access token of the caller.
+func tokenListOperationLabels() map[string]apidesc.Label {
+	return map[string]apidesc.Label{
+		apidesc.Pattern(http.MethodPut, ownTokenPath+"/ip-allowlist"): apidesc.Name("setOwnTokenIPAllowlist", tagCaller).
+			On(apidesc.KindCaller).
+			WithBodies(
+				apidesc.Typed[tokenListRequest]("SetOwnTokenIPAllowlistRequest"),
+				apidesc.Typed[tokenResponse]("AccessToken"),
+			),
+		apidesc.Pattern(http.MethodDelete, ownTokenPath+"/ip-allowlist"): apidesc.Name(
+			"deleteOwnTokenIPAllowlist", tagCaller,
+		).
+			WithStatus(http.StatusNoContent).
+			On(apidesc.KindCaller).
+			WithBodies(apidesc.NoBody, apidesc.NoBody),
 	}
 }

@@ -1,7 +1,6 @@
 package profiletest_test
 
 import (
-	"context"
 	"errors"
 	"sync"
 	"testing"
@@ -15,28 +14,13 @@ import (
 	"opendustpan.org/opendustpan/pkg/profile"
 )
 
-// recordingNotifier keeps each notification that the service appends.
-type recordingNotifier struct {
-	mu    sync.Mutex
-	notes []notify.Notification
-}
-
-func (r *recordingNotifier) Append(_ context.Context, _ namespace.Fence, ns []notify.Notification) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	r.notes = append(r.notes, ns...)
-
-	return nil
-}
-
 // purgeFixture is a service over the memory store with a clock that a case
 // moves, the authorizer authz and the notifier notes.
 type purgeFixture struct {
 	fixture
 
 	clock *time.Time
-	notes *recordingNotifier
+	notes *tagNotes
 }
 
 func newPurgeFixture(t *testing.T, authz identity.Authorizer) purgeFixture {
@@ -47,7 +31,7 @@ func newPurgeFixture(t *testing.T, authz identity.Authorizer) purgeFixture {
 	ns.ID = namespace.NewID()
 	f.m.namespaces[f.ns] = ns
 	clock := lifecycleNow()
-	notes := &recordingNotifier{mu: sync.Mutex{}, notes: nil}
+	notes := &tagNotes{Outbox: nil, mu: sync.Mutex{}, notes: nil}
 
 	svc, err := profile.NewService(profile.Config{
 		Store: f.m, Namespaces: memNamespaces{m: f.m}, Sealer: scopedSealer{}, Audit: memAudit{m: f.m},
@@ -185,22 +169,21 @@ func TestDeleteAndRestoreNotify(t *testing.T) {
 		t.Fatalf("Restore: %v", err)
 	}
 
-	f.notes.mu.Lock()
-	defer f.notes.mu.Unlock()
+	notes := f.notes.all()
 
-	if len(f.notes.notes) != 2 {
-		t.Fatalf("notifications = %d, want 2", len(f.notes.notes))
+	if len(notes) != 2 {
+		t.Fatalf("notifications = %d, want 2", len(notes))
 	}
 
 	for i, want := range []notify.Type{notify.ProfileDeleted, notify.ProfileRestored} {
-		n := f.notes.notes[i]
+		n := notes[i]
 		if n.Type != want || n.ObjectID != string(p.ID) || n.Subject != "manager" ||
 			len(n.Recipients) != 1 || !n.Recipients[0].Admins || n.Validate() != nil {
 			t.Errorf("notification %d = %+v, want a valid %s of %s for the administrators", i, n, want, p.ID)
 		}
 	}
 
-	if f.notes.notes[0].Attributes["purge-after"] != lifecycleNow().Add(time.Hour).Format(time.RFC3339) {
-		t.Errorf("purgeAfter = %q, want the end of the window", f.notes.notes[0].Attributes["purge-after"])
+	if notes[0].Attributes["purge-after"] != lifecycleNow().Add(time.Hour).Format(time.RFC3339) {
+		t.Errorf("purgeAfter = %q, want the end of the window", notes[0].Attributes["purge-after"])
 	}
 }

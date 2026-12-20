@@ -267,6 +267,10 @@ func (s *Service) rotateOne(ctx context.Context, n *namespace.Namespace) error {
 		return nil
 	}
 
+	if authErr := s.authorizeSchedule(ctx, n); authErr != nil {
+		return authErr
+	}
+
 	_, err = s.runRotation(ctx, n, &rotation{actor: nil, reason: "", kind: profile.RotateScheduled})
 
 	if errors.Is(err, profile.ErrConflict) || errors.Is(err, namespace.ErrFenced) {
@@ -334,4 +338,43 @@ func errNoKeys(ns namespace.Name) error {
 // isNotConfigured reports whether err says that the server has no issuer host.
 func isNotConfigured(err error) bool {
 	return errors.Is(err, profile.ErrIssuerNotConfigured)
+}
+
+// authorizeSchedule asks the Authorizer whether the housekeeping principal of
+// the schedule may do namespace:manage-issuer on the namespace n, before the
+// scheduled run reads or changes a key. A denial and an authorizer that cannot
+// decide change nothing: they write one audit entry with the outcome denied in
+// the namespace, which names the principal and the action, and return an error
+// that wraps identity.ErrDenied. A Service with no housekeeping principal or
+// no audit store refuses each scheduled run.
+func (s *Service) authorizeSchedule(ctx context.Context, n *namespace.Namespace) error {
+	p := s.housekeeper
+	action := identity.ActionNamespaceManageIssuer
+
+	if p.Subject == "" || s.housekeeping == nil {
+		return fmt.Errorf("%w: %w: the scheduled rotation has no housekeeping principal",
+			identity.ErrDenied, ErrMissingDependency)
+	}
+
+	err := s.authz.Authorize(ctx, p, action, identity.NamespaceObject(n.Name))
+	if err == nil {
+		return nil
+	}
+
+	reason := fmt.Sprintf("denied: %s may not %s", p.Subject, action)
+	if !errors.Is(err, identity.ErrDenied) {
+		reason = fmt.Sprintf("denied: the authorizer could not decide for %s and %s", p.Subject, action)
+	}
+
+	e := s.serverEntry(n.Name, "rotation", nil)
+	e.Outcome = audit.OutcomeDenied
+	e.Reason = reason
+
+	refusal := fmt.Errorf("scheduled issuer rotation: %s may not %s: %w", p.Subject, action, identity.ErrDenied)
+
+	if _, appendErr := s.housekeeping.Append(ctx, n.Fence(), e); appendErr != nil {
+		return fmt.Errorf("%w: write denial entry: %w", refusal, appendErr)
+	}
+
+	return refusal
 }

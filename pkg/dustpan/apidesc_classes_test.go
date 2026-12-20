@@ -25,6 +25,8 @@ import (
 var outsideByDesign = []string{
 	// The Pulumi Cloud-compatible API.
 	"/api/capabilities", "/api/stacks/", "/api/user", "/api/user/",
+	// The registry lookup of the Pulumi CLI.
+	"/api/registry/",
 	// The TFE-compatible API and its discovery document.
 	"/api/v2/", "/.well-known/terraform.json",
 	// The OpenTofu HTTP backend.
@@ -95,21 +97,24 @@ var notMoved = map[string]string{
 	"DELETE /api/server/namespaces/{namespace}/collections/{collection}/grants/{id}": "/api/dustpan/v1/namespaces/{namespace}/collections/{collection}/grants/{id}",
 	"GET /api/server/namespaces/{namespace}/unit-grants":                             "/api/dustpan/v1/namespaces/{namespace}/unit-grants",
 	"POST /api/server/namespaces/{namespace}/unit-grants":                            "/api/dustpan/v1/namespaces/{namespace}/unit-grants",
+	"GET /api/server/namespaces/{namespace}/profiles/{profile}/grants":               "/api/dustpan/v1/namespaces/{namespace}/profiles/{profile}/grants",
+	"POST /api/server/namespaces/{namespace}/profiles/{profile}/grants":              "/api/dustpan/v1/namespaces/{namespace}/profiles/{profile}/grants",
+	"DELETE /api/server/namespaces/{namespace}/profiles/{profile}/grants/{id}":       "/api/dustpan/v1/namespaces/{namespace}/profiles/{profile}/grants/{id}",
+	"GET /api/server/namespaces/{namespace}/profile-folders/{folder}/grants":         "/api/dustpan/v1/namespaces/{namespace}/profile-folders/{folder}/grants",
+	"POST /api/server/namespaces/{namespace}/profile-folders/{folder}/grants":        "/api/dustpan/v1/namespaces/{namespace}/profile-folders/{folder}/grants",
+	"DELETE /api/server/namespaces/{namespace}/profile-folders/{folder}/grants/{id}": "/api/dustpan/v1/namespaces/{namespace}/profile-folders/{folder}/grants/{id}",
 	"DELETE /api/server/namespaces/{namespace}/unit-grants/{id}":                     "/api/dustpan/v1/namespaces/{namespace}/unit-grants/{id}",
 	"GET /api/server/principals/{principal}/grants":                                  "/api/dustpan/v1/principals/{principal}/grants",
 	"POST /api/server/principals/{principal}/grants":                                 "/api/dustpan/v1/principals/{principal}/grants",
 	"DELETE /api/server/principals/{principal}/grants/{id}":                          "/api/dustpan/v1/principals/{principal}/grants/{id}",
 	"DELETE /api/server/grants/{id}":                                                 "/api/dustpan/v1/grants/{id}",
-	"GET /api/server/access-review":                                                  "/api/dustpan/v1/access-review",
-	"GET /api/server/namespaces/{namespace}/access-review":                           "/api/dustpan/v1/namespaces/{namespace}/access-review",
-	"GET /api/server/namespaces/{namespace}/collections/{collection}/access-review":  "/api/dustpan/v1/namespaces/{namespace}/collections/{collection}/access-review",
-	"GET /api/server/namespaces/{namespace}/unit-access-review":                      "/api/dustpan/v1/namespaces/{namespace}/unit-access-review",
-	"GET /api/server/principals/{principal}/access-review":                           "/api/dustpan/v1/principals/{principal}/access-review",
 	"GET /api/server/tokens":                                                         "/api/dustpan/v1/tokens",
 	"GET /api/server/tokens/{id}":                                                    "/api/dustpan/v1/tokens/{id}",
 	"DELETE /api/server/tokens/{id}":                                                 "/api/dustpan/v1/tokens/{id}",
 	"POST /api/server/service-tokens":                                                "/api/dustpan/v1/service-tokens",
 	"POST /api/server/service-tokens/{id}/rotate":                                    "/api/dustpan/v1/service-tokens/{id}/rotate",
+	"PUT /api/server/service-tokens/{id}/ip-allowlist":                               "/api/dustpan/v1/service-tokens/{id}/ip-allowlist",
+	"DELETE /api/server/service-tokens/{id}/ip-allowlist":                            "/api/dustpan/v1/service-tokens/{id}/ip-allowlist",
 	"POST /api/server/principals/{principal}/tokens":                                 "/api/dustpan/v1/principals/{principal}/tokens",
 	"GET /api/server/principals/{principal}/tokens":                                  "/api/dustpan/v1/principals/{principal}/tokens",
 	"POST /api/server/principals/{principal}/tokens/{id}/rotate":                     "/api/dustpan/v1/principals/{principal}/tokens/{id}/rotate",

@@ -72,6 +72,22 @@ Planned: directory sync of persons and groups from an identity provider.
 The actions split, for example, reading a unit from reading its secrets.
 The built-in roles use that split, for example `viewer` and `auditor`.
 
+- **Grant objects.** A grant names one object: the installation (`@server`),
+  a namespace (`<namespace>`), a collection (`<namespace>/<collection>`), a
+  unit (`<tool>:<namespace>/<name>`), a profile
+  (`profile/<namespace>/<prf-ID>`), a profile folder
+  (`profile-folder/<namespace>/<folder>`) or a service principal
+  (`principal:<id>`). A grant on an object also gives its actions on each
+  object that the object holds: a namespace holds its collections, units,
+  profile folders and profiles, and a profile folder holds each profile whose
+  name starts with the folder.
+- **A grant follows the stable ID.** A grant on a unit, a collection or a
+  profile names the stable ID of the object, so a rename keeps the grant. A
+  grant on an object that someone deletes gives nothing, also after someone
+  makes an object with the same name. A profile folder is a name, not an
+  object with an ID: a grant on it reaches each profile that has the folder
+  in its name now.
+
 ## Access tokens
 
 The server issues access tokens that it stores (`odp_` secrets) for
@@ -119,7 +135,7 @@ persons and services.
   principal and a role with principal actions only. Otherwise the server
   answers 400.
 - **The export of a service principal lists who can act as it.**
-  `GET /api/server/principals/{id}/access-review` lists the holders of
+  `GET /api/dustpan/v1/principals/{id}/access-review` lists the holders of
   `principal:manage-tokens` on the principal. The audit entry of each grant
   to a service principal names the same holders in the change
   `tokenManagers`. The audit entry of each grant to a group names the same
@@ -150,24 +166,17 @@ persons and services.
   `server:manage-access` on the installation. The access-review export of
   such a principal lists the holders of `namespace:manage-principal-tokens`
   on its namespace.
-- **Each namespace has a namespace service principal.** The server uses it
-  to start a plan job when no person starts the job, for example for a run
-  trigger. Its subject is `system:namespace-service:<namespace>`, and the
-  audit entries of such a start show that subject. It holds one action,
-  `unit:run-plan`, on the units of its own namespace, and no other action on
-  any other object. The server builds it in its own process and keeps no
-  record of it, so it is not in the principal list and has no grant row.
-  Nobody can act as it. It cannot sign in, and it has no token and no
-  session. No API call changes what it holds:
+- **No principal acts without a stored grant.** The server has no built-in
+  principal for a start that no person makes. Such a start acts as the
+  run-as principal of its automation, or does not start. The subject prefix
+  `system:namespace-service:` is reserved:
   - The server refuses each principal that has a subject with the prefix
     `system:namespace-service:`, in any case, with 400. This applies to a
     sign-in through an identity provider too.
   - The server gives no grant, no group membership and no token to a
     principal record with such a subject.
-  - The authorizer decides on the subject, the server credential and the
-    namespace of the unit before it reads any grant. A caller with such a
-    subject and any other credential, or with the administrator flag, is
-    denied every action.
+  - The authorizer denies such a subject every action, also with the
+    administrator flag, before it reads any grant.
 - **Only a site administrator can change the sign-in settings.** The
   action `server:manage-sign-in` changes the session policy with
   `PATCH /api/server/session-policy`: the idle limit (15 minutes by
@@ -325,9 +334,18 @@ these rules:
 | --- | --- | --- |
 | Each encrypted stream, with a random salt for each stream: the content of a Pulumi update or an OpenTofu state version, and other encrypted blobs | the key of the history item, or the data key of the stack or workspace | the server deletes that key |
 
-Planned: signed download URLs for private Pulumi plugins. The session key
-ring gives their key now, with the label `opendustpan plugin-download-url v1`
-(see [Session keys](../guides/session-keys.md)). Their key comes
+The signed addresses of the files of the OpenTofu registry get their key from
+the session key ring with the label `opendustpan registry-file-url v1`. An
+address is valid for 300 seconds, with 60 seconds for the clocks of two
+servers. Each server of the installation reads the same ring, so each server
+accepts the address that another server gave out. A rotation that ends every
+session also ends every signed address within 1 minute, and a restore of a
+backup ends them too.
+
+The signed download URLs of private Pulumi plugins get their key from the
+session key ring, with the label `opendustpan plugin-download-url v1`
+(see [Session keys](../guides/session-keys.md) and
+[Pulumi plugins](../registry/pulumi-plugins.md)). Their key comes
 from the session key that seals console cookies now. A new session key
 does not end URLs already issued. A rotation that ends every session also
 ends every signed download URL within 1 minute, and a restore of a backup
@@ -448,8 +466,8 @@ An administrator with the action `server:manage-settings` changes the setting.
 The option `--ip-allowlists` locks the switch: `--ip-allowlists=true` locks it on and `--ip-allowlists=false` locks it off.
 While a lock is set, the setting does not change until the next start.
 A lock to off writes a warning to the log and an audit entry at each start.
-Each namespace opts in with its own list through three routes: GET, PUT and DELETE on `/api/server/namespaces/{namespace}/ip-allowlist`.
-These routes need the action `namespace:manage-ip-allowlist` on the namespace.
+Each namespace opts in with its own list: the setting `ipAllowlist.namespace` in the settings of the namespace (`/api/dustpan/v1/namespaces/{namespace}/settings`).
+A read and a change of this setting need the action `namespace:manage-ip-allowlist` on the namespace, in addition to the settings actions.
 The action is in the administration family.
 Only a grant on the installation holds it.
 A namespace admin can not read the list.
@@ -463,6 +481,8 @@ It names neither the list nor the namespace.
 An unknown address is denied.
 The installation list and the namespace lists apply to the bootstrap admin token.
 Every change is audited in the chain of the namespace in the same transaction.
+A refused change of a caller without `namespace:manage-ip-allowlist` writes an audit entry with the outcome `denied`.
+A stored list that does not decode denies every request to the namespace.
 The check runs in the authorization step of every route that calls Authorize.
 The Pulumi update-lease routes and the OpenTofu upload-capability routes carry no principal.
 They get an address-only check against the list of the namespace of the stack or workspace.
@@ -489,7 +509,7 @@ An installation list that holds none of the addresses that the operator uses loc
 Every credential from outside the list gets 403, the bootstrap admin token included.
 To recover, restart the server with `--ip-allowlists=false`.
 The lock to off turns every list off.
-Set the installation list again with `PATCH /api/dustpan/v1/settings`, and delete a rule of a namespace with `DELETE /api/server/namespaces/{namespace}/ip-allowlist`.
+Set the installation list again with `PATCH /api/dustpan/v1/settings`, and delete a rule of a namespace with `{"ipAllowlist.namespace": null}` in `PATCH /api/dustpan/v1/namespaces/{namespace}/settings`.
 Then start without the option, or with `--ip-allowlists=true`.
 To stop the whole feature, restart with `--ip-allowlists=false`.
 The rules and the lists stay stored and do not apply.

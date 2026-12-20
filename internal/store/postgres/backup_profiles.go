@@ -13,6 +13,9 @@ const pgColProfileID = "profile_id"
 // points to.
 const pgColTargetID = "target_id"
 
+// pgColLabelKey is the column that holds the key of a label.
+const pgColLabelKey = "label_key"
+
 // pgCopyProfileTables holds the COPY columns of the profile tables and the issuer tables, in the
 // order of backup.Tables.
 func pgCopyProfileTables() []pgCopyTable {
@@ -43,6 +46,18 @@ func pgCopyProfileTables() []pgCopyTable {
 			table:   "profile_references",
 			columns: []string{pgColNamespaceID, pgColProfileID, pgColNumber, pgColTargetID},
 			orderBy: []string{pgColNamespaceID, pgColProfileID, pgColNumber, pgColTargetID},
+		},
+		{
+			table: "profile_tags",
+			columns: []string{
+				pgColNamespaceID, pgColProfileID, pgColName, pgColNumber, pgColUpdatedBy, pgColUpdatedAtMs,
+			},
+			orderBy: []string{pgColNamespaceID, pgColProfileID, pgColName},
+		},
+		{
+			table:   "profile_labels",
+			columns: []string{pgColNamespaceID, pgColProfileID, pgColLabelKey, "label_value"},
+			orderBy: []string{pgColNamespaceID, pgColProfileID, pgColLabelKey},
 		},
 		{
 			table: "issuer_keys",

@@ -10,6 +10,9 @@ const backupColBody = "body"
 // version.
 const backupColNumber = "number"
 
+// backupColProfileID is the column that holds the ID of a profile.
+const backupColProfileID = "profile_id"
+
 // sqliteProfileBackupTables holds the backup columns of the profile tables,
 // in the order of backup.Tables.
 func sqliteProfileBackupTables() []sqliteBackupTable {
@@ -24,13 +27,30 @@ func sqliteProfileBackupTables() []sqliteBackupTable {
 		{
 			table: "profile_revisions",
 			columns: []string{
-				backupColNamespaceID, "profile_id", backupColNumber, "document", backupColDocumentSha256, "author",
-				backupColCreatedAtMs, backupColReason,
+				backupColNamespaceID,
+				backupColProfileID,
+				backupColNumber,
+				"document",
+				backupColDocumentSha256,
+				"author",
+				backupColCreatedAtMs,
+				backupColReason,
 			},
 		},
 		{
 			table:   "profile_references",
-			columns: []string{backupColNamespaceID, "profile_id", backupColNumber, "target_id"},
+			columns: []string{backupColNamespaceID, backupColProfileID, backupColNumber, "target_id"},
+		},
+		{
+			table: "profile_tags",
+			columns: []string{
+				backupColNamespaceID, backupColProfileID, backupColName, backupColNumber, backupColUpdatedBy,
+				backupColUpdatedAtMs,
+			},
+		},
+		{
+			table:   "profile_labels",
+			columns: []string{backupColNamespaceID, backupColProfileID, "label_key", "label_value"},
 		},
 		{
 			table: "issuer_keys",

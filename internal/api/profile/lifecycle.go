@@ -191,7 +191,7 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request, p identity.Pri
 		return
 	}
 
-	h.send(ctx, w, restoredAnswer(), profile.Written{Profile: restored, Revision: nil})
+	h.send(ctx, w, restoredAnswer(), profile.Written{Profile: restored, Revision: nil, Tag: nil, Labels: nil})
 }
 
 // restoredAnswer answers a restore: 200 with the profile and its ETag.
@@ -313,7 +313,7 @@ func (h *Handler) changeSettings(w http.ResponseWriter, r *http.Request, p ident
 		return
 	}
 
-	h.send(ctx, w, settingsAnswer(), profile.Written{Profile: updated, Revision: nil})
+	h.send(ctx, w, settingsAnswer(), profile.Written{Profile: updated, Revision: nil, Tag: nil, Labels: nil})
 }
 
 // mediaTypeOf returns the media type of the request, in lower case and

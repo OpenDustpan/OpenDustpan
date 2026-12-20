@@ -952,7 +952,7 @@ func (s *Service) CheckGroupGrants(
 	limit, lifted, err := s.limits.LimitLiftedBy(ctx, groupID, newName, change)
 	if err != nil {
 		return fmt.Errorf(
-			"%w: read the access limits, gates and approval rules that name the group %q: %w",
+			"%w: read the access limits, gates, approval rules and approval defaults that name the group %q: %w",
 			ErrEscalation, groupID, err,
 		)
 	}
@@ -970,6 +970,14 @@ func (s *Service) CheckGroupGrants(
 		)
 	}
 
+	// A scope holds one approval default, so its ref has no ID.
+	if limit.ID == "" {
+		return fmt.Errorf(
+			"%w: %s of %s names the group %q: only a site administrator can %s",
+			ErrEscalation, kind, limit.Scope, groupID, groupChangeText(change),
+		)
+	}
+
 	return fmt.Errorf(
 		"%w: %s %q of %s names the group %q: only a site administrator can %s",
 		ErrEscalation, kind, limit.ID, limit.Scope, groupID, groupChangeText(change),
@@ -984,7 +992,7 @@ func limitKindText(kind LimitKind) string {
 		kind = LimitKindAccessLimit
 	}
 
-	if kind == LimitKindAccessLimit || kind == LimitKindApprovalRule {
+	if kind == LimitKindAccessLimit || kind == LimitKindApprovalRule || kind == LimitKindApprovalDefault {
 		return "an " + string(kind)
 	}
 
@@ -1413,7 +1421,7 @@ func (s *Service) checkGrant(ctx context.Context, in GrantInput, role Role) (nam
 		return none, fmt.Errorf("%w: object %q takes no grant", ErrInvalid, in.Object.String())
 	}
 
-	if err := s.checkSubject(ctx, in.Subject); err != nil {
+	if err := s.checkSubject(ctx, in.Subject, role); err != nil {
 		return none, err
 	}
 
@@ -1456,7 +1464,7 @@ func checkRoleOn(kind ObjectKind, role Role) error {
 			return fmt.Errorf("%w: role %q holds %s; a grant on a principal can give principal actions only, "+
 				"for example the role %s", ErrInvalid, role.ID, a, RoleTokenManager)
 		}
-	case ObjectNamespace, ObjectCollection, ObjectUnit:
+	case ObjectNamespace, ObjectCollection, ObjectUnit, ObjectProfileFolder, ObjectProfile:
 		if a, ok := actionOutside(role, FamilyData); ok {
 			return fmt.Errorf("%w: role %q holds %s, which only a grant on the installation can give",
 				ErrInvalid, role.ID, a)
@@ -2060,8 +2068,9 @@ func (r *principalReachError) Unwrap() []error {
 // checkSubject returns principal.ErrNotFound when the subject does not
 // exist, and ErrInvalid for an unknown subject kind. It returns ErrInvalid,
 // wrapped with principal.ErrReservedSubject, for a principal record with the
-// subject of the namespace service principal.
-func (s *Service) checkSubject(ctx context.Context, subject Subject) error {
+// subject of the namespace service principal, and an *OutOfPurposeError for
+// a grant of role to a housekeeping principal out of its purpose.
+func (s *Service) checkSubject(ctx context.Context, subject Subject, role Role) error {
 	switch subject.Kind {
 	case SubjectPrincipal:
 		p, err := s.directory.GetPrincipal(ctx, subject.ID)
@@ -2078,6 +2087,13 @@ func (s *Service) checkSubject(ctx context.Context, subject Subject) error {
 			return fmt.Errorf("%w: %s is the namespace service principal, which takes no grant: %w",
 				ErrInvalid, subject.String(), principal.ErrReservedSubject)
 		}
+
+		// Defense in depth: the authorizer honors no grant of a housekeeping
+		// principal out of its purpose. This check stays so that such a grant
+		// is never stored, and an access review never lists one.
+		if err := refuseHousekeepingRole(p, role); err != nil {
+			return err
+		}
 	case SubjectGroup:
 		if _, err := s.directory.GetGroup(ctx, subject.ID); err != nil {
 			return fmt.Errorf("grant subject %s: %w", subject.String(), err)
@@ -2089,15 +2105,37 @@ func (s *Service) checkSubject(ctx context.Context, subject Subject) error {
 	return nil
 }
 
-// existingObject resolves the stable ID of a unit or a collection, and returns
-// ErrNotFound when it does not exist: a grant can only name an object that
-// exists. Any other object is returned as it is.
+// existingObject resolves the stable ID of a unit or a collection, checks
+// that a profile is live, and returns ErrNotFound when the object does not
+// exist: a grant can only name an object that exists. Any other object is
+// returned as it is.
 func (s *Service) existingObject(ctx context.Context, obj identity.Object) (identity.Object, error) {
 	if obj.IsCollection() {
 		return s.existingCollection(ctx, obj)
 	}
 
+	if obj.IsProfile() {
+		return s.existingProfile(ctx, obj)
+	}
+
 	return s.existingUnit(ctx, obj)
+}
+
+// existingProfile returns obj when it names a live profile, and ErrNotFound
+// otherwise. Without a profile port no profile is live, so every grant on
+// one answers ErrNotFound. A profile folder needs no such check: it is a
+// name in the namespace, and it lives while the namespace exists.
+func (s *Service) existingProfile(ctx context.Context, obj identity.Object) (identity.Object, error) {
+	_, found, err := profileFolderOf(ctx, obj, s.authz.profiles)
+	if err != nil {
+		return obj, err
+	}
+
+	if !found {
+		return obj, fmt.Errorf("%w: profile %q does not exist", ErrNotFound, obj.String())
+	}
+
+	return obj, nil
 }
 
 // existingCollection resolves the stable ID of a collection. Without a

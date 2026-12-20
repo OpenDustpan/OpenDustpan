@@ -291,18 +291,21 @@ type checkedWithBody struct {
 // Contract: never remove or rename these fields. The console reads only this
 // API, and it updates on its own schedule.
 type gateBody struct {
-	ID            string           `json:"id,omitempty"`
-	DecisionPoint string           `json:"decisionPoint"`
-	Condition     string           `json:"condition"`
-	Unless        string           `json:"unless"`
-	Outcome       string           `json:"outcome"`
-	Message       string           `json:"message"`
-	Mode          string           `json:"mode"`
-	OnError       string           `json:"onError"`
-	Final         bool             `json:"final"`
-	Reason        string           `json:"reason,omitempty"`
-	CheckedWith   *checkedWithBody `json:"checkedWith,omitempty"`
-	Version       int64            `json:"version,omitempty"`
+	ID            string `json:"id,omitempty"`
+	DecisionPoint string `json:"decisionPoint"`
+	Condition     string `json:"condition"`
+	Unless        string `json:"unless"`
+	Outcome       string `json:"outcome"`
+	Message       string `json:"message"`
+	Mode          string `json:"mode"`
+	OnError       string `json:"onError"`
+	Final         bool   `json:"final"`
+	Reason        string `json:"reason,omitempty"`
+	// AcceptHeldLocks is a field of a request only: the save of a gate at
+	// state.write goes on while tool locks are held in its scope.
+	AcceptHeldLocks bool             `json:"acceptHeldLocks,omitempty"`
+	CheckedWith     *checkedWithBody `json:"checkedWith,omitempty"`
+	Version         int64            `json:"version,omitempty"`
 }
 
 // gateListBody is the answer of the list route of the gates.
@@ -336,7 +339,7 @@ func gateOf(g gate.Gate) gateBody {
 	return gateBody{
 		ID: string(g.ID), DecisionPoint: string(g.DecisionPoint), Condition: g.Condition, Unless: g.Unless,
 		Outcome: string(g.Outcome), Message: g.Message, Mode: string(g.Mode), OnError: string(g.OnError),
-		Final: g.Final, Reason: "", CheckedWith: checked, Version: g.Version,
+		Final: g.Final, Reason: "", AcceptHeldLocks: false, CheckedWith: checked, Version: g.Version,
 	}
 }
 
@@ -514,7 +517,26 @@ func (h *Handler) writeGate(w http.ResponseWriter, r *http.Request, p identity.P
 		return
 	}
 
-	stored, err := h.gates.PutGate(ctx, g, prev, in.Reason, gateEntry(r, p, obj))
+	held, err := h.heldLocksOf(ctx, g)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	// A held lock was taken under the gates of its time, and a new gate does
+	// not change it. So the save goes on only when the request accepts the
+	// held locks, and its entry names each one.
+	if len(held) > 0 && !in.AcceptHeldLocks {
+		h.writeError(ctx, w, &heldLocksError{locks: held})
+
+		return
+	}
+
+	entry := gateEntry(r, p, obj)
+	entry.Changes = gate.HeldLockChanges(g.ID, heldLockLines(held))
+
+	stored, err := h.gates.PutGate(ctx, g, prev, in.Reason, entry)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -651,6 +673,10 @@ func (h *Handler) writeAccessLimit(
 		return
 	}
 
+	// Defense in depth: PutAccessLimit checks the groups of the limit too,
+	// for each save path. This check stays so that the refusal of an author
+	// who may not manage groups has its own audit reason, and so that the
+	// handler does not rely on the port of the service.
 	if groupErr := h.checkLimitGroups(r, p, obj, scope, in.Policy); groupErr != nil {
 		h.writeError(ctx, w, groupErr)
 
@@ -670,7 +696,7 @@ func (h *Handler) writeAccessLimit(
 
 	l := gate.AccessLimit{Scope: scope, ID: id, Version: 0, Policy: in.Policy}
 
-	stored, err := h.gates.PutAccessLimit(ctx, l, prev, gateEntry(r, p, obj))
+	stored, err := h.gates.PutAccessLimit(ctx, l, prev, p, gateEntry(r, p, obj))
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -689,27 +715,8 @@ func (h *Handler) checkLimitGroups(
 ) error {
 	ctx := r.Context()
 
-	// A text that LimitGroupDirections refuses is not decided here: it goes
-	// to PutAccessLimit, whose check refuses each such text too, with the
-	// membership rule or a diagnostic.
-	if groups, groupsErr := cedargo.LimitGroupDirections(policy); groupsErr == nil && len(groups) > 0 {
-		if reachErr := h.limitGroupReach(ctx, p); reachErr != nil {
-			action := identity.ActionNamespaceManageGates
-			if scope.Level() == gate.LevelInstallation {
-				action = identity.ActionInstallationManageGates
-			}
-
-			h.guard.Record(ctx, r, p, denials.Denial{
-				Action:       action,
-				Object:       obj,
-				Reason:       "access limit names a group that the author cannot manage",
-				ReasonWithin: nil,
-				Window:       0,
-			})
-			noteGateRefusalAudited(ctx)
-
-			return reachErr
-		}
+	if err := h.checkLimitGroupReach(r, p, obj, scope, policy); err != nil {
+		return err
 	}
 
 	if err := h.limitGroupsExist(ctx, policy); err != nil {
@@ -724,6 +731,51 @@ func (h *Handler) checkLimitGroups(
 	}
 
 	return nil
+}
+
+// checkLimitGroupReach refuses a text that names a group when p may not
+// manage groups. A text that LimitGroupDirections refuses is not decided
+// here: it goes to PutAccessLimit, whose check refuses each such text too,
+// with the membership rule or a diagnostic.
+func (h *Handler) checkLimitGroupReach(
+	r *http.Request, p identity.Principal, obj identity.Object, scope gate.Scope, policy string,
+) error {
+	if groups, err := cedargo.LimitGroupDirections(policy); err == nil && len(groups) > 0 {
+		return h.refuseUnmanagedGroups(r, p, obj, scope)
+	}
+
+	return nil
+}
+
+// refuseUnmanagedGroups refuses p when p may not manage groups, and records
+// the refusal as a denial. A decision that fails is no refusal of the author:
+// it returns an error that wraps gate.ErrUnavailable, and the audit wrapper
+// of the route records it with the outcome failure.
+func (h *Handler) refuseUnmanagedGroups(
+	r *http.Request, p identity.Principal, obj identity.Object, scope gate.Scope,
+) error {
+	ctx := r.Context()
+
+	reachErr := h.limitGroupReach(ctx, p)
+	if reachErr == nil || !errors.Is(reachErr, gate.ErrLimitGroupReach) {
+		return reachErr
+	}
+
+	action := identity.ActionNamespaceManageGates
+	if scope.Level() == gate.LevelInstallation {
+		action = identity.ActionInstallationManageGates
+	}
+
+	h.guard.Record(ctx, r, p, denials.Denial{
+		Action:       action,
+		Object:       obj,
+		Reason:       "access limit names a group that the author cannot manage",
+		ReasonWithin: nil,
+		Window:       0,
+	})
+	noteGateRefusalAudited(ctx)
+
+	return reachErr
 }
 
 // limitPrincipalsExist checks that each principal that the text of an access
@@ -798,7 +850,9 @@ func (h *Handler) limitGroupReach(ctx context.Context, p identity.Principal) err
 	case errors.Is(err, identity.ErrDenied):
 		return gate.ErrLimitGroupReach
 	default:
-		return fmt.Errorf("%w: %w", gate.ErrLimitGroupReach, err)
+		// The decision failed: an internal error, not a refusal of the
+		// author. It still refuses the save.
+		return fmt.Errorf("%w: decide whether the author may manage groups: %w", gate.ErrUnavailable, err)
 	}
 }
 

@@ -115,6 +115,7 @@ var devColumnDecisions = map[string]devDecision{
 		reason: "a flag of the group; it names no principal",
 	},
 	"profile_revisions.author":   {strip: false, reason: "history text of who wrote the revision"},
+	"profile_tags.updated_by":    {strip: false, reason: "history text of who moved the tag"},
 	"profiles.created_by":        {strip: false, reason: "history text of who made the profile"},
 	"issuer_settings.updated_by": {strip: false, reason: "history text of who changed the settings"},
 	"issuer_settings.subject_template": {
@@ -223,6 +224,22 @@ var devColumnDecisions = map[string]devDecision{
 	"redactions.actor_job_id": {
 		strip:  false,
 		reason: "ID of the job that redacted the item, as history; a record grants no authority",
+	},
+	"change_orders.creator_id": {
+		strip:  false,
+		reason: "record of who created the change order; the record grants no action on a unit or a namespace",
+	},
+	"change_orders.creator_subject": {
+		strip:  false,
+		reason: "record of who created the change order; the record grants no action on a unit or a namespace",
+	},
+	"change_orders.creator_kind": {
+		strip:  false,
+		reason: "record of who created the change order; the record grants no action on a unit or a namespace",
+	},
+	"change_orders.closed_by_subject": {
+		strip:  false,
+		reason: "record of who closed the change order; the record grants no action on a unit or a namespace",
 	},
 	"unmanaged_scans.started_by": {
 		strip:  false,

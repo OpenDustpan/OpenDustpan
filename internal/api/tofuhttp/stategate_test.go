@@ -13,6 +13,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tofuhttp"
+	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -145,6 +146,14 @@ func TestNilGuardDoesNotStart(t *testing.T) {
 func newGuardedHandler(t *testing.T, guard *fakeGuard) guardedHandler {
 	t.Helper()
 
+	return newGuardedHandlerGate(t, guard, nil)
+}
+
+// newGuardedHandlerGate is newGuardedHandler with the body budget bodies. A
+// nil bodies gives the default budget.
+func newGuardedHandlerGate(t *testing.T, guard *fakeGuard, bodies *bodygate.Gate) guardedHandler {
+	t.Helper()
+
 	units := &guardedUnits{fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, acceptAll: false}
 	entries := newTestAudit()
 
@@ -155,7 +164,7 @@ func newGuardedHandler(t *testing.T, guard *fakeGuard) guardedHandler {
 		Workspaces:     units,
 		Namespaces:     fakeNamespaces{},
 		Audit:          entries,
-		Gate:           nil,
+		Gate:           bodies,
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
 		StateGuard:     guard,

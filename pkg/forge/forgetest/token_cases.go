@@ -2,6 +2,9 @@ package forgetest
 
 import (
 	"bytes"
+	"errors"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,5 +114,49 @@ func caseRepoTokenOfAToken(t *testing.T, h Harness) {
 			tok.Username,
 			tok.Scoped,
 		)
+	}
+}
+
+// caseGitURL checks the git address of the repository of the case: an https
+// address with a host, with no user name, query or fragment, whose path
+// names the repository. The same call gives the same address.
+func caseGitURL(t *testing.T, h Harness) {
+	t.Helper()
+
+	got, err := h.Forge.GitURL(h.Repo)
+	if err != nil {
+		t.Fatalf("GitURL = %v", err)
+	}
+
+	u, err := url.Parse(got)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		strings.ContainsAny(got, "?#@") {
+		t.Fatalf("GitURL = %q (%v), want an https address with a host and no user name, query or fragment", got, err)
+	}
+
+	if path := strings.TrimSuffix(strings.Trim(u.Path, "/"), ".git"); !strings.HasSuffix(path, h.Repo) {
+		t.Fatalf("GitURL = %q, want a path that ends with the repository %q", got, h.Repo)
+	}
+
+	again, err := h.Forge.GitURL(h.Repo)
+	if err != nil || again != got {
+		t.Fatalf("second GitURL = %q, %v; want %q", again, err, got)
+	}
+}
+
+// caseGitURLInvalid checks that a repository name that is not valid gives
+// ErrInvalid and no address, so that a name cannot change the host or the
+// path of the address.
+func caseGitURLInvalid(t *testing.T, h Harness) {
+	t.Helper()
+
+	for _, repo := range []string{
+		"", "/", "..", "../..", h.Repo + "/..", h.Repo + "?x=1", h.Repo + "#x", "evil.example@" + h.Repo,
+		h.Repo + "%2f..", h.Repo + "\r\nHost: evil.example", "https://evil.example/" + h.Repo, h.Repo + "\x00",
+	} {
+		got, err := h.Forge.GitURL(repo)
+		if !errors.Is(err, forge.ErrInvalid) || got != "" {
+			t.Errorf("GitURL(%q) = %q, %v; want no address and ErrInvalid", repo, got, err)
+		}
 	}
 }

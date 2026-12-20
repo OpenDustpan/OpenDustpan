@@ -166,6 +166,7 @@ func withManualLocksAndStacks(
 	t.Helper()
 
 	svc, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace:    nil,
 		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),
@@ -732,7 +733,7 @@ func TestImportAndRestoreMeetTheManualLock(t *testing.T) {
 			return err
 		}},
 		{"restore", func() error {
-			_, err := svc.Restore(ctx, f.ref, 1, "bob@example.com")
+			_, err := svc.Restore(ctx, f.ref, 1, "bob@example.com", restoreTemplate(f.ref))
 
 			return err
 		}},

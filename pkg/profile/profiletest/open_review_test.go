@@ -36,9 +36,9 @@ func rebuildOpenService(t *testing.T, fx openFixture, mutate func(*profile.Confi
 		),
 		Sessions:  memSessions{m: fx.m},
 		Evaluator: eval,
+		Notifier:  nil,
 		Now:       openNow,
 		Retention: 0,
-		Notifier:  nil,
 		Logger:    nil,
 	}
 	mutate(&cfg)

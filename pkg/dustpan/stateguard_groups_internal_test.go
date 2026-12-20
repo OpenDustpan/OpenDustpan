@@ -166,13 +166,14 @@ func TestGuardReadsOnlyActiveGroups(t *testing.T) {
 			g := newGroupsGuard(t, tc.limit)
 
 			_, err := g.svc.GuardStateWrite(t.Context(), gate.StateWrite{
-				Principal: gatePrincipal(tc.subject, identity.KindPerson, identity.CredentialAccessToken),
-				Unit:      g.unit,
-				Operation: gate.OperationLock,
-				Action:    identity.ActionUnitLock,
-				Source:    gate.SourceAPI,
-				PlanLock:  false,
-				State:     nil,
+				Principal:  gatePrincipal(tc.subject, identity.KindPerson, identity.CredentialAccessToken),
+				Unit:       g.unit,
+				Operation:  gate.OperationLock,
+				Action:     identity.ActionUnitLock,
+				Source:     gate.SourceAPI,
+				PlanLock:   false,
+				State:      nil,
+				BreakGlass: "",
 			})
 
 			if tc.wantLimit == "" {
@@ -214,13 +215,14 @@ func TestGuardNamesPrincipalsByID(t *testing.T) {
 
 	guard := func(g groupsGuard, subject string) error {
 		_, err := g.svc.GuardStateWrite(t.Context(), gate.StateWrite{
-			Principal: gatePrincipal(subject, identity.KindPerson, identity.CredentialAccessToken),
-			Unit:      g.unit,
-			Operation: gate.OperationLock,
-			Action:    identity.ActionUnitLock,
-			Source:    gate.SourceAPI,
-			PlanLock:  false,
-			State:     nil,
+			Principal:  gatePrincipal(subject, identity.KindPerson, identity.CredentialAccessToken),
+			Unit:       g.unit,
+			Operation:  gate.OperationLock,
+			Action:     identity.ActionUnitLock,
+			Source:     gate.SourceAPI,
+			PlanLock:   false,
+			State:      nil,
+			BreakGlass: "",
 		})
 
 		return err

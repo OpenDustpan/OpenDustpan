@@ -33,8 +33,8 @@ type readTarget struct {
 
 // resolveReads checks each read of job.doc at the save and answers the IDs
 // of the profiles that it reads, in ID order. Each read must name a live
-// profile of the namespace and a revision of it that exists: a tag other than
-// latest does not exist yet. The caller needs profile:open on each profile
+// profile of the namespace and a revision of it that exists: a number or a
+// tag of that profile. The caller needs profile:open on each profile
 // that the revision reads and the revision before did not. The reads must
 // not make a cycle back to the profile, and must not be deeper than
 // MaxOpenDepth levels. Each refusal writes an audit entry.
@@ -93,7 +93,7 @@ func (s *Service) resolveTargets(ctx context.Context, job readsJob, refs []refer
 
 // requireNewReads checks profile:open for each read of targets that the
 // revision before did not have. A denial writes an audit entry with the
-// outcome denied.
+// outcome denied, and a check that fails writes one with the outcome failure.
 func (s *Service) requireNewReads(ctx context.Context, a *Actor, job readsJob, targets []readTarget) error {
 	for i := range targets {
 		target := &targets[i]
@@ -101,15 +101,18 @@ func (s *Service) requireNewReads(ctx context.Context, a *Actor, job readsJob, t
 			continue
 		}
 
-		// The object of profile:open is the namespace that holds the
-		// profile: no grant names one profile yet.
-		err := s.require(ctx, a, job.ns, identity.ActionProfileOpen)
+		// The object of profile:open is the profile that the document
+		// reads, so a grant on that profile or on its namespace allows it.
+		err := s.requireProfile(ctx, a, job.ns, target.p.ID, identity.ActionProfileOpen)
 		if err == nil {
 			continue
 		}
 
+		// Fail closed: a check that cannot answer refuses the save, and the
+		// audit log records the refusal with the outcome failure.
 		if !errors.Is(err, identity.ErrDenied) {
-			return err
+			return s.refuseReads(ctx, a, job, audit.OutcomeFailure,
+				fmt.Errorf("check profile:open on %s: %w", target.p.Name, err))
 		}
 
 		return s.refuseReads(ctx, a, job, audit.OutcomeDenied,
@@ -132,27 +135,19 @@ func (s *Service) resolveRead(ctx context.Context, ns namespace.Name, ref refere
 		return readTarget{}, fmt.Errorf("get profile %s: %w", ref.Name, err)
 	}
 
-	number := ref.Number()
-
-	if number == 0 && ref.At != "" && ref.At != tagLatest {
-		return readTarget{}, fmt.Errorf(
-			"%w: %s %q: profile %s has no tag %q",
-			ErrInvalid,
-			ref.Kind,
-			ref,
-			p.Name,
-			ref.At,
-		)
+	at := At{Number: ref.Number(), Tag: ""}
+	if at.Number == 0 && ref.At != "" {
+		at.Tag = TagName(ref.At)
 	}
 
-	rev, err := s.store.Revision(ctx, ns, p.ID, At{Number: number})
+	rev, err := s.store.Revision(ctx, ns, p.ID, at)
 	if errors.Is(err, ErrNotFound) {
-		return readTarget{}, fmt.Errorf("%w: %s %q: profile %s has no revision %d", ErrInvalid, ref.Kind, ref,
-			p.Name, number)
+		return readTarget{}, fmt.Errorf("%w: %s %q: profile %s has no %s", ErrInvalid, ref.Kind, ref, p.Name,
+			describeAt(at))
 	}
 
 	if err != nil {
-		return readTarget{}, fmt.Errorf("read revision %d of %s: %w", number, p.Name, err)
+		return readTarget{}, fmt.Errorf("read %s of %s: %w", describeAt(at), p.Name, err)
 	}
 
 	return readTarget{ref: ref, p: p, reads: rev.Reads}, nil
@@ -242,7 +237,7 @@ func (w *readWalk) step(ctx context.Context, id ID, depth int) (int, error) {
 		return 0, nil
 	}
 
-	rev, err := w.svc.store.Revision(ctx, w.ns, next.ID, At{Number: 0})
+	rev, err := w.svc.store.Revision(ctx, w.ns, next.ID, At{Number: 0, Tag: ""})
 	if err != nil {
 		return 0, fmt.Errorf("read revision of %s: %w", next.Name, err)
 	}
@@ -292,4 +287,17 @@ func (s *Service) refuseReads(
 	}
 
 	return err
+}
+
+// describeAt names the revision that at names, for an error.
+func describeAt(at At) string {
+	if at.Tag != "" {
+		return "tag " + string(at.Tag)
+	}
+
+	if at.Number == 0 {
+		return "newest revision"
+	}
+
+	return "revision " + itoa(at.Number)
 }

@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -64,6 +65,11 @@ type profileInputs struct {
 
 	authenticator identity.Authenticator
 	authorizer    identity.Authorizer
+	// addressGate checks the client address against the IP allowlist of the
+	// namespace in the path, with no policy, or is nil with no allowlist store.
+	addressGate interface {
+		CheckAddress(ctx context.Context, ns namespace.Name) error
+	}
 	// sessions checks the console session cookie, or is nil with no
 	// console sign-in. policies is the session policy service, or nil.
 	sessions    *sessionauth.Checker
@@ -77,11 +83,11 @@ type profileInputs struct {
 	// retention is the recovery window of a deleted profile: the
 	// soft-delete retention of the units. Zero means the default of 30 days.
 	retention time.Duration
-	// notifier receives the notices of the deletes and the restores, or is
-	// nil: then the service sends none.
-	notifier notify.Outbox
 	// fresh decides whether a change asks for a fresh authentication.
 	fresh freshstep.Policy
+	// notifier receives the notifications of profile changes, or is nil:
+	// then the service sends none and logs each one.
+	notifier notify.Outbox
 }
 
 // newProfileHandler builds the profile API, or returns nil when no profile
@@ -112,6 +118,7 @@ func newProfileHandler(in profileInputs) (http.Handler, error) {
 	}
 
 	handler, err := profileapi.NewHandler(profileapi.Config{
+		AddressGate:   in.addressGate,
 		Idempotency:   in.idempotency,
 		SessionPolicy: sessionPolicy,
 		Profiles:      profiles,

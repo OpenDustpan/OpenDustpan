@@ -37,6 +37,9 @@ type storeConfig struct {
 	installationKindSet bool
 	withoutMigrate      bool
 	allowWideFileMode   bool
+	// allowInsecureTransport lets a PostgreSQL store open with a transport
+	// below verify-full: verify-ca, require, disable or a Unix socket.
+	allowInsecureTransport bool
 }
 
 // defaultStoreConfig returns the store options before any StoreOption.
@@ -46,8 +49,9 @@ func defaultStoreConfig() storeConfig {
 		logger: nil, loggerSet: false,
 		binaryVersion: "", binaryVersionSet: false,
 		installationKind: "", installationKindSet: false,
-		withoutMigrate:    false,
-		allowWideFileMode: false,
+		withoutMigrate:         false,
+		allowWideFileMode:      false,
+		allowInsecureTransport: false,
 	}
 }
 
@@ -114,6 +118,18 @@ func WithoutStoreMigrate() StoreOption {
 // effect on a PostgreSQL store.
 func WithStoreAllowWideFileMode() StoreOption {
 	return func(c *storeConfig) { c.allowWideFileMode = true }
+}
+
+// WithStoreInsecureTransport lets a built-in PostgreSQL store open with a
+// transport that does not verify the server: sslmode verify-ca, require or
+// disable, or a Unix socket. Without it, OpenStore refuses each host of the
+// database URL that does not use sslmode verify-full, before it connects. It
+// does not allow sslmode allow or prefer, or a URL with no sslmode: these
+// modes can fall back to plain text, and the store always refuses them. It
+// has no effect on a SQLite store. A caller that sets it logs that the
+// connection has no verified TLS.
+func WithStoreInsecureTransport() StoreOption {
+	return func(c *storeConfig) { c.allowInsecureTransport = true }
 }
 
 // withServerDefaults answers config with the server values for each store
@@ -446,6 +462,7 @@ func sharedStoreOptions(cfg *settings, st builtinStore, jobs job.Store, limits t
 		WithTriggerStore(st.Triggers(), limits),
 		WithSavedViewStore(st.SavedViews()),
 		WithDriftStore(st.DriftResults()),
+		WithChangeOrderStore(st),
 		WithGitHostStore(st.GitHost()),
 		WithRegistry(st.Registry(), st.RegistryKeys()),
 		WithSinkStore(st.NotificationSinks()),

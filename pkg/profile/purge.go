@@ -12,7 +12,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
@@ -30,12 +29,6 @@ const (
 	// RetentionExpiryInterval is the time between two ticks of the schedule.
 	RetentionExpiryInterval = time.Hour
 )
-
-// noticeOutbox appends notifications to the outbox of a namespace.
-// notify.Outbox implements it.
-type noticeOutbox interface {
-	Append(ctx context.Context, fence namespace.Fence, ns []notify.Notification) error
-}
 
 // Purge runs one pass of the purge as the principal of by: it reads at most
 // MaxPurgePage deleted profiles whose retention period ended, and purges each
@@ -113,8 +106,8 @@ func (s *Service) purgeOne(ctx context.Context, by *Actor, d *Deleted, now time.
 	return nil
 }
 
-// notice is one notification of a change of a profile.
-type notice struct {
+// lifecycleNotice is one notification of a change of a profile.
+type lifecycleNotice struct {
 	typ     notify.Type
 	p       Profile
 	summary string
@@ -123,7 +116,7 @@ type notice struct {
 
 // notifyChange appends the notification n after the write that it reports. A
 // failure is logged and never fails the write.
-func (s *Service) notifyChange(ctx context.Context, a *Actor, n notice) {
+func (s *Service) notifyChange(ctx context.Context, a *Actor, n lifecycleNotice) {
 	if s.notifier == nil {
 		s.logger.LogAttrs(ctx, slog.LevelInfo, "profile: the notice was not sent: the server has no outbox",
 			slog.String("type", string(n.typ)), slog.String("profile", string(n.p.ID)))
