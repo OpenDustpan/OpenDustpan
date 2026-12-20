@@ -685,7 +685,7 @@ func suspendSubscriptionsOf(ctx context.Context, q *db.Queries, c sinkChange, e 
 		r := &rows[i]
 		stored = append(stored, notifystore.SubscriptionRow{
 			ID: r.ID, Scope: r.Scope, ScopeName: r.ScopeName, SinkID: r.SinkID, Types: r.Types,
-			Objects: r.Objects, MinSeverity: r.MinSeverity, State: r.State, Reason: r.Reason,
+			Objects: r.Objects, Tools: r.Tools, MinSeverity: r.MinSeverity, State: r.State, Reason: r.Reason,
 			CreatedBy: r.CreatedBy, Version: r.Version,
 		})
 	}
@@ -878,7 +878,7 @@ func checkSubscriptionWrite(ctx context.Context, q *db.Queries, s notify.Subscri
 // when another write made the subscription since.
 func insertSubscription(ctx context.Context, q *db.Queries, s notify.Subscription, f notifystore.Filter) error {
 	n, err := q.InsertNotificationSubscription(ctx, db.InsertNotificationSubscriptionParams{
-		ID: s.ID, Scope: s.Scope.ID().String(), SinkID: s.Sink, Types: f.Types, Objects: f.Objects,
+		ID: s.ID, Scope: s.Scope.ID().String(), SinkID: s.Sink, Types: f.Types, Objects: f.Objects, Tools: f.Tools,
 		MinSeverity: int64(s.Filter.MinSeverity), State: string(s.State), Reason: s.Reason,
 		CreatedBy: s.CreatedBy,
 	})
@@ -897,7 +897,7 @@ func insertSubscription(ctx context.Context, q *db.Queries, s notify.Subscriptio
 // returns notify.ErrConflict when another write changed it since.
 func updateSubscription(ctx context.Context, q *db.Queries, s notify.Subscription, f notifystore.Filter) error {
 	n, err := q.UpdateNotificationSubscription(ctx, db.UpdateNotificationSubscriptionParams{
-		SinkID: s.Sink, Types: f.Types, Objects: f.Objects, MinSeverity: int64(s.Filter.MinSeverity),
+		SinkID: s.Sink, Types: f.Types, Objects: f.Objects, Tools: f.Tools, MinSeverity: int64(s.Filter.MinSeverity),
 		State: string(s.State), Reason: s.Reason, CreatedBy: s.CreatedBy, ID: s.ID, Scope: s.Scope.ID().String(),
 		Version: s.Version,
 	})
@@ -963,7 +963,7 @@ func (k NotificationStore) Subscriptions(ctx context.Context, scope notify.Scope
 		r := &rows[i]
 		stored = append(stored, notifystore.SubscriptionRow{
 			ID: r.ID, Scope: r.Scope, ScopeName: r.ScopeName, SinkID: r.SinkID, Types: r.Types,
-			Objects: r.Objects, MinSeverity: r.MinSeverity, State: r.State, Reason: r.Reason,
+			Objects: r.Objects, Tools: r.Tools, MinSeverity: r.MinSeverity, State: r.State, Reason: r.Reason,
 			CreatedBy: r.CreatedBy, Version: r.Version,
 		})
 	}
@@ -1513,7 +1513,7 @@ func checkSubscriptionSends(ctx context.Context, q *db.Queries, d notify.Deliver
 	case err == nil:
 		subs, convErr := subscriptionsOf([]notifystore.SubscriptionRow{{
 			ID: row.ID, Scope: row.Scope, ScopeName: row.ScopeName, SinkID: row.SinkID, Types: row.Types,
-			Objects: row.Objects, MinSeverity: row.MinSeverity, State: row.State, Reason: row.Reason,
+			Objects: row.Objects, Tools: row.Tools, MinSeverity: row.MinSeverity, State: row.State, Reason: row.Reason,
 			CreatedBy: row.CreatedBy, Version: row.Version,
 		}})
 		if convErr != nil {

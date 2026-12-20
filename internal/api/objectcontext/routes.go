@@ -51,11 +51,38 @@ type Route struct {
 // patterns that NewHandler registers and of what each pattern enforces. The
 // paths hold the unit ID and no tool.
 func (h *Handler) buildRoutes() []Route {
-	return h.contextRoutes(
-		"/api/dustpan/v1/namespaces/{namespace}/context",
-		"/api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/context",
-		h.resolveUnitByID,
-	)
+	routes := h.contextRoutes(namespaceContextPath, unitContextPath, h.resolveUnitByID)
+
+	return append(routes, h.collectionContextRoutes(collectionContextPath)...)
+}
+
+// collectionContextRoutes returns the three rows of the context routes of a
+// collection. The path names the collection by its name; the route resolves
+// its stable ID before any authorization check.
+func (h *Handler) collectionContextRoutes(path string) []Route {
+	read := []identity.Action{identity.ActionCollectionRead}
+	set := []identity.Action{identity.ActionCollectionSetContext}
+
+	return []Route{
+		{
+			Method: http.MethodGet, Path: path, Scope: route.ScopeAuthorized,
+			Actions: nil,
+			Resolve: h.resolveCollection, Serve: h.readContext,
+			Reads: read,
+		},
+		{
+			Method: http.MethodPatch, Path: path, Scope: route.ScopeAuthorized,
+			Actions: set,
+			Resolve: h.resolveCollection, Serve: h.patchContext,
+			Reads: read,
+		},
+		{
+			Method: http.MethodDelete, Path: path, Scope: route.ScopeAuthorized,
+			Actions: set,
+			Resolve: h.resolveCollection, Serve: h.deleteContext,
+			Reads: read,
+		},
+	}
 }
 
 // contextRoutes returns the six rows of the context routes for one pair of

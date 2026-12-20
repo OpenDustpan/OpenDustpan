@@ -591,7 +591,7 @@ A random 256-bit key version, with the prefix `sk-`, that seals the cookies of s
 _Avoid_: Cookie secret, signing key
 
 **Purpose key**:
-A key that the server computes in memory, with HKDF-SHA-256 and a fixed label, from one key version, for one purpose only. The server never stores it, and it ends when its parent version ends. A stream key comes from a data key or an item key. The key of a signed plugin download URL comes from a session key version (ADR 420).
+A key that the server computes in memory, with HKDF-SHA-256 and a fixed label, from one key version, for one purpose only. The server never stores it, and it ends when its parent version ends. A stream key comes from a data key or an item key. The key of a signed plugin download URL comes from a session key version (ADR 420). The key of a signed file address of the OpenTofu registry comes from one too.
 _Avoid_: Subkey, derived key (an item key is never derived), session key (the session key is its parent)
 
 **Key version**:

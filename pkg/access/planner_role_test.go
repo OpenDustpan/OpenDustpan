@@ -178,3 +178,76 @@ func TestPlannerGrantContainment(t *testing.T) {
 		{obj: away, action: identity.ActionUnitRunPlan, allow: false},
 	})
 }
+
+// TestJobActionsInBuiltInRoles pins the job and runner actions of the
+// built-in roles as a chain: viewer reads jobs, planner adds the start of a
+// plan and the read of plans and logs, writer holds the actions of planner,
+// maintainer adds the custom steps and the runner pools, and admin holds
+// every data action, also the start of an apply, of a destroy and of a
+// write-back. The operators of the installation hold the change of the audit
+// checkpoints. No role of a person holds the actions of a runner.
+func TestJobActionsInBuiltInRoles(t *testing.T) {
+	t.Parallel()
+
+	chain := []identity.Action{
+		identity.ActionJobRead, identity.ActionUnitRunPlan, identity.ActionJobReadPlans, identity.ActionJobReadLogs,
+		identity.ActionUnitDefineSteps, identity.ActionNamespaceManageRunners, identity.ActionNamespaceReadRunners,
+		identity.ActionUnitRunApply, identity.ActionUnitRunDestroy, identity.ActionUnitWriteBack,
+		identity.ActionServerManageAudit, identity.ActionRunnerJoin, identity.ActionRunnerClaim,
+	}
+
+	plan := []identity.Action{
+		identity.ActionJobRead, identity.ActionUnitRunPlan, identity.ActionJobReadPlans,
+		identity.ActionJobReadLogs, identity.ActionNamespaceReadRunners,
+	}
+
+	// held maps each role to the actions of chain that it holds. Every other
+	// action of chain is one that the role must not hold.
+	held := map[string][]identity.Action{
+		access.RoleViewer:  {identity.ActionJobRead, identity.ActionNamespaceReadRunners},
+		access.RolePlanner: plan,
+		access.RoleWriter:  plan,
+		access.RoleMaintainer: append(
+			slices.Clone(plan),
+			identity.ActionUnitDefineSteps,
+			identity.ActionNamespaceManageRunners,
+		),
+		access.RoleAdmin:                chain[:10],
+		access.RoleInstallationOperator: {identity.ActionServerManageAudit},
+		access.RoleSiteAdministrator:    chain[:11],
+	}
+
+	for role, actions := range held {
+		r, ok := access.BuiltInRole(role)
+		if !ok {
+			t.Fatalf("no built-in role %q", role)
+		}
+
+		for _, a := range chain {
+			if got, want := r.Has(a), slices.Contains(actions, a); got != want {
+				t.Errorf("%s holds %s = %t, want %t", role, a, got, want)
+			}
+		}
+	}
+}
+
+// TestJobStartActionsGrantableInCustomRole checks that a custom role can
+// hold the start of an apply, of a destroy and of a write-back, and the read
+// of plans and logs, as the built-in roles do.
+func TestJobStartActionsGrantableInCustomRole(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	actions := []identity.Action{
+		identity.ActionUnitRunApply, identity.ActionUnitRunDestroy, identity.ActionUnitWriteBack,
+		identity.ActionJobReadPlans, identity.ActionJobReadLogs,
+	}
+
+	role := f.customRole(t, actions...)
+	for _, a := range actions {
+		if !role.Has(a) {
+			t.Errorf("custom role holds %s = false, want true", a)
+		}
+	}
+}
