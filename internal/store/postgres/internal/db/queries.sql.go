@@ -22775,11 +22775,12 @@ func (q *Queries) ListPrincipals(ctx context.Context, arg ListPrincipalsParams) 
 }
 
 const listProfileLabelValues = `-- name: ListProfileLabelValues :many
-SELECT DISTINCT l.label_key, l.label_value
+SELECT l.label_key, l.label_value
 FROM profile_labels l
 JOIN profiles p ON p.namespace_id = l.namespace_id AND p.id = l.profile_id
 WHERE l.namespace_id = $1 AND p.deleted_at_ms = 0
-ORDER BY l.label_key, l.label_value
+GROUP BY l.label_key, l.label_value
+ORDER BY l.label_key COLLATE "C", l.label_value COLLATE "C"
 `
 
 type ListProfileLabelValuesRow struct {
@@ -22813,7 +22814,7 @@ const listProfileLabels = `-- name: ListProfileLabels :many
 SELECT label_key, label_value
 FROM profile_labels
 WHERE namespace_id = $1 AND profile_id = $2
-ORDER BY label_key
+ORDER BY label_key COLLATE "C"
 `
 
 type ListProfileLabelsParams struct {

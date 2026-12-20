@@ -5377,18 +5377,19 @@ VALUES (sqlc.arg(namespace_id), sqlc.arg(profile_id), sqlc.arg(label_key), sqlc.
 -- name: ListProfileLabelValues :many
 -- Each label key and value of the live profiles of a namespace, once, in key
 -- order and value order.
-SELECT DISTINCT l.label_key, l.label_value
+SELECT l.label_key, l.label_value
 FROM profile_labels l
 JOIN profiles p ON p.namespace_id = l.namespace_id AND p.id = l.profile_id
 WHERE l.namespace_id = sqlc.arg(namespace_id) AND p.deleted_at_ms = 0
-ORDER BY l.label_key, l.label_value;
+GROUP BY l.label_key, l.label_value
+ORDER BY l.label_key COLLATE "C", l.label_value COLLATE "C";
 
 -- name: ListProfileLabels :many
 -- The labels of a profile, in key order.
 SELECT label_key, label_value
 FROM profile_labels
 WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id)
-ORDER BY label_key;
+ORDER BY label_key COLLATE "C";
 
 -- name: MoveProfileLatest :execrows
 -- Moves the newest revision from base to next. It changes no row when the

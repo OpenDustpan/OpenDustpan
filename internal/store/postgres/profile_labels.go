@@ -25,6 +25,14 @@ func profileLabels(ctx context.Context, q *db.Queries, nsID string, id profile.I
 		out = append(out, profile.Label{Key: row.LabelKey, Value: row.LabelValue})
 	}
 
+	// Defense in depth: the service and the write of this store check the
+	// labels, and the schema checks their length. A restored row comes from
+	// outside the process and skips those checks, so the read checks the
+	// labels again and fails closed.
+	if err := profile.CheckLabels(out); err != nil {
+		return nil, fmt.Errorf("stored labels of profile %s: %w", id, err)
+	}
+
 	return out, nil
 }
 
@@ -148,13 +156,9 @@ func (p *Profiles) LabelKeys(ctx context.Context, ns namespace.Name) ([]profile.
 		}
 
 		for _, row := range rows {
-			if n := len(out); n > 0 && out[n-1].Key == row.LabelKey {
-				out[n-1].Values = append(out[n-1].Values, row.LabelValue)
-
-				continue
+			if out, err = appendLabelKey(out, ns, row.LabelKey, row.LabelValue); err != nil {
+				return err
 			}
-
-			out = append(out, profile.LabelKey{Key: row.LabelKey, Values: []string{row.LabelValue}})
 		}
 
 		return nil
@@ -164,4 +168,22 @@ func (p *Profiles) LabelKeys(ctx context.Context, ns namespace.Name) ([]profile.
 	}
 
 	return out, nil
+}
+
+// appendLabelKey adds the stored label key=value of the namespace ns to out,
+// which holds the keys in order with their values.
+func appendLabelKey(out []profile.LabelKey, ns namespace.Name, key, value string) ([]profile.LabelKey, error) {
+	// Defense in depth: as in profileLabels, a restored row skips the checks
+	// of the write, so the read checks each label again and fails closed.
+	if err := profile.CheckLabels([]profile.Label{{Key: key, Value: value}}); err != nil {
+		return nil, fmt.Errorf("stored label of namespace %s: %w", ns, err)
+	}
+
+	if n := len(out); n > 0 && out[n-1].Key == key {
+		out[n-1].Values = append(out[n-1].Values, value)
+
+		return out, nil
+	}
+
+	return append(out, profile.LabelKey{Key: key, Values: []string{value}}), nil
 }

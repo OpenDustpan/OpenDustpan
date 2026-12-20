@@ -26,6 +26,6 @@ func (s *backupStore) HasRestoreOpenSession(t *testing.T, ns namespace.Name, id 
 func (s *backupStore) sessionPorts() profiletest.Store {
 	return profiletest.Store{
 		Profiles: s.Profiles(), Namespaces: s.Store, Audit: s.Store, Records: nil,
-		Sessions: s.ProfileSessions(), RenameTag: nil,
+		Sessions: s.ProfileSessions(), RenameTag: nil, SetStoredLabel: nil, LabelCollation: nil,
 	}
 }
