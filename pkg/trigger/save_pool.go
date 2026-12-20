@@ -9,18 +9,18 @@ import (
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
-var errSchedulePools = errors.New("cannot read the runner pools for a schedule")
+var errTriggerPools = errors.New("cannot read the runner pools for a trigger")
 
-func (m *Manager) checkSchedulePool(ctx context.Context, c *saveCall, t *Trigger, obj identity.Object) error {
-	if !c.matchesSchedule(t) {
+func (m *Manager) checkPool(ctx context.Context, c *saveCall, t *Trigger, obj identity.Object) error {
+	if !c.matchesTrigger(t) {
 		return ErrInvalid
 	}
 	if m.pools == nil {
-		return errSchedulePools
+		return errTriggerPools
 	}
 	pools, err := m.pools.Pools(ctx, t.Unit.Namespace)
 	if err != nil {
-		return errSchedulePools
+		return errTriggerPools
 	}
 
 	// Defense in depth: grants and the saver record can change during the
@@ -29,6 +29,11 @@ func (m *Manager) checkSchedulePool(ctx context.Context, c *saveCall, t *Trigger
 	err = m.authorize(ctx, c.caller, obj, SettingsAction, StartAction)
 	if err != nil {
 		return err
+	}
+	if t.Kind == KindFollows {
+		if _, err = m.authorizeUnit(ctx, c.caller, t.Source, identity.ActionUnitRead); err != nil {
+			return err
+		}
 	}
 	err = m.savers.CheckSave(ctx, *t)
 	if err != nil {
@@ -46,7 +51,7 @@ func (m *Manager) checkSchedulePool(ctx context.Context, c *saveCall, t *Trigger
 
 // Defense in depth: the store checks the unit and kind on write. Do not
 // read pools for a different unit or trigger if a lookup returned a bad row.
-func (c *saveCall) matchesSchedule(t *Trigger) bool {
+func (c *saveCall) matchesTrigger(t *Trigger) bool {
 	return t.Unit.Namespace == c.in.Namespace && t.Unit.ID == c.in.UnitID &&
 		(c.old == nil || (c.old.ID == t.ID && c.old.Unit == t.Unit && c.old.Kind == t.Kind))
 }

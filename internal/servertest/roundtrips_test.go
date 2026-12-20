@@ -802,17 +802,22 @@ func (h *rtHarness) readSession(id string) {
 	h.call(http.MethodGet, "/api/dustpan/v1/namespaces/acme/profile-sessions/"+id, "", http.StatusOK)
 }
 
-// startPlanJob starts a plan job on the workspace and returns its ID. The first
-// call creates the runner pool of the job flows.
-func (h *rtHarness) startPlanJob() string {
+func (h *rtHarness) ensureJobsPool() {
 	h.t.Helper()
-
 	if !h.jobPool {
 		h.call(http.MethodPost, "/api/dustpan/v1/namespaces/acme/runner-pools",
 			`{"name":"ci","purpose":"jobs"}`, http.StatusCreated)
 
 		h.jobPool = true
 	}
+}
+
+// startPlanJob starts a plan job on the workspace and returns its ID. The first
+// call creates the runner pool of the job flows.
+func (h *rtHarness) startPlanJob() string {
+	h.t.Helper()
+
+	h.ensureJobsPool()
 
 	answer := h.call(http.MethodPost, "/api/dustpan/v1/namespaces/acme/jobs",
 		`{"unit":{"tool":"opentofu","name":"web"},"operation":"plan","pool":"ci",`+
@@ -1180,7 +1185,7 @@ func requestFlows() []requestFlow {
 				h.unlock()
 			},
 		},
-		// The budget is 86 plus two reads of the reach setting. A save of a
+		// The base is 86 plus two reads of the reach setting. A save of a
 		// trigger checks the access of the caller on the unit through its
 		// collection, and checks the trigger limits three times: in the
 		// handler, in the manager and in the write transaction, which also
@@ -1188,7 +1193,9 @@ func requestFlows() []requestFlow {
 		// reads the limit settings and the count of the triggers of the unit.
 		// The write commits the trigger row and its audit entry, and the answer
 		// reads the unit and the saver again.
-		{"trigger save", 86 + 2*reachSettingReadTrips, func(h *rtHarness) {
+		// The jobs pool check adds triggerPoolCheckTrips before the write.
+		{"trigger save", 86 + 2*reachSettingReadTrips + triggerPoolCheckTrips, func(h *rtHarness) {
+			h.ensureJobsPool()
 			h.token = h.storedTokensWithRole("admin")[0]
 			path := "/api/dustpan/v1/namespaces/acme/units/" + h.unitID("web") + "/triggers"
 			var saved struct {
@@ -1880,6 +1887,12 @@ const allowlistSwitchReadTrips = 1
 // through pkg/setting/service.go: ListSettings (Effective, :65) and then
 // GetSettingsState (Get, :54), two statements.
 const settingReadTrips = 2
+
+// triggerPoolCheckTrips counts ListRunnerPools, the lookup of the saver
+// and the four trips of the unit lookup. After the pool read, both the
+// caller and the saver need two fresh action checks. Each reads the
+// subjects, reach setting, unit membership, collection, grants and principal.
+const triggerPoolCheckTrips = 1 + 1 + 4 + 4*(5+reachSettingReadTrips)
 
 // reachSettingReadTrips is the number of round trips of the read of the reach
 // setting for one authorized request in a request flow. The authorizer reads
