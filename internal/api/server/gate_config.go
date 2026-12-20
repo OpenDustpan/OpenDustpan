@@ -315,7 +315,7 @@ func (h *Handler) gateConfigRoutes() []Route {
 		return nil
 	}
 
-	return h.gateObjectRoutes()
+	return append(h.gateObjectRoutes(), h.gatePackRoute())
 }
 
 // readApprovalDefault serves GET {scope}/approval-default.
