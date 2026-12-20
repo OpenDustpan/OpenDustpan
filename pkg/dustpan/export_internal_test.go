@@ -363,6 +363,7 @@ func adapterHandlerSetter(a *adapters, name string) func(http.Handler) {
 		"triggers":       func(h http.Handler) { a.triggers = h },
 		"unitsettings":   func(h http.Handler) { a.unitSettings = h },
 		"drift":          func(h http.Handler) { a.drift = h },
+		"changeorders":   func(h http.Handler) { a.changeOrders = h },
 		"registry":       func(h http.Handler) { a.registry = h },
 		"sourcefilter":   func(h http.Handler) { a.sourceFilter = h },
 		"trustrules":     func(h http.Handler) { a.trustRules = h },
