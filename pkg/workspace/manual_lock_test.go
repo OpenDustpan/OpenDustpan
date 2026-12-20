@@ -610,7 +610,7 @@ func TestStreamedUnlockedWriteMeetsTheManualLock(t *testing.T) {
 	_, err := svc.WriteState(
 		ctx,
 		f.ws.ID,
-		workspace.StreamInput{Holder: "alice", LockID: "", MD5: ""},
+		workspace.StreamInput{Holder: "alice", LockID: "", MD5: "", ExpectCurrent: nil},
 		streamAuthority(allow, func(workspace.Override, int64) error { recorded++; return nil }),
 		strings.NewReader(streamDoc("lin-m", 1)),
 	)
@@ -630,7 +630,7 @@ func TestStreamedUnlockedWriteMeetsTheManualLock(t *testing.T) {
 	_, err = svc.WriteState(
 		ctx,
 		f.ws.ID,
-		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: ""},
+		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: "", ExpectCurrent: nil},
 		streamAuthority(allow, nil),
 		strings.NewReader(streamDoc("lin-m", 1)),
 	)
