@@ -136,3 +136,40 @@ func TestJournalBatchesRefusesAnOverflowingSize(t *testing.T) {
 		t.Fatalf("Batches = %d bodies, %v; want none and ErrTooLarge", len(got), err)
 	}
 }
+
+// TestJournalAppendCountsARetryOnce fills the journal close to the total bound
+// and sends the last stored batch again. The retry adds no bytes, so it is
+// accepted, while a new batch of the same size is refused.
+func TestJournalAppendCountsARetryOnce(t *testing.T) {
+	t.Parallel()
+
+	blobs, rows := newFakeBlobs(), newFakeRows()
+	w, err := stack.NewJournalEntries(blobs, rows, allowAll{}, totalTestBound, stacktest.NewRefusals())
+	if err != nil {
+		t.Fatalf("new journal writer: %v", err)
+	}
+
+	limit := int64(stack.JournalTotalFactor * totalTestBound)
+	total, seq := int64(0), int64(1)
+	for ; total+int64(len(totalBatch(seq))) <= limit; seq++ {
+		if appendErr := w.Append(t.Context(), journalBatchFor(totalBatch(seq)), fence()); appendErr != nil {
+			t.Fatalf("batch %d: %v", seq, appendErr)
+		}
+		total += int64(len(totalBatch(seq)))
+	}
+
+	if retryErr := w.Append(t.Context(), journalBatchFor(totalBatch(seq-1)), fence()); retryErr != nil {
+		t.Fatalf("retry of stored batch %d near the bound: %v", seq-1, retryErr)
+	}
+
+	if newErr := w.Append(
+		t.Context(),
+		journalBatchFor(totalBatch(seq)),
+		fence(),
+	); !errors.Is(
+		newErr,
+		stack.ErrTooLarge,
+	) {
+		t.Fatalf("new batch %d past the bound = %v, want ErrTooLarge", seq, newErr)
+	}
+}

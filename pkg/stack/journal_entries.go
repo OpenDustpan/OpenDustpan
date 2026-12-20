@@ -569,7 +569,9 @@ func (j *JournalEntries) Append(ctx context.Context, batch JournalBatch, fence n
 		return fmt.Errorf("append journal batch: read journal batches: %w", err)
 	}
 
-	if err = j.checkJournalTotal(stored, int64(len(batch.Content))); err != nil {
+	sum := sha256.Sum256(batch.Content)
+
+	if err = j.checkJournalTotal(stored, newBatchBytes(stored, sum, len(batch.Content))); err != nil {
 		return j.recorded(ctx, batch, fence, summary.SequenceIDs, err)
 	}
 
@@ -578,7 +580,6 @@ func (j *JournalEntries) Append(ctx context.Context, batch JournalBatch, fence n
 		return fmt.Errorf("append journal batch: %w", err)
 	}
 
-	sum := sha256.Sum256(batch.Content)
 	sumMD5 := blob.DigestBytes(batch.Content).MD5
 
 	key, err := journalKey(bl, batch.StackID, batch.Update, lowest(summary.SequenceIDs))
@@ -611,6 +612,19 @@ func (j *JournalEntries) Append(ctx context.Context, batch JournalBatch, fence n
 	}
 
 	return nil
+}
+
+// newBatchBytes returns the bytes that a batch with SHA-256 sum and size bytes
+// adds to the stored journal. A retry of content that a row already holds adds
+// none, because the store keeps the first write, so it does not count twice.
+func newBatchBytes(stored []JournalBatchRef, sum [sha256.Size]byte, size int) int64 {
+	for i := range stored {
+		if stored[i].SHA256 == sum {
+			return 0
+		}
+	}
+
+	return int64(size)
 }
 
 // maxJournalTotal returns the total bound of the stored journal of one update.
