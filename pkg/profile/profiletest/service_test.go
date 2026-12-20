@@ -91,7 +91,7 @@ func newFixture(t *testing.T) fixture {
 			"writeonly":  {write},
 			"manageonly": {manage},
 		},
-		Sessions: memSessions{m: m}, Evaluator: stubEvaluator{}, Notifier: nil, Now: nil, Logger: nil,
+		Sessions: memSessions{m: m}, Evaluator: stubEvaluator{}, Notifier: nil, Now: nil, Retention: 0, Logger: nil,
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)

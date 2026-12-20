@@ -81,7 +81,7 @@ func testOtherNamespace(t *testing.T, s Store) {
 	_, err = s.Profiles.Get(t.Context(), a.Name, profile.RefByName("missing"))
 	wantErr(t, "Get of a missing name", err, profile.ErrNotFound)
 
-	err = s.Profiles.Delete(t.Context(), anchor(b.Name, p.ID, 0), b.Fence(), entries(b.Name, "profile:manage"))
+	err = s.Profiles.Delete(t.Context(), deletion(b.Name, p.ID, 0), b.Fence(), entries(b.Name, "profile:manage"))
 	wantErr(t, "Delete in other namespace", err, profile.ErrNotFound)
 }
 
@@ -119,7 +119,7 @@ func testFenced(t *testing.T, s Store) {
 		entries(ns.Name, "profile:write"))
 	wantErr(t, "Save", err, namespace.ErrFenced)
 
-	err = s.Profiles.Delete(t.Context(), anchor(ns.Name, p.ID, 0), stale, entries(ns.Name, "profile:manage"))
+	err = s.Profiles.Delete(t.Context(), deletion(ns.Name, p.ID, 0), stale, entries(ns.Name, "profile:manage"))
 	wantErr(t, "Delete", err, namespace.ErrFenced)
 
 	got, err := s.Profiles.Get(t.Context(), ns.Name, profile.RefByID(p.ID))
@@ -164,7 +164,7 @@ func testAuditRollsBack(t *testing.T, s Store) {
 		t.Errorf("latest after the failed save = %d, %v, want 1", got.Latest, err)
 	}
 
-	err = s.Profiles.Delete(t.Context(), anchor(ns.Name, q.ID, 0), ns.Fence(), []audit.Entry{bad})
+	err = s.Profiles.Delete(t.Context(), deletion(ns.Name, q.ID, 0), ns.Fence(), []audit.Entry{bad})
 	wantErr(t, "delete with an invalid entry", err, audit.ErrInvalidEntry)
 
 	if _, err = s.Profiles.Get(t.Context(), ns.Name, profile.RefByID(q.ID)); err != nil {
@@ -234,7 +234,7 @@ func testAuditNone(t *testing.T, s Store) {
 	_, err = s.Profiles.Save(t.Context(), anchor(ns.Name, q.ID, 1), nextRevision(q, doc), ns.Fence(), []audit.Entry{})
 	wantErr(t, "save with no entry", err, profile.ErrInvalid)
 
-	err = s.Profiles.Delete(t.Context(), anchor(ns.Name, q.ID, 0), ns.Fence(), nil)
+	err = s.Profiles.Delete(t.Context(), deletion(ns.Name, q.ID, 0), ns.Fence(), nil)
 	wantErr(t, "delete with no entry", err, profile.ErrInvalid)
 
 	got, err := s.Profiles.Get(t.Context(), ns.Name, profile.RefByID(q.ID))
@@ -261,8 +261,8 @@ func testListPages(t *testing.T, s Store) {
 			t.Fatalf("List: %v", err)
 		}
 
-		for _, p := range page.Profiles {
-			names = append(names, string(p.Name))
+		for i := range page.Profiles {
+			names = append(names, string(page.Profiles[i].Name))
 		}
 
 		if page.Next == "" {
@@ -426,7 +426,7 @@ func testDelete(t *testing.T, s Store) {
 	_, err = s.Profiles.Revision(t.Context(), ns.Name, p.ID, profile.At{Number: 1, Tag: ""})
 	wantErr(t, "Revision after delete", err, profile.ErrNotFound)
 
-	err = s.Profiles.Delete(t.Context(), anchor(ns.Name, p.ID, 0), ns.Fence(), entries(ns.Name, "profile:manage"))
+	err = s.Profiles.Delete(t.Context(), deletion(ns.Name, p.ID, 0), ns.Fence(), entries(ns.Name, "profile:manage"))
 	wantErr(t, "second Delete", err, profile.ErrNotFound)
 
 	again := create(t, s, ns, "aws-prod")
@@ -442,12 +442,12 @@ func testDeleteStale(t *testing.T, s Store) {
 	p := create(t, s, ns, "aws-prod")
 	save(t, s, ns, p, doc)
 
-	err := s.Profiles.Delete(t.Context(), anchor(ns.Name, p.ID, 1), ns.Fence(), entries(ns.Name, "profile:manage"))
+	err := s.Profiles.Delete(t.Context(), deletion(ns.Name, p.ID, 1), ns.Fence(), entries(ns.Name, "profile:manage"))
 	wantErr(t, "delete if latest is 1", err, profile.ErrConflict)
 
 	err = s.Profiles.Delete(
 		t.Context(),
-		anchor(ns.Name, p.ID, secondRevision),
+		deletion(ns.Name, p.ID, secondRevision),
 		ns.Fence(),
 		entries(ns.Name, "profile:manage"),
 	)
@@ -605,7 +605,7 @@ func completeDelete(t *testing.T, s Store, ns namespace.Namespace, p profile.Pro
 		return idempotency.Answer{Status: statusNoContent, Headers: nil, Body: nil}, nil
 	})
 
-	err := s.Profiles.Delete(ctx, anchor(ns.Name, p.ID, 0), ns.Fence(), entries(ns.Name, "profile:manage"))
+	err := s.Profiles.Delete(ctx, deletion(ns.Name, p.ID, 0), ns.Fence(), entries(ns.Name, "profile:manage"))
 	if err != nil {
 		t.Fatalf("Delete: %v", err)
 	}

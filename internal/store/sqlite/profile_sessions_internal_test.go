@@ -135,6 +135,8 @@ func TestGetQueryGuards(t *testing.T) {
 		Audit:          s,
 		Records:        nil,
 		Sessions:       s.ProfileSessions(),
+		Keys:           nil,
+		Remnants:       nil,
 		RenameTag:      nil,
 		SetStoredLabel: nil,
 		LabelCollation: nil,

@@ -62,6 +62,7 @@ func newOpenFixture(t *testing.T) openFixture {
 		Evaluator: eval,
 		Notifier:  nil,
 		Now:       openNow,
+		Retention: 0,
 		Logger:    nil,
 	})
 	if err != nil {
@@ -1000,6 +1001,7 @@ func withSealer(t *testing.T, fx openFixture, sealer profile.Sealer) *profile.Se
 		Evaluator: eval,
 		Notifier:  nil,
 		Now:       openNow,
+		Retention: 0,
 		Logger:    nil,
 	})
 	if err != nil {
@@ -1030,6 +1032,7 @@ func withSessions(t *testing.T, fx openFixture, sessions profile.Sessions) *prof
 		Evaluator: eval,
 		Notifier:  nil,
 		Now:       openNow,
+		Retention: 0,
 		Logger:    nil,
 	})
 	if err != nil {

@@ -77,3 +77,22 @@ func TestSaveReadChecksAnswers(t *testing.T) {
 		})
 	}
 }
+
+// TestDeleteInUseAnswers is the hostile case of the HTTP layer for the delete
+// of a profile that another profile imports: 409 with the code profile.in-use
+// and the name of each referrer, and the profile stays.
+func TestDeleteInUseAnswers(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	b := f.create(t, "b", minimalDoc)
+	f.create(t, "a", "schemaVersion: 1\nimports: [b]\n")
+
+	got := f.do(t, send("admin", http.MethodDelete, base+"/"+b.ID, ""))
+	if got.code != http.StatusConflict || !strings.Contains(got.body, "profile.in-use") ||
+		!strings.Contains(got.body, "a (revision 1)") {
+		t.Fatalf("delete = %d %s, want 409 profile.in-use that names a", got.code, got.body)
+	}
+
+	wantCode(t, "read after a refused delete", f.do(t, get("admin", base+"/"+b.ID)), http.StatusOK)
+}

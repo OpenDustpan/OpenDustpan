@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 
-	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -110,7 +109,7 @@ func (p *Profiles) SetLabels(
 			return writeErr
 		}
 
-		written.Profile = codec.ProfileFromRow(c.Namespace, codec.ProfileRow(row))
+		written.Profile = profileOf(c.Namespace, row)
 		written.Labels = slices.Clone(c.After)
 
 		return nil

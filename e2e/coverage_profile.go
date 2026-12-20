@@ -27,6 +27,7 @@ func coverageProfileRoutes(tb testing.TB) []RouteRef {
 		Evaluator:  struct{ profile.Evaluator }{nil},
 		Notifier:   nil,
 		Now:        nil,
+		Retention:  0,
 		Logger:     nil,
 	})
 	if err != nil {

@@ -1153,14 +1153,16 @@ type PrincipalSessionGeneration struct {
 }
 
 type Profile struct {
-	NamespaceID string
-	ID          string
-	Name        string
-	Latest      int64
-	CreatedBy   string
-	CreatedAtMs int64
-	UpdatedAtMs int64
-	DeletedAtMs int64
+	NamespaceID        string
+	ID                 string
+	Name               string
+	Latest             int64
+	CreatedBy          string
+	CreatedAtMs        int64
+	UpdatedAtMs        int64
+	DeletedAtMs        int64
+	PurgeAfterMs       int64
+	DeletionProtection bool
 }
 
 type ProfileLabel struct {
@@ -1335,6 +1337,7 @@ type Restore struct {
 	AuditEvents        string
 	CleanupDeferrals   int32
 	CleanupWait        string
+	SwapTries          int32
 }
 
 type Role struct {

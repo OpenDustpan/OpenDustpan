@@ -300,7 +300,7 @@ func buildFixtureOn(
 	svc, err := profile.NewService(profile.Config{
 		Store: store.Profiles(), Namespaces: store, Sealer: secrets, Audit: store, Authorizer: authz,
 		Sessions:  countingSessions{Sessions: store.ProfileSessions(), reads: reads},
-		Evaluator: testEvaluator(t), Notifier: nil, Now: nil, Logger: nil,
+		Evaluator: testEvaluator(t), Notifier: nil, Now: nil, Retention: 0, Logger: nil,
 	})
 	if err != nil {
 		t.Fatalf("profile service: %v", err)
