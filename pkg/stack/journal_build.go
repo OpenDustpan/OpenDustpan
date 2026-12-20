@@ -61,6 +61,15 @@ func (s *Updates) buildJournalCheckpoint(
 		return zero, fmt.Errorf("build checkpoint of update %s: %w", u.ID, ErrMissingDependency)
 	}
 
+	// Defense in depth: StartBy stores only a version that passes
+	// ValidCLIVersion, and the HTTP handler parses the User-Agent with an
+	// allowlist. The row can still come from a restored backup or from a
+	// database of another version, so the build checks the value again
+	// before it writes it into the manifest of the checkpoint.
+	if !ValidCLIVersion(u.CLIVersion) {
+		return zero, fmt.Errorf("build checkpoint of update %s: %w", u.ID, ErrInvalidCLIVersion)
+	}
+
 	buildCtx, cancel := context.WithTimeout(ctx, MaxJournalBuildDuration)
 	defer cancel()
 

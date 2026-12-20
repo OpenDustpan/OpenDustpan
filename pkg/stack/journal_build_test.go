@@ -771,6 +771,74 @@ func TestJournalBuildNamesTheCLIVersion(t *testing.T) {
 	}
 }
 
+// TestJournalBuildRefusesAStoredInvalidCLIVersion writes a CLI version that
+// StartBy refuses straight into the update row, as a restored backup or a
+// database of another version can. The build must refuse the update with
+// ErrInvalidCLIVersion, and so must the export that builds the open journal,
+// so the value never reaches the manifest.
+func TestJournalBuildRefusesAStoredInvalidCLIVersion(t *testing.T) {
+	t.Parallel()
+
+	for _, stored := range []string{
+		"3.268.0\",\"magic\":\"x",
+		"3.2\r68.0",
+		"v3.268.0",
+		"3.268.0-rc1",
+		"9223372036854775807.9223372036854775807.9",
+	} {
+		t.Run(strconv.Quote(stored), func(t *testing.T) {
+			t.Parallel()
+
+			checkBuildRefusesStoredCLIVersion(t, stored)
+		})
+	}
+}
+
+// checkBuildRefusesStoredCLIVersion starts a journaled update, replaces its
+// stored CLI version with stored and checks that the completion refuses the
+// build.
+func checkBuildRefusesStoredCLIVersion(t *testing.T, stored string) {
+	t.Helper()
+
+	clk := newClock()
+	f := newBuildFixture(t, clk, cliVersionReplayer{inner: pulumijournal.NewReplayer(clk.Now, "")})
+	ctx := t.Context()
+
+	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+
+	u, err := f.svc.Create(ctx, f.ref, plan)
+	if err != nil {
+		t.Fatalf("create journaled update: %v", err)
+	}
+
+	s, err := f.svc.StartBy(ctx, f.ref, u.ID, stack.StartedBy{TokenID: "", JobID: "", CLIVersion: "3.268.0"}, 1)
+	if err != nil {
+		t.Fatalf("start journaled update: %v", err)
+	}
+
+	if appendErr := f.svc.AppendJournal(ctx, f.ref, s.Update.ID, s.Token, journalBatch(beginEntry(1, 1))); appendErr != nil {
+		t.Fatalf("append journal batch: %v", appendErr)
+	}
+
+	f.store.mu.Lock()
+	row := f.store.updates[s.Update.ID]
+	row.CLIVersion = stored
+	f.store.updates[s.Update.ID] = row
+	f.store.mu.Unlock()
+
+	_, err = f.svc.Complete(ctx, f.ref, s.Update.ID, s.Token, stack.StatusSucceeded)
+	if !errors.Is(err, stack.ErrInvalidCLIVersion) {
+		t.Fatalf("complete with a stored CLI version %q: %v, want ErrInvalidCLIVersion", stored, err)
+	}
+
+	// The export of the stack builds the journal of the open update too, so
+	// it is refused the same way.
+	cp, err := f.svc.Export(ctx, f.ref)
+	if !errors.Is(err, stack.ErrInvalidCLIVersion) {
+		t.Fatalf("export after the refused build: %v (%s), want ErrInvalidCLIVersion", err, cp.Deployment)
+	}
+}
+
 // expireLeaseAsRestore sets the lease of the running update id as a restore
 // does: the expiry becomes zero, the update stays running and the revision
 // moves.

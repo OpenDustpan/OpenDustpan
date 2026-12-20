@@ -196,9 +196,14 @@ func changes(r *profilediff.Result) string {
 func TestDiffSecretChanges(t *testing.T) {
 	t.Parallel()
 
+	// The secrets hold a hyphen, which the base64 alphabet of a sealed text
+	// does not have. A short value such as "p1" can occur in a random sealed
+	// text by chance and fail the plain-text check below.
+	const one, two = "plain-one", "plain-two"
+
 	f := newFixture(t)
-	f.createWith(t, "acme", "app", docWith("eu", "p1"), docWithKey("us", "p2"), docWith("us", "p2"))
-	f.createWith(t, "acme", "copy", docWith("eu", "p1"))
+	f.createWith(t, "acme", "app", docWith("eu", one), docWithKey("us", two), docWith("us", two))
+	f.createWith(t, "acme", "copy", docWith("eu", one))
 
 	tests := []struct {
 		name     string
@@ -250,7 +255,7 @@ func TestDiffSecretChanges(t *testing.T) {
 			}
 		}
 
-		if strings.Contains(got.Text, "p1") || strings.Contains(got.Text, "p2") {
+		if strings.Contains(got.Text, one) || strings.Contains(got.Text, two) {
 			t.Errorf("%s: the text holds a plain secret: %s", tc.name, got.Text)
 		}
 	}
