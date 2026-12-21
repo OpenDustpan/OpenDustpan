@@ -52,14 +52,6 @@ When a branch apply is requested with no plan on the exact branch head commit, t
 - **WHEN** a branch apply is requested with no plan on the exact head
 - **THEN** the server refuses the apply with an error that names the missing plan.
 
-### Requirement: Setting authorization
-
-Where the unit settings change, the server SHALL allow the applyTiming change only to a principal authorized to change unit settings.
-
-#### Scenario: Denied setting change
-- **WHEN** a principal without permission changes the value
-- **THEN** the server denies the change.
-
 ### Requirement: Toggle during run
 
 While an apply job runs, the server SHALL continue that job when the option changes.
