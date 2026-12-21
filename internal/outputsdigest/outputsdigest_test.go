@@ -240,6 +240,18 @@ func TestHostileInput(t *testing.T) {
 			outputs: []outputsdigest.Output{badType},
 			want:    outputsdigest.ErrInvalid,
 		},
+		"too deep": {
+			key:  key(),
+			unit: unit(),
+			outputs: []outputsdigest.Output{
+				output("a", nested(outputsdigest.MaxDepth+1)),
+			},
+			want: outputsdigest.ErrTooLarge,
+		},
+		"too deep and not closed": {
+			key: key(), unit: unit(), outputs: []outputsdigest.Output{output("a", strings.Repeat("[", 1<<20))},
+			want: outputsdigest.ErrTooLarge,
+		},
 		"too many outputs": {key: key(), unit: unit(), outputs: many, want: outputsdigest.ErrTooLarge},
 		"too many bytes": {
 			key: key(), unit: unit(),
@@ -264,24 +276,79 @@ func TestHostileInput(t *testing.T) {
 	}
 }
 
-func TestDigestIsNotPrinted(t *testing.T) {
+func TestNothingIsPrinted(t *testing.T) {
 	t.Parallel()
 
-	d := mustNew(t, key(), unit())
-	raw := hex.EncodeToString(d.Bytes())
+	type exported struct{ Field any }
 
-	for _, form := range []string{"%v", "%+v", "%#v", "%s"} {
-		if got := fmt.Sprintf(form, d); got != "[outputs digest]" {
-			t.Errorf("Sprintf(%s) = %q", form, got)
+	for want, v := range map[string]any{
+		"[outputs digest]": mustNew(t, key(), unit()),
+		"[output]":         output("name", `"secret"`),
+	} {
+		for _, form := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d", "%o", "%c", "%U"} {
+			if got := fmt.Sprintf(form, v); got != want {
+				t.Errorf("Sprintf(%s) = %q, want %q", form, got, want)
+			}
+		}
+
+		if got := fmt.Sprintf("%+v", exported{Field: v}); got != "{Field:"+want+"}" {
+			t.Errorf("Sprintf of a struct = %q", got)
 		}
 	}
 
-	if got := fmt.Sprintf("%x", d); strings.Contains(got, raw) {
-		t.Error("the hex form prints the digest")
-	}
-
-	got, err := json.Marshal(map[string]any{"digest": d})
+	got, err := json.Marshal(map[string]any{"digest": mustNew(t, key(), unit())})
 	if err != nil || string(got) != `{"digest":{}}` {
 		t.Errorf("json.Marshal() = %s, %v, want an empty object", got, err)
 	}
+}
+
+// TestFormatIsFixed pins the input form. A stored digest of an older form would
+// make each unit look changed once, so a new form needs a new domain.
+func TestFormatIsFixed(t *testing.T) {
+	t.Parallel()
+
+	secret := outputsdigest.Output{
+		Name: "db", Secret: true, Type: []byte(`"string"`), Value: []byte(`{"z":1,"a":"x"}`),
+	}
+	got := hex.EncodeToString(mustNew(t, key(), unit(), secret, output("ip", `"1"`)).Bytes())
+
+	const want = "b5add2c610acceb871601630514aa9c3e602fe7f0ef4e33a836f891862be8d7e"
+	if got != want {
+		t.Fatalf("digest = %s, want %s", got, want)
+	}
+}
+
+func TestInputAndStoredBytesStay(t *testing.T) {
+	t.Parallel()
+
+	outputs := []outputsdigest.Output{output("z", `{"b":1,"a":2}`), output("a", `1`)}
+	d := mustNew(t, key(), unit(), outputs...)
+
+	if outputs[0].Name != "z" || string(outputs[0].Value) != `{"b":1,"a":2}` {
+		t.Fatal("New changed its input")
+	}
+
+	stored := d.Bytes()
+	stored[0]++
+
+	if bytes.Equal(d.Bytes(), stored) {
+		t.Fatal("a write into the stored bytes changed the digest")
+	}
+}
+
+func TestLimitsAreInclusive(t *testing.T) {
+	t.Parallel()
+
+	most := make([]outputsdigest.Output, outputsdigest.MaxOutputs)
+	for i := range most {
+		most[i] = output(fmt.Sprintf("o%d", i), `1`)
+	}
+
+	mustNew(t, key(), unit(), most...)
+	mustNew(t, key(), unit(), output("deep", nested(outputsdigest.MaxDepth)))
+}
+
+// nested returns an object with depth levels.
+func nested(depth int) string {
+	return strings.Repeat(`{"b":1,"a":`, depth-1) + `{}` + strings.Repeat(`}`, depth-1)
 }

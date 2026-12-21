@@ -5,11 +5,13 @@
 // A digest is an HMAC-SHA256, so a person who reads the database cannot test a
 // guess of a secret output without the key. The digest covers the namespace and
 // the unit, so equal outputs of two units have different digests. A digest is
-// not for an answer, an audit entry or a log line, and it prints as a fixed
-// text.
+// not for an answer, an audit entry or a log line. A Digest and an Output print
+// as a fixed text. That does not hold for one in an unexported field of another
+// type, because package fmt cannot call its methods there.
 package outputsdigest
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -18,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"io"
 	"slices"
 	"unicode/utf8"
 )
@@ -31,6 +34,10 @@ const (
 	// MaxTotalBytes bounds the names, the types and the values of the outputs
 	// of one state together.
 	MaxTotalBytes = 64 << 20
+	// MaxDepth is the deepest nesting of a type or a value. The canonical form
+	// copies the content of an object once for each level above it, so the time
+	// grows with the depth times the size.
+	MaxDepth = 100
 )
 
 // domain separates the digest from every other use of the key. The number is
@@ -41,7 +48,7 @@ var (
 	// ErrInvalid reports an input that has no digest. The error never holds a
 	// name or a value of an output.
 	ErrInvalid = errors.New("the root outputs have no digest")
-	// ErrTooLarge reports outputs above MaxOutputs or MaxTotalBytes.
+	// ErrTooLarge reports outputs above MaxOutputs, MaxTotalBytes or MaxDepth.
 	ErrTooLarge = errors.New("the root outputs are too large for a digest")
 )
 
@@ -55,10 +62,13 @@ type Output struct {
 	// tool that records none.
 	Type []byte
 	// Value is the JSON value of the output. For a secret output of the Pulumi
-	// CLI it is the JSON value with the ciphertext, which the CLI keeps for a
-	// secret that did not change.
+	// CLI it is the JSON value with the ciphertext, never the plain value. A new
+	// ciphertext of the same secret counts as a change.
 	Value []byte
 }
+
+// Format hides the name and the value of the output for each verb.
+func (Output) Format(s fmt.State, _ rune) { hide(s, "[output]") }
 
 // Unit names the unit of a state by its stable IDs.
 type Unit struct {
@@ -72,6 +82,9 @@ type Unit struct {
 type Digest struct {
 	sum   [sha256.Size]byte
 	known bool
+	// A function is not comparable, so == does not compile. It would call two
+	// digests that are not known equal.
+	_ [0]func()
 }
 
 // New returns the digest of outputs, whose order does not matter. It returns
@@ -147,7 +160,7 @@ func (d Digest) Bytes() []byte {
 		return nil
 	}
 
-	return slices.Clone(d.sum[:])
+	return d.sum[:]
 }
 
 // Unchanged reports whether d and prior are both known and equal. A digest
@@ -157,11 +170,15 @@ func (d Digest) Unchanged(prior Digest) bool {
 	return d.known && prior.known && hmac.Equal(d.sum[:], prior.sum[:])
 }
 
-// String hides the digest in a message and in a log line.
-func (Digest) String() string { return "[outputs digest]" }
+// Format hides the digest for each verb.
+func (Digest) Format(s fmt.State, _ rune) { hide(s, "[outputs digest]") }
 
-// GoString hides the digest in the form %#v.
-func (d Digest) GoString() string { return d.String() }
+// hide writes text. A failed write leaves less text, and never a value.
+func hide(s fmt.State, text string) {
+	if _, err := io.WriteString(s, text); err != nil {
+		return
+	}
+}
 
 // checked returns outputs ordered by name, after the check of the bounds and of
 // the names.
@@ -204,14 +221,43 @@ func canonical(raw []byte) ([]byte, error) {
 		return nil, nil
 	}
 
+	if err := checkDepth(raw); err != nil {
+		return nil, err
+	}
+
+	// Canonicalize writes into its value, and raw can be a part of a state that
+	// the caller still stores.
 	v := jsontext.Value(slices.Clone(raw))
 
 	if err := v.Canonicalize(jsontext.CanonicalizeRawInts(false), jsontext.CanonicalizeRawFloats(false)); err != nil {
-		// The text of err can hold a part of a secret value.
-		return nil, fmt.Errorf("%w: a type or a value is not one JSON value", ErrInvalid)
+		return nil, errNotJSON
 	}
 
 	return v, nil
+}
+
+// errNotJSON has no text of the decoder, which can hold a part of a secret
+// value.
+var errNotJSON = fmt.Errorf("%w: a type or a value is not one JSON value", ErrInvalid)
+
+// checkDepth returns ErrTooLarge for a value that is nested deeper than
+// MaxDepth, before any work that grows with the depth.
+func checkDepth(raw []byte) error {
+	dec := jsontext.NewDecoder(bytes.NewReader(raw))
+
+	for {
+		_, err := dec.ReadToken()
+
+		switch {
+		case errors.Is(err, io.EOF):
+			return nil
+		case err != nil:
+			return errNotJSON
+		case dec.StackDepth() > MaxDepth:
+			return fmt.Errorf("%w: a type or a value is nested deeper than %d levels", ErrTooLarge, MaxDepth)
+		default:
+		}
+	}
 }
 
 // writeField writes b with its length, so two lists of fields never have the
