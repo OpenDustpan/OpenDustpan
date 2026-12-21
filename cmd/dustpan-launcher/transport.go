@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -33,9 +34,35 @@ var (
 // Limits of a call.
 const (
 	callTimeout = 2 * time.Minute
-	// maxAnswer is the largest body of an answer that the launcher reads.
+	// maxAnswer is the largest body of an answer that the launcher reads,
+	// unless the request asks for more.
 	maxAnswer = protocol.MaxBody
+	// maxRaisedAnswer is the most that a request can raise maxAnswer to: the
+	// largest part of a plan.
+	maxRaisedAnswer = job.MaxPlanPart
+	// slowestRate is the slowest transfer of a large body that the launcher
+	// waits for, in bytes each second. It adds to callTimeout.
+	slowestRate = 512 << 10
 )
+
+// answerLimit returns the largest body of the answer to req that the launcher
+// reads.
+//
+// Defense in depth: the session client checks the size of a plan part before
+// it asks for it; the cap here stays so that no request makes the launcher
+// read an answer of any length into its memory.
+func answerLimit(req *session.Request) int64 {
+	return min(max(req.AnswerLimit, maxAnswer), maxRaisedAnswer)
+}
+
+// timeoutOf returns the longest time of the call req: callTimeout, and at
+// slowestRate the time of its body and of the answer above maxAnswer that it
+// asks for. The launcher renews its claim during a call.
+func timeoutOf(req *session.Request) time.Duration {
+	size := int64(len(req.Body)) + answerLimit(req) - maxAnswer
+
+	return callTimeout + time.Duration(size/slowestRate)*time.Second
+}
 
 // httpTransport sends the requests of the session over HTTPS.
 type httpTransport struct {
@@ -62,7 +89,7 @@ func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) 
 	tr.DialTLSContext = policyDialTLS(tr, policy)
 
 	return &httpTransport{base: u, client: &http.Client{
-		Transport: tr, Timeout: callTimeout, Jar: nil,
+		Transport: tr, Timeout: 0, Jar: nil,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errRedirect },
 	}}, nil
 }
@@ -119,6 +146,10 @@ func (t *httpTransport) Do(ctx context.Context, req *session.Request) (*session.
 		return nil, fmt.Errorf("%w: the path %q is not a path of the server", errTransport, req.Path)
 	}
 
+	// The deadline covers the whole call, also the read of the answer.
+	ctx, cancel := context.WithTimeout(ctx, timeoutOf(req))
+	defer cancel()
+
 	hr, err := http.NewRequestWithContext(ctx, req.Method, full.String(), bytes.NewReader(req.Body))
 	if err != nil {
 		return nil, fmt.Errorf("build the request: %w", err)
@@ -136,13 +167,15 @@ func (t *httpTransport) Do(ctx context.Context, req *session.Request) (*session.
 		)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
+	limit := answerLimit(req)
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err = errors.Join(err, resp.Body.Close()); err != nil {
 		return nil, fmt.Errorf("read the answer: %w", err)
 	}
 
-	if len(body) > maxAnswer {
-		return nil, fmt.Errorf("%w: the answer has more than %d bytes", errTransport, maxAnswer)
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("%w: the answer has more than %d bytes", errTransport, limit)
 	}
 
 	return &session.Response{Status: resp.StatusCode, Body: body, RetryAfter: retryAfter(resp.Header)}, nil

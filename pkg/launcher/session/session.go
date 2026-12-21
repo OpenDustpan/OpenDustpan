@@ -39,6 +39,10 @@ var (
 	// ErrVersionAhead reports the code version-ahead: the server is older
 	// than the launcher. The launcher retries with backoff.
 	ErrVersionAhead = errors.New("the release of the launcher is newer than the server")
+	// ErrPlanStale reports the code plan-stale: the plan of a commit read an
+	// old state version, or the plan to apply is missing, redacted or not
+	// valid. The phase fails.
+	ErrPlanStale = errors.New("the plan is stale")
 	// ErrUnavailable reports a call that got no answer, or an answer of 429
 	// or 503. A retry can succeed.
 	ErrUnavailable = errors.New("the server is not available")
@@ -56,6 +60,10 @@ type Request struct {
 	Path   string
 	Body   []byte
 	Header map[string]string
+	// AnswerLimit is the largest body of the answer that the caller reads, in
+	// bytes. A transport with a limit of its own raises it to AnswerLimit for
+	// this request. Zero keeps the limit of the transport.
+	AnswerLimit int64
 }
 
 // Response is the answer to a Request.
@@ -95,6 +103,8 @@ func (e *Error) Is(target error) bool {
 		return target == ErrVersionUnsupported
 	case protocol.ErrorVersionAhead:
 		return target == ErrVersionAhead
+	case protocol.ErrorPlanStale:
+		return target == ErrPlanStale
 	case protocol.ErrorRateLimited, protocol.ErrorUnavailable:
 		return target == ErrUnavailable
 	default:
@@ -167,7 +177,9 @@ func (c *Client) Signed(
 		header[protocol.HeaderContentSHA256] = hex.EncodeToString(contentSHA256)
 	}
 
-	return c.Send(ctx, &Request{Method: req.Method, Path: req.Path, Body: req.Body, Header: header})
+	return c.Send(ctx, &Request{
+		Method: req.Method, Path: req.Path, Body: req.Body, Header: header, AnswerLimit: req.AnswerLimit,
+	})
 }
 
 // Send sends req with the release header and no proof. It returns an error
@@ -180,7 +192,9 @@ func (c *Client) Send(ctx context.Context, req *Request) (*Response, error) {
 
 	header[protocol.HeaderRelease] = c.Release
 
-	resp, err := c.Transport.Do(ctx, &Request{Method: req.Method, Path: req.Path, Body: req.Body, Header: header})
+	resp, err := c.Transport.Do(ctx, &Request{
+		Method: req.Method, Path: req.Path, Body: req.Body, Header: header, AnswerLimit: req.AnswerLimit,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s %s: %w", ErrUnavailable, req.Method, req.Path, err)
 	}
@@ -257,7 +271,9 @@ func Open(ctx context.Context, c *Client, handoff string) (*Session, error) {
 	tok := sha256.Sum256([]byte(handoff))
 
 	resp, err := c.Signed(ctx, priv, hex.EncodeToString(tok[:]),
-		&Request{Method: methodPost, Path: protocol.PathSession, Body: body, Header: jsonHeader()}, nil)
+		&Request{
+			Method: methodPost, Path: protocol.PathSession, Body: body, Header: jsonHeader(), AnswerLimit: 0,
+		}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -348,15 +364,16 @@ func (s *Session) Post(ctx context.Context, path string, body any) (*Response, e
 		}
 	}
 
-	return s.client.Signed(ctx, s.key, s.ID, &Request{Method: methodPost, Path: path, Body: raw, Header: jsonHeader()},
-		nil)
+	return s.client.Signed(ctx, s.key, s.ID, &Request{
+		Method: methodPost, Path: path, Body: raw, Header: jsonHeader(), AnswerLimit: 0,
+	}, nil)
 }
 
 // Get sends a signed GET of the session, for example the read of a plan part,
 // and returns the answer of any status. The proof signs the hash of the empty
 // body.
 func (s *Session) Get(ctx context.Context, path string) (*Response, error) {
-	return s.client.Signed(ctx, s.key, s.ID, &Request{Method: methodGet, Path: path, Body: nil, Header: nil}, nil)
+	return s.signedGet(ctx, path, 0)
 }
 
 // PutLogChunk uploads one chunk of a log and returns the answer of any
@@ -364,12 +381,7 @@ func (s *Session) Get(ctx context.Context, path string) (*Response, error) {
 func (s *Session) PutLogChunk(ctx context.Context, path string, chunk []byte) (*Response, error) {
 	sum := sha256.Sum256(chunk)
 
-	return s.client.Signed(ctx, s.key, s.ID, &Request{
-		Method: methodPut,
-		Path:   path,
-		Body:   chunk,
-		Header: map[string]string{"Content-Type": "application/octet-stream"},
-	}, sum[:])
+	return s.signedPut(ctx, path, chunk, sum[:])
 }
 
 // Renew renews the claim of the session.
@@ -472,6 +484,25 @@ func (s *Session) PutLog(ctx context.Context, step string, seq int, chunk []byte
 // Finish ends the phase with its outcome.
 func (s *Session) Finish(ctx context.Context, f protocol.Finish) error {
 	return s.noContent(ctx, "finish the phase", protocol.PathSessionFinish, f)
+}
+
+// signedGet sends a signed GET of the session. limit is the AnswerLimit of the
+// request.
+func (s *Session) signedGet(ctx context.Context, path string, limit int64) (*Response, error) {
+	return s.client.Signed(ctx, s.key, s.ID, &Request{
+		Method: methodGet, Path: path, Body: nil, Header: nil, AnswerLimit: limit,
+	}, nil)
+}
+
+// signedPut sends a signed PUT of the session. sum is the SHA-256 of body.
+func (s *Session) signedPut(ctx context.Context, path string, body, sum []byte) (*Response, error) {
+	return s.client.Signed(ctx, s.key, s.ID, &Request{
+		Method:      methodPut,
+		Path:        path,
+		Body:        body,
+		Header:      map[string]string{"Content-Type": "application/octet-stream"},
+		AnswerLimit: 0,
+	}, sum)
 }
 
 // noContent sends a signed POST and wants 204.

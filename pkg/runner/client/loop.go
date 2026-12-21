@@ -578,7 +578,7 @@ func (l *Loop) post(ctx context.Context, path string, body any) (session.Respons
 	ans, err := l.cfg.Transport.Do(ctx, &session.Request{
 		Method: methodPost, Path: path, Body: raw, Header: map[string]string{
 			"Content-Type": "application/json", protocol.HeaderProof: proof, protocol.HeaderRelease: l.cfg.Release,
-		},
+		}, AnswerLimit: 0,
 	})
 	if err != nil {
 		return none, l.noAnswer(ctx, path, err)

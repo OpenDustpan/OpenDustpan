@@ -56,7 +56,13 @@ func callTLSLauncher(t *testing.T, srv *httptest.Server, keys []string) error {
 	transport.TLSClientConfig.RootCAs.AddCert(srv.Certificate())
 	_, err = tr.Do(
 		t.Context(),
-		&session.Request{Method: http.MethodPost, Path: "/runner/v1/session/renew", Header: nil, Body: nil},
+		&session.Request{
+			Method:      http.MethodPost,
+			Path:        "/runner/v1/session/renew",
+			Header:      nil,
+			Body:        nil,
+			AnswerLimit: 0,
+		},
 	)
 	return err
 }
@@ -142,7 +148,13 @@ func TestServerKeyDoesNotLowerTheProxy(t *testing.T) {
 
 		_, err = tr.Do(
 			t.Context(),
-			&session.Request{Method: http.MethodPost, Path: "/runner/v1/session/renew", Header: nil, Body: nil},
+			&session.Request{
+				Method:      http.MethodPost,
+				Path:        "/runner/v1/session/renew",
+				Header:      nil,
+				Body:        nil,
+				AnswerLimit: 0,
+			},
 		)
 		if !errors.Is(err, tlspolicy.ErrVersionRefused) ||
 			!strings.Contains(err.Error(), "--tls12-destinations "+proxyURL.Host) {
