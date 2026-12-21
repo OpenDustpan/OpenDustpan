@@ -19315,7 +19315,8 @@ WITH ranked AS (
                            ORDER BY t.updated_at_ms DESC, t.id) AS position_in_pair
     FROM triggers AS t
     JOIN namespaces AS n ON n.id = t.namespace_id
-    WHERE n.name = $2 AND t.kind = 'follows' AND t.source_namespace = n.name
+    WHERE t.namespace_id = (SELECT owner.id FROM namespaces AS owner WHERE owner.name = $2)
+      AND t.kind = 'follows' AND t.source_namespace = n.name
       AND t.source_tool = $3 AND t.source_unit_id = $4
       AND (EXISTS (SELECT 1 FROM inventory AS i
                    WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)
@@ -19358,7 +19359,8 @@ type ListDeclaredFollowersOfSourceRow struct {
 }
 
 // List the dependents that CountDeclaredFollowers counts. The delete runs it
-// under its locks, so it reads only the triggers of one namespace.
+// under its locks. The subquery lets the planner search the triggers of one
+// namespace instead of a scan of all of them.
 func (q *Queries) ListDeclaredFollowersOfSource(ctx context.Context, arg ListDeclaredFollowersOfSourceParams) ([]ListDeclaredFollowersOfSourceRow, error) {
 	rows, err := q.db.Query(ctx, listDeclaredFollowersOfSource,
 		arg.MaxRows,
