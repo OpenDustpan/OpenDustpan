@@ -1,6 +1,9 @@
 package pulumi
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestCLIVersionOf checks the release version that the gate reads from the
 // User-Agent of the Pulumi CLI (ADR 43, decision 5.1).
@@ -33,6 +36,30 @@ func TestCLIVersionOf(t *testing.T) {
 		{name: "signed part", userAgent: "pulumi-cli/1 (v+3.268.0; linux)", want: cliVersion{}, ok: false},
 		{name: "empty version", userAgent: "pulumi-cli/1 (; linux)", want: cliVersion{}, ok: false},
 		{name: "dev word", userAgent: "pulumi-cli/1 (dev; linux)", want: cliVersion{}, ok: false},
+		{
+			name:      "32-byte release after a v",
+			userAgent: "pulumi-cli/1 (v" + strings.Repeat("0", 25) + "3.268.0; linux)",
+			want:      cliVersion{3, 268, 0},
+			ok:        true,
+		},
+		{
+			name:      "33-byte release of leading zeros",
+			userAgent: "pulumi-cli/1 (v" + strings.Repeat("0", 26) + "3.268.0; linux)",
+			want:      cliVersion{},
+			ok:        false,
+		},
+		{
+			name:      "200 leading zeros",
+			userAgent: "pulumi-cli/1 (" + strings.Repeat("0", 200) + "3.268.0; linux)",
+			want:      cliVersion{},
+			ok:        false,
+		},
+		{
+			name:      "part larger than an int",
+			userAgent: "pulumi-cli/1 (3.99999999999999999999.0; linux)",
+			want:      cliVersion{},
+			ok:        false,
+		},
 	}
 
 	for _, tc := range tests {
