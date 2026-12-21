@@ -3,6 +3,7 @@ package client_test
 import (
 	"bytes"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -316,4 +317,59 @@ func conflictText(t *testing.T, body string) string {
 	}
 
 	return err.Error()
+}
+
+// TestBackupCheckErrorNamesOneCommand proves that the check of a broken
+// backup and of an unknown one names the command that helps, and that a text
+// of another cause gets no help of a broken backup. The test sets the admin
+// token, so it cannot run in parallel.
+func TestBackupCheckErrorNamesOneCommand(t *testing.T) {
+	const newBackup = "run opendustpan backup to make a new backup"
+
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   string
+		not    string
+	}{
+		{
+			name: "broken", status: http.StatusOK,
+			body: `{"complete":false,"error":"backup is incomplete: object \"blobs/a\" is missing: backup data is corrupt"}`,
+			want: newBackup, not: "backup check again",
+		},
+		{
+			name: "still running", status: http.StatusOK,
+			body: `{"complete":false,"error":"backup is still running: wait until it ends, then run the command again"}`,
+			want: "run the command again", not: newBackup,
+		},
+		{
+			name: "unknown", status: http.StatusNotFound,
+			body: `{"message":"backup not found","code":404}`,
+			want: "run opendustpan backup check again with an ID that opendustpan backup printed", not: newBackup,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(client.AdminTokenEnvVar, "test-token")
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				if _, err := io.WriteString(w, tc.body); err != nil {
+					t.Errorf("write the answer: %v", err)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			var out, stderr bytes.Buffer
+
+			args := []string{"--server", srv.URL, "--backup", "bkp-aaa"}
+			err := client.BackupCheck(t.Context(), args, &out, &stderr)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), tc.not) {
+				t.Fatalf("backup check = %v, want %q and not %q", err, tc.want, tc.not)
+			}
+		})
+	}
 }
