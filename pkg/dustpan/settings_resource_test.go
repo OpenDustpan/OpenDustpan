@@ -275,3 +275,31 @@ func TestStateFactsBoundSettings(t *testing.T) {
 		t.Fatalf("PATCH gates.stateFacts.maxDepth = %d %s, want 409 settings.static-only", status, body)
 	}
 }
+
+// TestSettings_PluginURLValues proves that the settings resource shows the two
+// times of the signed plugin download URLs, and refuses a change of one.
+func TestSettings_PluginURLValues(t *testing.T) {
+	t.Parallel()
+
+	ts := startSettingsServer(t, dustpan.DefaultDrainPeriod)
+	doc, etag := readSettings(t, ts.URL)
+
+	for key, value := range map[string]float64{
+		"registry.pluginURLValiditySeconds":  300,
+		"registry.pluginURLClockSkewSeconds": 60,
+	} {
+		item := itemOf(t, doc, key)
+		if item.Value != value || item.Source != "default" {
+			t.Errorf("%s = %v from %q, want %v from default", key, item.Value, item.Source, value)
+		}
+
+		if !item.Locked || item.DatabaseLayer || item.Apply != "restart" {
+			t.Errorf("%s = %+v, want a locked read-only setting with apply restart", key, item)
+		}
+
+		status, body := patchSettings(t, ts.URL, etag, `{"`+key+`":1000}`)
+		if status != http.StatusConflict || !strings.Contains(body, `"errorCode":"settings.static-only"`) {
+			t.Errorf("PATCH %s = %d %s, want 409 settings.static-only", key, status, body)
+		}
+	}
+}
