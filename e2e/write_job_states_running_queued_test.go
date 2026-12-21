@@ -3,8 +3,6 @@
 package e2e_test
 
 import (
-	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
@@ -50,6 +48,7 @@ func inventoryRunningJob(t *testing.T, env *e2e.Env) {
 	})
 
 	id := startLoopJob(t, env)
+	var unitID string
 	check := func(state, badge string) {
 		t.Helper()
 
@@ -58,10 +57,16 @@ func inventoryRunningJob(t *testing.T, env *e2e.Env) {
 			Path: jobPath(e2e.Namespace, id), Body: "", Want: http.StatusOK, Scheme: "token",
 			Check: claimedJobState(id, state),
 		})
-		env.APIStepA(ctx, t, e2e.APIStepSpec{
-			UserAgent: jobsAgent, Name: "read inventory for the " + state + " job", Method: http.MethodGet,
-			Path: unitsRoute, Body: "", Want: http.StatusOK, Scheme: "token", Check: workspaceJobState(badge),
-		})
+		unit := loopWorkspace(t, readInventoryUnits(ctx, t, env, e2e.Namespace))
+		if unitID == "" {
+			unitID = unit.UnitID
+		}
+		if unit.UnitID != unitID {
+			t.Fatalf("workspace ID changed while the job was %s", state)
+		}
+		since := workspaceJobSince(t, unit.States, badge)
+		filtered := readInventoryUnitsQuery(ctx, t, env, e2e.Namespace, "state=running")
+		checkRunningFilter(t, filtered, state, unitID, since)
 	}
 
 	check("queued", "queued")
@@ -96,38 +101,60 @@ func inventoryRunningJob(t *testing.T, env *e2e.Env) {
 	check("succeeded", "")
 }
 
-func workspaceJobState(want string) func(string) error {
-	return func(body string) error {
-		var page unitStates
-		if err := json.Unmarshal([]byte(body), &page); err != nil {
-			return fmt.Errorf("decode units: %w", err)
+func loopWorkspace(t *testing.T, units []inventoryUnitDoc) inventoryUnitDoc {
+	t.Helper()
+
+	if len(units) != 1 {
+		t.Fatalf("inventory has %d units, want one workspace", len(units))
+	}
+	unit := units[0]
+	if unit.Tool != "OpenTofu" || unit.Namespace != e2e.Namespace || unit.Name != loopUnit ||
+		unit.Reference != "opentofu:"+e2e.Namespace+"/"+loopUnit || unit.UnitID == "" {
+		t.Fatalf("want workspace %s with its stable ID", loopUnit)
+	}
+
+	return unit
+}
+
+func checkRunningFilter(t *testing.T, units []inventoryUnitDoc, state, unitID, since string) {
+	t.Helper()
+
+	if state != "running" {
+		if units == nil || len(units) != 0 {
+			t.Fatalf("state=running must return an empty array while the job is %s", state)
 		}
 
-		if len(page.Units) != 1 || page.Units[0].Name != loopUnit {
-			return fmt.Errorf("%w: want only workspace %s", errJobDoc, loopUnit)
-		}
+		return
+	}
 
-		return checkWorkspaceJobStates(page.Units[0].States, want)
+	unit := loopWorkspace(t, units)
+	if unit.UnitID != unitID {
+		t.Fatal("state=running must return only the claimed workspace")
+	}
+	if workspaceJobSince(t, unit.States, "running") != since {
+		t.Fatal("state=running changed the start time of the running state")
 	}
 }
 
-func checkWorkspaceJobStates(states []unitState, want string) error {
-	var got string
+func workspaceJobSince(t *testing.T, states []inventoryStateDoc, want string) string {
+	t.Helper()
+
+	var got inventoryStateDoc
 	for _, state := range states {
 		if state.State != "queued" && state.State != "running" {
 			continue
 		}
-		if got != "" {
-			return fmt.Errorf("%w: multiple queued or running states", errJobDoc)
+		if got.State != "" {
+			t.Fatal("multiple queued or running states")
 		}
 		if _, err := time.Parse(time.RFC3339, state.Since); err != nil {
-			return fmt.Errorf("%w: invalid %s start time", errJobDoc, state.State)
+			t.Fatalf("invalid %s start time", state.State)
 		}
-		got = state.State
+		got = state
 	}
-	if got != want {
-		return fmt.Errorf("%w: workspace job state = %q, want %q", errJobDoc, got, want)
+	if got.State != want {
+		t.Fatalf("workspace job state = %q, want %q", got.State, want)
 	}
 
-	return nil
+	return got.Since
 }
