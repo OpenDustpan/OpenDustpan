@@ -957,7 +957,6 @@ func sqliteSessionBackupTables() []sqliteBackupTable {
 				"authorization_url",
 				"token_url",
 				"userinfo_url",
-				"subject_claim",
 				"name_claim",
 				"username_claim",
 				"email_claim",

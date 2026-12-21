@@ -42,7 +42,6 @@ func TestBindProviders(t *testing.T) {
 		ID:           "corp",
 		Issuer:       "https://idp.example",
 		UserinfoURL:  "",
-		SubjectClaim: "",
 		DirectoryURL: "",
 	}
 
@@ -58,7 +57,6 @@ func TestBindProviders(t *testing.T) {
 		ID:           "corp",
 		Issuer:       "https://other.example",
 		UserinfoURL:  "",
-		SubjectClaim: "",
 		DirectoryURL: "",
 	}
 
@@ -95,7 +93,6 @@ func TestBindProvidersNormalizesTheIssuer(t *testing.T) {
 		ID:           "corp",
 		Issuer:       "https://IdP.Example/tenant/",
 		UserinfoURL:  "",
-		SubjectClaim: "",
 		DirectoryURL: "",
 	}
 	if err := session.BindProviders(ctx, store, []session.Provider{first}, time.Now()); err != nil {
@@ -107,7 +104,7 @@ func TestBindProvidersNormalizesTheIssuer(t *testing.T) {
 	}
 
 	for _, issuer := range []string{"https://idp.example/tenant", "https://IDP.example/tenant/"} {
-		same := session.Provider{ID: "corp", Issuer: issuer, UserinfoURL: "", SubjectClaim: "", DirectoryURL: ""}
+		same := session.Provider{ID: "corp", Issuer: issuer, UserinfoURL: "", DirectoryURL: ""}
 		if err := session.BindProviders(ctx, store, []session.Provider{same}, time.Now()); err != nil {
 			t.Errorf("start with %q: %v, want the same issuer", issuer, err)
 		}
@@ -117,7 +114,6 @@ func TestBindProvidersNormalizesTheIssuer(t *testing.T) {
 		ID:           "corp",
 		Issuer:       "https://idp.example/other",
 		UserinfoURL:  "",
-		SubjectClaim: "",
 		DirectoryURL: "",
 	}
 	if err := session.BindProviders(ctx, store, []session.Provider{other}, time.Now()); !errors.Is(
@@ -151,7 +147,7 @@ func TestBindProvidersRefusesAnotherDirectory(t *testing.T) {
 	t.Parallel()
 
 	ldap := func(id, url string) session.Provider {
-		return session.Provider{ID: id, Issuer: "", UserinfoURL: "", SubjectClaim: "", DirectoryURL: url}
+		return session.Provider{ID: id, Issuer: "", UserinfoURL: "", DirectoryURL: url}
 	}
 
 	for name, tc := range map[string]struct {
@@ -163,7 +159,7 @@ func TestBindProvidersRefusesAnotherDirectory(t *testing.T) {
 		"another host":                  {next: ldap("corp", "ldaps://ldap.other.example"), refused: true},
 		"another port":                  {next: ldap("corp", "ldaps://ldap.example.org:3636"), refused: true},
 		"another scheme":                {next: ldap("corp", "ldap://ldap.example.org"), refused: true},
-		"an OpenID issuer of that text": {next: session.Provider{ID: "corp", Issuer: "https://ldap.example.org", UserinfoURL: "", SubjectClaim: "", DirectoryURL: ""}, refused: true},
+		"an OpenID issuer of that text": {next: session.Provider{ID: "corp", Issuer: "https://ldap.example.org", UserinfoURL: "", DirectoryURL: ""}, refused: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -202,7 +198,7 @@ func TestDirectoryChangedError(t *testing.T) {
 	t.Parallel()
 
 	ldap := func(url string) session.Provider {
-		return session.Provider{ID: "corp", Issuer: "", UserinfoURL: "", SubjectClaim: "", DirectoryURL: url}
+		return session.Provider{ID: "corp", Issuer: "", UserinfoURL: "", DirectoryURL: url}
 	}
 
 	store := &memoryProviders{err: nil, issuers: map[string]string{}}
@@ -255,7 +251,7 @@ func TestBindProvidersRefusesAnInvalidDirectoryURL(t *testing.T) {
 			t.Parallel()
 
 			store := &memoryProviders{err: nil, issuers: map[string]string{}}
-			p := session.Provider{ID: "corp", Issuer: "", UserinfoURL: "", SubjectClaim: "", DirectoryURL: raw}
+			p := session.Provider{ID: "corp", Issuer: "", UserinfoURL: "", DirectoryURL: raw}
 
 			err := session.BindProviders(t.Context(), store, []session.Provider{p}, time.Now())
 			if !errors.Is(err, session.ErrDirectoryURL) {
@@ -344,7 +340,7 @@ func TestBindProvidersStartsWithAnotherFormOfTheSameDirectory(t *testing.T) {
 	t.Parallel()
 
 	ldap := func(url string) session.Provider {
-		return session.Provider{ID: "corp", Issuer: "", UserinfoURL: "", SubjectClaim: "", DirectoryURL: url}
+		return session.Provider{ID: "corp", Issuer: "", UserinfoURL: "", DirectoryURL: url}
 	}
 
 	for name, tc := range map[string]struct {
@@ -406,7 +402,7 @@ func TestDirectoryChangedErrorHidesTheRecordedRow(t *testing.T) {
 
 			store := &memoryProviders{err: nil, issuers: map[string]string{"corp": row}}
 			p := session.Provider{
-				ID: "corp", Issuer: "", UserinfoURL: "", SubjectClaim: "", DirectoryURL: "ldaps://new.example.org",
+				ID: "corp", Issuer: "", UserinfoURL: "", DirectoryURL: "ldaps://new.example.org",
 			}
 
 			err := session.BindProviders(t.Context(), store, []session.Provider{p}, time.Now())
@@ -430,7 +426,7 @@ func TestDirectoryChangedErrorShowsTheNormalizedRow(t *testing.T) {
 
 	store := &memoryProviders{err: nil, issuers: map[string]string{"corp": "ldap:LDAPS://Old.Example.org.:636"}}
 	p := session.Provider{
-		ID: "corp", Issuer: "", UserinfoURL: "", SubjectClaim: "", DirectoryURL: "ldaps://new.example.org",
+		ID: "corp", Issuer: "", UserinfoURL: "", DirectoryURL: "ldaps://new.example.org",
 	}
 
 	err := session.BindProviders(t.Context(), store, []session.Provider{p}, time.Now())
@@ -471,7 +467,7 @@ func TestBindProvidersRefusesAHostileIssuer(t *testing.T) {
 			t.Parallel()
 
 			store := &memoryProviders{err: nil, issuers: map[string]string{}}
-			p := session.Provider{ID: "corp", Issuer: issuer, UserinfoURL: "", SubjectClaim: "", DirectoryURL: ""}
+			p := session.Provider{ID: "corp", Issuer: issuer, UserinfoURL: "", DirectoryURL: ""}
 
 			err := session.BindProviders(t.Context(), store, []session.Provider{p}, time.Now())
 			if !errors.Is(err, session.ErrIssuer) {
@@ -499,7 +495,7 @@ func TestIssuerChangedErrorNeverEchoesAnInvalidConfiguredIssuer(t *testing.T) {
 
 	configured := "https://user:" + "s3cr3t" + "@other.example/"
 	store := &memoryProviders{err: nil, issuers: map[string]string{"corp": "https://idp.example"}}
-	p := session.Provider{ID: "corp", Issuer: configured, UserinfoURL: "", SubjectClaim: "", DirectoryURL: ""}
+	p := session.Provider{ID: "corp", Issuer: configured, UserinfoURL: "", DirectoryURL: ""}
 
 	err := session.BindProviders(t.Context(), store, []session.Provider{p}, time.Now())
 	if err == nil || !errors.Is(err, session.ErrIssuer) || errors.Is(err, session.ErrIssuerChanged) {

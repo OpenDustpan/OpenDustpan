@@ -10,13 +10,12 @@ import (
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
-// hubOAuth returns the OAuth settings of a plain OAuth 2.0 provider such
-// as GitHub.
+// hubOAuth returns the OAuth settings of a plain OAuth 2.0 provider.
 func hubOAuth() session.OAuthSettings {
 	return session.OAuthSettings{ //nolint:gosec // Test fixture: the URLs of a provider, no credential.
 		AuthorizationURL: "https://hub.example/login/oauth/authorize",
 		TokenURL:         "https://hub.example/login/oauth/access_token",
-		UserinfoURL:      "https://api.hub.example/user", SubjectClaim: "id", NameClaim: "name",
+		UserinfoURL:      "https://api.hub.example/user", NameClaim: "name",
 		UsernameClaim: "login", EmailClaim: "email",
 	}
 }
@@ -58,7 +57,7 @@ func TestProviderConfigValidateOAuth(t *testing.T) {
 		}},
 		{"fragment", func(p *session.ProviderConfig) { p.OAuth.UserinfoURL = "https://api.hub.example/user#x" }},
 		{"long URL", func(p *session.ProviderConfig) { p.OAuth.UserinfoURL += "/" + strings.Repeat("a", 512) }},
-		{"no subject claim", func(p *session.ProviderConfig) { p.OAuth.SubjectClaim = "" }},
+		{"no name claim", func(p *session.ProviderConfig) { p.OAuth.NameClaim = "" }},
 		{"claim with a space", func(p *session.ProviderConfig) { p.OAuth.NameClaim = "full name" }},
 		{"long claim", func(p *session.ProviderConfig) { p.OAuth.EmailClaim = strings.Repeat("e", 65) }},
 	} {
@@ -100,9 +99,9 @@ func TestNormalizeEndpoint(t *testing.T) {
 }
 
 // TestBindProvidersOAuth proves the binding of a plain OAuth 2.0 provider:
-// the user-info URL in the form of NormalizeEndpoint, "#", and the subject
-// claim. Another form of the scheme, the host or a default port is the
-// same binding; another path, another subject claim or an issuer is not.
+// the user-info URL in the form of NormalizeEndpoint, and "#sub". Another form
+// of the scheme, the host or a default port is the same binding; another path
+// or an issuer is not.
 func TestBindProvidersOAuth(t *testing.T) {
 	t.Parallel()
 
@@ -112,7 +111,6 @@ func TestBindProvidersOAuth(t *testing.T) {
 		ID:           "hub",
 		Issuer:       "",
 		UserinfoURL:  "https://api.hub.example/user",
-		SubjectClaim: "id",
 		DirectoryURL: "",
 	}
 
@@ -120,8 +118,8 @@ func TestBindProvidersOAuth(t *testing.T) {
 		t.Fatalf("first binding: %v", err)
 	}
 
-	if got := store.issuers["hub"]; got != "https://api.hub.example/user#id" {
-		t.Fatalf("recorded binding = %q, want the user-info URL and the subject claim", got)
+	if got := store.issuers["hub"]; got != "https://api.hub.example/user#sub" {
+		t.Fatalf("recorded binding = %q, want the user-info URL and the sub claim", got)
 	}
 
 	same := hub
@@ -134,8 +132,7 @@ func TestBindProvidersOAuth(t *testing.T) {
 	for name, change := range map[string]func(*session.Provider){
 		"a trailing slash": func(p *session.Provider) { p.UserinfoURL += "/" },
 		"another path":     func(p *session.Provider) { p.UserinfoURL = "https://api.hub.example/users/me" },
-		"another claim":    func(p *session.Provider) { p.SubjectClaim = "login" },
-		"an OpenID issuer": func(p *session.Provider) { p.Issuer, p.UserinfoURL, p.SubjectClaim = "https://hub.example", "", "" },
+		"an OpenID issuer": func(p *session.Provider) { p.Issuer, p.UserinfoURL = "https://hub.example", "" },
 		"another port":     func(p *session.Provider) { p.UserinfoURL = "https://api.hub.example:8443/user" },
 	} {
 		other := hub
@@ -148,19 +145,19 @@ func TestBindProvidersOAuth(t *testing.T) {
 	}
 
 	other := hub
-	other.SubjectClaim = "login"
+	other.UserinfoURL = "https://api.hub.example/users/me"
 
 	err := session.BindProviders(ctx, store, []session.Provider{other}, time.Now())
 
-	want := `sign-in provider "hub" identifies its people with "https://api.hub.example/user#id" in the database ` +
-		`and with "https://api.hub.example/user#login" in the request, so set the user-info URL and the subject ` +
-		`claim back, or use a new provider ID only if the identity provider changed`
+	want := `sign-in provider "hub" identifies its people with "https://api.hub.example/user#sub" in the database ` +
+		`and with "https://api.hub.example/users/me#sub" in the request, so set the user-info URL back, ` +
+		`or use a new provider ID only if the identity provider changed`
 	if err == nil || err.Error() != want {
 		t.Errorf("error = %v, want %q", err, want)
 	}
 }
 
-// hubInput returns a new plain OAuth 2.0 provider with only its subject
+// hubInput returns a new plain OAuth 2.0 provider with only its user name
 // claim set.
 func hubInput() session.ProviderInput {
 	oauth := hubOAuth()
@@ -175,9 +172,8 @@ func hubInput() session.ProviderInput {
 
 // TestProviderAdminOAuth proves that the service creates a plain OAuth
 // 2.0 provider with the default claim names, binds its ID to the user-info
-// URL and the subject claim, records its settings, refuses a change of the
-// mode or of what identifies its people, and accepts a change of a name
-// claim.
+// URL and the sub claim, records its settings, refuses a change of the mode or
+// of what identifies its people, and accepts a change of a name claim.
 func TestProviderAdminOAuth(t *testing.T) {
 	t.Parallel()
 
@@ -207,8 +203,8 @@ func TestProviderAdminOAuth(t *testing.T) {
 }
 
 // checkHubCreated proves that the provider hub has the given claims and
-// the defaults, that its ID is bound to the user-info URL and the subject
-// claim, and that the create entry records the mode and the OAuth settings
+// the defaults, that its ID is bound to the user-info URL and the sub claim,
+// and that the create entry records the mode and the OAuth settings
 // and no empty issuer.
 func checkHubCreated(t *testing.T, f adminFixture, p session.ProviderConfig) {
 	t.Helper()
@@ -217,27 +213,31 @@ func checkHubCreated(t *testing.T, f adminFixture, p session.ProviderConfig) {
 		t.Fatalf("claims = %+v, want the given ones and the defaults", p.OAuth)
 	}
 
-	if got := f.binder.issuers["hub"]; got != "https://api.hub.example/user#id" {
-		t.Fatalf("binding = %q, want the user-info URL and the subject claim", got)
+	if got := f.binder.issuers["hub"]; got != "https://api.hub.example/user#sub" {
+		t.Fatalf("binding = %q, want the user-info URL and the sub claim", got)
 	}
 
 	created := changeKeys(f.store.entries[len(f.store.entries)-1])
 	if created["mode"].New != "oauth" || created["userinfoURL"].New != "https://api.hub.example/user" ||
-		created["claims.subject"].New != "id" {
+		created["claims.username"].New != "login" {
 		t.Fatalf("create changes = %+v, want the mode and the OAuth settings", created)
 	}
 
 	if _, has := created["issuer"]; has {
 		t.Fatal("the create entry records an empty issuer")
 	}
+
+	if _, has := created["claims.subject"]; has {
+		t.Fatal("the create entry records a subject claim, which is not a setting")
+	}
 }
 
-// checkOAuthRefusals proves that a change of the mode, of the user-info
-// URL or of the subject claim of the provider hub is refused.
+// checkOAuthRefusals proves that a change of the mode or of the user-info URL
+// of the provider hub is refused.
 func checkOAuthRefusals(t *testing.T, f adminFixture) {
 	t.Helper()
 
-	oidc, userinfo, subject := session.ModeOIDC, "https://api.hub.example/users/me", "login"
+	oidc, userinfo := session.ModeOIDC, "https://api.hub.example/users/me"
 
 	for name, tc := range map[string]struct {
 		change func(*session.ProviderChange)
@@ -245,7 +245,6 @@ func checkOAuthRefusals(t *testing.T, f adminFixture) {
 	}{
 		"mode":          {change: func(c *session.ProviderChange) { c.Mode = &oidc }, want: session.ErrInvalidProvider},
 		"user-info URL": {change: func(c *session.ProviderChange) { c.OAuth.UserinfoURL = &userinfo }, want: session.ErrIssuerChanged},
-		"subject claim": {change: func(c *session.ProviderChange) { c.OAuth.SubjectClaim = &subject }, want: session.ErrIssuerChanged},
 	} {
 		if _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "hub", oauthChange(1, tc.change)); !errors.Is(
 			err, tc.want,
@@ -258,7 +257,7 @@ func checkOAuthRefusals(t *testing.T, f adminFixture) {
 // noOAuthChange returns a change of no OAuth setting.
 func noOAuthChange() session.OAuthChange {
 	return session.OAuthChange{
-		AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, SubjectClaim: nil, NameClaim: nil,
+		AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 		UsernameClaim: nil, EmailClaim: nil,
 	}
 }

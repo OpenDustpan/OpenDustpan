@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -122,7 +123,7 @@ func (s testStored) plainClient(p *session.ProviderConfig, clientSecret string) 
 		UserinfoURL: p.OAuth.UserinfoURL, ClientID: p.ClientID, ClientSecret: clientSecret,
 		RedirectURL: signInBase + "/api/server/sign-in/" + p.ID + "/callback", Scopes: p.Scopes,
 		Claims: oauth.Claims{
-			Subject: p.OAuth.SubjectClaim, Name: p.OAuth.NameClaim, Username: p.OAuth.UsernameClaim,
+			Name: p.OAuth.NameClaim, Username: p.OAuth.UsernameClaim,
 			Email: p.OAuth.EmailClaim,
 		},
 	})
@@ -228,7 +229,7 @@ func newProviderEnvLockout(
 				Store: configs, Binder: st, Secrets: secrets, Now: clock.Now, Static: static,
 				// A lockout env takes the providers of the configuration out of
 				// the sign-in, so its rule has none.
-				Guard: signinpath.New(lockout == nil, nil),
+				Guard: signinpath.New(lockout == nil, nil), Logger: slog.New(slog.DiscardHandler),
 			})
 			if err != nil {
 				t.Fatalf("provider admin: %v", err)
@@ -284,7 +285,6 @@ type providerDoc struct {
 
 // claimsDoc is the claim mapping of a provider answer.
 type claimsDoc struct {
-	Subject  string `json:"subject"`
 	Name     string `json:"name"`
 	Username string `json:"username"`
 	Email    string `json:"email"`
@@ -826,12 +826,12 @@ func TestSignInDisableBeforeTheCallback(t *testing.T) {
 	}
 }
 
-// hubBody is the body of the plain OAuth 2.0 provider hub, with only its
-// subject claim mapped.
+// hubBody is the body of the plain OAuth 2.0 provider hub, with no claim
+// mapped.
 func (e providerEnv) hubBody() string {
 	return `{"id":"hub","mode":"oauth","displayName":"Hub","clientID":"dustpan-hub","clientSecret":"` + hubSecret +
 		`","authorizationURL":"` + e.hub.AuthorizationEndpoint() + `","tokenURL":"` + e.hub.TokenEndpoint() +
-		`","userinfoURL":"` + e.hub.UserinfoEndpoint() + `","claims":{"subject":"sub"},"autoCreate":true}`
+		`","userinfoURL":"` + e.hub.UserinfoEndpoint() + `","autoCreate":true}`
 }
 
 // TestSignInPlainOAuthProvider proves a stored provider in the oauth mode:
@@ -850,7 +850,7 @@ func TestSignInPlainOAuthProvider(t *testing.T) {
 
 	got := decodeProvider(t, rec)
 	if got.Mode != "oauth" || got.Issuer != "" || got.UserinfoURL != e.hub.UserinfoEndpoint() || got.Claims == nil ||
-		got.Claims.Subject != "sub" || got.Claims.Name != "name" || got.Claims.Email != "email" {
+		got.Claims.Name != "name" || got.Claims.Email != "email" {
 		t.Fatalf("provider = %+v, want the oauth mode with the default claims", got)
 	}
 
@@ -876,16 +876,16 @@ func (e providerEnv) checkSource(t *testing.T, subject string, want principal.So
 	}
 }
 
-// checkHubChanges proves that a change of the mode, the user-info URL or
-// the subject claim of hub is refused, and that a change of its name claim
-// works.
+// checkHubChanges proves that a change of the mode or the user-info URL of hub
+// and a request for a subject claim are refused, and that a change of its name
+// claim works.
 func (e providerEnv) checkHubChanges(t *testing.T) {
 	t.Helper()
 
 	for body, want := range map[string]int{
 		`{"version":1,"mode":"oidc"}`:                                       http.StatusBadRequest,
 		`{"version":1,"userinfoURL":"` + e.hub.UserinfoEndpoint() + `/me"}`: http.StatusConflict,
-		`{"version":1,"claims":{"subject":"email"}}`:                        http.StatusConflict,
+		`{"version":1,"claims":{"subject":"email"}}`:                        http.StatusBadRequest,
 	} {
 		refused := e.adminDo(t, http.MethodPatch, "/api/server/sign-in-providers/hub", body)
 		if refused.Code != want {
@@ -983,7 +983,7 @@ func TestSignInRefusesAHousekeepingSubject(t *testing.T) {
 	body := `{"id":"housekeeping","mode":"oauth","displayName":"Housekeeping","clientID":"dustpan-hk",` +
 		`"clientSecret":"` + hubSecret + `","authorizationURL":"` + idp.AuthorizationEndpoint() +
 		`","tokenURL":"` + idp.TokenEndpoint() + `","userinfoURL":"` + idp.UserinfoEndpoint() +
-		`","claims":{"subject":"sub"},"autoCreate":true}`
+		`","autoCreate":true}`
 
 	rec := e.adminDo(t, http.MethodPost, "/api/server/sign-in-providers", body)
 	if rec.Code != http.StatusCreated {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strconv"
@@ -85,7 +86,6 @@ type OAuthChange struct {
 	AuthorizationURL *string
 	TokenURL         *string
 	UserinfoURL      *string
-	SubjectClaim     *string
 	NameClaim        *string
 	UsernameClaim    *string
 	EmailClaim       *string
@@ -100,7 +100,6 @@ func (c OAuthChange) apply(s OAuthSettings) OAuthSettings {
 		{&s.AuthorizationURL, c.AuthorizationURL},
 		{&s.TokenURL, c.TokenURL},
 		{&s.UserinfoURL, c.UserinfoURL},
-		{&s.SubjectClaim, c.SubjectClaim},
 		{&s.NameClaim, c.NameClaim},
 		{&s.UsernameClaim, c.UsernameClaim},
 		{&s.EmailClaim, c.EmailClaim},
@@ -117,13 +116,15 @@ func (c OAuthChange) apply(s OAuthSettings) OAuthSettings {
 // lists the provider IDs that the configuration of the server sets.
 // Guard is the rule of the settings that each update, disable and delete
 // applies in its transaction, for example that a sign-in path remains; nil
-// makes the store apply its strictest rule.
+// makes the store apply its strictest rule. Logger gets the alert of each
+// change of a stored provider.
 type ProviderAdminConfig struct {
 	Store   ProviderConfigStore
 	Binder  ProviderStore
 	Secrets SecretSealer
 	Now     func() time.Time
 	Guard   setting.Guard
+	Logger  *slog.Logger
 	Static  []string
 }
 
@@ -140,10 +141,11 @@ type ProviderAdmin struct {
 	now     func() time.Time
 	static  []string
 	guard   setting.Guard
+	logger  *slog.Logger
 }
 
-// NewProviderAdmin returns a ProviderAdmin. Store, Binder and Secrets are
-// required.
+// NewProviderAdmin returns a ProviderAdmin. Store, Binder, Secrets and Logger
+// are required.
 func NewProviderAdmin(cfg ProviderAdminConfig) (*ProviderAdmin, error) {
 	switch {
 	case cfg.Store == nil:
@@ -152,6 +154,9 @@ func NewProviderAdmin(cfg ProviderAdminConfig) (*ProviderAdmin, error) {
 		return nil, fmt.Errorf("%w: sign-in provider binding", ErrMissingDependency)
 	case cfg.Secrets == nil:
 		return nil, fmt.Errorf("%w: installation secrets", ErrMissingDependency)
+	case cfg.Logger == nil:
+		// A provider admin with no logger would change a provider with no alert.
+		return nil, fmt.Errorf("%w: logger of the sign-in provider alerts", ErrMissingDependency)
 	}
 
 	now := cfg.Now
@@ -161,7 +166,7 @@ func NewProviderAdmin(cfg ProviderAdminConfig) (*ProviderAdmin, error) {
 
 	return &ProviderAdmin{
 		store: cfg.Store, binder: cfg.Binder, secrets: cfg.Secrets, now: now, static: slices.Clone(cfg.Static),
-		guard: cfg.Guard,
+		guard: cfg.Guard, logger: cfg.Logger,
 	}, nil
 }
 
@@ -242,9 +247,12 @@ func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderIn
 		return ProviderConfig{}, err
 	}
 
-	if err := a.store.CreateProviderConfig(ctx, p, providerEntry(e, at, p.ID, createdChanges(p))); err != nil {
+	changes := createdChanges(p)
+	if err := a.store.CreateProviderConfig(ctx, p, providerEntry(e, at, p.ID, changes)); err != nil {
 		return ProviderConfig{}, fmt.Errorf("create sign-in provider: %w", err)
 	}
+
+	a.alert(ctx, p.ID, alertCreate, changes)
 
 	return p, nil
 }
@@ -357,6 +365,8 @@ func (a *ProviderAdmin) Delete(ctx context.Context, e audit.Entry, id string) er
 		return fmt.Errorf("delete sign-in provider: %w", err)
 	}
 
+	a.alert(ctx, id, alertDelete, nil)
+
 	return nil
 }
 
@@ -407,7 +417,30 @@ func (a *ProviderAdmin) write(ctx context.Context, e audit.Entry, in *writeInput
 		return ProviderConfig{}, fmt.Errorf("update sign-in provider: %w", storeErr)
 	}
 
+	a.alert(ctx, id, alertChange, changes)
+
 	return p, nil
+}
+
+// Kinds of a change of a provider in its alert.
+const (
+	alertCreate = "create"
+	alertChange = "change"
+	alertDelete = "delete"
+)
+
+// alert writes the WARN line of a change of the provider id that the store
+// committed with its audit entry. A provider decides who can sign in, so each
+// change of one is an alert. The line holds the names of the changed settings
+// and never a value: the audit entry holds the values that are not secret.
+func (a *ProviderAdmin) alert(ctx context.Context, id, kind string, changes []audit.Change) {
+	keys := make([]string, 0, len(changes))
+	for _, c := range changes {
+		keys = append(keys, c.Key)
+	}
+
+	a.logger.WarnContext(ctx, "sign-in provider changed", slog.String("provider", id), slog.String("change", kind),
+		slog.Any("keys", keys))
 }
 
 // sealChange seals the new client secret of c into p, when c has one.
@@ -604,7 +637,6 @@ func providerFields() []providerField {
 		},
 		{key: "tokenURL", value: func(p ProviderConfig) string { return p.OAuth.TokenURL }, optional: true},
 		{key: "userinfoURL", value: func(p ProviderConfig) string { return p.OAuth.UserinfoURL }, optional: true},
-		{key: "claims.subject", value: func(p ProviderConfig) string { return p.OAuth.SubjectClaim }, optional: true},
 		{key: "claims.name", value: func(p ProviderConfig) string { return p.OAuth.NameClaim }, optional: true},
 		{key: "claims.username", value: func(p ProviderConfig) string { return p.OAuth.UsernameClaim }, optional: true},
 		{key: "claims.email", value: func(p ProviderConfig) string { return p.OAuth.EmailClaim }, optional: true},

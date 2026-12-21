@@ -76,7 +76,7 @@ func createSignInProvider(t *testing.T, ports signInPathPorts, id string, enable
 		CreatedAt: now(), UpdatedAt: now(), ID: id, Mode: session.ModeOIDC, Issuer: "https://" + id + ".example",
 		DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed secret"), Scopes: nil,
 		OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		}, Version: 1, AutoCreate: false, Enabled: enabled,
 	}
@@ -93,7 +93,7 @@ func disableOf(id string, version int64, at time.Time) session.ProviderConfig {
 	return session.ProviderConfig{
 		CreatedAt: time.Time{}, UpdatedAt: at, ID: id, Mode: "", Issuer: "", DisplayName: "", ClientID: "",
 		SealedSecret: nil, Scopes: nil, OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		}, Version: version + 1, AutoCreate: false, Enabled: false,
 	}

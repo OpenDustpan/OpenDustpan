@@ -16,8 +16,8 @@ const (
 	// document, and the ID token identifies the person.
 	ModeOIDC ProviderMode = "oidc"
 	// ModeOAuth is a plain OAuth 2.0 provider: the server calls its
-	// user-info endpoint with the access token, and the subject claim of
-	// the answer identifies the person.
+	// user-info endpoint with the access token, and the sub claim of the
+	// answer identifies the person.
 	ModeOAuth ProviderMode = "oauth"
 	// ModeSAML is a SAML 2.0 identity provider. Validate refuses it until
 	// the SAML method and its settings exist.
@@ -60,33 +60,31 @@ const (
 	maxClaim    = 64
 )
 
-// Default claim names of a provider in ModeOAuth, as OpenID Connect names
-// them.
+// Default names of the display claims of a provider in ModeOAuth, as OpenID
+// Connect names them.
 const (
-	defaultSubjectClaim  = "sub"
 	defaultNameClaim     = "name"
 	defaultUsernameClaim = "preferred_username"
 	defaultEmailClaim    = "email"
 )
 
 // OAuthSettings are the endpoints and the claim mapping of a provider in
-// ModeOAuth. The value of SubjectClaim in the user-info answer identifies
-// the person; NameClaim, UsernameClaim and EmailClaim give the display
-// name, in that order. The server never links a person by email.
+// ModeOAuth. NameClaim, UsernameClaim and EmailClaim give the display name, in
+// that order, and never identify a person. The sub claim of the user-info
+// answer identifies the person. It is not a setting, because another claim can
+// change for a person. The server never links a person by email.
 type OAuthSettings struct {
 	AuthorizationURL string
 	TokenURL         string
 	UserinfoURL      string
-	SubjectClaim     string
 	NameClaim        string
 	UsernameClaim    string
 	EmailClaim       string
 }
 
 // WithDefaultClaims returns s with the OpenID Connect name of each claim
-// that is empty: sub, name, preferred_username and email.
+// that is empty: name, preferred_username and email.
 func (s OAuthSettings) WithDefaultClaims() OAuthSettings {
-	s.SubjectClaim = cmp.Or(s.SubjectClaim, defaultSubjectClaim)
 	s.NameClaim = cmp.Or(s.NameClaim, defaultNameClaim)
 	s.UsernameClaim = cmp.Or(s.UsernameClaim, defaultUsernameClaim)
 	s.EmailClaim = cmp.Or(s.EmailClaim, defaultEmailClaim)
@@ -97,7 +95,7 @@ func (s OAuthSettings) WithDefaultClaims() OAuthSettings {
 // isZero reports whether s has no value at all, as for a provider in
 // ModeOIDC.
 func (s OAuthSettings) isZero() bool {
-	return s.AuthorizationURL == "" && s.TokenURL == "" && s.UserinfoURL == "" && s.SubjectClaim == "" &&
+	return s.AuthorizationURL == "" && s.TokenURL == "" && s.UserinfoURL == "" &&
 		s.NameClaim == "" && s.UsernameClaim == "" && s.EmailClaim == ""
 }
 
@@ -114,7 +112,7 @@ func (s OAuthSettings) validate() error {
 	}
 
 	for name, claim := range map[string]string{
-		"subject": s.SubjectClaim, "name": s.NameClaim, "username": s.UsernameClaim, "email": s.EmailClaim,
+		"name": s.NameClaim, "username": s.UsernameClaim, "email": s.EmailClaim,
 	} {
 		if claim == "" || len(claim) > maxClaim || strings.ContainsAny(claim, " ") || hasControl(claim) {
 			return fmt.Errorf(

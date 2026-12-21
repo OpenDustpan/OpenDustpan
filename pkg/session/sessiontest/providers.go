@@ -25,7 +25,7 @@ func providerEntry(id string, when time.Time) audit.Entry {
 // noOAuth returns the empty OAuth settings of a provider in the OIDC mode.
 func noOAuth() session.OAuthSettings {
 	return session.OAuthSettings{
-		AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+		AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 		EmailClaim: "",
 	}
 }
@@ -81,7 +81,7 @@ func newOAuthProviderConfig(id string) session.ProviderConfig {
 	p.OAuth = session.OAuthSettings{
 		AuthorizationURL: "https://" + id + ".example/login/oauth/authorize",
 		TokenURL:         "https://" + id + ".example/login/oauth/access_token",
-		UserinfoURL:      "https://api." + id + ".example/user", SubjectClaim: "id", NameClaim: "name",
+		UserinfoURL:      "https://api." + id + ".example/user", NameClaim: "name",
 		UsernameClaim: "login", EmailClaim: "email",
 	}
 

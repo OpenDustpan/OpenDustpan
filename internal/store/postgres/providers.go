@@ -126,7 +126,6 @@ func (s *Store) CreateProviderConfig(ctx context.Context, p session.ProviderConf
 			AuthorizationUrl: row.OAuth.AuthorizationURL,
 			TokenUrl:         row.OAuth.TokenURL,
 			UserinfoUrl:      row.OAuth.UserinfoURL,
-			SubjectClaim:     row.OAuth.SubjectClaim,
 			NameClaim:        row.OAuth.NameClaim,
 			UsernameClaim:    row.OAuth.UsernameClaim,
 			EmailClaim:       row.OAuth.EmailClaim,
@@ -206,7 +205,6 @@ func (s *Store) UpdateProviderConfig(
 			AuthorizationUrl: row.OAuth.AuthorizationURL,
 			TokenUrl:         row.OAuth.TokenURL,
 			UserinfoUrl:      row.OAuth.UserinfoURL,
-			SubjectClaim:     row.OAuth.SubjectClaim,
 			NameClaim:        row.OAuth.NameClaim,
 			UsernameClaim:    row.OAuth.UsernameClaim,
 			EmailClaim:       row.OAuth.EmailClaim,
@@ -372,7 +370,7 @@ func providerOf(row *db.SignInProvider) (session.ProviderConfig, error) {
 		UpdatedAtMs: row.UpdatedAtMs, Version: row.Version, AutoCreate: row.AutoCreate, Enabled: row.Enabled,
 		Mode: row.Mode, OAuth: session.OAuthSettings{
 			AuthorizationURL: row.AuthorizationUrl, TokenURL: row.TokenUrl, UserinfoURL: row.UserinfoUrl,
-			SubjectClaim: row.SubjectClaim, NameClaim: row.NameClaim, UsernameClaim: row.UsernameClaim,
+			NameClaim: row.NameClaim, UsernameClaim: row.UsernameClaim,
 			EmailClaim: row.EmailClaim,
 		},
 	})

@@ -3,7 +3,10 @@ package session_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -172,7 +175,7 @@ func newAdminFixture(t *testing.T, static ...string) adminFixture {
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: store, Binder: binder, Secrets: xorSealer{}, Now: func() time.Time { return at }, Static: static,
-		Guard: nil,
+		Guard: nil, Logger: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
@@ -437,7 +440,7 @@ func TestProviderAdminCreateWithNoKeyBindsNothing(t *testing.T) {
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: store, Binder: binder, Secrets: failSealer{}, Now: time.Now, Static: nil,
-		Guard: nil,
+		Guard: nil, Logger: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
@@ -544,7 +547,7 @@ func TestProviderAdminPassesTheSignInPath(t *testing.T) {
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: store, Binder: &memoryProviders{err: nil, issuers: map[string]string{}}, Secrets: xorSealer{},
-		Now: time.Now, Static: nil, Guard: path,
+		Now: time.Now, Static: nil, Guard: path, Logger: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
@@ -583,5 +586,243 @@ func TestProviderAdminPassesTheSignInPath(t *testing.T) {
 		if got != path {
 			t.Fatalf("rule %d = %+v, want the rule of the configuration", i, got)
 		}
+	}
+}
+
+// errAuditWrite is the error of a store write whose audit entry failed.
+var errAuditWrite = errors.New("audit write failed")
+
+// auditFailingConfigs is a store in memory whose writes fail as a transaction
+// does whose audit entry cannot be written: they change nothing. While fail is
+// false it is the store in memory.
+type auditFailingConfigs struct {
+	*memProviderConfigs
+
+	fail bool
+}
+
+func (s *auditFailingConfigs) CreateProviderConfig(
+	ctx context.Context, p session.ProviderConfig, e audit.Entry,
+) error {
+	if s.fail {
+		return errAuditWrite
+	}
+
+	return s.memProviderConfigs.CreateProviderConfig(ctx, p, e)
+}
+
+func (s *auditFailingConfigs) UpdateProviderConfig(
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard,
+) error {
+	if s.fail {
+		return errAuditWrite
+	}
+
+	return s.memProviderConfigs.UpdateProviderConfig(ctx, p, e, guard)
+}
+
+func (s *auditFailingConfigs) DisableProviderConfig(
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard,
+) error {
+	if s.fail {
+		return errAuditWrite
+	}
+
+	return s.memProviderConfigs.DisableProviderConfig(ctx, p, e, guard)
+}
+
+func (s *auditFailingConfigs) DeleteProviderConfig(
+	ctx context.Context, id string, e audit.Entry, guard setting.Guard,
+) error {
+	if s.fail {
+		return errAuditWrite
+	}
+
+	return s.memProviderConfigs.DeleteProviderConfig(ctx, id, e, guard)
+}
+
+// alertLine is one line of the logger of a provider admin.
+type alertLine struct {
+	Level    string   `json:"level"`
+	Msg      string   `json:"msg"`
+	Provider string   `json:"provider"`
+	Change   string   `json:"change"`
+	Keys     []string `json:"keys"`
+}
+
+// takeAlerts returns the lines of buf and empties it. It fails when a line
+// holds a client secret of the test.
+func takeAlerts(t *testing.T, buf *bytes.Buffer) []alertLine {
+	t.Helper()
+
+	text := buf.String()
+	buf.Reset()
+
+	if strings.Contains(text, "client-secret-value") || strings.Contains(text, "new-secret") {
+		t.Fatalf("a log line holds a client secret: %s", text)
+	}
+
+	var out []alertLine
+
+	for line := range strings.Lines(text) {
+		var a alertLine
+		if err := json.Unmarshal([]byte(line), &a); err != nil {
+			t.Fatalf("decode the log line %q: %v", line, err)
+		}
+
+		out = append(out, a)
+	}
+
+	return out
+}
+
+// checkAlert fails unless lines is one WARN line about corp with the change
+// kind and a changed key.
+func checkAlert(t *testing.T, lines []alertLine, kind, key string) {
+	t.Helper()
+
+	if len(lines) != 1 {
+		t.Fatalf("%s wrote %d log lines, want 1: %+v", kind, len(lines), lines)
+	}
+
+	a := lines[0]
+	if a.Level != "WARN" || a.Msg != "sign-in provider changed" || a.Provider != "corp" || a.Change != kind {
+		t.Fatalf("%s wrote %+v, want one WARN line with the provider ID and the change kind", kind, a)
+	}
+
+	if key != "" && !slices.Contains(a.Keys, key) {
+		t.Fatalf("%s wrote the keys %v, want %q in them", kind, a.Keys, key)
+	}
+}
+
+// alertFixture is a provider admin whose store can fail its writes and whose
+// logger writes to buf.
+type alertFixture struct {
+	admin *session.ProviderAdmin
+	store *auditFailingConfigs
+	buf   *bytes.Buffer
+}
+
+func newAlertFixture(t *testing.T) alertFixture {
+	t.Helper()
+
+	buf := &bytes.Buffer{}
+	store := &auditFailingConfigs{memProviderConfigs: newMemProviderConfigs(), fail: false}
+
+	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
+		Store: store, Binder: &memoryProviders{err: nil, issuers: map[string]string{}}, Secrets: xorSealer{},
+		Now: time.Now, Static: nil, Guard: nil, Logger: slog.New(slog.NewJSONHandler(buf, nil)),
+	})
+	if err != nil {
+		t.Fatalf("provider admin: %v", err)
+	}
+
+	return alertFixture{admin: admin, store: store, buf: buf}
+}
+
+// TestProviderChangeAlert proves that each create, change, disable and delete
+// of a stored provider writes one WARN line with the provider ID, the change
+// kind and the changed keys, and no client secret. When the store write with
+// the audit entry fails, the call returns the error, writes no line, and the
+// provider stays as it was.
+func TestProviderChangeAlert(t *testing.T) {
+	t.Parallel()
+
+	f := newAlertFixture(t)
+
+	f.store.fail = true
+
+	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput()); !errors.Is(err, errAuditWrite) {
+		t.Fatalf("create with a failed audit write = %v, want the error of the write", err)
+	}
+
+	if got := takeAlerts(t, f.buf); len(got) != 0 || len(f.store.providers) != 0 {
+		t.Fatalf("a failed create wrote %+v and stored %d providers, want none", got, len(f.store.providers))
+	}
+
+	f.store.fail = false
+
+	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput()); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	checkAlert(t, takeAlerts(t, f.buf), "create", "issuer")
+	f.checkChangeAlerts(t)
+	f.checkDeleteAlerts(t)
+}
+
+// checkChangeAlerts proves the alert of a change and of a disable of corp.
+func (f alertFixture) checkChangeAlerts(t *testing.T) {
+	t.Helper()
+
+	name, secret, off := "Corp SSO", "new-secret", false
+	none := session.ProviderChange{
+		Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
+		OAuth: noOAuthChange(), AutoCreate: nil, Enabled: nil, Version: 0,
+	}
+
+	rename := none
+	rename.DisplayName, rename.ClientSecret = &name, &secret
+
+	disable := none
+	disable.Enabled = &off
+
+	for key, c := range map[string]session.ProviderChange{"displayName": rename, "enabled": disable} {
+		before := f.store.providers["corp"]
+		c.Version = before.Version
+		f.store.fail = true
+
+		if _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c); !errors.Is(err, errAuditWrite) {
+			t.Fatalf("change with a failed audit write = %v, want the error of the write", err)
+		}
+
+		if got := takeAlerts(t, f.buf); len(got) != 0 || !reflect.DeepEqual(f.store.providers["corp"], before) {
+			t.Fatalf("a failed change wrote %+v or changed the provider", got)
+		}
+
+		f.store.fail = false
+
+		if _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c); err != nil {
+			t.Fatalf("change: %v", err)
+		}
+
+		checkAlert(t, takeAlerts(t, f.buf), "change", key)
+	}
+}
+
+// checkDeleteAlerts proves the alert of a delete of corp.
+func (f alertFixture) checkDeleteAlerts(t *testing.T) {
+	t.Helper()
+
+	f.store.fail = true
+
+	if err := f.admin.Delete(t.Context(), sessionCallerEntry(), "corp"); !errors.Is(err, errAuditWrite) {
+		t.Fatalf("delete with a failed audit write = %v, want the error of the write", err)
+	}
+
+	if got := takeAlerts(t, f.buf); len(got) != 0 || len(f.store.providers) != 1 {
+		t.Fatalf("a failed delete wrote %+v and left %d providers, want none and 1", got, len(f.store.providers))
+	}
+
+	f.store.fail = false
+
+	if err := f.admin.Delete(t.Context(), sessionCallerEntry(), "corp"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	checkAlert(t, takeAlerts(t, f.buf), "delete", "")
+}
+
+// TestNewProviderAdminNeedsALogger proves that a provider admin with no logger
+// is refused: without one, a change of a provider would raise no alert.
+func TestNewProviderAdminNeedsALogger(t *testing.T) {
+	t.Parallel()
+
+	_, err := session.NewProviderAdmin(session.ProviderAdminConfig{
+		Store: newMemProviderConfigs(), Binder: &memoryProviders{err: nil, issuers: map[string]string{}},
+		Secrets: xorSealer{}, Now: time.Now, Static: nil, Guard: nil, Logger: nil,
+	})
+	if !errors.Is(err, session.ErrMissingDependency) {
+		t.Fatalf("provider admin with no logger = %v, want ErrMissingDependency", err)
 	}
 }

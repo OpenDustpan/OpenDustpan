@@ -55,6 +55,7 @@ func newProviderAdmin(cfg *settings, s providerStores) (*session.ProviderAdmin, 
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: s, Binder: s, Secrets: secrets, Now: cfg.now, Static: static, Guard: signInPathOf(cfg),
+		Logger: cfg.logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("sign-in provider service: %w", err)
@@ -156,7 +157,7 @@ func (s *storedProviders) plainClient(p *session.ProviderConfig, clientSecret st
 		AuthorizationURL: p.OAuth.AuthorizationURL, TokenURL: p.OAuth.TokenURL,
 		UserinfoURL: p.OAuth.UserinfoURL, ClientID: p.ClientID, ClientSecret: clientSecret,
 		RedirectURL: s.redirect(p.ID), Scopes: p.Scopes, Claims: oauth.Claims{
-			Subject: p.OAuth.SubjectClaim, Name: p.OAuth.NameClaim, Username: p.OAuth.UsernameClaim,
+			Name: p.OAuth.NameClaim, Username: p.OAuth.UsernameClaim,
 			Email: p.OAuth.EmailClaim,
 		},
 	})

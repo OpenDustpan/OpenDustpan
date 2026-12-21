@@ -1560,7 +1560,6 @@ type SignInProvider struct {
 	AuthorizationUrl string
 	TokenUrl         string
 	UserinfoUrl      string
-	SubjectClaim     string
 	NameClaim        string
 	UsernameClaim    string
 	EmailClaim       string

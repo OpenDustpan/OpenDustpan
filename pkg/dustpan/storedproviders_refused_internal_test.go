@@ -63,7 +63,7 @@ func requireRefusedLookup(t *testing.T, warm int) {
 		ID: "beta", Mode: session.ModeOIDC, Issuer: "https://beta.example", DisplayName: "Beta",
 		ClientID: "dustpan", ClientSecret: "secret", Scopes: nil, AutoCreate: true, Enabled: true,
 		OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "",
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 			UsernameClaim: "", EmailClaim: "",
 		},
 	})

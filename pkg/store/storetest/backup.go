@@ -1272,7 +1272,7 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 			CreatedAt: now(), UpdatedAt: now(), ID: "corp", Mode: session.ModeOIDC, Issuer: "https://idp.example",
 			DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed secret"),
 			Scopes: []string{"profile"}, OAuth: session.OAuthSettings{
-				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 				EmailClaim: "",
 			}, Version: 1, AutoCreate: true, Enabled: false,
 		}
@@ -1286,7 +1286,7 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 			OAuth: session.OAuthSettings{ //nolint:gosec // Test fixture: the URLs of a provider, no credential.
 				AuthorizationURL: "https://hub.example/login/oauth/authorize",
 				TokenURL:         "https://hub.example/login/oauth/access_token",
-				UserinfoURL:      "https://api.hub.example/user", SubjectClaim: "id", NameClaim: "name",
+				UserinfoURL:      "https://api.hub.example/user", NameClaim: "name",
 				UsernameClaim: "login", EmailClaim: "email",
 			}, Version: 1, AutoCreate: false, Enabled: true,
 		}

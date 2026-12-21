@@ -54,14 +54,13 @@ func (issuerChangedError) Unwrap() error { return ErrIssuerChanged }
 
 // Provider is one provider of the console sign-in: its ID and what
 // identifies its people. For an OpenID provider that is its Issuer. For a
-// plain OAuth 2.0 provider, Issuer is empty, and its UserinfoURL and
-// SubjectClaim identify its people instead. For an LDAP provider, Issuer is
-// empty and DirectoryURL, the URL of its directory, identifies its people.
+// plain OAuth 2.0 provider, Issuer is empty, and its UserinfoURL identifies
+// its people instead. For an LDAP provider, Issuer is empty and DirectoryURL,
+// the URL of its directory, identifies its people.
 type Provider struct {
 	ID           string
 	Issuer       string
 	UserinfoURL  string
-	SubjectClaim string
 	DirectoryURL string
 }
 
@@ -69,12 +68,16 @@ type Provider struct {
 // binding of a directory is never the issuer of another kind of provider.
 const directoryBindingPrefix = "ldap:"
 
+// subjectBindingSuffix ends the binding of a plain OAuth 2.0 provider. It
+// names the claim that identifies a person, which is always sub.
+const subjectBindingSuffix = "#sub"
+
 // binding returns the form in which a store records p: the issuer in the
 // form of NormalizeIssuer, or for a plain OAuth 2.0 provider the user-info
-// URL in the form of NormalizeEndpoint, then "#", then the subject claim, or
-// for an LDAP provider "ldap:" and the directory URL in the form of
-// NormalizeDirectoryURL. BindProviders checks the directory URL before it
-// calls binding, so the fallback to the raw text is not reachable there.
+// URL in the form of NormalizeEndpoint, then "#sub", or for an LDAP provider
+// "ldap:" and the directory URL in the form of NormalizeDirectoryURL.
+// BindProviders checks the directory URL before it calls binding, so the
+// fallback to the raw text is not reachable there.
 func (p Provider) binding() string {
 	if p.DirectoryURL != "" {
 		n, err := NormalizeDirectoryURL(p.DirectoryURL)
@@ -86,7 +89,7 @@ func (p Provider) binding() string {
 	}
 
 	if p.Issuer == "" {
-		return NormalizeEndpoint(p.UserinfoURL) + "#" + p.SubjectClaim
+		return NormalizeEndpoint(p.UserinfoURL) + subjectBindingSuffix
 	}
 
 	return NormalizeIssuer(p.Issuer)
@@ -169,16 +172,15 @@ func checkProviderText(p Provider) error {
 }
 
 // identityChangedError is the refusal of a plain OAuth 2.0 provider whose
-// user-info URL or subject claim is not the one that the store recorded
-// for its ID. Its text is one sentence that names the provider ID, both
-// bindings and the fix.
+// user-info URL is not the one that the store recorded for its ID. Its text
+// is one sentence that names the provider ID, both bindings and the fix.
 type identityChangedError struct {
 	id, recorded, configured string
 }
 
 func (e identityChangedError) Error() string {
 	return fmt.Sprintf("sign-in provider %q identifies its people with %q in the database and with %q in the "+
-		"request, so set the user-info URL and the subject claim back, or use a new provider ID only if the "+
+		"request, so set the user-info URL back, or use a new provider ID only if the "+
 		"identity provider changed", e.id, e.recorded, e.configured)
 }
 

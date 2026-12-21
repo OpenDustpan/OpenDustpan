@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -61,7 +62,7 @@ func storedProvider(id string, mode session.ProviderMode, enabled bool) session.
 	return session.ProviderConfig{
 		CreatedAt: time.Time{}, UpdatedAt: time.Time{}, ID: id, Mode: mode, Issuer: "", DisplayName: id,
 		ClientID: "", SealedSecret: nil, Scopes: nil, OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		},
 		Version:    1,
@@ -80,7 +81,7 @@ func stepCheckStored(t *testing.T, configs stepConfigs, provider string, kind se
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: configs, Binder: stepBinder{ProviderStore: nil}, Secrets: stepSecrets{SecretSealer: nil},
-		Now: f.sessions.Now, Static: nil, Guard: nil,
+		Now: f.sessions.Now, Static: nil, Guard: nil, Logger: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)

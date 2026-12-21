@@ -98,12 +98,11 @@ func (p ProviderConfig) Binding() Provider {
 			ID:           p.ID,
 			Issuer:       "",
 			UserinfoURL:  p.OAuth.UserinfoURL,
-			SubjectClaim: p.OAuth.SubjectClaim,
 			DirectoryURL: "",
 		}
 	}
 
-	return Provider{ID: p.ID, Issuer: p.Issuer, UserinfoURL: "", SubjectClaim: "", DirectoryURL: ""}
+	return Provider{ID: p.ID, Issuer: p.Issuer, UserinfoURL: "", DirectoryURL: ""}
 }
 
 // Validate returns ErrInvalidProvider for a provider that a store must
