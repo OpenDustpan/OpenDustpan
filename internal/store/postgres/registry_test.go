@@ -90,6 +90,67 @@ func TestRegistryConformance(t *testing.T) {
 	registrytest.RunStore(t, registryHarness(base))
 }
 
+func TestRegistryBlobHolds(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	registrytest.RunBlobHolds(t, func(t *testing.T) registrytest.HoldHarness {
+		t.Helper()
+
+		s := open(t, base)
+
+		return registryHoldHarness(t, s, newRegistryHarness(t, s))
+	})
+}
+
+// registryHoldHarness returns h with the parts of the hold cases on s.
+func registryHoldHarness(t *testing.T, s *postgres.Store, h registrytest.Harness) registrytest.HoldHarness {
+	t.Helper()
+
+	run := func(t *testing.T, query string) {
+		t.Helper()
+
+		if err := s.ExecForTest(t.Context(), query); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+
+	return registrytest.HoldHarness{
+		Harness:    h,
+		Operations: s.DurableOperationsPort(),
+		ID: func(t *testing.T, name namespace.Name) namespace.ID {
+			t.Helper()
+
+			ns, err := s.GetNamespace(t.Context(), name)
+			if err != nil {
+				t.Fatalf("get namespace %s: %v", name, err)
+			}
+
+			return ns.ID
+		},
+		ExpireHolds: func(t *testing.T) {
+			t.Helper()
+			run(t, `UPDATE registry_blob_holds SET expires_at_ms = 0`)
+		},
+		ExpireClaims: func(t *testing.T) {
+			t.Helper()
+			run(t, `UPDATE durable_operations SET claim_expires_at_ms = 1 WHERE claim_expires_at_ms IS NOT NULL`)
+		},
+		DamageReleases: func(t *testing.T) {
+			t.Helper()
+			run(t, `UPDATE registry_releases SET archives_json = '{' || archives_json`)
+		},
+		Maintenance: func(t *testing.T) {
+			t.Helper()
+			run(t, `UPDATE installation SET state = 'maintenance'`)
+		},
+	}
+}
+
 func registryKeyHarness(base string) registrytest.KeyFactory {
 	return func(t *testing.T) registrytest.KeyHarness {
 		t.Helper()

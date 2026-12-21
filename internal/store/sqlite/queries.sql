@@ -5544,6 +5544,47 @@ FROM saved_views AS v
 WHERE v.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)) AND v.owner = sqlc.arg(owner)
 ORDER BY v.id;
 
+-- name: AddRegistryBlobHold :exec
+-- The caller locks the namespace and checks the fence in the same transaction.
+INSERT INTO registry_blob_holds (namespace_id, sha256, holder, purpose, expires_at_ms)
+VALUES (
+    (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), sqlc.arg(sha256), sqlc.arg(holder),
+    sqlc.arg(purpose), sqlc.arg(expires_at_ms)
+);
+
+-- name: CountRegistryBlobHolds :one
+-- The live holds of one purpose on one content hash.
+SELECT COUNT(*) FROM registry_blob_holds
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND sha256 = sqlc.arg(sha256) AND purpose = sqlc.arg(purpose) AND expires_at_ms > sqlc.arg(now_ms);
+
+-- name: CountRegistryBlobHoldsOfHolder :one
+-- The live holds of one publish on one content hash.
+SELECT COUNT(*) FROM registry_blob_holds
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND sha256 = sqlc.arg(sha256) AND holder = sqlc.arg(holder) AND purpose = 'publish'
+  AND expires_at_ms > sqlc.arg(now_ms);
+
+-- name: DeleteEndedRegistryBlobHolds :exec
+DELETE FROM registry_blob_holds
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND expires_at_ms <= sqlc.arg(now_ms);
+
+-- name: DeleteRegistryBlobHoldsOfHolder :exec
+DELETE FROM registry_blob_holds
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND holder = sqlc.arg(holder);
+
+-- name: RegistryBlobNamed :one
+-- Reports whether a release row of the namespace holds the hash in the text of
+-- any column that names a file. The match is on the text and not on the decoded
+-- document, so a row that does not decode still keeps its blobs.
+SELECT EXISTS (
+    SELECT 1 FROM registry_releases AS r
+    WHERE r.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+      AND instr(r.sums_sha256 || ' ' || r.signature_sha256 || ' ' || r.archives_json || ' ' || r.stored_files_json, CAST(sqlc.arg(sha256) AS TEXT)) > 0
+) AS named;
+
 -- name: InsertRegistryRelease :execrows
 -- The caller checks the fence in the same transaction. A release of the same
 -- address and version is not written.

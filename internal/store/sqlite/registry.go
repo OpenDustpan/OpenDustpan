@@ -32,7 +32,9 @@ type registryStore struct {
 var _ registry.Store = registryStore{s: nil}
 
 // Publish implements registry.Store.
-func (r registryStore) Publish(ctx context.Context, rel registry.Release, fence namespace.Fence, e audit.Entry) error {
+func (r registryStore) Publish(
+	ctx context.Context, rel registry.Release, hold registry.BlobHold, fence namespace.Fence, e audit.Entry,
+) error {
 	if rel.State != registry.Published {
 		return fmt.Errorf("%w: initial release state", registry.ErrInvalid)
 	}
@@ -74,9 +76,13 @@ func (r registryStore) Publish(ctx context.Context, rel registry.Release, fence 
 	}
 
 	return r.s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		result, repeat, pubErr := publishRegistryRelease(ctx, q, rel, archives, storedFiles)
+		result, repeat, pubErr := publishRegistryRelease(ctx, q, rel, hold, archives, storedFiles)
 		if pubErr != nil {
 			return pubErr
+		}
+
+		if dropErr := dropRegistryBlobHolds(ctx, q, fence.Namespace, hold.Holder()); dropErr != nil {
+			return dropErr
 		}
 
 		// A repeat of a published version changes nothing and writes no audit
@@ -99,7 +105,7 @@ func (r registryStore) Publish(ctx context.Context, rel registry.Release, fence 
 // It returns the release that the store holds after the write: rel for a new
 // release, or the stored release and true for a repeat of the same content.
 func publishRegistryRelease(
-	ctx context.Context, q *db.Queries, rel registry.Release, archives, storedFiles string,
+	ctx context.Context, q *db.Queries, rel registry.Release, hold registry.BlobHold, archives, storedFiles string,
 ) (registry.Release, bool, error) {
 	var none registry.Release
 
@@ -144,6 +150,14 @@ func publishRegistryRelease(
 		return none, false, registry.ErrVersionExists
 	case !errors.Is(err, sql.ErrNoRows):
 		return none, false, fmt.Errorf("select registry release: %w", err)
+	}
+
+	// Defense in depth: the service takes the hold before it copies a file, and
+	// the sweep deletes only an old blob. This check stays so that a release
+	// never names a blob that a delete could have removed, also for a publish
+	// that stalled or a caller that took no hold. It does not rely on either.
+	if holdErr := checkPublishHold(ctx, q, rel, hold); holdErr != nil {
+		return none, false, holdErr
 	}
 
 	n, err := q.InsertRegistryRelease(ctx, db.InsertRegistryReleaseParams{

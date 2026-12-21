@@ -25,6 +25,8 @@ const (
 	RegistryNotFound = "registry.not-found"
 	// RegistryNotStaged means that the release has no staged upload.
 	RegistryNotStaged = "registry.not-staged"
+	// RegistryPublishBusy means that the registry cannot store the files of the release now. The staged files stay.
+	RegistryPublishBusy = "registry.publish-busy"
 	// RegistrySignatureInvalid means that the signature of the release, or of a signed file URL, is not valid.
 	RegistrySignatureInvalid = "registry.signature-invalid"
 	// RegistrySignatureUntrustedKey means that a key that the namespace does not trust signed the release.
@@ -59,6 +61,11 @@ func registrySpecs() []Spec {
 		{Code: RegistryNoKeys, Meaning: "the namespace has no signing key to check the release", Args: nil},
 		{Code: RegistryNotFound, Meaning: "the registry object does not exist", Args: nil},
 		{Code: RegistryNotStaged, Meaning: "the release has no staged upload", Args: nil},
+		{
+			Code:    RegistryPublishBusy,
+			Meaning: "the registry cannot store the files of the release now",
+			Args:    []Arg{{Name: "retryAfterSeconds", Kind: KindQuantity}},
+		},
 		{
 			Code:    RegistrySignatureInvalid,
 			Meaning: "the signature of the release, or of a signed file URL, is not valid",

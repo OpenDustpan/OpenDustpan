@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	apiregistry "opendustpan.org/opendustpan/internal/api/registry"
@@ -72,6 +73,14 @@ func TestErrorsHaveCodes(t *testing.T) {
 			http.StatusUnprocessableEntity, errcode.RegistryModuleArchiveRefused,
 		},
 		{"no keys", service.ErrNoKeys, http.StatusUnprocessableEntity, errcode.RegistryNoKeys},
+		{
+			"content that a sweep deletes", registry.ErrBlobDeleting,
+			http.StatusServiceUnavailable, errcode.RegistryPublishBusy,
+		},
+		{
+			"hold of a publish that ended", registry.ErrHoldEnded,
+			http.StatusServiceUnavailable, errcode.RegistryPublishBusy,
+		},
 		{"too many keys", registry.ErrKeyLimit, http.StatusUnprocessableEntity, errcode.RegistryKeyLimit},
 		{"bad key", registry.ErrBadKey, http.StatusBadRequest, errcode.RegistryKeyInvalid},
 		{"invalid release", registry.ErrInvalid, http.StatusBadRequest, errcode.RegistryInvalid},
@@ -93,6 +102,26 @@ func TestErrorsHaveCodes(t *testing.T) {
 			errcodetest.CheckAnswer(t, errcodetest.ShapeCamelCase, tc.status, rec.Body.Bytes(),
 				errcodetest.Want{Code: tc.code, Args: nil, RequestBody: nil})
 		})
+	}
+}
+
+// TestPublishBusyAnswer proves that the 503 of a publish that can run again
+// names the wait, and shows the text of the sentinel and no cause.
+func TestPublishBusyAnswer(t *testing.T) {
+	t.Parallel()
+
+	for _, want := range []error{registry.ErrBlobDeleting, registry.ErrHoldEnded} {
+		rec := httptest.NewRecorder()
+		apiregistry.WriteError(t.Context(), rec, fmt.Errorf("publish release: %w: %w", want, errDiskFull))
+
+		if got := rec.Header().Get("Retry-After"); got != "5" {
+			t.Errorf("%v: Retry-After = %q, want 5", want, got)
+		}
+
+		body := rec.Body.String()
+		if !strings.Contains(body, want.Error()) || strings.Contains(body, errDiskFull.Error()) {
+			t.Errorf("answer = %s, want only the text %q", body, want)
+		}
 	}
 }
 

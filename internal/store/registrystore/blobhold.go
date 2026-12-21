@@ -1,0 +1,92 @@
+package registrystore
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/registry"
+)
+
+// The purposes of a row of the table of the blob holds.
+const (
+	HoldPublish = "publish"
+	HoldDelete  = "delete"
+)
+
+// NamedHashesQuery reads the text of each release row of one namespace that can
+// name a content hash. Each adapter adds its placeholder of the namespace ID.
+const NamedHashesQuery = "SELECT sums_sha256, signature_sha256, archives_json, stored_files_json " +
+	"FROM registry_releases WHERE namespace_id = "
+
+var hashRE = regexp.MustCompile(`[0-9a-f]{64}`)
+
+// CheckHold returns registry.ErrInvalid for the zero value of a hold.
+func CheckHold(hold registry.BlobHold) error {
+	if hold.Holder() == "" {
+		return fmt.Errorf("%w: the hold names no publish", registry.ErrInvalid)
+	}
+
+	return nil
+}
+
+// CheckDelete checks the delete d and its audit entry e before a transaction
+// starts.
+func CheckDelete(d registry.BlobDelete, fence namespace.Fence, e audit.Entry) error {
+	if err := d.Validate(); err != nil {
+		return fmt.Errorf("take a registry blob delete: %w", err)
+	}
+
+	if err := e.Validate(); err != nil {
+		return fmt.Errorf("audit entry: %w", err)
+	}
+
+	if e.Namespace != fence.Namespace {
+		return fmt.Errorf("%w: entry names %q, fence names %q", audit.ErrInvalidEntry, e.Namespace, fence.Namespace)
+	}
+
+	return nil
+}
+
+// Unnamed is the set of the hashes that no row named so far.
+type Unnamed struct {
+	left   map[string]struct{}
+	hashes []string
+}
+
+// NewUnnamed returns the set of hashes. It returns registry.ErrInvalid for a
+// hash that is not a SHA-256.
+func NewUnnamed(hashes []string) (*Unnamed, error) {
+	u := &Unnamed{left: make(map[string]struct{}, len(hashes)), hashes: slices.Clone(hashes)}
+
+	for _, h := range hashes {
+		if len(h) != registry.SHA256Length || !hashRE.MatchString(h) {
+			return nil, fmt.Errorf("%w: sha256", registry.ErrInvalid)
+		}
+
+		u.left[h] = struct{}{}
+	}
+
+	return u, nil
+}
+
+// Row removes each hash that the text of a row holds. It reads the text and not
+// the document, so a row that does not decode still names its files.
+func (u *Unnamed) Row(texts ...string) {
+	for _, text := range texts {
+		for _, h := range hashRE.FindAllString(text, -1) {
+			delete(u.left, h)
+		}
+	}
+}
+
+// Hashes returns the hashes that are left, in the order of the call.
+func (u *Unnamed) Hashes() []string {
+	return slices.DeleteFunc(slices.Clone(u.hashes), func(h string) bool {
+		_, ok := u.left[h]
+
+		return !ok
+	})
+}

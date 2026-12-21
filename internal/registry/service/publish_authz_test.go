@@ -40,7 +40,7 @@ func newEnvAuthzAlt(t *testing.T, authz service.Authorizer, change func(*service
 
 	t.Cleanup(func() { closeQuietly(dir) })
 
-	blobs := &flipBlobs{Store: dir, mu: sync.Mutex{}, reads: map[blob.Key]int{}, flip: false}
+	blobs := &flipBlobs{Store: dir, mu: sync.Mutex{}, reads: map[blob.Key]int{}, flip: false, beforePut: nil}
 	store := newMemStore()
 	now := fixtureNow()
 	ids := map[namespace.Name]namespace.ID{}

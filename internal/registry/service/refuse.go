@@ -49,6 +49,10 @@ func refusalReason(err error) (string, bool) {
 		return "integrity", true
 	case errors.Is(err, ErrNoKeys):
 		return "no-signing-key", true
+	case errors.Is(err, registry.ErrBlobDeleting):
+		return "blob-deleting", true
+	case errors.Is(err, registry.ErrHoldEnded):
+		return "hold-ended", true
 	}
 
 	return "", false

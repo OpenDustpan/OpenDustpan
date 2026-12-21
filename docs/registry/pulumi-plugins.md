@@ -190,6 +190,7 @@ plugin publish:
 | 422 | `registry.signature-untrusted-key` | No key of the namespace made the signature. Register the public key (step 1). |
 | 422 | `registry.archive-set-refused` | The checksums file, a hash or a file name fails a check. Read the name in `message`. |
 | 413 | `registry.too-large` | A file is above its limit. See [Limits](#limits). |
+| 503 | `registry.publish-busy` | The server cannot store the files now. The staged files stay. Send the same publish again after the time in `Retry-After`. |
 
 The full list is in the [registry API reference](../reference/registry-api.md#errors).
 

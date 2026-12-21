@@ -372,6 +372,34 @@ func (q *Queries) AddQuotaSettled(ctx context.Context, arg AddQuotaSettledParams
 	return err
 }
 
+const addRegistryBlobHold = `-- name: AddRegistryBlobHold :exec
+INSERT INTO registry_blob_holds (namespace_id, sha256, holder, purpose, expires_at_ms)
+VALUES (
+    (SELECT n.id FROM namespaces AS n WHERE n.name = $1), $2, $3,
+    $4, $5
+)
+`
+
+type AddRegistryBlobHoldParams struct {
+	Namespace   string
+	Sha256      string
+	Holder      string
+	Purpose     string
+	ExpiresAtMs int64
+}
+
+// The caller locks the namespace and checks the fence in the same transaction.
+func (q *Queries) AddRegistryBlobHold(ctx context.Context, arg AddRegistryBlobHoldParams) error {
+	_, err := q.db.Exec(ctx, addRegistryBlobHold,
+		arg.Namespace,
+		arg.Sha256,
+		arg.Holder,
+		arg.Purpose,
+		arg.ExpiresAtMs,
+	)
+	return err
+}
+
 const addSignInFailure = `-- name: AddSignInFailure :one
 
 WITH now_ms AS (
@@ -2574,6 +2602,59 @@ func (q *Queries) CountQuotaReserved(ctx context.Context, arg CountQuotaReserved
 	return count, err
 }
 
+const countRegistryBlobHolds = `-- name: CountRegistryBlobHolds :one
+SELECT COUNT(*) FROM registry_blob_holds
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
+  AND sha256 = $2 AND purpose = $3 AND expires_at_ms > $4
+`
+
+type CountRegistryBlobHoldsParams struct {
+	Namespace string
+	Sha256    string
+	Purpose   string
+	NowMs     int64
+}
+
+// The live holds of one purpose on one content hash.
+func (q *Queries) CountRegistryBlobHolds(ctx context.Context, arg CountRegistryBlobHoldsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countRegistryBlobHolds,
+		arg.Namespace,
+		arg.Sha256,
+		arg.Purpose,
+		arg.NowMs,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countRegistryBlobHoldsOfHolder = `-- name: CountRegistryBlobHoldsOfHolder :one
+SELECT COUNT(*) FROM registry_blob_holds
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
+  AND sha256 = $2 AND holder = $3 AND purpose = 'publish'
+  AND expires_at_ms > $4
+`
+
+type CountRegistryBlobHoldsOfHolderParams struct {
+	Namespace string
+	Sha256    string
+	Holder    string
+	NowMs     int64
+}
+
+// The live holds of one publish on one content hash.
+func (q *Queries) CountRegistryBlobHoldsOfHolder(ctx context.Context, arg CountRegistryBlobHoldsOfHolderParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countRegistryBlobHoldsOfHolder,
+		arg.Namespace,
+		arg.Sha256,
+		arg.Holder,
+		arg.NowMs,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countRegistryKeys = `-- name: CountRegistryKeys :one
 SELECT COUNT(*) FROM registry_keys
 WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
@@ -4617,6 +4698,22 @@ func (q *Queries) DeleteEndedProfileOpenSessions(ctx context.Context, arg Delete
 	return result.RowsAffected(), nil
 }
 
+const deleteEndedRegistryBlobHolds = `-- name: DeleteEndedRegistryBlobHolds :exec
+DELETE FROM registry_blob_holds
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
+  AND expires_at_ms <= $2
+`
+
+type DeleteEndedRegistryBlobHoldsParams struct {
+	Namespace string
+	NowMs     int64
+}
+
+func (q *Queries) DeleteEndedRegistryBlobHolds(ctx context.Context, arg DeleteEndedRegistryBlobHoldsParams) error {
+	_, err := q.db.Exec(ctx, deleteEndedRegistryBlobHolds, arg.Namespace, arg.NowMs)
+	return err
+}
+
 const deleteEndedTicket = `-- name: DeleteEndedTicket :execrows
 DELETE FROM used_tickets WHERE provider_id = $1 AND ticket_digest = $2 AND until_ms <= $3
 `
@@ -5810,6 +5907,22 @@ func (q *Queries) DeleteProxyRuleSet(ctx context.Context, arg DeleteProxyRuleSet
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteRegistryBlobHoldsOfHolder = `-- name: DeleteRegistryBlobHoldsOfHolder :exec
+DELETE FROM registry_blob_holds
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
+  AND holder = $2
+`
+
+type DeleteRegistryBlobHoldsOfHolderParams struct {
+	Namespace string
+	Holder    string
+}
+
+func (q *Queries) DeleteRegistryBlobHoldsOfHolder(ctx context.Context, arg DeleteRegistryBlobHoldsOfHolderParams) error {
+	_, err := q.db.Exec(ctx, deleteRegistryBlobHoldsOfHolder, arg.Namespace, arg.Holder)
+	return err
 }
 
 const deleteRegistryKey = `-- name: DeleteRegistryKey :execrows
@@ -28636,6 +28749,29 @@ func (q *Queries) RedeliverNotificationDelivery(ctx context.Context, arg Redeliv
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const registryBlobNamed = `-- name: RegistryBlobNamed :one
+SELECT EXISTS (
+    SELECT 1 FROM registry_releases AS r
+    WHERE r.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
+      AND strpos(r.sums_sha256 || ' ' || r.signature_sha256 || ' ' || r.archives_json || ' ' || r.stored_files_json, CAST($2 AS TEXT)) > 0
+) AS named
+`
+
+type RegistryBlobNamedParams struct {
+	Namespace string
+	Sha256    string
+}
+
+// Reports whether a release row of the namespace holds the hash in the text of
+// any column that names a file. The match is on the text and not on the decoded
+// document, so a row that does not decode still keeps its blobs.
+func (q *Queries) RegistryBlobNamed(ctx context.Context, arg RegistryBlobNamedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, registryBlobNamed, arg.Namespace, arg.Sha256)
+	var named bool
+	err := row.Scan(&named)
+	return named, err
 }
 
 const rehashLocalUserPassword = `-- name: RehashLocalUserPassword :execrows

@@ -77,9 +77,16 @@ func (s *Service) PublishModule(ctx context.Context, c *Caller, req ModulePublis
 		return registry.Release{}, fmt.Errorf("%w: the upload token is not valid", ErrBadRequest)
 	}
 
-	// The staged file goes away whatever happens. A caller who retries uploads
-	// it again, or replays the answer through the Idempotency-Key.
-	defer s.dropStaged(ctx, view, key)
+	// The staged file goes away after each result except one that asks for the
+	// same request again. Another caller who retries uploads it again, or
+	// replays the answer through the Idempotency-Key.
+	keep := false
+
+	defer func() {
+		if !keep {
+			s.dropStaged(ctx, view, key)
+		}
+	}()
 
 	f := measured{
 		Role: RoleArchive, Name: addr.Name, Token: req.Upload,
@@ -115,12 +122,10 @@ func (s *Service) PublishModule(ctx context.Context, c *Caller, req ModulePublis
 
 	f.bytes = nil
 
-	if moveErr := s.move(ctx, view, rec.ID, []measured{f}); moveErr != nil {
-		return registry.Release{}, s.refusal(ctx, c, rec, req.Version, moveErr)
-	}
-
-	rel, err = s.record(ctx, c, p, rel)
+	rel, err = s.commit(ctx, c, p, []measured{f}, rel)
 	if err != nil {
+		keep = sendAgain(err)
+
 		return registry.Release{}, s.refusal(ctx, c, rec, req.Version, err)
 	}
 

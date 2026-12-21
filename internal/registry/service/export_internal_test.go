@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"io"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -14,6 +15,10 @@ import (
 func ReasonOfRefusal(err error) (string, bool) {
 	return refusalReason(err)
 }
+
+// SetPublishWait sets the bound of the wait of a publish for a delete of the
+// same content.
+func (s *Service) SetPublishWait(d time.Duration) { s.publishWait = d }
 
 // MisroutedPluginRef returns a reference whose download is the archive of rel in
 // rec for down, and whose request is req. The two name different namespaces, as

@@ -138,6 +138,13 @@ For each archive it
 stores the h1 hash of the unpacked files, the hash that `tofu providers lock`
 writes. The h1 hash counts as content: a publish of a version that exists
 with another h1 hash answers 409 `registry.version-exists`.
+A publish has 30 minutes from the start of its copy to the commit of its
+release. The server holds the content of the release during this time, so
+that no cleanup takes a file that the release names. A publish that takes
+longer stores no release: it answers 503 `registry.publish-busy`, writes a
+denied audit entry with the reason `hold-ended`, and keeps the staged files.
+Send the same request again.
+
 A publish that repeats the `Idempotency-Key` answers the stored answer of the
 first publish, so the release in it is the release at the time of the first
 publish. A `GET` of the version gives the current state.
@@ -238,6 +245,7 @@ example `server.internal` for a 500.
 | 422 | `registry.module-archive-refused` | The module archive has an unsafe path or link, passes a limit, or is not a zip file or a tar.gz file |
 | 422 | `registry.key-limit` | The namespace holds 16 keys |
 | 422 | `registry.yank-unsupported` | A provider or a module version has no yank. Deprecate or revoke it |
+| 503 | `registry.publish-busy` | The server cannot store the files of the release now. The staged files stay. Send the same publish again after the time in `Retry-After` |
 
 ## Provider registry protocol
 

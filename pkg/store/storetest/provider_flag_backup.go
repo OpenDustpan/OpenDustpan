@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
+	"opendustpan.org/opendustpan/pkg/registry/registrytest"
 )
 
 // The blobs are intact so the backup can verify them. The file flags record
@@ -91,7 +92,7 @@ func seedFlaggedProvider(t *testing.T, rig *StoredBlobBackupRig, ns namespace.Na
 	healthy := rel
 	healthy.Version = "2.0.0"
 	for _, release := range []*registry.Release{&rel, &healthy} {
-		if err := rig.Registry.Publish(ctx, *release, ns.Fence(), gateEntry(ns.Name, "registry:publish")); err != nil {
+		if err := registrytest.PublishHeld(ctx, rig.Registry, *release, ns.Fence(), gateEntry(ns.Name, "registry:publish")); err != nil {
 			t.Fatal(err)
 		}
 	}
