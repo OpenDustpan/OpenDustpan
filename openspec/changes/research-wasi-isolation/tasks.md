@@ -5,3 +5,4 @@
 - [x] 1.3 Add "Getting providers and plugins": build 10 providers for `wasip1`, try the Go toolchain in wazero, read the registry and the Go module proxy for the source of a provider, and check that a provider build is reproducible. Check: `provbuild/results.txt` has 10 lines.
 - [x] 1.4 Add "Pulumi languages": a verdict for Go, Python, Node.js, .NET, Java and YAML from the `wasip1` build of the Go SDK, the package registries and the runtime documentation. Check: the table has 6 rows.
 - [x] 1.5 Add "Route B" with `container2wasm`, compare it with route A, and give a verdict for each route and a recommendation. Check: `make docs-lint` passes.
+- [x] 1.6 Run route B: convert the image with `c2w`, run `init`, `plan` and `apply` in wazero, profile with `perf` and the perf map of wazero, and measure the exit checks. Check: the note has the step times, the profile table and a verdict for route B.

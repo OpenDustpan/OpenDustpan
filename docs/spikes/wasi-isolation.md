@@ -18,14 +18,22 @@ Verdict, for each route:
   18 to 49 times slower than native in wall time, and uses about 13 times
   more memory. Of the Pulumi languages, only YAML (size L) and Go (size L)
   have a route. Python, Node.js, .NET and Java fail now.
-- **Route B, an emulator in the sandbox: not determined.** `container2wasm`
-  can put an unchanged Linux image with the release binaries into a WASI
-  module, with an interpreter of x86_64 or riscv64. The classifier of the
-  agent session refused the conversion, so there is no measurement.
-- **Recommendation:** measure route B first (size S). It keeps the release
-  binaries, the registry, the signatures and the lock file, and needs no
-  new user configuration. Start product work on route A only for a fixed
-  catalog, and only if route B is too slow for the owner.
+- **Route B, an emulator in the sandbox: succeeds, but is too slow
+  now.** `container2wasm` put an Alpine image with the official tofu
+  1.13.12 binary and the official `random` 3.9.1 archive into one WASI
+  module. In wazero, `init`, `plan` and `apply` of the same 101 resources
+  passed, with no change to any binary. It is 530 to 1,090 times slower
+  than native, and 28 to 48 times slower than route A: 16 minutes for
+  `init`, `plan` and `apply`, against 31 s for route A and 1.1 s native.
+  A profile puts 52% of the time in the interpreter of Bochs and 22% in the
+  exit checks of wazero.
+- **Recommendation:** spend the next work on the speed of route B, with a
+  time box (size M): first remove the exit checks (S, 18% measured), then
+  a prototype of a translation of guest code to Wasm. Route B has one
+  problem, speed. Route A has problems in its structure: the fork, a
+  provider catalog that no registry gives, the loss of signatures and the
+  lock file, and four Pulumi languages with no route. Use route A, for a
+  fixed catalog of OpenTofu providers, only if the prototype fails.
 
 ## Why
 
@@ -55,8 +63,8 @@ slow. This spike measures how slow, and says what the route needs.
     documentation only.
   - The download of the Pulumi CLI v3.282.0 release from
     `get.pulumi.com`. So no Pulumi program ran end to end.
-  - The run of `c2w` on the prepared image (see "Route B"). So route B has
-    no measurement and no profile.
+  - The run of `c2w` on the prepared image. Later the owner approved it,
+    and route B ran (see "Route B").
 - A host program (`wasihost`, 270 lines of Go, wazero only, `CGO_ENABLED=0`,
   a static binary of 7.6 MiB) runs one WASI preview 1 module with one
   preopened directory as `/`, a memory cap, a deadline, a compilation
@@ -575,48 +583,114 @@ emulator that is itself a WASI module.
 
 ### What ran
 
-- `c2w` built from source. The image `wasispike/tofu-random:1` (Alpine
-  3.20, the official tofu 1.13.12 binary, a local mirror with the official
-  `random` 3.9.1 archive, and a `main.tf`) works natively in Docker: init
-  0.18 s, plan 0.28 s, apply 0.30 s.
-- The classifier of the agent session refused the conversion of that
-  image to a WASI module with `c2w` (see "Method"). So route B has no
-  run in wazero, no measurement and no profile.
+- `c2w` built from source at `3f0f9be4`. The image `wasispike/tofu-random:1`
+  is Alpine 3.20, the official tofu 1.13.12 binary, a packed mirror with
+  the official `random` 3.9.1 archive, and the `random` configuration of
+  "Method" (101 resources).
+- The conversion needed three changes to the `c2w` build:
+  - Debian 11 packages of `deb.debian.org` gave `404 Not Found` in the two
+    stages that start from `rust:1.74.1-bullseye`. The fix: use
+    `archive.debian.org` in those stages.
+  - The build containers did not trust the CA of the HTTPS proxy of the
+    agent session. The fix: put the CA bundle into each stage through a
+    named build context (`--extra-flag --build-context=ccrca=...`). This is
+    a need of this machine only.
+  - The default assets tag `v0.8.4` does not exist upstream. The fix:
+    `--assets` with the local checkout.
+- The conversion took 724 s, partly with a warm build cache, and gave a
+  module of 229.6 MB. The guest has 128 MiB of RAM (`VM_MEMORY_SIZE_MB`, the
+  default), and Bochs emulates a Haswell CPU.
+- The runner is `c2wrun`: wazero v1.12.0, the same configuration as
+  `wasihost`, with a count of the WASI calls, a CPU profile, and the perf
+  map of wazero (build tag `perfmap`).
+- The guest stops at once with exit code 1 and no output when its
+  standard input is at the end of the file. It runs when the standard
+  input stays open.
+- The guest clock is not wall time: Bochs runs with `ips=40000000` and
+  `clock: sync=slowdown`, so the `time` command in the guest showed 366 s
+  where the host measured 1,105 s. All times below come from the host. The
+  guest wrote a marker line after each step, and the host stamped each
+  line.
 
-### Costs, from the design
+### Performance
 
-No number from this spike supports this list. It names where the time
-must go, from the source of `c2w`:
+The same steps as the benchmark of route A, one run, with `perf record` at
+499 Hz on the host. Perf has a cost: the shell loop took 133.2 s in this
+run and 110.9 s in a later run with no perf. So the route B times below
+may be up to about 17% high.
+`CHECKPOINT_DISABLE=1` in both. Native is the same image in Docker,
+median of 3 runs.
 
-1. Each guest instruction runs through the interpreter of Bochs, which
-   itself runs as Wasm code. In route A, the Go compiler makes Wasm and
-   wazero compiles it to native code. So route B is probably slower than
-   route A, by a factor that only a run can give.
-2. The boot of the Linux kernel, on each start without a Wizer snapshot.
-3. The device emulation: disk and network through emulated devices, then
-   the network through a user-space TCP/IP stack in `c2w-net`.
-4. Memory: all guest memory is in the linear memory of the module.
+| Step | Native | Route B | Route B / native | Route A (wasi) | Route B / route A |
+| --- | --- | --- | --- | --- | --- |
+| compile of the module, cold / from cache | none | 2.7 s / 0.6 s | | 66 s / 2 s | |
+| boot to the first command | none | 8.0 s | | none | |
+| `tofu version` | 0.05 s | 44.8 s | 900 | not measured | |
+| `init` | 0.25 s | 131.6 s | 530 | 2.74 s | 48 |
+| `plan` | 0.39 s | 364.9 s | 940 | 11.52 s | 32 |
+| `apply` | 0.44 s | 480.9 s | 1,090 | 16.94 s | 28 |
+| shell loop, 100,000 steps | 0.35 s | 133.2 s | 380 | | |
+
+- `init`, `plan` and `apply` together take 977 s (16.3 minutes), against
+  31.2 s in route A and 1.1 s native.
+- Peak RSS of the host process: 815 to 888 MiB, against 1,258 MiB in route
+  A. Most of it is the module: the guest RAM is 128 MiB.
+- The compilation cache is 68 MiB, against 1.1 GiB in route A. The emulator
+  is small code. The image is data in the module.
+
+### Profile
+
+Where the host CPU time goes, from `perf` with the perf map of wazero, on a
+second build of the same module with the function names kept (`wasm-opt
+-g`), for `init` and `plan`:
+
+| Area | Share | Main functions |
+| --- | --- | --- |
+| Bochs instruction handlers | 41.2% | `MOV_GqEqM` 4.8%, `MOV_EqGqM` 3.0%, `MOV_GqEqR` 1.9%, many with under 1.2% each |
+| Exit checks of wazero (`WithCloseOnContextDone`) | 22.2% | `afterGoFunctionCallEntrypoint` 9.0%, `check_module_exit_code_trampoline` 5.7%, `callWithStack` 5.1%, `FailIfClosed` 1.6% |
+| Guest memory access, TLB, instruction cache | 14.8% | `read_linear_qword` 2.5%, `TLB_flushNonGlobal` 2.1%, `write_linear_qword` 1.7%, `readPhysicalPage` 1.1% |
+| Dispatch loop | 8.3% | `cpu_loop` |
+| Software AES | 2.7% | `AES_MixColumns`: Go uses AES instructions for the hash of its maps, and Bochs emulates them |
+| Decode | 2.5% | `fetchDecode64`, `fetchImmediate` |
+| Devices and timers | 0.3% | |
+| WASI calls | under 0.1% | 264,096 `clock_time_get` and 37,420 `poll_oneoff` took 0.9 s in a run of 1,167 s |
+
+About 1,300 functions share the rest. Each Bochs function call runs a
+wazero exit check, and Bochs calls one handler for each guest instruction,
+so the checks cost much more here than in route A. A check of that: the
+shell loop took 110.9 s with the checks and 94.1 s without them
+(`-noclose`), 18% more. The asyncify code of `wasm-opt` is inside the
+functions, so this profile cannot separate its cost.
 
 ### Fixes, with work to build on
 
-| Fix | Size | Base |
-| --- | --- | --- |
-| Measure first: convert the prepared image, run init, plan and apply in wazero, profile with the wazero `experimental` listener | S | The image and `c2w` of this spike |
-| A Wizer snapshot for each image, kept in a cache | S | `OPTIMIZATION_MODE=wizer` in `c2w` |
-| Network through host functions to the job proxy, in place of the listening socket and `c2w-net` | M | The host functions of route A |
-| A JIT: the guest gives blocks of x86 code to a host function. The host translates them to Wasm, compiles them and links them to the guest memory. | L | The TCG Wasm backend of `qemu-wasm` |
-| User-mode emulation: translate only the user code and serve Linux syscalls in the module, with no kernel and no devices | L | QEMU user mode |
+| Cost | Share | Fix | Size | Base |
+| --- | --- | --- | --- | --- |
+| Exit checks | 22% of samples, 18% measured | Run without `WithCloseOnContextDone`, and end the host process at the deadline. One host process for each claim is necessary anyway. | S | Measured here with `-noclose` |
+| Interpretation: handlers, dispatch, decode | 52% | Translate blocks of guest code to Wasm. The guest gives a block to a host function, the host compiles it with wazero and links it to the memory of the guest. This removes dispatch and decode, and makes registers into Wasm locals. | L | The TCG Wasm backend of `qemu-wasm`, and QEMU TCG itself |
+| Dispatch between blocks | part of 8% | Turn on trace linking in Bochs. `c2w` turns it off with the note "causes out of bounds memory access". | M | `--enable-trace-linking` in Bochs |
+| Memory access and TLB | 15% | User-mode emulation: no guest kernel, no page walks, no TLB. Linux syscalls go to code in the module. | L | QEMU user mode |
+| AES | 3% | Emulate a CPU model with no AES instructions, so that Go uses its software hash. Not measured. | S | The `cpu: model=` line of `bochsrc` |
+| Boot | 8 s for each run | Run all steps of a job in one boot, as this spike did. A Wizer snapshot is already in use. | S | `OPTIMIZATION_MODE=wizer` |
+| Guest RAM | 128 MiB | A larger `VM_MEMORY_SIZE_MB` for large providers. `aws` needs more than 128 MiB. | S | A `c2w` build argument |
+
+Only the translation to Wasm can close most of the gap to route A. The
+other fixes together are worth about 25 to 40%. That is an estimate from
+the shares above, not a measurement.
 
 ### Route A compared with route B
 
 | | Route A: build for `wasip1` | Route B: emulator in the sandbox |
 | --- | --- | --- |
-| Speed | Measured: 18 to 49 times native, 1.3 GiB | Not measured. Probably slower than A (interpreter). |
-| Tools and providers | A fork of OpenTofu, a rebuild of each provider, a fixed catalog. Pulumi YAML only, size L. | The unchanged release binaries, each provider and each language runtime of a Linux image, in principle |
-| User configuration | See "User configuration for each route": a catalog, or a source mapping and Go module settings for each provider | As today |
-| Process start | None: `local-exec` and `external` fail | Inside the emulated Linux |
-| Isolation | The Wasm runtime and 4 host functions | The same Wasm runtime and host interface. The emulator and the guest kernel run inside the sandbox, so a bug in them stays inside it. |
-| Engineering | M to L, and ongoing for each tool release and each provider | S to measure. Then M to integrate, and L if the speed needs a JIT. |
+| Speed, `init`, `plan` and `apply` of 101 resources | Measured: 31 s, 18 to 49 times native | Measured: 977 s, 530 to 1,090 times native. With a translation to Wasm, not known. |
+| Memory | 1.3 GiB for each claim | 0.9 GiB for each claim, and a guest RAM of 128 MiB that large providers must raise |
+| Tools and providers | A fork of OpenTofu, a rebuild of each provider, a fixed catalog. Pulumi YAML and Go only, size L each. | The unchanged release binaries, the official provider archive. Each language runtime of a Linux image, in principle. Not tested. |
+| User configuration | A catalog, or a source mapping and Go module settings for each provider | As today |
+| Signatures and lock file | Lost | Kept: `init` installs the official archive, as today. In this spike it came from a local mirror, which has no signature check. |
+| Process start | None: `local-exec` and `external` fail | Inside the emulated Linux. Not tested. |
+| Network | Host functions to the job proxy, a hook in each HTTP client | Not tested. `c2w` uses a listening socket and `c2w-net`. A product needs host functions to the job proxy instead (M). |
+| Isolation | The Wasm runtime and 4 host functions | The same Wasm runtime and the WASI calls. The emulator and the guest kernel run inside the sandbox, so a bug in them stays inside it. |
+| Engineering | M to L, and ongoing for each tool release and each provider | S for the quick fixes, L for the translation to Wasm. No work for each tool release or provider. |
 
 ## Work for each route
 
@@ -634,9 +708,9 @@ Sizes: S is days, M is weeks, L is months, for one person.
 | Pulumi CLI with Go programs | L | The YAML work, plus an SDK port and a build of the program on the host. |
 | Pulumi CLI with Python, Node.js, .NET or Java | Not known | No WASI build of the runtime or of the gRPC library of the SDK. |
 | Provider source mapping, build job, cache that only the builder writes | M | See "Getting providers and plugins". |
-| Route B: measure `container2wasm` with the prepared image | S | Blocked in this spike by a refusal. |
-| Route B: network through host functions, a snapshot cache, the runner kind | M | After the measurement. |
-| Route B: a JIT of guest code to Wasm through the host | L | Only if the measurement needs it. Base: `qemu-wasm`. |
+| Route B: exit checks off, one boot for each job, CPU model, guest RAM | S | 18% measured for the exit checks. |
+| Route B: network through host functions, an image cache, the runner kind | M | Security code, as for route A. |
+| Route B: translation of guest code to Wasm through the host | L | The only fix that can close most of the gap to route A. Base: `qemu-wasm`, QEMU TCG. Prototype first with a time box (M). |
 
 ## Reproduce
 
@@ -696,13 +770,18 @@ All files are in `/var/tmp/wasi-spike`. The commands assume Go 1.27 with
     and `curl -s https://proxy.golang.org/github.com/terraform-providers/terraform-provider-random/@v/v3.9.1.info`.
 13. Pulumi Go program: `cd pulumigo && GOOS=wasip1 GOARCH=wasm go build .`.
 14. Route B: build `c2w` and `c2w-net` from `container2wasm` `3f0f9be4`,
-    build the image `routeb/ctx` as `wasispike/tofu-random:1`, then
-    `c2w wasispike/tofu-random:1 routeb/tofu-random.wasm` (refused in this
-    spike) and run it in `wasihost` or the wazero CLI.
+    and build the image `routeb/ctx` as `wasispike/tofu-random:1`. Write the
+    `c2w` Dockerfile with `c2w --show-dockerfile`, make the changes of
+    "What ran", then
+    `c2w --assets src/container2wasm --dockerfile Dockerfile.c2w.ca --extra-flag "--build-context=ccrca=routeb/ca" wasispike/tofu-random:1 routeb/tofu-random.wasm`.
+15. Route B run: `bin/c2wrun -cache cache routeb/tofu-random.wasm sh -c "$(cat routeb/guest2.sh)" < <(sleep 3600) | routeb/stamp.sh`.
+    Add `-noclose` for no exit checks. For the profile, build `c2wrun` with
+    `-tags perfmap`, use `wasm-opt -g` in the Dockerfile, and run under
+    `perf record -F 499`.
 
 ## Verdict
 
-**Route A: succeeds in part. Route B: not determined.**
+**Route A: succeeds in part. Route B: succeeds, but is too slow now.**
 
 - Route A, OpenTofu: succeeds. `init`, `plan` and `apply` with the real
   providers `random` and `http` ran fully inside the sandbox, with state on
@@ -722,14 +801,19 @@ All files are in `/var/tmp/wasi-spike`. The commands assume Go 1.27 with
 - Route A, Pulumi: the CLI does not build for `wasip1`. YAML and Go have a
   route of size L each. Python, Node.js, .NET and Java fail now: no WASI
   build of the runtime or of the gRPC library of the SDK.
-- Route B: `container2wasm` runs unchanged images with an interpreter. It
-  would remove the fork, the catalog and the new user configuration, and
-  allow each language and each provider. Its speed is not known, and is
-  probably below route A. The classifier refused the run, so it has no
-  number.
-- Recommendation: measure route B first (S). If it is too slow for the
-  owner, route A for a fixed catalog of OpenTofu providers is the fallback
-  (M to L, and ongoing).
+- Route B: succeeds, but is too slow now. `container2wasm` ran the
+  official tofu binary and provider archive with no change, and kept the
+  signatures, the lock file and today's user configuration. `init`, `plan`
+  and `apply` of 101 resources took 16 minutes, 530 to 1,090 times native
+  and 28 to 48 times route A. The profile puts 52% of the time in the
+  interpreter, 22% in wazero exit checks (18% measured) and 15% in guest
+  memory access. Only a translation of guest code to Wasm (L) can close
+  most of the gap.
+- Recommendation: work on the speed of route B first, with a time box:
+  the quick fixes (S), then a prototype of the translation to Wasm (M). Route B
+  has one problem, its speed. The problems of route A are in its
+  structure. Use route A for a fixed catalog of OpenTofu providers only if
+  the prototype fails.
 - What is missing for a product on either route: a fourth isolation kind
   in the runner, a launcher contract for a sandbox, limits of the
   operating system around the runtime, and network through host functions
