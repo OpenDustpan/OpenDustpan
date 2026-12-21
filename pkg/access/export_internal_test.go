@@ -88,10 +88,24 @@ func RefuseReachWithProofForTest(ctx context.Context, principalID string, target
 func (s *Service) GrantWithProofForTest(
 	ctx context.Context, e audit.Entry, granter identity.Principal, in GrantInput,
 ) (func() []HeldAction, error) {
-	_, proof, err := grantWithProof(ctx, s, e, granter, in)
-	if proof == nil {
+	ref, err := s.GrantWithReferenceForTest(ctx, e, granter, in)
+	if ref == nil || ref.proof == nil {
 		return nil, err
 	}
 
-	return proof.ApprovedReach, err
+	return ref.proof.ApprovedReach, err
+}
+
+// GrantWithReferenceForTest exposes the reference of the actual grant write.
+func (s *Service) GrantWithReferenceForTest(
+	ctx context.Context, e audit.Entry, granter identity.Principal, in GrantInput,
+) (*grantReference, error) {
+	_, ref, err := grantWithReference(ctx, s, e, granter, in)
+
+	return ref, err
+}
+
+// RoleReachForTest reports whether the role supplies the reference.
+func (r *grantReference) RoleReachForTest() ([]HeldAction, bool) {
+	return r.roleReach, r.proof == nil
 }

@@ -295,6 +295,27 @@ func (s *Service) within(
 	return &w, WithoutRequestCache(ctx)
 }
 
+// A nil reference means that the reach is unavailable. A reference with
+// no proof holds the reach of the role, which can be empty.
+type grantReference struct {
+	proof     *coverProof
+	roleReach []HeldAction
+}
+
+func referenceForGrant(kind ObjectKind, obj identity.Object, role Role, proof *coverProof) *grantReference {
+	if proof != nil {
+		return &grantReference{proof: proof, roleReach: nil}
+	}
+
+	// An administrator can grant delegation without a cover proof.
+	// Only the reach of the principal can supply this reference.
+	if kind == ObjectPrincipal && delegationAction(role) {
+		return nil
+	}
+
+	return &grantReference{proof: nil, roleReach: RoleApprovedReach(role, obj)}
+}
+
 // grantCheck returns the check that a grant of the role with the ID role
 // on obj, by granter, runs in its write: granter still holds the
 // manage-access action of obj, which the route authorized, the role as it
@@ -303,8 +324,8 @@ func (s *Service) within(
 // the reach of that principal.
 func (s *Service) grantCheck(
 	granter identity.Principal, obj identity.Object, chain []identity.Object, role string,
-) func(context.Context, GrantReads) (*coverProof, error) {
-	return func(ctx context.Context, reads GrantReads) (*coverProof, error) {
+) func(context.Context, GrantReads) (*grantReference, error) {
+	return func(ctx context.Context, reads GrantReads) (*grantReference, error) {
 		if err := s.checkUnitCollection(ctx, reads, obj, chain); err != nil {
 			return nil, err
 		}
@@ -330,8 +351,11 @@ func (s *Service) grantCheck(
 		}
 
 		reach, err := w.checkedPrincipalReach(ctx, granter, obj, r)
+		if err != nil {
+			return nil, err
+		}
 
-		return reach.proof, err
+		return referenceForGrant(kind, obj, r, reach.proof), nil
 	}
 }
 

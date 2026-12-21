@@ -360,16 +360,16 @@ type GrantInput struct {
 // "<principal ID>: <holder>, <holder>", with the lines sorted by principal
 // ID.
 func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Principal, in GrantInput) (Grant, error) {
-	g, _, err := grantWithProof(ctx, s, e, granter, in)
+	g, _, err := grantWithReference(ctx, s, e, granter, in)
 
 	return g, err
 }
 
-// grantWithProof returns the cover proof from the successful write, if
-// the grant required a reach check.
-func grantWithProof(
+// grantWithReference returns the reference from the write transaction
+// only after the store accepts the grant.
+func grantWithReference(
 	ctx context.Context, s *Service, e audit.Entry, granter identity.Principal, in GrantInput,
-) (Grant, *coverProof, error) {
+) (Grant, *grantReference, error) {
 	role, err := s.GetRole(ctx, in.Role)
 	if err != nil {
 		return Grant{}, nil, err
@@ -431,10 +431,10 @@ func grantWithProof(
 	// update that commits first is visible to the check.
 	compare := s.grantCheck(granter, in.Object, chain, role.ID)
 
-	var proof *coverProof
+	var ref *grantReference
 	check := func(ctx context.Context, reads GrantReads) error {
 		var checkErr error
-		proof, checkErr = compare(ctx, reads)
+		ref, checkErr = compare(ctx, reads)
 
 		return checkErr
 	}
@@ -443,7 +443,7 @@ func grantWithProof(
 		return Grant{}, nil, fmt.Errorf("create grant: %w", err)
 	}
 
-	return g, proof, nil
+	return g, ref, nil
 }
 
 // ConnectGrantCheck returns the check that the connect store runs for the
