@@ -120,16 +120,11 @@ func input(
 	static setting.Static,
 	scope setting.Scope,
 	ifMatch int64,
-	fresh bool,
+	fresh setting.FreshStep,
 	edits ...setting.Edit,
 ) setting.ChangeInput {
-	step := setting.FreshStepMissing
-	if fresh {
-		step = setting.FreshStepPassed
-	}
-
 	return setting.ChangeInput{
-		Registry: Registry(), Static: static, Patch: edits, Entry: entry(scope), IfMatch: ifMatch, Fresh: step,
+		Registry: Registry(), Static: static, Patch: edits, Entry: entry(scope), IfMatch: ifMatch, Fresh: fresh,
 		AtMs: testTimeMs, Guards: nil,
 	}
 }

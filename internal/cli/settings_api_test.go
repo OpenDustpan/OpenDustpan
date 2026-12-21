@@ -236,7 +236,9 @@ func TestFreshAuthOptionIsTheStaticLockOfTheSetting(t *testing.T) {
 		want staticWant
 	}{
 		"flag": {
-			flagOff, map[string]string{variable: "true"}, fileOn,
+			flagOff,
+			map[string]string{variable: "true"},
+			fileOn,
 			staticWant{setting.SourceFlag, "false", "--fresh-auth-enabled"},
 		},
 		"variable": {nil, map[string]string{variable: "false"}, fileOn, staticWant{setting.SourceEnv, "false", variable}},

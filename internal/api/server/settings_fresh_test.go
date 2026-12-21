@@ -58,13 +58,13 @@ func newKeyedSettingsEnvAs(t *testing.T, reg *setting.Registry, authz identity.A
 	})
 }
 
-// newKeyedSettingsEnvNoSignIn is newKeyedSettingsEnvAs with no console
+// newKeyedSettingsEnvNoSignIn is newKeyedSettingsEnvWith with no console
 // sign-in: the handler has no sign-in, as a server with no console sign-in
 // has.
-func newKeyedSettingsEnvNoSignIn(t *testing.T, reg *setting.Registry, authz identity.Authorizer) keyedSettingsEnv {
+func newKeyedSettingsEnvNoSignIn(t *testing.T, reg *setting.Registry) keyedSettingsEnv {
 	t.Helper()
 
-	return newKeyedSettingsEnvPick(t, reg, authz, keyedPick{signIn: noSignIn, static: nil, store: nil})
+	return newKeyedSettingsEnvPick(t, reg, allowAll{}, keyedPick{signIn: noSignIn, static: nil, store: nil})
 }
 
 // keyedPick holds the parts of a keyedSettingsEnv that a test replaces.
@@ -544,7 +544,7 @@ func TestFreshAuthEnabledOffWithNoConsoleSignIn(t *testing.T) {
 		t.Fatalf("registry: %v", err)
 	}
 
-	e := newKeyedSettingsEnvNoSignIn(t, reg, allowAll{})
+	e := newKeyedSettingsEnvNoSignIn(t, reg)
 
 	wantSettingsStatus(
 		t, e.patch(t, tokenPatch(settingsURL, `"0"`, "key-nc-on", `{"freshAuthEnabled":true}`)), http.StatusOK,

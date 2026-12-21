@@ -165,10 +165,6 @@ func settingsError(err error) error {
 		return errSettingsBody
 	case errors.Is(err, setting.ErrPreconditionFailed):
 		return errSettingsChanged
-	case errors.Is(err, setting.ErrFreshStepRequired):
-		// Defense in depth: runSettingsChange asks for the step before it sends
-		// the change again. A refusal of the service still answers 403.
-		return errFreshStepRequired
 	default:
 		return err
 	}
@@ -696,7 +692,9 @@ func (h *Handler) runSettingsChange(
 // closed: each value other than the text of on counts.
 func turnsFreshAuthOff(scope setting.Scope, patch setting.Patch) bool {
 	return scope.IsInstallation() && slices.ContainsFunc(patch, func(edit setting.Edit) bool {
-		return edit.Key == setting.SettingFreshAuthEnabled && (edit.Delete || edit.Value != "true")
+		on, err := strconv.ParseBool(edit.Value)
+
+		return edit.Key == setting.SettingFreshAuthEnabled && (edit.Delete || err != nil || !on)
 	})
 }
 
@@ -710,6 +708,10 @@ func settingsChangeError(err error) error {
 		return errNoSignInPath
 	case errors.Is(err, localuser.ErrSignInPathUnavailable):
 		return errSignInPathUnknown
+	case errors.Is(err, setting.ErrFreshStepRequired):
+		// Defense in depth: runSettingsChange asks for the step before it sends
+		// the change again. A refusal of the service still answers 403.
+		return errFreshStepRequired
 	default:
 		return settingsError(err)
 	}

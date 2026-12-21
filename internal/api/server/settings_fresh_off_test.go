@@ -111,7 +111,7 @@ func TestFreshAuthOffWithNoSignInIsRefused(t *testing.T) {
 
 	t.Run("both layers", func(t *testing.T) {
 		t.Parallel()
-		checkFreshAuthOffRefused(t, newKeyedSettingsEnvNoSignIn(t, freshAuthRegistry(t), allowAll{}))
+		checkFreshAuthOffRefused(t, newKeyedSettingsEnvNoSignIn(t, freshAuthRegistry(t)))
 	})
 
 	t.Run("the handler alone", func(t *testing.T) {
@@ -125,7 +125,7 @@ func TestFreshAuthOffWithNoSignInIsRefused(t *testing.T) {
 	t.Run("the service alone", func(t *testing.T) {
 		t.Parallel()
 
-		e := newKeyedSettingsEnvNoSignIn(t, freshAuthRegistry(t), allowAll{})
+		e := newKeyedSettingsEnvNoSignIn(t, freshAuthRegistry(t))
 		// The policy of the handler asks for no step, so its check passes.
 		e.h.SetFreshPolicy(freshstep.NewPolicy(func(context.Context) (bool, error) { return false, nil }))
 		checkFreshAuthOffRefused(t, e)

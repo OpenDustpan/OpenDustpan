@@ -41,7 +41,7 @@ func TestSettingsRecordTheSkippedFreshStep(t *testing.T) {
 		t.Fatalf("registry: %v", err)
 	}
 
-	e := newKeyedSettingsEnvNoSignIn(t, reg, allowAll{})
+	e := newKeyedSettingsEnvNoSignIn(t, reg)
 
 	// On to on: not a reduction, no step and no record.
 	wantSettingsStatus(

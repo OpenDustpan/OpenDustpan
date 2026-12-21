@@ -130,7 +130,7 @@ func freshAuthNoSignInScenario(t *testing.T, env *e2e.Env) {
 	read, doc = settingsRead(ctx, t, env, settingsRoute)
 
 	fresh := settingFor(t, doc, "freshAuthEnabled")
-	if fresh.Value != false || fresh.Source != "flag" || !fresh.Locked {
+	if value, isBool := fresh.Value.(bool); !isBool || value || fresh.Source != "flag" || !fresh.Locked {
 		t.Fatalf("freshAuthEnabled after the restart = %+v, want false, locked, source flag", fresh)
 	}
 
