@@ -17,9 +17,8 @@ const (
 )
 
 // TriggerRef names the run trigger that started a job, and its last saver at
-// the time of the start. The package never reads the trigger: it keeps the
-// reference, so that the audit entry of the start names both, and so that the
-// read of an output can find the trigger.
+// the time of the start. The job keeps this reference for audit entries
+// and output reads. The saver does not identify the service of a follows job.
 type TriggerRef struct {
 	// ID is the ID of the trigger. It has 1 to MaxTriggerIDBytes characters
 	// from a-z, 0-9, "-" and "_".
@@ -66,13 +65,15 @@ func (r *TriggerRef) validateID() error {
 	return nil
 }
 
-// checkTrigger checks the trigger of a start request against the actor and the
-// source kind. A start that carries a trigger is a manual fire by a person
-// (source api) and nothing else: no automatic start reaches the job service
-// until a trigger has a run-as principal that the job service can check. So no
-// person can pass for a trigger, and no principal that the server makes starts
-// a job.
-func checkTrigger(a Actor, source SourceKind, ref *TriggerRef) error {
+// checkTrigger permits only manual fires through the generic start methods.
+func checkTrigger(a Actor, source SourceKind, ref *TriggerRef, f *followsAdmission) error {
+	if f != nil {
+		if source != SourceTrigger || f.Read == nil || f.WithoutRequestCache == nil {
+			return identity.ErrDenied
+		}
+		return nil
+	}
+
 	// Defense in depth: the principal API refuses this subject, and the
 	// Authorizer denies it every action. A principal with a reserved subject
 	// gets no start here either, whatever its credential.
@@ -80,6 +81,9 @@ func checkTrigger(a Actor, source SourceKind, ref *TriggerRef) error {
 		return fmt.Errorf("%w: the subject is reserved", identity.ErrDenied)
 	}
 
+	if source == SourceTrigger {
+		return fmt.Errorf("%w: an automatic trigger requires server admission", ErrInvalid)
+	}
 	if ref == nil {
 		return nil
 	}
