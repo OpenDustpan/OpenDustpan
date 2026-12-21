@@ -42,7 +42,11 @@ When a caller asks `GET /api/registry/packages?name={name}`, the server SHALL an
 
 #### Scenario: Unreadable namespace left out
 - **WHEN** a namespace that the caller cannot read holds a plugin of that name
-- **THEN** the answer has no entry for it.
+- **THEN** the answer has no entry for it, the continuation token does not tell that it was left out, and the server writes one denied audit entry through the denial limiter.
+
+#### Scenario: Each listed URL is audited
+- **WHEN** a list answers two entries
+- **THEN** the audit log holds one entry for the issue of each URL, and a list whose entry cannot be written answers no URL.
 
 #### Scenario: Bad list request
 - **WHEN** `name` is missing or outside its allowlist, or `limit` is outside 1 to 499

@@ -232,9 +232,11 @@ acme/payments@1.0.0 not found".
 
 Notes:
 
-1. Use the `<namespace>/<name>` form. A bare name such as `payments` can
-   install a public plugin of that name with no request to the server, for
-   example `random`.
+1. Use the `<namespace>/<name>` form. The form `private/acme/payments` does
+   the same. A bare name such as `payments` works only when one namespace that
+   you can read holds a plugin of that name: with two, the CLI reports the name
+   as ambiguous and installs nothing. A bare name can also install a public
+   plugin with no request to the server, for example `random`.
 2. Run `pulumi plugin install` before `pulumi up` on a new machine or a CI
    runner. `pulumi up` installs a missing plugin from the download URL of the
    SDK of the plugin, not through the registry lookup.

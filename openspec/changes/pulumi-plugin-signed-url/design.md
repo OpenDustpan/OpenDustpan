@@ -41,8 +41,11 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
    `namespace.ParseName`. The answer holds one entry for each namespace where
    the caller holds `registry:read` and a plugin of that name has a version
    that `latest` selects, ordered by namespace name. A namespace where the
-   caller has no read access is left out and is not audited one by one: the
-   answer writes one audit entry with the count of entries.
+   caller has no read access is left out, and neither the answer nor its
+   continuation token tells that. Each URL writes the entry of its issue
+   (decision 10), so a count entry would add nothing. A list that left out a
+   namespace writes one denied entry in the installation scope, through the
+   denial limiter. The entry names no namespace.
 4. **Life cycle.** `latest` selects the highest version in the state
    `published` or `deprecated`. The list uses the same rule. An exact version
    in the state `retracted` resolves (a pinned install keeps working). An exact

@@ -117,6 +117,66 @@ func runPluginSignedURL(t *testing.T, cli e2e.Install) {
 
 		return nil
 	}, "plugin", "install", "resource", e2e.Namespace+"/"+pluginName, "9.9.9"))
+
+	runPluginOtherNames(t, env, signer)
+}
+
+// runPluginOtherNames installs the plugin by its three-part name and by its
+// bare name. When a second namespace of the caller holds the plugin, the bare
+// name is ambiguous, and the CLI downloads nothing.
+func runPluginOtherNames(t *testing.T, env *e2e.Env, signer pgpfixture.Signer) {
+	t.Helper()
+
+	ctx := t.Context()
+	version := "/api/registry/packages/private/" + e2e.Namespace + "/" + pluginName + "/versions/1.0.0"
+
+	for _, form := range []struct{ step, name, lookup string }{
+		{"plugin install with the three-part name", "private/" + e2e.Namespace + "/" + pluginName, version},
+		{"plugin install with the bare name", pluginName, "/api/registry/packages"},
+	} {
+		// Without the remove, the CLI finds the plugin and asks nothing.
+		env.Step(ctx, t, step(form.step+": remove the plugin", nil,
+			"plugin", "rm", "resource", pluginName, "1.0.0", "--yes"))
+		env.Step(ctx, t, step(form.step, func(e2e.Result) error {
+			return checkSignedPluginRequests(env, form.step, form.lookup)
+		}, "plugin", "install", "resource", form.name, "1.0.0"))
+	}
+
+	const second = "plugins"
+
+	made, err := env.APIStatusHeaders(ctx, http.MethodPost, "/api/server/namespaces", `{"name":"`+second+`"}`)
+	if err != nil || made.Status != http.StatusCreated {
+		t.Fatalf("make the second namespace = %d %s, %v", made.Status, made.Body, err)
+	}
+
+	api := registryAPI{env: env, base: "/api/dustpan/v1/namespaces/" + second + "/registry"}
+	api.addKey(ctx, t, signer)
+
+	p := buildPlugin(t, signer, "1.0.0", "linux_amd64")
+	if resp := api.publishPlugin(ctx, t, p, p.files()); resp.Status != http.StatusOK {
+		t.Fatalf("publish in the second namespace = %d %s", resp.Status, resp.Body)
+	}
+
+	const ambiguous = "plugin install with an ambiguous bare name"
+
+	env.Step(ctx, t, step(ambiguous+": remove the plugin", nil,
+		"plugin", "rm", "resource", pluginName, "1.0.0", "--yes"))
+	env.Step(ctx, t, failStep(ambiguous, func(r e2e.Result) error {
+		entries := stepEntries(env, ambiguous)
+		for i := range entries {
+			if strings.HasPrefix(entries[i].Path, "/api/dustpan/v1/plugin-downloads/") {
+				return fmt.Errorf("%w: a download for an ambiguous name", errUnexpected)
+			}
+		}
+
+		for _, want := range []string{e2e.Namespace + "/" + pluginName, second + "/" + pluginName} {
+			if err := outputContains(want)(r); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}, "plugin", "install", "resource", pluginName, "1.0.0"))
 }
 
 // checkSignedPluginRequests checks the requests of the step name: one lookup
