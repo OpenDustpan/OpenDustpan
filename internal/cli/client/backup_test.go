@@ -345,8 +345,8 @@ func TestBackupCheckErrorNamesOneCommand(t *testing.T) {
 		},
 		{
 			name: "failed", status: http.StatusOK,
-			body: `{"complete":false,"error":"backup ended failed: the export stopped"}`,
-			want: "the export stopped", not: newBackup,
+			body: `{"complete":false,"error":"backup ended with an error: use a backup that succeeded"}`,
+			want: "use a backup that succeeded", not: newBackup,
 		},
 		{
 			name: "unknown", status: http.StatusNotFound,

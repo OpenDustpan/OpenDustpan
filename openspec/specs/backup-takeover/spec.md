@@ -39,4 +39,4 @@ When a survivor stops before commit, the server SHALL let the next survivor clai
 
 #### Scenario: Database gap during renewal
 - **WHEN** the database is unreachable during renewal
-- **THEN** the holder keeps the claim when a renewal succeeds within 20 seconds of the start of the last successful one, and else it stops its work and another worker takes over after the lease expires
+- **THEN** the holder keeps the claim when a renewal succeeds within 20 seconds of the start of the last successful one, and else it stops its work, and another worker takes over after the holder releases the claim or the lease expires
