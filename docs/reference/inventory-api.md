@@ -114,6 +114,8 @@ namespace and the same filters. A `pageToken` from another query answers 400.
 
 ## Unit states
 
+See [Check stacks and workspaces for queued jobs](../guides/unit-states.md) for an example.
+
 A unit can have several states at the same time. The `states` field lists all
 of them. No state is the winner. The list can show `awaiting-approval`,
 `running`, `queued` and `locked`. You can filter by the other values in the table, but no unit
