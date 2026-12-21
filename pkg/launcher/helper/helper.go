@@ -15,7 +15,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -273,18 +276,71 @@ func readAttrs(r io.Reader) (map[string]string, error) {
 	return attrs, nil
 }
 
-// ValidHost reports whether h is a host name or an IP address, with an
-// optional port: 1 to MaxHost ASCII letters, digits, '.', '-', ':', '[' and
-// ']'.
+// ValidHost reports whether h is an ASCII host name or an IP address.
+// A port is optional. An IPv6 address with a port needs brackets.
 func ValidHost(h string) bool {
-	if h == "" || len(h) > MaxHost {
+	if h == "" || len(h) > MaxHost || strings.Contains(h, "%") {
 		return false
 	}
 
-	return !strings.ContainsFunc(h, func(r rune) bool {
-		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') &&
-			!strings.ContainsRune(".-:[]", r)
-	})
+	if h[0] == '[' || strings.Count(h, ":") > 1 {
+		return validIPv6(h)
+	}
+
+	host, port, hasPort := strings.Cut(h, ":")
+	if hasPort {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return false
+		}
+	}
+
+	return validName(host)
+}
+
+func validIPv6(host string) bool {
+	if host[0] == '[' {
+		if host[len(host)-1] != ']' {
+			ap, err := netip.ParseAddrPort(host)
+
+			return err == nil && ap.Port() != 0
+		}
+
+		host = host[1 : len(host)-1]
+	}
+
+	addr, err := netip.ParseAddr(host)
+
+	return err == nil && addr.Is6()
+}
+
+var hostLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+
+func validName(host string) bool {
+	const (
+		maxName  = 253
+		ipv4Dots = 3
+	)
+
+	name := strings.TrimSuffix(host, ".")
+	if len(name) > maxName {
+		return false
+	}
+
+	// A dotted decimal address must have four valid octets.
+	if strings.Count(name, ".") == ipv4Dots && strings.Trim(name, "0123456789.") == "" {
+		addr, err := netip.ParseAddr(name)
+
+		return err == nil && addr.Is4()
+	}
+
+	for label := range strings.SplitSeq(name, ".") {
+		if !hostLabel.MatchString(label) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // ask sends req to the launcher and returns its answer.
