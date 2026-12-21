@@ -737,7 +737,7 @@ _Avoid_: Effective access, permission set
 _Copy says_: "what the principal can do", with the actions named. Never use "reach" as a plain verb.
 
 **Approved reach**:
-The record of the reach of the target that the server checked when it wrote a grant. The grant stores it. It is a set of action and object pairs. The server sorts the set by action, then by object, then by the stable ID of a unit or a collection. The cover proof of the grant gives it. For a grant that the server writes with no cover proof, the server computes it in the same transaction. For a role with no delegation action, the set is empty. The set holds the stable ID of each unit and each collection. Their names are labels only. The approved reach does not change when the current reach of the target changes, and a restore keeps it.
+The set of action and object pairs that the server approved for a grant when it wrote the grant. The grant stores it. For a grant with a cover check, the cover proof gives the reach of the target. For a grant that the server writes with no cover proof, the server computes the set from the role in the same transaction. For a role with no delegation action, the set is empty. The set holds the stable ID of each unit and each collection. The stable ID identifies the object. The name sets only the text that people read and the sort order. The server sorts the set by action, then by object name, then by stable ID. The approved reach does not change when the current reach of the target changes, and a restore keeps it.
 _Avoid_: Approved access, reach snapshot
 
 **Act-as edge**:
