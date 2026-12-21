@@ -107,8 +107,9 @@ The owner decides questions 2 through 7.
    identity, and how must other steps, including hooks, be isolated from
    tokens that the cluster adds (ADR 434)?
 3. **Move command.** What exact command moves stored steps into a profile?
-4. **Authority.** Which action controls each selector, the branch pin and
-   the preview mode? ADR 417 decision 2 reserves selectors for administrators.
+4. **Authority.** Which action controls each selector, the branch pin, the
+   setting "require a protected branch" and the preview mode? ADR 417
+   decision 2 reserves selectors for administrators.
    ADR 418 decision 5 requires a named unit action for the mode. Does the
    rules selector need more than `unit:manage` because changing it can
    change who writes the gate rules?
