@@ -72,6 +72,7 @@ func gitRequest(t *testing.T, kind, host string) []byte {
 func TestHelperServerGitAnswer(t *testing.T) {
 	t.Parallel()
 
+	const ipv6 = "[2001:db8::1]:443"
 	const withPort = gitTestHost + ":8443"
 
 	rows := []struct {
@@ -81,6 +82,7 @@ func TestHelperServerGitAnswer(t *testing.T) {
 		host string
 		want string
 	}{
+		{"IPv6 with a port", testGit(ipv6), gitClock(), ipv6, gitTestAnswer},
 		{"the host of the credential", testGit(gitTestHost), gitClock(), gitTestHost, gitTestAnswer},
 		{"the host in upper case", testGit(gitTestHost), gitClock(), "GIT.Example.TEST", gitTestAnswer},
 		{"the host with its port", testGit(withPort), gitClock(), withPort, gitTestAnswer},
@@ -166,6 +168,29 @@ func TestHelperServerGitLookAlikeHost(t *testing.T) {
 	checkDenials(t, denialsAfterClose(t, s), []protocol.HelperDenial{
 		{Reason: protocol.HelperDeniedRequest, Count: 1},
 	})
+}
+
+func TestHelperServerMalformedHost(t *testing.T) {
+	t.Parallel()
+
+	for _, host := range []string{":", "[]", "canary..test", "[::1]:bad"} {
+		cfg := testConfig(t, testTimeout)
+		// Match the malformed host so the comparison cannot hide a missing check.
+		cfg.git = testGit(host)
+		cfg.now = gitClock
+
+		s, path := startTestHelper(t, cfg)
+		c := dialHelper(t, path)
+		sendAll(c, gitRequest(t, "git", host))
+
+		if len(readReply(t, c)) != 0 {
+			t.Fatal("the server replied to a malformed host")
+		}
+
+		checkDenials(t, denialsAfterClose(t, s), []protocol.HelperDenial{
+			{Reason: protocol.HelperDeniedRequest, Count: 1},
+		})
+	}
 }
 
 // TestHelperServerKindsStayApart proves that each kind gets its own
@@ -462,6 +487,36 @@ func TestStepGitCredentialInvalid(t *testing.T) {
 
 			checkGitMaskedAndLogged(t, mask, logs, cred.Token, "dropped a git credential that is not valid")
 		})
+	}
+}
+
+func TestStepGitCredentialHost(t *testing.T) {
+	t.Parallel()
+
+	for _, host := range []string{":", "[]", "canary..test", "[::1]:bad", "[2001:db8::1]:443"} {
+		r, logs := gitRun(t, string(runner.GitCredentialsForge))
+		step := stepOf()
+		mask := newRecordMasker()
+		cred := serverGit()
+		cred.Host = host
+
+		got, err := r.stepGitCredential(t.Context(), &step, cred, mask)
+		if err != nil || !mask.holds(cred.Token) || strings.Contains(logs.String(), cred.Token) {
+			t.Fatal("expected a masked token and no error")
+		}
+
+		if host == "[2001:db8::1]:443" {
+			if got != testGit(host) || logs.Len() != 0 {
+				t.Fatal("the launcher did not keep the IPv6 credential unchanged")
+			}
+
+			continue
+		}
+
+		if got != noGit() || strings.Count(logs.String(), "the host is not a host name") != 1 ||
+			strings.Contains(logs.String(), "canary") {
+			t.Fatal("want no credential and one host warning without the input")
+		}
 	}
 }
 

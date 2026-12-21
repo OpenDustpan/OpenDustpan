@@ -124,6 +124,71 @@ func call(t *testing.T, sock string, mode launcher.Mode, stdin string, args ...s
 	return out.String(), err
 }
 
+func TestValidHost(t *testing.T) {
+	t.Parallel()
+
+	longName := strings.Repeat(strings.Repeat("a", 63)+".", 3) + strings.Repeat("b", 61)
+	for _, host := range []string{
+		longName + ".:65535", "[::ffff:192.0.2.1]:443", "git", "Git-1.Example.", "1.example", "x.0x7g", "git:1", "192.0.2.1:65535", "::1", "[::1]", "[2001:db8::1]:443",
+	} {
+		if !helper.ValidHost(host) {
+			t.Errorf("refused valid host %q", host)
+		}
+	}
+
+	for _, host := range []string{
+		"", longName + "b", longName + ".:0000001", "[192.0.2.1]:443", ":", "[]", ".", "-", ".git", "git..test", "-git", "git-", strings.Repeat("a", 64),
+		"git:", "git:0", "git:65536", "git:https", "git:1:2", ":443", "[git]:443",
+		"999.0.2.1:443", "[192.0.2.1]", "127.1", "1.2.3", "0x7f.1", "2130706433", "git.0X1F", "01.2.3.4", "[::1", "::1]", "[::1]:", "[::1]:0", "[::1]x", "git:0443", "[::1]:0443", "git:+443", "[::1]:443:1", "[::1]]:443", "fe80::1%eth0",
+	} {
+		if helper.ValidHost(host) {
+			t.Errorf("accepted invalid host %q", host)
+		}
+	}
+}
+
+func TestHelperHost(t *testing.T) {
+	t.Parallel()
+
+	sock, kinds := fakeLauncher(t, "")
+	for _, host := range []string{":", "[]", "canary..test", "[::1]:bad"} {
+		out, err := call(t, sock, launcher.ModeGitHelper, "protocol=https\nhost="+host+"\n\n", "get")
+		checkHostRefusal(t, out, err)
+
+		out, err = call(t, sock, launcher.ModeOpenTofuHelper, "", "get", host)
+		checkHostRefusal(t, out, err)
+	}
+
+	if len(kinds()) != 0 {
+		t.Fatal("a helper sent a request for an invalid host")
+	}
+
+	const ipv6 = "[2001:db8::1]:443"
+	out, err := call(t, sock, launcher.ModeGitHelper, "protocol=https\nhost="+ipv6+"\n\n", "get")
+	if err != nil || out != "" {
+		t.Fatal("unexpected git answer for IPv6")
+	}
+
+	out, err = call(t, sock, launcher.ModeOpenTofuHelper, "", "get", ipv6)
+	if err != nil || out != "{}\n" {
+		t.Fatal("unexpected OpenTofu answer for IPv6")
+	}
+
+	if strings.Join(kinds(), ",") != "git,opentofu" {
+		t.Fatal("want one request per helper for IPv6")
+	}
+}
+
+func checkHostRefusal(t *testing.T, out string, err error) {
+	t.Helper()
+
+	const want = "helper call is not valid: the host is not a host name"
+
+	if out != "" || err == nil || !errors.Is(err, helper.ErrUsage) || err.Error() != want {
+		t.Fatal("want only the host usage error")
+	}
+}
+
 func TestOpenTofuHelper(t *testing.T) {
 	t.Parallel()
 
