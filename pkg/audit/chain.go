@@ -134,6 +134,10 @@ var (
 	// state. Every schema seeds the row, so a missing row means a corrupt
 	// database.
 	ErrChainStateMissing = errors.New("the audit chain state row is missing: the database is corrupt, restore a backup")
+	// ErrChainRecordChanged reports a write of the chain record that another
+	// instance won: the stored record is not the record that the write
+	// started from.
+	ErrChainRecordChanged = errors.New("another instance changed the audit chain state")
 	// ErrChainMigrationsStopped reports an approval while the server runs
 	// no migration loop.
 	ErrChainMigrationsStopped = errors.New(
@@ -154,14 +158,25 @@ func ParseChainSetting(raw string) (ChainSetting, error) {
 	}
 }
 
-// ChainStore is the port of the chain state and of its migration. The SQL
-// stores implement it next to Store.
-type ChainStore interface {
+// ChainRecordStore is the port of the record of the chain.
+type ChainRecordStore interface {
 	// ChainRecord answers the record of the installation. It returns
 	// ErrChainStateMissing when the database holds no row.
 	ChainRecord(ctx context.Context) (ChainRecord, error)
-	// SaveChainRecord stores rec as the record of the installation.
-	SaveChainRecord(ctx context.Context, rec ChainRecord) error
+	// SwapChainRecord stores next as the record of the installation only when
+	// the stored record is still old, compared and written in one statement,
+	// with times to the millisecond. Otherwise it changes nothing and returns
+	// ErrChainRecordChanged. So two instances that decide from one record
+	// cannot overwrite each other. It returns ErrChainStateMissing when the
+	// database holds no row. The port has no write without the comparison.
+	SwapChainRecord(ctx context.Context, old, next ChainRecord) error
+}
+
+// ChainStore is the port of the chain state and of its migration. The SQL
+// stores implement it next to Store.
+type ChainStore interface {
+	ChainRecordStore
+
 	// StartChain appends e as the start entry of its scope, in one
 	// transaction with the read of the earlier entries and the check of
 	// fence: its changes get the digest and the count of those entries (see
@@ -182,6 +197,43 @@ type ChainStore interface {
 	// LastEntry answers the entry with the highest sequence of scope, and
 	// false when the scope holds none.
 	LastEntry(ctx context.Context, scope namespace.Name) (Entry, bool, error)
+}
+
+// chainRecordAttempts limits the attempts of UpdateChainRecord. A lost swap
+// means that another writer finished one, and only a start, an approval or a
+// migration writes the record.
+const chainRecordAttempts = 10
+
+// UpdateChainRecord reads the record of the installation, gives it to change
+// and stores the answer with SwapChainRecord. When another writer wins, it
+// reads the new record and calls change again, at most chainRecordAttempts
+// times. So change must decide only from the record that it gets. It returns
+// the stored record. An error of change ends the update with no write.
+func UpdateChainRecord(
+	ctx context.Context, store ChainRecordStore, change func(rec ChainRecord) (ChainRecord, error),
+) (ChainRecord, error) {
+	for range chainRecordAttempts {
+		old, err := store.ChainRecord(ctx)
+		if err != nil {
+			return ChainRecord{}, fmt.Errorf("read audit chain state: %w", err)
+		}
+
+		next, err := change(old)
+		if err != nil {
+			return ChainRecord{}, err
+		}
+
+		err = store.SwapChainRecord(ctx, old, next)
+		if err == nil {
+			return next, nil
+		}
+
+		if !errors.Is(err, ErrChainRecordChanged) {
+			return ChainRecord{}, fmt.Errorf("save audit chain state: %w", err)
+		}
+	}
+
+	return ChainRecord{}, fmt.Errorf("save audit chain state: %w", ErrChainRecordChanged)
 }
 
 // ServerFence answers the fence of ServerScope for MigrateChain. The scope
@@ -216,19 +268,9 @@ type ChainChange struct {
 func MigrateChain(
 	ctx context.Context, store ChainStore, fences []namespace.Fence, change ChainChange,
 ) error {
-	current, err := store.ChainRecord(ctx)
-	if err != nil {
-		return fmt.Errorf("read audit chain state: %w", err)
-	}
-
 	if change.To == ChainStateOn {
-		early := ChainRecord{
-			ChangedAt: change.At, ChangedBy: change.By, State: change.To, Pending: true,
-			EnteredMaintenance: current.EnteredMaintenance,
-			MigratingAt:        time.Time{}, LogReplaced: false,
-		}
-		if err := store.SaveChainRecord(ctx, early); err != nil {
-			return fmt.Errorf("save audit chain state: %w", err)
+		if err := storeMigration(ctx, store, change, true); err != nil {
+			return err
 		}
 	}
 
@@ -238,16 +280,22 @@ func MigrateChain(
 		}
 	}
 
-	rec := ChainRecord{
-		ChangedAt: change.At, ChangedBy: change.By, State: change.To, Pending: false,
-		EnteredMaintenance: current.EnteredMaintenance,
-		MigratingAt:        time.Time{}, LogReplaced: false,
-	}
-	if err := store.SaveChainRecord(ctx, rec); err != nil {
-		return fmt.Errorf("save audit chain state: %w", err)
-	}
+	return storeMigration(ctx, store, change, false)
+}
 
-	return nil
+// storeMigration stores the record of change with the wait pending. It keeps
+// EnteredMaintenance and LogReplaced of the record that it replaces, so a
+// mark that another writer sets while the migration runs is not lost.
+func storeMigration(ctx context.Context, store ChainStore, change ChainChange, pending bool) error {
+	_, err := UpdateChainRecord(ctx, store, func(rec ChainRecord) (ChainRecord, error) {
+		return ChainRecord{
+			ChangedAt: change.At, ChangedBy: change.By, State: change.To, Pending: pending,
+			EnteredMaintenance: rec.EnteredMaintenance,
+			MigratingAt:        time.Time{}, LogReplaced: rec.LogReplaced,
+		}, nil
+	})
+
+	return err
 }
 
 // migrateScope writes the start or the end entry of change in the scope of

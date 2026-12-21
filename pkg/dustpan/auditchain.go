@@ -705,24 +705,11 @@ func (c *auditChain) startUp(ctx context.Context) error {
 		return ErrCheckpointsNeedChain
 	}
 
-	rec, err := c.startUpRecord(ctx)
-	if err != nil {
+	if err := c.drainAtStart(ctx); err != nil {
 		return err
 	}
 
-	if rec.LogReplaced {
-		rec, err = c.compareRestoredLog(ctx, rec)
-		if err != nil {
-			return fmt.Errorf("audit chain: %w", err)
-		}
-	}
-
-	rec, err = c.cancelWaitingChange(ctx, rec)
-	if err != nil {
-		return fmt.Errorf("audit chain: %w", err)
-	}
-
-	rec, err = c.markWaitingChange(ctx, rec)
+	rec, err := c.decide(ctx, c.startUpDecision)
 	if err != nil {
 		return fmt.Errorf("audit chain: %w", err)
 	}
@@ -746,36 +733,80 @@ func (c *auditChain) startUp(ctx context.Context) error {
 	return c.enterMaintenance(ctx)
 }
 
-// startUpRecord answers the stored state for this start. It first drains
-// the migration operations that an earlier instance left, with a timeout:
+// decideAttempts limits the attempts of decide.
+const decideAttempts = 10
+
+// decide reads the stored record, and step decides and stores the next one
+// with a comparison to the record that it read. When another instance wins,
+// decide reads the new record and runs step again. So two instances that
+// start at the same time with different settings decide one after the other,
+// and neither overwrites the decision of the other.
+func (c *auditChain) decide(
+	ctx context.Context, step func(ctx context.Context, rec audit.ChainRecord) (audit.ChainRecord, error),
+) (audit.ChainRecord, error) {
+	for range decideAttempts {
+		rec, err := c.store.ChainRecord(ctx)
+		if err != nil {
+			return audit.ChainRecord{}, fmt.Errorf("read audit chain state: %w", err)
+		}
+
+		rec, err = step(ctx, rec)
+		if err == nil {
+			return rec, nil
+		}
+
+		if !errors.Is(err, audit.ErrChainRecordChanged) {
+			return audit.ChainRecord{}, err
+		}
+	}
+
+	return audit.ChainRecord{}, fmt.Errorf("decide the audit chain state: %w", audit.ErrChainRecordChanged)
+}
+
+// startUpDecision decides the record of this start from rec: it compares a
+// restored log, cancels a wait that the setting ended, or sets a wait.
+func (c *auditChain) startUpDecision(ctx context.Context, rec audit.ChainRecord) (audit.ChainRecord, error) {
+	var err error
+
+	if rec.LogReplaced {
+		if rec, err = c.compareRestoredLog(ctx, rec); err != nil {
+			return rec, err
+		}
+	}
+
+	if rec, err = c.cancelWaitingChange(ctx, rec); err != nil {
+		return rec, err
+	}
+
+	return c.markWaitingChange(ctx, rec)
+}
+
+// drainAtStart drains the migration operations that an earlier instance left, with a timeout:
 // a left operation may have stored the new state already, and without the
 // drain this start would set the wait of its own change and the left
 // operation would then clear it. After the timeout the background runner
 // continues the migration, and the start sets no wait of its own while it
 // runs.
-func (c *auditChain) startUpRecord(ctx context.Context) (audit.ChainRecord, error) {
+func (c *auditChain) drainAtStart(ctx context.Context) error {
 	// A process without the worker component claims no durable operation,
 	// also not at start. It reads the stored record, and a worker process
 	// continues a migration that an earlier instance left.
-	if c.runsMigrations {
-		drainCtx, cancel := context.WithTimeout(ctx, auditChainDrainTimeout)
-		defer cancel()
+	if !c.runsMigrations {
+		return nil
+	}
 
-		if err := c.drainMigrations(drainCtx); err != nil {
-			if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(drainCtx.Err(), context.DeadlineExceeded) {
-				return audit.ChainRecord{}, fmt.Errorf("audit chain: %w", err)
-			}
+	drainCtx, cancel := context.WithTimeout(ctx, auditChainDrainTimeout)
+	defer cancel()
 
-			c.logger.WarnContext(ctx, "audit chain drain timed out; the background runner continues the migration")
+	if err := c.drainMigrations(drainCtx); err != nil {
+		if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(drainCtx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("audit chain: %w", err)
 		}
+
+		c.logger.WarnContext(ctx, "audit chain drain timed out; the background runner continues the migration")
 	}
 
-	rec, err := c.store.ChainRecord(ctx)
-	if err != nil {
-		return audit.ChainRecord{}, fmt.Errorf("audit chain: %w", err)
-	}
-
-	return rec, nil
+	return nil
 }
 
 // drainMigrations runs the migration operations that an earlier instance
@@ -814,13 +845,14 @@ func (c *auditChain) markWaitingChange(ctx context.Context, rec audit.ChainRecor
 		return rec, nil
 	}
 
-	rec.Pending = true
+	next := rec
+	next.Pending = true
 
-	if err := c.store.SaveChainRecord(ctx, rec); err != nil {
+	if err := c.store.SwapChainRecord(ctx, rec, next); err != nil {
 		return rec, fmt.Errorf("save audit chain state: %w", err)
 	}
 
-	return rec, nil
+	return next, nil
 }
 
 // cancelWaitingChange clears a waiting change when the setting matches the
@@ -856,15 +888,16 @@ func (c *auditChain) cancelWaitingChange(ctx context.Context, rec audit.ChainRec
 		return rec, nil
 	}
 
-	rec.Pending = false
+	next := rec
+	next.Pending = false
 
-	if err := c.store.SaveChainRecord(ctx, rec); err != nil {
-		return rec, err
+	if err := c.store.SwapChainRecord(ctx, rec, next); err != nil {
+		return rec, fmt.Errorf("save audit chain state: %w", err)
 	}
 
 	c.logger.InfoContext(ctx, "audit chain change canceled: the setting matches the stored state")
 
-	return c.leaveForCancel(ctx, rec)
+	return c.leaveForCancel(ctx, next)
 }
 
 // leaveForCancel leaves maintenance mode for a canceled wait. It leaves only
@@ -891,10 +924,19 @@ func (c *auditChain) leaveForCancel(ctx context.Context, rec audit.ChainRecord) 
 		return rec, fmt.Errorf("leave maintenance mode: %w", err)
 	}
 
-	rec.EnteredMaintenance = false
+	return c.noteMaintenance(ctx, false)
+}
 
-	if err := c.store.SaveChainRecord(ctx, rec); err != nil {
-		return rec, err
+// noteMaintenance stores whether the chain entered maintenance mode itself,
+// and changes no other field of the record that is stored at the write.
+func (c *auditChain) noteMaintenance(ctx context.Context, entered bool) (audit.ChainRecord, error) {
+	rec, err := audit.UpdateChainRecord(ctx, c.store, func(rec audit.ChainRecord) (audit.ChainRecord, error) {
+		rec.EnteredMaintenance = entered
+
+		return rec, nil
+	})
+	if err != nil {
+		return rec, fmt.Errorf("note maintenance mode: %w", err)
 	}
 
 	return rec, nil
@@ -935,18 +977,7 @@ func (c *auditChain) enterMaintenance(ctx context.Context) error {
 // markEnteredMaintenance notes in the stored record that the chain entered
 // maintenance mode itself.
 func (c *auditChain) markEnteredMaintenance(ctx context.Context) error {
-	rec, err := c.store.ChainRecord(ctx)
-	if err != nil {
-		return fmt.Errorf("audit chain: %w", err)
-	}
-
-	if rec.EnteredMaintenance {
-		return nil
-	}
-
-	rec.EnteredMaintenance = true
-
-	if err := c.store.SaveChainRecord(ctx, rec); err != nil {
+	if _, err := c.noteMaintenance(ctx, true); err != nil {
 		return fmt.Errorf("audit chain: %w", err)
 	}
 
@@ -968,16 +999,17 @@ func (c *auditChain) compareRestoredLog(ctx context.Context, rec audit.ChainReco
 		return rec, fmt.Errorf("compare the restored audit log: %w", err)
 	}
 
-	rec.LogReplaced = false
+	next := rec
+	next.LogReplaced = false
 
 	if !agrees {
-		rec.Pending = true
+		next.Pending = true
 
 		c.logger.WarnContext(ctx, "restored audit log does not agree with the audit chain state",
 			slog.String("state", string(rec.State)))
 	}
 
-	if err := c.store.SaveChainRecord(ctx, rec); err != nil {
+	if err := c.store.SwapChainRecord(ctx, rec, next); err != nil {
 		return rec, fmt.Errorf("save audit chain state: %w", err)
 	}
 
@@ -985,7 +1017,7 @@ func (c *auditChain) compareRestoredLog(ctx context.Context, rec audit.ChainReco
 		c.checkRestoredLog(ctx, scopes)
 	}
 
-	return rec, nil
+	return next, nil
 }
 
 // checkRestoredLog checks the chain of every scope of a restored log that
@@ -1019,16 +1051,13 @@ func (c *auditChain) checkRestoredLog(ctx context.Context, scopes []namespace.Na
 // afterRestore is the after-apply step of a restore: when the swap
 // replaced the log, it compares the restored log with the stored state.
 func (c *auditChain) afterRestore(ctx context.Context) error {
-	rec, err := c.store.ChainRecord(ctx)
-	if err != nil {
-		return fmt.Errorf("audit chain after restore: %w", err)
-	}
+	rec, err := c.decide(ctx, func(ctx context.Context, rec audit.ChainRecord) (audit.ChainRecord, error) {
+		if !rec.LogReplaced {
+			return rec, nil
+		}
 
-	if !rec.LogReplaced {
-		return nil
-	}
-
-	rec, err = c.compareRestoredLog(ctx, rec)
+		return c.compareRestoredLog(ctx, rec)
+	})
 	if err != nil {
 		return fmt.Errorf("audit chain after restore: %w", err)
 	}
@@ -1224,10 +1253,8 @@ func (c *auditChain) leaveAfterMigration(ctx context.Context) error {
 		return fmt.Errorf("leave maintenance mode: %w", err)
 	}
 
-	rec.EnteredMaintenance = false
-
-	if err := c.store.SaveChainRecord(ctx, rec); err != nil {
-		return fmt.Errorf("save audit chain state: %w", err)
+	if _, err := c.noteMaintenance(ctx, false); err != nil {
+		return err
 	}
 
 	return nil

@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/blob/blobtest"
@@ -66,7 +67,7 @@ func newTestAuditChain(t *testing.T, setting audit.ChainSetting) *auditChain {
 
 	chain.migrationsRunning.Store(true)
 
-	err = st.SaveChainRecord(t.Context(), audit.ChainRecord{
+	err = audittest.StoreRecord(t.Context(), st, audit.ChainRecord{
 		ChangedAt: time.Now(), ChangedBy: "", State: audit.ChainStateOn, Pending: true,
 		EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
 	})
@@ -419,7 +420,7 @@ func TestApproveWithNothingToApprove(t *testing.T) {
 	}
 
 	rec.Pending = false
-	if err := chain.store.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := audittest.StoreRecord(t.Context(), chain.store, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 
@@ -630,7 +631,7 @@ func newConcurrentApprovalChain(t *testing.T, st *sqlite.Store) *auditChain {
 func saveConcurrentWaitingChange(t *testing.T, st *sqlite.Store) {
 	t.Helper()
 
-	saveErr := st.SaveChainRecord(t.Context(), audit.ChainRecord{
+	saveErr := audittest.StoreRecord(t.Context(), st, audit.ChainRecord{
 		ChangedAt: time.Now(), ChangedBy: "", State: audit.ChainStateOn, Pending: true,
 		EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
 	})
@@ -756,7 +757,7 @@ func TestConcurrentApprovalsOnOneStore(t *testing.T) {
 
 	createPrincipalOfKind(t, first, "alice", principal.KindPerson)
 
-	saveErr := st.SaveChainRecord(t.Context(), audit.ChainRecord{
+	saveErr := audittest.StoreRecord(t.Context(), st, audit.ChainRecord{
 		ChangedAt: time.Now(), ChangedBy: "", State: audit.ChainStateOn, Pending: true,
 		EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
 	})
@@ -1041,7 +1042,7 @@ func TestCheckWritesNoCheckpointWhileAChangeWaits(t *testing.T) {
 
 	rec.Pending = false
 
-	if err := chain.store.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := audittest.StoreRecord(t.Context(), chain.store, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 
@@ -1093,7 +1094,7 @@ func TestCheckWritesNoCheckpointWhileRestoreRuns(t *testing.T) {
 
 	rec.Pending = false
 
-	if err := chain.store.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := audittest.StoreRecord(t.Context(), chain.store, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 
@@ -1157,7 +1158,7 @@ func TestCheckWritesNoCheckpointWhenRestoreCheckFails(t *testing.T) {
 
 	rec.Pending = false
 
-	if err := chain.store.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := audittest.StoreRecord(t.Context(), chain.store, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 
@@ -1285,7 +1286,7 @@ func newFailingTestChain(t *testing.T, fc failCase) *auditChain {
 
 	rec.Pending = false
 
-	if err := chain.store.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := audittest.StoreRecord(t.Context(), chain.store, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 

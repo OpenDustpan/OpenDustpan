@@ -24,10 +24,10 @@ func (s *Store) ChainRecord(ctx context.Context) (audit.ChainRecord, error) {
 	return readChainRecord(ctx, s.queries)
 }
 
-// SaveChainRecord implements audit.ChainStore.
-func (s *Store) SaveChainRecord(ctx context.Context, rec audit.ChainRecord) error {
+// SwapChainRecord implements audit.ChainStore.
+func (s *Store) SwapChainRecord(ctx context.Context, old, next audit.ChainRecord) error {
 	return s.inMinimumTx(ctx, func(q *db.Queries) error {
-		return saveChainRecord(ctx, q, rec)
+		return swapChainRecord(ctx, q, old, next)
 	})
 }
 
@@ -315,33 +315,37 @@ func readChainRecord(ctx context.Context, q *db.Queries) (audit.ChainRecord, err
 	}, nil
 }
 
-// saveChainRecord stores rec in q.
-func saveChainRecord(ctx context.Context, q *db.Queries, rec audit.ChainRecord) error {
-	var pending, entered, replaced int64
-	if rec.Pending {
-		pending = 1
-	}
-
-	if rec.EnteredMaintenance {
-		entered = 1
-	}
-
-	if rec.LogReplaced {
-		replaced = 1
-	}
-
-	err := q.SetAuditChainState(ctx, db.SetAuditChainStateParams{
-		State:              string(rec.State),
-		ChangedAtMs:        codec.Millis(rec.ChangedAt),
-		ChangedBy:          rec.ChangedBy,
-		Pending:            pending,
-		EnteredMaintenance: entered,
-		MigratingAtMs:      codec.OptionalMillis(rec.MigratingAt),
-		LogReplaced:        replaced,
+// swapChainRecord stores next in q when the stored record is still old. The
+// statement compares every column, so it needs no version column: a record
+// that changed and changed back is the record that the caller decided from.
+func swapChainRecord(ctx context.Context, q *db.Queries, old, next audit.ChainRecord) error {
+	n, err := q.SwapAuditChainState(ctx, db.SwapAuditChainStateParams{
+		State:                 string(next.State),
+		ChangedAtMs:           codec.Millis(next.ChangedAt),
+		ChangedBy:             next.ChangedBy,
+		Pending:               codec.Flag(next.Pending),
+		EnteredMaintenance:    codec.Flag(next.EnteredMaintenance),
+		MigratingAtMs:         codec.OptionalMillis(next.MigratingAt),
+		LogReplaced:           codec.Flag(next.LogReplaced),
+		OldState:              string(old.State),
+		OldChangedAtMs:        codec.Millis(old.ChangedAt),
+		OldChangedBy:          old.ChangedBy,
+		OldPending:            codec.Flag(old.Pending),
+		OldEnteredMaintenance: codec.Flag(old.EnteredMaintenance),
+		OldMigratingAtMs:      codec.OptionalMillis(old.MigratingAt),
+		OldLogReplaced:        codec.Flag(old.LogReplaced),
 	})
 	if err != nil {
-		return fmt.Errorf("save audit chain state: %w", err)
+		return fmt.Errorf("swap audit chain state: %w", err)
 	}
 
-	return nil
+	if n == 1 {
+		return nil
+	}
+
+	if _, err := readChainRecord(ctx, q); err != nil {
+		return err
+	}
+
+	return audit.ErrChainRecordChanged
 }

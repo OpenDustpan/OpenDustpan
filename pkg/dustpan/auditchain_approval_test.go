@@ -13,6 +13,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -22,8 +23,8 @@ import (
 // chainApprovalStore is the store surface the approval tests use: the audit
 // chain state, the server scope list and check, and the atomic approval.
 type chainApprovalStore interface {
-	ChainRecord(ctx context.Context) (audit.ChainRecord, error)
-	SaveChainRecord(ctx context.Context, rec audit.ChainRecord) error
+	audit.ChainRecordStore
+
 	List(ctx context.Context, ns namespace.Name, page audit.Page) (audit.Listing, error)
 	Check(ctx context.Context, ns namespace.Name) (audit.CheckResult, error)
 	ApproveChainChange(
@@ -68,7 +69,7 @@ func approvalEntryCount(t *testing.T, st chainApprovalStore) int {
 func saveWaitingChange(t *testing.T, st chainApprovalStore) {
 	t.Helper()
 
-	err := st.SaveChainRecord(t.Context(), audit.ChainRecord{
+	err := audittest.StoreRecord(t.Context(), st, audit.ChainRecord{
 		ChangedAt: time.Now(), ChangedBy: "", State: audit.ChainStateOn, Pending: true,
 		EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
 	})
@@ -469,7 +470,7 @@ func (f failingApprovalStore) ApproveChainChange(
 
 	rec.Pending = false
 
-	err = f.SaveChainRecord(other, rec)
+	err = audittest.StoreRecord(other, f, rec)
 	if err != nil {
 		return durable.Operation{}, err
 	}
@@ -512,7 +513,7 @@ func startFailingApproval(
 
 		rec.EnteredMaintenance = false
 
-		err = st.SaveChainRecord(t.Context(), rec)
+		err = audittest.StoreRecord(t.Context(), st, rec)
 		if err != nil {
 			t.Fatalf("clear the maintenance mark: %v", err)
 		}

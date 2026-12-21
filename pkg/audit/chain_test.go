@@ -403,6 +403,9 @@ type fakeChain struct {
 	scopes map[namespace.Name][]audit.Entry
 	rec    audit.ChainRecord
 	fail   error
+	// beforeSwap runs before each comparison of a swap. A nil function does
+	// nothing.
+	beforeSwap func()
 }
 
 func newFakeChain() *fakeChain {
@@ -410,13 +413,23 @@ func newFakeChain() *fakeChain {
 		scopes: map[namespace.Name][]audit.Entry{},
 		rec:    recordOf(audit.ChainStateOn, 0),
 		fail:   nil,
+
+		beforeSwap: nil,
 	}
 }
 
 func (f *fakeChain) ChainRecord(context.Context) (audit.ChainRecord, error) { return f.rec, nil }
 
-func (f *fakeChain) SaveChainRecord(_ context.Context, rec audit.ChainRecord) error {
-	f.rec = rec
+func (f *fakeChain) SwapChainRecord(_ context.Context, old, next audit.ChainRecord) error {
+	if f.beforeSwap != nil {
+		f.beforeSwap()
+	}
+
+	if f.rec != old {
+		return audit.ErrChainRecordChanged
+	}
+
+	f.rec = next
 
 	return nil
 }
@@ -679,3 +692,60 @@ func TestChainSetEntry(t *testing.T) {
 
 // errFakeRead is the read failure of the fake chain store.
 var errFakeRead = errors.New("read failed")
+
+// TestMigrationKeepsTheMarksOfAnotherWriter runs a migration to each state
+// while another writer sets the two marks that the migration does not own,
+// before each write of the record. The migration must keep them.
+func TestMigrationKeepsTheMarksOfAnotherWriter(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range []audit.ChainState{audit.ChainStateOn, audit.ChainStateOff} {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeChain()
+			f.put(walkEntry(1))
+			f.beforeSwap = func() { f.rec.EnteredMaintenance, f.rec.LogReplaced = true, true }
+
+			change := audit.ChainChange{At: time.UnixMilli(5000).UTC(), By: "alice", To: state}
+			if err := audit.MigrateChain(t.Context(), f, []namespace.Fence{{Namespace: "acme"}}, change); err != nil {
+				t.Fatalf("migrate: %v", err)
+			}
+
+			want := audit.ChainRecord{
+				ChangedAt: change.At, ChangedBy: "alice", State: state, Pending: false,
+				EnteredMaintenance: true, MigratingAt: time.Time{}, LogReplaced: true,
+			}
+			if f.rec != want {
+				t.Fatalf("record after the migration = %+v, want %+v", f.rec, want)
+			}
+		})
+	}
+}
+
+// TestUpdateChainRecordStops proves that an update whose writes always lose
+// ends with ErrChainRecordChanged, and that an error of the change stops it
+// with no write.
+func TestUpdateChainRecordStops(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeChain()
+	reads := 0
+	f.beforeSwap = func() { reads++; f.rec.ChangedAt = f.rec.ChangedAt.Add(time.Second) }
+
+	_, err := audit.UpdateChainRecord(t.Context(), f, func(r audit.ChainRecord) (audit.ChainRecord, error) {
+		return r, nil
+	})
+	if !errors.Is(err, audit.ErrChainRecordChanged) || reads != 10 {
+		t.Fatalf("update that always loses: err = %v after %d attempts, want ErrChainRecordChanged after 10", err, reads)
+	}
+
+	refused := errors.New("refused")
+
+	_, err = audit.UpdateChainRecord(t.Context(), f, func(r audit.ChainRecord) (audit.ChainRecord, error) {
+		return r, refused
+	})
+	if !errors.Is(err, refused) || reads != 10 {
+		t.Fatalf("update with a refused change: err = %v, attempts %d, want the refusal and no write", err, reads)
+	}
+}

@@ -1,120 +1,83 @@
 ## Context
 
-Two or more instances share one PostgreSQL database. Each instance has its own process clock. Audit append and lease, session, and sign-in expiry must agree across instances. Main already has chain append concurrency tests and a DatabaseClock port with a store test.
+Several instances share one database, and each has its own process clock. The spike `docs/spikes/multi-instance.md` found two gaps: M10, the save of the audit chain record without a comparison, and M23, the lease of a Pulumi update, the session and the sign-in request on the clock of the process.
 
 ## Decisions
 
-1. **Compare-and-swap for audit append.** Audit append keeps the current entry row and head value with no new table and adds a conditional UPDATE with WHERE head equal to the expected head in the same transaction as the entry insert. A mismatch changes zero rows and returns the stored head. The API layer returns 409 with the new head, and the calling client reads again and sends again. No retry loop lives in the store.
-2. **Shared clock for expiry.** Expiry reads the database clock in the same statement that reads the row, with NOW and CURRENT_TIMESTAMP on PostgreSQL and the same-statement read on SQLite. The process clock never decides expiry. The hash input of ADR 72 decision 6 and ADR 240 stays unchanged. Tests fix the clock through the store DatabaseClock port.
+1. **The port has no write of the chain record without a comparison.** `SwapChainRecord(ctx, old, next)` replaces `SaveChainRecord`. The statement is one `UPDATE` that compares every column. So a writer cannot forget the comparison.
+2. **Two ways to use it.** `audit.UpdateChainRecord` reads, calls a function and swaps, and does it again after a loss. A change of one field uses it. A decision that also reads the log or the operations runs through `auditChain.decide`, which runs the complete decision again after a loss. Both stop after 10 losses with `ErrChainRecordChanged`, so a start fails closed.
+3. **A migration keeps the marks of others.** The two writes of a migration keep `EnteredMaintenance` and `LogReplaced` of the record that they replace.
+4. **The read that decides returns the clock.** `GetUpdate`, `GetSessionByDigest` and `TakeRequest` read the clock of the database in the statement that reads the row. The domain compares the expiry with that time. There is no second read and no other source: a failed statement gives no row and no time.
+5. **The issue uses the same clock.** The start and the renewal of an update lease count from the time of the read that they decide on. The start of a session and of a sign-in request reads the database clock.
+6. **Each text field of an entry has a limit in `Entry.Validate`.** Both stores call it before the transaction opens. A sum over the complete entry adds nothing to limits on each field.
 
 ## Structure
 
-The unexported audit head checker lives behind the store port constructor; only the constructor makes a valid checker and it checks the expected head invariant. No new tool. No custom analyzer.
+The bug class "a write of the record from an old read" goes away with the unconditional method. The bug class "an expiry on the process clock" goes away for a type when its check takes the time from the row and the service holds no clock for it.
 
-## Risks
+## Contract
 
-- Process clock skew causes one instance to expire early when the guard reads the wrong clock.
-- Lost update of the audit head breaks the hash chain check.
+`pkg/audit`:
+
+```go
+type ChainRecordStore interface {
+	ChainRecord(ctx context.Context) (ChainRecord, error)
+	SwapChainRecord(ctx context.Context, old, next ChainRecord) error
+}
+
+func UpdateChainRecord(
+	ctx context.Context, store ChainRecordStore, change func(rec ChainRecord) (ChainRecord, error),
+) (ChainRecord, error)
+```
+
+`SwapChainRecord` returns `ErrChainRecordChanged` (the stored record is not `old`) and `ErrChainStateMissing` (no row). `ChainStore` embeds `ChainRecordStore`.
+
+No table, route or CLI output changes.
 
 ## Layers (defense in depth)
 
-| Layer | Guard | Hostile test |
+| Layer | Guard | Test |
 | --- | --- | --- |
-| boundary check | Store checks expected head with WHERE head equal to expected in the same transaction as the fence check. | Two concurrent appends with the same expected head; one stores and one gets a mismatch with no partial write. |
-| limit | Store bounds the entry bytes and the service bounds one failure write per sign-in attempt. | Append of an entry above the bound fails before the chain write. |
-| authorize at point of use | Append checks the grant on the namespace at point of use in the same transaction. | Caller without the grant gets a refusal and no head move. |
+| Store, chain record | The comparison in the statement of the write. | Eight writers from one record have one winner. A difference in each field alone refuses the write. |
+| Server, chain record | A lost decision runs again from the new record. | A start that read "on" before another instance stored "off" keeps "off". |
+| Server, chain record | The limit of the attempts. | A start whose writes all lose ends with an error and stores nothing. |
+| Domain, entry | The byte limit of each text field. | A field one byte over its limit refuses the entry, and the head stays. |
+| Domain, lease | The expiry against the time of the read. | A process clock one hour ahead or behind changes no answer. |
+| Store, lease | Each write checks the lease digest and the status in its transaction. | On main: `pkg/store/storetest/updates.go`. |
 
-## Diagrams
+A lost swap is not a refusal of a caller, so it writes no denied entry. The start logs its error.
 
-After this change:
+## Each expiry decision and its clock
 
-```mermaid
-sequenceDiagram
-participant C as CLI
-participant A as api
-participant S as store
-participant D as database
-C->>A: append audit entry with expected head
-A->>S: AppendChain with expected head
-S->>D: INSERT entry and UPDATE head WHERE head = expected
-D-->>S: one row or zero rows
-S-->>A: stored or head mismatch
-A-->>C: 200 or 409 with retry
-```
+"Database" means that the decision reads the clock of the database. "Process" means the clock of the instance that serves the request.
 
-## Quality attributes
+| Decision | Clock on main | This change |
+| --- | --- | --- |
+| Claim of a durable operation, schedule, worker heartbeat | Database | No change |
+| Audit sink lease, blob delete lease | Database | No change |
+| Runner claim, job claim | Database | No change |
+| Sign-in failure window, lock of a sign-in name | Database | No change |
+| Deadline of a blob write attempt, sweeps of blobs | Database | No change |
+| Inactivity disable of tokens and accounts | Database | No change |
+| Lease of a Pulumi update | Process | Database |
+| Stored console session: idle limit and maximum length | Process | Database |
+| Stored sign-in request | Process | Database |
+| Sealed console cookies, proof nonce | Process, ADR 297 decision 1 | No change |
+| Proof of a runner | Process, ADR 133 decision 5: at most 60 seconds | No change |
+| Temporary administrator of the host command | Process, ADR 245 decision 19: accepted | No change |
+| Notification delivery lease | Process, ADR 298 decision 11: named in the guide | No change |
+| Signed URL of a registry file | Process, 60 seconds of tolerance (ADR 426) | No change |
+| Access token, job token, first administrator code | Process | Not in this change |
+| Grant with an expiry | Process | Not in this change |
+| Code of a password reset, passkey challenge, pending sign-in, TOTP lock, step-up challenge | Process | Not in this change |
+| Link request of a forge account or a chat account | Process | Not in this change |
+| Join token and handoff token of a runner | Process | Not in this change |
+| Profile session, quota reservation, freeze window | Process | Not in this change |
+| Lease of a workspace claim with no job, upload window of a state version | Process | Not in this change |
 
-| Attribute | Target | Unit | Scope |
-| --- | --- | --- | --- |
-| latency | p99 below 150 ms at 10 appends per second | ms | audit append transaction on PostgreSQL |
-| storage | 0 new tables and 1 new row per append | rows | audit chain rows per append |
+The rows "Not in this change" live for minutes to months. Skew moves their end by the skew and lets no second holder in, except for the lease of a workspace claim. They are a follow-up of #670.
 
-## Threat model
+## Risks
 
-Data flow and trust boundaries:
-
-```mermaid
-flowchart LR
-subgraph client[untrusted client]
-C[CLI or console]
-end
-subgraph server[server process]
-A[api handler]
-S[store port]
-end
-subgraph db[(shared PostgreSQL)]
-H[audit head]
-E[expiry rows]
-end
-C-->A-->S-->H
-S-->E
-```
-
-| Boundary | STRIDE | Threat | Layer | Guard | Hostile test |
-| --- | --- | --- | --- | --- | --- |
-| client to server | T | Tamper with the audit head from a second instance to overwrite an entry. | boundary check | Allowlist for scope and head format; reject unknown values. | Send a malformed head; server refuses with no state change. |
-| client to server | T | Tamper with the audit head from a second instance to overwrite an entry. | encode or contain | Placeholders only in SQL; no string-built query. | Send a head with SQL text; query treats it as a value and matches no row. |
-| client to server | T | Tamper with the audit head from a second instance to overwrite an entry. | limit | Bound entry bytes and one failure write per attempt. | Send a large entry and a burst of failures; server bounds and counts once each. |
-| client to server | T | Tamper with the audit head from a second instance to overwrite an entry. | authorize at point of use | Check the grant on the namespace at the append and read. | Call append without the grant; server refuses and moves no head. |
-| client to server | T | Tamper with the audit head from a second instance to overwrite an entry. | fail closed | Mismatch and clock read error fail closed with no head move. | Force a mismatch and a database gap; server answers mismatch or 503 and writes nothing. |
-| server to database | E | Extend a lease or session past expiry from a stale instance. | boundary check | Read the database clock in the same statement as the row. | Skew the process clock by 60 s; expiry answer stays the same on both instances. |
-| server to database | E | Extend a lease or session past expiry from a stale instance. | encode or contain | Use a typed timestamp value with no string mix. | Send a crafted timestamp string; server parses by allowlist or refuses. |
-| server to database | E | Extend a lease or session past expiry from a stale instance. | limit | Bound renewal interval and budget window with stored values. | Flood renewals; server applies rate and window bounds. |
-| server to database | E | Extend a lease or session past expiry from a stale instance. | authorize at point of use | Check the claim token in the same transaction as the write. | Write with a stale token after takeover; transaction changes zero rows. |
-| server to database | E | Extend a lease or session past expiry from a stale instance. | fail closed | Stale token and expired lease deny the write. | Replay a stale renewal; server refuses and leaves the new claim in place. |
-
-## Contracts
-
-**audit chain**
-
-- Invariant: One head per scope. Append moves the head forward by one.
-- Invariant: Concurrent appends never overwrite each other.
-- Invariant: The hash input is unchanged by the head check.
-- `AppendChain`: pre: Caller holds the expected head read from the database.; Caller holds the namespace fence of the scope.. Post: If the expected head matches, the entry is stored and the head moves by one.; If the expected head does not match, no row changes and the caller gets the new head..
-
-**expiry**
-
-- Invariant: Expiry compares against the shared database clock in the same statement.
-- `IsExpired`: pre: Caller passes a stored expiry timestamp.. Post: Answer uses the database clock value read in the same statement.; A clock read error denies and reports 503 with Retry-After 5..
-
-## Failure modes
-
-| Step | Failure | Retry | State after |
-| --- | --- | --- | --- |
-| Audit chain append | Two instances append to one audit chain with the same expected head. | Loser reads the new head from the 409 body and calls AppendChain again. | Chain head moves by two, with both entries stored in order. |
-| Lease renewal | Database gap spans the lease. | Worker reclaims after the gap; the step checks the token again. | Expired claim is taken over or the operation fails closed. |
-| Shared clock read | Database clock read fails. | No retry in the server; the client retries after Retry-After 5. | No head move and no expiry decision. |
-
-## Change impact (computed from main)
-
-Tests:
-
-- `pkg/manuallock/manuallock_test.go` names `namespace.Fence`
-- `internal/removalalertsvc/fakes_test.go` names `namespace.Fence`
-- `pkg/outputshare/outputsharetest/mem_test.go` names `namespace.Fence`
-
-ADRs:
-
-- `docs/adr/0004-namespaces-regions-and-fencing.md` names `namespace.Fence`
-- `docs/adr/0239-force-unlock-needs-unit-write-forced-on-every-opentofu-route.md` names `namespace.Fence`
-- `docs/adr/0265-a-unit-shows-all-its-states-with-one-fixed-set-of-words.md` names `namespace.Fence`
+- Two instances that start again and again can use the 10 attempts of a start. The start then fails and names the cause.
+- The clock of a new primary can differ after a failover. ADR 298 decision 11 gives the bound.

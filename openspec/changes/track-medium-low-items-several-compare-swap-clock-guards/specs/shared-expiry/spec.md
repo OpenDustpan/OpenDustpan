@@ -1,29 +1,33 @@
 ## ADDED Requirements
 
-### Requirement: Database clock expiry
+### Requirement: The lease of a Pulumi update follows the database clock
 
-When the server reads a lease, session, or sign-in expiry through IsExpired, the server SHALL decide expiry through IsExpired against the database clock read in the same statement.
+The server SHALL decide whether the lease of a Pulumi update is live with the time of the database, read in the statement that reads the update. It SHALL count the end of a new or renewed lease from that time. The clock of the instance SHALL NOT change the decision or the end.
 
-#### Scenario: Skewed process clock through IsExpired
-- **WHEN** one instance with a process clock 60 s ahead calls IsExpired on a lease, session, or sign-in expiry
-- **THEN** both instances report the same live or expired answer from IsExpired
+#### Scenario: An instance with a fast clock
+- **WHEN** the clock of an instance is one hour ahead and a CLI renews a live lease through it
+- **THEN** the renewal succeeds, and the new end is the requested time after the time of the database
 
-### Requirement: Clock gap fails closed
+#### Scenario: An instance with a slow clock
+- **WHEN** the clock of an instance is one hour behind and a CLI writes with a lease that ended on the database clock
+- **THEN** the server refuses the write with the error of an expired lease and stores nothing
 
-When the database clock read for IsExpired fails, the server SHALL answer 503 with Retry-After 5 in the shape of the API.
+### Requirement: A stored session follows the database clock
 
-#### Scenario: Gap during IsExpired read
-- **WHEN** the database clock read for IsExpired fails
-- **THEN** the server writes nothing and answers 503 with Retry-After 5
+The server SHALL decide the idle limit and the maximum length of a stored console session with the time of the database, read in the statement that reads the session. The start time of a session SHALL come from the database clock.
 
-### Requirement: Shared failure budget
+#### Scenario: Skewed instances
+- **WHEN** a session is past its idle limit on the database clock and a request arrives at an instance with a clock one hour behind
+- **THEN** the server refuses the session
 
-When a sign-in fails, the server SHALL record the failure once in the shared database windowed counter.
+#### Scenario: A session from a fast instance
+- **WHEN** an instance with a clock one hour ahead starts a session
+- **THEN** the session ends its maximum length after the time of the database, not one hour later
 
-#### Scenario: Failures from two instances
-- **WHEN** failed sign-in attempts arrive through different instances
-- **THEN** the budget counts each failure once and refuses sign-in past the stored window
+### Requirement: A stored sign-in request follows the database clock
 
-#### Scenario: Success writes nothing
-- **WHEN** a sign-in succeeds
-- **THEN** the budget row stays unchanged
+The server SHALL decide the expiry of a stored sign-in request with the time of the database, read in the statement that takes the request. The request SHALL work once, also when it expired.
+
+#### Scenario: A callback at a skewed instance
+- **WHEN** a request expired on the database clock and the callback arrives at an instance with a clock one hour behind
+- **THEN** the server refuses the callback and the request is gone
