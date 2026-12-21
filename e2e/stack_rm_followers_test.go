@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -29,7 +30,7 @@ func TestPulumiStackRemoveWithHiddenFollower(t *testing.T) {
 	}
 }
 
-func checkStackRemoval(t *testing.T, cli e2e.Install, store e2e.Store) {
+func newRemovalStack(t *testing.T, cli e2e.Install, store e2e.Store) (*e2e.Env, *refusalPerson) {
 	t.Helper()
 	ctx := t.Context()
 	env := e2e.NewEnvWithSignIn(ctx, t, cli, store)
@@ -39,8 +40,12 @@ func checkStackRemoval(t *testing.T, cli e2e.Install, store e2e.Store) {
 	if res := runRefusalCLI(t, env, cli, admin, "stack", "init", refusalNamespace+"/prod"); res.ExitCode != 0 {
 		t.Fatalf("stack init exited with %d", res.ExitCode)
 	}
-	original := removalStackID(t, env)
+	return env, admin
+}
 
+func hideRemovalFollower(t *testing.T, env *e2e.Env, admin *refusalPerson) (e2ePrincipalToken, []string, func()) {
+	t.Helper()
+	ctx := t.Context()
 	manager := newTriggerPerson(ctx, t, env, "bo", "")
 	principalCall(ctx, t, env, principalStep{
 		http.MethodPost,
@@ -55,6 +60,15 @@ func checkStackRemoval(t *testing.T, cli e2e.Install, store e2e.Store) {
 		t.Errorf("expected a hidden workspace, status %d", status)
 	}
 
+	return manager, hidden, removeTrigger
+}
+
+func checkStackRemoval(t *testing.T, cli e2e.Install, store e2e.Store) {
+	t.Helper()
+	ctx := t.Context()
+	env, admin := newRemovalStack(t, cli, store)
+	original := removalStackID(t, env)
+	manager, hidden, removeTrigger := hideRemovalFollower(t, env, admin)
 	remove := func() e2e.Result {
 		t.Helper()
 		res, runErr := env.RunAs(
@@ -77,6 +91,9 @@ func checkStackRemoval(t *testing.T, cli e2e.Install, store e2e.Store) {
 	res := remove()
 	checkRemovalResponse(t, env.Recorder.Entries()[start:], hidden)
 	checkRemovalOutput(t, res, hidden)
+	if strings.Contains(strings.ToLower(res.Stdout+res.Stderr), "resources") {
+		t.Error("stack rm reported resources on an empty stack")
+	}
 	checkRemovalAudit(t, env)
 	if removalStackID(t, env) != original {
 		t.Fatal("stack ID changed after refusal")
@@ -86,7 +103,7 @@ func checkStackRemoval(t *testing.T, cli e2e.Install, store e2e.Store) {
 	if retry := remove(); retry.ExitCode != 0 {
 		t.Fatalf("stack rm after trigger removal exited with %d", retry.ExitCode)
 	}
-	_, status, err = env.StackID(ctx, refusalNamespace, "web", "prod")
+	_, status, err := env.StackID(ctx, refusalNamespace, "web", "prod")
 	if err != nil || status != http.StatusNotFound {
 		t.Fatalf("expected no stack after removal, status %d", status)
 	}
@@ -187,14 +204,11 @@ func checkRemovalOutput(t *testing.T, res e2e.Result, hidden []string) {
 	t.Helper()
 	output := res.Stdout + res.Stderr
 	if res.ExitCode == 0 || !strings.Contains(output, removalMessage) {
-		t.Error("expected stack rm to fail with the count and force hint")
-	}
-	if strings.Contains(strings.ToLower(output), "resources") {
-		t.Error("stack rm reported resources on an empty stack")
+		t.Error("expected stack removal to fail with the count and force hint")
 	}
 	for _, value := range hidden {
 		if strings.Contains(output, value) {
-			t.Error("stack rm disclosed the follower or trigger")
+			t.Error("stack removal disclosed the follower or trigger")
 		}
 	}
 }
@@ -217,4 +231,113 @@ func checkRemovalAudit(t *testing.T, env *e2e.Env) {
 	if count != 1 {
 		t.Fatalf("got %d stack management entries, want 1", count)
 	}
+}
+
+func TestPulumiDestroyRemoveWithHiddenFollower(t *testing.T) {
+	t.Parallel()
+	cli := installOneVersion(t, e2e.Pulumi())
+	for _, store := range databasesUnderTest(t) {
+		t.Run(string(store), func(t *testing.T) {
+			t.Parallel()
+			skipWithoutStore(t, store)
+			checkDestroyRemoval(t, cli, store)
+		})
+	}
+}
+
+func checkDestroyRemoval(t *testing.T, cli e2e.Install, store e2e.Store) {
+	t.Helper()
+	env, admin := newRemovalStack(t, cli, store)
+	original := removalStackID(t, env)
+	// The built-in provider deletes this reference without a cloud account.
+	// Keep the checkpoint small so the recorder can check each full export.
+	const provider = "urn:pulumi:prod::web::pulumi:providers:pulumi::default"
+	const deployment = `{"version":3,"deployment":{"manifest":{},"resources":[` +
+		`{"urn":"` + provider + `","type":"pulumi:providers:pulumi","custom":true,"id":"provider"},` +
+		`{"urn":"urn:pulumi:prod::web::pulumi:pulumi:StackReference::ref","type":"pulumi:pulumi:StackReference",` +
+		`"provider":"` + provider + `::provider","custom":true,"id":"refuse/web/other","inputs":{"name":"refuse/web/other"}}]}}`
+	file := writeImportFile(t, deployment)
+	imported := runRefusalCLI(t, env, cli, admin, "stack", "import", "--stack", removalStack, "--file", file)
+	if imported.ExitCode != 0 {
+		t.Fatalf("stack import exited with %d", imported.ExitCode)
+	}
+	before := removalResources(t, env, cli, admin)
+	if len(before) != 2 || before[1]["type"] != "pulumi:pulumi:StackReference" {
+		t.Fatal("missing managed stack reference before destroy")
+	}
+	custom, ok := before[1]["custom"].(bool)
+	if !ok || !custom {
+		t.Fatal("stack reference is not a custom resource")
+	}
+	manager, hidden, _ := hideRemovalFollower(t, env, admin)
+	start := len(env.Recorder.Entries())
+	res, err := env.RunAs(t.Context(), cli, env.ProjectDir(), []string{"PULUMI_ACCESS_TOKEN=" + manager.token.Secret},
+		"destroy", "--remove", "--stack", removalStack, "--yes", "--non-interactive", "--skip-preview")
+	if err != nil {
+		t.Fatal("cannot run destroy --remove")
+	}
+	entries := env.Recorder.Entries()[start:]
+	checkRemovalResponse(t, entries, hidden)
+	checkDestroyOrder(t, entries)
+	if strings.Contains(res.Stdout+res.Stderr, "Stack still contains resources") {
+		t.Error("destroy --remove reported that resources remain")
+	}
+	checkRemovalOutput(t, res, hidden)
+	checkRemovalAudit(t, env)
+	if removalStackID(t, env) != original {
+		t.Fatal("stack ID changed after refusal")
+	}
+	if len(removalResources(t, env, cli, admin)) != 0 {
+		t.Error("resources remain after destroy")
+	}
+}
+
+func removalResources(t *testing.T, env *e2e.Env, cli e2e.Install, admin *refusalPerson) []exportResource {
+	t.Helper()
+	res := runRefusalCLI(t, env, cli, admin, "stack", "export", "--stack", removalStack)
+	if res.ExitCode != 0 {
+		t.Fatalf("stack export exited with %d", res.ExitCode)
+	}
+	var doc struct {
+		Deployment *exportDeployment `json:"deployment"`
+	}
+	if json.Unmarshal([]byte(res.Stdout), &doc) != nil || doc.Deployment == nil {
+		t.Fatal("invalid stack export")
+	}
+	return doc.Deployment.Resources
+}
+
+func checkDestroyOrder(t *testing.T, entries []e2e.Entry) {
+	t.Helper()
+	const path = "/api/stacks/" + removalStack
+	var completionPath string
+	complete := false
+	for i := range entries {
+		entry := &entries[i]
+		switch {
+		case entry.Method == http.MethodPost && entry.Path == path+"/destroy":
+			completionPath = path + "/update/" + destroyUpdateID(t, entry) + "/complete"
+			complete = false
+		case entry.Method == http.MethodPost && entry.Path == completionPath:
+			complete = entry.Status == http.StatusOK && strings.TrimSpace(entry.RequestBody) == `{"status":"succeeded"}`
+		case entry.Method == http.MethodDelete && entry.Path == path:
+			if !complete || entry.Query != "force=false" {
+				t.Fatal("expected a successful destroy before DELETE without force")
+			}
+		default:
+			continue
+		}
+	}
+}
+
+func destroyUpdateID(t *testing.T, entry *e2e.Entry) string {
+	t.Helper()
+	var destroy struct {
+		ID string `json:"updateID"`
+	}
+	err := json.Unmarshal([]byte(entry.ResponseBody), &destroy)
+	if entry.Status != http.StatusOK || err != nil || destroy.ID == "" {
+		t.Fatal("missing destroy update ID")
+	}
+	return destroy.ID
 }
