@@ -637,6 +637,10 @@ median of 3 runs.
   A. Most of it is the module: the guest RAM is 128 MiB.
 - The compilation cache is 68 MiB, against 1.1 GiB in route A. The emulator
   is small code. The image is data in the module.
+- Not measured: the boot without the Wizer snapshot (`OPTIMIZATION_MODE=native`),
+  because all runs used the snapshot.
+- Not measured: the memory of each step, because the RSS is one peak for
+  the whole run.
 
 ### Profile
 
