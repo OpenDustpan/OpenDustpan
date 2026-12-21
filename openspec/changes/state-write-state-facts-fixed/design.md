@@ -6,7 +6,7 @@ The state.write guard, record writer and access check live in pkg/gate.
 
 1. **Facts from the states.** Build facts from the old and new state of the operation. An unreadable or client-encrypted body gives available false with a reason.
 2. **Records.** Write the allow record with the step. Write a refusal record in its own transaction. If it cannot commit, fail closed with gate.unavailable.
-3. **Limits.** Wire the limited authorizer on every route for all object kinds. Cap counted resources at 10000 and fail threshold comparisons closed above it.
+3. **Limits.** Wire the limited authorizer on every route for all object kinds. A comparison of more than 100000 instances fails with `gate.limit`. An approval default does not apply at state.write.
 
 ## Structure
 
@@ -14,14 +14,14 @@ The unexported guard type of pkg/gate is built only by its constructor, which ch
 
 ## Risks
 
-- Large states raise fact build time; the cap is 10000 resources.
+- Large states raise fact build time; the limit is 100000 instances.
 - A concurrent write changes the stored state; the fence rolls back the step and its record.
 
 ## Layers (defense in depth)
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
-| port adapter | The fact builder maps encrypted bodies to available false and caps counts. | Send a client-encrypted state and a 20000-resource state. |
+| port adapter | The fact builder maps encrypted bodies to available false and refuses a comparison above the limit. | Send a client-encrypted state and a state above 100000 instances. |
 | service | The service writes step and allow record in one transaction. | Lose the fence before commit; nothing commits. |
 | HTTP handler | The handler runs the limited authorizer. | Call a route with a forbid limit; it returns 403 gate.limited. |
 
@@ -80,7 +80,7 @@ denied --> refused
 
 | Attribute | Target | Unit | Scope |
 | --- | --- | --- | --- |
-| counted resources per evaluation | 10000 | entries | state.write fact document |
+| counted resources per evaluation | 100000 | entries | state.write fact document |
 
 ## Threat model
 
@@ -101,7 +101,7 @@ flowchart TB
 | --- | --- | --- | --- | --- | --- |
 | CLI to server | E | A caller with grants but a forbid access limit writes state. | boundary check | The handler allowlists the operation kind. | Send an unknown kind; it is rejected. |
 | CLI to server | E | A caller with grants but a forbid access limit writes state. | encode or contain | The record holds facts and a SHA-256, no raw state. | Inspect the record for raw bytes. |
-| CLI to server | E | A caller with grants but a forbid access limit writes state. | limit | Counted resources cap at 10000. | Send 20000 resources; no panic. |
+| CLI to server | E | A caller with grants but a forbid access limit writes state. | limit | A comparison above 100000 instances fails. | Send a state above the limit; the write is refused with no panic. |
 | CLI to server | E | A caller with grants but a forbid access limit writes state. | authorize at point of use | The limited authorizer runs before the call. | Call with a forbid limit; 403 gate.limited. |
 | CLI to server | E | A caller with grants but a forbid access limit writes state. | fail closed | A record store failure gives gate.unavailable. | Break the record store; 503 and no state change. |
 

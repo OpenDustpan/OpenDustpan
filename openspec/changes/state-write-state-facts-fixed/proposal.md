@@ -1,5 +1,5 @@
 ---
-version: 8
+version: 9
 ---
 
 Issue: #1258.
@@ -18,9 +18,9 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| A gate refuses the state write | 403 {"code": "gate.denied", "message": "state.write refused by gate <id>, record <gdr-id>. Run dustpan gates show <gdr-id>."} | `dustpan gates show <gdr-id>` |
-| An access limit refuses the call | 403 {"code": "gate.limited", "message": "access limit <id> refuses <action>, record <gdr-id>. Run dustpan gates show <gdr-id>."} | `dustpan gates show <gdr-id>` |
-| A gate in enforce mode errors at state.write | 409 {"code": "gate.rule-failed", "message": "gate <id> error, record <gdr-id>. Run dustpan gates show <gdr-id>."} | `dustpan gates show <gdr-id>` |
+| A gate refuses the state write | 403 {"code": "gate.denied", "message": "state.write refused by gate <id>, record <gdr-id>. Read the decision record <gdr-id>."} | `GET /api/dustpan/v1/namespaces/{namespace}/decision-records/{id}` |
+| An access limit refuses the call | 403 {"code": "gate.limited", "message": "access limit <id> refuses <action>, record <gdr-id>. Read the decision record <gdr-id>."} | `GET /api/dustpan/v1/namespaces/{namespace}/decision-records/{id}` |
+| A gate in enforce mode errors at state.write | 409 {"code": "gate.rule-failed", "message": "gate <id> error, record <gdr-id>. Read the decision record <gdr-id>."} | `GET /api/dustpan/v1/namespaces/{namespace}/decision-records/{id}` |
 
 Evidence for the claims above:
 
@@ -34,7 +34,7 @@ Evidence for the claims above:
 - Fill state.available, state.resources and state.removed for each tool-neutral operation that holds old and new state, with encrypted bodies mapped to available false and continued write.
 - Write the allow record in the step transaction and the refusal record in its own transaction, and name the record ID in the audit entry.
 - List workspace lock, manual lock, freeze, override switches and safe delete in the record.
-- Apply approval defaults at state.write with distinct eligible approvers.
+- Say in the API answer of an approval default and in the docs that it does not cover a direct CLI write, and name the gate at state.write that does.
 - Wire LimitedAuthorizer for every route and handle unit, namespace, collection and installation objects in CheckAccess.
 
 Out of scope:
@@ -42,6 +42,7 @@ Out of scope:
 - New decision points
 - Console run page
 - Unit-import import object fact schema
+- Approval defaults at state.write
 - Cross-requirement distinct-approver combining, in several-approval-requirements-one-change
 
 Depends on:
@@ -108,6 +109,9 @@ none
 
 Questions considered and answered:
 
+- Does an approval default apply at state.write? No (decision of the project lead, 2026-12-21). ADR 225 decision 4 defines a default over the facts of `change.planned`, and a CLI cannot wait. A gate at state.write covers a direct write.
+- What is the resource limit? 100000 instances, as main has it. Above it the comparison fails with `gate.limit`.
+- Which status does a refusal have? The tool-compatible routes keep the error shape and the status of their own API. `gate.unavailable` is a code of the tool-neutral API.
 - Must an encrypted body block the write? No. ADR 365 decision 4: "`state.available` is `false`, the decision record says why, and the write goes on under the gates that apply."
 - Is the record in the step transaction? Yes. ADR 229 decision 5: "The store checks the fence and writes it in the same transaction as the step that it explains."
 

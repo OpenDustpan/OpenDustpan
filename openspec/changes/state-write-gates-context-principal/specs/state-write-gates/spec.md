@@ -1,12 +1,16 @@
 ## ADDED Requirements
 
-### Requirement: Map stored agent kind to gate fact
+### Requirement: No agent fact without proof
 
-When the caller holds kind identity.KindAgent, the server SHALL set context.principal.kind to agent at state.write.
+The server SHALL set context.principal.kind to agent only for a caller whose credential proves the agent and the person that it acts for. Until such a credential exists, the server SHALL refuse a caller of the kind agent before it evaluates a gate.
 
-#### Scenario: Agent write matches agent gate
-- **WHEN** a principal of kind identity.KindAgent makes a state.write call covered by a gate on context.principal.kind == agent
-- **THEN** the server denies or allows exactly as the agent gate says and the evaluation records kind agent
+#### Scenario: Agent with no proof
+- **WHEN** the stored principal of a caller has the kind agent
+- **THEN** the server refuses the call, and no gate sees the caller as a person or a service
+
+#### Scenario: Agent with a verified delegation
+- **WHEN** the credential proves the agent and the person
+- **THEN** the server checks the action once for the person and once for the agent, both must pass, and the gates see the kind agent
 
 ### Requirement: Fail closed on unknown kind
 
@@ -54,8 +58,9 @@ When an agent principal reaches an access limit or the change.propose decision p
 
 ### Requirement: Denial shape and audit
 
-When the server denies state.write with the NEW error code gate.unknown-principal-kind, the server SHALL write an audit entry and answer the error in the shape of the called API.
+When the server refuses a state write because it cannot give the subject of the caller, the server SHALL write one audit entry with the actor and a fixed reason, and answer in the shape of the called API. The answer SHALL NOT name the stored kind.
 
-#### Scenario: Unknown kind denial is audited and shaped
-- **WHEN** a state.write call is denied with the NEW error code gate.unknown-principal-kind
-- **THEN** the server writes an audit entry with the actor and the reason, answers the Pulumi shape with code and message, and answers the TFE shape with a JSON:API error
+#### Scenario: Refused subject is audited
+- **WHEN** a caller has an unknown kind, the kind agent, or a disabled principal
+- **THEN** the audit log has one entry with the outcome denied and the reason, and the answer has the error shape of the called API
+

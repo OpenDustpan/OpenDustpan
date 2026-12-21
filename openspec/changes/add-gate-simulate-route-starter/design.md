@@ -19,7 +19,7 @@ Unexported simulateRequest built only by newSimulateRequest, which checks the de
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
-| HTTP handler | Handler checks action namespace:read-gates on the namespace for simulate and pack list, and action namespace:manage-gates on the namespace for pack install, and filters records to changes the caller can read, with no row, no ID and no count for skipped records. | Caller without read rights on one change gets no row, no ID and no count for that change, and cannot tell skipped records exist. |
+| HTTP handler | Handler checks action namespace:simulate-gates on the namespace for simulate, namespace:read-gates for the pack list, and action namespace:manage-gates on the namespace for pack install, and filters records to changes the caller can read, with no row, no ID and no count for skipped records. | Caller without read rights on one change gets no row, no ID and no count for that change, and cannot tell skipped records exist. |
 | service | Service evaluates drafts in a read-only context from one snapshot and blocks store writes during replay, with a timeout and cancel that leaves no partial answer stored. | Draft with a write side effect stores nothing and changes no change order or job, and a concurrent edit of drafts during replay does not change the run. |
 | port adapter | Pack loader forces mode evaluate by refusal and rejects framework wording that claims compliance, inside the same transaction as the name and version checks. | Pack with enforce mode or compliant wording is refused at load and in CI text test; two concurrent installs of the same pack leave one install only. |
 
@@ -75,7 +75,7 @@ D --> F
 | client to server | S | Spoofed author replays drafts against changes the author cannot read. | boundary check | Handler rejects unknown decision point, bad time range, invalid draft syntax, and matched counts above 1,000 with 422 before any replay. | Hostile filter with oversized range gets 422 with no evaluation and no readable count. |
 | client to server | S | Spoofed author replays drafts against changes the author cannot read. | encode or contain | Handler encodes error text with no CR or LF and returns only stored and new outcomes with no fact content for skipped records. | Draft with CRLF in its name returns clean error text with no header split. |
 | client to server | S | Spoofed author replays drafts against changes the author cannot read. | limit | Replay runs read-only from one snapshot with a timeout and cancel, and the 1,000 matched-record bound, with no stored change. | Slow replay stops at timeout and stores nothing. |
-| client to server | S | Spoofed author replays drafts against changes the author cannot read. | authorize at point of use | Handler checks namespace:read-gates for simulate and skips each change the caller cannot read with no row, no ID and no count. | Caller without grant on one change gets 403 or a clean answer with no trace of that change. |
+| client to server | S | Spoofed author replays drafts against changes the author cannot read. | authorize at point of use | Handler checks namespace:simulate-gates for simulate and skips each change the caller cannot read with no row, no ID and no count. | Caller without grant on one change gets 403 or a clean answer with no trace of that change. |
 | client to server | S | Spoofed author replays drafts against changes the author cannot read. | fail closed | Unknown fact schema version or hash mismatch fails closed by skip with no trace; over-bound range fails closed by 422 refusal. | Tampered fact document is skipped, never replayed. |
 | client to server | T | Draft gate tampers with live gates or changes during replay. | boundary check | Handler validates drafts and filter at the boundary and refuses invalid input with 422. | Invalid draft syntax gets 422 with no replay. |
 | client to server | T | Draft gate tampers with live gates or changes during replay. | encode or contain | Engine replays drafts in a contained read-only context with no store handle for writes. | Draft that calls a store write gets a denied write and stores nothing. |
@@ -94,7 +94,7 @@ D --> F
 
 - Invariant: Pack gates exist only in evaluate mode.
 - Invariant: Simulate stores nothing.
-- `Simulate drafts over records`: pre: Caller holds namespace:read-gates on the namespace.; Filter holds decision point and time range.. Post: Answer holds stored and new result per readable record.; No row stored..
+- `Simulate drafts over records`: pre: Caller holds namespace:simulate-gates on the namespace.; Filter holds decision point and time range.. Post: Answer holds stored and new result per readable record.; No row stored..
 - `Starter pack list and install`: pre: Caller holds namespace:manage-gates on the namespace for install.; Pack version not yet installed.. Post: Each made gate has mode evaluate.; Pack ID and version recorded..
 
 ## Failure modes

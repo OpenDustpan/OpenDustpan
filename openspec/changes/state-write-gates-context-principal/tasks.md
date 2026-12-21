@@ -5,7 +5,7 @@
 ## 1. Failing tests first
 
 - [ ] 1.1 Add failing mapping tests in a NEW file pkg/dustpan/stateguard_kind_internal_test.go for principalSubjects.Subject (pkg/dustpan/stateguard.go:335) for person, service, workload, identity.KindAgent, and an unknown kind. Check: New subject mapping test fails on main with agent mapped to person, passes after the fix.
-- [ ] 1.2 Add failing gate evaluation tests in pkg/gate/gate_test.go at state.write (pkg/gate/statewrite.go:65, Service.GuardStateWrite) for an agent gate against each caller kind. Check: New GuardStateWrite test with context.principal.kind == agent passes only for the agent kind.
+- [x] 1.2 Main has it: `TestGuardStateWriteGates`. Add failing gate evaluation tests in pkg/gate/gate_test.go at state.write (pkg/gate/statewrite.go:65, Service.GuardStateWrite) for an agent gate against each caller kind. Check: New GuardStateWrite test with context.principal.kind == agent passes only for the agent kind.
 
 - [x] 1.3 Check that an agent record with a person label or no label, an unknown or empty stored kind and a disabled principal fail before group lookup. Check: `TestSubjectRefusesIneligibleStoredPrincipal` fails before the stored record check and passes after it.
 
@@ -16,6 +16,7 @@
 - [ ] 2.3 Update docs/guides/state-write-gates.md to state that state.write sets agent for agent principals. Check: docs/guides/state-write-gates.md no longer says the server does not set agent, and its example runs as written. Confirmed by: CI (an e2e step in the NEW file e2e/state_write_gates_context_principal_docs_test.go runs each command of the docs page against the e2e test server). `make docs-lint` passes on each edited guide.
 
 - [x] 2.4 Refuse ineligible stored principals before group lookup. Correct the guide on unknown kinds. The gate suite checks an agent-only condition with resolved facts. It does not issue agent credentials.
+- [ ] 2.6 Write one audit entry with a fixed reason when the subject source refuses a caller, in internal/api/stategate/stategate.go. Check: a test for an agent, an unknown kind and a disabled principal finds one entry each, and fails when the entry is removed.
 - [ ] 2.5 Connect the agent fact to a verified delegated action. `accesstoken.KindFor` refuses an agent access token, so the credential of 4.1 is unavailable. Keep the refusal in the subject source until the caller can prove the actor and the delegation. Do not treat a stored agent or a request label as that proof.
 
 ## 3. Side effects (computed from main)

@@ -26,7 +26,8 @@ Evidence for the claims above:
 
 ## What Changes
 
-- principalSubjects.Subject maps the stored kind identity.KindAgent to gate.PrincipalAgent and fails closed on unknown kinds
+- Now: one audit entry with a fixed reason for each caller whose subject the server refuses
+- After a verified delegation exists: principalSubjects.Subject gives gate.PrincipalAgent for an agent whose credential proves the person that it acts for
 - GuardStateWrite carries kind agent into PrincipalFacts.Kind at state.write
 - docs/guides/state-write-gates.md documents that the server sets agent
 
@@ -38,6 +39,7 @@ Out of scope:
 
 Depends on:
 
+- person-delegates-dusty and revoke-stops-work, for the agent fact only: they make the credential that proves the agent and the person. The audit entry of the refusal does not wait for them.
 - dusty-agent-principal-on-model-connect (archived 2026-12-05): it stores Dusty as a principal of the kind `agent`.
 - agent-shapes-before-first-tag (archived 2026-11-15) (it adds the NEW name `identity.KindAgent` and makes `principalSubjects.Subject` refuse it with `identity.ErrDenied`; this change replaces that refusal with the mapping to `gate.PrincipalAgent`)
 
@@ -87,6 +89,7 @@ none
 
 Questions considered and answered:
 
+- Why does main refuse an agent and not map it? A stored kind proves no delegation, and no verified agent credential exists. ADR 354 and ADR 402 check the action once for the subject and once for the actor. So the mapping waits (decision of the project lead, 2026-12-21).
 - Should the fix remove gate.PrincipalAgent? No. The roadmap keeps the agent kind and the owner kept it; the fix maps the stored agent kind to gate.PrincipalAgent at state.write.
 - Should this change create agent principals? No. The archived change dusty-agent-principal-on-model-connect creates Dusty with its ceiling grants, creator and time. This change only maps the stored kind at gate time.
 - What error does an unknown principal kind give? Deny with the NEW code gate.unknown-principal-kind, never as person; an unknown kind is a data fault, not a gate denial.

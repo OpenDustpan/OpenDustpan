@@ -2,11 +2,39 @@
 
 ### Requirement: Simulate drafts over records
 
-When a caller with action namespace:read-gates on the namespace posts draft gates and draft approval rules with a record filter, the server SHALL give for each readable stored record the stored result and the new result.
+When a caller with action namespace:simulate-gates on the namespace posts draft gates and draft approval rules with a record filter, the server SHALL give for each readable stored record the stored result and the new result.
 
 #### Scenario: Draft gates and approval rules change one past refusal
-- **WHEN** a caller with action namespace:read-gates on the namespace posts draft gates and draft approval rules with a decision point and a time range that matches stored records
+- **WHEN** a caller with action namespace:simulate-gates on the namespace posts draft gates and draft approval rules with a decision point and a time range that matches stored records
 - **THEN** the answer holds one row per replayed record with the stored result next to the new result, including the changed refusal.
+
+### Requirement: Draft in place of a live gate
+
+When a draft has the ID of a live gate of the same scope, the server SHALL use the draft in place of the live gate, and the answer SHALL list each replaced gate. Each other live gate stays in the simulation.
+
+#### Scenario: Draft of a live gate
+- **WHEN** a draft has the ID of a live gate
+- **THEN** the new result reads the draft and not the live gate, and the answer names the replaced gate and its version
+
+### Requirement: Who may simulate
+
+Of the built-in roles, only the namespace administrator SHALL hold namespace:simulate-gates.
+
+#### Scenario: Caller that only reads gates
+- **WHEN** a caller holds namespace:read-gates and not namespace:simulate-gates
+- **THEN** the server refuses the simulation and evaluates nothing
+
+### Requirement: Stable IDs in the record
+
+A decision record SHALL store the stable IDs of the principal, of its groups and of the unit, so that a later simulation gives the engine the same request. It SHALL store no name for them beyond the names that it holds already.
+
+#### Scenario: Renamed group
+- **WHEN** a group of the subject gets a new name after the record
+- **THEN** a simulation of a draft that names the group ID gives the same match as before the rename
+
+#### Scenario: Record from before the IDs
+- **WHEN** a record has no stable IDs
+- **THEN** the server skips it like a record with a schema that it cannot read
 
 ### Requirement: No side effects
 
@@ -94,11 +122,16 @@ When a caller with action namespace:manage-gates on the namespace installs a sta
 
 #### Scenario: Gate name already exists
 - **WHEN** a pack gate uses a gate name that the namespace already holds
-- **THEN** the server refuses the whole install and makes no gate.
+- **THEN** the server refuses the whole install with 409 and makes no gate.
 
 #### Scenario: Same pack version installed again
 - **WHEN** the caller installs the same pack ID and version a second time
 - **THEN** the server refuses with 409 and makes no change.
+
+#### Scenario: Fresh sign-in
+- **WHEN** a caller with an old sign-in installs a pack
+- **THEN** the server does not ask for a fresh sign-in, because an install only adds gates in evaluate mode
+- **AND** the later switch of a gate to enforce asks for it as for any gate
 
 #### Scenario: Two installs at the same time
 - **WHEN** two callers install the same pack at the same time
