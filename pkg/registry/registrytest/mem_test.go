@@ -483,7 +483,8 @@ func (m *mem) PluginNamespaces(
 
 	for k := range m.releases {
 		a := k.addr
-		if a.Kind == registry.KindPlugin && a.Name == name && a.Namespace > after && !slices.Contains(out, a.Namespace) {
+		if a.Kind == registry.KindPlugin && a.Name == name && a.Namespace > after &&
+			!slices.Contains(out, a.Namespace) {
 			out = append(out, a.Namespace)
 		}
 	}

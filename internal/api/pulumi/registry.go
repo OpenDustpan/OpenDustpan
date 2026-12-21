@@ -146,12 +146,10 @@ func packageListOf(r *http.Request) (service.PluginPackageList, bool) {
 	}
 
 	if query.Has("limit") {
-		raw := query.Get("limit")
+		var ok bool
 
-		// Atoi accepts a sign and leading zeros. The canonical form is the only
-		// form that passes.
-		req.Limit, err = strconv.Atoi(raw)
-		if err != nil || strconv.Itoa(req.Limit) != raw || req.Limit < 1 || req.Limit > service.MaxPluginPackages {
+		req.Limit, ok = packageLimitOf(query.Get("limit"))
+		if !ok {
 			return req, false
 		}
 	}
@@ -164,6 +162,15 @@ func packageListOf(r *http.Request) (service.PluginPackageList, bool) {
 	}
 
 	return req, true
+}
+
+// packageLimitOf returns the limit raw of a list. It reports false for a limit
+// outside 1 to service.MaxPluginPackages. Atoi accepts a sign and leading
+// zeros, and the canonical form is the only form that passes.
+func packageLimitOf(raw string) (int, bool) {
+	limit, err := strconv.Atoi(raw)
+
+	return limit, err == nil && strconv.Itoa(limit) == raw && limit >= 1 && limit <= service.MaxPluginPackages
 }
 
 // registryPackages serves GET /api/registry/packages?name={name}: the packages
@@ -210,9 +217,11 @@ func (h *Handler) registryPackages(w http.ResponseWriter, r *http.Request, p ide
 }
 
 func invalidPackageList() failure {
-	return coded(http.StatusBadRequest,
+	return coded(
+		http.StatusBadRequest,
 		"the plugin list needs one name of a plugin, a limit from 1 to 499 and the continuation token of the page before",
-		errcode.RegistryInvalid)
+		errcode.RegistryInvalid,
+	)
 }
 
 // packageListFailure returns the answer of a refused list.

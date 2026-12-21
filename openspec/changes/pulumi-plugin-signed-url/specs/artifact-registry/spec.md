@@ -114,7 +114,7 @@ The server SHALL bind each plugin download URL to the ID of the principal record
 
 #### Scenario: Caller with no principal record
 - **WHEN** a caller that is not a bootstrap administrator has no principal record, or the caller is a job token
-- **THEN** the lookup answers 404, gives out no URL and writes a denied audit entry.
+- **THEN** the lookup answers 404 and the list answers no entry, and each gives out no URL and writes a denied audit entry.
 
 #### Scenario: URL with no principal ID
 - **WHEN** a client sends a token whose payload has no field for the principal ID

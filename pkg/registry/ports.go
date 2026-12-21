@@ -75,6 +75,11 @@ type Store interface {
 	// returns an empty list for an address with no release, and ErrInvalid for
 	// an address that fails validation.
 	List(ctx context.Context, addr Address) ([]Release, error)
+	AddressStore
+}
+
+// AddressStore finds the addresses that have a release.
+type AddressStore interface {
 	// Addresses returns at most limit addresses of kind in namespace ns that
 	// have at least one release, ordered by name and system, and the cursor of
 	// the next page. The cursor after is the key of the last address of the

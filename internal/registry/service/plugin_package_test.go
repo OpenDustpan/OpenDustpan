@@ -760,7 +760,7 @@ func serviceOverOtherAddresses(t *testing.T, e packageEnv) *service.Service {
 	cfg := configAudit(e.store, dir, e.ns, fixtureNow(),
 		auditSinks{aud: e.aud, logger: slog.New(slog.DiscardHandler), onFail: func() {}})
 	cfg.Store, cfg.PluginURLs = otherAddressStore{e.store}, signer
-	cfg.Principals = principalStub{}
+	cfg.Principals = e.people
 
 	svc, err := service.New(cfg)
 	if err != nil {

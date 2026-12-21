@@ -51,7 +51,8 @@ type readableRelease struct {
 
 // ListPluginPackages returns one signed package for each namespace that holds
 // the plugin req.Name and that c may read: the version that LatestVersion
-// selects. It leaves out every other namespace, and neither the page nor its
+// selects. A caller with no active principal record, and a job token, get an
+// empty page. It leaves out every other namespace, and neither the page nor its
 // Next tells that it did. Each URL writes the entry of its issue. A list that
 // left out a namespace writes one denied entry in the installation scope,
 // through the denial limiter.
@@ -82,7 +83,25 @@ func (s *Service) ListPluginPackages(ctx context.Context, c *Caller, req PluginP
 	if req.Limit > MaxPluginPackages || registry.CheckPluginNamespacesPage(req.Name, req.After, req.Limit) != nil {
 		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonInvalidRequest)
 
-		return none, fmt.Errorf("%w: the name, the limit or the continuation token of a plugin list", registry.ErrInvalid)
+		return none, fmt.Errorf(
+			"%w: the name, the limit or the continuation token of a plugin list",
+			registry.ErrInvalid,
+		)
+	}
+
+	// A caller that a URL cannot be bound to sees no plugin, as in the lookup of
+	// one version. The issue of each URL checks it again.
+	if _, err := s.issuerOf(ctx, c); err != nil {
+		outcome, reason := principalRefusal(err)
+		s.denyServerLimitedWith(ctx, c, serverDenial{
+			action: identity.ActionRegistryRead, outcome: outcome, reason: reason, changes: nil,
+		})
+
+		if errors.Is(err, errPrincipalMoved) {
+			return none, nil
+		}
+
+		return none, err
 	}
 
 	// One release more than the page tells whether a next page exists. The
@@ -100,8 +119,8 @@ func (s *Service) ListPluginPackages(ctx context.Context, c *Caller, req PluginP
 		page.Next = found[req.Limit-1].rec.Name
 	}
 
-	for _, f := range found {
-		pkg, err := s.issuePluginURL(ctx, c, f.rec, f.rel)
+	for i := range found {
+		pkg, err := s.issuePluginURL(ctx, c, found[i].rec, found[i].rel)
 		if err != nil {
 			return none, err
 		}
@@ -115,46 +134,62 @@ func (s *Service) ListPluginPackages(ctx context.Context, c *Caller, req PluginP
 // readableReleases returns at most req.Limit+1 releases of the plugin req.Name,
 // one for each namespace after req.After that c may read.
 func (s *Service) readableReleases(ctx context.Context, c *Caller, req PluginPackageList) ([]readableRelease, error) {
-	var (
-		found   []readableRelease
-		leftOut bool
-	)
+	scan := pluginScan{found: nil, leftOut: false, more: true, after: req.After}
 
-	for after := req.After; ; {
-		names, err := s.store.PluginNamespaces(ctx, req.Name, after, pluginScanPage)
-		if err != nil {
-			return nil, s.listReadFailed(ctx, c, err)
+	for scan.more {
+		if err := s.scanNamespaces(ctx, c, req, &scan); err != nil {
+			return nil, err
 		}
-
-		for _, name := range names {
-			got, denied, err := s.readableRelease(ctx, c, name, req.Name)
-			if err != nil {
-				return nil, err
-			}
-
-			leftOut = leftOut || denied
-
-			if got != nil {
-				found = append(found, *got)
-			}
-
-			if len(found) > req.Limit {
-				break
-			}
-		}
-
-		if len(names) < pluginScanPage || len(found) > req.Limit {
-			break
-		}
-
-		after = names[len(names)-1]
 	}
 
-	if leftOut {
+	if scan.leftOut {
 		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonListDenied)
 	}
 
-	return found, nil
+	return scan.found, nil
+}
+
+// pluginScan is the state of the reads of one list.
+type pluginScan struct {
+	found []readableRelease
+	// leftOut reports a namespace that the caller may not read.
+	leftOut bool
+	// more reports that the next read starts after the namespace after.
+	more  bool
+	after namespace.Name
+}
+
+// scanNamespaces reads the next namespaces that hold the plugin of req into
+// scan, and stops at req.Limit+1 releases.
+func (s *Service) scanNamespaces(ctx context.Context, c *Caller, req PluginPackageList, scan *pluginScan) error {
+	names, err := s.store.PluginNamespaces(ctx, req.Name, scan.after, pluginScanPage)
+	if err != nil {
+		return s.listReadFailed(ctx, c, err)
+	}
+
+	scan.more = len(names) == pluginScanPage
+
+	for _, name := range names {
+		got, denied, err := s.readableRelease(ctx, c, name, req.Name)
+		if err != nil {
+			return err
+		}
+
+		scan.after = name
+		scan.leftOut = scan.leftOut || denied
+
+		if got != nil {
+			scan.found = append(scan.found, *got)
+		}
+
+		if len(scan.found) > req.Limit {
+			scan.more = false
+
+			break
+		}
+	}
+
+	return nil
 }
 
 // readableRelease returns the release that LatestVersion selects for the plugin
@@ -173,7 +208,10 @@ func (s *Service) readableRelease(
 		// name of a store or a host.
 		s.logger.ErrorContext(ctx, "authorizer failed for a plugin list", slog.Any("cause", err))
 		s.denyServerLimitedWith(ctx, c, serverDenial{
-			action: identity.ActionRegistryRead, outcome: audit.OutcomeFailure, reason: reasonAuthorizeError, changes: nil,
+			action:  identity.ActionRegistryRead,
+			outcome: audit.OutcomeFailure,
+			reason:  reasonAuthorizeError,
+			changes: nil,
 		})
 
 		return nil, false, registry.ErrAuthorizeFailed
