@@ -279,6 +279,9 @@ func readAttrs(r io.Reader) (map[string]string, error) {
 // ValidHost reports whether h is an ASCII host name or an IP address.
 // A port is optional. An IPv6 address with a port needs brackets.
 func ValidHost(h string) bool {
+	// Defense in depth: the name and the address checks below have their own
+	// length limits. This check stays so that a later change of those checks
+	// cannot accept a host longer than MaxHost.
 	if h == "" || len(h) > MaxHost || strings.Contains(h, "%") {
 		return false
 	}
@@ -299,6 +302,9 @@ func ValidHost(h string) bool {
 // digits with no leading zero. Another spelling of a port is refused, not
 // changed.
 func validPort(p string) bool {
+	// Defense in depth: strconv.ParseUint refuses a sign or another character
+	// too. This allowlist of digits stays so that the check does not depend on
+	// the syntax that the parser accepts.
 	if p == "" || p[0] == '0' || strings.Trim(p, "0123456789") != "" {
 		return false
 	}
@@ -347,6 +353,9 @@ func validName(host string) bool {
 	if strings.Count(name, ".") == ipv4Dots && strings.Trim(name, "0123456789.") == "" {
 		addr, err := netip.ParseAddr(name)
 
+		// Defense in depth: only digits and dots reach this parse, so the
+		// address cannot be IPv6. The Is4 check stays so that the branch does
+		// not depend on that filter.
 		return err == nil && addr.Is4()
 	}
 
