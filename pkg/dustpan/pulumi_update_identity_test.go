@@ -2,9 +2,14 @@ package dustpan_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"sync"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -15,11 +20,26 @@ const forgedJobBody = `{"jobID":"job-2","jobId":"job-2","job_id":"job-2"}`
 func TestPulumiUpdateIdentity(t *testing.T) {
 	t.Parallel()
 
-	e := setupJobTokenStateGate(t)
+	for _, want := range []stack.UpdateStatus{stack.StatusSucceeded, stack.StatusFailed} {
+		t.Run(string(want), func(t *testing.T) {
+			t.Parallel()
+			checkUpdateIdentity(t, want)
+		})
+	}
+}
+
+func checkUpdateIdentity(t *testing.T, want stack.UpdateStatus) {
+	t.Helper()
+
+	clock := &refusalClock{mu: sync.Mutex{}, now: time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC)}
+	e := setupJobGate(t, func(*sqlite.Store) (time.Time, []dustpan.Option) {
+		return clock.Now(), []dustpan.Option{dustpan.WithClock(clock.Now)}
+	})
+	run := updateRun{f: e.f, clock: clock, want: want}
 	e.bindJobToStack(t)
 	e.setApplyPhase(t, "job-1")
 
-	jobUpdate := completePulumiUpdate(t, e.f, updateCalls{create: e.token, start: e.token, body: forgedJobBody})
+	jobUpdate := run.complete(t, updateCalls{create: e.token, start: e.token, body: forgedJobBody})
 	if jobUpdate.JobID != "job-1" || string(jobUpdate.ID) == jobUpdate.JobID {
 		t.Fatalf("job update %q has job ID %q, want a distinct job ID job-1", jobUpdate.ID, jobUpdate.JobID)
 	}
@@ -34,7 +54,7 @@ func TestPulumiUpdateIdentity(t *testing.T) {
 		{"CLI update with a forged job ID", updateCalls{create: adminToken, start: adminToken, body: forgedJobBody}},
 		{"job creates and the CLI starts", updateCalls{create: e.token, start: adminToken, body: "{}"}},
 	} {
-		cli := completePulumiUpdate(t, e.f, tc.calls)
+		cli := run.complete(t, tc.calls)
 		if cli.JobID != "" || seen[cli.ID] || string(cli.ID) == jobUpdate.JobID {
 			t.Fatalf("%s: update %q has job ID %q, want a new update and no job ID", tc.name, cli.ID, cli.JobID)
 		}
@@ -48,7 +68,13 @@ type updateCalls struct {
 	create, start, body string
 }
 
-func completePulumiUpdate(t *testing.T, f fixture, calls updateCalls) stack.Update {
+type updateRun struct {
+	f     fixture
+	clock *refusalClock
+	want  stack.UpdateStatus
+}
+
+func (r updateRun) complete(t *testing.T, calls updateCalls) stack.Update {
 	t.Helper()
 
 	const path = "/api/stacks/acme/web/prod/update"
@@ -57,7 +83,7 @@ func completePulumiUpdate(t *testing.T, f fixture, calls updateCalls) stack.Upda
 		ID stack.UpdateID `json:"updateID"`
 	}
 
-	status, body := f.do(t, http.MethodPost, path, calls.create, calls.body)
+	status, body := r.f.do(t, http.MethodPost, path, calls.create, calls.body)
 	if status != http.StatusOK || json.Unmarshal([]byte(body), &created) != nil || created.ID == "" {
 		t.Fatalf("create update returned %d, want 200 and an update ID", status)
 	}
@@ -66,31 +92,56 @@ func completePulumiUpdate(t *testing.T, f fixture, calls updateCalls) stack.Upda
 
 	var started gateUpdateStarted
 
-	status, body = f.do(t, http.MethodPost, target, calls.start, calls.body)
+	status, body = r.f.do(t, http.MethodPost, target, calls.start, calls.body)
 	if status != http.StatusOK || json.Unmarshal([]byte(body), &started) != nil || started.Token == "" {
 		t.Fatalf("start update returned %d, want 200 and a lease", status)
 	}
 
-	status, _ = doWithAuth(t, f, authRequest{
+	start := r.clock.Now()
+	r.clock.Advance(time.Second)
+
+	const completion = `{"status":%q,"jobID":"job-2","jobId":"job-2","job_id":"job-2",` +
+		`"endTime":123,"endedAt":"2001-01-01T00:00:00Z","ended_at":"2001-01-01T00:00:00Z"}`
+
+	end := r.clock.Now()
+	req := authRequest{
 		method: http.MethodPost, path: target + "/complete",
-		auth: "update-token " + started.Token, body: `{"status":"succeeded","jobID":"job-2"}`,
-	})
-	if status != http.StatusOK {
+		auth: "update-token " + started.Token,
+		body: fmt.Sprintf(completion, r.want),
+	}
+	if status, _ = doWithAuth(t, r.f, req); status != http.StatusOK {
 		t.Fatalf("complete update returned %d, want 200", status)
 	}
+
+	// A retry must keep the time of the first completion.
+	r.clock.Advance(time.Second)
+
+	if status, _ = doWithAuth(t, r.f, req); status != http.StatusOK {
+		t.Fatalf("retry completion returned %d, want 200", status)
+	}
+
+	return r.readBack(t, created.ID, start, end)
+}
+
+func (r updateRun) readBack(t *testing.T, id stack.UpdateID, start, end time.Time) stack.Update {
+	t.Helper()
 
 	ref, err := stack.ParseRef("acme", "web", "prod")
 	if err != nil {
 		t.Fatalf("stack reference: %v", err)
 	}
 
-	got, err := f.store.GetUpdate(t.Context(), ref, created.ID)
+	got, err := r.f.store.GetUpdate(t.Context(), ref, id)
 	if err != nil {
 		t.Fatalf("get update: %v", err)
 	}
 
-	if got.ID != created.ID || got.Status != stack.StatusSucceeded {
-		t.Fatalf("got update %q with status %q, want %q succeeded", got.ID, got.Status, created.ID)
+	if got.ID != id || got.Status != r.want {
+		t.Fatalf("got update %q with status %q, want %q %q", got.ID, got.Status, id, r.want)
+	}
+
+	if !got.StartedAt.Equal(start) || !got.EndedAt.Equal(end) {
+		t.Fatalf("update %q ran from %v to %v, want %v to %v", id, got.StartedAt, got.EndedAt, start, end)
 	}
 
 	return got
