@@ -16,6 +16,7 @@ import (
 func inventoryCases() []suiteCase {
 	return []suiteCase{
 		{"QueryUnits requires a live phase claim for running", withInventory(testInventoryRunning)},
+		{"QueryUnits tracks a live claim across a namespace fence change", withInventory(testInventoryFence)},
 		{"QueryUnits drops active jobs after deletion and recreation", withInventory(testInventoryDelete)},
 		{"QueryUnits tracks queued siblings through cancellation and dispatch", withInventory(testInventoryQueue)},
 		{"QueryUnits tracks approval and queued jobs independently", withInventory(testInventoryApproval)},
