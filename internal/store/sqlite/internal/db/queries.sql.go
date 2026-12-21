@@ -22596,6 +22596,50 @@ func (q *Queries) ListPlacementRulesOfCollection(ctx context.Context, arg ListPl
 	return items, nil
 }
 
+const listPluginNamespaces = `-- name: ListPluginNamespaces :many
+SELECT n.name
+FROM namespaces AS n
+WHERE n.name > ?1
+  AND EXISTS (
+    SELECT 1 FROM registry_releases AS r
+    WHERE r.namespace_id = n.id AND r.kind = 'plugin' AND r.name = ?2 AND r.system = ''
+  )
+ORDER BY n.name
+LIMIT ?3
+`
+
+type ListPluginNamespacesParams struct {
+	AfterNamespace string
+	Plugin         string
+	Lim            int64
+}
+
+// One page of the names of the namespaces that hold a release of the plugin
+// name, after the namespace after_namespace. Each namespace costs one probe of
+// the primary key of registry_releases.
+func (q *Queries) ListPluginNamespaces(ctx context.Context, arg ListPluginNamespacesParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listPluginNamespaces, arg.AfterNamespace, arg.Plugin, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPrincipals = `-- name: ListPrincipals :many
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
   p.break_glass,

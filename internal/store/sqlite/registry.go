@@ -412,6 +412,34 @@ func (r registryStore) Addresses(
 	return out, next, nil
 }
 
+// PluginNamespaces implements registry.Store.
+func (r registryStore) PluginNamespaces(
+	ctx context.Context, name string, after namespace.Name, limit int,
+) ([]namespace.Name, error) {
+	// Defense in depth: the service checks the arguments too. The store refuses
+	// a value outside its rule, so it does not rely on the service.
+	if err := registry.CheckPluginNamespacesPage(name, after, limit); err != nil {
+		return nil, err
+	}
+
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+
+	rows, err := r.s.queries.ListPluginNamespaces(ctx, db.ListPluginNamespacesParams{
+		AfterNamespace: after.String(), Plugin: name, Lim: int64(limit),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("select plugin namespaces: %w", err)
+	}
+
+	out := make([]namespace.Name, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, namespace.Name(row))
+	}
+
+	return out, nil
+}
+
 // probeSystem returns a valid system for kind, so that Addresses can check the
 // namespace and the kind with the validation of an address.
 func probeSystem(kind registry.Kind) string {

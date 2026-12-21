@@ -6148,6 +6148,20 @@ WHERE n.name = sqlc.arg(namespace) AND r.kind = sqlc.arg(kind) AND r.name = sqlc
   AND (CAST(sqlc.arg(include_flagged) AS INTEGER) = 1 OR r.corrupt_files = '{}')
 ORDER BY r.version COLLATE "C";
 
+-- name: ListPluginNamespaces :many
+-- One page of the names of the namespaces that hold a release of the plugin
+-- name, after the namespace after_namespace. Each namespace costs one probe of
+-- the primary key of registry_releases.
+SELECT n.name
+FROM namespaces AS n
+WHERE n.name COLLATE "C" > sqlc.arg(after_namespace)
+  AND EXISTS (
+    SELECT 1 FROM registry_releases AS r
+    WHERE r.namespace_id = n.id AND r.kind = 'plugin' AND r.name = sqlc.arg(plugin) AND r.system = ''
+  )
+ORDER BY n.name COLLATE "C"
+LIMIT sqlc.arg(lim);
+
 -- name: ListRegistryAddresses :many
 -- One page of the distinct addresses of a kind in a namespace, after the
 -- cursor (name, system). The caller reads one row more than the page size, so

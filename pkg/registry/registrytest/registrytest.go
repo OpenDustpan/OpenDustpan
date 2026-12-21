@@ -222,6 +222,8 @@ func storeCases() []storeCase {
 		{"list orders by semantic version precedence", testListOrder},
 		{"addresses are read in pages", testAddresses},
 		{"module addresses are read in pages", testModuleAddresses},
+		{"namespaces of a plugin are read in pages", testPluginNamespaces},
+		{"namespaces of a plugin with a bad argument", testPluginNamespacesInvalid},
 		{"addresses with a bad cursor", testAddressesBadCursor},
 		{"addresses with a bad limit", testAddressesBadLimit},
 		{"addresses with a bad kind", testAddressesBadKind},
@@ -1476,5 +1478,71 @@ func checkFlagsSchema(t *testing.T, raw rawFlags) {
 	}
 	if err := raw.Set(ctx, "{}"); err != nil {
 		t.Fatalf("the schema refused empty file flags: %v", err)
+	}
+}
+
+// testPluginNamespaces proves that the pages hold each namespace that holds the
+// plugin once, in the order of the names, and no namespace that holds the name
+// under another kind.
+func testPluginNamespaces(t *testing.T, h Harness) {
+	t.Helper()
+
+	in := func(ns namespace.Name, name, version string) registry.Release {
+		r := plugin(name, version)
+		r.Address.Namespace = ns
+
+		return r
+	}
+
+	fa, fb, fc := homed(t, h, acme), homed(t, h, beta), homed(t, h, "gamma")
+
+	mustPublish(t, h, in(beta, "payments", v100), fb)
+	mustPublish(t, h, in(acme, "payments", v100), fa)
+	mustPublish(t, h, in(acme, "payments", "1.1.0"), fa)
+	mustPublish(t, h, in(acme, "ledger", v100), fa)
+
+	other := provider("payments", v100)
+	other.Address.Namespace = "gamma"
+	mustPublish(t, h, other, fc)
+
+	for _, tc := range []struct {
+		name  string
+		after namespace.Name
+		limit int
+		want  []namespace.Name
+	}{
+		{"payments", "", registry.MaxAddressPage, []namespace.Name{acme, beta}},
+		{"payments", "", 1, []namespace.Name{acme}},
+		{"payments", acme, 1, []namespace.Name{beta}},
+		{"payments", beta, 1, nil},
+		{"ledger", "", 2, []namespace.Name{acme}},
+		{"unknown", "", 2, nil},
+	} {
+		got, err := h.Store.PluginNamespaces(t.Context(), tc.name, tc.after, tc.limit)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("namespaces of %s after %q, limit %d = %v, %v; want %v", tc.name, tc.after, tc.limit, got, err, tc.want)
+		}
+	}
+}
+
+func testPluginNamespacesInvalid(t *testing.T, h Harness) {
+	t.Helper()
+
+	for _, tc := range []struct {
+		name  string
+		after namespace.Name
+		limit int
+	}{
+		{"", "", 1},
+		{"Payments", "", 1},
+		{"pay/ments", "", 1},
+		{"payments", "../acme", 1},
+		{"payments", "", 0},
+		{"payments", "", registry.MaxAddressPage + 1},
+	} {
+		got, err := h.Store.PluginNamespaces(t.Context(), tc.name, tc.after, tc.limit)
+		if !errors.Is(err, registry.ErrInvalid) || got != nil {
+			t.Errorf("namespaces of %q after %q, limit %d = %v, %v; want ErrInvalid", tc.name, tc.after, tc.limit, got, err)
+		}
 	}
 }

@@ -2,12 +2,14 @@ package registry
 
 import (
 	"context"
+	"fmt"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// MaxAddressPage is the largest limit of Store.Addresses.
+// MaxAddressPage is the largest limit of Store.Addresses and of
+// Store.PluginNamespaces.
 const MaxAddressPage = 1000
 
 // Store keeps the releases of the private registry. A SQL adapter serves it
@@ -82,6 +84,15 @@ type Store interface {
 	// is the last one. It returns ErrInvalid for a namespace, a kind, a cursor
 	// or a limit that fails validation.
 	Addresses(ctx context.Context, ns namespace.Name, kind Kind, after string, limit int) ([]Address, string, error)
+	// PluginNamespaces returns the names of at most limit namespaces that hold
+	// at least one release of the plugin name, in each state, ordered by name.
+	// Every returned name sorts after the namespace after, which is empty for
+	// the first page. A page with fewer than limit names is the last one. It
+	// returns ErrInvalid for a name, a namespace or a limit that fails
+	// validation. It does not check access: a name in the result says that the
+	// namespace exists, so the caller leaves out each namespace that its user
+	// may not read.
+	PluginNamespaces(ctx context.Context, name string, after namespace.Name, limit int) ([]namespace.Name, error)
 }
 
 // TrustedKey is a public signing key that a namespace trusts.
@@ -126,4 +137,23 @@ type SignatureVerifier interface {
 	// It denies on any other error (fail closed). The error text holds no
 	// byte of the key.
 	Verify(ctx context.Context, sums, signature []byte, keys []TrustedKey) (fingerprint string, err error)
+}
+
+// CheckPluginNamespacesPage checks the arguments of Store.PluginNamespaces and
+// returns ErrInvalid for a value outside its rule. Each adapter calls it.
+func CheckPluginNamespacesPage(name string, after namespace.Name, limit int) error {
+	probe := Address{Namespace: "probe", Kind: KindPlugin, Name: name, System: ""}
+	if after != "" {
+		probe.Namespace = after
+	}
+
+	if err := probe.Validate(); err != nil {
+		return fmt.Errorf("list plugin namespaces: %w", err)
+	}
+
+	if limit < 1 || limit > MaxAddressPage {
+		return fmt.Errorf("%w: limit %d", ErrInvalid, limit)
+	}
+
+	return nil
 }

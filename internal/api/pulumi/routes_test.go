@@ -815,7 +815,7 @@ func routeRequest(t *testing.T, route pulumi.Route, token string) *http.Request 
 	).Replace(route.Path)
 
 	// The registry lookup takes a whole version.
-	if strings.HasPrefix(route.Path, "/api/registry/") {
+	if strings.HasSuffix(route.Path, "/versions/{version}") {
 		path = strings.TrimSuffix(path, "/1") + "/1.0.0"
 	}
 
@@ -826,6 +826,8 @@ func routeRequest(t *testing.T, route pulumi.Route, token string) *http.Request 
 	switch {
 	case route.Method == http.MethodGet && route.Path == "/api/user/stacks":
 		target += "?organization=acme"
+	case route.Path == "/api/registry/packages":
+		target += "?name=payments"
 	case route.Method == http.MethodPost && strings.HasSuffix(route.Path, "/rename"):
 		body = strings.NewReader(`{"newName":"renamed","newProject":"web"}`)
 	case route.Method == http.MethodPost:

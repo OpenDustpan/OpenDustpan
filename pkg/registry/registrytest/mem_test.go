@@ -468,3 +468,27 @@ func (m *mem) ListUnflagged(ctx context.Context, addr registry.Address) ([]regis
 		return len(m.flagged[key{addr, version}]) > 0
 	}), nil
 }
+
+func (m *mem) PluginNamespaces(
+	_ context.Context, name string, after namespace.Name, limit int,
+) ([]namespace.Name, error) {
+	if err := registry.CheckPluginNamespacesPage(name, after, limit); err != nil {
+		return nil, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	out := []namespace.Name{}
+
+	for k := range m.releases {
+		a := k.addr
+		if a.Kind == registry.KindPlugin && a.Name == name && a.Namespace > after && !slices.Contains(out, a.Namespace) {
+			out = append(out, a.Namespace)
+		}
+	}
+
+	slices.Sort(out)
+
+	return out[:min(limit, len(out))], nil
+}

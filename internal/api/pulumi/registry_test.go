@@ -20,6 +20,12 @@ import (
 // okLookup answers each lookup with a package.
 type okLookup struct{}
 
+func (okLookup) ListPluginPackages(
+	context.Context, *service.Caller, service.PluginPackageList,
+) (service.PluginPackagePage, error) {
+	return service.PluginPackagePage{Packages: nil, Next: ""}, nil
+}
+
 func (okLookup) ResolvePluginPackage(
 	_ context.Context, _ *service.Caller, req service.PluginPackageRequest,
 ) (service.PluginPackage, error) {
@@ -45,6 +51,24 @@ type recordingLookup struct {
 	calls []service.PluginPackageRequest
 	pkg   service.PluginPackage
 	err   error
+
+	lists []service.PluginPackageList
+	page  service.PluginPackagePage
+}
+
+func (l *recordingLookup) ListPluginPackages(
+	_ context.Context, c *service.Caller, req service.PluginPackageList,
+) (service.PluginPackagePage, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if c == nil || c.Principal.Subject == "" {
+		return service.PluginPackagePage{Packages: nil, Next: ""}, errNoCaller
+	}
+
+	l.lists = append(l.lists, req)
+
+	return l.page, l.err
 }
 
 func (l *recordingLookup) ResolvePluginPackage(
@@ -68,7 +92,10 @@ func (l *recordingLookup) ResolvePluginPackage(
 func newRecordingLookup(err error) *recordingLookup {
 	var pkg service.PluginPackage
 
-	return &recordingLookup{mu: sync.Mutex{}, calls: nil, pkg: pkg, err: err}
+	return &recordingLookup{
+		mu: sync.Mutex{}, calls: nil, pkg: pkg, err: err, lists: nil,
+		page: service.PluginPackagePage{Packages: nil, Next: ""},
+	}
 }
 
 func (l *recordingLookup) count() int {
@@ -105,11 +132,12 @@ func TestRegistryPackage_Answer(t *testing.T) {
 	t.Parallel()
 
 	expires := time.Date(2026, 12, 16, 10, 5, 0, 0, time.UTC)
-	l := &recordingLookup{mu: sync.Mutex{}, calls: nil, err: nil, pkg: service.PluginPackage{
+	l := newRecordingLookup(nil)
+	l.pkg = service.PluginPackage{
 		Namespace: "acme", Name: "payments", Version: "1.0.0",
 		PublishedAt: time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC),
 		URL:         pluginurl.URL{Token: fakeSigned, KeyID: "sk-x", IssuanceID: "i", ExpiresAt: expires},
-	}}
+	}
 
 	rec := registryGet(t, l, packagePath+"1.0.0", "test-token")
 	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
@@ -195,6 +223,111 @@ func TestRegistryPackage_ServiceErrors(t *testing.T) {
 		if rec.Code != tc.want || !strings.Contains(rec.Body.String(), tc.text) ||
 			strings.Contains(rec.Body.String(), "pluginDownloadURL") || strings.Contains(rec.Body.String(), "db-1") {
 			t.Errorf("%v = %d %s, want %d", tc.err, rec.Code, rec.Body.String(), tc.want)
+		}
+	}
+}
+
+const listPath = "/api/registry/packages"
+
+func TestRegistryPackages_Answer(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+	pkg := service.PluginPackage{
+		Namespace: "acme", Name: "payments", Version: "1.0.0", PublishedAt: at,
+		URL: pluginurl.URL{Token: fakeSigned, KeyID: "sk-x", IssuanceID: "i", ExpiresAt: at.Add(5 * time.Minute)},
+	}
+	other := pkg
+	other.Namespace = "beta"
+
+	l := newRecordingLookup(nil)
+	l.page = service.PluginPackagePage{Packages: []service.PluginPackage{pkg, other}, Next: "beta"}
+
+	rec := registryGet(t, l, listPath+"?limit=2&name=payments&continuationToken=aaa", "test-token")
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("list = %d %s", rec.Code, rec.Body.String())
+	}
+
+	var got struct {
+		Packages          []map[string]any `json:"packages"`
+		ContinuationToken string           `json:"continuationToken"`
+	}
+
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(got.Packages) != 2 || got.Packages[0]["publisher"] != "acme" || got.Packages[1]["publisher"] != "beta" ||
+		got.Packages[1]["pluginDownloadURL"] != "https://dustpan.example.com/api/dustpan/v1/plugin-downloads/"+fakeSigned ||
+		got.ContinuationToken != "beta" {
+		t.Fatalf("answer = %+v", got)
+	}
+
+	if want := (service.PluginPackageList{Name: "payments", After: "aaa", Limit: 2}); l.lists[0] != want {
+		t.Fatalf("request = %+v, want %+v", l.lists[0], want)
+	}
+
+	// The last page has no token, and an empty list is an empty array.
+	l.page = service.PluginPackagePage{Packages: nil, Next: ""}
+
+	rec = registryGet(t, l, listPath+"?name=payments", "test-token")
+	if body := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || body != `{"packages":[]}` {
+		t.Fatalf("empty list = %d %s", rec.Code, body)
+	}
+
+	if l.lists[1].Limit != service.MaxPluginPackages {
+		t.Fatalf("default limit = %d, want %d", l.lists[1].Limit, service.MaxPluginPackages)
+	}
+}
+
+// TestRegistryPackages_HostileInput sends each query outside the allowlists.
+// The answer is 400, it holds no value of the query, and the service gets no
+// call.
+func TestRegistryPackages_HostileInput(t *testing.T) {
+	t.Parallel()
+
+	l := newRecordingLookup(nil)
+
+	for _, query := range []string{
+		"", "?limit=1", "?name=", "?name=Payments", "?name=..%2Fx", "?name=%00", "?name=%3Cscript%3E",
+		"?name=" + strings.Repeat("a", 65), "?name=payments&name=ledger", "?name=payments&bad=%zz",
+		"?name=payments&limit=0", "?name=payments&limit=500", "?name=payments&limit=-1", "?name=payments&limit=",
+		"?name=payments&limit=%2B5", "?name=payments&limit=05", "?name=payments&limit=1&limit=2",
+		"?name=payments&limit=99999999999999999999", "?name=payments&continuationToken=",
+		"?name=payments&continuationToken=..%2Fx", "?name=payments&continuationToken=a&continuationToken=b",
+	} {
+		rec := registryGet(t, l, listPath+query, "test-token")
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "registry.invalid") ||
+			strings.Contains(rec.Body.String(), "script") {
+			t.Errorf("%q = %d %s, want 400 registry.invalid", query, rec.Code, rec.Body.String())
+		}
+	}
+
+	if len(l.lists) != 0 {
+		t.Fatalf("the service got %d calls, want 0", len(l.lists))
+	}
+}
+
+func TestRegistryPackages_Refusals(t *testing.T) {
+	t.Parallel()
+
+	if rec := registryGet(t, newRecordingLookup(nil), listPath+"?name=payments", ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("list with no token = %d, want 401", rec.Code)
+	}
+
+	for _, tc := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{registry.ErrInvalid, http.StatusBadRequest, "registry.invalid"},
+		{service.ErrNoSigner, http.StatusServiceUnavailable, "secret.key-not-configured"},
+		{pluginurl.ErrUnavailable, http.StatusServiceUnavailable, "secret.key-not-configured"},
+		{registry.ErrAuthorizeFailed, http.StatusInternalServerError, "server.internal"},
+	} {
+		rec := registryGet(t, newRecordingLookup(tc.err), listPath+"?name=payments", "test-token")
+		if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.code) {
+			t.Errorf("%v = %d %s, want %d %s", tc.err, rec.Code, rec.Body.String(), tc.status, tc.code)
 		}
 	}
 }
