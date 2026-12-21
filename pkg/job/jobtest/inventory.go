@@ -19,6 +19,7 @@ func inventoryCases() []suiteCase {
 		{"QueryUnits tracks a live claim across a namespace fence change", withInventory(testInventoryFence)},
 		{"QueryUnits drops active jobs after deletion and recreation", withInventory(testInventoryDelete)},
 		{"QueryUnits drops workspace approval on deletion and recreation", withInventory(testWorkspaceApprovalDelete)},
+		{"QueryUnits drops active workspace jobs on deletion and recreation", withInventory(testWorkspaceActiveDelete)},
 		{"QueryUnits tracks queued siblings through cancellation and dispatch", withInventory(testInventoryQueue)},
 		{"QueryUnits tracks approval and queued jobs independently", withInventory(testInventoryApproval)},
 		{"QueryUnits filters jobs and locks before paging", withInventory(testInventoryPages)},
