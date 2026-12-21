@@ -2,7 +2,9 @@ package storetest
 
 import (
 	"context"
+	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -22,6 +24,10 @@ func CheckContextBatch(ctx context.Context, t *testing.T, h objectcontexttest.Ha
 	h.Collection(t, "acme", "web")
 	h.Collection(t, "beta", "web")
 	web := seedContextEntry(ctx, t, h, objectcontext.CollectionRef("acme", "Web"), fence)
+	// A second collection of acme with context. A read of web must not
+	// select it.
+	h.Collection(t, "acme", "api")
+	seedContextEntry(ctx, t, h, objectcontext.CollectionRef("acme", "api"), fence)
 	u := graph.Unit{Namespace: "acme", Tool: workspace.InventoryTool, ID: "ws-1"}
 	h.Unit(t, u)
 	ref := objectcontext.UnitRef(u)
@@ -68,6 +74,15 @@ func CheckContextBatch(ctx context.Context, t *testing.T, h objectcontexttest.Ha
 	}
 
 	checkContextTool(ctx, t, h.Store, u, entries)
+
+	// One reference over the limit is refused before any read.
+	oversized := append(slices.Clone(refs), ref)
+	*statements = nil
+	got, err = h.Store.Entries(ctx, oversized)
+	if got != nil || !errors.Is(err, objectcontext.ErrInvalidObject) || len(*statements) != 0 {
+		t.Errorf("oversized Entries = %d entries, %v, %d statements, want invalid object and no read",
+			len(got), err, len(*statements))
+	}
 }
 
 // Two tools can use the same opaque ID. Only the tool on the stored row
