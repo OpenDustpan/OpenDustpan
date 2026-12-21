@@ -691,6 +691,11 @@ func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Jo
 		return job.Job{}, false, err
 	}
 
+	t := transition{from: "", next: &stored, at: now, by: actorOf(e)}
+	if err := appendNotice(ctx, tx, t); err != nil {
+		return job.Job{}, false, err
+	}
+
 	return stored, true, tx.AppendAudit(ctx, e)
 }
 

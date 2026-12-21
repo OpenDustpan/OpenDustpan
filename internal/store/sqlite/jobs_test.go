@@ -580,7 +580,7 @@ func TestJobConformance(t *testing.T) {
 		return jobtest.Harness{
 			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 			Claimer: allowApplyClaimer(t, j, ops, s),
-			Domain:  d, WriteState: d.WriteState(), Claims: s,
+			Domain:  d, WriteState: d.WriteState(), Claims: s, Outbox: s.Notifications(),
 			FailAudit: func(t *testing.T) {
 				t.Helper()
 

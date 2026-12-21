@@ -120,8 +120,8 @@ Answer with a 2xx status within 10 seconds. The server stops a request after
 ID, up to 15 attempts in all.
 
 The body is JSON with the fields `schemaVersion`, `id`, `type`, `scope`,
-`object`, `objectId`, `severity`, `summary`, `links`, `attributes`,
-`dedupeKey`, `at` and `sequence`.
+`object`, `objectId`, `subject`, `agent`, `severity`, `summary`, `links`,
+`attributes`, `dedupeKey`, `at` and `sequence`.
 
 ## Send a test message
 
@@ -160,6 +160,37 @@ The server also refuses to send a test when the namespace has another primary
 installation, or when a failover moves the namespace during the request. It writes
 the first audit entry of the test before it sends the message. If that write
 fails, the server sends nothing.
+
+## Get told about jobs
+
+A subscription sends the notifications that match its filter to one
+destination. This one selects each notification of a job:
+
+```sh
+curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+  -d '{"sink":"snk-...","filter":{"types":["job.*"]}}' \
+  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/subscriptions
+```
+
+The receiver then gets one signed request when a job starts, when it waits for
+approval, and when it ends. To get only the notifications that ask a person to
+look, for example a wait for approval or a failed job, add
+`"minSeverity":"warning"` to the filter.
+
+The body names the job and the workspace or stack. It never holds the reason
+of a failure, because that text can come from a tool and can hold a secret.
+To read the reason, read the job with the ID in `job.id`:
+
+```sh
+curl -H "Authorization: token $DUSTPAN_TOKEN" \
+  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/jobs/job-...
+```
+
+A retry can deliver an older notification after a newer one. Your receiver can
+put them in order with `sequence`, which grows in each namespace. See
+[Job notifications](../reference/notification-destinations-api.md#job-notifications)
+for each type and attribute. To find a delivery that did not arrive, read the
+deliveries of the subscription as `docs/guides/chat-notifications.md` shows.
 
 ## Connect a chat webhook
 
