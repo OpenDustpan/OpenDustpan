@@ -213,7 +213,8 @@ func TestFollowerDeleteFailures(t *testing.T) {
 	wrongOwner := triggerOf("owner", trigger.KindFollows, b, a)
 	wrongOwner.Unit.Tool = "pulumi"
 	plantTrigger(t, s, wrongOwner)
-	storetest.CheckFollowerDeleteFailures(t, s, a, triggerEntry(), func() error {
+	valid := triggerOf("valid", trigger.KindFollows, b, a)
+	storetest.CheckFollowerDeleteFailures(t, s, valid, triggerEntry(), func() error {
 		return s.ExecForTest(t.Context(), "ALTER TABLE triggers RENAME TO unavailable_triggers")
 	})
 }

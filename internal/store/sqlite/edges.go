@@ -76,5 +76,5 @@ func checkFollowers(
 		return dependency.ErrReadFollowers
 	}
 
-	return triggerstore.CheckDeleteFollowers(e, count, mode)
+	return triggerstore.CheckDeleteFollowers(e, source, count, mode)
 }
