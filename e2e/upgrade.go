@@ -499,6 +499,7 @@ func newBinaryEnvWithBin(ctx context.Context, in envInput, binPath string) *Env 
 	client := proxy.Client()
 	client.Timeout = commandTimeout
 	env := &Env{
+		owner:      tb,
 		dbURL:      "",
 		URL:        proxy.URL,
 		Recorder:   in.rec,
@@ -767,6 +768,7 @@ func (e *Env) StartPeer(ctx context.Context, tb testing.TB, binPath string) *Env
 
 	dir := tb.TempDir()
 	peer := *e
+	peer.owner = tb
 	peer.URL = proxy.URL
 	peer.Recorder = rec
 	peer.client = client
