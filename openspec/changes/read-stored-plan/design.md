@@ -1,0 +1,95 @@
+# Design
+
+## Decisions
+
+1. **One reader for each tool, behind one port.** The handler picks the reader by the tool of the unit. It never parses a plan.
+2. **A masked value cannot carry its content.** `PlanValue` has unexported fields. `MaskedValue(reason)` takes no content, so no log line, error or answer can leak a value that the reader masked. `PlanReader` and `PlanRevealer` are two ports. The masked route holds a `PlanReader` only.
+3. **Classify, then show.** A value is shown only when the marks of the tool are present, have the shape of the value, and mark no part of it. A value that is equal to a value that the plan marks elsewhere is masked too: OpenTofu 1.12.12 writes a sensitive input of `terraform_data` a second time as `output`, with no mark. Each other case is masked: `sensitive` when the tool marks it, `unclassified` when the server cannot tell. When one side of a path is masked, both sides are.
+4. **Check the content before the answer.** The reader reads the part to its end, so that the store checks its SHA-256, before the handler writes a byte.
+5. **Attention first.** The changes with `needsAttention` come first over all pages: `delete`, `replace`, `forget`, `move`, `import`, `unknown`, and each change with `movedFrom` or `importing`. A page never hides that a later page holds one.
+   In a change, unknown values come first. `unknownValues` counts them before any limit, for the change and for the plan.
+6. **The binding comes from the plan record that was read.** The answer has the shape that the approval takes.
+7. **Bounded work.** The part is at most 64 MiB. The reader decodes one resource change at a time. At most 2 reads for each principal and 4 for the server run at one time. A value above 16 KiB answers `omitted` with its size. A change lists at most 200 value paths and counts the rest in `valuesOmitted`.
+8. **What Pulumi does not store.** `pulumi preview --json` writes `[secret]` in place of each secret, also with `--show-secrets` (tested on 3.262.0). Such a value has the reason `not-stored`, also in a reveal. The reader compares the inputs of a resource, because they are what the program asks for and what `pulumi up --plan` checks. A preview lists a renamed resource only with `--show-sames`.
+
+## Structure
+
+`changeorder.PlanValue` has unexported fields, and only its constructors make one. The zero value is masked. No structure can prove that a reader classifies each value well, so the conformance suite gives each reader hostile plans and searches the whole summary for the secret.
+
+## Contract
+
+```go
+// pkg/changeorder
+type PlanReader interface {
+    Tool() string
+    // Errors: ErrPlanFormat, ErrPlanTooLarge, or the error of display.
+    Summarize(ctx context.Context, display io.Reader) (UnitSummary, error)
+}
+
+type PlanRevealer interface {
+    Tool() string
+    // The same errors.
+    Reveal(ctx context.Context, display io.Reader) (UnitSummary, error)
+}
+```
+
+`GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/plan/summary?pageSize=&pageToken=`
+
+- Actions: `namespace:read`, `job:read`, `job:read-plans`. A caller without `job:read` gets 404. A caller without `job:read-plans` gets 403.
+- `pageSize` is 1 to 200, with the default 50. The page token binds the plan ID. A token of another plan answers 400 `request.page-token-invalid`.
+- `Cache-Control: no-store`.
+
+```json
+{
+  "planBinding": {"plan": "pln-", "displaySha256": "", "applySha256": "", "stateVersion": ""},
+  "tool": "opentofu",
+  "revealed": false,
+  "createdAt": "2026-12-21T10:00:00Z",
+  "expiresAt": "2028-01-25T10:00:00Z",
+  "counts": {"create": 0, "update": 1, "replace": 0, "delete": 0, "read": 0, "forget": 0, "move": 0, "import": 0, "unknown": 0},
+  "needsAttention": 0,
+  "unknownValues": 0,
+  "notListed": {"outputs": 0, "drift": 0},
+  "changes": [{
+    "address": "aws_instance.web",
+    "type": "aws_instance",
+    "kind": "update",
+    "needsAttention": false,
+    "values": [{
+      "path": "/password",
+      "before": {"state": "masked", "reason": "sensitive"},
+      "after": {"state": "masked", "reason": "sensitive"}
+    }],
+    "unknownValues": 0,
+    "valuesOmitted": 0
+  }],
+  "nextPageToken": ""
+}
+```
+
+`replaceOrder` is `create-first` or `delete-first`, on a replace whose order the tool gives. `movedFrom` is the previous address. `importing` is true on a change that also imports. `toolAction` is the action word of the tool, on the kind `unknown` only. The reasons of a mask are `sensitive`, `unclassified` and `not-stored`. The states of a value are `value` (with `value`), `masked` (with `reason`), `unknown`, `absent` and `omitted` (with `size`, in bytes).
+
+`POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/plan/reveal` with `{"plan": "pln-", "pageSize": 50, "pageToken": ""}`
+
+- Actions: `namespace:read`, `job:read`, `job:read-plans`, `unit:read-secrets`, and a fresh authentication when the installation asks for one.
+- It answers the same document with `revealed: true`. A `plan` that is not the stored plan answers 409 `job.plan-changed`.
+- The audit entry has the kind `reveal`, the action `unit:read-secrets`, the plan ID as the version, and an empty value path, which is the whole document.
+
+CLI: `opendustpan job plan --namespace <namespace> [--output json] <job_id>`. The command reads each page and stops with an error when the plan changes between two pages.
+
+## Layers (defense in depth)
+
+| Layer | Guard | Hostile test |
+| --- | --- | --- |
+| Handler | Actions of the route row, on the unit of the job | A caller without each action gets no byte of the plan |
+| Handler | Fresh authentication, then the audit entry, then the read | With the setting on, an access token and an old sign-in get no value. A failed append gets no value |
+| Reader | Classification, as in decision 3 | Missing marks, marks of another shape, an unmarked copy of a marked value, a duplicate key and a mark above the value show no secret |
+| Reader | Size, depth and count limits | A plan above each limit is refused |
+| Port type | `MaskedValue` holds no content | The text and the JSON of a masked value hold the marker only |
+| Store | SHA-256 at the end of the part | A changed part gives an error and no summary |
+| CLI | A check of hidden characters before the print | An address with an escape sequence is not printed |
+
+## Risks
+
+- A value that the tool does not mark shows in the summary. ADR 102 accepts this ("Consequences"). An unmarked text that only contains a marked value also shows.
+- The runner is not trusted. A hostile runner can store a plan with no mark on a secret that it holds. It can also print that secret to its log. The binding to the hash and ADR 353 cover a plan that differs from the applied plan.
