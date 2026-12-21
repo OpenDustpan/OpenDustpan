@@ -70,22 +70,24 @@ func TestServer_PluginURLAcrossInstances(t *testing.T) {
 		t.Fatalf("download with a forged MAC = %d, want 403 with no part of the token", status)
 	}
 
-	text := logs.String()
-
-	for i := range 2 {
-		status, metrics := c.Do(t, i, http.MethodGet, "/api/server/metrics", "")
-		if status != http.StatusOK || len(metrics) == 0 {
-			t.Fatalf("metrics of server %d = %d", i, status)
-		}
-
-		text += metrics
-	}
-
+	text := logs.String() + metricsOf(t, c, 0) + metricsOf(t, c, 1)
 	for _, secret := range []string{parts[2], parts[3]} {
 		if strings.Contains(text, secret) {
 			t.Error("a log record or a metric holds a part of the token")
 		}
 	}
+}
+
+// metricsOf returns the metrics of server i.
+func metricsOf(t *testing.T, c *servertest.Cluster, i int) string {
+	t.Helper()
+
+	status, metrics := c.Do(t, i, http.MethodGet, "/api/server/metrics", "")
+	if status != http.StatusOK || metrics == "" {
+		t.Fatalf("metrics of server %d = %d", i, status)
+	}
+
+	return metrics
 }
 
 // fetch sends a GET with no Authorization header.
@@ -131,20 +133,26 @@ func publishPlugin(t *testing.T, c *servertest.Cluster) []byte {
 	sums := []byte(hex.EncodeToString(sum[:]) + "  " + name + "\n")
 
 	send(t, c,
-		request{server: 0, method: http.MethodPost, path: "/api/server/namespaces", body: `{"name":"acme"}`,
-			want: http.StatusCreated},
-		request{server: 0, method: http.MethodPost, path: acmeRegistry + "/keys",
-			body: fmt.Sprintf(`{"armoredPublicKey":%q}`, signer.Key.Armored), want: http.StatusCreated},
+		request{
+			server: 0, method: http.MethodPost, path: "/api/server/namespaces", body: `{"name":"acme"}`,
+			want: http.StatusCreated,
+		},
+		request{
+			server: 0, method: http.MethodPost, path: acmeRegistry + "/keys",
+			body: fmt.Sprintf(`{"armoredPublicKey":%q}`, signer.Key.Armored), want: http.StatusCreated,
+		},
 	)
 	// The uploads need the namespace, so this is a second call.
 	send(t, c,
-		request{server: 0, method: http.MethodPut, path: acmeRegistry + "/plugins/payments/versions/1.0.0",
+		request{
+			server: 0, method: http.MethodPut, path: acmeRegistry + "/plugins/payments/versions/1.0.0",
 			body: fmt.Sprintf(`{"files":[{"role":"sums","name":%q,"upload":%q},`+
 				`{"role":"signature","name":%q,"upload":%q},{"role":"archive","name":%q,"upload":%q}]}`,
 				registry.PluginSumsName("payments", "1.0.0"), stage(t, c, sums),
 				registry.PluginSignatureName("payments", "1.0.0"), stage(t, c, signer.Detach(t, sums)),
 				name, stage(t, c, archive)),
-			want: http.StatusOK},
+			want: http.StatusOK,
+		},
 	)
 
 	return archive
