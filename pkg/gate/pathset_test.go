@@ -334,7 +334,11 @@ func TestPathSetErrorIsShort(t *testing.T) {
 	t.Parallel()
 
 	err := pathSet(gate.NamespaceScope("acme"), "x", strings.Repeat("\x01", 8000)).Validate()
-	if !errors.Is(err, gate.ErrInvalid) || len(err.Error()) > 2048 {
-		t.Errorf("Validate() = %.300v, want ErrInvalid in at most 2048 bytes", err)
+	if err == nil || !errors.Is(err, gate.ErrInvalid) {
+		t.Fatalf("Validate() = %v, want ErrInvalid", err)
+	}
+
+	if size := len(err.Error()); size > 2048 {
+		t.Errorf("the error has %d bytes, want at most 2048", size)
 	}
 }
