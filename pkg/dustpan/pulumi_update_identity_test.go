@@ -8,9 +8,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
-// forgedJobBody names a job ID in every spelling that a client could try. The
-// job ID of an update comes only from the job token that starts it.
-const forgedJobBody = `{"jobID":"job-1","jobId":"job-1","job_id":"job-1"}`
+// forgedJobBody names another job ID in every spelling that a client could
+// try. The job ID of an update comes only from the job token that starts it.
+const forgedJobBody = `{"jobID":"job-2","jobId":"job-2","job_id":"job-2"}`
 
 func TestPulumiUpdateIdentity(t *testing.T) {
 	t.Parallel()
@@ -19,7 +19,7 @@ func TestPulumiUpdateIdentity(t *testing.T) {
 	e.bindJobToStack(t)
 	e.setApplyPhase(t, "job-1")
 
-	jobUpdate := completePulumiUpdate(t, e.f, updateCalls{create: e.token, start: e.token, body: "{}"})
+	jobUpdate := completePulumiUpdate(t, e.f, updateCalls{create: e.token, start: e.token, body: forgedJobBody})
 	if jobUpdate.JobID != "job-1" || string(jobUpdate.ID) == jobUpdate.JobID {
 		t.Fatalf("job update %q has job ID %q, want a distinct job ID job-1", jobUpdate.ID, jobUpdate.JobID)
 	}
@@ -73,7 +73,7 @@ func completePulumiUpdate(t *testing.T, f fixture, calls updateCalls) stack.Upda
 
 	status, _ = doWithAuth(t, f, authRequest{
 		method: http.MethodPost, path: target + "/complete",
-		auth: "update-token " + started.Token, body: `{"status":"succeeded","jobID":"job-1"}`,
+		auth: "update-token " + started.Token, body: `{"status":"succeeded","jobID":"job-2"}`,
 	})
 	if status != http.StatusOK {
 		t.Fatalf("complete update returned %d, want 200", status)
