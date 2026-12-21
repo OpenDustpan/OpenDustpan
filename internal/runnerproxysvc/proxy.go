@@ -78,27 +78,73 @@ func sessionValue(credential string) []byte {
 	return []byte(base64.StdEncoding.EncodeToString([]byte(SessionUser + ":" + credential)))
 }
 
-// sessionListener wraps each accepted connection with the session check.
+// maxSessionConns is the most open connections of the steps to one job proxy,
+// the connections that did not send a credential yet included. It is twice the
+// limit of tunnels and TLS ends of the core, so a request that the core refuses
+// for that limit still gets its answer.
+//
+// Defense in depth: the core limits its tunnels and TLS ends, and a forwarder
+// in a sandbox limits its connections. This limit stays because a step can
+// connect with no forwarder and send no request, and the job proxies of one
+// runner share its file descriptors. It relies on neither.
+const maxSessionConns = 512
+
+// sessionListener wraps each accepted connection with the session check, and
+// limits the open connections. The next connection waits in the queue of the
+// kernel.
 type sessionListener struct {
 	net.Listener
 
 	want    []byte
 	blocked *BlockedLog
+	slots   chan struct{}
+	closing chan struct{}
+	once    sync.Once
+}
+
+// newSessionListener returns a listener on l with at most limit connections.
+func newSessionListener(l net.Listener, want []byte, blocked *BlockedLog, limit int) *sessionListener {
+	return &sessionListener{
+		Listener: l, want: want, blocked: blocked,
+		slots: make(chan struct{}, limit), closing: make(chan struct{}), once: sync.Once{},
+	}
 }
 
 // Accept returns the next connection, wrapped. The check runs at the first
-// read, so that a slow client holds no accept loop.
+// read, so that a slow client holds no accept loop. It waits while the limit
+// of connections is reached.
 func (l *sessionListener) Accept() (net.Conn, error) {
+	select {
+	case l.slots <- struct{}{}:
+	case <-l.closing:
+		return nil, net.ErrClosed
+	}
+
 	c, err := l.Listener.Accept()
 	if err != nil {
-		return nil, fmt.Errorf("accept: %w", err)
+		<-l.slots
+
+		return nil, keepErr(err)
 	}
 
 	return &sessionConn{
 		Conn: c, br: bufio.NewReaderSize(c, maxSessionHead), want: l.want, blocked: l.blocked,
-		once: sync.Once{}, err: nil,
+		once: sync.Once{}, err: nil, release: sync.OnceFunc(func() { <-l.slots }),
 	}, nil
 }
+
+// Close closes the listener, and ends an Accept that waits for the limit.
+func (l *sessionListener) Close() error {
+	l.once.Do(func() { close(l.closing) })
+
+	return keepErr(l.Listener.Close())
+}
+
+// keepErr returns err unchanged. The server of the job proxy tries again after
+// a temporary error of Accept, for example when no file descriptor is free. It
+// looks at the type of the error itself, so a wrapped error would end the job
+// proxy.
+func keepErr(err error) error { return err }
 
 // sessionConn checks the session credential in the first request head, then
 // passes every byte to the core of the proxy. Each read goes through br, so
@@ -116,6 +162,15 @@ type sessionConn struct {
 	blocked *BlockedLog
 	once    sync.Once
 	err     error
+	// release gives the slot of the connection back, one time.
+	release func()
+}
+
+// Close closes the connection and gives its slot back.
+func (c *sessionConn) Close() error {
+	defer c.release()
+
+	return keepErr(c.Conn.Close())
 }
 
 // Read checks the credential at the first call, then reads from br.
@@ -474,9 +529,7 @@ func (s *Server) Serve(l net.Listener, credential string) error {
 		return ErrNoCredential
 	}
 
-	sl := &sessionListener{
-		Listener: l, want: sessionValue(credential), blocked: s.blocked,
-	}
+	sl := newSessionListener(l, sessionValue(credential), s.blocked, maxSessionConns)
 
 	if err := s.core.Serve(sl); err != nil {
 		return fmt.Errorf("serve the job proxy: %w", err)

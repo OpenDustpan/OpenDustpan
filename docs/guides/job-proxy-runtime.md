@@ -163,6 +163,9 @@ credential of its own claim. The reason `proxy-lost` says that the proxy
 stopped during the phase. The reason `start-failed` says that the proxy or the
 sandbox did not start.
 
+A job proxy holds at most 512 open connections of the steps. The next
+connection waits until one ends. This limit is fixed.
+
 One job log holds at most 1000 blocked lines. After the 1000th line, the proxy
 writes this one line and no more blocked lines:
 

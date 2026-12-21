@@ -2,6 +2,7 @@ package runnerproxysvc
 
 import (
 	"io"
+	"net"
 
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 )
@@ -34,4 +35,13 @@ func NewProxyServerForTest(g Guard, b *BlockedLog) (*Server, error) {
 	var pc proxy.Config
 
 	return newProxyServer(g, &pc, b, nil)
+}
+
+// MaxSessionConnsForTest is the limit that Serve uses.
+const MaxSessionConnsForTest = maxSessionConns
+
+// NewSessionListenerForTest returns the listener that Serve puts on l, with
+// the limit limit.
+func NewSessionListenerForTest(l net.Listener, limit int) net.Listener {
+	return newSessionListener(l, nil, nil, limit)
 }
