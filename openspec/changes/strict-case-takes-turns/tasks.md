@@ -13,6 +13,9 @@
 - [ ] 2.5 Wire the adapter in `pkg/dustpan/runners.go`, and remove `ClaimPlans` from `internal/tools/sdksurface/baseline.txt` when the SDK reaches it. Check: `make sdk-surface` passes.
 - [ ] 2.6 Describe the case in `docs/guides/claims.md` and `docs/guides/refused-claims.md`. Check: `make docs-lint` passes.
 
+- [ ] 2.7 Store the plan ID on the claim, and refuse the apply of a job whose newest plan is another one, in `ClaimRegistry.ApplyClaim` (NEW test `TestApplyClaimOfAnotherPlan`). Check: a job that planned again is refused before its apply. Removal test: `TestApplyClaimOfAnotherPlan`. Denial entry: the test of the session route reads the entry of the denied apply.
+- [ ] 2.8 Add the term "strict claim" to `GLOSSARY.md`. Check: `make docs-lint` passes.
+
 ## 3. The upload and the history
 
 - [ ] 3.1 Commit the whole document of a strict claim in `pkg/workspace/claim_merge.go` (NEW test `TestStrictUploadHostile`). Check: the test sends an ended claim, an older base, another lineage, a wrong serial and a managed change outside the claim. Removal test: `TestStrictUploadHostile`. Denial entry: the same test reads the audit entry of each refusal.

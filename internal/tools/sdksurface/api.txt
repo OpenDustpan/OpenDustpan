@@ -2907,6 +2907,7 @@ func (*pkg/job.FrozenError).Unwrap() error
 func (*pkg/job.GateError).Error() string
 func (*pkg/job.GateError).Unwrap() error
 func (*pkg/job.Job).ClosedBy(v pkg/job.StateVersion) bool
+func (*pkg/job.Job).NewestPlanID() string
 func (*pkg/job.LogCapError).Error() string
 func (*pkg/job.LogCapError).Is(target error) bool
 func (*pkg/job.LogCaps).PlanChunk(j *pkg/job.Job, k pkg/job.StepKey, c pkg/job.ChunkReserve, newLog *pkg/job.LogRef, lookup func(version string, seq int) (pkg/job.ChunkRow, bool, error)) (pkg/job.ChunkPlan, error)
@@ -5741,6 +5742,7 @@ func pkg/workspace/workspacehistorytest.Run(t *testing.T, newStore pkg/workspace
 func pkg/workspace/workspacetest.AcceptEntry(fence pkg/namespace.Fence) pkg/audit.Entry
 func pkg/workspace/workspacetest.BlobSweep(tb testing.TB) pkg/workspace.SweepAccess
 func pkg/workspace/workspacetest.BlobSweepPrincipal(tb testing.TB) pkg/identity.Principal
+func pkg/workspace/workspacetest.ClaimPlanID(job string, i int) string
 func pkg/workspace/workspacetest.NewMemoryClaimBackend() *pkg/workspace/workspacetest.MemoryClaimBackend
 func pkg/workspace/workspacetest.NewRefusals() *pkg/workspace/workspacetest.Refusals
 func pkg/workspace/workspacetest.RunClaimPlans(t *testing.T, newPlans pkg/workspace/workspacetest.ClaimPlansFactory)
@@ -8011,7 +8013,8 @@ type pkg/workspace.Claim struct{ID string; WorkspaceID pkg/workspace.ID; Base pk
 type pkg/workspace.ClaimDeleted interface{DeletedWorkspace(ctx context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, bool, error)}
 type pkg/workspace.ClaimEnd struct{Namespace pkg/namespace.Name; Workspace pkg/workspace.Name; ClaimID string; JobID string; Cause string; At time.Time}
 type pkg/workspace.ClaimFinalize struct{Expect pkg/workspace.StateVersionID; ClaimID string; Now time.Time}
-type pkg/workspace.ClaimPlans interface{ReadsDataSource(ctx context.Context, ns pkg/namespace.Name, ws pkg/workspace.ID, jobID string) (bool, error)}
+type pkg/workspace.ClaimPlan struct{ID string; ReadsDataSource bool}
+type pkg/workspace.ClaimPlans interface{ReadClaimPlan(ctx context.Context, ns pkg/namespace.Name, ws pkg/workspace.ID, jobID string) (pkg/workspace.ClaimPlan, error)}
 type pkg/workspace.ClaimRegistry struct{}
 type pkg/workspace.ClaimRegistryConfig struct{Workspaces pkg/workspace.ClaimWorkspaces; Versions pkg/workspace.ClaimVersions; Deleted pkg/workspace.ClaimDeleted; Manual pkg/workspace.ManualLocks; Store pkg/workspace.ClaimStore; Now func() time.Time; Lease time.Duration}
 type pkg/workspace.ClaimRenewal struct{Workspace pkg/workspace.ID; ClaimID string; Principal string; Now time.Time; Lease time.Duration}

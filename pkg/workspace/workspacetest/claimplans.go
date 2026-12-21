@@ -3,6 +3,7 @@ package workspacetest
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -17,9 +18,14 @@ type ClaimPlanJob struct {
 	Namespace namespace.Name
 	Workspace workspace.ID
 	// Plans are the readable plans of the plan phases of the job, oldest first.
-	// An empty text is a phase that stored no plan.
+	// An empty text is a phase that stored no plan. The ID of the plan at the
+	// index i is ClaimPlanID(ID, i).
 	Plans []string
 }
+
+// ClaimPlanID returns the ID that a backend gives the plan at the index i of the
+// job.
+func ClaimPlanID(job string, i int) string { return "pln-" + job + "-" + strconv.Itoa(i) }
 
 // ClaimPlansFactory returns an adapter over a backend that holds jobs.
 type ClaimPlansFactory func(t *testing.T, jobs []ClaimPlanJob) workspace.ClaimPlans
@@ -115,9 +121,16 @@ func RunClaimPlans(t *testing.T, newPlans ClaimPlansFactory) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := newPlans(t, tc.jobs).ReadsDataSource(t.Context(), tc.ns, tc.ws, tc.job)
-			if got != tc.want || !errors.Is(err, tc.err) {
-				t.Fatalf("ReadsDataSource = %v, %v, want %v, %v", got, err, tc.want, tc.err)
+			var want workspace.ClaimPlan
+			if tc.err == nil {
+				want = workspace.ClaimPlan{
+					ID: ClaimPlanID(tc.job, len(tc.jobs[0].Plans)-1), ReadsDataSource: tc.want,
+				}
+			}
+
+			got, err := newPlans(t, tc.jobs).ReadClaimPlan(t.Context(), tc.ns, tc.ws, tc.job)
+			if got != want || !errors.Is(err, tc.err) {
+				t.Fatalf("ReadClaimPlan = %v, %v, want %v, %v", got, err, want, tc.err)
 			}
 		})
 	}
@@ -131,9 +144,9 @@ func RunClaimPlans(t *testing.T, newPlans ClaimPlansFactory) {
 		got, err := newPlans(
 			t,
 			claimPlanJobWith(claimPlanManaged),
-		).ReadsDataSource(ctx, claimPlanNS, claimPlanWS, claimPlanJobID)
-		if got || !errors.Is(err, context.Canceled) {
-			t.Fatalf("ReadsDataSource = %v, %v, want context.Canceled", got, err)
+		).ReadClaimPlan(ctx, claimPlanNS, claimPlanWS, claimPlanJobID)
+		if got != (workspace.ClaimPlan{}) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("ReadClaimPlan = %v, %v, want context.Canceled", got, err)
 		}
 	})
 }

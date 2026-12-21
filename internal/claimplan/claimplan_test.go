@@ -113,7 +113,7 @@ func TestReaderConformance(t *testing.T) {
 					continue
 				}
 
-				ids[i] = fmt.Sprintf("pln-%s-%d", h.ID, i)
+				ids[i] = workspacetest.ClaimPlanID(h.ID, i)
 				// The plan is in each namespace, so that the check of the
 				// job alone refuses another namespace.
 				parts[h.Namespace.String()+"/"+ids[i]] = text
@@ -190,9 +190,9 @@ func TestReaderHostile(t *testing.T) {
 
 			r := newReader(t, jobsFunc(func() (job.Job, error) { return tc.job, tc.err }), tc.parts)
 
-			got, err := r.ReadsDataSource(t.Context(), "acme", "ws-1", "job-1")
-			if got || !errors.Is(err, workspace.ErrClaimPlanUnproven) {
-				t.Fatalf("ReadsDataSource = %v, %v, want ErrClaimPlanUnproven", got, err)
+			got, err := r.ReadClaimPlan(t.Context(), "acme", "ws-1", "job-1")
+			if got != (workspace.ClaimPlan{}) || !errors.Is(err, workspace.ErrClaimPlanUnproven) {
+				t.Fatalf("ReadClaimPlan = %v, %v, want ErrClaimPlanUnproven", got, err)
 			}
 		})
 	}
@@ -219,9 +219,9 @@ func TestReaderRefusesAnEmptyID(t *testing.T) {
 			j := jobOf(tc.job, unitOf(t, "opentofu", "acme", tc.ws), "pln-1")
 			r := newReader(t, jobsFunc(func() (job.Job, error) { return j, nil }), partsFunc(part))
 
-			got, err := r.ReadsDataSource(t.Context(), "acme", tc.ws, tc.job)
-			if got || !errors.Is(err, workspace.ErrClaimPlanUnproven) {
-				t.Fatalf("ReadsDataSource = %v, %v, want ErrClaimPlanUnproven", got, err)
+			got, err := r.ReadClaimPlan(t.Context(), "acme", tc.ws, tc.job)
+			if got != (workspace.ClaimPlan{}) || !errors.Is(err, workspace.ErrClaimPlanUnproven) {
+				t.Fatalf("ReadClaimPlan = %v, %v, want ErrClaimPlanUnproven", got, err)
 			}
 		})
 	}
@@ -242,9 +242,9 @@ func TestReaderReadsThePlanOfAnApply(t *testing.T) {
 
 	r := newReader(t, fakeJobs{"job-1": j}, fakeParts{"acme/pln-1": managedPlan})
 
-	got, err := r.ReadsDataSource(t.Context(), "acme", "ws-1", "job-1")
-	if got || err != nil {
-		t.Fatalf("ReadsDataSource = %v, %v, want false and no error", got, err)
+	got, err := r.ReadClaimPlan(t.Context(), "acme", "ws-1", "job-1")
+	if want := (workspace.ClaimPlan{ID: "pln-1", ReadsDataSource: false}); got != want || err != nil {
+		t.Fatalf("ReadClaimPlan = %v, %v, want %v", got, err, want)
 	}
 }
 
@@ -262,9 +262,37 @@ func TestReaderReportsAnEndedContext(t *testing.T) {
 		return job.Job{}, errFault
 	}), fakeParts{})
 
-	_, err := r.ReadsDataSource(ctx, "acme", "ws-1", "job-1")
+	_, err := r.ReadClaimPlan(ctx, "acme", "ws-1", "job-1")
 	if !errors.Is(err, context.Canceled) || errors.Is(err, workspace.ErrClaimPlanUnproven) {
-		t.Fatalf("ReadsDataSource = %v, want context.Canceled alone", err)
+		t.Fatalf("ReadClaimPlan = %v, want context.Canceled alone", err)
+	}
+}
+
+// TestReaderErrorsHoldNoPlanText sends plans whose refused values carry a text
+// that the runner chose. The text is in no error.
+func TestReaderErrorsHoldNoPlanText(t *testing.T) {
+	t.Parallel()
+
+	const text = "chosen-by-the-runner"
+
+	cases := map[string]string{
+		"the format version": `{"format_version":"` + text + `"}`,
+		"the mode": `{"format_version":"1.2","configuration":{"root_module":{"resources":[{"mode":"` + text +
+			`"}]}}}`,
+		"a member name": `{"format_version":"1.2","` + text + `":1,"` + text + `":2}`,
+	}
+	for name, plan := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			j := jobOf("job-1", unitOf(t, "opentofu", "acme", "ws-1"), "pln-1")
+			r := newReader(t, fakeJobs{"job-1": j}, fakeParts{"acme/pln-1": plan})
+
+			_, err := r.ReadClaimPlan(t.Context(), "acme", "ws-1", "job-1")
+			if !errors.Is(err, workspace.ErrClaimPlanUnproven) || strings.Contains(err.Error(), text) {
+				t.Fatalf("ReadClaimPlan = %v, want ErrClaimPlanUnproven with no text of the plan", err)
+			}
+		})
 	}
 }
 

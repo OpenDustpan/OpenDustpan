@@ -49,7 +49,15 @@ func TestReadsDataSource(t *testing.T) {
 		"a read during the apply": {
 			`{"format_version":"1.2",` + config + `,"resource_changes":[` + data + `]}`, true,
 		},
-		"the drift": {`{"format_version":"1.2",` + config + `,"resource_drift":[` + data + `]}`, true},
+		"the planned values": {
+			`{"format_version":"1.2",` + config + `,"planned_values":{"root_module":{"resources":[` + data + `]}}}`,
+			true,
+		},
+		"a deferred change": {
+			`{"format_version":"1.2",` + config + `,"deferred_changes":[{"resource_change":` + data + `}]}`, true,
+		},
+		"a plan with no error": {`{"format_version":"1.2","errored":false,` + config + `}`, false},
+		"the drift":            {`{"format_version":"1.2",` + config + `,"resource_drift":[` + data + `]}`, true},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -73,7 +81,13 @@ func TestReadsDataSourceHostile(t *testing.T) {
 		levels = 100
 	)
 
-	deepConfig := strings.Repeat(`{"module_calls":{"m":{"module":`, levels) + `{}` + strings.Repeat(`}}}`, levels)
+	deepConfig := strings.Repeat(
+		`{"module_calls":{"m":{"module":`,
+		levels,
+	) + `{"variables":{}}` + strings.Repeat(
+		`}}}`,
+		levels,
+	)
 	deepState := strings.Repeat(`{"child_modules":[`, levels) + `{}` + strings.Repeat(`]}`, levels)
 
 	cases := map[string]struct {
@@ -120,6 +134,28 @@ func TestReadsDataSourceHostile(t *testing.T) {
 		"a module call with no module": {
 			`{"format_version":"1.2","configuration":{"root_module":{"module_calls":{"m":{}}}}}`,
 			tofuplan.ErrPlanFormat,
+		},
+		"a module call with an empty module": {
+			`{"format_version":"1.2","configuration":{"root_module":{"module_calls":{"m":{"module":{}}}}}}`,
+			tofuplan.ErrPlanFormat,
+		},
+		"a plan that ended with an error": {
+			`{"format_version":"1.2","errored":true,` + config + `}`, tofuplan.ErrPlanFormat,
+		},
+		"an error mark as text": {
+			`{"format_version":"1.2","errored":"false",` + config + `}`, tofuplan.ErrPlanFormat,
+		},
+		"planned values as text": {
+			`{"format_version":"1.2",` + config + `,"planned_values":"x"}`, tofuplan.ErrPlanFormat,
+		},
+		"a planned root module as text": {
+			`{"format_version":"1.2",` + config + `,"planned_values":{"root_module":"x"}}`, tofuplan.ErrPlanFormat,
+		},
+		"deferred changes as text": {
+			`{"format_version":"1.2",` + config + `,"deferred_changes":"x"}`, tofuplan.ErrPlanFormat,
+		},
+		"a deferred change as text": {
+			`{"format_version":"1.2",` + config + `,"deferred_changes":["x"]}`, tofuplan.ErrPlanFormat,
 		},
 		"child modules as text": {
 			`{"format_version":"1.2",` + config + `,"prior_state":{"values":{"root_module":{"child_modules":"x"}}}}`,

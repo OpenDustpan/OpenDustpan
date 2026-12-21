@@ -54,34 +54,51 @@ func New(jobs Jobs, parts Parts) (*Reader, error) {
 	return &Reader{jobs: jobs, parts: parts}, nil
 }
 
-// ReadsDataSource implements workspace.ClaimPlans. It reads the readable part
-// of the plan on the server, and no value of the plan enters an error.
-func (r *Reader) ReadsDataSource(
+// ReadClaimPlan implements workspace.ClaimPlans. It reads the readable part of
+// the plan on the server.
+func (r *Reader) ReadClaimPlan(
 	ctx context.Context, ns namespace.Name, ws workspace.ID, jobID string,
-) (bool, error) {
+) (workspace.ClaimPlan, error) {
+	var none workspace.ClaimPlan
+
 	if err := ctx.Err(); err != nil {
-		return false, fmt.Errorf("read the plan of job %s: %w", jobID, err)
+		return none, fmt.Errorf("read the plan of job %s: %w", jobID, err)
 	}
 
 	plan, err := r.newestPlan(ctx, ns, ws, jobID)
 	if err != nil {
-		return false, unproven(ctx, err)
+		return none, unproven(ctx, err)
 	}
 
 	rc, err := r.parts.OpenPlanPart(ctx, ns, plan, job.OutputPlanDisplay)
 	if err != nil {
-		return false, unproven(ctx, fmt.Errorf("open plan %s: %w", plan, err))
+		return none, unproven(ctx, fmt.Errorf("open plan %s: %w", plan, err))
 	}
 
 	found, err := tofuplan.ReadsDataSource(rc, tofuplan.MaxPlanBytes)
 
 	// The reader checks the hash of the part at its end, so an error of the
 	// close also leaves the plan unproven.
-	if err = errors.Join(err, rc.Close()); err != nil {
-		return false, unproven(ctx, fmt.Errorf("read plan %s: %w", plan, err))
+	if err = errors.Join(withoutPlanText(err), rc.Close()); err != nil {
+		return none, unproven(ctx, fmt.Errorf("read plan %s: %w", plan, err))
 	}
 
-	return found, nil
+	return workspace.ClaimPlan{ID: plan, ReadsDataSource: found}, nil
+}
+
+// withoutPlanText returns the sentinel of a decoder error and drops its text.
+// The decoder names the value that it refuses, and the runner chose that value,
+// so the text of the plan never reaches a log or an answer through this
+// package.
+func withoutPlanText(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, tofuplan.ErrPlanTooLarge):
+		return tofuplan.ErrPlanTooLarge
+	default:
+		return tofuplan.ErrPlanFormat
+	}
 }
 
 // newestPlan returns the ID of the plan of the newest plan phase that the job
@@ -105,22 +122,12 @@ func (r *Reader) newestPlan(ctx context.Context, ns namespace.Name, ws workspace
 		return "", fmt.Errorf("%w: job %s is not a job of workspace %s", workspace.ErrClaimPlanUnproven, jobID, ws)
 	}
 
-	for i := min(j.Current, len(j.Phases)-1); i >= 0; i-- {
-		phase := &j.Phases[i]
-		if phase.Kind != job.PhasePlan {
-			continue
-		}
-
-		if phase.Plan == nil || phase.Plan.ID == "" {
-			return "", fmt.Errorf(
-				"%w: the newest plan phase of job %s stored no plan", workspace.ErrClaimPlanUnproven, jobID,
-			)
-		}
-
-		return phase.Plan.ID, nil
+	plan := j.NewestPlanID()
+	if plan == "" {
+		return "", fmt.Errorf("%w: job %s has no newest stored plan", workspace.ErrClaimPlanUnproven, jobID)
 	}
 
-	return "", fmt.Errorf("%w: job %s has no plan phase", workspace.ErrClaimPlanUnproven, jobID)
+	return plan, nil
 }
 
 // unproven returns err as an error that matches workspace.ErrClaimPlanUnproven,

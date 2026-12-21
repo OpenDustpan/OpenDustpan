@@ -18,9 +18,10 @@ const (
 // in any module. It reads at most limit bytes, and never more than
 // MaxPlanBytes.
 //
-// It returns false only for a proof: the plan holds a configuration, and each
-// resource of the configuration, the prior state, the changes and the drift is
-// a managed resource. A plan that it cannot read completely is an error, and
+// It returns false only for a proof: the plan holds a configuration and no
+// error, and each resource of the configuration, the prior state, the planned
+// values, the changes, the deferred changes and the drift is a managed
+// resource. A plan that it cannot read completely is an error, and
 // the caller treats an error as a plan that reads a data source. The
 // configuration names each data source of the project, also one that has no
 // instance and one that the plan already read, so it is required.
@@ -37,6 +38,20 @@ func ReadsDataSource(r io.Reader, limit int64) (bool, error) {
 	root, ok := optionalObject(config["root_module"])
 	if !ok || root == nil {
 		return false, fmt.Errorf("%w: the configuration holds no root module", ErrPlanFormat)
+	}
+
+	if errored, isBool := doc["errored"].(bool); doc["errored"] != nil && (!isBool || errored) {
+		return false, fmt.Errorf("%w: the plan ended with an error, so it is not complete", ErrPlanFormat)
+	}
+
+	planned, ok := optionalObject(doc["planned_values"])
+	if !ok {
+		return false, fmt.Errorf("%w: planned_values is not an object", ErrPlanFormat)
+	}
+
+	plannedRoot, ok := optionalObject(planned["root_module"])
+	if !ok {
+		return false, fmt.Errorf("%w: planned_values holds no root module object", ErrPlanFormat)
 	}
 
 	prior, ok := priorStateRoot(doc["prior_state"])
@@ -56,6 +71,8 @@ func ReadsDataSource(r io.Reader, limit int64) (bool, error) {
 	for _, read := range []func() (bool, error){
 		func() (bool, error) { return configurationReadsData(root, 0) },
 		func() (bool, error) { return stateReadsData(prior, 0) },
+		func() (bool, error) { return stateReadsData(plannedRoot, 0) },
+		func() (bool, error) { return deferredReadsData(doc["deferred_changes"]) },
 		func() (bool, error) { return listReadsData(doc["resource_changes"], "resource_changes") },
 		func() (bool, error) { return listReadsData(doc["resource_drift"], "resource_drift") },
 	} {
@@ -93,11 +110,11 @@ func configurationReadsData(module map[string]any, depth int) (bool, error) {
 			return false, fmt.Errorf("%w: a module call is not an object", ErrPlanFormat)
 		}
 
-		// A call with no module leaves its resources unknown, so it proves
-		// nothing.
+		// A call with no module, or with an empty one, leaves its resources
+		// unknown, so it proves nothing.
 		child, isModule := call["module"].(map[string]any)
-		if !isModule {
-			return false, fmt.Errorf("%w: a module call holds no module object", ErrPlanFormat)
+		if !isModule || len(child) == 0 {
+			return false, fmt.Errorf("%w: a module call holds no module, or an empty one", ErrPlanFormat)
 		}
 
 		data, childErr := configurationReadsData(child, depth+1)
@@ -143,6 +160,26 @@ func stateReadsData(module map[string]any, depth int) (bool, error) {
 	}
 
 	return found, nil
+}
+
+// deferredReadsData reports whether a deferred change is the read of a data
+// source.
+func deferredReadsData(value any) (bool, error) {
+	deferred, ok := listOrNil(value)
+	if !ok {
+		return false, fmt.Errorf("%w: deferred_changes is not a list", ErrPlanFormat)
+	}
+
+	changes := make([]any, 0, len(deferred))
+
+	for _, entry := range deferred {
+		// An entry of another form has no resource_change, and the check of the
+		// list refuses the nil value.
+		object, _ := entry.(map[string]any)
+		changes = append(changes, object["resource_change"])
+	}
+
+	return listReadsData(changes, "deferred_changes")
 }
 
 // listReadsData reports whether a list of resources holds one with the mode
