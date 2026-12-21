@@ -164,7 +164,22 @@ func checkFollowerReplacement(
 	if !sameUnits(old(), []graph.Unit{first, second}) {
 		t.Fatal("replacement changed the earlier refusal")
 	}
-	refuse(t, "third", first, replacement)
+	_, third := refuse(t, "third", first, replacement)
+	// A follower in the soft-delete retention still counts.
+	gone := stack.Ref{Namespace: fence.Namespace, Project: st.Ref.Project, Stack: "third"}
+	d.Entry.Object = "pulumi:acme/race/third"
+	if err := s.DeleteStack(ctx, gone, fence, stack.EmptyGuard(), d); err != nil {
+		t.Fatal(err)
+	}
+	d.Entry.Object = "pulumi:acme/race/source"
+	checkDeleteConflict(
+		t,
+		source,
+		s.DeleteStack(ctx, st.Ref, fence, stack.EmptyGuard(), d),
+		first,
+		replacement,
+		third,
+	)
 	checkForcedAudit(t, s, fence, st.Ref, d)
 }
 
