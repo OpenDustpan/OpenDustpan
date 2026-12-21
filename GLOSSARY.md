@@ -736,6 +736,9 @@ The set of actions on objects that a principal can do. It comes from the grants 
 _Avoid_: Effective access, permission set
 _Copy says_: "what the principal can do", with the actions named. Never use "reach" as a plain verb.
 
+**Approved reach**:
+The record of the reach that the approver saw and approved when they made the grant. When a cover check applies, its proof gives the sorted set of action and object pairs for the target. For a role with no delegation action, the set is empty. The approved reach stays the same even if the current reach of the target changes.
+
 **Act-as edge**:
 A right that lets one principal use the authority of another. It has two forms: `principal:manage-tokens` on a principal, and the right to write a trust rule that names a principal. A delegation is not an act-as edge (RFC 121 decision 18).
 _Avoid_: Impersonation, delegation
