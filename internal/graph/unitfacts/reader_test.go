@@ -138,6 +138,7 @@ func TestMalformed(t *testing.T) {
 	reader := unitfacts.New(&store)
 	for _, tc := range []struct{ tool, name, col string }{
 		{"pulumi", "private", "apps"}, {"opentofu", "invalid.name", "apps"}, {"opentofu", "valid", "ab"},
+		{"unknowntool", "valid", "apps"},
 	} {
 		u := graph.Unit{Namespace: "acme", Tool: tc.tool, ID: "one"}
 		store.rows = map[access.UnitRef]access.UnitState{ref(u): {Object: object(t, u, tc.name), Deleted: false}}
@@ -161,5 +162,14 @@ func TestMalformed(t *testing.T) {
 	}
 	if len(store.calls) != 0 {
 		t.Fatal(store.calls)
+	}
+}
+
+func TestNilStore(t *testing.T) {
+	t.Parallel()
+	u := graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "one"}
+	got, err := unitfacts.New(nil).Describe(t.Context(), []graph.Unit{u})
+	if got != nil || !errors.Is(err, unitfacts.ErrRead) {
+		t.Fatalf("nil store: %v, %v", got, err)
 	}
 }
