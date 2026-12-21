@@ -8,6 +8,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
+// forgedJobBody names a job ID in every spelling that a client could try. The
+// job ID of an update comes only from the job token that starts it.
+const forgedJobBody = `{"jobID":"job-1","jobId":"job-1","job_id":"job-1"}`
+
 func TestPulumiUpdateIdentity(t *testing.T) {
 	t.Parallel()
 
@@ -15,18 +19,36 @@ func TestPulumiUpdateIdentity(t *testing.T) {
 	e.bindJobToStack(t)
 	e.setApplyPhase(t, "job-1")
 
-	jobUpdate := completePulumiUpdate(t, e.f, e.token)
+	jobUpdate := completePulumiUpdate(t, e.f, updateCalls{create: e.token, start: e.token, body: "{}"})
 	if jobUpdate.JobID != "job-1" || string(jobUpdate.ID) == jobUpdate.JobID {
 		t.Fatalf("job update %q has job ID %q, want a distinct job ID job-1", jobUpdate.ID, jobUpdate.JobID)
 	}
 
-	cli := completePulumiUpdate(t, e.f, adminToken)
-	if cli.JobID != "" || cli.ID == jobUpdate.ID || string(cli.ID) == jobUpdate.JobID {
-		t.Fatalf("CLI update %q has job ID %q, want a separate update and no job ID", cli.ID, cli.JobID)
+	seen := map[stack.UpdateID]bool{jobUpdate.ID: true}
+
+	for _, tc := range []struct {
+		name  string
+		calls updateCalls
+	}{
+		{"CLI update", updateCalls{create: adminToken, start: adminToken, body: "{}"}},
+		{"CLI update with a forged job ID", updateCalls{create: adminToken, start: adminToken, body: forgedJobBody}},
+		{"job creates and the CLI starts", updateCalls{create: e.token, start: adminToken, body: "{}"}},
+	} {
+		cli := completePulumiUpdate(t, e.f, tc.calls)
+		if cli.JobID != "" || seen[cli.ID] || string(cli.ID) == jobUpdate.JobID {
+			t.Fatalf("%s: update %q has job ID %q, want a new update and no job ID", tc.name, cli.ID, cli.JobID)
+		}
+
+		seen[cli.ID] = true
 	}
 }
 
-func completePulumiUpdate(t *testing.T, f fixture, credential string) stack.Update {
+// updateCalls names the credential of each call of one update.
+type updateCalls struct {
+	create, start, body string
+}
+
+func completePulumiUpdate(t *testing.T, f fixture, calls updateCalls) stack.Update {
 	t.Helper()
 
 	const path = "/api/stacks/acme/web/prod/update"
@@ -35,7 +57,7 @@ func completePulumiUpdate(t *testing.T, f fixture, credential string) stack.Upda
 		ID stack.UpdateID `json:"updateID"`
 	}
 
-	status, body := f.do(t, http.MethodPost, path, credential, "{}")
+	status, body := f.do(t, http.MethodPost, path, calls.create, calls.body)
 	if status != http.StatusOK || json.Unmarshal([]byte(body), &created) != nil || created.ID == "" {
 		t.Fatalf("create update returned %d, want 200 and an update ID", status)
 	}
@@ -44,14 +66,14 @@ func completePulumiUpdate(t *testing.T, f fixture, credential string) stack.Upda
 
 	var started gateUpdateStarted
 
-	status, body = f.do(t, http.MethodPost, target, credential, "{}")
+	status, body = f.do(t, http.MethodPost, target, calls.start, calls.body)
 	if status != http.StatusOK || json.Unmarshal([]byte(body), &started) != nil || started.Token == "" {
 		t.Fatalf("start update returned %d, want 200 and a lease", status)
 	}
 
 	status, _ = doWithAuth(t, f, authRequest{
 		method: http.MethodPost, path: target + "/complete",
-		auth: "update-token " + started.Token, body: `{"status":"succeeded"}`,
+		auth: "update-token " + started.Token, body: `{"status":"succeeded","jobID":"job-1"}`,
 	})
 	if status != http.StatusOK {
 		t.Fatalf("complete update returned %d, want 200", status)
