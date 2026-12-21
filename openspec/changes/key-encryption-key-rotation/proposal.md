@@ -1,5 +1,5 @@
 ---
-version: 17
+version: 18
 ---
 
 Issue: none. The PM directed this change; no issue exists.
@@ -12,8 +12,8 @@ The user path this change must make work (every step is decided, owner, 2026-11-
 
 1. **Docs page.** The operator reads the rotation page `docs/guides/key-rotation.md`. It lists what the operator needs, the sign-in over the API and the order of the steps.
 2. **Server start.** The operator starts each server process with the new key in `DUSTPAN_KEY_ENCRYPTION_KEY` (or `DUSTPAN_KEY_ENCRYPTION_KEY_FILE`) and the old key in `DUSTPAN_KEY_ENCRYPTION_KEY_OLD` (or `DUSTPAN_KEY_ENCRYPTION_KEY_OLD_FILE`). Each process writes the wrapper IDs that it holds in its instance row.
-3. **API.** A site administrator signs in with a local-user password over the API, reads the CSRF value of the session, and starts the rotation with the session cookie, the CSRF header and the `Origin` header (owner, 2026-11-20, round 2). The administrator watches the progress with `opendustpan key-rotation status`. The commands `key-rotation start` and `key-rotation finish` send no request and print this path and the docs page.
-4. **API and CLI.** The site administrator resumes a rotation that stopped.
+3. **API.** A site administrator signs in with a local-user password over the API, reads the CSRF value of the session, and runs the check of all records (`opendustpan key-rotation check`), then starts the rotation with the session cookie, the CSRF header and the `Origin` header (owner, 2026-11-20, round 2). The administrator watches the progress with `opendustpan key-rotation status`. The commands `key-rotation start` and `key-rotation finish` send no request and print this path and the docs page.
+4. **API and CLI.** The site administrator resumes a rotation that stopped. When a record does not open with any key, the administrator stages the right key, or excludes that record by its ID with a reason (lead, 2026-12-21).
 5. **API.** The site administrator, with a fresh authentication step, finishes the rotation when no record wraps under the old key.
 6. **Server start.** The operator removes the old key and starts each server process with the new key alone.
 
@@ -29,11 +29,14 @@ Errors the person may hit, and the one command that helps:
 | Start or finish while a running instance does not hold both wrapper IDs. | 409 with the code `key-rotation.instance-lacks-key`; the text names the instance ID. | Restart that instance with both keys, or `DELETE /api/server/instances/{id}` for a row of a process that is gone |
 | Start while a backup runs. | 409 with the code `key-rotation.backup-running`. | Wait for the backup, then repeat the start |
 | Start while a restore runs. | 409 with the code `key-rotation.restore-running`. | Wait for the restore, then repeat the start |
-| Start or finish while a long write holds the rotation row. | 409 with the code `key-rotation.writes-running` after 30 seconds. | Repeat the call |
+| Start or finish while a long write holds the rotation row. | 409 with the code `key-rotation.writes-running` after 5 seconds. | Repeat the call |
 | Backup or restore while a rotation is active. | 409 with the NEW code `backup.key-rotation-active` or the NEW code `restore.key-rotation-active`. | `opendustpan key-rotation status` |
 | Start or finish with an access token. | 403 with the code `mfa.fresh-step-required`. | Sign in over the API as the docs page shows, and repeat the call |
 | Finish while a record still holds the old key, or a blob delete is pending. | 409 with the code `key-rotation.incomplete` and the count for each family. | `opendustpan key-rotation resume` |
-| Resume while another instance holds the claim. | 409 with the code `key-rotation.claimed`. | Repeat after the lease ends |
+| Resume while a pass is pending or runs. | 409 with the code `key-rotation.claimed`. | `opendustpan key-rotation status` |
+| Start with no clean check of the last 24 hours. | 409 with the code `key-rotation.check-needed`. | `opendustpan key-rotation check` |
+| Start or pass with a record that does not open. | 409 with the code `key-rotation.records-unreadable`, or a failed pass, with the list of the records. | Stage the right key, or `opendustpan key-rotation exclude` |
+| Exclusion of a record that opens, or while the storage does not answer. | 409 with the code `key-exclusion.readable`, or 503 with the code `key-exclusion.storage`. | `opendustpan key-rotation check` |
 | Start of the server with the old key alone after finish. | Unchanged on main: the server refuses to start and names `DUSTPAN_KEY_ENCRYPTION_KEY`. | `opendustpan serve` with the new key |
 
 Evidence for the claims above:
@@ -57,6 +60,7 @@ Specified now (every part is decided; owner decisions are marked "(owner, 2026-1
 - A backup is refused while a rotation is active, and a restore is refused while a rotation is active (reviewer-prescribed). A restore needs a key for every wrapper ID of the manifest. A rotation start is refused while a restore runs.
 - NEW installation action `installation:rotate-key-encryption-key` (constant `ActionInstallationRotateKeyEncryptionKey`), held by the site administrator only, and a fresh authentication step on start and finish (owner, 2026-11-20, question 1). The name follows `installation:store-check` and `installation:read-gates` at `pkg/identity/identity.go:271` and `pkg/identity/identity.go:275`. The service checks the action itself, with the principal and the authorizer (reviewer-prescribed). A row for it in the table of ADR 216 decision 3 is a task.
 - NEW source of the old key: `DUSTPAN_KEY_ENCRYPTION_KEY_OLD` and `DUSTPAN_KEY_ENCRYPTION_KEY_OLD_FILE`, with the rules of the current key. The two variables together are refused. Both are sensitive. The new key writes. The old key only reads (owner, 2026-11-20, question 2).
+- NEW durable check of every record before a start, and NEW exclusion of named records that the server proves unreadable (lead, 2026-12-21), with two and three routes of their own and the commands `check`, `exclusions`, `exclude` and `end-exclusion`.
 - NEW REST API under `/api/dustpan/v1/key-rotations` with five routes (start, list, show, resume, finish) and NEW CLI command group `opendustpan key-rotation` with `status`, `resume`, `start` and `finish` (owner, 2026-11-20, question 3 and round 2). Each route declares its action and its object.
 - NEW docs page `docs/guides/key-rotation.md` and an e2e step with the real binary and the real CLIs. The page also says that old wraps stay in the database history and in backups.
 - The rewrap deletes old item key blobs in the live store only. It never deletes them in a backup target (owner, 2026-11-20, question 4).
@@ -197,6 +201,21 @@ An Opus review (rev2) of version 8 found the gaps below. Each rule follows from 
 - The old blob delete is a stored list, and finish needs the list empty (design decision 5).
 - The service checks the action itself (design decision 11).
 
+## What the review of version 17 changed (version 18)
+
+- **Old key after the finish.** The store took a write under the old key after the finish, and an instance row was the only guard against a process that nobody sees. The fence now refuses each retired wrapper ID for ever, the registration compares the generation, and a batch is bound to its rotation and its claim (design decisions 2, 3 and 8). The scenario and the test that asked for the opposite are reversed.
+- **One damaged record.** A check opens every record before the start (design decision 20), and an audited exclusion of named records opens the way for a record that no key opens (design decision 19).
+- **Durable operations.** Each pass is a new operation, the first one is part of the start transaction, and a step loops over its batches (design decision 2).
+- **Lock wait, reader race, label, orphan blob.** The wait is 5 seconds, below the timeouts of both databases. A reader follows a rewrap. The ciphertext, the ID and the generation come from one call. An orphan item key blob does hold an old wrap (design decisions 3 and 5).
+- **Public SDK.** The parts of a rotation are internal packages (design decision 21).
+
+## Decisions of the lead (2026-12-21)
+
+These two are decisions of the lead and not of the owner.
+
+- **The fresh step is always needed for start and finish.** The owner decision of 2026-11-20 is later than ADR 385 and names this case, and round 2 built the API path on it. Resume and show need the action only. The ADR of this change adds the case to the list in ADR 385 decision 5.
+- **The exclude action.** Accepted with these conditions: it tells an unreadable record from a storage error, which is retried and never excluded; it works before the start and during a rotation; it names exact record IDs, never "all"; it needs a reason, the same action and the fresh step, and writes one audit entry for each record; it deletes nothing; the answer and the docs name the old key that must stay while older backups exist; finish shows the count; there is still no abort.
+
 ## Facts of main that changed this version (version 17)
 
 The change was written at `74db479f9`. This version is checked against `6726d8f8b`. The differences are:
@@ -220,6 +239,7 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 **ADR 23: Secrets and the built-in key-encryption key** (not owner-tagged; recorded as the reviewed recommendation of an agent session that the owner allowed to become the decision).
 
 - Decisions that apply: 1 (extended by ADR 41), 3 (extended by ADR 151), 4 (changed by ADR 217).
+- ADR 41 decision 12 also changes decision 3: the server needs a key at its start, also with no wrapped key in the database (now with ADR 238). ADR 151 decision 9 extends decision 3 to the item keys.
 - Changed by: ADR 41, 45, 47, 151, 217, 237 (INDEX line for ADR 23). Current rule: this ADR, with ADR 41, 45, 47, 151, 217, 237.
 - Quote 1: "The key comes from the environment variable `DUSTPAN_KEY_ENCRYPTION_KEY`, or from the file that `DUSTPAN_KEY_ENCRYPTION_KEY_FILE` names. The file must not be readable by group or others. The server never reads the key from a command-line flag, because flags show in process lists."
 - Quote 3: "If the database holds wrapped keys, and the key is missing or does not match their wrapper ID, the server refuses to start. The error names the variable."
@@ -240,6 +260,7 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 
 - Decisions that apply: 2 (changed by ADR 217) and the consequence about rotation. The consequence is in the section "Consequences", not in a numbered decision; it extends decision 3 (extends ADR 23 decision 3).
 - Changed by: ADR 154, 210, 217, 220, 384, 420. Current rule: this ADR, with ADR 154, 210, 217, 220, 384, 420.
+- ADR 220 decision 7 also changes decision 2: the key blob is `namespaces/<namespace ID>/item-keys/<item key ID>/v<version>`, and ADR 281 adds the attempt part. The rewrap writes a new name of this form.
 - Decision 9 says that the wrapper IDs of the item key records count in the start-up check. Main does not count them. This change does.
 - Quote 1 (consequence): "A rotation of the key-encryption key (the rewrap command of ADR 23) must write a new key blob for each item key and delete the old one, in the live store and in each target. A target that holds a key wrapped by the old key-encryption key stays readable only with that key."
 - Quote 2 (ADR 217 decision 21, owner): "A restore of a backup made before a rotation of the key-encryption key needs the old key-encryption key, because the backup holds the wraps under it."
@@ -266,12 +287,16 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 **ADR 210: The tool-neutral API prefix, paths, actions, versions and style** (not owner-tagged).
 
 - Decision that applies: 7: "An action has two parts and one colon. The area is the object kind of the action, one word in lowercase letters". The name `installation:rotate-key-encryption-key` has the area `installation` and the verb phrase `rotate-key-encryption-key`.
+- Changed by: ADR 247 extends decision 3; ADR 286 changes two words. Current rule: this ADR, with ADR 247, 286. Neither changes decision 7.
 - Effect: the paths of the routes are under `/api/dustpan/v1`, as the store check routes are.
+- Conflict: none.
 
 **ADR 17: Every feature has a REST API, authorization and policy** (owner decision of 2026-10-10).
 
 - Quote: "Each feature that OpenDustpan ships has a documented REST API. The console, the CLI and every other client use only that API." and "A test lists every route that the server registers and fails when a route has no declared action."
+- Changed by: ADR 30, 222, 224 change; ADR 210, 266, 305, 326 extend. Current rule: this ADR, with ADR 30, 210, 222, 224, 266, 305, 326. ADR 222 and 224 replace the policy check on every change with gates at fixed decision points. None of these points is a key rotation, so this change adds no gate.
 - Effect: the routes declare `installation:rotate-key-encryption-key` and `ServerObject`.
+- Conflict: none.
 
 **ADR 39: Commands never touch the database** (not owner-tagged).
 
@@ -305,7 +330,22 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 - Changed by: ADR 431 changes decision 2. Current rule: this ADR, with ADR 431.
 - Quote 1: "It covers only the normal dangerous actions that use 2FA step-up (owner, 2026-11-15)."
 - Effect: the owner decision on this change is of 2026-11-20 and gives the fresh step no condition. So start and finish use the guard that reads no setting, as the local-user reset does.
-- Conflict: none when the later owner decision is read as it is written. The pull request of the routes asks the owner to confirm this reading. The stricter guard is the default until then.
+- Decision 5 lists the steps that do not depend on the setting. The lead decided on 2026-12-21 that start and finish of a rotation join that list, and the two changes of an exclusion with them. The ADR of this change extends decision 5, with the reverse item in ADR 385.
+- Conflict: none. The later owner decision of 2026-11-20 names this case.
+
+**ADR 227: One fresh-authentication window** (decisions 2 and 3 are owner-tagged).
+
+- Decisions that apply: 2 and 6. Changed by: ADR 385 changes decision 3 and extends decision 2; ADR 301, 320, 339, 354, 373 and 390 extend. Current rule: this ADR, with ADR 301, 320, 339, 354, 373, 385, 390.
+- Quote 6: "An access token never gives a fresh authentication."
+- Effect: the step uses the one window `freshAuthSeconds`. An agent never has a fresh authentication (ADR 354), so an agent cannot start or finish a rotation.
+- Conflict: none.
+
+**ADR 30: Backups and restore** (not owner-tagged; the owner allowed the recommendation of an agent to become the decision, and says that a new ADR can supersede it).
+
+- Decision that applies: 7. Changed by: ADR 41 changes decision 7 (sealed OpenTofu state); ADR 35, 38, 39, 42, 151, 210, 218, 248 and 281 change or extend other decisions. Current rule: this ADR, with ADR 35, 38, 39, 41, 42, 151, 210, 218, 248, 281.
+- Quote 7: "If the manifest lists wrapper IDs, restore stops before it writes anything, unless the key gives one of them and opens one data key."
+- Effect: this change needs the key of each ID of the manifest. With one key of two, the restore on main ends with records that no key of the server opens. The new rule is stricter: it refuses a restore that main allows, and it allows none that main refuses.
+- Conflict: yes, with a decision that is not owner-tagged. The ADR of this change says "Changes ADR 30 decision 7", in the pull request that changes the check (task 0.4).
 
 **ADR 420: Purpose keys: a key for one purpose can come from a key version** (owner-tagged decisions).
 

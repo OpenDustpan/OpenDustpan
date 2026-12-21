@@ -5,15 +5,19 @@
 When a rotation starts, the server SHALL store one rotation in state started with the old and the new wrapper ID, and SHALL write one audit entry of kind change in the scope `@server` in the same transaction.
 
 #### Scenario: Start with two held keys
-- **WHEN** The caller starts a rotation with a wrapper for the old key and a wrapper for the new key, and each opens one record of each non-empty family that holds its ID.
-- **THEN** The store holds one rotation in state started, and the audit scope `@server` holds one entry with the actor, the time and both wrapper IDs, and no key bytes.
+- **WHEN** The caller starts a rotation with a wrapper for the old key and a wrapper for the new key, and the latest check of all records is clean.
+- **THEN** The store holds one rotation in state started, and the audit scope `@server` holds one entry with the actor, the time and both wrapper IDs, and no key bytes. The durable operation of the first pass exists in the same transaction.
+
+#### Scenario: Stop around the commit of the start
+- **WHEN** The process stops before the commit of the start, or directly after it.
+- **THEN** Before: the store holds no rotation and no operation. After: it holds both, and a worker of any instance claims the operation with no call of a person.
 
 #### Scenario: Refuse a second active rotation
 - **WHEN** A rotation is active and the caller starts another.
 - **THEN** The start fails with NEW `ErrRotationActive` and the store holds one active rotation.
 
 #### Scenario: Refuse equal or unusable keys
-- **WHEN** The two wrapper IDs are equal, a wrapper is nil, or the old wrapper opens no record of a non-empty family that holds its ID.
+- **WHEN** The two wrapper IDs are equal, or a wrapper is nil.
 - **THEN** The start fails, no row is written and no audit entry is written.
 
 #### Scenario: Refuse a third wrapper ID
@@ -33,12 +37,96 @@ When a rotation starts, the server SHALL store one rotation in state started wit
 - **THEN** One of the two commits, and the other one sees it and is refused.
 
 #### Scenario: Refuse after a wait for a long write
-- **WHEN** A write that made an item key holds its transaction for more than 30 seconds and the caller starts or finishes a rotation.
-- **THEN** The call fails with NEW `ErrRotationBusy` (409 `key-rotation.writes-running`) and changes nothing.
+- **WHEN** A write that made an item key holds its transaction for longer than the lock wait of 5 seconds and the caller starts or finishes a rotation.
+- **THEN** The call fails with NEW `ErrRotationBusy` (409 `key-rotation.writes-running`) and changes nothing, on SQLite and on PostgreSQL. It does not fail with the 503 of a database that does not answer.
 
 #### Scenario: Fail closed on audit write
 - **WHEN** The audit write of the start fails.
 - **THEN** The start fails and the store holds no new rotation.
+
+### Requirement: Check every record before the start
+
+The server SHALL open every wrapped record of the five families in a durable check that changes no record, and SHALL refuse a start with no clean check for the same two wrapper IDs and the same generation in the last 24 hours.
+
+#### Scenario: Start with no check
+- **WHEN** No check succeeded, or the last one is older than 24 hours, has another pair of wrapper IDs or has another generation.
+- **THEN** The start fails with 409 `key-rotation.check-needed` and writes no row.
+
+#### Scenario: Check lists each unreadable record
+- **WHEN** Two records of different families do not open and the check runs.
+- **THEN** The check reads all records to the end and lists both, with the family, the ID, the wrapper ID and the cause, and no key bytes. A start fails with 409 `key-rotation.records-unreadable` and the list until an exclusion covers each one.
+
+#### Scenario: Storage error during a check
+- **WHEN** The blob store or the database does not answer during a check.
+- **THEN** The check lists no finding for that record and repeats the step. A check that cannot read the storage ends `failed`, and no start uses it.
+
+### Requirement: Exclude an unreadable record
+
+The site administrator SHALL be able to exclude named records that the server proves unreadable at the time of the call, before a rotation and during one. An exclusion SHALL delete nothing and SHALL change no record. It is a decision of the lead (2026-12-21), not of the owner.
+
+#### Scenario: Exclude a record
+- **WHEN** The site administrator, with a fresh step and a reason, names a record whose blob is gone, whose blob or record is damaged, or which the held key of its wrapper ID does not open.
+- **THEN** The record keeps its row, its blob and its wrapper ID, each count shows it apart as excluded, and one audit entry for each record holds the family, the ID, the wrapper ID, the cause and the reason.
+
+#### Scenario: Answer names the old key
+- **WHEN** An exclusion succeeds.
+- **THEN** The answer says to keep the old key as long as a backup from before the finish exists, because a record that such a backup restores needs it. The docs page says the same.
+
+#### Scenario: Refuse a readable record
+- **WHEN** One of the named records opens with a held key.
+- **THEN** The call fails with 409 `key-exclusion.readable`, names that record, and excludes none of the named records.
+
+#### Scenario: Refuse on a storage error
+- **WHEN** The read of a record ends with a timeout, a canceled context, an access refusal, or an error that the server does not know, or the blob store answers "not found" and then does not answer the list of the prefix.
+- **THEN** The call fails with 503 `key-exclusion.storage` and excludes nothing.
+
+#### Scenario: Refuse a record whose key is not held
+- **WHEN** The process does not hold the key of the stored wrapper ID.
+- **THEN** The call fails with 409 `key-exclusion.key-not-held` and excludes nothing.
+
+#### Scenario: Refuse a session key in use
+- **WHEN** A named record is a session key version that is not retired.
+- **THEN** The call fails with 409 `key-exclusion.session-key-in-use` and names the rotation of the session keys with `retireAll`. After that rotation the exclusion of the retired version works.
+
+#### Scenario: Names only
+- **WHEN** The body holds no record, more than 100, an unknown family, an ID that is not in the form of the family, a wildcard, no reason, or a reason with a control character.
+- **THEN** The answer is 400 and nothing is excluded.
+
+#### Scenario: Caller without the right
+- **WHEN** A caller without the action, or without a fresh step, excludes a record or ends an exclusion, at the route and at the service.
+- **THEN** The call is refused, one denial entry is written, and nothing changes.
+
+#### Scenario: Record changes during the call
+- **WHEN** A rewrap or a shred changes the record after the server checked it and before the transaction of the exclusion.
+- **THEN** The call fails with 409 `key-exclusion.changed` and excludes nothing.
+
+#### Scenario: Exclusion during a rotation
+- **WHEN** A record breaks after the start, a pass ends `failed`, and the administrator excludes the record and resumes.
+- **THEN** The new pass succeeds, the finish succeeds, and its answer and its audit entry hold the count of the excluded records and their wrapper ID.
+
+#### Scenario: Server start after the finish with an excluded record
+- **WHEN** The rotation A to B is finished and an excluded record of each data family still holds A.
+- **THEN** A server with B alone starts, a server with A alone does not, and a second rotation from B to C starts and finishes with the A records untouched.
+
+#### Scenario: Backup and restore with an excluded record
+- **WHEN** A backup runs after the finish, with an excluded item key whose blob is gone.
+- **THEN** The backup succeeds, its manifest names B only and holds the count of the excluded records, and a restore of it with B alone succeeds and brings the exclusion with the record.
+
+#### Scenario: Restore of a backup from before the exclusion
+- **WHEN** A backup from before the exclusion is restored.
+- **THEN** The restore needs the key A, the exclusions of the live data are gone after the swap, and the restored record counts again.
+
+#### Scenario: Excluded record opens again during a rotation
+- **WHEN** The blob of an excluded record under the old ID comes back and a pass runs.
+- **THEN** The pass wraps the record again, ends the exclusion in the same transaction, and writes one audit entry that names the rotation.
+
+#### Scenario: Excluded record opens again after the finish
+- **WHEN** The blob comes back after the finish, and the administrator starts the server with the keys (B, A) and ends the exclusion.
+- **THEN** The server opens the record first, ends the exclusion with one audit entry, and counts the record again. A server with the keys (A, B) then starts, and a new rotation moves the record. An end for a record that does not open fails with 409 `key-exclusion.not-readable`.
+
+#### Scenario: Excluded idempotency key
+- **WHEN** The idempotency key is damaged and excluded, and a request with an `Idempotency-Key` arrives while a rotation is started.
+- **THEN** The server replaces the key as on main, under the write fence, and ends the exclusion in the same transaction.
 
 ### Requirement: Instance wrapper IDs
 
@@ -59,6 +147,14 @@ Each process SHALL write the wrapper IDs that it holds in the same transaction a
 #### Scenario: A refused process leaves no instance row
 - **WHEN** The start-up checks of the table refuse a process.
 - **THEN** The process wrote no instance row, because `registerInstance` runs after the checks.
+
+#### Scenario: Registration after a start and a finish
+- **WHEN** A process with the old key alone passes the start checks at generation 0, stalls while a rotation starts and finishes, and then registers.
+- **THEN** The registration fails with `ErrRotationFence` and writes no row, and the repeated start checks refuse the process.
+
+#### Scenario: An instance row is no guard
+- **WHEN** The row of a live process with the old key alone is missing, because an administrator deleted it or because another process with the same ID stopped, and a rotation starts and finishes.
+- **THEN** Each later write of a wrapped key by that process fails with `ErrRotationFence`.
 
 #### Scenario: Refuse finish while an instance lacks a key
 - **WHEN** The rewrap is complete and an instance row lacks an ID.
@@ -96,9 +192,21 @@ While a rotation is active, the server SHALL open each directly wrapped record u
 - **WHEN** An instance row write or a backup begin runs at the same time as a start.
 - **THEN** Either the start reads that row or that backup and refuses, or the write or the begin waits for the start and fails its own check. No start commits next to a row or a backup that it did not read.
 
-#### Scenario: Fence applies only while a rotation is started
-- **WHEN** A rotation A to B is finished, and a caller of the store writes a record with a plain A wrapper.
-- **THEN** The store takes the write, because no rotation is started and a plain wrapper gives no stamp.
+#### Scenario: Fence after a finish
+- **WHEN** A rotation A to B is finished, and a caller of the store with a plain A wrapper writes a record of any of the five families, or resets the idempotency key.
+- **THEN** The store refuses the write with `ErrRotationFence` and keeps the stored records. A write under B, and a write of a pair (C, D) under C, succeed.
+
+#### Scenario: Fence after two finished rotations
+- **WHEN** The rotations A to B and B to C are finished.
+- **THEN** The store refuses a write under A and a write under B.
+
+#### Scenario: Fence after a rotation back
+- **WHEN** The rotations A to B and B to A are finished.
+- **THEN** The store takes a write under A and refuses a write under B.
+
+#### Scenario: The label comes from the wrap
+- **WHEN** A record is wrapped while a start commits.
+- **THEN** The stored wrapper ID is the ID of the key that wrapped it, because the ciphertext, the ID and the generation come from one call. `ID()` of a `Rotating` is empty, and the store refuses a record with an empty wrapper ID.
 
 #### Scenario: Wrap inside a transaction
 - **WHEN** A write makes an item key or the idempotency key inside an open store transaction.
@@ -136,13 +244,17 @@ While a rotation is active, the server SHALL open each directly wrapped record u
 - **WHEN** A tool reads a secret or an item, a person uses a console session, or a write uses the idempotency key, while a rotation is active.
 - **THEN** The read returns the plain value with no error, whether the record holds the old or the new wrapper ID.
 
+#### Scenario: Read of an item key during the delete of its old blob
+- **WHEN** A reader reads the record of an item key, and the rewrap commits the new record and deletes the old blob before the reader reads the blob.
+- **THEN** The reader reads the record again, opens the new blob and returns the plain value.
+
 #### Scenario: Unwrap by the stored ID
 - **WHEN** A record holds the old wrapper ID and the process holds both keys.
 - **THEN** The open uses the old key only, and the open of a record that holds a third ID fails with `ErrDecrypt` with no attempt under a held key.
 
 #### Scenario: Refuse a third key
 - **WHEN** A record holds a wrapper ID that is neither the old nor the new ID.
-- **THEN** The read fails with a decrypt error and the rewrap stops on that record with its scope.
+- **THEN** The read fails with a decrypt error, and the start of a rotation refuses it.
 
 ### Requirement: Rewrap and resume
 
@@ -154,23 +266,31 @@ When the operation runs, the server SHALL wrap each data key, installation data 
 
 #### Scenario: Resume after a stop
 - **WHEN** The process stops after some batches and a new claim runs the operation.
-- **THEN** The operation completes, and each record holds the new wrapper ID once.
+- **THEN** The step starts its loop again, the operation completes, and each record holds the new wrapper ID once.
 
-#### Scenario: Resume claimed by another instance
-- **WHEN** Another instance holds a live claim of the operation and a caller resumes.
-- **THEN** The answer is 409 `key-rotation.claimed` and no batch runs.
+#### Scenario: Resume after a terminal operation
+- **WHEN** The operation of the last pass is `failed`, `canceled` or `succeeded`, and a caller resumes.
+- **THEN** One transaction writes a new operation for the next pass and one audit entry, and the pass reads all five families again. Two resumes at one time give one new pass.
+
+#### Scenario: Resume while a pass runs
+- **WHEN** The operation of the last pass is pending or running and a caller resumes.
+- **THEN** The answer is 409 `key-rotation.claimed` and no new operation exists.
 
 #### Scenario: Resume finds a late old-ID record
 - **WHEN** A pass ends and a record holds the old ID.
 - **THEN** The next pass moves it, and finish refuses until no record holds the old ID.
+
+#### Scenario: Batch of an earlier rotation
+- **WHEN** A holder stalls in a batch, its claim expires, the rotation finishes and another one starts, and the batch then commits.
+- **THEN** The store changes no record and returns `ErrRotationFence` or `durable.ErrClaimLost`.
 
 #### Scenario: Replay a batch
 - **WHEN** A batch runs again over records that already hold the new ID.
 - **THEN** The batch changes no record.
 
 #### Scenario: Record a failed batch record
-- **WHEN** A record opens under no held key.
-- **THEN** The step fails, one audit entry of outcome `failure` holds the family and the scope or stable ID, the log holds the same fields and no key bytes, and a resume that fails again writes a new entry.
+- **WHEN** A record opens under no held key and no exclusion covers it.
+- **THEN** The pass goes on with the other records and ends `failed` with the list, one audit entry of outcome `failure` holds the family and the scope or stable ID, the log holds the same fields and no key bytes, and a new pass that fails again writes a new entry.
 
 #### Scenario: Item key shredded during rewrap
 - **WHEN** A shred of an item key commits between the read and the write of its rewrap.
@@ -210,11 +330,11 @@ The rewrap of an item key SHALL write one pending delete for the old blob in the
 
 ### Requirement: Finish
 
-The server SHALL finish a rotation only when no record of the five families holds the old ID, no pending delete remains and each instance row holds both IDs, all read in the transaction that sets the state.
+The server SHALL finish a rotation only when the last pass succeeded, no record of the five families holds the old ID except an excluded one, no pending delete remains and each instance row holds both IDs, all read in the transaction that sets the state.
 
 #### Scenario: Finish with a full count
 - **WHEN** The caller finishes after the last batch.
-- **THEN** The state is finished, one audit entry holds the counts, and the old wrapper ID is refused at start.
+- **THEN** The state is finished, one audit entry and the answer hold the counts and the count of the excluded records, and the old wrapper ID is refused at start and by the store.
 
 #### Scenario: Finish with one old record left in a family
 - **WHEN** One record of a family still holds the old ID.
@@ -234,10 +354,10 @@ The server SHALL finish a rotation only when no record of the five families hold
 
 ### Requirement: Start-up with a rotation
 
-The server SHALL decide at start-up from the latest rotation row, the wrapper of the process and the stored wrapper IDs of the five families, by the table of the scenario "Each row of the table".
+The server SHALL decide at start-up from the latest rotation row, the wrapper of the process and the stored wrapper IDs of the five families without the excluded records, by the table of the scenario "Each row of the table".
 
 #### Scenario: Each row of the table
-- **WHEN** The server starts with the wrapper and the store of one row. S is the set of stored IDs, P the ID of a plain wrapper, O and N the IDs of a `Rotating` wrapper, R the latest row.
+- **WHEN** The server starts with the wrapper and the store of one row. S is the set of stored IDs, P the ID of a plain wrapper, O and N the IDs of a `Rotating` wrapper, R the latest row. A wrapper ID is retired when the latest rotation that names it is finished and names it as the old ID.
 - **THEN** The result is the result of that row of the table below, and the NEW test `TestStartUpMatrix` has one case for each of the 14 rows and for each of the five families.
 
 | # | Row R | Wrapper | Stored IDs S | Result |
@@ -250,12 +370,12 @@ The server SHALL decide at start-up from the latest rotation row, the wrapper of
 | 6 | started | Rotating with {O, N} not equal to {R.old, R.new} | any | refuse, `ErrRotationActive` |
 | 7 | started | Rotating (R.old, R.new) | inside {O, N} | start |
 | 8 | started | Rotating (R.old, R.new) | an ID outside {O, N} | refuse, `ErrWrapperMismatch` |
-| 9 | finished | plain P | empty or {P} | start |
-| 10 | finished | plain P | an ID other than P | refuse, `ErrWrapperMismatch` |
-| 11 | finished | Rotating with O equal to R.old | inside {O, N} and holds no O | refuse, `ErrOldKeyHeld` |
-| 12 | finished | Rotating with O equal to R.old | inside {O, N} and holds O | start |
-| 13 | finished | Rotating with O not equal to R.old | inside {O, N} | start |
-| 14 | finished | Rotating | an ID outside {O, N} | refuse, `ErrWrapperMismatch` |
+| 9 | finished | plain P, P not retired | empty or {P} | start |
+| 10 | finished | plain P | P is retired, or an ID other than P | refuse, `ErrWrapperMismatch` |
+| 11 | finished | Rotating with O retired | inside {O, N} and holds no O | refuse, `ErrOldKeyHeld` |
+| 12 | finished | Rotating with O retired and N equal to R.new | inside {O, N} and holds O | start |
+| 13 | finished | Rotating with O not retired | inside {O, N} | start |
+| 14 | finished | Rotating | an ID outside {O, N}, or O is retired, N is not R.new and S holds O | refuse, `ErrWrapperMismatch` |
 
 #### Scenario: Restore of a backup from before the rotation
 - **WHEN** The rotation A to B is finished and an operator restores a backup made before it. A plain B server and a `Rotating` (A, B) cannot run the restore (the key check refuses, and row 11 refuses the start). The operator starts `Rotating` (B, A) (row 13), calls `POST /api/dustpan/v1/restores`, restarts with `Rotating` (A, B) (row 12), runs a new rotation A to B, finishes it and restarts with the new key alone.
@@ -279,7 +399,7 @@ The server SHALL decide at start-up from the latest rotation row, the wrapper of
 
 #### Scenario: Idempotency key with an unheld ID
 - **WHEN** The idempotency key row holds an ID that the wrapper does not hold.
-- **THEN** The start fails at the table and never reaches the reset path. A held ID that fails to open (damage) returns an error and does not reset the key while a rotation is started. After the rotation is finished the reset path works as on main.
+- **THEN** The start fails at the table and never reaches the reset path, unless an exclusion covers the row. A held ID that fails to open (damage) returns an error and does not reset the key while a rotation is started. After the rotation is finished the reset path works as on main.
 
 ### Requirement: Restore across a rotation
 
@@ -295,7 +415,7 @@ A restore SHALL need a key for every wrapper ID of the manifest, and SHALL be re
 
 #### Scenario: Manifest lists each family of the backup
 - **WHEN** A backup holds an item key under a wrapper ID that no data key holds, on SQLite and on PostgreSQL.
-- **THEN** The manifest lists that ID.
+- **THEN** The manifest lists that ID. The key check opens the item key with its blob in the backup, and refuses the backup when it does not open.
 
 #### Scenario: Restore while a rotation is started
 - **WHEN** A rotation is started and a restore starts.
@@ -319,14 +439,14 @@ The server SHALL refuse a backup while a rotation is started, and SHALL refuse a
 
 ### Requirement: Authorize a rotation
 
-The server SHALL authorize start, resume, finish and the reads of a rotation with the action `installation:rotate-key-encryption-key` on `ServerObject()`, at the route and again at the service. Only the site administrator SHALL hold the action, and start and finish SHALL need a fresh step.
+The server SHALL authorize start, resume, finish and the reads of a rotation with the action `installation:rotate-key-encryption-key` on `ServerObject()`, at the route and again at the service. Only the site administrator SHALL hold the action, and start, finish, an exclusion and the end of an exclusion SHALL need a fresh step, whatever the setting `freshAuthEnabled` says (lead, 2026-12-21, on the owner decision of 2026-11-20).
 
 #### Scenario: Site administrator with a fresh step
 - **WHEN** The site administrator starts or finishes with a console session that has a fresh step.
 - **THEN** The call is allowed.
 
 #### Scenario: Other roles at the route
-- **WHEN** An account administrator, an operator or a namespace administrator calls any of the five routes.
+- **WHEN** An account administrator, an operator or a namespace administrator calls any of the routes of a rotation, a check or an exclusion.
 - **THEN** The answer is 403 and the denial entry is written.
 
 #### Scenario: Caller without the action at the service
@@ -343,7 +463,7 @@ The server SHALL authorize start, resume, finish and the reads of a rotation wit
 
 #### Scenario: Fresh guard of the start and finish routes
 - **WHEN** A request reaches the start or the finish route.
-- **THEN** `Handler.freshAlways` calls `requireAlwaysFresh` (`internal/api/server/freshness.go`) before the handler runs. The setting `freshAuthEnabled` does not turn the step off. A request with no console session gets 403 `mfa.fresh-step-required`. A request with an old sign-in gets the same 403 with the path of a new sign-in. Each refusal writes one failure entry for `installation:rotate-key-encryption-key` on `ServerObject()`, and the rotation does not change. The resume route and the two read routes have no fresh guard.
+- **THEN** `Handler.freshAlways` calls `requireAlwaysFresh` (`internal/api/server/freshness.go`) before the handler runs. The setting `freshAuthEnabled` does not turn the step off. A request with no console session gets 403 `mfa.fresh-step-required`. A request with an old sign-in gets the same 403 with the path of a new sign-in. Each refusal writes one failure entry for `installation:rotate-key-encryption-key` on `ServerObject()`, and the rotation does not change. The two routes that change an exclusion have the same guard. The resume route, the check route and the read routes have no fresh guard.
 
 ### Requirement: Stage the old key
 
@@ -375,18 +495,22 @@ The process SHALL read the old key from `DUSTPAN_KEY_ENCRYPTION_KEY_OLD` or `DUS
 
 ### Requirement: Rotation API and command
 
-The server SHALL give five routes under `/api/dustpan/v1/key-rotations`, and the command `opendustpan key-rotation` SHALL be a client of them. The command SHALL read no key variable.
+The server SHALL give five routes under `/api/dustpan/v1/key-rotations`, two under `/api/dustpan/v1/key-record-checks` and three under `/api/dustpan/v1/key-exclusions`, and the command `opendustpan key-rotation` SHALL be a client of them. The command SHALL read no key variable.
 
 #### Scenario: Routes
 - **WHEN** A caller with the action calls `POST /key-rotations`, `GET /key-rotations`, `GET /key-rotations/{id}`, `POST /key-rotations/{id}/resume` and `POST /key-rotations/{id}/finish`.
 - **THEN** Start answers 202 with an `Idempotency-Key`, the reads answer state, wrapper IDs, counts of each family, pending deletes and the operation state, and no route answers with key bytes. There is no abort route.
+
+#### Scenario: Routes of the check and of the exclusions
+- **WHEN** A caller with the action calls `POST /key-record-checks`, `GET /key-record-checks/{id}`, `GET /key-exclusions`, and with a fresh step `POST /key-exclusions` and `POST /key-exclusions/{id}/end`.
+- **THEN** The answers hold states, counts, findings and exclusions, and no key bytes.
 
 #### Scenario: Strict decode
 - **WHEN** The start body holds a field, for example `key`.
 - **THEN** The answer is 400 and the field is not stored or logged.
 
 #### Scenario: Status and resume
-- **WHEN** The user runs `opendustpan key-rotation status` or `resume` with a token.
+- **WHEN** The user runs `opendustpan key-rotation check`, `status`, `resume` or `exclusions` with a token.
 - **THEN** The command sends the matching requests and prints the result.
 
 #### Scenario: Settings of the command
@@ -394,7 +518,7 @@ The server SHALL give five routes under `/api/dustpan/v1/key-rotations`, and the
 - **THEN** The command takes the settings `SettingsFor("server", "ca-file", "allow-tls12")` and no `target`. The store check (`internal/cli/store_check.go:11`) takes `SettingsFor("server", "ca-file", "allow-tls12", "target")`, but a rotation holds no backup target.
 
 #### Scenario: Start and finish print the path
-- **WHEN** The user runs `opendustpan key-rotation start` or `finish`.
+- **WHEN** The user runs `opendustpan key-rotation start`, `finish`, `exclude` or `end-exclusion`.
 - **THEN** The command sends no request and prints the documented path (password sign-in as a local user, read of the CSRF value, the call with the cookie, the CSRF header and `Origin`) and the page `docs/guides/key-rotation.md`.
 
 #### Scenario: Documented API path
@@ -415,8 +539,8 @@ The rewrap SHALL delete the old item key blob in the live store only, and SHALL 
 
 ### Requirement: Document the retained old wraps
 
-The user documentation SHALL say that old wraps stay in database history and in backups.
+The user documentation SHALL say that old wraps stay in database history, in backups and, until the cleanup, in item key blobs that no record names.
 
 #### Scenario: First section of the page
 - **WHEN** A person reads `docs/guides/key-rotation.md`.
-- **THEN** The first section says that a rotation does not protect against a person who holds the old key and a copy of the database or a backup from before the finish, and names the vacuum, the delete of old backups and the rotation of the session keys with `retireAll` as steps of the operator.
+- **THEN** The first section says that a rotation does not protect against a person who holds the old key and a copy of the database or a backup from before the finish, and names the vacuum, the delete of old backups and the rotation of the session keys with `retireAll` as steps of the operator. It says that an item key blob of a write that failed can hold an old wrap until the cleanup deletes it, and gives the grace period.
