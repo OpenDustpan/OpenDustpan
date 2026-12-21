@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"testing"
 	"time"
 
@@ -348,4 +349,43 @@ func TestGraphCollectionsInvalidStoredName(t *testing.T) {
 			t.Fatalf("invalid collection = %v, %v", got, err)
 		}
 	}
+}
+
+// TestGraphCollectionsDeletedUnitOfAnotherNamespace proves that a deleted
+// unit counts only in its own namespace. The membership and the collection
+// are in acme, the unit has no inventory row in acme, and a deleted row with
+// the same unit ID is in another namespace. The lookup in acme finds nothing.
+// A deleted row in acme is the control: then the lookup finds the collection.
+func TestGraphCollectionsDeletedUnitOfAnotherNamespace(t *testing.T) {
+	t.Parallel()
+	s, ns, id := membershipSetup(t)
+	other := ns
+	other.ID = namespace.NewID()
+	other.Name = "other"
+	if err := s.CreateNamespace(t.Context(), other); err != nil {
+		t.Fatalf("create namespace: %v", err)
+	}
+	units := []graph.Unit{{Namespace: ns.Name, Tool: "opentofu", ID: string(id)}}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := s.conn.ExecContext(t.Context(), query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(step string, want map[graph.Unit]collection.Name) {
+		t.Helper()
+		got, err := s.GraphCollections(t.Context(), units)
+		if err != nil || !maps.Equal(got, want) {
+			t.Fatalf("%s: collections = %v, %v, want %v", step, got, err, want)
+		}
+	}
+	exec("DELETE FROM inventory WHERE unit_id = ?", string(id))
+	read("no inventory row", map[graph.Unit]collection.Name{})
+	insert := "INSERT INTO inventory_deleted (namespace, tool, unit_id, name, deleted_at_ms, purge_after_ms) " +
+		"VALUES (?, 'opentofu', ?, 'web', 1700000000000, 4102444800000)"
+	exec(insert, "other", string(id))
+	read("deleted row in another namespace", map[graph.Unit]collection.Name{})
+	exec("DELETE FROM inventory_deleted WHERE unit_id = ?", string(id))
+	exec(insert, string(ns.Name), string(id))
+	read("deleted row in acme", map[graph.Unit]collection.Name{units[0]: "payments"})
 }
