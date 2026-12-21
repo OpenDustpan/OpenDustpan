@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -295,10 +296,21 @@ func TestNothingIsPrinted(t *testing.T) {
 			t.Errorf("Sprintf of a struct = %q", got)
 		}
 	}
+}
 
-	got, err := json.Marshal(map[string]any{"digest": mustNew(t, key(), unit())})
-	if err != nil || string(got) != `{"digest":{}}` {
-		t.Errorf("json.Marshal() = %s, %v, want an empty object", got, err)
+func TestJSONAndEqualityGiveNothing(t *testing.T) {
+	t.Parallel()
+
+	d := mustNew(t, key(), unit())
+	for want, v := range map[string]any{`"[outputs digest]"`: d, `"[output]"`: output("name", `"secret"`)} {
+		if got, err := json.Marshal(map[string]any{"v": v}); err != nil || string(got) != `{"v":`+want+`}` {
+			t.Errorf("Marshal() = %s, %v, want %s", got, err, want)
+		}
+	}
+
+	// An == of two digests is not a comparison in constant time.
+	if reflect.TypeOf(d).Comparable() {
+		t.Error("the digest is comparable with ==")
 	}
 }
 

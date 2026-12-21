@@ -16,6 +16,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -69,6 +70,10 @@ type Output struct {
 
 // Format hides the name and the value of the output for each verb.
 func (Output) Format(s fmt.State, _ rune) { hide(s, "[output]") }
+
+// MarshalJSON hides the name and the value of the output in JSON, for example
+// in a JSON log.
+func (Output) MarshalJSON() ([]byte, error) { return json.Marshal("[output]") }
 
 // Unit names the unit of a state by its stable IDs.
 type Unit struct {
@@ -172,6 +177,9 @@ func (d Digest) Unchanged(prior Digest) bool {
 
 // Format hides the digest for each verb.
 func (Digest) Format(s fmt.State, _ rune) { hide(s, "[outputs digest]") }
+
+// MarshalJSON hides the digest in JSON.
+func (Digest) MarshalJSON() ([]byte, error) { return json.Marshal("[outputs digest]") }
 
 // hide writes text. A failed write leaves less text, and never a value.
 func hide(s fmt.State, text string) {
