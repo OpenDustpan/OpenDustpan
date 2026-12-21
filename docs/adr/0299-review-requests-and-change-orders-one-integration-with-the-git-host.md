@@ -13,6 +13,8 @@ Changed by:
 - ADR 359 extends decision 25: the checks and the table in the plan comment.
 - ADR 368 changes decision 19: a closure test replaces the rule that a
   replacement is never disjoint.
+- ADR 437 extends decision 9: the approval of a Pulumi plan shows each
+  property that the plan leaves unknown.
 
 Changes:
 
