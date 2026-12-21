@@ -86,7 +86,7 @@ func TestParseSubject(t *testing.T) {
 
 		if kind, err := ldapauth.ParseSubject(name, "uid", strings.ToUpper(name)); kind != "" ||
 			!errors.Is(err, ldapauth.ErrSubjectAttribute) {
-			t.Errorf("ParseSubject(%q) with the same email attribute = %q, %v, want ErrSubjectAttribute", name, kind, err)
+			t.Errorf("ParseSubject(%q, same email) = %q, %v, want ErrSubjectAttribute", name, kind, err)
 		}
 	}
 }
