@@ -92,13 +92,33 @@ func parseStableTarget(kind, rest string) (identity.Object, error) {
 	if err != nil || !ident.Valid(id, maxIDLength) {
 		return identity.Object{}, fmt.Errorf("%w: invalid approved reach target", access.ErrInvalid)
 	}
-	if kind == "unit" && obj.IsUnit() && (validReachID(id, "stk-") || validReachID(id, "ws-")) {
+	// The ID prefix must match the tool of the reference: a stack ID for a
+	// Pulumi reference and a workspace ID for an OpenTofu reference. Else the
+	// label that an approver reads names another kind of unit than the ID.
+	if kind == "unit" && obj.IsUnit() && validUnitID(obj.Tool(), id) {
 		return obj.WithUnitID(id), nil
 	}
 	if kind == "collection" && obj.IsCollection() && validReachID(id, "col-") {
 		return obj.WithCollectionID(id), nil
 	}
 	return identity.Object{}, fmt.Errorf("%w: invalid approved reach target", access.ErrInvalid)
+}
+
+// The tools of unit references, as the wire form of an object writes them.
+const (
+	toolPulumi   = "pulumi"
+	toolOpenTofu = "opentofu"
+)
+
+func validUnitID(tool, id string) bool {
+	switch tool {
+	case toolPulumi:
+		return validReachID(id, "stk-")
+	case toolOpenTofu:
+		return validReachID(id, "ws-")
+	default:
+		return false
+	}
 }
 
 func validReachID(id, prefix string) bool {
@@ -122,6 +142,19 @@ func approvedReachBefore(a, b *access.HeldAction) bool {
 	return approvedTarget(a.Object) < approvedTarget(b.Object)
 }
 
+// checkReachUTF8 refuses text that is not valid UTF-8.
+//
+// Defense in depth: the canonical text check of DecodeApprovedReach also
+// refuses invalid UTF-8, because JSON decoding replaces it. This check stays
+// so that the text is refused before JSON decoding reads it.
+func checkReachUTF8(text string) error {
+	if !utf8.ValidString(text) {
+		return fmt.Errorf("%w: invalid approved reach UTF-8", access.ErrInvalid)
+	}
+
+	return nil
+}
+
 // DecodeApprovedReach accepts only the text that EncodeApprovedReach produces.
 // It returns nil for the empty set.
 func DecodeApprovedReach(text string) ([]access.HeldAction, error) {
@@ -129,10 +162,11 @@ func DecodeApprovedReach(text string) ([]access.HeldAction, error) {
 		return nil, nil
 	}
 
-	var pairs [][]*string
-	if !utf8.ValidString(text) {
-		return nil, fmt.Errorf("%w: invalid approved reach UTF-8", access.ErrInvalid)
+	if err := checkReachUTF8(text); err != nil {
+		return nil, err
 	}
+
+	var pairs [][]*string
 	if err := json.Unmarshal([]byte(text), &pairs); err != nil {
 		return nil, fmt.Errorf("%w: invalid approved reach JSON", access.ErrInvalid)
 	}
@@ -150,8 +184,9 @@ func DecodeApprovedReach(text string) ([]access.HeldAction, error) {
 		reach[i] = access.HeldAction{Action: identity.Action(*pair[0]), Object: obj}
 	}
 
-	// Defense in depth: JSON decoding alone accepts alternate spellings
-	// and replaces invalid Unicode. Check the original bytes as well.
+	// JSON decoding alone accepts white space, escapes, null and other
+	// spellings, and replaces invalid Unicode. This check is the only one that
+	// refuses them: compare the original bytes with the canonical text.
 	canonical, err := EncodeApprovedReach(reach)
 	if err != nil {
 		return nil, err

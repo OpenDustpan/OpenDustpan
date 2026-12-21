@@ -21,6 +21,9 @@ func TestParseApprovedObjectRejects(t *testing.T) {
 		"collection:col-x:pulumi:team/a",
 		"unit:col-x:pulumi:team/a",
 		"unit:stk-canary/:pulumi:team/a",
+		"unit:ws-x:pulumi:team/a",
+		"unit:stk-x:opentofu:team/a",
+		"unit:stk-x:terraform:team/a",
 		"",
 	} {
 		obj, err := parseApprovedObject(text)
@@ -41,5 +44,19 @@ func TestParseApprovedObjectKeepsStableID(t *testing.T) {
 	col, err := parseApprovedObject("collection:col-2new:team/blue")
 	if err != nil || col.CollectionID() != "col-2new" || col.String() != "team/blue" {
 		t.Fatalf("collection = %q %q, %v", col.String(), col.CollectionID(), err)
+	}
+}
+
+// TestCheckReachUTF8 sends invalid UTF-8 to the UTF-8 check alone, as if the
+// canonical text check had failed.
+func TestCheckReachUTF8(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{"\xff", `[["unit:read","alpha` + "\xc3" + `"]]`, "\xed\xa0\x80"} {
+		if err := checkReachUTF8(text); !errors.Is(err, access.ErrInvalid) {
+			t.Errorf("checkReachUTF8(%q) = %v, want ErrInvalid", text, err)
+		}
+	}
+	if err := checkReachUTF8(`[["unit:read","é"]]`); err != nil {
+		t.Errorf("checkReachUTF8 of valid text = %v", err)
 	}
 }

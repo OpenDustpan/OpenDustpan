@@ -196,7 +196,10 @@ func TestApprovedReachIdentity(t *testing.T) {
 			checkEncodeRefusal(t, reach, access.ErrInvalid)
 			checkRefusal(t, "["+strings.Join(pairs, ",")+"]", access.ErrInvalid)
 			// A replacement can use the old label with a different ID.
-			replacement := reach[0].Object.WithUnitID("stk-y").WithCollectionID("col-y")
+			replacement := reach[0].Object.WithCollectionID("col-y")
+			if name == "unit" {
+				replacement = reach[0].Object.WithUnitID("stk-y")
+			}
 			checkReach(t, []access.HeldAction{{Action: identity.ActionUnitRead, Object: replacement}},
 				"["+strings.Replace(pairs[0], "-x:", "-y:", 1)+"]")
 		})
@@ -210,6 +213,7 @@ func TestApprovedReachInvalidTarget(t *testing.T) {
 	for _, obj := range []identity.Object{
 		unit, col, unit.WithUnitID("stk-"), col.WithCollectionID("col-"),
 		unit.WithUnitID("stk-canary:x"), col.WithCollectionID("col-canary/x"),
+		unit.WithUnitID("ws-x"), reachObject(t, "opentofu:team/a").WithUnitID("stk-x"),
 	} {
 		checkEncodeRefusal(t, []access.HeldAction{{Action: identity.ActionUnitRead, Object: obj}}, access.ErrInvalid)
 	}
@@ -279,32 +283,31 @@ func TestDecodeApprovedReachRejectsTruncated(t *testing.T) {
 // encoder never writes. Each is refused, never repaired.
 func TestDecodeApprovedReachRejectsUnknownShapes(t *testing.T) {
 	t.Parallel()
-	for name, input := range map[string]string{
-		"object pair":       `[{"action":"unit:read","object":"alpha"}]`,
-		"unknown field":     `{"pairs":[["unit:read","alpha"]],"canary":1}`,
-		"string":            `"unit:read"`,
-		"nested pair":       `[[["unit:read","alpha"]]]`,
-		"unknown kind":      `[["unit:read","stack:stk-x:pulumi:team/a"]]`,
-		"kind case":         `[["unit:read","Unit:stk-x:pulumi:team/a"]]`,
-		"workspace kind":    `[["unit:read","workspace:ws-x:opentofu:team/a"]]`,
-		"bare unit name":    `[["unit:read","opentofu:team/a"]]`,
-		"bare collection":   `[["unit:read","team/blue"]]`,
-		"id with space":     `[["unit:read","unit:stk- x:pulumi:team/a"]]`,
-		"empty object":      `[["unit:read",""]]`,
-		"empty action":      `[["","alpha"]]`,
-		"bool pair":         `[[true,"alpha"]]`,
-		"number":            `1`,
-		"canonical then ws": `[["unit:read","alpha"]] `,
+	for name, tc := range map[string]struct {
+		input string
+		want  error
+	}{
+		"object pair":          {`[{"action":"unit:read","object":"alpha"}]`, access.ErrInvalid},
+		"unknown field":        {`{"pairs":[["unit:read","alpha"]],"canary":1}`, access.ErrInvalid},
+		"string":               {`"unit:read"`, access.ErrInvalid},
+		"nested pair":          {`[[["unit:read","alpha"]]]`, access.ErrInvalid},
+		"unknown kind":         {`[["unit:read","stack:stk-x:pulumi:team/a"]]`, access.ErrInvalid},
+		"kind case":            {`[["unit:read","Unit:stk-x:pulumi:team/a"]]`, access.ErrInvalid},
+		"workspace kind":       {`[["unit:read","workspace:ws-x:opentofu:team/a"]]`, access.ErrInvalid},
+		"bare unit name":       {`[["unit:read","opentofu:team/a"]]`, access.ErrInvalid},
+		"bare collection":      {`[["unit:read","team/blue"]]`, access.ErrInvalid},
+		"id with space":        {`[["unit:read","unit:stk- x:pulumi:team/a"]]`, access.ErrInvalid},
+		"empty object":         {`[["unit:read",""]]`, access.ErrInvalid},
+		"empty action":         {`[["","alpha"]]`, access.ErrUnknownAction},
+		"bool pair":            {`[[true,"alpha"]]`, access.ErrInvalid},
+		"number":               {`1`, access.ErrInvalid},
+		"canonical then ws":    {`[["unit:read","alpha"]] `, access.ErrInvalid},
+		"stack ID, OpenTofu":   {`[["unit:read","unit:stk-x:opentofu:team/a"]]`, access.ErrInvalid},
+		"workspace ID, Pulumi": {`[["unit:read","unit:ws-x:pulumi:team/a"]]`, access.ErrInvalid},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			got, err := codec.DecodeApprovedReach(input)
-			if got != nil || err == nil || strings.Contains(err.Error(), "canary") {
-				t.Fatalf("decode = %v, %v, want no reach and a redacted error", got, err)
-			}
-			if !errors.Is(err, access.ErrInvalid) && !errors.Is(err, access.ErrUnknownAction) {
-				t.Fatalf("decode error = %v, want ErrInvalid or ErrUnknownAction", err)
-			}
+			checkRefusal(t, tc.input, tc.want)
 		})
 	}
 }
