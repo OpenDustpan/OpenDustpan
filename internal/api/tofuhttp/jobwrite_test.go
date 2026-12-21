@@ -86,6 +86,12 @@ func TestJobWriteUnderItsLockMeetsTheGuard(t *testing.T) {
 			if !tc.refused {
 				checkJobAnswer(t, rec, units, http.StatusOK, 1)
 
+				// The workspace service checks the job that the context names, so
+				// a write that names no job would skip the check of the service.
+				if len(units.jobs) != 1 || units.jobs[0] != "job-a" {
+					t.Fatalf("jobs of the writes = %q, want job-a", units.jobs)
+				}
+
 				return
 			}
 
