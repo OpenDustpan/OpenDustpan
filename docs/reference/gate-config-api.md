@@ -277,8 +277,9 @@ effective `mode` and `onError`, also when the request left them empty.
 
 The server checks the condition and the `unless` clause against the fact schema
 of the decision point before it stores the gate. A gate that does not parse, that
-names an unknown fact, or that has a type error fails with 422. A gate cannot yet
-read a path set (see [The path set document](#the-path-set-document)).
+names an unknown fact, or that has a type error fails with 422. A gate at
+`change.propose`, `change.planned` or `change.apply` can read a path set (see
+[A gate that reads a path set](#a-gate-that-reads-a-path-set)).
 
 This gate body denies an unlock:
 
@@ -365,8 +366,10 @@ an action that the server does not know also fails with 422.
 ## The path set document
 
 A path set gives an ID to a group of file paths, for example `network` for the
-files of the network module. The server stores path sets. It does not match them
-against the changed paths of a change yet, so a path set has no effect today.
+files of the network module. A gate reads the path set by its ID. The server
+stores path sets and the gates that read them. It does not evaluate gates at
+`change.propose`, `change.planned` or `change.apply` yet, so a path set has no
+effect today.
 
 | Field | Content |
 | --- | --- |
@@ -392,7 +395,78 @@ position of the glob, for example `globs[0]`:
 - A glob with `**` next to other characters, for example `**.tf`. Write
   `**/*.tf`.
 - A glob with one of the characters `\ [ ] { } !`, or with a control character.
-  Write `?` to match one of those six characters. A path set has no negation.
+  Write `?` to match one of `[ ] { } !`. A path set has no negation.
+
+A letter of a glob matches the same letter only: `Docs` does not match `docs`. A
+glob matches the whole path, not a part of it:
+
+| Glob | Path | Match |
+| --- | --- | --- |
+| `modules/net/**` | `modules/net/main.tf` | yes |
+| `modules/net/**` | `modules/net/rules/dns.tf` | yes |
+| `modules/net/**` | `modules/network/main.tf` | no |
+| `modules/net/**` | `old/modules/net/main.tf` | no |
+| `modules/net` | `modules/net/main.tf` | no |
+| `modules/net/*` | `modules/net/main.tf` | yes |
+| `modules/net/*` | `modules/net/rules/dns.tf` | no |
+| `*.md` | `README.md` | yes |
+| `*.md` | `docs/a.md` | no |
+| `**/*.md` | `docs/a.md` | yes |
+| `**/*.md` | `README.md` | yes |
+| `modules/**/*.tf` | `modules/main.tf` | yes |
+| `modules/**/*.tf` | `modules/net/rules/dns.tf` | yes |
+| `modules/**/*.tf` | `modules/net/README.md` | no |
+| `**/net/**` | `live/net/prod/main.tf` | yes |
+| `env-?.yaml` | `env-1.yaml` | yes |
+| `env-?.yaml` | `env-10.yaml` | no |
+| `.github/**` | `.github/workflows/ci.yaml` | yes |
+| `*` | `.gitignore` | yes |
+| `**` | `modules/net/main.tf` | yes |
+| `Docs/**` | `docs/a.md` | no |
+
+### A gate that reads a path set
+
+A gate reads two facts for each path set:
+
+| Fact | True when |
+| --- | --- |
+| `context.paths.touches["<ID>"]` | One or more changed paths are in the path set |
+| `context.paths.only["<ID>"]` | One or more paths changed, and each changed path is in the path set |
+
+`context.paths.available` is false when the server does not know all the changed
+paths:
+
+- The change has no list of paths, for example a write from a CLI.
+- The list is not complete, has more than 4096 paths, or holds more than 1 MiB.
+- A path is not a clean relative path, for example a path with `..`, a backslash
+  or a control character.
+
+The two facts then have no value. A clause that reads one of them must read
+`context.paths.available` too, or the save fails with 422. Write the condition so
+that the gate also matches when the paths are not available. This gate asks for
+an approval when a change touches the network module, or when the server does not
+know the paths:
+
+```json
+{
+  "decisionPoint": "change.planned",
+  "condition": "!context.paths.available || context.paths.touches[\"network\"]",
+  "outcome": "approval:platform-review",
+  "message": "A change of the network module needs an approval"
+}
+```
+
+Write the ID of the path set as plain text in the condition, as in the example. A
+gate can read a path set of its own scope or of a wider scope. The server refuses
+another ID with 422, and the message names the ID. A gate reads at most 64 path
+sets.
+
+The server refuses the delete of a path set that a gate reads. The message names
+the gate. A change or a delete of a path set that a final gate reads needs a
+`reason`: the server answers 409 with `gate.final` without one. Send the reason of
+a delete in the query parameter `reason`.
+
+### Scopes of a path set
 
 A narrower scope cannot use the ID of a path set of a wider scope, and a wider
 scope cannot use the ID of a path set of a narrower scope. The answer is 422 with
