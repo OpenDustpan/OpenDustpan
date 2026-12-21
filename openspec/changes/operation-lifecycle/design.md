@@ -23,27 +23,35 @@ if the helper exits zero.
 
 ### Cancellation
 
-Revoke grants and send the stop signal. Allow the pool grace period
-(default 5 minutes, inclusive range 30 seconds to 30 minutes). Show the
-effective value in the API. If the pod remains at expiry, delete it with
-the recorded UID as a precondition. Never delete a replacement by name.
-Verify termination before releasing the environment.
+The cancellation contract requires grant revocation and verification of
+termination before environment release. Signal the workload, then allow
+the pool grace period (default 5 minutes, range 30 seconds to 30 minutes).
+Show the effective value in the API. The owner calls for pod deletion by
+UID at expiry. ADR 136 gives the coordinator only get on pods. Its lost
+claim path deletes the Job in the foreground. Neither a name nor a Job UID
+identifies the pod. See [questions 2, 3 and 10](proposal.md#open-questions)
+before specifying deletion, deadlines or the two boundary values.
 
 ### Node loss
 
-A plan fails and can run again. After the recorded start of an apply or
-destroy, wait up to 15 minutes from node loss for the Kubernetes API to
-confirm that the recorded pod UID is gone. On confirmation, reconcile the
-remaining evidence. A restart or takeover must preserve the deadline.
+A plan fails and can run again. The order of recovery steps is open.
+For apply or destroy, wait up to 15 minutes for the Kubernetes API to
+confirm that the recorded pod UID is gone. Keep the no-replay rule after
+a recorded start. The outcome and lock state for each evidence case,
+the start of the wait and revocation remain open
+([questions 1, 4, 6 and 9](proposal.md#open-questions)).
 
-If confirmation is missing at the deadline, end the job as "end not
-confirmed". Keep the state lock and prohibit replay. Show the evidence
+For "end not confirmed", keep the state lock and prohibit replay. Show the evidence
 present and missing in the jobs API and on the job page. Send a distinct
 high-severity event through the webhook, chat and email sinks that carry
 `job.failed`. Keep banners on the unit and job pages until a person checks
 the infrastructure and performs an audited force-unlock.
 
 ## Design rules
+
+Record each automatic action with the server principal and reason. This
+includes deletion at grace expiry, a failed plan after node loss, an
+unconfirmed end and the separate high-severity event.
 
 Each rule fails closed. Each refusal writes an audit entry with the outcome
 denied, the claim, the pod UID and the reason.
