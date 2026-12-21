@@ -1,4 +1,4 @@
-# Proxy rules for a job: route value and isolation probe
+# Proxy rules for a job: the sandbox with no network
 
 This guide is for the operator of the runner hosts. It says what the platform
 ships today for the isolation of a job that has proxy rules, which rights the
@@ -7,11 +7,11 @@ in a job log means.
 
 To try the commands on your machine, see [Start a local server for these guides](local-server.md).
 
-No sandbox applies the route yet. The platform has the route plan, the job
-proxy mode of the launcher and the isolation probe, but no isolation kind sets
-the route or drops the other packets. A job with proxy rules is not isolated
-by this version. Do not rely on the proxy rules to stop a direct connection of
-a step.
+**Status of this version.** No runner of this version makes the sandbox that
+this guide describes. This version has the job proxy, its Unix socket, the
+forwarder and the isolation probe, but no isolation kind uses them yet. A job
+with proxy rules is not isolated by this version. Do not rely on the proxy
+rules to stop a direct connection of a step.
 
 The proxy rules say which connections a job can make. See
 [Set the proxy rules of a job](job-proxy-rules.md). The proxy settings of a
@@ -33,7 +33,7 @@ The examples use these values:
 ## Make a pool
 
 A pool saves the isolation kinds that it accepts. The kinds are a label of the
-pool: no kind applies the route in this version.
+pool: no kind makes a sandbox with no network in this version.
 
 ```
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
@@ -43,8 +43,34 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 ## The rights of the runner host
 
+The runner needs no network right on the host for a job with proxy rules. It
+sets no route and no packet filter, so do not give it `CAP_NET_ADMIN`.
+
 The job proxy runs as a user of its own, with no capability. The launcher
 refuses to start the proxy as root.
+
+## The way out of the sandbox
+
+On `firecracker` and `gvisor` isolation on Linux, the sandbox of a job with
+proxy rules has only a loopback network interface. A unit with proxy rules
+never runs on `process` isolation. The parts are:
+
+1. **The proxy socket.** The job proxy of each claim listens on a Unix socket
+   on the host. The coordinator makes one directory for each claim in the
+   socket directory of the runner, and removes it when the job proxy stops.
+   Only the user of the runner can enter it. The socket directory must exist,
+   its path must be absolute, and only its owner may write to it.
+2. **The forwarder.** `dustpan-launcher forward` runs in the sandbox before the
+   first step. It listens on `127.0.0.1:3128` and carries each connection to
+   the proxy socket. It reads no data and applies no rule. It refuses an
+   address that is not a loopback IP address.
+3. **The proxy variables.** `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy` and
+   `https_proxy` of the steps name the address of the forwarder and hold the
+   session credential of the claim. The job proxy refuses a connection that
+   does not send that credential.
+
+If the job proxy stops during a job, the forwarder closes each new connection.
+The sandbox gets no other way out.
 
 ## The isolation probe
 
@@ -63,14 +89,17 @@ answered, so the packet did not drop.
 
 In each of these cases the launcher runs no step and ends the claim with the
 reason `network-not-isolated` and the exit code 72. The log line says why. The
-claim does not retry. Fix the route rules of the host, use an IP address for
-the server, and start a new job.
+claim does not retry. Fix the isolation settings of the pool, use an IP address
+for the server, and start a new job.
 
 ## The messages of a claim that did not start
 
 | Message | What it means | The step that helps |
 | --- | --- | --- |
-| `network-not-isolated`, exit code 72 | The probe did not prove a drop: the connection opened, or the result is not a clear sign of a drop. | Fix the route rules of the host, use an IP address for the server, and start a new job. |
+| `network-not-isolated`, exit code 72 | The probe did not prove a drop: the connection opened, or the result is not a clear sign of a drop. | Fix the isolation settings of the pool, use an IP address for the server, and start a new job. |
+| `the proxy socket does not answer, so no step runs`, exit code 67 | The forwarder found no job proxy behind the path in `socket`. | Check that the sandbox has the socket at that path, and start a new job. |
+| `the forwarder cannot listen, so no step runs`, exit code 67 | Another process in the sandbox uses the address in `listen`, or the sandbox has no loopback interface. | Stop that process in the image, and start a new job. |
+| `start-failed` in the job log | The job proxy did not start. The log of the runner names the cause, for example a socket directory that other users can write to. | Fix the cause that the log names, and start a new job. |
 
 ## Check what a job got
 

@@ -19,6 +19,8 @@ Build it with `make build-launcher`. The binary is `bin/dustpan-launcher`.
 | `dustpan-launcher run --server <URL> --handoff <handoff>` | Runs one claimed phase. |
 | `dustpan-launcher --help` or `dustpan-launcher -h` | Prints each mode and each flag with its default, and stops with exit code 0. `run --help` and `copy --help` print the same text. It needs no server and no handoff. |
 | `dustpan-launcher copy --dest <directory>` | Copies the binary to the directory as `dustpan-launcher` with mode 0711, and stops. The owner reads, writes and runs the copy. Every other user only runs it. The init container of a Kubernetes Job uses it. |
+| `dustpan-launcher proxy --listen <address>` or `dustpan-launcher proxy --listen-socket <path>` | Runs the job proxy of one claim outside the sandbox. It takes exactly one of the two flags. It refuses to run as root. |
+| `dustpan-launcher forward --listen <address> --socket <path>` | Runs the forwarder of a sandbox that has no network. It carries each connection from a loopback address to the Unix socket of the job proxy. |
 | `terraform-credentials-dustpan get <host>` | The credentials helper of OpenTofu. |
 | `git-credential-dustpan get` | The git credential helper of the git credential mode `forge`. |
 | `dustpan-sweep-helper pid1` or `dustpan-sweep-helper subreaper` | The sweep helper of a separate step user. The launcher starts it from `/proc/self/exe` as the step user. The binary refuses each other argument list. Do not start it by hand. |
@@ -45,7 +47,7 @@ git.
 
 For the rules of the keys, see [TLS versions](tls.md). The launcher uses
 its own flags. It does not read the settings of the server.
-The separate `proxy` process takes the same two TLS flags with `--listen`.
+The separate `proxy` process takes the same two TLS flags with its listener.
 Give the proxy its own flags for connections to package registries.
 A flag on the `run` process does not change a separate process.
 

@@ -27,7 +27,7 @@ func fourProxyVars() []string {
 // specWith returns a spec of a claim with args and env.
 func specWith(args, env []string) runner.SandboxSpec {
 	return runner.SandboxSpec{
-		Name: "claim-a", Image: "img", Args: args, Env: env,
+		Name: "claim-a", Image: "img", Args: args, Env: env, ProxySocket: "",
 		Deadline: 0, Grace: 0, MemoryVolumeSize: 0, CPU: 0, Memory: 0, StepUID: 0, StepGID: 0,
 	}
 }
