@@ -415,7 +415,7 @@ func casePathSetFieldsValid(t *testing.T, e *env) {
 		{"no glob", nil, gate.ErrInvalid},
 		{"too many globs", many, gate.ErrInvalid},
 		{"too many bytes", []string{strings.Repeat("a", gate.MaxPathSetBytes+1)}, gate.ErrLimit},
-		{"a repeated glob", []string{"docs/**", "docs/**"}, gate.ErrInvalid},
+		{"a repeated glob", []string{"guides/**", "guides/**"}, gate.ErrInvalid},
 		{"a parent segment", []string{"modules/../secrets/**"}, gate.ErrInvalid},
 		{"an absolute glob", []string{"/etc/**"}, gate.ErrInvalid},
 		{"a backslash", []string{`modules\net`}, gate.ErrInvalid},

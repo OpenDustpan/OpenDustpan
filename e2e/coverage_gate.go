@@ -146,17 +146,19 @@ func pathSetAllowEntries() []AllowEntry {
 	reason := "Operator and console route: no CLI manages path sets. " +
 		"The harness step calls it through the real server and checks the answer."
 
-	var out []AllowEntry
-
-	for _, scope := range []string{
+	scopes := []string{
 		namespacePath,
 		namespacePath + "/collections/{collection}",
 		namespacePath + "/units/by-name/{tool}/{name}",
 		installationPath,
-	} {
-		for _, r := range []struct{ method, path string }{
-			{http.MethodGet, list}, {http.MethodGet, item}, {http.MethodPut, item}, {http.MethodDelete, item},
-		} {
+	}
+	routes := []struct{ method, path string }{
+		{http.MethodGet, list}, {http.MethodGet, item}, {http.MethodPut, item}, {http.MethodDelete, item},
+	}
+	out := make([]AllowEntry, 0, len(scopes)*len(routes))
+
+	for _, scope := range scopes {
+		for _, r := range routes {
 			out = append(out, AllowEntry{
 				Method: r.method, Path: scope + r.path, CoveringTest: pathSetCoveringTest, Reason: reason,
 			})

@@ -119,16 +119,37 @@ func gateObjectResources() []gateObjectResource {
 			listBody: gateListSchema, itemBody: gateSchema, reasonQuery: true, matchRequired: false, single: false,
 		},
 		{
-			segment: "access-limits", plural: "AccessLimits", singular: "AccessLimit", tag: tagAccessLimits,
-			listBody: accessLimitListSchema, itemBody: accessLimitSchema, reasonQuery: false, matchRequired: false, single: false,
+			segment:       "access-limits",
+			plural:        "AccessLimits",
+			singular:      "AccessLimit",
+			tag:           tagAccessLimits,
+			listBody:      accessLimitListSchema,
+			itemBody:      accessLimitSchema,
+			reasonQuery:   false,
+			matchRequired: false,
+			single:        false,
 		},
 		{
-			segment: "approval-rules", plural: "ApprovalRules", singular: "ApprovalRule", tag: tagApprovals,
-			listBody: approvalRuleListSchema, itemBody: approvalRuleSchema, reasonQuery: false, matchRequired: false, single: false,
+			segment:       "approval-rules",
+			plural:        "ApprovalRules",
+			singular:      "ApprovalRule",
+			tag:           tagApprovals,
+			listBody:      approvalRuleListSchema,
+			itemBody:      approvalRuleSchema,
+			reasonQuery:   false,
+			matchRequired: false,
+			single:        false,
 		},
 		{
-			segment: "approval-default", plural: "", singular: "ApprovalDefault", tag: tagApprovals,
-			listBody: apidesc.NoBody, itemBody: approvalDefaultSchema, reasonQuery: false, matchRequired: false, single: true,
+			segment:       "approval-default",
+			plural:        "",
+			singular:      "ApprovalDefault",
+			tag:           tagApprovals,
+			listBody:      apidesc.NoBody,
+			itemBody:      approvalDefaultSchema,
+			reasonQuery:   false,
+			matchRequired: false,
+			single:        true,
 		},
 		{
 			segment: "path-sets", plural: "PathSets", singular: "PathSet", tag: tagPathSets,
@@ -245,7 +266,9 @@ func gateObjectLabels() map[string]apidesc.Label {
 				remove = remove.WithQuery(reason)
 			}
 
-			set := match(apidesc.Name("set"+name, res.tag)).WithETag().On(sc.kind).
+			// A PUT takes no If-Match when it makes a new object, so the
+			// header is never required on it.
+			set := apidesc.Name("set"+name, res.tag).WithIfMatch().WithETag().On(sc.kind).
 				WithBodies(res.itemBody, res.itemBody)
 			get := apidesc.Name("get"+name, res.tag).WithETag().On(sc.kind).WithBodies(apidesc.NoBody, res.itemBody)
 

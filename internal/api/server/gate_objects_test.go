@@ -1819,7 +1819,11 @@ func installationWriteAudit(t *testing.T) {
 
 	for _, k := range installationKinds() {
 		wantStatus(t, serveGate(t, g, gateCall{http.MethodPut, k.itemPath("audited"), k.doc, ""}), http.StatusOK)
-		wantStatus(t, serveGate(t, g, gateCall{http.MethodDelete, k.itemPath("audited"), "", `"1"`}), http.StatusNoContent)
+		wantStatus(
+			t,
+			serveGate(t, g, gateCall{http.MethodDelete, k.itemPath("audited"), "", `"1"`}),
+			http.StatusNoContent,
+		)
 	}
 
 	entries := installationEntries(t, g.env.store, "installation:")

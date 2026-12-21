@@ -86,7 +86,7 @@ S --> A
 | HTTP boundary | T | A caller sends oversize patterns or tampered paths. | encode or contain | Refuse a changed path that is not clean and match patterns with a glob matcher only; patterns never reach a shell or SQL text, and store writes use placeholders. | Send paths with dot-dot, backslash and absolute forms and a pattern with SQL text; expect a refusal of the pattern, path facts with available false for the paths, and no injection. |
 | HTTP boundary | T | A caller sends oversize patterns or tampered paths. | limit | Check pattern size, count and If-Match. | Send 65 patterns and an oversize set; expect 422. |
 | HTTP boundary | T | A caller sends oversize patterns or tampered paths. | authorize at point of use | Check the grant on the scope before storage. | Save with no grant; expect 403. |
-| HTTP boundary | T | A caller sends oversize patterns or tampered paths. | fail closed | Answer 503 on store errors and store nothing. | Break the store during a save; expect no set on read. |
+| HTTP boundary | T | A caller sends oversize patterns or tampered paths. | fail closed | Answer 500 on store errors, with no detail of the error, and store nothing. | Break the store during a save; expect no set on read. |
 
 ## Contracts
 

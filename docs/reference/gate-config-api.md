@@ -84,9 +84,11 @@ approval rules of its namespace. A `GET` of an ID that a wider scope holds
 answers 404 with `gate.not-found`. The server serves these routes only when the
 store keeps gates.
 
-A change (`PUT` or `DELETE`) needs a console session with a recent sign-in. An
-access token never gives a recent sign-in, so a change with a token fails with
-403 and the code `mfa.fresh-step-required`. To change an object, sign in to the
+When the installation setting `freshAuthEnabled` is on, a change (`PUT` or
+`DELETE`) needs a console session with a recent sign-in. The setting is off by
+default, and a change then works with an access token. With the setting on, an
+access token never gives a recent sign-in. The change fails with 403 and the code
+`mfa.fresh-step-required`. To change an object, sign in to the
 console again and repeat the call with the session (see
 [Sign in for a change](#sign-in-for-a-change)). A read works with a token. The
 server writes an audit entry for each successful change.
@@ -127,7 +129,7 @@ of versions, IDs, bodies and fresh sign-in on this page hold for these routes to
 
 ## Sign in for a change
 
-A change needs a console session. This example uses a local user with a password
+With `freshAuthEnabled` on, a change needs a console session. This example uses a local user with a password
 ([Local users with a password](../guides/local-users.md)). The person needs a role
 that holds the action of the route, for example `admin` on the namespace or
 `site-administrator`. A new installation has no person with a role: see
@@ -243,8 +245,8 @@ same value in quotes. A new object has version 1.
   version is another one, the answer is 409 with `gate.version-conflict`. A read
   of the object answers the current version in the `ETag` header. Read it, then
   repeat the change with that version.
-- A `PUT` without `If-Match` replaces the stored object, or makes it. For a path
-  set, it only makes a new one.
+- A `PUT` without `If-Match` makes a new object. If the object exists, the `PUT`
+  replaces it, except for a path set.
 - A `DELETE` with `If-Match` deletes that version only. Without it, the
   `DELETE` deletes the stored version. For an object that does not exist, the
   answer is 404.
@@ -371,7 +373,7 @@ against the changed paths of a change yet, so a path set has no effect today.
 | Field | Content |
 | --- | --- |
 | `globs` | 1 to 64 globs, with at most 8 KiB in total. A path is in the set when it matches one or more globs. |
-| `reason` | A request only. The reason of a change of a path set that a final gate reads. At most 1 KiB, in one line. |
+| `reason` | A request only. The reason of a change of a path set that a final gate reads. At most 1 KiB, in one line. For a delete, use the query parameter `reason`. |
 
 An answer also holds `id` and `version`. A glob is a path from the root of the
 repository, with `/` between its segments:
@@ -391,8 +393,10 @@ position of the glob, for example `globs[0]`:
 - A glob with a segment `.` or `..`.
 - A glob with `**` next to other characters, for example `**.tf`. Write
   `**/*.tf`.
-- A glob with one of the characters `\ [ ] { } !`, or with a control character.
-  Write `?` to match one of those six characters. A path set has no negation.
+- A glob with one of the characters `\ [ ] { } !`, or with a hidden character.
+  A hidden character is, for example, a control character, a soft hyphen or a
+  zero-width joiner. Write `?` to match one such character of a path. A path set
+  has no negation.
 
 A narrower scope cannot use the ID of a path set of a wider scope, and a wider
 scope cannot use the ID of a path set of a narrower scope. The answer is 422 with
@@ -402,7 +406,7 @@ scope cannot use the ID of a path set of a narrower scope. The answer is 422 wit
 
 Each successful change at a namespace, a collection or a unit writes one audit
 entry of the kind `change` in the audit log of the namespace. The entry holds the subject, the object, the old and the
-new version, and, for a final gate, the reason.
+new version, and the reason of the request, if it has one.
 
 | Change | Action in the entry |
 | --- | --- |

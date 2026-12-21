@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,7 +18,7 @@ import (
 )
 
 const (
-	networkSetDoc = `{"globs":["modules/net/**","docs/net-*.md"]}`
+	networkSetDoc = `{"globs":["modules/net/**","guides/net-*.md"]}`
 	docsSetDoc    = `{"globs":["docs/**"]}`
 )
 
@@ -80,7 +81,7 @@ func runPathSetLifecycle(t *testing.T, level, base string) {
 	decodeGateJSON(t, rec, &created)
 
 	if created.ID != "network" || created.Version != 1 || rec.Header().Get("ETag") != `"1"` ||
-		!slices.Equal(created.Globs, []string{"modules/net/**", "docs/net-*.md"}) {
+		!slices.Equal(created.Globs, []string{"modules/net/**", "guides/net-*.md"}) {
 		t.Fatalf("created = %+v, ETag %q; want network, version 1 and both globs", created, rec.Header().Get("ETag"))
 	}
 
@@ -162,21 +163,33 @@ func TestPathSetRoutesRefusals(t *testing.T) {
 		status   int
 		code     string
 	}{
-		"no globs":               {"x", `{"globs":[]}`, invalid, errcode.GateInvalid},
-		"no field globs":         {"x", `{}`, invalid, errcode.GateInvalid},
-		"65 globs":               {"x", globsDoc(t, many...), invalid, errcode.GateInvalid},
-		"over the byte limit":    {"x", globsDoc(t, strings.Repeat("a", gate.MaxPathSetBytes+1)), invalid, errcode.GateLimit},
-		"parent segment":         {"x", globsDoc(t, "../../etc/passwd"), invalid, errcode.GateInvalid},
-		"absolute glob":          {"x", globsDoc(t, "/etc/passwd"), invalid, errcode.GateInvalid},
-		"backslash":              {"x", globsDoc(t, `..\..\etc`), invalid, errcode.GateInvalid},
-		"line break":             {"x", globsDoc(t, "a\nb"), invalid, errcode.GateInvalid},
-		"repeated glob":          {"x", globsDoc(t, "a", "a"), invalid, errcode.GateInvalid},
-		"reason with line break": {"x", `{"globs":["a"],"reason":"a\nb"}`, invalid, errcode.GateInvalid},
-		"upper-case ID":          {"X", docsSetDoc, invalid, errcode.GateInvalid},
-		"ID with SQL text":       {"a%27%3B--", docsSetDoc, invalid, errcode.GateInvalid},
-		"ID in the body":         {"x", `{"id":"x","globs":["a"]}`, bad, errcode.RequestBodyInvalid},
-		"unknown field":          {"x", `{"globs":["a"],"scope":"installation"}`, bad, errcode.RequestBodyInvalid},
-		"glob that is no text":   {"x", `{"globs":[1]}`, bad, errcode.RequestBodyInvalid},
+		"no globs":       {"x", `{"globs":[]}`, invalid, errcode.GateInvalid},
+		"no field globs": {"x", `{}`, invalid, errcode.GateInvalid},
+		"65 globs":       {"x", globsDoc(t, many...), invalid, errcode.GateInvalid},
+		"over the byte limit": {
+			"x",
+			globsDoc(t, strings.Repeat("a", gate.MaxPathSetBytes+1)),
+			invalid,
+			errcode.GateLimit,
+		},
+		"parent segment":                 {"x", globsDoc(t, "../../etc/passwd"), invalid, errcode.GateInvalid},
+		"absolute glob":                  {"x", globsDoc(t, "/etc/passwd"), invalid, errcode.GateInvalid},
+		"backslash":                      {"x", globsDoc(t, `..\..\etc`), invalid, errcode.GateInvalid},
+		"line break":                     {"x", globsDoc(t, "a\nb"), invalid, errcode.GateInvalid},
+		"repeated glob":                  {"x", globsDoc(t, "a", "a"), invalid, errcode.GateInvalid},
+		"reason with line break":         {"x", `{"globs":["a"],"reason":"a\nb"}`, invalid, errcode.GateInvalid},
+		"reason with a zero-width space": {"x", `{"globs":["a"],"reason":"a\u200bb"}`, invalid, errcode.GateInvalid},
+		"reason with an escape":          {"x", `{"globs":["a"],"reason":"a\u001bb"}`, invalid, errcode.GateInvalid},
+		"upper-case ID":                  {"X", docsSetDoc, invalid, errcode.GateInvalid},
+		"ID with SQL text":               {"a%27%3B--", docsSetDoc, invalid, errcode.GateInvalid},
+		"ID in the body":                 {"x", `{"id":"x","globs":["a"]}`, bad, errcode.RequestBodyInvalid},
+		"unknown field": {
+			"x",
+			`{"globs":["a"],"scope":"installation"}`,
+			bad,
+			errcode.RequestBodyInvalid,
+		},
+		"glob that is no text": {"x", `{"globs":[1]}`, bad, errcode.RequestBodyInvalid},
 	}
 
 	for name, tt := range tests {
@@ -210,10 +223,12 @@ func checkOneRefusalEntry(t *testing.T, entries []audit.Entry, outcome audit.Out
 	refusals := 0
 
 	for i := range entries {
-		switch e := &entries[i]; {
-		case e.Action == gate.AuditSetPathSet || e.Action == gate.AuditDeletePathSet:
+		e := &entries[i]
+		if e.Action == gate.AuditSetPathSet || e.Action == gate.AuditDeletePathSet {
 			t.Errorf("a refused write has the entry %+v", e)
-		case e.Outcome == outcome && e.Action == string(identity.ActionNamespaceManageGates):
+		}
+
+		if e.Outcome == outcome && e.Action == string(identity.ActionNamespaceManageGates) {
 			refusals++
 		}
 	}
@@ -267,15 +282,18 @@ func TestPathSetRoutesAuthorization(t *testing.T) {
 		{"list needs read", map[identity.Action]namespace.Name{manage: "acme"}, gateCall{http.MethodGet, "", "", ""}},
 		{"get needs read", map[identity.Action]namespace.Name{manage: "acme"}, gateCall{http.MethodGet, "/x", "", ""}},
 		{
-			"put needs manage", map[identity.Action]namespace.Name{read: "acme"},
+			"put needs manage",
+			map[identity.Action]namespace.Name{read: "acme"},
 			gateCall{http.MethodPut, "/x", docsSetDoc, ""},
 		},
 		{
-			"delete needs manage", map[identity.Action]namespace.Name{read: "acme"},
+			"delete needs manage",
+			map[identity.Action]namespace.Name{read: "acme"},
 			gateCall{http.MethodDelete, "/x", "", `"1"`},
 		},
 		{
-			"manage on another namespace", map[identity.Action]namespace.Name{read: "beta", manage: "beta"},
+			"manage on another namespace",
+			map[identity.Action]namespace.Name{read: "beta", manage: "beta"},
 			gateCall{http.MethodPut, "/x", docsSetDoc, ""},
 		},
 	}
@@ -301,7 +319,8 @@ func TestPathSetRoutesAuthorization(t *testing.T) {
 	}
 }
 
-// TestPathSetRoutesRefuseAccessTokenWrites proves that an access token never
+// TestPathSetRoutesRefuseAccessTokenWrites proves that, with the setting
+// freshAuthEnabled on, an access token never
 // writes a path set, and that it reads one.
 func TestPathSetRoutesRefuseAccessTokenWrites(t *testing.T) {
 	t.Parallel()
@@ -336,7 +355,19 @@ func TestPathSetRoutesWriteAuditEntries(t *testing.T) {
 	st, h := newGateHandler(t, adminGates())
 	item := gateScopeURLs()["unit"] + "/path-sets/network"
 
-	wantStatus(t, serveGate(t, h, gateCall{http.MethodPut, item, networkSetDoc, ""}), http.StatusOK)
+	reasons := map[string]string{gate.AuditSetPathSet: "new module", gate.AuditDeletePathSet: "module gone"}
+
+	wantStatus(t, serveGate(t, h, gateCall{
+		http.MethodPut, item, `{"globs":["modules/net/**"],"reason":"new module"}`, "",
+	}), http.StatusOK)
+
+	// A hidden character is an error of the client, not of the server.
+	for _, reason := range []string{"a%0Ab", "a%1Bb", "a%E2%80%8Bb", "a%E2%80%AEb", "a%FFb"} {
+		rec := serveGate(t, h, gateCall{http.MethodDelete, item + "?reason=" + reason, "", `"1"`})
+		wantStatus(t, rec, http.StatusUnprocessableEntity)
+		wantCode(t, rec, errcode.GateInvalid)
+	}
+
 	wantStatus(t, serveGate(t, h, gateCall{http.MethodDelete, item + "?reason=module%20gone", "", `"1"`}),
 		http.StatusNoContent)
 
@@ -344,6 +375,10 @@ func TestPathSetRoutesWriteAuditEntries(t *testing.T) {
 		got := entriesOf(t, st, "acme", func(e *audit.Entry) bool { return e.Action == action })
 		if len(got) != 1 {
 			t.Fatalf("entries with the action %s = %d, want 1", action, len(got))
+		}
+
+		if want := reasons[action]; !strings.Contains(fmt.Sprintf("%+v", got[0].Changes), want) {
+			t.Errorf("the changes %+v of %s do not hold the reason %q", got[0].Changes, action, want)
 		}
 
 		if e := got[0]; e.Kind != audit.KindChange || e.Outcome != audit.OutcomeSuccess || e.Subject == "" ||
