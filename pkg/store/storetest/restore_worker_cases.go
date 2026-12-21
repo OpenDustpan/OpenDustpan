@@ -933,7 +933,8 @@ func testWorkerTakeover(t *testing.T, newStore RestoreFactory, step string) {
 
 // testWorkerStaleHolder pauses the holder of instance a before step and lets
 // its claim run out. Instance b takes the restore over and ends it. Then a
-// continues step with its stale claim: no fenced write of it lands.
+// continues step with its stale claim: no fenced write of it lands, it stages
+// no area, and it deletes no temporary key of another holder.
 func testWorkerStaleHolder(t *testing.T, newStore RestoreFactory, step string) {
 	t.Helper()
 
@@ -955,10 +956,28 @@ func testWorkerStaleHolder(t *testing.T, newStore RestoreFactory, step string) {
 	r.driveToEnd(t, b, id)
 	ended := r.mustRestoredOnce(t, id, restoredCheck{areas: true})
 
+	// A temporary key of another token of the restore: the stale holder must
+	// not delete it, because the fence does not guard the blob store.
+	other, err := blob.ParseKey("restore-tmp/" + id.String() + "/999/other")
+	if err != nil {
+		t.Fatalf("temporary key: %v", err)
+	}
+
+	putBlob(t, r.live, other, []byte("temporary bytes of another holder"))
+
 	gate.open()
 	<-aDone
 
-	again := r.mustRestoredOnce(t, id, restoredCheck{areas: step != backup.RestoreStepStage})
+	reader, err := r.live.Get(t.Context(), other)
+	if err != nil {
+		t.Fatalf("temporary key of another holder after the stale holder: %v, want it kept", err)
+	}
+
+	if closeErr := reader.Close(); closeErr != nil {
+		t.Fatalf("close the temporary key: %v", closeErr)
+	}
+
+	again := r.mustRestoredOnce(t, id, restoredCheck{areas: true})
 	if !again.EndedAt.Equal(ended.EndedAt) || again.State != ended.State {
 		t.Fatalf("restore %s after the stale holder = %+v, want the end %+v", id, again, ended)
 	}
