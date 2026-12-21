@@ -28,7 +28,8 @@ Verdict, for each route:
   A profile puts 52% of the time in the interpreter of Bochs and 22% in the
   exit checks of wazero.
 - **Recommendation:** spend the next work on the speed of route B, with a
-  time box (size M): first remove the exit checks (S, 18% measured), then
+  time box (size M): first remove the exit checks (S: their removal saved
+  15% of the time of a shell loop), then
   a prototype of a translation of guest code to Wasm. Route B has one
   problem, speed. Route A has problems in its structure: the fork, a
   provider catalog that no registry gives, the loss of signatures and the
@@ -113,7 +114,9 @@ provider in.
 
 The fork that runs has these changes (287 added and 23 removed lines in 17
 files of OpenTofu, plus one small file or build tag in each of 5 copied
-third-party packages):
+third-party packages). The line count comes from `git diff --shortstat --
+. ':!go.sum' ':!internal/linked' ':!third'` in the fork, so it leaves out
+`go.sum`, the copied provider code and the copied third-party packages:
 
 | Change | Why |
 | --- | --- |
@@ -315,7 +318,7 @@ Compared with the other kinds:
 | | `process` | WASI sandbox | `gvisor` | `firecracker` |
 | --- | --- | --- | --- | --- |
 | Boundary | Linux namespaces and seccomp on the host kernel | WebAssembly runtime in a user process | Kernel in user space (Sentry) | Hardware virtualization and a guest kernel |
-| Interface of the guest | All Linux syscalls that seccomp allows | About 44 WASI preview 1 functions (as wazero names them) and 4 host functions | Most Linux syscalls, in the Sentry | A virtual machine |
+| Interface of the guest | All Linux syscalls that seccomp allows | 46 WASI preview 1 functions (the exports of the wazero v1.12.0 module `wasi_snapshot_preview1`, from `ExportedFunctionDefinitions`) and 4 host functions | Most Linux syscalls, in the Sentry | A virtual machine |
 | Runs the image of the team | Yes | No: one module that the release builds | Yes | Yes |
 | Host needs | A user namespace | Nothing special | `runsc` | `/dev/kvm` |
 | Unchanged tools and providers | Yes | No | Yes | Yes |
@@ -399,7 +402,7 @@ What "deploy one thing" would be for the WASI route:
   program of the team (ADR 134 decision 5: "The launcher starts `Args[0]`
   with `Args[1:]`") cannot run.
 
-## Getting providers and plugins (question 8)
+## Getting providers and plugins
 
 This section is for route A, where each provider is Go source that the
 release builds for `wasip1` and links into the tool module. Route B runs
@@ -633,8 +636,10 @@ median of 3 runs.
 
 - `init`, `plan` and `apply` together take 977 s (16.3 minutes), against
   31.2 s in route A and 1.1 s native.
-- Peak RSS of the host process: 815 to 888 MiB, against 1,258 MiB in route
-  A. Most of it is the module: the guest RAM is 128 MiB.
+- Peak RSS of the host process: 809 to 888 MiB in the four runs under
+  `measure`: 888 MiB for the full run (`version`, `init`, `plan`, `apply`
+  and the loop, with no perf), 815 MiB for `echo hi`, and 809 and 816 MiB
+  for the two runs of the shell loop. Route A: 1,258 MiB. Most of it is the module: the guest RAM is 128 MiB.
 - The compilation cache is 68 MiB, against 1.1 GiB in route A. The emulator
   is small code. The image is data in the module.
 - Not measured: the boot without the Wizer snapshot (`OPTIMIZATION_MODE=native`),
@@ -663,14 +668,15 @@ About 1,300 functions share the rest. Each Bochs function call runs a
 wazero exit check, and Bochs calls one handler for each guest instruction,
 so the checks cost much more here than in route A. A check of that: the
 shell loop took 110.9 s with the checks and 94.1 s without them
-(`-noclose`), 18% more. The asyncify code of `wasm-opt` is inside the
+(`-noclose`). So the checks add 18% to the run time, and their removal
+saves 15% of it. The asyncify code of `wasm-opt` is inside the
 functions, so this profile cannot separate its cost.
 
 ### Fixes, with work to build on
 
 | Cost | Share | Fix | Size | Base |
 | --- | --- | --- | --- | --- |
-| Exit checks | 22% of samples, 18% measured | Run without `WithCloseOnContextDone`, and end the host process at the deadline. One host process for each claim is necessary anyway. | S | Measured here with `-noclose` |
+| Exit checks | 22% of samples. Their removal saved 15% of the time of a shell loop. | Run without `WithCloseOnContextDone`, and end the host process at the deadline. One host process for each claim is necessary anyway. | S | Measured here with `-noclose` |
 | Interpretation: handlers, dispatch, decode | 52% | Translate blocks of guest code to Wasm. The guest gives a block to a host function, the host compiles it with wazero and links it to the memory of the guest. This removes dispatch and decode, and makes registers into Wasm locals. | L | The TCG Wasm backend of `qemu-wasm`, and QEMU TCG itself |
 | Dispatch between blocks | part of 8% | Turn on trace linking in Bochs. `c2w` turns it off with the note "causes out of bounds memory access". | M | `--enable-trace-linking` in Bochs |
 | Memory access and TLB | 15% | User-mode emulation: no guest kernel, no page walks, no TLB. Linux syscalls go to code in the module. | L | QEMU user mode |
@@ -712,7 +718,7 @@ Sizes: S is days, M is weeks, L is months, for one person.
 | Pulumi CLI with Go programs | L | The YAML work, plus an SDK port and a build of the program on the host. |
 | Pulumi CLI with Python, Node.js, .NET or Java | Not known | No WASI build of the runtime or of the gRPC library of the SDK. |
 | Provider source mapping, build job, cache that only the builder writes | M | See "Getting providers and plugins". |
-| Route B: exit checks off, one boot for each job, CPU model, guest RAM | S | 18% measured for the exit checks. |
+| Route B: exit checks off, one boot for each job, CPU model, guest RAM | S | The removal of the exit checks saved 15% of the time of a shell loop. |
 | Route B: network through host functions, an image cache, the runner kind | M | Security code, as for route A. |
 | Route B: translation of guest code to Wasm through the host | L | The only fix that can close most of the gap to route A. Base: `qemu-wasm`, QEMU TCG. Prototype first with a time box (M). |
 
@@ -769,9 +775,14 @@ All files are in `/var/tmp/wasi-spike`. The commands assume Go 1.27 with
     source give the same SHA-256.
 11. Go toolchain: `GOOS=wasip1 GOARCH=wasm go build -o bin/go.wasm cmd/go`
     (and `cmd/compile`, `cmd/link`), then `bin/wasihost` with a copy of
-    `GOROOT` as the directory: `go version`, `go env`, `go build`.
+    `GOROOT` as the directory: `go version`, `go env`, `go build`. The
+    compiler alone: write `gojail/one/one.go` (one function, no imports),
+    then `bin/measure bin/wasihost -dir gojail -cache cache -env HOME=/
+    -env GOROOT=/goroot bin/compile.wasm -p one -o /tmp/one.a /one/one.go`.
 12. Registry and module proxy: `curl -s https://registry.opentofu.org/v1/providers/hashicorp/random/3.9.1/download/linux/amd64`
     and `curl -s https://proxy.golang.org/github.com/terraform-providers/terraform-provider-random/@v/v3.9.1.info`.
+    The files of `grpcio` 1.86.1: `curl -s https://pypi.org/pypi/grpcio/1.86.1/json`,
+    then count the entries of `urls`.
 13. Pulumi Go program: `cd pulumigo && GOOS=wasip1 GOARCH=wasm go build .`.
 14. Route B: build `c2w` and `c2w-net` from `container2wasm` `3f0f9be4`,
     and build the image `routeb/ctx` as `wasispike/tofu-random:1`. Write the
@@ -810,7 +821,8 @@ All files are in `/var/tmp/wasi-spike`. The commands assume Go 1.27 with
   signatures, the lock file and today's user configuration. `init`, `plan`
   and `apply` of 101 resources took 16 minutes, 530 to 1,090 times native
   and 28 to 48 times route A. The profile puts 52% of the time in the
-  interpreter, 22% in wazero exit checks (18% measured) and 15% in guest
+  interpreter, 22% in wazero exit checks (their removal saved 15% of
+  the time of a shell loop) and 15% in guest
   memory access. Only a translation of guest code to Wasm (L) can close
   most of the gap.
 - Recommendation: work on the speed of route B first, with a time box:
