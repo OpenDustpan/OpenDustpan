@@ -737,7 +737,8 @@ _Avoid_: Effective access, permission set
 _Copy says_: "what the principal can do", with the actions named. Never use "reach" as a plain verb.
 
 **Approved reach**:
-The record of the reach that the approver saw and approved when they made the grant. When a cover check applies, its proof gives the sorted set of action and object pairs for the target. For a role with no delegation action, the set is empty. The approved reach stays the same even if the current reach of the target changes.
+The record of the reach of the target that the server checked when it wrote a grant. The grant stores it. It is a set of action and object pairs. The server sorts the set by action, then by object, then by the stable ID of a unit or a collection. The cover proof of the grant gives it. For a grant that the server writes with no cover proof, the server computes it in the same transaction. For a role with no delegation action, the set is empty. The set holds the stable ID of each unit and each collection. Their names are labels only. The approved reach does not change when the current reach of the target changes, and a restore keeps it.
+_Avoid_: Approved access, reach snapshot
 
 **Act-as edge**:
 A right that lets one principal use the authority of another. It has two forms: `principal:manage-tokens` on a principal, and the right to write a trust rule that names a principal. A delegation is not an act-as edge (RFC 121 decision 18).
