@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,6 +48,22 @@ type RegistryLookup interface {
 	ResolvePluginPackage(
 		ctx context.Context, c *service.Caller, req service.PluginPackageRequest,
 	) (service.PluginPackage, error)
+	// ListPluginPackages returns one signed package for each namespace that the
+	// caller may read and that holds the plugin. It returns registry.ErrInvalid
+	// for a request outside its allowlists, and the errors of
+	// ResolvePluginPackage for the signer.
+	ListPluginPackages(
+		ctx context.Context, c *service.Caller, req service.PluginPackageList,
+	) (service.PluginPackagePage, error)
+}
+
+// packageList is the answer of the list of packages by the bare name, in the
+// shape that the Pulumi CLI reads.
+//
+// Contract: never remove or rename these fields.
+type packageList struct {
+	Packages          []packageMetadata `json:"packages"`
+	ContinuationToken string            `json:"continuationToken,omitempty"`
 }
 
 // packageMetadata is the answer of the registry lookup, in the shape that the
@@ -67,7 +85,7 @@ type packageMetadata struct {
 	Visibility                 string `json:"visibility"`
 }
 
-// registryRoutes returns the registry lookup route of the Pulumi CLI. With no
+// registryRoutes returns the registry lookup routes of the Pulumi CLI. With no
 // registry lookup the server serves no route.
 func (h *Handler) registryRoutes() []Route {
 	if h.registry == nil {
@@ -87,6 +105,143 @@ func (h *Handler) registryRoutes() []Route {
 			Serve:   h.registryPackage,
 			Lease:   nil,
 		},
+		{
+			Method: http.MethodGet,
+			Path:   "/api/registry/packages",
+			// The gate is the gate of the lookup. The registry service then
+			// authorizes registry:read on each namespace of the answer, and
+			// leaves out each namespace without it.
+			Scope:   ScopeAuthorized,
+			Actions: []identity.Action{identity.ActionCallerRead},
+			Resolve: resolveCurrentUser,
+			Serve:   h.registryPackages,
+			Lease:   nil,
+		},
+	}
+}
+
+// packageListOf checks the query of a list with its allowlists. It reports
+// false for a query that does not parse, a name that is missing or outside the
+// plugin name rule, a limit outside 1 to service.MaxPluginPackages, a
+// continuation token that is not a namespace name, and a repeated parameter.
+// It ignores a parameter that it does not know, because a later Pulumi CLI may
+// send one.
+func packageListOf(r *http.Request) (service.PluginPackageList, bool) {
+	req := service.PluginPackageList{Name: "", After: "", Limit: service.MaxPluginPackages}
+
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return req, false
+	}
+
+	for _, key := range []string{"name", "limit", "continuationToken"} {
+		if len(query[key]) > 1 {
+			return req, false
+		}
+	}
+
+	req.Name = query.Get("name")
+	if len(req.Name) > maxVersionBytes || !pluginNameRE.MatchString(req.Name) {
+		return req, false
+	}
+
+	if query.Has("limit") {
+		raw := query.Get("limit")
+
+		// Atoi accepts a sign and leading zeros. The canonical form is the only
+		// form that passes.
+		req.Limit, err = strconv.Atoi(raw)
+		if err != nil || strconv.Itoa(req.Limit) != raw || req.Limit < 1 || req.Limit > service.MaxPluginPackages {
+			return req, false
+		}
+	}
+
+	if query.Has("continuationToken") {
+		req.After, err = namespace.ParseName(query.Get("continuationToken"))
+		if err != nil {
+			return req, false
+		}
+	}
+
+	return req, true
+}
+
+// registryPackages serves GET /api/registry/packages?name={name}: the packages
+// of a plugin that the Pulumi CLI asks for by its bare name.
+func (h *Handler) registryPackages(w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object) {
+	ctx := r.Context()
+
+	// Defense in depth: the route authenticates the request before the handler
+	// runs. This check stays so that a route that lost its check cannot sign a
+	// URL for nobody. It does not rely on the route or on the service.
+	if p.Subject == "" {
+		h.writeFailure(ctx, w, coded(http.StatusUnauthorized, "unauthorized", errcode.AuthUnauthenticated))
+
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+
+	req, ok := packageListOf(r)
+	if !ok {
+		// The text holds no value of the request.
+		h.writeFailure(ctx, w, invalidPackageList())
+
+		return
+	}
+
+	page, err := h.registry.ListPluginPackages(ctx, registryCaller(r, p), req)
+	if err != nil {
+		h.writeFailure(ctx, w, packageListFailure(err))
+
+		return
+	}
+
+	base := h.baseURL.BaseURL(r)
+	out := packageList{
+		Packages: make([]packageMetadata, 0, len(page.Packages)), ContinuationToken: page.Next.String(),
+	}
+
+	for i := range page.Packages {
+		out.Packages = append(out.Packages, metadataOf(base, &page.Packages[i]))
+	}
+
+	h.writeJSON(ctx, w, http.StatusOK, out)
+}
+
+func invalidPackageList() failure {
+	return coded(http.StatusBadRequest,
+		"the plugin list needs one name of a plugin, a limit from 1 to 499 and the continuation token of the page before",
+		errcode.RegistryInvalid)
+}
+
+// packageListFailure returns the answer of a refused list.
+func packageListFailure(err error) failure {
+	switch {
+	case errors.Is(err, registry.ErrInvalid):
+		return invalidPackageList()
+	case errors.Is(err, service.ErrNoSigner), errors.Is(err, pluginurl.ErrUnavailable):
+		return cannotSign()
+	default:
+		return coded(http.StatusInternalServerError, "internal error", errcode.ServerInternal)
+	}
+}
+
+func cannotSign() failure {
+	return coded(http.StatusServiceUnavailable,
+		"the server cannot sign a plugin download URL now: try again later", errcode.SecretKeyNotConfigured)
+}
+
+// metadataOf returns the answer for pkg with its signed URL under the external
+// address base of the server.
+func metadataOf(base string, pkg *service.PluginPackage) packageMetadata {
+	return packageMetadata{
+		Name: pkg.Name, Publisher: pkg.Namespace.String(), Source: registrySourcePrivate, Version: pkg.Version,
+		IsFeatured: false, PackageStatus: "ga", ReadmeURL: "", SchemaURL: "",
+		PluginDownloadURL:          strings.TrimSuffix(base, "/") + pluginDownloadsPath + pkg.URL.Token,
+		PluginDownloadURLExpiresAt: pkg.URL.ExpiresAt.UTC().Format(time.RFC3339),
+		CreatedAt:                  pkg.PublishedAt.UTC().Format(time.RFC3339),
+		Visibility:                 "private",
 	}
 }
 
@@ -155,16 +310,7 @@ func (h *Handler) registryPackage(w http.ResponseWriter, r *http.Request, p iden
 		return
 	}
 
-	base := strings.TrimSuffix(h.baseURL.BaseURL(r), "/")
-
-	h.writeJSON(ctx, w, http.StatusOK, packageMetadata{
-		Name: pkg.Name, Publisher: pkg.Namespace.String(), Source: registrySourcePrivate, Version: pkg.Version,
-		IsFeatured: false, PackageStatus: "ga", ReadmeURL: "", SchemaURL: "",
-		PluginDownloadURL:          base + pluginDownloadsPath + pkg.URL.Token,
-		PluginDownloadURLExpiresAt: pkg.URL.ExpiresAt.UTC().Format(time.RFC3339),
-		CreatedAt:                  pkg.PublishedAt.UTC().Format(time.RFC3339),
-		Visibility:                 "private",
-	})
+	h.writeJSON(ctx, w, http.StatusOK, metadataOf(h.baseURL.BaseURL(r), &pkg))
 }
 
 // registryFailure returns the answer of a refused lookup. The text names only
@@ -176,8 +322,7 @@ func registryFailure(req service.PluginPackageRequest, err error) failure {
 			"plugin "+req.Namespace.String()+"/"+req.Name+" version "+req.Version+" not found",
 			errcode.RegistryNotFound)
 	case errors.Is(err, service.ErrNoSigner), errors.Is(err, pluginurl.ErrUnavailable):
-		return coded(http.StatusServiceUnavailable,
-			"the server cannot sign a plugin download URL now: try again later", errcode.SecretKeyNotConfigured)
+		return cannotSign()
 	default:
 		return coded(http.StatusInternalServerError, "internal error", errcode.ServerInternal)
 	}

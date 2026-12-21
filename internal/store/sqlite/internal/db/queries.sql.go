@@ -28261,6 +28261,50 @@ func (q *Queries) ListPlacementRulesOfCollection(ctx context.Context, arg ListPl
 	return items, nil
 }
 
+const listPluginNamespaces = `-- name: ListPluginNamespaces :many
+SELECT n.name
+FROM namespaces AS n
+WHERE n.name > ?1
+  AND EXISTS (
+    SELECT 1 FROM registry_releases AS r
+    WHERE r.namespace_id = n.id AND r.kind = 'plugin' AND r.name = ?2 AND r.system = ''
+  )
+ORDER BY n.name
+LIMIT ?3
+`
+
+type ListPluginNamespacesParams struct {
+	AfterNamespace string
+	Plugin         string
+	Lim            int64
+}
+
+// One page of the names of the namespaces that hold a release of the plugin
+// name, after the namespace after_namespace. Each namespace costs one probe of
+// the primary key of registry_releases.
+func (q *Queries) ListPluginNamespaces(ctx context.Context, arg ListPluginNamespacesParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listPluginNamespaces, arg.AfterNamespace, arg.Plugin, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPreviewExemptions = `-- name: ListPreviewExemptions :many
 SELECT id, namespace_id, unit_id, rule_id, revision, class_id, principal_id, creator_id, reason, created_at_ms, expiry, end_ms, revoked_at_ms FROM preview_exemptions
 WHERE revoked_at_ms = 0 AND namespace_id = ?1 AND unit_id = ?2
