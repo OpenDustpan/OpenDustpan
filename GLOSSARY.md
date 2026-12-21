@@ -736,6 +736,10 @@ The set of actions on objects that a principal can do. It comes from the grants 
 _Avoid_: Effective access, permission set
 _Copy says_: "what the principal can do", with the actions named. Never use "reach" as a plain verb.
 
+**Approved reach**:
+The set of action and object pairs that the server approved for a grant when it wrote the grant. The grant stores it. The server computes it in the transaction of the grant. For a grant through the API on a service principal, the set is the reach of that principal. The cover proof gives it, or the server computes it when the granter is an administrator. For a grant on another object, the set is the delegation actions of the role on that object. A grant that the server makes itself, for example for the first administrator, also gets the delegation actions of its role on its object. In each case, for a role with no delegation action, the set is empty. The set holds the stable ID of each unit and each collection. The stable ID identifies the object. The reference sets only the text that people read and the sort order. The server sorts the set by action, then by object reference, then by stable ID. The approved reach does not change when the current reach of the target changes, and a restore keeps it.
+_Avoid_: Approved access, reach snapshot
+
 **Act-as edge**:
 A right that lets one principal use the authority of another. It has two forms: `principal:manage-tokens` on a principal, and the right to write a trust rule that names a principal. A delegation is not an act-as edge (RFC 121 decision 18).
 _Avoid_: Impersonation, delegation

@@ -15,6 +15,8 @@
 - [ ] 2.2 Send the upstream event when OpenTofu writes a final state version in pkg/dustpan/triggers_versions.go (NEW). Check: go test -timeout 60m ./pkg/store/... ./pkg/dustpan/... passes
 - [x] 2.3 Publish declared follower dependencies through pkg/trigger/edges.go and the built-in graph readers. Refuse normal stack deletes and count dependents on forced deletes. Check: go test ./internal/graph/... ./pkg/graph ./pkg/trigger and TestConformance/declared_followers on SQLite and PostgreSQL.
 - [ ] 2.3.1 Connect the inventory dependents route to the graph with caller access and unit facts. Check that the route counts hidden followers without returning their names and that the stack conflict names only readable followers.
+  - [ ] Add a batch lookup for the owners of graph units that the caller can read.
+  - [ ] Connect caller access and unit facts to the inventory dependents route and test visibility.
 - [ ] 2.3.2 Implement workspace safe-delete on the TFE-compatible API. Check that both safe-delete routes refuse a declared follower with 409 and no names, and that DELETE stays forced. Cover the CLI paths in the end-to-end suite.
 - [ ] 2.4 Verify the complete path from an automatic follows job to a source output read. See run-triggers task 2.0.
   - [x] Store an explicit service principal ID for a follows trigger. Check the act-as action, protected groups and reach again in the write transaction. Test the binding and the refusal of an unbound start on SQLite and PostgreSQL.
@@ -33,5 +35,5 @@
 
 - [ ] 4.1 Check authorization actions on the trigger routes Check: route test passes; make check reports zero findings. Confirmed by: CI (the agent runs the fast checks only).
 - [ ] 4.2 Add e2e step against the real CLI in the NEW file e2e/follows_trigger_test.go, with route POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers and a personal access token. Check: e2e with real OpenTofu: POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers with a personal access token, run tofu apply on workspace A, then GET the trigger shows one plan job of workspace B; a repeat event starts nothing.
-- [ ] 4.3 Write the user docs page in the NEW file docs/guides/follows-triggers.md. Check: make docs-lint passes
+- [x] 4.3 Write the user docs page in the NEW file docs/guides/follows-triggers.md. Check: make docs-lint passes. The guide covers save, read, manual plan and delete. Automatic starts are unavailable. Checked against the routes and test source only. No live requests, e2e run or usability check.
 - [ ] 4.4 Agent pre-run (human run-through in person-steps (write-state-version-unit-state-follows-trigger-start 4.4)): Run the usability check Check: persona completes the path from the docs page alone; each error names one command. Record the transcript in the pull request body.
