@@ -248,3 +248,22 @@ func matchSegment(pattern, name []rune) bool {
 
 	return p == len(pattern)
 }
+
+// Watches reports whether a change of file matters to t. file is a name that Git
+// gives, from the root of the repository. directory is the working directory of
+// the unit, which t watches when it has no paths of its own. It is a literal name
+// and not a pattern.
+//
+// Git allows names that no pattern can name, for example with a line break. Such
+// a file counts as a change that matters, so that it never skips a plan.
+func (t Trigger) Watches(file, directory string) bool {
+	if !cleanRelative(file) {
+		return true
+	}
+
+	if t.Paths.IsZero() {
+		return directory == allPaths || file == directory || strings.HasPrefix(file, directory+"/")
+	}
+
+	return t.Paths.Match(file)
+}

@@ -226,3 +226,40 @@ func TestSaveRecordsThePathsInTheAuditEntry(t *testing.T) {
 		}
 	}
 }
+
+// TestWatches gives a trigger the names of changed files, with and without paths
+// of its own.
+func TestWatches(t *testing.T) {
+	t.Parallel()
+
+	own, err := trigger.NewPaths([]string{"modules/*.tf"})
+	if err != nil {
+		t.Fatalf("NewPaths: %v", err)
+	}
+
+	none := trigger.StoredPaths("")
+
+	for _, tt := range []struct {
+		paths           trigger.Paths
+		directory, file string
+		want            bool
+	}{
+		{none, "net", "net/a.tf", true},
+		{none, "net", "net", true},
+		{none, "net", "network/a.tf", false},
+		{none, "n*t", "net/a.tf", false},
+		{none, "n*t", "n*t/a.tf", true},
+		{none, ".", "a.tf", true},
+		{own, "net", "net/a.tf", false},
+		{own, "net", "modules/a.tf", true},
+		{own, "net", "modules/a\nb.tf", true},
+		{none, "net", "x\xff", true},
+	} {
+		tr := schedule("r1", trigger.Frequency{Preset: "", Cron: ""})
+		tr.Paths = tt.paths
+
+		if got := tr.Watches(tt.file, tt.directory); got != tt.want {
+			t.Errorf("Watches(%q, %q) = %v, want %v", tt.file, tt.directory, got, tt.want)
+		}
+	}
+}

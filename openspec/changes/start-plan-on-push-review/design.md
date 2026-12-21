@@ -10,6 +10,8 @@ The Forge port calls a new method Dispatcher.ReviewRequest on the existing trigg
 
 `trigger.Paths` is comparable, so that the check of a run-as binding still compares whole triggers. A filter that nobody set matches no file by itself: the caller must take the directory of the unit, so no code path has an open filter by mistake.
 
+`triggersvc.MatchPush` is a function with no store and no Git host. The caller reads the facts of the push through the Git host API and gives them to it. The field `Push.SameRepository` is false by default, so a caller that does not know the origin of the head gets `triggersvc.ErrFork`. The dispatcher and the audit entry use the reason that the function returns.
+
 ## Risks
 
 - A fork push must never run author code.
