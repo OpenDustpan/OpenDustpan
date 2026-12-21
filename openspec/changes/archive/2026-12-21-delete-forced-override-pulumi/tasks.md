@@ -22,4 +22,4 @@
 - [x] 4.1 e2e step `runForcedDeleteRefusal` in `e2e/refusal_test.go`, with `SeedResourcesIn` in `e2e/harness.go`: the maintainer's `pulumi stack rm --force` is refused with the action named and audited, the stack stays, and the admin's deletes. Check: `go test -tags e2e -run TestRefusedActionsAreAudited ./e2e/` passes on SQLite and PostgreSQL.
 - [x] 4.2 Usability check: the guide text matches the CLI output of the e2e step.
 - [x] 4.3 `make check` reports zero findings. Confirmed by: CI.
-- [ ] 4.4 The OpenTofu path (safe-delete, `can-force-delete`, the override on `DELETE`): the next change for #925.
+- [ ] 4.4 The OpenTofu path. It moves out of this change and stays in #925. The two safe-delete routes are task 2.3.2 of the change `write-state-version-unit-state-follows-trigger-start` (#1211). No change holds these two parts yet: `can-force-delete` in the workspace document (ADR 153 decision 10), and the check of `unit:delete-forced` on `DELETE` of a workspace with resources (ADR 309 decision 3).
