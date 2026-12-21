@@ -1,6 +1,7 @@
 // Package stepchild is the short-lived child of the launcher that does each
 // action as the step user: it makes and removes the directories of a step,
-// writes a file, reads the step directory and signals a process group. The
+// writes a file, reads the step directory, reads and writes the plan file of
+// the checkout, and signals a process group. The
 // launcher keeps only CAP_SETUID and CAP_SETGID, so it cannot do these
 // actions for a file or a process of another user. It starts this child with
 // the credential of the step user, and the child does one action.
@@ -131,7 +132,8 @@ type op struct {
 	dir string
 	// name is the entry name, the file name or the relative directory.
 	name string
-	// sub is the second name of a write: the file name.
+	// sub is the second name of a write: the file name, or the SHA-256 of a
+	// plan file.
 	sub string
 	// pgid and sig are for a group operation.
 	pgid int
@@ -177,6 +179,10 @@ func run(args []string, in *IO) error {
 		return doRead(&o, in)
 	case opBind:
 		return doBind(&o, in)
+	case opPlanRead:
+		return doPlanRead(&o, in)
+	case opPlanWrite:
+		return doPlanWrite(&o, in)
 	default:
 		return doGroup(&o, in)
 	}
@@ -207,6 +213,10 @@ func parse(args []string) (op, error) {
 		return parseGroup(args)
 	case opBind:
 		return parseBind(args)
+	case opPlanRead:
+		return parsePlanRead(args)
+	case opPlanWrite:
+		return parsePlanWrite(args)
 	default:
 		return op{}, fmt.Errorf("%w: unknown operation", ErrArgs)
 	}
