@@ -13,7 +13,7 @@
 
 - [x] 3.1 E2e step `TestGateSaveWithHeldLocks` in `e2e/gate_held_locks_test.go`: the real OpenTofu CLI applies through the HTTP backend, a client holds the lock, the save answers 409, the save with the flag answers 200, and after the unlock a save needs no flag.
 - [x] 3.2 Document the rule in `docs/reference/gate-config-api.md` and `docs/guides/state-write-gates.md`. Check: `make docs-lint` passes.
-- [ ] 3.3 The console shows the held locks before a save (ADR 335 decision 6). Left open: this work is in the repository `OpenDustpan/console`. On 21 December 2026 (2d571c9) the console has no page that saves a gate, so the page that adds the save must show the held locks.
+- [ ] 3.3 The console shows the held locks before a save (ADR 335 decision 6). Left open: this work is in the repository `OpenDustpan/console`. On 21 December 2026 (2d571c9) the console has no page that saves a gate, so the page that adds the save must show the held locks. Issue: #5550.
 
 ## 4. Definition of done
 
