@@ -84,8 +84,11 @@ func (h *Handler) getUnit(
 		return
 	}
 
-	// Defense in depth: the resolver checked the first row. The authorized
-	// object contains the name, tool and namespace but no stable ID.
+	// Defense in depth: a row that changed or was replaced after the resolver
+	// read must not answer. The authorized object holds the name, tool and
+	// namespace but no stable ID, so the ID is checked here again. This check
+	// does not rely on the resolver check, the store lookup by ID or the
+	// authorization of the route wrapper.
 	if got, err := unitObject(e); e.UnitID != unitID || err != nil || got.String() != obj.String() {
 		h.writeError(ctx, w, coreinventory.ErrUnitNotFound)
 
