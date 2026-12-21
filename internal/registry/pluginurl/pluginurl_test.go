@@ -560,21 +560,24 @@ func TestPluginURL_AnotherPurposeDoesNotVerify(t *testing.T) {
 func TestNewClaims_SubjectIsAPrincipalSubject(t *testing.T) {
 	t.Parallel()
 
-	subjects := []string{
-		"", "a", "9", strings.Repeat("s", 255), strings.Repeat("s", 256), "spiffe://example.org/ns/ci",
-		"corp:alice@example.com", "a+b", "a\n", "\na", "a b", "a\x00", "é", "a%2f", "a\\b",
-	}
-
-	// Each ASCII character at the start and inside.
-	for c := range 128 {
-		subjects = append(subjects, string(rune(c))+"x", "x"+string(rune(c)))
-	}
-
-	for _, subject := range subjects {
+	check := func(subject string) {
 		_, err := pluginurl.NewClaims("ns-abcdefghij0123456789", "acme", "payments", "1.0.0",
 			pluginurl.Issuer{Subject: subject, Kind: identity.KindPerson, Admin: false})
 		if want := principal.ValidateSubject(subject); (err == nil) != (want == nil) {
 			t.Errorf("subject %q: claims = %v, principal record = %v", subject, err, want)
 		}
+	}
+
+	for _, subject := range []string{
+		"", "a", "9", strings.Repeat("s", 255), strings.Repeat("s", 256), "spiffe://example.org/ns/ci",
+		"corp:alice@example.com", "a+b", "a\n", "\na", "a b", "a\x00", "é", "a%2f", "a\\b",
+	} {
+		check(subject)
+	}
+
+	// Each ASCII character at the start and inside.
+	for c := range 128 {
+		check(string(rune(c)) + "x")
+		check("x" + string(rune(c)))
 	}
 }
