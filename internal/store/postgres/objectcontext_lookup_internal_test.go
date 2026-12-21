@@ -44,4 +44,22 @@ func TestContextNamespaceLookupHostile(t *testing.T) {
 			t.Fatalf("lookup of beta = %+v, want a miss from the database", got)
 		}
 	})
+
+	t.Run("a stored result answers only for its own name", func(t *testing.T) {
+		t.Parallel()
+
+		want := contextNamespaceResult{id: "ns-stored", found: true}
+		ids := contextNamespaces{"acme": want}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		got, err := ids.lookup(ctx, s.queries, namespace.Name("acme"))
+		if err != nil || got != want {
+			t.Fatalf("lookup of acme = %+v, %v; want the stored result with no read", got, err)
+		}
+
+		if _, err := ids.lookup(ctx, s.queries, namespace.Name("Acme")); err == nil {
+			t.Fatal("lookup of Acme used the result of acme, want its own read")
+		}
+	})
 }
