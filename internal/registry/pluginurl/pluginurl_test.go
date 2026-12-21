@@ -67,7 +67,7 @@ func claims(t *testing.T, plugin, version string) pluginurl.Claims {
 	t.Helper()
 
 	c, err := pluginurl.NewClaims(nsID, "acme", plugin, version,
-		pluginurl.Issuer{Subject: "alice", Kind: identity.KindPerson, Admin: false})
+		pluginurl.Issuer{PrincipalID: "", Subject: "alice", Kind: identity.KindPerson, Admin: false})
 	if err != nil {
 		t.Fatalf("NewClaims: %v", err)
 	}
@@ -390,7 +390,7 @@ func TestNewSigner_SealToRetire(t *testing.T) {
 func TestNewClaims_Allowlists(t *testing.T) {
 	t.Parallel()
 
-	person := pluginurl.Issuer{Subject: "alice", Kind: identity.KindPerson, Admin: false}
+	person := pluginurl.Issuer{PrincipalID: "", Subject: "alice", Kind: identity.KindPerson, Admin: false}
 
 	for name, tc := range map[string]struct {
 		id      namespace.ID
@@ -406,18 +406,26 @@ func TestNewClaims_Allowlists(t *testing.T) {
 		"a version with build metadata":   {nsID, "acme", "payments", "1.0.0+build", person},
 		"latest":                          {nsID, "acme", "payments", "latest", person},
 		"an issuer with a comma": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{
-			Subject: "a,b", Kind: identity.KindPerson, Admin: false,
+			PrincipalID: "", Subject: "a,b", Kind: identity.KindPerson, Admin: false,
 		}},
 		"an issuer that starts with a slash": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{
-			Subject: "/a", Kind: identity.KindPerson, Admin: false,
+			PrincipalID: "", Subject: "/a", Kind: identity.KindPerson, Admin: false,
 		}},
 		"an issuer of 256 bytes": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{
-			Subject: strings.Repeat("a", 256), Kind: identity.KindPerson, Admin: false,
+			PrincipalID: "", Subject: strings.Repeat("a", 256), Kind: identity.KindPerson, Admin: false,
 		}},
 		"an issuer with a line break": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{
-			Subject: "a\nb", Kind: identity.KindPerson, Admin: false,
+			PrincipalID: "", Subject: "a\nb", Kind: identity.KindPerson, Admin: false,
 		}},
-		"no issuer": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{Subject: "", Kind: "", Admin: false}},
+		"no issuer": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{
+			PrincipalID: "", Subject: "", Kind: "", Admin: false,
+		}},
+		"a principal ID of 65 bytes": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{
+			PrincipalID: strings.Repeat("a", 65), Subject: "alice", Kind: identity.KindPerson, Admin: false,
+		}},
+		"a principal ID with a line break": {nsID, "acme", "payments", "1.0.0", pluginurl.Issuer{
+			PrincipalID: "prn-a\n", Subject: "alice", Kind: identity.KindPerson, Admin: false,
+		}},
 	} {
 		if _, err := pluginurl.NewClaims(tc.id, tc.ns, tc.plugin, tc.version, tc.issuer); !errors.Is(err,
 			pluginurl.ErrInvalid) {
@@ -452,7 +460,7 @@ func TestPluginURL_PrincipalSubjects(t *testing.T) {
 		f := newFixture(t)
 
 		c, err := pluginurl.NewClaims(nsID, namespace.Name(tc.ns), tc.plugin, tc.version,
-			pluginurl.Issuer{Subject: tc.subject, Kind: identity.KindWorkload, Admin: false})
+			pluginurl.Issuer{PrincipalID: long, Subject: tc.subject, Kind: identity.KindWorkload, Admin: false})
 		if err != nil {
 			t.Errorf("%s: NewClaims: %v", name, err)
 
@@ -469,8 +477,8 @@ func TestPluginURL_PrincipalSubjects(t *testing.T) {
 		file := "pulumi-resource-" + tc.plugin + "-v" + tc.version + "-linux-amd64.tar.gz"
 
 		v, err := f.signer.Verify(t.Context(), u.Token, file)
-		if err != nil || v.Issuer().Subject != tc.subject {
-			t.Errorf("%s: Verify = %q, %v", name, v.Issuer().Subject, err)
+		if err != nil || v.Issuer().Subject != tc.subject || v.Issuer().PrincipalID != long {
+			t.Errorf("%s: Verify = %+v, %v", name, v.Issuer(), err)
 		}
 	}
 }
@@ -562,7 +570,7 @@ func TestNewClaims_SubjectIsAPrincipalSubject(t *testing.T) {
 
 	check := func(subject string) {
 		_, err := pluginurl.NewClaims("ns-abcdefghij0123456789", "acme", "payments", "1.0.0",
-			pluginurl.Issuer{Subject: subject, Kind: identity.KindPerson, Admin: false})
+			pluginurl.Issuer{PrincipalID: "", Subject: subject, Kind: identity.KindPerson, Admin: false})
 		if want := principal.ValidateSubject(subject); (err == nil) != (want == nil) {
 			t.Errorf("subject %q: claims = %v, principal record = %v", subject, err, want)
 		}

@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/registry"
 	"opendustpan.org/opendustpan/pkg/registry/pgpverify"
 )
@@ -74,7 +75,7 @@ func newRegistryService(
 
 	verifier := pgpverify.Verifier{Now: nil}
 
-	signer, err := pluginSignerOf(cfg, ring)
+	signer, principals, err := pluginSignerOf(cfg, ring)
 	if err != nil {
 		return nil, err
 	}
@@ -121,6 +122,7 @@ func newRegistryService(
 		MaxPluginSpoolsPerPrincipal: cfg.maxPluginSpoolsPerPrincipal,
 		PluginURLs:                  signer,
 		Grants:                      namer,
+		Principals:                  principals,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("registry service: %w", err)
@@ -209,11 +211,16 @@ func newRegistryProtocol(
 // purpose keys of ring. With no ring it returns no signer: the lookup and the
 // signed download then answer 503. A ring whose versions retire before a URL
 // ends stops the start.
-func pluginSignerOf(cfg *settings, ring *sessionkeysvc.Ring) (*pluginurl.Signer, error) {
-	var none *pluginurl.Signer
-
-	if ring == nil {
-		return none, nil
+//
+// A URL is bound to the ID of the principal record of its issuer, so the
+// signer comes with the store of the principals. A store with no principals has
+// no such ID: the server then signs no URL and the lookup answers 503.
+func pluginSignerOf(
+	cfg *settings, ring *sessionkeysvc.Ring,
+) (*pluginurl.Signer, service.PrincipalReader, error) {
+	principals, ok := cfg.namespaceStore.(principal.Store)
+	if !ok || ring == nil {
+		return nil, nil, nil
 	}
 
 	now := cfg.now
@@ -223,8 +230,8 @@ func pluginSignerOf(cfg *settings, ring *sessionkeysvc.Ring) (*pluginurl.Signer,
 
 	signer, err := pluginurl.NewSigner(ring.PurposeKeys(), now)
 	if err != nil {
-		return nil, fmt.Errorf("plugin download URLs: %w", err)
+		return nil, nil, fmt.Errorf("plugin download URLs: %w", err)
 	}
 
-	return signer, nil
+	return signer, principals, nil
 }

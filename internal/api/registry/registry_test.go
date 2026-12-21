@@ -325,6 +325,7 @@ func newFixtureWithSigner(t *testing.T, signer *pluginurl.Signer, authz fixtureA
 		MaxPluginSpoolsPerPrincipal: service.DefaultMaxPluginSpools,
 		PluginURLs:                  signer,
 		Grants:                      fixtureGrants{},
+		Principals:                  store,
 	})
 	if err != nil {
 		t.Fatalf("registry service: %v", err)

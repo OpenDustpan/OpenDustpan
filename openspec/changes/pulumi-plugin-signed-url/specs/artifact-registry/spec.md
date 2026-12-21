@@ -50,7 +50,7 @@ When a caller asks `GET /api/registry/packages?name={name}`, the server SHALL an
 
 ### Requirement: Signed plugin URL
 
-The server SHALL sign each plugin download URL with the purpose key of the session key ring, over a length-prefixed message of the prefix `pu1`, the namespace ID, the plugin, the version, the expiry, the subject, the kind and the administrator flag of the issuer and the issuance ID, to which the ring adds the purpose label and the key ID. The server SHALL put the signature in a path segment, and SHALL accept it for at most 360 seconds.
+The server SHALL sign each plugin download URL with the purpose key of the session key ring, over a length-prefixed message of the prefix `pu1`, the namespace ID, the plugin, the version, the expiry, the principal ID, the subject, the kind and the administrator flag of the issuer and the issuance ID, to which the ring adds the purpose label and the key ID. The server SHALL put the signature in a path segment, and SHALL accept it for at most 360 seconds.
 
 #### Scenario: URL covers each platform of the version
 - **WHEN** the Pulumi CLI appends `pulumi-resource-payments-v1.0.0-darwin-arm64.tar.gz` to a URL issued for `acme/payments` version `1.0.0`
@@ -99,6 +99,18 @@ The server SHALL sign each plugin download URL with a key that HKDF-SHA256 deriv
 #### Scenario: Another purpose refused
 - **WHEN** a token carries a MAC made with the key of another purpose of the same version
 - **THEN** the download route answers 403 with code `registry.signature-invalid`.
+
+### Requirement: Plugin URL bound to one principal
+
+The server SHALL bind each plugin download URL to the ID of the principal record of its issuer, or to the absence of a record. At the download it SHALL refuse a URL when the record with the subject of the issuer has another ID, is gone or is disabled.
+
+#### Scenario: Principal made again after issue
+- **WHEN** an administrator deletes the issuer principal after the issue, makes a new principal with the same subject, and grants it `registry:read`
+- **THEN** the download with the old URL answers 404 with code `registry.not-found`, sends no archive byte and writes a denied audit entry that names the issuer and the issuance ID, and a URL of the new principal downloads.
+
+#### Scenario: Principal cannot be read
+- **WHEN** the server cannot read the principal record at the lookup or at the download
+- **THEN** the server gives out no URL and no archive byte, and writes a failure audit entry.
 
 ### Requirement: Download with a signed plugin URL
 

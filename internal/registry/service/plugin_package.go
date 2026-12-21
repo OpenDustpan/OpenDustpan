@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
 
@@ -26,6 +27,8 @@ const (
 	reasonKeysStale      = "the session key ring cannot give a key"
 	reasonNamespaceMoved = "the namespace of the URL was deleted and made again"
 	reasonGrantsRead     = "the grants of the principal cannot be read"
+	reasonPrincipalRead  = "the principal record cannot be read"
+	reasonPrincipalMoved = "the principal of the URL was deleted, made again or disabled"
 )
 
 // Values of the change registry.readGrants when no stored grant gives the
@@ -39,6 +42,10 @@ var (
 	// ErrNoSigner reports a service with no signer of plugin URLs: the server
 	// has no session key ring. The caller answers 503.
 	ErrNoSigner = errors.New("the server has no session key ring to sign a plugin download URL")
+	// errPrincipalMoved reports a URL whose principal record is gone, disabled,
+	// or another record with the same subject. The caller answers it as an
+	// unknown release.
+	errPrincipalMoved = fmt.Errorf("%w: the principal of the URL is not the same", registry.ErrNotFound)
 	// errURLAudit reports an issue whose audit entry could not be written. The
 	// service gives out no URL that the audit log does not name.
 	errURLAudit = errors.New("the issue of the plugin download URL cannot be recorded in the audit log")
@@ -225,8 +232,16 @@ func (s *Service) issuePluginURL(
 ) (PluginPackage, error) {
 	read := PluginRequest{Namespace: rec.Name, Name: rel.Address.Name, Version: rel.Version, OS: "", Arch: ""}
 
+	id, err := s.principalID(ctx, c)
+	if err != nil {
+		outcome, reason := principalRefusal(err)
+		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &read, arch: nil}, outcome, reason)
+
+		return PluginPackage{}, err
+	}
+
 	claims, err := pluginurl.NewClaims(rec.ID, rec.Name, rel.Address.Name, rel.Version, pluginurl.Issuer{
-		Subject: c.Principal.Subject, Kind: c.Principal.Kind, Admin: c.Principal.Admin,
+		PrincipalID: id, Subject: c.Principal.Subject, Kind: c.Principal.Kind, Admin: c.Principal.Admin,
 	})
 	if err != nil {
 		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &read, arch: nil}, audit.OutcomeDenied, reasonInvalidRequest)
@@ -316,10 +331,43 @@ func (s *Service) readGrants(ctx context.Context, c *Caller, rec namespace.Names
 	return out, nil
 }
 
+// principalID returns the ID of the principal record of c, or "" when no
+// record has its subject: a bootstrap administrator has none. It returns
+// errPrincipalMoved for a disabled principal, which cannot authenticate, and
+// registry.ErrAuthorizeFailed when the record cannot be read.
+func (s *Service) principalID(ctx context.Context, c *Caller) (string, error) {
+	p, err := s.principals.GetPrincipalBySubject(ctx, c.Principal.Subject)
+
+	switch {
+	case errors.Is(err, principal.ErrNotFound):
+		return "", nil
+	case err != nil:
+		// The cause goes to the log only: it can hold the name of a store or a
+		// host.
+		s.logger.ErrorContext(ctx, "read of the principal of a plugin URL failed", slog.Any("cause", err))
+
+		return "", registry.ErrAuthorizeFailed
+	case !p.DisabledAt.IsZero():
+		return "", errPrincipalMoved
+	}
+
+	return p.ID, nil
+}
+
+// principalRefusal returns the outcome and the reason of the audit entry for
+// the error err of the check of the principal.
+func principalRefusal(err error) (audit.Outcome, string) {
+	if errors.Is(err, errPrincipalMoved) {
+		return audit.OutcomeDenied, reasonPrincipalMoved
+	}
+
+	return audit.OutcomeFailure, reasonPrincipalRead
+}
+
 // OpenSignedPluginArchive opens the archive that the verified URL v names, for
 // the principal that asked for the URL. It authorizes that principal again,
-// refuses a revoked version, a namespace that was deleted and made again and
-// a platform with no archive, and checks the SHA-256 of the blob before the
+// refuses a revoked version, a principal or a namespace that was deleted and
+// made again, a disabled principal and a platform with no archive, and checks the SHA-256 of the blob before the
 // first byte, as StreamPluginArchive does. by holds the facts of the request.
 // Each entry names the issuance ID, the key ID and the expiry of the URL, and
 // each entry after the authorization names the grants that give the read action
@@ -366,6 +414,22 @@ func (s *Service) OpenSignedPluginArchive(
 		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonNamespaceMoved)
 
 		return nil, req, registry.ErrNotFound
+	}
+
+	// The URL names its principal by the stable ID too. A new principal with
+	// the subject of a deleted one has another ID, and the URL opens nothing
+	// for it. This read comes after the authorization, so a principal that is
+	// made again before the authorization never passes both.
+	id, err := s.principalID(ctx, c)
+	if err == nil && id != iss.PrincipalID {
+		err = errPrincipalMoved
+	}
+
+	if err != nil {
+		outcome, reason := principalRefusal(err)
+		s.recordPlugin(ctx, c, ref.dl.event(&req), outcome, reason)
+
+		return nil, req, err
 	}
 
 	grants, err := s.readGrants(ctx, c, ref.dl.rec)
