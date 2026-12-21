@@ -259,14 +259,14 @@ When one job token repeats a denied outputs read past the limit, the server SHAL
 
 ### Requirement: Fail closed on audit failure
 
-If the audit write for an outputs read or denial fails, then the server SHALL fail the request with 500 and return no outputs.
+If the audit write for an outputs read fails, or the audit write for a denial of a job by the sharing check fails, then the server SHALL fail the request with 500 and return no outputs. A personal denial keeps its status, as "Append failure stays refused" says.
 
 #### Scenario: Audit write fails on read
 - **WHEN** the audit write fails during a successful outputs read
 - **THEN** the server fails the read with 500 and returns no outputs.
 
 #### Scenario: Audit write fails on denial
-- **WHEN** the audit write fails during a denied outputs read
+- **WHEN** the audit write fails while the sharing check denies an outputs read of a job
 - **THEN** the server returns 500 with no outputs.
 
 ### Requirement: ReadOutputs
@@ -381,13 +381,17 @@ When denied output reads exceed the recorder budget, the server SHALL stop denia
 - **WHEN** denied output reads exceed the recorder budget
 - **THEN** further denial entries stop while reads stay refused
 
-### Requirement: Dropped denials write nothing further
+### Requirement: Dropped denials are counted
 
-If the limiter drops the denial audit entry, then the server SHALL still refuse the output read with no extra audit entry.
+If the limiter drops the denial audit entry, then the server SHALL still refuse the output read, write no entry for that denial, and carry the number of dropped denials in a later entry.
 
-#### Scenario: Flood drops write nothing further
+#### Scenario: A dropped denial writes no entry of its own
 - **WHEN** the limiter drops the denial audit entry
-- **THEN** the server writes no extra audit entry and the read stays refused
+- **THEN** the server writes no entry for that denial and the read stays refused
+
+#### Scenario: A later entry carries the count
+- **WHEN** the window of a caller ends with dropped denials
+- **THEN** the next denial entry of that caller, or a separate entry of the limiter, holds the number of dropped denials
 
 ### Requirement: Append failure stays refused
 
@@ -398,7 +402,7 @@ If the denial audit append fails, then the server SHALL still refuse the output 
 - **THEN** the read answers 403 or 409 with no output values
 
 #### Scenario: Job denial audit cannot be saved
-- **WHEN** a job exhausts its denial budget or the denial append fails
+- **WHEN** the sharing check denies a read of a job, and the job has exhausted its denial budget or the denial append fails
 - **THEN** the server returns 429 for the exhausted budget or 500 for the failed append and releases no outputs
 
 ### Requirement: Allowed read after rule writes no denial
