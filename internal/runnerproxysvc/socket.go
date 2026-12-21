@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 )
 
 // The errors of the socket of a claim.
@@ -184,26 +185,75 @@ func inRoot(dir string, do func(*os.Root) error) error {
 	return errors.Join(do(root), root.Close())
 }
 
-// checkSocketDir checks the socket directory of the runner: an absolute path
-// in its clean form of a directory that only its owner can change. Another
-// user who can change it could replace the directory of a claim.
+// checkSocketDir checks the socket directory of the runner. The path is
+// absolute, in its clean form and names a directory with no symbolic link in
+// it. The user of the coordinator owns the directory, and no other user can
+// write to it. No user but root and the user of the coordinator can replace a
+// parent. A user who can change one of them could put another socket in the
+// place of the socket of a claim.
 func checkSocketDir(dir string) error {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
 		return fmt.Errorf("%w: %q is not an absolute path in its clean form", ErrSocketDir, dir)
 	}
 
-	info, err := os.Lstat(dir)
+	info, uid, err := dirOwner(dir)
 
 	switch {
 	case err != nil:
-		return fmt.Errorf("%w: %w", ErrSocketDir, err)
-	case !info.IsDir():
-		return fmt.Errorf("%w: %q is not a directory", ErrSocketDir, dir)
+		return err
+	case uid != os.Geteuid():
+		return fmt.Errorf("%w: the user of the runner does not own %q", ErrSocketDir, dir)
 	case info.Mode().Perm()&writableByOthers != 0:
 		return fmt.Errorf("%w: other users can write to %q; run chmod go-w on it", ErrSocketDir, dir)
+	}
+
+	for parent := filepath.Dir(dir); ; parent = filepath.Dir(parent) {
+		if err := checkSocketParent(parent); err != nil {
+			return err
+		}
+
+		if parent == filepath.Dir(parent) {
+			return nil
+		}
+	}
+}
+
+// checkSocketParent checks one parent of the socket directory. Other users may
+// write to a directory with the sticky bit, for example /tmp: they cannot
+// rename or remove an entry of another user there.
+func checkSocketParent(dir string) error {
+	info, uid, err := dirOwner(dir)
+
+	switch {
+	case err != nil:
+		return err
+	case uid != 0 && uid != os.Geteuid():
+		return fmt.Errorf("%w: another user owns the parent %q", ErrSocketDir, dir)
+	case info.Mode().Perm()&writableByOthers != 0 && info.Mode()&fs.ModeSticky == 0:
+		return fmt.Errorf("%w: other users can replace entries of the parent %q", ErrSocketDir, dir)
 	default:
 		return nil
 	}
+}
+
+// dirOwner returns the file info and the user ID of the owner of the directory
+// dir. It returns ErrSocketDir for a symbolic link and for each other file.
+func dirOwner(dir string) (fs.FileInfo, int, error) {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: %w", ErrSocketDir, err)
+	}
+
+	if !info.IsDir() {
+		return nil, 0, fmt.Errorf("%w: %q is not a directory", ErrSocketDir, dir)
+	}
+
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil, 0, fmt.Errorf("%w: the owner of %q is not known", ErrSocketDir, dir)
+	}
+
+	return info, int(st.Uid), nil
 }
 
 // validOperationID reports whether id has only letters, digits, "-" and "_",

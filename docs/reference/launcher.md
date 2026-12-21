@@ -19,7 +19,7 @@ Build it with `make build-launcher`. The binary is `bin/dustpan-launcher`.
 | `dustpan-launcher run --server <URL> --handoff <handoff>` | Runs one claimed phase. |
 | `dustpan-launcher --help` or `dustpan-launcher -h` | Prints each mode and each flag with its default, and stops with exit code 0. `run --help` and `copy --help` print the same text. It needs no server and no handoff. |
 | `dustpan-launcher copy --dest <directory>` | Copies the binary to the directory as `dustpan-launcher` with mode 0711, and stops. The owner reads, writes and runs the copy. Every other user only runs it. The init container of a Kubernetes Job uses it. |
-| `dustpan-launcher proxy --listen <address>` or `dustpan-launcher proxy --listen-socket <path>` | Runs the job proxy of one claim outside the sandbox. It takes exactly one of the two flags. It refuses to run as root. |
+| `dustpan-launcher proxy --listen <address>` or `dustpan-launcher proxy --listen-socket <path>` | Runs the job proxy of one claim outside the sandbox. It takes exactly one of the two flags. It refuses to run as root. Put the socket in a directory that only the user of the job proxy can enter. If the mode stops without a cleanup, delete the socket file before the next start on that path. |
 | `dustpan-launcher forward --listen <address> --socket <path>` | Runs the forwarder of a sandbox that has no network. It carries each connection from a loopback address to the Unix socket of the job proxy. |
 | `terraform-credentials-dustpan get <host>` | The credentials helper of OpenTofu. |
 | `git-credential-dustpan get` | The git credential helper of the git credential mode `forge`. |
@@ -155,7 +155,7 @@ The runner reads the exit code to decide what to do with the claim.
 | 64 | The command line is not valid. | Releases the claim. |
 | 65 | No valid handoff token, or the session exchange failed. No step started. | Releases the claim. |
 | 66 | The server refused the release of the launcher. No step started. | Releases the claim. |
-| 67 | The place is not safe: the secrets directory is not in memory, or the work directory is not an absolute path. No step started. | Releases the claim. |
+| 67 | The place is not safe: the secrets directory is not in memory, or the work directory is not an absolute path. In the mode `forward`, the proxy socket does not answer or the address is in use. No step started. | Releases the claim. |
 | 68 | The source failed, and the launcher reported the failed phase. In this release, it means that the launcher cannot download a source (see below). | Lets the claim expire. |
 | 69 | The claim ended under the launcher. | Deletes the Job or the sandbox. |
 | 70 | The launcher could not report the end of the phase. | Lets the claim expire. |

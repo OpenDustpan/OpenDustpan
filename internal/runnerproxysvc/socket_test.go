@@ -181,8 +181,23 @@ func TestCoordinatorRefusesHostileSocketInput(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	linked := socketDir(t)
+
 	link := filepath.Join(socketDir(t), "link")
-	if err = os.Symlink(dir, link); err != nil {
+	if err = os.Symlink(linked, link); err != nil {
+		t.Fatal(err)
+	}
+
+	// The group of another user can write to this directory.
+	group := socketDir(t)
+	if err = os.Chmod(group, info.Mode().Perm()|0o020); err != nil {
+		t.Fatal(err)
+	}
+
+	// This directory is private, but other users can replace it: they can
+	// write to its parent, which has no sticky bit.
+	below := filepath.Join(open, "sub")
+	if err = errors.Join(os.Mkdir(below, 0o700), os.Mkdir(filepath.Join(linked, "sub"), 0o700)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -210,6 +225,9 @@ func TestCoordinatorRefusesHostileSocketInput(t *testing.T) {
 		"missing directory":   {dir + "/missing", "op", "", runnerproxysvc.ErrSocketDir},
 		"linked directory":    {link, "op", "", runnerproxysvc.ErrSocketDir},
 		"open directory":      {open, "op", "", runnerproxysvc.ErrSocketDir},
+		"group can write":     {group, "op", "", runnerproxysvc.ErrSocketDir},
+		"parent of others":    {below, "op", "", runnerproxysvc.ErrSocketDir},
+		"link in a parent":    {filepath.Join(link, "sub"), "op", "", runnerproxysvc.ErrSocketDir},
 		"socket in the spec":  {dir, "op", "/run/docker.sock", runnerproxysvc.ErrSpecSocket},
 	}
 
@@ -235,7 +253,7 @@ func TestCoordinatorRefusesHostileSocketInput(t *testing.T) {
 	}
 
 	wantEmptyDir(t, dir)
-	wantEmptyDir(t, open)
+	wantEmptyDir(t, below)
 }
 
 // TestCoordinatorNoSocketWithoutRules checks that a claim with no proxy rules
@@ -259,4 +277,64 @@ func TestCoordinatorNoSocketWithoutRules(t *testing.T) {
 	if _, err = ph.Wait(t.Context()); err != nil {
 		t.Errorf("Wait: %v", err)
 	}
+}
+
+// TestCoordinatorRefusesTheDirectoryOfAnotherUser checks the owner of the
+// socket directory and of its parents. The owner of a directory can rename the
+// directory of a claim and put another socket in its place.
+//
+// Guards under test: the two owner checks. When one is removed, its row starts
+// a sandbox or gives another error.
+func TestCoordinatorRefusesTheDirectoryOfAnotherUser(t *testing.T) {
+	t.Parallel()
+
+	// A user that is not root does not own this directory of the system.
+	dirs := map[string]string{"system directory": "/usr"}
+
+	if os.Geteuid() == 0 {
+		const other = 65534
+
+		owned, parent := socketDir(t), socketDir(t)
+		below := filepath.Join(parent, "sub")
+
+		err := errors.Join(os.Mkdir(below, 0o700), os.Chown(owned, other, other), os.Chown(parent, other, other))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		dirs = map[string]string{"directory": owned, "parent": below}
+	}
+
+	for name, dir := range dirs {
+		sb := newFakeSandbox(runner.IsolationGVisor)
+
+		_, err := runnerproxysvc.NewCoordinator(sb, openerFor(inspectRule(testHost, 443)), dir, nil).
+			Start(t.Context(), claimWith(newLogBuf()))
+		if !errors.Is(err, runnerproxysvc.ErrSocketDir) || sb.starts.Load() != 0 {
+			t.Errorf("%s: Start = %v with %d starts, want ErrSocketDir and none", name, err, sb.starts.Load())
+		}
+	}
+}
+
+// TestCoordinatorRemovesTheDirectoryOfAFailedBind checks that a claim whose
+// socket path is too long leaves nothing in the socket directory.
+//
+// Guard under test: the removal in listenForClaim after a failed listen.
+func TestCoordinatorRemovesTheDirectoryOfAFailedBind(t *testing.T) {
+	t.Parallel()
+
+	dir := filepath.Join(socketDir(t), strings.Repeat("d", 90))
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	sb := newFakeSandbox(runner.IsolationGVisor)
+
+	_, err := runnerproxysvc.NewCoordinator(sb, openerFor(inspectRule(testHost, 443)), dir, nil).
+		Start(t.Context(), claimWith(newLogBuf()))
+	if !errors.Is(err, runnerproxysvc.ErrSocketPath) || sb.starts.Load() != 0 {
+		t.Errorf("Start = %v with %d starts, want ErrSocketPath and none", err, sb.starts.Load())
+	}
+
+	wantEmptyDir(t, dir)
 }

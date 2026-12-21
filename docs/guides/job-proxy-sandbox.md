@@ -46,8 +46,10 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 The runner needs no network right on the host for a job with proxy rules. It
 sets no route and no packet filter, so do not give it `CAP_NET_ADMIN`.
 
-The job proxy runs as a user of its own, with no capability. The launcher
-refuses to start the proxy as root.
+In this version the job proxy of a sandboxed job runs in the process of the
+runner, as the user of the runner. Run the runner as a user of its own that is
+not root. The mode `dustpan-launcher proxy`, which runs a job proxy as a
+separate process, refuses to run as root.
 
 ## The way out of the sandbox
 
@@ -59,7 +61,11 @@ never runs on `process` isolation. The parts are:
    on the host. The coordinator makes one directory for each claim in the
    socket directory of the runner, and removes it when the job proxy stops.
    Only the user of the runner can enter it. The socket directory must exist,
-   its path must be absolute, and only its owner may write to it.
+   the user of the runner must own it, and no other user may write to it. Its path
+   must be absolute, with at most 30 characters and no symbolic link. Other
+   users must not be able to replace a parent directory. If the runner stops
+   without a cleanup, an old claim directory stays: it holds a dead socket and
+   no secret, and you can remove it when no runner runs.
 2. **The forwarder.** `dustpan-launcher forward` runs in the sandbox before the
    first step. It listens on `127.0.0.1:3128` and carries each connection to
    the proxy socket. It reads no data and applies no rule. It refuses an
@@ -97,9 +103,9 @@ for the server, and start a new job.
 | Message | What it means | The step that helps |
 | --- | --- | --- |
 | `network-not-isolated`, exit code 72 | The probe did not prove a drop: the connection opened, or the result is not a clear sign of a drop. | Fix the isolation settings of the pool, use an IP address for the server, and start a new job. |
-| `the proxy socket does not answer, so no step runs`, exit code 67 | The forwarder found no job proxy behind the path in `socket`. | Check that the sandbox has the socket at that path, and start a new job. |
-| `the forwarder cannot listen, so no step runs`, exit code 67 | Another process in the sandbox uses the address in `listen`, or the sandbox has no loopback interface. | Stop that process in the image, and start a new job. |
-| `start-failed` in the job log | The job proxy did not start. The log of the runner names the cause, for example a socket directory that other users can write to. | Fix the cause that the log names, and start a new job. |
+| `the proxy socket does not answer, so no step runs`, exit code 67 | The forwarder found no job proxy behind the path in `socket`. | Check that the sandbox has the socket at that path. The claim goes back to the server, and another runner can take the job. |
+| `the forwarder cannot listen, so no step runs`, exit code 67 | Another process in the sandbox uses the address in `listen`, or the sandbox has no loopback interface. | Stop that process in the image. The claim goes back to the server, and another runner can take the job. |
+| `start-failed` in the job log | The job proxy did not start. The log of the runner names the cause, for example a socket directory that the runner does not own. | Fix the cause that the log names, and start a new job. |
 
 ## Check what a job got
 

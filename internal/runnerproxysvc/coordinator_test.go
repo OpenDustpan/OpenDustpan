@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -304,6 +305,11 @@ func makeShortDir() (string, error) {
 	dir, err := os.MkdirTemp("", "ps")
 	if err != nil {
 		return "", fmt.Errorf("make a directory: %w", err)
+	}
+
+	// The temporary directory of macOS is behind a symbolic link.
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		return "", fmt.Errorf("resolve the directory: %w", err)
 	}
 
 	return dir, nil

@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -32,6 +33,10 @@ const (
 	// of its copies failed. A job proxy that refuses a request answers and
 	// closes while the step still sends, and the step must get that answer.
 	forwardDrain = 5 * time.Second
+	// forwardIdle is the longest time without a byte from a step after the job
+	// proxy ended its side. A tool can keep such a connection open for reuse,
+	// and it would hold its slot. The job proxy has the same idle limit.
+	forwardIdle = 2 * time.Minute
 )
 
 // errForwarder reports a forwarder that cannot be made from its command line.
@@ -48,7 +53,9 @@ type forwarder struct {
 	maxConns int
 	// drain is the longest time of a connection after one of its copies failed.
 	drain time.Duration
-	log   *slog.Logger
+	// idle is the longest silence of a step after the job proxy ended its side.
+	idle time.Duration
+	log  *slog.Logger
 }
 
 // newForwarder checks the address and the path of a forwarder. The address is
@@ -71,7 +78,8 @@ func newForwarder(listen, socket string, log *slog.Logger) (*forwarder, error) {
 	}
 
 	return &forwarder{
-		listen: ap, socket: socket, maxConns: forwardMaxConns, drain: forwardDrain, log: log,
+		listen: ap, socket: socket, maxConns: forwardMaxConns, drain: forwardDrain,
+		idle: forwardIdle, log: log,
 	}, nil
 }
 
@@ -233,10 +241,58 @@ func (f *forwarder) carry(ctx context.Context, step net.Conn) {
 
 	var wg sync.WaitGroup
 
-	wg.Go(func() { copyHalf(up, step, bound) })
-	wg.Go(func() { copyHalf(step, up, bound) })
+	from := &idleReader{Conn: step, idle: f.idle, armed: atomic.Bool{}}
+
+	wg.Go(func() { copyHalf(up, from, bound) })
+	wg.Go(func() {
+		// The job proxy ended its side. The step can still send, but a silent
+		// step must not hold the slot. A failed copy has its own, shorter limit.
+		if copyHalf(step, up, bound) && from.arm() != nil {
+			closeBoth()
+		}
+	})
 	wg.Wait()
 }
+
+// idleReader is the connection of a step whose reads get an idle limit after
+// arm.
+type idleReader struct {
+	net.Conn
+
+	idle  time.Duration
+	armed atomic.Bool
+}
+
+// Read implements net.Conn.
+func (r *idleReader) Read(p []byte) (int, error) {
+	if r.armed.Load() {
+		if err := r.limit(); err != nil {
+			return 0, err
+		}
+	}
+
+	return keepRead(r.Conn.Read(p))
+}
+
+// arm starts the idle limit, also for a read that waits already.
+func (r *idleReader) arm() error {
+	r.armed.Store(true)
+
+	return r.limit()
+}
+
+// limit sets the deadline of the next read.
+func (r *idleReader) limit() error {
+	if err := r.SetReadDeadline(time.Now().Add(r.idle)); err != nil {
+		return fmt.Errorf("set the idle limit: %w", err)
+	}
+
+	return nil
+}
+
+// keepRead returns its arguments. The error of a connection keeps its
+// identity, because io.Copy compares it with io.EOF.
+func keepRead(n int, err error) (int, error) { return n, err }
 
 // halfCloser is a connection that can end its write side alone.
 type halfCloser interface {
@@ -245,14 +301,19 @@ type halfCloser interface {
 
 // copyHalf copies src to dst until src ends, and then ends the write side of
 // dst, so that a tunnel with one closed side still carries the other. It calls
-// failed when the copy or the end of the write side fails.
-func copyHalf(dst, src net.Conn, failed func()) {
+// failed when the copy or the end of the write side fails, and reports whether
+// both succeeded.
+func copyHalf(dst, src net.Conn, failed func()) bool {
 	_, err := io.Copy(dst, src)
 
 	hc, ok := dst.(halfCloser)
 	if !ok || hc.CloseWrite() != nil || err != nil {
 		failed()
+
+		return false
 	}
+
+	return true
 }
 
 // closeQuiet closes c, and logs an error other than a second close.
