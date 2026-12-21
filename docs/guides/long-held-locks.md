@@ -4,6 +4,9 @@ This guide shows how the server tells a team that a lock stays on a stack or a
 workspace for too long, how to set the limit of a namespace, and how to get the
 notification in a chat channel or a webhook.
 
+To try the examples locally, [start a local server](local-server.md) and use
+`$SERVER` in place of `https://dustpan.example.com`.
+
 The server checks two kinds of lock:
 
 - The lock of a tool: the lock that OpenTofu takes on a workspace, and the

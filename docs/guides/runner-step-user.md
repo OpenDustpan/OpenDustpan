@@ -5,6 +5,9 @@ that has a step user runs each step as that user, with its own group. A step
 then cannot read or change the files of the launcher, and it cannot signal the
 launcher.
 
+To set `$SERVER` and `$TOKEN` for the job request, see
+[Start a local server for these guides](local-server.md).
+
 The coordinator of a sandbox sets the step user. The Firecracker and the gVisor
 coordinators can set it. The Kubernetes coordinator and the `process` sandbox
 set no step user.
