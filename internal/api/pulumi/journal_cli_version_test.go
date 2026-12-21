@@ -19,6 +19,8 @@ func TestStartDropsUnacceptableCLIVersion(t *testing.T) {
 	// A version of 200 bytes: three dot-separated parts of digits, longer
 	// than any release.
 	longVersion := "3." + strings.Repeat("9", 196) + ".0"
+	// Leading zeros count toward the limit but disappear in the stored version.
+	atLimit := strings.Repeat("0", 25) + "3.268.0"
 
 	tests := []struct {
 		name           string
@@ -39,8 +41,36 @@ func TestStartDropsUnacceptableCLIVersion(t *testing.T) {
 			wantJournalVer: 0,
 		},
 		{
-			// Each part fits an int, so the allowlist parses it, but the
-			// value is 59 bytes, longer than a start may store.
+			name:           "32 bytes after a leading v",
+			userAgent:      "pulumi-cli/1 (v" + atLimit + "; linux)",
+			wantStored:     "3.268.0",
+			wantJournalVer: 2,
+		},
+		{
+			name:           "32 bytes without a leading v",
+			userAgent:      "pulumi-cli/1 (" + atLimit + "; linux)",
+			wantStored:     "3.268.0",
+			wantJournalVer: 2,
+		},
+		{
+			name:           "33 bytes after a leading v",
+			userAgent:      "pulumi-cli/1 (v0" + atLimit + "; linux)",
+			wantStored:     "",
+			wantJournalVer: 0,
+		},
+		{
+			name:           "33 bytes without a leading v",
+			userAgent:      "pulumi-cli/1 (0" + atLimit + "; linux)",
+			wantStored:     "",
+			wantJournalVer: 0,
+		},
+		{
+			name:           "200 bytes with leading zeros",
+			userAgent:      "pulumi-cli/1 (" + strings.Repeat("0", 193) + "3.268.0; linux)",
+			wantStored:     "",
+			wantJournalVer: 0,
+		},
+		{
 			name:           "a version of three 19-digit parts stores no version",
 			userAgent:      "pulumi-cli/1 (9223372036854775807.9223372036854775807.9223372036854775807; linux)",
 			wantStored:     "",
@@ -105,16 +135,17 @@ func checkStartStoresCLIVersion(t *testing.T, userAgent, wantStored string, want
 	}
 
 	var started struct {
-		JournalVersion int `json:"journalVersion"`
+		JournalVersion *int `json:"journalVersion"`
 	}
 
 	if err := json.Unmarshal([]byte(body), &started); err != nil {
 		t.Fatalf("decode start: %v (%s)", err, body)
 	}
 
-	if started.JournalVersion != wantJournalVer {
-		t.Fatalf("start answers journalVersion %d, want %d (%s)",
-			started.JournalVersion, wantJournalVer, body)
+	if started.JournalVersion == nil {
+		t.Error("start did not return journalVersion")
+	} else if *started.JournalVersion != wantJournalVer {
+		t.Errorf("start answers journalVersion %d, want %d", *started.JournalVersion, wantJournalVer)
 	}
 
 	u, err := f.updates.Get(t.Context(), f.ref, id)

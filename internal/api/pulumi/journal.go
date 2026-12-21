@@ -33,6 +33,9 @@ func newestVerifiedJournalCLI() cliVersion {
 // and patch.
 const cliVersionParts = 3
 
+// maxCLIVersionBytes limits the release without the optional leading v.
+const maxCLIVersionBytes = 32
+
 // journalCLIPrefix starts the User-Agent that the Pulumi CLI sends, for
 // example "pulumi-cli/1 (v3.268.0; linux)".
 const journalCLIPrefix = "pulumi-cli/1 ("
@@ -80,7 +83,13 @@ func (v cliVersion) less(w cliVersion) bool {
 // release version again in StartBy, without relying on this check, so this
 // check stays even when a caller passes a version that another path parsed.
 func parseCLIVersion(s string) (cliVersion, bool) {
-	parts := strings.Split(strings.TrimPrefix(s, "v"), ".")
+	release := strings.TrimPrefix(s, "v")
+	// Count leading zeros before conversion to integers removes them.
+	if len(release) > maxCLIVersionBytes {
+		return cliVersion{}, false
+	}
+
+	parts := strings.Split(release, ".")
 	if len(parts) != cliVersionParts {
 		return cliVersion{}, false
 	}
