@@ -3,6 +3,7 @@ package inventory_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -192,5 +193,72 @@ func TestDeclaredDependentsRefusesUnnamedFollower(t *testing.T) {
 	doc, err := inventory.ProjectDeclarations(&walk, nil)
 	if err == nil {
 		t.Fatalf("projection = %+v, want a refusal", doc)
+	}
+}
+
+var errStoreUnavailable = errors.New("store unavailable")
+
+// failingReader fails each GetUnit with err.
+type failingReader struct {
+	coreinventory.Reader
+
+	err error
+}
+
+func (f failingReader) GetUnit(context.Context, string) (coreinventory.Entry, error) {
+	return coreinventory.Entry{}, f.err
+}
+
+// TestResolveDependentsStoreFailure checks that a store failure stays an
+// error of the server and does not become a missing unit.
+func TestResolveDependentsStoreFailure(t *testing.T) {
+	t.Parallel()
+
+	row := acmeEntry(t)
+	for _, tc := range []struct {
+		name     string
+		err      error
+		notFound bool
+	}{
+		{"store failure", errStoreUnavailable, false},
+		{"missing unit", fmt.Errorf("lookup: %w", coreinventory.ErrUnitNotFound), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			reader := failingReader{Reader: nil, err: tc.err}
+			_, err := inventory.ResolveDependentsForTest(reader, dependentsRequest("acme", row.UnitID))
+			if err == nil || errors.Is(err, coreinventory.ErrUnitNotFound) != tc.notFound {
+				t.Fatalf("resolve = %v, want not found = %t", err, tc.notFound)
+			}
+		})
+	}
+}
+
+type failingGraph struct{}
+
+func (failingGraph) Edges(context.Context, []graph.Unit, graph.Direction, time.Time, int) ([]graph.Edge, error) {
+	return nil, errStoreUnavailable
+}
+
+func (failingGraph) Describe(context.Context, []graph.Unit) (map[graph.Unit]graph.Facts, error) {
+	return nil, errStoreUnavailable
+}
+
+// TestDependentsReadFailure checks that a failed read of edges or facts stops
+// the walk with an error and returns no data.
+func TestDependentsReadFailure(t *testing.T) {
+	t.Parallel()
+
+	start := graph.Unit{Namespace: "acme", Tool: "pulumi", ID: "stk-source"}
+
+	edges, err := inventory.DeclaredEdgesForTest(t.Context(), failingGraph{}, start)
+	if err == nil || edges != nil {
+		t.Fatalf("edges = %v, %v, want no edges and an error", edges, err)
+	}
+
+	facts, err := inventory.AuthorizedFactsForTest(t.Context(), failingGraph{}, start, "web")
+	if err == nil || facts != nil {
+		t.Fatalf("facts = %v, %v, want no facts and an error", facts, err)
 	}
 }

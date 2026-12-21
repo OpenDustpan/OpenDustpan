@@ -38,3 +38,11 @@ func DeclaredEdgesForTest(ctx context.Context, reader graph.EdgeReader, start gr
 		10,
 	)
 }
+
+// AuthorizedFactsForTest reads the facts of start through the check of the
+// current source over reader.
+func AuthorizedFactsForTest(
+	ctx context.Context, reader graph.UnitReader, start graph.Unit, name string,
+) (map[graph.Unit]graph.Facts, error) {
+	return authorizedFacts{reader: reader, start: start, name: name}.Describe(ctx, []graph.Unit{start})
+}
