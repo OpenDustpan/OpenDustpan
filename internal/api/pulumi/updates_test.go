@@ -155,6 +155,8 @@ func (m *memUpdateStore) GetUpdate(_ context.Context, ref stack.Ref, id stack.Up
 		return stack.Update{}, stack.ErrUpdateNotFound
 	}
 
+	u.ReadAt = time.Now()
+
 	return u, nil
 }
 

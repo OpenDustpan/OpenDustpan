@@ -12,8 +12,8 @@
 
 ## 3. The lease of a Pulumi update (#670 item M23)
 
-- [ ] 3.1 Return the time of the database with the update from `GetUpdate`, in the same statement. Check: a conformance case of `pkg/store/storetest/updates.go` compares it with `DatabaseNow` on both stores.
-- [ ] 3.2 Decide, start and renew the lease with that time. Check: a test with a process clock one hour ahead and one hour behind gets the same answers for renew, save and complete. It fails when the service reads its own clock.
+- [x] 3.1 Return the time of the database with the update from `GetUpdate`, in the same statement. Check: a conformance case of `pkg/store/storetest/updates.go` compares it with `DatabaseNow` on both stores.
+- [x] 3.2 Decide, start and renew the lease with that time. Check: a test with a process clock one hour ahead and one hour behind gets the same answers for renew, save and complete. It fails when the service reads its own clock.
 
 ## 4. Stored sessions and sign-in requests (#670 item M23)
 

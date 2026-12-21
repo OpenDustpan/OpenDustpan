@@ -50,6 +50,12 @@ Console sessions live in the database. Each instance accepts a session that anot
 
 Give each instance the same sign-in providers and client secrets. The browser returns from the identity provider to the URL in `--public-url`. The load balancer can send that request to any instance.
 
+## Clocks
+
+Keep the clocks of the instances and of the database in sync, for example with NTP. Keep the clocks of two instances within 5 seconds of each other.
+
+The lease of a Pulumi update uses the clock of the database only. A wrong clock on one instance does not end the lease early and does not keep it.
+
 ## The public URL
 
 Every instance serves the same public URL (`--public-url`).

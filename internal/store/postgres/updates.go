@@ -157,6 +157,7 @@ func (s *Store) GetUpdate(ctx context.Context, ref stack.Ref, id stack.UpdateID)
 		CLIVersion:       row.CliVersion,
 		JournalVersion:   row.JournalVersion,
 		CheckpointBytes:  row.CheckpointBytes,
+		ReadAtMs:         row.ReadAtMs,
 	}, ref)
 }
 
@@ -328,6 +329,7 @@ func (s *Store) ActiveUpdate(ctx context.Context, ref stack.Ref) (stack.Update, 
 		CLIVersion:       row.CliVersion,
 		JournalVersion:   row.JournalVersion,
 		CheckpointBytes:  row.CheckpointBytes,
+		ReadAtMs:         0,
 	}, ref)
 }
 
@@ -370,6 +372,7 @@ func (s *Store) ActiveUpdatesInNamespace(ctx context.Context, ns namespace.Name)
 			CLIVersion:       row.CliVersion,
 			JournalVersion:   row.JournalVersion,
 			CheckpointBytes:  row.CheckpointBytes,
+			ReadAtMs:         0,
 		}, ref)
 		if err != nil {
 			return nil, err
@@ -455,6 +458,7 @@ func listUpdatesWith(ctx context.Context, q *db.Queries, ref stack.Ref, page sta
 			CLIVersion:       rows[i].CliVersion,
 			JournalVersion:   rows[i].JournalVersion,
 			CheckpointBytes:  rows[i].CheckpointBytes,
+			ReadAtMs:         0,
 		})
 	}
 

@@ -658,7 +658,7 @@ func unitStatePulumiStart(
 	}
 
 	u := stack.Update{
-		CreatedAt: now, StartedAt: time.Time{}, EndedAt: time.Time{},
+		CreatedAt: now, StartedAt: time.Time{}, EndedAt: time.Time{}, ReadAt: time.Time{},
 		Lease: stack.Lease{ExpiresAt: time.Time{}, Digest: token.Digest{}},
 		ID:    stack.UpdateID(ident.NewID("upd-")), Kind: stack.KindUpdate, Status: stack.StatusNotStarted,
 		Ref: ref, DryRun: false, Version: 0, Revision: 1, CreatedBy: "", TokenID: "", JobID: "",
