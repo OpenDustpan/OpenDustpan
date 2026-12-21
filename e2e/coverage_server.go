@@ -151,6 +151,11 @@ func consoleAllowEntries() []AllowEntry {
 				"steps read a stack and a workspace by ID.",
 		},
 		{
+			Method: http.MethodGet, Path: "/api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/dependents",
+			CoveringTest: "TestCLIs (checkInventoryDependents)",
+			Reason:       "No CLI lists declared followers. The harness reads the list for a stack and a workspace.",
+		},
+		{
 			Method: http.MethodGet, Path: "/api/v2/workspaces/{id}",
 			CoveringTest: "TestReadWorkspaceByID",
 			Reason:       "Console-only: the CLI reads workspaces by name, never by ID.",
