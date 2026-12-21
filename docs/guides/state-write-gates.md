@@ -108,7 +108,7 @@ These steps use the namespace `dev` of `opendustpan dev` and a Pulumi stack
 ## What the server checks
 
 The server checks a write at the point `state.write`. It runs the check before
-the write, and before the OpenTofu CLI changes any resource.
+the write, and before the OpenTofu CLI or the Pulumi CLI changes any resource.
 
 | Write | Route | Operation kind |
 | --- | --- | --- |
@@ -121,6 +121,9 @@ the write, and before the OpenTofu CLI changes any resource.
 | The lock of the OpenTofu HTTP backend | `LOCK /tofu/state/{namespace}/{workspace}` | `lock` |
 | A force-unlock on the HTTP backend: an `UNLOCK` by a principal that does not hold the lock | `UNLOCK /tofu/state/{namespace}/{workspace}` | `unlock` |
 | A state version with no lock on the HTTP backend (no `?ID=`, through the unlocked override) | `POST /tofu/state/{namespace}/{workspace}` | `unlocked-write` |
+| The create of a Pulumi update: `pulumi up` and `pulumi import` | `POST /api/stacks/{organization}/{project}/{stack}/update` | `apply` |
+| The create of a Pulumi refresh: `pulumi refresh` | `POST /api/stacks/{organization}/{project}/{stack}/refresh` | `refresh` |
+| The create of a Pulumi destroy: `pulumi destroy` | `POST /api/stacks/{organization}/{project}/{stack}/destroy` | `destroy` |
 | A Pulumi stack import: `pulumi stack import`, and `pulumi state delete`, `unprotect`, `move` and `rename` | `POST /api/stacks/{organization}/{project}/{stack}/import` | `state-import` |
 | A restore of the checkpoint of a Pulumi stack version | `POST /api/stacks/{organization}/{project}/{stack}/restore/{version}` | `rollback` |
 | A Pulumi stack rename: `pulumi stack rename` | `POST /api/stacks/{organization}/{project}/{stack}/rename` | `rename` |
@@ -185,11 +188,21 @@ gates of its own before the rename. Each `pulumi cancel` meets the check: the
 CLI sends an access token and no lease, so the server cannot tell the holder of
 the update from another person.
 
-The server does not check these writes yet: a Pulumi update (the create of an
-update, a refresh or a destroy) and a state version with no lock through the
-TFE-compatible API. They keep their earlier behavior. The
-`unchecked` list of the effective value names them (see
-[Check that the gates are on](#check-that-the-gates-are-on)).
+The Pulumi CLI creates an update before it changes a resource, so a refusal at
+the create leaves no change behind. The operation kind is the kind of the
+command, not what the command does: a `pulumi up` that deletes each resource of
+the stack has the kind `apply`. To stop each change of a stack, write a gate
+that does not name one kind.
+
+A `pulumi preview`, and the preview that `pulumi up`, `pulumi refresh` and
+`pulumi destroy` run first, write no state. They meet no gate and write no
+decision record. So `pulumi up` can show its preview and then stop at the gate.
+The Pulumi CLI marks such a preview with the option `dryRun`. The server keeps
+the option with the update and refuses each save of state of that update with
+`409`, so the option does not go around a gate.
+
+A new gate does not stop a Pulumi update that the CLI created before you saved
+the gate.
 
 A write with the token of a job is refused with `403`, unless it is one of two
 writes. The first is the lock or lease of the plan of a phase that did not pass
@@ -197,6 +210,9 @@ the apply decision. The second is a write to a unit of its own job by a phase
 that passed the apply decision. The access limits still hold for a job token.
 Each other write with a job token is denied, also a write to a unit that the
 job does not hold. Such a denial runs no gate and writes no decision record.
+
+This rule also holds for the create of a Pulumi update, refresh or destroy. A
+job in its plan phase can create a preview or a dry run only.
 
 A write with a job token that one of these two rules allows then meets the
 gates of `state.write`, as the write of a person does. The server writes a
@@ -250,6 +266,7 @@ never matches. The condition does not fail and the server does not warn.
 | A state version with no lock on the HTTP backend (`unlocked-write`) | `true` | Filled from the current state and from the state in the body. For the first state of a workspace, the current state is empty, so `state.removed` is empty |
 | A state version with no lock when the client encrypted the current state or the state in the body | `false` | Zero value. The decision record warns: `state.* facts are not available: state is client-encrypted`. The write goes on under the gates that apply |
 | A state version with no lock through the TFE-compatible API (`unlocked-write`) | `false` | Zero value: this version does not read the state of this write for the gates |
+| The create of a Pulumi update (`apply`), refresh (`refresh`) or destroy (`destroy`) | `false` | Zero value: the new state does not exist yet |
 | A Pulumi stack import (`state-import`) or a restore of a Pulumi checkpoint (`rollback`) | `false` | Zero value: the server does not read the resources of a Pulumi state for the gates |
 | A Pulumi stack rename (`rename`), a `pulumi stack rm` (`delete`) or a `pulumi cancel` (`unlock`) | `false` | Zero value: the write holds no new state |
 
@@ -451,6 +468,11 @@ The Pulumi CLI prints the status and the message:
 error: [403] Writes to pulumi are frozen. (error gate.denied, decision record gdr-yzimt6xg4xkiu4ewx7ng)
 ```
 
+`pulumi up`, `pulumi refresh` and `pulumi destroy` show their preview first.
+After the refusal, the server has no update for the command and the stack is not
+locked. To read why the server refused, use the ID of the decision record in the
+message (see [Read a decision record](decision-records.md)).
+
 `pulumi stack import` and the `pulumi state` commands add the prefix
 `could not import deployment:`. A refused `pulumi cancel` leaves the update
 running, so the stack stays locked.
@@ -607,11 +629,10 @@ curl -H "Authorization: Bearer $TOKEN" https://dustpan.example.com/api/dustpan/v
       "pulumi.restore",
       "pulumi.rename",
       "pulumi.delete",
-      "pulumi.cancel"
-    ],
-    "unchecked": [
+      "pulumi.cancel",
       "pulumi.update"
-    ]
+    ],
+    "unchecked": []
   }
 }
 ```
@@ -627,13 +648,13 @@ the tool-neutral inventory API:
 | `opentofu.http.unlocked-write` | A state version with no lock on the HTTP backend |
 | `inventory.restore`, `inventory.purge` | The restore and the final delete of a deleted unit |
 | `opentofu.tfe.state-version-without-lock` | A state version with no lock through the TFE-compatible API |
-| `pulumi.update` | The create of a Pulumi update, preview, refresh or destroy |
+| `pulumi.update` | The create of a Pulumi update, refresh or destroy. A preview meets no gate |
 | `pulumi.import`, `pulumi.restore`, `pulumi.rename`, `pulumi.delete` | A Pulumi stack import, restore, rename or `pulumi stack rm` |
 | `pulumi.cancel` | A Pulumi update cancel |
 
-A change that adds the check of a write path moves it from `unchecked` to
-`checked`. With the gates off, `checked` is empty and `unchecked` holds every
-write path.
+The list `unchecked` holds the write paths that this version does not check. It
+is empty when the gates are on. With the gates off, `checked` is empty and
+`unchecked` holds every write path.
 
 The two SQL stores keep gates, so `opendustpan serve` always runs with the
 gates on. The gates are off only for a program that embeds the server with a

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -43,8 +44,15 @@ func (g *pulumiGateRun) qualified(name string) string {
 }
 
 // put saves a gate of the stack name at state.write for the operation kind
-// op, with the outcome.
+// op, with the outcome, in enforce mode.
 func (g *pulumiGateRun) put(name, op string, outcome gate.Outcome) gate.ID {
+	g.t.Helper()
+
+	return g.putMode(name, op, outcome, gate.ModeEnforce)
+}
+
+// putMode saves the gate of put in the given mode.
+func (g *pulumiGateRun) putMode(name, op string, outcome gate.Outcome, mode gate.Mode) gate.ID {
 	g.t.Helper()
 
 	id := gate.ID("pulumi-" + op + "-" + string(outcome) + "-e2e")
@@ -54,7 +62,7 @@ func (g *pulumiGateRun) put(name, op string, outcome gate.Outcome) gate.ID {
 	must(g.t, g.env.PutGateAcceptingHeldLocks(g.t.Context(), g.t, gate.Gate{
 		Scope: g.scope(name), ID: id, Version: 0, DecisionPoint: gate.PointStateWrite,
 		Condition: `context.operation.kind == "` + op + `"`, Unless: "", Outcome: outcome,
-		Message: freezeMessage, Mode: gate.ModeEnforce, OnError: gate.OnErrorFail, Final: false,
+		Message: freezeMessage, Mode: mode, OnError: gate.OnErrorFail, Final: false,
 		CheckedWith: gate.CheckedWith{Engine: "", Schema: gate.SchemaVersion{Subject: "", Major: 0, Minor: 0}},
 		State:       "", Reads: nil,
 	}))
@@ -93,10 +101,12 @@ func cliRefused() func(e2e.Result) error {
 }
 
 // pulumiStateWriteGateScenario proves, with the real Pulumi CLI, the decision
-// point state.write at a stack import, a restore of a checkpoint, a cancel of
-// an update, a stack rename and a stack rm. For each one, a deny gate for its
-// operation kind refuses it in the Pulumi error shape and changes nothing,
-// and a warn gate for the same operation kind lets it through. The restore has
+// point state.write at the create of an update, a refresh and a destroy, a
+// stack import, a restore of a checkpoint, a cancel of an update, a stack
+// rename and a stack rm. For each one, a deny gate for its operation kind
+// refuses it in the Pulumi error shape and changes nothing. A gate in evaluate
+// mode lets an update through, and a warn gate lets each other write through,
+// but for a refresh and a destroy, which have the refusal only. The restore has
 // no CLI command, so its steps send the restore route.
 func pulumiStateWriteGateScenario(t *testing.T, env *e2e.Env, org string) {
 	t.Helper()
@@ -111,6 +121,9 @@ func pulumiStateWriteGateScenario(t *testing.T, env *e2e.Env, org string) {
 			e2e.Gap{Route: "DELETE " + stack, Status: http.StatusForbidden},
 			e2e.Gap{Route: "POST " + stack + "/import", Status: http.StatusForbidden},
 			e2e.Gap{Route: "POST " + stack + "/rename", Status: http.StatusForbidden},
+			e2e.Gap{Route: "POST " + stack + "/update", Status: http.StatusForbidden},
+			e2e.Gap{Route: "POST " + stack + "/refresh", Status: http.StatusForbidden},
+			e2e.Gap{Route: "POST " + stack + "/destroy", Status: http.StatusForbidden},
 			e2e.Gap{Route: "POST " + stack + "/update/{update}/cancel", Status: http.StatusForbidden})
 
 		return
@@ -118,10 +131,85 @@ func pulumiStateWriteGateScenario(t *testing.T, env *e2e.Env, org string) {
 
 	g := &pulumiGateRun{t: t, env: env, org: org}
 
+	g.updateGate()
 	g.importGate()
 	g.restoreGate()
 	g.cancelGate()
 	g.renameAndRemoveGate()
+}
+
+// updateGate proves the gates at `pulumi up`, `pulumi refresh` and `pulumi
+// destroy`. The commands run their preview first, so each step also proves that
+// a preview meets no gate: its operation has no decision record.
+func (g *pulumiGateRun) updateGate() {
+	g.t.Helper()
+
+	renamed := g.qualified("renamed")
+	latest := latestHistoryVersion(g.t, g.env, g.org)
+
+	for _, c := range []struct {
+		command string
+		kind    gate.OperationKind
+	}{
+		{"up", gate.OperationApply}, {"refresh", gate.OperationRefresh}, {"destroy", gate.OperationDestroy},
+	} {
+		before := len(g.updateRecords(c.kind))
+		id := g.put("renamed", string(c.kind), gate.OutcomeDeny)
+		g.step(failStep("gate: "+c.command+" stops at a deny gate", cliRefused(),
+			c.command, "--yes", "--non-interactive", "--stack", renamed))
+		g.remove("renamed", id)
+		g.checkNewRecord(c.kind, before, gate.ResultDeny)
+	}
+
+	if got := latestHistoryVersion(g.t, g.env, g.org); got != latest {
+		g.t.Fatalf("latest version = %d after the refused commands, want %d", got, latest)
+	}
+
+	before := len(g.updateRecords(gate.OperationApply))
+	id := g.putMode("renamed", string(gate.OperationApply), gate.OutcomeDeny, gate.ModeEvaluate)
+	g.step(step("gate: up goes on under a deny gate in evaluate mode", nil,
+		"up", "--yes", "--non-interactive", "--stack", renamed))
+	g.remove("renamed", id)
+
+	rec := g.checkNewRecord(gate.OperationApply, before, gate.ResultAllow)
+	if gates := rec.Units[0].Gates; !slices.ContainsFunc(gates, func(r gate.PolicyResult) bool {
+		return r.Mode == gate.ModeEvaluate && r.Matched
+	}) {
+		g.t.Fatalf("gates of the decision record = %+v, want the matched gate in evaluate mode", gates)
+	}
+
+	if got := latestHistoryVersion(g.t, g.env, g.org); got != latest+1 {
+		g.t.Fatalf("latest version = %d after the up, want %d", got, latest+1)
+	}
+}
+
+// updateRecords returns the decision records of the renamed stack for the
+// operation kind, newest first.
+func (g *pulumiGateRun) updateRecords(kind gate.OperationKind) []gate.Record {
+	g.t.Helper()
+
+	recs, err := g.env.StateWriteRecords(g.t.Context(), namespace.Name(g.org))
+	if err != nil {
+		g.t.Fatalf("decision records: %v", err)
+	}
+
+	return slices.DeleteFunc(recs, func(r gate.Record) bool {
+		return len(r.Units) != 1 || r.Units[0].Facts.Operation.Kind != kind ||
+			r.Units[0].Unit.String() != "pulumi:"+g.org+"/"+e2e.Project+"/renamed"
+	})
+}
+
+// checkNewRecord checks that one command wrote one decision record for the
+// operation kind, after the count before, with the result, and returns it.
+func (g *pulumiGateRun) checkNewRecord(kind gate.OperationKind, before int, want gate.Result) gate.Record {
+	g.t.Helper()
+
+	recs := g.updateRecords(kind)
+	if len(recs) != before+1 || recs[0].Result != want {
+		g.t.Fatalf("decision records for %s = %+v, want %d with the newest %s", kind, recs, before+1, want)
+	}
+
+	return recs[0]
 }
 
 // importGate proves the gates at `pulumi stack import`.

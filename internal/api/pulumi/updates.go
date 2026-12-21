@@ -403,8 +403,10 @@ func (h *Handler) createUpdateHandler(kind stack.UpdateKind) RouteHandler {
 	}
 }
 
-// createUpdate records a new update without locking the stack. subject is
-// the caller, which the update records as its creator (ADR 28 decision 4).
+// createUpdate records a new update without locking the stack. The update
+// records the subject of the caller as its creator. A create that is not a
+// preview or a dry run meets the gates of state.write with the operation kind
+// apply, refresh or destroy before the update exists.
 func (h *Handler) createUpdate(
 	w http.ResponseWriter, r *http.Request, kind stack.UpdateKind, p identity.Principal, obj identity.Object,
 ) {
@@ -430,13 +432,21 @@ func (h *Handler) createUpdate(
 		}
 	}
 
-	u, err := h.updates.Create(ctx, ref, stack.Plan{
+	// The gates and the store read the same plan, so a create that meets no
+	// gate as a dry run is a dry run in the store too.
+	plan := stack.Plan{
 		Kind: kind, DryRun: req.Options.DryRun, CreatedBy: p.Subject, RestoredFrom: 0,
 		// The commit is what the tool reported. It is never an authenticated
 		// claim, and no decision may trust it. The check at the boundary keeps
 		// a value that is not a commit ID out of the stored state.
 		GitHead: acceptedGitHead(req.Metadata.Environment[gitHeadKey]),
-	})
+	}
+
+	if !h.guardUpdateCreate(w, r, p, obj, plan) {
+		return
+	}
+
+	u, err := h.updates.Create(ctx, ref, plan)
 	if err != nil {
 		h.writeStateError(w, r, p, obj, err)
 

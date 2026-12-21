@@ -1262,7 +1262,10 @@ func requestFlows() []requestFlow {
 				h.complete(run)
 			},
 		},
-		// The budget is 68. The second save replaces the previous checkpoint
+		// The base of the budget is 90. The create meets the gates of
+		// state.write, which holds 20 round trips: the principal record, the
+		// unit facts, the gate configuration, the installation kind and the
+		// decision record. The second save replaces the previous checkpoint
 		// blob without a delete: the save holds no delete lease, which held 9
 		// round trips, and the mark of the replaced blob holds 1.
 		// The transaction of the create writes
@@ -1274,7 +1277,7 @@ func requestFlows() []requestFlow {
 		// lock by the stable ID of the stack, not by its name.
 		{
 			"pulumi update cycle",
-			70 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
+			90 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				h.measure(func() {
