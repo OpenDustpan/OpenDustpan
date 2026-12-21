@@ -194,9 +194,11 @@ func deferredReadsData(value any) (bool, error) {
 	changes := make([]any, 0, len(deferred))
 
 	for _, entry := range deferred {
-		// An entry of another form has no resource_change, and the check of the
-		// list refuses the nil value.
-		object, _ := entry.(map[string]any)
+		object, isObject := entry.(map[string]any)
+		if !isObject {
+			return false, fmt.Errorf("%w: an entry of deferred_changes is not an object", ErrPlanFormat)
+		}
+
 		changes = append(changes, object["resource_change"])
 	}
 
