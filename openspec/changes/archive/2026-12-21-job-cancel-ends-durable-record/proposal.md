@@ -26,7 +26,7 @@ Evidence for the claims above:
 
 ## What Changes
 
-- The cancel path of a job with no executor (queued, dispatched, awaiting state) ends the job as canceled and ends its durable operation record as canceled in one transaction.
+- The cancel path of a dispatched job with no live claim ends the job and its durable operation record as canceled in one transaction. A queued job has no record before dispatch, so its cancel ends the job only. A cancel in awaiting-state ends the job and starts the operation that abandons the delivery.
 - The cancel path of a running job moves the job to canceling (state machine of pkg/job/state.go: Running with EventCancel gives Canceling) and records the request on the durable record. The executor then ends both as canceled in one transaction.
 - No new route is added. The existing job cancel route keeps its path.
 
@@ -47,6 +47,8 @@ Where the path still costs the person time or surprises them:
 - The cancel error names the job read call that shows the end state.
 
 ## What main already does
+
+Main does all of this change. `Jobs.Apply` and `Claimer.Release` write the job and its durable operation in one transaction on both stores. The change adds the tests, the e2e step and the guide page.
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 

@@ -142,3 +142,4 @@ The staging directory `.github-workflows-staging/` is removed. Only a Claude clo
 - [ ] one-membership-function-identity-provider 4.3 (#4988). Follow only docs/guides/principals-and-groups.md. Check that sign-in continues without membership when the identity provider tries to add a person to a closed or protected group. Find the group and the rule in the audit entry.
 - [ ] break-glass-floor-other-writes 4.1 (#4875). Follow docs/guides/break-glass-accounts.md. Check the refusal and the audit entry when a grant revoke would leave one working account. Check how to replace the last passkey.
 - [ ] 130-138-source-filter-sweeps 4.3 (#4966). Follow only docs/guides/runners.md. Pick a sweep pool, find the report bounds and check that each refusal names the command that helps.
+- [ ] job-cancel-ends-durable-record 3.2. Follow only docs/guides/job-cancel.md. Cancel a job, read its end state, and check that each refusal names what to do next.

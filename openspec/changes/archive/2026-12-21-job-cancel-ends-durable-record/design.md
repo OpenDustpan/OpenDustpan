@@ -1,6 +1,6 @@
 ## Context
 
-The pack shows DurableRecorder (pkg/job/recorder.go:73) and newDurableRecorder (pkg/dustpan/runners.go:226). The job and its durable record can end in two separate writes. A failure between them leaves one open.
+The pack shows DurableRecorder (pkg/job/recorder.go:73) and newDurableRecorder (pkg/dustpan/runners.go:226). This change checks that no path of a cancel ends the job and its durable record in two separate writes. A failure between two writes would leave one open.
 
 ## Decisions
 
@@ -10,7 +10,7 @@ The pack shows DurableRecorder (pkg/job/recorder.go:73) and newDurableRecorder (
 
 ## Structure
 
-NEW: one store method on the job port that ends a job as canceled and ends its durable record together. The cancel of a job with no executor and the end by the executor of a canceling job both call it. Callers have no separate way to end the record of a job on the cancel path.
+No new store method. `Jobs.Apply` writes the cancel of a job, and `Claimer.Release` writes the end by the executor. Each writes the job and its durable operation in one transaction.
 
 ## Risks
 
