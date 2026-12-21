@@ -12,7 +12,7 @@ The user path this change must make work:
 
 1. **API.** Developer requests unit outputs through the tool-neutral API or the tool CLI.
 2. **API.** Server refuses the read without a sharing rule or for client-encrypted state.
-3. **Console.** Namespace administrator reads the audit log and sees the client address, user agent and request ID of each denial.
+3. **API.** Namespace administrator reads the audit log with `GET /api/audit/entries` and sees the client address, user agent and request ID of each denial.
 4. **Docs page.** Operator reads the output-sharing docs page for the denial fields and the limit.
 
 Errors the person may hit, and the one command that helps:
@@ -40,6 +40,7 @@ Out of scope:
 - A new limiter implementation outside refusal.Recorder
 - Authorization refusals for a missing unit:read-outputs grant before the sharing check
 - Summary or count entries for dropped denials
+- A console view of the denial fields. The console has no audit log page: `rg -n "api/audit|audit/entries" src e2e` in `OpenDustpan/console` at 2d571c9 prints nothing
 
 Depends on:
 
