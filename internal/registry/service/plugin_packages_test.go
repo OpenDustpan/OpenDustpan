@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/registry/pluginurl"
 	"opendustpan.org/opendustpan/internal/registry/service"
@@ -34,7 +36,11 @@ func (a namespaceAuthz) Authorize(
 
 // newListEnv returns a service whose namespaces each hold the plugin payments
 // with the versions of states.
-func newListEnv(t *testing.T, authz service.Authorizer, states map[namespace.Name]map[string]registry.State) packageEnv {
+func newListEnv(
+	t *testing.T,
+	authz service.Authorizer,
+	states map[namespace.Name]map[string]registry.State,
+) packageEnv {
 	t.Helper()
 
 	signer, err := pluginurl.NewSigner(sessionkeytest.NewRingHarness(t).Ring.PurposeKeys(), fixtureNow)
@@ -76,12 +82,37 @@ func (e packageEnv) list(t *testing.T, after namespace.Name, limit int) (service
 }
 
 func namespacesOf(page service.PluginPackagePage) string {
-	out := ""
-	for _, p := range page.Packages {
-		out += p.Namespace.String() + "@" + p.Version + " "
+	var out strings.Builder
+	for i := range page.Packages {
+		out.WriteString(page.Packages[i].Namespace.String() + "@" + page.Packages[i].Version + " ")
 	}
 
-	return out
+	return out.String()
+}
+
+// wantListEntries fails t unless one entry names each URL of page, and one
+// denied entry tells that a namespace was left out.
+func (e packageEnv) wantListEntries(t *testing.T, page service.PluginPackagePage) {
+	t.Helper()
+
+	issued := map[string]bool{}
+
+	for i := range e.aud.entries {
+		if id := changeOf(&e.aud.entries[i], "registry.urlIssuance"); id != "" {
+			issued[id] = true
+		}
+	}
+
+	for i := range page.Packages {
+		if p := &page.Packages[i]; !issued[p.URL.IssuanceID] {
+			t.Errorf("no entry names the URL of %s", p.Namespace)
+		}
+	}
+
+	denied := e.aud.serverEntries()
+	if len(issued) != 2 || len(denied) != 1 || denied[0].Outcome != audit.OutcomeDenied {
+		t.Fatalf("issued = %d, denied = %+v; want 2 issues and one denial", len(issued), denied)
+	}
 }
 
 // TestListPluginPackages_ReadableOnly proves that a list holds the readable
@@ -103,24 +134,13 @@ func TestListPluginPackages_ReadableOnly(t *testing.T) {
 		t.Fatalf("list = %s next %q, %v", namespacesOf(page), page.Next, err)
 	}
 
-	issued := map[string]bool{}
+	e.wantListEntries(t, page)
+	e.wantPages(t)
+}
 
-	for i := range e.aud.entries {
-		if id := changeOf(&e.aud.entries[i], "registry.urlIssuance"); id != "" {
-			issued[id] = true
-		}
-	}
-
-	for _, p := range page.Packages {
-		if !issued[p.URL.IssuanceID] {
-			t.Errorf("no entry names the URL of %s", p.Namespace)
-		}
-	}
-
-	denied := e.aud.serverEntries()
-	if len(issued) != 2 || len(denied) != 1 || denied[0].Outcome != audit.OutcomeDenied {
-		t.Fatalf("issued = %d, denied = %+v; want 2 issues and one denial", len(issued), denied)
-	}
+// wantPages reads the list with one package a page.
+func (e packageEnv) wantPages(t *testing.T) {
+	t.Helper()
 
 	first, err := e.list(t, "", 1)
 	if err != nil || namespacesOf(first) != "acme@1.0.0 " || first.Next != "acme" {
@@ -173,6 +193,14 @@ func TestListPluginPackages_Refusals(t *testing.T) {
 				len(e.aud.serverEntries()))
 		}
 	}
+}
+
+// TestListPluginPackages_FailClosed proves that a list with a port that fails,
+// or with no caller, gives out no URL.
+func TestListPluginPackages_FailClosed(t *testing.T) {
+	t.Parallel()
+
+	states := map[namespace.Name]map[string]registry.State{"acme": published()}
 
 	e := newListEnv(t, namespaceAuthz{deny: nil, err: errGrantsDown}, states)
 	if page, err := e.list(t, "", 1); !errors.Is(err, registry.ErrAuthorizeFailed) || errors.Is(err, errGrantsDown) ||
@@ -186,9 +214,9 @@ func TestListPluginPackages_Refusals(t *testing.T) {
 	}
 
 	var nobody *service.Caller
-	if _, err := e.svc.ListPluginPackages(t.Context(), nobody, service.PluginPackageList{
-		Name: "payments", After: "", Limit: 1,
-	}); !errors.Is(err, identity.ErrUnauthenticated) {
+
+	req := service.PluginPackageList{Name: "payments", After: "", Limit: 1}
+	if _, err := e.svc.ListPluginPackages(t.Context(), nobody, req); !errors.Is(err, identity.ErrUnauthenticated) {
 		t.Errorf("list with no caller = %v, want ErrUnauthenticated", err)
 	}
 
@@ -198,6 +226,39 @@ func TestListPluginPackages_Refusals(t *testing.T) {
 
 	if page, err := e.list(t, "", 1); err == nil || len(page.Packages) != 0 {
 		t.Errorf("list with no audit store = %+v, %v; want an error", page, err)
+	}
+}
+
+// TestListPluginPackages_NoRecord proves that a caller that a URL cannot be
+// bound to gets an empty page and one denied entry, and that a record that
+// cannot be read is an error.
+func TestListPluginPackages_NoRecord(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		prepare func(principalStub)
+		want    error
+		outcome audit.Outcome
+	}{
+		"no record": {func(s principalStub) { clear(s) }, nil, audit.OutcomeDenied},
+		"disabled":  {func(s principalStub) { s.put("prn-alice", fixtureNow()) }, nil, audit.OutcomeDenied},
+		"unreadable": {
+			func(s principalStub) { s.put(errPrincipalID, time.Time{}) },
+			registry.ErrAuthorizeFailed, audit.OutcomeFailure,
+		},
+	} {
+		e := newListEnv(t, testAuthz{deny: nil}, map[namespace.Name]map[string]registry.State{"acme": published()})
+		tc.prepare(e.people)
+
+		page, err := e.list(t, "", 1)
+		if !errors.Is(err, tc.want) || len(page.Packages) != 0 || page.Next != "" {
+			t.Errorf("%s: list = %+v, %v; want no package and %v", name, page, err, tc.want)
+		}
+
+		entries := e.aud.serverEntries()
+		if len(e.aud.entries) != 0 || len(entries) != 1 || entries[0].Outcome != tc.outcome {
+			t.Errorf("%s: entries = %+v, want one with the outcome %s", name, entries, tc.outcome)
+		}
 	}
 }
 

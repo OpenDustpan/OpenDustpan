@@ -266,17 +266,23 @@ func TestRegistryPackages_Answer(t *testing.T) {
 	if want := (service.PluginPackageList{Name: "payments", After: "aaa", Limit: 2}); l.lists[0] != want {
 		t.Fatalf("request = %+v, want %+v", l.lists[0], want)
 	}
+}
 
-	// The last page has no token, and an empty list is an empty array.
+// TestRegistryPackages_Empty proves that the last page has no token, and that
+// an empty list is an empty array.
+func TestRegistryPackages_Empty(t *testing.T) {
+	t.Parallel()
+
+	l := newRecordingLookup(nil)
 	l.page = service.PluginPackagePage{Packages: nil, Next: ""}
 
-	rec = registryGet(t, l, listPath+"?name=payments", "test-token")
+	rec := registryGet(t, l, listPath+"?name=payments", "test-token")
 	if body := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || body != `{"packages":[]}` {
 		t.Fatalf("empty list = %d %s", rec.Code, body)
 	}
 
-	if l.lists[1].Limit != service.MaxPluginPackages {
-		t.Fatalf("default limit = %d, want %d", l.lists[1].Limit, service.MaxPluginPackages)
+	if l.lists[0].Limit != service.MaxPluginPackages {
+		t.Fatalf("default limit = %d, want %d", l.lists[0].Limit, service.MaxPluginPackages)
 	}
 }
 
@@ -311,7 +317,8 @@ func TestRegistryPackages_HostileInput(t *testing.T) {
 func TestRegistryPackages_Refusals(t *testing.T) {
 	t.Parallel()
 
-	if rec := registryGet(t, newRecordingLookup(nil), listPath+"?name=payments", ""); rec.Code != http.StatusUnauthorized {
+	rec := registryGet(t, newRecordingLookup(nil), listPath+"?name=payments", "")
+	if rec.Code != http.StatusUnauthorized {
 		t.Errorf("list with no token = %d, want 401", rec.Code)
 	}
 

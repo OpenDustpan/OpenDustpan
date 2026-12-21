@@ -816,14 +816,6 @@ func (m *memStore) ListUnflagged(ctx context.Context, addr registry.Address) ([]
 	}), nil
 }
 
-// clearFlags removes every file flag, so that a test can run the integrity
-// check of a damaged file again.
-func (m *memStore) clearFlags() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.flagged = map[string][]string{}
-}
-
 func (m *memStore) PluginNamespaces(
 	_ context.Context, name string, after namespace.Name, limit int,
 ) ([]namespace.Name, error) {
@@ -838,7 +830,8 @@ func (m *memStore) PluginNamespaces(
 
 	for k := range m.releases {
 		a := m.releases[k].Address
-		if a.Kind == registry.KindPlugin && a.Name == name && a.Namespace > after && !slices.Contains(out, a.Namespace) {
+		if a.Kind == registry.KindPlugin && a.Name == name && a.Namespace > after &&
+			!slices.Contains(out, a.Namespace) {
 			out = append(out, a.Namespace)
 		}
 	}
@@ -846,4 +839,12 @@ func (m *memStore) PluginNamespaces(
 	slices.Sort(out)
 
 	return out[:min(limit, len(out))], nil
+}
+
+// clearFlags removes every file flag, so that a test can run the integrity
+// check of a damaged file again.
+func (m *memStore) clearFlags() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.flagged = map[string][]string{}
 }
