@@ -109,7 +109,7 @@ Questions considered and answered:
 
 - Does an approval default apply at state.write? No (decision of the project lead, 2026-12-21). ADR 225 decision 4 defines a default over the facts of `change.planned`, and a CLI cannot wait. A gate at state.write covers a direct write.
 - What is the resource limit? 100000 instances, as main has it. Above it the comparison fails with `gate.limit`.
-- Which status does a refusal have? The tool-compatible routes keep the error shape and the status of their own API. They answer 403 for each refusal of a gate, `gate.unavailable` included.
+- Which status does a refusal have? The tool-compatible routes keep the error shape and the status of their own API. They answer 403 for each refusal of a gate, `gate.unavailable` included. A namespace store that is not available is not a refusal of a gate: these routes answer 503 with a retry time.
 - Must an encrypted body block the write? No. ADR 365 decision 4: "`state.available` is `false`, the decision record says why, and the write goes on under the gates that apply."
 - Is the record in the step transaction? Yes. ADR 229 decision 5: "The store checks the fence and writes it in the same transaction as the step that it explains."
 

@@ -38,4 +38,4 @@
 - [x] Record the list as an API route that neither CLI calls in `e2e/coverage_gate.go`. Check: `TestGatePackCoverage` fails if the route has no entry for `TestGatePackCatalog`. The real server test still runs on both stores.
 - [x] Check `internal/api/server/gate_packs.go`, `gate_config.go` and `operations.go`. Check: remove the read action and run `TestListGatePacks` in `internal/api/server/gate_packs_test.go`. It must fail. That test and `TestGatePackFailedAuthorization` check the denial entries.
 - [x] Check the list example in `docs/reference/gate-config-api.md` with `make docs-lint`.
-- [ ] The full change still needs the install transaction, version history and replay. The simulate action is namespace:simulate-gates (ADR 230). The gate configuration and decision record read changes are archived.
+- [ ] The full change still needs the simulate action, the stable IDs in the record and the replay. The simulate action is namespace:simulate-gates (ADR 230). The gate configuration and decision record read changes are archived.

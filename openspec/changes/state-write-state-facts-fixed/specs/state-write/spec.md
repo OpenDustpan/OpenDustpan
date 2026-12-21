@@ -46,7 +46,8 @@ When a state.write evaluation refuses the operation, the server SHALL write the 
 
 #### Scenario: Store down
 - **WHEN** the refusal record cannot commit
-- **THEN** the server refuses the write in the error shape of the called API, with the code gate.unavailable where that shape has a code, and no state changes
+- **THEN** the server refuses the write in the error shape of the called API, and no state changes
+- **AND** the answer is 503 with a retry time when the namespace store is not available, and has the code gate.unavailable for any other cause, where that shape has a code
 
 ### Requirement: Fixed controls
 

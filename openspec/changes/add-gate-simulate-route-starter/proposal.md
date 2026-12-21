@@ -78,9 +78,12 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: The change follows decisions 6 and 7. ADR 286 carries no numbered decisions and only renames catalog and promotion, so it does not alter decisions 6 and 7.
 - Conflict: none.
 
-**ADR 230: Actions and roles for gates and approvals** (decision 2).
+**ADR 230: Gate configuration: actions, routes, errors and audit entries** (not owner-tagged).
 
-- Decisions that apply: 2.
+- Decisions that apply: 2 (current).
+- Changed by: ADR 299 changes decision 2, and ADR 410 extends it. Chain to the end: ADR 299, ADR 410.
+- Current rule: this ADR, with ADR 299 and ADR 410.
+- Quote: "| `namespace:simulate-gates` | namespace | the simulate route |"
 - Effect: The simulate route needs `namespace:simulate-gates`, and the install needs `namespace:manage-gates`.
 - Conflict: none.
 

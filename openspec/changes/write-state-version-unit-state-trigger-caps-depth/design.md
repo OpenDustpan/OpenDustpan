@@ -5,7 +5,7 @@ Follows triggers fan out from one source and chain from unit to unit. The store 
 ## Decisions
 
 1. **Caps and cycle check at save.** Inside trigger.Store.Put, in one serialized namespace transaction: read both caps from settings, count triggers of the unit and followers of the source, check the cycle, then write. Rows above a lowered cap stay. References use the stable unit ID.
-2. **Depth guard over the stored rows.** Before an automatic start, the dispatcher walks the enabled follows triggers above the source. It refuses a cycle and a chain deeper than 10, writes one audit entry and one log line, and keeps the refusal if the audit write or the read fails. A job carries no depth: a trigger starts plans only, so a count in the job never goes above 1. A manual fire does not walk the chain.
+2. **Depth guard over the stored rows.** Before an automatic start, the dispatcher walks the enabled follows triggers above the source, level by level, with each unit at most once in a level. It refuses a cycle and a chain deeper than 10, writes one audit entry and one log line, and keeps the refusal if the audit write or the read fails. A job carries no depth: a trigger starts plans only, so a count in the job never goes above 1. A manual fire does not walk the chain.
 3. **Serialization on each adapter.** Each adapter serializes trigger writes of one namespace in a write transaction. The conformance suite runs the concurrent closing-save case on each adapter.
 
 ## Structure

@@ -6,7 +6,7 @@ state.write gates evaluate context.principal.kind from the subject that principa
 
 1. **No agent fact without proof.** principalSubjects.Subject keeps the refusal of the kind agent and of each unknown kind. It gives gate.PrincipalAgent only for a credential that proves the agent and the person of the Dusty session or of the approval (ADR 402). No such credential exists today.
    The refusal writes one audit entry already. This change gives that entry a fixed reason for a refused subject.
-2. **Schema baseline allows the agent value.** Main has it. A stored gate that tests context.principal.kind == agent starts to match when the first credential for an agent exists. The guide says so.
+2. **Schema baseline allows the agent value.** The column `principals.kind` has no check of its values, so the schema needs no change. A stored gate that tests context.principal.kind == agent starts to match when the first credential for an agent exists. The guide must say so (task 2.3).
 
 ## Structure
 

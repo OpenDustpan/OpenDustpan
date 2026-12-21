@@ -48,7 +48,7 @@ Depends on:
 Where the path still costs the person time or surprises them:
 
 - The path still costs time because the administrator must learn that person and service share one gate value while agent has its own value.
-- The guide surprises when an old gate that tested agent suddenly starts to match after the upgrade; the docs call this out.
+- The guide surprises when an old gate that tested agent suddenly starts to match after the upgrade. Task 2.3 puts this in the guide.
 
 ## What main already does
 

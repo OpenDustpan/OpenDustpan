@@ -113,7 +113,7 @@ When a caller with action namespace:manage-gates on the namespace installs a sta
 - **THEN** the answer lists each shipped pack with its ID, version, and designed-against framework.
 
 #### Scenario: Install starter pack
-- **WHEN** a caller with action namespace:manage-gates on the namespace installs a starter pack version not yet installed
+- **WHEN** a caller with action namespace:manage-gates on the namespace installs a starter pack and the namespace has no gate with the ID of its gate
 - **THEN** the made gate has mode evaluate, and one audit entry names the caller, the gate, the pack ID and the pack version.
 
 #### Scenario: Pack asks for enforce
@@ -127,6 +127,10 @@ When a caller with action namespace:manage-gates on the namespace installs a sta
 #### Scenario: Same pack version installed again
 - **WHEN** the caller installs a pack whose gate the namespace still holds
 - **THEN** the server refuses with 409 and makes no change.
+
+#### Scenario: Later version of a pack
+- **WHEN** the namespace holds the gate of version 1 of a pack, and the caller installs version 2
+- **THEN** the server refuses with 409 and keeps the gate with its edits and its mode.
 
 #### Scenario: Install after a delete
 - **WHEN** a person deleted the gate of the pack and installs the pack again
