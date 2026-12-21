@@ -1,6 +1,6 @@
 # Run the operation in a disposable Job
 
-Related to #4843 and [RFC 145](../../../docs/rfc/0145-one-environment-per-operation.md).
+Related to #4843 and [RFC 145](../../../../docs/rfc/0145-one-environment-per-operation.md).
 
 ## Why
 

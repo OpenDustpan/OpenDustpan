@@ -46,5 +46,6 @@
 ## 2. Integration
 
 - [ ] 2.1 Test operation-job and both adapters together with real cancellation and coordinator restart. Check: the e2e step `TestE2EOperationLifecycle` in `e2e/` passes with a cancel and a coordinator restart.
+- [ ] 2.1a From `operation-job` task 2.1. Use operation-settings and the separate dustpan-runner adapter to create the pod of an operation. Keep dispatch off until operation-preview and operation-lifecycle pass. When dispatch is on, remove the statements that no user can start a job in this pod yet from `docs/guides/runners.md`, `docs/guides/runner-pools.md`, `docs/reference/runner-api.md` and the Purpose of `openspec/specs/operation-job/spec.md`. Check: the e2e step `TestE2EOperationPod` in `e2e/` passes on a cluster with Restricted admission.
 - [ ] 2.2 Add the section "The end of an operation" to `docs/guides/runners.md` with each outcome, each refusal and the one command that helps. Have an operator follow it and record the feedback in the pull request. Check: `make docs-lint` and `make docs-commands-check` pass.
 - [ ] 2.3 Check: `make check` passes with zero findings.
