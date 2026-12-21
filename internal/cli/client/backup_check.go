@@ -62,7 +62,7 @@ const brokenBackupHelp = "run opendustpan backup to make a new backup"
 
 // unknownBackupHelp is the help of an ID that the installation has no record
 // of.
-const unknownBackupHelp = "run opendustpan backup check again with an ID that opendustpan backup printed"
+const unknownBackupHelp = "set --backup to an ID that opendustpan backup printed"
 
 // CheckBackupAnswer is the server answer the backup check reads: whether the
 // configured target holds every object the manifest names with the recorded

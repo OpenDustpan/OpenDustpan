@@ -335,18 +335,18 @@ func TestBackupCheckErrorNamesOneCommand(t *testing.T) {
 	}{
 		{
 			name: "broken", status: http.StatusOK,
-			body: `{"complete":false,"error":"backup is incomplete: object \"blobs/a\" is missing: backup data is corrupt"}`,
+			body: `{"complete":false,"error":"backup is incomplete: backup data is corrupt"}`,
 			want: newBackup, not: "backup check again",
 		},
 		{
 			name: "still running", status: http.StatusOK,
-			body: `{"complete":false,"error":"backup is still running: wait until it ends, then run the command again"}`,
+			body: `{"complete":false,"error":"backup is still running: then run the command again"}`,
 			want: "run the command again", not: newBackup,
 		},
 		{
 			name: "unknown", status: http.StatusNotFound,
 			body: `{"message":"backup not found","code":404}`,
-			want: "run opendustpan backup check again with an ID that opendustpan backup printed", not: newBackup,
+			want: "set --backup to an ID that opendustpan backup printed", not: newBackup,
 		},
 	}
 
