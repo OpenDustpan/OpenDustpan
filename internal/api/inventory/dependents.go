@@ -193,15 +193,25 @@ func (d declaredEdges) Edges(
 	// Defense in depth: check stored declarations before the graph looks
 	// up followers. The trigger checks these constraints on write too.
 	for i := range edges {
-		edge := &edges[i]
-		if edge.Source != d.start || edge.Dependent.Namespace != d.start.Namespace || edge.Dependent == d.start ||
-			edge.Dependent.Validate() != nil ||
-			edge.Kind != string(trigger.KindFollows) ||
-			edge.Evidence != "declared" ||
-			edge.Ambiguous ||
-			edge.LastSeen.IsZero() {
+		if !validDeclaration(&edges[i], d.start) {
 			return nil, errDependents
 		}
 	}
 	return edges, nil
+}
+
+// validDeclaration reports whether edge is a declared follow of start by a
+// unit of the same namespace.
+func validDeclaration(edge *graph.Edge, start graph.Unit) bool {
+	dep := edge.Dependent
+
+	return edge.Source == start && dep.Namespace == start.Namespace && dep != start &&
+		dep.Validate() == nil &&
+		// The unit check accepts each tool name. Only the tools of the
+		// inventory can follow a source.
+		(dep.Tool == toolCodePulumi || dep.Tool == toolCodeOpenTofu) &&
+		edge.Kind == string(trigger.KindFollows) &&
+		edge.Evidence == "declared" &&
+		!edge.Ambiguous &&
+		!edge.LastSeen.IsZero()
 }

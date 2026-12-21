@@ -1,0 +1,180 @@
+package inventory_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/api/inventory"
+	"opendustpan.org/opendustpan/pkg/graph"
+	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/namespace"
+)
+
+// anyIDReader answers each GetUnit with row, whatever the ID, so that only
+// the guard under test can refuse the request.
+type anyIDReader struct {
+	coreinventory.Reader
+
+	row   coreinventory.Entry
+	gets  *atomic.Int64
+	reuse bool
+}
+
+func (a anyIDReader) GetUnit(_ context.Context, id string) (coreinventory.Entry, error) {
+	a.gets.Add(1)
+	row := a.row
+	if a.reuse {
+		row.UnitID = id
+	}
+
+	return row, nil
+}
+
+func dependentsRequest(ns, id string) *http.Request {
+	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
+	r.SetPathValue("namespace", ns)
+	r.SetPathValue("unit_id", id)
+
+	return r
+}
+
+// TestResolveDependentsRefusesHostilePath sends each hostile path value to
+// the resolver alone. The resolver must refuse it before it reads the store.
+func TestResolveDependentsRefusesHostilePath(t *testing.T) {
+	t.Parallel()
+
+	row := unitEntries()["acme"][0]
+	for _, tc := range []struct{ name, ns, id string }{
+		{"unit ID with a space", "acme", "stk acme"},
+		{"unit ID too long", "acme", strings.Repeat("a", 101)},
+		{"namespace not valid", "Not A Namespace", acmeUnitID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var gets atomic.Int64
+			reader := anyIDReader{Reader: nil, row: row, gets: &gets, reuse: true}
+			_, err := inventory.ResolveDependentsForTest(reader, dependentsRequest(tc.ns, tc.id))
+			if !errors.Is(err, coreinventory.ErrUnitNotFound) {
+				t.Fatalf("resolve = %v, want ErrUnitNotFound", err)
+			}
+
+			if n := gets.Load(); n != 0 {
+				t.Fatalf("GetUnit calls = %d, want none for a hostile path", n)
+			}
+		})
+	}
+}
+
+// TestResolveDependentsRefusesHostileRow sends each hostile stored row to the
+// resolver alone.
+func TestResolveDependentsRefusesHostileRow(t *testing.T) {
+	t.Parallel()
+
+	row := unitEntries()["acme"][0]
+	otherID, damagedNamespace := row, row
+	otherID.UnitID = "stk-other"
+	damagedNamespace.Namespace = namespace.Name("Not A Namespace")
+
+	for _, tc := range []struct {
+		name string
+		ns   string
+		row  coreinventory.Entry
+	}{
+		{"row in another real namespace", "globex", row},
+		{"row with another unit ID", "acme", otherID},
+		{"row with a namespace that is not valid", "-", damagedNamespace},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var gets atomic.Int64
+			reader := anyIDReader{Reader: nil, row: tc.row, gets: &gets, reuse: false}
+			_, err := inventory.ResolveDependentsForTest(reader, dependentsRequest(tc.ns, row.UnitID))
+			if !errors.Is(err, coreinventory.ErrUnitNotFound) {
+				t.Fatalf("resolve = %v, want ErrUnitNotFound", err)
+			}
+		})
+	}
+
+	var gets atomic.Int64
+	reader := anyIDReader{Reader: nil, row: row, gets: &gets, reuse: false}
+	for _, ns := range []string{"acme", "-"} {
+		obj, err := inventory.ResolveDependentsForTest(reader, dependentsRequest(ns, row.UnitID))
+		if err != nil || obj.UnitID() != row.UnitID || obj.Namespace() != row.Namespace {
+			t.Fatalf("resolve %s = %v, %v, want the stored unit", ns, obj, err)
+		}
+	}
+}
+
+type fixedEdges []graph.Edge
+
+func (f fixedEdges) Edges(context.Context, []graph.Unit, graph.Direction, time.Time, int) ([]graph.Edge, error) {
+	return f, nil
+}
+
+// TestDeclaredEdgesRefusesHostileDependent sends each hostile stored
+// declaration to the declaration check alone.
+func TestDeclaredEdgesRefusesHostileDependent(t *testing.T) {
+	t.Parallel()
+
+	start := graph.Unit{Namespace: "acme", Tool: "pulumi", ID: "stk-source"}
+	valid := graph.Edge{
+		Source: start, Dependent: graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "ws-follower"},
+		Kind: "follows", Evidence: "declared", LastSeen: time.Date(2026, time.August, 3, 12, 0, 0, 0, time.UTC),
+		Ambiguous: false,
+	}
+	self, badTool, badID := valid, valid, valid
+	self.Dependent = start
+	badTool.Dependent.Tool = "unknown-tool"
+	badID.Dependent.ID = "ws follower"
+
+	for _, tc := range []struct {
+		name string
+		edge graph.Edge
+	}{
+		{"the source follows itself", self},
+		{"dependent with an unknown tool", badTool},
+		{"dependent with an ID that is not valid", badID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			edges, err := inventory.DeclaredEdgesForTest(t.Context(), fixedEdges{tc.edge}, start)
+			if err == nil || edges != nil {
+				t.Fatalf("edges = %v, %v, want a refusal", edges, err)
+			}
+		})
+	}
+
+	if edges, err := inventory.DeclaredEdgesForTest(t.Context(), fixedEdges{valid}, start); err != nil ||
+		len(edges) != 1 {
+		t.Fatalf("valid edge = %v, %v", edges, err)
+	}
+}
+
+// TestDeclaredDependentsRefusesUnnamedFollower checks that the projection
+// refuses an edge to a follower that the walk did not describe.
+func TestDeclaredDependentsRefusesUnnamedFollower(t *testing.T) {
+	t.Parallel()
+
+	source := graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "ws-source"}
+	var walk graph.WalkResult
+	walk.Start.Unit = source
+	walk.Edges = []graph.Edge{{
+		Source: source, Dependent: graph.Unit{Namespace: "acme", Tool: "pulumi", ID: "stk-hidden"},
+		Kind: "follows", Evidence: "declared", LastSeen: time.Date(2026, time.August, 3, 12, 0, 0, 0, time.UTC),
+		Ambiguous: false,
+	}}
+
+	doc, err := inventory.ProjectDeclarations(&walk, nil)
+	if err == nil {
+		t.Fatalf("projection = %+v, want a refusal", doc)
+	}
+}
