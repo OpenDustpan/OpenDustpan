@@ -1,0 +1,97 @@
+package tfe_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/workspace"
+)
+
+// refusingDeclare is a workspace port that refuses each declare because the
+// job may not write state.
+type refusingDeclare struct {
+	lockedByWorkspaces
+}
+
+func (refusingDeclare) BeginStateInCollection(
+	context.Context, workspace.ID, string, workspace.NewState, workspace.Authority,
+) (workspace.PendingState, error) {
+	var none workspace.PendingState
+
+	return none, fmt.Errorf("new state: %w", workspace.ErrJobWrite)
+}
+
+// declareAsJob declares a state version with the job token of job-a.
+func declareAsJob(t *testing.T, h http.Handler) *httptest.ResponseRecorder {
+	t.Helper()
+
+	req := createStateRequest(t, "/api/v2/workspaces/ws-test123/state-versions", stateCreateBody(1, "{}"))
+	req.Header.Set("Authorization", "Bearer token-job-a")
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	return rec
+}
+
+// TestJobDeclareUnderItsLockMeetsTheGuard declares state with a job token
+// under the lock that the job holds. The workspace port accepts each declare,
+// so the handler is the only check. It fails when the handler stops asking the
+// guard.
+func TestJobDeclareUnderItsLockMeetsTheGuard(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		err     error
+		status  int
+		written int
+	}{
+		{"the job model refuses", fmt.Errorf("%w: plan phase", identity.ErrDenied), http.StatusForbidden, 0},
+		{"the job model allows", nil, http.StatusCreated, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ws := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: "", jobID: "job-a"}
+			guard, entries := newFakeGuard(nil), newTestAudit()
+			guard.jobErr = tc.err
+
+			rec := declareAsJob(t, newTwoTokenHandlerWithAudit(t, ws, guard, entries))
+			if rec.Code != tc.status || ws.count() != tc.written {
+				t.Fatalf("declare answers %d with %d writes, want %d and %d: %s",
+					rec.Code, ws.count(), tc.status, tc.written, rec.Body)
+			}
+
+			if len(guard.jobSeen) != 1 || guard.jobSeen[0].Principal.JobID != "job-a" || guard.jobSeen[0].PlanLock {
+				t.Fatalf("guard checks = %+v, want one of job-a that is no plan lock", guard.jobSeen)
+			}
+
+			if tc.err != nil {
+				checkDenied(t, entries, identity.ActionUnitWrite)
+			}
+		})
+	}
+}
+
+// TestJobDeclareAuditsTheRefusalOfTheService makes the workspace service
+// refuse the job while the guard allows it. The declare answers 403 and writes
+// one denied unit:write entry.
+func TestJobDeclareAuditsTheRefusalOfTheService(t *testing.T) {
+	t.Parallel()
+
+	held := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: "", jobID: "job-a"}
+	ws := refusingDeclare{held}
+	entries := newTestAudit()
+
+	rec := declareAsJob(t, newTwoTokenHandlerWithAudit(t, ws, newFakeGuard(nil), entries))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("declare answers %d, want 403: %s", rec.Code, rec.Body)
+	}
+
+	checkDenied(t, entries, identity.ActionUnitWrite)
+}

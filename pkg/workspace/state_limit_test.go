@@ -66,6 +66,7 @@ func limitFixture(t *testing.T, maxState int64) (fixture, *recordingBlobs) {
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Workspaces:         store,
 		States:             store,
 		Blobs:              rec,

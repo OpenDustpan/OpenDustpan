@@ -60,6 +60,7 @@ func newSealFixture(t *testing.T) sealFixture {
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Workspaces:         store,
 		States:             store,
 		Blobs:              blobs,

@@ -408,7 +408,7 @@ func serviceOverStore(t *testing.T, f fixture, states workspace.StateStore) *wor
 
 	svc, err := workspace.NewService(workspace.Config{
 		BlobSweep: workspacetest.BlobSweep(t),
-		BlobGuard: nil, OnDeleteWait: nil, ManualLocks: nil,
+		BlobGuard: nil, OnDeleteWait: nil, ManualLocks: nil, JobWrites: nil,
 		Workspaces: f.store, States: states, Blobs: f.blobs, Namespaces: f.namespaces,
 		OutOfScope: f.refusals, Sealer: f.secrets, Logger: nil,
 		Now:           func() time.Time { return *f.now },

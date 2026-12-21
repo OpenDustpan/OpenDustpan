@@ -121,7 +121,9 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 // lock that the caller holds met the gates at that lock, a forced write too,
 // so its body streams and it expects no version. Each other write met no gate
 // at a lock, so the gates run here, before the transaction. The read of the
-// body for the gates charges lease, as the stream of the write does.
+// body for the gates charges lease, as the stream of the write does. A write
+// of a job under its lock still meets the job model: a plan phase may hold the
+// lock and may not write state.
 func (h *Handler) writeBody(
 	ctx context.Context, w http.ResponseWriter, c call, target *writeTarget, lease *bodygate.Lease,
 ) (io.Reader, *workspace.StateVersionID, bool) {
@@ -135,7 +137,7 @@ func (h *Handler) writeBody(
 	}
 
 	if holdsNamedLock(ws, r.URL.Query().Get("ID"), c.principal.Subject) {
-		return r.Body, nil, true
+		return r.Body, nil, h.guardJobWrite(ctx, w, c, obj)
 	}
 
 	unlocked := stateCheck{
@@ -300,11 +302,19 @@ func (h *Handler) refuseLockOfOtherToken(
 }
 
 // recordLockBindingRefusal writes the denied unit:write entry of a write that
-// the workspace service refused because another token or job took the lock.
-// Each other error writes nothing here.
+// the workspace service refused because another token or job took the lock, or
+// because the job of the write may not write state. Each other error writes
+// nothing here.
 func (h *Handler) recordLockBindingRefusal(r *http.Request, c call, obj identity.Object, err error) {
 	if errors.Is(err, workspace.ErrLockTokenMismatch) {
 		h.recordLockBindingDenied(r.Context(), r, c, obj)
+	}
+
+	if errors.Is(err, workspace.ErrJobWrite) {
+		h.guard.Record(r.Context(), r, c.principal, refusal.Denial{
+			Action: identity.ActionUnitWrite, Object: obj, Reason: "the job may not write the state of the workspace",
+			ReasonWithin: nil, Window: 0,
+		})
 	}
 }
 

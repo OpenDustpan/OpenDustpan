@@ -136,6 +136,13 @@ check. A state version that names the lock, also a forced write, does not meet
 the check again. An `UNLOCK` of the HTTP backend by the holder of the lock ends
 its own lock and does not meet the check.
 
+A write with a job token is different. A phase that did not pass the apply
+decision can take the lock of its plan, but it cannot write state under that
+lock. The server reads the job at each state version, also under a lock, and
+answers `403` with the code `gate.denied`. No gate runs again. A phase that
+passed the apply decision writes under its lock, also while a cancel of the job
+runs.
+
 The TFE-compatible API sends no lock ID, so the server stores the access token
 that took the lock. A job token has no stored token ID, so the server stores
 the ID of its job instead. Only that token or that job writes a state version

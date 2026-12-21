@@ -198,6 +198,7 @@ func sealedTestWorkspaces(
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          workspacetest.AnyJob{},
 		Workspaces:         store,
 		States:             store,
 		Blobs:              blobs,

@@ -153,6 +153,7 @@ func seedSealedState(
 	sealed, err := workspace.NewService(workspace.Config{
 		BlobSweep:          workspacetest.BlobSweep(t),
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		BlobGuard:          blobguardtest.None{},
 		Workspaces:         st,
 		States:             st,
