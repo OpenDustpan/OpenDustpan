@@ -322,6 +322,7 @@ func (options principalHandlerOptions) withPolicy(
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -1678,6 +1679,7 @@ func TestPrincipalListFailsWhenTempAdminReadFails(t *testing.T) {
 	svc := newTestPrincipals(t)
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -1782,6 +1784,7 @@ func TestTempAdminFlagFollowsThePrincipalID(t *testing.T) {
 	records := []tempadmin.TempAdmin{}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,

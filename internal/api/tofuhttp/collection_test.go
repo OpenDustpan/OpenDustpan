@@ -41,6 +41,7 @@ func newPlacedHandlerIn(
 	t.Helper()
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:    nil,
 		Authenticator:  tokenAuth{},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),
@@ -238,6 +239,7 @@ func checkStateWriteInNoCollection(t *testing.T, query string) {
 	units.ws.InCollection = false
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:   nil,
 		Authenticator: tokenAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
 		Workspaces: units, Namespaces: fakeNamespaces{}, Audit: store,
 		Gate: nil, OnAuditFailure: nil, DenialLimiter: nil,
@@ -316,6 +318,7 @@ func TestPlacementRefusalIsAudited(t *testing.T) {
 			units.ws.InCollection = false
 
 			h, err := tofuhttp.NewHandler(tofuhttp.Config{
+				AddressGate:   nil,
 				Authenticator: tokenAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
 				Workspaces: units, Namespaces: fakeNamespaces{}, Audit: store,
 				Gate: nil, OnAuditFailure: nil, DenialLimiter: nil,

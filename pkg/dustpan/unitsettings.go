@@ -90,6 +90,7 @@ func newUnitSettingsHandler(svc services, cfg *settings, onFailure func()) (http
 	}
 
 	handler, err := settingsapi.NewHandler(settingsapi.Config{
+		AddressGate:    routeAddressGate(cfg),
 		Namespaces:     svc.namespaces,
 		Units:          cfg.inventoryReader,
 		Service:        service,

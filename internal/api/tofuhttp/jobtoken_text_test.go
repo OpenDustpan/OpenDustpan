@@ -61,6 +61,7 @@ func TestJobTokenAnswerTexts(t *testing.T) {
 	t.Parallel()
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:   nil,
 		Authenticator: endedAuth{}, Authorizer: otherUnitAuthz{}, Logger: slog.New(slog.DiscardHandler),
 		Workspaces: newFakeUnits(true), Namespaces: fakeNamespaces{}, Audit: newTestAudit(), Gate: nil,
 		OnAuditFailure: nil, DenialLimiter: nil, StateGuard: stategate.Off("the test keeps no gates"),

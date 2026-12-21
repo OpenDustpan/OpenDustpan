@@ -96,6 +96,7 @@ func newTriggersHandler(svc services, cfg *settings, onFailure func()) (http.Han
 	}
 
 	handler, err := triggersapi.NewHandler(triggersapi.Config{
+		AddressGate:    routeAddressGate(cfg),
 		Namespaces:     svc.namespaces,
 		Units:          cfg.inventoryReader,
 		Store:          cfg.triggerStore,

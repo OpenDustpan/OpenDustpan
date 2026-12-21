@@ -437,7 +437,8 @@ func serve(t *testing.T, s stores, opts serveOptions) (*runnerapi.Handler, *http
 	// mounts both, so a test that makes a pool or a join token uses the same
 	// mux.
 	pools, err := runnerpools.NewHandler(runnerpools.Config{
-		Namespaces: cfg.Namespaces, Pools: cfg.Pools, Members: cfg.Members,
+		AddressGate: nil,
+		Namespaces:  cfg.Namespaces, Pools: cfg.Pools, Members: cfg.Members,
 		Authenticator: cfg.Authenticator, Authorizer: cfg.Authorizer,
 		Audit: cfg.Audit, OnAuditFailure: cfg.OnAuditFailure, DenialLimiter: cfg.DenialLimiter,
 		Sessions: cfg.Sessions, Logger: cfg.Logger, ServerURL: cfg.ServerURL, Now: cfg.Now, Proxies: cfg.Proxies,

@@ -18,6 +18,7 @@ func TestEveryRouteDeclaresItsActions(t *testing.T) {
 	h := &Handler{
 		authn:          nil,
 		authz:          nil,
+		addresses:      nil,
 		logger:         nil,
 		ws:             nil,
 		namespaces:     nil,

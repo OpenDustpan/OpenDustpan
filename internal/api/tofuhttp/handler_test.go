@@ -411,6 +411,7 @@ func newTestHandler(t *testing.T, units *fakeUnits) http.Handler {
 	t.Helper()
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:    nil,
 		Authenticator:  tokenAuth{},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),
@@ -892,6 +893,7 @@ func TestLockRefusalsAreAudited(t *testing.T) {
 	store := &recordingAudit{Store: nil, err: nil, entries: nil, mu: sync.Mutex{}}
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:   nil,
 		Authenticator: tokenAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
 		Workspaces: newFakeUnits(true), Namespaces: fakeNamespaces{}, Audit: store,
 		Gate: nil, OnAuditFailure: nil,
@@ -937,6 +939,7 @@ func TestOverrideRefusalsAreAudited(t *testing.T) {
 	units.writeErr = fmt.Errorf("%w: the forced-write switch is off", workspace.ErrOverrideRefused)
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:   nil,
 		Authenticator: tokenAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
 		Workspaces: units, Namespaces: fakeNamespaces{}, Audit: store,
 		Gate: nil, OnAuditFailure: nil,
@@ -1017,6 +1020,7 @@ func TestRefusedUnlockedWriteIsAudited(t *testing.T) {
 			units.writeErr = tc.err
 
 			h, err := tofuhttp.NewHandler(tofuhttp.Config{
+				AddressGate:   nil,
 				Authenticator: tokenAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
 				Workspaces: units, Namespaces: fakeNamespaces{}, Audit: store,
 				Gate: nil, OnAuditFailure: nil,

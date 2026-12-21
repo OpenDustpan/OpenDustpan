@@ -40,6 +40,9 @@ import (
 type serverHandlerInputs struct {
 	authenticator identity.Authenticator
 	authorizer    identity.Authorizer
+	// addressGate checks the client address against the IP allowlist of the
+	// namespace in the path, with no policy.
+	addressGate adapterAddressGate
 	// store is the namespace store. The schema, journal, temporary
 	// administrator and preferences ports come from it when it keeps them.
 	lockStatic ipAllowlistLockStatic
@@ -131,6 +134,7 @@ func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 	}
 
 	handler, err := serverapi.NewHandler(withRecorders(withUnitLocks(&serverapi.Config{
+		AddressGate:        in.addressGate,
 		GitHost:            in.forgeService,
 		Idempotency:        in.idempotency,
 		Authenticator:      in.authenticator,
