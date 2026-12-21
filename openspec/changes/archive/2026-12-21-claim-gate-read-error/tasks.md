@@ -6,4 +6,4 @@
 ## 2. Definition of done
 
 - [x] 2.1 Run `make test-changed` and the lint of the changed packages. Check: zero findings.
-- [ ] 2.2 Run `make check` with zero findings. Left open: CI runs it on the pull request.
+- [x] 2.2 Run `make check` with zero findings. Confirmed by CI. All 34 jobs passed in [merge queue run 50260532285](https://github.com/OpenDustpan/OpenDustpan/actions/runs/50260532285) for #5201 at `4606d2683`.
