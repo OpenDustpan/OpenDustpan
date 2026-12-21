@@ -20,6 +20,7 @@ type dispatchProbe struct {
 	trigger.Store
 
 	mode, trace string
+	auth        identity.Authorizer
 }
 
 func (p *dispatchProbe) Get(ctx context.Context, ns namespace.Name, id trigger.ID) (trigger.Trigger, error) {
@@ -73,7 +74,7 @@ func (p *dispatchProbe) Object(_ context.Context, u graph.Unit) (identity.Object
 }
 
 func (p *dispatchProbe) Authorize(
-	_ context.Context,
+	ctx context.Context,
 	actor identity.Principal,
 	a identity.Action,
 	o identity.Object,
@@ -89,6 +90,9 @@ func (p *dispatchProbe) Authorize(
 		p.trace += " read"
 	default:
 		p.trace += " wrong grant"
+	}
+	if p.auth != nil {
+		return p.auth.Authorize(ctx, actor, a, o)
 	}
 	if p.mode == "deny "+o.UnitID() {
 		return identity.ErrDenied
@@ -114,13 +118,13 @@ func TestFollowsDispatchGrants(t *testing.T) {
 		for _, mode := range modes {
 			t.Run(mode, func(t *testing.T) {
 				t.Parallel()
-				checkDispatch(t, mode, trace)
+				checkDispatch(t, mode, trace, nil)
 			})
 		}
 	}
 }
 
-func checkDispatch(t *testing.T, mode, want string) {
+func checkDispatch(t *testing.T, mode, want string, prime func(*dispatchProbe) context.Context) {
 	t.Helper()
 	log := triggertest.NewDoubles()
 	service, err := log.GetPrincipal(t.Context(), "prn-ci")
@@ -136,7 +140,7 @@ func checkDispatch(t *testing.T, mode, want string) {
 	}
 	probe := &dispatchProbe{
 		followsRecord: &followsRecord{p: service, err: nil, calls: 0}, AdminOnly: identity.AdminOnly{},
-		Units: log, Store: store, mode: mode, trace: "",
+		Units: log, Store: store, mode: mode, trace: "", auth: nil,
 	}
 	d, err := trigger.NewDispatcher(trigger.DispatcherConfig{
 		Follows: probe, Store: probe, Starter: starter, Savers: savers, Units: probe, Audit: log, Fences: newFences(),
@@ -145,7 +149,11 @@ func checkDispatch(t *testing.T, mode, want string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := d.Upstream(t.Context(), trigger.Applied{Unit: row.Source, Version: "v-2"})
+	ctx := t.Context()
+	if prime != nil {
+		ctx = prime(probe)
+	}
+	out, err := d.Upstream(ctx, trigger.Applied{Unit: row.Source, Version: "v-2"})
 	checkDispatchOutcome(t, row, out, err)
 	if starter.started != 0 || savers.started != 0 {
 		t.Fatal("unexpected start or saver check")
