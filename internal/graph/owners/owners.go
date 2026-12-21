@@ -41,6 +41,10 @@ func Read(
 		for _, ref := range chain {
 			if _, ok := layers[ref]; !ok {
 				refs = append(refs, ref)
+				// Defense in depth: Read returns owners only, and Resolve gives
+				// owners for a hidden layer too. Hide each parent layer so that
+				// a later change to the result cannot expose parent fields that
+				// the caller did not authorize.
 				layers[ref] = objectcontext.Layer{
 					Object: ref,
 					Hidden: ref.Kind != objectcontext.KindUnit,
@@ -71,6 +75,9 @@ func resolve(
 			ordered[i] = layers[ref]
 		}
 
+		// Defense in depth: validChain checked the order and readBatch checked
+		// that each row names its requested object. This check stays so that a
+		// change to either one cannot return owners from a mixed chain.
 		resolved, err := objectcontext.Resolve(ordered)
 		if err != nil {
 			return nil, objectcontext.ErrInvalidObject
