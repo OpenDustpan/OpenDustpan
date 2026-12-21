@@ -18,7 +18,7 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| 403 on simulate when the caller lacks namespace:simulate-gates | Access refused. The principal cannot use the simulate route. List the gates of the namespace to check gate read rights. | `GET /api/dustpan/v1/namespaces/{namespace}/gates` |
+| 403 on simulate when the caller lacks namespace:simulate-gates | Access refused. The answer names the action namespace:simulate-gates. Of the built-in roles, only the namespace administrator holds it. | `GET /api/server/namespaces/{namespace}/grants` |
 | 422 on simulate when the filter is invalid or the matched count is above 1,000 | Filter invalid. Narrow the time range and send the simulate request again. The server never truncates a range above the bound. | `GET /api/dustpan/v1/namespaces/{namespace}/gates` |
 | 504 on simulate when the replay passes its timeout | Replay timed out. Narrow the time range and send the simulate request again. Nothing was stored. | `GET /api/dustpan/v1/namespaces/{namespace}/gates` |
 
@@ -36,6 +36,7 @@ Evidence for the claims above:
 
 Out of scope:
 
+- Packs with more than one gate or with approval rules. Such a pack needs an install in one transaction, and no pack ships one.
 - Compliance claims for packs; packs never say compliant
 - Enforce mode install of pack gates
 - Changes to live gates, jobs, or change orders from simulate
@@ -77,6 +78,12 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: The change follows decisions 6 and 7. ADR 286 carries no numbered decisions and only renames catalog and promotion, so it does not alter decisions 6 and 7.
 - Conflict: none.
 
+**ADR 230: Actions and roles for gates and approvals** (decision 2).
+
+- Decisions that apply: 2.
+- Effect: The simulate route needs `namespace:simulate-gates`, and the install needs `namespace:manage-gates`.
+- Conflict: none.
+
 **ADR 214: A user-facing feature needs its docs page in the same pull request** (not owner-tagged).
 
 - Decisions that apply: 1 (current).
@@ -92,7 +99,7 @@ none
 
 Questions considered and answered:
 
-- How does a policy author test a draft gate before enforce? ADR 229 decision 6 replaces draft-rule replay with the simulate route; drafts are evaluated against stored fact documents with no stored change, skipped records leave no trace. The route needs read rights because it reads stored records and stores nothing.
+- How does a policy author test a draft gate before enforce? ADR 229 decision 6 replaces draft-rule replay with the simulate route; drafts are evaluated against stored fact documents with no stored change, skipped records leave no trace. The route stores nothing.
 - Which action does simulate need? `namespace:simulate-gates` (ADR 230). Of the built-in roles only the namespace administrator holds it (decision of the project lead, 2026-12-21).
 - Does a draft replace a live gate? Yes, a live gate with the same ID and scope, and the answer names it (decision of the project lead, 2026-12-21).
 - May a record store stable IDs? Yes, those of the principal, its groups and the unit, with no names (decision of the project lead, 2026-12-21).

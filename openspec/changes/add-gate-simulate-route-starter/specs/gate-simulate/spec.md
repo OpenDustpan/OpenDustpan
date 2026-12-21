@@ -106,7 +106,7 @@ When the server replays stored records, the server SHALL skip each record with a
 
 ### Requirement: Starter pack list and install
 
-When a caller with action namespace:manage-gates on the namespace installs a starter pack, the server SHALL make each gate of the pack in evaluate mode only with its approval rules in one atomic install.
+When a caller with action namespace:manage-gates on the namespace installs a starter pack, the server SHALL make the gate of the pack in evaluate mode only, in one write.
 
 #### Scenario: List starter packs
 - **WHEN** a caller with action namespace:read-gates on the namespace lists starter packs
@@ -114,19 +114,23 @@ When a caller with action namespace:manage-gates on the namespace installs a sta
 
 #### Scenario: Install starter pack
 - **WHEN** a caller with action namespace:manage-gates on the namespace installs a starter pack version not yet installed
-- **THEN** each made gate has mode evaluate, each pack approval rule is installed, and the pack ID and version are recorded.
+- **THEN** the made gate has mode evaluate, and one audit entry names the caller, the gate, the pack ID and the pack version.
 
 #### Scenario: Pack asks for enforce
 - **WHEN** any gate of the pack asks for a mode other than evaluate
 - **THEN** the server refuses the whole install and makes no gate.
 
-#### Scenario: Gate name already exists
-- **WHEN** a pack gate uses a gate name that the namespace already holds
+#### Scenario: Gate ID already exists
+- **WHEN** a pack gate uses a gate ID that the namespace already holds
 - **THEN** the server refuses the whole install with 409 and makes no gate.
 
 #### Scenario: Same pack version installed again
-- **WHEN** the caller installs the same pack ID and version a second time
+- **WHEN** the caller installs a pack whose gate the namespace still holds
 - **THEN** the server refuses with 409 and makes no change.
+
+#### Scenario: Install after a delete
+- **WHEN** a person deleted the gate of the pack and installs the pack again
+- **THEN** the server makes the gate again.
 
 #### Scenario: Fresh sign-in
 - **WHEN** a caller with an old sign-in installs a pack

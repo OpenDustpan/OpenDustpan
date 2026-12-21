@@ -58,15 +58,19 @@ When a trigger save makes a follows cycle, the server SHALL refuse the save with
 
 ### Requirement: Deep chain stops
 
-Before the dispatcher starts the followers of a source, it SHALL walk the chain of enabled follows triggers above the source in the stored rows. It SHALL refuse the start when the chain has a cycle or is deeper than 10. A save cannot store such a cycle, but a row of another version or of a restored backup can.
+Before the dispatcher starts the followers of a source, it SHALL walk the chain of enabled follows triggers above the source in the stored rows. The depth of a follower is the number of follows triggers on the longest path that ends at it. The walk SHALL stop at the limit, so its cost has a bound. The server SHALL refuse the start of a follower when the path to it has a cycle or its depth is above 10. A save cannot store such a cycle, but a row of another version or of a restored backup can.
 
 #### Scenario: Depth above 10
-- **WHEN** the stored chain above a follower is deeper than 10
+- **WHEN** the depth of a follower is 11
 - **THEN** the dispatcher refuses the start, writes one audit entry and one log line, and names the depth and the limit
 
 #### Scenario: Stored cycle
-- **WHEN** the stored rows hold a cycle that includes the source
+- **WHEN** a path above the follower holds a cycle, with or without the source in it
 - **THEN** the dispatcher refuses the start, writes one audit entry and one log line, and names the units of the cycle in order
+
+#### Scenario: Two sources of one unit
+- **WHEN** a unit on the path follows two sources, one at depth 2 and one at depth 9
+- **THEN** the depth of the unit is 10
 
 #### Scenario: Chain that cannot be read
 - **WHEN** the read of the chain fails

@@ -4,13 +4,13 @@ A follows trigger with when applied starts after each apply. This part writes a 
 
 ## Decisions
 
-1. **Digest at final write.** publishUnitState stores one root-outputs digest with each apply-counting final state version, in the same fenced transaction. The digest is an HMAC-SHA256 with a key that only the server holds. The input is the namespace ID, the unit ID and the canonical root outputs sorted by name, each with name, type tag, secret mark and value. For a Pulumi secret output the value is the ciphertext, which the Pulumi CLI keeps for an unchanged secret.
+1. **Digest at final write.** publishUnitState stores one root-outputs digest with each apply-counting final state version, in the same fenced transaction. The digest is an HMAC-SHA256 with a key that only the server holds. The input is the namespace ID, the tool, the unit ID and the canonical root outputs sorted by name, each with name, type tag, secret mark and value. For a Pulumi secret output the value is the ciphertext. RFC 24 expects that the Pulumi CLI keeps it for an unchanged secret. A test with the real CLI must check that. If the ciphertext changes, a follower plans once more than needed and misses no change. The digest is computed before the transaction opens.
 2. **Compare in Dispatcher.Upstream.** Dispatcher.Upstream compares the new apply-counting final version with the immediate previous one of the same source. It skips followers with when outputs-changed when the digests match. A missing digest counts as changed. Refresh, preview and destroy versions never move the prior pointer.
 3. **No digest leaves the server.** No API field, audit entry, log value or notification holds the digest. The skipped outcome carries the reason outputs-unchanged and the version pair only.
 
 ## Structure
 
-A digest type with unexported fields. Only its constructor builds the stored bytes, and it refuses an empty key, namespace ID or unit ID. The compare runs in constant time.
+A digest type with unexported fields. Only its constructor builds the stored bytes, and it refuses a short key, and an empty namespace ID, tool or unit ID. The compare runs in constant time.
 
 ## Risks
 

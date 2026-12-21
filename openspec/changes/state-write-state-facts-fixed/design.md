@@ -103,7 +103,7 @@ flowchart TB
 | CLI to server | E | A caller with grants but a forbid access limit writes state. | encode or contain | The record holds facts and a SHA-256, no raw state. | Inspect the record for raw bytes. |
 | CLI to server | E | A caller with grants but a forbid access limit writes state. | limit | A comparison above 100000 instances fails. | Send a state above the limit; the write is refused with no panic. |
 | CLI to server | E | A caller with grants but a forbid access limit writes state. | authorize at point of use | The limited authorizer runs before the call. | Call with a forbid limit; 403 gate.limited. |
-| CLI to server | E | A caller with grants but a forbid access limit writes state. | fail closed | A record store failure gives gate.unavailable. | Break the record store; 503 and no state change. |
+| CLI to server | E | A caller with grants but a forbid access limit writes state. | fail closed | A record store failure gives gate.unavailable. | Break the record store; the call is refused with gate.unavailable and no state changes. |
 
 ## Contracts
 
