@@ -19,8 +19,8 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| A gate in enforce mode refuses a Pulumi CLI update create | The server answers 403 with `{"code": 403, "message": "change refused by gate <id>: <message>"}` and writes a decision record with result deny. | `dustpan gate decisions get <decision-id>` |
-| A fixed control refuses at the same point as a gate | The server answers 403 with `{"code": 403, "message": "change refused by gate <id>: <message>"}` and the record shows the fixed control state. | `dustpan gate decisions get <decision-id>` |
+| A gate in enforce mode refuses a Pulumi CLI update create | The server answers 403 with `{"code": 403, "message": "<message of the gate> (error gate.denied, decision record <id>)", "errorCode": "gate.denied"}` and writes a decision record with result deny. | `curl -H "Authorization: Bearer $TOKEN" "$DUSTPAN_URL/api/dustpan/v1/namespaces/{namespace}/decision-records/{id}"` |
+| A fixed control refuses at the same point as a gate | The server answers 403 with the same shape and the error code of the fixed control, and the record shows the fixed control state. | `curl -H "Authorization: Bearer $TOKEN" "$DUSTPAN_URL/api/dustpan/v1/namespaces/{namespace}/decision-records/{id}"` |
 | A gate refuses a Pulumi job at change.propose, change.planned or change.apply | The job stays refused, the job record holds the decision ID, and the decision read shows the deny text. | `dustpan job get <job-id>` |
 
 Evidence for the claims above:
@@ -31,12 +31,12 @@ Evidence for the claims above:
 - The OpenTofu adapter checks the gates of state.write before a checked write. Proof: internal/api/tofuhttp/tofuhttp.go:108:	// with no lock against the access limits and the gates of state.write.
 - The issue scopes this change to Pulumi jobs and the Pulumi update create, and excludes change orders, profiles and the Catalog. Proof: Out:
 - Change orders, profiles, the Catalog.
-- The Pulumi update create route exists on the Pulumi Cloud-compatible adapter. Proof: route ANY /api/stacks/{}/{}/{}/update/{} in the route table or API description of internal/api/pulumi
+- The Pulumi update create routes exist on the Pulumi Cloud-compatible adapter: `POST /api/stacks/{namespace}/{project}/{stack}/update`, `/refresh` and `/destroy`. Proof: route POST /api/stacks/{namespace}/{project}/{stack}/update in the route table of internal/api/pulumi
 
 ## What Changes
 
 - Evaluate change.propose, change.planned and change.apply on Pulumi jobs with versioned fact documents
-- Evaluate state.write at the Pulumi update create with the Pulumi error shape
+- Evaluate state.write at the create of a Pulumi update, refresh or destroy with the Pulumi error shape. A preview and a dry run write no state and meet no gate
 - Write a decision record for enforce and evaluate outcomes at each point
 - Ship e2e steps with the real Pulumi CLI and a docs page
 
@@ -47,7 +47,7 @@ Out of scope:
 - Catalog behavior
 - OpenTofu paths beyond the depended slice
 - Pulumi update cancel and force-unlock
-- Pulumi stack import and other operation kinds
+- Pulumi stack import: it meets state.write on main already, with its own operation kind `state-import`
 
 Depends on:
 
@@ -100,7 +100,16 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Current rule: this ADR, with ADR 241, 286, 313, 317, 335, 342, 353, 354.
 - Quote: "Modes. A gate in `enforce` mode gives its outcome. A gate in `evaluate` mode is evaluated and written in the record, with no effect. A new gate starts in `evaluate` mode unless the request names `enforce`."
 - Quote: "Break-glass accounts meet the gates. A session of a break-glass account (ADR 70) is outside the access limits (ADR 223 decision 7). Gates, approval rules and fixed controls hold for each change of such a session."
-- Effect: Pulumi jobs evaluate change.propose, change.planned and change.apply with a recheck at apply. The Pulumi update create evaluates state.write. Evaluate mode records without effect. An engine error fails closed in enforce mode.
+- Effect: Pulumi jobs evaluate change.propose, change.planned and change.apply with a recheck at apply. The Pulumi update create evaluates state.write with the operation kind `apply`, `refresh` or `destroy`. A preview and a dry run write no state, so they meet no gate. Evaluate mode records without effect. An engine error fails closed in enforce mode.
+- Conflict: none.
+
+**ADR 395: A deny gate also stops a job-token write** (owner-tagged: decision 1).
+
+- Decisions that apply: 1 (current), 2 (current), 3 (current).
+- Changed by: none.
+- Current rule: this ADR.
+- Quote: "A `deny` gate at `state.write` refuses a job-token write. This holds when the job model allows the write. The gates run after `jobTokenWrite` allows the write."
+- Effect: The create of a Pulumi update with a job token meets the job model first. Then the gates of state.write run and the server writes a decision record.
 - Conflict: none.
 
 **ADR 226: Facts: typed, versioned fact documents** (owner-tagged: decision 1).
