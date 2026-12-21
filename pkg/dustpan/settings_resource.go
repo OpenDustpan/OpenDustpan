@@ -73,9 +73,13 @@ func pluginURLDeclarations() []setting.Declaration {
 	return []setting.Declaration{
 		readOnlyDeclaration(pluginURLValidityKey, setting.KindInt, strconv.Itoa(int(pluginurl.Validity.Seconds())),
 			"The seconds that a signed download URL of a Pulumi plugin is valid after its issue."),
-		readOnlyDeclaration(pluginURLClockSkewKey, setting.KindInt, strconv.Itoa(int(pluginurl.ClockSkew.Seconds())),
+		readOnlyDeclaration(
+			pluginURLClockSkewKey,
+			setting.KindInt,
+			strconv.Itoa(int(pluginurl.ClockSkew.Seconds())),
 			"The seconds that the expiry of a signed download URL of a Pulumi plugin can be further in the future than "+
-				"its validity: the difference between the clocks of two servers that a download accepts."),
+				"its validity: the difference between the clocks of two servers that a download accepts.",
+		),
 	}
 }
 
