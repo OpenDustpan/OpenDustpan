@@ -247,6 +247,7 @@ func CoverageAllowlist() []AllowEntry {
 		signInProviderAllowEntries(),
 		approvalRuleAllowEntries(),
 		gateObjectAllowEntries(),
+		pathSetAllowEntries(),
 		delegationAllowEntries(),
 		namespacePrincipalAllowEntries(),
 		auditSinkAllowEntries(),

@@ -403,9 +403,10 @@ func validateObject(obj any) error {
 
 		return err
 	case gate.PathSet:
-		_, err := gate.ParseID(string(v.ID))
-
-		return err
+		// Defense in depth: the service validates the path set too; this
+		// check stays so that a new caller of the port cannot store a glob
+		// that the matcher does not know.
+		return v.Validate()
 	default:
 		return nil
 	}

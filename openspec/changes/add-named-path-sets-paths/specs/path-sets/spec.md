@@ -2,7 +2,7 @@
 
 ### Requirement: Store path sets
 
-The server SHALL store a path set, made by NewPathSet, with an identifier and 1 to 64 glob patterns at one scope.
+The server SHALL store a path set with an identifier and 1 to 64 glob patterns at one scope.
 
 #### Scenario: Save and read
 - **WHEN** a namespace administrator saves a path set net with modules/net/**
@@ -10,19 +10,35 @@ The server SHALL store a path set, made by NewPathSet, with an identifier and 1 
 
 ### Requirement: Reject invalid path sets
 
-If a saved path set holds zero patterns, more than 64 patterns, a bad identifier or a reused wider scope identifier, then the server SHALL refuse the save with 400.
+If a saved path set holds zero patterns, more than 64 patterns, a bad identifier or a reused wider scope identifier, then the server SHALL refuse the save with 422 and the code `gate.invalid`.
 
 #### Scenario: Zero patterns
 - **WHEN** a save holds zero patterns
-- **THEN** the save is refused with 400 that names the bad value and nothing is stored
+- **THEN** the save is refused with 422 that names the bad value and nothing is stored
 
 ### Requirement: Refuse a stale write
 
-When a save carries a stale If-Match version, the server SHALL refuse the write with 412.
+When a save carries a stale If-Match version, the server SHALL refuse the write with 409 and the code `gate.version-conflict`.
 
 #### Scenario: Stale version
 - **WHEN** a save carries a stale If-Match version
-- **THEN** the save is refused with 412 and the stored set is unchanged
+- **THEN** the save is refused with 409 and the stored set is unchanged
+
+### Requirement: Require a version for a replace
+
+When a replace or a delete of a stored path set carries no If-Match version, the server SHALL refuse the write with 428.
+
+#### Scenario: No version
+- **WHEN** a save of a stored path set carries no If-Match version
+- **THEN** the save is refused with 428 and the stored set is unchanged
+
+### Requirement: Require a fresh authentication
+
+If a write of a path set has no fresh authentication, then the server SHALL refuse the write with 403 and the code `mfa.fresh-step-required`.
+
+#### Scenario: Access token
+- **WHEN** a namespace administrator saves a path set with an access token
+- **THEN** the save is refused with 403 and nothing is stored
 
 ### Requirement: Deny without a grant
 

@@ -248,11 +248,12 @@ func gateScenarioResources() []gateScenarioResource {
 		{"AccessLimits", "AccessLimit", "access-limits", limitDoc, false},
 		{"ApprovalRules", "ApprovalRule", "approval-rules", ruleDoc, false},
 		{"", "ApprovalDefault", "approval-default", platformDefault, true},
+		{"PathSets", "PathSet", "path-sets", networkSetDoc, false},
 	}
 }
 
 // gateObjectScenarios returns the scenarios of the gate, access limit,
-// approval rule and approval default operations of the four scope levels. The
+// approval rule, approval default and path set operations of the four scope levels. The
 // operations of the approval rules and the approval default of the namespace
 // have their own scenarios in approvalScenarios.
 func gateObjectScenarios() map[string]headertest.Scenario {
