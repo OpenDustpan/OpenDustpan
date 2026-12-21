@@ -86,7 +86,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-None.
+none
 
 Questions considered and answered:
 
