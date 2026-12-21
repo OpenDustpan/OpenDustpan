@@ -1,5 +1,5 @@
 ---
-version: 16
+version: 17
 ---
 
 Issue: none. The PM directed this change; no issue exists.
@@ -28,6 +28,8 @@ Errors the person may hit, and the one command that helps:
 | Start of a rotation from a process that holds no old key. | 409 with the code `key-rotation.old-key-missing`; the text names `DUSTPAN_KEY_ENCRYPTION_KEY_OLD`. | `opendustpan serve` with the old key staged |
 | Start or finish while a running instance does not hold both wrapper IDs. | 409 with the code `key-rotation.instance-lacks-key`; the text names the instance ID. | Restart that instance with both keys, or `DELETE /api/server/instances/{id}` for a row of a process that is gone |
 | Start while a backup runs. | 409 with the code `key-rotation.backup-running`. | Wait for the backup, then repeat the start |
+| Start while a restore runs. | 409 with the code `key-rotation.restore-running`. | Wait for the restore, then repeat the start |
+| Start or finish while a long write holds the rotation row. | 409 with the code `key-rotation.writes-running` after 30 seconds. | Repeat the call |
 | Backup or restore while a rotation is active. | 409 with the NEW code `backup.key-rotation-active` or the NEW code `restore.key-rotation-active`. | `opendustpan key-rotation status` |
 | Start or finish with an access token. | 403 with the code `mfa.fresh-step-required`. | Sign in over the API as the docs page shows, and repeat the call |
 | Finish while a record still holds the old key, or a blob delete is pending. | 409 with the code `key-rotation.incomplete` and the count for each family. | `opendustpan key-rotation resume` |
@@ -36,10 +38,10 @@ Errors the person may hit, and the one command that helps:
 
 Evidence for the claims above:
 
-- Main refuses a database that holds keys under more than one wrapper ID, and the text names a rewrap command that does not exist. Proof: `pkg/secret/secret.go:225 (func checkWrapperIDs)` and the test `TestCheckWrapper` at `pkg/secret/builtin_test.go:209 (func TestCheckWrapper)`, subtest "a half-rotated store is refused".
+- Main refuses a database that holds keys under more than one wrapper ID, and the text names a rewrap command that does not exist. Proof: `pkg/secret/secret.go:231 (func checkWrapperIDs)` and the test `TestCheckWrapper` at `pkg/secret/builtin_test.go:209 (func TestCheckWrapper)`, subtest "a half-rotated store is refused".
 - Main has no rewrap path. Proof: `rg -i rewrap --glob '*.go'` over non-test files on main names only comments and the error text above. No store method updates a stored wrapper ID.
-- Main has no rotation table. Proof: the baseline `internal/store/sqlite/migrations/0168_baseline.sql` and the PostgreSQL baseline hold no such table. The four tables with a `wrapper_id` column are `secret_keys` (`CREATE TABLE` at line 71, column at line 74), `installation_secret_keys` (line 527, column at line 529), `idempotency_server_key` (line 1045, column at line 1048) and `item_keys` (line 1229, column at line 1235) in the SQLite baseline.
-- Main has no record of the wrapper IDs that a running process holds. Proof: `instance_versions` in the SQLite baseline (`CREATE TABLE` at line 1343) holds `id`, `binary_version` and `started_at_ms` only.
+- Main has no rotation table. Proof: the baseline `internal/store/sqlite/migrations/0168_baseline.sql` and the PostgreSQL baseline hold no such table. The five tables with a `wrapper_id` column are `secret_keys` (column at line 74), `session_keys` (line 501), `installation_secret_keys` (line 604), `idempotency_server_key` (line 1204) and `item_keys` (line 1403) in the SQLite baseline. The section "The records that the key-encryption key wraps" proves the list.
+- Main has no record of the wrapper IDs that a running process holds. Proof: `instance_versions` in the SQLite baseline (`CREATE TABLE` at line 1512) holds `id`, `binary_version` and `started_at_ms` only.
 
 ## What Changes
 
@@ -49,11 +51,11 @@ Specified now (every part is decided; owner decisions are marked "(owner, 2026-1
 - NEW `secret.Rotating`: a `Wrapper` that wraps under one key by a rule of the stored rotation state and opens a record by its stored wrapper ID, and NEW function `secret.Holds(wrapper, id)`, used by the places that compare a stored wrapper ID with the ID of the wrapper (the data key open, the two start checks, the idempotency key open and the restore check).
 - NEW singleton row `key_rotation_state` (always present, with a generation) and NEW write fence: each write of a wrapped record reads that row in its own transaction (`FOR SHARE` on PostgreSQL, the write lock on SQLite) and fails when its generation is stale, or when its wrapper ID is not the new ID while a rotation is started; start and finish take the row `FOR UPDATE` (reviewer-prescribed; round 3).
 - NEW page cursors that carry the wrapper ID, so the list routes keep working while both keys are staged (round 3), behind the NEW narrow port `secret.CursorSealer` (seal and open only), so the list handlers never hold a `secret.Wrapper` (round 4).
-- NEW rewrap of the four families that the key-encryption key wraps directly: the data keys (`secret_keys`), the installation data keys (`installation_secret_keys`, which hold the sign-in secrets and the other values of `@server`), the item keys (`item_keys` and their blobs) and the idempotency server key. Run as a durable operation. The old item key blob is deleted from a stored list of pending deletes, so a crash leaves no blob behind (reviewer-prescribed).
-- NEW start-up check with a table of cases (design decision 10): both keys while a rotation is active, the new key alone after finish, a refusal when the old key is still staged after finish, and a count of the wrapper IDs of the item keys and of the idempotency key.
+- NEW rewrap of the five families that the key-encryption key wraps directly: the data keys (`secret_keys`), the installation data keys (`installation_secret_keys`, which seal the sign-in secrets and the other values of `@server`), the item keys (`item_keys` and their blobs), the session key versions (`session_keys`, also the retired ones) and the idempotency server key. Run as a durable operation. The old item key blob is deleted from a stored list of pending deletes, so a crash leaves no blob behind (reviewer-prescribed).
+- NEW start-up check with a table of cases (design decision 10): both keys while a rotation is active, the new key alone after finish, a refusal when the old key is still staged after finish, and a count of the wrapper IDs of all five families. Main counts two of them.
 - NEW audit entries of kind `change` in the scope `@server` for start, resume, finish and for each record that the rewrap cannot open, with the actor and the wrapper IDs.
-- A backup is refused while a rotation is active, and a restore is refused while a rotation is active (reviewer-prescribed). A restore needs a key for every wrapper ID of the manifest.
-- NEW installation action `installation:rotate-key-encryption-key` (constant `ActionInstallationRotateKeyEncryptionKey`), held by the site administrator only, and a fresh authentication step on start and finish (owner, 2026-11-20, question 1). The name follows `installation:store-check` and `installation:read-gates` at `pkg/identity/identity.go:266` and `pkg/identity/identity.go:270`. The service checks the action itself, with the principal and the authorizer (reviewer-prescribed). A row for it in the table of ADR 216 decision 3 is a task.
+- A backup is refused while a rotation is active, and a restore is refused while a rotation is active (reviewer-prescribed). A restore needs a key for every wrapper ID of the manifest. A rotation start is refused while a restore runs.
+- NEW installation action `installation:rotate-key-encryption-key` (constant `ActionInstallationRotateKeyEncryptionKey`), held by the site administrator only, and a fresh authentication step on start and finish (owner, 2026-11-20, question 1). The name follows `installation:store-check` and `installation:read-gates` at `pkg/identity/identity.go:271` and `pkg/identity/identity.go:275`. The service checks the action itself, with the principal and the authorizer (reviewer-prescribed). A row for it in the table of ADR 216 decision 3 is a task.
 - NEW source of the old key: `DUSTPAN_KEY_ENCRYPTION_KEY_OLD` and `DUSTPAN_KEY_ENCRYPTION_KEY_OLD_FILE`, with the rules of the current key. The two variables together are refused. Both are sensitive. The new key writes. The old key only reads (owner, 2026-11-20, question 2).
 - NEW REST API under `/api/dustpan/v1/key-rotations` with five routes (start, list, show, resume, finish) and NEW CLI command group `opendustpan key-rotation` with `status`, `resume`, `start` and `finish` (owner, 2026-11-20, question 3 and round 2). Each route declares its action and its object.
 - NEW docs page `docs/guides/key-rotation.md` and an e2e step with the real binary and the real CLIs. The page also says that old wraps stay in the database history and in backups.
@@ -83,41 +85,100 @@ Where the path still costs the person time or surprises them:
 - A backup and a restore stop while a rotation is active. The window is the time of the rewrap. The docs page says to make a backup before the start and another after the finish.
 - Old wraps stay in the database history (dead tuples, free pages, the write-ahead log) and in each backup. The docs page says this, so the operator does not treat a rotation as the end of a leaked key. A leaked old key still opens a copy of the database made before the finish.
 
+## The records that the key-encryption key wraps
+
+This list is the base of the change: a record that the rotation misses is lost when the operator removes the old key. Main at `6726d8f8b` has five families of records that the key-encryption key wraps directly.
+
+| Family | Table | Where the wrapped bytes are | Wraps | Opens |
+| --- | --- | --- | --- | --- |
+| Data keys | `secret_keys` | the row | `pkg/secret/secret.go` (method `createKey`) | `pkg/secret/envelope.go` (func `unwrapKey`), `pkg/secret/secret.go` (func `OpenKey`) |
+| Installation data keys | `installation_secret_keys` | the row | `pkg/secret/installation.go` (method `createKey`) | `unwrapKey`, `pkg/secret/installation.go` (func `OpenInstallationKey`) |
+| Item keys | `item_keys` | one blob for each record that is not shredded | `pkg/secret/itemsealer.go` (method `createItemKey`) | `unwrapKey` |
+| Session key versions | `session_keys` | the row, also of a retired version | `internal/sessionkeysvc/keyring.go` (method `addKey`) | `internal/sessionkeysvc/keyring.go` (method `unwrap`) |
+| Idempotency server key | `idempotency_server_key` | the row | `internal/store/codec/idempotency.go` (method `writeNewRow`) | `internal/store/codec/idempotency.go` (method `open`) |
+
+Two searches prove the list. The first one finds each stored wrapper ID:
+
+```text
+$ awk '/^CREATE TABLE/{t=$3} /^ +wrapper_id /{print t}' internal/store/sqlite/migrations/0168_baseline.sql
+secret_keys
+session_keys
+installation_secret_keys
+idempotency_server_key
+item_keys
+$ awk '/^CREATE TABLE/{t=$3} /^ +wrapper_id /{print t}' internal/store/postgres/migrations/0168_baseline.sql
+idempotency_server_key
+installation_secret_keys
+item_keys
+secret_keys
+session_keys
+```
+
+The second one finds each call of the wrapper outside tests and conformance suites:
+
+```text
+$ rg -n --sort path '\.(Wrap|Unwrap)\(ctx' --glob '*.go' --glob '!*_test.go' pkg internal cmd | rg -v 'test/'
+pkg/secret/envelope.go:28:wrapped, err := wrapper.Wrap(ctx, key, aad)
+pkg/secret/envelope.go:60:key, err := wrapper.Unwrap(ctx, stored.ciphertext, aad)
+pkg/secret/installation.go:256:key, err := wrapper.Unwrap(ctx, k.Ciphertext, installationAAD(k.Scope.ID))
+pkg/secret/secret.go:265:key, err := wrapper.Unwrap(ctx, k.Ciphertext, k.Scope.aad())
+internal/api/jobs/list.go:216:sealed, err := h.cursors.Wrap(ctx, []byte(after), cursorAAD(ns, fingerprint))
+internal/api/jobs/list.go:238:plain, err := h.cursors.Unwrap(ctx, sealed, cursorAAD(ns, fingerprint))
+internal/api/server/namespaces.go:471:sealed, err := h.cursors.Wrap(ctx, []byte(after), namespaceCursorAAD(fingerprint))
+internal/api/server/namespaces.go:496:plain, err := h.cursors.Unwrap(ctx, sealed, namespaceCursorAAD(fingerprint))
+internal/sessionkeysvc/keyring.go:658:key, err := r.wrapper.Unwrap(ctx, w.Ciphertext, wrapAAD(w.ID))
+internal/sessionkeysvc/keyring.go:689:wrapped, err := r.wrapper.Wrap(ctx, key, wrapAAD(id))
+internal/store/codec/idempotency.go:326:key, err := k.wrapper.Unwrap(ctx, row.WrappedKey, []byte(idempotencyKeyAAD))
+internal/store/codec/idempotency.go:360:wrapped, err := k.wrapper.Wrap(ctx, fresh, []byte(idempotencyKeyAAD))
+```
+
+`wrapNewKey` and `unwrapKey` in `pkg/secret/envelope.go` serve the first three families. The two list handlers wrap a page cursor, which no table holds. So no sixth caller exists. The schema has more columns with sealed values (for example in `issuer_keys`, `notification_sink_secrets` and `mfa_totp_factors`). The search shows that no code gives them to the wrapper of the key-encryption key: a value there is sealed with a data key, or no code on main writes it. A new caller of `Wrap` for a stored value needs a new family.
+
+A purpose key (ADR 420) comes from a session key version in memory. A rewrap changes no key value, so each purpose key stays the same.
+
+Three other places hold a wrapper ID and no wrapped key: the manifest of a backup (`wrapperIds`), the checkpoint of a running restore (`pkg/backup/restore_steps.go`) and the staging tables of a restore. Design decision 9 covers them.
+
 ## What main already does
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- The start check lists the stored wrapper IDs of `secret_keys` and refuses a key that is not the only one. (`pkg/secret/secret.go:210 (func CheckWrapper)`)
-- The comparison of wrapper IDs: each stored ID must equal the `ID` of the wrapper. The error says "no rewrap command exists yet". (`pkg/secret/secret.go:225 (func checkWrapperIDs)`)
+- The start check lists the stored wrapper IDs of `secret_keys` and refuses a key that is not the only one. (`pkg/secret/secret.go:216 (func CheckWrapper)`)
+- The comparison of wrapper IDs: each stored ID must equal the `ID` of the wrapper. The error says "no command rewraps a database yet". (`pkg/secret/secret.go:231 (func checkWrapperIDs)`)
 - The same check for the installation data keys. (`pkg/secret/installation.go:230 (func CheckInstallationWrapper)`)
+- The start does not check the wrapper IDs of the item keys, of the session key versions or of the idempotency key. ADR 151 decision 9 asks for the item keys. The session key ring loads after the check, and it stops the start when a version that is not retired does not unwrap. It compares no wrapper ID: it asks the wrapper to open the bytes. (`pkg/dustpan/start.go` (method `startSteps`), `internal/sessionkeysvc/keyring.go` (method `unwrap`))
+- The ring lists only versions that are not retired. A retired version keeps its row and its wrapped bytes: the retire is an update of `retired_at_ms`. (`internal/store/sqlite/queries.sql`, the `UPDATE session_keys` query)
+- The ring adds a version in the background: after the period, at the seal count and after a restore. So it is a write path of the fence. (`internal/sessionkeysvc/keyring.go` (method `addKey`))
+- The item key open compares the wrapper ID two times: in `unwrapKey`, and before it as a second layer. (`pkg/secret/itemsealer.go`, the comparison with `rec.WrapperID`)
+- A backup leaves out `session_keys`, `idempotency_server_key` and `idempotency_records`, and a restore leaves them empty. The server makes new keys after the swap. (`pkg/backup/coverage.go` (var `EmptiedTables`))
+- The manifest of a backup lists the wrapper IDs of the data keys, the installation data keys and the item keys on SQLite. On PostgreSQL it lists the first two only, so a restore of a PostgreSQL backup does not see an item key under another ID. (`internal/store/sqlite/backup.go`, the `wrapper_id` union; `internal/store/postgres/queries.sql`, the query `BackupWrapperIDs`)
 - Opening a data key refuses a stored wrapper ID that is not the `ID` of the wrapper before it calls the wrapper. (`pkg/secret/envelope.go:48 (func unwrapKey)`, the comparison at line 55)
 - A new data key is wrapped by the one wrapper of the service. (`pkg/secret/envelope.go:14 (func wrapNewKey)`)
 - The AAD of a wrapped key binds the scope, not the wrapper ID. The built-in wrapper seals with a random nonce and the AAD, and a wrong key fails with `ErrDecrypt`. (`pkg/secret/builtin.go:73 (method Wrap)`, `pkg/secret/builtin.go:85 (method Unwrap)`)
 - The idempotency server key compares its stored wrapper ID with the `ID` of the wrapper in the same way, and a key that this process cannot open is replaced and the replay records are deleted. (`internal/store/codec/idempotency.go:197 (method Resolve)`, `internal/store/codec/idempotency.go:266 (method reset)`, `internal/store/codec/idempotency.go:320 (method open)`)
-- The server runs the check of the data keys and of the installation data keys at start. It does not read `ListItemKeyWrapperIDs`. The instance row is written before the key check. (`pkg/dustpan/dustpan.go:2783 (func startUp)`, which calls `registerInstance` and then `secret.CheckWrapper` at line 2794; `pkg/secret/itemkey.go:243 (method ListItemKeyWrapperIDs)`)
-- An item key record holds its wrapper ID and the name of its blob. `NewKey` makes the blob key of one write, and its comment names the rewrap to a new version, but no code rewraps an item key. (`pkg/secret/itemkey.go:199 (type ItemKey)`, `pkg/secret/itemkeyblob.go:219 (method NewKey)`)
-- The key-encryption key comes from one variable or one file, and the variable is cleared from the environment after the read. When both are set, the value wins and the file is ignored. (`cmd/opendustpan/main.go:1939 (func loadKeyEncryptionKey)`, clear at `cmd/opendustpan/main.go:1945`, `cmd/opendustpan/main.go:1957 (func loadKeyEncryptionKeyFrom)`; the direct wrapper path clears at `cmd/opendustpan/main.go:966 (func directKeyWrapper)`)
-- The key file is checked with `os.Stat` and then read with `os.ReadFile`, which follows a symbolic link. (`cmd/opendustpan/main.go:1987 (func readKeyFile)`)
-- The server clears the variables of the settings that are marked sensitive, and each secret variable that no setting declares. (`cmd/opendustpan/envclear.go:22 (func clearSensitiveEnv)`, `internal/cli/setting.go:363 (func SensitiveEnvs)`; the setting `DUSTPAN_KEY_ENCRYPTION_KEY` is in `internal/cli/settings.go`)
+- The server runs the check of the data keys and of the installation data keys at start. It does not read `ListItemKeyWrapperIDs`. The instance row is written before the key check. (`pkg/dustpan/dustpan.go:3143 (func startUp)`, which calls `registerInstance` and then `secret.CheckWrapper` at line 3154; `pkg/secret/itemkey.go:243 (method ListItemKeyWrapperIDs)`)
+- An item key record holds its wrapper ID and the name of its blob. `NewKey` makes the blob key of one write, and its comment names the rewrap to a new version, but no code rewraps an item key. (`pkg/secret/itemkey.go:199 (type ItemKey)`, `pkg/secret/itemkeyblob.go:253 (method NewKey)`)
+- The key-encryption key comes from one variable or one file, and the variable is cleared from the environment after the read. When both are set, the value wins and the file is ignored. (`cmd/opendustpan/main.go:2151 (func loadKeyEncryptionKey)`, clear at `cmd/opendustpan/main.go:2157`, `cmd/opendustpan/main.go:2169 (func loadKeyEncryptionKeyFrom)`; the direct wrapper path clears at `cmd/opendustpan/main.go:1076 (func directKeyWrapper)`)
+- The key file is checked with `os.Stat` and then read with `os.ReadFile`, which follows a symbolic link. (`cmd/opendustpan/main.go:2199 (func readKeyFile)`)
+- The server clears the variables of the settings that are marked sensitive, and each secret variable that no setting declares. (`cmd/opendustpan/envclear.go:22 (func clearSensitiveEnv)`, `internal/cli/setting.go:395 (func SensitiveEnvs)`; the setting `DUSTPAN_KEY_ENCRYPTION_KEY` is in `internal/cli/settings.go`)
 - A restore proves that the one wrapper names one of the wrapper IDs of the manifest. A manifest with two IDs passes when the wrapper holds only one of them. (`pkg/backup/staging.go:295 (method run of backupKeyCheck)`, the comparison at line 306)
-- A backup starts in `begin`, and a restore starts in `Start` with `admitStart`. Neither reads a rotation state. (`pkg/backup/service.go:703 (method begin)`, `pkg/backup/service.go:377 (method Start)`, `pkg/backup/restore_service.go:519 (method admitStart)`)
-- The instance version row holds the ID, the binary version and the start time. It is no liveness lease: a process that dies leaves its row, and an administrator removes it with `DELETE /api/server/instances/{id}`. (`pkg/installation/instances.go:29 (type Instance, doc "leaves its row")`, `pkg/dustpan/instances.go:66 (method registerInstance)`, `internal/api/server/instances.go:32`)
-- Durable operations with a claim, ordered steps and resume exist. (`pkg/durable/durable.go:1 (package durable)`, `pkg/backup/restore_operation.go:253 (const RestoreOperationKind)`)
-- The server audit scope takes an entry through `AppendServer`, and the kind `change` exists. `AppendServer` of SQLite opens its own transaction. The method `inAuditedTx` writes a change and its entry in one transaction. (`pkg/audit/audit.go:847 (method AppendServer)`, `pkg/audit/audit.go:54 (const KindChange)`, `internal/store/sqlite/audit.go:99 (method AppendServer)`, `internal/store/sqlite/audit.go:124 (method inAuditedTx)`, `internal/store/postgres/audit.go:163 (method inAuditedTx)`)
-- A service can take the caller and the authorizer, check the action at the point of use and return a sentinel for a denial. (`internal/trustrulesvc/service.go:536 (method authorizeCreate)`, `pkg/identity/identity.go:1172 (type Authorizer)`)
-- The installation actions are `server:*`, with `installation:store-check` and `installation:read-gates` as the two `installation:*` constants. No action for the key-encryption key exists. (`pkg/identity/identity.go:266 (const ActionInstallationStoreCheck)`, `pkg/identity/identity.go:270 (const ActionInstallationReadGates)`)
-- Only the site administrator holds the actions in `siteOnlyActions`, which are in the administration family and are removed from the account administrator. (`pkg/access/roles.go:252 (func siteOnlyActions)`, `pkg/access/access.go:180` for the family of `server:manage-sign-in`)
-- A write that needs a fresh authentication is wrapped by `Handler.fresh`. A request with an access token answers 403 `mfa.fresh-step-required`. (`internal/api/server/freshness.go:303 (method fresh)`, `internal/api/server/freshness.go:133 (func requireFresh)`; first use: `internal/api/server/audit_chain.go:92`)
+- A backup starts in `begin`, and a restore starts in `Start` with `admitStart`. Neither reads a rotation state. (`pkg/backup/service.go:728 (method begin)`, `pkg/backup/service.go:391 (method Start)`, `pkg/backup/restore_service.go:528 (method admitStart)`)
+- The instance version row holds the ID, the binary version and the start time. It is no liveness lease: a process that dies leaves its row, and an administrator removes it with `DELETE /api/server/instances/{id}`. (`pkg/installation/instances.go:29 (type Instance, doc "leaves its row")`, `pkg/dustpan/instances.go:107 (method registerInstance)`, `internal/api/server/instances.go:32`)
+- Durable operations with a claim, ordered steps and resume exist. (`pkg/durable/durable.go:1 (package durable)`, `pkg/backup/restore_operation.go:255 (const RestoreOperationKind)`)
+- The server audit scope takes an entry through `AppendServer`, and the kind `change` exists. `AppendServer` of SQLite opens its own transaction. The method `inAuditedTx` writes a change and its entry in one transaction. (`pkg/audit/audit.go:838 (method AppendServer)`, `pkg/audit/audit.go:54 (const KindChange)`, `internal/store/sqlite/audit.go:133 (method AppendServer)`, `internal/store/sqlite/audit.go:158 (method inAuditedTx)`, `internal/store/postgres/audit.go:215 (method inAuditedTx)`)
+- A service can take the caller and the authorizer, check the action at the point of use and return a sentinel for a denial. (`internal/trustrulesvc/service.go:548 (method authorizeCreate)`, `pkg/identity/identity.go:1212 (type Authorizer)`)
+- The installation actions are `server:*`, with `installation:store-check` and `installation:read-gates` as the two `installation:*` constants. No action for the key-encryption key exists. (`pkg/identity/identity.go:271 (const ActionInstallationStoreCheck)`, `pkg/identity/identity.go:275 (const ActionInstallationReadGates)`)
+- Only the site administrator holds the actions in `siteOnlyActions`, which are in the administration family and are removed from the account administrator. (`pkg/access/roles.go:282 (func siteOnlyActions)`, `pkg/access/access.go:185` for the family of `server:manage-sign-in`)
+- A write that needs a fresh authentication is wrapped by `Handler.fresh` or by `Handler.freshAlways`. `fresh` asks for no step while the setting `freshAuthEnabled` is off, which is its default (ADR 385), and then an access token passes. `freshAlways` reads no setting: a request with an access token always answers 403 `mfa.fresh-step-required`. (`internal/api/server/freshness.go:341 (method fresh)`, `internal/api/server/freshness.go:153 (func requireFresh)`; first use: `internal/api/server/audit_chain.go:92`; `freshAlways` at `internal/api/server/freshness.go:369`, used by the passkey routes and the local-user reset)
 - A route row declares method, path, scope, actions, resolver and handler; the store check routes are the model. (`internal/api/server/store_checks.go:126 (func row)`, operation labels at `internal/api/server/operations_storecheck.go:15`)
-- A command can be a client that sends nothing: the audit chain approve command. A client command takes `Settings: SettingsFor("server", "ca-file")`. (`internal/cli/audit_chain.go:17 (func AuditChainApproveCommand)`, `internal/cli/store_check.go:11`, command table `cmd/opendustpan/commands.go:53`)
-- The password sign-in answers a session cookie, and `GET /api/server/session` answers the CSRF value. (`internal/api/server/localusers.go:43 (const localSignInPath)`, `internal/api/server/signin.go:48 (const sessionPath)`, `docs/guides/local-users.md` section "Sign in")
-- The upgrade check always answers that a key-encryption key exists. (`internal/api/server/upgrade.go:92`; test `internal/api/server/upgrade_test.go:397 (func TestUpgradeCheckAnswersKeyEncryptionKey)`)
+- A command can be a client that sends nothing: the audit chain approve command. A client command takes `Settings: SettingsFor("server", "ca-file", "allow-tls12")`. (`internal/cli/audit_chain.go:17 (func AuditChainApproveCommand)`, `internal/cli/store_check.go:11`, command table `cmd/opendustpan/commands.go:36`)
+- The password sign-in answers a session cookie, and `GET /api/server/session` answers the CSRF value. (`internal/api/server/localusers.go:45 (const localSignInPath)`, `internal/api/server/signin.go:47 (const sessionPath)`, `docs/guides/local-users.md` section "Sign in")
+- The upgrade check always answers that a key-encryption key exists. (`internal/api/server/upgrade.go:92`; test `internal/api/server/upgrade_test.go:404 (func TestUpgradeCheckAnswersKeyEncryptionKey)`)
 
-Differences from the earlier text of this change: the earlier draft rewrapped "namespace key versions", which main does not have; it named the tests at wrong lines; it needed a rotation route that the audit of main showed was not decided; and it let the new key arrive in a running process, which cannot read a changed environment (the variable is cleared at start, `cmd/opendustpan/main.go:1945`). This version reads both keys at the start of the process.
+Differences from the earlier text of this change: the earlier draft rewrapped "namespace key versions", which main does not have; it named the tests at wrong lines; it needed a rotation route that the audit of main showed was not decided; and it let the new key arrive in a running process, which cannot read a changed environment (the variable is cleared at start, `cmd/opendustpan/main.go:2157`). This version reads both keys at the start of the process.
 
 ## Owner decisions (owner, 2026-11-20)
 
-- **Question 1: the action (owner, 2026-11-20).** A NEW installation action, held by the site administrator only, that needs a fresh authentication step. Name: `installation:rotate-key-encryption-key`, in the area `installation:` as ADR 210 decision 7 and the constants at `pkg/identity/identity.go:266` and `pkg/identity/identity.go:270` show. Its object is `ServerObject`. It joins the administration family and `siteOnlyActions` (`pkg/access/roles.go:252`), so the account administrator and the operator do not hold it. One action covers start, show, resume and finish. The fresh step applies to start and finish. Resume and show need the action only, because resume runs batches of a rotation that the administrator already started and show reads.
+- **Question 1: the action (owner, 2026-11-20).** A NEW installation action, held by the site administrator only, that needs a fresh authentication step. Name: `installation:rotate-key-encryption-key`, in the area `installation:` as ADR 210 decision 7 and the constants at `pkg/identity/identity.go:271` and `pkg/identity/identity.go:275` show. Its object is `ServerObject`. It joins the administration family and `siteOnlyActions` (`pkg/access/roles.go:282`), so the account administrator and the operator do not hold it. One action covers start, show, resume and finish. The fresh step applies to start and finish. Resume and show need the action only, because resume runs batches of a rotation that the administrator already started and show reads.
 - **Question 2: the old key (owner, 2026-11-20).** `DUSTPAN_KEY_ENCRYPTION_KEY_OLD` and `DUSTPAN_KEY_ENCRYPTION_KEY_OLD_FILE`, with the same format, file mode rule and clear rule as ADR 23 decision 1. The process builds `Rotating` when it holds the old key, with the new key as the writer and the old key as the reader only.
 - **Question 3: API and CLI (owner, 2026-11-20).** A REST API and a CLI command. The command is a client of the API (ADR 17, ADR 39).
 - **Question 4: backup targets (owner, 2026-11-20).** The rewrap does not delete old item key blobs in a backup target. A restore of an older backup needs the old key (ADR 217 decision 21), and retention removes old backups.
@@ -135,6 +196,18 @@ An Opus review (rev2) of version 8 found the gaps below. Each rule follows from 
 - A backup is refused while a rotation is active. This is the simplest rule. The other choice, a delete of the old blobs in a last step at finish, changes the order of the rewrap and leaves the live store with no point where a backup is safe (design decision 9).
 - The old blob delete is a stored list, and finish needs the list empty (design decision 5).
 - The service checks the action itself (design decision 11).
+
+## Facts of main that changed this version (version 17)
+
+The change was written at `74db479f9`. This version is checked against `6726d8f8b`. The differences are:
+
+- **A fifth family.** Main has the session key ring (`session_keys`), which the text did not list. After the removal of the old key, the server would not start.
+- **The state read inside a transaction.** The item key and the idempotency key are wrapped inside an open store transaction. A state read through the store in that place can wait for the transaction that waits for it. Design decision 3 now reads the state in the transaction of the caller for these two families.
+- **A restore that runs.** The text refused a restore during a rotation, but not a rotation start during a restore. The swap of a restore could then bring rows of the old key in after the start.
+- **The namespace fence.** A write of a data key and of an item key carries the fence of its namespace. The rewrap does too (design decision 2).
+- **After a restore.** A restore empties the session key ring, and the server makes a new version with the key that it writes with. So a restored backup never holds the old wrapper ID alone, and a server with the old key alone does not start on it. The steps of design decision 10 stay as they were.
+- **A finished rotation of another pair.** `Rotating` refused to wrap when the new key of the latest rotation was not one of its two keys, also after the finish. A later rotation to a third key could then block each write. Design decision 3 limits the refusal to a started rotation.
+- **The fresh step.** ADR 385 made `Handler.fresh` opt-in. Start and finish use `Handler.freshAlways`, because the owner decision of 2026-11-20 asks for a fresh step with no condition.
 
 ## Security change
 
@@ -157,7 +230,7 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 **ADR 217: Customer-managed keys for each namespace: the key hierarchy and rotation (owner)** (all decisions owner-tagged).
 
 - Decisions that apply: 19, 21 (current). Decisions 1 and 18 describe a hierarchy that main does not have.
-- Changed by: ADR 220 changes decision 18. Current rule: this ADR, with ADR 220.
+- Changed by: ADR 220 changes decision 18; ADR 420 changes decision 1. Current rule: this ADR, with ADR 220, 420.
 - Quote 19: "A rotation above them changes their wrap only."
 - Quote 21: "The rewrap command of ADR 23 decision 4 wraps each namespace key version and each sign-in secret again. It does not touch customer keys. A restore of a backup made before a rotation of the key-encryption key needs the old key-encryption key, because the backup holds the wraps under it."
 - Effect: main has no namespace key version, so the rewrap acts on the records that the key-encryption key wraps directly today. When the namespace key lands, the rewrap changes to its records in that change. Decision 21 is the reason that the rewrap never deletes old item key blobs in a backup target (owner, 2026-11-20, question 4). The restore rule holds as written.
@@ -166,7 +239,8 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 **ADR 151: Redaction, and an item key for each history item** (not owner-tagged).
 
 - Decisions that apply: 2 (changed by ADR 217) and the consequence about rotation. The consequence is in the section "Consequences", not in a numbered decision; it extends decision 3 (extends ADR 23 decision 3).
-- Changed by: ADR 154, 210, 217, 220, 384. Current rule: this ADR, with ADR 154, 210, 217, 220, 384.
+- Changed by: ADR 154, 210, 217, 220, 384, 420. Current rule: this ADR, with ADR 154, 210, 217, 220, 384, 420.
+- Decision 9 says that the wrapper IDs of the item key records count in the start-up check. Main does not count them. This change does.
 - Quote 1 (consequence): "A rotation of the key-encryption key (the rewrap command of ADR 23) must write a new key blob for each item key and delete the old one, in the live store and in each target. A target that holds a key wrapped by the old key-encryption key stays readable only with that key."
 - Quote 2 (ADR 217 decision 21, owner): "A restore of a backup made before a rotation of the key-encryption key needs the old key-encryption key, because the backup holds the wraps under it."
 - How the change obeys both: the rewrap writes a new blob for each item key and deletes the old blob in the live store, as the consequence says. It does not delete the old blob in a target, because a target belongs to backups, and a restore of an older backup needs the old blob with the old key (decision 21, owner). The second sentence of the consequence ("stays readable only with that key") already describes this state. Retention removes the old backups and so the old blobs (owner, 2026-11-20, question 4).
@@ -175,7 +249,7 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 **ADR 238: `opendustpan serve` needs decisions** (not owner-tagged).
 
 - Decisions that apply: 1 (current).
-- Changed by: ADR 315 extends; ADR 356 changes decision 3. Current rule: this ADR, with ADR 315, 356.
+- Changed by: ADR 315 extends; ADR 356 changes decision 3; ADR 387 changes decisions 6 and 10. Current rule: this ADR, with ADR 315, 356, 387.
 - Quote 1: "An explicit key. `serve` needs `DUSTPAN_KEY_ENCRYPTION_KEY`, `--key-encryption-key-file` (`DUSTPAN_KEY_ENCRYPTION_KEY_FILE`), or a KMS key-encryption key when that setting exists"
 - Effect: the new key keeps its sources. The old key adds its own two sources and never a flag. No KMS setting exists, so none is added.
 - Conflict: none.
@@ -183,7 +257,7 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 **ADR 216: Namespace administration and the operator scope** (owner-tagged (owner) decisions).
 
 - Decisions that apply: 3 and 4, the table and the list of operator actions; 5, the test of the table.
-- Changed by: ADR 273 changes decision 8. Current rule: this ADR, with ADR 273.
+- Changed by: ADR 273 and ADR 393 change decision 8; ADR 407 extends decision 6. Current rule: this ADR, with ADR 273, 393, 407.
 - Quote 5: "A test in `pkg/access` iterates each action constant of the area `installation:` (and of the old area `server:` while the code has it). It fails for each constant that the table of decision 3 or the list of decision 4 does not name. A new installation action cannot merge without a row."
 - Quote 1: "On a self-hosted installation with the defaults of ADR 215 decision 19, one site administrator holds both scopes."
 - Effect: the new action `installation:rotate-key-encryption-key` is an operator-scope action: it "changes how the whole installation runs" and "reads or writes data of more than one namespace" (decision 2). It needs a row in the table of decision 3 in the form of the existing rows (action, scope, namespace action, note): `installation:rotate-key-encryption-key` | operator | none | The key-encryption key wraps the data keys of every namespace. A task adds the row. The task changes no word of an owner decision. Main has no test of decision 5 (`rg 'ADR 216' --glob '*_test.go'` finds no hit); the row is the record.
@@ -211,6 +285,35 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chain and th
 - Effect: the guard against a plain `Unwrap` of a cursor is visibility (the port `secret.CursorSealer`, which has no `Unwrap`) and one `forbidigo` rule for the remaining callers. The change adds no source-scan test, no analyzer and no tool (round 4).
 - Conflict: none.
 
+**ADR 281: Any S3-compatible store: the database decides which write wins** (not owner-tagged).
+
+- Applies: item 8 of the work list: "A rewrap writes a key that holds an attempt part, and the record names that key." and "The reaper does not delete a new item key blob before its row commits."
+- Changed by: ADR 340 changes decision 2. Current rule: this ADR, with ADR 340.
+- Effect: design decision 5 writes the new blob with a new attempt part and names it in the record.
+- Conflict: none.
+
+**ADR 297: Console sessions are sealed cookies, not stored sessions** (not owner-tagged).
+
+- Decisions that apply: 10 (changed by ADR 420) and 11.
+- Changed by: ADR 301 extends decision 1; ADR 333 extends decision 4; ADR 420 changes decision 10. Current rule: this ADR, with ADR 301, 333, 420.
+- Quote 10: "The key-encryption key wraps each version (ADR 217), and SQL keeps the wrapped version (`session.KeyStore`)." and "A version that does not unwrap stops the start of the server."
+- Effect: the session key versions are the fifth family. A rewrap keeps the ID, the times and the key value of each version, so each session stays valid. After a leak of the key-encryption key, an attacker with a copy of the database knows the session keys too. The docs page tells the operator to rotate the ring with `retireAll` after the finish.
+- Conflict: none.
+
+**ADR 385: A fresh step is opt-in** (decision 1 is owner-tagged, 2026-11-15).
+
+- Changed by: ADR 431 changes decision 2. Current rule: this ADR, with ADR 431.
+- Quote 1: "It covers only the normal dangerous actions that use 2FA step-up (owner, 2026-11-15)."
+- Effect: the owner decision on this change is of 2026-11-20 and gives the fresh step no condition. So start and finish use the guard that reads no setting, as the local-user reset does.
+- Conflict: none when the later owner decision is read as it is written. The pull request of the routes asks the owner to confirm this reading. The stricter guard is the default until then.
+
+**ADR 420: Purpose keys: a key for one purpose can come from a key version** (owner-tagged decisions).
+
+- Decisions that apply: 1 and 2. Extended by ADR 426 (decision 4). Current rule: this ADR, with ADR 426.
+- Quote 1: "A **key version** is a key that the server stores, wraps, rotates, retires, destroys or shreds, or that a backup or a person can hold."
+- Effect: each session key version is a key version that the key-encryption key wraps. The rewrap derives no key and changes no key value.
+- Conflict: none.
+
 ## Open questions
 
 Open questions: none.
@@ -218,10 +321,10 @@ Open questions: none.
 **Q-3 (answered by the owner, option (a)).** Question: what is the API path for a site administrator when the MFA policy asks for a second factor? Answer: under a second-factor rule, start and finish of a rotation need a console session from a passkey sign-in in a browser. The page documents no `curl` path for that case.
 
 Facts on main (re-read at `74db479f9`):
-- "A password sign-in next to an identity provider needs a second factor. The server cannot ask for a second factor yet. So when you set the switch to `"true"` on an installation with an identity provider, each password sign-in answers `403` with the error code `local-user.second-factor-required`." (`docs/guides/local-users.md:45-48`).
-- "The server does not ask for a passkey as a second factor yet." (`docs/guides/passkeys.md:9-10`). A passkey is a sign-in of its own for a local user (`pkg/mfa/mfa.go:5`).
-- The fresh code is `requireFresh` (`internal/api/server/freshness.go:133-154`): a request with no console session, such as an access token, returns `errFreshStepRequired` (403 `mfa.fresh-step-required`). `Handler.fresh` passes a session only when the check of `sessionauth.Fresh` with the auth time of the session and the window holds (`internal/api/server/freshness.go:287`).
-- The password sign-in sets the auth time of the session (`internal/localusersvc/signin.go:203`) and the passkey sign-in sets it too (`internal/api/server/passkeysignin.go:294`). The step-up port is not a sign-in: "No adapter and no service implements them yet" (`internal/stepup/stepup.go:1-7`).
+- "A password sign-in next to an identity provider needs a second factor. The server cannot ask for a second factor yet. So when you set the switch to `"true"` on an installation with an identity provider, each password sign-in answers `403` with the error code `local-user.second-factor-required`." (`docs/guides/local-users.md:51-54`).
+- "The server does not ask for a passkey as a second factor yet." (`docs/guides/passkeys.md:11-12`). A passkey is a sign-in of its own for a local user (`pkg/mfa/mfa.go:5`).
+- The fresh code is `requireFresh` (`internal/api/server/freshness.go:153-175`): a request with no console session, such as an access token, returns `errFreshStepRequired` (403 `mfa.fresh-step-required`). `Handler.fresh` passes a session only when the check of `sessionauth.Fresh` with the auth time of the session and the window holds (`internal/api/server/freshness.go:288`).
+- The password sign-in sets the auth time of the session (`internal/localusersvc/signin.go:203`) and the passkey sign-in sets it too (`internal/api/server/passkeysignin.go:348`). The step-up port is not a sign-in: "No adapter and no service implements them yet" (`internal/stepup/stepup.go:1-7`).
 - The owner-tagged freshness decision is ADR 227 (decision 2 "One window everywhere (owner)"); ADR 56 is not owner-tagged, and ADR 227 supersedes its decisions 2 and 3.
 - Decision 12 of round 4 said a TOTP second step works from `curl`. That fact was wrong. Decision 12 is withdrawn in the record as "wrong fact, returned to the owner" and is not deleted from the history of this change. The owner answer to Q-3 replaces its text.
 
@@ -238,7 +341,7 @@ All other questions are answered by the owner on 2026-11-20 (section "Owner deci
 | R2-1. How a person reaches start and finish before the console exists | The documented API path with a password sign-in; the CLI prints it | Spec requirement "Rotation API and command"; task 4.4 |
 | R2-2. What abort means | There is no abort; a rotation only moves forward | Spec requirement "Finish"; design decision 13 |
 | R2-3. A process that holds the old key after finish | The server refuses to start and names the variable | Spec requirement "Start-up with a rotation"; design decision 10 |
-| 12 (was Q-1). The API path under an MFA policy | Withdrawn: wrong fact, returned to the owner. Main has no second sign-in step (`docs/guides/local-users.md:45-48`) | Replaced by Q-3 |
+| 12 (was Q-1). The API path under an MFA policy | Withdrawn: wrong fact, returned to the owner. Main has no second sign-in step (`docs/guides/local-users.md:51-54`) | Replaced by Q-3 |
 | Q-3. The API path under a second-factor rule | Option (a): start and finish need a console session from a passkey sign-in in a browser; the page documents no `curl` path for that case | Spec scenario "Second-factor rule"; design decision 14; task 4.4 |
 | 13 (was B-c). A restore of a backup from before the rotation | Row 11 refuses only when the stored data holds no old ID; the restored backup runs on a `Rotating` (B, A) server through `POST /api/dustpan/v1/restores`, then a `Rotating` (A, B) server starts (row 12) and runs a new rotation; this keeps ADR 217 decision 21 | Spec requirement "Start-up with a rotation" (rows 11 and 12, scenario "Restore of a backup from before the rotation"); design decision 10; task 1.9 |
 
