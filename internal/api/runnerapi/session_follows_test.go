@@ -585,17 +585,17 @@ type followsDenial struct {
 func (p *followsPlan) refusalCase(t *testing.T, e *env, mode string) followsDenial {
 	t.Helper()
 	ns := p.row.Unit.Namespace
-	want := trigger.ErrSaverDenied
+	want := trigger.ErrRunAs
 	subject := "ci-plan"
-	reason := "the last saver of the trigger no longer holds the actions of a start"
+	reason := "trigger.run-as-denied"
 	switch mode {
 	case "disabled", "missing", "unwired":
-		want, subject, reason = trigger.ErrRunAs, "system", "trigger.run-as-denied"
+		subject = "system"
 		if mode == "disabled" {
 			p.disableActor(t)
 		}
 	case "bound":
-		want, reason = trigger.ErrRunAs, "trigger.run-as-denied"
+		// The service has no authorization port in this fixture.
 	case "revoked":
 		// Only planner holds unit:run-plan, so the revoke of planner alone
 		// takes the start action away. The saver keeps every other action of

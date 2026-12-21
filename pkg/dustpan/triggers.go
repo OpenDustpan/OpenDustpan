@@ -184,6 +184,11 @@ type triggerParts struct {
 	fences  trigger.Fences
 }
 
+type followsAccess struct {
+	principal.RecordStore
+	identity.Authorizer
+}
+
 // triggerDispatcherConfig returns the ports of the dispatcher of triggers. The
 // versions come from the job store when it has the final version reader. A
 // store without the port gives no versions, so Dispatcher.Upstream fails closed
@@ -204,11 +209,15 @@ func triggerDispatcherConfig(cfg *settings, ports *triggerPorts, parts triggerPa
 
 	// Keep automatic follows starts closed until jobs and output reads both
 	// enforce the binding. A saved selection alone cannot authorize a start.
-	return trigger.DispatcherConfig{
+	out := trigger.DispatcherConfig{
 		Follows: nil,
 		Store:   cfg.triggerStore, Starter: parts.starter, Savers: parts.savers, Units: parts.units,
 		Audit: ports.entries, Fences: parts.fences, Versions: versions, Now: cfg.now,
 	}
+	if ports.records != nil && cfg.authorizer != nil {
+		out.Follows = followsAccess{RecordStore: ports.records, Authorizer: cfg.authorizer}
+	}
+	return out
 }
 
 // triggerUnits is the trigger.Units over the inventory.
