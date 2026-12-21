@@ -1388,6 +1388,54 @@ func TestExplain(t *testing.T) {
 	}
 }
 
+// TestGrantIDsFor proves that the answer names each grant that gives the
+// action, through the principal and through a group, and no other grant that
+// the principal holds on the object.
+func TestGrantIDsFor(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	p := f.person(t, "alice")
+	ops := f.group(t, "ops", "alice")
+	acme := identity.NamespaceObject("acme")
+
+	f.grant(t, prn("alice"), access.RoleViewer, acme)
+	f.grant(t, ops, access.RoleAdmin, acme)
+	f.grant(t, ops, access.RoleAdmin, identity.NamespaceObject("beta"))
+
+	all, err := f.authz.Explain(t.Context(), p, acme)
+	if err != nil || len(all.Grants) != 2 {
+		t.Fatalf("explain = %+v, %v; want 2 grants", all.Grants, err)
+	}
+
+	want := map[string]string{}
+	for _, g := range all.Grants {
+		want[g.Role] = g.ID
+	}
+
+	admin := p
+	admin.Admin = true
+
+	both := []string{want[access.RoleViewer], want[access.RoleAdmin]}
+	slices.Sort(both)
+
+	for _, tc := range []struct {
+		p      identity.Principal
+		action identity.Action
+		want   []string
+	}{
+		{p, identity.ActionNamespaceRead, both},
+		{p, identity.ActionRegistryManage, []string{want[access.RoleAdmin]}},
+		{p, identity.ActionServerBackup, nil},
+		{admin, identity.ActionRegistryManage, nil},
+	} {
+		got, err := f.authz.GrantIDsFor(t.Context(), tc.p, tc.action, acme)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("grants of %s (admin %t) = %v, %v; want %v", tc.action, tc.p.Admin, got, err, tc.want)
+		}
+	}
+}
+
 // TestExplainListsOnlyGrantsThatGive proves that an answer lists only the
 // grants that give an action: not a grant whose custom role no longer
 // exists, and not a grant below the installation whose role gives no data

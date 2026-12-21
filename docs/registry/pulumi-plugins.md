@@ -257,6 +257,17 @@ and the SHA-256 of the stored archive. The answer has the header
 `X-Dustpan-Archive-SHA256` with the SHA-256 that the server checked. The
 download of step 3 has the same header.
 
+The audit log says who got a URL, why and what it downloaded. The entry of the
+lookup and each entry of a download with a valid URL hold these changes, so
+the same `registry.urlIssuance` value joins them. No entry holds the URL.
+
+| Change | Value |
+| --- | --- |
+| `registry.urlIssuance` | The ID of this URL. |
+| `registry.urlKeyId` | The session key version that signed the URL. |
+| `registry.urlExpiresAt` | The end of the 300 seconds. |
+| `registry.readGrants` | The IDs of the grants that give the principal `registry:read` in the namespace at that time. `administrator` for an administrator token, which needs no grant. `none` when no stored grant gives it. A download that the server refuses before or at the access check has no such change. |
+
 The Pulumi CLI shows only the status of a refused download, not its text:
 
 | Status | Cause | What to do |

@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/registry/pluginurl"
 	"opendustpan.org/opendustpan/internal/registry/service"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/registry"
 	"opendustpan.org/opendustpan/pkg/registry/pgpverify"
@@ -43,8 +44,11 @@ type registrySettings struct {
 
 // newRegistryService builds the registry service, or returns nil when no
 // registry store is set. onFailure counts a refused publish whose audit entry
-// could not be written.
-func newRegistryService(cfg *settings, ring *sessionkeysvc.Ring, onFailure func()) (*service.Service, error) {
+// could not be written. grants names the grants in the entries of the signed
+// plugin URLs; nil means a store that keeps no grants.
+func newRegistryService(
+	cfg *settings, grants *access.Service, ring *sessionkeysvc.Ring, onFailure func(),
+) (*service.Service, error) {
 	// Defense in depth: the start check of the binary and service.New refuse a
 	// negative bound too. This check stays so that a program that embeds the
 	// server gets an error that names the option, also with no registry store.
@@ -90,6 +94,12 @@ func newRegistryService(cfg *settings, ring *sessionkeysvc.Ring, onFailure func(
 		return nil, fmt.Errorf("namespace store keeps no installation audit entries: %w", ErrMissingOption)
 	}
 
+	// A nil *access.Authorizer must not become a non-nil interface.
+	var namer service.GrantNamer
+	if grants != nil {
+		namer = grants.Authorizer()
+	}
+
 	svc, err := service.New(service.Config{
 		Store:                       cfg.registry.releases,
 		Keys:                        cfg.registry.keys,
@@ -110,6 +120,7 @@ func newRegistryService(cfg *settings, ring *sessionkeysvc.Ring, onFailure func(
 		MaxPluginSpools:             cfg.maxPluginSpools,
 		MaxPluginSpoolsPerPrincipal: cfg.maxPluginSpoolsPerPrincipal,
 		PluginURLs:                  signer,
+		Grants:                      namer,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("registry service: %w", err)
@@ -123,7 +134,7 @@ func newRegistryService(cfg *settings, ring *sessionkeysvc.Ring, onFailure func(
 func newRegistryHandler(
 	svc services, cfg *settings, ring *sessionkeysvc.Ring, onFailure func(),
 ) (http.Handler, error) {
-	regSvc, err := newRegistryService(cfg, ring, onFailure)
+	regSvc, err := newRegistryService(cfg, svc.access, ring, onFailure)
 	if err != nil || regSvc == nil {
 		return nil, err
 	}
@@ -168,7 +179,7 @@ var errRegistryNoSessionKeys = errors.New("the registry protocol needs the sessi
 func newRegistryProtocol(
 	cfg *settings, publicURL string, ring *sessionkeysvc.Ring, onFailure func(),
 ) (*tfe.RegistryConfig, error) {
-	regSvc, err := newRegistryService(cfg, nil, onFailure)
+	regSvc, err := newRegistryService(cfg, nil, nil, onFailure)
 	if err != nil || regSvc == nil || publicURL == "" {
 		return nil, err
 	}

@@ -860,6 +860,8 @@ func (s *Service) recordPlugin(
 			audit.Change{Key: "registry.archiveSha256", Old: nil, New: arch.SHA256, Layer: "", TakesEffect: ""})
 	}
 
+	e.Changes = append(e.Changes, c.urlFacts...)
+
 	if _, err := s.auditor.Append(context.WithoutCancel(ctx), rec.Fence(), e); err != nil {
 		// The cause is a fixed text: the error of the audit store can hold a host,
 		// a user or a statement, and the log must not carry it.

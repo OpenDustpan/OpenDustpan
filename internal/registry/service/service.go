@@ -126,6 +126,21 @@ type Config struct {
 	// CLI with a purpose key of the session key ring. Nil means no signer:
 	// the lookup and the signed download answer ErrNoSigner.
 	PluginURLs *pluginurl.Signer
+	// Grants names the stored grants that give a principal the read action, for
+	// the audit entries of the signed plugin URLs. Nil means that the server
+	// keeps no grants: the entries then say so.
+	Grants GrantNamer
+}
+
+// GrantNamer names the stored grants behind an allowed action.
+// access.Authorizer satisfies it. It decides nothing: Authorizer decides.
+type GrantNamer interface {
+	// GrantIDsFor returns the IDs of the grants that give action to p on obj,
+	// and none for an administrator, who needs no grant. It returns the store
+	// errors of the adapter.
+	GrantIDsFor(
+		ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+	) ([]string, error)
 }
 
 // DefaultMaxPluginSpoolsPerPrincipal is the default bound of the plugin downloads
@@ -192,6 +207,8 @@ type Service struct {
 	spoolDir string
 	// pluginURLs signs the plugin download URLs, or is nil.
 	pluginURLs *pluginurl.Signer
+	// grants names the grants in the entries of the signed URLs, or is nil.
+	grants GrantNamer
 }
 
 // checkConfig returns ErrMissingDependency for the first port of cfg that is nil.
@@ -260,6 +277,7 @@ func New(cfg Config) (*Service, error) {
 		spoolBlob:  nil,
 		spools:     newSpoolGate(cfg.MaxPluginSpools, cfg.MaxPluginSpoolsPerPrincipal),
 		pluginURLs: cfg.PluginURLs,
+		grants:     cfg.Grants,
 		spoolDir:   "",
 	}
 
@@ -292,6 +310,9 @@ func New(cfg Config) (*Service, error) {
 type Caller struct {
 	Principal identity.Principal
 	By        audit.Entry
+	// urlFacts names the signed plugin URL that the caller downloads with. Each
+	// entry of the download holds it. It never holds the token.
+	urlFacts []audit.Change
 }
 
 // check refuses a caller that has no subject, because every release and every

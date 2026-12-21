@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/registry/modulecheck"
@@ -197,6 +198,10 @@ func (s *Service) serverEntry(c *Caller, d serverDenial) audit.Entry {
 	e.Reason = d.reason
 	e.Version = ""
 	e.Changes = d.changes
+
+	if c != nil {
+		e.Changes = slices.Concat(d.changes, c.urlFacts)
+	}
 
 	return e
 }

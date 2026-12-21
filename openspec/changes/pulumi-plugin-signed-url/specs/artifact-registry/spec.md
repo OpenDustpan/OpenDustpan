@@ -50,7 +50,7 @@ When a caller asks `GET /api/registry/packages?name={name}`, the server SHALL an
 
 ### Requirement: Signed plugin URL
 
-The server SHALL sign each plugin download URL with the purpose key of the session key ring, over a length-prefixed message of the prefix `pu1`, the namespace ID, the plugin, the version, the expiry, the issuer principal ID and the issuance ID, to which the ring adds the purpose label and the key ID. The server SHALL put the signature in a path segment, and SHALL accept it for at most 360 seconds.
+The server SHALL sign each plugin download URL with the purpose key of the session key ring, over a length-prefixed message of the prefix `pu1`, the namespace ID, the plugin, the version, the expiry, the subject, the kind and the administrator flag of the issuer and the issuance ID, to which the ring adds the purpose label and the key ID. The server SHALL put the signature in a path segment, and SHALL accept it for at most 360 seconds.
 
 #### Scenario: URL covers each platform of the version
 - **WHEN** the Pulumi CLI appends `pulumi-resource-payments-v1.0.0-darwin-arm64.tar.gz` to a URL issued for `acme/payments` version `1.0.0`
@@ -102,11 +102,15 @@ The server SHALL sign each plugin download URL with a key that HKDF-SHA256 deriv
 
 ### Requirement: Download with a signed plugin URL
 
-When a client requests `GET /api/dustpan/v1/plugin-downloads/{token}/{file}`, the server SHALL verify the signature and the expiry before any store read, SHALL check again that the issuer holds `registry:read` on the namespace, SHALL refuse a revoked version, SHALL check the SHA-256 of the stored archive before the first byte, and SHALL audit each answer with the issuer, the grants and the issuance ID.
+When a client requests `GET /api/dustpan/v1/plugin-downloads/{token}/{file}`, the server SHALL verify the signature and the expiry before any store read. It SHALL check again that the issuer holds `registry:read` on the namespace and that the version is not revoked, and check the SHA-256 of the stored archive before the first byte. It SHALL audit each answer, with the issuer, the issuance ID and the session key version when the URL verifies.
 
 #### Scenario: Valid download
 - **WHEN** the Pulumi CLI downloads with a valid URL and no `Authorization` header
-- **THEN** the server streams the checked archive with `Cache-Control: no-store` and `X-Dustpan-Archive-SHA256`, and writes an audit entry with the issuer principal, the grants that give `registry:read`, the issuance ID and the platform.
+- **THEN** the server streams the checked archive with `Cache-Control: no-store` and `X-Dustpan-Archive-SHA256`, and writes an audit entry with the issuer principal, the grants that give `registry:read`, the issuance ID, the session key version ID and the platform.
+
+#### Scenario: Grants cannot be read
+- **WHEN** the server cannot read the grants of the issuer at the issue or at the download
+- **THEN** the server gives out no URL and no archive byte, and writes a failure audit entry.
 
 #### Scenario: Grant revoked after issue
 - **WHEN** the grant of the issuer is revoked after the issue and before the download

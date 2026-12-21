@@ -3218,7 +3218,7 @@ func newPulumiHandler(
 		sessionPolicy = policies
 	}
 
-	regSvc, err := newRegistryService(cfg, deps.console.ring, func() { observed.IncAuditAppendFailure() })
+	regSvc, err := newRegistryService(cfg, svc.access, deps.console.ring, func() { observed.IncAuditAppendFailure() })
 	if err != nil {
 		return nil, err
 	}
