@@ -1000,8 +1000,8 @@ func testJournalBuildIsolation(t *testing.T, f fixture) {
 	}
 }
 
-// testJournalBuildRefusals shows that a build refused for a preview, a dry run or a stale
-// sequence removes nothing from the journal.
+// testJournalBuildRefusals shows that a build refused for a preview, a dry run
+// or a stale sequence removes nothing from the journal.
 func testJournalBuildRefusals(t *testing.T, f fixture) {
 	t.Helper()
 
