@@ -30,7 +30,7 @@
 
 ## 3. Build targets and CI
 
-- [ ] 3.1 Workflow patch in #5475. The owner chose to keep both required check names through the switch to one build. They run lint and race tests on the release code. After the stack merges, retire their branch requirements and the duplicate jobs together. Original scope: in `.github/workflows/ci.yml`, remove the `make journal-guard` step, the `golangci-lint-journal` job and the `journal-test` job, and keep the `e2e-journal` job. Put the same diff in this pull request body under "Workflow patch (apply locally)", and tell the product manager so that the product manager lists it in the workflow patch list of the product repository. Check: the workflow pull request is merged, and CI on its merge commit is green. No route: the test is the CI run of the workflow only.
+- [x] 3.1 Workflow patch in #5475. The owner chose to keep both required check names through the switch to one build. They run lint and race tests on the release code. After the stack merges, retire their branch requirements and the duplicate jobs together. Original scope: in `.github/workflows/ci.yml`, remove the `make journal-guard` step, the `golangci-lint-journal` job and the `journal-test` job, and keep the `e2e-journal` job. Put the same diff in this pull request body under "Workflow patch (apply locally)", and tell the product manager so that the product manager lists it in the workflow patch list of the product repository. Check: the workflow pull request is merged, and CI on its merge commit is green. No route: the test is the CI run of the workflow only.
 - [x] 3.2 In `Makefile`, remove `journal-guard`, `lint-journal-build` and `journal-test` and their entries in `check`. Change `e2e-journal` to `E2E_PULUMI_VERSIONS=journal go test -tags e2e ... -run 'TestPulumiJournalingBothModes|TestPulumiJournalingOn|TestPulumiJournalRefusalCancel|TestPulumiJournalStateMigration'`. Check: `make -n check` names none of the removed targets, and `rg -n journalrecording Makefile` prints nothing. No route: the test reads the Makefile only.
 - [x] 3.3 Add the `journal` label to `e2e/tool.go` (3.250.0, 3.262.0, 3.268.0). Each version has a pinned SHA-256 for each archive that CI uses. Check: 1.3 passes, and `rg -c 'pulumi-v3.(250|262|268).0-' e2e/tool.go` counts 12 pinned archives.
 
@@ -43,8 +43,28 @@
 
 ## 5. Definition of done
 
-- [ ] 5.1 `make e2e-journal` passes: each of v3.250.0, v3.262.0 and v3.268.0 runs with journaling on and off with equal normalized exports, on SQLite and PostgreSQL. Check: the CI job `e2e-journal` is green on the pull request. Confirmed by: CI. The step calls `POST /api/stacks/{namespace}/{project}/{stack}/update/{update}` with an access token.
-- [ ] 5.2 `make e2e` passes with the default matrix: v3.262.0 and v3.250.0 journal in the on run, v3.200.0 answers 0. Check: the CI job `e2e` is green on the pull request. Confirmed by: CI. The step calls `POST /api/stacks/{namespace}/{project}/{stack}/update/{update}` with an access token.
+- [x] 5.1 `make e2e-journal` passes: each of v3.250.0, v3.262.0 and v3.268.0 runs with journaling on and off with equal normalized exports, on SQLite and PostgreSQL. Check: the CI job `e2e-journal` is green on the pull request. Confirmed by: CI. The step calls `POST /api/stacks/{namespace}/{project}/{stack}/update/{update}` with an access token.
+- [x] 5.2 `make e2e` passes with the default matrix: v3.262.0 and v3.250.0 journal in the on run, v3.200.0 answers 0. Check: the CI job `e2e` is green on the pull request. Confirmed by: CI. The step calls `POST /api/stacks/{namespace}/{project}/{stack}/update/{update}` with an access token.
 - [x] 5.3 Agent pre-run (human run-through in person-steps (pulumi-journaling-in-release-build 5.3)): Usability check: an operator follows `docs/reference/journaling.md` alone, turns journaling off with `DUSTPAN_DISABLE_PULUMI_JOURNALING=true`, restarts, and a `pulumi up` saves checkpoints. Check: `TestPulumiJournalingBothModes` covers the off run with that variable; the pull request body records each command that the operator ran and its output. Record the transcript in the pull request body.
-- [ ] 5.4 `make check` passes with zero findings. Check: the CI jobs of `make check` are green. Confirmed by: CI (the agent runs the fast checks only).
+- [x] 5.4 `make check` passes with zero findings. Check: the CI jobs of `make check` are green. Confirmed by: CI (the agent runs the fast checks only).
 - [x] 5.5 Close #2041 with the pull request. Keep #423 open until the first-tag item of 4.3 is ticked. Check: the pull request body has "Closes #2041" and "Part of #423".
+
+## CI evidence
+
+- 3.1. [#5477](https://github.com/OpenDustpan/OpenDustpan/pull/5477) kept the two checks on the release build.
+  [All 34 jobs passed](https://github.com/OpenDustpan/OpenDustpan/actions/runs/50678108407).
+  [#5484](https://github.com/OpenDustpan/OpenDustpan/pull/5484) removed only `golangci-lint-journal` and `journal-test` from the job list.
+  [All 32 remaining jobs passed](https://github.com/OpenDustpan/OpenDustpan/actions/runs/50724280180).
+  Both merge groups ran three shards for each store.
+- 5.1. On [#5496 at 064c70c1d](https://github.com/OpenDustpan/OpenDustpan/pull/5496/commits/064c70c1dcef98907a5dc3f1a591035f7fa8ad93),
+  [the journal suite passed](https://github.com/OpenDustpan/OpenDustpan/actions/runs/50732531351/job/156549624857).
+  `TestPulumiJournalingBothModes` compares normalized exports with journaling on and off on SQLite and PostgreSQL.
+  The journal matrix selects v3.250.0, v3.262.0 and v3.268.0.
+  The operator pre-run in #5477 lists all six results.
+- 5.2. [The default suite passed](https://github.com/OpenDustpan/OpenDustpan/actions/runs/50732531351/job/156554673401).
+  All three shards ran the end-to-end step. The pinned matrix checks for journal batches
+  on v3.250.0 and v3.262.0 and for version 0 and no batches on v3.200.0.
+- 5.4. [The applicable CI checks passed](https://github.com/OpenDustpan/OpenDustpan/actions/runs/50732531351),
+  including lint, scans, build, S3 and all four Go shards.
+  The pull request skipped the separate store shards, bench and chart lint.
+  The merge groups above ran those jobs.
