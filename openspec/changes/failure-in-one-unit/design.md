@@ -45,4 +45,4 @@ This change adds no guard of security code.
 
 - A partial apply changed real infrastructure in the units that applied. The
   guide says what a retry does.
-- The change order core is not on main. This change cannot land before it.
+- The change order core on main has no `skipped` apply value. This change adds it.

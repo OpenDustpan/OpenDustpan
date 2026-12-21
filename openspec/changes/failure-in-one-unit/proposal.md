@@ -35,7 +35,7 @@ Errors the person may hit, and the one command that helps:
 
 Evidence for the claims above:
 
-- No change order package exists on main. Proof: `ls pkg/changeorder` fails with "No such file or directory".
+- The change order core exists on main and has no `skipped` apply. Proof: `ls pkg/changeorder` lists `changeorder.go`, and `rg -i skipped pkg/changeorder` prints nothing.
 - The jobs API declares the job path. Proof: `internal/api/jobs/routes.go:245` declares `jobsPath`.
 
 ## What Changes
@@ -61,8 +61,9 @@ Out of scope:
 
 Depends on:
 
-- The change order core of ADR 190 and ADR 196. It is not on main, and no
-  OpenSpec change builds it yet.
+- The change order core of ADR 190 and ADR 196. It is on main in
+  `pkg/changeorder` (the archived changes change-order-core,
+  change-order-core-store and change-order-core-api).
 - run-all-on-runner-dependency-gated-apply, which ADR 429 decision 4 withdrew.
 
 ## Usability
