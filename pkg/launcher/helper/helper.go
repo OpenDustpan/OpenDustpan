@@ -288,22 +288,35 @@ func ValidHost(h string) bool {
 	}
 
 	host, port, hasPort := strings.Cut(h, ":")
-	if hasPort {
-		n, err := strconv.ParseUint(port, 10, 16)
-		if err != nil || n == 0 {
-			return false
-		}
+	if hasPort && !validPort(port) {
+		return false
 	}
 
 	return validName(host)
 }
 
+// validPort reports whether p is a port number from 1 to 65535 in decimal
+// digits with no leading zero. Another spelling of a port is refused, not
+// changed.
+func validPort(p string) bool {
+	if p == "" || p[0] == '0' || strings.Trim(p, "0123456789") != "" {
+		return false
+	}
+
+	_, err := strconv.ParseUint(p, 10, 16)
+
+	return err == nil
+}
+
 func validIPv6(host string) bool {
 	if host[0] == '[' {
 		if host[len(host)-1] != ']' {
-			ap, err := netip.ParseAddrPort(host)
+			addr, port, ok := strings.Cut(host, "]:")
+			if !ok || !validPort(port) {
+				return false
+			}
 
-			return err == nil && ap.Port() != 0
+			host = addr + "]"
 		}
 
 		host = host[1 : len(host)-1]
