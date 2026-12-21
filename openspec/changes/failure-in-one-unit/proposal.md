@@ -1,6 +1,6 @@
 Issue: #4100.
 
-**Do not schedule this draft.** Its design (a discovery job, a change order that the server makes and `skipped` applies) ended with ADR 416 decision 4, which supersedes ADR 401 decision 8. ADR 429 decision 4 (owner, 2026-12-19) says that this change gets a new version for the new exit test, or that the lead withdraws it. The new exit test step 7 needs one operation over 3 units on a runner. ADR 416 decision 5 keeps such an operation disabled until the owner decides [RFC 145](../../../docs/rfc/0145-one-environment-per-operation.md) question 2. See [native Terragrunt](../operation-terragrunt/proposal.md). The text below records the earlier design.
+**Do not schedule this draft.** Its design (a discovery job, a change order that the server makes and `skipped` applies) ended with ADR 416 decision 4, which supersedes ADR 401 decision 8. ADR 429 decision 4 (owner, 2026-12-19) says that this change gets a new version for the new exit test, or that the lead withdraws it. Step 7 of the new exit test does not name the runner. We read it as one operation over 3 units on a runner, because ADR 429 decision 2 says that the test follows ADR 416 (one operation, one job, one environment). ADR 416 decision 5 keeps a multi-workspace operation disabled until a later owner decision (question 2 of [RFC 145](../../../docs/rfc/0145-one-environment-per-operation.md)). See [native Terragrunt](../operation-terragrunt/proposal.md). The text below records the earlier design.
 
 Exit test: step 7 of the exit test in `docs/adr/0429-the-exit-test-of-milestone-9-for-one-environment-per-operation.md` (A failure in one unit).
 
@@ -63,7 +63,7 @@ Depends on:
 
 - The change order core of ADR 190 and ADR 196. It is not on main, and no
   OpenSpec change builds it yet.
-- run-all-on-runner-dependency-gated-apply.
+- run-all-on-runner-dependency-gated-apply, which ADR 429 decision 4 withdrew.
 
 ## Usability
 
@@ -85,14 +85,14 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 **ADR 401: Run-all on runners discovers units, orders applies and skips dependents** (owner-tagged (all decisions)).
 
-- Decisions that apply: 8 (current).
-- Changed by: -. Chain to the end: none.
-- Current rule: this ADR.
+- Decisions that apply: 8 (superseded by ADR 416).
+- Changed by: ADR 416 supersedes decisions 1, 2, 4, 5 and 8; ADR 428 changes decision 3. Chain to the end: ADR 416, ADR 427, ADR 428, ADR 429.
+- Current rule: this ADR, with ADR 416, 428.
 - Quote: "That apply ends `skipped`, with a reason that names the failed unit and its job."
 - Quote: "A skipped apply is an apply that ended and did not succeed, so the change order ends `partially-applied` through `jobs-ended-some-failed` (ADR 190 decisions 7 and 8)."
 - Quote: "A retry is a new plan revision of the same change order, under ADR 191."
-- Effect: the change builds decision 8.
-- Conflict: none.
+- Effect: the earlier design builds decision 8.
+- Conflict: yes. ADR 416 decision 4 (owner) supersedes decision 8: Terragrunt handles partial failures.
 
 **ADR 190: Change orders: an object above jobs** (owner-tagged: decision 5).
 
@@ -106,17 +106,17 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 **ADR 304: Native run-all: fan-out applies in milestone 9** (owner-tagged (all decisions)).
 
-- Decisions that apply: 5 (current), 10 (changed).
-- Changed by: ADR 310 changes decision 8; ADR 401 changes decisions 6 and 10. Chain to the end: ADR 310, ADR 401.
-- Current rule: this ADR, with ADR 310 and ADR 401.
+- Decisions that apply: 5 and 10 (superseded by ADR 416).
+- Changed by: ADR 310, ADR 401, ADR 416 (supersedes decisions 5 and 10), ADR 429. Chain to the end: ADR 310, ADR 401, ADR 416, ADR 427, ADR 428, ADR 429.
+- Current rule: this ADR, with ADR 310, 401, 416, 429.
 - Quote: "Each unit applies in its own apply job, with its own state version and its own history entry."
 - Quote: "No code lands before the project owner accepts RFC 115."
-- Effect: the owner accepted RFC 115 on 2026-12-05 (ADR 401), so the gate is met.
-- Conflict: none.
+- Effect: the owner accepted RFC 115 on 2026-12-05 (ADR 401), so the gate is met. ADR 416 then ended the fan-out.
+- Conflict: yes. ADR 416 (owner) supersedes decision 5.
 
 ## Open questions
 
-1. Which workspaces the token of a multi-workspace operation reaches, and how the server fixes that set before dispatch (RFC 145 question 2). Step 7 of the exit test of ADR 429 fails one of 3 units in one operation, and ADR 416 decision 5 keeps that operation disabled until this answer. Decides: the owner.
+1. How a multi-workspace operation covers members with different pools, identities and credential references (RFC 145 question 2). On 2026-12-20 the owner accepted the member set of option 2B and option 3B of the [research note](../../../docs/research/rfc-145-multi-workspace-token-and-approval.md), but not the rule that each member has the same pool, identity and credential references. No ADR records the answer yet, so ADR 416 decision 5 keeps the operation disabled. Decides: the owner.
 2. Whether this change gets a new version for step 7, or is withdrawn (ADR 429 decision 4). Decides: the lead.
 
 The owner answered question 1 of RFC 145 on 2026-12-19: milestone 9 keeps its goal and gets a new exit test (ADR 429). The answers below belong to the earlier design.
