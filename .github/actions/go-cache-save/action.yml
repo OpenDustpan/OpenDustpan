@@ -43,9 +43,9 @@ runs:
         # and is above the ceiling again. Lower a ceiling only when the
         # summaries show that the size on the disk is smaller.
         case "$GO_CACHE_NAME" in
-          go|go-shard-*|journal-test) ceiling=4500 ;;
+          go|go-shard-*) ceiling=4500 ;;
           e2e|e2e-journal|upgrade-test|crash-test|faults) ceiling=3500 ;;
-          golangci-lint|golangci-lint-journal) ceiling=3200 ;;
+          golangci-lint) ceiling=3200 ;;
           e2e-shard-*) ceiling=2000 ;;
           *) ceiling=1000 ;;
         esac
