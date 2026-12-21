@@ -329,7 +329,7 @@ func validIPv6(host string) bool {
 
 var (
 	hostLabel    = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
-	numericLabel = regexp.MustCompile(`^([0-9]+|0[xX][0-9a-fA-F]*)$`)
+	numericLabel = regexp.MustCompile(`^(\d+|0[xX][0-9a-fA-F]*)$`)
 )
 
 func validName(host string) bool {
