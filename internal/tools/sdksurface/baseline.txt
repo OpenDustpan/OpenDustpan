@@ -503,6 +503,7 @@ pkg/job: ArtifactSweeperConfig is not reachable
 pkg/job: Blocker is not reachable
 pkg/job: ChunkConfirm is not reachable
 pkg/job: ChunkRule is not reachable
+pkg/job: ClaimBlock is not reachable
 pkg/job: ClaimObserver is not reachable
 pkg/job: ClaimerOption is not reachable
 pkg/job: Decider is not reachable

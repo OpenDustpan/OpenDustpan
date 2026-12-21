@@ -150,3 +150,20 @@ func RunClaimPlans(t *testing.T, newPlans ClaimPlansFactory) {
 		}
 	})
 }
+
+// ManagedPlans returns a ClaimPlans that answers for each job with a plan of
+// managed resources alone. It serves the tests of the rules that compare claims
+// by their addresses. The ID of the plan is ManagedPlanID of the job.
+func ManagedPlans() workspace.ClaimPlans { return managedPlans{} }
+
+// ManagedPlanID returns the ID of the plan that ManagedPlans gives the job.
+func ManagedPlanID(job string) string { return ClaimPlanID(job, 0) }
+
+// managedPlans implements ManagedPlans.
+type managedPlans struct{}
+
+func (managedPlans) ReadClaimPlan(
+	_ context.Context, _ namespace.Name, _ workspace.ID, jobID string,
+) (workspace.ClaimPlan, error) {
+	return workspace.ClaimPlan{ID: ManagedPlanID(jobID), ReadsDataSource: false}, nil
+}

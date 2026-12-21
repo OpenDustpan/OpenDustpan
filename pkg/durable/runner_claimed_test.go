@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // TestRunnerRunsAnOperationStartedWithItsClaim proves that an operation that
@@ -214,6 +215,7 @@ func newClaimEndFixture(t *testing.T) *claimEndFixture {
 		Versions:   claimEndVersions{ws: wsID, base: base},
 		Deleted:    nil,
 		Manual:     nil,
+		Plans:      workspacetest.ManagedPlans(),
 		Store:      workspace.NewMemoryClaimStore(spaces),
 		Now:        func() time.Time { return now },
 		Lease:      0,

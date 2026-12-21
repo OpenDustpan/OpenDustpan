@@ -440,7 +440,19 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 // claim. DurableClaimer implements it. Block has the rules that its
 // documentation tells.
 type Blocker interface {
-	Block(ctx context.Context, id ID, blockerClaimID, address string, fence namespace.Fence) error
+	Block(ctx context.Context, id ID, by ClaimBlock, fence namespace.Fence) error
+}
+
+// ClaimBlock is why the server refused the claim of a job: the blocking claim,
+// and the address that both claims name or the case for which they take turns.
+type ClaimBlock struct {
+	// Claim is the ID of the blocking claim.
+	Claim string
+	// Address is the first address that both claims name, or empty.
+	Address string
+	// Case is the case for which the two claims take turns, or empty when they
+	// share an address.
+	Case string
 }
 
 var _ Blocker = (*DurableClaimer)(nil)
@@ -453,17 +465,26 @@ const blockAddressChars = 64
 // a valid audit reason.
 const blockFallbackReason = "claim overlaps another claim"
 
-// BlockReason returns the Job.Reason of a job that the claim blockerClaimID
-// blocks at the address. It is display text only. No code parses it. The text
-// holds a safe form of the address: printable ASCII only, with each other
-// character shown as "?", and cut at blockAddressChars characters with the
-// marker "...". The raw address is never in the reason.
-func BlockReason(blockerClaimID, address string) string {
+// BlockReason returns the Job.Reason of a job that the claim of by blocks. It
+// is display text only. No code parses it. The text holds a safe form of the
+// address, or of the case when there is no address: printable ASCII only, with
+// each other character shown as "?", and cut at blockAddressChars characters
+// with the marker "...". The raw address is never in the reason.
+func BlockReason(by ClaimBlock) string {
+	if by.Address == "" && by.Case != "" {
+		return "takes turns with claim " + by.Claim + ", case " + safeBlockText(by.Case)
+	}
+
+	return "claim " + by.Claim + " overlaps " + safeBlockText(by.Address)
+}
+
+// safeBlockText returns the printable form of a text for BlockReason.
+func safeBlockText(text string) string {
 	var b strings.Builder
 
 	n := 0
 
-	for _, r := range address {
+	for _, r := range text {
 		// Defense in depth: this cut stays so that a long address never makes a long
 		// reason. It does not rely on the checks of the address in the handler and
 		// the registry, or on the bound of auditSafeBlockReason.
@@ -482,15 +503,15 @@ func BlockReason(blockerClaimID, address string) string {
 		n++
 	}
 
-	return "claim " + blockerClaimID + " overlaps " + b.String()
+	return b.String()
 }
 
 // auditSafeBlockReason returns BlockReason bounded to audit.MaxReasonLen
 // characters. A reason that the audit log still refuses becomes
 // blockFallbackReason, so that Block does not fail for the content of an
 // address or an ID.
-func auditSafeBlockReason(blockerClaimID, address string) string {
-	reason := BlockReason(blockerClaimID, address)
+func auditSafeBlockReason(by ClaimBlock) string {
+	reason := BlockReason(by)
 
 	// Defense in depth: this bound stays so that a long blocker claim ID keeps the
 	// reason valid. It does not rely on the cut of the address in BlockReason or
@@ -510,8 +531,7 @@ func auditSafeBlockReason(blockerClaimID, address string) string {
 }
 
 // Block moves the dispatched or running job id to the terminal state blocked,
-// because the server refused its claim: the claim blockerClaimID holds the
-// address. The event, its audit entry (outcome denied, actor the server) and
+// because the server refused its claim: by names the blocking claim. The event, its audit entry (outcome denied, actor the server) and
 // the end of the durable operation of the current phase commit in one
 // transaction of the job store. The operation ends as for a cancel, so no
 // operation stays open, and no provider call follows. Job.Reason is
@@ -524,12 +544,12 @@ func auditSafeBlockReason(blockerClaimID, address string) string {
 // blocked (for example queued) gives ErrTransition. Block returns ErrInvalid
 // for an empty blockerClaimID or address.
 func (c *DurableClaimer) Block(
-	ctx context.Context, id ID, blockerClaimID, address string, fence namespace.Fence,
+	ctx context.Context, id ID, by ClaimBlock, fence namespace.Fence,
 ) error {
 	// Defense in depth: the registry stores a refused claim with a blocker and an
-	// address, and the handler passes them. This check stays so that a new caller
+	// address or a case, and the handler passes them. This check stays so that a new caller
 	// cannot block a job with a reason that names nothing.
-	if blockerClaimID == "" || address == "" {
+	if by.Claim == "" || (by.Address == "" && by.Case == "") {
 		return fmt.Errorf("%w: a block needs the blocking claim and the address", ErrInvalid)
 	}
 
@@ -560,7 +580,7 @@ func (c *DurableClaimer) Block(
 			return nil
 		}
 
-		reason := auditSafeBlockReason(blockerClaimID, address)
+		reason := auditSafeBlockReason(by)
 
 		_, err = c.jobs.Apply(ctx, Change{
 			Job: id, Version: j.Version, Event: EventBlocked, Wait: WaitNone, Reason: reason, Dispatch: nil,

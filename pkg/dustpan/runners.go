@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/internal/api/runnerpools"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/claimplan"
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -106,6 +107,11 @@ func claimGates(cfg *settings, gates stateWriteGates) (claimGuard, error) {
 // sets and that does not implement workspace.ClaimStore gets no claim routes;
 // a built-in store always keeps claims.
 func newClaimRegistry(cfg *settings, svc services, store workspace.ClaimStore) (*workspace.ClaimRegistry, error) {
+	plans, err := newClaimPlans(cfg, svc)
+	if err != nil {
+		return nil, err
+	}
+
 	var manual workspace.ManualLocks
 	if svc.manualLocks != nil {
 		manual = svc.manualLocks
@@ -123,6 +129,7 @@ func newClaimRegistry(cfg *settings, svc services, store workspace.ClaimStore) (
 		Versions:   cfg.stateStore,
 		Deleted:    deleted,
 		Manual:     manual,
+		Plans:      plans,
 		Store:      store,
 		Now:        cfg.now,
 		Lease:      cfg.claimTiming.lease,
@@ -132,6 +139,33 @@ func newClaimRegistry(cfg *settings, svc services, store workspace.ClaimStore) (
 	}
 
 	return registry, nil
+}
+
+// newClaimPlans builds the reader of the stored plans for the claims. It
+// returns nil for a server that keeps no jobs or cannot read their stored
+// plans: nothing then proves a plan, so each claim of a job takes turns.
+func newClaimPlans(cfg *settings, svc services) (workspace.ClaimPlans, error) {
+	var none workspace.ClaimPlans
+
+	if cfg.jobStore == nil {
+		return none, nil
+	}
+
+	parts, ok, err := newJobArtifactReader(svc, cfg)
+	if err != nil {
+		return none, err
+	}
+
+	if !ok {
+		return none, nil
+	}
+
+	reader, err := claimplan.New(cfg.jobStore, parts)
+	if err != nil {
+		return none, fmt.Errorf("claim plans: %w", err)
+	}
+
+	return reader, nil
 }
 
 // newClaims builds the claim registry. The claim routes need a workspace

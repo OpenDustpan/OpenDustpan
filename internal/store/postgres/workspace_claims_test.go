@@ -166,7 +166,7 @@ func TestRenewStatementHoldsItsRules(t *testing.T) {
 	fence, ws := workspacetest.SeedClaimWorkspace(t, s)
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: s, Versions: s, Deleted: s, Manual: nil, Store: s, Now: nil, Lease: 0,
+		Workspaces: s, Versions: s, Deleted: s, Manual: nil, Plans: workspacetest.ManagedPlans(), Store: s, Now: nil, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -238,21 +238,30 @@ func TestClaimTableRefusesALeaseThatDisagreesWithItsJob(t *testing.T) {
 
 	const insert = `INSERT INTO workspace_claims
 (id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
- lease_ends_at_ms, renewed_at_ms)
-VALUES ($1, $2, $3, 'sv-acme', '["a"]', 'ada', $4, '', 'accepted', 1, 0, $5, 0)`
+ lease_ends_at_ms, renewed_at_ms, plan_id, strict_case)
+VALUES ($1, $2, $3, 'sv-acme', '["a"]', 'ada', $4, '', 'accepted', 1, 0, $5, 0, $6, $7)`
 
 	for i, c := range []struct {
-		name  string
-		job   string
-		lease int64
-		ok    bool
+		name   string
+		job    string
+		plan   string
+		strict string
+		lease  int64
+		ok     bool
 	}{
-		{"claim of a job with a lease", "job-1", 90, false},
-		{"claim with no job and no lease", "", 0, false},
-		{"claim of a job", "job-1", 0, true},
-		{"claim with no job and a lease", "", 90, true},
+		{"claim of a job with a lease", "job-1", "pln-1", "", 90, false},
+		{"claim with no job and no lease", "", "", "", 0, false},
+		{"claim of a job", "job-1", "pln-1", "", 0, true},
+		{"claim with no job and a lease", "", "", "", 90, true},
+		{"claim of a job with no plan and no case", "job-2", "", "", 0, false},
+		{"unproven claim of a job", "job-3", "", "data-source-unproven", 0, true},
+		{"unproven claim that names a plan", "job-4", "pln-1", "data-source-unproven", 0, false},
+		{"data source claim with no plan", "job-5", "", "data-source", 0, false},
+		{"claim with an unknown case", "job-6", "pln-1", "other", 0, false},
+		{"claim with no job and a plan", "", "pln-1", "", 90, false},
+		{"claim with no job and a case", "", "", "data-source-unproven", 90, false},
 	} {
-		_, execErr := conn.Exec(t.Context(), insert, "clm-"+c.name, ws.String(), i+1, c.job, c.lease)
+		_, execErr := conn.Exec(t.Context(), insert, "clm-"+c.name, ws.String(), i+1, c.job, c.lease, c.plan, c.strict)
 		if (execErr == nil) != c.ok {
 			t.Errorf("%s: insert = %v, want ok %v", c.name, execErr, c.ok)
 		}
@@ -318,7 +327,7 @@ func wantDamagedTouchRefused(t *testing.T, base, addresses string, all bool) {
 	}
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: s, Versions: s, Deleted: s, Manual: nil, Store: s, Now: nil, Lease: 0,
+		Workspaces: s, Versions: s, Deleted: s, Manual: nil, Plans: workspacetest.ManagedPlans(), Store: s, Now: nil, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -395,7 +404,7 @@ func TestClaimsOnTwoWorkspacesOfOneNamespaceInParallel(t *testing.T) {
 	second := workspace.ID(first.String() + "-2")
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: s, Versions: s, Deleted: s, Manual: nil, Store: s, Now: nil, Lease: 0,
+		Workspaces: s, Versions: s, Deleted: s, Manual: nil, Plans: workspacetest.ManagedPlans(), Store: s, Now: nil, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

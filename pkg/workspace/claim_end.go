@@ -83,8 +83,8 @@ func ClaimEndEntry(c *ClaimEnd) (audit.Entry, error) {
 }
 
 // ClaimRefusalEntry returns the audit entry of the refusal of a claim: the
-// server subject, the unit, the refused claim, the job, the blocking claim and
-// the overlapping address. The registry appends it in the transaction that
+// server subject, the unit, the refused claim, the job, the blocking claim, and
+// the overlapping address or the strict case. The registry appends it in the transaction that
 // stores the refused claim, so no refusal goes without its record. The address
 // is in a change, not in the reason, so that a hostile address cannot make the
 // reason invalid.
@@ -102,10 +102,12 @@ func ClaimRefusalEntry(ns namespace.Name, ws Name, c *Claim, at time.Time) (audi
 			{Key: "state", Old: nil, New: string(ClaimRefused), Layer: "", TakesEffect: ""},
 			{Key: "blockerId", Old: nil, New: c.BlockerID, Layer: "", TakesEffect: ""},
 			{Key: "overlapAddress", Old: nil, New: c.OverlapAddress, Layer: "", TakesEffect: ""},
+			{Key: "refusalCase", Old: nil, New: string(c.RefusalCase), Layer: "", TakesEffect: ""},
+			{Key: "strictCase", Old: nil, New: string(c.StrictCase), Layer: "", TakesEffect: ""},
 		},
 		SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange,
 		Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: c.ID, PrevHash: "", Hash: "", Sequence: 0,
 		FenceVersion: 0, PrincipalKind: audit.PrincipalKindService, JobID: c.JobID,
-		Reason: "claim " + c.ID + " refused: overlaps claim " + c.BlockerID, Origin: nil,
+		Reason: "claim " + c.ID + " refused: blocked by claim " + c.BlockerID, Origin: nil,
 	}, nil
 }

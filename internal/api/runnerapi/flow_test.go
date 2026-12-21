@@ -26,6 +26,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // TestFakeRunnerLifecycle drives the protocol as a runner does: it joins,
@@ -333,6 +334,8 @@ func (f *applyJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	j.Spec.Unit = f.unit
 	// The plan phase stored a plan, so the apply phase may run.
 	j.Phases[0].Plan = storedPlan()
+	// The claim of the job is for this plan.
+	j.Phases[0].Plan.ID = workspacetest.ManagedPlanID(string(id))
 	j.Phases = append(j.Phases, job.Phase{
 		Kind: job.PhaseApply, Operation: string(id), Claims: 1, Executor: "", Steps: nil, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
@@ -488,7 +491,7 @@ func TestStaleRunnerDeniedAfterLeaseLoss(t *testing.T) {
 	w := newClaimWorld(t, allowAllAuthorizer{})
 	held := w.registerClaim(t, "job-1", "aws_instance.a")
 
-	if err := w.registry.ApplyClaim(t.Context(), workspace.ID(w.wsID), "job-1"); err != nil {
+	if err := w.registry.ApplyClaim(t.Context(), workspace.ID(w.wsID), "job-1", workspacetest.ManagedPlanID("job-1")); err != nil {
 		t.Fatalf("apply claim before the lease ends = %v, want nil", err)
 	}
 
@@ -650,13 +653,13 @@ type failFirstBlocker struct {
 }
 
 func (b *failFirstBlocker) Block(
-	ctx context.Context, id job.ID, blockerClaimID, address string, fence namespace.Fence,
+	ctx context.Context, id job.ID, by job.ClaimBlock, fence namespace.Fence,
 ) error {
 	if b.calls.Add(1) == 1 {
 		return errBlockDown
 	}
 
-	return b.JobBlocker.Block(ctx, id, blockerClaimID, address, fence)
+	return b.JobBlocker.Block(ctx, id, by, fence)
 }
 
 // TestRefusalFailsClosedWhenTheBlockFails proves that a refusal whose job the

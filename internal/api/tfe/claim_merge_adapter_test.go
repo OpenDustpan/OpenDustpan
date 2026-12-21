@@ -26,6 +26,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 func TestUploadRoutes_ScopeUnchanged(t *testing.T) {
@@ -249,6 +250,7 @@ func newClaimMergeEnv(t *testing.T) claimMergeEnv {
 			Versions:   store,
 			Deleted:    nil,
 			Manual:     nil,
+			Plans:      workspacetest.ManagedPlans(),
 			Store:      store,
 			Now:        nil,
 			Lease:      0,

@@ -145,9 +145,15 @@ func insertJobClaim(t *testing.T, s ClaimFinalizeStore, fence namespace.Fence, w
 
 	ctx := t.Context()
 	id, job := jc.id, jc.job
+	planID := ""
+	if job != "" {
+		planID = "pln-1"
+	}
+
 	claim := workspace.Claim{
 		ID: id, WorkspaceID: ws, Base: "sv-base", Addresses: []string{"null_resource.a"}, Principal: "alice",
 		JobID: job, Trigger: "", State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "",
+		StrictCase: workspace.StrictNone, RefusalCase: workspace.StrictNone, PlanID: planID,
 		StartedAt: now(), EndedAt: time.Time{}, LeaseEndsAt: jc.lease, RenewedAt: time.Time{},
 	}
 

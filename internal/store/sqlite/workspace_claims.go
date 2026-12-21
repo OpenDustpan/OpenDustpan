@@ -98,6 +98,20 @@ func (t *workspaceClaimTx) Claims(ctx context.Context) ([]workspace.Claim, error
 	return readWorkspaceClaims(ctx, t.q, t.ws)
 }
 
+// CurrentVersion implements workspace.ClaimTx.
+func (t *workspaceClaimTx) CurrentVersion(ctx context.Context) (workspace.StateVersionID, error) {
+	id, err := t.q.GetWorkspaceCurrentVersionID(ctx, t.ws.String())
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", workspace.ErrNotFound
+	}
+
+	if err != nil {
+		return "", fmt.Errorf("select the current state version: %w", err)
+	}
+
+	return workspace.StateVersionID(id), nil
+}
+
 // Touches implements workspace.ClaimTx.
 func (t *workspaceClaimTx) Touches(ctx context.Context) ([]workspace.ClaimTouch, error) {
 	rows, err := t.q.ListWorkspaceClaimTouches(ctx, t.ws.String())
@@ -168,6 +182,9 @@ func (t *workspaceClaimTx) Insert(ctx context.Context, c workspace.Claim, entry 
 		State:          string(c.State),
 		BlockerID:      c.BlockerID,
 		OverlapAddress: c.OverlapAddress,
+		StrictCase:     string(c.StrictCase),
+		RefusalCase:    string(c.RefusalCase),
+		PlanID:         c.PlanID,
 	})
 	if err != nil {
 		return fmt.Errorf("insert claim: %w", err)

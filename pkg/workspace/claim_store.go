@@ -176,6 +176,10 @@ type ClaimTx interface {
 	ManualLocks(ctx context.Context) ([]manuallock.Lock, error)
 	// Claims returns every claim of the workspace in accept order.
 	Claims(ctx context.Context) ([]Claim, error)
+	// CurrentVersion returns the ID of the current state version of the
+	// workspace, or empty for a workspace with none, as the transaction reads it
+	// under the claim lock. It returns ErrNotFound for a workspace that is gone.
+	CurrentVersion(ctx context.Context) (StateVersionID, error)
 	// Touches returns every recorded touch of the workspace, oldest first.
 	Touches(ctx context.Context) ([]ClaimTouch, error)
 	// Insert stores the accepted claim c and appends the audit entry in the
@@ -198,6 +202,9 @@ type MemoryClaimStore struct {
 	// manualLocks returns the manual locks that cover a workspace. Nil means
 	// that none does.
 	manualLocks func(ctx context.Context, ws ID) []manuallock.Lock
+	// current returns the current state version of a workspace. Nil means that
+	// no workspace has one.
+	current func(ctx context.Context, ws ID) StateVersionID
 	// workspaces resolves the namespace of a workspace, so a fence of
 	// another namespace is refused as an adapter with a workspaces table
 	// refuses it.
@@ -215,6 +222,7 @@ func NewMemoryClaimStore(workspaces ClaimWorkspaces) *MemoryClaimStore {
 		fences:      make(map[namespace.Name]int64),
 		workspaces:  workspaces,
 		manualLocks: nil,
+		current:     nil,
 	}
 }
 
@@ -226,6 +234,15 @@ func (m *MemoryClaimStore) SetManualLocks(covering func(ctx context.Context, ws 
 	defer m.mu.Unlock()
 
 	m.manualLocks = covering
+}
+
+// SetCurrentVersions sets the function that returns the current state version
+// of a workspace, or empty for none. Call it before the first use.
+func (m *MemoryClaimStore) SetCurrentVersions(current func(ctx context.Context, ws ID) StateVersionID) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.current = current
 }
 
 // Entries returns a copy of the audit entries that the store appended.
@@ -578,6 +595,15 @@ func (t *memoryClaimTx) Claims(context.Context) ([]Claim, error) {
 	return cloneClaims(append(slices.Clone(t.store.claims[t.ws]), t.pending...)), nil
 }
 
+// CurrentVersion implements ClaimTx.
+func (t *memoryClaimTx) CurrentVersion(ctx context.Context) (StateVersionID, error) {
+	if t.store.current == nil {
+		return "", nil
+	}
+
+	return t.store.current(ctx, t.ws), nil
+}
+
 // Touches implements ClaimTx.
 func (t *memoryClaimTx) Touches(context.Context) ([]ClaimTouch, error) {
 	list := t.store.touches[t.ws]
@@ -700,8 +726,9 @@ func checkClaimAddress(a string) error {
 // ValidateNewClaim checks a claim that a store is about to insert. It
 // returns ErrClaimTooLarge for a set over the bounds, and ErrClaimInvalid
 // for an empty ID, workspace, base or principal, a state other than
-// accepted or refused, a refused claim with no job, no blocker, no overlap
-// address of its set or a lease, or an address set that is empty or is not normalized (trimmed,
+// accepted or refused, an unknown strict case, a plan
+// that ValidClaimPlan refuses, a refused claim with no job, no blocker or a lease, a refused claim that has not
+// exactly one of an overlap address of its set and a refusal case, or an address set that is empty or is not normalized (trimmed,
 // sorted and without duplicates). Each store calls it before the insert, as
 // the last layer under the registry.
 func ValidateNewClaim(c Claim) error {
@@ -724,6 +751,15 @@ func ValidateNewClaim(c Claim) error {
 		return fmt.Errorf("%w: the address set is not normalized", ErrClaimInvalid)
 	}
 
+	if !c.StrictCase.Valid() || !c.RefusalCase.Valid() {
+		return fmt.Errorf("%w: unknown strict case", ErrClaimInvalid)
+	}
+
+	if !ValidClaimPlan(&c) {
+		return fmt.Errorf("%w: a claim of a job names its plan or takes turns, and another claim does neither",
+			ErrClaimInvalid)
+	}
+
 	return validateNewClaimState(&c)
 }
 
@@ -737,7 +773,7 @@ func validateNewClaimState(c *Claim) error {
 	}
 
 	switch {
-	case c.BlockerID != "" || c.OverlapAddress != "":
+	case c.BlockerID != "" || c.OverlapAddress != "" || c.RefusalCase != StrictNone:
 		return fmt.Errorf("%w: an accepted claim has no blocker", ErrClaimInvalid)
 	case (c.JobID == "") == c.LeaseEndsAt.IsZero():
 		return fmt.Errorf("%w: a claim of a job has no lease, and a claim with no job has one", ErrClaimInvalid)
@@ -747,11 +783,15 @@ func validateNewClaimState(c *Claim) error {
 }
 
 // validateNewRefusedClaim checks a new refused claim: it has a job, a blocker
-// and an address of its own set, and no lease.
+// and no lease, and either an address of its own set or a refusal case.
 func validateNewRefusedClaim(c *Claim) error {
+	atAddress := slices.Contains(c.Addresses, c.OverlapAddress) && c.RefusalCase == StrictNone
+	forCase := c.OverlapAddress == "" && c.RefusalCase != StrictNone
+
 	switch {
-	case c.JobID == "" || c.BlockerID == "" || !slices.Contains(c.Addresses, c.OverlapAddress):
-		return fmt.Errorf("%w: a refused claim has a job, a blocker and an address of its set", ErrClaimInvalid)
+	case c.JobID == "" || c.BlockerID == "" || (!atAddress && !forCase):
+		return fmt.Errorf("%w: a refused claim has a job, a blocker, and an address of its set or a strict case",
+			ErrClaimInvalid)
 	case !c.LeaseEndsAt.IsZero():
 		return fmt.Errorf("%w: a refused claim has no lease", ErrClaimInvalid)
 	default:

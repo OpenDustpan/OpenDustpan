@@ -1,0 +1,131 @@
+package workspace
+
+import (
+	"context"
+	"fmt"
+)
+
+// StrictCase names why an apply claim takes turns with every other claim of
+// its workspace: the server cannot prove that the two are disjoint. It is
+// empty for a claim that is compared by its addresses.
+type StrictCase string
+
+// Strict cases.
+const (
+	// StrictNone is a claim with no strict case.
+	StrictNone StrictCase = ""
+	// StrictDataSource is a claim whose stored plan reads a data source.
+	StrictDataSource StrictCase = "data-source"
+	// StrictDataSourceUnproven is a claim whose stored plan is missing or not
+	// readable, so nothing proves that it reads no data source.
+	StrictDataSourceUnproven StrictCase = "data-source-unproven"
+)
+
+// Valid reports whether c is a known case, or no case.
+func (c StrictCase) Valid() bool {
+	switch c {
+	case StrictNone, StrictDataSource, StrictDataSourceUnproven:
+		return true
+	default:
+		return false
+	}
+}
+
+// claimProof is what the stored plan of a job proves for its claim.
+type claimProof struct {
+	// planID is the ID of the plan that the server read, or empty for none.
+	planID string
+	// strict is the strict case of the claim.
+	strict StrictCase
+}
+
+// proofOf reads the stored plan of the job for its claim. A claim with no job,
+// of the local wrapper, has no stored plan and no case here: the upload refuses
+// its data sources. The error is the end of ctx only.
+//
+// Every other failure is a case and not an error: a registry with no plan
+// reader, a job with no plan and a plan that the server cannot read prove
+// nothing, so the claim takes turns.
+func (r *ClaimRegistry) proofOf(ctx context.Context, w Workspace, jobID string) (claimProof, error) {
+	unproven := claimProof{planID: "", strict: StrictDataSourceUnproven}
+
+	if jobID == "" {
+		return claimProof{planID: "", strict: StrictNone}, nil
+	}
+
+	if r.plans == nil {
+		return unproven, nil
+	}
+
+	plan, err := r.plans.ReadClaimPlan(ctx, w.Ref.Namespace, w.ID, jobID)
+
+	switch {
+	case ctx.Err() != nil:
+		return unproven, fmt.Errorf("read the plan of job %s: %w", jobID, ctx.Err())
+	case err != nil:
+		return unproven, nil //nolint:nilerr // An unreadable plan is an answer: the claim is strict.
+	case plan.ID == "":
+		// Defense in depth: the reader answers with an error for a job with no
+		// plan. This check does not rely on it, so that a claim that names no
+		// plan always takes turns.
+		return unproven, nil
+	case plan.ReadsDataSource:
+		return claimProof{planID: plan.ID, strict: StrictDataSource}, nil
+	default:
+		return claimProof{planID: plan.ID, strict: StrictNone}, nil
+	}
+}
+
+// holdsForPlan reports whether the claim of a job holds for the plan that the
+// job applies. A claim that names no plan holds only when it takes turns for
+// the reason that the server read no plan.
+func (c *Claim) holdsForPlan(planID string) bool {
+	if c.PlanID == "" {
+		return c.StrictCase == StrictDataSourceUnproven
+	}
+
+	return c.PlanID == planID
+}
+
+// ValidClaimPlan reports whether the plan ID and the strict case of a claim
+// agree with its job. A claim with no job has neither. A claim of a job names
+// the plan that the server read, or has the case StrictDataSourceUnproven.
+func ValidClaimPlan(c *Claim) bool {
+	if c.JobID == "" {
+		return c.PlanID == "" && c.StrictCase == StrictNone
+	}
+
+	return (c.PlanID == "") == (c.StrictCase == StrictDataSourceUnproven)
+}
+
+// strictConflict returns the case for which the live claim and the claim that
+// a job registers take turns, or StrictNone. The case of the new claim comes
+// first, because it tells the caller why its own claim cannot run now.
+func strictConflict(live *Claim, registering StrictCase) StrictCase {
+	if registering != StrictNone {
+		return registering
+	}
+
+	return live.StrictCase
+}
+
+// checkStrictBase refuses a strict claim whose base is not the current state
+// version of the workspace. The upload of a strict claim commits its whole
+// document, so an older base would remove the change of a later version. It
+// reads the current version under the claim lock.
+func checkStrictBase(ctx context.Context, tx ClaimTx, strict StrictCase, base StateVersionID) error {
+	if strict == StrictNone {
+		return nil
+	}
+
+	current, err := tx.CurrentVersion(ctx)
+	if err != nil {
+		return fmt.Errorf("read the current state version: %w", err)
+	}
+
+	if current != base {
+		return &TouchedBaseError{Version: current}
+	}
+
+	return nil
+}

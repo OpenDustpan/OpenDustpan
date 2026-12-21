@@ -14,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
@@ -47,6 +48,14 @@ type claimSeeder interface {
 	CreateNamespace(ctx context.Context, ns namespace.Namespace) error
 	CreateWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error
 	CreateStateVersion(ctx context.Context, sv workspace.StateVersion, fence namespace.Fence, maxPending int) error
+	// RecordUploadAttempt records the blob key of the upload of the pending
+	// version id, which a store needs before the version can be final.
+	RecordUploadAttempt(
+		ctx context.Context, id workspace.StateVersionID, key blob.Key, fence namespace.Fence,
+	) (blob.Key, error)
+	// FinalizeStateVersion makes the pending version sv the current state
+	// version of its workspace, for the cases of a strict claim.
+	FinalizeStateVersion(ctx context.Context, sv workspace.StateVersion, fence namespace.Fence) error
 	// SaveWorkspace stores w, for the case that locks a workspace.
 	SaveWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error
 	// DeleteWorkspace soft-deletes the workspace of ref.
@@ -166,7 +175,7 @@ func RunClaimStore(t *testing.T, newBackend ClaimBackendFactory) {
 		{"parallel registrations", claimParallel},
 	}
 
-	for _, c := range cases {
+	for _, c := range append(cases, strictCases()...) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -198,6 +207,7 @@ func newClaimWorld(t *testing.T, b ClaimBackend) *claimWorld {
 		Versions:   b,
 		Deleted:    b,
 		Manual:     nil,
+		Plans:      ManagedPlans(),
 		Store:      b,
 		Now:        w.now,
 		Lease:      0,
@@ -467,6 +477,7 @@ func (w *claimWorld) claimRecord(id string) workspace.Claim {
 		ID: id, WorkspaceID: w.wsAcme, Base: w.baseAcme, Addresses: []string{"a"}, Principal: claimPrincipal,
 		JobID: claimJob1, Trigger: "", State: workspace.ClaimAccepted, StartedAt: claimNow(), EndedAt: time.Time{},
 		LeaseEndsAt: time.Time{}, RenewedAt: time.Time{}, BlockerID: "", OverlapAddress: "",
+		StrictCase: workspace.StrictNone, RefusalCase: workspace.StrictNone, PlanID: ManagedPlanID(claimJob1),
 	}
 }
 
@@ -1898,7 +1909,7 @@ func (w *claimWorld) registryOver(
 	t.Helper()
 
 	r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: w.backend, Versions: w.backend, Deleted: w.backend, Manual: manual, Store: st, Now: w.now,
+		Workspaces: w.backend, Versions: w.backend, Deleted: w.backend, Manual: manual, Plans: ManagedPlans(), Store: st, Now: w.now,
 		Lease: 0,
 	})
 	if err != nil {
