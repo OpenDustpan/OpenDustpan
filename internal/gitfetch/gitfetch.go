@@ -86,7 +86,8 @@ type Config struct {
 	// IdleTimeout is the longest time with no byte from the Git host. Zero
 	// means gitwire.DefaultIdleTimeout.
 	IdleTimeout time.Duration
-	// MaxPack is the largest pack in bytes. Zero means source.MaxPack.
+	// MaxPack is the largest pack in bytes. Zero means source.MaxPack. New
+	// refuses a value above source.MaxPack.
 	MaxPack int64
 	// Now returns the time of an audit entry. Nil means time.Now.
 	Now func() time.Time
@@ -114,12 +115,18 @@ type Adapter struct {
 }
 
 // New returns the adapter of cfg. It returns portsource.ErrInvalid for a nil
-// dependency, a negative time or a negative byte limit.
+// dependency, a negative time, or a byte limit that is negative or above
+// source.MaxPack.
 func New(cfg Config) (*Adapter, error) {
 	if cfg.Connections == nil || cfg.Namespaces == nil || cfg.Audit == nil || cfg.Timeout < 0 ||
 		cfg.IdleTimeout < 0 || cfg.MaxPack < 0 {
 		return nil, fmt.Errorf("%w: the git fetcher needs the forge connections, the namespaces and the audit "+
 			"log, and limits that are not negative", portsource.ErrInvalid)
+	}
+
+	if cfg.MaxPack > source.MaxPack {
+		return nil, fmt.Errorf("%w: the largest pack is %d bytes, and it must be at most %d bytes",
+			portsource.ErrInvalid, cfg.MaxPack, source.MaxPack)
 	}
 
 	// Defense in depth: the git client refuses every redirect by itself. The
@@ -219,6 +226,14 @@ func (f *Fetcher) Fetch(ctx context.Context, r source.Request, w io.Writer) (int
 	// not start: the entry of the caller must make a valid denial entry.
 	if err := f.denial(&r, ReasonAddressRefused, "").Validate(); err != nil {
 		return 0, "", fmt.Errorf("%w: the audit entry of the caller is not valid: %w", portsource.ErrInvalid, err)
+	}
+
+	// Defense in depth: New refuses a byte limit above source.MaxPack, and
+	// gitwire stops at the limit that it gets. This check stays so that an
+	// adapter that New did not check cannot give gitwire a larger limit.
+	if f.a.maxPack <= 0 || f.a.maxPack > source.MaxPack {
+		return 0, "", fmt.Errorf("%w: the largest pack of the adapter must be more than 0 bytes and at most %d bytes",
+			portsource.ErrInvalid, source.MaxPack)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, f.a.timeout)

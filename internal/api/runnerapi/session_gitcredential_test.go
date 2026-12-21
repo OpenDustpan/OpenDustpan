@@ -2,6 +2,7 @@ package runnerapi_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/fakecred"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/forge"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/jobtoken"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -275,7 +277,7 @@ type gitEnv struct {
 
 // newGitEnv builds the environment of the row tc: a launcher holds the claim
 // of a phase of a real job, and the handler has the fakes of the row.
-func newGitEnv(t *testing.T, tc *gitCase) *gitEnv {
+func newGitEnv(t *testing.T, tc *gitCase, changes ...func(*runnerapi.Config)) *gitEnv {
 	t.Helper()
 
 	f := &fakeForge{
@@ -306,7 +308,7 @@ func newGitEnv(t *testing.T, tc *gitCase) *gitEnv {
 		mode = tc.mode
 	}
 
-	s := newTokenEnv(t, 0, 0, func(cfg *runnerapi.Config) {
+	changes = append(changes, func(cfg *runnerapi.Config) {
 		f.now = cfg.Now
 		cfg.Pools = modePools{PoolStore: cfg.Pools, mode: mode}
 
@@ -328,6 +330,7 @@ func newGitEnv(t *testing.T, tc *gitCase) *gitEnv {
 		}
 	})
 
+	s := newTokenEnv(t, 0, 0, changes...)
 	if f.now == nil {
 		t.Fatal("the environment has no clock")
 	}
@@ -860,5 +863,107 @@ func TestGitCredentialNoAuditStore(t *testing.T) {
 
 	if n := len(issuedEntries(t, s.tokenEnv)); n != 0 {
 		t.Fatalf("the token service issued %d job tokens, want 0", n)
+	}
+}
+
+const otherCredentialJob = "job-canary-other"
+
+type credentialJobs struct {
+	runnerapi.JobReader
+
+	other atomic.Bool
+}
+
+func (f *credentialJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
+	j, err := f.JobReader.Get(ctx, id)
+	if err != nil {
+		return job.Job{}, fmt.Errorf("read test job: %w", err)
+	}
+
+	if f.other.Load() {
+		j.ID = otherCredentialJob
+	}
+
+	return j, nil
+}
+
+func TestGitCredentialClaimJob(t *testing.T) {
+	t.Parallel()
+
+	var jobs credentialJobs
+	var probe starterProbe
+	var tc gitCase
+
+	s := newGitEnv(t, &tc, func(cfg *runnerapi.Config) {
+		jobs.JobReader, cfg.Jobs = cfg.Jobs, &jobs
+		probe.StarterRecords, cfg.Starters = cfg.Starters, &probe
+		probe.Store = &fakeJobTokenStore{matches: nil}
+		cfg.JobTokens = jobtoken.NewService(&probe, cfg.Now)
+	})
+
+	jobs.other.Store(true)
+	before, err := s.audit.List(t.Context(), "acme", tokenAuditPage())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	status, body := s.ask("plan")
+	want, err := json.Marshal(protocol.Error{
+		Code: protocol.ErrorClaimLost, Message: runner.ErrClaimLost.Error(), Supported: "",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if status != http.StatusConflict || strings.TrimSpace(string(body)) != string(want) {
+		t.Errorf("credentials for another job returned status %d, want 409 with only the claim-lost error", status)
+	}
+
+	if probe.reads.Load() != 0 || probe.issues.Load() != 0 || s.forges.forge.urlCalls.Load() != 0 {
+		t.Error("another job reached the starter, job token store or Git address lookup")
+	}
+
+	checkGitCalls(t, s, &tc)
+	checkClaimJobAudit(t, s, len(before.Entries))
+
+	// Repeat the same request with only the job ID restored.
+	jobs.other.Store(false)
+	status, _ = s.ask("plan")
+	if status != http.StatusOK || probe.reads.Load() != 1 || probe.issues.Load() != 1 {
+		t.Errorf("matching job returned status %d, want 200 with one starter read and one job token", status)
+	}
+
+	tc.want.opens, tc.want.tokens = 1, 1
+	checkGitCalls(t, s, &tc)
+}
+
+func checkClaimJobAudit(t *testing.T, s *gitEnv, before int) {
+	t.Helper()
+
+	after, err := s.audit.List(t.Context(), "acme", tokenAuditPage())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if n := len(after.Entries) - before; n != 1 {
+		t.Fatalf("credentials wrote %d entries, want one refusal", n)
+	}
+
+	e := after.Entries[before]
+	checkDenial(t, e, s.l.id, string(s.job.ID), "claim-lost")
+
+	rule := runner.AuditRules()[runner.EventCredentialsIssued]
+	if e.Namespace != "acme" || e.Object != identity.NamespaceObject("acme").String() ||
+		e.Action != string(rule.Action) || e.Kind != audit.KindChange {
+		t.Error("want a credentials change for the namespace acme")
+	}
+
+	if e.Reason != "claim-lost" || len(e.Changes) != 3 || !holdsChange(e, "event", "credentials-refused") {
+		t.Error("want a credentials-refused entry in acme with reason claim-lost")
+	}
+
+	if strings.Contains(fmt.Sprintf("%+v", e), otherCredentialJob) ||
+		strings.Contains(s.logs.String(), otherCredentialJob) {
+		t.Error("the audit entry or log names the other job")
 	}
 }

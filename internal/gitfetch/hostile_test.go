@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	portsource "opendustpan.org/opendustpan/pkg/source"
 )
 
 // rebindName is a host name of a test of the dial guard. The resolver of the
@@ -798,6 +800,39 @@ func runTokenCase(t *testing.T, r *repo, tt *tokenCase) {
 
 	if n := first.authorized() + second.authorized(); n != sent {
 		t.Errorf("%d requests carried the header Authorization, want %d", n, sent)
+	}
+}
+
+// TestFetchRefusesAnUncheckedMaxPack gives the adapter a byte limit that New
+// refuses, as if New did not check it. Fetch must refuse it before it opens
+// the forge connection or sends a request to the Git host.
+func TestFetchRefusesAnUncheckedMaxPack(t *testing.T) {
+	t.Parallel()
+
+	for _, limit := range []int64{source.MaxPack + 1, math.MaxInt64, 0, -1} {
+		t.Run(strconv.FormatInt(limit, 10), func(t *testing.T) {
+			t.Parallel()
+
+			host := serve(t, "example.com", goodScript()).givesToken()
+			h := newHarness(t, local(host), host)
+			h.adapter.SetMaxPackForTest(limit)
+
+			res := h.fetch(t.Context(), request(testRepository, scriptedCommit()))
+			h.wantClass(t, res, classInvalid)
+			h.wantDenials(t)
+
+			if !errors.Is(res.err, portsource.ErrInvalid) {
+				t.Errorf("Fetch = %v, want portsource.ErrInvalid", res.err)
+			}
+
+			if n := h.conns.opens(); n != 0 {
+				t.Errorf("the adapter opened %d forge connections, want 0", n)
+			}
+
+			if n := len(host.requests()); n != 0 {
+				t.Errorf("the Git host got %d requests, want 0", n)
+			}
+		})
 	}
 }
 

@@ -15,7 +15,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -273,18 +276,104 @@ func readAttrs(r io.Reader) (map[string]string, error) {
 	return attrs, nil
 }
 
-// ValidHost reports whether h is a host name or an IP address, with an
-// optional port: 1 to MaxHost ASCII letters, digits, '.', '-', ':', '[' and
-// ']'.
+// ValidHost reports whether h is an ASCII host name or an IP address.
+// A port is optional. An IPv6 address with a port needs brackets.
 func ValidHost(h string) bool {
-	if h == "" || len(h) > MaxHost {
+	// Defense in depth: the name and the address checks below have their own
+	// length limits. This check stays so that a later change of those checks
+	// cannot accept a host longer than MaxHost.
+	if h == "" || len(h) > MaxHost || strings.Contains(h, "%") {
 		return false
 	}
 
-	return !strings.ContainsFunc(h, func(r rune) bool {
-		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') &&
-			!strings.ContainsRune(".-:[]", r)
-	})
+	if h[0] == '[' || strings.Count(h, ":") > 1 {
+		return validIPv6(h)
+	}
+
+	host, port, hasPort := strings.Cut(h, ":")
+	if hasPort && !validPort(port) {
+		return false
+	}
+
+	return validName(host)
+}
+
+// validPort reports whether p is a port number from 1 to 65535 in decimal
+// digits with no leading zero. Another spelling of a port is refused, not
+// changed.
+func validPort(p string) bool {
+	// Defense in depth: strconv.ParseUint refuses a sign or another character
+	// too. This allowlist of digits stays so that the check does not depend on
+	// the syntax that the parser accepts.
+	if p == "" || p[0] == '0' || strings.Trim(p, "0123456789") != "" {
+		return false
+	}
+
+	_, err := strconv.ParseUint(p, 10, 16)
+
+	return err == nil
+}
+
+func validIPv6(host string) bool {
+	if host[0] == '[' {
+		if host[len(host)-1] != ']' {
+			addr, port, ok := strings.Cut(host, "]:")
+			if !ok || !validPort(port) {
+				return false
+			}
+
+			host = addr + "]"
+		}
+
+		host = host[1 : len(host)-1]
+	}
+
+	addr, err := netip.ParseAddr(host)
+
+	return err == nil && addr.Is6()
+}
+
+var (
+	hostLabel    = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+	numericLabel = regexp.MustCompile(`^(\d+|0[xX][0-9a-fA-F]*)$`)
+)
+
+func validName(host string) bool {
+	const (
+		maxName  = 253
+		ipv4Dots = 3
+	)
+
+	name := strings.TrimSuffix(host, ".")
+	if len(name) > maxName {
+		return false
+	}
+
+	// A dotted decimal address must have four valid octets.
+	if strings.Count(name, ".") == ipv4Dots && strings.Trim(name, "0123456789.") == "" {
+		addr, err := netip.ParseAddr(name)
+
+		// Defense in depth: only digits and dots reach this parse, so the
+		// address cannot be IPv6. The Is4 check stays so that the branch does
+		// not depend on that filter.
+		return err == nil && addr.Is4()
+	}
+
+	// A resolver can read a name that ends in a number as a short or a
+	// hexadecimal IPv4 address, for example "127.1" or "0x7f.1". No top-level
+	// domain is a number, so refuse such a name.
+	last := name[strings.LastIndexByte(name, '.')+1:]
+	if numericLabel.MatchString(last) {
+		return false
+	}
+
+	for label := range strings.SplitSeq(name, ".") {
+		if !hostLabel.MatchString(label) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // ask sends req to the launcher and returns its answer.

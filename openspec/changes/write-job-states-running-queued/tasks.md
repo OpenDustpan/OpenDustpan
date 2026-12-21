@@ -8,6 +8,8 @@
 - [ ] 1.2 Add failing store tests in pkg/inventory/state_test.go that each write carries the fence and runs in the transaction of its own write, including fence-failure rollback and delete cleanup. Check: go test ./pkg/inventory/... -run TestStatesFence -count=1 shows failure on main
 - [ ] 1.3 Add failing table test in pkg/inventory/unit_state_wire_test.go (NEW) for the stable wire values of the five states. Check: go test ./pkg/inventory/... -run TestUnitStateWireValues -count=1 shows failure on main
 - [ ] 1.4 Add failing apply-needed tests in pkg/job/apply_needed_test.go (NEW) for set, consume, supersede, expiry and two ready plans. Check: go test ./pkg/job/... -run TestApplyNeededTwoPlans -count=1 shows failure on main with a fake stored-plan feed
+  - [ ] 1.4.1 Before testing real plans, establish how the job model knows that a stored plan contains changes. In `pkg/job/artifact.go`, `PlanRef` records parts and retention data. In `pkg/runner/protocol/protocol.go`, `PlanCommit` lists parts. Neither records whether the tool found changes. Check that the job can distinguish a change to an output only from no change after it stores and reads the plan for each tool. A plan-only job that succeeds does not prove a change.
+  - [ ] 1.4.2 Verify the result with real stored plans. Check that a ready plan with unapplied changes sets `apply-needed`. A plan with no change, a redacted plan, an expired plan or a superseded plan alone must leave it clear. Applying the last ready plan with changes clears it. A newer ready plan with changes keeps it set.
 
 ## 2. Implementation
 
@@ -20,7 +22,8 @@
 - [ ] 2.5 Verify unit deletion and restore with active jobs, startup and namespace failover. Failed and apply-needed remain in 2.1 and 2.2.
   - [x] Verify inventory before reconciliation after portable restore on SQLite and PostgreSQL (TestJobInventoryRestore). Check queued and awaiting-approval times, running with a live claim, and no running state with an absent operation, an expired claim or an empty claim owner. Check that restore removes later job changes across two namespaces.
   - [x] Verify that deleting a Pulumi stack hides its running and queued jobs from inventory. Recreate the same name with a new ID and check the states and filters on SQLite and PostgreSQL.
-  - [ ] Verify deletion with a job awaiting approval and deletion of an OpenTofu workspace with active jobs. The job harness writes plan state only for OpenTofu and deletes only Pulumi stacks.
+  - [x] Verify that deleting an unlocked OpenTofu workspace hides its job awaiting approval from inventory. Recreate the same name with a new ID and check the states and filters on SQLite and PostgreSQL.
+  - [ ] Verify deletion of an OpenTofu workspace with running and queued jobs.
   - [ ] Verify startup and namespace failover with a live runner.
 
 ## 3. Side effects (computed from main)

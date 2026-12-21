@@ -1,6 +1,26 @@
 ## 0. Review
 
-- [ ] 0.1 Get the answers to the open questions of the proposal and pin the contract in `design.md`. Check: the section "Open questions" of `proposal.md` reads "none" with its evidence, and `make openspec-validate` passes.
+- [ ] 0.1 Keep the [owner decisions](proposal.md#owner-decisions-on-4843) in the contract. Resolve the [open questions](proposal.md#open-questions), including result authentication, record independent review of the answers and pin the remaining contract in `design.md`. Check: the section "Open questions" of `proposal.md` reads "none" with its evidence, and `make openspec-validate` passes.
+
+   Verify the contract against these cases before closing the review.
+
+   - Include added containers in termination evidence. Check a running
+     sidecar, all containers terminated, confirmed UID absence and an API
+     read error. A workload report alone must fail.
+   - Check the API default of 5 minutes, both grace limits (30 seconds and
+     30 minutes) and values outside them. Use a test clock to check the
+     signal, grace and replacement pod identity. Include a pool change,
+     node loss during grace and a pod stuck in termination.
+   - Check UID absence before the 15-minute deadline and missing confirmation
+     at expiry across takeover for apply and destroy. Include missing
+     results and logs. Check revocation and lock state before a plan retry.
+   - Send a late result, log and state write during the wait, at an
+     unconfirmed end and after unlock. For each refusal, check the exact
+     response, no side effects and one denied audit entry with scope and
+     reason. Check the actor and reason for each automatic action.
+   - For "end not confirmed", check the evidence display, retained lock,
+     replay refusal, separate high-severity event and both banners until
+     audited force-unlock.
 
 ## 1. Failing tests and implementation
 

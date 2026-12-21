@@ -4,6 +4,9 @@ This guide shows how to read the session key ring of an installation, how to
 set the rotation period, how to end each session and each signed URL at once,
 and what to do after a restore or when a server does not start.
 
+To try the examples locally, [start a local server](local-server.md) and use
+`$SERVER` in place of `https://dustpan.example.com`.
+
 The server seals each console session cookie with a session key. The keys are
 a ring of versions. Each version is a random 256-bit key. The key-encryption
 key wraps each version, and the database keeps only the wrapped form. Each
