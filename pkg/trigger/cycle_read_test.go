@@ -19,7 +19,9 @@ func TestManagerCycleHidesUnitsTheCallerCannotRead(t *testing.T) {
 	r.authz.grant(grace, "b", trigger.SettingsAction, trigger.StartAction, identity.ActionUnitRead)
 	r.authz.grant(grace, "a", identity.ActionUnitRead)
 
-	for _, in := range []trigger.SaveInput{followsInput("c", "b"), followsInput("a", "c")} {
+	for _, edge := range [][2]string{{"c", "b"}, {"a", "c"}} {
+		in := followsInput(edge[0], edge[1])
+
 		if _, err := r.m.Create(t.Context(), person(ada), reqInfo(), in); err != nil {
 			t.Fatalf("Create %s follows %s = %v", in.UnitID, in.SourceID, err)
 		}
@@ -103,7 +105,9 @@ func saveLoopWithReadCheckOf(t *testing.T, id string, fail error) *trigger.Cycle
 		r.authz.fail[grace+" "+string(identity.ActionUnitRead)+" "+id] = fail
 	}
 
-	for _, in := range []trigger.SaveInput{followsInput("c", "b"), followsInput("a", "c")} {
+	for _, edge := range [][2]string{{"c", "b"}, {"a", "c"}} {
+		in := followsInput(edge[0], edge[1])
+
 		if _, err := r.m.Create(t.Context(), person(ada), reqInfo(), in); err != nil {
 			t.Fatalf("Create %s follows %s = %v", in.UnitID, in.SourceID, err)
 		}

@@ -35,7 +35,7 @@ func TestSourceNameNeedsRead(t *testing.T) {
 			r.store.plant(trigger.Trigger{
 				ID: "trg-follows", Unit: unitNet(), Kind: trigger.KindFollows,
 				Frequency: trigger.Frequency{Preset: "", Cron: ""}, Source: graphUnit("pulumi", appID),
-				Enabled: true, LastSaver: ada, RunAsID: "", LastSaverID: "prn-" + ada,
+				Enabled: true, LastSaver: ada, RunAsID: "", Paths: trigger.StoredPaths(""), LastSaverID: "prn-" + ada,
 			})
 
 			for _, path := range []string{basePath + "/trg-follows", basePath} {

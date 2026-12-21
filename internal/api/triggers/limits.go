@@ -43,7 +43,7 @@ func (h *Handler) checkLimits(r *http.Request, p identity.Principal, t *target, 
 	save := trigger.Trigger{
 		ID: "", Unit: graph.Unit{Namespace: t.ns.Name, Tool: t.unit.Tool, ID: t.unit.UnitID}, Kind: in.Kind,
 		Frequency: in.Frequency, Source: graph.Unit{Namespace: "", Tool: "", ID: ""}, Enabled: in.Enabled,
-		LastSaver: "", RunAsID: "", LastSaverID: "",
+		LastSaver: "", RunAsID: "", Paths: trigger.StoredPaths(""), LastSaverID: "",
 	}
 
 	if old != nil {

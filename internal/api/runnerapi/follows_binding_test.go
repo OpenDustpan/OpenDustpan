@@ -227,6 +227,7 @@ func checkLateBinding(t *testing.T, b backend, mode string) {
 		Kind:      p.row.Kind,
 		Frequency: p.row.Frequency,
 		SourceID:  p.row.Source.ID,
+		Paths:     p.row.Paths,
 		RunAsID:   p.row.RunAsID,
 		Enabled:   false,
 	}

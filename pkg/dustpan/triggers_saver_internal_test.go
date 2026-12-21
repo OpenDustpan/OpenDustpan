@@ -94,10 +94,10 @@ func TestSaverRecordsNameThePrincipalRecord(t *testing.T) {
 			Tool:      "",
 			ID:        "",
 		},
-		Enabled:     true,
-		LastSaver:   subject,
-		RunAsID:     "",
-		LastSaverID: firstID,
+		Enabled:   true,
+		LastSaver: subject,
+		RunAsID:   "",
+		Paths:     trigger.StoredPaths(""), LastSaverID: firstID,
 	}
 
 	err = check.CheckStart(t.Context(), saved)

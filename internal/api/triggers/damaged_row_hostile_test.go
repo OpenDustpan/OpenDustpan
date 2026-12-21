@@ -186,7 +186,7 @@ func newSpyRigLogged(
 
 	h, err := triggers.NewHandler(triggers.Config{
 		Namespaces: namespaces, Units: liar, Store: spy, Manager: manager, Limits: newLimits(),
-		Workers: nil, Authenticator: tokenAuthenticator{}, Authorizer: authz,
+		Settings: nil, Workers: nil, Authenticator: tokenAuthenticator{}, Authorizer: authz,
 		Audit:          &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil},
 		OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil, Logger: logger,
 	})
@@ -200,7 +200,7 @@ func newSpyRigLogged(
 	inner.plant(trigger.Trigger{
 		ID: "trg-1", Unit: unitNet(), Kind: trigger.KindSchedule,
 		Frequency: trigger.Frequency{Preset: "daily", Cron: ""}, Source: noUnit(),
-		Enabled: true, LastSaver: ada, RunAsID: "", LastSaverID: "prn-" + ada,
+		Enabled: true, LastSaver: ada, RunAsID: "", Paths: trigger.StoredPaths(""), LastSaverID: "prn-" + ada,
 	})
 
 	return r

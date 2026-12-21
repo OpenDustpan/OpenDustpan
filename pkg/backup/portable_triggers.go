@@ -19,6 +19,7 @@ func portableTriggerTables() []PortableTable {
 				{Name: "source_namespace", Kind: KindText},
 				{Name: "source_tool", Kind: KindText},
 				{Name: "source_unit_id", Kind: KindText},
+				{Name: "paths", Kind: KindText},
 				{Name: "enabled", Kind: KindInteger},
 				{Name: "last_saver_subject", Kind: KindText},
 				{Name: "last_saver_id", Kind: KindText},

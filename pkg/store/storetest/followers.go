@@ -40,8 +40,19 @@ func (v visibleUnits) Describe(_ context.Context, units []graph.Unit) (map[graph
 
 func declaredFollower(source, follower graph.Unit) trigger.Trigger {
 	return trigger.Trigger{
-		ID: "follow", Kind: trigger.KindFollows, Unit: follower, Source: source, Enabled: true,
-		Frequency: trigger.Frequency{Preset: "", Cron: ""}, LastSaver: "alice", RunAsID: "", LastSaverID: "prn-alice",
+		ID:      "follow",
+		Kind:    trigger.KindFollows,
+		Unit:    follower,
+		Source:  source,
+		Enabled: true,
+		Frequency: trigger.Frequency{
+			Preset: "",
+			Cron:   "",
+		},
+		LastSaver:   "alice",
+		RunAsID:     "",
+		Paths:       trigger.StoredPaths(""),
+		LastSaverID: "prn-alice",
 	}
 }
 

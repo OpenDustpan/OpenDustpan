@@ -24,7 +24,8 @@ var ErrCorrupt = errors.New("stored trigger is not valid")
 
 // Row is one row of the trigger table. Namespace is the name of the namespace
 // of the row. The columns of the source are empty for a trigger with no
-// source, and Preset and Cron are empty for a trigger with no frequency.
+// source, and Preset and Cron are empty for a trigger with no frequency. Paths is
+// the text of trigger.Paths, and empty for a trigger with no filter of its own.
 // Enabled is 1 or 0.
 type Row struct {
 	Namespace        string
@@ -37,6 +38,7 @@ type Row struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -61,6 +63,7 @@ func RowOf(t trigger.Trigger, atMs int64) Row {
 		SourceNamespace:  "",
 		SourceTool:       "",
 		SourceUnitID:     "",
+		Paths:            t.Paths.Text(),
 		LastSaverSubject: t.LastSaver,
 		LastSaverID:      t.LastSaverID,
 		RunAsID:          t.RunAsID,
@@ -116,6 +119,7 @@ func Stored(r Row) trigger.Trigger {
 		Source: graph.Unit{
 			Namespace: namespace.Name(r.SourceNamespace), Tool: r.SourceTool, ID: r.SourceUnitID,
 		},
+		Paths:       trigger.StoredPaths(r.Paths),
 		Enabled:     r.Enabled == 1,
 		LastSaver:   r.LastSaverSubject,
 		LastSaverID: r.LastSaverID,

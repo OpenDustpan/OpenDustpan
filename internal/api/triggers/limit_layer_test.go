@@ -75,7 +75,7 @@ func TestHandlerRefusesSaveAboveLimit(t *testing.T) {
 			r.store.plant(trigger.Trigger{
 				ID: "trg-move", Unit: unitNet(), Kind: trigger.KindFollows,
 				Frequency: trigger.Frequency{Preset: "", Cron: ""}, Source: graphUnit("opentofu", "ws-9"),
-				Enabled: true, LastSaver: ada, RunAsID: "", LastSaverID: "prn-" + ada,
+				Enabled: true, LastSaver: ada, RunAsID: "", Paths: trigger.StoredPaths(""), LastSaverID: "prn-" + ada,
 			})
 			r.limits.set(tc.usage, nil)
 
@@ -229,7 +229,7 @@ func TestHandlerReplaceTakesNoNewSlot(t *testing.T) {
 	r.store.plant(trigger.Trigger{
 		ID: "trg-keep", Unit: unitNet(), Kind: trigger.KindFollows,
 		Frequency: trigger.Frequency{Preset: "", Cron: ""}, Source: graphUnit("pulumi", appID),
-		Enabled: true, LastSaver: ada, RunAsID: "", LastSaverID: "prn-" + ada,
+		Enabled: true, LastSaver: ada, RunAsID: "", Paths: trigger.StoredPaths(""), LastSaverID: "prn-" + ada,
 	})
 
 	full := trigger.LimitUsage{UnitLimit: 2, UnitCount: 2, SourceLimit: 3, SourceCount: 3}

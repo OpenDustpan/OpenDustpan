@@ -9622,6 +9622,12 @@
               }
             ]
           },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "runAsPrincipal": {
             "type": "string"
           },
@@ -11451,6 +11457,22 @@
           "needsNewSave": {
             "type": "boolean"
           },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pathsOrigin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TriggerPathsOrigin"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
           "runAsPrincipal": {
             "type": "string"
           },
@@ -11582,6 +11604,14 @@
           "revision"
         ],
         "type": "object"
+      },
+      "TriggerPathsOrigin": {
+        "enum": [
+          "trigger",
+          "unit",
+          "built-in-default"
+        ],
+        "type": "string"
       },
       "TriggerSourceRequest": {
         "properties": {

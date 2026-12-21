@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -76,7 +77,10 @@ type SaveInput struct {
 	// SourceID is the unit that a follows trigger follows, and empty for any
 	// other kind.
 	SourceID string
-	Enabled  bool
+	// Paths is the filter of a review-request-push trigger. It is the zero
+	// value for a trigger with no filter of its own, and for any other kind.
+	Paths   Paths
+	Enabled bool
 }
 
 // ManagerConfig holds the ports of a Manager.
@@ -471,8 +475,9 @@ func (m *Manager) build(ctx context.Context, c *saveCall) (Trigger, identity.Obj
 
 	t := Trigger{
 		ID: c.id, Unit: unit, Kind: c.in.Kind, Frequency: c.in.Frequency,
-		Source: graph.Unit{Namespace: "", Tool: "", ID: ""}, Enabled: c.in.Enabled, LastSaver: c.caller.Subject,
-		RunAsID: c.in.RunAsID, LastSaverID: "",
+		Source: graph.Unit{Namespace: "", Tool: "", ID: ""}, Paths: c.in.Paths, Enabled: c.in.Enabled,
+		LastSaver: c.caller.Subject,
+		RunAsID:   c.in.RunAsID, LastSaverID: "",
 	}
 
 	if c.in.SourceID == "" {
@@ -683,6 +688,13 @@ func (m *Manager) entry(
 		}
 
 		changes = append(changes, audit.Change{Key: "frequency", Old: nil, New: expr, Layer: "", TakesEffect: ""})
+	}
+
+	// An empty value records that the trigger has no filter of its own.
+	if t.Kind == KindReviewRequestPush {
+		changes = append(changes, audit.Change{
+			Key: "paths", Old: nil, New: strings.Join(t.Paths.Patterns(), ", "), Layer: "", TakesEffect: "",
+		})
 	}
 
 	if t.Kind == KindFollows {

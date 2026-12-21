@@ -49,6 +49,7 @@ func caseScheduleSavePool(t *testing.T, h Harness, _ *Recorder) {
 		Frequency: tr.Frequency,
 		Enabled:   true,
 		SourceID:  "",
+		Paths:     tr.Paths,
 		RunAsID:   "",
 	}
 	var info trigger.RequestInfo
