@@ -7,8 +7,8 @@ Several instances share one database, and each has its own process clock. The sp
 1. **The port has no write of the chain record without a comparison.** `SwapChainRecord(ctx, old, next)` replaces `SaveChainRecord`. The statement is one `UPDATE` that compares every column. So a writer cannot forget the comparison.
 2. **Two ways to use it.** `audit.UpdateChainRecord` reads, calls a function and swaps, and does it again after a loss. A change of one field uses it. A decision that also reads the log or the operations runs through `auditChain.decide`, which runs the complete decision again after a loss. Both stop after 10 losses with `ErrChainRecordChanged`, so a start fails closed.
 3. **A migration keeps the marks of others.** The two writes of a migration keep `EnteredMaintenance` and `LogReplaced` of the record that they replace.
-4. **The read that decides returns the clock.** `GetUpdate`, `GetSessionByDigest` and `TakeRequest` read the clock of the database in the statement that reads the row. The domain compares the expiry with that time. There is no second read and no other source: a failed statement gives no row and no time.
-5. **The issue uses the same clock.** The start and the renewal of an update lease count from the time of the read that they decide on. The start of a session and of a sign-in request reads the database clock.
+4. **The read that decides returns the clock.** `GetUpdate` reads the clock of the database in the statement that reads the row. The domain compares the expiry with that time. There is no second read and no other source: a failed statement gives no row and no time.
+5. **The issue uses the same clock.** The start and the renewal of an update lease count from the time of the read that they decide on.
 6. **Each text field of an entry has a limit in `Entry.Validate`.** Both stores call it before the transaction opens. A sum over the complete entry adds nothing to limits on each field.
 
 ## Structure
@@ -60,8 +60,8 @@ A lost swap is not a refusal of a caller, so it writes no denied entry. The star
 | Deadline of a blob write attempt, sweeps of blobs | Database | No change |
 | Inactivity disable of tokens and accounts | Database | No change |
 | Lease of a Pulumi update | Process | Database |
-| Stored console session: idle limit and maximum length | Process | Database |
-| Stored sign-in request | Process | Database |
+| Stored console session: idle limit and maximum length | Process | No change: ADR 297 replaces it |
+| Stored sign-in request | Process | No change: ADR 297 replaces it |
 | Sealed console cookies, proof nonce | Process, ADR 297 decision 1 | No change |
 | Proof of a runner | Process, ADR 133 decision 5: at most 60 seconds | No change |
 | Temporary administrator of the host command | Process, ADR 245 decision 19: accepted | No change |
