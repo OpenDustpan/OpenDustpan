@@ -137,7 +137,9 @@ func TestMalformed(t *testing.T) {
 	var store batch
 	reader := unitfacts.New(&store)
 	for _, tc := range []struct{ tool, name, col string }{
-		{"pulumi", "private", "apps"}, {"opentofu", "invalid.name", "apps"}, {"opentofu", "valid", "ab"},
+		{"pulumi", "private", "apps"},
+		{"opentofu", "invalid.name", "apps"},
+		{"opentofu", "valid", "ab"},
 		{"unknowntool", "valid", "apps"},
 	} {
 		u := graph.Unit{Namespace: "acme", Tool: tc.tool, ID: "one"}
