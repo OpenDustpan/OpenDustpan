@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -26,6 +27,13 @@ type FollowerStore interface {
 	audit.Store
 }
 
+// FollowerFaults breaks the reads of the followers in the isolated test
+// database. BreakList fails the list and keeps the count. BreakRead fails both.
+type FollowerFaults struct {
+	BreakList func() error
+	BreakRead func() error
+}
+
 // CheckFollowerDeleteFailures checks restored references against inventory,
 // then makes the trigger table unavailable in the isolated test database.
 func CheckFollowerDeleteFailures(
@@ -33,7 +41,7 @@ func CheckFollowerDeleteFailures(
 	s FollowerRaceStore,
 	valid trigger.Trigger,
 	entry audit.Entry,
-	breakRead func() error,
+	faults FollowerFaults,
 ) {
 	t.Helper()
 	ctx := t.Context()
@@ -61,25 +69,54 @@ func CheckFollowerDeleteFailures(
 	refusal := s.DeleteStack(ctx, ref, ns.Fence(), stack.EmptyGuard(), d)
 	checkDeleteConflict(t, source, refusal, valid.Unit)
 	checkRefusedAudit(t, s, source.Namespace, before)
-	if breakErr := breakRead(); breakErr != nil {
+	checkBrokenReads(t, s, ref, d, faults)
+}
+
+// checkBrokenReads checks that each failed read of the followers keeps the
+// source and writes no audit entry.
+func checkBrokenReads(
+	t *testing.T,
+	s FollowerRaceStore,
+	ref stack.Ref,
+	d inventory.Deletion,
+	faults FollowerFaults,
+) {
+	t.Helper()
+	ctx := t.Context()
+	ns, err := s.GetNamespace(ctx, ref.Namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.GetStack(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := sequence(t, s, ref.Namespace)
+	remove := func() error { return s.DeleteStack(ctx, ref, ns.Fence(), stack.EmptyGuard(), d) }
+	force := func() error { return s.ForceDeleteStack(ctx, ref, ns.Fence(), d) }
+	if breakErr := faults.BreakList(); breakErr != nil {
 		t.Fatal(breakErr)
 	}
-	checkUnavailableEdges(t, s, source)
-	for _, remove := range []func() error{
-		func() error { return s.DeleteStack(ctx, ref, ns.Fence(), stack.EmptyGuard(), d) },
-		func() error { return s.ForceDeleteStack(ctx, ref, ns.Fence(), d) },
-	} {
-		if deleteErr := remove(); !errors.Is(deleteErr, dependency.ErrReadFollowers) {
+	checkCountOnlyConflict(t, remove())
+	checkSourceKept(t, s, &st, before)
+	if breakErr := faults.BreakRead(); breakErr != nil {
+		t.Fatal(breakErr)
+	}
+	checkUnavailableEdges(t, s, graph.Unit{Namespace: ref.Namespace, Tool: stack.InventoryTool, ID: st.ID.String()})
+	for _, call := range []func() error{remove, force} {
+		if deleteErr := call(); !errors.Is(deleteErr, dependency.ErrReadFollowers) {
 			t.Fatal("delete did not fail closed")
 		}
-		got, getErr := s.GetStack(ctx, ref)
-		if getErr != nil || got.ID.String() != source.ID {
-			t.Fatal("failed delete changed the source")
-		}
+		checkSourceKept(t, s, &st, before)
 	}
-	if sequence(t, s, source.Namespace) != before {
-		t.Fatal("failed delete committed an audit change")
+}
+
+func checkSourceKept(t *testing.T, s FollowerRaceStore, st *stack.Stack, before int64) {
+	t.Helper()
+	if got, err := s.GetStack(t.Context(), st.Ref); err != nil || got.ID != st.ID {
+		t.Fatal("failed delete changed the source")
 	}
+	checkRefusedAudit(t, s, st.Ref.Namespace, before)
 }
 
 func checkFollowerReplacement(
@@ -105,28 +142,29 @@ func checkFollowerReplacement(
 	put("duplicate", first)
 	d := inventory.Deletion{Entry: entry, PurgeAfter: entry.At.Add(time.Hour)}
 	d.Entry.Object = "pulumi:acme/race/source"
-	refuse := func(t *testing.T, name string) (func() []graph.Unit, graph.Unit) {
+	refuse := func(t *testing.T, name string, others ...graph.Unit) (func() []graph.Unit, graph.Unit) {
 		t.Helper()
 		follower := raceStack(t, s, fence, name, entry.At)
 		u := graph.Unit{Namespace: fence.Namespace, Tool: stack.InventoryTool, ID: follower.ID.String()}
-		put("second", u)
+		put(trigger.ID(name), u)
 		before := sequence(t, s, fence.Namespace)
 		err := s.DeleteStack(t.Context(), st.Ref, fence, stack.EmptyGuard(), d)
-		blocked := checkDeleteConflict(t, source, err, first, u)
+		blocked := checkDeleteConflict(t, source, err, append(others, u)...)
 		checkRefusedAudit(t, s, fence.Namespace, before)
 		if got, getErr := s.GetStack(t.Context(), st.Ref); getErr != nil || got.ID != st.ID {
 			t.Fatal("refusal changed the stack")
 		}
 		return blocked, u
 	}
-	old, second := refuse(t, "original")
-	if err := s.Triggers().Delete(ctx, fence.Namespace, "second", fence, entry); err != nil {
+	old, second := refuse(t, "original", first)
+	if err := s.Triggers().Delete(ctx, fence.Namespace, "original", fence, entry); err != nil {
 		t.Fatal(err)
 	}
-	refuse(t, "replacement")
-	if !slices.Equal(old(), []graph.Unit{first, second}) {
+	_, replacement := refuse(t, "replacement", first)
+	if !sameUnits(old(), []graph.Unit{first, second}) {
 		t.Fatal("replacement changed the earlier refusal")
 	}
+	refuse(t, "third", first, replacement)
 	checkForcedAudit(t, s, fence, st.Ref, d)
 }
 
@@ -145,7 +183,7 @@ func checkForcedAudit(t *testing.T, s FollowerRaceStore, fence namespace.Fence, 
 	if got.Sequence != before+1 || got.Object != d.Entry.Object || got.Action != d.Entry.Action ||
 		len(got.Changes) != 1 ||
 		got.Changes[0].Key != "dependents" ||
-		got.Changes[0].New != "2" {
+		got.Changes[0].New != "3" {
 		t.Fatal("wrong forced delete audit entry")
 	}
 }
@@ -165,10 +203,26 @@ func checkDeleteConflict(
 		blocked.Error() != fmt.Sprintf("unit has dependents: %d", len(want)) {
 		t.Fatal("wrong error for the refused delete")
 	}
-	if blocked.Source != source || blocked.Count != int64(len(want)) || !slices.Equal(blocked.Followers(), want) {
+	if blocked.Source != source || blocked.Count != int64(len(want)) || !sameUnits(blocked.Followers(), want) {
 		t.Fatal("wrong source, count or followers for the refused delete")
 	}
 	return blocked.Followers
+}
+
+// checkCountOnlyConflict checks the refusal when the count succeeds and the
+// list fails.
+func checkCountOnlyConflict(t *testing.T, refusal error) {
+	t.Helper()
+	blocked, ok := errors.AsType[*dependency.DependentsError](refusal)
+	if !ok || blocked.Count != 1 || blocked.Followers() != nil {
+		t.Fatalf("delete refusal = %v, want the count alone", refusal)
+	}
+}
+
+// sameUnits reports whether a and b hold the same units in any order.
+func sameUnits(a, b []graph.Unit) bool {
+	order := func(x, y graph.Unit) int { return strings.Compare(x.String(), y.String()) }
+	return slices.Equal(slices.SortedFunc(slices.Values(a), order), slices.SortedFunc(slices.Values(b), order))
 }
 
 func checkRefusedAudit(t *testing.T, s audit.Store, ns namespace.Name, before int64) {
