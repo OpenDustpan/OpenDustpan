@@ -6,7 +6,8 @@ by hand, and what the server checks at each step.
 A trigger is a rule of one stack or workspace that starts a plan of that stack
 or workspace. A trigger has one kind:
 
-- `follows`: a plan starts after another stack or workspace, the source, applies.
+- [`follows`](follows-triggers.md) declares a dependency on another stack or workspace.
+  An apply on the source does not yet start a plan.
   A workspace of OpenTofu can follow a stack of the Pulumi CLI, and the reverse.
 - `schedule`: a plan starts at the times of a frequency.
 - `review-request-push`: a plan starts when a push changes a review request that
