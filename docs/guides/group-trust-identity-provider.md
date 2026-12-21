@@ -15,6 +15,15 @@ Trust gives the identity provider the right to hand out each right of the
 group. A person who can change the groups in the identity provider can then get
 the rights of this group.
 
+The trust stays when the rights of the group change. The server checks your reach
+only when you set the trust. If a person later gives the group a stronger role,
+the identity provider can hand out that role too. Before you give a role to a
+group, read `identityProviderTrust` and end the trust if you do not want this.
+
+An add needs a mapping from a group name of the identity provider to the group.
+No route to write a mapping exists yet. See
+[Mappings](ldap-sign-in.md#mappings).
+
 ## Mark a group as trusted
 
 The change needs these three things:
@@ -72,6 +81,8 @@ provider when the group is protected.
   the reach of that service principal.
 - A removal from a protected group still suspends the membership. It does not
   end it.
+- A suspended membership stays suspended. When the identity provider names the
+  group again, the server changes nothing and writes no entry.
 - A group that you delete and make again is a new group. It is not trusted.
 - A group that a directory manages takes no trust. The answer is `409`.
 
@@ -95,4 +106,5 @@ provider when the group is protected.
 | `principal.unsupported` | `501` | The server has no store of groups, or it cannot check the reach of the caller. |
 
 A caller without the action, or with a reach that does not cover the group, gets
-`403`. The message names the missing actions that the caller can read.
+`403`. For the reach, the message names the group and not the missing actions.
+The audit entry names them.

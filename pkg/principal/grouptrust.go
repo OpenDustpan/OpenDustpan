@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -26,10 +27,15 @@ type GroupTrust struct {
 }
 
 // NewGroupTrust returns the trust that the subject by set at the time at. It
-// returns ErrInvalid for an empty subject or a zero time.
+// returns ErrInvalid for an empty subject, a subject with a hidden character such as
+// CR or LF, or a zero time.
 func NewGroupTrust(by string, at time.Time) (GroupTrust, error) {
 	if by == "" {
 		return GroupTrust{}, fmt.Errorf("%w: the trust of a group needs the subject that set it", ErrInvalid)
+	}
+
+	if ident.HasHidden(by) {
+		return GroupTrust{}, fmt.Errorf("%w: the subject that set the trust holds a hidden character", ErrInvalid)
 	}
 
 	if at.IsZero() {

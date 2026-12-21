@@ -687,3 +687,28 @@ func raceClaims(
 		t.Fatalf("member = %t, want it to match the add entry (index %d)", member, added)
 	}
 }
+
+// testFailedAuditTrust proves that the trust and its audit entry commit
+// together: the append itself fails, and neither a set nor a clear stays.
+func testFailedAuditTrust(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+
+	claimsWorld(t, fx)
+	mustSetTrust(t, fx.Store, opsGroup, trustedBy(t, "ann", 3))
+	fx.BreakAuditAppends(t)
+
+	err := fx.Store.SetGroupTrust(t.Context(), engGroup, trustedBy(t, "ann", 4), entry(), coverAllowCheck)
+	if err == nil {
+		t.Fatal("a set of the trust with a failed audit write returned no error")
+	}
+
+	err = fx.Store.SetGroupTrust(t.Context(), opsGroup, principal.GroupTrust{}, entry(), coverAllowCheck)
+	if err == nil {
+		t.Fatal("a clear of the trust with a failed audit write returned no error")
+	}
+
+	got := trustsOf(t, fx.Store, engGroup, opsGroup)
+	if got[engGroup].Trusted() || !got[opsGroup].Trusted() {
+		t.Fatalf("trusts = %+v, want grp-ops trusted and grp-eng not", got)
+	}
+}

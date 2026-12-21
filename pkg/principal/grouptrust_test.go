@@ -46,6 +46,12 @@ func TestNewGroupTrust(t *testing.T) {
 		t.Fatalf("no setter: err = %v, want ErrInvalid", err)
 	}
 
+	for _, by := range []string{"ann\r\nroot", "ann\n", "ann\x00", "ann\u202e"} {
+		if got, err := principal.NewGroupTrust(by, at); !errors.Is(err, principal.ErrInvalid) || got.Trusted() {
+			t.Fatalf("setter %q = %+v, %v, want ErrInvalid", by, got, err)
+		}
+	}
+
 	if _, err := principal.NewGroupTrust("ann", time.Time{}); !errors.Is(err, principal.ErrInvalid) {
 		t.Fatalf("no time: err = %v, want ErrInvalid", err)
 	}

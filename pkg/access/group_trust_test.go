@@ -3,6 +3,7 @@ package access_test
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -115,6 +117,22 @@ func TestGroupTrustNeedsTheReachOfTheCaller(t *testing.T) {
 				f.installationService(t, "prn-svc-ops", "svc-ops")
 				f.grant(t, prn("svc-ops"), access.RoleInstallationOperator, identity.ServerObject())
 				f.grant(t, g, access.RoleTokenManager, identity.PrincipalObject("prn-svc-ops"))
+
+				return p
+			},
+		},
+		{
+			allow: false,
+			name:  "a group that acts as a service principal through another one",
+			seed: func(t *testing.T, f *fixture, g access.Subject) identity.Principal {
+				t.Helper()
+				p, _ := f.signInManager(t)
+				f.installationService(t, "prn-svc-a", "svc-a")
+				f.installationService(t, "prn-svc-b", "svc-b")
+				f.grant(t, prn("svc-b"), access.RoleInstallationOperator, identity.ServerObject())
+				f.grant(t, prn("svc-a"), access.RoleTokenManager, identity.PrincipalObject("prn-svc-b"))
+				f.grant(t, g, access.RoleTokenManager, identity.PrincipalObject("prn-svc-a"))
+				f.grant(t, prn("mia"), access.RoleTokenManager, identity.ServerObject())
 
 				return p
 			},
@@ -278,5 +296,50 @@ func TestGroupTrustCheckFailsClosed(t *testing.T) {
 
 	if err := check(t.Context(), nil); !errors.Is(err, identity.ErrDenied) {
 		t.Fatalf("err = %v, want ErrDenied", err)
+	}
+}
+
+// errSettingsInTx is the answer of beforeTxSettings after the transaction
+// started.
+var errSettingsInTx = errors.New("a setting was read in the write transaction")
+
+// beforeTxSettings answers the settings until inTx is true.
+type beforeTxSettings struct{ inTx *atomic.Bool }
+
+func (s beforeTxSettings) Effective(ctx context.Context, scope setting.Scope, key string) (setting.Item, error) {
+	if s.inTx.Load() {
+		return setting.Item{}, errSettingsInTx
+	}
+
+	return access.FixedSettings(true).Effective(ctx, scope, key)
+}
+
+// TestGroupTrustCheckReadsNoSettingInTheTransaction proves that the reach check
+// uses the value of the installation setting from before the write. A read
+// through the pool in the transaction can wait for a connection that the
+// transaction itself holds.
+func TestGroupTrustCheckReadsNoSettingInTheTransaction(t *testing.T) {
+	t.Parallel()
+
+	var inTx atomic.Bool
+
+	f := newFixtureWithSettings(t, nil, beforeTxSettings{inTx: &inTx})
+	group := f.group(t, "ops")
+	caller, _ := f.signInManager(t)
+	f.grant(t, prn("mia"), access.RoleViewer, identity.ServerObject())
+	f.grant(t, group, access.RoleViewer, identity.NamespaceObject("acme"))
+
+	trust, err := principal.NewGroupTrust("mia", time.Unix(1, 0))
+	if err != nil {
+		t.Fatalf("new trust: %v", err)
+	}
+
+	check := f.svc.GroupTrustCheck(t.Context(), caller, group.ID)
+
+	inTx.Store(true)
+
+	change := storetest.ServerChange(time.Unix(1, 0), "group:"+group.ID)
+	if err := f.store.SetGroupTrust(t.Context(), group.ID, trust, change, check); err != nil {
+		t.Fatalf("set the trust: %v", err)
 	}
 }
