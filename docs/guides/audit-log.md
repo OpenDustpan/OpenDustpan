@@ -560,13 +560,33 @@ while :; do
 done
 ```
 
-The server refuses a bad request with status 400 and one of these error codes:
+To read the entries of one object, add `objectID`. Its value is the `objectID`
+of an entry, which is the stable ID of the object, for example the ID of a
+stack, a workspace or a change order. A rename does not change it.
+
+```sh
+curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+  "https://dustpan.example/api/audit/entries?organization=acme&objectID=stk-example"
+```
+
+The answer has the same shape and pages in the same way. Send the same
+`objectID` with each `pageToken`. An object with no entries in the namespace
+answers an empty list, so the answer does not tell whether the object exists.
+The list with `objectID` needs the same action as the list without it.
+
+An `objectID` has 1 to 128 ASCII letters, digits, `-`, `_` and `.`. It does not
+start with `-` or `.`.
+
+The server refuses a bad request with one of these error codes. The status is
+400, and 501 for `audit.object-list-unavailable`:
 
 | Error code | Cause | What to do |
 | --- | --- | --- |
 | `request.page-size-invalid` | `pageSize` is not a number from 1 to 200, or the request sends it twice | Send a number from 1 to 200, or send no `pageSize` for 50 |
 | `request.page-token-invalid` | `pageToken` does not decode, is longer than 4096 bytes, the request sends it twice, or is the token of another namespace or of `@server` | Send the request again without `pageToken` |
 | `request.invalid-query` | `organization` is missing, or the request holds `page[number]` or `page[size]`, which the list no longer reads | Send `organization`, `pageSize` and `pageToken` |
+| `request.invalid-query` | `objectID` is not valid, or the request sends it twice | Send the `objectID` of one entry |
+| `audit.object-list-unavailable` | The store of this server cannot list the entries of one object | Send the request without `objectID` |
 
 A token works only for the `organization` that made it. The server checks the
 action on the `organization` before it reads `pageSize` or `pageToken`, so a

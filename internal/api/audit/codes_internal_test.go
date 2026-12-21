@@ -18,6 +18,7 @@ func TestEveryClassHasACode(t *testing.T) {
 	errs := []error{
 		errMissingOrganization, errRemovedPaging, errInvalidSequence, identity.ErrInvalidObject,
 		namespace.ErrNotFound, audit.ErrEntryNotFound, errNoEntryReader,
+		errNoObjectLister, audit.ErrInvalidFilter,
 	}
 
 	for _, err := range errs {

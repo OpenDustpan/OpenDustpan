@@ -18,6 +18,7 @@ var (
 	ErrPageToken           = errPageToken
 	ErrInvalidSequence     = errInvalidSequence
 	ErrNoEntryReader       = errNoEntryReader
+	ErrNoObjectLister      = errNoObjectLister
 	ErrInvalidFormat       = errInvalidFormat
 	ErrInvalidTime         = errInvalidTime
 	ErrInvalidRange        = errInvalidRange

@@ -122,6 +122,7 @@ func TestServerScopeWithBuiltInRoles(t *testing.T) {
 		Namespaces:     namespaces,
 		Entries:        st,
 		EntryReader:    st,
+		ObjectLister:   nil,
 		Authenticator:  realTokenAuthenticator{},
 		Authorizer:     authz,
 		Sessions:       nil,

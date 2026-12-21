@@ -12,6 +12,9 @@ const (
 	// AuditExportNotRecorded is an export of the audit log that the server
 	// refused because it could not write the audit entry of the export.
 	AuditExportNotRecorded = "audit.export-not-recorded"
+	// AuditObjectListUnavailable is a list of the audit entries of one object
+	// on a server whose store cannot list them.
+	AuditObjectListUnavailable = "audit.object-list-unavailable"
 	// AuditReasonInvalid is a reason for an audited action that is empty, too
 	// long or not plain text.
 	AuditReasonInvalid = "audit.reason-invalid"
@@ -29,6 +32,11 @@ func auditSpecs() []Spec {
 		{
 			Code:    AuditExportNotRecorded,
 			Meaning: "the server could not write the audit entry of the export, so it sent no entries",
+			Args:    nil,
+		},
+		{
+			Code:    AuditObjectListUnavailable,
+			Meaning: "the store of the server cannot list the audit entries of one object",
 			Args:    nil,
 		},
 		{Code: AuditReasonInvalid, Meaning: "the reason of the audited action is not valid", Args: nil},

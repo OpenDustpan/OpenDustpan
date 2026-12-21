@@ -50,6 +50,11 @@ func TestErrorsHaveCodes(t *testing.T) {
 			"store with no entry reader", apiaudit.ErrNoEntryReader,
 			http.StatusNotImplemented, errcode.AuditEntryReadUnavailable,
 		},
+		{
+			"store with no object lister", apiaudit.ErrNoObjectLister,
+			http.StatusNotImplemented, errcode.AuditObjectListUnavailable,
+		},
+		{"invalid filter", audit.ErrInvalidFilter, http.StatusBadRequest, errcode.RequestInvalidQuery},
 		{"unknown error", errDiskFull, http.StatusInternalServerError, errcode.ServerInternal},
 	}
 
