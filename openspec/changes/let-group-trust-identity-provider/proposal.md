@@ -37,7 +37,7 @@ Evidence for the claims above:
 - Trust overrides the protected-group refusal for that group, as ADR 70 decision 16 says. A group that a person closed with the switch of ADR 70 decision 15 stays closed. A cleared group refuses the add again.
 - The membership function skips the protected-group refusal for a trusted group, and for every group when full sync is on. A sync reads the trust value committed when it starts. A removed and recreated group has a new stable ID and starts not trusted.
 - When full sync is on, each removal is final with no suspension.
-- The server wires the group-claim applier into the sign-in service, with the protected check over `access.ProtectedGroups` injected. Today the sign-in service has no applier, so no sign-in applies group claims and the trust rules have no production caller. A store with no applier fails the start of the server.
+- Trust lifts only the protected-group refusal. The cover rule of a member add stays, because ADR 70 decision 16 lifts decision 14 only.
 - The rules go into the one function `ApplyGroupClaims` (`internal/store/groupclaims/groupclaims.go`), after the closed and protected rules of one-membership-function-identity-provider. This change takes over its trusted, full-sync, closed-plus-trusted and closed-plus-full-sync cases and the race with a trust change.
 - Full sync setting, registered through the generic settings API of its dependency, with the action server:manage-sign-in on the installation, a fresh step and an audit entry. Provisional decision: the API is the only layer until the owner confirms.
 - Schema edits go into the baseline of each dialect in place and into the backup table list. This supersedes the numbered migrations that the issues name, because no tag has shipped. A dev installation runs `opendustpan dev reset`.
@@ -73,7 +73,9 @@ Each fact names its file, line and function on main. The change specifies only t
 - Membership column suspended_at_ms exists in the backup table list. (`pkg/backup/portable_tables.go:554 (func portable table list)`)
 - The settings registry holds soft-delete-retention in the CLI package. (`internal/cli/settings.go:345 (func settings registry)`)
 - A test covers group grants. (`pkg/access/access_test.go:394 (func TestGroupGrants)`)
-- The sign-in service is built with no group-claim applier. (`pkg/dustpan/area_signin.go:403 (Groups: nil in signinsvc.Config)`)
+- The sign-in service is built with the group-claim applier of the store. A store with no applier fails the start of the server. (`pkg/dustpan/area_signin.go (func newSignInService)`, `pkg/dustpan/area_signin_groups_test.go (func TestSignInAppliesGroupClaims)`)
+- The setting `freshAuthEnabled` turns the fresh step on. It is off by default (ADR 385), so an access token passes while it is off. (`pkg/freshstep/freshstep.go (type Guard)`)
+- A removal from a protected group suspends the membership. (`internal/store/groupclaims/groupclaims.go (func remove)`)
 - The protected check of a list of groups has one production caller, the group list of the server API. (`pkg/access/protected_batch.go:25 (func ProtectedGroups)`, `internal/api/server/principals.go:413`)
 
 ## Owner decisions that apply

@@ -19,9 +19,12 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
-// GroupInfo is the part of a group record that the rules read.
+// GroupInfo is the part of a group record that the rules read. TrustedBy is
+// the subject that marked the group as trusted from the identity provider, or
+// "" for a group that is not trusted.
 type GroupInfo struct {
 	Source                   string
+	TrustedBy                string
 	ClosedToIdentityProvider bool
 }
 
@@ -242,7 +245,8 @@ func NewApplier(r Runner, m principal.GroupMapper, protected ProtectedGroups, co
 // ApplyGroupClaims implements principal.GroupClaimApplier. It applies the
 // closed-group rule, the protected-group rule and the cover rule for the
 // sources scim, claim and ldap. A closed group refuses the add. A protected
-// group refuses the add. The server derives "protected" from the reach of the
+// group refuses the add, unless a person marked the group as trusted from the
+// identity provider. The server derives "protected" from the reach of the
 // group. An error of that check counts as protected. The cover rule refuses
 // an add when the reach of the member does not cover the reach of each
 // delegation grant of the group, as a member add through the API does. It runs
@@ -498,8 +502,11 @@ func (r *run) add(ctx context.Context, gid string, held map[string]bool) error {
 		return r.refuse(ctx, gid, "the group is closed to the identity provider")
 	}
 
-	if reason := r.protectionReason(gid); reason != "" {
-		return r.refuse(ctx, gid, reason)
+	// The trust lifts the protected-group rule only. The closed switch is
+	// checked before it, and the cover rule after it.
+	protection := r.protectionReason(gid)
+	if protection != "" && info.TrustedBy == "" {
+		return r.refuse(ctx, gid, protection)
 	}
 
 	// A principal that is a member of the group already, from any source,
@@ -526,7 +533,14 @@ func (r *run) add(ctx context.Context, gid string, held map[string]bool) error {
 
 	r.res.Added = append(r.res.Added, gid)
 
-	return r.tx.Append(ctx, r.entry(principal.AuditActionClaimAdd, audit.OutcomeSuccess, "group:"+gid))
+	// The entry of an add that only the trust allows names the protection and
+	// the subject that set the trust.
+	var why []audit.Change
+	if protection != "" {
+		why = []audit.Change{change("reason", protection), change("trustedBy", info.TrustedBy)}
+	}
+
+	return r.tx.Append(ctx, r.entry(principal.AuditActionClaimAdd, audit.OutcomeSuccess, "group:"+gid, why...))
 }
 
 // remove ends each active membership of the source and the source ID that

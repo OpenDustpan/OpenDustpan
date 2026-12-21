@@ -41,6 +41,7 @@ type Store interface {
 	RecordStore
 	NamespaceRecordStore
 	GroupStore
+	GroupTrustStore
 	MemberStore
 	AgentStore
 }

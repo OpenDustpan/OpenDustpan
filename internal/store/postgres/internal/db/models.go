@@ -1145,6 +1145,8 @@ type PrincipalGroup struct {
 	UpdatedAtMs              int64
 	DeletedAtMs              pgtype.Int8
 	ClosedToIdentityProvider bool
+	TrustedBy                string
+	TrustedAtMs              pgtype.Int8
 }
 
 type PrincipalSessionGeneration struct {

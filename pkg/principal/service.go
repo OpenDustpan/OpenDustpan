@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -94,6 +95,7 @@ type Service struct {
 	tokens            Tokens
 	installationReach InstallationReach
 	testPeriod        breakGlassTestPeriod
+	trust             groupTrustGuards
 	now               func() time.Time
 	newID             func(prefix string) string
 }
@@ -127,6 +129,7 @@ func NewService(cfg Config) (*Service, error) {
 		tokens:            cfg.Tokens,
 		installationReach: nil,
 		testPeriod:        nil,
+		trust:             groupTrustGuards{reach: nil, fresh: freshstep.Guard{}},
 		now:               now,
 		newID:             newID,
 	}, nil

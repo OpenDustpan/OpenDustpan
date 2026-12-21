@@ -46,7 +46,7 @@ func TestGroupsWithFlagsRefusesAMissingFlag(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := groupsWithFlags(page, tc.flags)
+			got, err := groupsWithFlags(page, tc.flags, nil)
 			if !errors.Is(err, access.ErrInvalid) {
 				t.Fatalf("groups with %s = %v, want access.ErrInvalid", tc.name, err)
 			}
@@ -57,7 +57,7 @@ func TestGroupsWithFlagsRefusesAMissingFlag(t *testing.T) {
 		})
 	}
 
-	got, err := groupsWithFlags(page, map[string]protection{"grp-a": yes, "grp-b": no})
+	got, err := groupsWithFlags(page, map[string]protection{"grp-a": yes, "grp-b": no}, nil)
 	if err != nil {
 		t.Fatalf("groups with every flag: %v", err)
 	}
