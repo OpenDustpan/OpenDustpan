@@ -255,7 +255,8 @@ func matchSegment(pattern, name []rune) bool {
 // and not a pattern.
 //
 // Git allows names that no pattern can name, for example with a line break. Such
-// a file counts as a change that matters, so that it never skips a plan.
+// a file, and one that Git does not allow, for example with dot-dot, counts as a
+// change that matters. The answer only decides about a plan: no code opens file.
 func (t Trigger) Watches(file, directory string) bool {
 	if !cleanRelative(file) {
 		return true

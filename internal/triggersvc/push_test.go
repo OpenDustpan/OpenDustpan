@@ -45,7 +45,7 @@ func newPushCase(t *testing.T) *pushCase {
 			Target:         pushTarget,
 			SameRepository: true,
 			Files:          []string{"README.md", "net/main.tf"},
-			FilesCut:       false,
+			FilesComplete:  true,
 		},
 		trigger: trigger.Trigger{
 			ID:          "r1",
@@ -119,7 +119,7 @@ func TestMatchPush(t *testing.T) {
 			c.setPaths(t, "modules/**")
 			c.push.Files = []string{"modules/a/b.tf"}
 		}, triggersvc.PushMatches},
-		{"a cut list", func(_ *testing.T, c *pushCase) { c.push.Files, c.push.FilesCut = nil, true }, triggersvc.PushMatches},
+		{"a list that is not complete", func(_ *testing.T, c *pushCase) { c.push.Files, c.push.FilesComplete = nil, false }, triggersvc.PushMatches},
 		{"a file name that no pattern can name", func(t *testing.T, c *pushCase) {
 			t.Helper()
 			c.setPaths(t, "modules")
@@ -169,6 +169,7 @@ func TestMatchPushRepository(t *testing.T) {
 		"https://github.com/acme/infra/":         triggersvc.PushMatches,
 		"https://git.example.com/acme/infra":     triggersvc.PushOtherRepository,
 		"https://github.com:8443/acme/infra":     triggersvc.PushOtherRepository,
+		"https://github.com:443/acme/infra":      triggersvc.PushMatches,
 		"https://github.com.evil.com/acme/infra": triggersvc.PushOtherRepository,
 		"http://github.com/acme/infra":           triggersvc.PushOtherRepository,
 		"https://github.com/x/acme/infra":        triggersvc.PushOtherRepository,
@@ -214,6 +215,7 @@ func TestMatchPushRefuses(t *testing.T) {
 			c.trigger.Kind, c.trigger.Source = trigger.KindFollows, graph.Unit{Namespace: "acme", Tool: "pulumi", ID: "b"}
 		}, trigger.ErrInvalid},
 		{"damaged paths", func(_ *testing.T, c *pushCase) { c.trigger.Paths = trigger.StoredPaths("../x") }, trigger.ErrInvalid},
+		{"a run-as principal", func(_ *testing.T, c *pushCase) { c.trigger.RunAsID = "prn-1" }, trigger.ErrRunAs},
 		{"settings of another unit", func(t *testing.T, c *pushCase) {
 			t.Helper()
 			c.settings.Unit = pushUnit(t, "acme", "b")
@@ -234,5 +236,23 @@ func TestMatchPushRefuses(t *testing.T) {
 				t.Fatalf("MatchPush = %q, %v, want an error that wraps %v", got, err, tt.want)
 			}
 		})
+	}
+}
+
+// TestMatchPushHostWithAPort matches a Git host that serves another port than 443.
+func TestMatchPushHostWithAPort(t *testing.T) {
+	t.Parallel()
+
+	for location, want := range map[string]triggersvc.PushMatch{
+		"https://git.example.com:8443/acme/infra": triggersvc.PushMatches,
+		"https://git.example.com/acme/infra":      triggersvc.PushOtherRepository,
+		"https://git.example.com:8444/acme/infra": triggersvc.PushOtherRepository,
+	} {
+		c := newPushCase(t)
+		c.push.Host, c.settings.CodeLocation.Repository = "Git.example.com:8443", location
+
+		if got, err := c.match(); err != nil || got != want {
+			t.Errorf("MatchPush with the repository %q = %q, %v, want %q", location, got, err, want)
+		}
 	}
 }

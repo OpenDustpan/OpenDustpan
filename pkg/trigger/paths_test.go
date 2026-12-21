@@ -254,6 +254,8 @@ func TestWatches(t *testing.T) {
 		{own, "net", "modules/a.tf", true},
 		{own, "net", "modules/a\nb.tf", true},
 		{none, "net", "x\xff", true},
+		{none, "net", "../../etc", true},
+		{own, "net", "/etc/a", true},
 	} {
 		tr := schedule("r1", trigger.Frequency{Preset: "", Cron: ""})
 		tr.Paths = tt.paths
