@@ -1,39 +1,71 @@
 package main
 
 import (
+	"errors"
 	"fmt"
-	"syscall"
-	"unsafe"
+	"log/slog"
+	"os"
+	"runtime"
 
 	"golang.org/x/sys/unix"
 )
 
+// envRestarted is the variable that dropCapabilities sets when it starts the
+// binary again. It only stops a second start: a launcher that has it and still
+// holds a capability ends. It never makes a check pass.
+const envRestarted = "DUSTPAN_LAUNCHER_RESTARTED"
+
+// errCapabilitiesKept reports a system that gives capabilities back at execve.
+var errCapabilitiesKept = errors.New("the launcher started again with no capability, but the system gave it one")
+
 // dropCapabilities empties the permitted, effective and inheritable sets of
-// every thread of the runtime. The kernel then empties the ambient set too: it
-// keeps only capabilities that are permitted and inheritable. The sets belong to a thread, and a step
-// forks from the thread that runs its goroutine, so a drop on one thread is
-// not enough. Threads that the runtime makes later inherit the empty sets.
+// the launcher. The kernel then empties the ambient set too: it keeps only
+// capabilities that are permitted and inheritable. With empty sets, it does
+// nothing.
 //
-// It leaves the bounding set: a change of it needs CAP_SETPCAP, and with an
-// empty permitted set and no_new_privs, execve gives no capability.
+// The sets belong to a thread, and capset changes the calling thread only. A
+// step forks from the thread that runs its goroutine, so a drop on one thread
+// is not enough. So the thread that has the empty sets starts the binary again
+// with execve: the kernel ends the other threads, and the process keeps the
+// credentials of the calling thread, its process ID and its open descriptors.
+// Each thread of the new runtime then comes from a thread with empty sets.
 //
-// AllThreadsSyscall fails with ENOTSUP in a binary with cgo. The launcher then
-// stops.
-func dropCapabilities() error {
+// The caller must set no_new_privs first and must not read the handoff before.
+// Without no_new_privs, execve gives user 0 the capabilities of the bounding
+// set again. The bounding set stays: a change of it needs CAP_SETPCAP.
+func dropCapabilities(log *slog.Logger) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3, Pid: 0}
 
 	// Version 3 of the call takes two elements for the 64 bits of each set.
-	var empty [2]unix.CapUserData
+	var held, empty [2]unix.CapUserData
 
-	_, _, errno := syscall.AllThreadsSyscall(
-		unix.SYS_CAPSET,
-		uintptr(unsafe.Pointer(&header)),   //nolint:gosec // capset takes an address.
-		uintptr(unsafe.Pointer(&empty[0])), //nolint:gosec // capset takes an address.
-		0,
-	)
-	if errno != 0 {
-		return fmt.Errorf("empty the capability sets on each thread: %w", errno)
+	if err := unix.Capget(&header, &held[0]); err != nil {
+		return fmt.Errorf("read the capability sets: %w", err)
 	}
 
-	return nil
+	if held == empty {
+		return nil
+	}
+
+	if os.Getenv(envRestarted) != "" {
+		return errCapabilitiesKept
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("find the launcher binary: %w", err)
+	}
+
+	if err = unix.Capset(&header, &empty[0]); err != nil {
+		return fmt.Errorf("empty the capability sets: %w", err)
+	}
+
+	log.Info("the launcher has no step user: start it again with no capability")
+
+	// A return from Exec is always an error. The launcher then ends.
+	return fmt.Errorf("start the launcher again with no capability: %w",
+		unix.Exec(exe, os.Args, append(os.Environ(), envRestarted+"=1")))
 }

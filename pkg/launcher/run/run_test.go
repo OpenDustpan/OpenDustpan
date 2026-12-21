@@ -553,6 +553,37 @@ func TestARunWithNoStepUserRefusesACapability(t *testing.T) {
 	}
 }
 
+// TestARunOnAnOldGVisorNamesTheMissingLine gives the run the status text that an
+// old gVisor writes, as its source shows it. The run ends with
+// launcher.ExitSandbox and starts no step. Its message names the missing line and
+// gVisor.
+//
+// Removal test: return no error for a line that is not there, and the message is
+// another one: no_new_privs is not set.
+func TestARunOnAnOldGVisorNamesTheMissingLine(t *testing.T) {
+	t.Parallel()
+
+	const (
+		status = "CapInh:\t0000000000000000\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\n" +
+			"CapBnd:\t0000000000000000\nSeccomp:\t0\n"
+		want = "the line CapAmb is missing. In a gVisor sandbox, the gVisor version may be too old"
+	)
+
+	f := newFake(step("ok", "true"))
+	rc := config(t, f)
+	rc.Capabilities = func() (runner.CapabilitySets, error) { return runner.ReadCapabilitySets(status) }
+
+	wantExit(t, rc, launcher.ExitSandbox)
+
+	if len(f.begun) != 0 || f.finish != nil {
+		t.Fatalf("begun = %v, finish = %+v, want no step and no finish", f.begun, f.finish)
+	}
+
+	if messages := rc.messages.String(); !strings.Contains(messages, want) {
+		t.Fatalf("messages = %s, want %q", messages, want)
+	}
+}
+
 // TestARunWithNoStepUserRefusesASecondRead gives a launcher with no step user
 // empty sets at the start check, and a capability or an error at the read after
 // it. The run ends with launcher.ExitSandbox, and no step starts.

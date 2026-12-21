@@ -9,7 +9,7 @@
 
 ## 2. The drop
 
-- [x] 2.1 SECURITY. Moved from `launcher-step-user` task 3.13. In `run` mode with no step user, the launcher drops permitted, effective and ambient with `capset` on each thread (`syscall.AllThreadsSyscall`), reads them again, and `CheckLauncherCapabilities` requires all three empty. Make `golang.org/x/sys` a direct requirement in go.mod. Check: the rows of 1.1 and 1.2 pass, and `go mod tidy -diff` reports nothing.
+- [x] 2.1 SECURITY. Moved from `launcher-step-user` task 3.13. In `run` mode with no step user, the launcher drops permitted, effective, inheritable and ambient with `capset` on one thread and an `execve` of its binary from that thread, reads the sets of each thread again, and `CheckLauncherCapabilities` requires all three empty. Make `golang.org/x/sys` a direct requirement in go.mod. Check: the rows of 1.1 and 1.2 pass, and `go mod tidy -diff` reports nothing.
 
 ## 3. Docs and checks
 

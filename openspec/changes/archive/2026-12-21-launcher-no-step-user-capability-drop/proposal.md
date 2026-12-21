@@ -16,9 +16,9 @@ The change `launcher-step-user` adds the capability rule in pkg/runner/capabilit
 
 ## What Changes
 
-- In `run` mode with no step user, the launcher sets its permitted, effective and ambient sets to empty with `unix.Capset` on each thread (`syscall.AllThreadsSyscall`), before the session exchange.
+- In `run` mode with no step user, the launcher sets its permitted, effective, inheritable and ambient sets to empty with `unix.Capset` on one thread, and starts its binary again from that thread with `execve`, before the session exchange. Each thread of the second start has the empty sets.
 - Then it reads the sets again with `runner.ReadCapabilitySets`. `runner.CheckLauncherCapabilities` with no step user requires permitted, effective and ambient empty and `NoNewPrivs` 1. The bounding set is not checked. A drop from the bounding set needs `CAP_SETPCAP`. With an empty permitted set and `NoNewPrivs` 1, `execve` gives no capability.
-- `syscall.AllThreadsSyscall` fails with `ENOTSUP` when cgo is on. An `ENOTSUP` from the drop fails closed with `ExitSandbox`. The `CGO_ENABLED=0` build test stays in `launcher-step-user` (its task 2.21).
+- An error from the drop fails closed with `ExitSandbox`. The `CGO_ENABLED=0` build test stays in `launcher-step-user` (its task 2.21).
 - A refusal ends the launcher with `ExitSandbox` before the session exchange, with the reason `the <set> set has the capability <bit>, and the launcher has no step user.` or `no_new_privs is not set.`
 - `golang.org/x/sys` moves from an indirect to a direct requirement in go.mod for `unix.Capset`. No new module is added, so this is a lead call and not a new dependency (lead, 2026-12-06).
 - The guide docs/guides/runner-step-user.md says that a launcher with no step user runs with no capabilities. A root launcher loses its defaults, `CAP_DAC_OVERRIDE` included, and a step that needs them fails.
