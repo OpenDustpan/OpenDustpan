@@ -5,10 +5,64 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/objectcontext"
 )
+
+// ContextBatch validates the entire request before the store opens a transaction.
+// A nil batch keeps the original lookup for calls that include other kinds.
+func ContextBatch(objects []objectcontext.Ref) ([]byte, error) {
+	if len(objects) == 0 || len(objects) > objectcontext.MaxBatch {
+		return nil, fmt.Errorf("%w: batch of %d", objectcontext.ErrInvalidObject, len(objects))
+	}
+
+	type lookup struct {
+		Namespace string             `json:"namespace"`
+		Kind      objectcontext.Kind `json:"kind"`
+		ID        string             `json:"id"`
+		NameKey   string             `json:"nameKey"`
+		Index     int                `json:"idx"`
+	}
+
+	keys := make([]lookup, 0, len(objects))
+	for i, ref := range objects {
+		if err := ref.Validate(); err != nil {
+			return nil, fmt.Errorf("validate object: %w", err)
+		}
+		if ref.Kind == objectcontext.KindUnit || ref.Kind == objectcontext.KindNamespace ||
+			ref.Kind == objectcontext.KindCollection {
+			keys = append(keys, lookup{
+				Namespace: ref.Namespace.String(), Kind: ref.Kind, ID: ref.Unit.ID,
+				NameKey: collection.Name(ref.Name).Key(), Index: i,
+			})
+		}
+	}
+	if len(keys) != len(objects) {
+		return nil, nil
+	}
+
+	data, err := json.Marshal(keys)
+	if err != nil {
+		return nil, fmt.Errorf("encode context batch: %w", err)
+	}
+	return data, nil
+}
+
+// ContextBatchRef returns the reference at index i of a batch request.
+//
+// Defense in depth: the batch query takes each index from the request, never
+// from a stored row. This check stays so that a changed query or a hostile
+// row fails closed and cannot read outside the request.
+func ContextBatchRef(objects []objectcontext.Ref, i int64) (objectcontext.Ref, error) {
+	var none objectcontext.Ref
+	if i < 0 || i >= int64(len(objects)) {
+		return none, fmt.Errorf("%w: context row for request index %d", objectcontext.ErrInvalidContext, i)
+	}
+
+	return objects[i], nil
+}
 
 // ContextKey is the key of one context entry below the stable ID of its
 // namespace: the kind, the ID of the object (empty for a namespace), the tool
@@ -75,6 +129,17 @@ func EncodeContextFields(e objectcontext.Entry) (string, error) {
 	return string(raw), nil
 }
 
+// ContextEntryForRead hides rows of a different unit before decoding fields.
+// The SQL key omits the tool. A restored row can have the requested ID
+// but belong to another tool, even when the caller validated the reference.
+func ContextEntryForRead(ref objectcontext.Ref, row ContextRow) (objectcontext.Entry, bool, error) {
+	if (ref.Kind == objectcontext.KindUnit || ref.Kind == objectcontext.KindResource) && row.Tool != ref.Unit.Tool {
+		var empty objectcontext.Entry
+		return empty, true, nil
+	}
+	return ContextEntry(ref, row)
+}
+
 // ContextEntry converts a row of the object ref into an entry. hidden is true
 // for a row that holds no context: the order marker that ReplaceOutput keeps
 // for a unit whose output is empty, so a late run cannot bring back an older
@@ -101,16 +166,16 @@ func ContextEntry(ref objectcontext.Ref, row ContextRow) (objectcontext.Entry, b
 }
 
 // ContextRef rebuilds the reference of an object from its key. ns is the
-// current name of the namespace, and collection the current name of the
+// current name of the namespace, and collectionName the current name of the
 // collection when the kind is a collection.
-func ContextRef(ns namespace.Name, k ContextKey, collection string) (objectcontext.Ref, error) {
+func ContextRef(ns namespace.Name, k ContextKey, collectionName string) (objectcontext.Ref, error) {
 	unit := graph.Unit{Namespace: ns, Tool: k.Tool, ID: k.ObjectID}
 
 	switch objectcontext.Kind(k.Kind) {
 	case objectcontext.KindNamespace:
 		return objectcontext.NamespaceRef(ns), nil
 	case objectcontext.KindCollection:
-		return objectcontext.CollectionRef(ns, collection), nil
+		return objectcontext.CollectionRef(ns, collectionName), nil
 	case objectcontext.KindUnit:
 		return objectcontext.UnitRef(unit), nil
 	case objectcontext.KindResource:
