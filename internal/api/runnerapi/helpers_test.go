@@ -173,6 +173,8 @@ type stores struct {
 	jobtokens  jobtoken.Store
 	units      unitStore
 	runners    runnerStores
+	// expireClaim moves the deadline of one running claim into the past.
+	expireClaim func(durable.Claim)
 	// ageCancel sets the time of the cancel of an operation to age before the
 	// clock of the database, with a direct SQL update on its own connection.
 	ageCancel func(ctx context.Context, operation string, age time.Duration) error
@@ -231,6 +233,7 @@ func openSQLite(t *testing.T) stores {
 	return stores{
 		namespaces: s, operations: s.DurableOperations(), jobs: s.Jobs(), jobtokens: s.JobTokens(), units: s,
 		runners: s.Runners(), audit: s, ageCancel: ageCancelSQLite(path),
+		expireClaim: func(c durable.Claim) { expireLease(t, "sqlite3", "file:"+path, c) },
 	}
 }
 
@@ -320,7 +323,7 @@ func newEnvServing(t *testing.T, open func(t *testing.T) stores, set func(s stor
 		t.Fatalf("create namespace: %v", err)
 	}
 
-	clock := &skewClock{offset: atomic.Int64{}}
+	clock := &skewClock{offset: atomic.Int64{}, base: time.Now}
 	opts := serveOptions{
 		now:      clock.now,
 		authz:    identity.AdminOnly{},
@@ -383,13 +386,14 @@ func (e *env) lapse(operation string) {
 	pause(e.t, time.Until(shorter.ExpiresAt)+lapseMargin)
 }
 
-// skewClock is the clock of the server in a test: the real time plus an
+// skewClock is the clock of the server in a test: a base time plus an
 // offset that the test moves forward.
 type skewClock struct {
+	base   func() time.Time
 	offset atomic.Int64
 }
 
-func (c *skewClock) now() time.Time { return time.Now().Add(time.Duration(c.offset.Load())) }
+func (c *skewClock) now() time.Time { return c.base().Add(time.Duration(c.offset.Load())) }
 
 // advance moves the clock of the server forward by d. Proofs of runners
 // carry the real time, so a test advances the clock only for requests that
