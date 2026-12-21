@@ -11,8 +11,8 @@ import (
 // orderReach returns a reach with each pair put in the order of pairs.
 func orderReach(pairs []HeldAction) Reach {
 	var r Reach
-	for _, p := range pairs {
-		reachAdd(&r, p.Object, p.Action, reachCause{grantID: "grt-order", actAs: nil})
+	for i := range pairs {
+		reachAdd(&r, pairs[i].Object, pairs[i].Action, reachCause{grantID: "grt-order", actAs: nil})
 	}
 
 	return r
@@ -115,7 +115,7 @@ func TestCoverProofRefusalOrder(t *testing.T) {
 	want := []HeldAction{{read, alpha}, {read, beta}, {outputs, alpha}}
 
 	for range 50 {
-		proof, missing, err := newCoverProof(t.Context(), Reach{}, target)
+		proof, missing, err := newCoverProof(t.Context(), orderReach(nil), target)
 		if err != nil || proof != nil || !slices.Equal(missing, want) {
 			t.Fatalf("newCoverProof = %v, %v, %v, want no proof and %v", proof, missing, err, want)
 		}
