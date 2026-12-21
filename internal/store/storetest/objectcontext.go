@@ -161,23 +161,42 @@ func readContextRepeatedly(ctx context.Context, t *testing.T, s objectcontext.St
 func CheckGraphOwners(t *testing.T, h objectcontexttest.Harness) {
 	t.Helper()
 
-	fence := h.Namespace(t, "acme")
 	unit := graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "ws-1"}
+	// A unit in another namespace holds other owners. Read must not mix
+	// the owners of the two namespaces.
+	other := graph.Unit{Namespace: "other", Tool: "opentofu", ID: "ws-2"}
+	storeGraphOwners(t, h, unit, "group:net")
+	storeGraphOwners(t, h, other, "group:other")
+
+	chainOf := func(u graph.Unit) []objectcontext.Ref {
+		return []objectcontext.Ref{objectcontext.UnitRef(u), objectcontext.NamespaceRef(u.Namespace)}
+	}
+	got, err := owners.Read(t.Context(), h.Store, map[graph.Unit][]objectcontext.Ref{unit: chainOf(unit)})
+	if err != nil || !reflect.DeepEqual(got, map[graph.Unit][]string{unit: {"group:net"}}) {
+		t.Fatalf("Read = %v, %v", got, err)
+	}
+
+	both := map[graph.Unit][]objectcontext.Ref{unit: chainOf(unit), other: chainOf(other)}
+	got, err = owners.Read(t.Context(), h.Store, both)
+	want := map[graph.Unit][]string{unit: {"group:net"}, other: {"group:other"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("Read of both namespaces = %v, %v", got, err)
+	}
+}
+
+// storeGraphOwners stores a state version output of unit with one owner.
+func storeGraphOwners(t *testing.T, h objectcontexttest.Harness, unit graph.Unit, owner string) {
+	t.Helper()
+
+	fence := h.Namespace(t, string(unit.Namespace))
 	h.Unit(t, unit)
-	ref := objectcontext.UnitRef(unit)
 	var output objectcontext.Output
 	output.SchemaVersion = 1
-	output.Owners = []string{"group:net"}
+	output.Owners = []string{owner}
 	item := objectcontext.OutputItem{ID: "sv-1", Seq: 1}
 	const timestamp = 1_800_000_000
 	entries := output.Entries(unit, "", item.ID, time.Unix(timestamp, 0).UTC())
-	if err := h.Store.ReplaceOutput(t.Context(), ref, item, entries, fence); err != nil {
+	if err := h.Store.ReplaceOutput(t.Context(), objectcontext.UnitRef(unit), item, entries, fence); err != nil {
 		t.Fatalf("ReplaceOutput: %v", err)
-	}
-
-	chains := map[graph.Unit][]objectcontext.Ref{unit: {ref, objectcontext.NamespaceRef(unit.Namespace)}}
-	got, err := owners.Read(t.Context(), h.Store, chains)
-	if err != nil || !reflect.DeepEqual(got, map[graph.Unit][]string{unit: output.Owners}) {
-		t.Fatalf("Read = %v, %v", got, err)
 	}
 }
