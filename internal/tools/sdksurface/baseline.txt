@@ -1149,8 +1149,6 @@ pkg/workspace/workspacehistorytest: Factory is not reachable
 pkg/workspace/workspacehistorytest: Store is not reachable
 pkg/workspace/workspacetest: ClaimBackend is not reachable
 pkg/workspace/workspacetest: ClaimBackendFactory is not reachable
-pkg/workspace/workspacetest: ClaimPlanJob is not reachable
-pkg/workspace/workspacetest: ClaimPlansFactory is not reachable
 pkg/workspace/workspacetest: MemoryClaimBackend is not reachable
 pkg/workspace/workspacetest: Refusal is not reachable
 pkg/workspace/workspacetest: Refusal.Where names internal/scopeaudit.Where
@@ -1160,8 +1158,6 @@ pkg/workspace: BlameStore is not reachable
 pkg/workspace: Budget is not reachable
 pkg/workspace: ClaimDeleted is not reachable
 pkg/workspace: ClaimEnd is not reachable
-pkg/workspace: ClaimPlan is not reachable
-pkg/workspace: ClaimPlans is not reachable
 pkg/workspace: ClaimRegistry is not reachable
 pkg/workspace: ClaimRegistryConfig is not reachable
 pkg/workspace: ClaimVersions is not reachable

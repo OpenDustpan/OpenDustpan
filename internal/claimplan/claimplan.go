@@ -19,6 +19,11 @@ const toolOpenTofu = "opentofu"
 // ErrMissingDependency reports a New call without a required port.
 var ErrMissingDependency = errors.New("claimplan: a required dependency is missing")
 
+// ErrUnproven reports a job whose stored plan does not prove what an apply claim
+// asks: the job or its plan is missing, the job is on another workspace, or the
+// plan cannot be read completely.
+var ErrUnproven = errors.New("the stored plan of the job proves nothing")
+
 // Jobs reads one job.
 type Jobs interface {
 	// Get returns the job with the ID id, or an error that matches
@@ -33,14 +38,16 @@ type Parts interface {
 	OpenPlanPart(ctx context.Context, ns namespace.Name, plan string, k job.OutputKind) (io.ReadCloser, error)
 }
 
-// Reader is the adapter of workspace.ClaimPlans over the job store and the
-// stored plans.
+// Reader reads the stored plan of a runner job for its apply claim, over the job
+// store and the stored plans. The plan comes from the server and never from the
+// register request. The runner of the job uploaded it, so the answer is as good
+// as the readable plan of that runner: the server cannot compare the readable
+// plan with the plan that the runner applies. An adapter of this port runs the
+// conformance suite claimplantest.Run.
 type Reader struct {
 	jobs  Jobs
 	parts Parts
 }
-
-var _ workspace.ClaimPlans = (*Reader)(nil)
 
 // New returns a Reader. Both ports are required.
 func New(jobs Jobs, parts Parts) (*Reader, error) {
@@ -54,25 +61,32 @@ func New(jobs Jobs, parts Parts) (*Reader, error) {
 	return &Reader{jobs: jobs, parts: parts}, nil
 }
 
-// ReadClaimPlan implements workspace.ClaimPlans. It reads the readable part of
-// the plan on the server.
+// ReadClaimPlan reads the newest stored plan of the job. It returns the ID of the
+// plan, and whether the plan reads a data source, in any module. The job must be
+// on the workspace ws of the namespace ns. A job that plans again gets another
+// plan with another ID, so the answer holds for that plan only.
+//
+// It reports no data source only for a complete plan that holds managed
+// resources alone. It returns an error that matches ErrUnproven for a job or a
+// plan that is missing, belongs to another workspace or cannot be read
+// completely, and an error that matches the error of ctx when ctx ended. The
+// caller treats an error that is not the end of its context as a plan that
+// reads a data source. The text of an error holds no value of the plan.
 func (r *Reader) ReadClaimPlan(
 	ctx context.Context, ns namespace.Name, ws workspace.ID, jobID string,
-) (workspace.ClaimPlan, error) {
-	var none workspace.ClaimPlan
-
+) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return none, fmt.Errorf("read the plan of job %s: %w", jobID, err)
+		return "", false, fmt.Errorf("read the plan of job %s: %w", jobID, err)
 	}
 
 	plan, err := r.newestPlan(ctx, ns, ws, jobID)
 	if err != nil {
-		return none, unproven(ctx, err)
+		return "", false, unproven(ctx, err)
 	}
 
 	rc, err := r.parts.OpenPlanPart(ctx, ns, plan, job.OutputPlanDisplay)
 	if err != nil {
-		return none, unproven(ctx, fmt.Errorf("open plan %s: %w", plan, err))
+		return "", false, unproven(ctx, fmt.Errorf("open plan %s: %w", plan, err))
 	}
 
 	found, err := tofuplan.ReadsDataSource(rc, tofuplan.MaxPlanBytes)
@@ -80,10 +94,10 @@ func (r *Reader) ReadClaimPlan(
 	// The reader checks the hash of the part at its end, so an error of the
 	// close also leaves the plan unproven.
 	if err = errors.Join(withoutPlanText(err), rc.Close()); err != nil {
-		return none, unproven(ctx, fmt.Errorf("read plan %s: %w", plan, err))
+		return "", false, unproven(ctx, fmt.Errorf("read plan %s: %w", plan, err))
 	}
 
-	return workspace.ClaimPlan{ID: plan, ReadsDataSource: found}, nil
+	return plan, found, nil
 }
 
 // withoutPlanText returns the sentinel of a decoder error and drops its text.
@@ -106,7 +120,7 @@ func withoutPlanText(err error) error {
 // the plan that the job applies.
 func (r *Reader) newestPlan(ctx context.Context, ns namespace.Name, ws workspace.ID, jobID string) (string, error) {
 	if jobID == "" || ws == "" {
-		return "", fmt.Errorf("%w: the claim names no job or no workspace", workspace.ErrClaimPlanUnproven)
+		return "", fmt.Errorf("%w: the claim names no job or no workspace", ErrUnproven)
 	}
 
 	j, err := r.jobs.Get(ctx, job.ID(jobID))
@@ -119,27 +133,27 @@ func (r *Reader) newestPlan(ctx context.Context, ns namespace.Name, ws workspace
 	// caller never proves a claim with the plan of another workspace.
 	unit := j.Spec.Unit
 	if j.ID != job.ID(jobID) || unit.Tool() != toolOpenTofu || unit.Namespace() != ns || unit.UnitID() != string(ws) {
-		return "", fmt.Errorf("%w: job %s is not a job of workspace %s", workspace.ErrClaimPlanUnproven, jobID, ws)
+		return "", fmt.Errorf("%w: job %s is not a job of workspace %s", ErrUnproven, jobID, ws)
 	}
 
 	plan := j.NewestPlanID()
 	if plan == "" {
-		return "", fmt.Errorf("%w: job %s has no newest stored plan", workspace.ErrClaimPlanUnproven, jobID)
+		return "", fmt.Errorf("%w: job %s has no newest stored plan", ErrUnproven, jobID)
 	}
 
 	return plan, nil
 }
 
-// unproven returns err as an error that matches workspace.ErrClaimPlanUnproven,
+// unproven returns err as an error that matches ErrUnproven,
 // or as the end of ctx when ctx ended.
 func unproven(ctx context.Context, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("%w: %w", ctxErr, err)
 	}
 
-	if errors.Is(err, workspace.ErrClaimPlanUnproven) {
+	if errors.Is(err, ErrUnproven) {
 		return err
 	}
 
-	return fmt.Errorf("%w: %w", workspace.ErrClaimPlanUnproven, err)
+	return fmt.Errorf("%w: %w", ErrUnproven, err)
 }

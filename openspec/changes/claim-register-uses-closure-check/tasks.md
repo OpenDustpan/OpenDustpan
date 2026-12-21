@@ -12,7 +12,7 @@ SECURITY: this change is security code (ADR 250). A wrong "disjoint" loses state
 
 ## 2. Build
 
-- [ ] 2.1 SECURITY. Add the NEW method `ReadGraph` to the port `ClaimPlans` in `pkg/workspace/claimplans.go`, and its cases in `pkg/workspace/workspacetest/claimplans.go`. In `pkg/workspace/workspacetest/claims.go`, change the existing replace case (it expects `ErrClaimReplace`) to the new rule. Check: `go test -race ./pkg/workspace/...` passes.
+- [ ] 2.1 SECURITY. Add the NEW method `ReadGraph` to the port for stored plans of `pkg/workspace`, and its cases to the suite in `internal/claimplan/claimplantest`. In `pkg/workspace/workspacetest/claims.go`, change the existing replace case (it expects `ErrClaimReplace`) to the new rule. Check: `go test -race ./pkg/workspace/...` passes.
 - [ ] 2.2 SECURITY. Add the method to the adapter in `internal/claimplan/claimplan.go`. Check: `go test -race ./internal/claimplan/...` passes and runs the conformance suite.
 - [ ] 2.3 SECURITY. In `pkg/workspace/claim_register.go`, call the checker for a claim with a replacement and a runner job, inside the write transaction, in place of the refusal with `ErrClaimReplace`. Check: `TestRegisterReplaceHostile` passes; removing each guard makes it fail (mutation list in the pull request).
 - [ ] 2.4 SECURITY. In `internal/api/runnerapi/claims.go` and `internal/api/runnerapi/errors.go`, map a closure conflict to `claim-overlap` and each other result to `protocol.ErrorClaimClosureUnproven`. Check: `TestRegisterClaimReplaceHostile` passes.

@@ -4,7 +4,7 @@ Job A holds an accepted claim and applies. The saved plan of job D reads a data 
 
 ## Decisions
 
-1. **The server reads the stored plan.** The NEW port `workspace.ClaimPlans` answers one question about the plan of a job. The adapter in the NEW package `internal/claimplan` finds the newest plan phase of the job and reads its `plan-display` part. No older plan stands in for a newest phase with no plan.
+1. **The server reads the stored plan.** A NEW port of `pkg/workspace` answers one question about the plan of a job. The adapter in the NEW package `internal/claimplan` finds the newest plan phase of the job and reads its `plan-display` part. No older plan stands in for a newest phase with no plan.
 2. **The proof is one-sided.** `tofuplan.ReadsDataSource` returns false only after it read the configuration, the prior state, the changes and the drift of every module, and each resource was managed. An unknown mode, a missing part or a limit is an error. The caller treats each error as strict.
 3. **The read is before the transaction.** The plan part is in the blob store, and a transaction must not wait for it. A committed plan part does not change, so the answer stays true for that plan. A job can plan again and get another plan, so the claim stores the plan ID, and the apply gate refuses a claim of another plan (decision 8). The check against the other claims is inside the claim transaction.
 4. **The claim stores its case.** `strict_case` is empty, `data-source` or `data-source-unproven`. A strict claim conflicts with every accepted claim. Every claim conflicts with an accepted strict claim. The refusal names the shared address when there is one, or else the case.
@@ -19,10 +19,10 @@ The answer comes from the stored plan through one port, so a register request ca
 
 ## Contract
 
-Port, in the NEW file `pkg/workspace/claimplans.go`:
+Port. `pkg/workspace` declares it as an unexported interface, the type of `ClaimRegistryConfig.Plans`, because only the claim registry of the server uses it. An exported type would join the frozen SDK:
 
-- `ClaimPlans.ReadClaimPlan(ctx context.Context, ns namespace.Name, ws workspace.ID, jobID string) (ClaimPlan, error)`, with `ClaimPlan{ID string; ReadsDataSource bool}`. Errors: `ErrClaimPlanUnproven` (NEW), or the error of the ended context.
-- Conformance suite: `workspacetest.RunClaimPlans` in the NEW file `pkg/workspace/workspacetest/claimplans.go`.
+- `ReadClaimPlan(ctx context.Context, ns namespace.Name, ws workspace.ID, jobID string) (string, bool, error)`, the plan ID and whether the plan reads a data source. Errors: `claimplan.ErrUnproven` (NEW), or the error of the ended context.
+- Conformance suite: `claimplantest.Run` in the NEW package `internal/claimplan/claimplantest`.
 
 Functions:
 
@@ -46,7 +46,7 @@ Stored schema, in the baseline of each dialect. Table `workspace_claims`:
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
 | Decoder (`internal/tofuplan`) | Every part is read, an unknown mode or a missing part is an error, and the size and the module depth are limited. | `TestReadsDataSourceHostile`, `TestReadsDataSourceLimit` |
-| Adapter (`internal/claimplan`) | The job is a job of the same workspace, namespace and tool. Each error means "not proven". | `workspacetest.RunClaimPlans`, `TestReaderHostile` |
+| Adapter (`internal/claimplan`) | The job is a job of the same workspace, namespace and tool. Each error means "not proven". | `claimplantest.Run`, `TestReaderHostile` |
 | Domain (`ClaimRegistry.Register`) | An error or no reader is strict. The conflict check runs in the claim transaction. | `TestRegisterStrictHostile` |
 | Store (both dialects) | The constraints of the two columns. A row with an unknown case does not decode. | the claim suite of `workspacetest` |
 | Apply gate (`ClaimRegistry.ApplyClaim`) | The claim is of the newest plan of the job. | `TestApplyClaimOfAnotherPlan` |
