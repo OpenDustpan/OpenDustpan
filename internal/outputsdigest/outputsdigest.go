@@ -73,7 +73,7 @@ func (Output) Format(s fmt.State, _ rune) { hide(s, "[output]") }
 
 // MarshalJSON hides the name and the value of the output in JSON, for example
 // in a JSON log.
-func (Output) MarshalJSON() ([]byte, error) { return json.Marshal("[output]") }
+func (Output) MarshalJSON() ([]byte, error) { return hiddenJSON("[output]") }
 
 // Unit names the unit of a state by its stable IDs.
 type Unit struct {
@@ -179,13 +179,23 @@ func (d Digest) Unchanged(prior Digest) bool {
 func (Digest) Format(s fmt.State, _ rune) { hide(s, "[outputs digest]") }
 
 // MarshalJSON hides the digest in JSON.
-func (Digest) MarshalJSON() ([]byte, error) { return json.Marshal("[outputs digest]") }
+func (Digest) MarshalJSON() ([]byte, error) { return hiddenJSON("[outputs digest]") }
 
 // hide writes text. A failed write leaves less text, and never a value.
 func hide(s fmt.State, text string) {
 	if _, err := io.WriteString(s, text); err != nil {
 		return
 	}
+}
+
+// hiddenJSON returns text as a JSON string.
+func hiddenJSON(text string) ([]byte, error) {
+	b, err := json.Marshal(text)
+	if err != nil {
+		return nil, fmt.Errorf("encode the hidden text: %w", err)
+	}
+
+	return b, nil
 }
 
 // checked returns outputs ordered by name, after the check of the bounds and of
