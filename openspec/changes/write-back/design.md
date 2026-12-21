@@ -4,15 +4,26 @@ Write-back is the executor that commits API config edits to the git host. It run
 
 ## Decisions
 
-1. **Base-commit write-back with job trailer and head scan.** The write-back deliver phase reads each edited file at the base commit, applies only the keys of the edits, creates a missing editable file, checks the base is still the branch head at commit time, writes one direct-push commit with the trailer Dustpan-Job holding the job ID under the server forge identity, and refuses edits outside the editable config files of the tool StepPlanner. Idempotence keys on the job ID: before pushing, the deliver phase reads the branch head and scans at most 20 head commits for the trailer Dustpan-Job holding the job ID; on a match it records that commit and pushes nothing.
+1. **A review request is the default.** The delivery comes from the effective unit settings (`writeBack.delivery`). The built-in value is `review-request`: the executor commits to the new branch `dustpan/<job ID>` and opens a review request into the branch of the code location. `direct-push` is an option: the executor commits to the branch of the code location. The start request has no field for the delivery. The job fixes the delivery at start.
+2. **The server fixes the base commit at start.** The planner reads the head of the branch of the code location and stores it as `Location.Revision`. The deliver phase reads each file at that commit, changes only the keys of the edits, and creates a missing editable file. So each run of the phase makes the same bytes, and the digest in the proof of the commit is the same for each try.
+3. **A key that changed fails the job.** Before the commit, the executor reads the head of the branch. When the head is not the base, it reads the files again and compares the edited keys. A changed key fails the job, and the reason names the file and the key and no value. For a direct push, the adapter also refuses a branch that moved when the move touched a file of the commit (ADR 336 decision 4). The two checks do not rely on each other.
+4. **One commit for each job.** On each claim for which `job.NeedsCommitLookup` is true, and after each failed commit call, the executor calls `Commits.FindCommit` on the branch that it commits to. It records a commit that it finds and makes no second one. For a review request, `OpenReview` returns the open review request of the branch.
+5. **An untrusted commit stops the job.** On `forge.ErrUntrustedCommit`, the executor writes one `security` audit entry with the job, the repository and the failed check, and with no text from the host. It fails the job with a fixed reason and does not retry.
+6. **The editors change bytes, not documents.** An editor finds the bytes of the value of one top-level key and replaces only them. Order, comments and formatting of the rest stay. After the change it parses both documents and checks that only the named keys differ. A file that it cannot edit this way (a duplicate key, an anchor, a flow map) is refused.
+   - OpenTofu: `*.tfvars.json`. A key is the name of a variable.
+   - Pulumi: `Pulumi.<stack>.yaml`. A key is a name in `config`, for example `app:size`. The editor refuses a value that is `secure` in the file and a new value with the key `secure`. An edit in plain text would put a secret in git.
+7. **The merge and the close come from the host.** A verified pull request event names a review request. The server reads it with `ReadReview` and never decides on the event alone. A merge applies `merged` with the merge time of the host. A close with no merge applies `rejected`. One catch-up read at the start of the server covers a lost event (ADR 299 decisions 29 and 30).
 
 ## Structure
 
-An unexported writeBackApplier built only by NewWriteBackApplier, which holds the base commit, the checked edits, and the job trailer. No other constructor can make it.
+- `internal/configedit` holds the editors. It has no I/O.
+- `internal/writebacksvc` holds the executor: `job.Executor`, the worker of the deliver phase, and the handlers of `job.abandon` and `job.verify`. It uses the ports `job.Claimer`, `job.Recorder` and `forge.Forge`. `pkg/job` does not import a forge.
+- An unexported type holds the checked delivery of a job: the base commit, the branch, the changes and the trailer. Only its constructor makes it, from a job whose edits pass `job.ValidateEdits` again. `Commit` and `FindCommit` take their arguments from this one value, so they never differ.
 
 ## Risks
 
 - A commit with a wrong base overwrites a team push.
+- An edit puts a secret in git in plain text.
 - A forge secret reaches the job log.
 
 ## Diagrams
@@ -22,9 +33,15 @@ After this change:
 ```mermaid
 sequenceDiagram
 Developer->>API: edit config value
+API->>Forge: read head of the branch (base commit)
 API->>Job: start write-back job
-Job->>Forge: read base, commit with Dustpan-Job trailer
+Job->>Forge: read files at base, commit to dustpan/job-ID with trailer
+Job->>Forge: open review request
+Forge->>API: pull request event
+API->>Forge: read review request
+API->>Job: merged
 Forge->>CI: team CI applies after merge
+CI->>API: final state version closes the job
 ```
 
 Modules that the change touches, and their imports on main:
@@ -59,10 +76,14 @@ States and transitions after this change:
 ```mermaid
 stateDiagram-v2
 [*] --> queued
-queued --> running
-running --> succeeded
+queued --> dispatched
+dispatched --> running
+running --> awaiting_state: delivered
 running --> failed
-running --> expired
+awaiting_state --> awaiting_state: merged
+awaiting_state --> succeeded: final state version
+awaiting_state --> rejected: closed with no merge
+awaiting_state --> expired
 ```
 
 ## Quality attributes
@@ -92,7 +113,11 @@ end
 | --- | --- | --- | --- | --- | --- |
 | Client to server boundary | T | A caller edits a file outside the unit config or reads a secret from the job log. | authorize at point of use | Handler checks unit write grant and writes denial to audit log. | Edit without grant gets 403 and an audit entry. |
 | Client to server boundary | T | A caller edits a file outside the unit config or reads a secret from the job log. | boundary check | Service refuses paths outside editable config files and outside the code location before any forge call. | Edit with dot-dot path is refused with no forge call. |
-| Client to server boundary | T | A caller edits a file outside the unit config or reads a secret from the job log. | encode or contain | Job log writer strips secret values and writes only the error class. | Forge error with secret leaves no secret in the job log. |
+| Client to server boundary | T | A caller edits a file outside the unit config or reads a secret from the job log. | encode or contain | The reason of a job is a fixed text for each error class, with the file and the key and no value. | Forge error with secret leaves no secret in the job. |
+| Client to server boundary | I | An edit in plain text replaces a `secure` value. | boundary check | The Pulumi editor refuses the key. | Edit of a `secure` value makes no commit. |
+| Client to server boundary | E | A caller with only `unit:write-back` skips the review. | limit | The body has no field for the delivery, and the strict decode refuses an unknown field. | A body with `delivery` gets 400 and no job. |
+| Server to forge boundary | S | A person pushes a commit with the trailer of a job. | fail closed | `FindCommit` checks the author, the committer, the verification and the keyed proof. The executor fails the job and writes a `security` audit entry. | A forged commit gives one audit entry, a failed job and no delivery. |
+| Server to forge boundary | S | A forged event reports a merge. | authorize at point of use | The server checks the signature, and then reads the review request from the host. | A signed event for an open review request changes no job. |
 | Client to server boundary | T | A caller edits a file outside the unit config or reads a secret from the job log. | limit | ValidateEdits caps edit count and value size before the forge call. | Oversize edit batch is refused with no forge call. |
 | Client to server boundary | T | A caller edits a file outside the unit config or reads a secret from the job log. | fail closed | Validation failure fails closed with no job and no forge call. | Invalid edit leaves no job and no commit. |
 | Server to forge boundary | E | The server pushes a commit to the forge in a namespace with no runner pool for jobs (ADR 407 decision 5). | fail closed | The service reads the pools of the namespace at the edit request and again before the push. With no pool for jobs it returns `runner.ErrPoolRequired`, makes no forge write and writes an audit entry. | Edit with no pool gets 409 and no job. Deliver after the last pool is deleted makes no forge write and fails the job. |
@@ -103,10 +128,13 @@ end
 | --- | --- | --- | --- |
 | Validate edit | Edit fails validation | No retry. Caller fixes the path or value and sends a new edit. | No job starts. No forge call. |
 | Read files at base commit | Base file read fails with retryable forge error | Retry with backoff within 5 attempts of the deliver phase. | Job stays running. No commit. |
-| Check base against branch head | Key changed after base or head moved | No retry. Caller rebases on the latest commit and sends a new edit. | Job is failed. No commit pushed. |
-| Push commit with job trailer | Forge answers 4xx on commit | No retry. Job fails with the refused class. | Job is failed. No commit pushed. |
-| Push commit with job trailer | Forge answers transport error, timeout, 429, or 5xx on commit | Retry with backoff. Fail after 5 attempts. | Job stays running during retries, then failed. At most 1 commit for the job. |
-| Record commit in job | Server crashes after forge commit and before job record names the commit | Durable retry scans the branch head for the trailer Dustpan-Job holding the job ID and records it. No second commit. | Job is succeeded with 1 commit recorded. |
+| Check base against branch head | An edited key changed after the base | No retry. Caller rebases on the latest commit and sends a new edit. | Job is failed. No commit pushed. |
+| Push commit with job trailer | Forge refuses the commit: `ErrRefused`, `ErrAuth`, `ErrNotFound`, `ErrConflict`, `ErrInvalid` or `ErrTooLarge` | No retry. Job fails with the class of the refusal. | Job is failed. No commit pushed. |
+| Push commit with job trailer | `ErrUnavailable`: a transport error, a timeout, a rate limit or 5xx | Look for the commit, then retry with backoff. Fail after 5 attempts. | Job stays running during retries, then failed. At most 1 commit for the job. |
+| Record commit in job | Server crashes after forge commit and before job record names the commit | The next claim finds the commit with `FindCommit` and records it. No second commit. | Job is awaiting-state with 1 commit recorded. |
+| Find commit of the job | `ErrUntrustedCommit` | No retry. One `security` audit entry. | Job is failed. No delivery recorded. |
+| Open review request | Server crashes after the commit | The next claim finds the commit, and `OpenReview` returns the open review request or opens it. | Job is awaiting-state with 1 review request. |
+| Record the merge | The event is lost | One catch-up read at the start of the server. | Job stays awaiting-state until the read. |
 | Close job on next final state version | No final state version arrives | No retry of the commit. Job expires. | Job expires after 14 days. |
 
 ## Runner pool required (owner decision Q43-3, 2026-12-05)
@@ -114,9 +142,9 @@ end
 Owner decision Q43-3 of 5 Dec 2026, recorded as ADR 407 decision 5: "Each feature that needs the server to act on a unit needs a runner." and "Without a runner, the feature is unavailable. The API says why". ADR 407 leaves open whether the gate checks a pool of the unit, a pool of the namespace or a runner that is online. This change checks the pools of the namespace.
 
 - **Which phases act.** The deliver phase writes a commit to the forge, so the server acts. The server needs a runner pool for it. The record of the commit, the close on the next final state version and the expiry change records in the server only. They need no runner pool.
-- **Check.** The service reads the pools of the namespace with `runner.PoolStore.Pools` and keeps the pools with the purpose `jobs`. When none is left, it returns the NEW sentinel `runner.ErrPoolRequired`. The check runs after the boundary check of the input and after the authorization check of the request. A caller without the action gets the existing denial, never 409.
-- **Code.** The handler maps `runner.ErrPoolRequired` to 409 and the NEW code `runner.pool-required` in `internal/errcode/catalog_runner.go`. The errorArgs are `purpose` (`jobs`) and `feature` (`write-back`). The first change that lands adds the sentinel and the code. Each later change reuses them. The branch `pm/runner-required-server-actions` (pull request 4743, open) defines them, for example in `openspec/changes/ephemeral-units/design.md`.
-- **Why a new code.** `job.unsupported` has more causes: no code location, more than one pool, an operation with no steps. So it does not name the reason. `unit-settings.pool-unknown` is for a setting that names a pool that does not exist.
+- **Check.** The service reads the pools of the namespace with `runner.PoolStore.Pools` and keeps the pools with the purpose `jobs`. When none is left, it returns the sentinel `runner.ErrPoolRequired`. The check runs after the boundary check of the input and after the authorization check of the request. A caller without the action gets the existing denial, never 409.
+- **Code.** The handler maps `runner.ErrPoolRequired` to 409 and the code `runner.pool-required` in `internal/errcode/catalog_runner.go`. The errorArgs are `purpose` (`jobs`) and `feature` (`write-back`). Both exist on main.
+- **Why this code.** `job.unsupported` has more causes: no code location, more than one pool, an operation with no steps. So it does not name the reason. `unit-settings.pool-unknown` is for a setting that names a pool that does not exist.
 - **Structure.** One sentinel and one code serve every feature, so no feature names the cause in its own words. The check reads the pool store of the namespace only.
 - **Where write-back runs.** The deliver phase still runs in the server on the durable runner, as ADR 101 decision 3 says. The pool is a condition of the feature. It does not move the deliver phase to a runner.
 - **When.** The check runs at the job start route, POST /api/dustpan/v1/namespaces/{namespace}/jobs, before the server starts a job. It runs again in the deliver phase, before the push, because a person can delete the last pool after the start.

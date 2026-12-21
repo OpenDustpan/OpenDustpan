@@ -2,27 +2,83 @@
 
 ### Requirement: Commit config edit
 
-When a principal edits a config value of a unit through the API, the server SHALL commit the edit to the forge with one trailer that holds the job ID.
+When a principal edits a config value of a unit through the API, the server SHALL commit the edit to the forge with one trailer that holds the job ID, and SHALL change no other key of the file.
 
 #### Scenario: API edit commits with job trailer
 - **WHEN** a principal with the write grant edits a config value of a unit through the API
-- **THEN** the server writes one commit on the forge with the trailer Dustpan-Job holding the job ID, and the next plan shows the edited value
+- **THEN** the server writes one commit on the forge with the trailer Dustpan-Job holding the job ID, and the plan after the merge or the direct push shows the edited value
+
+#### Scenario: The rest of the file stays
+- **WHEN** the edited file has comments, other keys and its own order
+- **THEN** the commit changes only the bytes of the edited values
+
+### Requirement: Review request by default
+
+When the unit settings name no delivery, the server SHALL commit to the new branch `dustpan/<job ID>` and SHALL open a review request into the branch of the code location. When the unit settings name `direct-push`, the server SHALL commit to the branch of the code location. The server SHALL refuse a start request that names a delivery.
+
+#### Scenario: Default delivery opens a review request
+- **WHEN** a principal edits a config value of a unit whose settings name no delivery
+- **THEN** the branch of the code location does not change, and one review request from `dustpan/<job ID>` is open
+
+#### Scenario: Direct push is an option
+- **WHEN** the unit settings name `direct-push`
+- **THEN** the commit is on the branch of the code location, and the server opens no review request
+
+#### Scenario: A request cannot skip the review
+- **WHEN** a start request holds the field `delivery`
+- **THEN** the server answers 400 and starts no job
+
+### Requirement: The review request ends the wait
+
+When the forge reports the merge of the review request of a job, the server SHALL read the review request from the forge and record the merge time in the job. When the review request closed with no merge, the server SHALL end the job as `rejected`. The server SHALL NOT decide on the event alone.
+
+#### Scenario: Merge
+- **WHEN** the review request of a job merges and a final state version of the unit arrives after the merge
+- **THEN** the job ends `succeeded`
+
+#### Scenario: Close with no merge
+- **WHEN** a person closes the review request with no merge
+- **THEN** the job ends `rejected`
+
+#### Scenario: Forged report
+- **WHEN** an event reports a merge and the review request is open on the forge
+- **THEN** the job does not change
+
+#### Scenario: Lost event
+- **WHEN** the event of the merge does not arrive and the server starts again
+- **THEN** one read of the review request records the merge
+
+### Requirement: Untrusted commit
+
+When a commit has the trailer of the job and the connection did not make it, the server SHALL fail the job with no retry, SHALL record no delivery, and SHALL write one audit entry of the kind `security` with the job, the repository, the commit ID and the failed check, and with no text from the forge.
+
+#### Scenario: Forged commit
+- **WHEN** a person pushes a commit with the trailer of the job before a takeover of the deliver phase
+- **THEN** the job is failed, the job read shows the reason, and the audit log has one entry for it
+
+### Requirement: No secret in plain text
+
+When an edit names a Pulumi config key whose value is `secure` in the file, or gives a value with the key `secure`, the server SHALL fail the job and make no commit. The server SHALL NOT write a value of an edit to a log, an audit entry or the reason of a job.
+
+#### Scenario: Edit of a secret
+- **WHEN** an edit names a config key whose value in the file is `secure`
+- **THEN** the job is failed with a reason that names the key and no value, and the forge has no new commit
 
 ### Requirement: Commit trailer text
 
-When the deliver phase writes the commit, the server SHALL end the commit message with one line of the form Dustpan-Job: <job ID>.
+When the deliver phase writes the commit, the server SHALL write one trailer line of the form Dustpan-Job: <job ID> in the last paragraph of the commit message, and SHALL name the starting principal in a Co-authored-by line.
 
 #### Scenario: Trailer key exact
 - **WHEN** the deliver phase writes the commit
-- **THEN** the commit message ends with one line Dustpan-Job: <job ID> and names the starting principal in the body
+- **THEN** the last paragraph of the commit message has one line Dustpan-Job: <job ID> and one line Co-authored-by for the starting principal
 
 ### Requirement: Apply only
 
-When a write-back job names an operation other than apply, the server SHALL fail the job with ErrUnsupported.
+When a start of a write-back job names an operation other than apply, the server SHALL refuse the start with ErrUnsupported and start no job.
 
 #### Scenario: Plan operation refused
-- **WHEN** a write-back job names the operation plan
-- **THEN** the server fails the job with ErrUnsupported and writes no commit
+- **WHEN** a start request with edits names the operation plan
+- **THEN** the server refuses the start with ErrUnsupported and writes no commit
 
 ### Requirement: Refuse non-config edit
 
@@ -42,18 +98,18 @@ When a key of the edits changed on the forge after the base commit, the server S
 
 ### Requirement: Forge refused
 
-If the forge answers with 4xx, then the server SHALL fail the job without retry.
+If the forge refuses the commit with an error that a retry cannot pass, then the server SHALL fail the job without retry.
 
 #### Scenario: Refused error fails
-- **WHEN** the forge answers with 4xx
+- **WHEN** the forge answers with a 4xx status that is not a rate limit
 - **THEN** the server fails the job without retry
 
 ### Requirement: Forge retryable bounded
 
-When the forge answers with a transport error, a timeout, 429, or 5xx, the server SHALL retry the commit with backoff and fail the job after 5 attempts.
+When the forge answers with a transport error, a timeout, a rate limit, or 5xx, the server SHALL retry the commit with backoff and fail the job after 5 attempts.
 
 #### Scenario: Retryable error retries with bound
-- **WHEN** the forge answers with a transport error, a timeout, 429, or 5xx
+- **WHEN** the forge answers with a transport error, a timeout, a rate limit, or 5xx
 - **THEN** the server retries the commit with backoff and fails the job after 5 attempts
 
 ### Requirement: Single commit on retry

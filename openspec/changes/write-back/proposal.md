@@ -1,5 +1,5 @@
 ---
-version: 9
+version: 10
 ---
 
 Roadmap: `docs/roadmap.md:300` (Write-back).
@@ -11,8 +11,8 @@ Roadmap: `docs/roadmap.md:300` (Write-back).
 The user path this change must make work:
 
 1. **API.** Developer edits a config value of a stack or workspace through the tool-neutral API.
-2. **Server start.** Server validates the edit, starts a write-back job, and commits the edit on the forge with the trailer of the job.
-3. **API.** Developer reads the job, the commit, and the next plan that shows the edit.
+2. **Server start.** Server validates the edit, fixes the base commit, and starts a write-back job. By default the job commits to the new branch `dustpan/<job ID>` and opens a review request. When the unit settings say `direct-push`, the job commits to the branch of the code location.
+3. **API.** Developer reads the job, the commit and the review request. After the merge, or after a direct push, the next plan shows the edit.
 4. **Docs page.** Developer follows the docs page for API config edits and write-back.
 5. **E2e.** E2e drives the real binary over TLS against the fake forge and checks the commit trailer and the next plan.
 
@@ -21,12 +21,13 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | API edit names a file outside the editable config files | Edit refused: path is not an editable config file. Fix the path and send the edit again. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job}` |
-| Base commit is stale at deliver time | Job failed: key changed after the base commit. Send the edit again from the latest commit. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job}` |
+| The key changed on the branch after the start of the job | Job failed: the job names the file and the key, and no value. Send the edit again. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job}` |
 | Forge call fails during the deliver phase | Write-back failed on the forge. Read the job record for the error class, then send the edit again. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job}` |
 | API edit fails with 409 `runner.pool-required` | The namespace has no runner pool for jobs, so the server does not push the edit to the forge. No job starts. Make a pool, then send the edit again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 
 Evidence for the claims above:
 
+- The unit settings hold the delivery, and its built-in value is `review-request`. Proof: pkg/unitsettings/effective.go and docs/reference/unit-settings-api.md
 - An e2e file names unit settings. Proof: e2e/unit_settings_test.go
 - A guide names the forge connection step. Proof: docs/guides/connect-github.md
 - No e2e file in the pack names Forge. Proof: Forge e2e_count 0
@@ -34,7 +35,10 @@ Evidence for the claims above:
 
 ## What Changes
 
-- API config edit of a unit starts a write-back job that commits only the edited keys at the base commit with the trailer of the job.
+- API config edit of a unit starts a write-back job that commits only the edited keys, with the trailer of the job.
+- The delivery is a review request by default. A direct push is an option of the unit settings. A start request cannot name a delivery.
+- The merge or the close of the review request reaches the job. A close with no merge ends the job `rejected`.
+- A commit with the trailer that the connection did not make fails the job and writes a `security` audit entry (issue 2466).
 - Edits outside the editable config files fail before any forge call.
 - A key that changed after the base fails the job with the key named.
 - A retryable forge error retries, and a refused forge error fails the job.
@@ -43,11 +47,10 @@ Out of scope:
 
 - Runner jobs, plan phases, and stored plans
 - Pull request automation and apply after merge
+- Nested key paths, HCL `.tfvars` files, and an edit of a secret value: an edit replaces the whole value of one top-level key, and the server refuses an edit of a Pulumi `secure` value
 - Profile opens and secret handling in jobs
 
-Depends on:
-
-- add-job-service-routes-start-1
+Depends on: nothing. The job routes are on main.
 
 ## Usability
 
@@ -60,6 +63,10 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
+- The job model has the executor kind `write-back`, the phase `deliver`, the durable kinds and the lookup rule. Nothing claims `job.write-back`. (`pkg/job/executor.go`)
+- The planner refuses each executor but `runner`, and refuses edits. (`pkg/dustpan/jobservice.go (func checkPlanRequest)`)
+- The Forge port binds the branch and the digest of the changes in the proof of a commit. (`pkg/forge/forge.go (func DeliveryOf)`)
+- `runner.ErrPoolRequired` and the code `runner.pool-required` exist. (`pkg/runner/runner.go`, `internal/errcode/catalog_runner.go`)
 - Write-back branch helper is tested. (`pkg/forge/review_test.go:71 (func TestIsWriteBackBranch)`)
 - The GitHub commit trailer rule is tested. (`pkg/forge/github/commit_test.go:467 (func TestCommitNeedsATrailerInTheLastBlock)`)
 - Blob retry backoff is tested. (`pkg/blob/retry_test.go:43 (func TestDeleteRetriedBacksOff)`)
@@ -80,6 +87,33 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: This change implements the write-back deliver phase in the server, the config-only edit rule, the apply-only rule, and the CI-close rule for the job.
 - Conflict: none.
 
+**ADR 100: A shared job model on durable operations.**
+
+- Decisions that apply: 7, 11, 12 and 15.
+- Quote: "A review request that a person closes without a merge ends the job `rejected`, as a rejection in OpenDustpan does."
+- Effect: This change records the merge and the close. It adds the handlers of `job.abandon` and `job.verify`.
+- Conflict: none.
+
+**ADR 336: The GitHub App is the author of a write-back commit** (owner-tagged, 2026-11-07).
+
+- Decisions that apply: 1 to 4.
+- Quote: "The message has a `Co-authored-by` trailer that names the person who asked."
+- Quote: "The move does not touch the files that the write-back changes."
+- Effect: The GitHub adapter does this on main. The executor gives it the person.
+- Conflict: none.
+
+**ADR 299: Review requests and change orders** (decision 30, not owner-tagged; decision 29, owner-tagged).
+
+- Quote: "The `job.review-watch` poll of ADR 100 decisions 12 and 15 ends."
+- Effect: The webhook and one catch-up read at start record the merge and the close. This change ends the start of `job.review-watch` in the job store.
+- Conflict: none.
+
+**ADR 407: decision 5** (owner-tagged, 2026-12-05).
+
+- Quote: "Without a runner, the feature is unavailable. The API says why: it names the feature, the unit or the namespace, and the missing runner."
+- Effect: The start and the deliver phase check for a runner pool for jobs.
+- Conflict: none.
+
 ## Open questions
 
 none
@@ -88,10 +122,11 @@ Questions considered and answered:
 
 - Does an API config edit commit through write-back or run on a runner? ADR 101 decisions 3, 4 and 5 answer it. The API edit starts a write-back job in the server that commits unit config through the Forge port and runs apply only.
 - What happens when an edit names a file that does not exist at the base commit? ADR 101 decision 3 with the ADR 110 extension answers it. The deliver phase reads each file at the base commit, creates a missing editable file, and fails the job when a key changed after the base.
-- Does write-back run plan or destroy jobs? ADR 101 decision 5 answers it. A write-back job with operation plan, destroy, or refresh fails with ErrUnsupported; only apply commits.
-- Does the commit go to the branch head or open a review request? ADR 101 decision 3 answers it. The commit goes as a direct push to the head of the branch of the code location; a protected branch refusal fails the job as refused.
-- Which forge errors retry and which fail the write-back job without retry? Decided in the spec. Retryable is transport errors, timeouts, 429 and 5xx with bounded retry; refused is 4xx with no retry.
-- What exact trailer and author does the write-back commit carry? Decided in the spec. The commit carries one trailer line Dustpan-Job with the job ID, written by the server forge identity, with the starting principal named in the commit message body.
-- Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026, recorded as ADR 407 decision 5: "Each feature that needs the server to act on a unit needs a runner." The API says why. The deliver phase pushes to the forge, so the server acts. The refusal uses the NEW code `runner.pool-required` (design.md, "Runner pool required"). Write-back still runs in the server (ADR 101 decision 3); the pool is a condition of the feature only.
+- Does write-back run plan or destroy jobs? ADR 101 decision 5 answers it. The server refuses the start of a write-back job with the operation plan, destroy or refresh with ErrUnsupported; only apply commits.
+- Does the commit go to the branch head or open a review request? ADR 101 decision 3 answers it. By default the commit goes to the new branch `dustpan/<job ID>` and the server opens a review request (`job.DeliveryReviewRequest`: "It is the default."). The unit settings can name `direct-push`. The commit then goes to the branch of the code location, and a refusal by branch protection fails the job.
+- Who can choose a direct push? A principal that can change the unit settings (`unit:manage`). The start request has no field for the delivery, so a principal with only `unit:write-back` cannot skip the review.
+- Which forge errors retry and which fail the write-back job without retry? Decided in the spec. Retryable is transport errors, timeouts, 429 and 5xx with bounded retry; refused is each other 4xx, with no retry.
+- What exact trailer and author does the write-back commit carry? ADR 101 decision 3 and ADR 336 decision 1 answer it. The commit has the line `Dustpan-Job: <job ID>`. Its author is the identity of the connection, and a `Co-authored-by` line names the person.
+- Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026, recorded as ADR 407 decision 5: "Each feature that needs the server to act on a unit needs a runner." The API says why. The deliver phase pushes to the forge, so the server acts. The refusal uses the code `runner.pool-required` (design.md, "Runner pool required"). Write-back still runs in the server (ADR 101 decision 3); the pool is a condition of the feature only.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.
