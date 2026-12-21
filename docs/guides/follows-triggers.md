@@ -24,6 +24,8 @@ GET /api/dustpan/v1/namespaces/acme/units
 ```
 
 In the 200 response, find both entries in `units` by `tool` and `name`.
+If a workspace is not on the page and the response has `nextPageToken`,
+send the request again with that value as `pageToken`.
 Use their `unitID` values in place of the example IDs below.
 
 | Workspace | Role | Example ID |
@@ -69,6 +71,7 @@ The save request omits `runAsPrincipal`, so the trigger has no automatic identit
 ## Start a plan by hand (optional)
 
 To start a plan by hand, you also need `unit:define-steps` on `app`.
+To read the result of the plan, you also need `job:read` on `app`.
 Use a runner that can read the trusted test code for `app`. Substitute
 its repository, ref and directory below. Use a new key for this plan.
 Keep the same key and body if you retry the request.
