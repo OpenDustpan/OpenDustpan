@@ -6,6 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -161,12 +165,115 @@ func haWaitRestoreOperationEnd(ctx context.Context, t *testing.T, conn *pgx.Conn
 	}
 }
 
-// haRestartDuringRestore takes a backup of the data of the earlier steps,
-// starts a restore of it, finds the instance that holds the claim of the
-// restore operation and sends it SIGKILL. The restore must end succeeded on
-// another instance within the lease period plus 60 s, the operation must show
-// one expiry, and the instance must start again.
-func haRestartDuringRestore(t *testing.T, env *e2e.Env) {
+// haRestoreWork are the CLI projects whose state the restore step reads back.
+type haRestoreWork struct {
+	pulumi, tofu haCLI
+	stack        string
+	host         string
+}
+
+// The outputs of the projects of the restore step: the value in the backup,
+// and the value that a later run writes over it.
+const (
+	haRestoreInBackup    = "in-the-backup"
+	haRestoreAfterBackup = "after-the-backup"
+)
+
+// haRestorePulumiProgram returns the Pulumi project of the restore step. It
+// has no resource, so each run writes only the output value.
+func haRestorePulumiProgram(value string) string {
+	return `name: harestore
+runtime: yaml
+outputs:
+  value: ` + value + `
+`
+}
+
+// haRestoreTofuConfig returns the OpenTofu configuration of the restore step.
+func haRestoreTofuConfig(host, value string) string {
+	return `terraform {
+  cloud {
+    hostname     = ` + strconv.Quote(host) + `
+    organization = ` + strconv.Quote(e2e.Namespace) + `
+    workspaces {
+      name = "harestore"
+    }
+  }
+}
+
+output "value" {
+  value = ` + strconv.Quote(value) + `
+}
+`
+}
+
+// haNewRestoreWork prepares the stack and the workspace of the restore step.
+func haNewRestoreWork(ctx context.Context, t *testing.T, env *e2e.Env, pair backupPair) haRestoreWork {
+	t.Helper()
+
+	w := haRestoreWork{
+		pulumi: haCLI{env: env, install: pair.pulumi, dir: t.TempDir()},
+		tofu:   haCLI{env: env, install: pair.tofu, dir: t.TempDir()},
+		stack:  e2e.Namespace + "/harestore/dev",
+		host:   env.Host(),
+	}
+
+	w.setProjects(t, haRestoreInBackup)
+	w.pulumi.run(ctx, t, "stack", "init", w.stack)
+	w.tofu.run(ctx, t, "init", "-input=false", "-no-color")
+
+	return w
+}
+
+// setProjects writes both projects with the output value.
+func (w haRestoreWork) setProjects(t *testing.T, value string) {
+	t.Helper()
+
+	haWriteFile(t, filepath.Join(w.pulumi.dir, "Pulumi.yaml"), haRestorePulumiProgram(value))
+	haWriteFile(t, filepath.Join(w.tofu.dir, "main.tf"), haRestoreTofuConfig(w.host, value))
+}
+
+// apply writes the output value to the state of both tools.
+func (w haRestoreWork) apply(ctx context.Context, t *testing.T, value string) {
+	t.Helper()
+
+	w.setProjects(t, value)
+	w.pulumi.run(ctx, t, "up", "--yes", "--non-interactive", "--stack", w.stack)
+	w.tofu.run(ctx, t, "apply", "-input=false", "-auto-approve", "-no-color")
+}
+
+// checkRestored fails the test unless both CLIs read the value of the backup,
+// and a preview and a plan of the projects of the backup show no changes.
+func (w haRestoreWork) checkRestored(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	up := w.pulumi.run(ctx, t, "stack", "output", "value", "--stack", w.stack)
+	if got := strings.TrimSpace(up.Stdout); got != haRestoreInBackup {
+		t.Errorf("pulumi stack output reads %q after the restore, want %q", got, haRestoreInBackup)
+	}
+
+	tofu := w.tofu.run(ctx, t, "output", "-raw", "-no-color", "value")
+	if got := strings.TrimSpace(tofu.Stdout); got != haRestoreInBackup {
+		t.Errorf("tofu output reads %q after the restore, want %q", got, haRestoreInBackup)
+	}
+
+	w.setProjects(t, haRestoreInBackup)
+	w.pulumi.run(ctx, t, "preview", "--expect-no-changes", "--non-interactive", "--stack", w.stack)
+	w.tofu.run(ctx, t, "plan", "-detailed-exitcode", "-input=false", "-no-color")
+}
+
+// haRestartDuringRestore is step 4. It takes a backup, writes newer state over
+// it and runs two restores of the backup:
+//
+//   - During the first restore it restarts each instance that does not hold the
+//     claim, one after another. The restore must end succeeded on its first
+//     holder, with no expiry.
+//   - During the second restore it sends SIGKILL to the holder. The restore
+//     must end succeeded on another instance within the lease period plus 60 s,
+//     with one expiry and no operator action.
+//
+// After each restore both CLIs must read the state of the backup.
+func haRestartDuringRestore(t *testing.T, env *e2e.Env, pair backupPair) {
 	t.Helper()
 
 	ctx := t.Context()
@@ -174,10 +281,118 @@ func haRestartDuringRestore(t *testing.T, env *e2e.Env) {
 
 	env.Recorder.SetStep("4 restart during restore")
 
+	work := haNewRestoreWork(ctx, t, env, pair)
+	work.apply(ctx, t, haRestoreInBackup)
+
 	backupID := haStartBackup(ctx, t, env)
 	haWaitBackupSucceeded(ctx, t, env, backupID, time.Now().Add(haLease+haBackupGrace))
 
+	work.apply(ctx, t, haRestoreAfterBackup)
+
 	conn := haConnect(ctx, t, env)
+
+	haRestoreWithRestarts(ctx, t, env, conn, backupID)
+	work.checkRestored(ctx, t)
+
+	work.apply(ctx, t, haRestoreAfterBackup)
+
+	haRestoreWithKill(ctx, t, env, conn, backupID)
+	work.checkRestored(ctx, t)
+
+	if err := cluster.WaitHealthy(ctx); err != nil {
+		t.Fatalf("%v", err)
+	}
+}
+
+// haHoldStaging opens a transaction that stops each CREATE SCHEMA of the test
+// database. The first step of a restore creates a schema for the staged data,
+// so the restore stays in that step until release runs, however small the
+// backup is. The lock needs a superuser. It also stops the restore of another
+// pair on the same database for that time. It stops no other write.
+func haHoldStaging(ctx context.Context, t *testing.T, env *e2e.Env) (release func()) {
+	t.Helper()
+
+	tx, err := haConnect(ctx, t, env).Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the staging: %v", err)
+	}
+
+	if _, err := tx.Exec(ctx, "LOCK TABLE pg_catalog.pg_namespace IN SHARE MODE"); err != nil {
+		t.Fatalf("hold the staging of a restore: %v", err)
+	}
+
+	var once sync.Once
+
+	release = func() {
+		once.Do(func() {
+			if err := tx.Rollback(context.WithoutCancel(ctx)); err != nil {
+				t.Errorf("end the transaction that holds the staging: %v", err)
+			}
+		})
+	}
+	t.Cleanup(release)
+
+	return release
+}
+
+// haRestoreWithRestarts starts a restore and restarts each instance that does
+// not hold its claim, one after another, while the restore runs.
+func haRestoreWithRestarts(
+	ctx context.Context, t *testing.T, env *e2e.Env, conn *pgx.Conn, backupID string,
+) {
+	t.Helper()
+
+	cluster := env.HA(t)
+	release := haHoldStaging(ctx, t, env)
+	id := haStartRestore(ctx, t, env, backupID)
+	op := haWaitRestoreClaim(ctx, t, conn)
+
+	holder := cluster.IndexOfID(op.owner)
+	if holder < 0 {
+		t.Fatalf("the claim owner %q is no instance of the cluster", op.owner)
+	}
+
+	for i := range cluster.Size() {
+		if i == holder {
+			continue
+		}
+
+		t.Logf("restore %s: instance %d holds the claim, restart instance %d", id, holder, i)
+		haRestartOnCleanup(ctx, t, cluster, i)
+
+		if err := cluster.Stop(i); err != nil {
+			t.Fatalf("stop instance %d: %v", i, err)
+		}
+
+		if err := cluster.Start(ctx, i); err != nil {
+			t.Fatalf("start instance %d during the restore: %v", i, err)
+		}
+
+		// The restart proves something only while the restore still runs, and a
+		// start must not take or fail the restore of another instance.
+		now, ok := haReadRestoreOperation(ctx, t, conn)
+		if !ok || now.id != op.id || now.state != "running" || now.owner != op.owner {
+			t.Fatalf("after the restart of instance %d the restore operation reads %+v, want %+v", i, now, op)
+		}
+	}
+
+	release()
+	haWaitRestoreSucceeded(ctx, t, env, id, time.Now().Add(haLease+haBackupGrace))
+
+	after := haWaitRestoreOperationEnd(ctx, t, conn, op.id)
+	if after.state != "succeeded" || after.expiries != 0 {
+		t.Fatalf("the restore operation reads state %q with %d expiries, want succeeded with 0",
+			after.state, after.expiries)
+	}
+}
+
+// haRestoreWithKill starts a restore and sends SIGKILL to the instance that
+// holds its claim.
+func haRestoreWithKill(ctx context.Context, t *testing.T, env *e2e.Env, conn *pgx.Conn, backupID string) {
+	t.Helper()
+
+	cluster := env.HA(t)
+	release := haHoldStaging(ctx, t, env)
 	id := haStartRestore(ctx, t, env, backupID)
 	op := haWaitRestoreClaim(ctx, t, conn)
 
@@ -194,20 +409,17 @@ func haRestartDuringRestore(t *testing.T, env *e2e.Env) {
 		t.Fatalf("kill instance %d: %v", victim, err)
 	}
 
+	release()
 	haWaitRestoreSucceeded(ctx, t, env, id, killed.Add(haLease+haBackupGrace))
 	t.Logf("restore %s ended succeeded %s after the kill", id, time.Since(killed).Round(time.Millisecond))
 
 	after := haWaitRestoreOperationEnd(ctx, t, conn, op.id)
 	if after.state != "succeeded" || after.expiries != 1 {
-		t.Fatalf("the restore operation reads state %q with %d expiries, want succeeded with 1; "+
-			"if the restore ended before the kill, raise %s", after.state, after.expiries, haBackupMBEnv)
+		t.Fatalf("the restore operation reads state %q with %d expiries, want succeeded with 1",
+			after.state, after.expiries)
 	}
 
 	if err := cluster.Start(ctx, victim); err != nil {
 		t.Fatalf("start instance %d again: %v", victim, err)
-	}
-
-	if err := cluster.WaitHealthy(ctx); err != nil {
-		t.Fatalf("%v", err)
 	}
 }
