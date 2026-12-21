@@ -78,8 +78,8 @@ func appliesPlan(j *job.Job, kind job.PhaseKind, phase int) bool {
 }
 
 // assignmentPlan returns the plan that the apply phase at index phase of j
-// applies, with the kind, the size and the hash of each part. The caller
-// calls it only when appliesPlan is true. The plan comes from the job of the
+// applies, with the kind, the size, the hash and the path of each part. The
+// caller calls it only when appliesPlan is true. The plan comes from the job of the
 // claim, never from the request. GET /session/plan/parts/{part} reads the
 // same plan, and the launcher checks each part against the hash. A plan that
 // is missing, redacted or not valid returns a planRefusalError that wraps
@@ -98,10 +98,40 @@ func assignmentPlan(j *job.Job, phase int) (protocol.Plan, error) {
 
 	parts := make([]protocol.PlanPart, 0, len(ref.Parts))
 	for _, p := range ref.Parts {
-		parts = append(parts, protocol.PlanPart{Kind: string(p.Kind), Size: p.Size, SHA256: p.SHA256})
+		parts = append(parts, protocol.PlanPart{
+			Kind: string(p.Kind), Size: p.Size, SHA256: p.SHA256, Path: planOutputPath(j.Spec.Steps, p.Kind),
+		})
 	}
 
 	return protocol.Plan{ID: ref.ID, Parts: parts}, nil
+}
+
+// planOutputPath returns the path of the output of the kind that the steps of
+// the plan phase declare: the launcher of the apply phase writes the part
+// there. It returns "" when no step declares the kind, and when two steps
+// declare different paths for it, because the server cannot tell which file
+// the apply step reads. The launcher refuses a part with no path, so neither
+// case starts an apply.
+func planOutputPath(steps []job.Step, kind job.OutputKind) string {
+	found := ""
+
+	for i := range steps {
+		if steps[i].Phase != job.PhasePlan {
+			continue
+		}
+
+		for _, o := range steps[i].Outputs {
+			switch {
+			case o.Kind != kind || o.Path == found:
+			case found != "":
+				return ""
+			default:
+				found = o.Path
+			}
+		}
+	}
+
+	return found
 }
 
 // checkStoredPlan checks the stored plan ref of an apply phase with an

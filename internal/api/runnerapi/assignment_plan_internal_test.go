@@ -273,3 +273,58 @@ func TestCheckPlanBindingRefusesAnotherJob(t *testing.T) {
 		t.Fatalf("checkPlanBinding(the job of the claim) = %v, want nil", err)
 	}
 }
+
+// TestPlanOutputPath checks the path that an apply phase gets for a part: the
+// one that the steps of the plan phase declare, and none when they declare no
+// path or two paths.
+func TestPlanOutputPath(t *testing.T) {
+	t.Parallel()
+
+	declares := func(phase job.PhaseKind, kind job.OutputKind, path string) job.Step {
+		var s job.Step
+
+		s.Phase, s.Outputs = phase, []job.Output{{Kind: kind, Path: path}}
+
+		return s
+	}
+
+	tests := []struct {
+		name  string
+		steps []job.Step
+		want  string
+	}{
+		{"no step", nil, ""},
+		{"one step", []job.Step{declares(job.PhasePlan, job.OutputPlanApply, "tfplan")}, "tfplan"},
+		{
+			"one path twice",
+			[]job.Step{
+				declares(
+					job.PhasePlan,
+					job.OutputPlanApply,
+					"tfplan",
+				),
+				declares(job.PhasePlan, job.OutputPlanApply, "tfplan"),
+			},
+			"tfplan",
+		},
+		{"two paths", []job.Step{
+			declares(job.PhasePlan, job.OutputPlanApply, "a"), declares(job.PhasePlan, job.OutputPlanApply, "b"),
+		}, ""},
+		{"another kind", []job.Step{declares(job.PhasePlan, job.OutputPlanDisplay, "a")}, ""},
+		{"a step of the apply phase", []job.Step{declares(job.PhaseApply, job.OutputPlanApply, "a")}, ""},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			j := jobWithPhases(validStoredPlan(), job.PhasePlan, job.PhaseApply)
+			j.Spec.Steps = tc.steps
+
+			got, err := assignmentPlan(j, 1)
+			if err != nil || got.Parts[1].Kind != string(job.OutputPlanApply) || got.Parts[1].Path != tc.want {
+				t.Fatalf("plan = %+v, %v; want the path %q", got, err, tc.want)
+			}
+		})
+	}
+}

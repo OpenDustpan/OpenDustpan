@@ -393,8 +393,13 @@ func signedProof(t *testing.T, c *lcall) string {
 // commitOf returns a commit of the standard parts.
 func commitOf() protocol.PlanCommit {
 	return protocol.PlanCommit{Parts: []protocol.PlanPart{
-		{Kind: string(job.OutputPlanDisplay), Size: int64(len(planDisplayText)), SHA256: textHash(planDisplayText)},
-		{Kind: string(job.OutputPlanApply), Size: int64(len(planApplyText)), SHA256: textHash(planApplyText)},
+		{
+			Kind:   string(job.OutputPlanDisplay),
+			Size:   int64(len(planDisplayText)),
+			SHA256: textHash(planDisplayText),
+			Path:   "",
+		},
+		{Kind: string(job.OutputPlanApply), Size: int64(len(planApplyText)), SHA256: textHash(planApplyText), Path: ""},
 	}}
 }
 
@@ -626,22 +631,25 @@ func TestPlanCommitIsChecked(t *testing.T) {
 		{"no part", protocol.PlanCommit{Parts: nil}},
 		{"nine parts", protocol.PlanCommit{Parts: slices.Repeat(good, 5)}},
 		{"a kind that is a log", protocol.PlanCommit{Parts: []protocol.PlanPart{
-			{Kind: "log", Size: 1, SHA256: textHash("x")},
+			{Kind: "log", Size: 1, SHA256: textHash("x"), Path: ""},
 		}}},
 		{"a kind with a newline", protocol.PlanCommit{Parts: []protocol.PlanPart{
-			{Kind: "plan-apply\n", Size: 1, SHA256: textHash("x")},
+			{Kind: "plan-apply\n", Size: 1, SHA256: textHash("x"), Path: ""},
 		}}},
 		{"a short hash", protocol.PlanCommit{Parts: []protocol.PlanPart{
-			{Kind: "plan-apply", Size: 1, SHA256: "abcd"},
+			{Kind: "plan-apply", Size: 1, SHA256: "abcd", Path: ""},
 		}}},
 		{"an upper case hash", protocol.PlanCommit{Parts: []protocol.PlanPart{
-			{Kind: "plan-apply", Size: 1, SHA256: strings.ToUpper(textHash("x"))},
+			{Kind: "plan-apply", Size: 1, SHA256: strings.ToUpper(textHash("x")), Path: ""},
 		}}},
 		{"a negative size", protocol.PlanCommit{Parts: []protocol.PlanPart{
-			{Kind: "plan-apply", Size: -1, SHA256: textHash("x")},
+			{Kind: "plan-apply", Size: -1, SHA256: textHash("x"), Path: ""},
 		}}},
 		{"a size above the limit", protocol.PlanCommit{Parts: []protocol.PlanPart{
-			{Kind: "plan-apply", Size: job.MaxPlanPart + 1, SHA256: textHash("x")},
+			{Kind: "plan-apply", Size: job.MaxPlanPart + 1, SHA256: textHash("x"), Path: ""},
+		}}},
+		{"a path", protocol.PlanCommit{Parts: []protocol.PlanPart{
+			{Kind: "plan-apply", Size: 1, SHA256: textHash("x"), Path: "tfplan"},
 		}}},
 		{"an unknown field", map[string]any{"parts": []any{}, "plan": "pln-other"}},
 		{"a plan ID of another plan", map[string]any{"parts": good, "id": "pln-other"}},
@@ -988,8 +996,13 @@ func TestAssignmentNamesThePlanToApply(t *testing.T) {
 	t.Parallel()
 
 	want := &protocol.Plan{ID: planID, Parts: []protocol.PlanPart{
-		{Kind: string(job.OutputPlanDisplay), Size: int64(len(planDisplayText)), SHA256: textHash(planDisplayText)},
-		{Kind: string(job.OutputPlanApply), Size: int64(len(planApplyText)), SHA256: textHash(planApplyText)},
+		{
+			Kind:   string(job.OutputPlanDisplay),
+			Size:   int64(len(planDisplayText)),
+			SHA256: textHash(planDisplayText),
+			Path:   "",
+		},
+		{Kind: string(job.OutputPlanApply), Size: int64(len(planApplyText)), SHA256: textHash(planApplyText), Path: ""},
 	}}
 
 	tests := []struct {

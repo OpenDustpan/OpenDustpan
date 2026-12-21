@@ -142,7 +142,9 @@ func planPartPath(pattern, part string) string {
 
 // planPartOf returns the part of a commit for the kind and the content.
 func planPartOf(kind string, content []byte) protocol.PlanPart {
-	return protocol.PlanPart{Kind: kind, Size: int64(len(content)), SHA256: hex.EncodeToString(sha256Of(content))}
+	return protocol.PlanPart{
+		Kind: kind, Size: int64(len(content)), SHA256: hex.EncodeToString(sha256Of(content)), Path: "",
+	}
 }
 
 // wantNoPlanInTheJob fails the test when the job holds a part with one of the

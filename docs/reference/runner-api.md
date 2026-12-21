@@ -312,9 +312,13 @@ live, or that the launcher asks for more than 30 minutes after the claim, gets
 `claim-lost`. The assignment holds the steps of the phase, the unit, the tool
 and the git credential mode of the pool. It holds no secret. It has no source
 yet. The assignment of an apply phase right after a plan phase has `plan`: the
-ID of the plan that this plan phase stored, and the `kind`, `size` and `sha256`
-of each part. The plan comes from the job of the claim, never from the request.
-The assignment of a plan phase, and of an apply phase with no plan phase right
+ID of the plan that this plan phase stored, and the `kind`, `size`, `sha256` and
+`path` of each part. The `path` is the file that the steps of the plan phase
+declare for the kind, relative to the directory of the code location in the
+checkout. The launcher writes the part there. A part has no `path` when no step
+of the plan phase declares its kind, or when two steps declare two paths for it.
+The launcher then refuses the plan. A commit that names a `path` gets `invalid`.
+The plan comes from the job of the claim, never from the request. The assignment of a plan phase, and of an apply phase with no plan phase right
 before it, has no `plan`.
 
 The server checks the plan before it sends it, and before each read of a part:

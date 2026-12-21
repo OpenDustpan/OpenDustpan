@@ -224,6 +224,12 @@ func commitPartsOf(req *protocol.PlanCommit) ([]job.PlanCommitPart, error) {
 			return nil, err
 		}
 
+		// The server gives the path of a part to an apply phase, from the steps
+		// of the job. A launcher never gives one.
+		if p.Path != "" {
+			return nil, fmt.Errorf("%w: a commit names no path of a plan part", runner.ErrInvalid)
+		}
+
 		if p.Size < 0 || p.Size > job.MaxPlanPart || !job.ValidHash(p.SHA256) {
 			return nil, fmt.Errorf("%w: a plan part has a size from 0 to %d and a SHA-256 in hex", runner.ErrInvalid,
 				job.MaxPlanPart)

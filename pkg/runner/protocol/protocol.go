@@ -85,8 +85,8 @@ const (
 	// PathSessionSourceObject streams one large file object of the
 	// snapshot (Git LFS). Path parameter: {oid}.
 	PathSessionSourceObject = Prefix + "/session/source/objects/{oid}"
-	// PathSessionPlanPart streams the part plan-apply of the plan that an
-	// apply phase applies. Path parameter: {part}.
+	// PathSessionPlanPart streams one part of the plan that an apply phase
+	// applies. Path parameter: {part}.
 	PathSessionPlanPart = Prefix + "/session/plan/parts/{part}"
 	// PathSessionCredentials gets the credentials of one step of the role
 	// tool, or of a sweep (CredentialsRequest, CredentialsResponse).
@@ -492,6 +492,13 @@ type PlanPart struct {
 	Kind   string `json:"kind"`
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"`
+	// Path is where the launcher of an apply phase writes the part: the path
+	// that the plan phase declared for its output, relative to the directory
+	// of the code location in the checkout. It is absent when the steps of
+	// the plan phase name no output of this kind, or name two different
+	// paths for it. The launcher then refuses the plan. A PlanCommit never
+	// has it.
+	Path string `json:"path,omitempty"`
 }
 
 // CredentialsRequest asks for the credentials of one step.
