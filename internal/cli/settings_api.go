@@ -55,7 +55,7 @@ func SettingDeclarations() []setting.Declaration {
 	held = append(held, principal.BreakGlassTestSettingDeclarations()...)
 	held = append(held, tempadmin.SessionLimitSettingDeclarations()...)
 	held = append(held, backup.RestoreAccessSettingDeclarations()...)
-	held = append(held, brandingPresetDeclaration())
+	held = append(held, brandingPresetDeclaration(), setting.FreshAuthEnabledDeclaration())
 
 	declared := make(map[string]bool, len(held))
 	for i := range held {

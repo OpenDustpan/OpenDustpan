@@ -36,7 +36,8 @@ Errors the person may hit, and the one command that helps:
 
 - NEW static key of the setting `freshAuthEnabled`: flag `--fresh-auth-enabled`, environment variable `DUSTPAN_FRESH_AUTH_ENABLED`, file key `freshAuthEnabled`. Boolean. No value means no lock. The precedence is flag, then environment variable, then file, as for each serve setting.
 - The static value is a lock (ADR 219 decision 1): `true` locks the setting on, `false` locks it off. The settings API shows `locked: true` and the source. A `PATCH` of the key gets the locked error.
-- The change of the static value between two starts writes the audit entry of the static layer with the old and the new value, as for each static setting.
+- The audit entry of each start holds the value and the source of the key, and the audit entry of a reload of the configuration file holds the old and the new value, as for each static setting.
+- A delete of the database value under a lock to on needs the fresh step too. Without this rule, a token could remove the hidden value, and the next start without the lock would turn the setting off with no step.
 - CHANGED: a server with no console sign-in (`opendustpan serve` with no provider and no `--public-url` that the sign-in accepts (HTTPS, or HTTP on localhost or a loopback address), or an SDK embedder) refuses a change of `freshAuthEnabled` from on to off with 403 `mfa.fresh-step-required`, writes the refusal to the audit log, and names the static key in the message. Other weaker changes keep the rule of `fresh-auth-enabled-setting` for a server with no console sign-in.
 - `docs/reference/configuration.md` gets one row for the key. The guide of the setting gets the recovery path.
 

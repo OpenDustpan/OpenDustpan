@@ -87,7 +87,10 @@ ago. When the installation has no console sign-in, the change needs no fresh
 sign-in. The field `consoleSignIn` of the capabilities document shows whether
 the installation has one, and why. The audit entry of such a change holds the
 change `freshStep` with the value `not asked: the installation has no console
-sign-in: <condition>`, for example `no-public-url`.
+sign-in: <condition>`, for example `no-public-url`. The setting
+`freshAuthEnabled` is an exception: such an installation refuses the change from
+on to off
+([The setting freshAuthEnabled](approval-rules.md#the-setting-freshauthenabled)).
 
 For the key `signIn.localPassword.enabled`, the server counts a change to
 `"true"`, or to empty, as a change that reduces security. A change to

@@ -153,7 +153,7 @@ func (e lockoutEnv) setPasswordSignIn(t *testing.T, value string) {
 
 	_, err = e.settings.Patch(t.Context(), setting.InstallationScope(),
 		setting.Patch{{Key: localuser.SettingEnabled, Value: value, Delete: false}},
-		setting.PatchRequest{Entry: entry, IfMatch: cur.Revision, Fresh: true})
+		setting.PatchRequest{Entry: entry, IfMatch: cur.Revision, Fresh: setting.FreshStepPassed})
 	if err != nil {
 		t.Fatalf("set %s to %q: %v", localuser.SettingEnabled, value, err)
 	}

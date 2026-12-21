@@ -208,7 +208,7 @@ func storeReachValue(t *testing.T, settings *setting.Service, value string) {
 	}
 
 	patch := setting.Patch{{Key: access.SettingInstallationGrantsReachNamespaces, Value: value, Delete: false}}
-	req := setting.PatchRequest{Entry: entry, IfMatch: current.Revision, Fresh: true}
+	req := setting.PatchRequest{Entry: entry, IfMatch: current.Revision, Fresh: setting.FreshStepPassed}
 
 	if _, err := settings.Patch(t.Context(), setting.InstallationScope(), patch, req); err != nil {
 		t.Fatalf("store the reach setting: %v", err)

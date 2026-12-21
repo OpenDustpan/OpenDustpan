@@ -402,10 +402,57 @@ const SettingFreshAuthEnabled = "freshAuthEnabled"
 // valueFalse is the stored text of a bool setting that is off.
 const valueFalse = "false"
 
+// FreshStep says what a caller knows about the fresh authentication of a
+// change. The zero value is FreshStepMissing, and Change treats a value that
+// it does not know as FreshStepMissing (fail closed).
+type FreshStep uint8
+
+const (
+	// FreshStepMissing means that the caller has no fresh authentication, or
+	// did not check it yet.
+	FreshStepMissing FreshStep = iota
+	// FreshStepNotAsked means that the installation has no console sign-in,
+	// so it cannot ask for a fresh authentication. It is enough for a weaker
+	// change of each setting except freshAuthEnabled.
+	FreshStepNotAsked
+	// FreshStepPassed means that the caller has a fresh authentication, or
+	// that the policy asks for none.
+	FreshStepPassed
+)
+
+// stepNeed is what a change needs from the fresh authentication.
+type stepNeed uint8
+
+const (
+	// needNone is the need of a change that reduces no security.
+	needNone stepNeed = iota
+	// needWhereAsked is the need of a weaker change: the step, on an
+	// installation that can ask for it.
+	needWhereAsked
+	// needAlways is the need of a change that turns freshAuthEnabled off: the
+	// step, also on an installation that cannot ask for it.
+	needAlways
+)
+
+// meets reports whether f is enough for need.
+func (f FreshStep) meets(need stepNeed) bool {
+	switch need {
+	case needNone:
+		return true
+	case needWhereAsked:
+		return f == FreshStepNotAsked || f == FreshStepPassed
+	case needAlways:
+		return f == FreshStepPassed
+	default:
+		return false
+	}
+}
+
 // FreshAuthEnabledDeclaration returns the declaration of freshAuthEnabled. Its
 // effective default is false. A change from on to off is a weaker change, and
-// the change needs a fresh step while the setting is on. A change from off to
-// on needs none.
+// the change needs a fresh step while the setting is on, also on an installation
+// with no console sign-in: there, only the static layer turns it off. A change
+// from off to on needs none.
 func FreshAuthEnabledDeclaration() Declaration {
 	return Declaration{
 		Key: SettingFreshAuthEnabled, Level: LevelInstallation, Kind: KindBool, Default: valueFalse,

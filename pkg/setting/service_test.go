@@ -48,7 +48,7 @@ func request(object string) setting.PatchRequest {
 			Sequence: 0, FenceVersion: 0, Reason: "", PrincipalKind: "", JobID: "",
 			Origin: nil,
 		},
-		IfMatch: 0, Fresh: false,
+		IfMatch: 0, Fresh: setting.FreshStepMissing,
 	}
 }
 
@@ -130,7 +130,7 @@ func TestServicePatchOfThePlainConnectionSettingNeedsAFreshStep(t *testing.T) {
 	checkNothingWritten(t, m)
 
 	req := request("@server")
-	req.Fresh = true
+	req.Fresh = setting.FreshStepPassed
 
 	res, err := svc.Patch(t.Context(), setting.InstallationScope(), patch, req)
 	if err != nil {

@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -164,6 +165,10 @@ func settingsError(err error) error {
 		return errSettingsBody
 	case errors.Is(err, setting.ErrPreconditionFailed):
 		return errSettingsChanged
+	case errors.Is(err, setting.ErrFreshStepRequired):
+		// Defense in depth: runSettingsChange asks for the step before it sends
+		// the change again. A refusal of the service still answers 403.
+		return errFreshStepRequired
 	default:
 		return err
 	}
@@ -653,14 +658,14 @@ func (h *Handler) runSettingsChange(
 	r *http.Request, p identity.Principal, obj identity.Object, patch setting.Patch, revision int64,
 ) (setting.Result, error) {
 	scope := settingScope(obj)
-	req := setting.PatchRequest{Entry: h.settingsEntry(r, p, obj), IfMatch: revision, Fresh: false}
+	req := setting.PatchRequest{Entry: h.settingsEntry(r, p, obj), IfMatch: revision, Fresh: setting.FreshStepMissing}
 
 	res, err := h.settings.Patch(r.Context(), scope, patch, req)
 	if !errors.Is(err, setting.ErrFreshStepRequired) {
 		return res, err
 	}
 
-	if freshErr := h.requireFreshStep(r); freshErr != nil {
+	if freshErr := h.requireFreshStep(r, scope, patch); freshErr != nil {
 		return setting.Result{Resource: setting.Resource{Items: nil, Revision: 0}, Changed: nil}, freshErr
 	}
 
@@ -669,11 +674,30 @@ func (h *Handler) runSettingsChange(
 	// cause, so a person can see why the change needed no step.
 	if h.signIn == nil {
 		req.Entry.Changes = append(req.Entry.Changes, freshStepSkipped(h.consoleSignIn))
+		req.Fresh = setting.FreshStepNotAsked
+
+		res, err = h.settings.Patch(r.Context(), scope, patch, req)
+		if errors.Is(err, setting.ErrFreshStepRequired) {
+			// The service refuses only the change that turns freshAuthEnabled
+			// off here, because it knows that no step was asked for.
+			return res, errFreshAuthOffNoSignIn
+		}
+
+		return res, err
 	}
 
-	req.Fresh = true
+	req.Fresh = setting.FreshStepPassed
 
 	return h.settings.Patch(r.Context(), scope, patch, req)
+}
+
+// turnsFreshAuthOff reports whether patch sets freshAuthEnabled of the
+// installation to a value other than on, or deletes its database value. Fail
+// closed: each value other than the text of on counts.
+func turnsFreshAuthOff(scope setting.Scope, patch setting.Patch) bool {
+	return scope.IsInstallation() && slices.ContainsFunc(patch, func(edit setting.Edit) bool {
+		return edit.Key == setting.SettingFreshAuthEnabled && (edit.Delete || edit.Value != "true")
+	})
 }
 
 // settingsChangeError maps an error of a settings change to its answer. The
@@ -693,14 +717,23 @@ func settingsChangeError(err error) error {
 
 // requireFreshStep checks the fresh authentication of the request for a
 // change that reduces security. An installation with no console sign-in has
-// no authentication step to ask for, so the change needs none. Otherwise a
+// no authentication step to ask for, so the change needs none, with one
+// exception: while the setting freshAuthEnabled is on, a patch that turns it
+// off answers 403 with the option that turns it off at a start. Otherwise a
 // request with an access token answers 403 with mfa.fresh-step-required, and
 // a console session whose sign-in is too old answers the same 403 with the
 // path of a new sign-in. With the setting freshAuthEnabled off, the change
 // needs no step. The change of freshAuthEnabled from on to off happens while
 // the setting is on, so it always needs the step.
-func (h *Handler) requireFreshStep(r *http.Request) error {
+func (h *Handler) requireFreshStep(r *http.Request, scope setting.Scope, patch setting.Patch) error {
 	if h.signIn == nil {
+		// Defense in depth: the settings service refuses the same change with
+		// setting.FreshStepNotAsked. This check does not rely on the service or
+		// the store.
+		if turnsFreshAuthOff(scope, patch) && h.freshRequired(r.Context()) {
+			return errFreshAuthOffNoSignIn
+		}
+
 		return nil
 	}
 
@@ -747,7 +780,7 @@ func (h *Handler) refuseSettings(
 			outcome = audit.OutcomeDenied
 		}
 
-		if isSettingsLockout(err) {
+		if isSettingsLockout(err) || errors.Is(err, errFreshAuthOffNoSignIn) {
 			// The server refused the change on a rule, so the entry says denied
 			// and names the rule by its error code.
 			outcome = audit.OutcomeDenied

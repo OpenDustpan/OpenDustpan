@@ -184,6 +184,8 @@ func writeCases() []suiteCase {
 		{"update of a key that is not declared changes nothing", testUnknownKey},
 		{"update of a static-only key answers static only", testStaticOnly},
 		{"a change that reduces security needs a fresh authentication", testFresh},
+		{"freshAuthEnabled turns off only with a fresh step that passed", testFreshAuthOff},
+		{"a delete under a lock to on needs the step of freshAuthEnabled", testFreshAuthOffUnderLock},
 		{"update with an entry of another scope changes nothing", testEntryScope},
 		{"two updates with one revision: one wins", testConcurrent},
 	}
@@ -632,6 +634,74 @@ func testNamespaceEntryScope(t *testing.T, h Harness) {
 	if got := loaded(t, h, scope); got.Revision != 0 || len(got.Values) != 0 {
 		t.Fatalf("state = %+v", got)
 	}
+}
+
+// freshAuthInput returns a change of freshAuthEnabled with the step fresh, over
+// a registry that declares this setting beside the settings of the suite.
+func freshAuthInput(
+	t *testing.T, static setting.Static, ifMatch int64, fresh setting.FreshStep, edits ...setting.Edit,
+) setting.ChangeInput {
+	t.Helper()
+
+	reg, err := setting.NewRegistry(append(Declarations(), setting.FreshAuthEnabledDeclaration()))
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+
+	in := input(static, installation(), ifMatch, false, edits...)
+	in.Registry, in.Fresh = reg, fresh
+
+	return in
+}
+
+// testFreshAuthOff checks the service rule alone: an installation that could
+// not ask for the step (FreshStepNotAsked) makes another setting weaker, and it
+// cannot turn freshAuthEnabled off. An unknown step value is refused too.
+func testFreshAuthOff(t *testing.T, h Harness) {
+	t.Helper()
+
+	const key = setting.SettingFreshAuthEnabled
+
+	mustUpdate(t, h, freshAuthInput(t, nil, 0, setting.FreshStepMissing, set(key, "true"), set(KeyEnabled, "true")))
+
+	for name, edits := range map[string][]setting.Edit{
+		"set to false":         {set(key, "false")},
+		"delete":               {del(key)},
+		"beside a weaker edit": {set(KeyEnabled, "false"), set(key, "false")},
+	} {
+		for _, step := range []setting.FreshStep{setting.FreshStepMissing, setting.FreshStepNotAsked, 255} {
+			if _, err := update(t, h, freshAuthInput(t, nil, 1, step, edits...)); !errors.Is(err, setting.ErrFreshStepRequired) {
+				t.Fatalf("%s with step %d = %v, want ErrFreshStepRequired", name, step, err)
+			}
+		}
+	}
+
+	unchanged(t, h, 1, map[string]string{key: switchOn, KeyEnabled: switchOn}, 1)
+
+	mustUpdate(t, h, freshAuthInput(t, nil, 1, setting.FreshStepNotAsked, set(KeyEnabled, "false")))
+	mustUpdate(t, h, freshAuthInput(t, nil, revision2, setting.FreshStepPassed, set(key, "false")))
+}
+
+// testFreshAuthOffUnderLock checks that a delete of the database value that a
+// lock to on hides needs the step: the setting would be off at the next start
+// without the lock. Under a lock to off, the setting is off already, so the
+// delete needs no step.
+func testFreshAuthOffUnderLock(t *testing.T, h Harness) {
+	t.Helper()
+
+	const key = setting.SettingFreshAuthEnabled
+
+	mustUpdate(t, h, freshAuthInput(t, nil, 0, setting.FreshStepMissing, set(key, "true")))
+
+	on := StaticMap{key: File("true")}
+
+	_, err := update(t, h, freshAuthInput(t, on, 1, setting.FreshStepNotAsked, del(key)))
+	if !errors.Is(err, setting.ErrFreshStepRequired) {
+		t.Fatalf("delete under a lock to on = %v, want ErrFreshStepRequired", err)
+	}
+
+	unchanged(t, h, 1, map[string]string{key: switchOn}, 1)
+	mustUpdate(t, h, freshAuthInput(t, StaticMap{key: File("false")}, 1, setting.FreshStepMissing, del(key)))
 }
 
 func testNamespaceFresh(t *testing.T, h Harness) {

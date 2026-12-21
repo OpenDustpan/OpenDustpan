@@ -184,6 +184,12 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 		}
 	}
 
+	// The command gives this declaration too, because an option sets its static
+	// value. A caller that gives none still gets the setting.
+	if fresh := setting.FreshAuthEnabledDeclaration(); !given[fresh.Key] {
+		out = append(out, fresh)
+	}
+
 	out = append(out, ipAllowlistNamespaceDeclarations()...)
 
 	if len(cfg.auditSinks) > 0 {
@@ -194,7 +200,6 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 
 	out = append(out, supersededGraceDeclaration(), decisionRecordRetentionDeclaration(),
 		drainPeriodDeclaration(cfg.drainPeriod),
-		setting.FreshAuthEnabledDeclaration(),
 		triggerLimitDeclaration(triggerlimit.UnitKey, triggerlimit.UnitDefault,
 			"The maximum number of triggers on one unit. A lower limit keeps existing triggers."),
 		triggerLimitDeclaration(triggerlimit.SourceKey, triggerlimit.SourceDefault,
