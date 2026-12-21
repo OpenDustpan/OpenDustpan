@@ -66,9 +66,8 @@ decisions below are owner-tagged. The PM set the hours bounds in 402 D3.
 
 ## Open questions
 
-- Does an independent adversarial review find a missing case? The lead
-  must record the cross-provider review and the disposition of each finding.
-  The lead also tracks the pending review and ADR for RFC 142.
+- What is the outcome of the pending review and ADR for RFC 142? The lead
+  tracks both.
 - Can each scenario fail on main for the intended reason? The implementation
   author must supply the tests and evidence in [tasks](tasks.md) and complete
   the concrete interface contracts before implementation review.
