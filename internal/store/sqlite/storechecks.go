@@ -37,7 +37,7 @@ func (s *Store) StartCheck(
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inControlTx(ctx, func(q *db.Queries) error {
+	return s.inMinimumTx(ctx, func(q *db.Queries) error {
 		n, err := q.CreateStoreCheck(ctx, db.CreateStoreCheckParams{
 			ID:          r.ID.String(),
 			Target:      string(r.Target),
