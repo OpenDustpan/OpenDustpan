@@ -314,7 +314,10 @@ func validIPv6(host string) bool {
 	return err == nil && addr.Is6()
 }
 
-var hostLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+var (
+	hostLabel    = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+	numericLabel = regexp.MustCompile(`^([0-9]+|0[xX][0-9a-fA-F]*)$`)
+)
 
 func validName(host string) bool {
 	const (
@@ -332,6 +335,14 @@ func validName(host string) bool {
 		addr, err := netip.ParseAddr(name)
 
 		return err == nil && addr.Is4()
+	}
+
+	// A resolver can read a name that ends in a number as a short or a
+	// hexadecimal IPv4 address, for example "127.1" or "0x7f.1". No top-level
+	// domain is a number, so refuse such a name.
+	last := name[strings.LastIndexByte(name, '.')+1:]
+	if numericLabel.MatchString(last) {
+		return false
 	}
 
 	for label := range strings.SplitSeq(name, ".") {

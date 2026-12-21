@@ -129,7 +129,7 @@ func TestValidHost(t *testing.T) {
 
 	longName := strings.Repeat(strings.Repeat("a", 63)+".", 3) + strings.Repeat("b", 61)
 	for _, host := range []string{
-		longName + ".:65535", "[::ffff:192.0.2.1]:443", "git", "Git-1.Example.", "git:1", "192.0.2.1:65535", "::1", "[::1]", "[2001:db8::1]:443",
+		longName + ".:65535", "[::ffff:192.0.2.1]:443", "git", "Git-1.Example.", "1.example", "x.0x7g", "git:1", "192.0.2.1:65535", "::1", "[::1]", "[2001:db8::1]:443",
 	} {
 		if !helper.ValidHost(host) {
 			t.Errorf("refused valid host %q", host)
@@ -139,7 +139,7 @@ func TestValidHost(t *testing.T) {
 	for _, host := range []string{
 		"", longName + "b", longName + ".:0000001", "[192.0.2.1]:443", ":", "[]", ".", "-", ".git", "git..test", "-git", "git-", strings.Repeat("a", 64),
 		"git:", "git:0", "git:65536", "git:https", "git:1:2", ":443", "[git]:443",
-		"999.0.2.1:443", "[192.0.2.1]", "[::1", "::1]", "[::1]:", "[::1]:0", "[::1]x", "fe80::1%eth0",
+		"999.0.2.1:443", "[192.0.2.1]", "127.1", "1.2.3", "0x7f.1", "2130706433", "git.0X1F", "01.2.3.4", "[::1", "::1]", "[::1]:", "[::1]:0", "[::1]x", "fe80::1%eth0",
 	} {
 		if helper.ValidHost(host) {
 			t.Errorf("accepted invalid host %q", host)
