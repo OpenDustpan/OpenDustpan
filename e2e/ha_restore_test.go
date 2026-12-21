@@ -309,7 +309,7 @@ func haRestartDuringRestore(t *testing.T, env *e2e.Env, pair backupPair) {
 // so the restore stays in that step until release runs, however small the
 // backup is. The lock needs a superuser. It also stops the restore of another
 // pair on the same database for that time. It stops no other write.
-func haHoldStaging(ctx context.Context, t *testing.T, env *e2e.Env) (release func()) {
+func haHoldStaging(ctx context.Context, t *testing.T, env *e2e.Env) func() {
 	t.Helper()
 
 	tx, err := haConnect(ctx, t, env).Begin(ctx)
@@ -323,7 +323,7 @@ func haHoldStaging(ctx context.Context, t *testing.T, env *e2e.Env) (release fun
 
 	var once sync.Once
 
-	release = func() {
+	release := func() {
 		once.Do(func() {
 			if err := tx.Rollback(context.WithoutCancel(ctx)); err != nil {
 				t.Errorf("end the transaction that holds the staging: %v", err)
