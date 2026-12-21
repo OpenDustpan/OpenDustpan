@@ -39,7 +39,7 @@ limits the preview choice to execution settings.
   approval rules. Each choice is independent. Use a pinned profile or a
   repository file. Never merge sources or substitute a missing source.
 - [Pin the settings branch](https://github.com/OpenDustpan/OpenDustpan/issues/4843#issuecomment-7871796656).
-  The default is the protected branch. For a preview, the unit can also
+  The default pin is the protected branch. For a preview, the unit can also
   allow [settings from the branch under review](https://github.com/OpenDustpan/OpenDustpan/issues/4843#issuecomment-7871835776).
   Rules always come from a trusted profile or the protected branch.
 - Show each [effective setting and its source](https://github.com/OpenDustpan/OpenDustpan/issues/4843#issuecomment-7871853177)
@@ -48,6 +48,12 @@ limits the preview choice to execution settings.
   Refuse an operation start if the unit still stores custom steps and selects
   another settings source. Name the unit and give one command to move the
   steps into its profile. Never move them automatically.
+
+On 21 December 2026, the owner [answered finding 1 in item 1](https://github.com/OpenDustpan/OpenDustpan/issues/4843#issuecomment-7911121388).
+Some forge plans do not offer branch protection. The unit setting
+"require a protected branch" for pinned execution settings defaults to off.
+The API shows its effective value and whether the pinned branch is protected.
+Gate and approval rules still come only from the trusted source.
 
 ## Impact
 
@@ -73,8 +79,9 @@ for a refusal. Keep secret values out of the result.
   changes the protected-branch restriction of decision 2 for execution
   settings in previews. After the correction, decision 2 still applies to
   repository rules. The owner requested an ADR when the work is built.
-  ADR 417 decision 3 still requires a protected revision for trusted
-  repository settings. Finding 1 blocks implementation.
+  ADR 417 decision 3 says "Read trusted repository settings at a protected
+  revision through the forge." The 21 December decision changes this rule
+  for pinned execution settings. Record that change in an ADR at implementation.
 - ADR 418 (owner), current rule "this ADR". Decision 1: "Trusted (default)
   uses the trusted settings." Decision 6: "Automatic mode never applies to a
   fork, or to an author without a stored grant on the unit." Decision 3:
@@ -91,20 +98,18 @@ each finding before closing task 0.1.
 
 The [independent review by Claude Code](https://github.com/OpenDustpan/OpenDustpan/pull/5486#issuecomment-7900998065)
 covers the decisions at `e3594222`. The numbers below match that review.
-The owner decides questions 1 through 7.
+The owner decides questions 2 through 7.
 
-1. **Pinned branch (blocking).** Must the pinned branch itself be protected?
-   The owner specified the protected branch as the default. ADR 417
-   decision 3 says "Read trusted repository settings at a protected revision
-   through the forge." Do not infer permission to trust an unprotected
-   revision from the default.
+1. **Pinned branch (answered).** The [21 December decision](#what-changes)
+   makes protection optional for the settings pin. Task 0.2 remains open.
 2. **Ambient credentials (blocking).** [Operation-job, item 6](../operation-job/proposal.md#risks)
    assigns this risk here. Which steps may use the service account's cloud
    identity, and how must other steps, including hooks, be isolated from
    tokens that the cluster adds (ADR 434)?
 3. **Move command.** What exact command moves stored steps into a profile?
-4. **Authority.** Which action controls each selector, the branch pin and
-   the preview mode? ADR 417 decision 2 reserves selectors for administrators.
+4. **Authority.** Which action controls each selector, the branch pin, the
+   setting "require a protected branch" and the preview mode? ADR 417
+   decision 2 reserves selectors for administrators.
    ADR 418 decision 5 requires a named unit action for the mode. Does the
    rules selector need more than `unit:manage` because changing it can
    change who writes the gate rules?
