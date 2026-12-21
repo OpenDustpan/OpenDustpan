@@ -71,22 +71,24 @@ func TestServer_PluginURLAcrossInstances(t *testing.T) {
 		t.Fatalf("download with a forged MAC = %d, want 403 with no part of the token", status)
 	}
 
-	text := logs.String()
-
-	for i := range 2 {
-		status, metrics := c.Do(t, i, http.MethodGet, "/api/server/metrics", "")
-		if status != http.StatusOK || len(metrics) == 0 {
-			t.Fatalf("metrics of server %d = %d", i, status)
-		}
-
-		text += metrics
-	}
-
+	text := logs.String() + metricsOf(t, c, 0) + metricsOf(t, c, 1)
 	for _, secret := range []string{parts[2], parts[3]} {
 		if strings.Contains(text, secret) {
 			t.Error("a log record or a metric holds a part of the token")
 		}
 	}
+}
+
+// metricsOf returns the metrics of server i.
+func metricsOf(t *testing.T, c *servertest.Cluster, i int) string {
+	t.Helper()
+
+	status, metrics := c.Do(t, i, http.MethodGet, "/api/server/metrics", "")
+	if status != http.StatusOK || metrics == "" {
+		t.Fatalf("metrics of server %d = %d", i, status)
+	}
+
+	return metrics
 }
 
 // fetch sends a GET with no Authorization header.
