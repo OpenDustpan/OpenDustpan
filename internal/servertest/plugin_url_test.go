@@ -103,15 +103,18 @@ func fetch(t *testing.T, url string) (int, []byte) {
 	return exchange(t, req)
 }
 
+// reader is a principal with an access token.
+type reader struct {
+	ID     string `json:"id"`
+	Secret string `json:"secret"`
+}
+
 // newReader makes the service principal ci-reader with a role in acme that gives registry:read,
-// and returns its ID and an access token.
-func newReader(t *testing.T, c *servertest.Cluster) (string, string) {
+// with an access token.
+func newReader(t *testing.T, c *servertest.Cluster) reader {
 	t.Helper()
 
-	var made struct {
-		ID     string `json:"id"`
-		Secret string `json:"secret"`
-	}
+	var made reader
 
 	role := createRole(t, c)
 
@@ -135,7 +138,7 @@ func newReader(t *testing.T, c *servertest.Cluster) (string, string) {
 		}
 	}
 
-	return made.ID, made.Secret
+	return made
 }
 
 // createRole makes a custom role that gives registry:read and returns its ID.
@@ -165,20 +168,20 @@ func TestServer_PluginURLOfDeletedPrincipal(t *testing.T) {
 
 	c := servertest.Start(t, 1)
 	archive := publishPlugin(t, c)
-	oldID, oldToken := newReader(t, c)
-	oldURL := lookupAs(t, c, oldToken)
+	old := newReader(t, c)
+	oldURL := lookupAs(t, c, old.Secret)
 
 	if status, got := fetch(t, oldURL); status != http.StatusOK || !bytes.Equal(got, archive) {
 		t.Fatalf("download before the delete = %d, want 200", status)
 	}
 
-	status, body := c.Do(t, 0, http.MethodDelete, "/api/server/principals/"+oldID, "")
+	status, body := c.Do(t, 0, http.MethodDelete, "/api/server/principals/"+old.ID, "")
 	if status != http.StatusNoContent {
 		t.Fatalf("delete the principal = %d %s", status, body)
 	}
 
-	newID, newToken := newReader(t, c)
-	if newID == oldID {
+	renewed := newReader(t, c)
+	if renewed.ID == old.ID {
 		t.Fatal("the new principal has the ID of the deleted one")
 	}
 
@@ -186,7 +189,7 @@ func TestServer_PluginURLOfDeletedPrincipal(t *testing.T) {
 		t.Errorf("download with the URL of the deleted principal = %d, want 404", status)
 	}
 
-	if status, got := fetch(t, lookupAs(t, c, newToken)); status != http.StatusOK || !bytes.Equal(got, archive) {
+	if status, got := fetch(t, lookupAs(t, c, renewed.Secret)); status != http.StatusOK || !bytes.Equal(got, archive) {
 		t.Errorf("download with the URL of the new principal = %d, want 200", status)
 	}
 }

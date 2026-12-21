@@ -28,7 +28,7 @@ const (
 	reasonNamespaceMoved = "the namespace of the URL was deleted and made again"
 	reasonGrantsRead     = "the grants of the principal cannot be read"
 	reasonPrincipalRead  = "the principal record cannot be read"
-	reasonPrincipalMoved = "the principal of the URL was deleted, made again or disabled"
+	reasonPrincipalMoved = "the principal of the URL has no record that is active"
 )
 
 // Values of the change registry.readGrants when no stored grant gives the
@@ -42,10 +42,10 @@ var (
 	// ErrNoSigner reports a service with no signer of plugin URLs: the server
 	// has no session key ring. The caller answers 503.
 	ErrNoSigner = errors.New("the server has no session key ring to sign a plugin download URL")
-	// errPrincipalMoved reports a URL whose principal record is gone, disabled,
-	// or another record with the same subject. The caller answers it as an
-	// unknown release.
-	errPrincipalMoved = fmt.Errorf("%w: the principal of the URL is not the same", registry.ErrNotFound)
+	// errPrincipalMoved reports a principal that a URL cannot be bound to: its
+	// record is gone or disabled, or it never had one. The caller answers it as
+	// an unknown release.
+	errPrincipalMoved = fmt.Errorf("%w: the principal of the URL has no active record", registry.ErrNotFound)
 	// errURLAudit reports an issue whose audit entry could not be written. The
 	// service gives out no URL that the audit log does not name.
 	errURLAudit = errors.New("the issue of the plugin download URL cannot be recorded in the audit log")
@@ -232,7 +232,7 @@ func (s *Service) issuePluginURL(
 ) (PluginPackage, error) {
 	read := PluginRequest{Namespace: rec.Name, Name: rel.Address.Name, Version: rel.Version, OS: "", Arch: ""}
 
-	id, err := s.principalID(ctx, c)
+	iss, err := s.issuerOf(ctx, c)
 	if err != nil {
 		outcome, reason := principalRefusal(err)
 		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &read, arch: nil}, outcome, reason)
@@ -240,9 +240,7 @@ func (s *Service) issuePluginURL(
 		return PluginPackage{}, err
 	}
 
-	claims, err := pluginurl.NewClaims(rec.ID, rec.Name, rel.Address.Name, rel.Version, pluginurl.Issuer{
-		PrincipalID: id, Subject: c.Principal.Subject, Kind: c.Principal.Kind, Admin: c.Principal.Admin,
-	})
+	claims, err := pluginurl.NewClaims(rec.ID, rec.Name, rel.Address.Name, rel.Version, iss)
 	if err != nil {
 		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &read, arch: nil}, audit.OutcomeDenied, reasonInvalidRequest)
 
@@ -331,27 +329,94 @@ func (s *Service) readGrants(ctx context.Context, c *Caller, rec namespace.Names
 	return out, nil
 }
 
-// principalID returns the ID of the principal record of c, or "" when no
-// record has its subject: a bootstrap administrator has none. It returns
-// errPrincipalMoved for a disabled principal, which cannot authenticate, and
-// registry.ErrAuthorizeFailed when the record cannot be read.
-func (s *Service) principalID(ctx context.Context, c *Caller) (string, error) {
-	p, err := s.principals.GetPrincipalBySubject(ctx, c.Principal.Subject)
+// issuerOf returns the issuer of a URL for c, with the ID of its principal
+// record. A bootstrap administrator has no record and gets an empty ID. The
+// function fails closed with errPrincipalMoved for any other caller with no
+// record, for a disabled principal and for a job token: a URL does not carry
+// the bound of a job token to one unit.
+func (s *Service) issuerOf(ctx context.Context, c *Caller) (pluginurl.Issuer, error) {
+	p := c.Principal
+	iss := pluginurl.Issuer{PrincipalID: "", Subject: p.Subject, Kind: p.Kind, Admin: p.Admin}
 
-	switch {
-	case errors.Is(err, principal.ErrNotFound):
-		return "", nil
-	case err != nil:
-		// The cause goes to the log only: it can hold the name of a store or a
-		// host.
-		s.logger.ErrorContext(ctx, "read of the principal of a plugin URL failed", slog.Any("cause", err))
-
-		return "", registry.ErrAuthorizeFailed
-	case !p.DisabledAt.IsZero():
-		return "", errPrincipalMoved
+	// Defense in depth: the rule of job tokens refuses the registry read of a
+	// job token before this call. This check stays so that an authorizer
+	// without that rule cannot turn a job token into a URL.
+	if p.JobID != "" || p.Credential == identity.CredentialJobToken {
+		return iss, errPrincipalMoved
 	}
 
-	return p.ID, nil
+	rec, err := s.principals.GetPrincipalBySubject(ctx, p.Subject)
+	if errors.Is(err, principal.ErrNotFound) && p.Admin {
+		return iss, nil
+	}
+
+	if err = s.checkPrincipal(ctx, &rec, err); err != nil {
+		return iss, err
+	}
+
+	iss.PrincipalID = rec.ID
+
+	return iss, nil
+}
+
+// currentIssuer returns the principal that a download with a URL of iss
+// authorizes: the record that has the ID of the URL now. It returns
+// errPrincipalMoved when that record is gone or disabled. A URL with no ID is
+// of a bootstrap administrator: the claims refuse no ID for any other issuer. It
+// is refused when a record has the subject.
+func (s *Service) currentIssuer(ctx context.Context, iss pluginurl.Issuer) (identity.Principal, error) {
+	p := identity.Principal{
+		Subject: iss.Subject, DisplayName: "", Admin: iss.Admin, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: iss.Kind,
+		Credential: identity.CredentialAccessToken, JobID: "",
+	}
+
+	if iss.PrincipalID == "" {
+		_, err := s.principals.GetPrincipalBySubject(ctx, iss.Subject)
+		if errors.Is(err, principal.ErrNotFound) {
+			return p, nil
+		}
+
+		if err == nil {
+			return p, errPrincipalMoved
+		}
+
+		return p, s.checkPrincipal(ctx, nil, err)
+	}
+
+	rec, err := s.principals.GetPrincipal(ctx, iss.PrincipalID)
+	if err = s.checkPrincipal(ctx, &rec, err); err != nil {
+		return p, err
+	}
+
+	// Defense in depth: the store reads the record by its ID. This check stays
+	// so that a store that answers another record cannot open the archive.
+	if rec.ID != iss.PrincipalID {
+		return p, errPrincipalMoved
+	}
+
+	p.Subject, p.Kind = rec.Subject, identity.Kind(rec.Kind)
+
+	return p, nil
+}
+
+// checkPrincipal returns the refusal for the read of the principal record rec
+// that ended with readErr, or nil for a record that can authenticate.
+func (s *Service) checkPrincipal(ctx context.Context, rec *principal.Principal, readErr error) error {
+	switch {
+	case errors.Is(readErr, principal.ErrNotFound):
+		return errPrincipalMoved
+	case readErr != nil:
+		// The cause goes to the log only: it can hold the name of a store or a
+		// host.
+		s.logger.ErrorContext(ctx, "read of the principal of a plugin URL failed", slog.Any("cause", readErr))
+
+		return registry.ErrAuthorizeFailed
+	case rec == nil || !rec.DisabledAt.IsZero():
+		return errPrincipalMoved
+	default:
+		return nil
+	}
 }
 
 // principalRefusal returns the outcome and the reason of the audit entry for
@@ -365,9 +430,10 @@ func principalRefusal(err error) (audit.Outcome, string) {
 }
 
 // OpenSignedPluginArchive opens the archive that the verified URL v names, for
-// the principal that asked for the URL. It authorizes that principal again,
-// refuses a revoked version, a principal or a namespace that was deleted and
-// made again, a disabled principal and a platform with no archive, and checks the SHA-256 of the blob before the
+// the principal that asked for the URL. It reads the record of that principal
+// by its ID and authorizes it again. It refuses a principal that is gone or
+// disabled, a revoked version, a namespace that was deleted and made again and
+// a platform with no archive, and checks the SHA-256 of the blob before the
 // first byte, as StreamPluginArchive does. by holds the facts of the request.
 // Each entry names the issuance ID, the key ID and the expiry of the URL, and
 // each entry after the authorization names the grants that give the read action
@@ -380,7 +446,7 @@ func (s *Service) OpenSignedPluginArchive(
 	iss := v.Issuer()
 	c := &Caller{
 		Principal: identity.Principal{
-			Subject: iss.Subject, DisplayName: "", Admin: iss.Admin, TokenID: "", TokenExpiresAt: time.Time{},
+			Subject: iss.Subject, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
 			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: iss.Kind,
 			Credential: identity.CredentialAccessToken, JobID: "",
 		},
@@ -402,6 +468,20 @@ func (s *Service) OpenSignedPluginArchive(
 		return nil, req, ErrNoSigner
 	}
 
+	// The URL names its principal by the stable ID. A new principal with the
+	// subject of a deleted one has another ID, so the URL opens nothing for it.
+	current, err := s.currentIssuer(ctx, iss)
+	if err != nil {
+		outcome, reason := principalRefusal(err)
+		s.denyServerLimitedWith(ctx, c, serverDenial{
+			action: identity.ActionRegistryRead, outcome: outcome, reason: reason, changes: nil,
+		})
+
+		return nil, req, err
+	}
+
+	c.Principal = current
+
 	ref, err := s.ResolvePluginArchive(ctx, c, req)
 	if err != nil {
 		return nil, req, err
@@ -414,22 +494,6 @@ func (s *Service) OpenSignedPluginArchive(
 		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonNamespaceMoved)
 
 		return nil, req, registry.ErrNotFound
-	}
-
-	// The URL names its principal by the stable ID too. A new principal with
-	// the subject of a deleted one has another ID, and the URL opens nothing
-	// for it. This read comes after the authorization, so a principal that is
-	// made again before the authorization never passes both.
-	id, err := s.principalID(ctx, c)
-	if err == nil && id != iss.PrincipalID {
-		err = errPrincipalMoved
-	}
-
-	if err != nil {
-		outcome, reason := principalRefusal(err)
-		s.recordPlugin(ctx, c, ref.dl.event(&req), outcome, reason)
-
-		return nil, req, err
 	}
 
 	grants, err := s.readGrants(ctx, c, ref.dl.rec)

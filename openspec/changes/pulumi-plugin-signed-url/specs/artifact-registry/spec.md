@@ -102,11 +102,19 @@ The server SHALL sign each plugin download URL with a key that HKDF-SHA256 deriv
 
 ### Requirement: Plugin URL bound to one principal
 
-The server SHALL bind each plugin download URL to the ID of the principal record of its issuer, or to the absence of a record. At the download it SHALL refuse a URL when the record with the subject of the issuer has another ID, is gone or is disabled.
+The server SHALL bind each plugin download URL to the ID of the principal record of its issuer. At the download it SHALL read the record by that ID, refuse a record that is gone or disabled, and authorize the current record. It SHALL issue no URL to a caller with no principal record, except a bootstrap administrator, and none to a job token. The URL of a bootstrap administrator names no ID, and the server SHALL refuse it when a record has the subject.
 
 #### Scenario: Principal made again after issue
 - **WHEN** an administrator deletes the issuer principal after the issue, makes a new principal with the same subject, and grants it `registry:read`
 - **THEN** the download with the old URL answers 404 with code `registry.not-found`, sends no archive byte and writes a denied audit entry that names the issuer and the issuance ID, and a URL of the new principal downloads.
+
+#### Scenario: Caller with no principal record
+- **WHEN** a caller that is not a bootstrap administrator has no principal record, or the caller is a job token
+- **THEN** the lookup answers 404, gives out no URL and writes a denied audit entry.
+
+#### Scenario: URL with no principal ID
+- **WHEN** a client sends a token whose payload has no field for the principal ID
+- **THEN** the download route answers 403 with code `registry.signature-invalid`.
 
 #### Scenario: Principal cannot be read
 - **WHEN** the server cannot read the principal record at the lookup or at the download

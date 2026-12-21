@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -91,6 +92,7 @@ func newPackageEnvOf(t *testing.T, parts packageParts, states map[string]registr
 	cfg.Authorizer = parts.authz
 	cfg.Grants = parts.grants
 	people := principalStub{}
+	people.put("prn-alice", time.Time{})
 	cfg.Principals = people
 
 	svc, err := service.New(cfg)
@@ -486,6 +488,10 @@ type principalStub map[string]principal.Principal
 
 const errPrincipalID = "error"
 
+// anyID is the key of a record that the stub answers for each ID, as a store
+// that ignores the ID does.
+const anyID = "any"
+
 func (s principalStub) GetPrincipalBySubject(_ context.Context, subject string) (principal.Principal, error) {
 	p, ok := s[subject]
 	if !ok {
@@ -497,6 +503,20 @@ func (s principalStub) GetPrincipalBySubject(_ context.Context, subject string) 
 	}
 
 	return p, nil
+}
+
+func (s principalStub) GetPrincipal(ctx context.Context, id string) (principal.Principal, error) {
+	if p, ok := s[anyID]; ok {
+		return p, nil
+	}
+
+	for subject := range s {
+		if p := s[subject]; p.ID == id || p.ID == errPrincipalID {
+			return s.GetPrincipalBySubject(ctx, subject)
+		}
+	}
+
+	return principal.Principal{}, principal.ErrNotFound
 }
 
 // put stores the record of alice with the ID id.
@@ -518,8 +538,14 @@ func TestOpenSignedPluginArchive_PrincipalMoved(t *testing.T) {
 		want    error
 		outcome audit.Outcome
 	}{
-		"the same record":     {func(principalStub) {}, service.ErrArchiveMissing, audit.OutcomeFailure},
-		"made again":          {func(s principalStub) { s.put("prn-new", time.Time{}) }, registry.ErrNotFound, audit.OutcomeDenied},
+		"the same record": {func(principalStub) {}, service.ErrArchiveMissing, audit.OutcomeFailure},
+		"made again":      {func(s principalStub) { s.put("prn-new", time.Time{}) }, registry.ErrNotFound, audit.OutcomeDenied},
+		"a store that ignores the ID": {
+			func(s principalStub) {
+				s.put("prn-new", time.Time{})
+				s[anyID] = s["alice"]
+			}, registry.ErrNotFound, audit.OutcomeDenied,
+		},
 		"deleted":             {func(s principalStub) { clear(s) }, registry.ErrNotFound, audit.OutcomeDenied},
 		"disabled":            {func(s principalStub) { s.put("prn-old", fixtureNow()) }, registry.ErrNotFound, audit.OutcomeDenied},
 		"an unreadable store": {func(s principalStub) { s.put(errPrincipalID, time.Time{}) }, registry.ErrAuthorizeFailed, audit.OutcomeFailure},
@@ -533,29 +559,40 @@ func TestOpenSignedPluginArchive_PrincipalMoved(t *testing.T) {
 			t.Errorf("%s: open = %v, want %v", name, err, tc.want)
 		}
 
-		last := e.aud.entries[len(e.aud.entries)-1]
+		// A refusal before the namespace read is in the installation scope.
+		written := append(slices.Clone(e.aud.entries), e.aud.serverEntries()...)
+
+		last := written[len(written)-1]
 		if last.Outcome != tc.outcome || last.Subject != "alice" || changeOf(&last, "registry.urlIssuance") == "" {
 			t.Errorf("%s: entry = %+v, want the outcome %s and the URL", name, last, tc.outcome)
 		}
 	}
 }
 
-// TestOpenSignedPluginArchive_NoRecord proves that the URL of an issuer with no
-// principal record, as a bootstrap administrator, passes the check of the
-// principal and ends at the blob, which the fixture does not hold, and that it opens
-// nothing for a record that gets the subject later.
-func TestOpenSignedPluginArchive_NoRecord(t *testing.T) {
+// TestOpenSignedPluginArchive_Administrator proves that the URL of a bootstrap
+// administrator, which has no principal record, passes the check of the
+// principal, and that it opens nothing when a record has the subject later.
+func TestOpenSignedPluginArchive_Administrator(t *testing.T) {
 	t.Parallel()
 
-	e := newPackageEnv(t, map[string]registry.State{"1.0.0": registry.Published})
-	e.addArchive()
+	for name, tc := range map[string]struct {
+		change func(principalStub)
+		want   error
+	}{
+		"no record":           {func(principalStub) {}, service.ErrArchiveMissing},
+		"a record later":      {func(s principalStub) { s.put("prn-new", time.Time{}) }, registry.ErrNotFound},
+		"an unreadable store": {func(s principalStub) { s.put(errPrincipalID, time.Time{}) }, registry.ErrAuthorizeFailed},
+	} {
+		e := newPackageEnv(t, map[string]registry.State{"1.0.0": registry.Published})
+		e.addArchive()
+		clear(e.people)
 
-	if err := e.openAfter(t, func() {}); !errors.Is(err, service.ErrArchiveMissing) {
-		t.Errorf("open with no record = %v, want ErrArchiveMissing", err)
-	}
+		c := callerOf("alice")
+		c.Principal.Admin = true
 
-	if err := e.openAfter(t, func() { e.people.put("prn-new", time.Time{}) }); !errors.Is(err, registry.ErrNotFound) {
-		t.Errorf("open after a record got the subject = %v, want ErrNotFound", err)
+		if err := e.openAs(t, c, func() { tc.change(e.people) }); !errors.Is(err, tc.want) {
+			t.Errorf("%s: open = %v, want %v", name, err, tc.want)
+		}
 	}
 }
 
@@ -563,7 +600,16 @@ func TestOpenSignedPluginArchive_NoRecord(t *testing.T) {
 func (e packageEnv) openAfter(t *testing.T, change func()) error {
 	t.Helper()
 
-	pkg, err := e.resolve(t, "1.0.0")
+	return e.openAs(t, callerOf("alice"), change)
+}
+
+// openAs signs a URL for c, runs change, and opens the archive.
+func (e packageEnv) openAs(t *testing.T, c *service.Caller, change func()) error {
+	t.Helper()
+
+	pkg, err := e.svc.ResolvePluginPackage(t.Context(), c, service.PluginPackageRequest{
+		Namespace: "acme", Name: "payments", Version: "1.0.0",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -580,36 +626,105 @@ func (e packageEnv) openAfter(t *testing.T, change func()) error {
 	return err
 }
 
-// TestResolvePluginPackage_PrincipalRefused proves that no URL goes out when
-// the record of the caller is disabled or cannot be read.
+// TestResolvePluginPackage_PrincipalRefused proves that no URL goes out for a
+// caller that a URL cannot be bound to, although the authorizer allows it.
 func TestResolvePluginPackage_PrincipalRefused(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
-		id      string
-		at      time.Time
+		prepare func(principalStub, *service.Caller)
 		want    error
 		outcome audit.Outcome
 	}{
-		"disabled":   {"prn-old", fixtureNow(), registry.ErrNotFound, audit.OutcomeDenied},
-		"unreadable": {errPrincipalID, time.Time{}, registry.ErrAuthorizeFailed, audit.OutcomeFailure},
+		"no record": {
+			func(s principalStub, _ *service.Caller) { clear(s) }, registry.ErrNotFound, audit.OutcomeDenied,
+		},
+		"disabled": {
+			func(s principalStub, _ *service.Caller) { s.put("prn-alice", fixtureNow()) },
+			registry.ErrNotFound, audit.OutcomeDenied,
+		},
+		"unreadable": {
+			func(s principalStub, _ *service.Caller) { s.put(errPrincipalID, time.Time{}) },
+			registry.ErrAuthorizeFailed, audit.OutcomeFailure,
+		},
+		"an unreadable administrator": {
+			func(s principalStub, c *service.Caller) {
+				s.put(errPrincipalID, time.Time{})
+				c.Principal.Admin = true
+			},
+			registry.ErrAuthorizeFailed, audit.OutcomeFailure,
+		},
+		"a job token of the starter": {
+			func(_ principalStub, c *service.Caller) {
+				c.Principal.Credential, c.Principal.JobID = identity.CredentialJobToken, "job-1"
+			},
+			registry.ErrNotFound, audit.OutcomeDenied,
+		},
 	} {
 		e := newPackageEnv(t, map[string]registry.State{"1.0.0": registry.Published})
-		e.people.put(tc.id, tc.at)
+		c := callerOf("alice")
+		tc.prepare(e.people, c)
 
-		pkg, err := e.resolve(t, "1.0.0")
-		if !errors.Is(err, tc.want) || pkg.URL.Token != "" || len(e.aud.entries) != 1 ||
-			e.aud.entries[0].Outcome != tc.outcome {
-			t.Errorf(
-				"%s: resolve = %+v, %v with entries %+v; want %v and no URL",
-				name,
-				pkg,
-				err,
-				e.aud.entries,
-				tc.want,
-			)
+		pkg, err := e.svc.ResolvePluginPackage(t.Context(), c, service.PluginPackageRequest{
+			Namespace: "acme", Name: "payments", Version: "1.0.0",
+		})
+		if !errors.Is(err, tc.want) || errors.Is(err, errGrantsDown) || pkg.URL.Token != "" {
+			t.Errorf("%s: resolve = %+v, %v; want %v and no URL", name, pkg, err, tc.want)
+		}
+
+		reason := "the principal of the URL has no record that is active"
+		if tc.outcome == audit.OutcomeFailure {
+			reason = "the principal record cannot be read"
+		}
+
+		if len(e.aud.entries) != 1 || e.aud.entries[0].Outcome != tc.outcome || e.aud.entries[0].Reason != reason {
+			t.Errorf("%s: entries = %+v, want one with the outcome %s", name, e.aud.entries, tc.outcome)
 		}
 	}
+}
+
+// TestSignedPluginURL_Kinds proves that a URL downloads for each kind of
+// principal record, and that the download authorizes the current record.
+func TestSignedPluginURL_Kinds(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []identity.Kind{identity.KindPerson, identity.KindService, identity.KindWorkload} {
+		seen := new(seenAuthz)
+
+		signer, err := pluginurl.NewSigner(sessionkeytest.NewRingHarness(t).Ring.PurposeKeys(), fixtureNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		e := newPackageEnvWith(t, signer, seen, map[string]registry.State{"1.0.0": registry.Published})
+		e.addArchive()
+
+		rec := e.people["alice"]
+		rec.Kind = principal.Kind(kind)
+		e.people["alice"] = rec
+
+		c := callerOf("alice")
+		c.Principal.Kind = kind
+
+		if err := e.openAs(t, c, func() {}); !errors.Is(err, service.ErrArchiveMissing) {
+			t.Errorf("%s: open = %v, want ErrArchiveMissing after each check", kind, err)
+		}
+
+		if seen.last.Subject != "alice" || seen.last.Kind != kind || seen.last.Admin {
+			t.Errorf("%s: the download authorized %+v", kind, seen.last)
+		}
+	}
+}
+
+// seenAuthz allows each action and keeps the last principal.
+type seenAuthz struct{ last identity.Principal }
+
+func (a *seenAuthz) Authorize(
+	_ context.Context, p identity.Principal, _ identity.Action, _ identity.Object,
+) error {
+	a.last = p
+
+	return nil
 }
 
 // otherAddressStore lists the releases of another namespace, as a store that

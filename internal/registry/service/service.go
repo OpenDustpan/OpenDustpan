@@ -139,6 +139,9 @@ type Config struct {
 
 // PrincipalReader reads a principal record. principal.Store satisfies it.
 type PrincipalReader interface {
+	// GetPrincipal returns the principal with the ID id, or an error wrapping
+	// principal.ErrNotFound for one that does not exist or was deleted.
+	GetPrincipal(ctx context.Context, id string) (principal.Principal, error)
 	// GetPrincipalBySubject returns the principal that exists with the subject
 	// subject, or an error wrapping principal.ErrNotFound.
 	GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error)

@@ -59,8 +59,7 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
    `v1.<key ID>.<base64url>`), so the two forms never parse as each other. The payload holds, in fixed
    order with a length prefix for each field: the namespace ID, the plugin name, the version, the expiry in
    Unix seconds, the subject, the kind and the administrator flag of the issuer, the issuance ID (16 random bytes)
-   and the principal ID of the issuer. The principal ID is empty for an issuer with no principal record, for example a
-   bootstrap administrator. The key ID
+   and the principal ID of the issuer. The principal ID is empty for a bootstrap administrator only. The key ID
    names the session key version that the URL key comes from (decision 7). The payload holds no grant ID: a principal can hold the action through
    more than one grant, so the audit entries name the grants (decision 10). The URL key is
    HKDF-SHA-256 of the session key version, with the whole HKDF info equal
@@ -241,12 +240,14 @@ name; the download reads the namespace by name and refuses a record with
 another ID. The claims also name the subject, the kind and the
 administrator flag of the issuer, so the download authorizes the same
 principal again. They name the ID of the principal record of the issuer too.
-`identity.Principal` holds no ID, so the service reads the record by subject
-through the NEW port `service.PrincipalReader`, which `principal.Store`
-satisfies. It reads it at the issue and again at the download, after the
-authorization. Another ID, no record or a disabled record refuses the download
-with 404 and a denied entry. An issuer with no record has an empty ID, and its
-URL opens nothing after a record gets the subject. The service methods are `ResolvePluginPackage`,
+`identity.Principal` holds no ID, so the service reads the record through the
+NEW port `service.PrincipalReader`, which `principal.Store` satisfies: by
+subject at the issue, and by the ID of the URL at the download, before the
+authorization. The download authorizes the subject and the kind of the current
+record. A record that is gone or disabled gives 404 and a denied entry. A
+bootstrap administrator has no record: its URL has an empty ID, and a record
+that gets the subject later ends it. Any other caller with no record, and a job
+token, gets no URL. A URL does not carry the bound of a job token to one unit. The service methods are `ResolvePluginPackage`,
 `VerifyPluginURL` and `OpenSignedPluginArchive`, which reuses
 `ResolvePluginArchive` and `StreamPluginArchive`: the issuer is authorized
 again in both, the revoked check and the SHA-256 check run as for the token

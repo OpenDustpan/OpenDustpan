@@ -105,14 +105,14 @@ var (
 	// kindRE is the allowlist of the kind of an issuer.
 	kindRE = regexp.MustCompile(`^[a-z]{0,32}$`)
 	// principalIDRE is the allowlist of the ID of the principal record of an
-	// issuer. It is empty for an issuer with no record.
+	// issuer. It is empty for a bootstrap administrator.
 	principalIDRE = regexp.MustCompile(`^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,63})?$`)
 )
 
 // Issuer is the principal that asked for a URL. The download authorizes it
 // again. PrincipalID is the stable ID of its principal record: another person
 // can get the subject after the record is deleted, and never the ID. It is
-// empty for an issuer with no record, for example a bootstrap administrator.
+// empty for a bootstrap administrator only, which has no record.
 type Issuer struct {
 	PrincipalID string
 	Subject     string
@@ -153,7 +153,7 @@ func (c Claims) check() error {
 	case registry.ValidateVersion(c.version) != nil || len(c.version) > maxPartBytes:
 		return fmt.Errorf("%w: version", ErrInvalid)
 	case !subjectRE.MatchString(c.issuer.Subject) || !kindRE.MatchString(string(c.issuer.Kind)) ||
-		!principalIDRE.MatchString(c.issuer.PrincipalID):
+		!principalIDRE.MatchString(c.issuer.PrincipalID) || (c.issuer.PrincipalID == "" && !c.issuer.Admin):
 		return fmt.Errorf("%w: issuer", ErrInvalid)
 	}
 
