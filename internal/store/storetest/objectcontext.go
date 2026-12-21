@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -84,4 +85,72 @@ func seedContext(
 		t.Fatalf("SetAPI: %v", err)
 	}
 	return got
+}
+
+// CheckContextLookupScope sends hostile sequences to Entries: a namespace
+// result of one read must not answer for another namespace, a later read or a
+// concurrent caller.
+func CheckContextLookupScope(ctx context.Context, t *testing.T, h objectcontexttest.Harness) {
+	t.Helper()
+	a, b := objectcontext.NamespaceRef("acme"), objectcontext.NamespaceRef("beta")
+	late := objectcontext.NamespaceRef("late")
+	first, second := seedContext(ctx, t, h, a), seedContext(ctx, t, h, b)
+
+	// A miss for one namespace and a hit for another stay apart in one read.
+	got, err := h.Store.Entries(ctx, []objectcontext.Ref{late, a, late, b, a})
+	if err != nil {
+		t.Fatalf("Entries: %v", err)
+	}
+	if want := []objectcontext.Entry{first, second, first}; !reflect.DeepEqual(got, want) {
+		t.Errorf("one read: got %d entries %v, want acme, beta, acme", len(got), got)
+	}
+
+	// A miss in one read does not answer for a later read.
+	third := seedContext(ctx, t, h, late)
+	got, err = h.Store.Entries(ctx, []objectcontext.Ref{late, a})
+	if err != nil {
+		t.Fatalf("Entries after create: %v", err)
+	}
+	if want := []objectcontext.Entry{third, first}; !reflect.DeepEqual(got, want) {
+		t.Errorf("later read: got %d entries %v, want late, acme", len(got), got)
+	}
+
+	checkConcurrentContextReads(ctx, t, h.Store, []contextCase{{a, first}, {b, second}})
+}
+
+// contextCase is a reference and the one entry that a read of it returns.
+type contextCase struct {
+	ref  objectcontext.Ref
+	want objectcontext.Entry
+}
+
+// checkConcurrentContextReads runs Entries from concurrent callers. Each
+// caller must see only the entry of its own namespace.
+func checkConcurrentContextReads(ctx context.Context, t *testing.T, s objectcontext.Store, cases []contextCase) {
+	t.Helper()
+	var wg sync.WaitGroup
+	for i := range cases {
+		for range 4 {
+			wg.Go(func() { readContextRepeatedly(ctx, t, s, &cases[i]) })
+		}
+	}
+	wg.Wait()
+}
+
+// readContextRepeatedly reads c.ref ten times and reports the first read that
+// returns another entry.
+func readContextRepeatedly(ctx context.Context, t *testing.T, s objectcontext.Store, c *contextCase) {
+	t.Helper()
+	want := []objectcontext.Entry{c.want, c.want}
+	for range 10 {
+		got, err := s.Entries(ctx, []objectcontext.Ref{c.ref, c.ref})
+		if err != nil {
+			t.Errorf("concurrent read of %s: Entries: %v", c.ref.Namespace, err)
+			return
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("concurrent read of %s: got %v, want two entries of its namespace", c.ref.Namespace, got)
+			return
+		}
+	}
 }

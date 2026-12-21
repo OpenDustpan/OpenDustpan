@@ -300,3 +300,13 @@ func TestObjectContextQueries(t *testing.T) {
 	ctx := context.WithValue(t.Context(), pageStatements{}, &statements)
 	storetest.CheckContextQueries(ctx, t, contextHarness(s), &statements)
 }
+
+func TestObjectContextLookupScope(t *testing.T) {
+	t.Parallel()
+	s, err := postgres.Open(t.Context(), isolatedURL(t, baseURL(t)))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(s.Close)
+	storetest.CheckContextLookupScope(t.Context(), t, contextHarness(s))
+}

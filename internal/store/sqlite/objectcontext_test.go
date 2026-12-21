@@ -303,3 +303,8 @@ func TestObjectContextQueries(t *testing.T) {
 	sqlite.TraceStatements(t, s, &statements)
 	storetest.CheckContextQueries(t.Context(), t, contextHarness(s), &statements)
 }
+
+func TestObjectContextLookupScope(t *testing.T) {
+	t.Parallel()
+	storetest.CheckContextLookupScope(t.Context(), t, contextHarness(open(t)))
+}
