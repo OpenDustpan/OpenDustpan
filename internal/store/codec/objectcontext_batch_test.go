@@ -46,3 +46,19 @@ func TestContextEntryForReadChecksToolBeforeDecode(t *testing.T) {
 		}
 	}
 }
+
+func TestContextBatchRefRejectsIndexOutsideRequest(t *testing.T) {
+	t.Parallel()
+	unit := objectcontext.UnitRef(graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "ws-1"})
+	refs := []objectcontext.Ref{unit, objectcontext.NamespaceRef("acme")}
+	for _, i := range []int64{-1, 2, 1 << 40} {
+		if _, err := codec.ContextBatchRef(refs, i); !errors.Is(err, objectcontext.ErrInvalidContext) {
+			t.Errorf("index %d: got %v, want invalid context", i, err)
+		}
+	}
+	for i, want := range refs {
+		if got, err := codec.ContextBatchRef(refs, int64(i)); err != nil || got != want {
+			t.Errorf("index %d: got %v, %v", i, got, err)
+		}
+	}
+}

@@ -50,6 +50,20 @@ func ContextBatch(objects []objectcontext.Ref) ([]byte, error) {
 	return data, nil
 }
 
+// ContextBatchRef returns the reference at index i of a batch request.
+//
+// Defense in depth: the batch query takes each index from the request, never
+// from a stored row. This check stays so that a changed query or a hostile
+// row fails closed and cannot read outside the request.
+func ContextBatchRef(objects []objectcontext.Ref, i int64) (objectcontext.Ref, error) {
+	var none objectcontext.Ref
+	if i < 0 || i >= int64(len(objects)) {
+		return none, fmt.Errorf("%w: context row for request index %d", objectcontext.ErrInvalidContext, i)
+	}
+
+	return objects[i], nil
+}
+
 // ContextKey is the key of one context entry below the stable ID of its
 // namespace: the kind, the ID of the object (empty for a namespace), the tool
 // of a unit or a resource, and the key of a resource.

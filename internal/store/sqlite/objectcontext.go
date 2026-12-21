@@ -208,8 +208,12 @@ func batchEntries(
 
 	var out []objectcontext.Entry
 	for _, r := range rows {
-		// The query takes the index from the request, never from a stored row.
-		e, hidden, err := codec.ContextEntryForRead(objects[r.RefIndex], codec.ContextRow{
+		ref, err := codec.ContextBatchRef(objects, r.RefIndex)
+		if err != nil {
+			return nil, err
+		}
+
+		e, hidden, err := codec.ContextEntryForRead(ref, codec.ContextRow{
 			Tool: r.Tool, Source: r.Source, Fields: r.Fields, Warning: r.Warning, ItemID: r.ItemID,
 			UpdatedBy: r.UpdatedBy, ItemSeq: r.ItemSeq, UpdatedAtMs: r.UpdatedAtMs,
 		})
