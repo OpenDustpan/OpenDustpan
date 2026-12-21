@@ -177,6 +177,12 @@ func (h *Handler) issueToken(
 		return none, &credentialsFailure{err: fmt.Errorf("get job: %w", err), job: jobID, reason: ""}
 	}
 
+	// Defense in depth: check the job ID before any forge call. Do not rely
+	// on the job store or the later checks in the job token store.
+	if j.ID != sp.claim.Job {
+		return none, &credentialsFailure{err: runner.ErrClaimLost, job: jobID, reason: reasonClaimLost}
+	}
+
 	if sp.claim.Phase < 0 || sp.claim.Phase >= len(j.Phases) {
 		err = fmt.Errorf("%w: job %s has no phase %d", runner.ErrInvalid, j.ID, sp.claim.Phase)
 
