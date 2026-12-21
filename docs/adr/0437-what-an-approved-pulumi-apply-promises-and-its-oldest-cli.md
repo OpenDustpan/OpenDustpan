@@ -5,6 +5,7 @@ Status: accepted · 2026-12-21. Records three decisions of the project owner of 
 Changes:
 
 - Changes ADR 102 decision 7: the last sentence of the decision does not apply to a Pulumi apply. Decision 2 below has the new rule.
+- Extends ADR 102 decision 2: the part `plan-apply` of a Pulumi plan always has the flag `secret`.
 - Extends ADR 102 decision 7: a destroy binds to the state version, and an apply has an oldest Pulumi CLI version.
 - Extends ADR 299 decision 9: the approval of a Pulumi plan shows each property that the plan leaves unknown.
 
@@ -55,6 +56,12 @@ The tests also show these limits:
   before it sends a log chunk (ADR 101 decision 10). It cannot know a secret
   value that the program makes.
 
+- **Secret values in the saved plan.** The CLI encrypts a value that the
+  program marks as secret. The plan also holds the outputs of each resource
+  that existed before. When a provider computes an output from a secret and
+  does not mark it, the plan holds it in plain text. We saw this on 3.200.0,
+  3.250.0, 3.262.0 and 3.282.0.
+
 The last sentence of ADR 102 decision 7 is: "OpenDustpan never lets an update
 make a change that no person approved." It promises more than the Pulumi CLI
 can give. The PM gave the owner three questions with a recommendation for
@@ -94,6 +101,8 @@ each one. The owner answered:
 5. **A plan that the server cannot read is not a plan with no unknown
    property (PM).** When the server cannot read the saved plan, the approval
    says that the unknown properties are not available.
+6. **The saved plan always counts as secret (PM).** The part `plan-apply` of
+   a Pulumi plan always has the flag `secret` of ADR 102 decision 2.
 
 ## Consequences
 
