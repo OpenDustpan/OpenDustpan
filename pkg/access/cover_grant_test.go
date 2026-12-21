@@ -557,8 +557,8 @@ func TestGrantCoverRefusesWhenReadsLackReach(t *testing.T) {
 	assertNoGrants(t, f, in.Subject, in.Object)
 }
 
-func TestGrantCoverApprovedReach(t *testing.T) {
-	t.Parallel()
+func grantCoverApprovedReach(t *testing.T) (func() []access.HeldAction, placed) {
+	t.Helper()
 
 	f, acct := coverFixture(t)
 	f.installationService(t, "prn-svc-unit", "svc-unit")
@@ -580,20 +580,36 @@ func TestGrantCoverApprovedReach(t *testing.T) {
 		t.Fatalf("compare the reach: %v", err)
 	}
 
+	return read, p
+}
+
+func TestGrantCoverApprovedReach(t *testing.T) {
+	t.Parallel()
+
+	read, p := grantCoverApprovedReach(t)
 	want := []access.HeldAction{
 		{Action: identity.ActionUnitRead, Object: p.col},
-		{Action: identity.ActionUnitReadOutputs, Object: p.col},
 		{Action: identity.ActionUnitRead, Object: p.unit},
+		{Action: identity.ActionUnitReadOutputs, Object: p.col},
 		{Action: identity.ActionUnitReadOutputs, Object: p.unit},
 	}
-	slices.SortFunc(want, compareHeld)
 
-	got := read()
-	if !slices.Equal(got, want) {
+	if got := read(); !slices.Equal(got, want) {
 		t.Fatalf("approved reach = %v, want %v", got, want)
 	}
+}
 
-	got[0] = access.HeldAction{Action: identity.ActionPrincipalManageTokens, Object: grant.Object}
+func TestGrantCoverApprovedReachCopy(t *testing.T) {
+	t.Parallel()
+
+	read, _ := grantCoverApprovedReach(t)
+	got := read()
+	if len(got) == 0 {
+		t.Fatal("approved reach is empty")
+	}
+
+	want := slices.Clone(got)
+	got[0] = access.HeldAction{Action: identity.ActionPrincipalManageTokens, Object: identity.ServerObject()}
 	if again := read(); !slices.Equal(again, want) {
 		t.Fatalf("approved reach after the copy changed = %v, want %v", again, want)
 	}

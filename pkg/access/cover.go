@@ -54,8 +54,8 @@ func requireCoverProof(proof *coverProof) error {
 	return nil
 }
 
-// heldActions returns the actions of r on each object, sorted by object and
-// then by action.
+// heldActions returns the actions of r on each object, sorted by action and
+// then by Object.String().
 func (r Reach) heldActions() []HeldAction {
 	reach := make([]HeldAction, 0, len(r.entries))
 
@@ -70,11 +70,11 @@ func (r Reach) heldActions() []HeldAction {
 	}
 
 	slices.SortFunc(reach, func(a, b HeldAction) int {
-		if c := strings.Compare(a.Object.String(), b.Object.String()); c != 0 {
+		if c := strings.Compare(string(a.Action), string(b.Action)); c != 0 {
 			return c
 		}
 
-		return strings.Compare(string(a.Action), string(b.Action))
+		return strings.Compare(a.Object.String(), b.Object.String())
 	})
 
 	return reach
