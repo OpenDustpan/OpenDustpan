@@ -19,10 +19,10 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| A create, a save, a rollback, a tag move or a retract sets, clears or carries over a flag, and the caller cannot manage the profile. | 403 with the NEW code `profile.flag-change-needs-manage`. It names each entry. | `GET /api/dustpan/v1/namespaces/{namespace}/profiles/{profile}` |
-| A save changes the access of a secret, and the caller cannot open the profile. | 403 with the code `profile.routing-change-needs-open`. It names the entry. | `GET /api/dustpan/v1/namespaces/{namespace}/profiles/{profile}` |
-| A flag does not fit the access of the entry, or `$access` is on a plain value. | 422 with the code `profile.invalid`. It names the path and the rule. | `POST /api/dustpan/v1/namespaces/{namespace}/profiles/{profile}/revisions` |
-| The document names an entry ID that the revision before does not hold, or names one ID two times. | 422 with the code `profile.invalid`. It says to remove `$id` for a new entry. | `GET /api/dustpan/v1/namespaces/{namespace}/profiles/{profile}` |
+| A create, a save, a rollback or a tag move sets, clears or carries over a flag, and the caller cannot manage the profile. | 403 with the NEW code `profile.flag-change-needs-manage`. It names each entry. | `GET /api/dustpan/v1/namespaces/{namespace}/profiles/{profile}` |
+| A change puts a stored secret under another entry or another access, and the caller cannot open the profile. | 403 with the code `profile.routing-change-needs-open`. It names the entry. | `GET /api/dustpan/v1/namespaces/{namespace}/profiles/{profile}` |
+| A flag does not fit the access of the entry, or `$access` is on a plain value. | 400 with the code `profile.invalid`. It names the path and the rule. | `POST /api/dustpan/v1/namespaces/{namespace}/profiles/{profile}/revisions` |
+| The document names an entry ID that the revision before does not hold, or names one ID two times. | 400 with the code `profile.invalid`. It says to remove `$id` for a new entry. | `GET /api/dustpan/v1/namespaces/{namespace}/profiles/{profile}` |
 
 ## What Changes
 
@@ -30,8 +30,9 @@ Errors the person may hit, and the one command that helps:
 - NEW entry keys `$allowUntrustedPreviews` and `$allowReviewUnitApplies`, each with the value `true`. The first one needs `$access: read`. The second one needs `$access: write`.
 - NEW field `allowUntrustedPreviews` on a login block of `providers`.
 - NEW entry key `$id` and NEW block field `id`. The server writes them at a save. The ID stays the same after a rename and after a move, because the person keeps the key in the text.
-- A change that sets, clears or carries over a flag needs `profile:manage` as well as `profile:write`. This rule applies to a create, a save, a rollback, a tag move and a retract. A refusal writes an audit entry with the outcome denied.
-- A change of `$access` of a secret is a routing change, so it needs `profile:open`.
+- A change that sets, clears or carries over a flag needs `profile:manage` as well as `profile:write`. This rule applies to a create, a save, a rollback and a tag move. A retract needs `profile:manage` already. A refusal writes an audit entry with the outcome denied.
+- A stored secret is bound to the ID and the access of its entry. A change that puts it under another ID or another access needs `profile:open`.
+- An import brings no flag. A value of an expression keeps the access of the secrets that it reads.
 - The profile API shows the ID, the access and the flags of each entry and of each login block. A profile that holds an entry with `$access: write` and an entry with no access shows a warning with the count.
 - Docs: the keys, the rules and the errors in `docs/reference/profiles-api.md`.
 
@@ -47,11 +48,12 @@ Where the path still costs the person time or surprises them:
 
 - A person who keeps the document in Git must take the text back after the first save, or each save makes new entry IDs. The docs page says so.
 - A save of an old copy of the text can clear a flag. The save then needs `profile:manage`, and the error names the entry.
+- Two actions of a person with only `profile:write` stop to work: a rollback to a revision with another value of a secret, and a new tag on a revision with a secret. Both need `profile:open`. Main allows them today. Without this rule, a person can move an old write secret into an entry for plans in two steps.
 
 ## What main already does
 
 - `RoutingChanges` compares two documents, and a routing change needs `profile:open`. (`pkg/profile/document.go`, `pkg/profile/service.go`)
-- `checkMoveRouting` applies the same rule to a tag move and to a retract. (`pkg/profile/service_tags.go`, `pkg/profile/service_retract.go`)
+- `checkMoveRouting` applies the same rule to a tag move and to a retract. A rollback and a tag move write a denied audit entry. A create and a save do not: that entry is new work of this change. (`pkg/profile/service_tags.go`, `pkg/profile/service_retract.go`)
 - `Document.Seal` rewrites the nodes of the document at a save, so the server already writes a key into an entry. (`pkg/profile/document.go`)
 - `Entry.setMeta` refuses an unknown entry key. (`pkg/profile/document_check.go`)
 - `profile:manage` allows the delete of a profile. (`pkg/identity/identity.go`)
@@ -64,10 +66,11 @@ Where the path still costs the person time or surprises them:
 - Changed by: ADR 418 extends decision 2. Current rule: this ADR, with ADR 418.
 - Quote: "A static secret in a profile can carry `access: read` or `access: write`."
 - Quote: "The profile owner sets it. Setting the flag writes an audit entry."
+- Quote: "The server exports it only to an open with that access."
 - Quote: "This flag is separate from the flag \"allowed for untrusted previews\"."
 - Quote: "The names and the syntax of the access and of the flag in the profile document. The OpenSpec change gives them, inside the entry rules of ADR 201."
 - Effect: this change gives the names, the syntax and the guard.
-- Conflict: none. Two words need an answer. See "Open questions".
+- Conflict: possible. The recommendation of question 2 reads decision 1 as a rule for plans and applies only. The owner decides.
 
 **ADR 201: The profile document, imports and expressions** (not owner-tagged).
 
@@ -112,4 +115,5 @@ Where the path still costs the person time or surprises them:
 
 1. **Who is "the profile owner"?** For the project owner. ADR 413 uses the words, and main has no such role or grant. Recommendation: a principal with `profile:manage` on the profile.
 2. **What does an open of a person get?** For the project owner. ADR 413 decision 1 says that the server exports a secret with an access "only to an open with that access". The open of a person has the access `open`. Recommendation: such an open gets every entry, as today. The action `profile:open` is the right to read every secret of the profile, so the access of an entry does not limit a person. The access limits a plan.
-3. **Can a login block carry the flag for the applies of review units?** For the lead. ADR 413 names a login block only for the flag of previews. Recommendation: no. Only a static secret with `$access: write` carries it.
+3. **Can a login block carry the flag for the applies of review units?** For the project owner. ADR 413 names a login block only for the flag of previews. Recommendation: no. Only a static secret with `$access: write` carries it.
+4. **Does a flag count through an import or an attachment?** For the project owner. ADR 413 decision 4 keeps imports as a way to split credentials, and does not say if a flag travels. Recommendation: no. Each profile owner decides for their own profile only, and an imported entry has no flag. A sandbox profile then holds its flagged entries itself.

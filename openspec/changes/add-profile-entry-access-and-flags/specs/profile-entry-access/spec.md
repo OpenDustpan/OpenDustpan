@@ -2,7 +2,7 @@
 
 ### Requirement: A static secret has an access
 
-The server SHALL accept `$access` with the value `read` or `write` on an entry with `$secret` or `$sealed`. The server SHALL refuse every other value, and `$access` on a plain value, with 422.
+The server SHALL accept `$access` with the value `read` or `write` on an entry with `$secret` or `$sealed`. The server SHALL refuse every other value, and `$access` on a plain value, with 400.
 
 #### Scenario: Show the access
 - **WHEN** a caller reads a profile with a read secret, a write secret and a secret with no access
@@ -10,11 +10,11 @@ The server SHALL accept `$access` with the value `read` or `write` on an entry w
 
 #### Scenario: Access on a plain value
 - **WHEN** a caller saves an entry with `$value` and `$access`
-- **THEN** the server answers 422 with `profile.invalid`, and the message names the path
+- **THEN** the server answers 400 with `profile.invalid`, and the message names the path
 
-### Requirement: A change of the access needs profile:open
+### Requirement: A stored secret is bound to its entry
 
-If a save, a rollback, a tag move or a retract changes the access under which a stored secret is available, and the caller lacks `profile:open`, then the server SHALL refuse it with 403 and write a denied audit entry.
+If a create, a save, a rollback or a tag move puts a stored secret under an entry ID or an access that it did not have in the document before, and the caller lacks `profile:open`, then the server SHALL refuse it with 403 and write a denied audit entry. A `$secret` in plain text of the same request SHALL need no `profile:open`.
 
 #### Scenario: Write secret becomes a read secret
 - **WHEN** a caller with only `profile:write` changes `$access: write` to `$access: read`
@@ -24,21 +24,61 @@ If a save, a rollback, a tag move or a retract changes the access under which a 
 - **WHEN** a caller with only `profile:write` copies the `$sealed` text of a write entry into a read entry
 - **THEN** the server answers 403 with `profile.routing-change-needs-open` and stores nothing
 
+#### Scenario: Sealed text comes back in a later save
+- **WHEN** a caller with only `profile:write` removes a write entry in one save and adds a read entry with its `$sealed` text in the next save
+- **THEN** the second save answers 403 with `profile.routing-change-needs-open` and stores nothing
+
+#### Scenario: Swapped IDs
+- **WHEN** a caller with only `profile:write` swaps the `$id` of two entries
+- **THEN** the server answers 403 with `profile.routing-change-needs-open` and stores nothing
+
+#### Scenario: Another text for the same bytes
+- **WHEN** a caller saves a `$sealed` text whose base64 is not the canonical form
+- **THEN** the server answers 400 with `profile.invalid`
+
+#### Scenario: Tag made again
+- **WHEN** a caller with only `profile:write` deletes a tag and creates it again on a revision with a secret
+- **THEN** the server answers 403 with `profile.routing-change-needs-open`
+
+### Requirement: The access follows an expression
+
+The server SHALL give a value of an expression only to an access that each secret it reads allows. A value of an expression SHALL have no flag.
+
+#### Scenario: Expression reads a write secret
+- **WHEN** a plain value is an expression that reads a write secret
+- **THEN** the profile API shows the access `write` for that value
+
+#### Scenario: Expression reads both
+- **WHEN** an expression reads a read secret and a write secret
+- **THEN** the profile API shows that no plan and no apply gets the value
+
+### Requirement: An import brings no flag
+
+The server SHALL count only the flags of the document that holds them. The server SHALL refuse a flag on a login block that reads a value which its own document does not hold.
+
+#### Scenario: Import of a flagged entry
+- **WHEN** a profile imports a profile with a flagged entry
+- **THEN** the entry has its access and no flag in the profile that imports it
+
+#### Scenario: Flagged block that reads an import
+- **WHEN** a caller sets the flag on a login block with an input that reads a value of an import
+- **THEN** the server answers 400 with `profile.invalid`, and the message names the block and the path
+
 ### Requirement: Two separate flags
 
 The server SHALL accept `$allowUntrustedPreviews: true` only on a static secret with `$access: read`, and `allowUntrustedPreviews: true` on a login block. The server SHALL accept `$allowReviewUnitApplies: true` only on a static secret with `$access: write`.
 
 #### Scenario: Flag that does not fit
 - **WHEN** a caller sets the preview flag on a write entry or on an entry with no access, or the apply flag on a read entry
-- **THEN** the server answers 422 with `profile.invalid`, and the message names the path and the access that the flag needs
+- **THEN** the server answers 400 with `profile.invalid`, and the message names the path and the access that the flag needs
 
 #### Scenario: Show the flags
 - **WHEN** a caller reads a profile with one flag of each kind
-- **THEN** each entry and each login block shows both facts, true or false
+- **THEN** each entry shows both flags and each login block shows the preview flag, true or false
 
 ### Requirement: Only the profile owner changes a flag
 
-If a create, a save, a rollback, a tag move or a retract makes a flag change, and the caller lacks `profile:manage`, then the server SHALL refuse it with 403, store nothing and write a denied audit entry. A flag change is a flag that is set or cleared, the removal of an entry with a flag, a stored secret that another entry held before and that now has a flag, and a change of a login block with a flag or of a value that it reads.
+If a create, a save, a rollback or a tag move makes a flag change, and the caller lacks `profile:manage`, then the server SHALL refuse it with 403, store nothing and write a denied audit entry. A flag change is a flag that is set or cleared, the removal of an entry with a flag, a stored secret under a flag that the same entry did not hold in the document before, and a change of a login block with a flag or of a value that it reads.
 
 #### Scenario: Set and clear
 - **WHEN** a caller with `profile:write` and `profile:open` sets or clears a flag

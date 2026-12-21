@@ -5,18 +5,19 @@
 
 ## 1. Failing tests
 
-- [ ] 1.1 Add the parser cases in NEW file `pkg/profile/entry_access_test.go`: each value of the access, each flag on each access, a flag on a plain value, a bad ID, one ID two times. Check: `go test ./pkg/profile -run TestEntryAccess` fails on main.
-- [ ] 1.2 Add the comparison cases in the same file: set, clear, removal, rename, move, a copied `$sealed` text, a new `$secret`, a changed login block, a changed path that the block reads, and a document before with no IDs. Check: `go test ./pkg/profile -run TestFlagChanges` fails on main.
+- [ ] 1.1 Add the parser cases in NEW file `pkg/profile/entry_access_test.go`: each value of the access, each flag on each access, a flag on a plain value, a bad ID, one ID two times, base64 that is not canonical, a flagged block that reads an import. Check: `go test ./pkg/profile -run TestEntryAccess` fails on main.
+- [ ] 1.2 Add the comparison cases in the same file: set, clear, removal, rename, move, a copied `$sealed` text, a `$sealed` text of an older revision, swapped IDs, a new `$secret`, an import with a flag, an expression that reads a write secret, a changed login block, a changed path that the block reads, and a document before with no IDs. Check: `go test ./pkg/profile -run TestFlagChanges` fails on main.
 - [ ] 1.3 Add the handler cases in NEW file `internal/api/profile/entry_access_test.go`: the fields of a read, the warning, and each error with its code. Check: `go test ./internal/api/profile -run TestEntryAccess` fails on main.
 
 ## 2. Build
 
 - [ ] 2.1 Add the entry keys, the block fields and their checks to `pkg/profile/document_check.go` and `pkg/profile/document.go`. Each check has a removal test in 1.1. A read of a stored document runs the same checks. Check: 1.1 passes.
 - [ ] 2.2 Write the IDs at the save and refuse an unknown or repeated ID, in NEW file `pkg/profile/entry_id.go`. The removal test saves the ID of another profile. Check: the ID scenarios pass.
-- [ ] 2.3 Add `FlagChanges` and `FlagError`, and add the access to `RoutingChanges`, which ignores `$id`. Call one shared function from `pkg/profile/service.go`, `pkg/profile/service_tags.go` and `pkg/profile/service_retract.go`. For each of the five callers (create, save, rollback, tag move, retract), a removal test fails without the guard, and a test reads the denied audit entry. Check: 1.2 and the service tests pass.
+- [ ] 2.3 Add `FlagChanges` and `FlagError`, and add the access to `RoutingChanges`, which ignores `$id`. Bind each stored secret to its ID and access. Ignore `$id` and the block `id` in the text comparison. Call one shared function from `pkg/profile/service.go` and `pkg/profile/service_tags.go`. For each of the four callers (create, save, rollback, tag move), a removal test fails without the guard, and a test reads the denied audit entry. Check: 1.2 and the service tests pass.
+- [ ] 2.3a Give each value of an expression the access of its reads in `pkg/profile/open_merge.go` and `pkg/profile/open_resolve.go`, and drop the flags of an import. Check: the scenarios of both requirements pass.
 - [ ] 2.4 Write one audit entry for each flag that is set or cleared, in the transaction of the write. Check: a service test reads the entries.
 - [ ] 2.5 Add the code `profile.flag-change-needs-manage` to `internal/errcode/catalog_profile.go`, the fields to `internal/api/profile/handlers.go`, and generate the API description again. Check: 1.3 passes and `make generate` changes nothing.
-- [ ] 2.6 Add the terms "Entry access", "Entry ID", "Allowed for untrusted previews" and "Allowed for review-unit applies" to `GLOSSARY.md`. Check: `make docs-lint` passes.
+- [ ] 2.6 Add the terms "Entry access", "Entry ID" and "Review-unit-apply flag" to `GLOSSARY.md`, and add the key names to "Untrusted-preview flag". Check: `make docs-lint` passes.
 
 ## 3. Done
 
