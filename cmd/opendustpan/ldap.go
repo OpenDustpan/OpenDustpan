@@ -262,7 +262,8 @@ func (l *ldapFlags) provider(password, limitSource string) (dustpan.LDAPProvider
 	}, nil
 }
 
-// checkSubject refuses a subject that holds a DN, a user name or an email.
+// checkSubject refuses a subject attribute that is not entryUUID or
+// objectGUID.
 func (l *ldapFlags) checkSubject() error {
 	// Defense in depth: NewServer and ldapauth.NewMethod check the subject
 	// attribute too. This check stays so that the start stops at the flag,
@@ -274,12 +275,13 @@ func (l *ldapFlags) checkSubject() error {
 	// Refuse a space around the name. Do not trim it: the allowlist check
 	// runs on the exact value.
 	if l.subject != strings.TrimSpace(l.subject) {
-		return fmt.Errorf("--ldap-subject: %w: the name has a space at its start or its end",
+		return fmt.Errorf("--ldap-subject: %w: the name has a space at its start or its end, "+
+			"so use entryUUID or objectGUID",
 			ldapauth.ErrSubjectAttribute)
 	}
 
 	taken := []string{l.userNameAttribute, l.emailAttribute, l.nameAttribute}
-	if err := ldapauth.CheckSubjectAttribute(l.subject, taken...); err != nil {
+	if _, err := ldapauth.ParseSubject(l.subject, taken...); err != nil {
 		return fmt.Errorf("--ldap-subject: %w", err)
 	}
 

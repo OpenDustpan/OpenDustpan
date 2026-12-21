@@ -15,7 +15,7 @@ import (
 // the session layer did not check it.
 
 // TestLDAPSubjectFlagRefusesAHostileName proves that --ldap-subject stops the
-// start for a name that holds a DN, a user name or an email.
+// start for each name other than entryUUID and objectGUID.
 func TestLDAPSubjectFlagRefusesAHostileName(t *testing.T) {
 	t.Parallel()
 
@@ -24,6 +24,7 @@ func TestLDAPSubjectFlagRefusesAHostileName(t *testing.T) {
 	for _, subject := range []string{
 		"dn", "DN", "entryDN", "distinguishedName", "uid", "UID", "mail", "Mail", "userid", "sAMAccountName",
 		"userPrincipalName", "rfc822Mailbox", "0.9.2342.19200300.100.1.1", "2.5.4.3", "cn", "displayName", "telephoneNumber", "givenName", "sn", "employeeNumber", "mailPrimaryAddress", "proxyAddresses", "krbPrincipalName", " uid", "uid ", " entryUUID", "entryUUID ", "entry_uuid",
+		"nsUniqueId", "NSUNIQUEID", "ipaUniqueID", "GUID", "orclGUID", "ibm-entryUUID", "objectSid", "1.3.6.1.1.16.4",
 	} {
 		t.Run(subject, func(t *testing.T) {
 			t.Parallel()
@@ -33,9 +34,9 @@ func TestLDAPSubjectFlagRefusesAHostileName(t *testing.T) {
 	}
 
 	for name, change := range map[string]func(l *ldapFlags){
-		"the user name attribute": func(l *ldapFlags) { l.subject, l.userNameAttribute = "nsUniqueId", "NsUniqueId" },
-		"the email attribute":     func(l *ldapFlags) { l.subject, l.emailAttribute = "nsUniqueId", "nsuniqueid" },
-		"the name attribute":      func(l *ldapFlags) { l.subject, l.nameAttribute = "nsUniqueId", "nsUniqueId" },
+		"the user name attribute": func(l *ldapFlags) { l.subject, l.userNameAttribute = "entryUUID", "EntryUUID" },
+		"the email attribute":     func(l *ldapFlags) { l.subject, l.emailAttribute = "objectGUID", "objectguid" },
+		"the name attribute":      func(l *ldapFlags) { l.subject, l.nameAttribute = "entryUUID", "entryUUID" },
 	} {
 		t.Run("same as "+name, func(t *testing.T) {
 			t.Parallel()
@@ -44,7 +45,7 @@ func TestLDAPSubjectFlagRefusesAHostileName(t *testing.T) {
 		})
 	}
 
-	for _, ok := range []string{"entryUUID", "objectGUID", "nsUniqueId", "ipaUniqueID", "GUID", "orclGUID", "ibm-entryUUID", "NSUNIQUEID", "entryuuid"} {
+	for _, ok := range []string{"entryUUID", "objectGUID", "entryuuid", "OBJECTGUID"} {
 		t.Run("allowed "+ok, func(t *testing.T) {
 			t.Parallel()
 
@@ -109,6 +110,22 @@ func TestOIDCIssuerFlagRefusesAHostileIssuer(t *testing.T) {
 				t.Fatalf("the error holds the user information: %v", err)
 			}
 		})
+	}
+}
+
+// TestLDAPSubjectFlagErrorNamesTheAcceptedValues checks the text that an
+// operator reads: the flag, the refused name and the two accepted values.
+func TestLDAPSubjectFlagErrorNamesTheAcceptedValues(t *testing.T) {
+	t.Parallel()
+
+	l := completeLDAP()
+	l.subject = "nsUniqueId"
+
+	const want = `--ldap-subject: the subject attribute is not allowed: "nsUniqueId" is not on the list, ` +
+		`so use entryUUID or objectGUID`
+
+	if err := l.checkSubject(); err == nil || err.Error() != want {
+		t.Fatalf("checkSubject() = %v, want %s", err, want)
 	}
 }
 

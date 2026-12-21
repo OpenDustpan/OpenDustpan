@@ -73,13 +73,9 @@ func isHex(c byte) bool {
 // subjectAttribute returns the name of the attribute that gives the
 // subject.
 func (m *Method) subjectAttribute() string {
-	switch m.subject.Kind {
-	case SubjectEntryUUID:
-		return "entryUUID"
-	case SubjectObjectGUID:
-		return "objectGUID"
-	case SubjectAttribute:
-		return m.subject.Attribute
+	switch m.subject {
+	case SubjectEntryUUID, SubjectObjectGUID:
+		return string(m.subject)
 	default:
 		// Fail closed: NewMethod refuses another kind, and no entry has an
 		// attribute with no name.
@@ -102,13 +98,11 @@ func (m *Method) subjectOf(e *ldap.Entry) (string, error) {
 		err error
 	)
 
-	switch m.subject.Kind {
+	switch m.subject {
 	case SubjectEntryUUID:
 		s, err = UUIDText(v)
 	case SubjectObjectGUID:
 		s, err = GUIDText(v)
-	case SubjectAttribute:
-		s = string(v)
 	default:
 		// Fail closed: NewMethod refuses another kind.
 		err = fmt.Errorf("%w: the subject kind is not known", errSubject)
@@ -118,13 +112,24 @@ func (m *Method) subjectOf(e *ldap.Entry) (string, error) {
 		return "", err
 	}
 
-	// Defense in depth: the sign-in service checks the subject of each
-	// Assertion too. This check stays so that a binary value or a value
-	// over the limit never leaves the method.
-	if s == "" || len(s) > session.MaxAssertionSubject || !validText(s) {
-		return "", fmt.Errorf("%w: the subject must have 1 to %d bytes of text", errSubject,
-			session.MaxAssertionSubject)
+	if err := checkSubjectText(s); err != nil {
+		return "", err
 	}
 
 	return s, nil
+}
+
+// checkSubjectText refuses a subject that is empty, over the limit or not
+// text.
+func checkSubjectText(s string) error {
+	// Defense in depth: UUIDText and GUIDText return only UUID text, and the
+	// sign-in service checks the subject of each Assertion too. This check
+	// stays so that a binary value or a value over the limit never leaves the
+	// method. It does not rely on those checks.
+	if s == "" || len(s) > session.MaxAssertionSubject || !validText(s) {
+		return fmt.Errorf("%w: the subject must have 1 to %d bytes of text", errSubject,
+			session.MaxAssertionSubject)
+	}
+
+	return nil
 }

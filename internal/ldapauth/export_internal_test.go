@@ -50,3 +50,9 @@ func BindUserForTest(m *Method, password session.Password) error {
 func CheckGroupFilterForTest(m *Method, f string) (string, error) {
 	return m.checkGroupFilter(f)
 }
+
+// CheckSubjectTextForTest calls checkSubjectText, so a test can give it a
+// subject that UUIDText and GUIDText never return.
+func CheckSubjectTextForTest(s string) error {
+	return checkSubjectText(s)
+}

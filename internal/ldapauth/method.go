@@ -50,7 +50,7 @@ type Method struct {
 	nameAttr         string
 	bindPassword     session.Password
 	endpoint         endpoint
-	subject          Subject
+	subject          SubjectKind
 	disabled         Disabled
 	groups           Groups
 	egress           egress.Rules

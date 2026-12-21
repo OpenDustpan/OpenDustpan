@@ -92,10 +92,7 @@ func TestNewMethodRefusesASettingThatIsNotValid(t *testing.T) {
 		"a base DN that is broken": func(c *ldapauth.Config) { c.BaseDN = "dc=example,,=" },
 		"an empty base DN":         func(c *ldapauth.Config) { c.BaseDN = "" },
 		"a bad attribute type":     func(c *ldapauth.Config) { c.EmailAttribute = "mail)(x" },
-		"a subject attribute for a fixed kind": func(c *ldapauth.Config) {
-			c.Subject = ldapauth.Subject{Kind: ldapauth.SubjectEntryUUID, Attribute: "uid"}
-		},
-		"an unknown subject kind": func(c *ldapauth.Config) { c.Subject.Kind = "dn" },
+		"an unknown subject kind":  func(c *ldapauth.Config) { c.Subject = "dn" },
 		"a timeout over the limit": func(c *ldapauth.Config) {
 			c.OperationTimeout = ldapauth.MaxTimeout + 1
 		},
@@ -282,44 +279,54 @@ func TestTheDialGuardChecksTheResolvedAddress(t *testing.T) {
 	}
 }
 
+// hostileUUID is the UUID text of the hostile subject values.
+const hostileUUID = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+
 // TestASubjectOfTheWrongFormIsErrMethodAnswer is layer 2 for the subject:
 // a value of the directory that is not a subject never leaves the method.
 func TestASubjectOfTheWrongFormIsErrMethodAnswer(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		subject ldapauth.Subject
+		subject ldapauth.SubjectKind
 		attrs   map[string][]string
 		name    string
 	}{
 		{
-			name:    "a binary value of a named attribute",
-			subject: ldapauth.Subject{Kind: ldapauth.SubjectAttribute, Attribute: "nsUniqueId"},
-			attrs:   map[string][]string{"nsUniqueId": {"\xff\xfe\x00\x01"}},
+			name:    "a binary value of the length of UUID text",
+			subject: ldapauth.SubjectEntryUUID,
+			attrs:   map[string][]string{"entryUUID": {strings.Repeat("\xff", 36)}},
 		},
 		{
-			name:    "a control character in a named attribute",
-			subject: ldapauth.Subject{Kind: ldapauth.SubjectAttribute, Attribute: "nsUniqueId"},
-			attrs:   map[string][]string{"nsUniqueId": {"42\n"}},
+			name:    "a control character after UUID text",
+			subject: ldapauth.SubjectEntryUUID,
+			attrs:   map[string][]string{"entryUUID": {hostileUUID + "\n"}},
 		},
 		{
-			name:    "two values of a named attribute",
-			subject: ldapauth.Subject{Kind: ldapauth.SubjectAttribute, Attribute: "nsUniqueId"},
-			attrs:   map[string][]string{"nsUniqueId": {"42", "43"}},
+			name:    "two values",
+			subject: ldapauth.SubjectEntryUUID,
+			attrs: map[string][]string{
+				"entryUUID": {hostileUUID, "6ba7b811-9dad-11d1-80b4-00c04fd430c8"},
+			},
 		},
 		{
 			name:    "no value",
-			subject: ldapauth.Subject{Kind: ldapauth.SubjectAttribute, Attribute: "nsUniqueId"},
+			subject: ldapauth.SubjectEntryUUID,
 			attrs:   map[string][]string{},
 		},
 		{
+			name:    "a value of another stable ID only",
+			subject: ldapauth.SubjectEntryUUID,
+			attrs:   map[string][]string{"nsUniqueId": {hostileUUID}},
+		},
+		{
 			name:    "an entryUUID that is not UUID text",
-			subject: ldapauth.Subject{Kind: ldapauth.SubjectEntryUUID, Attribute: ""},
+			subject: ldapauth.SubjectEntryUUID,
 			attrs:   map[string][]string{"entryUUID": {"not-a-uuid"}},
 		},
 		{
 			name:    "an objectGUID of 15 bytes",
-			subject: ldapauth.Subject{Kind: ldapauth.SubjectObjectGUID, Attribute: ""},
+			subject: ldapauth.SubjectObjectGUID,
 			attrs:   map[string][]string{"objectGUID": {strings.Repeat("\x01", 15)}},
 		},
 	}
@@ -338,27 +345,6 @@ func TestASubjectOfTheWrongFormIsErrMethodAnswer(t *testing.T) {
 				t.Fatalf("Verify() = %+v, %v, want ErrMethodAnswer", a, err)
 			}
 		})
-	}
-}
-
-// TestANamedSubjectAttributeIsTheSubject checks the subject of an
-// attribute that the administrator names.
-func TestANamedSubjectAttributeIsTheSubject(t *testing.T) {
-	t.Parallel()
-
-	s := newSetup(t)
-	s.dir.AddUser(ldaptest.User{
-		Attributes: map[string][]string{"nsUniqueId": {"E-1042"}, "userAccountControl": {"512"}},
-		UserName:   "alice", Password: goodPassword,
-	})
-
-	m := newMethod(t, s.configWith(func(c *ldapauth.Config) {
-		c.Subject = ldapauth.Subject{Kind: ldapauth.SubjectAttribute, Attribute: "nsUniqueId"}
-	}))
-
-	a, err := m.Verify(t.Context(), credentials("alice", goodPassword), openGate{})
-	if err != nil || a.Subject != "E-1042" {
-		t.Fatalf("Verify() = %+v, %v, want the subject E-1042", a, err)
 	}
 }
 

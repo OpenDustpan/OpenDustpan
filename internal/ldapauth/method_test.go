@@ -73,7 +73,7 @@ func (s setup) baseConfig(ds sessiontest.DirectorySettings) ldapauth.Config {
 		BindDN: ldaptest.ServiceDN, BaseDN: ldaptest.BaseDN, UserFilter: "(&(objectClass=person)(uid={user}))",
 		UserNameAttribute: "uid", EmailAttribute: "mail", NameAttribute: "cn",
 		BindPassword:   session.NewPassword(s.dir.ServicePassword()),
-		Subject:        ldapauth.Subject{Kind: subject, Attribute: ""},
+		Subject:        subject,
 		Disabled:       ldapauth.Disabled{Attribute: "userAccountControl", Values: nil, Mask: 2},
 		Groups:         groups,
 		Egress:         egress.Rules{Allow: nil, LoopbackForTests: !ds.EgressRefused},
