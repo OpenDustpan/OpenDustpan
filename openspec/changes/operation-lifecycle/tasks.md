@@ -4,6 +4,16 @@
 
    Verify the contract against these cases before closing the review.
 
+   - For apply and destroy, compare failure before the recorded start,
+     inside the fence and during cleanup after the signed result. Check
+     retry and lock release, an unknown outcome with and without context
+     and audited force-unlock, then result retention and cleanup logging.
+     Check that a signed result alone cannot prove success.
+   - Check immediate revocation of the job token and step credentials
+     separately on user cancellation and confirmed pod termination.
+     With the pod still running, check coordinator and server restarts
+     and transient cluster API errors from each. Expect no outcome change
+     or revocation from the outage alone.
    - Include added containers in termination evidence. Check a running
      sidecar, all containers terminated, confirmed UID absence and an API
      read error. A workload report alone must fail.
