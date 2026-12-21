@@ -91,7 +91,7 @@ func grantFollowerAccess(
 	return followerReader(t, s, signedIn(p)), grant
 }
 
-func testFollowerGrantRemoval(t *testing.T, store Store) {
+func testFollowerGrantRemoval(t *testing.T, store, other Store) {
 	t.Helper()
 	s, ok := store.(followerAccessStore)
 	if !ok {
@@ -132,15 +132,24 @@ func testFollowerGrantRemoval(t *testing.T, store Store) {
 
 	start := graph.Node{Unit: source, Facts: facts.allowed[source], Hops: 0}
 	complete := graph.Completeness{Since: now().Add(-graph.DefaultWindow), Hidden: 1, Truncated: false}
-	fence, e := GrantWrite(t, s, grant.Object, now(), "grant:"+grant.ID)
-	if err := s.RevokeGrant(ctx, grant.ID, fence, e, nil); err != nil {
-		t.Fatal(err)
-	}
+	revokeFollowerGrant(t, other, grant)
 	delete(facts.allowed, follower)
 	after, err := graph.Dependents(ctx, sources, source)
 	if err != nil || !reflect.DeepEqual(after.Start, start) || len(after.Nodes) != 0 || len(after.Edges) != 0 ||
 		after.Complete != complete {
 		t.Fatalf("after grant removal: %+v, %v", after, err)
+	}
+}
+
+func revokeFollowerGrant(t *testing.T, s Store, grant access.Grant) {
+	t.Helper()
+	grants, ok := s.(access.GrantStore)
+	if !ok {
+		t.Fatal("missing grant store on the second handle")
+	}
+	fence, e := GrantWrite(t, s, grant.Object, now(), "grant:"+grant.ID)
+	if err := grants.RevokeGrant(t.Context(), grant.ID, fence, e, nil); err != nil {
+		t.Fatal(err)
 	}
 }
 
