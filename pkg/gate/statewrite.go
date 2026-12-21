@@ -564,11 +564,15 @@ func stateWriteFacts(
 	return f, doc, nil
 }
 
-// recheck sets the State of each gate, as the State type says. A gate whose
-// CheckedWith is the engine version and the schema version of this build is
-// valid. Each other gate is checked again with the engine, and a diagnostic
-// makes it invalid. It returns the diagnostic of each invalid gate, or the
-// error of an engine that cannot check. schemaFor gives the schema of a gate.
+// recheck sets the State of each gate, as the State type says. A gate of
+// state.write whose CheckedWith is the engine version and the schema version of
+// this build is valid. Each other gate is checked again with the engine, and a
+// diagnostic makes it invalid. A gate of another decision point is always
+// checked: its schema holds the path sets of its scope, and CheckedWith does
+// not name them. recheck returns the diagnostic of each invalid gate, or the
+// error of an engine that cannot check. A gate that was not checked then stays
+// valid, so the result says that the engine failed and not the gate. schemaFor
+// gives the schema of a gate.
 func (s *Service) recheck(
 	ctx context.Context, gates []Gate, schemaFor func(*Gate) Schema,
 ) (map[PolicyID]string, error) {
@@ -576,11 +580,15 @@ func (s *Service) recheck(
 	invalid := map[PolicyID]string{}
 
 	for i := range gates {
+		gates[i].State = StateValid
+	}
+
+	for i := range gates {
 		g := &gates[i]
-		g.State = StateValid
 
 		schema := schemaFor(g)
-		if g.CheckedWith == (CheckedWith{Engine: engine, Schema: schema.Version}) {
+		if g.DecisionPoint == PointStateWrite &&
+			g.CheckedWith == (CheckedWith{Engine: engine, Schema: schema.Version}) {
 			continue
 		}
 
@@ -861,11 +869,12 @@ func (r *gateRun) requireApproval(pr *PolicyResult, u *unitEval, eff *unitEffect
 	rule, found := r.findRule(u, id)
 
 	// Defense in depth: the store refuses a gate whose approval rule does
-	// not resolve. This check stays so that a row from another version, or
-	// a restored row, still fails closed.
+	// not resolve, and a new rule with the ID of a rule in a wider scope. This
+	// check does not rely on it: a unit that joins a collection, a row from
+	// another version, or a restored row can still give no rule or two.
 	if !ok || !found {
 		pr.Error, pr.Matched = true, false
-		pr.Diagnostic = "the approval rule " + string(pr.Outcome) + " does not exist for the unit"
+		pr.Diagnostic = "the unit does not have exactly one approval rule for the outcome " + string(pr.Outcome)
 		eff.blocked = true
 		eff.errs = append(eff.errs, "the gate "+pr.Policy.String()+" failed: "+pr.Diagnostic)
 
@@ -909,15 +918,27 @@ func (r *gateRun) requireApproval(pr *PolicyResult, u *unitEval, eff *unitEffect
 	))
 }
 
-// findRule returns the approval rule id of the scopes of the unit.
+// findRule returns the approval rule id of the scopes of the unit, and false
+// when no scope or more than one scope of the unit has a rule with that ID. A
+// gate names a rule by its ID only, so a choice between two could ask for the
+// weaker approval.
 func (r *gateRun) findRule(u *unitEval, id ID) (*ApprovalRule, bool) {
+	var found *ApprovalRule
+
 	for i := range r.cfg.ApprovalRules {
-		if rule := &r.cfg.ApprovalRules[i]; rule.ID == id && slices.Contains(u.scopes, rule.Scope) {
-			return rule, true
+		rule := &r.cfg.ApprovalRules[i]
+		if rule.ID != id || !slices.Contains(u.scopes, rule.Scope) {
+			continue
 		}
+
+		if found != nil {
+			return nil, false
+		}
+
+		found = rule
 	}
 
-	return nil, false
+	return found, found != nil
 }
 
 // requirementOfRule returns the requirement that rule gives, with the
@@ -955,7 +976,7 @@ func renderMessage(template string, doc map[string]any) (string, error) {
 			return m
 		}
 
-		if stateFactUnavailable(doc, path) {
+		if factUnavailable(doc, path) {
 			return "unavailable"
 		}
 
@@ -969,16 +990,16 @@ func renderMessage(template string, doc map[string]any) (string, error) {
 	return out, nil
 }
 
-// stateFactUnavailable returns true when path names a state fact other than
-// state.available and the server read no state. The zero value of such a fact
-// is not a count, so a message must not show it as one.
-func stateFactUnavailable(doc map[string]any, path string) bool {
+// factUnavailable returns true when path names a fact other than the flag of a
+// group whose flag available is false. The zero value of such a fact is not a
+// count, so a message must not show it as one.
+func factUnavailable(doc map[string]any, path string) bool {
 	group, field, ok := strings.Cut(path, ".")
-	if !ok || Group(group) != GroupState || field == "available" {
+	if !ok || !Group(group).HasAvailable() || field == "available" {
 		return false
 	}
 
-	v, _ := lookup(doc, string(GroupState)+".available")
+	v, _ := lookup(doc, group+".available")
 	available, isBool := v.(bool)
 
 	return !isBool || !available

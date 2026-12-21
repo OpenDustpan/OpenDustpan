@@ -109,6 +109,16 @@ type swEngine struct {
 	gate.Engine
 
 	fail error
+	// failCheck is the error of each check of a gate.
+	failCheck error
+}
+
+func (e swEngine) Check(ctx context.Context, schema gate.Schema, policies []gate.Policy) ([]gate.Diagnostic, error) {
+	if e.failCheck != nil {
+		return nil, e.failCheck
+	}
+
+	return e.Engine.Check(ctx, schema, policies)
 }
 
 func (e swEngine) Evaluate(ctx context.Context, set gate.PolicySet, reqs []gate.Request) ([]gate.Answer, error) {
@@ -151,7 +161,14 @@ func newKindSWEnv(
 	t.Helper()
 
 	return newBreakGlassSWEnv(t, swSetup{
-		units: units, engineErr: engineErr, wrap: wrap, kinds: kinds, producers: nil, breakGlass: nil, now: nil,
+		units:      units,
+		engineErr:  engineErr,
+		checkErr:   nil,
+		wrap:       wrap,
+		kinds:      kinds,
+		producers:  nil,
+		breakGlass: nil,
+		now:        nil,
 	})
 }
 
@@ -161,6 +178,7 @@ func newKindSWEnv(
 type swSetup struct {
 	units      gate.UnitSource
 	engineErr  error
+	checkErr   error
 	wrap       func(*sqlite.Store) gate.Store
 	kinds      gate.KindReader
 	breakGlass func(*sqlite.Store) gate.BreakGlassStore
@@ -237,7 +255,7 @@ func newBreakGlassSWEnv(t *testing.T, setup swSetup) swEnv {
 		Store: gates,
 		Engine: swEngine{
 			Engine: cedargo.New(cedargo.WithAccessActions("unit:write", "unit:read")),
-			fail:   engineErr,
+			fail:   engineErr, failCheck: setup.checkErr,
 		},
 		Producers:  setup.producers,
 		Units:      units,

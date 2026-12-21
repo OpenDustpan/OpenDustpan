@@ -6,7 +6,7 @@ import (
 )
 
 // The store refuses the second path set of this test. The evaluation must
-// refuse it too, for example in a restored row.
+// refuse it too: a unit that joins a collection can have both.
 func TestPathSetsOfRefusesTwoSetsWithOneID(t *testing.T) {
 	t.Parallel()
 
@@ -16,8 +16,8 @@ func TestPathSetsOfRefusesTwoSetsWithOneID(t *testing.T) {
 		{Scope: scopes[1], ID: "network", Version: 1, Globs: []string{"b/**"}},
 	}
 
-	if _, err := pathSetsOf(sets, scopes); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("pathSetsOf() = %v, want ErrUnavailable", err)
+	if _, err := pathSetsOf(sets, scopes); !errors.Is(err, ErrRuleFailed) {
+		t.Fatalf("pathSetsOf() = %v, want ErrRuleFailed", err)
 	}
 
 	got, err := pathSetsOf(sets, scopes[:1])
