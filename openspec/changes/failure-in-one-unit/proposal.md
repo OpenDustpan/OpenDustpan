@@ -1,8 +1,8 @@
 Issue: #4100.
 
-**Do not schedule this draft.** ADR 416 decision 4 ends the discovery job and the shim that this draft builds. The exit test step of ADR 304 that it names stays in force until the owner decides the goal of milestone 9 (open owner question 1 of [RFC 145](../../../docs/rfc/0145-one-environment-per-operation.md)). See [native Terragrunt](../operation-terragrunt/proposal.md). The text below records the earlier design.
+**Do not schedule this draft.** Its design (a discovery job, a change order that the server makes and `skipped` applies) ended with ADR 416 decision 4, which supersedes ADR 401 decision 8. ADR 429 decision 4 (owner, 2026-12-19) says that this change gets a new version for the new exit test, or that the lead withdraws it. The new exit test step 7 needs one operation over 3 units on a runner. ADR 416 decision 5 keeps such an operation disabled until the owner decides [RFC 145](../../../docs/rfc/0145-one-environment-per-operation.md) question 2. See [native Terragrunt](../operation-terragrunt/proposal.md). The text below records the earlier design.
 
-Exit test: `docs/adr/0304-native-run-all-fan-out-applies-in-milestone-9.md:173` (A failure in one unit).
+Exit test: step 7 of the exit test in `docs/adr/0429-the-exit-test-of-milestone-9-for-one-environment-per-operation.md` (A failure in one unit).
 
 ## Why
 
@@ -116,7 +116,10 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-The owner decides the goal and the exit test of milestone 9 (open owner question 1 of RFC 145). ADR 416 decision 4 ends the discovery job that this draft builds. Decides: the owner.
+1. Which workspaces the token of a multi-workspace operation reaches, and how the server fixes that set before dispatch (RFC 145 question 2). Step 7 of the exit test of ADR 429 fails one of 3 units in one operation, and ADR 416 decision 5 keeps that operation disabled until this answer. Decides: the owner.
+2. Whether this change gets a new version for step 7, or is withdrawn (ADR 429 decision 4). Decides: the lead.
+
+The owner answered question 1 of RFC 145 on 2026-12-19: milestone 9 keeps its goal and gets a new exit test (ADR 429). The answers below belong to the earlier design.
 
 Questions considered and answered:
 
