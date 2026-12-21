@@ -3,6 +3,7 @@ package access_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -554,4 +555,60 @@ func TestGrantCoverRefusesWhenReadsLackReach(t *testing.T) {
 	}
 
 	assertNoGrants(t, f, in.Subject, in.Object)
+}
+
+func TestGrantCoverApprovedReach(t *testing.T) {
+	t.Parallel()
+
+	f, acct := coverFixture(t)
+	f.installationService(t, "prn-svc-unit", "svc-unit")
+	p := placedUnit(t, f)
+	role := f.customRole(t, identity.ActionUnitReadOutputs, identity.ActionUnitRead)
+	f.grant(t, prn("svc-unit"), role.ID, p.unit)
+	f.grant(t, prn("svc-unit"), role.ID, p.col)
+
+	grant, err := f.svc.Grant(t.Context(), testEntry(), acct, access.GrantInput{
+		ExpiresAt: nil, Object: identity.PrincipalObject("prn-svc-unit"),
+		Role: access.RoleTokenManager, Subject: prn("bob"),
+	})
+	if err != nil {
+		t.Fatalf("grant token-manager: %v", err)
+	}
+
+	read, err := f.svc.GrantProofForTest(t.Context(), acct, grant.Object.PrincipalID())
+	if err != nil {
+		t.Fatalf("compare the reach: %v", err)
+	}
+
+	want := []access.HeldAction{
+		{Action: identity.ActionUnitRead, Object: p.col},
+		{Action: identity.ActionUnitReadOutputs, Object: p.col},
+		{Action: identity.ActionUnitRead, Object: p.unit},
+		{Action: identity.ActionUnitReadOutputs, Object: p.unit},
+	}
+	slices.SortFunc(want, compareHeld)
+
+	got := read()
+	if !slices.Equal(got, want) {
+		t.Fatalf("approved reach = %v, want %v", got, want)
+	}
+
+	got[0] = access.HeldAction{Action: identity.ActionPrincipalManageTokens, Object: grant.Object}
+	if again := read(); !slices.Equal(again, want) {
+		t.Fatalf("approved reach after the copy changed = %v, want %v", again, want)
+	}
+}
+
+// The same transaction reads refuse a token-manager grant in
+// TestGrantCoverRefusesWhenReadsLackReach.
+func TestGrantViewerNeedsNoReachReads(t *testing.T) {
+	t.Parallel()
+
+	f, acct := coverFixture(t)
+	_, err := hiddenReachService(t, f).Grant(t.Context(), testEntry(), acct, access.GrantInput{
+		ExpiresAt: nil, Object: identity.ServerObject(), Role: access.RoleViewer, Subject: prn("bob"),
+	})
+	if err != nil {
+		t.Fatalf("grant viewer without reach reads: %v", err)
+	}
 }

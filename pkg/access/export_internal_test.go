@@ -1,6 +1,10 @@
 package access
 
-import "context"
+import (
+	"context"
+
+	"opendustpan.org/opendustpan/pkg/identity"
+)
 
 // CollectionUnitCapForTest exposes the resolution of the cap of the export
 // of a collection to the black-box tests of the package.
@@ -76,4 +80,17 @@ func RefuseReachWithProofForTest(ctx context.Context, principalID string, target
 	check := reachCheck{holder: holder, proof: &coverProof{reach: target.heldActions()}, missing: nil}
 
 	return refuseReach(ctx, principalID, check, nil)
+}
+
+// GrantProofForTest repeats the grant comparison and returns the reader
+// of that one proof so a test can check two reads of it.
+func (s *Service) GrantProofForTest(
+	ctx context.Context, granter identity.Principal, principalID string,
+) (func() []HeldAction, error) {
+	check, err := s.missingReachActions(ctx, granter, principalID)
+	if refusal := refuseReach(ctx, principalID, check, err); refusal != nil {
+		return nil, refusal
+	}
+
+	return check.proof.ApprovedReach, nil
 }
