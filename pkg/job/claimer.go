@@ -465,6 +465,11 @@ const blockAddressChars = 64
 // a valid audit reason.
 const blockFallbackReason = "claim overlaps another claim"
 
+// valid reports whether by names a claim, and an address or a case.
+func (by ClaimBlock) valid() bool {
+	return by.Claim != "" && (by.Address != "" || by.Case != "")
+}
+
 // BlockReason returns the Job.Reason of a job that the claim of by blocks. It
 // is display text only. No code parses it. The text holds a safe form of the
 // address, or of the case when there is no address: printable ASCII only, with
@@ -531,9 +536,9 @@ func auditSafeBlockReason(by ClaimBlock) string {
 }
 
 // Block moves the dispatched or running job id to the terminal state blocked,
-// because the server refused its claim: by names the blocking claim. The event, its audit entry (outcome denied, actor the server) and
-// the end of the durable operation of the current phase commit in one
-// transaction of the job store. The operation ends as for a cancel, so no
+// because the server refused its claim: by names the blocking claim. The event,
+// its audit entry (outcome denied, actor the server) and the end of the durable
+// operation of the current phase commit in one transaction of the job store. The operation ends as for a cancel, so no
 // operation stays open, and no provider call follows. Job.Reason is
 // BlockReason, bounded to audit.MaxReasonLen characters; a reason that the
 // audit log refuses becomes a fixed text, so the content of an address never
@@ -542,15 +547,15 @@ func auditSafeBlockReason(by ClaimBlock) string {
 // A job that is blocked or in another terminal state is not changed, and Block
 // returns nil: a retry of a refusal is safe. A job in a state that cannot be
 // blocked (for example queued) gives ErrTransition. Block returns ErrInvalid
-// for an empty blockerClaimID or address.
+// for a block that names no claim, or neither an address nor a case.
 func (c *DurableClaimer) Block(
 	ctx context.Context, id ID, by ClaimBlock, fence namespace.Fence,
 ) error {
 	// Defense in depth: the registry stores a refused claim with a blocker and an
-	// address or a case, and the handler passes them. This check stays so that a new caller
-	// cannot block a job with a reason that names nothing.
-	if by.Claim == "" || (by.Address == "" && by.Case == "") {
-		return fmt.Errorf("%w: a block needs the blocking claim and the address", ErrInvalid)
+	// address or a case, and the handler passes them. This check stays so that a
+	// new caller cannot block a job with a reason that names nothing.
+	if !by.valid() {
+		return fmt.Errorf("%w: a block needs the blocking claim, and the address or the case", ErrInvalid)
 	}
 
 	ctx, cancel := endContext(ctx)

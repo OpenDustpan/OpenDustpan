@@ -61,7 +61,8 @@ func (g *ApplyClaimGate) ApplyClaimHeld(ctx context.Context, c job.PhaseClaim) e
 		// before the apply starts. This gate does not rely on it, and it denies
 		// each answer that is not nil.
 		denial := denialOf(g.claims.ApplyClaim(
-			ctx, workspace.ID(j.Spec.Unit.UnitID()), string(j.ID), j.NewestPlanID()))
+			ctx, workspace.ID(j.Spec.Unit.UnitID()), string(j.ID), j.NewestPlanID(),
+		))
 		if denial != nil {
 			return denial
 		}

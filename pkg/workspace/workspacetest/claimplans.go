@@ -154,6 +154,8 @@ func RunClaimPlans(t *testing.T, newPlans ClaimPlansFactory) {
 // ManagedPlans returns a ClaimPlans that answers for each job with a plan of
 // managed resources alone. It serves the tests of the rules that compare claims
 // by their addresses. The ID of the plan is ManagedPlanID of the job.
+//
+//nolint:ireturn // A test of code that uses the port takes the port.
 func ManagedPlans() workspace.ClaimPlans { return managedPlans{} }
 
 // ManagedPlanID returns the ID of the plan that ManagedPlans gives the job.

@@ -98,6 +98,21 @@ func ValidClaimPlan(c *Claim) bool {
 	return (c.PlanID == "") == (c.StrictCase == StrictDataSourceUnproven)
 }
 
+// checkNewClaimCase refuses a new claim with an unknown case, and one whose
+// plan does not agree with its job.
+func checkNewClaimCase(c *Claim) error {
+	if !c.StrictCase.Valid() || !c.RefusalCase.Valid() {
+		return fmt.Errorf("%w: unknown strict case", ErrClaimInvalid)
+	}
+
+	if !ValidClaimPlan(c) {
+		return fmt.Errorf("%w: a claim of a job names its plan or takes turns, and another claim does neither",
+			ErrClaimInvalid)
+	}
+
+	return nil
+}
+
 // strictConflict returns the case for which the live claim and the claim that
 // a job registers take turns, or StrictNone. The case of the new claim comes
 // first, because it tells the caller why its own claim cannot run now.

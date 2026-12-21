@@ -1909,8 +1909,14 @@ func (w *claimWorld) registryOver(
 	t.Helper()
 
 	r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: w.backend, Versions: w.backend, Deleted: w.backend, Manual: manual, Plans: ManagedPlans(), Store: st, Now: w.now,
-		Lease: 0,
+		Workspaces: w.backend,
+		Versions:   w.backend,
+		Deleted:    w.backend,
+		Manual:     manual,
+		Plans:      ManagedPlans(),
+		Store:      st,
+		Now:        w.now,
+		Lease:      0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

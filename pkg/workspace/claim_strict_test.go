@@ -24,6 +24,8 @@ func (f planFunc) ReadClaimPlan(
 }
 
 // planAnswer returns a ClaimPlans that always gives the same answer.
+//
+//nolint:ireturn // The table holds the port, also with no reader.
 func planAnswer(id string, data bool, err error) workspace.ClaimPlans {
 	return planFunc(func(context.Context) (workspace.ClaimPlan, error) {
 		return workspace.ClaimPlan{ID: id, ReadsDataSource: data}, err
@@ -80,7 +82,13 @@ func TestRegisterStrictHostile(t *testing.T) {
 
 			got := f.register(t, r, "job-1", "aws_instance.a")
 			if got.StrictCase != tc.want || got.PlanID != tc.plan {
-				t.Fatalf("claim = case %q, plan %q; want case %q, plan %q", got.StrictCase, got.PlanID, tc.want, tc.plan)
+				t.Fatalf(
+					"claim = case %q, plan %q; want case %q, plan %q",
+					got.StrictCase,
+					got.PlanID,
+					tc.want,
+					tc.plan,
+				)
 			}
 		})
 	}

@@ -90,7 +90,7 @@ func (w *claimWorld) useStrictPlans(t *testing.T) {
 func (w *claimWorld) makeCurrent(t *testing.T, sv workspace.StateVersion) {
 	t.Helper()
 
-	w.setSeedLock(t, true)
+	w.setSeedLock(t, seedHeldLock())
 
 	sv.Status = workspace.StatusFinalized
 	sv.FinalizedAt = claimNow()
@@ -106,11 +106,18 @@ func (w *claimWorld) makeCurrent(t *testing.T, sv workspace.StateVersion) {
 		t.Fatalf("finalize %s: %v", sv.ID, err)
 	}
 
-	w.setSeedLock(t, false)
+	w.setSeedLock(t, workspace.Lock{TokenID: "", JobID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""})
 }
 
-// setSeedLock locks or releases the acme workspace for the seed.
-func (w *claimWorld) setSeedLock(t *testing.T, held bool) {
+// seedHeldLock returns the lock of the seed.
+func seedHeldLock() workspace.Lock {
+	return workspace.Lock{
+		TokenID: "", JobID: "", LockedAt: claimNow(), ID: seedLockID, Holder: seedHolder, Reason: seedHolder,
+	}
+}
+
+// setSeedLock stores lock on the acme workspace.
+func (w *claimWorld) setSeedLock(t *testing.T, lock workspace.Lock) {
 	t.Helper()
 
 	ws, err := w.backend.GetWorkspaceByID(t.Context(), w.wsAcme)
@@ -118,13 +125,7 @@ func (w *claimWorld) setSeedLock(t *testing.T, held bool) {
 		t.Fatalf("read the workspace: %v", err)
 	}
 
-	ws.Lock = workspace.Lock{TokenID: "", JobID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}
-	if held {
-		ws.Lock = workspace.Lock{
-			TokenID: "", JobID: "", LockedAt: claimNow(), ID: seedLockID, Holder: seedHolder, Reason: seedHolder,
-		}
-	}
-
+	ws.Lock = lock
 	ws.Revision++
 
 	if err = w.backend.SaveWorkspace(t.Context(), ws, w.acme); err != nil {
@@ -195,9 +196,8 @@ func strictBehindAccepted(t *testing.T, w *claimWorld) {
 	w.wantTurns(t, claimBlindJob, &first, workspace.StrictDataSourceUnproven, "aws_instance.c")
 
 	// The end of the first claim frees the workspace for a new job.
-	if _, err := w.registry.ReleaseByJob(
-		t.Context(), w.acme, claimJob1, workspace.ClaimEndedByJob, w.now(),
-	); err != nil {
+	_, err := w.registry.ReleaseByJob(t.Context(), w.acme, claimJob1, workspace.ClaimEndedByJob, w.now())
+	if err != nil {
 		t.Fatalf("release: %v", err)
 	}
 
@@ -263,11 +263,10 @@ func strictBase(t *testing.T, w *claimWorld) {
 	next.Serial++
 	next.Origin = identity.StateOrigin{Job: "", Commit: ""}
 
-	w.setSeedLock(t, true)
+	w.setSeedLock(t, seedHeldLock())
 
-	if err = w.backend.CreateStateVersion(
-		t.Context(), next, w.acme, workspace.DefaultMaxPendingVersions,
-	); err != nil {
+	err = w.backend.CreateStateVersion(t.Context(), next, w.acme, workspace.DefaultMaxPendingVersions)
+	if err != nil {
 		t.Fatalf("create the next version: %v", err)
 	}
 

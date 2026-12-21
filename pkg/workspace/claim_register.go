@@ -424,7 +424,12 @@ func (r *ClaimRegistry) Register(
 
 // refusalOf returns the OverlapError that a stored refused claim answers.
 func refusalOf(refused *Claim) *OverlapError {
-	return &OverlapError{Blocker: refused.BlockerID, Address: refused.OverlapAddress, Case: refused.RefusalCase, Refused: *refused}
+	return &OverlapError{
+		Blocker: refused.BlockerID,
+		Address: refused.OverlapAddress,
+		Case:    refused.RefusalCase,
+		Refused: *refused,
+	}
 }
 
 // ApplyClaim checks that the job holds an accepted claim on the workspace for

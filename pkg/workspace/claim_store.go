@@ -728,7 +728,8 @@ func checkClaimAddress(a string) error {
 // for an empty ID, workspace, base or principal, a state other than
 // accepted or refused, an unknown strict case, a plan
 // that ValidClaimPlan refuses, a refused claim with no job, no blocker or a lease, a refused claim that has not
-// exactly one of an overlap address of its set and a refusal case, or an address set that is empty or is not normalized (trimmed,
+// exactly one of an overlap address of its set and a refusal case, or an address set that is empty or is not normalized
+// (trimmed,
 // sorted and without duplicates). Each store calls it before the insert, as
 // the last layer under the registry.
 func ValidateNewClaim(c Claim) error {
@@ -751,13 +752,8 @@ func ValidateNewClaim(c Claim) error {
 		return fmt.Errorf("%w: the address set is not normalized", ErrClaimInvalid)
 	}
 
-	if !c.StrictCase.Valid() || !c.RefusalCase.Valid() {
-		return fmt.Errorf("%w: unknown strict case", ErrClaimInvalid)
-	}
-
-	if !ValidClaimPlan(&c) {
-		return fmt.Errorf("%w: a claim of a job names its plan or takes turns, and another claim does neither",
-			ErrClaimInvalid)
+	if err := checkNewClaimCase(&c); err != nil {
+		return err
 	}
 
 	return validateNewClaimState(&c)

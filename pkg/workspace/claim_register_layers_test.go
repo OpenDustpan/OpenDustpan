@@ -137,9 +137,14 @@ func TestClaimRegistryGuardsRefuseBeforeTheStore(t *testing.T) {
 			}
 
 			r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-				Workspaces: f.workspaces, Versions: f.versions, Deleted: f.deleted, Manual: c.manual, Plans: workspacetest.ManagedPlans(),
-				Store: counting, Now: time.Now,
-				Lease: 0,
+				Workspaces: f.workspaces,
+				Versions:   f.versions,
+				Deleted:    f.deleted,
+				Manual:     c.manual,
+				Plans:      workspacetest.ManagedPlans(),
+				Store:      counting,
+				Now:        time.Now,
+				Lease:      0,
 			})
 			if err != nil {
 				t.Fatalf("registry: %v", err)
@@ -240,7 +245,14 @@ func TestReleaseByJobRefusesAnUnknownCauseBeforeTheStore(t *testing.T) {
 	store := &endCountingClaimStore{ClaimStore: backend, ends: atomic.Int32{}}
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: backend, Versions: backend, Deleted: nil, Manual: nil, Plans: workspacetest.ManagedPlans(), Store: store, Now: nil, Lease: 0,
+		Workspaces: backend,
+		Versions:   backend,
+		Deleted:    nil,
+		Manual:     nil,
+		Plans:      workspacetest.ManagedPlans(),
+		Store:      store,
+		Now:        nil,
+		Lease:      0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

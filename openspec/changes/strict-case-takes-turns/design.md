@@ -15,7 +15,7 @@ Job A holds an accepted claim and applies. The saved plan of job D reads a data 
 
 ## Structure
 
-The answer comes from the stored plan through one port, so a register request cannot state it. The unexported field for the case is set only in `ClaimRegistry.Register`. The compiler cannot prove that a plan has no data source, so the reader is a guard with removal tests.
+The answer comes from the stored plan through one port, so a register request cannot state it. The case is set only in `ClaimRegistry.Register`, and the register route refuses a body that names it. The compiler cannot prove that a plan has no data source, so the reader is a guard with removal tests.
 
 ## Contract
 

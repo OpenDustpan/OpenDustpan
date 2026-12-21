@@ -324,9 +324,14 @@ func TestBlockRefusesStaleFence(t *testing.T) {
 
 	c, store := blockClaimer(t)
 
-	err := c.Block(t.Context(), "job-1", job.ClaimBlock{Claim: "clm-1", Address: "aws_instance.a", Case: ""}, namespace.Fence{
-		Namespace: "acme", FailoverVersion: 2,
-	})
+	err := c.Block(
+		t.Context(),
+		"job-1",
+		job.ClaimBlock{Claim: "clm-1", Address: "aws_instance.a", Case: ""},
+		namespace.Fence{
+			Namespace: "acme", FailoverVersion: 2,
+		},
+	)
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("Block = %v, want ErrFenced", err)
 	}
@@ -349,7 +354,12 @@ func TestBlockRefusesEmptyBlockerOrAddress(t *testing.T) {
 
 			c, store := blockClaimer(t)
 
-			err := c.Block(t.Context(), "job-1", job.ClaimBlock{Claim: in[0], Address: in[1], Case: ""}, namespace.Fence{Namespace: "acme", FailoverVersion: 1})
+			err := c.Block(
+				t.Context(),
+				"job-1",
+				job.ClaimBlock{Claim: in[0], Address: in[1], Case: ""},
+				namespace.Fence{Namespace: "acme", FailoverVersion: 1},
+			)
 			if !errors.Is(err, job.ErrInvalid) {
 				t.Fatalf("Block = %v, want ErrInvalid", err)
 			}

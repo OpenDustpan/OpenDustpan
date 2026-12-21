@@ -81,7 +81,14 @@ func TestRenewStatementHoldsItsRules(t *testing.T) {
 	fence, ws := workspacetest.SeedClaimWorkspace(t, s)
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: s, Versions: s, Deleted: s, Manual: nil, Plans: workspacetest.ManagedPlans(), Store: s, Now: nil, Lease: 0,
+		Workspaces: s,
+		Versions:   s,
+		Deleted:    s,
+		Manual:     nil,
+		Plans:      workspacetest.ManagedPlans(),
+		Store:      s,
+		Now:        nil,
+		Lease:      0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -161,7 +168,17 @@ VALUES (?, ?, ?, 'sv-acme', '["a"]', 'ada', ?, '', 'accepted', 1, 0, ?, 0, ?, ?)
 		{"claim with no job and a plan", "", "pln-1", "", 90, false},
 		{"claim with no job and a case", "", "", "data-source-unproven", 90, false},
 	} {
-		_, err := s.conn.ExecContext(t.Context(), insert, "clm-"+c.name, ws.String(), i+1, c.job, c.lease, c.plan, c.strict)
+		_, err := s.conn.ExecContext(
+			t.Context(),
+			insert,
+			"clm-"+c.name,
+			ws.String(),
+			i+1,
+			c.job,
+			c.lease,
+			c.plan,
+			c.strict,
+		)
 		if (err == nil) != c.ok {
 			t.Errorf("%s: insert = %v, want ok %v", c.name, err, c.ok)
 		}

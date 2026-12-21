@@ -210,8 +210,10 @@ func checkClaimBlocker(state workspace.ClaimState, r *ClaimRow) error {
 		return fmt.Errorf("%w: only a refused claim has a blocker", ErrClaimRow)
 	case state == workspace.ClaimRefused && (r.EndedAtMs != 0 || r.LeaseEndsAtMs != 0 || r.JobID == "" ||
 		r.BlockerID == "" || (r.OverlapAddress == "") == (r.RefusalCase == "")):
-		return fmt.Errorf("%w: a refused claim has a job, a blocker, an address or a strict case, and no lease or end time",
-			ErrClaimRow)
+		return fmt.Errorf(
+			"%w: a refused claim has a job, a blocker, an address or a strict case, and no lease or end time",
+			ErrClaimRow,
+		)
 	default:
 		return nil
 	}

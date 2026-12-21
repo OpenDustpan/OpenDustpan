@@ -491,7 +491,12 @@ func TestStaleRunnerDeniedAfterLeaseLoss(t *testing.T) {
 	w := newClaimWorld(t, allowAllAuthorizer{})
 	held := w.registerClaim(t, "job-1", "aws_instance.a")
 
-	if err := w.registry.ApplyClaim(t.Context(), workspace.ID(w.wsID), "job-1", workspacetest.ManagedPlanID("job-1")); err != nil {
+	if err := w.registry.ApplyClaim(
+		t.Context(),
+		workspace.ID(w.wsID),
+		"job-1",
+		workspacetest.ManagedPlanID("job-1"),
+	); err != nil {
 		t.Fatalf("apply claim before the lease ends = %v, want nil", err)
 	}
 

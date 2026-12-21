@@ -205,12 +205,14 @@ func TestApplyClaimGateOverRealRegistry(t *testing.T) {
 
 	pc.Job = "job-1"
 
-	got := runnerapi.NewApplyClaimGate(plannedJobs{w.env.store.jobs}, ops, broken, time.Now).ApplyClaimHeld(t.Context(), pc)
+	got := runnerapi.NewApplyClaimGate(plannedJobs{w.env.store.jobs}, ops, broken, time.Now).
+		ApplyClaimHeld(t.Context(), pc)
 	if !errors.Is(got, errClaimStoreDown) {
 		t.Fatalf("gate over a registry that fails = %v, want the error of the store, never nil", got)
 	}
 
-	none := runnerapi.NewApplyClaimGate(plannedJobs{w.env.store.jobs}, ops, nil, time.Now).ApplyClaimHeld(t.Context(), pc)
+	none := runnerapi.NewApplyClaimGate(plannedJobs{w.env.store.jobs}, ops, nil, time.Now).
+		ApplyClaimHeld(t.Context(), pc)
 	if !errors.Is(none, job.ErrApplyClaimRequired) {
 		t.Fatalf("gate with no registry = %v, want ErrApplyClaimRequired", none)
 	}
