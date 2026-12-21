@@ -5743,6 +5743,7 @@ func pkg/workspace/workspacetest.BlobSweep(tb testing.TB) pkg/workspace.SweepAcc
 func pkg/workspace/workspacetest.BlobSweepPrincipal(tb testing.TB) pkg/identity.Principal
 func pkg/workspace/workspacetest.NewMemoryClaimBackend() *pkg/workspace/workspacetest.MemoryClaimBackend
 func pkg/workspace/workspacetest.NewRefusals() *pkg/workspace/workspacetest.Refusals
+func pkg/workspace/workspacetest.RunClaimPlans(t *testing.T, newPlans pkg/workspace/workspacetest.ClaimPlansFactory)
 func pkg/workspace/workspacetest.RunClaimStore(t *testing.T, newBackend pkg/workspace/workspacetest.ClaimBackendFactory)
 func pkg/workspace/workspacetest.SeedClaimWorkspace(t *testing.T, b pkg/workspace/workspacetest.ClaimBackend) (pkg/namespace.Fence, pkg/workspace.ID)
 type pkg/access.Access struct{Object pkg/identity.Object; Actions []pkg/identity.Action; Grants []pkg/access.Grant}
@@ -8010,6 +8011,7 @@ type pkg/workspace.Claim struct{ID string; WorkspaceID pkg/workspace.ID; Base pk
 type pkg/workspace.ClaimDeleted interface{DeletedWorkspace(ctx context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, bool, error)}
 type pkg/workspace.ClaimEnd struct{Namespace pkg/namespace.Name; Workspace pkg/workspace.Name; ClaimID string; JobID string; Cause string; At time.Time}
 type pkg/workspace.ClaimFinalize struct{Expect pkg/workspace.StateVersionID; ClaimID string; Now time.Time}
+type pkg/workspace.ClaimPlans interface{ReadsDataSource(ctx context.Context, ns pkg/namespace.Name, ws pkg/workspace.ID, jobID string) (bool, error)}
 type pkg/workspace.ClaimRegistry struct{}
 type pkg/workspace.ClaimRegistryConfig struct{Workspaces pkg/workspace.ClaimWorkspaces; Versions pkg/workspace.ClaimVersions; Deleted pkg/workspace.ClaimDeleted; Manual pkg/workspace.ManualLocks; Store pkg/workspace.ClaimStore; Now func() time.Time; Lease time.Duration}
 type pkg/workspace.ClaimRenewal struct{Workspace pkg/workspace.ID; ClaimID string; Principal string; Now time.Time; Lease time.Duration}
@@ -8092,6 +8094,8 @@ type pkg/workspace/workspacehistorytest.Factory func(t *testing.T) pkg/workspace
 type pkg/workspace/workspacehistorytest.Store interface{CreateWorkspace(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence) error; pkg/namespace.Store; pkg/workspace.BlameStore}
 type pkg/workspace/workspacetest.ClaimBackend interface{pkg/workspace.ClaimStore; pkg/workspace.ClaimWorkspaces; pkg/workspace.ClaimVersions; pkg/workspace.ClaimDeleted; pkg/workspace/workspacetest.claimAuditReader; pkg/workspace/workspacetest.claimSeeder}
 type pkg/workspace/workspacetest.ClaimBackendFactory func(t *testing.T) pkg/workspace/workspacetest.ClaimBackend
+type pkg/workspace/workspacetest.ClaimPlanJob struct{ID string; Namespace pkg/namespace.Name; Workspace pkg/workspace.ID; Plans []string}
+type pkg/workspace/workspacetest.ClaimPlansFactory func(t *testing.T, jobs []pkg/workspace/workspacetest.ClaimPlanJob) pkg/workspace.ClaimPlans
 type pkg/workspace/workspacetest.MemoryClaimBackend struct{*pkg/workspace.MemoryClaimStore}
 type pkg/workspace/workspacetest.Refusal struct{Namespace pkg/namespace.ID; Op string; Where internal/scopeaudit.Where}
 type pkg/workspace/workspacetest.Refusals struct{Err error}
@@ -8999,6 +9003,7 @@ var pkg/workspace.ErrClaimInvalid error
 var pkg/workspace.ErrClaimLocked error
 var pkg/workspace.ErrClaimNotFound error
 var pkg/workspace.ErrClaimOverlap error
+var pkg/workspace.ErrClaimPlanUnproven error
 var pkg/workspace.ErrClaimReplace error
 var pkg/workspace.ErrClaimRequired error
 var pkg/workspace.ErrClaimTooLarge error

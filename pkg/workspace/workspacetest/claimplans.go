@@ -1,0 +1,139 @@
+package workspacetest
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/workspace"
+)
+
+// ClaimPlanJob is one runner job that a ClaimPlans backend holds.
+type ClaimPlanJob struct {
+	// ID is the ID of the job.
+	ID string
+	// Namespace and Workspace name the workspace of the job.
+	Namespace namespace.Name
+	Workspace workspace.ID
+	// Plans are the readable plans of the plan phases of the job, oldest first.
+	// An empty text is a phase that stored no plan.
+	Plans []string
+}
+
+// ClaimPlansFactory returns an adapter over a backend that holds jobs.
+type ClaimPlansFactory func(t *testing.T, jobs []ClaimPlanJob) workspace.ClaimPlans
+
+// Values of the cases of RunClaimPlans.
+const (
+	claimPlanJobID = "job-plan"
+	claimPlanNS    = namespace.Name("acme")
+	claimPlanWS    = workspace.ID("ws-plan")
+
+	// claimPlanManaged is a complete plan with one managed resource.
+	claimPlanManaged = `{"format_version":"1.2","configuration":{"root_module":{"resources":[` +
+		`{"address":"aws_instance.a","mode":"managed"}]}}}`
+	// claimPlanData is a complete plan that reads a data source in a module.
+	claimPlanData = `{"format_version":"1.2","configuration":{"root_module":{"module_calls":{"m":{"module":` +
+		`{"resources":[{"address":"data.aws_ami.a","mode":"data"}]}}}}}}`
+)
+
+// claimPlanCase is one question of RunClaimPlans with its answer.
+type claimPlanCase struct {
+	jobs []ClaimPlanJob
+	ns   namespace.Name
+	ws   workspace.ID
+	job  string
+	want bool
+	err  error
+}
+
+// claimPlanJobWith returns the job of the cases with the plans.
+func claimPlanJobWith(plans ...string) []ClaimPlanJob {
+	return []ClaimPlanJob{{ID: claimPlanJobID, Namespace: claimPlanNS, Workspace: claimPlanWS, Plans: plans}}
+}
+
+// claimPlanCases returns the cases of RunClaimPlans by name.
+func claimPlanCases() map[string]claimPlanCase {
+	return map[string]claimPlanCase{
+		"managed resources only": {
+			claimPlanJobWith(claimPlanManaged), claimPlanNS, claimPlanWS, claimPlanJobID, false, nil,
+		},
+		"a data source in a module": {
+			claimPlanJobWith(claimPlanData), claimPlanNS, claimPlanWS, claimPlanJobID, true, nil,
+		},
+		"the newest plan counts: data": {
+			claimPlanJobWith(claimPlanManaged, claimPlanData), claimPlanNS, claimPlanWS, claimPlanJobID, true, nil,
+		},
+		"the newest plan counts: managed": {
+			claimPlanJobWith(claimPlanData, claimPlanManaged), claimPlanNS, claimPlanWS, claimPlanJobID, false, nil,
+		},
+		"the newest phase has no plan": {
+			claimPlanJobWith(claimPlanManaged, ""), claimPlanNS, claimPlanWS, claimPlanJobID, false,
+			workspace.ErrClaimPlanUnproven,
+		},
+		"no plan": {
+			claimPlanJobWith(""), claimPlanNS, claimPlanWS, claimPlanJobID, false, workspace.ErrClaimPlanUnproven,
+		},
+		"a malformed plan": {
+			claimPlanJobWith(`{"format_version":`), claimPlanNS, claimPlanWS, claimPlanJobID, false,
+			workspace.ErrClaimPlanUnproven,
+		},
+		"an unknown job": {
+			claimPlanJobWith(
+				claimPlanManaged,
+			),
+			claimPlanNS,
+			claimPlanWS,
+			"job-other",
+			false,
+			workspace.ErrClaimPlanUnproven,
+		},
+		"no job": {
+			claimPlanJobWith(claimPlanManaged), claimPlanNS, claimPlanWS, "", false, workspace.ErrClaimPlanUnproven,
+		},
+		"the job of another workspace": {
+			claimPlanJobWith(claimPlanManaged), claimPlanNS, "ws-other", claimPlanJobID, false,
+			workspace.ErrClaimPlanUnproven,
+		},
+		"no workspace": {
+			claimPlanJobWith(claimPlanManaged), claimPlanNS, "", claimPlanJobID, false, workspace.ErrClaimPlanUnproven,
+		},
+		"the job of another namespace": {
+			claimPlanJobWith(claimPlanManaged), "globex", claimPlanWS, claimPlanJobID, false,
+			workspace.ErrClaimPlanUnproven,
+		},
+	}
+}
+
+// RunClaimPlans runs the conformance suite of the port workspace.ClaimPlans
+// against the adapters that newPlans returns.
+func RunClaimPlans(t *testing.T, newPlans ClaimPlansFactory) {
+	t.Helper()
+
+	for name, tc := range claimPlanCases() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := newPlans(t, tc.jobs).ReadsDataSource(t.Context(), tc.ns, tc.ws, tc.job)
+			if got != tc.want || !errors.Is(err, tc.err) {
+				t.Fatalf("ReadsDataSource = %v, %v, want %v, %v", got, err, tc.want, tc.err)
+			}
+		})
+	}
+
+	t.Run("an ended context", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		got, err := newPlans(
+			t,
+			claimPlanJobWith(claimPlanManaged),
+		).ReadsDataSource(ctx, claimPlanNS, claimPlanWS, claimPlanJobID)
+		if got || !errors.Is(err, context.Canceled) {
+			t.Fatalf("ReadsDataSource = %v, %v, want context.Canceled", got, err)
+		}
+	})
+}
