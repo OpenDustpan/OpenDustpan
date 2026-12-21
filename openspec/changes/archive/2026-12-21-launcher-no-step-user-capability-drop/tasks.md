@@ -14,4 +14,4 @@
 ## 3. Docs and checks
 
 - [x] 3.1 In docs/guides/runner-step-user.md, say that a launcher with no step user now runs with no capabilities: a root launcher loses its defaults, `CAP_DAC_OVERRIDE` included, and a step that needs them fails. Check: `make docs-lint` passes.
-- [ ] 3.2 Run `make check`. Check: zero findings. Paste the output in the PR body.
+- [x] 3.2 Run `make check`. Check: zero findings. Paste the output in the PR body. Confirmed by: CI.

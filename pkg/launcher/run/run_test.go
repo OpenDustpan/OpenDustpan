@@ -505,6 +505,9 @@ func TestRunsTheStepsAndFinishes(t *testing.T) {
 	}
 }
 
+// errFailedRead is the error of a failed read of the capability sets.
+var errFailedRead = errors.New("the capability read failed in the test")
+
 // TestARunWithNoStepUserRefusesACapability gives a launcher with no step user
 // each set that the rule refuses, as if the drop had left it. The run ends with
 // launcher.ExitSandbox before the session exchange, and no step starts.
@@ -527,8 +530,9 @@ func TestARunWithNoStepUserRefusesACapability(t *testing.T) {
 		{"ambient", runner.CapabilitySets{Permitted: 0, Effective: 0, Ambient: chown, NoNewPrivs: true}, nil},
 		{"no_new_privs", runner.CapabilitySets{Permitted: 0, Effective: 0, Ambient: 0, NoNewPrivs: false}, nil},
 		{
-			"failed read", runner.CapabilitySets{Permitted: 0, Effective: 0, Ambient: 0, NoNewPrivs: true},
-			errors.New("the read failed in the test"),
+			"failed read",
+			runner.CapabilitySets{Permitted: 0, Effective: 0, Ambient: 0, NoNewPrivs: true},
+			errFailedRead,
 		},
 	}
 
@@ -568,7 +572,7 @@ func TestARunWithNoStepUserRefusesASecondRead(t *testing.T) {
 		err  error
 	}{
 		{"a capability", left, nil},
-		{"a failed read", empty, errors.New("the read failed in the test")},
+		{"a failed read", empty, errFailedRead},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

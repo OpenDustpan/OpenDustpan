@@ -26,15 +26,16 @@ func capabilityArgs(grep string) []string {
 // privileged returns the attributes that give a child capabilities: none for
 // user 0, and a new user namespace for another user.
 func privileged() *syscall.SysProcAttr {
+	attr := new(syscall.SysProcAttr)
 	if os.Geteuid() == 0 {
-		return &syscall.SysProcAttr{}
+		return attr
 	}
 
-	return &syscall.SysProcAttr{
-		Cloneflags:  syscall.CLONE_NEWUSER,
-		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Geteuid(), Size: 1}},
-		GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getegid(), Size: 1}},
-	}
+	attr.Cloneflags = syscall.CLONE_NEWUSER
+	attr.UidMappings = []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Geteuid(), Size: 1}}
+	attr.GidMappings = []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getegid(), Size: 1}}
+
+	return attr
 }
 
 // TestEachStepOfAPrivilegedLauncherHasNoCapability starts the launcher binary

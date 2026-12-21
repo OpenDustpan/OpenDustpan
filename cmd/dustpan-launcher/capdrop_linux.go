@@ -19,9 +19,10 @@ import (
 // AllThreadsSyscall fails with ENOTSUP in a binary with cgo. The launcher then
 // stops.
 func dropCapabilities() error {
-	if _, _, errno := syscall.AllThreadsSyscall6(
+	_, _, errno := syscall.AllThreadsSyscall6(
 		unix.SYS_PRCTL, unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0, 0,
-	); errno != 0 {
+	)
+	if errno != 0 {
 		return fmt.Errorf("clear the ambient set on each thread: %w", errno)
 	}
 
@@ -30,12 +31,13 @@ func dropCapabilities() error {
 	// Version 3 of the call takes two elements for the 64 bits of each set.
 	var empty [2]unix.CapUserData
 
-	if _, _, errno := syscall.AllThreadsSyscall(
+	_, _, errno = syscall.AllThreadsSyscall(
 		unix.SYS_CAPSET,
-		uintptr(unsafe.Pointer(&header)),   //nolint:gosec // capset takes the address of its header.
-		uintptr(unsafe.Pointer(&empty[0])), //nolint:gosec // capset takes the address of its data.
+		uintptr(unsafe.Pointer(&header)),   //nolint:gosec // capset takes an address.
+		uintptr(unsafe.Pointer(&empty[0])), //nolint:gosec // capset takes an address.
 		0,
-	); errno != 0 {
+	)
+	if errno != 0 {
 		return fmt.Errorf("empty the capability sets on each thread: %w", errno)
 	}
 

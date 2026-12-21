@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"log/slog"
 	"strings"
 	"syscall"
@@ -31,7 +30,7 @@ func TestDropWithoutStepUser(t *testing.T) {
 		{"no step user", nil, nil, 1, launcher.ExitOK},
 		{"capset ENOTSUP", nil, syscall.ENOTSUP, 1, launcher.ExitSandbox},
 		{"capset EPERM", nil, syscall.EPERM, 1, launcher.ExitSandbox},
-		{"a step user keeps its sets", stepUser, errors.New("not called"), 0, launcher.ExitOK},
+		{"a step user keeps its sets", stepUser, syscall.EPERM, 0, launcher.ExitOK},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
