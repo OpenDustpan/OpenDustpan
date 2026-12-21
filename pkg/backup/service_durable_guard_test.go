@@ -254,19 +254,34 @@ func (s *renewalGap) Extend(ctx context.Context, c durable.Claim, lease time.Dur
 	}
 }
 
+// renewalGapCase is one database gap and the claim that must follow.
+type renewalGapCase struct {
+	gap time.Duration
+	// owner is the holder of the claim after the gap.
+	owner string
+}
+
 func TestBackupRenewalGap(t *testing.T) {
 	t.Parallel()
-	for _, gap := range []time.Duration{15 * time.Second, 31 * time.Second} {
-		t.Run(gap.String(), func(t *testing.T) {
+	// The holder stops its work 10 seconds before its lease of 30 seconds
+	// ends, so that it never works on a claim that another worker holds.
+	cases := []renewalGapCase{
+		{gap: 15 * time.Second, owner: "first"},
+		{gap: 19 * time.Second, owner: "first"},
+		{gap: 21 * time.Second, owner: "second"},
+		{gap: 31 * time.Second, owner: "second"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.gap.String(), func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				checkRenewalGap(t, gap)
+				checkRenewalGap(t, tc)
 			})
 		})
 	}
 }
 
-func checkRenewalGap(t *testing.T, gap time.Duration) {
+func checkRenewalGap(t *testing.T, tc renewalGapCase) {
 	t.Helper()
 	const lease = 30 * time.Second
 	setup := newDurableSetup()
@@ -281,7 +296,7 @@ func checkRenewalGap(t *testing.T, gap time.Duration) {
 	}
 	waitForExport(t, gate, "first", lease)
 	// synctest advances the outage deadline only when every worker blocks.
-	outage, endOutage := context.WithTimeout(t.Context(), gap)
+	outage, endOutage := context.WithTimeout(t.Context(), tc.gap)
 	defer endOutage()
 	<-outage.Done()
 	close(store.online)
@@ -303,7 +318,7 @@ func checkRenewalGap(t *testing.T, gap time.Duration) {
 	if !ok {
 		t.Fatal("missing operation")
 	}
-	if gap < lease {
+	if tc.owner == "first" {
 		if op.State != durable.StateRunning || op.Attempt != 1 || op.Claim.Owner != "first" {
 			t.Fatalf("short gap lost claim: %+v", op)
 		}

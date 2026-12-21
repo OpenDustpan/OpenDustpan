@@ -344,6 +344,11 @@ func TestBackupCheckErrorNamesOneCommand(t *testing.T) {
 			want: "run the command again", not: newBackup,
 		},
 		{
+			name: "failed", status: http.StatusOK,
+			body: `{"complete":false,"error":"backup ended failed: the export stopped"}`,
+			want: "the export stopped", not: newBackup,
+		},
+		{
 			name: "unknown", status: http.StatusNotFound,
 			body: `{"message":"backup not found","code":404}`,
 			want: "set --backup to an ID that opendustpan backup printed", not: newBackup,
