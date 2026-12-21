@@ -308,3 +308,8 @@ func TestObjectContextLookupScope(t *testing.T) {
 	t.Parallel()
 	storetest.CheckContextLookupScope(t.Context(), t, contextHarness(open(t)))
 }
+
+func TestGraphOwners(t *testing.T) {
+	t.Parallel()
+	storetest.CheckGraphOwners(t, contextHarness(open(t)))
+}

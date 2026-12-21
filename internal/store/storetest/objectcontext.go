@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/graph/owners"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/objectcontext"
 	"opendustpan.org/opendustpan/pkg/objectcontext/objectcontexttest"
 )
@@ -152,5 +154,30 @@ func readContextRepeatedly(ctx context.Context, t *testing.T, s objectcontext.St
 			t.Errorf("concurrent read of %s: got %v, want two entries of its namespace", c.ref.Namespace, got)
 			return
 		}
+	}
+}
+
+// CheckGraphOwners reads the owners of a stored state version.
+func CheckGraphOwners(t *testing.T, h objectcontexttest.Harness) {
+	t.Helper()
+
+	fence := h.Namespace(t, "acme")
+	unit := graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "ws-1"}
+	h.Unit(t, unit)
+	ref := objectcontext.UnitRef(unit)
+	var output objectcontext.Output
+	output.SchemaVersion = 1
+	output.Owners = []string{"group:net"}
+	item := objectcontext.OutputItem{ID: "sv-1", Seq: 1}
+	const timestamp = 1_800_000_000
+	entries := output.Entries(unit, "", item.ID, time.Unix(timestamp, 0).UTC())
+	if err := h.Store.ReplaceOutput(t.Context(), ref, item, entries, fence); err != nil {
+		t.Fatalf("ReplaceOutput: %v", err)
+	}
+
+	chains := map[graph.Unit][]objectcontext.Ref{unit: {ref, objectcontext.NamespaceRef(unit.Namespace)}}
+	got, err := owners.Read(t.Context(), h.Store, chains)
+	if err != nil || !reflect.DeepEqual(got, map[graph.Unit][]string{unit: output.Owners}) {
+		t.Fatalf("Read = %v, %v", got, err)
 	}
 }

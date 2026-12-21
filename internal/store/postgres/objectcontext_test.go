@@ -310,3 +310,8 @@ func TestObjectContextLookupScope(t *testing.T) {
 	t.Cleanup(s.Close)
 	storetest.CheckContextLookupScope(t.Context(), t, contextHarness(s))
 }
+
+func TestGraphOwners(t *testing.T) {
+	t.Parallel()
+	storetest.CheckGraphOwners(t, contextHarness(open(t, baseURL(t))))
+}
