@@ -350,8 +350,8 @@ func (s *Service) issuerOf(ctx context.Context, c *Caller) (pluginurl.Issuer, er
 		return iss, nil
 	}
 
-	if err = s.checkPrincipal(ctx, &rec, err); err != nil {
-		return iss, err
+	if refused := s.checkPrincipal(ctx, &rec, err); refused != nil {
+		return iss, refused
 	}
 
 	iss.PrincipalID = rec.ID
@@ -385,8 +385,8 @@ func (s *Service) currentIssuer(ctx context.Context, iss pluginurl.Issuer) (iden
 	}
 
 	rec, err := s.principals.GetPrincipal(ctx, iss.PrincipalID)
-	if err = s.checkPrincipal(ctx, &rec, err); err != nil {
-		return p, err
+	if refused := s.checkPrincipal(ctx, &rec, err); refused != nil {
+		return p, refused
 	}
 
 	// Defense in depth: the store reads the record by its ID. This check stays
