@@ -107,5 +107,14 @@ func (s *Service) GrantWithReferenceForTest(
 
 // RoleReachForTest reports whether the role supplies the reference.
 func (r *grantReference) RoleReachForTest() ([]HeldAction, bool) {
-	return r.roleReach, r.proof == nil
+	return r.roleReach, r.proof == nil && r.principalReach == nil
+}
+
+// PrincipalReachForTest returns only the administrator reference.
+func (r *grantReference) PrincipalReachForTest() []HeldAction {
+	if r.proof != nil || r.roleReach != nil {
+		return nil
+	}
+
+	return r.principalReach
 }
