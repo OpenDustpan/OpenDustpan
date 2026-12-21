@@ -517,7 +517,12 @@ func TestUnitByIDSecondRead(t *testing.T) {
 
 	const internalBody = `{"message":"internal error","code":500,"errorCode":"server.internal"}` + "\n"
 
-	row := unitEntries()["acme"][0]
+	acme := unitEntries()["acme"]
+	if len(acme) == 0 {
+		t.Fatal("unitEntries holds no unit of acme")
+	}
+
+	row := acme[0]
 	replaced, renamed, moved, otherTool, damaged := row, row, row, row, row
 	replaced.UnitID = "stk-replacement"
 	renamed.Name = "web/renamed"
