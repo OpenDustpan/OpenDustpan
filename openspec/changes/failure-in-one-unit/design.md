@@ -2,7 +2,7 @@
 
 The change order core records the end of each apply with `ObserveJob`. For a
 change order with a discovery job, the apply of a unit starts only after its
-dependencies succeeded (run-all-on-runner-dependency-gated-apply). This change
+dependencies succeeded (run-all-on-runner-dependency-gated-apply, which ADR 429 decision 4 withdrew). This change
 ends the dependents of a failed apply `skipped`.
 
 ## Decisions

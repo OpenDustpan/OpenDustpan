@@ -36,7 +36,7 @@ Errors the person may hit, and the one command that helps:
 Evidence for the claims above:
 
 - The change order core exists on main and has no `skipped` apply. Proof: `ls pkg/changeorder` lists `changeorder.go`, and `rg -i skipped pkg/changeorder` prints nothing.
-- The jobs API declares the job path. Proof: `internal/api/jobs/routes.go:245` declares `jobsPath`.
+- The jobs API declares the job path. Proof: `internal/api/jobs/routes.go:255` declares `jobsPath`.
 
 ## What Changes
 
@@ -78,7 +78,7 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- The jobs API declares the job path. (`internal/api/jobs/routes.go:245`, `jobsPath`)
+- The jobs API declares the job path. (`internal/api/jobs/routes.go:255`, `jobsPath`)
 
 ## ADR check
 
@@ -87,7 +87,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 **ADR 401: Run-all on runners discovers units, orders applies and skips dependents** (owner-tagged (all decisions)).
 
 - Decisions that apply: 8 (superseded by ADR 416).
-- Changed by: ADR 416 supersedes decisions 1, 2, 4, 5 and 8; ADR 428 changes decision 3. Chain to the end: ADR 416, ADR 427, ADR 428, ADR 429.
+- Changed by: ADR 416 supersedes decisions 1, 2, 4, 5 and 8; ADR 428 changes decision 3. Chain to the end: ADR 416, ADR 427, ADR 428, ADR 429, ADR 434.
 - Current rule: this ADR, with ADR 416, 428.
 - Quote: "That apply ends `skipped`, with a reason that names the failed unit and its job."
 - Quote: "A skipped apply is an apply that ended and did not succeed, so the change order ends `partially-applied` through `jobs-ended-some-failed` (ADR 190 decisions 7 and 8)."
@@ -108,7 +108,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 **ADR 304: Native run-all: fan-out applies in milestone 9** (owner-tagged (all decisions)).
 
 - Decisions that apply: 5 and 10 (superseded by ADR 416).
-- Changed by: ADR 310, ADR 401, ADR 416 (supersedes decisions 5 and 10), ADR 429. Chain to the end: ADR 310, ADR 401, ADR 416, ADR 427, ADR 428, ADR 429.
+- Changed by: ADR 310, ADR 401, ADR 416 (supersedes decisions 5 and 10), ADR 429. Chain to the end: ADR 310, ADR 401, ADR 416, ADR 427, ADR 428, ADR 429, ADR 434.
 - Current rule: this ADR, with ADR 310, 401, 416, 429.
 - Quote: "Each unit applies in its own apply job, with its own state version and its own history entry."
 - Quote: "No code lands before the project owner accepts RFC 115."

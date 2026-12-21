@@ -24,9 +24,15 @@ An agent that reads a draft can build work that the owner ended. The draft
 
 ## Fix boundary
 
-Delete the three drafts. In the proposal of `failure-in-one-unit`, correct the
-exit test, the ADR check, the dependencies and the open questions. Do not
-change the drafts `review-holds` and `record-names-cause`. Do not change code.
+Delete the three drafts. In `failure-in-one-unit`, correct the notice at the
+top, the exit test, the evidence and the line numbers, the ADR check, the
+dependencies and the open questions, and the lines of the design and the tasks
+that name a deleted draft or the change order core. Do not change code.
+
+The drafts `review-holds` and `record-names-cause` have the same stale text:
+the notice, the old exit test and dependencies on the deleted drafts. ADR 429
+decision 4 gives them a new version or a withdrawal by the lead, so this record
+does not change them.
 
 ## Check
 
