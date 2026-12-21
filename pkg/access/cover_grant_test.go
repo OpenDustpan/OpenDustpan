@@ -83,10 +83,14 @@ func TestGrantCoverChangeBetweenChecksDirect(t *testing.T) {
 		f.grant(t, prn("svc-race"), access.RoleInstallationOperator, identity.ServerObject())
 	}))
 
-	_, err := svc.Grant(t.Context(), testEntry(), acct, access.GrantInput{
+	read, err := svc.GrantWithProofForTest(t.Context(), testEntry(), acct, access.GrantInput{
 		ExpiresAt: nil,
 		Object:    identity.PrincipalObject("prn-svc-race"), Role: access.RoleTokenManager, Subject: prn("bob"),
 	})
+	if read != nil {
+		t.Fatal("refused grant returned a cover proof")
+	}
+
 	if !errors.Is(err, access.ErrEscalation) {
 		t.Fatalf("direct grant after racing reach change: err = %v, want ErrEscalation", err)
 	}
@@ -134,10 +138,14 @@ func TestGrantCoverChangeBetweenChecksGroup(t *testing.T) {
 		f.grant(t, prn("svc-race"), access.RoleInstallationOperator, identity.ServerObject())
 	}))
 
-	_, err := svc.Grant(t.Context(), testEntry(), acct, access.GrantInput{
+	read, err := svc.GrantWithProofForTest(t.Context(), testEntry(), acct, access.GrantInput{
 		ExpiresAt: nil,
 		Object:    identity.PrincipalObject("prn-svc-race"), Role: access.RoleTokenManager, Subject: group,
 	})
+	if read != nil {
+		t.Fatal("refused grant returned a cover proof")
+	}
+
 	if !errors.Is(err, access.ErrEscalation) {
 		t.Fatalf("group grant after racing reach change: err = %v, want ErrEscalation", err)
 	}
@@ -545,7 +553,11 @@ func TestGrantCoverRefusesWhenReadsLackReach(t *testing.T) {
 		Object:    identity.PrincipalObject("prn-svc-plain"), Role: access.RoleTokenManager, Subject: prn("bob"),
 	}
 
-	_, err := hiddenReachService(t, f).Grant(t.Context(), testEntry(), acct, in)
+	read, err := hiddenReachService(t, f).GrantWithProofForTest(t.Context(), testEntry(), acct, in)
+	if read != nil {
+		t.Fatal("refused grant returned a cover proof")
+	}
+
 	if !errors.Is(err, access.ErrEscalation) {
 		t.Fatalf("Grant error = %v, want ErrEscalation", err)
 	}
@@ -557,28 +569,55 @@ func TestGrantCoverRefusesWhenReadsLackReach(t *testing.T) {
 	assertNoGrants(t, f, in.Subject, in.Object)
 }
 
-func grantCoverApprovedReach(t *testing.T) (func() []access.HeldAction, placed) {
-	t.Helper()
+// The store checks cover before it detects the duplicate grant.
+func TestGrantCoverDuplicateReturnsNoProof(t *testing.T) {
+	t.Parallel()
 
 	f, acct := coverFixture(t)
-	f.installationService(t, "prn-svc-unit", "svc-unit")
+	in := access.GrantInput{
+		ExpiresAt: nil, Object: identity.PrincipalObject("prn-svc-plain"),
+		Role: access.RoleTokenManager, Subject: prn("bob"),
+	}
+	f.grant(t, in.Subject, in.Role, in.Object)
+
+	read, err := f.svc.GrantWithProofForTest(t.Context(), testEntry(), acct, in)
+	if !errors.Is(err, access.ErrAlreadyExists) {
+		t.Fatalf("duplicate grant error = %v, want ErrAlreadyExists", err)
+	}
+
+	if read != nil {
+		t.Fatal("duplicate grant returned a cover proof")
+	}
+}
+
+func grantCoverApprovedReach(
+	t *testing.T, f *fixture, acct identity.Principal, subject access.Subject,
+) (func() []access.HeldAction, placed) {
+	t.Helper()
+
+	f.installationService(t, "prn-svc-unit", "renamed-service")
 	p := placedUnit(t, f)
 	role := f.customRole(t, identity.ActionUnitReadOutputs, identity.ActionUnitRead)
 	f.grant(t, prn("svc-unit"), role.ID, p.unit)
-	f.grant(t, prn("svc-unit"), role.ID, p.col)
+	// Preflight sees only the unit. The write also sees the collection.
+	svc, _, _ := racingService(t, f, once(func() {
+		f.grant(t, prn("svc-unit"), role.ID, p.col)
+	}))
 
-	grant, err := f.svc.Grant(t.Context(), testEntry(), acct, access.GrantInput{
+	read, err := svc.GrantWithProofForTest(t.Context(), testEntry(), acct, access.GrantInput{
 		ExpiresAt: nil, Object: identity.PrincipalObject("prn-svc-unit"),
-		Role: access.RoleTokenManager, Subject: prn("bob"),
+		Role: access.RoleTokenManager, Subject: subject,
 	})
 	if err != nil {
 		t.Fatalf("grant token-manager: %v", err)
 	}
 
-	read, err := f.svc.GrantProofForTest(t.Context(), acct, grant.Object.PrincipalID())
-	if err != nil {
-		t.Fatalf("compare the reach: %v", err)
+	if read == nil {
+		t.Fatal("grant token-manager returned no cover proof")
 	}
+
+	// A later change must not affect the approved pairs.
+	f.grant(t, prn("svc-unit"), access.RoleInstallationOperator, identity.ServerObject())
 
 	return read, p
 }
@@ -586,7 +625,24 @@ func grantCoverApprovedReach(t *testing.T) (func() []access.HeldAction, placed) 
 func TestGrantCoverApprovedReach(t *testing.T) {
 	t.Parallel()
 
-	read, p := grantCoverApprovedReach(t)
+	t.Run("direct", func(t *testing.T) {
+		t.Parallel()
+
+		f, acct := coverFixture(t)
+		checkGrantCoverApprovedReach(t, f, acct, prn("bob"))
+	})
+	t.Run("group", func(t *testing.T) {
+		t.Parallel()
+
+		f, acct := coverFixture(t)
+		checkGrantCoverApprovedReach(t, f, acct, f.group(t, "holders"))
+	})
+}
+
+func checkGrantCoverApprovedReach(t *testing.T, f *fixture, acct identity.Principal, subject access.Subject) {
+	t.Helper()
+
+	read, p := grantCoverApprovedReach(t, f, acct, subject)
 	want := []access.HeldAction{
 		{Action: identity.ActionUnitRead, Object: p.col},
 		{Action: identity.ActionUnitRead, Object: p.unit},
@@ -602,7 +658,8 @@ func TestGrantCoverApprovedReach(t *testing.T) {
 func TestGrantCoverApprovedReachCopy(t *testing.T) {
 	t.Parallel()
 
-	read, _ := grantCoverApprovedReach(t)
+	f, acct := coverFixture(t)
+	read, _ := grantCoverApprovedReach(t, f, acct, prn("bob"))
 	got := read()
 	if len(got) == 0 {
 		t.Fatal("approved reach is empty")
@@ -621,10 +678,14 @@ func TestGrantViewerNeedsNoReachReads(t *testing.T) {
 	t.Parallel()
 
 	f, acct := coverFixture(t)
-	_, err := hiddenReachService(t, f).Grant(t.Context(), testEntry(), acct, access.GrantInput{
+	read, err := hiddenReachService(t, f).GrantWithProofForTest(t.Context(), testEntry(), acct, access.GrantInput{
 		ExpiresAt: nil, Object: identity.ServerObject(), Role: access.RoleViewer, Subject: prn("bob"),
 	})
 	if err != nil {
 		t.Fatalf("grant viewer without reach reads: %v", err)
+	}
+
+	if read != nil {
+		t.Fatal("viewer grant returned a cover proof")
 	}
 }

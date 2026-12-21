@@ -303,33 +303,35 @@ func (s *Service) within(
 // the reach of that principal.
 func (s *Service) grantCheck(
 	granter identity.Principal, obj identity.Object, chain []identity.Object, role string,
-) GrantCheck {
-	return func(ctx context.Context, reads GrantReads) error {
+) func(context.Context, GrantReads) (*coverProof, error) {
+	return func(ctx context.Context, reads GrantReads) (*coverProof, error) {
 		if err := s.checkUnitCollection(ctx, reads, obj, chain); err != nil {
-			return err
+			return nil, err
 		}
 
 		w, ctx := s.within(ctx, reads, obj, chain)
 
-		r, err := w.GetRole(ctx, role)
-		if err != nil {
-			return err
+		r, roleErr := w.GetRole(ctx, role)
+		if roleErr != nil {
+			return nil, roleErr
 		}
 
 		kind, _ := KindOf(obj)
 		if err := checkRoleOn(kind, r); err != nil {
-			return err
+			return nil, err
 		}
 
 		if err := w.checkEscalation(ctx, granter, obj, r); err != nil {
-			return err
+			return nil, err
 		}
 
 		if err := w.authz.Authorize(ctx, granter, manageAccessAction(kind), obj); err != nil {
-			return err
+			return nil, err
 		}
 
-		return w.checkPrincipalReach(ctx, granter, obj, r)
+		reach, err := w.checkedPrincipalReach(ctx, granter, obj, r)
+
+		return reach.proof, err
 	}
 }
 
