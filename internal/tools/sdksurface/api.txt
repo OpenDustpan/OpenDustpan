@@ -4203,6 +4203,7 @@ func pkg/access.Protected(ctx context.Context, cfg pkg/access.ReachConfig, group
 func pkg/access.ProtectedGroups(ctx context.Context, cfg pkg/access.ReachConfig, ids []string) (map[string]bool, error)
 func pkg/access.ProtectedTokenGroups(ctx context.Context, cfg pkg/access.ReachConfig, recipient pkg/principal.Principal) (map[string]pkg/access.Reach, error)
 func pkg/access.ReachOf(ctx context.Context, cfg pkg/access.ReachConfig, id string) (pkg/access.Reach, error)
+func pkg/access.RoleApprovedReach(role pkg/access.Role, obj pkg/identity.Object) []pkg/access.HeldAction
 func pkg/access.RoleRef(id string) string
 func pkg/access.SensitiveActions() []pkg/identity.Action
 func pkg/access.SettingDeclarations() []pkg/setting.Declaration
