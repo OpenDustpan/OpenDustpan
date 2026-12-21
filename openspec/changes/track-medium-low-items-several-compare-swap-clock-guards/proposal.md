@@ -6,14 +6,13 @@ Issue: #670 (items M10 and M23). An earlier version of this proposal named #717,
 
 ## Why
 
-**Persona: operator.** An Operator runs two or more instances on one database. The clocks of the hosts can differ. The Operator needs one audit chain record that no instance overwrites by accident, and leases, sessions and sign-in requests that end at the same moment on each instance.
+**Persona: operator.** An Operator runs two or more instances on one database. The clocks of the hosts can differ. The Operator needs one audit chain record that no instance overwrites by accident, and update leases that end at the same moment on each instance.
 
 The user path:
 
 1. **Server start.** Start two instances on one PostgreSQL database behind one load balancer. Both start with success, also when they start at the same time.
 2. **CLI.** Run `pulumi up`. The lease of the update ends at the same moment on each instance, whatever the clock of the host says.
-3. **Console.** Sign in through one instance and work through the other one.
-4. **Docs page.** Read `docs/guides/several-instances.md` for the rule of the clock.
+3. **Docs page.** Read `docs/guides/several-instances.md` for the rule of the clock.
 
 Errors the person may hit, and the one command that helps:
 
@@ -26,10 +25,11 @@ Errors the person may hit, and the one command that helps:
 
 - Each write of the audit chain record compares the stored record with the record that the writer read, in one statement. A start or a migration that loses reads again and decides again.
 - Each text field of an audit entry has a byte limit, so a complete entry has one.
-- The lease of a Pulumi update, a stored console session and a stored sign-in request get their times from the database clock. The read that decides the expiry returns the time of the database in the same statement.
+- The lease of a Pulumi update gets its times from the database clock. The read that decides the expiry returns the time of the database in the same statement.
 
 Out of scope:
 
+- Stored console sessions and stored sign-in requests. ADR 297 replaces both (see the ADR check).
 - The other expiry decisions. `design.md` lists each one with the clock that decides it.
 - The other items of #670.
 - Restore steps (`track-medium-low-items-several-durable-fenced-restore`).
@@ -50,7 +50,7 @@ These parts of the first version of this proposal need no change:
 
 - Quote (decision 2): "Each claimed operation has an expiry on the database clock."
 - Quote (decision 8): "Each failed attempt writes once. A successful attempt writes nothing."
-- Effect: the update lease, the session and the sign-in request follow the rule of the claim. The budget stays.
+- Effect: the update lease follows the rule of the claim. The budget stays.
 - Conflict: none.
 
 **ADR 64: The audit chain is a start setting, and a change is a migration** (not owner-tagged). Decisions 4 to 7 apply. Current rule: this ADR, with ADR 72, 210.
@@ -59,11 +59,13 @@ These parts of the first version of this proposal need no change:
 - Effect: the note, the marks and the state stay as they are. Only the write gets a comparison.
 - Conflict: none.
 
-**ADR 297: Console sessions are sealed cookies, not stored sessions** (the owner set the direction). Decisions 1 and 2 apply. Current rule: this ADR, with ADR 301, 333, 420.
+**ADR 297: Console sessions are sealed cookies, not stored sessions** (the owner set the direction). Decisions 1, 2, 4 and 23 apply. Current rule: this ADR, with ADR 301, 333, 420.
 
 - Quote (decision 1): "The issuer computes each deadline and each expiry from its own clock at the issue."
-- Effect: this change does not touch the sealed cookies. They stay on the clock of the instance. It changes only the stored sessions and the stored sign-in requests that main still uses.
-- Conflict: none.
+- Quote (title of decision 23): "No session in the database or a backup."
+- Quote (status): "The state of a sign-in is in sealed cookies."
+- Effect: #670 item M23 also names sessions and sign-in requests. ADR 297 is newer than the item and replaces both stored rows with sealed cookies on the clock of the issuer. A move of the rows to the database clock would go against the direction of the owner, and the fresh sign-in check, which reads the access cookie on the clock of the instance, would then compare two clocks. So this change leaves them out. Until the cookies replace the rows, the operator keeps the clocks of the instances in sync, and the guide says so.
+- Conflict: none, because the two parts are out of scope.
 
 **ADR 298: PostgreSQL failover readiness** (not owner-tagged). Decisions 4 and 11 apply. Current rule: this ADR, with ADR 337.
 
@@ -83,4 +85,4 @@ Questions considered and answered:
 
 - Does the record need a version column? No. The statement compares every column. A record that changed and changed back is the record that the writer decided from.
 - Can two instances with different `--audit-chain` settings still disagree? Yes. The setting of each process stays its own, and the readiness check `chain-gate` reports it. #670 item M14 covers the drift of settings.
-- Does this change move every expiry to the database clock? No. It covers the three that #670 item M23 names.
+- Does this change move every expiry to the database clock? No. It covers the lease that #670 item M23 names.
