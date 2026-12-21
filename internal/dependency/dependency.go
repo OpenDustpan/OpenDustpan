@@ -15,6 +15,7 @@ import (
 	"slices"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -39,7 +40,12 @@ var (
 const RecordInterval = time.Hour
 
 // DependentsError reports the number of blocking units without their names.
-type DependentsError struct{ Count int64 }
+type DependentsError struct {
+	// Source is the unit used to count followers in the delete transaction.
+	// A later lookup by name could select a different unit.
+	Source graph.Unit
+	Count  int64
+}
 
 func (e *DependentsError) Error() string { return fmt.Sprintf("%s: %d", ErrHasDependents, e.Count) }
 

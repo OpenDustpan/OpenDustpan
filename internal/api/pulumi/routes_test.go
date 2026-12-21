@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/identity/identitytest"
 	"opendustpan.org/opendustpan/pkg/inventory"
@@ -2062,7 +2063,10 @@ func TestDeleteStackWithHiddenFollowers(t *testing.T) {
 		body   string
 	}{
 		{
-			"blocked", &dependency.DependentsError{Count: 2}, http.StatusConflict, "trigger.dependents",
+			"blocked", &dependency.DependentsError{
+				Source: graph.Unit{Namespace: "acme", Tool: "pulumi", ID: "stk-private"},
+				Count:  2,
+			}, http.StatusConflict, "trigger.dependents",
 			`{"message":"Dependent stacks and workspaces: 2. To delete this stack, use pulumi stack rm --force.","code":409,"errorCode":"trigger.dependents"}`,
 		},
 		{
@@ -2090,7 +2094,7 @@ func TestDeleteStackWithHiddenFollowers(t *testing.T) {
 func checkFollowerDenial(t *testing.T, e audit.Entry, reason string) {
 	t.Helper()
 	if e.Namespace != "acme" || e.Object != "pulumi:acme/web/prod" || e.Action != "unit:manage" ||
-		e.Subject != "tester" ||
+		e.Subject != "tester" || e.ObjectID != "" ||
 		e.Kind != audit.KindChange ||
 		e.Outcome != audit.OutcomeDenied ||
 		len(e.Changes) != 0 ||

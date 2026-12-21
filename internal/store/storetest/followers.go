@@ -29,13 +29,14 @@ type FollowerStore interface {
 // then makes the trigger table unavailable in the isolated test database.
 func CheckFollowerDeleteFailures(
 	t *testing.T,
-	s FollowerStore,
-	source graph.Unit,
+	s FollowerRaceStore,
+	valid trigger.Trigger,
 	entry audit.Entry,
 	breakRead func() error,
 ) {
 	t.Helper()
 	ctx := t.Context()
+	source := valid.Source
 	ns, err := s.GetNamespace(ctx, source.Namespace)
 	if err != nil {
 		t.Fatal(err)
@@ -48,14 +49,19 @@ func CheckFollowerDeleteFailures(
 	if err != nil {
 		t.Fatal(err)
 	}
+	if putErr := s.Triggers().Put(ctx, valid, ns.Fence(), entry); putErr != nil {
+		t.Fatal(putErr)
+	}
 	entry.Action = "unit:manage"
 	entry.Object = "pulumi:acme/web/prod"
 	d := inventory.Deletion{Entry: entry, PurgeAfter: entry.At.Add(time.Hour)}
+	before := sequence(t, s, source.Namespace)
+	refusal := s.DeleteStack(ctx, ref, ns.Fence(), stack.EmptyGuard(), d)
+	checkDeleteConflict(t, s, source, before, refusal)
 	if breakErr := breakRead(); breakErr != nil {
 		t.Fatal(breakErr)
 	}
 	checkUnavailableEdges(t, s, source)
-	before := sequence(t, s, source.Namespace)
 	for _, remove := range []func() error{
 		func() error { return s.DeleteStack(ctx, ref, ns.Fence(), stack.EmptyGuard(), d) },
 		func() error { return s.ForceDeleteStack(ctx, ref, ns.Fence(), d) },
@@ -70,6 +76,20 @@ func CheckFollowerDeleteFailures(
 	}
 	if sequence(t, s, source.Namespace) != before {
 		t.Fatal("failed delete committed an audit change")
+	}
+}
+
+func checkDeleteConflict(t *testing.T, s audit.Store, source graph.Unit, before int64, refusal error) {
+	t.Helper()
+	blocked, ok := errors.AsType[*dependency.DependentsError](refusal)
+	if !ok {
+		t.Fatalf("delete refusal type = %T, want a follower conflict", refusal)
+	}
+	if blocked.Source != source || blocked.Count != 1 || blocked.Error() != "unit has dependents: 1" {
+		t.Fatal("wrong source, count or message for the refused delete")
+	}
+	if sequence(t, s, source.Namespace) != before {
+		t.Fatal("refused delete committed an audit change")
 	}
 }
 
