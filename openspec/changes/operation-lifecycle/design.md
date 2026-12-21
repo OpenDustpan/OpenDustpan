@@ -19,8 +19,9 @@ three cases for apply and destroy.
 - After the signed result arrives, keep the recorded result and log any
   cleanup failure. The failure does not change the outcome.
 
-A coordinator restart, cluster API timeout or server restart that leaves
-the pod running does not change the outcome. The signed result ends the
+Infrastructure trouble that leaves the pod running, for example a
+coordinator restart, a cluster API timeout or a server restart, does not
+change the outcome. The signed result ends the
 fence. Success still requires the evidence below. The signature protocol
 remains open ([question 7](proposal.md#open-questions)).
 
@@ -29,7 +30,8 @@ remains open ([question 7](proposal.md#open-questions)).
 Revoke the job token and step credentials immediately when the server
 confirms that the pod ended or when a user cancels the job. A transient
 error when the server or coordinator contacts the cluster never triggers
-revocation. Cancellation does not establish termination.
+revocation. A user cancel alone does not prove that the pod ended
+(ADR 427 decision 2).
 
 ### Termination evidence
 

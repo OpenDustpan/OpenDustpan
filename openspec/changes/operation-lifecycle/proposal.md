@@ -91,6 +91,8 @@ The lead proposes answers. The project owner decides each question.
    only if confirmation is missing at 15 minutes? For each case, how do
    the fence rules apply with missing logs or a missing signed result?
    What outcome and lock state apply where those rules leave a gap?
+   For example, the signed result reports success, then cleanup fails and
+   the closed logs or the termination evidence never arrive.
    Pod absence alone cannot establish success (ADR 416 decision 3).
 2. If the node disappears during cancel grace or the pod stays in
    `Terminating` after deletion, what deadline, outcome, lock state and
