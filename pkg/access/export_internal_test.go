@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -82,15 +83,15 @@ func RefuseReachWithProofForTest(ctx context.Context, principalID string, target
 	return refuseReach(ctx, principalID, check, nil)
 }
 
-// GrantProofForTest repeats the grant comparison and returns the reader
-// of that one proof so a test can check two reads of it.
-func (s *Service) GrantProofForTest(
-	ctx context.Context, granter identity.Principal, principalID string,
+// GrantWithProofForTest runs Grant and exposes a reader for the proof
+// from the write transaction.
+func (s *Service) GrantWithProofForTest(
+	ctx context.Context, e audit.Entry, granter identity.Principal, in GrantInput,
 ) (func() []HeldAction, error) {
-	check, err := s.missingReachActions(ctx, granter, principalID)
-	if refusal := refuseReach(ctx, principalID, check, err); refusal != nil {
-		return nil, refusal
+	_, proof, err := grantWithProof(ctx, s, e, granter, in)
+	if proof == nil {
+		return nil, err
 	}
 
-	return check.proof.ApprovedReach, nil
+	return proof.ApprovedReach, err
 }

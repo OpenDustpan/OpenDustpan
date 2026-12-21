@@ -360,18 +360,28 @@ type GrantInput struct {
 // "<principal ID>: <holder>, <holder>", with the lines sorted by principal
 // ID.
 func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Principal, in GrantInput) (Grant, error) {
+	g, _, err := grantWithProof(ctx, s, e, granter, in)
+
+	return g, err
+}
+
+// grantWithProof returns the cover proof from the successful write, if
+// the grant required a reach check.
+func grantWithProof(
+	ctx context.Context, s *Service, e audit.Entry, granter identity.Principal, in GrantInput,
+) (Grant, *coverProof, error) {
 	role, err := s.GetRole(ctx, in.Role)
 	if err != nil {
-		return Grant{}, err
+		return Grant{}, nil, err
 	}
 
 	if in.Object, err = s.existingObject(ctx, in.Object); err != nil {
-		return Grant{}, err
+		return Grant{}, nil, err
 	}
 
 	fence, err := s.checkGrant(ctx, in, role)
 	if err != nil {
-		return Grant{}, err
+		return Grant{}, nil, err
 	}
 
 	// Defense in depth: this reach check runs before the write transaction.
@@ -382,24 +392,24 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 	// write: the reach reads the grants, the roles, the callers and the
 	// principals of the whole installation.
 	if reachErr := s.checkPrincipalReach(ctx, granter, in.Object, role); reachErr != nil {
-		return Grant{}, reachErr
+		return Grant{}, nil, reachErr
 	}
 
 	if escErr := s.checkEscalation(ctx, granter, in.Object, role); escErr != nil {
-		return Grant{}, escErr
+		return Grant{}, nil, escErr
 	}
 
 	if agentErr := s.checkGranteeNotAgent(ctx, e, in.Subject, role); agentErr != nil {
-		return Grant{}, agentErr
+		return Grant{}, nil, agentErr
 	}
 
 	s, chain, err := s.prepareGrantWrite(ctx, in.Object)
 	if err != nil {
-		return Grant{}, err
+		return Grant{}, nil, err
 	}
 
 	if e, err = s.withTokenManagers(ctx, e, in.Subject); err != nil {
-		return Grant{}, err
+		return Grant{}, nil, err
 	}
 
 	// Defense in depth: the HTTP handler checks the same bound of the expiry;
@@ -408,7 +418,7 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 	expiresAt := normalizeGrantExpiry(in.ExpiresAt)
 	now := s.Now()
 	if err := validateGrantExpiry(expiresAt, now); err != nil {
-		return Grant{}, err
+		return Grant{}, nil, err
 	}
 	g := Grant{
 		ExpiresAt: expiresAt,
@@ -419,13 +429,21 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 	// The store checks the role and the actions of granter again in the
 	// transaction of the write, so a revoke, a membership change or a role
 	// update that commits first is visible to the check.
-	check := s.grantCheck(granter, in.Object, chain, role.ID)
+	compare := s.grantCheck(granter, in.Object, chain, role.ID)
 
-	if err := s.store.CreateGrant(ctx, g, fence, grantChange(e, g.CreatedAt, fence, GrantRef(g)), check); err != nil {
-		return Grant{}, fmt.Errorf("create grant: %w", err)
+	var proof *coverProof
+	check := func(ctx context.Context, reads GrantReads) error {
+		var checkErr error
+		proof, checkErr = compare(ctx, reads)
+
+		return checkErr
 	}
 
-	return g, nil
+	if err := s.store.CreateGrant(ctx, g, fence, grantChange(e, g.CreatedAt, fence, GrantRef(g)), check); err != nil {
+		return Grant{}, nil, fmt.Errorf("create grant: %w", err)
+	}
+
+	return g, proof, nil
 }
 
 // ConnectGrantCheck returns the check that the connect store runs for the
@@ -1922,20 +1940,34 @@ func (e *escalationError) MissingActions() []HeldAction {
 func (s *Service) checkPrincipalReach(
 	ctx context.Context, granter identity.Principal, obj identity.Object, role Role,
 ) error {
+	_, err := s.checkedPrincipalReach(ctx, granter, obj, role)
+
+	return err
+}
+
+func (s *Service) checkedPrincipalReach(
+	ctx context.Context, granter identity.Principal, obj identity.Object, role Role,
+) (reachCheck, error) {
+	var empty reachCheck
+
 	if granter.Admin {
-		return nil
+		return empty, nil
 	}
 
 	kind, ok := KindOf(obj)
 	if !ok || kind != ObjectPrincipal || !delegationAction(role) {
-		return nil
+		return empty, nil
 	}
 
 	principalID := obj.PrincipalID()
 
 	check, err := s.missingReachActions(ctx, granter, principalID)
 
-	return refuseReach(ctx, principalID, check, err)
+	if refusal := refuseReach(ctx, principalID, check, err); refusal != nil {
+		return empty, refusal
+	}
+
+	return check, nil
 }
 
 // refuseReach turns the result of the reach compare into the answer of
