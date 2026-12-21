@@ -5,7 +5,7 @@
 ## 1. Failing tests
 
 - [x] 1.1 TestPollSkipCounterCountsJobsAfterTheBound polls a runner with 10, 64, 70 and 69 matching jobs on SQLite and PostgreSQL. The cumulative samples are 0, 0, 6 and 11.
-- [x] 1.2 TestProbeMetricsRouteListsTheCounter checks the exact zero sample at startup and the updated sample. TestClaimPollCountsBoundSkips covers the bound. TestClaimSkipsMoveTheMetric covers the built-in store observer.
+- [x] 1.2 TestProbeMetricsRouteListsTheCounter checks the exact zero sample at startup and the updated sample. TestClaimPollCountsBoundSkips covers the bound. TestClaimSkipsMoveTheMetric covers the built-in store observer. TestFailedClaimDoesNotCountPollSkips and TestClaimAfterAFailedCountStillAssigns cover a failed claim and a failed count.
 
 ## 2. Definition of done
 
