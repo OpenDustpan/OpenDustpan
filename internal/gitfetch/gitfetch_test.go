@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -535,6 +536,13 @@ func TestNewChecksTheConfiguration(t *testing.T) {
 		{"a negative time limit", func(cfg *gitfetch.Config) { cfg.Timeout = -1 }, false},
 		{"a negative idle time", func(cfg *gitfetch.Config) { cfg.IdleTimeout = -1 }, false},
 		{"a negative byte limit", func(cfg *gitfetch.Config) { cfg.MaxPack = -1 }, false},
+		{"the byte limit of the source", func(cfg *gitfetch.Config) { cfg.MaxPack = source.MaxPack }, true},
+		{
+			"a byte limit above the limit of the source",
+			func(cfg *gitfetch.Config) { cfg.MaxPack = source.MaxPack + 1 },
+			false,
+		},
+		{"the largest byte limit", func(cfg *gitfetch.Config) { cfg.MaxPack = math.MaxInt64 }, false},
 	}
 
 	for _, tt := range tests {
