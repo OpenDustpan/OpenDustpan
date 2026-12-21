@@ -12,7 +12,7 @@ Send each request over HTTPS with your personal access token in the
 `namespace:read` on `acme`, `unit:read` on both workspaces and
 `unit:manage` and `unit:run-plan` on `app`.
 
-Use a namespace with one [runner pool](runner-pools.md#make-a-pool) for
+Use a namespace with at least one [runner pool](runner-pools.md#make-a-pool) for
 `jobs`. The server checks for at least one such pool when you save the
 trigger and again when you fire it. Without one, you get 409
 `runner.pool-required`.
@@ -25,7 +25,7 @@ GET /api/dustpan/v1/namespaces/acme/units
 
 In the 200 response, find both entries in `units` by `tool` and `name`.
 If a workspace is not on the page and the response has `nextPageToken`,
-send the request again with that value as `pageToken`.
+send the request again with that value in the `pageToken` query parameter.
 Use their `unitID` values in place of the example IDs below.
 
 | Workspace | Role | Example ID |
