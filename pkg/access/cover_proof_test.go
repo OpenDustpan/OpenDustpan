@@ -52,13 +52,13 @@ func newCoverReaches(t *testing.T) coverReaches {
 	}
 }
 
-// compareHeld orders held actions by object and then by action.
-func compareHeld(a, b access.HeldAction) int {
-	if c := strings.Compare(a.Object.String(), b.Object.String()); c != 0 {
+// compareApproved orders held actions by action and then by object.
+func compareApproved(a, b access.HeldAction) int {
+	if c := strings.Compare(string(a.Action), string(b.Action)); c != 0 {
 		return c
 	}
 
-	return strings.Compare(string(a.Action), string(b.Action))
+	return strings.Compare(a.Object.String(), b.Object.String())
 }
 
 // TestCoverProof tests newCoverProof in one table: a holder that covers the
@@ -126,7 +126,7 @@ func TestCoverProof(t *testing.T) {
 			t.Errorf("%s: got %+v, want %+v (err = %v)", tc.name, gotShape, wantShape, proofErr)
 		}
 
-		if !slices.IsSortedFunc(res.Approved, compareHeld) {
+		if !slices.IsSortedFunc(res.Approved, compareApproved) {
 			t.Errorf("%s: approved reach is not sorted: %v", tc.name, res.Approved)
 		}
 	}
