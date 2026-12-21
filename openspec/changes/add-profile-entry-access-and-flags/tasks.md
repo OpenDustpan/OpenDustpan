@@ -1,0 +1,25 @@
+## 0. Before the code
+
+- [ ] 0.1 Get the answers to the open questions of the proposal and write "none" with the answers. Do not start task 1 before. Check: the section "Open questions" says "none".
+- [ ] 0.2 Read each fact of "What main already does" on the current main, and record each difference in the pull request body. Check: the pull request body lists the differences, or says that there are none.
+
+## 1. Failing tests
+
+- [ ] 1.1 Add the parser cases in NEW file `pkg/profile/entry_access_test.go`: each value of the access, each flag on each access, a flag on a plain value, a bad ID, one ID two times. Check: `go test ./pkg/profile -run TestEntryAccess` fails on main.
+- [ ] 1.2 Add the comparison cases in the same file: set, clear, removal, rename, move, a copied `$sealed` text, a new `$secret`, a changed login block, a changed path that the block reads, and a document before with no IDs. Check: `go test ./pkg/profile -run TestFlagChanges` fails on main.
+- [ ] 1.3 Add the handler cases in NEW file `internal/api/profile/entry_access_test.go`: the fields of a read, the warning, and each error with its code. Check: `go test ./internal/api/profile -run TestEntryAccess` fails on main.
+
+## 2. Build
+
+- [ ] 2.1 Add the entry keys, the block fields and their checks to `pkg/profile/document_check.go` and `pkg/profile/document.go`. Each check has a removal test in 1.1. A read of a stored document runs the same checks. Check: 1.1 passes.
+- [ ] 2.2 Write the IDs at the save and refuse an unknown or repeated ID, in NEW file `pkg/profile/entry_id.go`. The removal test saves the ID of another profile. Check: the ID scenarios pass.
+- [ ] 2.3 Add `FlagChanges` and `FlagError`, and add the access to `RoutingChanges`, which ignores `$id`. Call one shared function from `pkg/profile/service.go`, `pkg/profile/service_tags.go` and `pkg/profile/service_retract.go`. For each of the five callers (create, save, rollback, tag move, retract), a removal test fails without the guard, and a test reads the denied audit entry. Check: 1.2 and the service tests pass.
+- [ ] 2.4 Write one audit entry for each flag that is set or cleared, in the transaction of the write. Check: a service test reads the entries.
+- [ ] 2.5 Add the code `profile.flag-change-needs-manage` to `internal/errcode/catalog_profile.go`, the fields to `internal/api/profile/handlers.go`, and generate the API description again. Check: 1.3 passes and `make generate` changes nothing.
+- [ ] 2.6 Add the terms "Entry access", "Entry ID", "Allowed for untrusted previews" and "Allowed for review-unit applies" to `GLOSSARY.md`. Check: `make docs-lint` passes.
+
+## 3. Done
+
+- [ ] 3.1 Add the keys, the rules, the errors and the note about a document in Git to `docs/reference/profiles-api.md`. Check: `make docs-lint` passes.
+- [ ] 3.2 Add an e2e step to the profiles step in `e2e/`: save two accesses, read the IDs, set a flag as a manager, and show the 403 of a writer. Check: `make e2e` passes for that step on both stores.
+- [ ] 3.3 Run the usability check from the docs page alone, and run `make check`. Check: zero findings.
