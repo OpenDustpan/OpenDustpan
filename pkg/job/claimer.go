@@ -802,7 +802,10 @@ func (c *DurableClaimer) claimOnce(
 
 	if ev == EventPhaseFailed {
 		pe := phaseEnd{
-			event: ev, reason: why, delivery: nil, entries: nil,
+			event: ev, reason: why, delivery: nil,
+			// The claim is refused, because its run would repeat a change. The
+			// entry commits with the end of the phase.
+			entries: []audit.Entry{c.claimEntry(op, &j, audit.OutcomeDenied, why)},
 			operation: OperationEnd{
 				Claim:   op.Claim,
 				Kind:    EndFail,

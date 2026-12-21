@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -1241,6 +1242,35 @@ func testTakeoverAfterChange(t *testing.T, h Harness) {
 		if op := opState(t, h, a.Claim); op.State != durable.StateFailed {
 			t.Fatalf("operation after a takeover after %s = %s, want failed", tc.name, op.State)
 		}
+	
+		checkRefusedReplay(t, h, &got)
+	}
+}
+
+// checkRefusedReplay fails unless the audit log has exactly one denied
+// runner:claim entry of the job j: the entry of the runner whose takeover the
+// claimer refused, with the reason of the job.
+func checkRefusedReplay(t *testing.T, h Harness, j *job.Job) {
+	t.Helper()
+
+	entries, err := h.Domain.AuditEntries(t.Context(), j.Spec.Unit.Namespace())
+	if err != nil {
+		t.Fatalf("AuditEntries: %v", err)
+	}
+
+	var denied []audit.Entry
+
+	for i := range entries {
+		e := &entries[i]
+		if e.Action == string(job.ActionRunnerClaim) && e.Outcome == audit.OutcomeDenied && e.JobID == string(j.ID) {
+			denied = append(denied, *e)
+		}
+	}
+
+	if len(denied) != 1 || denied[0].Subject != runnerTwo || denied[0].Reason != j.Reason ||
+		denied[0].Object != j.Spec.Unit.String() || denied[0].ObjectID != j.Spec.Unit.UnitID() {
+		t.Fatalf("denied entries of the refused replay = %+v; want one of %s with the reason %q", denied, runnerTwo,
+			j.Reason)
 	}
 }
 
