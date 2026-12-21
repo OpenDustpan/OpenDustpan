@@ -244,6 +244,17 @@ func TestSignedPluginDownload_NoSigner(t *testing.T) {
 	outside := f.call(t, "", http.MethodGet, signedBase+"x/"+pulumiArchive, nil)
 	wantCode(t, "a token outside the form", outside, http.StatusForbidden)
 
+	// The server has no signer, so only the handler can answer 403. The first
+	// token passes the allowlist, and only the length check refuses it. The
+	// second one is over the bound of the allowlist and over the length.
+	head := "pu1.sk-aaaaaaaaaaaaaaaaaaaa."
+	tail := "." + strings.Repeat("A", 43) + "/" + pulumiArchive
+
+	for name, payload := range map[string]int{"token length": 1000, "payload length": 1001} {
+		got := f.call(t, "", http.MethodGet, signedBase+head+strings.Repeat("A", payload)+tail, nil)
+		wantCode(t, "a token over the bound of the "+name, got, http.StatusForbidden)
+	}
+
 	inForm := signedBase + "pu1.sk-aaaaaaaaaaaaaaaaaaaa.AAAA." + strings.Repeat("A", 43) + "/" + pulumiArchive
 
 	got := f.call(t, "", http.MethodGet, inForm, nil)

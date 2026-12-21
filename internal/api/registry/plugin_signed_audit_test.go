@@ -2,6 +2,7 @@ package registry_test
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -108,8 +109,10 @@ func signedCases() []signedCase {
 			wantCode(t, "revoke", e.f.call(t, "admin", http.MethodPost, lifecyclePath+"/revoke",
 				[]byte(`{"reason":"unsafe"}`)), http.StatusNoContent)
 		}, http.StatusConflict, audit.OutcomeDenied, ""},
-		{"a grant that ended", func(_ *testing.T, e signedEnv) { e.off.Store(true) },
-			http.StatusNotFound, audit.OutcomeDenied, ""},
+		{
+			"a grant that ended", func(_ *testing.T, e signedEnv) { e.off.Store(true) },
+			http.StatusNotFound, audit.OutcomeDenied, "",
+		},
 	}
 }
 
@@ -146,48 +149,39 @@ func TestSignedPluginDownload_AuditNamesURL(t *testing.T) {
 func (e signedEnv) issueEntry(t *testing.T) audit.Entry {
 	t.Helper()
 
-	for _, entry := range e.entries(t) {
-		if entry.Reason == "plugin download URL issued" {
-			return entry
-		}
+	entries := e.entries(t)
+
+	i := slices.IndexFunc(entries, func(entry audit.Entry) bool { return entry.Reason == "plugin download URL issued" })
+	if i < 0 {
+		t.Fatal("no entry of the issue")
 	}
 
-	t.Fatal("no entry of the issue")
-
-	var none audit.Entry
-
-	return none
+	return entries[i]
 }
 
 func (e signedEnv) wantDownloadEntry(t *testing.T, tc signedCase, issued *audit.Entry) {
 	t.Helper()
 
-	found := 0
+	entries := slices.DeleteFunc(e.entries(t), func(entry audit.Entry) bool {
+		return entry.Reason == issued.Reason || changeOf(&entry, "registry.urlIssuance") == ""
+	})
+	if len(entries) != 1 {
+		t.Fatalf("%d entries of the download, want 1", len(entries))
+	}
 
-	for _, entry := range e.entries(t) {
-		if entry.Reason == issued.Reason || changeOf(&entry, "registry.urlIssuance") == "" {
-			continue
-		}
+	entry := &entries[0]
+	if entry.Subject != "reader" || entry.Outcome != tc.outcome {
+		t.Errorf("entry = %s %s, want reader %s", entry.Subject, entry.Outcome, tc.outcome)
+	}
 
-		found++
-
-		if entry.Subject != "reader" || entry.Outcome != tc.outcome {
-			t.Errorf("entry = %s %s, want reader %s", entry.Subject, entry.Outcome, tc.outcome)
-		}
-
-		for _, key := range []string{"registry.urlIssuance", "registry.urlKeyId", "registry.urlExpiresAt"} {
-			if want := changeOf(issued, key); want == "" || changeOf(&entry, key) != want {
-				t.Errorf("%s = %q, want %q as in the entry of the issue", key, changeOf(&entry, key), want)
-			}
-		}
-
-		if grants := changeOf(&entry, "registry.readGrants"); grants != tc.grants {
-			t.Errorf("grants = %q, want %q", grants, tc.grants)
+	for _, key := range []string{"registry.urlIssuance", "registry.urlKeyId", "registry.urlExpiresAt"} {
+		if want := changeOf(issued, key); want == "" || changeOf(entry, key) != want {
+			t.Errorf("%s = %q, want %q as in the entry of the issue", key, changeOf(entry, key), want)
 		}
 	}
 
-	if found != 1 {
-		t.Errorf("entries of the download that name the URL = %d, want 1", found)
+	if got := changeOf(entry, "registry.readGrants"); got != tc.grants {
+		t.Errorf("registry.readGrants = %q, want %q", got, tc.grants)
 	}
 }
 
@@ -265,24 +259,34 @@ func TestSignedPluginDownload_NoSecretInLogs(t *testing.T) {
 			got := e.download(t, token)
 			wantCode(t, tc.name, got, tc.status)
 
-			var text strings.Builder
-
-			text.WriteString(e.logs.String())
-
-			if tc.status != http.StatusOK {
-				text.WriteString(got.body)
+			if tc.status == http.StatusOK {
+				got.body = ""
 			}
 
-			for _, entry := range e.entries(t) {
-				text.WriteString(entryText(entry))
-			}
-
-			parts := strings.Split(token, ".")
-			for _, secret := range []string{token, parts[2], parts[3]} {
-				if strings.Contains(text.String(), secret) {
-					t.Error("a log record, an audit entry or a refusal holds a part of the token")
-				}
-			}
+			e.wantNoToken(t, token, got.body)
 		})
+	}
+}
+
+// wantNoToken fails t when a log record, an audit entry or the refusal holds a
+// part of the token.
+func (e signedEnv) wantNoToken(t *testing.T, token, refusal string) {
+	t.Helper()
+
+	var text strings.Builder
+
+	text.WriteString(e.logs.String())
+	text.WriteString(refusal)
+
+	entries := e.entries(t)
+	for i := range entries {
+		text.WriteString(entryText(entries[i]))
+	}
+
+	parts := strings.Split(token, ".")
+	for _, secret := range []string{token, parts[2], parts[3]} {
+		if strings.Contains(text.String(), secret) {
+			t.Error("a log record, an audit entry or a refusal holds a part of the token")
+		}
 	}
 }

@@ -213,7 +213,7 @@ func TestSessionAuth_URLTokenIsNotACookie(t *testing.T) {
 	}
 
 	claims, err := pluginurl.NewClaims("ns-abcdefghij0123456789", "acme", "payments", "1.0.0",
-		pluginurl.Issuer{Subject: "corp:alice", Kind: identity.KindPerson, Admin: true})
+		pluginurl.Issuer{PrincipalID: "prn-alice", Subject: "corp:alice", Kind: identity.KindPerson, Admin: true})
 	if err != nil {
 		t.Fatalf("NewClaims: %v", err)
 	}
@@ -227,7 +227,11 @@ func TestSessionAuth_URLTokenIsNotACookie(t *testing.T) {
 
 	_, _, err = newChecker(t, f).Authenticate(request(t, http.MethodGet, u.Token, nil))
 	if !errors.Is(err, identity.ErrUnauthenticated) || f.calls != 0 {
-		t.Fatalf("a URL token as the session cookie = %v after %d reads, want ErrUnauthenticated and none", err, f.calls)
+		t.Fatalf(
+			"a URL token as the session cookie = %v after %d reads, want ErrUnauthenticated and none",
+			err,
+			f.calls,
+		)
 	}
 
 	caller, err := authenticateWith(t, f, h, u.Token)

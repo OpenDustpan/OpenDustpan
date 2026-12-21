@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/registry"
 	"opendustpan.org/opendustpan/pkg/registry/pgpverify"
 )
@@ -42,6 +43,26 @@ type registrySettings struct {
 	keys     registry.KeyStore
 }
 
+// checkPluginSpools refuses a negative bound of the plugin spools.
+func checkPluginSpools(cfg *settings) error {
+	// Defense in depth: the start check of the binary and service.New refuse a
+	// negative bound too. This check stays so that a program that embeds the
+	// server gets an error that names the option, also with no registry store.
+	if cfg.maxPluginSpools < 0 {
+		return fmt.Errorf("%w: WithMaxPluginSpools needs 0 or more, got %d", ErrInvalidOption, cfg.maxPluginSpools)
+	}
+
+	if cfg.maxPluginSpoolsPerPrincipal < 0 {
+		return fmt.Errorf(
+			"%w: WithMaxPluginSpoolsPerPrincipal needs 0 or more, got %d",
+			ErrInvalidOption,
+			cfg.maxPluginSpoolsPerPrincipal,
+		)
+	}
+
+	return nil
+}
+
 // newRegistryService builds the registry service, or returns nil when no
 // registry store is set. onFailure counts a refused publish whose audit entry
 // could not be written. grants names the grants in the entries of the signed
@@ -49,19 +70,8 @@ type registrySettings struct {
 func newRegistryService(
 	cfg *settings, grants *access.Service, ring *sessionkeysvc.Ring, onFailure func(),
 ) (*service.Service, error) {
-	// Defense in depth: the start check of the binary and service.New refuse a
-	// negative bound too. This check stays so that a program that embeds the
-	// server gets an error that names the option, also with no registry store.
-	if cfg.maxPluginSpools < 0 {
-		return nil, fmt.Errorf("%w: WithMaxPluginSpools needs 0 or more, got %d", ErrInvalidOption, cfg.maxPluginSpools)
-	}
-
-	if cfg.maxPluginSpoolsPerPrincipal < 0 {
-		return nil, fmt.Errorf(
-			"%w: WithMaxPluginSpoolsPerPrincipal needs 0 or more, got %d",
-			ErrInvalidOption,
-			cfg.maxPluginSpoolsPerPrincipal,
-		)
+	if err := checkPluginSpools(cfg); err != nil {
+		return nil, err
 	}
 
 	if cfg.registry == nil || cfg.registry.releases == nil || cfg.registry.keys == nil {
@@ -73,6 +83,12 @@ func newRegistryService(
 	}
 
 	verifier := pgpverify.Verifier{Now: nil}
+
+	// pluginSignerOf returns no signer when the store keeps no principals.
+	principals, ok := cfg.namespaceStore.(principal.Store)
+	if !ok {
+		principals = nil
+	}
 
 	signer, err := pluginSignerOf(cfg, ring)
 	if err != nil {
@@ -121,6 +137,7 @@ func newRegistryService(
 		MaxPluginSpoolsPerPrincipal: cfg.maxPluginSpoolsPerPrincipal,
 		PluginURLs:                  signer,
 		Grants:                      namer,
+		Principals:                  principals,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("registry service: %w", err)
@@ -209,10 +226,13 @@ func newRegistryProtocol(
 // purpose keys of ring. With no ring it returns no signer: the lookup and the
 // signed download then answer 503. A ring whose versions retire before a URL
 // ends stops the start.
+//
+// A URL is bound to the ID of the principal record of its issuer. A store with
+// no principals has no such ID, so it gets no signer either.
 func pluginSignerOf(cfg *settings, ring *sessionkeysvc.Ring) (*pluginurl.Signer, error) {
 	var none *pluginurl.Signer
 
-	if ring == nil {
+	if _, ok := cfg.namespaceStore.(principal.Store); !ok || ring == nil {
 		return none, nil
 	}
 
