@@ -7,13 +7,25 @@ isolation kind next to `firecracker`, `gvisor` and `process` (ADR 137
 decision 2, `runner.Isolation` in `pkg/runner`). The prototype code is not
 in the repository. The section "Reproduce" gives each step.
 
-Verdict: **succeeds in part.** OpenTofu `init`, `plan` and `apply` with
-two real providers (`random` and `http`) ran fully inside wazero, with no
-process start. The only network of the guest was one host function that
-connects to a stand-in for the job proxy. It needs a fork of OpenTofu and a rebuild of each provider.
-It is 18 to 49 times slower than native in wall time, and uses about 13
-times more memory. The Pulumi CLI did not run: the spike found a route for
-Pulumi YAML only, and did not build it.
+Verdict, for each route:
+
+- **Route A, the tools built for `wasip1`: succeeds in part.** OpenTofu
+  `init`, `plan` and `apply` with two real providers (`random` and `http`)
+  ran fully inside wazero, with no process start. The only network of the
+  guest was one host function that connects to a stand-in for the job
+  proxy. It needs a fork of OpenTofu, and a rebuild from source of each
+  provider into one module, from a catalog that no registry gives. It is
+  18 to 49 times slower than native in wall time, and uses about 13 times
+  more memory. Of the Pulumi languages, only YAML (size L) and Go (size L)
+  have a route. Python, Node.js, .NET and Java fail now.
+- **Route B, an emulator in the sandbox: not determined.** `container2wasm`
+  can put an unchanged Linux image with the release binaries into a WASI
+  module, with an interpreter of x86_64 or riscv64. The classifier of the
+  agent session refused the conversion, so there is no measurement.
+- **Recommendation:** measure route B first (size S). It keeps the release
+  binaries, the registry, the signatures and the lock file, and needs no
+  new user configuration. Start product work on route A only for a fixed
+  catalog, and only if route B is too slow for the owner.
 
 ## Why
 
@@ -28,15 +40,23 @@ slow. This spike measures how slow, and says what the route needs.
 - Machine: one Linux VM (kernel 6.18.44, itself a Firecracker guest), 4
   vCPU Intel Xeon at 2.10 GHz, 16 GiB of memory, amd64. Go 1.27.4, and the
   toolchain 1.27.5 that OpenTofu asks for.
-- Sources: OpenTofu v1.13.12 (`a8c66aa9`), terraform-provider-random 3.9.1
-  (`c6d5d6c9`), terraform-provider-http 3.6.3 (`fe3177fe`), wazero v1.12.0,
-  Pulumi v3.282.0 (`563a2a12`), Pulumi YAML v1.41.1 (`a6234ccd`). All from
-  their own repositories through the Go module proxy or `git clone`.
-- Wasmtime: the classifier of the agent session refused the download of the
-  Wasmtime 52.0.0 release binary. The spike did not work around the
-  refusal, and did not use `wasmtime-go`, which bundles the same prebuilt
-  library. So Wasmtime has no measurement here. Its comparison comes from
-  its documentation only.
+- Sources: OpenTofu v1.13.12 (`a8c66aa9`), wazero v1.12.0, Pulumi
+  v3.282.0 (`563a2a12`), Pulumi YAML v1.41.1 (`a6234ccd`). The providers
+  `random` and `http` are the default branches of their repositories at
+  `c6d5d6c9` and `fe3177fe`. The top entries of their changelogs are 3.9.1
+  and 3.6.3, but these commits are not the tags: tag `v3.9.1` is `b59b1791`
+  and tag `v3.6.3` is `ec52495f`. All from their own repositories through
+  the Go module proxy or `git clone`.
+- Refusals: the classifier of the agent session refused three steps. The
+  spike did not work around them:
+  - The download of the Wasmtime 52.0.0 release binary. The spike also did
+    not use `wasmtime-go`, which bundles the same prebuilt library. So
+    Wasmtime has no measurement here. Its comparison comes from its
+    documentation only.
+  - The download of the Pulumi CLI v3.282.0 release from
+    `get.pulumi.com`. So no Pulumi program ran end to end.
+  - The run of `c2w` on the prepared image (see "Route B"). So route B has
+    no measurement and no profile.
 - A host program (`wasihost`, 270 lines of Go, wazero only, `CGO_ENABLED=0`,
   a static binary of 7.6 MiB) runs one WASI preview 1 module with one
   preopened directory as `/`, a memory cap, a deadline, a compilation
@@ -122,9 +142,8 @@ What this route needs for each provider:
 - The Go source of the provider, and a rebuild for each provider version.
   The team cannot bring a provider binary. The build of the module fixes
   the set of providers.
-- Its dependencies must build for `wasip1`. This spike did not try a large
-  provider such as AWS. Its size and its build for `wasip1` are not known
-  from this spike.
+- Its dependencies must build for `wasip1`. See "Providers that do not
+  build for `wasip1`".
 - One version of each shared Go module for OpenTofu and all providers in one
   module graph. A conflict between provider versions blocks the build.
 
@@ -333,15 +352,27 @@ The route that could work, from these facts:
 4. Link each provider. The bridge of Pulumi wraps many Terraform
    providers, so each such provider also links the bridge.
 
-Program languages:
+### Pulumi languages
 
-- YAML: possible by the route above.
-- Go: the CLI builds a Go program with the Go toolchain at run time. A Go
-  compiler in the sandbox is not practical. A program that the team builds
-  for `wasip1` in advance would need the same linking.
-- Node.js, TypeScript, Python, .NET, Java: the runtime of the language must
-  run in the sandbox, with the Pulumi SDK and its gRPC library. The spike
-  did not try them. It found no evidence that any of them can work now.
+A Pulumi program runs in the runtime of its language, and talks gRPC to the
+engine (the resource monitor) through the Pulumi SDK. So in the sandbox,
+the runtime, the SDK, the gRPC library of the language and each dependency
+of the team must run on WASI. No end-to-end run was possible: the CLI does
+not build for `wasip1`, the classifier refused the download of the CLI, and the Go SDK
+does not build for `wasip1` (below).
+
+| Language | WASI runtime | gRPC in the SDK | Dependencies of the team | Verdict |
+| --- | --- | --- | --- | --- |
+| YAML | The language host is Go, so `wasip1` is upstream. It fails in 5 packages at the first layer. | `grpc-go`, which runs in the tofu module of this spike | None: the template runs in the language host | Possible, size L, with the CLI port |
+| Go | `wasip1` is upstream | `grpc-go`. The SDK (`sdk/v3` v3.282.0) fails with `pulumi-random/sdk/v4` v4.21.6. It fails in 4 packages: `muesli/termenv`, the SDK `internal/third_party/clipboard`, `pkg/term/termios`, `djherbis/times` | No cgo on `wasip1`. A module with a file for each operating system and none for `wasip1` fails. Settings: the Go module proxy settings of "Getting providers and plugins". | Possible, size L. Patch the SDK and build the program on the host (the CLI runs `go build` at run time today). Then link it with the engine in one module, or join two modules through host functions. |
+| Python | CPython `wasm32-wasi` is tier 2 of PEP 11 since 3.13. `subprocess`, `ssl` and `selectors` are not available on WASI, and the start of threads can be off. | The `pulumi` package 3.282.0 requires `grpcio`, a C extension. None of the 61 files of `grpcio` 1.86.1 on PyPI is for wasm, WASI or Pyodide. | Each package with a C extension needs a WASI build. Each install script that starts a program fails. Settings: the package index (`PIP_INDEX_URL`) and its certificate. | Fails now. It needs `grpcio` for WASI or a gRPC client in pure Python with a WASI transport: size L, not known if possible |
+| Node.js, TypeScript | No WASI build of Node.js: its `BUILDING.md` lists no wasm or WASI platform. The spike did not check other JavaScript engines. | `@grpc/grpc-js`, which needs the `http2` and `net` modules of Node.js | Each package with a native addon or an install script fails. Settings: the registry (`npm_config_registry`) and its certificate. | Fails |
+| .NET | The spike found no supported WASI platform. The MSTest documentation names custom .NET 10 hosts for browser or WASI, on one thread. | NuGet `Pulumi` 3.122.1 depends on `Grpc.AspNetCore.Server` (a Kestrel server) and `Grpc.Net.Client` | Native libraries fail. Settings: the NuGet source. | Fails |
+| Java | The spike found no WASI build of a JVM | Maven `com.pulumi:pulumi` 1.13.2 depends on `grpc-netty-shaded` | Native libraries fail. Settings: the Maven repository. | Fails |
+
+The language host of each language other than YAML also starts the
+runtime as a process (for example `python3` or `node`), so it has the
+same process start problem as the plugins.
 
 ### Operation
 
@@ -360,6 +391,233 @@ What "deploy one thing" would be for the WASI route:
   program of the team (ADR 134 decision 5: "The launcher starts `Args[0]`
   with `Args[1:]`") cannot run.
 
+## Getting providers and plugins (question 8)
+
+This section is for route A, where each provider is Go source that the
+release builds for `wasip1` and links into the tool module. Route B runs
+the release binaries and needs none of it (see "Route B").
+
+### Where the build runs
+
+On the host, or in a build job outside the sandbox. Not in the sandbox:
+
+- The Go toolchain builds for `wasip1`: `cmd/go`, `cmd/compile` and
+  `cmd/link` each build. In wazero, `go version` (`go1.27.4 wasip1/wasm`)
+  and `go env` work.
+- `go build` in wazero fails at once: `RLock /hello/go.mod: unsupported
+  operation` (no file locks on WASI preview 1). Past that, `cmd/go` starts
+  `compile` and `link` as processes, and `syscall.StartProcess` on
+  `wasip1` returns `ENOSYS` (`syscall/syscall_wasip1.go`).
+- `compile.wasm` alone, started by hand in wazero, compiled a package with
+  no imports to a 1,722-byte archive. The first run took 26.9 s with a peak
+  RSS of 1,202 MiB, most of it the compile of `compile.wasm` by wazero.
+- So a toolchain in the sandbox needs a `cmd/go` that calls the compiler
+  and the linker in process, and a no-op file lock: size L, a fork of the
+  Go toolchain.
+
+Build times on the machine of "Method", with `GOOS=wasip1 GOARCH=wasm`:
+
+| Provider | Cold build cache, warm module cache | Warm build cache | Native, cold build cache | Module size |
+| --- | --- | --- | --- | --- |
+| `random` (default branch) | 35.9 s | 0.19 s | 35.5 s | 36.2 MB |
+| `google` (default branch, 8.13.0 not released) | 131 s, with a module cache shared with 7 other providers | not measured | not measured | 291.6 MB |
+
+The shared Go build cache of the agent session (`GOCACHEPROG`) may have
+served part of these builds. A build for `wasip1` costs about the same as
+a native build. The size of
+the module and the compile in wazero are the larger costs: each linked
+provider adds its size to the tool module, and each new tool module costs
+a compile of about 66 s for 156 MB on each host (see "Performance").
+
+### Discovery: from a provider address to Go source
+
+The registry does not give the source:
+
+- The download API of `registry.opentofu.org` for `hashicorp/random` 3.9.1
+  gives `download_url` (a release archive on
+  `github.com/opentofu/terraform-provider-random/releases`), `shasum`, the
+  URL of `SHA256SUMS`, its `.sig`, and the GPG keys. The versions API gives
+  `version`, `protocols`, `platforms`. Neither gives a source repository or
+  a Go module path.
+- The docs API on `api.opentofu.org` gives `canonical_addr` `opentofu/random`,
+  an empty `link`, and an empty `fork_of`.
+- The Go module path in `go.mod` of `random` is
+  `github.com/terraform-providers/terraform-provider-random`. It matches
+  neither the repository `hashicorp/terraform-provider-random` nor the fork
+  `opentofu/terraform-provider-random`.
+- `proxy.golang.org` refuses `v3.9.1` for both module paths: `invalid
+  version: module contains a go.mod file, so module path must match major
+  version`. The module path has no `/v3`. So the Go module proxy cannot
+  serve the source of the provider at a release version. The build must
+  get it with `git` at a tag or a commit.
+
+The Pulumi side has the same gap:
+
+- The Go module of the `random` provider is
+  `github.com/pulumi/pulumi-random/provider/v4`. `proxy.golang.org` has no
+  tagged version of it (an empty list, and the latest is a pseudo-version
+  from 2026-12-21). The lookup of `v4.21.6` fails with `unknown revision
+  provider/v4.21.6`: the repository tags `v4.21.6`, not
+  `provider/v4.21.6`, which a module in a subdirectory needs.
+- A bridged Pulumi provider also links the Terraform provider that it
+  wraps, so it needs both sources at matching versions.
+
+So each provider needs a mapping that no registry gives: address and
+version to repository URL, module path, subdirectory, and tag or commit. A
+built-in catalog can hold it for the providers of the release. For each
+other provider, the team must give it.
+
+### Go module proxies
+
+The dependencies of a provider come through the Go module proxy and are
+checked against `go.sum` and the checksum database. The build reads these
+settings:
+
+| Setting | Need |
+| --- | --- |
+| `GOPROXY` | The proxy URL, or `off` with a module cache filled in advance |
+| `GOSUMDB`, `GONOSUMDB` | The checksum database, or the modules that skip it |
+| `GOPRIVATE` | Private modules of the team, which skip the proxy and the checksum database |
+| `GOFLAGS=-mod=mod` | Only when the build changes `go.mod` (a fork such as this spike's, or one module graph for many providers). An unchanged provider builds with `-mod=readonly`. |
+| `GOTOOLCHAIN` | `local`, or the build downloads the Go version that `go.mod` asks for. OpenTofu v1.13.12 asked for 1.27.5, and this spike needed `GOTOOLCHAIN=auto`. |
+| Git credentials | For a private provider repository |
+
+Through the job proxy: the `go` command and `git` use `HTTPS_PROXY`, so a
+build job can reach the proxies only through the job proxy. Its allowlist
+then needs `proxy.golang.org`, `sum.golang.org`, the Git host of each
+provider and, with `GOPROXY=direct` or `GOPRIVATE`, the Git host of each
+such module. The spike did not run a build through the stand-in proxy.
+
+An offline or air-gapped team needs a module proxy inside its network
+with every module of every provider version, a mirror of each provider
+repository, `GOSUMDB=off` or `GONOSUMDB` with `go.sum` as the only check,
+and a Go toolchain of the version that each provider asks for.
+
+### Trust
+
+| Guarantee | Release archive (today) | Build from source (route A) |
+| --- | --- | --- |
+| The author signs the artifact | Yes: `SHA256SUMS` with a GPG signature, keys from the registry | No: the author signs no source. A Git tag can move. |
+| The dependencies are the ones the author used | Inside the binary that the author built | Yes, through `go.sum` and the checksum database, for the dependencies only, not for the provider module itself |
+| The catalog fixes the provider source | Not applicable | Only with a pinned commit hash |
+| The lock file records the hash | Yes: `.terraform.lock.hcl` | No: the fork treats a linked provider as unmanaged, with no lock entry. A product needs its own record. |
+| A second party can check the build | No | Yes, if the build is reproducible. Two builds of `random` with `-trimpath` from two copies of the source gave the same SHA-256 (`a597224707c1368576d6...`). |
+
+So route A loses the signature of the author and the lock file, and
+gains a check by rebuild. The trust moves from the provider author to the
+builder of the catalog.
+
+### Cache
+
+A provider build is a pure function of its inputs, so the key holds them
+all: provider address, version, source commit, the hash of `go.sum`, the Go
+version, `GOOS` and `GOARCH`, and the build flags. In route A the providers
+link into the tool module, so the cache entry that a run uses is the whole
+module: the tool version and the set of provider keys.
+
+- Where: a store that the coordinator controls, addressed by the SHA-256
+  of the module. Never in the job directory.
+- Who writes: only the build job, under its own identity. A run job only
+  reads, and checks the SHA-256 before it loads the module. A run job that
+  can write the cache can put its code into the next job of another team.
+- The compilation cache of wazero is a second cache, of native code. Its
+  key is a SHA-256 of the module and the wazero version, and each entry
+  has a CRC-32 (`internal/engine/wazevo/engine_cache.go`). A CRC finds
+  damage, not a change by an attacker. A writer of that cache can run
+  native code in the host process, outside the sandbox. So it must stay
+  private to the host process of the runner, and no claim may write it.
+
+### Providers that do not build for `wasip1`
+
+All from the default branches, with one shared module cache:
+
+| Provider | Commit | Version in changelog | Result |
+| --- | --- | --- | --- |
+| `null` | `58bbb43` | 3.3.2 | Builds, 37.4 MB |
+| `local` | `366d0e2` | 2.9.1 | Builds, 38.0 MB |
+| `tls` | `da83d51` | 4.4.2 | Builds, 40.7 MB |
+| `time` | `da2af6a` | 0.14.2 | Builds, 37.7 MB |
+| `external` | `a2c6395` | 2.4.2 | Builds, 37.5 MB, but it starts a program at run time, so it fails in the sandbox |
+| `google` | `e0751db` | 8.13.0, not released | Builds in 131 s, 291.6 MB |
+| `kubernetes` | `5ed67ab` | 3.6.0 | Fails: `moby/term` (`unix.Termios` and `unix.IoctlGetWinsize` are not defined on `wasip1`) |
+| `helm` | `0e0a60f` | 3.3.0 | Fails: `moby/term`, `sirupsen/logrus` (`isTerminal`), `lib/pq` (`userCurrent`), `k8s.io/kubectl` (`unix.Umask`). Also `grpc/internal/transport` (`http2.TrailerPrefix` not defined), which fails natively too at this commit, so it is not a WASI cause. |
+| `aws` | `2e4ba701` | 6.76.0, not released | Builds in 909 s, 1,716.9 MB |
+| `azurerm` | `0c50f4d4` | 5.16.0 | Builds in 369 s, 440.3 MB |
+
+The provider builds ran with the shared Go build cache of the agent
+session (`GOCACHEPROG`) on, so their times may include cache hits. Take
+them as lower bounds.
+
+A provider that builds can still fail at run time: each one that calls a
+cloud API must use an HTTP client with the hook of "Network". The spike
+did not check the clients of `google` or `aws`.
+
+### User configuration for each route
+
+| Route | What the team or the operator configures |
+| --- | --- |
+| A, built-in catalog only | Nothing for providers. The operator picks the release. The team cannot add a provider. |
+| A, providers of the team | For each provider: address, version, repository URL, module path and subdirectory, commit. `GOPROXY`, `GOSUMDB` or `GONOSUMDB`, `GOPRIVATE`. Git credentials for private repositories. The job proxy allowlist for the module and Git hosts. A fix of each version conflict in the one module graph. For Pulumi, the same for each plugin and for the Terraform provider under a bridged one. |
+| A, air-gapped | As above, plus a module proxy and Git mirrors inside the network, and the Go toolchains. |
+| B | What the tools need today: the registry or a provider mirror, the lock file and the package index of the language. Also the job proxy allowlist for them. |
+
+## Route B: an emulator in the sandbox
+
+Route B runs the unchanged Linux release binaries of the tools in a CPU
+emulator that is itself a WASI module.
+
+### Projects
+
+| Project | Emulator | CPU translation | WASI needs | State |
+| --- | --- | --- | --- | --- |
+| `container2wasm` (`c2w`), commit `3f0f9be4` | Bochs (`ktock/Bochs` `a88d1f68`) for x86_64, TinyEMU (`ktock/tinyemu-c2w` `e4e9bd19`) for riscv64. Each runs a Linux kernel and the image as its root file system. | Interpretation of each guest instruction. Wizer (`04e49c98`) can snapshot the booted state into the module (`OPTIMIZATION_MODE=wizer`). | WASI preview 1. For the network, one listening socket (wazero `WithTCPListener`, Wasmtime `--tcplisten`), and the host program `c2w-net` (gvisor-tap-vsock) that connects to it and carries Ethernet frames (`--net=socket`). | Active. Its build files make the emulator with wasi-sdk 19 and binaryen 114. The programs `c2w` and `c2w-net` built here. |
+| `qemu-wasm` (`ktock/qemu-wasm` `8604ed49`) | QEMU | TCG with a backend that makes Wasm code at run time | A host that compiles and links the new Wasm modules. Built only for emscripten in a browser (`c2w --to-js`). | No WASI build. A WASI preview 1 guest cannot make and start a new module. |
+
+### What ran
+
+- `c2w` built from source. The image `wasispike/tofu-random:1` (Alpine
+  3.20, the official tofu 1.13.12 binary, a local mirror with the official
+  `random` 3.9.1 archive, and a `main.tf`) works natively in Docker: init
+  0.18 s, plan 0.28 s, apply 0.30 s.
+- The classifier of the agent session refused the conversion of that
+  image to a WASI module with `c2w` (see "Method"). So route B has no
+  run in wazero, no measurement and no profile.
+
+### Costs, from the design
+
+No number from this spike supports this list. It names where the time
+must go, from the source of `c2w`:
+
+1. Each guest instruction runs through the interpreter of Bochs, which
+   itself runs as Wasm code. In route A, the Go compiler makes Wasm and
+   wazero compiles it to native code. So route B is probably slower than
+   route A, by a factor that only a run can give.
+2. The boot of the Linux kernel, on each start without a Wizer snapshot.
+3. The device emulation: disk and network through emulated devices, then
+   the network through a user-space TCP/IP stack in `c2w-net`.
+4. Memory: all guest memory is in the linear memory of the module.
+
+### Fixes, with work to build on
+
+| Fix | Size | Base |
+| --- | --- | --- |
+| Measure first: convert the prepared image, run init, plan and apply in wazero, profile with the wazero `experimental` listener | S | The image and `c2w` of this spike |
+| A Wizer snapshot for each image, kept in a cache | S | `OPTIMIZATION_MODE=wizer` in `c2w` |
+| Network through host functions to the job proxy, in place of the listening socket and `c2w-net` | M | The host functions of route A |
+| A JIT: the guest gives blocks of x86 code to a host function. The host translates them to Wasm, compiles them and links them to the guest memory. | L | The TCG Wasm backend of `qemu-wasm` |
+| User-mode emulation: translate only the user code and serve Linux syscalls in the module, with no kernel and no devices | L | QEMU user mode |
+
+### Route A compared with route B
+
+| | Route A: build for `wasip1` | Route B: emulator in the sandbox |
+| --- | --- | --- |
+| Speed | Measured: 18 to 49 times native, 1.3 GiB | Not measured. Probably slower than A (interpreter). |
+| Tools and providers | A fork of OpenTofu, a rebuild of each provider, a fixed catalog. Pulumi YAML only, size L. | The unchanged release binaries, each provider and each language runtime of a Linux image, in principle |
+| User configuration | See "User configuration for each route": a catalog, or a source mapping and Go module settings for each provider | As today |
+| Process start | None: `local-exec` and `external` fail | Inside the emulated Linux |
+| Isolation | The Wasm runtime and 4 host functions | The same Wasm runtime and host interface. The emulator and the guest kernel run inside the sandbox, so a bug in them stays inside it. |
+| Engineering | M to L, and ongoing for each tool release and each provider | S to measure. Then M to integrate, and L if the speed needs a JIT. |
+
 ## Work for each route
 
 Sizes: S is days, M is weeks, L is months, for one person.
@@ -367,13 +625,18 @@ Sizes: S is days, M is weeks, L is months, for one person.
 | Item | Size | Notes |
 | --- | --- | --- |
 | OpenTofu fork for `wasip1`, kept current with each OpenTofu release | M, then S for each release | 17 files and 5 third-party packages in this spike. Upstream may accept the build tags. |
-| Provider catalog: linked providers, one module graph, one build per release | L, and ongoing | Each provider is a rebuild. The spike did not try a large provider. |
+| Provider catalog: linked providers, one module graph, one build per release | L, and ongoing | Each provider is a rebuild. `aws` alone gives a module of 1.7 GB. |
 | Network: host functions, guest hook, a patch for each HTTP client that does not use the hook | M | Security code: a hostile-case table for each layer. |
 | Coordinator kind: one host process for each claim, limits of the operating system, the job proxy, the handoff | M | The launcher contract needs a change: no step is a process in the sandbox. |
 | Add wazero as a dependency | S | Needs the approval of the owner. |
 | Wasmtime instead of wazero | M | Needs a Rust program or cgo. It gives fuel, epochs and `wasi-sockets`, but Go has no `wasip2` target. |
 | Pulumi CLI with Pulumi YAML | L | Port of the CLI, plugin start in process, linked language host and providers. |
-| Pulumi CLI with Node.js or Python | Not known | No evidence that it can work. |
+| Pulumi CLI with Go programs | L | The YAML work, plus an SDK port and a build of the program on the host. |
+| Pulumi CLI with Python, Node.js, .NET or Java | Not known | No WASI build of the runtime or of the gRPC library of the SDK. |
+| Provider source mapping, build job, cache that only the builder writes | M | See "Getting providers and plugins". |
+| Route B: measure `container2wasm` with the prepared image | S | Blocked in this spike by a refusal. |
+| Route B: network through host functions, a snapshot cache, the runner kind | M | After the measurement. |
+| Route B: a JIT of guest code to Wasm through the host | L | Only if the measurement needs it. Base: `qemu-wasm`. |
 
 ## Reproduce
 
@@ -421,24 +684,53 @@ All files are in `/var/tmp/wasi-spike`. The commands assume Go 1.27 with
    and `cd src/pulumi-yaml && GOOS=wasip1 GOARCH=wasm go build
    ./cmd/pulumi-language-yaml`.
 
+10. Providers: `provbuild/run.sh` clones the default branch of each
+    provider of "Providers that do not build for `wasip1`", builds it with
+    `GOOS=wasip1 GOARCH=wasm go build -trimpath`, and writes
+    `provbuild/results.txt`. Two builds of `random` from two copies of the
+    source give the same SHA-256.
+11. Go toolchain: `GOOS=wasip1 GOARCH=wasm go build -o bin/go.wasm cmd/go`
+    (and `cmd/compile`, `cmd/link`), then `bin/wasihost` with a copy of
+    `GOROOT` as the directory: `go version`, `go env`, `go build`.
+12. Registry and module proxy: `curl -s https://registry.opentofu.org/v1/providers/hashicorp/random/3.9.1/download/linux/amd64`
+    and `curl -s https://proxy.golang.org/github.com/terraform-providers/terraform-provider-random/@v/v3.9.1.info`.
+13. Pulumi Go program: `cd pulumigo && GOOS=wasip1 GOARCH=wasm go build .`.
+14. Route B: build `c2w` and `c2w-net` from `container2wasm` `3f0f9be4`,
+    build the image `routeb/ctx` as `wasispike/tofu-random:1`, then
+    `c2w wasispike/tofu-random:1 routeb/tofu-random.wasm` (refused in this
+    spike) and run it in `wasihost` or the wazero CLI.
+
 ## Verdict
 
-**Succeeds in part.**
+**Route A: succeeds in part. Route B: not determined.**
 
-- OpenTofu: succeeds. `init`, `plan` and `apply` with the real providers
-  `random` and `http` ran fully inside the sandbox, with state on a remote
-  HTTP backend and every connection through the job proxy, and with no
-  process start for user code. It needs a fork of OpenTofu, a rebuild of
-  each provider into one module, and a hook in each HTTP client. It is 18
-  to 49 times slower than native in wall time (a full run of 21 to 31 s
-  against under 1 s), with about 2 s of start for each command, 66 s of
+- Route A, OpenTofu: succeeds. `init`, `plan` and `apply` with the real
+  providers `random` and `http` ran fully inside the sandbox, with state on
+  a remote HTTP backend and every connection through the job proxy, and
+  with no process start for user code. It needs a fork of OpenTofu, a
+  rebuild of each provider into one module, and a hook in each HTTP client.
+  It is 18 to 49 times slower than native in wall time (a full run of 21 to
+  31 s against under 1 s), with about 2 s of start for each command, 66 s of
   compile once for each new module on each host, and about 1.3 GiB of
   memory against about 0.1 GiB.
-- Pulumi CLI: not done. Pulumi YAML has a route of size L. No other
-  program language has a known route.
-- What is missing for a product: a provider catalog that the team cannot
-  extend with its own binaries, a fourth isolation kind in the runner, a
-  launcher contract with no process steps, and limits of the operating
-  system around the runtime.
-</content>
-</invoke>
+- Route A, providers: the release cannot get them from the registry. Each
+  one needs a source mapping, a build with the Go module proxy settings,
+  and a cache that only the builder writes. The signature of the author and
+  the lock file go away. 8 of 10 providers tried build for `wasip1`
+  (`aws` gives a module of 1.7 GB, `azurerm` 440 MB), `external` fails at
+  run time, and `kubernetes` and `helm` fail to build.
+- Route A, Pulumi: the CLI does not build for `wasip1`. YAML and Go have a
+  route of size L each. Python, Node.js, .NET and Java fail now: no WASI
+  build of the runtime or of the gRPC library of the SDK.
+- Route B: `container2wasm` runs unchanged images with an interpreter. It
+  would remove the fork, the catalog and the new user configuration, and
+  allow each language and each provider. Its speed is not known, and is
+  probably below route A. The classifier refused the run, so it has no
+  number.
+- Recommendation: measure route B first (S). If it is too slow for the
+  owner, route A for a fixed catalog of OpenTofu providers is the fallback
+  (M to L, and ongoing).
+- What is missing for a product on either route: a fourth isolation kind
+  in the runner, a launcher contract for a sandbox, limits of the
+  operating system around the runtime, and network through host functions
+  to the job proxy.
