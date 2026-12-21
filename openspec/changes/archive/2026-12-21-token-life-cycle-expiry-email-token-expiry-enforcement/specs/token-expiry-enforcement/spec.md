@@ -2,7 +2,7 @@
 
 ### Requirement: refusal-is-one-type
 
-When the access token authenticator refuses a value, the server SHALL return one refusal type that wraps the unauthenticated error, holds a reason from a fixed list and the token ID, and has one fixed text for every reason.
+When the access token authenticator refuses a value, the server SHALL return one refusal type that wraps the unauthenticated error, holds a reason from a fixed list and the token ID, and has one fixed text for every reason. This does not apply to the IP allowlist of a token: `ip-allowlist-token-lists` gives that refusal.
 
 #### Scenario: same text for every reason
 - **WHEN** the authenticator refuses an unknown, an expired, a revoked, a disabled and an inactive token in turn
@@ -46,7 +46,7 @@ When a request carries a value of the form of an access token secret, the server
 
 ### Requirement: audit-refusal-of-access-token
 
-When the server refuses a value of the form of an access token secret on the request path, the server SHALL write one audit entry in the server scope with the outcome denied, the reason, the source address and the request ID, and the token ID when the token is known.
+When the server refuses a value of the form of an access token secret on the request path, the server SHALL write one audit entry in the server scope with the outcome denied, the reason, the source address and the request ID, and the token ID when the token is known. This does not apply to a refusal by the IP allowlist of a token, which has its own entry, or to a request that the sign-in failure limit refuses with no lookup.
 
 #### Scenario: ended token
 - **WHEN** a client sends an expired token
