@@ -191,7 +191,8 @@ func TestReaderHostile(t *testing.T) {
 			r := newReader(t, jobsFunc(func() (job.Job, error) { return tc.job, tc.err }), tc.parts)
 
 			got, err := r.ReadClaimPlan(t.Context(), "acme", "ws-1", "job-1")
-			if got != (workspace.ClaimPlan{}) || !errors.Is(err, workspace.ErrClaimPlanUnproven) {
+			if got != (workspace.ClaimPlan{ID: "", ReadsDataSource: false}) ||
+				!errors.Is(err, workspace.ErrClaimPlanUnproven) {
 				t.Fatalf("ReadClaimPlan = %v, %v, want ErrClaimPlanUnproven", got, err)
 			}
 		})
@@ -220,7 +221,8 @@ func TestReaderRefusesAnEmptyID(t *testing.T) {
 			r := newReader(t, jobsFunc(func() (job.Job, error) { return j, nil }), partsFunc(part))
 
 			got, err := r.ReadClaimPlan(t.Context(), "acme", tc.ws, tc.job)
-			if got != (workspace.ClaimPlan{}) || !errors.Is(err, workspace.ErrClaimPlanUnproven) {
+			if got != (workspace.ClaimPlan{ID: "", ReadsDataSource: false}) ||
+				!errors.Is(err, workspace.ErrClaimPlanUnproven) {
 				t.Fatalf("ReadClaimPlan = %v, %v, want ErrClaimPlanUnproven", got, err)
 			}
 		})

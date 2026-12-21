@@ -145,7 +145,7 @@ func RunClaimPlans(t *testing.T, newPlans ClaimPlansFactory) {
 			t,
 			claimPlanJobWith(claimPlanManaged),
 		).ReadClaimPlan(ctx, claimPlanNS, claimPlanWS, claimPlanJobID)
-		if got != (workspace.ClaimPlan{}) || !errors.Is(err, context.Canceled) {
+		if got != (workspace.ClaimPlan{ID: "", ReadsDataSource: false}) || !errors.Is(err, context.Canceled) {
 			t.Fatalf("ReadClaimPlan = %v, %v, want context.Canceled", got, err)
 		}
 	})

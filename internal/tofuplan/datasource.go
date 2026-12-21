@@ -31,32 +31,9 @@ func ReadsDataSource(r io.Reader, limit int64) (bool, error) {
 		return false, err
 	}
 
-	// A configuration that is absent or is not an object has no root module, so
-	// it stops at the check of the root module.
-	config, _ := optionalObject(doc["configuration"])
-
-	root, ok := optionalObject(config["root_module"])
-	if !ok || root == nil {
-		return false, fmt.Errorf("%w: the configuration holds no root module", ErrPlanFormat)
-	}
-
-	if errored, isBool := doc["errored"].(bool); doc["errored"] != nil && (!isBool || errored) {
-		return false, fmt.Errorf("%w: the plan ended with an error, so it is not complete", ErrPlanFormat)
-	}
-
-	planned, ok := optionalObject(doc["planned_values"])
-	if !ok {
-		return false, fmt.Errorf("%w: planned_values is not an object", ErrPlanFormat)
-	}
-
-	plannedRoot, ok := optionalObject(planned["root_module"])
-	if !ok {
-		return false, fmt.Errorf("%w: planned_values holds no root module object", ErrPlanFormat)
-	}
-
-	prior, ok := priorStateRoot(doc["prior_state"])
-	if !ok {
-		return false, fmt.Errorf("%w: prior_state does not hold one state", ErrPlanFormat)
+	roots, err := planRoots(doc)
+	if err != nil {
+		return false, err
 	}
 
 	// Each part is read, also after a part that names a data source, so that a
@@ -69,9 +46,9 @@ func ReadsDataSource(r io.Reader, limit int64) (bool, error) {
 	found := false
 
 	for _, read := range []func() (bool, error){
-		func() (bool, error) { return configurationReadsData(root, 0) },
-		func() (bool, error) { return stateReadsData(prior, 0) },
-		func() (bool, error) { return stateReadsData(plannedRoot, 0) },
+		func() (bool, error) { return configurationReadsData(roots.config, 0) },
+		func() (bool, error) { return stateReadsData(roots.prior, 0) },
+		func() (bool, error) { return stateReadsData(roots.planned, 0) },
 		func() (bool, error) { return deferredReadsData(doc["deferred_changes"]) },
 		func() (bool, error) { return listReadsData(doc["resource_changes"], "resource_changes") },
 		func() (bool, error) { return listReadsData(doc["resource_drift"], "resource_drift") },
@@ -85,6 +62,50 @@ func ReadsDataSource(r io.Reader, limit int64) (bool, error) {
 	}
 
 	return found, nil
+}
+
+// moduleRoots are the root modules of the parts of a plan that nest modules.
+type moduleRoots struct {
+	config, prior, planned map[string]any
+}
+
+// planRoots returns the root modules of a complete plan. The configuration is
+// required. The prior state and the planned values are nil when the plan has
+// none.
+func planRoots(doc map[string]any) (moduleRoots, error) {
+	var none, roots moduleRoots
+
+	// A configuration that is absent or is not an object has no root module, so
+	// it stops at the check of the root module.
+	config, _ := optionalObject(doc["configuration"])
+
+	var ok bool
+
+	roots.config, ok = optionalObject(config["root_module"])
+	if !ok || roots.config == nil {
+		return none, fmt.Errorf("%w: the configuration holds no root module", ErrPlanFormat)
+	}
+
+	if errored, isBool := doc["errored"].(bool); doc["errored"] != nil && (!isBool || errored) {
+		return none, fmt.Errorf("%w: the plan ended with an error, so it is not complete", ErrPlanFormat)
+	}
+
+	planned, ok := optionalObject(doc["planned_values"])
+	if !ok {
+		return none, fmt.Errorf("%w: planned_values is not an object", ErrPlanFormat)
+	}
+
+	roots.planned, ok = optionalObject(planned["root_module"])
+	if !ok {
+		return none, fmt.Errorf("%w: planned_values holds no root module object", ErrPlanFormat)
+	}
+
+	roots.prior, ok = priorStateRoot(doc["prior_state"])
+	if !ok {
+		return none, fmt.Errorf("%w: prior_state does not hold one state", ErrPlanFormat)
+	}
+
+	return roots, nil
 }
 
 // configurationReadsData reports whether a module of the configuration, or a
@@ -173,9 +194,11 @@ func deferredReadsData(value any) (bool, error) {
 	changes := make([]any, 0, len(deferred))
 
 	for _, entry := range deferred {
-		// An entry of another form has no resource_change, and the check of the
-		// list refuses the nil value.
-		object, _ := entry.(map[string]any)
+		object, isObject := entry.(map[string]any)
+		if !isObject {
+			return false, fmt.Errorf("%w: an entry of deferred_changes is not an object", ErrPlanFormat)
+		}
+
 		changes = append(changes, object["resource_change"])
 	}
 
