@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -128,6 +129,40 @@ func newTFERepeatEnv(t *testing.T) tfeRepeatEnv {
 		}
 	})
 
+	clock := newRepeatClock()
+	namespaces, workspaces, ws := newWorkspaceServices(t, store, clock)
+
+	handler, err := tfe.NewHandler(tfe.Config{
+		Registry: nil, Authenticator: repeatAuthenticator{}, Authorizer: allowAll(), AddressGate: nil,
+		Logger: slog.New(slog.DiscardHandler), Namespaces: namespaces, Workspaces: workspaces,
+		OutputChecker: newTestOutputChecker(t, allowAll(), workspaces), BaseURL: baseurl.Resolver{},
+		Audit: newTestAudit(), Gate: nil, MaxStateBytes: 0, OnAuditFailure: nil, DenialLimiter: nil,
+		Sessions: nil, SessionPolicy: nil, StateGuard: stategate.Off("the test keeps no gates"), Placer: testPlacer(),
+		Pools: nil,
+	})
+	if err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+
+	return tfeRepeatEnv{handler: handler, store: store, clock: clock, ws: ws}
+}
+
+type workspaceFixtureStore interface {
+	namespace.Store
+	workspace.Store
+	workspace.StateStore
+	collection.Store
+}
+
+func newRepeatClock() *repeatClock {
+	return &repeatClock{mu: sync.Mutex{}, now: time.Date(2026, time.November, 1, 9, 0, 0, 0, time.UTC)}
+}
+
+func newWorkspaceServices(t *testing.T, store workspaceFixtureStore, clock *repeatClock) (
+	*namespace.Service, *workspace.Service, workspace.Workspace,
+) {
+	t.Helper()
+
 	blobs, err := fs.Open(t.TempDir())
 	if err != nil {
 		t.Fatalf("blob store: %v", err)
@@ -138,8 +173,6 @@ func newTFERepeatEnv(t *testing.T) tfeRepeatEnv {
 			t.Errorf("close blob store: %v", closeErr)
 		}
 	})
-
-	clock := &repeatClock{mu: sync.Mutex{}, now: time.Date(2026, time.November, 1, 9, 0, 0, 0, time.UTC)}
 
 	namespaces, err := namespace.NewService(namespace.Config{Store: store, Now: clock.Now, Installation: "local"})
 	if err != nil {
@@ -170,19 +203,7 @@ func newTFERepeatEnv(t *testing.T) tfeRepeatEnv {
 		t.Fatalf("create workspace: %v", err)
 	}
 
-	handler, err := tfe.NewHandler(tfe.Config{
-		Registry: nil, Authenticator: repeatAuthenticator{}, Authorizer: allowAll(), AddressGate: nil,
-		Logger: slog.New(slog.DiscardHandler), Namespaces: namespaces, Workspaces: workspaces,
-		OutputChecker: newTestOutputChecker(t, allowAll(), workspaces), BaseURL: baseurl.Resolver{},
-		Audit: newTestAudit(), Gate: nil, MaxStateBytes: 0, OnAuditFailure: nil, DenialLimiter: nil,
-		Sessions: nil, SessionPolicy: nil, StateGuard: stategate.Off("the test keeps no gates"), Placer: testPlacer(),
-		Pools: nil,
-	})
-	if err != nil {
-		t.Fatalf("handler: %v", err)
-	}
-
-	return tfeRepeatEnv{handler: handler, store: store, clock: clock, ws: ws}
+	return namespaces, workspaces, ws
 }
 
 // tfeRepeatStep is one request of a repeat case: an action of the workspace,
