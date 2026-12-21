@@ -179,6 +179,7 @@ type fakeServer struct {
 	ends            map[string]protocol.StepEnd
 	finish          *protocol.Finish
 	finishes        int
+	plan            planRoutes
 }
 
 func newFake(steps ...protocol.Step) *fakeServer {
@@ -192,6 +193,7 @@ func newFake(steps ...protocol.Step) *fakeServer {
 		openAnswer: nil, renew: nil, begin: nil, logAnswer: nil, endAnswer: nil, finishAnswer: nil, renewals: 0,
 		begun: nil, credentials: nil, credentialCalls: nil,
 		logs: map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
+		plan: planRoutes{answer: nil, stored: nil, staged: nil, commits: nil, calls: nil},
 	}
 }
 
@@ -235,7 +237,7 @@ func beginName(path string) (string, bool) {
 
 // Do implements session.Transport.
 func (f *fakeServer) Do(_ context.Context, req *session.Request) (*session.Response, error) {
-	if resp := f.runBegin(req); resp != nil {
+	if resp := f.hooked(req); resp != nil {
 		return resp, nil
 	}
 
@@ -305,6 +307,15 @@ func (f *fakeServer) credentialsAnswer(req *session.Request) *session.Response {
 	return answer(200, &protocol.CredentialsResponse{
 		Token: stubBearer(), ExpiresAt: credentialExpiry(), Files: nil, Git: nil,
 	})
+}
+
+// hooked answers a call whose hook runs without the lock, or returns nil.
+func (f *fakeServer) hooked(req *session.Request) *session.Response {
+	if resp := f.runBegin(req); resp != nil {
+		return resp
+	}
+
+	return f.planCall(req)
 }
 
 // runBegin runs the begin hook for req and returns its answer, or nil when

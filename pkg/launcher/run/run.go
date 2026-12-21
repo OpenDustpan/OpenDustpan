@@ -1,8 +1,10 @@
 // Package run is the mode run of the launcher: it opens the job session of
 // a claim, runs each step of the assignment as an argument list in its own
 // process group, sends the masked log of each step, renews the claim, and
-// finishes the phase. It returns the exit code of the launcher. It never
-// imports a transport: the caller gives the session client.
+// finishes the phase. It writes the plan of an apply phase to the checkout
+// before the first step, and stores the plan of a plan phase after the last.
+// It returns the exit code of the launcher. It never imports a transport: the
+// caller gives the session client.
 package run
 
 import (
@@ -586,6 +588,15 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 		return r.finish(ctx, protocol.Finish{Succeeded: false, Message: reason}, code)
 	}
 
+	outputs, err := planOutputsOf(a)
+	if err == nil {
+		err = checkPlan(a)
+	}
+
+	if err != nil {
+		return r.finish(ctx, r.planFailed(ctx, err.Error()), launcher.ExitOK)
+	}
+
 	renewCtx, stopRenew := context.WithCancel(ctx)
 	done := make(chan struct{})
 
@@ -595,7 +606,7 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 		r.renewLoop(renewCtx)
 	}()
 
-	outcome := r.runSteps(ctx)
+	outcome := r.runWork(ctx, outputs)
 
 	// The renewal loop runs until the report ends, so that the retries of the
 	// report, which can wait up to a lease each, keep the claim.
@@ -629,8 +640,6 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 			v, runner.AssignmentVersion), launcher.ExitOK
 	case a.Source != nil:
 		return "this launcher release cannot download a source snapshot", launcher.ExitSource
-	case a.Plan != nil:
-		return "this launcher release cannot read the plan of an apply phase", launcher.ExitOK
 	case len(a.Steps) == 0:
 		return "the assignment has no step", launcher.ExitOK
 	default:

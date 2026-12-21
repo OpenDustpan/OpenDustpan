@@ -80,7 +80,9 @@ once, closes the pipe, and never writes the token to its output or to a log.
    15 minutes.
 4. It renews the claim at a third of the lease, at
    `POST /runner/v1/session/renew`.
-5. For each step, in order, it:
+5. In an apply phase with a plan, it writes the plan to the checkout (see
+   [Plan files](#plan-files)).
+6. For each step, in order, it:
    1. records the start of the step.
    2. starts the argument list of the step with no shell, in its own session
       and process group, with the standard input on `/dev/null`, and the standard output
@@ -94,10 +96,48 @@ once, closes the pipe, and never writes the token to its output or to a log.
       release does not end it.
    5. records the end of the step with its exit code, the number of chunks
       and the SHA-256 of the log.
-6. It finishes the phase at `POST /runner/v1/session/finish`. The phase
+7. In a plan phase, when the steps succeeded, it stores the plan (see
+   [Plan files](#plan-files)).
+8. It finishes the phase at `POST /runner/v1/session/finish`. The phase
    succeeds when each step ends with the exit code 0, or with another code
    on a step that allows a failure. The first step that fails stops the
    phase, and the finish names the step.
+
+### Plan files
+
+A step of a plan phase declares its plan outputs: the kind `plan-display` or
+`plan-apply`, and the path of a file in the checkout. After the last step
+succeeds, the launcher reads each declared file, uploads it to
+`PUT /runner/v1/session/plan/uploads/{part}`, and commits the plan one time at
+`POST /runner/v1/session/plan/commit`. The size and the SHA-256 in the commit
+are those of the bytes that the launcher read. A plan phase with no declared
+output stores no plan, and its job cannot apply. A phase that is not a plan
+phase uploads no output, and the log of the step says so.
+
+Before the first step of an apply phase, the launcher reads each part of the
+plan at `GET /runner/v1/session/plan/parts/{part}`. It compares the size and
+the SHA-256 with those of the assignment, and then writes the part to the path
+that the plan phase declared. The file has mode 0600, and a directory that the
+launcher makes for it has mode 0700. The user of the steps owns them.
+
+These rules apply to each plan file:
+
+- The path is a relative path inside the checkout, of at most 1024 bytes.
+- No part of the path is a link. The file is a regular file: the launcher
+  refuses a link, a directory, a device, a FIFO and a socket.
+- The file has at most 256 MiB. The launcher holds one part in its memory at
+  a time.
+- The launcher never replaces a file that exists in the checkout.
+- With a step user, a process of the step user reads and writes the file, so
+  the launcher never stores a file that the step user cannot read.
+- The launcher log has the kind, the size and the SHA-256 of a part. The
+  launcher never writes the content of a part to a log.
+
+When a rule or a call fails, the phase fails. An apply phase then starts no
+step. The reason starts with `the assignment is not valid` or `the launcher
+could not`, and the launcher writes it to its audit log. When the server
+answers `plan-stale`, the reason says that the plan is stale: start the job
+again.
 
 ### After a launcher restart
 
@@ -108,7 +148,9 @@ sends no signal, because a new process can have the number of the group. It
 writes an audit record and a log line that name the step and the number of
 processes that may still run. This launcher release runs no sweep, so end
 those processes on the host. A step that was still starting is
-refused, and the launcher does not start it again.
+refused, and the launcher does not start it again. A launcher that finds the
+state of a step does not write the plan of an apply phase again, because the
+first step starts only after the plan is in the checkout.
 
 ### The program and the environment of a step
 
@@ -185,14 +227,6 @@ A helper mode stops with 0 when it answered, and with 1 when it failed.
   The guide [Credential files for tool
   steps](../guides/launcher-credentials.md) says what a profile can hold and
   what the launcher does today.
-- **Plans.** The launcher does not upload the outputs of a step. A step
-  with an output that a later phase of the job needs fails before its
-  program starts, with the reason `this launcher release cannot upload
-  output "<kind>" that a later phase needs`, where `<kind>` is the kind of
-  the first such output. A step whose declared outputs no later phase reads
-  runs, and its log holds the line `dustpan-launcher: this launcher release
-  does not upload declared outputs`. A phase with a plan to apply fails with
-  the reason "this launcher release cannot read the plan of an apply phase".
 - **Sweeps.** The launcher does not run a sweep. It stops with the exit
   code 71.
 - **Handoffs.** The handoffs `kubernetes` and `vsock` stop the launcher with

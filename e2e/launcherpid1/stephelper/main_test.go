@@ -68,8 +68,11 @@ func TestRunModes(t *testing.T) {
 		stdout string
 	}{
 		{
-			name: "plan does nothing", argv: []string{"/usr/local/bin/tofu", "plan", "-input=false", "-out=tfplan"},
-			mode: "setsid-child", calls: nil, stdout: "",
+			name:   "plan writes the plan file",
+			argv:   []string{"/usr/local/bin/tofu", "plan", "-input=false", "-out=tfplan"},
+			mode:   "setsid-child",
+			calls:  []string{"write tfplan plan"},
+			stdout: "",
 		},
 		{
 			name: "setsid-child", argv: []string{"/usr/local/bin/tofu", "init", "-input=false"}, mode: "setsid-child\n",

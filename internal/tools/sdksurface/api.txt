@@ -1376,6 +1376,9 @@ const pkg/launcher/run.MaxHandoffLine untyped int = 128
 const pkg/launcher/run.SocketHandoff untyped string = "handoff.sock"
 const pkg/launcher/stepchild.HelperSocket untyped string = "helper.sock"
 const pkg/launcher/stepchild.MaxFileName untyped int = 63
+const pkg/launcher/stepchild.MaxPlanBytes untyped int = 268435456
+const pkg/launcher/stepchild.MaxPlanPath untyped int = 1024
+const pkg/launcher/stepchild.MaxPlanRun time.Duration = 60000000000
 const pkg/launcher/stepchild.MaxRun time.Duration = 5000000000
 const pkg/launcher/stepchild.MaxSocketPath untyped int = 107
 const pkg/launcher/stepchild.MaxStepIndex untyped int = 9999
@@ -2953,13 +2956,16 @@ func (*pkg/launcher/session.Error).Error() string
 func (*pkg/launcher/session.Error).Is(target error) bool
 func (*pkg/launcher/session.Session).BeginStep(ctx context.Context, step string) error
 func (*pkg/launcher/session.Session).ClaimKey() (string, error)
+func (*pkg/launcher/session.Session).CommitPlan(ctx context.Context, parts []pkg/runner/protocol.PlanPart) error
 func (*pkg/launcher/session.Session).Credentials(ctx context.Context, step string) (pkg/runner/protocol.CredentialsResponse, error)
 func (*pkg/launcher/session.Session).EndStep(ctx context.Context, step string, end pkg/runner/protocol.StepEnd) error
 func (*pkg/launcher/session.Session).Finish(ctx context.Context, f pkg/runner/protocol.Finish) error
 func (*pkg/launcher/session.Session).Get(ctx context.Context, path string) (*pkg/launcher/session.Response, error)
+func (*pkg/launcher/session.Session).PlanPart(ctx context.Context, want pkg/runner/protocol.PlanPart) ([]byte, error)
 func (*pkg/launcher/session.Session).Post(ctx context.Context, path string, body any) (*pkg/launcher/session.Response, error)
 func (*pkg/launcher/session.Session).PutLog(ctx context.Context, step string, seq int, chunk []byte) error
 func (*pkg/launcher/session.Session).PutLogChunk(ctx context.Context, path string, chunk []byte) (*pkg/launcher/session.Response, error)
+func (*pkg/launcher/session.Session).PutPlanPart(ctx context.Context, kind string, content []byte) (pkg/runner/protocol.PlanPart, error)
 func (*pkg/launcher/session.Session).Renew(ctx context.Context) (pkg/runner/protocol.RenewResponse, error)
 func (*pkg/localuser.Reservation).Release()
 func (*pkg/localuser.Reservation).Verify(password string, current pkg/localuser.HashParams) (pkg/localuser.Verdict, error)
@@ -4942,11 +4948,18 @@ func pkg/launcher/run.CheckStepArgs(args []string) error
 func pkg/launcher/run.NewStepState(root *os.Root) *pkg/launcher/run.StepStore
 func pkg/launcher/run.ReadCapabilities() (pkg/runner.CapabilitySets, error)
 func pkg/launcher/run.Run(ctx context.Context, cfg *pkg/launcher/run.Config) pkg/launcher.ExitCode
+func pkg/launcher/session.CheckPlanKind(kind string) error
 func pkg/launcher/session.Open(ctx context.Context, c *pkg/launcher/session.Client, handoff string) (*pkg/launcher/session.Session, error)
 func pkg/launcher/session.Sign(key crypto/ed25519.PrivateKey, subject string, signed pkg/runner.Signed, now time.Time) (string, error)
 func pkg/launcher/session.StepPath(pattern string, step string, seq int) string
 func pkg/launcher/stepchild.Main(args []string, stderr io.Writer, in *pkg/launcher/stepchild.IO) int
+func pkg/launcher/stepchild.ReadPlanArgs(checkout string, path string) []string
+func pkg/launcher/stepchild.ReadPlanFile(checkout string, path string, w io.Writer) error
 func pkg/launcher/stepchild.Real() pkg/launcher/stepchild.System
+func pkg/launcher/stepchild.RunLimit(args []string) time.Duration
+func pkg/launcher/stepchild.ValidPlanPath(p string) bool
+func pkg/launcher/stepchild.WritePlanArgs(checkout string, path string, sum string) []string
+func pkg/launcher/stepchild.WritePlanFile(checkout string, path string, sum string, r io.Reader) error
 func pkg/localuser.DefaultHashParams() pkg/localuser.HashParams
 func pkg/localuser.DigestOf(code string) pkg/localuser.Digest
 func pkg/localuser.FoldUserName(name string) string
@@ -6824,7 +6837,7 @@ type pkg/launcher/run.StepStore struct{}
 type pkg/launcher/run.SweepKill struct{PID int; Comm string}
 type pkg/launcher/session.Client struct{Server string; Transport pkg/launcher/session.Transport; Release string; Now func() time.Time; StepUser *pkg/runner.StepUser}
 type pkg/launcher/session.Error struct{Status int; Body pkg/runner/protocol.Error; RetryAfter time.Duration}
-type pkg/launcher/session.Request struct{Method string; Path string; Body []byte; Header map[string]string}
+type pkg/launcher/session.Request struct{Method string; Path string; Body []byte; Header map[string]string; AnswerLimit int64}
 type pkg/launcher/session.Response struct{Status int; Body []byte; RetryAfter time.Duration}
 type pkg/launcher/session.Session struct{ID string; ExpiresAt time.Time; Lease time.Duration; AssignmentVersion int; Assignment pkg/runner/protocol.Assignment}
 type pkg/launcher/session.Transport interface{Do(ctx context.Context, req *pkg/launcher/session.Request) (*pkg/launcher/session.Response, error)}
@@ -7459,7 +7472,7 @@ type pkg/runner/protocol.LargeFile struct{OID string "json:\"oid\""; Size int64 
 type pkg/runner/protocol.Output struct{Kind string "json:\"kind\""; Path string "json:\"path\""; Needed bool "json:\"needed,omitempty\""}
 type pkg/runner/protocol.Plan struct{ID string "json:\"id\""; Parts []pkg/runner/protocol.PlanPart "json:\"parts\""}
 type pkg/runner/protocol.PlanCommit struct{Parts []pkg/runner/protocol.PlanPart "json:\"parts\""}
-type pkg/runner/protocol.PlanPart struct{Kind string "json:\"kind\""; Size int64 "json:\"size\""; SHA256 string "json:\"sha256\""}
+type pkg/runner/protocol.PlanPart struct{Kind string "json:\"kind\""; Size int64 "json:\"size\""; SHA256 string "json:\"sha256\""; Path string "json:\"path,omitempty\""}
 type pkg/runner/protocol.PollRequest struct{Wait pkg/runner/protocol.Duration "json:\"wait\""; AssignmentVersion int "json:\"assignmentVersion\""}
 type pkg/runner/protocol.ProxyAssignment struct{Namespace string "json:\"namespace\""; Unit string "json:\"unit\""; Operation string "json:\"operation\""; Rules []pkg/runner/protocol.ProxyRule "json:\"rules\""; RulesDigest string "json:\"rulesDigest\""; ServerHost string "json:\"serverHost\""; AllowedRanges []string "json:\"allowedRanges\""; UpstreamURL string "json:\"upstreamURL\""}
 type pkg/runner/protocol.ProxyRule struct{Scope string "json:\"scope\""; ID string "json:\"id\""; Operations []string "json:\"operations\""; Host string "json:\"host\""; Port int "json:\"port\""; Mode string "json:\"mode\""; Methods []string "json:\"methods\""; Paths []string "json:\"paths\""; Credential string "json:\"credential,omitempty\""; ClientCertificate string "json:\"clientCertificate,omitempty\""; ServerTrust string "json:\"serverTrust\""}
@@ -8541,6 +8554,8 @@ var pkg/launcher/run.ErrStepUserWorkDir error
 var pkg/launcher/run.ErrVolumeMode error
 var pkg/launcher/session.ErrClaimLost error
 var pkg/launcher/session.ErrInvalid error
+var pkg/launcher/session.ErrPlanPart error
+var pkg/launcher/session.ErrPlanStale error
 var pkg/launcher/session.ErrRefused error
 var pkg/launcher/session.ErrUnavailable error
 var pkg/launcher/session.ErrVersionAhead error
@@ -8551,6 +8566,12 @@ var pkg/launcher/stepchild.ErrHarden error
 var pkg/launcher/stepchild.ErrNoChannel error
 var pkg/launcher/stepchild.ErrNotDirectory error
 var pkg/launcher/stepchild.ErrOwner error
+var pkg/launcher/stepchild.ErrPlanContent error
+var pkg/launcher/stepchild.ErrPlanExists error
+var pkg/launcher/stepchild.ErrPlanFile error
+var pkg/launcher/stepchild.ErrPlanMissing error
+var pkg/launcher/stepchild.ErrPlanPath error
+var pkg/launcher/stepchild.ErrPlanTooLarge error
 var pkg/launcher/stepchild.ErrSocketNode error
 var pkg/launcher/stepchild.ErrSocketPath error
 var pkg/launcher/stepchild.ErrTooLarge error

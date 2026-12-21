@@ -504,3 +504,91 @@ func TestStepDirRemovedByChild(t *testing.T) {
 		}
 	})
 }
+
+// planChildRun returns a run with the step user 3000:3001 and the real step
+// child.
+func planChildRun(t *testing.T, f *fakeServer) runConfig {
+	t.Helper()
+
+	if os.Geteuid() != 0 {
+		t.Skip("the test starts a process as another user: it needs user 0")
+	}
+
+	rc := config(t, f)
+	paths := stepUserDirs(t, rc.workDir)
+
+	rc.StepUser = &launcher.StepUser{UID: 3000, GID: 3001}
+	rc.SecretsDir = paths.secrets
+	rc.Capabilities = func() (runner.CapabilitySets, error) { return runner.StepUserCapabilities(), nil }
+
+	run.SetChildExe(rc.Config, paths.child)
+
+	return rc
+}
+
+// TestTheStepUserOwnsThePlanOfAnApplyPhase checks that the step child writes
+// the plan file: the step user owns it and its new directory.
+func TestTheStepUserOwnsThePlanOfAnApplyPhase(t *testing.T) {
+	t.Parallel()
+
+	f := applyFake(planStep("test -s dir/tfplan && test -O dir/tfplan"), applyPart(planText, "dir/tfplan"))
+	rc := planChildRun(t, f)
+	wantExit(t, rc, launcher.ExitOK)
+
+	if f.finish == nil || !f.finish.Succeeded {
+		t.Fatalf("finish = %+v, want success; messages %s", f.finish, rc.messages.String())
+	}
+
+	for name, mode := range map[string]os.FileMode{"dir": os.ModeDir | 0o700, "dir/tfplan": 0o600} {
+		info, err := os.Lstat(checkoutFile(rc, name))
+		if err != nil || info.Mode() != mode {
+			t.Fatalf("%s = %v, %v, want mode %v", name, info, err, mode)
+		}
+
+		if owner, ok := info.Sys().(*syscall.Stat_t); !ok || owner.Uid != 3000 || owner.Gid != 3001 {
+			t.Fatalf("owner of %s = %+v, want 3000:3001", name, info.Sys())
+		}
+	}
+
+	wantNoPlanText(t, f, rc)
+}
+
+// TestTheLauncherStoresThePlanOfAStepUser checks that the step child reads the
+// output that the step user wrote.
+func TestTheLauncherStoresThePlanOfAStepUser(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(planStep("umask 077; printf %s '"+planText+"' > tfplan", applyOutput("tfplan")))
+	rc := planChildRun(t, f)
+	wantExit(t, rc, launcher.ExitOK)
+
+	if f.finish == nil || !f.finish.Succeeded || f.plan.staged["plan-apply"] != planText {
+		t.Fatalf("finish = %+v, parts = %q; messages %s", f.finish, f.plan.staged, rc.messages.String())
+	}
+
+	wantNoPlanText(t, f, rc)
+}
+
+// TestAStepUserStoresNoFileOfAnotherUser checks that the read runs as the step
+// user. The launcher runs as user 0, which can read each file, so a step must
+// not make the launcher send a file that the step cannot read.
+func TestAStepUserStoresNoFileOfAnotherUser(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(planStep("true", applyOutput("tfplan")))
+	rc := planChildRun(t, f)
+	f.begin = func(string) *session.Response {
+		if err := os.WriteFile(checkoutFile(rc, "tfplan"), []byte(planText), 0o600); err != nil {
+			t.Errorf("write: %v", err)
+		}
+
+		return nil
+	}
+
+	wantExit(t, rc, launcher.ExitOK)
+	wantFailedPhase(t, f, rc, "could not read the output plan-apply")
+
+	if len(f.plan.calls) != 0 {
+		t.Fatalf("plan calls = %v, want none", f.plan.calls)
+	}
+}

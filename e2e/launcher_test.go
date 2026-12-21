@@ -4,6 +4,7 @@ package e2e_test
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -130,6 +132,19 @@ type launcherPhase struct {
 	Kind       string         `json:"kind"`
 	FinishedAt *time.Time     `json:"finishedAt"`
 	Steps      []launcherStep `json:"steps"`
+	Plan       *launcherPlan  `json:"plan"`
+}
+
+// launcherPlan is the stored plan of launcherPhase.
+type launcherPlan struct {
+	Parts []launcherPlanPart `json:"parts"`
+}
+
+// launcherPlanPart is a part of launcherPlan.
+type launcherPlanPart struct {
+	Kind   string `json:"kind"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
 }
 
 // launcherStep is the record of a step of launcherPhase.
@@ -146,7 +161,8 @@ type launcherLog struct {
 }
 
 // checkLauncherJob checks that the plan phase ended and that its two steps
-// ended with the exit code 0, each with a closed log.
+// ended with the exit code 0, each with a closed log. The phase has the plan
+// that the shim wrote, with its size and its hash.
 func checkLauncherJob(body string) error {
 	var doc launcherJob
 	if err := json.Unmarshal([]byte(body), &doc); err != nil {
@@ -173,6 +189,19 @@ func checkLauncherJob(body string) error {
 
 	if strings.Join(names, ",") != "init,plan" || doc.State != "succeeded" {
 		return fmt.Errorf("%w: state %s, steps %v; want succeeded with init and plan", errLauncherRun, doc.State, names)
+	}
+
+	return checkLauncherPlan(doc.Phases[0].Plan)
+}
+
+// checkLauncherPlan checks that plan has the one part that the shim wrote.
+func checkLauncherPlan(plan *launcherPlan) error {
+	want := launcherPlanPart{
+		Kind: "plan-apply", Size: int64(len(shimPlan)), SHA256: hex.EncodeToString(sha256Of([]byte(shimPlan))),
+	}
+
+	if plan == nil || !slices.Equal(plan.Parts, []launcherPlanPart{want}) {
+		return fmt.Errorf("%w: plan %+v, want one part %+v", errLauncherRun, plan, want)
 	}
 
 	return nil
@@ -306,7 +335,13 @@ func onMemoryVolume() bool {
 	return os.Remove(made) == nil
 }
 
-// writeShim writes the executable script "tofu" with the text body in dir.
+// shimPlan is the content of the plan file that the shim of writeShim writes.
+const shimPlan = "the plan of the test shim\n"
+
+// writeShim writes the executable script "tofu" with the text body in dir. The
+// script starts with the shell line. For the command plan, it first writes the
+// file tfplan: the plan step declares it as its output, and the launcher fails
+// the phase when it does not exist.
 func writeShim(t *testing.T, dir, body string) {
 	t.Helper()
 
@@ -320,7 +355,16 @@ func writeShim(t *testing.T, dir, body string) {
 		t.Fatalf("create the tofu test shim: %v", err)
 	}
 
-	if _, err = f.WriteString(body); err != nil {
+	const shell = "#!/bin/sh\n"
+
+	rest, ok := strings.CutPrefix(body, shell)
+	if !ok {
+		t.Fatalf("the tofu test shim does not start with %q", shell)
+	}
+
+	script := shell + "[ \"$1\" = plan ] && echo '" + strings.TrimSpace(shimPlan) + "' > tfplan\n" + rest
+
+	if _, err = f.WriteString(script); err != nil {
 		t.Fatalf("write the tofu test shim: %v", err)
 	}
 

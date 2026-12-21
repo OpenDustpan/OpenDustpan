@@ -4,7 +4,8 @@
 // image puts this program on its PATH as tofu. No release ships it.
 //
 // The first argument selects the action: "init" runs the test mode, "plan"
-// does nothing, and any other argument is refused. The test mode is one line
+// writes the plan file that the plan step declares, and any other argument is
+// refused. The test mode is one line
 // of the read-only file /step-helper-mode, which the test mounts:
 //
 //   - setsid-child: start a child in its own session, write its process ID
@@ -51,7 +52,10 @@ const (
 	stepWait = 60 * time.Second
 	// childWait is the longest life of a child. The sweep ends it first.
 	childWait = 10 * time.Minute
-	// markerPerm is the mode of the marker file.
+	// planFile is the output that the plan step declares. The launcher fails
+	// the phase when it does not exist.
+	planFile = "tfplan"
+	// markerPerm is the mode of the marker file and of the plan file.
 	markerPerm = 0o600
 )
 
@@ -139,6 +143,10 @@ func dispatch(ctx context.Context, argv []string, stdout io.Writer, sys system) 
 
 	switch argv[1] {
 	case "plan":
+		if err := sys.writeFile(planFile, []byte("plan\n")); err != nil {
+			return fmt.Errorf("write the plan file: %w", err)
+		}
+
 		return nil
 	case "init":
 		return runMode(ctx, stdout, sys)

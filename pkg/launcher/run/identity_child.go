@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 )
 
 // helperBound is the longest wait of the launcher for the step child, and for
@@ -52,8 +53,8 @@ func (c *capped) Write(p []byte) (int, error) {
 // SIGKILL when the launcher ends, and no other descriptor.
 //
 // The launcher cannot signal the child, because it has no CAP_KILL. So the wait
-// stops at childWait, and the call fails closed. The child ends itself and
-// Pdeathsig covers the end of the launcher.
+// stops at childWait, or at the limit of a plan operation, and the call fails
+// closed. The child ends itself and Pdeathsig covers the end of the launcher.
 func (s stepIdentity) runChild(args []string, stdin io.Reader, stdout io.Writer) error {
 	var errOut capped
 
@@ -77,7 +78,9 @@ func (s stepIdentity) runChild(args []string, stdin io.Reader, stdout io.Writer)
 
 	go func() { done <- cmd.Wait() }()
 
-	timer := time.NewTimer(childWait)
+	limit := max(childWait, stepchild.RunLimit(args))
+
+	timer := time.NewTimer(limit)
 	defer timer.Stop()
 
 	select {
@@ -88,7 +91,7 @@ func (s stepIdentity) runChild(args []string, stdin io.Reader, stdout io.Writer)
 
 		return nil
 	case <-timer.C:
-		return fmt.Errorf("%w: %w: it did not end in %s%s", ErrStepChild, errHelperBound, childWait, errSuffix(&errOut))
+		return fmt.Errorf("%w: %w: it did not end in %s%s", ErrStepChild, errHelperBound, limit, errSuffix(&errOut))
 	}
 }
 
