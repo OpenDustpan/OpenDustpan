@@ -34,7 +34,8 @@ func (s *Service) MaxStateBytes() int64 {
 // current state charges the body budget of ctx first, and fails with ErrBusy
 // or ErrBudgetTooSmall when the budget cannot hold it. A state in the
 // encryption envelope of the client, the current state or next, gives
-// Encrypted true and no resource data.
+// Encrypted true and no resource data. A plain next over a current state in
+// the envelope still passes the depth and instance bounds first.
 func (s *Service) ReadWriteChange(ctx context.Context, id ID, next []byte) (RollbackChange, error) {
 	// Defense in depth: the HTTP adapter reads at most this many bytes of the
 	// body. This check stays so that a new caller cannot make the server
