@@ -12,9 +12,16 @@
 ## 3. The launcher (`pkg/launcher/run`, `pkg/launcher/helper`)
 
 - [x] 3.1 SECURITY. The mode of the assignment, the check of the credential and the masks (layers 8 to 10): `stepGitCredential` in `pkg/launcher/run/gitcredential.go`, called from `pkg/launcher/run/stephelper.go`. Tests in `pkg/launcher/run/gitcredential_linux_internal_test.go`: `TestStepGitCredentialMode`, `TestStepGitCredentialNone`, `TestStepGitCredentialInvalid`, `TestStepGitCredentialMaskFails` and `TestOpenToolHelperGitCredential` (the token is in the masks before the helper starts). Removal tests: disable the mode check, each field check or the mask call, and the test of that check fails. Denial entry: none in the launcher; a dropped credential writes a warning with no token to the log of the launcher, and the server wrote the entry of the credential.
-- [x] 3.2 SECURITY. The host comparison and the expiry in the helper server (layer 11): `gitAnswer` in `pkg/launcher/run/helpersrv.go`, with the git credential given through `pkg/launcher/run/helperbind.go`. Tests in `pkg/launcher/run/helpersrv_internal_test.go`: `TestHelperServerGitAnswer` (the exact host; another host, another port, a sub-domain, a parent domain, a trailing dot, the letter case, no credential, an expired credential), `TestHelperServerGitLookAlikeHost`, `TestHelperServerKindsStayApart` (the git kind never gets the job token, and the OpenTofu kind never gets the git token) and `TestHelperServerNeedsAClock`. Removal tests: disable the host comparison, or change it to a prefix or a suffix match, or disable the expiry check, and `TestHelperServerGitAnswer` fails. Denial entry: none; an answer with no credential for another host is the protocol of the helper, as for OpenTofu.
+- [x] 3.2 SECURITY. The host comparison and the expiry in the helper server (layer 11): `gitAnswer` in `pkg/launcher/run/helpersrv.go`, with the git credential given through `pkg/launcher/run/helperbind.go`. Tests in `pkg/launcher/run/gitcredential_linux_internal_test.go`: `TestHelperServerGitAnswer` (the exact host; another host, another port, a sub-domain, a parent domain, a trailing dot, the letter case, no credential, an expired credential), `TestHelperServerGitLookAlikeHost`, `TestHelperServerKindsStayApart` (the git kind never gets the job token, and the OpenTofu kind never gets the git token) and `TestHelperServerNeedsAClock`. Removal tests: disable the host comparison, or change it to a prefix or a suffix match, or disable the expiry check, and `TestHelperServerGitAnswer` fails. Denial entry: none; an answer with no credential for another host is the protocol of the helper, as for OpenTofu.
 - [x] 3.3 SECURITY. The characters of the answer in the git helper program (layer 12): `checkGitAnswer` in `pkg/launcher/helper/helper.go`. Tests in `pkg/launcher/helper/helper_test.go`: `TestGitHelperUsername` and `TestGitHelperHostileAnswer`. Removal tests: disable the check of the user name or of the token, and `TestGitHelperHostileAnswer` fails. Denial entry: none; the helper program has no audit store, and it prints nothing.
 
 ## 4. The whole
 
-- [ ] 4.1 Confirm `make check`. Check: zero findings. Confirmed by: CI.
+- [x] 4.1 Confirm `make check`. Check: zero findings. Confirmed by: CI.
+
+[Main CI](https://github.com/OpenDustpan/OpenDustpan/actions/runs/50746478147)
+passed all 32 jobs at `4202ecb781513b024f48e86a4ca3888b8d2d7dbb`.
+This confirms the CI checks for task 4.1. It does not record a local run of
+`make check`. The [merge queue for main](https://github.com/OpenDustpan/OpenDustpan/actions/runs/50602531968)
+passed all 34 jobs. The [pull request run](https://github.com/OpenDustpan/OpenDustpan/actions/runs/50589996699)
+passed 26 jobs and skipped four.
