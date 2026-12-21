@@ -82,19 +82,19 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 **ADR 299: Review requests and change orders: one integration with the Git host** (owner-tagged (all decisions)).
 
 - Decisions that apply: 25 (current).
-- Changed by: ADR 328 extends decision 1; ADR 359 extends decision 1; ADR 359 extends decision 15; ADR 359 extends decision 25; ADR 368 changes decision 19. Chain to the end: ADR 328, ADR 359, ADR 368.
+- Changed by: ADR 328 extends decision 1; ADR 359 extends decision 1; ADR 359 extends decision 15; ADR 359 extends decision 25; ADR 368 changes decision 19. Chain to the end: ADR 328, ADR 359, ADR 368, ADR 436.
 - Current rule: this ADR, with ADR 328, 359, 368.
 - Quote: "The plan comment (owner). One comment on the review request, edited in place, with a summary and a link. By default the summary holds counts and resource addresses with their kind of change, and never a value."
 - Effect: One comment, edited in place, holds counts and addresses with their kind of change and no value.
 - Conflict: none.
 
-**ADR 359: Review requests: mirrored approvals, checks, comment commands and apply timing** (owner-tagged: decision 4).
+**ADR 359: Review requests: mirrored approvals, checks, comment commands and apply timing** (owner-tagged: decisions 3, 4 and 9).
 
-- Decisions that apply: 4 (current).
+- Decisions that apply: 3 (extended), 4 (current), 9 (extended).
 - Changed by: ADR 436 extends decisions 3 and 9. Chain to the end: ADR 436.
 - Current rule: this ADR, with ADR 436.
 - Quote: "The table in the plan comment (owner, 2026-10-18). The server edits one comment in place (ADR 299 decision 25). It has a table with one row for each unit. A row shows the status, the `+ ~ -` counts and a link to the change order."
-- Effect: The comment has one table row for each unit with status, counts and a link to the change order.
+- Effect: One required summary check and one check for each unit. The comment has one table row for each unit with status, counts and a link to the change order. Each level can set the apply timing.
 - Conflict: none.
 
 **ADR 436: The summary check of a review request and the values of the apply timing** (owner-tagged: decisions 1, 2, 3, 5 and 6).

@@ -34,8 +34,8 @@ answered:
    unit that waits for an approval does not fail the check, because the plan
    itself worked. The approval still blocks the apply.
 4. **A plan that runs keeps the check pending (lead, 2026-12-21).** While a
-   plan is not at its end, the check is pending and not failed. This is the
-   reading of decision 2 by the lead.
+   plan is not at its end, the check is pending and not failed, also when
+   another plan failed. This is the reading of decision 2 by the lead.
 5. **The values of the apply timing (owner, 2026-12-21).** The values are
    `post-merge` and `pre-merge`. The default is `post-merge`.
 6. **The order of resolution (owner, 2026-12-21).** If a namespace or a
@@ -48,11 +48,19 @@ The other points of "Not decided here" of ADR 359 stay open. For example: the
 list of comment commands, how a commenter maps to a principal, and how the
 table shows resource addresses.
 
+These two points also stay open:
+
+- The state of the check for a review request that touches no stack or
+  workspace.
+- The preview approval of an untrusted ref. RFC 143 says that the check stays
+  pending until a valid preview approval exists for the head. Decision 3 is
+  about the approval of an apply and does not change that.
+
 ## Consequences
 
 - A green check says that the plans worked. It does not say that a person
-  approved them. The docs page of the check says so.
-- A branch protection that requires the check does not wait for an approval in
-  OpenDustpan. The approval gate of the apply does that.
+  approved the apply. The docs page of the check says so.
+- A branch protection that requires the check does not wait for the approval of
+  an apply. The approval gate of the apply does that.
 - The spec of the change `report-plans-on-review-request` counted a unit that
   waits for an approval as not passed. It now follows decision 3.
