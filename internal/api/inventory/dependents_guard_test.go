@@ -36,6 +36,18 @@ func (a anyIDReader) GetUnit(_ context.Context, id string) (coreinventory.Entry,
 	return row, nil
 }
 
+// acmeEntry returns the first unit row of the acme fixture.
+func acmeEntry(t *testing.T) coreinventory.Entry {
+	t.Helper()
+
+	rows := unitEntries()["acme"]
+	if len(rows) == 0 {
+		t.Fatal("the acme fixture has no unit row")
+	}
+
+	return rows[0]
+}
+
 func dependentsRequest(ns, id string) *http.Request {
 	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
 	r.SetPathValue("namespace", ns)
@@ -49,7 +61,7 @@ func dependentsRequest(ns, id string) *http.Request {
 func TestResolveDependentsRefusesHostilePath(t *testing.T) {
 	t.Parallel()
 
-	row := unitEntries()["acme"][0]
+	row := acmeEntry(t)
 	for _, tc := range []struct{ name, ns, id string }{
 		{"unit ID with a space", "acme", "stk acme"},
 		{"unit ID too long", "acme", strings.Repeat("a", 101)},
@@ -77,10 +89,12 @@ func TestResolveDependentsRefusesHostilePath(t *testing.T) {
 func TestResolveDependentsRefusesHostileRow(t *testing.T) {
 	t.Parallel()
 
-	row := unitEntries()["acme"][0]
-	otherID, damagedNamespace := row, row
+	row := acmeEntry(t)
+	otherID, damagedNamespace, badTool, badName := row, row, row, row
 	otherID.UnitID = "stk-other"
 	damagedNamespace.Namespace = namespace.Name("Not A Namespace")
+	badTool.Tool = "bad tool"
+	badName.Name = "web:prod"
 
 	for _, tc := range []struct {
 		name string
@@ -90,6 +104,8 @@ func TestResolveDependentsRefusesHostileRow(t *testing.T) {
 		{"row in another real namespace", "globex", row},
 		{"row with another unit ID", "acme", otherID},
 		{"row with a namespace that is not valid", "-", damagedNamespace},
+		{"row with a tool that is not valid", "acme", badTool},
+		{"row with a name that is not valid", "acme", badName},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
