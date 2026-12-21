@@ -54,8 +54,11 @@ func requireCoverProof(proof *coverProof) error {
 	return nil
 }
 
-// heldActions returns the actions of r on each object, sorted by action and
-// then by Object.String().
+// heldActions returns the actions of r on each object, sorted by action,
+// then by Object.String(), then by the stable key of the object. Two units or
+// two collections can have the same name and different stable IDs, for
+// example after a delete and a new one with the same name. The stable key
+// gives them one fixed order.
 func (r Reach) heldActions() []HeldAction {
 	reach := make([]HeldAction, 0, len(r.entries))
 
@@ -74,7 +77,11 @@ func (r Reach) heldActions() []HeldAction {
 			return c
 		}
 
-		return strings.Compare(a.Object.String(), b.Object.String())
+		if c := strings.Compare(a.Object.String(), b.Object.String()); c != 0 {
+			return c
+		}
+
+		return strings.Compare(reachTarget(a.Object), reachTarget(b.Object))
 	})
 
 	return reach
