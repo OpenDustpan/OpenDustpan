@@ -17,6 +17,8 @@
 - [ ] 2.3.1 Connect the inventory dependents route to the graph with caller access and unit facts. Check that the route counts hidden followers without returning their names and that the stack conflict names only readable followers.
   - [ ] Add a batch lookup for the owners of graph units that the caller can read.
   - [ ] Connect caller access and unit facts to the inventory dependents route and test visibility.
+  - [ ] Return firstSeen when the graph supplies the first observation time.
+  - [ ] Include other dependency evidence and verify completeness beyond declared followers.
 - [ ] 2.3.2 Implement workspace safe-delete on the TFE-compatible API. Check that both safe-delete routes refuse a declared follower with 409 and no names, and that DELETE stays forced. Cover the CLI paths in the end-to-end suite.
 - [ ] 2.4 Verify the complete path from an automatic follows job to a source output read. See run-triggers task 2.0.
   - [x] Store an explicit service principal ID for a follows trigger. Check the act-as action, protected groups and reach again in the write transaction. Test the binding and the refusal of an unbound start on SQLite and PostgreSQL.
