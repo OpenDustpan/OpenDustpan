@@ -39,7 +39,6 @@ Depends on:
 
 - job-start-follow-ups-1321
 - `job-start-idempotency-retention-24h` (the part before it in the split)
-- `job-start-poison-skip-alert` (the part before it in the split)
 - `runner-poll-skip-metric` (the part before it in the split)
 - `job-cancel-ends-durable-record` (the part before it in the split)
 
