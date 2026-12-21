@@ -212,17 +212,31 @@ func (d *jobDomain) RenameUnit(
 }
 
 func (d *jobDomain) RemoveUnit(ctx context.Context, fence namespace.Fence, unit identity.Object) error {
+	entry := lockEntry(fence.Namespace, manuallock.UnitTarget(collection.UnitRef{
+		Namespace: fence.Namespace, Tool: unit.Tool(), Name: unit.UnitName(),
+	}))
+	entry.Action = "unit:delete"
+	entry.At = time.UnixMilli(1_700_000_300_000).UTC()
+
+	deletion := inventory.Deletion{Entry: entry, PurgeAfter: entry.At.Add(inventory.DeletedRetention)}
+	if unit.Tool() == workspace.InventoryTool {
+		name, err := workspace.ParseName(unit.UnitName())
+		if err != nil {
+			return fmt.Errorf("workspace name: %w", err)
+		}
+		ref := workspace.Ref{Namespace: unit.Namespace(), Name: name}
+		if err = d.s.DeleteWorkspace(ctx, ref, fence, deletion); err != nil {
+			return fmt.Errorf("delete workspace: %w", err)
+		}
+
+		return nil
+	}
+
 	ref, err := pulumiRef(fence.Namespace, unit)
 	if err != nil {
 		return err
 	}
 
-	entry := lockEntry(fence.Namespace, manuallock.UnitTarget(collection.UnitRef{
-		Namespace: fence.Namespace, Tool: "pulumi", Name: unit.UnitName(),
-	}))
-	entry.Action = "unit:delete"
-
-	deletion := inventory.Deletion{Entry: entry, PurgeAfter: entry.At.Add(inventory.DeletedRetention)}
 	if err := d.s.DeleteStack(ctx, ref, fence, stack.EmptyGuard(), deletion); err != nil {
 		return fmt.Errorf("delete stack: %w", err)
 	}
