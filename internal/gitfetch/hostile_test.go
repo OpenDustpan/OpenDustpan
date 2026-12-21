@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	portsource "opendustpan.org/opendustpan/pkg/source"
 )
 
 // rebindName is a host name of a test of the dial guard. The resolver of the
@@ -801,59 +803,36 @@ func runTokenCase(t *testing.T, r *repo, tt *tokenCase) {
 	}
 }
 
-// sendOversizedPack streams one byte more than the source limit. Reuse
-// one packet so that the server does not keep the pack in memory.
-func sendOversizedPack(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		goodScript().ServeHTTP(w, r)
-
-		return
-	}
-
-	drain(r)
-	w.Header().Set("Content-Type", typeResult)
-	send(w, pkt("packfile\n"))
-
-	const chunk = 32 << 10
-
-	data := make([]byte, chunk)
-	copy(data, smallPack())
-	packet := []byte(pkt("\x01" + string(data)))
-
-	for range source.MaxPack / chunk {
-		if _, err := w.Write(packet); err != nil {
-			return
-		}
-	}
-
-	send(w, pkt("\x01x")+flush)
-}
-
-type packByteCount int64
-
-func (n *packByteCount) Write(p []byte) (int, error) {
-	*n += packByteCount(len(p))
-
-	return len(p), nil
-}
-
-func TestFetchCannotRaiseMaxPack(t *testing.T) {
+// TestFetchRefusesAnUncheckedMaxPack gives the adapter a byte limit that New
+// refuses, as if New did not check it. Fetch must refuse it before it opens
+// the forge connection or sends a request to the Git host.
+func TestFetchRefusesAnUncheckedMaxPack(t *testing.T) {
 	t.Parallel()
 
-	host := serve(t, "example.com", http.HandlerFunc(sendOversizedPack)).givesToken()
-	s := local(host)
-	s.maxPack = source.MaxPack + 1
-	h := newHarness(t, s, host)
+	for _, limit := range []int64{source.MaxPack + 1, math.MaxInt64, 0, -1} {
+		t.Run(strconv.FormatInt(limit, 10), func(t *testing.T) {
+			t.Parallel()
 
-	var written packByteCount
+			host := serve(t, "example.com", goodScript()).givesToken()
+			h := newHarness(t, local(host), host)
+			h.adapter.SetMaxPackForTest(limit)
 
-	size, sum, err := h.adapter.For(callerEntry()).Fetch(t.Context(),
-		request(testRepository, scriptedCommit()), &written)
-	h.wantClass(t, result{size: size, sum: sum, pack: nil, err: err}, classTooLarge)
-	h.wantDenials(t)
+			res := h.fetch(t.Context(), request(testRepository, scriptedCommit()))
+			h.wantClass(t, res, classInvalid)
+			h.wantDenials(t)
 
-	if written != source.MaxPack {
-		t.Errorf("the writer got %d bytes, want %d", written, source.MaxPack)
+			if !errors.Is(res.err, portsource.ErrInvalid) {
+				t.Errorf("Fetch = %v, want portsource.ErrInvalid", res.err)
+			}
+
+			if n := h.conns.opens(); n != 0 {
+				t.Errorf("the adapter opened %d forge connections, want 0", n)
+			}
+
+			if n := len(host.requests()); n != 0 {
+				t.Errorf("the Git host got %d requests, want 0", n)
+			}
+		})
 	}
 }
 

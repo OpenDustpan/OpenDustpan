@@ -115,6 +115,10 @@ The Fetcher adapter SHALL check the resolved address of each connection of a fet
 - **WHEN** the pack is above `source.MaxPack`
 - **THEN** `Fetch` returns `source.ErrTooLarge`
 
+#### Scenario: A configured limit above the source limit
+- **WHEN** the configuration of the adapter sets a byte limit above `source.MaxPack`
+- **THEN** `New` returns `ErrInvalid` and makes no adapter, and `Fetch` refuses such a limit with `ErrInvalid` before it opens the forge connection
+
 #### Scenario: An unknown commit
 - **WHEN** the Git host does not have the commit
 - **THEN** `Fetch` returns `source.ErrFetchFailed` with the message of the host
