@@ -1,6 +1,11 @@
 ## 0. Review
 
-- [ ] 0.1 Get the answers to the open questions of the proposal and pin the contract in `design.md`. Check: the section "Open questions" of `proposal.md` reads "none" with its evidence, and `make openspec-validate` passes.
+- [ ] 0.1 Apply the [19 December decisions and correction](proposal.md#what-changes).
+  Resolve the remaining file, profile and command questions. Pin the contract
+  in `design.md`. Record the adversarial review by a model from another
+  provider and address its findings. Verify that "Open questions" in
+  `proposal.md` reads "none" with evidence and that `make openspec-validate`
+  passes.
 
 ## 1. Failing tests and implementation
 
