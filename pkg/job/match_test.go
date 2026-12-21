@@ -18,6 +18,7 @@ func matchGate(name string, n int, allowSelf bool) job.Gate {
 		UserIDs:    nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
+		FreshAuth:  gate.NoFreshAuth(),
 	}
 }
 

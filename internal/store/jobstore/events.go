@@ -35,6 +35,10 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 		return err
 	}
 
+	if err := checkWindowProof(next, c.Approval, rules); err != nil {
+		return err
+	}
+
 	if c.Approval != nil && next.Current < len(next.Phases) {
 		next.Phases[next.Current].Approvals = append(next.Phases[next.Current].Approvals, c.Approval.Clone())
 	}
@@ -118,6 +122,37 @@ func checkDestroyProof(j *job.Job, ap *job.Approval, rules writeRules) error {
 	}
 
 	return checkSignature(j, ap, rules)
+}
+
+// checkWindowProof refuses an approval that names a gate with a fresh
+// authentication window when its step does not meet the window on the database
+// clock, or when the approver is not a person. While the installation requires
+// no fresh step, no window applies.
+//
+// Defense in depth: the HTTP handler and the service check the step against the
+// window too. This check stays so that a new caller of the store cannot name a
+// gate in For whose window the step does not meet. It relies on neither.
+func checkWindowProof(j *job.Job, ap *job.Approval, rules writeRules) error {
+	if !rules.freshRequired || !fillsWindow(j, ap) {
+		return nil
+	}
+
+	if ap.Agent != "" || !rules.approverFound || rules.approverKind != identity.KindPerson {
+		return fmt.Errorf("%w: %w", job.ErrAuthStale, job.ErrStepWindow)
+	}
+
+	if err := checkProofAge(ap, rules.now); err != nil {
+		return fmt.Errorf("%w: %w", err, job.ErrStepWindow)
+	}
+
+	for i := range j.Phases[j.Current].Gates {
+		g := &j.Phases[j.Current].Gates[i]
+		if namesWindow(g, ap) && !g.AcceptsStep(ap.Auth, ap.AuthAt, rules.now) {
+			return fmt.Errorf("%w: %w", job.ErrAuthStale, job.ErrStepWindow)
+		}
+	}
+
+	return nil
 }
 
 func checkRejection(j *job.Job, ap *job.Approval, rules writeRules) error {

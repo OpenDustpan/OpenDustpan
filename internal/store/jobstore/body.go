@@ -157,6 +157,9 @@ type gateBody struct {
 	AllowSelf    bool     `json:"allowSelf"`
 	TimeoutNanos int64    `json:"timeoutNanos"`
 	BindPlan     bool     `json:"bindPlan"`
+	// FreshAuth is null for none and the count of seconds otherwise. A count
+	// that no rule allows fails the decode.
+	FreshAuth *int `json:"freshAuth"`
 }
 
 type bindingBody struct {
@@ -480,6 +483,7 @@ func encodePhase(p *job.Phase) phaseBody {
 			Type: string(g.Type), Name: g.Name, Approvals: g.Approvals, Groups: g.Groups, GroupIDs: g.GroupIDs,
 			Users: g.Users, UserIDs: g.UserIDs, UnitOwners: g.UnitOwners, Scope: g.Scope.Key(),
 			AllowSelf: g.AllowSelf, TimeoutNanos: int64(g.Timeout), BindPlan: g.BindPlan,
+			FreshAuth: encodeWindow(g.FreshAuth),
 		})
 	}
 
@@ -492,6 +496,27 @@ func encodePhase(p *job.Phase) phaseBody {
 	}
 
 	return out
+}
+
+// encodeWindow returns the seconds of the window f, or nil for none.
+func encodeWindow(f gate.FreshAuth) *int {
+	if !f.Set {
+		return nil
+	}
+
+	return &f.Seconds
+}
+
+// storedGateWindow returns the window of the stored seconds, and false for a
+// count that no rule allows.
+func storedGateWindow(seconds *int) (gate.FreshAuth, bool) {
+	if seconds == nil {
+		return gate.NoFreshAuth(), true
+	}
+
+	window, err := gate.ParseFreshAuth(*seconds)
+
+	return window, err == nil
 }
 
 // storedGateScope checks the scope against the requirement and the job.
@@ -557,6 +582,11 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 			return job.Phase{}, fmt.Errorf("%w: %w: gate scope", errBodyValue, ErrDamaged)
 		}
 
+		window, ok := storedGateWindow(g.FreshAuth)
+		if !ok {
+			return job.Phase{}, fmt.Errorf("%w: %w: gate window", errBodyValue, ErrDamaged)
+		}
+
 		out.Gates = append(out.Gates, job.Gate{
 			Type: job.GateType(g.Type), Name: g.Name, Approvals: g.Approvals, Groups: g.Groups, GroupIDs: g.GroupIDs,
 			AllowSelf: g.AllowSelf, Timeout: time.Duration(g.TimeoutNanos), BindPlan: g.BindPlan,
@@ -564,6 +594,7 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 			UserIDs:    g.UserIDs,
 			UnitOwners: g.UnitOwners,
 			Scope:      scope,
+			FreshAuth:  window,
 		})
 	}
 
@@ -632,6 +663,11 @@ func encodeBody(j *job.Job) (string, error) {
 			scope, ok := storedGateScope(&phase.Gates[k], j.Spec.Unit)
 			if !ok || scope != j.Phases[i].Gates[k].Scope {
 				return "", fmt.Errorf("encode job %s: %w: gate scope", j.ID, job.ErrInvalid)
+			}
+			// Defense in depth: the decode refuses a window that no rule allows.
+			// Never write one, so that a stored job always decodes.
+			if _, ok := storedGateWindow(phase.Gates[k].FreshAuth); !ok {
+				return "", fmt.Errorf("encode job %s: %w: gate window", j.ID, job.ErrInvalid)
 			}
 		}
 		b.Phases = append(b.Phases, phase)

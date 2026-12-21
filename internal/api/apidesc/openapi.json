@@ -5018,6 +5018,16 @@
             "format": "int64",
             "type": "integer"
           },
+          "freshAuthEnforced": {
+            "type": "boolean"
+          },
+          "freshAuthSeconds": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "groups": {
             "items": {
               "type": "string"
@@ -5045,6 +5055,8 @@
           "approvals",
           "bindPlan",
           "filled",
+          "freshAuthEnforced",
+          "freshAuthSeconds",
           "name",
           "type",
           "unitOwners"

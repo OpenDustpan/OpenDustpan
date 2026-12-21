@@ -102,6 +102,7 @@ func TestGateStatus(t *testing.T) {
 				UserIDs:    nil,
 				UnitOwners: false,
 				Scope:      gate.Scope{},
+				FreshAuth:  gate.NoFreshAuth(),
 			}
 			if got := g.Status(tt.approvals, "al", devInstallation, true); got != tt.want {
 				t.Fatalf("Status() = %s, want %s", got, tt.want)
@@ -213,6 +214,7 @@ func TestGatesStatus(t *testing.T) {
 		UserIDs:    nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
+		FreshAuth:  gate.NoFreshAuth(),
 	}
 	both := []job.Gate{policy, job.ConfirmationGate(false)}
 	approved := withGate(confirmation("bo", 0), job.GateApproval)
@@ -269,6 +271,7 @@ func TestPhaseGates(t *testing.T) {
 		UserIDs:    nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
+		FreshAuth:  gate.NoFreshAuth(),
 	}
 	none := job.Decision{Allow: true, Reason: "", Gates: nil, PolicyVersion: ""}
 	gated := job.Decision{
@@ -896,6 +899,7 @@ func TestPolicyGatesSeveral(t *testing.T) {
 		UserIDs:    nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
+		FreshAuth:  gate.NoFreshAuth(),
 	}
 	b := a
 	b.Name, b.Approvals = "default", 1
@@ -964,6 +968,7 @@ func TestCheckGates(t *testing.T) {
 				UserIDs:    nil,
 				UnitOwners: false,
 				Scope:      gate.Scope{},
+				FreshAuth:  gate.NoFreshAuth(),
 			})
 		}
 

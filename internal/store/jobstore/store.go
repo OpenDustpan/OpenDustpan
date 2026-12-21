@@ -97,8 +97,25 @@ func approvesDestroy(j *job.Job, ap *job.Approval) bool {
 	return ap != nil && ap.Verdict == job.VerdictApprove && j.Spec.Operation == job.OperationDestroy
 }
 
+// fillsWindow reports whether ap approves for a gate of the current phase of j
+// that has a fresh authentication window.
+func fillsWindow(j *job.Job, ap *job.Approval) bool {
+	if ap == nil || ap.Verdict != job.VerdictApprove || j.Current < 0 || j.Current >= len(j.Phases) {
+		return false
+	}
+
+	return slices.ContainsFunc(j.Phases[j.Current].Gates, func(g job.Gate) bool { return namesWindow(&g, ap) })
+}
+
+// namesWindow reports whether g is an approval gate with a window that ap
+// names.
+func namesWindow(g *job.Gate, ap *job.Approval) bool {
+	return g.Type != job.GateConfirmation && g.FreshAuth.Set && slices.Contains(ap.For, g.Name)
+}
+
 // rulesFor reads the clock of tx and returns the rules of a write to the job
-// j. It calls readFresh only when the approval ap approves the destroy j. For
+// j. It calls readFresh only when the approval ap approves the destroy j, or
+// fills a gate with a fresh authentication window. For
 // any other change, the rules require the fresh step without a read: no rule
 // uses the answer, and true fails closed.
 func rulesFor(ctx context.Context, tx Tx, j *job.Job, ap *job.Approval, readFresh freshFunc) (writeRules, error) {
@@ -109,7 +126,7 @@ func rulesFor(ctx context.Context, tx Tx, j *job.Job, ap *job.Approval, readFres
 
 	fresh := true
 
-	if approvesDestroy(j, ap) {
+	if approvesDestroy(j, ap) || fillsWindow(j, ap) {
 		fresh, err = readFresh(ctx, tx)
 		if err != nil {
 			return writeRules{}, err

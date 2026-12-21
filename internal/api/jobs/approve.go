@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
@@ -63,6 +64,7 @@ const (
 	reasonNoRequirement   = "no requirement of the phase holds the approver"
 	reasonSelfApproval    = "the person who started the job cannot approve it"
 	reasonAuthStale       = "the approval of a destroy needs a fresh MFA step"
+	reasonStepWindow      = "the fresh step of the approver does not meet the window of a requirement"
 	reasonAlreadyApproved = "the approver approved this phase already"
 	reasonPlanChanged     = "the plan of the approval is not the stored plan"
 	reasonPlanStale       = "the stored plan is too old or was redacted"
@@ -86,7 +88,7 @@ func classifyApproval(err error) (problem.Problem, bool) {
 	case errors.Is(err, job.ErrSelfApproval):
 		return problem.Refused(err, http.StatusForbidden, errcode.JobSelfApproval), true
 	case errors.Is(err, job.ErrAuthStale):
-		return problem.New(http.StatusForbidden, errcode.MFAFreshStepRequired, destroyFreshMessage), true
+		return problem.New(http.StatusForbidden, errcode.MFAFreshStepRequired, freshMessage(err)), true
 	case errors.Is(err, job.ErrAlreadyApproved):
 		return problem.Refused(err, http.StatusConflict, errcode.JobAlreadyApproved), true
 	case errors.Is(err, job.ErrFinished):
@@ -103,6 +105,16 @@ func classifyApproval(err error) (problem.Problem, bool) {
 
 	// Not a refusal of an approval: package problem answers the error.
 	return problem.Pass()
+}
+
+// freshMessage returns the message for err, which wraps job.ErrAuthStale. A
+// refusal for the window of a requirement also wraps job.ErrStepWindow.
+func freshMessage(err error) string {
+	if errors.Is(err, job.ErrStepWindow) {
+		return windowFreshMessage
+	}
+
+	return destroyFreshMessage
 }
 
 // approveJob answers POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/approvals
@@ -154,6 +166,10 @@ func (h *Handler) approveVerdict(w http.ResponseWriter, r *http.Request, p ident
 	step := stepRequirement(freshRequired)
 	actor := h.verdictActor(ctx, p, t, verdict, step)
 	err = h.checkDestroyFresh(actor, t, verdict, step)
+	if err == nil {
+		err = checkWindowFresh(actor, t, verdict, step, h.clock())
+	}
+
 	if err != nil {
 		h.recordApprovalRefusal(r, p, t, err)
 		h.writeError(ctx, w, err)
@@ -228,6 +244,44 @@ func (h *Handler) checkDestroyFresh(a job.Actor, t *target, v job.Verdict, step 
 	}
 }
 
+// checkWindowFresh refuses an approval whose step meets the window of no
+// approval gate that waits. It never refuses another verdict, or a job that
+// does not wait for approval: the service answers those. A gate with no window
+// accepts each step, so the check then passes. With the setting freshAuthEnabled
+// off, no window applies.
+//
+// Defense in depth: the service and the job store check the step against the
+// window of each gate that the approval fills. This check stays so that a
+// request with no step never reaches a service that skips it.
+func checkWindowFresh(a job.Actor, t *target, v job.Verdict, step stepRequirement, now time.Time) error {
+	j := &t.job
+	if !step || v != job.VerdictApprove || j.State != job.StateAwaitingApproval || j.Current < 0 ||
+		j.Current >= len(j.Phases) {
+		return nil
+	}
+
+	windows := 0
+
+	for i := range j.Phases[j.Current].Gates {
+		g := &j.Phases[j.Current].Gates[i]
+		if g.Type == job.GateConfirmation {
+			continue
+		}
+
+		if g.AcceptsStep(a.ConfirmAuth, a.AuthAt, now) {
+			return nil
+		}
+
+		windows++
+	}
+
+	if windows == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %w", job.ErrAuthStale, job.ErrStepWindow)
+}
+
 // newDestroyFreshGuard returns the guard of the approval of a destroy. It
 // supplies the requirement. The handler checks the actor of each request.
 // A nil policy always requires the step.
@@ -286,6 +340,11 @@ func (h *Handler) authorizeReject(
 // It contains no request data or authentication detail.
 const destroyFreshMessage = "Destroy approval needs a fresh step. Sign in at /api/server/sign-in/{provider}?fresh=1. " +
 	"With no factor, open the factor enrollment page. Use an email code, a Git host key, or an administrator code."
+
+// windowFreshMessage is the refusal of an approval whose step is missing or
+// older than the window of each requirement of the approver.
+const windowFreshMessage = "The approval needs a newer fresh step. Sign in at " +
+	"/api/server/sign-in/{provider}?fresh=1, then approve again. Read freshAuthSeconds of each gate in the job document."
 
 // checkApproveBody is the check of the body at the boundary. It uses an
 // allowlist for the verdict, the rules of the audit reason for the comment,
@@ -365,6 +424,9 @@ func approvalRefusalReason(err error) (string, bool) {
 		return reasonAgentDenied, true
 	case errors.Is(err, job.ErrSelfApproval):
 		return reasonSelfApproval, true
+	case errors.Is(err, job.ErrStepWindow):
+		// Before job.ErrAuthStale: the error wraps both.
+		return reasonStepWindow, true
 	case errors.Is(err, job.ErrAuthStale):
 		return reasonAuthStale, true
 	case errors.Is(err, job.ErrAlreadyApproved):

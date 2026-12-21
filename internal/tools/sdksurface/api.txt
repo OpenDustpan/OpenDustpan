@@ -3841,6 +3841,7 @@ func (pkg/job.ExecutorKind).Valid() bool
 func (pkg/job.Freeze).ActiveAt(t time.Time) bool
 func (pkg/job.Freeze).Validate() error
 func (pkg/job.FreezePage).Validate() error
+func (pkg/job.Gate).AcceptsStep(auth pkg/job.ConfirmAuth, authAt time.Time, at time.Time) bool
 func (pkg/job.Gate).Status(approvals []pkg/job.Approval, startedBy string, policy pkg/gate.ApproverPolicy, freshRequired bool) pkg/job.GateStatus
 func (pkg/job.Location).IsZero() bool
 func (pkg/job.Location).Validate() error
@@ -6634,7 +6635,7 @@ type pkg/job.FreezeCursor struct{StartsAt time.Time; ID string}
 type pkg/job.FreezePage struct{After pkg/job.FreezeCursor; Limit int}
 type pkg/job.FreezeStore interface{CreateFreeze(ctx context.Context, f pkg/job.Freeze, fence pkg/namespace.Fence, e pkg/audit.Entry) error; EndFreeze(ctx context.Context, id string, by string, fence pkg/namespace.Fence, e pkg/audit.Entry) error; ListFreezes(ctx context.Context, ns pkg/namespace.Name, since time.Time, page pkg/job.FreezePage) ([]pkg/job.Freeze, error)}
 type pkg/job.FrozenError struct{Freeze string}
-type pkg/job.Gate struct{Type pkg/job.GateType; Name string; Approvals int; Groups []string; GroupIDs []string; Users []string; UserIDs []string; UnitOwners bool; Scope pkg/gate.Scope; AllowSelf bool; Timeout time.Duration; BindPlan bool}
+type pkg/job.Gate struct{Type pkg/job.GateType; Name string; Approvals int; Groups []string; GroupIDs []string; Users []string; UserIDs []string; UnitOwners bool; Scope pkg/gate.Scope; AllowSelf bool; FreshAuth pkg/gate.FreshAuth; Timeout time.Duration; BindPlan bool}
 type pkg/job.GateError struct{Gates []pkg/job.EnforcedGate}
 type pkg/job.GateGuard interface{Enforced(ctx context.Context, unit pkg/identity.Object) ([]pkg/job.EnforcedGate, error)}
 type pkg/job.GateStatus string
@@ -8467,6 +8468,7 @@ var pkg/job.ErrPlanStale error
 var pkg/job.ErrPolicyDenied error
 var pkg/job.ErrSelfApproval error
 var pkg/job.ErrSourceFilterUnavailable error
+var pkg/job.ErrStepWindow error
 var pkg/job.ErrTooManyFreezes error
 var pkg/job.ErrTransition error
 var pkg/job.ErrUnitBusy error

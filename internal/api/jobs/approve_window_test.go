@@ -1,0 +1,179 @@
+package jobs_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/errcode/errcodetest"
+	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/freshstep"
+	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
+)
+
+// requestWindow is the window of the gate of the tests.
+const requestWindow = 5 * time.Minute
+
+// windowJob returns an apply job that waits for approval, with one gate for
+// each window.
+func windowJob(t *testing.T, windows ...gate.FreshAuth) job.Job {
+	t.Helper()
+
+	j := runningJob(t, testJob)
+	j.Spec.Operation = job.OperationApply
+	j.State = job.StateAwaitingApproval
+	j.Phases[j.Current].Gates = nil
+
+	for i, w := range windows {
+		j.Phases[j.Current].Gates = append(j.Phases[j.Current].Gates, job.Gate{
+			Type: job.GateApproval, Name: "gate-" + string(rune('a'+i)), Approvals: 1, Groups: nil, GroupIDs: nil,
+			Users: nil, UserIDs: nil, UnitOwners: false, Scope: gate.Scope{}, AllowSelf: false, FreshAuth: w,
+			Timeout: 0, BindPlan: false,
+		})
+	}
+
+	return j
+}
+
+// TestApproveChecksTheWindowAtTheHandler proves that the handler alone refuses
+// a step that meets no window: the service of the test accepts everything.
+func TestApproveChecksTheWindowAtTheHandler(t *testing.T) {
+	t.Parallel()
+
+	window := gate.FreshAuth{Set: true, Seconds: int(requestWindow / time.Second)}
+	one := []gate.FreshAuth{window}
+
+	const mfa, sso = sessionauth.SignInPasswordMFA, sessionauth.SignInSSO
+
+	for _, tc := range []struct {
+		proof   proofCase
+		windows []gate.FreshAuth
+		on      bool
+		ok      bool
+	}{
+		{proofCase{"MFA in the window", mfa, time.Minute, ""}, one, true, true},
+		{proofCase{"SSO in the window", sso, time.Minute, ""}, one, true, true},
+		{proofCase{"at the limit", mfa, requestWindow, ""}, one, true, true},
+		{proofCase{"over the limit", mfa, requestWindow + time.Second, ""}, one, true, false},
+		{proofCase{"password", sessionauth.SignInPassword, time.Minute, ""}, one, true, false},
+		{proofCase{"token", mfa, time.Minute, ""}, one, true, false},
+		{proofCase{"forged", mfa, time.Minute, ""}, one, true, false},
+		{proofCase{"future", mfa, -time.Minute, ""}, one, true, false},
+		{
+			proofCase{"over the limit with an open gate", mfa, 2 * requestWindow, ""},
+			[]gate.FreshAuth{window, gate.NoFreshAuth()},
+			true, true,
+		},
+		{proofCase{"setting off", sessionauth.SignInPassword, time.Minute, ""}, one, false, true},
+	} {
+		t.Run(tc.proof.name, func(t *testing.T) {
+			t.Parallel()
+
+			req, v, checker := signedVerdict(t, tc.proof, approvalsURL(testJob), goodApprove)
+			policy := freshstep.PolicyFunc(func(context.Context) bool { return tc.on })
+			r := proofRig(t, policy, identity.KindPerson, func(cfg *jobsapi.Config) {
+				cfg.Sessions, cfg.Now = checker, v.Now
+				cfg.Jobs = newFakeJobs(windowJob(t, tc.windows...))
+			})
+
+			rec := httptest.NewRecorder()
+			r.h.ServeHTTP(rec, req)
+
+			if tc.ok {
+				if rec.Code != http.StatusCreated || len(r.svc.called()) != 1 {
+					t.Fatalf("status %d with %d service calls, want 201 and one", rec.Code, len(r.svc.called()))
+				}
+
+				return
+			}
+
+			checkWindowRefusal(t, r, rec)
+		})
+	}
+}
+
+// checkWindowRefusal checks the answer and the audit entry of a refusal that
+// never reached the service.
+func checkWindowRefusal(t *testing.T, r *approveRig, rec *httptest.ResponseRecorder) {
+	t.Helper()
+
+	if rec.Code != http.StatusForbidden || len(r.svc.called()) != 0 {
+		t.Fatalf("status %d with %d service calls, want 403 and none", rec.Code, len(r.svc.called()))
+	}
+
+	errcodetest.CheckAnswer(t, errcodetest.ShapeCamelCase, rec.Code, rec.Body.Bytes(),
+		errcodetest.Want{Code: errcode.MFAFreshStepRequired, Args: nil, RequestBody: nil})
+
+	if body := rec.Body.String(); !strings.Contains(body, "freshAuthSeconds") || strings.Contains(body, "Destroy") {
+		t.Fatalf("answer = %s, want the message of a window", body)
+	}
+
+	if len(r.entries.entries) != 1 {
+		t.Fatalf("entries = %d, want one denial", len(r.entries.entries))
+	}
+
+	e := r.entries.entries[0]
+	if e.Outcome != audit.OutcomeDenied || e.Action != string(identity.ActionJobApprove) || e.Subject != "ada" ||
+		!strings.Contains(e.Reason, "does not meet the window of a requirement") {
+		t.Fatalf("entry = %+v, want the denial of the window", e)
+	}
+}
+
+// TestApproveMapsTheWindowRefusalOfTheService proves that a window refusal of
+// the service gets the message of a window, and not the one of a destroy.
+func TestApproveMapsTheWindowRefusalOfTheService(t *testing.T) {
+	t.Parallel()
+
+	r := newApproveRig(t, holdsApprove()...)
+	r.svc.err = stepWindowError{}
+
+	rec := r.send(t, testJob, goodApprove)
+
+	r.svc.calls = nil
+	checkWindowRefusal(t, r, rec)
+}
+
+// stepWindowError wraps both sentinels, as the service does.
+type stepWindowError struct{}
+
+func (stepWindowError) Error() string { return "stale step" }
+
+func (stepWindowError) Unwrap() []error { return []error{job.ErrAuthStale, job.ErrStepWindow} }
+
+// TestGetJobShowsTheWindowOfEachGate proves that the answer shows the stored
+// window, and whether the installation enforces it.
+func TestGetJobShowsTheWindowOfEachGate(t *testing.T) {
+	t.Parallel()
+
+	for _, on := range []bool{true, false} {
+		policy := freshstep.PolicyFunc(func(context.Context) bool { return on })
+		r := proofRig(t, policy, identity.KindPerson, func(cfg *jobsapi.Config) {
+			cfg.Jobs = newFakeJobs(windowJob(t, gate.FreshAuth{Set: true, Seconds: 300}, gate.NoFreshAuth()))
+		})
+		rec := serve(t, r.h, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+
+		var doc gatesDoc
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("status %d: %v", rec.Code, err)
+		}
+
+		gates := doc.Phases[1].Gates
+		if len(gates) != 2 || gates[0].FreshAuthSeconds == nil || *gates[0].FreshAuthSeconds != 300 ||
+			gates[0].FreshAuthEnforced == nil || *gates[0].FreshAuthEnforced != on {
+			t.Fatalf("setting %t: %s, want the window of 300 s", on, rec.Body.String())
+		}
+
+		if gates[1].FreshAuthSeconds != nil || gates[1].FreshAuthEnforced == nil || *gates[1].FreshAuthEnforced {
+			t.Fatalf("setting %t: %s, want no window on the second gate", on, rec.Body.String())
+		}
+	}
+}

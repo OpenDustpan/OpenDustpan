@@ -28,6 +28,9 @@ type gatesGate struct {
 	Name       string   `json:"name"`
 	Approvals  int      `json:"approvals"`
 	Filled     int      `json:"filled"`
+
+	FreshAuthSeconds  *int  `json:"freshAuthSeconds"`
+	FreshAuthEnforced *bool `json:"freshAuthEnforced"`
 }
 
 type gatesApproval struct {
@@ -52,6 +55,7 @@ func TestGetJobListsTheGatesWithTheirFilledSlots(t *testing.T) {
 		{
 			Type: job.GateApproval, Name: "default/namespace/acme", Approvals: 2, Groups: []string{"platform"},
 			GroupIDs: []string{"grp-a"}, AllowSelf: false, Timeout: 0, BindPlan: false,
+			FreshAuth:  gate.NoFreshAuth(),
 			Users:      []string{"bo"},
 			UserIDs:    []string{"prn-secret-bo"},
 			UnitOwners: true,
@@ -60,6 +64,7 @@ func TestGetJobListsTheGatesWithTheirFilledSlots(t *testing.T) {
 		{
 			Type: job.GateApproval, Name: "default", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false,
 			Timeout: 0, BindPlan: false,
+			FreshAuth:  gate.NoFreshAuth(),
 			Users:      nil,
 			UserIDs:    nil,
 			UnitOwners: false,

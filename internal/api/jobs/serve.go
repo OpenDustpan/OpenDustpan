@@ -165,6 +165,12 @@ type gateResponse struct {
 	UnitOwners bool     `json:"unitOwners"`
 	AllowSelf  bool     `json:"allowSelf"`
 	BindPlan   bool     `json:"bindPlan"`
+	// FreshAuthSeconds is the longest age of the fresh step of an approval of
+	// the gate. It is null for a gate that asks for none.
+	FreshAuthSeconds *int `json:"freshAuthSeconds"`
+	// FreshAuthEnforced is false for a gate with no window, and while the
+	// installation setting freshAuthEnabled is off.
+	FreshAuthEnforced bool `json:"freshAuthEnforced"`
 }
 
 type approvalResponse struct {
@@ -499,6 +505,7 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 		out.Gates = append(out.Gates, gateResponse{
 			Type: string(g.Type), Name: g.Name, Filled: slots, Approvals: g.Approvals, Groups: g.Groups, Users: g.Users,
 			UnitOwners: g.UnitOwners, AllowSelf: g.AllowSelf, BindPlan: g.BindPlan,
+			FreshAuthSeconds: windowOf(g.FreshAuth), FreshAuthEnforced: g.FreshAuth.Set && freshRequired,
 		})
 	}
 
@@ -511,6 +518,15 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 	}
 
 	return out
+}
+
+// windowOf returns the seconds of the window f, or nil for none.
+func windowOf(f gate.FreshAuth) *int {
+	if !f.Set {
+		return nil
+	}
+
+	return &f.Seconds
 }
 
 // timeOrNil returns nil for the zero time, so that a field that was never
