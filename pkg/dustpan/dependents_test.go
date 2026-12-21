@@ -153,6 +153,10 @@ func (s *followerProbe) GetUnit(ctx context.Context, id string) (inventory.Entry
 		if n == 2 {
 			changeProjection(s.mode.Load(), &e)
 		}
+	case "lookup-failure":
+		if n == 2 {
+			return e, errCanary
+		}
 	case "stale":
 		e.Name = "web/stale"
 	default:
@@ -330,6 +334,7 @@ func checkFollowers(t *testing.T, f fixture, probe *followerProbe, ids map[strin
 		{"undated", ids["source"], 500, 1, ""},
 		{"cross", ids["source"], 500, 1, ""},
 		{"failure", ids["source"], 500, 1, ""},
+		{"lookup-failure", ids["source"], 500, 1, ""},
 	} {
 		probe.mode.Store(tc.mode)
 		probe.reads.Store(0)
