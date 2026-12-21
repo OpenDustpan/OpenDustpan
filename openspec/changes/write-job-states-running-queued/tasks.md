@@ -20,7 +20,8 @@
 - [ ] 2.5 Verify unit deletion and restore with active jobs, startup and namespace failover. Failed and apply-needed remain in 2.1 and 2.2.
   - [x] Verify inventory before reconciliation after portable restore on SQLite and PostgreSQL (TestJobInventoryRestore). Check queued and awaiting-approval times, running with a live claim, and no running state with an absent operation, an expired claim or an empty claim owner. Check that restore removes later job changes across two namespaces.
   - [x] Verify that deleting a Pulumi stack hides its running and queued jobs from inventory. Recreate the same name with a new ID and check the states and filters on SQLite and PostgreSQL.
-  - [ ] Verify deletion with a job awaiting approval and deletion of an OpenTofu workspace with active jobs. The job harness writes plan state only for OpenTofu and deletes only Pulumi stacks.
+  - [x] Verify that deleting an unlocked OpenTofu workspace hides its job awaiting approval from inventory. Recreate the same name with a new ID and check the states and filters on SQLite and PostgreSQL.
+  - [ ] Verify deletion of an OpenTofu workspace with running and queued jobs.
   - [ ] Verify startup and namespace failover with a live runner.
 
 ## 3. Side effects (computed from main)

@@ -108,7 +108,7 @@ type Domain interface {
 		newName string,
 	) (identity.Object, error)
 	// RemoveUnit removes the unit from the inventory, as the delete of its
-	// tool does. The suite removes a Pulumi unit only.
+	// tool does. The suite removes both stacks and workspaces.
 	RemoveUnit(ctx context.Context, fence namespace.Fence, unit identity.Object) error
 	// BumpFence increments the failover version of the namespace of fence,
 	// as a failover does, and returns the new fence.
