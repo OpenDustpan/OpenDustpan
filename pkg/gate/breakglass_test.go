@@ -134,7 +134,14 @@ func newBGEnvWith(t *testing.T, wrap func(*sqlite.Store) gate.Store, setup func(
 	passes := newBGPasses(nil)
 
 	e := newBreakGlassSWEnv(t, swSetup{
-		units: swUnits{collections: nil, labels: nil}, engineErr: nil, wrap: wrap, kinds: fixedKind("production"),
+		units: swUnits{
+			collections: nil,
+			labels:      nil,
+		},
+		engineErr: nil,
+		wrap:      wrap,
+		kinds:     fixedKind("production"),
+		producers: nil,
 		breakGlass: func(st *sqlite.Store) gate.BreakGlassStore {
 			passes.inner = st
 			if setup != nil {
@@ -514,7 +521,7 @@ func TestBreakGlassEngineFailureStillRefuses(t *testing.T) {
 	now := bgNow()
 	e := newBreakGlassSWEnv(t, swSetup{
 		units: swUnits{collections: nil, labels: nil}, engineErr: errEngineDown, wrap: nil,
-		kinds: fixedKind("production"),
+		kinds: fixedKind("production"), producers: nil,
 		breakGlass: func(st *sqlite.Store) gate.BreakGlassStore {
 			passes.inner = st
 

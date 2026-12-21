@@ -8,8 +8,11 @@
 - [ ] 1.2 Add failing handler tests for state.write at the update create in NEW file internal/api/pulumi/state_write_test.go. Check: `go test ./internal/api/pulumi/... -run TestStateWriteAtUpdateCreate -count=1` fails on main
 - [ ] 1.3 Add failing tests for the credential and operation kind scenarios in NEW file internal/api/pulumi/state_write_kind_test.go. Check: `go test ./internal/api/pulumi/... -run TestStateWriteCredentialAndKind -count=1` fails on main
 
+- [x] 1.4 Add the tests of the change.planned evaluation in NEW file pkg/gate/changeplanned_test.go. Check: `go test ./pkg/gate/ -run ChangePlanned -count=1` passes
+
 ## 2. Implementation
 
+- [x] 2.0 Evaluate the gates of change.planned in the gate service, in NEW file pkg/gate/changeplanned.go. Check: `go test ./pkg/gate/ -count=1` passes
 - [ ] 2.1 Wire the three job evaluations in pkg/job/service.go (the file with the change.propose point at line 61). Check: `go test ./pkg/job/... -count=1` passes
 - [ ] 2.2 Wire state.write in the update create handler in NEW file internal/api/pulumi/state_write.go, called from the update create route in the adapter of internal/api/pulumi. Check: `go test ./internal/api/pulumi/... -count=1` passes
 - [ ] 2.3 Add e2e steps in NEW file e2e/pulumi_gates_test.go with the real Pulumi CLI that run `pulumi up` against the route `POST /api/stacks/{owner}/{project}/{stack}/update/{kind}` with an access-token credential of a person, for a gate in enforce mode (403 shown by the CLI) and in evaluate mode (update runs, record written) Check: `make e2e` passes the new Pulumi enforce and evaluate steps.

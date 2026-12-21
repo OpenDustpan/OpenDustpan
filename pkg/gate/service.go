@@ -124,10 +124,11 @@ type Change struct {
 	Namespace namespace.Name
 	Ref       ChangeRef
 	Subject   Subject
-	// Source is the kind of the source of the change. At state.write it is
-	// cli for a write from the CLI of a tool, and api for a call of the
-	// tool-neutral API. The empty value counts as api.
-	Source SourceKind
+	// Source is the source of the change, as the server read it. At
+	// state.write only Kind has a meaning: it is cli for a write from the CLI
+	// of a tool, and api for a call of the tool-neutral API. The empty value
+	// counts as api there.
+	Source SourceFacts
 	// Author is the subject of the author, for the rules that do not let
 	// the author approve.
 	Author    string
@@ -152,6 +153,11 @@ type Change struct {
 	// the server holds no new state. It is valid at state.write for a rollback
 	// of one unit only. Nil gives state.available false.
 	State *StateChange
+	// PathSets holds the path sets that hold for the unit of a call of
+	// Producer.Produce, ordered by ID. The Service sets it from the
+	// configuration of the evaluation, so the facts and the record name the
+	// same versions. Evaluate refuses a change whose caller sets it.
+	PathSets []PathSet
 }
 
 // Decision is the result of one evaluation. Record is empty for a decision
@@ -186,9 +192,9 @@ type KindReader interface {
 // Evaluate before the write and writes a refusal in the error shape of its
 // own tool.
 //
-// This version implements the checks of the request, and the job token at
-// state.write. Each other evaluation returns an error that wraps
-// ErrUnavailable, so it refuses and never allows.
+// This version evaluates state.write and change.planned. Each other
+// evaluation returns an error that wraps ErrUnavailable, so it refuses and
+// never allows.
 type Service struct {
 	store      Store
 	engine     Engine
@@ -281,9 +287,10 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 // production installation, no dev subject approves. A rule that keeps no
 // approver is unmeetable and denies.
 //
-// This version evaluates the gates of state.write for a unit. It returns an
-// error that wraps ErrUnavailable for each other decision point, and for a
-// change with a BreakGlass when no BreakGlassStore is wired. A change with a
+// This version evaluates the gates of state.write and of change.planned. It
+// returns an error that wraps ErrUnavailable for each other decision point,
+// for a change with a BreakGlass at change.planned, and for a change with a
+// BreakGlass when no BreakGlassStore is wired. A change with a
 // BreakGlass names one unit and passes a gate in error in enforce mode once,
 // when the store holds a valid pass of the subject for that unit and
 // operation kind. It never passes a deny, an approval or an engine that does
@@ -319,29 +326,14 @@ func (s *Service) Evaluate(ctx context.Context, c Change) (Decision, error) {
 		return Decision{}, fmt.Errorf("evaluate %s: %w", point, err)
 	}
 
-	if point == PointStateWrite && c.Subject.Credential == CredentialJobToken {
-		// The job model decides first. A write that it refuses runs no gate and
-		// writes no record. A write that it allows meets the gates of
-		// state.write as the write of a person does.
-		if denied := jobTokenWrite(c); denied != nil {
-			return Decision{}, denied
-		}
-
-		// A job token has no break-glass pass. Defense in depth: GuardStateWrite
-		// always passes an empty pass; this check stays so that a new caller of
-		// Evaluate cannot give a job token a pass.
-		if c.BreakGlass != "" {
-			return Decision{}, fmt.Errorf("%w: a job token sets no break-glass pass", identity.ErrDenied)
-		}
-
-		return s.evaluateStateWrite(ctx, c, policy)
+	switch point { //nolint:exhaustive // Each other point is not implemented, so it refuses.
+	case PointStateWrite:
+		return s.evaluateWrite(ctx, c, policy)
+	case PointChangePlanned:
+		return s.evaluatePlanned(ctx, c, policy)
+	default:
+		return Decision{}, errNotImplemented
 	}
-
-	if point == PointStateWrite {
-		return s.evaluateStateWrite(ctx, c, policy)
-	}
-
-	return Decision{}, errNotImplemented
 }
 
 // jobTokenWrite applies the job model to a write at state.write with a job

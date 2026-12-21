@@ -104,8 +104,13 @@ func jobWrite(t *testing.T, unit string, passedApply, planLock bool) gate.Change
 	t.Helper()
 
 	return gate.Change{
-		Point: gate.PointStateWrite, Namespace: "acme",
-		Ref: gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""}, Source: "",
+		Point:     gate.PointStateWrite,
+		Namespace: "acme",
+		Ref: gate.ChangeRef{
+			Kind: gate.ChangeStateWrite,
+			ID:   "",
+		},
+		Source: gate.SourceFacts{Kind: "", Ref: "", Protected: false, Commit: "", UpstreamUnit: ""},
 		Subject: gate.Subject{
 			ID:                "job:42",
 			PrincipalID:       "",
@@ -119,9 +124,15 @@ func jobWrite(t *testing.T, unit string, passedApply, planLock bool) gate.Change
 				Ref: "", RefProtected: false, EventSource: "",
 			},
 		},
-		Author: "alice", Operation: gate.OperationLock, Units: []identity.Object{unitObject(t, unit)},
-		Holders: nil, PlanLock: planLock, BreakGlass: "",
-		Fence: namespace.Fence{Namespace: "acme", FailoverVersion: 1}, State: nil,
+		Author:     "alice",
+		Operation:  gate.OperationLock,
+		Units:      []identity.Object{unitObject(t, unit)},
+		Holders:    nil,
+		PlanLock:   planLock,
+		BreakGlass: "",
+		Fence:      namespace.Fence{Namespace: "acme", FailoverVersion: 1},
+		State:      nil,
+		PathSets:   nil,
 	}
 }
 
@@ -179,10 +190,10 @@ func TestEvaluateNotImplementedFailsClosed(t *testing.T) {
 	t.Parallel()
 
 	c := jobWrite(t, "net", true, false)
-	c.Point = gate.PointChangePlanned
+	c.Point = gate.PointChangePropose
 
 	if _, err := newService(t).Evaluate(t.Context(), c); !errors.Is(err, gate.ErrUnavailable) {
-		t.Fatalf("Evaluate(change.planned) = %v, want ErrUnavailable", err)
+		t.Fatalf("Evaluate(change.propose) = %v, want ErrUnavailable", err)
 	}
 }
 

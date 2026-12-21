@@ -12,9 +12,69 @@ When a Pulumi job starts, the server SHALL evaluate change.propose before the pl
 - **WHEN** a gate in evaluate mode matches change.propose
 - **THEN** the job starts and the record holds the outcome
 
+### Requirement: Evaluation of a planned change
+
+For a job or a change order whose plan is stored, the gate service SHALL evaluate the gates of `change.planned` for each unit of the change, with the fact schema `change.planned/1.0`, and write one decision record before it answers. The answer is the same for each tool.
+
+#### Scenario: Enforced deny refuses
+- **WHEN** a gate in enforce mode with the outcome deny matches at change.planned
+- **THEN** the service returns a refusal that names the record, and the record holds the result deny
+
+#### Scenario: Evaluate mode records only
+- **WHEN** a gate in evaluate mode with the outcome deny matches at change.planned
+- **THEN** the service allows the change, and the record holds the match
+
+#### Scenario: Approval outcome gives a requirement
+- **WHEN** a gate with an approval outcome matches and no gate denies
+- **THEN** the decision has the result awaiting-approval and the requirement of the approval rule, and it is no refusal
+
+#### Scenario: One rule ID with two meanings refuses
+- **WHEN** two units of one change match gates whose approval rules have one ID in two scopes
+- **THEN** the service refuses the change, because one requirement name cannot stand for two rules
+
+#### Scenario: Engine down in enforce mode refuses
+- **WHEN** the policy engine does not answer and a gate in enforce mode exists
+- **THEN** the service refuses the change with the code for an unavailable engine
+
+#### Scenario: Lost record refuses
+- **WHEN** the decision record cannot be written
+- **THEN** the service refuses the change
+
+#### Scenario: Change that no caller may build
+- **WHEN** a caller gives a unit of another namespace, an unknown operation, a break-glass or path sets of its own
+- **THEN** the service refuses the change before it reads the configuration, and writes no record
+
+### Requirement: Facts of a planned change
+
+The gate service SHALL fill the groups principal, source, unit, operation and document itself, and SHALL take each other group from its producer. A producer writes its own group only.
+
+#### Scenario: Producer of a group with a flag fails
+- **WHEN** the producer of a group that has the flag `available` returns an error or a value for other path sets
+- **THEN** the group has `available` false and no partial value, and the decision has a warning that names the group and the unit and hides the cause
+
+#### Scenario: No producer for a group with a flag
+- **WHEN** the server has no producer for a group that has the flag `available`
+- **THEN** the group has `available` false, and the decision has no warning for it
+
+#### Scenario: No facts of the change
+- **WHEN** the producer of the group change is missing or fails
+- **THEN** the service refuses the change, because no flag can say that the value is not known
+
+#### Scenario: Path sets of the unit
+- **WHEN** path sets hold for a unit
+- **THEN** the path facts have one entry for each of them, the producer gets the same versions as the engine, and the record names each ID and version
+
+#### Scenario: Gate names a path set of a narrower scope
+- **WHEN** a gate of a namespace names a path set of one unit
+- **THEN** the gate is in error for each unit of the change
+
+#### Scenario: Large fact document
+- **WHEN** the fact document of a unit is above 256 KiB
+- **THEN** the service empties the largest set of strings first until the document fits, names each emptied set in `document.truncated` and in a warning, and keeps the counts and the path facts
+
 ### Requirement: Planned after Pulumi preview
 
-When a Pulumi preview stores its plan, the server SHALL evaluate change.planned with fact schema change.planned/1.0.
+When a job stores its plan, the server SHALL evaluate change.planned before the apply phase. This holds for each tool whose jobs run on a runner. A Pulumi job meets it when the server can run Pulumi jobs on a runner.
 
 #### Scenario: Enforced deny stops without wait
 - **WHEN** a gate in enforce mode denies change.planned

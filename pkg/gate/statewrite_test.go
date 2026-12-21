@@ -151,7 +151,7 @@ func newKindSWEnv(
 	t.Helper()
 
 	return newBreakGlassSWEnv(t, swSetup{
-		units: units, engineErr: engineErr, wrap: wrap, kinds: kinds, breakGlass: nil, now: nil,
+		units: units, engineErr: engineErr, wrap: wrap, kinds: kinds, producers: nil, breakGlass: nil, now: nil,
 	})
 }
 
@@ -165,6 +165,7 @@ type swSetup struct {
 	kinds      gate.KindReader
 	breakGlass func(*sqlite.Store) gate.BreakGlassStore
 	now        func() time.Time
+	producers  []gate.Producer
 }
 
 // newBreakGlassSWEnv is newKindSWEnv with the pass store and the clock of
@@ -238,7 +239,7 @@ func newBreakGlassSWEnv(t *testing.T, setup swSetup) swEnv {
 			Engine: cedargo.New(cedargo.WithAccessActions("unit:write", "unit:read")),
 			fail:   engineErr,
 		},
-		Producers:  nil,
+		Producers:  setup.producers,
 		Units:      units,
 		Subjects:   swSubjects{},
 		Fences:     swFences{nss: nss},
@@ -769,14 +770,29 @@ func swChange(t *testing.T, fence namespace.Fence) gate.Change {
 	t.Helper()
 
 	return gate.Change{
-		Point: gate.PointStateWrite, Namespace: "acme", Ref: gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""},
+		Point:     gate.PointStateWrite,
+		Namespace: "acme",
+		Ref:       gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""},
 		Subject: gate.Subject{
 			ID: "alice", PrincipalID: "", GroupIDs: nil, Kind: gate.PrincipalPerson, Credential: gate.CredentialSession,
 			AuthAt: time.Time{}, BreakGlassAccount: false, Job: nil,
 		},
-		Source: gate.SourceCLI, Author: "alice", Operation: gate.OperationLock,
-		Units:   []identity.Object{swUnit(t, "web")},
-		Holders: nil, PlanLock: false, BreakGlass: "", Fence: fence, State: nil,
+		Source: gate.SourceFacts{
+			Kind:         gate.SourceCLI,
+			Ref:          "",
+			Protected:    false,
+			Commit:       "",
+			UpstreamUnit: "",
+		},
+		Author:     "alice",
+		Operation:  gate.OperationLock,
+		Units:      []identity.Object{swUnit(t, "web")},
+		Holders:    nil,
+		PlanLock:   false,
+		BreakGlass: "",
+		Fence:      fence,
+		State:      nil,
+		PathSets:   nil,
 	}
 }
 
