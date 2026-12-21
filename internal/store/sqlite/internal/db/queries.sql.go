@@ -22047,6 +22047,65 @@ func (q *Queries) ListObjectContext(ctx context.Context, arg ListObjectContextPa
 	return items, nil
 }
 
+const listObjectContextBatch = `-- name: ListObjectContextBatch :many
+SELECT CAST(json_extract(j.value, '$.idx') AS INTEGER) AS ref_index,
+       o.tool, o.source, o.fields, o.warning, o.item_id, o.item_seq, o.updated_at_ms, o.updated_by
+FROM json_each(CAST(?1 AS TEXT)) AS j
+JOIN namespaces AS n ON n.name = json_extract(j.value, '$.namespace')
+LEFT JOIN collections AS c ON json_extract(j.value, '$.kind') = 'collection'
+    AND c.namespace = n.name AND c.name_key = json_extract(j.value, '$.nameKey')
+JOIN object_context AS o ON o.namespace_id = n.id AND o.object_kind = json_extract(j.value, '$.kind')
+    AND o.object_id = CASE WHEN json_extract(j.value, '$.kind') = 'collection' THEN c.id ELSE json_extract(j.value, '$.id') END
+    AND o.resource_key = ''
+ORDER BY ref_index, o.source
+`
+
+type ListObjectContextBatchRow struct {
+	RefIndex    int64
+	Tool        string
+	Source      string
+	Fields      string
+	Warning     string
+	ItemID      string
+	ItemSeq     int64
+	UpdatedAtMs int64
+	UpdatedBy   string
+}
+
+// The input position keeps duplicates and the order of the references.
+func (q *Queries) ListObjectContextBatch(ctx context.Context, objects string) ([]ListObjectContextBatchRow, error) {
+	rows, err := q.db.QueryContext(ctx, listObjectContextBatch, objects)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListObjectContextBatchRow
+	for rows.Next() {
+		var i ListObjectContextBatchRow
+		if err := rows.Scan(
+			&i.RefIndex,
+			&i.Tool,
+			&i.Source,
+			&i.Fields,
+			&i.Warning,
+			&i.ItemID,
+			&i.ItemSeq,
+			&i.UpdatedAtMs,
+			&i.UpdatedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOrphanJobs = `-- name: ListOrphanJobs :many
 SELECT j.id, n.name AS namespace, j.namespace_id, j.unit_id, j.seq, j.state, j.wait, j.current_phase, j.current_changes,
        j.current_operation, j.idempotency_key, j.version, j.body, j.created_at_ms, j.updated_at_ms,

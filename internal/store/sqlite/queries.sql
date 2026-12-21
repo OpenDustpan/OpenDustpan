@@ -3851,6 +3851,19 @@ FROM object_context
 WHERE namespace_id = ? AND object_kind = ? AND object_id = ? AND resource_key = ?
 ORDER BY source;
 
+-- name: ListObjectContextBatch :many
+-- The input position keeps duplicates and the order of the references.
+SELECT CAST(json_extract(j.value, '$.idx') AS INTEGER) AS ref_index,
+       o.tool, o.source, o.fields, o.warning, o.item_id, o.item_seq, o.updated_at_ms, o.updated_by
+FROM json_each(CAST(sqlc.arg('objects') AS TEXT)) AS j
+JOIN namespaces AS n ON n.name = json_extract(j.value, '$.namespace')
+LEFT JOIN collections AS c ON json_extract(j.value, '$.kind') = 'collection'
+    AND c.namespace = n.name AND c.name_key = json_extract(j.value, '$.nameKey')
+JOIN object_context AS o ON o.namespace_id = n.id AND o.object_kind = json_extract(j.value, '$.kind')
+    AND o.object_id = CASE WHEN json_extract(j.value, '$.kind') = 'collection' THEN c.id ELSE json_extract(j.value, '$.id') END
+    AND o.resource_key = ''
+ORDER BY ref_index, o.source;
+
 -- name: UpsertObjectContext :exec
 -- Writes one entry. The deleted mark of a resource and its order stay as
 -- they are on a conflict.

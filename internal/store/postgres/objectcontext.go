@@ -159,19 +159,20 @@ func contextRowOf(r db.ListObjectContextRow) codec.ContextRow {
 // Entries implements objectcontext.Store. One read transaction serves the
 // whole batch, so the entries are one snapshot.
 func (s *Store) Entries(ctx context.Context, objects []objectcontext.Ref) ([]objectcontext.Entry, error) {
-	if len(objects) == 0 || len(objects) > objectcontext.MaxBatch {
-		return nil, fmt.Errorf("%w: batch of %d", objectcontext.ErrInvalidObject, len(objects))
-	}
-
-	for _, o := range objects {
-		if err := o.Validate(); err != nil {
-			return nil, fmt.Errorf("validate object: %w", err)
-		}
+	batch, batchErr := codec.ContextBatch(objects)
+	if batchErr != nil {
+		return nil, batchErr
 	}
 
 	var out []objectcontext.Entry
 
 	err := s.inSnapshotTx(ctx, func(q *db.Queries) error {
+		if batch != nil {
+			entries, readErr := batchEntries(ctx, q, batch, objects)
+			out = entries
+			return readErr
+		}
+
 		ids := make(contextNamespaces)
 
 		for _, ref := range objects {
@@ -189,6 +190,34 @@ func (s *Store) Entries(ctx context.Context, objects []objectcontext.Ref) ([]obj
 		return nil, err
 	}
 
+	return out, nil
+}
+
+func batchEntries(
+	ctx context.Context,
+	q *db.Queries,
+	batch []byte,
+	objects []objectcontext.Ref,
+) ([]objectcontext.Entry, error) {
+	rows, err := q.ListObjectContextBatch(ctx, batch)
+	if err != nil {
+		return nil, fmt.Errorf("select object context: %w", err)
+	}
+
+	var out []objectcontext.Entry
+	for _, r := range rows {
+		// The query takes the index from the request, never from a stored row.
+		e, hidden, err := codec.ContextEntryForRead(objects[r.RefIndex], codec.ContextRow{
+			Tool: r.Tool, Source: r.Source, Fields: r.Fields, Warning: r.Warning, ItemID: r.ItemID,
+			UpdatedBy: r.UpdatedBy, ItemSeq: r.ItemSeq, UpdatedAtMs: r.UpdatedAtMs,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("read context entry: %w", err)
+		}
+		if !hidden {
+			out = append(out, e)
+		}
+	}
 	return out, nil
 }
 
@@ -212,7 +241,7 @@ func entriesOf(
 	out := make([]objectcontext.Entry, 0, len(rows))
 
 	for _, r := range rows {
-		e, hidden, err := codec.ContextEntry(ref, contextRowOf(r))
+		e, hidden, err := codec.ContextEntryForRead(ref, contextRowOf(r))
 		if err != nil {
 			return nil, fmt.Errorf("read context entry: %w", err)
 		}
