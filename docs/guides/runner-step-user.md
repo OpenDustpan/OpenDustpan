@@ -47,7 +47,18 @@ This applies also to a launcher that runs as user 0. Its steps run as user 0 wit
 no capability, so they lose the defaults of the container, `CAP_DAC_OVERRIDE`
 included. Such a step cannot read or write a file that the mode of the file
 refuses to user 0, and it cannot change an owner or install a system package. Give
-the files to the user of the launcher, or put the package in the image.
+the files to the user of the launcher, or put the package in the image. The
+launcher loses the same rights. Its user must own the work directory and the
+memory volume directory, or have write permission on them. Without it, the
+launcher ends with exit code 67.
+
+The launcher reads the lines `CapAmb` and `NoNewPrivs` of `/proc/self/status`. An
+old version of gVisor does not write them, and the launcher then ends with exit
+code 67. To check a sandbox, run this command in it. It must print two lines:
+
+```sh
+grep -E '^(CapAmb|NoNewPrivs):' /proc/self/status
+```
 
 The launcher binary must be built with `CGO_ENABLED=0`, because the drop of the
 capabilities of every thread needs it. Another binary ends with exit code 67.

@@ -27,6 +27,9 @@ func capabilityArgs(grep string) []string {
 // user 0, and a new user namespace for another user.
 func privileged() *syscall.SysProcAttr {
 	attr := new(syscall.SysProcAttr)
+	// Capability 0 is CAP_CHOWN. The ambient set is empty by default.
+	attr.AmbientCaps = []uintptr{0}
+
 	if os.Geteuid() == 0 {
 		return attr
 	}
@@ -38,10 +41,24 @@ func privileged() *syscall.SysProcAttr {
 	return attr
 }
 
+// skipOutsideCI skips the test for the reason, and fails it in CI.
+func skipOutsideCI(t *testing.T, reason string) {
+	t.Helper()
+
+	if os.Getenv("CI") != "" {
+		t.Fatal(reason)
+	}
+
+	t.Skip(reason)
+}
+
 // TestEachStepOfAPrivilegedLauncherHasNoCapability starts the launcher binary
 // as user 0 with capabilities and no step user, and with many steps. Each step
 // reads its own sets, which must be empty, whatever thread of the launcher
 // forked it.
+//
+// In CI, a host that gives the test no capability fails it, so that a drop on
+// one thread only does not pass with no check run.
 //
 // Removal test: remove the call of dropCapabilities, and the launcher ends with
 // launcher.ExitSandbox: the check after the drop finds the capabilities.
@@ -64,11 +81,11 @@ func TestEachStepOfAPrivilegedLauncherHasNoCapability(t *testing.T) {
 
 	out, err := control.Output()
 	if err != nil {
-		t.Skipf("needs user 0 or a user namespace: %v", err)
+		skipOutsideCI(t, "needs user 0 or a user namespace: "+err.Error())
 	}
 
 	if got := strings.Join(strings.Fields(string(out)), " "); got == noCapabilityLines {
-		t.Skip("needs capabilities: user 0 has none here")
+		skipOutsideCI(t, "needs capabilities: user 0 has none here")
 	}
 
 	srv := newSessionServer()

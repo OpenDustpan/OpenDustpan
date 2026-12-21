@@ -5,10 +5,13 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
+	"syscall"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -48,7 +51,7 @@ func (r *phaseRun) setupIdentity(ctx context.Context) launcher.ExitCode {
 
 	id, err := newStepIdentity(r.cfg.StepUser, self, caps, work, volume)
 	if err != nil {
-		r.log.WarnContext(ctx, "check the step user", slog.Any("error", err))
+		r.log.WarnContext(ctx, "check the user and the capabilities of the launcher", slog.Any("error", err))
 
 		return exitFor(err)
 	}
@@ -81,16 +84,16 @@ func (r *phaseRun) openStepRoot(ctx context.Context) launcher.ExitCode {
 		random = rand.Reader
 	}
 
-	path, err := r.identity.makeStepRoot(r.cfg.SecretsDir, random)
+	stepRoot, err := r.identity.makeStepRoot(r.cfg.SecretsDir, random)
 	if err != nil {
 		r.log.WarnContext(ctx, "make the step root", slog.Any("error", err))
 
 		return launcher.ExitSandbox
 	}
 
-	r.stepRoot = path
+	r.stepRoot = stepRoot
 
-	root, err := os.OpenRoot(path)
+	root, err := os.OpenRoot(stepRoot)
 	if err != nil {
 		r.log.WarnContext(ctx, "open the step root", slog.Any("error", err))
 
@@ -169,20 +172,57 @@ func processOwner() (launcher.Owner, error) {
 	return launcher.Owner{UID: uint32(uid), GID: uint32(gid)}, nil
 }
 
-// ReadCapabilities reads the capability sets of the launcher from its status
-// file.
+// threadsDir lists the threads of the launcher.
+const threadsDir = "/proc/self/task"
+
+// ReadCapabilities reads the capability sets of every thread of the launcher.
+// The sets belong to a thread, and a step forks from the thread that runs its
+// goroutine, so the sets of one thread do not show what a step gets.
 func ReadCapabilities() (runner.CapabilitySets, error) {
-	status, err := os.ReadFile("/proc/self/status")
+	return readThreadCapabilities(os.DirFS(threadsDir))
+}
+
+// readThreadCapabilities returns the sets that all threads in tasks have. It
+// returns ErrThreadCapabilities when two threads have different sets or when
+// tasks has no thread. A thread that ends during the read counts as no thread.
+func readThreadCapabilities(tasks fs.FS) (runner.CapabilitySets, error) {
+	threads, err := fs.ReadDir(tasks, ".")
 	if err != nil {
-		return runner.CapabilitySets{}, fmt.Errorf("read /proc/self/status: %w", err)
+		return runner.CapabilitySets{}, fmt.Errorf("list the threads of the launcher: %w", err)
 	}
 
-	sets, err := runner.ReadCapabilitySets(string(status))
-	if err != nil {
-		return runner.CapabilitySets{}, fmt.Errorf("read the capability sets: %w", err)
+	var (
+		all  runner.CapabilitySets
+		read bool
+	)
+
+	for _, thread := range threads {
+		status, err := fs.ReadFile(tasks, path.Join(thread.Name(), "status"))
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+			continue
+		}
+
+		if err != nil {
+			return runner.CapabilitySets{}, fmt.Errorf("read the status of a thread: %w", err)
+		}
+
+		sets, err := runner.ReadCapabilitySets(string(status))
+		if err != nil {
+			return runner.CapabilitySets{}, fmt.Errorf("read the capability sets: %w", err)
+		}
+
+		if read && sets != all {
+			return runner.CapabilitySets{}, fmt.Errorf("%w: thread %s differs", ErrThreadCapabilities, thread.Name())
+		}
+
+		all, read = sets, true
 	}
 
-	return sets, nil
+	if !read {
+		return runner.CapabilitySets{}, fmt.Errorf("%w: no thread to read", ErrThreadCapabilities)
+	}
+
+	return all, nil
 }
 
 // recheckCapabilities is the check of the capability rule before the first

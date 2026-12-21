@@ -90,7 +90,7 @@ The launcher SHALL never reap the step process before the group kill. At a site 
 
 ### Requirement: Capability rule of the launcher
 
-The sweep SHALL need no capability that the rule below does not give, and the launcher SHALL NOT get `CAP_KILL`. The capability rule is in launcher-step-user: run mode only; with a step user, permitted and effective are exactly CAP_SETUID and CAP_SETGID, ambient is empty and NoNewPrivs is 1; with no step user, all three sets are empty after capset and NoNewPrivs is 1; the bounding set is not checked. If this text and launcher-step-user differ, launcher-step-user is correct.
+The sweep SHALL need no capability that the rule below does not give, and the launcher SHALL NOT get `CAP_KILL`. The capability rule is in launcher-step-user, and in launcher-no-step-user-capability-drop for a launcher with no step user: run mode only; with a step user, permitted and effective are exactly CAP_SETUID and CAP_SETGID, ambient is empty and NoNewPrivs is 1; with no step user, all three sets are empty after capset and NoNewPrivs is 1; the bounding set is not checked. If this text and those specs differ, those specs are correct.
 
 #### Scenario: sweep with no capability
 - **WHEN** the launcher runs as process 1 with all capabilities dropped and no step user, and a step leaves a `setsid()` child
