@@ -91,12 +91,11 @@ func grantFollowerAccess(
 	return followerReader(t, s, signedIn(p)), grant
 }
 
-func testFollowerGrantRemoval(t *testing.T, store, other Store) {
+func setupFollowerAccess(
+	t *testing.T,
+	s followerAccessStore,
+) (trigger.Trigger, workspace.Placement) {
 	t.Helper()
-	s, ok := store.(followerAccessStore)
-	if !ok {
-		t.Fatal("missing follower access ports")
-	}
 	ctx := t.Context()
 	ns := newNamespace(t, s, "acme")
 	a := newStack(ns.Name, "web", "prod")
@@ -117,11 +116,23 @@ func testFollowerGrantRemoval(t *testing.T, store, other Store) {
 		t.Fatal(err)
 	}
 
-	reader, grant := grantFollowerAccess(t, s, source, placement)
+	return tr, placement
+}
+
+func testFollowerGrantRemoval(t *testing.T, store, other Store) {
+	t.Helper()
+	s, ok := store.(followerAccessStore)
+	if !ok {
+		t.Fatal("missing follower access ports")
+	}
+	tr, placement := setupFollowerAccess(t, s)
+	reader, grant := grantFollowerAccess(t, s, tr.Source, placement)
+	source, follower := tr.Source, tr.Unit
+	ctx := t.Context()
 	facts := followerFacts{t: t, allowed: map[graph.Unit]graph.Facts{
 		source: {Name: "web/prod", Collection: "", Owners: nil, Deleted: false},
 		follower: {
-			Name:       b.Ref.Name.String(),
+			Name:       "private-app",
 			Collection: placement.Collection.Name.String(),
 			Owners:     []string{"private-owner"},
 			Deleted:    false,
