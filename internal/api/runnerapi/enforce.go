@@ -95,7 +95,7 @@ const maxProtocolBody = protocol.MaxBody
 // checkProtocol checks the release of the sender and reads the body.
 func (h *Handler) checkProtocol(r *http.Request, c *call) error {
 	if err := h.checkRelease(r); err != nil {
-		return err
+		return h.refuseRequest(r, requestRefusedRelease, "", err)
 	}
 
 	var err error
@@ -141,16 +141,16 @@ func (h *Handler) checkRunner(r *http.Request, rt Route, c *call) error {
 
 	proof, err := parseProof(r.Header.Get(protocol.HeaderProof))
 	if err != nil {
-		return err
+		return h.refuseRequest(r, requestRefusedProofHeader, "", err)
 	}
 
 	rn, err := h.members.Runner(ctx, proof.Subject)
 	if errors.Is(err, runner.ErrNotFound) {
-		return errProofRefused
+		return h.refuseRequest(r, requestRefusedUnknown, "", errProofRefused)
 	}
 
 	if err != nil {
-		return fmt.Errorf("select runner: %w", err)
+		return h.refuseRequest(r, requestRefusedStore, "", fmt.Errorf("select runner: %w", err))
 	}
 
 	// The signature comes first, so a caller without the key learns nothing
@@ -160,24 +160,25 @@ func (h *Handler) checkRunner(r *http.Request, rt Route, c *call) error {
 
 	signer, err := verifyAny(signingKeys(&rn, rt.Path, now), proof, signed, now)
 	if err != nil {
-		return err
+		return h.refuseRequest(r, requestRefusedProofKey, "", err)
 	}
 
+	// The proof verified, so the entries from here name the runner.
 	switch {
 	case !rn.RetiredAt.IsZero():
-		return runner.ErrRetired
+		return h.refuseRequest(r, requestRefusedRetired, rn.ID, runner.ErrRetired)
 	case rn.Key.ExpiredAt(now):
-		return runner.ErrKeyExpired
+		return h.refuseRequest(r, requestRefusedKeyExpired, rn.ID, runner.ErrKeyExpired)
 	}
 
 	if rt.Path == protocol.PathPoll {
 		if err = h.pollNonce(r, proof, now); err != nil {
-			return fmt.Errorf("poll nonce: %w", err)
+			return h.refuseNonce(r, rn.ID, fmt.Errorf("poll nonce: %w", err))
 		}
 	} else if protocol.NeedsNonce(rt.Path) {
 		err = h.handoffs.UseNonce(ctx, proof.Subject, proof.Nonce, runner.NonceExpiry(proof), now)
 		if err != nil {
-			return fmt.Errorf("keep nonce: %w", err)
+			return h.refuseNonce(r, rn.ID, fmt.Errorf("keep nonce: %w", err))
 		}
 	}
 

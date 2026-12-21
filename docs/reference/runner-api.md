@@ -117,6 +117,35 @@ be read, produces a denial with the action `runner.body.refused`, the subject
 plan commit, finish and credentials, the session check records the same
 refusal with the reason `body`.
 
+A request on one of these paths, or on `/claims/{operation}/...`, that the
+server refuses for its release or for the proof of the runner key also writes
+one denial entry in the installation scope. The action is
+`runner.request.refused`, and the reason is one of these codes:
+
+| Reason | What the server refused | Subject of the entry |
+| --- | --- | --- |
+| `release` | no header `Dustpan-Release`, a release that does not parse, or a release outside the skew | `unverified-caller` |
+| `proof-header` | the header `Dustpan-Proof` is missing or does not parse | `unverified-caller` |
+| `runner-unknown` | no runner has the ID of the proof | `unverified-caller` |
+| `proof-key` | the signature or the time of the proof | `unverified-caller` |
+| `runner-retired` | the runner is retired | the runner ID |
+| `key-expired` | the runner key is older than 30 days | the runner ID |
+| `nonce-replay` | the server saw the nonce before | the runner ID |
+| `runner-store` | the server could not read the runner or keep the nonce | `unverified-caller`, or the runner ID after the proof verified |
+
+A join that the server refuses after it decoded the body writes one entry with
+the action `runner.join.refused` and the subject `unverified-runner`. The
+reason is `release`, `join-request` (a field of the join is not valid),
+`token-unknown`, `token-used`, `token-expired`, `pool-mismatch` (the token is
+for another pool), `challenge` (the signature does not match the key),
+`runner-online`, `limit` (the pool has no room for another runner),
+`namespace-not-home` (another installation holds the namespace) or
+`join-store`.
+
+These entries never hold a runner ID that no proof verified, a join token, a
+proof or the text of an error. The server limits the entries as for the session
+exchange below. The answer to the runner does not depend on the entry.
+
 | Method and path | Body | Answer |
 | --- | --- | --- |
 | `POST /join` | join request | the runner ID, the pool, the lease |

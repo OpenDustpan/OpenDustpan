@@ -43,28 +43,29 @@ func (h *Handler) join(w http.ResponseWriter, r *http.Request, c *call) {
 
 	tok, pool, err := h.members.LookupJoin(ctx, hash)
 	if err != nil {
-		h.writeError(ctx, w, err)
+		h.writeError(ctx, w, h.refuseJoin(r, joinStoreReason(err), err))
 
 		return
 	}
 
 	if req.Pool != pool.ID {
-		h.writeError(ctx, w, fmt.Errorf("%w: the join token is for another pool", runner.ErrInvalid))
+		h.writeError(ctx, w, h.refuseJoin(r, joinRefusedPool,
+			fmt.Errorf("%w: the join token is for another pool", runner.ErrInvalid)))
 
 		return
 	}
 
 	challenge := runner.JoinChallenge(h.serverURL, pool.ID, req.Name, req.Token)
 	if !ed25519.Verify(req.PublicKey, challenge, req.Proof) {
-		h.writeError(ctx, w,
-			fmt.Errorf("%w: the signature of the join challenge does not match the key", runner.ErrBadProof))
+		h.writeError(ctx, w, h.refuseJoin(r, joinRefusedChallenge,
+			fmt.Errorf("%w: the signature of the join challenge does not match the key", runner.ErrBadProof)))
 
 		return
 	}
 
 	ns, err := h.namespaces.WritableHere(ctx, pool.Namespace)
 	if err != nil {
-		h.writeError(ctx, w, err)
+		h.writeError(ctx, w, h.refuseJoin(r, joinStoreReason(err), err))
 
 		return
 	}
@@ -73,7 +74,7 @@ func (h *Handler) join(w http.ResponseWriter, r *http.Request, c *call) {
 	joined, err := h.members.Join(ctx, runner.Joining{TokenSHA256: hash, Request: joining, At: now}, ns.Fence(),
 		func(j *runner.Joined) []audit.Entry { return []audit.Entry{h.joinEntry(r, &tok, &pool, j, now)} })
 	if err != nil {
-		h.writeError(ctx, w, err)
+		h.writeError(ctx, w, h.refuseJoin(r, joinStoreReason(err), err))
 
 		return
 	}
@@ -103,13 +104,13 @@ func (h *Handler) parseJoin(r *http.Request, body []byte) (parsedJoin, error) {
 	}
 
 	if err := decodeBody(body, &req); err != nil {
-		h.refuseBody(r, "runner.join.refused", "")
+		h.refuseBody(r, actionJoinRefused, "")
 		return none, err
 	}
 
 	rel, err := runner.ParseRelease(r.Header.Get(protocol.HeaderRelease))
 	if err != nil {
-		return none, fmt.Errorf("parse release: %w", err)
+		return none, h.refuseJoin(r, requestRefusedRelease, fmt.Errorf("parse release: %w", err))
 	}
 
 	joining := runner.JoinRequest{
@@ -118,7 +119,7 @@ func (h *Handler) parseJoin(r *http.Request, body []byte) (parsedJoin, error) {
 		Proof: req.Proof,
 	}
 	if err = joining.Validate(); err != nil {
-		return none, fmt.Errorf("check join request: %w", err)
+		return none, h.refuseJoin(r, joinRefusedRequest, fmt.Errorf("check join request: %w", err))
 	}
 
 	return parsedJoin{request: req, joining: joining, hash: sha256Hex(req.Token)}, nil
