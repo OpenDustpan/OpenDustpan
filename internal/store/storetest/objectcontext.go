@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/graph/owners"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/objectcontext"
 	"opendustpan.org/opendustpan/pkg/objectcontext/objectcontexttest"
 )
@@ -27,15 +28,14 @@ func CheckContextQueries(ctx context.Context, t *testing.T, h objectcontexttest.
 	web := objectcontext.CollectionRef("acme", "web")
 
 	for _, tc := range []struct {
-		name                           string
-		refs                           []objectcontext.Ref
-		want                           []objectcontext.Entry
-		namespaces, collections, lists int
+		name string
+		refs []objectcontext.Ref
+		want []objectcontext.Entry
 	}{
-		{"repeated", []objectcontext.Ref{a, col, col, a}, []objectcontext.Entry{first, first}, 1, 2, 2},
-		{"collection", []objectcontext.Ref{web, a, web}, []objectcontext.Entry{first}, 1, 2, 3},
-		{"missing", []objectcontext.Ref{missing, missing}, nil, 1, 0, 0},
-		{"mixed", []objectcontext.Ref{a, missing, b, a, missing}, []objectcontext.Entry{first, second, first}, 3, 0, 3},
+		{"repeated", []objectcontext.Ref{a, col, col, a}, []objectcontext.Entry{first, first}},
+		{"collection", []objectcontext.Ref{web, a, web}, []objectcontext.Entry{first}},
+		{"missing", []objectcontext.Ref{missing, missing}, nil},
+		{"mixed", []objectcontext.Ref{a, missing, b, a, missing}, []objectcontext.Entry{first, second, first}},
 	} {
 		*statements = nil
 		got, err := h.Store.Entries(ctx, tc.refs)
@@ -45,12 +45,7 @@ func CheckContextQueries(ctx context.Context, t *testing.T, h objectcontexttest.
 		if !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: Entries did not return the expected entries in order", tc.name)
 		}
-		sql := strings.Join(*statements, " ")
-		for query, want := range map[string]int{"GetNamespaceID": tc.namespaces, "GetCollection": tc.collections, "ListObjectContext": tc.lists} {
-			if n := strings.Count(sql, "-- name: "+query+" "); n != want {
-				t.Errorf("%s: %s ran %d times, want %d", tc.name, query, n, want)
-			}
-		}
+		checkContextBatchSQL(t, *statements)
 	}
 	*statements = nil
 	bad := a
@@ -58,6 +53,14 @@ func CheckContextQueries(ctx context.Context, t *testing.T, h objectcontexttest.
 	got, err := h.Store.Entries(ctx, []objectcontext.Ref{a, bad})
 	if !errors.Is(err, objectcontext.ErrInvalidObject) || got != nil || len(*statements) != 0 {
 		t.Errorf("invalid batch: got %d entries and %d statements, error %v", len(got), len(*statements), err)
+	}
+}
+
+func checkContextBatchSQL(t *testing.T, statements []string) {
+	t.Helper()
+	sql := strings.Join(statements, " ")
+	if strings.Count(sql, "-- name: ") != 1 || !strings.Contains(sql, "-- name: ListObjectContextBatch ") {
+		t.Errorf("want one context batch query, got %d named queries", strings.Count(sql, "-- name: "))
 	}
 }
 
@@ -69,6 +72,17 @@ func seedContext(
 ) objectcontext.Entry {
 	t.Helper()
 	fence := h.Namespace(t, ref.Namespace.String())
+	return seedContextEntry(ctx, t, h, ref, fence)
+}
+
+func seedContextEntry(
+	ctx context.Context,
+	t *testing.T,
+	h objectcontexttest.Harness,
+	ref objectcontext.Ref,
+	fence namespace.Fence,
+) objectcontext.Entry {
+	t.Helper()
 	p := objectcontext.Patch{Summary: new(ref.Namespace.String()), Runbook: nil, OnCall: nil, Owners: nil, Links: nil}
 	const timestamp = 1_800_000_000_000
 	e := audit.Entry{
