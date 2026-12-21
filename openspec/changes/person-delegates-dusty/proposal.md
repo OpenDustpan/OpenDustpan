@@ -7,7 +7,7 @@ Roadmap: `docs/roadmap.md:769` (A person delegates to Dusty).
 ADR 402 records the owner's decision on RFC 139. Dusty acts on short approvals, not on a long delegation. The effect on this change:
 
 - The delegation record, its routes, its modes, its renewal and its lifetimes for Dusty are withdrawn. A person does not delegate to Dusty. A Dusty session and the approvals of RFC 139 items 3, 10 and 12 replace the delegation.
-- The replacement needs a new capability (a working name is `dusty-approval`). The spec factory writes it only after the PM agrees. Until then, the specs, the design and the tasks of this change describe the withdrawn model. Do not implement them.
+- See the [replacement draft](../dusty-approval/). The rest of this proposal, its specs, its design and its tasks describe the withdrawn model. Do not implement them.
 - The lifetimes of ADR 354 decision 3 stay only for a standing approval of scheduled work and for the token family of an outside client (ADR 402 decision 4).
 - The agent block field is `approvalID`, not `delegationID` (ADR 402 decision 5).
 
