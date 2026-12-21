@@ -19,6 +19,9 @@ import (
 // errProducer is the error of a producer that fails.
 var errProducer = errors.New("secret detail of the producer")
 
+// plannedNow is the clock of the service in these tests.
+func plannedNow() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) }
+
 // fakeProducer is a producer of the group whose facts fill writes.
 type fakeProducer struct {
 	group gate.Group
@@ -88,7 +91,7 @@ func newPlannedEnv(t *testing.T, engineErr error, producers ...gate.Producer) pl
 		kinds:      fixedKind("production"),
 		producers:  producers,
 		breakGlass: nil,
-		now:        nil,
+		now:        plannedNow,
 	})}
 }
 
@@ -105,7 +108,7 @@ func (e plannedEnv) change(t *testing.T, units ...string) gate.Change {
 		Point: gate.PointChangePlanned, Namespace: "acme", Ref: gate.ChangeRef{Kind: gate.ChangeJob, ID: "job-1"},
 		Subject: gate.Subject{
 			ID: "alice", PrincipalID: "", GroupIDs: nil, Kind: gate.PrincipalPerson,
-			Credential: gate.CredentialAccessToken, AuthAt: time.Now(), BreakGlassAccount: false, Job: nil,
+			Credential: gate.CredentialAccessToken, AuthAt: plannedNow(), BreakGlassAccount: false, Job: nil,
 		},
 		Source: gate.SourceFacts{
 			Kind: gate.SourceForge, Ref: "refs/heads/main", Protected: true, Commit: "abc123", UpstreamUnit: "",
@@ -158,7 +161,7 @@ func (e plannedEnv) plannedRecords(t *testing.T) []gate.Record {
 	t.Helper()
 
 	rs, err := e.store.Records().Query(t.Context(), "acme", gate.RecordQuery{
-		Point: gate.PointChangePlanned, From: time.Unix(0, 0), To: time.Now().Add(time.Hour),
+		Point: gate.PointChangePlanned, From: time.Unix(0, 0), To: plannedNow().Add(time.Hour),
 		Limit: gate.MaxSimulateRecords,
 	})
 	if err != nil {
