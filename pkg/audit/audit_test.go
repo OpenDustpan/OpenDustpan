@@ -626,3 +626,25 @@ func TestValidateRefusesHostileUserAgents(t *testing.T) {
 		})
 	}
 }
+
+// TestCheckObjectID proves the form of an object ID that a list filters on.
+func TestCheckObjectID(t *testing.T) {
+	t.Parallel()
+
+	for id, valid := range map[string]bool{
+		"stk-0123456789abcdefghij":                true,
+		"cho-abcdefghijklmnopqrstuvwxyz":          true,
+		strings.Repeat("a", audit.MaxObjectIDLen): true,
+		"":    false,
+		"-a":  false,
+		"a b": false,
+		"a\n": false,
+		"a'":  false,
+		strings.Repeat("a", audit.MaxObjectIDLen+1): false,
+	} {
+		err := audit.CheckObjectID(id)
+		if valid && err != nil || !valid && !errors.Is(err, audit.ErrInvalidFilter) {
+			t.Errorf("CheckObjectID(%q) = %v, want valid %t", id, err, valid)
+		}
+	}
+}

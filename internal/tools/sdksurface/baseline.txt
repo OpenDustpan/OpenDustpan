@@ -106,11 +106,9 @@ pkg/audit: ConditionalAppender is not reachable
 pkg/audit: Digest is not reachable
 pkg/audit: EntryReader is not reachable
 pkg/audit: Feed is not reachable
-pkg/audit: Listing is not reachable
 pkg/audit: NamespaceLister is not reachable
 pkg/audit: NamespaceRecorder is not reachable
 pkg/audit: OriginArgs is not reachable
-pkg/audit: Page is not reachable
 pkg/audit: ScopesChecker is not reachable
 pkg/audit: Shipper is not reachable
 pkg/audit: ShipperConfig is not reachable

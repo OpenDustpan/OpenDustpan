@@ -144,6 +144,10 @@ const DefaultPageSize = 50
 // MaxPageSize caps the page size of a list.
 const MaxPageSize = 200
 
+// MaxObjectIDLen caps the object ID that a list filters on, in bytes. No
+// stable ID of an object is longer.
+const MaxObjectIDLen = 128
+
 // CheckPageSize bounds the memory of a chain check: Check reads the chain
 // oldest first in pages of this many entries, so a namespace with a large
 // log never grows the check without a bound. The walk still visits every
@@ -170,6 +174,8 @@ var (
 	ErrInvalidReason = errors.New("invalid reason")
 	// ErrInvalidPage reports a Page that Normalized refuses.
 	ErrInvalidPage = errors.New("invalid audit page")
+	// ErrInvalidFilter reports an object ID that CheckObjectID refuses.
+	ErrInvalidFilter = errors.New("invalid audit filter")
 )
 
 // ValidateReason reports whether reason can be the reason of an entry. An
@@ -764,6 +770,18 @@ func (p Page) Normalized() (Page, error) {
 	return out, nil
 }
 
+// CheckObjectID returns nil when id has the form of a stable object ID: 1 to
+// MaxObjectIDLen ASCII letters, digits, '-', '_' and '.', and not '-' or '.'
+// first. Else it returns ErrInvalidFilter. It does not tell whether the
+// object exists.
+func CheckObjectID(id string) error {
+	if err := ident.Check(id, MaxObjectIDLen); err != nil {
+		return fmt.Errorf("%w: objectID %w", ErrInvalidFilter, err)
+	}
+
+	return nil
+}
+
 // Listing is one page of an audit list: the entries newest first, and More,
 // true when entries exist below the last one.
 type Listing struct {
@@ -823,6 +841,18 @@ type EntryReader interface {
 	// false when the scope holds none. It is the same method as
 	// ChainStore.LastEntry.
 	LastEntry(ctx context.Context, scope namespace.Name) (Entry, bool, error)
+}
+
+// ObjectLister reads the entries of one object of a scope. It is a port of its
+// own, so a store that cannot find the entries of one object still meets
+// Store. The SQL stores implement it next to Store.
+type ObjectLister interface {
+	// ListObject answers one page of the entries of ns whose ObjectID is
+	// objectID, newest first. An object with no entries reads as an empty
+	// listing. ns can be ServerScope. It returns ErrInvalidPage for a page
+	// that Normalized refuses, and ErrInvalidFilter for an objectID that
+	// CheckObjectID refuses.
+	ListObject(ctx context.Context, ns namespace.Name, objectID string, page Page) (Listing, error)
 }
 
 // ServerStore appends the entries of ServerScope. It is a port of its own,
