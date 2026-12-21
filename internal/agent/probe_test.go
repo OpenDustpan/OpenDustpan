@@ -77,3 +77,34 @@ func TestCheckProbeStarts(t *testing.T) {
 		})
 	}
 }
+
+func TestProbeUsageCalls(t *testing.T) {
+	t.Parallel()
+	for name, calls := range map[agent.CheckName]int64{
+		"reach": 0, "auth": 1, "tools": 2, "tool-result": 1, "transport": 0, "usage": 0, "reasoning": 1, "cache": 2,
+	} {
+		for attempt := int64(1); attempt <= calls+1; attempt++ {
+			r := agent.ProbeUsage{
+				Probe:             "probe-A",
+				Check:             name,
+				Attempt:           attempt,
+				Model:             "model",
+				ProviderRequestID: "",
+				Usage: agent.Usage{
+					InputTokens:      0,
+					OutputTokens:     0,
+					CacheReadTokens:  0,
+					CacheWriteTokens: 0,
+				},
+				At: time.Unix(1, 0),
+			}
+			var want error
+			if attempt > calls {
+				want = agent.ErrInvalid
+			}
+			if !errors.Is(r.Validate(), want) {
+				t.Errorf("%s attempt %d", name, attempt)
+			}
+		}
+	}
+}

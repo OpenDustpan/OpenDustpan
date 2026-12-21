@@ -99,12 +99,7 @@ func ProbeStoredRows(t *testing.T, open func(t *testing.T) ProbeRowsHarness) {
 				t.Fatal("inline start")
 			}
 			h.Exec(t, statement)
-			if _, err = h.Probes.Get(t.Context(), id); !errors.Is(err, agent.ErrProbeStore) {
-				t.Fatal("read a corrupt probe row")
-			}
-			if err = h.Probes.Cancel(t.Context(), id); !errors.Is(err, agent.ErrProbeStore) {
-				t.Fatal("canceled a corrupt probe row")
-			}
+			checkCorruptProbe(t, h, id)
 		})
 	}
 	t.Run("PendingID", func(t *testing.T) {
@@ -382,5 +377,18 @@ func ProbeStoredVersion(t *testing.T, p agent.Probes, c agent.ConnectionStore, c
 	_, version, err := c.Pending(t.Context(), id)
 	if err != nil || version != 2 {
 		t.Fatal("changed the pending row")
+	}
+}
+
+func checkCorruptProbe(t *testing.T, h ProbeRowsHarness, id agent.ProbeRef) {
+	t.Helper()
+	if _, err := h.Probes.Get(t.Context(), id); !errors.Is(err, agent.ErrProbeStore) {
+		t.Fatal("read a corrupt probe row")
+	}
+	if !usageRefusal(h.Probes.RecordProbeUsage(t.Context(), usageSample(id)), agent.ErrProbeStore) {
+		t.Fatal("recorded usage for a corrupt probe")
+	}
+	if err := h.Probes.Cancel(t.Context(), id); !errors.Is(err, agent.ErrProbeStore) {
+		t.Fatal("canceled a corrupt probe row")
 	}
 }

@@ -104,3 +104,56 @@ func TestAgentProbeStoredRows(t *testing.T) {
 		}
 	})
 }
+
+func TestAgentProbeUsage(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skip("PostgreSQL is not configured")
+	}
+	url := isolatedURL(t, base)
+	s, b := openURL(t, url), openURL(t, url)
+	conn, err := pgx.Connect(t.Context(), url)
+	if err != nil {
+		t.Fatal("open database")
+	}
+	defer func() {
+		if closeErr := conn.Close(t.Context()); closeErr != nil {
+			t.Error("close database")
+		}
+	}()
+
+	now := func() time.Time { return time.Unix(1700000000, 0) }
+	exec := func(stmt string) {
+		t.Helper()
+		if _, execErr := conn.Exec(t.Context(), stmt); execErr != nil {
+			t.Fatal("change ledger fixture")
+		}
+	}
+	h := agenttest.UsageHarness{
+		Stores: agenttest.ProbeHarness{
+			First:       s.AgentProbes(now),
+			Second:      b.AgentProbes(now),
+			Connections: s.AgentConnections(),
+		},
+		Exec: exec,
+		Rows: func() []agent.ProbeUsage {
+			rows, readErr := conn.Query(t.Context(), agenttest.ProbeUsageQuery)
+			if readErr != nil {
+				t.Fatal("read ledger")
+			}
+			defer rows.Close()
+			result := agenttest.ScanProbeUsage(t, rows)
+			if rows.Err() != nil {
+				t.Fatal("read usage rows")
+			}
+			return result
+		},
+	}
+	exec(`CREATE FUNCTION refuse_usage() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN RAISE EXCEPTION 'canary'; END; $$`)
+	exec(`CREATE TRIGGER refuse AFTER INSERT ON agent_probe_usage FOR EACH ROW EXECUTE FUNCTION refuse_usage()`)
+	agenttest.ProbeUsageRollback(t, h)
+	exec("DROP TRIGGER refuse ON agent_probe_usage")
+	agenttest.ProbeUsageSuite(t, h)
+}

@@ -14569,6 +14569,17 @@ func (q *Queries) GroupSource(ctx context.Context, id string) (string, error) {
 	return source, err
 }
 
+const hasAgentProbeUsage = `-- name: HasAgentProbeUsage :one
+SELECT EXISTS (SELECT 1 FROM agent_probe_usage WHERE probe_id = $1)
+`
+
+func (q *Queries) HasAgentProbeUsage(ctx context.Context, probeID string) (bool, error) {
+	row := q.db.QueryRow(ctx, hasAgentProbeUsage, probeID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const highestUpdateVersion = `-- name: HighestUpdateVersion :one
 SELECT COALESCE(MAX(version), 0)::BIGINT
 FROM updates
@@ -14638,6 +14649,43 @@ func (q *Queries) InsertAgentProbe(ctx context.Context, arg InsertAgentProbePara
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const insertAgentProbeUsage = `-- name: InsertAgentProbeUsage :exec
+INSERT INTO agent_probe_usage (
+    probe_id, check_name, attempt, origin, model, provider_request_id,
+    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, recorded_at_ms
+) VALUES ($1, $2, $3, 'probe', $4, $5, $6, $7, $8, $9, $10)
+ON CONFLICT (probe_id, check_name, attempt) DO NOTHING
+`
+
+type InsertAgentProbeUsageParams struct {
+	ProbeID           string
+	CheckName         string
+	Attempt           int64
+	Model             string
+	ProviderRequestID string
+	InputTokens       int64
+	OutputTokens      int64
+	CacheReadTokens   int64
+	CacheWriteTokens  int64
+	RecordedAtMs      int64
+}
+
+func (q *Queries) InsertAgentProbeUsage(ctx context.Context, arg InsertAgentProbeUsageParams) error {
+	_, err := q.db.Exec(ctx, insertAgentProbeUsage,
+		arg.ProbeID,
+		arg.CheckName,
+		arg.Attempt,
+		arg.Model,
+		arg.ProviderRequestID,
+		arg.InputTokens,
+		arg.OutputTokens,
+		arg.CacheReadTokens,
+		arg.CacheWriteTokens,
+		arg.RecordedAtMs,
+	)
+	return err
 }
 
 const insertAgentSecretRef = `-- name: InsertAgentSecretRef :exec
