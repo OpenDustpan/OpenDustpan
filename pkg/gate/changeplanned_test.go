@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -692,60 +691,50 @@ func TestChangePlannedHostileChange(t *testing.T) {
 	}
 }
 
-// lostRecords is a gate store whose records cannot be written.
-type lostRecords struct{ *sqlite.Store }
-
-//nolint:ireturn // The method implements gate.Store, which returns the port.
-func (s lostRecords) Records() gate.Records { return failPut{s.Store.Records()} }
-
-type failPut struct{ gate.Records }
-
-func (failPut) Put(context.Context, gate.Record, namespace.Fence) error { return errProducer }
-
+// TestChangePlannedRefusesWhenTheRecordIsLost gives a fence that lost its
+// namespace, so the store does not write the record.
 func TestChangePlannedRefusesWhenTheRecordIsLost(t *testing.T) {
 	t.Parallel()
 
-	e := plannedEnv{newBreakGlassSWEnv(t, swSetup{
-		units: swUnits{collections: nil, labels: nil}, engineErr: nil,
-		wrap: func(s *sqlite.Store) gate.Store { return lostRecords{s} }, kinds: fixedKind("production"),
-		producers: []gate.Producer{changeProducer()}, breakGlass: nil, now: nil,
-	})}
+	e := newPlannedEnv(t, nil, changeProducer())
+	c := e.change(t, "web")
+	c.Fence.FailoverVersion++
 
-	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); !errors.Is(err, gate.ErrUnavailable) {
-		t.Fatalf("Evaluate() = %v, want ErrUnavailable", err)
+	_, err := e.svc.Evaluate(t.Context(), c)
+
+	var refusal *gate.RefusalError
+	if !errors.Is(err, gate.ErrUnavailable) || !errors.As(err, &refusal) || refusal.Record == "" {
+		t.Fatalf("Evaluate() = %v, want ErrUnavailable that names the lost record", err)
+	}
+
+	if rs := e.plannedRecords(t); len(rs) != 0 {
+		t.Fatalf("got %d records, want none", len(rs))
 	}
 }
 
-// keepRecords is a gate store that accepts each record and checks nothing, so
-// a test reaches the check of the service and not that of the store.
-type keepRecords struct{ *sqlite.Store }
-
-//nolint:ireturn // The method implements gate.Store, which returns the port.
-func (s keepRecords) Records() gate.Records { return keepPut{s.Store.Records()} }
-
-type keepPut struct{ gate.Records }
-
-func (keepPut) Put(context.Context, gate.Record, namespace.Fence) error { return nil }
-
-// newKeepRecordsEnv is newPlannedEnv with a store that accepts each record.
-func newKeepRecordsEnv(t *testing.T, producer gate.Producer) plannedEnv {
+// evaluateNoRecord evaluates c and fails the test when the service reached the
+// write of the record. The store refuses that write too, so only this tells
+// the check of the service from that of the store.
+func (e plannedEnv) evaluateNoRecord(ctx context.Context, t *testing.T, c gate.Change) error {
 	t.Helper()
 
-	return plannedEnv{newBreakGlassSWEnv(t, swSetup{
-		units: swUnits{collections: nil, labels: nil}, engineErr: nil,
-		wrap: func(s *sqlite.Store) gate.Store { return keepRecords{s} }, kinds: fixedKind("production"),
-		producers: []gate.Producer{producer}, breakGlass: nil, now: nil,
-	})}
+	_, err := e.svc.Evaluate(ctx, c)
+
+	if refusal, ok := errors.AsType[*gate.RefusalError](err); ok {
+		t.Fatalf("Evaluate() = %v, want an error before the record %s", err, refusal.Record)
+	}
+
+	return err
 }
 
 func TestChangePlannedChecksTheFenceWithoutTheStore(t *testing.T) {
 	t.Parallel()
 
-	e := newKeepRecordsEnv(t, changeProducer())
+	e := newPlannedEnv(t, nil, changeProducer())
 	c := e.change(t, "web")
 	c.Fence.Namespace = "evil"
 
-	if _, err := e.svc.Evaluate(t.Context(), c); !errors.Is(err, gate.ErrInvalid) {
+	if err := e.evaluateNoRecord(t.Context(), t, c); !errors.Is(err, gate.ErrInvalid) {
 		t.Fatalf("Evaluate() = %v, want ErrInvalid", err)
 	}
 }
@@ -759,9 +748,9 @@ func TestChangePlannedEndsWithTheContext(t *testing.T) {
 
 		return nil
 	}}
-	e := newKeepRecordsEnv(t, stop)
+	e := newPlannedEnv(t, nil, stop)
 
-	if _, err := e.svc.Evaluate(ctx, e.change(t, "web")); !errors.Is(err, context.Canceled) {
+	if err := e.evaluateNoRecord(ctx, t, e.change(t, "web")); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Evaluate() = %v, want context.Canceled", err)
 	}
 }

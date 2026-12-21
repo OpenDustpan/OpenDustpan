@@ -326,14 +326,15 @@ func (s *Service) Evaluate(ctx context.Context, c Change) (Decision, error) {
 		return Decision{}, fmt.Errorf("evaluate %s: %w", point, err)
 	}
 
-	switch point { //nolint:exhaustive // Each other point is not implemented, so it refuses.
-	case PointStateWrite:
+	if point == PointStateWrite {
 		return s.evaluateWrite(ctx, c, policy)
-	case PointChangePlanned:
-		return s.evaluatePlanned(ctx, c, policy)
-	default:
-		return Decision{}, errNotImplemented
 	}
+
+	if point == PointChangePlanned {
+		return s.evaluatePlanned(ctx, c, policy)
+	}
+
+	return Decision{}, errNotImplemented
 }
 
 // jobTokenWrite applies the job model to a write at state.write with a job
