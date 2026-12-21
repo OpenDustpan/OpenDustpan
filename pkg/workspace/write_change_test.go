@@ -143,3 +143,20 @@ func TestWriteStateExpectingTheCurrentVersion(t *testing.T) {
 		t.Fatalf("write expecting the current version = %v", err)
 	}
 }
+
+func TestReadWriteChangeEncryptedCurrent(t *testing.T) {
+	t.Parallel()
+
+	f := newRollbackFixture(t)
+	versions := pushStates(t, f, envelope)
+
+	got, err := f.svc.ReadWriteChange(t.Context(), f.ws.ID, []byte(stateAB))
+	if err != nil || got.Current != versions[0].ID || !got.Encrypted || got.Resources != 0 || got.Removed != nil {
+		t.Fatalf("plain write over encrypted state = %+v, %v, want only the version and encryption flag", got, err)
+	}
+
+	_, err = f.svc.ReadWriteChange(t.Context(), f.ws.ID, []byte(`{"resources":1}`))
+	if !errors.Is(err, workspace.ErrInvalidState) {
+		t.Fatalf("malformed resources over encrypted state = %v, want ErrInvalidState", err)
+	}
+}

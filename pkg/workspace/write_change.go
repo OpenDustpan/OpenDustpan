@@ -34,7 +34,8 @@ func (s *Service) MaxStateBytes() int64 {
 // current state charges the body budget of ctx first, and fails with ErrBusy
 // or ErrBudgetTooSmall when the budget cannot hold it. A state in the
 // encryption envelope of the client, the current state or next, gives
-// Encrypted true and no resource data.
+// Encrypted true and no resource data. A plain next over a current state in
+// the envelope still passes the depth and instance bounds first.
 func (s *Service) ReadWriteChange(ctx context.Context, id ID, next []byte) (RollbackChange, error) {
 	// Defense in depth: the HTTP adapter reads at most this many bytes of the
 	// body. This check stays so that a new caller cannot make the server
@@ -82,38 +83,44 @@ func (s *Service) ReadWriteChange(ctx context.Context, id ID, next []byte) (Roll
 // cur, the version curID. A nil cur is a workspace with no state. It reads no
 // store.
 func writeChangeOf(ctx context.Context, next, cur []byte, curID StateVersionID) (RollbackChange, error) {
-	encrypted, err := eitherEncrypted(next, cur, curID)
+	nextEnc, err := IsClientEncrypted(next)
 	if err != nil {
-		return RollbackChange{}, err
-	}
-
-	if encrypted {
-		return RollbackChange{Current: curID, Resources: 0, Removed: nil, Encrypted: true}, nil
-	}
-
-	// The written state comes from the client, so its decode has a depth
-	// bound. The current state is read as the read of a rollback reads it.
-	nextDoc, err := decodeBoundedState(ctx, next)
-	if errors.Is(err, ErrStateBound) || ctxread.Ended(err) {
-		// A read that stops because ctx ended is not an invalid state.
 		return RollbackChange{}, fmt.Errorf("read the written state: %w", err)
 	}
 
-	if err != nil {
-		return RollbackChange{}, fmt.Errorf("%w: the written state: %w", ErrInvalidState, err)
+	var curEnc bool
+	if cur != nil {
+		curEnc, err = IsClientEncrypted(cur)
+		if err != nil {
+			return RollbackChange{}, fmt.Errorf("read the current state %s: %w", curID, err)
+		}
 	}
 
-	nextSet, err := stateInstancesOf(nextDoc, "of the write")
+	encrypted := RollbackChange{Current: curID, Resources: 0, Removed: nil, Encrypted: true}
+	if nextEnc {
+		return encrypted, nil
+	}
+
+	// An encrypted current state prevents a comparison. The bounds still
+	// apply to the plain state that the client sends.
+	nextSet, err := writtenInstances(ctx, next)
 	if err != nil {
 		return RollbackChange{}, err
+	}
+
+	if curEnc {
+		return encrypted, nil
 	}
 
 	curSet := map[string]struct{}{}
 
 	if cur != nil {
-		if curSet, err = stateInstances(ctx, cur, curID); err != nil {
-			return RollbackChange{}, err
+		set, readErr := stateInstances(ctx, cur, curID)
+		if readErr != nil {
+			return RollbackChange{}, readErr
 		}
+
+		curSet = set
 	}
 
 	return RollbackChange{
@@ -121,24 +128,18 @@ func writeChangeOf(ctx context.Context, next, cur []byte, curID StateVersionID) 
 	}, nil
 }
 
-// eitherEncrypted reports whether the client encrypted next or cur. A nil cur
-// is no state. It returns ErrInvalidState for a document that is not a state.
-func eitherEncrypted(next, cur []byte, curID StateVersionID) (bool, error) {
-	nextEnc, err := IsClientEncrypted(next)
+func writtenInstances(ctx context.Context, next []byte) (map[string]struct{}, error) {
+	nextDoc, err := decodeBoundedState(ctx, next)
+	if errors.Is(err, ErrStateBound) || ctxread.Ended(err) {
+		// A read that stops because ctx ended is not an invalid state.
+		return nil, fmt.Errorf("read the written state: %w", err)
+	}
+
 	if err != nil {
-		return false, fmt.Errorf("read the written state: %w", err)
+		return nil, fmt.Errorf("%w: the written state: %w", ErrInvalidState, err)
 	}
 
-	if cur == nil {
-		return nextEnc, nil
-	}
-
-	curEnc, err := IsClientEncrypted(cur)
-	if err != nil {
-		return false, fmt.Errorf("read the current state %s: %w", curID, err)
-	}
-
-	return nextEnc || curEnc, nil
+	return stateInstancesOf(nextDoc, "of the write")
 }
 
 // removedFrom returns the addresses of cur that next does not hold, sorted.
