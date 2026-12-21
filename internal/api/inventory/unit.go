@@ -69,7 +69,9 @@ func (h *Handler) getUnit(
 ) {
 	ctx := r.Context()
 
-	e, err := h.units.GetUnit(ctx, r.PathValue("unitID"))
+	unitID := r.PathValue("unitID")
+
+	e, err := h.units.GetUnit(ctx, unitID)
 	if err != nil {
 		if errors.Is(err, coreinventory.ErrUnitNotFound) {
 			h.writeError(ctx, w, coreinventory.ErrUnitNotFound)
@@ -82,7 +84,9 @@ func (h *Handler) getUnit(
 		return
 	}
 
-	if got, err := unitObject(e); err != nil || got.String() != obj.String() {
+	// Defense in depth: the resolver checked the first row. The authorized
+	// object contains the name, tool and namespace but no stable ID.
+	if got, err := unitObject(e); e.UnitID != unitID || err != nil || got.String() != obj.String() {
 		h.writeError(ctx, w, coreinventory.ErrUnitNotFound)
 
 		return
