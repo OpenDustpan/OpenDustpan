@@ -801,6 +801,62 @@ func runTokenCase(t *testing.T, r *repo, tt *tokenCase) {
 	}
 }
 
+// sendOversizedPack streams one byte more than the source limit. Reuse
+// one packet so that the server does not keep the pack in memory.
+func sendOversizedPack(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		goodScript().ServeHTTP(w, r)
+
+		return
+	}
+
+	drain(r)
+	w.Header().Set("Content-Type", typeResult)
+	send(w, pkt("packfile\n"))
+
+	const chunk = 32 << 10
+
+	data := make([]byte, chunk)
+	copy(data, smallPack())
+	packet := []byte(pkt("\x01" + string(data)))
+
+	for range source.MaxPack / chunk {
+		if _, err := w.Write(packet); err != nil {
+			return
+		}
+	}
+
+	send(w, pkt("\x01x")+flush)
+}
+
+type packByteCount int64
+
+func (n *packByteCount) Write(p []byte) (int, error) {
+	*n += packByteCount(len(p))
+
+	return len(p), nil
+}
+
+func TestFetchCannotRaiseMaxPack(t *testing.T) {
+	t.Parallel()
+
+	host := serve(t, "example.com", http.HandlerFunc(sendOversizedPack)).givesToken()
+	s := local(host)
+	s.maxPack = source.MaxPack + 1
+	h := newHarness(t, s, host)
+
+	var written packByteCount
+
+	size, sum, err := h.adapter.For(callerEntry()).Fetch(t.Context(),
+		request(testRepository, scriptedCommit()), &written)
+	h.wantClass(t, result{size: size, sum: sum, pack: nil, err: err}, classTooLarge)
+	h.wantDenials(t)
+
+	if written != source.MaxPack {
+		t.Errorf("the writer got %d bytes, want %d", written, source.MaxPack)
+	}
+}
+
 // TestFetchStopsAtMaxPack checks the byte limit of the adapter against git
 // http-backend: the fetch of a pack above the limit ends with
 // source.ErrTooLarge, and the writer never gets more bytes than the limit.

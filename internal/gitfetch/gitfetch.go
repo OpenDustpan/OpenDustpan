@@ -86,7 +86,8 @@ type Config struct {
 	// IdleTimeout is the longest time with no byte from the Git host. Zero
 	// means gitwire.DefaultIdleTimeout.
 	IdleTimeout time.Duration
-	// MaxPack is the largest pack in bytes. Zero means source.MaxPack.
+	// MaxPack is the largest pack in bytes. Zero or a value above
+	// source.MaxPack selects source.MaxPack.
 	MaxPack int64
 	// Now returns the time of an audit entry. Nil means time.Now.
 	Now func() time.Time
@@ -138,6 +139,8 @@ func New(cfg Config) (*Adapter, error) {
 		return nil, fmt.Errorf("%w: %w", portsource.ErrInvalid, err)
 	}
 
+	// Defense in depth: gitwire enforces the limit we give it. Cap that
+	// limit here even if the caller configures a larger pack.
 	a := &Adapter{
 		connections: cfg.Connections,
 		namespaces:  cfg.Namespaces,
@@ -146,7 +149,7 @@ func New(cfg Config) (*Adapter, error) {
 		client:      client,
 		http:        httpClient,
 		timeout:     cfg.Timeout,
-		maxPack:     cfg.MaxPack,
+		maxPack:     min(cfg.MaxPack, source.MaxPack),
 		now:         cfg.Now,
 		auditLost:   cfg.AuditLost,
 		logger:      cfg.Logger,
