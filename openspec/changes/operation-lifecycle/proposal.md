@@ -41,6 +41,16 @@ Extend the evidence available from runner.Cluster.JobEnded. Construct a private 
   Send a separate high-severity event through the existing notification
   sinks. Keep a banner on both the unit and job pages until a person checks
   the infrastructure and releases the lock with an audited force-unlock.
+- [December 21, item 2](https://github.com/OpenDustpan/OpenDustpan/issues/4843#issuecomment-7911121388).
+  The fence starts at the recorded start of apply or destroy and ends
+  when its signed result arrives. A failure inside it leaves the outcome
+  unknown and the state lock held until an audited force-unlock. See
+  [failure handling](design.md#changing-command-fence) for failures
+  outside the fence and outages that leave the pod running.
+- [December 21, item 3](https://github.com/OpenDustpan/OpenDustpan/issues/4843#issuecomment-7911121388).
+  The server immediately revokes the job token and step credentials
+  when it confirms that the pod ended or when a user cancels the job.
+  A transient cluster contact error never triggers revocation.
 
 ## Impact
 
@@ -76,20 +86,26 @@ the remaining decisions before closing task 0.1.
 
 The lead proposes answers. The project owner decides each question.
 
-1. Does "end not confirmed" apply after confirmed UID absence too, or
-   only if confirmation is missing at 15 minutes? For each case, what
-   outcome and lock state apply if the result or closed logs are missing?
+1. How does "end not confirmed" relate to an unknown outcome inside
+   the fence? Does "end not confirmed" apply after confirmed UID absence too, or
+   only if confirmation is missing at 15 minutes? For each case, how do
+   the fence rules apply with missing logs or a missing signed result?
+   What outcome and lock state apply where those rules leave a gap?
    Pod absence alone cannot establish success (ADR 416 decision 3).
 2. If the node disappears during cancel grace or the pod stays in
    `Terminating` after deletion, what deadline, outcome, lock state and
    condition for environment release apply to each operation?
-3. Who can delete the pod by UID under ADR 136? How can the owner request
-   fit the coordinator permissions and foreground Job deletion on claim
-   loss? How do both launcher limits accommodate pool grace? Which grace
+3. [December 21, item 4](https://github.com/OpenDustpan/OpenDustpan/issues/4843#issuecomment-7911121388)
+   is a lead proposal only. Who can delete the pod by UID under ADR 136?
+   How can the owner request fit the coordinator permissions and
+   foreground Job deletion on claim loss?
+   How do both launcher limits accommodate pool grace? Which grace
    applies if the pool changes while the pod runs? The conflict blocks
    implementation pending the owner decision and an RFC for any ADR change.
-4. When does the server revoke the job token and step credentials on node
-   loss? How does it handle late results, logs and state writes during
+4. On node loss without cancellation or confirmed termination, what
+   happens to the job token and step credentials during the wait and
+   at the deadline?
+   How does the server handle late results, logs and state writes during
    the wait, at an unconfirmed end and after force-unlock? Which authority
    and identity checks, responses and denial records apply at each point?
 5. For [operation-job](../operation-job/proposal.md), "Not fixed by this

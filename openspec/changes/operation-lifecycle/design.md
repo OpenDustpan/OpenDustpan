@@ -6,6 +6,31 @@ Record the changing start before permission to execute. Reconcile a lost
 finish response from durable state after a restart. Never replay a changing
 command after that start, even if a takeover follows a successful step.
 
+### Changing command fence
+
+The [December 21 decisions](proposal.md#owner-decisions-on-4843) distinguish
+three cases for apply and destroy.
+
+- Before the recorded start, the job fails if the infrastructure fails.
+  The server releases the state lock. The job can run again.
+- From the recorded start until the signed result arrives, a failure
+  makes the server report an unknown outcome. Give context only when
+  available. Keep the state lock until a person performs an audited force-unlock.
+- After the signed result arrives, keep the recorded result and log any
+  cleanup failure. The failure does not change the outcome.
+
+A coordinator restart, cluster API timeout or server restart that leaves
+the pod running does not change the outcome. The signed result ends the
+fence. Success still requires the evidence below. The signature protocol
+remains open ([question 7](proposal.md#open-questions)).
+
+### Revocation
+
+Revoke the job token and step credentials immediately when the server
+confirms that the pod ended or when a user cancels the job. A transient
+error when the server or coordinator contacts the cluster never triggers
+revocation. Cancellation does not establish termination.
+
 ### Termination evidence
 
 The current `runner.Cluster.JobEnded` reports the status of a Job by name.
@@ -37,8 +62,9 @@ before specifying deletion, deadlines or the two boundary values.
 A plan fails and can run again. The order of recovery steps is open.
 For apply or destroy, wait up to 15 minutes for the Kubernetes API to
 confirm that the recorded pod UID is gone. Keep the no-replay rule after
-a recorded start. The outcome and lock state for each evidence case,
-the start of the wait and revocation remain open
+a recorded start. The start of the wait, the relation between
+the fence and "end not confirmed", and the handling of credentials and
+late messages without confirmation still need answers
 ([questions 1, 4, 6 and 9](proposal.md#open-questions)).
 
 For "end not confirmed", keep the state lock and prohibit replay. Show the evidence
