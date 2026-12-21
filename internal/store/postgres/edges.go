@@ -21,6 +21,16 @@ func (s *Store) Edges(
 	_ time.Time,
 	limit int,
 ) ([]graph.Edge, error) {
+	return declaredEdges(ctx, s.queries, units, dir, limit)
+}
+
+func declaredEdges(
+	ctx context.Context,
+	q *db.Queries,
+	units []graph.Unit,
+	dir graph.Direction,
+	limit int,
+) ([]graph.Edge, error) {
 	keys, err := triggerstore.EdgeKeys(units, dir, limit)
 	if err != nil {
 		return nil, err
@@ -33,7 +43,7 @@ func (s *Store) Edges(
 	if dir == graph.Upstream {
 		params.Sources, params.Dependents = nil, keys
 	}
-	rows, err := s.queries.ListDeclaredFollowers(ctx, params)
+	rows, err := q.ListDeclaredFollowers(ctx, params)
 	if err != nil {
 		return nil, dependency.ErrReadFollowers
 	}
@@ -68,5 +78,7 @@ func checkFollowers(
 		return dependency.ErrReadFollowers
 	}
 
-	return triggerstore.CheckDeleteFollowers(e, source, count, mode)
+	return triggerstore.CheckDeleteFollowers(e, source, count, mode, func() ([]graph.Edge, error) {
+		return declaredEdges(ctx, q, []graph.Unit{source}, graph.Downstream, graph.MaxEdgesPerHop)
+	})
 }

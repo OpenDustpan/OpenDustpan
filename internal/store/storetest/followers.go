@@ -3,6 +3,7 @@ package storetest
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -53,11 +54,13 @@ func CheckFollowerDeleteFailures(
 		t.Fatal(putErr)
 	}
 	entry.Action = "unit:manage"
+	checkFollowerReplacement(t, s, ns.Fence(), valid, entry)
 	entry.Object = "pulumi:acme/web/prod"
 	d := inventory.Deletion{Entry: entry, PurgeAfter: entry.At.Add(time.Hour)}
 	before := sequence(t, s, source.Namespace)
 	refusal := s.DeleteStack(ctx, ref, ns.Fence(), stack.EmptyGuard(), d)
-	checkDeleteConflict(t, s, source, before, refusal)
+	checkDeleteConflict(t, source, refusal, valid.Unit)
+	checkRefusedAudit(t, s, source.Namespace, before)
 	if breakErr := breakRead(); breakErr != nil {
 		t.Fatal(breakErr)
 	}
@@ -79,16 +82,98 @@ func CheckFollowerDeleteFailures(
 	}
 }
 
-func checkDeleteConflict(t *testing.T, s audit.Store, source graph.Unit, before int64, refusal error) {
+func checkFollowerReplacement(
+	t *testing.T,
+	s FollowerRaceStore,
+	fence namespace.Fence,
+	tr trigger.Trigger,
+	entry audit.Entry,
+) {
+	t.Helper()
+	ctx := t.Context()
+	st := raceStack(t, s, fence, "source", entry.At)
+	source := graph.Unit{Namespace: fence.Namespace, Tool: stack.InventoryTool, ID: st.ID.String()}
+	put := func(id trigger.ID, u graph.Unit) {
+		t.Helper()
+		tr.ID, tr.Unit, tr.Source = id, u, source
+		if err := s.Triggers().Put(ctx, tr, fence, entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := tr.Unit
+	put("first", first)
+	put("duplicate", first)
+	d := inventory.Deletion{Entry: entry, PurgeAfter: entry.At.Add(time.Hour)}
+	d.Entry.Object = "pulumi:acme/race/source"
+	refuse := func(t *testing.T, name string) (func() []graph.Unit, graph.Unit) {
+		t.Helper()
+		follower := raceStack(t, s, fence, name, entry.At)
+		u := graph.Unit{Namespace: fence.Namespace, Tool: stack.InventoryTool, ID: follower.ID.String()}
+		put("second", u)
+		before := sequence(t, s, fence.Namespace)
+		err := s.DeleteStack(t.Context(), st.Ref, fence, stack.EmptyGuard(), d)
+		blocked := checkDeleteConflict(t, source, err, first, u)
+		checkRefusedAudit(t, s, fence.Namespace, before)
+		if got, getErr := s.GetStack(t.Context(), st.Ref); getErr != nil || got.ID != st.ID {
+			t.Fatal("refusal changed the stack")
+		}
+		return blocked, u
+	}
+	old, second := refuse(t, "original")
+	if err := s.Triggers().Delete(ctx, fence.Namespace, "second", fence, entry); err != nil {
+		t.Fatal(err)
+	}
+	refuse(t, "replacement")
+	if !slices.Equal(old(), []graph.Unit{first, second}) {
+		t.Fatal("replacement changed the earlier refusal")
+	}
+	checkForcedAudit(t, s, fence, st.Ref, d)
+}
+
+func checkForcedAudit(t *testing.T, s FollowerRaceStore, fence namespace.Fence, ref stack.Ref, d inventory.Deletion) {
+	t.Helper()
+	ctx := t.Context()
+	before := sequence(t, s, fence.Namespace)
+	if err := s.ForceDeleteStack(ctx, ref, fence, d); err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.List(ctx, fence.Namespace, audit.Page{Size: 1, Before: 0})
+	if err != nil || len(page.Entries) != 1 {
+		t.Fatal("missing forced delete audit entry")
+	}
+	got := page.Entries[0]
+	if got.Sequence != before+1 || got.Object != d.Entry.Object || got.Action != d.Entry.Action ||
+		len(got.Changes) != 1 ||
+		got.Changes[0].Key != "dependents" ||
+		got.Changes[0].New != "2" {
+		t.Fatal("wrong forced delete audit entry")
+	}
+}
+
+func checkDeleteConflict(
+	t *testing.T,
+	source graph.Unit,
+	refusal error,
+	want ...graph.Unit,
+) func() []graph.Unit {
 	t.Helper()
 	blocked, ok := errors.AsType[*dependency.DependentsError](refusal)
 	if !ok {
 		t.Fatalf("delete refusal type = %T, want a follower conflict", refusal)
 	}
-	if blocked.Source != source || blocked.Count != 1 || blocked.Error() != "unit has dependents: 1" {
-		t.Fatal("wrong source, count or message for the refused delete")
+	if !errors.Is(refusal, dependency.ErrHasDependents) ||
+		blocked.Error() != fmt.Sprintf("unit has dependents: %d", len(want)) {
+		t.Fatal("wrong error for the refused delete")
 	}
-	if sequence(t, s, source.Namespace) != before {
+	if blocked.Source != source || blocked.Count != int64(len(want)) || !slices.Equal(blocked.Followers(), want) {
+		t.Fatal("wrong source, count or followers for the refused delete")
+	}
+	return blocked.Followers
+}
+
+func checkRefusedAudit(t *testing.T, s audit.Store, ns namespace.Name, before int64) {
+	t.Helper()
+	if sequence(t, s, ns) != before {
 		t.Fatal("refused delete committed an audit change")
 	}
 }
