@@ -1,6 +1,9 @@
 ## 0. Review
 
 - [ ] 0.1 Apply the [19 December decisions and correction](proposal.md#what-changes).
+  Check [item 1 of the 21 December decision](https://github.com/OpenDustpan/OpenDustpan/issues/4843#issuecomment-7911121388).
+  Check that protection defaults to off. Check that the API shows the effective
+  setting and whether the pinned branch is protected.
   Resolve the remaining file, profile and command questions. Pin the contract
   in `design.md`. Check the [independent review](proposal.md#open-questions)
   against the final contract and resolve all findings. Verify that "Open questions" in
@@ -9,7 +12,9 @@
 
 - [ ] 0.2 When this work is built, write the [requested ADR](https://github.com/OpenDustpan/OpenDustpan/issues/4843#issuecomment-7871835776).
   Check the change to ADR 411 decision 2 against the owner correction and
-  ADRs 417 and 418. Verify that rules always use the trusted source.
+  ADRs 417 and 418. Record the change to the protected revision requirement
+  in ADR 417 decision 3 for pinned execution settings.
+  Verify that rules always use the trusted source.
 
 ## 1. Failing tests and implementation
 

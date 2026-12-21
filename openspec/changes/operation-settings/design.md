@@ -15,8 +15,11 @@ the effective values and their origins in the API.
 For each category, read only the selected source. Pin a profile by stable
 ID and revision. Read repository files through the forge connection.
 The unit pins the settings branch (default, the protected branch).
-ADR 417 decision 3 requires a protected revision for trusted settings.
-Whether the pin itself must name a protected branch is open to the owner.
+Under the [21 December decision](proposal.md#what-changes), require protection
+for pinned execution settings only if the unit enables "require a protected branch".
+This setting defaults to off. Show its effective value and the protection
+status of the pinned branch in the API. At implementation, record the change
+to ADR 417 decision 3 in an ADR.
 Read repository rules only from the protected branch.
 Never take rules from a proposed revision or a commit that a request names.
 Refuse a missing or unreadable selection without fallback.
@@ -92,7 +95,8 @@ denied, the unit, the source, the revision and the reason.
 
 ## Contract
 
-The [review questions](proposal.md#open-questions) remain open. Before implementation, pin the command to move
+Finding 1 has an answer. The [remaining findings](proposal.md#open-questions)
+still need review. Before implementation, pin the command to move
 steps, the document format and fields, the file path, affected port
 signatures, status codes, action names, audit fields and storage changes in
 this section. Keep new state under the namespace fence. Never wait for a
