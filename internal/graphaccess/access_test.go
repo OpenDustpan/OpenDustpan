@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/graph/graphtest"
 	"opendustpan.org/opendustpan/internal/graphaccess"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
@@ -28,6 +29,7 @@ type fixture struct {
 	facts                       map[graph.Unit]graph.Facts
 	refs                        []access.UnitRef
 	fail                        string
+	entries                     []audit.Entry
 	lists, collections, reviews int
 }
 
@@ -92,12 +94,52 @@ func (f *fixture) Describe(_ context.Context, units []graph.Unit) (map[graph.Uni
 	return out, nil
 }
 
+func (f *fixture) AppendServer(_ context.Context, e audit.Entry) (audit.Entry, error) {
+	if err := f.failure("audit"); err != nil {
+		return audit.Entry{}, err
+	}
+
+	f.entries = append(f.entries, e)
+
+	return e, nil
+}
+
 var errPrivate = errors.New("private-canary")
 
+func testNow() time.Time { return time.UnixMilli(1800000000000).UTC() }
+
+func (f *fixture) ports() graphaccess.Ports {
+	return graphaccess.Ports{Authorizer: f, Collections: f, Store: f, Audit: f, Now: testNow}
+}
+
 func (f *fixture) sources() graph.Sources {
-	return graph.Sources{Access: graphaccess.New(f, f, f, f.caller), Units: f, Edges: nil, Now: func() time.Time {
-		return time.UnixMilli(1800000000000).UTC()
-	}}
+	return graph.Sources{Access: graphaccess.New(f.ports(), f.caller), Units: f, Edges: nil, Now: testNow}
+}
+
+// wantDenial checks that the audit log holds exactly one denied entry of the
+// caller with reason, and that no entry holds a name, an ID or an error text
+// of a lookup.
+func (f *fixture) wantDenial(t *testing.T, reason string) {
+	t.Helper()
+
+	if len(f.entries) != 1 {
+		t.Fatalf("audit entries = %+v, want one denied entry", f.entries)
+	}
+
+	e := f.entries[0]
+	got := [...]any{e.Namespace, e.Subject, e.Action, e.Object, e.Kind, e.Outcome, e.Reason, e.At}
+	want := [...]any{
+		audit.ServerScope, f.caller.Subject, string(identity.ActionUnitRead), graphaccess.AuditObject,
+		audit.KindSecurity, audit.OutcomeDenied, reason, testNow(),
+	}
+
+	if got != want {
+		t.Fatalf("audit entry = %v, want %v", got, want)
+	}
+
+	if text := e.Reason + e.Object; strings.Contains(text, "private-canary") || strings.Contains(text, "member") {
+		t.Fatalf("audit entry %+v holds a lookup detail", e)
+	}
 }
 
 func (f *fixture) failure(stage string) error {
@@ -206,10 +248,13 @@ func TestExcludedStart(t *testing.T) {
 func TestLookupFailure(t *testing.T) {
 	t.Parallel()
 
-	for stage, calls := range map[string][3]int{
-		"list":    {1, 0, 0},
-		"members": {2, 1, 0},
-		"review":  {2, 1, 1},
+	for stage, row := range map[string]struct {
+		calls  [3]int
+		reason string
+	}{
+		"list":    {[3]int{1, 0, 0}, graphaccess.ReasonScope},
+		"members": {[3]int{2, 1, 0}, graphaccess.ReasonMembers},
+		"review":  {[3]int{2, 1, 1}, graphaccess.ReasonReview},
 	} {
 		t.Run(stage, func(t *testing.T) {
 			t.Parallel()
@@ -227,13 +272,14 @@ func TestLookupFailure(t *testing.T) {
 			s.Edges = graphtest.MemoryEdges{graphtest.Edge(start, member, 0)}
 			var emptyWalk graph.WalkResult
 			got, err := graph.Dependents(t.Context(), s, start)
-			if gotCalls := [3]int{f.lists, f.collections, f.reviews}; gotCalls != calls {
-				t.Fatalf("list, membership and review calls = %v, want %v", gotCalls, calls)
+			if gotCalls := [3]int{f.lists, f.collections, f.reviews}; gotCalls != row.calls {
+				t.Fatalf("list, membership and review calls = %v, want %v", gotCalls, row.calls)
 			}
 			if err == nil || err.Error() != "check access: cannot determine graph read access" ||
 				!reflect.DeepEqual(got, emptyWalk) {
 				t.Fatalf("lookup failure = %+v, %v", got, err)
 			}
+			f.wantDenial(t, row.reason)
 		})
 	}
 }
@@ -308,4 +354,157 @@ func TestInvalidBatch(t *testing.T) {
 		f.lists != 0 {
 		t.Fatalf("invalid batch = %v, %v, lists %d", got, err, f.lists)
 	}
+}
+
+// TestRefusalThatCannotBeRecorded checks that the read fails closed when the
+// audit log cannot record the refusal, and that the error says so.
+func TestRefusalThatCannotBeRecorded(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(f *fixture) graph.Access{
+		"audit store fails": func(f *fixture) graph.Access {
+			f.fail = "audit"
+
+			p := f.ports()
+			p.Authorizer = failingAuthorizer{Authorizer: nil}
+
+			return graphaccess.New(p, f.caller)
+		},
+		"no audit store": func(f *fixture) graph.Access {
+			p := f.ports()
+			p.Authorizer, p.Audit = failingAuthorizer{Authorizer: nil}, nil
+
+			return graphaccess.New(p, f.caller)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := setup(t)
+			got, err := change(f).Readable(t.Context(), []graph.Unit{graphtest.Unit("team", "member")})
+			if err == nil || got != nil || !strings.Contains(err.Error(), "cannot record the refusal") ||
+				strings.Contains(err.Error(), "private-canary") {
+				t.Fatalf("unrecorded refusal = %v, %v", got, err)
+			}
+		})
+	}
+}
+
+// failingAuthorizer is an authorizer whose scope read always fails.
+type failingAuthorizer struct{ identity.Authorizer }
+
+func (failingAuthorizer) ListObjects(context.Context, identity.Principal, identity.Action) (identity.Scope, error) {
+	return identity.Scope{}, errPrivate
+}
+
+// TestNoAccessPortFailsClosed checks the reader without an authorizer, and
+// without the collection ports when a collection grant must be read.
+func TestNoAccessPortFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	u := graphtest.Unit("team", "member")
+	for name, build := range map[string]func(f *fixture) graph.Access{
+		"no authorizer": func(f *fixture) graph.Access {
+			p := f.ports()
+			p.Authorizer = nil
+
+			return graphaccess.New(p, f.caller)
+		},
+		"no collection port": func(f *fixture) graph.Access {
+			p := f.ports()
+			p.Collections = nil
+
+			return graphaccess.New(p, f.caller)
+		},
+		"no review store": func(f *fixture) graph.Access {
+			p := f.ports()
+			p.Store = nil
+
+			return graphaccess.New(p, f.caller)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := setup(t)
+			f.ids = []string{u.ID}
+			got, err := build(f).Readable(t.Context(), []graph.Unit{u})
+			if err == nil || err.Error() != "cannot determine graph read access" || got != nil {
+				t.Fatalf("missing port = %v, %v, want the fixed text of a refusal and no result", got, err)
+			}
+			f.wantDenial(t, graphaccess.ReasonNoReadPorts)
+		})
+	}
+}
+
+// TestHostileScope sends scopes that name the requested unit in a way that
+// must not give it. Each row must leave the unit hidden, read no membership
+// of another namespace, and write no audit entry: a hidden unit is not an
+// error.
+func TestHostileScope(t *testing.T) {
+	t.Parallel()
+
+	u := graphtest.Unit("team", "member")
+	for name, row := range map[string]struct {
+		arrange     func(t *testing.T, f *fixture)
+		collections int
+	}{
+		"a unit grant of another namespace with the same tool and ID": {func(t *testing.T, f *fixture) {
+			t.Helper()
+			f.scope = scopeOf(nil, []identity.Object{object(t, graphtest.Unit("other", u.ID))}, nil)
+		}, 0},
+		"a unit grant with the same namespace and ID and another tool": {func(t *testing.T, f *fixture) {
+			t.Helper()
+			f.scope = scopeOf(nil, []identity.Object{
+				object(t, graph.Unit{Namespace: u.Namespace, Tool: "opentofu", ID: u.ID}),
+			}, nil)
+		}, 0},
+		"a unit grant in a namespace that the scope leaves out": {func(t *testing.T, f *fixture) {
+			t.Helper()
+			f.scope = identity.Every(u.Namespace)
+			f.scope.Units = []identity.Object{object(t, u)}
+		}, 0},
+		"a namespace grant of another namespace": {func(_ *testing.T, f *fixture) {
+			f.scope = scopeOf([]identity.Object{identity.NamespaceObject("other")}, nil, nil)
+		}, 0},
+		"a collection of another namespace that lists the ID": {func(_ *testing.T, f *fixture) {
+			f.col = identity.CollectionObject("other", "blue").WithCollectionID("col-other")
+			f.scope = scopeOf(nil, nil, []identity.Object{f.col})
+			f.ids = []string{u.ID}
+		}, 0},
+		"a collection that the scope leaves out": {func(_ *testing.T, f *fixture) {
+			f.scope = identity.Every(u.Namespace)
+			f.scope.Collections = []identity.Object{f.col}
+			f.ids = []string{u.ID}
+		}, 0},
+		"a member whose stored unit is in another namespace": {func(t *testing.T, f *fixture) {
+			t.Helper()
+			f.ids = []string{u.ID}
+			f.states[ref(u)] = access.UnitState{Object: object(t, graphtest.Unit("other", u.ID)), Deleted: false}
+		}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := setup(t)
+			row.arrange(t, f)
+			got, err := f.sources().Access.Readable(t.Context(), []graph.Unit{u})
+			if err != nil || len(got) != 0 || got[u] {
+				t.Fatalf("hostile scope = %v, %v, want no readable unit", got, err)
+			}
+			if f.collections != row.collections || len(f.entries) != 0 {
+				t.Fatalf("membership reads %d, want %d; audit entries %+v, want none",
+					f.collections, row.collections, f.entries)
+			}
+		})
+	}
+}
+
+// scopeOf returns a scope with only the explicit grants on namespaces, units
+// and collections.
+func scopeOf(namespaces, units, collections []identity.Object) identity.Scope {
+	var s identity.Scope
+	s.Namespaces, s.Units, s.Collections = namespaces, units, collections
+
+	return s
 }
