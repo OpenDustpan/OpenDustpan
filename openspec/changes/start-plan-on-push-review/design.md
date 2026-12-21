@@ -135,7 +135,7 @@ Owner decision N4, option B (ADR 409 decision 1; amends ADR 405 decision 1): "Th
 
 ## Runner pool required (owner decision Q43-3, 2026-12-05)
 
-Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners. The API says why.
+Owner decision Q43-3 of 5 Dec 2026 (ADR 407): a feature that needs the server to act is not available without runners. The API says why.
 
 - **Check.** The service reads the pools of the namespace with `runner.PoolStore.Pools` and keeps the pools with the purpose `jobs`. When none is left, it returns the sentinel `runner.ErrPoolRequired`. Main has this check for the save. The check runs after the boundary check of the input and after the authorization check of the request. A caller without the action gets the existing denial, never 409.
 - **Code.** The handler maps `runner.ErrPoolRequired` to 409 and the code `runner.pool-required`. Main has the sentinel and the code. The errorArgs of a save are `purpose` (`jobs`) and `feature` (`run-triggers`).

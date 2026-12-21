@@ -201,7 +201,8 @@ func TestSaveRecordsThePathsInTheAuditEntry(t *testing.T) {
 		patterns []string
 		want     string
 	}{
-		{[]string{"net", "modules/**"}, "net, modules/**"},
+		{[]string{"net", "modules/**"}, `"net", "modules/**"`},
+		{[]string{"a, b"}, `"a, b"`},
 		{nil, ""},
 	} {
 		r := newManagerRig(t)

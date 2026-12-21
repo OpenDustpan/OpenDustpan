@@ -95,6 +95,10 @@ While a review-request-push trigger has no paths of its own, the server SHALL us
 - **WHEN** a person saves the trigger with the paths `modules/**` and `net`
 - **THEN** each answer shows these two paths in this order and `trigger` in `pathsOrigin`
 
+#### Scenario: The directory is not a pattern
+- **WHEN** the working directory in the unit settings is `envs/*`
+- **THEN** the trigger watches only the directory with that name, and not each directory below `envs`
+
 ### Requirement: Paths validation
 
 If a save has a paths pattern that is empty, absolute, not in its shortest form or outside the repository, or has more than 64 patterns, or has paths on a trigger of another kind, then the server SHALL refuse the save with 400 and the code `trigger.invalid`, and SHALL store no change. The message names a refused pattern.

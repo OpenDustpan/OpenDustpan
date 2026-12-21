@@ -3,6 +3,7 @@ package triggers_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/trigger"
 	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
@@ -171,21 +173,86 @@ func TestSaveRefusesHostilePaths(t *testing.T) {
 	}
 }
 
+// TestSaveRefusesTextThatADecodeWouldChange sends bytes that the JSON decoder
+// replaces. The server refuses the body and never stores another pattern.
+func TestSaveRefusesTextThatADecodeWouldChange(t *testing.T) {
+	t.Parallel()
+
+	for name, pattern := range map[string]string{"bad byte": "a\xffb", "lone surrogate": `a\ud800b`} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := fullRig(t)
+
+			code, body, _ := do(t, r, http.MethodPost, basePath,
+				`{"kind":"review-request-push","paths":["`+pattern+`"]}`)
+			if code != http.StatusBadRequest || !strings.Contains(body, "request.body-invalid") || r.store.writes != 0 {
+				t.Errorf("create = %d %s with %d writes, want 400 request.body-invalid and none", code, body,
+					r.store.writes)
+			}
+		})
+	}
+}
+
+// TestSaveTakesTheLongestPaths sends the most patterns of the greatest length:
+// the bound of the body does not refuse what the bounds of the paths allow.
+func TestSaveTakesTheLongestPaths(t *testing.T) {
+	t.Parallel()
+
+	r := fullRig(t)
+	patterns := make([]string, trigger.MaxPaths)
+
+	for i := range patterns {
+		patterns[i] = fmt.Sprintf("%0*d", trigger.MaxPathPatternBytes, i)
+	}
+
+	code, body, _ := do(t, r, http.MethodPost, basePath,
+		`{"kind":"review-request-push","paths":["`+strings.Join(patterns, `","`)+`"]}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create = %d %s, want 201", code, body)
+	}
+
+	wantPaths(t, "the longest paths", decode[pathsAnswer](t, body), "trigger", patterns...)
+}
+
 // TestFailedSettingsReadRefusesTheSave proves that the server reads the settings
-// before it saves: a caller never gets a failure for a trigger that exists.
+// before it saves: a caller never gets a failure for a trigger that it changed.
+// A trigger with its own paths does not use the settings, so it still saves and
+// the list still answers.
 func TestFailedSettingsReadRefusesTheSave(t *testing.T) {
 	t.Parallel()
+
+	const ownPaths = `{"kind":"review-request-push","paths":["net"]}`
 
 	r := fullRig(t)
 	r.settings.set("", errSettings)
 
-	code, body, _ := do(t, r, http.MethodPost, basePath, pushBody)
-	if code != http.StatusInternalServerError || strings.Contains(body, errSettings.Error()) {
-		t.Errorf("create = %d %s, want 500 with no text of the store", code, body)
+	refused := func(method, path string) {
+		t.Helper()
+
+		writes := r.store.writes
+
+		code, body, _ := do(t, r, method, path, pushBody)
+		if code != http.StatusInternalServerError || strings.Contains(body, errSettings.Error()) {
+			t.Errorf("%s = %d %s, want 500 with no text of the store", method, code, body)
+		}
+
+		if r.store.writes != writes {
+			t.Errorf("%s with a failed settings read wrote a trigger", method)
+		}
 	}
 
-	if r.store.writes != 0 {
-		t.Errorf("a failed settings read left %d triggers", r.store.writes)
+	refused(http.MethodPost, basePath)
+
+	code, body, _ := do(t, r, http.MethodPost, basePath, ownPaths)
+	if code != http.StatusCreated {
+		t.Fatalf("create with own paths = %d %s, want 201", code, body)
+	}
+
+	refused(http.MethodPut, basePath+"/trg-1")
+
+	if code, body, _ = do(t, r, http.MethodGet, basePath, ""); code != http.StatusOK {
+		t.Errorf("list = %d %s, want 200", code, body)
 	}
 }
 

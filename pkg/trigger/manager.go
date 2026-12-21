@@ -690,10 +690,16 @@ func (m *Manager) entry(
 		changes = append(changes, audit.Change{Key: "frequency", Old: nil, New: expr, Layer: "", TakesEffect: ""})
 	}
 
-	// An empty value records that the trigger has no filter of its own.
+	// An empty value records that the trigger has no filter of its own. Each
+	// pattern is quoted, because a pattern can hold a comma.
 	if t.Kind == KindReviewRequestPush {
+		patterns := t.Paths.Patterns()
+		for i := range patterns {
+			patterns[i] = strconv.Quote(patterns[i])
+		}
+
 		changes = append(changes, audit.Change{
-			Key: "paths", Old: nil, New: strings.Join(t.Paths.Patterns(), ", "), Layer: "", TakesEffect: "",
+			Key: "paths", Old: nil, New: strings.Join(patterns, ", "), Layer: "", TakesEffect: "",
 		})
 	}
 

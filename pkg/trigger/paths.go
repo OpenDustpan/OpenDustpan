@@ -111,7 +111,9 @@ func (p Paths) Match(file string) bool {
 // them. s is the settings record of the unit of t, or nil for a unit with no
 // record. A trigger with its own filter gives its patterns and OriginTrigger. A
 // trigger with none gives the working directory of the code location of the
-// unit, with the origin that the unit settings give for it.
+// unit, with the origin that the unit settings give for it. That directory is a
+// literal name and not a pattern: it can hold "*" or "[", so a caller must not
+// give it to NewPaths or to Match.
 func EffectivePaths(t *Trigger, s *unitsettings.Settings) ([]string, unitsettings.Origin) {
 	if !t.Paths.IsZero() {
 		return t.Paths.Patterns(), OriginTrigger

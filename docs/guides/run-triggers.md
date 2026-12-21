@@ -148,8 +148,11 @@ watches, and `pathsOrigin` says where they come from:
 | `unit` | The directory in the settings of the stack or workspace. |
 | `built-in-default` | No directory is set. The path is `.`, the root of the repository. |
 
-To keep the default on a replace, do not send `paths`. A replace that sends the
-paths of an answer with the origin `unit` sets them on the trigger.
+The directory of a stack or workspace is a name and not a pattern. A `*` in it
+matches only the character `*`. To keep the default on a replace, do not send
+`paths`. If you send the directory back as `paths`, the server reads it as a
+pattern of the trigger, and refuses it if it has a character that a pattern
+cannot have.
 
 ### A loop of units
 

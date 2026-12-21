@@ -58,7 +58,7 @@ and the code `request.idempotency-key-unsupported`.
 
 ## Save and replace
 
-The body is one JSON object of at most 16 KiB with the fields `kind`,
+The body is one JSON object of at most 32 KiB with the fields `kind`,
 `frequency`, `source`, `paths`, `runAsPrincipal` and `enabled`. A field that is not in the list fails the
 request with 400. A body cannot set the unit or the last saver.
 
@@ -98,7 +98,7 @@ last unit of a loop are the same unit.
 
 | Status | `errorCode` | Cause |
 | --- | --- | --- |
-| 400 | `request.body-invalid` | The body is not one JSON object with known fields, or is larger than 16 KiB |
+| 400 | `request.body-invalid` | The body is not one JSON object with known fields, or is larger than 32 KiB |
 | 400 | `trigger.invalid` | A value fails validation: the kind, the frequency, the source, the paths, the reason or the location |
 | 400 | `request.idempotency-key-unsupported` | A route other than the fire route got an `Idempotency-Key` header |
 | 400 | `request.idempotency-key-invalid` | The `Idempotency-Key` header of a fire is not one valid key, or it starts with `drift-` |

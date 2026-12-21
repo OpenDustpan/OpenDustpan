@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -29,9 +30,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
-// maxBody bounds the body of a request. A trigger has a kind, a frequency and
-// a source: far less.
-const maxBody = 16 << 10
+// maxBody bounds the body of a request. The longest body that
+// is valid has trigger.MaxPaths patterns of trigger.MaxPathPatternBytes bytes,
+// about 16.5 KiB.
+const maxBody = 32 << 10
 
 type unitResponse struct {
 	ID   string `json:"id"`
@@ -510,6 +512,12 @@ func readRaw(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 // decodeBody decodes one JSON object into v. It refuses an unknown field and
 // data after the document.
 func decodeBody(raw []byte, v any) error {
+	// The decoder replaces a bad byte and a lone surrogate escape with U+FFFD,
+	// so a check of the decoded text cannot see them.
+	if textbody.Refused(raw) {
+		return fmt.Errorf("%w: send valid UTF-8 text", errBody)
+	}
+
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 
@@ -644,9 +652,17 @@ func (h *Handler) toResponse(
 	}
 
 	if got.Kind == trigger.KindReviewRequestPush {
-		settings, err := h.unitSettings(r.Context(), t)
-		if err != nil {
-			return triggerResponse{}, err
+		var settings *unitsettings.Settings
+
+		// A trigger with its own paths does not use the settings, so a failed
+		// read of them cannot fail its answer.
+		if got.Paths.IsZero() {
+			var err error
+
+			settings, err = h.unitSettings(r.Context(), t)
+			if err != nil {
+				return triggerResponse{}, err
+			}
 		}
 
 		out.Paths, out.PathsOrigin = trigger.EffectivePaths(got, settings)
@@ -691,7 +707,7 @@ func (h *Handler) unitSettings(ctx context.Context, t *target) (*unitsettings.Se
 // needs, so that a failed read refuses the save and does not fail the answer to
 // a trigger that the server saved.
 func (h *Handler) readBeforeSave(ctx context.Context, in *trigger.SaveInput, t *target) error {
-	if in.Kind != trigger.KindReviewRequestPush {
+	if in.Kind != trigger.KindReviewRequestPush || !in.Paths.IsZero() {
 		return nil
 	}
 
