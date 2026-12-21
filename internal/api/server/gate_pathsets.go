@@ -38,14 +38,6 @@ var errPathSetVersionRequired = &codedError{
 	message: `the path set exists: send If-Match with the ETag of the last read, for example "1"`,
 }
 
-// The bodies of the path set operations.
-//
-//nolint:gochecknoglobals // Fixed values; Go has no constant structs.
-var (
-	pathSetSchema     = apidesc.Typed[pathSetBody]("PathSet")
-	pathSetListSchema = apidesc.Typed[pathSetListBody]("ListPathSetsResponse", apidesc.Named[pathSetBody]("PathSet"))
-)
-
 // pathSetBody is a path set on the wire. ID and Version are set on an answer:
 // the path names the ID, and the If-Match header carries the expected version.
 // Reason is read on a request only: the reason of a change of a path set that a

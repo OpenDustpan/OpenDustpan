@@ -293,7 +293,7 @@ func gateObjectLabels() map[string]apidesc.Label {
 	return labels
 }
 
-// The bodies of the gate and access limit operations.
+// The bodies of the gate, access limit and path set operations.
 //
 //nolint:gochecknoglobals // Fixed values; Go has no constant structs.
 var (
@@ -305,6 +305,8 @@ var (
 	accessLimitListSchema = apidesc.Typed[accessLimitListBody](
 		"ListAccessLimitsResponse", apidesc.Named[accessLimitBody]("AccessLimit"),
 	)
+	pathSetSchema     = apidesc.Typed[pathSetBody]("PathSet")
+	pathSetListSchema = apidesc.Typed[pathSetListBody]("ListPathSetsResponse", apidesc.Named[pathSetBody]("PathSet"))
 )
 
 // checkedWithBody names the engine and the fact schema that a gate passed at
