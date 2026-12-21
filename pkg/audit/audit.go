@@ -138,6 +138,17 @@ const MaxAgentFieldLen = 256
 // MaxReasonLen caps the reason of an entry, in Unicode code points.
 const MaxReasonLen = 500
 
+// MaxFieldLen caps each text field of an entry that has no smaller limit, in
+// bytes. It equals MaxChangeValueLen. The server reads at most 64 KiB of
+// request line and headers, so a value from there never reaches the limit and
+// a caller cannot suppress the entry of a refused request with a long path.
+//
+// Each text field and the count of the changes have a limit, so a complete
+// entry has one too: the sum of the limits. No check of the sum exists,
+// because it could refuse only an entry that the limits of the fields already
+// refuse.
+const MaxFieldLen = 1 << 20
+
 // DefaultPageSize is the page size of a list that names none.
 const DefaultPageSize = 50
 
@@ -433,6 +444,10 @@ func (e Entry) AtMs() int64 {
 // Validate reports whether the entry holds usable values. It does not check
 // Sequence, PrevHash or Hash: the store assigns them on append.
 func (e Entry) Validate() error {
+	if err := e.validateLengths(); err != nil {
+		return err
+	}
+
 	if err := e.validateWho(); err != nil {
 		return err
 	}
@@ -442,6 +457,33 @@ func (e Entry) Validate() error {
 	}
 
 	return e.validateHow()
+}
+
+// validateLengths checks the byte limit of each text field that has no
+// smaller limit of its own.
+func (e Entry) validateLengths() error {
+	for _, field := range []struct {
+		name  string
+		value string
+	}{
+		{name: "namespace", value: e.Namespace.String()},
+		{name: "subject", value: e.Subject},
+		{name: "identity provider subject", value: e.IDPSubject},
+		{name: "token ID", value: e.TokenID},
+		{name: "action", value: e.Action},
+		{name: "object", value: e.Object},
+		{name: "object ID", value: e.ObjectID},
+		{name: "version", value: e.Version},
+		{name: "value path", value: e.ValuePath},
+		{name: "source IP address", value: e.SourceIP},
+		{name: "request ID", value: e.RequestID},
+	} {
+		if len(field.value) > MaxFieldLen {
+			return fmt.Errorf("%w: %s longer than %d bytes", ErrInvalidEntry, field.name, MaxFieldLen)
+		}
+	}
+
+	return nil
 }
 
 // HasAgentBlock reports whether the entry carries agent data: its Origin
