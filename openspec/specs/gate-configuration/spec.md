@@ -239,7 +239,7 @@ An add of a member to a group whose ID is in the approvers of an approval defaul
 
 ### Requirement: A gate save names the held tool locks
 
-The save of a gate at `state.write` SHALL read the tool locks held on the units of its scope. Without `acceptHeldLocks`, a held lock SHALL answer 409 `gate.held-locks`, list each lock with its unit, holder and time, and store nothing. With it, the save SHALL go on and its audit entry SHALL name each lock. A read error SHALL answer 503.
+The save of a gate at `state.write` SHALL read the tool locks held on the units of its scope. Without `acceptHeldLocks`, a held lock SHALL answer 409 `gate.held-locks`, list each lock with its unit, holder and time, and store nothing. With it, the save SHALL go on and its audit entry SHALL name each lock. A save that would name more than 1000 locks SHALL be refused, so that the entry never hides a lock. A read error SHALL answer 503.
 
 #### Scenario: A lock is held
 - **WHEN** a client holds the lock of a workspace and an administrator saves a gate at `state.write` of its namespace
