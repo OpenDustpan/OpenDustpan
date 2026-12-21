@@ -30,7 +30,7 @@ Go (pkg/access):
 // Grant gets one NEW field. This change adds it; existing literals get the zero value (nil, the empty set).
 type Grant struct {
 	// ... the fields of main (pkg/access/access.go:455)
-	ApprovedReach []HeldAction // NEW: sorted by Action, then by Object.String(); no duplicates
+	ApprovedReach []HeldAction // NEW: sorted by Action, then by Object.String(), then by the stable key (unit:<ID>, collection:<ID>); no duplicate stable key
 }
 
 // RoleApprovedReach gives the sorted pairs of the delegation actions of role on obj.
