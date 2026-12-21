@@ -104,7 +104,7 @@ D --> J
 | Boundary | STRIDE | Threat | Layer | Guard | Hostile test |
 | --- | --- | --- | --- | --- | --- |
 | Forge boundary | E | A fork push runs author code. | boundary check | `NewPaths` and the intake accept only an allowlisted paths pattern and a known fork flag. | Save a trigger with a dot-dot pattern and send an event with no fork flag; both are refused. |
-| Forge boundary | E | A fork push runs author code. | encode or contain | Changed file paths are cleaned and matched with a containment check against the working directory. | Send a changed file named with dot-dot segments and show that it matches no trigger. |
+| Forge boundary | E | A fork push runs author code. | encode or contain | A changed file name is only compared with the paths. No code opens a file with that name. | Send a changed file named with dot-dot segments and show that it counts as a change of each path, and no code opens it. |
 | Forge boundary | E | A fork push runs author code. | limit | The open-job limit and a cap per push bound the plans of one push. | Send a push that touches 500 units and show that the plans stay within the cap. |
 | Forge boundary | E | A fork push runs author code. | authorize at point of use | The job service checks the run-as principal at each start. | Start a plan for a principal with no start grant and show the refusal. |
 | Forge boundary | E | A fork push runs author code. | fail closed | Refuse a fork push or a missing fork flag with an audit entry. | Send a fork push and show that no plan starts. |

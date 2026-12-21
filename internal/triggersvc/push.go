@@ -17,12 +17,15 @@ import (
 var ErrFork = errors.New("the head of the review request is not in its repository")
 
 // Push is a new head of a review request, with the facts that the server read
-// from the Git host. A webhook is only a hint: no field comes from its body.
+// from the Git host. A webhook is only a hint: the caller checks each field
+// against an answer of the API.
 type Push struct {
 	Namespace namespace.Name
 	// Connection is the ID of the Git host connection that read the facts.
 	Connection string
-	// Host is the DNS name of the Git host, for example github.com.
+	// Host is the host of the clone URL of the repository, with its port when
+	// that is not 443, for example github.com or git.example.com:8443. It is not
+	// the host of the API.
 	Host string
 	// Repository is the path of the repository, for example acme/infra.
 	Repository string
@@ -34,9 +37,11 @@ type Push struct {
 	// Files are the files that the review request changes, from the root of the
 	// repository. A renamed file is in the list with its old and its new name.
 	Files []string
-	// FilesCut is true when the Git host did not give the full list. Each path
-	// then counts as changed, so that a cut list never skips a plan.
-	FilesCut bool
+	// FilesComplete is true when Files is the full list. The zero value is false,
+	// and each path then counts as changed, so that a list that is missing or too
+	// large never skips a plan. forge.ErrTooLarge of a compare gives false.
+	// forge.Comparison.Truncated is about the text of the patch, not the list.
+	FilesComplete bool
 }
 
 // Validate returns ErrFork for a push from a fork or from an unknown
@@ -86,9 +91,9 @@ const (
 // with no record. defaultConnection is the ID of the default connection of the
 // namespace, or empty.
 //
-// It returns the errors of Push.Validate, and an error that wraps trigger.ErrInvalid for
-// a trigger that is not a valid push trigger, or for a trigger or settings of
-// another namespace or unit. It starts nothing.
+// It returns the errors of Push.Validate and of trigger.Trigger.Validate, and an
+// error that wraps trigger.ErrInvalid for a trigger of another kind, or for a
+// trigger or settings of another namespace or unit. It starts nothing.
 func MatchPush(
 	p *Push, t *trigger.Trigger, s *unitsettings.Settings, defaultConnection string,
 ) (PushMatch, error) {
@@ -153,7 +158,7 @@ func settingsOf(t *trigger.Trigger, s *unitsettings.Settings) bool {
 // touches reports whether p changes a path that t watches. directory is the
 // working directory of the unit, which t watches when it has no paths of its own.
 func (p *Push) touches(t *trigger.Trigger, directory string) bool {
-	if p.FilesCut {
+	if !p.FilesComplete {
 		return true
 	}
 
@@ -168,7 +173,7 @@ func sameRepository(location, host, path string) bool {
 
 	if strings.Contains(location, "://") {
 		u, err := url.Parse(location)
-		if err != nil || u.Scheme != "https" || lowerASCII(u.Host) != lowerASCII(host) {
+		if err != nil || u.Scheme != "https" || hostOf(u.Host) != hostOf(host) {
 			return false
 		}
 
@@ -176,6 +181,12 @@ func sameRepository(location, host, path string) bool {
 	}
 
 	return repositoryPath(name) == repositoryPath(path)
+}
+
+// hostOf returns the form of a host that a compare uses: lower case, and without
+// the default port of https.
+func hostOf(host string) string {
+	return strings.TrimSuffix(lowerASCII(host), ":443")
 }
 
 // repositoryPath returns the form of a repository path that a compare uses.
