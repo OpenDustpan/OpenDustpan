@@ -69,3 +69,35 @@ func TestGraphUnitsRejects(t *testing.T) {
 		}
 	}
 }
+
+// TestGraphCollectionSetRejects sends hostile rows to the result set alone,
+// as if the query had no join to the batch.
+func TestGraphCollectionSetRejects(t *testing.T) {
+	t.Parallel()
+	asked := graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "ws-web"}
+	for name, unit := range map[string]graph.Unit{
+		"other unit":      {Namespace: "acme", Tool: "opentofu", ID: "ws-other"},
+		"other tool":      {Namespace: "acme", Tool: "pulumi", ID: "ws-web"},
+		"other namespace": {Namespace: "other", Tool: "opentofu", ID: "ws-web"},
+	} {
+		set := codec.NewGraphCollectionSet([]graph.Unit{asked})
+		err := set.Add(unit, "Payments", "payments")
+		if !errors.Is(err, codec.ErrCorruptRow) || len(set.Result()) != 0 {
+			t.Errorf("%s: Add = %v, result %v, want ErrCorruptRow and no result", name, err, set.Result())
+		}
+	}
+
+	set := codec.NewGraphCollectionSet([]graph.Unit{asked})
+	if err := set.Add(asked, "canary/malformed", "payments"); !errors.Is(err, collection.ErrInvalidName) {
+		t.Fatalf("bad name: Add = %v, want ErrInvalidName", err)
+	}
+	if err := set.Add(asked, "Payments", "payments"); err != nil {
+		t.Fatalf("first row: Add = %v", err)
+	}
+	if err := set.Add(asked, "Billing", "billing"); !errors.Is(err, codec.ErrCorruptRow) {
+		t.Fatalf("second row: Add = %v, want ErrCorruptRow", err)
+	}
+	if got := set.Result(); len(got) != 1 || got[asked] != "Payments" {
+		t.Fatalf("result = %v, want the first row only", got)
+	}
+}

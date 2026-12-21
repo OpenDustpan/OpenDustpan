@@ -365,3 +365,53 @@ func TestGraphCollectionsDeletedUnitOfAnotherNamespace(t *testing.T) {
 	exec(insert, string(ns.Name), string(id))
 	read("deleted row in acme", map[graph.Unit]collection.Name{units[0]: "payments"})
 }
+
+// TestGraphCollectionsHostileRows writes rows that a restored backup can hold
+// and checks that each one leaves the lookup of web unchanged: a second
+// member unit, a live and a deleted unit of another tool, and a collection
+// with the same key in another namespace.
+func TestGraphCollectionsHostileRows(t *testing.T) {
+	t.Parallel()
+	s, ns, id := membershipSetup(t)
+	web := graph.Unit{Namespace: ns.Name, Tool: "opentofu", ID: string(id)}
+	asPulumi := graph.Unit{Namespace: ns.Name, Tool: "pulumi", ID: string(id)}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := s.pool.Exec(t.Context(), query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(step string, units []graph.Unit, want map[graph.Unit]collection.Name) {
+		t.Helper()
+		got, err := s.GraphCollections(t.Context(), units)
+		if err != nil || !maps.Equal(got, want) {
+			t.Fatalf("%s: collections = %v, %v, want %v", step, got, err, want)
+		}
+	}
+	webOnly := map[graph.Unit]collection.Name{web: "payments"}
+	read("control", []graph.Unit{web}, webOnly)
+
+	live := "INSERT INTO inventory (namespace, tool, name, unit_id, display_name, last_changed_ms) " +
+		"VALUES ($1, $2, $3, $4, $3, 0)"
+	exec(live, string(ns.Name), "opentofu", "api", "ws-api")
+	exec("INSERT INTO collection_members (unit_id, namespace, collection_key, assigned_at_ms) "+
+		"VALUES ($1, $2, 'payments', 0)", "ws-api", string(ns.Name))
+	read("a second member unit", []graph.Unit{web}, webOnly)
+
+	exec(live, string(ns.Name), "pulumi", "stack", "stk-stack")
+	read("a live unit of another tool", []graph.Unit{asPulumi}, map[graph.Unit]collection.Name{})
+	exec("DELETE FROM inventory WHERE unit_id = $1", "stk-stack")
+	exec("INSERT INTO inventory_deleted (namespace, tool, unit_id, name, deleted_at_ms, purge_after_ms) "+
+		"VALUES ($1, 'pulumi', 'stk-gone', 'gone', 0, 4102444800000)", string(ns.Name))
+	read("a deleted unit of another tool", []graph.Unit{asPulumi}, map[graph.Unit]collection.Name{})
+
+	other := ns
+	other.ID = namespace.NewID()
+	other.Name = "other"
+	if err := s.CreateNamespace(t.Context(), other); err != nil {
+		t.Fatalf("create namespace: %v", err)
+	}
+	exec("INSERT INTO collections (id, namespace, name_key, name, created_at_ms) " +
+		"VALUES ('col-elsewhere', 'other', 'payments', 'payments', 0)")
+	read("a collection with the same key in another namespace", []graph.Unit{web}, webOnly)
+}

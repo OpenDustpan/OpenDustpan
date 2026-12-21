@@ -228,18 +228,15 @@ func (s *Store) GraphCollections(ctx context.Context, units []graph.Unit) (map[g
 		return nil, fmt.Errorf("read graph collections: %w", err)
 	}
 
-	result := make(map[graph.Unit]collection.Name, len(rows))
+	result := codec.NewGraphCollectionSet(units)
 	for _, row := range rows {
-		name, nameErr := codec.GraphCollection(row.Name, row.NameKey)
-		if nameErr != nil {
-			return nil, nameErr
-		}
-
 		unit := graph.Unit{Namespace: namespace.Name(row.Namespace), Tool: row.Tool, ID: row.UnitID}
-		result[unit] = name
+		if err := result.Add(unit, row.Name, row.NameKey); err != nil {
+			return nil, err
+		}
 	}
 
-	return result, nil
+	return result.Result(), nil
 }
 
 // UnitCollection implements collection.Store. It reads the unit and its
