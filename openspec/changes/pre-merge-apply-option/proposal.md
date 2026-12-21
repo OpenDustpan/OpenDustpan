@@ -1,5 +1,5 @@
 ---
-version: 7
+version: 8
 ---
 
 Roadmap: `docs/roadmap.md:295` (Pre-merge apply, the option).
@@ -67,7 +67,14 @@ Each fact names its file, line and function on main. The change specifies only t
 
 Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the "Changed by" chain and the "Current rule" from `docs/adr/INDEX.md`. A decision is owner-tagged when its text carries "(owner)" or "(owner, ADR N)", or when the ADR records decisions of the project owner.
 
-No ADR is touched.
+**ADR 436: The summary check of a review request and the values of the apply timing** (owner-tagged: decisions 5 and 6).
+
+- Decisions that apply: 5 and 6.
+- Changed by: none.
+- Current rule: this ADR.
+- Quote: "The values are `post-merge` and `pre-merge`. The default is `post-merge`."
+- Effect: The branch apply reads the effective apply timing. The change `report-plans-on-review-request` builds the setting at each level.
+- Conflict: none.
 
 ## Open questions
 

@@ -12,13 +12,25 @@ When the plans of a review request finish, the server SHALL publish one summary 
 - **WHEN** a second push finishes its plans
 - **THEN** the same comment shows the new results and no second comment exists
 
-### Requirement: Summary fails
+### Requirement: Summary check state
 
-If any unit plan fails, waits on approval or has not finished, then the server SHALL report the summary check as not passed.
+The server SHALL report the summary check `opendustpan/plans` as passed only when every unit plan succeeded or found no changes. If a unit plan failed or is missing, then the server SHALL report it as failed. While a unit plan has not finished and none failed, the server SHALL report it as pending.
 
 #### Scenario: Approval wait
-- **WHEN** one unit waits on approval
-- **THEN** the summary check does not pass and names that unit
+- **WHEN** every plan succeeded and one unit waits for an approval
+- **THEN** the summary check passes, the row of that unit says that it waits for an approval, and the apply stays blocked
+
+#### Scenario: Failed plan
+- **WHEN** one unit plan fails
+- **THEN** the summary check fails and names that unit
+
+#### Scenario: Missing plan
+- **WHEN** a unit that the push touches has no plan because its start was refused
+- **THEN** the summary check fails and names that unit
+
+#### Scenario: Plan still runs
+- **WHEN** one unit plan has not finished and no plan failed
+- **THEN** the summary check is pending
 
 #### Scenario: No change
 - **WHEN** a plan has no change
