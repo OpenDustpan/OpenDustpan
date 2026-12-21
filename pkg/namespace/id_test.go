@@ -100,3 +100,23 @@ func TestCreateGivesANewIDToEachNamespace(t *testing.T) {
 		t.Fatalf("stored namespaces = %+v, want %+v and %+v", store.created, first, second)
 	}
 }
+
+func TestHasIDForm(t *testing.T) {
+	t.Parallel()
+
+	for range 20 {
+		if id := namespace.NewID().String(); !namespace.HasIDForm(id) {
+			t.Fatalf("HasIDForm(%q) = false for a new ID", id)
+		}
+	}
+
+	for _, s := range []string{
+		"", "ns-", "acme", "ns-acme", "ns-abcdefghij234567klm", "ns-abcdefghij234567klmno", "NS-abcdefghij234567klmn",
+		"ns-Abcdefghij234567klmn", "ns-abcdefghij234567kl-n", "ns-abcdefghij234567kl/n", "ns-abcdefghij234567klmn\n",
+		"xns-abcdefghij234567klmn",
+	} {
+		if namespace.HasIDForm(s) {
+			t.Errorf("HasIDForm(%q) = true", s)
+		}
+	}
+}

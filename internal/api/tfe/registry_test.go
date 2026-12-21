@@ -259,7 +259,7 @@ func buildRegistryFixture(
 ) registryFixture {
 	t.Helper()
 
-	return buildRegistryFixtureKeys(t, registryParts{host: host, authn: authn, authz: authz, svc: svc, keys: nil})
+	return buildRegistryFixtureKeys(t, registryParts{host: host, authn: authn, authz: authz, svc: svc, keys: nil, namespaces: nil})
 }
 
 // registryParts are the parts of a registry fixture. A nil svc is the fake
@@ -271,6 +271,8 @@ type registryParts struct {
 	authz identity.Authorizer
 	svc   tfe.RegistryService
 	keys  tfe.URLKeys
+	// namespaces nil is an empty registryNamespaces: no namespace has an ID.
+	namespaces tfe.RegistryNamespaces
 }
 
 // buildRegistryFixtureKeys builds a handler from parts.
@@ -280,6 +282,11 @@ func buildRegistryFixtureKeys(t *testing.T, parts registryParts) registryFixture
 	host, authn, authz, svc, keys := parts.host, parts.authn, parts.authz, parts.svc, parts.keys
 	if keys == nil {
 		keys = newURLKeys(t)
+	}
+
+	namespaces := parts.namespaces
+	if namespaces == nil {
+		namespaces = registryNamespaces{found: nil, err: nil}
 	}
 
 	reg := newFakeRegistry()
@@ -317,7 +324,7 @@ func buildRegistryFixtureKeys(t *testing.T, parts registryParts) registryFixture
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
 		Registry: &tfe.RegistryConfig{
-			Service: svc, Host: host, DefaultPort: "443", URLKeys: keys,
+			Service: svc, Namespaces: namespaces, Host: host, DefaultPort: "443", URLKeys: keys,
 			Now: func() time.Time { return now },
 		},
 	})
@@ -922,6 +929,7 @@ func requireRegistryKeysRefused(t *testing.T, keys tfe.URLKeys) {
 				files:        nil,
 				state:        registry.Published,
 			},
+			Namespaces:  registryNamespaces{found: nil, err: nil},
 			Host:        registryHost,
 			DefaultPort: "443",
 			URLKeys:     keys,

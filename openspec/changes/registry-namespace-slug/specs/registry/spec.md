@@ -1,38 +1,21 @@
 ## ADDED Requirements
 
-### Requirement: serve releases under slug
+### Requirement: Registry address with the namespace ID
 
-Where a namespace owns releases, the server SHALL serve its releases under the slug formed as the lowercase stable ID with unsafe characters removed.
+The install routes of the registry SHALL accept the namespace ID in the place of the namespace name. A value with the form of a namespace ID SHALL always be an ID and never a name.
 
-#### Scenario: Slug install
-- **WHEN** a namespace holds a name outside the registry-safe subset of lowercase letters, digits, and hyphen.
-- **THEN** clients fetch the release under the slug path with 200.
+#### Scenario: Install with the ID
+- **WHEN** a client with `registry:read` on the namespace requests a provider, a module or a mirror document under the namespace ID
+- **THEN** the answer is the answer of the same request under the namespace name
 
-#### Scenario: Slug stable after rename
-- **WHEN** a namespace renames its display name.
-- **THEN** the registry slug path stays identical after the rename and the prior name path still serves existing releases.
+#### Scenario: Unknown ID
+- **WHEN** a signed-in client requests an ID that no namespace has, also when a namespace has this value as its name
+- **THEN** the server answers 404 with the code `registry.not-found`
 
-#### Scenario: Unknown slug refused
-- **WHEN** a client requests a slug that maps to no namespace.
-- **THEN** the server refuses with 404 registry.not-found.
+#### Scenario: No grant on the namespace
+- **WHEN** a client without `registry:read` on the namespace requests its ID
+- **THEN** the server answers 403, the answer does not hold the name of the namespace, and one denied audit entry names the namespace
 
-#### Scenario: Slug collision resolved
-- **WHEN** two namespace IDs strip to the same slug or to an empty string.
-- **THEN** the second namespace receives the slug with a short suffix and each slug maps to one namespace.
-
-#### Scenario: Slug wins on conflict
-- **WHEN** a slug equals the prior name path of another namespace.
-- **THEN** the slug path serves the slug owner and the prior name path serves existing releases of the other namespace.
-
-### Requirement: read releases by namespace name
-
-Where a read takes a namespace name, the server SHALL derive the storage slug of that name with the one helper that publish uses, and SHALL refuse a name that fails the namespace name rules in the same way as publish.
-
-#### Scenario: Publish then read under the same name
-- **WHEN** a release is published under the namespace name X and then read under the name X.
-- **THEN** the read returns the release.
-
-#### Scenario: Unsafe name refused on read
-- **WHEN** a read takes a name with a path separator, a line break, or 300 bytes.
-- **THEN** the server refuses it with the refusal of publish and reads nothing.
-
+#### Scenario: The namespace read fails
+- **WHEN** the store cannot read the namespace of an ID
+- **THEN** the server answers 500 with the code `server.internal` and serves nothing

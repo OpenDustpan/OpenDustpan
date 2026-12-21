@@ -209,6 +209,42 @@ version can still appear in the index. Provider and plugin downloads share the t
 `--max-plugin-spools`. When all slots are in use, retry the download after
 the time in the `Retry-After` header of the HTTP 503 response.
 
+## Use an address that never changes
+
+An address can hold the ID of the namespace in place of its name. The ID never
+changes. After the purge of a namespace, a new namespace with the same name has
+another ID, so an address with the old ID never installs from the new
+namespace.
+
+List the namespaces to read the `id`:
+
+```sh
+curl -H "Authorization: token $DUSTPAN_TOKEN" \
+  https://dustpan.example.com/api/server/namespaces
+```
+
+Write the ID in the address of the provider:
+
+```hcl
+terraform {
+  required_providers {
+    payments = {
+      source  = "dustpan.example.com/ns-4q2n7xk5b6d3m4p2a7wz/payments"
+      version = "1.0.0"
+    }
+  }
+}
+```
+
+The address of a module and the provider mirror accept the ID too. OpenTofu
+treats the address with the name and the address with the ID as two providers,
+so use one of them in a configuration and in its state. The ID does not change
+who can read: the token needs `registry:read` on the namespace.
+
+A value of `ns-` and 20 lowercase letters and digits is always an ID here,
+never a name. An ID that no namespace has gets 404 with the code
+`registry.not-found`. Run the command above to read the ID.
+
 ## Install through the provider mirror
 
 As an alternative to the version list and the download document above,

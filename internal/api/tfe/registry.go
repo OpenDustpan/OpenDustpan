@@ -67,11 +67,22 @@ type RegistryService interface {
 	) (size int64, r io.ReadCloser, err error)
 }
 
+// RegistryNamespaces finds the namespace of a registry address that holds a
+// namespace ID. profile.NamespaceResolver implements it.
+type RegistryNamespaces interface {
+	// NamespaceByID returns the namespace with the ID id, or
+	// namespace.ErrNotFound.
+	NamespaceByID(ctx context.Context, id namespace.ID) (namespace.Namespace, error)
+}
+
 // RegistryConfig holds the registry protocol settings of a Handler. A Handler
 // with a nil config, or a config with a nil Service, serves no registry route
 // and no providers.v1 entry.
 type RegistryConfig struct {
 	Service RegistryService
+	// Namespaces is required: a registry address names a namespace by its name
+	// or by its ID.
+	Namespaces RegistryNamespaces
 	// Host is the host of the server, as the clients write it in a provider
 	// address: lowercase, with the port only when it is not the default port of
 	// the scheme. The routes answer 404 for every request whose host is another
@@ -91,6 +102,7 @@ type RegistryConfig struct {
 // registryState is the registry part of a Handler.
 type registryState struct {
 	service     RegistryService
+	namespaces  RegistryNamespaces
 	host        string
 	defaultPort string
 	keys        URLKeys
@@ -101,6 +113,10 @@ type registryState struct {
 func newRegistryState(cfg *RegistryConfig) (*registryState, error) {
 	if cfg == nil || cfg.Service == nil {
 		return nil, nil //nolint:nilnil // No registry routes: the config is optional.
+	}
+
+	if cfg.Namespaces == nil {
+		return nil, fmt.Errorf("%w: the namespaces of the registry addresses", ErrMissingDependency)
 	}
 
 	if cfg.URLKeys == nil {
@@ -118,6 +134,7 @@ func newRegistryState(cfg *RegistryConfig) (*registryState, error) {
 
 	st := &registryState{
 		service:     cfg.Service,
+		namespaces:  cfg.Namespaces,
 		host:        strings.ToLower(cfg.Host),
 		defaultPort: cfg.DefaultPort,
 		keys:        cfg.URLKeys,
@@ -172,11 +189,12 @@ func (h *Handler) registryRoutes() []Route {
 			Method: http.MethodGet,
 			Path:   registryPrefix + "{namespace}/{type}/versions",
 			// The list of versions needs registry:read on the namespace. The
-			// namespace of the address is the namespace of OpenDustpan. A host
+			// namespace of the address is the name or the ID of a namespace of
+			// OpenDustpan. A host
 			// other than the configured host answers 404.
 			Scope:   ScopeRegistry,
 			Actions: []identity.Action{identity.ActionRegistryRead},
-			Resolve: resolveRegistryNamespace,
+			Resolve: h.resolveRegistryNamespace,
 			Serve:   h.registryVersions,
 		},
 		{
@@ -187,7 +205,7 @@ func (h *Handler) registryRoutes() []Route {
 			// release. A release whose key the namespace removed answers 404.
 			Scope:   ScopeRegistry,
 			Actions: []identity.Action{identity.ActionRegistryRead},
-			Resolve: resolveRegistryNamespace,
+			Resolve: h.resolveRegistryNamespace,
 			Serve:   h.registryDownload,
 		},
 		{
@@ -206,14 +224,36 @@ func (h *Handler) registryRoutes() []Route {
 	return append(routes, h.mirrorRoutes()...)
 }
 
-// resolveRegistryNamespace returns the namespace in the path.
-func resolveRegistryNamespace(_ http.ResponseWriter, r *http.Request) (identity.Object, error) {
-	ns, err := namespace.ParseName(r.PathValue("namespace"))
-	if err != nil {
-		return identity.Object{}, err
+// resolveRegistryNamespace returns the namespace in the path. A value with the
+// form of a namespace ID is an ID, and each other value is a name. An ID that
+// no namespace has is namespace.ErrNotFound, also when a namespace has that
+// value as its name: an address with the ID of a purged namespace must never
+// reach another namespace.
+func (h *Handler) resolveRegistryNamespace(_ http.ResponseWriter, r *http.Request) (identity.Object, error) {
+	value := r.PathValue("namespace")
+
+	if !namespace.HasIDForm(value) {
+		ns, err := namespace.ParseName(value)
+		if err != nil {
+			return identity.Object{}, err
+		}
+
+		return identity.NamespaceObject(ns), nil
 	}
 
-	return identity.NamespaceObject(ns), nil
+	rec, err := h.registry.namespaces.NamespaceByID(r.Context(), namespace.ID(value))
+	if err != nil {
+		return identity.Object{}, fmt.Errorf("find the namespace of a registry address: %w", err)
+	}
+
+	// Defense in depth: the store reads by the ID. This check stays so that a
+	// store that answers with another row never opens another namespace. It does
+	// not rely on the store.
+	if rec.ID != namespace.ID(value) {
+		return identity.Object{}, fmt.Errorf("find the namespace of a registry address: %w", namespace.ErrNotFound)
+	}
+
+	return identity.NamespaceObject(rec.Name), nil
 }
 
 // registryMediaType is the media type of every answer of the registry
@@ -324,6 +364,12 @@ func (h *Handler) enforceRegistry(route Route) http.HandlerFunc {
 		}
 
 		obj, err := route.Resolve(w, r)
+		if err != nil && !errors.Is(err, namespace.ErrInvalidName) {
+			h.registryServiceError(ctx, w, err)
+
+			return
+		}
+
 		if err != nil {
 			h.registryNotFound(ctx, w)
 

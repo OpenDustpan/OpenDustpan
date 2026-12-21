@@ -184,13 +184,19 @@ func newRegistryProtocol(
 		return nil, fmt.Errorf("%w: %w", errRegistryNoSessionKeys, ErrMissingOption)
 	}
 
+	// Fail closed: without the store that finds a namespace by its ID, an
+	// address with an ID cannot be served, so the server does not start.
+	if cfg.issuerStore == nil {
+		return nil, fmt.Errorf("the registry needs the issuer store to find a namespace by its ID: %w", ErrMissingOption)
+	}
+
 	port := "443"
 	if u.Scheme == "http" {
 		port = "80"
 	}
 
 	return &tfe.RegistryConfig{
-		Service: regSvc, Host: strings.ToLower(u.Host), DefaultPort: port, URLKeys: ring.PurposeKeys(), Now: cfg.now,
+		Service: regSvc, Namespaces: cfg.issuerStore, Host: strings.ToLower(u.Host), DefaultPort: port, URLKeys: ring.PurposeKeys(), Now: cfg.now,
 	}, nil
 }
 

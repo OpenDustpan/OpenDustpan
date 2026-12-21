@@ -31,7 +31,7 @@ func (h *Handler) mirrorRoutes() []Route {
 			// configured host answers 404.
 			Scope:   ScopeRegistry,
 			Actions: []identity.Action{identity.ActionRegistryRead},
-			Resolve: resolveRegistryNamespace,
+			Resolve: h.resolveRegistryNamespace,
 			Serve:   h.mirrorIndex,
 		},
 		{
@@ -44,7 +44,7 @@ func (h *Handler) mirrorRoutes() []Route {
 			// A hostname other than the configured host answers 404.
 			Scope:   ScopeRegistry,
 			Actions: []identity.Action{identity.ActionRegistryRead},
-			Resolve: resolveRegistryNamespace,
+			Resolve: h.resolveRegistryNamespace,
 			Serve:   h.mirrorVersion,
 		},
 	}

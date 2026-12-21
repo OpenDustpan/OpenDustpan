@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -93,6 +94,9 @@ func (n Name) String() string {
 // idPrefix starts every namespace ID.
 const idPrefix = "ns-"
 
+// idFormRE is the form of the IDs that NewID makes.
+var idFormRE = regexp.MustCompile(`^` + idPrefix + `[a-z0-9]{20}$`)
+
 // ID is the stable, opaque identifier of a namespace ("ns-..."). The server
 // makes it when it creates the namespace, on the primary installation, and it never
 // changes. A namespace that is created later under the name of a purged
@@ -104,6 +108,13 @@ type ID string
 // letters and digits.
 func NewID() ID {
 	return ID(ident.NewID(idPrefix))
+}
+
+// HasIDForm reports whether s has the exact form of an ID that NewID makes: the
+// prefix "ns-" and 20 lowercase letters and digits. A path that accepts an ID
+// or a name uses it to tell the two apart. ParseID accepts more values.
+func HasIDForm(s string) bool {
+	return idFormRE.MatchString(s)
 }
 
 // ParseID validates s as a namespace ID: the prefix "ns-", then ASCII

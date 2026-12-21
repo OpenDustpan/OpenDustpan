@@ -125,6 +125,10 @@ func coverageRegistryRoutes(tb testing.TB) []RouteRef {
 // coverageRegistryNamespaces holds no namespace.
 type coverageRegistryNamespaces struct{}
 
+func (coverageRegistryNamespaces) NamespaceByID(context.Context, namespace.ID) (namespace.Namespace, error) {
+	return namespace.Namespace{}, namespace.ErrNotFound
+}
+
 func (coverageRegistryNamespaces) GetNamespace(context.Context, namespace.Name) (namespace.Namespace, error) {
 	return namespace.Namespace{}, namespace.ErrNotFound
 }

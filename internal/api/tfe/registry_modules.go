@@ -53,7 +53,7 @@ func (h *Handler) moduleRoutes() []Route {
 			// other than the configured host answers 404.
 			Scope:   ScopeRegistry,
 			Actions: []identity.Action{identity.ActionRegistryRead},
-			Resolve: resolveRegistryNamespace,
+			Resolve: h.resolveRegistryNamespace,
 			Serve:   h.moduleVersions,
 		},
 		{
@@ -63,7 +63,7 @@ func (h *Handler) moduleRoutes() []Route {
 			// the signed URL of the archive in X-Terraform-Get.
 			Scope:   ScopeRegistry,
 			Actions: []identity.Action{identity.ActionRegistryRead},
-			Resolve: resolveRegistryNamespace,
+			Resolve: h.resolveRegistryNamespace,
 			Serve:   h.moduleDownload,
 		},
 		{
