@@ -52,6 +52,17 @@ func checkJobAnswer(t *testing.T, rec *httptest.ResponseRecorder, units *passing
 	}
 }
 
+// checkWriteNamesJob fails t unless the context of the one write names job-a.
+// The workspace service checks the job that the context names, so a write that
+// names no job would skip the check of the service.
+func checkWriteNamesJob(t *testing.T, units *passingUnits) {
+	t.Helper()
+
+	if len(units.jobs) != 1 || units.jobs[0] != "job-a" {
+		t.Fatalf("jobs of the writes = %q, want job-a", units.jobs)
+	}
+}
+
 // TestJobWriteUnderItsLockMeetsTheGuard writes state with a job token under
 // the lock that the job holds. The workspace port accepts each write, so the
 // handler is the only check. It fails when the handler stops asking the guard.
@@ -69,7 +80,7 @@ func TestJobWriteUnderItsLockMeetsTheGuard(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			units := &passingUnits{fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, tokens: nil}
+			units := &passingUnits{fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, tokens: nil, jobs: nil}
 			units.ws.Lock = workspace.Lock{
 				LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: "alice", Reason: "", TokenID: "", JobID: "job-a",
 			}
@@ -86,11 +97,7 @@ func TestJobWriteUnderItsLockMeetsTheGuard(t *testing.T) {
 			if !tc.refused {
 				checkJobAnswer(t, rec, units, http.StatusOK, 1)
 
-				// The workspace service checks the job that the context names, so
-				// a write that names no job would skip the check of the service.
-				if len(units.jobs) != 1 || units.jobs[0] != "job-a" {
-					t.Fatalf("jobs of the writes = %q, want job-a", units.jobs)
-				}
+				checkWriteNamesJob(t, units)
 
 				return
 			}
