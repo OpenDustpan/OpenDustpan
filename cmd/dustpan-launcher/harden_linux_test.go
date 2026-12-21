@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -166,6 +167,15 @@ func TestEachStepHasNoNewPrivs(t *testing.T) {
 func runAgainst(t *testing.T, ts *httptest.Server, bin string, extra ...*os.File) (int, string) {
 	t.Helper()
 
+	return runAgainstWith(t, ts, bin, nil, extra...)
+}
+
+// runAgainstWith is runAgainst with the process attributes attr.
+func runAgainstWith(
+	t *testing.T, ts *httptest.Server, bin string, attr *syscall.SysProcAttr, extra ...*os.File,
+) (int, string) {
+	t.Helper()
+
 	dir := t.TempDir()
 	cert := filepath.Join(dir, "server.pem")
 	pemData := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Headers: nil, Bytes: ts.Certificate().Raw})
@@ -199,6 +209,7 @@ func runAgainst(t *testing.T, ts *httptest.Server, bin string, extra ...*os.File
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SSL_CERT_FILE=" + cert}
 	cmd.ExtraFiles = append([]*os.File{r}, extra...)
 	cmd.Stderr = &stderr
+	cmd.SysProcAttr = attr
 
 	runErr := cmd.Run()
 	if closeErr := r.Close(); closeErr != nil {

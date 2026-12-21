@@ -2,7 +2,7 @@
 
 ### Requirement: Capability drop of a launcher with no step user
 
-In `run` mode with no step user, the launcher SHALL drop permitted, effective and ambient on each thread with `capset`, before the session exchange. Then it SHALL read the sets again, and permitted, effective and ambient SHALL be empty and `NoNewPrivs` SHALL be 1. The bounding set SHALL not be checked. An error from the drop or a refused set SHALL end the launcher with `ExitSandbox` before the session exchange.
+In `run` mode with no step user, the launcher SHALL empty permitted, effective, inheritable and ambient on each thread, before the session exchange. Then it SHALL read the sets again, and permitted, effective and ambient SHALL be empty and `NoNewPrivs` SHALL be 1. The bounding set SHALL not be checked. An error from the drop or a refused set SHALL end the launcher with `ExitSandbox` before the session exchange.
 
 #### Scenario: full bounding set and no step user
 - **WHEN** a non-root launcher with a full bounding set and no step user starts `run`

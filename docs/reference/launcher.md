@@ -153,7 +153,7 @@ The runner reads the exit code to decide what to do with the claim.
 | 64 | The command line is not valid. | Releases the claim. |
 | 65 | No valid handoff token, or the session exchange failed. No step started. | Releases the claim. |
 | 66 | The server refused the release of the launcher. No step started. | Releases the claim. |
-| 67 | The place is not safe: the secrets directory is not in memory, or the work directory is not an absolute path. No step started. | Releases the claim. |
+| 67 | The place is not safe. The secrets directory is not in memory, or the work directory is not an absolute path. Or the launcher has a capability that it must not have. No step started. | Releases the claim. |
 | 68 | The source failed, and the launcher reported the failed phase. In this release, it means that the launcher cannot download a source (see below). | Lets the claim expire. |
 | 69 | The claim ended under the launcher. | Deletes the Job or the sandbox. |
 | 70 | The launcher could not report the end of the phase. | Lets the claim expire. |

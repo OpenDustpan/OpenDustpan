@@ -39,9 +39,18 @@ The launcher ends with exit code 67 (`ExitSandbox`) before the session
 exchange when the sets are different. The message names the set and the bit.
 
 A launcher with no step user must have no capability at all. It drops its
-permitted, effective and ambient sets at its start, and it checks them again.
+permitted, effective, inheritable and ambient sets at its start. Then it reads
+them again, and it ends with exit code 67 when a capability is left. It does not
+check the bounding set.
+
+This applies also to a launcher that runs as user 0. Its steps run as user 0 with
+no capability, so they lose the defaults of the container, `CAP_DAC_OVERRIDE`
+included. Such a step cannot read or write a file that the mode of the file
+refuses to user 0, and it cannot change an owner or install a system package. Give
+the files to the user of the launcher, or put the package in the image.
+
 The launcher binary must be built with `CGO_ENABLED=0`, because the drop of the
-capabilities of every thread needs it.
+capabilities of every thread needs it. Another binary ends with exit code 67.
 
 The step user must be able to search and write the work directory. The memory
 volume directory (`--secrets-dir`) must have mode 0711, and the launcher user

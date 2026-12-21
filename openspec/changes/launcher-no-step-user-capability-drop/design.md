@@ -13,8 +13,8 @@
 
 | Layer | Guard | Hostile case | Removal test |
 | --- | --- | --- | --- |
-| Point of use: the drop | `capset` and the ambient clear on each thread; any error gives `ExitSandbox`. | `capset` returns `ENOTSUP`. | `TestCheckLauncherCapabilities` row `capset ENOTSUP` |
-| Boundary: `runner.CheckLauncherCapabilities` | No step user: permitted, effective and ambient empty, `NoNewPrivs` 1. | One bit in permitted, effective or ambient; `NoNewPrivs` 0; a full bounding set (passes). | `TestCheckLauncherCapabilities` |
+| Point of use: the drop | `capset` and the ambient clear on each thread; any error gives `ExitSandbox`. | `capset` returns `ENOTSUP`. | `TestDropWithoutStepUser` row `capset ENOTSUP`; `TestEachStepOfAPrivilegedLauncherHasNoCapability` |
+| Boundary: `runner.CheckLauncherCapabilities` | No step user: permitted, effective and ambient empty, `NoNewPrivs` 1. | One bit in permitted, effective or ambient; `NoNewPrivs` 0; a full bounding set (passes). | `TestCheckLauncherCapabilities`, `TestARunWithNoStepUserRefusesACapability`, `TestARunWithNoStepUserRefusesASecondRead` |
 
 ## Risks
 

@@ -79,15 +79,16 @@ func newStepIdentity(
 		}
 	}
 
-	// The capability rule applies to a launcher with a step user only. A
-	// launcher with no step user behaves as before: it drops nothing, and the
-	// rule does not check it.
-	if u == nil {
-		return stepIdentity{user: nil, self: self, exe: childExe}, nil
-	}
-
+	// Defense in depth: cmd/dustpan-launcher empties the sets of a launcher
+	// with no step user before it calls Run. This check does not rely on the
+	// result of that drop: a launcher that still holds a capability starts no
+	// step.
 	if err := runner.CheckLauncherCapabilities(caps, step); err != nil {
 		return stepIdentity{}, fmt.Errorf("%w: %w", ErrStepUserCapability, err)
+	}
+
+	if u == nil {
+		return stepIdentity{user: nil, self: self, exe: childExe}, nil
 	}
 
 	if err := checkStepUserDirs(*u, self, work, volume); err != nil {

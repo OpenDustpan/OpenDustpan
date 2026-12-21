@@ -19,18 +19,11 @@ import (
 // directory is prepared and before the session exchange. It returns an exit
 // code other than launcher.ExitOK for a refusal.
 func (r *phaseRun) setupIdentity(ctx context.Context) launcher.ExitCode {
-	// The capability rule needs the sets of a launcher with a step user only.
-	var caps runner.CapabilitySets
+	caps, readErr := r.cfg.Capabilities()
+	if readErr != nil {
+		r.log.WarnContext(ctx, "read the capabilities of the launcher", slog.Any("error", readErr))
 
-	if r.cfg.StepUser != nil {
-		read, readErr := r.cfg.Capabilities()
-		if readErr != nil {
-			r.log.WarnContext(ctx, "read the capabilities of the launcher", slog.Any("error", readErr))
-
-			return launcher.ExitSandbox
-		}
-
-		caps = read
+		return launcher.ExitSandbox
 	}
 
 	self, err := processOwner()
@@ -193,7 +186,7 @@ func ReadCapabilities() (runner.CapabilitySets, error) {
 }
 
 // recheckCapabilities is the check of the capability rule before the first
-// child. It returns ExitOK when the launcher has no step user or the sets pass.
+// child or step. It returns ExitOK when the sets pass.
 //
 // Defense in depth: newStepIdentity checks the capability rule at the start of
 // the launcher. This check reads the sets again, so that a change of the start
@@ -201,10 +194,6 @@ func ReadCapabilities() (runner.CapabilitySets, error) {
 // that keeps a capability. It does not rely on the start check. It keeps the
 // reason text of the rule.
 func (r *phaseRun) recheckCapabilities(ctx context.Context, id *stepIdentity) launcher.ExitCode {
-	if !id.hasStepUser() {
-		return launcher.ExitOK
-	}
-
 	again, readErr := r.cfg.Capabilities()
 	if readErr != nil {
 		r.log.WarnContext(ctx, "read the capabilities of the launcher again", slog.Any("error", readErr))
@@ -212,7 +201,11 @@ func (r *phaseRun) recheckCapabilities(ctx context.Context, id *stepIdentity) la
 		return launcher.ExitSandbox
 	}
 
-	step := &runner.StepUser{UID: id.user.UID, GID: id.user.GID}
+	var step *runner.StepUser
+	if id.hasStepUser() {
+		step = &runner.StepUser{UID: id.user.UID, GID: id.user.GID}
+	}
+
 	if capErr := runner.CheckLauncherCapabilities(again, step); capErr != nil {
 		r.log.WarnContext(ctx, "check the capabilities of the launcher", slog.Any("error", capErr))
 
