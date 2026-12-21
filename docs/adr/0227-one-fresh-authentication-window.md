@@ -14,6 +14,7 @@ Changed by:
 - ADR 385 changes decision 3: the setting `freshAuthEnabled` turns the check off.
 - ADR 385 extends decision 2: the one window applies only when `freshAuthEnabled` is on.
 - ADR 390 extends decision 3: with a window of 0, a fresh authentication made for the step passes once, then it is used up. A window of 0 is never a lockout.
+- ADR 435 extends decision 4: a requirement cannot hold both a fresh window and a machine.
 .
 ## Context
 
