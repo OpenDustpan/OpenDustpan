@@ -1,17 +1,47 @@
 # Reconcile completion and cancellation
 
-Extend the evidence available from runner.Cluster.JobEnded. Construct a private completion record only for the bound claim and pod after log closure, result and termination agree. Separate helper health from tool status. Store a changing start before permission to execute. Reconcile from durable records after a restart.
-
 ## Execution and failure handling
 
-Record the changing start before releasing the command. Confirm the
-claim, pod UID, log closure, operation result and both container outcomes.
-A reported tool failure may accompany a healthy helper. Refuse success if
-evidence disagrees. Reconcile a lost finish response from durable state.
-On cancel stop grants, signal, wait through grace and delete by UID.
-API disappearance alone cannot establish that provider writes ended.
-Keep unknown execution visible. Never auto-replay after a changing start,
-including when takeover follows a successful step.
+Record the changing start before permission to execute. Reconcile a lost
+finish response from durable state after a restart. Never replay a changing
+command after that start, even if a takeover follows a successful step.
+
+### Termination evidence
+
+The current `runner.Cluster.JobEnded` reports the status of a Job by name.
+For the bound claim, require the Kubernetes API to confirm either that every
+container in the recorded pod terminated or that the recorded pod UID is
+gone. Count added containers, including init containers and sidecars, even
+when the admission check ignores them. A running sidecar blocks the first
+form of proof. A failed read, a delete request, a Job condition or a
+workload report alone proves neither.
+
+Pod absence satisfies the termination check. It cannot prove that provider
+writes stopped on a partitioned node. Require the authenticated result,
+closed logs and consistent evidence for success. Report a tool failure even
+if the helper exits zero.
+
+### Cancellation
+
+Revoke grants and send the stop signal. Allow the pool grace period
+(default 5 minutes, inclusive range 30 seconds to 30 minutes). Show the
+effective value in the API. If the pod remains at expiry, delete it with
+the recorded UID as a precondition. Never delete a replacement by name.
+Verify termination before releasing the environment.
+
+### Node loss
+
+A plan fails and can run again. After the recorded start of an apply or
+destroy, wait up to 15 minutes from node loss for the Kubernetes API to
+confirm that the recorded pod UID is gone. On confirmation, reconcile the
+remaining evidence. A restart or takeover must preserve the deadline.
+
+If confirmation is missing at the deadline, end the job as "end not
+confirmed". Keep the state lock and prohibit replay. Show the evidence
+present and missing in the jobs API and on the job page. Send a distinct
+high-severity event through the webhook, chat and email sinks that carry
+`job.failed`. Keep banners on the unit and job pages until a person checks
+the infrastructure and performs an audited force-unlock.
 
 ## Design rules
 
@@ -43,4 +73,5 @@ Test operation-job and both adapters together with real cancellation and coordin
 
 ## ADR check
 
-See the proposal.
+See the [proposal ADR check](proposal.md#adr-check). ADR 434 changes the
+admission check and preserves the termination rule of ADR 427 decision 2.
