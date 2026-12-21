@@ -4,7 +4,7 @@
 
 ## 1. Failing tests
 
-- [x] 1.1 Test the scenarios in the job conformance suite, `pkg/job/jobtest`, on SQLite and PostgreSQL: `testCancelQueued`, `testCancelDispatched`, `testCancelRunning`, `testCancelAwaitingState`, `testReleaseCancel` and `RunCancelRollback`. Check: `go test -run 'TestJobConformance|TestJobCancelRollback' ./internal/store/...` passes. The behavior was on main before the tests, so they do not fail there.
+- [x] 1.1 Test the scenarios in the job conformance suite, `pkg/job/jobtest`, on SQLite and PostgreSQL: `testCancelQueued`, `testCancelQueuedAfterPlan`, `testCancelAwaitingApproval`, `testCancelDispatched`, `testCancelBetweenClaims`, `testCancelRunning`, `testCancelAwaitingState`, `testReleaseCancel`, `testFinishCancel`, `testDeliveredFinishCancel`, `testExpiryDuringCancel`, `testCancelClaimExpires`, `testDamagedCancelKeepsOperation` and `RunCancelRollback`. `TestCheckCancel` and `TestJobActionRoutesCancelMapsTheErrorsOfTheService` cover the refusal. Check: `go test -timeout 60m -run 'TestJobConformance|TestRecorderConformance|TestJobCancelRollback' ./internal/store/sqlite ./internal/store/postgres` passes. The behavior was on main before the tests, so they do not fail there. Each new test fails with a fault in the store code.
 
 ## 2. Side effects
 

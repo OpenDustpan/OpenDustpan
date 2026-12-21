@@ -33,6 +33,7 @@ func damagedCases() []suiteCase {
 		{"a damaged row is reported by List and can be canceled by its ID", testDamagedList},
 		{"GetDamaged reads the row and the namespace of a damaged job only", testGetDamaged},
 		{"CancelDamaged refuses a job that is not damaged", testDamagedCancelValid},
+		{"CancelDamaged leaves the durable operation of the job as it is", testDamagedCancelKeepsOperation},
 		{"a damaged row does not stop the reconcile from dispatching the good jobs", testDamagedDispatch},
 		{"a damaged row does not stop the reconcile from expiring the good jobs", testDamagedExpire},
 		{"a damaged row does not stop the reconcile from ending the good orphans", testDamagedOrphans},
