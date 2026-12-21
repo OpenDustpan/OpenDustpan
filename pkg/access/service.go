@@ -1541,7 +1541,7 @@ func (s *Service) checkDelegationGranter(ctx context.Context, granter identity.P
 // delegationAction reports whether role holds an action of the delegation
 // family, for example principal:manage-tokens.
 func delegationAction(role Role) bool {
-	return slices.ContainsFunc(role.Actions, func(a identity.Action) bool { return families[a] == FamilyDelegation })
+	return slices.ContainsFunc(role.Actions, isDelegationAction)
 }
 
 // servicePrincipalsOfGroup returns the sorted IDs of the service
