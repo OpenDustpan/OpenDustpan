@@ -95,20 +95,7 @@ func testToolLockPhasePass(t *testing.T, s Store) {
 	f := newFixture(t, s)
 	f.lock(t, manuallock.UnitTarget(f.web), alice, testReason)
 
-	lockedAt := now()
-
-	cases := []struct {
-		name    string
-		started time.Time
-		want    bool
-	}{
-		{"phase that started after the lock", lockedAt.Add(time.Hour), false},
-		{"phase that started at the time of the lock", lockedAt, false},
-		{"request with no job", time.Time{}, false},
-		{"phase that started before the lock", lockedAt.Add(-time.Hour), true},
-	}
-
-	for _, tc := range cases {
+	for _, tc := range phaseCases() {
 		w := f.workspaceOf(t, s)
 		w.Revision++
 		w.Lock = toolLock("lock-phase")

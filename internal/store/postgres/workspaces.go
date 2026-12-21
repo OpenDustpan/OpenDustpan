@@ -1611,6 +1611,9 @@ func releasesLock(ctx context.Context, q *db.Queries, w workspace.Workspace) (bo
 // workspace.
 const lockNounWorkspace = "workspace"
 
+// lockNounStack is the word that a manual lock refusal uses for a stack.
+const lockNounStack = "stack"
+
 // refuseToolLockUnderManualLock returns an error that matches
 // workspace.ErrLocked and manuallock.ErrLocked when the write w takes a new
 // tool lock while a manual lock covers the workspace, on the workspace, on its
