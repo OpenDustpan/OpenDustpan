@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/jobtoken"
 	"opendustpan.org/opendustpan/pkg/outputshare"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
@@ -59,7 +60,7 @@ func triggerCause(err error) triggerDenialError {
 
 // JobReads shares one denial budget across the routes that serve jobs.
 type JobReads struct {
-	// triggers checks the current saver. Nil refuses trigger jobs.
+	records     principal.RecordStore
 	triggers    *trigger.OutputReadCheck
 	jobs        job.Store
 	units       inventory.Reader
@@ -70,7 +71,7 @@ type JobReads struct {
 
 // NewJobReads returns the ports of the job checks. A partial set cannot decide
 // a read. The answer refuses every trigger job until WithTriggers gives it
-// the saver check. now is the clock of the denial budget; nil means time.Now.
+// the grant check. now is the clock of the denial budget; nil means time.Now.
 func NewJobReads(
 	jobs job.Store,
 	units inventory.Reader,
@@ -82,7 +83,7 @@ func NewJobReads(
 		return nil, fmt.Errorf("%w: jobs, units, collections and sharing rules", ErrMissingDependency)
 	}
 	return &JobReads{
-		triggers:    nil,
+		triggers: nil, records: nil,
 		jobs:        jobs,
 		units:       units,
 		collections: collections,
@@ -93,19 +94,34 @@ func NewJobReads(
 	}, nil
 }
 
-// WithTriggers returns a copy of s that checks the current saver of a trigger
-// job with triggers. A nil check refuses every trigger job. The copy shares
+// WithTriggers returns a copy that checks manual savers and follows services.
+// A nil check refuses every trigger job. The copy shares
 // the denial budget of s.
-func (s *JobReads) WithTriggers(triggers *trigger.OutputReadCheck) *JobReads {
+func (s *JobReads) WithTriggers(triggers *trigger.OutputReadCheck, records principal.RecordStore) *JobReads {
 	out := *s
 	out.triggers = triggers
+	out.records = records
 	return &out
 }
 
-// ChecksTriggers reports whether the reads check the current saver of a
+// ChecksTriggers reports whether the reads check current grants for a
 // trigger job. When it is false, every read by a trigger job is refused.
 func (s *JobReads) ChecksTriggers() bool {
 	return s != nil && s.triggers != nil
+}
+
+// CheckFollowsAuthority checks the current authority of a live job. Success
+// alone cannot authorize a read. A restored job can match the current rows.
+func (s *JobReads) CheckFollowsAuthority(ctx context.Context, j *job.Job, req *outputshare.ReadRequest) error {
+	if j.Source != job.SourceTrigger || j.Trigger == nil || j.Trigger.Validate() != nil ||
+		s.triggers == nil || req.Caller.Kind != identity.KindService || !followsPlan(j) {
+		return errTriggerStart
+	}
+	in := triggerRead(j, req)
+	if err := s.triggers.CheckFollowsGrants(ctx, in, s.records, j.StartedByID, j.StartedBy); err != nil {
+		return err
+	}
+	return s.checkFollowsRule(ctx, j.Spec.Unit, in.Source)
 }
 
 // placement reads membership by stable ID on each call. The name in a saved job
@@ -143,6 +159,7 @@ func matchesUnit(e *inventory.Entry, u identity.Object) bool {
 }
 
 type jobProbe struct {
+	followErr   error
 	consumer    outputshare.Placement
 	producer    outputshare.Placement
 	rule        outputshare.Rule
@@ -154,7 +171,7 @@ type jobProbe struct {
 
 // JobScope lets a route refuse a job of another namespace than the request
 // path before it resolves the producer. It returns ErrUnknownProducer for a
-// job that is not live or that belongs to another namespace, and writes the
+// job that is not live, crosses namespaces or lacks automatic start proof. It writes the
 // denied entry of the refusal through the denial budget of the job. The
 // checker repeats this check before it reads any rule.
 func (r *Reader) JobScope(ctx context.Context, p identity.Principal, pathNamespace, unitID string) error {
@@ -162,9 +179,15 @@ func (r *Reader) JobScope(ctx context.Context, p identity.Principal, pathNamespa
 	if !ok || c.jobs == nil {
 		return outputshare.ErrUnknownProducer
 	}
-	u, err := c.jobUnit(ctx, p)
-	if err != nil || u.Namespace().String() != pathNamespace {
+	j, err := c.liveJob(ctx, p)
+	if err != nil || j.Spec.Unit.Namespace().String() != pathNamespace {
 		c.writeJobRefusal(ctx, p, pathNamespace, unitID, outputshare.CheckCaller)
+		return outputshare.ErrUnknownProducer
+	}
+	// Automatic starts have no verifiable provenance yet. Refuse before
+	// the inventory route resolves a caller-supplied producer ID.
+	if j.Source == job.SourceTrigger {
+		c.writeJobRefusal(ctx, p, pathNamespace, unitID, outputshare.CheckGrant)
 		return outputshare.ErrUnknownProducer
 	}
 	return nil
@@ -194,7 +217,58 @@ func (c *Checker) liveJob(ctx context.Context, p identity.Principal) (*job.Job, 
 	return &j, nil
 }
 
+func (s *JobReads) checkFollowsRule(ctx context.Context, unit, source identity.Object) error {
+	var p jobProbe
+	consumer, err := s.placement(ctx, unit)
+	if err != nil {
+		return errTriggerStart
+	}
+	p.consumer = consumer
+	p.producer, err = s.placement(ctx, source)
+	if err != nil || p.producer.Unit.String() != source.String() {
+		return errTriggerStart
+	}
+	p.rule, p.ruleErr = s.rules.Find(ctx, p.producer, p.consumer)
+	if !p.allowedByRule() || (p.rule.Producer.IsUnit() && p.rule.Producer.Tool() != source.Tool()) {
+		return errTriggerStart
+	}
+	return nil
+}
+
+func followsPlan(j *job.Job) bool {
+	if j.Agent != "" || j.AgentMode != "" || j.Spec.Operation != job.OperationPlan {
+		return false
+	}
+	if j.Current < 0 || j.Current >= len(j.Phases) {
+		return false
+	}
+	phase := &j.Phases[j.Current]
+	return phase.Kind == job.PhasePlan && phase.Operation != ""
+}
+
+func triggerRead(j *job.Job, req *outputshare.ReadRequest) trigger.OutputRead {
+	u := j.Spec.Unit
+	return trigger.OutputRead{
+		Namespace: u.Namespace(), Trigger: trigger.ID(j.Trigger.ID),
+		Unit:   graph.Unit{Namespace: u.Namespace(), Tool: u.Tool(), ID: u.UnitID()},
+		Source: req.Producer.Unit, Secret: req.Secrets, Caller: nil,
+	}
+}
+
 func (c *Checker) probeJob(ctx context.Context, req *outputshare.ReadRequest, j *job.Job) jobProbe {
+	if j.Source == job.SourceTrigger {
+		var p jobProbe
+		p.consumer.Unit = j.Spec.Unit
+		err := c.jobs.CheckFollowsAuthority(ctx, j, req)
+		// Neither the trigger reference nor an unexpired job token proves
+		// the original source version and binding or the current operation
+		// claim. Refuse even a matching row before looking up any state.
+		p.followErr = errTriggerStart
+		if errors.Is(err, trigger.ErrReadGrant) {
+			p.followErr = errTriggerGrant
+		}
+		return p
+	}
 	unit := j.Spec.Unit
 	consumer, unitErr := c.jobs.placement(ctx, unit)
 	producer, producerErr := c.jobs.placement(ctx, req.Producer.Unit)
@@ -211,7 +285,7 @@ func (c *Checker) probeJob(ctx context.Context, req *outputshare.ReadRequest, j 
 	caller.TemporaryAdministrator = false
 	caller.TemporaryExpiresAt = time.Time{}
 	return jobProbe{
-		consumer: consumer, producer: producer, rule: rule, grants: c.jobGrants(ctx, j, caller, req),
+		followErr: nil, consumer: consumer, producer: producer, rule: rule, grants: c.jobGrants(ctx, j, caller, req),
 		callerOK: unitErr == nil, producerErr: producerErr, ruleErr: ruleErr,
 	}
 }
@@ -236,28 +310,11 @@ func (c *Checker) jobGrants(
 	if j.Trigger == nil || j.Trigger.Validate() != nil || c.jobs.triggers == nil {
 		return g
 	}
-	u := j.Spec.Unit
-	in := trigger.OutputRead{
-		Namespace: u.Namespace(), Trigger: trigger.ID(j.Trigger.ID),
-		Unit:   graph.Unit{Namespace: u.Namespace(), Tool: u.Tool(), ID: u.UnitID()},
-		Source: req.Producer.Unit, Secret: req.Secrets, Caller: nil,
-	}
-	// Only a manual caller can start a trigger job. No principal that the
-	// server makes starts one, so a job with an automatic source reads no
-	// outputs. Refuse an unknown source before checking any grants.
-	var validStart bool
-	switch j.Source {
-	case job.SourceAPI:
-		validStart = !identity.IsNamespaceServiceSubject(j.StartedBy)
-		in.Caller = &caller
-	case job.SourceSchedule, job.SourceForge, job.SourceTrigger, job.SourceAgent, job.SourceSelfService:
-		validStart = false
-	default:
+	if j.Source != job.SourceAPI || identity.IsNamespaceServiceSubject(j.StartedBy) {
 		return g
 	}
-	if !validStart {
-		return g
-	}
+	in := triggerRead(j, req)
+	in.Caller = &caller
 	if err := c.jobs.triggers.Allow(ctx, in); err != nil {
 		g.outputsErr = triggerCause(err)
 		return g
@@ -328,6 +385,8 @@ func (c *Checker) checkJob(
 func (p *jobProbe) failure(req *outputshare.ReadRequest) (string, error) {
 	g := &p.grants
 	switch {
+	case p.followErr != nil:
+		return outputshare.CheckGrant, p.followErr
 	case !p.callerOK:
 		return outputshare.CheckCaller, identity.ErrDenied
 	case p.producerErr != nil || errors.Is(g.stateErr, outputshare.ErrUnknownProducer):

@@ -155,7 +155,7 @@ func newJobReadFixtureWith(t *testing.T, triggers *trigger.OutputReadCheck) *job
 	if err != nil {
 		t.Fatal(err)
 	}
-	reads = reads.WithTriggers(triggers)
+	reads = reads.WithTriggers(triggers, nil)
 	rig := newCheckerRig(t)
 	rig.checker, err = outputsharesvc.NewChecker(outputsharesvc.CheckerConfig{
 		Authorizer: rig.authz,
