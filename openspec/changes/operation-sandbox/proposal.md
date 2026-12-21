@@ -2,6 +2,12 @@
 
 Related to #4843 and [RFC 145](../../../docs/rfc/0145-one-environment-per-operation.md).
 
+## Status
+
+Deferred. The owner deferred this change on 19 December 2026. Nobody builds it
+until the owner opens it again. The direction for that time: a sandbox mode only
+for previews, which never applies, and stateless checks with no review unit.
+
 ## Why
 
 Kai reviews a pull request that changes the image of a unit. Kai wants to
@@ -38,7 +44,8 @@ secret values out of the result.
 ## Open questions
 
 1. A sandbox-only read mode, and whether stateless tests need a review unit.
-   Decides: the owner.
+   Decides: the owner, when the owner opens this change again. The section
+   "Status" gives the direction.
 2. The adversarial second pass by a model of another provider
    (`openspec/project.md`, proposal rule 6) has not run. Decides: the lead
    runs it and records each answer here.

@@ -48,12 +48,12 @@ The system SHALL accept a result only when it is authenticated for the bound cla
 
 ### Requirement: Cancellation
 
-The system SHALL revoke grants, interrupt the workload and verify termination before releasing its environment.
+The system SHALL interrupt the workload, wait for the grace of the pool and verify termination before releasing its environment.
 
 #### Scenario: Cancellation
 
 - **WHEN** a user cancels a running operation
-- **THEN** the system must revoke grants, interrupt the workload and verify termination before releasing its environment
+- **THEN** the system must interrupt the workload, wait for the grace of the pool, delete only the Job with the recorded UID and verify termination before releasing its environment
 
 #### Scenario: Cancellation refused
 
@@ -62,9 +62,28 @@ The system SHALL revoke grants, interrupt the workload and verify termination be
 
 ### Requirement: Uncertain termination
 
-The system SHALL report uncertainty and prevent replay even after takeover.
+The system SHALL report an unknown outcome, keep the state lock and prevent replay even after takeover.
 
 #### Scenario: Uncertain termination
 
-- **WHEN** a node disappears after the recorded start of a changing command
-- **THEN** the system must report uncertainty, prevent replay even after takeover and write an audit entry with the outcome denied for the refused replay
+- **WHEN** no signed result arrives after the recorded start of a changing command, also when the pod is gone
+- **THEN** the system must report an unknown outcome with its reason, keep the state lock, prevent replay even after takeover and write an audit entry with the outcome denied for the refused replay
+
+#### Scenario: Cleanup fails after the result
+
+- **WHEN** the cleanup or the logs fail after the signed result arrived
+- **THEN** the system must keep the recorded outcome and record the failure
+
+#### Scenario: Plan on a lost node
+
+- **WHEN** a node disappears during a plan
+- **THEN** the system must end the claim, then release its lock, and then allow a new run
+
+### Requirement: Grace of the pool
+
+The system SHALL accept a cancel grace from 30 seconds to 30 minutes, with both limits included, and show the effective value.
+
+#### Scenario: Grace outside the range
+
+- **WHEN** a person sets a cancel grace below 30 seconds or above 30 minutes
+- **THEN** the system must refuse the value and write an audit entry with the outcome denied

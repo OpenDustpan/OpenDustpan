@@ -1,6 +1,6 @@
 ## 0. Review
 
-- [ ] 0.1 Keep the [owner decisions](proposal.md#owner-decisions-on-4843) in the contract. Resolve the [open questions](proposal.md#open-questions), including result authentication, record independent review of the answers and pin the remaining contract in `design.md`. Check: the section "Open questions" of `proposal.md` reads "none" with its evidence, and `make openspec-validate` passes.
+- [ ] 0.1 Pin the port signatures, the status codes, the audit fields and the storage changes in `design.md`, and get an independent review of the contract. Check: the section "Open questions" of `proposal.md` reads "none" with its evidence, and `make openspec-validate` passes.
 
    Verify the contract against these cases before closing the review.
 
@@ -9,8 +9,8 @@
      retry and lock release, an unknown outcome with and without context
      and audited force-unlock, then result retention and cleanup logging.
      Check that a signed result alone cannot prove success.
-   - Check immediate revocation of the job token and step credentials
-     separately on user cancellation and confirmed pod termination.
+   - Check immediate revocation of the job token and step credentials on
+     confirmed pod termination. Another change checks the cancel.
      With the pod still running, check coordinator and server restarts
      and transient cluster API errors from each. Expect no outcome change
      or revocation from the outage alone.
@@ -28,7 +28,7 @@
      unconfirmed end and after unlock. For each refusal, check the exact
      response, no side effects and one denied audit entry with scope and
      reason. Check the actor and reason for each automatic action.
-   - For "end not confirmed", check the evidence display, retained lock,
+   - For an unknown outcome, check the evidence display, retained lock,
      replay refusal, separate high-severity event and both banners until
      audited force-unlock.
 
@@ -40,8 +40,12 @@
 - [ ] 1.4 SECURITY. Duplicate pod maps to `TestOperationDuplicate`. Show failure on main. When two pods request the same invocation, implement and verify that the system will bind only one pod and refuse the second start. Remove each enforcing guard and show the test fails. Check the denial reason and audit record in `TestOperationDuplicateDeniedAudit`.
 - [ ] 1.5 SECURITY. Forged or replayed result maps to `TestOperationResultAuth`. Show failure on main. Send a forged message and a replayed message straight to the result check. Remove the check and show the test fails. Check the audit record in `TestOperationResultAuthDeniedAudit`.
 - [ ] 1.6 SECURITY. Result for another claim or pod maps to `TestOperationResultBinding`. Show failure on main. Send a result for another claim and for another pod UID to the message check, and then straight to the constructor of `completionRecord`. Remove each check and show that the other refuses alone. Check the audit record in `TestOperationResultBindingDeniedAudit`.
-- [ ] 1.7 SECURITY. Cancellation maps to `TestOperationCancel`. Show failure on main. When a user cancels a running operation, implement and verify that the system will revoke grants, interrupt the workload and verify termination before releasing its environment. Remove each enforcing guard and show the test fails. Check the audit record of "Cancellation refused" in `TestOperationCancelDeniedAudit`.
+- [ ] 1.7 SECURITY. Cancellation maps to `TestOperationCancel`. Show failure on main. When a user cancels a running operation, implement and verify that the system will signal the workload, wait for the grace of the pool, delete the Job with its UID as a precondition and verify termination before releasing its environment. Remove each enforcing guard and show the test fails. Check the audit record of "Cancellation refused" in `TestOperationCancelDeniedAudit`. Another change builds the refusal of new steps and credentials at the cancel (ADR 439 decision 7).
 - [ ] 1.8 SECURITY. Uncertain termination maps to `TestOperationUnknown`. Show failure on main. When a node disappears after the recorded start of a changing command, implement and verify that the system will report uncertainty and prevent replay even after takeover. Remove each enforcing guard and show the test fails. Check the audit record of the refused replay in `TestOperationUnknownDeniedAudit`.
+
+- [ ] 1.9 Result before a cleanup failure maps to `TestOperationResultKept`. Show failure on main. When the signed result arrives and then the cleanup or the logs fail, check that the outcome stays and that the server records the failure.
+- [ ] 1.10 Deadline of the wait maps to `TestOperationWaitDeadline`. Show failure on main. Check with a test clock that the wait starts at the expiry of the lease, that the stored deadline does not move at a restart or a takeover, and that a plan ends its claim before it releases its lock.
+- [ ] 1.11 SECURITY. Grace of the pool maps to `TestPoolCancelGrace`. Show failure on main. Check 30 seconds and 30 minutes, and refuse 29 seconds and 30 minutes 1 second. Remove the check and show the test fails. Check the audit record in `TestPoolCancelGraceDeniedAudit`.
 
 ## 2. Integration
 

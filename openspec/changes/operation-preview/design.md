@@ -10,21 +10,18 @@ applicable change.plan requirements. Evaluate the second under trusted
 policy. If no candidate exists, use the trusted settings. If a selected
 candidate is invalid, report the error. Never silently substitute defaults.
 
-| Mode | No exemption | Trusted exemption for this rule |
-| --- | --- | --- |
-| Trusted | Protected settings | Protected settings |
-| Approval | Explicit selection and consent for proposed settings | Proposed settings with an audited exemption |
-| Automatic | Proposed settings with the policy reason | Same result |
+| Mode | Settings of the preview |
+| --- | --- |
+| Trusted | The trusted settings |
+| Approval | The trusted settings, or the proposed settings after an explicit choice and consent |
+| Automatic | The proposed settings, with the policy reason |
 
 Automatic mode never applies to a fork or to an author without a stored
 grant on the unit. Such a source waits as in approval mode, with a record.
 
-A trusted choice cannot satisfy the proposed choice. Evaluate exemptions
-on verified identities with a trusted rule. A forge comment by itself does
-not prove exemption. Never let a user exempt a different author's changes
-by merely rerunning the job. Decline an exemption when attribution is
-uncertain. No approval option overrides an explicit denial. An emergency
-pass by itself has no effect on a preview.
+A trusted choice cannot satisfy the proposed choice. No approval option
+overrides an explicit denial. An emergency pass by itself has no effect on a
+preview.
 
 Bind the source head, unit, operation, choice and resolved settings to the
 decision. Canonicalize keyed fields, preserve command order and record the
@@ -47,14 +44,15 @@ with the reason. A refusal has the outcome denied.
    `PUT .../units/{unit_id}/settings` with `unit:manage` sets it. The stored
    value has the principal and the time of the change, and each change writes
    an audit entry. The API shows the effective mode and its origin. The
-   decision reads the mode only from the stored unit settings. A mode, a
-   selector or an exemption rule in a file of the branch has no field in
+   decision reads the mode only from the stored unit settings. A mode or a
+   selector in a file of the branch has no field in
    `proposedSettings` (operation-settings), so the decode refuses it.
 2. **The phase kind.** The server derives the phase kind from the operation,
    never from a command. The job token of a preview phase is a token of a
    plan phase. Defense in depth: the backend refuses, with a token of a plan
-   phase, each state write, each lock, each force unlock and each state
-   operation of ADR 310, and writes a denied audit entry. It does not rely on
+   phase, each state write, each force unlock and each state operation of
+   ADR 310, and writes a denied audit entry. The token can take and release the
+   lock or the update lease of its own plan only (ADR 224 decision 16). It does not rely on
    the phase kind of the job, so a proposed command such as
    `run --all apply -auto-approve`, `state rm` or `force-unlock` fails at
    the backend alone.
@@ -70,24 +68,13 @@ with the reason. A refusal has the outcome denied.
    such a preview, so the default service account of the pool is never the
    fallback. If the flag is removed between the decision and the dispatch,
    the recheck refuses.
-5. **The actor of an exemption.** The actor is each forge account that
-   pushed a commit between the protected base and the head, linked to a
-   principal through a stored link. The commit author fields are never an
-   input. An exemption applies only when every such pusher is linked and
-   each linked principal matches the exemption. A mixed-author head, an
-   unlinked forge account or a commit whose pusher is unknown gets no
-   exemption: the preview waits, with an audit entry.
-6. **An exemption waives one rule only.** An exemption never waives the
-   preview approval of an unflagged entry (ADR 413 decision 2), the fork rule
-   or another independent result.
 
 ## Contract
 
 Use an unexported decision function in the job service. Its input has a
-trusted mode, optional validated candidate, resolved context, verified
-exemption for this rule, current independent gate results and prior consent.
-Only a constructor that receives trusted policy results can set the
-exemption. No request decoder populates it. The result is one of deny,
+trusted mode, optional validated candidate, resolved context, current
+independent gate results and prior consent. Only a constructor that receives
+trusted policy results makes it. No request decoder populates it. The result is one of deny,
 wait, use trusted or use proposed, with a reason and the applicable
 context digest. A denial wins over a wait. Unknown modes, unresolved
 references and missing independent results deny. Missing consent waits
@@ -116,13 +103,8 @@ separately. Never reuse approval on mismatch. The same inputs must give
 the same reason and selection across adapters. Return a decision to the
 trusted caller, never mint a grant in this function.
 
-Before live wiring, specify the producer of verified exemption facts and
-the fenced grant transaction in the integration change. A caller without
-exemption support uses none. Pin the stored form and the API field of the
-mode here before implementation.
-
-Use operation-settings. Test the decision before work becomes claimable and again before launch. The existing jobgate adapter handles later approvals.
-
-## ADR check
-
-See the proposal.
+The mode is the field `previewMode` of the unit settings, with the values
+`trusted`, `approval` and `automatic`. The default is `trusted`. A value that
+the server does not know is refused at the write, and denies the preview at the
+read. Specify the fenced grant transaction in the integration change before
+live wiring.

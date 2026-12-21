@@ -9,6 +9,7 @@ Changed by:
 - ADR 305 extends: the Kubernetes runner runs the jobs of the operator, and
   the operator ships in the chart and the binary of the coordinator.
 - ADR 416 changes decisions 2 and 5: separate containers for the helper and user code, with evidence from both.
+- ADR 439 extends decision 6: the coordinator names the UID of the Job when it deletes the Job.
 
 ## Context
 

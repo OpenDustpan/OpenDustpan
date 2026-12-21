@@ -14,7 +14,8 @@ three cases for apply and destroy.
 - Before the recorded start, the job fails if the infrastructure fails.
   The server releases the state lock. The job can run again.
 - From the recorded start until the signed result arrives, a failure
-  makes the server report an unknown outcome. Give context only when
+  makes the server report an unknown outcome, also when the pod is gone. The
+  outcome has a reason, for example "end not confirmed". Give context only when
   available. Keep the state lock until a person performs an audited force-unlock.
 - After the signed result arrives, keep the recorded result and log any
   cleanup failure. The failure does not change the outcome.
@@ -22,15 +23,19 @@ three cases for apply and destroy.
 Infrastructure trouble that leaves the pod running, for example a
 coordinator restart, a cluster API timeout or a server restart, does not
 change the outcome. The signed result ends the
-fence. Success still requires the evidence below. The signature protocol
-remains open ([question 7](proposal.md#open-questions)).
+fence. Success still requires the evidence below. The session key of the
+operation signs the finish request, as on main.
 
 ### Revocation
 
 Revoke the job token and step credentials immediately when the server
-confirms that the pod ended or when a user cancels the job. A transient
+confirms that the pod ended. At a cancel, refuse new steps and new credentials
+at once. The job token can still write state under its own lock and release that
+lock, until the process ends or 5 minutes pass. Another change builds the part
+about the cancel. A transient
 error when the server or coordinator contacts the cluster never triggers
-revocation. A user cancel alone does not prove that the pod ended
+revocation. The refusal of a token whose lease expired is another rule and
+stays. A user cancel alone does not prove that the pod ended
 (ADR 427 decision 2).
 
 ### Termination evidence
@@ -53,23 +58,22 @@ if the helper exits zero.
 The cancellation contract requires grant revocation and verification of
 termination before environment release. Signal the workload, then allow
 the pool grace period (default 5 minutes, range 30 seconds to 30 minutes).
-Show the effective value in the API. The owner calls for pod deletion by
-UID at expiry. ADR 136 gives the coordinator only get on pods. Its lost
-claim path deletes the Job in the foreground. Neither a name nor a Job UID
-identifies the pod. See [questions 2, 3 and 10](proposal.md#open-questions)
-before specifying deletion, deadlines or the two boundary values.
+Show the effective value in the API. Both limits are valid values. At expiry,
+the coordinator deletes the Job in the foreground with the recorded UID of the
+Job as a precondition. It gets no permission to delete a pod. The Job stores
+the grace at its start.
 
 ### Node loss
 
-A plan fails and can run again. The order of recovery steps is open.
+A plan fails and can run again. End the claim, then release its lock, then
+allow a new run.
 For apply or destroy, wait up to 15 minutes for the Kubernetes API to
 confirm that the recorded pod UID is gone. Keep the no-replay rule after
-a recorded start. The start of the wait, the relation between
-the fence and "end not confirmed", and the handling of credentials and
-late messages without confirmation still need answers
-([questions 1, 4, 6 and 9](proposal.md#open-questions)).
+a recorded start. The wait starts when the lease of the claim expires. Store
+the deadline on the job, so a restart or a takeover does not move it. Refuse a
+result, a log or a state write that arrives after the lease expired.
 
-For "end not confirmed", keep the state lock and prohibit replay. Show the evidence
+For an unknown outcome, keep the state lock and prohibit replay. Show the evidence
 present and missing in the jobs API and on the job page. Send a distinct
 high-severity event through the webhook, chat and email sinks that carry
 `job.failed`. Keep banners on the unit and job pages until a person checks
@@ -79,7 +83,7 @@ the infrastructure and performs an audited force-unlock.
 
 Record each automatic action with the server principal and reason. This
 includes deletion at grace expiry, a failed plan after node loss, an
-unconfirmed end and the separate high-severity event.
+unknown outcome and the separate high-severity event.
 
 Each rule fails closed. Each refusal writes an audit entry with the outcome
 denied, the claim, the pod UID and the reason.
