@@ -8,9 +8,10 @@ launcher.
 To set `$SERVER` and `$TOKEN` for the job request, see
 [Start a local server for these guides](local-server.md).
 
-The coordinator of a sandbox sets the step user. The Firecracker and the gVisor
-coordinators can set it. The Kubernetes coordinator and the `process` sandbox
-set no step user.
+The coordinator of a sandbox sets the step user. Only a Firecracker or a
+gVisor coordinator can set it. The setting is part of the runner binary, not of
+the server. A runner that has no such setting runs the steps as the user of the
+launcher. The Kubernetes coordinator and the `process` sandbox set no step user.
 
 ## Set the step user
 
@@ -90,6 +91,10 @@ are each from 1 to 4294967294. The coordinator writes the same user and group
 in the sandbox spec and in the command line of the launcher, and it checks both
 again before it starts the sandbox. The launcher rule for the capabilities is
 in [What the launcher needs](#what-the-launcher-needs).
+
+No test of this project runs the launcher in a gVisor sandbox yet. Before you use
+a step user there, read the capability lines in your image with the `grep`
+command of the table below.
 
 The coordinator refuses a claim before it opens a proxy session or starts a
 sandbox, and it gives the claim back to the server. The job log gets one blocked
