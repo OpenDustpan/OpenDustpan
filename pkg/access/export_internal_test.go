@@ -118,3 +118,13 @@ func (r *grantReference) PrincipalReachForTest() []HeldAction {
 
 	return r.principalReach
 }
+
+// ProofReachForTest returns the reach of the cover proof, and false when no
+// proof supplies the reference.
+func (r *grantReference) ProofReachForTest() ([]HeldAction, bool) {
+	if r.proof == nil {
+		return nil, false
+	}
+
+	return r.proof.ApprovedReach(), true
+}

@@ -264,6 +264,11 @@ func TestGrantAdminDelegationTarget(t *testing.T) {
 		{"malformed", func(p *principal.Principal) error { p.Subject = "canary\n"; return nil }, access.ErrInvalid},
 		{"unknown", func(p *principal.Principal) error { p.Subject = "canary"; return nil }, access.ErrInvalid},
 		{"other", func(p *principal.Principal) error { p.Subject = "bob"; return nil }, access.ErrInvalid},
+		{"disabled other", func(p *principal.Principal) error {
+			p.Subject, p.DisabledAt = "bob", time.Unix(5, 0)
+
+			return nil
+		}, access.ErrInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -277,6 +282,10 @@ func TestGrantAdminDelegationTarget(t *testing.T) {
 			early := tc.name == "identity" || tc.name == "malformed"
 			if early && !strings.Contains(message, "installation service principal") {
 				t.Fatalf("want rejection before the subject lookup, got %s", message)
+			}
+
+			if strings.HasSuffix(tc.name, "other") && !strings.Contains(message, "no matching principal subject") {
+				t.Fatalf("want rejection by the subject check, got %s", message)
 			}
 		})
 	}
@@ -362,4 +371,135 @@ func TestGrantDuplicateDiscardsRoleReference(t *testing.T) {
 			err,
 		)
 	}
+}
+
+// TestGrantAdminDelegationDisabledTarget checks that an administrator and a
+// granter with a covering reach get the same reference on a disabled target.
+func TestGrantAdminDelegationDisabledTarget(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	in := adminDelegation(t, f)
+	f.grant(t, prn("svc-unit"), access.RoleViewer, identity.ServerObject())
+	caller := f.accountAdministrator(t, "acct")
+
+	e := storetest.ServerChange(time.Unix(5, 0), principal.Ref("prn-svc-unit"))
+	if err := f.store.DisablePrincipal(t.Context(), "prn-svc-unit", e); err != nil {
+		t.Fatalf("disable the target: %v", err)
+	}
+
+	svc := poolService(t, f)
+
+	ref, err := svc.GrantWithReferenceForTest(t.Context(), testEntry(), admin(), in)
+	if err != nil || ref == nil {
+		t.Fatalf("administrator grant on a disabled target: %v", err)
+	}
+
+	if got := ref.PrincipalReachForTest(); got == nil || len(got) != 0 {
+		t.Fatalf("principal reach = %#v, want an empty set", got)
+	}
+
+	f.person(t, "carol")
+	in.Subject = prn("carol")
+
+	covered, err := svc.GrantWithReferenceForTest(t.Context(), testEntry(), caller, in)
+	if err != nil || covered == nil {
+		t.Fatalf("covered grant on a disabled target: %v", err)
+	}
+
+	if got, ok := covered.ProofReachForTest(); !ok || len(got) != 0 {
+		t.Fatalf("proof reach = %v, from proof = %t, want an empty set from the proof", got, ok)
+	}
+}
+
+var errDeepSubjects = errors.New("deep subject read")
+
+type deepReads struct {
+	access.ReachReads
+}
+
+func (r deepReads) SubjectsOf(ctx context.Context, subject string) ([]access.Subject, error) {
+	if subject == "deep-service" {
+		return nil, errDeepSubjects
+	}
+
+	return r.ReachReads.SubjectsOf(ctx, subject)
+}
+
+type deepStore struct {
+	txStore
+}
+
+func (s deepStore) CreateGrant(
+	ctx context.Context, g access.Grant, fence namespace.Fence, e audit.Entry, check access.GrantCheck,
+) error {
+	return s.txStore.CreateGrant(ctx, g, fence, e, func(ctx context.Context, reads access.GrantReads) error {
+		rr, ok := reads.(access.ReachReads)
+		if !ok {
+			return errNoReachReads
+		}
+
+		return check(ctx, deepReads{ReachReads: rr})
+	})
+}
+
+func deepDelegation(t *testing.T, f *fixture) access.GrantInput {
+	t.Helper()
+
+	in := adminDelegation(t, f)
+	f.installationService(t, "prn-svc-deep", "deep-service")
+	f.grant(t, prn("svc-unit"), access.RoleTokenManager, identity.PrincipalObject("prn-svc-deep"))
+	f.grant(t, prn("svc-deep"), access.RoleViewer, identity.ServerObject())
+
+	return in
+}
+
+// TestGrantAdminDelegationTransitive checks that the reference holds the
+// actions of a principal that the target can act as.
+func TestGrantAdminDelegationTransitive(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	in := deepDelegation(t, f)
+
+	ref, err := poolService(t, f).GrantWithReferenceForTest(t.Context(), testEntry(), admin(), in)
+	if err != nil || ref == nil {
+		t.Fatalf("grant token-manager: %v", err)
+	}
+
+	got := ref.PrincipalReachForTest()
+	for _, want := range []access.HeldAction{
+		{Action: identity.ActionPrincipalManageTokens, Object: identity.PrincipalObject("prn-svc-deep")},
+		{Action: identity.ActionUnitRead, Object: identity.ServerObject()},
+	} {
+		if !slices.Contains(got, want) {
+			t.Errorf("principal reach = %v, want it to hold %v", got, want)
+		}
+	}
+}
+
+// TestGrantAdminDelegationDeepReadFailure checks that a failed subject read
+// below the target refuses the grant and does not give a smaller reach.
+func TestGrantAdminDelegationDeepReadFailure(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	in := deepDelegation(t, f)
+
+	var active atomic.Bool
+
+	st := deepStore{txStore{Store: f.store, inWrite: &active}}
+	f.checkAdminRefusal(t, admin(), poolServiceOver(t, f, st, &active), in, errDeepSubjects)
+}
+
+// TestGrantAdminDelegationTargetID checks that a stored principal with an ID
+// that is not valid gives no reference.
+func TestGrantAdminDelegationTargetID(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	in := adminDelegation(t, f)
+	f.installationService(t, "prn svc", "bad-id")
+	in.Object = identity.PrincipalObject("prn svc")
+	f.checkAdminRefusal(t, admin(), poolService(t, f), in, access.ErrInvalid)
 }

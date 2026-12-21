@@ -328,11 +328,18 @@ func (g *grantTarget) SubjectsOf(ctx context.Context, subject string) ([]Subject
 
 	// Defense in depth: the walk checks the ID of a returned principal.
 	// An unknown subject returns no principal and cannot prove empty reach.
-	if subject == g.root.Subject && !slices.Contains(subjects, Subject{Kind: SubjectPrincipal, ID: g.root.ID}) {
-		return nil, fmt.Errorf("%w: the grant target has no matching principal subject", ErrInvalid)
+	if subject != g.root.Subject || slices.Contains(subjects, Subject{Kind: SubjectPrincipal, ID: g.root.ID}) {
+		return subjects, nil
 	}
 
-	return subjects, nil
+	// The transaction reads give no subject for a disabled principal. Its
+	// reach is empty here, as it is for a granter that is not an
+	// administrator.
+	if !g.root.DisabledAt.IsZero() && len(subjects) == 0 {
+		return subjects, nil
+	}
+
+	return nil, fmt.Errorf("%w: the grant target has no matching principal subject", ErrInvalid)
 }
 
 func adminGrantReference(ctx context.Context, w *Service, id string) (*grantReference, error) {
@@ -343,6 +350,9 @@ func adminGrantReference(ctx context.Context, w *Service, id string) (*grantRefe
 		return nil, fmt.Errorf("read the grant target: %w", err)
 	}
 
+	// Defense in depth: the store returns the row of the ID and the handler
+	// checks the form of the ID. These checks stay so that a row from any
+	// other source gives no reference. They do not rely on those layers.
 	if root.ID != id || !validSubjectID(id) || root.Kind != principal.KindService || root.Namespace != "" ||
 		root.Validate() != nil {
 		return nil, fmt.Errorf("%w: the grant target must be an installation service principal", ErrInvalid)
