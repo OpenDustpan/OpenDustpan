@@ -150,7 +150,7 @@ func reachObject(t *testing.T, name string) identity.Object {
 
 func TestApprovedReachProofCapture(t *testing.T) {
 	t.Parallel()
-	// A cover proof returns object order. Only the capture copy uses storage order.
+	// A reach in object order is refused. The same pairs in storage order encode.
 	col := identity.CollectionObject("acme", "blue").WithCollectionID("col-blue")
 	unit := reachObject(t, "pulumi:acme/web/prod").WithUnitID("stk-web-prod")
 	proof := []access.HeldAction{
@@ -220,5 +220,91 @@ func TestApprovedReachInvalidTarget(t *testing.T) {
 		"unit:stk-x", "unit:stk-x:canary:", "collection:col-x:", "unit:stk-" + strings.Repeat("x", 61) + ":pulumi:team/a",
 	} {
 		checkRefusal(t, `[["unit:read","`+target+`"]]`, access.ErrInvalid)
+	}
+}
+
+// TestApprovedReachSameName sends a same-name replacement to both layers: two
+// units or two collections with one reference and different stable IDs. They
+// are two pairs in stable target order. The other order is refused.
+func TestApprovedReachSameName(t *testing.T) {
+	t.Parallel()
+	unit := reachObject(t, "pulumi:team/a")
+	col := identity.CollectionObject("team", "blue")
+	for name, objs := range map[string][2]identity.Object{
+		"unit":       {unit.WithUnitID("stk-1old"), unit.WithUnitID("stk-2new")},
+		"collection": {col.WithCollectionID("col-1old"), col.WithCollectionID("col-2new")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			older := access.HeldAction{Action: identity.ActionUnitRead, Object: objs[0]}
+			newer := access.HeldAction{Action: identity.ActionUnitRead, Object: objs[1]}
+			text, err := codec.EncodeApprovedReach([]access.HeldAction{older, newer})
+			if err != nil {
+				t.Fatalf("encode = %v", err)
+			}
+			checkReach(t, []access.HeldAction{older, newer}, text)
+			if !strings.Contains(text, "-1old:") || strings.Index(text, "-1old:") > strings.Index(text, "-2new:") {
+				t.Fatalf("encode = %q, want the older ID first", text)
+			}
+			checkEncodeRefusal(t, []access.HeldAction{newer, older}, access.ErrInvalid)
+			checkRefusal(t, "["+onePair(t, newer)+","+onePair(t, older)+"]", access.ErrInvalid)
+		})
+	}
+}
+
+// onePair returns the stored text of one pair, without the outer brackets.
+func onePair(t *testing.T, held access.HeldAction) string {
+	t.Helper()
+	text, err := codec.EncodeApprovedReach([]access.HeldAction{held})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return text[1 : len(text)-1]
+}
+
+// TestDecodeApprovedReachRejectsTruncated cuts a valid text at each byte.
+// Each prefix is refused, and no prefix gives a partial reach.
+func TestDecodeApprovedReachRejectsTruncated(t *testing.T) {
+	t.Parallel()
+	text := `[["unit:read","collection:col-blue:acme/blue"],["unit:read","unit:stk-web:pulumi:acme/web"]]`
+	if _, err := codec.DecodeApprovedReach(text); err != nil {
+		t.Fatalf("decode the full text = %v", err)
+	}
+	for i := 1; i < len(text); i++ {
+		checkRefusal(t, text[:i], access.ErrInvalid)
+	}
+}
+
+// TestDecodeApprovedReachRejectsUnknownShapes sends shapes and kinds that the
+// encoder never writes. Each is refused, never repaired.
+func TestDecodeApprovedReachRejectsUnknownShapes(t *testing.T) {
+	t.Parallel()
+	for name, input := range map[string]string{
+		"object pair":       `[{"action":"unit:read","object":"alpha"}]`,
+		"unknown field":     `{"pairs":[["unit:read","alpha"]],"canary":1}`,
+		"string":            `"unit:read"`,
+		"nested pair":       `[[["unit:read","alpha"]]]`,
+		"unknown kind":      `[["unit:read","stack:stk-x:pulumi:team/a"]]`,
+		"kind case":         `[["unit:read","Unit:stk-x:pulumi:team/a"]]`,
+		"workspace kind":    `[["unit:read","workspace:ws-x:opentofu:team/a"]]`,
+		"bare unit name":    `[["unit:read","opentofu:team/a"]]`,
+		"bare collection":   `[["unit:read","team/blue"]]`,
+		"id with space":     `[["unit:read","unit:stk- x:pulumi:team/a"]]`,
+		"empty object":      `[["unit:read",""]]`,
+		"empty action":      `[["","alpha"]]`,
+		"bool pair":         `[[true,"alpha"]]`,
+		"number":            `1`,
+		"canonical then ws": `[["unit:read","alpha"]] `,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, err := codec.DecodeApprovedReach(input)
+			if got != nil || err == nil || strings.Contains(err.Error(), "canary") {
+				t.Fatalf("decode = %v, %v, want no reach and a redacted error", got, err)
+			}
+			if !errors.Is(err, access.ErrInvalid) && !errors.Is(err, access.ErrUnknownAction) {
+				t.Fatalf("decode error = %v, want ErrInvalid or ErrUnknownAction", err)
+			}
+		})
 	}
 }

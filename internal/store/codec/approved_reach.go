@@ -11,7 +11,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
-// EncodeApprovedReach encodes a set in action order, then object name order.
+// EncodeApprovedReach encodes a set in action order, then object name order,
+// then stable target order.
 // The empty set has no text.
 func EncodeApprovedReach(reach []access.HeldAction) (string, error) {
 	if len(reach) == 0 {
@@ -75,6 +76,9 @@ func parseApprovedObject(text string) (identity.Object, error) {
 		return parseStableTarget(kind, rest)
 	}
 	obj, err := identity.ParseObject(text)
+	// Defense in depth: the encode check of the object and the canonical text
+	// check of the decode also refuse a unit or a collection with no stable
+	// ID. This check stays so that a new caller cannot read one by its name.
 	if err != nil || obj.IsUnit() || obj.IsCollection() {
 		return identity.Object{}, fmt.Errorf("%w: invalid approved reach object", access.ErrInvalid)
 	}
@@ -101,12 +105,21 @@ func validReachID(id, prefix string) bool {
 	return strings.HasPrefix(id, prefix) && len(id) > len(prefix)
 }
 
+// approvedReachBefore reports whether a comes before b: by action, then by
+// the reference of the object, then by its stable target. Two units or two
+// collections can have the same reference and different stable IDs, for
+// example after a delete and a new one with the same name. The stable target
+// gives them one order.
 func approvedReachBefore(a, b *access.HeldAction) bool {
 	if a.Action != b.Action {
 		return a.Action < b.Action
 	}
 
-	return a.Object.String() < b.Object.String()
+	if an, bn := a.Object.String(), b.Object.String(); an != bn {
+		return an < bn
+	}
+
+	return approvedTarget(a.Object) < approvedTarget(b.Object)
 }
 
 // DecodeApprovedReach accepts only the text that EncodeApprovedReach produces.
