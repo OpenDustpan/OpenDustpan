@@ -37,6 +37,9 @@ type DBProxy struct {
 	conns    map[net.Conn]struct{}
 	// paused makes the proxy close each accepted connection at once.
 	paused bool
+	// held is open while the proxy holds the bytes of each connection, and nil
+	// when it forwards them.
+	held chan struct{}
 	// shut marks the end of the test: the listener is closed.
 	shut bool
 }
@@ -76,6 +79,7 @@ func startDBProxy(ctx context.Context, tb testing.TB, directURL string) (*DBProx
 		url:      proxiedPostgresURL(tb, directURL, port),
 		conns:    map[net.Conn]struct{}{},
 		paused:   false,
+		held:     nil,
 		shut:     false,
 	}
 
@@ -199,6 +203,90 @@ func (p *DBProxy) Resume() {
 	p.paused = false
 }
 
+// Retarget makes the proxy forward each new connection to the host and port of
+// directURL, as a DNS name does after a failover. A connection that is open
+// stays on its server.
+func (p *DBProxy) Retarget(tb testing.TB, directURL string) {
+	tb.Helper()
+
+	target := postgresTarget(tb, directURL)
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.target = target
+}
+
+// DropConns closes each open connection. New connections still go through.
+func (p *DBProxy) DropConns() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.dropConnsLocked()
+}
+
+// Hold makes the proxy forward no byte and close nothing, as a network that
+// drops each packet does. It accepts a new connection, and holds its bytes
+// too. It is idempotent.
+func (p *DBProxy) Hold() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.held == nil && !p.shut {
+		p.held = make(chan struct{})
+	}
+}
+
+// Release ends Hold: the proxy forwards the bytes that it held and the bytes
+// after them. It is idempotent.
+func (p *DBProxy) Release() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.releaseLocked()
+}
+
+// releaseLocked ends Hold. The caller holds p.mu.
+func (p *DBProxy) releaseLocked() {
+	if p.held != nil {
+		close(p.held)
+		p.held = nil
+	}
+}
+
+// waitHeld returns when the proxy holds no bytes.
+func (p *DBProxy) waitHeld() {
+	for {
+		p.mu.Lock()
+		held := p.held
+		p.mu.Unlock()
+
+		if held == nil {
+			return
+		}
+
+		<-held
+	}
+}
+
+// heldWriter writes to w, and waits first while the proxy holds the bytes.
+type heldWriter struct {
+	proxy *DBProxy
+	w     io.Writer
+}
+
+// Write implements io.Writer.
+func (h heldWriter) Write(b []byte) (int, error) {
+	h.proxy.waitHeld()
+
+	n, err := h.w.Write(b)
+	if err != nil {
+		return n, fmt.Errorf("forward database bytes: %w", err)
+	}
+
+	return n, nil
+}
+
 // dropConnsLocked closes every forwarded connection. The caller holds p.mu.
 func (p *DBProxy) dropConnsLocked() {
 	for conn := range p.conns {
@@ -242,7 +330,11 @@ func (p *DBProxy) forward(ctx context.Context, client net.Conn) {
 		_ = client.Close() //nolint:errcheck // The forwarding ends; the result is not checked.
 	}()
 
-	upstream, err := dialDatabase(ctx, p.target)
+	p.mu.Lock()
+	target := p.target
+	p.mu.Unlock()
+
+	upstream, err := dialDatabase(ctx, target)
 	if err != nil {
 		return
 	}
@@ -271,14 +363,14 @@ func (p *DBProxy) forward(ctx context.Context, client net.Conn) {
 	var wg sync.WaitGroup
 
 	wg.Go(func() {
-		_, _ = io.Copy(upstream, client) //nolint:errcheck // A copy error only ends forwarding.
-		_ = upstream.Close()             //nolint:errcheck // The copy ended; the result is not checked.
-		_ = client.Close()               //nolint:errcheck // The copy ended; the result is not checked.
+		_, _ = io.Copy(heldWriter{proxy: p, w: upstream}, client) //nolint:errcheck // A copy error only ends forwarding.
+		_ = upstream.Close()                                      //nolint:errcheck // The copy ended; the result is not checked.
+		_ = client.Close()                                        //nolint:errcheck // The copy ended; the result is not checked.
 	})
 
-	_, _ = io.Copy(client, upstream) //nolint:errcheck // A copy error only ends forwarding.
-	_ = upstream.Close()             //nolint:errcheck // The copy ended; the result is not checked.
-	_ = client.Close()               //nolint:errcheck // The copy ended; the result is not checked.
+	_, _ = io.Copy(heldWriter{proxy: p, w: client}, upstream) //nolint:errcheck // A copy error only ends forwarding.
+	_ = upstream.Close()                                      //nolint:errcheck // The copy ended; the result is not checked.
+	_ = client.Close()                                        //nolint:errcheck // The copy ended; the result is not checked.
 
 	wg.Wait()
 }
@@ -289,6 +381,7 @@ func (p *DBProxy) shutdown() {
 	defer p.mu.Unlock()
 
 	p.shut = true
+	p.releaseLocked()
 
 	if p.listener != nil {
 		_ = p.listener.Close() //nolint:errcheck // The test ends; the result is not checked.

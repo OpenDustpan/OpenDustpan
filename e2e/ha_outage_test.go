@@ -234,13 +234,7 @@ func haLongOutage(t *testing.T, env *e2e.Env, pair backupPair) haRetryWindow {
 	// A Pulumi update that the CLI could not complete stays running until its
 	// lease ends or someone cancels it, and the server says so. The same
 	// commands then run again and succeed. Then nothing is left to change.
-	haCancelStuckUpdate(ctx, t, env, project)
-	project.pulumi.runWith(ctx, t, []string{"E2E_HA_PULUMI_STARTED=" + project.pulumiMarker},
-		"up", "--yes", "--non-interactive", "--stack", project.stack)
-	project.tofu.runWith(ctx, t, []string{"E2E_HA_TOFU_STARTED=" + project.tofuMarker},
-		"apply", "-input=false", "-auto-approve", "-no-color")
-	project.pulumi.run(ctx, t, "preview", "--expect-no-changes", "--non-interactive", "--stack", project.stack)
-	project.tofu.run(ctx, t, "plan", "-detailed-exitcode", "-input=false", "-no-color")
+	haRunAgain(ctx, t, env, project)
 
 	return window
 }
