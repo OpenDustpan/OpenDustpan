@@ -3,6 +3,7 @@ package registrytest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -22,13 +23,16 @@ import (
 func PublishHeld(
 	ctx context.Context, s registry.Store, r registry.Release, fence namespace.Fence, e audit.Entry,
 ) error {
-	hold, err := registry.NewBlobHold(r.FileHashes())
-	if err == nil {
-		//nolint:errcheck // Publish checks the hold, and its answer is the result.
-		_ = s.HoldBlobs(ctx, hold, fence)
+	hold, holdErr := registry.NewBlobHold(r.FileHashes())
+	if holdErr == nil {
+		holdErr = s.HoldBlobs(ctx, hold, fence)
 	}
 
-	return s.Publish(ctx, r, hold, fence, e) //nolint:wrapcheck // The caller compares the sentinels.
+	if err := s.Publish(ctx, r, hold, fence, e); err != nil {
+		return fmt.Errorf("publish after a hold that answered %v: %w", holdErr, err)
+	}
+
+	return nil
 }
 
 // HoldHarness is one fresh, empty store for one case of RunBlobHolds.

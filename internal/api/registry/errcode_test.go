@@ -73,14 +73,6 @@ func TestErrorsHaveCodes(t *testing.T) {
 			http.StatusUnprocessableEntity, errcode.RegistryModuleArchiveRefused,
 		},
 		{"no keys", service.ErrNoKeys, http.StatusUnprocessableEntity, errcode.RegistryNoKeys},
-		{
-			"content that a sweep deletes", registry.ErrBlobDeleting,
-			http.StatusServiceUnavailable, errcode.RegistryPublishBusy,
-		},
-		{
-			"hold of a publish that ended", registry.ErrHoldEnded,
-			http.StatusServiceUnavailable, errcode.RegistryPublishBusy,
-		},
 		{"too many keys", registry.ErrKeyLimit, http.StatusUnprocessableEntity, errcode.RegistryKeyLimit},
 		{"bad key", registry.ErrBadKey, http.StatusBadRequest, errcode.RegistryKeyInvalid},
 		{"invalid release", registry.ErrInvalid, http.StatusBadRequest, errcode.RegistryInvalid},
@@ -117,6 +109,11 @@ func TestPublishBusyAnswer(t *testing.T) {
 		if got := rec.Header().Get("Retry-After"); got != "5" {
 			t.Errorf("%v: Retry-After = %q, want 5", want, got)
 		}
+
+		errcodetest.CheckAnswer(t, errcodetest.ShapeCamelCase, http.StatusServiceUnavailable, rec.Body.Bytes(),
+			errcodetest.Want{
+				Code: errcode.RegistryPublishBusy, Args: map[string]any{"retryAfterSeconds": 5}, RequestBody: nil,
+			})
 
 		body := rec.Body.String()
 		if !strings.Contains(body, want.Error()) || strings.Contains(body, errDiskFull.Error()) {

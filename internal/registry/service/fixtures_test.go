@@ -160,7 +160,11 @@ func (m *memStore) HoldBlobs(ctx context.Context, hold registry.BlobHold, fence 
 		m.afterHold(err)
 	}
 
-	return err //nolint:wrapcheck // The wrapper of a test passes the error on.
+	if err != nil {
+		return fmt.Errorf("hold blobs: %w", err)
+	}
+
+	return nil
 }
 
 func (m *memStore) Get(_ context.Context, a registry.Address, v string) (registry.Release, error) {
@@ -308,7 +312,11 @@ func (f *flipBlobs) Put(ctx context.Context, key blob.Key, r io.Reader) error {
 		f.beforePut(key)
 	}
 
-	return f.Store.Put(ctx, key, r) //nolint:wrapcheck // The wrapper of a test passes the error on.
+	if err := f.Store.Put(ctx, key, r); err != nil {
+		return fmt.Errorf("put: %w", err)
+	}
+
+	return nil
 }
 
 func (f *flipBlobs) Get(ctx context.Context, key blob.Key) (io.ReadCloser, error) {

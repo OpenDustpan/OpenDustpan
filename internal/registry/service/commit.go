@@ -73,7 +73,8 @@ func (s *Service) holdBlobs(ctx context.Context, rec namespace.Namespace, hold r
 		case <-ctx.Done():
 			return fmt.Errorf("hold the files of the release: %w", ctx.Err())
 		case <-end.C:
-			return err //nolint:wrapcheck // The text of the sentinel is the answer to the client.
+			// The client reads this text, so it holds the sentinel alone.
+			return registry.ErrBlobDeleting
 		case <-time.After(publishPoll):
 		}
 	}
