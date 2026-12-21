@@ -2,10 +2,14 @@
 
 - [ ] 0.1 Apply the [19 December decisions and correction](proposal.md#what-changes).
   Resolve the remaining file, profile and command questions. Pin the contract
-  in `design.md`. Record the adversarial review by a model from another
-  provider and address its findings. Verify that "Open questions" in
+  in `design.md`. Check the [independent review](proposal.md#open-questions)
+  against the final contract and resolve all findings. Verify that "Open questions" in
   `proposal.md` reads "none" with evidence and that `make openspec-validate`
   passes.
+
+- [ ] 0.2 When this work is built, write the [requested ADR](https://github.com/OpenDustpan/OpenDustpan/issues/4843#issuecomment-7871835776).
+  Check the change to ADR 411 decision 2 against the owner correction and
+  ADRs 417 and 418. Verify that rules always use the trusted source.
 
 ## 1. Failing tests and implementation
 

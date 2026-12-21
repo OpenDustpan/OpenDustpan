@@ -14,11 +14,17 @@ the effective values and their origins in the API.
 
 For each category, read only the selected source. Pin a profile by stable
 ID and revision. Read repository files through the forge connection.
-For trusted execution settings, read a protected revision of the branch the
-unit pins (the protected branch by default). Read repository rules only
-from the protected branch.
+The unit pins the settings branch (default, the protected branch).
+ADR 417 decision 3 requires a protected revision for trusted settings.
+Whether the pin itself must name a protected branch is open to the owner.
+Read repository rules only from the protected branch.
 Never take rules from a proposed revision or a commit that a request names.
 Refuse a missing or unreadable selection without fallback.
+
+A resolver that opens no credentials does not isolate a workload. Every
+step, including a hook, can inherit the service account's cloud identity.
+The workload can read a cloud token that the cluster adds (ADR 434).
+The owner must decide the isolation boundary before implementation.
 
 ## Preview input
 
@@ -54,14 +60,17 @@ denied, the unit, the source, the revision and the reason.
 
 1. **The fields of a proposed revision.** Decode a proposed file into the
    unexported type `proposedSettings`. It has only the image, the commands of
-   the operation kind and the timeouts. It has no field for the pool, the
+   the operation kind and the timeouts. Pool cancel grace in the
+   [lifecycle draft](https://github.com/OpenDustpan/OpenDustpan/pull/5485)
+   is outside those timeouts. It has no field for the pool, the
    identity, the network access or a credential reference, so a proposed
    file cannot carry them. The decode refuses an unknown field. So a file
    that sets the pool, the identity, the network access or a credential
    reference is refused. The resolver never replaces a refused field with
    the trusted value in silence: the whole file is refused.
-2. **Document boundary.** Refuse any settings document larger than 64 KiB
+2. **Document boundary.** Refuse a settings document larger than 64 KiB
    (65,536 bytes) before decoding. Stop the read at byte 65,537.
+   The scope and write check for stored profiles remain open (finding 6).
    Check repository files at the boundary:
    - The decode is strict: one document, no unknown field, no duplicate key.
    - The path is clean and relative. A path with `..`, an absolute path, or
@@ -78,11 +87,12 @@ denied, the unit, the source, the revision and the reason.
 5. **Stored custom steps.** At operation start, refuse a unit that still
    stores custom steps and selects another execution settings source.
    Name the unit and give the single command to move the steps into its
-   profile. Leave the steps in place and dispatch nothing.
+   profile. Leave the steps in place and dispatch nothing. The target and
+   the warning when that profile is inactive remain open (findings 3 and 5).
 
 ## Contract
 
-The contract remains open. Before implementation, pin the command to move
+The [review questions](proposal.md#open-questions) remain open. Before implementation, pin the command to move
 steps, the document format and fields, the file path, affected port
 signatures, status codes, action names, audit fields and storage changes in
 this section. Keep new state under the namespace fence. Never wait for a
