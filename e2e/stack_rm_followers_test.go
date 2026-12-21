@@ -75,7 +75,7 @@ func checkStackRemoval(t *testing.T, cli e2e.Install, store e2e.Store) {
 	}
 	start := len(env.Recorder.Entries())
 	res := remove()
-	checkRemovalResponse(t, env.Recorder.Entries()[start:])
+	checkRemovalResponse(t, env.Recorder.Entries()[start:], hidden)
 	checkRemovalOutput(t, res, hidden)
 	checkRemovalAudit(t, env)
 	if removalStackID(t, env) != original {
@@ -149,12 +149,13 @@ func declareHiddenFollower(t *testing.T, env *e2e.Env, admin *refusalPerson) ([]
 
 const removalMessage = "Dependent stacks and workspaces: 1. To delete this stack, use pulumi stack rm --force."
 
-func checkRemovalResponse(t *testing.T, entries []e2e.Entry) {
+func checkRemovalResponse(t *testing.T, entries []e2e.Entry, hidden []string) {
 	t.Helper()
 	const want = `{"message":"` + removalMessage + `","code":409,"errorCode":"trigger.dependents"}`
 	attempts := 0
 	for i := range entries {
 		entry := &entries[i]
+		checkResponseHides(t, entry, hidden)
 		if entry.Method == http.MethodDelete && entry.Path == "/api/stacks/"+removalStack {
 			attempts++
 			if entry.Status != http.StatusConflict || strings.TrimSpace(entry.ResponseBody) != want {
@@ -164,6 +165,21 @@ func checkRemovalResponse(t *testing.T, entries []e2e.Entry) {
 	}
 	if attempts != 1 {
 		t.Fatalf("got %d stack delete requests, want 1", attempts)
+	}
+}
+
+// checkResponseHides checks one response that the server sent during the
+// removal. The CLI does not print each response, so the output check alone
+// cannot find a disclosure. A cut body cannot be checked in full, so it fails.
+func checkResponseHides(t *testing.T, entry *e2e.Entry, hidden []string) {
+	t.Helper()
+	if entry.ResponseCut {
+		t.Errorf("a %s %s response is longer than the recorder keeps", entry.Method, entry.Path)
+	}
+	for _, value := range hidden {
+		if strings.Contains(entry.ResponseBody, value) {
+			t.Errorf("a %s %s response disclosed the follower or trigger", entry.Method, entry.Path)
+		}
 	}
 }
 
