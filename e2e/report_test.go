@@ -22,6 +22,38 @@ const (
 	reportSummaryBudget = 900 * 1024
 )
 
+func TestPairReportPaths(t *testing.T) {
+	t.Parallel()
+
+	const version = "3.262.0"
+
+	cli := e2e.NoCLI()
+	cli.Tool, cli.Label, cli.Version = e2e.ToolPulumi, version, version
+	pair := e2e.NewPair(t.Context(), t, cli, e2e.StoreSQLite)
+	dir := t.TempDir()
+
+	// Only the report metadata differs between stores for this path check.
+	for _, store := range []e2e.Store{e2e.StoreSQLite, e2e.StorePostgres} {
+		for _, run := range []e2e.Run{pair.NewPairRun(), configSecretsRun(pair)} {
+			run.Store = store
+			if err := e2e.WriteRun(dir, run); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		for _, scenario := range []string{"pair", "config-secrets"} {
+			name := fmt.Sprintf("pulumi-%s-%s-%s-v%s.json", version, scenario, store, version)
+			if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+
+	if err := e2e.WriteSummary(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestWriteSummaryKeepsSummaryBelowLimit(t *testing.T) {
 	t.Parallel()
 
