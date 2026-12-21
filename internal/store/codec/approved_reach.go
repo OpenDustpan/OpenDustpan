@@ -9,6 +9,8 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // EncodeApprovedReach encodes a set in action order, then object name order,
@@ -71,8 +73,10 @@ func approvedTarget(obj identity.Object) string {
 }
 
 func parseApprovedObject(text string) (identity.Object, error) {
-	kind, rest, _ := strings.Cut(text, ":")
-	if kind == "unit" || kind == "collection" {
+	// A namespace can be named unit or collection. Only a kind with a colon
+	// after it starts a stable target.
+	kind, rest, found := strings.Cut(text, ":")
+	if found && (kind == "unit" || kind == "collection") {
 		return parseStableTarget(kind, rest)
 	}
 	obj, err := identity.ParseObject(text)
@@ -95,7 +99,8 @@ func parseStableTarget(kind, rest string) (identity.Object, error) {
 	// The ID prefix must match the tool of the reference: a stack ID for a
 	// Pulumi reference and a workspace ID for an OpenTofu reference. Else the
 	// label that an approver reads names another kind of unit than the ID.
-	if kind == "unit" && obj.IsUnit() && validUnitID(obj.Tool(), id) {
+	// Only a unit reference has a tool, so validUnitID also checks the kind.
+	if kind == "unit" && validUnitID(obj.Tool(), id) {
 		return obj.WithUnitID(id), nil
 	}
 	if kind == "collection" && obj.IsCollection() && validReachID(id, "col-") {
@@ -104,17 +109,13 @@ func parseStableTarget(kind, rest string) (identity.Object, error) {
 	return identity.Object{}, fmt.Errorf("%w: invalid approved reach target", access.ErrInvalid)
 }
 
-// The tools of unit references, as the wire form of an object writes them.
-const (
-	toolPulumi   = "pulumi"
-	toolOpenTofu = "opentofu"
-)
-
+// validUnitID reports whether id is a stable ID of a unit of tool: a stack ID
+// for the Pulumi CLI and a workspace ID for OpenTofu.
 func validUnitID(tool, id string) bool {
 	switch tool {
-	case toolPulumi:
+	case stack.InventoryTool:
 		return validReachID(id, "stk-")
-	case toolOpenTofu:
+	case workspace.InventoryTool:
 		return validReachID(id, "ws-")
 	default:
 		return false

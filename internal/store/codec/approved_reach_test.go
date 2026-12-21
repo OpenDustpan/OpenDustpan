@@ -24,6 +24,11 @@ func TestApprovedReach(t *testing.T) {
 	var empty access.Role
 	checkReach(t, access.RoleApprovedReach(empty, identity.ServerObject()), "")
 	checkReach(t, []access.HeldAction{}, "")
+	// A namespace named unit or collection is a plain reference, not a kind.
+	checkReach(t, []access.HeldAction{
+		{Action: identity.ActionUnitRead, Object: reachObject(t, "collection")},
+		{Action: identity.ActionUnitRead, Object: reachObject(t, "unit")},
+	}, `[["unit:read","collection"],["unit:read","unit"]]`)
 
 	obj, err := identity.ParseObject(`pulumi:team/é "a"\b <&> �`)
 	if err != nil {
@@ -288,7 +293,7 @@ func TestDecodeApprovedReachRejectsUnknownShapes(t *testing.T) {
 		want  error
 	}{
 		"object pair":          {`[{"action":"unit:read","object":"alpha"}]`, access.ErrInvalid},
-		"unknown field":        {`{"pairs":[["unit:read","alpha"]],"canary":1}`, access.ErrInvalid},
+		"wrapper object":       {`{"pairs":[["unit:read","alpha"]],"canary":1}`, access.ErrInvalid},
 		"string":               {`"unit:read"`, access.ErrInvalid},
 		"nested pair":          {`[[["unit:read","alpha"]]]`, access.ErrInvalid},
 		"unknown kind":         {`[["unit:read","stack:stk-x:pulumi:team/a"]]`, access.ErrInvalid},

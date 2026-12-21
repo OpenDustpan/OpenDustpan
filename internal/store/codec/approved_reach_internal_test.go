@@ -60,3 +60,19 @@ func TestCheckReachUTF8(t *testing.T) {
 		t.Errorf("checkReachUTF8 of valid text = %v", err)
 	}
 }
+
+// TestParseStableTargetRejectsKindMismatch sends a unit reference with the
+// collection kind and a collection reference with the unit kind to the
+// stable target parser alone.
+func TestParseStableTargetRejectsKindMismatch(t *testing.T) {
+	t.Parallel()
+	for _, c := range [][2]string{
+		{"unit", "col-x:team/blue"},
+		{"unit", "stk-x:team/blue"},
+		{"collection", "col-x:pulumi:team/a"},
+	} {
+		if obj, err := parseStableTarget(c[0], c[1]); !errors.Is(err, access.ErrInvalid) || obj.String() != "" {
+			t.Errorf("parseStableTarget(%q, %q) = %q, %v, want ErrInvalid", c[0], c[1], obj.String(), err)
+		}
+	}
+}
