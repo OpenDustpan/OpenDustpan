@@ -63,7 +63,7 @@ slow. This spike measures how slow, and says what the route needs.
     documentation only.
   - The download of the Pulumi CLI v3.282.0 release from
     `get.pulumi.com`. So no Pulumi program ran end to end.
-  - The run of `c2w` on the prepared image. Later the owner approved it,
+  - The run of `c2w` on the prepared image. Later a person approved it,
     and route B ran (see "Route B").
 - A host program (`wasihost`, 270 lines of Go, wazero only, `CGO_ENABLED=0`,
   a static binary of 7.6 MiB) runs one WASI preview 1 module with one
