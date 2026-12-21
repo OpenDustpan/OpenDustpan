@@ -6,10 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/graph/graphtest"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/pgtest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -78,6 +80,8 @@ func TestRestoreRemovesMembershipOfMissingCollection(t *testing.T) {
 	if got := membershipRows(t, s, id); got != 1 {
 		t.Fatalf("orphan memberships = %d, want 1", got)
 	}
+
+	graphtest.CheckMissingCollection(t, s, ns, id)
 
 	restore := membershipEntry(time.UnixMilli(1_700_000_200_000).UTC(), ns.Name, "workspace:restore")
 	if _, err := s.RestoreWorkspace(t.Context(), id, workspace.Name("web"), ns.Fence(), restore); err != nil {
@@ -268,6 +272,7 @@ func TestWorkspaceReadIgnoresMembershipOfAnotherNamespace(t *testing.T) {
 	}
 
 	read("member row of another namespace", false)
+	graphtest.CheckMissingCollection(t, s, ns, id)
 }
 
 // TestWorkspaceReadIgnoresDeletedMembership proves that a workspace with no
@@ -290,5 +295,33 @@ func TestWorkspaceReadIgnoresDeletedMembership(t *testing.T) {
 	byID, err := s.GetWorkspaceByID(ctx, id)
 	if err != nil || byID.InCollection {
 		t.Fatalf("by ID = %v, %v, want InCollection false", byID.InCollection, err)
+	}
+}
+
+func TestGraphCollections(t *testing.T) {
+	t.Parallel()
+	s, ns, _ := membershipSetup(t)
+	entry := membershipEntry(time.UnixMilli(1_700_000_100_000).UTC(), ns.Name, "workspace:delete")
+	graphtest.RunCollections(t, s, ns, entry)
+}
+
+func TestGraphCollectionsInvalidStoredName(t *testing.T) {
+	t.Parallel()
+	s, ns, id := membershipSetup(t)
+	units := []graph.Unit{{Namespace: ns.Name, Tool: "opentofu", ID: string(id)}}
+	for _, name := range []string{"canary/malformed", "CanaryMismatch"} {
+		_, err := s.pool.Exec(
+			t.Context(),
+			"UPDATE collections SET name = $1 WHERE name_key = 'payments'",
+			name,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.GraphCollections(t.Context(), units)
+		if got != nil || !errors.Is(err, collection.ErrInvalidName) ||
+			err.Error() != collection.ErrInvalidName.Error() {
+			t.Fatalf("invalid collection = %v, %v", got, err)
+		}
 	}
 }

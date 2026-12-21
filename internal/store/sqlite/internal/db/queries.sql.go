@@ -8618,6 +8618,55 @@ func (q *Queries) GetGrant(ctx context.Context, id string) (GetGrantRow, error) 
 	return i, err
 }
 
+const getGraphCollections = `-- name: GetGraphCollections :many
+SELECT m.namespace, CAST(json_extract(j.value, '$.tool') AS TEXT) AS tool, m.unit_id, c.name, c.name_key
+FROM json_each(CAST(?1 AS TEXT)) AS j
+JOIN collection_members AS m ON m.unit_id = json_extract(j.value, '$.id') AND m.namespace = json_extract(j.value, '$.namespace')
+JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
+WHERE EXISTS (SELECT 1 FROM inventory AS i
+              WHERE i.namespace = m.namespace AND i.tool = json_extract(j.value, '$.tool') AND i.unit_id = m.unit_id)
+   OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+              WHERE d.namespace = m.namespace AND d.tool = json_extract(j.value, '$.tool') AND d.unit_id = m.unit_id)
+`
+
+type GetGraphCollectionsRow struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+	Name      string
+	NameKey   string
+}
+
+// A deleted unit keeps its current membership until purge.
+func (q *Queries) GetGraphCollections(ctx context.Context, units string) ([]GetGraphCollectionsRow, error) {
+	rows, err := q.db.QueryContext(ctx, getGraphCollections, units)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetGraphCollectionsRow
+	for rows.Next() {
+		var i GetGraphCollectionsRow
+		if err := rows.Scan(
+			&i.Namespace,
+			&i.Tool,
+			&i.UnitID,
+			&i.Name,
+			&i.NameKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getGroup = `-- name: GetGroup :one
 SELECT g.id, g.name, g.description, g.source, g.created_at_ms, g.updated_at_ms, g.closed_to_identity_provider,
   (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS member_count

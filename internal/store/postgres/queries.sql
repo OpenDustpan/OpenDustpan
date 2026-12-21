@@ -3018,6 +3018,17 @@ WHERE namespace = $1 AND collection_key = $2;
 DELETE FROM collections
 WHERE namespace = $1 AND name_key = $2;
 
+-- name: GetGraphCollections :many
+-- A deleted unit keeps its current membership until purge.
+SELECT m.namespace, CAST((j.value->>'tool') AS TEXT) AS tool, m.unit_id, c.name, c.name_key
+FROM jsonb_array_elements(sqlc.arg('units')::jsonb) AS j
+JOIN collection_members AS m ON m.unit_id = (j.value->>'id') AND m.namespace = (j.value->>'namespace')
+JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
+WHERE EXISTS (SELECT 1 FROM inventory AS i
+              WHERE i.namespace = m.namespace AND i.tool = (j.value->>'tool') AND i.unit_id = m.unit_id)
+   OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+              WHERE d.namespace = m.namespace AND d.tool = (j.value->>'tool') AND d.unit_id = m.unit_id);
+
 -- name: GetInventoryUnit :one
 -- The inventory row of one unit: its ID. The collection is read by a join on
 -- the unit ID, not from the inventory.
