@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -550,5 +551,30 @@ func TestPluginURL_AnotherPurposeDoesNotVerify(t *testing.T) {
 
 	if _, err := f.signer.Verify(t.Context(), u.Token, archive); !errors.Is(err, pluginurl.ErrURLMAC) {
 		t.Fatalf("Verify of a token of another purpose = %v, want ErrURLMAC", err)
+	}
+}
+
+// TestNewClaims_SubjectIsAPrincipalSubject proves that a claim takes the
+// subjects that a principal record takes, and no other one: the two packages
+// each hold the pattern, and they must not drift apart.
+func TestNewClaims_SubjectIsAPrincipalSubject(t *testing.T) {
+	t.Parallel()
+
+	subjects := []string{
+		"", "a", "9", strings.Repeat("s", 255), strings.Repeat("s", 256), "spiffe://example.org/ns/ci",
+		"corp:alice@example.com", "a+b", "a\n", "\na", "a b", "a\x00", "é", "a%2f", "a\\b",
+	}
+
+	// Each ASCII character at the start and inside.
+	for c := range 128 {
+		subjects = append(subjects, string(rune(c))+"x", "x"+string(rune(c)))
+	}
+
+	for _, subject := range subjects {
+		_, err := pluginurl.NewClaims("ns-abcdefghij0123456789", "acme", "payments", "1.0.0",
+			pluginurl.Issuer{Subject: subject, Kind: identity.KindPerson, Admin: false})
+		if want := principal.ValidateSubject(subject); (err == nil) != (want == nil) {
+			t.Errorf("subject %q: claims = %v, principal record = %v", subject, err, want)
+		}
 	}
 }
