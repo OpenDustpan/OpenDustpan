@@ -115,9 +115,12 @@ func writeChangeOf(ctx context.Context, next, cur []byte, curID StateVersionID) 
 	curSet := map[string]struct{}{}
 
 	if cur != nil {
-		if curSet, err = stateInstances(ctx, cur, curID); err != nil {
-			return RollbackChange{}, err
+		set, readErr := stateInstances(ctx, cur, curID)
+		if readErr != nil {
+			return RollbackChange{}, readErr
 		}
+
+		curSet = set
 	}
 
 	return RollbackChange{
