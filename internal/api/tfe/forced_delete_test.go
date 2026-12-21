@@ -130,9 +130,13 @@ func checkForcedDelete(t *testing.T, store forcedDeleteStore) {
 	if readErr != nil || !reflect.DeepEqual(live, before) {
 		t.Fatalf("refusal changed the workspace: %v", readErr)
 	}
+	checkFollowerKept(t, store, tr)
 	delete(auth.deny, identity.ActionUnitManage)
 	success := sendForcedDelete(t, handler, store, tr, http.StatusNoContent)
 	checkDeletedWorkspace(t, store, ws, success)
+	// The forced delete removes only the source. The follower and its
+	// declaration stay.
+	checkFollowerKept(t, store, tr)
 
 	// A refused request gives the same answer when the workspace is gone.
 	auth.deny[identity.ActionUnitManage] = true
@@ -268,6 +272,19 @@ func checkDeletedWorkspace(t *testing.T, store forcedDeleteStore, ws workspace.W
 	gone, ok, err := store.DeletedWorkspace(ctx, ws.ID)
 	if err != nil || !ok || gone.Ref != ws.Ref || gone.ID != ws.ID {
 		t.Fatalf("missing deleted workspace: %v", err)
+	}
+}
+
+func checkFollowerKept(t *testing.T, store forcedDeleteStore, tr trigger.Trigger) {
+	t.Helper()
+	ctx := t.Context()
+	follower, err := store.GetWorkspace(ctx, workspace.Ref{Namespace: "acme", Name: "private-follower"})
+	if err != nil || follower.ID.String() != tr.Unit.ID {
+		t.Fatalf("follower workspace: %v", err)
+	}
+	got, err := store.Triggers().Get(ctx, "acme", tr.ID)
+	if err != nil || got.Unit != tr.Unit || got.Source != tr.Source || got.Kind != tr.Kind || !got.Enabled {
+		t.Fatalf("follower trigger: %v", err)
 	}
 }
 
