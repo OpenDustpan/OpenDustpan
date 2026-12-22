@@ -33,7 +33,8 @@ var errSettingValue = errors.New("the value is outside the allowed values")
 
 // errRequireForAll is the reason of a refused "true" of SettingRequireForAll.
 var errRequireForAll = errors.New(
-	"a person with no factor cannot enroll one at the sign-in in this version, so the value true would lock them out")
+	"a person with no factor cannot enroll one at the sign-in in this version, so the value true would lock them out",
+)
 
 // PolicySource reads the MFA policy of the installation.
 type PolicySource interface {
