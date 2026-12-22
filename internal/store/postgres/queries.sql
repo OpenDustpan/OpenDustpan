@@ -3816,6 +3816,9 @@ SELECT ciphertext
 FROM agent_secret_items
 WHERE ref = $1;
 
+-- name: HasAgentProbeUsage :one
+SELECT EXISTS (SELECT 1 FROM agent_probe_usage WHERE probe_id = $1);
+
 -- name: InsertAgentEgressAllowlistHost :exec
 INSERT INTO agent_egress_allowlist_hosts (id, host)
 VALUES ($1, $2);
@@ -3828,6 +3831,13 @@ VALUES ($1, $2, $3, $4);
 INSERT INTO agent_probes (probe_id, started_at_ms, document_hash, state)
 VALUES ($1, $2, $3, 'pending')
 ON CONFLICT (probe_id) DO NOTHING;
+
+-- name: InsertAgentProbeUsage :exec
+INSERT INTO agent_probe_usage (
+    probe_id, check_name, attempt, origin, model, provider_request_id,
+    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, recorded_at_ms
+) VALUES ($1, $2, $3, 'probe', $4, $5, $6, $7, $8, $9, $10)
+ON CONFLICT (probe_id, check_name, attempt) DO NOTHING;
 
 -- name: InsertAgentSecretRef :exec
 INSERT INTO agent_secret_refs (ref, secret)
