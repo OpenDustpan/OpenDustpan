@@ -1,9 +1,10 @@
 # 440. The sandbox `process` uses the network of the host, and the operator names it
 
-Status: proposed · 2026-12-22
+Status: accepted · 2026-12-22. Records a decision of the project owner of 22 December 2026 on the network of the isolation `process`.
 
 Changes:
 
+- Changes ADR 137 decision 2: the isolation `process` has no network namespace.
 - Changes ADR 137 decision 6: a sandbox of the isolation `process` gets no network namespace. It uses the network of the host, and only when the operator names it. The decision does not change for `gvisor` and `firecracker`.
 
 ## Context
@@ -16,6 +17,9 @@ cannot make the NAT for it.
 
 The sandbox `process` has no kernel boundary. It is for tests and for a
 developer machine (ADR 137 decision 2).
+
+The project owner agreed on 22 December 2026 to this: "Let the runner's
+simple mode use the machine's network when the operator asks for it."
 
 ## Decision
 
@@ -45,7 +49,12 @@ developer machine (ADR 137 decision 2).
   machine to the step.
 - The guide tells people on a cloud machine to give that machine no cloud
   role, or to use gVisor.
-- The egress setting of the pool has no effect on `process`.
+- An egress limit of a pool cannot hold on `process`. The server has no such
+  limit today. The change that adds it also refuses a pool that has the limit
+  and lists `process`, and never gives a job of such a pool to a runner with
+  the isolation `process`.
+- The API names the network of each runner, so an administrator of a pool sees
+  which runners use the network of their host.
 - A step can also reach an abstract Unix socket of the host, because these
   sockets belong to the network namespace. The file system of the sandbox
   does not hide them.
