@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -26,17 +27,30 @@ type MemKeyStore struct {
 	lists      int
 	failList   bool
 	failRetire bool
+	// inMode is true while the installation is in maintenance mode, which
+	// refuses each write.
+	inMode bool
 }
 
 // NewMemKeyStore returns an empty store.
 func NewMemKeyStore() *MemKeyStore {
 	return &MemKeyStore{
-		mu: sync.Mutex{}, keys: nil, entries: nil, lists: 0, failList: false, failRetire: false,
+		mu: sync.Mutex{}, keys: nil, entries: nil, lists: 0, failList: false, failRetire: false, inMode: false,
 	}
 }
 
 // AddKey implements session.KeyStore.
 func (s *MemKeyStore) AddKey(_ context.Context, k session.WrappedKey, e audit.Entry) error {
+	return s.addKey(k, e, false)
+}
+
+// AddFirstKey implements session.KeyStore.
+func (s *MemKeyStore) AddFirstKey(_ context.Context, k session.WrappedKey, e audit.Entry) error {
+	return s.addKey(k, e, true)
+}
+
+// addKey stores k with e. With first it refuses a store that lists a version.
+func (s *MemKeyStore) addKey(k session.WrappedKey, e audit.Entry, first bool) error {
 	if err := k.Validate(); err != nil {
 		return err
 	}
@@ -47,6 +61,14 @@ func (s *MemKeyStore) AddKey(_ context.Context, k session.WrappedKey, e audit.En
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.inMode {
+		return fmt.Errorf("transaction: %w", maintenance.ErrInMaintenance)
+	}
+
+	if first && len(s.openSorted()) > 0 {
+		return fmt.Errorf("%w: the ring has a session key", session.ErrAlreadyExists)
+	}
 
 	if slices.ContainsFunc(s.keys, func(w session.WrappedKey) bool { return w.ID == k.ID }) {
 		return fmt.Errorf("%w: session key %s", session.ErrAlreadyExists, k.ID)
@@ -100,6 +122,10 @@ func (s *MemKeyStore) RetireKeys(_ context.Context, ids []string, at time.Time, 
 		return ErrStoreDown
 	}
 
+	if s.inMode {
+		return fmt.Errorf("transaction: %w", maintenance.ErrInMaintenance)
+	}
+
 	open := s.openSorted()
 
 	var idx []int
@@ -131,6 +157,15 @@ func (s *MemKeyStore) RetireKeys(_ context.Context, ids []string, at time.Time, 
 	s.entries = append(s.entries, e)
 
 	return nil
+}
+
+// SetMaintenance makes each write fail with maintenance.ErrInMaintenance, as
+// maintenance mode does, or ends that.
+func (s *MemKeyStore) SetMaintenance(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.inMode = on
 }
 
 // Entries returns the entries that the store appended, in order.

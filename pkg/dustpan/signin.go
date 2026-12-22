@@ -163,6 +163,7 @@ func newSignIn(
 		DevAdmin:            noDevAdmin,
 		OnDevRefused:        devRefusalAudit(cfg),
 		Sealer:              nil,
+		Switch:              cfg.providerBinds,
 	}
 
 	if cfg.devSignIn != nil {
@@ -223,7 +224,7 @@ func staticSignInProviders(cfg *settings, base string) ([]serverapi.SignInProvid
 	providers := make([]serverapi.SignInProvider, 0, len(cfg.oidcProviders))
 
 	for _, p := range cfg.oidcProviders {
-		provider, err := signInProvider(p, base, cfg.now, cfg.tlsPolicy, providers)
+		provider, err := signInProvider(p, base, cfg.now, cfg.tlsPolicy, cfg.providerBinds.enabled(p.ID), providers)
 		if err != nil {
 			return nil, err
 		}
@@ -299,7 +300,9 @@ func sessionCookies(in *serverapi.SignIn, cfg *settings) (*sessionauth.Checker, 
 // providerBinding is the store and the providers of the console sign-in,
 // whose issuers the start binds. The zero value binds nothing.
 type providerBinding struct {
-	store     session.ProviderStore
+	store session.ProviderStore
+	// binds is the switch of the providers.
+	binds     *providerBinds
 	providers []session.Provider
 }
 
@@ -309,7 +312,7 @@ type providerBinding struct {
 func bindingOf(cfg *settings, signIn *serverapi.SignIn) providerBinding {
 	store, ok := cfg.namespaceStore.(session.ProviderStore)
 	if signIn == nil || !ok {
-		return providerBinding{store: nil, providers: nil}
+		return providerBinding{store: nil, binds: nil, providers: nil}
 	}
 
 	providers := make([]session.Provider, 0, len(cfg.oidcProviders))
@@ -326,29 +329,7 @@ func bindingOf(cfg *settings, signIn *serverapi.SignIn) providerBinding {
 		})
 	}
 
-	return providerBinding{store: store, providers: providers}
-}
-
-// bindSignInProviders binds each provider of the console sign-in to its
-// issuer, and refuses the start when the issuer of a provider ID changed:
-// the subject of a person holds the provider ID, not the issuer. Only the api
-// component serves the console sign-in, so a process without it binds
-// nothing and never stops at a bound issuer that changed.
-func (s *Server) bindSignInProviders(ctx context.Context) error {
-	if s.signInProviders.store == nil || !s.components.Has(ComponentAPI) {
-		return nil
-	}
-
-	b := s.signInProviders
-
-	// The refusal of a changed issuer is one sentence, so it goes to the
-	// operator as it is.
-	return session.BindProviders(
-		ctx,
-		b.store,
-		b.providers,
-		s.now().UTC(),
-	)
+	return providerBinding{store: store, binds: cfg.providerBinds, providers: providers}
 }
 
 // tokenInactivity applies the account inactivity rule of the access token
@@ -439,10 +420,12 @@ func signInOrigin(base string) (string, error) {
 }
 
 // signInProvider returns the provider of p for the public URL base. It
-// refuses an ID of the wrong form or one that an earlier provider has. When
+// refuses an ID of the wrong form or one that an earlier provider has. The
+// method reads enabled at each sign-in. When
 // p has no HTTP client, the requests to the provider use tlsPolicy.
 func signInProvider(
-	p OIDCProvider, base string, now func() time.Time, tlsPolicy tlspolicy.Policy, earlier []serverapi.SignInProvider,
+	p OIDCProvider, base string, now func() time.Time, tlsPolicy tlspolicy.Policy,
+	enabled func(ctx context.Context) (bool, error), earlier []serverapi.SignInProvider,
 ) (serverapi.SignInProvider, error) {
 	var none serverapi.SignInProvider
 
@@ -480,7 +463,7 @@ func signInProvider(
 		return none, fmt.Errorf("%w: provider %q: %w", errSignInSetup, p.ID, err)
 	}
 
-	method, err := redirectMethod(client, p.ID, session.MethodOIDC, configuredProviderOn, now)
+	method, err := redirectMethod(client, p.ID, session.MethodOIDC, enabled, now)
 	if err != nil {
 		return none, fmt.Errorf("%w: %w", errSignInSetup, err)
 	}

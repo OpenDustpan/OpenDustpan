@@ -346,6 +346,7 @@ func coverageSignIn(
 		Service:           service,
 		OnDevRefused:      nil,
 		Sealer:            coverageSealer(),
+		Switch:            nil,
 		Sessions:          sessions,
 		Limiter:           nil,
 		Stored:            nil,

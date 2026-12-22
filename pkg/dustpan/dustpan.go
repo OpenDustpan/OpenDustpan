@@ -307,6 +307,9 @@ type settings struct {
 	// ldapProviders are the LDAP providers of the sign-in. See
 	// WithLDAPProvider.
 	ldapProviders []LDAPProvider
+	// providerBinds is the switch of oidcProviders and ldapProviders. The
+	// start turns each provider on after it bound its issuer.
+	providerBinds *providerBinds
 	// ldapLoopback lets the LDAP sign-in reach a loopback address. See
 	// WithLDAPLoopbackForTests.
 	ldapLoopback bool
@@ -922,6 +925,7 @@ func defaultSettings() *settings {
 		publicURL:                   "",
 		oidcProviders:               nil,
 		ldapProviders:               nil,
+		providerBinds:               newProviderBinds(),
 		ldapLoopback:                false,
 		claimTiming:                 claimTiming{lease: 0, every: 0},
 		signInHTTPClient:            nil,
@@ -2794,6 +2798,10 @@ func (s *Server) startBackground(ctx context.Context, sweeps *sync.WaitGroup) er
 				)
 			}
 		})
+	}
+
+	if s.components.Has(ComponentAPI) {
+		sweeps.Go(func() { s.bindWaitingProviders(ctx) })
 	}
 
 	if s.watch != nil {

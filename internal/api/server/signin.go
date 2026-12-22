@@ -64,6 +64,14 @@ var (
 	errCSRF                   = sessionauth.ErrCSRF
 	errOtherSite              = sessionauth.ErrOtherSite
 	errFreshParam             = errors.New(`the query parameter fresh must be "1" or absent`)
+	// errProviderOff is the answer of a sign-in through a provider of the
+	// configuration that the server keeps off. The list of the sign-in
+	// providers shows the reason in offReason.
+	errProviderOff = &codedError{
+		status: http.StatusServiceUnavailable, code: errcode.SignInUnavailable, args: nil,
+		message: "the sign-in provider is off: try again later, or ask an administrator to read the reason in the " +
+			"list of the sign-in providers",
+	}
 )
 
 // SignInLimiter is the per-address limit of the sign-in routes. It has its
@@ -157,6 +165,30 @@ type SignIn struct {
 	// Sealer seals the access cookie of each sign-in and opens it on each
 	// request that the session cookie authenticated. Required.
 	Sealer session.Sealer
+	// Switch tells why a provider of the configuration is off. The list of the
+	// sign-in providers shows it. Nil means that each one is on.
+	Switch ProviderSwitch
+}
+
+// ProviderOffReason names why a provider of the configuration of the server
+// signs no person in.
+type ProviderOffReason string
+
+// Values of ProviderOffReason.
+const (
+	// ProviderOn is the reason of a provider that is not off.
+	ProviderOn ProviderOffReason = ""
+	// ProviderOffNotRecorded is a provider whose issuer the server did not
+	// record yet, because maintenance mode refuses the write.
+	ProviderOffNotRecorded ProviderOffReason = "issuer-not-recorded"
+	// ProviderOffChanged is a provider with another issuer in the store.
+	ProviderOffChanged ProviderOffReason = "issuer-changed"
+)
+
+// ProviderSwitch tells whether a provider of the configuration is off.
+type ProviderSwitch interface {
+	// OffReason returns why the provider id is off, or ProviderOn.
+	OffReason(id string) ProviderOffReason
 }
 
 // StoredProviders finds the sign-in providers that the API keeps.
@@ -190,6 +222,17 @@ type signInState struct {
 	devAdmin          identity.Principal
 	// sealer seals the access cookie of each sign-in.
 	sealer session.Sealer
+	// configured is the switch of the providers of the configuration, or nil.
+	configured ProviderSwitch
+}
+
+// offReason returns why the provider id of the configuration is off.
+func (s *signInState) offReason(id string) ProviderOffReason {
+	if s.configured == nil {
+		return ProviderOn
+	}
+
+	return s.configured.OffReason(id)
 }
 
 // provider returns the sign-in provider id: a provider of the
@@ -280,6 +323,7 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 		passwordProviders: passwordProviders,
 		checker:           checker,
 		sealer:            cfg.Sealer,
+		configured:        cfg.Switch,
 		devCode:           cfg.DevCode,
 		devAdmin:          cfg.DevAdmin,
 	}, nil
@@ -352,6 +396,16 @@ func (h *Handler) startSignIn(w http.ResponseWriter, r *http.Request, _ identity
 	provider, ok, err := h.signIn.provider(ctx, r.PathValue("provider"))
 	if err != nil || !ok {
 		h.writeError(ctx, w, cmp.Or(err, errUnknownProvider))
+
+		return
+	}
+
+	// Defense in depth: the method reads the same switch at the start and at
+	// the callback, and refuses too. This check stays so that the answer tells
+	// that this server keeps the provider off, and it does not rely on the
+	// method.
+	if !provider.Stored && h.signIn.offReason(provider.ID) != ProviderOn {
+		h.writeError(ctx, w, errProviderOff)
 
 		return
 	}

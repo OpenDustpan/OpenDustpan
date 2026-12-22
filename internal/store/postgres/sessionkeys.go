@@ -116,6 +116,22 @@ func listSessionKeys(ctx context.Context, q *db.Queries) ([]session.WrappedKey, 
 // AddKey implements session.KeyStore. The insert, the end of the seal of
 // each version and the append of e run in one transaction.
 func (s *Store) AddKey(ctx context.Context, k session.WrappedKey, e audit.Entry) error {
+	return s.addSessionKey(ctx, k, e, sessionkeystore.Add)
+}
+
+// AddFirstKey implements session.KeyStore. The check that the store lists no
+// version runs after the lock of the scope @server, in the transaction of the
+// insert.
+func (s *Store) AddFirstKey(ctx context.Context, k session.WrappedKey, e audit.Entry) error {
+	return s.addSessionKey(ctx, k, e, sessionkeystore.AddFirst)
+}
+
+// addSessionKey runs add in one write transaction, which maintenance mode
+// refuses.
+func (s *Store) addSessionKey(
+	ctx context.Context, k session.WrappedKey, e audit.Entry,
+	add func(ctx context.Context, tx sessionkeystore.Tx, k session.WrappedKey, e audit.Entry) error,
+) error {
 	// Defense in depth: sessionkeystore.Add checks k and e again in the
 	// transaction. These checks stay so that the adapter refuses before it
 	// opens a transaction, and they do not rely on the shared write.
@@ -128,7 +144,7 @@ func (s *Store) AddKey(ctx context.Context, k session.WrappedKey, e audit.Entry)
 	}
 
 	return runServerAuditTx(ctx, s.inTx, func(tx serverAuditTx) error {
-		return sessionkeystore.Add(ctx, sessionKeyTx{q: tx.q, srv: tx}, k, e)
+		return add(ctx, sessionKeyTx{q: tx.q, srv: tx}, k, e)
 	})
 }
 
