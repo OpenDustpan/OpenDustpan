@@ -66,6 +66,15 @@ func startDispatch(ctx context.Context, tx Tx, j *job.Job, d *durable.StartReque
 		return fmt.Errorf("start %s: %w", d.Kind, err)
 	}
 
+	// A phase that had a claim runs again after a replan. Its start key names
+	// the operation of the run before, which has ended. The store starts that
+	// operation again, because no runner can claim an ended operation.
+	if j.Phases[j.Current].Claims > 0 {
+		if err := tx.RestartOperation(ctx, durable.ID(op)); err != nil {
+			return fmt.Errorf("restart %s: %w", op, err)
+		}
+	}
+
 	j.Phases[j.Current].Operation = op
 
 	return nil

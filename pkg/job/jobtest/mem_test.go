@@ -106,7 +106,9 @@ var errUnitBusyIndex = errors.New("unique index on the unit of the jobs that hol
 type memDB struct {
 	mu      sync.Mutex
 	durable durable.Store
-	fences  map[namespace.Name]int64
+	// operations is the store that durable is a handle on.
+	operations *durabletest.Mem
+	fences     map[namespace.Name]int64
 	// nsIDs maps a namespace to its ID, which names its blob scope.
 	nsIDs map[namespace.Name]namespace.ID
 	// records holds the rows that the recorder adds to the jobs.
@@ -136,9 +138,12 @@ type memDB struct {
 }
 
 func newMemDB() *memDB {
+	operations := durabletest.NewMem()
+
 	return &memDB{
 		mu:         sync.Mutex{},
-		durable:    durabletest.NewMem().Store(),
+		durable:    operations.Store(),
+		operations: operations,
 		fences:     map[namespace.Name]int64{},
 		itemKeys:   nil,
 		nsIDs:      map[namespace.Name]namespace.ID{},
@@ -1266,7 +1271,12 @@ func (m *memDB) startOp(ctx context.Context, req *durable.StartRequest) (string,
 func (m *memDB) startPhaseOp(ctx context.Context, j *job.Job, req *durable.StartRequest) (string, error) {
 	start := req.WithLabels(j.Spec.RequiredLabels())
 
-	return m.startOp(ctx, &start)
+	op, err := m.startOp(ctx, &start)
+	if err != nil || j.Phases[j.Current].Claims == 0 {
+		return op, err
+	}
+
+	return op, m.operations.Restart(durable.ID(op))
 }
 
 // followUp starts the follow-up operation of kind k of the job id.
@@ -1512,6 +1522,8 @@ func replanChange(next *job.Job, _ *job.Change, _ time.Time) error {
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""
 	next.Phases[next.Current].Operation = ""
+	next.Phases[next.Current].StartedAt = time.Time{}
+	next.Phases[next.Current].FinishedAt = time.Time{}
 
 	return nil
 }
