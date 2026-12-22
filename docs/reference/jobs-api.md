@@ -403,7 +403,7 @@ path of an input starts with `/inputs`, and an option has a path such as
 | State | Meaning |
 |---|---|
 | `value` | `value` holds the value |
-| `masked` | The server does not show the value. `reason` is `sensitive` when the tool marks the value as sensitive, `unclassified` when the server cannot tell if the value is sensitive, and `not-stored` when the tool left the value out of the plan. A value that is `not-stored` can also be unknown: Pulumi writes the same text for both |
+| `masked` | The server does not show the value. `reason` is `sensitive` when the tool marks the value as sensitive. It is `unclassified` when the server cannot tell if the value is sensitive. It is `not-stored` when the tool left the value out of the plan. A value that is `not-stored` can also be unknown: Pulumi writes the same text for both |
 | `unknown` | The tool knows the value only after the apply |
 | `absent` | This side has no value |
 | `omitted` | The value is too large to show. `size` is its size in bytes |
