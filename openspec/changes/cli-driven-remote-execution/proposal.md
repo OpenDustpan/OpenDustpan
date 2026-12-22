@@ -90,7 +90,7 @@ A read of main at `8375a57` on 22 December 2026 found these gaps. The first vers
 - Decisions that apply: 5 (the form of the run ID), 7 and 8 (current).
 - Changed by: -. Chain to the end: none.
 - Current rule: this ADR.
-- Quote: "The path is `/api/v2/logs/<job ID>/<phase>/<expiry>/<MAC>`."
+- Quote: "The token holds the stable ID of the principal, the expiry and the MAC"
 - Effect: The log URL of the plan has this form. This change keeps the refusal of each apply route until `opentofu-remote-apply` lands.
 - Conflict: none.
 

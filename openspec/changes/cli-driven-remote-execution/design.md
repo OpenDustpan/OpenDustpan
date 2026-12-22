@@ -218,7 +218,7 @@ func (s *Set) Unpack(r io.Reader, root *os.Root) error
 | `POST /api/v2/runs/{run_id}/actions/cancel` | `job:cancel` | 202 |
 | `POST /api/v2/runs/{run_id}/actions/apply` and `/discard` | `job:read` | none, the refusal of ADR 254 decision 7 |
 | `GET /api/v2/plans/{plan_id}` | `job:read`, and `job:read-logs` for `log-read-url` | 200 |
-| `GET /api/v2/logs/{job_id}/{phase}/{expiry}/{mac}` | the signature, then `job:read-logs` of its principal | 200 |
+| `GET /api/v2/logs/{job_id}/{phase}/{token}` | the token, then `job:read-logs` of the principal in it | 200 |
 | `GET /api/v2/organizations/{organization}/runs/queue` and `/capacity` | `namespace:read`, jobs filtered by `job:read` | 200 |
 | `GET /api/v2/workspaces/{workspace_id}/runs` | `unit:read`, runs filtered by `job:read` | 200 |
 | `PATCH /api/v2/workspaces/{workspace_id}` and the route by name, with `execution-mode` | `unit:manage` | 200 |
