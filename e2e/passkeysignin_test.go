@@ -165,6 +165,7 @@ func runPasskeySignInOnStore(t *testing.T, env *e2e.Env, tofu, pulumi e2e.Instal
 type passwordlessUser struct {
 	PrincipalID string `json:"principal"`
 	Subject     string `json:"subject"`
+	SetUpCode   string `json:"setUpCode"`
 }
 
 // makePasswordlessUser makes the namespace and the local user pat, who has no

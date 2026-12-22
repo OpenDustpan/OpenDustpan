@@ -1,0 +1,154 @@
+# Ask for a second factor after a password
+
+This guide shows how to turn on built-in MFA, how a person signs in with a
+password and a passkey, and what to check before you require MFA for everyone.
+
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
+Built-in MFA applies to each password sign-in: a local user, and a person of an
+LDAP directory. A sign-in through an OpenID, OAuth 2.0 or trusted header
+provider does not change. The provider asks for its own factors. A sign-in with
+a passkey alone does not change either, because a passkey has two factors.
+
+## What you need
+
+- A server with a public URL, so that a person can add a passkey. See
+  [Add and remove a passkey](passkeys.md).
+- The action `server:manage-settings`. The `site-administrator` role holds it.
+- The bootstrap admin token or another token of an administrator, in `$TOKEN`.
+
+A passkey is the only factor that a person can add now. The sign-in also takes
+a TOTP code and a recovery code, but no route adds them yet.
+
+## When the server asks
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `mfa.enabled` | `false` | Turns built-in MFA on or off. |
+| `mfa.requireForAll` | `false` | Each password sign-in needs a second factor. |
+| `mfa.enrollmentGraceDays` | `0` | No effect in this version. It is for the days in which a person can add a first factor. |
+
+While `mfa.enabled` is `true`, a password sign-in needs a second factor in each
+of these cases:
+
+- The person has a factor.
+- `mfa.requireForAll` is `true`.
+- The installation has an identity provider or an LDAP provider, and
+  `signIn.localPassword.enabled` is `"true"`.
+
+In each other case, the password gives a session. While `mfa.enabled` is
+`false`, a local password next to an identity provider answers `403` with
+`local-user.second-factor-required`.
+
+## Turn built-in MFA on
+
+Read the settings, and note the `ETag` header:
+
+```sh
+curl -si -H "Authorization: Bearer $TOKEN" \
+  https://dustpan.example.com/api/dustpan/v1/settings
+```
+
+Put the `ETag` value in `If-Match`. Send a new random `Idempotency-Key` with
+each change:
+
+```sh
+curl -si -X PATCH -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/merge-patch+json" \
+  -H 'If-Match: "3"' -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"mfa.enabled":true}' \
+  https://dustpan.example.com/api/dustpan/v1/settings
+```
+
+The change applies at once, with no restart. A change back to `false` can make
+the installation less secure. With `freshAuthEnabled` on, it needs a fresh
+sign-in.
+
+## Before you require MFA for everyone
+
+> **Warning:** A person with no factor cannot sign in with a password while
+> `mfa.requireForAll` is `true`. The person cannot add a first factor either,
+> because that needs a session.
+
+Do these steps before you set `mfa.requireForAll` to `true`:
+
+1. Ask each person with a password to add a passkey.
+2. Sign in as an administrator with a password and a passkey, and keep that
+   session open.
+3. Make sure that a second administrator can sign in with a passkey.
+
+The same warning applies when you add an identity provider to an installation
+that uses local passwords.
+
+## Sign in with a password and a passkey
+
+The browser gives the password:
+
+```sh
+curl -si -c pending.txt -X POST -H "Content-Type: application/json" \
+  -d '{"userName":"alice","password":"<password>"}' \
+  https://dustpan.example.com/api/dustpan/v1/sign-in/password
+```
+
+The answer is `202` with the cookie `__Host-dustpan_pending` and no session
+cookie. A `204` means that the sign-in needs no second factor. The pending
+sign-in lives 5 minutes and gives no access.
+
+Start the passkey ceremony with the pending cookie:
+
+```sh
+curl -s -b pending.txt -X POST \
+  https://dustpan.example.com/api/dustpan/v1/sign-in/second-factor/passkey-options
+```
+
+The browser gives the options to `navigator.credentials.get`. Then it sends the
+response of the authenticator to `POST /api/dustpan/v1/sign-in/second-factor`:
+
+```json
+{ "method": "passkey", "response": { "id": "...", "type": "public-key" } }
+```
+
+The answer is `204` with the session cookie. It also removes the pending cookie.
+The [Passkeys API](../reference/passkeys-api.md#give-the-second-factor) lists
+the methods and the answers.
+
+A passkey or a TOTP code after the password gives a fresh step. A recovery code
+signs the person in, but gives no fresh step.
+
+## Limits
+
+- A pending sign-in takes 4 attempts. The fifth attempt ends it, also with a
+  good factor. The person then gives the password again.
+- Each refusal also counts for the source address, in the same budget as a
+  wrong password.
+- The server clears the failed passwords of a person only after the second
+  factor. So after 10 passwords in a row with no second factor, the server
+  locks the user name for that source, also when the passwords are correct.
+
+## Read the audit log
+
+| Action | Meaning |
+| --- | --- |
+| `sign-in.second-factor-asked` | A correct password waits for its second factor. |
+| `sign-in.second-factor-refused` | A second factor gave no session. The entry names the cause. |
+| `session:sign-in` | The session started. The change `secondFactor` names the factor. |
+
+An entry `sign-in.second-factor-asked` with no `session:sign-in` after it can
+mean that another person knows the password. Reset the password
+([Local users](local-users.md)).
+
+## After a restore
+
+A backup does not hold the recovery codes or the pending sign-ins. A restore
+that replaces the access tables removes the recovery codes, and each person then
+makes new codes. It also replaces the passkeys with the ones of the backup. See
+[Backup, restore and upgrade](backup-restore-upgrade.md).
+
+## If a sign-in fails
+
+| Answer | Cause | What to do |
+| --- | --- | --- |
+| `401` `mfa.second-factor-failed` | The factor is wrong, or the pending sign-in is over. The audit log has the cause. | Sign in again with the password. |
+| `403` `local-user.second-factor-required` | An identity provider exists, and `mfa.enabled` is `false`. | Set `mfa.enabled` to `true`. |
+| `429` | The source address used its budget. | Wait for the time in `Retry-After`. |
+| `503` `mfa.unavailable` | The server cannot read a policy, a factor or a store. It gives no session. | Read the server log, then try again. |

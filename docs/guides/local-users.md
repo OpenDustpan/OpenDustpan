@@ -49,9 +49,10 @@ While the password sign-in is off, the sign-in, the set-up of a password and
 a reset answer `403` with the error code `local-user.password-sign-in-off`.
 
 A password sign-in next to an identity provider needs a second factor. The
-server cannot ask for a second factor yet. So when you set the switch to
-`"true"` on an installation with an identity provider, each password sign-in
-answers `403` with the error code `local-user.second-factor-required`.
+server asks for it only while the setting `mfa.enabled` is `true`. While it is
+`false` on an installation with an identity provider, each password sign-in
+answers `403` with the error code `local-user.second-factor-required`. See
+[Ask for a second factor after a password](mfa.md).
 
 ## Make a local user
 

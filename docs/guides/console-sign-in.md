@@ -426,7 +426,7 @@ record in the fields `freshKind` and `freshAt`.
 | A passkey with user verification | Yes, for each sign-in method. |
 | A password and a second factor | Yes, for each sign-in method. |
 | A new authentication at an OpenID, SAML or CAS provider | Yes. |
-| A password alone, local or LDAP | Only for a person with no passkey, when the installation has no identity provider and `mfa.requireForAll` is off. |
+| A password alone, local or LDAP | Only for a person with no factor, when the installation has no identity provider and `mfa.requireForAll` is off. |
 | A plain OAuth 2.0 provider or the trusted header of a proxy | No. Do the step with a passkey. |
 | A dev sign-in, or a session renewed after a password change | No. |
 

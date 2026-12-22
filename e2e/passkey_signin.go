@@ -29,6 +29,9 @@ import (
 const (
 	signInCoveringTest     = "TestPasskeySignIn"
 	breakGlassCoveringTest = "TestBreakGlassPasskey"
+
+	// secondFactorCoveringTest gives a passkey after a password.
+	secondFactorCoveringTest = "TestSecondFactorSignIn"
 )
 
 // passkeySignInAllowEntries returns the routes of the passkey sign-in. No CLI
@@ -47,6 +50,14 @@ func passkeySignInAllowEntries() []AllowEntry {
 		{
 			Method: "POST", Path: "/api/dustpan/v1/sign-in/passkey/finish", CoveringTest: signInCoveringTest,
 			Reason: reason,
+		},
+		{
+			Method: "POST", Path: "/api/dustpan/v1/sign-in/second-factor", CoveringTest: secondFactorCoveringTest,
+			Reason: reason,
+		},
+		{
+			Method: "POST", Path: "/api/dustpan/v1/sign-in/second-factor/passkey-options",
+			CoveringTest: secondFactorCoveringTest, Reason: reason,
 		},
 	}
 }
