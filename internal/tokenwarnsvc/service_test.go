@@ -281,7 +281,8 @@ func checkDenied(t *testing.T, f *source, err error, reason string) {
 
 	e := f.entries[0]
 	if e.Outcome != audit.OutcomeDenied || e.Subject != subject || e.Namespace != audit.ServerScope ||
-		e.Action != tokenwarnsvc.AuditAction || e.Object != tokenwarnsvc.AuditObject || e.PrincipalKind != audit.PrincipalKindService ||
+		e.Action != tokenwarnsvc.AuditAction || e.Object != tokenwarnsvc.AuditObject ||
+		e.PrincipalKind != audit.PrincipalKindService ||
 		!strings.HasPrefix(e.Reason, reason) {
 		t.Fatalf("audit entry = %+v", e)
 	}
@@ -311,8 +312,9 @@ func TestTokenWarningsMaintenance(t *testing.T) {
 			f := fixture()
 			f.allow, f.authErr, f.fail = allow, identity.ErrDenied, "maintenance"
 
-			if _, err := f.service(t).Run(t.Context()); !errors.Is(err, maintenance.ErrInMaintenance) {
-				t.Fatalf("Run error = %v, want ErrInMaintenance", err)
+			_, err := f.service(t).Run(t.Context())
+			if !errors.Is(err, maintenance.ErrInMaintenance) || errors.Is(err, tokenwarnsvc.ErrAudit) != (allow == 0) {
+				t.Fatalf("Run error = %v, want ErrInMaintenance, and ErrAudit for the entry of a denied run", err)
 			}
 		})
 	}

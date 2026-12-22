@@ -59,7 +59,7 @@ func TestDeniedTokenWarningRunWritesOneEntry(t *testing.T) {
 			t.Parallel()
 
 			entries := &flakyAudit{ServerStore: nil, mu: sync.Mutex{}, fails: tc.fails, entries: nil}
-			op := runDeniedWarnings(t, entries, tc.denial)
+			op := runWarnings(t, entries, tc.denial)
 
 			if op.State != durable.StateFailed || op.Failures != tc.failures {
 				t.Fatalf("operation = %+v, want failed after %d failures", op, tc.failures)
@@ -75,6 +75,42 @@ func TestDeniedTokenWarningRunWritesOneEntry(t *testing.T) {
 	}
 }
 
+// TestTokenWarningRunRetriesAnOrdinaryError runs a warning job whose token read
+// fails. Only a denied run is final: the runner tries this one again until the
+// limit, and it writes no denied entry.
+func TestTokenWarningRunRetriesAnOrdinaryError(t *testing.T) {
+	t.Parallel()
+
+	entries := &flakyAudit{ServerStore: nil, mu: sync.Mutex{}, fails: 0, entries: nil}
+
+	op := runWarnings(t, entries, nil)
+	if op.State != durable.StateFailed || op.Failures != durable.DefaultMaxAttempts {
+		t.Fatalf("operation = %+v, want failed after %d failures", op, durable.DefaultMaxAttempts)
+	}
+
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+
+	if n := len(entries.entries); n != 0 {
+		t.Fatalf("%d audit entries, want none", n)
+	}
+}
+
+// brokenTokens is a token store that always fails.
+type brokenTokens struct{}
+
+func (brokenTokens) List(context.Context, accesstoken.PageRequest) (accesstoken.Page, error) {
+	var none accesstoken.Page
+
+	return none, errTokenRead
+}
+
+func (brokenTokens) Get(context.Context, string) (accesstoken.Token, error) {
+	var none accesstoken.Token
+
+	return none, errTokenRead
+}
+
 // denyAll is an authorizer that answers err to each question.
 type denyAll struct{ err error }
 
@@ -88,9 +124,10 @@ func (d denyAll) ListObjects(context.Context, identity.Principal, identity.Actio
 	return none, d.err
 }
 
-// runDeniedWarnings starts one operation of the warning job with an authorizer
-// that answers denial, and returns the operation at its end.
-func runDeniedWarnings(t *testing.T, entries *flakyAudit, denial error) durable.Operation {
+// runWarnings starts one operation of the warning job with an authorizer that
+// answers denial and a token store that fails, and returns the operation at its
+// end.
+func runWarnings(t *testing.T, entries *flakyAudit, denial error) durable.Operation {
 	t.Helper()
 
 	st := openScheduleChainStore(t)
@@ -104,7 +141,7 @@ func runDeniedWarnings(t *testing.T, entries *flakyAudit, denial error) durable.
 	s := testServer(st.DurableOperations(), "one")
 
 	s.tokenWarnings, err = tokenwarnsvc.New(tokenwarnsvc.Config{
-		Tokens: new(accesstoken.Service), Owners: st, Outbox: outbox, Principal: runAs,
+		Tokens: brokenTokens{}, Owners: st, Outbox: outbox, Principal: runAs,
 		Authorizer: denyAll{err: denial}, Audit: entries, Now: time.Now, Logger: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
