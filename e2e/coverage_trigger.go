@@ -31,6 +31,7 @@ func coverageTriggerRoutes(tb testing.TB, namespaces *namespace.Service) []Route
 	}
 
 	handler, err := triggersapi.NewHandler(triggersapi.Config{
+		AddressGate:    nil,
 		Namespaces:     namespaces,
 		Workers:        nil,
 		Units:          coverageReader{},

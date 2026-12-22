@@ -185,7 +185,8 @@ func newSpyRigLogged(
 	}
 
 	h, err := triggers.NewHandler(triggers.Config{
-		Namespaces: namespaces, Units: liar, Store: spy, Manager: manager, Limits: newLimits(),
+		AddressGate: nil,
+		Namespaces:  namespaces, Units: liar, Store: spy, Manager: manager, Limits: newLimits(),
 		Settings: nil, Workers: nil, Authenticator: tokenAuthenticator{}, Authorizer: authz,
 		Audit:          &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil},
 		OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil, Logger: logger,
