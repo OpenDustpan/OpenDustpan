@@ -456,6 +456,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 		routes:         nil,
 	}
 
+	reg.setGuard(h.guard, cfg.Registry)
+
 	// A handler with no SetFreshPolicy call requires the fresh step.
 	h.SetFreshPolicy(nil)
 
