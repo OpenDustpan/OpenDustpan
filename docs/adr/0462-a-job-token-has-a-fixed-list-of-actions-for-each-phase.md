@@ -28,15 +28,18 @@ come from this condition.
 1. **An allowlist.** The server holds one list of actions for a phase that did
    not pass the apply decision, and one for a phase that did. A job token gets an
    action on the unit of its job only when the list of its phase holds the action
-   and the starter holds it too. An unknown phase gets nothing.
-2. **The lists.**
+   and the starter holds it too. An unknown phase gets nothing. The one exception to
+   the check of the starter is the plan of a protected branch in ADR 213 decision 2. It stays.
+2. **The lists.** They are an upper limit, and they give nothing that another decision
+   refuses. A plan gets `unit:decrypt` and unmasked state only under the conditions of
+   ADR 213 decision 2, as ADR 300 decision 9 and ADR 353 change them.
 
    | Action | Plan | Apply | Reason |
    |---|---|---|---|
    | `unit:read` | yes | yes | The tool finds its stack or workspace. |
    | `unit:read-outputs`, `unit:read-secrets` | yes | yes | The tool reads the state and the outputs. |
    | `unit:decrypt` | yes | yes | A plan reads the secrets of its own unit. |
-   | `unit:write` | lock only | yes | A plan takes and releases its own lock or update lease. An apply writes state. |
+   | `unit:write` | lock, update lease and events of its own plan | yes | A plan takes and releases its own lock or update lease, and sends its events. An apply writes state. |
    | `unit:claim-register` | yes | yes | A job registers the apply claim of a plan before the apply phase opens. |
    | `job:read` | own job only | own job only | A step reads the state of its job. The answer names no person. |
    | `unit:encrypt` | no | yes | The Pulumi CLI encrypts the secrets that it writes. |
@@ -53,12 +56,17 @@ come from this condition.
    `read`, and the apply with `write`. The attachments decide, so this open is not on
    the list of decision 2, and the starter needs no `profile:open`. The server checks
    the attachment authority at each open. A job token opens no other profile and no
-   other revision. It reads only a session that the same job opened. It lists no
-   profile, and reads no revision, no difference, no tag and no settings.
+   other revision. An import is never opened by itself: the root of an open is a profile that an
+   attachment of the job names. It reads only a session that the same job opened. It lists no
+   profile, and reads no revision, no difference, no tag and no settings. The rules for
+   code that is not trusted also apply: ADR 405, ADR 409 and ADR 413. So a plan of a
+   branch that is not protected opens no profile by default.
 5. **A list of routes.** One action can open many routes, for example `unit:read`.
    So a job token reaches only the routes that its tool uses, the claim routes, the
    shared outputs of ADR 213 and the document of its own job. A new route is closed
-   until a change adds it to the list. These routes serve decision 4:
+   until a change adds it to the list. The list is in the code, next to the route table. A
+   test compares the two, and fails for a route with no decision. The catalog of code
+   rules shows the lists of decisions 2 and 5. These routes serve decision 4:
 
    | Route | Caller |
    |---|---|
@@ -81,10 +89,20 @@ come from this condition.
    of that principal decide. The plan gets a principal that reads, and the apply gets
    one that writes. Nobody copies a long-lived token. A separate ADR decides which credential this is.
 9. **A refusal that a person can act on.** The server answers 403 and writes a denied
-   audit entry with the job ID. The text has three parts: the action, the fact that the
-   job token lacks it (and not the person), and one next step. The OpenDustpan provider
-   and the CLIs show this text, not only the number 403. A request for an object that
-   the token must not know about gets 404.
+   audit entry with the job ID. The text says what the job token lacks (and not the
+   person), and gives one next step. The OpenDustpan provider and the CLIs show this
+   text, not only the number 403. There is one text for each case:
+
+   | Case | The text says |
+   |---|---|
+   | No phase has the action | The action, and that a person does it outside the job with their own access token |
+   | Only the apply phase has the action | The action, and that a job does it only in its apply phase |
+   | The route is closed, or a write is not the job's own work | That a job token cannot use this, and that a person does it outside the job |
+   | Another unit | That the job token is for one unit only, and that the job shows its unit |
+
+   When the credential of decision 8 exists, the text for a management action names it
+   as the next step. A request for an object that the token must not know about gets 404,
+   and also writes a denied audit entry. An example of the first case:
 
    ```text
    job token may not do the action unit:manage-access in the current phase of the job.
@@ -100,6 +118,14 @@ has neither yet: the profile service refuses each open with a job token.
 The unit `payments/prod` attaches the profile `payments/aws-prod`. The module has:
 
 ```hcl
+terraform {
+  required_providers {
+    opendustpan = {
+      source = "opendustpan/opendustpan"
+    }
+  }
+}
+
 provider "opendustpan" {}
 
 ephemeral "opendustpan_profile" "prod" {
@@ -107,10 +133,13 @@ ephemeral "opendustpan_profile" "prod" {
 }
 ```
 
-The provider block is empty. The launcher gives the job token to the provider through
-the credentials helper. The plan opens the profile with the access `read`, and the
+The source address is an example: the provider has no released address yet. The provider
+block is empty. The launcher sets `TF_CLOUD_HOSTNAME` and `TF_CLOUD_ORGANIZATION` for
+the step, so the provider knows the host and the namespace (ADR 209 decision 4). It gives
+the job token through the credentials helper. The plan opens the profile with the access `read`, and the
 apply opens it again with `write`. When the unit does not attach the profile, the open
-fails, and the error names the attachment to make.
+fails, and the error says to attach it to the unit. The error is the same when no such
+profile exists, so the code of a plan cannot find the names of profiles.
 
 The second example, how to manage OpenDustpan from a job, comes with the ADR that
 decides the credential of decision 8.
