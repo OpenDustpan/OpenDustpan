@@ -111,11 +111,14 @@ the caller, the action, the workspace, the job ID, the source kind and the
 reason. Each refusal of a start by a caller who may read the namespace writes
 an entry of the refusal: a refused action, the policy, the agent mode, a
 change freeze, the limit of open jobs, an enforced gate, a start that the
-server cannot do and a code location whose repository the server refuses. The
+server cannot do, a start with edits that the Git host refuses or that is above
+the limit of edits in one minute, and a code location whose repository the server refuses. The
 entry of a refused location has the action `unit:run-plan`, the stack or
 workspace and the reason "the repository of the code location is not valid".
 It does not hold the repository. Another request that is not valid writes no
 entry of a refusal.
+A start that fails because the Git host does not answer (503) writes no entry
+of a refusal.
 For one caller, one action and one namespace, the server writes the first
 entry of each window and counts the others.
 

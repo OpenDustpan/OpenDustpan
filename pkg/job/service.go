@@ -420,7 +420,7 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 		return first, false, err
 	}
 
-	spec, err := s.planOf(ctx, unit, &req)
+	spec, err := s.planOf(ctx, a, unit, &req)
 	if err != nil {
 		return Job{}, false, err
 	}

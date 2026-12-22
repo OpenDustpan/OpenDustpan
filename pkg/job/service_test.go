@@ -1538,6 +1538,7 @@ func TestStartKeyConflictForAnotherRequest(t *testing.T) {
 			t.Parallel()
 
 			r := newRig(t)
+			r.authz.allow[string(job.ActionUnitWriteBack)+" "+r.unit.String()] = true
 
 			first := r.plan("same-key")
 			tt.first(&first)
@@ -2089,6 +2090,45 @@ func TestStartWithEditsAsksTheGateFirst(t *testing.T) {
 	refused, ok := errors.AsType[*job.StartRefusalError](err)
 	if !ok || refused.Action != job.ActionUnitWriteBack {
 		t.Fatalf("refusal = %+v, want the action %s", refused, job.ActionUnitWriteBack)
+	}
+}
+
+// TestStartWithEditsNeedsTheWriteBackActionFirst sends edits with no executor. A
+// caller with a different start action learns no gate and starts no plan.
+func TestStartWithEditsNeedsTheWriteBackActionFirst(t *testing.T) {
+	t.Parallel()
+
+	r := newEditRig(t)
+	r.gates.enforced = []job.EnforcedGate{{Scope: "installation", ID: "no-edits", Point: "state.write"}}
+	delete(r.authz.allow, string(job.ActionUnitWriteBack)+" "+r.unit.String())
+	r.authz.allow[string(job.ActionUnitRunApply)+" "+r.unit.String()] = true
+
+	req := r.edit("", "3")
+	req.Executor = ""
+
+	_, err := r.svc.Start(t.Context(), actorOf("ada"), req)
+
+	denied, ok := errors.AsType[*job.DeniedError](err)
+	if !ok || denied.Action != job.ActionUnitWriteBack || r.planner.calls != 0 {
+		t.Fatalf("Start = %v after %d plans, want a denial of %s", err, r.planner.calls, job.ActionUnitWriteBack)
+	}
+}
+
+// TestStartWithEditsAsksTheGateAgain saves a gate while the planner runs.
+func TestStartWithEditsAsksTheGateAgain(t *testing.T) {
+	t.Parallel()
+
+	r := newEditRig(t)
+	plan := r.planner.spec
+	r.planner.spec = func(u identity.Object, req *job.StartRequest) job.Spec {
+		r.gates.enforced = []job.EnforcedGate{{Scope: "installation", ID: "no-edits", Point: "state.write"}}
+
+		return plan(u, req)
+	}
+
+	_, err := r.svc.Start(t.Context(), actorOf("ada"), r.edit("", "3"))
+	if !errors.Is(err, job.ErrGateEnforced) || len(r.store.creates) != 0 {
+		t.Fatalf("Start = %v with %d jobs, want ErrGateEnforced and no job", err, len(r.store.creates))
 	}
 }
 
