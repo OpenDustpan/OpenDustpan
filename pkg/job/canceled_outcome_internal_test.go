@@ -49,6 +49,7 @@ func TestChangeBegan(t *testing.T) {
 		{"an unknown kind of phase with no record", []Phase{phase("later")}, 0, true},
 		{"an unknown step", []Phase{phase(PhasePlan, "other")}, 0, true},
 		{"a deliver phase", []Phase{phase(PhaseDeliver)}, 0, true},
+		{"a deliver phase with a step that changes nothing", []Phase{phase(PhaseDeliver, "plan")}, 0, true},
 		{"a deliver phase that began its commit", []Phase{phase(PhaseDeliver, WriteBackStepCommit)}, 0, true},
 		{"no phase", nil, 0, true},
 		{"a phase out of range", []Phase{phase(PhasePlan)}, 1, true},

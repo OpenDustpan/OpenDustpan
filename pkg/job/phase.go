@@ -113,9 +113,9 @@ func AfterLostClaim(steps []Step, records []StepRecord, ev Event) (Event, string
 
 // ChangeBegan reports whether a phase of j up to the current one can have changed
 // something. It reads only the step records of the server, and never what an executor says
-// about its end. It fails closed: beside a recorded change, a deliver phase, a phase other
-// than a plan phase with no record of a step, and a job with no current phase count as a
-// change.
+// about its end. It fails closed: beside a recorded change, a phase other than a plan
+// phase with no record of a step and a job with no current phase count as a change. So a
+// deliver phase always counts.
 func (j *Job) ChangeBegan() bool {
 	if j.Current < 0 || j.Current >= len(j.Phases) {
 		return true
@@ -126,14 +126,9 @@ func (j *Job) ChangeBegan() bool {
 	}
 
 	return slices.ContainsFunc(j.Phases[:j.Current+1], func(p Phase) bool {
-		// Defense in depth: a commit can be in git with no record of its step. This check
-		// does not rely on the check of the records.
-		if p.Kind == PhaseDeliver {
-			return true
-		}
-
-		// An executor said that this phase ended, so a phase that can change resources
-		// has a record of its first step. With no record, nobody knows what ran.
+		// An executor said that this phase ended, so a phase that can change resources or
+		// deliver a commit has a record of its first step. With no record, nobody knows
+		// what ran.
 		return p.Kind != PhasePlan && len(p.Steps) == 0
 	})
 }
