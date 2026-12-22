@@ -106,7 +106,7 @@ func TestPasskeySignInChallengeCookie(t *testing.T) {
 		t.Fatalf("challenge: %v", err)
 	}
 
-	claims, err := e.ring.StateSealer().OpenChallenge(t.Context(), c.Value, time.Now())
+	claims, err := e.ring.StateSealer().OpenChallenge(t.Context(), c.Value, e.f.sessions.Now())
 	if err != nil || !bytes.Equal(claims.Challenge[:], challenge) || claims.Kind != string(mfa.CeremonySignIn) {
 		t.Fatalf("sealed claims = %+v, %v, want the challenge of the options", claims, err)
 	}
@@ -115,7 +115,7 @@ func TestPasskeySignInChallengeCookie(t *testing.T) {
 		t.Errorf("entries of a start = %+v, want none", fresh)
 	}
 
-	_, err = e.f.store.TakeChallenge(t.Context(), mfa.DigestOf(challenge), time.Now())
+	_, err = e.f.store.TakeChallenge(t.Context(), mfa.DigestOf(challenge), e.f.sessions.Now())
 	if !errors.Is(err, mfa.ErrNotFound) {
 		t.Errorf("take of the challenge: err = %v, want ErrNotFound: a start stores no row", err)
 	}
@@ -138,7 +138,7 @@ func (e *passkeySignInEnv) resealed(
 ) string {
 	t.Helper()
 
-	c, err := e.ring.StateSealer().OpenChallenge(t.Context(), e.cookie.Value, time.Now())
+	c, err := e.ring.StateSealer().OpenChallenge(t.Context(), e.cookie.Value, e.f.sessions.Now())
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -209,7 +209,7 @@ func TestPasskeySignInRefusesABadCookie(t *testing.T) {
 			value: func(t *testing.T, e *passkeySignInEnv) string {
 				t.Helper()
 
-				v, err := e.ring.StateSealer().SealNonce(t.Context(), time.Now())
+				v, err := e.ring.StateSealer().SealNonce(t.Context(), e.f.sessions.Now())
 				if err != nil {
 					t.Fatalf("seal a nonce: %v", err)
 				}
