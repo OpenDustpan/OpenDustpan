@@ -38,13 +38,13 @@ func TestCheckRevealFreshNeedsTheSessionOfAPerson(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			var target target
+			var unit target
 
 			p := person
 			tc.change(&p)
-			target.proof = tc.proof
+			unit.proof = tc.proof
 
-			if err := h.checkRevealFresh(t.Context(), p, &target); (err == nil) != tc.allowed {
+			if err := h.checkRevealFresh(t.Context(), p, &unit); (err == nil) != tc.allowed {
 				t.Errorf("checkRevealFresh = %v, want allowed %v", err, tc.allowed)
 			}
 		})
