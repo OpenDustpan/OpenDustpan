@@ -865,10 +865,11 @@ type engineFailure struct {
 // that does not answer counts as no match, and only for a gate that skips.
 func engineFailures() map[string]engineFailure {
 	return map[string]engineFailure{
-		"broken, fail":    {engineErr: errEngineDown, onError: gate.OnErrorFail, wantErr: gate.ErrUnavailable},
-		"broken, skip":    {engineErr: errEngineDown, onError: gate.OnErrorSkip, wantErr: gate.ErrUnavailable},
-		"no answer, fail": {engineErr: noAnswer(), onError: gate.OnErrorFail, wantErr: gate.ErrUnavailable},
-		"no answer, skip": {engineErr: noAnswer(), onError: gate.OnErrorSkip, wantErr: nil},
+		"broken, fail":     {engineErr: errEngineDown, onError: gate.OnErrorFail, wantErr: gate.ErrUnavailable},
+		"broken, skip":     {engineErr: errEngineDown, onError: gate.OnErrorSkip, wantErr: gate.ErrUnavailable},
+		"bad answer, skip": {engineErr: badAnswer(), onError: gate.OnErrorSkip, wantErr: gate.ErrUnavailable},
+		"no answer, fail":  {engineErr: noAnswer(), onError: gate.OnErrorFail, wantErr: gate.ErrUnavailable},
+		"no answer, skip":  {engineErr: noAnswer(), onError: gate.OnErrorSkip, wantErr: nil},
 	}
 }
 
@@ -972,6 +973,35 @@ func TestChangePlannedEngineDownPerUnit(t *testing.T) {
 	if rec.Result != gate.ResultError || rec.Units[0].Result != gate.ResultError ||
 		rec.Units[1].Result != gate.ResultAllow {
 		t.Fatalf("record = %+v, want an error of the change and of the first unit only", rec)
+	}
+}
+
+// TestChangePlannedInvalidGateKeepsItsDiagnostic has a gate that is not valid
+// beside a gate that skips an engine with no answer. The refusal is the fault of
+// the first gate, and its record keeps the message of the engine.
+func TestChangePlannedInvalidGateKeepsItsDiagnostic(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct{ evaluate, check error }{
+		"no answer to the evaluation":      {evaluate: noAnswer(), check: nil},
+		"no answer to the check of gate b": {evaluate: nil, check: lateCheckError{gate: "b"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newPlannedEnvWith(t, plannedUnits(t), tc.evaluate, tc.check, changeProducer(), planProducer(1))
+			e.putPlannedGate(t, newSWGate(atUnit, "a", "context.nothing > 0", gate.OutcomeDeny, ""))
+			e.putPlannedGate(t, newSWGate(atUnit, "b", destroys, gate.OutcomeDeny, "").skippingErrors())
+
+			_, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+			if !errors.Is(err, gate.ErrRuleFailed) || errors.Is(err, gate.ErrUnavailable) {
+				t.Fatalf("Evaluate() = %v, want ErrRuleFailed", err)
+			}
+
+			if d := e.onlyRecord(t).Units[0].Gates[0].Diagnostic; !strings.Contains(d, "nothing") {
+				t.Fatalf("diagnostic = %q, want the message of the engine", d)
+			}
+		})
 	}
 }
 

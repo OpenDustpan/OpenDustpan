@@ -115,6 +115,11 @@ type swEngine struct {
 }
 
 func (e swEngine) Check(ctx context.Context, schema gate.Schema, policies []gate.Policy) ([]gate.Diagnostic, error) {
+	late, ok := errors.AsType[lateCheckError](e.failCheck)
+	if ok && policies[0].ID.ID != late.gate {
+		return e.Engine.Check(ctx, schema, policies)
+	}
+
 	if e.failCheck != nil {
 		return nil, e.failCheck
 	}
@@ -123,6 +128,10 @@ func (e swEngine) Check(ctx context.Context, schema gate.Schema, policies []gate
 }
 
 func (e swEngine) Evaluate(ctx context.Context, set gate.PolicySet, reqs []gate.Request) ([]gate.Answer, error) {
+	if fixed, ok := errors.AsType[answersError](e.fail); ok {
+		return fixed.answers, nil
+	}
+
 	if e.fail != nil {
 		return nil, e.fail
 	}
@@ -709,7 +718,49 @@ func TestEngineErrorFailsClosed(t *testing.T) {
 
 // noAnswer returns the error of an engine that does not answer, as the Engine
 // port documents it.
-func noAnswer() error { return fmt.Errorf("%w: no answer", gate.ErrUnavailable) }
+func noAnswer() error { return fmt.Errorf("%w: no answer", gate.ErrNoAnswer) }
+
+// badAnswer returns the error of an engine whose answer does not authenticate.
+func badAnswer() error {
+	return fmt.Errorf("%w: the answer does not authenticate", gate.ErrUnavailable)
+}
+
+// TestEngineAnswerIsRefused has a gate with onError skip and an engine that
+// answers, but not to the request. A sender of a bad answer passes no gate.
+func TestEngineAnswerIsRefused(t *testing.T) {
+	t.Parallel()
+
+	for name, answers := range map[string][]gate.Answer{
+		"no answer for the request": {},
+		"another request ID": {
+			{RequestID: "opentofu:acme/other", Matched: nil, Diagnostics: nil, StateIndependent: nil},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newSWEnv(t, swUnits{collections: nil, labels: nil}, answersError{answers})
+			e.putGate(t, newSWGate(atUnit, "a", "", gate.OutcomeDeny, "x").skippingErrors())
+
+			_, err := e.svc.GuardStateWrite(t.Context(), swWrite(t, "alice", "web", gate.OperationLock))
+			if !errors.Is(err, gate.ErrUnavailable) || errors.Is(err, gate.ErrNoAnswer) {
+				t.Fatalf("GuardStateWrite() = %v, want ErrUnavailable and not ErrNoAnswer", err)
+			}
+		})
+	}
+}
+
+// lateCheckError is an engine with no answer to the check of one gate only.
+type lateCheckError struct{ gate gate.ID }
+
+func (lateCheckError) Error() string { return "no answer to the check" }
+
+func (lateCheckError) Unwrap() error { return gate.ErrNoAnswer }
+
+// answersError makes swEngine give answers and no error.
+type answersError struct{ answers []gate.Answer }
+
+func (answersError) Error() string { return "the engine gives fixed answers" }
 
 // TestEngineDoesNotAnswer has an engine that gives no answer. Only a gate with
 // onError fail then stops the write. The record shows each gate in error.

@@ -188,7 +188,8 @@ type gateRun struct {
 	refusal    *RefusalError
 	policy     ApproverPolicy
 	// onlyErrors is true when the gates in error are the only reason of the
-	// refusal: no deny, no approval and no engine failure.
+	// refusal: no deny, no approval and no engine failure that
+	// stops the change.
 	onlyErrors bool
 }
 
@@ -569,8 +570,8 @@ func stateWriteFacts(
 // this build is valid. Each other gate is checked again with the engine, and a
 // diagnostic makes it invalid. A gate of another decision point is always
 // checked: its schema holds the path sets of its scope, and CheckedWith does
-// not name them. recheck returns the diagnostic of each invalid gate, or the
-// error of an engine that cannot check. A gate that was not checked then stays
+// not name them. recheck returns the diagnostic of each invalid gate that it
+// found, and the error of an engine that cannot check. A gate that was not checked then stays
 // valid, so the result says that the engine failed and not the gate. schemaFor
 // gives the schema of a gate.
 func (s *Service) recheck(
@@ -594,7 +595,7 @@ func (s *Service) recheck(
 
 		diags, err := s.engine.Check(ctx, schema, []Policy{gatePolicy(g)})
 		if err != nil {
-			return nil, engineError(fmt.Errorf("%w: check gate %s: %w", ErrUnavailable, g.PolicyID(), err), err)
+			return invalid, fmt.Errorf("%w: check gate %s: %w", ErrUnavailable, g.PolicyID(), err)
 		}
 
 		if len(diags) > 0 {
@@ -646,7 +647,7 @@ func (s *Service) askEngine(
 
 	answers, err := s.engine.Evaluate(ctx, set, requests)
 	if err != nil {
-		return nil, engineError(fmt.Errorf("%w: %w", ErrUnavailable, err), err)
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 
 	if len(answers) != len(requests) {
@@ -664,27 +665,6 @@ func (s *Service) askEngine(
 	return answers, nil
 }
 
-// noAnswerError marks the error of an engine that does not answer. Only such
-// an error counts as no match for a gate with OnErrorSkip.
-type noAnswerError struct{ err error }
-
-// Error returns the text of the marked error.
-func (e noAnswerError) Error() string { return e.err.Error() }
-
-// Unwrap returns the marked error.
-func (e noAnswerError) Unwrap() error { return e.err }
-
-// engineError returns err, and marks it when cause says that the engine does
-// not answer. Each other cause, for example a refused schema, keeps the
-// change closed for each gate.
-func engineError(err, cause error) error {
-	if errors.Is(cause, ErrUnavailable) {
-		return noAnswerError{err: err}
-	}
-
-	return err
-}
-
 // skips reports whether an error of the gate g counts as no match.
 func (r *gateRun) skips(g *Gate) bool {
 	if g.OnError != OnErrorSkip {
@@ -697,9 +677,9 @@ func (r *gateRun) skips(g *Gate) bool {
 		return true
 	}
 
-	_, noAnswer := errors.AsType[noAnswerError](r.engineErr)
-
-	return noAnswer
+	// A bad answer, for example one that does not authenticate, is not
+	// ErrNoAnswer: whoever sends it must not pass a gate.
+	return errors.Is(r.engineErr, ErrNoAnswer)
 }
 
 // engineStops reports whether the error of the engine stops the change: a
@@ -1152,7 +1132,8 @@ func breakGlassRefusal(err error) error {
 // applyBreakGlass passes the gates in error of the run when the change sets
 // a break-glass and the pass of the change is valid for key. It uses the pass
 // last, after each other check, and only when a gate in error is the sole
-// reason of the refusal. A deny, an approval and an engine failure never
+// reason of the refusal. A deny, an approval and an engine failure that stops
+// the change never
 // pass. It returns true when the store used the pass: the store then stored
 // rec, which names the pass, in the transaction of the use. It returns false
 // when no pass was used: the caller stores rec. The refusal of the run says
