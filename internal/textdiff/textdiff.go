@@ -82,7 +82,7 @@ func Unified(a, b string) string {
 
 func split(s string) []string {
 	if s == "" {
-		return nil
+		return []string{}
 	}
 
 	return strings.Split(strings.TrimSuffix(s, "\n"), "\n")
@@ -113,12 +113,13 @@ func shortest(x, y []string) ([]Line, bool) {
 // start at the diagonal -d-1. It answers true when a path reaches the end of
 // both texts.
 func step(x, y []string, w []int, d int) bool {
-	at := func(k int) *int { return &w[k+d+1] }
+	// index answers the place of the diagonal k in w.
+	index := func(k int) int { return k + d + 1 }
 
 	for k := -d; k <= d; k += 2 {
-		i := *at(k - 1) + 1
-		if k == -d || (k != d && *at(k - 1) < *at(k + 1)) {
-			i = *at(k + 1)
+		i := w[index(k-1)] + 1
+		if k == -d || (k != d && w[index(k-1)] < w[index(k+1)]) {
+			i = w[index(k+1)]
 		}
 
 		j := i - k
@@ -127,7 +128,7 @@ func step(x, y []string, w []int, d int) bool {
 			j++
 		}
 
-		*at(k) = i
+		w[index(k)] = i
 
 		if i >= len(x) && j >= len(y) {
 			return true
