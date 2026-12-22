@@ -94,6 +94,15 @@ func (s *hostScenario) do(t *testing.T, method, path, body string, want int) str
 	return got
 }
 
+func newHostScenario(env *e2e.Env, fake *e2e.GitHostFake) *hostScenario {
+	return &hostScenario{
+		env: env, fake: fake, answers: nil, app: "/api/dustpan/v1/git-host-apps/github",
+		assign: "/api/dustpan/v1/git-host-installations/" + e2e.GitHostInstallationID,
+		conns:  "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/git-host-connections",
+		create: `{"kind":"github","auth":"app","installationID":"` + e2e.GitHostInstallationID + `","push":false}`,
+	}
+}
+
 func runGitHostSteps(t *testing.T, store e2e.Store) {
 	t.Helper()
 
@@ -103,12 +112,7 @@ func runGitHostSteps(t *testing.T, store e2e.Store) {
 
 	checkReady(ctx, t, env)
 
-	s := &hostScenario{
-		env: env, fake: fake, answers: nil, app: "/api/dustpan/v1/git-host-apps/github",
-		assign: "/api/dustpan/v1/git-host-installations/" + e2e.GitHostInstallationID,
-		conns:  "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/git-host-connections",
-		create: `{"kind":"github","auth":"app","installationID":"` + e2e.GitHostInstallationID + `","push":false}`,
-	}
+	s := newHostScenario(env, fake)
 
 	s.operatorRegisters(t)
 

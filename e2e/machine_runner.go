@@ -54,8 +54,9 @@ type MachineRunnerConfig struct {
 	// SecretsDir is a directory on a memory-backed volume. Each claim gets a
 	// directory of its own in it, which goes away with the claim.
 	SecretsDir string
-	// CodeDir is copied to the checkout of each claim. The launcher cannot
-	// download the source of a job yet, so the runner puts the code there.
+	// CodeDir is copied to the checkout of each claim of a job that names no
+	// commit. It is empty for a runner whose launcher gets the code from the
+	// server.
 	CodeDir string
 	// CLI is the tool that the steps run.
 	CLI Install
@@ -358,7 +359,7 @@ func (m *MachineRunner) handoff(ctx context.Context, operation string) (string, 
 }
 
 // claimDir makes the work directory of the next claim, with the code in its
-// checkout.
+// checkout when the configuration has a code directory.
 func (m *MachineRunner) claimDir() (string, error) {
 	m.mu.Lock()
 	m.claims++
@@ -368,6 +369,10 @@ func (m *MachineRunner) claimDir() (string, error) {
 	work := filepath.Join(m.work, name)
 	if err := os.Mkdir(work, claimDirMode); err != nil {
 		return "", fmt.Errorf("make the work directory: %w", err)
+	}
+
+	if m.cfg.CodeDir == "" {
+		return work, nil
 	}
 
 	if err := os.CopyFS(filepath.Join(work, "checkout"), os.DirFS(m.cfg.CodeDir)); err != nil {
