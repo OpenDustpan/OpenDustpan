@@ -12,7 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
-// TestRunnerRetireDuringPlan checks ADR 133 decision 8. Retirement expires
+// TestRunnerRetireDuringPlan checks a retire during a claimed plan. Retirement expires
 // the claim in the same transaction, so the next poll can take it over.
 func TestRunnerRetireDuringPlan(t *testing.T) {
 	t.Parallel()
@@ -62,7 +62,7 @@ func retireDuringPlan(t *testing.T, env *e2e.Env) {
 		t.Fatal("expected immediate takeover of the same plan with the next claim token")
 	}
 
-	// Both stores set expiry to database time plus the lease (ADR 72).
+	// Both stores set expiry to database time plus the lease.
 	// Use the replacement claim's own lease even on a binary server.
 	if again.ExpiresAt.IsZero() || again.Lease <= 0 {
 		t.Fatal("the replacement claim has no valid expiry and lease")
