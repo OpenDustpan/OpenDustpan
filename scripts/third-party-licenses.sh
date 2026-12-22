@@ -168,6 +168,7 @@ selftest() {
 #!/usr/bin/env bash
 # A list call whose template has the text of SELFTEST_BROKEN fails.
 if [[ "$1" == list && "$*" == *"$SELFTEST_BROKEN"* ]]; then
+  touch "$SELFTEST_MARK"
   exit 1
 fi
 exec "$SELFTEST_GO" "$@"
@@ -175,9 +176,15 @@ FAKE
   chmod +x "$fake/go"
 
   for broken in '{{if not .Main}}' '{{if .Main}}'; do
-    if SELFTEST_BROKEN="$broken" SELFTEST_GO="$real" PATH="$fake:$PATH" \
+    rm -f "$fake/mark"
+    if SELFTEST_MARK="$fake/mark" SELFTEST_BROKEN="$broken" SELFTEST_GO="$real" PATH="$fake:$PATH" \
       "$root/scripts/third-party-licenses.sh" --check linux/amd64 > /dev/null 2>&1; then
       echo "third-party-licenses selftest: a failed go list ($broken) must fail the check" >&2
+      exit 1
+    fi
+    # The script can also fail before this call, and that proves nothing.
+    if [[ ! -e "$fake/mark" ]]; then
+      echo "third-party-licenses selftest: the script failed before the broken go list ($broken); run it with --check to see the error" >&2
       exit 1
     fi
   done

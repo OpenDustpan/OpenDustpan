@@ -17,7 +17,7 @@
 set -euo pipefail
 
 if [[ $# -gt 1 ]]; then
-  echo "usage: check-files.sh [base-ref]" >&2
+  echo "usage: check-files.sh [base-ref] | --selftest" >&2
   exit 2
 fi
 
@@ -25,6 +25,10 @@ fi
 # symbolic link becomes a binary file, and fails unless the script refuses it.
 selftest() {
   local self repo
+  # Git sets GIT_DIR and more for a hook. With them, the commands below would
+  # write to the repository of the caller and not to the temporary one.
+  # shellcheck disable=SC2046
+  unset $(git rev-parse --local-env-vars)
   self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check-files.sh"
   repo="$(mktemp -d)"
   # The path is expanded now, because the variable is local.

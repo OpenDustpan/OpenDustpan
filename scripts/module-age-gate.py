@@ -198,6 +198,9 @@ def main(argv):
     except ValueError as err:
         print("module age: %s" % err, file=sys.stderr)
         return 2
+    if not modules:
+        print("module age: go list gave no module", file=sys.stderr)
+        return 2
     code = report(too_young(modules, time.time()), untimed(modules))
     if code == 0:
         print("module age: %d modules, none younger than %d days" % (len(modules), MIN_AGE_DAYS))

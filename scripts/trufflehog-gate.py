@@ -20,8 +20,8 @@ fail it.
 
 Usage:
   trufflehog-gate.py scan --base=<commit> -- <trufflehog command and arguments>
-      Runs the command with --json and --since-commit=<commit> added and
-      without --fail. The commit is a full 40-character hexadecimal object
+      Runs the command with --json, --fail-on-scan-errors and
+      --since-commit=<commit> added and without --fail. The commit is a full 40-character hexadecimal object
       name. Fails when a result is verified, or when it stays unknown after
       the retries.
   trufflehog-gate.py --selftest
@@ -67,10 +67,15 @@ class UnparsedOutputError(Exception):
 
 
 def with_json(command):
-    """Return the command with --json added and --fail removed."""
+    """Return the command with --json and --fail-on-scan-errors added and --fail removed.
+
+    Without --fail-on-scan-errors, TruffleHog only logs a scan error, for
+    example a base commit that no ref of its clone reaches, and exits with 0.
+    """
     args = [arg for arg in command if arg != "--fail" and not arg.startswith("--fail=")]
-    if "--json" not in args:
-        args.append("--json")
+    for flag in ["--json", "--fail-on-scan-errors"]:
+        if flag not in args:
+            args.append(flag)
     return args
 
 
@@ -526,7 +531,7 @@ def selftest():
         print("trufflehog-gate selftest: the empty scan gave a result", file=sys.stderr)
         return 1
     args = with_json(["trufflehog", "git", "file://.", "--fail", "--results=verified,unknown"])
-    if args != ["trufflehog", "git", "file://.", "--results=verified,unknown", "--json"]:
+    if args != ["trufflehog", "git", "file://.", "--results=verified,unknown", "--json", "--fail-on-scan-errors"]:
         print("trufflehog-gate selftest: with_json gave %r" % (args,), file=sys.stderr)
         return 1
     base = "0123456789abcdef0123456789abcdef01234567"
