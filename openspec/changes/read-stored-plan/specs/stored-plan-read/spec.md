@@ -94,11 +94,16 @@ The server SHALL answer `job.plan-not-available`, `job.plan-redacted`, `job.plan
 - **WHEN** a developer reads the summary while the plan phase runs
 - **THEN** the server answers 404 with `job.plan-not-available`
 
+#### Scenario: A plan phase that failed
+- **GIVEN** a plan phase that stored a plan and then failed
+- **WHEN** a developer reads the summary
+- **THEN** the server answers 404 with `job.plan-not-available`
+
 #### Scenario: Redacted plan
 - **WHEN** a developer reads the summary of a redacted plan
 - **THEN** the server answers 410 with `job.plan-redacted`
 
 #### Scenario: A plan of an unknown format
-- **GIVEN** a stored plan that is not a plan of its tool, or whose tool ended with an error
+- **GIVEN** a stored plan that is not a plan of its tool, for example a state, or whose tool ended with an error
 - **WHEN** a developer reads the summary
 - **THEN** the server answers 422 with `job.plan-unreadable` and no count
