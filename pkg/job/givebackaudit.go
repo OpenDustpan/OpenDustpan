@@ -10,7 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/history"
 )
 
-// The causes of a give-back on a read error. Each is the code of the audit
+// The causes of a give-back. Each is the code of the audit
 // entry and part of the key of the denial limiter, so the give-backs of one job
 // with different causes write one entry each.
 const (
@@ -22,6 +22,9 @@ const (
 	// GiveBackGatesUnread is the code of a give-back after the gate guard
 	// cannot read the gates of the unit.
 	GiveBackGatesUnread = "gates-unread"
+	// GiveBackJobUnwritten is the code of a give-back after the server cannot
+	// write the claim, or the end of the phase, of a job that it can read.
+	GiveBackJobUnwritten = "job-unwritten"
 )
 
 const (
@@ -46,8 +49,8 @@ type giveBackAudit struct {
 }
 
 // WithGiveBackAudit gives the claimer the store that receives the denied audit
-// entry of each claim that it gives back after a read error: of the job, of the
-// namespace fence, or of the gates. The counter holds the window of each job
+// entry of each claim that it gives back after an error: a read of the job, of
+// the namespace fence or of the gates, or a write of the job. The counter holds the window of each job
 // and cause, as the shared denial limiter does:
 //
 //   - count records one give-back of the job with the code. It calls emit for

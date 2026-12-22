@@ -49,9 +49,15 @@ var _ ClaimObserver = NoopClaimObserver{}
 const claimAttempts = 5
 
 // maxSkippedClaims is how many operations one Claim ends or gives up before
-// it returns durable.ErrNoWork. Each skipped operation leaves its kind, so the
-// bound is only a guard: a poll never spins on one operation.
+// it returns durable.ErrNoWork. An operation that the poll gives back returns to
+// the queue at the end of the poll, so the next poll gets it again.
 const maxSkippedClaims = 64
+
+// holdLimit is the time after which a poll that holds an operation it cannot run
+// claims no other one. A slow store would otherwise keep up to maxSkippedClaims
+// operations from every other server until their leases end. The shortest lease
+// is 30 seconds.
+const holdLimit = 5 * time.Second
 
 // pollCountLimit is the most matching candidates that one poll counts. The
 // count runs before each runner poll, so the limit keeps its cost bounded
@@ -610,8 +616,20 @@ func (c *DurableClaimer) claimRunnable(
 	ctx context.Context, dreq durable.ClaimRequest, held *[]*heldError,
 ) (Assignment, error) {
 	last := ""
+	start := c.now()
 
 	for range maxSkippedClaims {
+		if held := len(*held); held > 0 && c.now().Sub(start) >= holdLimit {
+			c.log.WarnContext(
+				ctx,
+				"the claim stopped: the stores are slow, and the poll holds operations that it cannot run",
+				slog.Int("held", held),
+				slog.Duration("limit", holdLimit),
+			)
+
+			return Assignment{}, claimError(fmt.Errorf("claim: %d operations held: %w", held, durable.ErrNoWork))
+		}
+
 		if err := ctx.Err(); err != nil {
 			return Assignment{}, fmt.Errorf("claim: %w", err)
 		}
@@ -758,8 +776,8 @@ func (c *DurableClaimer) logSkipped(ctx context.Context, op *durable.Operation) 
 }
 
 // recordSkipped tells the observer and the log that one Claim skipped n
-// operations past the bound. The operation is the last one that the poll gave
-// back, so a reader can find the job that the poll could not start.
+// operations past the bound. The operation is the last one that the poll
+// skipped, so a reader can find the job that the poll could not start.
 func (c *DurableClaimer) recordSkipped(ctx context.Context, n int, operation string) {
 	c.observer.SkippedClaims(n)
 	c.log.WarnContext(ctx, "the claim gave up after the bound of skipped operations",
@@ -773,7 +791,7 @@ func (c *DurableClaimer) recordSkipped(ctx context.Context, n int, operation str
 func (c *DurableClaimer) assign(ctx context.Context, op *durable.Operation) (Assignment, bool, error) {
 	id, phase, ok := parsePhaseKey(op.Key)
 	if !ok {
-		return Assignment{}, false, c.endOperation(ctx, op.Claim, reasonNoPhase)
+		return Assignment{}, false, c.endOperation(ctx, op.Claim, id, reasonNoPhase)
 	}
 
 	var lastErr error
@@ -789,7 +807,7 @@ func (c *DurableClaimer) assign(ctx context.Context, op *durable.Operation) (Ass
 		return a, ok, err
 	}
 
-	return Assignment{}, false, hold(op.Claim, id, "", lastErr)
+	return Assignment{}, false, hold(op.Claim, id, GiveBackJobUnwritten, lastErr)
 }
 
 // claimOnce reads the job id and applies the event of the claim of op to it.
@@ -801,7 +819,7 @@ func (c *DurableClaimer) claimOnce(
 
 	j, err := c.jobs.Get(ctx, id)
 	if errors.Is(err, ErrNotFound) {
-		return none, false, c.endOperation(ctx, op.Claim, reasonNoPhase)
+		return none, false, c.endOperation(ctx, op.Claim, id, reasonNoPhase)
 	}
 
 	if err != nil {
@@ -809,7 +827,7 @@ func (c *DurableClaimer) claimOnce(
 	}
 
 	if j.Current != phase || phase >= len(j.Phases) || j.Phases[phase].Operation != string(op.ID) {
-		return none, false, c.endOperation(ctx, op.Claim, reasonNoPhase)
+		return none, false, c.endOperation(ctx, op.Claim, id, reasonNoPhase)
 	}
 
 	ev, why, ok := claimEvent(&j)
@@ -967,7 +985,7 @@ func (c *DurableClaimer) endUnrunnable(ctx context.Context, op *durable.Operatio
 	var none Assignment
 
 	if j.State != StateCanceling {
-		return none, false, c.endOperation(ctx, op.Claim, reasonNotRunnable)
+		return none, false, c.endOperation(ctx, op.Claim, j.ID, reasonNotRunnable)
 	}
 
 	fence, err := c.fence(ctx, j)
@@ -1000,7 +1018,7 @@ func (c *DurableClaimer) applyClaim(
 	case errors.Is(err, ErrConflict) || errors.Is(err, namespace.ErrFenced):
 		return none, false, fmt.Errorf("%w: %w", errRetryClaim, err)
 	case err != nil:
-		return none, false, hold(op.Claim, j.ID, "", err)
+		return none, false, hold(op.Claim, j.ID, GiveBackJobUnwritten, err)
 	default:
 		return assignmentOf(op, fence, &claimed), true, nil
 	}
@@ -1060,18 +1078,19 @@ func (c *DurableClaimer) endPhase(
 	case errors.Is(err, ErrConflict) || errors.Is(err, namespace.ErrFenced):
 		return fmt.Errorf("%w: %w", errRetryClaim, err)
 	case err != nil:
-		return hold(claim, j.ID, "", claimError(err))
+		return hold(claim, j.ID, GiveBackJobUnwritten, claimError(err))
 	default:
 		return nil
 	}
 }
 
 // endOperation ends the claimed operation failed, because it has no phase
-// to run, and returns the error of that write.
-func (c *DurableClaimer) endOperation(ctx context.Context, claim durable.Claim, reason string) error {
+// to run. When the write fails, it holds the claim for the give-back. id is the
+// job of the operation, or empty for an operation that names none.
+func (c *DurableClaimer) endOperation(ctx context.Context, claim durable.Claim, id ID, reason string) error {
 	err := c.operations.Fail(ctx, claim, durable.Failure{Message: reason, Final: true, RetryAfter: 0})
 	if err != nil && !errors.Is(err, durable.ErrClaimLost) {
-		return claimError(err)
+		return hold(claim, id, GiveBackJobUnwritten, claimError(err))
 	}
 
 	return nil
@@ -1098,7 +1117,7 @@ func (c *DurableClaimer) giveBackOrEnd(ctx context.Context, j *Job, claim durabl
 		slog.String("job", string(j.ID)), slog.String("namespace", j.Spec.Unit.Namespace().String()),
 		slog.String("operation", string(claim.Operation)), slog.String("reason", ReasonNamespaceMissing))
 
-	return c.endOperation(ctx, claim, ReasonNamespaceMissing)
+	return c.endOperation(ctx, claim, j.ID, ReasonNamespaceMissing)
 }
 
 // auditGiveBack writes, through the denial limiter, the denied audit entry of
@@ -1117,8 +1136,7 @@ func (c *DurableClaimer) auditGiveBack(ctx context.Context, id ID, code string) 
 type heldError struct {
 	claim durable.Claim
 	job   ID
-	// code is the code of the audit entry of the give-back, or empty for a
-	// give-back that writes none.
+	// code is the code of the audit entry of the give-back.
 	code  string
 	cause error
 }
@@ -1170,7 +1188,9 @@ func (c *DurableClaimer) giveBackAll(ctx context.Context, held []*heldError) err
 	// The entries come after all give-backs, so a slow audit store never holds
 	// the lease of an operation that is given back.
 	for _, h := range held {
-		if h.code != "" {
+		// An entry names its job. The log has the give-back of an operation that
+		// names none.
+		if h.job != "" {
 			c.auditGiveBack(auditCtx, h.job, h.code)
 		}
 	}
