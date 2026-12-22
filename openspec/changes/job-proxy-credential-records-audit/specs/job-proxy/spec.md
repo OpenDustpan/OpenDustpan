@@ -2,7 +2,7 @@
 
 ### Requirement: A record before the request leaves
 
-Before the job proxy connects to the host of an allowed request, the job proxy SHALL put the start record of the request in its buffer. It SHALL refuse a request with 503 when the buffer has no room for the records of that request.
+Before the job proxy connects to the host of an allowed request, the job proxy SHALL put the record of the request in its buffer. It SHALL complete the record when the request ends. It SHALL refuse a request with 503 when the buffer has no room for that record and its end.
 
 #### Scenario: Buffer is full
 - **WHEN** the server takes no records and the buffer of the job proxy is full
@@ -10,19 +10,23 @@ Before the job proxy connects to the host of an allowed request, the job proxy S
 
 #### Scenario: Request is open at the end of the phase
 - **WHEN** a phase ends while an allowed request is open
-- **THEN** the records of the phase show the request with `ended: false`
+- **THEN** the records of the phase show the request one time, with `end: "not-recorded"`
 
-### Requirement: Records reach the server before the end of the phase
+### Requirement: A connection to the server starts a send
 
-The job proxy SHALL send all waiting records before it answers a CONNECT to the host of the OpenDustpan server. The launcher SHALL open a new connection to end a phase.
+A CONNECT to the host of the OpenDustpan server SHALL start a send of the waiting records at once, and SHALL NOT wait for the answer of that send. The launcher SHALL open a new connection to end a phase.
 
-#### Scenario: Request just before the end
-- **WHEN** a step sends a request and the launcher ends the phase at once
-- **THEN** the server has the record of the request in the transaction that ends the phase
+#### Scenario: Waiting records at the end of the phase
+- **WHEN** records wait and the launcher opens the connection that ends the phase
+- **THEN** the job proxy sends the records at once and does not wait for the next interval
 
-#### Scenario: Server takes no records
-- **WHEN** the server does not take the waiting records in 5 seconds
-- **THEN** the CONNECT gets 503 with the reason `records-unavailable`
+#### Scenario: Server is slow to take records
+- **WHEN** the server does not answer a batch and the buffer has room
+- **THEN** a CONNECT to the server passes with no wait
+
+#### Scenario: Records are lost at the end
+- **WHEN** the claim ends before the server took the last records
+- **THEN** the log of the coordinator names the number of lost records
 
 ### Requirement: Only the proxy session of the claim sends records
 
@@ -66,11 +70,11 @@ The server SHALL seal the records of a phase with an item key and SHALL keep the
 
 ### Requirement: Read the records of a phase
 
-When a caller with `job:read` and `job:read-logs` on the unit of a job reads the proxy records of a phase, the server SHALL answer one entry for each request, in the order of the requests, in pages.
+When a caller with `job:read` and `job:read-logs` on the unit of a job reads the proxy records of a phase, the server SHALL answer one record for each request, in the order of the requests, in pages. It SHALL NOT show the start and the end of a request as two records.
 
 #### Scenario: List the requests
 - **WHEN** a caller with both actions reads the records of a plan with one allowed and one refused request
-- **THEN** the answer has two entries with host, path, rule, decision, reason, status and bytes, and the counts 1 and 1
+- **THEN** the answer has two records with host, path, rule, decision, reason, status and bytes, and the counts 1 and 1
 
 #### Scenario: Caller cannot read logs
 - **WHEN** a caller with `job:read` and without `job:read-logs` reads the records
