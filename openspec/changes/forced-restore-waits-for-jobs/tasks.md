@@ -2,7 +2,7 @@
 
 - [ ] 0.1 Read each fact of "Evidence" on the current main. Check: the pull request body lists the differences.
 - [ ] 0.2 The owner confirms ADR 459, which extends ADR 38 decision 5, and answers its two questions. Check: the status line of ADR 459 says `accepted`, and the ADR holds the answers. No code of section 1, 2 or 3 merges before that.
-- [ ] 0.3 Store the job of a lock that a job takes through the HTTP backend, as a bug fix in its own pull request. It does not wait for 0.2. Check: a conformance case for `LockWithIDForJob`, and a state write by another job of the same subject that is refused.
+- [ ] 0.3 Store the job of a lock that a job takes through the HTTP backend, as a bug fix in its own pull request (issue #5941). It goes first, before each other task, and it does not wait for 0.2. Check: a conformance case for `LockWithIDForJob`, and a state write by another job of the same subject that is refused.
 
 ## 1. Count the jobs (first pull request)
 

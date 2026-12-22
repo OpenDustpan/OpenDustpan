@@ -64,7 +64,7 @@ The user path after this change:
 - The restore shows the wait in the API and in the CLI.
 - The swap of each restore sets a marked lock on a restored workspace that a job with no result held, in the old data or in the
   backup. Only a force-unlock releases it. A Pulumi stack gets no such lock, and a warning names it.
-- A lock that a job takes through the OpenTofu HTTP backend stores the job. This is a bug fix of its own, before the rest.
+- A lock that a job takes through the OpenTofu HTTP backend stores the job. This is a bug fix of its own (issue #5941), and it goes first.
 - The TFE API shows the reason of a marked lock, and writes a denial entry for each unlock that another holder stops.
 - NEW `skipJobWait` and `--skip-job-wait`: cancel, and go on with no wait.
 
