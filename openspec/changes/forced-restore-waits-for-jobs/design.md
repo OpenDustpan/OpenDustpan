@@ -77,6 +77,10 @@ starts a new wait. So the bound belongs to the restore.
     to normal mode, and the 409 names the jobs and also the updates and runs that the enter canceled. An
     installation with a damaged row in a changing phase enters maintenance mode only after a cancel of that
     job, or with a forced restore.
+    Alternative that we looked at: write the mode first, list the jobs, and only then cancel. It does not work,
+    because a cancel of an update and a release of a lock are writes that the store refuses in maintenance mode. A
+    write path that is exempt from that check, or a move back to normal mode before the cancel, would weaken the mode or
+    open the race again. Main has the same race for updates and locks.
 14. **The change of the audit chain.** `pkg/dustpan/auditchain.go` enters maintenance mode with no `force` at the start
     of a change and at its approval. A job in a changing phase now refuses both. At the start, the server writes the warning of
     main, and the approval enters again. At the approval, the answer is the refusal of active work, and it names the jobs. The person
