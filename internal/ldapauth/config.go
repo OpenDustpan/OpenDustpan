@@ -205,19 +205,75 @@ func configError(reason string) error {
 	return fmt.Errorf("%w: %s", ErrConfig, reason)
 }
 
-// checkConfig checks cfg and returns the endpoint of its URL.
-func checkConfig(cfg Config) (endpoint, error) {
-	var none endpoint
+// Field names a field of Config that holds a setting of the operator.
+type Field string
 
+// Fields of Config that CheckSettings checks.
+const (
+	FieldURL                    Field = "URL"
+	FieldBindDN                 Field = "bind DN"
+	FieldBaseDN                 Field = "base DN"
+	FieldUserFilter             Field = "user filter"
+	FieldSubject                Field = "subject"
+	FieldUserNameAttribute      Field = "user name attribute"
+	FieldEmailAttribute         Field = "email attribute"
+	FieldNameAttribute          Field = "display name attribute"
+	FieldDisabledAttribute      Field = "disabled attribute"
+	FieldGroups                 Field = "group source"
+	FieldGroupBaseDN            Field = "group base DN"
+	FieldGroupFilter            Field = "group filter"
+	FieldGroupMemberAttribute   Field = "member attribute"
+	FieldGroupMemberOfAttribute Field = "memberOf attribute"
+	FieldGroupNameAttribute     Field = "group name attribute"
+)
+
+// FieldError reports the field of a Config that is not valid. It matches
+// ErrConfig. Its text holds no value.
+type FieldError struct {
+	Field  Field
+	reason string
+}
+
+// Error implements error.
+func (e *FieldError) Error() string { return ErrConfig.Error() + ": " + e.reason }
+
+// Unwrap answers ErrConfig.
+func (e *FieldError) Unwrap() error { return ErrConfig }
+
+// fieldError returns the FieldError of field with the reason.
+func fieldError(field Field, reason string) error {
+	return &FieldError{Field: field, reason: reason}
+}
+
+// CheckSettings checks the fields of cfg that hold a setting of the operator,
+// and answers a FieldError for the first one that is not valid. It needs no
+// password and no function, so a start can call it before it reads a secret.
+func CheckSettings(cfg Config) error {
+	_, err := checkSettings(cfg)
+
+	return err
+}
+
+// checkSettings is CheckSettings with the endpoint of the URL.
+func checkSettings(cfg Config) (endpoint, error) {
 	for _, check := range []func(Config) error{
-		checkBasics, checkDNSettings, checkUserFilter, checkSubject, checkAttributes, checkGroups,
+		checkDNSettings, checkUserFilter, checkSubject, checkAttributes, checkGroups,
 	} {
 		if err := check(cfg); err != nil {
-			return none, err
+			return endpoint{host: "", address: "", transport: 0}, err
 		}
 	}
 
 	return parseURL(cfg.URL, cfg.StartTLS)
+}
+
+// checkConfig checks cfg and returns the endpoint of its URL.
+func checkConfig(cfg Config) (endpoint, error) {
+	if err := checkBasics(cfg); err != nil {
+		return endpoint{host: "", address: "", transport: 0}, err
+	}
+
+	return checkSettings(cfg)
 }
 
 // checkBasics checks the functions, the provider ID, the password of the
@@ -260,7 +316,7 @@ func parseURL(raw string, startTLS bool) (endpoint, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Opaque != "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" ||
 		u.Fragment != "" || u.Hostname() == "" {
-		return none, configError(errURLForm)
+		return none, fieldError(FieldURL, errURLForm)
 	}
 
 	t, port, err := transportOf(u.Scheme, startTLS)
@@ -270,7 +326,7 @@ func parseURL(raw string, startTLS bool) (endpoint, error) {
 
 	if p := u.Port(); p != "" {
 		if !validPort(p) {
-			return none, configError(errURLForm)
+			return none, fieldError(FieldURL, errURLForm)
 		}
 
 		port = p
@@ -292,30 +348,30 @@ func transportOf(scheme string, startTLS bool) (transport, string, error) {
 	case scheme == "ldaps" && !startTLS:
 		return transportLDAPS, "636", nil
 	case scheme == "ldaps":
-		return 0, "", configError("StartTLS needs an ldap:// URL")
+		return 0, "", fieldError(FieldURL, "StartTLS needs an ldap:// URL")
 	case scheme == "ldap" && startTLS:
 		return transportStartTLS, "389", nil
 	case scheme == "ldap":
 		return transportPlain, "389", nil
 	default:
-		return 0, "", configError(errURLForm)
+		return 0, "", fieldError(FieldURL, errURLForm)
 	}
 }
 
 // checkDNSettings checks the DNs of cfg.
 func checkDNSettings(cfg Config) error {
-	dns := map[string]string{"bind DN": cfg.BindDN, "base DN": cfg.BaseDN}
+	dns := map[Field]string{FieldBindDN: cfg.BindDN, FieldBaseDN: cfg.BaseDN}
 	if cfg.Groups.Source == GroupsSearch || cfg.Groups.Source == GroupsMemberOf {
-		dns["group base DN"] = cfg.Groups.BaseDN
+		dns[FieldGroupBaseDN] = cfg.Groups.BaseDN
 	}
 
 	for name, dn := range dns {
 		if len(dn) > maxDN || !validText(dn) {
-			return configError("the " + name + " has control characters or is too long")
+			return fieldError(name, "the "+string(name)+" has control characters or is too long")
 		}
 
 		if _, _, err := canonicalDN(dn); err != nil {
-			return configError("the " + name + " is not a valid DN")
+			return fieldError(name, "the "+string(name)+" is not a valid DN")
 		}
 	}
 
@@ -328,12 +384,12 @@ func checkUserFilter(cfg Config) error {
 	f := cfg.UserFilter
 
 	if len(f) > maxFilter || !validText(f) || !strings.Contains(f, UserPlaceholder) {
-		return configError(fmt.Sprintf("the user filter must hold %s and have at most %d bytes",
+		return fieldError(FieldUserFilter, fmt.Sprintf("the user filter must hold %s and have at most %d bytes",
 			UserPlaceholder, maxFilter))
 	}
 
 	if _, err := filterNodes(strings.ReplaceAll(f, UserPlaceholder, "x")); err != nil {
-		return configError("the user filter does not compile")
+		return fieldError(FieldUserFilter, "the user filter does not compile")
 	}
 
 	return nil
@@ -346,11 +402,11 @@ func checkSubject(cfg Config) error {
 	// an email or a DN as the subject. It does not rely on those checks.
 	kind, err := ParseSubject(string(cfg.Subject), cfg.UserNameAttribute, cfg.EmailAttribute, cfg.NameAttribute)
 	if err != nil {
-		return configError(err.Error())
+		return fieldError(FieldSubject, err.Error())
 	}
 
 	if kind != cfg.Subject {
-		return configError("the subject kind must be the exact text entryUUID or objectGUID")
+		return fieldError(FieldSubject, "the subject kind must be the exact text entryUUID or objectGUID")
 	}
 
 	return nil
@@ -358,18 +414,21 @@ func checkSubject(cfg Config) error {
 
 // checkAttributes checks the attribute names and the disabled rule of cfg.
 func checkAttributes(cfg Config) error {
-	for _, a := range []string{cfg.UserNameAttribute, cfg.EmailAttribute, cfg.NameAttribute, cfg.Disabled.Attribute} {
+	for field, a := range map[Field]string{
+		FieldUserNameAttribute: cfg.UserNameAttribute, FieldEmailAttribute: cfg.EmailAttribute,
+		FieldNameAttribute: cfg.NameAttribute, FieldDisabledAttribute: cfg.Disabled.Attribute,
+	} {
 		if a != "" && !validAttributeType(a) {
-			return configError("an attribute name is not a valid attribute type")
+			return fieldError(field, "the "+string(field)+" is not a valid attribute type")
 		}
 	}
 
 	if cfg.Disabled.Attribute == "" && (cfg.Disabled.Mask != 0 || len(cfg.Disabled.Values) > 0) {
-		return configError("the disabled rule has no attribute")
+		return fieldError(FieldDisabledAttribute, "the disabled rule has no attribute")
 	}
 
 	if cfg.Disabled.Attribute != "" && cfg.Disabled.Mask == 0 && len(cfg.Disabled.Values) == 0 {
-		return configError("the disabled rule has no mask and no value")
+		return fieldError(FieldDisabledAttribute, "the disabled rule has no mask and no value")
 	}
 
 	return nil
@@ -384,26 +443,26 @@ func checkGroups(cfg Config) error {
 		return nil
 	case GroupsSearch:
 		if !validAttributeType(g.MemberAttribute) {
-			return configError("the member attribute is not a valid attribute type")
+			return fieldError(FieldGroupMemberAttribute, "the member attribute is not a valid attribute type")
 		}
 
 		if len(g.Filter) > maxFilter || !validText(g.Filter) {
-			return configError("the group filter has control characters or is too long")
+			return fieldError(FieldGroupFilter, "the group filter has control characters or is too long")
 		}
 
 		if _, err := filterNodes(g.Filter); err != nil {
-			return configError("the group filter does not compile")
+			return fieldError(FieldGroupFilter, "the group filter does not compile")
 		}
 	case GroupsMemberOf:
 		if !validAttributeType(g.MemberOfAttribute) {
-			return configError("the memberOf attribute is not a valid attribute type")
+			return fieldError(FieldGroupMemberOfAttribute, "the memberOf attribute is not a valid attribute type")
 		}
 	default:
-		return configError("the group source is not known")
+		return fieldError(FieldGroups, "the group source is not known")
 	}
 
 	if !validAttributeType(g.NameAttribute) {
-		return configError("the group name attribute is not a valid attribute type")
+		return fieldError(FieldGroupNameAttribute, "the group name attribute is not a valid attribute type")
 	}
 
 	return nil
