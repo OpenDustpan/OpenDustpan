@@ -116,6 +116,11 @@ func TestDecideOnlyErrors(t *testing.T) {
 		if refuse := tc.stop != nil || tc.denies+tc.errs+tc.approvals > 0; (run.refusal != nil) != refuse {
 			t.Errorf("%s: refusal = %v, want a refusal %v", name, run.refusal, refuse)
 		}
+
+		// A fault never leaves the kind of a missing answer, which a pass can lift.
+		if tc.fault != nil && run.refusal != nil && errors.Is(run.refusal, ErrNoAnswer) {
+			t.Errorf("%s: refusal = %v, want no ErrNoAnswer next to a fault", name, run.refusal)
+		}
 	}
 }
 
