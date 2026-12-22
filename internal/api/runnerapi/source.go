@@ -8,8 +8,10 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -32,6 +34,9 @@ type SourceReader interface {
 // errSourceNotReady reports a job whose code the server still gets.
 var errSourceNotReady = errors.New("the server still gets the code of this job")
 
+// errSourceStreams reports a session with too many streams at the same time.
+var errSourceStreams = fmt.Errorf("the session reads its source already: %w", runner.ErrLimit)
+
 // The causes of a job without code that the log names.
 var (
 	errNoSnapshots   = errors.New("this server has no source snapshots")
@@ -46,10 +51,17 @@ type sourceFailedError struct {
 	cause  error
 }
 
-// Error implements error.
-func (e *sourceFailedError) Error() string { return e.reason }
+// Error returns the reason and the cause, for the log. The launcher gets the reason
+// only.
+func (e *sourceFailedError) Error() string {
+	if e.cause == nil {
+		return e.reason
+	}
 
-// Unwrap returns the cause, for the log.
+	return e.reason + ": " + e.cause.Error()
+}
+
+// Unwrap returns the cause.
 func (e *sourceFailedError) Unwrap() error { return e.cause }
 
 // sourceGone returns the refusal of a job whose code is not on the server, for example
@@ -58,33 +70,82 @@ func sourceGone(cause error) error {
 	return &sourceFailedError{reason: "the source of this job is not on the server; start the job again", cause: cause}
 }
 
-// assignedSource returns the source of the assignment of j, or nil for a job that names
-// no commit. It names the commit also when the pack is not ready, or never comes. So the
-// launcher never reads such a job as one without code: it asks the source path, which
-// gives the reason.
-func (h *Handler) assignedSource(ctx context.Context, ns namespace.Name, j *job.Job) (*protocol.Source, error) {
-	at := j.Spec.Location
-	if at.Revision == "" {
-		return nil, nil //nolint:nilnil // The job has no code.
+// maxSourceStreams is the largest number of streams of the source that one session has
+// at the same time on this server. A launcher reads one. The second is for a launcher
+// whose connection broke before the server saw it.
+const maxSourceStreams = 2
+
+// jobSources is the code of the jobs, with the streams that are open.
+type jobSources struct {
+	// SourceReader is nil on a server that keeps no code.
+	SourceReader
+
+	streams sourceStreams
+}
+
+// newJobSources returns the code that r reads. A nil r has none.
+func newJobSources(r SourceReader) *jobSources {
+	return &jobSources{SourceReader: r, streams: sourceStreams{mu: sync.Mutex{}, open: nil}}
+}
+
+// sourceStreams counts the open streams of each session.
+type sourceStreams struct {
+	mu   sync.Mutex
+	open map[string]int
+}
+
+// begin adds a stream of session and returns the function that ends it. It returns
+// false when the session has maxSourceStreams.
+func (s *sourceStreams) begin(session string) (func(), bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.open == nil {
+		s.open = make(map[string]int)
 	}
 
+	if s.open[session] >= maxSourceStreams {
+		return nil, false
+	}
+
+	s.open[session]++
+
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		s.open[session]--
+		if s.open[session] == 0 {
+			delete(s.open, session)
+		}
+	}, true
+}
+
+// assignedSource returns the source of the assignment of j, which names a commit. It
+// names the commit also when the pack is not ready, when it never comes, and when the
+// server cannot read its record now. So the launcher never reads such a job as one
+// without code, and the exchange, which uses the handoff token, does not fail: the
+// launcher asks the source path, which gives the reason.
+func (h *Handler) assignedSource(ctx context.Context, ns namespace.Name, j *job.Job) *protocol.Source {
+	at := j.Spec.Location
 	out := &protocol.Source{
 		Commit: at.Revision, ObjectFormat: formatOf(at.Revision), PackSHA256: "", PackSize: 0,
 		Directory: at.Directory, Submodules: nil, LargeFiles: nil,
 	}
 
 	s, err := h.jobSnapshot(ctx, ns, j)
-	if _, failed := errors.AsType[*sourceFailedError](err); failed || errors.Is(err, errSourceNotReady) {
-		return out, nil
+	if err == nil {
+		out.PackSHA256, out.PackSize = s.Pack.SHA256, s.Pack.Size
+
+		return out
 	}
 
-	if err != nil {
-		return nil, err
+	if _, failed := errors.AsType[*sourceFailedError](err); !failed && !errors.Is(err, errSourceNotReady) {
+		faultlog.LogFault(ctx, h.logger, "the assignment has no hash of the source: the read of the source failed",
+			faultlog.Cause(err), "runnerapi.assigned-source")
 	}
 
-	out.PackSHA256, out.PackSize = s.Pack.SHA256, s.Pack.Size
-
-	return out, nil
+	return out
 }
 
 // formatOf returns the object format of the repository with the commit.
@@ -102,7 +163,7 @@ func formatOf(commit string) string {
 func (h *Handler) jobSnapshot(ctx context.Context, ns namespace.Name, j *job.Job) (source.Snapshot, error) {
 	var none source.Snapshot
 
-	if h.sources == nil {
+	if h.sources.SourceReader == nil {
 		return none, sourceGone(errNoSnapshots)
 	}
 
@@ -141,6 +202,15 @@ func (h *Handler) getSource(w http.ResponseWriter, r *http.Request, c *call) {
 
 		return
 	}
+
+	end, ok := h.sources.streams.begin(c.session.ID)
+	if !ok {
+		h.writeError(ctx, w, errSourceStreams)
+
+		return
+	}
+
+	defer end()
 
 	rc, err := h.sources.Open(ctx, &s)
 	if errors.Is(err, blob.ErrNotFound) || errors.Is(err, secret.ErrShredded) {
@@ -182,9 +252,10 @@ func (h *Handler) getSource(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
-	// The next request of this connection has its own time.
-	if err = conn.SetWriteDeadline(time.Time{}); err != nil {
-		h.logger.WarnContext(ctx, "end the time limit of the source failed", slog.String("error", err.Error()))
+	// The last bytes go out within the time limit. The next request of this connection
+	// has its own time.
+	if err = errors.Join(conn.Flush(), conn.SetWriteDeadline(time.Time{})); err != nil {
+		h.logger.WarnContext(ctx, "end the stream of the source failed", slog.String("error", err.Error()))
 	}
 }
 

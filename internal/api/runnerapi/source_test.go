@@ -1,10 +1,12 @@
 package runnerapi_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -60,6 +62,8 @@ type fakeSources struct {
 
 	mu    sync.Mutex
 	asked []string
+	// pack replaces the content when it is not nil.
+	pack io.ReadCloser
 }
 
 func (f *fakeSources) OfJob(_ context.Context, ns namespace.Name, id string) (source.Snapshot, error) {
@@ -81,7 +85,18 @@ func (f *fakeSources) Open(_ context.Context, s *source.Snapshot) (io.ReadCloser
 		return nil, f.openErr
 	}
 
+	if f.pack != nil {
+		return f.pack, nil
+	}
+
 	return io.NopCloser(strings.NewReader(f.content)), nil
+}
+
+func (f *fakeSources) setPack(pack io.ReadCloser) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.pack = pack
 }
 
 func (f *fakeSources) calls() []string {
@@ -120,24 +135,22 @@ type sourceCase struct {
 	message string
 	// assigned is true when the assignment has the hash of the pack.
 	assigned bool
-	// exchange is the status of the session exchange, or 0 for 200.
-	exchange int
 }
 
 func sourceCases() []sourceCase {
 	gone := func(name string, change func(f *fakeSources), assigned bool) sourceCase {
-		return sourceCase{name, change, http.StatusConflict, protocol.ErrorSourceFailed, sourceGone, assigned, 0}
+		return sourceCase{name, change, http.StatusConflict, protocol.ErrorSourceFailed, sourceGone, assigned}
 	}
 
 	return []sourceCase{
-		{"ready", func(*fakeSources) {}, http.StatusOK, "", "", true, 0},
+		{"ready", func(*fakeSources) {}, http.StatusOK, "", "", true},
 		{
 			"the fetch runs", func(f *fakeSources) { f.snapshot.Ready = false }, http.StatusConflict,
-			protocol.ErrorSourceNotReady, "the server still gets the code of this job", false, 0,
+			protocol.ErrorSourceNotReady, "the server still gets the code of this job", false,
 		},
 		{
 			"the fetch failed", func(f *fakeSources) { f.snapshot.Ready, f.snapshot.Failed = false, "no such commit" },
-			http.StatusConflict, protocol.ErrorSourceFailed, "no such commit", false, 0,
+			http.StatusConflict, protocol.ErrorSourceFailed, "no such commit", false,
 		},
 		gone("no snapshot, as after a restore", func(f *fakeSources) { f.findErr = source.ErrNotFound }, false),
 		gone("a snapshot of another commit", func(f *fakeSources) {
@@ -148,11 +161,11 @@ func sourceCases() []sourceCase {
 		gone("the key of the pack is gone", func(f *fakeSources) { f.openErr = secret.ErrShredded }, true),
 		{
 			"the store fails", func(f *fakeSources) { f.findErr = errDial },
-			http.StatusInternalServerError, "", "internal error", false, http.StatusInternalServerError,
+			http.StatusInternalServerError, "", "internal error", false,
 		},
 		{
 			"the blob store fails", func(f *fakeSources) { f.openErr = errDial },
-			http.StatusInternalServerError, "", "internal error", true, 0,
+			http.StatusInternalServerError, "", "internal error", true,
 		},
 	}
 }
@@ -184,12 +197,8 @@ func checkSourceState(t *testing.T, b backend, tc *sourceCase) {
 	x := s.newExchange(s.runner.handoff(s.work.Operation))
 	status, body := s.exchangeAt(s.sourceServer(sourceCommit, f), x)
 
-	if tc.exchange != 0 {
-		if status != tc.exchange || strings.Contains(string(body), "10.0.0.1") {
-			t.Fatalf("exchange = %d %s, want %d and no address", status, body, tc.exchange)
-		}
-
-		return
+	if status != http.StatusOK {
+		t.Fatalf("exchange = %d %s, want 200: a second exchange with the token is refused", status, body)
 	}
 
 	var resp protocol.SessionResponse
@@ -269,10 +278,8 @@ func (*launcher) fetch(t *testing.T, c lcall, url string) (sourceAnswer, string)
 		t.Fatal(err)
 	}
 
-	defer func() { _ = resp.Body.Close() }() //nolint:errcheck // The test body is read.
-
 	body, err := io.ReadAll(resp.Body)
-	if err != nil {
+	if err = errors.Join(err, resp.Body.Close()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -333,15 +340,36 @@ func TestSourceRefusals(t *testing.T) {
 			_, other.key = newKeyPair(t)
 			l.expect(t, "another key", via(other, url), http.StatusUnauthorized, protocol.ErrorBadProof)
 
+			url, log := s.auditedReplica(func(cfg *runnerapi.Config) {
+				cfg.Jobs, cfg.Sources = codeJobs{JobReader: s.planJobs, revision: sourceCommit}, f
+			})
+
 			s.takeOver()
 			l.expect(t, "a lost claim", via(l.get(protocol.PathSessionSource), url), http.StatusConflict,
 				protocol.ErrorClaimLost)
+
+			if got := log.withReason("runner.session.refused", "claim-lost"); len(got) != 1 {
+				t.Errorf("the lost claim wrote %d entries, want 1", len(got))
+			}
 
 			if got := f.calls(); len(got) != 0 {
 				t.Errorf("a refused call asked for %q", got)
 			}
 		})
 	}
+}
+
+// anyJob is a job reader that answers a job with a commit for each ID.
+type anyJob struct {
+	runnerapi.JobReader
+}
+
+func (anyJob) Get(context.Context, job.ID) (job.Job, error) {
+	var j job.Job
+
+	j.Spec.Location.Revision = sourceCommit
+
+	return j, nil
 }
 
 // TestSourceOfASweep proves that a sweep, which has no job, gets no source.
@@ -352,15 +380,18 @@ func TestSourceOfASweep(t *testing.T) {
 		t.Run(b.name, func(t *testing.T) {
 			t.Parallel()
 
-			l := newSweepEnv(t, b).launchSweep()
-			status, body := l.do(l.get(protocol.PathSessionSource))
+			s := newSweepEnv(t, b)
+			l, f := s.launchSweep(), readySource()
 
-			var got protocol.Error
+			l.expect(t, "a sweep", l.get(protocol.PathSessionSource), http.StatusNotFound, protocol.ErrorNotFound)
 
-			decode(t, body, &got)
+			// This server finds a job with a commit for each ID, also for the empty one.
+			url := s.replica(func(cfg *runnerapi.Config) { cfg.Jobs, cfg.Sources = anyJob{JobReader: nil}, f })
+			l.expect(t, "a sweep with a job", via(l.get(protocol.PathSessionSource), url), http.StatusNotFound,
+				protocol.ErrorNotFound)
 
-			if status != http.StatusNotFound || got.Code != protocol.ErrorNotFound {
-				t.Errorf("source = %d %s, want 404", status, body)
+			if got := f.calls(); len(got) != 0 {
+				t.Errorf("a sweep asked for %q", got)
 			}
 		})
 	}
@@ -385,12 +416,14 @@ func TestAssignmentWithoutCode(t *testing.T) {
 	}
 }
 
-// deadlineWriter records the time limits of an answer.
+// deadlineWriter records the time limits and the flush of an answer.
 type deadlineWriter struct {
 	*httptest.ResponseRecorder
 
 	limits []time.Time
-	err    error
+	// flushed is the number of time limits before the flush.
+	flushed int
+	err     error
 }
 
 func (w *deadlineWriter) SetWriteDeadline(at time.Time) error {
@@ -399,30 +432,146 @@ func (w *deadlineWriter) SetWriteDeadline(at time.Time) error {
 	return w.err
 }
 
-// TestSourceTimeLimit proves that the stream has a time limit, and that the next request
-// of the connection does not keep it.
-func TestSourceTimeLimit(t *testing.T) {
-	t.Parallel()
+func (w *deadlineWriter) FlushError() error {
+	w.flushed = len(w.limits)
+
+	return w.err
+}
+
+// sourceHandler is a handler with the code f of the job of a session, its log, and a
+// function that makes a request for the source.
+type sourceHandler struct {
+	http.Handler
+
+	log *bytes.Buffer
+	ask func() *http.Request
+}
+
+func newSourceHandler(t *testing.T, f *fakeSources) sourceHandler {
+	t.Helper()
+
+	var log bytes.Buffer
 
 	s := newPlanEnv(t, wiringBackends()[0], 0, nil)
 	l := s.launch()
 
 	h, _, _ := serve(t, s.store, serveOptions{
-		now: s.clock.now, authz: identity.AdminOnly{}, claimer: s.claimer, recorder: s.jobs, jobs: s.jobs, logger: nil,
+		now: s.clock.now, authz: identity.AdminOnly{}, claimer: s.claimer, recorder: s.jobs, jobs: s.jobs,
+		logger: slog.New(slog.NewTextHandler(&log, nil)),
 		mutate: func(cfg *runnerapi.Config) {
-			cfg.Jobs, cfg.Sources = codeJobs{JobReader: s.planJobs, revision: sourceCommit}, readySource()
+			cfg.Jobs, cfg.Sources = codeJobs{JobReader: s.planJobs, revision: sourceCommit}, f
 		},
 	})
 
-	c := l.get(protocol.PathSessionSource)
-	req := httptest.NewRequestWithContext(t.Context(), c.method, c.path, http.NoBody)
-	req.Header.Set(protocol.HeaderRelease, c.release)
-	req.Header.Set(protocol.HeaderProof, signedProof(t, &c))
+	return sourceHandler{Handler: h, log: &log, ask: func() *http.Request {
+		c := l.get(protocol.PathSessionSource)
+		req := httptest.NewRequestWithContext(t.Context(), c.method, c.path, http.NoBody)
+		req.Header.Set(protocol.HeaderRelease, c.release)
+		req.Header.Set(protocol.HeaderProof, signedProof(t, &c))
 
-	w := &deadlineWriter{ResponseRecorder: httptest.NewRecorder(), limits: nil, err: nil}
-	h.ServeHTTP(w, req)
+		return req
+	}}
+}
 
-	if w.Code != http.StatusOK || len(w.limits) != 2 || w.limits[0].IsZero() || !w.limits[1].IsZero() {
-		t.Errorf("source = %d with the time limits %v, want one limit and its end", w.Code, w.limits)
+// TestSourceTimeLimit proves that the stream has a time limit up to its last byte, that
+// the next request of the connection does not keep it, and that no byte goes out when the
+// server cannot set it.
+func TestSourceTimeLimit(t *testing.T) {
+	t.Parallel()
+
+	h := newSourceHandler(t, readySource())
+
+	w := &deadlineWriter{ResponseRecorder: httptest.NewRecorder(), limits: nil, flushed: 0, err: nil}
+	h.ServeHTTP(w, h.ask())
+
+	if w.Code != http.StatusOK || len(w.limits) != 2 || w.limits[0].IsZero() || !w.limits[1].IsZero() ||
+		w.flushed != 1 {
+		t.Errorf("source = %d with the time limits %v and the flush after %d, want one limit, the flush and its end",
+			w.Code, w.limits, w.flushed)
+	}
+
+	w = &deadlineWriter{ResponseRecorder: httptest.NewRecorder(), limits: nil, flushed: 0, err: errDial}
+	h.ServeHTTP(w, h.ask())
+
+	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), sourcePack) {
+		t.Errorf("source with no time limit = %d %q, want 500 and no pack", w.Code, w.Body)
+	}
+}
+
+// TestSourceRefusalLog proves that the log names the cause of a job without code, which
+// the launcher does not get.
+func TestSourceRefusalLog(t *testing.T) {
+	t.Parallel()
+
+	f := readySource()
+	f.snapshot.Request.Commit = strings.Repeat("2", 40)
+	h := newSourceHandler(t, f)
+
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, h.ask())
+
+	const cause = "the snapshot of the job has another commit or namespace"
+
+	if w.Code != http.StatusConflict || strings.Contains(w.Body.String(), cause) {
+		t.Errorf("source = %d %s, want 409 with no cause", w.Code, w.Body)
+	}
+
+	if !strings.Contains(h.log.String(), cause) {
+		t.Errorf("the log has no cause: %s", h.log)
+	}
+}
+
+// waitingPack is a pack that ends when the test closes free.
+type waitingPack struct {
+	opened chan struct{}
+	free   chan struct{}
+}
+
+func (p waitingPack) Read([]byte) (int, error) {
+	p.opened <- struct{}{}
+
+	<-p.free
+
+	return 0, io.EOF
+}
+
+func (waitingPack) Close() error { return nil }
+
+// TestSourceStreams proves that a session has at most two streams at the same time, and
+// that the end of a stream gives its place back.
+func TestSourceStreams(t *testing.T) {
+	t.Parallel()
+
+	f := readySource()
+	slow := waitingPack{opened: make(chan struct{}), free: make(chan struct{})}
+	f.pack = slow
+	h := newSourceHandler(t, f)
+
+	var streams sync.WaitGroup
+
+	for range 2 {
+		w, req := &deadlineWriter{ResponseRecorder: httptest.NewRecorder(), limits: nil, flushed: 0, err: nil}, h.ask()
+
+		streams.Go(func() { h.ServeHTTP(w, req) })
+		<-slow.opened
+	}
+
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, h.ask())
+
+	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" {
+		t.Errorf("a third stream = %d %s, want 429 with Retry-After", w.Code, w.Body)
+	}
+
+	close(slow.free)
+	streams.Wait()
+
+	f.setPack(nil)
+
+	next := &deadlineWriter{ResponseRecorder: httptest.NewRecorder(), limits: nil, flushed: 0, err: nil}
+	h.ServeHTTP(next, h.ask())
+
+	if next.Code != http.StatusOK || next.Body.String() != sourcePack {
+		t.Errorf("a stream after the others = %d %q, want the pack", next.Code, next.Body)
 	}
 }

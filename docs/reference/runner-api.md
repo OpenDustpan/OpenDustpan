@@ -581,7 +581,8 @@ git pack. The commit comes from the job of the session, never from the request,
 so a launcher cannot read the code of another job. The headers `Content-Length`,
 `Dustpan-Commit` and `Dustpan-Pack-SHA256` have the size, the commit and the hash
 that the server stored, so the launcher checks the bytes that it received. The
-stream ends after 10 minutes. While the server still gets the code from the Git
+stream ends after 10 minutes, and a session has at most two streams at the same
+time: one more gets `rate-limited`. While the server still gets the code from the Git
 host, the answer is `source-not-ready` with `Retry-After`. When the code never
 comes, the answer is `source-failed`, and `message` has the reason. A job that
 waited during a restore gets it too, because a backup has no code: start the job
