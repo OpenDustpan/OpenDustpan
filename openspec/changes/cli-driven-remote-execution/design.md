@@ -125,11 +125,11 @@ C --> L
 
 ### The file set of an upload
 
-`pkg/source/fileset` holds the format of ADR 199 decision 3 with the exact form of RFC 74 section 3. It uses the standard library only, and the launcher imports it.
+`pkg/source/fileset` holds the format of ADR 199 decision 3 with the exact form of RFC 74 section 3. It imports the standard library and `internal/jcs`, the RFC 8785 writer that moves out of `internal/selfservice` (ADR 199 decision 10). The launcher imports it.
 
 - `Convert` reads the tar.gz of the CLI one time and writes the canonical tar file. It accepts regular files, directories and symbolic links. It drops the directory entries, because a file set has none. Every other entry refuses the archive. It never repairs a path, a target or a duplicate name.
 - The mode of a file becomes `executable` when the owner may execute it, else `file`. A file set has no other mode.
-- `Read` checks a manifest against its digest. `Unpack` checks each header, the order, the size and the hash of each entry against the manifest, and writes through an `os.Root` into an empty directory.
+- `Read` checks a manifest against its digest. `Unpack` parses no header. It makes each header from the manifest and compares the bytes, checks the hash of each file, and writes through an `os.Root` into an empty directory.
 - An empty directory of the configuration is not in the checkout. The docs page says so.
 - The limits are those of RFC 74 section 6: 10,000 entries, 64 MiB of content, 16 MiB for one file and 4 MiB for the manifest. The gzip stream has a limit of its own, so a small archive cannot become a large one.
 
@@ -169,8 +169,14 @@ type Limits struct {
 
 func DefaultLimits() Limits
 
+// Spool holds the content of the files while Convert sorts them.
+type Spool interface {
+	io.Writer
+	io.ReaderAt
+}
+
 // Convert writes the canonical tar file of the gzip tar archive r to w.
-func Convert(r io.Reader, w io.Writer, p Producer, l Limits) (*Set, error)
+func Convert(r io.Reader, spool Spool, w io.Writer, p Producer, l Limits) (*Set, error)
 
 // Read returns the file set whose manifest has the digest digest.
 func Read(manifest []byte, digest string, l Limits) (*Set, error)
@@ -179,7 +185,7 @@ func Read(manifest []byte, digest string, l Limits) (*Set, error)
 func (s *Set) Unpack(r io.Reader, root *os.Root) error
 ```
 
-`Convert` returns `ErrArchive` for an archive that it refuses and `ErrLimit` for a limit. `Read` and `Unpack` return `ErrCorrupt` for a file set that does not match its digest or its manifest. An error of `r`, `w` or `root` keeps its own cause and matches none of the three.
+`Convert` returns `ErrArchive` for an archive that it refuses and `ErrLimit` for a limit. `Read` and `Unpack` return `ErrCorrupt` for a file set that does not match its digest or its manifest. An error of `r`, `spool`, `w` or `root` keeps its own cause and matches none of the three.
 
 | Route | Action or credential | Success |
 | --- | --- | --- |
