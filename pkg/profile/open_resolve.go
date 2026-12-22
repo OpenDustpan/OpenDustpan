@@ -72,9 +72,10 @@ type mergeLeaf struct {
 type profileTree struct {
 	leaves []mergeLeaf
 	byKey  map[string]int
-	// gone holds each expression that computed a null, which removes its key. An
-	// expression can see that the key is not there, so the marks still count. The key
-	// of the map keeps it small when many profiles import one.
+	// gone holds each expression that computed a null, which removes its key, and each
+	// value that a secret under its key replaced. An expression can see that the key is
+	// not there, so the marks still count. The key of the map keeps it small when many
+	// profiles import one.
 	gone map[string]mergeLeaf
 }
 
