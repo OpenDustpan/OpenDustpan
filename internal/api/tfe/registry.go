@@ -70,7 +70,7 @@ type RegistryService interface {
 	IndexedModuleReleases(ctx context.Context, addr registry.Address, id namespace.ID) ([]registry.Release, error)
 	// ModuleRelease returns one release of a module, or registry.ErrNotFound.
 	ModuleRelease(
-		ctx context.Context, ns namespace.Name, name, system, version string, id namespace.ID,
+		ctx context.Context, addr registry.Address, version string, id namespace.ID,
 	) (registry.Release, error)
 	// OpenModuleFile opens the archive of a published module release by its
 	// SHA-256, or returns registry.ErrNotFound. The caller closes the reader.

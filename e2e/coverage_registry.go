@@ -49,7 +49,7 @@ func (coverageRegistryService) IndexedModuleReleases(
 }
 
 func (coverageRegistryService) ModuleRelease(
-	context.Context, namespace.Name, string, string, string, namespace.ID,
+	context.Context, registry.Address, string, namespace.ID,
 ) (registry.Release, error) {
 	return registry.Release{}, registry.ErrNotFound
 }

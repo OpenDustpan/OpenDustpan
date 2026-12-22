@@ -54,11 +54,6 @@ type fakeRegistry struct {
 	owner namespace.ID
 }
 
-// moved reports whether a read with id asks for another namespace than acme.
-func (f *fakeRegistry) moved(id namespace.ID) bool {
-	return f.owner != "" && id != "" && id != f.owner
-}
-
 func (f *fakeRegistry) ServableReleases(
 	_ context.Context, ns namespace.Name, name string, id namespace.ID,
 ) ([]registry.Release, error) {
@@ -143,9 +138,9 @@ func (f *fakeRegistry) IndexedModuleReleases(
 }
 
 func (f *fakeRegistry) ModuleRelease(
-	_ context.Context, ns namespace.Name, name, system, version string, id namespace.ID,
+	_ context.Context, addr registry.Address, version string, id namespace.ID,
 ) (registry.Release, error) {
-	if ns != "acme" || name != "vpc" || system != "aws" || version != "1.0.0" {
+	if addr != fixtureModule().Address || version != "1.0.0" {
 		return registry.Release{}, registry.ErrNotFound
 	}
 
@@ -200,6 +195,11 @@ func (f *fakeRegistry) OpenFile(
 	}
 
 	return int64(len(data)), io.NopCloser(bytes.NewReader(data)), nil
+}
+
+// moved reports whether a read with id asks for another namespace than acme.
+func (f *fakeRegistry) moved(id namespace.ID) bool {
+	return f.owner != "" && id != "" && id != f.owner
 }
 
 // setState sets the state of every release that f returns.

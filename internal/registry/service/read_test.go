@@ -450,7 +450,7 @@ func TestReadsCompareTheNamespaceID(t *testing.T) {
 			return readErr
 		},
 		"ModuleRelease": func(id namespace.ID) error {
-			_, readErr := e.svc.ModuleRelease(ctx, acme, "vpc", "aws", "1.0.0", id)
+			_, readErr := e.svc.ModuleRelease(ctx, moduleAt(acme, "vpc", "aws"), "1.0.0", id)
 
 			return readErr
 		},

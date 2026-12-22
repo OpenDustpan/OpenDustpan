@@ -122,8 +122,8 @@ func (s *Service) ServableReleases(
 		}
 	}
 
-	if err = s.checkNamespaceID(ctx, ns, id); err != nil {
-		return nil, err
+	if idErr := s.checkNamespaceID(ctx, ns, id); idErr != nil {
+		return nil, idErr
 	}
 
 	if len(out) == 0 {
@@ -365,8 +365,8 @@ func (s *Service) ServableRelease(
 		return registry.Release{}, fmt.Errorf("read the provider file flags: %w", err)
 	}
 
-	if err = s.checkNamespaceID(ctx, ns, id); err != nil {
-		return registry.Release{}, err
+	if idErr := s.checkNamespaceID(ctx, ns, id); idErr != nil {
+		return registry.Release{}, idErr
 	}
 
 	if len(flags) > 0 {

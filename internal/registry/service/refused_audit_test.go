@@ -597,7 +597,7 @@ func runModuleRefusedCase(t *testing.T, tc moduleRefusedCase) {
 
 	assertDenied(t, e, err, refusedVersion, tc.reason)
 
-	_, getErr := e.svc.ModuleRelease(t.Context(), acme, "vpc", "aws", refusedVersion, "")
+	_, getErr := e.svc.ModuleRelease(t.Context(), moduleAt(acme, "vpc", "aws"), refusedVersion, "")
 	if tc.prior {
 		if getErr != nil {
 			t.Errorf("stored module release: got error %v, want the first release", getErr)

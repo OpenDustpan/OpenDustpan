@@ -123,7 +123,7 @@ func (h *Handler) moduleDownload(w http.ResponseWriter, r *http.Request, p ident
 	ctx := r.Context()
 	addr := moduleOf(r, obj.Namespace())
 
-	rel, err := h.registry.service.ModuleRelease(ctx, addr.ns, addr.name, addr.system, addr.version, addressID(r))
+	rel, err := h.registry.service.ModuleRelease(ctx, addr.address(), addr.version, addressID(r))
 	if err != nil {
 		h.registryReadError(w, r, p, err)
 
