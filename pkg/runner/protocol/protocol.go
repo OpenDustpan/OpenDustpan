@@ -175,7 +175,8 @@ const (
 	MaxProxyRecordsBody = 1 << 20
 	// MaxProxyRecordBatches and MaxProxyRecordBytes bound the proxy log of one
 	// claim. At one batch each second, the first one is more than 13 hours,
-	// which is longer than the lifetime of the CA of a job proxy.
+	// which is longer than the lifetime of the CA of a job proxy. A step that opens
+	// connections to the server all the time gets to it in more than 3 hours.
 	MaxProxyRecordBatches = 50_000
 	MaxProxyRecordBytes   = 256 << 20
 	// MaxPlanParts bounds the parts of a plan that a session stages. The

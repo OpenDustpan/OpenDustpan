@@ -84,6 +84,10 @@ value to get the new ones.
 - A request that got 503 because the buffer of the proxy was full, and a
   connection that did not send the session credential of its claim. They reach no
   host.
+- A request just before the end of the phase, when the phase ended before the
+  server got its record. A step can do this on purpose. So the records do not
+  prove that a phase sent no other request. The log of the coordinator has the
+  number of these records.
 - After the server refused the records for good, for example because the log of
   the phase is full, each request of a step gets 503 and has no record, also a
   request to the OpenDustpan server. The job log has the line

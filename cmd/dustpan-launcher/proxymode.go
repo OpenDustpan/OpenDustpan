@@ -217,8 +217,8 @@ func buildClaimProxy(
 }
 
 // recordSender returns the sender of the records with the proxy session of the
-// handoff. The server must be the one that the assignment names: the job proxy
-// waits for the records before a connection to that host.
+// handoff. The server must be the one that the assignment names: a
+// connection to that host makes the job proxy send the records that wait.
 func recordSender(h *proxyHandoff, policy tlspolicy.Policy) (*runnerproxysvc.SessionSender, error) {
 	if h.Session.ID == "" || len(h.Session.Seed) != ed25519.SeedSize {
 		return nil, fmt.Errorf("%w: it holds no proxy session", errProxyHandoff)

@@ -471,9 +471,10 @@ func (s *Session) PutLog(ctx context.Context, step string, seq int, chunk []byte
 	return nil
 }
 
-// Finish ends the phase with its outcome. It uses a new connection: a job proxy
-// sends its records to the server before it connects a new one, and the server
-// takes no record after the end of the phase.
+// Finish ends the phase with its outcome. It uses a new connection: a new
+// connection makes a job proxy start a send of the records that wait, and the server
+// takes no record after the end of the phase. The connection does not wait for that
+// send.
 func (s *Session) Finish(ctx context.Context, f protocol.Finish) error {
 	resp, err := s.send(ctx, protocol.PathSessionFinish, f, true)
 	if err != nil {

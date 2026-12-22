@@ -20,7 +20,7 @@ const DefaultRecordBuffer = 10000
 var (
 	// ErrRecordsLost is the error of Close when records were in the buffer that
 	// the sink did not take.
-	ErrRecordsLost = errors.New("the job proxy closed with records that the sink did not take")
+	ErrRecordsLost = errors.New("the job proxy closed with records that the sink did not confirm")
 	// ErrRecordsFull is the error for a request with no room for its records.
 	ErrRecordsFull = errors.New("the records are full")
 	// ErrRecordsRefused is the final error of a sink that takes no more records.
@@ -178,8 +178,12 @@ func jsonBytes(s string) int {
 }
 
 // flushGap divides the interval between two batches into the shortest time
-// between them after a call of hurry.
+// between them after a batch that hurry made.
 const flushGap = 4
+
+// flushLimit is the time after which close starts no more writes. The claim and its
+// runner wait for the close.
+const flushLimit = 30 * time.Second
 
 // recordQueue is the bounded buffer between the requests and the sink. A
 // request reserves the slots of its records before it does any work, so no
@@ -210,6 +214,8 @@ type recordQueue struct {
 	// soon is true from a call of hurry until the last record that waits is in a
 	// batch.
 	soon bool
+	// hurried is true when the last batch left because of hurry.
+	hurried bool
 	// final is the final error of the sink, or nil.
 	final error
 	// lost counts the records that a final error lost.
@@ -230,8 +236,8 @@ func newRecordQueue(cfg queueConfig) *recordQueue {
 	q := &recordQueue{
 		sink: cfg.sink, size: cfg.size, retry: cfg.retry, interval: cfg.interval,
 		wake: make(chan struct{}, 1), done: make(chan struct{}), wg: sync.WaitGroup{},
-		mu: sync.Mutex{}, used: 0, waiting: nil, held: 0, bytes: 0, soon: false, final: nil,
-		lost: 0, closed: false,
+		mu: sync.Mutex{}, used: 0, waiting: nil, held: 0, bytes: 0, soon: false, hurried: false,
+		final: nil, lost: 0, closed: false,
 	}
 
 	q.wg.Go(q.drain)
@@ -337,6 +343,7 @@ func (q *recordQueue) next() []Record {
 	defer q.mu.Unlock()
 
 	if q.held == 0 {
+		q.hurried = q.soon
 		size := 0
 
 		for i := range q.waiting {
@@ -429,10 +436,7 @@ func (q *recordQueue) drain() {
 				return
 			}
 		case found:
-			// After hurry, the next batch waits only for a part of the interval. It
-			// does wait for that part: a step that opens many connections to the server
-			// must not fill the log of the phase with small batches.
-			gap := q.interval / flushGap
+			gap := q.gap()
 			if !q.rest(gap, q.full) || !q.rest(q.interval-gap, q.urgent) {
 				return
 			}
@@ -444,6 +448,21 @@ func (q *recordQueue) drain() {
 			}
 		}
 	}
+}
+
+// gap returns the shortest time to the next batch. After a batch that did not come from
+// hurry there is none, so hurry sends the records of a phase that ends at once. After
+// one that did, it is a part of the interval: a step that opens many connections to the
+// server must not fill the log of the phase with small batches.
+func (q *recordQueue) gap() time.Duration {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.hurried {
+		return q.interval / flushGap
+	}
+
+	return 0
 }
 
 // urgent reports whether the next batch must not wait for the interval: hurry ran, or
@@ -475,6 +494,13 @@ func (q *recordQueue) rest(d time.Duration, early func() bool) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()
 
+	// A queue with full batches must see the close too, so that close has its limit.
+	select {
+	case <-q.done:
+		return false
+	default:
+	}
+
 	for !early() {
 		select {
 		case <-q.done:
@@ -488,17 +514,32 @@ func (q *recordQueue) rest(d time.Duration, early func() bool) bool {
 	return true
 }
 
-// close stops the goroutine and tries one write for each batch that is left. It
-// returns ErrRecordsLost when the sink does not take them all.
+// close stops the goroutine and tries one write for each batch that is left. After
+// flushLimit it starts no more writes. A write that runs then still ends in its own
+// time. It returns ErrRecordsLost when the sink does not take them all.
 func (q *recordQueue) close() error {
 	q.mu.Lock()
 	q.closed = true
 	q.mu.Unlock()
 
 	close(q.done)
+
+	limit := time.NewTimer(flushLimit)
+	defer limit.Stop()
+
 	q.wg.Wait()
 
 	for {
+		select {
+		case <-limit.C:
+			if n := q.left(); n > 0 {
+				return lostError(n)
+			}
+
+			return nil
+		default:
+		}
+
 		found, err := q.write()
 
 		if q.ended() {
