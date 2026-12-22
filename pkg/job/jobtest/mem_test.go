@@ -414,8 +414,7 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	key := string(ns) + "/" + j.IdempotencyKey
 
 	if first, ok := m.byKey(key, &j); ok {
-		if !job.SameEditStart(first, &j) &&
-			(!reflect.DeepEqual(first.Spec, j.Spec) || first.RequestHash != j.RequestHash) {
+		if !sameStart(first, &j) {
 			return job.Job{}, false, job.ErrKeyConflict
 		}
 
@@ -458,6 +457,11 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	}
 
 	return m.appendAudit(&stored, e, key)
+}
+
+// sameStart reports whether b can be a retry of the start of a.
+func sameStart(a, b *job.Job) bool {
+	return job.SameEditStart(a, b) || reflect.DeepEqual(a.Spec, b.Spec) && a.RequestHash == b.RequestHash
 }
 
 // damagedBodyReason is the kind of the damage that DamageJobBody marks: the
@@ -531,6 +535,26 @@ func (m *memDB) Get(_ context.Context, id job.ID) (job.Job, error) {
 	}
 
 	return copyJob(j), nil
+}
+
+// JobOfKey implements job.Store.
+func (m *memDB) JobOfKey(_ context.Context, ns namespace.Name, key string) (job.Job, bool, error) {
+	var none job.Job
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	id, ok := m.keys[string(ns)+"/"+key]
+	if key == "" || !ok {
+		return none, false, nil
+	}
+
+	j, ok := m.lookup(id)
+	if !ok || time.Since(j.CreatedAt) > idempotency.MinRetention {
+		return none, false, nil
+	}
+
+	return copyJob(j), true, nil
 }
 
 // List implements job.Store.
@@ -1143,24 +1167,6 @@ func (m *memDB) byKey(key string, j *job.Job) (*job.Job, bool) {
 	}
 
 	return m.lookup(id)
-}
-
-// JobOfKey implements job.Store.
-func (m *memDB) JobOfKey(_ context.Context, ns namespace.Name, key string) (job.Job, bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	id, ok := m.keys[string(ns)+"/"+key]
-	if key == "" || !ok {
-		return job.Job{}, false, nil
-	}
-
-	j, ok := m.lookup(id)
-	if !ok || time.Since(j.CreatedAt) > idempotency.MinRetention {
-		return job.Job{}, false, nil
-	}
-
-	return copyJob(j), true, nil
 }
 
 // checkFence returns namespace.ErrFenced when f is stale.

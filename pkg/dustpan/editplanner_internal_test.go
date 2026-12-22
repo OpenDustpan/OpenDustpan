@@ -271,41 +271,37 @@ func TestWriteBackPeople(t *testing.T) {
 	}
 }
 
+var errReadLinks = errors.New("read the links")
+
 // TestWriteBackPeopleWithoutAPerson checks a job with no known person, and a
 // failed read of the links.
 func TestWriteBackPeopleWithoutAPerson(t *testing.T) {
 	t.Parallel()
 
-	kind := hosts{Store: nil, kind: forge.KindGitLab, url: "https://api.github.com"}
-	if on, err := (writeBackPeople{people: nil, links: peopleStore{RecordStore: nil, Store: nil, hosts: kind, links: nil, err: nil}, hosts: kind}).onGitHub(
-		t.Context(),
-		"acme",
-		"conn-1",
-	); on ||
-		err != nil {
+	other := hosts{Store: nil, kind: forge.KindGitLab, url: "https://api.github.com"}
+	wrongKind := writeBackPeople{
+		people: nil, links: peopleStore{RecordStore: nil, Store: nil, hosts: other, links: nil, err: nil}, hosts: other,
+	}
+
+	on, err := wrongKind.onGitHub(t.Context(), "acme", "conn-1")
+	if on || err != nil {
 		t.Errorf("onGitHub of a different kind = %t, %v", on, err)
 	}
 
-	errRead := errors.New("read")
 	s := peopleStore{
 		RecordStore: nil, Store: nil, hosts: hosts{Store: nil, kind: forge.KindGitHub, url: "https://api.github.com"},
-		links: nil, err: errRead,
+		links: nil, err: errReadLinks,
 	}
 	p := writeBackPeople{people: s, links: s, hosts: s.hosts}
 
 	for _, id := range []string{"", "prn-gone"} {
-		if got, err := p.Starter(
-			t.Context(),
-			"acme",
-			"conn-1",
-			id,
-		); err != nil ||
-			got != (writebacksvc.Starter{Name: "", Address: ""}) {
+		got, err := p.Starter(t.Context(), "acme", "conn-1", id)
+		if err != nil || got != (writebacksvc.Starter{Name: "", Address: ""}) {
 			t.Errorf("Starter(%q) = %+v, %v", id, got, err)
 		}
 	}
 
-	if _, err := p.Starter(t.Context(), "acme", "conn-1", "prn-1"); !errors.Is(err, errRead) {
+	if _, err := p.Starter(t.Context(), "acme", "conn-1", "prn-1"); !errors.Is(err, errReadLinks) {
 		t.Errorf("a failed read of the links = %v", err)
 	}
 }

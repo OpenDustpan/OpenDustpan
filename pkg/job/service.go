@@ -420,22 +420,7 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 		return first, false, err
 	}
 
-	err = s.checkEditsBeforePlan(ctx, unit, &req)
-	if err != nil {
-		return Job{}, false, err
-	}
-
-	spec, err := s.planner.Plan(ctx, unit, &req)
-	if err != nil {
-		return Job{}, false, fmt.Errorf("plan job: %w", err)
-	}
-
-	err = checkPlanned(unit, &spec, &req)
-	if err != nil {
-		return Job{}, false, err
-	}
-
-	err = fixServerFacts(ctx, s.refProtected, unit, &req, &spec)
+	spec, err := s.planOf(ctx, unit, &req)
 	if err != nil {
 		return Job{}, false, err
 	}

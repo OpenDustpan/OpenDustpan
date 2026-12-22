@@ -26,24 +26,30 @@ const (
 
 // editAnswer is the part of a job answer that the tests of a start read.
 type editAnswer struct {
-	ID        string `json:"id"`
-	State     string `json:"state"`
-	Reason    string `json:"reason"`
-	Executor  string `json:"executor"`
-	Notice    string `json:"notice"`
-	WriteBack struct {
-		Delivery string `json:"delivery"`
-		ChosenBy string `json:"chosenBy"`
-		Files    []struct {
-			Path string   `json:"path"`
-			Keys []string `json:"keys"`
-		} `json:"files"`
-	} `json:"writeBack"`
-	Delivery struct {
-		Commit        string `json:"commit"`
-		Branch        string `json:"branch"`
-		ReviewRequest string `json:"reviewRequest"`
-	} `json:"delivery"`
+	ID        string       `json:"id"`
+	State     string       `json:"state"`
+	Reason    string       `json:"reason"`
+	Executor  string       `json:"executor"`
+	Notice    string       `json:"notice"`
+	WriteBack editPlan     `json:"writeBack"`
+	Delivery  editDelivery `json:"delivery"`
+}
+
+type editPlan struct {
+	Delivery string       `json:"delivery"`
+	ChosenBy string       `json:"chosenBy"`
+	Files    []editedFile `json:"files"`
+}
+
+type editedFile struct {
+	Path string   `json:"path"`
+	Keys []string `json:"keys"`
+}
+
+type editDelivery struct {
+	Commit        string `json:"commit"`
+	Branch        string `json:"branch"`
+	ReviewRequest string `json:"reviewRequest"`
 }
 
 // newEditWorld returns a server that runs write-backs, with the settings of the
@@ -107,8 +113,8 @@ func decodeEdit(t *testing.T, raw []byte) editAnswer {
 	return got
 }
 
-// reaches reads the job until it has the state want.
-func (w *abandonWorld) reaches(t *testing.T, id string, want job.State) editAnswer {
+// delivered reads the job until it waits for the state of the unit.
+func (w *abandonWorld) delivered(t *testing.T, id string) editAnswer {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), abandonWait)
@@ -119,13 +125,13 @@ func (w *abandonWorld) reaches(t *testing.T, id string, want job.State) editAnsw
 
 	for {
 		got := decodeEdit(t, w.request(t, http.MethodGet, jobsPath+"/"+id, "", http.StatusOK))
-		if got.State == string(want) {
+		if got.State == string(job.StateAwaitingState) {
 			return got
 		}
 
 		select {
 		case <-ctx.Done():
-			t.Fatalf("the job is %s (%s), want %s", got.State, got.Reason, want)
+			t.Fatalf("the job is %s (%s), want %s", got.State, got.Reason, job.StateAwaitingState)
 		case <-tick.C:
 		}
 	}
@@ -148,6 +154,18 @@ func (w *abandonWorld) fileAt(t *testing.T, ref string) string {
 	return string(f.Content)
 }
 
+// checkStarted checks the answer to the start of an edit of one key.
+func checkStarted(t *testing.T, started *editAnswer) {
+	t.Helper()
+
+	wb := started.WriteBack
+	if started.Executor != "write-back" || wb.Delivery != "review-request" || wb.ChosenBy != "unit-settings" ||
+		len(wb.Files) != 1 || wb.Files[0].Path != abandonFile || !slices.Equal(wb.Files[0].Keys, []string{"size"}) ||
+		!strings.Contains(started.Notice, "plain text") {
+		t.Fatalf("start = %+v", *started)
+	}
+}
+
 // TestEditThroughTheServer sends an edit to the API: the server commits it to a
 // new branch and opens a review request, and no answer and no audit entry has the
 // value.
@@ -157,14 +175,9 @@ func TestEditThroughTheServer(t *testing.T) {
 	w := newEditWorld(t, "")
 	started := w.start(t, editBody(editCanary, ""))
 
-	wb := started.WriteBack
-	if started.Executor != "write-back" || wb.Delivery != "review-request" || wb.ChosenBy != "unit-settings" ||
-		len(wb.Files) != 1 || wb.Files[0].Path != abandonFile || !slices.Equal(wb.Files[0].Keys, []string{"size"}) ||
-		!strings.Contains(started.Notice, "plain text") {
-		t.Fatalf("start = %+v", started)
-	}
+	checkStarted(t, &started)
 
-	got := w.reaches(t, started.ID, job.StateAwaitingState)
+	got := w.delivered(t, started.ID)
 	if got.Delivery.Branch != "dustpan/"+started.ID || got.Delivery.ReviewRequest == "" || got.Notice != "" {
 		t.Fatalf("delivered job = %+v", got)
 	}
@@ -190,7 +203,7 @@ func TestEditPushesDirectly(t *testing.T) {
 	t.Parallel()
 
 	w := newEditWorld(t, job.DeliveryDirectPush)
-	got := w.reaches(t, w.start(t, editBody("large", "")).ID, job.StateAwaitingState)
+	got := w.delivered(t, w.start(t, editBody("large", "")).ID)
 
 	head, err := w.fake.Head(abandonRepo, "main")
 	if err != nil || head.ID != got.Delivery.Commit || got.Delivery.ReviewRequest != "" {
@@ -292,19 +305,17 @@ func TestEditWhileTheGitHostIsDown(t *testing.T) {
 
 	w := newEditWorld(t, "")
 
-	send := func(value string) string {
-		return string(
-			w.request(t, http.MethodPost, jobsPath, editBody(value, ""), http.StatusCreated, "Idempotency-Key", "k-1"),
-		)
-	}
-	first := decodeEdit(t, []byte(send("b")))
-	w.reaches(t, first.ID, job.StateAwaitingState)
+	w.key = "k-1"
+	first := w.start(t, editBody("b", ""))
+	w.delivered(t, first.ID)
 
 	restore := w.fake.Unavailable(time.Second)
 
-	if again := decodeEdit(t, []byte(send("b"))); again.ID != first.ID {
+	if again := w.start(t, editBody("b", "")); again.ID != first.ID {
 		t.Fatalf("a retry while the Git host is down gave the job %s, want %s", again.ID, first.ID)
 	}
+
+	w.key = ""
 
 	got := string(w.request(t, http.MethodPost, jobsPath, editBody("a", ""), http.StatusServiceUnavailable))
 	if !strings.Contains(got, "job.git-host-unavailable") {
@@ -312,7 +323,7 @@ func TestEditWhileTheGitHostIsDown(t *testing.T) {
 	}
 
 	restore()
-	w.reaches(t, w.start(t, editBody("a", "")).ID, job.StateAwaitingState)
+	w.delivered(t, w.start(t, editBody("a", "")).ID)
 }
 
 // TestWriteBackWaitsInMaintenance checks that the executor asks for the state of

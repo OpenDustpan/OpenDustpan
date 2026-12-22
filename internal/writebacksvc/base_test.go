@@ -65,11 +65,8 @@ func TestBaseHasABudget(t *testing.T) {
 
 	w.now = w.now.Add(59 * time.Second)
 
-	if _, err := s.Base(
-		t.Context(),
-		&w.job.Spec,
-	); !errors.Is(err, writebacksvc.ErrTooManyStarts) ||
-		w.count("Open") != 30 {
+	_, err := s.Base(t.Context(), &w.job.Spec)
+	if !errors.Is(err, writebacksvc.ErrTooManyStarts) || w.count("Open") != 30 {
 		t.Errorf("Base = %v after %d calls, want ErrTooManyStarts", err, w.count("Open"))
 	}
 

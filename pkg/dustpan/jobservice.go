@@ -54,11 +54,6 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		return nil, fmt.Errorf("job decider: %w", err)
 	}
 
-	executor, err := runner.NewExecutor(cfg.runners)
-	if err != nil {
-		return nil, fmt.Errorf("runner executor: %w", err)
-	}
-
 	log := cfg.logger
 	if log == nil {
 		log = slog.Default()
@@ -78,15 +73,9 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		return nil, fmt.Errorf("job service: %w", err)
 	}
 
-	executors := []job.Executor{executor}
-
-	planner, writeBack, err := newWriteBackPlanner(svc, cfg)
+	planner, executors, err := newJobExecutors(svc, cfg)
 	if err != nil {
 		return nil, err
-	}
-
-	if writeBack != nil {
-		executors = append(executors, writeBack)
 	}
 
 	readers := NewJobApprovalReaders(principalStoreOf(cfg))
@@ -122,6 +111,26 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 	}
 
 	return starter, nil
+}
+
+// newJobExecutors builds the executors of jobs, and the planner that picks one.
+func newJobExecutors(svc services, cfg *settings) (editPlanner, []job.Executor, error) {
+	planner, writeBack, err := newWriteBackPlanner(svc, cfg)
+	if err != nil {
+		return planner, nil, err
+	}
+
+	runners, err := runner.NewExecutor(cfg.runners)
+	if err != nil {
+		return planner, nil, fmt.Errorf("runner executor: %w", err)
+	}
+
+	executors := []job.Executor{runners}
+	if writeBack != nil {
+		executors = append(executors, writeBack)
+	}
+
+	return planner, executors, nil
 }
 
 // setJobRefProtected gives the service the source filters of the namespace,
