@@ -218,6 +218,10 @@ var operationPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 // lost, when a cancel arrives or when the loop ends. It returns when the work
 // ends. The loop calls it on several goroutines at the same time, at most
 // Config.Concurrency, and never twice at the same time for one operation.
+//
+// The context also ends with ErrClaimLost when no renewal of the runner succeeds
+// for one lease. The loop learns only from a renewal that the launcher renews its
+// own claim, so this can also stop work whose launcher still reaches the server.
 type Handler func(ctx context.Context, work protocol.Work) error
 
 // Config is the configuration of a loop.
@@ -723,6 +727,7 @@ func (l *Loop) postWithin(
 	defer cancel()
 
 	resp, signer, err := l.postSigned(limited, path, body)
+	// The end of ctx is not a missing answer: the caller sees its own cause.
 	if err != nil && limited.Err() != nil && ctx.Err() == nil {
 		err = fmt.Errorf("%w: no answer in %v: %w", ErrUnavailable, limit, err)
 	}
@@ -1115,15 +1120,15 @@ func (l *Loop) renewals(
 	defer stopTicker()
 
 	// The work must end with the lease, because another runner can get the
-	// operation then. The timer does not use the clock of the server, and it runs
-	// also while a renewal waits for its answer.
+	// operation then. The timer does not compare the clocks of the runner and the
+	// server, and it runs also while a renewal waits for its answer. For the first
+	// lease it starts at the answer of the poll: an answer that came late ends the
+	// work late by the same time.
 	end := time.AfterFunc(lease, func() {
 		l.log.WarnContext(wctx, "the lease of the claim ended with no renewal", slog.String("operation", w.Operation))
 		stopWork(fmt.Errorf("%w: the lease ended with no renewal", ErrClaimLost))
 	})
 	defer end.Stop()
-
-	expires := w.ExpiresAt
 
 	for {
 		select {
@@ -1134,9 +1139,7 @@ func (l *Loop) renewals(
 
 		start := time.Now()
 
-		next, state := l.renew(wctx, stops{loop: stop, work: stopWork}, w.Operation, expires, every)
-
-		switch state {
+		switch l.renew(wctx, stops{loop: stop, work: stopWork}, w.Operation, every) {
 		case renewalDone:
 			return
 		case renewalStored:
@@ -1145,8 +1148,6 @@ func (l *Loop) renewals(
 		case renewalFailed:
 		default:
 		}
-
-		expires = next
 	}
 }
 
@@ -1168,10 +1169,10 @@ const (
 )
 
 // renew sends one renewal of the claim of op, and waits for the answer for
-// limit at most. It returns the last expiry that the server sent, and the state.
+// limit at most. The timer of renewals ends the work when no renewal succeeds.
 func (l *Loop) renew(
-	ctx context.Context, end stops, op string, expires time.Time, limit time.Duration,
-) (time.Time, renewalState) {
+	ctx context.Context, end stops, op string, limit time.Duration,
+) renewalState {
 	path := renewPath(op)
 
 	resp, _, err := l.postWithin(ctx, limit, path, nil)
@@ -1181,14 +1182,14 @@ func (l *Loop) renew(
 
 	switch {
 	case err == nil:
-		return l.renewed(ctx, end.work, op, resp.Body, expires)
+		return l.renewed(ctx, end.work, op, resp.Body)
 	case ctx.Err() != nil:
-		return expires, renewalDone
+		return renewalDone
 	case errors.Is(err, ErrRetired), errors.Is(err, ErrBadProof):
 		end.loop(err)
 		end.work(err)
 
-		return expires, renewalDone
+		return renewalDone
 	case errors.Is(err, ErrInvalid):
 		if resp.Status == statusNoContent {
 			l.refused(ctx, path,
@@ -1199,32 +1200,24 @@ func (l *Loop) renew(
 		// The answer is about this claim only: the other claims go on.
 		end.work(err)
 
-		return expires, renewalDone
+		return renewalDone
 	case errors.Is(err, ErrClaimLost), errors.Is(err, ErrNotFound):
 		end.work(fmt.Errorf("%w: %w", ErrClaimLost, err))
 
-		return expires, renewalDone
+		return renewalDone
 	case !errors.Is(err, ErrUnavailable):
 		// Fail closed: a code that the loop does not know stops the work.
 		l.refused(ctx, path, "the code of the answer is not known",
 			slog.String("operation", op), errorAttr("error", err))
 		end.work(err)
 
-		return expires, renewalDone
+		return renewalDone
 	default:
 	}
 
 	l.log.WarnContext(ctx, "the renewal failed", slog.String("operation", op), errorAttr("error", err))
 
-	// The expiry is the one that the server sent. A claim that the server
-	// could not renew has ended at that time.
-	if !expires.IsZero() && l.now().After(expires) {
-		end.work(fmt.Errorf("%w: the claim expired", ErrClaimLost))
-
-		return expires, renewalDone
-	}
-
-	return expires, renewalFailed
+	return renewalFailed
 }
 
 // stops holds the functions that end the loop and the work of one claim.
@@ -1234,10 +1227,10 @@ type stops struct {
 }
 
 // renewed reads the body of a renewal answer of 200 for the claim of op. It
-// returns the expiry that the server sent, and the state of the renewal.
+// returns the state of the renewal.
 func (l *Loop) renewed(
-	ctx context.Context, stopWork context.CancelCauseFunc, op string, body []byte, expires time.Time,
-) (time.Time, renewalState) {
+	ctx context.Context, stopWork context.CancelCauseFunc, op string, body []byte,
+) renewalState {
 	path := strings.NewReplacer("{operation}", op).Replace(protocol.PathClaimRenew)
 
 	var rr protocol.RenewResponse
@@ -1246,21 +1239,22 @@ func (l *Loop) renewed(
 
 		stopWork(fmt.Errorf("%w: the answer to the renewal is not valid", ErrInvalid))
 
-		return expires, renewalDone
+		return renewalDone
 	}
 
-	// The loop holds no expiry that the server did not send.
+	// Fail closed: an answer with no expiry does not say that the server holds the
+	// claim.
 	if rr.ExpiresAt.IsZero() {
 		l.refused(ctx, path, "the renewal has no expiry", slog.String("operation", op))
 		stopWork(fmt.Errorf("%w: the renewal of the claim has no expiry", ErrInvalid))
 
-		return expires, renewalDone
+		return renewalDone
 	}
 
 	if rr.Canceled {
 		stopWork(ErrCanceled)
 
-		return rr.ExpiresAt, renewalDone
+		return renewalDone
 	}
 
 	if rr.SessionOpen {
@@ -1268,10 +1262,10 @@ func (l *Loop) renewed(
 		l.log.InfoContext(ctx, "the runner stops the renewals of the claim",
 			slog.String("operation", op), slog.String("reason", "the launcher opened the job session"))
 
-		return rr.ExpiresAt, renewalDone
+		return renewalDone
 	}
 
-	return rr.ExpiresAt, renewalStored
+	return renewalStored
 }
 
 // maxLogText is the longest text from outside the loop that one log
@@ -1422,10 +1416,11 @@ func (l *Loop) heartbeats(ctx context.Context, stop context.CancelCauseFunc) {
 
 		var hr protocol.HeartbeatResponse
 		if json.Unmarshal(resp.Body, &hr) != nil {
+			// The answer names no claim, so no work stops. The renewals tell
+			// whether a claim is lost.
 			l.refused(ctx, protocol.PathHeartbeat, "the answer is not a heartbeat answer")
-			stop(fmt.Errorf("%w: the answer to the heartbeat is not valid", ErrInvalid))
 
-			return
+			continue
 		}
 
 		l.applyHeartbeat(hr, sent)

@@ -148,9 +148,15 @@ func (s *slotServer) next() *answer {
 
 // send returns a as the answer of a transport.
 func (a answer) send() (*client.Answer, error) {
-	raw, err := json.Marshal(a.body)
-	if err != nil {
-		return nil, fmt.Errorf("encode the answer: %w", err)
+	raw := a.raw
+
+	if raw == nil {
+		body, err := json.Marshal(a.body)
+		if err != nil {
+			return nil, fmt.Errorf("encode the answer: %w", err)
+		}
+
+		raw = body
 	}
 
 	return &client.Answer{
@@ -162,6 +168,7 @@ func (a answer) send() (*client.Answer, error) {
 type slotRun struct {
 	srv  *slotServer
 	loop *client.Loop
+	logs logCapture
 	// cancel ends the context of the loop, and done gets the result of Run.
 	cancel context.CancelFunc
 	done   chan error
@@ -187,7 +194,7 @@ func startSlots(t *testing.T, n int, ops ...string) *slotRun {
 			beat:  ok(protocol.HeartbeatResponse{Cancel: nil, Lost: nil, RotateKey: false, Draining: false}),
 			beats: nil, renewed: map[string]int{}, polls: 0, maxPolls: 0,
 		},
-		loop: nil, cancel: nil, done: make(chan error, 1), mu: sync.Mutex{}, running: nil,
+		loop: nil, logs: newLogCapture(), cancel: nil, done: make(chan error, 1), mu: sync.Mutex{}, running: nil,
 		ended: map[string][]error{}, finish: map[string]chan error{}, deaf: map[string]bool{},
 	}
 
@@ -197,7 +204,7 @@ func startSlots(t *testing.T, n int, ops ...string) *slotRun {
 
 	cfg := testConfig(t, nil, newFakeTicks())
 	cfg.Transport, cfg.Ticker, cfg.Wait, cfg.Lease = r.srv, nil, 0, runner.MinLease
-	cfg.Concurrency, cfg.Logger = n, slog.New(slog.DiscardHandler)
+	cfg.Concurrency, cfg.Logger = n, slog.New(r.logs)
 
 	loop, err := client.New(cfg)
 	if err != nil {
@@ -902,6 +909,46 @@ func TestLoopRenewsAfterARenewalWithNoAnswer(t *testing.T) {
 			}
 		})
 		r.want(t, time.Hour, "op-a")
+		r.cancel()
+		r.wantEnd(t, nil)
+	})
+}
+
+// TestLoopTakesAnAnswerAfterTheWaitOfAPoll proves that the loop still reads an
+// answer that comes a few seconds after the wait of the poll. Without this time,
+// a claim that the server gives at the last moment has no runner until its lease
+// ends.
+//
+// Removal test: limit the poll to its wait.
+func TestLoopTakesAnAnswerAfterTheWaitOfAPoll(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		r := startSlots(t, 1)
+		first := true
+
+		r.srv.set(func() {
+			r.srv.before = func(ctx context.Context, path string) (*client.Answer, bool) {
+				if path != protocol.PathPoll || !first {
+					return nil, false
+				}
+
+				first = false
+
+				select {
+				case <-time.NewTimer(protocol.MaxPollWait + 5*time.Second).C:
+				case <-ctx.Done():
+					return nil, true
+				}
+
+				a, err := ok(slotWork("op-a")).send()
+
+				return a, err == nil
+			}
+		})
+		// The open poll ends first, and the next one is the slow one.
+		r.want(t, protocol.MaxPollWait+time.Second)
+		r.want(t, protocol.MaxPollWait+5*time.Second, "op-a")
 		r.cancel()
 		r.wantEnd(t, nil)
 	})

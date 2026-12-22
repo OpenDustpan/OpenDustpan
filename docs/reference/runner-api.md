@@ -215,9 +215,15 @@ lost or canceled, or its work fails, the other claims go on. A drain, from the
 server or from the program, stops the polls: the loop ends after the open
 poll and the running claims end. To stop them too, the program ends the context of the loop.
 
-The loop renews each claim after a third of its lease. When no renewal succeeds
-for a full lease, the loop stops the work of the claim, because another runner
-can get it then. A renewal or a heartbeat with no answer ends before the next one.
+The loop renews each claim after a third of its lease, until the launcher opens
+its session and renews the claim itself. When no renewal succeeds for a full
+lease, the loop stops the work of the claim, because another runner can get it
+then. The work can run for a short time more while it stops. A renewal or a
+heartbeat with no answer ends before the next one.
+
+The loop learns from a renewal that the launcher opened its session. If the
+runner loses its connection just after that, and the launcher keeps its own, the
+loop stops the work after one lease, although the claim is still valid.
 
 A poll takes the work from the pool of the runner. A runner never names the
 kinds. The poll has the highest assignment version that the launcher of the
