@@ -107,9 +107,53 @@ func TestDeliverUnknownPush(t *testing.T) {
 	w.fail["Commit"] = down(5)
 	w.mustFail(unknownPush)
 
+	// A clear refusal after a lost answer does not tell what the first call did.
+	w = newPush(t)
+	w.fail["Commit"] = append(down(1), forge.ErrRefused)
+	w.mustFail(unknownPush)
+
 	// The Git host refused the push, so there is no commit.
 	w = newPush(t)
 	w.fail["Commit"] = []error{forge.ErrRefused}
+	w.mustFail("refused the write")
+}
+
+// TestDeliverTakeoverDuringAPush takes over while the push of the earlier claim
+// is on its way. The push lands after the first search.
+func TestDeliverTakeoverDuringAPush(t *testing.T) {
+	t.Parallel()
+
+	earlier := newPush(t)
+	earlier.mustDeliver()
+
+	takeover := func(age time.Duration) *delivery {
+		w := newPush(t)
+
+		var begun job.StepRecord
+
+		begun.Name, begun.StartedAt = job.WriteBackStepCommit, w.now.Add(-age)
+		w.job.Phases[0].Steps = []job.StepRecord{begun}
+		w.job.Intent = &job.DeliveryIntent{Branch: mainRef, Changes: digest}
+
+		return w
+	}
+
+	w := takeover(time.Second)
+	w.after["Head"] = func() { w.land(earlier.commits[mainRef]) }
+	w.mustDeliver()
+
+	if w.count("Commit") != 0 {
+		t.Errorf("calls = %v, want no second Commit", w.calls)
+	}
+
+	// The push does not land before the checks fail. It can land later.
+	w = takeover(time.Second)
+	w.fail["Head"] = []error{forge.ErrRefused}
+	w.mustFail(unknownPush)
+
+	// An old push does not land any more.
+	w = takeover(time.Hour)
+	w.fail["Head"] = []error{forge.ErrRefused}
 	w.mustFail("refused the write")
 }
 
@@ -284,7 +328,7 @@ func TestDeliverErrorsOfTheServer(t *testing.T) {
 		logs := &bytes.Buffer{}
 		w.logger = slog.New(slog.NewTextHandler(logs, nil))
 
-		for range 20 {
+		for range map[string]int{"store": 20, "panic": 10}[name] {
 			if err := w.runOnce(); err == nil || strings.Contains(err.Error(), canary) || w.outcome != nil {
 				t.Fatalf("%s: RunOnce = %v, outcome = %+v; want a release", name, err, w.outcome)
 			}
@@ -301,11 +345,16 @@ func TestDeliverErrorsOfTheServer(t *testing.T) {
 func TestDeliverErrorsOfTheServerEnd(t *testing.T) {
 	t.Parallel()
 
-	for _, set := range serverErrors() {
+	for name, set := range serverErrors() {
 		w := newDelivery(t)
 		set(w)
 
-		w.job.Phases[0].Claims, w.now = 9, w.now.Add(2*time.Hour)
+		w.job.Phases[0].Claims = 9
+
+		// The time helps a store that does not answer, and not a panic.
+		if name == "store" {
+			w.now = w.now.Add(2 * time.Hour)
+		}
 
 		if err := w.runOnce(); err == nil || w.outcome != nil {
 			t.Fatalf("RunOnce = %v, outcome = %+v; want a release of claim 10", err, w.outcome)
@@ -522,6 +571,32 @@ func TestNewNeedsEachOneDependency(t *testing.T) {
 
 		if _, err := writebacksvc.New(cfg); errors.Is(err, writebacksvc.ErrConfig) == slices.Contains(optional, name) {
 			t.Errorf("New without %s = %v", name, err)
+		}
+	}
+}
+
+// TestDeliverLogsTheCause checks that the log names the class of the error, and
+// that a normal cancel gives no warning.
+func TestDeliverLogsTheCause(t *testing.T) {
+	t.Parallel()
+
+	for want, set := range map[string]func(w *delivery){
+		"error=githost_auth": func(w *delivery) { w.fail["Open"] = []error{forge.ErrAuth} },
+		"error=error":        func(w *delivery) { w.fail["Starter"] = []error{errStore} },
+		"":                   func(w *delivery) { w.cancel = true },
+	} {
+		w := newPush(t)
+		set(w)
+
+		logs := &bytes.Buffer{}
+		w.logger = slog.New(slog.NewTextHandler(logs, nil))
+
+		if err := w.runOnce(); (err != nil) != (want == "error=error") {
+			t.Errorf("%q: RunOnce = %v", want, err)
+		}
+
+		if got := logs.String(); !strings.Contains(got, want) || strings.Contains(got, "WARN") != (want != "") {
+			t.Errorf("log = %q, want %q", got, want)
 		}
 	}
 }

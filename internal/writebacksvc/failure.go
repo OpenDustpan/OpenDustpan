@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -93,4 +94,30 @@ func (s *Service) entry(ns namespace.Name, spec *job.Spec, id job.ID, reason str
 		Reason:        reason,
 		Origin:        nil,
 	}
+}
+
+// errorClass names the class of err for a log line, with no text of the Git host.
+func errorClass(err error) string {
+	for _, known := range []struct {
+		is   error
+		name string
+	}{
+		{errPanic, "panic"},
+		{forge.ErrUntrustedCommit, "githost_untrusted_commit"},
+		{forge.ErrAuth, "githost_auth"},
+		{forge.ErrConnectionNotFound, "githost_connection_not_found"},
+		{forge.ErrRefused, "githost_refused"},
+		{forge.ErrConflict, "githost_conflict"},
+		{forge.ErrNotFound, "githost_not_found"},
+		{forge.ErrTooLarge, "githost_too_large"},
+		{forge.ErrUnsupported, "githost_unsupported"},
+		{forge.ErrInvalid, "githost_invalid"},
+		{forge.ErrUnavailable, "githost_unavailable"},
+	} {
+		if errors.Is(err, known.is) {
+			return known.name
+		}
+	}
+
+	return durable.ErrorClass(err)
 }
