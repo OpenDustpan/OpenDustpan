@@ -60,6 +60,14 @@ func (p AgentProbes) Start(ctx context.Context, in agent.ProbeInput) (agent.Prob
 }
 
 func checkProbeStart(ctx context.Context, q *db.Queries, id agent.ProbeRef, ifMatch int64, hash string) error {
+	// A restore retains usage but drops probe state. Never reuse that key.
+	used, err := q.HasAgentProbeUsage(ctx, string(id))
+	if err != nil {
+		return agent.ErrProbeStore
+	}
+	if used {
+		return agent.ErrProbeStale
+	}
 	// An inline probe has no pending document and cancels no other probe.
 	if hash == "" {
 		return nil
@@ -111,6 +119,34 @@ func readProbe(ctx context.Context, q *db.Queries, id agent.ProbeRef) (db.AgentP
 	default:
 		return db.AgentProbe{}, agent.ErrProbeStore
 	}
+}
+
+// RecordProbeUsage implements agent.Probes. A call that finished after
+// cancellation still cost tokens. This write cannot advance a probe.
+func (p AgentProbes) RecordProbeUsage(ctx context.Context, rec agent.ProbeUsage) error {
+	if err := rec.Validate(); err != nil {
+		return err
+	}
+	return p.write(ctx, func(q *db.Queries) error {
+		row, err := readProbe(ctx, q, rec.Probe)
+		if err != nil {
+			return err
+		}
+		if rec.At.UnixMilli() < row.StartedAtMs {
+			return agent.ErrInvalid
+		}
+		err = q.InsertAgentProbeUsage(ctx, db.InsertAgentProbeUsageParams{
+			ProbeID: string(rec.Probe), CheckName: string(rec.Check), Attempt: rec.Attempt,
+			Model: rec.Model, ProviderRequestID: rec.ProviderRequestID,
+			InputTokens: rec.Usage.InputTokens, OutputTokens: rec.Usage.OutputTokens,
+			CacheReadTokens: rec.Usage.CacheReadTokens, CacheWriteTokens: rec.Usage.CacheWriteTokens,
+			RecordedAtMs: rec.At.UnixMilli(),
+		})
+		if err != nil {
+			return agent.ErrProbeStore
+		}
+		return nil
+	})
 }
 
 // Get implements agent.Probes.

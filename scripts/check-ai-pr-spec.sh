@@ -10,8 +10,11 @@
 #
 # A pull request is AI-authored when a commit has an author email from the
 # list agent_emails below (noreply@anthropic.com, codex@openai.com), or when
-# the body has a disclosure line that starts with "Tool:" or "AI tool:". Any
-# other pull request is a person's pull request and passes with no link.
+# the body has a disclosure line that starts with "Tool:" or "AI tool:". The
+# line can also be a list item that names a tool, for example "- Tool: name",
+# which is the form of the pull request template. A list item with no value,
+# or with the value "None", is the template of a person and not a disclosure.
+# Any other pull request is a person's pull request and passes with no link.
 #
 # A link is a line of the body, outside a fenced code block and outside an
 # HTML comment (<!-- ... -->), that names openspec/changes/<id>, where <id>
@@ -64,7 +67,8 @@ fi
 
 fix_line='the pull request names no spec-ready change: add a line "Change: openspec/changes/<id>" for a change whose proposal says "Open questions: none". For exempt maintenance see Exemption, Failure, Fix and Check in CONTRIBUTING.md.'
 
-# The disclosure signal: a line that starts with "Tool:" or "AI tool:".
+# The disclosure signal: a line that starts with "Tool:" or "AI tool:", or a
+# list item ("-", "*" or "+") that starts with one of them and names a tool.
 # This check and the commit-email check below are independent signals; the
 # pull request needs only one of them to count as AI-authored.
 #
@@ -82,6 +86,21 @@ if [[ "$body_status" -ge 2 ]]; then
 fi
 ai_by_body=0
 if [[ "$body_status" -eq 0 ]]; then
+  ai_by_body=1
+fi
+
+# The pull request template holds the list item "- Tool:" and tells a person
+# who used no AI tool to write "None". So the second grep removes each list
+# item with no value or with the value "None". Every other value counts.
+list_item='^[[:space:]]*[-*+][[:space:]]+(Tool|AI tool):'
+list_status=0
+tool_items="$(grep -E "$list_item" "$body_file")" || list_status=$?
+if [[ "$list_status" -ge 2 ]]; then
+  echo "check-ai-pr-spec: cannot read body file $body_file" >&2
+  exit 2
+fi
+if [[ "$list_status" -eq 0 ]] &&
+  grep -Eqv "$list_item"'[[:space:]]*("?[Nn]one"?\.?)?[[:space:]]*$' <<<"$tool_items"; then
   ai_by_body=1
 fi
 
