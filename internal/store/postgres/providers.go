@@ -259,22 +259,33 @@ func (s *Store) UpdateProviderConfig(
 		}
 
 		if !p.Enabled {
-			ended, endErr := tx.q.EndSessionsWithSubjectPrefix(ctx, db.EndSessionsWithSubjectPrefixParams{
-				AtMs: codec.Millis(e.At), EndReason: string(session.ReasonEnded), Prefix: session.SubjectPrefix(p.ID),
-			})
-			if endErr != nil {
-				return fmt.Errorf("end sessions of sign-in provider: %w", endErr)
-			}
-
-			e = session.WithSessionsEnded(e, ended)
-
-			if pathErr := signinpath.CheckWrite(ctx, guard, signInPathReader(tx)); pathErr != nil {
-				return fmt.Errorf("disable sign-in provider %s: %w", p.ID, pathErr)
+			if err := endDisabledProvider(ctx, tx, p.ID, guard, &e); err != nil {
+				return err
 			}
 		}
 
 		return appendProviderEntry(ctx, tx, e)
 	})
+}
+
+// endDisabledProvider ends the sessions of the provider id, which an update
+// disabled in the transaction of tx, records their count in e, and checks with
+// guard that a sign-in path remains.
+func endDisabledProvider(ctx context.Context, tx serverAuditTx, id string, guard setting.Guard, e *audit.Entry) error {
+	ended, err := tx.q.EndSessionsWithSubjectPrefix(ctx, db.EndSessionsWithSubjectPrefixParams{
+		AtMs: codec.Millis(e.At), EndReason: string(session.ReasonEnded), Prefix: session.SubjectPrefix(id),
+	})
+	if err != nil {
+		return fmt.Errorf("end sessions of sign-in provider: %w", err)
+	}
+
+	*e = session.WithSessionsEnded(*e, ended)
+
+	if err := signinpath.CheckWrite(ctx, guard, signInPathReader(tx)); err != nil {
+		return fmt.Errorf("disable sign-in provider %s: %w", id, err)
+	}
+
+	return nil
 }
 
 // DisableProviderConfig implements session.ProviderConfigStore. It runs on the
