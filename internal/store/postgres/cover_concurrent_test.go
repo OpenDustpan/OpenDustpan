@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"sync"
 	"testing"
@@ -18,7 +19,36 @@ import (
 // input takes (the query LockServerAuditScope). If the key of the query changes
 // and this one does not, no writer waits and the lock-wait case fails.
 const lockServerAuditScopeSQL = "SELECT pg_advisory_xact_lock(" +
-	"hashtextextended(current_schema() || ':server audit scope', 0))"
+	"hashtextextended(current_setting('search_path') || ':server audit scope', 0))"
+
+// storePath returns the search path that a store sets on its connections for
+// the schema that rawURL names.
+func storePath(t *testing.T, rawURL string) string {
+	t.Helper()
+
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatalf("parse the schema URL: %v", err)
+	}
+
+	live := u.Query().Get("search_path")
+
+	return pgx.Identifier{live}.Sanitize() + ", " + pgx.Identifier{live + "_control"}.Sanitize()
+}
+
+// useStorePath gives conn the search path that a store sets on its
+// connections for the schema that rawURL names, so conn takes the same lock.
+func useStorePath(t *testing.T, conn *pgx.Conn, rawURL string) {
+	t.Helper()
+
+	if _, err := conn.Exec(
+		t.Context(),
+		"SELECT set_config('search_path', $1, false)",
+		storePath(t, rawURL),
+	); err != nil {
+		t.Fatalf("set the search path: %v", err)
+	}
+}
 
 // lockHoldingStore is a store with the capability to hold the advisory lock of
 // the scope @server on a second connection.
@@ -40,6 +70,8 @@ func (s *lockHoldingStore) HoldServerLock(t *testing.T) func() {
 	if err != nil {
 		t.Fatalf("connect the second connection: %v", err)
 	}
+
+	useStorePath(t, conn, s.url)
 
 	tx, err := conn.Begin(t.Context())
 	if err != nil {
@@ -140,15 +172,55 @@ func TestServerAuditLockIsPerSchema(t *testing.T) {
 		t.Errorf("append while another schema holds its lock: %v", err)
 	}
 
-	select {
-	case err := <-waiting:
-		t.Errorf("the append in the locked schema did not wait: %v", err)
-	default:
-	}
-
+	waitForAdvisoryWaiter(ctx, t, firstURL, waiting)
 	release()
 
 	if err := <-waiting; err != nil {
 		t.Errorf("append after the release: %v", err)
+	}
+}
+
+// waitForAdvisoryWaiter waits until a session with the schema of schemaURL
+// waits for an advisory lock. It fails when the append ends without a wait, or
+// when ctx ends.
+func waitForAdvisoryWaiter(ctx context.Context, t *testing.T, schemaURL string, ended <-chan error) {
+	t.Helper()
+
+	conn, err := pgx.Connect(ctx, schemaURL)
+	if err != nil {
+		t.Fatalf("connect to read the locks: %v", err)
+	}
+
+	defer func() {
+		if closeErr := conn.Close(context.WithoutCancel(ctx)); closeErr != nil {
+			t.Errorf("close the connection that reads the locks: %v", closeErr)
+		}
+	}()
+
+	const query = `SELECT EXISTS (
+		SELECT 1 FROM pg_locks l
+		WHERE l.locktype = 'advisory' AND NOT l.granted
+			AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+			AND (l.classid::bigint << 32 | l.objid::bigint) = hashtextextended($1::text || ':server audit scope', 0)
+	)`
+
+	path := storePath(t, schemaURL)
+
+	for {
+		var found bool
+
+		if err = conn.QueryRow(ctx, query, path).Scan(&found); err != nil {
+			t.Fatalf("the append in the locked schema did not wait: %v", err)
+		}
+
+		if found {
+			return
+		}
+
+		select {
+		case endErr := <-ended:
+			t.Fatalf("the append in the locked schema ended with no wait: %v", endErr)
+		default:
+		}
 	}
 }

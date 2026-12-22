@@ -2466,9 +2466,12 @@ SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':passkey sign
 
 -- name: LockServerAuditScope :exec
 -- Orders the appends of the audit scope @server, which has no namespace row
--- to lock. The key holds the schema, so installations that share a database
--- in several schemas do not wait for each other.
-SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':server audit scope', 0));
+-- to lock. The key holds the search path, which each connection of the store
+-- gets from its configuration and which names the live schema. So installations
+-- that share a database in several schemas do not wait for each other. The key
+-- does not use current_schema(): during the rename of a restore swap that
+-- function can return the old name, or NULL, and a NULL key takes no lock.
+SELECT pg_advisory_xact_lock(hashtextextended(current_setting('search_path') || ':server audit scope', 0));
 
 -- name: PutGroupMapping :execrows
 INSERT INTO group_mappings (source, source_id, claim_value, group_id, created_by, created_at_ms)

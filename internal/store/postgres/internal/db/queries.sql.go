@@ -26716,12 +26716,15 @@ func (q *Queries) LockRunnerHandoffToken(ctx context.Context, sha256 string) (Ru
 }
 
 const lockServerAuditScope = `-- name: LockServerAuditScope :exec
-SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':server audit scope', 0))
+SELECT pg_advisory_xact_lock(hashtextextended(current_setting('search_path') || ':server audit scope', 0))
 `
 
 // Orders the appends of the audit scope @server, which has no namespace row
-// to lock. The key holds the schema, so installations that share a database
-// in several schemas do not wait for each other.
+// to lock. The key holds the search path, which each connection of the store
+// gets from its configuration and which names the live schema. So installations
+// that share a database in several schemas do not wait for each other. The key
+// does not use current_schema(): during the rename of a restore swap that
+// function can return the old name, or NULL, and a NULL key takes no lock.
 func (q *Queries) LockServerAuditScope(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, lockServerAuditScope)
 	return err

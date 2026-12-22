@@ -92,6 +92,34 @@ func (h scopeLockHold) release(t *testing.T) {
 	}
 }
 
+// TestServerAuditScopeLockHoldsWithNoLiveSchema proves that the key of the lock
+// does not depend on the catalog. A restore swap renames the live schema, and
+// current_schema() can then return another name or NULL for a moment. The test
+// renames the schemas away while a transaction holds the lock. A second
+// transaction must still wait for it.
+func TestServerAuditScopeLockHoldsWithNoLiveSchema(t *testing.T) {
+	t.Parallel()
+
+	s, _ := createLockSetup(t, "acme")
+	hold := holdScopeLock(t, s)
+	live := liveSchema(t.Context(), t, s)
+
+	for _, name := range []string{live, live + "_control"} {
+		rename := "ALTER SCHEMA " + pgIdent(name) + " RENAME TO " + pgIdent(name+"_away")
+		if _, err := s.pool.Exec(t.Context(), rename); err != nil {
+			t.Fatalf("rename the schema %s: %v", name, err)
+		}
+	}
+
+	done := make(chan error, 1)
+
+	go func() { done <- s.queries.LockServerAuditScope(t.Context()) }()
+
+	assertCreateBlocked(t, done, "the second lock")
+	hold.release(t)
+	assertCreateDone(t, done, "the second lock")
+}
+
 // startAddNameFailure starts an add that reaches the limit of its rule, so
 // the add appends the entry and the alert of a new lock to the server scope.
 func startAddNameFailure(t *testing.T, s *Store) <-chan error {
