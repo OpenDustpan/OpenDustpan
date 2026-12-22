@@ -12,6 +12,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 	"time"
 )
@@ -195,6 +196,31 @@ type Error struct {
 	// Supported is the range of releases that the server accepts, for
 	// example "1.6.x to 1.8.x", with ErrorVersionUnsupported only.
 	Supported string `json:"supported,omitempty"`
+}
+
+// maxSupported is the largest size of a range of releases that a client
+// shows, in bytes.
+const maxSupported = 32
+
+// supportedRange is the exact form of a range of releases that the server
+// writes, for example "1.6.x to 1.8.x".
+var supportedRange = regexp.MustCompile(
+	`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.x to (0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.x$`,
+)
+
+// SupportedRange returns the range of releases that the server accepts, in a
+// form that a client can put into a log or an error. It returns "" for a code
+// other than ErrorVersionUnsupported, and for a value of Supported that does
+// not have the exact form of a range or has more than 32 bytes: a server or a
+// proxy can send any text in the field. The limit stays with the pattern,
+// because the pattern accepts a number of any length.
+func (e *Error) SupportedRange() string {
+	if e.Code != ErrorVersionUnsupported || len(e.Supported) > maxSupported ||
+		!supportedRange.MatchString(e.Supported) {
+		return ""
+	}
+
+	return e.Supported
 }
 
 // The codes of Error, and the HTTP status of each.

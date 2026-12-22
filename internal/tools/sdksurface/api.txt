@@ -3215,6 +3215,7 @@ func (*pkg/runner/client.Error).Error() string
 func (*pkg/runner/client.Error).Is(target error) bool
 func (*pkg/runner/client.Loop).Run(ctx context.Context, handle pkg/runner/client.Handler) error
 func (*pkg/runner/client.Loop).Send(ctx context.Context, path string, body any) (pkg/launcher/session.Response, error)
+func (*pkg/runner/protocol.Error).SupportedRange() string
 func (*pkg/savedview.Service).Create(ctx context.Context, c *pkg/savedview.Caller, ns pkg/namespace.Name, name string, q pkg/savedview.Query) (pkg/savedview.View, error)
 func (*pkg/savedview.Service).Delete(ctx context.Context, c *pkg/savedview.Caller, ns pkg/namespace.Name, id pkg/savedview.ID) error
 func (*pkg/savedview.Service).Get(ctx context.Context, c *pkg/savedview.Caller, ns pkg/namespace.Name, id pkg/savedview.ID) (pkg/savedview.View, error)

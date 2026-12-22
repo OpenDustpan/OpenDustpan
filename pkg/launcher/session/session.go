@@ -16,7 +16,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -102,16 +101,6 @@ func (e *Error) Body() protocol.Error {
 	return e.body()
 }
 
-// maxSupported is the largest size of a range of releases that an Error
-// prints, in bytes.
-const maxSupported = 32
-
-// supportedRange is the exact form of a range of releases that the server
-// writes, for example "1.6.x to 1.8.x".
-var supportedRange = regexp.MustCompile(
-	`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.x to (0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.x$`,
-)
-
 // Error returns the status of the answer, and its code when the protocol
 // defines the code. With the code version-unsupported it adds the range of
 // releases that the server accepts, when the range has the exact form of one.
@@ -120,24 +109,18 @@ func (e *Error) Error() string {
 	text := "the server answered with the status " + strconv.Itoa(e.Status)
 	body := e.Body()
 	code := body.Code
+	supported := body.SupportedRange()
 
 	switch {
 	case code == "":
 		return text
-	case code == protocol.ErrorVersionUnsupported && validRange(body.Supported):
-		return text + " and the code " + code + ", and accepts the releases " + body.Supported
+	case supported != "":
+		return text + " and the code " + code + ", and accepts the releases " + supported
 	case knownCode(code):
 		return text + " and the code " + code
 	default:
 		return text + " and an unknown code"
 	}
-}
-
-// validRange reports whether s is a range of releases that an Error can print.
-// The limit stays with the pattern, because the pattern accepts a number of
-// any length.
-func validRange(s string) bool {
-	return len(s) <= maxSupported && supportedRange.MatchString(s)
 }
 
 // knownCode reports whether the protocol defines the code.
