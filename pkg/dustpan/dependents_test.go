@@ -1,0 +1,424 @@
+package dustpan_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/graph/unitfacts"
+	"opendustpan.org/opendustpan/internal/store/postgres"
+	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/dustpan"
+	"opendustpan.org/opendustpan/pkg/graph"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/setting/settingtest"
+	"opendustpan.org/opendustpan/pkg/trigger"
+)
+
+func TestDeclaredDependentsHTTP(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.createNamespace(t, "acme", installationName)
+	createStack(t, f, "source")
+	id := stackIDOf(t, f, "source")
+	for _, ns := range []string{"acme", "-"} {
+		path := "/api/dustpan/v1/namespaces/" + ns + "/units/" + id + "/dependents"
+		code, data := f.do(t, http.MethodGet, path, adminToken, "")
+		if code != http.StatusOK {
+			t.Errorf("GET dependents in %s = %d, want 200", ns, code)
+			continue
+		}
+		var result struct {
+			Scope    string `json:"scope"`
+			Complete *bool  `json:"complete"`
+			Edges    []any  `json:"edges"`
+		}
+		decodeJSON(t, data, &result)
+		if result.Scope != "declaredFollowers" || result.Complete == nil || *result.Complete || result.Edges == nil ||
+			len(result.Edges) != 0 {
+			t.Errorf("unexpected empty declaration result in %s", ns)
+		}
+	}
+}
+
+var errCanary = errors.New("hidden-canary")
+
+type followerInventory interface {
+	inventory.Reader
+	inventory.DeletedReader
+	inventory.ExpiredDeleted
+	inventory.BlobPurges
+	inventory.SweepLocker
+	inventory.BlobPurgeCounter
+}
+
+type followerStore interface {
+	graph.EdgeReader
+	unitfacts.Store
+	access.ReviewStore
+	audit.ServerStore
+	audit.Store
+	Triggers() trigger.Store
+}
+
+type followerAuth struct {
+	*identity.StaticToken
+
+	probe *followerProbe
+}
+
+func (a followerAuth) AuthenticateToken(ctx context.Context, token string) (identity.Principal, error) {
+	p, err := a.StaticToken.AuthenticateToken(ctx, token)
+	if mode, ok := a.probe.mode.Load().(string); ok {
+		p.Subject = mode
+		p.Admin = false
+	}
+	return p, err
+}
+
+type followerProbe struct {
+	followerStore
+	followerInventory
+
+	reads   atomic.Int32
+	lookups atomic.Int32
+	mode    atomic.Value
+	ids     map[string]string
+}
+
+func (s *followerProbe) Edges(
+	ctx context.Context,
+	units []graph.Unit,
+	dir graph.Direction,
+	since time.Time,
+	limit int,
+) ([]graph.Edge, error) {
+	s.reads.Add(1)
+	edges, err := s.followerStore.Edges(ctx, units, dir, since, limit)
+	if s.mode.Load() == "failure" {
+		return edges, errCanary
+	}
+	if len(edges) > 0 {
+		changeDeclaration(s.mode.Load(), &edges[0])
+	}
+	return edges, err
+}
+
+func changeDeclaration(mode any, edge *graph.Edge) {
+	switch mode {
+	case "cross":
+		edge.Dependent.Namespace = "other"
+	case "foreign":
+		edge.Source.ID = "other"
+	case "self":
+		edge.Dependent = edge.Source
+	case "invalid":
+		edge.Dependent.ID = "bad!"
+	case "kind":
+		edge.Kind = "unknown"
+	case "evidence":
+		edge.Evidence = "unknown"
+	case "ambiguous":
+		edge.Ambiguous = true
+	case "undated":
+		edge.LastSeen = time.Time{}
+	default:
+		return
+	}
+}
+
+func (s *followerProbe) GetUnit(ctx context.Context, id string) (inventory.Entry, error) {
+	e, err := s.followerInventory.GetUnit(ctx, id)
+	if err != nil {
+		return e, err
+	}
+	switch n := s.lookups.Add(1); s.mode.Load() {
+	case "wrong-id":
+		e.UnitID = "other"
+	case "wrong-namespace":
+		e.Namespace = "other"
+	case "wrong-tool":
+		e.Tool = "opentofu"
+		e.Name = "source"
+	case "changed-id", "changed-tool", "changed-namespace", "changed":
+		if n == 2 {
+			changeProjection(s.mode.Load(), &e)
+		}
+	case "lookup-failure":
+		if n == 2 {
+			return e, errCanary
+		}
+	case "stale":
+		e.Name = "web/stale"
+	default:
+		return e, nil
+	}
+	return e, nil
+}
+
+func changeProjection(mode any, e *inventory.Entry) {
+	switch mode {
+	case "changed-id":
+		e.UnitID = "other"
+	case "changed-tool":
+		e.Tool = "opentofu"
+	case "changed-namespace":
+		e.Namespace = "other"
+	default:
+		e.Name = "web/changed"
+	}
+}
+
+func (s *followerProbe) Authorize(_ context.Context, _ identity.Principal, a identity.Action, _ identity.Object) error {
+	if a == identity.ActionUnitRead && s.mode.Load() == "denied" {
+		return identity.ErrDenied
+	}
+	return nil
+}
+
+func (s *followerProbe) ListObjects(
+	_ context.Context,
+	p identity.Principal,
+	a identity.Action,
+) (identity.Scope, error) {
+	if a != identity.ActionUnitRead || s.mode.Load() == nil {
+		return identity.Every(), nil
+	}
+	var scope identity.Scope
+	if p.Subject != s.mode.Load() {
+		return scope, errCanary
+	}
+	if s.mode.Load() == "revoked" {
+		return scope, nil
+	}
+	for _, name := range []string{"source", "visible"} {
+		obj, err := identity.UnitObject("pulumi", "acme", "web/"+name)
+		if err != nil {
+			return scope, err
+		}
+		id := s.ids[name]
+		scope.Units = append(scope.Units, obj.WithUnitID(id))
+	}
+	return scope, nil
+}
+
+func TestDeclaredDependentsAccess(t *testing.T) {
+	t.Parallel()
+	for _, dialect := range []string{"sqlite", "postgres"} {
+		for _, path := range []string{"acme", "-"} {
+			t.Run(dialect+"/"+path, func(t *testing.T) {
+				t.Parallel()
+				runFollowers(t, dialect, path)
+			})
+		}
+	}
+}
+
+func runFollowers(t *testing.T, dialect, path string) {
+	t.Helper()
+	opts, st := outputShareOptions(t, dialect)
+	store, ok := st.(followerStore)
+	if !ok {
+		t.Fatal("missing graph ports")
+	}
+	probe := new(followerProbe)
+	probe.followerStore = store
+	reader, ok := st.(followerInventory)
+	if !ok {
+		t.Fatal("missing inventory ports")
+	}
+	probe.followerInventory = reader
+	authn, err := identity.NewStaticToken("admin", adminToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch db := st.(type) {
+	case *sqlite.Store:
+		opts = append(opts, dustpan.WithSettings(db.SettingStore(), settingtest.Declarations(), nil))
+	case *postgres.Store:
+		opts = append(opts, dustpan.WithSettings(db.SettingStore(), settingtest.Declarations(), nil))
+	default:
+		t.Fatal("unknown store")
+	}
+	opts = append(
+		opts,
+		dustpan.WithInventoryReader(probe),
+		dustpan.WithClock(flowNow),
+		dustpan.WithAuthenticator(followerAuth{StaticToken: authn, probe: probe}),
+		dustpan.WithAuthorizer(probe),
+	)
+	srv, err := dustpan.NewServer(opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(startedHandler(t, srv))
+	t.Cleanup(ts.Close)
+	f := fixture{store: nil, server: ts, srv: srv}
+	ns := namespace.Namespace{
+		ID:                  namespace.NewID(),
+		CreatedAt:           flowNow(),
+		Name:                "acme",
+		PrimaryInstallation: "test",
+		FailoverVersion:     1,
+		Overrides:           namespace.Overrides{Forced: false, Unlocked: false},
+	}
+	if err := st.CreateNamespace(t.Context(), ns); err != nil {
+		t.Fatal(err)
+	}
+	seedCatchAllPlacement(t, st, "acme")
+	ids := map[string]string{}
+	for _, name := range []string{"source", "visible", "hidden-canary"} {
+		createStack(t, f, name)
+		ids[name] = stackIDOf(t, f, name)
+		if name == "source" {
+			continue
+		}
+		tr := trigger.Trigger{
+			ID:          trigger.ID("follow-" + name),
+			Kind:        trigger.KindFollows,
+			Unit:        graph.Unit{Namespace: "acme", Tool: "pulumi", ID: ids[name]},
+			Source:      graph.Unit{Namespace: "acme", Tool: "pulumi", ID: ids["source"]},
+			Enabled:     false,
+			Frequency:   trigger.Frequency{Preset: "", Cron: ""},
+			LastSaver:   "operator",
+			RunAsID:     "",
+			LastSaverID: "prn-alice",
+		}
+		if err := store.Triggers().Put(t.Context(), tr, ns.Fence(), flowEntry("trigger:put")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe.ids = ids
+	checkFollowers(t, f, probe, ids, path)
+}
+
+func checkFollowers(t *testing.T, f fixture, probe *followerProbe, ids map[string]string, path string) {
+	t.Helper()
+	const stale = "cannot read the current source"
+
+	for _, tc := range []struct {
+		mode, id string
+		code     int
+		reads    int32
+		reason   string
+	}{
+		{"visible", ids["source"], 200, 1, ""},
+		{"missing", "unknown", 404, 0, ""},
+		{"denied", ids["source"], 404, 0, "denied by policy"},
+		{"revoked", ids["source"], 404, 0, stale},
+		{"stale", ids["source"], 404, 0, stale},
+		{"wrong-id", ids["source"], 404, 0, ""},
+		{"wrong-namespace", ids["source"], 404, 0, ""},
+		{"wrong-tool", ids["source"], 404, 0, stale},
+		{"changed-id", ids["source"], 404, 1, stale},
+		{"changed-tool", ids["source"], 404, 1, stale},
+		{"changed-namespace", ids["source"], 404, 1, stale},
+		{"deleted", ids["source"], 404, 0, stale},
+		{"changed", ids["source"], 404, 1, stale},
+		{"malformed", "bad!", 404, 0, ""},
+		{"foreign", ids["source"], 500, 1, ""},
+		{"self", ids["source"], 500, 1, ""},
+		{"invalid", ids["source"], 500, 1, ""},
+		{"kind", ids["source"], 500, 1, ""},
+		{"evidence", ids["source"], 500, 1, ""},
+		{"ambiguous", ids["source"], 500, 1, ""},
+		{"undated", ids["source"], 500, 1, ""},
+		{"cross", ids["source"], 500, 1, ""},
+		{"failure", ids["source"], 500, 1, ""},
+		{"lookup-failure", ids["source"], 500, 1, ""},
+	} {
+		probe.mode.Store(tc.mode)
+		probe.reads.Store(0)
+		probe.lookups.Store(0)
+		before := followerAudit(t, probe)
+		code, data := f.do(
+			t,
+			http.MethodGet,
+			"/api/dustpan/v1/namespaces/"+path+"/units/"+tc.id+"/dependents",
+			adminToken,
+			"",
+		)
+		if code != tc.code || probe.reads.Load() != tc.reads || leaksFollower(data, ids, code) {
+			t.Errorf("%s: status %d, reads %d", tc.mode, code, probe.reads.Load())
+		}
+		checkFollowerBody(t, tc.mode, code, strings.TrimSpace(data), ids["visible"])
+		checkFollowerAudit(t, probe, len(before), tc.reason, tc.mode)
+	}
+}
+
+func checkFollowerBody(t *testing.T, mode string, code int, data, visible string) {
+	t.Helper()
+	var want string
+	switch code {
+	case 404:
+		want = `{"message":"unit not found","code":404,"errorCode":"unit.not-found"}`
+	case 500:
+		want = `{"message":"internal error","code":500,"errorCode":"server.internal"}`
+	case 200:
+		want = `{"since":"2026-08-03T12:00:00Z","resourceCount":null,"scope":"declaredFollowers","edges":[{"lastSeen":"2026-11-01T12:00:00Z","kind":"follows","evidence":"declared","tool":"Pulumi","namespace":"acme","unitID":"` + visible + `","name":"web/visible","blocking":true}],"hidden":1,"truncated":false,"complete":false}`
+	default:
+		t.Fatalf("%s: unexpected status %d", mode, code)
+	}
+	if data != want {
+		t.Errorf("%s: unexpected response body for %d", mode, code)
+	}
+}
+
+func checkFollowerAudit(t *testing.T, probe *followerProbe, before int, reason, mode string) {
+	t.Helper()
+	after := followerAudit(t, probe)
+	if reason == "" {
+		if len(after) != before {
+			t.Errorf("%s: unexpected audit", mode)
+		}
+		return
+	}
+	if len(after) != before+1 {
+		t.Errorf("%s: audit count %d want %d", mode, len(after), before+1)
+		return
+	}
+	e := after[0]
+	if e.Subject != mode || e.Action != "unit:read" || e.Outcome != audit.OutcomeDenied || e.Namespace != "acme" ||
+		e.Reason != reason+" on GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/dependents" ||
+		strings.Contains(e.Object, "hidden-canary") {
+		t.Errorf("%s: wrong denial, action %q reason %q", mode, e.Action, e.Reason)
+	}
+}
+
+func followerAudit(t *testing.T, probe *followerProbe) []audit.Entry {
+	t.Helper()
+	listing, err := probe.List(t.Context(), "acme", audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return listing.Entries
+}
+
+func leaksFollower(data string, ids map[string]string, code int) bool {
+	return strings.Contains(data, "hidden-canary") || strings.Contains(data, ids["hidden-canary"]) ||
+		(code != 200 && (strings.Contains(data, "visible") || strings.Contains(data, ids["visible"])))
+}
+
+func (s *followerProbe) ReviewUnits(
+	ctx context.Context,
+	refs []access.UnitRef,
+) (map[access.UnitRef]access.UnitState, error) {
+	states, err := s.followerStore.ReviewUnits(ctx, refs)
+	if s.mode.Load() == "deleted" {
+		for ref := range states {
+			state := states[ref]
+			state.Deleted = true
+			states[ref] = state
+		}
+	}
+	return states, err
+}

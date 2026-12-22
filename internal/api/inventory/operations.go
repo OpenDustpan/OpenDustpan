@@ -167,6 +167,10 @@ var operationLabels = map[string]apidesc.Label{
 		On(apidesc.KindNamespace).
 		WithBodies(apidesc.Typed[outputSharingRequest]("OutputSharingRequest"), outputSharingBody),
 
+	apidesc.Pattern(http.MethodGet, dependentsPath): apidesc.Name("getUnitDependents", tagUnits).
+		On(apidesc.KindUnit).
+		WithBodies(apidesc.NoBody, apidesc.Typed[dependentsDocument]("UnitDependents", apidesc.Named[dependentEdge]("DependentEdge"))),
+
 	apidesc.Pattern(http.MethodGet, outputsPath): apidesc.Name("getUnitOutputs", tagOutputs).
 		On(apidesc.KindUnit).
 		WithBodies(apidesc.NoBody, outputsBody),
