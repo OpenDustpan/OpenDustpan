@@ -45,6 +45,26 @@ type registrySettings struct {
 	keys     registry.KeyStore
 }
 
+// checkPluginSpools refuses a negative bound of the plugin spools.
+func checkPluginSpools(cfg *settings) error {
+	// Defense in depth: the start check of the binary and service.New refuse a
+	// negative bound too. This check stays so that a program that embeds the
+	// server gets an error that names the option, also with no registry store.
+	if cfg.maxPluginSpools < 0 {
+		return fmt.Errorf("%w: WithMaxPluginSpools needs 0 or more, got %d", ErrInvalidOption, cfg.maxPluginSpools)
+	}
+
+	if cfg.maxPluginSpoolsPerPrincipal < 0 {
+		return fmt.Errorf(
+			"%w: WithMaxPluginSpoolsPerPrincipal needs 0 or more, got %d",
+			ErrInvalidOption,
+			cfg.maxPluginSpoolsPerPrincipal,
+		)
+	}
+
+	return nil
+}
+
 // newRegistryService builds the registry service, or returns nil when no
 // registry store is set. onFailure counts a refused publish whose audit entry
 // could not be written. grants selects the log of a refusal and names the grants
@@ -52,19 +72,8 @@ type registrySettings struct {
 func newRegistryService(
 	cfg *settings, grants grantHolders, ring *sessionkeysvc.Ring, onFailure func(),
 ) (*service.Service, error) {
-	// Defense in depth: the start check of the binary and service.New refuse a
-	// negative bound too. This check stays so that a program that embeds the
-	// server gets an error that names the option, also with no registry store.
-	if cfg.maxPluginSpools < 0 {
-		return nil, fmt.Errorf("%w: WithMaxPluginSpools needs 0 or more, got %d", ErrInvalidOption, cfg.maxPluginSpools)
-	}
-
-	if cfg.maxPluginSpoolsPerPrincipal < 0 {
-		return nil, fmt.Errorf(
-			"%w: WithMaxPluginSpoolsPerPrincipal needs 0 or more, got %d",
-			ErrInvalidOption,
-			cfg.maxPluginSpoolsPerPrincipal,
-		)
+	if err := checkPluginSpools(cfg); err != nil {
+		return nil, err
 	}
 
 	if cfg.registry == nil || cfg.registry.releases == nil || cfg.registry.keys == nil {
