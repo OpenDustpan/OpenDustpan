@@ -173,8 +173,12 @@ func (s testStored) casMethod(p *session.ProviderConfig) (*casauth.Method, error
 // provider is off in the method when a disable came after the lookup.
 func (s testStored) headerMethod(p *session.ProviderConfig) (*headerauth.Method, error) {
 	return headerauth.New(headerauth.Config{
-		HTTPClient: egresshttp.ClientWith(egress.Rules{Allow: nil, LoopbackForTests: true}, egress.NoRedirect,
-			egress.HTTPSOnly, egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: s.cas.proxy.RootCAs(), Resolver: nil}),
+		HTTPClient: egresshttp.ClientWith(
+			egress.Rules{Allow: nil, LoopbackForTests: true},
+			egress.NoRedirect,
+			egress.HTTPSOnly,
+			egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: s.cas.proxy.RootCAs(), Resolver: nil},
+		),
 		Enabled: func(context.Context) (bool, error) { return p.Enabled, nil }, Now: s.now, ProviderID: p.ID,
 		Mode: headerauth.ModeJWT, TrustedProxies: p.HeaderTrustedProxies, UserHeader: p.HeaderName, KeyTimeout: 0,
 		JWT: headerauth.JWTConfig{

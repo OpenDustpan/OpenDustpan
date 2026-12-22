@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -519,9 +520,7 @@ func TestAForwardedForHeaderDoesNotMakeAPeerTrusted(t *testing.T) {
 	r.RemoteAddr = "192.0.2.7:4000"
 	r.Header = http.Header{"X-Forwarded-For": {proxyPeer().String()}, "Forwarded": {"for=" + proxyPeer().String()}}
 
-	for name, values := range valid.Headers {
-		r.Header[name] = values
-	}
+	maps.Copy(r.Header, valid.Headers)
 
 	f := requestFacts(r, m)
 	f.Client = proxyPeer()

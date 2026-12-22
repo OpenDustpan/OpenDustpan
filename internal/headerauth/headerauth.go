@@ -239,6 +239,27 @@ func PeerOf(r *http.Request) netip.Addr {
 	return clientip.Peer(r)
 }
 
+// FactsOf returns the part of r that a method can read for the provider with the
+// ID providerID: the address of the connection and the headers in names. An
+// administrator selects the name of a header, so no list of the API description
+// can hold it. FactsOf passes no other header, no cookie and no forwarded
+// address. The time of the request is at.
+func FactsOf(r *http.Request, names []string, providerID string, at time.Time) session.RequestFacts {
+	headers := make(map[string][]string, len(names))
+
+	for _, name := range names {
+		if values := r.Header.Values(name); len(values) > 0 {
+			headers[name] = slices.Clone(values)
+		}
+	}
+
+	peer := PeerOf(r)
+
+	return session.RequestFacts{
+		ReceivedAt: at, Headers: headers, ProviderID: providerID, ClientChain: nil, Peer: peer, Client: peer,
+	}
+}
+
 // FromRequest implements session.RequestMethod.
 func (m *Method) FromRequest(ctx context.Context, f session.RequestFacts) (session.Assertion, error) {
 	a, err := m.assertionFromRequest(ctx, f)

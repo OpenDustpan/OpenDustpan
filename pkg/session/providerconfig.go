@@ -117,7 +117,16 @@ type ProviderConfig struct {
 
 // Binding returns what identifies the people of p, for BindProviders.
 func (p ProviderConfig) Binding() Provider {
-	out := Provider{ID: p.ID, Issuer: "", UserinfoURL: "", DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: ""}
+	out := Provider{
+		ID:                  p.ID,
+		Issuer:              "",
+		UserinfoURL:         "",
+		DirectoryURL:        "",
+		CASServerURL:        "",
+		CASSubjectAttribute: "",
+		HeaderIssuer:        "",
+		HeaderKeySource:     "",
+	}
 
 	if p.Mode == ModeOAuth {
 		out.UserinfoURL = p.OAuth.UserinfoURL
@@ -214,9 +223,9 @@ func (p ProviderConfig) validateNames() error {
 	return nil
 }
 
-// validateMode checks the mode of p and the issuer, the OAuth settings, the CAS
-// settings or the header settings that the mode needs. It refuses the settings of another mode.
-func (p ProviderConfig) validateMode() error {
+// validateNoOtherMode refuses the CAS settings and the header settings of a
+// provider in another mode.
+func (p ProviderConfig) validateNoOtherMode() error {
 	if p.Mode != ModeCAS {
 		if err := p.validateNoCAS(); err != nil {
 			return err
@@ -227,18 +236,37 @@ func (p ProviderConfig) validateMode() error {
 		return fmt.Errorf("%w: only a provider in the mode %q has header settings", ErrInvalidProvider, ModeHeader)
 	}
 
+	return nil
+}
+
+// validateOIDCMode checks the issuer of an OpenID Connect provider, and that it
+// has no OAuth endpoint or claim.
+func (p ProviderConfig) validateOIDCMode() error {
+	if !p.OAuth.isZero() {
+		return fmt.Errorf(
+			"%w: a provider in the mode %q has no OAuth endpoints or claims",
+			ErrInvalidProvider,
+			ModeOIDC,
+		)
+	}
+
+	if err := CheckIssuer(p.Issuer); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidProvider, err)
+	}
+
+	return nil
+}
+
+// validateMode checks the mode of p and the issuer, the OAuth settings, the CAS
+// settings or the header settings that the mode needs. It refuses the settings of another mode.
+func (p ProviderConfig) validateMode() error {
+	if err := p.validateNoOtherMode(); err != nil {
+		return err
+	}
+
 	switch p.Mode {
 	case ModeOIDC:
-		if !p.OAuth.isZero() {
-			return fmt.Errorf("%w: a provider in the mode %q has no OAuth endpoints or claims", ErrInvalidProvider,
-				ModeOIDC)
-		}
-
-		if err := CheckIssuer(p.Issuer); err != nil {
-			return fmt.Errorf("%w: %w", ErrInvalidProvider, err)
-		}
-
-		return nil
+		return p.validateOIDCMode()
 	case ModeOAuth:
 		if p.Issuer != "" {
 			return fmt.Errorf("%w: a provider in the mode %q has no issuer", ErrInvalidProvider, ModeOAuth)

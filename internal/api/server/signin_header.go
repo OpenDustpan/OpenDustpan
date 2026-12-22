@@ -3,8 +3,6 @@ package server
 import (
 	"errors"
 	"net/http"
-	"slices"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/headerauth"
@@ -32,52 +30,34 @@ func (p *SignInProvider) Kind() session.MethodKind {
 	}
 }
 
+// classifyHeaderSignIn maps the errors of a sign-in with a trusted header.
+func classifyHeaderSignIn(err error) (failure, bool) {
+	switch {
+	case errors.Is(err, errUntrustedProxy):
+		return failCoded(http.StatusUnauthorized, errUntrustedProxy.Error(), errcode.SignInUntrustedProxy), true
+	case errors.Is(err, errHeaderFresh):
+		return failCoded(http.StatusBadRequest, errHeaderFresh.Error(), errcode.SignInFreshUnsupported), true
+	default:
+		return fail(0, ""), false
+	}
+}
+
 // headerSignIn signs a person in with the signed token that the proxy of
 // provider put into the request r. It makes no request to an identity provider
 // and needs no callback: the proxy did both. The method checks the address of
 // the connection, the signature and the claims at each sign-in. The sign-in
 // service writes the audit entry of each refusal, with that address.
-func (h *Handler) headerSignIn(
-	w http.ResponseWriter, r *http.Request, provider *SignInProvider, fresh bool, returnPath string,
-) {
+func (h *Handler) headerSignIn(w http.ResponseWriter, r *http.Request, provider *SignInProvider, returnPath string) {
 	ctx := r.Context()
 
 	noStore(w)
 
-	if fresh {
-		// The proxy sends no proof of a new authentication. The server says so
-		// and does not sign the person in without it.
-		h.writeError(ctx, w, errHeaderFresh)
-
-		return
-	}
-
-	facts := headerFacts(r, provider, h.signIn.sessions.Now())
+	facts := headerauth.FactsOf(r, provider.Header.Headers(), provider.ID, h.signIn.sessions.Now())
 	assertion, methodErr := provider.Header.FromRequest(ctx, facts)
 
 	h.completeSignIn(w, r, provider, &signInOutcome{
 		err: methodErr, assertion: assertion, peer: facts.Peer, returnPath: returnPath,
 	})
-}
-
-// headerFacts returns the part of r that the method of provider can read: the
-// address of the connection and the headers that the method names. It passes no
-// other header, no cookie and no forwarded address.
-func headerFacts(r *http.Request, provider *SignInProvider, now time.Time) session.RequestFacts {
-	names := provider.Header.Headers()
-	headers := make(map[string][]string, len(names))
-
-	for _, name := range names {
-		if values := r.Header.Values(name); len(values) > 0 {
-			headers[name] = slices.Clone(values)
-		}
-	}
-
-	peer := headerauth.PeerOf(r)
-
-	return session.RequestFacts{
-		ReceivedAt: now, Headers: headers, ProviderID: provider.ID, ClientChain: nil, Peer: peer, Client: peer,
-	}
 }
 
 // signInError returns the answer for the error err of a refused sign-in whose

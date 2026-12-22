@@ -48,7 +48,7 @@ The fields of `header`:
 | `issuer` | The issuer of the token. The preset `google-iap` gives it. |
 | `audience` | The audience of the token. Required, except for `aws-alb`, which has none. |
 | `keyURL` | The `https` URL of the keys. Each preset other than `custom` gives it. For `aws-alb` outside the standard partition of AWS, you set it. |
-| `signerARN` | The ARN of the Application Load Balancer. Only for `aws-alb`, and required there. |
+| `signerArn` | The ARN of the Application Load Balancer. Only for `aws-alb`, and required there. |
 | `clientID` | The client ID of the authenticate rule. Only for `aws-alb`, and optional. |
 | `trustedProxies` | 1 to 64 IP addresses or CIDR ranges. Required. |
 

@@ -227,8 +227,8 @@ func (h *Handler) listSignInProviders(w http.ResponseWriter, r *http.Request, _ 
 
 	static := make(map[string]providerResponse, len(h.signIn.providers)+len(h.signIn.passwordProviders))
 
-	for id, p := range h.signIn.providers {
-		static[id] = staticProviderOf(p)
+	for id := range h.signIn.providers {
+		static[id] = staticProviderOf(h.signIn.providers[id])
 	}
 
 	for id := range h.signIn.passwordProviders {
@@ -612,8 +612,13 @@ func (req *providerCreateRequest) fits(mode session.ProviderMode) bool {
 func (req *providerChangeRequest) empty() bool {
 	return req.Version == nil || (req.Issuer == nil && req.DisplayName == nil && req.ClientID == nil &&
 		req.ClientSecret == nil && req.Scopes == nil && req.AutoCreate == nil && req.Enabled == nil &&
-		req.Mode == nil && req.CAS.serverURL() == nil && req.CAS.attribute() == nil && req.Header.empty() &&
-		req.noOAuth())
+		req.noMode() && req.noOAuth())
+}
+
+// noMode reports whether req changes neither the mode nor the settings of the
+// CAS and header modes.
+func (req *providerChangeRequest) noMode() bool {
+	return req.Mode == nil && req.CAS.serverURL() == nil && req.CAS.attribute() == nil && req.Header.empty()
 }
 
 // noOAuth reports whether req changes no OAuth setting.

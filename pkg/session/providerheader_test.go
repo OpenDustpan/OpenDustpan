@@ -60,7 +60,7 @@ type headerCase struct {
 
 // headerProxyCases are the proxy lists that a provider cannot have.
 func headerProxyCases() []headerCase {
-	out := make([]headerCase, 0)
+	out := make([]headerCase, 0, 8)
 
 	for name, list := range map[string][]netip.Prefix{
 		"no proxy":          nil,
@@ -89,7 +89,7 @@ func headerProxyCases() []headerCase {
 
 // headerNameCases are the header names that a provider cannot have.
 func headerNameCases() []headerCase {
-	out := make([]headerCase, 0)
+	out := make([]headerCase, 0, 20)
 
 	for _, name := range []string{
 		"", "X Auth", "X-Auth:", "X-Auth\r\nX-Admin", "X_Auth", "1-Auth", strings.Repeat("a", 65), "Authorization",
@@ -132,7 +132,11 @@ func headerSettingCases() []headerCase {
 		{custom, func(p *session.ProviderConfig) { p.ClientID = "dustpan" }, "client ID"},
 		{custom, func(p *session.ProviderConfig) { p.SealedSecret = []byte("sealed") }, "client secret"},
 		{google, func(p *session.ProviderConfig) { p.HeaderIssuer = "https://evil.example" }, "Google with an issuer"},
-		{google, func(p *session.ProviderConfig) { p.HeaderKeyURL = "https://evil.example/k" }, "Google with a key URL"},
+		{
+			google,
+			func(p *session.ProviderConfig) { p.HeaderKeyURL = "https://evil.example/k" },
+			"Google with a key URL",
+		},
 		{google, func(p *session.ProviderConfig) { p.HeaderName = "X-Auth" }, "Google with a header name"},
 		{google, func(p *session.ProviderConfig) { p.HeaderAudience = "" }, "Google with no audience"},
 		{alb, func(p *session.ProviderConfig) { p.HeaderSignerARN = "" }, "ALB with no signer"},
@@ -145,9 +149,17 @@ func headerSettingCases() []headerCase {
 		{alb, func(p *session.ProviderConfig) { p.HeaderAudience = "dustpan" }, "ALB with an audience"},
 		{alb, func(p *session.ProviderConfig) { p.HeaderIssuer = "" }, "ALB with no issuer"},
 		{alb, func(p *session.ProviderConfig) { p.HeaderClientID = "a\nb" }, "ALB client ID with a line feed"},
-		{alb, func(p *session.ProviderConfig) { p.HeaderKeyURL = "https://keys.example/a" }, "ALB key URL with no slash"},
+		{
+			alb,
+			func(p *session.ProviderConfig) { p.HeaderKeyURL = "https://keys.example/a" },
+			"ALB key URL with no slash",
+		},
 		{alb, func(p *session.ProviderConfig) { p.HeaderName = "X-Auth" }, "ALB with a header name"},
-		{validProviderConfig, func(p *session.ProviderConfig) { p.HeaderIssuer = "https://proxy.example" }, "oidc with a header issuer"},
+		{
+			validProviderConfig,
+			func(p *session.ProviderConfig) { p.HeaderIssuer = "https://proxy.example" },
+			"oidc with a header issuer",
+		},
 		{validCASProvider, func(p *session.ProviderConfig) {
 			p.HeaderTrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.5/32")}
 		}, "cas with a proxy list"},
@@ -231,7 +243,15 @@ func TestProviderAdminRefusesAKeyURLAddress(t *testing.T) {
 
 			change.Version, change.HeaderKeyURL = p.Version, &refusedURL
 
-			if _, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, change); !errors.Is(err, egress.ErrRefused) {
+			if _, err = f.admin.Update(
+				t.Context(),
+				sessionCallerEntry(),
+				p.ID,
+				change,
+			); !errors.Is(
+				err,
+				egress.ErrRefused,
+			) {
 				t.Fatalf("change = %v, want a refusal of the egress rules", err)
 			}
 		})
@@ -344,7 +364,7 @@ func TestProviderAdminHeaderPresets(t *testing.T) {
 		"aws-alb": {alb, map[string]string{
 			"header.preset": "aws-alb", "header.name": "X-Amzn-Oidc-Data", "header.issuer": "https://idp.example",
 			"header.keyURL":    "https://public-keys.auth.elb.eu-west-1.amazonaws.com/",
-			"header.signerARN": testSignerARN, "header.trustedProxies": "10.0.0.5/32",
+			"header.signerArn": testSignerARN, "header.trustedProxies": "10.0.0.5/32",
 		}},
 	} {
 		f := newAdminFixture(t)
@@ -391,7 +411,15 @@ func TestProviderAdminHeaderProxyChange(t *testing.T) {
 
 	c.Version, c.HeaderTrustedProxies = 1, &none
 
-	if _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c); !errors.Is(err, session.ErrInvalidProvider) {
+	if _, err := f.admin.Update(
+		t.Context(),
+		sessionCallerEntry(),
+		"corp",
+		c,
+	); !errors.Is(
+		err,
+		session.ErrInvalidProvider,
+	) {
 		t.Fatalf("change to an empty list = %v, want ErrInvalidProvider", err)
 	}
 

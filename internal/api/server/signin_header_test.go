@@ -149,7 +149,7 @@ func TestHeaderSignInRefusals(t *testing.T) {
 		h := token(e.proxy.Token(t, "0001"))
 		h.Set("X-Forwarded-For", "10.0.0.5")
 		h.Set("Forwarded", "for=10.0.0.5")
-		h.Set("X-Real-Ip", "10.0.0.5")
+		h.Set("X-Real-IP", "10.0.0.5")
 
 		e.checkUntrusted(t, e.open(t, strangerConn, "", h))
 	})
@@ -257,7 +257,7 @@ func TestHeaderProviderRequests(t *testing.T) {
 		"no issuer":                strings.Replace(valid, `"issuer":"`+proxytest.Issuer+`",`, "", 1),
 		"no key URL":               strings.Replace(valid, `"keyURL":"`+keyURL+`",`, "", 1),
 		"the header Authorization": strings.Replace(valid, proxytest.Header, "Authorization", 1),
-		"client secret":            strings.Replace(valid, `"id":"iap",`, `"id":"iap",`+jsonField("clientSecret")+`,`, 1),
+		"client secret":            strings.Replace(valid, `"id":"iap",`, `"id":"iap",`+secretField+`,`, 1),
 		"no proxy":                 headerBody(keyURL, `[]`),
 		"null proxies":             headerBody(keyURL, `null`),
 		"each address":             headerBody(keyURL, `["0.0.0.0/0"]`),
@@ -269,7 +269,7 @@ func TestHeaderProviderRequests(t *testing.T) {
 		"a metadata key URL":       headerBody("https://169.254.169.254/jwks.json", `["10.0.0.5"]`),
 		"a localhost key URL":      headerBody("https://localhost/jwks.json", `["10.0.0.5"]`),
 		"a long entry":             headerBody(keyURL, `["`+strings.Repeat("1", 65)+`"]`),
-		"header object of OIDC": `{"id":"iap","issuer":"https://idp.example","clientID":"x",` + jsonField("clientSecret") + `,` +
+		"header object of OIDC": `{"id":"iap","issuer":"https://idp.example","clientID":"x",` + secretField + `,` +
 			`"header":{"trustedProxies":["10.0.0.5"]}}`,
 	} {
 		if rec := e.adminDo(t, http.MethodPost, path, body); rec.Code != http.StatusBadRequest {
@@ -281,8 +281,17 @@ func TestHeaderProviderRequests(t *testing.T) {
 		t.Fatalf("read after the refused creates = %d, want 404", rec.Code)
 	}
 
+	checkHeaderChanges(t, &e, path, valid)
+}
+
+// checkHeaderChanges proves that the create of the body valid shows the settings,
+// that a change to settings that a provider cannot have is refused and changes
+// nothing, and that a change of the proxies works.
+func checkHeaderChanges(t *testing.T, e *providerEnv, path, valid string) {
+	t.Helper()
+
 	const settings = `"header":{"preset":"custom","name":"X-Auth-Token","issuer":"https://proxy.example",` +
-		`"audience":"dustpan","keyURL":"https://proxy.example/jwks.json","signerARN":"","clientID":"",` +
+		`"audience":"dustpan","keyURL":"https://proxy.example/jwks.json","signerArn":"","clientID":"",` +
 		`"trustedProxies":["10.0.0.5/32","2001:db8::/32"],"algorithms":["`
 
 	rec := e.adminDo(t, http.MethodPost, path, valid)
@@ -305,12 +314,12 @@ func TestHeaderProviderRequests(t *testing.T) {
 		"another issuer":      {`{"version":1,"header":{"issuer":"https://evil.example"}}`, http.StatusConflict},
 		"another key URL":     {`{"version":1,"header":{"keyURL":"https://evil.example/k"}}`, http.StatusConflict},
 	} {
-		if rec := e.adminDo(t, http.MethodPatch, path+"/iap", change.body); rec.Code != change.want {
+		if rec = e.adminDo(t, http.MethodPatch, path+"/iap", change.body); rec.Code != change.want {
 			t.Errorf("%s: change = %d %s, want %d", name, rec.Code, rec.Body.String(), change.want)
 		}
 	}
 
-	if rec := e.adminDo(t, http.MethodGet, path+"/iap", ""); !strings.Contains(rec.Body.String(), settings) ||
+	if rec = e.adminDo(t, http.MethodGet, path+"/iap", ""); !strings.Contains(rec.Body.String(), settings) ||
 		!strings.Contains(rec.Body.String(), `"version":1`) {
 		t.Fatalf("read after the refused changes = %s, want the first settings", rec.Body.String())
 	}

@@ -134,7 +134,8 @@ func (p Provider) matches(recorded string) bool {
 // change of the case of the scheme or the host, or a trailing slash, is
 // the same issuer.
 func BindProviders(ctx context.Context, store ProviderStore, providers []Provider, at time.Time) error {
-	for _, p := range providers {
+	for i := range providers {
+		p := providers[i]
 		if err := checkProviderText(p); err != nil {
 			return err
 		}
