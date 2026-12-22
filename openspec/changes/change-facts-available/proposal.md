@@ -19,7 +19,7 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | 422 `gate.invalid` when a condition reads the keys or the changed paths and does not read the flag of the group | Each clause that reads `context.change` must read `context.change.available`. | `PUT /api/dustpan/v1/namespaces/{namespace}/gates/{id}` |
-| 422 `gate.invalid` when a gate or an access limit uses `context` as a whole value | Name one fact or group after `context`, for example `context.principal`. | `PUT /api/dustpan/v1/namespaces/{namespace}/gates/{id}` |
+| 422 `gate.invalid` when a gate or an access limit uses `context` as a whole value | Name one fact or group after `context`, for example `context.principal`. | `PUT /api/dustpan/v1/namespaces/{namespace}/gates/{id}` or `PUT /api/dustpan/v1/namespaces/{namespace}/access-limits/{id}` |
 
 Evidence for the claims above:
 
