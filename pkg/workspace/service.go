@@ -360,7 +360,7 @@ type Config struct {
 	// JobWrites answers whether the job of a job token may write the state of
 	// a workspace. Nil refuses each state write that names a job: the service
 	// fails closed. A write that names no job never asks it.
-	JobWrites JobWrites
+	JobWrites jobWrites
 	// BlobSweep names the principal that the sweep of state blobs acts as,
 	// the authorizer that checks it, and the audit log that records its
 	// denials. The sweep deletes the content of expired pending versions and
@@ -370,9 +370,9 @@ type Config struct {
 	BlobSweep SweepAccess
 }
 
-// JobWrites is the job model of a state write. The service asks it before each
+// jobWrites is the job model of a state write. The service asks it before each
 // state write that names a job with WithJob, also under a lock of that job.
-type JobWrites interface {
+type jobWrites interface {
 	// CheckStateWrite returns nil when the job jobID holds the workspace id
 	// and its current phase passed change.apply. It returns an error that
 	// wraps identity.ErrDenied for each other job, for a job that ended, for
@@ -430,7 +430,7 @@ type Service struct {
 	maxPending   int
 	retention    time.Duration
 	manual       ManualLocks
-	jobWrites    JobWrites
+	jobWrites    jobWrites
 	blobSweep    SweepAccess
 	claims       ClaimStore
 	registry     *ClaimRegistry

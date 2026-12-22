@@ -4,19 +4,18 @@ import (
 	"errors"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/stack"
-	"opendustpan.org/opendustpan/pkg/stack/stacktest"
 	"opendustpan.org/opendustpan/pkg/workspace"
-	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // errWritesStoreDown is the error of a job store that does not answer.
 var errWritesStoreDown = errors.New("job store down")
 
 // jobOnUnit returns a job with its unit of tool with the ID unitID.
-func jobOnUnit(t *testing.T, j workspacetest.JobWrite, tool string) job.Job {
+func jobOnUnit(t *testing.T, j jobwritestest.Job[workspace.ID], tool string) job.Job {
 	t.Helper()
 
 	obj, err := identity.UnitObject(tool, "acme", "web")
@@ -48,7 +47,7 @@ func jobOnUnit(t *testing.T, j workspacetest.JobWrite, tool string) job.Job {
 func TestJobStateWritesConformance(t *testing.T) {
 	t.Parallel()
 
-	workspacetest.RunJobWritesSuite(t, func(t *testing.T, j workspacetest.JobWrite) workspace.JobWrites {
+	jobwritestest.RunSuite(t, func(t *testing.T, j jobwritestest.Job[workspace.ID]) jobwritestest.Port[workspace.ID] {
 		t.Helper()
 
 		stored := jobOnUnit(t, j, workspace.InventoryTool)
@@ -65,7 +64,9 @@ func TestJobStateWritesConformance(t *testing.T) {
 func TestJobStateWritesFailClosed(t *testing.T) {
 	t.Parallel()
 
-	apply := workspacetest.JobWrite{ID: "job-a", Holds: "ws-1", PassedApply: true, Ended: false, Canceling: false}
+	apply := jobwritestest.Job[workspace.ID]{
+		ID: "job-a", Holds: "ws-1", PassedApply: true, Ended: false, Canceling: false,
+	}
 	onStack := jobOnUnit(t, apply, "pulumi")
 
 	for _, tc := range []struct {
@@ -99,10 +100,10 @@ func TestJobStateWritesFailClosed(t *testing.T) {
 func TestJobStackWritesConformance(t *testing.T) {
 	t.Parallel()
 
-	stacktest.RunJobWritesSuite(t, func(t *testing.T, j stacktest.JobWrite) stack.JobWrites {
+	jobwritestest.RunSuite(t, func(t *testing.T, j jobwritestest.Job[stack.ID]) jobwritestest.Port[stack.ID] {
 		t.Helper()
 
-		stored := jobOnUnit(t, workspacetest.JobWrite{
+		stored := jobOnUnit(t, jobwritestest.Job[workspace.ID]{
 			ID: j.ID, Holds: workspace.ID(j.Holds), PassedApply: j.PassedApply, Ended: j.Ended, Canceling: j.Canceling,
 		}, stack.InventoryTool)
 
@@ -118,7 +119,9 @@ func TestJobStackWritesConformance(t *testing.T) {
 func TestJobStackWritesFailClosed(t *testing.T) {
 	t.Parallel()
 
-	apply := workspacetest.JobWrite{ID: "job-a", Holds: "same-1", PassedApply: true, Ended: false, Canceling: false}
+	apply := jobwritestest.Job[workspace.ID]{
+		ID: "job-a", Holds: "same-1", PassedApply: true, Ended: false, Canceling: false,
+	}
 	onWorkspace := jobOnUnit(t, apply, workspace.InventoryTool)
 
 	for _, tc := range []struct {

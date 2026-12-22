@@ -299,9 +299,7 @@ func (r JobTokenRule) ScopeExact() bool {
 // the other is not a consistent job token, and the rule refuses every action
 // of it. Defense in depth: only the job token service sets either field, and
 // it sets both, so the rule decides no request of another authenticator.
-func claimsJobToken(p Principal) bool {
-	return p.JobID != "" || p.Credential == CredentialJobToken
-}
+func claimsJobToken(p Principal) bool { return p.ClaimsJob() }
 
 // unitOfJob returns the unit of the job of the job token of p. It returns
 // errJobTokenMismatch for a principal that is not a consistent job token,

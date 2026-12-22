@@ -125,6 +125,16 @@ type swEngine struct {
 	gate.Engine
 
 	fail error
+	// failCheck is the error of each check of a gate.
+	failCheck error
+}
+
+func (e swEngine) Check(ctx context.Context, schema gate.Schema, policies []gate.Policy) ([]gate.Diagnostic, error) {
+	if e.failCheck != nil {
+		return nil, e.failCheck
+	}
+
+	return e.Engine.Check(ctx, schema, policies)
 }
 
 func (e swEngine) Evaluate(ctx context.Context, set gate.PolicySet, reqs []gate.Request) ([]gate.Answer, error) {
@@ -167,7 +177,14 @@ func newKindSWEnv(
 	t.Helper()
 
 	return newBreakGlassSWEnv(t, swSetup{
-		units: units, engineErr: engineErr, wrap: wrap, kinds: kinds, breakGlass: nil, now: nil,
+		units:      units,
+		engineErr:  engineErr,
+		checkErr:   nil,
+		wrap:       wrap,
+		kinds:      kinds,
+		producers:  nil,
+		breakGlass: nil,
+		now:        nil,
 	})
 }
 
@@ -177,10 +194,12 @@ func newKindSWEnv(
 type swSetup struct {
 	units      gate.UnitSource
 	engineErr  error
+	checkErr   error
 	wrap       func(*sqlite.Store) gate.Store
 	kinds      gate.KindReader
 	breakGlass func(*sqlite.Store) gate.BreakGlassStore
 	now        func() time.Time
+	producers  []gate.Producer
 }
 
 // newBreakGlassSWEnv is newKindSWEnv with the pass store and the clock of
@@ -252,9 +271,9 @@ func newBreakGlassSWEnv(t *testing.T, setup swSetup) swEnv {
 		Store: gates,
 		Engine: swEngine{
 			Engine: cedargo.New(cedargo.WithAccessActions("unit:write", "unit:read")),
-			fail:   engineErr,
+			fail:   engineErr, failCheck: setup.checkErr,
 		},
-		Producers:  nil,
+		Producers:  setup.producers,
 		Units:      units,
 		Subjects:   swSubjects{},
 		Fences:     swFences{nss: nss},
@@ -785,14 +804,29 @@ func swChange(t *testing.T, fence namespace.Fence) gate.Change {
 	t.Helper()
 
 	return gate.Change{
-		Point: gate.PointStateWrite, Namespace: "acme", Ref: gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""},
+		Point:     gate.PointStateWrite,
+		Namespace: "acme",
+		Ref:       gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""},
 		Subject: gate.Subject{
 			ID: "alice", PrincipalID: "", GroupIDs: nil, Kind: gate.PrincipalPerson, Credential: gate.CredentialSession,
 			AuthAt: time.Time{}, BreakGlassAccount: false, Job: nil,
 		},
-		Source: gate.SourceCLI, Author: "alice", Operation: gate.OperationLock,
-		Units:   []identity.Object{swUnit(t, "web")},
-		Holders: nil, PlanLock: false, BreakGlass: "", Fence: fence, State: nil,
+		Source: gate.SourceFacts{
+			Kind:         gate.SourceCLI,
+			Ref:          "",
+			Protected:    false,
+			Commit:       "",
+			UpstreamUnit: "",
+		},
+		Author:     "alice",
+		Operation:  gate.OperationLock,
+		Units:      []identity.Object{swUnit(t, "web")},
+		Holders:    nil,
+		PlanLock:   false,
+		BreakGlass: "",
+		Fence:      fence,
+		State:      nil,
+		PathSets:   nil,
 	}
 }
 

@@ -110,7 +110,7 @@ The lead proposes answers. The project owner decides each question.
    How does the server handle late results, logs and state writes during
    the wait, at an unconfirmed end and after force-unlock? Which authority
    and identity checks, responses and denial records apply at each point?
-5. For [operation-job](../operation-job/proposal.md), "Not fixed by this
+5. For [operation-job](../archive/2026-12-21-operation-job/proposal.md), "Not fixed by this
    change", who records the pod UID and where? How does the coordinator
    check a Job another principal created under the claim name, including
    ownership, `parallelism`, `completions` and `backoffLimit` (item 3)?

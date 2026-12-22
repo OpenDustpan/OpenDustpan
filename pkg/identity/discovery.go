@@ -12,9 +12,9 @@ import (
 // example an Authorizer of an embedder that keeps none.
 var ErrGrantsNotNamed = errors.New("identity: the authorizer does not name its grants")
 
-// DiscoveryNamer is an Authorizer that names the grant which lets a principal
+// discoveryNamer is an Authorizer that names the grant which lets a principal
 // discover a namespace.
-type DiscoveryNamer interface {
+type discoveryNamer interface {
 	// DiscoveryGrantID returns the stable ID of one grant on a collection or on
 	// a unit in ns that lets p discover ns, and the empty string when no such
 	// grant exists. It returns an error that wraps ErrGrantsNotNamed when the
@@ -22,29 +22,56 @@ type DiscoveryNamer interface {
 	DiscoveryGrantID(ctx context.Context, p Principal, ns namespace.Name) (string, error)
 }
 
-// StartupReader is an Authorizer that decides the start-up read of a job token.
-type StartupReader interface {
-	// AuthorizeStartupRead decides the read of the entitlements of the
-	// organization ns that OpenTofu makes at its start with the job token p. It
-	// returns the stable ID of the grant of the starter that allowed the read,
-	// or the empty string when the starter may read the namespace itself or when
-	// the Authorizer names no grants. It returns an error that wraps ErrDenied
-	// for a refusal.
-	AuthorizeStartupRead(ctx context.Context, p Principal, ns namespace.Name) (string, error)
+// grantNamer is an Authorizer that names the grant which gives a principal an
+// action.
+type grantNamer interface {
+	// GrantID returns the stable ID of one grant that gives p action on obj, and
+	// the empty string when no grant gives it. It decides nothing: a caller asks
+	// it only after Authorize allowed the action. Its errors are those of
+	// DiscoveryGrantID.
+	GrantID(ctx context.Context, p Principal, action Action, obj Object) (string, error)
 }
 
 var (
-	_ DiscoveryNamer = SelfAllowed{Next: nil, Actions: nil}
-	_ DiscoveryNamer = NamespaceServiceRule{Next: nil}
-	_ DiscoveryNamer = JobTokenRule{Next: nil, Units: nil, UnitIDs: nil}
-	_ StartupReader  = JobTokenRule{Next: nil, Units: nil, UnitIDs: nil}
+	_ discoveryNamer = SelfAllowed{Next: nil, Actions: nil}
+	_ discoveryNamer = NamespaceServiceRule{Next: nil}
+	_ discoveryNamer = JobTokenRule{Next: nil, Units: nil, UnitIDs: nil}
+	_ grantNamer     = SelfAllowed{Next: nil, Actions: nil}
+	_ grantNamer     = NamespaceServiceRule{Next: nil}
 )
 
+// GrantOf asks a for the grant that gives p action on obj. It returns
+// ErrGrantsNotNamed when a names no grants. A decorator of an Authorizer uses it
+// to pass the question on.
+func GrantOf(ctx context.Context, a Authorizer, p Principal, action Action, obj Object) (string, error) {
+	namer, ok := a.(grantNamer)
+	if !ok {
+		return "", ErrGrantsNotNamed
+	}
+
+	return namer.GrantID(ctx, p, action, obj)
+}
+
+// GrantID asks Next.
+func (s SelfAllowed) GrantID(ctx context.Context, p Principal, action Action, obj Object) (string, error) {
+	return GrantOf(ctx, s.Next, p, action, obj)
+}
+
+// GrantID names no grant for a principal with a reserved subject. It asks Next
+// for every other principal.
+func (r NamespaceServiceRule) GrantID(ctx context.Context, p Principal, action Action, obj Object) (string, error) {
+	if IsNamespaceServiceSubject(p.Subject) {
+		return "", nil
+	}
+
+	return GrantOf(ctx, r.Next, p, action, obj)
+}
+
 // DiscoveryGrantOf asks a for the grant that lets p discover ns. It returns
-// ErrGrantsNotNamed when a is no DiscoveryNamer. A decorator of an Authorizer
+// ErrGrantsNotNamed when a names no grants. A decorator of an Authorizer
 // uses it to pass the question on.
 func DiscoveryGrantOf(ctx context.Context, a Authorizer, p Principal, ns namespace.Name) (string, error) {
-	namer, ok := a.(DiscoveryNamer)
+	namer, ok := a.(discoveryNamer)
 	if !ok {
 		return "", ErrGrantsNotNamed
 	}
@@ -78,20 +105,21 @@ func (r JobTokenRule) DiscoveryGrantID(ctx context.Context, p Principal, ns name
 	return DiscoveryGrantOf(ctx, r.Next, p, ns)
 }
 
-// AuthorizeStartupRead implements StartupReader. The rule allows the read only
-// for the namespace that holds the unit of the job, and only while the job is
-// live. Next then decides with the grants of the person who started the job, as
-// it does for each token of that person. So the rule adds no right.
+// AuthorizeStartupRead decides the read of the entitlements of the organization
+// ns that OpenTofu makes at its start with the job token p. The rule allows the
+// read only for the namespace that holds the unit of the job, and only while the
+// job is live. Next then decides with the grants of the person who started the
+// job, as it does for each token of that person. So the rule adds no right.
+//
+// It returns the stable ID of the grant of the starter that allowed the read, or
+// the empty string when the Authorizer names no grants. It returns an error that
+// wraps ErrDenied for a refusal.
 //
 // Code rule: a job token can read the entitlements of the organization of its
 // job, and of no other organization.
 func (r JobTokenRule) AuthorizeStartupRead(ctx context.Context, p Principal, ns namespace.Name) (string, error) {
 	obj := NamespaceObject(ns)
 	denied := &DeniedError{Subject: p.Subject, Action: ActionNamespaceRead, Object: obj}
-
-	if !claimsJobToken(p) {
-		return "", denied
-	}
 
 	unit, err := r.unitOfJob(ctx, p)
 
@@ -102,7 +130,7 @@ func (r JobTokenRule) AuthorizeStartupRead(ctx context.Context, p Principal, ns 
 		return "", fmt.Errorf("read the unit of the job of the job token: %w", err)
 	}
 
-	if ns == "" || unit.Object().Namespace() != ns {
+	if unit.Object().Namespace() != ns {
 		return "", fmt.Errorf("%w: %w", ErrJobTokenOtherUnit, denied)
 	}
 
@@ -110,28 +138,39 @@ func (r JobTokenRule) AuthorizeStartupRead(ctx context.Context, p Principal, ns 
 
 	err = r.Next.Authorize(ctx, p, ActionNamespaceRead, obj)
 	if err == nil {
-		return "", nil
+		return grantOrNone(GrantOf(ctx, r.Next, p, ActionNamespaceRead, obj))
 	}
 
 	if !errors.Is(err, ErrDenied) {
 		return "", fmt.Errorf("authorize the start-up read: %w", err)
 	}
 
-	id, err := DiscoveryGrantOf(ctx, r.Next, p, ns)
+	id, grantErr := DiscoveryGrantOf(ctx, r.Next, p, ns)
 
 	switch {
-	case errors.Is(err, ErrGrantsNotNamed):
+	case errors.Is(grantErr, ErrGrantsNotNamed):
 		// Next names no grants. The starter then needs the read of the unit of the
 		// job, which only a grant that covers the unit gives.
-		if unitErr := r.Next.Authorize(ctx, p, ActionUnitRead, unit.Object()); unitErr != nil {
-			return "", unitErr
-		}
+		return "", r.Next.Authorize(ctx, p, ActionUnitRead, unit.Object())
+	case grantErr != nil:
+		return "", fmt.Errorf("name the grant of the start-up read: %w", grantErr)
+	case id == "":
+		// The refusal of Next stays the answer, because it names the cause, for
+		// example a client address outside the IP allowlist.
+		return "", err
+	}
 
+	return id, nil
+}
+
+// grantOrNone returns id, or the empty string for an Authorizer that names no
+// grants. Each other error stays.
+func grantOrNone(id string, err error) (string, error) {
+	switch {
+	case errors.Is(err, ErrGrantsNotNamed):
 		return "", nil
 	case err != nil:
 		return "", fmt.Errorf("name the grant of the start-up read: %w", err)
-	case id == "":
-		return "", denied
 	}
 
 	return id, nil

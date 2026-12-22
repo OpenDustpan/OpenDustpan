@@ -146,9 +146,11 @@ upload URL for a declared version. The upload does not read the job again.
 
 The same rule holds for a Pulumi stack. A phase that did not pass the apply
 decision can create, start and complete a preview. The server refuses the
-create and the start of an update, a refresh or a destroy, and it refuses a
-change of the stack tags. So such a phase gets no lease that writes a
-checkpoint.
+create and the start of an update, a refresh or a destroy. So such a phase gets
+no lease that writes a checkpoint.
+
+A job token never changes the tags of a stack or a manual lock, in any phase.
+The server answers `403` with the code `access.denied`.
 
 A job token acts as the person who started the job. So the server compares the
 job too: an `UNLOCK` of the HTTP backend with a job token releases only the

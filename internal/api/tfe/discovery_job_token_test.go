@@ -21,15 +21,27 @@ import (
 
 var errStartupRead = errors.New("startup read failed")
 
-// jobAuthenticator resolves each token to a job token of job-1.
+// jobAuthenticator resolves each token to a job token of job-1. The tokens
+// only-job-id and only-credential have only one mark of a job token.
 type jobAuthenticator struct{}
 
-func (jobAuthenticator) AuthenticateToken(context.Context, string) (identity.Principal, error) {
-	return identity.Principal{
+func (jobAuthenticator) AuthenticateToken(_ context.Context, raw string) (identity.Principal, error) {
+	p := identity.Principal{
 		Subject: "alice", DisplayName: "alice", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: identity.KindPerson,
 		Credential: identity.CredentialJobToken, JobID: "job-1",
-	}, nil
+	}
+
+	switch raw {
+	case "only-job-id":
+		p.Credential = identity.CredentialAccessToken
+	case "only-credential":
+		p.JobID = ""
+	default:
+		// Each other token has both marks.
+	}
+
+	return p, nil
 }
 
 // startupAuthorizer allows every action, as a hostile authorizer would, and
@@ -122,5 +134,29 @@ func TestJobTokenDiscovery(t *testing.T) {
 				t.Errorf("%d denied entries, want %d", got, tc.denied)
 			}
 		})
+	}
+}
+
+// TestOneJobMarkIsNoPerson reads each discovery route with a principal that has
+// only one mark of a job token. The authorizer allows every action, so a handler
+// that takes the caller for a person would answer.
+func TestOneJobMarkIsNoPerson(t *testing.T) {
+	t.Parallel()
+
+	for _, caller := range []string{"only-job-id", "only-credential"} {
+		for _, route := range []string{"entitlement-set", "workspaces"} {
+			entries := newTestAudit()
+			req := httptest.NewRequestWithContext(
+				t.Context(), http.MethodGet, "/api/v2/organizations/acme/"+route, http.NoBody,
+			)
+			req.Header.Set("Authorization", "Bearer "+caller)
+
+			rec := httptest.NewRecorder()
+			jobDiscoveryHandler(t, allowAll(), entries).ServeHTTP(rec, req)
+
+			if got := countDeniedEntries(entries); rec.Code != http.StatusNotFound || got != 1 {
+				t.Errorf("%s reads %s: %d with %d denied entries, want 404 and 1", caller, route, rec.Code, got)
+			}
+		}
 	}
 }
