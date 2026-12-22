@@ -264,8 +264,10 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	}, nil
 }
 
-// checkProducers returns ErrInvalid when the service would never call one of
-// the producers.
+// checkProducers returns ErrInvalid for a producer of facts that the service
+// fills itself, and for a second producer of one group. The service would never
+// call such a producer. It does not refuse a producer of a group that no
+// decision point of this version reads.
 func checkProducers(producers []Producer) error {
 	seen := map[Group]bool{}
 

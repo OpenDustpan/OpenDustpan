@@ -830,10 +830,52 @@ func TestChangePlannedTwoObjectsWithOneID(t *testing.T) {
 		e.putPathSet(t, atCollection, "network")
 
 		err := e.evaluateNoRecord(t.Context(), t, e.change(t, "web"))
-		if !errors.Is(err, gate.ErrRuleFailed) || !strings.Contains(err.Error(), "network") {
-			t.Fatalf("Evaluate() = %v, want ErrRuleFailed that names the path set", err)
+		if !errors.Is(err, gate.ErrRuleFailed) || !strings.Contains(err.Error(), "network") ||
+			!strings.Contains(err.Error(), plannedScope(t, atCollection).String()) ||
+			!strings.Contains(err.Error(), plannedScope(t, atUnit).String()) {
+			t.Fatalf("Evaluate() = %v, want ErrRuleFailed that names the path set and both scopes", err)
 		}
 	})
+
+	t.Run("approval rule at state.write", func(t *testing.T) {
+		t.Parallel()
+
+		e := newPlannedEnv(t, nil)
+		e.putRule(t, atUnit, 3, "security")
+		e.putRule(t, atCollection, 1, "dev")
+		e.putGate(t, newSWGate(atUnit, "g", "true", gate.ApprovalOutcome("two-eyes"), ""))
+
+		_, err := e.svc.Evaluate(t.Context(), swChange(t, e.fence))
+		if !errors.Is(err, gate.ErrRuleFailed) || errors.Is(err, gate.ErrDenied) ||
+			!strings.Contains(err.Error(), plannedScope(t, atCollection).String()) {
+			t.Fatalf("Evaluate() = %v, want ErrRuleFailed that names the scopes", err)
+		}
+	})
+}
+
+// TestStateWriteCheckOfAGateFails has an engine that cannot check a gate in
+// evaluate mode, which comes before one in enforce mode. The engine is the
+// fault, so the refusal is not the fault of the second gate.
+func TestStateWriteCheckOfAGateFails(t *testing.T) {
+	t.Parallel()
+
+	for _, onError := range []gate.OnError{gate.OnErrorFail, gate.OnErrorSkip} {
+		t.Run(string(onError), func(t *testing.T) {
+			t.Parallel()
+
+			e := newPlannedEnvWith(t, plannedUnits(t), nil, errEngineDown)
+			e.putGate(t, newSWGate(atUnit, "a", "true", gate.OutcomeWarn, "").inEvaluate())
+
+			b := newSWGate(atUnit, "b", "true", gate.OutcomeDeny, "")
+			b.onError = onError
+			e.putGate(t, b)
+
+			_, err := e.svc.Evaluate(t.Context(), swChange(t, e.fence))
+			if !errors.Is(err, gate.ErrUnavailable) || errors.Is(err, gate.ErrRuleFailed) {
+				t.Fatalf("Evaluate() = %v, want ErrUnavailable", err)
+			}
+		})
+	}
 }
 
 // TestChangePlannedApproverPolicy gives a rule whose approvers do not count on a
@@ -921,6 +963,9 @@ func TestChangePlannedProducerCannotChangeTheInput(t *testing.T) {
 		c.Units[0] = c.Units[1]
 		c.PathSets[0].ID, c.PathSets[0].Version = "evil", 99
 		c.PathSets[0].Globs[0] = "**"
+		c.Subject.GroupIDs[0] = "exempt"
+		c.Subject.Job.Units[0] = c.Units[1]
+		c.Subject.Job.PassedApply = true
 
 		return nil
 	}}
@@ -937,10 +982,24 @@ func TestChangePlannedProducerCannotChangeTheInput(t *testing.T) {
 
 	e := newPlannedEnv(t, nil, hostile, paths)
 	e.putPathSet(t, atNamespace, "network")
-	c := e.change(t, "web", "other")
+	e.putPlannedGate(t, newSWGate(
+		atUnit, "g", `!(principal in OpenDustpan::Group::"exempt")`, gate.OutcomeWarn, "",
+	))
 
-	if _, err := e.svc.Evaluate(t.Context(), c); err != nil {
-		t.Fatal(err)
+	c := e.change(t, "web", "other")
+	c.Subject.GroupIDs = []string{"dev"}
+	c.Subject.Job = &gate.JobClaim{
+		Job: "job-1", Phase: "", PassedApply: false, Units: []identity.Object{swUnit(t, "web")}, Ref: "",
+		RefProtected: false, EventSource: "",
+	}
+
+	d, err := e.svc.Evaluate(t.Context(), c)
+	if err != nil || d.Result != gate.ResultWarn {
+		t.Fatalf("Evaluate() = %q, %v, want the warning of a principal outside the group", d.Result, err)
+	}
+
+	if c.Subject.GroupIDs[0] != "dev" || c.Subject.Job.PassedApply || c.Subject.Job.Units[0] != swUnit(t, "web") {
+		t.Fatalf("subject = %+v, want it unchanged", c.Subject)
 	}
 
 	rec := e.onlyRecord(t)

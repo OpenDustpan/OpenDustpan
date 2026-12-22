@@ -277,11 +277,18 @@ func filledByService(g Group) bool {
 }
 
 // producerChange returns the copy of c that one producer gets, with the path
-// sets of its unit. A producer that writes into a slice of it changes neither
-// the record nor the input of another producer.
+// sets of its unit. A producer that writes into it changes neither the record,
+// nor the groups that the engine reads, nor the input of another producer.
 func producerChange(c Change, sets []PathSet) Change {
 	c.Units = slices.Clone(c.Units)
 	c.PathSets = slices.Clone(sets)
+	c.Subject.GroupIDs = slices.Clone(c.Subject.GroupIDs)
+
+	if c.Subject.Job != nil {
+		job := *c.Subject.Job
+		job.Units = slices.Clone(job.Units)
+		c.Subject.Job = &job
+	}
 
 	for i := range c.PathSets {
 		c.PathSets[i].Globs = slices.Clone(c.PathSets[i].Globs)
@@ -426,7 +433,8 @@ func pathSetsOf(sets []PathSet, scopes []Scope) ([]PathSet, error) {
 
 	for i := 1; i < len(out); i++ {
 		if out[i].ID == out[i-1].ID {
-			return nil, fmt.Errorf("%w: two path sets have the ID %s: delete one of them", ErrRuleFailed, out[i].ID)
+			return nil, fmt.Errorf("%w: %s and %s each have a path set with the ID %s: delete one of them",
+				ErrRuleFailed, out[i-1].Scope, out[i].Scope, out[i].ID)
 		}
 	}
 

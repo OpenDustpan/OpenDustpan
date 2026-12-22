@@ -866,21 +866,22 @@ func (r *gateRun) addRequirement(req Requirement, scope Scope) bool {
 // wait for it, so at state.write the message tells the person what to do.
 func (r *gateRun) requireApproval(pr *PolicyResult, u *unitEval, eff *unitEffect) {
 	id, ok := pr.Outcome.Rule()
-	rule, found := r.findRule(u, id)
+	rules := r.findRules(u, id)
 
 	// Defense in depth: the store refuses a gate whose approval rule does
 	// not resolve, and a new rule with the ID of a rule in a wider scope. This
 	// check does not rely on it: a unit that joins a collection, a row from
 	// another version, or a restored row can still give no rule or two.
-	if !ok || !found {
+	if !ok || len(rules) != 1 {
 		pr.Error, pr.Matched = true, false
-		pr.Diagnostic = "the unit does not have exactly one approval rule for the outcome " + string(pr.Outcome)
+		pr.Diagnostic = ruleDiagnostic(pr.Outcome, rules)
 		eff.blocked = true
 		eff.errs = append(eff.errs, "the gate "+pr.Policy.String()+" failed: "+pr.Diagnostic)
 
 		return
 	}
 
+	rule := rules[0]
 	req := requirementOfRule(rule, r.policy.ruleApprovers(rule.Approvers))
 
 	if !r.addRequirement(req, rule.Scope) {
@@ -918,25 +919,35 @@ func (r *gateRun) requireApproval(pr *PolicyResult, u *unitEval, eff *unitEffect
 	))
 }
 
-// findRule returns the approval rule id of the scopes of the unit, and false
-// when no scope or more than one scope of the unit has a rule with that ID. A
-// gate names a rule by its ID only, so a choice between two could ask for the
-// weaker approval.
-func (r *gateRun) findRule(u *unitEval, id ID) (ApprovalRule, bool) {
-	var (
-		found ApprovalRule
-		count int
-	)
+// findRules returns each approval rule id of the scopes of the unit. A gate
+// names a rule by its ID only, so a choice between two could ask for the weaker
+// approval, and the caller refuses a result that is not exactly one rule.
+func (r *gateRun) findRules(u *unitEval, id ID) []ApprovalRule {
+	var out []ApprovalRule
 
 	for i := range r.cfg.ApprovalRules {
 		rule := &r.cfg.ApprovalRules[i]
 		if rule.ID == id && slices.Contains(u.scopes, rule.Scope) {
-			found = *rule
-			count++
+			out = append(out, *rule)
 		}
 	}
 
-	return found, count == 1
+	return out
+}
+
+// ruleDiagnostic says why an approval outcome has no usable rule.
+func ruleDiagnostic(outcome Outcome, rules []ApprovalRule) string {
+	if len(rules) == 0 {
+		return "no scope of the unit has an approval rule for the outcome " + string(outcome)
+	}
+
+	scopes := make([]string, 0, len(rules))
+	for i := range rules {
+		scopes = append(scopes, rules[i].Scope.String())
+	}
+
+	return fmt.Sprintf("%s each have an approval rule for the outcome %s: delete all but one of them",
+		strings.Join(scopes, " and "), outcome)
 }
 
 // requirementOfRule returns the requirement that rule gives, with the
