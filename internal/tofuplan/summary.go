@@ -143,20 +143,15 @@ func openPlan(display io.Reader) (map[string]json.RawMessage, error) {
 }
 
 // isPlan reports whether doc is a plan. OpenTofu writes a state with the same
-// command and the same field for the version. A state has the field values, and
-// none of the fields that a plan has.
+// command and the same field for the version. A state has the field values.
+// Each plan has the planned values, also a plan with no change, so a document
+// without them is not a whole plan.
 func isPlan(doc map[string]json.RawMessage) bool {
 	if _, state := doc["values"]; state {
 		return false
 	}
 
-	for _, name := range []string{"planned_values", "configuration", "resource_changes"} {
-		if !planread.Missing(doc[name]) {
-			return true
-		}
-	}
-
-	return false
+	return !planread.Missing(doc["planned_values"])
 }
 
 // rawChange is one change of a plan with its two sides decoded.
