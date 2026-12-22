@@ -200,9 +200,13 @@ step_postgres() {
   ensure_docker || return 1
   port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
   CONTAINER="checks-agent-pg-$$"
+  # The PostgreSQL suite holds many connections and locks at the same time. The
+  # defaults of the server (100 connections, 64 locks for each transaction) are
+  # too small for it. CI uses the same two values.
   if ! docker run -d --rm --name "$CONTAINER" -e POSTGRES_PASSWORD=pg --shm-size=1g \
     -p "$port":5432 --tmpfs /var/lib/postgresql \
-    mirror.gcr.io/library/postgres:18 >/dev/null; then
+    mirror.gcr.io/library/postgres:18 \
+    -c max_connections=300 -c max_locks_per_transaction=256 >/dev/null; then
     fail_step "postgres: docker run failed"
     return 1
   fi

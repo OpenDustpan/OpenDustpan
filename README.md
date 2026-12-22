@@ -581,8 +581,12 @@ days), NilAway, govulncheck, Semgrep, Trivy, TruffleHog, the license
 check, the docs lint and the tests with the race detector. goleak fails a test
 package that leaves a goroutine running. The `Makefile` lists the tool
 versions to install. NilAway and govulncheck need no install. Set
-`DUSTPAN_TEST_POSTGRES_URL` to include the PostgreSQL suite. `make test-s3`
-runs the S3 blob suite. It needs `DUSTPAN_TEST_S3_ENDPOINT`,
+`DUSTPAN_TEST_POSTGRES_URL` to include the PostgreSQL suite. Start that server with
+`max_connections=300` and `max_locks_per_transaction=256`, as CI does. With the
+defaults of PostgreSQL, parallel tests can fail with "out of shared memory" or "too
+many clients already". The two values are for one store package with 16 tests at a
+time. Several store runs at the same time need more. `make test-s3` runs the S3 blob
+suite. It needs `DUSTPAN_TEST_S3_ENDPOINT`,
 `DUSTPAN_TEST_S3_BUCKET`, `DUSTPAN_TEST_S3_ACCESS_KEY` and
 `DUSTPAN_TEST_S3_SECRET_KEY`. `make e2e` drives real CLI versions against the
 server. It downloads them first, as `e2e/doc.go` describes. `E2E_BLOBS=s3`
