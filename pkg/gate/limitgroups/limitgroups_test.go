@@ -34,8 +34,8 @@ type fakeStore struct {
 	rulesErr error
 }
 
-func (s fakeStore) AccessLimits() gate.Objects[gate.AccessLimit] {
-	return fakeLimits{Objects: nil, store: s}
+func (s fakeStore) AccessLimits() gate.CheckedObjects[gate.AccessLimit] {
+	return fakeLimits{CheckedObjects: nil, store: s}
 }
 
 func (s fakeStore) Gates() gate.Objects[gate.Gate] {
@@ -48,7 +48,7 @@ func (s fakeStore) ApprovalRules() gate.Objects[gate.ApprovalRule] {
 
 // fakeLimits is the port of the access limits of fakeStore.
 type fakeLimits struct {
-	gate.Objects[gate.AccessLimit]
+	gate.CheckedObjects[gate.AccessLimit]
 
 	store fakeStore
 }

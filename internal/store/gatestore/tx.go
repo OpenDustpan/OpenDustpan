@@ -282,7 +282,7 @@ func CountedWrite(
 // Store serves the ports of gate.Store from one Runner.
 type Store struct {
 	gates          *Objects[gate.Gate]
-	accessLimits   *Objects[gate.AccessLimit]
+	accessLimits   *accessLimits
 	approvalRules  *Objects[gate.ApprovalRule]
 	ownershipRules *Objects[gate.OwnershipRule]
 	pathSets       *Objects[gate.PathSet]
@@ -321,7 +321,7 @@ func New(run Runner, opts ...Option) *Store {
 
 	return &Store{
 		gates:          newObjects[gate.Gate](run, checker),
-		accessLimits:   newObjects[gate.AccessLimit](run, checker),
+		accessLimits:   &accessLimits{Objects: newObjects[gate.AccessLimit](run, checker)},
 		approvalRules:  newObjects[gate.ApprovalRule](run, checker),
 		ownershipRules: newObjects[gate.OwnershipRule](run, checker),
 		pathSets:       newObjects[gate.PathSet](run, checker),
@@ -433,7 +433,7 @@ func requireUnit(ctx context.Context, tx Tx, scope gate.Scope) error {
 func (s *Store) Gates() gate.Objects[gate.Gate] { return s.gates }
 
 // AccessLimits implements gate.Store.
-func (s *Store) AccessLimits() gate.Objects[gate.AccessLimit] { return s.accessLimits }
+func (s *Store) AccessLimits() gate.CheckedObjects[gate.AccessLimit] { return s.accessLimits }
 
 // ApprovalRules implements gate.Store.
 func (s *Store) ApprovalRules() gate.Objects[gate.ApprovalRule] { return s.approvalRules }

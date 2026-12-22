@@ -172,6 +172,9 @@ func TestGateManagersLeaveOutWhoCannotSignInAgain(t *testing.T) {
 		t.Fatalf("managers for a break-glass caller = %+v, want none", got)
 	}
 
+	caller.Subject = temp.Subject
+	wantNoLastingManager(t, f.managers, caller)
+
 	ada := f.siteAdministrator(t, "ada")
 	group := createGroup(t, f.principals, "platform")
 
@@ -183,6 +186,24 @@ func TestGateManagersLeaveOutWhoCannotSignInAgain(t *testing.T) {
 	if len(got) != 1 || got[0].PrincipalID != ada.ID || got[0].Credential != gate.CredentialSession ||
 		!slices.Equal(got[0].GroupIDs, []string{group.ID}) {
 		t.Fatalf("managers = %+v, want only ada with a session and its group", got)
+	}
+}
+
+// wantNoLastingManager fails the test when m gives a manager for caller, or not
+// the error that names the temporary administrator.
+func wantNoLastingManager(t *testing.T, m gateManagers, caller identity.Principal) {
+	t.Helper()
+
+	err := m.EachManager(
+		t.Context(), caller, identity.ActionInstallationManageGates, identity.ServerObject(),
+		func(s gate.Subject) (bool, error) {
+			t.Errorf("a temporary administrator counts as the manager %+v", s)
+
+			return true, nil
+		},
+	)
+	if !errors.Is(err, gate.ErrNoLastingManager) {
+		t.Fatalf("EachManager for a temporary administrator = %v, want ErrNoLastingManager", err)
 	}
 }
 
@@ -221,6 +242,40 @@ func TestGateManagersFailClosed(t *testing.T) {
 		if !errors.Is(err, errManagersDown) {
 			t.Errorf("EachManager with failing %s = %v, want the error", name, err)
 		}
+	}
+}
+
+// TestBootstrapTokenHasNoRecentSignIn proves that a new installation, which has
+// only its bootstrap administrator, refuses a limit on the age of the sign-in:
+// the token of the bootstrap administrator never meets it.
+func TestBootstrapTokenHasNoRecentSignIn(t *testing.T) {
+	t.Parallel()
+
+	f := newManagerFixture(t)
+
+	put := func() error {
+		entry := adminEntry()
+		entry.Action, entry.Object = string(identity.ActionInstallationManageGates), "installation"
+
+		_, err := f.gates.PutAccessLimit(t.Context(), gate.AccessLimit{
+			Scope: gate.InstallationScope(), ID: "recent", Version: 0,
+			Policy: `forbid (principal, action, resource) unless { context.authAgeSeconds < 900 };`,
+		}, 0, admin(), entry)
+		if err != nil {
+			return err
+		}
+
+		return nil
+	}
+
+	if err := put(); !errors.Is(err, gate.ErrInvalid) {
+		t.Fatalf("save with only the bootstrap administrator = %v, want ErrInvalid", err)
+	}
+
+	f.siteAdministrator(t, "ada")
+
+	if err := put(); err != nil {
+		t.Fatalf("save with a person who can sign in = %v, want nil", err)
 	}
 }
 

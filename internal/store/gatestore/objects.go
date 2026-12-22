@@ -165,6 +165,21 @@ func (o *Objects[T]) ListEveryScope(ctx context.Context) ([]T, error) {
 func (o *Objects[T]) Put(
 	ctx context.Context, obj T, prev int64, fence namespace.Fence, e audit.Entry,
 ) (int64, error) {
+	return o.putAfter(ctx, putInput[T]{obj: obj, prev: prev, before: nil}, fence, e)
+}
+
+// putInput is one Put. before, when it is not nil, runs first in the
+// transaction of the write, and its error stops the write.
+type putInput[T gate.Object] struct {
+	obj    T
+	prev   int64
+	before func(tx Tx) error
+}
+
+func (o *Objects[T]) putAfter(
+	ctx context.Context, in putInput[T], fence namespace.Fence, e audit.Entry,
+) (int64, error) {
+	obj := in.obj
 	scope := obj.Ref().Scope
 	if err := checkFence(scope, fence); err != nil {
 		return 0, err
@@ -181,7 +196,13 @@ func (o *Objects[T]) Put(
 	var version int64
 
 	err := o.run.Write(ctx, scope, fence, e, func(tx Tx) error {
-		v, err := o.write(ctx, tx, obj, prev, gate.Reason(e))
+		if in.before != nil {
+			if err := in.before(tx); err != nil {
+				return err
+			}
+		}
+
+		v, err := o.write(ctx, tx, obj, in.prev, gate.Reason(e))
 		version = v
 
 		return err

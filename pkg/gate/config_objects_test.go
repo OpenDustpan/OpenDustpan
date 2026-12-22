@@ -26,6 +26,8 @@ type objectStore struct {
 	// list.
 	limits    []gate.AccessLimit
 	limitsErr error
+	// checked is the set of other limits that the last write named.
+	checked []gate.ObjectRef
 }
 
 type recordedGates struct {
@@ -35,15 +37,15 @@ type recordedGates struct {
 }
 
 type recordedLimits struct {
-	gate.Objects[gate.AccessLimit]
+	gate.CheckedObjects[gate.AccessLimit]
 
 	store *objectStore
 }
 
 func (s *objectStore) Gates() gate.Objects[gate.Gate] { return recordedGates{Objects: nil, store: s} }
 
-func (s *objectStore) AccessLimits() gate.Objects[gate.AccessLimit] {
-	return recordedLimits{Objects: nil, store: s}
+func (s *objectStore) AccessLimits() gate.CheckedObjects[gate.AccessLimit] {
+	return recordedLimits{CheckedObjects: nil, store: s}
 }
 
 func (r recordedGates) Put(
@@ -81,12 +83,13 @@ func (r recordedGates) Delete(_ context.Context, ref gate.ObjectRef, f namespace
 	return nil
 }
 
-func (r recordedLimits) Put(
-	_ context.Context, _ gate.AccessLimit, prev int64, f namespace.Fence, e audit.Entry,
+func (r recordedLimits) PutChecked(
+	_ context.Context, _ gate.AccessLimit, read gate.CheckedWrite, f namespace.Fence, e audit.Entry,
 ) (int64, error) {
-	r.store.writes = append(r.store.writes, write{fence: f, entry: e, prev: prev})
+	r.store.checked = read.Others
+	r.store.writes = append(r.store.writes, write{fence: f, entry: e, prev: read.Prev})
 
-	return prev + 1, nil
+	return read.Prev + 1, nil
 }
 
 func (r recordedLimits) Get(context.Context, gate.Scope, gate.ID) (gate.AccessLimit, error) {
@@ -157,7 +160,7 @@ func newObjectService(t *testing.T, engine gate.Engine) (*gate.ConfigService, *o
 
 	st := &objectStore{
 		Store: nil, writes: nil, stored: nil, gates: recordedGates{Objects: nil, store: nil},
-		limits: nil, limitsErr: nil,
+		limits: nil, limitsErr: nil, checked: nil,
 	}
 
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
@@ -614,7 +617,7 @@ type installationStore struct {
 
 func (s installationStore) Gates() gate.Objects[gate.Gate] { return s.objects.Gates() }
 
-func (s installationStore) AccessLimits() gate.Objects[gate.AccessLimit] {
+func (s installationStore) AccessLimits() gate.CheckedObjects[gate.AccessLimit] {
 	return s.objects.AccessLimits()
 }
 
@@ -629,7 +632,7 @@ func newInstallationFixture(t *testing.T) installationFixture {
 		svc: nil, reads: new(atomic.Int64),
 		objects: &objectStore{
 			Store: nil, writes: nil, stored: nil, gates: recordedGates{Objects: nil, store: nil},
-			limits: nil, limitsErr: nil,
+			limits: nil, limitsErr: nil, checked: nil,
 		},
 		rules: &recordingStore{Store: nil, writes: nil, rule: nil, def: nil},
 	}

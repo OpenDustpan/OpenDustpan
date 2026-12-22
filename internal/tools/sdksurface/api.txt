@@ -6376,7 +6376,9 @@ type pkg/gate.ChangeFacts struct{InputKeys []string "json:\"inputKeys\""; Secret
 type pkg/gate.ChangeKind string
 type pkg/gate.ChangeRef struct{Kind pkg/gate.ChangeKind "json:\"kind\""; ID string "json:\"id\""}
 type pkg/gate.CheckError struct{Diagnostics []pkg/gate.Diagnostic}
+type pkg/gate.CheckedObjects[T pkg/gate.Object] interface{PutChecked(ctx context.Context, obj T, read pkg/gate.CheckedWrite, fence pkg/namespace.Fence, e pkg/audit.Entry) (int64, error); pkg/gate.Objects[T]}
 type pkg/gate.CheckedWith struct{Engine string; Schema pkg/gate.SchemaVersion}
+type pkg/gate.CheckedWrite struct{Prev int64; Others []pkg/gate.ObjectRef}
 type pkg/gate.Config struct{Gates []pkg/gate.Gate; AccessLimits []pkg/gate.AccessLimit; ApprovalRules []pkg/gate.ApprovalRule; OwnershipRules []pkg/gate.OwnershipRule; PathSets []pkg/gate.PathSet; ApprovalDefaults []pkg/gate.ApprovalDefault; CarryOver []pkg/gate.CarryOverSetting}
 type pkg/gate.ConfigReader interface{HasAccessLimits(ctx context.Context) (bool, error); Snapshot(ctx context.Context, scopes []pkg/gate.Scope) (pkg/gate.Config, error)}
 type pkg/gate.ConfigService struct{}
@@ -6458,7 +6460,7 @@ type pkg/gate.State string
 type pkg/gate.StateChange struct{Current string; Resources int64; Removed []string; Unavailable string}
 type pkg/gate.StateFacts struct{Available bool "json:\"available\""; Resources int64 "json:\"resources\""; Removed []string "json:\"removed\""}
 type pkg/gate.StateWrite struct{Principal pkg/identity.Principal; Unit pkg/identity.Object; Operation pkg/gate.OperationKind; Action pkg/identity.Action; Source pkg/gate.SourceKind; PlanLock bool; State *pkg/gate.StateChange; BreakGlass string}
-type pkg/gate.Store interface{AccessLimits() pkg/gate.Objects[pkg/gate.AccessLimit]; ApprovalRules() pkg/gate.Objects[pkg/gate.ApprovalRule]; Gates() pkg/gate.Objects[pkg/gate.Gate]; OwnershipRules() pkg/gate.Objects[pkg/gate.OwnershipRule]; PathSets() pkg/gate.Objects[pkg/gate.PathSet]; Records() pkg/gate.Records; Settings() pkg/gate.Settings; pkg/gate.ConfigReader}
+type pkg/gate.Store interface{AccessLimits() pkg/gate.CheckedObjects[pkg/gate.AccessLimit]; ApprovalRules() pkg/gate.Objects[pkg/gate.ApprovalRule]; Gates() pkg/gate.Objects[pkg/gate.Gate]; OwnershipRules() pkg/gate.Objects[pkg/gate.OwnershipRule]; PathSets() pkg/gate.Objects[pkg/gate.PathSet]; Records() pkg/gate.Records; Settings() pkg/gate.Settings; pkg/gate.ConfigReader}
 type pkg/gate.Subject struct{ID string; PrincipalID string; GroupIDs []string; Kind pkg/gate.PrincipalKind; Credential pkg/gate.CredentialKind; AuthAt time.Time; BreakGlassAccount bool; Job *pkg/gate.JobClaim}
 type pkg/gate.SubjectSource interface{Subject(ctx context.Context, p pkg/identity.Principal) (pkg/gate.Subject, error)}
 type pkg/gate.UnitFacts struct{Tool string "json:\"tool\""; Collection string "json:\"collection\""; Labels []string "json:\"labels\""}
@@ -8452,6 +8454,7 @@ var pkg/gate.ErrLimitMembership error
 var pkg/gate.ErrLimitPrincipal error
 var pkg/gate.ErrLimited error
 var pkg/gate.ErrNoAnswer error
+var pkg/gate.ErrNoLastingManager error
 var pkg/gate.ErrNotApprover error
 var pkg/gate.ErrNotFound error
 var pkg/gate.ErrPassRefused error

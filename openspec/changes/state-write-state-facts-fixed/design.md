@@ -7,7 +7,7 @@ The state.write guard, record writer and access check live in pkg/gate.
 1. **Facts from the states.** Build facts from the old and new state of the operation. An unreadable or client-encrypted body gives available false with a reason.
 2. **Records.** Write the allow record with the step. Write a refusal record in its own transaction. If it cannot commit, fail closed. When the namespace store is not available, each API answers 503 with a retry time. Any other failure to decide or to record has the code `gate.unavailable`.
 3. **Limits.** Wire the limited authorizer on every route for all object kinds. A comparison of more than 100000 instances fails with `gate.limit`. An approval default does not apply at state.write.
-4. **No lockout.** The save of a limit asks the engine whether a person can still manage the gates of the scope: first for the limit alone, then for each person who holds the action through a stored grant, next to the stored limits. A later change of a grant or a group is out of its reach; a break-glass session is the way out.
+4. **No lockout.** The save of a limit asks the engine whether a person can still manage the gates of the scope: first for the limit alone, then for each person who holds the action through a stored grant, next to the stored limits. The write compares the stored limits again in its transaction (`gate.CheckedObjects`), so two saves at the same time cannot leave nobody together. A later change of a grant or a group is out of its reach; a break-glass session is the way out.
 
 ## Structure
 
