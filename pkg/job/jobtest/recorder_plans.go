@@ -691,8 +691,8 @@ func testPlanRunsAgain(t *testing.T, h RecorderHarness) {
 		}
 
 		back := apply(t, h.Harness, f, change(&cur, job.EventReplan))
-		if p := back.Phases[0]; !p.StartedAt.IsZero() || !p.FinishedAt.IsZero() {
-			t.Fatalf("plan phase after a replan = %+v, want no start and no end", p)
+		if p := back.Phases[0]; p.Refusals != 0 || !p.StartedAt.IsZero() || !p.FinishedAt.IsZero() {
+			t.Fatalf("plan phase after a replan = %+v, want no refusal, no start and no end", p)
 		}
 
 		again := apply(t, h.Harness, f, dispatch(&back))
@@ -732,10 +732,17 @@ func freshDispatch(j *job.Job) job.Change {
 	return c
 }
 
-// planRun claims the plan phase of j for owner, records a step, stores a plan
+// planRun refuses the plan phase of j, claims it for owner, records a step, stores a plan
 // and finishes the phase.
 func planRun(t *testing.T, h RecorderHarness, owner string, j *job.Job) *job.Assignment {
 	t.Helper()
+
+	// One refusal in each run: the refusals of all runs together would fail the
+	// phase.
+	refused := claimOf(t, h.Harness, owner, longRenew, runnerKind(j))
+	if err := h.Claimer.Release(t.Context(), refused.Claim, job.ReleaseStepUserRefused); err != nil {
+		t.Fatalf("Release = %v", err)
+	}
 
 	a := claimOf(t, h.Harness, owner, longRenew, runnerKind(j))
 

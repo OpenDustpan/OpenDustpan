@@ -66,16 +66,35 @@ func startDispatch(ctx context.Context, tx Tx, j *job.Job, d *durable.StartReque
 		return fmt.Errorf("start %s: %w", d.Kind, err)
 	}
 
-	// A phase that had a claim runs again after a replan. Its start key names
-	// the operation of the run before, which has ended. The store starts that
-	// operation again, because no runner can claim an ended operation.
-	if j.Phases[j.Current].Claims > 0 {
-		if err := tx.RestartOperation(ctx, durable.ID(op)); err != nil {
-			return fmt.Errorf("restart %s: %w", op, err)
-		}
+	if err := restartPhase(ctx, tx, &j.Phases[j.Current], durable.ID(op)); err != nil {
+		return err
 	}
 
 	j.Phases[j.Current].Operation = op
+
+	return nil
+}
+
+// restartPhase starts the operation op of a plan phase again when the phase had
+// a claim: the phase runs again after a replan. Its start key names the
+// operation of the run before, which has ended, and no runner can claim an
+// ended operation. A phase with no claim has a new operation.
+//
+// Defense in depth: no event sends another phase that had a claim back to the
+// queue, and the reconcile refuses such a job. This check relies on neither, so
+// that a damaged row or a new caller never repeats a change of resources.
+func restartPhase(ctx context.Context, tx Tx, p *job.Phase, op durable.ID) error {
+	if p.Claims == 0 {
+		return nil
+	}
+
+	if p.Kind != job.PhasePlan {
+		return fmt.Errorf("%w: the phase %s had a claim, and only a plan phase runs again", job.ErrInvalid, p.Kind)
+	}
+
+	if err := tx.RestartOperation(ctx, op); err != nil {
+		return fmt.Errorf("restart %s: %w", op, err)
+	}
 
 	return nil
 }

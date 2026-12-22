@@ -1277,6 +1277,10 @@ func (m *memDB) startPhaseOp(ctx context.Context, j *job.Job, req *durable.Start
 		return op, err
 	}
 
+	if kind := j.Phases[j.Current].Kind; kind != job.PhasePlan {
+		return "", fmt.Errorf("%w: the phase %s had a claim, and only a plan phase runs again", job.ErrInvalid, kind)
+	}
+
 	return op, m.operations.Restart(durable.ID(op))
 }
 
@@ -1523,6 +1527,7 @@ func replanChange(next *job.Job, _ *job.Change, _ time.Time) error {
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""
 	next.Phases[next.Current].Operation = ""
+	next.Phases[next.Current].Refusals = 0
 	next.Phases[next.Current].StartedAt = time.Time{}
 	next.Phases[next.Current].FinishedAt = time.Time{}
 

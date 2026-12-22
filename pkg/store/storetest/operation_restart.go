@@ -14,6 +14,8 @@ type RestartWorld struct {
 	Durable durable.Store
 	// Restart runs RestartOperation in a write transaction of the job stores.
 	Restart func(ctx context.Context, id durable.ID) error
+	// Subscribe reports the committed starts of the kinds.
+	Subscribe func(kinds []durable.Kind) (<-chan struct{}, func())
 }
 
 // restartKind is the kind of the operations of the cases.
@@ -75,6 +77,11 @@ func RunOperationRestart(t *testing.T, newWorld func(t *testing.T) RestartWorld)
 		checkNextClaim(t, newWorld(t))
 	})
 
+	t.Run("the counters and the signal", func(t *testing.T) {
+		t.Parallel()
+		checkRestartCounters(t, newWorld(t))
+	})
+
 	t.Run("an unknown operation", func(t *testing.T) {
 		t.Parallel()
 
@@ -105,6 +112,42 @@ func checkNextClaim(t *testing.T, w RestartWorld) {
 	}
 }
 
+// checkRestartCounters proves that the failures of the run before do not count
+// for the next run, and that a runner that waits hears of the restart.
+func checkRestartCounters(t *testing.T, w RestartWorld) {
+	t.Helper()
+
+	c := restartClaim(t, w)
+
+	fail := durable.Failure{Message: "once", Final: false, RetryAfter: 0}
+	if err := w.Durable.Fail(t.Context(), c, fail); err != nil {
+		t.Fatalf("Fail = %v", err)
+	}
+
+	next := claimRestartKind(t, w)
+	if err := w.Durable.Complete(t.Context(), next); err != nil {
+		t.Fatalf("Complete = %v", err)
+	}
+
+	wake, stop := w.Subscribe([]durable.Kind{restartKind})
+	defer stop()
+
+	if err := w.Restart(t.Context(), c.Operation); err != nil {
+		t.Fatalf("RestartOperation = %v", err)
+	}
+
+	select {
+	case <-wake:
+	default:
+		t.Error("the restart sent no start signal")
+	}
+
+	op, err := w.Durable.Get(t.Context(), c.Operation)
+	if err != nil || op.Failures != 0 || op.LastError != "" || op.CancelRequested {
+		t.Fatalf("operation = %+v, %v; want no failure and no cancel request", op, err)
+	}
+}
+
 // restartClaim starts the operation of the cases, or reads it, claims it and
 // records one step.
 func restartClaim(t *testing.T, w RestartWorld) durable.Claim {
@@ -115,16 +158,25 @@ func restartClaim(t *testing.T, w RestartWorld) durable.Claim {
 		t.Fatalf("Start = %v", err)
 	}
 
+	c := claimRestartKind(t, w)
+
+	if err := w.Durable.RecordStep(t.Context(), c.Step("one"), nil); err != nil {
+		t.Fatalf("RecordStep = %v", err)
+	}
+
+	return c
+}
+
+// claimRestartKind claims the operation of the cases.
+func claimRestartKind(t *testing.T, w RestartWorld) durable.Claim {
+	t.Helper()
+
 	op, err := w.Durable.Claim(t.Context(), durable.ClaimRequest{
 		Owner: "runner-1", Kinds: []durable.Kind{restartKind}, MaxVersions: nil, Lease: time.Hour,
 		TakeCanceled: false,
 	})
 	if err != nil {
 		t.Fatalf("Claim = %v", err)
-	}
-
-	if err := w.Durable.RecordStep(t.Context(), op.Claim.Step("one"), nil); err != nil {
-		t.Fatalf("RecordStep = %v", err)
 	}
 
 	return op.Claim

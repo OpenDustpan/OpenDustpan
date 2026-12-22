@@ -20,7 +20,8 @@ func TestOperationRestart(t *testing.T) {
 		fence, _ := stateWriteUnit(t, s)
 
 		return storetest.RestartWorld{
-			Durable: s.DurableOperationsPort(),
+			Durable:   s.DurableOperationsPort(),
+			Subscribe: s.DurableOperations().SubscribeStarts,
 			Restart: func(ctx context.Context, id durable.ID) error {
 				return sqlite.JobWrite(
 					ctx,

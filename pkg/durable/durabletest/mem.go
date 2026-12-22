@@ -75,7 +75,8 @@ func (m *Mem) Restart(id durable.ID) error {
 
 	now := m.db.clock(0)
 	op.State, op.Steps, op.NotBefore, op.UpdatedAt = durable.StatePending, nil, now, now
-	op.Failures, op.DeadlineReleases, op.LastError, op.CancelRequested = 0, 0, "", false
+	op.Failures, op.Expiries, op.DeadlineReleases = 0, 0, 0
+	op.LastError, op.CancelRequested = "", false
 
 	return nil
 }
