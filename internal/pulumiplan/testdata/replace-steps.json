@@ -1,0 +1,361 @@
+{
+ "steps": [
+  {
+   "op": "same",
+   "urn": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+   "oldState": {
+    "urn": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+    "custom": false,
+    "type": "pulumi:pulumi:Stack"
+   },
+   "newState": {
+    "urn": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+    "custom": false,
+    "type": "pulumi:pulumi:Stack"
+   },
+   "detailedDiff": null
+  },
+  {
+   "op": "create-replacement",
+   "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::b",
+   "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+   "oldState": {
+    "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::b",
+    "custom": true,
+    "id": "splendid-glowworm",
+    "type": "random:index/randomPet:RandomPet",
+    "inputs": {
+     "keepers": {
+      "k": "1"
+     },
+     "length": 2
+    },
+    "outputs": {
+     "id": "splendid-glowworm",
+     "keepers": {
+      "k": "1"
+     },
+     "length": 2,
+     "separator": "-"
+    },
+    "parent": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+    "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+    "propertyDependencies": {
+     "keepers": [],
+     "length": []
+    }
+   },
+   "newState": {
+    "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::b",
+    "custom": true,
+    "type": "random:index/randomPet:RandomPet",
+    "inputs": {
+     "keepers": {
+      "k": "2"
+     },
+     "length": 2
+    },
+    "parent": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+    "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+    "propertyDependencies": {
+     "keepers": [],
+     "length": []
+    }
+   },
+   "diffReasons": [
+    "keepers"
+   ],
+   "replaceReasons": [
+    "keepers"
+   ],
+   "detailedDiff": null
+  },
+  {
+   "op": "replace",
+   "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::b",
+   "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+   "oldState": {
+    "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::b",
+    "custom": true,
+    "delete": true,
+    "id": "splendid-glowworm",
+    "type": "random:index/randomPet:RandomPet",
+    "inputs": {
+     "keepers": {
+      "k": "1"
+     },
+     "length": 2
+    },
+    "outputs": {
+     "id": "splendid-glowworm",
+     "keepers": {
+      "k": "1"
+     },
+     "length": 2,
+     "separator": "-"
+    },
+    "parent": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+    "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+    "propertyDependencies": {
+     "keepers": [],
+     "length": []
+    }
+   },
+   "newState": {
+    "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::b",
+    "custom": true,
+    "type": "random:index/randomPet:RandomPet",
+    "inputs": {
+     "keepers": {
+      "k": "2"
+     },
+     "length": 2
+    },
+    "outputs": {
+     "id": "04da6b54-80e4-46f7-96ec-b56ff0331ba9",
+     "keepers": {
+      "k": "2"
+     },
+     "length": 2,
+     "separator": "-"
+    },
+    "parent": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+    "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+    "propertyDependencies": {
+     "keepers": [],
+     "length": []
+    }
+   },
+   "diffReasons": [
+    "keepers"
+   ],
+   "replaceReasons": [
+    "keepers"
+   ],
+   "detailedDiff": null
+  },
+  {
+   "op": "create-replacement",
+   "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::a",
+   "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+   "oldState": {
+    "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::a",
+    "custom": true,
+    "id": "better-koi",
+    "type": "random:index/randomPet:RandomPet",
+    "inputs": {
+     "keepers": {
+      "k": "1"
+     },
+     "length": 2
+    },
+    "outputs": {
+     "id": "better-koi",
+     "keepers": {
+      "k": "1"
+     },
+     "length": 2,
+     "separator": "-"
+    },
+    "parent": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+    "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+    "propertyDependencies": {
+     "keepers": [],
+     "length": []
+    }
+   },
+   "newState": {
+    "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::a",
+    "custom": true,
+    "type": "random:index/randomPet:RandomPet",
+    "inputs": {
+     "keepers": {
+      "k": "2"
+     },
+     "length": 2
+    },
+    "parent": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+    "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+    "propertyDependencies": {
+     "keepers": [],
+     "length": []
+    }
+   },
+   "diffReasons": [
+    "keepers"
+   ],
+   "replaceReasons": [
+    "keepers"
+   ],
+   "detailedDiff": null
+  },
+  {
+   "op": "replace",
+   "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::a",
+   "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+   "oldState": {
+    "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::a",
+    "custom": true,
+    "delete": true,
+    "id": "better-koi",
+    "type": "random:index/randomPet:RandomPet",
+    "inputs": {
+     "keepers": {
+      "k": "1"
+     },
+     "length": 2
+    },
+    "outputs": {
+     "id": "better-koi",
+     "keepers": {
+      "k": "1"
+     },
+     "length": 2,
+     "separator": "-"
+    },
+    "parent": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+    "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+    "propertyDependencies": {
+     "keepers": [],
+     "length": []
+    }
+   },
+   "newState": {
+    "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::a",
+    "custom": true,
+    "type": "random:index/randomPet:RandomPet",
+    "inputs": {
+     "keepers": {
+      "k": "2"
+     },
+     "length": 2
+    },
+    "outputs": {
+     "id": "04da6b54-80e4-46f7-96ec-b56ff0331ba9",
+     "keepers": {
+      "k": "2"
+     },
+     "length": 2,
+     "separator": "-"
+    },
+    "parent": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+    "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+    "propertyDependencies": {
+     "keepers": [],
+     "length": []
+    }
+   },
+   "diffReasons": [
+    "keepers"
+   ],
+   "replaceReasons": [
+    "keepers"
+   ],
+   "detailedDiff": null
+  },
+  {
+   "op": "delete-replaced",
+   "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::b",
+   "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+   "oldState": {
+    "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::b",
+    "custom": true,
+    "delete": true,
+    "id": "splendid-glowworm",
+    "type": "random:index/randomPet:RandomPet",
+    "inputs": {
+     "keepers": {
+      "k": "1"
+     },
+     "length": 2
+    },
+    "outputs": {
+     "id": "splendid-glowworm",
+     "keepers": {
+      "k": "1"
+     },
+     "length": 2,
+     "separator": "-"
+    },
+    "parent": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+    "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+    "propertyDependencies": {
+     "keepers": [],
+     "length": []
+    }
+   },
+   "detailedDiff": null
+  },
+  {
+   "op": "delete-replaced",
+   "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::a",
+   "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+   "oldState": {
+    "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::a",
+    "custom": true,
+    "delete": true,
+    "id": "pending-old",
+    "type": "random:index/randomPet:RandomPet",
+    "inputs": {
+     "keepers": {
+      "k": "PENDING"
+     },
+     "length": 2
+    },
+    "outputs": {
+     "id": "better-koi",
+     "keepers": {
+      "k": "1"
+     },
+     "length": 2,
+     "separator": "-"
+    },
+    "parent": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+    "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+    "propertyDependencies": {
+     "keepers": [],
+     "length": []
+    }
+   },
+   "detailedDiff": null
+  },
+  {
+   "op": "delete-replaced",
+   "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::a",
+   "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+   "oldState": {
+    "urn": "urn:pulumi:dev::rev::random:index/randomPet:RandomPet::a",
+    "custom": true,
+    "delete": true,
+    "id": "better-koi",
+    "type": "random:index/randomPet:RandomPet",
+    "inputs": {
+     "keepers": {
+      "k": "1"
+     },
+     "length": 2
+    },
+    "outputs": {
+     "id": "better-koi",
+     "keepers": {
+      "k": "1"
+     },
+     "length": 2,
+     "separator": "-"
+    },
+    "parent": "urn:pulumi:dev::rev::pulumi:pulumi:Stack::rev-dev",
+    "provider": "urn:pulumi:dev::rev::pulumi:providers:random::default_4_18_0::1efcd655-4fe2-420c-8007-daaea1dc1591",
+    "propertyDependencies": {
+     "keepers": [],
+     "length": []
+    }
+   },
+   "detailedDiff": null
+  }
+ ],
+ "duration": 117300518,
+ "changeSummary": {
+  "replace": 2,
+  "same": 1
+ }
+}

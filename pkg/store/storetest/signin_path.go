@@ -135,7 +135,7 @@ func writeSignInSetting(t *testing.T, store setting.Store, value string, guards 
 			Registry: reg, Static: nil,
 			Patch:   setting.Patch{{Key: localuser.SettingEnabled, Value: value, Delete: false}},
 			Entry:   entry,
-			IfMatch: current.Revision, Fresh: true, AtMs: time.Now().UnixMilli(), Guards: guards,
+			IfMatch: current.Revision, Fresh: setting.FreshStepPassed, AtMs: time.Now().UnixMilli(), Guards: guards,
 		})
 	if err != nil {
 		return fmt.Errorf("change the password sign-in setting: %w", err)
