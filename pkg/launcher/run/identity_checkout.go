@@ -1,0 +1,133 @@
+package run
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"syscall"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/launcher/checkout"
+	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
+)
+
+// Errors of the checkout.
+var (
+	// errCheckout reports a checkout that wrote no complete source.
+	errCheckout = errors.New("the checkout failed")
+	// errAnswerSize ends a child that writes too much.
+	errAnswerSize = errors.New("the answer of the checkout is too large")
+	// errNoDeadline reports a caller that gives no time limit.
+	errNoDeadline = errors.New("the checkout has no time limit")
+)
+
+// answer keeps the standard output of the operation checkout, up to
+// stepchild.MaxCheckoutAnswer bytes. A longer output ends the copy, so the child
+// gets an error.
+type answer struct {
+	buf bytes.Buffer
+}
+
+func (a *answer) Write(p []byte) (int, error) {
+	if a.buf.Len()+len(p) > stepchild.MaxCheckoutAnswer {
+		return 0, errAnswerSize
+	}
+
+	n, err := a.buf.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("keep the answer: %w", err)
+	}
+
+	return n, nil
+}
+
+// writeCheckout writes the files of the commit of in to its directory, as the user
+// of the steps. The deadline of ctx is its time limit, and it needs one. The end of
+// ctx stops the work.
+func (s stepIdentity) writeCheckout(
+	ctx context.Context, in *stepchild.CheckoutInput, pack, spool *os.File,
+) error {
+	end, ok := ctx.Deadline()
+	if !ok {
+		return errNoDeadline
+	}
+
+	if s.user == nil {
+		if err := stepchild.WriteCheckout(ctx, in, pack, spool); err != nil {
+			return fmt.Errorf("%w: %w", errCheckout, err)
+		}
+
+		return nil
+	}
+
+	in.Millis = max(1, min(time.Until(end), stepchild.MaxCheckout).Milliseconds())
+
+	raw, err := stepchild.EncodeCheckout(in)
+	if err != nil {
+		return fmt.Errorf("encode the input of the checkout: %w", err)
+	}
+
+	var (
+		out    answer
+		errOut capped
+	)
+
+	cmd := s.childCmd([]string{"checkout"}, bytes.NewReader(raw), &out, &errOut, []*os.File{pack, spool})
+	if err = cmd.Start(); err != nil {
+		return fmt.Errorf("%w: start: %w", ErrStepChild, err)
+	}
+
+	done := make(chan error, 1)
+
+	go func() { done <- cmd.Wait() }()
+
+	select {
+	case err = <-done:
+		return checkoutResult(out.buf.Bytes(), &errOut, err)
+	case <-ctx.Done():
+		return errors.Join(fmt.Errorf("%w: %w", errCheckout, ctx.Err()), s.endCheckout(cmd.Process.Pid, done))
+	}
+}
+
+// endCheckout stops the child with the process ID pid and waits for its end. The
+// child leads its own process group. The launcher has no right to signal it, so
+// another child of the same user does.
+func (s stepIdentity) endCheckout(pid int, done <-chan error) error {
+	killErr := s.signalGroup(pid, syscall.SIGKILL)
+
+	timer := time.NewTimer(childWait)
+	defer timer.Stop()
+
+	select {
+	case err := <-done:
+		// The end is what counts. The error is that of a killed process.
+		_ = err
+
+		return nil
+	case <-timer.C:
+		return errors.Join(fmt.Errorf("%w in %s after the signal", errCheckoutStuck, childWait), killErr)
+	}
+}
+
+// checkoutResult returns nil only when the child ended with the code 0 and gave the
+// result ok.
+func checkoutResult(raw []byte, errOut *capped, waitErr error) error {
+	a, err := stepchild.ReadCheckoutAnswer(raw)
+
+	switch {
+	case err != nil && waitErr != nil:
+		return fmt.Errorf("%w: %s", errCheckout, childMessage(errOut, waitErr))
+	case err != nil:
+		return fmt.Errorf("%w: %w", errCheckout, err)
+	case a.Result == stepchild.CheckoutNotEmpty:
+		return fmt.Errorf("%w: %w", errCheckout, checkout.ErrNotEmpty)
+	case a.Result != stepchild.CheckoutOK:
+		return fmt.Errorf("%w: %s: %s", errCheckout, a.Result, a.Reason)
+	case waitErr != nil:
+		return fmt.Errorf("%w: the child gave the result ok and ended with an error: %w", errCheckout, waitErr)
+	default:
+		return nil
+	}
+}

@@ -786,6 +786,12 @@ func (r *phaseRun) flushEvery() time.Duration {
 // loop recorded the loss, and the launcher reports nothing more.
 const claimLostReason = "the claim is lost"
 
+// The reasons of work that a cancel or a stop of the launcher ended.
+const (
+	canceledReason   = "the job was canceled"
+	stopSignalReason = "the launcher got a stop signal"
+)
+
 // orphanUnknownReason is the reason of a running step whose process group the
 // launcher could not end after a restart. It names the step, its state file
 // and the one action of the operator. The name is a valid step name, so it
@@ -873,7 +879,7 @@ func (r *phaseRun) refuseStep(step *protocol.Step, log launcher.Masker) (stepRes
 	// interrupts a step that runs; this check stays so that a canceled step
 	// never starts a process.
 	if r.isCanceled() {
-		return stepResult{exitCode: -1, reason: "the job was canceled"}, true
+		return stepResult{exitCode: -1, reason: canceledReason}, true
 	}
 
 	// Defense in depth: the wait loop interrupts a step that runs at a stop
@@ -882,7 +888,7 @@ func (r *phaseRun) refuseStep(step *protocol.Step, log launcher.Masker) (stepRes
 	if stop := r.cfg.Stop; stop != nil {
 		select {
 		case <-stop:
-			return stepResult{exitCode: -1, reason: "the launcher got a stop signal"}, true
+			return stepResult{exitCode: -1, reason: stopSignalReason}, true
 		default:
 		}
 	}
@@ -1476,9 +1482,9 @@ func result(err error, why stopKind, timeout time.Duration) stepResult {
 	case stopTimeout:
 		return stepResult{exitCode: code, reason: fmt.Sprintf("the step did not end in %v", timeout)}
 	case stopCanceled:
-		return stepResult{exitCode: code, reason: "the job was canceled"}
+		return stepResult{exitCode: code, reason: canceledReason}
 	case stopSignal:
-		return stepResult{exitCode: code, reason: "the launcher got a stop signal"}
+		return stepResult{exitCode: code, reason: stopSignalReason}
 	case stopLogState:
 		return stepResult{exitCode: code, reason: errStepState.Error()}
 	case stopLostProcess:

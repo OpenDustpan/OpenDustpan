@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -82,6 +83,9 @@ type Config struct {
 	// childExe is the program that starts as the step child. A test replaces it.
 	// Empty takes the launcher itself.
 	childExe string
+	// sourceLimit is the longest time for the source to come. A test sets it.
+	// Zero takes runner.SourceWait.
+	sourceLimit time.Duration
 	// stepRootRandom is the source of the name of the step root. A test
 	// replaces it. Nil takes crypto/rand.Reader.
 	stepRootRandom io.Reader
@@ -594,13 +598,13 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 		r.renewLoop(renewCtx)
 	}()
 
-	outcome := r.runSteps(ctx)
+	outcome, failed := r.runWork(ctx)
 
 	// The renewal loop runs until the report ends, so that the retries of the
 	// report, which can wait up to a lease each, keep the claim.
 	code := launcher.ExitClaimLost
 	if !r.isLost() {
-		code = r.finish(ctx, outcome, launcher.ExitOK)
+		code = r.finish(ctx, outcome, failed)
 	}
 
 	stopRenew()
@@ -626,8 +630,12 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 	case v > runner.AssignmentVersion:
 		return fmt.Sprintf("the assignment has the version %d, and this launcher release reads up to %d",
 			v, runner.AssignmentVersion), launcher.ExitOK
-	case a.Source != nil:
-		return "this launcher release cannot download a source snapshot", launcher.ExitSource
+	case a.Source == nil && job.PhaseKind(a.Phase).Changes():
+		// Defense in depth: the server refuses such a job before a runner claims it; this
+		// check stays so that a server with a fault cannot start a change with no code.
+		return "the phase changes resources, and the assignment has no source", launcher.ExitSource
+	case a.Source != nil && (len(a.Source.Submodules) != 0 || len(a.Source.LargeFiles) != 0):
+		return "this launcher release cannot download a submodule or a large file", launcher.ExitSource
 	case a.Plan != nil:
 		return "this launcher release cannot read the plan of an apply phase", launcher.ExitOK
 	case len(a.Steps) == 0:

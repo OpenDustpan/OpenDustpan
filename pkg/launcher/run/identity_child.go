@@ -45,29 +45,36 @@ func (c *capped) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// runChild starts the step child with the arguments args, the standard input
-// stdin and the standard output stdout, as the step user, and waits for it.
+// childCmd returns the command of the step child with the arguments args, the standard
+// input stdin and the standard output stdout, as the step user.
 // The start follows the rules of the child: an empty environment, the
 // credential of the step user with an empty list of groups, its own session,
-// SIGKILL when the launcher ends, and no other descriptor.
+// SIGKILL when the launcher ends, and no other descriptor than files, from 3 up.
 //
-// The launcher cannot signal the child, because it has no CAP_KILL. So the wait
-// stops at childWait, and the call fails closed. The child ends itself and
-// Pdeathsig covers the end of the launcher.
-func (s stepIdentity) runChild(args []string, stdin io.Reader, stdout io.Writer) error {
-	var errOut capped
-
+// The launcher cannot signal the child, because it has no CAP_KILL. So each caller
+// bounds its wait and fails closed.
+func (s stepIdentity) childCmd(
+	args []string, stdin io.Reader, stdout, stderr io.Writer, files []*os.File,
+) *exec.Cmd {
 	attr := sysProcAttr()
 	attr.Credential = s.credential()
 
 	// The path is the launcher itself, not a value from outside: it is a
 	// constant, and a test changes it on its own identity.
 	// nosemgrep: go.lang.security.audit.dangerous-exec-cmd.dangerous-exec-cmd
-	cmd := &exec.Cmd{
+	return &exec.Cmd{
 		Path: s.exe, Args: append([]string{launcher.StepChild}, args...), Env: []string{}, Dir: "",
-		Stdin: stdin, Stdout: stdout, Stderr: &errOut, ExtraFiles: nil, SysProcAttr: attr,
+		Stdin: stdin, Stdout: stdout, Stderr: stderr, ExtraFiles: files, SysProcAttr: attr,
 		Process: nil, ProcessState: nil, Err: nil, Cancel: nil, WaitDelay: 0,
 	}
+}
+
+// runChild starts the command of childCmd and waits for it. The wait stops at
+// childWait. The child ends itself and Pdeathsig covers the end of the launcher.
+func (s stepIdentity) runChild(args []string, stdin io.Reader, stdout io.Writer) error {
+	var errOut capped
+
+	cmd := s.childCmd(args, stdin, stdout, &errOut, nil)
 
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("%w: start: %w", ErrStepChild, err)

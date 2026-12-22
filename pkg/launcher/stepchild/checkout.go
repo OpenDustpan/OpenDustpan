@@ -1,0 +1,296 @@
+package stepchild
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"opendustpan.org/opendustpan/pkg/launcher/checkout"
+	"opendustpan.org/opendustpan/pkg/source/gitpack"
+)
+
+// Limits of the operation checkout.
+const (
+	// MaxCheckout is the longest time of the operation checkout.
+	MaxCheckout = 30 * time.Minute
+	// MaxCheckoutAnswer is the largest answer of the operation checkout.
+	MaxCheckoutAnswer = 64 << 10
+	// MaxCheckoutReason is the longest reason of an answer.
+	MaxCheckoutReason = 1024
+	// maxCheckoutInput is the largest input of the operation checkout.
+	maxCheckoutInput = 16 << 10
+)
+
+// The descriptors that the operation checkout inherits.
+const (
+	fdPack  = 3
+	fdSpool = 4
+)
+
+// The results of the operation checkout.
+const (
+	CheckoutOK       = "ok"
+	CheckoutCorrupt  = "corrupt"
+	CheckoutTooLarge = "too-large"
+	CheckoutNotEmpty = "not-empty"
+	CheckoutFailed   = "failed"
+)
+
+// ErrCheckout reports an input of the operation checkout that is not valid.
+var ErrCheckout = errors.New("the input of the checkout is not valid")
+
+// CheckoutInput is what the launcher writes to the standard input of the
+// operation checkout, as one JSON document. The descriptor 3 is the pack and
+// the descriptor 4 is the empty spool file.
+type CheckoutInput struct {
+	Commit     string          `json:"commit"`
+	Format     string          `json:"format"`
+	PackSHA256 string          `json:"packSha256"`
+	PackSize   int64           `json:"packSize"`
+	Limits     checkout.Limits `json:"limits"`
+	// Millis is the time that is left, in milliseconds.
+	Millis int64 `json:"millis"`
+	// Directory is the path of the empty directory.
+	Directory string `json:"directory"`
+}
+
+// EncodeCheckout returns the document that the operation checkout reads.
+func EncodeCheckout(in *CheckoutInput) ([]byte, error) {
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return nil, fmt.Errorf("encode the input of the checkout: %w", err)
+	}
+
+	return raw, nil
+}
+
+// CheckoutAnswer is what the operation checkout writes to its standard output,
+// as one JSON document.
+type CheckoutAnswer struct {
+	Result string `json:"result"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// RunLimit returns the time after which the program of the child ends itself
+// for the argument list args.
+func RunLimit(args []string) time.Duration {
+	if len(args) != 0 && args[0] == opCheckout {
+		return MaxCheckout + MaxRun
+	}
+
+	return MaxRun
+}
+
+// OneReason returns text as one line of at most MaxCheckoutReason bytes. Each
+// character that does not print becomes a question mark: the text can hold names from a
+// repository, and the server refuses a reason with a control, format or separator
+// character.
+func OneReason(text string) string {
+	text = strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+
+		return '?'
+	}, strings.ToValidUTF8(text, "?"))
+	if len(text) <= MaxCheckoutReason {
+		return text
+	}
+
+	end := MaxCheckoutReason
+	for !utf8.RuneStart(text[end]) {
+		end--
+	}
+
+	return text[:end]
+}
+
+// CheckoutResult returns the answer for the error err of checkout.Write.
+func CheckoutResult(err error) CheckoutAnswer {
+	switch {
+	case err == nil:
+		return CheckoutAnswer{Result: CheckoutOK, Reason: ""}
+	case errors.Is(err, checkout.ErrCorrupt):
+		return CheckoutAnswer{Result: CheckoutCorrupt, Reason: OneReason(err.Error())}
+	case errors.Is(err, checkout.ErrTooLarge):
+		return CheckoutAnswer{Result: CheckoutTooLarge, Reason: OneReason(err.Error())}
+	case errors.Is(err, checkout.ErrNotEmpty):
+		return CheckoutAnswer{Result: CheckoutNotEmpty, Reason: OneReason(err.Error())}
+	default:
+		return CheckoutAnswer{Result: CheckoutFailed, Reason: OneReason(err.Error())}
+	}
+}
+
+// parseCheckout checks the arguments of a checkout: it has none.
+func parseCheckout(args []string) (op, error) {
+	if len(args) != 1 {
+		return op{}, fmt.Errorf("%w: checkout takes no argument", ErrArgs)
+	}
+
+	return newOp(opCheckout, "", ""), nil
+}
+
+// doCheckout writes the files of a commit from the pack of descriptor 3 to an
+// empty directory of the step user.
+func doCheckout(in *IO) error {
+	input, err := readCheckoutInput(in.Stdin)
+	if err != nil {
+		return err
+	}
+
+	in.Sys.Umask(stepUmask)
+
+	pack, spool := in.Sys.File(fdPack, "pack"), in.Sys.File(fdSpool, "spool")
+	if pack == nil || spool == nil {
+		return fmt.Errorf("%w: a descriptor is missing", ErrCheckout)
+	}
+
+	err = errors.Join(timedCheckout(&input, pack, spool), pack.Close(), spool.Close())
+
+	raw, encodeErr := json.Marshal(CheckoutResult(err))
+	if encodeErr == nil {
+		_, encodeErr = in.Stdout.Write(raw)
+	}
+
+	if encodeErr != nil {
+		encodeErr = fmt.Errorf("write the answer: %w", encodeErr)
+	}
+
+	return errors.Join(err, encodeErr)
+}
+
+// readCheckoutInput reads the input strictly: one document, with no unknown
+// field, a clean absolute directory, a time in its limit and limits that are
+// not above the default ones.
+func readCheckoutInput(r io.Reader) (CheckoutInput, error) {
+	var none, input CheckoutInput
+
+	raw, err := io.ReadAll(io.LimitReader(r, maxCheckoutInput+1))
+	if err != nil {
+		return none, fmt.Errorf("read the input: %w", err)
+	}
+
+	if len(raw) > maxCheckoutInput {
+		return none, fmt.Errorf("%w: it has more than %d bytes", ErrCheckout, maxCheckoutInput)
+	}
+
+	if err = decodeOne(raw, &input); err != nil {
+		return none, fmt.Errorf("%w: %w", ErrCheckout, err)
+	}
+
+	if input.Millis <= 0 || input.Millis > MaxCheckout.Milliseconds() {
+		return none, fmt.Errorf(
+			"%w: the time is not from 1 to %d milliseconds",
+			ErrCheckout,
+			MaxCheckout.Milliseconds(),
+		)
+	}
+
+	if !cleanAbs(input.Directory) {
+		return none, fmt.Errorf("%w: the directory is not a clean absolute path", ErrCheckout)
+	}
+
+	if !withinDefault(input.Limits) {
+		return none, fmt.Errorf("%w: a limit is not from 1 to its default", ErrCheckout)
+	}
+
+	return input, nil
+}
+
+// withinDefault reports whether each limit of l is above 0 and at most the
+// default.
+//
+// Defense in depth: the launcher sends the default limits; this check stays so
+// that a wrong caller cannot start a checkout with no limit.
+func withinDefault(l checkout.Limits) bool {
+	top := checkout.DefaultLimits()
+
+	return l.Pack > 0 && l.Pack <= top.Pack &&
+		l.Bytes > 0 && l.Bytes <= top.Bytes &&
+		l.Entries > 0 && l.Entries <= top.Entries &&
+		l.Objects > 0 && l.Objects <= top.Objects &&
+		l.Delta > 0 && l.Delta <= top.Delta &&
+		l.Tree > 0 && l.Tree <= top.Tree
+}
+
+// decodeOne reads exactly one JSON document from raw into out.
+func decodeOne(raw []byte, out any) error {
+	d := json.NewDecoder(strings.NewReader(string(raw)))
+	d.DisallowUnknownFields()
+
+	if err := d.Decode(out); err != nil {
+		return fmt.Errorf("decode the document: %w", err)
+	}
+
+	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+		return errMoreThanOne
+	}
+
+	return nil
+}
+
+// errMoreThanOne reports text after the document.
+var errMoreThanOne = errors.New("text follows the document")
+
+// ReadCheckoutAnswer reads the standard output of the operation checkout
+// strictly: one document of at most MaxCheckoutAnswer bytes with a known
+// result. The reason comes back as one line of at most MaxCheckoutReason
+// bytes.
+//
+// Defense in depth: the child makes such an answer; this check stays so that a
+// child that runs hostile content cannot give the launcher another one.
+func ReadCheckoutAnswer(raw []byte) (CheckoutAnswer, error) {
+	var none, a CheckoutAnswer
+
+	if len(raw) > MaxCheckoutAnswer {
+		return none, fmt.Errorf("%w: the answer has more than %d bytes", ErrCheckout, MaxCheckoutAnswer)
+	}
+
+	if err := decodeOne(raw, &a); err != nil {
+		return none, fmt.Errorf("%w: the answer: %w", ErrCheckout, err)
+	}
+
+	switch a.Result {
+	case CheckoutOK, CheckoutCorrupt, CheckoutTooLarge, CheckoutNotEmpty, CheckoutFailed:
+		a.Reason = OneReason(a.Reason)
+
+		return a, nil
+	default:
+		return none, fmt.Errorf("%w: the answer has an unknown result", ErrCheckout)
+	}
+}
+
+// timedCheckout writes the files of the commit within the time of the input.
+func timedCheckout(input *CheckoutInput, pack, spool *os.File) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(input.Millis)*time.Millisecond)
+	defer cancel()
+
+	return WriteCheckout(ctx, input, pack, spool)
+}
+
+// WriteCheckout writes the files of the commit of input to its directory. The
+// launcher calls it in its own process when the steps have no user of their
+// own. Only ctx limits its time.
+func WriteCheckout(ctx context.Context, input *CheckoutInput, pack, spool *os.File) error {
+	root, err := openRoot(input.Directory)
+	if err != nil {
+		return err
+	}
+
+	err = checkout.Write(ctx, checkout.Input{
+		Source: checkout.Source{
+			Commit: input.Commit, Format: gitpack.Format(input.Format), PackSHA256: input.PackSHA256,
+			PackSize: input.PackSize,
+		},
+		Pack: pack, Spool: spool,
+	}, root, input.Limits)
+
+	return closeRoot(root, err)
+}

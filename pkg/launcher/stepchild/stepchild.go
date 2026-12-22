@@ -43,13 +43,14 @@ const (
 
 // The operations of the child.
 const (
-	opMkdir  = "mkdir"
-	opWrite  = "write"
-	opRemove = "remove"
-	opRead   = "read"
-	opGroup  = "group"
-	opBind   = "bind"
-	opLink   = "link"
+	opMkdir    = "mkdir"
+	opWrite    = "write"
+	opRemove   = "remove"
+	opRead     = "read"
+	opGroup    = "group"
+	opBind     = "bind"
+	opLink     = "link"
+	opCheckout = "checkout"
 )
 
 // The names that a directory operation accepts.
@@ -95,6 +96,8 @@ type System struct {
 	Kill func(pid int, sig syscall.Signal) error
 	// Euid returns the effective user ID.
 	Euid func() int
+	// File returns the open file of an inherited descriptor.
+	File func(fd uintptr, name string) *os.File
 }
 
 // IO holds the standard streams and the environment of the child.
@@ -188,6 +191,8 @@ func run(args []string, in *IO) error {
 		return doBind(&o, in)
 	case opLink:
 		return doLink(&o, in)
+	case opCheckout:
+		return doCheckout(in)
 	default:
 		return doGroup(&o, in)
 	}
@@ -220,6 +225,8 @@ func parse(args []string) (op, error) {
 		return parseBind(args)
 	case opLink:
 		return parseLink(args)
+	case opCheckout:
+		return parseCheckout(args)
 	default:
 		return op{}, fmt.Errorf("%w: unknown operation", ErrArgs)
 	}

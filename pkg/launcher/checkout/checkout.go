@@ -53,19 +53,19 @@ type Input struct {
 // above a limit gives ErrTooLarge. A limit of 0 allows nothing.
 type Limits struct {
 	// Pack is the size of the pack in bytes.
-	Pack int64
+	Pack int64 `json:"pack"`
 	// Bytes is the sum of the sizes of the files and links in bytes. The sum of
 	// all objects of the pack after decompression has the same limit.
-	Bytes int64
+	Bytes int64 `json:"bytes"`
 	// Entries is the number of files, links and directories.
-	Entries int
+	Entries int `json:"entries"`
 	// Objects is the number of objects of the pack.
-	Objects int
+	Objects int `json:"objects"`
 	// Delta is the size of the largest object that takes part in a delta, in
 	// bytes.
-	Delta int64
+	Delta int64 `json:"delta"`
 	// Tree is the size of the largest tree object in bytes.
-	Tree int64
+	Tree int64 `json:"tree"`
 }
 
 // The default limits.

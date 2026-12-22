@@ -39,6 +39,9 @@ var (
 	// ErrVersionAhead reports the code version-ahead: the server is older
 	// than the launcher. The launcher retries with backoff.
 	ErrVersionAhead = errors.New("the release of the launcher is newer than the server")
+	// ErrSourceNotReady reports the code source-not-ready: the server still
+	// gets the code of the job. The launcher asks again.
+	ErrSourceNotReady = errors.New("the server does not have the source of the job yet")
 	// ErrUnavailable reports a call that got no answer, or an answer of 429
 	// or 503. A retry can succeed.
 	ErrUnavailable = errors.New("the server is not available")
@@ -97,6 +100,8 @@ func (e *Error) Is(target error) bool {
 		return target == ErrVersionAhead
 	case protocol.ErrorRateLimited, protocol.ErrorUnavailable:
 		return target == ErrUnavailable
+	case protocol.ErrorSourceNotReady:
+		return target == ErrSourceNotReady
 	default:
 		return target == ErrRefused
 	}
@@ -144,6 +149,27 @@ func Sign(key ed25519.PrivateKey, subject string, signed runner.Signed, now time
 func (c *Client) Signed(
 	ctx context.Context, key ed25519.PrivateKey, subject string, req *Request, contentSHA256 []byte,
 ) (*Response, error) {
+	signed, err := c.sign(key, subject, req, contentSHA256)
+	if err != nil {
+		return nil, err
+	}
+
+	return c.Send(ctx, signed)
+}
+
+// Send sends req with the release header and no proof. It returns an error
+// that wraps ErrUnavailable when the transport got no answer.
+func (c *Client) Send(ctx context.Context, req *Request) (*Response, error) {
+	resp, err := c.Transport.Do(ctx, c.released(req))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s %s: %w", ErrUnavailable, req.Method, req.Path, err)
+	}
+
+	return resp, nil
+}
+
+// sign returns req with the proof of subject and key, as Signed describes.
+func (c *Client) sign(key ed25519.PrivateKey, subject string, req *Request, contentSHA256 []byte) (*Request, error) {
 	sum := contentSHA256
 	if sum == nil {
 		h := sha256.Sum256(req.Body)
@@ -167,12 +193,11 @@ func (c *Client) Signed(
 		header[protocol.HeaderContentSHA256] = hex.EncodeToString(contentSHA256)
 	}
 
-	return c.Send(ctx, &Request{Method: req.Method, Path: req.Path, Body: req.Body, Header: header})
+	return &Request{Method: req.Method, Path: req.Path, Body: req.Body, Header: header}, nil
 }
 
-// Send sends req with the release header and no proof. It returns an error
-// that wraps ErrUnavailable when the transport got no answer.
-func (c *Client) Send(ctx context.Context, req *Request) (*Response, error) {
+// released returns req with the release header.
+func (c *Client) released(req *Request) *Request {
 	header := maps.Clone(req.Header)
 	if header == nil {
 		header = map[string]string{}
@@ -180,12 +205,7 @@ func (c *Client) Send(ctx context.Context, req *Request) (*Response, error) {
 
 	header[protocol.HeaderRelease] = c.Release
 
-	resp, err := c.Transport.Do(ctx, &Request{Method: req.Method, Path: req.Path, Body: req.Body, Header: header})
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s %s: %w", ErrUnavailable, req.Method, req.Path, err)
-	}
-
-	return resp, nil
+	return &Request{Method: req.Method, Path: req.Path, Body: req.Body, Header: header}
 }
 
 // now returns the time of a proof.

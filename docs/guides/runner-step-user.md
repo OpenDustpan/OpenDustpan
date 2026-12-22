@@ -104,7 +104,8 @@ The launcher cannot create, remove or signal anything that the step user owns,
 because it has no capability for it. It starts a short-lived child of itself,
 `dustpan-step-child`, for each such action. The child runs as the step user with
 an empty environment, does one action and ends. It ends after five seconds at
-most, and the launcher waits six seconds.
+most, and the launcher waits five seconds. Only the checkout has more time: 30
+minutes.
 
 | Action | What the child does |
 | --- | --- |
@@ -113,6 +114,7 @@ most, and the launcher waits six seconds.
 | Read | Checks the working directory `dir` of a step in the checkout. |
 | Write | Writes one credential file, at most 64 KiB, with mode 0600. It never replaces a file and never follows a link. |
 | Bind | Binds the helper socket with mode 0600 and gives it to the launcher. |
+| Checkout | Checks the git pack of the code of the job and writes its files to the empty checkout. It gets the pack as an open file that it can only read. |
 | Signal | Sends `SIGINT` or `SIGKILL` to the process group of a step. |
 
 The steps of one phase share the step user. The mode 0700 of the directory of a

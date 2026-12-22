@@ -43,12 +43,12 @@ The parts land in this order, each in its own pull request: the spec, 1, 2, 3, 4
 
 ## 5. The session route and the download
 
-- [ ] 5.1 The route and `Assignment.Source`, with the page `docs/reference/runner-api.md`. Check: a route test for each row of the Contract.
-- [ ] 5.2 SECURITY. The snapshot comes only from the claim. Test: `TestSourceOfAnotherJob`. Removal test: read the ID from the request, and the test fails. Denial entry test: a session with a lost claim writes the entry that the other session paths write.
-- [ ] 5.3 The download in `pkg/launcher/run/source.go`: the wait of at most 10 minutes, the hash, the checkout as the step user, and the exit code 68 with the reason. Check: `TestSourcePhase`, with and without a step user.
-- [ ] 5.4 SECURITY. The operation `checkout` of the step child, as the Contract gives it. Test: `TestCheckoutChild`, with a real second user and no `CAP_KILL`: a cancel and the time limit stop the child, a child with no result, with two results or with too much output fails the phase, and the child cannot write a file of the launcher. Removal test: remove a compare, and its row fails. Denial entry: none, as 1.2.
-- [ ] 5.5 The claim stays renewed during the download and the checkout. Test: `TestSourceRenewal`: a download that is longer than the claim keeps it, and a lost claim ends the download and the checkout.
-- [ ] 5.6 SECURITY. The limits of the download. Test: `TestHostileDownload`: more bytes than the size, fewer bytes, another hash, another commit, a size above the limit. Removal test: remove a compare, and its row fails. Denial entry: none, as 1.2.
+- [x] 5.1 The route and `Assignment.Source`, with the page `docs/reference/runner-api.md`. Check: a route test for each row of the Contract.
+- [x] 5.2 SECURITY. The snapshot comes only from the claim. Test: `TestSourceOfAnotherJob`. Removal test: read the ID from the request, and the test fails. Denial entry test: a session with a lost claim writes the entry that the other session paths write.
+- [x] 5.3 The download in `pkg/launcher/run/source.go`: the wait of at most 10 minutes, the hash, the checkout as the step user, and the exit code 68 with the reason. Check: `TestSourcePhase`, with and without a step user.
+- [x] 5.4 SECURITY. The operation `checkout` of the step child, as the Contract gives it. Tests: `TestCheckoutChildAnswer`, `TestCheckoutChildStop`, `TestCheckoutChildStuck` and `TestCheckoutInput`, with a real second user. The launcher signals only through another child: a cancel and the time limit stop the child, a child with no result, with two results or with too much output fails the phase, and the child cannot write a file of the launcher. Removal test: remove a compare, and its row fails. Denial entry: none, as 1.2.
+- [x] 5.5 The claim stays renewed during the download and the checkout. Test: `TestSourceRenewal`: a download that is longer than the claim keeps it, and a lost claim, a cancel, a stop and the time limit end it (`TestSourceStops`).
+- [x] 5.6 SECURITY. The limits of the download. Test: `TestHostileDownload`: more bytes than the size, fewer bytes, another hash, another commit, a size above the limit. Removal test: remove a compare, and its row fails. Denial entry: none, as 1.2.
 - [ ] 5.7 A job that names a commit and has no snapshot starts no step. Test: `TestSourceAfterRestore`: a restore with a job that waits for a runner, and the phase ends with the reason.
 
 ## 6. The job start and the proof

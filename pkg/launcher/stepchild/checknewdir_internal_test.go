@@ -49,7 +49,7 @@ func TestCheckNewDirRefuses(t *testing.T) {
 			tt.make(t, path)
 
 			in := &IO{Stdin: nil, Stdout: nil, Environ: nil, Sys: System{
-				Harden: nil, Umask: nil, Kill: nil, Euid: func() int { return os.Geteuid() + tt.euidShift },
+				Harden: nil, Umask: nil, Kill: nil, File: nil, Euid: func() int { return os.Geteuid() + tt.euidShift },
 			}}
 
 			err := checkNewDir(path, in)
