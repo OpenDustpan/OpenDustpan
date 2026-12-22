@@ -662,9 +662,11 @@ pkg/notify: SubscriptionState is not reachable
 pkg/notify: Subscriptions is not reachable
 pkg/objectcontext/objectcontexttest: suite parent is outside the SDK
 pkg/objectcontext: no type is reachable from pkg/dustpan or a store port
+pkg/outputshare/outputsharetest: BackupRule is not reachable
 pkg/outputshare/outputsharetest: CollectionUnits is not reachable
 pkg/outputshare/outputsharetest: Factory is not reachable
 pkg/outputshare/outputsharetest: Harness is not reachable
+pkg/outputshare/outputsharetest: HostileOutputRow is not reachable
 pkg/outputshare/outputsharetest: HostileRuleRow is not reachable
 pkg/outputshare/outputsharetest: StackUnits is not reachable
 pkg/outputshare/outputsharetest: UnitStore is not reachable
@@ -672,17 +674,20 @@ pkg/outputshare/outputsharetest: WorkspaceUnits is not reachable
 pkg/outputshare: Attachment is not reachable
 pkg/outputshare: AttachmentRef is not reachable
 pkg/outputshare: Attachments is not reachable
+pkg/outputshare: Change is not reachable
 pkg/outputshare: Checker is not reachable
 pkg/outputshare: Consumer is not reachable
 pkg/outputshare: ConsumerKind is not reachable
 pkg/outputshare: Decision is not reachable
 pkg/outputshare: ID is not reachable
 pkg/outputshare: Output is not reachable
+pkg/outputshare: OutputName is not reachable
 pkg/outputshare: Outputs is not reachable
 pkg/outputshare: Placement is not reachable
 pkg/outputshare: ReadKind is not reachable
 pkg/outputshare: ReadRequest is not reachable
 pkg/outputshare: Rule is not reachable
+pkg/outputshare: Selection is not reachable
 pkg/outputshare: State is not reachable
 pkg/outputshare: States is not reachable
 pkg/outputshare: Store is not reachable

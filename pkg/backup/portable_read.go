@@ -262,6 +262,10 @@ func checkOtherValue(table, column string, value any) error {
 		return checkOutputSharingRuleValue(column, value)
 	}
 
+	if table == TableOutputSharingRuleOutputs {
+		return checkOutputSharingRuleOutput(column, value)
+	}
+
 	if table == TableAccessTokens {
 		return checkAccessTokenValue(column, value)
 	}
@@ -597,6 +601,40 @@ func portableFileOf(files []PortableFile, table string) (PortableFile, bool) {
 	var none PortableFile
 
 	return none, false
+}
+
+// checkOutputSharingRuleOutput refuses a row whose rule ID or output name no
+// store write could make. It returns ErrCorrupt, wrapped with
+// outputshare.ErrInvalid. The error does not hold the value.
+//
+// Defense in depth: the CHECK and the foreign key of the table refuse some of
+// these values at the copy, and the store leaves out a rule with a name that is
+// not valid at each read. This check stays so that a restored backup fails
+// before it reaches the database.
+func checkOutputSharingRuleOutput(column string, value any) error {
+	if column != portColRuleID && column != portColName {
+		return nil
+	}
+
+	text, isText := value.(string)
+	valid := isText
+
+	if valid && column == portColRuleID {
+		valid = outputshare.ID(text).Validate() == nil
+	}
+
+	if valid && column == portColName {
+		_, err := outputshare.OnlyNamed([]string{text}, nil)
+		valid = err == nil
+	}
+
+	if !valid {
+		return fmt.Errorf(
+			"output of a sharing rule has an invalid %s: %w: %w", column, outputshare.ErrInvalid, ErrCorrupt,
+		)
+	}
+
+	return nil
 }
 
 // checkOutputSharingRuleValue runs the check of one column of a sharing rule

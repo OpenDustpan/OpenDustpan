@@ -144,3 +144,16 @@ func TestSelectionKeepsItsNames(t *testing.T) {
 		t.Errorf("Secret() = %q, want %q", got, want)
 	}
 }
+
+func TestSelectionValidate(t *testing.T) {
+	t.Parallel()
+
+	if err := (outputshare.Selection{}).Validate(); !errors.Is(err, outputshare.ErrInvalid) {
+		t.Errorf("the zero selection: error = %v, want ErrInvalid", err)
+	}
+
+	all := outputshare.AllPlain()
+	if err := all.Validate(); err != nil || !all.SharesEachPlain() || len(all.Secret()) != 0 {
+		t.Errorf("AllPlain = %+v, %v, want each plain output and no secret one", all, err)
+	}
+}

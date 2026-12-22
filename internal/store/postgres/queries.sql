@@ -89,6 +89,11 @@ DELETE FROM output_sharing_rules
 WHERE namespace = sqlc.arg(namespace) AND id = sqlc.arg(id)
     AND producer_kind = sqlc.arg(producer_kind) AND producer_id = sqlc.arg(producer_id);
 
+-- name: DeleteOutputSharingRuleOutputs :exec
+-- Removes each output that the rule names, before a new selection.
+DELETE FROM output_sharing_rule_outputs
+WHERE namespace = sqlc.arg(namespace) AND rule_id = sqlc.arg(rule_id);
+
 -- name: DeleteOutputSharingRulesOfCollection :many
 -- Remove rules of this namespace that name the collection by stable ID.
 DELETE FROM output_sharing_rules
@@ -116,8 +121,15 @@ SELECT EXISTS (SELECT 1 FROM inventory WHERE namespace = sqlc.arg(namespace) AND
 -- name: GetOutputSharingRule :one
 -- One rule by ID, when its producer is the producer of the call. The producer
 -- names are the names that its stable ID has now.
+-- Each output of the rule is p (plain) or s (secret) and the bytes of its name
+-- in hexadecimal, with a comma between two outputs.
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
-    r.created_by, r.created_at_ms,
+    r.created_by, r.created_at_ms, CAST(CAST(r.shares_each_plain AS INTEGER) AS BIGINT) AS shares_each_plain, r.version,
+    CAST(COALESCE((
+        SELECT string_agg(CASE WHEN o.secret THEN 's' ELSE 'p' END || encode(convert_to(o.name, 'UTF8'), 'hex'), ',')
+        FROM output_sharing_rule_outputs AS o
+        WHERE o.namespace = r.namespace AND o.rule_id = r.id
+    ), '') AS TEXT) AS outputs,
     COALESCE(pu.tool, ''::text)::text AS producer_unit_tool,
     COALESCE(pu.name, ''::text)::text AS producer_unit_name,
     COALESCE(pc.name, ''::text)::text AS producer_collection_name
@@ -134,17 +146,27 @@ WHERE r.namespace = sqlc.arg(namespace) AND r.id = sqlc.arg(id)
 -- transaction. A rule with the same producer and consumer is not written.
 INSERT INTO output_sharing_rules (
     namespace, id, producer_kind, producer_id, consumer_kind, consumer_namespace, consumer_id,
-    created_by, created_at_ms
+    created_by, created_at_ms, shares_each_plain, version
 ) VALUES (
     sqlc.arg(namespace), sqlc.arg(id), sqlc.arg(producer_kind), sqlc.arg(producer_id), sqlc.arg(consumer_kind),
-    sqlc.arg(consumer_namespace), sqlc.arg(consumer_id), sqlc.arg(created_by), sqlc.arg(created_at_ms)
+    sqlc.arg(consumer_namespace), sqlc.arg(consumer_id), sqlc.arg(created_by), sqlc.arg(created_at_ms),
+    CAST(sqlc.arg(shares_each_plain) AS BIGINT) = 1, 1
 )
 ON CONFLICT DO NOTHING;
+
+-- name: InsertOutputSharingRuleOutput :exec
+INSERT INTO output_sharing_rule_outputs (namespace, rule_id, name, secret)
+VALUES (sqlc.arg(namespace), sqlc.arg(rule_id), sqlc.arg(name), sqlc.arg(secret));
 
 -- name: ListOutputSharingRulesOfProducer :many
 -- The rules whose producer is exactly the producer of the call, ordered by ID.
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
-    r.created_by, r.created_at_ms,
+    r.created_by, r.created_at_ms, CAST(CAST(r.shares_each_plain AS INTEGER) AS BIGINT) AS shares_each_plain, r.version,
+    CAST(COALESCE((
+        SELECT string_agg(CASE WHEN o.secret THEN 's' ELSE 'p' END || encode(convert_to(o.name, 'UTF8'), 'hex'), ',')
+        FROM output_sharing_rule_outputs AS o
+        WHERE o.namespace = r.namespace AND o.rule_id = r.id
+    ), '') AS TEXT) AS outputs,
     COALESCE(pu.tool, ''::text)::text AS producer_unit_tool,
     COALESCE(pu.name, ''::text)::text AS producer_unit_name,
     COALESCE(pc.name, ''::text)::text AS producer_collection_name
@@ -162,7 +184,12 @@ ORDER BY r.id;
 -- collection of the unit or the namespace, and name the consumer. A consumer
 -- matches by stable ID in the producer namespace. A name never matches.
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
-    r.created_by, r.created_at_ms,
+    r.created_by, r.created_at_ms, CAST(CAST(r.shares_each_plain AS INTEGER) AS BIGINT) AS shares_each_plain, r.version,
+    CAST(COALESCE((
+        SELECT string_agg(CASE WHEN o.secret THEN 's' ELSE 'p' END || encode(convert_to(o.name, 'UTF8'), 'hex'), ',')
+        FROM output_sharing_rule_outputs AS o
+        WHERE o.namespace = r.namespace AND o.rule_id = r.id
+    ), '') AS TEXT) AS outputs,
     COALESCE(pu.tool, ''::text)::text AS producer_unit_tool,
     COALESCE(pu.name, ''::text)::text AS producer_unit_name,
     COALESCE(pc.name, ''::text)::text AS producer_collection_name
@@ -183,6 +210,15 @@ WHERE r.namespace = sqlc.arg(namespace)
         OR (r.consumer_kind = 'collection' AND sqlc.arg(consumer_collection_id)::text <> ''
             AND r.consumer_id = sqlc.arg(consumer_collection_id)))
 ORDER BY r.id;
+
+-- name: UpdateOutputSharingRuleSelection :execrows
+-- Changes the rule only at the version that the caller read, and only when its
+-- producer is the producer of the call.
+UPDATE output_sharing_rules
+SET shares_each_plain = CAST(sqlc.arg(shares_each_plain) AS BIGINT) = 1, version = version + 1
+WHERE namespace = sqlc.arg(namespace) AND id = sqlc.arg(id)
+    AND producer_kind = sqlc.arg(producer_kind) AND producer_id = sqlc.arg(producer_id)
+    AND version = sqlc.arg(version);
 
 -- name: GetNamespaceSourceFilter :one
 SELECT source_filter

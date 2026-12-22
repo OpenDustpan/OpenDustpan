@@ -50,6 +50,12 @@ func EachPlain(secret []string) (Selection, error) {
 	return Selection{plain: nil, secret: names, eachPlain: true}, nil
 }
 
+// AllPlain returns the selection that shares each output that is not secret, and
+// no secret output.
+func AllPlain() Selection {
+	return Selection{plain: nil, secret: nil, eachPlain: true}
+}
+
 // OnlyNamed returns the selection that shares the plain outputs with the names
 // in plain and the secret outputs with the names in secret. It returns the
 // errors of EachPlain, and an error that wraps ErrInvalid for a name in both
@@ -110,6 +116,16 @@ func outputNames(list string, names []string) ([]string, error) {
 	}
 
 	return sorted, nil
+}
+
+// Validate returns an error that wraps ErrInvalid for a selection that shares
+// nothing, as the zero value.
+func (s Selection) Validate() error {
+	if !s.eachPlain && len(s.plain)+len(s.secret) == 0 {
+		return fmt.Errorf("%w: the rule shares no output", ErrInvalid)
+	}
+
+	return nil
 }
 
 // SharesEachPlain reports whether s shares each output that is not secret.

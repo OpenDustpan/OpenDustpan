@@ -577,6 +577,8 @@ func (s outputRules) Find(_ context.Context, p, c outputshare.Placement) ([]outp
 			Namespace: c.Unit.Namespace(),
 			ID:        c.Unit.UnitID(),
 		},
+		Shares:  outputshare.AllPlain(),
+		Version: 1,
 	}}, nil
 }
 

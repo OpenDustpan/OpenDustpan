@@ -86,6 +86,8 @@ func (r *ruleRig) ruleWithID(id string, producer, consumer identity.Object) outp
 		CreatedBy: tester,
 		Producer:  producer,
 		Consumer:  consumerOf(consumer),
+		Shares:    outputshare.AllPlain(),
+		Version:   0,
 	}
 }
 
@@ -294,6 +296,8 @@ func (r *ruleRig) del(producer identity.Object, id outputshare.ID) error {
 		CreatedBy: "",
 		Producer:  producer,
 		Consumer:  outputshare.Consumer{Kind: "", Namespace: "", ID: ""},
+		Shares:    outputshare.Selection{},
+		Version:   0,
 	})
 
 	return r.h.Store.Delete(r.t.Context(), producer, id, fence, e)
@@ -330,6 +334,8 @@ func emptyRule() *outputshare.Rule {
 		CreatedBy: "",
 		Producer:  identity.Object{},
 		Consumer:  outputshare.Consumer{Kind: "", Namespace: "", ID: ""},
+		Shares:    outputshare.Selection{},
+		Version:   0,
 	}
 }
 
@@ -389,7 +395,7 @@ func needHook(t *testing.T, h Harness, hooks ...string) {
 
 // ruleCases are the cases of the rule store.
 func ruleCases() []suiteCase {
-	return slices.Concat(rulePutCases(), ruleLifeCases())
+	return slices.Concat(rulePutCases(), ruleSelectionCases(), ruleLifeCases())
 }
 
 // rulePutCases are the cases of the write, the read and the delete of a rule.
@@ -1358,9 +1364,9 @@ func RawRuleInsertPostgres() string {
 // rawRuleInsert builds the statement with the placeholder of the dialect.
 func rawRuleInsert(placeholder func(i int) string) string {
 	cols := "namespace, id, producer_kind, producer_id, consumer_kind, consumer_namespace, consumer_id, " +
-		"created_by, created_at_ms"
+		"created_by, created_at_ms, shares_each_plain, version"
 
-	const columns = 9
+	const columns = 11
 
 	marks := make([]string, 0, columns)
 
@@ -1369,6 +1375,17 @@ func rawRuleInsert(placeholder func(i int) string) string {
 	}
 
 	return "INSERT INTO output_sharing_rules (" + cols + ") VALUES (" + strings.Join(marks, ", ") + ")"
+}
+
+// RawOutputInsertSQLite is the statement that writes one output of a rule with
+// direct SQL on SQLite: the namespace, the rule ID, the name and the secret mark.
+func RawOutputInsertSQLite() string {
+	return "INSERT INTO output_sharing_rule_outputs (namespace, rule_id, name, secret) VALUES (?, ?, ?, ?)"
+}
+
+// RawOutputInsertPostgres is RawOutputInsertSQLite for PostgreSQL.
+func RawOutputInsertPostgres() string {
+	return "INSERT INTO output_sharing_rule_outputs (namespace, rule_id, name, secret) VALUES ($1, $2, $3, $4)"
 }
 
 // RawRuleRow returns the column values of the row that holds the rule r, in
@@ -1398,6 +1415,7 @@ func RawRuleRow(r outputshare.Rule) []any {
 	return []any{
 		r.Producer.Namespace().String(), string(r.ID), kind(r.Producer), stable(r.Producer),
 		string(r.Consumer.Kind), r.Consumer.Namespace.String(), r.Consumer.ID, r.CreatedBy, int64(1),
+		r.Shares.SharesEachPlain(), int64(1),
 	}
 }
 

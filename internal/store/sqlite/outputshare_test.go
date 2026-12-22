@@ -95,6 +95,11 @@ func outputShareHarness(t *testing.T) outputsharetest.Harness {
 
 			plantRuleRow(t, path, r)
 		},
+		StoreRawOutput: func(t *testing.T, ns namespace.Name, id outputshare.ID, name string, secret bool) {
+			t.Helper()
+
+			plantRuleOutput(t, path, []any{ns.String(), string(id), name, secret})
+		},
 		SettingRaw: func(t *testing.T, ns namespace.Name, value string) {
 			t.Helper()
 
@@ -150,6 +155,22 @@ func plantRuleRow(t *testing.T, path string, r outputshare.Rule) {
 
 	if _, err := conn.ExecContext(t.Context(), insert, outputsharetest.RawRuleRow(r)...); err != nil {
 		t.Fatalf("plant the sharing rule %q: %v", r.ID, err)
+	}
+}
+
+// plantRuleOutput writes one output of a rule with direct SQL and the CHECK
+// constraints off: its namespace, the rule ID, the name and the secret mark.
+func plantRuleOutput(t *testing.T, path string, row []any) {
+	t.Helper()
+
+	conn := rawSettingDB(t, path)
+
+	if _, err := conn.ExecContext(t.Context(), `PRAGMA ignore_check_constraints = ON`); err != nil {
+		t.Fatalf("ignore check constraints: %v", err)
+	}
+
+	if _, err := conn.ExecContext(t.Context(), outputsharetest.RawOutputInsertSQLite(), row...); err != nil {
+		t.Fatalf("plant the output of a sharing rule: %v", err)
 	}
 }
 
@@ -450,7 +471,11 @@ func TestOutputSharingSettingSurvivesABackupRestore(t *testing.T) {
 		t.Fatalf("set namespace: %v", err)
 	}
 
+	rule := outputsharetest.RuleInBackup(t, st.OutputSharingStore(), fence)
+
 	files, sum, descs := storetest.PortableFiles(t, ps)
+
+	rule.Change(t)
 
 	err = settings.SetSetting(
 		ctx,
@@ -483,6 +508,8 @@ func TestOutputSharingSettingSurvivesABackupRestore(t *testing.T) {
 	if err != nil || got != outputshare.DefaultNamespace {
 		t.Fatalf("Setting after the restore = %q, %v, want namespace", got, err)
 	}
+
+	rule.Check(t)
 }
 
 // TestSharingRuleTableRefusesAnotherKind proves the layer of the table alone:
@@ -501,7 +528,7 @@ func TestSharingRuleTableRefusesAnotherKind(t *testing.T) {
 
 			_, err := rawSettingDB(t, path).ExecContext(t.Context(), outputsharetest.RawRuleInsertSQLite(),
 				tc.Row[0], tc.Row[1], tc.Row[2], tc.Row[3], tc.Row[4], tc.Row[5], tc.Row[6], tc.Row[7],
-				int64(1))
+				int64(1), true, int64(1))
 
 			switch {
 			case tc.OK && err != nil:
@@ -510,6 +537,30 @@ func TestSharingRuleTableRefusesAnotherKind(t *testing.T) {
 				t.Fatalf("insert %s = %v, want the refusal of a CHECK", tc.Name, err)
 			default:
 				// The row is accepted or refused as the case says.
+			}
+		})
+	}
+}
+
+// TestSharingRuleOutputTableRefusesHostileRows proves the layer of the table
+// alone: the constraints refuse a bad name, a name that the rule has and a rule
+// that does not exist, also when the store code is skipped.
+func TestSharingRuleOutputTableRefusesHostileRows(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range outputsharetest.HostileOutputRows() {
+		t.Run(tc.Name, func(t *testing.T) {
+			t.Parallel()
+
+			s, path := openOutputShare(t)
+			outputsharetest.RuleWithOutput(t, s.OutputSharingStore(), ensureNamespace(t, s, "acme"))
+
+			_, err := rawSettingDB(t, path).ExecContext(
+				t.Context(), outputsharetest.RawOutputInsertSQLite(), "acme", tc.Rule, tc.Output, true,
+			)
+
+			if tc.OK != (err == nil) {
+				t.Fatalf("insert %s = %v, want accepted %t", tc.Name, err, tc.OK)
 			}
 		})
 	}

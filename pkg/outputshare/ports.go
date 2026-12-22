@@ -34,7 +34,7 @@ import (
 // (Get and Delete), so that a holder of an action on one producer cannot
 // reach a rule of another producer.
 type Store interface {
-	// Put creates the rule r. In one transaction it checks the fence, runs
+	// Put creates the rule r at version 1. In one transaction it checks the fence, runs
 	// r.Validate, checks that the producer, and a consumer of the producer
 	// namespace, exist with their stable IDs, counts the rules of
 	// r.Producer, writes the rule and appends the audit entry e. The caller
@@ -72,6 +72,19 @@ type Store interface {
 	// changes nothing. The purge of a unit removes each rule whose producer or
 	// consumer is that unit by its namespace and stable ID.
 	Delete(ctx context.Context, producer identity.Object, id ID, fence namespace.Fence, e audit.Entry) error
+	// Replace sets the outputs that the rule c.ID shares to c.Shares, when the
+	// producer of the rule is exactly c.Producer, as Get matches it, and
+	// c.Version is the current version of the rule. It adds 1 to the version, appends the audit
+	// entry e in the transaction and returns the new rule. It returns:
+	//   - ErrNotFound for an unknown rule and for a rule of another producer.
+	//   - ErrConflict when the rule has another version.
+	//   - ErrInvalid when a field of c is not valid, and for an entry with no
+	//     time.
+	//   - namespace.ErrFenced when the fence is stale or belongs to another
+	//     namespace than c.Producer.
+	//
+	// On every error the store changes nothing.
+	Replace(ctx context.Context, c Change, fence namespace.Fence, e audit.Entry) (Rule, error)
 	// Find returns each rule that covers the producer and names the consumer,
 	// ordered by ID.
 	// A rule covers the producer when its producer is the unit, the
@@ -93,6 +106,18 @@ type Store interface {
 	Find(ctx context.Context, producer, consumer Placement) ([]Rule, error)
 	// Settings keeps the output sharing setting of each namespace.
 	Settings
+}
+
+// Change is a change of the outputs that a rule shares.
+type Change struct {
+	// Producer is the producer of the rule.
+	Producer identity.Object
+	// ID is the ID of the rule.
+	ID ID
+	// Version is the version of the rule that the writer read.
+	Version int64
+	// Shares is the new selection.
+	Shares Selection
 }
 
 // Settings keeps the output sharing setting of each namespace. Store embeds

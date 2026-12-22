@@ -2423,11 +2423,11 @@ const droppedRunnerCredentialTrips = 2
 // group_mappings.
 const proxyRuleSetTrips = -2
 
-// sharingRuleTrips is the change in the fixed part for the table
-// output_sharing_rules, a table of Tables that the dev strip never counts. The
-// run makes 5 round trips for it, 2 fewer than perTable gives, as for
-// proxy_rule_sets.
-const sharingRuleTrips = -2
+// sharingRuleTrips is the change in the fixed part for the tables
+// output_sharing_rules and output_sharing_rule_outputs, which are in Tables and
+// which the dev strip never counts. The run makes 5 round trips for each, 2 fewer
+// than perTable gives, as for proxy_rule_sets.
+const sharingRuleTrips = -2 * 2
 
 // poolProxySettingsTrips is the change in the fixed part for the table
 // runner_pool_proxy_settings, a table of Tables that the dev strip never

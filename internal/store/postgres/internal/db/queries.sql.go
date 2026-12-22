@@ -5417,6 +5417,22 @@ func (q *Queries) DeleteOutputSharingRule(ctx context.Context, arg DeleteOutputS
 	return result.RowsAffected(), nil
 }
 
+const deleteOutputSharingRuleOutputs = `-- name: DeleteOutputSharingRuleOutputs :exec
+DELETE FROM output_sharing_rule_outputs
+WHERE namespace = $1 AND rule_id = $2
+`
+
+type DeleteOutputSharingRuleOutputsParams struct {
+	Namespace string
+	RuleID    string
+}
+
+// Removes each output that the rule names, before a new selection.
+func (q *Queries) DeleteOutputSharingRuleOutputs(ctx context.Context, arg DeleteOutputSharingRuleOutputsParams) error {
+	_, err := q.db.Exec(ctx, deleteOutputSharingRuleOutputs, arg.Namespace, arg.RuleID)
+	return err
+}
+
 const deleteOutputSharingRulesOfCollection = `-- name: DeleteOutputSharingRulesOfCollection :many
 DELETE FROM output_sharing_rules
 WHERE namespace = $1
@@ -11214,7 +11230,12 @@ func (q *Queries) GetOIDCProviderIssuer(ctx context.Context, providerID string) 
 
 const getOutputSharingRule = `-- name: GetOutputSharingRule :one
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
-    r.created_by, r.created_at_ms,
+    r.created_by, r.created_at_ms, CAST(CAST(r.shares_each_plain AS INTEGER) AS BIGINT) AS shares_each_plain, r.version,
+    CAST(COALESCE((
+        SELECT string_agg(CASE WHEN o.secret THEN 's' ELSE 'p' END || encode(convert_to(o.name, 'UTF8'), 'hex'), ',')
+        FROM output_sharing_rule_outputs AS o
+        WHERE o.namespace = r.namespace AND o.rule_id = r.id
+    ), '') AS TEXT) AS outputs,
     COALESCE(pu.tool, ''::text)::text AS producer_unit_tool,
     COALESCE(pu.name, ''::text)::text AS producer_unit_name,
     COALESCE(pc.name, ''::text)::text AS producer_collection_name
@@ -11243,6 +11264,9 @@ type GetOutputSharingRuleRow struct {
 	ConsumerID             string
 	CreatedBy              string
 	CreatedAtMs            int64
+	SharesEachPlain        int64
+	Version                int64
+	Outputs                string
 	ProducerUnitTool       string
 	ProducerUnitName       string
 	ProducerCollectionName string
@@ -11250,6 +11274,8 @@ type GetOutputSharingRuleRow struct {
 
 // One rule by ID, when its producer is the producer of the call. The producer
 // names are the names that its stable ID has now.
+// Each output of the rule is p (plain) or s (secret) and the bytes of its name
+// in hexadecimal, with a comma between two outputs.
 func (q *Queries) GetOutputSharingRule(ctx context.Context, arg GetOutputSharingRuleParams) (GetOutputSharingRuleRow, error) {
 	row := q.db.QueryRow(ctx, getOutputSharingRule,
 		arg.Namespace,
@@ -11267,6 +11293,9 @@ func (q *Queries) GetOutputSharingRule(ctx context.Context, arg GetOutputSharing
 		&i.ConsumerID,
 		&i.CreatedBy,
 		&i.CreatedAtMs,
+		&i.SharesEachPlain,
+		&i.Version,
+		&i.Outputs,
 		&i.ProducerUnitTool,
 		&i.ProducerUnitName,
 		&i.ProducerCollectionName,
@@ -16421,10 +16450,11 @@ func (q *Queries) InsertObjectOwner(ctx context.Context, arg InsertObjectOwnerPa
 const insertOutputSharingRule = `-- name: InsertOutputSharingRule :execrows
 INSERT INTO output_sharing_rules (
     namespace, id, producer_kind, producer_id, consumer_kind, consumer_namespace, consumer_id,
-    created_by, created_at_ms
+    created_by, created_at_ms, shares_each_plain, version
 ) VALUES (
     $1, $2, $3, $4, $5,
-    $6, $7, $8, $9
+    $6, $7, $8, $9,
+    CAST($10 AS BIGINT) = 1, 1
 )
 ON CONFLICT DO NOTHING
 `
@@ -16439,6 +16469,7 @@ type InsertOutputSharingRuleParams struct {
 	ConsumerID        string
 	CreatedBy         string
 	CreatedAtMs       int64
+	SharesEachPlain   int64
 }
 
 // The caller checks the fence, the limit and the objects in the same
@@ -16454,11 +16485,34 @@ func (q *Queries) InsertOutputSharingRule(ctx context.Context, arg InsertOutputS
 		arg.ConsumerID,
 		arg.CreatedBy,
 		arg.CreatedAtMs,
+		arg.SharesEachPlain,
 	)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const insertOutputSharingRuleOutput = `-- name: InsertOutputSharingRuleOutput :exec
+INSERT INTO output_sharing_rule_outputs (namespace, rule_id, name, secret)
+VALUES ($1, $2, $3, $4)
+`
+
+type InsertOutputSharingRuleOutputParams struct {
+	Namespace string
+	RuleID    string
+	Name      string
+	Secret    bool
+}
+
+func (q *Queries) InsertOutputSharingRuleOutput(ctx context.Context, arg InsertOutputSharingRuleOutputParams) error {
+	_, err := q.db.Exec(ctx, insertOutputSharingRuleOutput,
+		arg.Namespace,
+		arg.RuleID,
+		arg.Name,
+		arg.Secret,
+	)
+	return err
 }
 
 const insertProfile = `-- name: InsertProfile :exec
@@ -22898,7 +22952,12 @@ func (q *Queries) ListOrphanJobs(ctx context.Context, maxRows int32) ([]ListOrph
 
 const listOutputSharingRulesOfProducer = `-- name: ListOutputSharingRulesOfProducer :many
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
-    r.created_by, r.created_at_ms,
+    r.created_by, r.created_at_ms, CAST(CAST(r.shares_each_plain AS INTEGER) AS BIGINT) AS shares_each_plain, r.version,
+    CAST(COALESCE((
+        SELECT string_agg(CASE WHEN o.secret THEN 's' ELSE 'p' END || encode(convert_to(o.name, 'UTF8'), 'hex'), ',')
+        FROM output_sharing_rule_outputs AS o
+        WHERE o.namespace = r.namespace AND o.rule_id = r.id
+    ), '') AS TEXT) AS outputs,
     COALESCE(pu.tool, ''::text)::text AS producer_unit_tool,
     COALESCE(pu.name, ''::text)::text AS producer_unit_name,
     COALESCE(pc.name, ''::text)::text AS producer_collection_name
@@ -22927,6 +22986,9 @@ type ListOutputSharingRulesOfProducerRow struct {
 	ConsumerID             string
 	CreatedBy              string
 	CreatedAtMs            int64
+	SharesEachPlain        int64
+	Version                int64
+	Outputs                string
 	ProducerUnitTool       string
 	ProducerUnitName       string
 	ProducerCollectionName string
@@ -22951,6 +23013,9 @@ func (q *Queries) ListOutputSharingRulesOfProducer(ctx context.Context, arg List
 			&i.ConsumerID,
 			&i.CreatedBy,
 			&i.CreatedAtMs,
+			&i.SharesEachPlain,
+			&i.Version,
+			&i.Outputs,
 			&i.ProducerUnitTool,
 			&i.ProducerUnitName,
 			&i.ProducerCollectionName,
@@ -22967,7 +23032,12 @@ func (q *Queries) ListOutputSharingRulesOfProducer(ctx context.Context, arg List
 
 const listOutputSharingRulesThatCover = `-- name: ListOutputSharingRulesThatCover :many
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
-    r.created_by, r.created_at_ms,
+    r.created_by, r.created_at_ms, CAST(CAST(r.shares_each_plain AS INTEGER) AS BIGINT) AS shares_each_plain, r.version,
+    CAST(COALESCE((
+        SELECT string_agg(CASE WHEN o.secret THEN 's' ELSE 'p' END || encode(convert_to(o.name, 'UTF8'), 'hex'), ',')
+        FROM output_sharing_rule_outputs AS o
+        WHERE o.namespace = r.namespace AND o.rule_id = r.id
+    ), '') AS TEXT) AS outputs,
     COALESCE(pu.tool, ''::text)::text AS producer_unit_tool,
     COALESCE(pu.name, ''::text)::text AS producer_unit_name,
     COALESCE(pc.name, ''::text)::text AS producer_collection_name
@@ -23008,6 +23078,9 @@ type ListOutputSharingRulesThatCoverRow struct {
 	ConsumerID             string
 	CreatedBy              string
 	CreatedAtMs            int64
+	SharesEachPlain        int64
+	Version                int64
+	Outputs                string
 	ProducerUnitTool       string
 	ProducerUnitName       string
 	ProducerCollectionName string
@@ -23041,6 +23114,9 @@ func (q *Queries) ListOutputSharingRulesThatCover(ctx context.Context, arg ListO
 			&i.ConsumerID,
 			&i.CreatedBy,
 			&i.CreatedAtMs,
+			&i.SharesEachPlain,
+			&i.Version,
+			&i.Outputs,
 			&i.ProducerUnitTool,
 			&i.ProducerUnitName,
 			&i.ProducerCollectionName,
@@ -32528,6 +32604,40 @@ func (q *Queries) UpdateNotificationSubscription(ctx context.Context, arg Update
 		arg.CreatedBy,
 		arg.ID,
 		arg.Scope,
+		arg.Version,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateOutputSharingRuleSelection = `-- name: UpdateOutputSharingRuleSelection :execrows
+UPDATE output_sharing_rules
+SET shares_each_plain = CAST($1 AS BIGINT) = 1, version = version + 1
+WHERE namespace = $2 AND id = $3
+    AND producer_kind = $4 AND producer_id = $5
+    AND version = $6
+`
+
+type UpdateOutputSharingRuleSelectionParams struct {
+	SharesEachPlain int64
+	Namespace       string
+	ID              string
+	ProducerKind    string
+	ProducerID      string
+	Version         int64
+}
+
+// Changes the rule only at the version that the caller read, and only when its
+// producer is the producer of the call.
+func (q *Queries) UpdateOutputSharingRuleSelection(ctx context.Context, arg UpdateOutputSharingRuleSelectionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateOutputSharingRuleSelection,
+		arg.SharesEachPlain,
+		arg.Namespace,
+		arg.ID,
+		arg.ProducerKind,
+		arg.ProducerID,
 		arg.Version,
 	)
 	if err != nil {

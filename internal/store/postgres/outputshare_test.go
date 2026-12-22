@@ -70,6 +70,11 @@ func outputShareHarness(base string) outputsharetest.Factory {
 
 				plantRuleRow(t, schemaURL, r)
 			},
+			StoreRawOutput: func(t *testing.T, ns namespace.Name, id outputshare.ID, name string, secret bool) {
+				t.Helper()
+
+				plantRuleOutput(t, schemaURL, []any{ns.String(), string(id), name, secret})
+			},
 			SettingRaw: func(t *testing.T, ns namespace.Name, value string) {
 				t.Helper()
 
@@ -161,6 +166,27 @@ func plantRuleRow(t *testing.T, schemaURL string, r outputshare.Rule) {
 
 	if _, err = conn.Exec(t.Context(), insert, outputsharetest.RawRuleRow(r)...); err != nil {
 		t.Fatalf("plant the sharing rule %q: %v", r.ID, err)
+	}
+}
+
+// plantRuleOutput drops the CHECK of the names in the schema that schemaURL
+// names and writes one output of a rule: its namespace, the rule ID, the name and
+// the secret mark.
+func plantRuleOutput(t *testing.T, schemaURL string, row []any) {
+	t.Helper()
+
+	conn := rawSettingConn(t, schemaURL)
+	defer closeSettingConn(t, conn)
+
+	const drop = `ALTER TABLE output_sharing_rule_outputs
+		DROP CONSTRAINT IF EXISTS output_sharing_rule_outputs_name_check`
+
+	if _, err := conn.Exec(t.Context(), drop); err != nil {
+		t.Fatalf("drop the check of the names: %v", err)
+	}
+
+	if _, err := conn.Exec(t.Context(), outputsharetest.RawOutputInsertPostgres(), row...); err != nil {
+		t.Fatalf("plant the output of a sharing rule: %v", err)
 	}
 }
 
@@ -512,7 +538,11 @@ func TestOutputSharingSettingSurvivesABackupRestore(t *testing.T) {
 		t.Fatalf("set namespace: %v", err)
 	}
 
+	rule := outputsharetest.RuleInBackup(t, st.OutputSharingStore(), fence)
+
 	files, sum, descs := storetest.PortableFiles(t, ps)
+
+	rule.Change(t)
 
 	err = settings.SetSetting(
 		ctx,
@@ -545,6 +575,8 @@ func TestOutputSharingSettingSurvivesABackupRestore(t *testing.T) {
 	if err != nil || got != outputshare.DefaultNamespace {
 		t.Fatalf("Setting after the restore = %q, %v, want namespace", got, err)
 	}
+
+	rule.Check(t)
 }
 
 // TestSharingRuleTableRefusesAnotherKind proves the layer of the table alone:
@@ -572,7 +604,7 @@ func TestSharingRuleTableRefusesAnotherKind(t *testing.T) {
 
 			_, err := conn.Exec(t.Context(), outputsharetest.RawRuleInsertPostgres(),
 				tc.Row[0], tc.Row[1], tc.Row[2], tc.Row[3], tc.Row[4], tc.Row[5], tc.Row[6], tc.Row[7],
-				int64(1))
+				int64(1), true, int64(1))
 
 			switch {
 			case tc.OK && err != nil:
@@ -581,6 +613,44 @@ func TestSharingRuleTableRefusesAnotherKind(t *testing.T) {
 				t.Fatalf("insert %s = %v, want the refusal of a CHECK of the rule table", tc.Name, err)
 			default:
 				// The row is accepted or refused as the case says.
+			}
+		})
+	}
+}
+
+// TestSharingRuleOutputTableRefusesHostileRows proves the layer of the table
+// alone: the constraints refuse a bad name, a name that the rule has and a rule
+// that does not exist, also when the store code is skipped.
+func TestSharingRuleOutputTableRefusesHostileRows(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL test", envURL)
+	}
+
+	for _, tc := range outputsharetest.HostileOutputRows() {
+		t.Run(tc.Name, func(t *testing.T) {
+			t.Parallel()
+
+			schemaURL := isolatedURL(t, base)
+			s := openURL(t, schemaURL)
+			outputsharetest.RuleWithOutput(t, s.OutputSharingStore(), ensureNamespace(t, s, "acme"))
+
+			conn := rawSettingConn(t, schemaURL)
+			defer closeSettingConn(t, conn)
+
+			_, err := conn.Exec(
+				t.Context(),
+				outputsharetest.RawOutputInsertPostgres(),
+				"acme",
+				tc.Rule,
+				tc.Output,
+				true,
+			)
+
+			if tc.OK != (err == nil) {
+				t.Fatalf("insert %s = %v, want accepted %t", tc.Name, err, tc.OK)
 			}
 		})
 	}

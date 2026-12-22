@@ -64,24 +64,7 @@ func (o OutputSharingStore) Get(
 	o.s.mu.RLock()
 	defer o.s.mu.RUnlock()
 
-	row, err := o.s.queries.GetOutputSharingRule(ctx, db.GetOutputSharingRuleParams{
-		Namespace: key.Namespace.String(), ID: string(id), ProducerKind: key.Kind, ProducerID: key.ID,
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return outputshare.Rule{}, outputshare.ErrNotFound
-	}
-
-	if err != nil {
-		return outputshare.Rule{}, fmt.Errorf("select sharing rule: %w", err)
-	}
-
-	r, err := outputsharestore.Row(row).Rule(key.Namespace)
-	if err != nil {
-		// A row that fails its checks is not served.
-		return outputshare.Rule{}, outputshare.ErrNotFound
-	}
-
-	return r, nil
+	return ruleTx{q: o.s.queries}.Rule(ctx, key, id)
 }
 
 // List implements outputshare.Store. A row that fails its checks is left out.
@@ -156,6 +139,34 @@ func (o OutputSharingStore) Delete(
 	})
 }
 
+// Replace implements outputshare.Store.
+func (o OutputSharingStore) Replace(
+	ctx context.Context, c outputshare.Change, fence namespace.Fence, e audit.Entry,
+) (outputshare.Rule, error) {
+	key, err := outputsharestore.CheckReplace(c, fence, e)
+	if err != nil {
+		return outputshare.Rule{}, err
+	}
+
+	o.s.mu.RLock()
+	defer o.s.mu.RUnlock()
+
+	var out outputshare.Rule
+
+	err = o.s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
+		var txErr error
+
+		out, txErr = outputsharestore.Replace(ctx, ruleTx{q: q}, key, c)
+
+		return txErr
+	})
+	if err != nil {
+		return outputshare.Rule{}, err
+	}
+
+	return out, nil
+}
+
 // Find implements outputshare.Store. A row that fails its checks never
 // matches.
 func (o OutputSharingStore) Find(
@@ -205,7 +216,10 @@ type ruleTx struct {
 	q *db.Queries
 }
 
-var _ outputsharestore.Lookup = ruleTx{q: nil}
+var (
+	_ outputsharestore.Lookup   = ruleTx{q: nil}
+	_ outputsharestore.Replacer = ruleTx{q: nil}
+)
 
 // newUnitRuleIDPrefix starts the ID of the rule that the store writes for a
 // new unit.
@@ -287,6 +301,8 @@ func writeNewUnitRule(ctx context.Context, q *db.Queries, u newUnit) error {
 		CreatedBy: history.ServerSubject,
 		Producer:  producer.WithUnitID(u.ID),
 		Consumer:  outputshare.Consumer{Kind: outputshare.ConsumerNamespace, Namespace: u.Namespace, ID: ""},
+		Shares:    outputshare.AllPlain(),
+		Version:   1,
 	}
 
 	e := newUnitRuleEntry(r, u.Cause)
@@ -439,4 +455,72 @@ func (t ruleTx) Insert(ctx context.Context, row outputsharestore.Insert) (int64,
 	}
 
 	return n, nil
+}
+
+// InsertOutput implements outputsharestore.Lookup and outputsharestore.Replacer.
+func (t ruleTx) InsertOutput(ctx context.Context, out outputsharestore.Output) error {
+	secret := int64(0)
+	if out.Secret {
+		secret = 1
+	}
+
+	err := t.q.InsertOutputSharingRuleOutput(ctx, db.InsertOutputSharingRuleOutputParams{
+		Namespace: out.Namespace, RuleID: out.RuleID, Name: out.Name, Secret: secret,
+	})
+	// Defense in depth: outputshare.Selection refuses the names that the CHECK
+	// constraint refuses. This mapping stays so that a refusal of the table
+	// reaches the caller as an invalid rule, and never as a raw driver error.
+	if isCheckViolation(err) || isForeignKeyViolation(err) {
+		return fmt.Errorf("%w: the table refused the output", outputshare.ErrInvalid)
+	}
+
+	if err != nil {
+		return fmt.Errorf("insert output of a sharing rule: %w", err)
+	}
+
+	return nil
+}
+
+// Rule implements outputsharestore.Replacer.
+func (t ruleTx) Rule(ctx context.Context, k outputsharestore.Key, id outputshare.ID) (outputshare.Rule, error) {
+	row, err := t.q.GetOutputSharingRule(ctx, db.GetOutputSharingRuleParams{
+		Namespace: k.Namespace.String(), ID: string(id), ProducerKind: k.Kind, ProducerID: k.ID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return outputshare.Rule{}, outputshare.ErrNotFound
+	}
+
+	if err != nil {
+		return outputshare.Rule{}, fmt.Errorf("select sharing rule: %w", err)
+	}
+
+	r, err := outputsharestore.Row(row).Rule(k.Namespace)
+	if err != nil {
+		// A row that fails its checks is not served.
+		return outputshare.Rule{}, outputshare.ErrNotFound
+	}
+
+	return r, nil
+}
+
+// Update implements outputsharestore.Replacer.
+func (t ruleTx) Update(ctx context.Context, u outputsharestore.Update) (int64, error) {
+	n, err := t.q.UpdateOutputSharingRuleSelection(ctx, db.UpdateOutputSharingRuleSelectionParams(u))
+	if err != nil {
+		return 0, fmt.Errorf("update sharing rule: %w", err)
+	}
+
+	return n, nil
+}
+
+// DeleteOutputs implements outputsharestore.Replacer.
+func (t ruleTx) DeleteOutputs(ctx context.Context, k outputsharestore.Key, id outputshare.ID) error {
+	err := t.q.DeleteOutputSharingRuleOutputs(ctx, db.DeleteOutputSharingRuleOutputsParams{
+		Namespace: k.Namespace.String(), RuleID: string(id),
+	})
+	if err != nil {
+		return fmt.Errorf("delete the outputs of a sharing rule: %w", err)
+	}
+
+	return nil
 }

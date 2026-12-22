@@ -87,6 +87,8 @@ func (s *storedRules) Find(_ context.Context, p, c outputshare.Placement) ([]out
 			Namespace: c.Unit.Namespace(),
 			ID:        c.Unit.UnitID(),
 		},
+		Shares:  outputshare.AllPlain(),
+		Version: 1,
 	}}, nil
 }
 
@@ -371,6 +373,7 @@ func TestJobReadChecksBothCollectionIDs(t *testing.T) {
 		CreatedAt: time.Time{}, ID: "rule-web", CreatedBy: "admin",
 		Producer: identity.CollectionObject("acme", "web").WithCollectionID("col-web"),
 		Consumer: outputshare.Consumer{Kind: outputshare.ConsumerCollection, Namespace: "acme", ID: "col-web"},
+		Shares:   outputshare.AllPlain(), Version: 1,
 	}
 	dec, err := f.checker.CheckRead(t.Context(), f.request)
 	if err != nil || !slices.Equal(dec.Rules, []outputshare.ID{"rule-web"}) || dec.Secrets {
@@ -459,6 +462,7 @@ func TestJobReadNamesEachRule(t *testing.T) {
 	rule := func(id outputshare.ID, consumer outputshare.Consumer) outputshare.Rule {
 		return outputshare.Rule{
 			CreatedAt: time.Time{}, ID: id, CreatedBy: "admin", Producer: producer, Consumer: consumer,
+			Shares: outputshare.AllPlain(), Version: 1,
 		}
 	}
 	f.rules.all = []outputshare.Rule{
