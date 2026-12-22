@@ -17,6 +17,8 @@ func TestMaskAll(t *testing.T) {
 	}{
 		{"each place", "a tok b tok", "a [redacted] b [redacted]", []string{"tok"}},
 		{"each secret", "one two three", "[redacted] [redacted] three", []string{"one", "two"}},
+		{"a secret that starts with another", "x abcdef y", "x [redacted] y", []string{"abc", "abcdef"}},
+		{"secrets that overlap", "x abcd y", "x [redacted] y", []string{"abc", "bcd"}},
 		{"no secret in the output", "error: refused", "error: refused", []string{"tok"}},
 		{"unknown secret", "error: refused", "[redacted]", []string{""}},
 	}

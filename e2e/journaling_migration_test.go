@@ -99,7 +99,7 @@ func runPulumiJournalStateMigration(
 		versionCap: nil,
 	})
 
-	// A CLI above the verified range gets no journal version, so each server
+	// A CLI outside the verified range gets no journal version, so each server
 	// takes the migration through checkpoints and no version cap applies.
 	if !inVerifiedJournalRange(t, pulumiCLI.Version) {
 		journalingOn := runMigrationMode(t, migrationRun{
@@ -113,7 +113,7 @@ func runPulumiJournalStateMigration(
 
 		checkMigrationExportsMatch(t, checkpoints.exported, journalingOn.exported)
 		checkJournalingOn(t, journalingOn.env, pulumiCLI.Version)
-		checkNoJournalBatches(t, journalingOn.env)
+		checkCheckpointsOnly(t, journalingOn.env, pulumiCLI.Version)
 
 		return
 	}

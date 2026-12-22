@@ -2525,6 +2525,10 @@ func (e *Env) StepIn(ctx context.Context, t *testing.T, dir string, spec StepSpe
 // before the check, the log and the report see it. The recorded bodies of the
 // step are removed, as for a redacted step. A failure of the step stays
 // readable, so use it instead of Redact when the test knows each secret.
+//
+// It finds only the exact text of a secret. The CLI must not print it in
+// another form, for example base64, and the arguments of the step must not hold
+// it.
 func (e *Env) StepMasked(ctx context.Context, t *testing.T, spec StepSpec, secrets ...string) Result {
 	t.Helper()
 
@@ -2541,18 +2545,15 @@ func (e *Env) StepMasked(ctx context.Context, t *testing.T, spec StepSpec, secre
 	})
 }
 
-// maskAll returns s with the redaction marker in place of each secret. An empty
-// secret hides nothing: the test does not know the value, so all of s goes.
+// maskAll returns s with the redaction marker in place of each secret. With an
+// empty secret the test does not know the value, so the marker replaces all
+// of s.
 func maskAll(s string, secrets []string) string {
-	for _, value := range secrets {
-		if value == "" {
-			return redacted
-		}
-
-		s = strings.ReplaceAll(s, value, redacted)
+	if slices.Contains(secrets, "") {
+		return redacted
 	}
 
-	return s
+	return redactSecrets(s, secrets)
 }
 
 // StepSavedLogin runs spec in the project directory with the saved logins
