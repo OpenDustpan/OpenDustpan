@@ -17,7 +17,7 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/planread"
-	"opendustpan.org/opendustpan/pkg/changeorder"
+	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -56,17 +56,17 @@ var opWord = regexp.MustCompile(`^[a-z][a-z-]{0,31}$`)
 // urnText is the start of each URN.
 var urnText = regexp.MustCompile(`^urn:pulumi:`)
 
-// SummaryReader implements changeorder.PlanReader for Pulumi previews.
+// SummaryReader implements plansummary.PlanReader for Pulumi previews.
 type SummaryReader struct{}
 
-// SummaryRevealer implements changeorder.PlanRevealer for Pulumi previews. A
+// SummaryRevealer implements plansummary.PlanRevealer for Pulumi previews. A
 // preview does not hold the values of its secrets, so they stay masked with
-// the reason changeorder.MaskNotStored.
+// the reason plansummary.MaskNotStored.
 type SummaryRevealer struct{}
 
 var (
-	_ changeorder.PlanReader   = SummaryReader{}
-	_ changeorder.PlanRevealer = SummaryRevealer{}
+	_ plansummary.PlanReader   = SummaryReader{}
+	_ plansummary.PlanRevealer = SummaryRevealer{}
 )
 
 // Tool returns the tool of the plans.
@@ -75,19 +75,19 @@ func (SummaryReader) Tool() string { return stack.InventoryTool }
 // Tool returns the tool of the plans.
 func (SummaryRevealer) Tool() string { return stack.InventoryTool }
 
-// Summarize implements changeorder.PlanReader.
-func (SummaryReader) Summarize(ctx context.Context, display io.Reader) (changeorder.UnitSummary, error) {
+// Summarize implements plansummary.PlanReader.
+func (SummaryReader) Summarize(ctx context.Context, display io.Reader) (plansummary.UnitSummary, error) {
 	return summarize(ctx, display, classifier{reveal: false})
 }
 
-// Reveal implements changeorder.PlanRevealer.
-func (SummaryRevealer) Reveal(ctx context.Context, display io.Reader) (changeorder.UnitSummary, error) {
+// Reveal implements plansummary.PlanRevealer.
+func (SummaryRevealer) Reveal(ctx context.Context, display io.Reader) (plansummary.UnitSummary, error) {
 	return summarize(ctx, display, classifier{reveal: true})
 }
 
 // summarize reads one preview document.
-func summarize(ctx context.Context, display io.Reader, c classifier) (changeorder.UnitSummary, error) {
-	var none changeorder.UnitSummary
+func summarize(ctx context.Context, display io.Reader, c classifier) (plansummary.UnitSummary, error) {
+	var none plansummary.UnitSummary
 
 	doc, err := openPreview(display)
 	if err != nil {
@@ -96,7 +96,7 @@ func summarize(ctx context.Context, display io.Reader, c classifier) (changeorde
 
 	var steps stepList
 
-	_, err = planread.Each(doc["steps"], changeorder.MaxSummaryChanges, "the list of steps",
+	_, err = planread.Each(doc["steps"], plansummary.MaxSummaryChanges, "the list of steps",
 		steps.add)
 	if err != nil {
 		return none, fmt.Errorf("read the steps of the preview: %w", err)
@@ -119,7 +119,7 @@ func summarize(ctx context.Context, display io.Reader, c classifier) (changeorde
 		}
 	}
 
-	return changeorder.UnitSummary{Changes: changes.Changes(), Outputs: nil, Drift: nil}, nil
+	return plansummary.UnitSummary{Changes: changes.Changes(), Outputs: nil, Drift: nil}, nil
 }
 
 // openPreview reads the document and checks that it is a complete preview.
@@ -133,7 +133,7 @@ func openPreview(display io.Reader) (map[string]json.RawMessage, error) {
 	// document with no steps at all, which looks like any other document, so the
 	// reader refuses it.
 	if planread.Missing(doc["steps"]) {
-		return nil, fmt.Errorf("%w: it is not a Pulumi preview with steps", changeorder.ErrPlanFormat)
+		return nil, fmt.Errorf("%w: it is not a Pulumi preview with steps", plansummary.ErrPlanFormat)
 	}
 
 	corrupt, err := planread.Flag(doc["maybeCorrupt"], "the mark of a corrupt preview")
@@ -142,7 +142,7 @@ func openPreview(display io.Reader) (map[string]json.RawMessage, error) {
 	}
 
 	if corrupt {
-		return nil, fmt.Errorf("%w: Pulumi says that the preview can be corrupt", changeorder.ErrPlanFormat)
+		return nil, fmt.Errorf("%w: Pulumi says that the preview can be corrupt", plansummary.ErrPlanFormat)
 	}
 
 	_, err = planread.Each(doc["diagnostics"], maxDiagnostics, "the list of diagnostics", checkDiagnostic)
@@ -168,7 +168,7 @@ func checkDiagnostic(raw json.RawMessage) error {
 
 	if severity == severityError {
 		return fmt.Errorf("%w: Pulumi ended with an error, so the preview is not complete",
-			changeorder.ErrPlanFormat)
+			plansummary.ErrPlanFormat)
 	}
 
 	return nil
@@ -219,7 +219,7 @@ func (l *stepList) add(raw json.RawMessage) error {
 	}
 
 	if op == "" || !urnText.MatchString(next.urn) {
-		return fmt.Errorf("%w: a step has no operation or no URN", changeorder.ErrPlanFormat)
+		return fmt.Errorf("%w: a step has no operation or no URN", plansummary.ErrPlanFormat)
 	}
 
 	next.oldState, err = planread.Fields(fields["oldState"], "the old state of a step")
@@ -276,18 +276,18 @@ func (l *stepList) place(next *step) {
 // them. A count above the listed steps means that the document hides a step.
 func (l *stepList) checkCounts(raw json.RawMessage) error {
 	if planread.Missing(raw) && len(l.items) > 0 {
-		return fmt.Errorf("%w: the preview has no count of its changes", changeorder.ErrPlanFormat)
+		return fmt.Errorf("%w: the preview has no count of its changes", plansummary.ErrPlanFormat)
 	}
 
 	err := planread.EachField(raw, maxOperations, "the count of the changes",
 		func(op string, value json.RawMessage) error {
 			var count int
 			if err := json.Unmarshal(value, &count); err != nil || count < 0 {
-				return fmt.Errorf("%w: a count of changes is not a count", changeorder.ErrPlanFormat)
+				return fmt.Errorf("%w: a count of changes is not a count", plansummary.ErrPlanFormat)
 			}
 
 			if count > l.counts[op] {
-				return fmt.Errorf("%w: the preview counts more changes than it lists", changeorder.ErrPlanFormat)
+				return fmt.Errorf("%w: the preview counts more changes than it lists", plansummary.ErrPlanFormat)
 			}
 
 			return nil
@@ -366,7 +366,7 @@ func (c classifier) addChange(changes *planread.Summary, s *step) error {
 		// Pulumi says that nothing changes, because the provider found no
 		// difference. The provider decides again in the apply, when it knows each
 		// value.
-		out.Kind, out.ToolAction = changeorder.ChangeUnknown, s.ops[0]
+		out.Kind, out.ToolAction = plansummary.ChangeUnknown, s.ops[0]
 	}
 
 	if err := changes.Add(out, values); err != nil {
@@ -425,7 +425,7 @@ func (c classifier) side(s *step, state map[string]json.RawMessage, needed bool)
 
 	values, ok := inputs.(map[string]any)
 	if inputs != nil && !ok {
-		return nil, fmt.Errorf("%w: the inputs of a resource are not an object", changeorder.ErrPlanFormat)
+		return nil, fmt.Errorf("%w: the inputs of a resource are not an object", plansummary.ErrPlanFormat)
 	}
 
 	fields := map[string]*planread.Node{}
@@ -500,26 +500,26 @@ func optionValue(key string, value any) any {
 
 // needsOld reports whether a change of the kind has an old state. The empty
 // kind is a resource with no change, which has both states.
-func needsOld(kind changeorder.ChangeKind) bool {
-	return slices.Contains([]changeorder.ChangeKind{
-		changeorder.ChangeUpdate, changeorder.ChangeReplace, changeorder.ChangeDelete,
-		changeorder.ChangeForget, changeorder.ChangeMove, "",
+func needsOld(kind plansummary.ChangeKind) bool {
+	return slices.Contains([]plansummary.ChangeKind{
+		plansummary.ChangeUpdate, plansummary.ChangeReplace, plansummary.ChangeDelete,
+		plansummary.ChangeForget, plansummary.ChangeMove, "",
 	}, kind)
 }
 
 // needsNew reports whether a change of the kind has a new state, with the rule
 // of needsOld for the empty kind.
-func needsNew(kind changeorder.ChangeKind) bool {
-	return slices.Contains([]changeorder.ChangeKind{
-		changeorder.ChangeCreate, changeorder.ChangeUpdate, changeorder.ChangeReplace, changeorder.ChangeRead,
-		changeorder.ChangeImport, changeorder.ChangeMove, "",
+func needsNew(kind plansummary.ChangeKind) bool {
+	return slices.Contains([]plansummary.ChangeKind{
+		plansummary.ChangeCreate, plansummary.ChangeUpdate, plansummary.ChangeReplace, plansummary.ChangeRead,
+		plansummary.ChangeImport, plansummary.ChangeMove, "",
 	}, kind)
 }
 
 // describe returns the change of a step without its values. The kind is empty
 // for a resource with no change.
-func describe(s *step) (changeorder.ResourceChange, error) {
-	var out changeorder.ResourceChange
+func describe(s *step) (plansummary.ResourceChange, error) {
+	var out plansummary.ResourceChange
 
 	out.Address = s.urn
 
@@ -546,14 +546,14 @@ func describe(s *step) (changeorder.ResourceChange, error) {
 	out.Importing = s.imports()
 	out.Kind = kindOf(s, out.MovedFrom)
 
-	if out.Kind == changeorder.ChangeDelete {
+	if out.Kind == plansummary.ChangeDelete {
 		out.Deposed, err = s.deposed()
 		if err != nil {
 			return out, err
 		}
 	}
 
-	if op := s.ops[0]; out.Kind == changeorder.ChangeUnknown && opWord.MatchString(op) {
+	if op := s.ops[0]; out.Kind == plansummary.ChangeUnknown && opWord.MatchString(op) {
 		out.ToolAction = op
 	}
 
@@ -578,36 +578,36 @@ func (s *step) deposed() (string, error) {
 
 // kindOf returns the kind of a step, or empty for a resource with no change.
 // An operation that it does not know is ChangeUnknown, and never "no change".
-func kindOf(s *step, movedFrom string) changeorder.ChangeKind {
+func kindOf(s *step, movedFrom string) plansummary.ChangeKind {
 	if slices.ContainsFunc(s.ops, makesReplacement) {
-		return changeorder.ChangeReplace
+		return plansummary.ChangeReplace
 	}
 
 	switch s.ops[0] {
 	case opSame, opRefresh:
 		return sameKind(movedFrom)
 	case opCreate:
-		return changeorder.ChangeCreate
+		return plansummary.ChangeCreate
 	case opUpdate:
-		return changeorder.ChangeUpdate
+		return plansummary.ChangeUpdate
 	case opRead:
-		return changeorder.ChangeRead
+		return plansummary.ChangeRead
 	case opImport:
-		return changeorder.ChangeImport
+		return plansummary.ChangeImport
 	case opDiscard:
-		return changeorder.ChangeForget
+		return plansummary.ChangeForget
 	case opDelete, opDeleteReplaced, opDiscardReplaced, opRemovePendingReplace:
-		return changeorder.ChangeDelete
+		return plansummary.ChangeDelete
 	default:
-		return changeorder.ChangeUnknown
+		return plansummary.ChangeUnknown
 	}
 }
 
 // sameKind returns the kind of a step that keeps the resource as it is: a move
 // when the resource gets a new URN, or empty.
-func sameKind(movedFrom string) changeorder.ChangeKind {
+func sameKind(movedFrom string) plansummary.ChangeKind {
 	if movedFrom != "" {
-		return changeorder.ChangeMove
+		return plansummary.ChangeMove
 	}
 
 	return ""
