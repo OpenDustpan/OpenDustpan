@@ -513,6 +513,7 @@ func configFor(t *testing.T, s stores, opts serveOptions) (runnerapi.Config, *op
 		DenialLimiter:              nil,
 		Plans:                      nil,
 		Artifacts:                  nil,
+		Sources:                    nil,
 		OnHandoffRefusalSuppressed: nil,
 		Proxies:                    nil,
 		Claims:                     nil,

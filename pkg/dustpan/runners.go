@@ -383,6 +383,11 @@ func newRunnerHandler(
 		forges = svc.forgeSvc
 	}
 
+	sources, err := newSourceReader(cfg, svc)
+	if err != nil {
+		return nil, err
+	}
+
 	handler, err := runnerapi.NewHandler(runnerapi.Config{
 		Namespaces: svc.namespaces, Pools: cfg.runners, Members: cfg.runners, Handoffs: cfg.runners,
 		Claimer: claimer, Sweeps: sweeps.claimer, Operations: cfg.durableStore,
@@ -390,7 +395,7 @@ func newRunnerHandler(
 		Authorizer: cfg.authorizer, Sessions: cfg.sessionCookies, Logger: cfg.logger, Release: release,
 		ServerURL: publicURL, Now: cfg.now, PollInterval: 0, Stopping: cfg.pollStop.ch,
 		Audit: neutralAudit, OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter,
-		Plans: deps.plans.plans, Artifacts: deps.plans.artifacts, OnHandoffRefusalSuppressed: nil,
+		Plans: deps.plans.plans, Artifacts: deps.plans.artifacts, Sources: sources, OnHandoffRefusalSuppressed: nil,
 		JobTokens: deps.issuer.tokens, Starters: deps.issuer.starters, Proxies: proxies,
 		Claims: claims, JobBlocker: blocker, Forges: forges,
 	})

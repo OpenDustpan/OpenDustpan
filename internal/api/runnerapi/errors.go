@@ -40,6 +40,8 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	h.logRefused(ctx, err, status, body.Code, body.Message)
 
 	switch {
+	case body.Code == protocol.ErrorSourceNotReady:
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
 	case errors.Is(err, errRequestRate):
 		w.Header().Set("Retry-After", "1")
 	case status == http.StatusServiceUnavailable || status == http.StatusTooManyRequests:
@@ -137,6 +139,10 @@ func classifyProtocol(err error) (int, protocol.Error) {
 	// not try the plan again.
 	if errors.Is(err, job.ErrPlanStale) {
 		return mk(http.StatusConflict, protocol.ErrorPlanStale, job.ErrPlanStale)
+	}
+
+	if status, body, ok := classifySource(err); ok {
+		return status, body
 	}
 
 	// The starter of the job lost its grant or is disabled: the fixed text

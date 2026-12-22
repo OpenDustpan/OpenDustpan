@@ -904,6 +904,13 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 		},
 	}
 
+	code, err := h.assignedSource(ctx, sp.claim.Fence.Namespace, &j)
+	if err != nil {
+		return none, err
+	}
+
+	resp.Assignment.Source = code
+
 	if planErr := h.fillPlan(r, &j, &sp, sess, &resp.Assignment); planErr != nil {
 		return none, planErr
 	}
