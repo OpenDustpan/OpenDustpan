@@ -22,7 +22,7 @@ Path sets are stored objects at four scopes. The fact producer reads the changed
 | --- | --- | --- |
 | port adapter | Checks ID, pattern count, shadow rule and serializes concurrent saves. | Save 0 patterns, 65 patterns, a bad ID and a reused wider ID; each is refused. Race two saves of one ID. |
 | service | Checks the grant on the scope object and writes an audit entry, with a denial entry on 403. | Read, list and write with no grant; each gives 403 and a denial entry. |
-| HTTP handler | Checks size caps and If-Match, and maps missing or truncated paths to available false. | Send an oversize document and a stale If-Match; each is refused. |
+| HTTP handler | Checks the size of the body (64 KiB), the ID and If-Match, and maps missing or truncated paths to available false. | Send an oversize document and a stale If-Match; each is refused. |
 
 ## Diagrams
 

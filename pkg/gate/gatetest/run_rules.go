@@ -420,6 +420,10 @@ func casePathSetFieldsValid(t *testing.T, e *env) {
 		{"an absolute glob", []string{"/etc/**"}, gate.ErrInvalid},
 		{"a backslash", []string{`modules\net`}, gate.ErrInvalid},
 		{"a control character", []string{"modules\x00net"}, gate.ErrInvalid},
+		{"a zero-width space", []string{"modules\u200bnet"}, gate.ErrInvalid},
+		{"a right-to-left override", []string{"modules\u202enet"}, gate.ErrInvalid},
+		{"a closing bracket", []string{"modules]net"}, gate.ErrInvalid},
+		{"a closing brace", []string{"modules}net"}, gate.ErrInvalid},
 		{"text that is not UTF-8", []string{"modules\xffnet"}, gate.ErrInvalid},
 	}
 
