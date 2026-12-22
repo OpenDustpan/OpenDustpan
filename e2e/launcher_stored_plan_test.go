@@ -93,7 +93,7 @@ func appliesTheStoredPlan(t *testing.T, env *e2e.Env, bin, sync, shim string) {
 	// The plan phase records the state version at its claim, so the workspace
 	// gets its state before the runner polls.
 	c := claimAPhaseOf(t, env, func(id string) {
-		env.AddApplyPhase(ctx, t, id)
+		env.AddApplyPhase(t.Context(), t, id)
 
 		ws, base = seedState(t, env)
 	})
