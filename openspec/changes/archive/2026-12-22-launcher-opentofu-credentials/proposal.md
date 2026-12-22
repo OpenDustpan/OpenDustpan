@@ -40,7 +40,9 @@ The last row is an attack: the steps of a phase share one home. A hook step gets
 
 ## Open questions
 
-none. Considered:
+none
+
+Considered:
 
 - Is the link removed at the end of the step? No. It holds no credential, and the helper answers only over the socket, which is gone. A later tool step accepts the link only when its target is the launcher.
 - Does the launcher remove a planted file? No. It refuses the step and names the file, so that the user sees it.
