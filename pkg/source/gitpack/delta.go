@@ -60,7 +60,8 @@ func (r *reader) resolve() error {
 }
 
 // push adds b to the stack when a delta waits for it. Each delta leaves the
-// waiting lists here, so the work ends also when two objects have one ID.
+// waiting lists here, so the work ends also when a delta
+// makes its own base again.
 func (r *reader) push(stack []family, b *base) []family {
 	children := slices.Concat(r.byOffset[b.start], r.byID[b.key])
 	if len(children) == 0 {
@@ -112,7 +113,9 @@ func (r *reader) load(f *family) ([]byte, error) {
 		return b, nil
 	}
 
-	b := bytes.NewBuffer(make([]byte, 0, f.size))
+	// A bytes.Buffer grows when it has less than bytes.MinRead free bytes
+	// before the last read. Without this space it would hold the object 3 times.
+	b := bytes.NewBuffer(make([]byte, 0, f.size+bytes.MinRead))
 	if err := r.inflater.copy(b, r.at(f.offset), f.size, f.start); err != nil {
 		return nil, err
 	}
@@ -120,9 +123,12 @@ func (r *reader) load(f *family) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// at returns the bytes of the pack from offset to the trailer.
+// at returns the bytes of the pack from offset to the trailer. They are valid
+// until the next call.
 func (r *reader) at(offset int64) *bufio.Reader {
-	return bufio.NewReader(io.NewSectionReader(r.pack, offset, r.end-offset))
+	r.packed.Reset(io.NewSectionReader(r.pack, offset, r.end-offset))
+
+	return r.packed
 }
 
 // apply makes one object from its base and writes it to the spool.
@@ -135,22 +141,22 @@ func (r *reader) apply(content []byte, typ Type, child entry) (base, error) {
 	// Defense in depth: entries checked that the instructions have exactly
 	// this size. The limit stays so that a pack that changes after that check
 	// cannot give more.
-	in := bufio.NewReader(io.LimitReader(z, child.delta.size))
+	r.delta.Reset(io.LimitReader(z, child.delta.size))
 
-	size, err := r.sizes(in, int64(len(content)), child.start)
+	size, err := r.sizes(r.delta, int64(len(content)), child.start)
 	if err != nil {
 		return base{}, err
 	}
 
 	sum := newObjectHash(r.format, typ, size)
-	spool := bufio.NewWriterSize(r.spool, bufferBytes)
-	out := &result{to: io.MultiWriter(sum, spool), left: size, start: child.start}
+	r.made.Reset(r.spool)
+	out := &result{to: io.MultiWriter(sum, r.made), left: size, start: child.start}
 
-	if runErr := out.run(in, content); runErr != nil {
+	if runErr := out.run(r.delta, content); runErr != nil {
 		return base{}, runErr
 	}
 
-	if err = spool.Flush(); err != nil {
+	if err = r.made.Flush(); err != nil {
 		return base{}, fmt.Errorf("write the spool: %w", err)
 	}
 

@@ -8,6 +8,7 @@
 package gitpack
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha1" //nolint:gosec // The object format SHA-1 of Git names its objects with it.
 	"crypto/sha256"
@@ -140,7 +141,9 @@ type Input struct {
 
 // Read checks the pack in and returns its objects. It returns ErrFormat,
 // ErrCorrupt, ErrTooLarge, the error of the context, or an error of in.Data or
-// of spool. A delta must have its base in the pack.
+// of spool. A delta must have its base in the pack. The limits do not bound the
+// time that a stream of empty blocks takes, which grows with the size of the
+// pack, so ctx needs a deadline.
 func Read(ctx context.Context, in Input, spool Spool, l Limits) (*Pack, error) {
 	r, err := newReader(ctx, in, spool, l)
 	if err != nil {
@@ -168,27 +171,32 @@ func (p *Pack) Size(name string, t Type) (int64, error) {
 
 // Open returns the content of the object with the hex ID name. It returns
 // ErrCorrupt as Size. The reader computes the ID again: when the pack or the
-// spool changed after Read, the read that reaches the end gives ErrCorrupt.
+// spool changed after Read, the read of the last byte gives ErrCorrupt. An error
+// of the pack or the spool file stays in the chain of the error.
 func (p *Pack) Open(name string, t Type) (io.ReadCloser, error) {
 	want, o, err := p.find(name, t)
 	if err != nil {
 		return nil, err
 	}
 
-	h := newObjectHash(p.format, o.typ, o.size)
+	c := &content{
+		src: nil, file: &source{r: p.pack, stop: func() error { return nil }, err: nil},
+		sum: newObjectHash(p.format, o.typ, o.size), left: o.size, want: want, err: nil,
+	}
 
 	if o.spooled {
-		return &content{
-			src: io.NewSectionReader(p.spool, o.offset, o.size), sum: h, want: want, left: o.size, done: false,
-		}, nil
+		c.file.r = p.spool
+		c.src = io.NewSectionReader(c.file, o.offset, o.size)
+
+		return c, nil
 	}
 
-	src, err := inflate(io.NewSectionReader(p.pack, o.offset, p.end-o.offset))
+	c.src, err = inflate(bufio.NewReader(io.NewSectionReader(c.file, o.offset, p.end-o.offset)))
 	if err != nil {
-		return nil, err
+		return nil, c.cause()
 	}
 
-	return &content{src: src, sum: h, want: want, left: o.size, done: false}, nil
+	return c, nil
 }
 
 // find returns the object with the hex ID name and the type t.
@@ -253,48 +261,73 @@ func sumID(h hash.Hash) id {
 // content reads one object and checks its size and its ID at the end.
 type content struct {
 	src  io.Reader
+	file *source
 	sum  hash.Hash
 	left int64
 	want id
-	done bool
+	// err is the result of each later read.
+	err error
 }
 
-// Read implements io.Reader.
+// Read implements io.Reader. The read that gives the last byte checks the
+// object, so a caller that reads exactly Size bytes gets the check too.
 //
 // Defense in depth: the function Read checked each object before. This check
 // stays so that a pack or a spool that another process changes after that
 // check never gives other content in silence.
 func (c *content) Read(b []byte) (int, error) {
-	if c.done {
-		return 0, io.EOF
+	if c.err != nil {
+		return 0, c.err
 	}
 
 	n, err := c.src.Read(b)
 	_, _ = c.sum.Write(b[:n])
 	c.left -= int64(n)
 
-	switch {
-	case c.left < 0:
-		return 0, fmt.Errorf("%w: an object changed after the check", ErrCorrupt)
-	case errors.Is(err, io.EOF):
-		if c.left != 0 || sumID(c.sum) != c.want {
-			return 0, fmt.Errorf("%w: an object changed after the check", ErrCorrupt)
-		}
+	if err != nil && (c.left > 0 || !errors.Is(err, io.EOF)) {
+		// The hash has the n bytes and the caller does not, so a later read must
+		// not go on.
+		c.err = c.cause()
 
-		c.done = true
+		return 0, c.err
+	}
 
-		return n, io.EOF
-	case err != nil:
-		return n, fmt.Errorf("read an object of the pack: %w", err)
-	default:
+	if c.left > 0 {
 		return n, nil
 	}
+
+	if c.err = c.finish(); !errors.Is(c.err, io.EOF) {
+		return 0, c.err
+	}
+
+	return n, io.EOF
 }
 
 // Close implements io.Closer. The caller owns the pack and the spool, so there
 // is nothing to close.
 func (c *content) Close() error {
-	c.done = true
+	c.err = io.EOF
 
 	return nil
+}
+
+// finish returns io.EOF when the source has no more bytes and the object has
+// its ID.
+func (c *content) finish() error {
+	var more [1]byte
+
+	if _, err := io.ReadFull(c.src, more[:]); !errors.Is(err, io.EOF) || sumID(c.sum) != c.want {
+		return c.cause()
+	}
+
+	return io.EOF
+}
+
+// cause returns the error of the file, or ErrCorrupt when the file had none.
+func (c *content) cause() error {
+	if c.file.err != nil {
+		return fmt.Errorf("read an object of the pack: %w", c.file.err)
+	}
+
+	return fmt.Errorf("%w: an object changed after the check", ErrCorrupt)
 }

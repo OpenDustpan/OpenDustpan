@@ -16,8 +16,6 @@ import (
 const (
 	// headerBytes is the size of the header: "PACK", the version, the count.
 	headerBytes = 12
-	// empty zlib stream. It bounds the count of the header by the size of
-	// the pack.
 
 	magic      = "PACK"
 	minVersion = 2
@@ -35,6 +33,13 @@ const (
 	typeShift     = 4
 	typeMask      = 0x07
 	firstSizeMask = 0x0f
+)
+
+// The header of a zlib stream has 2 bytes. dictionaryBit of the second byte
+// says that the stream needs a preset dictionary.
+const (
+	zlibHeaderBytes = 2
+	dictionaryBit   = 0x20
 )
 
 // delta is one entry that makes an object from a base.
@@ -67,6 +72,12 @@ type reader struct {
 	count    int
 	waiting  int
 	inflater inflater
+	// packed, delta and made are the buffers of the entry, of the instructions
+	// and of the object that a delta makes. A pack can have many small deltas,
+	// so each delta uses them again.
+	packed *bufio.Reader
+	delta  *bufio.Reader
+	made   *bufio.Writer
 }
 
 // base is an object that a delta can name, by the start of its entry or by its
@@ -85,18 +96,19 @@ type entry struct {
 	delta delta
 }
 
-// source is the pack with the context of the call. It keeps the first error
+// source is the pack or the spool. It keeps the first error
 // that is not from the content of the pack, because zlib and bufio report an
 // error of the file and a broken stream in the same way.
 type source struct {
-	ctx context.Context //nolint:containedctx // It lives for one call of Read.
-	r   io.ReaderAt
-	err error
+	r io.ReaderAt
+	// stop returns an error when the caller canceled the work.
+	stop func() error
+	err  error
 }
 
 // ReadAt implements io.ReaderAt.
 func (s *source) ReadAt(b []byte, off int64) (int, error) {
-	if err := s.ctx.Err(); err != nil {
+	if err := s.stop(); err != nil {
 		s.err = err
 
 		return 0, fmt.Errorf("read the pack: %w", err)
@@ -119,11 +131,12 @@ func newReader(ctx context.Context, in Input, spool Spool, l Limits) (*reader, e
 	}
 
 	return &reader{
-		pack: &source{ctx: ctx, r: in.Data, err: nil}, spool: spool, stored: spool,
+		pack: &source{r: in.Data, stop: ctx.Err, err: nil}, spool: spool, stored: spool,
 		objects: map[id]object{}, roots: nil,
 		byOffset: map[int64][]entry{}, byID: map[id][]entry{},
 		format: in.Format, limits: l, end: in.Size - int64(h.Size()),
 		inflated: 0, spooled: 0, count: 0, waiting: 0, inflater: newInflater(),
+		packed: bufio.NewReader(nil), delta: bufio.NewReader(nil), made: bufio.NewWriterSize(nil, bufferBytes),
 	}, nil
 }
 
@@ -165,6 +178,11 @@ func (s *scanner) Read(b []byte) (int, error) {
 	s.read += int64(n)
 
 	return n, err //nolint:wrapcheck // zlib compares io.EOF.
+}
+
+// Peek implements peeker.
+func (s *scanner) Peek(n int) ([]byte, error) {
+	return s.buf.Peek(n) //nolint:wrapcheck // checkStream replaces the error.
 }
 
 // entries reads the header, each entry and the trailer.
@@ -391,8 +409,31 @@ func baseOffset(s io.ByteReader, start int64) (int64, error) {
 	return start - distance, nil
 }
 
+// peeker is a buffered source of a zlib stream.
+type peeker interface {
+	io.Reader
+	io.ByteReader
+	// Peek returns the next n bytes and does not read them.
+	Peek(n int) ([]byte, error)
+}
+
+// checkStream refuses a zlib stream with a preset dictionary. The pack format
+// has none, but the package zlib accepts an empty one.
+func checkStream(src peeker) error {
+	b, err := src.Peek(zlibHeaderBytes)
+	if err != nil || b[1]&dictionaryBit != 0 {
+		return fmt.Errorf("%w: a broken zlib stream", ErrCorrupt)
+	}
+
+	return nil
+}
+
 // inflate returns the content of the zlib stream at the start of src.
-func inflate(src io.Reader) (io.Reader, error) {
+func inflate(src peeker) (io.Reader, error) {
+	if err := checkStream(src); err != nil {
+		return nil, err
+	}
+
 	z, err := zlib.NewReader(src)
 	if err != nil {
 		return nil, fmt.Errorf("%w: a broken zlib stream", ErrCorrupt)
@@ -413,8 +454,12 @@ func newInflater() inflater {
 
 // open returns the content of the zlib stream at the start of src. It is valid
 // until the next call.
-func (i *inflater) open(src io.Reader) (io.Reader, error) {
+func (i *inflater) open(src peeker) (io.Reader, error) {
 	if again, ok := i.z.(zlib.Resetter); ok {
+		if err := checkStream(src); err != nil {
+			return nil, err
+		}
+
 		if err := again.Reset(src, nil); err != nil {
 			return nil, fmt.Errorf("%w: a broken zlib stream", ErrCorrupt)
 		}
@@ -434,7 +479,7 @@ func (i *inflater) open(src io.Reader) (io.Reader, error) {
 
 // copy writes the content of the zlib stream at the start of src to dst. It
 // must have exactly size bytes and a correct checksum.
-func (i *inflater) copy(dst io.Writer, src io.Reader, size, start int64) error {
+func (i *inflater) copy(dst io.Writer, src peeker, size, start int64) error {
 	z, err := i.open(src)
 	if err != nil {
 		return corrupt(start, "a broken zlib stream")
