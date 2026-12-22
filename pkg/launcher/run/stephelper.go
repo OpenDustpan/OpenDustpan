@@ -72,7 +72,7 @@ func (r *phaseRun) openToolHelper(
 		got, callErr := r.sess.Credentials(ctx, step.Name)
 		creds = got
 
-		r.secrets.addCredentials(&got)
+		r.mask.addCredentials(&got)
 
 		return callErr
 	}

@@ -905,3 +905,35 @@ func TestOpenerReleasesAClaim(t *testing.T) {
 		})
 	}
 }
+
+// quoteOnExchange is a transport that quotes the request of the session
+// exchange in its error, as a transport that cannot read an answer does.
+type quoteOnExchange struct{ next session.Transport }
+
+func (q quoteOnExchange) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
+	if req.Path == protocol.PathProxySession {
+		return nil, fmt.Errorf("%w: malformed answer %s", errTransportDown, req.Body)
+	}
+
+	resp, err := q.next.Do(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("send to the next transport: %w", err)
+	}
+
+	return resp, nil
+}
+
+// TestOpenErrorHoldsNoProxyToken checks that an error of the transport that
+// quotes the request does not carry the proxy handoff token.
+func TestOpenErrorHoldsNoProxyToken(t *testing.T) {
+	t.Parallel()
+
+	token := "dph_" + rand.Text()
+	steps := []openerStep{openerHandoffStep(http.StatusOK, openerTokenBody(token))}
+	c := openerClientWith(t, quoteOnExchange{next: &openerScripted{t: t, steps: steps, i: 0}})
+
+	_, err := c.Open(t.Context(), "op-1")
+	if err == nil || strings.Contains(err.Error(), token) || !errors.Is(err, session.ErrUnavailable) {
+		t.Fatalf("Open = %v, want ErrUnavailable and no token", err)
+	}
+}

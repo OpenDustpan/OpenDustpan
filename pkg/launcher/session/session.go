@@ -77,8 +77,9 @@ type Transport interface {
 // a message can quote the request, which holds the handoff token.
 type Error struct {
 	Status int
-	// Code is one of the Error constants of the runner protocol, empty for an
-	// answer with no code, or "unknown" for any other code.
+	// Code is one of the Error constants of the runner protocol, or "unknown"
+	// for any other code. For an answer with no code it is "unavailable" with
+	// the status 429 or 5xx, and else empty.
 	Code string
 	// RetryAfter is the value of the header Retry-After of the answer, or 0.
 	RetryAfter time.Duration

@@ -2955,6 +2955,7 @@ func (*pkg/launcher/proxy.Proxy).CloseErrors() int64
 func (*pkg/launcher/proxy.Proxy).Serve(l net.Listener) error
 func (*pkg/launcher/proxy.Proxy).ServeEndpoint(l net.Listener, host string, port int) error
 func (*pkg/launcher/proxy.Proxy).ServeHTTP(w net/http.ResponseWriter, r *net/http.Request)
+func (*pkg/launcher/run.LogMask).Writer(next io.Writer) io.Writer
 func (*pkg/launcher/run.StepStore).Close() error
 func (*pkg/launcher/run.StepStore).Load(name string) (pkg/launcher/run.StepState, error)
 func (*pkg/launcher/run.StepStore).Path(name string) string
@@ -4963,6 +4964,7 @@ func pkg/launcher/proxy.NewWithUpstream(cfg pkg/launcher/proxy.Config, up pkg/la
 func pkg/launcher/proxy.ParseConnectTarget(s string) (string, int, error)
 func pkg/launcher/run.CheckCommand(args []string) (pkg/launcher/run.checkedCommand, error)
 func pkg/launcher/run.CheckStepArgs(args []string) error
+func pkg/launcher/run.NewLogMask() *pkg/launcher/run.LogMask
 func pkg/launcher/run.NewStepState(root *os.Root) *pkg/launcher/run.StepStore
 func pkg/launcher/run.ReadCapabilities() (pkg/runner.CapabilitySets, error)
 func pkg/launcher/run.Run(ctx context.Context, cfg *pkg/launcher/run.Config) pkg/launcher.ExitCode
@@ -6847,7 +6849,8 @@ type pkg/launcher/proxy.Records interface{Write(rec pkg/launcher/proxy.Record) e
 type pkg/launcher/proxy.Resolver interface{LookupNetIP(ctx context.Context, network string, host string) ([]net/netip.Addr, error)}
 type pkg/launcher/proxy.Trust interface{Pool(name string) (*crypto/x509.CertPool, error)}
 type pkg/launcher/proxy.UpstreamProxy struct{Host string; Port int; Username string; Password string}
-type pkg/launcher/run.Config struct{Client *pkg/launcher/session.Client; Handoff string; WorkDir string; Path string; Logger *log/slog.Logger; Stop <-chan struct{}; Grace func(changesResources bool) time.Duration; RenewEvery time.Duration; ChunkSize int; FlushEvery time.Duration; Retry time.Duration; Sleep func(ctx context.Context, d time.Duration) bool; StepState *pkg/launcher/run.StepStore; Audit pkg/launcher/run.StepAudit; StepUser *pkg/launcher.StepUser; SecretsDir string; Capabilities func() (pkg/runner.CapabilitySets, error)}
+type pkg/launcher/run.Config struct{Client *pkg/launcher/session.Client; Handoff string; WorkDir string; Path string; Logger *log/slog.Logger; LogMask *pkg/launcher/run.LogMask; Stop <-chan struct{}; Grace func(changesResources bool) time.Duration; RenewEvery time.Duration; ChunkSize int; FlushEvery time.Duration; Retry time.Duration; Sleep func(ctx context.Context, d time.Duration) bool; StepState *pkg/launcher/run.StepStore; Audit pkg/launcher/run.StepAudit; StepUser *pkg/launcher.StepUser; SecretsDir string; Capabilities func() (pkg/runner.CapabilitySets, error)}
+type pkg/launcher/run.LogMask struct{}
 type pkg/launcher/run.StepAudit interface{RecordStepRefusal(ctx context.Context, claim string, step string, reason string) error; RecordSweepFailure(ctx context.Context, claim string, step string, reason string) error; RecordSweepKill(ctx context.Context, claim string, step string, kill pkg/launcher/run.SweepKill) error}
 type pkg/launcher/run.StepState struct{Name string "json:\"name\""; State string "json:\"state\""; ExitCode int "json:\"exitCode\""; Reason string "json:\"reason,omitempty\""; StartedAt string "json:\"startedAt,omitempty\""; FinishedAt string "json:\"finishedAt,omitempty\""; NextLogSeq int "json:\"nextLogSeq\""; LogChunks int "json:\"logChunks\""; LogSHA256 string "json:\"logSha256,omitempty\""; LogNotStore bool "json:\"logNotStored,omitempty\""; Pid int "json:\"pid,omitempty\""; PidStart string "json:\"pidStart,omitempty\""; BootID string "json:\"bootID,omitempty\""; Sid int "json:\"sid,omitempty\""; Reported bool "json:\"reported,omitempty\""; CleanupMode pkg/runner/protocol.CleanupMode "json:\"cleanupMode,omitempty\""; SweepFailure pkg/runner/protocol.SweepFailure "json:\"sweepFailure,omitempty\""}
 type pkg/launcher/run.StepStore struct{}

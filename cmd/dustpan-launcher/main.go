@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/defaultlog"
 	"opendustpan.org/opendustpan/internal/logguard"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/helper"
@@ -37,6 +38,11 @@ const helperFailed = 1
 var errWorkDirFlag = errors.New("the work directory is not valid")
 
 func main() {
+	// net/http writes the bytes of an answer that it did not expect to the
+	// default logger. These bytes can hold a token, also one that the launcher
+	// does not know yet, so no mask can remove it.
+	defaultlog.Redirect(newLogger(os.Stderr, run.NewLogMask()))
+
 	os.Exit(int(start(os.Args, os.Stdout, os.Stderr)))
 }
 
@@ -57,15 +63,19 @@ func start(argv []string, stdout, stderr io.Writer) launcher.ExitCode {
 
 // newLogger answers the logger of the launcher: text on stderr, through the
 // guard that escapes hidden runes, because argv and errors can hold values
-// from outside.
-func newLogger(stderr io.Writer) *slog.Logger {
-	return slog.New(logguard.New(slog.NewTextHandler(stderr, nil))).With(slog.String("program", launcher.Binary))
+// from outside. mask is below the handler, so that no record of the launcher
+// goes around it: not one of the audit, and not one of another package.
+func newLogger(stderr io.Writer, mask *run.LogMask) *slog.Logger {
+	text := slog.NewTextHandler(mask.Writer(stderr), nil)
+
+	return slog.New(logguard.New(text)).With(slog.String("program", launcher.Binary))
 }
 
 // launch runs one start of the binary and returns its exit code. Its
 // messages go to stderr; they never hold a secret.
 func launch(argv []string, stderr io.Writer) launcher.ExitCode {
-	log := newLogger(stderr)
+	mask := run.NewLogMask()
+	log := newLogger(stderr, mask)
 
 	if err := harden(); err != nil {
 		log.Error("protect the launcher process", slog.Any("error", err))
@@ -97,7 +107,7 @@ func launch(argv []string, stderr io.Writer) launcher.ExitCode {
 	case launcher.ModeSweepHelper:
 		return sweepHelperMode(&args, stderr)
 	case launcher.ModeRun:
-		return runMode(&args, log)
+		return runMode(&args, log, mask)
 	default:
 		log.Error("unknown mode", slog.String("mode", string(args.Mode)))
 
@@ -181,13 +191,19 @@ func sweepHelperMode(args *launcher.Args, stderr io.Writer) launcher.ExitCode {
 }
 
 // runMode runs one claimed phase.
-func runMode(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
+func runMode(args *launcher.Args, log *slog.Logger, mask *run.LogMask) launcher.ExitCode {
 	drop := func() error { return dropCapabilities(log) }
 	if code := dropWithoutStepUser(args.StepUser, log, drop); code != launcher.ExitOK {
 		return code
 	}
 
-	return runModeWith(args, log, run.Run, probeIsolation)
+	runPhase := func(ctx context.Context, cfg *run.Config) launcher.ExitCode {
+		cfg.LogMask = mask
+
+		return run.Run(ctx, cfg)
+	}
+
+	return runModeWith(args, log, runPhase, probeIsolation)
 }
 
 // phaseFunc runs the claimed phase.
@@ -269,7 +285,8 @@ func runModeWith(args *launcher.Args, log *slog.Logger, runPhase phaseFunc, prob
 
 	return runPhase(context.Background(), &run.Config{
 		Client: client, Handoff: handoff, WorkDir: args.WorkDir, Path: os.Getenv("PATH"), Logger: log, Stop: stop,
-		Grace: nil, RenewEvery: 0, ChunkSize: 0, FlushEvery: 0, Retry: 0, Sleep: nil,
+		LogMask: nil,
+		Grace:   nil, RenewEvery: 0, ChunkSize: 0, FlushEvery: 0, Retry: 0, Sleep: nil,
 		StepState: state, Audit: logAudit{log: log},
 		StepUser: args.StepUser, SecretsDir: args.SecretsDir, Capabilities: run.ReadCapabilities,
 	})

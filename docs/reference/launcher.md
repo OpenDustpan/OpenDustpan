@@ -92,6 +92,11 @@ once, closes the pipe, and never writes the token to its output or to a log.
    15 minutes. For each call that the server refuses, the launcher logs the
    status and the code of the answer. It does not log the message of the
    answer, because a message can quote the token.
+   The log can hold the line `a library wrote a line to the default log, and
+   this record leaves out its text`. Its `library_line` is a line of Go source, for
+   example `transport.go:2668` when the server sends more bytes than its
+   answer names. The launcher does not log these bytes, because they can hold
+   a token.
 4. It renews the claim at a third of the lease, at
    `POST /runner/v1/session/renew`.
 5. For each step, in order, it:

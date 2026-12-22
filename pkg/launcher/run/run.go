@@ -42,6 +42,10 @@ type Config struct {
 	// Logger gets the messages of the launcher itself. They never hold a
 	// secret or the output of a step. Nil writes none.
 	Logger *slog.Logger
+	// LogMask gets each token of the run. A caller that writes its log through
+	// LogMask.Writer gives the same mask here. Nil takes a new one: Run then
+	// masks its own records only.
+	LogMask *LogMask
 	// Stop closes when the platform stops the launcher, for example with
 	// SIGTERM. The launcher stops the step as on a cancel and finishes the
 	// phase failed.
@@ -140,18 +144,22 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		return code
 	}
 
-	secrets := &logSecrets{mu: sync.Mutex{}, tokens: nil}
-	secrets.add(cfg.Handoff)
+	mask := cfg.LogMask
+	if mask == nil {
+		mask = NewLogMask()
+	}
+
+	mask.add(cfg.Handoff)
 
 	r := &phaseRun{
 		cfg:             cfg,
-		log:             slog.New(&maskHandler{next: logger(cfg).Handler(), secrets: secrets}),
-		secrets:         secrets,
+		log:             slog.New(&maskHandler{next: logger(cfg).Handler(), mask: mask}),
+		mask:            mask,
 		sess:            nil,
 		profile:         "",
 		claim:           "",
 		store:           cfg.StepState,
-		audit:           cfg.Audit,
+		audit:           &maskAudit{next: cfg.Audit, mask: mask},
 		mu:              sync.Mutex{},
 		lost:            false,
 		canceled:        false,
@@ -321,9 +329,9 @@ type phaseRun struct {
 	cfg *Config
 	// log gets the messages of the launcher.
 	log *slog.Logger
-	// secrets are the tokens that log masks.
-	secrets *logSecrets
-	sess    *session.Session
+	// mask holds the tokens that log and audit mask.
+	mask *LogMask
+	sess *session.Session
 	// profile is the profile of the assignment: the credentials that the
 	// tool steps need, or empty when they need none.
 	profile string

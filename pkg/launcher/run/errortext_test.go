@@ -110,3 +110,24 @@ func TestTheLogMasksEachToken(t *testing.T) {
 		t.Errorf("the log does not hold %q: %s", want, messages)
 	}
 }
+
+// TestTheAuditHoldsNoTokenOfAnAnswer checks a server that gives the handoff
+// token back as the job of the assignment. The audit of the caller gets a fixed
+// text in place of it, whatever the caller does with its records.
+func TestTheAuditHoldsNoTokenOfAnAnswer(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(step("a", "true"))
+	f.assignment.Job = handoff
+	cfg := config(t, f)
+
+	wantExit(t, cfg, launcher.ExitClaimLost)
+
+	if len(cfg.audit.calls) != 1 || cfg.audit.calls[0].claim != "[not valid]" {
+		t.Errorf("audit calls = %+v, want one with no name of the claim", cfg.audit.calls)
+	}
+
+	if strings.Contains(cfg.messages.String(), handoff) {
+		t.Error("the log holds the handoff token")
+	}
+}
