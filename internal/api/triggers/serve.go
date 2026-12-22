@@ -391,8 +391,8 @@ func idempotencyKey(r *http.Request) (string, error) {
 // The manager names the action that it refused, and refusal.Start gives the
 // entry of a refusal of the job service.
 func (h *Handler) recordFireRefusal(r *http.Request, p identity.Principal, obj identity.Object, err error) {
-	if _, ok := errors.AsType[*trigger.DeniedError](err); ok {
-		h.manageError(r, p, err)
+	if errors.Is(err, identity.ErrDenied) {
+		h.recordFireDenial(r, p, obj, err)
 		return
 	}
 
@@ -404,6 +404,31 @@ func (h *Handler) recordFireRefusal(r *http.Request, p identity.Principal, obj i
 	if denial, ok := refusal.Start(err, obj); ok {
 		h.guard.Record(r.Context(), r, p, denial)
 	}
+}
+
+// recordFireDenial writes the audit entry of a denied fire. The manager names
+// the action that it refused, and the job service names its own: for example
+// the action on the connection that the code location of the fire names.
+func (h *Handler) recordFireDenial(r *http.Request, p identity.Principal, obj identity.Object, err error) {
+	if _, ok := errors.AsType[*trigger.DeniedError](err); ok {
+		h.manageError(r, p, err)
+		return
+	}
+
+	// The dispatcher wrote the entry of these refusals.
+	if errors.Is(err, trigger.ErrSaverDenied) || errors.Is(err, trigger.ErrRunAs) {
+		return
+	}
+
+	// The job service wrote the entry of a refusal with this mark.
+	if _, ok := errors.AsType[*job.DenialRecordedError](err); ok {
+		return
+	}
+
+	action, object := refusal.StartTarget(err, obj)
+	h.guard.Record(r.Context(), r, p, refusal.Denial{
+		Action: action, Object: object, Reason: refusal.ReasonPolicy, ReasonWithin: nil, Window: 0,
+	})
 }
 
 // recordSaveRefusal records a binding, pool or limit refusal. Only a limit

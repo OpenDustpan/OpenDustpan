@@ -397,6 +397,27 @@ func TestStartRecordsEachRefusedStart(t *testing.T) {
 	})
 }
 
+// TestStartDenialNamesTheRefusedAction proves that the entry names the action
+// and the object that the job service refused, as in the jobs API.
+func TestStartDenialNamesTheRefusedAction(t *testing.T) {
+	t.Parallel()
+
+	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+	r := newRig(t, newAuthorizer(holdsAll()...), func(cfg *driftapi.Config) { cfg.Audit = entries })
+	r.checker.err = fmt.Errorf("start: %w", &job.DeniedError{
+		Action: job.ActionNamespaceUseGitHostConnection, Object: identity.NamespaceObject("acme"), Err: nil,
+	})
+
+	if rec := r.serve(t, startRequest("")); rec.Code != http.StatusForbidden {
+		t.Fatalf("POST = %d, want 403", rec.Code)
+	}
+
+	if len(entries.entries) != 1 || entries.entries[0].Object != "acme" ||
+		entries.entries[0].Action != string(job.ActionNamespaceUseGitHostConnection) {
+		t.Fatalf("entries = %+v, want one of the action on the connection of acme", entries.entries)
+	}
+}
+
 // TestStartWritesNoDenialForOtherErrors proves that a request that is not valid
 // and a failure of the server write no denial entry.
 func TestStartWritesNoDenialForOtherErrors(t *testing.T) {
