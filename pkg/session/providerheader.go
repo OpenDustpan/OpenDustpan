@@ -103,15 +103,24 @@ func (p ProviderConfig) withHeaderDefaults() ProviderConfig {
 	case HeaderPresetAWSALB:
 		set(&p.HeaderName, awsALBHeader)
 
-		// Only the standard partition has this form of the key URL. For
-		// another partition, the administrator sets the URL.
-		if m := albARNPattern.FindStringSubmatch(p.HeaderSignerARN); len(m) == 3 && m[1] == "aws" {
-			set(&p.HeaderKeyURL, "https://public-keys.auth.elb."+m[2]+".amazonaws.com/")
-		}
+		set(&p.HeaderKeyURL, albStandardKeyURL(p.HeaderSignerARN))
 	default:
 	}
 
 	return p
+}
+
+// albStandardKeyURL returns the key URL of the load balancer arn, and "" for an
+// ARN that is not valid or is not in the standard partition of AWS. Only that
+// partition has this form of the key URL. For another partition, the
+// administrator sets the URL.
+func albStandardKeyURL(arn string) string {
+	m := albARNPattern.FindStringSubmatch(arn)
+	if len(m) != 3 || m[1] != "aws" {
+		return ""
+	}
+
+	return "https://public-keys.auth.elb." + m[2] + ".amazonaws.com/"
 }
 
 // headerError returns ErrInvalidProvider with text. No text holds a value of the
@@ -186,9 +195,16 @@ func (p ProviderConfig) validateHeaderALB() error {
 		return headerError("the client ID must have at most 512 printable ASCII characters and no space")
 	case !strings.HasSuffix(p.HeaderKeyURL, "/"):
 		return headerError(`the key URL of the preset aws-alb must end with "/"`)
-	default:
-		return nil
 	}
+
+	// Defense in depth: the binding of the provider holds the key URL too. This
+	// check stays so that a new provider ID cannot take its keys from another
+	// host; it does not rely on the binding.
+	if want := albStandardKeyURL(p.HeaderSignerARN); want != "" && p.HeaderKeyURL != want {
+		return headerError("the preset aws-alb has a fixed key URL in the standard partition of AWS; leave it out")
+	}
+
+	return nil
 }
 
 // validateHeaderProxies refuses an empty list and each range that cannot be the
@@ -236,12 +252,18 @@ func validHeaderKeyURL(s string) bool {
 	return CheckIssuer(s) == nil && strings.HasPrefix(s, schemeHTTPS+"://")
 }
 
-// headerKeySource returns what signs the tokens of p: the ARN of the load
-// balancer for the preset aws-alb, because each load balancer of a region has
-// the same key URL, or the key URL.
+// albKeySourceSeparator is between the ARN and the key URL in the source of the
+// keys of a load balancer. Neither of them can hold it.
+const albKeySourceSeparator = "#"
+
+// headerKeySource returns what signs the tokens of p: the key URL, and before it
+// the ARN of the load balancer for the preset aws-alb. Each load balancer of a
+// region has the same key URL, so the URL alone does not name the signer. The
+// ARN alone does not either: it is a public text in the token, and who controls
+// the key URL can sign a token with it.
 func (p ProviderConfig) headerKeySource() string {
 	if p.HeaderPreset == HeaderPresetAWSALB {
-		return p.HeaderSignerARN
+		return p.HeaderSignerARN + albKeySourceSeparator + p.HeaderKeyURL
 	}
 
 	return p.HeaderKeyURL
@@ -257,11 +279,19 @@ func headerBinding(issuer, keySource string) string {
 	return headerBindingPrefix + issuer + "#" + keySource
 }
 
+// validHeaderKeySource reports whether s has a form of headerKeySource.
+func validHeaderKeySource(s string) bool {
+	if arn, keyURL, ok := strings.Cut(s, albKeySourceSeparator); ok {
+		return albARNPattern.MatchString(arn) && validHeaderKeyURL(keyURL)
+	}
+
+	return validHeaderKeyURL(s)
+}
+
 // checkHeaderBinding refuses a header provider whose issuer or source of the
 // keys has a form that the server never records.
 func checkHeaderBinding(p Provider) error {
-	if !validHeaderIssuer(p.HeaderIssuer) ||
-		(!validHeaderKeyURL(p.HeaderKeySource) && !albARNPattern.MatchString(p.HeaderKeySource)) {
+	if !validHeaderIssuer(p.HeaderIssuer) || !validHeaderKeySource(p.HeaderKeySource) {
 		return headerError("the issuer or the source of the keys is not valid")
 	}
 
@@ -277,7 +307,7 @@ type headerChangedError struct {
 
 func (e headerChangedError) Error() string {
 	return fmt.Sprintf("sign-in provider %q identifies its people with %q in the database and with %q in the "+
-		"request, so set the issuer and the key URL or the signer ARN back, or use a new provider ID only if "+
+		"request, so set the issuer, the key URL and the signer ARN back, or use a new provider ID only if "+
 		"another proxy signs the people in", e.id, e.recorded, e.configured)
 }
 
