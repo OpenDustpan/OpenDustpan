@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
@@ -105,6 +106,12 @@ func (h *Handler) enforceRunnerPool(route Route) http.HandlerFunc {
 			return
 		}
 
+		if err := h.checkPoolAddress(ctx, r, p, obj); err != nil {
+			h.writePoolLookupError(ctx, w, err)
+
+			return
+		}
+
 		for _, action := range route.Actions {
 			if err := h.guard.Authorize(ctx, r, p, action, obj); err != nil {
 				h.writePoolDenied(ctx, w, action, err)
@@ -115,6 +122,39 @@ func (h *Handler) enforceRunnerPool(route Route) http.HandlerFunc {
 
 		route.Serve(w, r, p, obj)
 	}
+}
+
+// checkPoolAddress refuses an address outside the IP allowlist of the namespace
+// of a pool, before the policy, with the error of an unknown pool: the path
+// names no namespace, so the lookup comes first, and another answer would tell
+// that the pool exists. The audit entry holds the real reason. A gate that
+// cannot decide returns its error.
+//
+// Defense in depth: the authorizer checks the allowlist too, and
+// writePoolDenied hides that refusal. This check stays so that a caller that
+// the policy refuses gets the same answer.
+func (h *Handler) checkPoolAddress(
+	ctx context.Context, r *http.Request, p identity.Principal, obj identity.Object,
+) error {
+	if h.addressGate == nil {
+		return nil
+	}
+
+	err := h.addressGate.CheckAddress(ctx, obj.Namespace())
+	if err == nil {
+		return nil
+	}
+
+	h.guard.Record(ctx, r, p, refusal.Denial{
+		Action: identity.ActionNamespaceRead, Object: obj, Reason: refusal.ReasonFor(err),
+		ReasonWithin: nil, Window: 0,
+	})
+
+	if errors.Is(err, identity.ErrDenied) {
+		return fmt.Errorf("pool address: %w", runner.ErrNotFound)
+	}
+
+	return fmt.Errorf("check address: %w", err)
 }
 
 // writePoolLookupError answers the error of the pool lookup: the JSON:API
@@ -134,13 +174,20 @@ func (h *Handler) writePoolLookupError(ctx context.Context, w http.ResponseWrite
 	h.writeInternal(ctx, w)
 }
 
-// writePoolDenied answers a refused action on the namespace of a pool: 403
-// for a refusal, never the hidden 404, and 500 for an Authorizer that cannot
+// writePoolDenied answers a refused action on the namespace of a pool: the 404
+// of an unknown pool for an address that the IP allowlist refuses, 403 for
+// every other refusal, never the hidden 404, and 500 for an Authorizer that cannot
 // decide. The detail names the action and not the namespace, so a caller
 // without the grant does not learn the namespace of the pool.
 func (h *Handler) writePoolDenied(ctx context.Context, w http.ResponseWriter, action identity.Action, err error) {
 	if !errors.Is(err, identity.ErrDenied) {
 		h.writeError(ctx, w, fmt.Errorf("authorize %s: %w", action, err))
+
+		return
+	}
+
+	if errors.Is(err, ipallow.ErrAddressNotAllowed) {
+		h.writePoolLookupError(ctx, w, runner.ErrNotFound)
 
 		return
 	}
