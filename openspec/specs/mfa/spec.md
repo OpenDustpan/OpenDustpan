@@ -181,7 +181,7 @@ While built-in MFA is on, the server SHALL create a pending sign-in and no sessi
 - **THEN** the server answers 202, creates a pending sign-in and issues no session
 
 #### Scenario: A change that would lock a local user out
-- **WHEN** a change of the settings, in any order, leaves `mfa.enabled` on and `signIn.localPassword.enabled` at `"true"`
+- **WHEN** a change of the settings, in any order, leaves `mfa.enabled` on and `signIn.localPassword.enabled` at `"true"`, and the database did not hold both values before
 - **THEN** the server answers 400 with the reason and changes nothing
 
 #### Scenario: The static layer would lock a local user out
