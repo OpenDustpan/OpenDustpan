@@ -5,7 +5,7 @@ The OpenTofu cloud block drives runs through the TFE-compatible API. ADR 254 shi
 ## Decisions
 
 1. **Keep slice 1 unchanged.** Upload a configuration version as a file set with archive checks. Start a plan job with source kind cli and only the fixed arguments refresh, refresh-only, target-addrs, replace-addrs and is-destroy. Seal run variables. Read the log through a signed URL. Answer poll routes without 404. Refuse every apply route. The adapter check runs before a run exists. The gate check runs after, so the run ends as errored.
-2. **The apply is in another change.** ADR 452 decides the apply, the stored plan, `-auto-approve`, the saved plan of `-out` and the `remote` backend. The change `opentofu-remote-apply` builds them. Cancel of a plan cancels its job. Masking covers the exact value across chunk bounds. Derived values stay a documented limit. The CLI keeps one log URL for a phase and never asks for a new one. So a rotation of the signing key keeps the old key for checks until the last URL of that key ends.
+2. **The apply is in another change.** ADR 452 decides the apply, the stored plan, `-auto-approve`, the saved plan of `-out` and the `remote` backend. The change `opentofu-remote-apply` builds them. Cancel of a plan cancels its job. Masking covers the exact value across chunk bounds. Derived values stay a documented limit. The CLI keeps one log URL for a phase and never asks for a new one. So a rotation of the signing key keeps the old key for checks until the last URL of that key ends. The token has a format prefix and the ID of the key version, as the signed plugin URL has, so the server knows the key. The route answers with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
 
 ## Structure
 
