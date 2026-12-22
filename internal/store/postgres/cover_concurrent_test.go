@@ -19,7 +19,7 @@ import (
 // input takes (the query LockServerAuditScope). If the key of the query changes
 // and this one does not, no writer waits and the lock-wait case fails.
 const lockServerAuditScopeSQL = "SELECT pg_advisory_xact_lock(" +
-	"hashtextextended(current_setting('search_path') || ':server audit scope', 0))"
+	"hashtextextended(NULLIF(current_setting('search_path'), '') || ':server audit scope', 0))"
 
 // storePath returns the search path that a store sets on its connections for
 // the schema that rawURL names.
@@ -41,11 +41,9 @@ func storePath(t *testing.T, rawURL string) string {
 func useStorePath(t *testing.T, conn *pgx.Conn, rawURL string) {
 	t.Helper()
 
-	if _, err := conn.Exec(
-		t.Context(),
-		"SELECT set_config('search_path', $1, false)",
-		storePath(t, rawURL),
-	); err != nil {
+	path := storePath(t, rawURL)
+
+	if _, err := conn.Exec(t.Context(), "SELECT set_config('search_path', $1, false)", path); err != nil {
 		t.Fatalf("set the search path: %v", err)
 	}
 }
@@ -206,6 +204,9 @@ func waitForAdvisoryWaiter(ctx context.Context, t *testing.T, schemaURL string, 
 
 	path := storePath(t, schemaURL)
 
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+
 	for {
 		var found bool
 
@@ -220,7 +221,7 @@ func waitForAdvisoryWaiter(ctx context.Context, t *testing.T, schemaURL string, 
 		select {
 		case endErr := <-ended:
 			t.Fatalf("the append in the locked schema ended with no wait: %v", endErr)
-		default:
+		case <-poll.C:
 		}
 	}
 }
