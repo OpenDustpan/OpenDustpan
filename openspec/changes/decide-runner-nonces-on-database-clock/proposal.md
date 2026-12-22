@@ -50,14 +50,15 @@ the reason of the entry tell them apart.
 
 ## ADR check
 
-**ADR 450** holds the decision. It changes ADR 131 decision 13 and ADR 133
-decision 5, and extends ADR 133 decision 9.
+**ADR 450** holds the decision. It extends ADR 131 decision 13 and ADR 133
+decision 9, and changes ADR 133 decision 5.
 
 - ADR 131 decision 13 has no "(owner)" tag. Quote: "On these paths, the server
   keeps the nonce of each proof for 2 minutes after the time of the proof".
   Line 29 of the ADR says: "The project owner approved every decision of this
   ADR." That line is no owner tag by the rule of (read only)
-  `openspec/project.md`.
+  `openspec/project.md`. The change keeps each value of the decision and makes
+  it stricter. Conflict: none.
 - ADR 133 decision 5 has no "(owner)" tag. Quote: "the clocks of two instances
   differ by at most 60 seconds".
 - ADR 133 decision 9 has the tag "(owner, for the deliveries)". Quote: "A second

@@ -1,10 +1,10 @@
 # 450. The clock of the database decides on the nonce of a runner proof
 
-Status: accepted · 2026-12-22. Decisions of the PM, marked "(PM)". No text of the project owner on these points is on record.
+Status: accepted · 2026-12-22. Decisions of the lead, marked "(lead)". No text of the project owner on these points is on record.
 
 Changes:
 
-- Changes ADR 131 decision 13: the clock of the database decides when a nonce ends, and the server refuses a proof after that time.
+- Extends ADR 131 decision 13: the clock of the database decides when a nonce ends, and the server refuses a proof after that time. No value of the decision changes.
 - Changes ADR 133 decision 5: the clocks of the instances have no bound for the protection against a replay.
 - Extends ADR 133 decision 9: a handoff token that replaces an earlier one writes an audit entry.
 
@@ -26,27 +26,34 @@ No audit entry told the operator that this happened.
 
 ## Decision
 
-1. **One clock (PM).** The store reads the clock of the database one time in the
+1. **One clock (lead).** The store reads the clock of the database one time in the
    transaction that keeps the nonce. It reads the clock after the insert of the
    nonce. No caller passes a time to `runner.SessionStore.UseNonce`.
-2. **A proof after its nonce expiry is refused (PM).** The nonce expiry stays 2
+2. **A proof after its nonce expiry is refused (lead).** The nonce expiry stays 2
    minutes after the time of the proof (`runner.NonceExpiry`). When it passed on
    the clock of the database, the store refuses the proof with
    `runner.ErrProofStale` and keeps no nonce. The answer is 401 `bad-proof`.
-3. **The delete uses the same time (PM).** The store then deletes the nonces
+3. **The delete uses the same time (lead).** The store then deletes the nonces
    whose expiry passed at the time of decision 1. If a nonce is gone, a later use
    reads a later time, so decision 2 refuses its proof.
-4. **The proof window stays (PM).** Each instance still refuses a proof more than
+4. **The proof window stays (lead).** Each instance still refuses a proof more than
    60 seconds from its own clock. This is a separate layer, and neither layer
    relies on the other.
-5. **A refused nonce writes a denied entry (PM).** A replay or a stale proof of a
+5. **A refused nonce writes a denied entry (lead).** A replay or a stale proof of a
    verified runner writes the action `runner.proof.refused` with the reason
    `nonce-replay` or `proof-stale`. A session exchange writes
    `runner.session.refused`, as before, and has the new reason `proof-stale`.
-6. **A replaced handoff token writes an entry (PM).** The entry
+6. **A replaced handoff token writes an entry (lead).** The entry
    `handoff-replaced` names the runner, the operation, the kind of the session,
    and the state and the expiry of the earlier token. The state is `good`,
    `expired` or `used`. The entry never holds a token or its hash.
+
+## What stays of ADR 131 decision 13
+
+This ADR makes decision 13 stricter and keeps its values: the four paths, the
+proof window of 60 seconds, the 60 seconds of `runner.MaxClockSkew`, the 2
+minutes of `runner.NonceTTL`, and the answer `bad-proof`. Only the clock that ends
+a nonce is new, with the refusal of a proof after that time.
 
 ## What the check adds for an honest runner
 
@@ -60,7 +67,7 @@ with the clock of the database.
 - An instance that is behind can now refuse a proof that it accepted before.
   This needs a runner that is behind too: the time of the proof must be more
   than 2 minutes behind the database. So an instance needs to be more than 1
-  minute behind (`runner.NonceMargin`). The error text tells the operator to
+  minute behind (`runner.MaxClockSkew`). The error text tells the operator to
   synchronize the clocks of the server instances.
 
 The refusal is a failure that the operator can see. Before, the same setup

@@ -290,14 +290,14 @@ const (
 	// and the clock of the server. CheckProof accepts a proof at exactly
 	// ProofWindow.
 	ProofWindow = time.Minute
-	// NonceMargin is the time after ProofWindow that an instance may be behind
-	// the clock of the database before the store refuses its proofs with
-	// ErrProofStale. It is no limit for the protection against a replay,
-	// which holds for each difference between the clocks.
-	NonceMargin = time.Minute
+	// MaxClockSkew is the time that an instance may be behind the clock of the
+	// database before the store refuses its proofs with ErrProofStale. It is
+	// no limit for the protection against a replay, which holds for each
+	// difference between the clocks.
+	MaxClockSkew = time.Minute
 	// NonceTTL is the time after the time of a proof for which the store
 	// keeps its nonce and accepts the proof, on the clock of the database.
-	NonceTTL = ProofWindow + NonceMargin
+	NonceTTL = ProofWindow + MaxClockSkew
 	// proofContext starts the signed text, so that a signature of another
 	// protocol never counts as a proof.
 	proofContext = "opendustpan-runner-proof-v1"
