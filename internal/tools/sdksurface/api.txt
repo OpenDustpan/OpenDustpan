@@ -395,15 +395,6 @@ const pkg/breakglass.MinRepeat time.Duration = 3600000000000
 const pkg/breakglass.StateAccepted pkg/breakglass.State = "accepted"
 const pkg/breakglass.StateDisputed pkg/breakglass.State = "disputed"
 const pkg/breakglass.StatePending pkg/breakglass.State = "pending"
-const pkg/changeorder.ChangeCreate pkg/changeorder.ChangeKind = "create"
-const pkg/changeorder.ChangeDelete pkg/changeorder.ChangeKind = "delete"
-const pkg/changeorder.ChangeForget pkg/changeorder.ChangeKind = "forget"
-const pkg/changeorder.ChangeImport pkg/changeorder.ChangeKind = "import"
-const pkg/changeorder.ChangeMove pkg/changeorder.ChangeKind = "move"
-const pkg/changeorder.ChangeRead pkg/changeorder.ChangeKind = "read"
-const pkg/changeorder.ChangeReplace pkg/changeorder.ChangeKind = "replace"
-const pkg/changeorder.ChangeUnknown pkg/changeorder.ChangeKind = "unknown"
-const pkg/changeorder.ChangeUpdate pkg/changeorder.ChangeKind = "update"
 const pkg/changeorder.DefaultIdleTimeout time.Duration = 2592000000000000
 const pkg/changeorder.DefaultPageSize untyped int = 50
 const pkg/changeorder.EventApply pkg/changeorder.Event = "apply"
@@ -418,9 +409,6 @@ const pkg/changeorder.EventRejectAndClose pkg/changeorder.Event = "reject-and-cl
 const pkg/changeorder.EventRequirementsMet pkg/changeorder.Event = "requirements-met"
 const pkg/changeorder.EventSignatureVoid pkg/changeorder.Event = "signature-void"
 const pkg/changeorder.EventThreadOpened pkg/changeorder.Event = "thread-opened"
-const pkg/changeorder.MaskNotStored pkg/changeorder.MaskReason = "not-stored"
-const pkg/changeorder.MaskSensitive pkg/changeorder.MaskReason = "sensitive"
-const pkg/changeorder.MaskUnclassified pkg/changeorder.MaskReason = "unclassified"
 const pkg/changeorder.MaxDescription untyped int = 16384
 const pkg/changeorder.MaxOpenPerNamespace untyped int = 1000
 const pkg/changeorder.MaxOpenPerUnit untyped int = 16
@@ -428,7 +416,6 @@ const pkg/changeorder.MaxPageSize untyped int = 100
 const pkg/changeorder.MaxReason untyped int = 1000
 const pkg/changeorder.MaxRevisions untyped int = 100
 const pkg/changeorder.MaxSubject untyped int = 300
-const pkg/changeorder.MaxSummaryChanges untyped int = 100000
 const pkg/changeorder.MaxTitle untyped int = 200
 const pkg/changeorder.MaxUnits untyped int = 100
 const pkg/changeorder.MethodClose pkg/changeorder.Method = "close"
@@ -436,8 +423,6 @@ const pkg/changeorder.MethodCreate pkg/changeorder.Method = "create"
 const pkg/changeorder.MethodExpire pkg/changeorder.Method = "expire"
 const pkg/changeorder.MethodGet pkg/changeorder.Method = "get"
 const pkg/changeorder.MethodList pkg/changeorder.Method = "list"
-const pkg/changeorder.ReplaceCreateFirst pkg/changeorder.ReplaceOrder = "create-first"
-const pkg/changeorder.ReplaceDeleteFirst pkg/changeorder.ReplaceOrder = "delete-first"
 const pkg/changeorder.StateApplied pkg/changeorder.State = "applied"
 const pkg/changeorder.StateApplying pkg/changeorder.State = "applying"
 const pkg/changeorder.StateApproved pkg/changeorder.State = "approved"
@@ -447,11 +432,6 @@ const pkg/changeorder.StateInReview pkg/changeorder.State = "in-review"
 const pkg/changeorder.StatePartiallyApplied pkg/changeorder.State = "partially-applied"
 const pkg/changeorder.StatePlanFailed pkg/changeorder.State = "plan-failed"
 const pkg/changeorder.StatePlanning pkg/changeorder.State = "planning"
-const pkg/changeorder.ValueAbsent pkg/changeorder.ValueState = "absent"
-const pkg/changeorder.ValueMasked pkg/changeorder.ValueState = "masked"
-const pkg/changeorder.ValueOmitted pkg/changeorder.ValueState = "omitted"
-const pkg/changeorder.ValueShown pkg/changeorder.ValueState = "value"
-const pkg/changeorder.ValueUnknown pkg/changeorder.ValueState = "unknown"
 const pkg/collection.MaxNameLength untyped int = 255
 const pkg/collection.MaxPatternLength untyped int = 64
 const pkg/collection.MaxPatternWildcards untyped int = 3
@@ -2729,7 +2709,6 @@ func (*pkg/blob/s3.Store).Get(ctx context.Context, key pkg/blob.Key) (io.ReadClo
 func (*pkg/blob/s3.Store).ListPage(ctx context.Context, req pkg/blob.PageRequest) (pkg/blob.Page, error)
 func (*pkg/blob/s3.Store).Ping(ctx context.Context) error
 func (*pkg/blob/s3.Store).Put(ctx context.Context, key pkg/blob.Key, r io.Reader) error
-func (*pkg/changeorder.ResourceChange).NeedsAttention() bool
 func (*pkg/collection.PlacementError).Error() string
 func (*pkg/collection.PlacementError).Is(target error) bool
 func (*pkg/collection.PlacementService).Create(ctx context.Context, ns pkg/namespace.Name, in pkg/collection.RuleInput, by pkg/audit.Entry) (pkg/collection.Rule, error)
@@ -3629,11 +3608,6 @@ func (pkg/changeorder.Order).State() pkg/changeorder.State
 func (pkg/changeorder.Order).Title() string
 func (pkg/changeorder.Order).UpdatedAt() time.Time
 func (pkg/changeorder.Order).Version() int64
-func (pkg/changeorder.PlanValue).JSON() encoding/json.RawMessage
-func (pkg/changeorder.PlanValue).Len() int
-func (pkg/changeorder.PlanValue).Reason() pkg/changeorder.MaskReason
-func (pkg/changeorder.PlanValue).Size() int
-func (pkg/changeorder.PlanValue).State() pkg/changeorder.ValueState
 func (pkg/changeorder.Revision).Number() int
 func (pkg/changeorder.Revision).Units() []pkg/identity.Object
 func (pkg/changeorder.State).Known() bool
@@ -4420,26 +4394,18 @@ func pkg/breakglass.CheckVerdict(r pkg/breakglass.Review, state pkg/breakglass.S
 func pkg/breakglass.DefaultSettings() pkg/breakglass.Settings
 func pkg/breakglass.Dispute(r pkg/breakglass.Review, rev pkg/breakglass.Reviewer, note string, now time.Time) (pkg/breakglass.Review, error)
 func pkg/breakglass.Open(id string, u pkg/breakglass.Use, s pkg/breakglass.Settings, cal internal/calendar.Resolved, now time.Time) (pkg/breakglass.Review, error)
-func pkg/changeorder.AbsentValue() pkg/changeorder.PlanValue
-func pkg/changeorder.ChangeKinds() []pkg/changeorder.ChangeKind
 func pkg/changeorder.CheckAgent(m pkg/changeorder.Method, a pkg/changeorder.Actor) error
 func pkg/changeorder.CheckWrite(ns pkg/namespace.Name, w pkg/changeorder.Fenced) error
 func pkg/changeorder.Events() []pkg/changeorder.Event
-func pkg/changeorder.MaskedValue(reason pkg/changeorder.MaskReason) pkg/changeorder.PlanValue
 func pkg/changeorder.NewID() pkg/changeorder.ID
 func pkg/changeorder.NewOrder(in pkg/changeorder.Input, now time.Time) (pkg/changeorder.Order, error)
 func pkg/changeorder.NewRevision(ns pkg/namespace.Name, number int, units []pkg/identity.Object) (pkg/changeorder.Revision, error)
 func pkg/changeorder.Next(from pkg/changeorder.State, e pkg/changeorder.Event) (pkg/changeorder.State, error)
-func pkg/changeorder.OmittedValue(size int) pkg/changeorder.PlanValue
 func pkg/changeorder.ParseID(s string) (pkg/changeorder.ID, error)
 func pkg/changeorder.ParsePageToken(tok string, namespaceID string) (pkg/changeorder.Cursor, error)
 func pkg/changeorder.ParseState(s string) (pkg/changeorder.State, error)
 func pkg/changeorder.Restore(r pkg/changeorder.Record) (pkg/changeorder.Order, error)
-func pkg/changeorder.ShownValue(text encoding/json.RawMessage) pkg/changeorder.PlanValue
 func pkg/changeorder.States() []pkg/changeorder.State
-func pkg/changeorder.UnknownValue() pkg/changeorder.PlanValue
-func pkg/changeorder/changeordertest.RunPlanReader(t *testing.T, reader pkg/changeorder.PlanReader, fx pkg/changeorder/changeordertest.PlanFixtures)
-func pkg/changeorder/changeordertest.RunPlanRevealer(t *testing.T, revealer pkg/changeorder.PlanRevealer, fx pkg/changeorder/changeordertest.PlanFixtures)
 func pkg/changeorder/changeordertest.RunStore(t *testing.T, newStore func(t *testing.T) pkg/changeorder.Store)
 func pkg/collection.CheckPlacementOrder(rules []pkg/collection.Rule, changed string) error
 func pkg/collection.FirstMatch(rules []pkg/collection.Rule, tool string, project string, stack string) (pkg/collection.Rule, bool)
@@ -6090,7 +6056,6 @@ type pkg/breakglass.Store interface{Advance(ctx context.Context, r pkg/breakglas
 type pkg/breakglass.Use struct{Kind pkg/breakglass.Kind; Ref string; Scope pkg/namespace.Name; Object string; Subject string; People []string; Reason string; At time.Time; Until time.Time}
 type pkg/breakglass.Verdict struct{Reviewer string; Note string; Auth pkg/breakglass.AuthKind; AuthAt time.Time; ReviewedAt time.Time; ActAs []string}
 type pkg/changeorder.Actor struct{PrincipalID string; Subject string; Kind pkg/identity.Kind; Agent string}
-type pkg/changeorder.ChangeKind string
 type pkg/changeorder.Closure struct{By pkg/changeorder.Actor; Reason string; At time.Time}
 type pkg/changeorder.Cursor struct{NamespaceID string; CreatedAtMs int64; ID pkg/changeorder.ID}
 type pkg/changeorder.Event string
@@ -6098,24 +6063,13 @@ type pkg/changeorder.Fenced struct{Fence pkg/namespace.Fence; Entries []pkg/audi
 type pkg/changeorder.Filter struct{Namespace pkg/namespace.Name; States []pkg/changeorder.State; Unit string; Author string; PageSize int; PageToken string}
 type pkg/changeorder.ID string
 type pkg/changeorder.Input struct{Namespace pkg/namespace.Name; Title string; Description string; Creator pkg/changeorder.Actor; Units []pkg/identity.Object}
-type pkg/changeorder.MaskReason string
 type pkg/changeorder.Method string
 type pkg/changeorder.Order struct{}
 type pkg/changeorder.Page struct{Orders []pkg/changeorder.Order; NextPageToken string}
-type pkg/changeorder.PlanReader interface{Summarize(ctx context.Context, display io.Reader) (pkg/changeorder.UnitSummary, error); Tool() string}
-type pkg/changeorder.PlanRevealer interface{Reveal(ctx context.Context, display io.Reader) (pkg/changeorder.UnitSummary, error); Tool() string}
-type pkg/changeorder.PlanValue struct{}
 type pkg/changeorder.Record struct{pkg/changeorder.Input; ID pkg/changeorder.ID; State pkg/changeorder.State; Version int64; Revision int; Closure *pkg/changeorder.Closure; CreatedAt time.Time; UpdatedAt time.Time}
-type pkg/changeorder.ReplaceOrder string
-type pkg/changeorder.ResourceChange struct{Address string; Deposed string; Type string; Kind pkg/changeorder.ChangeKind; Order pkg/changeorder.ReplaceOrder; MovedFrom string; Importing bool; ToolAction string; Values []pkg/changeorder.ValueChange; UnknownValues int; ValuesOmitted int}
 type pkg/changeorder.Revision struct{}
 type pkg/changeorder.State string
 type pkg/changeorder.Store interface{CloseChangeOrder(ctx context.Context, id pkg/changeorder.ID, c pkg/changeorder.Closure, version int64, w pkg/changeorder.Fenced) (pkg/changeorder.Order, error); CreateChangeOrder(ctx context.Context, o pkg/changeorder.Order, w pkg/changeorder.Fenced) (pkg/changeorder.Order, error); ExpireChangeOrder(ctx context.Context, id pkg/changeorder.ID, now time.Time, w pkg/changeorder.Fenced) (pkg/changeorder.Order, error); GetChangeOrder(ctx context.Context, id pkg/changeorder.ID) (pkg/changeorder.Order, error); ListChangeOrders(ctx context.Context, q pkg/changeorder.Filter) (pkg/changeorder.Page, error)}
-type pkg/changeorder.UnitSummary struct{Changes []pkg/changeorder.ResourceChange; Outputs *int; Drift *int}
-type pkg/changeorder.ValueChange struct{Path string; Before pkg/changeorder.PlanValue; After pkg/changeorder.PlanValue}
-type pkg/changeorder.ValueState string
-type pkg/changeorder/changeordertest.PlanFixture struct{Name string; Display []byte; Changes []string; UnknownValues int; Masked []string; Secrets []string}
-type pkg/changeorder/changeordertest.PlanFixtures struct{Tool string; Readable []pkg/changeorder/changeordertest.PlanFixture; Hostile []pkg/changeorder/changeordertest.PlanFixture; Unreadable map[string][]byte}
 type pkg/collection.Collection struct{CreatedAt time.Time; ID string; Ref pkg/collection.Ref}
 type pkg/collection.Config struct{Store pkg/collection.Store; Namespaces pkg/namespace.Store; Now func() time.Time}
 type pkg/collection.Move struct{Unit pkg/collection.UnitRef; From pkg/collection.Name; To pkg/collection.Ref; ToID string; EndsLock bool}
@@ -8307,8 +8261,6 @@ var pkg/changeorder.ErrInvalid error
 var pkg/changeorder.ErrLimit error
 var pkg/changeorder.ErrNotAuthor error
 var pkg/changeorder.ErrNotFound error
-var pkg/changeorder.ErrPlanFormat error
-var pkg/changeorder.ErrPlanTooLarge error
 var pkg/changeorder.ErrReasonRequired error
 var pkg/changeorder.ErrTransition error
 var pkg/collection.ErrAlreadyExists error

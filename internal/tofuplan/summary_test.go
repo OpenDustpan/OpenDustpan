@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/plansummary"
+	"opendustpan.org/opendustpan/internal/plansummary/plansummarytest"
 	"opendustpan.org/opendustpan/internal/tofuplan"
-	"opendustpan.org/opendustpan/pkg/changeorder"
-	"opendustpan.org/opendustpan/pkg/changeorder/changeordertest"
 )
 
 // realPlan is the text of `tofu show -json` of OpenTofu 1.12.12 for
@@ -35,10 +35,10 @@ func planWith(change string) []byte {
 }
 
 // fixtures returns the plans of the conformance suite.
-func fixtures() changeordertest.PlanFixtures {
-	return changeordertest.PlanFixtures{
+func fixtures() plansummarytest.PlanFixtures {
+	return plansummarytest.PlanFixtures{
 		Tool: "opentofu",
-		Readable: []changeordertest.PlanFixture{
+		Readable: []plansummarytest.PlanFixture{
 			{
 				Name: "a real plan", Display: realPlan,
 				Changes: []string{
@@ -101,7 +101,7 @@ func fixtures() changeordertest.PlanFixtures {
 }
 
 // hostilePlans returns plans whose marks are missing or do not fit.
-func hostilePlans() []changeordertest.PlanFixture {
+func hostilePlans() []plansummarytest.PlanFixture {
 	const secret = "hunter-two"
 
 	cases := []struct{ name, after, marks, path string }{
@@ -136,10 +136,10 @@ func hostilePlans() []changeordertest.PlanFixture {
 		},
 	}
 
-	out := make([]changeordertest.PlanFixture, 0, len(cases)+1)
+	out := make([]plansummarytest.PlanFixture, 0, len(cases)+1)
 
 	for _, tc := range cases {
-		out = append(out, changeordertest.PlanFixture{
+		out = append(out, plansummarytest.PlanFixture{
 			Name: tc.name,
 			Display: planWith(`{"actions":["create"],"before":null,"before_sensitive":false,"after":` +
 				tc.after + tc.marks + `}`),
@@ -148,20 +148,20 @@ func hostilePlans() []changeordertest.PlanFixture {
 	}
 
 	return append(out,
-		changeordertest.PlanFixture{
+		plansummarytest.PlanFixture{
 			Name: "a mark on one side only",
 			Display: planWith(`{"actions":["update"],"before":{"a":"hunter-two"},"after":{"a":"other"},` +
 				`"before_sensitive":{},"after_sensitive":{"a":true}}`),
 			Changes: nil, UnknownValues: 0, Masked: []string{"r.a /a"}, Secrets: []string{secret, "other"},
 		},
-		changeordertest.PlanFixture{
+		plansummarytest.PlanFixture{
 			Name: "a copy of a sensitive variable",
 			Display: []byte(`{"format_version":"1.2","planned_values":{},"variables":{"p":{"value":"hunter-two"}},` +
 				`"configuration":{"root_module":{"variables":{"p":{"sensitive":true}}}},"resource_changes":[` +
 				`{"address":"r.a","change":{"actions":["create"],"after":{"a":"hunter-two"},"before_sensitive":false,"after_sensitive":{}}}]}`),
 			Changes: nil, UnknownValues: 0, Masked: []string{"r.a /a"}, Secrets: []string{secret},
 		},
-		changeordertest.PlanFixture{
+		plansummarytest.PlanFixture{
 			Name: "a copy of a sensitive output",
 			Display: []byte(
 				`{"format_version":"1.2","planned_values":{},"output_changes":{"o":{"actions":["create"],"after":"hunter-two","after_sensitive":true}},` +
@@ -178,13 +178,13 @@ func hostilePlans() []changeordertest.PlanFixture {
 func TestSummaryReader(t *testing.T) {
 	t.Parallel()
 
-	changeordertest.RunPlanReader(t, tofuplan.SummaryReader{}, fixtures())
+	plansummarytest.RunPlanReader(t, tofuplan.SummaryReader{}, fixtures())
 }
 
 func TestSummaryRevealer(t *testing.T) {
 	t.Parallel()
 
-	changeordertest.RunPlanRevealer(t, tofuplan.SummaryRevealer{}, fixtures())
+	plansummarytest.RunPlanRevealer(t, tofuplan.SummaryRevealer{}, fixtures())
 }
 
 func TestSummarizeRealPlan(t *testing.T) {
@@ -200,7 +200,7 @@ func TestSummarizeRealPlan(t *testing.T) {
 	}
 
 	type row struct {
-		order     changeorder.ReplaceOrder
+		order     plansummary.ReplaceOrder
 		movedFrom string
 		importing bool
 	}
@@ -214,8 +214,8 @@ func TestSummarizeRealPlan(t *testing.T) {
 	}
 
 	want := map[string]row{
-		"terraform_data.created_first": {changeorder.ReplaceCreateFirst, "", false},
-		"terraform_data.replaced":      {changeorder.ReplaceDeleteFirst, "", false},
+		"terraform_data.created_first": {plansummary.ReplaceCreateFirst, "", false},
+		"terraform_data.replaced":      {plansummary.ReplaceDeleteFirst, "", false},
 		"terraform_data.new":           {"", "terraform_data.old", false},
 		"terraform_data.imported":      {"", "", true},
 	}
@@ -230,32 +230,32 @@ func TestSummaryKinds(t *testing.T) {
 
 	cases := []struct {
 		actions                string
-		plain, moved, imported changeorder.ChangeKind
+		plain, moved, imported plansummary.ChangeKind
 		toolAction             string
 	}{
-		{`["create"]`, changeorder.ChangeCreate, changeorder.ChangeCreate, changeorder.ChangeImport, ""},
-		{`["read"]`, changeorder.ChangeRead, changeorder.ChangeRead, changeorder.ChangeImport, ""},
-		{`["update"]`, changeorder.ChangeUpdate, changeorder.ChangeMove, changeorder.ChangeImport, ""},
-		{`["no-op"]`, "", changeorder.ChangeMove, changeorder.ChangeImport, ""},
-		{`["delete"]`, changeorder.ChangeDelete, changeorder.ChangeDelete, changeorder.ChangeDelete, ""},
-		{`["forget"]`, changeorder.ChangeForget, changeorder.ChangeForget, changeorder.ChangeForget, ""},
-		{`["create","delete"]`, changeorder.ChangeReplace, changeorder.ChangeReplace, changeorder.ChangeReplace, ""},
+		{`["create"]`, plansummary.ChangeCreate, plansummary.ChangeCreate, plansummary.ChangeImport, ""},
+		{`["read"]`, plansummary.ChangeRead, plansummary.ChangeRead, plansummary.ChangeImport, ""},
+		{`["update"]`, plansummary.ChangeUpdate, plansummary.ChangeMove, plansummary.ChangeImport, ""},
+		{`["no-op"]`, "", plansummary.ChangeMove, plansummary.ChangeImport, ""},
+		{`["delete"]`, plansummary.ChangeDelete, plansummary.ChangeDelete, plansummary.ChangeDelete, ""},
+		{`["forget"]`, plansummary.ChangeForget, plansummary.ChangeForget, plansummary.ChangeForget, ""},
+		{`["create","delete"]`, plansummary.ChangeReplace, plansummary.ChangeReplace, plansummary.ChangeReplace, ""},
 		{
 			`["forget","create"]`,
-			changeorder.ChangeUnknown,
-			changeorder.ChangeUnknown,
-			changeorder.ChangeUnknown,
+			plansummary.ChangeUnknown,
+			plansummary.ChangeUnknown,
+			plansummary.ChangeUnknown,
 			"forget,create",
 		},
-		{`["Explode"]`, changeorder.ChangeUnknown, changeorder.ChangeUnknown, changeorder.ChangeUnknown, ""},
-		{`["no-op\u001b[2J"]`, changeorder.ChangeUnknown, changeorder.ChangeUnknown, changeorder.ChangeUnknown, ""},
-		{`["a","b","c","d","e"]`, changeorder.ChangeUnknown, changeorder.ChangeUnknown, changeorder.ChangeUnknown, ""},
+		{`["Explode"]`, plansummary.ChangeUnknown, plansummary.ChangeUnknown, plansummary.ChangeUnknown, ""},
+		{`["no-op\u001b[2J"]`, plansummary.ChangeUnknown, plansummary.ChangeUnknown, plansummary.ChangeUnknown, ""},
+		{`["a","b","c","d","e"]`, plansummary.ChangeUnknown, plansummary.ChangeUnknown, plansummary.ChangeUnknown, ""},
 	}
 
 	for _, tc := range cases {
 		for _, variant := range []struct {
 			name, resource, change string
-			want                   changeorder.ChangeKind
+			want                   plansummary.ChangeKind
 		}{
 			{"plain", "", "", tc.plain},
 			{"moved", `"previous_address":"r.b",`, "", tc.moved},
@@ -273,7 +273,7 @@ func TestSummaryKinds(t *testing.T) {
 				continue
 			}
 
-			var got changeorder.ResourceChange
+			var got plansummary.ResourceChange
 			if len(summary.Changes) > 0 {
 				got = summary.Changes[0]
 			}
@@ -319,10 +319,10 @@ func TestSummaryTooLarge(t *testing.T) {
 
 	change := `{"address":"a","change":{"actions":["no-op"]}}`
 	body := `{"format_version":"1.2","resource_changes":[` + change +
-		strings.Repeat(","+change, changeorder.MaxSummaryChanges) + `]}`
+		strings.Repeat(","+change, plansummary.MaxSummaryChanges) + `]}`
 
 	_, err := tofuplan.SummaryReader{}.Summarize(t.Context(), strings.NewReader(body))
-	if !errors.Is(err, changeorder.ErrPlanTooLarge) {
+	if !errors.Is(err, plansummary.ErrPlanTooLarge) {
 		t.Errorf("error = %v, want ErrPlanTooLarge", err)
 	}
 }
@@ -337,7 +337,7 @@ func TestRevealShowsBothSides(t *testing.T) {
 		t.Fatalf("Reveal: %v", err)
 	}
 
-	i := slices.IndexFunc(summary.Changes, func(c changeorder.ResourceChange) bool {
+	i := slices.IndexFunc(summary.Changes, func(c plansummary.ResourceChange) bool {
 		return c.Address == "terraform_data.secret"
 	})
 	if i < 0 || len(summary.Changes[i].Values) == 0 {
@@ -357,8 +357,8 @@ func TestRevealShowsBothSides(t *testing.T) {
 func TestSummaryMaskReasons(t *testing.T) {
 	t.Parallel()
 
-	for marks, want := range map[string]changeorder.MaskReason{
-		`{"a":true}`: changeorder.MaskSensitive, `{"a":"yes"}`: changeorder.MaskUnclassified,
+	for marks, want := range map[string]plansummary.MaskReason{
+		`{"a":true}`: plansummary.MaskSensitive, `{"a":"yes"}`: plansummary.MaskUnclassified,
 	} {
 		body := planWith(
 			`{"actions":["create"],"before_sensitive":false,"after":{"a":"x"},"after_sensitive":` + marks + `}`,

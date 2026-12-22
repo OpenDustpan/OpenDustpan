@@ -7,13 +7,13 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/internal/tofuplan"
-	"opendustpan.org/opendustpan/pkg/changeorder"
 )
 
 // readPlan returns the summary of a plan with one change of the type
 // resourceType, and the text of the whole summary.
-func readPlan(t *testing.T, body string) (changeorder.UnitSummary, string) {
+func readPlan(t *testing.T, body string) (plansummary.UnitSummary, string) {
 	t.Helper()
 
 	summary, err := tofuplan.SummaryReader{}.Summarize(t.Context(), strings.NewReader(body))
@@ -29,7 +29,7 @@ func readPlan(t *testing.T, body string) (changeorder.UnitSummary, string) {
 
 		for j := range c.Values {
 			v := &c.Values[j]
-			if v.After.State() == changeorder.ValueUnknown {
+			if v.After.State() == plansummary.ValueUnknown {
 				fmt.Fprintf(&text, "%s unknown\n", v.Path)
 
 				continue
@@ -227,7 +227,7 @@ func TestSummaryLimitsTheSensitiveValues(t *testing.T) {
 	body.WriteString(`]}`)
 
 	_, err := tofuplan.SummaryReader{}.Summarize(t.Context(), strings.NewReader(body.String()))
-	if !errors.Is(err, changeorder.ErrPlanTooLarge) {
+	if !errors.Is(err, plansummary.ErrPlanTooLarge) {
 		t.Errorf("error = %v, want ErrPlanTooLarge", err)
 	}
 }

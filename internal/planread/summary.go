@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"slices"
 
-	"opendustpan.org/opendustpan/pkg/changeorder"
+	"opendustpan.org/opendustpan/internal/plansummary"
 )
 
 const (
@@ -21,24 +21,24 @@ const (
 
 // Summary collects the changes of one plan under the limits of a summary.
 type Summary struct {
-	changes []changeorder.ResourceChange
+	changes []plansummary.ResourceChange
 	listed  int
 	bytes   int
 }
 
 // Add adds one change with the values that Compare found.
 func (s *Summary) Add(
-	change changeorder.ResourceChange,
+	change plansummary.ResourceChange,
 	values Values,
 ) error {
 	for _, address := range []string{change.Address, change.MovedFrom, change.Type, change.Deposed} {
 		if len(address) > maxAddress {
-			return fmt.Errorf("%w: a name has more than %d bytes", changeorder.ErrPlanFormat, maxAddress)
+			return fmt.Errorf("%w: a name has more than %d bytes", plansummary.ErrPlanFormat, maxAddress)
 		}
 	}
 
 	if change.Address == "" {
-		return fmt.Errorf("%w: a change has no address", changeorder.ErrPlanFormat)
+		return fmt.Errorf("%w: a change has no address", plansummary.ErrPlanFormat)
 	}
 
 	s.listed += len(values.List)
@@ -50,12 +50,12 @@ func (s *Summary) Add(
 	}
 
 	if s.bytes > maxSummaryBytes {
-		return fmt.Errorf("%w: its summary has more than %d bytes", changeorder.ErrPlanTooLarge, maxSummaryBytes)
+		return fmt.Errorf("%w: its summary has more than %d bytes", plansummary.ErrPlanTooLarge, maxSummaryBytes)
 	}
 
-	if len(s.changes) >= changeorder.MaxSummaryChanges || s.listed > MaxListed {
+	if len(s.changes) >= plansummary.MaxSummaryChanges || s.listed > MaxListed {
 		return fmt.Errorf("%w: it has more than %d changes or %d values",
-			changeorder.ErrPlanTooLarge, changeorder.MaxSummaryChanges, MaxListed)
+			plansummary.ErrPlanTooLarge, plansummary.MaxSummaryChanges, MaxListed)
 	}
 
 	change.Values = values.List
@@ -68,8 +68,8 @@ func (s *Summary) Add(
 
 // Changes returns the changes, the ones that need attention first. The changes
 // keep the order of the plan in each of the two groups.
-func (s *Summary) Changes() []changeorder.ResourceChange {
-	rank := func(c *changeorder.ResourceChange) int {
+func (s *Summary) Changes() []plansummary.ResourceChange {
+	rank := func(c *plansummary.ResourceChange) int {
 		if c.NeedsAttention() {
 			return 0
 		}
@@ -79,7 +79,7 @@ func (s *Summary) Changes() []changeorder.ResourceChange {
 
 	slices.SortStableFunc(
 		s.changes,
-		func(a, b changeorder.ResourceChange) int {
+		func(a, b plansummary.ResourceChange) int {
 			return cmp.Compare(rank(&a), rank(&b))
 		},
 	)

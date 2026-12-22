@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/planread"
-	"opendustpan.org/opendustpan/pkg/changeorder"
+	"opendustpan.org/opendustpan/internal/plansummary"
 )
 
 const (
@@ -71,9 +71,9 @@ func (c classifier) object(value map[string]any) *planread.Node {
 		switch signature {
 		case assetSig, archiveSig, bytesSig, referenceSig:
 		case secretSig:
-			return hide(changeorder.MaskSensitive, value)
+			return hide(plansummary.MaskSensitive, value)
 		default:
-			return hide(changeorder.MaskUnclassified, value)
+			return hide(plansummary.MaskUnclassified, value)
 		}
 	}
 
@@ -103,7 +103,7 @@ func textNode(text string) *planread.Node {
 	case isComputed(text):
 		return planread.Unknown(1)
 	case text == secretText:
-		return planread.Masked(changeorder.MaskNotStored, text)
+		return planread.Masked(plansummary.MaskNotStored, text)
 	default:
 		return planread.Scalar(text)
 	}
@@ -119,7 +119,7 @@ func isComputed(text string) bool {
 
 // hide returns the masked node of value. A value with an unknown part stays
 // unknown, so that a mask never hides that the plan leaves something open.
-func hide(reason changeorder.MaskReason, value any) *planread.Node {
+func hide(reason plansummary.MaskReason, value any) *planread.Node {
 	if holdsUnknown(value) {
 		return planread.SensitiveUnknown(1)
 	}

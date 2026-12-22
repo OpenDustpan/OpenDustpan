@@ -1,4 +1,6 @@
-package changeorder
+// Package plansummary holds the summary of a stored plan of a job, in the same words
+// for each tool, and the ports that make it.
+package plansummary
 
 import (
 	"bytes"

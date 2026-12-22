@@ -1,4 +1,6 @@
-package changeordertest
+// Package plansummarytest is the conformance suite of the readers of a stored
+// plan.
+package plansummarytest
 
 import (
 	"bytes"
@@ -11,7 +13,7 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"opendustpan.org/opendustpan/pkg/changeorder"
+	"opendustpan.org/opendustpan/internal/plansummary"
 )
 
 // errPart is the error of a display part that a store refuses at its end.
@@ -48,8 +50,8 @@ type PlanFixtures struct {
 	Unreadable map[string][]byte
 }
 
-// RunPlanReader runs the suite of changeorder.PlanReader.
-func RunPlanReader(t *testing.T, reader changeorder.PlanReader, fx PlanFixtures) {
+// RunPlanReader runs the suite of plansummary.PlanReader.
+func RunPlanReader(t *testing.T, reader plansummary.PlanReader, fx PlanFixtures) {
 	t.Helper()
 
 	if got := reader.Tool(); got != fx.Tool || got == "" {
@@ -67,9 +69,9 @@ func RunPlanReader(t *testing.T, reader changeorder.PlanReader, fx PlanFixtures)
 	}
 }
 
-// RunPlanRevealer runs the suite of changeorder.PlanRevealer. Each text of
+// RunPlanRevealer runs the suite of plansummary.PlanRevealer. Each text of
 // Secrets of a readable plan must be in the answer.
-func RunPlanRevealer(t *testing.T, revealer changeorder.PlanRevealer, fx PlanFixtures) {
+func RunPlanRevealer(t *testing.T, revealer plansummary.PlanRevealer, fx PlanFixtures) {
 	t.Helper()
 
 	if got := revealer.Tool(); got != fx.Tool || got == "" {
@@ -97,7 +99,7 @@ func RunPlanRevealer(t *testing.T, revealer changeorder.PlanRevealer, fx PlanFix
 }
 
 // read is Summarize or Reveal.
-type read func(ctx context.Context, display io.Reader) (changeorder.UnitSummary, error)
+type read func(ctx context.Context, display io.Reader) (plansummary.UnitSummary, error)
 
 // runReads runs the cases that the two ports share.
 func runReads(t *testing.T, summarize read, fx PlanFixtures) {
@@ -120,7 +122,7 @@ func runReads(t *testing.T, summarize read, fx PlanFixtures) {
 			t.Parallel()
 
 			summary, err := summarize(t.Context(), bytes.NewReader(body))
-			if !errors.Is(err, changeorder.ErrPlanFormat) {
+			if !errors.Is(err, plansummary.ErrPlanFormat) {
 				t.Errorf("error = %v, want ErrPlanFormat", err)
 			}
 
@@ -193,14 +195,14 @@ func testReadable(t *testing.T, summarize read, plan PlanFixture) {
 }
 
 // checkValues checks that the unknown values come first and are all counted.
-func checkValues(t *testing.T, c *changeorder.ResourceChange) {
+func checkValues(t *testing.T, c *plansummary.ResourceChange) {
 	t.Helper()
 
 	listed, known := 0, false
 
 	for i := range c.Values {
 		v := &c.Values[i]
-		open := v.Before.State() == changeorder.ValueUnknown || v.After.State() == changeorder.ValueUnknown
+		open := v.Before.State() == plansummary.ValueUnknown || v.After.State() == plansummary.ValueUnknown
 		if open {
 			listed++
 		}
@@ -219,7 +221,7 @@ func checkValues(t *testing.T, c *changeorder.ResourceChange) {
 
 // testNoSecret checks that no form of the summary holds a secret, and that
 // each named value is masked on each side that has a value.
-func testNoSecret(t *testing.T, reader changeorder.PlanReader, plan PlanFixture) {
+func testNoSecret(t *testing.T, reader plansummary.PlanReader, plan PlanFixture) {
 	t.Helper()
 
 	summary, err := reader.Summarize(t.Context(), bytes.NewReader(plan.Display))
@@ -255,12 +257,12 @@ func testNoSecret(t *testing.T, reader changeorder.PlanReader, plan PlanFixture)
 }
 
 // visible reports whether v tells something about its content.
-func visible(v changeorder.PlanValue) bool {
-	return v.State() == changeorder.ValueShown || v.State() == changeorder.ValueOmitted
+func visible(v plansummary.PlanValue) bool {
+	return v.State() == plansummary.ValueShown || v.State() == plansummary.ValueOmitted
 }
 
 // shown returns each text of a summary that a person can see.
-func shown(s changeorder.UnitSummary) string {
+func shown(s plansummary.UnitSummary) string {
 	var b strings.Builder
 
 	for i := range s.Changes {
@@ -277,7 +279,7 @@ func shown(s changeorder.UnitSummary) string {
 }
 
 // wantEmpty checks that a read with an error gives no part of a summary.
-func wantEmpty(t *testing.T, s changeorder.UnitSummary) {
+func wantEmpty(t *testing.T, s plansummary.UnitSummary) {
 	t.Helper()
 
 	if len(s.Changes) != 0 || s.Outputs != nil || s.Drift != nil {

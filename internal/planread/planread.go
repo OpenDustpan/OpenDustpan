@@ -13,8 +13,8 @@ import (
 	"fmt"
 	"io"
 
+	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/internal/textbody"
-	"opendustpan.org/opendustpan/pkg/changeorder"
 )
 
 // MaxBytes is the largest document that Open reads.
@@ -37,8 +37,8 @@ const (
 
 // Open reads r to its end and returns the fields of the one JSON object that
 // it holds. It refuses a document above limit bytes with
-// changeorder.ErrPlanTooLarge, and a document that is not one JSON object, or
-// that names a key two times, with changeorder.ErrPlanFormat. An error of r
+// plansummary.ErrPlanTooLarge, and a document that is not one JSON object, or
+// that names a key two times, with plansummary.ErrPlanFormat. An error of r
 // stays in the chain of the error.
 //
 // The keys are exact. A decode into a struct would also accept a key in
@@ -54,21 +54,21 @@ func Open(r io.Reader, limit int64) (map[string]json.RawMessage, error) {
 	}
 
 	if int64(len(body)) > limit {
-		return nil, fmt.Errorf("%w: it has more than %d bytes", changeorder.ErrPlanTooLarge, limit)
+		return nil, fmt.Errorf("%w: it has more than %d bytes", plansummary.ErrPlanTooLarge, limit)
 	}
 
 	// The check needs no memory, so it comes before the decode.
 	size := measure(body)
 	if size.depth > maxNesting || size.elements > maxDocElements || size.items > maxFields {
 		return nil, fmt.Errorf("%w: it has more than %d levels, %d values or %d fields",
-			changeorder.ErrPlanTooLarge, maxNesting, maxDocElements, maxFields)
+			plansummary.ErrPlanTooLarge, maxNesting, maxDocElements, maxFields)
 	}
 
 	var doc map[string]json.RawMessage
 
 	// The error of textbody names the rule and holds no part of the body.
 	if err := textbody.Unmarshal(body, &doc, textbody.Object(), textbody.AllowUnknownFields()); err != nil {
-		return nil, fmt.Errorf("%w: %w", changeorder.ErrPlanFormat, err)
+		return nil, fmt.Errorf("%w: %w", plansummary.ErrPlanFormat, err)
 	}
 
 	return doc, nil
@@ -110,7 +110,7 @@ func Text(raw json.RawMessage, what string) (string, error) {
 
 	var out string
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return "", fmt.Errorf("%w: %s is not a text", changeorder.ErrPlanFormat, what)
+		return "", fmt.Errorf("%w: %s is not a text", plansummary.ErrPlanFormat, what)
 	}
 
 	return out, nil
@@ -124,7 +124,7 @@ func Flag(raw json.RawMessage, what string) (bool, error) {
 
 	var out bool
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return false, fmt.Errorf("%w: %s is not true or false", changeorder.ErrPlanFormat, what)
+		return false, fmt.Errorf("%w: %s is not true or false", plansummary.ErrPlanFormat, what)
 	}
 
 	return out, nil
@@ -138,7 +138,7 @@ func Each(raw json.RawMessage, limit int, what string, visit func(item json.RawM
 		return 0, nil
 	}
 
-	notList := fmt.Errorf("%w: %s is not a list", changeorder.ErrPlanFormat, what)
+	notList := fmt.Errorf("%w: %s is not a list", plansummary.ErrPlanFormat, what)
 
 	in := scanner{raw: raw, at: 0}
 	if !in.take('[') {
@@ -155,7 +155,7 @@ func Each(raw json.RawMessage, limit int, what string, visit func(item json.RawM
 		count++
 
 		if count > limit {
-			return 0, fmt.Errorf("%w: %s has more than %d items", changeorder.ErrPlanTooLarge, what, limit)
+			return 0, fmt.Errorf("%w: %s has more than %d items", plansummary.ErrPlanTooLarge, what, limit)
 		}
 
 		item := in.value()
@@ -181,7 +181,7 @@ func EachField(
 		return nil
 	}
 
-	notObject := fmt.Errorf("%w: %s is not an object", changeorder.ErrPlanFormat, what)
+	notObject := fmt.Errorf("%w: %s is not an object", plansummary.ErrPlanFormat, what)
 
 	in := scanner{raw: raw, at: 0}
 	if !in.take('{') {
@@ -190,7 +190,7 @@ func EachField(
 
 	for count := 0; !in.take('}'); count++ {
 		if count >= limit {
-			return fmt.Errorf("%w: %s has more than %d fields", changeorder.ErrPlanTooLarge, what, limit)
+			return fmt.Errorf("%w: %s has more than %d fields", plansummary.ErrPlanTooLarge, what, limit)
 		}
 
 		if count > 0 && !in.take(',') {
@@ -225,14 +225,14 @@ func Value(raw json.RawMessage, what string) (any, error) {
 	}
 
 	if measure(raw).elements > MaxElements {
-		return nil, fmt.Errorf("%w: %s holds more than %d values", changeorder.ErrPlanTooLarge, what, MaxElements)
+		return nil, fmt.Errorf("%w: %s holds more than %d values", plansummary.ErrPlanTooLarge, what, MaxElements)
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 
 	if err := dec.Decode(&out); err != nil {
-		return nil, fmt.Errorf("%w: %s is not JSON", changeorder.ErrPlanFormat, what)
+		return nil, fmt.Errorf("%w: %s is not JSON", plansummary.ErrPlanFormat, what)
 	}
 
 	return out, nil
