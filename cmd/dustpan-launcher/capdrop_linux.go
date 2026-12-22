@@ -15,6 +15,10 @@ import (
 // holds a capability ends. It never makes a check pass.
 const envRestarted = "DUSTPAN_LAUNCHER_RESTARTED"
 
+// ownBinary names the binary that runs, also when another file replaced it at
+// its path.
+const ownBinary = "/proc/self/exe"
+
 // errCapabilitiesKept reports a system that gives capabilities back at execve.
 var errCapabilitiesKept = errors.New("the launcher started again with no capability, but the system gave it one")
 
@@ -50,16 +54,13 @@ func dropCapabilities(log *slog.Logger) error {
 		return nil
 	}
 
-	if os.Getenv(envRestarted) != "" {
+	// A preset variable with no value also counts, so that it cannot cause an
+	// endless loop of starts.
+	if _, ok := os.LookupEnv(envRestarted); ok {
 		return errCapabilitiesKept
 	}
 
-	exe, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("find the launcher binary: %w", err)
-	}
-
-	if err = unix.Capset(&header, &empty[0]); err != nil {
+	if err := unix.Capset(&header, &empty[0]); err != nil {
 		return fmt.Errorf("empty the capability sets: %w", err)
 	}
 
@@ -67,5 +68,5 @@ func dropCapabilities(log *slog.Logger) error {
 
 	// A return from Exec is always an error. The launcher then ends.
 	return fmt.Errorf("start the launcher again with no capability: %w",
-		unix.Exec(exe, os.Args, append(os.Environ(), envRestarted+"=1")))
+		unix.Exec(ownBinary, os.Args, append(os.Environ(), envRestarted+"=1")))
 }

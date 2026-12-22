@@ -213,27 +213,34 @@ func TestASecondStartWithACapabilityEnds(t *testing.T) {
 
 	needCapabilities(t, grep)
 
-	srv := newSessionServer()
-	srv.steps = []protocol.Step{hookStep("never", grep, "^NoNewPrivs:", "/proc/self/status")}
+	// The variable with no value counts too.
+	for _, value := range []string{"1", ""} {
+		t.Run("value "+value, func(t *testing.T) {
+			t.Parallel()
 
-	ts := httptest.NewTLSServer(srv)
-	t.Cleanup(ts.Close)
+			srv := newSessionServer()
+			srv.steps = []protocol.Step{hookStep("never", grep, "^NoNewPrivs:", "/proc/self/status")}
 
-	start := defaultStart(t)
-	start.attr, start.env = privileged(), []string{envRestarted + "=1"}
+			ts := httptest.NewTLSServer(srv)
+			t.Cleanup(ts.Close)
 
-	code, stderr := runAgainstWith(t, ts, buildLauncher(t), &start)
-	if code != int(launcher.ExitSandbox) || !strings.Contains(stderr, errCapabilitiesKept.Error()) ||
-		strings.Contains(stderr, restartLine) {
-		t.Fatalf("exit %d, want %d with %q and no second start: %s",
-			code, launcher.ExitSandbox, errCapabilitiesKept, stderr)
-	}
+			start := defaultStart(t)
+			start.attr, start.env = privileged(), []string{envRestarted + "=" + value}
 
-	srv.mu.Lock()
-	defer srv.mu.Unlock()
+			code, stderr := runAgainstWith(t, ts, buildLauncher(t), &start)
+			if code != int(launcher.ExitSandbox) || !strings.Contains(stderr, errCapabilitiesKept.Error()) ||
+				strings.Contains(stderr, restartLine) {
+				t.Fatalf("exit %d, want %d with %q and no second start: %s",
+					code, launcher.ExitSandbox, errCapabilitiesKept, stderr)
+			}
 
-	if srv.finished != nil || len(srv.logs) != 0 {
-		t.Fatalf("finish = %+v with %d logs, want no session", srv.finished, len(srv.logs))
+			srv.mu.Lock()
+			defer srv.mu.Unlock()
+
+			if srv.finished != nil || len(srv.logs) != 0 {
+				t.Fatalf("finish = %+v with %d logs, want no session", srv.finished, len(srv.logs))
+			}
+		})
 	}
 }
 
