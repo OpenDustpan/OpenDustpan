@@ -46,17 +46,16 @@ func takeWorkspace(ctx context.Context, tx Tx, t transition, req applyRequest) e
 		return err
 	}
 
-	claims, err := tx.UnitClaims(ctx, req.fence, next.Spec.Unit.UnitID())
-	if err != nil {
-		return takeError(err)
-	}
+	err := tx.WithUnitClaims(ctx, req.fence, next.Spec.Unit.UnitID(), func(claims workspace.ClaimTx) error {
+		ask, err := wholeClaimOf(ctx, claims, t)
+		if err != nil {
+			return err
+		}
 
-	ask, err := wholeClaimOf(ctx, claims, t)
-	if err != nil {
-		return takeError(err)
-	}
+		_, err = wholeclaim.Take(ctx, claims, ask)
 
-	_, err = wholeclaim.Take(ctx, claims, ask)
+		return err
+	})
 
 	return takeError(err)
 }

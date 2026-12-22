@@ -170,10 +170,24 @@ func insertJobClaim(t *testing.T, s ClaimFinalizeStore, fence namespace.Fence, w
 	}
 
 	claim := workspace.Claim{
-		ID: id, WorkspaceID: ws, Base: "sv-base", Addresses: []string{"null_resource.a"}, Principal: "alice",
-		JobID: job, Trigger: "", State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "",
-		StrictCase: jc.strict, RefusalCase: workspace.StrictNone, PlanID: planID,
-		StartedAt: now(), EndedAt: time.Time{}, LeaseEndsAt: jc.lease, RenewedAt: time.Time{},
+		ID:             id,
+		WorkspaceID:    ws,
+		Base:           "sv-base",
+		NoState:        false,
+		Addresses:      []string{"null_resource.a"},
+		Principal:      "alice",
+		JobID:          job,
+		Trigger:        "",
+		State:          workspace.ClaimAccepted,
+		BlockerID:      "",
+		OverlapAddress: "",
+		StrictCase:     jc.strict,
+		RefusalCase:    workspace.StrictNone,
+		PlanID:         planID,
+		StartedAt:      now(),
+		EndedAt:        time.Time{},
+		LeaseEndsAt:    jc.lease,
+		RenewedAt:      time.Time{},
 	}
 
 	err := s.WithClaims(ctx, ws, fence, func(tx workspace.ClaimTx) error {
