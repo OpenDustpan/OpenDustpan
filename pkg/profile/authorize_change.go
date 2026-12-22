@@ -22,7 +22,7 @@ type documentChange struct {
 // profile:manage. A refusal writes an audit entry with the outcome denied. Each
 // write that replaces a document calls it, so no write has its own rule.
 func (s *Service) authorizeChange(ctx context.Context, a *Actor, c documentChange) ([]flagChange, error) {
-	routing, flags := routingChanges(c.before, c.after, c.arrived), flagChanges(c.before, c.after, c.arrived)
+	routing, flags := diffRouting(c.before, c.after, c.arrived), flagChanges(c.before, c.after, c.arrived)
 
 	var missing []identity.Action
 

@@ -294,12 +294,12 @@ func (d *Document) storedText() ([]byte, error) {
 // with the same entry ID, bytes and access, and a login block with the ID of
 // another block.
 func RoutingChanges(before, after *Document) []string {
-	return routingChanges(before, after, arrival{plain: nil, noID: nil}).changes
+	return diffRouting(before, after, arrival{plain: nil, noID: nil}).changes
 }
 
-// routingChanges is RoutingChanges for a document that arrived in a request, where a
+// diffRouting is RoutingChanges for a document that arrived in a request, where a
 // $secret is no stored secret.
-func routingChanges(before, after *Document, arrived arrival) routingDiff {
+func diffRouting(before, after *Document, arrived arrival) routingDiff {
 	b, a := before.orEmpty(), after.orEmpty()
 
 	var out []string
@@ -328,7 +328,18 @@ func routingChanges(before, after *Document, arrived arrival) routingDiff {
 		}
 	}
 
-	return append(out, changedReads(b, a, tainted)...)
+	diff := routingDiff{changes: append(out, changedReads(b, a, tainted)...), missingIDs: nil}
+	diff.add(movedBlockIDs(b, a)...)
+
+	for _, s := range unboundSecrets(b, a, arrived) {
+		diff.add(s.at)
+
+		if arrived.noID[s.id] {
+			diff.missingIDs = append(diff.missingIDs, s.at)
+		}
+	}
+
+	return diff
 }
 
 // changedReads returns the paths of reads whose value differs between the two
@@ -381,18 +392,7 @@ func (d *Document) expressionOrder(reads map[string][]string) []string {
 		}
 	}
 
-	diff := routingDiff{changes: out, missingIDs: nil}
-	diff.add(movedBlockIDs(b, a)...)
-
-	for _, s := range unboundSecrets(b, a, arrived) {
-		diff.add(s.at)
-
-		if arrived.noID[s.id] {
-			diff.missingIDs = append(diff.missingIDs, s.at)
-		}
-	}
-
-	return diff
+	return out
 }
 
 // blockChanges compares the blocks of one group in two documents. It returns

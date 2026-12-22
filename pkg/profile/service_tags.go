@@ -16,6 +16,8 @@ type tagChange struct {
 	Name     TagName
 	Revision int
 	Reason   string
+	// flags are the flags that the move sets or clears.
+	flags []flagChange
 }
 
 // latestTag is the tag latest of p, which names its newest revision.
@@ -72,7 +74,7 @@ func (s *Service) Tag(ctx context.Context, a *Actor, t Target, name TagName) (Pr
 func (s *Service) SetTag(
 	ctx context.Context, a *Actor, t Target, name TagName, revision int,
 ) (Profile, Tag, error) {
-	in := tagChange{Name: name, Revision: revision, Reason: a.By.Reason}
+	in := tagChange{Name: name, Revision: revision, Reason: a.By.Reason, flags: nil}
 
 	p, err := s.findAuthorized(ctx, a, t, identity.ActionProfileWrite)
 	if err != nil {
@@ -96,15 +98,13 @@ func (s *Service) SetTag(
 		return p, from, nil
 	}
 
-	var flags []flagChange
-
 	if in.Revision > 0 {
-		if flags, err = s.checkMove(ctx, a, p, from.Revision, in.Revision); err != nil {
+		if in.flags, err = s.checkMove(ctx, a, p, from.Revision, in.Revision); err != nil {
 			return Profile{}, Tag{}, err
 		}
 	}
 
-	return s.writeTag(ctx, a, p, from.Revision, in, flags)
+	return s.writeTag(ctx, a, p, from.Revision, in)
 }
 
 // checkTagChange checks a tag write before the service reads the store.
@@ -239,9 +239,7 @@ func (s *Service) refuse(ctx context.Context, a *Actor, p Profile, missing []ide
 
 // writeTag stores the move of the tag in.Name of p from the revision from,
 // with its audit entry, and sends the notification.
-func (s *Service) writeTag(
-	ctx context.Context, a *Actor, p Profile, from int, in tagChange, flags []flagChange,
-) (Profile, Tag, error) {
+func (s *Service) writeTag(ctx context.Context, a *Actor, p Profile, from int, in tagChange) (Profile, Tag, error) {
 	fence, err := s.fence(ctx, p.Namespace)
 	if err != nil {
 		return Profile{}, Tag{}, err
@@ -259,7 +257,7 @@ func (s *Service) writeTag(
 	})
 	e.Changes = append(e.Changes, tagAuditChange(in.Name, from, in.Revision))
 
-	if err = s.store.SetTag(ctx, move, fence, append([]audit.Entry{e}, flagEntries(&e, flags)...)); err != nil {
+	if err = s.store.SetTag(ctx, move, fence, append([]audit.Entry{e}, flagEntries(&e, in.flags)...)); err != nil {
 		return Profile{}, Tag{}, fmt.Errorf("set tag %s of %s: %w", in.Name, p.Name, err)
 	}
 

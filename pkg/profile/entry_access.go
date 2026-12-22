@@ -44,10 +44,10 @@ func OpenAccessCount(entries []Entry) int {
 	writes, count := false, 0
 
 	for i := range entries {
-		switch entries[i].EffectiveAccess() {
-		case AccessWrite:
-			writes = true
-		case AccessDefault:
+		access := entries[i].EffectiveAccess()
+		writes = writes || access == AccessWrite
+
+		if access == AccessDefault {
 			count++
 		}
 	}

@@ -150,7 +150,8 @@ that the code of a stranger can hold the secret.
 These changes need `profile:manage` as well as `profile:write`. Of the built-in
 roles, `admin`, `account-administrator` and `site-administrator` hold both:
 
-- You set or clear a flag, or remove an entry or a block that has one.
+- You set or clear a flag, or save a document without an entry or a block that
+  had one.
 - You put a `$sealed` text into an entry with a flag, and the entry did not hold
   that text before. A new `$secret` needs no `profile:manage`.
 - You change a block with a flag, or a value that the block reads.
@@ -164,7 +165,8 @@ refusal.
 A block with a flag reads only values of its own document. The save answers 400
 when an input reads an import, another block, `$env`, a value that the document
 does not hold or a secret with `$access: write`, directly or through other
-expressions.
+expressions. It also answers 400 when an expression reads a later one: move the
+other one up.
 
 ### IDs of entries and login blocks
 

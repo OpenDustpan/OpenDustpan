@@ -3711,6 +3711,7 @@
           "profile.conflict",
           "profile.deletion-protected",
           "profile.final",
+          "profile.flag-change-needs-manage",
           "profile.import-cycle",
           "profile.in-use",
           "profile.invalid",
@@ -7878,6 +7879,12 @@
           "access": {
             "type": "string"
           },
+          "allowReviewUnitApplies": {
+            "type": "boolean"
+          },
+          "allowUntrustedPreviews": {
+            "type": "boolean"
+          },
           "description": {
             "type": "string"
           },
@@ -7904,6 +7911,8 @@
           }
         },
         "required": [
+          "allowReviewUnitApplies",
+          "allowUntrustedPreviews",
           "path",
           "secret"
         ],
@@ -7946,6 +7955,9 @@
       },
       "ProfileLoginBlock": {
         "properties": {
+          "allowUntrustedPreviews": {
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -7954,6 +7966,7 @@
           }
         },
         "required": [
+          "allowUntrustedPreviews",
           "name"
         ],
         "type": "object"
@@ -7996,6 +8009,12 @@
           },
           "sha256": {
             "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/WarningEntry"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -13125,6 +13144,21 @@
         "required": [
           "labels",
           "references"
+        ],
+        "type": "object"
+      },
+      "WarningEntry": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
         ],
         "type": "object"
       },

@@ -233,8 +233,8 @@ func TestDeniedEntryNamesBothActions(t *testing.T) {
 
 	fx := newGuardFixture(t)
 
-	if _, err := saveAs(t, fx, "writer", "root",
-		swapParts(t, documentOf(t, fx, "root", 1), "read", "preview", "$sealed")); err == nil {
+	doc := swapParts(t, documentOf(t, fx, "root", 1), "read", "preview", "$sealed")
+	if _, err := saveAs(t, fx, "writer", "root", doc); err == nil {
 		t.Fatal("the save succeeded")
 	}
 
@@ -254,15 +254,10 @@ func TestAllowedWithWriteOnly(t *testing.T) {
 	doc := documentOf(t, fx, "root", 1)
 
 	line := lineOf(t, doc, "preview")
-	_, rest, _ := strings.Cut(line, "$sealed: ")
-	fresh := strings.Replace(line, "$sealed: "+rest[:strings.Index(rest, ",")], "$secret: p2", 1)
+	fresh := strings.Replace(line, "$sealed: "+partOf(t, line, "$sealed"), "$secret: p2", 1)
 
-	for what, text := range map[string]string{
-		"a new plain secret in an entry with a flag": strings.Replace(doc, line, fresh, 1),
-	} {
-		if _, err := saveAs(t, fx, "writer", "root", text); err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
+	if _, err := saveAs(t, fx, "writer", "root", strings.Replace(doc, line, fresh, 1)); err != nil {
+		t.Fatalf("a new plain secret in an entry with a flag: %v", err)
 	}
 
 	stored := documentOf(t, fx, "root", 2)
@@ -298,117 +293,124 @@ func TestSealedTextComesBack(t *testing.T) {
 	}
 }
 
-// TestMovesCheckSecretsAndFlags rolls back, moves a tag and retracts.
-func TestMovesCheckSecretsAndFlags(t *testing.T) {
+func rollbackTo(t *testing.T, fx openFixture, subject, name string, to int) error {
+	t.Helper()
+
+	p, err := fx.m.Get(t.Context(), fx.ns, profile.RefByName(profile.Name(name)))
+	if err != nil {
+		t.Fatalf("get %s: %v", name, err)
+	}
+
+	target := profile.Target{Namespace: fx.ns, Ref: profile.RefByName(profile.Name(name))}
+	_, _, err = fx.svc.Rollback(t.Context(), openActor(subject), target, p.Latest, to)
+
+	return err
+}
+
+func moveProd(t *testing.T, fx openFixture, subject, name string, revision int) error {
+	t.Helper()
+
+	target := profile.Target{Namespace: fx.ns, Ref: profile.RefByName(profile.Name(name))}
+	_, _, err := fx.svc.SetTag(t.Context(), openActor(subject), target, "prod", revision)
+
+	return err
+}
+
+func mustMoveProd(t *testing.T, fx openFixture, name string, revision int) {
+	t.Helper()
+
+	if err := moveProd(t, fx, "admin", name, revision); err != nil {
+		t.Fatalf("tag: %v", err)
+	}
+}
+
+// TestMovesCheckFlags rolls back and moves a tag to a revision with a flag.
+func TestMovesCheckFlags(t *testing.T) {
 	t.Parallel()
 
-	target := func(fx openFixture) profile.Target {
-		return profile.Target{Namespace: fx.ns, Ref: profile.RefByName("root")}
+	fx := newGuardFixture(t)
+	mustSaveRoot(t, fx, strings.Replace(documentOf(t, fx, "root", 1), ", $allowUntrustedPreviews: true", "", 1))
+
+	want := refusal{true, []string{"values.db.preview"}, nil}
+	wantRefusal(t, fx, rollbackTo(t, fx, "opener", "root", 1), want, 0)
+
+	mustMoveProd(t, fx, "root", 2)
+	wantRefusal(t, fx, moveProd(t, fx, "opener", "root", 1), want, 1)
+	mustMoveProd(t, fx, "root", 1)
+
+	if e := lastEntry(t, fx); e.Action != string(manage) || e.Changes[2].Key != "allowUntrustedPreviews" ||
+		*e.Changes[2].Old != "false" || e.Changes[2].New != "true" {
+		t.Errorf("entry of the flag = %+v", e)
 	}
-	rollback := func(fx openFixture, subject string) error {
-		_, _, err := fx.svc.Rollback(t.Context(), openActor(subject), target(fx), 2, 1)
 
-		return err
+	if err := rollbackTo(t, fx, "admin", "root", 1); err != nil {
+		t.Errorf("rollback as a caller with each action: %v", err)
 	}
-	moveTag := func(fx openFixture, subject string, revision int) error {
-		_, _, err := fx.svc.SetTag(t.Context(), openActor(subject), target(fx), "prod", revision)
+}
 
-		return err
+// TestMovesCheckAccess rolls back, moves a tag and retracts to a revision where a
+// secret has another access.
+func TestMovesCheckAccess(t *testing.T) {
+	t.Parallel()
+
+	fx := newGuardFixture(t)
+	mustSaveRoot(t, fx, strings.Replace(documentOf(t, fx, "root", 1), "$access: write, $id", "$access: read, $id", 1))
+	mustSaveRoot(t, fx, documentOf(t, fx, "root", 2))
+	mustMoveProd(t, fx, "root", 2)
+
+	want := refusal{false, []string{"values.db.write"}, nil}
+	wantRefusal(t, fx, moveProd(t, fx, "writer", "root", 1), want, 0)
+
+	fx.grants["manager"] = []identity.Action{read, manage}
+	by := openActor("manager")
+	by.By.Reason = "a test"
+
+	_, _, err := fx.svc.Retract(t.Context(), by,
+		profile.Target{Namespace: fx.ns, Ref: profile.RefByName("root")}, 2, 1)
+	wantRefusal(t, fx, err, want, 1)
+	wantRefusal(t, fx, rollbackTo(t, fx, "writer", "root", 1), want, 2)
+}
+
+// TestMovesOfTheSameSecrets need no more than profile:write.
+func TestMovesOfTheSameSecrets(t *testing.T) {
+	t.Parallel()
+
+	fx := newGuardFixture(t)
+	mustSaveRoot(t, fx, documentOf(t, fx, "root", 1)+"  note: x\n")
+	mustMoveProd(t, fx, "root", 2)
+
+	if err := moveProd(t, fx, "writer", "root", 1); err != nil {
+		t.Errorf("move of the tag: %v", err)
 	}
 
-	t.Run("flag", func(t *testing.T) {
-		t.Parallel()
+	if err := rollbackTo(t, fx, "writer", "root", 1); err != nil {
+		t.Errorf("rollback: %v", err)
+	}
+}
 
-		fx := newGuardFixture(t)
-		mustSaveRoot(t, fx, strings.Replace(documentOf(t, fx, "root", 1), ", $allowUntrustedPreviews: true", "", 1))
+// TestMovesWithNoIDs moves between revisions from before the server made IDs.
+func TestMovesWithNoIDs(t *testing.T) {
+	t.Parallel()
 
-		want := refusal{true, []string{"values.db.preview"}, nil}
-		wantRefusal(t, fx, rollback(fx, "opener"), want, 0)
+	fx := newGuardFixture(t)
+	createOpenProfile(t, fx, "old", "schemaVersion: 1\nvalues:\n  a: { $secret: x }\n")
 
-		if err := moveTag(fx, "admin", 2); err != nil {
-			t.Fatalf("tag: %v", err)
-		}
+	doc := documentOf(t, fx, "old", 1)
+	line := lineOf(t, doc, "a")
+	doc = strings.Replace(doc, ", $id: "+partOf(t, line, "$id"), "", 1)
 
-		wantRefusal(t, fx, moveTag(fx, "opener", 1), want, 1)
+	storeOpenRevision(t, fx, "old", doc)
+	storeOpenRevision(t, fx, "old", doc+"  b: 1\n")
+	mustMoveProd(t, fx, "old", 2)
 
-		if err := moveTag(fx, "admin", 1); err != nil {
-			t.Fatalf("tag: %v", err)
-		}
+	// The caller sent no text, so no answer names an $id line.
+	want := refusal{false, []string{"values.a"}, nil}
+	wantRefusal(t, fx, moveProd(t, fx, "writer", "old", 3), want, 0)
+	wantRefusal(t, fx, rollbackTo(t, fx, "writer", "old", 2), want, 1)
 
-		if e := lastEntry(t, fx); e.Action != string(manage) || e.Changes[2].Key != "allowUntrustedPreviews" ||
-			*e.Changes[2].Old != "false" || e.Changes[2].New != "true" {
-			t.Errorf("entry of the flag = %+v", e)
-		}
-
-		if err := rollback(fx, "admin"); err != nil {
-			t.Errorf("rollback as a caller with each action: %v", err)
-		}
-	})
-
-	t.Run("access", func(t *testing.T) {
-		t.Parallel()
-
-		fx := newGuardFixture(t)
-		mustSaveRoot(t, fx, strings.Replace(documentOf(t, fx, "root", 1), "$access: write, $id", "$access: read, $id", 1))
-		mustSaveRoot(t, fx, documentOf(t, fx, "root", 2))
-
-		want := refusal{false, []string{"values.db.write"}, nil}
-		if err := moveTag(fx, "admin", 2); err != nil {
-			t.Fatalf("tag: %v", err)
-		}
-
-		wantRefusal(t, fx, moveTag(fx, "writer", 1), want, 0)
-
-		fx.grants["manager"] = []identity.Action{read, manage}
-		by := openActor("manager")
-		by.By.Reason = "a test"
-
-		_, _, err := fx.svc.Retract(t.Context(), by, target(fx), 2, 1)
-		wantRefusal(t, fx, err, want, 1)
-
-		_, _, err = fx.svc.Rollback(t.Context(), openActor("writer"), target(fx), 3, 1)
-		wantRefusal(t, fx, err, want, 2)
-	})
-
-	t.Run("the same secrets", func(t *testing.T) {
-		t.Parallel()
-
-		fx := newGuardFixture(t)
-		mustSaveRoot(t, fx, documentOf(t, fx, "root", 1)+"  note: x\n")
-
-		if err := moveTag(fx, "admin", 2); err != nil {
-			t.Fatalf("tag: %v", err)
-		}
-
-		if err := moveTag(fx, "writer", 1); err != nil {
-			t.Errorf("move of the tag: %v", err)
-		}
-
-		if err := rollback(fx, "writer"); err != nil {
-			t.Errorf("rollback: %v", err)
-		}
-	})
-
-	t.Run("no IDs", func(t *testing.T) {
-		t.Parallel()
-
-		fx := newGuardFixture(t)
-		createOpenProfile(t, fx, "old", "schemaVersion: 1\n")
-		storeOpenRevision(t, fx, "old", "schemaVersion: 1\nvalues:\n  a: { $sealed: eA== }\n")
-		storeOpenRevision(t, fx, "old", "schemaVersion: 1\nvalues:\n  a: { $sealed: eA== }\n  b: 1\n")
-
-		old := profile.Target{Namespace: fx.ns, Ref: profile.RefByName("old")}
-		if _, _, err := fx.svc.SetTag(t.Context(), openActor("admin"), old, "prod", 2); err != nil {
-			t.Fatalf("tag: %v", err)
-		}
-
-		_, _, err := fx.svc.SetTag(t.Context(), openActor("writer"), old, "prod", 3)
-		wantRefusal(t, fx, err, refusal{false, []string{"values.a"}, nil}, 0)
-
-		// The caller of a rollback sent no text, so the answer names no $id line.
-		_, _, err = fx.svc.Rollback(t.Context(), openActor("writer"), old, 3, 2)
-		wantRefusal(t, fx, err, refusal{false, []string{"values.a"}, nil}, 1)
-	})
+	if err := rollbackTo(t, fx, "opener", "old", 2); err != nil {
+		t.Errorf("rollback with profile:open: %v", err)
+	}
 }
 
 // TestCreateWithAFlag creates a profile with a flag.
@@ -425,7 +427,8 @@ func TestCreateWithAFlag(t *testing.T) {
 		t.Errorf("the refused create made a profile: %v", err)
 	}
 
-	if _, _, err = fx.svc.Create(t.Context(), openActor("manager"), fx.ns, newProfileInput("two", doc, "")); err != nil {
+	_, _, err = fx.svc.Create(t.Context(), openActor("manager"), fx.ns, newProfileInput("two", doc, ""))
+	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
 

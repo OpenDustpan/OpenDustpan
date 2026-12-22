@@ -3,6 +3,7 @@ package profile
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -14,7 +15,8 @@ var (
 	// foreignName is a name of an expression that reads outside values. A name
 	// after a dot or in an index is a key.
 	foreignName = regexp.MustCompile(
-		`(?:^|[^.\p{L}\p{Nd}_$'"])((?:providers|rotators|imports|profiles|context)\b(?:` + pathSegment1 + `)?)`)
+		`(?:^|[^.\p{L}\p{Nd}_$'"])((?:providers|rotators|imports|profiles|context)\b(?:` + pathSegment1 + `)?)`,
+	)
 	envName = regexp.MustCompile(`\$env\b`)
 )
 
@@ -25,6 +27,10 @@ type blockInputs struct {
 	doc  *Document
 	name string
 	seen map[string]bool
+	// order is the expressions of the document in the order of the open.
+	order []string
+	// current is the expression that follow reads, or "" for the block.
+	current string
 }
 
 // checkFlaggedBlocks checks the flag of each login block.
@@ -44,7 +50,10 @@ func (d *Document) checkFlaggedBlocks() error {
 				ErrInvalid, topProviders, b.entry.Path, blockPreviews, login.Value)
 		}
 
-		in := blockInputs{doc: d, name: b.entry.Path, seen: map[string]bool{}}
+		in := blockInputs{
+			doc: d, name: b.entry.Path, seen: map[string]bool{},
+			order: d.expressionOrder(map[string][]string{"": {}}), current: "",
+		}
 		if err := in.follow(b.node); err != nil {
 			return err
 		}
@@ -89,7 +98,7 @@ func (in *blockInputs) followText(text string) error {
 			continue
 		}
 
-		if err = in.followExpression(span.text); err != nil {
+		if err := in.followExpression(span.text); err != nil {
 			return err
 		}
 	}
@@ -114,7 +123,7 @@ func (in *blockInputs) followExpression(source string) error {
 	}
 
 	for _, p := range refsInText("${" + bare + "}") {
-		if err = in.followPath(p); err != nil {
+		if err := in.followPath(p); err != nil {
 			return err
 		}
 	}
@@ -125,6 +134,17 @@ func (in *blockInputs) followExpression(source string) error {
 // followPath checks the value at p and what it reads.
 func (in *blockInputs) followPath(p []string) error {
 	key := joinSegments(p)
+
+	// The open computes the expressions in order, so the reader of a later one gets
+	// the value of an import. This check runs for each reader of the path.
+	if at := slices.Index(in.order, in.current); at >= 0 {
+		for _, later := range in.doc.expressionOrder(map[string][]string{key: p}) {
+			if slices.Index(in.order, later) >= at {
+				return in.refuse(later + " in " + in.current + ", because it comes later: move it up")
+			}
+		}
+	}
+
 	if in.seen[key] {
 		return nil
 	}
@@ -158,6 +178,11 @@ func (in *blockInputs) followValue(at string, n *yaml.Node) error {
 	if access := mapGet(n, keyEntryAccess); isEntryMap(n) && access != nil && access.Value == string(AccessWrite) {
 		return in.refuse(at + ", because its access is write")
 	}
+
+	reader := in.current
+	in.current = at
+
+	defer func() { in.current = reader }()
 
 	return in.follow(n)
 }

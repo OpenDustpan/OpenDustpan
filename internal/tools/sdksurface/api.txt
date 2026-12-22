@@ -5232,6 +5232,7 @@ func pkg/profile.NewSession(p pkg/profile.SessionParams) (pkg/profile.Session, e
 func pkg/profile.NewSessionID() string
 func pkg/profile.NormalizeIssuer(raw string) string
 func pkg/profile.ObjectOf(ns pkg/namespace.Name, id pkg/profile.ID) (pkg/identity.Object, error)
+func pkg/profile.OpenAccessCount(entries []pkg/profile.Entry) int
 func pkg/profile.ParseDocument(text []byte) (*pkg/profile.Document, error)
 func pkg/profile.ParseID(s string) (pkg/profile.ID, error)
 func pkg/profile.ParseKeyID(s string) (pkg/profile.KeyID, error)
@@ -7215,7 +7216,7 @@ type pkg/profile.DeletedPage struct{Next *pkg/profile.DeletedCursor; Profiles []
 type pkg/profile.Deletion struct{pkg/profile.Anchor; PurgeAfter time.Time}
 type pkg/profile.Discovery struct{Issuer string; JWKSURI string; ResponseTypesSupported []string; SubjectTypesSupported []string; IDTokenSigningAlgValuesSupported []string; ScopesSupported []string; ClaimsSupported []string}
 type pkg/profile.Document struct{}
-type pkg/profile.Entry struct{Path string; ID string; Access string; Secret bool; Final bool; NeverStore bool; Description string; Kind string; Value any}
+type pkg/profile.Entry struct{Path string; ID string; Access string; AllowUntrustedPreviews bool; AllowReviewUnitApplies bool; Secret bool; Final bool; NeverStore bool; Description string; Kind string; Value any}
 type pkg/profile.Evaluation struct{Value any; Kind string; Paths [][]string}
 type pkg/profile.Evaluator interface{Eval(ctx context.Context, source string, values map[string]any) (pkg/profile.Evaluation, error)}
 type pkg/profile.ExpiredCursor struct{PurgeAfter time.Time; Namespace pkg/namespace.Name; ID pkg/profile.ID}
@@ -7266,7 +7267,7 @@ type pkg/profile.RevisionStore interface{Referrers(ctx context.Context, ns pkg/n
 type pkg/profile.RotationKind string
 type pkg/profile.RotationOptions struct{Kind pkg/profile.RotationKind; Promote bool}
 type pkg/profile.RotationPlan struct{Moves []pkg/profile.KeyMove; NewActive bool; NewNext bool}
-type pkg/profile.RoutingError struct{Changes []string}
+type pkg/profile.RoutingError struct{Changes []string; MissingIDs []string}
 type pkg/profile.Sealer interface{Decrypt(ctx context.Context, scope pkg/secret.Scope, ciphertexts [][]byte) ([][]byte, error); Encrypt(ctx context.Context, scope pkg/secret.Scope, plaintexts [][]byte) ([][]byte, error)}
 type pkg/profile.Secret struct{Path string; Plain string; Sealed []byte}
 type pkg/profile.Service struct{}
@@ -8721,6 +8722,7 @@ var pkg/profile.ErrConflict error
 var pkg/profile.ErrDeletionProtected error
 var pkg/profile.ErrFileVariable error
 var pkg/profile.ErrFinal error
+var pkg/profile.ErrFlagChange error
 var pkg/profile.ErrFreshRequired error
 var pkg/profile.ErrImportCycle error
 var pkg/profile.ErrInUse error

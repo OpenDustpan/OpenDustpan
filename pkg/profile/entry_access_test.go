@@ -129,6 +129,14 @@ func TestFlagRefusals(t *testing.T) {
 		"an import through a value": {
 			block + "with: { a: \"${ values.c }\" } }\nimports: [i]\nvalues: { c: \"${ values.gone }\" }\n", "values.gone",
 		},
+		"a later expression": {
+			block + "with: { a: \"${ values.x }\" } }\nimports: [i]\nvalues:\n  x: \"${ values.y }\"\n  y: \"${ values.z }\"\n" +
+				"  z: 1\n", "values.y in values.x",
+		},
+		"a later expression with two readers": {
+			block + "with: { a: \"${ values.z }\", b: \"${ values.x }\" } }\nvalues:\n  x: \"${ values.y }\"\n" +
+				"  y: \"${ values.w }\"\n  z: \"${ values.y }\"\n  w: 1\n", "values.y in values.x",
+		},
 		"a map with an import": {
 			block + "with: { a: \"${ values.g }\" } }\nimports: [i]\nvalues: { g: { a: 1 } }\n", "values.g",
 		},

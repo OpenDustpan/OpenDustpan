@@ -41,7 +41,7 @@ func TestErrorsHaveCodes(t *testing.T) {
 			http.StatusUnauthorized, errcode.MFAFreshStepRequired,
 		},
 		{
-			"routing change", &profile.RoutingError{Changes: []string{"backend"}},
+			"routing change", &profile.RoutingError{Changes: []string{"backend"}, MissingIDs: nil},
 			http.StatusForbidden, errcode.ProfileRoutingChangeNeedsOpen,
 		},
 		{

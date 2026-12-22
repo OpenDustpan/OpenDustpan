@@ -3,6 +3,7 @@ package profile_test
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -82,7 +83,7 @@ func TestReadShowsFlagsAndWarnings(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	created := f.createAs(t, "admin", "flags", "schemaVersion: 1\nproviders:\n"+
+	created := f.create(t, "flags", "schemaVersion: 1\nproviders:\n"+
 		"  p: { use: login/x, allowUntrustedPreviews: true }\nvalues:\n"+
 		"  r: { $secret: x, $access: read, $allowUntrustedPreviews: true }\n"+
 		"  w: { $secret: x, $access: write, $allowReviewUnitApplies: true }\n  d: { $secret: x }\n")
@@ -110,8 +111,8 @@ func TestReadShowsFlagsAndWarnings(t *testing.T) {
 		t.Errorf("the login block shows no flag: %s", got.body)
 	}
 
-	if len(body.Warnings) != 1 || body.Warnings[0].Code != "default-access" ||
-		body.Warnings[0].Message != "1 entry has no access. Plans receive it." {
+	want := []warningWire{{Code: "default-access", Message: "1 entry has no access. Plans receive it."}}
+	if !slices.Equal(body.Warnings, want) {
 		t.Errorf("warnings = %+v", body.Warnings)
 	}
 }

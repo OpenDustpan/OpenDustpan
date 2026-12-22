@@ -143,6 +143,7 @@ func toRevision(r profile.Revision) revisionEntry {
 		Document:    nil,
 		Entries:     nil,
 		LoginBlocks: nil,
+		Warnings:    nil,
 		Retracted:   nil,
 	}
 

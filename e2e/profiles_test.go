@@ -188,6 +188,7 @@ func profileScenario(t *testing.T, env *e2e.Env, tool string) {
 	profileDiff(t, env, one)
 	profileKeyedCreate(t, env, tool)
 	profileProxyExport(t, env, tool)
+	profileFlags(t, env, tool)
 	imported := profileImportChecks(t, env, tool)
 
 	profileStep(t, env, profileRequest("a write with a stale tag is refused",
@@ -301,6 +302,101 @@ func profileGrantOnOne(t *testing.T, env *e2e.Env, tool, id string) {
 			Method: http.MethodGet, Path: step.path, Body: "", Want: step.want, Check: nil, Scheme: "token",
 		})
 	}
+}
+
+// profileFlags creates a profile with a flag as the platform engineer. A principal
+// that can only write the profile saves a new value, and cannot clear the flag.
+func profileFlags(t *testing.T, env *e2e.Env, tool string) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	body, err := json.Marshal(
+		map[string]string{"name": "e2e-" + tool + "-flags", "document": "schemaVersion: 1\nvalues:\n" +
+			"  a: { $secret: " + profileSecret + ", $access: read, $allowUntrustedPreviews: true }\n"},
+	)
+	if err != nil {
+		t.Fatalf("encode profile body: %v", err)
+	}
+
+	var tag profileTag
+
+	profileStep(t, env, profileRequest("create a profile with a flag ("+tool+")",
+		http.MethodPost, profilesBase, http.StatusCreated).withBody(string(body)).checking(tag.remember))
+
+	one := profilesBase + "/" + tag.id
+	stored := ""
+
+	profileStep(t, env, profileRequest("the read shows the flag ("+tool+")",
+		http.MethodGet, one+"/revisions/latest", http.StatusOK).checking(func(answer string) error {
+		var got struct {
+			Document string `json:"document"`
+		}
+
+		if decodeErr := json.Unmarshal([]byte(answer), &got); decodeErr != nil {
+			return fmt.Errorf("decode %s: %w", answer, decodeErr)
+		}
+
+		stored = got.Document
+
+		return profileMasked(`"allowUntrustedPreviews":true`)(answer)
+	}))
+
+	token := profileWriter(t, env, tool, tag.id)
+
+	for _, step := range []struct {
+		name, document string
+		want           int
+		check          func(string) error
+	}{
+		{
+			"cannot clear the flag", strings.Replace(stored, ", $allowUntrustedPreviews: true", "", 1),
+			http.StatusForbidden, profileMasked(`profile.flag-change-needs-manage`, `values.a`),
+		},
+		{"adds a value", stored + "  b: 1\n", http.StatusCreated, profileMasked(`"revision":2`)},
+	} {
+		text, encodeErr := json.Marshal(map[string]string{"document": step.document})
+		if encodeErr != nil {
+			t.Fatalf("encode profile body: %v", encodeErr)
+		}
+
+		env.APIStepWithHeadersAs(ctx, t, token, e2e.APIStepSpec{
+			UserAgent: profileAgent, Name: "a writer of the profile " + step.name + " (" + tool + ")",
+			Method: http.MethodPost, Path: one + "/revisions", Body: string(text), Want: step.want, Check: step.check,
+			Scheme: "token",
+		}, map[string]string{"If-Match": tag.etag})
+	}
+}
+
+// profileWriter returns the token of a principal that can only read and write the
+// profile id.
+func profileWriter(t *testing.T, env *e2e.Env, tool, id string) string {
+	t.Helper()
+
+	var writer e2ePrincipal
+	principalCall(t.Context(), t, env, principalStep{
+		http.MethodPost, "/api/server/principals", `{"subject":"profile-writer-` + tool + `","kind":"service"}`,
+		http.StatusCreated,
+	}, &writer)
+
+	var token e2eToken
+	principalCall(t.Context(), t, env, principalStep{
+		http.MethodPost, "/api/server/service-tokens", `{"principalID":"` + writer.ID + `","name":"ci"}`,
+		http.StatusCreated,
+	}, &token)
+
+	var role e2eRole
+	principalCall(t.Context(), t, env, principalStep{
+		http.MethodPost, "/api/server/roles",
+		`{"name":"profile-writer-` + tool + `","actions":["profile:read","profile:write"]}`, http.StatusCreated,
+	}, &role)
+
+	principalCall(t.Context(), t, env, principalStep{
+		http.MethodPost, "/api/server/namespaces/" + e2e.Namespace + "/profiles/" + id + "/grants",
+		`{"subject":"principal:` + writer.ID + `","role":"` + role.ID + `"}`, http.StatusCreated,
+	}, nil)
+
+	return token.Secret
 }
 
 // profileReads reads the profile in each way, and checks that no read holds

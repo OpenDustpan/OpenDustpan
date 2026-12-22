@@ -107,10 +107,10 @@ func (s *Service) Retract(ctx context.Context, a *Actor, t Target, number, repla
 		return Profile{}, Revision{}, err
 	}
 
-	return s.writeRetract(ctx, a, p, r, flags, Retract{
+	return s.writeRetract(ctx, a, p, flaggedRetract{r: r, flags: flags, rt: Retract{
 		Namespace: p.Namespace, Profile: p.ID, Number: number, Latest: p.Latest, Tags: moving,
 		Record: Retraction{Replacement: replacement, Reason: reason, By: a.Principal.Subject, At: s.now().UTC()},
-	})
+	}})
 }
 
 // retractable reads revision number of p and refuses the newest revision with
@@ -152,16 +152,24 @@ func (s *Service) earlierReplacement(ctx context.Context, p Profile, number int)
 		ErrInvalid, number, p.Name)
 }
 
-// writeRetract stores the retract rt of revision r of p with its audit entry,
+// flaggedRetract is a retract rt of the revision r, with the flags that the move of
+// its tags sets or clears.
+type flaggedRetract struct {
+	r     Revision
+	flags []flagChange
+	rt    Retract
+}
+
+// writeRetract stores the retract in.rt of revision in.r of p with its audit entry,
 // and sends the notification.
 func (s *Service) writeRetract(
 	ctx context.Context,
 	a *Actor,
 	p Profile,
-	r Revision,
-	flags []flagChange,
-	rt Retract,
+	in flaggedRetract,
 ) (Profile, Revision, error) {
+	r, rt := in.r, in.rt
+
 	fence, err := s.fence(ctx, p.Namespace)
 	if err != nil {
 		return Profile{}, Revision{}, err
@@ -179,7 +187,7 @@ func (s *Service) writeRetract(
 		e.Changes = append(e.Changes, tagAuditChange(name, rt.Number, rt.Record.Replacement))
 	}
 
-	if err = s.store.Retract(ctx, rt, fence, append([]audit.Entry{e}, flagEntries(&e, flags)...)); err != nil {
+	if err = s.store.Retract(ctx, rt, fence, append([]audit.Entry{e}, flagEntries(&e, in.flags)...)); err != nil {
 		return Profile{}, Revision{}, fmt.Errorf("retract revision %d of %s: %w", rt.Number, p.Name, err)
 	}
 
