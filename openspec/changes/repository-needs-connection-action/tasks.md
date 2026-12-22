@@ -5,3 +5,7 @@
 - [x] 1.3 The reference page. Check: `make docs-lint`.
 - [x] 1.4 An end-to-end step in `e2e/unit_settings_test.go`: a caller with only `unit:manage` gets 403 for another repository.
 - [x] 1.5 The 403 names the action and who can grant it, and the guide has the case. Test: `TestRefusedRepositoryNamesWhoCanGrant`.
+
+## 2. Decision
+
+- [ ] 2.1 The owner answers the open question of the proposal. Change the rule if the answer is not option A, and archive the change.
