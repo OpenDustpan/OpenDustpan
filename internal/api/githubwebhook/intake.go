@@ -258,7 +258,7 @@ func (h *Handler) reject(ctx context.Context, reason string) {
 	// shares the limiter writes a held count to the audit log of the namespace
 	// that the scope names.
 	key := denylimit.Key{
-		Principal: auditSubject, Action: auditAction, Kind: auditKind + ":" + reason, Scope: audit.ServerScope.String(),
+		Principal: auditSubject, Action: auditAction, Kind: auditKind + ":" + reason, Scope: audit.ServerScope,
 	}
 	decision := h.limiter.Allow(key)
 
