@@ -53,21 +53,13 @@ func checkCancel() stateCheck {
 // destroy`. It returns false for each other kind: a kind that this function
 // does not know has no operation kind that a gate can read.
 func checkUpdate(kind stack.UpdateKind) (stateCheck, bool) {
-	check := stateCheck{action: identity.ActionUnitWrite, op: ""}
+	op, known := map[stack.UpdateKind]gate.OperationKind{
+		stack.KindUpdate:  gate.OperationApply,
+		stack.KindRefresh: gate.OperationRefresh,
+		stack.KindDestroy: gate.OperationDestroy,
+	}[kind]
 
-	//nolint:exhaustive // Each kind with no create route is unknown here, and the default refuses it.
-	switch kind {
-	case stack.KindUpdate:
-		check.op = gate.OperationApply
-	case stack.KindRefresh:
-		check.op = gate.OperationRefresh
-	case stack.KindDestroy:
-		check.op = gate.OperationDestroy
-	default:
-		return check, false
-	}
-
-	return check, true
+	return stateCheck{action: identity.ActionUnitWrite, op: op}, known
 }
 
 // unknownKindText is the message of the refusal of an update create whose kind
