@@ -71,7 +71,7 @@ func mtlsRefusals(t *testing.T, store e2e.Store) {
 					Method:    http.MethodPost,
 					Path:      trustBundlesPath,
 					Body:      `{"pem":` + jsonText(t, bundle) + `}`,
-					IfMatch:   "",
+					IfMatch:   "", IfNoneMatch: "",
 					UserAgent: trustRuleAgent,
 				},
 			})

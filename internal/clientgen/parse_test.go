@@ -525,6 +525,12 @@ func profileChecks() []publishedCheck {
 			return o.IdempotencyKey && o.IfMatch == model.IfMatchNone && o.Body != nil && o.Body.Required &&
 				o.Result.ETag
 		}},
+		{"setGate", "takes If-Match or If-None-Match", func(o model.Operation) bool {
+			return o.CreateOnly && o.IfMatch == model.IfMatchOptional
+		}},
+		{"deleteGate", "takes no If-None-Match", func(o model.Operation) bool {
+			return !o.CreateOnly && o.IfMatch == model.IfMatchOptional
+		}},
 		{"createProfileRevision", "takes Idempotency-Key and a required If-Match", func(o model.Operation) bool {
 			return o.IdempotencyKey && o.IfMatch == model.IfMatchRequired && o.Body != nil && o.Body.Required &&
 				o.Result.ETag

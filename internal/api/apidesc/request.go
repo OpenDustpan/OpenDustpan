@@ -272,6 +272,7 @@ var requestHeaders = map[string]string{
 	"Content-Type":    "the media type of the request body",
 	"Idempotency-Key": "the shared parameter IdempotencyKey",
 	"If-Match":        "the shared parameters IfMatch and IfMatchRequired",
+	"If-None-Match":   "the shared parameter IfNoneMatch",
 	CSRFHeader:        "the security scheme csrfHeader",
 	// The headers below change no answer of a route, or only name where the
 	// request comes from. The description has no place for them.

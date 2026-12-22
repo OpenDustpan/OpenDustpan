@@ -266,10 +266,13 @@ func (m *Middleware) serveCall(
 
 	ref := idempotency.Ref{Principal: c.Principal, Method: r.Method, Path: r.URL.EscapedPath(), Key: key}
 
-	// The query and the If-Match header are part of the request: another
+	// The query and the precondition headers are part of the request: another
 	// query or another precondition is another request.
 	//nolint:forbidigo // The raw query goes into a digest as bytes. No parameter is read from it.
-	material := frame(body, []byte(r.URL.RawQuery), []byte(strings.Join(apidesc.HeaderValues(r, "If-Match"), ",")))
+	material := frame(
+		body, []byte(r.URL.RawQuery), []byte(strings.Join(apidesc.HeaderValues(r, "If-Match"), ",")),
+		[]byte(strings.Join(apidesc.HeaderValues(r, "If-None-Match"), ",")),
+	)
 
 	res, err := m.store.Begin(r.Context(), ref, material, m.now(), opts...)
 	if err != nil {

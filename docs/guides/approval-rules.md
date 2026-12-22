@@ -150,7 +150,9 @@ none. The answer has an `ETag` header with the version.
 
 A `PUT` with no `If-Match` header replaces the stored default, or creates it. A
 `PUT` with `If-Match: "<version>"` replaces that version only. If another
-request changed the default, the server answers 409 and changes nothing.
+request changed the default, the server answers 409 and changes nothing. A `PUT`
+with `If-None-Match: *` only creates the default. If one exists, the server
+answers 412 with the code `gate.object-exists` and changes nothing.
 
 `DELETE` on the same path removes the default and answers 204. It answers 204
 also when the namespace sets no default. After that, the namespace needs no
@@ -215,7 +217,7 @@ percent-encoding: the stack `web/prod` is `web%2Fprod`. The default and the
 rules of a unit stay with the unit, also after a rename. A new unit that has the
 name of a removed unit starts with none.
 
-The routes need the same actions, the same body, the same `If-Match` rules and
+The routes need the same actions, the same body, the same `If-Match` and `If-None-Match` rules and
 the same sign-in as the routes of the namespace. The installation has approval
 rules and no approval default. Its routes need `installation:read-gates` and
 `installation:manage-gates` (see [Roles and actions](#roles-and-actions)).
