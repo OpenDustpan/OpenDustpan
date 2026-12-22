@@ -30,15 +30,21 @@ type enrollmentCodeDoc struct {
 }
 
 // newEnrollmentCodeFixture returns a handler with the enrollment codes over
-// its store. The service has no authorizer, so only an administrator of the
-// identity layer passes its check of the action.
+// its store. The service checks the action with the grants of the store.
 func newEnrollmentCodeFixture(t *testing.T) accessFixture {
 	t.Helper()
 
 	return newAccessFixtureSignIn(t, func(st *sqlite.Store) auditStore { return st }, nil,
 		func(in *apiserver.SignIn, st *sqlite.Store) {
+			authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+				Now: nil, Store: st, Callers: st, Collections: nil, Units: nil, Principals: st,
+			})
+			if err != nil {
+				t.Fatalf("authorizer: %v", err)
+			}
+
 			svc, err := mfasvc.NewEnrollmentCodes(mfasvc.EnrollmentCodesConfig{
-				Store: st, Audit: st, Locks: st, Now: nil, Log: nil, Authorizer: nil,
+				Store: st, Audit: st, Locks: st, Now: nil, Log: nil, Authorizer: authz,
 				Reach: &access.ReachConfig{
 					Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: nil,
 					Settings: access.FixedSettings(true), Now: nil,
