@@ -273,7 +273,17 @@ func (c *Client) send(ctx context.Context, x *call) (*http.Response, error) {
 
 	body.body, resp.Body = resp.Body, body
 
-	if err = checkAnswer(resp, x.target, x.accept); err != nil {
+	err = checkAnswer(resp, x.target, x.accept)
+
+	// An answer can arrive when the idle time or the context has already
+	// ended the request. A refused answer is then not the cause of the end:
+	// the caller tries again after a limit, and never after a refused answer.
+	// A redirect stays a refusal, so that its audit entry is not lost.
+	if ended := ctx.Err(); ended != nil && !errors.Is(err, ErrRedirect) {
+		err = body.cause(ended)
+	}
+
+	if err != nil {
 		return nil, finish(fmt.Errorf("%s %s: %w", x.method, x.target.Redacted(), err), resp.Body.Close())
 	}
 

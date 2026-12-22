@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -449,6 +450,7 @@ func TestClaimSerial_NoClaimStore(t *testing.T) {
 		BlobGuard:          blobguardtest.None{},
 		OnDeleteWait:       nil,
 		ManualLocks:        nil,
+		JobWrites:          jobwritestest.AnyJob[workspace.ID]{},
 		Workspaces:         f.store,
 		States:             f.store,
 		Blobs:              f.blobs,

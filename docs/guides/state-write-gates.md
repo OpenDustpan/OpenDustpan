@@ -140,6 +140,14 @@ check. A state version that names the lock, also a forced write, does not meet
 the check again. An `UNLOCK` of the HTTP backend by the holder of the lock ends
 its own lock and does not meet the check.
 
+A write with a job token is different. A phase that did not pass the apply
+decision can take the lock of its plan, but it cannot write state under that
+lock. The server reads the job when the job token writes a state version or
+declares one, also under a lock, and answers `403` with the code `gate.denied`.
+No gate runs again. A phase that passed the apply decision writes under its
+lock, also while a cancel of the job runs. The TFE-compatible API gives an
+upload URL for a declared version. The upload does not read the job again.
+
 The TFE-compatible API sends no lock ID, so the server stores the access token
 that took the lock. A job token has no stored token ID, so the server stores
 the ID of its job instead. Only that token or that job writes a state version
@@ -190,8 +198,9 @@ CLI sends an access token and no lease, so the server cannot tell the holder of
 the update from another person.
 
 The server does not check these writes yet: a Pulumi update (the create of an
-update, a refresh or a destroy) and a state version with no lock through the
-TFE-compatible API. They keep their earlier behavior. The
+update, a refresh or a destroy) with any credential that is not a job token, and
+a state version with no lock through the TFE-compatible API. They keep their
+earlier behavior. The
 `unchecked` list of the effective value names them (see
 [Check that the gates are on](#check-that-the-gates-are-on)).
 
@@ -201,6 +210,14 @@ the apply decision. The second is a write to a unit of its own job by a phase
 that passed the apply decision. The access limits still hold for a job token.
 Each other write with a job token is denied, also a write to a unit that the
 job does not hold. Such a denial runs no gate and writes no decision record.
+
+These rules also hold when a job token creates a Pulumi update, a refresh or a
+destroy, or starts one. A job in its plan phase can create and start only a
+preview or a dry run. The start has its own check, because another principal
+can have created the update. A job token meets the gates at the create and at
+the start, with the operation kind `apply`, `refresh` or `destroy`. The server
+does not check the Pulumi update of a person yet, so the effective value still
+names `pulumi.update` as `unchecked`.
 
 A write with a job token that one of these two rules allows then meets the
 gates of `state.write`, as the write of a person does. The server writes a
@@ -566,8 +583,16 @@ answer shows `"refProtected":true`. The second answer shows
 - A gate in `evaluate` mode is evaluated and recorded, and has no other effect.
 - A gate in error stops the write when it is in `enforce` mode. A gate with
   `onError: skip` counts as no match. A gate in `evaluate` mode stops nothing.
-- The server fails closed. An engine that does not answer, a store error and an
-  unknown value all refuse the write.
+- When the policy engine does not answer, a gate in `enforce` mode refuses the
+  write. A gate with `onError: skip` counts as no match instead. The write goes
+  on only when each gate in `enforce` mode that holds for the write has
+  `onError: skip`. The decision record then shows each of these gates with
+  `error` and `skipped`. When the engine does answer about some of the gates,
+  each of these answers decides as usual.
+- The server fails closed for each other fault, also when each gate has
+  `onError: skip`: a store error, an unknown value, a policy engine whose answer
+  is not valid, and a read of the state that fails. A state that the client
+  encrypted is a known condition and not a fault. An access limit never skips.
 
 ## The decision record
 
