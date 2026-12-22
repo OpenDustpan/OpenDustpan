@@ -54,9 +54,10 @@ func TestEveryEnvVarHasADeclaration(t *testing.T) {
 			continue
 		}
 
-		// DUSTPAN_DEV marks a shell that holds the dev credentials. No flag
-		// or key sets it, so it is a marker and not a setting.
-		if name == "DUSTPAN_DEV" {
+		// DUSTPAN_DEV marks a shell that holds the dev credentials, and
+		// DUSTPAN_LAUNCHER_RESTARTED marks the second start of the launcher. No
+		// flag or key sets them, so they are markers and not settings.
+		if name == "DUSTPAN_DEV" || name == "DUSTPAN_LAUNCHER_RESTARTED" {
 			continue
 		}
 
