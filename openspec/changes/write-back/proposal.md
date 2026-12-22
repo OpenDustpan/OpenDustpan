@@ -20,8 +20,9 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| API edit names a file outside the editable config files | Edit refused: path is not an editable config file. Fix the path and send the edit again. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job}` |
+| API edit names a file outside the editable config files | Edit refused: path is not an editable config file. The answer names the files that the unit settings allow. Fix the path and send the edit again. | `GET` of the settings of the unit (`docs/reference/unit-settings-api.md`) |
 | The key changed on the branch after the start of the job | Job failed: the job names the file and the key, and no value. Send the edit again. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job}` |
+| A direct push finds that a teammate changed a different key of the same file | Job failed: the job names the file. Send the edit again, so that it starts from the new commit. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job}` |
 | Forge call fails during the deliver phase | Write-back failed on the forge. Read the job record for the error class, then send the edit again. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job}` |
 | API edit fails with 409 `runner.pool-required` | The namespace has no runner pool for jobs, so the server does not push the edit to the forge. No job starts. Make a pool, then send the edit again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 
@@ -47,12 +48,12 @@ Out of scope:
 
 - Runner jobs, plan phases, and stored plans
 - Pull request automation and apply after merge
-- The values of a changed key in the answer of the job: the job names the file and the key. ADR 101 decision 3 says that the console shows both values. The console reads them from git with the rights of the person, in a change of its own
+- The values of a changed key in the answer of the job: the job names the file and the key. ADR 101 decision 3 says that the console shows both values. The console reads them from git with the rights of the person, in a change of its own (#5631)
 - A check that an OpenTofu variable is sensitive: `*.tfvars.json` does not say it
 - Nested key paths, HCL `.tfvars` files, and an edit of a secret value: an edit replaces the whole value of one top-level key, and the server refuses an edit of a Pulumi `secure` value
 - Profile opens and secret handling in jobs
 
-Depends on: the NEW port method `Reviews.FindReview` in `pkg/forge`, which this change adds. The job routes are on main.
+Depends on: the NEW port methods `Reviews.FindReview` and `Reviews.FindReviewCommit` in `pkg/forge`, which this change adds. The job routes are on main.
 
 ## Usability
 
@@ -66,6 +67,9 @@ Where the path still costs the person time or surprises them:
 Each fact names its file, line and function on main. The change specifies only the difference.
 
 - The job model has the executor kind `write-back`, the phase `deliver`, the durable kinds and the lookup rule. Nothing claims `job.write-back`. (`pkg/job/executor.go`)
+- The job store starts `job.abandon` only for a cancel, a rejection or an expiry after the record of a delivery. (`internal/store/jobstore/events.go (func followUpOf)`)
+- The job store compares the whole specification and the request hash for an idempotency key. (`internal/store/jobstore/store.go (func sameKey)`)
+- The server stores no email address of a principal. It stores the linked GitHub account. (`pkg/forgelink`)
 - The planner refuses each executor but `runner`, and refuses edits. (`pkg/dustpan/jobservice.go (func checkPlanRequest)`)
 - The Forge port binds the branch and the digest of the changes in the proof of a commit. (`pkg/forge/forge.go (func DeliveryOf)`)
 - `runner.ErrPoolRequired` and the code `runner.pool-required` exist. (`pkg/runner/runner.go`, `internal/errcode/catalog_runner.go`)
@@ -87,14 +91,16 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "Write-back does `apply` only."
 - Quote: "The team's CI closes a write-back job."
 - Effect: This change implements the write-back deliver phase in the server, the config-only edit rule, the apply-only rule, and the CI-close rule for the job.
-- Conflict: none.
+- The consequence "Write-back needs no runner" does not hold: ADR 407 decision 5 (owner) needs a pool. The unit settings give write-back as the built-in executor when the namespace has no pool, and a start with edits is then refused with `runner.pool-required`. This change does not alter that built-in value.
+- Conflict: none, with ADR 407 decision 5 as the newer rule.
 
 **ADR 100: A shared job model on durable operations.**
 
 - Decisions that apply: 7, 11, 12 and 15.
 - Quote: "A review request that a person closes without a merge ends the job `rejected`, as a rejection in OpenDustpan does."
 - Effect: This change records the merge and the close. It adds the handlers of `job.abandon` and `job.verify`.
-- Conflict: none.
+- Extension of decision 12: `job.abandon` runs "after a cancel, a rejection or an expiry of a job that delivered". A commit can exist with no record of the delivery, so this change starts it also for a failed job and for a job with no record. The effect of the operation stays the same.
+- Conflict: none. The change adds cases and removes none.
 
 - Decision 15 compares the state commit with the delivered commit. After a squash or a rebase the delivered commit is not in the history, so the check uses the merge commit that the host gives.
 
@@ -118,6 +124,21 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: The start and the deliver phase check for a runner pool for jobs.
 - Conflict: none.
 
+**ADR 110: decision 5** (Self-service in git).
+
+- Effect: A Self-service request gives its own delivery and its own file. The rules of the REST route for the delivery and the files do not apply to it.
+- Conflict: none.
+
+**ADR 125: decision 2** (agent modes).
+
+- Effect: The jobs API sets no agent today, so no agent starts a write-back. A change that lets an agent start one must refuse a direct push in the mode `approve-first`.
+- Conflict: none.
+
+**ADR 103 and ADR 271** (gates and audit of a job; the forge port).
+
+- Effect: The gates of a job apply to a write-back job as they are. The port gets two methods and one interface, with conformance cases.
+- Conflict: none.
+
 ## Open questions
 
 none
@@ -130,7 +151,7 @@ Questions considered and answered:
 - Does the commit go to the branch head or open a review request? ADR 101 decision 3 answers it. By default the commit goes to the new branch `dustpan/<job ID>` and the server opens a review request (`job.DeliveryReviewRequest`: "It is the default."). The unit settings can name `direct-push`. The commit then goes to the branch of the code location, and a refusal by branch protection fails the job.
 - Who can choose a direct push? A principal that can change the unit settings (`unit:manage`). The start request has no field for the delivery, so a principal with only `unit:write-back` cannot skip the review.
 - Which forge errors retry and which fail the write-back job without retry? Decided in the spec. Retryable is transport errors, timeouts, 429 and 5xx with bounded retry; refused is each other 4xx, with no retry.
-- What exact trailer and author does the write-back commit carry? ADR 101 decision 3 and ADR 336 decision 1 answer it. The line needs the email address of the person, and a commit makes it visible to each reader of the repository. The guide says so. The commit has the line `Dustpan-Job: <job ID>`. Its author is the identity of the connection, and a `Co-authored-by` line names the person. The line uses the no-reply address of the linked GitHub account, or else a verified email address. With no such address the message gives the display name only.
+- What exact trailer and author does the write-back commit carry? ADR 101 decision 3 and ADR 336 decision 1 answer it. The line needs the email address of the person, and a commit makes it visible to each reader of the repository. The guide says so. The commit has the line `Dustpan-Job: <job ID>`. Its author is the identity of the connection, and a `Co-authored-by` line names the person. The line uses the no-reply address of the linked github.com account. The server stores no verified email address, so issue #5630 holds that second step. With no address the message gives the display name only.
 - Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026, recorded as ADR 407 decision 5: "Each feature that needs the server to act on a unit needs a runner." The API says why. The deliver phase pushes to the forge, so the server acts. The refusal uses the code `runner.pool-required` (design.md, "Runner pool required"). Write-back still runs in the server (ADR 101 decision 3); the pool is a condition of the feature only.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

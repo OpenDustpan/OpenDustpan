@@ -14,7 +14,7 @@ When a principal edits a config value of a unit through the API, the server SHAL
 
 ### Requirement: Review request by default
 
-When the unit settings name no delivery, the server SHALL commit to the new branch `dustpan/<job ID>` and SHALL open a review request into the branch of the code location. When the unit settings name `direct-push`, the server SHALL commit to the branch of the code location. The server SHALL refuse a start request that names a delivery.
+When the unit settings name no delivery, the server SHALL commit to the new branch `dustpan/<job ID>` and SHALL open a review request into the branch of the code location. When the unit settings name `direct-push`, the server SHALL commit to the branch of the code location. The start route SHALL refuse a body that names a delivery.
 
 #### Scenario: Default delivery opens a review request
 - **WHEN** a principal edits a config value of a unit whose settings name no delivery
@@ -64,6 +64,18 @@ When the forge reports the merge of the review request of a job, the server SHAL
 - **WHEN** the event of the merge does not arrive and the server starts again
 - **THEN** one read of the review request records the merge
 
+#### Scenario: Merge before a cancel
+- **WHEN** the review request merged, the event did not arrive, and a person cancels the job
+- **THEN** the job records the merge and the server refuses the cancel
+
+#### Scenario: Cancel while the forge does not answer
+- **WHEN** a person cancels the job and the read of the review request fails
+- **THEN** the job ends `canceled`, and when the review request merged, the audit log has one entry that names the merge commit
+
+#### Scenario: Merge before an expiry
+- **WHEN** the review request merged, the event did not arrive, and the wait of the job expires
+- **THEN** the job records the merge and does not end `expired`
+
 ### Requirement: Untrusted commit
 
 When a commit has the trailer of the job and the connection did not make it, the server SHALL fail the job with no retry, SHALL record no delivery, and SHALL write one audit entry of the kind `security` with the job, the repository, the commit ID and the failed check, and with no text from the forge.
@@ -94,35 +106,55 @@ When an edit names a Pulumi config key whose value is `secure` in the file, or g
 
 ### Requirement: No branch of a failed job stays
 
-When the deliver phase fails or is canceled after the commit to the branch `dustpan/<job ID>`, the server SHALL close the review request of the branch and delete the branch, and SHALL delete no other branch.
+When a job with a review request ends in a state other than `succeeded` after a claim of its deliver phase, the server SHALL close the review request of the branch and delete the branch, and SHALL delete no other branch.
 
 #### Scenario: Review request refused
 - **WHEN** the forge refuses the review request after the commit
 - **THEN** the job is failed and the branch `dustpan/<job ID>` does not exist
+
+#### Scenario: Failure with no live executor
+- **WHEN** the server stops after the commit to `dustpan/<job ID>` and a reconcile fails the job
+- **THEN** the branch `dustpan/<job ID>` does not exist
+
+#### Scenario: Branch with an untrusted commit
+- **WHEN** the job failed because of a commit that the connection did not make
+- **THEN** the branch stays, so that a person can read the commit
+
+### Requirement: A canceled direct push is not hidden
+
+When a person cancels a job with a direct push while no executor holds its deliver phase, and the phase had a claim, the server SHALL end the job as `failed` with a reason that says that the commit can be on the branch.
+
+#### Scenario: Cancel after a crash of a direct push
+- **WHEN** the server stops after the direct push and before the record of the delivery, and a person cancels the job
+- **THEN** the job is `failed` and not `canceled`, and the reason names the trailer of the commit
 
 ### Requirement: Commit trailer text
 
 When the deliver phase writes the commit, the server SHALL write one trailer line of the form Dustpan-Job: <job ID> in the last paragraph of the commit message, and SHALL name the starting principal in a Co-authored-by line when the server knows an address of the principal.
 
 #### Scenario: Trailer key exact
-- **WHEN** the deliver phase writes the commit
+- **WHEN** the deliver phase writes the commit and the server knows an address of the starting principal
 - **THEN** the last paragraph of the commit message has one line Dustpan-Job: <job ID> and one line Co-authored-by for the starting principal
 
 ### Requirement: Address of the person
 
-When the message names the starting principal, the server SHALL use the no-reply address of the linked GitHub account, or else an email address that the sign-in verified, and no other address. With no such address, the message SHALL give the display name and no Co-authored-by line.
+When the message names the starting principal, the server SHALL use the no-reply address of the linked github.com account, when the connection is on github.com too, and no other address. With no such address, the message SHALL give the display name and no Co-authored-by line.
 
 #### Scenario: Linked account hides the private address
-- **WHEN** the starting principal has a linked GitHub account and a verified email address
-- **THEN** the Co-authored-by line has the address `<ID>+<login>@users.noreply.github.com` and the message does not hold the email address
+- **WHEN** the starting principal has a linked github.com account and the connection is on github.com
+- **THEN** the Co-authored-by line has the address `<ID>+<login>@users.noreply.github.com` and the message holds no other address
 
-#### Scenario: Address that is not verified
-- **WHEN** the only address of the starting principal is not verified
-- **THEN** the message gives the display name, has no Co-authored-by line and does not hold the address
+#### Scenario: Linked account of a different host
+- **WHEN** the linked account of the starting principal or the connection is on a GitHub Enterprise Server
+- **THEN** the message gives the display name and has no Co-authored-by line
 
 #### Scenario: Hostile display name
 - **WHEN** the display name of the starting principal has a line break, `<` or `>`
-- **THEN** the commit message has no Co-authored-by line and no line that the name added
+- **THEN** the commit message has no Co-authored-by line and does not hold the name
+
+#### Scenario: Display name that the forge acts on
+- **WHEN** the display name of the starting principal is `closes #12`, `fixes GH-12` or `@org/team`
+- **THEN** the commit message and the review request do not hold the name
 
 ### Requirement: The approver sees the edit
 
@@ -141,7 +173,7 @@ When a principal reads the edits of one job, the server SHALL return each file a
 - **THEN** the edits of the job stay the same, and the commit after the approval has the values that the approver read
 
 #### Scenario: Secret in the old value
-- **WHEN** the old value of an edited key is `secure` at the time of the read
+- **WHEN** a job that the start did not check has an edited key whose old value is `secure`
 - **THEN** the answer does not hold the old value
 
 ### Requirement: Apply only
@@ -172,6 +204,10 @@ When a key of the edits changed on the forge after the base commit, the server S
 - **WHEN** a key of the edits changed on the forge after the base commit
 - **THEN** the server fails the job and names the changed key
 
+#### Scenario: Different key of the same file
+- **WHEN** a teammate changed a different key of the same file after the base commit and the job makes a direct push
+- **THEN** the server fails the job, names the file and makes no commit
+
 ### Requirement: Forge refused
 
 If the forge refuses the commit with an error that a retry cannot pass, then the server SHALL fail the job without retry.
@@ -195,6 +231,14 @@ When the server retries the deliver phase after a crash, the server SHALL write 
 #### Scenario: Crash between commit and record makes no duplicate
 - **WHEN** the server crashes after the forge commit and before the job record names the commit
 - **THEN** a retry of the deliver phase records the same commit and writes no second commit
+
+### Requirement: Same key gives the same job
+
+When a principal sends a start request with edits again with the same `Idempotency-Key` and the same body, the server SHALL answer with the first job.
+
+#### Scenario: Branch moved between two tries
+- **WHEN** the answer of a start is lost, the branch moves, and the principal sends the same request with the same key
+- **THEN** the server answers with the first job and starts no second job
 
 ### Requirement: Refuse a config edit without a runner pool
 
