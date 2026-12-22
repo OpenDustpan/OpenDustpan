@@ -14,6 +14,9 @@ import (
 const (
 	// holdTimeout bounds the wait for a write that a test keeps in flight.
 	holdTimeout = 10 * time.Second
+	// repositoryBody sets a repository and names no connection, so the write
+	// needs the use action.
+	repositoryBody = `{"codeLocation":{"repository":"acme/infra"}}`
 	// stepsBody sets one custom step, so the write needs the steps action.
 	stepsBody = `{"steps":[{"name":"plan","role":"tool","phase":"plan","args":["tofu","plan"]}]}`
 )
@@ -55,6 +58,10 @@ func TestKeyedBulkReplayChecksTheActionsOfTheBodyAgain(t *testing.T) {
 	}{
 		{
 			name: "connection", body: bulkBody(connectionBody), revoke: "namespace:use-git-host-connection acme",
+			forbidden: map[string]bool{netID: true, appID: true},
+		},
+		{
+			name: "repository", body: bulkBody(repositoryBody), revoke: "namespace:use-git-host-connection acme",
 			forbidden: map[string]bool{netID: true, appID: true},
 		},
 		{
@@ -194,6 +201,10 @@ func TestKeyedReplayAfterALostActionIsRefused(t *testing.T) {
 		name, method, path, body, version, revoke string
 		setup                                     bool
 	}{
+		{
+			"put a repository", http.MethodPut, settingsPath, repositoryBody, `"0"`,
+			"namespace:use-git-host-connection acme", false,
+		},
 		{"delete settings", http.MethodDelete, settingsPath, "", `"1"`, "unit:manage " + netObject, true},
 		{
 			"put defaults", http.MethodPut, defaultsPath, `{"pool":"` + poolJobs + `"}`, `"0"`,

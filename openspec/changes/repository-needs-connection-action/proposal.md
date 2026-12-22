@@ -18,13 +18,15 @@ The user path:
 
 ## What Changes
 
-- A write of the settings that sets another repository needs `namespace:use-git-host-connection` when a connection applies to it. The default connection counts too.
-- A write with an `Idempotency-Key` needs the action when its body sets a repository and a connection applies.
+- A write of the settings that sets another repository needs `namespace:use-git-host-connection` on the namespace. It does not matter whether the settings name a connection or whether the namespace has a default one.
+- A write with an `Idempotency-Key` needs the action when its body sets a repository.
 
 Out of scope:
 
 - The start of a job. A person who only starts plans needs no action on the connection of the settings. The person who chose the repository had it.
 - Settings that exist. They stay as they are.
+- A change of only the branch or the directory of the same repository. It needs no action on the connection.
+- A job start whose location names a repository and no connection. It needs `unit:define-steps` today.
 
 ## What main already does
 
@@ -42,4 +44,4 @@ Out of scope:
 
 ## Open questions
 
-1. **The owner decides**: does a change of the repository need the action when the default connection applies? The recommendation is yes, at the save only.
+1. **The owner decides**: does a change of the repository need the action when the settings name no connection? The recommendation is yes, at the save only. The rule then applies also in a namespace that has no connection yet. If it applied only with a default connection, a person could set the repository before the first connection exists, and that connection becomes the default one.

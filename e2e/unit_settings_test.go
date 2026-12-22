@@ -132,6 +132,7 @@ func runUnitSettingsOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	fx.writesWithTheVersionThatWasRead(ctx, t)
 	t.Run("job_uses_location", func(t *testing.T) { fx.jobUsesTheLocation(ctx, t) })
 	fx.refusesWhatItMust(ctx, t)
+	fx.refusesARepositoryWithoutTheConnectionAction(ctx, t)
 	fx.setsNamespaceDefaults(ctx, t)
 	fx.linksManyUnits(ctx, t)
 	fx.repeatsAKeyedWrite(ctx, t)
@@ -365,6 +366,32 @@ func (fx *unitSettingsFixture) refusesWhatItMust(ctx context.Context, t *testing
 			inDoc("unit-settings.connection-unknown"),
 		).sending(http.MethodPut, `{"codeLocation":{"connection":"gitconn-0123456789abcdef0123456789abcdef"}}`, `"1"`),
 	)
+}
+
+// refusesARepositoryWithoutTheConnectionAction gives a person the role
+// maintainer on one workspace only. The person can change other settings of the
+// workspace, and cannot choose another repository.
+func (fx *unitSettingsFixture) refusesARepositoryWithoutTheConnectionAction(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	person := issueRefusalPerson(ctx, t, fx.env, "uma", "viewer")
+	principalCall(ctx, t, fx.env, principalStep{
+		http.MethodPost, "/api/server/namespaces/" + refusalNamespace + "/unit-grants?tool=opentofu&unit=web",
+		`{"subject":"principal:` + person.principal.ID + `","role":"maintainer"}`, http.StatusCreated,
+	}, nil)
+
+	path := fx.settings(fx.webID)
+	kept := `{"pool":"` + fx.pool + `","codeLocation":{"repository":"acme/infra","ref":"main","directory":"stacks/web"}}`
+
+	fx.run(
+		ctx,
+		t,
+		person.token.Secret,
+		readStep("refuse another repository to a maintainer of the workspace only", path,
+			http.StatusForbidden, nil).sending(http.MethodPut, `{"codeLocation":{"repository":"acme/secrets"}}`, `"1"`),
+	)
+	fx.run(ctx, t, person.token.Secret, readStep("let the same person keep the repository", path,
+		http.StatusPreconditionFailed, nil).sending(http.MethodPut, kept, `"0"`))
 }
 
 // setsNamespaceDefaults sets the default pool and reads it as the origin of the
