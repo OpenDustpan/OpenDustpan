@@ -50,10 +50,12 @@ if [ "$status" -ne 0 ]; then
   # The CLI writes its error as JSON on standard output. That text can come from
   # a pull request. The prefix and the split of "##[" keep it from being read as
   # a command of the CI log.
+  # Bash 3.2 of macOS keeps quotes in the replacement text, so it is a variable.
+  split='## ['
   if [ -n "$listing" ]; then
     while IFS= read -r line; do
       line="${line//[^[:print:]]/}"
-      printf 'npx output: %s\n' "${line//'##['/'## ['}" >&2
+      printf 'npx output: %s\n' "${line//'##['/$split}" >&2
     done <<<"${listing:0:4000}"
   fi
   exit 2
