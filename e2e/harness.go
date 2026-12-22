@@ -622,10 +622,10 @@ func startInprocessServer(
 
 // runPublicURL returns the public URL of the server that runs its own
 // listener ln. The claim routes belong to the runner API, which the server
-// mounts only with a public URL, so an env with claim timing gets the address
-// of its listener. Another env has none.
+// mounts only with a public URL, so an env with claim timing or with sink
+// senders gets the address of its listener. Another env has none.
 func runPublicURL(in envInput, ln net.Listener) string {
-	if !in.claimTiming {
+	if !in.claimTiming && len(in.sinkSenders) == 0 {
 		return ""
 	}
 

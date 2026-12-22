@@ -531,3 +531,69 @@ func TestCanReadUsesTheScopeID(t *testing.T) {
 		t.Fatalf("denial entries = %+v, want one entry with the reason %q", denials.entries, reasonScopeIDMismatch)
 	}
 }
+
+// reusedNameAuthz follows a grant by the stable ID of the unit, as the
+// authorizer does: it fills in an ID only when the object has none, and the
+// name of the event then gives the unit that has the name now.
+type reusedNameAuthz struct{ stubAuthz }
+
+func (a reusedNameAuthz) Authorize(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if action != identity.ActionUnitRead {
+		return a.stubAuthz.Authorize(ctx, p, action, obj)
+	}
+
+	if obj.UnitID() == "" {
+		obj = obj.WithUnitID("ws-new")
+	}
+
+	if obj.UnitID() == "ws-new" {
+		return nil
+	}
+
+	return fmt.Errorf("%w: no grant on the unit %s", identity.ErrDenied, obj.UnitID())
+}
+
+// TestCanReadFollowsTheUnitOfTheEvent proves that a grant on a unit that got
+// the name of an older unit does not open the notifications of the older one,
+// and that a notification of a unit with no stable ID is refused.
+func TestCanReadFollowsTheUnitOfTheEvent(t *testing.T) {
+	t.Parallel()
+
+	alice := testPrincipal()
+	alice.ID, alice.Subject, alice.Kind, alice.Namespace = "prn-alice", "alice", principal.KindPerson, "shop"
+
+	for unitID, want := range map[string]struct {
+		ok     bool
+		reason string
+	}{
+		"ws-new": {ok: true, reason: ""},
+		"ws-old": {ok: false, reason: reasonNoGrant},
+		"":       {ok: false, reason: reasonUnitNoID},
+	} {
+		t.Run("unit "+unitID, func(t *testing.T) {
+			t.Parallel()
+
+			denials := &stubDenials{entries: nil, err: nil}
+			r := &notifyReader{
+				principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
+				authz: reusedNameAuthz{stubAuthz{
+					allow: map[string]bool{"alice|namespace:read|shop": true}, err: nil,
+				}},
+				denials: denials,
+			}
+			n := readerNotification(notify.NewNamespaceScope("ns-shop-2", "shop"), "opentofu:shop/network")
+			n.ObjectID = unitID
+
+			ok, err := r.CanRead(t.Context(), "prn-alice", n)
+			if err != nil || ok != want.ok {
+				t.Fatalf("CanRead = %v, %v, want %v", ok, err, want.ok)
+			}
+
+			if want.reason != "" && (len(denials.entries) != 1 || denials.entries[0].Reason != want.reason) {
+				t.Fatalf("denial entries = %+v, want one with the reason %q", denials.entries, want.reason)
+			}
+		})
+	}
+}
