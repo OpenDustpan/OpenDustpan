@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"log/slog"
 	"net/netip"
 	"time"
@@ -237,8 +238,8 @@ type Lock struct {
 }
 
 // Locks returns the state of each count of the name of the local user of the
-// person principalID, in both scopes of the password, to the administrator
-// a. It returns localuser.ErrNotFound for a person with no local user, and
+// person principalID, in both scopes of the password, and the count of the
+// second factors of the person, to the administrator a. It returns localuser.ErrNotFound for a person with no local user, and
 // localuser.ErrOutsideReach when the reach of a does not cover the reach of
 // the person. A refusal writes a denied audit entry.
 func (s *Service) Locks(ctx context.Context, a Actor, principalID string) ([]Lock, error) {
@@ -263,15 +264,17 @@ func (s *Service) Locks(ctx context.Context, a Actor, principalID string) ([]Loc
 
 	var out []Lock
 
-	for _, scope := range []string{authgate.ScopePassword, authgate.ScopePasswordName} {
-		locks, listErr := s.locks.NameLocks(ctx, scope, name)
+	for _, count := range []struct{ scope, name string }{
+		{authgate.ScopePassword, name}, {authgate.ScopePasswordName, name}, {authgate.ScopeFactor, principalID},
+	} {
+		locks, listErr := s.locks.NameLocks(ctx, count.scope, count.name)
 		if listErr != nil {
 			return nil, fmt.Errorf("%w: list the counts of the name: %w", localuser.ErrUnavailable, listErr)
 		}
 
 		for _, l := range locks {
 			out = append(out, Lock{
-				LockedUntil: l.LockedUntil, Scope: scope, Source: l.Sub, Failures: l.Failures, Level: l.Level,
+				LockedUntil: l.LockedUntil, Scope: count.scope, Source: l.Sub, Failures: l.Failures, Level: l.Level,
 			})
 		}
 	}
@@ -280,8 +283,9 @@ func (s *Service) Locks(ctx context.Context, a Actor, principalID string) ([]Loc
 }
 
 // Unlock ends every count and lock of the name of the local user of the
-// person principalID, in both scopes, and writes the audit entry with the
-// reason. It returns how many counts it cleared, localuser.ErrReasonRequired
+// person principalID, in both scopes, and the count of the second factors of
+// the person. It writes one audit entry with the reason for the name and one
+// for the factors. It returns how many counts it cleared, localuser.ErrReasonRequired
 // for no reason, audit.ErrInvalidReason for a reason that the audit log
 // refuses, localuser.ErrNotFound for a person with no local user, and
 // localuser.ErrOutsideReach when the reach of a does not cover the reach of
@@ -312,14 +316,29 @@ func (s *Service) Unlock(ctx context.Context, a Actor, principalID, reason strin
 		return 0, s.refuse(ctx, a.Entry, on(ActionNameUnlocked, object), "key cannot be read", err)
 	}
 
-	// The clear of both counts and the entry of the unlock commit in one
-	// transaction of the store: a failed append clears nothing.
-	e := s.entry(a.Entry, ActionNameUnlocked, object, audit.OutcomeSuccess, reason)
+	var total int64
 
-	total, err := s.locks.ClearName(ctx, []string{authgate.ScopePassword, authgate.ScopePasswordName}, name, e)
-	if err != nil {
-		return 0, s.refuse(ctx, a.Entry, on(ActionNameUnlocked, object), "counts cannot be cleared",
-			fmt.Errorf("%w: clear the counts of the name: %w", localuser.ErrUnavailable, err))
+	// The clear of the counts of one key and its entry commit in one
+	// transaction of the store: a failed append clears nothing of that key. A
+	// failure of the second key leaves the first one unlocked, with its entry.
+	for _, key := range []struct {
+		name   string
+		scopes []string
+	}{
+		{name: name, scopes: []string{authgate.ScopePassword, authgate.ScopePasswordName}},
+		{name: principalID, scopes: []string{authgate.ScopeFactor}},
+	} {
+		e := s.entry(a.Entry, ActionNameUnlocked, object, audit.OutcomeSuccess, reason)
+		e.Changes = append(e.Changes,
+			audit.Change{Key: "scopes", Old: nil, New: strings.Join(key.scopes, " "), Layer: "", TakesEffect: ""})
+
+		n, clearErr := s.locks.ClearName(ctx, key.scopes, key.name, e)
+		if clearErr != nil {
+			return total, s.refuse(ctx, a.Entry, on(ActionNameUnlocked, object), "counts cannot be cleared",
+				fmt.Errorf("%w: clear the counts of the name: %w", localuser.ErrUnavailable, clearErr))
+		}
+
+		total += n
 	}
 
 	return total, nil

@@ -2,6 +2,7 @@ package mfasvc
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,7 +13,9 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -24,11 +27,6 @@ const (
 	ActionSecondFactorAsked = "sign-in.second-factor-asked"
 	// ActionSecondFactorRefused is a second factor that gave no session.
 	ActionSecondFactorRefused = "sign-in.second-factor-refused"
-	// ActionSecondFactorCounted is the count of one attempt, which the server
-	// writes before it checks the factor.
-	ActionSecondFactorCounted = "sign-in.second-factor-counted"
-	// ActionSecondFactorLocked is the sign-in lock of a TOTP factor.
-	ActionSecondFactorLocked = "sign-in.second-factor-locked"
 	// ActionRecoveryCodeUsed is the use of a recovery code.
 	ActionRecoveryCodeUsed = "recovery-code.used"
 )
@@ -73,19 +71,25 @@ type PersonStates interface {
 	PrincipalState(ctx context.Context, id string) (session.PrincipalState, error)
 }
 
-// SessionDrafts makes a session that the caller stores. *session.Sessions
-// meets it.
-type SessionDrafts interface {
-	Draft(e *audit.Entry, in *session.Start) (session.Session, session.Secret, error)
+// SessionStarter starts a session. *session.Sessions meets it.
+type SessionStarter interface {
+	Start(ctx context.Context, e audit.Entry, in session.Start) (session.Session, session.Secret, error)
 	Now() time.Time
 }
 
 // GateStore is the part of the store that the gate uses.
 type GateStore interface {
-	mfa.PendingStore
 	mfa.RecoveryCodeStore
 	// Passkeys returns the passkeys of the person personID.
 	Passkeys(ctx context.Context, personID string) ([]mfa.Passkey, error)
+}
+
+// FactorLocks counts the wrong second factors of a person. Every
+// authgate.NameLockCounter meets it.
+type FactorLocks interface {
+	AddNameFailure(ctx context.Context, f authgate.NameFailure) (authgate.NameLock, error)
+	ClearNameFailures(ctx context.Context, scope, name, sub string) error
+	NameLocks(ctx context.Context, scope, name string) ([]authgate.NameLock, error)
 }
 
 // GateConfig holds the dependencies of a Gate. Assertions may be nil: the gate
@@ -97,23 +101,22 @@ type GateConfig struct {
 	Codes      TOTPCodes
 	Assertions Assertions
 	States     PersonStates
-	Sessions   SessionDrafts
+	Sessions   SessionStarter
 	Sealer     session.StateSealer
 	Audit      Auditor
-	// Locks clears the failure counts of the password. Nil leaves them, which is
-	// the safe direction.
-	Locks CountClearer
+	// Locks holds the count of wrong second factors of each person, which every
+	// pending sign-in and every kind of factor share.
+	Locks FactorLocks
 	Log   *slog.Logger
-}
-
-// CountClearer clears the failure counts of a password sign-in.
-type CountClearer interface {
-	ClearNameFailures(ctx context.Context, scope, name, sub string) error
 }
 
 // Gate stands between a correct password and a session. It turns the password
 // into a pending sign-in when the person needs a second factor, and it turns
 // the pending sign-in into a session after a valid factor.
+//
+// The pending sign-in is only a sealed cookie: the server stores nothing for
+// it. So the limit on guesses is the lock of the factors of the person, which
+// a new pending sign-in or a copy of the cookie does not reset.
 type Gate struct {
 	cfg GateConfig
 }
@@ -124,7 +127,7 @@ func NewGate(cfg GateConfig) (*Gate, error) {
 	for name, missing := range map[string]bool{
 		"policy": cfg.Policy == nil, "store": cfg.Store == nil, "TOTP store": cfg.TOTP == nil,
 		"TOTP codes": cfg.Codes == nil, "person states": cfg.States == nil, "sessions": cfg.Sessions == nil,
-		"sealer": cfg.Sealer == nil, "audit": cfg.Audit == nil,
+		"sealer": cfg.Sealer == nil, "audit": cfg.Audit == nil, "locks": cfg.Locks == nil,
 	} {
 		if missing {
 			return nil, fmt.Errorf("%w: %s", ErrMissingDependency, name)
@@ -144,7 +147,6 @@ type FirstFactor struct {
 	PersonID string
 	// Provider is the sign-in provider that the session will name.
 	Provider string
-	Method   mfa.FirstMethod
 	// Generation is the session generation that the read of the password
 	// returned.
 	Generation uint64
@@ -202,19 +204,11 @@ func (g *Gate) Begin(ctx context.Context, base audit.Entry, f *FirstFactor) (Pen
 		return none, g.unavailable(ctx, base, f.PersonID, "the pending cookie cannot be sealed", err)
 	}
 
-	p := mfa.Pending{
-		CreatedAt: at, ExpiresAt: expires, FirstAt: at, ID: ident.NewID(mfa.PendingIDPrefix), PersonID: f.PersonID,
-		Method: f.Method, SourceIP: base.SourceIP, UserAgent: base.UserAgent, Failures: 0, EnrollsOnly: false,
-	}
-
-	denial := g.entry(base, f.PersonID, ActionSecondFactorRefused, audit.OutcomeDenied, "pending sign-in refused")
-	if err := g.cfg.Store.CreatePending(ctx, p, digestOf(cookie), denial); err != nil {
-		return none, fmt.Errorf("%w: store the pending sign-in: %w", mfa.ErrUnavailable, err)
-	}
-
 	// The person sees who has the password: a correct password with no second
 	// factor after it leaves this entry.
 	asked := g.entry(base, f.PersonID, ActionSecondFactorAsked, audit.OutcomeSuccess, "correct password")
+	asked.Changes = append(asked.Changes, base.Changes...)
+
 	if _, err := g.cfg.Audit.AppendServer(ctx, asked); err != nil {
 		return none, fmt.Errorf("%w: append the entry of the pending sign-in: %w", mfa.ErrUnavailable, err)
 	}
@@ -222,11 +216,16 @@ func (g *Gate) Begin(ctx context.Context, base audit.Entry, f *FirstFactor) (Pen
 	return PendingSignIn{ExpiresAt: expires, Cookie: cookie, Needed: true}, nil
 }
 
-// openPending is a pending sign-in that passed the seal and the store.
+// pendingIDBytes is how many bytes of the digest of the cookie name a pending
+// sign-in.
+const pendingIDBytes = 16
+
+// openPending is a pending sign-in that passed the seal.
 type openPending struct {
-	claims  session.PendingClaims
-	pending mfa.Pending
-	digest  mfa.Digest
+	claims session.PendingClaims
+	// id names the pending sign-in in the challenge of a passkey. It comes from
+	// the digest of the cookie, so a challenge works for one cookie only.
+	id string
 }
 
 // PasskeyOptions starts the passkey ceremony of the pending sign-in of cookie
@@ -237,8 +236,16 @@ func (g *Gate) PasskeyOptions(ctx context.Context, base audit.Entry, cookie stri
 		return nil, err
 	}
 
+	if _, err = g.person(ctx, base, &o); err != nil {
+		return nil, err
+	}
+
+	if err := g.checkLock(ctx, base, o.claims.PrincipalID); err != nil {
+		return nil, err
+	}
+
 	if g.cfg.Assertions == nil {
-		return nil, g.refuse(ctx, base, o.pending.PersonID, "the server has no passkeys")
+		return nil, g.refuse(ctx, base, o.claims.PrincipalID, "the server has no passkeys")
 	}
 
 	options, err := g.cfg.Assertions.BeginAssertion(ctx, passkeyActor(base), mfa.CeremonySecondFactor, bindingOf(&o))
@@ -260,8 +267,9 @@ type SecondFactorSignIn struct {
 }
 
 // Finish checks the second factor of the pending sign-in of cookie and gives
-// the session. It counts the attempt before it checks the factor, so that
-// parallel guesses never get more checks than the limit. It returns
+// the session. It counts the attempt on the person before it checks the
+// factor, so that parallel guesses never get more checks than the limit. Only
+// a session clears the count. It returns
 // ErrSecondFactorFailed for a refusal, after the audit entry.
 func (g *Gate) Finish(
 	ctx context.Context, base audit.Entry, cookie string, answer *FactorAnswer,
@@ -273,26 +281,12 @@ func (g *Gate) Finish(
 		return none, err
 	}
 
-	person := o.pending.PersonID
-
-	counted := g.entry(base, person, ActionSecondFactorCounted, audit.OutcomeSuccess,
-		"attempt counted before the check")
-
-	n, err := g.cfg.Store.FailPending(ctx, o.digest, g.cfg.Sessions.Now(), counted)
-
-	switch {
-	case errors.Is(err, mfa.ErrNotFound), errors.Is(err, mfa.ErrVoid):
-		return none, g.refuse(ctx, base, person, "the pending sign-in is used, expired or void")
-	case err != nil:
-		return none, g.unavailable(ctx, base, person, "the attempt cannot be counted", err)
-	case n >= mfa.PendingMaxFailures:
-		// This attempt made the pending sign-in void, so no factor can complete
-		// it. Do not check the factor: a good recovery code would be lost.
-		return none, g.refuse(ctx, base, person, "the pending sign-in reached the limit of attempts")
-	}
-
 	owner, err := g.person(ctx, base, &o)
 	if err != nil {
+		return none, err
+	}
+
+	if err := g.count(ctx, base, o.claims.PrincipalID); err != nil {
 		return none, err
 	}
 
@@ -329,41 +323,84 @@ func (g *Gate) HasFactor(ctx context.Context, personID string) (bool, error) {
 }
 
 // open returns the pending sign-in of cookie. The seal proves the person, the
-// provider and the generation. The store proves that the pending sign-in was
-// not used, did not expire and is not void.
+// provider, the generation and the times.
 func (g *Gate) open(ctx context.Context, base audit.Entry, cookie string) (openPending, error) {
 	var none openPending
 
-	at := g.cfg.Sessions.Now()
-
-	claims, err := g.cfg.Sealer.OpenPending(ctx, cookie, at)
+	claims, err := g.cfg.Sealer.OpenPending(ctx, cookie, g.cfg.Sessions.Now())
 	if err != nil {
 		return none, g.refuse(ctx, base, "", "no valid pending cookie")
 	}
 
-	digest := digestOf(cookie)
+	// Defense in depth: Begin writes these claims. This check stays so that a
+	// sign-in that can only enroll a factor never gets a full session here, and
+	// it does not rely on the seal.
+	if claims.PrincipalID == "" || claims.Restriction != session.RestrictionNone || claims.Generation == 0 {
+		return none, g.refuse(ctx, base, claims.PrincipalID, "the pending cookie gives no full session")
+	}
 
-	p, err := g.cfg.Store.PendingByDigest(ctx, digest, at)
+	d := mfa.DigestOf([]byte(cookie))
+
+	return openPending{claims: claims, id: mfa.PendingIDPrefix + hex.EncodeToString(d[:pendingIDBytes])}, nil
+}
+
+// checkLock refuses while the lock of the factors of the person holds. It
+// counts nothing.
+func (g *Gate) checkLock(ctx context.Context, base audit.Entry, person string) error {
+	locks, err := g.cfg.Locks.NameLocks(ctx, authgate.ScopeFactor, person)
+	if err != nil {
+		return g.unavailable(ctx, base, person, "the lock of the factors cannot be read", err)
+	}
+
+	now := g.cfg.Sessions.Now()
+
+	for _, l := range locks {
+		if l.LockedUntil.After(now) {
+			return g.refuse(ctx, base, person, "the factors of the person are locked")
+		}
+	}
+
+	return nil
+}
+
+// count adds the attempt to the count of the person, before the check of the
+// factor. The attempt that reaches the limit passes and sets the lock.
+func (g *Gate) count(ctx context.Context, base audit.Entry, person string) error {
+	_, err := g.cfg.Locks.AddNameFailure(ctx, authgate.NameFailure{
+		Events: g.lockEvents(base, person), Scope: authgate.ScopeFactor, Name: person, Sub: "",
+		Rule: authgate.FactorRule(),
+	})
 
 	switch {
-	case errors.Is(err, mfa.ErrNotFound):
-		return none, g.refuse(ctx, base, claims.PrincipalID, "the pending sign-in is used or expired")
-	case errors.Is(err, mfa.ErrVoid):
-		return none, g.refuse(ctx, base, claims.PrincipalID, "the pending sign-in is void")
-	case err != nil:
-		return none, g.unavailable(ctx, base, claims.PrincipalID, "the pending sign-in cannot be read", err)
+	case err == nil:
+		return nil
+	case errors.Is(err, authgate.ErrNameLocked):
+		return g.refuse(ctx, base, person, "the factors of the person are locked")
+	default:
+		return g.unavailable(ctx, base, person, "the attempt cannot be counted", err)
 	}
+}
 
-	// Defense in depth: Begin writes both from one value. This check stays so
-	// that a changed row never gives the session of another person, and it does
-	// not rely on the seal or on the store. A sign-in that can only enroll a
-	// factor never gets a full session here.
-	if p.PersonID == "" || p.PersonID != claims.PrincipalID || p.EnrollsOnly ||
-		claims.Restriction != session.RestrictionNone || claims.Generation == 0 {
-		return none, g.refuse(ctx, base, claims.PrincipalID, "the pending sign-in does not match its cookie")
+// lockEvents returns the records of a lock: the entries, and the alert to the
+// administrators and to the person. The person needs it, because each attempt
+// comes after a correct password. The server cannot deliver a notification to
+// one person yet, so the administrators get it.
+func (g *Gate) lockEvents(base audit.Entry, person string) *authgate.LockEvents {
+	const cause = "wrong second factors after a correct password"
+
+	return &authgate.LockEvents{
+		Locked: g.entry(base, person, authgate.ActionNameLocked, audit.OutcomeDenied, cause),
+		Ended:  g.entry(base, person, authgate.ActionNameLockEnded, audit.OutcomeSuccess, cause),
+		Alert: notify.Notification{
+			ID: ident.NewID(notify.IDPrefix), Type: notify.SignInLocked, Scope: notify.ServerScope(),
+			Object: notify.NotificationsObject(notify.ServerScope()), ObjectID: "", Subject: history.ServerSubject,
+			Agent: "", Severity: notify.SeverityWarning, Summary: "", Links: nil, Attributes: nil,
+			Recipients: []notify.Recipient{
+				{Principal: person, Group: "", Admins: false}, {Principal: "", Group: "", Admins: true},
+			},
+			DedupeKey: "", At: g.cfg.Sessions.Now(), Sequence: 0,
+		},
 	}
-
-	return openPending{claims: claims, pending: p, digest: digest}, nil
 }
 
 // person returns the owner of the pending sign-in when the person can still
@@ -371,7 +408,7 @@ func (g *Gate) open(ctx context.Context, base audit.Entry, cookie string) (openP
 func (g *Gate) person(ctx context.Context, base audit.Entry, o *openPending) (session.Owner, error) {
 	var none session.Owner
 
-	id := o.pending.PersonID
+	id := o.claims.PrincipalID
 
 	st, err := g.cfg.States.PrincipalState(ctx, id)
 
@@ -399,12 +436,12 @@ func (g *Gate) person(ctx context.Context, base audit.Entry, o *openPending) (se
 func (g *Gate) check(ctx context.Context, base audit.Entry, o *openPending, answer *FactorAnswer) error {
 	switch answer.Method {
 	case SecondFactorTOTP:
-		return g.checkTOTP(ctx, base, o.pending.PersonID, answer.Code)
+		return g.checkTOTP(ctx, base, o.claims.PrincipalID, answer.Code)
 	case SecondFactorRecoveryCode:
-		return g.checkRecoveryCode(ctx, base, o.pending.PersonID, answer.Code)
+		return g.checkRecoveryCode(ctx, base, o.claims.PrincipalID, answer.Code)
 	case SecondFactorPasskey:
 		if g.cfg.Assertions == nil {
-			return g.refuse(ctx, base, o.pending.PersonID, "the server has no passkeys")
+			return g.refuse(ctx, base, o.claims.PrincipalID, "the server has no passkeys")
 		}
 
 		// FinishAssertion writes the entry of a refusal.
@@ -414,12 +451,11 @@ func (g *Gate) check(ctx context.Context, base audit.Entry, o *openPending, answ
 
 		return factorError(err)
 	default:
-		return g.refuse(ctx, base, o.pending.PersonID, "unknown method")
+		return g.refuse(ctx, base, o.claims.PrincipalID, "unknown method")
 	}
 }
 
-// checkTOTP counts the attempt on the factor, compares the code, and accepts
-// its time step once.
+// checkTOTP compares the code and accepts its time step once.
 func (g *Gate) checkTOTP(ctx context.Context, base audit.Entry, person, code string) error {
 	f, err := g.cfg.TOTP.TOTP(ctx, person)
 
@@ -431,18 +467,6 @@ func (g *Gate) checkTOTP(ctx context.Context, base audit.Entry, person, code str
 	}
 
 	at := g.cfg.Sessions.Now()
-	ref := stepup.TOTPRef{PersonID: person, ID: f.ID}
-
-	err = g.cfg.TOTP.FailSignInStep(ctx, ref, at,
-		g.entry(base, person, ActionSecondFactorCounted, audit.OutcomeSuccess, "TOTP attempt counted before the check"),
-		g.entry(base, person, ActionSecondFactorLocked, audit.OutcomeDenied, "too many TOTP attempts"))
-
-	switch {
-	case errors.Is(err, stepup.ErrLocked), errors.Is(err, stepup.ErrNotFound):
-		return g.refuse(ctx, base, person, "the TOTP factor is locked or gone")
-	case err != nil:
-		return g.unavailable(ctx, base, person, "the TOTP attempt cannot be counted", err)
-	}
 
 	step, ok, err := g.cfg.Codes.Match(ctx, &f, code, at)
 
@@ -453,7 +477,7 @@ func (g *Gate) checkTOTP(ctx context.Context, base audit.Entry, person, code str
 		return g.refuse(ctx, base, person, "wrong TOTP code")
 	}
 
-	err = g.cfg.TOTP.AcceptSignInStep(ctx, ref, step, at,
+	err = g.cfg.TOTP.AcceptSignInStep(ctx, stepup.TOTPRef{PersonID: person, ID: f.ID}, step, at,
 		g.entry(base, person, ActionSecondFactorRefused, audit.OutcomeDenied, "TOTP step used, locked or disabled"))
 
 	switch {
@@ -492,75 +516,70 @@ func (g *Gate) checkRecoveryCode(ctx context.Context, base audit.Entry, person, 
 // maxRecoveryCode is the most bytes of a recovery code that the gate reads.
 const maxRecoveryCode = 64
 
-// complete stores the session in the transaction that deletes the pending
-// sign-in.
+// complete starts the session, and then clears the count of the person.
 func (g *Gate) complete(
 	ctx context.Context, base audit.Entry, o *openPending, owner session.Owner, factor SecondFactor,
 ) (SecondFactorSignIn, error) {
 	var none SecondFactorSignIn
 
-	person := o.pending.PersonID
+	person, method := o.claims.PrincipalID, methodOf(o.claims.Provider)
 
 	e := base
 	e.Subject = owner.Subject
 	e.Action = session.ActionSignIn
 	e.Changes = []audit.Change{
-		{Key: "method", Old: nil, New: string(o.pending.Method), Layer: "", TakesEffect: ""},
+		{Key: "method", Old: nil, New: string(method), Layer: "", TakesEffect: ""},
 		{Key: "secondFactor", Old: nil, New: string(factor), Layer: "", TakesEffect: ""},
 	}
 
-	sess, secret, err := g.cfg.Sessions.Draft(&e, &session.Start{
+	sess, secret, err := g.cfg.Sessions.Start(ctx, e, session.Start{
 		AuthTime: o.claims.AuthTime, PrincipalID: person, Provider: o.claims.Provider, SourceIP: base.SourceIP,
 		UserAgent: base.UserAgent, Generation: o.claims.Generation, Stored: false, Alert: nil,
 	})
-	if err != nil {
-		return none, g.unavailable(ctx, base, person, "the session cannot be made", err)
-	}
-
-	c, err := mfa.NewCompletion(sess, session.DigestOf(secret), e)
-	if err != nil {
-		return none, g.unavailable(ctx, base, person, "the session cannot be made", err)
-	}
-
-	denial := g.entry(base, person, ActionSecondFactorRefused, audit.OutcomeDenied, "the session was refused")
-
-	_, err = g.cfg.Store.CompletePending(ctx, o.digest, g.cfg.Sessions.Now(), &c, denial)
 
 	switch {
-	case err == nil:
-		g.clearCounts(ctx, o.claims.Counts)
-
-		return SecondFactorSignIn{Session: sess, Secret: secret, Method: o.pending.Method, Factor: factor}, nil
-	case errors.Is(err, mfa.ErrNotFound), errors.Is(err, mfa.ErrVoid), errors.Is(err, mfa.ErrInvalid),
-		errors.Is(err, session.ErrGenerationChanged), errors.Is(err, session.ErrPrincipalDisabled),
+	case errors.Is(err, session.ErrGenerationChanged), errors.Is(err, session.ErrPrincipalDisabled),
 		errors.Is(err, session.ErrPrincipalNotFound):
-		// The store wrote the entry of the refusal in its transaction.
-		return none, ErrSecondFactorFailed
-	default:
+		return none, g.refuse(ctx, base, person, "the person changed after the password")
+	case err != nil:
 		return none, g.unavailable(ctx, base, person, "the session cannot be stored", err)
 	}
+
+	g.clearCounts(ctx, person, o.claims.Counts)
+
+	return SecondFactorSignIn{Session: sess, Secret: secret, Method: method, Factor: factor}, nil
 }
 
-// clearCounts clears the failure counts of the password after the session is
-// stored. A failed clear leaves the count, which is the safe direction, so the
-// sign-in still succeeds.
-func (g *Gate) clearCounts(ctx context.Context, counts []session.FailureCount) {
-	if g.cfg.Locks == nil {
-		return
+// methodOf returns the first method of a sign-in of the provider. A password
+// of a directory is the only other password that the gate gets.
+func methodOf(provider string) mfa.FirstMethod {
+	if provider == session.LocalProviderID {
+		return mfa.FirstPassword
 	}
 
-	for _, c := range counts {
-		if c.Name == "" {
-			continue
-		}
+	return mfa.FirstLDAP
+}
 
-		for scope, sub := range map[string]string{
-			authgate.ScopePassword: c.Source, authgate.ScopePasswordName: "",
-		} {
-			if err := g.cfg.Locks.ClearNameFailures(ctx, scope, c.Name, sub); err != nil {
-				g.cfg.Log.WarnContext(ctx, "the counts of a sign-in were not cleared",
-					slog.String("scope", scope), slog.String("error", err.Error()))
-			}
+// clearCounts clears the count of the second factors of the person and the
+// failure counts of the password, after the session is stored. A failed clear
+// leaves the count, which is the safe direction, so the sign-in still
+// succeeds.
+func (g *Gate) clearCounts(ctx context.Context, person string, counts []session.FailureCount) {
+	type key struct{ scope, name, sub string }
+
+	keys := []key{{authgate.ScopeFactor, person, ""}}
+
+	for _, c := range counts {
+		if c.Name != "" {
+			keys = append(keys,
+				key{authgate.ScopePassword, c.Name, c.Source}, key{authgate.ScopePasswordName, c.Name, ""})
+		}
+	}
+
+	for _, k := range keys {
+		if err := g.cfg.Locks.ClearNameFailures(ctx, k.scope, k.name, k.sub); err != nil {
+			g.cfg.Log.WarnContext(ctx, "a count of a sign-in was not cleared",
+				slog.String("scope", k.scope), slog.String("error", err.Error()))
 		}
 	}
 }
@@ -600,7 +619,15 @@ func (g *Gate) unavailable(ctx context.Context, base audit.Entry, person, cause 
 		fmt.Errorf("%w: %s: %w", mfa.ErrUnavailable, cause, err))
 }
 
+// denyTimeout is the longest time that the append of a refusal takes.
+const denyTimeout = 5 * time.Second
+
+// deny appends e and returns err. A client that closes its connection cannot
+// stop the append.
 func (g *Gate) deny(ctx context.Context, e audit.Entry, err error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denyTimeout)
+	defer cancel()
+
 	if _, appendErr := g.cfg.Audit.AppendServer(ctx, e); appendErr != nil {
 		g.cfg.Log.ErrorContext(ctx, "append the audit entry of a second factor refusal",
 			slog.String("error", appendErr.Error()))
@@ -620,12 +647,8 @@ func factorError(err error) error {
 	return errors.Join(ErrSecondFactorFailed, err)
 }
 
-func digestOf(cookie string) mfa.Digest {
-	return mfa.DigestOf([]byte(cookie))
-}
-
 func bindingOf(o *openPending) Binding {
-	return Binding{PersonID: o.pending.PersonID, PendingID: o.pending.ID}
+	return Binding{PersonID: o.claims.PrincipalID, PendingID: o.id}
 }
 
 func passkeyActor(base audit.Entry) Actor {

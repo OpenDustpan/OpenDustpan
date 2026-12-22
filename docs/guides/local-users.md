@@ -303,9 +303,10 @@ The `scope` of a count is `password` for the count of one source, and
 `passwordname` for the count of every source, in lower case. The rule that
 `GET /api/dustpan/v1/local-users/policy` shows for the second count is named
 `passwordName`. A count of every source has an empty `source`, and an empty
-`lockedUntil` while it holds no lock.
+`lockedUntil` while it holds no lock. The scope `factor` is the count of the
+wrong second factors of the person ([Second factor](mfa.md#limits)).
 
-End every count and lock of the name, with a reason:
+End every count and lock of the name and of the second factors, with a reason:
 
 ```sh
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \

@@ -164,10 +164,6 @@ func totpSignInCases() []totpCase {
 			test: testSignInFailWhileLocked,
 		},
 		{name: "AcceptSignInStep: the lock ends `stepup.TOTPLockDuration` after it began", test: testSignInLockEnd},
-		{
-			name: "AcceptSignInStep: the attempt that set the lock passes with its own time and ends the lock",
-			test: testSignInOwnLock,
-		},
 		{name: "AcceptSignInStep: a success sets the sign-in count to 0", test: testSignInSuccessResets},
 		{
 			name: "AcceptSignInStep: a step-up lock does not change the sign-in count and a sign-in lock does not change a step-up counter",

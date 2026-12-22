@@ -97,7 +97,6 @@ func sweepChainServer(
 			path: signinpath.Rule{}, static: setting.StaticValue{Source: "", Value: "", By: ""}, reader: nil,
 			audit: nil, api: false,
 		},
-		pendingSignIns: pendingSweep{store: nil},
 	}
 }
 

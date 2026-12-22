@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/totp"
@@ -292,9 +293,9 @@ func TestMfaLocalPasswordNeedsSecondFactor(t *testing.T) {
 	code := totp.Code(key, totp.StepOf(time.Now()))
 	s.wantSession(t, "TOTP", s.factor(t, cookie, totpBody(code), nil))
 
-	// The code and the pending sign-in work once.
+	// The code works once.
 	before := s.denials(t)
-	s.wantRefused(t, "used pending sign-in", s.factor(t, cookie, totpBody(code), nil), before)
+	s.wantRefused(t, "used code", s.factor(t, cookie, totpBody(code), nil), before)
 
 	before = s.denials(t)
 	s.wantRefused(t, "replayed code", s.factor(t, s.pending(t, "replay"), totpBody(code), nil), before)
@@ -380,9 +381,9 @@ func TestSecondFactorRefusesHostileRequests(t *testing.T) {
 	}
 }
 
-// TestSecondFactorVoidAfterWrongFactors gives 5 wrong factors and then a good
-// one.
-func TestSecondFactorVoidAfterWrongFactors(t *testing.T) {
+// TestSecondFactorLockAfterWrongFactors gives 10 wrong factors and then a good
+// one, also on a new pending sign-in.
+func TestSecondFactorLockAfterWrongFactors(t *testing.T) {
 	t.Parallel()
 
 	s := newMFAServer(t)
@@ -391,11 +392,46 @@ func TestSecondFactorVoidAfterWrongFactors(t *testing.T) {
 
 	cookie := s.pending(t, "password")
 
-	for range mfa.PendingMaxFailures {
+	for i := range authgate.DefaultFactorLimit {
 		before := s.denials(t)
+		if i == authgate.DefaultFactorLimit-1 {
+			// The last attempt also writes the entry of the lock.
+			before++
+		}
+
 		s.wantRefused(t, "wrong factor", s.factor(t, cookie, recoveryBody("recovery-z"), nil), before)
 	}
 
-	before := s.denials(t)
-	s.wantRefused(t, "good factor on a void sign-in", s.factor(t, cookie, recoveryBody("recovery-a"), nil), before)
+	for name, held := range map[string]string{"the old cookie": cookie, "a new cookie": s.pending(t, "password")} {
+		before := s.denials(t)
+		s.wantRefused(t, "good factor under the lock, "+name, s.factor(t, held, recoveryBody("recovery-a"), nil), before)
+	}
+}
+
+// TestRequireForAllWithMFAOffAsksForNoFactor checks that a person with no
+// factor can enroll the first one while mfa.enabled is off, also with
+// mfa.requireForAll on.
+func TestRequireForAllWithMFAOffAsksForNoFactor(t *testing.T) {
+	t.Parallel()
+
+	s := newMFAServer(t)
+	s.set(t, `{"mfa.requireForAll":true}`)
+
+	signIn := s.password(t)
+	wantAnswer(t, "password", signIn, http.StatusNoContent, "")
+
+	r := httptest.NewRequestWithContext(
+		t.Context(), http.MethodPost, "/api/dustpan/v1/me/passkeys/register/begin", strings.NewReader("{}"),
+	)
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", localPublicURL)
+	r.Header.Set("X-Dustpan-Csrf", s.readSession(t, sessionOf(t, signIn)).csrf)
+
+	for _, c := range signIn.Result().Cookies() {
+		r.Header.Add("Cookie", c.Name+"="+c.Value)
+	}
+
+	rec := httptest.NewRecorder()
+	s.handler.ServeHTTP(rec, r)
+	wantAnswer(t, "start the enrollment of the first factor", rec, http.StatusOK, "")
 }

@@ -399,8 +399,7 @@ func (s *Server) pruneSignInRequests(ctx context.Context) {
 	}
 }
 
-// pruneSignInRequestsOnce deletes the expired sign-in requests and the expired
-// pending sign-ins once.
+// pruneSignInRequestsOnce deletes the expired sign-in requests once.
 func (s *Server) pruneSignInRequestsOnce(ctx context.Context) {
 	n, err := s.signInRequests.PruneRequests(ctx)
 
@@ -409,20 +408,6 @@ func (s *Server) pruneSignInRequestsOnce(ctx context.Context) {
 		s.logger.WarnContext(ctx, "prune of the expired sign-in requests failed")
 	case n > 0:
 		s.logger.InfoContext(ctx, "pruned the expired sign-in requests", slog.Int64("requests", n))
-	default:
-	}
-
-	if s.pendingSignIns.store == nil {
-		return
-	}
-
-	n, err = s.pendingSignIns.store.PrunePending(ctx, s.signInRequests.Now())
-
-	switch {
-	case err != nil && !errors.Is(ctx.Err(), context.Canceled):
-		s.logger.WarnContext(ctx, "prune of the expired pending sign-ins failed")
-	case n > 0:
-		s.logger.InfoContext(ctx, "pruned the expired pending sign-ins", slog.Int64("pending", n))
 	default:
 	}
 }

@@ -115,8 +115,10 @@ func (h *Handler) stepMethod(ctx context.Context, id string) (sessionauth.StepMe
 	return sessionauth.StepMethodOwnFactor, nil
 }
 
-// requiresFactor returns the effective value of mfa.requireForAll. An error of
-// the read refuses the step.
+// requiresFactor reports whether each person needs a factor: mfa.enabled and
+// mfa.requireForAll are both on. While built-in MFA is off, requireForAll asks
+// for nothing, else nobody could enroll the first factor. An error of the read
+// refuses the step.
 func (h *Handler) requiresFactor(ctx context.Context) (bool, error) {
 	if h.signIn.mfa == nil {
 		return mfa.DefaultPolicy().RequireForAll, nil
@@ -127,7 +129,7 @@ func (h *Handler) requiresFactor(ctx context.Context) (bool, error) {
 		return true, fmt.Errorf("read the MFA policy: %w", err)
 	}
 
-	return p.RequireForAll, nil
+	return p.Enabled && p.RequireForAll, nil
 }
 
 // hasFactor reports whether the person of caller has a factor. The gate of the

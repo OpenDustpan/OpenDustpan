@@ -4,60 +4,60 @@ import (
 	"fmt"
 	"log/slog"
 
-	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/mfasvc"
+	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/internal/totp"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
-	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // secondFactorWiring holds the gate between a password and a session, and the
-// policy that it reads. The gate is nil when the server keeps no settings or
-// when the store keeps no factors: built-in MFA is then off.
+// policy that it reads. Both are nil when the server keeps no settings: built-in
+// MFA is then off. With settings and a store that keeps no factors, only gate is
+// nil, and password is a gate that refuses each password while built-in MFA is
+// on.
 type secondFactorWiring struct {
-	gate   *mfasvc.Gate
-	policy mfa.PolicySource
+	gate     *mfasvc.Gate
+	policy   mfa.PolicySource
+	password signinsvc.SecondFactor
 }
 
-// secondFactorStore is a store that keeps the pending sign-ins and the
-// factors. Both SQL adapters are one.
+// secondFactorStore is a store that keeps the factors and the count of the
+// wrong ones. Both SQL adapters are one.
 type secondFactorStore interface {
 	mfasvc.GateStore
+	mfasvc.FactorLocks
 	stepup.TOTPStore
 	session.PrincipalStateStore
 	secret.InstallationKeyStore
-}
-
-// pendingSweep prunes the pending sign-ins of a store. The store is nil when it
-// keeps none.
-type pendingSweep struct{ store mfa.PendingStore }
-
-func newPendingSweep(store namespace.Store) pendingSweep {
-	pending, ok := store.(mfa.PendingStore)
-	if !ok {
-		return pendingSweep{store: nil}
-	}
-
-	return pendingSweep{store: pending}
 }
 
 // newSecondFactorGate builds the gate between a password and a session.
 func newSecondFactorGate(
 	cfg *settings, deps installationDeps, policy mfa.PolicySource, entries audit.ServerStore, passkeys *mfasvc.Service,
 ) (secondFactorWiring, error) {
-	none := secondFactorWiring{gate: nil, policy: nil}
+	none := secondFactorWiring{gate: nil, policy: nil, password: nil}
 
-	store, ok := cfg.namespaceStore.(secondFactorStore)
-	if !ok || policy == nil || deps.sessionKeys == nil {
-		cfg.logger.Info("built-in MFA is off: the server cannot keep a second factor",
-			slog.Bool("factors", ok), slog.Bool("settings", policy != nil),
-			slog.Bool("session_keys", deps.sessionKeys != nil))
+	if policy == nil {
+		cfg.logger.Info("built-in MFA is off: the server keeps no settings")
 
 		return none, nil
+	}
+
+	store, ok := cfg.namespaceStore.(secondFactorStore)
+	if !ok || deps.sessionKeys == nil {
+		cfg.logger.Warn("the server cannot keep a second factor: it refuses each password while mfa.enabled is true",
+			slog.Bool("factors", ok), slog.Bool("session_keys", deps.sessionKeys != nil))
+
+		closed, err := mfasvc.NewClosedGate(policy, entries, cfg.now, cfg.logger)
+		if err != nil {
+			return none, fmt.Errorf("closed second factor gate: %w", err)
+		}
+
+		return secondFactorWiring{gate: nil, policy: policy, password: closed}, nil
 	}
 
 	secrets, err := secret.NewInstallationSecrets(secret.InstallationConfig{
@@ -79,20 +79,14 @@ func newSecondFactorGate(
 		assertions = passkeys
 	}
 
-	// A store without the counts leaves them: the lock then ends by its time.
-	var locks mfasvc.CountClearer
-	if counter, hasCounter := cfg.namespaceStore.(authgate.NameLockCounter); hasCounter {
-		locks = counter
-	}
-
 	gate, err := mfasvc.NewGate(mfasvc.GateConfig{
 		Policy: policy, Store: store, TOTP: store, Codes: codes, Assertions: assertions, States: store,
-		Sessions: deps.signIn.Sessions, Sealer: deps.sessionKeys.StateSealer(), Audit: entries, Locks: locks,
+		Sessions: deps.signIn.Sessions, Sealer: deps.sessionKeys.StateSealer(), Audit: entries, Locks: store,
 		Log: cfg.logger,
 	})
 	if err != nil {
 		return none, fmt.Errorf("second factor gate: %w", err)
 	}
 
-	return secondFactorWiring{gate: gate, policy: policy}, nil
+	return secondFactorWiring{gate: gate, policy: policy, password: gate}, nil
 }
