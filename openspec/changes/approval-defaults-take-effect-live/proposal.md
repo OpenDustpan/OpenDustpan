@@ -59,7 +59,7 @@ Proof of the first negative claim: `rg -n -F 'jobgate.New' --glob '!*_test.go' p
 
 Out of scope:
 
-- Evaluation of gates by the Cedar engine at change.propose, change.planned and change.apply, with deny, engine errors, facts, evaluate mode and the decision record of gate versions. Owner: `evaluate-gates-on-pulumi-jobs`. Until it lands, a start and a claim that an enforced gate covers stay refused.
+- Evaluation of gates by the Cedar engine at change.propose, change.planned and change.apply, with deny, engine errors, facts, evaluate mode and the decision record of gate versions. Owner: `evaluate-gates-on-pulumi-jobs`. Until it lands, the server refuses a start and a claim that an enforced gate covers. For an apply and a destroy, this includes the gates at change.planned and change.apply.
 - More than one approval requirement, users and unit owners as approvers, and fresh authentication per approval. Owner: `several-approval-requirements-one-change`.
 - The 403 of a principal with only plan rights on the HTTP route. Owner: `planner-role-2`.
 - A Pulumi stack job on a runner. The docs say that no runner runs the Pulumi plan step yet. This change does not add it.
@@ -70,6 +70,7 @@ Depends on:
 - `add-job-service-routes-start-freeze-manage`
 - `several-approval-requirements-one-change` only for the second requirement. One requirement works without it.
 - The launcher stores the plan of the plan phase and reads it in the apply phase (`launcher-stored-plan`, #5662).
+- The source of the job. The server sends no source to a runner yet, and the launcher then runs each step in an empty checkout. This change does not merge before the assignment holds the source.
 - The server registers the resource claim of the apply phase when a runner takes that phase. Without it, the session of the apply phase does not open. Another change adds it. Until then the e2e step of task 4.1 restores the claim with SQL, and this change does not merge.
 - The stored gate decision of `change.planned`. When the server stores it, the dispatch of the apply phase must read it. With no decision, a decision for another plan or an unmet requirement, the phase must not start.
 

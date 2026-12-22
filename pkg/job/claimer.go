@@ -850,8 +850,8 @@ var errGatesUnread = errors.New(reasonGatesUnread)
 
 // gateRefusal checks the gates of the unit of j before the claim op runs its
 // phase. It returns true and the end of the phase, with the audit entry of
-// the refused claim, when an enforced gate at change.propose or state.write covers
-// the unit, when the guard cannot answer, and when the claimer has no guard.
+// the refused claim, when an enforced gate covers the job, when the guard cannot answer, and when the claimer has no
+// guard.
 // The job token of the phase passes state.write with no evaluation, so this
 // check is the only one between a gate saved after the start and the run of
 // the phase. It fails closed: any answer but an empty list refuses.
@@ -930,8 +930,8 @@ func (c *DurableClaimer) gateReason(ctx context.Context, j *Job) (string, bool, 
 		return "", false, errGatesUnread
 	}
 
-	if len(enforced) > 0 {
-		return reasonGateCovers + (&GateError{Gates: enforced}).Error(), true, nil
+	if gates := gatesOfJob(&j.Spec, enforced); len(gates) > 0 {
+		return reasonGateCovers + (&GateError{Gates: gates}).Error(), true, nil
 	}
 
 	return "", false, nil

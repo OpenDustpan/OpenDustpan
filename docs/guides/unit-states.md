@@ -24,8 +24,9 @@ Use the `since` time in UTC for the state you want to check.
   have a live claim on that phase. If the claim expires, the job stops
   contributing to `running`. A takeover of the same phase keeps its start time.
 - For `awaiting-approval`, it gives the start of the oldest current wait
-  for required approvals. The jobs API starts only plan jobs. These jobs
-  have no approval gate, so you cannot create this wait through that API.
+  for required approvals. A plan job has no approval gate. An apply or a
+  destroy waits when an approval default covers the workspace. See
+  [Start an apply that waits for approval](approval-rules.md#start-an-apply-that-waits-for-approval).
 
 No writer sets `failed` or `apply-needed` yet. Their absence cannot tell
 you if a change succeeded or if a plan needs an apply.

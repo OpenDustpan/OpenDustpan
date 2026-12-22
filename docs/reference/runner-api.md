@@ -231,7 +231,8 @@ claim after a third of the lease.
 Before a poll gives a phase of a job to a runner, the server checks the gates
 of the unit of the job again, as at the start of the job. An enforced gate at
 `change.propose` or `state.write`, also one saved after the start, refuses the
-claim. A gate in evaluate mode refuses nothing. When the server cannot read
+claim. An enforced gate at `change.planned` or `change.apply` refuses the claim of a job
+that changes resources or state. A gate in evaluate mode refuses nothing. When the server cannot read
 the gates, it refuses the claim too. A refused claim fails the phase and the
 job, with a reason that names each gate. The job does not wait for the gate
 to go: a person deletes the gate and starts a new run. The runner gets no

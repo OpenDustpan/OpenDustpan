@@ -50,10 +50,9 @@ curl -H "Authorization: token $TOKEN" \
 ## Start a job during a freeze
 
 A start of a phase that changes a unit answers `409` with the code `job.frozen`
-during a freeze. The start creates no job. The jobs route starts plan jobs
-only, and a plan is not a phase that changes a unit. So this route accepts a
-plan start during a freeze. A start of another operation answers `422` with
-`job.unsupported`.
+during a freeze. The start creates no job. This applies to the operations
+`apply` and `destroy`. A plan does not change a unit, so the server accepts a
+plan start during a freeze.
 
 ```sh
 curl -X POST -H "Authorization: token $TOKEN" \

@@ -457,11 +457,11 @@ func (s *service) authorizeAll(ctx context.Context, a Actor, reqs []Requirement)
 }
 
 // checkGates returns an error that wraps ErrGateEnforced when an enforced
-// gate at change.propose or state.write covers unit. Defense in depth: the
+// gate covers the unit of the job. Defense in depth: the
 // gate service refuses the writes of state with these gates too. This check
 // stays so that a job never starts on a unit whose gate nobody evaluates at
 // the start, and it fails closed when the guard cannot answer.
-func (s *service) checkGates(ctx context.Context, unit identity.Object) error {
+func (s *service) checkGates(ctx context.Context, unit identity.Object, spec *Spec) error {
 	enforced, err := s.gates.Enforced(ctx, unit)
 	if err != nil {
 		// The text of the cause may hold detail of a driver. The log keeps it
@@ -472,8 +472,8 @@ func (s *service) checkGates(ctx context.Context, unit identity.Object) error {
 		return fmt.Errorf("%w: the gates of the unit cannot be read, so the start is refused", ErrGateEnforced)
 	}
 
-	if len(enforced) > 0 {
-		return &GateError{Gates: enforced}
+	if gates := gatesOfJob(spec, enforced); len(gates) > 0 {
+		return &GateError{Gates: gates}
 	}
 
 	return nil

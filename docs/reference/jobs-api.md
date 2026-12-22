@@ -91,7 +91,8 @@ The job service checks the request in this order.
    namespace.
 3. The pool exists, runs jobs and belongs to the namespace. The connection of
    the location belongs to the namespace.
-4. No enforced gate covers the workspace at `change.propose` or `state.write`.
+4. No enforced gate covers the workspace at `change.propose` or `state.write`. For an
+   apply and a destroy, this includes `change.planned` and `change.apply`.
    The server cannot evaluate these gates for a job yet, so it refuses the
    start with 403 and the code `job.gate-enforced`, and never skips a gate. The
    message names the gate. A gate in evaluate mode does not stop the start.
@@ -165,7 +166,7 @@ The `errorCode` is a stable code for a program.
 | 503 | `gate.unavailable` | An approval default names unit owners, lacks approver IDs, sets `freshAuthSeconds`, or has an `unless` body. The message names the requirement. Change the default, and start the job again |
 | 503 | `job.source-filter-unavailable` | Source filter of <namespace> is not available. Retry the start. |
 | 403 | `job.agent-denied` | The agent mode does not allow the start |
-| 403 | `job.gate-enforced` | An enforced gate at `change.propose` or `state.write` covers the workspace, or the server cannot read the gates |
+| 403 | `job.gate-enforced` | An enforced gate covers the workspace at a decision point that the job meets, or the server cannot read the gates |
 | 404 | | The namespace does not exist, or the caller cannot read it |
 | 409 | `runner.pool-required` | The namespace has no pool for jobs or the selected pool cannot run jobs there. The error arguments are `purpose=jobs` and `feature=job-start`. |
 | 409 | `job.frozen` | A change freeze refuses the start |

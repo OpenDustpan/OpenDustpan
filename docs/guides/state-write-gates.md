@@ -205,7 +205,9 @@ refuses it, also the lock of the plan. A job token cannot use a break-glass
 pass.
 
 The server cannot evaluate a gate for a job yet. So an enforced gate at
-`state.write` refuses the start of a job on its unit, and it also refuses each
+`state.write` or `change.propose` refuses the start of a job on its unit. An enforced
+gate at `change.planned` or `change.apply` refuses the start of an apply and a destroy.
+Each of these gates also refuses each
 claim of a phase of a job that started before someone saved the gate. The refused
 claim fails the job, with a reason that names the gate, and writes a denied
 `runner:claim` audit entry. The job does not wait for the gate to go. To run

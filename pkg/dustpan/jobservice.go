@@ -448,8 +448,9 @@ type jobGates struct {
 	members   gate.Membership
 }
 
-// Enforced implements job.GateGuard. It lists the gates at change.propose and
-// state.write on the scope chain of the unit that are not in evaluate mode.
+// Enforced implements job.GateGuard. It lists the gates on the scope chain of
+// the unit that are not in evaluate mode, apart from the gates of a profile,
+// which no job meets.
 // A gate in error, or in a state that this code does not know, counts as
 // enforced: the answer is a refusal, never a skip.
 func (g jobGates) Enforced(ctx context.Context, unit identity.Object) ([]job.EnforcedGate, error) {
@@ -478,7 +479,7 @@ func (g jobGates) Enforced(ctx context.Context, unit identity.Object) ([]job.Enf
 	for i := range cfg.Gates {
 		gt := &cfg.Gates[i]
 
-		if gt.DecisionPoint != gate.PointChangePropose && gt.DecisionPoint != gate.PointStateWrite {
+		if gt.DecisionPoint == gate.PointProfileSave || gt.DecisionPoint == gate.PointProfileOpen {
 			continue
 		}
 

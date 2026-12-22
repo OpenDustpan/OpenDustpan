@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -236,15 +237,24 @@ func readApproval(t *testing.T, env *e2e.Env, job string) approvalDoc {
 func waitForApproval(t *testing.T, env *e2e.Env, job string) approvalDoc {
 	t.Helper()
 
+	ctx, stop := context.WithTimeout(t.Context(), reconcileWait)
+	defer stop()
+
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 
-	doc := readApproval(t, env, job)
-	for end := time.Now().Add(reconcileWait); doc.State == "queued" && time.Now().Before(end); <-tick.C {
-		doc = readApproval(t, env, job)
-	}
+	for {
+		doc := readApproval(t, env, job)
+		if doc.State != "queued" {
+			return doc
+		}
 
-	return doc
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return doc
+		}
+	}
 }
 
 // checkFilled checks the state of the job, and that the apply phase has one

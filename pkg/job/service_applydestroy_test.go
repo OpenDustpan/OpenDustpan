@@ -107,3 +107,40 @@ func TestStartApplyAndDestroyNeedTheirActions(t *testing.T) {
 		})
 	}
 }
+
+// TestStartMeetsTheGatesAfterThePlan proves that an enforced gate at
+// change.planned or change.apply refuses a job that changes resources, and
+// never a job that only plans.
+func TestStartMeetsTheGatesAfterThePlan(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		point   string
+		op      job.Operation
+		created int
+		want    error
+	}{
+		{"change.planned", job.OperationPlan, 1, nil},
+		{"change.planned", job.OperationApply, 0, job.ErrGateEnforced},
+		{"change.planned", job.OperationDestroy, 0, job.ErrGateEnforced},
+		{"change.apply", job.OperationPlan, 1, nil},
+		{"change.apply", job.OperationApply, 0, job.ErrGateEnforced},
+		{"change.apply", job.OperationDestroy, 0, job.ErrGateEnforced},
+		// A point that the code does not know refuses each job.
+		{"change.other", job.OperationPlan, 0, job.ErrGateEnforced},
+	} {
+		t.Run(tc.point+" "+string(tc.op), func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t, allowRunners)
+			r.gates.enforced = []job.EnforcedGate{{Scope: "namespace/acme", ID: "small-plan", Point: tc.point}}
+			req := r.plan("")
+			req.Operation = tc.op
+
+			_, err := r.svc.Start(t.Context(), actorOf("ada"), req)
+			if !errors.Is(err, tc.want) || len(r.store.creates) != tc.created {
+				t.Fatalf("Start = %v with %d jobs, want %v and %d", err, len(r.store.creates), tc.want, tc.created)
+			}
+		})
+	}
+}

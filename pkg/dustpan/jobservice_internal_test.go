@@ -996,10 +996,25 @@ func gateCases(t *testing.T) []gateCase {
 			nil,
 		},
 		{
-			"a gate at another decision point",
+			"gates after the plan",
 			snapshotsOf(
 				testGate(ns, "later", gate.PointChangeApply, gate.ModeEnforce),
 				testGate(ns, "planned", gate.PointChangePlanned, gate.ModeEnforce),
+			), live,
+			[]job.EnforcedGate{enforced(ns, "later", "change.apply"), enforced(ns, "planned", "change.planned")},
+			nil,
+		},
+		{
+			"a gate at a point that this code does not know",
+			snapshotsOf(testGate(ns, "new", "change.other", gate.ModeEnforce)), live,
+			[]job.EnforcedGate{enforced(ns, "new", "change.other")},
+			nil,
+		},
+		{
+			"the gates of a profile",
+			snapshotsOf(
+				testGate(ns, "save", gate.PointProfileSave, gate.ModeEnforce),
+				testGate(ns, "open", gate.PointProfileOpen, gate.ModeEnforce),
 			), live, nil, nil,
 		},
 		{

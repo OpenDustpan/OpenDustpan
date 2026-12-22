@@ -104,6 +104,18 @@ func claimGateTable() []claimGateCase {
 			"review-first at change.propose",
 		},
 		{
+			"an enforced gate at change.planned saved after the start",
+			[]job.EnforcedGate{gateAt("small-plan", "change.planned")},
+			nil, false, true,
+			"small-plan at change.planned",
+		},
+		{
+			"an enforced gate at change.apply saved after the start",
+			[]job.EnforcedGate{gateAt("last-look", "change.apply")},
+			nil, false, true,
+			"last-look at change.apply",
+		},
+		{
 			"a gate at a decision point that the claimer does not know",
 			[]job.EnforcedGate{gateAt("odd", "state.read")},
 			nil, false, true, "odd at state.read",

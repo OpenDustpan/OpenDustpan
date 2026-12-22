@@ -95,8 +95,8 @@ var (
 	ErrUnitOutsideFence = errors.New("the unit ID names no live unit of the namespace of the fence")
 	// ErrPolicyDenied reports a start that the policy decision denied.
 	ErrPolicyDenied = errors.New("policy denied the job")
-	// ErrGateEnforced reports a start on a unit that an enforced gate at
-	// change.propose or state.write covers. The server cannot evaluate such
+	// ErrGateEnforced reports a start on a unit that an enforced gate covers, at
+	// a decision point that the job meets. The server cannot evaluate such
 	// a gate for a job yet, so it refuses the start and never skips the gate.
 	ErrGateEnforced = errors.New("an enforced gate covers the unit")
 	// ErrFinished reports a cancel or an approval of a job that already
