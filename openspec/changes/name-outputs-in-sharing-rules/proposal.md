@@ -41,14 +41,17 @@ The user path after this change:
 
 - A sharing rule can limit the plain outputs that it shares, and can name secret outputs.
 - When more than one rule covers a read, the job gets the union of what they share.
-- Each route that answers outputs to a job applies the names.
+- Each route that answers outputs to a job of another unit applies the names.
+- A job no longer sees the name of a secret output that no rule names. On main it gets the
+  name and the mark. It can also probe for such a name: 403 for a secret, 404 for an
+  unknown name.
 - NEW `PUT` and `GET` on one rule, with an `ETag`.
 - The answer of a rule shows each name with its present state.
 
 Not in this change:
 
 - **The value of a secret output still reaches no job.** A rule can name a secret output,
-  and a job gets its name and its secret mark, as today. The change that delivers the value
+  and a job then gets its name and its secret mark. The change that delivers the value
   waits for a decision of the owner on ADR 393 decision 6. The answer and the guide say so.
 - A reader of another namespace, a linked unit, and the access review (ADR 393 decisions 4
   and 7).
@@ -61,13 +64,18 @@ Not in this change:
   fields. A secret output is shared only when the rule names it." The change does each.
 - **ADR 393 decision 6** (owner): each shared secret is encrypted to the key of the reader.
   This change sends no secret value, so it does not touch the decision.
-- **ADR 273 decision 5** (changed by ADR 393 for another namespace only): "The job gets the
-  intersection of the two checks, never more." The names limit check 1. Check 2 stays.
-- **ADR 391** and **ADR 362** (owner): a stored reference to an entity is a stable ID. An
-  output of a state has no ID: its name is its identity in each tool. So the rule stores the
-  name of an output, and the stable ID of each unit and collection, as before.
-- **ADR 322**: the baseline changes in place.
-- **ADR 250**: the layers are in `design.md`.
+- **ADR 273 decision 5** (not owner-tagged; ADR 286 changes words, ADR 391 changed decision 3,
+  ADR 393 superseded decision 3 and changed decision 5 for another namespace only): "The job
+  gets the intersection of the two checks, never more." The names limit check 1. Check 2 stays.
+- **ADR 391 decision 2** (ADR 393 supersedes decisions 1 and 3 for output sharing, ADR 424
+  extends decision 2) and **ADR 362 decision 1** (owner; extended by ADR 424): a stored
+  reference to an entity is its stable ID. ADR 393 says it for this case: "A rule never stores a
+  name for a match". That sentence is about the reader. An output of a state has no ID, and
+  "chosen fields" of ADR 393 decision 5 can only be names. So the rule stores the name of an
+  output, and the stable ID of each unit and collection, as before.
+- **ADR 322** (changed by ADR 325, 326 and 362): "until the first tag, each dialect keeps one
+  numbered baseline. A change to the schema edits it in place."
+- **ADR 250** (owner): the layers and one hostile test for each are in `design.md`.
 
 No conflict.
 

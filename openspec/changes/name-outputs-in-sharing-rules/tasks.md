@@ -1,14 +1,14 @@
 ## 1. Domain and stores
 
-- [ ] 1.1 `outputshare.Selection`, `Decision.Select` and `Shared`. Removal tests: `TestSelection`, one row for each rule, and `TestDecisionSelect`, one row for each cell of the table in `design.md` and one for the zero selection. Check: `go test -run 'TestSelection|TestDecisionSelect' ./pkg/outputshare/`.
+- [ ] 1.1 `outputshare.Selection` and `Decision.Shares`. Removal tests: `TestSelection`, one row for each rule, and `TestDecisionShares`, with the zero decision and a name that was not loaded. Check: `go test -run 'TestSelection|TestDecisionShares' ./pkg/outputshare/`.
 - [ ] 1.2 `outputsharetest` cases before the adapters: `Find` with two matches, `Replace` at an old version, a stale fence, a stored row that is not valid, a name in both lists. Check: the memory store passes the suite.
 - [ ] 1.3 SQLite and PostgreSQL: the columns and the table in both baselines, `backup.Tables`, the portable spec, and the rule of a new unit. Check: the output sharing and the backup suites on both stores.
 
 ## 2. Service and API
 
 - [ ] 2.1 `RuleService.Save` and `Replace`, with the names in the audit entry. Removal and denial entry test: `TestReplaceRuleAuthority`. Check: `go test -run 'TestReplaceRule|TestSaveRule' ./internal/outputsharesvc/`.
-- [ ] 2.2 The checker takes the union of the rules, and the inventory route and the TFE-compatible routes write `Shared` only. Removal test: `TestJobReadsNamedOutputs`, one row for each route. The denied read keeps its entry: `TestJobReadNoRuleEntry`. Check: `go test -run TestJobRead ./internal/outputsharesvc/ ./internal/api/inventory/ ./internal/api/tfe/`.
-- [ ] 2.3 `GET` and `PUT` on one rule, the states and the warnings. Removal test: `TestRuleOutputsHostile`. Check: `go test -run TestRule ./internal/api/inventory/`, and `make clients-check`.
+- [ ] 2.2 The final check takes `Loaded` and the union of the rules, and writes the names and the rules that gave them. The inventory route and the two TFE-compatible outputs routes use the decision for a job of another unit. Removal tests: `TestJobReadsNamedOutputs`, one row for each route and each cell of the table in `design.md`, with an unshared secret and an unknown name that give one 404; and `TestJobReadNarrowedRule`. The reads of a principal, of an older version and of the own unit keep their tests. The denied read keeps its entry: `TestJobReadNoRuleEntry`. Check: `go test -run TestJobRead ./internal/outputsharesvc/ ./internal/api/inventory/ ./internal/api/tfe/`.
+- [ ] 2.3 `GET` and `PUT` on one rule, the states and the warnings. Removal tests: `TestRuleOutputsHostile` and `TestRuleStatesUnknown`, which also proves that a failed read of the states keeps the 201 of a save. Check: `go test -run TestRule ./internal/api/inventory/`, and `make clients-check`.
 
 ## 3. The user path
 
