@@ -137,8 +137,8 @@ type Server struct {
 }
 
 // New starts a Server over TLS. The test cleanup closes it.
-func New(t *testing.T, cfg Config) *Server {
-	t.Helper()
+func New(tb testing.TB, cfg Config) *Server {
+	tb.Helper()
 
 	now := cfg.Now
 	if now == nil {
@@ -170,7 +170,7 @@ func New(t *testing.T, cfg Config) *Server {
 	mux.HandleFunc("GET "+BasePath+"/p3/serviceValidate", s.serveValidate)
 
 	s.srv = httptest.NewTLSServer(mux)
-	t.Cleanup(s.Close)
+	tb.Cleanup(s.Close)
 
 	return s
 }

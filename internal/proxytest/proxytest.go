@@ -42,23 +42,23 @@ type Proxy struct {
 }
 
 // New starts a Proxy with the clock now. The test cleanup closes it.
-func New(t *testing.T, now func() time.Time) *Proxy {
-	t.Helper()
+func New(tb testing.TB, now func() time.Time) *Proxy {
+	tb.Helper()
 
-	p := &Proxy{srv: nil, now: now, key: newKey(t), other: newKey(t), reads: atomic.Int64{}}
+	p := &Proxy{srv: nil, now: now, key: newKey(tb), other: newKey(tb), reads: atomic.Int64{}}
 	p.srv = httptest.NewTLSServer(http.HandlerFunc(p.serveKeys))
-	t.Cleanup(p.srv.Close)
+	tb.Cleanup(p.srv.Close)
 
 	return p
 }
 
 // newKey returns a new signing key.
-func newKey(t *testing.T) ed25519.PrivateKey {
-	t.Helper()
+func newKey(tb testing.TB) ed25519.PrivateKey {
+	tb.Helper()
 
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		t.Fatalf("generate key: %v", err)
+		tb.Fatalf("generate key: %v", err)
 	}
 
 	return key
@@ -70,6 +70,9 @@ func (p *Proxy) KeyURL() string { return p.srv.URL + "/jwks.json" }
 // KeyReads returns the number of reads of the JWKS.
 func (p *Proxy) KeyReads() int64 { return p.reads.Load() }
 
+// Certificate returns the certificate of the server.
+func (p *Proxy) Certificate() *x509.Certificate { return p.srv.Certificate() }
+
 // RootCAs returns a pool with the certificate of the server.
 func (p *Proxy) RootCAs() *x509.CertPool {
 	pool := x509.NewCertPool()
@@ -79,25 +82,25 @@ func (p *Proxy) RootCAs() *x509.CertPool {
 }
 
 // Token returns the token of the person sub.
-func (p *Proxy) Token(t *testing.T, sub string) string {
-	t.Helper()
+func (p *Proxy) Token(tb testing.TB, sub string) string {
+	tb.Helper()
 
-	return sign(t, p.key, p.claims(sub, p.now()))
+	return sign(tb, p.key, p.claims(sub, p.now()))
 }
 
 // ForgedToken returns the token of the person sub, signed with a key that the
 // issuer does not publish.
-func (p *Proxy) ForgedToken(t *testing.T, sub string) string {
-	t.Helper()
+func (p *Proxy) ForgedToken(tb testing.TB, sub string) string {
+	tb.Helper()
 
-	return sign(t, p.other, p.claims(sub, p.now()))
+	return sign(tb, p.other, p.claims(sub, p.now()))
 }
 
 // ExpiredToken returns a token of the person sub that expired one hour ago.
-func (p *Proxy) ExpiredToken(t *testing.T, sub string) string {
-	t.Helper()
+func (p *Proxy) ExpiredToken(tb testing.TB, sub string) string {
+	tb.Helper()
 
-	return sign(t, p.key, p.claims(sub, p.now().Add(-time.Hour-lifetime)))
+	return sign(tb, p.key, p.claims(sub, p.now().Add(-time.Hour-lifetime)))
 }
 
 // claims returns the claims of the person sub at the time at.
@@ -108,17 +111,17 @@ func (*Proxy) claims(sub string, at time.Time) map[string]any {
 }
 
 // sign returns the compact JWT of claims, signed with key.
-func sign(t *testing.T, key ed25519.PrivateKey, claims map[string]any) string {
-	t.Helper()
+func sign(tb testing.TB, key ed25519.PrivateKey, claims map[string]any) string {
+	tb.Helper()
 
 	header, err := json.Marshal(map[string]any{"alg": "EdDSA", "kid": keyID, "typ": "JWT"})
 	if err != nil {
-		t.Fatalf("marshal header: %v", err)
+		tb.Fatalf("marshal header: %v", err)
 	}
 
 	body, err := json.Marshal(claims)
 	if err != nil {
-		t.Fatalf("marshal claims: %v", err)
+		tb.Fatalf("marshal claims: %v", err)
 	}
 
 	enc := base64.RawURLEncoding.EncodeToString
