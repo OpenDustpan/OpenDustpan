@@ -135,7 +135,7 @@ func (x SourceSnapshotStore) OfJob(ctx context.Context, ns namespace.Name, job s
 // Exists implements source.SweepStore.
 func (x SourceSnapshotStore) Exists(ctx context.Context, id string) (bool, error) {
 	if !source.ValidID(id) {
-		return false, nil
+		return false, fmt.Errorf("%w: the ID of a snapshot is not valid", portsource.ErrInvalid)
 	}
 
 	found, err := x.s.queries.HasSourceSnapshot(ctx, id)
@@ -281,8 +281,9 @@ func (x sourceSnapshotTx) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
-// locked reads the row id after a statement locked it with the result err. The
-// new statement sees everything that committed while the lock waited.
+// locked reads the row id after a statement locked it with the result err. It locks
+// the operation of the fetch too. The last statement sees everything that committed
+// while the locks waited.
 func (x sourceSnapshotTx) locked(
 	ctx context.Context, ns namespace.Name, id string, err error,
 ) (snapshotstore.Row, bool, error) {
@@ -294,6 +295,10 @@ func (x sourceSnapshotTx) locked(
 
 	if err != nil {
 		return none, false, fmt.Errorf("lock source snapshot: %w", err)
+	}
+
+	if _, err = x.q.LockSourceSnapshotFetch(ctx, id); err != nil {
+		return none, false, fmt.Errorf("lock the fetch of a source snapshot: %w", err)
 	}
 
 	row, err := x.q.GetSourceSnapshot(ctx, db.GetSourceSnapshotParams{Namespace: ns.String(), ID: id})

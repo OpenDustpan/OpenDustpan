@@ -192,7 +192,9 @@ type SweepStore interface {
 	Expired(ctx context.Context, before time.Time, after string, limit int) ([]Expired, error)
 	// Exists reports whether the store has a record of the snapshot id in any
 	// namespace, also one that Retire ended. The sweep of the blobs asks it
-	// before it deletes a blob that no record names.
+	// before it deletes a blob that no record names. It returns
+	// portsource.ErrInvalid for a text that is not the ID of a snapshot: the sweep
+	// must not read it as a snapshot that is gone.
 	Exists(ctx context.Context, id string) (bool, error)
 	// Retire ends the life of a snapshot, before the caller deletes its blobs.
 	// Begin, Get and OfJob do not find the snapshot after it. It checks the

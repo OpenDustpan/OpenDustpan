@@ -30,7 +30,7 @@ The launcher SHALL hold at most one object of a pack in memory. It SHALL refuse 
 
 ### Requirement: The parts of a commit are bounded
 
-The launcher SHALL refuse a pack above 1,000,000 objects, a tree above 64 MiB, a path above 4,096 bytes, a name above 255 bytes and a link target above 4,095 bytes. It SHALL stop the work after 30 minutes. Each error SHALL name the limit and its value.
+The launcher SHALL refuse a pack above 1,000,000 objects, a tree above 64 MiB, a path above 4,096 bytes, a path with more than 128 directories above its last part, a name above 255 bytes and a link target above 4,095 bytes. It SHALL stop the work after 30 minutes. Each error SHALL name the limit and its value.
 
 #### Scenario: A path that is too long
 - **WHEN** a commit has a file whose path has 4,097 bytes
