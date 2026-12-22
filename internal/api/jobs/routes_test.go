@@ -125,7 +125,9 @@ func (f *fakeJobs) Create(context.Context, job.Job, *durable.StartRequest, names
 func (f *fakeJobs) JobOfKey(context.Context, namespace.Name, string) (job.Job, bool, error) {
 	f.note("JobOfKey")
 
-	return job.Job{}, false, nil
+	var none job.Job
+
+	return none, false, nil
 }
 
 func (f *fakeJobs) Get(_ context.Context, id job.ID) (job.Job, error) {

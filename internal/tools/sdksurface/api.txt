@@ -4865,6 +4865,7 @@ func pkg/job.PolicyGates(kinds []pkg/job.PhaseKind, d pkg/job.Decision) [][]pkg/
 func pkg/job.QueuedDefaults(j *pkg/job.Job, defaults []pkg/job.Gate) ([]pkg/job.Gate, bool, error)
 func pkg/job.RequestRequirements(req *pkg/job.StartRequest, unit pkg/identity.Object) []pkg/job.Requirement
 func pkg/job.RunnerKind(pool string) pkg/durable.Kind
+func pkg/job.SameEditStart(first *pkg/job.Job, next *pkg/job.Job) bool
 func pkg/job.SetCleanupRecord(j *pkg/job.Job, c pkg/job.Cleanup, now time.Time) (bool, error)
 func pkg/job.SourceKinds() []pkg/job.SourceKind
 func pkg/job.StartRequirements(spec pkg/job.Spec, bg *pkg/job.BreakGlass) ([]pkg/job.Requirement, error)
@@ -6678,6 +6679,7 @@ type pkg/job.LogRef struct{ID string; ItemKey pkg/secret.ItemKeyID; Version int;
 type pkg/job.LogReplacement struct{Namespace pkg/namespace.Name; Fence pkg/namespace.Fence; From string; Body io.Reader; By string}
 type pkg/job.LogVersionCommit struct{Namespace pkg/namespace.Name; Fence pkg/namespace.Fence; Job pkg/job.ID; From string; Next pkg/job.LogRef; Chunks []pkg/job.ChunkRow}
 type pkg/job.LogVersionReserve struct{Namespace pkg/namespace.Name; Fence pkg/namespace.Fence; Job pkg/job.ID; From string; ID string; Ref pkg/secret.ItemRef; NewKey pkg/job.NewItemKeyFunc}
+type pkg/job.Lookup interface{Get(ctx context.Context, id pkg/job.ID) (pkg/job.Job, error); JobOfKey(ctx context.Context, ns pkg/namespace.Name, key string) (pkg/job.Job, bool, error)}
 type pkg/job.NamespaceReader interface{GetNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error)}
 type pkg/job.NewItemKeyFunc func(ctx context.Context, tx pkg/secret.ItemKeyTx, ref pkg/secret.ItemRef, fence pkg/namespace.Fence) (pkg/secret.ItemKey, error)
 type pkg/job.NewLog struct{Log pkg/job.LogRef; Ref pkg/secret.ItemRef; NewKey pkg/job.NewItemKeyFunc}
@@ -6735,7 +6737,7 @@ type pkg/job.StepKey struct{Phase int; Token int64; Name string}
 type pkg/job.StepPlanner interface{Editable(p string) bool; Steps(ctx context.Context, unit pkg/identity.Object, op pkg/job.Operation, loc pkg/job.Location) ([]pkg/job.Step, error); Tool() string}
 type pkg/job.StepRecord struct{Name string; Token int64; ExitCode int; StartedAt time.Time; FinishedAt time.Time; Log *pkg/job.LogRef; Earlier []pkg/job.LogRef; CleanupMode pkg/job.CleanupMode; RunAs *pkg/job.RunAs}
 type pkg/job.StepRole string
-type pkg/job.Store interface{Apply(ctx context.Context, c pkg/job.Change, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/job.Job, error); CancelDamaged(ctx context.Context, id pkg/job.ID, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/job.DamagedCancel, error); Create(ctx context.Context, j pkg/job.Job, dispatch *pkg/durable.StartRequest, fence pkg/namespace.Fence, e []pkg/audit.Entry) (stored pkg/job.Job, created bool, err error); Get(ctx context.Context, id pkg/job.ID) (pkg/job.Job, error); GetDamaged(ctx context.Context, id pkg/job.ID) (pkg/job.DamagedRow, pkg/namespace.Name, error); List(ctx context.Context, f pkg/job.Filter) (pkg/job.Page, error); Orphans(ctx context.Context, limit int) ([]pkg/job.Orphan, []pkg/job.DamagedRow, error); pkg/job.ResultStore}
+type pkg/job.Store interface{Apply(ctx context.Context, c pkg/job.Change, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/job.Job, error); CancelDamaged(ctx context.Context, id pkg/job.ID, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/job.DamagedCancel, error); Create(ctx context.Context, j pkg/job.Job, dispatch *pkg/durable.StartRequest, fence pkg/namespace.Fence, e []pkg/audit.Entry) (stored pkg/job.Job, created bool, err error); GetDamaged(ctx context.Context, id pkg/job.ID) (pkg/job.DamagedRow, pkg/namespace.Name, error); List(ctx context.Context, f pkg/job.Filter) (pkg/job.Page, error); Orphans(ctx context.Context, limit int) ([]pkg/job.Orphan, []pkg/job.DamagedRow, error); pkg/job.ResultStore; pkg/job.Lookup}
 type pkg/job.Substitution struct{Match []byte}
 type pkg/job.SweepFailure string
 type pkg/job.TriggerRef struct{ID string; Saver string}

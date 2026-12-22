@@ -43,8 +43,7 @@ var githubLogin = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$`)
 // durable store, the runner pools, the claimer, the Git host service or the
 // recorder of jobs. The server then starts no write-back job.
 func newWriteBackExecutor(svc services, cfg *settings) (*writebacksvc.Service, bool, error) {
-	if cfg.jobStore == nil || cfg.durableStore == nil || cfg.runners == nil || cfg.jobClaimer == nil ||
-		svc.namespaces == nil || svc.forgeSvc == nil {
+	if lacksWriteBackPorts(svc, cfg) {
 		return nil, false, nil
 	}
 
@@ -93,6 +92,13 @@ func newWriteBackExecutor(svc services, cfg *settings) (*writebacksvc.Service, b
 	}
 
 	return executor, true, nil
+}
+
+// lacksWriteBackPorts reports whether the server lacks a part that a write-back
+// needs.
+func lacksWriteBackPorts(svc services, cfg *settings) bool {
+	return cfg.jobStore == nil || cfg.durableStore == nil || cfg.runners == nil || cfg.jobClaimer == nil ||
+		svc.namespaces == nil || svc.forgeSvc == nil
 }
 
 // readyForWork is takesWrites for a worker that waits in maintenance mode: it

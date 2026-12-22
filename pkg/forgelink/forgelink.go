@@ -81,7 +81,8 @@ const (
 
 // Account names one account of a Git host. Kind is the kind of the Git host,
 // Host is its host name in lowercase letters, for example github.com and not the
-// host name of its API, with a port when the port is not the default, and ID is the stable ID that the Git host gives the
+// host name of its API, with a port when the port is not the default. ID is the
+// stable ID that the Git host gives the
 // account. Each field is exact: two IDs that differ in one character, or only in
 // case, are two accounts, and a host in other letters is another host.
 type Account struct {

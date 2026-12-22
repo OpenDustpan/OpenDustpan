@@ -12,13 +12,16 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
+// hashEdits is the request hash of the first start of the cases.
+const hashEdits = "hash-edits"
+
 // firstBase is the base commit of the first start.
 const firstBase = "1111111111111111111111111111111111111111"
 
 // keyedEdits returns a write-back job of unit with the key start-edits.
 func keyedEdits(unit identity.Object) *job.Job {
 	j := newWriteBack(unit, job.DeliveryReviewRequest)
-	j.IdempotencyKey, j.RequestHash = "start-edits", "hash-edits"
+	j.IdempotencyKey, j.RequestHash = "start-edits", hashEdits
 	j.Spec.Location.Revision = firstBase
 
 	return j
@@ -66,7 +69,7 @@ func testKeyOfEditsConflicts(t *testing.T, h Harness) {
 	noHash.Spec.Location.Revision = commitDef
 
 	noEdits := newJob(f.unit, job.OperationPlan, "start-edits")
-	noEdits.RequestHash = "hash-edits"
+	noEdits.RequestHash = hashEdits
 
 	for name, j := range map[string]*job.Job{
 		"another request": anotherHash, "no hash": noHash, "another unit": keyedEdits(other), "no edits": noEdits,
@@ -87,11 +90,11 @@ func testJobOfKey(t *testing.T, h Harness) {
 	create(t, h, f, newJob(f.unit, job.OperationPlan, ""), nil)
 
 	got, found, err := h.Jobs.JobOfKey(t.Context(), "acme", "start-edits")
-	if err != nil || !found || got.ID != first.ID || got.RequestHash != "hash-edits" {
+	if err != nil || !found || got.ID != first.ID || got.RequestHash != hashEdits {
 		t.Fatalf("JobOfKey = %s, %v, %v; want the job %s", got.ID, found, err, first.ID)
 	}
 
-	if _, err = h.Domain.CreateNamespace(t.Context(), "other"); err != nil {
+	if _, err = h.Domain.CreateNamespace(t.Context(), recheckOther); err != nil {
 		t.Fatalf("CreateNamespace: %v", err)
 	}
 
@@ -99,7 +102,7 @@ func testJobOfKey(t *testing.T, h Harness) {
 		ns  namespace.Name
 		key string
 	}{
-		"another key": {"acme", "start-other"}, "no key": {"acme", ""}, "another namespace": {"other", "start-edits"},
+		"another key": {"acme", "start-other"}, "no key": {"acme", ""}, "another namespace": {recheckOther, "start-edits"},
 	} {
 		if got, found, err = h.Jobs.JobOfKey(t.Context(), tt.ns, tt.key); err != nil || found {
 			t.Errorf("%s: JobOfKey = %s, %v, %v; want no job", name, got.ID, found, err)

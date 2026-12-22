@@ -131,6 +131,16 @@ func startError(err error) error {
 	return err
 }
 
+// reader returns a file of a commit, or nil when the commit does not have it.
+type reader func(ctx context.Context, repo, commit, file string) ([]byte, error)
+
+// readerOf returns the reader that asks host one time for each file.
+func readerOf(host contents) reader {
+	return func(ctx context.Context, repo, commit, file string) ([]byte, error) {
+		return read(ctx, host, repo, commit, file)
+	}
+}
+
 // read returns the file at commit, or nil when the commit does not have it.
 func read(ctx context.Context, host contents, repo, commit, file string) ([]byte, error) {
 	f, err := host.ReadFile(ctx, repo, commit, file, configedit.MaxFileBytes)
@@ -190,7 +200,7 @@ func checkAbsent(entries []forge.TreeEntry, name string, want forge.TreeKind, fi
 
 // changes returns the new content of each file that the edits change, from the
 // files at the base commit. It returns errNoChange when they change none.
-func (e *edits) changes(ctx context.Context, host contents) ([]forge.FileChange, error) {
+func (e *edits) changes(ctx context.Context, get reader) ([]forge.FileChange, error) {
 	var (
 		out   []forge.FileChange
 		total int
@@ -199,7 +209,7 @@ func (e *edits) changes(ctx context.Context, host contents) ([]forge.FileChange,
 	for i := range e.files {
 		f := &e.files[i]
 
-		old, err := read(ctx, host, e.repo, e.base, f.path)
+		old, err := get(ctx, e.repo, e.base, f.path)
 		if err != nil {
 			return nil, err
 		}
@@ -233,7 +243,7 @@ func (e *edits) changes(ctx context.Context, host contents) ([]forge.FileChange,
 // function changes read. It returns a failure that names the file and the key
 // when the value of an edited key is different. A direct push has no review, so
 // for it each difference of a file is a failure.
-func (e *edits) checkStale(ctx context.Context, host contents, head string, d job.Delivery) error {
+func (e *edits) checkStale(ctx context.Context, get reader, head string, d job.Delivery) error {
 	if head == e.base {
 		return nil
 	}
@@ -241,7 +251,7 @@ func (e *edits) checkStale(ctx context.Context, host contents, head string, d jo
 	for i := range e.files {
 		f := &e.files[i]
 
-		now, err := read(ctx, host, e.repo, head, f.path)
+		now, err := get(ctx, e.repo, head, f.path)
 		if err != nil {
 			return err
 		}
@@ -277,13 +287,13 @@ type change struct {
 }
 
 // newChange returns the delivery of j.
-func newChange(ctx context.Context, host contents, j *job.Job, starter Starter) (*change, error) {
+func newChange(ctx context.Context, get reader, j *job.Job, starter Starter) (*change, error) {
 	ed, err := newEdits(&j.Spec)
 	if err != nil {
 		return nil, err
 	}
 
-	files, err := ed.changes(ctx, host)
+	files, err := ed.changes(ctx, get)
 	if err != nil {
 		return nil, err
 	}
