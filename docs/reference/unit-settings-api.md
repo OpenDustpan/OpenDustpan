@@ -44,6 +44,29 @@ A `PUT` needs two more actions when its body asks for them:
 | `namespace:use-git-host-connection` on the namespace | The body names a connection that the record did not name, or the effective connection changes. |
 | `unit:define-steps` on the unit | The body changes the custom steps. |
 
+### The code location of a unit with a profile
+
+A job gives the [profiles](profiles-api.md) of its unit to the code of the unit.
+So a `PUT`, a `DELETE` or a bulk call that changes the effective connection or
+the repository of a unit needs more when a profile covers the unit, also through
+its collection or its namespace:
+
+- `profile:attach` and `profile:open` on each profile that covers the unit, and
+  `profile:open` on each profile that these import.
+- For the first repository of a unit, `collection:create-unit` on the collection
+  is enough for a profile that is attached to the collection.
+
+Without them, the answer is 403 with the code `access.denied`. The message names
+the first profile that the caller lacks, when the caller may read this profile.
+
+The field `approvedLocation` shows the location that the jobs of the unit can
+use. A write by a caller with these actions sets it, and so does a write when no
+profile covers the unit. A job of a unit with a profile starts only when the
+approved location is the effective one. They differ when someone changes the
+default connection of the namespace. Then a person with these actions sends a
+`PUT` with the same settings and no other change. A `PUT` that changes another
+field keeps the approved location as it is.
+
 The built-in role `maintainer` holds `namespace:use-git-host-connection`.
 The role `admin` holds every action of the data family. It holds `namespace:use-git-host-connection` and `unit:define-steps`.
 
@@ -107,6 +130,7 @@ An answer to a read or a write holds these fields.
 | `updatedAt` | The time of the last write, or an empty text for a unit with no record |
 | `settings` | The fields of the record, as the table below shows. An empty field is a field that the record does not set. |
 | `effective` | The effective value of each field, as `{"value": ..., "origin": ...}` |
+| `approvedLocation` | The `connection` and the `repository` that the unit may give its profiles to. Both are empty when no location is approved. |
 
 The answer has the header `ETag` with the version in quotes, for example `"3"`.
 

@@ -100,6 +100,27 @@ func newAttachment(t *testing.T, spec attachSpec) profile.Attachment {
 	return a
 }
 
+// AttachNew makes the profile name in the namespace of fence, attaches it to obj
+// and returns the ID of the attachment. The suites of other ports use it.
+func AttachNew(
+	t *testing.T, profiles profile.Store, attachments profile.Attachments, fence namespace.Fence, obj identity.Object,
+	name string,
+) string {
+	t.Helper()
+
+	p, r := newProfile(fence.Namespace, name)
+	if _, err := profiles.Create(t.Context(), p, r, fence, entries(fence.Namespace, "profile:write")); err != nil {
+		t.Fatalf("Create(%q): %v", name, err)
+	}
+
+	a := newAttachment(t, attachSpec{object: obj, profile: p.ID, tag: "", position: 1})
+	if err := attachments.Attach(t.Context(), a, fence, entries(fence.Namespace, attachAction)); err != nil {
+		t.Fatalf("Attach(%q): %v", name, err)
+	}
+
+	return string(a.ID())
+}
+
 func at(ns namespace.Name, id profile.AttachmentID, version int) profile.AttachmentAnchor {
 	return profile.AttachmentAnchor{Namespace: ns, ID: id, Version: version}
 }

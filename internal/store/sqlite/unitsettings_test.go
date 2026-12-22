@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile/profiletest"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/unitsettings/unitsettingstest"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -44,6 +45,11 @@ func newUnitSettingsHarness(t *testing.T, s *sqlite.Store) unitsettingstest.Harn
 			t.Helper()
 
 			return allAuditEntries(t, s, namespace.Name(ns))
+		},
+		Attach: func(t *testing.T, fence namespace.Fence, obj identity.Object, name string) string {
+			t.Helper()
+
+			return profiletest.AttachNew(t, s.Profiles(), s.ProfileAttachments(), fence, obj, name)
 		},
 	}
 }

@@ -662,6 +662,21 @@
         ],
         "type": "object"
       },
+      "ApprovedBody": {
+        "properties": {
+          "connection": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "connection",
+          "repository"
+        ],
+        "type": "object"
+      },
       "Approvers": {
         "properties": {
           "groups": {
@@ -12437,6 +12452,9 @@
       },
       "UnitSettings": {
         "properties": {
+          "approvedLocation": {
+            "$ref": "#/components/schemas/ApprovedBody"
+          },
           "effective": {
             "$ref": "#/components/schemas/UnitSettingsEffective"
           },
@@ -12458,6 +12476,7 @@
           }
         },
         "required": [
+          "approvedLocation",
           "effective",
           "namespace",
           "settings",

@@ -294,7 +294,15 @@ other.
 - **What a person sees.** The settings API shows the approved location next to the effective
   one. The audit entry of a write names the old and the new approved location, also when
   no other field changed. The guide says to read the locations of the units before an
-  attach: a person with `unit:manage` can change the location of a unit until the attach.
+  attach, and again after it: a person with `unit:manage` can change the location of a
+  unit until the attach.
+- **A save of another field.** A new default connection of the namespace changes the
+  location with no write. A save that changes another field keeps the stored location,
+  also for a caller with the profile actions. Only a save of the same settings approves
+  the new location, so nobody approves it unseen.
+- **A move into an attached collection.** The move keeps the approved location. ADR 203
+  decision 4 accepts the profile for each unit in the collection. The guide says to read
+  the location of a unit before a move.
 - **The start and each open.** `CheckLocation` compares the job with the settings and
   with the stored location. A change of the default connection of the namespace changes
   no row, so the comparison finds it. The error says that a person with `profile:attach`

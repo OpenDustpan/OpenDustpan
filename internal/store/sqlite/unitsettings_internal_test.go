@@ -275,7 +275,12 @@ func TestCheckStagedUnitSettings(t *testing.T) {
 		"a body with an unknown executor": `UPDATE unit_settings SET body = '{"executor":"shell"}'`,
 		"a body that is not JSON":         `UPDATE unit_settings SET body = 'nope'`,
 		"a directory that leaves":         `UPDATE unit_settings SET body = '{"codeLocation":{"directory":"/etc"}}'`,
-		"defaults with a bad pool":        `UPDATE unit_defaults SET pool = 'x y'`,
+		"a bad approved repository":       `UPDATE unit_settings SET approved_repository = '../x'`,
+		"a bad approved connection": `UPDATE unit_settings SET approved_connection = 'x y',
+			approved_repository = 'acme/infra'`,
+		"an approved connection alone": `UPDATE unit_settings SET approved_repository = '',
+			approved_connection = 'gitconn-00000000000000000000000000000001'`,
+		"defaults with a bad pool": `UPDATE unit_defaults SET pool = 'x y'`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

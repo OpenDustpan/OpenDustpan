@@ -38,6 +38,10 @@ func (f *fakeTx) Get(context.Context, namespace.Name, string) (settingsstore.Row
 	return *f.row, true, nil
 }
 
+func (f *fakeTx) ProfileAttachments(context.Context, namespace.Name, string) ([]string, error) {
+	return nil, nil
+}
+
 func (f *fakeTx) Insert(context.Context, settingsstore.Row) (bool, error) {
 	f.wrote++
 
@@ -75,11 +79,12 @@ func (f *fakeTx) UpdateDefaults(context.Context, settingsstore.DefaultsRow, int6
 func (f *fakeTx) NamespaceExists(context.Context, namespace.Name) (bool, error) { return false, nil }
 
 func zeroRow() settingsstore.Row {
-	return settingsstore.Row{UnitID: "", Namespace: "", Body: "", Version: 0, UpdatedAtMs: 0}
+	return settingsstore.Row{UnitID: "", Namespace: "", Body: "", Version: 0, UpdatedAtMs: 0, ApprovedConnection: "", ApprovedRepository: ""}
 }
 
 func storedRow(unitID, ns, body string, version int64) *settingsstore.Row {
-	return &settingsstore.Row{UnitID: unitID, Namespace: ns, Body: body, Version: version, UpdatedAtMs: 1}
+	return &settingsstore.Row{UnitID: unitID, Namespace: ns, Body: body, Version: version, UpdatedAtMs: 1, ApprovedConnection: "",
+		ApprovedRepository: ""}
 }
 
 func settingsOf(unit identity.Object) unitsettings.Settings {

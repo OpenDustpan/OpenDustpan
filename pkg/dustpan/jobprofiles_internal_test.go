@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/profile"
+	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
 var errRecordsDown = errors.New("records are down")
@@ -90,7 +91,9 @@ func TestJobProfilesCheckLocation(t *testing.T) {
 	unit := jobTestUnit(t, "acme", "web").WithUnitID("ws-1")
 	own := plannerLocation("fcn-1", "acme/infra", "main", "web")
 	conns := fakeForge{records: []forge.ConnectionRecord{forgeRecord("acme", "fcn-1", true)}, getErr: nil, listErr: nil}
-	planner := newSettingsPlanner(fakePools{}, conns, unitRecord("", own), "")
+	record := unitRecord("", own)
+	record.Approved = unitsettings.LocationOf("fcn-1", "acme/infra")
+	planner := newSettingsPlanner(fakePools{}, conns, record, "")
 	port := jobProfiles{attachments: nil, profiles: nil, settings: &planner, gates: nil, log: nil}
 
 	for name, row := range map[string]struct {
@@ -120,12 +123,9 @@ func TestJobProfilesCheckLocation(t *testing.T) {
 	}
 
 	// The default connection of the namespace fills a setting with none.
-	byDefault := newSettingsPlanner(
-		fakePools{},
-		conns,
-		unitRecord("", plannerLocation("", "acme/infra", "main", "")),
-		"",
-	)
+	filled := unitRecord("", plannerLocation("", "acme/infra", "main", ""))
+	filled.Approved = record.Approved
+	byDefault := newSettingsPlanner(fakePools{}, conns, filled, "")
 	port.settings = &byDefault
 
 	if err := port.CheckLocation(t.Context(), unit, own); err != nil {

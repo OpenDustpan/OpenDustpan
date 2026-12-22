@@ -3,6 +3,7 @@ package unitsettingstest_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 
@@ -21,8 +22,10 @@ const memFence = 5
 // memSpace is one namespace of memStore: its units, records, defaults and the
 // audit entries of its writes.
 type memSpace struct {
-	units    map[string]string // stable ID to reference text
-	records  map[string]unitsettings.Settings
+	units   map[string]string // stable ID to reference text
+	records map[string]unitsettings.Settings
+	// attached are the IDs of the attachments of each object, by its text.
+	attached map[string][]string
 	defaults unitsettings.NamespaceDefaults
 	audit    []audit.Entry
 }
@@ -95,6 +98,20 @@ func (m *memStore) Put(
 	if old.Version != expected {
 		return unitsettings.PutResult{}, unitsettings.ErrConflict
 	}
+
+	var before *unitsettings.Settings
+	if has {
+		before = &old
+	}
+
+	held := slices.Concat(sp.attached[identity.NamespaceObject(s.Unit.Namespace()).String()], sp.attached[s.Unit.String()])
+
+	s.Approved, err = unitsettings.Approve(before, s, held)
+	if err != nil {
+		return unitsettings.PutResult{}, err
+	}
+
+	s.Approval = nil
 
 	if has && unitsettings.Equal(&old, s) {
 		result := unitsettings.PutResult{Settings: old, Defaults: defaults}
@@ -240,7 +257,18 @@ func (m *memStore) harness() unitsettingstest.Harness {
 		Namespace: m.makeNamespace,
 		Unit:      m.makeUnit,
 		Audit:     m.entries,
+		Attach:    m.attach,
 	}
+}
+
+func (m *memStore) attach(_ *testing.T, fence namespace.Fence, obj identity.Object, name string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	sp := m.spaces[fence.Namespace]
+	sp.attached[obj.String()] = append(sp.attached[obj.String()], "pat-"+name)
+
+	return "pat-" + name
 }
 
 func (m *memStore) makeNamespace(t *testing.T, name string) namespace.Fence {
@@ -257,6 +285,7 @@ func (m *memStore) makeNamespace(t *testing.T, name string) namespace.Fence {
 	if _, ok := m.spaces[ns]; !ok {
 		m.spaces[ns] = &memSpace{
 			units: map[string]string{}, records: map[string]unitsettings.Settings{},
+			attached: map[string][]string{},
 			defaults: emptyDefaults(), audit: nil,
 		}
 	}

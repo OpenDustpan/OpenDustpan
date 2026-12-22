@@ -405,10 +405,27 @@ records `unit:write` with outcome `denied` in the audit log.
   caller holds each action. The reason: a person who may start a job could run
   their own code with the secrets of the workspace. The server compares the ID
   of the connection and the exact path of the repository. It answers 409 with
-  the code `job.secrets-withheld`, and the message names what differs. The audit
+  the code `job.secrets-withheld`, and the message names what differs. The
+  start also needs an approved code location that is this connection and this
+  repository, as the next rule says. The audit
   entry has the outcome `denied` and the reason `the code is not a protected
   branch of the repository of the unit, and a profile covers the unit`, with
   the route suffix.
+- A change of the code location of a workspace that a profile covers needs
+  `profile:attach` and `profile:open` on each profile that covers it, and
+  `profile:open` on each profile that these import. The profile can cover the
+  workspace through its collection or its namespace. `unit:manage` is not
+  enough. The code location is the effective Git host connection and the
+  repository. The first location of a workspace needs the same actions. Only
+  for a profile that is attached to the collection of the workspace,
+  `collection:create-unit` on the collection is also enough: this action
+  already lets a person make a workspace in the collection with any location.
+  The reason: a person who may change the settings could point the workspace at
+  their own repository, and its jobs would get the profile. The server stores
+  the approved location with the settings. A new default connection of the
+  namespace changes the location with no approval, so the jobs do not start
+  until a person with these actions saves the same settings again. The server
+  answers 403 with the code `access.denied`, and writes a denied audit entry.
 <!-- code-rule: workspace.ErrClaimRequired -->
 - A write of an apply phase needs an accepted claim of the job on the
   workspace. The writes are: start a step, add a log chunk, end a step and

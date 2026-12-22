@@ -58,7 +58,10 @@ func TestPortableUnitSettingsRowsAreChecked(t *testing.T) {
 	const nsID = "ns-aaaaaaaaaaaaaaaaaaaa"
 
 	settings := func(body any, version int64) []any {
-		return []any{"stk-1", nsID, version, body, int64(1000)}
+		return []any{"stk-1", nsID, version, body, int64(1000), "", ""}
+	}
+	approved := func(connection, repository any) []any {
+		return []any{"stk-1", nsID, int64(1), `{}`, int64(1000), connection, repository}
 	}
 	defaults := func(pool any, version int64) []any {
 		return []any{nsID, pool, version, int64(1000)}
@@ -89,6 +92,14 @@ func TestPortableUnitSettingsRowsAreChecked(t *testing.T) {
 		{"body with an unknown field", "unit_settings", settings(`{"extra":1}`, 1), true},
 		{"no body", "unit_settings", settings(nil, 1), true},
 		{"version below one", "unit_settings", settings(`{}`, 0), true},
+		{
+			"approved location that passes", "unit_settings",
+			approved("gitconn-00000000000000000000000000000001", "acme/infra"), false,
+		},
+		{"approved connection that is not an ID", "unit_settings", approved("x; drop", "acme/infra"), true},
+		{"approved repository that is not valid", "unit_settings", approved("", "../infra"), true},
+		{"no approved connection", "unit_settings", approved(nil, ""), true},
+		{"no approved repository", "unit_settings", approved("", nil), true},
 		{"defaults that pass", "unit_defaults", defaults("rp-0123456789abcdef", 1), false},
 		{"defaults with no pool", "unit_defaults", defaults("", 1), false},
 		{"pool that is not a pool ID", "unit_defaults", defaults("pool; drop", 1), true},

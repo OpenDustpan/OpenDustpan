@@ -29,6 +29,9 @@ type Harness struct {
 	// Records is the store of replay records that completes in the
 	// transaction of a write.
 	Records idempotency.Store
+	// Attach attaches a new profile called name to obj, a unit or a namespace, and
+	// returns the ID of the attachment.
+	Attach func(t *testing.T, fence namespace.Fence, obj identity.Object, name string) string
 }
 
 // Factory returns a fresh harness for one subtest.
@@ -71,6 +74,7 @@ func cases() []suiteCase {
 	out = append(out, defaultsCases()...)
 	out = append(out, entryCases()...)
 	out = append(out, idempotencyCases()...)
+	out = append(out, approvalCases()...)
 
 	return out
 }
@@ -89,7 +93,7 @@ const (
 	writeMs = 1_700_000_000_000
 	// caseCount is the number of cases of the suite, for the capacity of the
 	// list.
-	caseCount = 48
+	caseCount = 56
 )
 
 // writeTime returns the time of the audit entries of the cases.
@@ -130,6 +134,8 @@ func settingsFor(unit identity.Object) unitsettings.Settings {
 		Version:   0,
 		UpdatedAt: time.Time{},
 		Steps:     nil,
+		Approved:  unitsettings.ApprovedLocation{Connection: "", Repository: ""},
+		Approval:  nil,
 		CodeLocation: unitsettings.CodeLocation{
 			Connection: "",
 			Repository: "acme/infra",

@@ -495,3 +495,21 @@ func recordPtr(push bool) *forge.ConnectionRecord {
 
 	return &rec
 }
+
+// TestPutRefusesAStaleApproval changes the default connection of the namespace
+// between the check of the caller and the write.
+func TestPutRefusesAStaleApproval(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, true)
+
+	var in unitsettings.Settings
+
+	in.Unit = r.unit
+	in.CodeLocation.Repository = "acme/infra"
+	in.Approval = &unitsettings.Approval{Location: unitsettings.LocationOf(connRO, "acme/infra"), Attachments: nil}
+
+	if _, err := r.svc.Put(t.Context(), &in, 0, audit.Entry{}); !errors.Is(err, unitsettings.ErrConflict) {
+		t.Errorf("Put with an approval of the old connection = %v, want ErrConflict", err)
+	}
+}
