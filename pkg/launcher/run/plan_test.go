@@ -65,7 +65,11 @@ func (f *fakeServer) Stream(_ context.Context, req *session.StreamRequest) (*ses
 func (f *fakeServer) servePart(req *session.StreamRequest) (*session.Response, error) {
 	if kind, ok := strings.CutPrefix(req.Request.Path, "/runner/v1/session/plan/uploads/"); ok {
 		body, err := io.ReadAll(req.Body)
-		if err != nil || int64(len(body)) != req.Size ||
+		if err != nil {
+			return nil, fmt.Errorf("body: %w", err)
+		}
+
+		if int64(len(body)) != req.Size ||
 			sum(string(body)) != req.Request.Header[protocol.HeaderContentSHA256] {
 			return refusal(401, protocol.ErrorBadProof), nil
 		}
