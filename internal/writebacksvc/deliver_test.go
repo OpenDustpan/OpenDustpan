@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/writebacksvc"
@@ -671,4 +672,21 @@ func TestDeliverWithAnotherIntent(t *testing.T) {
 	if w.count("Commit") != 0 {
 		t.Errorf("calls = %v, want no commit", w.calls)
 	}
+}
+
+// TestDeliverEndsACallThatHangs gives a Git host that never answers. Each call
+// ends well before the claim does, and the job says so.
+func TestDeliverEndsACallThatHangs(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		w := newDelivery(t)
+		w.hang = true
+		w.fail["Head"] = slices.Repeat([]error{context.DeadlineExceeded}, 5)
+		w.mustFail("did not answer after 5 tries")
+
+		if n := w.count("Head"); n != 5 {
+			t.Errorf("calls = %d, want 5", n)
+		}
+	})
 }

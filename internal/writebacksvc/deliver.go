@@ -319,11 +319,7 @@ func (r *run) find(ctx context.Context) (forge.Commit, error) {
 }
 
 func (r *run) openReview(ctx context.Context) (forge.Review, error) {
-	// The cleanup of the canceled job deletes the branch.
-	if r.canceled {
-		return forge.Review{}, errCanceled
-	}
-
+	// After a cancel, the cleanup deletes the branch.
 	err := r.s.cfg.Recorder.BeginStep(ctx, r.claim, job.WriteBackStepReview)
 	if errors.Is(err, job.ErrCanceled) {
 		return forge.Review{}, errCanceled

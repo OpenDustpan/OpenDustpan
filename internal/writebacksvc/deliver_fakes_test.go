@@ -42,6 +42,7 @@ type delivery struct {
 	fail     map[string][]error // method to the errors of its next calls
 	after    map[string]func()  // method to what happens before its answer
 	untrust  bool
+	hang     bool   // Head answers only after its context ended
 	title    string // of the review request
 	body     string
 	person   bool // a person opened the review request
@@ -197,7 +198,11 @@ type host struct{ w *delivery }
 
 func (h host) Capabilities() forge.Capabilities { return h.w.caps }
 
-func (h host) Head(_ context.Context, _, ref string) (forge.Commit, error) {
+func (h host) Head(ctx context.Context, _, ref string) (forge.Commit, error) {
+	if h.w.hang {
+		<-ctx.Done()
+	}
+
 	if err := h.w.call("Head"); err != nil {
 		return forge.Commit{}, err
 	}

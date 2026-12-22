@@ -43,7 +43,7 @@ func plain(pattern *regexp.Regexp, text string) bool {
 // marks, digits, spaces and a few signs that no Git host acts on. It has no line
 // break and no angle bracket, so a name never adds a second trailer.
 func plainName(name string) bool {
-	if !utf8.ValidString(name) || utf8.RuneCountInString(name) > maxNameRunes || actingText.MatchString(name) {
+	if utf8.RuneCountInString(name) > maxNameRunes || actingText.MatchString(name) {
 		return false
 	}
 
