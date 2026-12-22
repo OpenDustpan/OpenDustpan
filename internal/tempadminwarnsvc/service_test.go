@@ -304,8 +304,8 @@ func TestPortErrors(t *testing.T) {
 	f := newPorts(expiring("prn-alice", time.Minute))
 	f.appends = maintenance.ErrInMaintenance
 
-	if _, err := f.run(t); !errors.Is(err, maintenance.ErrInMaintenance) {
-		t.Errorf("maintenance: error = %v, want %v", err, maintenance.ErrInMaintenance)
+	if _, err := f.run(t); err == nil || errors.Is(err, maintenance.ErrInMaintenance) {
+		t.Errorf("maintenance: error = %v, want an error that the runner does not wait for", err)
 	}
 }
 

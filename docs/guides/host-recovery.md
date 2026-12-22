@@ -159,8 +159,10 @@ an installation has no notification destinations yet.
 A temporary administrator that ends at the same time or earlier does not count,
 and neither does a person whose grant ends by then. The check looks only at the
 time of the expiry, so a grant that ends a minute later still counts.
-A session limit below 5 minutes can end before the first check. During
-maintenance the check does not run.
+A session limit below 5 minutes can end before the first check. The check can
+start later than 5 minutes after the last one when the instance runs a long job.
+A check that fails is not tried again before the next one. During maintenance the
+check writes the log line and the audit entry, but no notification.
 
 If no site administrator is left, run the host command again.
 

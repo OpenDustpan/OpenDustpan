@@ -5,13 +5,17 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/internal/tempadminwarnsvc"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -210,4 +214,85 @@ func (denyAllAuthorizer) ListObjects(context.Context, identity.Principal, identi
 	var none identity.Scope
 
 	return none, identity.ErrDenied
+}
+
+// TestLastAdministratorWarningInMaintenance runs the job in maintenance mode,
+// when the outbox refuses the notification. The error of the step gets no
+// retry and is not the one that makes the runner wait and run the step again,
+// so one tick of the schedule writes one audit entry.
+func TestLastAdministratorWarningInMaintenance(t *testing.T) {
+	t.Parallel()
+
+	st := openScheduleChainStore(t)
+	start := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
+	at := start
+	cfg := defaultSettings()
+	cfg.now = func() time.Time { return at }
+	cfg.namespaceStore, cfg.durableStore, cfg.sinks.store = st, st.DurableOperations(), st.NotificationSinks()
+	cfg.logger = slog.New(slog.DiscardHandler)
+
+	authz, err := defaultAuthorizer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg.authorizer = authz
+
+	var workers assembleWorkersOut
+	if err = workers.configureLastAdminWarnings(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	s := testServer(cfg.durableStore, "one")
+	s.lastAdminWarnings = workers.adminWarnings
+
+	seedLastAdministrator(t, cfg, st)
+
+	if err = st.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
+		t.Fatal(err)
+	}
+
+	at = start.Add(40 * time.Minute)
+
+	var step durable.StepContext
+
+	_, err = lastAdminWarningStep(t, s)(t.Context(), step)
+	if err == nil || errors.Is(err, maintenance.ErrInMaintenance) || !isPermanent(err) {
+		t.Fatalf("run in maintenance = %v, want an error with no retry", err)
+	}
+
+	listing, err := st.List(t.Context(), audit.ServerScope, audit.Page{Size: 1, Before: 0})
+	if err != nil || len(listing.Entries) != 1 || listing.Entries[0].Action != tempadminwarnsvc.AuditAction {
+		t.Fatalf("newest entry = %+v, %v, want the warning", listing.Entries, err)
+	}
+}
+
+// TestLastAdministratorWarningNeedsItsStores proves that a server without the
+// stores of the job says in its log that it records no warning.
+func TestLastAdministratorWarningNeedsItsStores(t *testing.T) {
+	t.Parallel()
+
+	st := openScheduleChainStore(t)
+
+	for name, change := range map[string]func(cfg *settings){
+		"no durable store": func(cfg *settings) { cfg.durableStore = nil },
+		"no outbox":        func(cfg *settings) { cfg.sinks.store = nil },
+		"no records":       func(cfg *settings) { cfg.namespaceStore = nil },
+	} {
+		var log strings.Builder
+
+		cfg := defaultSettings()
+		cfg.namespaceStore, cfg.durableStore, cfg.sinks.store = st, st.DurableOperations(), st.NotificationSinks()
+		cfg.logger = slog.New(slog.NewTextHandler(&log, nil))
+		change(cfg)
+
+		var workers assembleWorkersOut
+		if err := workers.configureLastAdminWarnings(cfg); err != nil || workers.adminWarnings != nil {
+			t.Errorf("%s: warning job = %v, %v, want none", name, workers.adminWarnings, err)
+		}
+
+		if !strings.Contains(log.String(), "records no warning about the last site administrator") {
+			t.Errorf("%s: log = %q, want a line about the missing warning", name, log.String())
+		}
+	}
 }

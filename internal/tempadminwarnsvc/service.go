@@ -15,7 +15,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -119,7 +118,7 @@ func (s *Service) Run(ctx context.Context) (int, error) {
 
 		added, warnErr := s.warn(ctx, &records[i], now)
 		if errors.Is(warnErr, identity.ErrDenied) {
-			return count, warnErr
+			return count, errors.Join(failed, warnErr)
 		}
 
 		failed = errors.Join(failed, warnErr)
@@ -166,15 +165,15 @@ func (s *Service) warn(ctx context.Context, r *tempadmin.TempAdmin, now time.Tim
 	return added, errors.Join(auditErr, err)
 }
 
-// notify appends n to the outbox and returns 1 when it is new.
+// notify appends n to the outbox and returns 1 when it is new. It does not
+// return the error of the store: an operation that fails with
+// maintenance.ErrInMaintenance runs again after a short wait, and each run
+// writes the log line and the audit entry again. The next run on the schedule
+// appends the notification.
 func (s *Service) notify(ctx context.Context, n notify.Notification) (int, error) {
 	// The server scope has the zero fence: it is not a namespace.
 	var fence namespace.Fence
 	if err := s.cfg.Outbox.Append(ctx, fence, []notify.Notification{n}); err != nil {
-		if errors.Is(err, maintenance.ErrInMaintenance) {
-			return 0, maintenance.ErrInMaintenance
-		}
-
 		return 0, errAppend
 	}
 
