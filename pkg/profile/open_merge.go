@@ -5,146 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 )
-
-// newProfileTree returns an empty open tree.
-func newProfileTree() *profileTree { return &profileTree{leaves: nil, byKey: map[string]int{}} }
-
-// set stores leaf, replacing the leaf at its key.
-func (t *profileTree) set(leaf mergeLeaf) {
-	if n, ok := t.byKey[leaf.key]; ok {
-		t.leaves[n] = leaf
-
-		return
-	}
-
-	t.byKey[leaf.key] = len(t.leaves)
-	t.leaves = append(t.leaves, leaf)
-}
-
-// remove deletes the leaf at key, if any.
-func (t *profileTree) remove(key string) {
-	n, ok := t.byKey[key]
-	if !ok {
-		return
-	}
-
-	t.leaves = append(t.leaves[:n], t.leaves[n+1:]...)
-	delete(t.byKey, key)
-
-	for i := n; i < len(t.leaves); i++ {
-		t.byKey[t.leaves[i].key] = i
-	}
-}
-
-// merge merges src into t: a later item wins, a map merges key by key, a
-// list or a scalar replaces, and a null removes. The null stays in t as a
-// removed path, so that it also removes the value of an earlier import when t
-// is an import itself. Replacing or removing a final value of another profile
-// fails with ErrFinal, which names the path and both profiles. current names
-// the profile that merges, for the error.
-func (t *profileTree) merge(src *profileTree, current Profile) error {
-	for _, leaf := range src.leaves {
-		if leaf.value == nil {
-			if err := t.removeLeaf(leaf, current); err != nil {
-				return err
-			}
-
-			continue
-		}
-
-		if err := t.replaceLeaf(leaf, current); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-// replaceLeaf sets leaf, invalidating the subtree below it and the scalar or
-// list above it. A final value in the way fails.
-func (t *profileTree) replaceLeaf(leaf mergeLeaf, current Profile) error {
-	for _, old := range t.leaves {
-		if !coversLeaf(old.key, leaf.key) && !coversLeaf(leaf.key, old.key) {
-			continue
-		}
-
-		if old.final && old.from != current.ID && !old.sameSource(leaf) {
-			return finalError(leaf.key, old, current)
-		}
-	}
-
-	t.invalidateBelow(leaf.key)
-	t.invalidateAbove(leaf.key)
-	t.set(leaf)
-
-	return nil
-}
-
-// removeLeaf removes the subtree at the key of leaf. A final value in the
-// subtree fails, and so does a part of a computed map.
-func (t *profileTree) removeLeaf(leaf mergeLeaf, current Profile) error {
-	for _, old := range t.leaves {
-		if !coversLeaf(leaf.key, old.key) {
-			continue
-		}
-
-		if old.final && old.from != current.ID && !old.sameSource(leaf) {
-			return finalError(leaf.key, old, current)
-		}
-
-		// A computed map is one leaf. A null for a part of it would else change
-		// nothing, and the value that the author removed would stay.
-		if _, isMap := old.value.(map[string]any); isMap && old.key != leaf.key {
-			return fmt.Errorf("%w: profile %q removes the path %q, which is a part of the computed map %q",
-				ErrInvalid, current.Name, leaf.key, old.key)
-		}
-	}
-
-	t.invalidateBelow(leaf.key)
-	t.set(leaf)
-
-	return nil
-}
-
-// sameSource reports whether other is the same leaf of the same revision: two
-// imports can reach one profile, and its final value then meets itself.
-func (l mergeLeaf) sameSource(other mergeLeaf) bool {
-	return l.from == other.from && l.fromRev == other.fromRev && l.key == other.key
-}
-
-// coversLeaf reports whether key names old itself or a leaf under it: equal,
-// below with a dot, or old below key with a dot (an ancestor scalar).
-func coversLeaf(key, old string) bool {
-	return key == old || strings.HasPrefix(old, key+".") || strings.HasPrefix(key, old+".")
-}
-
-// invalidateBelow removes the leaf at key and every leaf under it.
-func (t *profileTree) invalidateBelow(key string) {
-	for _, old := range append([]mergeLeaf(nil), t.leaves...) {
-		if old.key == key || strings.HasPrefix(old.key, key+".") {
-			t.remove(old.key)
-		}
-	}
-}
-
-// invalidateAbove removes every ancestor scalar or list of key: an ancestor
-// leaf is a scalar or a list, never a map, so a map below it replaces it.
-func (t *profileTree) invalidateAbove(key string) {
-	for _, old := range append([]mergeLeaf(nil), t.leaves...) {
-		if old.key != key && strings.HasPrefix(key, old.key+".") {
-			t.remove(old.key)
-		}
-	}
-}
-
-// finalError names the refusal of a final value.
-func finalError(key string, old mergeLeaf, current Profile) error {
-	return fmt.Errorf("%w: path %q is final in profile %q and profile %q replaces it",
-		ErrFinal, key, old.fromName, current.Name)
-}
 
 // computeTemplates computes each template leaf of p against merged, in
 // document order, and merges each result. merged holds the imports of p and
@@ -166,8 +28,7 @@ func (r *openResolver) computeTemplates(
 		leaf.value, leaf.secret, leaf.never = got.value, leaf.secret || got.secret || got.never,
 			leaf.never || got.never
 
-		computed := &profileTree{leaves: []mergeLeaf{leaf}, byKey: map[string]int{leaf.key: 0}}
-		if err := merged.merge(computed, p); err != nil {
+		if err := merged.mergeLeaf(&leaf, p); err != nil {
 			return err
 		}
 	}
@@ -188,14 +49,16 @@ type templateResult struct {
 func (r *openResolver) computeTemplate(
 	ctx context.Context, p Profile, tree *profileTree, source string,
 ) (templateResult, error) {
-	values := tree.toMap()
-
 	var (
 		secret bool
 		never  bool
 	)
 
 	eval := func(inner string) (any, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("compute the values of profile %q: %w", p.Name, err)
+		}
+
 		reads, err := r.svc.evaluator.Reads(inner)
 		if err != nil {
 			// The error of the engine may quote the expression, which the
@@ -204,22 +67,18 @@ func (r *openResolver) computeTemplate(
 				ErrReference, p.Name)
 		}
 
-		for _, ref := range reads {
-			if !pathExists(values, ref) {
-				return nil, fmt.Errorf(
-					"%w: profile %q reads a path that is not in values: %s",
-					ErrReference, p.Name, joinRef(ref),
-				)
-			}
-
-			marks := tree.marksOf(ref)
-			secret, never = secret || marks.secret, never || marks.never
-		}
-
-		// The expression sees only the paths whose marks count above. So a
+		// The expression sees only the paths whose marks count below. So a
 		// read that Reads does not name finds no value, and no value can lose
 		// its mark.
-		out, err := r.svc.evaluator.Eval(ctx, inner, valuesAt(values, reads))
+		got, missing := tree.at(reads)
+		if missing != nil {
+			return nil, fmt.Errorf("%w: profile %q reads a path that is not in values: %s",
+				ErrReference, p.Name, joinRef(missing))
+		}
+
+		secret, never = secret || got.marks.secret, never || got.marks.never
+
+		out, err := r.svc.evaluator.Eval(ctx, inner, got.values)
 		if err != nil {
 			// The error of the engine may quote a value of the environment,
 			// so the open never carries it: it names the profile and the
@@ -288,128 +147,6 @@ func spendValue(value any, budget int) int {
 	}
 
 	return budget
-}
-
-// joinRef joins path segments for an error.
-func joinRef(ref []string) string {
-	if len(ref) == 0 {
-		return "values"
-	}
-
-	return "values." + strings.Join(ref, ".")
-}
-
-// pathExists reports whether ref resolves in values.
-func pathExists(values map[string]any, ref []string) bool {
-	var current any = values
-
-	for _, seg := range ref {
-		next, ok := current.(map[string]any)
-		if !ok {
-			return false
-		}
-
-		current, ok = next[seg]
-		if !ok {
-			return false
-		}
-	}
-
-	return true
-}
-
-// valuesAt answers a copy of values that holds only the parts at reads. Each
-// read exists in values.
-func valuesAt(values map[string]any, reads [][]string) map[string]any {
-	out := map[string]any{}
-
-	// The shortest read comes first: it holds each longer read under it.
-	sorted := slices.SortedStableFunc(slices.Values(reads), func(a, b []string) int { return len(a) - len(b) })
-
-	for n, ref := range sorted {
-		if len(ref) == 0 {
-			return values
-		}
-
-		held := slices.ContainsFunc(sorted[:n], func(up []string) bool { return slices.Equal(up, ref[:len(up)]) })
-		if held {
-			continue
-		}
-
-		var part any = values
-
-		for _, seg := range ref {
-			level, ok := part.(map[string]any)
-			if !ok {
-				break
-			}
-
-			part = level[seg]
-		}
-
-		setNested(out, ref, part)
-	}
-
-	return out
-}
-
-// leafMarks are the marks of the leaves under a path.
-type leafMarks struct {
-	secret bool
-	never  bool
-}
-
-// marksOf answers the secret and never-store marks of the leaves at, under or
-// above ref: an expression that reads a secret feeds a secret result. A leaf
-// above ref is a computed map or list that ref reads a part of.
-func (t *profileTree) marksOf(ref []string) leafMarks {
-	var marks leafMarks
-
-	prefix := strings.Join(ref, "\x00")
-
-	for _, leaf := range t.leaves {
-		joined := strings.Join(leaf.segments, "\x00")
-		if len(ref) == 0 || joined == prefix ||
-			strings.HasPrefix(joined, prefix+"\x00") || strings.HasPrefix(prefix, joined+"\x00") {
-			marks.secret, marks.never = marks.secret || leaf.secret, marks.never || leaf.never
-		}
-	}
-
-	return marks
-}
-
-// toMap rebuilds the nested values of the tree.
-func (t *profileTree) toMap() map[string]any {
-	out := map[string]any{}
-
-	for _, leaf := range t.leaves {
-		// A nil value is a removed path.
-		if leaf.value == nil {
-			continue
-		}
-
-		setNested(out, leaf.segments, leaf.value)
-	}
-
-	return out
-}
-
-// setNested sets segments to value in root, making maps on the way. A
-// conflict keeps the last write: the merge already resolved conflicts.
-func setNested(root map[string]any, segments []string, value any) {
-	current := root
-
-	for _, seg := range segments[:len(segments)-1] {
-		next, ok := current[seg].(map[string]any)
-		if !ok {
-			next = map[string]any{}
-			current[seg] = next
-		}
-
-		current = next
-	}
-
-	current[segments[len(segments)-1]] = value
 }
 
 // renderTemplate computes the template source. A string that is exactly one
@@ -577,25 +314,22 @@ func (r *openResolver) selectPaths(tree *profileTree, root Profile) (map[string]
 	out := map[string]sessionLeaf{}
 
 	if r.asked == nil {
-		for _, leaf := range tree.leaves {
-			if leaf.never || leaf.value == nil {
-				continue
+		for _, n := range tree.root.appendLeaves(nil) {
+			if leaf := n.leaf; !leaf.never && leaf.value != nil {
+				out[leaf.key] = sessionLeaf{Value: leaf.value, Secret: leaf.secret}
 			}
-
-			out[leaf.key] = sessionLeaf{Value: leaf.value, Secret: leaf.secret}
 		}
 
 		return out, nil
 	}
 
-	for path := range r.asked {
-		n, ok := tree.byKey[path]
-		if !ok || tree.leaves[n].value == nil {
+	for path, segments := range r.asked {
+		leaf := tree.leafAt(segments)
+		if leaf == nil || leaf.value == nil {
 			return nil, fmt.Errorf("%w: open of %s asks a path that is not in values: %q",
 				ErrInvalid, root.Name, path)
 		}
 
-		leaf := tree.leaves[n]
 		if leaf.never {
 			return nil, fmt.Errorf("%w: open of %s asks the never-store path %q",
 				ErrNeverStore, root.Name, path)

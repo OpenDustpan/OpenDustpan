@@ -88,7 +88,7 @@ func (s *Service) Open(ctx context.Context, a *Actor, in OpenInput) (Opened, err
 
 	root := *rootRef
 
-	tree, err := resolver.resolveRoot(ctx, root)
+	tree, err := resolver.resolveInTime(ctx, root)
 	if err != nil {
 		s.recordAccessRefused(ctx, a, in.Namespace, root, refusalOutcome(err))
 

@@ -72,13 +72,6 @@ type mergeLeaf struct {
 	fromName Name
 }
 
-// profileTree is the merged values of one profile: its imports in list
-// order, then its own values, with each expression of its own tree computed.
-type profileTree struct {
-	leaves []mergeLeaf
-	byKey  map[string]int
-}
-
 // newOpenResolver checks the actor, the ref, the paths, the consumer and the
 // duration of in before any read.
 func (s *Service) newOpenResolver(a *Actor, in OpenInput) (*openResolver, error) {
@@ -282,6 +275,24 @@ func (s *Service) recordAccessRefused(
 	s.appendRefused(ctx, fence, e)
 }
 
+// errOpenTime is the cause of the context of an open that took too long.
+var errOpenTime = errors.New("the open took too long")
+
+// resolveInTime resolves the root profile within MaxOpenTime, and returns
+// ErrLimit after it. The size of a document does not limit the work of an open:
+// many small expressions can each read all of the values.
+func (r *openResolver) resolveInTime(ctx context.Context, root Profile) (*profileTree, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, MaxOpenTime, errOpenTime)
+	defer cancel()
+
+	tree, err := r.resolveRoot(ctx, root)
+	if err != nil && errors.Is(context.Cause(ctx), errOpenTime) {
+		return nil, fmt.Errorf("%w: open of %s takes more than %s", ErrLimit, root.Name, MaxOpenTime)
+	}
+
+	return tree, err
+}
+
 // resolveRoot resolves the root profile and its imports.
 func (r *openResolver) resolveRoot(ctx context.Context, root Profile) (*profileTree, error) {
 	if err := r.recheck(ctx, root.ID); err != nil {
@@ -402,6 +413,10 @@ func (r *openResolver) resolveDoc(
 		tree, resolveErr := r.resolve(ctx, imp.ID, item.at, depth+1)
 		if resolveErr != nil {
 			return nil, resolveErr
+		}
+
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("merge the imports of %s: %w", p.Name, ctxErr)
 		}
 
 		if mergeErr := merged.merge(tree, p); mergeErr != nil {
@@ -551,7 +566,7 @@ func (r *openResolver) ownLeaves(
 
 		if l.entry.Secret {
 			leaf.value = plain[l.entry.Path]
-			own.set(leaf)
+			own.set(&leaf)
 
 			continue
 		}
@@ -564,7 +579,7 @@ func (r *openResolver) ownLeaves(
 		}
 
 		leaf.value = l.entry.Value
-		own.set(leaf)
+		own.set(&leaf)
 	}
 
 	return own, templates, nil

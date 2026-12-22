@@ -1,0 +1,373 @@
+package profile
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// profileTree is the merged values of one profile: its imports in list
+// order, then its own values, with each expression of its own tree computed.
+// It has the shape of the values, so a merge of a leaf visits only the path of
+// the leaf and what the leaf replaces. The tree never changes a leaf, so two
+// trees can hold the same one.
+type profileTree struct {
+	root *treeNode
+	// sets counts the leaves that the tree stored.
+	sets int
+}
+
+// treeNode is one path of a profileTree. leaf is nil for a path that holds
+// only the paths under it.
+type treeNode struct {
+	leaf *mergeLeaf
+	// order is the count of the tree when it stored leaf.
+	order    int
+	children map[string]*treeNode
+}
+
+// newProfileTree returns an empty open tree.
+func newProfileTree() *profileTree {
+	return &profileTree{root: newTreeNode(), sets: 0}
+}
+
+// newTreeNode returns a node with no leaf and no path under it.
+func newTreeNode() *treeNode { return &treeNode{leaf: nil, order: 0, children: nil} }
+
+// inOrder returns the nodes at and under n that have a leaf, in the order in
+// which the tree stored the leaves. For the own values of a profile this is the
+// order of the document.
+func (n *treeNode) inOrder() []*treeNode {
+	nodes := n.appendLeaves(nil)
+	slices.SortFunc(nodes, func(a, b *treeNode) int { return cmp.Compare(a.order, b.order) })
+
+	return nodes
+}
+
+// appendLeaves appends the nodes at and under n that have a leaf to nodes, in no
+// order.
+func (n *treeNode) appendLeaves(nodes []*treeNode) []*treeNode {
+	if n.leaf != nil {
+		nodes = append(nodes, n)
+	}
+
+	for _, child := range n.children {
+		if child != nil {
+			nodes = child.appendLeaves(nodes)
+		}
+	}
+
+	return nodes
+}
+
+// set stores leaf at its path, and keeps the leaves above and under it.
+func (t *profileTree) set(leaf *mergeLeaf) *treeNode {
+	t.sets++
+
+	n := t.node(leaf.segments)
+	n.leaf, n.order = leaf, t.sets
+
+	return n
+}
+
+// node returns the node at segments, and makes it when the tree has none.
+func (t *profileTree) node(segments []string) *treeNode {
+	at := t.root
+
+	for _, seg := range segments {
+		next := at.children[seg]
+		if next == nil {
+			next = newTreeNode()
+
+			if at.children == nil {
+				at.children = map[string]*treeNode{}
+			}
+
+			at.children[seg] = next
+		}
+
+		at = next
+	}
+
+	return at
+}
+
+// find returns the node at segments, or nil, and the leaves above it.
+func (t *profileTree) find(segments []string) (*treeNode, []*mergeLeaf) {
+	var above []*mergeLeaf
+
+	at := t.root
+
+	for _, seg := range segments {
+		if at.leaf != nil {
+			above = append(above, at.leaf)
+		}
+
+		at = at.children[seg]
+		if at == nil {
+			return nil, above
+		}
+	}
+
+	return at, above
+}
+
+// leafAt returns the leaf at segments, or nil.
+func (t *profileTree) leafAt(segments []string) *mergeLeaf {
+	n, _ := t.find(segments)
+	if n == nil {
+		return nil
+	}
+
+	return n.leaf
+}
+
+// merge merges src into t: a later item wins, a map merges key by key, a
+// list or a scalar replaces, and a null removes. The null stays in t as a
+// removed path, so that it also removes the value of an earlier import when t
+// is an import itself. Replacing or removing a final value of another profile
+// fails with ErrFinal, which names the path and both profiles. current names
+// the profile that merges, for the error.
+func (t *profileTree) merge(src *profileTree, current Profile) error {
+	// The order counts: a document that sets one part of a map and removes
+	// another part first replaces a computed map of an import, and then removes
+	// nothing from it.
+	for _, n := range src.root.inOrder() {
+		if err := t.mergeLeaf(n.leaf, current); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// mergeLeaf merges one leaf into t. A final value in the way fails, and so does
+// a null for a part of a computed map.
+func (t *profileTree) mergeLeaf(leaf *mergeLeaf, current Profile) error {
+	at, above := t.find(leaf.segments)
+
+	for _, old := range above {
+		if old.locks(leaf, current) {
+			return finalError(leaf.key, old, current)
+		}
+
+		// A computed map is one leaf. A null for a part of it would else change
+		// nothing, and the value that the author removed would stay.
+		if _, isMap := old.value.(map[string]any); isMap && leaf.value == nil {
+			return fmt.Errorf("%w: profile %q removes the path %q, which is a part of the computed map %q",
+				ErrInvalid, current.Name, leaf.key, old.key)
+		}
+	}
+
+	if at != nil {
+		for _, old := range at.inOrder() {
+			if old.leaf.locks(leaf, current) {
+				return finalError(leaf.key, old.leaf, current)
+			}
+		}
+	}
+
+	// A leaf above is a scalar or a list, never a map, so a map under it
+	// replaces it. A null removes nothing from a scalar.
+	if leaf.value != nil && len(above) > 0 {
+		t.clearAbove(leaf.segments)
+	}
+
+	t.set(leaf).children = nil
+
+	return nil
+}
+
+// clearAbove removes each leaf above segments.
+func (t *profileTree) clearAbove(segments []string) {
+	at := t.root
+
+	for _, seg := range segments {
+		at.leaf = nil
+
+		at = at.children[seg]
+		if at == nil {
+			return
+		}
+	}
+}
+
+// locks reports whether l is a final value that leaf must not replace or
+// remove when the profile current merges it.
+func (l *mergeLeaf) locks(leaf *mergeLeaf, current Profile) bool {
+	return l.final && l.from != current.ID && !l.sameSource(leaf)
+}
+
+// sameSource reports whether other is the same leaf of the same revision: two
+// imports can reach one profile, and its final value then meets itself.
+func (l *mergeLeaf) sameSource(other *mergeLeaf) bool {
+	return l.from == other.from && l.fromRev == other.fromRev && l.key == other.key
+}
+
+// finalError names the refusal of a final value.
+func finalError(key string, old *mergeLeaf, current Profile) error {
+	return fmt.Errorf("%w: path %q is final in profile %q and profile %q replaces it",
+		ErrFinal, key, old.fromName, current.Name)
+}
+
+// treeRead is the part of a tree that an expression reads: the values, nested
+// from the root, and the marks of each leaf that gives a part of them.
+type treeRead struct {
+	values map[string]any
+	marks  leafMarks
+}
+
+// leafMarks are the marks of the leaves of a read.
+type leafMarks struct {
+	secret bool
+	never  bool
+}
+
+// add adds the marks of leaf.
+func (m *leafMarks) add(leaf *mergeLeaf) {
+	m.secret, m.never = m.secret || leaf.secret, m.never || leaf.never
+}
+
+// at returns the values at reads and nothing else, with the marks of each leaf
+// at, under or above a read. When a read has no value, it returns that read.
+//
+// One function gives the values and their marks, so a value cannot come without
+// its mark.
+func (t *profileTree) at(reads [][]string) (treeRead, []string) {
+	got := treeRead{values: map[string]any{}, marks: leafMarks{secret: false, never: false}}
+
+	// A read sorts directly before the reads under it, and holds them. So each
+	// value is copied once, for any number of reads.
+	var held []string
+
+	first := true
+
+	for _, ref := range slices.SortedFunc(slices.Values(reads), slices.Compare) {
+		if !first && len(held) <= len(ref) && slices.Equal(held, ref[:len(held)]) {
+			if !pathExists(got.values, ref) {
+				return got, ref
+			}
+
+			continue
+		}
+
+		value, ok := t.read(ref, &got.marks)
+		if !ok {
+			return got, ref
+		}
+
+		if len(ref) == 0 {
+			got.values, _ = value.(map[string]any)
+		} else {
+			setNested(got.values, ref, value)
+		}
+
+		held, first = ref, false
+	}
+
+	return got, nil
+}
+
+// read returns a copy of the value at ref, and adds the marks of the leaves at,
+// under and above it to marks. A leaf above ref is a computed map that ref reads
+// a part of.
+func (t *profileTree) read(ref []string, marks *leafMarks) (any, bool) {
+	at := t.root
+
+	for n, seg := range ref {
+		if at.leaf != nil {
+			marks.add(at.leaf)
+
+			return valueUnder(at.leaf.value, ref[n:])
+		}
+
+		at = at.children[seg]
+		if at == nil {
+			return nil, false
+		}
+	}
+
+	for _, n := range at.appendLeaves(nil) {
+		marks.add(n.leaf)
+	}
+
+	value, ok := at.value()
+	if !ok && len(ref) == 0 {
+		return map[string]any{}, true
+	}
+
+	return value, ok
+}
+
+// value returns the value of n: its leaf, or a map of the values under it. A
+// removed path has none.
+func (n *treeNode) value() (any, bool) {
+	if n.leaf != nil {
+		return n.leaf.value, n.leaf.value != nil
+	}
+
+	out := make(map[string]any, len(n.children))
+
+	for key, child := range n.children {
+		if child == nil {
+			continue
+		}
+
+		if value, ok := child.value(); ok {
+			out[key] = value
+		}
+	}
+
+	return out, len(out) > 0
+}
+
+// valueUnder returns the value at ref in value.
+func valueUnder(value any, ref []string) (any, bool) {
+	for _, seg := range ref {
+		level, ok := value.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+
+		value, ok = level[seg]
+		if !ok {
+			return nil, false
+		}
+	}
+
+	return value, true
+}
+
+// pathExists reports whether ref resolves in values.
+func pathExists(values map[string]any, ref []string) bool {
+	_, ok := valueUnder(values, ref)
+
+	return ok
+}
+
+// setNested sets segments to value in root, making maps on the way.
+func setNested(root map[string]any, segments []string, value any) {
+	current := root
+
+	for _, seg := range segments[:len(segments)-1] {
+		next, ok := current[seg].(map[string]any)
+		if !ok {
+			next = map[string]any{}
+			current[seg] = next
+		}
+
+		current = next
+	}
+
+	current[segments[len(segments)-1]] = value
+}
+
+// joinRef joins path segments for an error.
+func joinRef(ref []string) string {
+	if len(ref) == 0 {
+		return "values"
+	}
+
+	return "values." + strings.Join(ref, ".")
+}
