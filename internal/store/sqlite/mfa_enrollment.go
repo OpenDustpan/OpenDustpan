@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 var _ mfa.EnrollmentCodeStore = (*Store)(nil)
@@ -66,8 +67,8 @@ func (s *Store) IssueEnrollmentCode(
 	})
 }
 
-// requireEnrollable refuses a person who is disabled or who is a break-glass
-// account. The caller runs after requirePerson, before its first write.
+// requireEnrollable refuses a person who is disabled, a break-glass account and
+// the demo person, whose password is public. The caller runs after requirePerson, before its first write.
 //
 // Defense in depth: the service reads the person too, and a disabled person has
 // no session. This check does not rely on them.
@@ -82,8 +83,8 @@ func requireEnrollable(ctx context.Context, q *db.Queries, personID string) erro
 		return fmt.Errorf("select the state of the person of an enrollment code: %w", err)
 	}
 
-	if account.BreakGlass || state.DisabledAtMs.Valid {
-		return refusal{fmt.Errorf("%w: a disabled person or a break-glass account has no enrollment code",
+	if account.BreakGlass || account.Subject == principal.DemoSubject || state.DisabledAtMs.Valid {
+		return refusal{fmt.Errorf("%w: a disabled person, a break-glass account or the demo person enrolls no factor",
 			mfa.ErrInvalid)}
 	}
 

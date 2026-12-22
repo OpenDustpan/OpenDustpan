@@ -360,6 +360,8 @@ sign-in can leave `currentPassword` empty. The change ends every other
 session of the person. The browser of the change gets a new session cookie.
 The session keeps its ID and its start, so a change does not move the end of
 the session. The audit entry of the new cookie has the action `session:renew`.
+When the session ended during the change, the browser gets no new cookie and
+the entry names the reason.
 
 The request needs two headers. `Origin` must equal the public URL of the
 server. `X-Dustpan-CSRF` must hold the `csrfToken` value of
