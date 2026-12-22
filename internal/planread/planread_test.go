@@ -9,7 +9,7 @@ import (
 	"testing/iotest"
 
 	"opendustpan.org/opendustpan/internal/planread"
-	"opendustpan.org/opendustpan/pkg/changeorder"
+	"opendustpan.org/opendustpan/internal/plansummary"
 )
 
 var errDisplay = errors.New("the part changed")
@@ -25,31 +25,31 @@ func TestOpenRefuses(t *testing.T) {
 		limit int64
 		want  error
 	}{
-		{"an empty document", strings.NewReader(""), 0, changeorder.ErrPlanFormat},
-		{"a list", strings.NewReader(`["` + secret + `"]`), 0, changeorder.ErrPlanFormat},
-		{"cut text", strings.NewReader(`{"a":"` + secret), 0, changeorder.ErrPlanFormat},
-		{"two documents", strings.NewReader(`{"a":"` + secret + `"}{}`), 0, changeorder.ErrPlanFormat},
+		{"an empty document", strings.NewReader(""), 0, plansummary.ErrPlanFormat},
+		{"a list", strings.NewReader(`["` + secret + `"]`), 0, plansummary.ErrPlanFormat},
+		{"cut text", strings.NewReader(`{"a":"` + secret), 0, plansummary.ErrPlanFormat},
+		{"two documents", strings.NewReader(`{"a":"` + secret + `"}{}`), 0, plansummary.ErrPlanFormat},
 		{
 			"a repeated key",
 			strings.NewReader(`{"a":{"` + secret + `":1,"` + secret + `":2}}`),
 			0,
-			changeorder.ErrPlanFormat,
+			plansummary.ErrPlanFormat,
 		},
-		{"bad UTF-8", strings.NewReader("{\"a\":\"" + secret + "\xff\"}"), 0, changeorder.ErrPlanFormat},
-		{"one byte above the limit", strings.NewReader(`{"a":"b"}`), 8, changeorder.ErrPlanTooLarge},
+		{"bad UTF-8", strings.NewReader("{\"a\":\"" + secret + "\xff\"}"), 0, plansummary.ErrPlanFormat},
+		{"one byte above the limit", strings.NewReader(`{"a":"b"}`), 8, plansummary.ErrPlanTooLarge},
 		{
 			"too many levels",
 			strings.NewReader(`{"a":` + strings.Repeat("[", 100) + strings.Repeat("]", 100) + `}`),
 			0,
-			changeorder.ErrPlanTooLarge,
+			plansummary.ErrPlanTooLarge,
 		},
 		{
 			"too many fields", strings.NewReader(`{"a":1` + strings.Repeat(`,"a":1`, 1000) + `}`), 0,
-			changeorder.ErrPlanTooLarge,
+			plansummary.ErrPlanTooLarge,
 		},
 		{
 			"too many values", strings.NewReader(`{"a":[1` + strings.Repeat(`,1`, 5_000_000) + `]}`), 0,
-			changeorder.ErrPlanTooLarge,
+			plansummary.ErrPlanTooLarge,
 		},
 		{"a changed part", io.MultiReader(strings.NewReader(`{"a":1}`), iotest.ErrReader(errDisplay)), 0, errDisplay},
 	}
@@ -96,12 +96,12 @@ func TestEachStopsAtTheLimit(t *testing.T) {
 	visited = 0
 
 	_, err := planread.Each(json.RawMessage(`[1,2,3]`), 2, "the list", visit)
-	if !errors.Is(err, changeorder.ErrPlanTooLarge) || visited != 2 {
+	if !errors.Is(err, plansummary.ErrPlanTooLarge) || visited != 2 {
 		t.Errorf("Each of 3 items = %v after %d items; want too large after 2", err, visited)
 	}
 
 	_, err = planread.Each(json.RawMessage(`{}`), 2, "the list", visit)
-	if !errors.Is(err, changeorder.ErrPlanFormat) {
+	if !errors.Is(err, plansummary.ErrPlanFormat) {
 		t.Errorf("Each of an object = %v; want a format error", err)
 	}
 }
@@ -116,7 +116,7 @@ func TestValueLimit(t *testing.T) {
 	}
 
 	many := json.RawMessage("[1" + strings.Repeat(",1", planread.MaxElements) + "]")
-	if _, err := planread.Value(many, "the value"); !errors.Is(err, changeorder.ErrPlanTooLarge) {
+	if _, err := planread.Value(many, "the value"); !errors.Is(err, plansummary.ErrPlanTooLarge) {
 		t.Errorf("a list of many values = %v; want too large", err)
 	}
 }
@@ -140,7 +140,7 @@ func TestReadsOfAWrongType(t *testing.T) {
 	_, text := planread.Text(json.RawMessage(`["hunter-two"]`), "the part")
 
 	for name, err := range map[string]error{"Fields": fields, "Flag": flag, "Text": text} {
-		if !errors.Is(err, changeorder.ErrPlanFormat) || strings.Contains(err.Error(), "hunter-two") {
+		if !errors.Is(err, plansummary.ErrPlanFormat) || strings.Contains(err.Error(), "hunter-two") {
 			t.Errorf("%s = %v; want a format error with no part of the plan", name, err)
 		}
 	}
@@ -188,12 +188,12 @@ func TestCutPartsNeverPanic(t *testing.T) {
 	for _, text := range []string{
 		`{`, `[`, `{"a`, `{"a\`, `{"a"`, `{"a":`, `{"a":1`, `{"a":1,`, `{"a" 1}`, `{1:2}`, `{,}`, `[1`, `[1 2]`, `[,]`, `["\`, `]`, ` `,
 	} {
-		if _, err := planread.Fields(json.RawMessage(text), "the part"); !errors.Is(err, changeorder.ErrPlanFormat) {
+		if _, err := planread.Fields(json.RawMessage(text), "the part"); !errors.Is(err, plansummary.ErrPlanFormat) {
 			t.Errorf("Fields(%q) = %v, want a format error", text, err)
 		}
 
 		_, err := planread.Each(json.RawMessage(text), 9, "the part", none)
-		if !errors.Is(err, changeorder.ErrPlanFormat) {
+		if !errors.Is(err, plansummary.ErrPlanFormat) {
 			t.Errorf("Each(%q) = %v, want a format error", text, err)
 		}
 	}

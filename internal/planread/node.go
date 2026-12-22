@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"opendustpan.org/opendustpan/pkg/changeorder"
+	"opendustpan.org/opendustpan/internal/plansummary"
 )
 
 const (
@@ -39,7 +39,7 @@ const (
 // value is masked.
 type Node struct {
 	state  nodeState
-	reason changeorder.MaskReason
+	reason plansummary.MaskReason
 	// opaque is true when the plan does not tell whether the value, or a part
 	// of it, changes.
 	opaque bool
@@ -80,18 +80,18 @@ func Unknown(count int) *Node {
 // count places and that the reader masks. It also masks the other side.
 func SensitiveUnknown(count int) *Node {
 	n := Unknown(count)
-	n.reason = changeorder.MaskSensitive
+	n.reason = plansummary.MaskSensitive
 
 	return n
 }
 
 // Masked returns the node of a masked value. The node keeps only a hash of
 // value, to see whether the two sides differ.
-func Masked(reason changeorder.MaskReason, value any) *Node {
+func Masked(reason plansummary.MaskReason, value any) *Node {
 	n := newNode(nodeMasked)
 	n.reason = reason
 	n.digest = DigestOf(value)
-	n.opaque = reason == changeorder.MaskNotStored
+	n.opaque = reason == plansummary.MaskNotStored
 
 	return n
 }
@@ -99,7 +99,7 @@ func Masked(reason changeorder.MaskReason, value any) *Node {
 // Unreadable returns the node of a value that the plan should hold and does
 // not. It differs from each other node, so Compare always lists it.
 func Unreadable() *Node {
-	n := Masked(changeorder.MaskUnclassified, nil)
+	n := Masked(plansummary.MaskUnclassified, nil)
 	n.unreadable = true
 
 	return n
@@ -189,7 +189,7 @@ func (n *Node) Hidden() *Node {
 	}
 
 	out := newNode(nodeMasked)
-	out.reason = changeorder.MaskSensitive
+	out.reason = plansummary.MaskSensitive
 	out.digest, out.opaque, out.unreadable = n.digest, n.opaque, n.unreadable
 
 	return out
@@ -207,9 +207,9 @@ func (n *Node) take(child *Node) {
 }
 
 // mask returns why n or a node below it is masked, or empty.
-func (n *Node) mask() changeorder.MaskReason {
+func (n *Node) mask() plansummary.MaskReason {
 	if n.state == nodeMasked && n.reason == "" {
-		return changeorder.MaskUnclassified
+		return plansummary.MaskUnclassified
 	}
 
 	return n.reason
@@ -258,7 +258,7 @@ func textOf(value any) string {
 
 // Values is the result of Compare.
 type Values struct {
-	List []changeorder.ValueChange
+	List []plansummary.ValueChange
 	// Differs is true when a value differs or is unknown. It is false when the
 	// list holds only values for which the plan does not tell.
 	Differs bool
@@ -287,7 +287,7 @@ func Compare(before, after *Node) Values {
 // comparer collects the values that differ. Each list stops at MaxValues, so
 // the memory does not grow with the change.
 type comparer struct {
-	open, known           []changeorder.ValueChange
+	open, known           []plansummary.ValueChange
 	openCount, knownCount int
 	// unknown counts the unknown values. One path can hold more than one, when
 	// Compare does not list the paths below it.
@@ -344,7 +344,7 @@ func (c *comparer) leaf(path string, before, after *Node) {
 	c.unknown += unknown
 
 	if len(*list) < MaxValues {
-		*list = append(*list, changeorder.ValueChange{
+		*list = append(*list, plansummary.ValueChange{
 			Path: path, Before: before.show(reason), After: after.show(reason),
 		})
 	}
@@ -363,23 +363,23 @@ func (n *Node) equal(other *Node) bool {
 
 // show returns the side n of a path. reason is not empty when one of the two
 // sides is masked, and then no side shows its value.
-func (n *Node) show(reason changeorder.MaskReason) changeorder.PlanValue {
+func (n *Node) show(reason plansummary.MaskReason) plansummary.PlanValue {
 	switch {
 	case n.open > 0:
-		return changeorder.UnknownValue()
+		return plansummary.UnknownValue()
 	case n.state == nodeAbsent:
-		return changeorder.AbsentValue()
+		return plansummary.AbsentValue()
 	case reason != "":
-		return changeorder.MaskedValue(reason)
+		return plansummary.MaskedValue(reason)
 	case n.size > MaxShown:
-		return changeorder.OmittedValue(n.size)
+		return plansummary.OmittedValue(n.size)
 	}
 
 	var b strings.Builder
 
 	n.write(&b)
 
-	return changeorder.ShownValue(json.RawMessage(b.String()))
+	return plansummary.ShownValue(json.RawMessage(b.String()))
 }
 
 // write adds the JSON text of n to b. The caller made sure that n has no mask
