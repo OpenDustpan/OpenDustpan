@@ -4,7 +4,8 @@
 
 ## 1. Failing e2e tests first
 
-- [ ] 1.1 Add failing e2e tests that drive ANY /api/runners/{}/pools with an access token and ANY /runner/v1 join with a join token, and list each route in e2e ServedRoutes (e2e/coverage.go:42). Write the tests in NEW file e2e/runner_real_test.go. Check: `TestRunnerE2EPoolJoinTokenList` fails on main because no e2e step drives the pool routes.
+- [x] 1.1 Check the operator lists on SQLite and PostgreSQL in `e2e/runner_real_test.go`. `TestRunnerE2EPoolJoinTokenList` uses an access token to list pools at `GET /api/dustpan/v1/namespaces/{namespace}/runner-pools` and to list `/{pool}/join-tokens` and `/{pool}/runners` under that path. It checks scope, token redaction and membership before and after a signed `POST /runner/v1/join` with a join token. A wrong pool returns 400 and reuse returns 401. Neither refusal changes the listed tokens or membership.
+- [ ] 1.1a List the operator and join routes in `ServedRoutes` in `e2e/coverage.go`. The current inventory omits them.
 - [ ] 1.2 Add failing e2e tests that drive ANY /runner/v1 poll and claim with a runner key and ANY /api/runners/{}/runners/{}/drain and ANY /api/runners/{}/runners/{}/retire with an access token. Write the tests in NEW file e2e/runner_real_flow_test.go. Check: `TestRunnerE2EPlanApplyCancelDrainRetire` fails on main because no real runner claims the jobs.
 
 ## 2. Wiring and routes
