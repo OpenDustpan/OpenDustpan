@@ -880,6 +880,11 @@ func (s *Service) ruleSet(
 		return jobproxy.RuleSet{Rules: nil}, false, nil
 	}
 
+	// The store parses the document too, and refuses a damaged one.
+	if errors.Is(err, jobproxy.ErrInvalid) {
+		return jobproxy.RuleSet{}, false, fmt.Errorf("%w: %s", ErrRulesNotRenderable, ReasonRulesNotRenderable)
+	}
+
 	if err != nil {
 		return jobproxy.RuleSet{}, false, fmt.Errorf("read proxy rule set: %w", err)
 	}

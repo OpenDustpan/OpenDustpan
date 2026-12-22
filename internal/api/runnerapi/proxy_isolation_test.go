@@ -127,6 +127,56 @@ func checkIsolationRefusal(t *testing.T, p *proxyEnv, status int, body []byte) {
 	}
 }
 
+// TestProxyPathsOfADamagedRuleSet damages the stored rule set before each path. The path
+// refuses, gives out nothing and writes one denied entry. The handoff of a runner that
+// keeps rules does not read them.
+func TestProxyPathsOfADamagedRuleSet(t *testing.T) {
+	t.Parallel()
+
+	for name, call := range map[string]func(p *proxyEnv, damage func()) (int, []byte){
+		"handoff of a process runner": func(p *proxyEnv, damage func()) (int, []byte) {
+			p.setIsolation(runner.IsolationProcess)
+			damage()
+
+			return p.runner.call(opPath(p.work.Operation, "proxy-handoff"), nil)
+		},
+		"session": func(p *proxyEnv, damage func()) (int, []byte) {
+			x := p.newExchange(p.proxyHandoff())
+			damage()
+
+			return p.proxyExchange(x)
+		},
+		"credential": func(p *proxyEnv, damage func()) (int, []byte) {
+			proxy, _ := p.openProxy()
+			damage()
+
+			return proxy.do(proxy.post(protocol.PathProxyUpstreamCredential, nil))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			p := newProxyEnv(t)
+			p.saveProxyRule()
+
+			status, body := call(p, func() {
+				p.exec(`UPDATE proxy_rule_sets SET document = ? WHERE unit_id = ?`, `{"rules":[{"id":"x"}]}`, proxyUnitID)
+			})
+			if status != http.StatusUnprocessableEntity || codeOf(t, body) != protocol.ErrorRulesNotRenderable {
+				t.Errorf("answer = %d, want 422 rules-not-renderable", status)
+			}
+
+			if strings.Contains(string(body), proxyPassword) {
+				t.Error("the answer holds the credential of the upstream proxy")
+			}
+
+			if got := p.deniedProxy(); len(got) != 1 || got[0] != "rules-not-renderable" {
+				t.Errorf("denied entries = %v, want one with the reason rules-not-renderable", got)
+			}
+		})
+	}
+}
+
 // TestProxyPathsOfAUnitWithNoRule checks that a unit with no proxy rule runs on each
 // isolation, and that its proxy session gets no credential.
 func TestProxyPathsOfAUnitWithNoRule(t *testing.T) {

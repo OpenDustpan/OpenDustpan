@@ -236,7 +236,7 @@ func knownReasons() []proxy.Reason {
 		proxy.ReasonTooBusy, proxy.ReasonTimeout, ReasonSessionRefused,
 		ReasonStartFailed, ReasonProxyLost, ReasonUnavailable, proxy.Reason(protocol.ErrorRulesNotRenderable),
 		proxy.Reason(protocol.ErrorClaimLost), proxy.Reason(protocol.ErrorBadProof),
-		proxy.Reason(protocol.ErrorWrongSessionKind),
+		proxy.Reason(protocol.ErrorWrongSessionKind), proxy.Reason(protocol.ErrorIsolationRefused),
 	}
 }
 
