@@ -524,3 +524,20 @@ func TestStopDeletesThePack(t *testing.T) {
 		t.Errorf("the blobs %v stay after a stop", keys)
 	}
 }
+
+// TestLostWriteDeletesThePack has a blob store that writes the pack and then gives
+// an error.
+func TestLostWriteDeletesThePack(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+	w.files = watchedFiles{Store: w.files, atEnd: errDisk, got: make(chan error, 1)}
+
+	if err := w.run(t, w.input(t), 0); !errors.Is(err, errDisk) {
+		t.Errorf("the fetch = %v, want the error of the store", err)
+	}
+
+	if keys := w.keys(t); len(keys) != 0 {
+		t.Errorf("the blobs %v stay after a failed write", keys)
+	}
+}
