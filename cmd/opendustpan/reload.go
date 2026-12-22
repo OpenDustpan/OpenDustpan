@@ -67,9 +67,9 @@ var errReloadAudit = errors.New("write the config-file audit entry")
 // reloader reloads the configuration file on SIGHUP and when the poll sees
 // new content (ADR 63 decision 5). A reload reads the whole file, checks it
 // with the rules of the start, and keeps the old configuration when the file
-// or the audit entry fails. No setting is live yet (RFC 68 keeps that open):
-// a changed setting takes effect at the next start, and the reload records
-// the change in the log and the audit log.
+// or the audit entry fails. A setting that the settings API declares as live
+// applies at once, and each other setting at the next start. The reload
+// records the change and when it applies in the log and the audit log.
 type reloader struct {
 	flags   *serveFlags
 	entries audit.ServerStore
@@ -236,7 +236,6 @@ func (r *reloader) apply(ctx context.Context, data []byte) error {
 
 	r.logger.LogAttrs(ctx, slog.LevelInfo, "config file reloaded",
 		slog.Int("changed", len(changes)),
-		slog.String("takes_effect", cli.TakesEffectNextStart),
 	)
 
 	return nil
