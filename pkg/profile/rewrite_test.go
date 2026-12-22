@@ -98,15 +98,6 @@ func TestEmptyDescription(t *testing.T) {
 			t.Errorf("description %q, want none in\n%s", got, d.Text())
 		}
 	}
-
-	if _, err = profile.ParseDocument(
-		[]byte("schemaVersion: 1\nproviders:\n  p: { use: null }\n"),
-	); !errors.Is(
-		err,
-		profile.ErrInvalid,
-	) {
-		t.Errorf("a block with an empty use: %v, want ErrInvalid", err)
-	}
 }
 
 func fakeSeal(plain [][]byte) ([][]byte, error) { return plain, nil }

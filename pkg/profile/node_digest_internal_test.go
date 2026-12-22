@@ -72,25 +72,11 @@ func TestNoKeyReplacesAnother(t *testing.T) {
 	for _, a := range keyForms() {
 		for _, b := range keyForms() {
 			for _, place := range []string{"{ $value: { %s: 1, %s: 2 } }", "[ { %s: 1, %s: 2 } ]"} {
-				text := "schemaVersion: 1\nvalues:\n  m: " + fmt.Sprintf(place, a, b) + "\n"
-
-				d, err := ParseDocument([]byte(text))
-				if errors.Is(err, ErrInvalid) {
+				switch n := keysIn(t, fmt.Sprintf(place, a, b)); n {
+				case 0:
 					refused++
-
-					continue
-				}
-
-				if err != nil {
-					t.Fatalf("%s: %v", text, err)
-				}
-
-				value := d.Entries()[0].Value
-				if list, ok := value.([]any); ok {
-					value = list[0]
-				}
-
-				if n := reflect.ValueOf(value).Len(); n != 2 {
+				case pairSize:
+				default:
 					t.Errorf("the keys %s and %s give %d keys, want 2 or a refusal", a, b, n)
 				}
 			}
@@ -100,6 +86,28 @@ func TestNoKeyReplacesAnother(t *testing.T) {
 	if all := 2 * len(keyForms()) * len(keyForms()); refused == 0 || refused == all {
 		t.Errorf("the parser refused %d of %d maps", refused, all)
 	}
+}
+
+// keysIn returns the number of keys that an open sees in the map of text, or 0 when the
+// parser refuses it.
+func keysIn(t *testing.T, text string) int {
+	t.Helper()
+
+	d, err := ParseDocument([]byte("schemaVersion: 1\nvalues:\n  m: " + text + "\n"))
+	if errors.Is(err, ErrInvalid) {
+		return 0
+	}
+
+	if err != nil {
+		t.Fatalf("%s: %v", text, err)
+	}
+
+	value := d.Entries()[0].Value
+	if list, ok := value.([]any); ok {
+		value = list[0]
+	}
+
+	return reflect.ValueOf(value).Len()
 }
 
 // TestDigestTellsKeysApartAsTheReaderDoes compares each pair of forms of a key. Two
