@@ -187,11 +187,13 @@ func TestPathSetHostileInput(t *testing.T) {
 }
 
 // endAfter is a context that ends after n reads of Err.
-type endAfter struct {
-	context.Context //nolint:containedctx // The fake counts the reads of one context.
+type endAfter struct{ reads int }
 
-	reads int
-}
+func (*endAfter) Deadline() (time.Time, bool) { return time.Time{}, false }
+
+func (*endAfter) Done() <-chan struct{} { return nil }
+
+func (*endAfter) Value(any) any { return nil }
 
 func (c *endAfter) Err() error {
 	c.reads--
@@ -218,7 +220,7 @@ func TestPathSetFactsReadTheContextForEachGlob(t *testing.T) {
 	for reads, want := range map[int]error{
 		2: context.DeadlineExceeded, 3: context.DeadlineExceeded, 4: nil,
 	} {
-		got, err := gate.ComputePathFactsForTest(&endAfter{Context: t.Context(), reads: reads}, changed, sets)
+		got, err := gate.ComputePathFactsForTest(&endAfter{reads: reads}, changed, sets)
 		if !errors.Is(err, want) || got.Available != (want == nil) {
 			t.Errorf("%d reads: facts = %+v, %v, want %v", reads, got, err, want)
 		}
