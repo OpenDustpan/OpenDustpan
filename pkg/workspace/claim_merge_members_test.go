@@ -175,6 +175,45 @@ func TestMergeStateUpload_TwoJobsWriteMembers(t *testing.T) {
 	}
 }
 
+// TestMergeStateUpload_UnchangedClaimAfterMember proves that a job can upload with
+// no change to one of its claimed instances after another job wrote a configured
+// member on that instance. The member stays.
+func TestMergeStateUpload_UnchangedClaimAfterMember(t *testing.T) {
+	t.Parallel()
+
+	state := func(a, b, c, serial string) string {
+		third := strings.Replace(deposedState(c, b), `"name":"a"`, `"name":"c"`, 1)
+		third = third[strings.Index(third, `"resources":[`)+len(`"resources":[`) : strings.Index(third, `,{"mode":"managed"`)]
+
+		return strings.Replace(strings.TrimSuffix(deposedState(a, b), `]}`)+`,`+third+`]}`,
+			`"serial":1`, `"serial":`+serial, 1)
+	}
+
+	a, b, c := instanceObject("a0", ""), instanceObject("b0", ""), instanceObject("c0", "")
+	flagged := withMember(t, "b0", `"skip_destroy":true`)
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	pushPairBase(t, f, state(a, b, c, "1"), "null_resource.c")
+
+	for _, step := range []struct{ job, content string }{
+		{"job-a", state(instanceObject("a1", ""), flagged, c, "2")},
+		{"job-b", state(a, b, instanceObject("c1", ""), "3")},
+	} {
+		var in mergeInput
+
+		in.job, in.content = step.job, step.content
+
+		sv, err := mergeUpload(t.Context(), t, f, in)
+		if err != nil {
+			t.Fatalf("upload of %s: %v", step.job, err)
+		}
+
+		if got := instanceOf(t, readBody(t, f, sv), "b"); !reflect.DeepEqual(got, decodeObject(t, flagged)) {
+			t.Errorf("instance after %s = %v, want %s", step.job, got, flagged)
+		}
+	}
+}
+
 // TestMergeStateUpload_MemberChangesBack proves that no taint stays with no error
 // when a job uploads twice, the first upload adds the taint and the second one
 // removes it. The second upload equals the base in that instance, so only the
