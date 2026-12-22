@@ -1,0 +1,100 @@
+# Read the requests of a job through the job proxy
+
+This guide shows how to read which requests the steps of a job sent through the
+job proxy, and which of them the proxy refused.
+
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
+**Status of this version.** The server stores and shows the records of a job
+proxy, but no runner starts a job proxy yet. Until then, the answer for each job
+has `"proxied": false`. See
+[Know what the job proxy does while a job runs](job-proxy-runtime.md).
+
+You need `job:read` and `job:read-logs` on the stack or workspace of the job. A
+path of a request can show the names of your resources, so the records have the
+same permission as the job log.
+
+The examples use these values:
+
+- `$TOKEN` is a personal access token. A person makes it with the steps in
+  [Access tokens](access-tokens.md).
+- `$SERVER` is the address of your OpenDustpan server, for example
+  `https://dustpan.example.com`.
+- `<job_id>` is the ID of the job.
+
+## Read the records of a phase
+
+The `phase` is `plan`, `apply` or `deliver`.
+
+```
+curl -H "Authorization: Bearer $TOKEN" \
+  "$SERVER/api/dustpan/v1/namespaces/acme/jobs/<job_id>/proxy-records?phase=plan"
+```
+
+The answer has one record for each request, in the order of the requests:
+
+```json
+{
+  "proxied": true,
+  "rulesDigest": "sha256:9f2c...",
+  "allowed": 1,
+  "refused": 1,
+  "records": [
+    {"seq": 1, "time": "2026-12-22T10:00:00Z", "mode": "inspect", "method": "GET",
+     "host": "api.example.com", "path": "/v1/items", "rule": "items", "allowed": true,
+     "reason": "", "status": 200, "bytes": 512, "ended": true},
+    {"seq": 2, "time": "2026-12-22T10:00:01Z", "mode": "", "method": "CONNECT",
+     "host": "other.example.com", "path": "", "rule": "", "allowed": false,
+     "reason": "no-rule-host", "status": 403, "bytes": 0, "ended": true}
+  ],
+  "last": 2,
+  "more": false
+}
+```
+
+- `proxied` is `false` when no job proxy ran for the phase. That is not the same
+  as a job proxy that got no request: then `proxied` is `true` and `records` is
+  empty.
+- `allowed` and `refused` count the requests of the whole phase, not of the page.
+- `reason` tells why the proxy refused or ended a request. See
+  [Read the blocked line](job-proxy-runtime.md#read-the-blocked-line).
+- `ended` is `false` for an allowed request whose end the server did not get.
+  The request can still run, or the phase ended first. Its `status` and `bytes`
+  are then 0.
+
+A record never holds a header, a body, a query value or a credential that the
+proxy added. It holds the whole path. If a path has a secret, for example the URL
+of a webhook, the record shows the secret to each person who can read the job log.
+
+## Read the next page
+
+A page has 100 records. The query value `pageSize` changes that, up to 1000. When
+`more` is `true`, send the `last` value as `after`:
+
+```
+curl -H "Authorization: Bearer $TOKEN" \
+  "$SERVER/api/dustpan/v1/namespaces/acme/jobs/<job_id>/proxy-records?phase=plan&after=2"
+```
+
+You can read the records while the phase runs. Read again with the same `after`
+value to get the new ones.
+
+## What the records do not have
+
+- A request that got 503 because the buffer of the proxy was full, and a
+  connection that did not send the session credential of its claim. They reach no
+  host.
+- After the server refused the records for good, for example because the log of
+  the phase is full, each request of a step gets 503 and has no record. The job
+  log has the line `blocked by the job proxy: - -: records-unavailable: <code>`.
+  A connection to the OpenDustpan server still passes then, so that the launcher
+  can report the end of the phase.
+
+## How long the records stay
+
+The records are a part of the job logs, and the server keeps them for the same
+time. After that time the answer is 410 with the code `job.log-gone`.
+
+The audit log keeps the counts for longer. When a phase with a job proxy ends,
+the server writes one entry with the reason `proxy-phase-ended`. The entry has the
+phase, the numbers of allowed and refused requests, and the digest of the rules.

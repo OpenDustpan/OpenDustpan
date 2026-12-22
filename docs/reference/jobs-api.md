@@ -32,6 +32,7 @@ access token or a console session.
 | `GET /namespaces/{namespace}/jobs` | `namespace:read` on the namespace. The server also checks `job:read` on the stack or workspace of each job | A page of jobs, newest first |
 | `GET /namespaces/{namespace}/jobs/{job_id}` | `namespace:read` on the namespace, and `job:read` on the stack or workspace of the job | One job |
 | `GET /namespaces/{namespace}/jobs/{job_id}/logs/{phase}` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and `job:read-logs` on the same object | The log of the phase, as a stream |
+| `GET /namespaces/{namespace}/jobs/{job_id}/proxy-records` | The same actions as for the log | A page of the requests that the steps of a phase sent through the job proxy |
 
 The server serves the `POST` route only when it has the stores of runners, the
 inventory and the gates. Without them, the server serves the `GET` routes only. The
@@ -296,6 +297,24 @@ token that was changed, or that another query made, gets 400 with the code
 `request.invalid-query`. One request reads at most 2,000 jobs from the store. When it
 reaches that limit, the page can hold fewer jobs than `pageSize`, and it still has a
 `nextPageToken`. Continue with the token.
+
+## Read the proxy records of a job
+
+`GET /namespaces/{namespace}/jobs/{job_id}/proxy-records` reads the requests that
+the steps of one phase sent through the job proxy. See
+[Read the requests of a job through the job proxy](../guides/job-proxy-records.md)
+for an example and the fields of the answer.
+
+| Query value | Content |
+| --- | --- |
+| `phase` | `plan`, `apply` or `deliver`. Required. |
+| `after` | The `seq` of the last record that the client has. The default is `0`. |
+| `pageSize` | The largest number of records on the page, from 1 to 1000. The default is 100. |
+
+A value that is not valid gets 400 with the code `request.invalid-query`. A phase
+that the job does not have gets 404 with the code `job.log-not-available`. Records
+whose retention period ended get 410 with the code `job.log-gone`. A read counts
+as an open stream while it runs, so it has the limits of the job log.
 
 ## Read a job log
 
