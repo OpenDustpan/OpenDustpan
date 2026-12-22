@@ -164,6 +164,11 @@ Error saving state: error uploading state: conflict Workspace ws-... is locked b
 The same rule applies to a `POST` of the HTTP backend that names the ID of
 such a lock: it gets 423 with the lock info.
 
+A lock that a job token takes through the HTTP backend stores the ID of its job
+too, so only that job writes state under it. A lock that an access token takes
+through the HTTP backend stores no token. There, the ID of the lock protects the
+state.
+
 To write from the other token, end the lock first. The run of the token that
 took the lock releases it when the run ends. If that run stopped, a principal
 with `unit:write-forced` runs `tofu force-unlock`. Then the other token takes a
