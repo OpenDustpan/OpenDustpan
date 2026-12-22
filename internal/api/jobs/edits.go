@@ -189,8 +189,14 @@ func classifyGitHost(err error) (problem.Problem, bool) {
 		return problem.RefusedText(tooManyEditsText, http.StatusTooManyRequests, errcode.JobTooManyEdits), true
 	}
 
-	if errors.Is(err, forge.ErrAppBudget) || errors.Is(err, forge.ErrUnavailable) {
-		return gitHostDown(err), true
+	if errors.Is(err, forge.ErrAppBudget) {
+		return withWait(err, problem.RefusedText(appLimitText+retryText(err), http.StatusServiceUnavailable,
+			errcode.GitHostAppBudgetSpent)), true
+	}
+
+	if errors.Is(err, forge.ErrUnavailable) {
+		return withWait(err, problem.RefusedText(gitHostDownText, http.StatusServiceUnavailable,
+			errcode.JobGitHostUnavailable)), true
 	}
 
 	for _, target := range []error{
@@ -209,25 +215,23 @@ func classifyGitHost(err error) (problem.Problem, bool) {
 // an hour, and a client must come back sooner.
 const maxGitHostWait = time.Minute
 
-// gitHostDown returns the answer to a call that the Git host did not answer, or
-// that the server did not make because the app used its limit. It gives the wait
-// when err has one.
-func gitHostDown(err error) problem.Problem {
-	wait, known := forge.RetryAfter(err)
-	wait = min(wait, maxGitHostWait)
-
-	text, code := gitHostDownText, errcode.JobGitHostUnavailable
-	if errors.Is(err, forge.ErrAppBudget) {
-		text, code = appLimitText+"Retry the request later.", errcode.GitHostAppBudgetSpent
-		if known {
-			text = fmt.Sprintf("%sRetry the request in %d seconds.", appLimitText, problem.RetryAfterSeconds(wait))
-		}
+// withWait returns p with the wait of err in Retry-After, when err has one.
+func withWait(err error, p problem.Problem) problem.Problem {
+	if wait, ok := forge.RetryAfter(err); ok {
+		p.RetryAfter = min(wait, maxGitHostWait)
 	}
 
-	p := problem.RefusedText(text, http.StatusServiceUnavailable, code)
-	p.RetryAfter = wait
-
 	return p
+}
+
+// retryText tells when to retry the request that err refused.
+func retryText(err error) string {
+	wait, ok := forge.RetryAfter(err)
+	if !ok {
+		return "Retry the request later."
+	}
+
+	return fmt.Sprintf("Retry the request in %d seconds.", problem.RetryAfterSeconds(min(wait, maxGitHostWait)))
 }
 
 // gitHostReason returns the reason for the audit entry of a start that the Git

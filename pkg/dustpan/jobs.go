@@ -34,9 +34,10 @@ func WithJobTokenStore(st jobtoken.Store) Option {
 	return func(o *settings) { o.jobTokenStore = st }
 }
 
-// addEditViewer sets the viewer of the edits. Without one, the field stays a nil
-// interface: a typed nil would pass the nil check of the handler.
-func addEditViewer(config *jobsapi.Config, svc services, cfg *settings) error {
+// addOptionalPorts sets the viewer of the edits and the store of the freezes. A
+// port that the server does not have stays a nil interface: a typed nil would pass
+// the nil check of the handler. Without its port, a route does not exist.
+func addOptionalPorts(config *jobsapi.Config, svc services, cfg *settings) error {
 	viewer, canView, err := newEditViewer(svc, cfg)
 	if err != nil {
 		return err
@@ -44,6 +45,10 @@ func addEditViewer(config *jobsapi.Config, svc services, cfg *settings) error {
 
 	if canView {
 		config.Edits = viewer
+	}
+
+	if freezes, ok := cfg.jobStore.(job.FreezeStore); ok {
+		config.Freezes = freezes
 	}
 
 	return nil
@@ -91,9 +96,6 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 		artifacts = reader
 	}
 
-	// A store that holds no freezes serves no freeze route.
-	freezes, _ := cfg.jobStore.(job.FreezeStore)
-
 	config := jobsapi.Config{
 		Edits:       nil,
 		AddressGate: routeAddressGate(cfg),
@@ -109,7 +111,7 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 		Approvers:      jobApprovers(cfg),
 		Starter:        starter,
 		Principals:     NewJobApprovalReaders(principalStoreOf(cfg)).Principals,
-		Freezes:        freezes,
+		Freezes:        nil,
 		Now:            cfg.now,
 		Workers:        cfg.watch,
 		Pools:          pools,
@@ -124,7 +126,7 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 		FreshPolicy:    freshPolicyOf(cfg),
 	}
 
-	if err = addEditViewer(&config, svc, cfg); err != nil {
+	if err := addOptionalPorts(&config, svc, cfg); err != nil {
 		return nil, err
 	}
 
