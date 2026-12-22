@@ -72,7 +72,8 @@ sign-in.
 > The person cannot add a first factor either, because that needs a session.
 
 A person adds an authenticator app only while `mfa.enabled` is `true`. So turn
-built-in MFA on first, let each person add a factor, and then require it.
+built-in MFA on first, let each person add a factor, and then add the identity
+provider.
 
 Do these steps before you add an identity provider, or before you turn built-in
 MFA on next to one:
