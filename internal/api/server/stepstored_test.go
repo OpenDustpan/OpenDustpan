@@ -48,9 +48,6 @@ func (s stepConfigs) ListProviderConfigs(context.Context) ([]session.ProviderCon
 	return s.list, s.listErr
 }
 
-// stepBinder is a provider binding that the step check never calls.
-type stepBinder struct{ session.ProviderStore }
-
 // stepSecrets is a secret sealer that the step check never calls.
 type stepSecrets struct{ session.SecretSealer }
 
@@ -80,7 +77,7 @@ func stepCheckStored(t *testing.T, configs stepConfigs, provider string, kind se
 	f := stepNoSSOFixture(t, stepPasskeys{PasskeyService: nil, held: nil, err: nil})
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
-		Store: configs, Binder: stepBinder{ProviderStore: nil}, Secrets: stepSecrets{SecretSealer: nil},
+		Store: configs, Secrets: stepSecrets{SecretSealer: nil},
 		Now: f.sessions.Now, Static: nil, Guard: nil, Logger: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
