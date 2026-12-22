@@ -20,7 +20,7 @@ func TestEntryAccess(t *testing.T) {
 	d := mustDoc(t, "schemaVersion: 1\nvalues:\n  r: { $secret: x, $access: read }\n"+
 		"  w: { $sealed: eA==, $access: write }\n  d: { $secret: x }\n  p: 1\n  e: { $value: 1 }\n")
 
-	want := []profile.Access{profile.AccessRead, profile.AccessWrite, profile.AccessDefault, "", ""}
+	want := []string{profile.AccessRead, profile.AccessWrite, profile.AccessDefault, "", ""}
 	for i, e := range d.Entries() {
 		if got := e.EffectiveAccess(); got != want[i] {
 			t.Errorf("access of %s = %q, want %q", e.Path, got, want[i])

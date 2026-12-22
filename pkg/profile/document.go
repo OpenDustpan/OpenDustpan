@@ -60,10 +60,10 @@ type Entry struct {
 	Path string
 	// ID is the stable ID of an entry map. A plain value with no entry map has
 	// none.
-	ID EntryID
+	ID string
 	// Access says which jobs get a static secret. It is empty when the entry has
 	// no $access.
-	Access      Access
+	Access      string
 	Secret      bool
 	Final       bool
 	NeverStore  bool
@@ -118,7 +118,14 @@ func ParseDocument(text []byte) (*Document, error) {
 		return nil, err
 	}
 
-	d := &Document{head: head, root: head.Content[0], text: slices.Clone(text), leaves: nil, blocks: nil, changed: false}
+	d := &Document{
+		head:    head,
+		root:    head.Content[0],
+		text:    slices.Clone(text),
+		leaves:  nil,
+		blocks:  nil,
+		changed: false,
+	}
 	if checkErr := d.check(); checkErr != nil {
 		return nil, checkErr
 	}
@@ -512,7 +519,14 @@ func (d *Document) orEmpty() *Document {
 		return d
 	}
 
-	return &Document{head: nil, root: newNode(yaml.MappingNode, tagMap, ""), text: nil, leaves: nil, blocks: nil, changed: false}
+	return &Document{
+		head:    nil,
+		root:    newNode(yaml.MappingNode, tagMap, ""),
+		text:    nil,
+		leaves:  nil,
+		blocks:  nil,
+		changed: false,
+	}
 }
 
 type secretNode struct {

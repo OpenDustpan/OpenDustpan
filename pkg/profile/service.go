@@ -183,7 +183,7 @@ type View struct {
 	Profile  Profile
 	Revision Revision
 	Entries  []Entry
-	Blocks   []LoginBlock
+	Blocks   []Entry
 	Secrets  map[string]string
 }
 

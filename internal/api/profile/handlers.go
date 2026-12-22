@@ -141,10 +141,10 @@ func toRevision(r profile.Revision) revisionEntry {
 	return out
 }
 
-func toLoginBlocks(blocks []profile.LoginBlock) []loginBlock {
+func toLoginBlocks(blocks []profile.Entry) []loginBlock {
 	out := make([]loginBlock, 0, len(blocks))
 	for _, b := range blocks {
-		out = append(out, loginBlock{Name: b.Name, ID: string(b.ID)})
+		out = append(out, loginBlock{Name: b.Path, ID: b.ID})
 	}
 
 	return out
@@ -156,8 +156,8 @@ func toEntries(entries []profile.Entry, secrets map[string]string) []entryValue 
 	for _, e := range entries {
 		v := entryValue{
 			Path:        e.Path,
-			ID:          string(e.ID),
-			Access:      string(e.EffectiveAccess()),
+			ID:          e.ID,
+			Access:      e.EffectiveAccess(),
 			Secret:      e.Secret,
 			Final:       e.Final,
 			NeverStore:  e.NeverStore,
