@@ -130,6 +130,15 @@ type Config struct {
 	Logger *slog.Logger
 }
 
+// incomplete reports whether a required dependency is missing.
+func (cfg *Config) incomplete() bool {
+	return cfg.Claimer == nil || cfg.Recorder == nil || cfg.OpenHost == nil || cfg.Ready == nil || cfg.Pools == nil ||
+		cfg.People == nil ||
+		cfg.Audit == nil ||
+		cfg.Owner == "" ||
+		cfg.Logger == nil
+}
+
 // Service is the write-back executor.
 type Service struct {
 	cfg Config
@@ -139,8 +148,7 @@ var _ job.Executor = (*Service)(nil)
 
 // New returns the executor. It returns ErrConfig when a dependency is missing.
 func New(cfg Config) (*Service, error) {
-	if cfg.Claimer == nil || cfg.Recorder == nil || cfg.OpenHost == nil || cfg.Ready == nil ||
-		cfg.Pools == nil || cfg.People == nil || cfg.Audit == nil || cfg.Owner == "" || cfg.Logger == nil {
+	if cfg.incomplete() {
 		return nil, fmt.Errorf("%w: a dependency is missing", ErrConfig)
 	}
 
