@@ -8403,6 +8403,7 @@ var pkg/gate.ErrLimit error
 var pkg/gate.ErrLimitGroupReach error
 var pkg/gate.ErrLimitMembership error
 var pkg/gate.ErrLimited error
+var pkg/gate.ErrNoAnswer error
 var pkg/gate.ErrNotApprover error
 var pkg/gate.ErrNotFound error
 var pkg/gate.ErrRuleFailed error

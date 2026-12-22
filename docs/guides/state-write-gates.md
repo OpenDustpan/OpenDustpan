@@ -575,8 +575,16 @@ answer shows `"refProtected":true`. The second answer shows
 - A gate in `evaluate` mode is evaluated and recorded, and has no other effect.
 - A gate in error stops the write when it is in `enforce` mode. A gate with
   `onError: skip` counts as no match. A gate in `evaluate` mode stops nothing.
-- The server fails closed. An engine that does not answer, a store error and an
-  unknown value all refuse the write.
+- When the policy engine does not answer, a gate in `enforce` mode refuses the
+  write. A gate with `onError: skip` counts as no match instead. The write goes
+  on only when each gate in `enforce` mode that holds for the write has
+  `onError: skip`. The decision record then shows each of these gates with
+  `error` and `skipped`. When the engine does answer about some of the gates,
+  each of these answers decides as usual.
+- The server fails closed for each other fault, also when each gate has
+  `onError: skip`: a store error, an unknown value, a policy engine whose answer
+  is not valid, and a read of the state that fails. A state that the client
+  encrypted is a known condition and not a fault. An access limit never skips.
 
 ## The decision record
 
