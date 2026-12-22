@@ -1,9 +1,11 @@
 package writebacksvc_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -99,10 +101,53 @@ func TestDeliverUnknownPush(t *testing.T) {
 	w.fail["Commit"], w.fail["FindCommit"] = down(1), down(5)
 	w.mustFail("did not answer after 5 tries")
 
-	// The search says that no commit exists.
+	// Each search says that no commit exists. The Git host can still make the one
+	// of the last call.
 	w = newPush(t)
 	w.fail["Commit"] = down(5)
-	w.mustFail("did not answer after 5 tries")
+	w.mustFail(unknownPush)
+
+	// The Git host refused the push, so there is no commit.
+	w = newPush(t)
+	w.fail["Commit"] = []error{forge.ErrRefused}
+	w.mustFail("refused the write")
+}
+
+// TestDeliverPushWithNoRecord makes the push, and then the store refuses the
+// record of it. The reason names the trailer.
+func TestDeliverPushWithNoRecord(t *testing.T) {
+	t.Parallel()
+
+	for _, err := range []error{job.ErrInvalid, job.ErrConflict} {
+		w := newPush(t)
+		w.recordErr = err
+		w.mustFail(unknownPush)
+	}
+
+	// The last claim finds the push of an earlier claim.
+	w := newPush(t)
+	w.recordErr = errStore
+
+	if err := w.runOnce(); !errors.Is(err, errStore) || w.released != 1 {
+		t.Fatalf("RunOnce = %v, released = %d", err, w.released)
+	}
+
+	w.job.Phases[0].Claims, w.now, w.recordErr = 10, w.now.Add(2*time.Hour), errStore
+	w.mustFail(unknownPush)
+}
+
+// TestDeliverLimitsEachCall checks that no call of a store runs with no time
+// limit, because a store that hangs would hold the loop.
+func TestDeliverLimitsEachCall(t *testing.T) {
+	t.Parallel()
+
+	w := newDelivery(t)
+	w.needsLimit = true
+	w.mustDeliver()
+
+	w = newDelivery(t)
+	w.needsLimit, w.noPool = true, true
+	w.mustFail("no runner pool")
 }
 
 // TestDeliverUnknownPushAfterACancel releases the job, so it ends as canceled
@@ -167,6 +212,14 @@ func TestDeliverMissingFile(t *testing.T) {
 
 	w := newPush(t)
 	w.fail["ReadFile"] = missing
+	w.mustDeliver()
+
+	if got := w.files[made][file]; !strings.Contains(got, "zone") || len(w.waits) != 1 {
+		t.Errorf("file = %q after the waits %v, want one new try and each key", got, w.waits)
+	}
+
+	w = newPush(t)
+	w.fail["ReadFile"] = slices.Repeat(missing, 5)
 	w.mustFail("did not answer")
 
 	w = newPush(t)
@@ -211,29 +264,54 @@ func TestDeliverPushNamesTheChangedFile(t *testing.T) {
 	}
 }
 
-// TestDeliverErrorsOfTheServerEnd gives an error that the executor does not
-// know, or a panic, in each run. The job must not come back for ever.
-func TestDeliverErrorsOfTheServerEnd(t *testing.T) {
+// serverErrors are failures that the executor does not know.
+func serverErrors() map[string]func(w *delivery) {
+	return map[string]func(w *delivery){
+		"store": func(w *delivery) { w.fail["Starter"] = slices.Repeat([]error{errStore}, 40) },
+		"panic": func(w *delivery) { w.after["Head"] = func() { panic(canary) } },
+	}
+}
+
+// TestDeliverErrorsOfTheServer gives such a failure for a short time. It ends no
+// job, whatever the number of the claims, and the log names the job.
+func TestDeliverErrorsOfTheServer(t *testing.T) {
 	t.Parallel()
 
-	for name, set := range map[string]func(w *delivery){
-		"store": func(w *delivery) { w.fail["Starter"] = slices.Repeat([]error{errStore}, 20) },
-		"panic": func(w *delivery) { w.after["Head"] = func() { panic(canary) } },
-	} {
+	for name, set := range serverErrors() {
 		w := newDelivery(t)
 		set(w)
 
-		runs := 0
-		for ; w.outcome == nil && runs < 20; runs++ {
-			if err := w.runOnce(); err != nil && strings.Contains(err.Error(), canary) {
-				t.Errorf("%s: RunOnce = %v has the value of the panic", name, err)
+		logs := &bytes.Buffer{}
+		w.logger = slog.New(slog.NewTextHandler(logs, nil))
+
+		for range 20 {
+			if err := w.runOnce(); err == nil || strings.Contains(err.Error(), canary) || w.outcome != nil {
+				t.Fatalf("%s: RunOnce = %v, outcome = %+v; want a release", name, err, w.outcome)
 			}
 		}
 
-		if runs != 11 || w.outcome == nil || w.outcome.Succeeded || w.writes != 0 ||
-			!strings.Contains(w.outcome.Message, " times") || strings.Contains(w.outcome.Message, canary) {
-			t.Errorf("%s: %d runs, outcome = %+v", name, runs, w.outcome)
+		if strings.Contains(logs.String(), canary) || !strings.Contains(logs.String(), jobID) {
+			t.Errorf("%s: the log has the value of the panic, or does not name the job", name)
 		}
+	}
+}
+
+// TestDeliverErrorsOfTheServerEnd gives such a failure for a long time. The job
+// must not come back for ever.
+func TestDeliverErrorsOfTheServerEnd(t *testing.T) {
+	t.Parallel()
+
+	for _, set := range serverErrors() {
+		w := newDelivery(t)
+		set(w)
+
+		w.job.Phases[0].Claims, w.now = 9, w.now.Add(2*time.Hour)
+
+		if err := w.runOnce(); err == nil || w.outcome != nil {
+			t.Fatalf("RunOnce = %v, outcome = %+v; want a release of claim 10", err, w.outcome)
+		}
+
+		w.mustFail(" times")
 	}
 }
 
@@ -327,7 +405,7 @@ func TestDeliverStoppedServer(t *testing.T) {
 	for _, method := range []string{"Commit", "Open"} {
 		w := newDelivery(t)
 		ctx, cancel := context.WithCancel(t.Context())
-		w.after[method], w.fail[method] = cancel, []error{forge.ErrRefused}
+		w.after[method], w.fail[method] = func() { w.cancel = method == "Commit"; cancel() }, []error{forge.ErrRefused}
 
 		err := w.service().RunOnce(ctx)
 		if err == nil || w.released != 1 || w.outcome != nil || w.count("FindCommit") != 0 {

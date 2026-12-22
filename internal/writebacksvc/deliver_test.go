@@ -386,7 +386,7 @@ func TestDeliverStopsAfterTooManyClaims(t *testing.T) {
 	t.Parallel()
 
 	w := newDelivery(t)
-	w.job.Phases[0].Claims = 10
+	w.job.Phases[0].Claims, w.now = 10, w.now.Add(2*time.Hour)
 	w.mustFail("stopped 10 times")
 
 	if w.count("Commit") != 0 {
