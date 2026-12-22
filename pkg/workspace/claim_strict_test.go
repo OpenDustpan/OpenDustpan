@@ -183,6 +183,14 @@ func TestRegisterAfterAnotherPlan(t *testing.T) {
 	if overlap := f.refuse(t, r, "job-2", "aws_instance.a"); overlap.Blocker != second.ID {
 		t.Fatalf("refusal of job-2 = %+v, want the blocker %s", overlap, second.ID)
 	}
+
+	// A third plan ends the second claim alone: the first one ended before.
+	third := f.register(t, f.registryWith(t, planAnswer("pln-3", false, nil)), "job-1", "aws_instance.a")
+
+	list = f.list(t, r)
+	if list[1].State != workspace.ClaimEnded || list[len(list)-1].ID != third.ID {
+		t.Fatalf("claims = %+v, want the second ended and the third accepted", list)
+	}
 }
 
 // TestRegisterRetryReadsThePlanAgain proves that a retry gets the stored claim
