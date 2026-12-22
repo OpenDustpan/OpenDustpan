@@ -13,6 +13,9 @@ type nullForm struct {
 	computed bool
 }
 
+// writeSecret is the value of a form that is a write secret itself.
+const writeSecret = "secret"
+
 // nullForms are the forms of one document: nothing, a plain value, a null, and an
 // expression that reads the write secret, each at m.x and at m.x.y.
 func nullForms() []nullForm {
@@ -24,6 +27,8 @@ func nullForms() []nullForm {
 		{key: "m.x.y", value: "1", computed: false},
 		{key: "m.x.y", value: nil, computed: false},
 		{key: "m.x.y", value: nil, computed: true},
+		{key: "m.x.z", value: "3", computed: false},
+		{key: "m.x", value: writeSecret, computed: false},
 	}
 }
 
@@ -59,6 +64,10 @@ func nullTree(t *testing.T, f nullForm, secret any, imports ...*profileTree) *pr
 		templates = append(templates, templateLeaf{leaf: leaf, source: "${ values.w.s }"})
 	default:
 		leaf.value = f.value
+		if f.value == writeSecret {
+			leaf.secret, leaf.reach = true, reachOf(AccessWrite)
+		}
+
 		own.set(leaf)
 	}
 
@@ -161,16 +170,15 @@ func TestAPlanSeesNothingOfAWriteSecret(t *testing.T) {
 func TestAPlainValueForgetsANull(t *testing.T) {
 	t.Parallel()
 
-	computed := nullForm{key: "m.x", value: nil, computed: true}
+	null := nullTree(t, nullForm{key: "m.x", value: nil, computed: true}, nil)
 
-	for _, f := range []nullForm{
-		{key: "m.x", value: "1", computed: false},
-		{key: "m.x", value: nil, computed: false},
-		{key: "m.x.y", value: "1", computed: false},
+	for f, ref := range map[nullForm][]string{
+		{key: "m.x", value: "1", computed: false}:   {"m"},
+		{key: "m.x", value: nil, computed: false}:   {"m"},
+		{key: "m.x.y", value: "1", computed: false}: {"m", "x", "y"},
 	} {
-		tree := nullTree(t, f, nil, nullTree(t, computed, nil))
-		if m := tree.marksOf([]string{"m"}); m.secret || m.reach != everyJob() {
-			t.Errorf("%v: the map has the marks of a value that the profile replaced", f)
+		if m := nullTree(t, f, nil, null).marksOf(ref); m.secret || m.reach != everyJob() {
+			t.Errorf("%v: %v has the marks of a value that the profile replaced", f, ref)
 		}
 	}
 }
