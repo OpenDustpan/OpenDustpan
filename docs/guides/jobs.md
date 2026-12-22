@@ -98,6 +98,21 @@ A second cancel of the same job answers 409 with the code `job.wrong-state`.
 If the row was repaired while the server canceled it, the answer is 409 with
 the code `job.conflict`. Send the request again.
 
+## Read what a job will change
+
+Read the plan before you approve it. You need `job:read-plans` on the stack or
+workspace:
+
+```sh
+curl -H "Authorization: token $OPENDUSTPAN_ACCESS_TOKEN" \
+  "$OPENDUSTPAN_URL/api/dustpan/v1/namespaces/acme/jobs/<job_id>/plan/summary"
+```
+
+Look at the changes with `"needsAttention": true` first. A value with
+`"state": "masked"` is hidden, and `reason` tells why. The
+[jobs API reference](../reference/jobs-api.md#read-what-a-job-will-change) lists
+each field and each error.
+
 ## Approve a job
 
 Send a JSON body with these fields:
