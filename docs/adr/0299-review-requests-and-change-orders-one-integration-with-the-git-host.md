@@ -15,6 +15,8 @@ Changed by:
   replacement is never disjoint.
 - ADR 437 extends decision 9: the approval of a Pulumi plan shows each
   property that the plan leaves unknown.
+- ADR 437 changes decision 11: for a Pulumi plan, a new unknown property also
+  resets an approval at L1.
 
 Changes:
 

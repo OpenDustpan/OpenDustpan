@@ -1,6 +1,6 @@
 # 437. What an approved Pulumi apply promises, and its oldest CLI
 
-Status: accepted · 2026-12-21. Records the answers of the project owner of 21 December 2026 to three questions on the apply of an approved Pulumi plan on a runner. The points marked (PM) are readings of the PM, and the owner accepts them with the merge.
+Status: accepted · 2026-12-21. Records the answers of the project owner of 21 December 2026 to three questions on the apply of an approved Pulumi plan on a runner. The points marked (lead) are decisions of the project lead.
 
 Changes:
 
@@ -8,6 +8,7 @@ Changes:
 - Extends ADR 102 decision 2: the part `plan-apply` of a Pulumi plan always has the flag `secret`. The plan of a Pulumi destroy has the part `plan-display` only.
 - Extends ADR 102 decision 7: a destroy binds to the state version, and an apply has an oldest Pulumi CLI version.
 - Extends ADR 299 decision 9: the approval of a Pulumi plan shows each property that the plan leaves unknown.
+- Changes ADR 299 decision 11: for a Pulumi plan, a new unknown property also resets an approval at L1.
 
 ## Context
 
@@ -57,6 +58,11 @@ The tests also show these limits:
   before it sends a log chunk (ADR 101 decision 10). It cannot know a secret
   value that the program makes.
 
+- **An unknown value that is secret.** The preview JSON and the saved plan
+  show it as unknown, and not as a secret. We saw this on 3.200.0, 3.262.0 and
+  3.282.0, for a secret of the program and for a secret output of a resource.
+  Another test of the project saw `[secret]` for such a value on 3.262.0. We
+  do not know the difference between the two programs.
 - **Secret values in the saved plan.** The CLI encrypts a value that the
   program marks as secret. The plan also holds the outputs of each resource
   that existed before. When a provider computes an output from a secret and
@@ -65,7 +71,7 @@ The tests also show these limits:
 
 The last sentence of ADR 102 decision 7 is: "OpenDustpan never lets an update
 make a change that no person approved." It promises more than the Pulumi CLI
-can give. The PM gave the owner three questions, with these recommendations:
+can give. The lead gave the owner three questions, with these recommendations:
 
 - **a.** Change that sentence to what the tests show. The apply uses the
   saved plan, its hash, the same commit and the state version. A destroy
@@ -93,9 +99,9 @@ The owner answered:
    state version, with the same two checks. This is the level L1 of ADR 299
    decision 9, and not L2: the approval binds to the set of operations.
    Each apply uses the saved plan of the latest plan phase. When a new plan
-   has the same set of operations, the approval stays (ADR 299 decision 11).
-   So an apply at L1 can use a property value, or an unknown property, that
-   the approver did not see.
+   has the same set of operations and no new unknown property, the approval
+   stays (ADR 299 decision 11, and decision 3 below). So an apply at L1 can use
+   a known property value that the approver did not see.
 2. **What the platform promises (owner).** This text replaces the last
    sentence of ADR 102 decision 7 for a Pulumi apply:
    - With a CLI version that the e2e suite tests, the apply makes no
@@ -117,26 +123,38 @@ The owner answered:
      no approval limits it.
 3. **The approver sees what the plan leaves unknown (owner).** The approval
    of a Pulumi plan shows each property that the plan leaves unknown, with
-   its resource. The list comes from the part `plan-display`, so no part of
-   `plan-apply` leaves the runner of the apply phase. The approver decides.
+   its resource. The list comes from the part `plan-display`. The server
+   stores the part `plan-apply` and never opens it. The approver decides.
    The server does not refuse such a plan, and there is no strict option for
    now.
+   - **A new unknown property needs a new approval (lead).** This applies when
+     a new plan leaves a property unknown that the approved plan did not show
+     as unknown, also when the set of operations is the same. The server names
+     the resource and the property. A property that became known does not void
+     the approval. The reason: nobody can decide about a property that they
+     did not see.
+   - **A masked value (lead).** `plan-display` can hide the value of a secret.
+     The approval shows such a property as a secret that may be unknown. It
+     never says that such a plan has no unknown property.
 4. **An apply needs the Pulumi CLI 3.262.0 or newer (owner).** A runner
    refuses an apply with an older CLI before the apply runs. The error names
    the version that it found, and the fix. A preview runs with every
-   version. A destroy is an apply for this rule (PM). When a job has an apply
+   version. A destroy is an apply for this rule (lead). When a job has an apply
    phase and its plan phase finds an older CLI, the job fails before it asks
-   for an approval (PM).
-5. **A plan that the server cannot read has no approval (PM).** When the server
+   for an approval (lead).
+5. **A plan that the server cannot read has no approval (lead).** When the server
    cannot read the unknown properties from `plan-display`, it refuses the
    approval and says why. It never shows such a plan as a plan with no
    unknown property.
-6. **The saved plan always counts as secret (PM).** The part `plan-apply` of
+6. **The saved plan always counts as secret (lead).** The part `plan-apply` of
    a Pulumi plan always has the flag `secret` of ADR 102 decision 2.
-7. **The plan of a destroy has one part (PM).** A Pulumi destroy stores
+7. **The plan of a destroy has one part (lead).** A Pulumi destroy stores
    `plan-display` and no `plan-apply`. The approval binds to the hash of
-   `plan-display` and to the state version. Any other Pulumi or OpenTofu
-   apply with no `plan-apply` stays refused.
+   `plan-display` and to the state version. The server decides this from the
+   operation that it recorded at the start of the job, and never from a value
+   that the runner sends. Any other Pulumi or OpenTofu apply with no
+   `plan-apply` stays refused, for example an update whose runner reports a
+   plan with no such part.
 
 ## Consequences
 
@@ -145,6 +163,8 @@ The owner answered:
   database.
 - A team that keeps an older Pulumi CLI gets previews on a runner, and no
   applies. It can still run `pulumi up` outside a runner.
+- The reset for a new unknown property must exist before a user can start a
+  Pulumi apply on a runner.
 - The exit test of milestone 5 runs `pulumi up` and `pulumi destroy` on a
   runner from 3.262.0 on. The older versions of its matrix prove the
   refusal.
