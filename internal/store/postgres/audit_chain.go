@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -41,15 +42,20 @@ func (s *Store) SwapChainRecord(ctx context.Context, old, next audit.ChainRecord
 // operations of the kind in the same transaction as the start: a late
 // approval after the migration cleared the wait answers ErrNoChainChange,
 // and a second approval while one operation can run answers
-// ErrChainMigrating, both without an entry. When the fixed key already
-// names an ended operation, it starts the operation of retryKey instead, so
+// ErrChainMigrating, both without an entry. It marks the wait with the time
+// of e, so a withdrawal of the wait that read the record before loses its
+// swap, and an approval after a withdrawal finds no wait. When the fixed key
+// already names an ended operation, it starts the operation of retryKey instead, so
 // an approval after a failed migration writes one entry for its new
 // operation. A failed start changes nothing. The migration step runs only
 // after the transaction commits, so it never runs before the entry exists.
 // The transaction holds the advisory lock of the server audit scope first,
-// as AppendServer does, so concurrent approvals wait for each other.
+// as AppendServer does, so concurrent approvals wait for each other. The swap of
+// a restore takes the same lock before the swap lock. So the approval and the
+// swap never overlap, and the approval must not take the swap lock: with it, each
+// of the two could hold the lock that the other one waits for.
 func (s *Store) ApproveChainChange(
-	ctx context.Context, e audit.Entry, fixed durable.StartRequest, retryKey string,
+	ctx context.Context, e audit.Entry, started audit.ChainChange, fixed durable.StartRequest, retryKey string,
 ) (durable.Operation, error) {
 	if err := validServerEntry(e); err != nil {
 		return durable.Operation{}, err
@@ -69,7 +75,7 @@ func (s *Store) ApproveChainChange(
 	var out durable.Operation
 
 	err := runServerAuditTx(ctx, s.inMinimumTx, func(tx serverAuditTx) error {
-		if err := checkChainApprovalWait(ctx, tx.q); err != nil {
+		if err := markChainApproval(ctx, tx.q, started, e.At); err != nil {
 			return err
 		}
 
@@ -93,19 +99,21 @@ func (s *Store) ApproveChainChange(
 	return out, nil
 }
 
-// checkChainApprovalWait answers audit.ErrNoChainChange unless a change of
-// the chain waits for approval in q.
-func checkChainApprovalWait(ctx context.Context, q *db.Queries) error {
-	rec, err := readChainRecord(ctx, q)
+// markChainApproval marks the waiting change in q with the time at of its
+// approval, as audit.ApproveWait decides. The read locks the row, so a
+// withdrawal waits for this transaction and then loses its swap.
+func markChainApproval(ctx context.Context, q *db.Queries, started audit.ChainChange, at time.Time) error {
+	rec, err := lockChainRecord(ctx, q)
 	if err != nil {
 		return err
 	}
 
-	if !rec.Pending {
-		return audit.ErrNoChainChange
+	next, err := audit.ApproveWait(rec, started, at)
+	if err != nil {
+		return err
 	}
 
-	return nil
+	return swapChainRecord(ctx, q, rec, next)
 }
 
 // startChainApprovalOp starts the migration operation of fixed in q, or of
@@ -326,6 +334,18 @@ func readChainRecord(ctx context.Context, q *db.Queries) (audit.ChainRecord, err
 		MigratingAt:        codec.FromOptionalMillis(row.MigratingAtMs),
 		LogReplaced:        row.LogReplaced,
 	}, nil
+}
+
+// lockChainRecord reads the record of the chain in q and locks its row until the
+// end of the transaction.
+func lockChainRecord(ctx context.Context, q *db.Queries) (audit.ChainRecord, error) {
+	if _, err := q.LockAuditChainState(ctx); errors.Is(err, pgx.ErrNoRows) {
+		return audit.ChainRecord{}, fmt.Errorf("lock audit chain state: %w", audit.ErrChainStateMissing)
+	} else if err != nil {
+		return audit.ChainRecord{}, fmt.Errorf("lock audit chain state: %w", err)
+	}
+
+	return readChainRecord(ctx, q)
 }
 
 // swapChainRecord stores next in q when the stored record is still old. The

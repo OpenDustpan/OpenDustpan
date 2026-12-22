@@ -3131,6 +3131,10 @@ GROUP BY u.principal_id;
 -- runs. No row means the chain is on.
 SELECT state, changed_at_ms, changed_by, pending, entered_maintenance, log_replaced, migrating_at_ms FROM audit_chain_state WHERE id = 1;
 
+-- name: LockAuditChainState :one
+-- Locks the row of the audit chain state until the end of the transaction.
+SELECT id FROM audit_chain_state WHERE id = 1 FOR UPDATE;
+
 -- name: SwapAuditChainState :execrows
 -- Stores the audit chain state of this installation when the stored state is
 -- still the old one. A row count of 0 is a state that another writer changed,

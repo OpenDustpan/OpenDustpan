@@ -26648,6 +26648,18 @@ func (q *Queries) ListWorkspaces(ctx context.Context, namespace string) ([]Works
 	return items, nil
 }
 
+const lockAuditChainState = `-- name: LockAuditChainState :one
+SELECT id FROM audit_chain_state WHERE id = 1 FOR UPDATE
+`
+
+// Locks the row of the audit chain state until the end of the transaction.
+func (q *Queries) LockAuditChainState(ctx context.Context) (int16, error) {
+	row := q.db.QueryRow(ctx, lockAuditChainState)
+	var id int16
+	err := row.Scan(&id)
+	return id, err
+}
+
 const lockBlobDeleteLeaseExclusive = `-- name: LockBlobDeleteLeaseExclusive :exec
 SELECT pg_advisory_xact_lock($1::int, hashtext(current_schema()))
 `

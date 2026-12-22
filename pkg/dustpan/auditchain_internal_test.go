@@ -445,7 +445,7 @@ type failOnceApproval struct {
 }
 
 func (f *failOnceApproval) ApproveChainChange(
-	ctx context.Context, e audit.Entry, fixed durable.StartRequest, retryKey string,
+	ctx context.Context, e audit.Entry, started audit.ChainChange, fixed durable.StartRequest, retryKey string,
 ) (durable.Operation, error) {
 	if f.fail {
 		f.fail = false
@@ -453,7 +453,7 @@ func (f *failOnceApproval) ApproveChainChange(
 		return durable.Operation{}, f.err
 	}
 
-	return f.real.ApproveChainChange(ctx, e, fixed, retryKey)
+	return f.real.ApproveChainChange(ctx, e, started, fixed, retryKey)
 }
 
 // approvalEntriesOf answers the approval entries of chain in the server
@@ -524,7 +524,7 @@ type holdingApproval struct {
 }
 
 func (h *holdingApproval) ApproveChainChange(
-	ctx context.Context, e audit.Entry, fixed durable.StartRequest, retryKey string,
+	ctx context.Context, e audit.Entry, started audit.ChainChange, fixed durable.StartRequest, retryKey string,
 ) (durable.Operation, error) {
 	if h.calls.Add(1) == 1 {
 		close(h.inside)
@@ -533,7 +533,7 @@ func (h *holdingApproval) ApproveChainChange(
 		close(h.second)
 	}
 
-	return h.real.ApproveChainChange(ctx, e, fixed, retryKey)
+	return h.real.ApproveChainChange(ctx, e, started, fixed, retryKey)
 }
 
 // approveParkedOnLock reports whether a goroutine that runs Approve waits

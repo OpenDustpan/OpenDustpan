@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
@@ -37,14 +38,16 @@ func (s *Store) SwapChainRecord(ctx context.Context, old, next audit.ChainRecord
 // operations of the kind in the same transaction as the start: a late
 // approval after the migration cleared the wait answers ErrNoChainChange,
 // and a second approval while one operation can run answers
-// ErrChainMigrating, both without an entry. When the fixed key already
-// names an ended operation, it starts the operation of retryKey instead, so
+// ErrChainMigrating, both without an entry. It marks the wait with the time
+// of e, so a withdrawal of the wait that read the record before loses its
+// swap, and an approval after a withdrawal finds no wait. When the fixed key
+// already names an ended operation, it starts the operation of retryKey instead, so
 // an approval after a failed migration writes one entry for its new
 // operation. A failed start changes nothing. The migration step runs only
 // after the transaction commits, so it never runs before the entry exists.
 // The write lock of the transaction orders concurrent approvals.
 func (s *Store) ApproveChainChange(
-	ctx context.Context, e audit.Entry, fixed durable.StartRequest, retryKey string,
+	ctx context.Context, e audit.Entry, started audit.ChainChange, fixed durable.StartRequest, retryKey string,
 ) (durable.Operation, error) {
 	if err := validServerEntry(e); err != nil {
 		return durable.Operation{}, err
@@ -64,7 +67,7 @@ func (s *Store) ApproveChainChange(
 	var out durable.Operation
 
 	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
-		if err := checkChainApprovalWait(ctx, q); err != nil {
+		if err := markChainApproval(ctx, q, started, e.At); err != nil {
 			return err
 		}
 
@@ -88,19 +91,21 @@ func (s *Store) ApproveChainChange(
 	return out, nil
 }
 
-// checkChainApprovalWait answers audit.ErrNoChainChange unless a change of
-// the chain waits for approval in q.
-func checkChainApprovalWait(ctx context.Context, q *db.Queries) error {
+// markChainApproval marks the waiting change in q with the time at of its
+// approval, as audit.ApproveWait decides. The write lock of the transaction
+// keeps the record as it was read.
+func markChainApproval(ctx context.Context, q *db.Queries, started audit.ChainChange, at time.Time) error {
 	rec, err := readChainRecord(ctx, q)
 	if err != nil {
 		return err
 	}
 
-	if !rec.Pending {
-		return audit.ErrNoChainChange
+	next, err := audit.ApproveWait(rec, started, at)
+	if err != nil {
+		return err
 	}
 
-	return nil
+	return swapChainRecord(ctx, q, rec, next)
 }
 
 // startChainApprovalOp starts the migration operation of fixed in q, or of

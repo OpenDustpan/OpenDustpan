@@ -28,7 +28,7 @@ type chainApprovalStore interface {
 	List(ctx context.Context, ns namespace.Name, page audit.Page) (audit.Listing, error)
 	Check(ctx context.Context, ns namespace.Name) (audit.CheckResult, error)
 	ApproveChainChange(
-		ctx context.Context, e audit.Entry, fixed durable.StartRequest, retryKey string,
+		ctx context.Context, e audit.Entry, started audit.ChainChange, fixed durable.StartRequest, retryKey string,
 	) (durable.Operation, error)
 }
 
@@ -76,6 +76,18 @@ func saveWaitingChange(t *testing.T, st chainApprovalStore) {
 	if err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
+}
+
+// storedChange answers the change that the record of st holds.
+func storedChange(t *testing.T, st audit.ChainStore) audit.ChainChange {
+	t.Helper()
+
+	rec, err := st.ChainRecord(t.Context())
+	if err != nil {
+		t.Fatalf("read chain record: %v", err)
+	}
+
+	return audit.ChangeOf(rec)
 }
 
 // approvalCaller answers the caller entry of the store-level approvals.
@@ -384,6 +396,7 @@ func checkConflictingStartKeyLeavesNoEntrySQLite(t *testing.T) {
 	_, approveErr := st.ApproveChainChange(
 		t.Context(),
 		audit.ChainSetEntry(caller, change),
+		storedChange(t, st),
 		approvalFixedRequest(t, change),
 		"audit-chain-migration-retry",
 	)
@@ -418,6 +431,7 @@ func checkConflictingStartKeyLeavesNoEntryPostgres(t *testing.T) {
 	_, approveErr := st.ApproveChainChange(
 		t.Context(),
 		audit.ChainSetEntry(caller, change),
+		storedChange(t, st),
 		approvalFixedRequest(t, change),
 		"audit-chain-migration-retry",
 	)
@@ -446,10 +460,10 @@ type failingApprovalStore struct {
 }
 
 func (f failingApprovalStore) ApproveChainChange(
-	ctx context.Context, e audit.Entry, fixed durable.StartRequest, retryKey string,
+	ctx context.Context, e audit.Entry, started audit.ChainChange, fixed durable.StartRequest, retryKey string,
 ) (durable.Operation, error) {
 	if f.err == nil {
-		return f.Store.ApproveChainChange(ctx, e, fixed, retryKey)
+		return f.Store.ApproveChainChange(ctx, e, started, fixed, retryKey)
 	}
 
 	if f.inside != nil {
@@ -729,6 +743,7 @@ func checkApprovalAfterCanceledMigrationSQLite(t *testing.T) {
 	first, err := st.ApproveChainChange(
 		t.Context(),
 		audit.ChainSetEntry(caller, change),
+		storedChange(t, st),
 		approvalFixedRequest(t, change),
 		"audit-chain-migration-retry",
 	)
@@ -743,6 +758,7 @@ func checkApprovalAfterCanceledMigrationSQLite(t *testing.T) {
 	second, err := st.ApproveChainChange(
 		t.Context(),
 		audit.ChainSetEntry(caller, change),
+		storedChange(t, st),
 		approvalFixedRequest(t, change),
 		"audit-chain-migration-retry",
 	)
@@ -780,6 +796,7 @@ func checkApprovalAfterCanceledMigrationPostgres(t *testing.T) {
 	first, err := st.ApproveChainChange(
 		t.Context(),
 		audit.ChainSetEntry(caller, change),
+		storedChange(t, st),
 		approvalFixedRequest(t, change),
 		"audit-chain-migration-retry",
 	)
@@ -794,6 +811,7 @@ func checkApprovalAfterCanceledMigrationPostgres(t *testing.T) {
 	second, err := st.ApproveChainChange(
 		t.Context(),
 		audit.ChainSetEntry(caller, change),
+		storedChange(t, st),
 		approvalFixedRequest(t, change),
 		"audit-chain-migration-retry",
 	)
