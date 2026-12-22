@@ -1298,45 +1298,39 @@ func lastWritePatterns() []string {
 // errInvalidRoute reports a route table row that fails the scope check.
 var errInvalidRoute = errors.New("invalid route")
 
+// limitedScopes returns, for each scope that only named routes may use, these routes.
+func limitedScopes() map[tfe.Scope][]string {
+	return map[tfe.Scope][]string{
+		tfe.ScopeStartupRead: {"GET /api/v2/organizations/{organization}/entitlement-set"},
+		tfe.ScopeConsole:     {revealPattern()},
+		tfe.ScopeLastWrite:   lastWritePatterns(),
+		tfe.ScopeRunnerPool:  {runnerPoolPattern},
+	}
+}
+
 // validateRoute fails for a route that is neither public, authorized with
 // actions and a resolver, nor an upload route with the capability scope.
 func validateRoute(route tfe.Route, public map[string]bool) error {
+	pattern := route.Method + " " + route.Path
+
 	switch route.Scope {
 	case tfe.ScopePublic:
 		return validatePublicRoute(route, public)
 	case tfe.ScopeAuthorized, tfe.ScopeDiscovery:
 		return validateAuthorizedRoute(route, public)
-	case tfe.ScopeStartupRead:
-		if route.Path != "/api/v2/organizations/{organization}/entitlement-set" {
-			return fmt.Errorf("%w: %q uses the scope of the start-up read", errInvalidRoute, route.Path)
-		}
-
-		return validateAuthorizedRoute(route, public)
-	case tfe.ScopeConsole:
-		if route.Method+" "+route.Path != revealPattern() {
-			return fmt.Errorf("%w: %q uses the console scope", errInvalidRoute, route.Path)
-		}
-
-		return validateAuthorizedRoute(route, public)
-	case tfe.ScopeLastWrite:
-		if !slices.Contains(lastWritePatterns(), route.Method+" "+route.Path) {
-			return fmt.Errorf("%w: %q uses the last write scope", errInvalidRoute, route.Path)
+	case tfe.ScopeStartupRead, tfe.ScopeConsole, tfe.ScopeLastWrite, tfe.ScopeRunnerPool:
+		if !slices.Contains(limitedScopes()[route.Scope], pattern) {
+			return fmt.Errorf("%w: %q uses scope %d, which has other routes", errInvalidRoute, pattern, route.Scope)
 		}
 
 		return validateAuthorizedRoute(route, public)
 	case tfe.ScopeRegistry, tfe.ScopeSigned:
 		// The registry routes are not in this table. registry_test.go checks them.
 		return fmt.Errorf("%w: %q uses a registry scope", errInvalidRoute, route.Path)
-	case tfe.ScopeRunnerPool:
-		if route.Method+" "+route.Path != runnerPoolPattern {
-			return fmt.Errorf("%w: %q uses the runner pool scope", errInvalidRoute, route.Path)
-		}
-
-		return validateAuthorizedRoute(route, public)
 	case tfe.ScopeUpload:
 		return validateUploadRoute(route, public)
 	default:
-		return fmt.Errorf("%w: %q declares no scope", errInvalidRoute, route.Method+" "+route.Path)
+		return fmt.Errorf("%w: %q declares no scope", errInvalidRoute, pattern)
 	}
 }
 

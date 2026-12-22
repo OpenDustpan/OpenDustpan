@@ -164,6 +164,12 @@ func (r Rule) DiscoveryGrantID(ctx context.Context, p identity.Principal, ns nam
 	return identity.DiscoveryGrantOf(ctx, r.Next, p, ns)
 }
 
+// ScopeExact reports whether the scope of Next is exact. The rule only makes the
+// scope empty.
+func (r Rule) ScopeExact() bool {
+	return identity.HasExactScope(r.Next)
+}
+
 // refuseCanceling returns the denial of action on obj for the job token of a canceling
 // job, and nil for every other principal.
 func (r Rule) refuseCanceling(
@@ -186,12 +192,6 @@ func denial(p identity.Principal, action identity.Action, obj identity.Object) e
 	return fmt.Errorf(
 		"%w: %w", identity.ErrJobCanceling, &identity.DeniedError{Subject: p.Subject, Action: action, Object: obj},
 	)
-}
-
-// ScopeExact reports whether the scope of Next is exact. The rule only makes the
-// scope empty.
-func (r Rule) ScopeExact() bool {
-	return identity.HasExactScope(r.Next)
 }
 
 // canceling reports whether p is the job token of a canceling job. A job that does
