@@ -238,13 +238,13 @@ func TestFindItemKeysSkipsADamagedOne(t *testing.T) {
 	var (
 		check   backupKeyCheck
 		damaged DamagedBlob
-		held    BlobRef
+		held    ManifestBlob
 	)
 
 	damaged.Key, held.Key = keys[0], keys[1]
 	check.peeker = itemKeyFile{ns: ns, records: records[:], err: nil}
 	check.manifest.Damaged = []DamagedBlob{damaged}
-	check.manifest.Blobs = []BlobRef{held}
+	check.manifest.Blobs = []ManifestBlob{held}
 	check.key = namedWrapper("kek-1")
 
 	found, err := check.findItemKeys(t.Context(), nil)
