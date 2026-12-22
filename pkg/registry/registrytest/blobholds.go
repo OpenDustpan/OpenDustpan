@@ -35,27 +35,6 @@ func PublishHeld(
 	return nil
 }
 
-// HoldHarness is one fresh, empty store for one case of RunBlobHolds.
-type HoldHarness struct {
-	Harness
-
-	// ID returns the ID of the namespace.
-	ID func(t *testing.T, name namespace.Name) namespace.ID
-	// Operations is the durable store of the same database.
-	Operations durable.Store
-	// ExpireHolds ends each hold, as if its time passed.
-	ExpireHolds func(t *testing.T)
-	// ExpireClaims ends the lease of each claim, as if its time passed.
-	ExpireClaims func(t *testing.T)
-	// DamageReleases writes a text that does not decode in front of the
-	// archives of each release row, so that the row still holds its hashes. It
-	// is nil for a store that holds no text.
-	DamageReleases func(t *testing.T)
-	// Maintenance puts the installation in maintenance mode. It is nil for a
-	// store that has no installation state.
-	Maintenance func(t *testing.T)
-}
-
 // The durable operation of the cases.
 const (
 	sweepKind  durable.Kind = "registry.sweep-suite"
@@ -70,11 +49,11 @@ const (
 
 type holdCase struct {
 	name string
-	test func(t *testing.T, h *HoldHarness)
+	test func(t *testing.T, h *Harness)
 }
 
 // RunBlobHolds runs every case of the suite of registry.BlobHolds.
-func RunBlobHolds(t *testing.T, newHarness func(t *testing.T) HoldHarness) {
+func RunBlobHolds(t *testing.T, newHarness StoreFactory) {
 	t.Helper()
 
 	for _, tc := range []holdCase{
@@ -103,7 +82,7 @@ func RunBlobHolds(t *testing.T, newHarness func(t *testing.T) HoldHarness) {
 }
 
 // claim starts an operation and claims it for sweepLease.
-func (h *HoldHarness) claim(t *testing.T) durable.Claim {
+func (h *Harness) claim(t *testing.T) durable.Claim {
 	t.Helper()
 
 	_, _, err := h.Operations.Start(t.Context(), durable.StartRequest{
@@ -116,7 +95,7 @@ func (h *HoldHarness) claim(t *testing.T) durable.Claim {
 	return h.take(t, "one")
 }
 
-func (h *HoldHarness) take(t *testing.T, owner string) durable.Claim {
+func (h *Harness) take(t *testing.T, owner string) durable.Claim {
 	t.Helper()
 
 	op, err := h.Operations.Claim(t.Context(), durable.ClaimRequest{
@@ -130,7 +109,7 @@ func (h *HoldHarness) take(t *testing.T, owner string) durable.Claim {
 }
 
 // deleteOf returns the delete of the content hash in the namespace ns.
-func (h *HoldHarness) deleteOf(t *testing.T, ns namespace.Name, hash string, c durable.Claim) registry.BlobDelete {
+func (h *Harness) deleteOf(t *testing.T, ns namespace.Name, hash string, c durable.Claim) registry.BlobDelete {
 	t.Helper()
 
 	id := h.ID(t, ns)
@@ -157,7 +136,7 @@ func deleteEntry(ns namespace.Name) audit.Entry {
 }
 
 // deleteEntries returns the number of the delete entries of ns.
-func (h *HoldHarness) deleteEntries(t *testing.T, ns namespace.Name) int {
+func (h *Harness) deleteEntries(t *testing.T, ns namespace.Name) int {
 	t.Helper()
 
 	n := 0
@@ -173,7 +152,7 @@ func (h *HoldHarness) deleteEntries(t *testing.T, ns namespace.Name) int {
 }
 
 // expectRefusedDelete sends d and requires want and no audit entry.
-func (h *HoldHarness) expectRefusedDelete(t *testing.T, d registry.BlobDelete, f namespace.Fence, want error) {
+func (h *Harness) expectRefusedDelete(t *testing.T, d registry.BlobDelete, f namespace.Fence, want error) {
 	t.Helper()
 
 	before := h.deleteEntries(t, f.Namespace)
@@ -187,7 +166,7 @@ func (h *HoldHarness) expectRefusedDelete(t *testing.T, d registry.BlobDelete, f
 	}
 }
 
-func (h *HoldHarness) mustTake(t *testing.T, d registry.BlobDelete, f namespace.Fence) {
+func (h *Harness) mustTake(t *testing.T, d registry.BlobDelete, f namespace.Fence) {
 	t.Helper()
 
 	if err := h.Store.TakeBlobDelete(t.Context(), d, f, deleteEntry(f.Namespace)); err != nil {
@@ -206,7 +185,7 @@ func holdOf(t *testing.T, hashes ...string) registry.BlobHold {
 	return hold
 }
 
-func (h *HoldHarness) mustHold(t *testing.T, hold registry.BlobHold, f namespace.Fence) {
+func (h *Harness) mustHold(t *testing.T, hold registry.BlobHold, f namespace.Fence) {
 	t.Helper()
 
 	if err := h.Store.HoldBlobs(t.Context(), hold, f); err != nil {
@@ -217,10 +196,10 @@ func (h *HoldHarness) mustHold(t *testing.T, hold registry.BlobHold, f namespace
 // testPublishNeedsHold publishes with no hold, with a hold of another publish,
 // with a hold on some of the files, with a hold that was released and with a
 // hold that ended. The store stores no release and no entry.
-func testPublishNeedsHold(t *testing.T, h *HoldHarness) {
+func testPublishNeedsHold(t *testing.T, h *Harness) {
 	t.Helper()
 
-	f := homed(t, h.Harness, acme)
+	f := homed(t, *h, acme)
 	r := provider("payments", v100)
 
 	part, released, ended := holdOf(t, sumA), holdOf(t, r.FileHashes()...), holdOf(t, r.FileHashes()...)
@@ -250,21 +229,21 @@ func testPublishNeedsHold(t *testing.T, h *HoldHarness) {
 	h.ExpireHolds(t)
 	refused("a hold that ended", ended)
 
-	expectNoReleases(t, h.Harness, r.Address)
+	expectNoReleases(t, *h, r.Address)
 
-	if n := len(publishEntries(t, h.Harness)); n != 0 {
+	if n := len(publishEntries(t, *h)); n != 0 {
 		t.Fatalf("%d publish entries, want 0", n)
 	}
 
-	mustPublish(t, h.Harness, r, f)
+	mustPublish(t, *h, r, f)
 }
 
-func testRepeatNeedsNoHold(t *testing.T, h *HoldHarness) {
+func testRepeatNeedsNoHold(t *testing.T, h *Harness) {
 	t.Helper()
 
-	f := homed(t, h.Harness, acme)
+	f := homed(t, *h, acme)
 	r := provider("payments", v100)
-	mustPublish(t, h.Harness, r, f)
+	mustPublish(t, *h, r, f)
 
 	if err := h.Store.Publish(t.Context(), r, registry.BlobHold{}, f, entry(acme)); err != nil {
 		t.Fatalf("repeat with no hold = %v, want nil", err)
@@ -274,10 +253,10 @@ func testRepeatNeedsNoHold(t *testing.T, h *HoldHarness) {
 // testDeleteRefusesNamed sends a delete of each file that a release names: the
 // archive, the checksums file and the signature. A revoked release names its
 // files too. A blob of the same hash in another namespace is free.
-func testDeleteRefusesNamed(t *testing.T, h *HoldHarness) {
+func testDeleteRefusesNamed(t *testing.T, h *Harness) {
 	t.Helper()
 
-	f, other := homed(t, h.Harness, acme), homed(t, h.Harness, beta)
+	f, other := homed(t, *h, acme), homed(t, *h, beta)
 	c := h.claim(t)
 
 	r := provider("payments", v100)
@@ -287,7 +266,7 @@ func testDeleteRefusesNamed(t *testing.T, h *HoldHarness) {
 		{SHA256: sumB, Size: archiveSize, MD5: strings.Repeat("b", md5Length)},
 		{SHA256: sumC, Size: archiveSize, MD5: strings.Repeat("c", md5Length)},
 	}
-	mustPublish(t, h.Harness, r, f)
+	mustPublish(t, *h, r, f)
 
 	for _, hash := range []string{sumA, sumB, sumC} {
 		h.expectRefusedDelete(t, h.deleteOf(t, acme, hash, c), f, registry.ErrBlobInUse)
@@ -299,17 +278,17 @@ func testDeleteRefusesNamed(t *testing.T, h *HoldHarness) {
 
 // testDeleteRefusesDamaged proves that a row that does not decode keeps its
 // blobs: the store serves no such release, and its files stay for the repair.
-func testDeleteRefusesDamaged(t *testing.T, h *HoldHarness) {
+func testDeleteRefusesDamaged(t *testing.T, h *Harness) {
 	t.Helper()
 
 	if h.DamageReleases == nil {
 		t.Skip("the store holds no text")
 	}
 
-	f := homed(t, h.Harness, acme)
+	f := homed(t, *h, acme)
 	r := provider("payments", v100)
 	r.Archives[0].SHA256 = sumC
-	mustPublish(t, h.Harness, r, f)
+	mustPublish(t, *h, r, f)
 	h.DamageReleases(t)
 
 	if _, err := h.Store.Get(t.Context(), r.Address, v100); !errors.Is(err, registry.ErrNotFound) {
@@ -324,10 +303,10 @@ func testDeleteRefusesDamaged(t *testing.T, h *HoldHarness) {
 	}
 }
 
-func testDeleteRefusesHeld(t *testing.T, h *HoldHarness) {
+func testDeleteRefusesHeld(t *testing.T, h *Harness) {
 	t.Helper()
 
-	f := homed(t, h.Harness, acme)
+	f := homed(t, *h, acme)
 	c := h.claim(t)
 	first, second := holdOf(t, sumA), holdOf(t, sumA, sumB)
 	h.mustHold(t, first, f)
@@ -347,10 +326,10 @@ func testDeleteRefusesHeld(t *testing.T, h *HoldHarness) {
 // testDeleteKeepsPublishBack holds the order of a delete that came first: each
 // publish of the content waits until the delete ended, or until its hold ended.
 // A second delete of the same blob can run: both keep the publish back.
-func testDeleteKeepsPublishBack(t *testing.T, h *HoldHarness) {
+func testDeleteKeepsPublishBack(t *testing.T, h *Harness) {
 	t.Helper()
 
-	f := homed(t, h.Harness, acme)
+	f := homed(t, *h, acme)
 	c := h.claim(t)
 	one, two := h.deleteOf(t, acme, sumA, c), h.deleteOf(t, acme, sumA, c)
 	h.mustTake(t, one, f)
@@ -394,10 +373,10 @@ func testDeleteKeepsPublishBack(t *testing.T, h *HoldHarness) {
 
 // testPublishDeleteRace runs a publish and a delete of one blob at one time.
 // Exactly one of the two takes the blob in each round.
-func testPublishDeleteRace(t *testing.T, h *HoldHarness) {
+func testPublishDeleteRace(t *testing.T, h *Harness) {
 	t.Helper()
 
-	f := homed(t, h.Harness, acme)
+	f := homed(t, *h, acme)
 	c := h.claim(t)
 
 	for i := range raceRounds {
@@ -434,10 +413,10 @@ func h1Hash(i int) string {
 // testDeleteStaleClaim sends a delete under a claim that another instance took
 // over, under a claim that ended with no takeover, and under a claim with
 // another token. The new holder deletes.
-func testDeleteStaleClaim(t *testing.T, h *HoldHarness) {
+func testDeleteStaleClaim(t *testing.T, h *Harness) {
 	t.Helper()
 
-	f := homed(t, h.Harness, acme)
+	f := homed(t, *h, acme)
 	old := h.claim(t)
 
 	h.ExpireClaims(t)
@@ -460,22 +439,22 @@ func testDeleteStaleClaim(t *testing.T, h *HoldHarness) {
 	h.mustTake(t, h.deleteOf(t, acme, sumA, fresh), f)
 }
 
-func testDeleteOtherNamespace(t *testing.T, h *HoldHarness) {
+func testDeleteOtherNamespace(t *testing.T, h *Harness) {
 	t.Helper()
 
-	f := homed(t, h.Harness, acme)
-	homed(t, h.Harness, beta)
+	f := homed(t, *h, acme)
+	homed(t, *h, beta)
 	c := h.claim(t)
 
 	h.expectRefusedDelete(t, h.deleteOf(t, beta, sumA, c), f, namespace.ErrFenced)
 	h.expectRefusedDelete(t, h.deleteOf(t, acme, sumA, c), stale(f), namespace.ErrFenced)
 }
 
-func testDeleteInvalid(t *testing.T, h *HoldHarness) {
+func testDeleteInvalid(t *testing.T, h *Harness) {
 	t.Helper()
 
-	f := homed(t, h.Harness, acme)
-	homed(t, h.Harness, beta)
+	f := homed(t, *h, acme)
+	homed(t, *h, beta)
 	c := h.claim(t)
 
 	h.expectRefusedDelete(t, registry.BlobDelete{}, f, registry.ErrInvalid)
@@ -500,10 +479,10 @@ func testDeleteInvalid(t *testing.T, h *HoldHarness) {
 	h.mustHold(t, holdOf(t, sumA), f)
 }
 
-func testHoldInvalid(t *testing.T, h *HoldHarness) {
+func testHoldInvalid(t *testing.T, h *Harness) {
 	t.Helper()
 
-	f := homed(t, h.Harness, acme)
+	f := homed(t, *h, acme)
 
 	if err := h.Store.HoldBlobs(t.Context(), registry.BlobHold{}, f); !errors.Is(err, registry.ErrInvalid) {
 		t.Fatalf("HoldBlobs of the zero value = %v, want ErrInvalid", err)
@@ -520,10 +499,10 @@ func testHoldInvalid(t *testing.T, h *HoldHarness) {
 	h.mustTake(t, h.deleteOf(t, acme, sumA, h.claim(t)), f)
 }
 
-func testDeleteStaged(t *testing.T, h *HoldHarness) {
+func testDeleteStaged(t *testing.T, h *Harness) {
 	t.Helper()
 
-	f := homed(t, h.Harness, acme)
+	f := homed(t, *h, acme)
 	id := h.ID(t, acme)
 
 	key, err := registry.StagingKey(id, stagedToken)
@@ -546,15 +525,15 @@ func testDeleteStaged(t *testing.T, h *HoldHarness) {
 	}
 }
 
-func testUnnamedBlobs(t *testing.T, h *HoldHarness) {
+func testUnnamedBlobs(t *testing.T, h *Harness) {
 	t.Helper()
 
-	f := homed(t, h.Harness, acme)
-	homed(t, h.Harness, beta)
+	f := homed(t, *h, acme)
+	homed(t, *h, beta)
 
 	r := provider("payments", v100)
 	r.Archives[0].SHA256 = sumC
-	mustPublish(t, h.Harness, r, f)
+	mustPublish(t, *h, r, f)
 
 	for _, tc := range []struct {
 		ns   namespace.Name
@@ -579,14 +558,14 @@ func testUnnamedBlobs(t *testing.T, h *HoldHarness) {
 	}
 }
 
-func testHoldsMaintenance(t *testing.T, h *HoldHarness) {
+func testHoldsMaintenance(t *testing.T, h *Harness) {
 	t.Helper()
 
 	if h.Maintenance == nil {
 		t.Skip("the store has no installation state")
 	}
 
-	f := homed(t, h.Harness, acme)
+	f := homed(t, *h, acme)
 	d := h.deleteOf(t, acme, sumA, h.claim(t))
 	h.Maintenance(t)
 

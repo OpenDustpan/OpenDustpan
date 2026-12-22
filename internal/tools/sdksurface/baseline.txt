@@ -782,7 +782,6 @@ pkg/profile: View is not reachable
 pkg/profile: Written is not reachable
 pkg/registry/pgpverify: no type is reachable from pkg/dustpan or a store port
 pkg/registry/registrytest: Harness is not reachable
-pkg/registry/registrytest: HoldHarness is not reachable
 pkg/registry/registrytest: KeyFactory is not reachable
 pkg/registry/registrytest: KeyHarness is not reachable
 pkg/registry/registrytest: StoreFactory is not reachable

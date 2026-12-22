@@ -186,7 +186,7 @@ func (m *mem) Addresses(
 }
 
 // newMem returns an empty store and its harness of the hold cases.
-func newMem() registrytest.HoldHarness {
+func newMem() registrytest.Harness {
 	trust := &memKeys{
 		fences:  map[namespace.Name]int64{},
 		keys:    map[namespace.Name]map[string]registry.KeyRecord{},
@@ -225,7 +225,7 @@ func newMem() registrytest.HoldHarness {
 		Append: func(e audit.Entry) { m.entries[e.Namespace] = append(m.entries[e.Namespace], e) },
 	}
 
-	return registrytest.HoldHarness{
+	return registrytest.Harness{
 		Store: m,
 		Keys:  trust,
 		Namespace: func(_ *testing.T, name namespace.Name) namespace.Fence {
@@ -264,13 +264,13 @@ func memID(name namespace.Name) namespace.ID { return namespace.ID("ns-" + name.
 func TestMemStore(t *testing.T) {
 	t.Parallel()
 
-	registrytest.RunStore(t, func(*testing.T) registrytest.Harness { return newMem().Harness })
+	registrytest.RunStore(t, func(*testing.T) registrytest.Harness { return newMem() })
 }
 
 func TestMemBlobHolds(t *testing.T) {
 	t.Parallel()
 
-	registrytest.RunBlobHolds(t, func(*testing.T) registrytest.HoldHarness { return newMem() })
+	registrytest.RunBlobHolds(t, func(*testing.T) registrytest.Harness { return newMem() })
 }
 
 func TestVerifierSkeletonSkips(t *testing.T) {

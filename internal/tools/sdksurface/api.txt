@@ -5294,7 +5294,7 @@ func pkg/registry.ValidH1(h1 string) bool
 func pkg/registry.ValidateSHA256(sum string) error
 func pkg/registry.ValidateVersion(v string) error
 func pkg/registry/registrytest.PublishHeld(ctx context.Context, s pkg/registry.Store, r pkg/registry.Release, fence pkg/namespace.Fence, e pkg/audit.Entry) error
-func pkg/registry/registrytest.RunBlobHolds(t *testing.T, newHarness func(t *testing.T) pkg/registry/registrytest.HoldHarness)
+func pkg/registry/registrytest.RunBlobHolds(t *testing.T, newHarness pkg/registry/registrytest.StoreFactory)
 func pkg/registry/registrytest.RunKeyStore(t *testing.T, newHarness pkg/registry/registrytest.KeyFactory)
 func pkg/registry/registrytest.RunProviderFlagPersistence(t *testing.T, open func(*testing.T) (pkg/registry/registrytest.Harness, pkg/registry.Store))
 func pkg/registry/registrytest.RunRawFileFlags(t *testing.T, h pkg/registry/registrytest.Harness, flagSQL func(ctx context.Context, addr pkg/registry.Address, version string, digest string) (int64, error), readText func(ctx context.Context, addr pkg/registry.Address, version string) (string, error), setText func(ctx context.Context, text string) error)
@@ -7356,8 +7356,7 @@ type pkg/registry.StoredFile struct{SHA256 string; Size int64; MD5 string}
 type pkg/registry.SweepKey struct{}
 type pkg/registry.TrustedKey struct{Fingerprint string; Armored []byte}
 type pkg/registry/pgpverify.Verifier struct{Now func() time.Time}
-type pkg/registry/registrytest.Harness struct{Store pkg/registry.Store; Keys pkg/registry.KeyStore; Namespace func(t *testing.T, name pkg/namespace.Name) pkg/namespace.Fence; Entries func(t *testing.T, name pkg/namespace.Name) []pkg/audit.Entry}
-type pkg/registry/registrytest.HoldHarness struct{pkg/registry/registrytest.Harness; ID func(t *testing.T, name pkg/namespace.Name) pkg/namespace.ID; Operations pkg/durable.Store; ExpireHolds func(t *testing.T); ExpireClaims func(t *testing.T); DamageReleases func(t *testing.T); Maintenance func(t *testing.T)}
+type pkg/registry/registrytest.Harness struct{Store pkg/registry.Store; Keys pkg/registry.KeyStore; Namespace func(t *testing.T, name pkg/namespace.Name) pkg/namespace.Fence; Entries func(t *testing.T, name pkg/namespace.Name) []pkg/audit.Entry; ID func(t *testing.T, name pkg/namespace.Name) pkg/namespace.ID; Operations pkg/durable.Store; ExpireHolds func(t *testing.T); ExpireClaims func(t *testing.T); DamageReleases func(t *testing.T); Maintenance func(t *testing.T)}
 type pkg/registry/registrytest.KeyFactory func(t *testing.T) pkg/registry/registrytest.KeyHarness
 type pkg/registry/registrytest.KeyHarness struct{Store pkg/registry.KeyStore; Namespace func(t *testing.T, name pkg/namespace.Name) pkg/namespace.Fence; Entries func(t *testing.T, name pkg/namespace.Name) []pkg/audit.Entry; Rename func(t *testing.T, name pkg/namespace.Name, newName pkg/namespace.Name); Purge func(t *testing.T, name pkg/namespace.Name)}
 type pkg/registry/registrytest.StoreFactory func(t *testing.T) pkg/registry/registrytest.Harness

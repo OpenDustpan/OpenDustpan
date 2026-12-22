@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
@@ -67,6 +68,25 @@ type Harness struct {
 	Keys      registry.KeyStore
 	Namespace func(t *testing.T, name namespace.Name) namespace.Fence
 	Entries   func(t *testing.T, name namespace.Name) []audit.Entry
+
+	// The fields below serve RunBlobHolds only. The other suites do not read
+	// them, so they can be nil there.
+
+	// ID returns the ID of the namespace.
+	ID func(t *testing.T, name namespace.Name) namespace.ID
+	// Operations is the durable store of the same database.
+	Operations durable.Store
+	// ExpireHolds ends each hold, as if its time passed.
+	ExpireHolds func(t *testing.T)
+	// ExpireClaims ends the lease of each claim, as if its time passed.
+	ExpireClaims func(t *testing.T)
+	// DamageReleases writes a text that does not decode in front of the
+	// archives of each release row, so that the row still holds its hashes. It
+	// is nil for a store that holds no text.
+	DamageReleases func(t *testing.T)
+	// Maintenance puts the installation in maintenance mode. It is nil for a
+	// store that has no installation state.
+	Maintenance func(t *testing.T)
 }
 
 // StoreFactory returns a fresh harness for one subtest.

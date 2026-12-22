@@ -37,6 +37,7 @@ func newRegistryHarness(t *testing.T, s *sqlite.Store) registrytest.Harness {
 
 			return allAuditEntries(t, s, name)
 		},
+		ID: nil, Operations: nil, ExpireHolds: nil, ExpireClaims: nil, DamageReleases: nil, Maintenance: nil,
 	}
 }
 
@@ -81,7 +82,7 @@ func TestRegistryConformance(t *testing.T) {
 func TestRegistryBlobHolds(t *testing.T) {
 	t.Parallel()
 
-	registrytest.RunBlobHolds(t, func(t *testing.T) registrytest.HoldHarness {
+	registrytest.RunBlobHolds(t, func(t *testing.T) registrytest.Harness {
 		t.Helper()
 
 		s := open(t)
@@ -91,7 +92,7 @@ func TestRegistryBlobHolds(t *testing.T) {
 }
 
 // registryHoldHarness returns h with the parts of the hold cases on s.
-func registryHoldHarness(t *testing.T, s *sqlite.Store, h registrytest.Harness) registrytest.HoldHarness {
+func registryHoldHarness(t *testing.T, s *sqlite.Store, h registrytest.Harness) registrytest.Harness {
 	t.Helper()
 
 	run := func(t *testing.T, query string) {
@@ -102,36 +103,35 @@ func registryHoldHarness(t *testing.T, s *sqlite.Store, h registrytest.Harness) 
 		}
 	}
 
-	return registrytest.HoldHarness{
-		Harness:    h,
-		Operations: s.DurableOperationsPort(),
-		ID: func(t *testing.T, name namespace.Name) namespace.ID {
-			t.Helper()
+	h.Operations = s.DurableOperationsPort()
+	h.ID = func(t *testing.T, name namespace.Name) namespace.ID {
+		t.Helper()
 
-			ns, err := s.GetNamespace(t.Context(), name)
-			if err != nil {
-				t.Fatalf("get namespace %s: %v", name, err)
-			}
+		ns, err := s.GetNamespace(t.Context(), name)
+		if err != nil {
+			t.Fatalf("get namespace %s: %v", name, err)
+		}
 
-			return ns.ID
-		},
-		ExpireHolds: func(t *testing.T) {
-			t.Helper()
-			run(t, `UPDATE registry_blob_holds SET expires_at_ms = 0`)
-		},
-		ExpireClaims: func(t *testing.T) {
-			t.Helper()
-			run(t, `UPDATE durable_operations SET claim_expires_at_ms = 1 WHERE claim_expires_at_ms IS NOT NULL`)
-		},
-		DamageReleases: func(t *testing.T) {
-			t.Helper()
-			run(t, `UPDATE registry_releases SET archives_json = '{' || archives_json`)
-		},
-		Maintenance: func(t *testing.T) {
-			t.Helper()
-			run(t, `UPDATE installation SET state = 'maintenance'`)
-		},
+		return ns.ID
 	}
+	h.ExpireHolds = func(t *testing.T) {
+		t.Helper()
+		run(t, `UPDATE registry_blob_holds SET expires_at_ms = 0`)
+	}
+	h.ExpireClaims = func(t *testing.T) {
+		t.Helper()
+		run(t, `UPDATE durable_operations SET claim_expires_at_ms = 1 WHERE claim_expires_at_ms IS NOT NULL`)
+	}
+	h.DamageReleases = func(t *testing.T) {
+		t.Helper()
+		run(t, `UPDATE registry_releases SET archives_json = '{' || archives_json`)
+	}
+	h.Maintenance = func(t *testing.T) {
+		t.Helper()
+		run(t, `UPDATE installation SET state = 'maintenance'`)
+	}
+
+	return h
 }
 
 func registryKeyHarness(t *testing.T) registrytest.KeyHarness {
