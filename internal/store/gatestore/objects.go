@@ -168,20 +168,21 @@ func (o *Objects[T]) Put(
 	return o.store(ctx, putOf[T]{obj: obj, prev: prev, read: nil}, fence, e)
 }
 
-// ownershipRules implements gate.OwnershipRules.
-type ownershipRules struct {
-	*Objects[gate.OwnershipRule]
+// replaceObjects implements gate.ReplaceObjects.
+type replaceObjects[T gate.Object] struct {
+	*Objects[T]
 }
 
-// Replace implements gate.OwnershipRules.
-func (o ownershipRules) Replace(
-	ctx context.Context, next, stored gate.OwnershipRule, fence namespace.Fence, e audit.Entry,
+// Replace implements gate.ReplaceObjects.
+func (o replaceObjects[T]) Replace(
+	ctx context.Context, next, stored T, fence namespace.Fence, e audit.Entry,
 ) (int64, error) {
-	if next.Scope != stored.Scope || next.ID != stored.ID || stored.Version < 1 {
-		return 0, fmt.Errorf("%w: the stored ownership rule is not the rule to replace", gate.ErrInvalid)
+	ref, old := next.Ref(), stored.Ref()
+	if ref.Scope != old.Scope || ref.ID != old.ID || old.Version < 1 {
+		return 0, fmt.Errorf("%w: the stored object is not the object to replace", gate.ErrInvalid)
 	}
 
-	return o.store(ctx, putOf[gate.OwnershipRule]{obj: next, prev: stored.Version, read: &stored}, fence, e)
+	return o.store(ctx, putOf[T]{obj: next, prev: old.Version, read: &stored}, fence, e)
 }
 
 // putOf is one put of an object.

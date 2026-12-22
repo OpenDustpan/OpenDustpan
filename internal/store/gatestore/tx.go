@@ -275,7 +275,7 @@ type Store struct {
 	gates          *Objects[gate.Gate]
 	accessLimits   *Objects[gate.AccessLimit]
 	approvalRules  *Objects[gate.ApprovalRule]
-	ownershipRules ownershipRules
+	ownershipRules replaceObjects[gate.OwnershipRule]
 	pathSets       *Objects[gate.PathSet]
 	settings       *Settings
 	records        *Records
@@ -314,7 +314,7 @@ func New(run Runner, opts ...Option) *Store {
 		gates:          newObjects[gate.Gate](run, checker),
 		accessLimits:   newObjects[gate.AccessLimit](run, checker),
 		approvalRules:  newObjects[gate.ApprovalRule](run, checker),
-		ownershipRules: ownershipRules{Objects: newObjects[gate.OwnershipRule](run, checker)},
+		ownershipRules: replaceObjects[gate.OwnershipRule]{Objects: newObjects[gate.OwnershipRule](run, checker)},
 		pathSets:       newObjects[gate.PathSet](run, checker),
 		settings:       &Settings{run: run, approvers: checker},
 		records:        &Records{run: run},
@@ -425,9 +425,7 @@ func (s *Store) AccessLimits() gate.Objects[gate.AccessLimit] { return s.accessL
 func (s *Store) ApprovalRules() gate.Objects[gate.ApprovalRule] { return s.approvalRules }
 
 // OwnershipRules implements gate.Store.
-//
-//nolint:ireturn // The method implements gate.Store, which returns the port.
-func (s *Store) OwnershipRules() gate.OwnershipRules { return s.ownershipRules }
+func (s *Store) OwnershipRules() gate.ReplaceObjects[gate.OwnershipRule] { return s.ownershipRules }
 
 // PathSets implements gate.Store.
 func (s *Store) PathSets() gate.Objects[gate.PathSet] { return s.pathSets }

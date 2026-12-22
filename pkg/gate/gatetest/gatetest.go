@@ -34,7 +34,7 @@ const (
 	PortObjects  Port = "Objects"
 	PortSettings Port = "Settings"
 	PortStore    Port = "Store"
-	// PortOwnershipRules is gate.OwnershipRules, the port with the replace.
+	// PortOwnershipRules is gate.ReplaceObjects, the port with the replace.
 	PortOwnershipRules Port = "OwnershipRules"
 	PortRecords        Port = "Records"
 )
@@ -581,7 +581,7 @@ func ownershipAndPathCases(fx *fixtures) []StoreCase {
 		{
 			Name:     "ownership-rule-replace",
 			Port:     PortOwnershipRules,
-			Method:   gate.OwnershipRules.Replace,
+			Method:   gate.ReplaceObjects[gate.OwnershipRule].Replace,
 			Kinds:    nil,
 			Scopes:   []gate.Scope{fx.acme},
 			Policies: nil,

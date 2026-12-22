@@ -61,8 +61,9 @@ func (s *memStore) Gates() gate.Objects[gate.Gate]                 { return s.ga
 func (s *memStore) AccessLimits() gate.Objects[gate.AccessLimit]   { return s.accessLimits }
 func (s *memStore) ApprovalRules() gate.Objects[gate.ApprovalRule] { return s.approvalRules }
 
-//nolint:ireturn // The method implements gate.Store, which returns the port.
-func (s *memStore) OwnershipRules() gate.OwnershipRules { return memOwnershipRules{s.ownershipRules} }
+func (s *memStore) OwnershipRules() gate.ReplaceObjects[gate.OwnershipRule] {
+	return memOwnershipRules{s.ownershipRules}
+}
 
 type memOwnershipRules struct {
 	*memObjects[gate.OwnershipRule]
