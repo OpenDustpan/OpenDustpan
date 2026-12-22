@@ -2,6 +2,7 @@ package profile_test
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -423,4 +424,51 @@ func mustDoc(t *testing.T, text string) *profile.Document {
 	}
 
 	return d
+}
+
+// TestRoutingChangesSeesAReadBetweenQuotes changes a value that an export reads
+// through a text that a scan can take for one quoted key.
+func TestRoutingChangesSeesAReadBetweenQuotes(t *testing.T) {
+	t.Parallel()
+
+	for name, x := range map[string]string{
+		"two strings":              `"values['" + values.g.k + "']"`,
+		"a read with an empty key": `["values['']", values?.["g"].k]`,
+		"a key with a zero byte":   "\"values['g\x00k']\" + values.g.k",
+		"two comments":             "/* values[' */ values.g.k /* '] */",
+	} {
+		doc := "schemaVersion: 1\nvalues:\n  g: { k: one }\n  x: " + strconv.Quote("${ "+x+" }") +
+			"\nexports:\n  variables: { A: \"${ values.x }\" }\n"
+
+		after := strings.Replace(doc, "k: one", "k: two", 1)
+		if got := profile.RoutingChanges(mustDoc(t, doc), mustDoc(t, after)); len(got) == 0 {
+			t.Errorf("%s: a change of the value that the export reads is no routing change", name)
+		}
+	}
+}
+
+// TestValuesRefuseAnEmptyKey saves a map under an empty key. Its children would
+// have the paths of the values beside it.
+func TestValuesRefuseAnEmptyKey(t *testing.T) {
+	t.Parallel()
+
+	for _, values := range []string{
+		"  host: good\n  \"\": { host: evil }\n",
+		"  a: { b: 1, \"\": { b: 2 } }\n",
+		"  \"\": 1\n",
+		"  ? \n  : 1\n",
+	} {
+		_, err := profile.ParseDocument([]byte("schemaVersion: 1\nvalues:\n" + values))
+		if !errors.Is(err, profile.ErrInvalid) {
+			t.Errorf("ParseDocument(%q) = %v, want ErrInvalid", values, err)
+		}
+	}
+}
+
+// TestProxyTakesAKeyWithTheWordValues reads a key that holds the word values.
+func TestProxyTakesAKeyWithTheWordValues(t *testing.T) {
+	t.Parallel()
+
+	mustDoc(t, "schemaVersion: 1\nvalues:\n  my values: { $secret: x }\nexports:\n  proxy:\n"+
+		"    g: { type: header, name: Authorization, value: \"${ values['my values'] }\" }\n")
 }

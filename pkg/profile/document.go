@@ -503,7 +503,8 @@ func (d *Document) nodeAt(path []string) *yaml.Node {
 }
 
 // taint returns the paths under values that feed the block n, directly or
-// through other expressions, keyed by their joined form.
+// through other expressions. The key escapes each segment, so two paths never
+// have one key.
 func (d *Document) taint(n *yaml.Node) map[string][]string {
 	out := map[string][]string{}
 	queue := refsIn(n)
@@ -512,7 +513,7 @@ func (d *Document) taint(n *yaml.Node) map[string][]string {
 		p := queue[0]
 		queue = queue[1:]
 
-		key := strings.Join(p, "\x00")
+		key := joinSegments(p)
 		if _, ok := out[key]; ok {
 			continue
 		}

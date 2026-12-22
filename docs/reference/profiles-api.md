@@ -94,12 +94,18 @@ A revision holds one YAML document. The top-level keys are
 | `$type` | A map with the `kind` of the value |
 | `$description` | Text for people |
 
-An entry holds exactly one of `$value`, `$secret` and `$sealed`. A key that
+A key under `values` is never empty. An entry holds exactly one of `$value`,
+`$secret` and `$sealed`. A key that
 starts with `$` is allowed only under `values`. In `providers`, `rotators`,
 `exports`, `checks` and `imports`, such a key answers 400: put the secret in
 `values` and read it with `${ values.<path> }`. The
 server writes the document again from its tree when the document has a
 `$secret` or an entry with no ID. Comments and the order of keys stay, and the spacing can change.
+
+An expression in `${ }` holds no comment, and a text between backticks holds
+no `\`. An open refuses such an expression, because a quote in it can hide a
+read of a secret. A computed value that reads a secret is a secret too, and one
+that reads a `$neverStore` value is not in the session.
 
 A document has at most 256 KiB, 4,096 leaves in `values`, a depth of 32
 levels, 64 provider blocks, 16 rotator blocks and 32 imports. A namespace

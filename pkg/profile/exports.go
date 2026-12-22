@@ -387,7 +387,7 @@ func (d *Document) proxyField(path string, t ProxyType, kind proxyFieldKind, n *
 			"${ values.<path> }: put the secret in values", ErrInvalid, path)
 	}
 
-	refs := refsInText(n.Value)
+	refs := pathsInText(n.Value)
 	if len(refs) != 1 {
 		return "", fmt.Errorf("%w: %s must be one reference into values", ErrInvalid, path)
 	}

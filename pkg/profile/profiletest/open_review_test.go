@@ -296,6 +296,33 @@ func TestOpenScrubsTheErrorOfTheEvaluator(t *testing.T) {
 	}
 }
 
+// openEvaluator accepts each expression and gives the secret.
+type openEvaluator struct{}
+
+func (openEvaluator) Eval(_ context.Context, _ string, _ map[string]any) (profile.Evaluation, error) {
+	return profile.Evaluation{Value: openSecret, Kind: profile.EvalKindOf(openSecret), Paths: nil}, nil
+}
+
+// TestOpenRefusesAHiddenReadAlone is the layer of the service. The evaluator here
+// accepts a text that hides a read of a never-store value: the open refuses it.
+func TestOpenRefusesAHiddenReadAlone(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+
+	createOpenProfile(t, fx, "root", "schemaVersion: 1\nvalues:\n"+
+		"  k: { $secret: "+openSecret+", $neverStore: true }\n  x: \"${ /* ' */ values.k /* ' */ }\"\n")
+
+	svc := rebuildOpenService(t, fx, func(c *profile.Config) { c.Evaluator = openEvaluator{} })
+
+	_, err := svc.Open(t.Context(), openActor("admin"), profile.OpenInput{
+		Namespace: fx.ns, Ref: profile.RefByName("root"), Paths: nil, Consumer: profile.OpenConsumerAPI, Duration: 0,
+	})
+	if !errors.Is(err, profile.ErrReference) || len(fx.m.sessions) != 0 {
+		t.Errorf("open error = %v and %d sessions, want ErrReference and none", err, len(fx.m.sessions))
+	}
+}
+
 // TestOpenRealEngineErrorNamesNoValue opens with expressions that fail when
 // they run, on a profile that holds a secret. The error and the entries name
 // no value.

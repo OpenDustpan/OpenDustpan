@@ -197,3 +197,22 @@ func testValueTimeout(t *testing.T) {
 		t.Errorf("eval error = %v, want ErrReference", err)
 	}
 }
+
+// TestValueRefusesTextThatHidesAName calls the engine directly, with no check of
+// the open before it. Each text hides the name $env from a scan that takes a quote
+// of a comment, or a backslash between backticks, for a part of a string.
+func TestValueRefusesTextThatHidesAName(t *testing.T) {
+	t.Parallel()
+
+	eval := newValueEvaluator(t)
+
+	for _, source := range []string{
+		"/* ' */ $env.values.n /* ' */",
+		"// '\n$env.values.n // '",
+		"[`\\`, $env.values.n, ``]",
+	} {
+		if got, err := eval.Eval(t.Context(), source, map[string]any{"n": 3}); !errors.Is(err, profile.ErrReference) {
+			t.Errorf("%q: Eval = %v, %v, want ErrReference", source, got.Value, err)
+		}
+	}
+}

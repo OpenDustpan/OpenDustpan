@@ -2,6 +2,7 @@ package profile
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -15,6 +16,8 @@ var (
 	valuesRef = regexp.MustCompile(
 		`\bvalues((?:\.` + identifier + `|\[\s*"[^"\\]*"\s*\]|\[\s*'[^'\\]*'\s*\])*)`,
 	)
+	valuesWord  = regexp.MustCompile(`\bvalues\b`)
+	plainKey    = regexp.MustCompile(`^[\w.\-]*$`)
 	pathSegment = regexp.MustCompile(`\.(` + identifier + `)|\[\s*"([^"\\]*)"\s*\]|\[\s*'([^'\\]*)'\s*\]`)
 )
 
@@ -37,27 +40,46 @@ func refsIn(n *yaml.Node) [][]string {
 // refsInText returns the paths under values that the expressions in text
 // read. A scalar with an expression is scanned whole, because a "}" inside a
 // string in the expression ends a match of "${...}" early. A scalar that
-// reads $env may build the name of a key, so it reads the whole values tree.
+// reads $env may build the name of a key, so it reads the whole values tree. A
+// quoted key that can hide a read does this too.
 func refsInText(text string) [][]string {
 	if !strings.Contains(text, "${") {
 		return nil
 	}
 
-	var out [][]string
+	out := pathsInText(text)
 
-	for _, m := range valuesRef.FindAllStringSubmatch(text, -1) {
-		var segs []string
+	hidden := slices.ContainsFunc(out, func(path []string) bool { return slices.ContainsFunc(path, hidesRead) })
+	if hidden || strings.Contains(text, "$env") {
+		out = append(out, []string{})
+	}
 
-		for _, s := range pathSegment.FindAllStringSubmatch(m[1], -1) {
+	return out
+}
+
+// pathsInText returns the path of each reference into values in text.
+func pathsInText(text string) [][]string {
+	found := valuesRef.FindAllStringSubmatch(text, -1)
+	out := make([][]string, 0, len(found))
+
+	for _, m := range found {
+		keys := pathSegment.FindAllStringSubmatch(m[1], -1)
+		segs := make([]string, 0, len(keys))
+
+		for _, s := range keys {
 			segs = append(segs, s[1]+s[2]+s[3])
 		}
 
 		out = append(out, segs)
 	}
 
-	if strings.Contains(text, "$env") {
-		out = append(out, []string{})
-	}
-
 	return out
+}
+
+// hidesRead reports whether a quoted key can hold a read of values that is not in
+// quotes for the engine, as in "values['" + values.a + "']". The scan does not
+// know where a string starts, so it takes the text between the two single quotes
+// for a key. Such a text has the word values and the end of a string or a comment.
+func hidesRead(key string) bool {
+	return valuesWord.MatchString(key) && !plainKey.MatchString(key)
 }

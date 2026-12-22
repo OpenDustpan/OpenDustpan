@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 	"regexp"
-	"strings"
 
 	exprlang "github.com/expr-lang/expr"
 	"github.com/expr-lang/expr/vm"
 
+	"opendustpan.org/opendustpan/internal/exprtext"
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/pkg/profile"
 )
@@ -148,7 +148,10 @@ func checkValueSource(source string) error {
 			profile.ErrLimit, selfservice.MaxExprBytes, len(source))
 	}
 
-	bare := blankQuoted(source)
+	bare, err := exprtext.BlankQuoted(source)
+	if err != nil {
+		return fmt.Errorf("%w: %w", profile.ErrReference, err)
+	}
 
 	if valueEnvRx.MatchString(bare) {
 		return fmt.Errorf("%w: $env is not a name of an open: the environment holds values only",
@@ -161,90 +164,6 @@ func checkValueSource(source string) error {
 	}
 
 	return nil
-}
-
-// blankQuoted blanks the quoted strings of an expression with spaces. A
-// quoted span that is an index key (after "["), such as values["db-host"],
-// stays: it names the key that the expression reads.
-func blankQuoted(source string) string {
-	var sb strings.Builder
-
-	sb.Grow(len(source))
-
-	scan := quoteScan{quote: 0, escaped: false, index: false}
-
-	for i := range len(source) {
-		scan.step(source[i], &sb)
-	}
-
-	return sb.String()
-}
-
-// quoteScan holds the quoted-string state of blankQuoted.
-type quoteScan struct {
-	quote   byte
-	escaped bool
-	// index reports a "[" as the last byte outside a string: the next quoted
-	// span is an index key.
-	index bool
-}
-
-// step writes one byte of source to sb, blanking quoted text that is not an
-// index key.
-func (q *quoteScan) step(c byte, sb *strings.Builder) {
-	if q.quote != 0 {
-		q.stepInside(c, sb)
-
-		return
-	}
-
-	q.stepOutside(c, sb)
-}
-
-// stepInside writes one byte inside a quoted span.
-func (q *quoteScan) stepInside(c byte, sb *strings.Builder) {
-	if q.index {
-		sb.WriteByte(c)
-	} else {
-		sb.WriteByte(' ')
-	}
-
-	q.quote, q.escaped = advanceQuote(q.quote, q.escaped, c)
-}
-
-// stepOutside writes one byte outside a quoted span.
-func (q *quoteScan) stepOutside(c byte, sb *strings.Builder) {
-	switch c {
-	case '"', '\'', '`':
-		q.quote, q.escaped = c, false
-
-		if q.index {
-			sb.WriteByte(c)
-		} else {
-			sb.WriteByte(' ')
-		}
-	default:
-		sb.WriteByte(c)
-
-		if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
-			q.index = c == '['
-		}
-	}
-}
-
-// advanceQuote moves the quoted-string state past c: it answers the quote
-// and escaped values after c.
-func advanceQuote(quote byte, escaped bool, c byte) (byte, bool) {
-	switch {
-	case escaped:
-		return quote, false
-	case c == '\\':
-		return quote, true
-	case c == quote:
-		return 0, false
-	default:
-		return quote, false
-	}
 }
 
 // compileValues compiles source with the environment env. It checks the
