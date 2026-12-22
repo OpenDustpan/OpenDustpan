@@ -4836,6 +4836,9 @@
           "breakGlass": {
             "$ref": "#/components/schemas/JobBreakGlass"
           },
+          "cleanup": {
+            "$ref": "#/components/schemas/JobCleanup"
+          },
           "closed": {
             "$ref": "#/components/schemas/JobClosed"
           },
@@ -5016,6 +5019,29 @@
         "required": [
           "freeze",
           "reason"
+        ],
+        "type": "object"
+      },
+      "JobCleanup": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "branch",
+          "state"
         ],
         "type": "object"
       },
