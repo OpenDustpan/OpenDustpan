@@ -186,6 +186,27 @@ func TestStrictUploadCommitsTheDocument(t *testing.T) {
 		strings.Replace(strictD0, `"name":"d"`, `"name":"e"`, 1), emptied))
 }
 
+// TestStrictUploadReplacementInTwoSnapshots deletes the claimed instance in the first
+// upload of a strict claim and makes the new one in the second, as a slow replacement
+// does.
+func TestStrictUploadReplacementInTwoSnapshots(t *testing.T) {
+	t.Parallel()
+
+	f, _ := strictFixture(t, strictBase())
+	made := strictState("l1", strictOutputs, strings.Replace(strictA0, "a0", "a1", 1), strictB0, strictD0)
+
+	if _, _, err := uploadStrict(t, f, strictState("l1", strictOutputs, strictB0, strictD0)); err != nil {
+		t.Fatalf("upload with no instance: %v", err)
+	}
+
+	second, _, err := uploadStrict(t, f, made)
+	if err != nil {
+		t.Fatalf("upload with the new instance: %v", err)
+	}
+
+	wantState(t, f, second, made)
+}
+
 // TestStrictUploadKeepsUnclaimedInstances proves that an instance that the
 // claim does not name keeps its stored form when only its private data differs,
 // and that an upload with no managed change commits.

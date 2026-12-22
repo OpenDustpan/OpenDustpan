@@ -492,6 +492,12 @@ func (fakeStates) GetStateVersion(context.Context, workspace.StateVersionID) (wo
 	return workspace.StateVersion{}, workspace.ErrStateVersionNotFound
 }
 
+func (fakeStates) LatestStateVersionOfClaim(
+	context.Context, workspace.ID, string,
+) (workspace.StateVersion, error) {
+	return workspace.StateVersion{}, workspace.ErrStateVersionNotFound
+}
+
 func (fakeStates) GetStateVersions(context.Context, []workspace.StateVersionID) ([]workspace.StateVersion, error) {
 	return nil, nil
 }

@@ -209,7 +209,9 @@ func (s *Service) Authenticate(
 	p.TemporaryAdministrator = false
 	p.TemporaryExpiresAt = time.Time{}
 
-	return p, m.Token.Unit, nil
+	attempt := identity.NewJobAttempt(string(m.Token.ClaimOperation), m.Token.ClaimToken)
+
+	return p.WithJobAttempt(attempt), m.Token.Unit, nil
 }
 
 // live returns an error that wraps identity.ErrJobTokenEnded when the claim,

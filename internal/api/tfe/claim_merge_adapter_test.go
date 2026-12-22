@@ -317,11 +317,16 @@ func (e claimMergeEnv) body(name string) string {
 }
 
 // createAs sends the create of a state version with content and the bearer
-// token bearer, and returns the answer.
+// token bearer, and returns the answer. The create declares serial 6 for content
+// of serial 6, and serial 5 for all other content.
 func (e claimMergeEnv) createAs(t *testing.T, bearer, content string) *httptest.ResponseRecorder {
 	t.Helper()
+	serial := `"serial":5`
+	if strings.Contains(content, `"serial":6`) {
+		serial = `"serial":6`
+	}
 	req := createStateRequest(t, "/api/v2/workspaces/"+e.ws.String()+"/state-versions",
-		strings.Replace(sealedCreateBody(content), `"serial":4`, `"serial":5`, 1))
+		strings.Replace(sealedCreateBody(content), `"serial":4`, serial, 1))
 	req.Header.Set("Authorization", "Bearer "+bearer)
 	rec := httptest.NewRecorder()
 	e.handler.ServeHTTP(rec, req)

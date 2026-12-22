@@ -456,6 +456,24 @@ func (s *Store) GetStateVersion(
 	return stateFromRow(row)
 }
 
+// LatestStateVersionOfClaim implements workspace.StateStore.
+func (s *Store) LatestStateVersionOfClaim(
+	ctx context.Context, ws workspace.ID, claimID string,
+) (workspace.StateVersion, error) {
+	row, err := s.queries.GetLatestStateVersionOfClaim(
+		ctx, db.GetLatestStateVersionOfClaimParams{WorkspaceID: ws.String(), ClaimID: claimID},
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return workspace.StateVersion{}, workspace.ErrStateVersionNotFound
+	}
+
+	if err != nil {
+		return workspace.StateVersion{}, fmt.Errorf("select the last state version of a claim: %w", err)
+	}
+
+	return stateFromRow(row)
+}
+
 // GetStateVersions implements workspace.StateStore.
 func (s *Store) GetStateVersions(
 	ctx context.Context, ids []workspace.StateVersionID,
@@ -1512,6 +1530,7 @@ func stateFromRow(row db.StateVersion) (workspace.StateVersion, error) {
 		FinalizedAtMs:     row.FinalizedAtMs,
 		UploadExpiresAtMs: row.UploadExpiresAtMs,
 		OriginJob:         row.OriginJob,
+		OriginAttempt:     row.OriginAttempt,
 		ReceivedMD5:       row.ReceivedMd5,
 		ReceivedSize:      row.ReceivedSize,
 	})
@@ -1577,6 +1596,7 @@ func insertStateVersion(ctx context.Context, q *db.Queries, row codec.StateVersi
 		FencedBy:          row.FencedBy,
 		UnlockedWrite:     row.UnlockedWrite,
 		OriginJob:         originJob,
+		OriginAttempt:     row.OriginAttempt,
 	})
 	if err != nil {
 		return fmt.Errorf("insert state version: %w", err)

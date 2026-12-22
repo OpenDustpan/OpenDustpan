@@ -1640,6 +1640,7 @@ type StateVersion struct {
 	ParentVersionID   string
 	BaseVersionID     string
 	ClaimID           string
+	OriginAttempt     string
 }
 
 type StoreCheck struct {
