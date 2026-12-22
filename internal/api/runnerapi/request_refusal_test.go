@@ -61,6 +61,14 @@ func (a *testAudit) withReason(action, reason string) []audit.Entry {
 	return found
 }
 
+// clear removes each entry of the log.
+func (a *testAudit) clear() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.entries = nil
+}
+
 // checkRefusal fails unless the log holds exactly one denied entry of the
 // action with the reason, for the subject, in the installation scope. No part
 // of the entry holds one of the secrets.
@@ -637,6 +645,144 @@ func TestClosedRequestWritesNoRefusal(t *testing.T) {
 	}
 	log.checkRefusal(t, requestRefusedAction, "runner-store", "unverified-caller")
 	log.checkRefusal(t, joinRefusedAction, "join-store", "unverified-runner")
+
+	// A client that closes its request cannot hide a refusal that did occur.
+	hidden := newTestAudit()
+	if err := runnerapi.RefuseStoreError(closed, refusalHandler(t, hidden), runner.ErrInvalid); err == nil {
+		t.Fatal("error = nil, want the error of the store")
+	}
+	hidden.checkRefusal(t, requestRefusedAction, "runner-store", "unverified-caller")
+	hidden.checkRefusal(t, joinRefusedAction, "join-request", "unverified-runner")
+}
+
+var errStoreReached = errors.New("the store got the subject")
+
+// downMembers is a store of the runners that fails each read.
+type downMembers struct{ runner.MemberStore }
+
+func (downMembers) Runner(context.Context, string) (runner.Runner, error) {
+	return runner.Runner{}, errStoreReached
+}
+
+// TestHostileSubjectNeverReachesTheStore sends subjects that no runner ID can
+// have. The answer is the one of an unknown runner, and the log reports no
+// fault of the store.
+//
+// Removal test: remove the check of the subject from claimedRunner.
+func TestHostileSubjectNeverReachesTheStore(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newSessionEnv(t, b), newTestAudit()
+			s.server.URL = s.replica(func(cfg *runnerapi.Config) {
+				cfg.Members, cfg.Audit = downMembers{cfg.Members}, log
+			})
+
+			for _, subject := range []string{
+				"rn-\xff", "rn-'or'1", "rn-%00", "../rn-1", strings.Repeat("a", 129), s.runner.id + "\u202e",
+			} {
+				hostile := *s.runner
+				hostile.id = subject
+				status, _ := hostile.call(protocol.PathHeartbeat, protocol.Heartbeat{Claims: nil, Free: 0})
+				wantStatus(t, "hostile subject", status, http.StatusUnauthorized)
+			}
+
+			log.checkRefusal(t, requestRefusedAction, "runner-unknown", "unverified-caller", "202e", "or'1")
+
+			if got := len(log.withReason(requestRefusedAction, "runner-store")); got != 0 {
+				t.Errorf("entries of a store fault = %d, want 0", got)
+			}
+		})
+	}
+}
+
+// TestJoinRefusalsAreLimitedByClient proves that one client does not hide the
+// refused join of another client.
+//
+// Removal test: change byClient in refuseJoin.
+func TestJoinRefusalsAreLimitedByClient(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, nil)
+			act := actAs(t, s, clientAddrA)
+
+			for _, addr := range []string{clientAddrA, clientAddrB} {
+				act(addr)
+
+				status, _ := s.newRunner("builder-9").join(s.pool, "dpj_"+strings.Repeat("a", 43))
+				wantStatus(t, "unknown token", status, http.StatusNotFound)
+			}
+
+			if got := len(log.withReason(joinRefusedAction, "token-unknown")); got != 2 {
+				t.Errorf("entries of two clients = %d, want 2", got)
+			}
+		})
+	}
+}
+
+// TestRunnerRefusalsAreLimitedByRunner proves that one runner does not hide
+// another runner with the same address.
+//
+// Removal test: change byClient in refuseRotate or refuseOtherClaim.
+func TestRunnerRefusalsAreLimitedByRunner(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, nil)
+
+			for _, name := range []string{"builder-2", "builder-3"} {
+				r := s.newRunner(name)
+				status, _ := r.join(s.pool, s.joinToken(s.pool))
+				wantStatus(t, "join", status, http.StatusOK)
+
+				status, _ = r.call(protocol.PathRotate, protocol.RotateRequest{PublicKey: nil, NextProof: nil})
+				wantStatus(t, "no key", status, http.StatusBadRequest)
+
+				status, _ = r.call(opPath(s.work.Operation, "renew"), nil)
+				wantStatus(t, "renew", status, http.StatusConflict)
+
+				log.checkRefusal(t, "runner.rotate.refused", "new-key", r.id)
+				log.checkRefusal(t, "runner.claim.renew.refused", "wrong-runner", r.id)
+				log.clear()
+			}
+		})
+	}
+}
+
+// TestEndedClaimIsNoRefusal proves that a renewal of a claim that ended writes
+// no entry.
+//
+// Removal test: match ErrClaimLost in refuseOtherClaim.
+func TestEndedClaimIsNoRefusal(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, nil)
+
+			status, _ := s.runner.call(opPath(s.work.Operation, "release"), nil)
+			wantStatus(t, "release", status, http.StatusNoContent)
+
+			status, _ = s.runner.call(opPath(s.work.Operation, "renew"), nil)
+			wantStatus(t, "renew", status, http.StatusConflict)
+
+			if got := len(log.entriesOf("runner.claim.renew.refused")); got != 0 {
+				t.Errorf("entries of an ended claim = %d, want 0", got)
+			}
+		})
+	}
 }
 
 // TestParseJoinChecksTheRelease sends a join with no release directly to the

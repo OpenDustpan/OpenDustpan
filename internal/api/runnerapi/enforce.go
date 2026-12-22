@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -128,6 +129,30 @@ func (h *Handler) checkRelease(r *http.Request) error {
 	return nil
 }
 
+// claimedRunner returns the runner that a proof names. No signature is checked
+// yet, so the caller chose the subject.
+func (h *Handler) claimedRunner(r *http.Request, subject string) (runner.Runner, error) {
+	var none runner.Runner
+
+	// A subject that no runner ID can have stops here with the answer of an
+	// unknown runner: PostgreSQL refuses a text that is not UTF-8, and the entry
+	// would report a fault of the store.
+	if !ident.Valid(subject, maxRunnerID) {
+		return none, h.refuseRequest(r, requestRefusedUnknown, "", errProofRefused)
+	}
+
+	rn, err := h.members.Runner(r.Context(), subject)
+	if errors.Is(err, runner.ErrNotFound) {
+		return none, h.refuseRequest(r, requestRefusedUnknown, "", errProofRefused)
+	}
+
+	if err != nil {
+		return none, h.refuseRequest(r, requestRefusedStore, "", fmt.Errorf("select runner: %w", err))
+	}
+
+	return rn, nil
+}
+
 // checkRunner checks the release, reads the body, and checks the proof of
 // the runner key. On the paths that are not safe to repeat, it keeps the
 // nonce of the proof.
@@ -144,13 +169,9 @@ func (h *Handler) checkRunner(r *http.Request, rt Route, c *call) error {
 		return h.refuseRequest(r, requestRefusedProofHeader, "", err)
 	}
 
-	rn, err := h.members.Runner(ctx, proof.Subject)
-	if errors.Is(err, runner.ErrNotFound) {
-		return h.refuseRequest(r, requestRefusedUnknown, "", errProofRefused)
-	}
-
+	rn, err := h.claimedRunner(r, proof.Subject)
 	if err != nil {
-		return h.refuseRequest(r, requestRefusedStore, "", fmt.Errorf("select runner: %w", err))
+		return err
 	}
 
 	// The signature comes first, so a caller without the key learns nothing
@@ -280,6 +301,10 @@ func parseProof(header string) (runner.Proof, error) {
 		Subject: values["sub"], At: time.UnixMilli(ms).UTC(), Nonce: values["n"], Signature: sig,
 	}, nil
 }
+
+// maxRunnerID bounds the subject of a proof of a runner key. A runner ID is
+// shorter.
+const maxRunnerID = 128
 
 // proofFields is the number of space-separated fields of the proof header.
 const proofFields = 5

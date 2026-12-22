@@ -39,7 +39,7 @@ When the server refuses a join after the release check and the decode of the bod
 
 ### Requirement: A verified runner that acts outside its rights is audited
 
-When a runner with a verified proof rotates to a key that the server refuses, or renews or releases a claim that another runner holds, the server SHALL write one denied entry with the runner ID as its subject. A claim that ended SHALL NOT make an entry, because a late runner gets the same answer.
+When a runner with a verified proof rotates to a key that the server refuses, or renews or releases a claim that another runner holds, the server SHALL write one denied entry with the runner ID as its subject. That runner MAY be late: its lease passed, and another runner took the operation. A claim that ended with no new holder SHALL NOT make an entry.
 
 #### Scenario: The claim of another runner
 - **WHEN** a runner renews or releases a claim that another runner holds
