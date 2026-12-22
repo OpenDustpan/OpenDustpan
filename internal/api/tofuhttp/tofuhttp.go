@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	apiroute "opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
@@ -97,9 +98,13 @@ type WorkspaceService interface {
 type Config struct {
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
-	Logger        *slog.Logger
-	Workspaces    WorkspaceService
-	Namespaces    NamespaceService
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate apiroute.AddressChecker
+	Logger      *slog.Logger
+	Workspaces  WorkspaceService
+	Namespaces  NamespaceService
 	// Audit receives the entry of each override a write uses. It is required.
 	Audit audit.Store
 	// Gate bounds concurrent large bodies by bytes held at once.
@@ -123,10 +128,12 @@ type Config struct {
 
 // Handler serves the http backend under /tofu/state/.
 type Handler struct {
-	authn  identity.Authenticator
-	authz  identity.Authorizer
-	logger *slog.Logger
-	ws     WorkspaceService
+	authn identity.Authenticator
+	authz identity.Authorizer
+	// addresses checks the client address before the authorization of the unit.
+	addresses apiroute.AddressChecker
+	logger    *slog.Logger
+	ws        WorkspaceService
 	// namespaces and audit serve the override allowance and its audit entries.
 	namespaces NamespaceService
 	audit      audit.Store
@@ -192,6 +199,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 	h := &Handler{
 		authn:      cfg.Authenticator,
 		authz:      cfg.Authorizer,
+		addresses:  cfg.AddressGate,
 		logger:     cfg.Logger,
 		ws:         cfg.Workspaces,
 		namespaces: cfg.Namespaces,
@@ -251,7 +259,8 @@ func (h *Handler) buildRoutes() []Route {
 // Patterns of the one address of each workspace.
 const statePath = "/tofu/state/{namespace}/{workspace}"
 
-// enforce wraps one route row. It authenticates the caller, parses the names
+// enforce wraps one route row. It authenticates the caller, checks the client
+// address against the IP allowlist of the namespace in the path, parses the names
 // of the path, authorizes every declared action on the unit they name, and
 // only then runs the handler. The unit is named by the path, so the check does
 // not read the database first.
@@ -261,6 +270,16 @@ func (h *Handler) enforce(route Route) http.HandlerFunc {
 
 		p, err := h.authenticate(r)
 		if err != nil {
+			h.writeError(ctx, w, err)
+
+			return
+		}
+
+		// Defense in depth: the authorizer checks the allowlist again on each
+		// action of the unit. This check asks no policy, so a caller with a
+		// grant on one collection or one workspace gets the refusal of its
+		// address for every workspace of the namespace.
+		if err = h.checkAddress(ctx, r, p); err != nil {
 			h.writeError(ctx, w, err)
 
 			return
@@ -290,6 +309,14 @@ func (h *Handler) enforce(route Route) http.HandlerFunc {
 
 		route.Serve(w, r, call{principal: p, ref: ref, request: r})
 	}
+}
+
+// checkAddress refuses a client address that is outside the IP allowlist of
+// the namespace in the path of r, with the check that the other APIs share.
+func (h *Handler) checkAddress(ctx context.Context, r *http.Request, p identity.Principal) error {
+	g := apiroute.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: h.addresses}
+
+	return g.CheckAddress(ctx, r, p)
 }
 
 // authenticate reads the token of the request. The OpenTofu backend sends

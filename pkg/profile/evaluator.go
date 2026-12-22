@@ -14,17 +14,22 @@ type Evaluation struct {
 	Value any
 	// Kind is the kind of Value: string, number, boolean, list, map or null.
 	Kind string
-	// Paths are the paths under values that the expression read, each as
-	// segments. An expression that reads no value reads none.
-	Paths [][]string
 }
 
 // Evaluator computes one `${ }` value of the own tree of an open from the
 // merged values. The environment holds values only: the map of the merged
 // plain values by top-level key. A name other than values fails with
 // ErrReference. The open carries the secret and never-store marks of each
-// path that Paths names onto the computed value.
+// path that Reads names onto the computed value.
 type Evaluator interface {
+	// Reads returns the paths under values that source can read, each as
+	// segments, from the syntax tree of source and with no run. A read with an
+	// index that is not a string literal, or with an optional member, names
+	// the whole tree above it. A read of all of values is an empty path. An
+	// expression that reads no value reads none. It returns ErrReference for
+	// a source that does not parse or that names $env, and ErrLimit for a
+	// source over the size limit.
+	Reads(source string) ([][]string, error)
 	// Eval computes source against values. It returns ErrReference for a
 	// name other than values, and an error that names the failure for an
 	// expression that does not compute. An expression never panics: a panic
