@@ -1144,7 +1144,7 @@ const pkg/job.OutputPlanDisplay pkg/job.OutputKind = "plan-display"
 const pkg/job.PhaseApply pkg/job.PhaseKind = "apply"
 const pkg/job.PhaseDeliver pkg/job.PhaseKind = "deliver"
 const pkg/job.PhasePlan pkg/job.PhaseKind = "plan"
-const pkg/job.PhaseVersion untyped int = 1
+const pkg/job.PhaseVersion untyped int = 2
 const pkg/job.PlanIDPrefix untyped string = "pln-"
 const pkg/job.PurposeDriftCheck pkg/job.Purpose = "drift-check"
 const pkg/job.PurposeNone pkg/job.Purpose = ""
@@ -1274,6 +1274,7 @@ const pkg/launcher.ExitUsage pkg/launcher.ExitCode = 64
 const pkg/launcher.ExitVersion pkg/launcher.ExitCode = 66
 const pkg/launcher.FileGitConfig untyped string = "gitconfig"
 const pkg/launcher.FileOpenTofuConfig untyped string = "tofu.tfrc"
+const pkg/launcher.FileProfileValues untyped string = "profile.tfvars.json"
 const pkg/launcher.FilePulumiCredentials untyped string = "credentials.json"
 const pkg/launcher.HandoffFD untyped int = 3
 const pkg/launcher.HelperGit untyped string = "git-credential-dustpan"
@@ -2011,7 +2012,7 @@ const pkg/reviewrequest.ReasonClosureReachesOtherPlan untyped string = "closure-
 const pkg/reviewrequest.ReasonClosureUnproven untyped string = "closure-unproven"
 const pkg/runner.ActionNamespaceReadRunners pkg/identity.Action = "namespace:read-runners"
 const pkg/runner.ActionRunnerJoin pkg/identity.Action = "runner:join"
-const pkg/runner.AssignmentVersion untyped int = 1
+const pkg/runner.AssignmentVersion untyped int = 2
 const pkg/runner.CapSetgid pkg/runner.Capability = 6
 const pkg/runner.CapSetuid pkg/runner.Capability = 7
 const pkg/runner.DefaultConcurrency untyped int = 1
@@ -4994,6 +4995,7 @@ func pkg/launcher.ReadShared(root *os.Root, name string) ([]byte, error)
 func pkg/launcher.RefusalCodeOf(err error) (pkg/launcher.PodRefusalCode, bool)
 func pkg/launcher.SharedCheckOf(err error) (pkg/launcher.SharedCheck, bool)
 func pkg/launcher.SharedChecks() []pkg/launcher.SharedCheck
+func pkg/launcher.TakesValues(args []string) bool
 func pkg/launcher.Usage() string
 func pkg/launcher.ValidHandoffToken(s string) bool
 func pkg/launcher/helper.Run(ctx context.Context, c *pkg/launcher/helper.Call) error
@@ -7542,12 +7544,13 @@ type pkg/runner/client.Error struct{Status int; Code string; Message string; Ret
 type pkg/runner/client.Handler func(ctx context.Context, work pkg/runner/protocol.Work) error
 type pkg/runner/client.Loop struct{}
 type pkg/runner/client.Transport interface{Do(ctx context.Context, req *pkg/launcher/session.Request) (*pkg/runner/client.Answer, error)}
-type pkg/runner/protocol.Assignment struct{Namespace string "json:\"namespace\""; Unit string "json:\"unit,omitempty\""; Tool string "json:\"tool,omitempty\""; Job string "json:\"job,omitempty\""; Phase string "json:\"phase,omitempty\""; Sweep string "json:\"sweep,omitempty\""; ServerURL string "json:\"serverURL\""; Source *pkg/runner/protocol.Source "json:\"source,omitempty\""; Steps []pkg/runner/protocol.Step "json:\"steps\""; Plan *pkg/runner/protocol.Plan "json:\"plan,omitempty\""; GitCredentials string "json:\"gitCredentials\""; GitHelper string "json:\"gitHelper,omitempty\""; Profile string "json:\"profile,omitempty\""}
+type pkg/runner/protocol.Assignment struct{Namespace string "json:\"namespace\""; Unit string "json:\"unit,omitempty\""; Tool string "json:\"tool,omitempty\""; Job string "json:\"job,omitempty\""; Phase string "json:\"phase,omitempty\""; Sweep string "json:\"sweep,omitempty\""; ServerURL string "json:\"serverURL\""; Source *pkg/runner/protocol.Source "json:\"source,omitempty\""; Steps []pkg/runner/protocol.Step "json:\"steps\""; Plan *pkg/runner/protocol.Plan "json:\"plan,omitempty\""; GitCredentials string "json:\"gitCredentials\""; GitHelper string "json:\"gitHelper,omitempty\""; Profile string "json:\"profile,omitempty\""; Profiles []pkg/runner/protocol.AssignmentProfile "json:\"profiles,omitempty\""}
+type pkg/runner/protocol.AssignmentProfile struct{Name string "json:\"name\""; Revision int64 "json:\"revision\""}
 type pkg/runner/protocol.CleanupMode string
 type pkg/runner/protocol.CredentialFile struct{Name string "json:\"name\""; Content []byte "json:\"content\""; PathVariable string "json:\"pathVariable,omitempty\""}
 type pkg/runner/protocol.CredentialVariable struct{Name string "json:\"name\""; Value string "json:\"value\""}
 type pkg/runner/protocol.CredentialsRequest struct{Step string "json:\"step\""}
-type pkg/runner/protocol.CredentialsResponse struct{Token string "json:\"token,omitempty\""; ExpiresAt time.Time "json:\"expiresAt\""; Files []pkg/runner/protocol.CredentialFile "json:\"files,omitempty\""; Git *pkg/runner/protocol.GitCredential "json:\"git,omitempty\""; Variables []pkg/runner/protocol.CredentialVariable "json:\"variables,omitempty\""; Values encoding/json.RawMessage "json:\"values,omitempty\""; Secrets [][]byte "json:\"secrets,omitempty\""}
+type pkg/runner/protocol.CredentialsResponse struct{Token string "json:\"token,omitempty\""; ExpiresAt time.Time "json:\"expiresAt\""; Files []pkg/runner/protocol.CredentialFile "json:\"files,omitempty\""; Git *pkg/runner/protocol.GitCredential "json:\"git,omitempty\""; Variables []pkg/runner/protocol.CredentialVariable "json:\"variables,omitempty\""; Values encoding/json.RawMessage "json:\"values,omitempty\""; Secrets [][]byte "json:\"secrets,omitempty\""; Profiles []pkg/runner/protocol.AssignmentProfile "json:\"profiles,omitempty\""}
 type pkg/runner/protocol.Duration int64
 type pkg/runner/protocol.Error struct{Code string "json:\"code\""; Message string "json:\"message\""; Supported string "json:\"supported,omitempty\""}
 type pkg/runner/protocol.Finish struct{Succeeded bool "json:\"succeeded\""; Message string "json:\"message,omitempty\""}
@@ -7574,7 +7577,7 @@ type pkg/runner/protocol.RotateRequest struct{PublicKey []byte "json:\"publicKey
 type pkg/runner/protocol.SessionRequest struct{HandoffToken string "json:\"handoffToken\""; PublicKey []byte "json:\"publicKey\""; Proof []byte "json:\"proof\""; Release string "json:\"release\""; StepUser encoding/json.RawMessage "json:\"stepUser,omitempty\""}
 type pkg/runner/protocol.SessionResponse struct{Session string "json:\"session\""; ExpiresAt time.Time "json:\"expiresAt\""; Lease pkg/runner/protocol.Duration "json:\"lease\""; AssignmentVersion int "json:\"assignmentVersion\""; Assignment pkg/runner/protocol.Assignment "json:\"assignment\""}
 type pkg/runner/protocol.Source struct{Commit string "json:\"commit\""; ObjectFormat string "json:\"objectFormat\""; PackSHA256 string "json:\"packSha256\""; PackSize int64 "json:\"packSize\""; Directory string "json:\"directory\""; Submodules []pkg/runner/protocol.Submodule "json:\"submodules,omitempty\""; LargeFiles []pkg/runner/protocol.LargeFile "json:\"largeFiles,omitempty\""}
-type pkg/runner/protocol.Step struct{Name string "json:\"name\""; Role string "json:\"role\""; Args []string "json:\"args\""; Env map[string]string "json:\"env,omitempty\""; Dir string "json:\"dir,omitempty\""; Timeout pkg/runner/protocol.Duration "json:\"timeout\""; AllowFailure bool "json:\"allowFailure,omitempty\""; ChangesResources bool "json:\"changesResources,omitempty\""; Outputs []pkg/runner/protocol.Output "json:\"outputs,omitempty\""}
+type pkg/runner/protocol.Step struct{Name string "json:\"name\""; Role string "json:\"role\""; Args []string "json:\"args\""; Env map[string]string "json:\"env,omitempty\""; Dir string "json:\"dir,omitempty\""; Timeout pkg/runner/protocol.Duration "json:\"timeout\""; AllowFailure bool "json:\"allowFailure,omitempty\""; ChangesResources bool "json:\"changesResources,omitempty\""; Outputs []pkg/runner/protocol.Output "json:\"outputs,omitempty\""; TakesValues bool "json:\"takesValues,omitempty\""}
 type pkg/runner/protocol.StepEnd struct{ExitCode int "json:\"exitCode\""; StartedAt time.Time "json:\"startedAt\""; FinishedAt time.Time "json:\"finishedAt\""; LogChunks int "json:\"logChunks\""; LogSHA256 string "json:\"logSha256\""; CleanupMode pkg/runner/protocol.CleanupMode "json:\"cleanupMode\""; SweepFailure pkg/runner/protocol.SweepFailure "json:\"sweepFailure,omitempty\""; RunAs encoding/json.RawMessage "json:\"runAs,omitempty\""; HelperDenials []pkg/runner/protocol.HelperDenial "json:\"helperDenials,omitempty\""}
 type pkg/runner/protocol.Submodule struct{Path string "json:\"path\""; Commit string "json:\"commit\""; PackSHA256 string "json:\"packSha256\""; PackSize int64 "json:\"packSize\""}
 type pkg/runner/protocol.SweepFailure string
@@ -8638,6 +8641,7 @@ var pkg/launcher/proxy.ErrResolveFailed error
 var pkg/launcher/proxy.ErrServe error
 var pkg/launcher/run.ErrHandoffSandbox error
 var pkg/launcher/run.ErrHelperSocket error
+var pkg/launcher/run.ErrProfileValues error
 var pkg/launcher/run.ErrStepChild error
 var pkg/launcher/run.ErrStepCredential error
 var pkg/launcher/run.ErrStepDirRemove error
