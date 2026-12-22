@@ -7875,11 +7875,17 @@
       },
       "ProfileEntry": {
         "properties": {
+          "access": {
+            "type": "string"
+          },
           "description": {
             "type": "string"
           },
           "final": {
             "type": "boolean"
+          },
+          "id": {
+            "type": "string"
           },
           "kind": {
             "type": "string"
@@ -7938,6 +7944,20 @@
         ],
         "type": "object"
       },
+      "ProfileLoginBlock": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "ProfileRevision": {
         "properties": {
           "author": {
@@ -7952,6 +7972,12 @@
           "entries": {
             "items": {
               "$ref": "#/components/schemas/ProfileEntry"
+            },
+            "type": "array"
+          },
+          "loginBlocks": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileLoginBlock"
             },
             "type": "array"
           },
