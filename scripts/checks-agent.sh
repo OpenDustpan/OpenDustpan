@@ -10,17 +10,34 @@
 #   SYNC          how the branch takes in main: merge (default), rebase, none
 #   SKIP          space-separated step names to skip, for example "e2e trufflehog"
 #   CLEAN_CACHE   1 also deletes the e2e CLI download cache (default 0)
-#   GOTOOLCHAIN   the Go toolchain (default: auto, the version of go.mod)
+#   GOTOOLCHAIN   the Go toolchain (default: auto, the version of
+#                 go.mod); a version older than go.mod gives auto
 #   DUSTPAN_TEST_POSTGRES_URL  PostgreSQL URL for the suites (default: start
 #                              a container and export its URL for the run)
 set -euo pipefail
 
-# With auto, Go takes at least the version of go.mod, also after the sync with
-# main changed it. So no version in this file can get old.
-export GOTOOLCHAIN="${GOTOOLCHAIN:-auto}"
-
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 1
+
+# select_toolchain makes sure that an old GOTOOLCHAIN of the environment does
+# not stop the run. With auto, Go takes at least the version of go.mod, so no
+# version in this file can get old. A version of the caller that is not older
+# than go.mod stays, and so does a value that is not a plain version.
+select_toolchain() {
+  local want have
+  export GOTOOLCHAIN="${GOTOOLCHAIN:-auto}"
+  want="$(sed -nE 's/^go[[:space:]]+([0-9]+(\.[0-9]+)+).*/\1/p' go.mod)"
+  have="$(sed -nE 's/^go([0-9]+(\.[0-9]+)+)$/\1/p' <<<"$GOTOOLCHAIN")"
+  if [ -z "$want" ] || [ -z "$have" ] || [ "$have" = "$want" ]; then
+    return 0
+  fi
+  if [ "$(printf '%s\n%s\n' "$have" "$want" | sort -V | head -n 1)" = "$have" ]; then
+    echo "checks-agent: GOTOOLCHAIN=go$have is older than go $want of go.mod, using auto" >&2
+    export GOTOOLCHAIN=auto
+  fi
+}
+
+select_toolchain
 
 SYNC="${SYNC:-merge}"
 SKIP="${SKIP:-}"
@@ -126,6 +143,8 @@ step_sync() {
       print_conflicts
       return 1
     fi
+    # The merge can change the Go version of go.mod.
+    select_toolchain
     return 0
   fi
 
@@ -140,6 +159,7 @@ step_sync() {
     git rebase --abort || true
     return 1
   fi
+  select_toolchain
   return 0
 }
 
