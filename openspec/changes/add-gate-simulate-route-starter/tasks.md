@@ -30,6 +30,13 @@
 - [ ] 4.3 Agent pre-run (human run-through in person-steps (add-gate-simulate-route-starter 4.3)): Run the usability check from the docs page. Check: Persona follows the docs page alone and each error names the one command that helps. Record the transcript in the pull request body.
 - [ ] 4.4 Run make check with zero findings. Check: make check passes with zero findings. Confirmed by: CI (the agent runs the fast checks only).
 
+## Starter pack install
+
+- [x] Install a pack with `POST /api/dustpan/v1/namespaces/{namespace}/gate-packs/{id}/install` in `internal/api/server/gate_packs.go`. The action is namespace:manage-gates, with no fresh sign-in. The audit entry names the pack and its version. Check: `TestInstallGatePack` in `internal/api/server/gate_packs_test.go`.
+- [x] Refuse an install that is not only an addition. Check: `TestInstallGatePackOnlyAdds` and `TestInstallGatePackAtTheSameTime` give 409 for an ID that exists. `TestInstallGatePackUnderAFinalGate` gives 409 for a final gate of the installation. `TestInstallGatePackRefusals` checks the grant, the namespace and the pack ID. `TestInstallGatePackWithASession` installs from a console session with an old sign-in.
+- [x] Check the pack again before the write in `internal/gatepack/packs.go`. Check: `TestStarterPackRefusals` gives each changed pack to `GateAt` directly.
+- [x] Document the install in `docs/reference/gate-config-api.md`, and install a pack with a personal token in `e2e/gate_packs_test.go`.
+
 ## Starter pack list only
 
 - [x] Ship the change-plan example in `internal/gatepack/change_plan_v1.go` with its two offline cases. Check: `TestStarterPacks` in `internal/gatepack/packs_test.go` runs `gate.RunTestFile` with the linked engine. `TestStarterPackRefusals` and `TestRunTestFileRefusals` check the data and the expected matches.
