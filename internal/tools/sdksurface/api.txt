@@ -1155,9 +1155,12 @@ const pkg/job.ReconcileName untyped string = "job.reconcile"
 const pkg/job.ReconcileVersion untyped int = 1
 const pkg/job.RedactMarker untyped string = "[redacted]"
 const pkg/job.ReleaseGiveBack pkg/job.ReleaseReason = "give-back"
+const pkg/job.ReleaseImagePullFailed pkg/job.ReleaseReason = "image-pull-failed"
 const pkg/job.ReleaseLauncherExit pkg/job.ReleaseReason = "launcher-exit"
 const pkg/job.ReleaseOperationPodRefused pkg/job.ReleaseReason = "operation-pod-refused"
+const pkg/job.ReleaseSandboxStartFailed pkg/job.ReleaseReason = "sandbox-start-failed"
 const pkg/job.ReleaseStepUserRefused pkg/job.ReleaseReason = "step-user-refused"
+const pkg/job.ReleaseWorkRefused pkg/job.ReleaseReason = "work-refused"
 const pkg/job.ReservedEnvPrefix untyped string = "DUSTPAN_"
 const pkg/job.RoleHook pkg/job.StepRole = "hook"
 const pkg/job.RoleTool pkg/job.StepRole = "tool"
@@ -2192,9 +2195,12 @@ const pkg/runner/protocol.PathSessionStepBegin untyped string = "/runner/v1/sess
 const pkg/runner/protocol.PathSessionStepEnd untyped string = "/runner/v1/session/steps/{step}/end"
 const pkg/runner/protocol.PathSessionSweepReport untyped string = "/runner/v1/session/sweep-report"
 const pkg/runner/protocol.Prefix untyped string = "/runner/v1"
+const pkg/runner/protocol.ReleaseReasonImagePullFailed untyped string = "image-pull-failed"
 const pkg/runner/protocol.ReleaseReasonLauncherExit untyped string = "launcher-exit"
 const pkg/runner/protocol.ReleaseReasonOperationPodRefused untyped string = "operation-pod-refused"
+const pkg/runner/protocol.ReleaseReasonSandboxStartFailed untyped string = "sandbox-start-failed"
 const pkg/runner/protocol.ReleaseReasonStepUserRefused untyped string = "step-user-refused"
+const pkg/runner/protocol.ReleaseReasonWorkRefused untyped string = "work-refused"
 const pkg/runner/protocol.SweepFailureCapRounds pkg/runner/protocol.SweepFailure = "cap-rounds"
 const pkg/runner/protocol.SweepFailureCapTime pkg/runner/protocol.SweepFailure = "cap-time"
 const pkg/runner/protocol.SweepFailureHelper pkg/runner/protocol.SweepFailure = "helper"
@@ -4870,6 +4876,7 @@ func pkg/job.PlanItem(unit pkg/history.Unit, plan string) pkg/history.ItemRef
 func pkg/job.PlanPartKey(id pkg/job.ID, plan string, k pkg/job.OutputKind) (pkg/blob.Key, error)
 func pkg/job.PolicyGates(kinds []pkg/job.PhaseKind, d pkg/job.Decision) [][]pkg/job.Gate
 func pkg/job.QueuedDefaults(j *pkg/job.Job, defaults []pkg/job.Gate) ([]pkg/job.Gate, bool, error)
+func pkg/job.RefusedReason(last pkg/job.ReleaseReason) string
 func pkg/job.RequestRequirements(req *pkg/job.StartRequest, unit pkg/identity.Object) []pkg/job.Requirement
 func pkg/job.RunnerKind(pool string) pkg/durable.Kind
 func pkg/job.SourceKinds() []pkg/job.SourceKind

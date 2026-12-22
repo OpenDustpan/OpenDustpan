@@ -2,6 +2,7 @@ package jobtest
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,7 +31,7 @@ func testReleaseRefusalCancel(t *testing.T, h Harness) {
 		t.Fatalf("Release %d during a cancel = %v", job.MaxRefusals, err)
 	}
 
-	if got := jobOf(t, h, j.ID); got.State != job.StateCanceled || got.Reason == job.ReasonRefused {
+	if got := jobOf(t, h, j.ID); got.State != job.StateCanceled || strings.HasPrefix(got.Reason, job.ReasonRefused) {
 		t.Fatalf("job after a refusal at the bound during a cancel = %s, %q; want canceled", got.State, got.Reason)
 	}
 
