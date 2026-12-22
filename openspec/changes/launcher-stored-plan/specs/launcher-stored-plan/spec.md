@@ -17,7 +17,7 @@ part.
 
 #### Scenario: State changed
 - **WHEN** a state write landed after the claim of the plan phase
-- **THEN** the server stores no plan and fails the phase, and the launcher reports nothing more
+- **THEN** the server stores no plan and fails the phase, and the launcher sends no finish and ends with the exit code 69
 
 #### Scenario: Failed plan step
 - **WHEN** a plan step fails
@@ -52,6 +52,10 @@ it SHALL start no step, fail the phase and write a refusal record.
 #### Scenario: Step changes the plan
 - **WHEN** a step of the apply phase changes the plan file
 - **THEN** the next step does not start, and the phase fails with the reason `the file "<path>" is not the plan of the plan phase`
+
+#### Scenario: Claim lost during the check
+- **WHEN** the claim is lost, or a cancel or a stop signal comes, while the launcher reads or checks the plan
+- **THEN** the step does not start, also when the plan is correct
 
 #### Scenario: Other file at the path
 - **WHEN** the checkout already holds another file, a link or a pipe at `applyPath`

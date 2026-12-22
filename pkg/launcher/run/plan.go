@@ -205,7 +205,11 @@ func (r *phaseRun) refusePlan(ctx context.Context, step *protocol.Step, log laun
 
 	err := r.ensurePlan(work, log)
 	if err == nil {
-		return stepResult{exitCode: 0, reason: ""}, false
+		// The claim can end while the launcher reads the plan. The step then
+		// never starts: another runner can own the claim.
+		reason := r.endReason()
+
+		return stepResult{exitCode: -1, reason: reason}, reason != ""
 	}
 
 	reason := r.planFailed(ctx, readWork, step.Name, err)
@@ -343,7 +347,9 @@ func (r *phaseRun) downloadPlan(ctx context.Context, path string, part protocol.
 
 		h.Reset()
 
-		return r.sess.GetPlanPart(ctx, part.Kind, part.Size, io.MultiWriter(f, h))
+		return writeTo(io.MultiWriter(f, h), func(w io.Writer) error {
+			return r.sess.GetPlanPart(ctx, part.Kind, part.Size, w)
+		})
 	})
 
 	// The bytes of a short answer have another hash, so this check covers the
@@ -357,6 +363,37 @@ func (r *phaseRun) downloadPlan(ctx context.Context, path string, part protocol.
 	}
 
 	return nil
+}
+
+// sinkError is a writer that keeps the error of w.
+type sinkError struct {
+	w   io.Writer
+	err error
+}
+
+// Write writes p to the writer.
+func (s *sinkError) Write(p []byte) (int, error) {
+	n, err := s.w.Write(p)
+	if err != nil {
+		s.err = err
+
+		return n, fmt.Errorf("write: %w", err)
+	}
+
+	return n, nil
+}
+
+// writeTo calls read with w. An error of w is ErrPlanFile and not an error of
+// the server, so the caller does not try the download again.
+func writeTo(w io.Writer, read func(io.Writer) error) error {
+	sink := &sinkError{w: w, err: nil}
+
+	err := read(sink)
+	if sink.err != nil {
+		return fmt.Errorf("%w: write the plan: %w", ErrPlanFile, sink.err)
+	}
+
+	return err
 }
 
 // emptyFile removes the content of f.
@@ -380,6 +417,11 @@ func (r *phaseRun) planFailed(ctx context.Context, what, step string, err error)
 		r.markLost()
 
 		return claimLostReason
+	}
+
+	// The server ended the phase with this answer, so nothing is left to report.
+	if errors.Is(err, session.ErrPlanStale) {
+		r.markLost()
 	}
 
 	r.log.WarnContext(ctx, "the launcher failed at a plan", slog.String("work", what), slog.String("step", step),
@@ -407,7 +449,8 @@ func (r *phaseRun) planFailed(ctx context.Context, what, step string, err error)
 
 // interruptible returns a context that ends when the claim is lost, when a
 // cancel stops the job, or at a stop signal. The caller calls the function when
-// the work ended. No step runs meanwhile, so nothing else reads the events.
+// the work ended. The work takes the events of the state, so the function
+// signals the state again: the wait for the next step reads it.
 func (r *phaseRun) interruptible(ctx context.Context) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -437,5 +480,6 @@ func (r *phaseRun) interruptible(ctx context.Context) (context.Context, func()) 
 	return ctx, func() {
 		cancel()
 		<-done
+		r.set(func() {})
 	}
 }

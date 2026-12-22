@@ -850,19 +850,29 @@ func (r *phaseRun) refuseStep(step *protocol.Step, log launcher.Masker) (stepRes
 		return stepResult{exitCode: -1, reason: err.Error()}, true
 	}
 
+	if reason := r.endReason(); reason != "" {
+		return stepResult{exitCode: -1, reason: reason}, true
+	}
+
+	return stepResult{exitCode: 0, reason: ""}, false
+}
+
+// endReason returns why no step may start now: a lost claim, a cancel or a stop
+// signal. It returns an empty text when a step may start.
+func (r *phaseRun) endReason() string {
 	// Defense in depth: the renewal loop records a lost claim, and the wait
 	// loop kills the process group of a step that runs; this check stays so
 	// that a step whose claim is lost before its start never starts a
 	// process.
 	if r.isLost() {
-		return stepResult{exitCode: -1, reason: claimLostReason}, true
+		return claimLostReason
 	}
 
 	// Defense in depth: the renewal loop records a cancel, and the wait loop
 	// interrupts a step that runs; this check stays so that a canceled step
 	// never starts a process.
 	if r.isCanceled() {
-		return stepResult{exitCode: -1, reason: canceledReason}, true
+		return canceledReason
 	}
 
 	// Defense in depth: the wait loop interrupts a step that runs at a stop
@@ -871,12 +881,12 @@ func (r *phaseRun) refuseStep(step *protocol.Step, log launcher.Masker) (stepRes
 	if stop := r.cfg.Stop; stop != nil {
 		select {
 		case <-stop:
-			return stepResult{exitCode: -1, reason: stopReason}, true
+			return stopReason
 		default:
 		}
 	}
 
-	return stepResult{exitCode: 0, reason: ""}, false
+	return ""
 }
 
 // execStep starts the process of the step and waits for its end, its

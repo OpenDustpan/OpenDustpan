@@ -49,15 +49,17 @@ The user path:
 - With a step user, the step child opens the file as the step user and passes
   the descriptor to the launcher.
 - A plan-only job now stores its plan too, because its plan step declares the
-  output.
+  output. So it now fails when the step left no file, and when a state write
+  landed during the plan phase.
 
 Out of scope:
 
 - The start of an apply job. `startsOnRunner` still refuses it. The change
   `approval-defaults-take-effect-live` owns that refusal.
-- The apply claim of the apply phase. On main, the claim of a job ends between
-  its two phases, and no caller can register one for the apply phase, so an
-  OpenTofu apply phase opens no session yet. The end-to-end test restores the
+- The apply claim of the apply phase. On main, the claim sweep can
+  end the claim of a job between its two phases, and no caller can register one
+  for the apply phase. So an OpenTofu apply phase can open no session after the
+  sweep. The end-to-end test restores the
   claim with SQL and says so.
 - The readable plan (`plan-display`) of OpenTofu. The launcher uploads that part
   when a step declares it, but no step of the server declares it today.

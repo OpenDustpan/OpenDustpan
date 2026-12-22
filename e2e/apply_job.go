@@ -30,9 +30,9 @@ func (e *Env) AddApplyPhase(ctx context.Context, tb testing.TB, id string) {
 }
 
 // KeepApplyClaim makes the claim of the job id accepted again, with direct SQL
-// in the database of the server. The server ends the claim of a job between the
-// plan phase and the apply phase, and no route registers a claim for the apply
-// phase yet. A runner must hold the apply phase already.
+// in the database of the server. The claim sweep can end the claim of a job
+// between the plan phase and the apply phase, and no route registers a claim for
+// the apply phase yet. A runner must hold the apply phase already.
 func (e *Env) KeepApplyClaim(ctx context.Context, tb testing.TB, id string) {
 	tb.Helper()
 

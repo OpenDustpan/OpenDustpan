@@ -178,8 +178,9 @@ dustpan-launcher: the server stored the plan of the phase
 ```
 
 **In an apply phase**, the launcher writes `plan-apply` to the same path before
-the first step. The file has mode 0600, and the user of the steps owns it. The
-log of the first step names the ID and the SHA-256 of the plan. Before each
+the first step. The directory of the path must exist in the checkout. The file
+has mode 0600, and the user of the steps owns it. When the launcher writes the
+file, the log of that step names the ID and the SHA-256 of the plan. Before each
 step, the launcher compares the size and the SHA-256 of the file with the values
 that the server stored.
 
@@ -190,7 +191,7 @@ to a person.
 To read the log of a phase, call
 `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/logs/{phase}`.
 
-The phase fails with one of these reasons. The log of the step holds the
+These are the most frequent reasons of a phase that fails. The log of the step holds the
 reason too. In an apply phase, the launcher also records a refusal.
 
 | Reason | Cause | What to do |
@@ -200,11 +201,14 @@ reason too. In an apply phase, the launcher also records a refusal.
 | `this launcher release cannot upload output "<kind>"` | The step declares an unknown output. | Update the launcher. |
 | `the launcher could not store the plan of the phase: the plan file is not usable` | The path holds a link out of the checkout, a pipe, a directory or a file of another user. | Delete it from the source. |
 | `the launcher could not store the plan of the phase: the server did not accept the call` | The upload failed. | Read the log of the launcher. |
+| `the launcher could not read the plan to apply: the plan file is not usable` | The path holds a link out of the checkout, a pipe, a directory or a file of another user. Or its directory does not exist, or the disk is full. | Delete it from the source, or correct the path or the disk. |
+| `the launcher could not read the plan to apply: the server did not accept the call` | The download failed. | Read the log of the launcher. |
 | `the file "<path>" is not the plan of the plan phase` | The checkout holds another file at the path, or a step changed the plan. | Delete the file from the source, or correct the step. Then start the job again. |
 | `the server sent a plan with another SHA-256 than the plan of the plan phase` | The blob store or the connection changed the plan. | Start the job again. If it occurs again, do a check of the blob store. |
 
 When the state changed after the start of the plan phase, the server stores no
-plan and fails the phase. Start the job again.
+plan and fails the phase. This also applies to a job that only plans. The
+launcher ends with the exit code 69. Start the job again.
 
 ## Not in this release
 

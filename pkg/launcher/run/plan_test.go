@@ -214,9 +214,6 @@ func TestPlanPhaseFailsWithoutAStoredPlan(t *testing.T) {
 		{"a commit that the server refuses", write, planPath, func(f *fakeServer) {
 			f.commitAnswer = refusal(409, protocol.ErrorConflict)
 		}, "the server did not accept the call"},
-		{"a state that changed", write, planPath, func(f *fakeServer) {
-			f.commitAnswer = refusal(409, protocol.ErrorPlanStale)
-		}, "the state changed after the plan read it"},
 	}
 
 	for _, tc := range cases {
@@ -308,6 +305,22 @@ func TestALostClaimEndsThePlanUpload(t *testing.T) {
 	}
 }
 
+// TestAStalePlanEndsThePhase checks that the launcher reports nothing more when
+// the server stored no plan because the state changed: the server ended the
+// phase with that answer.
+func TestAStalePlanEndsThePhase(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(planStep("plan", "echo x > tfplan", output(planKind, planPath)), step("after", "true"))
+	f.commitAnswer = refusal(409, protocol.ErrorPlanStale)
+
+	wantExit(t, config(t, f), launcher.ExitClaimLost)
+
+	if f.finishes != 0 || len(f.begun) != 1 {
+		t.Fatalf("finishes = %d, begun = %v, want no finish and no later step", f.finishes, f.begun)
+	}
+}
+
 // TestACancelEndsThePlanUpload checks that a cancel ends an upload that waits
 // for an answer.
 func TestACancelEndsThePlanUpload(t *testing.T) {
@@ -342,6 +355,67 @@ func (s *stuckStream) Stream(ctx context.Context, _ *session.StreamRequest) (*se
 	<-ctx.Done()
 
 	return refusal(503, protocol.ErrorUnavailable), ctx.Err()
+}
+
+// lateStream is a fakeServer whose streams give their complete answer after the
+// end of their context.
+type lateStream struct {
+	*fakeServer
+
+	started chan struct{}
+}
+
+func (s *lateStream) Stream(ctx context.Context, req *session.StreamRequest) (*session.Response, error) {
+	close(s.started)
+	<-ctx.Done()
+
+	return s.fakeServer.Stream(ctx, req)
+}
+
+// TestNoApplyAfterTheClaimEnds checks that the apply step does not start when
+// the claim is lost or a cancel comes while the launcher reads the plan, also
+// when the read ends with success.
+func TestNoApplyAfterTheClaimEnds(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		answer *session.Response
+		exit   launcher.ExitCode
+	}{
+		{"lost claim", refusal(409, protocol.ErrorClaimLost), launcher.ExitClaimLost},
+		{
+			"cancel",
+			answer(200, &protocol.RenewResponse{ExpiresAt: time.Time{}, Canceled: true, SessionOpen: false}),
+			launcher.ExitOK,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			marker := filepath.Join(t.TempDir(), "applied")
+			f := applyFake(step("apply", "touch", marker))
+			cfg := config(t, f)
+			started := make(chan struct{})
+			cfg.Client.Transport = &lateStream{fakeServer: f, started: started}
+			f.renew = func(int) *session.Response {
+				select {
+				case <-started:
+					return tc.answer
+				default:
+					return nil
+				}
+			}
+
+			wantExit(t, cfg, tc.exit)
+
+			if _, err := os.Stat(marker); err == nil {
+				t.Fatal("the apply step started after the end of the claim")
+			}
+		})
+	}
 }
 
 // TestApplyPhaseGetsTheStoredPlan checks that each step of an apply phase finds
