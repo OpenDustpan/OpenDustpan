@@ -100,14 +100,17 @@ decision 11. The owner answered yes.
    the planned commit, or a merged commit with the same tree (ADR 299
    decision 9). The server refuses the apply when the state version of the stack
    changed after the preview. It checks this at the dispatch, and again when
-   the update starts. A destroy has no plan file: its approval binds to the
-   state version, with the same two checks. This is the level L1 of ADR 299
+   the update starts. For an update, this is the level L1 of ADR 299
    decision 9, and not L2: the approval binds to the set of operations.
-   Each apply uses the saved plan of the latest plan phase. When a new plan
-   has the same set of operations, the approval stays (ADR 299 decision 11),
-   unless the plan has a new unknown property (decision 3 below). So an
+   A destroy has no plan file: its approval binds to the state version, with
+   the same two checks, at each level.
+   Each apply uses the saved plan of the latest plan phase (lead). When a new
+   plan has the same set of operations, the approval stays (ADR 299 decision
+   11), unless the plan has a new unknown property (decision 3 below). So an
    apply at L1 can use a known property value that the approver did not see.
-2. **What the platform promises (owner).** This text replaces the last
+   When the two parts of the plan differ, it can also make an operation that
+   the approver did not see (decision 2).
+2. **What the platform promises (owner. Details by the lead).** This text replaces the last
    sentence of ADR 102 decision 7 for a Pulumi apply:
    - With a CLI version that the e2e suite tests, the apply makes no
      operation that its saved plan does not hold, and sets no known property
@@ -123,10 +126,16 @@ decision 11. The owner answered yes.
      decision 4), so with the setting off, the platform does not promise it.
    - A destroy deletes the resources of the state version that its approval
      binds to. The server checks that version. The CLI does not compare the
-     destroy with its preview.
+     destroy with its preview. The check of ADR 353 decision 4 cannot cover a
+     destroy, because it has no `plan-apply`. A false `plan-display` can hide a
+     resource that the destroy deletes.
+   - These promises need a runner that works as designed. The runner checks the
+     hash of the plan and the CLI version, and it starts the CLI. A runner that
+     an attacker controls can skip them.
    - What the program does outside its resources is not part of the plan, and
      no approval limits it.
-3. **The approver sees what the plan leaves unknown (owner).** The approval
+3. **The approver sees what the plan leaves unknown (owner. Details by the
+   lead).** The approval
    of a Pulumi plan shows each property that the plan leaves unknown, with
    its resource. The list comes from the part `plan-display`, so it can miss a
    property when the two parts differ (decision 2). For this list, the server
@@ -135,14 +144,17 @@ decision 11. The owner answered yes.
    The server does not refuse such a plan, and there is no strict option for
    now.
    - **A new unknown property needs a new approval (owner, 22 December
-     2026).** This applies when a new plan leaves a property unknown that the approved plan did not show
-     as unknown, also when the set of operations is the same. The rule is for
-     L1. An approval at L0 does not bind to a plan. Each approval records the
+     2026. Details by the lead).** This applies when a new plan leaves a property unknown that the approved plan did not show
+     as unknown, also when the set of operations is the same. Each approval records the
      unknown and the masked properties that the approver saw. When the server
      cannot read this record, it asks for a new approval. The server names
      the resource and the property. A property that became known does not void
      the approval. The reason: nobody can decide about a property that they
      did not see.
+   - **The level L0 (lead).** The rule is for L1. An approval at L0 binds to the
+     commit and not to a plan, and a review on the Git host in mode 1 binds at
+     L0 at most (ADR 299 decision 3). So with such an approval, an apply can use
+     an unknown property that the approver did not see.
    - **A masked value (owner, 22 December 2026).** `plan-display` can hide the
      value of a secret. The approval shows such a property as a secret that may be unknown. It
      never says that such a plan has no unknown property. For the rule above, a
@@ -154,7 +166,9 @@ decision 11. The owner answered yes.
    the version that it found, and the fix. A preview runs with every
    version. A destroy is an apply for this rule (lead). When a job has an apply
    phase and its plan phase finds an older CLI, the job fails before it asks
-   for an approval (lead).
+   for an approval (lead). A plan job of a change order for an apply or a
+   destroy fails in the same way, so nobody approves a plan that a runner then
+   refuses (lead).
 5. **A plan that the server cannot read has no approval (lead).** When the server
    cannot read the unknown properties from `plan-display`, it refuses the
    approval and says why. It never shows such a plan as a plan with no
@@ -162,17 +176,18 @@ decision 11. The owner answered yes.
 6. **The saved plan always counts as secret (lead).** The part `plan-apply` of
    a Pulumi plan always has the flag `secret` of ADR 102 decision 2.
 7. **The plan of a destroy has one part (lead).** A Pulumi destroy stores
-   `plan-display` and no `plan-apply`. The approval binds to the hash of
-   `plan-display` and to the state version. So a new preview with another
-   `plan-display` needs a new approval. The server decides this from the
+   `plan-display` and no `plan-apply`. The approval binds to the state version
+   (decision 1), and not to the text of `plan-display`: one state version gives
+   one set of resources to delete. The server decides this from the
    operation that it recorded at the start of the job, and never from a value
-   that the runner sends. Any other Pulumi or OpenTofu apply with no
-   `plan-apply` stays refused, for example an update whose runner reports a
-   plan with no such part.
+   that the runner sends. An update whose runner reports a plan with no
+   `plan-apply` stays refused, and so does each OpenTofu apply with no such
+   part.
 
 ## Consequences
 
-- A person who approves a Pulumi plan knows which values are open. A first
+- A person who approves a Pulumi plan sees the properties that `plan-display`
+  shows as unknown or masked. The list can miss a property (decision 3). A first
   deployment often has many of them, for example the address of a new
   database.
 - A team that keeps an older Pulumi CLI gets previews on a runner, and no
@@ -188,6 +203,10 @@ decision 11. The owner answered yes.
 
 ## Not decided here
 
+- How a change order holds the plan of a Pulumi destroy. ADR 191 decision 4
+  puts two part hashes in its digest, and such a plan has one part. Until an
+  ADR decides it, a change order takes no Pulumi destroy.
+- The saved plan of a Pulumi refresh (ADR 258).
 - The form in which the server gives the unknown properties to the console
   and the CLI.
 - A strict option that refuses a plan with an unknown property.

@@ -39,7 +39,23 @@ each point that the owner did not decide is marked (lead). Run `make docs-lint`.
 - ADR 299 decision 11 (owner): an approval at L1 stays when the new plan has the
   same set of operations. The owner accepted on 22 December 2026 that a new
   unknown or masked property of a Pulumi plan also resets it. No conflict.
+- ADR 353 decision 4: the check that the two parts of a plan agree is an opt-in
+  setting. ADR 437 keeps it, and says that it cannot cover a destroy. No
+  conflict.
+- ADR 299 decision 3: a review in mode 1 binds at L0 at most. ADR 437 keeps it, and
+  says what that means for an unknown property. No conflict.
+- ADR 190 and ADR 191 decision 4: a change order has two part hashes for each
+  unit plan. ADR 437 leaves the plan of a Pulumi destroy in a change order to a
+  later ADR. No conflict.
 
 ## Open questions
 
 none
+
+Considered:
+
+- Does a destroy need the oldest CLI version? Yes, decision 4 (lead).
+- Does the rule on a new unknown property hold at L0? No, decision 3 (lead): L0
+  does not bind to a plan.
+- Does another text of the preview of a destroy need a new approval? No, decision
+  7 (lead): the state version decides what the destroy deletes.
