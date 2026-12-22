@@ -111,7 +111,6 @@ func (r *RefusalError) Error() string {
 		SourceFile: ", set by the key " + r.setting.File + " of the configuration file",
 	}[r.source])
 
-
 	text.WriteString(": ")
 
 	if r.item > 0 {
