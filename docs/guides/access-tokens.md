@@ -326,7 +326,7 @@ The check runs as the housekeeping principal `housekeeping:token-sweep`. Its
 grant gives it `server:manage-token-policy` on the installation. If that grant
 is revoked, the check reads no token, records no warning and writes one audit
 entry in the scope `@server` with the action `token:expiry-warning` and the
-outcome `denied`.
+outcome `denied`. The next check runs after an hour and writes its own entry.
 
 **This release sends no warning email.** Delivery needs a verified email
 address for the owner, personal routing, an email sender and SMTP relay
