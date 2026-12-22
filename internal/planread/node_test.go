@@ -135,6 +135,11 @@ func TestCompare(t *testing.T) {
 			"/a: absent -> masked:unclassified",
 		},
 		{
+			"a masked value that the reader could not read",
+			planread.Absent(), planread.Masked(changeorder.MaskUnclassified, nil),
+			": absent -> masked:unclassified",
+		},
+		{
 			"a long value", planread.Absent(), text(strings.Repeat("x", planread.MaxShown)),
 			fmt.Sprintf(": absent -> omitted:%d", planread.MaxShown+2),
 		},
