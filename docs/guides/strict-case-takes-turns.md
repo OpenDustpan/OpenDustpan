@@ -52,6 +52,10 @@ While the strict claim is live, the server answers 423 to every other state
 write: an upload with no claim, a write through the HTTP backend, and a restore.
 The message names the claim, its job and its case. Wait until the job ends.
 
+Do not force-unlock the workspace while the job applies. A force-unlock can write
+a state version that replaces the base. The server then refuses the upload of
+the job with 409 `state-version.base-superseded`.
+
 ## Read the case in the history
 
 Read the history of the workspace, as

@@ -83,6 +83,10 @@ func RunClaimFinalize(t *testing.T, newStore ClaimFinalizeFactory) {
 			test: testClaimFinalizeDuringStrict,
 		},
 		{
+			name: "a restore during a strict claim is ErrWholeUnitLocked and writes nothing",
+			test: testRestoreDuringStrict,
+		},
+		{
 			name: "a finalize of an unsealed version is ErrSealedContent and writes nothing",
 			test: testClaimFinalizeUnsealed,
 		},
@@ -350,6 +354,34 @@ func testClaimFinalizeDuringStrict(t *testing.T, s ClaimFinalizeStore) {
 
 	if err := s.FinalizeStateVersion(ctx, w.version, fence); err != nil {
 		t.Fatalf("finalize after the end of the strict claim: %v", err)
+	}
+}
+
+// testRestoreDuringStrict proves that the finalize of a restore writes nothing
+// while a strict claim is live on the workspace: no version becomes current and
+// no audit entry says that a restore happened.
+func testRestoreDuringStrict(t *testing.T, s ClaimFinalizeStore) {
+	t.Helper()
+
+	ctx := t.Context()
+	f := newRestoreFixture(t, s)
+	fence := f.ns.Fence()
+
+	insertJobClaim(t, s, fence, f.restored.Workspace, jobClaim{
+		id: "clm-s", job: "job-s", lease: time.Time{}, strict: workspace.StrictDataSource,
+	})
+
+	err := s.FinalizeRestore(ctx, f.restored, fence, nil, restoreEntryFor(f.ns.Name, f.restored))
+	if held, ok := errors.AsType[*workspace.WholeUnitHeldError](err); !ok || held.Claim != "clm-s" {
+		t.Fatalf("restore during a strict claim: err = %v, want the claim clm-s", err)
+	}
+
+	if cur, curErr := s.CurrentStateVersion(ctx, f.restored.Workspace); curErr != nil || cur.ID != f.source.ID {
+		t.Fatalf("current = %s, %v, want the source %s", cur.ID, curErr, f.source.ID)
+	}
+
+	if got := restoreEntries(t, s, f.ns.Name); len(got) != 0 {
+		t.Fatalf("restore entries = %+v, want none", got)
 	}
 }
 
