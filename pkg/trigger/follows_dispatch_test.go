@@ -28,6 +28,7 @@ type dispatchProbe struct {
 // GetPrincipal changes the record between the check of the service and the
 // second read after its grants.
 func (p *dispatchProbe) GetPrincipal(ctx context.Context, id string) (principal.Principal, error) {
+	p.trace += " " + id
 	rec, err := p.followsRecord.GetPrincipal(ctx, id)
 	if p.calls < 2 {
 		return rec, err
@@ -37,6 +38,15 @@ func (p *dispatchProbe) GetPrincipal(ctx context.Context, id string) (principal.
 		rec.DisabledAt = time.UnixMilli(1)
 	case "service replaced late":
 		rec.ID = "prn-canary"
+	case "service subject changed late":
+		rec.Subject = "CI-plan"
+		if rec.Validate() != nil {
+			p.trace += " invalid service"
+		}
+	case "display name changed late":
+		rec.DisplayName = "Renamed CI"
+	case "service read failed late":
+		return rec, errGrantDown
 	case "service gone late":
 		return principal.Principal{}, principal.ErrNotFound
 	default:
@@ -132,20 +142,23 @@ func (p *dispatchProbe) Authorize(
 
 func TestFollowsDispatchGrants(t *testing.T) {
 	t.Parallel()
-	const plan = " final b plan"
+	const service = " final prn-ci"
+	const plan = service + " b plan"
 	const read = plan + " a read"
 	for trace, modes := range map[string][]string{
 		" final": {
 			"read failure", "unbound", "replaced", "disabled", "foreign", "new target", "new source", "wrong trigger",
 			"new target tool", "new source tool", "new saver", "new saver ID", "no authorizer",
 		},
-		" final b":  {"lookup b", "replacement b", "no ID b", "namespace b", "tool b"},
-		plan:        {"deny b", "grant failure b"},
-		plan + " a": {"lookup a", "replacement a", "no ID a", "namespace a", "tool a"},
-		read: {
-			"deny a", "grant failure a", "service disabled late", "service replaced late", "service gone late",
+		service + " b": {"lookup b", "replacement b", "no ID b", "namespace b", "tool b"},
+		plan:           {"deny b", "grant failure b"},
+		plan + " a":    {"lookup a", "replacement a", "no ID a", "namespace a", "tool a"},
+		read:           {"deny a", "grant failure a"},
+		read + " prn-ci": {
+			"service disabled late", "service replaced late", "service gone late",
+			"service subject changed late", "service read failed late",
 		},
-		read + " final": {"service only"},
+		read + " prn-ci final": {"service only", "display name changed late"},
 	} {
 		for _, mode := range modes {
 			t.Run(mode, func(t *testing.T) {
