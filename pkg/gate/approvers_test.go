@@ -173,6 +173,9 @@ func TestEvaluateAppliesRuleApprovers(t *testing.T) {
 		UserIDs:    nil, MachineIDs: nil,
 	}
 
+	machine := users()
+	machine.MachineIDs = []string{"prn-machine"}
+
 	nobody := []string{gate.NoApprover}
 	open := gate.ResultAwaitingApproval
 
@@ -182,6 +185,7 @@ func TestEvaluateAppliesRuleApprovers(t *testing.T) {
 		{"NoApprover only denies", users(gate.NoApprover), gate.ResultDeny, nobody},
 		{"NoApprover and a person keeps the person", users(gate.NoApprover, "alice"), open, users("alice").Users},
 		{"a group stays open when its dev user goes", sre, open, nil},
+		{"a machine only is a requirement that can be met", machine, open, nil},
 		{"DEV:admin fills no slot", users("DEV:admin"), gate.ResultDeny, nobody},
 		{"bare dev is a plain subject", users("dev"), open, users("dev").Users},
 	}

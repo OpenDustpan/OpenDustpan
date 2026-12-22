@@ -175,19 +175,32 @@ func checkDestroyProof(j *job.Job, ap *job.Approval, rules writeRules) error {
 //
 // Defense in depth: the HTTP handler and the service check the approver too.
 // This check stays so that a new caller of the store cannot record an approval
-// for a machine that the requirement does not name. It relies on neither.
+// for a machine that the requirement does not name, or for a person on a
+// requirement that names machines only. It relies on neither.
 func checkApprover(j *job.Job, ap *job.Approval, rules writeRules) error {
 	if ap == nil || ap.Verdict != job.VerdictApprove || ap.Gate == job.GateConfirmation {
 		return nil
 	}
 
 	person := ap.Credential == identity.CredentialSession && ap.MachineID == "" &&
-		rules.approverFound && rules.approverKind == identity.KindPerson
+		rules.approverFound && rules.approverKind == identity.KindPerson && !fillsMachinesOnly(j, ap)
 	if person || machineApproval(j, ap, rules) {
 		return nil
 	}
 
 	return fmt.Errorf("%w: the store refuses the approver", job.ErrApproverCredential)
+}
+
+// fillsMachinesOnly reports whether ap names a gate of the current phase that
+// names machines only.
+func fillsMachinesOnly(j *job.Job, ap *job.Approval) bool {
+	if j.Current < 0 || j.Current >= len(j.Phases) {
+		return false
+	}
+
+	return slices.ContainsFunc(j.Phases[j.Current].Gates, func(g job.Gate) bool {
+		return g.MachinesOnly() && slices.Contains(ap.For, g.Name)
+	})
 }
 
 // tokenHolder reports whether the approver is an enabled person or service

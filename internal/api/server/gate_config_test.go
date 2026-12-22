@@ -1325,6 +1325,51 @@ func TestApprovalDefaultRefusesApproversThatCannotBeMet(t *testing.T) {
 	}
 }
 
+// TestApprovalDefaultHidesTheMachines proves that only a caller who can read
+// the principals learns that a machine does not exist, or how many approvers a
+// list has.
+func TestApprovalDefaultHidesTheMachines(t *testing.T) {
+	t.Parallel()
+
+	const (
+		missing = `{"count":1,"approvers":{"machineIds":["prn-other"]}}`
+		above   = `{"count":2,"approvers":{"machineIds":["prn-machine"]}}`
+	)
+
+	reader := adminGates()
+	reader.allow[identity.ActionServerReadPrincipals] = ""
+
+	for _, tc := range []struct {
+		name  string
+		authz gateAuthorizer
+		body  string
+		code  string
+	}{
+		{"missing, hidden", adminGates(), missing, errcode.GateApproversUnmet},
+		{"count, hidden", adminGates(), above, errcode.GateApproversUnmet},
+		{"missing, shown", reader, missing, errcode.GateApproversMachineMissing},
+		{"count, shown", reader, above, errcode.GateApproversCountAbove},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, h := newGateHandler(t, tc.authz)
+			rec := serveGate(t, h, gateCall{http.MethodPut, gateBase + "acme" + gateDefault, tc.body, ""})
+			var doc struct {
+				Code string `json:"errorCode"`
+			}
+
+			if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+				t.Fatal(err)
+			}
+
+			if rec.Code != http.StatusUnprocessableEntity || doc.Code != tc.code {
+				t.Fatalf("answer = %d %s, want 422 and %s", rec.Code, rec.Body.String(), tc.code)
+			}
+		})
+	}
+}
+
 // TestApprovalDefaultAcceptsApproversThatCanBeMet proves the cases next to the
 // refusals: a count that the approvers can give, the unit owners, and no
 // approver at all (any holder of the approve action).
@@ -2011,6 +2056,11 @@ func guardAuditEntry(t *testing.T, level, base string) {
 	}
 }
 
+// ResolveMachine implements gate.UserResolver. Only prn-machine exists.
 func (testApprovers) ResolveMachine(_ context.Context, id string) (gate.UserRef, error) {
+	if id == "prn-machine" {
+		return gate.UserRef{ID: id, Name: "machine", Person: false}, nil
+	}
+
 	return gate.UserRef{ID: "", Name: "", Person: false}, fmt.Errorf("%w: machine %q", gate.ErrNotFound, id)
 }

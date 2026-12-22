@@ -220,6 +220,46 @@ func checkMachineEntry(t *testing.T, r *rig) {
 	}
 }
 
+// TestApprovePersonOnMachinesOnly proves that a gate that names machines only
+// does not mean "any holder of the approve action".
+func TestApprovePersonOnMachinesOnly(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, func(cfg *job.ServiceConfig, r *rig) {
+		cfg.Approvers, cfg.FreshGuard = openPolicy(), freshOff(t)
+		cfg.Principals = &fakePrincipalIDs{id: "prn-carol", err: nil, asked: nil}
+
+		for _, action := range []identity.Action{job.ActionJobRead, job.ActionJobApprove} {
+			r.authz.allow[string(action)+" "+r.unit.String()] = true
+		}
+	})
+	r.seed(func(j *job.Job) { j.Phases[1].Gates = []job.Gate{namedGate("a")} })
+
+	_, err := r.svc.Approve(t.Context(), actorOf("carol"), approveID, job.VerdictApprove, r.binding(), "")
+	if !errors.Is(err, job.ErrNoRequirement) || len(r.store.applies) != 0 {
+		t.Fatalf("Approve = %v with %d changes, want ErrNoRequirement and no write", err, len(r.store.applies))
+	}
+}
+
+// TestApproveStoreRefusalIsADenial proves that a refusal of the approver by the
+// store, for example after the principal was disabled, is a denial of the
+// approve action.
+func TestApproveStoreRefusalIsADenial(t *testing.T) {
+	t.Parallel()
+
+	r := approveRig(t, openPolicy())
+	r.seed(func(j *job.Job) { j.Phases[1].Gates = []job.Gate{matchGate("a", 1, false)} })
+	r.store.applyErr = job.ErrApproverCredential
+
+	_, err := r.svc.Approve(t.Context(), actorOf("carol"), approveID, job.VerdictApprove, r.binding(), "")
+
+	denied, ok := errors.AsType[*job.DeniedError](err)
+	if !ok || denied.Action != job.ActionJobApprove || !errors.Is(err, identity.ErrDenied) ||
+		!errors.Is(err, job.ErrApproverCredential) {
+		t.Fatalf("Approve = %v, want a denial of job:approve", err)
+	}
+}
+
 // TestRejectByAnUnnamedMachine keeps the stop of a job open to each holder of
 // the approve action.
 func TestRejectByAnUnnamedMachine(t *testing.T) {
@@ -266,6 +306,9 @@ func TestGatesStatusMachine(t *testing.T) {
 	blank := namedGate("a")
 	blank.MachineIDs = []string{""}
 
+	mixed := namedGate("a")
+	mixed.Users, mixed.UserIDs = []string{"bo"}, []string{"prn-bo"}
+
 	bot := machine("bot", machineID)
 	unknown := matchApproval("bo", "a")
 	unknown.Credential = identity.CredentialTrustToken
@@ -298,7 +341,8 @@ func TestGatesStatusMachine(t *testing.T) {
 		{"a session with a machine ID", namedGate("a"), []job.Approval{edit(bot, func(ap *job.Approval) {
 			ap.Credential = identity.CredentialSession
 		})}, true, job.GateWaiting},
-		{"a person in a session", namedGate("a"), []job.Approval{matchApproval("bo", "a")}, true, job.GateOpen},
+		{"a person, and machines only", namedGate("a"), []job.Approval{matchApproval("bo", "a")}, true, job.GateWaiting},
+		{"a person, and a user too", mixed, []job.Approval{matchApproval("bo", "a")}, true, job.GateOpen},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

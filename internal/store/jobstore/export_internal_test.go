@@ -75,3 +75,11 @@ func BuildKeyExpiredEntries(
 ) ([]audit.Entry, error) {
 	return keyExpiredEntries(e, old, newUnit, now)
 }
+
+// CheckNoneAuthOf runs the check of the authentication none alone, for an
+// approver of this kind.
+func CheckNoneAuthOf(j *job.Job, ap *job.Approval, now time.Time, kind identity.Kind) error {
+	return checkNoneAuth(j, ap, writeRules{
+		now: now, freshRequired: false, approverFound: true, approverKind: kind,
+	})
+}

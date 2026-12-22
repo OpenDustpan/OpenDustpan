@@ -81,6 +81,13 @@ func (g Gate) AcceptsMachine(id string) bool {
 	return g.NamesMachine(id) && !g.FreshAuth.Set
 }
 
+// MachinesOnly reports whether g is an approval gate that names machines and no
+// user, group or unit owner. No person fills a slot of it.
+func (g Gate) MachinesOnly() bool {
+	return typeOf(g.Type) == GateApproval && len(g.MachineIDs) > 0 && !g.UnitOwners &&
+		len(g.Users)+len(g.UserIDs)+len(g.Groups)+len(g.GroupIDs) == 0
+}
+
 // Machine reports whether a machine gave the verdict: the request had an
 // access token.
 func (a Approval) Machine() bool {
@@ -174,8 +181,8 @@ func (s *service) machineID(ctx context.Context, subject string) (string, error)
 // admits reports whether g accepts the approver of a, by the credential that
 // the approval records. A person in a session fills a slot unless the person
 // started the job and g does not allow it. A machine fills a slot only when g
-// accepts it by its stable ID, and never for its own job. Another credential
-// fills none.
+// accepts it by its stable ID, and never for its own job. A gate that names
+// machines only accepts no person. Another credential fills none.
 //
 // Defense in depth: the HTTP handler, the service and the job store check the
 // approver when the approval is recorded. This check stays so that a stored
@@ -186,7 +193,7 @@ func (g Gate) admits(a *Approval, startedBy string) bool {
 		return a.Subject != startedBy && g.AcceptsMachine(a.MachineID)
 	}
 
-	return a.Credential == identity.CredentialSession && a.MachineID == "" &&
+	return a.Credential == identity.CredentialSession && a.MachineID == "" && !g.MachinesOnly() &&
 		(a.Subject != startedBy || g.AllowSelf)
 }
 

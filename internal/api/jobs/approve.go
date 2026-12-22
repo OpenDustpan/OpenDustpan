@@ -63,7 +63,7 @@ type bindingBody struct {
 // holds the text of the error.
 const (
 	reasonNoRequirement   = "no requirement of the phase holds the approver"
-	reasonSelfApproval    = "the person who started the job cannot approve it"
+	reasonSelfApproval    = "the principal that started the job cannot approve it"
 	reasonAuthStale       = "the approval of a destroy needs a fresh MFA step"
 	reasonStepWindow      = "the fresh step of the approver does not meet the window of a requirement"
 	reasonMachineNotNamed = "no requirement of the phase names the machine by its stable ID"

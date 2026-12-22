@@ -2,6 +2,7 @@ package jobs_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -200,5 +201,25 @@ func TestRejectNeedsNoNamedMachine(t *testing.T) {
 	rec := r.send(t, testJob, `{"verdict":"reject"}`)
 	if rec.Code != http.StatusCreated || len(r.svc.called()) != 1 {
 		t.Fatalf("answer %d %s with %d service calls, want 201 and one", rec.Code, rec.Body, len(r.svc.called()))
+	}
+}
+
+// TestDestroyWithNoStepRefusesOthers sends the approval of a destroy to that
+// check of the handler alone, as if the check of the machine were missing.
+func TestDestroyWithNoStepRefusesOthers(t *testing.T) {
+	t.Parallel()
+
+	var p identity.Principal
+
+	p.Subject, p.Kind, p.Credential = "bo", identity.KindPerson, identity.CredentialSession
+	if err := jobsapi.CheckDestroyNoStep(p); err != nil {
+		t.Errorf("a person in a session = %v, want no refusal", err)
+	}
+
+	for _, c := range []identity.Credential{identity.CredentialJobToken, identity.CredentialTrustToken, "other"} {
+		p.Credential = c
+		if err := jobsapi.CheckDestroyNoStep(p); !errors.Is(err, job.ErrAuthStale) {
+			t.Errorf("the credential %q = %v, want ErrAuthStale", c, err)
+		}
 	}
 }

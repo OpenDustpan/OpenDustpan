@@ -443,6 +443,9 @@ func testMachineApproval(t *testing.T, h Harness) {
 	gates := severalGates()
 	gates[0].Approvals = 1
 	gates[0].MachineIDs = []string{ids[bot]}
+	only := gates[1]
+	only.Name, only.MachineIDs = "default/collection/acme/prod", []string{ids[bot]}
+	gates = append(gates, only)
 	j := awaitingApprovalWith(t, h, f, approvalSpec{op: job.OperationApply, key: "", gates: gates})
 
 	if got := j.Phases[1].Gates; !slices.Equal(got[0].MachineIDs, []string{ids[bot]}) || len(got[1].MachineIDs) != 0 {
@@ -473,6 +476,8 @@ func testMachineApproval(t *testing.T, h Harness) {
 	refuse("not named", machine(other, ids[other], gates[0].Name))
 	refuse("the ID of another machine", machine(other, ids[bot], gates[0].Name))
 	refuse("a gate that names nobody", machine(bot, ids[bot], gates[1].Name))
+	refuse("a person on a gate that names machines only",
+		verdictFor(&j, "bo", job.EventApprovalRecorded, only.Name))
 	refuse("no stored principal", machine("missing", ids[bot], gates[0].Name))
 
 	got := apply(t, h, f, machine(bot, ids[bot], gates[0].Name))

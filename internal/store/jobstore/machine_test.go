@@ -58,6 +58,9 @@ func TestApplyChecksTheMachine(t *testing.T) {
 		{"session with a machine ID", identity.KindPerson, func(_ *job.Job, ap *job.Approval) {
 			ap.Credential = identity.CredentialSession
 		}, false},
+		{"a person, and machines only", identity.KindPerson, func(_ *job.Job, ap *job.Approval) {
+			ap.Credential, ap.MachineID = identity.CredentialSession, ""
+		}, false},
 		{"agent", identity.KindService, func(_ *job.Job, ap *job.Approval) { ap.Agent = "bot" }, false},
 		{"the starter", identity.KindService, func(j *job.Job, _ *job.Approval) { j.StartedBy = "bo" }, false},
 	} {
@@ -146,6 +149,31 @@ func TestWindowProofRefusesOthers(t *testing.T) {
 		err := jobstore.CheckWindowProofStepOn(&j, ap, now, kind, kind != "")
 		if (kind == identity.KindPerson) != (err == nil) || err != nil && !errors.Is(err, job.ErrStepWindow) {
 			t.Errorf("window proof of the kind %q = %v", kind, err)
+		}
+	}
+}
+
+// TestNoneAuthRefusesOthers sends an approval of a destroy with no fresh step
+// to that check alone, as if the check of the proof were missing.
+func TestNoneAuthRefusesOthers(t *testing.T) {
+	t.Parallel()
+
+	now := time.UnixMilli(testClockMs).UTC()
+
+	for _, kind := range []identity.Kind{identity.KindService, identity.KindWorkload, identity.KindAgent, "", identity.KindPerson} {
+		j := testJob(testUnit(t), now)
+		j.Spec.Operation = job.OperationDestroy
+		j.Phases[0].Gates = []job.Gate{windowGate("open", gate.NoFreshAuth())}
+
+		ap := &job.Approval{
+			Gate: job.GateApproval, For: []string{"open"}, Subject: "bo", Agent: "", Verdict: job.VerdictApprove,
+			Comment: "", Plan: nil, At: now, Auth: job.ConfirmAuthNone, AuthAt: time.Time{},
+			Credential: identity.CredentialSession, MachineID: "",
+		}
+
+		err := jobstore.CheckNoneAuthOf(&j, ap, now, kind)
+		if (kind == identity.KindPerson) != (err == nil) || err != nil && !errors.Is(err, job.ErrAuthStale) {
+			t.Errorf("the authentication none of the kind %q = %v", kind, err)
 		}
 	}
 }

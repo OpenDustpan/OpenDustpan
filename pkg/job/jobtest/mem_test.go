@@ -1396,7 +1396,10 @@ func checkApprover(j *job.Job, ap *job.Approval, kind identity.Kind) error {
 		return nil
 	}
 
-	if ap.Credential == identity.CredentialSession && kind == identity.KindPerson {
+	machinesOnly := slices.ContainsFunc(j.Phases[j.Current].Gates, func(g job.Gate) bool {
+		return g.MachinesOnly() && slices.Contains(ap.For, g.Name)
+	})
+	if ap.Credential == identity.CredentialSession && kind == identity.KindPerson && !machinesOnly {
 		return nil
 	}
 

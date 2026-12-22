@@ -462,6 +462,12 @@ func TestApproveMapsTheErrorsOfTheService(t *testing.T) {
 		{fmt.Errorf("%w: MFA", job.ErrAuthStale), http.StatusForbidden, "mfa.fresh-step-required"},
 		{fmt.Errorf("%w: wait", job.ErrAlreadyApproved), http.StatusConflict, "job.already-approved"},
 		{fmt.Errorf("%w: unit", identity.ErrDenied), http.StatusForbidden, errcode.AccessDenied},
+		{
+			&job.DeniedError{
+				Action: identity.ActionJobApprove, Object: identity.NamespaceObject("acme"),
+				Err: fmt.Errorf("%w: %w", identity.ErrDenied, job.ErrApproverCredential),
+			}, http.StatusForbidden, errcode.AccessDenied,
+		},
 		{fmt.Errorf("%w: queued", job.ErrTransition), http.StatusConflict, "job.not-awaiting-approval"},
 		{fmt.Errorf("%w: succeeded", job.ErrFinished), http.StatusConflict, "job.finished"},
 		{fmt.Errorf("%w: other plan", job.ErrPlanChanged), http.StatusConflict, "job.plan-changed"},
@@ -554,7 +560,11 @@ func TestApproveRefusalWritesOneAuditEntry(t *testing.T) {
 	}{
 		{"denied", fmt.Errorf("%w: unit", identity.ErrDenied), "denied by policy"},
 		{"agent", fmt.Errorf("%w: no", job.ErrAgentDenied), "an agent cannot do this"},
-		{"starter", fmt.Errorf("%w: other", job.ErrSelfApproval), "the person who started the job cannot approve it"},
+		{
+			"starter",
+			fmt.Errorf("%w: other", job.ErrSelfApproval),
+			"the principal that started the job cannot approve it",
+		},
 		{
 			"missing MFA step",
 			fmt.Errorf("%w: MFA", job.ErrAuthStale),

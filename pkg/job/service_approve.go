@@ -383,6 +383,17 @@ func (s *service) checkPerson(ctx context.Context, j *Job, a Actor, gates []Gate
 	return nil
 }
 
+// storeRefusal returns err, and a denial of action on unit when the store
+// refuses the approver. The principal can be disabled or made again after the
+// service read it.
+func storeRefusal(err error, action identity.Action, unit identity.Object) error {
+	if !errors.Is(err, ErrApproverCredential) {
+		return err
+	}
+
+	return &DeniedError{Action: action, Object: unit, Err: fmt.Errorf("%w: %w", identity.ErrDenied, err)}
+}
+
 // refusedCredential returns the denial of a caller that never approves.
 func refusedCredential(j *Job, a Actor) error {
 	return &DeniedError{
@@ -641,7 +652,7 @@ func (s *service) record(ctx context.Context, j *Job, a Actor, ap *Approval, as 
 
 	stored, err := s.store.Apply(ctx, c, fence, []audit.Entry{e})
 	if err != nil {
-		return Job{}, fmt.Errorf("record approval: %w", err)
+		return Job{}, fmt.Errorf("record approval: %w", storeRefusal(err, as.action, j.Spec.Unit))
 	}
 
 	return stored, nil

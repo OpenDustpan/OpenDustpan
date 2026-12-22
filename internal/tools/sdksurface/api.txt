@@ -3849,6 +3849,7 @@ func (pkg/job.Freeze).Validate() error
 func (pkg/job.FreezePage).Validate() error
 func (pkg/job.Gate).AcceptsMachine(id string) bool
 func (pkg/job.Gate).AcceptsStep(auth pkg/job.ConfirmAuth, authAt time.Time, at time.Time) bool
+func (pkg/job.Gate).MachinesOnly() bool
 func (pkg/job.Gate).NamesMachine(id string) bool
 func (pkg/job.Gate).Status(approvals []pkg/job.Approval, startedBy string, policy pkg/gate.ApproverPolicy, freshRequired bool) pkg/job.GateStatus
 func (pkg/job.Location).IsZero() bool

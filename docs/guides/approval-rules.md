@@ -122,7 +122,10 @@ Name the machine in the default of the namespace. The ID is in the answer of
 
 The rules are:
 
-- The machine also needs `job:read` and `job:approve` on the unit of the job.
+- The machine also needs `namespace:read` on the namespace, and `job:read` and
+  `job:approve` on the unit of the job. Without `namespace:read` or `job:read` the answer is 404.
+- A requirement that names machines only accepts no person. To let a person approve too,
+  name users, groups or the unit owners in the same requirement.
 - A machine never approves a job that it started. No setting changes this.
 - A requirement with `freshAuthSeconds` accepts no machine, also while the setting
   `freshAuthEnabled` is off. Remove the window, or name the machine in the default
@@ -175,7 +178,7 @@ The server answers 200 with the stored default:
 ```json
 {
   "count": 2,
-  "approvers": {"groups": ["platform"], "users": [], "machineIds": [], "unitOwners": false},
+  "approvers": {"groups": ["platform"], "users": [], "unitOwners": false},
   "freshAuthSeconds": null,
   "version": 1
 }
@@ -184,8 +187,8 @@ The server answers 200 with the stored default:
 | Field | Meaning |
 | --- | --- |
 | `count` | The number of approvals. Give 1 to 10. |
-| `approvers.groups`, `approvers.users` | Who may approve. Give none to let any holder of the approve action approve. Give at most 100 names of at most 256 bytes. |
-| `approvers.machineIds` | The stable IDs of the principals that may approve with an access token. Give at most 100 IDs. See [Let a machine approve](#let-a-machine-approve). |
+| `approvers.groups`, `approvers.users` | Who may approve. To let any person who holds the approve action approve, give none, no `machineIds` and `unitOwners` false. Give at most 100 names of at most 256 bytes. |
+| `approvers.machineIds` | The stable IDs of the principals that may approve with an access token. Give at most 100 IDs. The answer omits an empty list. See [Let a machine approve](#let-a-machine-approve). |
 | `approvers.unitOwners` | Lets the owners of the unit approve. |
 | `freshAuthSeconds` | The age that a sign-in must not exceed for an approval. Give `null` for none, 0 for a new sign-in at each approval, or 60 to 900 seconds. |
 | `version` | The version of the stored default. The server sets it. |
