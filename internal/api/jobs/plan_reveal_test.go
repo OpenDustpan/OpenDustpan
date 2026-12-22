@@ -394,6 +394,8 @@ func TestPlanRevealLimitsTheWrites(t *testing.T) {
 
 	const limit = 4
 
+	// The clock of the handler is years behind. The network does not use it, so a
+	// limit from this clock would end each answer at once.
 	now := time.Unix(1_000_000_000, 0)
 	r := newRevealRig(t, false, func(cfg *jobsapi.Config) { cfg.Now = func() time.Time { return now } })
 	entered, release, done := make(chan struct{}, limit), make(chan struct{}), make(chan struct{})
@@ -430,8 +432,8 @@ func TestPlanRevealLimitsTheWrites(t *testing.T) {
 	}
 
 	for i := range writers {
-		if got := writers[i].deadlines; len(got) != 2 || !got[0].Equal(now.Add(30*time.Second)) || !got[1].IsZero() {
-			t.Errorf("write deadlines = %v, want one after 30 seconds and then none", got)
+		if got := writers[i].deadlines; len(got) != 2 || !got[0].After(now.AddDate(1, 0, 0)) || !got[1].IsZero() {
+			t.Errorf("write deadlines = %v, want one of the real time and then none", got)
 		}
 	}
 }
