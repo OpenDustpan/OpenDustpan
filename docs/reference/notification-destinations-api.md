@@ -220,6 +220,11 @@ and a change that the server rolls back has none.
 | `job.expired` | `warning` | The job waited longer than its limit for an approval, a dispatch or the state version. |
 | `job.blocked` | `warning` | The server refused the claim of the job because it overlaps an accepted claim. |
 
+The creator of the subscription needs `namespace:read` on the namespace, and
+`unit:read` and `job:read` on the workspace or stack. The server checks them
+before each attempt. If one is missing, the server sends nothing and writes a
+denied entry to the audit log.
+
 `object` is the reference of the workspace or stack, and `objectId` is its
 stable ID. `subject` is the subject that caused the change, for example the
 person who canceled the job, or `@server` when the server did. The attributes

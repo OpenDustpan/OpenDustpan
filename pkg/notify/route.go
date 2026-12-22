@@ -632,6 +632,10 @@ const (
 	// ActionReadCost is the action to read the costs and budgets of a
 	// namespace.
 	ActionReadCost = "namespace:read-cost"
+	// ActionReadUnit is the read action on a unit.
+	ActionReadUnit = "unit:read"
+	// ActionReadJob is the action to read the jobs of a unit.
+	ActionReadJob = "job:read"
 	// ActionObserve is the read action on the server scope.
 	ActionObserve = "server:observe"
 	// ActionManage is the action to manage the notifications of a
@@ -668,13 +672,32 @@ func ScopeActions(n Notification) []string {
 	}
 }
 
+// UnitActions returns the actions on the unit of n that a principal needs to
+// read n: the read action of the unit, and for the notification of a job also
+// ActionReadJob. So a job reaches no list, subscription or notice of a principal
+// that cannot read the jobs of the unit.
+func UnitActions(n Notification) []string {
+	if n.AboutJob() {
+		return []string{ActionReadUnit, ActionReadJob}
+	}
+
+	return []string{ActionReadUnit}
+}
+
+// AboutJob reports whether n is a notification of a job. It decides by the
+// prefix of the type, so a new type of a job needs the same access.
+func (n Notification) AboutJob() bool {
+	return strings.HasPrefix(string(n.Type), "job.")
+}
+
 // Reader decides whether a principal can read a notification. The
 // identity package implements it.
 type Reader interface {
 	// CanRead reports whether the principal id can read n: the principal
 	// holds each action of ScopeActions(n) on the scope of n, and, for a
-	// unit, the read action of the unit, through the grants on the unit
-	// and on its collections. It returns false and no error for an
+	// unit, each action of UnitActions(n), through the grants on the unit
+	// and on its collections. It returns false and no error for the
+	// notification of a job that names no unit, and for an
 	// unknown or disabled principal. It returns an error only when it
 	// cannot decide. The notification list of the API, Route, Readers and
 	// BeforeAttempt all call it.

@@ -1524,6 +1524,8 @@ const pkg/notify.ActionManageServer untyped string = "server:manage-notification
 const pkg/notify.ActionObserve untyped string = "server:observe"
 const pkg/notify.ActionRead untyped string = "namespace:read"
 const pkg/notify.ActionReadCost untyped string = "namespace:read-cost"
+const pkg/notify.ActionReadJob untyped string = "job:read"
+const pkg/notify.ActionReadUnit untyped string = "unit:read"
 const pkg/notify.ActionStoreWrite untyped string = "notification:write"
 const pkg/notify.BreakGlassDeleted pkg/notify.Type = "break-glass.deleted"
 const pkg/notify.BreakGlassDisabled pkg/notify.Type = "break-glass.disabled"
@@ -3931,6 +3933,7 @@ func (pkg/notify.Denial).Entry() pkg/audit.Entry
 func (pkg/notify.Filter).Match(n pkg/notify.Notification, u pkg/notify.FilterUnit) bool
 func (pkg/notify.Filter).NeedsUnit() bool
 func (pkg/notify.Filter).Validate() error
+func (pkg/notify.Notification).AboutJob() bool
 func (pkg/notify.Notification).Fit() pkg/notify.Notification
 func (pkg/notify.Notification).Validate() error
 func (pkg/notify.ObjectEntry).AsMissing() pkg/notify.ObjectEntry
@@ -5083,6 +5086,7 @@ func pkg/notify.StoredScope(id string, name string) pkg/notify.Scope
 func pkg/notify.StoredSecret(scope pkg/namespace.Name, sink string, ref string, ciphertext []byte) pkg/notify.SealedSecret
 func pkg/notify.SubscriptionFailingNotice(sub pkg/notify.Subscription, version int64, e pkg/audit.Entry) pkg/notify.Notification
 func pkg/notify.Types() []pkg/notify.Type
+func pkg/notify.UnitActions(n pkg/notify.Notification) []string
 func pkg/notify.ValidAccessToken(token []byte) bool
 func pkg/notify.ValidCollectionID(id string) bool
 func pkg/notify.ValidDeliveryID(id string) bool

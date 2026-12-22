@@ -282,6 +282,7 @@ func readerCases() []readerCase {
 				allow: map[string]bool{
 					"alice|namespace:read|shop":             true,
 					"alice|unit:read|opentofu:shop/network": true,
+					"alice|job:read|opentofu:shop/network":  true,
 				},
 				err: nil,
 			},
@@ -540,7 +541,7 @@ type reusedNameAuthz struct{ stubAuthz }
 func (a reusedNameAuthz) Authorize(
 	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
-	if action != identity.ActionUnitRead {
+	if action != identity.ActionUnitRead && action != identity.ActionJobRead {
 		return a.stubAuthz.Authorize(ctx, p, action, obj)
 	}
 
@@ -593,6 +594,77 @@ func TestCanReadFollowsTheUnitOfTheEvent(t *testing.T) {
 
 			if want.reason != "" && (len(denials.entries) != 1 || denials.entries[0].Reason != want.reason) {
 				t.Fatalf("denial entries = %+v, want one with the reason %q", denials.entries, want.reason)
+			}
+		})
+	}
+}
+
+// TestCanReadJobNotification proves that the notification of a job needs
+// job:read on its unit in addition to unit:read, that a notification of the
+// unit itself does not, and that a job with no unit is refused. The refusal
+// names the action that the principal lacks.
+func TestCanReadJobNotification(t *testing.T) {
+	t.Parallel()
+
+	const network = "opentofu:shop/network"
+
+	alice := testPrincipal()
+	alice.ID, alice.Subject, alice.Kind, alice.Namespace = "prn-alice", "alice", principal.KindPerson, "shop"
+
+	for name, tc := range map[string]struct {
+		kind    notify.Type
+		object  string
+		actions []identity.Action
+		want    bool
+		denied  identity.Action
+	}{
+		"a job, with both actions": {
+			notify.JobFailed, network, []identity.Action{identity.ActionUnitRead, identity.ActionJobRead}, true, "",
+		},
+		"a job, with unit:read only": {
+			notify.JobAwaitingApproval, network, []identity.Action{identity.ActionUnitRead}, false, identity.ActionJobRead,
+		},
+		"a job, with job:read only": {
+			notify.JobFailed, network, []identity.Action{identity.ActionJobRead}, false, identity.ActionUnitRead,
+		},
+		"a job of a later version, with unit:read only": {
+			"job.paused", network, []identity.Action{identity.ActionUnitRead}, false, identity.ActionJobRead,
+		},
+		"the unit, with unit:read only": {
+			notify.LockHeldTooLong, network, []identity.Action{identity.ActionUnitRead}, true, "",
+		},
+		"a job with no unit": {
+			notify.JobFailed, "shop", []identity.Action{identity.ActionUnitRead, identity.ActionJobRead}, false, identity.ActionJobRead,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			allow := map[string]bool{"alice|namespace:read|shop": true}
+			for _, action := range tc.actions {
+				allow["alice|"+string(action)+"|"+tc.object] = true
+			}
+
+			denials := &stubDenials{entries: nil, err: nil}
+			r := &notifyReader{
+				principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
+				authz: stubAuthz{allow: allow, err: nil}, denials: denials,
+			}
+
+			n := readerNotification(notify.NewNamespaceScope("ns-shop-2", "shop"), tc.object)
+			n.Type = tc.kind
+
+			got, err := r.CanRead(t.Context(), alice.ID, n)
+			if got != tc.want || err != nil {
+				t.Fatalf("CanRead = %t, %v, want %t", got, err, tc.want)
+			}
+
+			if tc.want {
+				return
+			}
+
+			if len(denials.entries) != 1 || denials.entries[0].Action != string(tc.denied) {
+				t.Fatalf("denial entries = %+v, want one with the action %s", denials.entries, tc.denied)
 			}
 		})
 	}
