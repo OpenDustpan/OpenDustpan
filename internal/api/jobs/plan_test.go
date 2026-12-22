@@ -467,12 +467,13 @@ func (w *slowWriter) Write(p []byte) (int, error) {
 	return w.deadlineWriter.Write(p)
 }
 
-// TestPlanSummaryLimitsTheWrites holds the answers of slow clients. Each one
-// counts in the limit until its write ends, and each write has a time limit.
+// TestPlanSummaryLimitsTheWrites holds the answers of slow clients. Their
+// number is above the limit of the reads, so a write holds no read. Each write
+// has a time limit.
 func TestPlanSummaryLimitsTheWrites(t *testing.T) {
 	t.Parallel()
 
-	const limit = 2
+	const limit = 4
 
 	j := runningJob(t, testJob)
 	h := planHandler(t, planHolds(), &j, plansOf(realPlan(t)))

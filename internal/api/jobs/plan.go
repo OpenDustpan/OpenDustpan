@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,11 @@ const (
 	// holds the whole readable plan in memory.
 	planReadsPerPrincipal = 2
 	planReadsTotal        = 4
+	// planAnswersPerPrincipal and planAnswersTotal are the largest numbers of
+	// plan requests of one principal and of the server that are open at one
+	// time. An answer that waits for its client holds only its page.
+	planAnswersPerPrincipal = 4
+	planAnswersTotal        = 32
 	// maxPlanPage ends a page early, in bytes of its texts. A page always has
 	// one change, and a change has a limit of its own.
 	maxPlanPage = 4 << 20
@@ -38,7 +44,7 @@ const (
 	// bytes.
 	planValueNames = 128
 	// planWriteTimeout is the longest time that the write of an answer takes. A
-	// client that does not read must not hold the memory of a plan.
+	// client that does not read must not hold the memory of a page.
 	planWriteTimeout = 30 * time.Second
 	// noStore is the Cache-Control of each answer of the plan routes.
 	noStore = "no-store"
@@ -177,9 +183,7 @@ func (h *Handler) getPlanSummary(w http.ResponseWriter, r *http.Request, p ident
 		return
 	}
 
-	// The slot covers the write of the answer too, because the answer can be as
-	// large as the plan.
-	release, ok := h.planReads.acquire(p.Subject)
+	release, ok := h.planAnswers.acquire(p.Subject)
 	if !ok {
 		h.writeError(ctx, w, errPlanBusy)
 
@@ -188,28 +192,51 @@ func (h *Handler) getPlanSummary(w http.ResponseWriter, r *http.Request, p ident
 
 	defer release()
 
-	summary, err := h.readPlan(ctx, t, plan, reader.Summarize)
+	answer, err := h.encodePlan(p.Subject, func() (*planSummaryResponse, error) {
+		return h.readPlanPage(ctx, t, plan, page, reader.Summarize)
+	})
 	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
-
-	answer, err := planAnswer(plan, page, &summary)
-	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
-	}
-
-	answer.Tool = toolLabel(t.obj.Tool())
 
 	h.writePlan(ctx, w, answer)
 }
 
+// encodePlan reads a page of a plan with read and returns it as JSON. It holds
+// a slot of the plan reads only until the page is encoded, so a client that
+// does not read its answer never holds the plan or the slot.
+func (h *Handler) encodePlan(subject string, read func() (*planSummaryResponse, error)) ([]byte, error) {
+	release, ok := h.planReads.acquire(subject)
+	if !ok {
+		return nil, errPlanBusy
+	}
+
+	defer release()
+
+	answer, err := read()
+	if err != nil {
+		return nil, err
+	}
+
+	var out bytes.Buffer
+
+	// The answer is JSON and never a part of a page, so it needs no escapes of
+	// HTML. Such an escape takes six bytes for one.
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+
+	if err = enc.Encode(answer); err != nil {
+		return nil, fmt.Errorf("encode the page of a plan: %w", err)
+	}
+
+	return out.Bytes(), nil
+}
+
 // writePlan writes the answer with a time limit. It then removes the limit,
 // because the connection can serve another request.
-func (h *Handler) writePlan(ctx context.Context, w http.ResponseWriter, answer *planSummaryResponse) {
+func (h *Handler) writePlan(ctx context.Context, w http.ResponseWriter, answer []byte) {
 	rc := http.NewResponseController(w)
 
 	err := rc.SetWriteDeadline(time.Now().Add(planWriteTimeout))
@@ -222,12 +249,9 @@ func (h *Handler) writePlan(ctx context.Context, w http.ResponseWriter, answer *
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 
-	// The answer is JSON and never a part of a page, so it needs no escapes of
-	// HTML. Such an escape takes six bytes for one.
-	enc := json.NewEncoder(w)
-	enc.SetEscapeHTML(false)
+	_, err = w.Write(answer)
 
-	err = errors.Join(enc.Encode(answer), rc.Flush(), rc.SetWriteDeadline(time.Time{}))
+	err = errors.Join(err, rc.Flush(), rc.SetWriteDeadline(time.Time{}))
 	if err != nil && !errors.Is(err, http.ErrNotSupported) {
 		h.logger.DebugContext(ctx, "end the answer of a plan failed", slog.String("error", err.Error()))
 	}
@@ -308,12 +332,33 @@ func storedPlan(j *job.Job) (*job.PlanRef, error) {
 	return nil, errPlanNotAvailable
 }
 
+// planRead is the read of a summary from the readable part of a plan.
+type planRead func(context.Context, io.Reader) (plansummary.UnitSummary, error)
+
+// readPlanPage reads the plan with read and returns one page of its summary.
+func (h *Handler) readPlanPage(
+	ctx context.Context, t *target, plan *job.PlanRef, page planPage, read planRead,
+) (*planSummaryResponse, error) {
+	summary, err := h.readPlan(ctx, t, plan, read)
+	if err != nil {
+		return nil, err
+	}
+
+	answer, err := planAnswer(plan, page, &summary)
+	if err != nil {
+		return nil, err
+	}
+
+	answer.Tool = toolLabel(t.obj.Tool())
+
+	return answer, nil
+}
+
 // readPlan reads the readable part of the plan to its end with read. The store
 // checks the hash of the part at its end, so an answer always shows the plan of
 // the binding.
 func (h *Handler) readPlan(
-	ctx context.Context, t *target, plan *job.PlanRef,
-	read func(context.Context, io.Reader) (plansummary.UnitSummary, error),
+	ctx context.Context, t *target, plan *job.PlanRef, read planRead,
 ) (plansummary.UnitSummary, error) {
 	var none plansummary.UnitSummary
 
