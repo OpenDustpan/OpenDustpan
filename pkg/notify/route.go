@@ -1,7 +1,6 @@
 package notify
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -110,14 +109,11 @@ type Sink struct {
 // ValidateWrite, so that a stored sink whose host was valid before the
 // allowlist still lists, sends and restores.
 func (s Sink) Validate() error {
-	switch {
-	case !strings.HasPrefix(s.ID, SinkIDPrefix):
-		return fmt.Errorf("%w: a sink ID starts with %q", ErrInvalid, SinkIDPrefix)
-	case s.Scope.Validate() != nil || s.Name == "" || len(s.Name) > MaxNameLen:
-		return fmt.Errorf("%w: a sink needs a scope and a name of 1 to %d bytes", ErrInvalid, MaxNameLen)
+	if err := s.validFields(); err != nil {
+		return err
 	}
 
-	if err := cmp.Or(validRefs(s.SecretRefs), s.validPlatform()); err != nil {
+	if err := s.validPlatform(); err != nil {
 		return err
 	}
 
@@ -273,6 +269,19 @@ func (s Sink) SigningKeyIDs() []string {
 	}
 
 	return slices.Clone(s.SecretRefs[1:])
+}
+
+// validFields returns ErrInvalid for an ID, a scope, a name or a list of secret
+// refs that breaks a bound that each kind of sink has.
+func (s Sink) validFields() error {
+	switch {
+	case !strings.HasPrefix(s.ID, SinkIDPrefix):
+		return fmt.Errorf("%w: a sink ID starts with %q", ErrInvalid, SinkIDPrefix)
+	case s.Scope.Validate() != nil || s.Name == "" || len(s.Name) > MaxNameLen:
+		return fmt.Errorf("%w: a sink needs a scope and a name of 1 to %d bytes", ErrInvalid, MaxNameLen)
+	default:
+		return validRefs(s.SecretRefs)
+	}
 }
 
 // validAllowedHost applies the host allowlist to the target of a webhook or
@@ -582,8 +591,8 @@ const (
 )
 
 // ReasonSinkChanged is the reason of a subscription that the store
-// suspended because a person changed the kind, the target or the secrets
-// of its sink. The creator approved the old destination, not the new one,
+// suspended because its sink now sends to another place: see
+// Sink.SendsElsewhere. The creator approved the old destination, not the new one,
 // so the subscription delivers nothing until a person resumes it.
 const ReasonSinkChanged = "the destination of the sink changed"
 

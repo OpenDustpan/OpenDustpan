@@ -575,7 +575,12 @@ func (k NotificationStore) PutSink(
 			return secretsErr
 		}
 
-		if changeErr := applySinkChange(ctx, q, s, before, stored.Version, e); changeErr != nil {
+		if changeErr := applySinkChange(
+			ctx,
+			q,
+			sinkWrite{sink: s, before: before, version: stored.Version},
+			e,
+		); changeErr != nil {
 			return changeErr
 		}
 
@@ -583,23 +588,29 @@ func (k NotificationStore) PutSink(
 	})
 }
 
-// applySinkChange writes what follows from the write of s over the sink before:
-// the notice of a changed signing key, and the suspend of the subscriptions of a
-// sink that now sends to another place.
-func applySinkChange(
-	ctx context.Context, q *db.Queries, s notify.Sink, before sinkBefore, version int64, e audit.Entry,
-) error {
-	if notice, ok := s.SigningKeyNotice(before.refs, version, e); ok {
-		if err := appendNotifications(ctx, q, s.Scope, []notify.Notification{notice}); err != nil {
+// sinkWrite is a write of sink over the stored sink before. version is the
+// version that the write stores.
+type sinkWrite struct {
+	sink    notify.Sink
+	before  sinkBefore
+	version int64
+}
+
+// applySinkChange writes what follows from w: the notice of a changed signing
+// key, and the suspend of the subscriptions of a sink that now sends to another
+// place.
+func applySinkChange(ctx context.Context, q *db.Queries, w sinkWrite, e audit.Entry) error {
+	if notice, ok := w.sink.SigningKeyNotice(w.before.refs, w.version, e); ok {
+		if err := appendNotifications(ctx, q, w.sink.Scope, []notify.Notification{notice}); err != nil {
 			return err
 		}
 	}
 
-	if !before.exists || !s.SendsElsewhere(before.target, before.refs) {
+	if !w.before.exists || !w.sink.SendsElsewhere(w.before.target, w.before.refs) {
 		return nil
 	}
 
-	return suspendSubscriptionsOf(ctx, q, sinkChange{scope: s.Scope, sink: s.ID, version: version}, e)
+	return suspendSubscriptionsOf(ctx, q, sinkChange{scope: w.sink.Scope, sink: w.sink.ID, version: w.version}, e)
 }
 
 // sinkBefore is the part of a stored sink that decides what a write of the
@@ -627,6 +638,13 @@ func storedSink(ctx context.Context, q *db.Queries, s notify.Sink) (sinkBefore, 
 	// A sink of another scope is notify.ErrNotFound at the write.
 	if old.Namespace != s.Scope.ID().String() {
 		return none, nil
+	}
+
+	// Defense in depth: putSinkRow compares the versions too. This check stays so
+	// that the notice and the suspend never come from another version of the sink
+	// than the one that the write replaces.
+	if old.Version != s.Version {
+		return none, fmt.Errorf("put sink %s: %w", s.ID, notify.ErrConflict)
 	}
 
 	rows, err := q.ListNotificationSinkSecrets(ctx, db.ListNotificationSinkSecretsParams{

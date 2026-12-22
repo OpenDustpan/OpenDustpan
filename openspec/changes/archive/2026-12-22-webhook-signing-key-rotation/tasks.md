@@ -19,3 +19,4 @@
 
 - [x] 3.1 E2e: the receiver moves to the new key, on both stores: `e2e/job_notices_test.go`.
 - [x] 3.2 Docs: `docs/guides/notification-destinations.md`, `docs/reference/notification-destinations-api.md` and `GLOSSARY.md`.
+- [x] 3.3 The independent security review. Its findings are fixed.

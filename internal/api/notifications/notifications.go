@@ -280,6 +280,16 @@ func sinkErrors(err error) (problem.Problem, bool) {
 			errcode.SinkNoURL,
 			"the notification destination has no URL that the server can use: set the URL again",
 		), true
+	default:
+		return sinkValueErrors(err)
+	}
+}
+
+// sinkValueErrors maps the errors of a value that the caller sent. The errors of
+// an access token and of a platform host also match notify.ErrInvalid, so they
+// come first.
+func sinkValueErrors(err error) (problem.Problem, bool) {
+	switch {
 	case errors.Is(err, sinks.ErrAccessToken):
 		return problem.New(http.StatusBadRequest, errcode.SinkAccessToken, accessTokenText(err)), true
 	case errors.Is(err, sinks.ErrPlatformHost):

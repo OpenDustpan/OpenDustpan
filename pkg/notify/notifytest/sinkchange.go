@@ -523,6 +523,17 @@ func testChatTokenChangeSuspends(t *testing.T, h Harness) {
 	if got := states(history(t, h, shop)); got != "[dlv-1=skipped]" {
 		t.Fatalf("deliveries after a new access token = %s, want skipped", got)
 	}
+
+	rows, err := h.Outbox.After(t.Context(), scopeOfShop(), 0, 10)
+	if err != nil {
+		t.Fatalf("After: %v", err)
+	}
+
+	for i := range rows {
+		if rows[i].Type == notify.SigningKeyChanged {
+			t.Fatalf("a new access token gave the notice %+v, want none: it is no signing key", rows[i])
+		}
+	}
 }
 
 // testSigningKeyNotice checks that each change of the signing keys of a sink

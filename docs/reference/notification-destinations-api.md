@@ -278,7 +278,8 @@ the destination and `subject` is the person. The attribute `sink` has the ID of
 the destination, `signing-key.added` the ID of a new key and
 `signing-key.deleted` the ID of a deleted key. No attribute has the value of a
 key. The creator of a subscription needs `namespace:read` and
-`namespace:manage-notifications` to receive it.
+`namespace:manage-notifications` to receive it. The server sends it only through
+a subscription.
 
 ### Service token warnings
 
@@ -354,9 +355,10 @@ resumes a subscription that the server or a person suspended. The change sets
 that subject from then on. A `version` that is not the stored version answers
 409 `sink.subscription-conflict`.
 
-A change of the kind, the target or the secrets of a destination suspends its
-active subscriptions with the reason `the destination of the sink changed`. A
-person resumes them with this route.
+A change of the URL of a destination, or of the access token of a `chat`
+destination, suspends its active subscriptions with the reason `the destination
+of the sink changed`. A person resumes them with this route. A change of only
+the signing keys suspends nothing.
 
 ### Delete a subscription
 
@@ -457,7 +459,7 @@ and the count of the repeats is in the next entry of that key
 | 409 | `sink.delivery-redeliver-limit` | The delivery has no redeliveries left |
 | 429 | `sink.delivery-too-soon` | The delivery stopped too recently. Wait for `Retry-After` seconds |
 | 422 | `sink.subscription-sink-not-found` | The namespace holds no destination with the ID in `sink` |
-| 409 | `sink.conflict` | The destination changed since you read it |
+| 409 | `sink.conflict` | The destination changed since you read it, or during the request |
 | 409 | `sink.signing-key-limit` | The destination has two signing keys. Delete one first |
 | 409 | `sink.signing-key-last` | The signing key is the only one of the destination. Add a new one first |
 | 404 | `sink.signing-key-not-found` | The destination has no signing key with the ID |

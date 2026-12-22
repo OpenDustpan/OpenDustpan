@@ -183,26 +183,40 @@ func TestAPendingDeliveryUsesTheActiveKeys(t *testing.T) {
 
 // TestARotationDuringASendSuspendsNothing proves that an attempt that a
 // rotation overtook is no failure of the receiver: a subscription whose
-// deliveries failed for a day stays active after it.
+// deliveries failed for a day stays active after it. When the server cannot
+// read the sink again, it does not know about the rotation, so the attempt
+// counts as each failed attempt does.
 func TestARotationDuringASendSuspendsNothing(t *testing.T) {
 	t.Parallel()
 
-	r := newRig(t)
-	r.seed()
-	r.senders = webhookSenders(fakeSender{err: notify.ErrTemporary, rec: nil})
-	r.runOnce()
-	r.now = r.now.Add(notify.SuspendAfter + time.Hour)
+	for name, tc := range map[string]struct {
+		readErr error
+		want    notify.SubscriptionState
+	}{
+		"a rotation":               {nil, notify.SubscriptionStateActive},
+		"a sink that nobody reads": {errSinkRead, notify.SubscriptionStateSuspended},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	inner := r.st
-	r.st = &rotatingStore{
-		notifStore: inner, once: sync.Once{}, readErr: nil, rotated: atomic.Bool{},
-		rotate: func() error { return r.addKey(inner) },
-	}
-	r.runOnce()
+			r := newRig(t)
+			r.seed()
+			r.senders = webhookSenders(fakeSender{err: notify.ErrTemporary, rec: nil})
+			r.runOnce()
+			r.now = r.now.Add(notify.SuspendAfter + time.Hour)
 
-	subs, err := inner.Subscriptions(t.Context(), r.scope)
-	if err != nil || len(subs) != 1 || subs[0].State != notify.SubscriptionStateActive {
-		t.Fatalf("subscriptions = %+v (%v), want one active", subs, err)
+			inner := r.st
+			r.st = &rotatingStore{
+				notifStore: inner, once: sync.Once{}, readErr: tc.readErr, rotated: atomic.Bool{},
+				rotate: func() error { return r.addKey(inner) },
+			}
+			r.tryRun(r.dispatcher())
+
+			subs, err := inner.Subscriptions(t.Context(), r.scope)
+			if err != nil || len(subs) != 1 || subs[0].State != tc.want {
+				t.Fatalf("subscriptions = %+v (%v), want one that is %s", subs, err, tc.want)
+			}
+		})
 	}
 }
 

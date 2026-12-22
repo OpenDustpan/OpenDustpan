@@ -166,9 +166,14 @@ Each subscription stays active during the rotation.
 A destination with `hostNeedsUpdate: true` needs a new URL first. The server
 answers 422 `sink.no-url` to a change of its keys.
 
-Each change of a key writes an audit entry and gives the administrators of the
-namespace one `sink.signing-key-changed`, with the ID of the key. A subscription
-to `sink.*` sends it to a destination.
+Each change of a key writes an audit entry and one notification
+`sink.signing-key-changed`, both with the ID of the key. The server sends the
+notification only through a subscription. To be told about each change, make a
+subscription to `sink.*` on a second destination, for example a chat.
+
+A restore of a backup brings back the signing keys of that backup. After a
+restore, compare `signingKeys` with the keys that you use. If a deleted key is
+back, rotate again.
 
 If your receiver refuses a message with 400, 401 or 403, the server does not
 send that message again. Fix the receiver, then

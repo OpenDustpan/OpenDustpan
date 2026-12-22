@@ -46,7 +46,7 @@ A change of only the signing keys of a webhook destination SHALL suspend no subs
 
 ### Requirement: The administrators learn of each change of a signing key
 
-Each write that adds or deletes a signing key of a webhook destination SHALL append one `sink.signing-key-changed` for the administrators of the scope in the same transaction. The notification SHALL name the key by its ID and SHALL hold no value.
+Each write that adds or deletes a signing key of a webhook destination SHALL append one `sink.signing-key-changed` for the administrators of the scope in the same transaction. The notification SHALL name the key by its ID and SHALL hold no value. The server SHALL send it only through a subscription whose creator can manage the notifications of the scope.
 
 #### Scenario: Add and delete
 - **WHEN** a person adds a key and deletes another

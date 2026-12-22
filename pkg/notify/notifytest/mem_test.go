@@ -298,24 +298,6 @@ func (m *memStore) PutSink(
 	}), notify.ErrInvalid)
 }
 
-// appendKeyNotice appends the notice of a write of s that changes the signing
-// keys of old, and nothing for another write.
-func (m *memStore) appendKeyNotice(old, s notify.Sink, e audit.Entry) error {
-	notice, changed := s.SigningKeyNotice(old.SecretRefs, s.Version+1, e)
-	if !changed {
-		return nil
-	}
-
-	add, err := m.planAppend([]notify.Notification{notice})
-	if err != nil {
-		return err
-	}
-
-	m.commitAppend(add)
-
-	return nil
-}
-
 // checkSinkWrite checks the write of s against the stored sink old, which is
 // the zero sink when ok is false.
 func checkSinkWrite(old notify.Sink, ok bool, s notify.Sink) error {
@@ -709,6 +691,24 @@ func (m *memStore) Redeliver(_ context.Context, id string, now time.Time, fence 
 
 		return nil
 	}), "delivery "+id)
+}
+
+// appendKeyNotice appends the notice of a write of s that changes the signing
+// keys of old, and nothing for another write.
+func (m *memStore) appendKeyNotice(old, s notify.Sink, e audit.Entry) error {
+	notice, changed := s.SigningKeyNotice(old.SecretRefs, s.Version+1, e)
+	if !changed {
+		return nil
+	}
+
+	add, err := m.planAppend([]notify.Notification{notice})
+	if err != nil {
+		return err
+	}
+
+	m.commitAppend(add)
+
+	return nil
 }
 
 // appendLocked appends ns to the outbox, each with the next sequence of

@@ -55,6 +55,9 @@ a notice to the administrators each time. The owner answered on 22 December
 
 ## Consequences
 
+- The dispatcher sends a notification only through a subscription, so the notice
+  of decision 2 reaches a person only where a subscription selects it. The
+  outbox and the audit log always have the record. The guide says so.
 - A person rotates a key and loses no notification.
 - A person with `namespace:manage-notifications` can add a key without a new
   approval by the creators of the subscriptions. That person knows the new key

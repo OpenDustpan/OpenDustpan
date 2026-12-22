@@ -17,7 +17,8 @@ import (
 // holds a value. It goes to the administrators of the scope. Its object is
 // NotificationsObject of the scope, so only a principal that can manage the
 // notifications of the scope reads it. The store of Subscriptions.PutSink
-// appends it in the transaction of the change.
+// appends it in the transaction of the change. The dedupe key has the time of the
+// change too, because a restore of a backup makes a version repeat.
 func (s Sink) SigningKeyNotice(refs []string, version int64, e audit.Entry) (Notification, bool) {
 	var none Notification
 
@@ -55,8 +56,14 @@ func (s Sink) SigningKeyNotice(refs []string, version int64, e audit.Entry) (Not
 		Links:      nil,
 		Attributes: attributes,
 		Recipients: []Recipient{{Principal: "", Group: "", Admins: true}},
-		DedupeKey:  s.ID + "/signing-key-changed/" + strconv.FormatInt(version, 10),
-		At:         e.At,
-		Sequence:   0,
+		DedupeKey: s.ID + "/signing-key-changed/" + strconv.FormatInt(
+			version,
+			10,
+		) + "/" + strconv.FormatInt(
+			e.At.UnixMilli(),
+			10,
+		),
+		At:       e.At,
+		Sequence: 0,
 	}.Fit(), true
 }
