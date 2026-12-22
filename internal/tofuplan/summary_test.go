@@ -29,7 +29,7 @@ const planSecret = "made-up-password"
 func planWith(change string) []byte {
 	return fmt.Appendf(
 		nil,
-		`{"format_version":"1.2","errored":false,"resource_changes":[{"address":"r.a","type":"r","change":%s}]}`,
+		`{"format_version":"1.2","planned_values":{},"errored":false,"resource_changes":[{"address":"r.a","type":"r","change":%s}]}`,
 		change,
 	)
 }
@@ -69,17 +69,22 @@ func fixtures() changeordertest.PlanFixtures {
 				Secrets:       nil,
 			},
 			{
-				Name: "no changes", Display: []byte(`{"format_version":"1.2","errored":false}`),
+				Name: "no changes", Display: []byte(`{"format_version":"1.2","planned_values":{},"errored":false}`),
 				Changes: nil, UnknownValues: 0, Masked: nil, Secrets: nil,
 			},
 		},
 		Hostile: hostilePlans(),
 		Unreadable: map[string][]byte{
-			"an empty document":    nil,
-			"another document":     []byte(`{"steps":[]}`),
-			"an unknown version":   []byte(`{"format_version":"2.0"}`),
-			"a plan with an error": []byte(`{"format_version":"1.2","errored":true}`),
-			"deferred changes":     []byte(`{"format_version":"1.2","deferred_changes":[{}]}`),
+			"an empty document":  nil,
+			"another document":   []byte(`{"steps":[]}`),
+			"an unknown version": []byte(`{"format_version":"2.0","planned_values":{}}`),
+			"only a version":     []byte(`{"format_version":"1.2"}`),
+			"a state": []byte(
+				`{"format_version":"1.0","terraform_version":"1.12.12","values":{"root_module":{}}}`,
+			),
+			"a plan with a state":  []byte(`{"format_version":"1.2","planned_values":{},"values":{"root_module":{}}}`),
+			"a plan with an error": []byte(`{"format_version":"1.2","planned_values":{},"errored":true}`),
+			"deferred changes":     []byte(`{"format_version":"1.2","planned_values":{},"deferred_changes":[{}]}`),
 			"a change of a text":   []byte(`{"format_version":"1.2","resource_changes":["x"]}`),
 			"a change with no name": []byte(
 				`{"format_version":"1.2","resource_changes":[{"change":{"actions":["create"]}}]}`,
@@ -87,7 +92,7 @@ func fixtures() changeordertest.PlanFixtures {
 			"no action":             planWith(`{"actions":[]}`),
 			"no list of actions":    planWith(`{"actions":"create"}`),
 			"an action of a number": planWith(`{"actions":[1]}`),
-			"an output of a text":   []byte(`{"format_version":"1.2","output_changes":{"a":"x"}}`),
+			"an output of a text":   []byte(`{"format_version":"1.2","planned_values":{},"output_changes":{"a":"x"}}`),
 			"a repeated mark": planWith(
 				`{"actions":["create"],"after":{"a":"x"},"after_sensitive":{"a":true},"after_sensitive":{}}`,
 			),
@@ -151,7 +156,7 @@ func hostilePlans() []changeordertest.PlanFixture {
 		},
 		changeordertest.PlanFixture{
 			Name: "a copy of a sensitive variable",
-			Display: []byte(`{"format_version":"1.2","variables":{"p":{"value":"hunter-two"}},` +
+			Display: []byte(`{"format_version":"1.2","planned_values":{},"variables":{"p":{"value":"hunter-two"}},` +
 				`"configuration":{"root_module":{"variables":{"p":{"sensitive":true}}}},"resource_changes":[` +
 				`{"address":"r.a","change":{"actions":["create"],"after":{"a":"hunter-two"},"before_sensitive":false,"after_sensitive":{}}}]}`),
 			Changes: nil, UnknownValues: 0, Masked: []string{"r.a /a"}, Secrets: []string{secret},
@@ -159,7 +164,7 @@ func hostilePlans() []changeordertest.PlanFixture {
 		changeordertest.PlanFixture{
 			Name: "a copy of a sensitive output",
 			Display: []byte(
-				`{"format_version":"1.2","output_changes":{"o":{"actions":["create"],"after":"hunter-two","after_sensitive":true}},` +
+				`{"format_version":"1.2","planned_values":{},"output_changes":{"o":{"actions":["create"],"after":"hunter-two","after_sensitive":true}},` +
 					`"resource_changes":[{"address":"r.a","change":{"actions":["create"],"after":{"a":"hunter-two"},"before_sensitive":false,"after_sensitive":{}}}]}`,
 			),
 			Changes:       nil,
