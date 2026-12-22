@@ -20,7 +20,7 @@
 
 - [ ] 2.1 Implement the failed writers in increments. Keep the read integration in 2.2.
   - [ ] 2.1.1 Implement the internal comparison and combination rules. Pass 1.1.1 without a database.
-  - [ ] 2.1.2 Add the result and lookup indexes in both stores with backup coverage. Verify upgrade from retained ends and round-trip a winning success followed by an older failure. Check both query plans for scoped lookups.
+  - [ ] 2.1.2 Add the result table and indexes to both baselines in place. On both stores round-trip a winning success through same-version portable backup and restore. Verify it against retained ends, then deliver an older failure and check that the badge stays clear. Check both query plans for scoped lookups.
   - [ ] 2.1.3 Bind and serialize the job transition and result in one fenced transaction. Pass 1.1.2 and job rollback cases in 1.1.4 including retries.
   - [ ] 2.1.4 Bind the stack save to the same fold and lock. Pass 1.1.3 and update rollback cases in 1.1.4, including standalone changes and failed dependency reads.
   - [ ] 2.1.5 Verify atomic delete, purge and same-ID rebuild for stacks and workspaces. Race a late end against deletion. Check rename, same-name replacement, damaged backup, restart and takeover against the replay result on both stores.

@@ -16,7 +16,7 @@ Inventory shows per-unit states from several writers. This change adds the job-m
 
 - `internal/store/jobstore/apply.go` sets `StateChangedAt` from the transaction clock. Use terminal `jobs.state_changed_at_ms`, never `updated_at_ms`, phase time or replay time. Decode the spec in `jobs.body` with the job codec for apply or destroy. `current_operation` identifies a durable operation. Use the job ID for manual, scheduled, retried and background jobs alike.
 - `internal/api/pulumi/updates.go` passes the authenticated principal's `JobTokenID()` at start. Use persisted `updates.job_id` when present, even before a job ends. Otherwise use the standalone `(stack_id, id)` within that stack. Never infer linkage from CLI metadata, names or timing. See `TestPulumiUpdateIdentity`. Use `ended_at_ms` from `stack.Update.end` only for non-dry-run update, destroy and import. `Mutates()` also admits other kinds.
-- Count only terminal succeeded and failed results. Cancellation requests and claim loss alone have no result. In `pkg/job/state.go` a canceling job can still fail or succeed. Honor that result. An actual canceled job or `cancelled` update contributes nothing, even to the clock.
+- Count only terminal succeeded and failed results. Cancellation requests and claim loss alone have no result. In `pkg/job/phase.go`, `AfterLostClaim` preserves the claim or release event unless a recorded step can change resources. If such a step started, even if it finished before the executor stopped, the function returns `EventPhaseFailed`. Count the resulting failed apply or destroy at its committed terminal transition, never at claim expiry. In `pkg/job/state.go` a canceling job can still fail or succeed. Honor that result. An actual canceled job or `cancelled` update contributes nothing, even to the clock.
 
 ### Failed write and read path (agent decisions)
 
@@ -28,10 +28,13 @@ The winner alone loses A's failure at 10 after B succeeds at 20 and A succeeds a
 
 Key the result by `(namespace_id, unit_id)` with a failed-only index in that order. Join on both IDs for ListUnits, GetUnit and QueryUnits and check the returned scope in the adapter. Match failed in SQL with the other states by OR, AND with other filters before paging. Keep unit:read and expose only state and since. RFC 26 surveys inventory UX. ADR 265 puts failed first so a user can find the affected unit even when another state also applies.
 
-Delete the result on soft delete and purge in the same transaction. If deletion wins the lock, a late end must never recreate the result. Preserve the existing source transition rules for deleted units. Distinguish confirmed deletion from a lookup error. Rebuild from retained ends on same-ID stack or workspace restore before making the unit visible. Keep it across rename. For upgrade and portable backup restore validate source scope and rebuild the same fold for live units before serving reads. Check any supplied result against that fold. Never assign a missing link by guesswork or substitute restore time. Restart and takeover need no history scan.
+Delete the result on soft delete and purge in the same transaction. If deletion wins the lock, a late end must never recreate the result. Preserve the existing source transition rules for deleted units. Distinguish confirmed deletion from a lookup error. Rebuild from retained ends on same-ID stack or workspace restore before making the unit visible. Keep it across rename. Restart and takeover need no history scan.
+
+For a same-version portable backup restore, validate source scope and recompute the winner from retained ends for each live unit before serving reads. Check any supplied result against that fold. Never assign a missing link by guesswork or substitute restore time.
 
 ## ADR check
 
+- ADR 322 decision 1 and ADR 324 decision 1 (owner) remain current. Before the first tag, edit each dialect’s baseline in place. Opening a database with a different baseline fails with `ErrSchemaDiverged`. Neither restore path upgrades or backfills a divergent database.
 - ADR 265 decisions 7 and 10–13 are current (no changes). “Both write the same fact, so the result is the same whichever comes last.” The two fenced writers preserve the existing badge order, wire fields and filter. No conflict.
 - ADR 362 decision 1 (owner), extended for other references by ADRs 424 and 435, remains current. “I literally have no idea why we would ever use natural keys for any entity the user can rename or delete and recreate.” Stable IDs keep a replacement unit separate. No conflict.
 

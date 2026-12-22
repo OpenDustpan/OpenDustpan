@@ -162,7 +162,11 @@ The server SHALL leave both the failure bit and the winning key unchanged for al
 
 #### Scenario: ignored ends cannot advance the clock
 - **WHEN** Between failure at 10 and delivery of a different success at 20, an excluded end at 30 arrives
-- **THEN** Failure stays until the success clears it. Repeat for dry run, preview, refresh, restore, resource import, plan, drift, bare state upload, cancellation, timeout, lost claim, supersession, rejection and denial without a qualifying result.
+- **THEN** Failure stays until the success clears it. Repeat for dry run, preview, refresh, restore, resource import, plan, drift, bare state upload, cancellation, timeout, claim loss alone, supersession, rejection and denial without a qualifying result.
+
+#### Scenario: claim loss after a change began
+- **WHEN** An apply or destroy loses its claim during a resource-changing step or after that step finishes but before the phase ends
+- **THEN** Claim expiry alone leaves the winner unchanged. When the store commits the failed job transition, that failure counts at the job transition time, even if the job was canceling.
 
 #### Scenario: cancellation races a real result
 - **WHEN** An apply in canceling ends failed or succeeded instead of canceled
@@ -181,7 +185,7 @@ The server SHALL commit each eligible end and its result together under the same
 - **THEN** No failed result is recreated for the deleted unit or written to its replacement.
 
 #### Scenario: restore and replacement
-- **WHEN** A deleted unit returns under the same ID or a backup restores its retained ends
+- **WHEN** A deleted unit returns under the same ID or a same-version portable backup restores its retained ends
 - **THEN** Inventory shows the same winner and since as a replay, with no transfer to a same-name replacement or another namespace.
 
 #### Scenario: matching unit beyond the first page
@@ -190,10 +194,10 @@ The server SHALL commit each eligible end and its result together under the same
 
 ### Requirement: clear-live-on-terminal
 
-When a job for a unit ends as cancelled, timed out, lost-claim or superseded, the server SHALL clear its live states.
+When a job for a unit reaches a terminal state, the server SHALL clear its live states.
 
 #### Scenario: cancelled clears live states
-- **WHEN** A job for the unit ends as cancelled, timed out, lost-claim or superseded
+- **WHEN** A job for the unit ends canceled, times out or is superseded with a terminal result, or ends failed after losing its claim
 - **THEN** Inventory shows no running, queued or awaiting-approval for that job.
 
 ### Requirement: reconcile-live-states
