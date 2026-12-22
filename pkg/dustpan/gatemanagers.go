@@ -91,6 +91,15 @@ func (m gateManagers) EachManager(
 		return nil
 	}
 
+	temporary, err := m.isTemporary(ctx, subject.PrincipalID)
+	if err != nil {
+		return err
+	}
+
+	if temporary {
+		return gate.ErrNoLastingManager
+	}
+
 	_, err = visit(subject)
 
 	return err
@@ -101,15 +110,9 @@ func (m gateManagers) EachManager(
 func (m gateManagers) manager(ctx context.Context, p principal.Principal) (gate.Subject, bool, error) {
 	var none gate.Subject
 
-	if m.temporary != nil {
-		_, err := m.temporary.GetTempAdmin(ctx, p.ID)
-		if err == nil {
-			return none, false, nil
-		}
-
-		if !errors.Is(err, tempadmin.ErrNotFound) {
-			return none, false, fmt.Errorf("temporary administrator %q: %w", p.ID, err)
-		}
+	temporary, err := m.isTemporary(ctx, p.ID)
+	if err != nil || temporary {
+		return none, false, err
 	}
 
 	var person identity.Principal
@@ -122,4 +125,23 @@ func (m gateManagers) manager(ctx context.Context, p principal.Principal) (gate.
 	}
 
 	return subject, !subject.BreakGlassAccount, nil
+}
+
+// isTemporary reports whether the principal id is a temporary administrator. A
+// caller with no principal record has no id and is none.
+func (m gateManagers) isTemporary(ctx context.Context, id string) (bool, error) {
+	if m.temporary == nil || id == "" {
+		return false, nil
+	}
+
+	_, err := m.temporary.GetTempAdmin(ctx, id)
+	if errors.Is(err, tempadmin.ErrNotFound) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("temporary administrator %q: %w", id, err)
+	}
+
+	return true, nil
 }

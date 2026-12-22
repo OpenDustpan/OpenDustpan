@@ -95,6 +95,22 @@ func lockoutCases() []lockoutCase {
 		{"services", `forbid (principal, action, resource) when { context.principal.kind == "service" };`, nil},
 		{"old sign-in", `forbid (principal, action, resource) unless { context.authAgeSeconds < 900 };`, nil},
 		{
+			"every sign-in that is not of this second",
+			`forbid (principal, action, resource) when { context.authAgeSeconds > 0 };`, both,
+		},
+		{
+			"a sign-in after one minute",
+			`forbid (principal, action, resource) unless { context.authAgeSeconds < 60 };`, both,
+		},
+		{
+			"a new sign-in", `forbid (principal, action, resource) when { context.authAgeSeconds < 60 };`, both,
+		},
+		{
+			"a new sign-in of one group and an old one of the others",
+			`forbid (principal, action, resource) when { context.authAgeSeconds < 60 && principal in ` + platformGroup +
+				` || context.authAgeSeconds >= 60 && !(principal in ` + platformGroup + `) };`, both,
+		},
+		{
 			"access tokens",
 			`forbid (principal, action, resource) when { context.principal.credential == "access-token" };`, nil,
 		},
@@ -213,15 +229,15 @@ func (callerManages) EachManager(
 	_ context.Context, caller identity.Principal, _ identity.Action, _ identity.Object,
 	visit func(gate.Subject) (bool, error),
 ) error {
-	_, err := visit(manager("prn-"+caller.Subject, gate.PrincipalPerson))
+	_, err := visit(manager("prn-" + caller.Subject))
 
 	return err
 }
 
 // manager returns a person of the record id in groups, with a session.
-func manager(id string, kind gate.PrincipalKind, groups ...string) gate.Subject {
+func manager(id string, groups ...string) gate.Subject {
 	return gate.Subject{
-		ID: id, PrincipalID: id, GroupIDs: groups, Kind: kind, Credential: gate.CredentialSession,
+		ID: id, PrincipalID: id, GroupIDs: groups, Kind: gate.PrincipalPerson, Credential: gate.CredentialSession,
 		AuthAt: time.Time{}, BreakGlassAccount: false, Job: nil,
 	}
 }
@@ -253,6 +269,21 @@ func (m *fakeManagers) EachManager(
 	return m.err
 }
 
+// wantCall fails the test when m was not asked for the action that deletes a
+// limit of scope.
+func (m *fakeManagers) wantCall(t *testing.T, scope gate.Scope) {
+	t.Helper()
+
+	action, obj := identity.ActionNamespaceManageGates, identity.NamespaceObject("acme")
+	if scope == gate.InstallationScope() {
+		action, obj = identity.ActionInstallationManageGates, identity.ServerObject()
+	}
+
+	if m.action != action || m.object != obj {
+		t.Fatalf("asked for %s on %s, want %s on %s", m.action, m.object, action, obj)
+	}
+}
+
 const (
 	exceptPlatform = `forbid (principal, action, resource) unless { principal in ` + platformGroup + ` };`
 	onlyPlatform   = `forbid (principal, action, resource) when { principal in ` + platformGroup + ` };`
@@ -268,7 +299,7 @@ func TestPutAccessLimitKeepsAManager(t *testing.T) {
 	stored := func(scope gate.Scope, id gate.ID, policy string) gate.AccessLimit {
 		return gate.AccessLimit{Scope: scope, ID: id, Version: 1, Policy: policy}
 	}
-	out, in := manager("prn-out", gate.PrincipalPerson), manager("prn-in", gate.PrincipalPerson, "grp-platform")
+	out, in := manager("prn-out"), manager("prn-in", "grp-platform")
 
 	for name, tc := range map[string]struct {
 		scope    gate.Scope
@@ -277,40 +308,47 @@ func TestPutAccessLimitKeepsAManager(t *testing.T) {
 		stored   []gate.AccessLimit
 		refused  bool
 		visited  int
+		checked  int
 	}{
-		"no manager meets the exception": {inst, exceptPlatform, []gate.Subject{out}, nil, true, 1},
-		"one manager meets it":           {inst, exceptPlatform, []gate.Subject{out, in, out}, nil, false, 2},
-		"every manager is limited":       {acme, onlyPlatform, []gate.Subject{in, in}, nil, true, 2},
-		"there is no manager":            {acme, onlyPlatform, nil, nil, false, 0},
+		"no manager meets the exception": {inst, exceptPlatform, []gate.Subject{out}, nil, true, 1, 0},
+		"one manager meets it":           {inst, exceptPlatform, []gate.Subject{out, in, out}, nil, false, 2, 0},
+		"every manager is limited":       {acme, onlyPlatform, []gate.Subject{in, in}, nil, true, 2, 0},
+		"there is no manager":            {acme, onlyPlatform, nil, nil, false, 0, 0},
 		"with another limit of the scope": {
 			acme, exceptPlatform,
 			[]gate.Subject{out, in},
 			[]gate.AccessLimit{stored(acme, "other", onlyPlatform)},
-			true, 2,
+			true, 2, 0,
 		},
 		"with a limit of the installation": {
 			acme, exceptPlatform,
 			[]gate.Subject{out, in},
 			[]gate.AccessLimit{stored(inst, "other", onlyPlatform)},
-			true, 2,
+			true, 2, 0,
 		},
 		"a limit of the namespace does not hold for the installation": {
 			inst, exceptPlatform,
 			[]gate.Subject{in},
 			[]gate.AccessLimit{stored(acme, "other", onlyPlatform)},
-			false, 1,
+			false, 1, 0,
+		},
+		"next to limits that let the manager pass": {
+			acme, exceptPlatform,
+			[]gate.Subject{in},
+			[]gate.AccessLimit{stored(acme, "other", exceptPlatform), stored(inst, "wide", exceptPlatform)},
+			false, 1, 2,
 		},
 		"in the place of the stored limit": {
 			acme, exceptPlatform,
 			[]gate.Subject{in},
 			[]gate.AccessLimit{stored(acme, "no-writes", onlyPlatform)},
-			false, 1,
+			false, 1, 0,
 		},
 		"a stored limit in error": {
 			acme, exceptPlatform,
 			[]gate.Subject{in},
 			[]gate.AccessLimit{stored(acme, "other", `forbid (principal, action`)},
-			true, 1,
+			true, 1, 0,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -334,19 +372,53 @@ func TestPutAccessLimitKeepsAManager(t *testing.T) {
 				t.Fatalf("PutAccessLimit() = %v with %d writes, want refused %t", err, len(st.writes), tc.refused)
 			}
 
-			if managers.visited != tc.visited {
-				t.Fatalf("asked about %d managers, want %d", managers.visited, tc.visited)
+			if len(st.checked) != tc.checked || managers.visited != tc.visited {
+				t.Fatalf("the write names %v and the save asked %d managers, want %d limits and %d managers",
+					st.checked, managers.visited, tc.checked, tc.visited)
 			}
 
-			action, obj := identity.ActionNamespaceManageGates, identity.NamespaceObject("acme")
-			if tc.scope == inst {
-				action, obj = identity.ActionInstallationManageGates, identity.ServerObject()
-			}
-
-			if managers.action != action || managers.object != obj {
-				t.Fatalf("asked for %s on %s, want %s on %s", managers.action, managers.object, action, obj)
-			}
+			managers.wantCall(t, tc.scope)
 		})
+	}
+}
+
+// TestPutAccessLimitStopsTheWalk proves that a save asks about no more than 500
+// managers and is then refused.
+func TestPutAccessLimitStopsTheWalk(t *testing.T) {
+	t.Parallel()
+
+	const most = 500
+
+	managers := &fakeManagers{
+		subjects: slices.Repeat([]gate.Subject{manager("prn-out")}, most+1),
+		err:      nil, visited: 0, action: "", object: identity.Object{},
+	}
+	svc, st := newManagedService(t, managers)
+
+	limit := goodLimit(gate.InstallationScope())
+	limit.Policy = exceptPlatform
+
+	_, err := svc.PutAccessLimit(t.Context(), limit, 0, callerPrincipal(), callerEntry())
+	if !errors.Is(err, gate.ErrInvalid) || len(st.writes) != 0 || managers.visited != most {
+		t.Fatalf("PutAccessLimit() = %v with %d writes and %d managers, want ErrInvalid, none and %d",
+			err, len(st.writes), managers.visited, most)
+	}
+}
+
+// TestPutAccessLimitNeedsALastingManager proves that a save is refused, with a
+// text that says why, while only a temporary administrator manages the gates.
+func TestPutAccessLimitNeedsALastingManager(t *testing.T) {
+	t.Parallel()
+
+	svc, st := newManagedService(t, &fakeManagers{
+		subjects: nil, err: gate.ErrNoLastingManager, visited: 0, action: "", object: identity.Object{},
+	})
+
+	_, err := svc.PutAccessLimit(
+		t.Context(), goodLimit(gate.NamespaceScope("acme")), 0, callerPrincipal(), callerEntry(),
+	)
+	if !errors.Is(err, gate.ErrInvalid) || !errors.Is(err, gate.ErrNoLastingManager) || len(st.writes) != 0 {
+		t.Fatalf("PutAccessLimit() = %v with %d writes, want ErrInvalid and no write", err, len(st.writes))
 	}
 }
 
@@ -356,7 +428,7 @@ func newManagedService(t *testing.T, managers gate.ManagerSource) (*gate.ConfigS
 
 	st := &objectStore{
 		Store: nil, writes: nil, stored: nil, gates: recordedGates{Objects: nil, store: nil},
-		limits: nil, limitsErr: nil,
+		limits: nil, limitsErr: nil, checked: nil,
 	}
 
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{

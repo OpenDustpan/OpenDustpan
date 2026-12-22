@@ -83,18 +83,28 @@ the limit set. A `permit` in a limit set was refused at save.
       installation.
     - The second rule holds for the manage action of the scope of the limit,
       so `installation:manage-gates` for a limit of the installation. The
-      save evaluates the limit with the engine. It refuses a limit that
-      refuses every person with a new sign-in: a limit with no exception, a
-      limit that names only a kind or a credential, and a policy that gives an
-      error.
+      save evaluates the limit with the engine, for a sign-in of this second
+      and for one that is 5 minutes old. A person must pass both. The save
+      refuses a limit that refuses every person that it tries: a limit with no
+      exception, a limit that names only a kind or a credential, and a policy
+      that gives an error. It tries a person in no group, in each group that
+      the limit names, in all of them and in all but one.
     - The save also evaluates the limit, next to the stored limits, for each
       person who holds the manage action through a stored grant. It refuses
       the limit when none of them could still use the action. A break-glass
       account and a temporary administrator do not count. When no such person
-      exists, the save evaluates the limit for the caller.
+      exists, the save evaluates the limit for the caller, and it refuses the
+      limit when the caller is a temporary administrator. The save asks about
+      at most 500 persons, and refuses the limit when none of them passes.
+    - The store compares the other limits of the installation and of the
+      namespace again in the transaction of the write. When they changed after
+      the check, the save fails with a conflict. So two saves at the same time
+      cannot leave nobody together.
 
     A later change can still leave nobody, for example an ended grant or a
-    changed group. A session of a break-glass account is then the way out
+    changed group. The save also does not know if a person can sign in: a
+    person with a grant counts, also with no password and no identity
+    provider. A session of a break-glass account is then the way out
     (decision 7).
 
     A limit that reads a unit label holds only while the label is there. A

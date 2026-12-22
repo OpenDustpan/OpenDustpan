@@ -2,6 +2,7 @@ package gate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -14,6 +15,13 @@ import (
 // stable ID that the server makes, so no record can hold it.
 const probePrincipal = "lockout-probe"
 
+// ErrNoLastingManager reports that only a temporary administrator can manage the
+// gates.
+var ErrNoLastingManager = errors.New("only a temporary administrator can manage the gates")
+
+// errNoManagerSource reports a service with no ManagerSource.
+var errNoManagerSource = errors.New("no check of who can delete an access limit is configured")
+
 // ManagerSource gives the persons who can manage the gates.
 type ManagerSource interface {
 	// EachManager calls visit with the Subject of each person who can do
@@ -22,8 +30,9 @@ type ManagerSource interface {
 	// access limits do not hold for it, and a temporary administrator, because
 	// it cannot sign in again. When no person is left, it gives caller with its
 	// own credential, unless caller is a break-glass account: a new
-	// installation has only its bootstrap administrator. It stops when visit
-	// returns false or an error, and returns that error. It does not read the
+	// installation has only its bootstrap administrator. It returns
+	// ErrNoLastingManager when caller is then a temporary administrator. It
+	// stops when visit returns false or an error, and returns that error. It does not read the
 	// access limits.
 	EachManager(
 		ctx context.Context, caller identity.Principal, action identity.Action, obj identity.Object,
@@ -45,27 +54,47 @@ type ManagerSource interface {
 // Both checks fail closed: with no answer, the save fails. A later change, for
 // example of a grant or of a group, can still leave nobody. A break-glass
 // account is outside the limits and can then delete the limit.
-func (s *ConfigService) checkNoLockout(ctx context.Context, l AccessLimit, caller identity.Principal) error {
+//
+// It returns the other limits that it read. The write stores l only while these
+// are the stored ones, so two saves at the same time cannot leave nobody
+// together.
+func (s *ConfigService) checkNoLockout(
+	ctx context.Context, l AccessLimit, caller identity.Principal,
+) ([]ObjectRef, error) {
 	names, err := s.engine.LimitNames(ctx, l.Policy)
 	if err != nil {
-		return fmt.Errorf("read the names of %s: %w", l.PolicyID(), err)
+		return nil, fmt.Errorf("read the names of %s: %w", l.PolicyID(), err)
 	}
 
 	// The server evaluates a limit of a narrower scope for no action on the
 	// installation, so such a text says something that never holds.
 	if l.Scope.Level() != LevelInstallation &&
 		slices.Contains(names.Actions, string(identity.ActionInstallationManageGates)) {
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"%w: only an access limit of the installation can name %s",
 			ErrInvalid, identity.ActionInstallationManageGates,
 		)
 	}
 
-	if err := s.checkPersons(ctx, l, names); err != nil {
-		return err
+	if personErr := s.checkPersons(ctx, l, names); personErr != nil {
+		return nil, personErr
 	}
 
-	return s.checkManagers(ctx, l, caller)
+	limits, err := s.limitsWith(ctx, l)
+	if err != nil {
+		return nil, err
+	}
+
+	if managerErr := s.checkManagers(ctx, l, limits, caller); managerErr != nil {
+		return nil, managerErr
+	}
+
+	others := make([]ObjectRef, 0, len(limits))
+	for i := range limits[1:] {
+		others = append(others, limits[1+i].Ref())
+	}
+
+	return others, nil
 }
 
 // checkPersons refuses l when l alone refuses a manage action of the gates to
@@ -81,8 +110,8 @@ func (s *ConfigService) checkPersons(ctx context.Context, l AccessLimit, names L
 
 		if !open {
 			return fmt.Errorf(
-				"%w: the access limit refuses %s to every person, so nobody could delete it: "+
-					"name the actions that it forbids, or except a group with unless",
+				"%w: the access limit refuses %s to each person that the server tries, with and without the "+
+					"groups that it names, so it cannot show that somebody could delete the limit: name the actions that it forbids, or except a group with unless",
 				ErrInvalid, calls[i].Action,
 			)
 		}
@@ -92,8 +121,10 @@ func (s *ConfigService) checkPersons(ctx context.Context, l AccessLimit, names L
 }
 
 // checkManagers refuses l when no person who can manage the gates of its scope
-// now could still do so.
-func (s *ConfigService) checkManagers(ctx context.Context, l AccessLimit, caller identity.Principal) error {
+// now could still do so with limits, which hold l.
+func (s *ConfigService) checkManagers(
+	ctx context.Context, l AccessLimit, limits []AccessLimit, caller identity.Principal,
+) error {
 	if l.Scope.Level() != LevelInstallation && l.Scope.Level() != LevelNamespace {
 		return nil
 	}
@@ -102,57 +133,61 @@ func (s *ConfigService) checkManagers(ctx context.Context, l AccessLimit, caller
 	call := manageGatesCalls(l.Scope)[0]
 	call.Principal = caller
 
-	open, err := s.leavesAManager(ctx, l, call)
+	open, err := s.leavesAManager(ctx, limits, call)
+	if errors.Is(err, ErrNoLastingManager) {
+		return fmt.Errorf("%w: %w: give the role to a person first", ErrInvalid, err)
+	}
+
 	if err != nil {
-		return err
+		return fmt.Errorf("check who can delete %s: %w: %w", l.PolicyID(), ErrUnavailable, err)
 	}
 
 	if !open {
 		return fmt.Errorf(
-			"%w: with the access limit, no person who holds %s could still use it, so nobody could delete the limit: "+
-				"except a group with unless that has such a person",
-			ErrInvalid, call.Action,
+			"%w: with the access limit, none of the first %d persons who hold %s could still use it, so nobody "+
+				"could delete the limit: except a group with unless that has such a person",
+			ErrInvalid, maxManagers, call.Action,
 		)
 	}
 
 	return nil
 }
 
-// leavesAManager reports whether one of the managers can still do call when l
-// is stored next to the other limits that hold for the object of call. It is
-// true when there is no manager: l then takes the action from nobody.
-func (s *ConfigService) leavesAManager(ctx context.Context, l AccessLimit, call AccessCall) (bool, error) {
+// maxManagers is the most persons that one save asks about. Each one costs
+// reads and an evaluation, so the walk needs an end. With none that passes up
+// to there, the save fails.
+const maxManagers = 500
+
+// leavesAManager reports whether one of the managers can still do call under
+// limits. It is true when there is no manager: the limits then take the action
+// from nobody.
+func (s *ConfigService) leavesAManager(ctx context.Context, limits []AccessLimit, call AccessCall) (bool, error) {
 	// Defense in depth: NewConfigService does not check this port, and a
 	// service with no managers must refuse, not store.
 	if s.managers == nil {
-		return false, fmt.Errorf("%w: no check of who can delete an access limit is configured", ErrUnavailable)
+		return false, errNoManagerSource
 	}
 
-	limits, err := s.limitsWith(ctx, l)
-	if err != nil {
-		return false, err
-	}
+	found, open := 0, false
 
-	found, open := false, false
-
-	err = s.managers.EachManager(ctx, call.Principal, call.Action, call.Object, func(m Subject) (bool, error) {
-		found = true
+	err := s.managers.EachManager(ctx, call.Principal, call.Action, call.Object, func(m Subject) (bool, error) {
+		found++
 
 		passes, evalErr := s.anyPasses(ctx, limits, call, []Subject{m})
 		open = open || passes
 
-		return !open, evalErr
+		return !open && found < maxManagers, evalErr
 	})
 	if err != nil {
-		return false, fmt.Errorf("check who can delete %s: %w: %w", l.PolicyID(), ErrUnavailable, err)
+		return false, fmt.Errorf("ask about each manager: %w", err)
 	}
 
-	return open || !found, nil
+	return open || found == 0, nil
 }
 
 // limitsWith returns the limits that hold for the gates of the scope of l when
 // l is stored: the stored ones of the installation and of the scope, with l in
-// the place of the one that it replaces.
+// the place of the one that it replaces. l is the first one.
 func (s *ConfigService) limitsWith(ctx context.Context, l AccessLimit) ([]AccessLimit, error) {
 	scopes := []Scope{InstallationScope()}
 	if l.Scope.Level() != LevelInstallation {
@@ -246,8 +281,13 @@ func probe(id string, groups []string) Subject {
 	}
 }
 
-// anyPasses reports whether limits let one of persons do call right after a
-// sign-in.
+// probeAges returns the ages of the sign-in, in seconds, at which a person must
+// pass: right after it, and 5 minutes later. The age of a real call is rarely 0,
+// so a limit that lets only a new sign-in pass must leave time for the delete.
+func probeAges() []int64 { return []int64{0, 300} }
+
+// anyPasses reports whether limits let one of persons do call at each of
+// probeAges.
 func (s *ConfigService) anyPasses(
 	ctx context.Context, limits []AccessLimit, call AccessCall, persons []Subject,
 ) (bool, error) {
@@ -256,19 +296,25 @@ func (s *ConfigService) anyPasses(
 		set.Policies = append(set.Policies, accessLimitPolicy(l))
 	}
 
-	requests := make([]Request, 0, len(persons))
+	ages := probeAges()
+	requests := make([]Request, 0, len(persons)*len(ages))
+
 	for i := range persons {
-		requests = append(requests, Request{
-			ID: strconv.Itoa(i), Principal: persons[i].PolicyPrincipal(), Groups: persons[i].GroupIDs,
-			Action: string(call.Action), Resource: call.Object, Facts: nil,
-			Access: &AccessFacts{
-				Schema:         accessSchema(),
-				Principal:      PrincipalFacts{Kind: persons[i].Kind, Credential: persons[i].Credential},
-				AuthAgeSeconds: 0,
-				Unit:           AccessUnitFacts{Collection: "", Labels: nil},
-				Ref:            "", RefProtected: false, EventSource: "",
-			},
-		})
+		person := &persons[i]
+
+		for _, age := range ages {
+			requests = append(requests, Request{
+				ID: strconv.Itoa(len(requests)), Principal: person.PolicyPrincipal(), Groups: person.GroupIDs,
+				Action: string(call.Action), Resource: call.Object, Facts: nil,
+				Access: &AccessFacts{
+					Schema:         accessSchema(),
+					Principal:      PrincipalFacts{Kind: person.Kind, Credential: person.Credential},
+					AuthAgeSeconds: age,
+					Unit:           AccessUnitFacts{Collection: "", Labels: nil},
+					Ref:            "", RefProtected: false, EventSource: "",
+				},
+			})
+		}
 	}
 
 	answers, err := s.engine.Evaluate(ctx, set, requests)
@@ -284,7 +330,13 @@ func (s *ConfigService) anyPasses(
 		)
 	}
 
-	return slices.ContainsFunc(answers, func(a Answer) bool {
-		return len(a.Matched) == 0 && len(a.Diagnostics) == 0
-	}), nil
+	refused := func(a Answer) bool { return len(a.Matched) != 0 || len(a.Diagnostics) != 0 }
+
+	for own := range slices.Chunk(answers, len(ages)) {
+		if !slices.ContainsFunc(own, refused) {
+			return true, nil
+		}
+	}
+
+	return false, nil
 }

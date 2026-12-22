@@ -166,6 +166,9 @@ func TestGateManagersLeaveOutWhoCannotSignInAgain(t *testing.T) {
 		t.Fatalf("managers for a break-glass caller = %+v, want none", got)
 	}
 
+	caller.Subject = temp.Subject
+	wantNoLastingManager(t, f.managers, caller)
+
 	ada := f.siteAdministrator(t, "ada")
 	group := createGroup(t, f.principals, "platform")
 
@@ -177,6 +180,24 @@ func TestGateManagersLeaveOutWhoCannotSignInAgain(t *testing.T) {
 	if len(got) != 1 || got[0].PrincipalID != ada.ID || got[0].Credential != gate.CredentialSession ||
 		!slices.Equal(got[0].GroupIDs, []string{group.ID}) {
 		t.Fatalf("managers = %+v, want only ada with a session and its group", got)
+	}
+}
+
+// wantNoLastingManager fails the test when m gives a manager for caller, or not
+// the error that names the temporary administrator.
+func wantNoLastingManager(t *testing.T, m gateManagers, caller identity.Principal) {
+	t.Helper()
+
+	err := m.EachManager(
+		t.Context(), caller, identity.ActionInstallationManageGates, identity.ServerObject(),
+		func(s gate.Subject) (bool, error) {
+			t.Errorf("a temporary administrator counts as the manager %+v", s)
+
+			return true, nil
+		},
+	)
+	if !errors.Is(err, gate.ErrNoLastingManager) {
+		t.Fatalf("EachManager for a temporary administrator = %v, want ErrNoLastingManager", err)
 	}
 }
 

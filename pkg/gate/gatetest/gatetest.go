@@ -133,7 +133,14 @@ func pid(scope gate.Scope, id gate.ID) gate.PolicyID {
 func StoreCases() []StoreCase {
 	fx := newFixtures()
 
-	return slices.Concat(objectCases(&fx), objectRuleCases(&fx), unitCases(&fx), settingsCases(&fx), recordCases(&fx))
+	return slices.Concat(
+		objectCases(&fx),
+		checkedCases(&fx),
+		objectRuleCases(&fx),
+		unitCases(&fx),
+		settingsCases(&fx),
+		recordCases(&fx),
+	)
 }
 
 // unitCases returns the cases of the configuration of a unit: it keys on the

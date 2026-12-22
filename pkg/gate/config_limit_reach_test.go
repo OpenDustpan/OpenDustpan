@@ -93,7 +93,7 @@ func TestPutAccessLimitChecksTheGroupReach(t *testing.T) {
 
 			st := &objectStore{
 				Store: nil, writes: nil, stored: nil, gates: recordedGates{Objects: nil, store: nil},
-				limits: nil, limitsErr: nil,
+				limits: nil, limitsErr: nil, checked: nil,
 			}
 
 			svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
