@@ -70,6 +70,18 @@ once, closes the pipe, and never writes the token to its output or to a log.
    close-on-exec on each descriptor that it got from the runner, except the
    handoff pipe until it reads it. A step gets only its standard input,
    output and error.
+
+   With no step user, it must have no capability. When it has one, it empties
+   its capability sets and starts its own binary again in the same process. The
+   second start has the variable `DUSTPAN_LAUNCHER_RESTARTED`. A second start
+   that still has a capability stops with the exit code 67.
+
+   It reads its capability sets from `/proc/self/status`. When a line is missing,
+   for example `CapAmb`, it stops with the exit code 67, and the message names
+   the line. An old gVisor may be the reason. This statement comes from reading
+   the gVisor source. Nobody ran the launcher on an old gVisor or on a current
+   gVisor. See
+   [What the launcher needs](../guides/runner-step-user.md#what-the-launcher-needs).
 2. It checks that the secrets directory is on `tmpfs` or `ramfs`, and creates
    in it a directory with mode 0700. It deletes that directory at the end.
 3. It reads the handoff token and exchanges it at `POST /runner/v1/session`
@@ -126,6 +138,35 @@ variables. The variables of the launcher are `DUSTPAN_JOB_ID`,
 `LANG`, that starts with `DUSTPAN_`, or that names a credential, fails the
 step before its program starts.
 
+A step of the role `tool` of an OpenTofu job also gets `TF_CLI_CONFIG_FILE`.
+It names the file `tofu.tfrc` in the directory of the step. The file names the
+credentials helper `dustpan` and holds no token. The launcher links itself as
+`.terraform.d/plugins/terraform-credentials-dustpan` in `HOME`, where OpenTofu
+looks for the helper. A step that sets `TF_CLI_CONFIG_FILE` itself fails
+before its program starts.
+
+The steps of a phase share one `HOME`. OpenTofu prefers a helper with a
+version in its name. So the launcher refuses a tool step when it finds another
+entry whose name starts with `terraform-credentials-dustpan` in
+`.terraform.d/plugins` or in the directory of a platform in it. The reason
+names the entry. Delete the command that makes this file from the earlier step.
+OpenTofu also looks for a helper in the directory that `XDG_DATA_HOME` names. A
+tool step of an OpenTofu job that sets this variable fails before its program
+starts.
+
+A hook step runs as the same user as a tool step, with the same `HOME` and the
+same checkout. The launcher gives it no credential, but its commands can change
+what the next tool step runs: the code in the checkout, a provider in
+`.terraform.d/plugins`, or a git hook that `.gitconfig` names. That code runs in
+the tool step and can read its credentials. So run only commands that you trust
+in a hook step.
+
+The step user must be able to run the launcher binary, and must not be able to
+replace it. With a separate step user, the launcher refuses a tool step of an
+OpenTofu job when the step user owns or can write the binary or a directory of
+its path. Give the binary to another user
+with the mode 0711, as `copy` does.
+
 ### Masks
 
 The launcher replaces each secret value that it holds with `[masked]` in the
@@ -175,7 +216,7 @@ The runner reads the exit code to decide what to do with the claim.
 | 64 | The command line is not valid. | Releases the claim. |
 | 65 | No valid handoff token, or the session exchange failed. No step started. | Releases the claim. |
 | 66 | The server refused the release of the launcher. No step started. | Releases the claim. |
-| 67 | The place is not safe: the secrets directory is not in memory, or the work directory is not an absolute path. No step started. | Releases the claim. |
+| 67 | The place is not safe. The secrets directory is not in memory, or the work directory is not an absolute path. Or the launcher has a capability that it must not have, or it cannot read its capability sets. No step started. | Releases the claim. |
 | 68 | The source failed, and the launcher reported the failed phase. In this release, it means that the launcher cannot download a source (see below). | Lets the claim expire. |
 | 69 | The claim ended under the launcher. | Deletes the Job or the sandbox. |
 | 70 | The launcher could not report the end of the phase, or could not renew the claim before the first step. | Lets the claim expire. |

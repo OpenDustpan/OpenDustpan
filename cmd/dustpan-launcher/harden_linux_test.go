@@ -14,10 +14,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -26,20 +28,23 @@ import (
 // one thread only shows as a step without it.
 const stepCount = 30
 
-// needMemory skips the test when dir is not on tmpfs. In CI the test fails,
-// so that a runner without tmpfs does not pass with no check run.
-func needMemory(t *testing.T, dir string) {
+// memoryVolume is the memory-backed volume of the tests.
+const memoryVolume = "/dev/shm"
+
+// needMemory skips the test when memoryVolume is not on tmpfs. In CI the test
+// fails, so that a runner without tmpfs does not pass with no check run.
+func needMemory(t *testing.T) {
 	t.Helper()
 
-	if onMemory(dir) {
+	if onMemory(memoryVolume) {
 		return
 	}
 
 	if os.Getenv("CI") != "" {
-		t.Fatalf("needs %s on tmpfs in CI", dir)
+		t.Fatalf("needs %s on tmpfs in CI", memoryVolume)
 	}
 
-	t.Skipf("needs %s on tmpfs", dir)
+	t.Skipf("needs %s on tmpfs", memoryVolume)
 }
 
 // sessionServer is the session side of a server, in memory: it opens one
@@ -127,7 +132,7 @@ func (s *sessionServer) writeJSON(w http.ResponseWriter, v any) {
 func TestEachStepHasNoNewPrivs(t *testing.T) {
 	t.Parallel()
 
-	needMemory(t, "/dev/shm")
+	needMemory(t)
 
 	grep, err := exec.LookPath("grep")
 	if err != nil {
@@ -171,6 +176,43 @@ func TestEachStepHasNoNewPrivs(t *testing.T) {
 func runAgainst(t *testing.T, ts *httptest.Server, bin string, extra ...*os.File) (int, string) {
 	t.Helper()
 
+	start := defaultStart(t)
+	start.extra = extra
+
+	return runAgainstWith(t, ts, bin, &start)
+}
+
+// launcherStart holds how a test starts the launcher in the mode run.
+type launcherStart struct {
+	// attr are the process attributes. Nil gives those of the test.
+	attr *syscall.SysProcAttr
+	// handoff is the value of --handoff: pipe or stdin.
+	handoff runner.Handoff
+	// workDir and volume are the values of --work-dir and --secrets-dir.
+	workDir, volume string
+	// env holds variables that the launcher gets besides PATH and SSL_CERT_FILE.
+	env []string
+	// extra are open files from descriptor 4. They need the handoff pipe.
+	extra []*os.File
+	// pid is the process ID of the launcher, which runAgainstWith sets.
+	pid int
+}
+
+// defaultStart returns a start with the handoff on a pipe, a new work directory
+// and memoryVolume as the memory volume.
+func defaultStart(t *testing.T) launcherStart {
+	t.Helper()
+
+	return launcherStart{
+		attr: nil, handoff: runner.HandoffPipe, workDir: t.TempDir(), volume: memoryVolume, env: nil, extra: nil,
+		pid: 0,
+	}
+}
+
+// runAgainstWith is runAgainst with the start that the test gives.
+func runAgainstWith(t *testing.T, ts *httptest.Server, bin string, start *launcherStart) (int, string) {
+	t.Helper()
+
 	dir := t.TempDir()
 	cert := filepath.Join(dir, "server.pem")
 	pemData := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Headers: nil, Bytes: ts.Certificate().Raw})
@@ -192,18 +234,19 @@ func runAgainst(t *testing.T, ts *httptest.Server, bin string, extra ...*os.File
 		t.Fatalf("close the pipe: %v", err)
 	}
 
-	workDir := filepath.Join(dir, "work")
-	if err = os.Mkdir(workDir, 0o700); err != nil {
-		t.Fatalf("make the work directory: %v", err)
-	}
-
 	var stderr bytes.Buffer
 
-	cmd := command(bin, "run", "--server", ts.URL, "--handoff", "pipe", "--work-dir", workDir,
-		"--secrets-dir", "/dev/shm")
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SSL_CERT_FILE=" + cert}
-	cmd.ExtraFiles = append([]*os.File{r}, extra...)
+	cmd := command(bin, "run", "--server", ts.URL, "--handoff", string(start.handoff),
+		"--work-dir", start.workDir, "--secrets-dir", start.volume)
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "SSL_CERT_FILE=" + cert}, start.env...)
 	cmd.Stderr = &stderr
+	cmd.SysProcAttr = start.attr
+
+	if start.handoff == runner.HandoffStdin {
+		cmd.Stdin = r
+	} else {
+		cmd.ExtraFiles = append([]*os.File{r}, start.extra...)
+	}
 
 	runErr := cmd.Run()
 	if closeErr := r.Close(); closeErr != nil {
@@ -215,6 +258,8 @@ func runAgainst(t *testing.T, ts *httptest.Server, bin string, extra ...*os.File
 		t.Fatalf("run the launcher: %v", runErr)
 	}
 
+	start.pid = cmd.ProcessState.Pid()
+
 	return cmd.ProcessState.ExitCode(), stderr.String()
 }
 
@@ -225,7 +270,7 @@ func runAgainst(t *testing.T, ts *httptest.Server, bin string, extra ...*os.File
 func TestNoInheritedDescriptorReachesAStep(t *testing.T) {
 	t.Parallel()
 
-	needMemory(t, "/dev/shm")
+	needMemory(t)
 
 	ls, err := exec.LookPath("ls")
 	if err != nil {

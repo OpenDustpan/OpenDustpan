@@ -78,8 +78,7 @@ type Config struct {
 	// SecretsDir is the memory volume directory. Run makes the step root in it.
 	SecretsDir string
 	// Capabilities reads the capability sets of the launcher. Run refuses a nil
-	// function with a step user: the capability rule must run. A launcher with
-	// no step user reads nothing.
+	// function: the capability rule must run, with and without a step user.
 	Capabilities func() (runner.CapabilitySets, error)
 	// sweepSys holds the system calls of the sweep. A test replaces it. Nil
 	// takes the system calls of the platform.
@@ -135,7 +134,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 	// to call Run without them; this check stays so that a new caller cannot
 	// run a step with no resume state or no audit record.
 	if cfg == nil || cfg.StepState == nil || cfg.Audit == nil || cfg.SecretsDir == "" ||
-		(cfg.StepUser != nil && cfg.Capabilities == nil) {
+		cfg.Capabilities == nil {
 		logger(cfg).WarnContext(ctx, "the launcher has no step state, audit, capability reader or memory volume")
 
 		return launcher.ExitSandbox
