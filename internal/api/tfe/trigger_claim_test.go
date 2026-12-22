@@ -304,6 +304,38 @@ func TestTriggerClaimLostLater(t *testing.T) {
 	}
 }
 
+// TestTriggerClaimCanceled ends the request during the second claim read. A job
+// can cancel its own requests, so the refusal is in the audit log and gives no
+// warning.
+func TestTriggerClaimCanceled(t *testing.T) {
+	t.Parallel()
+	now := func() time.Time { return time.UnixMilli(1_790_000_000_000) }
+	jobs, store := claimConsumer(t, now())
+	secret, err := jobtoken.NewSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	store.from = 2
+	store.change = func(*jobtoken.Match) error {
+		cancel()
+		return context.Canceled
+	}
+	req := stateRequest(t, outputsList).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+secret.Reveal())
+	entries, lookups := newTestAudit(), new(claimLookups)
+	checker, logs := claimChecker(t, jobs, lookups, entries, now)
+	auth := jobtoken.NewService(store, now)
+	ports := outputPorts{authz: lookups, checker: checker, auth: auth, ws: lookups, entries: entries}
+	rec := httptest.NewRecorder()
+	outputHandlerOver(t, ports).ServeHTTP(rec, req)
+	checkClaimRefusal(t, rec, entries, outageRefusal)
+	if store.reads != 2 || logs.Len() != 0 {
+		t.Errorf("claim reads = %d, log = %q, want 2 reads and no log", store.reads, logs.String())
+	}
+}
+
 // A restored job must pass the live job and namespace checks before the
 // checker uses the claim, even when the verifier would accept that job.
 func TestTriggerClaimAfterLiveScope(t *testing.T) {
