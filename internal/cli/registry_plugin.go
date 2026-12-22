@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -32,8 +34,9 @@ const (
 	pluginDownloadTimeout = 10 * time.Minute
 	// pluginChecksumHeader holds the SHA-256 that the server checked.
 	pluginChecksumHeader = "X-Dustpan-Archive-Sha256"
-	// dustpanVarPrefix starts each variable of the opendustpan command.
-	dustpanVarPrefix = "DUSTPAN_"
+	// pulumiStopTimeout is the time that the Pulumi CLI has to end after an
+	// interrupt, before the command kills it.
+	pulumiStopTimeout = 10 * time.Second
 	// pulumiArchiveFD is the first descriptor of exec.Cmd.ExtraFiles in the
 	// child process, as a path that the Pulumi CLI opens.
 	pulumiArchiveFD = "/dev/fd/3"
@@ -48,6 +51,9 @@ var (
 	// errPulumiPath reports a Pulumi CLI that PATH finds in the current
 	// directory or at a relative path.
 	errPulumiPath = errors.New("PATH finds it in the current directory or at a relative path")
+	// errArchiveDir reports an archive directory that is not the new one of
+	// this user.
+	errArchiveDir = errors.New("the archive directory is not a directory that only this user can open")
 	// platformPartRE is the allowlist of --os and --arch.
 	platformPartRE = regexp.MustCompile(`^[a-z0-9]{1,32}$`)
 	// pluginChecksumRE is the form of the checksum header.
@@ -70,13 +76,16 @@ func (e *PulumiExitError) ExitCode() int { return e.code }
 // Pulumi plugin with the access token, checks its SHA-256 and installs it with
 // the local Pulumi CLI.
 func RegistryPluginInstallCommand() Command {
-	return pluginInstallCommand(pluginInstallHost{maxBytes: maxPluginDownloadBytes, goos: runtime.GOOS})
+	return pluginInstallCommand(pluginInstallHost{
+		maxBytes: maxPluginDownloadBytes, timeout: pluginDownloadTimeout, goos: runtime.GOOS,
+	})
 }
 
-// pluginInstallHost holds the size bound of the archive and the operating
-// system that runs the command.
+// pluginInstallHost holds the bounds of the download and the operating system
+// that runs the command.
 type pluginInstallHost struct {
 	maxBytes int64
+	timeout  time.Duration
 	goos     string
 }
 
@@ -192,24 +201,23 @@ func (f *pluginInstallFlags) run(
 		return err
 	}
 
-	env, err := pulumiEnv(os.Environ())
+	env, err := pulumiEnv()
 	if err != nil {
 		return err
 	}
 
-	// MkdirTemp makes a new directory with mode 0700.
-	dir, err := os.MkdirTemp("", "opendustpan-plugin-")
+	dir, err := newArchiveDir()
 	if err != nil {
-		return fmt.Errorf("make a directory for the archive: %w", err)
+		return err
 	}
 
 	defer func() {
-		if removeErr := os.RemoveAll(dir); removeErr != nil {
-			err = errors.Join(err, fmt.Errorf("delete the downloaded archive: %w", removeErr))
+		if removeErr := dir.remove(f.archiveName()); removeErr != nil {
+			err = errors.Join(err, removeErr)
 		}
 	}()
 
-	file, err := newArchiveFile(dir, f.archiveName())
+	file, err := newArchiveFile(dir.root, f.archiveName())
 	if err != nil {
 		return err
 	}
@@ -222,7 +230,7 @@ func (f *pluginInstallFlags) run(
 
 	conn := inventoryConn{server: server, caFile: f.caFile, allowTLS12: f.allowTLS12, token: token}
 
-	sum, err := f.download(ctx, conn, file, host.maxBytes)
+	sum, err := f.download(ctx, conn, file, host)
 	if err != nil {
 		return err
 	}
@@ -231,12 +239,13 @@ func (f *pluginInstallFlags) run(
 		return err
 	}
 
-	arg, err := archiveArgument(file, filepath.Join(dir, f.archiveName()), host.goos)
+	arg, err := dir.archiveArgument(file, f.archiveName(), host.goos)
 	if err != nil {
 		return err
 	}
 
-	if err := writeLine(stderr, pluginInstallName, "running %s\n", cleanInventoryText(pulumi)); err != nil {
+	// The quoted form shows a hidden character of the path.
+	if err := writeLine(stderr, pluginInstallName, "running %q\n", pulumi); err != nil {
 		return err
 	}
 
@@ -298,25 +307,87 @@ func pulumiPath(name string) (string, error) {
 	return found, nil
 }
 
-// archiveArgument returns the value of --file for the checked archive file,
-// which is at path.
+// archiveDir is the directory of one run. root stays open for the whole run, so
+// that another directory at path changes nothing.
+type archiveDir struct {
+	path string
+	root *os.Root
+}
+
+// newArchiveDir makes a directory that only this user can open.
+func newArchiveDir() (*archiveDir, error) {
+	// MkdirTemp makes a new directory with mode 0700.
+	path, err := os.MkdirTemp("", "opendustpan-plugin-")
+	if err != nil {
+		return nil, fmt.Errorf("make a directory for the archive: %w", err)
+	}
+
+	return openArchiveDir(path, os.Geteuid())
+}
+
+// openArchiveDir opens the directory at path for the user uid.
 //
-// On Linux it deletes path and gives the open file to the Pulumi CLI as a
-// descriptor. No path names the archive after the check, so nobody can put
-// another file in its place. On macOS the Pulumi CLI opens path again: the
-// directory of mode 0700 keeps other users out, and not another process of
-// the same user.
-func archiveArgument(file *os.File, path, goos string) (string, error) {
+// Defense in depth: MkdirTemp makes the directory with this mode and owner.
+// The check stays because another user can replace it before the open when the
+// temporary directory of the system has no sticky bit.
+func openArchiveDir(path string, uid int) (*archiveDir, error) {
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, fmt.Errorf("open the archive directory: %w", err)
+	}
+
+	info, err := root.Stat(".")
+	if err == nil {
+		const ownerOnly = 0o700
+
+		owner, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || int64(owner.Uid) != int64(uid) || info.Mode().Perm() != ownerOnly {
+			err = errArchiveDir
+		}
+	}
+
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("check the archive directory: %w", err), root.Close())
+	}
+
+	return &archiveDir{path: path, root: root}, nil
+}
+
+// remove deletes the archive name, if it still has a name, and the directory.
+// The archive goes through root. The last call deletes only an empty
+// directory.
+func (d *archiveDir) remove(name string) error {
+	err := d.root.Remove(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		err = nil
+	}
+
+	if err := errors.Join(err, d.root.Close(), os.Remove(d.path)); err != nil {
+		return fmt.Errorf("delete the downloaded archive: %w", err)
+	}
+
+	return nil
+}
+
+// archiveArgument returns the value of --file for the checked archive file
+// name of the directory.
+//
+// On Linux it deletes the name and gives the open file to the Pulumi CLI as a
+// descriptor, so no path leads to the archive after the check. On macOS the
+// Pulumi CLI opens the path again. On both systems another process of the same
+// user can still change the archive: on Linux through the descriptors in
+// /proc, on macOS through the path.
+func (d *archiveDir) archiveArgument(file *os.File, name, goos string) (string, error) {
 	// A descriptor can share its offset with file.
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return "", fmt.Errorf("read the archive again: %w", err)
 	}
 
 	if goos != linuxOS {
-		return path, nil
+		return filepath.Join(d.path, name), nil
 	}
 
-	if err := os.Remove(path); err != nil {
+	if err := d.root.Remove(name); err != nil {
 		return "", fmt.Errorf("delete the name of the archive: %w", err)
 	}
 
@@ -332,14 +403,14 @@ func (f *pluginInstallFlags) archiveName() string {
 // returns an error for an archive that does not have the SHA-256 that the
 // server checked.
 func (f *pluginInstallFlags) download(
-	ctx context.Context, conn inventoryConn, file io.Writer, maxBytes int64,
+	ctx context.Context, conn inventoryConn, file io.Writer, host pluginInstallHost,
 ) (string, error) {
 	client, err := inventoryHTTPClient(conn.caFile, f.again(), conn.allowTLS12)
 	if err != nil {
 		return "", err
 	}
 
-	client.Timeout = pluginDownloadTimeout
+	client.Timeout = host.timeout
 	// Defense in depth: do not send the token to another route or host through
 	// a redirect.
 	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
@@ -359,7 +430,7 @@ func (f *pluginInstallFlags) download(
 		return "", f.requestError(err)
 	}
 
-	sum, err := f.save(resp, file, maxBytes)
+	sum, err := f.save(resp, file, host.maxBytes)
 
 	if closeErr := resp.Body.Close(); err == nil && closeErr != nil {
 		err = f.requestError(closeErr)
@@ -406,22 +477,15 @@ func (f *pluginInstallFlags) save(resp *http.Response, file io.Writer, maxBytes 
 	return sum, nil
 }
 
-// newArchiveFile makes the file name in dir, which only this user can read.
-// Defense in depth: the allowlists of the arguments refuse a path in name. The
-// root stays so that no name can make a file outside dir.
-func newArchiveFile(dir, name string) (*os.File, error) {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, fmt.Errorf("open the archive directory: %w", err)
-	}
-
+// newArchiveFile makes the file name in root, which only this user can read.
+// Defense in depth: the allowlists of the arguments refuse a path in name, and
+// the directory is new. The root stays so that no name can make a file outside
+// it, and O_EXCL stays so that the command never writes to a file or a link
+// that is there already.
+func newArchiveFile(root *os.Root, name string) (*os.File, error) {
 	const ownerOnly = 0o600
 
 	file, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, ownerOnly)
-	if closeErr := root.Close(); err == nil && closeErr != nil {
-		err = errors.Join(closeErr, file.Close())
-	}
-
 	if err != nil {
 		return nil, fmt.Errorf("make the archive file: %w", err)
 	}
@@ -448,10 +512,13 @@ func (f *pluginInstallFlags) install(ctx context.Context, run pulumiRun, stdout,
 		ctx,
 		run.program,
 		args...,
-	) //nolint:gosec // G204: the person names the program, and the arguments pass allowlists. No shell runs.
+	) //nolint:gosec // G204: the program is the one that --pulumi names or that PATH finds outside the current directory, and the command prints its path. The name and the version pass allowlists, and the command makes the archive path. No shell runs.
 	cmd.Env = run.env
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.ExtraFiles = []*os.File{run.file}
+	// An interrupt lets the Pulumi CLI delete a part of a plugin.
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = pulumiStopTimeout
 
 	err := cmd.Run()
 
@@ -467,11 +534,11 @@ func (f *pluginInstallFlags) install(ctx context.Context, run pulumiRun, stdout,
 	return nil
 }
 
-// pulumiEnv returns the variables vars that the Pulumi CLI gets: not a
-// variable of the opendustpan command, and not another variable that holds one
-// of its access tokens, for example PULUMI_ACCESS_TOKEN with the same token.
-// The install of a local file needs no token.
-func pulumiEnv(vars []string) ([]string, error) {
+// pulumiEnv returns the environment of the Pulumi CLI: only the variables of
+// this list that have a value. It holds no variable of the opendustpan command
+// and not PULUMI_ACCESS_TOKEN, because the install of a local file needs no
+// token.
+func pulumiEnv() ([]string, error) {
 	tokens := strings.Split(os.Getenv("DUSTPAN_ADMIN_TOKEN"), ",")
 	tokens = append(tokens, strings.Split(os.Getenv("DUSTPAN_DEV_ADMIN_TOKEN"), ",")...)
 
@@ -484,23 +551,41 @@ func pulumiEnv(vars []string) ([]string, error) {
 		tokens = append(tokens, more...)
 	}
 
-	return withoutTokens(vars, tokens), nil
+	return withoutTokens([]string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + os.Getenv("HOME"),
+		"TMPDIR=" + os.Getenv("TMPDIR"),
+		"PULUMI_HOME=" + os.Getenv("PULUMI_HOME"),
+		"HTTPS_PROXY=" + os.Getenv("HTTPS_PROXY"),
+		"HTTP_PROXY=" + os.Getenv("HTTP_PROXY"),
+		"NO_PROXY=" + os.Getenv("NO_PROXY"),
+		"https_proxy=" + os.Getenv("https_proxy"),
+		"http_proxy=" + os.Getenv("http_proxy"),
+		"no_proxy=" + os.Getenv("no_proxy"),
+		"SSL_CERT_FILE=" + os.Getenv("SSL_CERT_FILE"),
+		"SSL_CERT_DIR=" + os.Getenv("SSL_CERT_DIR"),
+		"PULUMI_SKIP_UPDATE_CHECK=true",
+	}, tokens), nil
 }
 
-// withoutTokens returns vars without each variable of the opendustpan command
-// and without each variable whose value holds one of tokens.
+// withoutTokens returns vars without each empty variable and without each one
+// whose value holds one of tokens.
+//
+// Defense in depth: the list of pulumiEnv names no variable for a token. This
+// check stays because a person can put a token in any of them, for example in
+// the address of a proxy. It finds the token as it is, not an encoded form.
 func withoutTokens(vars, tokens []string) []string {
 	out := make([]string, 0, len(vars))
 
 	for _, v := range vars {
-		name, value, _ := strings.Cut(v, "=")
+		_, value, _ := strings.Cut(v, "=")
 
 		holds := slices.ContainsFunc(tokens, func(token string) bool {
 			token = strings.TrimSpace(token)
 
 			return token != "" && strings.Contains(value, token)
 		})
-		if !strings.HasPrefix(name, dustpanVarPrefix) && !holds {
+		if value != "" && !holds {
 			out = append(out, v)
 		}
 	}

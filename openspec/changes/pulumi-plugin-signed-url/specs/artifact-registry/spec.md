@@ -180,9 +180,13 @@ When a client requests `GET /api/dustpan/v1/plugin-downloads/{token}/{file}`, th
 - **WHEN** `--pulumi` has no path separator and `PATH` finds the program at a relative path or in the current directory
 - **THEN** the command sends no request, runs no program and exits with code 1.
 
-#### Scenario: Pulumi CLI gets no token
-- **WHEN** a variable of the command, or `PULUMI_ACCESS_TOKEN`, holds an access token of the command
-- **THEN** the environment of the Pulumi CLI holds no such variable.
+#### Scenario: Pulumi CLI gets a fixed list of variables
+- **WHEN** the command starts the Pulumi CLI
+- **THEN** its environment holds only variables of the list on the docs page, and none of them has a value that holds an access token of the command.
+
+#### Scenario: Cancel deletes the archive
+- **WHEN** a developer interrupts the command while the Pulumi CLI runs
+- **THEN** the command interrupts the Pulumi CLI, waits at most 10 seconds and deletes the archive.
 
 #### Scenario: Bad argument refused before a request
 - **WHEN** an argument is outside its allowlist

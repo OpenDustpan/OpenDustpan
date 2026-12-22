@@ -226,12 +226,16 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
     the bytes with `X-Dustpan-Archive-SHA256` and refuses a mismatch or a
     missing header. It then runs
     `exec.Command(pulumi, "plugin", "install", "resource", name, version, "--file", path)`
-    with an argument list, never a shell, and with an environment that holds no
-    variable of the OpenDustpan CLI, and no other variable that holds one of its
-    tokens. On Linux it deletes the name of the archive first and gives the open
-    file as `/dev/fd/3`: Pulumi CLI 3.200.0, 3.250.0 and 3.262.0 read it. On
+    with an argument list, never a shell, and with a fixed list of variables, which
+    the docs page names. The list holds no variable for a token, and a variable
+    of the list whose value holds a token of the command is left out. On Linux
+    it deletes the name of the archive first and gives the open file as
+    `/dev/fd/3`: Pulumi CLI 3.200.0, 3.250.0, 3.262.0 and 3.282.0 read it. On
     macOS nothing proves this read, so `path` stays in the directory of mode
-    0700, and another process of the same user can still change it. It deletes the
+    0700. On both systems another process of the same user can still change the
+    archive, on Linux through `/proc`. A sealed memory file would not help:
+    such a process can do more than that. The directory stays open for the run,
+    and the command checks its mode and its owner. It deletes the
     directory at the end, also on failure. It prints the plugin, the version,
     the platform and the SHA-256, and it exits with the exit code of the Pulumi
     CLI.
@@ -441,7 +445,7 @@ Pulumi CLI after it:
 
 ```text
 downloaded plugin acme/payments version 1.0.0 for linux-amd64, sha256 <hex>
-running /usr/local/bin/pulumi
+running "/usr/local/bin/pulumi"
 ```
 
 On a SHA-256 mismatch it prints, exit code 1:
@@ -502,7 +506,7 @@ which sends the input straight to that layer as if each other layer failed.
 | Boundary check | Allowlists of decision 2 for the arguments, `--os` and `--arch`; refusal before any request, with no audit entry. | Table of hostile arguments; a fake server records no request. |
 | Encode | `exec.Command` with an argument list; the archive path is in a new temporary directory. | A name such as `a;touch x` is refused at the boundary; with the check removed through a test hook, the fake `pulumi` binary receives it as one argument and no shell runs. |
 | Limit | 512 MiB bound; the timeout of the client; file mode 0600; the directory is deleted at the end. | A fake server sends 512 MiB plus one byte; expect refusal and no file left. |
-| Authorize | The token goes only to the configured server; the environment of the Pulumi CLI holds no token variable of the OpenDustpan CLI. | The fake `pulumi` binary writes its environment names to a file; the test finds no token variable name. |
+| Authorize | The token goes only to the configured server; the environment of the Pulumi CLI is a fixed list with no token variable. | The fake `pulumi` binary probes the names of the token variables; `TestPulumiEnv_FixedList` compares the names with the list. |
 | Fail closed | A missing or wrong `X-Dustpan-Archive-SHA256` stops the command before the Pulumi CLI runs. | A fake server sends a wrong header; the fake `pulumi` binary is not run; exit code 1. |
 
 ## Risks

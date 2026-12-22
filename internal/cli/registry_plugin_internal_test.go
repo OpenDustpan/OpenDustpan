@@ -6,14 +6,21 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/fakecred"
+	"opendustpan.org/opendustpan/internal/testchild"
 )
 
 const (
@@ -30,6 +37,9 @@ type installRun struct {
 	out            string
 	goos           string
 	temp           string
+	exit           int
+	timeout        time.Duration
+	body           string
 	stdout, stderr bytes.Buffer
 }
 
@@ -58,7 +68,7 @@ func installServer(t *testing.T, r *installRun, sum string) *httptest.Server {
 }
 
 // fakePulumi writes the fake Pulumi CLI and returns its path. It exits with
-// the code in FAKE_PULUMI_EXIT.
+// the code r.exit, or runs r.body in place of the end of the script.
 func (r *installRun) fakePulumi(t *testing.T) string {
 	t.Helper()
 
@@ -68,21 +78,21 @@ func (r *installRun) fakePulumi(t *testing.T) string {
 	}
 
 	t.Setenv("TMPDIR", r.temp)
-	t.Setenv("FAKE_PULUMI_OUT", r.out)
 
-	script := `#!/bin/sh
-printf '%s\n' "$@" > "$FAKE_PULUMI_OUT/args"
+	if r.body == "" {
+		r.body = "echo installed\nexit " + strconv.Itoa(r.exit)
+	}
+
+	script := "#!/bin/sh\nFAKE_PULUMI_OUT='" + r.out + "'\n" + `printf '%s\n' "$@" > "$FAKE_PULUMI_OUT/args"
 cat "$7" > "$FAKE_PULUMI_OUT/archive"
 printf '%s\n' "$7" > "$FAKE_PULUMI_OUT/file"
 ls -lL "$7" | cut -c1-10 > "$FAKE_PULUMI_OUT/mode"
 ls -ld "$TMPDIR"/opendustpan-plugin-* | cut -c1-10 > "$FAKE_PULUMI_OUT/dirmode"
 ls "$TMPDIR"/opendustpan-plugin-* > "$FAKE_PULUMI_OUT/left"
-for name in DUSTPAN_ADMIN_TOKEN DUSTPAN_ADMIN_TOKEN_FILE DUSTPAN_KEY_ENCRYPTION_KEY PULUMI_ACCESS_TOKEN PULUMI_HOME; do
+for name in DUSTPAN_ADMIN_TOKEN DUSTPAN_ADMIN_TOKEN_FILE DUSTPAN_KEY_ENCRYPTION_KEY PULUMI_ACCESS_TOKEN PULUMI_HOME HTTPS_PROXY; do
   if eval "[ -n \"\${$name+set}\" ]"; then echo "$name"; fi
 done > "$FAKE_PULUMI_OUT/names"
-echo installed
-exit "${FAKE_PULUMI_EXIT:-0}"
-`
+` + r.body + "\n"
 
 	path := filepath.Join(t.TempDir(), "pulumi")
 	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
@@ -110,7 +120,12 @@ func (r *installRun) read(t *testing.T, name string) string {
 func (r *installRun) run(ctx context.Context, server, pulumi string, maxBytes int64, args ...string) error {
 	all := append([]string{"--server", server, "--os", "linux", "--arch", "amd64", "--pulumi", pulumi}, args...)
 
-	return pluginInstallCommand(pluginInstallHost{maxBytes: maxBytes, goos: r.goos}).Run(ctx, all, &r.stdout, &r.stderr)
+	host := pluginInstallHost{maxBytes: maxBytes, timeout: pluginDownloadTimeout, goos: r.goos}
+	if r.timeout != 0 {
+		host.timeout = r.timeout
+	}
+
+	return pluginInstallCommand(host).Run(ctx, all, &r.stdout, &r.stderr)
 }
 
 func archiveSum() string {
@@ -150,8 +165,8 @@ func TestRegistryPluginInstall_Success(t *testing.T) {
 		t.Errorf("archive = %q with mode %q, want the bytes and mode 0600", r.read(t, "archive"), r.read(t, "mode"))
 	}
 
-	want := "downloaded plugin acme/payments version 1.0.0 for linux-amd64, sha256 " + archiveSum() + "\nrunning " +
-		pulumi + "\n"
+	want := "downloaded plugin acme/payments version 1.0.0 for linux-amd64, sha256 " + archiveSum() + "\nrunning \"" +
+		pulumi + "\"\n"
 	if r.stderr.String() != want || r.stdout.String() != "installed\n" {
 		t.Errorf(
 			"output = %q and %q, want %q and the output of the Pulumi CLI",
@@ -168,9 +183,8 @@ func TestRegistryPluginInstall_Success(t *testing.T) {
 // code of the Pulumi CLI and deletes the archive.
 func TestRegistryPluginInstall_ExitCode(t *testing.T) {
 	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
-	t.Setenv("FAKE_PULUMI_EXIT", "7")
 
-	var r installRun
+	r := installRun{exit: 7}
 
 	pulumi := r.fakePulumi(t)
 	srv := installServer(t, &r, archiveSum())
@@ -202,6 +216,14 @@ func TestRegistryPluginInstall_HostileArgs(t *testing.T) {
 		{"acme/--file", "1.0.0"},
 		{"acme/pay;ments", "1.0.0"},
 		{"acme/payments\n", "1.0.0"},
+		{"acme/pay\x00ments", "1.0.0"},
+		{"acme/p\u0430yments", "1.0.0"},
+		{"acm\uff45/payments", "1.0.0"},
+		{"acme\u2215payments", "1.0.0"},
+		{"acme/payments", "1.0.0\n"},
+		{"acme/payments", "1.0.0\n--file"},
+		{"acme/payments", "1.\u0660.0"},
+		{"acme/payments", "1.0.0\x00"},
 		{"acme/" + strings.Repeat("a", 65), "1.0.0"},
 		{"acme/payments", "latest"},
 		{"acme/payments", "1.0.0+build"},
@@ -298,17 +320,22 @@ func TestRegistryPluginInstall_SizeBound(t *testing.T) {
 }
 
 // TestRegistryPluginInstall_CleanEnvironment proves that the Pulumi CLI gets
-// no variable of the opendustpan command and no other variable with one of its
-// tokens, and keeps the rest.
+// no variable outside the list, and no variable of the list that holds a token
+// of the command.
 func TestRegistryPluginInstall_CleanEnvironment(t *testing.T) {
+	proxyWith := func(password string) string {
+		return fakecred.URL("http", "claim", password, "127.0.0.1:3128", "")
+	}
+
 	for name, tc := range map[string]struct {
-		variable, file, pulumi, want string
+		variable, dev, file, proxy, want string
 	}{
-		"the token in PULUMI_ACCESS_TOKEN":        {"test-token", "", "test-token", "PULUMI_HOME\n"},
-		"the second token in PULUMI_ACCESS_TOKEN": {"test-token,second-token", "", "second-token", "PULUMI_HOME\n"},
-		"the token of the file":                   {"", "test-token\nfile-token\n", "file-token", "PULUMI_HOME\n"},
-		"the token of the unused file":            {"test-token", "file-token\n", "file-token", "PULUMI_HOME\n"},
-		"another token":                           {"test-token", "", "other", "PULUMI_ACCESS_TOKEN\nPULUMI_HOME\n"},
+		"the token in a proxy address":        {"test-token", "", "", proxyWith("test-token"), "PULUMI_HOME\n"},
+		"the second token":                    {"test-token,second-token", "", "", "second-token", "PULUMI_HOME\n"},
+		"the token of dev":                    {"test-token", "dev-token", "", proxyWith("dev-token"), "PULUMI_HOME\n"},
+		"the token of the file":               {"", "", "test-token\nfile-token\n", "file-token", "PULUMI_HOME\n"},
+		"the token of the unused file":        {"test-token", "", "file-token\n", "file-token", "PULUMI_HOME\n"},
+		"another password in a proxy address": {"test-token", "", "", proxyWith("other"), "PULUMI_HOME\nHTTPS_PROXY\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := ""
@@ -321,10 +348,12 @@ func TestRegistryPluginInstall_CleanEnvironment(t *testing.T) {
 			}
 
 			t.Setenv("DUSTPAN_ADMIN_TOKEN", tc.variable)
+			t.Setenv("DUSTPAN_DEV_ADMIN_TOKEN", tc.dev)
 			t.Setenv("DUSTPAN_ADMIN_TOKEN_FILE", path)
 			t.Setenv("DUSTPAN_KEY_ENCRYPTION_KEY", "not-a-key")
-			t.Setenv("PULUMI_ACCESS_TOKEN", tc.pulumi)
+			t.Setenv("PULUMI_ACCESS_TOKEN", "a-pulumi-token")
 			t.Setenv("PULUMI_HOME", t.TempDir())
+			t.Setenv("HTTPS_PROXY", tc.proxy)
 
 			var r installRun
 
@@ -345,7 +374,206 @@ func TestRegistryPluginInstall_CleanEnvironment(t *testing.T) {
 			if names := r.read(t, "names"); names != tc.want {
 				t.Errorf("the Pulumi CLI got the variables %q, want %q", names, tc.want)
 			}
+
+			if strings.Contains(r.stderr.String()+r.stdout.String(), tc.proxy) {
+				t.Error("the output holds the address of the proxy")
+			}
 		})
+	}
+}
+
+// TestPulumiEnv_FixedList proves that the environment holds the variables of
+// the docs page and no other one.
+func TestPulumiEnv_FixedList(t *testing.T) {
+	want := []string{
+		"PATH", "HOME", "TMPDIR", "PULUMI_HOME", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
+		"https_proxy", "http_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "PULUMI_SKIP_UPDATE_CHECK",
+	}
+	for _, name := range want {
+		t.Setenv(name, "a value")
+	}
+
+	for _, name := range []string{"DUSTPAN_SERVER", "PULUMI_ACCESS_TOKEN", "AWS_SECRET_ACCESS_KEY", "LD_PRELOAD"} {
+		t.Setenv(name, "a value")
+	}
+
+	vars, err := pulumiEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := make([]string, 0, len(vars))
+
+	for _, v := range vars {
+		name, _, _ := strings.Cut(v, "=")
+		got = append(got, name)
+	}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("variables = %q, want %q", got, want)
+	}
+
+	page, err := os.ReadFile("../../docs/registry/pulumi-plugins.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range want {
+		if !strings.Contains(string(page), "`"+name+"`") {
+			t.Errorf("the docs page does not name %s", name)
+		}
+	}
+}
+
+// proxyChildEnv marks the child process of TestRegistryPluginInstall_ProxyPassword.
+const proxyChildEnv = "DUSTPAN_TEST_PLUGIN_PROXY_CHILD"
+
+// TestRegistryPluginInstall_ProxyPassword proves that a failed download through
+// a proxy does not print the password of the proxy. net/http reads the proxy
+// variables one time in a process, so each case runs in a child process.
+func TestRegistryPluginInstall_ProxyPassword(t *testing.T) {
+	const password = "proxy-password-0123456789"
+
+	if os.Getenv(proxyChildEnv) != "" {
+		t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
+
+		var r installRun
+
+		pulumi := r.fakePulumi(t)
+		// The error goes to the output of the child, which the parent reads.
+		t.Fatalf("install: %v; %s", r.run(t.Context(), "https://dustpan.invalid", pulumi, 1, "acme/payments", "1.0.0"),
+			r.stderr.String())
+	}
+
+	refuses := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusProxyAuthRequired)
+	}))
+	t.Cleanup(refuses.Close)
+
+	host := strings.TrimPrefix(refuses.URL, "http://")
+
+	for name, address := range map[string]string{
+		"a proxy that refuses":     fakecred.URL("http", "claim", password, host, ""),
+		"a proxy that is not TLS":  fakecred.URL("https", "claim", password, host, ""),
+		"an address with a bad %":  fakecred.URL("http", "claim", password+"%zz", host, ""),
+		"an address with no proxy": fakecred.URL("http", "claim", password, "127.0.0.1:1", ""),
+	} {
+		out, err := testchild.Run(t, "^TestRegistryPluginInstall_ProxyPassword$",
+			proxyChildEnv+"=1", "HTTPS_PROXY="+address, "NO_PROXY=")
+		if err == nil || !strings.Contains(out, "download plugin acme/payments") {
+			t.Errorf("%s: the child did not fail at the download: %v", name, err)
+		}
+
+		if strings.Contains(out, password) {
+			t.Errorf("%s: the output holds the password of the proxy", name)
+		}
+	}
+}
+
+// TestRegistryPluginInstall_DownloadStops proves that a server that sends no
+// answer stops the command at its time limit and at a cancel, and that the
+// Pulumi CLI does not run.
+func TestRegistryPluginInstall_DownloadStops(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
+
+	for name, tc := range map[string]struct {
+		timeout time.Duration
+		cancel  bool
+		want    error
+	}{
+		"the time limit": {50 * time.Millisecond, false, context.DeadlineExceeded},
+		"a cancel":       {0, true, context.Canceled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			r := installRun{timeout: tc.timeout}
+			pulumi := r.fakePulumi(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+				if tc.cancel {
+					cancel()
+				}
+
+				<-req.Context().Done()
+			}))
+			t.Cleanup(srv.Close)
+
+			err := r.run(ctx, srv.URL, pulumi, maxPluginDownloadBytes, "acme/payments", "1.0.0")
+			if !errors.Is(err, tc.want) || r.read(t, "args") != "" {
+				t.Errorf("install = %v, want %v and no run of the Pulumi CLI", err, tc.want)
+			}
+
+			r.wantNothingLeft(t)
+		})
+	}
+}
+
+// TestRegistryPluginInstall_CancelInterruptsPulumi proves that a cancel sends
+// an interrupt to the Pulumi CLI, which can clean up, and that the command
+// deletes the archive.
+func TestRegistryPluginInstall_CancelInterruptsPulumi(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	r := installRun{body: `trap 'echo cleaned > "$FAKE_PULUMI_OUT/interrupted"; exit 130' INT
+echo started
+n=0
+while [ "$n" -lt 600 ]; do sleep 0.1; n=$((n+1)); done`}
+	pulumi := r.fakePulumi(t)
+	srv := installServer(t, &r, archiveSum())
+
+	reader, writer := io.Pipe()
+
+	go func() {
+		// The first line of the output says that the trap is set.
+		if _, err := io.ReadFull(reader, make([]byte, len("started\n"))); err == nil {
+			cancel()
+		}
+
+		if err := reader.Close(); err != nil {
+			t.Errorf("close the output: %v", err)
+		}
+	}()
+
+	host := pluginInstallHost{maxBytes: maxPluginDownloadBytes, timeout: pluginDownloadTimeout, goos: r.goos}
+	err := pluginInstallCommand(host).Run(ctx, []string{
+		"--server", srv.URL, "--os", "linux", "--arch", "amd64", "--pulumi", pulumi, "acme/payments", "1.0.0",
+	}, writer, &r.stderr)
+
+	if closeErr := writer.Close(); closeErr != nil {
+		t.Errorf("close the output: %v", closeErr)
+	}
+
+	var exit *PulumiExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 130 || r.read(t, "interrupted") != "cleaned\n" {
+		t.Errorf("install = %v, want the exit code 130 of a Pulumi CLI that cleaned up", err)
+	}
+
+	r.wantNothingLeft(t)
+}
+
+// TestRegistryPluginInstall_HiddenCharacterInPath proves that the printed path
+// shows a hidden character of the program.
+func TestRegistryPluginInstall_HiddenCharacterInPath(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
+
+	var r installRun
+
+	hidden := filepath.Join(t.TempDir(), "pul\u200bumi\x1b[2K")
+	if err := os.Rename(r.fakePulumi(t), hidden); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := installServer(t, &r, archiveSum())
+	if err := r.run(t.Context(), srv.URL, hidden, maxPluginDownloadBytes, "acme/payments", "1.0.0"); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+
+	if !strings.Contains(r.stderr.String(), `pul\u200bumi\x1b[2K"`) {
+		t.Errorf("output = %q, want the hidden characters in their quoted form", r.stderr.String())
 	}
 }
 
@@ -446,18 +674,136 @@ func TestRegistryPluginInstall_NoRedirect(t *testing.T) {
 }
 
 // TestNewArchiveFile_StaysInside proves that no name makes a file outside the
-// directory of the run.
+// directory of the run, and that the command does not write to a file or a link
+// that is there already.
 func TestNewArchiveFile_StaysInside(t *testing.T) {
 	t.Parallel()
 
-	dir := filepath.Join(t.TempDir(), "run")
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	path := filepath.Join(t.TempDir(), "run")
+	if err := os.Mkdir(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, name := range []string{"../archive", "/archive", ".."} {
-		if file, err := newArchiveFile(dir, name); err == nil {
+	if err := os.WriteFile(filepath.Join(path, "present"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink("present", filepath.Join(path, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	dir, err := openArchiveDir(path, os.Geteuid())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"../archive", "/archive", "..", "present", "link"} {
+		if file, err := newArchiveFile(dir.root, name); err == nil {
 			t.Errorf("newArchiveFile(%q) = %s, want an error", name, file.Name())
 		}
+	}
+
+	if err := dir.root.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestOpenArchiveDir proves that the command uses only a directory of its user
+// that nobody else can open, also through a link that replaced the new one.
+func TestOpenArchiveDir(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+
+	for name, mode := range map[string]os.FileMode{"own": 0o700, "open": 0o777, "group": 0o750} {
+		path := filepath.Join(base, name)
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.Symlink("open", filepath.Join(base, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		uid  int
+		ok   bool
+	}{
+		{"own", os.Geteuid(), true},
+		{"own", os.Geteuid() + 1, false},
+		{"open", os.Geteuid(), false},
+		{"group", os.Geteuid(), false},
+		{"link", os.Geteuid(), false},
+	} {
+		dir, err := openArchiveDir(filepath.Join(base, tc.name), tc.uid)
+		if tc.ok != (err == nil) || !tc.ok && !errors.Is(err, errArchiveDir) {
+			t.Errorf("openArchiveDir(%s, %d) = %v, want ok %t", tc.name, tc.uid, err, tc.ok)
+		}
+
+		if err == nil {
+			if err := dir.root.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// TestArchiveDir_AnotherDirectoryAtThePath proves that the command deletes its
+// archive through the open directory: a directory that replaced it at the
+// path keeps its file.
+func TestArchiveDir_AnotherDirectoryAtThePath(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	path := filepath.Join(base, "run")
+
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	dir, err := openArchiveDir(path, os.Geteuid())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	file, err := newArchiveFile(dir.root, "archive")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	moved := filepath.Join(base, "moved")
+	if err := os.Rename(path, moved); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	other := filepath.Join(path, "archive")
+	if err := os.WriteFile(other, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := dir.remove("archive"); err == nil {
+		t.Error("remove = nil, want an error for the directory that is not empty")
+	}
+
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("the file of the other directory: %v", err)
+	}
+
+	if left, err := os.ReadDir(moved); err != nil || len(left) != 0 {
+		t.Errorf("the directory of the run holds %v, %v; want nothing", left, err)
 	}
 }

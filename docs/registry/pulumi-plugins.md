@@ -334,14 +334,37 @@ The command does these steps:
    `pulumi plugin install resource payments 1.0.0 --file <archive>`. It exits
    with the exit code of the Pulumi CLI.
 
-The Pulumi CLI does not get the variables whose names start with `DUSTPAN_`. It
-does not get another variable that holds one of the access tokens of the
-command either, for example `PULUMI_ACCESS_TOKEN` with the same token. The
-install of a file needs no token.
+The checksum proves only that the bytes are the bytes that the server sent. The
+command does not check the OpenPGP signature of the release: the server checks
+it when you publish.
 
-The command deletes the archive at the end. On Linux the archive has no name
-while the Pulumi CLI reads it. On macOS it is in a directory that only your
-user can open, so another program of your user can still change it.
+The Pulumi CLI gets only these variables, when they have a value:
+
+| Variable | Use |
+| --- | --- |
+| `PATH`, `HOME`, `TMPDIR` | The programs, the home directory and the temporary directory. |
+| `PULUMI_HOME` | The directory of the plugins. Without it, the Pulumi CLI uses `.pulumi` in the home directory of your user account. |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, `https_proxy`, `http_proxy`, `no_proxy` | The proxy. The command never prints the address, which can hold a password. |
+| `SSL_CERT_FILE`, `SSL_CERT_DIR` | The root certificates. |
+| `PULUMI_SKIP_UPDATE_CHECK` | The command sets it to `true`. |
+
+It does not get `PULUMI_ACCESS_TOKEN` or a variable of OpenDustpan. A variable
+of the table whose value holds an access token of the command is left out too.
+This check does not find an encoded token, for example one with `%` codes.
+
+Limits of the command:
+
+- The Pulumi CLI runs as your user. It can read what your user can read, for
+  example the file in `DUSTPAN_ADMIN_TOKEN_FILE` and the logins in the Pulumi
+  home. On Linux it can also read the environment of the `opendustpan` process.
+  Name only a Pulumi CLI that you trust.
+- Another process of your user can change the archive between the check and the
+  install: on Linux through `/proc`, on macOS through the file in the temporary
+  directory. Another user cannot.
+- The command deletes the archive at the end. When you cancel it, it
+  interrupts the Pulumi CLI, waits at most 10 seconds and deletes the archive.
+  When the terminal closes or the process is killed, a directory
+  `opendustpan-plugin-*` can stay in the temporary directory. Delete it.
 
 ### With curl
 
