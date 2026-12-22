@@ -14,6 +14,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
+// bindTime is the time of the records of the test.
+func bindTime() time.Time { return time.Date(2026, time.November, 1, 9, 0, 0, 0, time.UTC) }
+
 // maintenanceProviderDoc is the part of a sign-in provider that shows
 // whether it is on.
 type maintenanceProviderDoc struct {
@@ -139,7 +142,7 @@ func TestStartInMaintenanceWithAnEmptyStore(t *testing.T) {
 	wantProviders(t, srv, true, "")
 	wantKeys(t, srv, 1)
 
-	if got, err := st.BindProvider(t.Context(), "corp", "https://other.example", time.Now()); err != nil ||
+	if got, err := st.BindProvider(t.Context(), "corp", "https://other.example", bindTime()); err != nil ||
 		got != "https://idp.example" {
 		t.Fatalf("recorded issuer = %q, %v, want the issuer of the configuration", got, err)
 	}
@@ -151,7 +154,7 @@ func TestStartInMaintenanceRefusesAChangedIssuer(t *testing.T) {
 	t.Parallel()
 
 	st := openAuditStore(t)
-	if _, err := st.BindProvider(t.Context(), "corp", "https://old.example", time.Now()); err != nil {
+	if _, err := st.BindProvider(t.Context(), "corp", "https://old.example", bindTime()); err != nil {
 		t.Fatalf("bind: %v", err)
 	}
 
@@ -198,7 +201,7 @@ func TestAnIssuerThatAnotherInstanceRecordedKeepsTheProviderOff(t *testing.T) {
 	}
 
 	for _, id := range []string{"corp", "two"} {
-		if _, err := st.BindProvider(t.Context(), id, "https://other.example", time.Now()); err != nil {
+		if _, err := st.BindProvider(t.Context(), id, "https://other.example", bindTime()); err != nil {
 			t.Fatalf("bind of another instance: %v", err)
 		}
 	}

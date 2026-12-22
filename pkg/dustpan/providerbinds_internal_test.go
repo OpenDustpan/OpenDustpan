@@ -22,6 +22,7 @@ func (s *Server) BindWaitingProvidersOnce(ctx context.Context) { s.bindWaitingPr
 // modeBindings refuses each bind before the time until, as maintenance mode
 // does, and then records the issuer.
 type modeBindings struct {
+	now   func() time.Time
 	until time.Time
 	calls *int
 }
@@ -29,7 +30,7 @@ type modeBindings struct {
 func (m modeBindings) BindProvider(_ context.Context, _, issuer string, _ time.Time) (string, error) {
 	*m.calls++
 
-	if time.Now().Before(m.until) {
+	if m.now().Before(m.until) {
 		return "", fmt.Errorf("insert sign-in provider: %w", maintenance.ErrInMaintenance)
 	}
 
@@ -37,13 +38,13 @@ func (m modeBindings) BindProvider(_ context.Context, _, issuer string, _ time.T
 }
 
 // waitingServer returns a server with the provider corp over bindings that
-// refuse for the time mode.
+// refuse for the time mode. Its clock is the virtual clock of the test.
 func waitingServer(mode time.Duration) (*Server, *int) {
 	calls := new(int)
 	srv := testServer(nil, "a")
 	srv.components, srv.now = apiOnly(), time.Now
 	srv.signInProviders = providerBinding{
-		store: modeBindings{until: time.Now().Add(mode), calls: calls}, binds: newProviderBinds(),
+		store: modeBindings{now: srv.now, until: srv.now().Add(mode), calls: calls}, binds: newProviderBinds(),
 		providers: []session.Provider{
 			{ID: "corp", Issuer: "https://idp.example", UserinfoURL: "", SubjectClaim: "", DirectoryURL: ""},
 		},
@@ -68,10 +69,10 @@ func TestTheBindLoopEndsAfterTheMode(t *testing.T) {
 			t.Fatalf("switch in the mode = %v, %v, want off with an error", on, err)
 		}
 
-		start := time.Now()
+		start := srv.now()
 		srv.bindWaitingProviders(t.Context())
 
-		if took := time.Since(start); took != 3*providerBindEvery || *calls != 4 {
+		if took := srv.now().Sub(start); took != 3*providerBindEvery || *calls != 4 {
 			t.Fatalf("the loop took %s and the store had %d calls, want %s and 4", took, *calls, 3*providerBindEvery)
 		}
 

@@ -117,9 +117,13 @@ func waitRestoredKey(ctx context.Context, t *testing.T, env *e2e.Env, before []s
 	object := regexp.MustCompile(`"object":"session-key:(sk-[a-z0-9]+)"`)
 
 	// The server reloads its ring each minute.
-	deadline := time.Now().Add(2 * time.Minute)
+	deadline, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
 
-	for time.Now().Before(deadline) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+
+	for {
 		status, body, err := env.ServerAPIStatus(ctx, http.MethodGet, "/api/audit/entries?organization=@server", "")
 		if err != nil || status != http.StatusOK {
 			t.Fatalf("audit entries = %d, %v (%s)", status, err, body)
@@ -140,15 +144,11 @@ func waitRestoredKey(ctx context.Context, t *testing.T, env *e2e.Env, before []s
 		}
 
 		select {
-		case <-ctx.Done():
-			t.Fatalf("wait for the session key: %v", ctx.Err())
-		case <-time.After(time.Second):
+		case <-deadline.Done():
+			t.Fatalf("the server made no session key within 2 minutes after the leave: %v", deadline.Err())
+		case <-tick.C:
 		}
 	}
-
-	t.Fatal("the server made no session key within 2 minutes after the leave")
-
-	return ""
 }
 
 // envRing reads the session key ring of env.
