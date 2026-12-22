@@ -64,8 +64,8 @@ A manual lock stops the jobs of the stacks and workspaces that it covers:
   step that changes the unit, and another runner takes the phase. A dispatched plan
   phase still runs.
 - A queued job keeps its queue timeout. It expires after the same time as a job
-  that waits for another reason. The time starts when the job enters `queued`. A job that waits behind a lock does not wait for
-  ever.
+  that waits for another reason. The time starts when the job enters `queued`. A
+  job that waits behind a lock does not wait for ever.
 - A phase that already runs, runs to its end. The lock request of OpenTofu and
   the start of a Pulumi update that this phase makes with its job token pass the
   lock, when the phase started before the lock. A job whose phase started after

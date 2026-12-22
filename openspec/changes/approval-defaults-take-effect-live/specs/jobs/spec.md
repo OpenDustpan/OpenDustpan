@@ -34,7 +34,7 @@ Before the server dispatches a queued job, it SHALL read the approval defaults o
 
 ### Requirement: The claim of a phase that changes meets the freeze and the lock again
 
-When a runner claims a phase that changes resources, the server SHALL check the change freeze and the manual lock of the unit again, in the transaction of the claim. While one of them stops the phase, the runner SHALL get no phase, and the job SHALL go back to `queued` with the wait reason `frozen` or `locked` and an audit entry of the refused claim. The server SHALL NOT dispatch again a phase whose earlier claim began a change.
+When a runner claims a phase that changes resources, the server SHALL check the change freeze and the manual lock of the unit again, in the transaction of the claim. While one of them stops the phase, the runner SHALL get no phase, and the job SHALL go back to `queued` with the wait reason `frozen` or `locked` and an audit entry of the refused claim. The server SHALL NOT dispatch again a phase whose earlier claim began a change, and SHALL NOT dispatch a phase that changes when its operation had a claim that the job does not know. A deliver phase whose commit began SHALL go to the next runner also during a freeze or a lock. When the unit is no longer in the inventory, the claim SHALL fail the job.
 
 #### Scenario: A freeze starts after the dispatch
 - **WHEN** a freeze starts after the dispatch of an apply phase and before a runner claims it
@@ -47,6 +47,14 @@ When a runner claims a phase that changes resources, the server SHALL check the 
 #### Scenario: A plan phase does not wait
 - **WHEN** a freeze or a manual lock starts after the dispatch of a plan phase
 - **THEN** a runner can claim the plan phase
+
+#### Scenario: A restore brings back a job that is older than its operation
+- **WHEN** a restore brings back a waiting job, and a later claim of its apply phase already ran
+- **THEN** the server does not dispatch the phase again
+
+#### Scenario: The unit left the inventory after the dispatch
+- **WHEN** a runner claims a phase that changes, and its unit is no longer in the inventory
+- **THEN** the runner gets no phase, and the job is `failed` with a reason
 
 ### Requirement: The audit entry of a start names the policy version
 
