@@ -390,7 +390,9 @@ no lock.
 
 An answer also holds `id` and `version`. The policy must have the effect
 `forbid`. A policy with the effect `permit` fails with 422. A policy that names
-an action that the server does not know also fails with 422.
+an action that the server does not know also fails with 422. A policy that
+leaves no person who can manage the gates of the scope also fails with 422: see
+[A limit must leave a person who can delete it](../guides/state-write-gates.md#a-limit-must-leave-a-person-who-can-delete-it).
 
 ## Audit entries
 

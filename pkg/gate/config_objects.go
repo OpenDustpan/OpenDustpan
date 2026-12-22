@@ -222,6 +222,10 @@ func (s *ConfigService) PutAccessLimit(
 		return AccessLimit{}, err
 	}
 
+	if err := s.checkNoLockout(ctx, l, caller); err != nil {
+		return AccessLimit{}, err
+	}
+
 	object := l.Scope.Key() + "/access-limits/" + string(l.ID)
 
 	fence, entry, err := s.prepare(ctx, l.Scope, e, object, writeSetAccessLimit)

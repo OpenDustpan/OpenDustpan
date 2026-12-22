@@ -22,6 +22,10 @@ type objectStore struct {
 	writes []write
 	stored *gate.Gate
 	gates  recordedGates
+	// limits are the stored access limits, and limitsErr the failure of their
+	// list.
+	limits    []gate.AccessLimit
+	limitsErr error
 }
 
 type recordedGates struct {
@@ -89,8 +93,16 @@ func (r recordedLimits) Get(context.Context, gate.Scope, gate.ID) (gate.AccessLi
 	return gate.AccessLimit{}, gate.ErrNotFound
 }
 
-func (r recordedLimits) List(context.Context, gate.Scope) ([]gate.AccessLimit, error) {
-	return nil, nil
+func (r recordedLimits) List(_ context.Context, scope gate.Scope) ([]gate.AccessLimit, error) {
+	var out []gate.AccessLimit
+
+	for _, l := range r.store.limits {
+		if l.Scope.Key() == scope.Key() {
+			out = append(out, l)
+		}
+	}
+
+	return out, r.store.limitsErr
 }
 
 func (r recordedLimits) Delete(_ context.Context, ref gate.ObjectRef, f namespace.Fence, e audit.Entry) error {
@@ -116,6 +128,23 @@ func (f *fakeEngine) CheckLimitMembership(context.Context, string) error {
 	return f.membershipErr
 }
 
+// LimitNames names nothing: the tests of the lockout check use the real engine.
+func (*fakeEngine) LimitNames(context.Context, string) (gate.LimitNames, error) {
+	return gate.LimitNames{Principals: nil, Groups: nil, Actions: nil}, nil
+}
+
+// Evaluate answers that no policy matches.
+func (*fakeEngine) Evaluate(_ context.Context, _ gate.PolicySet, requests []gate.Request) ([]gate.Answer, error) {
+	answers := make([]gate.Answer, 0, len(requests))
+	for i := range requests {
+		answers = append(answers, gate.Answer{
+			RequestID: requests[i].ID, Matched: nil, Diagnostics: nil, StateIndependent: nil,
+		})
+	}
+
+	return answers, nil
+}
+
 func (f *fakeEngine) Check(_ context.Context, schema gate.Schema, ps []gate.Policy) ([]gate.Diagnostic, error) {
 	f.checks = append(f.checks, ps...)
 	f.schema = append(f.schema, schema)
@@ -126,7 +155,10 @@ func (f *fakeEngine) Check(_ context.Context, schema gate.Schema, ps []gate.Poli
 func newObjectService(t *testing.T, engine gate.Engine) (*gate.ConfigService, *objectStore) {
 	t.Helper()
 
-	st := &objectStore{Store: nil, writes: nil, stored: nil, gates: recordedGates{Objects: nil, store: nil}}
+	st := &objectStore{
+		Store: nil, writes: nil, stored: nil, gates: recordedGates{Objects: nil, store: nil},
+		limits: nil, limitsErr: nil,
+	}
 
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
 		Store:       st,
@@ -135,6 +167,7 @@ func newObjectService(t *testing.T, engine gate.Engine) (*gate.ConfigService, *o
 		Users:       nil,
 		Engine:      engine,
 		LimitGroups: allowReach,
+		Managers:    callerManages{},
 		Now:         configNow,
 	})
 	if err != nil {
@@ -594,8 +627,11 @@ func newInstallationFixture(t *testing.T) installationFixture {
 
 	f := installationFixture{
 		svc: nil, reads: new(atomic.Int64),
-		objects: &objectStore{Store: nil, writes: nil, stored: nil, gates: recordedGates{Objects: nil, store: nil}},
-		rules:   &recordingStore{Store: nil, writes: nil, rule: nil, def: nil},
+		objects: &objectStore{
+			Store: nil, writes: nil, stored: nil, gates: recordedGates{Objects: nil, store: nil},
+			limits: nil, limitsErr: nil,
+		},
+		rules: &recordingStore{Store: nil, writes: nil, rule: nil, def: nil},
 	}
 
 	engine := &fakeEngine{Engine: nil, diags: nil, err: nil, membershipErr: nil, checks: nil, schema: nil}
@@ -609,6 +645,7 @@ func newInstallationFixture(t *testing.T) installationFixture {
 		Users:       nil,
 		Engine:      engine,
 		LimitGroups: allowReach,
+		Managers:    callerManages{},
 		Now:         configNow,
 	})
 	if err != nil {
@@ -1015,6 +1052,7 @@ func TestConfigInstallationLimitPassesThrough(t *testing.T) {
 		Users:       nil,
 		Engine:      nil,
 		LimitGroups: allowReach,
+		Managers:    callerManages{},
 		Now:         configNow,
 	})
 	if err != nil {

@@ -7,6 +7,7 @@ The state.write guard, record writer and access check live in pkg/gate.
 1. **Facts from the states.** Build facts from the old and new state of the operation. An unreadable or client-encrypted body gives available false with a reason.
 2. **Records.** Write the allow record with the step. Write a refusal record in its own transaction. If it cannot commit, fail closed. When the namespace store is not available, each API answers 503 with a retry time. Any other failure to decide or to record has the code `gate.unavailable`.
 3. **Limits.** Wire the limited authorizer on every route for all object kinds. A comparison of more than 100000 instances fails with `gate.limit`. An approval default does not apply at state.write.
+4. **No lockout.** The save of a limit asks the engine whether a person can still manage the gates of the scope: first for the limit alone, then for each person who holds the action through a stored grant, next to the stored limits. A later change of a grant or a group is out of its reach; a break-glass session is the way out.
 
 ## Structure
 
@@ -23,6 +24,7 @@ The unexported guard type of pkg/gate is built only by its constructor, which ch
 | --- | --- | --- |
 | port adapter | The fact builder maps encrypted bodies to available false and refuses a comparison above the limit. | Send a client-encrypted state and a state above 100000 instances. |
 | service | The service writes step and allow record in one transaction. | Lose the fence before commit; nothing commits. |
+| service | The save of a limit refuses one that leaves no person who can remove it. | Save `forbid (principal, action, resource);`; nothing is stored. |
 | HTTP handler | The handler runs the limited authorizer. | Call a route with a forbid limit; it returns 403 gate.limited. |
 
 ## Diagrams

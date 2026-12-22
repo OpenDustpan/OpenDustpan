@@ -358,6 +358,8 @@ pkg/gate: FenceSource is not reachable
 pkg/gate: Group is not reachable
 pkg/gate: JobClaim is not reachable
 pkg/gate: KindReader is not reachable
+pkg/gate: LimitNames is not reachable
+pkg/gate: ManagerSource is not reachable
 pkg/gate: NamespaceSource is not reachable
 pkg/gate: Policy is not reachable
 pkg/gate: PolicyKind is not reachable

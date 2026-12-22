@@ -397,6 +397,38 @@ limit that names a group ID that no group has, with `422` and the code
 `gate.invalid`. A principal with no record, for example the bootstrap
 administrator, has no ID: its subject is the ID that a limit names.
 
+### A limit must leave a person who can delete it
+
+The save refuses a limit that leaves nobody who can manage the gates of its
+scope, with `422` and the code `gate.invalid`. The action is
+`installation:manage-gates` for a limit of the installation and
+`namespace:manage-gates` for a limit of a namespace. The server checks two
+things:
+
+- The limit alone does not refuse the action to every person with a new
+  sign-in. `forbid (principal, action, resource);` does, and a limit on every
+  session does too.
+- One person who holds the action through a grant can still use it, with this
+  limit and the limits that are stored. A disabled person, a break-glass account
+  and a temporary administrator do not count. When no person holds the action,
+  the server checks the caller.
+
+To pass the check, name the actions that the limit forbids, or except a group
+that has an administrator:
+
+```text
+forbid (principal, action, resource)
+unless { principal in OpenDustpan::Group::"grp-..." };
+```
+
+A limit of a namespace, a collection or a unit cannot name
+`installation:manage-gates`, because it never holds for the installation.
+
+The server checks this at the save only. A later change can still leave nobody,
+for example when the last administrator leaves the group. Then sign in with a
+[break-glass account](break-glass-accounts.md): its session is outside the access
+limits, so it can delete the limit.
+
 ## What a refusal looks like
 
 A refusal always answers 403 on the OpenTofu routes. So OpenTofu does not read

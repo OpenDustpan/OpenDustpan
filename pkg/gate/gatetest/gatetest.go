@@ -1172,6 +1172,14 @@ func engineCheckCases(fx *fixtures) []EngineCase {
 			Checks:   "CheckLimitMembership returns nil for a limit whose membership test of principal names a group, and an error that wraps ErrLimitMembership for one that names another value.",
 		},
 		{
+			Name:     "limit-names-each-entity",
+			Method:   gate.Engine.LimitNames,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: []gate.PolicyID{pid(fx.acme, "names-of-a-limit")},
+			Want:     nil,
+			Checks:   "LimitNames returns each principal, group and action that the scope and the clauses of a limit name, sorted and once, and an error for a text that does not parse.",
+		},
+		{
 			Name:     "check-unusable-schema",
 			Method:   gate.Engine.Check,
 			Scopes:   []gate.Scope{fx.acme},

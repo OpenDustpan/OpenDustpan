@@ -1139,6 +1139,7 @@ func TestGateConfigDeniedWriteKeepsDefault(t *testing.T) {
 		Users:       testApprovers{},
 		Engine:      nil,
 		LimitGroups: limitgroups.NewReach(authz).CheckLimitGroupReach,
+		Managers:    testManagers{},
 		Now:         nil,
 	})
 	if err != nil {
@@ -1358,6 +1359,15 @@ func TestApprovalDefaultAcceptsApproversThatCanBeMet(t *testing.T) {
 			)
 		})
 	}
+}
+
+// testManagers gives no manager, so a save of a limit depends on its text only.
+type testManagers struct{}
+
+func (testManagers) EachManager(
+	context.Context, identity.Principal, identity.Action, identity.Object, func(gate.Subject) (bool, error),
+) error {
+	return nil
 }
 
 // testApprovers is the group directory of the gate tests: the groups ops,
