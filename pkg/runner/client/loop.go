@@ -2,7 +2,7 @@
 // polls for work, renews the claim after a third of the lease of the pool,
 // sends a heartbeat every runner.HeartbeatEvery and stops the work when the
 // server says that the claim is lost. It signs each call with the key of the
-// runner.
+// runner, and replaces the key when the server asks for it.
 //
 // The loop holds no expiry that the server did not send, and no lease that
 // the pool did not set.
@@ -222,8 +222,15 @@ type Config struct {
 	Transport Transport
 	// RunnerID is the ID of the runner, the subject of its proofs.
 	RunnerID string
-	// Key is the key of the runner.
+	// Key is the current key of the runner.
 	Key ed25519.PrivateKey
+	// NextKey is the key of a rotation that did not complete before a restart,
+	// or empty. It needs Keys.
+	NextKey ed25519.PrivateKey
+	// Keys stores the keys of a rotation. Nil means that the loop never rotates
+	// its key: the runner must join again when the key is older than
+	// runner.MaxKeyAge.
+	Keys KeyStore
 	// Release is the release of the runner, as major.minor.patch.
 	Release string
 	// Lease is the lease of the pool of the runner, from the join answer,
@@ -251,8 +258,9 @@ type Config struct {
 // Loop is the poll loop of one runner. It runs one phase or sweep at a time.
 // Make it with New and call Run once.
 type Loop struct {
-	cfg Config
-	log *slog.Logger
+	cfg  Config
+	log  *slog.Logger
+	keys *keyRing
 
 	mu       sync.Mutex
 	current  string
@@ -291,7 +299,7 @@ func New(cfg Config) (*Loop, error) {
 	}
 
 	return &Loop{
-		cfg: cfg, log: log,
+		cfg: cfg, log: log, keys: newKeyRing(cfg.Key, cfg.NextKey),
 		mu: sync.Mutex{}, current: "", stopWork: nil, draining: false,
 	}, nil
 }
@@ -301,6 +309,10 @@ func New(cfg Config) (*Loop, error) {
 func checkIdentity(cfg Config) error {
 	if len(cfg.Key) != ed25519.PrivateKeySize {
 		return fmt.Errorf("%w: the key of the runner is not an ed25519 key", ErrInvalid)
+	}
+
+	if len(cfg.NextKey) != 0 && (len(cfg.NextKey) != ed25519.PrivateKeySize || cfg.Keys == nil) {
+		return fmt.Errorf("%w: the next key of the runner is not an ed25519 key, or has no key store", ErrInvalid)
 	}
 
 	if cfg.RunnerID == "" || cfg.Release == "" {
@@ -388,6 +400,10 @@ func CryptoRandom(r io.Reader, log *slog.Logger) func(n int64) int64 {
 func (l *Loop) Run(ctx context.Context, handle Handler) error {
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
+
+	// Before the first poll: after a restart only the server knows whether it
+	// has the next key.
+	l.repeatRotation(ctx)
 
 	var wg sync.WaitGroup
 
@@ -554,22 +570,61 @@ func retryAfter(err error) time.Duration {
 // post sends a signed POST with a JSON body (nil sends none). It returns the
 // answer as a value, so that no caller can read a nil answer: each call of
 // the poll, the renewal and the heartbeat reads its body with no nil check.
+//
+// When the server refuses the proof, a rotation can be the reason: the key
+// changed while the request was on its way, or the answer of the rotation got
+// lost. Then post sends the request once more with the other key. A success with
+// the next key ends the rotation.
 func (l *Loop) post(ctx context.Context, path string, body any) (session.Response, error) {
-	var (
-		raw  []byte
-		none session.Response
-	)
-
-	if body != nil {
-		var err error
-		if raw, err = json.Marshal(body); err != nil {
-			return none, fmt.Errorf("encode the body of %s: %w", path, err)
-		}
+	raw, err := encodeBody(path, body)
+	if err != nil {
+		return session.Response{Status: 0, Body: nil, RetryAfter: 0}, err
 	}
+
+	key := l.keys.key()
+
+	resp, err := l.postWith(ctx, key, path, raw)
+	if err != nil || !errors.Is(answerError(resp), ErrBadProof) {
+		return resp, err
+	}
+
+	other := l.keys.after(key)
+	if other == nil {
+		return resp, nil
+	}
+
+	resp, err = l.postWith(ctx, other, path, raw)
+	if err == nil && (resp.Status == statusNoContent || answerError(resp) == nil) {
+		l.useNext(ctx, other)
+	}
+
+	return resp, err
+}
+
+// encodeBody returns the JSON of the body of a request to path, or nil for no
+// body.
+func encodeBody(path string, body any) ([]byte, error) {
+	if body == nil {
+		return nil, nil
+	}
+
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("encode the body of %s: %w", path, err)
+	}
+
+	return raw, nil
+}
+
+// postWith sends one POST with the body raw and a proof of key.
+func (l *Loop) postWith(
+	ctx context.Context, key ed25519.PrivateKey, path string, raw []byte,
+) (session.Response, error) {
+	var none session.Response
 
 	sum := sha256.Sum256(raw)
 
-	proof, err := session.Sign(l.cfg.Key, l.cfg.RunnerID,
+	proof, err := session.Sign(key, l.cfg.RunnerID,
 		runner.Signed{Method: methodPost, PathQuery: path, BodySHA256: sum[:]}, l.now())
 	if err != nil {
 		return none, fmt.Errorf("sign %s: %w", path, err)
@@ -1079,6 +1134,8 @@ func (l *Loop) heartbeats(ctx context.Context, stop context.CancelCauseFunc) {
 		case <-tick:
 		}
 
+		l.repeatRotation(ctx)
+
 		l.mu.Lock()
 		claims, free := []string{}, 1
 
@@ -1125,6 +1182,7 @@ func (l *Loop) heartbeats(ctx context.Context, stop context.CancelCauseFunc) {
 		}
 
 		l.applyHeartbeat(hr)
+		l.checkKeys(ctx, hr)
 	}
 }
 

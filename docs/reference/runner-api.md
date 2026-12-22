@@ -195,6 +195,20 @@ the new key over the join challenge authenticate it. A join with the name of a
 runner that is online fails with 409. A key older than 30 days gets
 `key-expired`, and the runner must join again with a new join token.
 
+A runner replaces its key before that. After 25 days the heartbeat answer has
+`rotateKey`, and the runner sends a new key to `/rotate`. The runner loop in
+`pkg/runner/client` does this when the program gives it a key store:
+
+1. It stores the new key beside the old one, and only then sends it. If the
+   store fails, it sends nothing and tries again after a later heartbeat.
+2. It repeats the rotation with the same new key when it gets no answer. The
+   server takes the repeat from the old key for 5 minutes.
+3. It gives up the old key only after a request with the new key succeeds.
+
+After a restart in the middle of a rotation, the program gives both keys to the
+loop. The loop continues with the key that the server holds. Without a key
+store, the loop writes a warning, and the runner must join again after 30 days.
+
 A poll takes the work from the pool of the runner. A runner never names the
 kinds. The poll has the highest assignment version that the launcher of the
 runner reads, and the server never claims a phase or sweep above that version.
