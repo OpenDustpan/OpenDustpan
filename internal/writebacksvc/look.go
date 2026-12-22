@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/forge"
@@ -163,6 +164,26 @@ func (l *look) review(ctx context.Context) (*forge.Review, bool, error) {
 // commit returns the ID of the commit of the job on its branch, or an empty ID.
 func (l *look) commit(ctx context.Context) (string, error) {
 	j := l.job
+
+	c, err := l.host.FindCommit(ctx, l.repo(), j.Intent.Branch, forge.Delivery{
+		Trailer: job.TrailerJob + ": " + string(j.ID), Base: j.Spec.Location.Revision, Branch: j.Intent.Branch,
+		Changes: j.Intent.Changes,
+	}, searchSince(j))
+	if errors.Is(err, forge.ErrNotFound) {
+		return "", nil
+	}
+
+	if err != nil {
+		return "", fmt.Errorf("find: %w", err)
+	}
+
+	return c.ID, nil
+}
+
+// searchSince returns the time from which a search for the commit of j starts:
+// clockSkew before the first claim of its deliver phase. A job can wait days for
+// an approval, and a search from its start would read too many commits.
+func searchSince(j *job.Job) time.Time {
 	since := j.CreatedAt
 
 	// Current is past the last phase after the deliver phase finished.
@@ -173,19 +194,7 @@ func (l *look) commit(ctx context.Context) (string, error) {
 		}
 	}
 
-	c, err := l.host.FindCommit(ctx, l.repo(), j.Intent.Branch, forge.Delivery{
-		Trailer: job.TrailerJob + ": " + string(j.ID), Base: j.Spec.Location.Revision, Branch: j.Intent.Branch,
-		Changes: j.Intent.Changes,
-	}, since.Add(-clockSkew))
-	if errors.Is(err, forge.ErrNotFound) {
-		return "", nil
-	}
-
-	if err != nil {
-		return "", fmt.Errorf("find: %w", err)
-	}
-
-	return c.ID, nil
+	return since.Add(-clockSkew)
 }
 
 // closeReview writes why, and closes the review request. A person who merges at
@@ -248,7 +257,7 @@ func (l *look) branch(ctx context.Context, commit string) error {
 func (l *look) remove(ctx context.Context, head string) error {
 	// The record comes first, so a stop after the delete loses nothing.
 	start := l.entry("the job ended with the state " + string(l.job.State) + ": the delete of its branch starts")
-	start.Changes = append(start.Changes, change("commit", head))
+	start.Changes = append(start.Changes, changeOf("commit", head))
 
 	if err := l.set(ctx, job.CleanupDeleting, "", start); err != nil {
 		return err
@@ -354,7 +363,7 @@ func final(err error) bool {
 	return false
 }
 
-func change(key, value string) audit.Change {
+func changeOf(key, value string) audit.Change {
 	return audit.Change{Key: key, Old: nil, New: value, Layer: "", TakesEffect: ""}
 }
 
@@ -374,8 +383,8 @@ func (l *look) entry(reason string) audit.Entry {
 		IDPSubject: "", TokenID: "", Action: string(identity.ActionJobCleanUp), Object: spec.Unit.String(),
 		Version: "", ValuePath: "", ValueCount: nil,
 		Changes: []audit.Change{
-			change("repository", spec.Location.Repository), change("connectionId", spec.Location.Connection),
-			change("branch", l.job.Intent.Branch),
+			changeOf("repository", spec.Location.Repository), changeOf("connectionId", spec.Location.Connection),
+			changeOf("branch", l.job.Intent.Branch),
 		},
 		SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange,
 		Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: spec.Unit.UnitID(), PrevHash: "", Hash: "",
