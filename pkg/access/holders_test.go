@@ -45,7 +45,7 @@ func TestEachPersonWith(t *testing.T) {
 	f := newFixture(t)
 	acme, beta, server := identity.NamespaceObject("acme"), identity.NamespaceObject("beta"), identity.ServerObject()
 
-	for _, name := range []string{"site", "admin-a", "both", "viewer", "other", "off", "nobody"} {
+	for _, name := range []string{"site", "admin-a", "both", "viewer", "other", "off", "ended", "nobody"} {
 		f.person(t, name)
 	}
 
@@ -59,14 +59,18 @@ func TestEachPersonWith(t *testing.T) {
 	f.grant(t, principalSubject("other"), access.RoleAdmin, beta)
 	f.grant(t, principalSubject("bot"), access.RoleAdmin, acme)
 
-	off, err := f.store.GetPrincipal(t.Context(), "prn-off")
+	// The grant of this person ended long ago, so the Authorizer denies them.
+	end := at(10).Add(24 * time.Hour)
+
+	_, err := expiryTestService(t, f, at(10)).Grant(t.Context(), testEntry(), admin(), access.GrantInput{
+		ExpiresAt: &end, Object: acme, Role: access.RoleAdmin, Subject: principalSubject("ended"),
+	})
 	if err != nil {
-		t.Fatalf("read principal: %v", err)
+		t.Fatalf("grant with an end: %v", err)
 	}
 
-	off.DisabledAt = time.Unix(1, 0)
 	change := storetest.ServerChange(time.Unix(1, 0), "principal:prn-off")
-	if err := f.store.UpdatePrincipal(t.Context(), off, change); err != nil {
+	if err = f.store.DisablePrincipal(t.Context(), "prn-off", change); err != nil {
 		t.Fatalf("disable principal: %v", err)
 	}
 
