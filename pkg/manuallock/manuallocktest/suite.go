@@ -25,7 +25,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
-	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // Store is every persistence port the suite exercises.
@@ -33,15 +32,15 @@ type Store interface {
 	manuallock.Store
 	collection.Store
 	namespace.Store
-	workspaceStores
+	workspaceStore
 	stack.Store
 	stack.UpdateStore
 	inventory.Reader
 	audit.Store
 }
 
-// workspaceStores keeps workspaces and their state versions.
-type workspaceStores interface {
+// workspaceStore keeps the workspaces and the state versions of the suite.
+type workspaceStore interface {
 	workspace.Store
 	workspace.StateStore
 }
@@ -115,6 +114,8 @@ func Run(t *testing.T, newStore Factory) {
 			test: testToolLockPhasePass,
 		},
 		{name: "a tool lock held before the manual lock keeps working", test: testToolLockHeldBeforeManualLock},
+		{name: "an unlocked state write under a manual lock is refused in the declare", test: testUnlockedDeclare},
+		{name: "a manual lock after an unlocked declare stops the finalize", test: testUnlockedFinalize},
 		{name: "an update start under a manual lock is refused in the start", test: testStartUnderManualLock},
 		{
 			name: "an update start under a manual lock passes for a phase that started before it",
@@ -784,7 +785,7 @@ func restoreWorkspaceUnderLock(t *testing.T, f *fixture, unit collection.UnitRef
 	}
 
 	deletion := inventory.Deletion{Entry: auditFor(fence), PurgeAfter: now().Add(time.Hour)}
-	if delErr := workspacetest.ForceDelete(ctx, f.s, ws.Ref, fence, deletion); delErr != nil {
+	if delErr := f.s.DeleteWorkspace(ctx, ws.Ref, fence, deletion); delErr != nil {
 		t.Fatalf("DeleteWorkspace: %v", delErr)
 	}
 
