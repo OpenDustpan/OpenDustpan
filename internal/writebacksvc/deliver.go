@@ -259,10 +259,15 @@ func (r *run) commit(ctx context.Context) (forge.Commit, error) {
 	}
 }
 
+// flightTime is the time after the begin of the commit step in which a commit call
+// of that claim can still land. The step has maxAttempts calls with a search and a
+// wait after each one, so the last call can start many minutes after the begin.
+const flightTime = 30 * time.Minute
+
 // inFlight reports whether a commit call of an earlier claim can still land.
 func (r *run) inFlight() bool {
 	return slices.ContainsFunc(r.phase().Steps, func(s job.StepRecord) bool {
-		return s.Name == job.WriteBackStepCommit && r.s.cfg.Now().Sub(s.StartedAt) < settleTime
+		return s.Name == job.WriteBackStepCommit && r.s.cfg.Now().Sub(s.StartedAt) < flightTime
 	})
 }
 

@@ -138,16 +138,20 @@ func TestDeliverTakeoverDuringAPush(t *testing.T) {
 		return w
 	}
 
-	w := takeover(time.Second)
-	w.after["Head"] = func() { w.land(earlier.commits[mainRef]) }
-	w.mustDeliver()
+	// The last call of the earlier claim can start long after the begin of the
+	// step.
+	for _, age := range []time.Duration{time.Second, 6 * time.Minute, 29 * time.Minute} {
+		w := takeover(age)
+		w.after["Head"] = func() { w.land(earlier.commits[mainRef]) }
+		w.mustDeliver()
 
-	if w.count("Commit") != 0 {
-		t.Errorf("calls = %v, want no second Commit", w.calls)
+		if w.count("Commit") != 0 {
+			t.Errorf("calls after %s = %v, want no second Commit", age, w.calls)
+		}
 	}
 
 	// The push does not land before the checks fail. It can land later.
-	w = takeover(time.Second)
+	w := takeover(time.Second)
 	w.fail["Head"] = []error{forge.ErrRefused}
 	w.mustFail(unknownPush)
 
