@@ -301,7 +301,7 @@ names both.
 | `outcome` | `deny`, `warn` or `approval:<rule ID>` |
 | `message` | The text that a refusal shows. It can name a fact as `{{unit.tool}}`. At most 1 KiB. A gate needs a message. |
 | `mode` | `enforce` or `evaluate`. An empty value means `evaluate`: the match goes in the decision record and has no effect. |
-| `onError` | `fail` or `skip`. An empty value means `fail`. |
+| `onError` | `fail` or `skip`. An empty value means `fail`. With `skip`, an error of the gate, or a policy engine that does not answer, counts as no match. |
 | `final` | `true` stops a narrower scope from shadowing the gate or passing it with a break-glass |
 | `reason` | A request only. The reason of a change that makes a final gate weaker. At most 1 KiB, in one line. |
 | `acceptHeldLocks` | A request only. `true` saves a gate at `state.write` while tools hold locks on stacks or workspaces in its scope. See [Held locks](#held-locks). |

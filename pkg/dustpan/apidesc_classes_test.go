@@ -79,6 +79,8 @@ var notMoved = map[string]string{
 	"GET /api/server/groups/{id}":                                                    "/api/dustpan/v1/groups/{id}",
 	"PATCH /api/server/groups/{id}":                                                  "/api/dustpan/v1/groups/{id}",
 	"DELETE /api/server/groups/{id}":                                                 "/api/dustpan/v1/groups/{id}",
+	"PUT /api/server/groups/{id}/trust":                                              "/api/dustpan/v1/groups/{id}/trust",
+	"DELETE /api/server/groups/{id}/trust":                                           "/api/dustpan/v1/groups/{id}/trust",
 	"GET /api/server/groups/{id}/members":                                            "/api/dustpan/v1/groups/{id}/members",
 	"POST /api/server/groups/{id}/members":                                           "/api/dustpan/v1/groups/{id}/members",
 	"DELETE /api/server/groups/{id}/members/{principal}":                             "/api/dustpan/v1/groups/{id}/members/{principal}",
