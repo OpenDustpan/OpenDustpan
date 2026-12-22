@@ -5,14 +5,14 @@ Path sets are stored objects at four scopes. The fact producer reads the changed
 ## Decisions
 
 1. **Path set as a checked value.** `gate.PathSet` is an exported type of the store port on main, as each gate configuration object is. `PathSet.Validate` checks the ID grammar, 1 to 64 patterns, the size and the glob grammar. The service and the store each call it. The store checks the shadow rule in the transaction of the write. Saves carry a version; a stale one gives 409.
-2. **Producer computes facts.** Touches and only are computed in the pkg/gate producer on a checked ChangedPaths value. No new tool and no custom analyzer.
+2. **Producer computes facts.** Touches and only are computed in the pkg/gate producer on a checked `changedPaths` value. No new tool and no custom analyzer.
 
 3. **The reads of a gate come from the policy.** The save finds the names of path sets in the text, checks the policy with these names in the schema, and keeps a name only when the policy does not pass without it. The store refuses a name that does not resolve in the transaction of the write. A form that the server does not see is not in the schema, so the engine refuses it. The engine port does not change.
 4. **A path is refused, not repaired.** A path that is not clean makes the facts unavailable, because a repaired path could match another set than the file does.
 
 ## Structure
 
-`gate.PathSet` with `Validate`; fact input is gate.ChangedPaths built only from a clean and complete path list. Gates reference sets by the ID of the set in the scope.
+`gate.PathSet` with `Validate`; fact input is the unexported `changedPaths` of `pkg/gate` built only from a clean and complete path list. Gates reference sets by the ID of the set in the scope.
 
 ## Risks
 

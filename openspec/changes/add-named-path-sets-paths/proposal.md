@@ -50,7 +50,7 @@ Out of scope:
 Depends on:
 
 - read-route-decision-records-change
-- evaluate-gates-on-pulumi-jobs, for the evaluation at `change.planned` that gives the changed paths to `ComputePathFacts` (task 4.3)
+- evaluate-gates-on-pulumi-jobs, for the evaluation at `change.planned` that gives the changed paths to `computePathFacts` (task 4.3)
 
 Builds on (not a change):
 
