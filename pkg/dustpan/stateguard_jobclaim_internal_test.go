@@ -173,7 +173,8 @@ func TestStateWriteGatesNoJobStoreAudited(t *testing.T) {
 	var reasons []string
 
 	out := admitter.Admit(t.Context(), stategate.Write{
-		Principal: p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
+		BreakGlass: "",
+		Principal:  p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
 		Source: gate.SourceCLI, State: nil, StateErr: nil,
 	}, func(_ context.Context, reason string) { reasons = append(reasons, reason) })
 
@@ -253,7 +254,8 @@ func TestStateWriteGatesJobClaimRefusalsAudited(t *testing.T) {
 			var reasons []string
 
 			out := admitter.Admit(t.Context(), stategate.Write{
-				Principal: p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
+				BreakGlass: "",
+				Principal:  p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
 				Source: gate.SourceCLI, State: nil, StateErr: nil,
 			}, func(_ context.Context, reason string) { reasons = append(reasons, reason) })
 
@@ -354,7 +356,8 @@ func TestStateWriteGatesJobClaimSourceRefusalsAudited(t *testing.T) {
 			var reasons []string
 
 			out := admitter.Admit(t.Context(), stategate.Write{
-				Principal: p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
+				BreakGlass: "",
+				Principal:  p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
 				Source: gate.SourceCLI, State: nil, StateErr: nil,
 			}, func(_ context.Context, reason string) { reasons = append(reasons, reason) })
 

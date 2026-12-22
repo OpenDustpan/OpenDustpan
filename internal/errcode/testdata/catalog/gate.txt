@@ -12,3 +12,4 @@ gate.limit-group-reach
 gate.limit-membership
 gate.not-found
 gate.version-conflict
+gate.not-in-error

@@ -33,6 +33,9 @@ const (
 	GateLimitMembership = "gate.limit-membership"
 	// GateNotFound means that the gate configuration has no such object at the scope.
 	GateNotFound = "gate.not-found"
+	// GateNotInError means that no break-glass can pass the write of a decision record: no gate in error alone
+	// refused the write.
+	GateNotInError = "gate.not-in-error"
 	// GateUnavailable means that the gates could not decide the request, so the server refuses it.
 	GateUnavailable = "gate.unavailable"
 	// GateVersionConflict means that the stored version of a gate configuration object is not the version of the
@@ -88,6 +91,12 @@ func gateSpecs() []Spec {
 			Code: GateLimitMembership,
 			Meaning: "a membership test of principal in an access limit or a gate names a value that is not a " +
 				"named group or a set of named groups",
+			Args: nil,
+		},
+		{
+			Code: GateNotInError,
+			Meaning: "no break-glass can pass the write of a decision record, because no gate in error alone " +
+				"refused it",
 			Args: nil,
 		},
 		{Code: GateNotFound, Meaning: "the gate configuration has no such object at the scope", Args: nil},

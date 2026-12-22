@@ -87,7 +87,8 @@ func putPruneRecord(
 // pruneRecord returns a record of the point of ns at time at with the ID id.
 func pruneRecord(id gate.RecordID, ns namespace.Name, point gate.DecisionPoint, at time.Time) gate.Record {
 	return gate.Record{
-		ID: id, Point: point,
+		SubjectID: "",
+		ID:        id, Point: point,
 		Change:    gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""},
 		Namespace: ns, At: at,
 		Subject: "", Schema: gate.SchemaVersion{Subject: "", Major: 0, Minor: 0},

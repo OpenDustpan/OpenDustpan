@@ -15,6 +15,7 @@ const tagGates = "gates"
 
 const (
 	namespaceRecordPath    = "/api/dustpan/v1/namespaces/{namespace}/decision-records/{id}"
+	breakGlassPath         = namespaceRecordPath + "/break-glass"
 	installationRecordPath = "/api/dustpan/v1/decision-records/{id}"
 )
 
@@ -30,6 +31,13 @@ func operationLabels() map[string]apidesc.Label {
 		apidesc.Pattern(http.MethodGet, installationRecordPath): apidesc.Name("getInstallationDecisionRecord", tagGates).
 			On(apidesc.KindServer).
 			WithBodies(apidesc.NoBody, body),
+		apidesc.Pattern(http.MethodPost, breakGlassPath): apidesc.Name("issueBreakGlassPass", tagGates).
+			On(apidesc.KindNamespace).
+			WithBodies(
+				apidesc.Typed[breakGlassRequest]("IssueBreakGlassPassRequest"),
+				apidesc.Typed[breakGlassPass]("BreakGlassPass", apidesc.DeclareString[gate.RecordID]()),
+			).
+			WithStatus(http.StatusCreated),
 	}
 }
 

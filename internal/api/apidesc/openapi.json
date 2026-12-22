@@ -1118,6 +1118,51 @@
         ],
         "type": "object"
       },
+      "BreakGlassPass": {
+        "properties": {
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "finalGates": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "issuedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "operationKind": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "record": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "unitID": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expiresAt",
+          "finalGates",
+          "id",
+          "issuedAt",
+          "operationKind",
+          "reason",
+          "record",
+          "unit",
+          "unitID"
+        ],
+        "type": "object"
+      },
       "BulkLockUnit": {
         "properties": {
           "id": {
@@ -2612,6 +2657,9 @@
             },
             "type": "array"
           },
+          "principalID": {
+            "type": "string"
+          },
           "requirements": {
             "items": {
               "$ref": "#/components/schemas/DecisionRecordRequirement"
@@ -2653,6 +2701,7 @@
           "lastAt",
           "namespace",
           "pathSets",
+          "principalID",
           "requirements",
           "result",
           "schema",
@@ -2791,6 +2840,9 @@
           "error": {
             "type": "boolean"
           },
+          "final": {
+            "type": "boolean"
+          },
           "matched": {
             "type": "boolean"
           },
@@ -2818,6 +2870,7 @@
           "brokenBy",
           "diagnostic",
           "error",
+          "final",
           "matched",
           "message",
           "mode",
@@ -2927,6 +2980,9 @@
           },
           "unit": {
             "type": "string"
+          },
+          "unitID": {
+            "type": "string"
           }
         },
         "required": [
@@ -2934,7 +2990,8 @@
           "facts",
           "gates",
           "result",
-          "unit"
+          "unit",
+          "unitID"
         ],
         "type": "object"
       },
@@ -3495,6 +3552,7 @@
           "gate.limit-membership",
           "gate.limited",
           "gate.not-found",
+          "gate.not-in-error",
           "gate.rule-failed",
           "gate.unavailable",
           "gate.version-conflict",
@@ -4621,6 +4679,17 @@
           "since",
           "tool",
           "unitID"
+        ],
+        "type": "object"
+      },
+      "IssueBreakGlassPassRequest": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
         ],
         "type": "object"
       },
@@ -19360,6 +19429,74 @@
           },
           {
             "action": "namespace:read-gates",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/decision-records/{id}/break-glass": {
+      "post": {
+        "operationId": "issueBreakGlassPass",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueBreakGlassPassRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BreakGlassPass"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "gates"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "namespace:break-gate-error",
             "object": "namespace"
           }
         ]

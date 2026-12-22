@@ -51,6 +51,19 @@ var errUnknownResult = errors.New("the guard gave an unknown result")
 // *gate.RefusalError.
 var errNilRefusal = errors.New("the guard gave a nil refusal")
 
+// BreakGlassHeader is the request header that carries the ID of a break-glass
+// pass on a write of state. An adapter gives its values to PassOf.
+const BreakGlassHeader = "X-Dustpan-Break-Glass-Pass"
+
+// PassOf returns the pass that a request presents: the one value of the header
+// BreakGlassHeader, or "" for a request without it. It does not check the
+// text: the gate service refuses a text that is not a pass ID. A request with
+// the header two times gets both values as one text, which is never a pass
+// ID, so the write is refused and no value is chosen.
+func PassOf(values []string) string {
+	return strings.Join(values, ",")
+}
+
 // Mode is the effective state of the state.write gates of a server.
 type Mode string
 
@@ -205,6 +218,9 @@ type Write struct {
 	// that the write changes, and the write needs it. The Admitter refuses
 	// the write and writes the audit entry. State must be nil then.
 	StateErr error
+	// BreakGlass is the break-glass pass of the request, from PassOf, or
+	// empty.
+	BreakGlass string
 }
 
 // Recorder writes the audit entry of a refused write. The adapter binds it to
@@ -298,8 +314,8 @@ func StateWrite(w Write) gate.StateWrite {
 		// lock. Every adapter computes the flag here, in the same way.
 		PlanLock: w.Operation == gate.OperationLock && w.Principal.JobTokenID() != "",
 		State:    w.State,
-		// No adapter reads the header of a break-glass pass yet.
-		BreakGlass: "",
+		// The gate service checks the text and the holder of the pass.
+		BreakGlass: w.BreakGlass,
 	}
 }
 

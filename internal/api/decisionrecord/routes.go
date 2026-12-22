@@ -40,6 +40,8 @@ type RouteHandler = func(w http.ResponseWriter, r *http.Request, p identity.Prin
 //  1. identity.ActionNamespaceRead on the namespace of the path, for the
 //     namespace route.
 //  2. Reads on the object of the route.
+//  3. Actions on the object of the route. A refusal answers 403, because the
+//     caller can already read the namespace.
 type Route struct {
 	route.Route[target]
 
@@ -64,6 +66,16 @@ func (h *Handler) buildRoutes() []Route {
 			Actions: nil,
 			Resolve: h.resolveInstallation, Serve: h.readInstallationRecord,
 			Reads: []identity.Action{identity.ActionInstallationReadGates},
+		},
+		{
+			// The service checks the action again, and it checks
+			// installation:break-gate-error for a final gate of the
+			// installation.
+			Method: http.MethodPost, Path: breakGlassPath,
+			Scope:   route.ScopeAuthorized,
+			Actions: []identity.Action{identity.ActionNamespaceBreakGateError},
+			Resolve: h.resolveNamespace, Serve: h.issueBreakGlass,
+			Reads: nil,
 		},
 	}
 }
@@ -98,7 +110,14 @@ func (h *Handler) kit() route.Guard {
 // authenticates, resolves the target, runs the checks of the row in the
 // order of the Route comment, and only then runs the handler.
 func (h *Handler) enforce(rt Route) http.HandlerFunc {
-	return route.Enforce(h.kit(), h.writeError, route.Steps[target]{
+	// A read answers one 404 for each refusal. The issue of a pass says what
+	// the caller lacks.
+	writeError := h.writeError
+	if rt.Method == http.MethodPost {
+		writeError = h.writePassError
+	}
+
+	return route.Enforce(h.kit(), writeError, route.Steps[target]{
 		Scope:   rt.Scope,
 		Actions: slices.Concat(rt.Reads, rt.Actions),
 		Resolve: rt.Resolve,

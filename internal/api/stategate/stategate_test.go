@@ -104,7 +104,8 @@ func write(t *testing.T, op gate.OperationKind, p identity.Principal) stategate.
 	}
 
 	return stategate.Write{
-		Principal: p, Unit: unit, Operation: op, Action: identity.ActionUnitWrite, Source: gate.SourceCLI,
+		BreakGlass: "",
+		Principal:  p, Unit: unit, Operation: op, Action: identity.ActionUnitWrite, Source: gate.SourceCLI,
 		State: nil, StateErr: nil,
 	}
 }
@@ -612,6 +613,56 @@ func TestStateWriteCarriesTheStateChange(t *testing.T) {
 
 	if got := stategate.StateWrite(w); got.State != w.State {
 		t.Fatalf("StateWrite().State = %+v, want %+v", got.State, w.State)
+	}
+}
+
+// TestPassOfNeverChoosesAValue proves that a request with the header two times
+// gives a text that is not a pass ID, so that the gate service refuses it. A
+// proxy or a client cannot hide one value behind another.
+func TestPassOfNeverChoosesAValue(t *testing.T) {
+	t.Parallel()
+
+	const (
+		one = "bgp-a1b2c3d4e5f6g7h8i9j0"
+		two = "bgp-k1l2m3n4o5p6q7r8s9t0"
+	)
+
+	cases := []struct {
+		name   string
+		values []string
+		want   string
+		valid  bool
+	}{
+		{"no header", nil, "", false},
+		{"an empty value", []string{""}, "", false},
+		{"one pass", []string{one}, one, true},
+		{"two passes", []string{one, two}, one + "," + two, false},
+		{"the same pass two times", []string{one, one}, one + "," + one, false},
+		{"a pass and an empty value", []string{one, ""}, one + ",", false},
+		{"an empty value and a pass", []string{"", one}, "," + one, false},
+		{"a pass with a space", []string{" " + one}, " " + one, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := stategate.PassOf(tc.values)
+			if got != tc.want {
+				t.Errorf("PassOf(%q) = %q, want %q", tc.values, got, tc.want)
+			}
+
+			if err := gate.CheckPassID(got); (err == nil) != tc.valid {
+				t.Errorf("CheckPassID(%q) = %v, want valid %v", got, err, tc.valid)
+			}
+
+			w := write(t, gate.OperationLock, principal(identity.CredentialAccessToken, ""))
+			w.BreakGlass = got
+
+			if sent := stategate.StateWrite(w).BreakGlass; sent != got {
+				t.Errorf("StateWrite().BreakGlass = %q, want %q", sent, got)
+			}
+		})
 	}
 }
 

@@ -158,6 +158,8 @@ func runTofuHTTPOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 
 	runTofuHTTPStateWriteGate(t, env, backendEnv)
 
+	runTofuHTTPBreakGlass(t, env, address)
+
 	tofuNotHomeScenario(t, env, backendEnv)
 
 	runTofuHTTPRefusedCreatesNothing(t, env, backendEnv)

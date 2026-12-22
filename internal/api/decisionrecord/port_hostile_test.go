@@ -46,7 +46,8 @@ func TestDecisionRecordPortQueryHostileID(t *testing.T) {
 
 	at := time.UnixMilli(1_700_000_000_000).UTC()
 	record := gate.Record{
-		ID: gate.NewRecordID(), Point: gate.PointStateWrite,
+		SubjectID: "",
+		ID:        gate.NewRecordID(), Point: gate.PointStateWrite,
 		Change: gate.ChangeRef{Kind: gate.ChangeAccess, ID: ""}, Namespace: "acme",
 		At: at, Subject: "bo@example.com", Schema: gate.SchemaVersion{Subject: "access", Major: 1, Minor: 0},
 		PathSets: nil, Units: nil, Requirements: nil, Warnings: nil, AutoApply: false, Controls: nil,
