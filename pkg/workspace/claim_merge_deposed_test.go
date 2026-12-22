@@ -90,46 +90,46 @@ func TestMergeStateUpload_DeposedObjects(t *testing.T) {
 		"the claimed instance changes and keeps its deposed object": {
 			a:    instanceObject("a1", "") + "," + instanceObject("a-old", "0000000a"),
 			b:    baseB,
-			want: []string{"a//a1", "a/0000000a/a-old", "b//b0", "b/0000000b/b-old"},
+			want: []string{"a//a1", "a/0000000a/a-old", "b//b0", "b/0000000b/b-old"}, err: nil,
 		},
 		"the apply destroys the deposed object of the claimed instance": {
 			a: instanceObject("a0", ""), b: baseB,
-			want: []string{"a//a0", "b//b0", "b/0000000b/b-old"},
+			want: []string{"a//a0", "b//b0", "b/0000000b/b-old"}, err: nil,
 		},
 		"the apply deposes one more object of the claimed instance": {
 			a:    instanceObject("a1", "") + "," + instanceObject("a0", "0000000c") + "," + instanceObject("a-old", "0000000a"),
 			b:    baseB,
-			want: []string{"a//a1", "a/0000000a/a-old", "a/0000000c/a0", "b//b0", "b/0000000b/b-old"},
+			want: []string{"a//a1", "a/0000000a/a-old", "a/0000000c/a0", "b//b0", "b/0000000b/b-old"}, err: nil,
 		},
 		"the current object is gone and the deposed one stays": {
 			a: instanceObject("a-old", "0000000a"), b: baseB,
-			want: []string{"a/0000000a/a-old", "b//b0", "b/0000000b/b-old"},
+			want: []string{"a/0000000a/a-old", "b//b0", "b/0000000b/b-old"}, err: nil,
 		},
 		"the upload drops a deposed object outside the claim": {
-			a: instanceObject("a1", ""), b: instanceObject("b0", ""), err: workspace.ErrOutsideClaim,
+			a: instanceObject("a1", ""), b: instanceObject("b0", ""), want: nil, err: workspace.ErrOutsideClaim,
 		},
 		"the upload deposes the current object outside the claim": {
-			a: instanceObject("a1", ""), b: instanceObject("b0", "0000000b"), err: workspace.ErrOutsideClaim,
+			a: instanceObject("a1", ""), b: instanceObject("b0", "0000000b"), want: nil, err: workspace.ErrOutsideClaim,
 		},
 		"the upload adds a second object outside the claim": {
-			a: instanceObject("a1", ""), b: baseB + "," + instanceObject("evil", "0000000d"), err: workspace.ErrOutsideClaim,
+			a: instanceObject("a1", ""), b: baseB + "," + instanceObject("evil", "0000000d"), want: nil, err: workspace.ErrOutsideClaim,
 		},
 		"the upload changes only the deposed key outside the claim": {
-			a:   instanceObject("a1", ""),
-			b:   instanceObject("b-old", "0000000d") + "," + instanceObject("b0", ""),
-			err: workspace.ErrOutsideClaim,
+			a:    instanceObject("a1", ""),
+			b:    instanceObject("b-old", "0000000d") + "," + instanceObject("b0", ""),
+			want: nil, err: workspace.ErrOutsideClaim,
 		},
 		"the upload lists the objects outside the claim in another order": {
 			a:    instanceObject("a1", ""),
 			b:    instanceObject("b0", "") + "," + instanceObject("b-old", "0000000b"),
-			want: []string{"a//a1", "b//b0", "b/0000000b/b-old"},
+			want: []string{"a//a1", "b//b0", "b/0000000b/b-old"}, err: nil,
 		},
 		"the upload holds two current objects": {
-			a: instanceObject("a1", "") + "," + instanceObject("a2", ""), b: baseB, err: workspace.ErrInvalidState,
+			a: instanceObject("a1", "") + "," + instanceObject("a2", ""), b: baseB, want: nil, err: workspace.ErrInvalidState,
 		},
 		"the upload holds two deposed objects with one key": {
 			a: instanceObject("a1", "0000000a") + "," + instanceObject("a2", "0000000a"), b: baseB,
-			err: workspace.ErrInvalidState,
+			want: nil, err: workspace.ErrInvalidState,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
