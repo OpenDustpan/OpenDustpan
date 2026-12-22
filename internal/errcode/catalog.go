@@ -79,6 +79,7 @@ func areas() []func() []Spec {
 		accessSpecs,
 		agentSpecs,
 		agentConnectionSpecs,
+		agreementSpecs,
 		auditChainSpecs,
 		auditSpecs,
 		authSpecs,

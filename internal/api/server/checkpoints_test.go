@@ -98,6 +98,7 @@ func newEpochHandler(t *testing.T, epochs apiserver.CheckpointEpochs, st *sqlite
 		ConsoleSignIn:      consolesignin.NoPublicURL,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,

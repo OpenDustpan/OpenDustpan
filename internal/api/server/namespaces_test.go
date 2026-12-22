@@ -77,6 +77,7 @@ func newNamespaceHandler(t *testing.T, authz identity.Authorizer) testHandler {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,

@@ -874,11 +874,32 @@ No sweep of the server deletes a key under `audit-checkpoints/`: each copy is ev
 ### Change the signing key
 
 A checkpoint or an epoch object that a key signed passes the check only while the server knows that key.
-Before you change the signing key, put the old public key in a file and name the file with `--audit-verify-keys-file` (`DUSTPAN_AUDIT_VERIFY_KEYS_FILE`).
+The database holds a record of each public key that signed.
+A start that does not know a recorded key stops, and the error ends with the public key to add.
+A single server refuses in the same way.
+
+With one server, do these steps:
+
+1. Make a new key file with the command above.
+2. Put the public key of the old key in the verify keys file.
+   The start log line `audit checkpoints are on` holds it, and so does `GET /api/dustpan/v1/audit-signing-keys`.
+3. Name the new key file in `--audit-signing-key-file`, and restart the server.
+
+With several server processes, each process must know the new public key before the first process signs with it.
+[Run several instances](several-instances.md#the-audit-signing-key) gives the order.
+This command writes the public key of a new key file, with OpenSSL 3:
+
+```sh
+{ printf '302e020100300506032b657004220420' | xxd -r -p; base64 -d < audit-signing.key; } |
+  openssl pkey -inform DER -pubout -outform DER | tail -c 32 | base64
+```
+
+Name the verify keys file with `--audit-verify-keys-file` (`DUSTPAN_AUDIT_VERIFY_KEYS_FILE`).
 The file holds one public key in base64 on each line.
 The server ignores empty lines and lines that start with `#`.
 The server uses these keys only to check checkpoints and never signs with them.
 The server does not start when the file holds a line that is not a 32-byte Ed25519 public key in base64.
+Keep each old public key in the file, because the old checkpoints need it.
 
 ### Clear the alarm
 

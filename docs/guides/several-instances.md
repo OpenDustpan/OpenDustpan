@@ -18,7 +18,7 @@ Give each instance the same values for these settings.
 | `--backup-target` (`DUSTPAN_BACKUP_TARGET`) | One S3-compatible bucket, `s3://<bucket>[/<prefix>]`. |
 | `--public-url` (`DUSTPAN_PUBLIC_URL`) | The URL of the load balancer. |
 | `--oidc-*` settings and `DUSTPAN_OIDC_CLIENT_SECRET` | One set of sign-in providers. |
-| `--audit-chain`, `--audit-signing-key-file`, `--audit-verify-keys-file` | One audit chain setting and one signing key. |
+| `--audit-chain`, `--audit-signing-key-file`, `--audit-verify-keys-file` | One audit chain setting and one signing key. To change the key, see [The audit signing key](#the-audit-signing-key). |
 
 The [configuration reference](../reference/configuration.md) gives each setting.
 
@@ -42,7 +42,63 @@ When the database holds secrets, a start with a different key stops with an erro
 
 Give each instance the same tokens in the same order. The server gives the subject `admin` to the first token, `admin-2` to the second token, and so on. The server checks the holder of an OpenTofu lock by subject. With another order, one token gets another subject on each instance. A lock that one instance gave can then fail on another instance.
 
-A change to the list needs a restart of each instance.
+So the database keeps a record of the tokens that each position had. Each start compares its list with the record, before it answers a request:
+
+- A token that is recorded for the same position passes.
+- A new token at a position is a replacement. The start records it and writes an audit entry.
+- A token that is recorded for another position stops the start. The error gives both positions and the ID of the record. It never holds the token.
+
+The record holds an Argon2id hash of each token with a random salt of the installation, never the token. No API answer, log line, audit entry or backup holds the hash. A position keeps its last 8 tokens. A list can have at most 32 tokens. The first start on a database with no record writes the record.
+
+A change to the list needs a restart of each instance. The API shows the record:
+
+```sh
+curl -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" https://dustpan.example/api/dustpan/v1/bootstrap-tokens
+```
+
+### Replace a token
+
+Change the token at its position on one instance and restart it. Then do the same on the next instance. The old token and the new one sign in as the same subject, so an OpenTofu lock stays valid. Until the last instance has the new token, the load balancer can send a request with one of the tokens to an instance that does not know it. That request answers 401. The request did nothing, so send it again.
+
+### Remove a token
+
+Remove the last token of the list, or replace a token in the middle with a new token that you do not keep. When you remove a token in the middle, each later token moves one position, and the start refuses the list.
+
+### Change the order
+
+A new order gives the tokens new subjects. An OpenTofu lock of an old subject then needs a forced unlock.
+
+1. Stop each instance except one.
+2. Delete the record of each token that moves with `DELETE /api/dustpan/v1/bootstrap-tokens/{id}` on the last instance. The request needs the action `server:manage-settings` and writes an audit entry.
+3. Stop the last instance.
+4. Change the list, and start each instance.
+
+An instance that restarts with the old order between these steps records the old order again.
+
+## The audit signing key
+
+With `--audit-checkpoints` on, an instance that finds a checkpoint of a key that it does not know reports a changed audit log. The other instances then stop signing too, until a new [epoch](audit-log.md#clear-the-alarm) starts.
+
+So the database keeps a record of each public key that signed. Each start must know every recorded key, as its signing key or as a verify key. Else the start stops before it answers a request, and it marks nothing as changed. This applies also to a single server. The first start on a database with no record records its key.
+
+Change the key in this order:
+
+1. Make the new key and get its public key. The [audit log guide](audit-log.md#change-the-signing-key) gives the commands.
+2. On each instance, add the new public key to the file that `--audit-verify-keys-file` names, and restart the instance. Finish this step on every instance before you continue.
+3. On each instance, add the old public key to that file, change the signing key, and restart the instance.
+4. Keep the old public key in the file. The old checkpoints need it.
+
+The record cannot show an instance that already runs. If you leave out step 2 on one instance, that instance reports a changed audit log when another instance signs with the new key.
+
+A start in the wrong order gives this error:
+
+```text
+--audit-verify-keys-file (DUSTPAN_AUDIT_VERIFY_KEYS_FILE): a recorded audit signing key is not known: 1f0e2d3c4b5a6978: add each public key at the end of this text as a line of that file, and start again: 11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=
+```
+
+Before you add the key, compare its key ID with a start log line `audit checkpoints are on` of an instance that used it. A person who can write to the database can add a key to the record. The server therefore never takes a key from the record by itself.
+
+`GET /api/dustpan/v1/audit-signing-keys` lists the recorded keys. A return to an earlier key needs no other step: each instance knows both keys. If you must not know a recorded key again, start the instances with `--audit-checkpoints=false`, delete the record with `DELETE /api/dustpan/v1/audit-signing-keys/{id}`, and start with checkpoints on. The request needs the action `server:manage-audit` and writes an audit entry. Then start a new epoch, because the checkpoints of the deleted key do not pass the check.
 
 ## Sign-in sessions
 

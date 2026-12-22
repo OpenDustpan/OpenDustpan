@@ -150,6 +150,7 @@ func settingsConfig(
 		ConsoleSignIn:      consolesignin.NoPublicURL,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		GitHostLinks:       nil,
 		LockRecorder:       nil,

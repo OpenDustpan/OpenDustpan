@@ -203,6 +203,10 @@ type Config struct {
 	// store keeps none: the instance routes are not mounted. Both SQL adapters
 	// keep them.
 	Instances installation.InstanceStore
+	// Agreement keeps the record that each start compares its signing key and
+	// its bootstrap admin tokens with. Nil means the store keeps none: the
+	// routes of the record are not mounted. Both SQL adapters keep it.
+	Agreement installation.AgreementStore
 	// StoreChecks runs the deep checks of the blob store. Nil means the server
 	// has none: the store check routes are not mounted.
 	StoreChecks *storecheck.Service
@@ -319,6 +323,7 @@ type Handler struct {
 	gitHost       *forge.Service
 	idem          *idempotent.Middleware
 	instances     installation.InstanceStore
+	agreement     installation.AgreementStore
 	storeChecks   *storecheck.Service
 	cursors       secret.Wrapper
 	proxyRules    *jobproxysvc.Service
@@ -425,7 +430,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		settings:  cfg.Settings,
 		gitHost:   cfg.GitHost,
 		idem:      cfg.Idempotency,
-		instances: cfg.Instances, storeChecks: cfg.StoreChecks, cursors: cfg.Cursors,
+		instances: cfg.Instances, agreement: cfg.Agreement, storeChecks: cfg.StoreChecks, cursors: cfg.Cursors,
 		proxyRules: cfg.ProxyRules,
 		agent:      cfg.Agent,
 		freshGuard: newFreshGuard(freshstep.PolicyFunc(nil)),
@@ -796,7 +801,7 @@ func classify(err error) failure {
 	for _, try := range []func(error) (failure, bool){
 		classifyDisable, classifyStoreCheck, classifyMaintenance, classifyBodyTooLarge, classifyNamespace, classifyBackup, classifyPrincipal, classifyReview, classifyIdentity, classifyPrincipalState, classifyWorker,
 		classifyGateConfig, classifyProxyRules, classifySessionPolicy, classifySignIn, classifyProviders,
-		classifyGitHost, classifyInstance, classifyAgent, classifyRequest,
+		classifyGitHost, classifyInstance, classifyAgreement, classifyAgent, classifyRequest,
 	} {
 		if f, ok := try(err); ok {
 			return f

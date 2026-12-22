@@ -112,6 +112,7 @@ func newStoreCheckFixtureWithTarget(
 		ConsoleSignIn:      consolesignin.NoPublicURL,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        svc,
 		Settings:           nil,
 		GitHostLinks:       nil,

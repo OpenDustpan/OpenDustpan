@@ -342,6 +342,13 @@ type settings struct {
 	devSignIn        *devsignin.Config
 	// instanceStore keeps the instance version rows. See WithInstanceStore.
 	instanceStore installation.InstanceStore
+	// agreementStore keeps the record of the signing keys and the admin
+	// tokens. See WithAgreementStore.
+	agreementStore installation.AgreementStore
+	// bootstrapTokens is the list of bootstrap admin tokens of the
+	// configured authenticator, or nil. NewServer reads it before the chain
+	// replaces the authenticator, because the chain hides the list.
+	bootstrapTokens tokenVerifiers
 	// builtinStore is the built-in SQLite or PostgreSQL store. See WithSQLite,
 	// WithPostgreSQL and WithBuiltinStore.
 	builtinStore builtinStoreSettings
@@ -784,6 +791,9 @@ type Server struct {
 	stateWrite stateWriteStart
 	// ipLock is what the start needs to record a lock of the IP allowlists to off.
 	ipLock ipAllowlistLockStart
+	// agreement is what the start needs to compare the signing key and the
+	// admin tokens with the record of the installation.
+	agreement agreementStart
 	// signInPath is what the start needs to check that a sign-in path
 	// remains when the static layer turns the password sign-in off.
 	signInPath signInPathStart
@@ -935,6 +945,8 @@ func defaultSettings() *settings {
 		installationKind:            "",
 		kindStore:                   nil,
 		instanceStore:               nil,
+		agreementStore:              nil,
+		bootstrapTokens:             nil,
 		devSignIn:                   nil,
 		checkpointDeltaCutoff:       pulumi.DefaultCheckpointDeltaCutoff,
 		auditChain:                  audit.ChainOn,
@@ -1043,6 +1055,8 @@ func buildServer(cfg *settings) (*Server, error) {
 	// cfg: an area constructor takes the ports as arguments instead, and
 	// newServices gets the authorizer as an argument for the manual lock
 	// service.
+	cfg.bootstrapTokens = tokenVerifiersOf(cfg.authenticator)
+
 	ports, err := newAuthPorts(cfg, tokens)
 	if err != nil {
 		return nil, err
@@ -1338,6 +1352,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		durableOwner: durableOwner(cfg), profilePurger: workers.purger,
 		reconciler: reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
+		agreement:   newAgreementStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
 		components: cfg.components, nameLocks: nameLocksOf(cfg), closeBuiltin: nil,
@@ -3600,6 +3615,7 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 		agent:       svc.agent,
 		idempotency: svc.gitHost.idem, extras: svc.extras,
 		shipper: cfg.auditShipper, workers: cfg.watch, instances: cfg.instanceStore,
+		agreement:        cfg.agreementStore,
 		installationKind: cfg.installationKind, denialLimiter: cfg.denialLimiter,
 		version: cfg.version, logger: cfg.logger, now: cfg.now,
 	})

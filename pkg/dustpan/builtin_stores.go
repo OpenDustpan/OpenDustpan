@@ -468,6 +468,7 @@ func sharedStoreOptions(cfg *settings, st builtinStore, jobs job.Store, limits t
 		WithSinkStore(st.NotificationSinks()),
 		WithInstallationKindStore(st),
 		WithInstanceStore(st),
+		WithAgreementStore(st),
 	}
 }
 

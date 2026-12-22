@@ -1,0 +1,246 @@
+package server_test
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
+)
+
+const (
+	signingKeysRoute     = "/api/dustpan/v1/audit-signing-keys"
+	bootstrapTokensRoute = "/api/dustpan/v1/bootstrap-tokens"
+	agreementVerifier    = "stored-verifier"
+)
+
+// seedAgreement records one signing key and two tokens, and returns the ID of
+// the key and of the second token.
+func seedAgreement(t *testing.T, st *sqlite.Store) (keyID, tokenID string) {
+	t.Helper()
+
+	at := time.Date(2026, time.October, 20, 8, 0, 0, 0, time.UTC)
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{1}, ed25519.SeedSize))
+
+	use := installation.SigningKeyUse{
+		PublicKey: base64.StdEncoding.EncodeToString(key[ed25519.SeedSize:]), Instance: "i-1", Accepts: nil,
+	}
+	if _, err := st.RecordSigningKey(t.Context(), use, storetest.ServerChange(at, "seed")); err != nil {
+		t.Fatalf("record signing key: %v", err)
+	}
+
+	tokens := installation.TokenUse{
+		Instance:  "i-1",
+		Verifiers: []string{agreementVerifier + "1", agreementVerifier + "2"},
+	}
+
+	plan, err := st.RecordBootstrapTokens(t.Context(), tokens, storetest.ServerChange(at, "seed"))
+	if err != nil {
+		t.Fatalf("record tokens: %v", err)
+	}
+
+	row, err := use.Row(at)
+	if err != nil {
+		t.Fatalf("row: %v", err)
+	}
+
+	return row.ID, plan.Add[1].ID
+}
+
+// requireAgreementRows fails the test when the record does not hold the counts.
+func requireAgreementRows(t *testing.T, st *sqlite.Store, keys, tokens int) {
+	t.Helper()
+
+	gotKeys, keyErr := st.ListSigningKeys(t.Context())
+	gotTokens, tokenErr := st.ListBootstrapTokens(t.Context())
+
+	if keyErr != nil || tokenErr != nil || len(gotKeys) != keys || len(gotTokens) != tokens {
+		t.Fatalf("record = %d keys and %d tokens (%v, %v), want %d and %d",
+			len(gotKeys), len(gotTokens), keyErr, tokenErr, keys, tokens)
+	}
+}
+
+func TestAgreementLists(t *testing.T) {
+	t.Parallel()
+
+	st := openEpochStore(t)
+	keyID, tokenID := seedAgreement(t, st)
+	handler := newInstallationHandler(t, st, nil, st)
+
+	for path, want := range map[string][]string{
+		signingKeysRoute: {
+			`"id":"` + keyID + `"`, `"publicKey":"`, `"recordedAt":"2026-10-20T08:00:00Z"`, `"recordedBy":"i-1"`,
+		},
+		bootstrapTokensRoute: {`"subject":"admin"`, `"subject":"admin-2"`, `"id":"` + tokenID + `"`},
+	} {
+		status, body := serveMaintenance(t, handler, http.MethodGet, path, "")
+		if status != http.StatusOK {
+			t.Errorf("GET %s: status %d, body %s, want 200", path, status, body)
+		}
+
+		for _, text := range want {
+			if !strings.Contains(body, text) {
+				t.Errorf("GET %s: body %s does not hold %s", path, body, text)
+			}
+		}
+
+		if strings.Contains(body, agreementVerifier) {
+			t.Errorf("GET %s: the answer holds a verifier", path)
+		}
+	}
+}
+
+func TestAgreementDelete(t *testing.T) {
+	t.Parallel()
+
+	st := openEpochStore(t)
+	keyID, tokenID := seedAgreement(t, st)
+	handler := newInstallationHandler(t, st, nil, st)
+
+	for _, tc := range []struct{ route, id, action string }{
+		{route: signingKeysRoute, id: keyID, action: string(identity.ActionServerManageAudit)},
+		{route: bootstrapTokensRoute, id: tokenID, action: string(identity.ActionServerManageSettings)},
+	} {
+		path := tc.route + "/" + tc.id
+
+		if status, body := serveMaintenance(t, handler, http.MethodDelete, path, ""); status != http.StatusNoContent {
+			t.Fatalf("DELETE %s: status %d, body %s, want 204", path, status, body)
+		}
+
+		entry := serverEntries(t, st)[0]
+		if entry.Action != tc.action || entry.Outcome != audit.OutcomeSuccess || entry.Subject == "" ||
+			!strings.HasSuffix(entry.Object, tc.id) {
+			t.Errorf("entry = %+v, want a successful change of %s", entry, tc.id)
+		}
+
+		status, body := serveMaintenance(t, handler, http.MethodDelete, path, "")
+		if status != http.StatusNotFound || !strings.Contains(body, "agreement.not-found") ||
+			strings.Contains(body, tc.id) {
+			t.Errorf("DELETE %s again: status %d, body %s, want 404 with no ID", path, status, body)
+		}
+
+		if entry := serverEntries(t, st)[0]; entry.Outcome != audit.OutcomeFailure {
+			t.Errorf("entry of the second delete = %+v, want a failure", entry)
+		}
+	}
+
+	requireAgreementRows(t, st, 0, 1)
+}
+
+// TestAgreementRoutesHostileID sends IDs that no row has. The handler refuses
+// them before the store, and no row or entry changes.
+func TestAgreementRoutesHostileID(t *testing.T) {
+	t.Parallel()
+
+	st := openEpochStore(t)
+	seedAgreement(t, st)
+	before := len(serverEntries(t, st))
+	handler := newInstallationHandler(t, st, nil, st)
+
+	for _, route := range []string{signingKeysRoute, bootstrapTokensRoute} {
+		for _, id := range []string{
+			"%25", "a%20b", "bat-%0Aa", "bat-%27%20OR%201%3D1", "..%2Fx", "BAT-A", strings.Repeat("a", 300),
+		} {
+			status, body := serveMaintenance(t, handler, http.MethodDelete, route+"/"+id, "")
+			if status != http.StatusBadRequest || !strings.Contains(body, "agreement.invalid-id") {
+				t.Errorf("DELETE %s/%s: status %d, body %s, want 400", route, id, status, body)
+			}
+		}
+	}
+
+	requireAgreementRows(t, st, 1, 2)
+
+	if after := len(serverEntries(t, st)); after != before {
+		t.Errorf("server entries = %d, want %d for refused IDs", after, before)
+	}
+}
+
+// agreementCall is one call of a route of the record with the action that it
+// needs.
+type agreementCall struct {
+	method, path, id string
+	action           identity.Action
+}
+
+func agreementCalls(keyID, tokenID string) []agreementCall {
+	return []agreementCall{
+		{method: http.MethodGet, path: signingKeysRoute, id: "", action: identity.ActionServerReadAudit},
+		{method: http.MethodDelete, path: signingKeysRoute, id: keyID, action: identity.ActionServerManageAudit},
+		{method: http.MethodGet, path: bootstrapTokensRoute, id: "", action: identity.ActionServerReadSettings},
+		{
+			method: http.MethodDelete,
+			path:   bootstrapTokensRoute,
+			id:     tokenID,
+			action: identity.ActionServerManageSettings,
+		},
+	}
+}
+
+// TestAgreementRoutesNeedTheirActions proves the authorization of the route
+// table.
+func TestAgreementRoutesNeedTheirActions(t *testing.T) {
+	t.Parallel()
+
+	st := openEpochStore(t)
+
+	for _, call := range agreementCalls(seedAgreement(t, st)) {
+		handler := newInstallationHandler(t, st, nil, st, call.action)
+
+		path := strings.TrimSuffix(call.path+"/"+call.id, "/")
+		if status, body := serveMaintenance(t, handler, call.method, path, ""); status != http.StatusForbidden {
+			t.Errorf("%s %s: status %d, body %s, want 403", call.method, path, status, body)
+		}
+	}
+
+	requireAgreementRows(t, st, 1, 2)
+}
+
+// TestAgreementHandlersAuthorize calls each handler with no route table in
+// front of it: the handler refuses the caller itself and writes a denied entry.
+func TestAgreementHandlersAuthorize(t *testing.T) {
+	t.Parallel()
+
+	st := openEpochStore(t)
+
+	for _, call := range agreementCalls(seedAgreement(t, st)) {
+		handler := newInstallationHandler(t, st, nil, st, call.action)
+		served := false
+
+		for _, route := range handler.Routes() {
+			if route.Method != call.method || !strings.HasPrefix(route.Path, call.path) {
+				continue
+			}
+
+			served = true
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(t.Context(), call.method, call.path, http.NoBody)
+			req.SetPathValue("id", call.id)
+			principal := caller("caller", identity.KindPerson, identity.CredentialSession, false)
+			route.Serve(rec, req, principal, identity.ServerObject())
+
+			if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "recordedAt") {
+				t.Errorf("%s %s: status %d, body %s, want 403", call.method, call.path, rec.Code, rec.Body)
+			}
+		}
+
+		if !served {
+			t.Fatalf("no route %s %s", call.method, call.path)
+		}
+
+		entry := serverEntries(t, st)[0]
+		if entry.Outcome != audit.OutcomeDenied || entry.Action != string(call.action) {
+			t.Errorf("newest entry = %+v, want a denied %s", entry, call.action)
+		}
+	}
+
+	requireAgreementRows(t, st, 1, 2)
+}

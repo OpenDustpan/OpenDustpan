@@ -1,0 +1,291 @@
+package dustpan
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/localuser"
+	"opendustpan.org/opendustpan/pkg/localuser/argon2id"
+)
+
+// Names of the settings that a refused start names.
+const (
+	verifyKeysSettingName  = "--audit-verify-keys-file (DUSTPAN_AUDIT_VERIFY_KEYS_FILE)"
+	adminTokensSettingName = "DUSTPAN_ADMIN_TOKEN or DUSTPAN_ADMIN_TOKEN_FILE"
+)
+
+// WithAgreementStore sets the record of the audit signing keys and the
+// bootstrap admin tokens of the installation. With it, Start compares the
+// signer of WithAuditCheckpoints and the tokens of an authenticator with a
+// Verifiers method, such as *identity.StaticTokens, with the record, adds a
+// new key and a new token, and fails when they do not agree. The installation
+// API lists the record and lets an administrator delete a row. Without it, the
+// server compares nothing and mounts none of these routes.
+//
+// The record is no list of instances: each start reads and writes only the
+// record.
+func WithAgreementStore(store installation.AgreementStore) Option {
+	return func(o *settings) { o.agreementStore = store }
+}
+
+// tokenVerifiers is met by an authenticator that keeps a list of bootstrap
+// admin tokens. See identity.StaticTokens.
+type tokenVerifiers interface {
+	Verifiers(derive func(digest string) (string, error)) ([]string, error)
+}
+
+// tokenVerifiersOf returns the list of tokens of a, or nil when a keeps none.
+func tokenVerifiersOf(a identity.Authenticator) tokenVerifiers {
+	tokens, ok := a.(tokenVerifiers)
+	if !ok {
+		return nil
+	}
+
+	return tokens
+}
+
+// agreementStart is what a start needs to compare its signing key and its
+// admin tokens with the record of the installation.
+type agreementStart struct {
+	// store keeps the record, or is nil for a server that compares nothing.
+	store installation.AgreementStore
+	// audit takes the entry of a refused start, or is nil.
+	audit audit.ServerStore
+	// signer signs the audit checkpoints, or is nil when they are off.
+	signer *audit.Signer
+	// tokens is nil when the authenticator keeps no list of tokens.
+	tokens    tokenVerifiers
+	budgetKiB uint32
+}
+
+// newAgreementStart returns the record that a server of cfg compares itself
+// with.
+func newAgreementStart(cfg *settings) agreementStart {
+	server, ok := cfg.namespaceStore.(audit.ServerStore)
+	if !ok {
+		server = nil
+	}
+
+	return agreementStart{
+		store: cfg.agreementStore, audit: server, signer: cfg.auditSigner, tokens: cfg.bootstrapTokens,
+		budgetKiB: cfg.passwordHashBudgetKiB,
+	}
+}
+
+// checkAgreement compares the signing key and the admin tokens of this process
+// with the record of the installation, and records what is new. It runs before
+// the server answers a request and before it signs a checkpoint. A record that
+// does not agree, or that cannot be read, stops the start.
+func (s *Server) checkAgreement(ctx context.Context) error {
+	if s.agreement.store == nil {
+		return nil
+	}
+
+	if err := s.checkSigningKey(ctx); err != nil {
+		return err
+	}
+
+	return s.checkAdminTokens(ctx)
+}
+
+func (s *Server) checkSigningKey(ctx context.Context) error {
+	signer := s.agreement.signer
+	if signer == nil {
+		return nil
+	}
+
+	use := installation.SigningKeyUse{
+		PublicKey: base64.StdEncoding.EncodeToString(signer.PublicKey()), Instance: s.instances.id, Accepts: nil,
+	}
+	for _, key := range signer.PublicKeys() {
+		use.Accepts = append(use.Accepts, base64.StdEncoding.EncodeToString(key))
+	}
+
+	entry := agreementEntry(identity.ActionServerManageAudit, "audit-signing-keys", s.instances.id, s.now())
+
+	added, err := s.agreement.store.RecordSigningKey(ctx, use, entry)
+	if unknown, ok := errors.AsType[*installation.UnknownKeysError](err); ok {
+		s.recordRefusedStart(ctx, entry, unknown)
+
+		return unknownKeysError(unknown)
+	}
+
+	if err != nil {
+		return fmt.Errorf("compare the audit signing key with the record of the installation: %w", err)
+	}
+
+	if added {
+		s.logger.InfoContext(ctx, "audit signing key recorded for the installation",
+			slog.String("key_id", signer.KeyID()))
+	}
+
+	return nil
+}
+
+// unknownKeysError returns the error of a start that does not know a recorded
+// signing key. It ends with the public keys, each in the form of a line of the
+// verify keys file, so that the operator can copy it.
+func unknownKeysError(unknown *installation.UnknownKeysError) error {
+	keys := make([]string, 0, len(unknown.Keys))
+	for _, key := range unknown.Keys {
+		keys = append(keys, key.PublicKey)
+	}
+
+	return fmt.Errorf("%s: %w: add each public key at the end of this text as a line of that file, "+
+		"and start again: %s", verifyKeysSettingName, unknown, strings.Join(keys, " "))
+}
+
+func (s *Server) checkAdminTokens(ctx context.Context) error {
+	if s.agreement.tokens == nil {
+		return nil
+	}
+
+	verifiers, err := s.agreement.tokens.Verifiers(s.tokenDeriver(ctx))
+	if err != nil {
+		return fmt.Errorf("hash the bootstrap admin tokens: %w", err)
+	}
+
+	if len(verifiers) == 0 {
+		return nil
+	}
+
+	use := installation.TokenUse{Instance: s.instances.id, Verifiers: verifiers}
+	entry := agreementEntry(identity.ActionServerManageSettings, "bootstrap-tokens", s.instances.id, s.now())
+
+	plan, err := s.agreement.store.RecordBootstrapTokens(ctx, use, entry)
+	if moved, ok := errors.AsType[*installation.MovedTokenError](err); ok {
+		s.recordRefusedStart(ctx, entry, moved)
+
+		return fmt.Errorf("%s: %w, so it would have two subjects: use the recorded order, or delete the record "+
+			"with DELETE /api/dustpan/v1/bootstrap-tokens/%s, and start again", adminTokensSettingName, moved, moved.ID)
+	}
+
+	if err != nil {
+		return fmt.Errorf("compare the bootstrap admin tokens with the record of the installation: %w", err)
+	}
+
+	if !plan.Empty() {
+		s.logger.InfoContext(ctx, "bootstrap admin tokens recorded for the installation",
+			slog.Int("added", len(plan.Add)), slog.Int("dropped", len(plan.Drop)))
+	}
+
+	return nil
+}
+
+// tokenDeriver returns the function that makes the verifier of one token from
+// the SHA-256 of the token: a memory-hard hash with the salt of the
+// installation. The server cannot know that a token is random, so the record
+// never holds a hash that a reader of the database can test guesses with fast.
+// The salt and the hasher are made at the first call, so a server with no list
+// of tokens stores no salt.
+func (s *Server) tokenDeriver(ctx context.Context) func(digest string) (string, error) {
+	var (
+		hasher  *argon2id.Hasher
+		hashing installation.TokenHashing
+	)
+
+	return func(digest string) (string, error) {
+		if hasher == nil {
+			var err error
+
+			if hashing, err = s.keepTokenHashing(ctx); err != nil {
+				return "", err
+			}
+
+			budget, err := argon2id.NewBudget(s.agreement.budgetKiB)
+			if err != nil {
+				return "", err
+			}
+
+			if hasher, err = argon2id.New(budget); err != nil {
+				return "", err
+			}
+		}
+
+		params := localuser.HashParams{
+			Algorithm: localuser.AlgorithmArgon2id, MemoryKiB: hashing.MemoryKiB, Iterations: hashing.Iterations,
+			Parallelism: hashing.Parallelism, SaltBytes: uint32(len(hashing.Salt)), KeyBytes: localuser.DefaultKeyBytes,
+		}
+
+		verifier, err := hasher.HashWithSalt(ctx, digest, hashing.Salt, params)
+
+		return string(verifier), err
+	}
+}
+
+// keepTokenHashing returns the stored salt and cost of the installation, and
+// stores a random salt with the default cost when there is none.
+func (s *Server) keepTokenHashing(ctx context.Context) (installation.TokenHashing, error) {
+	defaults := localuser.DefaultHashParams()
+
+	salt := make([]byte, defaults.SaltBytes)
+	// crypto/rand.Read never returns an error: it panics when the system
+	// source fails.
+	_, _ = rand.Read(salt)
+
+	return s.agreement.store.KeepTokenHashing(ctx, installation.TokenHashing{
+		Salt: salt, MemoryKiB: defaults.MemoryKiB, Iterations: defaults.Iterations, Parallelism: defaults.Parallelism,
+	})
+}
+
+// recordRefusedStart writes the entry of a start that the server refused, as
+// far as it can. The refusal never depends on it: a missing audit store or a
+// failed append does not turn it into a start.
+func (s *Server) recordRefusedStart(ctx context.Context, entry audit.Entry, reason error) {
+	if s.agreement.audit == nil {
+		return
+	}
+
+	entry.Outcome = audit.OutcomeDenied
+	entry.Reason = "the start was refused: " + reason.Error()
+
+	if len(entry.Reason) > audit.MaxReasonLen {
+		entry.Reason = entry.Reason[:audit.MaxReasonLen]
+	}
+
+	if _, err := s.agreement.audit.AppendServer(ctx, entry); err != nil {
+		s.logger.WarnContext(ctx, "record the refused start", slog.String("error", err.Error()))
+	}
+}
+
+// agreementEntry returns the audit entry of a start that changes the record
+// object. The subject is the instance: no principal acts at a start.
+func agreementEntry(action identity.Action, object, instanceID string, at time.Time) audit.Entry {
+	return audit.Entry{
+		At:            at.UTC(),
+		Namespace:     audit.ServerScope,
+		Subject:       instanceID,
+		IDPSubject:    "",
+		TokenID:       "",
+		Action:        string(action),
+		Object:        object,
+		ObjectID:      "",
+		Version:       "",
+		ValuePath:     "",
+		ValueCount:    nil,
+		Changes:       nil,
+		SourceIP:      "",
+		UserAgent:     "",
+		Channel:       audit.ChannelStartup,
+		Kind:          audit.KindSecurity,
+		Outcome:       audit.OutcomeSuccess,
+		RequestID:     "",
+		PrevHash:      "",
+		Hash:          "",
+		Sequence:      0,
+		FenceVersion:  0,
+		Reason:        "",
+		PrincipalKind: "",
+		JobID:         "",
+		Origin:        nil,
+	}
+}
