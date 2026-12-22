@@ -1,30 +1,44 @@
+SECURITY: this change is security code (ADR 250). Each layer of the design has its own hostile test, and each guard has a mutation test. Each part below is one pull request with its own security review.
+
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [ ] 0.1 Read each fact of "What main already does" at its file, line and function on the current main. Check: the pull request body lists the differences, or says that there are none.
 
-## 1. Failing tests
+## 1. Connections and tokens
 
-- [ ] 1.1 Write failing tests for create, group, membership, mapping and source scim in NEW file pkg/scim/create_test.go. Check: `go test ./pkg/scim/... -run TestScimCreateUserGroupMembership`
-- [ ] 1.2 Write failing tests for update, active, duplicate and concurrent create in NEW file pkg/scim/update_test.go. Check: `go test ./pkg/scim/... -run TestScimUpdateActiveDuplicate`
-- [ ] 1.3 Write failing tests for auth scope, invalid body, hostile filter and path values, and rate limit in NEW file pkg/scim/auth_test.go. Check: `go test ./pkg/scim/... -run TestScimAuthScopeAndInvalidBody`
-- [ ] 1.4 Write failing tests for delete, revocation, break-glass 409 and atomic audit in NEW file pkg/scim/delete_test.go. Check: `go test ./pkg/scim/... -run TestScimDeleteDisablesKeeps`
-- [ ] 1.5 (Moved from one-membership-function-identity-provider, task 1.3, the SCIM token part.) Write failing route tests for the SCIM credential routes (create, rotate, revoke) in NEW file pkg/scim/credential_test.go: each route needs server:manage-sign-in and a fresh step inside the one window, writes an audit entry and a WARN line, and answers 500 with no change when the audit write fails. Check: `go test ./pkg/scim/... -run TestScimCredentialAction` fails on main.
-- [ ] 1.6 (Moved from one-membership-function-identity-provider, task 1.5.) Write failing tests for an atomic SCIM PATCH and a status for each Bulk operation in NEW file pkg/scim/batch_test.go. Both go through the one membership function `ApplyGroupClaims`. Check: `go test ./pkg/scim/... -run TestScimBatchRules` fails on main.
+- [ ] 1.1 Write the conformance suite of the connections in the NEW package `pkg/scim/scimtest`: create with its principal, grant, token, audit entry and alert in one transaction, the limit of two live tokens, and the delete. Check: `go test ./pkg/scim/...` does not compile on main.
+- [ ] 1.2 Add the types and the port to the NEW package `pkg/scim`, the tables to the baseline of each dialect, both adapters, and the rows of the backup. Check: `go test ./internal/store/... -run SCIM -timeout 60m`
+- [ ] 1.3 Add the token kind `scim`, the actions `scim:read` and `scim:write`, and the built-in role `scim-provisioner`. Each other route refuses the kind. Check: NEW test `TestSCIMTokenOnOtherRoutes`.
+- [ ] 1.4 Add the management routes with their actions, fresh steps and error codes. Check: NEW test `TestSCIMConnectionRoutes`.
+- [ ] 1.5 Refuse the delete of a sign-in provider that a connection names. Check: NEW test `TestDeleteProviderOfSCIMConnection`.
 
-## 2. Build
+## 2. The protocol and the read routes
 
-- [x] 2.1 SCIM timing is decided by ADR 376 decision 1 (owner, 2026-11-14): "SCIM comes in milestone 4". The gate of this task is lifted. Check: docs/adr/0376-scim-in-milestone-4-and-rustfs-in-ci.md is on main.
-- [ ] 2.2 Build the port in NEW file pkg/scim/port.go, the service in NEW file pkg/scim/service.go and the adapter in NEW file internal/scimsvc/adapter.go. Check: `go test ./pkg/scim/... ./internal/scimsvc/...`
-- [ ] 2.3 Wire the NEW routes with their authorization actions. Declare them in NEW file internal/api/scim_routes.go and add the adapter in NEW file internal/api/scim_handlers.go. The task adds the NEW top-level test `TestScimRoutes` in a `_test.go` file of `internal/api`, so that the Check runs it. Check: `go test ./internal/api/... -run TestScimRoutes`
-- [ ] 2.4 (Moved from one-membership-function-identity-provider, task 2.2, the SCIM token part.) Wire the audit entry and the WARN alert of each SCIM credential change, and the 168-hour expiry check of a SCIM credential with a stored alert record, in NEW file pkg/scim/alert.go, with an injected logger and clock. Write one alert for each credential and expiry value, also after a restart. Check: `go test ./pkg/scim/... -run Alert` passes.
+- [ ] 2.1 Write the hostile tables of the filter, the path and the body. Check: NEW tests `TestFilterHostile` and `TestDecodeHostile`.
+- [ ] 2.2 Add the decode, the error form and the three discovery routes in the NEW package `internal/api/scim`. Check: NEW test `TestDiscovery`.
+- [ ] 2.3 Add the `GET` routes of users, with pages and filters. Check: NEW test `TestListUsers`.
+- [ ] 2.4 Add the request limit of a connection, and one audit entry for a series of refusals (like `internal/denylimit`). Check: NEW test `TestSCIMRequestLimit`.
 
-## 3. Side effects (computed from main)
+## 3. User writes and terminations
 
-- [ ] 3.1 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and then the clients (`make clients-generate`). Never edit a generated file by hand. Check: the named files change in the same pull request. Confirmed by: the driver's gates.
+- [ ] 3.1 Write the hostile table of the persons that SCIM cannot write. Check: NEW test `TestSCIMRefusesProtectedPersons`.
+- [ ] 3.2 Add create, replace and `PATCH` of a user, with the pairing. Check: NEW tests `TestPairing` and `TestPatchUserIsAtomic`.
+- [ ] 3.3 Add the termination and the enable. Check: NEW tests `TestTermination` and `TestEnableOnlyByTheSameConnection`.
+- [ ] 3.4 Add the setting `identity.revokeTokensOnRemoval`, and show its effective value. Check: NEW test `TestRevokeTokensOnRemoval`.
+- [ ] 3.5 Add the terminations to the journal of revocations. Check: the restore suite, with a termination after the backup.
 
-## 4. Definition of done
+## 4. Groups
 
-- [ ] 4.1 Add the e2e step that calls `POST /api/dustpan/v1/scim/v2/Users` and `DELETE /api/dustpan/v1/scim/v2/Users/{id}` (added by this change) with the SCIM credential (added by this change) in NEW file e2e/scim_test.go after tasks 2.2 and 2.3 build them. Then a SCIM client creates a user with the SCIM credential, pulumi up and tofu apply pass, a DELETE follows, and the next CLI command gives 401. (Moved from one-membership-function-identity-provider, task 4.2, the SCIM part.) A SCIM add of the user to a protected group gives the SCIM error that names the group and the rule, and adds no membership. Check: `make e2e`.
-- [ ] 4.2 Write the SCIM docs page in NEW file docs/guides/scim.md and run each command on it. Link it from docs/guides/principals-and-groups.md. The page names the refusal of an add to a closed or protected group, the alert of a SCIM credential change and the 168-hour expiry alert. Check: `make docs-lint` and the docs command test
-- [ ] 4.3 Do the usability check from the docs page alone. Check: Each error names one command.
-- [ ] 4.4 Run the full check. Check: `make check` with zero findings. Confirmed by: CI (the agent runs the fast checks only).
+- [ ] 4.1 Add the SCIM groups and their members. Check: NEW test `TestPatchMembers`, with `remove` with no filter and 1001 members.
+- [ ] 4.2 Add the mapping routes, and apply a new mapping to the current members. Check: NEW test `TestSCIMGroupMapping`.
+- [ ] 4.3 Call the applier in the transaction of the change, and the removal alert after it (#2895). Check: NEW test `TestSCIMRemovalsRaiseTheAlert`.
+
+## 5. Make it reachable
+
+- [ ] 5.1 Add the expiry warnings of a SCIM token. Check: NEW test `TestSCIMTokenExpiryWarning`, with a restart between two scans.
+- [ ] 5.2 Record the requests of Entra ID and Okta as fixtures from their public documentation, with the date. Check: NEW test `TestProviderFixtures`.
+- [ ] 5.3 Add the e2e step in the NEW file `e2e/scim_test.go`: a connection, a user, a group, a mapping, a sign-in of the same person, `pulumi up`, `tofu apply`, a termination and a 401 (#632). Check: `make e2e`.
+- [ ] 5.4 Write `docs/guides/scim.md`, and link it from `docs/guides/principals-and-groups.md`. Check: `make docs-lint` and the test of the docs commands.
+- [ ] 5.5 Regenerate the API description and the clients. Check: `make generate` and `make clients-generate` change nothing more.
+- [ ] 5.6 Do the usability check from the docs page alone. Check: the pull request body holds the transcript.
+- [ ] 5.7 Run the full check. Check: `make check` with zero findings. Confirmed by: CI
