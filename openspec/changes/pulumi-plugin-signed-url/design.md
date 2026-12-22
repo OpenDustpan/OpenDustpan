@@ -52,7 +52,7 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
    `<public URL>/api/dustpan/v1/plugin-downloads/<token>`. The CLI appends
    `/pulumi-resource-<name>-v<version>-<os>-<arch>.tar.gz`. The token is
    `pu1.<key ID>.<payload>.<mac>`, the last two parts base64url with no
-   padding, at most 512 bytes in all. `pu1` names the purpose (plugin
+   padding, at most 1024 bytes in all. `pu1` names the purpose (plugin
    download URL) and the format version. No sealed value of the session key
    ring and no other purpose uses this prefix: a sealed session value starts
    with `v1.` (`session.ErrCookieMalformed` names the form
@@ -450,7 +450,7 @@ which sends the input straight to that layer as if each other layer failed.
 
 | Step | Guard | Hostile test |
 | --- | --- | --- |
-| Boundary check | Token: `^pu1\.sk-[a-z0-9]{20}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`, at most 512 bytes, then `session.ValidKeyID` on the key ID; file name allowlist. | Table: 513 bytes, padding `=`, `v1.` (a sealed session value), `pu2.`, key ID `sk-AAAA`, three dots, an empty MAC, `%00`, a file name with `/`. Expect `ErrURLMalformed` before any ring call. |
+| Boundary check | Token: `^pu1\.sk-[a-z0-9]{20}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`, at most 1024 bytes, then `session.ValidKeyID` on the key ID; file name allowlist. | Table: more than 1024 bytes, padding `=`, `v1.` (a sealed session value), `pu2.`, key ID `sk-AAAA`, three dots, an empty MAC, `%00`, a file name with `/`. Expect `ErrURLMalformed` before any ring call. |
 | Encode | The message m is length-prefixed in fixed order (`pu1`, namespace ID, plugin, version, expiry, issuer, issuance ID); `PurposeKey.MAC(m)` and `PurposeKey.Verify(m, mac)`; the ring adds the label and the key ID, checks the length and compares in constant time. | Move one byte from the plugin field to the version field with equal total length; flip each byte of the MAC; a 31-byte MAC. Expect `ErrURLMAC`. |
 | Limit | Expiry after now and at most now plus 360 seconds. | Expiry at now, now minus 1, now plus 361; expect refusal. A URL whose key version is retired in a fake ring; expect refusal. |
 | Authorize | `VerifyingKey` must return a key for the key ID: a version that the ring holds and has not retired. | An unknown key ID and a retired version in a fake ring (`ErrURLKeyUnknown`); a sealed session value sent as the token (`ErrURLMalformed`); a URL token sent as the session cookie to `sessionauth` (no session). |
