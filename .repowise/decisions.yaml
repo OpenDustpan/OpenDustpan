@@ -4991,3 +4991,15 @@ decisions:
   accepted_artifact: "docs/adr/0451-the-job-of-a-profile-open-through-a-job-session.md"
   evidence:
   - "docs/adr/0451-the-job-of-a-profile-open-through-a-job-session.md"
+- id: "adr-0455"
+  title: "ADR 455: The sandbox `process` has no memory limit of its own"
+  decision: "1. **The CPU limit.** The runner limits the processors of a sandbox of the isolation `process` with the CPU affinity of its processes. A step cannot change it.\n2. **No memory limit of its own.** A sandbox of the isolation `process` has no memory limit and no limit of the number of its processes. The guide gives a systemd unit that limits the runner and its sandbox together, with `MemoryMax=` and `TasksMax=`.\n3. **Nothing in silence.** When the operator sets a memory limit and the isolation is `process`, the runner refuses to start. The error names the two settings of the systemd unit. The runner also logs a warning at each start that the sandbox has no memory limit.\n4. **The API shows it.** The entry of a runner in the API says that its sandbox has no memory limit, next to its network (ADR 440).\n5. **The other isolations.** The isolations `gvisor` and `firecracker` keep both limits."
+  reason: "ADR 137 decision 7 gives each sandbox a CPU limit and a memory limit. On Linux, a memory limit for a group of processes needs a control group. An ordinary user can make one only below a control group that the system gave to this user. The sandbox `process` runs as an ordinary user, and the runner refuses to start it as root. So the runner cannot make the limit by itself. A limit for each process (`RLIMIT_AS`) is no replacement: a step can start more processes, and the tools reserve much more address space than they use."
+  scope:
+  - "docs/adr/0455-the-process-sandbox-has-no-memory-limit-of-its-own.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-22"
+  accepted_artifact: "docs/adr/0455-the-process-sandbox-has-no-memory-limit-of-its-own.md"
+  evidence:
+  - "docs/adr/0455-the-process-sandbox-has-no-memory-limit-of-its-own.md"
