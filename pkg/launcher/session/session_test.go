@@ -428,7 +428,7 @@ func TestOpenErrorHoldsNoTextOfTheRequest(t *testing.T) {
 			t.Parallel()
 
 			_, err := session.Open(t.Context(), client(newFake(t, tc.answer)), handoff)
-			if !errors.Is(err, tc.want) || err.Error() != tc.text {
+			if err == nil || !errors.Is(err, tc.want) || err.Error() != tc.text {
 				t.Fatalf("Open = %v, want %q", err, tc.text)
 			}
 		})

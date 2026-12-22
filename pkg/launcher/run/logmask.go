@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 // logSecrets holds the tokens that no record of the launcher log may hold: the
@@ -27,6 +28,15 @@ func (s *logSecrets) add(token string) {
 	defer s.mu.Unlock()
 
 	s.tokens = append(s.tokens, token)
+}
+
+// addCredentials adds the job token and the git token of a step.
+func (s *logSecrets) addCredentials(creds *protocol.CredentialsResponse) {
+	s.add(creds.Token)
+
+	if creds.Git != nil {
+		s.add(creds.Git.Token)
+	}
 }
 
 // mask returns text with launcher.MaskText in place of each token.

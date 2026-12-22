@@ -2,6 +2,7 @@ package run_test
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"strings"
@@ -41,7 +42,7 @@ func (q quoteTransport) Do(ctx context.Context, req *session.Request) (*session.
 func TestTheLogHoldsNoTextOfARefusal(t *testing.T) {
 	t.Parallel()
 
-	for code, want := range map[string]launcher.ExitCode{
+	for code, exit := range map[string]launcher.ExitCode{
 		protocol.ErrorInvalid:            launcher.ExitHandoff,
 		protocol.ErrorUnavailable:        launcher.ExitHandoff,
 		protocol.ErrorClaimLost:          launcher.ExitClaimLost,
@@ -59,10 +60,12 @@ func TestTheLogHoldsNoTextOfARefusal(t *testing.T) {
 				},
 			}
 
-			wantExit(t, cfg, want)
+			wantExit(t, cfg, exit)
 
 			messages := cfg.messages.String()
-			if strings.Contains(messages, "cannot read") || !strings.Contains(messages, "the server answered 400 "+code) {
+			want := "the server answered 400 " + code
+
+			if strings.Contains(messages, "cannot read") || !strings.Contains(messages, want) {
 				t.Fatalf("the log must hold the status and the code, not the message of the server: %s", messages)
 			}
 		})
@@ -74,7 +77,7 @@ func TestTheLogHoldsNoTextOfARefusal(t *testing.T) {
 func TestTheLogMasksEachToken(t *testing.T) {
 	t.Parallel()
 
-	const gitToken = "fake-git-token-0123456789"
+	gitToken := "fake-" + rand.Text()
 
 	f := newFake(toolStep("true"))
 	f.credentials = func(string) *session.Response {
