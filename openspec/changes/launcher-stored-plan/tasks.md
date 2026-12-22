@@ -8,7 +8,7 @@
 - [x] 2.1 Stream a part from and to a file in the transport, with a limit and a timeout. Check: `TestTransportUploads`, `TestTransportDownloads`.
 - [x] 2.2 Sign the plan calls of the session. Check: `TestPlanPartCallsAreSigned`, `TestPlanPartCallsRefuseHostileValues`, `TestPlanAnswersKeepTheirSentinel`.
 - [x] 2.3 Upload and commit the outputs of a plan phase. Check: `TestPlanPhaseStoresItsPlan`, `TestPlanPhaseFailsWithoutAStoredPlan`, `TestHostileOutputsFailClosed`.
-- [x] 2.4 Write and check the plan of an apply phase before each step. Check: `TestApplyPhaseGetsTheStoredPlan`, `TestApplyPhaseRefusesAnotherPlan`, `TestAChangedPlanStopsTheNextStep`, `TestNoApplyAfterTheClaimEnds`, `TestInterruptibleGivesTheEventBack`.
+- [x] 2.4 Write and check the plan of an apply phase before each step. Check: `TestApplyPhaseGetsTheStoredPlan`, `TestApplyPhaseRefusesAnotherPlan`, `TestAChangedPlanStopsTheNextStep`, `TestNoApplyAfterTheClaimEnds`, `TestInterruptibleGivesTheEventBack`, `TestAClaimLostBeforeThePlanReadStartsNothing`, `TestNoStartAfterTheLastCheck`, `TestALostClaimEndsARunningApply`.
 - [x] 2.5 Open the file as the step user through the step child. Check: `TestStepChildFileRefuses`, `TestStepChildFileChecksTheOwner`, `TestReceiveFileRefuses`, `TestCheckPlanFileRefuses`, and the `TestStepUser*Plan*` tests as user 0.
 - [x] 2.6 Show for each guard a test that fails when the guard is removed. Check: the table in the pull request body.
 

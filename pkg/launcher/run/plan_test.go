@@ -422,6 +422,33 @@ func TestNoApplyAfterTheClaimEnds(t *testing.T) {
 	}
 }
 
+// TestALostClaimEndsARunningApply checks that the launcher ends the apply step
+// when the claim is lost while the step runs, and reports nothing more.
+func TestALostClaimEndsARunningApply(t *testing.T) {
+	t.Parallel()
+
+	marker := filepath.Join(t.TempDir(), "applied")
+	f := applyFake(step("apply", "sh", "-c", "echo applying; sleep 60; touch "+marker), step("after", "touch", marker))
+	f.renew = func(int) *session.Response {
+		// The fake holds its lock in the call of this hook.
+		if !strings.Contains(string(bytes.Join(f.logs["apply"], nil)), "applying") {
+			return nil
+		}
+
+		return refusal(409, protocol.ErrorClaimLost)
+	}
+
+	wantExit(t, config(t, f), launcher.ExitClaimLost)
+
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the apply ran to its end after the claim was lost")
+	}
+
+	if f.finishes != 0 || len(f.ends) != 0 {
+		t.Fatalf("finishes = %d, ends = %v, want no report", f.finishes, f.ends)
+	}
+}
+
 // TestApplyPhaseGetsTheStoredPlan checks that each step of an apply phase finds
 // exactly the plan of the plan phase, with mode 0600, and that the launcher reads
 // it one time.

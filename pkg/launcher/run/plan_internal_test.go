@@ -4,10 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
 	"testing"
 	"testing/synctest"
 
+	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 // errFull is the error of a writer that has no space.
@@ -65,4 +68,72 @@ func TestInterruptibleGivesTheEventBack(t *testing.T) {
 			t.Fatal("the lost claim has no event for the next wait")
 		}
 	})
+}
+
+// TestAClaimLostBeforeThePlanReadStartsNothing loses the claim when the step
+// begins. The launcher then neither reads the plan nor starts the program: the
+// transport of the test streams no plan part, so a read has another reason.
+func TestAClaimLostBeforeThePlanReadStartsNothing(t *testing.T) {
+	t.Parallel()
+
+	a := assignmentOf("job-1", "apply")
+	a.Plan = &protocol.Plan{ID: "pln-1", Parts: nil, ApplyPath: "tfplan"}
+
+	tr := newGuardTransport()
+	r := guardRun(t, tr, a)
+	tr.begin = r.markLost
+	r.start = func(*exec.Cmd) error {
+		t.Error("the program started after the claim was lost")
+
+		return errFull
+	}
+
+	step := stepOf()
+	if res := r.freshStep(t.Context(), &step); res.reason != claimLostReason {
+		t.Fatalf("freshStep = %+v, want the lost claim", res)
+	}
+}
+
+// TestNoStartAfterTheLastCheck calls the start of the process directly, as if
+// the checks before it passed and the claim ended after them.
+func TestNoStartAfterTheLastCheck(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		end  func(r *phaseRun)
+		want string
+	}{
+		{"lost claim", (*phaseRun).markLost, claimLostReason},
+		{"cancel", func(r *phaseRun) { r.set(func() { r.canceled = true }) }, canceledReason},
+		{"stop signal", func(r *phaseRun) {
+			stop := make(chan struct{})
+			close(stop)
+			r.cfg.Stop = stop
+		}, stopReason},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
+			r.start = func(*exec.Cmd) error {
+				t.Error("the program started")
+
+				return errFull
+			}
+
+			tc.end(r)
+
+			step := stepOf()
+
+			var log launcher.Masker
+
+			res := r.execStarted(t.Context(), &step, exec.CommandContext(t.Context(), "true"), log)
+			if res.reason != tc.want {
+				t.Fatalf("execStarted = %+v, want %q", res, tc.want)
+			}
+		})
+	}
 }

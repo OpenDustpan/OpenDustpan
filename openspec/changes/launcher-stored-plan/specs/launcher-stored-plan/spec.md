@@ -57,6 +57,10 @@ it SHALL start no step, fail the phase and write a refusal record.
 - **WHEN** the claim is lost, or a cancel or a stop signal comes, while the launcher reads or checks the plan
 - **THEN** the step does not start, also when the plan is correct
 
+#### Scenario: Claim lost before the start
+- **WHEN** the claim is lost after the launcher read the plan and before the program starts
+- **THEN** the program does not start
+
 #### Scenario: Other file at the path
 - **WHEN** the checkout already holds another file, a link or a pipe at `applyPath`
 - **THEN** the launcher does not overwrite it, no step starts and the phase fails

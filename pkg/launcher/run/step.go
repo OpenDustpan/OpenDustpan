@@ -937,6 +937,13 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 func (r *phaseRun) execStarted(
 	ctx context.Context, step *protocol.Step, cmd *exec.Cmd, log launcher.Masker,
 ) stepResult {
+	// Defense in depth: refuseStep and refusePlan check the claim too, and the
+	// wait loop ends a step that runs; this check stays because the launcher
+	// gets the credentials of the step after them, and the claim can end there.
+	if reason := r.endReason(); reason != "" {
+		return stepResult{exitCode: -1, reason: reason}
+	}
+
 	pr, pw, err := os.Pipe()
 	if err != nil {
 		return stepResult{exitCode: -1, reason: "the launcher could not make the pipe of the output"}
