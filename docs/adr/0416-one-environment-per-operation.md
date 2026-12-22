@@ -6,6 +6,7 @@ Changed by:
 
 - ADR 427 extends decision 3: the handoff socket, the evidence of termination and the size limit of a read.
 - ADR 429 extends decision 4: the owner decides the goal and the exit test of milestone 9.
+- ADR 439 changes decision 3: a signed result stays when the logs or the evidence of termination are missing. A missing result gives an unknown outcome.
 
 Changes:
 
