@@ -5,6 +5,9 @@
 - [x] 1.3 Replace `SaveChainRecord` with `SwapChainRecord` in the port and in both stores. Check: `rg SaveChainRecord --type go` has no match outside the name of a test helper.
 - [x] 1.4 Run a lost decision of a start, a restore step and a migration again. Check: `go test ./pkg/dustpan -run 'TestStartKeeps|TestStartCompares|TestStartFailsClosed|TestMaintenanceNote|TestRestoreStep'` and `go test ./pkg/audit -run 'TestMigrationKeeps|TestUpdateChainRecordStops'` pass.
 
+- [x] 1.5 Keep a wait at the clear of the note, and a later change at the end of an old migration. Removal tests: `TestClearedNoteKeepsTheWaitOfAnotherInstance` and `TestMigrationKeepsALaterChange`. Check: `go test ./pkg/dustpan -run ClearedNote` and `go test ./pkg/audit -run LaterChange`.
+- [x] 1.6 Make a write of the record wait for the swap of a restore on PostgreSQL. Removal test: `TestRestoreSwapLosesNoChainRecordWrite`. Check: `go test ./internal/store/postgres -run ChainRecordWrite`.
+
 ## 2. The limit of an audit entry
 
 - [x] 2.1 Exercise the user agent byte limit through Store.Append on SQLite and PostgreSQL. Verify the exact limit, refusal one byte over it, unchanged chain head, next sequence and chain verification.

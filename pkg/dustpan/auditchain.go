@@ -924,14 +924,32 @@ func (c *auditChain) leaveForCancel(ctx context.Context, rec audit.ChainRecord) 
 		return rec, fmt.Errorf("leave maintenance mode: %w", err)
 	}
 
-	return c.noteMaintenance(ctx, false)
+	return c.clearMaintenanceNote(ctx)
 }
 
-// noteMaintenance stores whether the chain entered maintenance mode itself,
-// and changes no other field of the record that is stored at the write.
-func (c *auditChain) noteMaintenance(ctx context.Context, entered bool) (audit.ChainRecord, error) {
+// noteMaintenance stores that the chain entered maintenance mode itself, and
+// changes no other field of the record that is stored at the write.
+func (c *auditChain) noteMaintenance(ctx context.Context) (audit.ChainRecord, error) {
+	return c.changeMaintenanceNote(ctx, func(audit.ChainRecord) bool { return true })
+}
+
+// clearMaintenanceNote clears the note of noteMaintenance after this instance
+// left maintenance mode. A record with a wait keeps its note: another instance
+// set the wait after this one left, and the note can be of the maintenance mode
+// that the other instance entered for it.
+func (c *auditChain) clearMaintenanceNote(ctx context.Context) (audit.ChainRecord, error) {
+	return c.changeMaintenanceNote(ctx, func(rec audit.ChainRecord) bool {
+		return rec.Pending && rec.EnteredMaintenance
+	})
+}
+
+// changeMaintenanceNote stores the note that decide returns for the record that
+// is stored at the write.
+func (c *auditChain) changeMaintenanceNote(
+	ctx context.Context, decide func(rec audit.ChainRecord) bool,
+) (audit.ChainRecord, error) {
 	rec, err := audit.UpdateChainRecord(ctx, c.store, func(rec audit.ChainRecord) (audit.ChainRecord, error) {
-		rec.EnteredMaintenance = entered
+		rec.EnteredMaintenance = decide(rec)
 
 		return rec, nil
 	})
@@ -977,7 +995,7 @@ func (c *auditChain) enterMaintenance(ctx context.Context) error {
 // markEnteredMaintenance notes in the stored record that the chain entered
 // maintenance mode itself.
 func (c *auditChain) markEnteredMaintenance(ctx context.Context) error {
-	if _, err := c.noteMaintenance(ctx, true); err != nil {
+	if _, err := c.noteMaintenance(ctx); err != nil {
 		return fmt.Errorf("audit chain: %w", err)
 	}
 
@@ -1216,7 +1234,13 @@ func (c *auditChain) runMigrationStep(ctx context.Context, sc durable.StepContex
 		return nil, err
 	}
 
-	if err := audit.MigrateChain(ctx, c.store, fences, change); err != nil {
+	err = audit.MigrateChain(ctx, c.store, fences, change)
+	if errors.Is(err, audit.ErrChainRecordChanged) {
+		// A later change ended, so a retry of this migration cannot succeed.
+		return nil, durable.Permanent(fmt.Errorf("migrate audit chain: %w", err))
+	}
+
+	if err != nil {
 		return nil, fmt.Errorf("migrate audit chain: %w", err)
 	}
 
@@ -1253,7 +1277,7 @@ func (c *auditChain) leaveAfterMigration(ctx context.Context) error {
 		return fmt.Errorf("leave maintenance mode: %w", err)
 	}
 
-	if _, err := c.noteMaintenance(ctx, false); err != nil {
+	if _, err := c.clearMaintenanceNote(ctx); err != nil {
 		return err
 	}
 

@@ -22,9 +22,15 @@ func (s *Store) ChainRecord(ctx context.Context) (audit.ChainRecord, error) {
 	return readChainRecord(ctx, s.queries)
 }
 
-// SwapChainRecord implements audit.ChainStore.
+// SwapChainRecord implements audit.ChainStore. The swap of a restore copies the
+// record into the restored schema. So the transaction holds the swap lock in
+// shared form, and it takes the lock before a statement names a table of the
+// live schema. A write that got the lock first commits before the copy, and the
+// copy keeps it. A write that comes later waits for the swap, and then compares
+// with the record of the restored schema. The transaction takes no other lock
+// before the swap lock, so it cannot deadlock with the swap.
 func (s *Store) SwapChainRecord(ctx context.Context, old, next audit.ChainRecord) error {
-	return s.inMinimumTx(ctx, func(q *db.Queries) error {
+	return s.inSwapSharedTx(ctx, func(q *db.Queries) error {
 		return swapChainRecord(ctx, q, old, next)
 	})
 }
