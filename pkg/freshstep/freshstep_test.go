@@ -67,7 +67,7 @@ func freshCallSites() []freshSite {
 		{"internal/api/server/passkeys.go", "Handler.passkeyActor", "requireAlwaysFresh"},
 		{"internal/api/server/break_glass.go", "Handler.breakGlassFresh", "requireAlwaysFresh"},
 		{"internal/api/server/break_glass.go", "Handler.breakGlassActor", "requireAlwaysFresh"},
-		{"internal/mfasvc/service.go", "Service.checkFreshSignIn", "Fresh"},
+		{"internal/mfasvc/guards.go", "guards.checkFreshSignIn", "Fresh"},
 		{"internal/api/server/localusers.go", "Handler.changeOwnPassword", "checkSignInFreshness"},
 
 		// The verdict guard checks the session window for required approvals
