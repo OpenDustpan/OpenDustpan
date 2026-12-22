@@ -34,9 +34,9 @@ func CheckGitHead(raw string) string {
 	return acceptedGitHead(raw)
 }
 
-// UpdateStackTags calls the handler of the tags without its route, so that a
+// ServeStackTags calls the handler of the tags without its route, so that a
 // black-box test can give it a context and a principal that do not agree.
-func (h *Handler) UpdateStackTags(
+func (h *Handler) ServeStackTags(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	h.updateStackTags(w, r, p, obj)

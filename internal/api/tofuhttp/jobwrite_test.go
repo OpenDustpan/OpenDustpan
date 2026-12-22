@@ -14,7 +14,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -198,12 +197,19 @@ func TestJobUnlocksOnlyItsOwnLock(t *testing.T) {
 }
 
 // jobUnlocks is a workspace port that records the job that the context of each
-// unlock names. refuse makes each force-unlock fail as the service does for a job
-// that may not write state.
-type jobUnlocks struct {
-	*passingUnits
+// unlock names.
+type jobUnlocks struct{ *passingUnits }
 
-	refuse bool
+// newJobUnlocks returns a port over units. refuse makes each force-unlock fail as
+// the service does for a job that may not write state.
+func newJobUnlocks(units *passingUnits, refuse error) *jobUnlocks {
+	units.onForce = func(ctx context.Context) error {
+		units.jobs = append(units.jobs, workspace.JobFrom(ctx))
+
+		return refuse
+	}
+
+	return &jobUnlocks{units}
 }
 
 func (u *jobUnlocks) UnlockLock(
@@ -212,20 +218,6 @@ func (u *jobUnlocks) UnlockLock(
 	u.jobs = append(u.jobs, workspace.JobFrom(ctx))
 
 	return u.passingUnits.UnlockLock(ctx, id, lockID, holder)
-}
-
-//nolint:revive // The signature of the workspace port that the handler reads.
-func (u *jobUnlocks) ForceUnlockLock(
-	ctx context.Context, id workspace.ID, expect workspace.Lock, by string, allow namespace.Overrides,
-	record func() error, e audit.Entry,
-) (workspace.Workspace, bool, error) {
-	u.jobs = append(u.jobs, workspace.JobFrom(ctx))
-
-	if u.refuse {
-		return workspace.Workspace{}, false, fmt.Errorf("force-unlock: %w", workspace.ErrJobWrite)
-	}
-
-	return u.passingUnits.ForceUnlockLock(ctx, id, expect, by, allow, record, e)
 }
 
 // TestJobUnlockNamesTheJob sends an UNLOCK with a job token while the
@@ -237,12 +229,12 @@ func TestJobUnlockNamesTheJob(t *testing.T) {
 
 	for _, tc := range []struct {
 		name, lockJob  string
-		refuse         bool
+		refuse         error
 		status, denied int
 	}{
-		{"the lock of the job", "job-a", false, http.StatusOK, 0},
-		{"a force-unlock", "job-b", false, http.StatusOK, 0},
-		{"a force-unlock that the service refuses", "job-b", true, http.StatusForbidden, 1},
+		{"the lock of the job", "job-a", nil, http.StatusOK, 0},
+		{"a force-unlock", "job-b", nil, http.StatusOK, 0},
+		{"a force-unlock that the service refuses", "job-b", workspace.ErrJobWrite, http.StatusForbidden, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -253,7 +245,7 @@ func TestJobUnlockNamesTheJob(t *testing.T) {
 			}
 			entries := newTestAudit()
 
-			h := newBindingHandler(t, &jobUnlocks{units, tc.refuse}, newFakeGuard(gate.ResultAllow, nil), entries)
+			h := newBindingHandler(t, newJobUnlocks(units, tc.refuse), newFakeGuard(gate.ResultAllow, nil), entries)
 
 			rec := do(h, "UNLOCK", unitPath, lockBody(lockOne, "alice"), bearer("bind-job-a"))
 			if rec.Code != tc.status {
@@ -363,9 +355,9 @@ func TestServiceSeesEachJobMark(t *testing.T) {
 			t.Run(caller+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
-				units := &jobUnlocks{passingUnits: &passingUnits{
+				units := newJobUnlocks(&passingUnits{
 					fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, tokens: nil, jobs: nil,
-				}, refuse: false}
+				}, nil)
 				units.ws.Lock = workspace.Lock{
 					LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: tc.holder, Reason: "", TokenID: "", JobID: "",
 				}
