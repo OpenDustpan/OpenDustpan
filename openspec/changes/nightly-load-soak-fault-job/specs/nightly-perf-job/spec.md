@@ -14,11 +14,15 @@ When the nightly job finishes a measurement, the nightly job SHALL compare each 
 
 #### Scenario: stale budget entry warns
 - **WHEN** a budget entry names a measurement or field that the run did not produce
-- **THEN** the job logs a warning and does not fail for that entry
+- **THEN** the job logs a warning, names the entry in the job summary and does not fail for that entry
 
 #### Scenario: unit mismatch fails closed
 - **WHEN** a budget entry names a unit that differs from the unit of the measurement
 - **THEN** the job fails with no regression issue and the log names the measurement
+
+#### Scenario: duplicate budget key fails closed
+- **WHEN** the budget file holds a key twice, also when only the case of the letters differs
+- **THEN** the job fails with no regression issue and the log names the key
 
 #### Scenario: budget with one field
 - **WHEN** a budget entry holds only `max` and the measurement has a p50
@@ -42,11 +46,23 @@ If a suite ends without a readable report, then the nightly job SHALL fail the r
 
 #### Scenario: issue call fails
 - **WHEN** a `gh issue` call fails
-- **THEN** the job fails, keeps the measurements artifact and opens or closes no further issue
+- **THEN** the job fails, keeps the measurements artifact, still tries to report each other breach, closes no issue after the failed call, and the log names the number of breaches
+
+#### Scenario: suite lost a part
+- **WHEN** the report of a suite has no second instance, no journal timings, no goroutine or heap data, or no CLI run at the end of the soak run
+- **THEN** the job fails with no regression issue and the log names the missing part
+
+#### Scenario: empty measurements file
+- **WHEN** the measurements file of one suite is empty and the files of the other suites are not
+- **THEN** the job fails with no regression issue and the log names the file
+
+#### Scenario: soak run fails for another reason than its own rule
+- **WHEN** `make soak` fails and its report does not say that a rule of the soak run failed, or its output shows a data race
+- **THEN** the soak job fails and gives no measurements
 
 ### Requirement: nightly-issue-dedup
 
-While a regression issue for a measurement stays open, the nightly job SHALL add a comment on a repeat breach and close the issue on recovery. The issue title is exactly `[nightly-perf] <name>`, matched by string equality.
+While a regression issue for a measurement stays open, the nightly job SHALL add a comment on a repeat breach and close the issue on recovery. The issue title is exactly `[nightly-perf] <name>`, matched by string equality, and the author of the issue is the GitHub Actions app.
 
 #### Scenario: repeat breach comments
 - **WHEN** a measurement breaches while its regression issue is open
@@ -59,6 +75,14 @@ While a regression issue for a measurement stays open, the nightly job SHALL add
 #### Scenario: near-match title
 - **WHEN** an open issue has a title that differs from the exact title in case, spaces or extra text
 - **THEN** the job treats it as another issue and opens a new one
+
+#### Scenario: issue of another author
+- **WHEN** a person or another app has an open issue with the exact title
+- **THEN** the job does not comment on it and does not close it, and a breach opens a new issue
+
+#### Scenario: full issue list
+- **WHEN** the search for the issue returns as many issues as the job asked for
+- **THEN** the job fails and opens no issue for that measurement
 
 ### Requirement: nightly-schedule
 

@@ -404,7 +404,9 @@ An entry holds the unit, the scope and only the figures that it limits:
 A figure above its budget is a breach.
 There is no tolerance.
 A figure with no budget is record-only: the summary and the artifact show it, and it cannot fail the job.
-A budget that the run did not produce gives a warning in the log.
+A budget that the run did not produce gives a warning in the log and a line under "Budgets with no measurement" in the summary.
+It does not fail the job, so look for the cause.
+A key that appears twice in the file is an error, also when only the case of its letters differs.
 
 To set the first budgets, copy the measured values from the job summary or from `measurements.json` into `perf/budgets.json`.
 A person reviews that pull request.
@@ -414,6 +416,8 @@ Until an entry exists, a failed fault test does not fail the job either.
 ### Issues and the exit status
 
 The job keeps one issue for each measurement that is over its budget, with the exact title `[nightly-perf] <name>`.
+It uses only an issue that the GitHub Actions app opened.
+It does not touch an issue of a person with the same title.
 A repeat breach adds a comment.
 The job closes the issue when each figure of the budget is within its limit again.
 An issue stays open when the run did not produce its measurement.
@@ -425,10 +429,14 @@ Its exit status tells a regression from another failure:
 | --- | --- |
 | 0 | No measurement is over its budget |
 | 1 | At least one measurement is over its budget |
-| 2 | An input is not valid, the run has no measurement, or a call to the issue tracker failed |
+| 2 | An input is not valid, a file has no measurement, or a call to the issue tracker failed |
+
+Status 2 does not mean that there is no regression.
+When a call to the issue tracker failed, the error names the number of measurements that are over budget.
 
 `go run` changes the status, so build the command as in the example above.
 
+A report that lost a part, for example the timings of the journal or of the second instance, is not valid.
 A suite can also end without measurements, for example when a service container is not healthy or the time limit stops the job.
 The job then fails, names the step in its log, and changes no issue.
 

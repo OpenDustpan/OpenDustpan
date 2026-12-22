@@ -118,8 +118,15 @@ It never runs on a pull request.
 The slopes come from the same calculation as the growth rule, on the samples of the CSV.
 The CSV rounds the time of each sample to 0.1 seconds, so a slope can differ a little from the Markdown file.
 A slope is negative when the series falls during the run.
-A series with no data gives no measurement.
-A run with fewer than 4 samples, or with no CLI run, gives no measurements, and the job fails.
+The file descriptor series has data on Linux only.
+Without data, it gives no measurement.
+
+The job fails and has no measurements in each of these cases:
+
+- The run has fewer than 4 samples.
+- No CLI run ended, or none ended in the last 4 samples.
+- The goroutine or the heap series has no data.
+- `make soak` failed for another reason than the growth rule or the error rule, for example a data race or a goroutine leak.
 
 The budgets in `perf/budgets.json` decide the nightly run, not the growth rule.
 A budget entry limits one slope or the error rate:
