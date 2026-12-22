@@ -263,7 +263,7 @@ func bindPluginIssuers(cfg *settings, config *service.Config) {
 
 	config.Principals = principals
 
-	if tempAdmins, ok := cfg.namespaceStore.(service.TempAdminReader); ok {
+	if tempAdmins, keeps := cfg.namespaceStore.(service.TempAdminReader); keeps {
 		config.TempAdmins = tempAdmins
 	}
 }
