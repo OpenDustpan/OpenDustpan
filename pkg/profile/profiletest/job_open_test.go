@@ -251,7 +251,7 @@ func TestOpenForJobValues(t *testing.T) {
 	secretOf := func(text string) string { return "values: {k: {$secret: \"" + text + "\"}}\n" }
 	file := "exports: {files: {a: {variable: KUBECONFIG, content: '${ values.k }'}}}\n"
 
-	many := make([]string, 0, 20)
+	many := make([]string, 0, 36)
 	for i := range cap(many) {
 		many = append(many, fmt.Sprintf("v%d: '${ values.pad }'", i))
 	}
@@ -271,8 +271,13 @@ func TestOpenForJobValues(t *testing.T) {
 				"imports: [base]\nexports: {files: {a: {variable: KUBECONFIG, content: '${ values.all }'}}}\n",
 			profile.ErrLimit, "limit",
 		},
+		"values over the limit of the file": {
+			"values: {pad: '" + strings.Repeat("x", 30<<10) + "'}\nexports: {opentofu: {" +
+				strings.Join(many[:3], ", ") + "}}\n",
+			profile.ErrLimit, "limit",
+		},
 		"exports over the limit of a step": {
-			"values: {pad: '" + strings.Repeat("x", 60<<10) + "'}\nexports: {opentofu: {" + strings.Join(many, ", ") + "}}\n",
+			"values: {pad: '" + strings.Repeat("x", 30<<10) + "'}\nexports: {variables: {" + strings.Join(many, ", ") + "}}\n",
 			profile.ErrLimit, "limit",
 		},
 		"content that is a number": {

@@ -165,6 +165,11 @@ func openTofuValues(exports *jobNode, masks *jobMasks) (json.RawMessage, error) 
 		return nil, fmt.Errorf("%w: %s has no JSON form", ErrInvalid, exportPath(exportOpenTofu))
 	}
 
+	if len(raw) > launcher.MaxCredentialFileBytes {
+		return nil, fmt.Errorf("%w: %s is over %d bytes as JSON",
+			ErrLimit, exportPath(exportOpenTofu), launcher.MaxCredentialFileBytes)
+	}
+
 	return raw, nil
 }
 
