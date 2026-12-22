@@ -27,9 +27,11 @@ two cases:
 
 1. **The start key.** The start key of the operation is
    `source.fetch/<snapshot ID>`. The job start inserts the snapshot and starts
-   its operation in one transaction.
+   its operation in one transaction. The store reads the end of the operation
+   by this key.
 2. **One live snapshot for each snapshot key.** A live snapshot is one that
-   did not fail. The database holds at most one for each namespace and
+   did not fail, and that the retention does not delete. A fetch whose
+   operation ended with no result counts as failed. The database holds at most one for each namespace and
    snapshot key, with a unique index. A job start that finds a live snapshot
    uses it, and starts no operation. So two jobs on one commit with one source
    filter still share one snapshot and one fetch, also when they start at the

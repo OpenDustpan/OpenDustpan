@@ -18,7 +18,7 @@ The launcher SHALL read a git pack of version 2 or 3 in the object format SHA-1 
 
 ### Requirement: The pack is bounded
 
-The launcher SHALL hold at most two objects of a pack in memory. It SHALL refuse a pack above 2 GiB, a pack whose objects are more than 8 GiB together after decompression, an object above 512 MiB that takes part in a delta, and a checkout above 8 GiB or 500,000 files, links and directories.
+The launcher SHALL hold at most one object of a pack in memory. It SHALL refuse a pack above 2 GiB, a pack whose objects are more than 8 GiB together after decompression, an object above 512 MiB that takes part in a delta, and a checkout above 8 GiB or 500,000 files, links and directories. It SHALL refuse a pack above 1,000,000 objects, a tree above 64 MiB, a path above 4,096 bytes, a name above 255 bytes and a link target above 4,095 bytes. It SHALL stop the work after 30 minutes. Each error SHALL name the limit and its value.
 
 #### Scenario: A small pack of a very large object
 - **WHEN** the objects of a pack are larger than the limit after decompression
@@ -28,9 +28,9 @@ The launcher SHALL hold at most two objects of a pack in memory. It SHALL refuse
 - **WHEN** a few trees name each other so that the commit has more than 500,000 entries
 - **THEN** the launcher stops at the limit and writes no file
 
-### Requirement: No file is written before every check has passed
+### Requirement: No file is written before every check of the content has passed
 
-The launcher SHALL check the SHA-256 and the size of the pack, the commit, every tree and blob that the commit reaches, every path, every mode, every symbolic link and every limit before it writes the first file.
+The launcher SHALL check the SHA-256 and the size of the pack, the commit, every tree and blob that the commit reaches, every path, every mode, every symbolic link and every limit before it writes the first file. An error of the file system during the write, for example a full disk or two names that it does not tell apart, SHALL fail the phase, and no step SHALL start.
 
 #### Scenario: A blob is missing
 - **WHEN** the pack does not hold a blob of the commit
@@ -42,7 +42,7 @@ The launcher SHALL check the SHA-256 and the size of the pack, the commit, every
 
 ### Requirement: No path of a commit leaves the checkout
 
-The launcher SHALL refuse a name that is empty, `.` or `..`, a name with a `/`, a name that a file system can read as `.git`, two entries with one name, and an unknown mode. It SHALL refuse a symbolic link with an absolute target, a target with more leading `..` parts than the depth of the link, and a target with a `..` part after a name. It SHALL write the links after the files, and SHALL never replace a file.
+The launcher SHALL refuse a name that is empty, `.` or `..`, a name with a `/`, a name that a file system can read as `.git`, two entries with one name, and an unknown mode. It SHALL refuse a symbolic link with an absolute target, a target with more leading `..` parts than the link has parent directories below the checkout, and a target with a `..` part after a name. It SHALL write the links after the files, and SHALL never replace a file or use a directory that exists.
 
 #### Scenario: Links that leave the directory only together
 - **WHEN** the link `a/b/up` points to `../..` and the link `out` points to `a/b/up/../x`
@@ -54,8 +54,16 @@ The launcher SHALL refuse a name that is empty, `.` or `..`, a name with a `/`, 
 
 ### Requirement: The files of the commit
 
-The launcher SHALL write regular files, executable files and symbolic links with their modes, and an empty directory for a gitlink. It SHALL write no `.git` directory.
+The launcher SHALL write regular files, executable files and symbolic links with their modes, whatever the umask is, and an empty directory for a gitlink. It SHALL write no `.git` directory.
 
 #### Scenario: A commit of a real repository
 - **WHEN** the launcher writes a commit with nested directories, an executable file, a symbolic link and an empty file
 - **THEN** the files, the modes and the links equal those of a git checkout, and no `.git` exists
+
+### Requirement: The checkout ends with its claim
+
+The launcher SHALL renew its claim during the download and the checkout. It SHALL stop both when the claim is lost or the job is canceled.
+
+#### Scenario: A cancel during the checkout
+- **WHEN** a person cancels the job while the launcher writes the files
+- **THEN** the launcher stops the checkout, and no step starts

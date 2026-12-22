@@ -2,7 +2,7 @@
 
 ### Requirement: One live snapshot for each commit of a repository
 
-The server SHALL keep one live source snapshot for each combination of namespace, Git host connection, repository, commit and source filter. Jobs on one combination SHALL share it. A failed snapshot SHALL not be live.
+The server SHALL keep one live source snapshot for each combination of namespace, Git host connection, repository, commit and source filter. Jobs on one combination SHALL share it. A failed snapshot SHALL not be live. A snapshot whose fetch ended with no result SHALL count as failed.
 
 #### Scenario: Two jobs on one commit
 - **WHEN** two jobs of one namespace start on the same commit
@@ -12,6 +12,10 @@ The server SHALL keep one live source snapshot for each combination of namespace
 - **WHEN** the fetch of a commit failed and a new job starts on it
 - **THEN** the job gets a new snapshot and a new fetch
 
+#### Scenario: A fetch that ends with no result
+- **WHEN** the server stopped during each attempt of a fetch, and no attempt is left
+- **THEN** the jobs of the snapshot fail with a reason, and the next job on the commit gets a new snapshot and a new fetch
+
 #### Scenario: Another namespace
 - **WHEN** a job of another namespace starts on the same commit
 - **THEN** it gets a snapshot of its own
@@ -19,6 +23,10 @@ The server SHALL keep one live source snapshot for each combination of namespace
 ### Requirement: The server gets the pack before the runner needs it
 
 The transaction of the start of a runner job SHALL store the full commit ID on the job and start the fetch. The server SHALL write the pack encrypted, bound to its snapshot, and SHALL record its size and SHA-256.
+
+#### Scenario: A ref that does not exist
+- **WHEN** a developer starts a job on a ref that the repository does not have
+- **THEN** the answer is 422 `job.ref-not-found`, it names the ref and the repository, and no job exists
 
 #### Scenario: A start that rolls back
 - **WHEN** the start of a job fails in its transaction
@@ -46,7 +54,7 @@ The server SHALL give a snapshot only to the job session whose claim names the j
 
 ### Requirement: Old snapshots are deleted
 
-The server SHALL delete a snapshot and its blobs 7 days after the end of the last job that names it, with an audit entry. It SHALL not delete a snapshot of a job that is not at its end.
+The server SHALL delete a snapshot and its blobs 7 days after the end of the last job that names it, with an audit entry. It SHALL not delete a snapshot of a job that is not at its end. It SHALL delete no blob while a backup or a restore runs. It SHALL also delete a blob that belongs to no snapshot and that is older than 7 days.
 
 #### Scenario: A job that waits for a long time
 - **WHEN** a job waits 10 days for an approval
@@ -55,3 +63,7 @@ The server SHALL delete a snapshot and its blobs 7 days after the end of the las
 #### Scenario: A job starts while the server deletes old snapshots
 - **WHEN** a job starts on the commit of a snapshot whose last job ended more than 7 days ago
 - **THEN** the job gets that snapshot or a new one, and the server does not delete it
+
+#### Scenario: The server stops during the delete
+- **WHEN** the server stops after the delete of the blobs and before the delete of the record
+- **THEN** no job uses the snapshot, and the next sweep deletes the record
