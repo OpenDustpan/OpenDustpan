@@ -58,11 +58,6 @@ func (m *memProviderConfigs) CreateProviderConfig(ctx context.Context, p session
 	return nil
 }
 
-// bind binds the ID of p, as the transaction of a real store does.
-func (m *memProviderConfigs) bind(ctx context.Context, p session.ProviderConfig) error {
-	return session.BindProviders(ctx, m.binder, []session.Provider{p.Binding()}, p.UpdatedAt)
-}
-
 func (m *memProviderConfigs) GetProviderConfig(_ context.Context, id string) (session.ProviderConfig, error) {
 	p, ok := m.providers[id]
 	if !ok {
@@ -145,6 +140,11 @@ func (m *memProviderConfigs) DeleteProviderConfig(
 	m.entries = append(m.entries, e)
 
 	return nil
+}
+
+// bind binds the ID of p, as the transaction of a real store does.
+func (m *memProviderConfigs) bind(ctx context.Context, p session.ProviderConfig) error {
+	return session.BindProviders(ctx, m.binder, []session.Provider{p.Binding()}, p.UpdatedAt)
 }
 
 var errOtherScope = errors.New("value of another scope")
