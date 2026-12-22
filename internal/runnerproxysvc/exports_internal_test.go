@@ -3,6 +3,7 @@ package runnerproxysvc
 import (
 	"io"
 	"net"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 )
@@ -41,7 +42,13 @@ func NewProxyServerForTest(g Guard, b *BlockedLog) (*Server, error) {
 const MaxSessionConnsForTest = maxSessionConns
 
 // NewSessionListenerForTest returns the listener that Serve puts on l, with
-// the limit limit.
+// limit slots and no idle limit that a test reaches.
 func NewSessionListenerForTest(l net.Listener, limit int) net.Listener {
-	return newSessionListener(l, nil, nil, limit)
+	return newSessionListener(l, nil, nil, limit, time.Hour)
+}
+
+// NewIdleListenerForTest returns the listener that Serve puts on l, with one
+// slot, the credential and the idle limit idle.
+func NewIdleListenerForTest(l net.Listener, credential string, idle time.Duration) net.Listener {
+	return newSessionListener(l, sessionValue(credential), nil, 1, idle)
 }

@@ -86,8 +86,14 @@ func sessionValue(credential string) []byte {
 // Defense in depth: the core limits its tunnels and TLS ends, and a forwarder
 // in a sandbox limits its connections. This limit stays because a step can
 // connect with no forwarder and send no request, and the job proxies of one
-// runner share its file descriptors. It relies on neither.
+// runner share its file descriptors. It relies on neither. The limit is for one
+// job proxy: the connections of all claims of a runner add up.
 const maxSessionConns = 512
+
+// sessionIdle is the longest time that a connection of a step stays open with
+// no byte in either direction. It is above the idle limit of the core, so the
+// core ends the connections that it watches first.
+const sessionIdle = 150 * time.Second
 
 // sessionListener wraps each accepted connection with the session check, and
 // limits the open connections. The next connection waits in the queue of the
@@ -98,15 +104,18 @@ type sessionListener struct {
 	want    []byte
 	blocked *BlockedLog
 	slots   chan struct{}
+	idle    time.Duration
 	closing chan struct{}
 	once    sync.Once
 }
 
 // newSessionListener returns a listener on l with at most limit connections.
-func newSessionListener(l net.Listener, want []byte, blocked *BlockedLog, limit int) *sessionListener {
+func newSessionListener(
+	l net.Listener, want []byte, blocked *BlockedLog, limit int, idle time.Duration,
+) *sessionListener {
 	return &sessionListener{
 		Listener: l, want: want, blocked: blocked,
-		slots: make(chan struct{}, limit), closing: make(chan struct{}), once: sync.Once{},
+		slots: make(chan struct{}, limit), idle: idle, closing: make(chan struct{}), once: sync.Once{},
 	}
 }
 
@@ -128,9 +137,26 @@ func (l *sessionListener) Accept() (net.Conn, error) {
 	}
 
 	return &sessionConn{
-		Conn: c, br: bufio.NewReaderSize(c, maxSessionHead), want: l.want, blocked: l.blocked,
-		once: sync.Once{}, err: nil, release: sync.OnceFunc(func() { <-l.slots }),
+		Conn:    c,
+		br:      bufio.NewReaderSize(c, maxSessionHead),
+		want:    l.want,
+		blocked: l.blocked,
+		once:    sync.Once{},
+		err:     nil,
+		release: sync.OnceFunc(func() { <-l.slots }),
+		idle:    l.idle,
+		// The close wakes each read and write of the connection. Its owner then
+		// calls Close, which frees the slot.
+		watch: time.AfterFunc(l.idle, func() { closeIdle(c) }),
 	}, nil
+}
+
+// closeIdle closes c. Its owner can close it at the same time, and a second close
+// has no effect, so an error has no use.
+func closeIdle(c net.Conn) {
+	if err := c.Close(); err != nil {
+		return
+	}
 }
 
 // Close closes the listener, and ends an Accept that waits for the limit.
@@ -164,13 +190,37 @@ type sessionConn struct {
 	err     error
 	// release gives the slot of the connection back, one time.
 	release func()
+	// watch closes the connection after idle with no byte in either direction.
+	// The core has no such limit for the body of a plain request.
+	watch *time.Timer
+	idle  time.Duration
 }
 
 // Close closes the connection and gives its slot back.
 func (c *sessionConn) Close() error {
 	defer c.release()
 
+	c.watch.Stop()
+
 	return keepErr(c.Conn.Close())
+}
+
+// Write implements net.Conn.
+func (c *sessionConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.moved(n)
+
+	return keepRead(n, err)
+}
+
+// CloseWrite ends the write side when the connection can, so that a tunnel
+// whose host ended still carries the bytes of the step. The slot stays taken.
+func (c *sessionConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return keepErr(cw.CloseWrite())
+	}
+
+	return c.Close()
 }
 
 // Read checks the credential at the first call, then reads from br.
@@ -181,7 +231,18 @@ func (c *sessionConn) Read(p []byte) (int, error) {
 		return 0, c.err
 	}
 
-	return keepRead(c.br.Read(p))
+	n, err := c.br.Read(p)
+	c.moved(n)
+
+	return keepRead(n, err)
+}
+
+// moved starts the idle limit again after n bytes.
+func (c *sessionConn) moved(n int) {
+	// Stop is false after the limit or the close: the timer must not run again.
+	if n > 0 && c.watch.Stop() {
+		c.watch.Reset(c.idle)
+	}
 }
 
 // keepRead returns its arguments. The errors of a connection keep their
@@ -529,7 +590,7 @@ func (s *Server) Serve(l net.Listener, credential string) error {
 		return ErrNoCredential
 	}
 
-	sl := newSessionListener(l, sessionValue(credential), s.blocked, maxSessionConns)
+	sl := newSessionListener(l, sessionValue(credential), s.blocked, maxSessionConns, sessionIdle)
 
 	if err := s.core.Serve(sl); err != nil {
 		return fmt.Errorf("serve the job proxy: %w", err)
