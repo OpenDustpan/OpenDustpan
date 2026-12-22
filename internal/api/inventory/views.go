@@ -242,7 +242,7 @@ func (h *Handler) viewCaller(
 	// An allowlist: only the kind "person" passes. The bootstrap token, a
 	// service, a workload, a namespace principal, a job, a runner and a kind
 	// that the server does not know all fail the same way.
-	if p.Kind != identity.KindPerson || p.JobID != "" || p.Subject == "" {
+	if p.Kind != identity.KindPerson || p.ClaimsJob() || p.Subject == "" {
 		return refuse("the caller is not a person")
 	}
 

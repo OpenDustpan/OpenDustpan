@@ -27,6 +27,7 @@ func issueCases() []suiteCase {
 		{name: "issue after the claim was released returns not live", test: testReleasedClaim},
 		{name: "issue on an ended job returns not live", test: testEndedJob},
 		{name: "issue on a queued job returns not live", test: testQueuedJob},
+		{name: "issue on a canceling job returns not live", test: testCancelingJob},
 		{
 			name: "issue on a job with an unknown state returns not live and writes nothing",
 			test: testUnknownJobState,
@@ -118,6 +119,8 @@ func testRoundTrip(t *testing.T, h Harness) {
 		OperationState: durable.StateRunning, LeaseEndsAt: op.LeaseEnd, JobID: j.ID, JobState: job.StateRunning,
 		JobOperation: op.ID, JobUnitID: unit.UnitID(), JobStarterID: starter.ID, Starter: starter.Principal,
 		StarterRecordID: starter.ID, OperationClaimToken: op.Token, StarterEnabled: true,
+		// The case of the state change checks this time.
+		JobStateChangedAt: m.Claim.JobStateChangedAt,
 	}
 	if m.Claim != want {
 		t.Fatalf("read claim = %+v, want %+v", m.Claim, want)
@@ -263,7 +266,7 @@ func testQueuedJob(t *testing.T, h Harness) {
 	op := liveOperation("op-queued-job")
 	j := h.Job(t, unit, starter, op)
 
-	h.SetJobState(t, j.ID, job.StateQueued)
+	h.SetJobState(t, j.ID, job.StateQueued, issueTime())
 
 	tok := liveToken(t, unit, starter, j.ID, op)
 	if err := tryIssue(t, h, tok, fence); !errors.Is(err, jobtoken.ErrNotLive) {
@@ -271,6 +274,41 @@ func testQueuedJob(t *testing.T, h Harness) {
 	}
 
 	wantNothing(t, h, tok.Digest, fence.Namespace)
+}
+
+// testCancelingJob checks that a canceling job gets no new token, and that the token
+// that it had stays readable, with the time of the cancel.
+func testCancelingJob(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := h.Namespace(t, "acme")
+	unit := h.Unit(t, "acme", "pulumi", "web/prod")
+	starter := h.Principal(t, "alice")
+	op := liveOperation("op-canceling-job")
+	j := h.Job(t, unit, starter, op)
+	old := liveToken(t, unit, starter, j.ID, op)
+
+	mustIssue(t, h, old, fence)
+
+	canceled := issueTime().Add(time.Second)
+	h.SetJobState(t, j.ID, job.StateCanceling, canceled)
+
+	tok := liveToken(t, unit, starter, j.ID, op)
+	tok.Digest[0] ^= 1
+
+	if err := tryIssue(t, h, tok, fence); !errors.Is(err, jobtoken.ErrNotLive) {
+		t.Fatalf("Issue on a canceling job = %v, want ErrNotLive", err)
+	}
+
+	if _, err := h.Store.GetByDigest(t.Context(), tok.Digest); !errors.Is(err, jobtoken.ErrNotFound) {
+		t.Fatalf("GetByDigest of the refused token = %v, want ErrNotFound", err)
+	}
+
+	m := mustRead(t, h, old.Digest)
+	if m.Claim.JobState != job.StateCanceling || !m.Claim.JobStateChangedAt.Equal(canceled) {
+		t.Fatalf("claim = %q since %v, want %q since %v",
+			m.Claim.JobState, m.Claim.JobStateChangedAt, job.StateCanceling, canceled)
+	}
 }
 
 func testUnknownJobState(t *testing.T, h Harness) {
@@ -282,7 +320,7 @@ func testUnknownJobState(t *testing.T, h Harness) {
 	op := liveOperation("op-unknown-state")
 	j := h.Job(t, unit, starter, op)
 
-	h.SetJobState(t, j.ID, job.State("bogus"))
+	h.SetJobState(t, j.ID, job.State("bogus"), issueTime())
 
 	tok := liveToken(t, unit, starter, j.ID, op)
 	if err := tryIssue(t, h, tok, fence); !errors.Is(err, jobtoken.ErrNotLive) {

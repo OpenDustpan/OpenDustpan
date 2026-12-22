@@ -1,0 +1,68 @@
+package tofuhttp_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync"
+	"testing"
+
+	"opendustpan.org/opendustpan/internal/api/tofuhttp"
+	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/workspace"
+)
+
+// TestForceUnlockNamesTheJobToTheService runs a force-unlock as if the route allowed
+// the job. The service still gets the job, or an ID that no job has for a principal
+// with one mark of a job token. Its refusal answers 403 and writes one denied entry.
+func TestForceUnlockNamesTheJobToTheService(t *testing.T) {
+	t.Parallel()
+
+	for _, caller := range []string{"bind-job-a", "bind-only-job-id", "bind-only-job-credential"} {
+		t.Run(caller, func(t *testing.T) {
+			t.Parallel()
+
+			p, err := bindingAuth{}.AuthenticateToken(t.Context(), caller)
+			if err != nil {
+				t.Fatalf("caller: %v", err)
+			}
+
+			units := &passingUnits{fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, tokens: nil, jobs: nil}
+			units.ws.Lock = workspace.Lock{
+				LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: "alice", Reason: "", TokenID: "", JobID: "job-b",
+			}
+
+			port := newJobUnlocks(units)
+			names := units.onForce
+			units.onForce = func(ctx context.Context) error {
+				return errors.Join(names(ctx), fmt.Errorf("force-unlock: %w", workspace.ErrJobWrite))
+			}
+
+			obj, err := identity.UnitObject("opentofu", "acme", "prod")
+			if err != nil {
+				t.Fatalf("unit object: %v", err)
+			}
+
+			entries := newTestAudit()
+
+			h, ok := newBindingHandler(t, port, newFakeGuard(gate.ResultAllow, nil), entries).(*tofuhttp.Handler)
+			if !ok {
+				t.Fatal("the test handler is not a *tofuhttp.Handler")
+			}
+
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(t.Context(), "UNLOCK", unitPath, http.NoBody)
+			tofuhttp.ForceUnlockAsAllowed(h, rec, req, p, obj, units.ws)
+
+			if rec.Code != http.StatusForbidden || !slices.Equal(units.jobs, []string{p.JobMark()}) {
+				t.Fatalf("answer %d with the jobs %q, want 403 and %q: %s", rec.Code, units.jobs, p.JobMark(), rec.Body)
+			}
+
+			checkForcedDenials(t, entries, 1)
+		})
+	}
+}

@@ -2,13 +2,16 @@ package inventory_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
 	"testing"
 
+	apiinventory "opendustpan.org/opendustpan/internal/api/inventory"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/savedview"
@@ -841,5 +844,41 @@ func TestViewOfAUnitThatTheCallerCannotReadOpensEmpty(t *testing.T) {
 	res := f.do(t, http.MethodGet, viewsPath+"/"+id+"/units", tokenAna, "")
 	if res.status != http.StatusOK || strings.Contains(res.body, "web/prod") {
 		t.Fatalf("units of a view of a unit the caller may not read = %d %s", res.status, res.body)
+	}
+}
+
+// TestViewCallerRefusesEachJobMark asks for the owner of a view as if the route
+// allowed the caller. Each mark of a job token is refused with one denied entry, also
+// when the job was started by a person who has views.
+func TestViewCallerRefusesEachJobMark(t *testing.T) {
+	t.Parallel()
+
+	person := viewCaller("ana", identity.KindPerson, "", false)
+	onlyCredential := person
+	onlyCredential.Credential = identity.CredentialJobToken
+
+	for name, tc := range map[string]struct {
+		caller identity.Principal
+		denied int
+	}{
+		"a person":                {person, 0},
+		"only a job ID":           {viewCaller("ana", identity.KindPerson, "job-1", false), 1},
+		"only the job credential": {onlyCredential, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newViewFixture(t)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, viewsPath, http.NoBody)
+
+			err := apiinventory.ViewCallerError(f.handler.Handler, req, tc.caller, identity.NamespaceObject("acme"))
+			if errors.Is(err, savedview.ErrNotPerson) != (tc.denied == 1) || (tc.denied == 0 && err != nil) {
+				t.Fatalf("error = %v, want %d refusals", err, tc.denied)
+			}
+
+			if got := deniedEntries(t, f); got != tc.denied {
+				t.Fatalf("denied entries = %d, want %d", got, tc.denied)
+			}
+		})
 	}
 }

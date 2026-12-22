@@ -219,6 +219,15 @@ func (u *jobUnlocks) UnlockLock(
 	return u.passingUnits.UnlockLock(ctx, id, lockID, holder)
 }
 
+// LockWithIDForJob records the job of the request.
+func (u *jobUnlocks) LockWithIDForJob(
+	ctx context.Context, id workspace.ID, req workspace.LockRequest,
+) (workspace.Workspace, error) {
+	u.jobs = append(u.jobs, req.JobID)
+
+	return u.passingUnits.LockWithIDForJob(ctx, id, req)
+}
+
 // TestJobUnlockNamesTheJob sends an UNLOCK with a job token while the
 // authorizer and the guard allow it. The service checks the job that the
 // context names, so an unlock that names no job would skip that check. The handler
@@ -342,7 +351,7 @@ func TestARefusedForceUnlockIsAudited(t *testing.T) {
 	checkForcedDenials(t, entries, 1)
 }
 
-// TestServiceSeesEachJobMark writes state and unlocks as a
+// TestServiceSeesEachJobMark locks, writes state and unlocks as a
 // principal with only one mark of a job token, while the authorizer and the guard
 // allow it. The service gets a job that no job has, so it does not take the caller
 // for a person. The write runs in a free workspace, because the handler refuses a
@@ -352,6 +361,7 @@ func TestServiceSeesEachJobMark(t *testing.T) {
 
 	for _, caller := range []string{"bind-only-job-id", "bind-only-job-credential"} {
 		for _, tc := range []struct{ name, method, target, holder, body string }{
+			{"lock", "LOCK", unitPath, "alice", lockBody(lockOne, "alice")},
 			{"write", http.MethodPost, unitPath, "", jobWriteState},
 			{"unlock", "UNLOCK", unitPath, "alice", lockBody(lockOne, "alice")},
 		} {
