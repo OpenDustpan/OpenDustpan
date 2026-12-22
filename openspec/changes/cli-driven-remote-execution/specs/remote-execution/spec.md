@@ -113,7 +113,7 @@ When the CLI cancels a speculative plan run, the server SHALL cancel its plan jo
 When the CLI sends a run variable, the server SHALL seal it for the run only, give it only to the runner of the claim, and delete it when the job ends.
 
 #### Scenario: Too many values to mask
-- **WHEN** the variables hold more strings than the masker takes
+- **WHEN** the variables hold more values than the masker takes
 - **THEN** the server answers 422 with the limit and the count, and starts no job.
 
 #### Scenario: Job at its end
