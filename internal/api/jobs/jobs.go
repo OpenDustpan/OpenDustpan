@@ -61,6 +61,9 @@ type Config struct {
 	// Starter starts jobs. Nil serves the read route only: a server that lacks
 	// a port of the job service starts no job.
 	Starter job.Starter
+	// Edits shows the values of the edits of a write-back job. Nil serves no
+	// route for them: the server then starts no write-back job.
+	Edits EditViewer
 	// Principals checks the stable ID of the requester on each confirmation verdict.
 	Principals job.PrincipalIDs
 	// Freezes creates, ends and lists the change freezes of a namespace. Nil
@@ -127,6 +130,7 @@ type Handler struct {
 	cursors    secret.Wrapper
 	approvers  gate.ApproverPolicy
 	starter    job.Starter
+	edits      EditViewer
 	principals job.PrincipalIDs
 	freezes    job.FreezeStore
 	workers    admit.Source
@@ -178,6 +182,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		streams:    nil,
 		cursors:    cfg.Cursors,
 		approvers:  cfg.Approvers,
+		edits:      cfg.Edits,
 		starter:    cfg.Starter, principals: cfg.Principals,
 		freezes:    cfg.Freezes,
 		workers:    cfg.Workers,

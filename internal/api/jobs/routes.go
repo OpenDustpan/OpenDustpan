@@ -203,6 +203,10 @@ func (h *Handler) buildRoutes() []Route {
 		})
 	}
 
+	if h.edits != nil {
+		routes = append(routes, h.editsRoute())
+	}
+
 	// Without a freeze store the server serves no freeze route.
 	if h.freezes != nil {
 		routes = append(routes, h.freezeRoutes()...)

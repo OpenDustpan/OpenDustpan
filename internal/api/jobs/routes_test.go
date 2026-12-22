@@ -366,6 +366,16 @@ func newLoggedWorkerHandler(
 ) testHandler {
 	t.Helper()
 
+	return newViewHandler(t, authz, deps, workers, logger, nil)
+}
+
+// newViewHandler is newLoggedWorkerHandler with the viewer of the edits.
+func newViewHandler(
+	t *testing.T, authz identity.Authorizer, deps handlerDeps, workers admit.Source, logger *slog.Logger,
+	edits jobsapi.EditViewer,
+) testHandler {
+	t.Helper()
+
 	// The handler needs an audit store; a test that reads the entries passes its own.
 	entries := deps.entries
 	if entries == nil {
@@ -381,6 +391,7 @@ func newLoggedWorkerHandler(
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
 		AddressGate:    nil,
+		Edits:          edits,
 		Principals:     requesterIDs{},
 		Namespaces:     namespaces,
 		Jobs:           deps.jobs,
@@ -943,6 +954,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 
 	_, err := jobsapi.NewHandler(jobsapi.Config{
 		AddressGate:    nil,
+		Edits:          nil,
 		Principals:     requesterIDs{},
 		Namespaces:     nil,
 		Jobs:           nil,

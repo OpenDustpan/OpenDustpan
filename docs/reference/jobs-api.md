@@ -28,6 +28,7 @@ access token or a console session.
 | Method and path | Action | Answer |
 | --- | --- | --- |
 | `POST /namespaces/{namespace}/jobs` | `namespace:read` on the namespace, and the action for the operation on the stack or workspace in the body | The new job, with status 201 |
+| `GET /namespaces/{namespace}/jobs/{job_id}/edits` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and one of `job:approve` and `unit:write-back` on it | The old and the new values of the edits |
 | `POST /namespaces/{namespace}/jobs/{job_id}/approvals` | `namespace:read` on the namespace, and `job:read` and `job:approve` on the stack or workspace of the job | The job after the verdict, with status 201 |
 | `GET /namespaces/{namespace}/jobs` | `namespace:read` on the namespace. The server also checks `job:read` on the stack or workspace of each job | A page of jobs, newest first |
 | `GET /namespaces/{namespace}/jobs/{job_id}` | `namespace:read` on the namespace, and `job:read` on the stack or workspace of the job | One job |
@@ -164,11 +165,45 @@ fails with the same code in each start request.
 | `review-request` (the default) | Commits to the new branch `dustpan/<job ID>`, and opens a review request into the branch of the code location |
 | `direct-push` | Commits to the branch of the code location |
 
-The answer has the field `writeBack`. It names the delivery, who chose it, and
-the files and keys of the edits. It has no value. The answer to the start also
+The answer has the field `writeBack`. It names the delivery, who chose it, the
+files and keys of the edits, and the path of their values. It has no value. The answer to the start also
 has the field `notice` with the text about secrets. The audit entry of the start
 has the delivery, the repository, the branch, the base commit, and the keys of
 each file. It has no value.
+
+#### See the values of the edits
+
+`GET /namespaces/{namespace}/jobs/{job_id}/edits` gives the old and the new value
+of each key, so that an approver can read an edit before the approval. The field
+`editsPath` of `writeBack` has this path.
+
+```json
+{
+  "baseCommit": "3f786850e387550fdab836ed7e6dc881de23001b",
+  "edits": [
+    {"path": "net.auto.tfvars.json", "key": "size", "before": "small", "after": "large"},
+    {"path": "net.auto.tfvars.json", "key": "zone", "before": "a"}
+  ]
+}
+```
+
+`before` is the value at the base commit. It is not there when the file does not
+have the key. `after` is not there when the edit deletes the key. For an
+encrypted value of a Pulumi stack settings file, `before` is not there and
+`secret` is `true`.
+
+The edits of a job cannot change after its start. So an approval of the job
+covers the values that this route showed. Each read writes an audit entry with
+the action `job:view-edits` and no value. The answer has the header
+`Cache-Control: no-store`.
+
+| Status | `errorCode` | Cause |
+| --- | --- | --- |
+| 403 | `access.denied` | The caller has neither `job:approve` nor `unit:write-back` |
+| 404 | `job.not-found` | The job does not exist, the caller cannot read it, or it has no edits |
+| 409 | `job.base-commit-gone` | The Git host does not have the base commit. Start a new job. |
+| 409 | `job.git-host-refused` | The Git host refused the connection or the repository |
+| 503 | `job.git-host-unavailable` | The Git host did not answer. Retry the request. |
 
 ### Retry a start
 
@@ -451,7 +486,7 @@ schedule.
 | `source` | Where the start came from: `api`, `agent`, `self-service`, `forge`, `schedule` or `trigger` |
 | `breakGlass` | `reason` and `freeze`, when the job started through an active change freeze |
 | `trigger` | `id` of the trigger that started the job, and `saver`, the subject of its last saver at the start. The field is not there when no trigger started the job. See the [triggers guide](../guides/run-triggers.md). |
-| `writeBack` | For a write-back job: `delivery` (`review-request` or `direct-push`), `chosenBy` (`unit-settings`, or `request` for a job of Self-service) and `files`. Each file has its `path` and its `keys` in order. The field has no value of an edit. |
+| `writeBack` | For a write-back job: `delivery` (`review-request` or `direct-push`), `chosenBy` (`unit-settings`, or `request` for a job of Self-service), `files` and `editsPath`. Each file has its `path` and its `keys` in order. The field has no value of an edit. |
 | `notice` | In the answer to the start of a write-back only: the values go into git in plain text. |
 | `delivery` | The result of the deliver phase of a write-back job |
 | `cleanup` | What the server did with the branch of a write-back job that ended without success: `state`, `branch`, `reason` and `at`. The `state` is `closing` (the server starts to close the review request), `deleting`, `deleted`, `absent` (the Git host has no such branch) or `kept`. The `reason` tells why a branch stays, for example because a person pushed to it. The field is not there before the first result, and for a direct push. |

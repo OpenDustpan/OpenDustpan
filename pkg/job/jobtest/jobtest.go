@@ -262,6 +262,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a stale fence changes nothing", testStaleFence},
 		{"a cancel in awaiting-state ends canceled and abandons", testCancelAwaitingState},
 		{"a write-back that ends with no delivery abandons", testEndWithoutDelivery},
+		{"no event changes the edits of a write-back", testEditsNeverChange},
 		{"after a restore, orphans are the jobs whose operation ended", testOrphans},
 		{"a canceling job whose claim expires ends canceled at the reconcile", testCancelClaimExpires},
 		{"a running job whose operation fails ends failed at the reconcile", testRunningOperationFails},

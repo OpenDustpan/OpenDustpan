@@ -27,7 +27,7 @@ const (
 )
 
 const (
-	gitHostDownText    = "The Git host did not answer. Retry the start."
+	gitHostDownText    = "The Git host did not answer. Retry the request."
 	gitHostRefusedText = "The Git host refused the code location of the unit. Check the connection, the repository " +
 		"and the branch of codeLocation in the settings of the unit."
 )
@@ -47,6 +47,8 @@ type writeBackResponse struct {
 	Delivery string             `json:"delivery"`
 	ChosenBy string             `json:"chosenBy"`
 	Files    []editFileResponse `json:"files"`
+	// EditsPath is the path of the old and the new values.
+	EditsPath string `json:"editsPath"`
 }
 
 type editFileResponse struct {
@@ -145,7 +147,7 @@ func writeBackOf(j *job.Job) *writeBackResponse {
 
 	out := &writeBackResponse{
 		Delivery: string(j.Spec.Delivery), ChosenBy: chosenBySettings,
-		Files: make([]editFileResponse, 0, len(j.Spec.Edits)),
+		Files: make([]editFileResponse, 0, len(j.Spec.Edits)), EditsPath: editsPathOf(j),
 	}
 	if j.Source == job.SourceSelfService {
 		out.ChosenBy = chosenByRequest
@@ -175,5 +177,5 @@ func classifyGitHost(err error) (problem.Problem, bool) {
 		}
 	}
 
-	return problem.New(0, "", ""), false
+	return classifyView(err)
 }

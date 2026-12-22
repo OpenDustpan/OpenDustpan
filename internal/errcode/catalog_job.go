@@ -18,6 +18,9 @@ const (
 	JobFrozen = "job.frozen"
 	// JobGateEnforced means that an enforced gate refuses the job.
 	JobGateEnforced = "job.gate-enforced"
+	// JobBaseCommitGone means that the Git host does not have the base commit of
+	// a write-back.
+	JobBaseCommitGone = "job.base-commit-gone"
 	// JobGitHostRefused means that the Git host refused the code location of a
 	// write-back.
 	JobGitHostRefused = "job.git-host-refused"
@@ -63,6 +66,7 @@ func jobSpecs() []Spec {
 		{JobFinished, "the job ended already"},
 		{JobFrozen, "a freeze stops the job"},
 		{JobGateEnforced, "an enforced gate refuses the job"},
+		{JobBaseCommitGone, "the Git host does not have the base commit of a write-back"},
 		{JobGitHostRefused, "the Git host refused the code location of a write-back"},
 		{JobGitHostUnavailable, "the Git host did not answer at the start of a write-back"},
 		{JobInvalid, "the request to start the job is not valid"},

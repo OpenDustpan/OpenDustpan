@@ -298,6 +298,7 @@ func newFreezeFixture(t *testing.T, holds ...string) freezeFixture {
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
 		AddressGate:    nil,
+		Edits:          nil,
 		Principals:     nil,
 		Namespaces:     namespaces,
 		Jobs:           newFakeJobs(),

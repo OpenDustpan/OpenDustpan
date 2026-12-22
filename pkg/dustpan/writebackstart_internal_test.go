@@ -174,8 +174,14 @@ func TestEditThroughTheServer(t *testing.T) {
 		t.Fatalf("main = %+v, %v; want no commit of the job", head, err)
 	}
 
+	edits := string(w.request(t, http.MethodGet, jobsPath+"/"+started.ID+"/edits", "", http.StatusOK))
+	if !strings.Contains(edits, `"before":1,"after":"`+editCanary+`"`) || !strings.Contains(edits, head.ID) {
+		t.Fatalf("edits = %s", edits)
+	}
+
 	log := string(w.request(t, http.MethodGet, "/api/audit/entries?organization=acme", "", http.StatusOK))
-	if strings.Contains(log, editCanary) || !strings.Contains(log, "file:"+abandonFile) {
+	if strings.Contains(log, editCanary) || !strings.Contains(log, "file:"+abandonFile) ||
+		!strings.Contains(log, "job:view-edits") {
 		t.Fatal("the audit log has the value of the edit, or does not name its file")
 	}
 }

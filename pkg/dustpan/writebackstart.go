@@ -358,3 +358,28 @@ func checkEditRequest(req *job.StartRequest) error {
 
 var errWriteBackPorts = errors.New("write-back: the namespace store has no audit log, no principals or no state " +
 	"of the installation")
+
+// newEditViewer returns the viewer of the edits of a job. It returns false on a
+// server with no Git host service.
+func newEditViewer(svc services, cfg *settings) (*writebacksvc.Viewer, bool, error) {
+	if svc.forgeSvc == nil || cfg.authorizer == nil {
+		return nil, false, nil
+	}
+
+	log, ok := cfg.namespaceStore.(job.DenialAuditor)
+	if !ok {
+		return nil, false, errWriteBackPorts
+	}
+
+	viewer, err := writebacksvc.NewViewer(writebacksvc.ViewerConfig{
+		Authorizer: cfg.authorizer, Audit: log,
+		OpenHost: func(ctx context.Context, e audit.Entry, ns namespace.Name, id string) (writebacksvc.Reader, error) {
+			return svc.forgeSvc.Open(ctx, e, ns, id)
+		},
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("edit viewer: %w", err)
+	}
+
+	return viewer, true, nil
+}

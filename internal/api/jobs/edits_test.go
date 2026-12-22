@@ -66,7 +66,7 @@ func TestStartWithEdits(t *testing.T) {
 		}
 
 		want := `{"delivery":"review-request","chosenBy":"` + chosenBy +
-			`","files":[{"path":"net.auto.tfvars.json","keys":["size","zone"]}]}`
+			`","files":[{"path":"net.auto.tfvars.json","keys":["size","zone"]}],"editsPath":"/api/dustpan/v1/namespaces/acme/jobs/` + string(testJob) + `/edits"}`
 		if string(got.WriteBack) != want || !strings.Contains(got.Notice, "plain text") {
 			t.Errorf("answer = %s", rec.Body.String())
 		}

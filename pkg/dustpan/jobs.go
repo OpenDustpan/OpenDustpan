@@ -81,7 +81,20 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 		freezes = f
 	}
 
+	// A nil viewer must stay a nil interface, as the reader above.
+	var edits jobsapi.EditViewer
+
+	viewer, canView, err := newEditViewer(svc, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	if canView {
+		edits = viewer
+	}
+
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
+		Edits:       edits,
 		AddressGate: routeAddressGate(cfg),
 		Namespaces:  svc.namespaces,
 		Jobs:        cfg.jobStore,

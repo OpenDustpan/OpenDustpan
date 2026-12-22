@@ -29,7 +29,9 @@ var errNoChange = errors.New("the files have these values already")
 // fileEdit is the edit of one file, with the path from the root of the
 // repository.
 type fileEdit struct {
-	path   string
+	path string
+	// name is the path as the request has it, from the directory of the unit.
+	name   string
 	format configedit.Format
 	keys   map[string][]byte
 }
@@ -87,7 +89,7 @@ func checkedEdits(spec *job.Spec) (*edits, error) {
 		}
 
 		e.files = append(e.files, fileEdit{
-			path: path.Join(spec.Location.Directory, f.Path), format: format, keys: f.Keys,
+			path: path.Join(spec.Location.Directory, f.Path), name: f.Path, format: format, keys: f.Keys,
 		})
 	}
 
@@ -126,8 +128,13 @@ func startError(err error) error {
 	return err
 }
 
+// fileReader reads a file of a repository.
+type fileReader interface {
+	ReadFile(ctx context.Context, repo, commit, filePath string, limit int64) (forge.File, error)
+}
+
 // read returns the file at commit, or nil when the commit does not have it.
-func read(ctx context.Context, host Host, repo, commit, file string) ([]byte, error) {
+func read(ctx context.Context, host fileReader, repo, commit, file string) ([]byte, error) {
 	f, err := host.ReadFile(ctx, repo, commit, file, configedit.MaxFileBytes)
 	if errors.Is(err, forge.ErrNotFound) {
 		return nil, nil
