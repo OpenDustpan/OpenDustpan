@@ -36,8 +36,10 @@ const (
 	// verify accepts: the expiry may be up to Validity plus ClockSkew after
 	// the time of the verifying instance.
 	ClockSkew = 60 * time.Second
-	// MaxTokenBytes is the longest token that Verify reads.
-	MaxTokenBytes = 512
+	// MaxTokenBytes is the longest token that Verify reads. It holds the
+	// longest claims: a subject of 255 bytes, and a namespace, a plugin and a
+	// version of 64 bytes each.
+	MaxTokenBytes = 1024
 	// prefix starts each token. It names the purpose and the format. A sealed
 	// value of the session key ring starts with "v1.", so the two never parse
 	// as each other.
@@ -97,8 +99,9 @@ var (
 	base64URLRE = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	// issuanceRE is the form of an issuance ID.
 	issuanceRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	// subjectRE is the allowlist of the subject of an issuer.
-	subjectRE = regexp.MustCompile(`^[A-Za-z0-9._@:+=-]{1,200}$`)
+	// subjectRE is the allowlist of the subject of an issuer: the form of the
+	// subject of each principal record, which includes a SPIFFE ID.
+	subjectRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@+:/-]{0,254}$`)
 	// kindRE is the allowlist of the kind of an issuer.
 	kindRE = regexp.MustCompile(`^[a-z]{0,32}$`)
 )
