@@ -413,7 +413,8 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	key := string(ns) + "/" + j.IdempotencyKey
 
 	if first, ok := m.byKey(key, &j); ok {
-		if !reflect.DeepEqual(first.Spec, j.Spec) || first.RequestHash != j.RequestHash {
+		if !job.SameEditStart(first, &j) &&
+			(!reflect.DeepEqual(first.Spec, j.Spec) || first.RequestHash != j.RequestHash) {
 			return job.Job{}, false, job.ErrKeyConflict
 		}
 
