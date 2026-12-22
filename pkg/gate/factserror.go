@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 )
 
 // Cause says why no gate decided on a unit. It is a fixed text for each class
@@ -122,5 +123,22 @@ func (s *Service) refuseWithoutFacts(ctx context.Context, c Change, err error) e
 		return fmt.Errorf("%w (and the decision record could not be written: %w)", err, putErr)
 	}
 
-	return &RefusalError{Err: err, Record: rec.ID, Messages: messages, Job: nil}
+	// The refusal and the record never hold the text of the error, so the log is
+	// the only place that has it.
+	s.log.ErrorContext(ctx, "facts of a change not made",
+		slog.String("record", string(rec.ID)), slog.String("cause", string(fault.cause)),
+		slog.String("error", cleanText(err.Error())))
+
+	return &RefusalError{Err: factsSentinel(err), Record: rec.ID, Messages: messages, Job: nil}
+}
+
+// factsSentinel returns the sentinel of a refusal because of err. It is never
+// err itself, so that a caller that prints the refusal shows no text of a store
+// or a producer.
+func factsSentinel(err error) error {
+	if errors.Is(err, ErrRuleFailed) {
+		return ErrRuleFailed
+	}
+
+	return ErrUnavailable
 }

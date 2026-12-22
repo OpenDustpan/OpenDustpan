@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -29,10 +30,13 @@ func (u failingUnits) Unit(ctx context.Context, obj identity.Object) (gate.UnitI
 	return u.swUnits.Unit(ctx, obj)
 }
 
-// failingWebProducer makes the facts of each unit of the change but the first.
+// isWeb reports whether the unit at index i of c is the unit web.
+func isWeb(c gate.Change, i int) bool { return strings.HasSuffix(c.Units[i].String(), "/web") }
+
+// failingWebProducer makes the facts of each unit of the change but web.
 func failingWebProducer() fakeProducer {
-	return fakeProducer{group: gate.GroupChange, fill: func(_ gate.Change, i int, _ *gate.Facts) error {
-		if i == 0 {
+	return fakeProducer{group: gate.GroupChange, fill: func(c gate.Change, i int, _ *gate.Facts) error {
+		if isWeb(c, i) {
 			return errProducer
 		}
 
@@ -46,6 +50,9 @@ type noFactsCase struct {
 	units     gate.UnitSource
 	configErr error
 	sameID    bool
+	// bothFail tells that the unit other would fail too. The first unit of the
+	// change then has the cause, whichever it is.
+	bothFail  bool
 	producers []gate.Producer
 	wantErr   error
 	web       gate.Cause
@@ -56,8 +63,8 @@ func noFactsCases(t *testing.T) map[string]noFactsCase {
 	t.Helper()
 
 	known := plannedUnits(t)
-	long := fakeProducer{group: gate.GroupExternalChecks, fill: func(_ gate.Change, i int, f *gate.Facts) error {
-		if i == 0 {
+	long := fakeProducer{group: gate.GroupExternalChecks, fill: func(c gate.Change, i int, f *gate.Facts) error {
+		if isWeb(c, i) {
 			f.ExternalChecks.Failed = []string{strings.Repeat("c", gate.MaxFactDocumentBytes)}
 		}
 
@@ -66,74 +73,134 @@ func noFactsCases(t *testing.T) map[string]noFactsCase {
 
 	return map[string]noFactsCase{
 		"unit not read": {
-			units: failingUnits{known}, configErr: nil, sameID: false, producers: []gate.Producer{changeProducer()},
-			wantErr: errReadDetail, web: gate.CauseUnitUnread, other: gate.CauseAnotherUnit,
+			units: failingUnits{
+				known,
+			},
+			configErr: nil,
+			sameID:    false,
+			bothFail:  false,
+			producers: []gate.Producer{changeProducer()},
+			wantErr:   gate.ErrUnavailable,
+			web:       gate.CauseUnitUnread,
+			other:     gate.CauseAnotherUnit,
 		},
 		"unit not known": {
-			units: swUnknownUnits{known}, configErr: nil, sameID: false, producers: []gate.Producer{changeProducer()},
-			wantErr: gate.ErrUnavailable, web: gate.CauseUnitUnknown, other: gate.CauseAnotherUnit,
+			units: swUnknownUnits{
+				known,
+			},
+			configErr: nil,
+			sameID:    false,
+			bothFail:  true,
+			producers: []gate.Producer{changeProducer()},
+			wantErr:   gate.ErrUnavailable,
+			web:       gate.CauseUnitUnknown,
+			other:     gate.CauseAnotherUnit,
 		},
 		"gates not read": {
-			units: known, configErr: errReadDetail, sameID: false, producers: []gate.Producer{changeProducer()},
-			wantErr: gate.ErrUnavailable, web: gate.CauseGatesUnread, other: gate.CauseGatesUnread,
+			units:     known,
+			configErr: errReadDetail,
+			sameID:    false,
+			bothFail:  false,
+			producers: []gate.Producer{changeProducer()},
+			wantErr:   gate.ErrUnavailable,
+			web:       gate.CauseGatesUnread,
+			other:     gate.CauseGatesUnread,
 		},
 		"two path sets with one ID": {
-			units: known, configErr: nil, sameID: true, producers: []gate.Producer{changeProducer()},
+			units: known, configErr: nil, sameID: true, bothFail: false, producers: []gate.Producer{changeProducer()},
 			wantErr: gate.ErrRuleFailed, web: gate.CausePathSets, other: gate.CauseAnotherUnit,
 		},
 		"no producer": {
-			units: known, configErr: nil, sameID: false, producers: nil,
+			units: known, configErr: nil, sameID: false, bothFail: true, producers: nil,
 			wantErr: gate.ErrUnavailable, web: gate.CauseNoProducer, other: gate.CauseAnotherUnit,
 		},
 		"producer failed": {
-			units: known, configErr: nil, sameID: false, producers: []gate.Producer{failingWebProducer()},
-			wantErr: gate.ErrUnavailable, web: gate.CauseProducerFailed, other: gate.CauseAnotherUnit,
+			units:     known,
+			configErr: nil,
+			sameID:    false,
+			bothFail:  false,
+			producers: []gate.Producer{failingWebProducer()},
+			wantErr:   gate.ErrUnavailable,
+			web:       gate.CauseProducerFailed,
+			other:     gate.CauseAnotherUnit,
 		},
 		"document above the limit": {
-			units: known, configErr: nil, sameID: false, producers: []gate.Producer{changeProducer(), long},
-			wantErr: gate.ErrLimit, web: gate.CauseDocumentLimit, other: gate.CauseAnotherUnit,
+			units:     known,
+			configErr: nil,
+			sameID:    false,
+			bothFail:  false,
+			producers: []gate.Producer{changeProducer(), long},
+			wantErr:   gate.ErrUnavailable,
+			web:       gate.CauseDocumentLimit,
+			other:     gate.CauseAnotherUnit,
 		},
 	}
 }
 
 // TestChangePlannedWithoutFactsWritesARecord proves that a change whose facts
 // cannot be made is refused with a stored record: the result error, the cause of
-// each unit, no fact document, no gate and no text of the error.
+// each unit, no fact document, no gate and no text of the error. The unit that
+// fails is the first or the second unit of the change.
 func TestChangePlannedWithoutFactsWritesARecord(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range noFactsCases(t) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			checkNoFacts(t, tc, []string{"web", "other"}, tc.web, tc.other)
+		})
 
-			e := plannedEnv{newBreakGlassSWEnv(t, swSetup{
-				units: tc.units, engineErr: nil, checkErr: nil, kinds: fixedKind("production"),
-				producers: tc.producers, breakGlass: nil, now: plannedNow,
-				wrap: func(s *sqlite.Store) gate.Store {
-					return &countingStore{Store: s, mu: sync.Mutex{}, snapshots: 0, fail: tc.configErr}
-				},
-			})}
+		t.Run(name+", second unit", func(t *testing.T) {
+			t.Parallel()
 
-			if tc.sameID {
-				e.putPathSet(t, atUnit, "network")
-				e.putPathSet(t, atCollection, "network")
+			first, second := tc.other, tc.web
+			if tc.bothFail {
+				first, second = tc.web, tc.other
 			}
 
-			_, err := e.svc.Evaluate(t.Context(), e.change(t, "web", "other"))
-
-			refusal, ok := errors.AsType[*gate.RefusalError](err)
-			if !ok || !errors.Is(err, tc.wantErr) {
-				t.Fatalf("Evaluate() = %v, want a refusal with %v", err, tc.wantErr)
-			}
-
-			rec := e.onlyRecord(t)
-			if refusal.Record != rec.ID || !strings.Contains(strings.Join(refusal.Messages, "\n"), string(tc.web)) {
-				t.Errorf("refusal = %+v, want the record %s and the cause", refusal, rec.ID)
-			}
-
-			checkNoFactsRecord(t, rec, tc.web, tc.other)
+			checkNoFacts(t, tc, []string{"other", "web"}, first, second)
 		})
 	}
+}
+
+// checkNoFacts evaluates a change of units and wants a refusal with a record
+// that has causes.
+func checkNoFacts(t *testing.T, tc noFactsCase, units []string, causes ...gate.Cause) {
+	t.Helper()
+
+	e := plannedEnv{newBreakGlassSWEnv(t, swSetup{
+		log:   slog.New(slog.DiscardHandler),
+		units: tc.units, engineErr: nil, checkErr: nil, kinds: fixedKind("production"),
+		producers: tc.producers, breakGlass: nil, now: plannedNow,
+		wrap: func(s *sqlite.Store) gate.Store {
+			return &countingStore{Store: s, mu: sync.Mutex{}, snapshots: 0, fail: tc.configErr}
+		},
+	})}
+
+	if tc.sameID {
+		e.putPathSet(t, atUnit, "network")
+		e.putPathSet(t, atCollection, "network")
+	}
+
+	_, err := e.svc.Evaluate(t.Context(), e.change(t, units...))
+
+	refusal, ok := errors.AsType[*gate.RefusalError](err)
+	if !ok || !errors.Is(err, tc.wantErr) {
+		t.Fatalf("Evaluate() = %v, want a refusal with %v", err, tc.wantErr)
+	}
+
+	rec := e.onlyRecord(t)
+	if refusal.Record != rec.ID || !strings.Contains(strings.Join(refusal.Messages, "\n"), string(tc.web)) {
+		t.Errorf("refusal = %+v, want the record %s and the cause", refusal, rec.ID)
+	}
+
+	for _, hidden := range []string{errReadDetail.Error(), errProducer.Error()} {
+		if strings.Contains(err.Error(), hidden) {
+			t.Errorf("refusal %q holds the text of the error", err)
+		}
+	}
+
+	checkNoFactsRecord(t, rec, causes...)
 }
 
 func checkNoFactsRecord(t *testing.T, rec gate.Record, causes ...gate.Cause) {

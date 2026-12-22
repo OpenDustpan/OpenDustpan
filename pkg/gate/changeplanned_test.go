@@ -1,9 +1,11 @@
 package gate_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -107,6 +109,7 @@ func newPlannedEnvWith(
 	t.Helper()
 
 	return plannedEnv{newBreakGlassSWEnv(t, swSetup{
+		log:        slog.New(slog.DiscardHandler),
 		units:      units,
 		engineErr:  engineErr,
 		checkErr:   checkErr,
@@ -617,8 +620,9 @@ func TestChangePlannedDocumentAboveTheLimit(t *testing.T) {
 	}}
 	e := newPlannedEnv(t, nil, changeProducer("region"), checks)
 
-	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); !errors.Is(err, gate.ErrLimit) {
-		t.Fatalf("Evaluate() = %v, want ErrLimit", err)
+	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); !errors.Is(err, gate.ErrUnavailable) ||
+		!strings.Contains(err.Error(), string(gate.CauseDocumentLimit)) {
+		t.Fatalf("Evaluate() = %v, want ErrUnavailable with the cause", err)
 	}
 }
 
@@ -799,7 +803,36 @@ func TestChangePlannedEndsWithTheContext(t *testing.T) {
 	}
 }
 
-// TestChangePlannedTwoObjectsWithOneID gives a unit the rule and the path set of
+// TestChangePlannedTwoPathSetsWithOneID gives a unit two path sets with one ID.
+// The refusal shows the cause, and the log names the path set and both scopes.
+func TestChangePlannedTwoPathSetsWithOneID(t *testing.T) {
+	t.Parallel()
+
+	var logs bytes.Buffer
+
+	e := plannedEnv{newBreakGlassSWEnv(t, swSetup{
+		log:   slog.New(slog.NewTextHandler(&logs, nil)),
+		units: plannedUnits(t), engineErr: nil, checkErr: nil, wrap: nil, kinds: fixedKind("production"),
+		producers: []gate.Producer{changeProducer(), pathProducer()}, breakGlass: nil, now: plannedNow,
+	})}
+	e.putPathSet(t, atUnit, "network")
+	e.putPathSet(t, atCollection, "network")
+
+	_, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+	if !errors.Is(err, gate.ErrRuleFailed) || !strings.Contains(err.Error(), string(gate.CausePathSets)) {
+		t.Fatalf("Evaluate() = %v, want ErrRuleFailed with the cause", err)
+	}
+
+	for _, want := range []string{
+		"network", plannedScope(t, atCollection).String(), plannedScope(t, atUnit).String(),
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log = %s, want it to name %s", logs.String(), want)
+		}
+	}
+}
+
+// TestChangePlannedTwoObjectsWithOneID gives a unit the rule of
 // its own scope and of its collection. A choice between two rules could ask for
 // the weaker approval.
 func TestChangePlannedTwoObjectsWithOneID(t *testing.T) {
@@ -819,21 +852,6 @@ func TestChangePlannedTwoObjectsWithOneID(t *testing.T) {
 
 		if rec := e.onlyRecord(t); len(rec.Requirements) != 0 || rec.Result != gate.ResultError {
 			t.Fatalf("record = %+v, want an error and no requirement", rec)
-		}
-	})
-
-	t.Run("path set", func(t *testing.T) {
-		t.Parallel()
-
-		e := newPlannedEnv(t, nil, changeProducer(), pathProducer())
-		e.putPathSet(t, atUnit, "network")
-		e.putPathSet(t, atCollection, "network")
-
-		_, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
-		if !errors.Is(err, gate.ErrRuleFailed) || !strings.Contains(err.Error(), "network") ||
-			!strings.Contains(err.Error(), plannedScope(t, atCollection).String()) ||
-			!strings.Contains(err.Error(), plannedScope(t, atUnit).String()) {
-			t.Fatalf("Evaluate() = %v, want ErrRuleFailed that names the path set and both scopes", err)
 		}
 	})
 
@@ -904,6 +922,7 @@ func TestChangePlannedApproverPolicy(t *testing.T) {
 	t.Parallel()
 
 	e := plannedEnv{newBreakGlassSWEnv(t, swSetup{
+		log:   slog.New(slog.DiscardHandler),
 		units: plannedUnits(t), engineErr: nil, checkErr: nil, kinds: fixedKind("production"),
 		wrap: func(st *sqlite.Store) gate.Store {
 			return approverStore{Store: st, approvers: users("dev:admin")}

@@ -619,6 +619,27 @@ func gatePolicy(g *Gate) Policy {
 	}
 }
 
+// checkAnswerPolicies returns an error when a names a policy that is not in
+// policies. Such an answer is about other gates, so nothing in it may decide.
+func checkAnswerPolicies(a *Answer, policies []Policy) error {
+	sent := func(id PolicyID) bool {
+		return slices.ContainsFunc(policies, func(p Policy) bool { return p.ID == id })
+	}
+
+	named := slices.Concat(a.Matched, a.StateIndependent)
+	for i := range a.Diagnostics {
+		named = append(named, a.Diagnostics[i].Policy)
+	}
+
+	for _, id := range named {
+		if !sent(id) {
+			return fmt.Errorf("%w: the engine answer names the policy %s, which was not asked", ErrUnavailable, id)
+		}
+	}
+
+	return nil
+}
+
 // askEngine gives each unit its answer. It returns the answers in the order
 // of the units, or the error of the engine, which fails the change closed. It
 // asks nothing when no valid gate exists.
@@ -663,6 +684,10 @@ func (s *Service) askEngine(
 	for i := range answers {
 		if answers[i].RequestID != requests[i].ID {
 			return nil, fmt.Errorf("%w: the engine answer %d does not echo its request", ErrUnavailable, i)
+		}
+
+		if err := checkAnswerPolicies(&answers[i], policies); err != nil {
+			return nil, err
 		}
 	}
 
