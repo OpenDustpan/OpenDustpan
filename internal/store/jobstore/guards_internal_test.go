@@ -332,3 +332,27 @@ func TestCheckChunkBlobKeysRefusesBlobsOfOtherJobs(t *testing.T) {
 		})
 	}
 }
+
+// TestCloneJobSharesNoAttempt checks that a write to an earlier attempt of a copy
+// leaves the job that it was made from. Remove the clone of Earlier in clonePhases
+// and this test fails.
+func TestCloneJobSharesNoAttempt(t *testing.T) {
+	t.Parallel()
+
+	var (
+		j job.Job
+		p job.Phase
+		a job.PhaseAttempt
+	)
+
+	a.Reason = "stale"
+	p.Earlier = []job.PhaseAttempt{a}
+	j.Phases = []job.Phase{p}
+
+	next := cloneJob(&j)
+	next.Phases[0].Earlier[0].Reason = "changed"
+
+	if got := j.Phases[0].Earlier[0].Reason; got != "stale" {
+		t.Fatalf("reason of the first job = %q, want stale", got)
+	}
+}

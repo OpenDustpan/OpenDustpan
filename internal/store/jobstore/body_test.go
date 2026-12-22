@@ -515,6 +515,49 @@ func TestBodyRefusesDamagedBodies(t *testing.T) {
 	}
 }
 
+// TestBodyRefusesDamagedAttemptCounts proves that the totals of the earlier attempts
+// must be possible: a client uses the step count as a position in the step records.
+// Each case fails when its part of the check in wholeAttempts is removed.
+func TestBodyRefusesDamagedAttemptCounts(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		first, second [2]int
+		whole         bool
+	}{
+		"rising totals":              {[2]int{1, 0}, [2]int{2, 1}, true},
+		"negative claims":            {[2]int{-7, 0}, [2]int{2, 1}, false},
+		"negative steps":             {[2]int{1, -1}, [2]int{2, 1}, false},
+		"claims that go down":        {[2]int{2, 0}, [2]int{1, 1}, false},
+		"steps that go down":         {[2]int{1, 1}, [2]int{2, 0}, false},
+		"more steps than records":    {[2]int{1, 0}, [2]int{2, 999}, false},
+		"more claims than the phase": {[2]int{1, 0}, [2]int{999, 1}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			j := fullJob(t)
+			p := &j.Phases[0]
+			p.Claims = 2
+			first, second := p.Earlier[0], p.Earlier[0]
+			first.Claims, first.Steps = tc.first[0], tc.first[1]
+			second.Claims, second.Steps = tc.second[0], tc.second[1]
+			p.Steps, p.Earlier = p.Steps[:1], []job.PhaseAttempt{first, second}
+
+			body, err := jobstore.EncodeJobBody(&j)
+			if err != nil {
+				t.Fatalf("EncodeJobBody = %v", err)
+			}
+
+			var got job.Job
+			if err := jobstore.DecodeJobBody(body, &got); (err == nil) != tc.whole ||
+				!tc.whole && !errors.Is(err, jobstore.ErrDamaged) {
+				t.Fatalf("DecodeJobBody = %v, want whole = %t", err, tc.whole)
+			}
+		})
+	}
+}
+
 // TestDamageReasonNamesTheKindOnly proves that the reason of a damaged row is
 // one fixed text for each kind of damage: it never echoes a value of the
 // stored body, which the error of the decode carries. A reason reaches a log

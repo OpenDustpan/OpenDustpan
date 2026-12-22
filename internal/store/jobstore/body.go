@@ -543,6 +543,24 @@ func storedGateScope(g *gateBody, unit identity.Object) (gate.Scope, bool) {
 	return scope, err == nil
 }
 
+// wholeAttempts reports whether the totals of the earlier attempts of b can be true:
+// they never go down, and never pass the totals of the phase. A client uses Steps as
+// a position in the step records.
+func wholeAttempts(b *phaseBody) bool {
+	claims, steps := 0, 0
+
+	for i := range b.EarlierAttempts {
+		a := &b.EarlierAttempts[i]
+		if a.Claims < claims || a.Steps < steps {
+			return false
+		}
+
+		claims, steps = a.Claims, a.Steps
+	}
+
+	return claims <= b.Claims && steps <= len(b.Steps)
+}
+
 func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 	out := job.Phase{
 		Kind: job.PhaseKind(b.Kind), Operation: b.Operation, Claims: b.Claims, Executor: b.Executor, Steps: nil,
@@ -550,6 +568,10 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 		FinishedAt: b.FinishedAt,
 		Refusals:   b.Refusals,
 		Earlier:    nil,
+	}
+
+	if !wholeAttempts(b) {
+		return job.Phase{}, fmt.Errorf("%w: %w: the counts of an earlier attempt", errBodyValue, ErrDamaged)
 	}
 
 	for i := range b.EarlierAttempts {

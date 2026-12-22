@@ -1571,6 +1571,7 @@ func copyJob(j *job.Job) job.Job {
 
 	for i := range out.Phases {
 		out.Phases[i].Steps = slices.Clone(out.Phases[i].Steps)
+		out.Phases[i].Earlier = slices.Clone(out.Phases[i].Earlier)
 
 		for k := range out.Phases[i].Steps {
 			if l := out.Phases[i].Steps[k].Log; l != nil {
