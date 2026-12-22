@@ -471,8 +471,8 @@ func TestLockHoldsForEachFactor(t *testing.T) {
 		g.wantRefused(t, "recovery code", cookie, mfasvc.SecondFactorRecoveryCode, "recovery-0")
 		g.wantRefused(t, "passkey", cookie, mfasvc.SecondFactorPasskey, "")
 
-		if _, err := g.gate.PasskeyOptions(t.Context(), g.entryBase(), cookie); !errors.Is(
-			err, mfasvc.ErrSecondFactorFailed) {
+		_, err := g.gate.PasskeyOptions(t.Context(), g.entryBase(), cookie)
+		if !errors.Is(err, mfasvc.ErrSecondFactorFailed) {
 			t.Errorf("passkey options under the lock: err = %v, want ErrSecondFactorFailed", err)
 		}
 	}
