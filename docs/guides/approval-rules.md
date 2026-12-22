@@ -262,6 +262,37 @@ sign-in that a change needs. A change with a token answers 403 with the code
 sign-in. Sign in to the console
 again, and repeat the call with the session.
 
+## Start an apply that waits for approval
+
+Do these steps after you set an approval default. The workspace needs a runner pool
+with a runner, and the caller needs `unit:run-apply` on the workspace.
+
+1. Start the job. Use `destroy` in place of `apply` to remove the resources.
+
+   ```sh
+   curl -X POST -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{"unit":{"tool":"opentofu","name":"network"},"operation":"apply","location":{"repository":"acme/infra","ref":"main"}}' \
+     "https://dustpan.example/api/dustpan/v1/namespaces/acme/jobs"
+   ```
+
+   The answer is 201 with the job. Keep its `id`.
+
+2. Read the job until its state is `awaiting-approval`. A runner made the plan, and
+   the apply phase shows its gates in `gates`. Each gate has the count of the
+   approvals that it needs in `approvals`, and the count that it has in `filled`.
+
+   ```sh
+   curl -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+     "https://dustpan.example/api/dustpan/v1/namespaces/acme/jobs/$JOB_ID"
+   ```
+
+3. Tell the approvers the ID of the job. The next section shows what each of them
+   sends.
+
+With no approval default, the job does not wait: the server dispatches the apply
+phase when the plan phase ends.
+
 ## Approve or reject a job that waits
 
 A job that an approval default covers waits in the state `awaiting-approval`.
@@ -457,10 +488,6 @@ requester can give either verdict. A rejection needs no fresh step.
 The server refuses both verdicts if the requester ID is missing or if a new
 account uses the same name. The audit entry of a successful step records `auth` and `authAt`. A window of zero currently
 refuses all steps on these routes.
-
-The composed plan and apply path is not available yet. The server starts plan
-jobs only. It refuses runner apply and destroy starts, rather than omit a plan,
-approval, limit or gate check.
 
 ## Roles and actions
 

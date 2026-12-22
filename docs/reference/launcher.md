@@ -234,9 +234,6 @@ launcher ends with the exit code 69. Start the job again.
   The guide [Credential files for tool
   steps](../guides/launcher-credentials.md) says what a profile can hold and
   what the launcher does today.
-- **Apply jobs.** The launcher applies a stored plan (see
-  [The plan of a job](#the-plan-of-a-job)), but the server does not start an
-  apply job on a runner yet.
 - **Sweeps.** The launcher does not run a sweep. It stops with the exit
   code 71.
 - **Handoffs.** The handoffs `kubernetes` and `vsock` stop the launcher with

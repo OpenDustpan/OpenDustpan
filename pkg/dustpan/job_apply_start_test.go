@@ -1,6 +1,7 @@
 package dustpan_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -74,6 +75,53 @@ func TestApplyStartRefusals(t *testing.T) {
 					len(page.Damaged),
 					err,
 				)
+			}
+		})
+	}
+}
+
+// TestApplyStartStoresTwoPhases starts an apply and a destroy of a workspace
+// through the HTTP handler, with the server's grant checks and planner. The
+// stored job plans first, and no step of the plan phase changes resources.
+func TestApplyStartStoresTwoPhases(t *testing.T) {
+	t.Parallel()
+
+	for _, op := range []job.Operation{job.OperationApply, job.OperationDestroy} {
+		t.Run(string(op), func(t *testing.T) {
+			t.Parallel()
+
+			fx := dustpan.NewApplyStartFixture(t, "admin")
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
+				"/api/dustpan/v1/namespaces/acme/jobs", strings.NewReader(`{"unit":{"tool":"opentofu","name":"net"},`+
+					`"operation":"`+string(op)+`","location":{"repository":"acme/infra","ref":"main"}}`))
+			req.Header.Set("Authorization", "token "+fx.Token)
+			req.Header.Set("Content-Type", "application/json")
+
+			rec := httptest.NewRecorder()
+			fx.Handler.ServeHTTP(rec, req)
+
+			var doc struct {
+				ID job.ID `json:"id"`
+			}
+
+			if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil || rec.Code != http.StatusCreated {
+				t.Fatalf("start = %d %s, want 201", rec.Code, rec.Body.String())
+			}
+
+			j, err := fx.Store.Get(t.Context(), doc.ID)
+			if err != nil {
+				t.Fatalf("read the job: %v", err)
+			}
+
+			if j.Spec.Operation != op || len(j.Phases) != 2 || j.Current != 0 ||
+				j.Phases[0].Kind != job.PhasePlan || j.Phases[1].Kind != job.PhaseApply {
+				t.Fatalf("job = %+v, want the operation %s at the plan phase of two phases", j, op)
+			}
+
+			for i := range j.Spec.Steps {
+				if s := &j.Spec.Steps[i]; s.ChangesResources && s.Phase != job.PhaseApply {
+					t.Errorf("the step %s of the phase %s changes resources", s.Name, s.Phase)
+				}
 			}
 		})
 	}

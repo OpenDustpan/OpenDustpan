@@ -489,7 +489,7 @@ func checkListAndEnd(t *testing.T, f freezeFixture) {
 // TestFreezeCreateThenPlanStartAccepted runs the freeze path in order: create,
 // a plan start during the freeze, break-glass start, second create, list, end,
 // and start again. A plan changes no resource, so the route accepts its start
-// during a freeze. The route starts plan jobs only: the refusal of a start of a
+// during a freeze. The refusal of a start of a
 // changing phase is proven by the job service tests and the store conformance
 // suite, not here.
 func TestFreezeCreateThenPlanStartAccepted(t *testing.T) {

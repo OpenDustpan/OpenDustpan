@@ -326,11 +326,11 @@ func checkDamagedListed(body, id string) error {
 func approvalsRoute(id string) string { return jobPath(e2e.Namespace, id) + "/approvals" }
 
 // approvalsRefuseWhatDoesNotWait proves the approvals route of the server for
-// the cases that this API can make today: the API starts plan jobs only, and a
+// a job that does not wait: a
 // plan job waits for no approval. So a verdict on the started job answers 409,
 // and a verdict that is not valid, or for a job that does not exist, or with a
 // key that the route does not take, is refused before it writes anything. The
-// two-approver path has its tests in the job service and in the store suites.
+// two-approver path has its test in TestApplyJobWaitsForTwoApprovals.
 func approvalsRefuseWhatDoesNotWait(ctx context.Context, t *testing.T, env *e2e.Env, started jobDoc) {
 	t.Helper()
 
@@ -481,15 +481,22 @@ func checkRejectorGrant(ctx context.Context, t *testing.T, env *e2e.Env, person 
 func startsAJob(ctx context.Context, t *testing.T, env *e2e.Env) jobDoc {
 	t.Helper()
 
+	return startsAJobOf(ctx, t, env, "plan")
+}
+
+// startsAJobOf is startsAJob for a job of the operation.
+func startsAJobOf(ctx context.Context, t *testing.T, env *e2e.Env, operation string) jobDoc {
+	t.Helper()
+
 	var first jobDoc
 
 	headers := map[string]string{"Idempotency-Key": "jobs-e2e-key-1"}
 
 	env.APIStepWithHeaders(ctx, t, e2e.APIStepSpec{
-		UserAgent: jobsAgent, Name: "start a plan job", Method: http.MethodPost, Path: jobsRoute,
-		Body: startBody(jobsPool, "plan"), Want: http.StatusCreated, Scheme: "token",
+		UserAgent: jobsAgent, Name: "start a job", Method: http.MethodPost, Path: jobsRoute,
+		Body: startBody(jobsPool, operation), Want: http.StatusCreated, Scheme: "token",
 		Check: func(body string) error {
-			doc, err := checkStarted(body)
+			doc, err := checkStartedOf(body, operation)
 			first = doc
 
 			return err
@@ -498,7 +505,7 @@ func startsAJob(ctx context.Context, t *testing.T, env *e2e.Env) jobDoc {
 
 	env.APIStepWithHeaders(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "start it again with the same key", Method: http.MethodPost,
-		Path: jobsRoute, Body: startBody(jobsPool, "plan"), Want: http.StatusCreated, Scheme: "token",
+		Path: jobsRoute, Body: startBody(jobsPool, operation), Want: http.StatusCreated, Scheme: "token",
 		Check: func(body string) error {
 			var doc jobDoc
 			if err := json.Unmarshal([]byte(body), &doc); err != nil {
@@ -518,6 +525,17 @@ func startsAJob(ctx context.Context, t *testing.T, env *e2e.Env) jobDoc {
 
 // checkStarted checks the document of the job that the start made.
 func checkStarted(body string) (jobDoc, error) {
+	doc, err := checkStartedOf(body, "plan")
+	if err != nil {
+		return doc, err
+	}
+
+	return doc, checkJobRows(body, &doc)
+}
+
+// checkStartedOf checks the document of the started job of the operation,
+// without its phases and steps.
+func checkStartedOf(body, operation string) (jobDoc, error) {
 	var doc jobDoc
 	if err := json.Unmarshal([]byte(body), &doc); err != nil {
 		return jobDoc{}, fmt.Errorf("decode job: %w", err)
@@ -537,14 +555,12 @@ func checkStarted(body string) (jobDoc, error) {
 	}
 
 	// With no runner online the phase waits dispatched: the claim comes later.
-	if doc.Operation != "plan" || doc.Executor != "runner" || doc.State != "dispatched" {
+	if doc.Operation != operation || doc.Executor != "runner" || doc.State != "dispatched" {
 		return doc, fmt.Errorf("%w: operation %s, executor %s, state %s", errJobDoc, doc.Operation, doc.Executor,
 			doc.State)
 	}
 
-	err := checkJobRows(body, &doc)
-
-	return doc, err
+	return doc, nil
 }
 
 // readsTheJob reads the job that the start made.
@@ -667,7 +683,7 @@ func checkNoUnits(body string) error {
 // theUnitShowsTheQueuedJob reads the unit list while the job of the locked
 // workspace waits. The workspace shows queued next to locked, with a since
 // time, and the state filter finds it by queued. No job of the namespace waits
-// for an approval: the jobs API starts plan jobs only, and a plan phase has no
+// for an approval: the jobs of the scenario are plan jobs, and a plan phase has no
 // approval gate. So the filter by awaiting-approval answers no unit.
 func theUnitShowsTheQueuedJob(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
@@ -711,7 +727,7 @@ func refusesBadStarts(ctx context.Context, t *testing.T, env *e2e.Env) {
 	}{
 		{"a start with an invalid pool name", startBody("a b", "plan"), http.StatusBadRequest, "job.invalid"},
 		{"a start in a pool that does not exist", startBody("nowhere", "plan"), http.StatusConflict, "runner.pool-required"},
-		{"a start of an apply", startBody(jobsPool, "apply"), http.StatusUnprocessableEntity, "job.unsupported"},
+		{"a start of a refresh", startBody(jobsPool, "refresh"), http.StatusUnprocessableEntity, "job.unsupported"},
 		{
 			"a start with an operation that does not exist", startBody(jobsPool, "reboot"), http.StatusBadRequest,
 			"job.invalid",

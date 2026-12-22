@@ -116,6 +116,13 @@ func claimAPhase(t *testing.T, env *e2e.Env) claimed {
 func claimAPhaseOf(t *testing.T, env *e2e.Env, change func(id string)) claimed {
 	t.Helper()
 
+	return claimAPhaseOfA(t, env, "plan", change)
+}
+
+// claimAPhaseOfA is claimAPhaseOf for a job of the operation.
+func claimAPhaseOfA(t *testing.T, env *e2e.Env, operation string, change func(id string)) claimed {
+	t.Helper()
+
 	ctx := t.Context()
 
 	// A tool step of the launcher asks for the job token of its step, and the
@@ -159,7 +166,7 @@ func claimAPhaseOf(t *testing.T, env *e2e.Env, change func(id string)) claimed {
 		},
 	})
 
-	started := startsAJob(ctx, t, env)
+	started := startsAJobOf(ctx, t, env, operation)
 	change(started.ID)
 
 	fake := env.JoinFakeRunner(ctx, t, e2e.Namespace, poolID, "builder-1")

@@ -640,11 +640,10 @@ func TestStartRefusalOfAFailedUnitReadHidesTheDriver(t *testing.T) {
 	}
 }
 
-// TestStartAnswersApplyAndDestroyAsUnsupported proves that the route passes the
-// operation of an apply and of a destroy to the service, and that the answer
-// of the service for them ("plans only") reaches the caller as 422 with the
-// code job.unsupported.
-func TestStartAnswersApplyAndDestroyAsUnsupported(t *testing.T) {
+// TestStartPassesTheOperationAndTheRefusal proves that the route passes the
+// operation of an apply and of a destroy to the service, and that a refusal of
+// the service reaches the caller as 422 with the code job.unsupported.
+func TestStartPassesTheOperationAndTheRefusal(t *testing.T) {
 	t.Parallel()
 
 	for _, op := range []job.Operation{job.OperationApply, job.OperationDestroy} {
@@ -652,7 +651,7 @@ func TestStartAnswersApplyAndDestroyAsUnsupported(t *testing.T) {
 			t.Parallel()
 
 			starter := newFakeStarter(t)
-			starter.err = fmt.Errorf("%w: this server starts plan jobs only, not %s", job.ErrUnsupported, op)
+			starter.err = fmt.Errorf("%w: no runner runs the operation %s", job.ErrUnsupported, op)
 			h := newStartHandler(
 				t,
 				newAuthorizer(append(readsNamespace(), "unit:run-"+string(op)+" opentofu:acme/net")...),
@@ -668,7 +667,7 @@ func TestStartAnswersApplyAndDestroyAsUnsupported(t *testing.T) {
 				t.Fatalf("status = %d %s, want 422", rec.Code, rec.Body.String())
 			}
 
-			checkErrorBody(t, rec.Body.String(), "job.unsupported", "plan jobs only")
+			checkErrorBody(t, rec.Body.String(), "job.unsupported", "no runner runs the operation "+string(op))
 
 			if len(starter.requests) != 1 || starter.requests[0].Operation != op {
 				t.Fatalf("the service saw %+v, want one request with the operation %s", starter.requests, op)
