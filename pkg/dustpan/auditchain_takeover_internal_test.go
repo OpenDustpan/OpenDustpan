@@ -70,9 +70,23 @@ func setupTakeoverChain(t *testing.T) (*auditChain, audit.ChainChange, durable.O
 	return chain, change, startMigration(t, chain, change)
 }
 
-// startMigration starts the operation of change, as an approval on the stored
-// record does.
+// startMigration starts the operation of change and marks the stored record, as
+// an approval does.
 func startMigration(t *testing.T, chain *auditChain, change audit.ChainChange) durable.Operation {
+	t.Helper()
+
+	op := startOperation(t, chain, change)
+
+	if err := audittest.ApproveRecord(t.Context(), chain.store, change); err != nil {
+		t.Fatalf("mark the approval: %v", err)
+	}
+
+	return op
+}
+
+// startOperation starts the operation of change on the stored record, and does
+// not mark the record.
+func startOperation(t *testing.T, chain *auditChain, change audit.ChainChange) durable.Operation {
 	t.Helper()
 
 	rec, recordErr := chain.store.ChainRecord(t.Context())

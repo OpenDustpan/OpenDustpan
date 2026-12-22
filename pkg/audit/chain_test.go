@@ -761,9 +761,10 @@ func TestMigrationKeepsALaterChange(t *testing.T) {
 		// To on, the first write comes before the entries, so the later change
 		// ends before the second one.
 		audit.ChainStateOn: {bobOff, func(rec audit.ChainRecord) bool {
-			return rec.State == audit.ChainStateOn && rec.ChangedBy == "alice"
+			return rec.ChangedAt.Equal(time.UnixMilli(5000))
 		}},
-		audit.ChainStateOff: {bob, func(audit.ChainRecord) bool { return true }},
+		// The first write of all is the approval, before the migration.
+		audit.ChainStateOff: {bob, func(rec audit.ChainRecord) bool { return !rec.MigratingAt.IsZero() }},
 	}
 
 	for state, tc := range tests {
@@ -809,11 +810,46 @@ type staleMigration struct {
 	Started audit.ChainChange
 }
 
-// staleRun is a migration by alice that a worker claimed and did not start.
+// staleRun is an approved migration by alice that a worker claimed and did not
+// start.
 func staleRun(f *fakeChain, to audit.ChainState) staleMigration {
-	return staleMigration{
+	m := staleMigration{
 		Change:  audit.ChainChange{At: time.UnixMilli(5000).UTC(), By: "alice", To: to},
 		Started: audit.ChangeOf(f.rec),
+	}
+	f.rec.Pending, f.rec.MigratingAt = true, m.Change.At
+
+	return m
+}
+
+// TestStoppedWorkerKeepsAChangeOfTheSameTime runs a worker after another change
+// that has the time of its own change. The other change is by another person or
+// to another state, so it is not the change of the worker.
+func TestStoppedWorkerKeepsAChangeOfTheSameTime(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]audit.ChainChange{
+		"another person": {At: time.Time{}, By: "bob", To: audit.ChainStateOff},
+		"another state":  {At: time.Time{}, By: "alice", To: audit.ChainStateOn},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeChain()
+			f.put(walkEntry(1))
+
+			stale := staleRun(f, audit.ChainStateOff)
+			other := recordOf(change.To, 0)
+			other.ChangedAt, other.ChangedBy = stale.Change.At, change.By
+			f.rec = other
+
+			fences := []namespace.Fence{{Namespace: "acme", FailoverVersion: 0}}
+
+			err := audit.MigrateChain(t.Context(), f, fences, stale.Change, stale.Started)
+			if !errors.Is(err, audit.ErrChainRecordChanged) || f.rec != other {
+				t.Fatalf("migrate = %v with the record %+v, want ErrChainRecordChanged and %+v", err, f.rec, other)
+			}
+		})
 	}
 }
 
@@ -999,5 +1035,20 @@ func TestUpdateChainRecordStops(t *testing.T) {
 	})
 	if !errors.Is(err, errRefusedChange) || reads != 10 {
 		t.Fatalf("update with a refused change: err = %v, attempts %d, want the refusal and no write", err, reads)
+	}
+}
+
+// TestApproveWaitRefusesAnApprovalWithNoTime gives an approval no time. The
+// record with it would look like the wait of an instance, so the approval must
+// fail.
+func TestApproveWaitRefusesAnApprovalWithNoTime(t *testing.T) {
+	t.Parallel()
+
+	rec := recordOf(audit.ChainStateOn, 1)
+	rec.Pending = true
+
+	got, err := audit.ApproveWait(rec, audit.ChangeOf(rec), time.Time{})
+	if !errors.Is(err, audit.ErrInvalidMigration) {
+		t.Errorf("approve with no time = %+v, %v; want ErrInvalidMigration", got, err)
 	}
 }

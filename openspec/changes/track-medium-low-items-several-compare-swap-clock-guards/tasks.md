@@ -7,6 +7,7 @@
 
 - [x] 1.5 Keep a wait at the clear of the note, and a later change at the end of an old migration. Removal tests: `TestClearedNoteKeepsTheWaitOfAnotherInstance` and `TestMigrationKeepsALaterChange`. Check: `go test ./pkg/dustpan -run ClearedNote` and `go test ./pkg/audit -run LaterChange`.
 - [x] 1.6 Make a write of the record wait for the swap of a restore on PostgreSQL. Removal test: `TestRestoreSwapLosesNoChainRecordWrite`. Check: `go test ./internal/store/postgres -run ChainRecordWrite`.
+- [x] 1.7 Give an approval and a withdrawal one winner, in one transaction. Removal tests: the `withdrawal`, `approval` and `withdrawn` cases of `pkg/audit/audittest/chain_withdraw.go` on both stores, and `pkg/dustpan/auditchain_withdraw_internal_test.go`. Check: `go test ./internal/store/sqlite ./internal/store/postgres -run Chain` and `go test ./pkg/dustpan -run 'Withdraw|EarlierVersion'`.
 
 ## 2. The limit of an audit entry
 
