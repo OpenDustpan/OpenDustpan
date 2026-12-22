@@ -6,12 +6,31 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
 // errNoticeWrite is the failure of the outbox in these tests.
 var errNoticeWrite = errors.New("notice write failed")
+
+// defaultGate returns a default approval gate of a namespace.
+func defaultGate() job.Gate {
+	return job.Gate{
+		Type:       job.GateApproval,
+		Name:       string(gate.DefaultRequirement()),
+		Approvals:  1,
+		Groups:     nil,
+		GroupIDs:   nil,
+		AllowSelf:  false,
+		Timeout:    0,
+		BindPlan:   false,
+		Users:      nil,
+		UserIDs:    nil,
+		UnitOwners: false,
+		Scope:      gate.Scope{},
+	}
+}
 
 // TestWritePathsFailWithoutTheirNotice proves that each write path that changes
 // the state of a job fails when the outbox takes no notification, so its
@@ -33,6 +52,30 @@ func TestWritePathsFailWithoutTheirNotice(t *testing.T) {
 			_, err := s.Apply(t.Context(), changeOf(j.ID, j.Version, job.EventNeedApproval), testFence(), nil)
 
 			return err
+		},
+		"Create": func(t *testing.T, s *jobstore.Store, _ *fakeTx) error {
+			t.Helper()
+
+			j := testJob(unit, clock)
+			j.ID = "job-create"
+			j.State = job.StateAwaitingApproval
+
+			_, _, err := s.Create(t.Context(), j, nil, testFence(), nil)
+
+			return err
+		},
+		"RequireDefaults": func(t *testing.T, s *jobstore.Store, tx *fakeTx) error {
+			t.Helper()
+
+			j := testJob(unit, clock)
+			j.ID = "job-defaults"
+			j.Spec.Operation = job.OperationRefresh
+			tx.put(t, &j)
+
+			e := startEntry(unit, clock)
+			e.JobID, e.ObjectID, e.Reason = string(j.ID), unit.UnitID(), job.ReasonApprovalDefault
+
+			return s.RequireDefaults(t.Context(), &j, []job.Gate{defaultGate()}, testFence(), e)
 		},
 		"CloseAwaiting": func(t *testing.T, _ *jobstore.Store, tx *fakeTx) error {
 			t.Helper()

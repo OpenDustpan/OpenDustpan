@@ -61,9 +61,10 @@ func appendJobNotice(ctx context.Context, q *db.Queries, ns namespace.Name, n no
 	}
 
 	n.Scope = notify.NewNamespaceScope(namespace.ID(id), ns)
-	// Defense in depth: jobstore builds a valid notification, and the encoder
-	// of the row checks it too. This check stays so that a namespace row with a
-	// damaged ID gives no outbox row.
+	// Defense in depth: jobstore builds a valid notification, and the read of
+	// the row checks it again. This check relies on neither: the encoder of the
+	// row checks nothing, and one row that the read refuses stops the routing of
+	// the whole scope.
 	if err := n.Validate(); err != nil {
 		return fmt.Errorf("job notification: %w", err)
 	}

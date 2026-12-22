@@ -135,7 +135,7 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 
 // updateAndNotify stores the job of t in place of its version read, and
 // appends the notification of the change in the same transaction.
-func updateAndNotify(ctx context.Context, tx Tx, t transition, read int64) error {
+func updateAndNotify(ctx context.Context, tx CloseTx, t transition, read int64) error {
 	if err := update(ctx, tx, t.next, read); err != nil {
 		return err
 	}
@@ -423,11 +423,7 @@ func (c closeRun) closeRow(ctx context.Context, r *Row, v closeVersion, now time
 	// The update time moves; the state change stays on the clock.
 	j.UpdatedAt, j.StateChangedAt = at, now
 
-	if err := update(ctx, c.tx, &j, prev); err != nil {
-		return none, false, err
-	}
-
-	if err := appendNotice(ctx, c.tx, transition{from: from, next: &j, at: now, by: ""}); err != nil {
+	if err := updateAndNotify(ctx, c.tx, transition{from: from, next: &j, at: now, by: ""}, prev); err != nil {
 		return none, false, err
 	}
 

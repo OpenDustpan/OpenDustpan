@@ -1024,7 +1024,8 @@ func insert(ctx context.Context, tx Tx, j *job.Job) error {
 }
 
 // update replaces the row of version prev with j. It never sets or changes
-// the idempotency key of the row.
+// the idempotency key of the row. A write that changes the state of the job
+// calls updateAndNotify, so that the change has its notification.
 func update(ctx context.Context, tx CloseTx, j *job.Job, prev int64) error {
 	r, err := rowOf(j)
 	if err != nil {
