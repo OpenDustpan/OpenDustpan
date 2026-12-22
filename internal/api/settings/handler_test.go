@@ -297,6 +297,56 @@ func TestPutOfARepositoryNeedsTheUseAction(t *testing.T) {
 	}
 }
 
+// TestRefusedRepositoryNamesWhoCanGrant proves that the refusal names the
+// missing action and the action of a person who can grant it, for one unit and
+// for an item of a bulk call. It names no namespace. The refusal of another
+// action keeps the shared text.
+func TestRefusedRepositoryNamesWhoCanGrant(t *testing.T) {
+	t.Parallel()
+
+	const (
+		repository = `{"codeLocation":{"repository":"acme/secrets"}}`
+		missing    = "you need the action namespace:use-git-host-connection on this namespace"
+		help       = "ask a person with the action namespace:manage-access on the namespace"
+	)
+
+	for name, tc := range map[string]struct {
+		method, path, body, held string
+		header                   map[string]string
+		help                     bool
+	}{
+		"one unit": {
+			http.MethodPut, settingsPath, repository, "namespace:use-git-host-connection acme", ifMatch(`"0"`), true,
+		},
+		"a bulk call": {
+			http.MethodPost, bulkPath, bulkBody(repository), "namespace:use-git-host-connection acme", nil, true,
+		},
+		"another action": {
+			http.MethodPut, settingsPath, stepsBody, "unit:define-steps " + netObject,
+			ifMatch(`"0"`), false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t, slices.DeleteFunc(fullAccess(), func(h string) bool { return h == tc.held })...)
+			got := r.call(t, tc.method, tc.path, tc.body, tc.header).Body.String()
+
+			if !strings.Contains(got, "access.denied") {
+				t.Fatalf("answer = %s, want a denial", got)
+			}
+
+			if strings.Contains(got, missing) != tc.help || strings.Contains(got, help) != tc.help {
+				t.Errorf("answer = %s, want the help: %t", got, tc.help)
+			}
+
+			if strings.Contains(got, `namespace:acme`) {
+				t.Errorf("answer = %s, want no name of the object", got)
+			}
+		})
+	}
+}
+
 // TestPutThatKeepsTheRepositoryNeedsNoUseAction proves that a caller without
 // the use action can change other settings of a unit that has a repository.
 func TestPutThatKeepsTheRepositoryNeedsNoUseAction(t *testing.T) {

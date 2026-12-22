@@ -10,11 +10,11 @@ The user path:
 
 1. **API.** The developer sends `PUT .../units/{unit_id}/settings` with another `repository`.
 2. **Errors.** The server answers 403.
-3. **Docs page.** The reference "Unit settings API" names the action that is missing.
+3. **Docs page.** The guide "Connect GitHub" has this case and the two ways to solve it. The reference "Unit settings API" names the action.
 
 | Error | What the answer says | What helps |
 | --- | --- | --- |
-| 403 | The code `access.denied` | An administrator grants `namespace:use-git-host-connection` on the namespace |
+| 403 | The code `access.denied`, the missing action, the kind of the object, and the action that a person needs to grant it | An administrator grants `namespace:use-git-host-connection` on the namespace |
 
 ## What Changes
 

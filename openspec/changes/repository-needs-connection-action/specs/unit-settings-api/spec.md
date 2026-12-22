@@ -2,7 +2,7 @@
 
 ### Requirement: A change of the repository needs the permission on the connection
 
-The server SHALL ask for `namespace:use-git-host-connection` on the namespace when a write of the settings of a unit sets another repository, or when it changes or clears the connection. The rule SHALL apply also when the settings name no connection and when the namespace has no default connection. A refusal SHALL change nothing and SHALL write a denied audit entry. The limit for repeated refusals of one caller applies to the entries. A write that keeps the repository and the connection SHALL NOT need the action, except with an `Idempotency-Key`.
+The server SHALL ask for `namespace:use-git-host-connection` on the namespace when a write of the settings of a unit sets another repository, or when it changes or clears the connection. The rule SHALL apply also when the settings name no connection and when the namespace has no default connection. A refusal SHALL change nothing and SHALL write a denied audit entry. The limit for repeated refusals of one caller applies to the entries. The answer SHALL name the missing action and the action that a person needs to grant it. A write that keeps the repository and the connection SHALL NOT need the action, except with an `Idempotency-Key`.
 
 #### Scenario: Another repository of the default connection
 - **WHEN** a person with only `unit:manage` sets another repository and names no connection

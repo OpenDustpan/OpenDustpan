@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
@@ -387,11 +388,29 @@ func (fx *unitSettingsFixture) refusesARepositoryWithoutTheConnectionAction(ctx 
 		ctx,
 		t,
 		person.token.Secret,
-		readStep("refuse another repository to a maintainer of the workspace only", path,
-			http.StatusForbidden, nil).sending(http.MethodPut, `{"codeLocation":{"repository":"acme/secrets"}}`, `"1"`),
+		readStep(
+			"refuse another repository to a maintainer of the workspace only",
+			path,
+			http.StatusForbidden,
+			namesWhoCanGrant,
+		).sending(http.MethodPut, `{"codeLocation":{"repository":"acme/secrets"}}`, `"1"`),
 	)
 	fx.run(ctx, t, person.token.Secret, readStep("let the same person keep the repository", path,
 		http.StatusOK, nil).sending(http.MethodPut, kept, `"1"`))
+}
+
+// namesWhoCanGrant checks that a refusal tells the person which action is
+// missing and which action a person needs to grant it.
+func namesWhoCanGrant(body string) error {
+	for _, want := range []string{
+		"you need the action namespace:use-git-host-connection on this namespace", "namespace:manage-access",
+	} {
+		if !strings.Contains(body, want) {
+			return fmt.Errorf("%w: the refusal does not name %q", errUnitSettingsDoc, want)
+		}
+	}
+
+	return nil
 }
 
 // setsNamespaceDefaults sets the default pool and reads it as the origin of the

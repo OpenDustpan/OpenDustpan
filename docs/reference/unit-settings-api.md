@@ -46,7 +46,9 @@ A `PUT` needs two more actions when its body asks for them:
 
 A repository needs the action also when no connection applies yet, because a
 default connection can come later. A change of only the branch or the directory
-of the same repository does not need it.
+of the same repository does not need it. The answer 403 names the action and who
+can grant it. See
+[Connect GitHub](../guides/connect-github.md#a-person-cannot-change-the-repository-of-a-workspace).
 
 The built-in role `maintainer` holds `namespace:use-git-host-connection`.
 The role `admin` holds every action of the data family. It holds `namespace:use-git-host-connection` and `unit:define-steps`.

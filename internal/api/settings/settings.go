@@ -226,7 +226,32 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 }
 
 func (h *Handler) writer() problem.Writer {
-	return problem.Writer{Logger: h.logger, KeepDenied: nil, Classify: classify}
+	return problem.Writer{Logger: h.logger, KeepDenied: keepDenied, Classify: classify}
+}
+
+// keepDenied adds the step that helps to the answer to a caller who lacks the
+// action on the Git host connections: a person who manages one unit can meet
+// this refusal, and cannot see who holds the right to grant the action. Every
+// other denial keeps the shared answer.
+func keepDenied(err error) (problem.Problem, bool) {
+	var none problem.Problem
+
+	denial, ok := errors.AsType[*identity.DeniedError](err)
+	if !ok || denial == nil || denial.Action != identity.ActionNamespaceUseGitHostConnection {
+		return none, false
+	}
+
+	p := problem.Writer{Logger: nil, KeepDenied: nil, Classify: nil}.Problem(err)
+	// Another refusal can wrap the denial, for example the one of an access
+	// limit. A grant does not help there, so its answer stays.
+	if p.Code != errcode.AccessDenied {
+		return p, true
+	}
+
+	p.Message += ": ask a person with the action " + string(identity.ActionNamespaceManageAccess) +
+		" on the namespace, for example an administrator, to grant it to you"
+
+	return p, true
 }
 
 // classify returns the answer to an error of the unit settings API, and false
