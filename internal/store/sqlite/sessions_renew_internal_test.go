@@ -2,8 +2,9 @@ package sqlite
 
 import (
 	"errors"
+	"runtime"
+	"strings"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -91,6 +92,30 @@ func TestRenewSessionRefusesAnOwnerThatIsNoLivePerson(t *testing.T) {
 	}
 }
 
+// waitsForLock blocks until a call of the store method waits for a lock, and
+// answers true, or until the call ends with the lock held, and answers false
+// with its error. It reads the stacks of the goroutines, so it needs no timer.
+func waitsForLock(method string, done <-chan error) (bool, error) {
+	self := ".(*Store)." + method + "("
+	buf := make([]byte, 4<<20)
+
+	for {
+		select {
+		case err := <-done:
+			return false, err
+		default:
+		}
+
+		for stack := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+			if strings.Contains(stack, self) && strings.Contains(stack, "sync.runtime_SemacquireRWMutexR") {
+				return true, nil
+			}
+		}
+
+		runtime.Gosched()
+	}
+}
+
 // TestRenewSessionHoldsTheSwapLock proves that no renewal runs while a restore
 // swaps the database: the browser would get the secret of a lost write.
 func TestRenewSessionHoldsTheSwapLock(t *testing.T) {
@@ -103,15 +128,14 @@ func TestRenewSessionHoldsTheSwapLock(t *testing.T) {
 
 	go func() { done <- renewOne(t, s) }()
 
-	select {
-	case err := <-done:
-		s.mu.Unlock()
+	waits, err := waitsForLock("RenewSession", done)
+	s.mu.Unlock()
+
+	if !waits {
 		t.Fatalf("the renewal ran while the swap held the lock: %v", err)
-	case <-time.After(200 * time.Millisecond):
-		s.mu.Unlock()
 	}
 
-	if err := <-done; err != nil {
+	if err = <-done; err != nil {
 		t.Fatalf("renewal after the swap: %v", err)
 	}
 }
