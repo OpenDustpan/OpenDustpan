@@ -222,6 +222,7 @@ const (
 // each.
 const (
 	ErrorWrongSessionKind   = "wrong-session-kind"   // 403: a session of the other kind
+	ErrorIsolationRefused   = "isolation-refused"    // 403: the isolation cannot keep the proxy rules
 	ErrorRulesNotRenderable = "rules-not-renderable" // 422: the proxy does not start
 	ErrorNoUpstream         = "no-upstream"          // 404: the pool has no upstream credential
 )

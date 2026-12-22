@@ -25,7 +25,7 @@ func TestNewRefusesMissingDependency(t *testing.T) {
 
 	_, err := proxysessionsvc.New(proxysessionsvc.Config{
 		Settings: nil, Rules: nil, Secrets: nil, Namespaces: nil, Operations: nil, Claims: nil, Jobs: nil,
-		Units: nil, Audit: nil, Logger: nil, Now: nil,
+		Runners: nil, Units: nil, Audit: nil, Logger: nil, Now: nil,
 	})
 	if !errors.Is(err, proxysessionsvc.ErrMissing) {
 		t.Fatalf("New with no dependency = %v, want ErrMissing", err)
@@ -473,6 +473,135 @@ func TestServiceHostile(t *testing.T) {
 				t.Errorf("audit entries = %+v, want one denied entry with the reason %s", entries, tc.reason)
 			}
 		})
+	}
+}
+
+// TestPlaceOfAClaim checks each method of the service alone, for each isolation kind of
+// the runner, with proxy rules in one scope or in none. The isolation is the stored one.
+func TestPlaceOfAClaim(t *testing.T) {
+	t.Parallel()
+
+	calls := map[string]func(ctx context.Context, f fixture) error{
+		"handoff": func(ctx context.Context, f fixture) error {
+			return f.svc.CheckHandoff(ctx, sessionRequest(runner.SessionKindProxy, pool(poolA, nsAcme)))
+		},
+		"assignment": func(ctx context.Context, f fixture) error {
+			_, err := f.svc.Assignment(ctx, assignmentRequest(runner.SessionKindProxy, pool(poolA, nsAcme)))
+
+			return err
+		},
+		"credential": func(ctx context.Context, f fixture) error {
+			_, err := f.svc.Credential(ctx, sessionRequest(runner.SessionKindProxy, pool(poolA, nsAcme)))
+
+			return err
+		},
+	}
+
+	unitScope := rulestore.Scope{Namespace: nsAcme, UnitID: unitWeb}
+	nsScope := rulestore.Scope{Namespace: nsAcme, UnitID: ""}
+	rule := rulesDoc("one", "api.example.com", "/v1/**")
+
+	scopes := map[string]map[rulestore.Scope]string{
+		"rules of the unit":      {unitScope: rule},
+		"rules of the namespace": {nsScope: rule},
+		"a rule for another operation": {
+			unitScope: strings.Replace(rule, `"plan"`, `"destroy"`, 1),
+		},
+		"no rules": {},
+	}
+
+	for _, iso := range []runner.Isolation{
+		runner.IsolationKubernetes, runner.IsolationFirecracker, runner.IsolationGVisor, runner.IsolationProcess,
+		"", "GVISOR", "gvisor\n",
+	} {
+		keeps := iso == runner.IsolationKubernetes || iso == runner.IsolationFirecracker ||
+			iso == runner.IsolationGVisor
+
+		for scopeName, sets := range scopes {
+			for callName, call := range calls {
+				var want error
+
+				reason := ""
+
+				switch {
+				case !keeps && len(sets) != 0:
+					want, reason = runner.ErrIsolation, proxysessionsvc.ReasonIsolation
+				case len(sets) == 0 && callName == "credential":
+					want, reason = proxysessionsvc.ErrNoUpstream, proxysessionsvc.ReasonNoProxyRules
+				default:
+				}
+
+				t.Run(callName+"/"+string(iso)+"/"+scopeName, func(t *testing.T) {
+					t.Parallel()
+
+					f := newFixture(t)
+					mustPut(t, f, putRequest(pool(poolA, nsAcme)))
+					f.rules.replace(sets)
+					f.runners.set(iso, nil)
+
+					checkRefusal(t, f, call(t.Context(), f), want, reason)
+				})
+			}
+		}
+	}
+}
+
+// checkRefusal checks the error of a call, and its denied entry. An empty reason is a
+// call with no denied entry.
+func checkRefusal(t *testing.T, f fixture, err, want error, reason string) {
+	t.Helper()
+
+	if !errors.Is(err, want) {
+		t.Fatalf("call = %v, want %v", err, want)
+	}
+
+	var denied []string
+
+	entries := f.audit.all()
+	for i := range entries {
+		if entries[i].Outcome == audit.OutcomeDenied {
+			denied = append(denied, entries[i].Reason+" "+entries[i].JobID)
+		}
+	}
+
+	if reason == "" && len(denied) != 0 || reason != "" && !slices.Equal(denied, []string{reason + " " + jobWeb}) {
+		t.Errorf("denied entries = %v, want the reason %q", denied, reason)
+	}
+}
+
+// TestPlaceFailsClosed checks that no method answers when the runner cannot be read, and
+// that a stored rule set that does not parse is not the same as no rule.
+func TestPlaceFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	req := sessionRequest(runner.SessionKindProxy, pool(poolA, nsAcme))
+
+	f := newFixture(t)
+	mustPut(t, f, putRequest(pool(poolA, nsAcme)))
+	f.runners.set(runner.IsolationGVisor, errNotUsed)
+
+	if err := f.svc.CheckHandoff(t.Context(), req); !errors.Is(err, errNotUsed) {
+		t.Errorf("CheckHandoff with no runner = %v, want the read error", err)
+	}
+
+	open := assignmentRequest(runner.SessionKindProxy, pool(poolA, nsAcme))
+	if _, err := f.svc.Assignment(t.Context(), open); !errors.Is(err, errNotUsed) {
+		t.Errorf("Assignment with no runner = %v, want the read error", err)
+	}
+
+	if _, err := f.svc.Credential(t.Context(), req); !errors.Is(err, errNotUsed) {
+		t.Errorf("Credential with no runner = %v, want the read error", err)
+	}
+
+	f.runners.set(runner.IsolationProcess, nil)
+	f.rules.set(rulestore.Scope{Namespace: nsAcme, UnitID: unitWeb}, `{"rules":[{"id":"x"}]}`)
+
+	if err := f.svc.CheckHandoff(t.Context(), req); !errors.Is(err, proxysessionsvc.ErrRulesNotRenderable) {
+		t.Errorf("CheckHandoff with a damaged rule set = %v, want ErrRulesNotRenderable", err)
+	}
+
+	if got, err := f.svc.Credential(t.Context(), req); err == nil || got.Password != "" {
+		t.Errorf("Credential with a damaged rule set = %v, want a refusal", err)
 	}
 }
 

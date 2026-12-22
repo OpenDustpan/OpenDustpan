@@ -59,6 +59,12 @@ const (
 	// ReasonNoProxyOperation: the claim is a sweep, or its job has no proxy
 	// operation.
 	ReasonNoProxyOperation = "no-proxy-operation"
+	// ReasonIsolation: the unit of the claim has proxy rules, and the isolation
+	// kind of the runner cannot keep them.
+	ReasonIsolation = "isolation-refused"
+	// ReasonNoProxyRules: the unit of the claim has no proxy rule, so its claim has
+	// no job proxy that could use the credential.
+	ReasonNoProxyRules = "no-proxy-rules"
 	// ReasonSettingsInvalid: a save of the proxy settings did not pass a
 	// check. The entry names the field and never the value.
 	ReasonSettingsInvalid = "settings-invalid"
@@ -146,6 +152,12 @@ type Jobs interface {
 	Get(ctx context.Context, id job.ID) (job.Job, error)
 }
 
+// Runners reads a runner. runner.Store meets it.
+type Runners interface {
+	// Runner returns the runner id, or runner.ErrNotFound.
+	Runner(ctx context.Context, id string) (runner.Runner, error)
+}
+
 // Units finds a unit by its stable ID. inventory.Reader meets it.
 type Units interface {
 	// GetUnit returns the live unit with the stable ID unitID, or
@@ -168,6 +180,7 @@ type Config struct {
 	Operations Operations
 	Claims     Claims
 	Jobs       Jobs
+	Runners    Runners
 	Units      Units
 	Audit      Appender
 	// Logger records an audit entry of a refusal that could not be written.
@@ -185,6 +198,7 @@ type Service struct {
 	operations Operations
 	claims     Claims
 	jobs       Jobs
+	runners    Runners
 	units      Units
 	audit      Appender
 	logger     *slog.Logger
@@ -204,6 +218,7 @@ func New(cfg Config) (*Service, error) {
 		{cfg.Operations != nil, "the durable operations"},
 		{cfg.Claims != nil, "the claim records"},
 		{cfg.Jobs != nil, "the job reader"},
+		{cfg.Runners != nil, "the runner reader"},
 		{cfg.Units != nil, "the unit reader"},
 		{cfg.Audit != nil, "the audit store"},
 		{cfg.Logger != nil, "the logger"},
@@ -220,8 +235,8 @@ func New(cfg Config) (*Service, error) {
 
 	return &Service{
 		settings: cfg.Settings, rules: cfg.Rules, secrets: cfg.Secrets, namespaces: cfg.Namespaces,
-		operations: cfg.Operations, claims: cfg.Claims, jobs: cfg.Jobs, units: cfg.Units, audit: cfg.Audit,
-		logger: cfg.Logger, now: now,
+		operations: cfg.Operations, claims: cfg.Claims, jobs: cfg.Jobs, runners: cfg.Runners, units: cfg.Units,
+		audit: cfg.Audit, logger: cfg.Logger, now: now,
 	}, nil
 }
 
@@ -412,12 +427,17 @@ func (s *Service) RecordRefusedSave(ctx context.Context, pool runner.Pool, entry
 // ranges and the upstream URL of the pool. It reads the claim from the
 // session, never from the request. It returns ErrWrongSessionKind for a
 // session of another kind, runner.ErrClaimLost for a claim that is not live,
-// and ErrRulesNotRenderable for a rule with a template that has no value. A
-// refusal and a success each write an audit entry.
+// ErrRulesNotRenderable for a rule with a template that has no value, and
+// runner.ErrIsolation for a unit with proxy rules on a runner that cannot keep
+// them. A refusal and a success each write an audit entry.
 func (s *Service) Assignment(ctx context.Context, req *AssignmentRequest) (Assignment, error) {
 	claim, err := s.check(ctx, &req.SessionRequest)
 	if err != nil {
 		return Assignment{}, err
+	}
+
+	if placeErr := s.checkPlace(ctx, &req.SessionRequest, claim); placeErr != nil {
+		return Assignment{}, placeErr
 	}
 
 	settings, err := s.Settings(ctx, req.Pool)
@@ -456,7 +476,9 @@ func (s *Service) Assignment(ctx context.Context, req *AssignmentRequest) (Assig
 // Credential returns the upstream credential of the pool of the proxy
 // session of req, once for each call. It returns ErrWrongSessionKind for a
 // session of another kind, runner.ErrClaimLost for a claim that is not live,
-// ErrNoUpstream for a pool with no upstream proxy or no credential, and
+// runner.ErrIsolation for a unit with proxy rules on a runner that cannot keep
+// them, ErrNoUpstream for a unit with no proxy rule and for a pool with no
+// upstream proxy or no credential, and
 // ErrUnseal for a credential that does not unseal. Each call writes an audit
 // entry of the kind reveal, and a refusal writes a denied entry. No error and
 // no entry holds the credential or the upstream URL.
@@ -464,6 +486,24 @@ func (s *Service) Credential(ctx context.Context, req *SessionRequest) (Credenti
 	claim, err := s.check(ctx, req)
 	if err != nil {
 		return Credential{}, err
+	}
+
+	if placeErr := s.checkPlace(ctx, req, claim); placeErr != nil {
+		return Credential{}, placeErr
+	}
+
+	// Only a job proxy uses the credential, and a claim of a unit with no proxy
+	// rule has none. The answer is the one of a pool with no upstream proxy, so
+	// that such a claim runs. The audit entry holds the real reason.
+	hasRules, err := s.hasRules(ctx, req, claim)
+	if err != nil {
+		return Credential{}, err
+	}
+
+	if !hasRules {
+		s.refuse(ctx, req, claim.job.ID, ReasonNoProxyRules)
+
+		return Credential{}, ErrNoUpstream
 	}
 
 	rec, found, err := s.record(ctx, req.Pool.ID)
@@ -494,6 +534,27 @@ func (s *Service) Credential(ctx context.Context, req *SessionRequest) (Credenti
 	}
 
 	return cred, nil
+}
+
+// CheckHandoff checks a request for the proxy handoff token of the claim that
+// req.Session names. It returns runner.ErrIsolation for a unit with proxy rules on a
+// runner that cannot keep them, and writes a denied entry. req.Session has no ID,
+// because no session is open yet.
+//
+// Defense in depth: Assignment and Credential check the same. This check stays so
+// that such a runner never gets a token. It does not rely on them.
+func (s *Service) CheckHandoff(ctx context.Context, req *SessionRequest) error {
+	keeps, err := s.keepsRules(ctx, req.Session.Runner)
+	if err != nil || keeps {
+		return err
+	}
+
+	claim, err := s.check(ctx, req)
+	if err != nil {
+		return err
+	}
+
+	return s.checkPlace(ctx, req, claim)
 }
 
 // saveChecked is PutSettings with no entry for a refusal of the checks.
@@ -661,6 +722,79 @@ func (s *Service) claimOf(ctx context.Context, req *SessionRequest) (*sessionCla
 	}
 
 	return &sessionClaim{op: op, record: rec, job: j, unit: unit, operation: operation}, "", nil
+}
+
+// checkPlace refuses a claim of a unit with proxy rules whose runner has an isolation
+// kind that cannot keep them. Such a runner has no kernel boundary between a step and
+// the job proxy, so a step could go around the proxy or read its credential. The
+// isolation is the stored one of the runner, never a value of the request.
+//
+// Defense in depth: the coordinator refuses such a claim too. This check stays so that
+// a changed coordinator gets no session and no credential. It does not rely on the
+// coordinator.
+func (s *Service) checkPlace(ctx context.Context, req *SessionRequest, claim *sessionClaim) error {
+	keeps, err := s.keepsRules(ctx, req.Session.Runner)
+	if err != nil || keeps {
+		return err
+	}
+
+	hasRules, err := s.hasRules(ctx, req, claim)
+	if err != nil || !hasRules {
+		return err
+	}
+
+	s.refuse(ctx, req, claim.job.ID, ReasonIsolation)
+
+	return fmt.Errorf("%w: %s", runner.ErrIsolation, claim.unit)
+}
+
+// keepsRules reports whether the isolation kind of the runner id can keep proxy
+// rules. The kinds are an allowlist: an unknown kind keeps none.
+func (s *Service) keepsRules(ctx context.Context, id string) (bool, error) {
+	rn, err := s.runners.Runner(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("select runner: %w", err)
+	}
+
+	return slices.Contains([]runner.Isolation{
+		runner.IsolationKubernetes, runner.IsolationFirecracker, runner.IsolationGVisor,
+	}, rn.Isolation), nil
+}
+
+// hasRules reports whether the namespace or the unit of claim has a proxy rule, for
+// any operation. It fails for a stored rule set that does not parse, with a denied
+// entry.
+func (s *Service) hasRules(ctx context.Context, req *SessionRequest, claim *sessionClaim) (bool, error) {
+	ns := claim.unit.Namespace()
+
+	settings, err := s.Settings(ctx, req.Pool)
+	if err != nil {
+		return false, err
+	}
+
+	allowed, err := egress.ParseAllowedRanges(settings.AllowedRanges)
+	if err != nil {
+		return false, fmt.Errorf("%w: the ranges of the pool: %w", runner.ErrInvalid, err)
+	}
+
+	for _, scope := range []rulestore.Scope{
+		{Namespace: ns, UnitID: ""}, {Namespace: ns, UnitID: claim.unit.UnitID()},
+	} {
+		set, found, err := s.ruleSet(ctx, scope, allowed)
+		if errors.Is(err, ErrRulesNotRenderable) {
+			s.refuse(ctx, req, claim.job.ID, ReasonRulesNotRenderable)
+		}
+
+		if err != nil {
+			return false, err
+		}
+
+		if found && len(set.Rules) > 0 {
+			return true, nil
+		}
+	}
+
+	return false, nil
 }
 
 // render joins the proxy rule sets of the namespace and of the unit of claim

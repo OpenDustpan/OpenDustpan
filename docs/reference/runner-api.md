@@ -740,6 +740,15 @@ rules with their digest, the server host, the allowed ranges and the upstream
 URL. It never holds the credential. The proxy reads the credential with the
 second path, and each read writes an audit entry.
 
+A unit with proxy rules never runs on the isolation `process`. The server reads
+the stored isolation of the runner on each of the three paths. For such a unit it
+answers 403 with the code `isolation-refused` and writes a denied entry with the
+same reason. The proxy rules of the namespace count too.
+
+Only a claim of a unit with proxy rules gets the upstream credential. For another
+claim, the credential path answers 404 with the code `no-upstream`, and the denied
+entry has the reason `no-proxy-rules`.
+
 A proxy runs no step, so the proxy exchange refuses each `stepUser`, also a
 valid one. It gets 400 with the code `invalid`, opens no session and writes one
 `runner.session.refused` entry with outcome `denied` and the reason
@@ -760,6 +769,7 @@ Each answer with a status of 400 or more has the body
 | `key-expired` | 401 | The runner must join again. |
 | `token-used`, `token-expired` | 401 | The join token or the handoff token cannot be used. |
 | `wrong-session-kind` | 403 | The session is of another kind than the path needs. |
+| `isolation-refused` | 403 | The unit has proxy rules, and the isolation of the runner cannot keep them. |
 | `retired` | 403 | An administrator retired the runner. |
 | `grant-lost` | 403 | The starter of the job is disabled, or no longer holds the action that starts the job. |
 | `not-found` | 404 | The token, the pool or the claim is not known. |

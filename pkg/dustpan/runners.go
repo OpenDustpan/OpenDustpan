@@ -663,8 +663,8 @@ func newProxySessionService(cfg *settings, svc services) (*proxysessionsvc.Servi
 
 	proxies, err := proxysessionsvc.New(proxysessionsvc.Config{
 		Settings: settingsStore, Rules: rules.ProxyRules(), Secrets: svc.secrets, Namespaces: svc.namespaces,
-		Operations: cfg.durableStore, Claims: cfg.runners, Jobs: cfg.jobStore, Units: cfg.inventoryReader,
-		Audit: entries, Logger: cfg.logger, Now: cfg.now,
+		Operations: cfg.durableStore, Claims: cfg.runners, Jobs: cfg.jobStore, Runners: cfg.runners,
+		Units: cfg.inventoryReader, Audit: entries, Logger: cfg.logger, Now: cfg.now,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("proxy session service: %w", err)
