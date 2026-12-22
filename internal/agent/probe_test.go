@@ -128,8 +128,14 @@ func TestProbeUsageHostileFields(t *testing.T) {
 		"invalid UTF-8": func(r *agent.ProbeUsage) { r.Model = "a\xff" },
 		"long model":    func(r *agent.ProbeUsage) { r.Model = strings.Repeat("x", 1025) },
 		"negative":      func(r *agent.ProbeUsage) { r.Usage.OutputTokens = -1 },
-		"above limit":   func(r *agent.ProbeUsage) { r.Usage.InputTokens = math.MaxInt64/28 + 1 },
-		"request ID":    func(r *agent.ProbeUsage) { r.ProviderRequestID = "a\n" },
+		"input limit":   func(r *agent.ProbeUsage) { r.Usage.InputTokens = math.MaxInt64/28 + 1 },
+		"output limit":  func(r *agent.ProbeUsage) { r.Usage.OutputTokens = math.MaxInt64/28 + 1 },
+		"read limit":    func(r *agent.ProbeUsage) { r.Usage.CacheReadTokens = math.MaxInt64/28 + 1 },
+		"write limit":   func(r *agent.ProbeUsage) { r.Usage.CacheWriteTokens = math.MaxInt64/28 + 1 },
+		"year in UTC": func(r *agent.ProbeUsage) {
+			r.At = time.Date(9999, 12, 31, 23, 30, 0, 0, time.FixedZone("west", -3600))
+		},
+		"request ID": func(r *agent.ProbeUsage) { r.ProviderRequestID = "a\n" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

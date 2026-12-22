@@ -16,8 +16,9 @@ import (
 // value of the row. It returns backup.ErrCorrupt.
 //
 // Defense in depth: the column checks of the table refuse a wrong check name,
-// attempt, count or time. This check does not rely on them, and it also
-// refuses a malformed probe ID, model label or request ID, which they accept.
+// attempt or count and a time that is not positive. This check does not rely on
+// them. It also refuses a malformed probe ID, model label or request ID and a
+// year above 9999, which they accept.
 func checkStagedProbeUsage(ctx context.Context, conn *sql.DB) error {
 	const query = "SELECT probe_id, check_name, attempt, origin, model, provider_request_id, " +
 		"input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, recorded_at_ms FROM agent_probe_usage"

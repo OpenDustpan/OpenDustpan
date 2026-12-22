@@ -93,7 +93,7 @@ func TestProbeUsageColumnChecks(t *testing.T) {
 	const update = `UPDATE agent_probe_usage SET `
 
 	for _, stmt := range []string{
-		update + `check_name = 'reach'`,
+		update + `check_name = 'reach', attempt = 1`,
 		update + `attempt = 0`,
 		update + `attempt = 3`,
 		update + `check_name = 'auth'`,

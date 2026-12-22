@@ -3,11 +3,14 @@ package sqlite_test
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/agent"
 	"opendustpan.org/opendustpan/internal/agent/agenttest"
+	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 func TestAgentProbes(t *testing.T) {
@@ -144,4 +147,29 @@ func TestAgentProbeUsage(t *testing.T) {
 	agenttest.ProbeUsageRollback(t, h)
 	exec("DROP TRIGGER refuse")
 	agenttest.ProbeUsageSuite(t, h)
+}
+
+// TestAgentProbeUsageHostileRestore proves that the staging of a portable
+// backup refuses a ledger row that the store would not write.
+func TestAgentProbeUsageHostileRestore(t *testing.T) {
+	t.Parallel()
+
+	src, dst := openPath(t, filepath.Join(t.TempDir(), "probe.db")), openPath(t, filepath.Join(t.TempDir(), "probe.db"))
+	const seed = `INSERT INTO agent_probe_usage (probe_id, check_name, attempt, origin, model, provider_request_id, ` +
+		`input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, recorded_at_ms) ` +
+		`VALUES ('../canary', 'cache', 2, 'probe', 'model', '', 1, 2, 3, 4, 1700000000000)`
+	if err := src.ExecForTest(t.Context(), seed); err != nil {
+		t.Fatalf("write the row: %v", err)
+	}
+
+	files, sum, descs := storetest.PortableFiles(t, src)
+	_, err := dst.StagePortable(
+		t.Context(), storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, dst),
+	)
+	if !errors.Is(err, backup.ErrCorrupt) {
+		t.Fatalf("stage = %v, want ErrCorrupt", err)
+	}
+	if strings.Contains(err.Error(), "canary") {
+		t.Fatal("the error holds a value of the row")
+	}
 }
