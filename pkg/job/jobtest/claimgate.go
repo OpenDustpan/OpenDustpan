@@ -214,7 +214,7 @@ func testClaimHiddenChange(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
-	late := []job.EnforcedGate{gateAt("late", "change.apply")}
+	late := []job.EnforcedGate{gateAt("no-applies", "change.apply")}
 
 	for i, tc := range []struct {
 		name     string
@@ -234,7 +234,7 @@ func testClaimHiddenChange(t *testing.T, h Harness) {
 			"apply as a drift check, missing part", job.OperationApply, job.PurposeDriftCheck, job.PhaseApply,
 			job.ErrNoSource, nil, job.ErrNoSource.Error(),
 		},
-		{"plan, late gate", job.OperationPlan, "", job.PhaseApply, nil, late, "late"},
+		{"plan, late gate", job.OperationPlan, "", job.PhaseApply, nil, late, "no-applies"},
 		{"a true plan", job.OperationPlan, "", job.PhasePlan, job.ErrNoSource, late, ""},
 	} {
 		guard := &switchGates{mu: sync.Mutex{}, enforced: tc.enforced, err: nil, missing: tc.missing, asked: nil}

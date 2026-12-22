@@ -414,14 +414,6 @@ func (s *Spec) Changes() bool {
 	return s.Executor == ExecutorWriteBack || s.Operation != OperationPlan
 }
 
-// Changes reports whether j can change resources, state or the code in git: its
-// spec says so, or one of its phases changes. The phases count on their own,
-// because a restore or a server of another version can store phases that do not
-// match the spec, and a runner gets a phase and not a spec.
-func (j *Job) Changes() bool {
-	return j.Spec.Changes() || slices.ContainsFunc(j.Phases, func(p Phase) bool { return p.Kind.Changes() })
-}
-
 // AgentRef names the agent that acts for the principal of a request: the
 // run ID of a call of the built-in agent, or the MCP session ID of a call
 // of an outside agent. The empty value names no agent: the principal acts
@@ -543,6 +535,14 @@ type Job struct {
 	// the job has been in its state. The reconcile schedule reads it for the
 	// queue, dispatch and state timeouts.
 	StateChangedAt time.Time
+}
+
+// Changes reports whether j can change resources, state or the code in git: its
+// spec says so, or one of its phases changes. The phases count on their own,
+// because a restore or a server of another version can store phases that do not
+// match the spec, and a runner gets a phase and not a spec.
+func (j *Job) Changes() bool {
+	return j.Spec.Changes() || slices.ContainsFunc(j.Phases, func(p Phase) bool { return p.Kind.Changes() })
 }
 
 // Phase is one phase of a job and its record.

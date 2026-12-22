@@ -954,8 +954,12 @@ func (c *DurableClaimer) gateReason(ctx context.Context, j *Job) (string, bool, 
 		return "", false, errGatesUnread
 	}
 
-	if gates := gatesOfJob(j.Changes(), enforced); len(gates) > 0 {
-		return reasonGateCovers + (&GateError{Gates: gates}).Error(), true, nil
+	if !j.Changes() {
+		enforced = gatesOfPlan(enforced)
+	}
+
+	if len(enforced) > 0 {
+		return reasonGateCovers + (&GateError{Gates: enforced}).Error(), true, nil
 	}
 
 	return "", false, nil

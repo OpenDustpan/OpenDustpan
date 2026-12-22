@@ -110,15 +110,11 @@ type EnforcedGate struct {
 	Point string
 }
 
-// gatesOfJob returns the gates of enforced that a job meets. The argument
-// changes tells whether the job can change resources, state or the code in git. A
-// job that only plans never reaches change.planned or change.apply. Each other
-// gate stays, also one at a point that this code does not know.
-func gatesOfJob(changes bool, enforced []EnforcedGate) []EnforcedGate {
-	if changes {
-		return enforced
-	}
-
+// gatesOfPlan returns the gates of enforced that a job that only plans meets. It
+// never reaches change.planned or change.apply. Each other gate stays, also one
+// at a point that this code does not know. A job that can change resources meets
+// each gate.
+func gatesOfPlan(enforced []EnforcedGate) []EnforcedGate {
 	return slices.DeleteFunc(slices.Clone(enforced), func(g EnforcedGate) bool {
 		return g.Point == string(gate.PointChangePlanned) || g.Point == string(gate.PointChangeApply)
 	})

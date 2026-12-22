@@ -483,8 +483,12 @@ func (s *service) checkGates(ctx context.Context, unit identity.Object, spec *Sp
 		return fmt.Errorf("%w: the gates of the unit cannot be read, so the start is refused", ErrGateEnforced)
 	}
 
-	if gates := gatesOfJob(changes, enforced); len(gates) > 0 {
-		return &GateError{Gates: gates}
+	if !changes {
+		enforced = gatesOfPlan(enforced)
+	}
+
+	if len(enforced) > 0 {
+		return &GateError{Gates: enforced}
 	}
 
 	return nil
