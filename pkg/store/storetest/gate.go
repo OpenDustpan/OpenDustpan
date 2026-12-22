@@ -1550,8 +1550,10 @@ func putJoinRule(t *testing.T, s GateStore, scope gate.Scope, id gate.ID, fence 
 
 	rule := gate.ApprovalRule{
 		Scope: scope, ID: id, Version: 0,
-		Approvers: gate.Approvers{Groups: nil, GroupIDs: nil, Users: []string{"bob"}, UnitOwners: false, UserIDs: nil},
-		Count:     1, AuthorMayApprove: false, FreshAuth: gate.NoFreshAuth(), Timeout: 0,
+		Approvers: gate.Approvers{
+			Groups: nil, GroupIDs: nil, Users: []string{"bob"}, UnitOwners: false, UserIDs: nil, MachineIDs: nil,
+		},
+		Count: 1, AuthorMayApprove: false, FreshAuth: gate.NoFreshAuth(), Timeout: 0,
 	}
 	_, err := s.ApprovalRules().Put(t.Context(), rule, 0, fence, gateEntry("acme", "namespace:manage-gates"))
 	mustJoin(t, "Put(approval rule)", err)

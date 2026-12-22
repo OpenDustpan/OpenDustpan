@@ -625,7 +625,7 @@ func testReconcileWindowMachine(t *testing.T, h Harness) {
 
 	id := serviceID(t, h, bot)
 	open := windowDefault(shortWindow)
-	open.Name, open.FreshAuth, open.MachineIDs = "default/namespace/acme", gate.NoFreshAuth(), []string{id}
+	open.Name, open.FreshAuth, open.MachineIDs = recheckScoped, gate.NoFreshAuth(), []string{id}
 	windowed := open
 	windowed.FreshAuth = gate.FreshAuth{Set: true, Seconds: shortWindow}
 
@@ -633,13 +633,13 @@ func testReconcileWindowMachine(t *testing.T, h Harness) {
 
 	for _, tc := range []struct {
 		name    string
-		now     job.Gate
+		now     *job.Gate
 		fresh   bool
 		waiting bool
 	}{
-		{"no window", open, true, false},
-		{"a window", windowed, true, true},
-		{"a window with the setting off", windowed, false, true},
+		{"no window", &open, true, false},
+		{"a window", &windowed, true, true},
+		{"a window with the setting off", &windowed, false, true},
 	} {
 		j := newJob(f.unit, job.OperationRefresh, "")
 		j.Phases[0].Gates = []job.Gate{open}
@@ -652,7 +652,7 @@ func testReconcileWindowMachine(t *testing.T, h Harness) {
 
 		// The second run must not open the gate again.
 		for range 2 {
-			windowReconcile(t, h, tc.fresh, tc.now)
+			windowReconcile(t, h, tc.fresh, *tc.now)
 		}
 
 		want := job.StateDispatched
