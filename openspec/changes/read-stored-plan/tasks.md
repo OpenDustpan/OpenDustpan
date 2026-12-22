@@ -9,7 +9,7 @@
 ## 2. The readers
 
 - [x] 2.1 Read the OpenTofu plan in the NEW file `internal/tofuplan/summary.go`. Removal test of each guard: the marks, the shape of the marks, the unmarked copy, the size, the count, the depth, duplicate keys. Check: `RunPlanReader` passes with plans that OpenTofu made.
-- [ ] 2.2 Read the Pulumi preview in the NEW package `internal/pulumiplan`. The same guards. Check: `RunPlanReader` passes with previews that the Pulumi CLI made.
+- [x] 2.2 Read the Pulumi preview in the NEW package `internal/pulumiplan`. The same guards. Check: `RunPlanReader` passes with previews that the Pulumi CLI made.
 
 ## 3. The routes
 
