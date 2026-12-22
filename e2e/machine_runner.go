@@ -110,7 +110,7 @@ func (e *Env) StartMachineRunner(ctx context.Context, tb testing.TB, cfg Machine
 
 	loop, err := client.New(client.Config{
 		Server: e.URL, Transport: machineTransport{m: m}, RunnerID: m.runner.id, Key: m.runner.priv,
-		NextKey: nil, Keys: nil,
+		NextKey: nil, Keys: nil, Concurrency: 0,
 		Release: launcherRelease, Lease: m.runner.lease, Wait: 0,
 		Ticker: nil, Now: e.protocolClient().Now, Random: nil,
 		Logger: slog.New(slog.NewTextHandler(m, nil)),
