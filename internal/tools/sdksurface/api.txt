@@ -466,6 +466,8 @@ const pkg/durable.DefaultMaxFirstDelay time.Duration = 60000000000
 const pkg/durable.DefaultPollEvery time.Duration = 1000000000
 const pkg/durable.DefaultWriteTimeout time.Duration = 5000000000
 const pkg/durable.HeartbeatRetention time.Duration = 3600000000000
+const pkg/durable.MaxAvoidTime time.Duration = 3600000000000
+const pkg/durable.MaxAvoidedOwners untyped int = 16
 const pkg/durable.MaxLabels untyped int = 32
 const pkg/durable.StateCanceled pkg/durable.State = "canceled"
 const pkg/durable.StateFailed pkg/durable.State = "failed"
@@ -1136,6 +1138,7 @@ const pkg/job.OperationApply pkg/job.Operation = "apply"
 const pkg/job.OperationDestroy pkg/job.Operation = "destroy"
 const pkg/job.OperationPlan pkg/job.Operation = "plan"
 const pkg/job.OperationRefresh pkg/job.Operation = "refresh"
+const pkg/job.OthersFirst time.Duration = 120000000000
 const pkg/job.OutputPlanApply pkg/job.OutputKind = "plan-apply"
 const pkg/job.OutputPlanDisplay pkg/job.OutputKind = "plan-display"
 const pkg/job.PhaseApply pkg/job.PhaseKind = "apply"
@@ -2910,6 +2913,7 @@ func (*pkg/job.DurableClaimer).FlushGiveBackAudit(ctx context.Context)
 func (*pkg/job.DurableClaimer).Release(ctx context.Context, pc pkg/job.PhaseClaim, reason pkg/job.ReleaseReason) error
 func (*pkg/job.DurableClaimer).Renew(ctx context.Context, pc pkg/job.PhaseClaim, d time.Duration) (pkg/job.PhaseClaim, error)
 func (*pkg/job.DurableClaimer).UseApplyGate(gate pkg/job.ApplyClaimGate) error
+func (*pkg/job.DurableClaimer).UseOtherRunners(others pkg/job.OtherRunners) error
 func (*pkg/job.DurableRecorder).AppendLog(ctx context.Context, c pkg/job.PhaseClaim, step string, seq int, chunk io.Reader) error
 func (*pkg/job.DurableRecorder).AppendLogCapped(ctx context.Context, c pkg/job.PhaseClaim, chunk pkg/job.CappedChunk) error
 func (*pkg/job.DurableRecorder).BeginPlan(ctx context.Context, c pkg/job.PhaseClaim) (pkg/job.PlanRef, error)
@@ -2930,6 +2934,7 @@ func (*pkg/job.Job).NewestPlanID() string
 func (*pkg/job.LogCapError).Error() string
 func (*pkg/job.LogCapError).Is(target error) bool
 func (*pkg/job.LogCaps).PlanChunk(j *pkg/job.Job, k pkg/job.StepKey, c pkg/job.ChunkReserve, newLog *pkg/job.LogRef, lookup func(version string, seq int) (pkg/job.ChunkRow, bool, error)) (pkg/job.ChunkPlan, error)
+func (*pkg/job.OperationEnd).Refused(now time.Time) pkg/job.Refusal
 func (*pkg/job.OperationEnd).Validate() error
 func (*pkg/job.PlanRef).Binding() pkg/job.PlanBinding
 func (*pkg/job.PlanRef).Part(k pkg/job.OutputKind) *pkg/job.PlanPart
@@ -3663,6 +3668,7 @@ func (pkg/drift.Status).Valid() bool
 func (pkg/drift.Transition).BecameDrifted() bool
 func (pkg/drift.Transition).Changed() bool
 func (pkg/drift.Transition).Cleared() bool
+func (pkg/durable.Avoidance).Validate() error
 func (pkg/durable.Backoff).Delay(attempt int, rnd func() float64) time.Duration
 func (pkg/durable.Claim).Step(name string) pkg/durable.StepFence
 func (pkg/durable.ClaimRequest).Allows(kind pkg/durable.Kind, version int) bool
@@ -6149,6 +6155,7 @@ type pkg/drift/drifttest.Factory func(t *testing.T) pkg/drift/drifttest.Harness
 type pkg/drift/drifttest.Harness struct{Store pkg/drift.Store; Policies pkg/drift.PolicyStore; Checker pkg/drift.Checker; Checks pkg/drift/drifttest.CheckerFixture; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Jobs pkg/drift/drifttest.Jobs; Projection func(t *testing.T, unit pkg/graph.Unit) pkg/drift.Status; Notified func(t *testing.T, ns string) []string; Audited func(t *testing.T, ns string) int}
 type pkg/drift/drifttest.Jobs struct{DriftCheck func(t *testing.T, unit pkg/graph.Unit) pkg/job.ID; Forged func(t *testing.T, unit pkg/graph.Unit, unitID string) pkg/job.ID; Running func(t *testing.T, unit pkg/graph.Unit) pkg/job.ID; Failed func(t *testing.T, unit pkg/graph.Unit) pkg/job.ID; Canceled func(t *testing.T, unit pkg/graph.Unit) pkg/job.ID; Plain func(t *testing.T, unit pkg/graph.Unit) pkg/job.ID}
 type pkg/drift/drifttest.Window struct{Start time.Time; End time.Time}
+type pkg/durable.Avoidance struct{Owners []string; For time.Duration}
 type pkg/durable.Backoff struct{Base time.Duration; Max time.Duration}
 type pkg/durable.Beat struct{Owner string; At time.Time; Lease time.Duration; Now time.Time}
 type pkg/durable.Claim struct{Operation pkg/durable.ID; Owner string; Token int64; ExpiresAt time.Time}
@@ -6177,7 +6184,7 @@ type pkg/durable.StepContext struct{Operation pkg/durable.Operation; Fence pkg/d
 type pkg/durable.StepFence struct{Operation pkg/durable.ID; Token int64; Step string}
 type pkg/durable.StepFunc func(ctx context.Context, sc pkg/durable.StepContext) ([]byte, error)
 type pkg/durable.StepRecord struct{Name string; Result []byte; DoneAt time.Time}
-type pkg/durable.Store interface{Cancel(ctx context.Context, id pkg/durable.ID) error; Claim(ctx context.Context, req pkg/durable.ClaimRequest) (pkg/durable.Operation, error); Complete(ctx context.Context, c pkg/durable.Claim) error; CountClaimable(ctx context.Context, req pkg/durable.ClaimRequest, limit int) (int64, error); Extend(ctx context.Context, c pkg/durable.Claim, lease time.Duration) (pkg/durable.Claim, error); Fail(ctx context.Context, c pkg/durable.Claim, f pkg/durable.Failure) error; Get(ctx context.Context, id pkg/durable.ID) (pkg/durable.Operation, error); GiveBack(ctx context.Context, c pkg/durable.Claim) error; List(ctx context.Context, f pkg/durable.Filter) ([]pkg/durable.Operation, error); RecordStep(ctx context.Context, f pkg/durable.StepFence, result []byte) error; Release(ctx context.Context, c pkg/durable.Claim) error; ReleaseAtDeadline(ctx context.Context, c pkg/durable.Claim) error; Start(ctx context.Context, req pkg/durable.StartRequest) (op pkg/durable.Operation, created bool, err error)}
+type pkg/durable.Store interface{Cancel(ctx context.Context, id pkg/durable.ID) error; Claim(ctx context.Context, req pkg/durable.ClaimRequest) (pkg/durable.Operation, error); Complete(ctx context.Context, c pkg/durable.Claim) error; CountClaimable(ctx context.Context, req pkg/durable.ClaimRequest, limit int) (int64, error); Extend(ctx context.Context, c pkg/durable.Claim, lease time.Duration) (pkg/durable.Claim, error); Fail(ctx context.Context, c pkg/durable.Claim, f pkg/durable.Failure) error; Get(ctx context.Context, id pkg/durable.ID) (pkg/durable.Operation, error); GiveBack(ctx context.Context, c pkg/durable.Claim) error; List(ctx context.Context, f pkg/durable.Filter) ([]pkg/durable.Operation, error); RecordStep(ctx context.Context, f pkg/durable.StepFence, result []byte) error; Release(ctx context.Context, c pkg/durable.Claim) error; ReleaseAtDeadline(ctx context.Context, c pkg/durable.Claim) error; ReleaseAvoiding(ctx context.Context, c pkg/durable.Claim, a pkg/durable.Avoidance) error; Start(ctx context.Context, req pkg/durable.StartRequest) (op pkg/durable.Operation, created bool, err error)}
 type pkg/durable.Tick struct{Operation pkg/durable.Operation; Schedule pkg/durable.Schedule}
 type pkg/durable/durabletest.Domain interface{BumpFences(ctx context.Context) error; CreateNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Fence, error); StartWith(ctx context.Context, req pkg/durable.StartRequest, value string, hooks pkg/durable/durabletest.Hooks) (pkg/durable.Operation, error); Values(ctx context.Context) ([]string, error); WriteStep(ctx context.Context, f pkg/durable.StepFence, ns pkg/namespace.Fence, value string, hooks pkg/durable/durabletest.Hooks) error}
 type pkg/durable/durabletest.Factory func(t *testing.T) pkg/durable/durabletest.Harness
@@ -6700,13 +6707,14 @@ type pkg/job.NewLog struct{Log pkg/job.LogRef; Ref pkg/secret.ItemRef; NewKey pk
 type pkg/job.NewPlan struct{Plan pkg/job.PlanRef; Ref pkg/secret.ItemRef; NewKey pkg/job.NewItemKeyFunc}
 type pkg/job.NoopClaimObserver struct{}
 type pkg/job.Operation string
-type pkg/job.OperationEnd struct{Claim pkg/durable.Claim; Kind pkg/job.EndKind; Failure pkg/durable.Failure; Refusal bool}
+type pkg/job.OperationEnd struct{Claim pkg/durable.Claim; Kind pkg/job.EndKind; Failure pkg/durable.Failure; Refusal pkg/job.ReleaseReason; Avoid *pkg/durable.Avoidance}
 type pkg/job.Orphan struct{Job pkg/job.Job; Missing bool}
+type pkg/job.OtherRunners interface{OtherRunner(ctx context.Context, id string, refused []string, spec *pkg/job.Spec) (bool, error)}
 type pkg/job.Outcome struct{Succeeded bool; Message string}
 type pkg/job.Output struct{Kind pkg/job.OutputKind; Path string}
 type pkg/job.OutputKind string
 type pkg/job.Page struct{Jobs []pkg/job.Job; Damaged []pkg/job.DamagedRow; After pkg/job.ID}
-type pkg/job.Phase struct{Kind pkg/job.PhaseKind; Operation string; Claims int; Refusals int; Executor string; Steps []pkg/job.StepRecord; StateVersion string; Plan *pkg/job.PlanRef; Gates []pkg/job.Gate; Approvals []pkg/job.Approval; StartedAt time.Time; FinishedAt time.Time}
+type pkg/job.Phase struct{Kind pkg/job.PhaseKind; Operation string; Claims int; Refusals []pkg/job.Refusal; Executor string; Steps []pkg/job.StepRecord; StateVersion string; Plan *pkg/job.PlanRef; Gates []pkg/job.Gate; Approvals []pkg/job.Approval; StartedAt time.Time; FinishedAt time.Time}
 type pkg/job.PhaseClaim struct{Job pkg/job.ID; Phase int; Claim pkg/durable.Claim; Fence pkg/namespace.Fence}
 type pkg/job.PhaseClock struct{Jobs pkg/job.Store}
 type pkg/job.PhaseKind string
@@ -6730,6 +6738,7 @@ type pkg/job.RecorderConfig struct{Store pkg/job.RecordStore; Jobs pkg/job.Store
 type pkg/job.RedactRequest struct{Version string; Substitutions []pkg/job.Substitution; Reason string}
 type pkg/job.RedactionStore interface{CommitLogVersion(ctx context.Context, c pkg/job.LogVersionCommit) (pkg/job.LogRef, error); RedactItem(ctx context.Context, r pkg/history.Redaction, targets []string, e pkg/audit.Entry, f pkg/namespace.Fence) (pkg/history.Redaction, error); ReserveLogVersion(ctx context.Context, p pkg/job.LogVersionReserve) (pkg/job.LogRef, error)}
 type pkg/job.RefProtected interface{RefProtected(ctx context.Context, ns pkg/namespace.Name, ref string) (bool, error)}
+type pkg/job.Refusal struct{Runner string; Reason pkg/job.ReleaseReason; At time.Time; OthersFirstUntil time.Time}
 type pkg/job.ReleaseReason string
 type pkg/job.Requirement struct{Action pkg/identity.Action; Object pkg/identity.Object}
 type pkg/job.RunAs struct{UID uint32; GID uint32}

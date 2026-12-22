@@ -406,7 +406,7 @@ func dispatchPlanFixture(t *testing.T, e *env, in credentialsJob, ref *job.Trigg
 		Phases: []job.Phase{{
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
 			Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-			Refusals: 0,
+			Refusals: nil,
 		}},
 		Current:        0,
 		StartedBy:      "ada",

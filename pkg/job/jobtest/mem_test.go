@@ -1294,10 +1294,10 @@ func (m *memDB) followUp(ctx context.Context, id job.ID, k durable.Kind) error {
 
 // change makes the fields of c on next, and checks the rules of its event.
 // It keeps nothing on an error.
-// countRefusal adds 1 to Phase.Refusals when the end of c asks for it, as the
+// countRefusal adds the refusal to Phase.Refusals when the end of c asks for it, as the
 // SQL adapters do. Only a release or a failed phase takes it.
-func countRefusal(next *job.Job, c *job.Change) error {
-	if c.End == nil || !c.End.Refusal {
+func countRefusal(next *job.Job, c *job.Change, now time.Time) error {
+	if c.End == nil || c.End.Refusal == "" {
 		return nil
 	}
 
@@ -1305,7 +1305,8 @@ func countRefusal(next *job.Job, c *job.Change) error {
 		return fmt.Errorf("%w: event %s cannot count a refusal", job.ErrInvalid, c.Event)
 	}
 
-	next.Phases[next.Current].Refusals++
+	p := &next.Phases[next.Current]
+	p.Refusals = append(slices.Clone(p.Refusals), c.End.Refused(now))
 
 	return nil
 }
@@ -1322,7 +1323,7 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 		return err
 	}
 
-	if err := countRefusal(next, c); err != nil {
+	if err := countRefusal(next, c, now); err != nil {
 		return err
 	}
 
@@ -1684,7 +1685,11 @@ func (m *memDB) endOperation(ctx context.Context, cur *job.Job, c *job.Change) e
 	case job.EndFail:
 		err = m.durable.Fail(ctx, c.End.Claim, c.End.Failure)
 	case job.EndRelease:
-		err = m.durable.Release(ctx, c.End.Claim)
+		if c.End.Avoid != nil {
+			err = m.durable.ReleaseAvoiding(ctx, c.End.Claim, *c.End.Avoid)
+		} else {
+			err = m.durable.Release(ctx, c.End.Claim)
+		}
 	default:
 		err = fmt.Errorf("%w: unknown end %q", job.ErrInvalid, c.End.Kind)
 	}

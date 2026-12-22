@@ -11,7 +11,7 @@ Part of #970.
 - After a refusal, the runners that refused the phase do not get it again for 2 minutes, if another runner of the pool can take it. After that time, any runner can take it.
 - Another runner can take the phase when it is online, is not draining, is not retired and holds the labels that the job requires.
 - With no such runner, the phase goes back to the queue for all runners at once, as today.
-- The phase records each refusal with the runner, the reason and the time. The job API shows them.
+- The phase records each refusal with the runner, the reason, the time and the end of the 2 minutes. The job API shows them.
 
 ## Capabilities
 
@@ -21,7 +21,7 @@ Part of #970.
 
 ## Impact
 
-- `pkg/job`, `pkg/durable`, `internal/store`, `internal/api/runnerapi`, `internal/api/jobs`. The table `durable_operations` gets two columns in the baseline of each database.
+- `pkg/job`, `pkg/durable`, `internal/store`, `internal/runnersvc`, `internal/api/jobs`. The table `durable_operations` gets two columns in the baseline of each database.
 - The runner protocol does not change.
 
 ## ADR check

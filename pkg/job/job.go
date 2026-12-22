@@ -525,6 +525,19 @@ type Job struct {
 	StateChangedAt time.Time
 }
 
+// Refusal is one claim of a phase that a runner refused. It names the runner,
+// so that a person can find a host with a fault.
+type Refusal struct {
+	// Runner is the owner of the refused claim.
+	Runner string
+	Reason ReleaseReason
+	At     time.Time
+	// OthersFirstUntil is the time until which each runner that refused the
+	// phase leaves it to another runner. It is zero when no other runner could
+	// take the phase: then every runner can take it at once.
+	OthersFirstUntil time.Time
+}
+
 // Phase is one phase of a job and its record.
 type Phase struct {
 	Kind PhaseKind
@@ -535,8 +548,9 @@ type Phase struct {
 	// Claims counts the claims of the operation, as a record. The first
 	// claim sets 1, and each takeover adds 1.
 	Claims int
-	// Refusals counts the claims that a runner refused for this phase.
-	Refusals int
+	// Refusals are the claims that a runner refused for this phase, the
+	// oldest first. The refusal number MaxRefusals fails the phase.
+	Refusals []Refusal
 	// Executor names the runner or the instance that holds or held the
 	// last claim.
 	Executor string

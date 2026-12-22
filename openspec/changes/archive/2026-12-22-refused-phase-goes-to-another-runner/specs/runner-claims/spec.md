@@ -22,7 +22,7 @@ When a runner releases a phase with a refusal reason and another runner of the p
 
 ### Requirement: Record each refusal of a phase
 
-The server SHALL store each refusal of a phase with the ID of the runner, the refusal reason and the time, in the transaction of the release. The job API SHALL show the refusals of each phase, the oldest first. The number of refusals that fails a phase SHALL be the length of this list.
+The server SHALL store each refusal of a phase with the ID of the runner, the refusal reason and the time, in the transaction of the release. When the phase goes to another runner first, the refusal SHALL also have the end of that time. The job API SHALL show the refusals of each phase, the oldest first. The number of refusals that fails a phase SHALL be the length of this list.
 
 #### Scenario: A person looks for the faulty host
 - **WHEN** a phase failed after three refusals, and a person reads the job

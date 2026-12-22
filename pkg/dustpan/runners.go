@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/runnerpools"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
+	"opendustpan.org/opendustpan/internal/runnersvc"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -282,6 +283,22 @@ func wireClaimerGate(claimer job.Claimer, applyGate job.ApplyClaimGate, denials 
 	return nil
 }
 
+// wireOtherRunners gives the claimer the runners of the server, so that a phase
+// that a runner refused goes first to another runner. A server with no runner
+// stores has no runner that refuses a phase.
+func wireOtherRunners(cfg *settings, claimer job.Claimer) error {
+	dc, ok := claimer.(*job.DurableClaimer)
+	if !ok || cfg.runners == nil {
+		return nil
+	}
+
+	if err := dc.UseOtherRunners(runnersvc.NewOtherRunners(cfg.runners, cfg.now)); err != nil {
+		return fmt.Errorf("give the claimer the other runners: %w", err)
+	}
+
+	return nil
+}
+
 // newJobClaimer builds the claimer of runner jobs with its apply gate, and
 // returns it as the blocker of the job of a refused claim too. A server with
 // no claimer function returns nil for both. A server that keeps claims refuses
@@ -314,6 +331,10 @@ func newJobClaimer(cfg *settings, svc services, claims *workspace.ClaimRegistry)
 	applyGate := runnerapi.NewApplyClaimGate(cfg.jobStore, cfg.durableStore, claims, cfg.now)
 	if gateErr := wireClaimerGate(claimer, applyGate, denials); gateErr != nil {
 		return none, fmt.Errorf("runner api: %w", gateErr)
+	}
+
+	if err := wireOtherRunners(cfg, claimer); err != nil {
+		return none, fmt.Errorf("runner api: %w", err)
 	}
 
 	return jobClaiming{claimer: claimer, blocker: blocker}, nil

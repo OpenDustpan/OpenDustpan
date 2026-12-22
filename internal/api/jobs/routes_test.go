@@ -536,7 +536,17 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 					},
 				},
 				Approvals: nil, StartedAt: at, FinishedAt: at.Add(time.Second),
-				Refusals: 0,
+				Refusals: []job.Refusal{
+					{
+						Runner: "run-1", Reason: job.ReleaseImagePullFailed,
+						At:               time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC),
+						OthersFirstUntil: time.Date(2026, 12, 22, 12, 2, 0, 0, time.UTC),
+					},
+					{
+						Runner: "run-2", Reason: job.ReleaseLauncherExit,
+						At: time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC), OthersFirstUntil: time.Time{},
+					},
+				},
 			},
 			{
 				Kind: job.PhaseApply, Operation: "dop-internal-operation-2", Claims: 0, Executor: "", Steps: nil,
@@ -556,7 +566,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 					},
 				},
 				StartedAt: time.Time{}, FinishedAt: time.Time{},
-				Refusals: 0,
+				Refusals: nil,
 			},
 		},
 		StateChangedAt: time.Time{},
@@ -823,6 +833,9 @@ func TestJobDocument(t *testing.T) {
 		`"version":3`, `"source":"schedule"`, `"kind":"plan"`, `"kind":"apply"`, `"stateVersion":"sv-1"`, `"poolID":"pool-1"`,
 		`"profile":"prf-secret-profile"`, `"repository":"acme/infra"`, `"exitCode":0`, `"cleanupMode":"pid1"`, `"subject":"bo"`, `"verdict":"approve"`,
 		`"name":"plan","role":"tool","phase":"plan","changesResources":false`,
+		`"refusals":[{"runner":"run-1","reason":"image-pull-failed","at":"2026-12-22T12:00:00Z",` +
+			`"othersFirstUntil":"2026-12-22T12:02:00Z"},` +
+			`{"runner":"run-2","reason":"launcher-exit","at":"2026-12-22T12:00:00Z"}]`, `"refusals":[]`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body lacks %s: %s", want, body)

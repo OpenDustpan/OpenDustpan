@@ -345,6 +345,8 @@ type DurableOperation struct {
 	CreatedAtMs         int64
 	UpdatedAtMs         int64
 	RequiredLabels      string
+	AvoidOwners         string
+	AvoidUntilMs        int64
 }
 
 type DurableSchedule struct {

@@ -213,7 +213,8 @@ func (d *DurableOperations) CountClaimable(ctx context.Context, req durable.Clai
 	err = d.store.inMinimumTx(ctx, func(q *db.Queries) error {
 		var readErr error
 		n, readErr = q.CountClaimableDurableOperations(ctx, db.CountClaimableDurableOperationsParams{
-			Kinds: kinds, MaxVersions: limits, TakeCanceled: req.TakeCanceled, Labels: labels, MaxCount: int64(limit),
+			Kinds: kinds, MaxVersions: limits, TakeCanceled: req.TakeCanceled, Labels: labels, Owner: req.Owner,
+			MaxCount: int64(limit),
 		})
 		return readErr
 	})
@@ -490,6 +491,20 @@ func (d *DurableOperations) Release(ctx context.Context, c durable.Claim) error 
 	return nil
 }
 
+// ReleaseAvoiding implements durable.Store.
+func (d *DurableOperations) ReleaseAvoiding(ctx context.Context, c durable.Claim, a durable.Avoidance) error {
+	rule, err := avoidingReleaseEnd(a)
+	if err != nil {
+		return err
+	}
+
+	if err := d.end(ctx, c, rule, d.store.inControlTx); err != nil {
+		return fmt.Errorf("release durable operation %s to another owner: %w", c.Operation, err)
+	}
+
+	return nil
+}
+
 // ReleaseAtDeadline implements durable.Store.
 func (d *DurableOperations) ReleaseAtDeadline(ctx context.Context, c durable.Claim) error {
 	err := d.end(ctx, c, deadlineReleaseEnd, d.store.inControlTx)
@@ -685,6 +700,30 @@ func releaseEnd(row db.DurableOperation, now int64) (db.EndDurableClaimParams, e
 	return endParams(row, durable.StatePending, row.LastError, now, now), nil
 }
 
+// avoidingReleaseEnd returns the rule of durable.Store.ReleaseAvoiding with a:
+// the end of Release, with the owners of a when the operation returns to
+// pending.
+func avoidingReleaseEnd(a durable.Avoidance) (endRule, error) {
+	if err := a.Validate(); err != nil {
+		return nil, err
+	}
+
+	owners, err := json.Marshal(a.Owners)
+	if err != nil {
+		return nil, fmt.Errorf("encode avoided owners: %w", err)
+	}
+
+	return func(row db.DurableOperation, now int64) (db.EndDurableClaimParams, error) {
+		p, err := releaseEnd(row, now)
+		if err == nil && !row.CancelRequested {
+			p.AvoidOwners = string(owners)
+			p.AvoidUntilMs = now + a.For.Milliseconds()
+		}
+
+		return p, err
+	}, nil
+}
+
 // deadlineReleaseEnd is the rule of durable.Store.ReleaseAtDeadline: the end
 // of Release, with one more deadline release in a row when the operation
 // returns to pending. Every other end of a claim sets the count to 0. A
@@ -712,13 +751,14 @@ func giveBackEnd(row db.DurableOperation, now int64) (db.EndDurableClaimParams, 
 }
 
 // endParams returns the end of the claim of row with the next state, the
-// last error and the earliest next claim, at now. It adds no failure.
+// last error and the earliest next claim, at now. It adds no failure, and
+// clears the owners that the end of an earlier claim avoided.
 func endParams(
 	row db.DurableOperation, state durable.State, lastError string, notBeforeMs, now int64,
 ) db.EndDurableClaimParams {
 	return db.EndDurableClaimParams{
 		State: string(state), LastError: lastError, AddFailures: 0, DeadlineReleases: 0,
-		NotBeforeMs: notBeforeMs, NowMs: now, ID: row.ID,
+		NotBeforeMs: notBeforeMs, NowMs: now, ID: row.ID, AvoidOwners: "[]", AvoidUntilMs: 0,
 	}
 }
 

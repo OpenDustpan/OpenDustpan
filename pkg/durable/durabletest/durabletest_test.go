@@ -205,6 +205,7 @@ func TestSuiteSensitivity(t *testing.T) {
 		{durabletest.BreakTxStart, "a_claim_that_expires_inside_a_step_transaction_cannot_write"},
 		{durabletest.BreakExpiryCount, "only_a_takeover_of_an_expired_claim_counts_an_expiry"},
 		{durabletest.BreakMaxVersions, "a_claim_skips_a_version_above_its_limit"},
+		{durabletest.BreakAvoid, "an_avoided_owner_does_not_get_the_operation,_and_another_owner_does"},
 	}
 
 	for _, tc := range cases {

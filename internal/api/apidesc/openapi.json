@@ -5254,6 +5254,12 @@
           "plan": {
             "$ref": "#/components/schemas/JobPlan"
           },
+          "refusals": {
+            "items": {
+              "$ref": "#/components/schemas/JobRefusal"
+            },
+            "type": "array"
+          },
           "startedAt": {
             "format": "date-time",
             "type": "string"
@@ -5273,6 +5279,7 @@
           "claims",
           "gates",
           "kind",
+          "refusals",
           "steps"
         ],
         "type": "object"
@@ -5573,6 +5580,30 @@
           "after",
           "before",
           "path"
+        ],
+        "type": "object"
+      },
+      "JobRefusal": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "othersFirstUntil": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "runner": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "reason",
+          "runner"
         ],
         "type": "object"
       },

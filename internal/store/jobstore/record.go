@@ -600,7 +600,7 @@ func failPhase(ctx context.Context, tx Tx, j *job.Job, pc *job.PhaseClaim, why e
 		End: &job.OperationEnd{
 			Claim:   pc.Claim,
 			Kind:    job.EndFail,
-			Refusal: false,
+			Refusal: "", Avoid: nil,
 			Failure: durable.Failure{Message: msg, Final: true, RetryAfter: 0},
 		},
 	}

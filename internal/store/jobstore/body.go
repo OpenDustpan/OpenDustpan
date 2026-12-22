@@ -179,11 +179,18 @@ type approvalBody struct {
 	AuthAt  time.Time    `json:"authAt"`
 }
 
+type refusalBody struct {
+	Runner           string    `json:"runner"`
+	Reason           string    `json:"reason"`
+	At               time.Time `json:"at"`
+	OthersFirstUntil time.Time `json:"othersFirstUntil"`
+}
+
 type phaseBody struct {
 	Kind         string           `json:"kind"`
 	Operation    string           `json:"operation"`
 	Claims       int              `json:"claims"`
-	Refusals     int              `json:"refusals"`
+	Refusals     []refusalBody    `json:"refusals"`
 	Executor     string           `json:"executor"`
 	Steps        []stepRecordBody `json:"steps"`
 	StateVersion string           `json:"stateVersion"`
@@ -446,7 +453,7 @@ func encodePhase(p *job.Phase) phaseBody {
 		),
 		Operation:    p.Operation,
 		Claims:       p.Claims,
-		Refusals:     p.Refusals,
+		Refusals:     nil,
 		Executor:     p.Executor,
 		Steps:        nil,
 		StateVersion: p.StateVersion,
@@ -455,6 +462,12 @@ func encodePhase(p *job.Phase) phaseBody {
 		Approvals:    nil,
 		StartedAt:    p.StartedAt,
 		FinishedAt:   p.FinishedAt,
+	}
+
+	for _, r := range p.Refusals {
+		out.Refusals = append(out.Refusals, refusalBody{
+			Runner: r.Runner, Reason: string(r.Reason), At: r.At, OthersFirstUntil: r.OthersFirstUntil,
+		})
 	}
 
 	for i := range p.Steps {
@@ -527,7 +540,19 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 		Kind: job.PhaseKind(b.Kind), Operation: b.Operation, Claims: b.Claims, Executor: b.Executor, Steps: nil,
 		StateVersion: b.StateVersion, Plan: decodePlan(b.Plan), Gates: nil, Approvals: nil, StartedAt: b.StartedAt,
 		FinishedAt: b.FinishedAt,
-		Refusals:   b.Refusals,
+		Refusals:   nil,
+	}
+
+	for _, r := range b.Refusals {
+		// The API shows the reason, so a row holds only a known one.
+		reason := job.ReleaseReason(r.Reason)
+		if !reason.Counts() {
+			return job.Phase{}, fmt.Errorf("%w: %w: refusal reason", errBodyValue, ErrDamaged)
+		}
+
+		out.Refusals = append(out.Refusals, job.Refusal{
+			Runner: r.Runner, Reason: reason, At: r.At, OthersFirstUntil: r.OthersFirstUntil,
+		})
 	}
 
 	for i := range b.Steps {

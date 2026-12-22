@@ -312,7 +312,7 @@ func endOf(c job.PhaseClaim, kind job.EndKind) *job.OperationEnd {
 	return &job.OperationEnd{
 		Claim:   c.Claim,
 		Kind:    kind,
-		Refusal: false,
+		Refusal: "", Avoid: nil,
 		Failure: durable.Failure{Message: "late", Final: true, RetryAfter: 0},
 	}
 }

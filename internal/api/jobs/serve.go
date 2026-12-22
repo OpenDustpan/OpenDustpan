@@ -93,10 +93,22 @@ type stepResponse struct {
 	ChangesResources bool   `json:"changesResources"`
 }
 
+// refusalResponse is one claim of the phase that a runner refused.
+type refusalResponse struct {
+	Runner string    `json:"runner"`
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
+	// OthersFirstUntil is the time until which each runner that refused the
+	// phase leaves it to another runner. It is not there when no other runner
+	// could take the phase.
+	OthersFirstUntil *time.Time `json:"othersFirstUntil,omitempty"`
+}
+
 type phaseResponse struct {
 	Kind         string               `json:"kind"`
 	Claims       int                  `json:"claims"`
 	Executor     string               `json:"executor,omitempty"`
+	Refusals     []refusalResponse    `json:"refusals"`
 	StateVersion string               `json:"stateVersion,omitempty"`
 	Steps        []stepRecordResponse `json:"steps"`
 	Plan         *planResponse        `json:"plan,omitempty"`
@@ -445,10 +457,24 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 	return out
 }
 
+// toRefusals returns the refusals of a phase, and an empty list for none.
+func toRefusals(refusals []job.Refusal) []refusalResponse {
+	out := make([]refusalResponse, 0, len(refusals))
+
+	for _, r := range refusals {
+		out = append(out, refusalResponse{
+			Runner: r.Runner, Reason: string(r.Reason), At: r.At, OthersFirstUntil: timeOrNil(r.OthersFirstUntil),
+		})
+	}
+
+	return out
+}
+
 func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy, freshRequired bool) phaseResponse {
 	out := phaseResponse{
 		Kind: string(p.Kind), Claims: p.Claims, Executor: p.Executor, StateVersion: p.StateVersion,
-		Steps: make([]stepRecordResponse, 0, len(p.Steps)), Plan: nil, Gates: make([]gateResponse, 0, len(p.Gates)),
+		Refusals: toRefusals(p.Refusals),
+		Steps:    make([]stepRecordResponse, 0, len(p.Steps)), Plan: nil, Gates: make([]gateResponse, 0, len(p.Gates)),
 		Approvals: make([]approvalResponse, 0, len(p.Approvals)), StartedAt: timeOrNil(p.StartedAt),
 		FinishedAt: timeOrNil(p.FinishedAt),
 	}

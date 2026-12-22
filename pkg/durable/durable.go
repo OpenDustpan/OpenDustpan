@@ -233,6 +233,34 @@ func (req ClaimRequest) Labels() map[string]string {
 	return cloneLabels(req.labels)
 }
 
+// The bounds of an Avoidance.
+const (
+	// MaxAvoidedOwners bounds the owners of one Avoidance.
+	MaxAvoidedOwners = 16
+	// MaxAvoidTime bounds the time of one Avoidance, so that an operation
+	// never waits longer for another owner.
+	MaxAvoidTime = time.Hour
+)
+
+// Avoidance keeps a released operation from the claims of Owners for the time
+// For, so that another owner can take it first. After that time every owner can
+// claim the operation again. It is a preference and no access rule.
+type Avoidance struct {
+	Owners []string
+	For    time.Duration
+}
+
+// Validate returns ErrInvalid for no owner, more than MaxAvoidedOwners owners,
+// an empty owner, or a time that is below 1 millisecond or above MaxAvoidTime.
+func (a Avoidance) Validate() error {
+	if len(a.Owners) == 0 || len(a.Owners) > MaxAvoidedOwners || slices.Contains(a.Owners, "") ||
+		a.For < time.Millisecond || a.For > MaxAvoidTime {
+		return ErrInvalid
+	}
+
+	return nil
+}
+
 // Holds reports whether the labels of req hold each label of required with
 // the same value. Each label must match exactly. The claim can hold more
 // labels. Every claim holds an empty or nil required set.

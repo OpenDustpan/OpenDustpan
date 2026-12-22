@@ -360,7 +360,16 @@ Each release with a refusal reason, all rows of the table except the last, adds 
 to the count of refusals of the phase. The third one fails the phase, and the
 change `release` is `phase-failed`. The reason of the job names the last refusal,
 for example `the runner refused this phase 3 times. The last reason is
-image-pull-failed.` Another reason does not count. Use it when the runner itself
+image-pull-failed.` The job names the runner, the reason and the time of each
+refusal in the field `refusals` of the phase.
+
+After the first and the second refusal, the phase goes to another runner first.
+For 2 minutes, the runners that refused the phase do not get it. This applies
+only when another runner of the pool is online, is not draining and has the
+labels that the job requires. When there is no such runner, each runner can get
+the phase at once.
+
+Another reason does not count. Use it when the runner itself
 stops, for example `runner-stopping`.
 
 ## The job session

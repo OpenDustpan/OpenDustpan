@@ -86,14 +86,19 @@ type OperationEnd struct {
 	Kind  EndKind
 	// Failure is the failure of EndFail, and empty for the other kinds.
 	Failure durable.Failure
-	// Refusal adds 1 to Phase.Refusals of the current phase in the
-	// transaction of the end. Only EventRelease and EventPhaseFailed accept
+	// Refusal is the reason of a claim that the runner refused, or empty. The
+	// store appends a Refusal with it to Phase.Refusals of the current phase in
+	// the transaction of the end. Only EventRelease and EventPhaseFailed accept
 	// it.
-	Refusal bool
+	Refusal ReleaseReason
+	// Avoid keeps the released operation from some runners for a time, or is
+	// nil. Only EndRelease with a Refusal accepts it.
+	Avoid *durable.Avoidance
 }
 
 // Validate returns ErrInvalid for an end that names no operation, no owner or
-// no token, or a kind that is unknown.
+// no token, or a kind that is unknown, for a Refusal that does not count as a
+// refusal, and for an Avoid on another end than a refused release.
 func (e *OperationEnd) Validate() error {
 	switch {
 	case e.Claim.Operation == "" || e.Claim.Owner == "" || e.Claim.Token <= 0:
@@ -101,9 +106,38 @@ func (e *OperationEnd) Validate() error {
 			ErrInvalid)
 	case e.Kind != EndComplete && e.Kind != EndFail && e.Kind != EndRelease:
 		return fmt.Errorf("%w: unknown end %q of operation %s", ErrInvalid, e.Kind, e.Claim.Operation)
+	case e.Refusal != "" && !e.Refusal.Counts():
+		return fmt.Errorf("%w: the reason %q is no refusal", ErrInvalid, string(e.Refusal))
+	case e.Avoid != nil:
+		return e.validateAvoid()
 	default:
 		return nil
 	}
+}
+
+// Refused returns the refusal that e records at the time now of the store.
+func (e *OperationEnd) Refused(now time.Time) Refusal {
+	r := Refusal{Runner: e.Claim.Owner, Reason: e.Refusal, At: now, OthersFirstUntil: time.Time{}}
+	if e.Avoid != nil {
+		r.OthersFirstUntil = now.Add(e.Avoid.For)
+	}
+
+	return r
+}
+
+// validateAvoid returns ErrInvalid for an Avoid that is not valid, or that is on
+// another end than a refused release.
+func (e *OperationEnd) validateAvoid() error {
+	if e.Kind != EndRelease || e.Refusal == "" {
+		return fmt.Errorf("%w: only a refused release can leave operation %s to another runner", ErrInvalid,
+			e.Claim.Operation)
+	}
+
+	if err := e.Avoid.Validate(); err != nil {
+		return fmt.Errorf("%w: the runners that operation %s avoids: %w", ErrInvalid, e.Claim.Operation, err)
+	}
+
+	return nil
 }
 
 // ValidateClaim returns ErrInvalid for a change that carries a claim on
