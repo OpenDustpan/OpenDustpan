@@ -31,6 +31,9 @@ const (
 	totpTarget    = factorsTarget + "/totp/"
 )
 
+// totpNow is the fixed time of the enrollment of a TOTP factor.
+func totpNow() time.Time { return time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC) }
+
 // totpDoc is the answer of an enroll.
 type totpDoc struct {
 	ID        string `json:"id"`
@@ -65,7 +68,7 @@ func newTOTPFactorFixtureWith(t *testing.T, on *atomic.Bool) accessFixture {
 
 	return newEnrollmentCodeFixtureWith(t, func(in *apiserver.SignIn, st *sqlite.Store, codes *mfasvc.EnrollmentCodes) {
 		secrets, err := secret.NewInstallationSecrets(secret.InstallationConfig{
-			Keys: st, Wrapper: sessionkeytest.NewRingHarness(t).Wrapper, Now: time.Now,
+			Keys: st, Wrapper: sessionkeytest.NewRingHarness(t).Wrapper, Now: totpNow,
 		})
 		if err != nil {
 			t.Fatalf("secrets: %v", err)
@@ -78,7 +81,7 @@ func newTOTPFactorFixtureWith(t *testing.T, on *atomic.Bool) accessFixture {
 
 		svc, err := mfasvc.NewTOTPEnrollment(mfasvc.TOTPEnrollmentConfig{
 			TOTP: st, Passkeys: st, Persons: st, Codes: sealer, Policy: mfaSwitch{on: on}, Enrollment: codes,
-			Audit: st, Locks: st, Now: nil, Log: nil,
+			Audit: st, Locks: st, Now: totpNow, Log: nil,
 		})
 		if err != nil {
 			t.Fatalf("TOTP enrollment: %v", err)
@@ -109,7 +112,7 @@ func appCode(t *testing.T, doc totpDoc) string {
 		t.Fatalf("the secret is not base32: %v", err)
 	}
 
-	return totp.Code(raw, totp.StepOf(time.Now()))
+	return totp.Code(raw, totp.StepOf(totpNow()))
 }
 
 // enrollTOTP enrolls a pending factor with the body.
