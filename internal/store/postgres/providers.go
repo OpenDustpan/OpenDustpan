@@ -433,17 +433,33 @@ func providerRowOf(p session.ProviderConfig) (codec.ProviderConfigRow, error) {
 // providerOf maps a stored provider row to the provider.
 func providerOf(row *db.SignInProvider) (session.ProviderConfig, error) {
 	p, err := codec.FromProviderConfigRow(codec.ProviderConfigRow{
-		ProviderID: row.ProviderID, Issuer: row.Issuer, DisplayName: row.DisplayName, ClientID: row.ClientID,
-		Scopes: row.Scopes, ClientSecret: row.ClientSecret, CreatedAtMs: row.CreatedAtMs,
-		UpdatedAtMs: row.UpdatedAtMs, Version: row.Version, AutoCreate: row.AutoCreate, Enabled: row.Enabled,
-		Mode: row.Mode, OAuth: session.OAuthSettings{
+		ProviderID:   row.ProviderID,
+		Issuer:       row.Issuer,
+		DisplayName:  row.DisplayName,
+		ClientID:     row.ClientID,
+		Scopes:       row.Scopes,
+		ClientSecret: row.ClientSecret,
+		CreatedAtMs:  row.CreatedAtMs,
+		UpdatedAtMs:  row.UpdatedAtMs,
+		Version:      row.Version,
+		AutoCreate:   row.AutoCreate,
+		Enabled:      row.Enabled,
+		Mode:         row.Mode,
+		OAuth: session.OAuthSettings{
 			AuthorizationURL: row.AuthorizationUrl, TokenURL: row.TokenUrl, UserinfoURL: row.UserinfoUrl,
 			NameClaim: row.NameClaim, UsernameClaim: row.UsernameClaim,
 			EmailClaim: row.EmailClaim,
 		},
-		CASServerURL: row.CasServerUrl, CASSubjectAttribute: row.CasSubjectAttribute,
-		HeaderPreset: row.HeaderPreset, HeaderName: row.HeaderName, HeaderIssuer: row.HeaderIssuer, HeaderAudience: row.HeaderAudience,
-		HeaderKeyURL: row.HeaderKeyUrl, HeaderSignerARN: row.HeaderSignerArn, HeaderClientID: row.HeaderClientID, HeaderTrustedProxies: row.HeaderTrustedProxies,
+		CASServerURL:         row.CasServerUrl,
+		CASSubjectAttribute:  row.CasSubjectAttribute,
+		HeaderPreset:         row.HeaderPreset,
+		HeaderName:           row.HeaderName,
+		HeaderIssuer:         row.HeaderIssuer,
+		HeaderAudience:       row.HeaderAudience,
+		HeaderKeyURL:         row.HeaderKeyUrl,
+		HeaderSignerARN:      row.HeaderSignerArn,
+		HeaderClientID:       row.HeaderClientID,
+		HeaderTrustedProxies: row.HeaderTrustedProxies,
 	})
 	if err != nil {
 		return session.ProviderConfig{}, fmt.Errorf("decode sign-in provider: %w", err)

@@ -251,11 +251,29 @@ func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderIn
 
 	at := a.now().UTC()
 	p := ProviderConfig{
-		CreatedAt: at, UpdatedAt: at, ID: in.ID, Mode: mode, Issuer: in.Issuer,
-		DisplayName: in.DisplayName, ClientID: in.ClientID, SealedSecret: nil, Scopes: cleanScopes(in.Scopes),
-		OAuth: in.OAuth, CASServerURL: in.CASServerURL, CASSubjectAttribute: in.CASSubjectAttribute,
-		HeaderPreset: in.HeaderPreset, HeaderName: in.HeaderName, HeaderIssuer: in.HeaderIssuer, HeaderAudience: in.HeaderAudience, HeaderKeyURL: in.HeaderKeyURL, HeaderSignerARN: in.HeaderSignerARN, HeaderClientID: in.HeaderClientID, HeaderTrustedProxies: slices.Clone(in.HeaderTrustedProxies),
-		Version: 1, AutoCreate: in.AutoCreate, Enabled: in.Enabled,
+		CreatedAt:            at,
+		UpdatedAt:            at,
+		ID:                   in.ID,
+		Mode:                 mode,
+		Issuer:               in.Issuer,
+		DisplayName:          in.DisplayName,
+		ClientID:             in.ClientID,
+		SealedSecret:         nil,
+		Scopes:               cleanScopes(in.Scopes),
+		OAuth:                in.OAuth,
+		CASServerURL:         in.CASServerURL,
+		CASSubjectAttribute:  in.CASSubjectAttribute,
+		HeaderPreset:         in.HeaderPreset,
+		HeaderName:           in.HeaderName,
+		HeaderIssuer:         in.HeaderIssuer,
+		HeaderAudience:       in.HeaderAudience,
+		HeaderKeyURL:         in.HeaderKeyURL,
+		HeaderSignerARN:      in.HeaderSignerARN,
+		HeaderClientID:       in.HeaderClientID,
+		HeaderTrustedProxies: slices.Clone(in.HeaderTrustedProxies),
+		Version:              1,
+		AutoCreate:           in.AutoCreate,
+		Enabled:              in.Enabled,
 	}
 
 	if p.Mode == ModeOAuth {
@@ -293,38 +311,6 @@ func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderIn
 	a.alert(ctx, p.ID, alertCreate, changes)
 
 	return p, nil
-}
-
-// validate returns ErrInvalidProvider when p is not valid, or when the egress
-// rules of a refuse the URL that the server calls for p, for example a private or
-// a loopback address. No sign-in through such a provider can work.
-//
-// Defense in depth: the client of the method checks the URL and the address again
-// at each request. This check does not see the address of a host name and does not
-// replace them. It stays so that the API never stores a URL that the server must
-// not call.
-func (a *ProviderAdmin) validate(p ProviderConfig) error {
-	if err := p.Validate(); err != nil {
-		return err
-	}
-
-	name, raw := "CAS server URL", p.CASServerURL
-
-	switch p.Mode {
-	case ModeCAS:
-	case ModeHeader:
-		name, raw = "key URL", p.HeaderKeyURL
-	case ModeOIDC, ModeOAuth, ModeSAML, ModeLDAP:
-		return nil
-	default:
-		return nil
-	}
-
-	if err := a.egress.CheckURL(raw, egress.HTTPSOnly); err != nil {
-		return fmt.Errorf("%w: the %s: %w", ErrInvalidProvider, name, err)
-	}
-
-	return nil
 }
 
 // checkClientSecret refuses an empty client secret for a mode with a client,
@@ -386,17 +372,6 @@ func (a *ProviderAdmin) Update(
 	return a.write(ctx, e, &writeInput{old: old, p: p, c: c, at: at, disable: disable})
 }
 
-// checkMerged reports whether c only disables the provider, and validates the
-// merged row p when it does not. A change that only disables the provider
-// sets no field, so it checks no field.
-func (a *ProviderAdmin) checkMerged(old, p ProviderConfig, c ProviderChange) (bool, error) {
-	if disablesOnly(old, p, c) {
-		return true, nil
-	}
-
-	return false, a.validate(p)
-}
-
 // disablesOnly reports whether the change from old to p, made by c, sets the
 // provider to disabled and nothing else: p equals old except for the flag,
 // the update time and the version, and the change holds no new client secret.
@@ -451,6 +426,46 @@ func (a *ProviderAdmin) Delete(ctx context.Context, e audit.Entry, id string) er
 	a.alert(ctx, id, alertDelete, nil)
 
 	return nil
+}
+
+// validate returns ErrInvalidProvider when p is not valid, or when the egress
+// rules of a refuse the URL that the server calls for p, for example a private or
+// a loopback address. No sign-in through such a provider can work.
+//
+// Defense in depth: the client of the method checks the URL and the address again
+// at each request. This check does not see the address of a host name and does not
+// replace them. It stays so that the API never stores a URL that the server must
+// not call.
+func (a *ProviderAdmin) validate(p ProviderConfig) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
+
+	if p.Mode != ModeCAS && p.Mode != ModeHeader {
+		return nil
+	}
+
+	name, raw := "CAS server URL", p.CASServerURL
+	if p.Mode == ModeHeader {
+		name, raw = "key URL", p.HeaderKeyURL
+	}
+
+	if err := a.egress.CheckURL(raw, egress.HTTPSOnly); err != nil {
+		return fmt.Errorf("%w: the %s: %w", ErrInvalidProvider, name, err)
+	}
+
+	return nil
+}
+
+// checkMerged reports whether c only disables the provider, and validates the
+// merged row p when it does not. A change that only disables the provider
+// sets no field, so it checks no field.
+func (a *ProviderAdmin) checkMerged(old, p ProviderConfig, c ProviderChange) (bool, error) {
+	if disablesOnly(old, p, c) {
+		return true, nil
+	}
+
+	return false, a.validate(p)
 }
 
 // writeInput is a change that passed its checks: p is old with c applied, at
@@ -770,7 +785,7 @@ func providerFields() []providerField {
 		{key: "header.issuer", value: func(p ProviderConfig) string { return p.HeaderIssuer }, optional: true},
 		{key: "header.audience", value: func(p ProviderConfig) string { return p.HeaderAudience }, optional: true},
 		{key: "header.keyURL", value: func(p ProviderConfig) string { return p.HeaderKeyURL }, optional: true},
-		{key: "header.signerARN", value: func(p ProviderConfig) string { return p.HeaderSignerARN }, optional: true},
+		{key: "header.signerArn", value: func(p ProviderConfig) string { return p.HeaderSignerARN }, optional: true},
 		{key: "header.clientID", value: func(p ProviderConfig) string { return p.HeaderClientID }, optional: true},
 		{key: "header.trustedProxies", value: headerProxiesText, optional: true},
 	}

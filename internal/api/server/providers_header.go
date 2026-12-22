@@ -17,7 +17,7 @@ type providerHeader struct {
 	Issuer         string   `json:"issuer"`
 	Audience       string   `json:"audience"`
 	KeyURL         string   `json:"keyURL"`
-	SignerARN      string   `json:"signerARN"`
+	SignerARN      string   `json:"signerArn"`
 	ClientID       string   `json:"clientID"`
 	TrustedProxies []string `json:"trustedProxies"`
 	Algorithms     []string `json:"algorithms"`
@@ -33,7 +33,7 @@ type providerHeaderChange struct {
 	Issuer         *string   `json:"issuer"`
 	Audience       *string   `json:"audience"`
 	KeyURL         *string   `json:"keyURL"`
-	SignerARN      *string   `json:"signerARN"`
+	SignerARN      *string   `json:"signerArn"`
 	ClientID       *string   `json:"clientID"`
 	TrustedProxies *[]string `json:"trustedProxies"`
 }

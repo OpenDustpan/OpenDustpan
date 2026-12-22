@@ -161,7 +161,9 @@ func TestSameSettingsComparesTheHeader(t *testing.T) {
 	} {
 		var a, b session.ProviderConfig
 
-		if change(&b); !sameSettings(&a, &a) || sameSettings(&a, &b) {
+		change(&b)
+
+		if !sameSettings(&a, &a) || sameSettings(&a, &b) {
 			t.Errorf("%s: a change of the setting is not seen", name)
 		}
 	}

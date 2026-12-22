@@ -378,10 +378,26 @@ func TestProviderAdminUpdate(t *testing.T) {
 	checkUpdateEntry(t, f.store.entries[1], name)
 
 	stale := session.ProviderChange{
-		Mode: nil, Issuer: nil, DisplayName: &name, ClientID: nil, ClientSecret: nil, Scopes: nil,
-		OAuth: noOAuthChange(), CASServerURL: nil, CASSubjectAttribute: nil,
-		HeaderPreset: nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
-		HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil, AutoCreate: nil, Enabled: nil, Version: 1,
+		Mode:                 nil,
+		Issuer:               nil,
+		DisplayName:          &name,
+		ClientID:             nil,
+		ClientSecret:         nil,
+		Scopes:               nil,
+		OAuth:                noOAuthChange(),
+		CASServerURL:         nil,
+		CASSubjectAttribute:  nil,
+		HeaderPreset:         nil,
+		HeaderName:           nil,
+		HeaderIssuer:         nil,
+		HeaderAudience:       nil,
+		HeaderKeyURL:         nil,
+		HeaderSignerARN:      nil,
+		HeaderClientID:       nil,
+		HeaderTrustedProxies: nil,
+		AutoCreate:           nil,
+		Enabled:              nil,
+		Version:              1,
 	}
 	if _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", stale); !errors.Is(err, session.ErrProviderChanged) {
 		t.Fatalf("update of version 1 = %v, want ErrProviderChanged", err)
@@ -865,10 +881,26 @@ func (f alertFixture) checkChangeAlerts(t *testing.T) {
 
 	name, secret, off := "Corp SSO", "new-secret", false
 	none := session.ProviderChange{
-		Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
-		OAuth: noOAuthChange(), CASServerURL: nil, CASSubjectAttribute: nil,
-		HeaderPreset: nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
-		HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil, AutoCreate: nil, Enabled: nil, Version: 0,
+		Mode:                 nil,
+		Issuer:               nil,
+		DisplayName:          nil,
+		ClientID:             nil,
+		ClientSecret:         nil,
+		Scopes:               nil,
+		OAuth:                noOAuthChange(),
+		CASServerURL:         nil,
+		CASSubjectAttribute:  nil,
+		HeaderPreset:         nil,
+		HeaderName:           nil,
+		HeaderIssuer:         nil,
+		HeaderAudience:       nil,
+		HeaderKeyURL:         nil,
+		HeaderSignerARN:      nil,
+		HeaderClientID:       nil,
+		HeaderTrustedProxies: nil,
+		AutoCreate:           nil,
+		Enabled:              nil,
+		Version:              0,
 	}
 
 	rename := none

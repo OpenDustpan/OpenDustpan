@@ -208,8 +208,8 @@ func TestCASCallbackRefusals(t *testing.T) {
 	})
 }
 
-// jsonField returns the JSON field name with the value "x".
-func jsonField(name string) string { return `"` + name + `":"x"` }
+// secretField is a client secret in a request body.
+const secretField = `"clientSecret":"x"`
 
 // TestCASProviderRequests proves that the provider routes refuse a CAS
 // provider that is not complete or that has a setting of another mode, store
@@ -231,9 +231,9 @@ func TestCASProviderRequests(t *testing.T) {
 		"metadata server": `{"id":"campus","mode":"cas","cas":{"serverURL":"https://169.254.169.254/cas","subjectAttribute":"a"}}`,
 		"localhost":       `{"id":"campus","mode":"cas","cas":{"serverURL":"https://localhost/cas","subjectAttribute":"a"}}`,
 		"unknown field":   `{"id":"campus","mode":"cas","cas":{"serverURL":"https://cas.example/cas","subjectAttribute":"a","user":"b"}}`,
-		"client secret":   `{"id":"campus","mode":"cas",` + jsonField("clientSecret") + `,"cas":{"serverURL":"https://cas.example/cas","subjectAttribute":"a"}}`,
+		"client secret":   `{"id":"campus","mode":"cas",` + secretField + `,"cas":{"serverURL":"https://cas.example/cas","subjectAttribute":"a"}}`,
 		"client ID":       `{"id":"campus","mode":"cas","clientID":"x","cas":{"serverURL":"https://cas.example/cas","subjectAttribute":"a"}}`,
-		"cas object of OIDC": `{"id":"campus","issuer":"https://idp.example","clientID":"x",` + jsonField("clientSecret") + `,` +
+		"cas object of OIDC": `{"id":"campus","issuer":"https://idp.example","clientID":"x",` + secretField + `,` +
 			`"cas":{"serverURL":"https://cas.example/cas","subjectAttribute":"a"}}`,
 	} {
 		if rec := e.adminDo(t, http.MethodPost, path, body); rec.Code != http.StatusBadRequest {
@@ -259,7 +259,7 @@ func TestCASProviderRequests(t *testing.T) {
 	}{
 		"empty attribute":        {`{"version":1,"cas":{"subjectAttribute":""}}`, http.StatusBadRequest},
 		"empty cas object":       {`{"version":1,"cas":{}}`, http.StatusBadRequest},
-		"client secret":          {`{"version":1,` + jsonField("clientSecret") + `}`, http.StatusBadRequest},
+		"client secret":          {`{"version":1,` + secretField + `}`, http.StatusBadRequest},
 		"another mode":           {`{"version":1,"mode":"oidc"}`, http.StatusBadRequest},
 		"private server":         {`{"version":1,"cas":{"serverURL":"https://10.0.0.5/cas"}}`, http.StatusBadRequest},
 		"another attribute":      {`{"version":1,"cas":{"subjectAttribute":"mail"}}`, http.StatusConflict},
@@ -276,11 +276,33 @@ func TestCASProviderRequests(t *testing.T) {
 	}
 }
 
+// startDenials returns the number of the denied audit entries of a sign-in
+// through the provider campus that could not start.
+func (e providerEnv) startDenials(t *testing.T) int {
+	t.Helper()
+
+	n := 0
+
+	entries := e.serverEntries(t)
+	for i := range entries {
+		en := &entries[i]
+		if en.Outcome == audit.OutcomeDenied && en.Action == session.ActionSignIn &&
+			en.Subject == "sign-in:campus" && strings.Contains(en.Reason, "sign-in provider cannot start") {
+			n++
+		}
+	}
+
+	return n
+}
+
 // TestSignInProviderThatCannotStart proves that the start and the callback of a
 // stored provider whose method the server cannot make answer 502, and that the
 // refusal has one audit entry with the provider and the reason.
 func TestSignInProviderThatCannotStart(t *testing.T) {
 	t.Parallel()
+
+	const body = `{"id":"campus","mode":"cas","cas":{"serverURL":"https://cas.example/cas",` +
+		`"subjectAttribute":"employeeNumber"}}`
 
 	for name, path := range map[string]string{
 		"start": "/api/server/sign-in/campus", "callback": "/api/server/sign-in/campus/callback?state=x&ticket=ST-1",
@@ -291,34 +313,21 @@ func TestSignInProviderThatCannotStart(t *testing.T) {
 			// The environment has no CAS server, so the build of the method fails.
 			e := newProviderEnv(t)
 
-			rec := e.adminDo(t, http.MethodPost, "/api/server/sign-in-providers",
-				`{"id":"campus","mode":"cas","cas":{"serverURL":"https://cas.example/cas","subjectAttribute":"employeeNumber"}}`)
+			rec := e.adminDo(t, http.MethodPost, "/api/server/sign-in-providers", body)
 			if rec.Code != http.StatusCreated {
 				t.Fatalf("create = %d %s, want 201", rec.Code, rec.Body.String())
 			}
 
 			rec = e.get(t, path)
-			if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "identity provider is not available") {
-				t.Fatalf("%s = %d %s, want 502", name, rec.Code, rec.Body.String())
+			got := rec.Body.String()
+
+			if rec.Code != http.StatusBadGateway || !strings.Contains(got, "identity provider is not available") ||
+				strings.Contains(got, "no CAS server") {
+				t.Fatalf("%s = %d %s, want 502 with no cause", name, rec.Code, got)
 			}
 
-			if strings.Contains(rec.Body.String(), "no CAS server") {
-				t.Fatalf("the answer %s holds the cause", rec.Body.String())
-			}
-
-			found := 0
-
-			entries := e.serverEntries(t)
-			for i := range entries {
-				en := &entries[i]
-				if en.Outcome == audit.OutcomeDenied && en.Action == session.ActionSignIn &&
-					en.Subject == "sign-in:campus" && strings.Contains(en.Reason, "sign-in provider cannot start") {
-					found++
-				}
-			}
-
-			if found != 1 {
-				t.Fatalf("the audit log holds %d entries of the refusal, want 1", found)
+			if n := e.startDenials(t); n != 1 {
+				t.Fatalf("the audit log holds %d entries of the refusal, want 1", n)
 			}
 		})
 	}
