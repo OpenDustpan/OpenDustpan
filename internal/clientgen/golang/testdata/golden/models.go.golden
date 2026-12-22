@@ -139,6 +139,7 @@ const (
 	ErrorCodeBackupStillRunning                    ErrorCode = "backup.still-running"
 	ErrorCodeBackupTooManyUnverified               ErrorCode = "backup.too-many-unverified"
 	ErrorCodeBreakGlassLimitUnavailable            ErrorCode = "break-glass.limit-unavailable"
+	ErrorCodeBreakGlassNoAccessToken               ErrorCode = "break-glass.no-access-token"
 	ErrorCodeBreakGlassNotFound                    ErrorCode = "break-glass.not-found"
 	ErrorCodeBreakGlassSelfReview                  ErrorCode = "break-glass.self-review"
 	ErrorCodeChangeorderAgentDenied                ErrorCode = "changeorder.agent-denied"

@@ -32,6 +32,8 @@ const (
 	ReasonNamespaceService Reason = "namespace service principal"
 	// ReasonHousekeeping is a token of a housekeeping principal.
 	ReasonHousekeeping Reason = "housekeeping principal"
+	// ReasonBreakGlass is a token of a break-glass account.
+	ReasonBreakGlass Reason = "break-glass account"
 	// ReasonTokenInactive is a token that the policy counts as inactive.
 	ReasonTokenInactive Reason = "token inactive"
 	// ReasonAccountInactive is a token whose account the policy counts as inactive.
@@ -53,6 +55,7 @@ func Reasons() []Reason {
 		ReasonPrincipalDisabled,
 		ReasonNamespaceService,
 		ReasonHousekeeping,
+		ReasonBreakGlass,
 		ReasonTokenInactive,
 		ReasonAccountInactive,
 		ReasonUnknownKind,

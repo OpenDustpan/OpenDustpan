@@ -213,6 +213,27 @@ cannot read. The sessions of other people do not read the setting, so they
 are not refused. To find the cause, read the setting with
 `GET /api/dustpan/v1/settings`.
 
+## No access token
+
+A break-glass account acts only through its console session. An access token
+lives longer than the session and has no typed reason, so the account gets none:
+
+- `POST /api/dustpan/v1/me/tokens` and
+  `POST /api/dustpan/v1/me/tokens/{id}/rotate` answer 403 with the error code
+  `break-glass.no-access-token`.
+- The server refuses each request with a token that the account already has. The
+  answer is 401, and the
+  [entry of the refused token](audit-log.md#refused-access-token-entries) has the
+  reason `break-glass account`.
+
+The account can still list its tokens and revoke them. The list can show such a
+token as active, because only its expiry or a revoke ends it.
+
+The Pulumi CLI and the OpenTofu CLI sign in with an access token, so a person
+cannot use them as a break-glass account. In the session, the person can
+repair the access of a normal account and then use the CLI with a token of that
+account.
+
 ## The alert after failed assertions
 
 Each failed passkey response for a credential of a break-glass account counts

@@ -326,6 +326,13 @@ suffix" for each reason that gets this text.
   stops with the code `principal.break-glass-password` and changes nothing
   ([Other paths](../guides/break-glass-accounts.md#other-paths)). A response
   that carries this error answers 409 with the same code.
+<!-- code-rule: accesstoken.ErrBreakGlassToken -->
+- A break-glass account gets no access token and acts only through its console
+  session. The server refuses to make or rotate a token of the account with 403
+  and the code `break-glass.no-access-token`, and writes a failure entry. It
+  refuses each request with a token that the account already has with 401, and
+  the audit entry has the reason `break-glass account`
+  ([No access token](../guides/break-glass-accounts.md#no-access-token)).
 <!-- code-rule: breakglass.ErrSelfReview -->
 - A person who took part in a break-glass use cannot record the verdict of its
   review. The rule compares the reviewer, without case, with the subject of

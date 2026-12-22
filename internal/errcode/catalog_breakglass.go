@@ -9,6 +9,9 @@ const (
 	// BreakGlassNotFound means that no break-glass account has the ID, or that
 	// the passkey does not belong to the account.
 	BreakGlassNotFound = "break-glass.not-found"
+	// BreakGlassNoToken means that a break-glass account asked for an access
+	// token. The account acts only through its console session.
+	BreakGlassNoToken = "break-glass.no-access-token"
 )
 
 // breakGlassSpecs are the codes of the reviews of the break-glass uses and of
@@ -28,6 +31,11 @@ func breakGlassSpecs() []Spec {
 		{
 			Code:    BreakGlassNotFound,
 			Meaning: "no break-glass account has the ID, or the passkey does not belong to the account",
+			Args:    nil,
+		},
+		{
+			Code:    BreakGlassNoToken,
+			Meaning: "a break-glass account gets no access token and acts only through its console session",
 			Args:    nil,
 		},
 	}

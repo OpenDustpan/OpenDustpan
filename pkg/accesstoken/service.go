@@ -1132,7 +1132,7 @@ func (s *Service) makerID(ctx context.Context, spec tokenSpec) (string, error) {
 
 // checkRotateOwner returns ErrPrincipalNotFound when the principal of t
 // was deleted, and the error of refuseReservedOwner when it is the namespace
-// service principal or a housekeeping principal.
+// service principal, a housekeeping principal or a break-glass account.
 func (s *Service) checkRotateOwner(ctx context.Context, t Token) error {
 	p, err := s.principals.GetPrincipal(ctx, t.PrincipalID)
 	if errors.Is(err, principal.ErrNotFound) {
@@ -1147,7 +1147,7 @@ func (s *Service) checkRotateOwner(ctx context.Context, t Token) error {
 }
 
 // refuseReservedTokenOwner refuses the use of a token of the namespace
-// service principal or of a housekeeping principal.
+// service principal, of a housekeeping principal or of a break-glass account.
 //
 // Defense in depth: no token is made for these subjects, and the
 // authenticator chain of the server refuses them too. This check stays so
@@ -1162,6 +1162,14 @@ func refuseReservedTokenOwner(m Match) error {
 		return refuse(ReasonHousekeeping, m.Token.ID, err)
 	}
 
+	// Defense in depth: Create and Rotate make no token for a break-glass
+	// account. This check stays so that a token from before the account became
+	// one, or a token row of a restore, never acts outside the time limit and
+	// the audit of the break-glass session; it does not rely on them.
+	if m.Owner.BreakGlass {
+		return refuse(ReasonBreakGlass, m.Token.ID, ErrBreakGlassToken)
+	}
+
 	return nil
 }
 
@@ -1169,7 +1177,8 @@ func refuseReservedTokenOwner(m Match) error {
 // principal.ErrReservedSubject, for a principal record with the subject of
 // the namespace service principal, and ErrNoTokenForKind, wrapped with
 // principal.ErrHousekeepingPrincipal, for a housekeeping principal or a
-// record that looks like one: neither has a token.
+// record that looks like one: neither has a token. It returns
+// ErrBreakGlassToken for a break-glass account.
 func refuseReservedOwner(p principal.Principal) error {
 	if identity.IsNamespaceServiceSubject(p.Subject) {
 		return fmt.Errorf("%w: the namespace service principal gets no access token: %w",
@@ -1178,6 +1187,13 @@ func refuseReservedOwner(p principal.Principal) error {
 
 	if err := principal.RefuseHousekeepingCredential(p.ID, p.Subject, p.Source); err != nil {
 		return fmt.Errorf("%w: a housekeeping principal gets no access token: %w", ErrNoTokenForKind, err)
+	}
+
+	// Defense in depth: AuthenticateToken refuses a token of a break-glass
+	// account too. This check stays so that the account never gets a credential
+	// that lives longer than its session; it does not rely on that refusal.
+	if p.BreakGlass {
+		return ErrBreakGlassToken
 	}
 
 	return nil
