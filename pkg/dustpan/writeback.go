@@ -25,10 +25,16 @@ const (
 	writeBackCleanupLoops = 4
 )
 
+var errCleanerPorts = errors.New(
+	"write-back cleanup: the namespace store has no audit log or no state of the installation",
+)
+
 // newWriteBackCleaner builds the cleanup of write-back jobs, the operation
 // job.abandon. It returns false when the server lacks a port that the cleanup
 // needs: the job store, the durable store, the namespace service, the Git host
-// service, the authorizer, the state of the installation or the audit log.
+// service or the authorizer. A namespace store without the state of the
+// installation or without the audit log is an error: the job store starts the
+// operations in any case, and nothing would run them.
 func newWriteBackCleaner(svc services, cfg *settings) (*writebacksvc.Cleaner, bool, error) {
 	if cfg.jobStore == nil || cfg.durableStore == nil || svc.namespaces == nil || svc.forgeSvc == nil ||
 		cfg.authorizer == nil {
@@ -39,7 +45,7 @@ func newWriteBackCleaner(svc services, cfg *settings) (*writebacksvc.Cleaner, bo
 	log, hasAudit := cfg.namespaceStore.(job.DenialAuditor)
 
 	if !hasState || !hasAudit {
-		return nil, false, nil
+		return nil, false, errCleanerPorts
 	}
 
 	housekeeper, err := housekeepingPrincipalOf(writeBackCleanupPurpose)

@@ -34,7 +34,8 @@ Write-back is the executor that commits API config edits to the git host. It run
 
    Each change on the Git host has its entry before the call: `closing` before the close of the review request, and `deleting` before the delete. In maintenance mode the server can write no entry, so the operation waits and calls nothing.
 
-   The start key of the operation holds the time of the end of the job. A restore can bring back a job that did not end and keep the finished operation of its earlier end. The next end of the job then starts a new operation.
+   The start key of the operation holds the time of the end of the job. A restore can bring back a job that did not end and keep the finished operation of its earlier end. The next end of the job then starts a new operation, and an operation of an earlier end does nothing.
+   One case stays open: a backup can hold a job that ended and has no result of its cleanup yet. When the restored server knows the operation as finished, no cleanup starts again. The job then shows no cleanup, and a person removes the branch.
 
    A direct push never starts this operation, because its branch is the branch of a person. The store does not start it, and the handler checks the delivery again and does not rely on the store.
    A direct push stays: a push cannot be undone. A server can stop after the push and before the record, and a person can cancel before a takeover. A live executor can also fail to learn the result of its push. A canceled job whose executor records the delivery waits for the state version, as ADR 100 decision 7 says. When the deliver phase of a canceled direct push had a claim and ends with no record of a delivery, the job ends `canceled`, as ADR 100 decision 14 says, with a reason that says that the commit can be on the branch and names the trailer to search for. ADR 100 decision 7 holds: the job does not hide the commit.
