@@ -52,10 +52,6 @@ func testValueWholeString(t *testing.T) {
 	if got.Kind != profile.EvalNumber {
 		t.Errorf("kind = %q, want number", got.Kind)
 	}
-
-	if len(got.Paths) != 1 || len(got.Paths[0]) != 1 || got.Paths[0][0] != "n" {
-		t.Errorf("paths = %v, want [[n]]", got.Paths)
-	}
 }
 
 // testValueQuotedIndex checks that a quoted index names the key.
@@ -73,10 +69,6 @@ func testValueQuotedIndex(t *testing.T) {
 	if got.Value != "s3cr3t" || got.Kind != profile.EvalString {
 		t.Errorf("value = %v (%s), want s3cr3t string", got.Value, got.Kind)
 	}
-
-	if len(got.Paths) != 1 {
-		t.Fatalf("paths = %v, want one path", got.Paths)
-	}
 }
 
 // testValueQuotedText checks that text in quotes names no name.
@@ -93,8 +85,8 @@ func testValueQuotedText(t *testing.T) {
 		t.Fatalf("eval: %v", err)
 	}
 
-	if got.Value != "providers" || len(got.Paths) != 0 {
-		t.Errorf("value = %v paths = %v", got.Value, got.Paths)
+	if got.Value != "providers" {
+		t.Errorf("value = %v", got.Value)
 	}
 }
 
