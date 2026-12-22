@@ -1006,6 +1006,8 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 				backupColUpdatedAtMs,
 				backupColDeletedAtMs,
 				"closed_to_identity_provider",
+				"trusted_by",
+				"trusted_at_ms",
 			},
 		},
 		{

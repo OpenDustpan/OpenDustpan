@@ -8727,6 +8727,30 @@ func (q *Queries) GetGroup(ctx context.Context, id string) (GetGroupRow, error) 
 	return i, err
 }
 
+const getGroupClaimState = `-- name: GetGroupClaimState :one
+SELECT source, closed_to_identity_provider, trusted_by, trusted_at_ms
+FROM principal_groups WHERE id = ? AND deleted_at_ms IS NULL
+`
+
+type GetGroupClaimStateRow struct {
+	Source                   string
+	ClosedToIdentityProvider bool
+	TrustedBy                string
+	TrustedAtMs              sql.NullInt64
+}
+
+func (q *Queries) GetGroupClaimState(ctx context.Context, id string) (GetGroupClaimStateRow, error) {
+	row := q.db.QueryRowContext(ctx, getGroupClaimState, id)
+	var i GetGroupClaimStateRow
+	err := row.Scan(
+		&i.Source,
+		&i.ClosedToIdentityProvider,
+		&i.TrustedBy,
+		&i.TrustedAtMs,
+	)
+	return i, err
+}
+
 const getIdempotencyRecord = `-- name: GetIdempotencyRecord :one
 SELECT fingerprint, token, status, headers, body, created_at_ms
 FROM idempotency_records
@@ -19997,6 +20021,50 @@ func (q *Queries) ListGroupMembers(ctx context.Context, arg ListGroupMembersPara
 	return items, nil
 }
 
+const listGroupTrusts = `-- name: ListGroupTrusts :many
+SELECT id, trusted_by, trusted_at_ms FROM principal_groups
+WHERE id IN (/*SLICE:ids*/?) AND deleted_at_ms IS NULL AND trusted_at_ms IS NOT NULL
+`
+
+type ListGroupTrustsRow struct {
+	ID          string
+	TrustedBy   string
+	TrustedAtMs sql.NullInt64
+}
+
+func (q *Queries) ListGroupTrusts(ctx context.Context, ids []string) ([]ListGroupTrustsRow, error) {
+	query := listGroupTrusts
+	var queryParams []interface{}
+	if len(ids) > 0 {
+		for _, v := range ids {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(ids))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListGroupTrustsRow
+	for rows.Next() {
+		var i ListGroupTrustsRow
+		if err := rows.Scan(&i.ID, &i.TrustedBy, &i.TrustedAtMs); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listGroups = `-- name: ListGroups :many
 SELECT g.id, g.name, g.description, g.source, g.created_at_ms, g.updated_at_ms, g.closed_to_identity_provider,
   (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS member_count
@@ -29886,6 +29954,31 @@ func (q *Queries) SetGitHostDefault(ctx context.Context, arg SetGitHostDefaultPa
 		arg.Namespace,
 		arg.ID,
 		arg.IfVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setGroupTrust = `-- name: SetGroupTrust :execrows
+UPDATE principal_groups SET trusted_by = ?, trusted_at_ms = ?, updated_at_ms = ?
+WHERE id = ? AND deleted_at_ms IS NULL
+`
+
+type SetGroupTrustParams struct {
+	TrustedBy   string
+	TrustedAtMs sql.NullInt64
+	UpdatedAtMs int64
+	ID          string
+}
+
+func (q *Queries) SetGroupTrust(ctx context.Context, arg SetGroupTrustParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setGroupTrust,
+		arg.TrustedBy,
+		arg.TrustedAtMs,
+		arg.UpdatedAtMs,
+		arg.ID,
 	)
 	if err != nil {
 		return 0, err

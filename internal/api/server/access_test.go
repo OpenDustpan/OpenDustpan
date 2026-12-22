@@ -371,7 +371,8 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		})
 	}
 
-	principals = withTestPeriod(principals.WithInstallationReach(authz), parts.testPeriod)
+	principals = withTestPeriod(principals.WithInstallationReach(authz), parts.testPeriod).
+		WithGroupTrust(grants, noFreshStepGuard(t))
 
 	tokens, err := accesstoken.NewService(accesstoken.Config{
 		Makers:     grants,

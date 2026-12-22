@@ -224,7 +224,7 @@ CREATE TABLE principal_groups (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     deleted_at_ms INTEGER
-, closed_to_identity_provider INTEGER NOT NULL DEFAULT 0) STRICT;
+, closed_to_identity_provider INTEGER NOT NULL DEFAULT 0, trusted_by TEXT NOT NULL DEFAULT '', trusted_at_ms INTEGER, CHECK ((trusted_at_ms IS NULL) = (trusted_by = ''))) STRICT;
 
 CREATE TABLE group_members (
     group_id      TEXT    NOT NULL REFERENCES principal_groups (id),

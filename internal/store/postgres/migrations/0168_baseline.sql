@@ -1291,7 +1291,10 @@ CREATE TABLE principal_groups (
     created_at_ms bigint NOT NULL,
     updated_at_ms bigint NOT NULL,
     deleted_at_ms bigint,
-    closed_to_identity_provider boolean DEFAULT false NOT NULL
+    closed_to_identity_provider boolean DEFAULT false NOT NULL,
+    trusted_by text DEFAULT ''::text NOT NULL,
+    trusted_at_ms bigint,
+    CONSTRAINT principal_groups_trust_check CHECK (((trusted_at_ms IS NULL) = (trusted_by = ''::text)))
 );
 
 CREATE TABLE principal_session_generations (

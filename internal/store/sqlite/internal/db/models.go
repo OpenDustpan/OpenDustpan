@@ -1164,6 +1164,8 @@ type PrincipalGroup struct {
 	UpdatedAtMs              int64
 	DeletedAtMs              sql.NullInt64
 	ClosedToIdentityProvider bool
+	TrustedBy                string
+	TrustedAtMs              sql.NullInt64
 }
 
 type PrincipalSessionGeneration struct {
