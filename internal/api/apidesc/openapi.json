@@ -13171,7 +13171,7 @@
       },
       "WarningEntry": {
         "properties": {
-          "code": {
+          "kind": {
             "type": "string"
           },
           "message": {
@@ -13179,7 +13179,7 @@
           }
         },
         "required": [
-          "code",
+          "kind",
           "message"
         ],
         "type": "object"

@@ -28,7 +28,7 @@ type blockWire struct {
 
 // warningWire is one warning about a revision.
 type warningWire struct {
-	Code    string `json:"code"`
+	Kind    string `json:"kind"`
 	Message string `json:"message"`
 }
 
@@ -111,7 +111,7 @@ func TestReadShowsFlagsAndWarnings(t *testing.T) {
 		t.Errorf("the login block shows no flag: %s", got.body)
 	}
 
-	want := []warningWire{{Code: "default-access", Message: "1 entry has no access. Plans receive it."}}
+	want := []warningWire{{Kind: "default-access", Message: "1 entry has no access. Plans receive it."}}
 	if !slices.Equal(body.Warnings, want) {
 		t.Errorf("warnings = %+v", body.Warnings)
 	}
