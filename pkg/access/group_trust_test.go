@@ -386,11 +386,8 @@ func TestOpenAClosedGroupNeedsTheReachOfTheCaller(t *testing.T) {
 			caller := f.person(t, "mia")
 			f.grant(t, prn("mia"), f.customRole(t, tc.actions...).ID, identity.ServerObject())
 
-			for subject, role := range map[access.Subject]string{group: tc.groupRole, prn("mia"): tc.callerRole} {
-				if role != "" {
-					f.grant(t, subject, role, identity.ServerObject())
-				}
-			}
+			f.grantRole(t, group, tc.groupRole)
+			f.grantRole(t, prn("mia"), tc.callerRole)
 
 			open := false
 			_, err := trustService(t, f, f.svc, f.store).UpdateGroup(t.Context(), testEntry(), caller, group.ID,
@@ -405,6 +402,15 @@ func TestOpenAClosedGroupNeedsTheReachOfTheCaller(t *testing.T) {
 				t.Fatalf("group = %+v, %v; want closed = %v", got, err, !tc.allow)
 			}
 		})
+	}
+}
+
+// grantRole stores a grant of role on the installation, unless role is empty.
+func (f *fixture) grantRole(t *testing.T, subject access.Subject, role string) {
+	t.Helper()
+
+	if role != "" {
+		f.grant(t, subject, role, identity.ServerObject())
 	}
 }
 
