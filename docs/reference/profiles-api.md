@@ -614,12 +614,12 @@ parameters:
 | Answer | Cause and next step |
 | --- | --- |
 | 400 `profile.invalid` | A field is not valid, or the tagged revision reads a retracted revision |
-| 403 `access.denied` | An action is missing. The message names the action |
+| 403 `access.denied` | An action is missing. The message names the action. This answer can show that the profile or the object exists |
 | 403 `profile.attachment-authority` | The credential cannot be an authority. Use a user or a service account |
 | 404 `profile.not-found` | No such profile, tag or attachment. List them with `GET /profiles` |
 | 404 `profile.object-not-found` | No such unit or collection in the namespace |
 | 409 `profile.conflict` | The object holds the profile or the position already |
-| 422 `profile.limit` | The object holds 20 attachments |
+| 422 `profile.limit` | The object holds 20 attachments. Or the profile reads more than 64 revisions, more than 16 levels of imports, or more than 256 named revisions and tags |
 | 422 `profile.reference` | An import names a profile that is gone, or that was made again after the save. Save a new revision |
 
 ## Concurrency
