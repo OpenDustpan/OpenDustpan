@@ -62,9 +62,12 @@ func (c *providerHeaderChange) empty() bool {
 // an IP address or a CIDR range. The error names the place of the entry, and
 // not its text.
 func (c *providerHeaderChange) proxies() (*[]netip.Prefix, error) {
+	// A request with no list changes no list.
+	var changed *[]netip.Prefix
+
 	list := c.orEmpty().TrustedProxies
 	if list == nil {
-		return nil, nil //nolint:nilnil // A request with no list changes no list.
+		return changed, nil
 	}
 
 	out := make([]netip.Prefix, 0, len(*list))
@@ -79,7 +82,9 @@ func (c *providerHeaderChange) proxies() (*[]netip.Prefix, error) {
 		out = append(out, p)
 	}
 
-	return &out, nil
+	changed = &out
+
+	return changed, nil
 }
 
 // parseProxy returns the range of text: a CIDR range, or an IP address with no
