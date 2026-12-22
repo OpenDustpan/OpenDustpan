@@ -29,7 +29,7 @@ The parts land in this order, each in its own pull request: the spec, 1, 2, 3, 4
 - [ ] 3.3 SECURITY. The fence and the namespace of each write. Test: the cases of `testFence` and `testForeignNamespace` of the suite. Removal test: remove the fence check, and the case fails. Denial entry: none; a stale fence is a retry of the worker and not a refusal of a caller.
 - [ ] 3.4 SECURITY. A stored row is not trusted. Test: `TestDecodeHostile`, one row for each field that is not valid, with a request that does not match its key. Removal test: remove a check, and its row fails. Denial entry: none; the store fails with an error of the server.
 - [ ] 3.5 The sweep never takes the snapshot of a job that starts or is open. Test: the cases of the suite for each state of a job and for a job with a link and no row. On PostgreSQL, `TestSourceSnapshotRowLock` proves that `Begin` and `Retire` wait for each other.
-- [ ] 3.6 A fetch that ends with no result does not block its commit. Test: the case `testLostFetch` of the suite, for each end state of a durable operation. Removal test: remove the read of the operation, and the case fails.
+- [x] 3.6 A fetch that ends with no result does not block its commit. Test: the case `testLostFetch` of the suite, for each end state of a durable operation. Removal test: remove the read of the operation, and the case fails.
 
 ## 4. The operation `source.fetch`
 

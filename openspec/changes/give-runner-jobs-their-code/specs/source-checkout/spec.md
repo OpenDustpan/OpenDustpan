@@ -18,7 +18,7 @@ The launcher SHALL read a git pack of version 2 or 3 in the object format SHA-1 
 
 ### Requirement: The pack is bounded
 
-The launcher SHALL hold at most one object of a pack in memory. It SHALL refuse a pack above 2 GiB, a pack whose objects are more than 8 GiB together after decompression, an object above 512 MiB that takes part in a delta, and a checkout above 8 GiB or 500,000 files, links and directories. It SHALL refuse a pack above 1,000,000 objects, a tree above 64 MiB, a path above 4,096 bytes, a name above 255 bytes and a link target above 4,095 bytes. It SHALL stop the work after 30 minutes. Each error SHALL name the limit and its value.
+The launcher SHALL hold at most one object of a pack in memory. It SHALL refuse a pack above 2 GiB, a pack whose objects are more than 8 GiB together after decompression, an object above 512 MiB that takes part in a delta, and a checkout above 8 GiB or 500,000 files, links and directories.
 
 #### Scenario: A small pack of a very large object
 - **WHEN** the objects of a pack are larger than the limit after decompression
@@ -27,6 +27,14 @@ The launcher SHALL hold at most one object of a pack in memory. It SHALL refuse 
 #### Scenario: A tree that repeats itself
 - **WHEN** a few trees name each other so that the commit has more than 500,000 entries
 - **THEN** the launcher stops at the limit and writes no file
+
+### Requirement: The parts of a commit are bounded
+
+The launcher SHALL refuse a pack above 1,000,000 objects, a tree above 64 MiB, a path above 4,096 bytes, a name above 255 bytes and a link target above 4,095 bytes. It SHALL stop the work after 30 minutes. Each error SHALL name the limit and its value.
+
+#### Scenario: A path that is too long
+- **WHEN** a commit has a file whose path has 4,097 bytes
+- **THEN** the launcher writes no file, and the error names the limit of 4,096 bytes
 
 ### Requirement: No file is written before every check of the content has passed
 
