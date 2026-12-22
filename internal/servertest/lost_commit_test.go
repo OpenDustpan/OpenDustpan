@@ -331,8 +331,11 @@ func loseCommit(lab *lostLab, write lostWrite, n int, tally *lostTally) bool {
 }
 
 // TestRepeatedStateWriteAddsNoRow sends the same state write of the HTTP
-// backend two times with no fault. The repeat succeeds, and the database gets
-// no second version, audit entry or notification for it.
+// backend two times with no fault. The first one adds a version and its change
+// event. The repeat succeeds, and the database gets no second version and no
+// second event for it. It gets no audit entry and no notification either. The
+// test counts only the rows that name the workspace, because the scheduled work
+// of the server writes rows of its own at any time.
 func TestRepeatedStateWriteAddsNoRow(t *testing.T) {
 	t.Parallel()
 
@@ -341,30 +344,30 @@ func TestRepeatedStateWriteAddsNoRow(t *testing.T) {
 	lab.want(tofuRequest("LOCK", name, "", servertest.Token, tofuLock("first")), http.StatusOK)
 
 	write := tofuRequest(http.MethodPost, name, "?ID=first", servertest.Token, firstState)
-	before := lab.writeRows()
+	before := lab.writeRows(name)
 
 	lab.want(write, http.StatusOK)
 
-	after := lab.writeRows()
-	if after.versions != before.versions+1 {
-		t.Fatalf("the first write: %+v, then %+v, want one more version", before, after)
+	after := lab.writeRows(name)
+	if after.versions != before.versions+1 || after.events != before.events+1 {
+		t.Fatalf("the first write: %+v, then %+v, want one more version and one more event", before, after)
 	}
 
 	lab.want(write, http.StatusOK)
 
-	if got := lab.writeRows(); got != after {
-		t.Fatalf("the repeat: %+v, then %+v, want no new row; the newest audit entries: %v",
-			after, got, lab.newestAudits())
+	if got := lab.writeRows(name); got != after {
+		t.Fatalf("the repeat: %+v, then %+v, want no new row", after, got)
 	}
 }
 
-// writeRows counts the rows that a state write can add.
+// writeRows counts the rows of one workspace that a state write can add.
 type writeRows struct {
-	versions, audits, notifications int
+	versions, events, audits, notifications int
 }
 
-// writeRows reads the counts from the database.
-func (l *lostLab) writeRows() writeRows {
+// writeRows reads the counts of the workspace of the lab, which is called name,
+// from the database.
+func (l *lostLab) writeRows(name string) writeRows {
 	l.t.Helper()
 
 	conn, err := pgx.Connect(l.t.Context(), l.cluster.SchemaURL())
@@ -374,38 +377,18 @@ func (l *lostLab) writeRows() writeRows {
 
 	var rows writeRows
 
-	err = conn.QueryRow(l.t.Context(), `SELECT (SELECT count(*) FROM state_versions),
-		(SELECT count(*) FROM audit_entries), (SELECT count(*) FROM notification_deliveries)`).
-		Scan(&rows.versions, &rows.audits, &rows.notifications)
+	err = conn.QueryRow(l.t.Context(), `SELECT
+		(SELECT count(*) FROM state_versions WHERE workspace_id = $1),
+		(SELECT count(*) FROM inventory_changes WHERE unit_id = $1),
+		(SELECT count(*) FROM audit_entries WHERE object_id = $1 OR object = $2),
+		(SELECT count(*) FROM notifications WHERE object_id = $1 OR object = $2)`,
+		l.workspace, "opentofu:acme/"+name).
+		Scan(&rows.versions, &rows.events, &rows.audits, &rows.notifications)
 	if err = errors.Join(err, conn.Close(l.t.Context())); err != nil {
 		l.t.Fatalf("count the rows: %v", err)
 	}
 
 	return rows
-}
-
-// newestAudits returns the scope, the subject, the action and the object of the
-// newest audit entries.
-func (l *lostLab) newestAudits() []string {
-	l.t.Helper()
-
-	conn, err := pgx.Connect(l.t.Context(), l.cluster.SchemaURL())
-	if err != nil {
-		l.t.Fatalf("connect: %v", err)
-	}
-
-	rows, err := conn.Query(l.t.Context(), `SELECT concat_ws(' ', namespace, sequence, subject, action, object)
-		FROM audit_entries ORDER BY at_ms DESC, sequence DESC LIMIT 4`)
-	if err != nil {
-		l.t.Fatalf("read the newest audit entries: %v", errors.Join(err, conn.Close(l.t.Context())))
-	}
-
-	entries, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err = errors.Join(err, conn.Close(l.t.Context())); err != nil {
-		l.t.Fatalf("read the newest audit entries: %v", err)
-	}
-
-	return entries
 }
 
 // updatePathOf returns the update path of the stack of the lab.
