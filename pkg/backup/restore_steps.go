@@ -685,6 +685,10 @@ func (s *RestoreService) stepCheck(ctx context.Context, sc durable.StepContext, 
 		return nil, fmt.Errorf("check the binary of restore %s: %w", in.ID, err)
 	}
 
+	if err := s.checkKeptAccess(ctx, sc, in); err != nil {
+		return nil, err
+	}
+
 	check := backupKeyCheck{target: s.target, peeker: s.live, id: in.BackupID, manifest: manifest, key: s.key}
 	if err := check.run(ctx); err != nil {
 		return nil, err
@@ -705,6 +709,41 @@ func (s *RestoreService) stepCheck(ctx context.Context, sc durable.StepContext, 
 	}
 
 	return nil, nil
+}
+
+// checkKeptAccess refuses a restore that keeps the access tables when a
+// current access row names an entity that is not the same one in the backup.
+// It runs before maintenance mode and before the backup of the live data, and
+// also for a check-only restore, so the preview gives the refusal of the run.
+//
+// Defense in depth: the swap makes the same check under its own lock. This
+// check stays so that the refusal comes before any change; the swap does not
+// rely on it, because the live data can change between the two.
+func (s *RestoreService) checkKeptAccess(ctx context.Context, sc durable.StepContext, in restoreInput) error {
+	if !s.decideSwap(ctx, in).KeepAccessTables {
+		return nil
+	}
+
+	_, area, err := stageResultOf(sc.Operation)
+	if err != nil {
+		return err
+	}
+
+	if err := s.live.CheckKeptAccess(ctx, area); err != nil {
+		return fmt.Errorf("check the kept access tables of restore %s: %w", in.ID, err)
+	}
+
+	return nil
+}
+
+// decideSwap makes the swap decision of in, with the decision of a test when
+// one is set.
+func (s *RestoreService) decideSwap(ctx context.Context, in restoreInput) SwapDecision {
+	if s.decide != nil {
+		return s.decide(ctx, in)
+	}
+
+	return s.swapDecision(ctx, in)
 }
 
 // stepEnter enters maintenance mode under the claim, and confirms it. A
@@ -1101,12 +1140,7 @@ func (s *RestoreService) stepSwap(ctx context.Context, sc durable.StepContext, i
 	// restore that would keep the access tables can widen, so the setting
 	// never gives a caller a right that the route did not check
 	// (server:restore).
-	decide := s.swapDecision
-	if s.decide != nil {
-		decide = s.decide
-	}
-
-	d := decide(ctx, in)
+	d := s.decideSwap(ctx, in)
 
 	// Defense in depth: the store and the decoder of the swap record check the
 	// decision too; this check stays so that a decision that keeps or widens

@@ -101,6 +101,10 @@ type restoreServiceLive struct {
 	kept       int
 	bumped     int
 	keepingErr error
+	// keptChecks counts the CheckKeptAccess calls, and keptCheckErr is their
+	// answer.
+	keptChecks   int
+	keptCheckErr error
 	// applyErr is the error of ApplyStaging, to test a refusal by the swap.
 	applyErr error
 	// swapHook runs at the start of each ApplyRestoreArea call with the number
@@ -2055,6 +2059,77 @@ func TestRestoreKeepAccessMismatchFailsTheRestore(t *testing.T) {
 
 	if row.Error != backup.ErrRestoreAccessMismatch.Error() {
 		t.Fatalf("restore error = %q, want %q", row.Error, backup.ErrRestoreAccessMismatch.Error())
+	}
+}
+
+// TestRestoreKeptAccessCheckRunsBeforeAnyChange proves that a mismatch of the
+// kept access rows stops the check-only run and the full run with one text,
+// before maintenance mode, the backup of the live data and the swap, and that
+// a restore that replaces the access tables does not make the check.
+func TestRestoreKeptAccessCheckRunsBeforeAnyChange(t *testing.T) {
+	t.Parallel()
+
+	mismatch := &backup.AccessMismatchError{
+		Namespaces: []backup.NamespaceMismatchError{{Name: "acme", LiveID: "ns-new", BackupID: "ns-old"}},
+		Objects:    nil,
+	}
+
+	cases := []struct {
+		name            string
+		checkOnly, keep bool
+		wantFailed      bool
+		wantChecks      int
+	}{
+		{name: "check only, access kept", checkOnly: true, keep: true, wantFailed: true, wantChecks: 1},
+		{name: "full, access kept", checkOnly: false, keep: true, wantFailed: true, wantChecks: 1},
+		{name: "check only, access replaced", checkOnly: true, keep: false, wantFailed: false, wantChecks: 0},
+		{name: "full, access replaced", checkOnly: false, keep: false, wantFailed: false, wantChecks: 0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			setup := newRestoreServiceSetup(t)
+			setup.live.keptCheckErr = fmt.Errorf("compare: %w", mismatch)
+
+			id := backup.MintRestoreID()
+			req := backup.RestoreRequest{
+				BackupID: setup.id, PreBackupID: "", CheckOnly: tc.checkOnly, Force: false, RequestedBy: "tester",
+				KeepAccessTables: tc.keep,
+			}
+
+			if err := setup.service.Start(t.Context(), id, req); err != nil {
+				t.Fatalf("start restore: %v", err)
+			}
+
+			row := waitRestoreEnd(t, setup.regs, id)
+
+			setup.live.mu.Lock()
+			checks, entered := setup.live.keptChecks, setup.live.entered[id]
+			setup.live.mu.Unlock()
+
+			if checks != tc.wantChecks {
+				t.Errorf("checks of the kept access rows = %d, want %d", checks, tc.wantChecks)
+			}
+
+			if !tc.wantFailed {
+				if row.State != backup.RestoreSucceeded {
+					t.Fatalf("restore = %q (%q), want succeeded", row.State, row.Error)
+				}
+
+				return
+			}
+
+			if row.State != backup.RestoreFailed || row.Error != mismatch.Error() {
+				t.Fatalf("restore = %q with %q, want failed with %q", row.State, row.Error, mismatch.Error())
+			}
+
+			if entered || row.PreBackupID != "" || setup.live.counts().applied != 0 {
+				t.Errorf("entered maintenance = %t, pre-backup = %q, applied = %d; want no change",
+					entered, row.PreBackupID, setup.live.counts().applied)
+			}
+		})
 	}
 }
 

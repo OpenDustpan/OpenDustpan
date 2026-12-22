@@ -484,6 +484,21 @@ func (l *restoreServiceLive) DropStagedIssuerKeys(
 	return append([]backup.IssuerKeysDropped(nil), l.dropReport...), nil
 }
 
+// CheckKeptAccess implements backup.RestoreStaging. It counts the call and
+// answers the error of the test.
+func (l *restoreServiceLive) CheckKeptAccess(_ context.Context, a backup.StagingArea) error {
+	if _, err := backup.NewStagingArea(a.Restore, a.Token); err != nil {
+		return err
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.keptChecks++
+
+	return l.keptCheckErr
+}
+
 // applyMode says how the fake swaps a staging area.
 type applyMode struct {
 	keepAccess bool

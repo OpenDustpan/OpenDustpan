@@ -948,6 +948,12 @@ func sanitizeRestoreError(err error) string {
 		return text
 	}
 
+	// The text names namespaces and their IDs. Only a caller with
+	// server:restore reads a restore row.
+	if mismatch, ok := errors.AsType[*AccessMismatchError](err); ok && mismatch != nil {
+		return mismatch.Error()
+	}
+
 	for _, sentinel := range storedRestoreSentinels {
 		if errors.Is(err, sentinel) {
 			return sentinel.Error()

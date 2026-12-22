@@ -336,6 +336,8 @@ with `backup check`.
 
 A restore replaces the access tables only when the caller holds server:restore-access, which only the site administrator holds. Any other restore keeps the current principals, temporary administrators, roles, grants, tokens, preferences of people and sign-in providers. It also keeps the registration of the GitHub App and the map of GitHub installations to namespaces. A revoked token stays revoked, and a disabled sign-in provider stays disabled. The sign-in providers include their client secrets and the issuer of each provider ID.
 
+A restore that keeps the current access tables stops before it changes anything when a current grant, principal, trust rule, trust bundle or GitHub installation names a namespace that has another ID in the backup, or that the backup does not hold. The check-only run gives the same refusal, which names each namespace with its live ID and its ID in the backup. A site administrator, who holds server:restore-access, can restore the same backup. That restore replaces the access tables too.
+
 While a restore checks or applies, `opendustpan host create-temp-admin` refuses and writes nothing. A restore that replaces the access tables also replaces a temporary administrator that the command made before the restore. See [Host recovery](host-recovery.md).
 
 A restore needs the key-encryption key that encrypted every key in the backup, also when it keeps the access tables. The check opens a key of the backup with it: a key of a namespace, or else a key of the sign-in providers. A restore with another key stops before it changes anything.
