@@ -47,7 +47,7 @@
 ## 5. The saved cloud plan
 
 - [ ] 5.1 `provisional` configuration versions and `save-plan`. Check: e2e with `tofu plan -out FILE` and `tofu apply FILE`.
-- [ ] 5.2 E2e: `tofu apply -auto-approve FILE`, for each OpenTofu version of the matrix. A version whose CLI sends `actions/apply` applies the run. The CLI sends no `actions/apply`. Check: the CLI shows the text of decision 14 of `design.md` and ends with exit code 1, the run stays `planned_and_saved`, and `tofu apply FILE` then applies it.
+- [ ] 5.2 E2e: `tofu apply -auto-approve FILE`, for each OpenTofu version of the matrix. When the CLI of a version sends `actions/apply`, the run applies. OpenTofu 1.12.7 sends none. Check for such a version: the CLI shows the text of decision 14 of `design.md` and ends with exit code 1, the run stays `planned_and_saved`, and `tofu apply FILE` then applies it.
 - [ ] 5.3 A plan above the maximum age. Check: `is-confirmable` is false, and `actions/apply` answers 409.
 
 ## 6. The `remote` backend
