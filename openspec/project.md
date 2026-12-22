@@ -109,12 +109,7 @@ touch, and the plan must list it.
    gives the quoted decision lines. "Open questions: none" lists the questions
    that were considered and why each one is answered. A claim without proof
    counts as unchecked, and the gate refuses it.
-6. **An independent second pass.** Before the gate, a reviewer that did not
-   write the change gets one task: list the open questions, failure
-   modes and missing scenarios that the change does not cover. Each answer goes
-   into the proposal, either answered or as an open question. The reviewer can
-   be a model of the same provider (owner, 21 December 2026).
-7. **Delight, for an infrastructure engineer.** The tool is predictable and
+6. **Delight, for an infrastructure engineer.** The tool is predictable and
    fast, and it gets out of the way:
    - it works the first time from the docs page;
    - every action can be scripted through the API or the CLI;
@@ -136,7 +131,7 @@ touch, and the plan must list it.
      the first time, with no manual step.
    - A production installation from the docs works without special knowledge.
      A dev server alone does not prove a feature.
-8. **A test that scans files.** A spec for a test that reads files (docs pages,
+7. **A test that scans files.** A spec for a test that reads files (docs pages,
    source files, route tables) carries, in its proposal, the output of a small
    prototype run on `main`. The output lists each item that the scan extracts,
    with its resolved value (for example each docs route with the path that the
