@@ -1,0 +1,21 @@
+## ADDED Requirements
+
+### Requirement: A change of the repository needs the permission on the connection
+
+The server SHALL ask for `namespace:use-git-host-connection` on the namespace when a write of the settings of a unit sets another repository and a Git host connection applies to it. The default connection of the namespace applies when the settings name none. A refusal SHALL change nothing and SHALL write one denied audit entry. A write that keeps the repository and the connection SHALL NOT need the action, except with an `Idempotency-Key`.
+
+#### Scenario: Another repository of the default connection
+- **WHEN** a person with only `unit:manage` sets another repository and names no connection
+- **THEN** the server answers 403, the settings stay, and the audit log holds one denied entry with the action
+
+#### Scenario: Another repository of a named connection
+- **WHEN** the settings name a connection, and the same person changes only the repository
+- **THEN** the write needs the action
+
+#### Scenario: Other settings
+- **WHEN** the same person changes the runner pool and keeps the repository
+- **THEN** the server stores the change
+
+#### Scenario: A write with a key
+- **WHEN** the same person sends the repository with an `Idempotency-Key`, alone or in a bulk call
+- **THEN** the server refuses the write of that unit

@@ -297,6 +297,24 @@ func TestPutOfARepositoryNeedsTheUseAction(t *testing.T) {
 	}
 }
 
+// TestPutThatKeepsTheRepositoryNeedsNoUseAction proves that a caller without
+// the use action can change other settings of a unit that has a repository.
+func TestPutThatKeepsTheRepositoryNeedsNoUseAction(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, fullAccess()...)
+	first := `{"codeLocation":{"repository":"acme/infra"}}`
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath, first, ifMatch(`"0"`)), http.StatusOK, "")
+
+	r.authz.revoke("namespace:use-git-host-connection acme")
+
+	kept := `{"pool":"` + poolJobs + `","codeLocation":{"repository":"acme/infra"}}`
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath, kept, ifMatch(`"1"`)), http.StatusOK, "")
+
+	moved := `{"codeLocation":{"repository":"acme/secrets"}}`
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath, moved, ifMatch(`"2"`)), http.StatusForbidden, "")
+}
+
 func TestPutChangingTheStepsNeedsDefineSteps(t *testing.T) {
 	t.Parallel()
 
