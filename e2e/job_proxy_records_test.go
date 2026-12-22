@@ -166,7 +166,12 @@ func readsJobProxyRecords(t *testing.T, env *e2e.Env, job string) {
 		}},
 	})
 
-	status, body, err := env.APIStatus(t.Context(), http.MethodGet, "/api/audit/entries?organization="+e2e.Namespace, "")
+	status, body, err := env.APIStatus(
+		t.Context(),
+		http.MethodGet,
+		"/api/audit/entries?organization="+e2e.Namespace,
+		"",
+	)
 	if err != nil || status != http.StatusOK || strings.Count(body, "proxy-phase-ended") != 1 {
 		t.Errorf("audit entries = %d, %v with %d entries for the phase, want 1", status, err,
 			strings.Count(body, "proxy-phase-ended"))
