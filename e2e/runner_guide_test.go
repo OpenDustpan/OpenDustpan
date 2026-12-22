@@ -151,7 +151,7 @@ func (g operatorGuide) run(t *testing.T) {
 	rn := g.server.JoinWithToken(
 		ctx,
 		t,
-		e2e.RunnerJoin{Namespace: e2e.Namespace, Pool: pool.ID, Name: "builder-1", Labels: nil},
+		e2e.RunnerJoin{Namespace: e2e.Namespace, Pool: pool.ID, Name: "builder-1", Labels: nil, Isolation: ""},
 		fresh.Token,
 	)
 	g.ids["runner"] = rn.ID()
