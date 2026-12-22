@@ -43,8 +43,10 @@ func translate(err error) error {
 // translateIn translates the error of a call that ran under a context, whose Err
 // is ctxErr. SQLite answers INTERRUPT when the context ends while a statement
 // runs. translateIn then returns the error of the context, with no error of the
-// driver, so a caller sees a deadline or a cancel in the same form at any moment.
-// An INTERRUPT with a context that has not ended stays as it is.
+// driver, so a caller sees the deadline or the cancel itself.
+// An INTERRUPT with a context that has not ended stays as it is. When the
+// context ends while the call waits for a lock of the database, SQLite answers
+// BUSY, and the caller gets the storeerr.Error of a busy database.
 func translateIn(ctxErr func() error, err error) error {
 	if errors.Is(err, sqlite3.INTERRUPT) {
 		if cause := ctxErr(); cause != nil {
@@ -379,6 +381,10 @@ type guardedTx struct {
 	// ctxErr is the Err of the context of the transaction.
 	ctxErr func() error
 }
+
+// Defense in depth: the driver runs the commit and the rollback under a context
+// that does not end, so they give no INTERRUPT. The translation stays so that
+// they do not rely on that behavior of the driver.
 
 func (t guardedTx) Commit() error   { return translateIn(t.ctxErr, t.inner.Commit()) }
 func (t guardedTx) Rollback() error { return translateIn(t.ctxErr, t.inner.Rollback()) }

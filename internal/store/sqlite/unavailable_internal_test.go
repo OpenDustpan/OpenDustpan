@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -163,6 +164,19 @@ func TestAnInterruptGivesTheErrorOfTheContext(t *testing.T) {
 
 			return wrapStep("run the statement", err)
 		},
+		"exec of a prepared statement": func(ctx context.Context, conn *sql.DB) error {
+			if _, err := conn.ExecContext(ctx, `CREATE TABLE counts (n INTEGER)`); err != nil {
+				return wrapStep("create the table", err)
+			}
+
+			// An argument makes database/sql prepare the statement, as each write
+			// of the store does.
+			_, err := conn.ExecContext(ctx,
+				`INSERT INTO counts WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c)
+SELECT count(*) + ? FROM c`, 1)
+
+			return wrapStep("run the statement", err)
+		},
 		"query": func(ctx context.Context, conn *sql.DB) error {
 			var n int64
 
@@ -211,6 +225,55 @@ func TestAnInterruptGivesTheErrorOfTheContext(t *testing.T) {
 			defer stop.Stop()
 
 			checkInterrupted(t, call(ctx, conn), context.Canceled)
+		})
+	}
+}
+
+// TestAnEndedContextOfTheConnection calls the driver connection with a context
+// that has already ended. database/sql stops such a call, so the test goes
+// around it. A begin and a prepare give the error of the context.
+func TestAnEndedContextOfTheConnection(t *testing.T) {
+	t.Parallel()
+
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	for name, call := range map[string]func(c *guardedConn) error{
+		"begin": func(c *guardedConn) error {
+			_, err := c.BeginTx(ended, driver.TxOptions{Isolation: 0, ReadOnly: false})
+
+			return err
+		},
+		"prepare": func(c *guardedConn) error {
+			_, err := c.PrepareContext(ended, `SELECT 1`)
+
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			conn, err := openShortBusy(t, filepath.Join(t.TempDir(), "a.db")).Conn(t.Context())
+			if err != nil {
+				t.Fatalf("take a connection: %v", err)
+			}
+
+			defer func() {
+				if closeErr := conn.Close(); closeErr != nil {
+					t.Logf("close: %v", closeErr)
+				}
+			}()
+
+			err = conn.Raw(func(raw any) error {
+				c, ok := raw.(*guardedConn)
+				if !ok {
+					return errDriverShape
+				}
+
+				return call(c)
+			})
+
+			checkInterrupted(t, err, context.Canceled)
 		})
 	}
 }
