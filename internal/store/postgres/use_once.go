@@ -152,5 +152,5 @@ func (s *Store) PruneTickets(ctx context.Context, at time.Time) (int64, error) {
 
 // PruneAssertions implements samlreplay.Store.
 func (s *Store) PruneAssertions(ctx context.Context, at time.Time) (int64, error) {
-	return s.pruneOnce(ctx, usedAssertions(), at)
+	return s.pruneOnce(ctx, usedAssertions(), at.Add(-samlreplay.PruneDelay))
 }

@@ -59,7 +59,7 @@ func (m *MemoryStore) PruneAssertions(_ context.Context, at time.Time) (int64, e
 	var n int64
 
 	for k, end := range m.used {
-		if !end.After(at) {
+		if !end.After(at.Add(-samlreplay.PruneDelay)) {
 			delete(m.used, k)
 
 			n++

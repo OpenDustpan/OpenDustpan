@@ -324,8 +324,22 @@ func casePruneDeletesTheEndedRecordsOnly(t *testing.T, h Harness) {
 		}
 	}
 
-	// At minute 2, the records of minutes 1 and 2 ended; a record ends at its until.
-	n, err := s.PruneAssertions(t.Context(), suiteStart().Add(endedCount*time.Minute))
+	// A prune at the end of the second record deletes nothing: the clock of this
+	// server can be ahead of the one that still accepts the assertion.
+	n, err := s.PruneAssertions(t.Context(), suiteStart().Add(twoMinutes))
+	if err != nil || n != 0 {
+		t.Fatalf("PruneAssertions() before the delay = %d, %v, want 0 and nil", n, err)
+	}
+
+	early := suiteStart().Add(twoMinutes - time.Second)
+
+	err = s.UseAssertion(t.Context(), suiteProvider, digestOf(second), early, suiteStart().Add(twoMinutes))
+	if !errors.Is(err, session.ErrReplay) {
+		t.Fatalf("UseAssertion() at a slower server after the prune = %v, want ErrReplay", err)
+	}
+
+	// The delay after minute 2, the records of minutes 1 and 2 are old enough.
+	n, err = s.PruneAssertions(t.Context(), suiteStart().Add(twoMinutes+samlreplay.PruneDelay))
 	if err != nil {
 		t.Fatalf("PruneAssertions() = %v", err)
 	}
@@ -374,6 +388,15 @@ func caseHostileInputIsErrMethodInput(t *testing.T, h Harness) {
 		},
 		{name: "zero digest", provider: suiteProvider, digest: samlreplay.Digest{}, until: until},
 		{name: "zero until", provider: suiteProvider, digest: digestOf(second), until: time.Time{}},
+		{name: "control character", provider: "corp\x00", digest: digestOf(second), until: until},
+		{
+			name: "until in the millisecond of now", provider: suiteProvider, digest: digestOf(second),
+			until: suiteStart().Add(time.Millisecond - time.Nanosecond),
+		},
+		{
+			name: "until one step past the limit", provider: suiteProvider, digest: digestOf(second),
+			until: suiteStart().Add(samlreplay.MaxLife + samlreplay.ClockSkew + time.Millisecond + time.Nanosecond),
+		},
 		{name: "until at now", provider: suiteProvider, digest: digestOf(second), until: suiteStart()},
 		{name: "until before now", provider: suiteProvider, digest: digestOf(second), until: suiteStart().Add(-time.Hour)},
 		{

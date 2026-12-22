@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -22,6 +23,11 @@ const (
 	// assertion, because the clock of the identity provider can differ. A
 	// record lives until the end of that time, or a replay in it would pass.
 	ClockSkew = 2 * time.Minute
+	// PruneDelay is how long an ended record stays before a prune deletes it. The
+	// clocks of two servers can differ, and a clock can go back. Without the
+	// delay, a prune by a server whose clock is ahead lets a replay pass at a
+	// server that still accepts the assertion.
+	PruneDelay = MaxLife
 	// recordPrecision is the precision of a time in the store.
 	recordPrecision = time.Millisecond
 	// maxUntilAhead is how far after now the until time of a record may be.
@@ -63,9 +69,10 @@ type Store interface {
 	// and writes nothing, for a value that Validate refuses. Of any number of
 	// concurrent calls for one provider and digest, one returns nil.
 	UseAssertion(ctx context.Context, providerID string, d Digest, at, until time.Time) error
-	// PruneAssertions deletes the records whose until is at or before at, and
-	// returns how many it deleted. A record that is past its until refuses
-	// nothing, so a prune changes no answer of UseAssertion.
+	// PruneAssertions deletes the records whose until is PruneDelay or more before
+	// at, and returns how many it deleted. The delay is part of the port, so a
+	// caller cannot leave it out. A prune changes no answer of UseAssertion while
+	// the clocks of the servers differ by less than PruneDelay.
 	PruneAssertions(ctx context.Context, at time.Time) (int64, error)
 }
 
@@ -74,12 +81,14 @@ type Store interface {
 // own boundary, before it writes.
 func Validate(providerID string, d Digest, at, until time.Time) error {
 	switch {
-	case providerID == "" || len(providerID) > MaxProviderIDLength:
-		return fmt.Errorf("%w: the provider ID is empty or longer than %d bytes",
+	case providerID == "" || len(providerID) > MaxProviderIDLength || ident.HasHidden(providerID):
+		return fmt.Errorf("%w: the provider ID is empty, holds a hidden character or is longer than %d bytes",
 			session.ErrMethodInput, MaxProviderIDLength)
 	case d == Digest{}:
 		return fmt.Errorf("%w: the assertion digest is zero", session.ErrMethodInput)
-	case until.IsZero() || !until.After(at):
+	case until.IsZero() || until.UnixMilli() <= at.UnixMilli():
+		// A store keeps whole milliseconds. A record that ends in the millisecond
+		// of its use refuses nothing, so such a use is not recorded.
 		return fmt.Errorf("%w: the until time is not after now", session.ErrMethodInput)
 	case until.After(at.Add(maxUntilAhead)):
 		return fmt.Errorf("%w: the until time is more than %s after now", session.ErrMethodInput, maxUntilAhead)
@@ -105,9 +114,14 @@ func New(store Store, now func() time.Time) (*Assertions, error) {
 	return &Assertions{store: store, now: now}, nil
 }
 
-// Use records the assertion id of the provider providerID. notOnOrAfter is the
-// time that ends the assertion, as the provider signed it. The record lives for
-// ClockSkew longer.
+// Use records the assertion id of the provider providerID. A SAML method calls it,
+// and not the Store, because it adds the clock skew and rounds the end up.
+//
+// id is the ID of the Assertion element, read from the signed bytes. The ID of the
+// Response can be unsigned, so an attacker can change it. notOnOrAfter is the last
+// time at which the method accepts the assertion, before the skew. When the
+// Conditions and the SubjectConfirmationData have different ends, that is the later
+// one, or the record ends too early. The record lives for ClockSkew longer.
 //
 // It returns session.ErrReplay for an assertion that a server used before. It
 // returns session.ErrMethodInput for an empty or too long ID, for an assertion
