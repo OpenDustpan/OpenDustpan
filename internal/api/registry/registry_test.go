@@ -358,6 +358,7 @@ func newFixtureWithSigner(t *testing.T, signer *pluginurl.Signer, authz fixtureA
 		PluginURLs:                  signer,
 		Grants:                      fixtureGrants{},
 		Principals:                  fixturePrincipals{subjects: &sync.Map{}},
+		TempAdmins:                  nil,
 	})
 	if err != nil {
 		t.Fatalf("registry service: %v", err)

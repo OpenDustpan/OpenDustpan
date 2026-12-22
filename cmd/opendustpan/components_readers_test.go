@@ -158,8 +158,8 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"maxStateBytes":               {"newTFEHandler": "api", "newWorkspaceService": "api", "settingDeclarations": "api"},
 	"passwordHashBudgetKiB":       {"newLocalUserService": "api"},
 	"maxBodyBytesInFlight":        {"newAdapters": "api", "newPulumiHandler": "api"},
-	"maxPluginSpools":             {"newRegistryService": "api"},
-	"maxPluginSpoolsPerPrincipal": {"newRegistryService": "api"},
+	"maxPluginSpools":             {"newRegistryService": "api", "checkPluginSpools": "api"},
+	"maxPluginSpoolsPerPrincipal": {"newRegistryService": "api", "checkPluginSpools": "api"},
 	// The api component records the end of the retention of a delete in
 	// PurgeAfter. The worker component purges at that end.
 	"softDeleteRetention": {

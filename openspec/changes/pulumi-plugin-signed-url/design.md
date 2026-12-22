@@ -244,7 +244,11 @@ principal again. They name the ID of the principal record of the issuer too.
 NEW port `service.PrincipalReader`, which `principal.Store` satisfies: by
 subject at the issue, and by the ID of the URL at the download, before the
 authorization. The download authorizes the subject and the kind of the current
-record. A record that is gone or disabled gives 404 and a denied entry. A
+record. A record that is gone or disabled gives 404 and a denied entry. The same is
+true for a temporary administrator after its end, which the service reads
+through the NEW port `service.TempAdminReader` with its own clock: it does not
+wait for the expiry sweep. A read that fails gives 500, as an authorizer that
+fails does, and a failure entry. A
 bootstrap administrator has no record: its URL has an empty ID, and a record
 that gets the subject later ends it. Any other caller with no record, and a job
 token, gets no URL. A URL does not carry the bound of a job token to one unit. The service methods are `ResolvePluginPackage`,

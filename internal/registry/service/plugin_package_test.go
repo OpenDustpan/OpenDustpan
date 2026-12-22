@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/registry"
+	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
 
 // packageEnv is a service with a signer over a store that holds the plugin
@@ -53,7 +54,7 @@ func newPackageEnvWith(
 ) packageEnv {
 	t.Helper()
 
-	return newPackageEnvOf(t, packageParts{signer: signer, authz: authz, grants: nil}, states)
+	return newPackageEnvOf(t, packageParts{signer: signer, authz: authz, grants: nil, temp: nil}, states)
 }
 
 // packageParts are the ports that a test of the plugin packages replaces.
@@ -61,6 +62,20 @@ type packageParts struct {
 	signer *pluginurl.Signer
 	authz  service.Authorizer
 	grants service.GrantNamer
+	temp   service.TempAdminReader
+}
+
+// newPackageEnvTemp returns a service over the temporary administrators temp.
+func newPackageEnvTemp(t *testing.T, temp service.TempAdminReader) packageEnv {
+	t.Helper()
+
+	signer, err := pluginurl.NewSigner(sessionkeytest.NewRingHarness(t).Ring.PurposeKeys(), fixtureNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return newPackageEnvOf(t, packageParts{signer: signer, authz: testAuthz{deny: nil}, grants: nil, temp: temp},
+		map[string]registry.State{"1.0.0": registry.Published})
 }
 
 // newPackageEnvOf returns a service with parts over the releases states.
@@ -91,6 +106,7 @@ func newPackageEnvOf(t *testing.T, parts packageParts, states map[string]registr
 	cfg.PluginURLs = parts.signer
 	cfg.Authorizer = parts.authz
 	cfg.Grants = parts.grants
+	cfg.TempAdmins = parts.temp
 	people := principalStub{}
 	people.put("prn-alice", time.Time{})
 	cfg.Principals = people
@@ -314,7 +330,7 @@ func newPackageEnvGrants(t *testing.T, grants *fakeGrants) packageEnv {
 		namer = grants
 	}
 
-	return newPackageEnvOf(t, packageParts{signer: signer, authz: testAuthz{deny: nil}, grants: namer},
+	return newPackageEnvOf(t, packageParts{signer: signer, authz: testAuthz{deny: nil}, grants: namer, temp: nil},
 		map[string]registry.State{"1.0.0": registry.Published})
 }
 
@@ -562,10 +578,95 @@ func TestOpenSignedPluginArchive_PrincipalMoved(t *testing.T) {
 
 		// A refusal before the namespace read is in the installation scope.
 		written := append(slices.Clone(e.aud.entries), e.aud.serverEntries()...)
+		if len(written) == 0 {
+			t.Fatalf("%s: no entry", name)
+		}
 
 		last := written[len(written)-1]
 		if last.Outcome != tc.outcome || last.Subject != "alice" || changeOf(&last, "registry.urlIssuance") == "" {
 			t.Errorf("%s: entry = %+v, want the outcome %s and the URL", name, last, tc.outcome)
+		}
+	}
+}
+
+// TestOpenSignedPluginArchive_PrincipalRenamed gives the record of the URL
+// another subject and another kind after the issue. The ID stays, so the URL
+// opens, and the authorizer decides on the current subject and kind.
+func TestOpenSignedPluginArchive_PrincipalRenamed(t *testing.T) {
+	t.Parallel()
+
+	signer, err := pluginurl.NewSigner(sessionkeytest.NewRingHarness(t).Ring.PurposeKeys(), fixtureNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	seen := new(seenAuthz)
+	e := newPackageEnvWith(t, signer, seen, map[string]registry.State{"1.0.0": registry.Published})
+	e.addArchive()
+
+	err = e.openAfter(t, func() {
+		rec := e.people["alice"]
+		rec.Subject, rec.Kind = "bob", principal.Kind(identity.KindService)
+
+		clear(e.people)
+		e.people["bob"] = rec
+	})
+	if !errors.Is(err, service.ErrArchiveMissing) {
+		t.Fatalf("open = %v, want ErrArchiveMissing after each check", err)
+	}
+
+	if seen.last.Subject != "bob" || seen.last.Kind != identity.KindService {
+		t.Errorf("the download authorized %q of kind %q, want bob of kind service", seen.last.Subject, seen.last.Kind)
+	}
+}
+
+// tempAdminStub answers one record for each principal ID, or err.
+type tempAdminStub struct {
+	rec tempadmin.TempAdmin
+	err error
+}
+
+func (s *tempAdminStub) GetTempAdmin(context.Context, string) (tempadmin.TempAdmin, error) {
+	return s.rec, s.err
+}
+
+// TestOpenSignedPluginArchive_TemporaryAdministrator ends a temporary
+// administrator after the issue. The expiry sweep did not run: the principal
+// record is active. The URL opens until the end, and not from it on.
+func TestOpenSignedPluginArchive_TemporaryAdministrator(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		end     time.Duration
+		err     error
+		want    error
+		outcome audit.Outcome
+	}{
+		"before the end":       {time.Second, nil, service.ErrArchiveMissing, audit.OutcomeFailure},
+		"at the end":           {0, nil, registry.ErrNotFound, audit.OutcomeDenied},
+		"after the end":        {-time.Second, nil, registry.ErrNotFound, audit.OutcomeDenied},
+		"not a temporary one":  {-time.Second, tempadmin.ErrNotFound, service.ErrArchiveMissing, audit.OutcomeFailure},
+		"an unreadable record": {time.Second, errGrantsDown, registry.ErrAuthorizeFailed, audit.OutcomeFailure},
+	} {
+		temp := &tempAdminStub{err: tempadmin.ErrNotFound}
+		e := newPackageEnvTemp(t, temp)
+		e.addArchive()
+
+		err := e.openAfter(t, func() {
+			temp.rec.ExpiresAt = fixtureNow().Add(tc.end)
+			temp.err = tc.err
+		})
+		if !errors.Is(err, tc.want) || errors.Is(err, errGrantsDown) {
+			t.Errorf("%s: open = %v, want %v", name, err, tc.want)
+		}
+
+		written := append(slices.Clone(e.aud.entries), e.aud.serverEntries()...)
+		if len(written) == 0 {
+			t.Fatalf("%s: no entry", name)
+		}
+
+		if last := written[len(written)-1]; last.Outcome != tc.outcome {
+			t.Errorf("%s: entry = %+v, want the outcome %s", name, last, tc.outcome)
 		}
 	}
 }
@@ -661,6 +762,14 @@ func TestResolvePluginPackage_PrincipalRefused(t *testing.T) {
 			},
 			registry.ErrNotFound, audit.OutcomeDenied,
 		},
+		"a job ID with another credential": {
+			func(_ principalStub, c *service.Caller) { c.Principal.JobID = "job-1" },
+			registry.ErrNotFound, audit.OutcomeDenied,
+		},
+		"a job token with no job ID": {
+			func(_ principalStub, c *service.Caller) { c.Principal.Credential = identity.CredentialJobToken },
+			registry.ErrNotFound, audit.OutcomeDenied,
+		},
 	} {
 		e := newPackageEnv(t, map[string]registry.State{"1.0.0": registry.Published})
 		c := callerOf("alice")
@@ -685,7 +794,9 @@ func TestResolvePluginPackage_PrincipalRefused(t *testing.T) {
 }
 
 // TestSignedPluginURL_Kinds proves that a URL downloads for each kind of
-// principal record, and that the download authorizes the current record.
+// principal record, and that the download authorizes its subject and its kind
+// with no administrator mark. The record does not change here:
+// TestOpenSignedPluginArchive_PrincipalRenamed changes it.
 func TestSignedPluginURL_Kinds(t *testing.T) {
 	t.Parallel()
 

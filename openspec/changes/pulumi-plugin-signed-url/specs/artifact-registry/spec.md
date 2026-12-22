@@ -108,6 +108,14 @@ The server SHALL bind each plugin download URL to the ID of the principal record
 - **WHEN** an administrator deletes the issuer principal after the issue, makes a new principal with the same subject, and grants it `registry:read`
 - **THEN** the download with the old URL answers 404 with code `registry.not-found`, sends no archive byte and writes a denied audit entry that names the issuer and the issuance ID, and a URL of the new principal downloads.
 
+#### Scenario: Principal renamed after issue
+- **WHEN** the record of the issuer gets another subject after the issue
+- **THEN** the download authorizes the current subject and kind of the record with the ID of the URL.
+
+#### Scenario: Temporary administrator ended after issue
+- **WHEN** the issuer is a temporary administrator whose end passed after the issue, and the expiry sweep did not run
+- **THEN** the download answers 404 with code `registry.not-found`, sends no archive byte and writes a denied audit entry.
+
 #### Scenario: Caller with no principal record
 - **WHEN** a caller that is not a bootstrap administrator has no principal record, or the caller is a job token
 - **THEN** the lookup answers 404, gives out no URL and writes a denied audit entry.

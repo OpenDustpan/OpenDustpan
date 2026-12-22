@@ -84,12 +84,6 @@ func newRegistryService(
 
 	verifier := pgpverify.Verifier{Now: nil}
 
-	// pluginSignerOf returns no signer when the store keeps no principals.
-	principals, ok := cfg.namespaceStore.(principal.Store)
-	if !ok {
-		principals = nil
-	}
-
 	signer, err := pluginSignerOf(cfg, ring)
 	if err != nil {
 		return nil, err
@@ -116,6 +110,8 @@ func newRegistryService(
 		namer = grants.Authorizer()
 	}
 
+	principals, tempAdmins := pluginIssuersOf(cfg)
+
 	svc, err := service.New(service.Config{
 		Store:                       cfg.registry.releases,
 		Keys:                        cfg.registry.keys,
@@ -138,6 +134,7 @@ func newRegistryService(
 		PluginURLs:                  signer,
 		Grants:                      namer,
 		Principals:                  principals,
+		TempAdmins:                  tempAdmins,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("registry service: %w", err)
@@ -220,6 +217,24 @@ func newRegistryProtocol(
 	return &tfe.RegistryConfig{
 		Service: regSvc, Host: strings.ToLower(u.Host), DefaultPort: port, URLKeys: ring.PurposeKeys(), Now: cfg.now,
 	}, nil
+}
+
+// pluginIssuersOf returns the readers of the records of the principals that a
+// plugin download URL is bound to. pluginSignerOf returns no signer when the
+// store keeps no principals. A store that keeps no temporary administrators
+// gives a nil reader: there is no end to check.
+func pluginIssuersOf(cfg *settings) (service.PrincipalReader, service.TempAdminReader) {
+	principals, ok := cfg.namespaceStore.(principal.Store)
+	if !ok {
+		return nil, nil
+	}
+
+	tempAdmins, ok := cfg.namespaceStore.(service.TempAdminReader)
+	if !ok {
+		return principals, nil
+	}
+
+	return principals, tempAdmins
 }
 
 // pluginSignerOf returns the signer of the plugin download URLs over the

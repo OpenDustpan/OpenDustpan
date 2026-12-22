@@ -276,8 +276,9 @@ The Pulumi CLI shows only the status of a refused download, not its text:
 | --- | --- | --- |
 | 404 from the lookup ("package acme/payments@1.0.0 not found") | The token has no `registry:read` in `acme`, or the namespace, the plugin or the version does not exist, or the version is revoked. | List the versions with `GET /api/dustpan/v1/namespaces/acme/registry/releases`. |
 | 403 at the download | The URL expired, changed, or names a retired session key version. | Run `pulumi plugin install resource acme/payments 1.0.0` again. |
-| 404 at the download | The principal that asked for the URL lost `registry:read`, or was deleted, made again or disabled, or the platform has no archive. | Run the command again. If it fails again, ask an administrator for the grant, or publish the archive of the platform. |
+| 404 at the download | The principal that asked for the URL lost `registry:read`, or was deleted, made again or disabled, or was a temporary administrator that ended, or the platform has no archive. | Run the command again. If it fails again, ask an administrator for the grant, or publish the archive of the platform. |
 | 409 at the download | The version was revoked after the lookup. | Install another version. |
+| 500 | The server cannot read a record that it needs to decide, for example the principal or its grants. It sends no archive. | Read the server log and run the command again. |
 | 503 | The server cannot sign or check a URL now, or it sends the largest number of downloads. | Run the command again after the `Retry-After` time. |
 
 ## What the registry refuses at download

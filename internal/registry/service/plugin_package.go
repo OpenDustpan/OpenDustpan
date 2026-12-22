@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/registry"
+	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
 
 // LatestVersion is the version of a package request that asks for the highest
@@ -413,6 +414,32 @@ func (s *Service) checkPrincipal(ctx context.Context, rec *principal.Principal, 
 
 		return registry.ErrAuthorizeFailed
 	case rec == nil || !rec.DisabledAt.IsZero():
+		return errPrincipalMoved
+	default:
+		return s.checkTempAdmin(ctx, rec.ID)
+	}
+}
+
+// checkTempAdmin refuses a temporary administrator after its end.
+//
+// Defense in depth: the authenticator refuses it at the lookup, and the expiry
+// sweep disables its record. This check stays because a download has no
+// authenticator, and because the sweep runs at intervals and can fail.
+func (s *Service) checkTempAdmin(ctx context.Context, principalID string) error {
+	if s.tempAdmins == nil {
+		return nil
+	}
+
+	rec, err := s.tempAdmins.GetTempAdmin(ctx, principalID)
+
+	switch {
+	case errors.Is(err, tempadmin.ErrNotFound):
+		return nil
+	case err != nil:
+		s.logger.ErrorContext(ctx, "read of the temporary administrator of a plugin URL failed", slog.Any("cause", err))
+
+		return registry.ErrAuthorizeFailed
+	case !rec.ActiveAt(s.now()):
 		return errPrincipalMoved
 	default:
 		return nil

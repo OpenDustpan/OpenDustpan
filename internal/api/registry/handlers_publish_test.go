@@ -87,6 +87,7 @@ func newGuardFixture(t *testing.T, deny ...identity.Action) guardFixture {
 		PluginURLs:                  nil,
 		Grants:                      nil,
 		Principals:                  nil,
+		TempAdmins:                  nil,
 	})
 	if err != nil {
 		t.Fatalf("registry service: %v", err)

@@ -442,6 +442,7 @@ func configAudit(store *memStore, blobs blob.Store, ns nsStub, at time.Time, sin
 		PluginURLs:                  nil,
 		Grants:                      nil,
 		Principals:                  nil,
+		TempAdmins:                  nil,
 		Store:                       store,
 		Keys:                        store,
 		Verifier:                    v,
