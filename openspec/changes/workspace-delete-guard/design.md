@@ -13,8 +13,8 @@ The guard exists for a stack. This change gives a workspace the same guard, with
 
 ## Structure
 
-- `CheckedState` has unexported fields, and only `CheckState` fills them. Go lets a caller write the zero value, so the service and the store refuse a zero value with `ErrInvalid`.
-- A conformance suite gets a `CheckedState` from the service that it builds on the store under test. The package exports no other constructor.
+- `CheckedState` has unexported fields. `CheckState` fills them, or `NewCheckedState`, which refuses an empty workspace ID and an unknown count. Go lets a caller write the zero value, so the service and the store refuse a zero value with `ErrInvalid`.
+- `NewCheckedState` exists for the conformance suites, which have a store and no service. A caller in the process that gives it a wrong count passes the count, as it does with the `DeleteGuard` of a stack. The comparison of the store and the check of the action still hold.
 
 ## Contract
 
@@ -43,6 +43,19 @@ const (
 )
 
 type CheckedState struct{ /* unexported */ }
+
+// ResourceCount is the result of the count. The zero value is no result.
+type ResourceCount uint8
+
+const (
+	ResourcesNotReadable ResourceCount = iota + 1
+	ResourcesNone
+	ResourcesSome
+)
+
+// NewCheckedState returns ErrInvalid for an empty id or an unknown count. An
+// empty current means that the workspace has no state version.
+func NewCheckedState(id ID, current StateVersionID, count ResourceCount) (CheckedState, error)
 
 // NeedsOverride reports whether a forced delete needs unit:delete-forced. It is
 // true for the zero value.
