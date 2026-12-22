@@ -21,6 +21,7 @@ import (
 type manualMembers struct {
 	access.Store
 	access.PrincipalNamespaces
+
 	removed string
 	failure error
 }
@@ -66,7 +67,8 @@ func TestManualOutputRequestCache(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f, members, authz, saver := manualFixture(t)
+			ctx := access.WithRequestCache(t.Context())
+			f, members := manualFixture(ctx, t, tc.before)
 			source := new(pinnedSource)
 			source.state.ID = latestID
 			source.outputs = []outputshare.Output{{Name: "canary", Secret: false, Value: []byte("731")}}
@@ -77,19 +79,9 @@ func TestManualOutputRequestCache(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx := access.WithRequestCache(t.Context())
-			unit := f.request.Producer.Unit
-			if tc.before != "" {
-				warmManualGrants(ctx, t, authz, unit, saver, f.request.Caller)
-				members.removed = tc.before
-			}
-			got, err := reader.Read(ctx, f.request.Caller, unit)
+			got, err := reader.Read(ctx, f.request.Caller, f.request.Producer.Unit)
 			if tc.class == "" {
-				checkPinnedCounts(t, f, source)
-				if err != nil || got.StateID != latestID || !reflect.DeepEqual(got.Outputs, source.outputs) ||
-					f.audit.entries[0].Outcome != audit.OutcomeSuccess {
-					t.Fatalf("allowed read = %+v, %v", got, err)
-				}
+				checkManualSuccess(t, f, source, got, err)
 				return
 			}
 			wantLoads := 1
@@ -101,6 +93,17 @@ func TestManualOutputRequestCache(t *testing.T) {
 				t.Fatalf("checkpoint loads = %d, want %d", source.reads, wantLoads)
 			}
 		})
+	}
+}
+
+func checkManualSuccess(
+	t *testing.T, f *jobReadFixture, source *pinnedSource, got outputsharesvc.Result, err error,
+) {
+	t.Helper()
+	checkPinnedCounts(t, f, source)
+	if err != nil || got.StateID != latestID || !reflect.DeepEqual(got.Outputs, source.outputs) ||
+		f.audit.entries[0].Outcome != audit.OutcomeSuccess {
+		t.Fatalf("allowed read = %+v, %v", got, err)
 	}
 }
 
@@ -130,7 +133,7 @@ func checkManualDenial(t *testing.T, f *jobReadFixture, got outputsharesvc.Resul
 	}
 }
 
-func manualFixture(t *testing.T) (*jobReadFixture, *manualMembers, *access.Authorizer, identity.Principal) {
+func manualFixture(ctx context.Context, t *testing.T, before string) (*jobReadFixture, *manualMembers) {
 	t.Helper()
 	f, s := newTriggerRead(t)
 	members := new(manualMembers)
@@ -151,7 +154,11 @@ func manualFixture(t *testing.T) (*jobReadFixture, *manualMembers, *access.Autho
 	if err != nil {
 		t.Fatal(err)
 	}
-	return f, members, authz, s.record.Principal
+	if before != "" {
+		warmManualGrants(ctx, t, authz, f.request.Producer.Unit, s.record.Principal, f.request.Caller)
+		members.removed = before
+	}
+	return f, members
 }
 
 // Warm the same request as an earlier access check would.
@@ -159,8 +166,8 @@ func warmManualGrants(
 	ctx context.Context, t *testing.T, authz *access.Authorizer, unit identity.Object, people ...identity.Principal,
 ) {
 	t.Helper()
-	for _, p := range people {
-		if err := authz.Authorize(ctx, p, identity.ActionUnitReadOutputs, unit); err != nil {
+	for i := range people {
+		if err := authz.Authorize(ctx, people[i], identity.ActionUnitReadOutputs, unit); err != nil {
 			t.Fatal(err)
 		}
 	}
