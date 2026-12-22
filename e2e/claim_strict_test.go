@@ -38,7 +38,8 @@ func storeClaimPlan(ctx context.Context, t *testing.T, run *launched, display st
 	for i, content := range []string{display, apply} {
 		wantNoContent(t, "upload the part "+parts[i].Kind, func() (int, []byte) {
 			return run.launcher.PutLog(
-				ctx, t, planPartPath(protocol.PathSessionPlanUpload, parts[i].Kind), []byte(content))
+				ctx, t, planPartPath(protocol.PathSessionPlanUpload, parts[i].Kind), []byte(content),
+			)
 		})
 	}
 
