@@ -10,7 +10,7 @@
 
 ## 2. Side effects (computed from main)
 
-- [x] 2.1 Set the round-trip budgets of each request flow that the change adds or changes, in `internal/servertest/roundtrips_conflict_test.go`, `internal/servertest/roundtrips_model_test.go`, `internal/servertest/roundtrips_test.go`. Check: the named files change in the same pull request Done: the flows "break-glass pass issue" (39) and "lock with a break-glass pass" (68) are in `internal/servertest/roundtrips_breakglass_test.go`, and `requestFlows` runs them. The budgets of the other flows are the same, so the conflict and the model file do not change.
+- [x] 2.1 Set the round-trip budgets of each request flow that the change adds or changes, in `internal/servertest/roundtrips_conflict_test.go`, `internal/servertest/roundtrips_model_test.go`, `internal/servertest/roundtrips_test.go`. Check: the named files change in the same pull request Done: the flows "break-glass pass issue" (41) and "lock with a break-glass pass" (68) are in `internal/servertest/roundtrips_breakglass_test.go`, and `requestFlows` runs them. The budgets of the other flows are the same, so the conflict and the model file do not change.
 - [x] 2.2 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and then the clients (`make clients-generate`). Never edit a generated file by hand. Check: the named files change in the same pull request. Confirmed by: the driver's gates. Done: `openapi.json` has the route. The TypeScript client is not in Git.
 
 ## 3. Definition of done

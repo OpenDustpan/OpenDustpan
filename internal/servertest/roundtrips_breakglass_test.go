@@ -202,11 +202,13 @@ func (h *rtHarness) unlockAsPerson() {
 // breakGlassFlows returns the flows of the break-glass of a gate in error and
 // their budgets. Each budget was set from a run on PostgreSQL; lower it when the
 // count drops. The issue checks the grants two times: the route checks them,
-// and the service checks them again at the point of use. The lock uses the pass
+// and the service checks them again at the point of use. The route also checks
+// the address of the client before them, which reads the grants of the caller
+// and its principal, 2 round trips. The lock uses the pass
 // and writes the override entry in one transaction.
 func breakGlassFlows() []requestFlow {
 	return []requestFlow{
-		{"break-glass pass issue", 39, func(h *rtHarness) {
+		{"break-glass pass issue", 41, func(h *rtHarness) {
 			h.ensureBreakGlassPerson()
 			record := h.refusedLock()
 			h.measure(func() { h.issuePass(record) })
