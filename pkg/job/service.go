@@ -303,6 +303,7 @@ type service struct {
 	refProtected RefProtected
 	commitOf     commitFunc
 	sourceFilter filterFunc
+	sourceLimit  *sourceLimit
 	executors    map[ExecutorKind]Executor
 	decider      Decider
 	authorizer   identity.Authorizer
@@ -355,6 +356,7 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		refProtected: cfg.RefProtected,
 		commitOf:     cfg.ResolveCommit,
 		sourceFilter: cfg.SourceFilter,
+		sourceLimit:  newSourceLimit(),
 		executors:    executors,
 		decider:      cfg.Decider,
 		authorizer:   cfg.Authorizer,

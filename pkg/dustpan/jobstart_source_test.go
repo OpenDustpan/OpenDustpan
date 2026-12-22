@@ -14,7 +14,12 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
-const jobsPath = "/api/dustpan/v1/namespaces/acme/jobs"
+const (
+	jobsPath = "/api/dustpan/v1/namespaces/acme/jobs"
+	// goneRef and unknownCommit are texts of a caller that the Git host does not find.
+	goneRef       = "gone-branch"
+	unknownCommit = "abababababababababababababababababababab"
+)
 
 // startOn starts a plan of the unit network on the location with ref and revision
 // through the jobs API.
@@ -82,28 +87,29 @@ func TestJobStartFetchesSource(t *testing.T) {
 }
 
 // TestJobStartRefusals proves the answer to a start that gets no commit, that no
-// job exists, and that only a refused connection writes a denied entry. No answer
-// and no entry holds a token of the connection.
+// job exists, and that each refusal writes one denied entry. No entry holds the ref
+// or the commit of the caller, and no answer and no entry holds a token of the
+// connection.
 func TestJobStartRefusals(t *testing.T) {
 	t.Parallel()
 
 	for _, tt := range []struct {
 		name, ref, revision, code string
 		fault                     func(w *fetchWorld) func()
-		status, denied            int
+		status                    int
 	}{
-		{"an unknown ref", "gone", "", "job.ref-not-found", nil, http.StatusUnprocessableEntity, 0},
+		{"an unknown ref", goneRef, "", "job.ref-not-found", nil, http.StatusUnprocessableEntity},
 		{
-			"an unknown commit", "main", strings.Repeat("ab", 20), "job.ref-not-found", nil,
-			http.StatusUnprocessableEntity, 0,
+			"an unknown commit", "main", unknownCommit, "job.ref-not-found", nil,
+			http.StatusUnprocessableEntity,
 		},
 		{
 			"a refused connection", "main", "", "access.denied",
-			func(w *fetchWorld) func() { return w.fake.Refuse() }, http.StatusForbidden, 1,
+			func(w *fetchWorld) func() { return w.fake.Refuse() }, http.StatusForbidden,
 		},
 		{
 			"no answer", "main", "", "job.source-unavailable",
-			func(w *fetchWorld) func() { return w.fake.Unavailable(time.Minute) }, http.StatusServiceUnavailable, 0,
+			func(w *fetchWorld) func() { return w.fake.Unavailable(time.Minute) }, http.StatusServiceUnavailable,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -121,9 +127,35 @@ func TestJobStartRefusals(t *testing.T) {
 
 			w.wantOneJob(t)
 
-			w.checkDenied(t, body, tt.denied)
+			w.checkDenied(t, body, 1)
 		})
 	}
+}
+
+// TestJobStartLimit proves the answer to a caller over the limit of the starts that
+// make no job, and its records: one entry for the unknown ref and one for the
+// limit, whatever the number of the refusals.
+func TestJobStartLimit(t *testing.T) {
+	t.Parallel()
+
+	w := newFetchWorld(t)
+
+	for range job.MaxFailedSourceStartsPerPrincipal {
+		if status, body := w.startOn(t, goneRef, ""); status != http.StatusUnprocessableEntity {
+			t.Fatalf("start = %d %s, want 422", status, body)
+		}
+	}
+
+	for range 3 {
+		status, body := w.startOn(t, "main", "")
+		if status != http.StatusTooManyRequests || !strings.Contains(body, `"job.source-limit"`) {
+			t.Errorf("start = %d %s, want 429 job.source-limit", status, body)
+		}
+
+		w.checkDenied(t, body, 2)
+	}
+
+	w.wantOneJob(t)
 }
 
 // checkDenied checks the number of the denied starts in the audit log, and that
@@ -139,8 +171,15 @@ func (w *fetchWorld) checkDenied(t *testing.T, answer string, want int) {
 	denied := 0
 
 	for i := range page.Entries {
-		if e := &page.Entries[i]; e.Outcome == audit.OutcomeDenied && e.Action == string(job.ActionUnitRunPlan) {
-			denied++
+		e := &page.Entries[i]
+		if e.Outcome != audit.OutcomeDenied || e.Action != string(job.ActionUnitRunPlan) {
+			continue
+		}
+
+		denied++
+
+		if text := fmt.Sprintf("%+v", *e); strings.Contains(text, goneRef) || strings.Contains(text, unknownCommit) {
+			t.Errorf("the entry %s holds a text of the caller", text)
 		}
 	}
 

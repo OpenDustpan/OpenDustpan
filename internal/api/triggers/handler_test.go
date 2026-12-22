@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/refusal/refusaltest"
@@ -580,6 +581,22 @@ func fireCases() []fireCase {
 			func(r *rig) { r.disp.err = &job.SourceUnavailableError{After: 0} },
 			http.StatusServiceUnavailable,
 			"job.source-unavailable",
+			"",
+		},
+		{
+			"an unreadable source filter",
+			``,
+			func(r *rig) { r.disp.err = job.ErrSourceFilterUnavailable },
+			http.StatusServiceUnavailable,
+			"job.source-filter-unavailable",
+			"",
+		},
+		{
+			"too many starts with no job",
+			``,
+			func(r *rig) { r.disp.err = &job.SourceLimitError{After: time.Minute} },
+			http.StatusTooManyRequests,
+			"job.source-limit",
 			"",
 		},
 		{

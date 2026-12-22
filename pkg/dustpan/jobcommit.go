@@ -24,18 +24,21 @@ type jobCommits struct {
 var errGitHostAnswer = errors.New("the Git host gave an answer that the server cannot use")
 
 // resolve is job.ServiceConfig.ResolveCommit. It looks for a branch with the exact
-// name of the ref first, because the general lookup of a Git host also finds a
-// tag and a commit ID and does not tell which one it found.
+// name of the ref, and then for a tag with that name. It never uses the general
+// lookup of a Git host for a ref: that one also finds the head of a pull request, a
+// part of a commit ID and a revision expression, and does not tell what it found.
 func (c jobCommits) resolve(
 	ctx context.Context, e audit.Entry, ns namespace.Name, loc job.Location,
 ) (string, bool, error) {
 	conn, err := c.open(ctx, e, ns, loc.Connection)
 
 	switch {
+	case errors.Is(err, forge.ErrUnavailable):
+		// Open also wraps ErrAuth when it could not read a record. That is a fault
+		// of the server that a later start can pass, and not a refusal.
+		return "", false, commitError(err)
 	case errors.Is(err, forge.ErrConnectionNotFound), errors.Is(err, forge.ErrAuth):
 		return "", false, identity.ErrDenied
-	case errors.Is(err, forge.ErrUnavailable):
-		return "", false, commitError(err)
 	case err != nil:
 		return "", false, fmt.Errorf("open the connection of the code location: %w", err)
 	}
@@ -46,7 +49,12 @@ func (c jobCommits) resolve(
 	}
 
 	if loc.Revision != "" {
-		return headOf(ctx, conn, repo, loc.Revision)
+		head, headErr := conn.Head(ctx, repo, loc.Revision)
+		if headErr != nil {
+			return "", false, commitError(headErr)
+		}
+
+		return head.ID, false, nil
 	}
 
 	id, err := conn.BranchHead(ctx, repo, loc.Ref)
@@ -54,21 +62,18 @@ func (c jobCommits) resolve(
 		return id, true, nil
 	}
 
-	if !errors.Is(err, forge.ErrNotFound) {
-		return "", false, commitError(err)
+	// Only a clear "no such branch" goes on to the tags. After any other error a tag
+	// could take the place of a branch that exists.
+	if mapped := commitError(err); !errors.Is(mapped, job.ErrRefNotFound) {
+		return "", false, mapped
 	}
 
-	return headOf(ctx, conn, repo, loc.Ref)
-}
-
-// headOf returns the commit that the general lookup of the Git host finds for ref.
-func headOf(ctx context.Context, conn forge.Forge, repo, ref string) (string, bool, error) {
-	head, err := conn.Head(ctx, repo, ref)
+	id, err = conn.TagCommit(ctx, repo, loc.Ref)
 	if err != nil {
 		return "", false, commitError(err)
 	}
 
-	return head.ID, false, nil
+	return id, false, nil
 }
 
 // commitError maps an error of the Git host port to an error of the resolver. It
@@ -77,14 +82,16 @@ func commitError(err error) error {
 	switch {
 	case errors.Is(err, context.Canceled):
 		return context.Canceled
+	case errors.Is(err, forge.ErrUnavailable), errors.Is(err, context.DeadlineExceeded):
+		// Before the other cases: an error that wraps two of them is a fault that a
+		// later start can pass.
+		after, _ := forge.RetryAfter(err)
+
+		return &job.SourceUnavailableError{After: after}
 	case errors.Is(err, forge.ErrNotFound), errors.Is(err, forge.ErrInvalid):
 		return job.ErrRefNotFound
 	case errors.Is(err, forge.ErrAuth), errors.Is(err, forge.ErrRefused):
 		return identity.ErrDenied
-	case errors.Is(err, forge.ErrUnavailable), errors.Is(err, context.DeadlineExceeded):
-		after, _ := forge.RetryAfter(err)
-
-		return &job.SourceUnavailableError{After: after}
 	default:
 		return errGitHostAnswer
 	}

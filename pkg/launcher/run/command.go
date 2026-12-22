@@ -208,6 +208,8 @@ func (r *phaseRun) workDir(dir string) (string, error) {
 
 	// Each part is checked alone: together, a step directory such as ../other
 	// would leave the directory of the code location and stay in the checkout.
+	// Defense in depth: stepDir refuses a joined path outside the checkout too. The
+	// check of the first part stays so that it does not rely on that one.
 	if !filepath.IsLocal(src.Directory) || (dir != "" && !filepath.IsLocal(dir)) {
 		return "", fmt.Errorf("%w: the directory of the step is not inside the code location", ErrStepRefused)
 	}

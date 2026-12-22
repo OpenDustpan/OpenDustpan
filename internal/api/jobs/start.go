@@ -137,9 +137,7 @@ func (h *Handler) startJob(w http.ResponseWriter, r *http.Request, p identity.Pr
 		// Every refusal of the start writes an audit entry, not only the
 		// refusal of the Authorizer: a policy, an agent mode, a freeze, a
 		// limit and a gate refuse the person too.
-		if denial, ok := refusal.Start(err, req.Unit); ok {
-			h.guard.Record(ctx, r, p, denial)
-		}
+		h.guard.RecordStart(r, p, req.Unit, err)
 
 		h.writeError(ctx, w, err)
 

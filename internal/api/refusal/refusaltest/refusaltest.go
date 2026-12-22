@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -69,6 +70,22 @@ func startCases(unit identity.Object) []startCase {
 		{
 			"a source filter that cannot be read", job.ErrSourceFilterUnavailable,
 			"the server cannot read the source filter", plan, unit,
+		},
+		{
+			"a ref that does not exist", &job.RefNotFoundError{Repository: secret, Ref: secret},
+			"the connection does not find the ref, the commit or the repository", plan, unit,
+		},
+		{
+			"a Git host that does not answer", &job.SourceUnavailableError{After: time.Minute},
+			"the Git host did not give the commit", plan, unit,
+		},
+		{
+			"a source that is not available", job.ErrSourceUnavailable,
+			"the Git host did not give the commit", plan, unit,
+		},
+		{
+			"too many starts with no job", &job.SourceLimitError{After: time.Minute},
+			"too many starts asked the Git host and made no job", plan, unit,
 		},
 		{
 			"a limit of an apply", &job.StartRefusalError{

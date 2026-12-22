@@ -148,7 +148,7 @@ func (p *followsPlan) Plan(_ context.Context, unit identity.Object, req *job.Sta
 		Repository: "acme/infra",
 		Ref:        "main",
 		Directory:  "network",
-		Revision:   "abc1234",
+		Revision:   "0123456789abcdef0123456789abcdef01234567",
 	}
 	var step job.Step
 	step.Name, step.Role, step.Phase, step.Args = "plan", job.RoleTool, job.PhasePlan, []string{"tofu", "plan"}

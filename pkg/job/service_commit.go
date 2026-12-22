@@ -32,6 +32,9 @@ type startCode struct {
 	// fetch is the filter of the source snapshot of the job, or nil for a job
 	// with no snapshot.
 	fetch *source.Filter
+	// giveBack takes the start out of the count of the starts that made no job. It
+	// is nil for a start that asked no Git host.
+	giveBack func()
 	// changes are the changes of the audit entry of the start.
 	changes []audit.Change
 }
@@ -65,9 +68,14 @@ func (s *service) startCoded(ctx context.Context, a Actor, origin startOrigin, c
 
 	e.Changes = append(e.Changes, code.changes...)
 
-	return s.persist(ctx, &j, &startWrite{
+	stored, isNew, err := s.persist(ctx, &j, &startWrite{
 		fence: c.fence, check: func() error { return s.checkStartWrite(ctx, a, c.req, &j, origin) }, fetch: code.fetch,
 	}, e)
+	if err == nil && code.giveBack != nil {
+		code.giveBack()
+	}
+
+	return stored, isNew, err
 }
 
 // fixCommit sets the commit of the location of spec, and returns the job of a
@@ -84,7 +92,12 @@ func (s *service) fixCommit(
 
 	fixRevisionSource(req, spec)
 
-	err := checkCommitHasConnection(spec)
+	err := checkPlannedCommit(req, loc)
+	if err != nil {
+		return none, err
+	}
+
+	err = checkCommitHasConnection(spec)
 	if err != nil {
 		return none, err
 	}
@@ -93,14 +106,9 @@ func (s *service) fixCommit(
 		return none, nil
 	}
 
-	err = checkPlannedCommit(req, loc)
-	if err != nil {
-		return none, err
-	}
-
 	first, found, err := s.replayOf(ctx, a, kind, req, spec)
 	if err != nil || found {
-		return startCode{replay: first, replayed: found, fetch: nil, changes: nil}, err
+		return startCode{replay: first, replayed: found, fetch: nil, giveBack: nil, changes: nil}, err
 	}
 
 	out := none
@@ -110,7 +118,7 @@ func (s *service) fixCommit(
 		return none, err
 	}
 
-	err = s.askGitHost(ctx, a, req, spec)
+	out.giveBack, err = s.askGitHost(ctx, a, req, spec)
 	if err != nil {
 		return none, err
 	}
@@ -132,29 +140,35 @@ func checkCommitHasConnection(spec *Spec) error {
 		"a commit only through a connection", ErrUnsupported)
 }
 
-// askGitHost checks the commit of the request, or finds the commit of the ref.
-func (s *service) askGitHost(ctx context.Context, a Actor, req *StartRequest, spec *Spec) error {
+// askGitHost checks the commit of the request, or finds the commit of the ref. It
+// counts the start first, and returns the function that gives the count back.
+func (s *service) askGitHost(ctx context.Context, a Actor, req *StartRequest, spec *Spec) (func(), error) {
 	// The planner chose the commit, and the job depends on exactly that one.
 	if spec.revisionSource == RevisionServer {
-		return nil
+		return func() {}, nil
+	}
+
+	giveBack, err := s.sourceLimit.admit(a.Principal.Subject, string(spec.Unit.Namespace()), s.now())
+	if err != nil {
+		return nil, err
 	}
 
 	if spec.revisionSource == RevisionRequest {
-		return s.checkNamedCommit(ctx, a, req, spec)
+		return giveBack, s.checkNamedCommit(ctx, a, req, spec)
 	}
 
-	return s.resolveRef(ctx, a, req, spec)
+	return giveBack, s.resolveRef(ctx, a, req, spec)
 }
 
-// checkPlannedCommit checks the form of a commit that the planned location loc of a
-// connection has, and that it is the commit of the request when that names one.
+// checkPlannedCommit checks the form of a commit that the planned location loc has,
+// and, for a location of a connection, that it is the commit that the request names.
 func checkPlannedCommit(req *StartRequest, loc *Location) error {
-	if req.Location.Revision != "" && loc.Revision != req.Location.Revision {
+	if loc.Connection != "" && req.Location.Revision != "" && loc.Revision != req.Location.Revision {
 		return errPlannedCommit
 	}
 
 	if loc.Revision != "" && !fullCommit(loc.Revision) {
-		return fmt.Errorf("%w: the revision of a location with a connection must be a full commit ID of %d "+
+		return fmt.Errorf("%w: the revision of a location must be a full commit ID of %d "+
 			"or %d lowercase hex digits", ErrInvalid, sha1Length, sha256Length)
 	}
 
@@ -297,8 +311,9 @@ func (s *service) resolveRef(ctx context.Context, a Actor, req *StartRequest, sp
 		return err
 	}
 
-	// A Git host can read a commit ID as a ref. Such a request names a commit,
-	// so its commit never counts as the commit of a ref.
+	// Defense in depth: the adapter looks for a branch and a tag by the exact name
+	// only. This check stays so that a Git host that reads a commit ID as a ref
+	// never gives a commit that counts as the commit of a ref.
 	if !branch && namesCommit(loc.Ref, id) {
 		return missing
 	}

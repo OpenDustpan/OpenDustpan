@@ -237,6 +237,7 @@ const (
 	ErrorCodeJobRefNotFound                        ErrorCode = "job.ref-not-found"
 	ErrorCodeJobSelfApproval                       ErrorCode = "job.self-approval"
 	ErrorCodeJobSourceFilterUnavailable            ErrorCode = "job.source-filter-unavailable"
+	ErrorCodeJobSourceLimit                        ErrorCode = "job.source-limit"
 	ErrorCodeJobSourceUnavailable                  ErrorCode = "job.source-unavailable"
 	ErrorCodeJobUnsupported                        ErrorCode = "job.unsupported"
 	ErrorCodeJobWrongState                         ErrorCode = "job.wrong-state"

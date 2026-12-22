@@ -482,6 +482,31 @@ func TestStartReplayAsksNoGitHost(t *testing.T) {
 	}
 }
 
+// TestStartReplayChecksTheUnit proves that a key of a job of a deleted unit gives a
+// conflict, and not that job, for a new unit with the same name.
+func TestStartReplayChecksTheUnit(t *testing.T) {
+	t.Parallel()
+
+	r, p := codeRig(t, branchHead(), nil)
+
+	req := codeRequest(r, "main", "")
+	req.IdempotencyKey = "key"
+
+	if _, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), req); err != nil {
+		t.Fatalf("StartOnce = %v", err)
+	}
+
+	for key, j := range p.keys {
+		j.Spec.Unit = r.unit.WithUnitID("unt-deleted")
+		p.keys[key] = j
+	}
+
+	j, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), req)
+	if !errors.Is(err, job.ErrKeyConflict) || j.ID != "" || len(p.asked) != 1 {
+		t.Errorf("StartOnce = the job %q, %v; want ErrKeyConflict and no job", j.ID, err)
+	}
+}
+
 // TestStartQueuedJobKeepsItsSnapshot proves that the second write of a start on a
 // busy unit asks for the snapshot too.
 func TestStartQueuedJobKeepsItsSnapshot(t *testing.T) {
@@ -549,7 +574,12 @@ func TestWithRevisionSource(t *testing.T) {
 		{"", job.RevisionNone, true},
 		{"", job.RevisionBranch, false},
 		{"", job.RevisionRequest, false},
-		{"abcdef0", job.RevisionRequest, true},
+		{"abcdef0", job.RevisionNone, true},
+		{"abcdef0", job.RevisionRequest, false},
+		{"abcdef0", job.RevisionServer, false},
+		{strings.ToUpper(nextCommit), job.RevisionRequest, false},
+		{headCommit, job.RevisionRequest, true},
+		{headCommit, job.RevisionServer, true},
 		{"abcdef0", job.RevisionBranch, false},
 		{"abcdef0", job.RevisionRef, false},
 		{headCommit, job.RevisionBranch, true},

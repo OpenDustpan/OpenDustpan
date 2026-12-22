@@ -39,8 +39,8 @@ const (
 	// RevisionBranch is a commit that the server read as the head of the branch
 	// with exactly the name of the ref.
 	RevisionBranch RevisionSource = "branch"
-	// RevisionRef is a commit that the server read for a ref that is not the
-	// name of a branch, for example a tag.
+	// RevisionRef is a commit that the server read for a ref that is the name of
+	// a tag and not of a branch.
 	RevisionRef RevisionSource = "ref"
 )
 
@@ -62,14 +62,14 @@ func (r RevisionSource) Resolved() bool { return r == RevisionBranch || r == Rev
 func (s *Spec) RevisionSource() RevisionSource { return s.revisionSource }
 
 // WithRevisionSource returns a copy of s with the source r of its commit. It
-// returns ErrInvalid, and s unchanged, for an unknown source, for a commit with
-// no source or a source with no commit, and for a resolved commit that is not a
-// full commit ID. A store uses it to read a job.
+// returns ErrInvalid, and s unchanged, for an unknown source, and for a source
+// whose commit is missing or is not a full commit ID. A commit with no source is
+// valid: a job from before the source has one. A store uses it to read a job.
 func (s *Spec) WithRevisionSource(r RevisionSource) (Spec, error) {
 	out := *s
 
-	if !r.Valid() || (r != RevisionNone && s.Location.Revision == "") ||
-		(r.Resolved() && !fullCommit(s.Location.Revision)) {
+	if !r.Valid() ||
+		(r != RevisionNone && !fullCommit(s.Location.Revision)) {
 		return out, fmt.Errorf("%w: the source of the commit does not match the code location", ErrInvalid)
 	}
 

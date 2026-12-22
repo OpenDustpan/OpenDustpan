@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc/headertest"
 	driftapi "opendustpan.org/opendustpan/internal/api/drift"
@@ -254,6 +255,14 @@ func TestStartCheckErrors(t *testing.T) {
 		{
 			"no answer of the Git host", &job.SourceUnavailableError{After: 0},
 			http.StatusServiceUnavailable, "job.source-unavailable",
+		},
+		{
+			"an unreadable source filter", &job.SourceFilterError{Namespace: "acme", Err: errDriver},
+			http.StatusServiceUnavailable, "job.source-filter-unavailable",
+		},
+		{
+			"too many starts with no job", &job.SourceLimitError{After: time.Minute},
+			http.StatusTooManyRequests, "job.source-limit",
 		},
 		{
 			"policy denied that also wraps denied",

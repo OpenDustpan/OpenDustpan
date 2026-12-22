@@ -388,7 +388,7 @@ func idempotencyKey(r *http.Request) (string, error) {
 }
 
 // recordFireRefusal writes the audit entry of a fire that the server refused.
-// The manager names the action that it refused, and refusal.Start gives the
+// The manager names the action that it refused, and RecordStart writes the
 // entry of a refusal of the job service.
 func (h *Handler) recordFireRefusal(r *http.Request, p identity.Principal, obj identity.Object, err error) {
 	if _, ok := errors.AsType[*trigger.DeniedError](err); ok {
@@ -401,9 +401,7 @@ func (h *Handler) recordFireRefusal(r *http.Request, p identity.Principal, obj i
 		return
 	}
 
-	if denial, ok := refusal.Start(err, obj); ok {
-		h.guard.Record(r.Context(), r, p, denial)
-	}
+	h.guard.RecordStart(r, p, obj, err)
 }
 
 // recordSaveRefusal records a binding, pool or limit refusal. Only a limit

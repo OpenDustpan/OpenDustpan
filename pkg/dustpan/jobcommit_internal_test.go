@@ -40,6 +40,7 @@ type commitHost struct {
 
 	openErr   error
 	branchErr error
+	tagErr    error
 	headErr   error
 	calls     []string
 }
@@ -61,13 +62,27 @@ func (h *commitHost) BranchHead(_ context.Context, repo, branch string) (string,
 	}
 }
 
+func (h *commitHost) TagCommit(_ context.Context, repo, tag string) (string, error) {
+	h.calls = append(h.calls, "tag "+repo+" "+tag)
+
+	switch {
+	case h.tagErr != nil:
+		return "", h.tagErr
+	case repo == "acme/infra" && tag == "v1":
+		return tagCommit, nil
+	default:
+		return "", forge.ErrNotFound
+	}
+}
+
+// Head finds more than a branch and a tag, as the general lookup of a Git host does.
 func (h *commitHost) Head(_ context.Context, repo, ref string) (forge.Commit, error) {
 	h.calls = append(h.calls, "head "+repo+" "+ref)
 
 	switch {
 	case h.headErr != nil:
 		return forge.Commit{}, h.headErr
-	case repo == "acme/infra" && (ref == "v1" || ref == tagCommit):
+	case repo == "acme/infra" && (ref == "v1" || ref == tagCommit || ref == "pull/7/head" || ref == "x-g"+tagCommit):
 		return forge.Commit{ID: tagCommit, Time: time.Unix(1, 0)}, nil
 	default:
 		return forge.Commit{}, forge.ErrNotFound
@@ -102,7 +117,7 @@ func resolveCommit(t *testing.T, h *commitHost, connection, repository, ref stri
 }
 
 func newCommitHost() *commitHost {
-	return &commitHost{Forge: nil, openErr: nil, branchErr: nil, headErr: nil, calls: nil}
+	return &commitHost{Forge: nil, openErr: nil, branchErr: nil, tagErr: nil, headErr: nil, calls: nil}
 }
 
 // TestJobCommitsResolve proves which refs the adapter finds, and that only the
@@ -122,6 +137,9 @@ func TestJobCommitsResolve(t *testing.T) {
 		{"a branch of a git address", "gh-1", "https://git.example.com/acme/infra.git", "main", branch, nil},
 		{"a tag", "gh-1", "acme/infra", "v1", tag, nil},
 		{"a ref that does not exist", "gh-1", "acme/infra", "gone", none, job.ErrRefNotFound},
+		{"the head of a pull request", "gh-1", "acme/infra", "pull/7/head", none, job.ErrRefNotFound},
+		{"a revision expression", "gh-1", "acme/infra", "x-g" + tagCommit, none, job.ErrRefNotFound},
+		{"a commit ID as a ref", "gh-1", "acme/infra", tagCommit, none, job.ErrRefNotFound},
 		{"a repository that does not exist", "gh-1", "acme/gone", "main", none, job.ErrRefNotFound},
 		{"another host", "gh-1", "https://evil.example.com/acme/infra", "main", none, job.ErrRefNotFound},
 		{"another connection", "gh-2", "acme/infra", "main", none, identity.ErrDenied},
@@ -161,15 +179,17 @@ func TestJobCommitsErrors(t *testing.T) {
 		{wrap(context.DeadlineExceeded), job.ErrSourceUnavailable},
 		{wrap(context.Canceled), context.Canceled},
 		{wrap(forge.ErrAuth), identity.ErrDenied},
+		{wrap(fmt.Errorf("%w: %w", forge.ErrAuth, forge.ErrUnavailable)), job.ErrSourceUnavailable},
+		{wrap(fmt.Errorf("%w: %w", forge.ErrNotFound, forge.ErrUnavailable)), job.ErrSourceUnavailable},
 		{wrap(forge.ErrRefused), identity.ErrDenied},
 		{wrap(forge.ErrInvalid), job.ErrRefNotFound},
 		{wrap(forge.ErrTooLarge), errGitHostAnswer},
 		{errHostDetail, errGitHostAnswer},
 	} {
-		inBranch, inHead := newCommitHost(), newCommitHost()
-		inBranch.branchErr, inHead.headErr = tt.err, tt.err
+		inBranch, inTag := newCommitHost(), newCommitHost()
+		inBranch.branchErr, inTag.tagErr = tt.err, tt.err
 
-		for _, h := range []*commitHost{inBranch, inHead} {
+		for _, h := range []*commitHost{inBranch, inTag} {
 			_, err := resolveCommit(t, h, "gh-1", "acme/infra", "gone")
 			if !errors.Is(err, tt.want) || strings.Contains(err.Error(), hostDetail) {
 				t.Errorf("Resolve after %v = %v, want %v with no text of the Git host", tt.err, err, tt.want)
@@ -183,6 +203,16 @@ func TestJobCommitsErrors(t *testing.T) {
 	_, err := resolveCommit(t, h, "gh-1", "acme/infra", "main")
 	if u, ok := errors.AsType[*job.SourceUnavailableError](err); !ok || u.After != time.Minute {
 		t.Errorf("Resolve = %v, want the wait of the Git host", err)
+	}
+
+	// Open wraps both errors when it could not read a record: a later start can
+	// pass, so it is no denial.
+	h = newCommitHost()
+	h.openErr = fmt.Errorf("%w: %w: %w", forge.ErrAuth, forge.ErrNoRegistration, forge.ErrUnavailable)
+
+	if _, err = resolveCommit(t, h, "gh-1", "acme/infra", "main"); !errors.Is(err, job.ErrSourceUnavailable) ||
+		errors.Is(err, identity.ErrDenied) {
+		t.Errorf("Open = %v: resolve = %v, want ErrSourceUnavailable", h.openErr, err)
 	}
 
 	for _, refused := range []error{

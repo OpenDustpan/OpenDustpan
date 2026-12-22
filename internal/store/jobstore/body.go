@@ -327,8 +327,8 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 	}
 
 	// Defense in depth: the service sets the source of the commit. This check
-	// stays so that a row that a restore or another version wrote cannot say
-	// that the server resolved a commit that is not a full commit ID.
+	// stays so that a row that a restore or another version wrote cannot give a
+	// source to a commit that is not a full commit ID.
 	out, err = out.WithRevisionSource(job.RevisionSource(b.RevisionSource))
 	if err != nil {
 		return job.Spec{}, fmt.Errorf("%w: the source of the commit", errBodyValue)

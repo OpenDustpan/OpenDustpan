@@ -43,6 +43,18 @@ func TestJobCode(t *testing.T) {
 			"lost snapshots", job.ErrSourceUnavailable, "job.source-unavailable", http.StatusServiceUnavailable,
 			problem.StoreRetryAfter,
 		},
+		{
+			"an unreadable filter", &job.SourceFilterError{Namespace: "acme", Err: errCodeDetail},
+			"job.source-filter-unavailable", http.StatusServiceUnavailable, 0,
+		},
+		{
+			"a filter error with no namespace", job.ErrSourceFilterUnavailable, "job.source-filter-unavailable",
+			http.StatusServiceUnavailable, 0,
+		},
+		{
+			"too many starts with no job", &job.SourceLimitError{After: 40 * time.Second}, "job.source-limit",
+			http.StatusTooManyRequests, 40 * time.Second,
+		},
 	} {
 		p, ok := problem.JobCode(fmt.Errorf("start: %w: %w", tt.err, errCodeDetail))
 		if !ok || p.Code != tt.code || p.Status != tt.status || p.RetryAfter != tt.wait ||

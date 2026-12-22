@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
@@ -594,6 +595,10 @@ func TestStartMapsTheErrorsOfTheService(t *testing.T) {
 		{
 			&job.SourceUnavailableError{After: 0}, http.StatusServiceUnavailable, "job.source-unavailable",
 			"start the job again later",
+		},
+		{
+			&job.SourceLimitError{After: time.Minute}, http.StatusTooManyRequests, "job.source-limit",
+			"10 for a principal and 30 for a namespace",
 		},
 		{job.ErrKeyConflict, http.StatusUnprocessableEntity, "request.idempotency-key-reused", "key"},
 		{
