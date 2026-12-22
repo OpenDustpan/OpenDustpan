@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/e2e"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -63,11 +62,13 @@ func retireDuringPlan(t *testing.T, env *e2e.Env) {
 		t.Fatal("expected immediate takeover of the same plan with the next claim token")
 	}
 
-	now := time.Now()
-	if env.SharesClock() {
-		now = env.Clock(t).Now()
+	// Both stores set expiry to database time plus the lease (ADR 72).
+	// Use the replacement claim's own lease even on a binary server.
+	if again.ExpiresAt.IsZero() || again.Lease <= 0 {
+		t.Fatal("the replacement claim has no valid expiry and lease")
 	}
-	if !now.Before(work.ExpiresAt) {
+	takenAt := again.ExpiresAt.Add(-again.Lease.Std())
+	if !takenAt.Before(work.ExpiresAt) {
 		t.Fatal("the first lease could have expired naturally before takeover")
 	}
 	checkPlanOwner(t, env, jobID, next.ID(), 2)
