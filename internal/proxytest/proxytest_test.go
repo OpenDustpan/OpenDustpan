@@ -1,6 +1,7 @@
 package proxytest_test
 
 import (
+	"crypto/tls"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -24,8 +25,11 @@ func TestProxyServesItsKeyAndSignsTokens(t *testing.T) {
 		t.Fatalf("tokens = %q and %q, want the same claims and two signatures", good, forged)
 	}
 
-	transport := http.DefaultTransport.(*http.Transport).Clone() //nolint:forcetypeassert // The type is a constant of net/http.
+	var transport http.Transport
+
+	transport.TLSClientConfig = new(tls.Config)
 	transport.TLSClientConfig.RootCAs = p.RootCAs()
+	transport.TLSClientConfig.MinVersion = tls.VersionTLS12
 	t.Cleanup(transport.CloseIdleConnections)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, p.KeyURL(), http.NoBody)
