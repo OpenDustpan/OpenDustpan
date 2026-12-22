@@ -14,13 +14,13 @@ import (
 	"opendustpan.org/opendustpan/pkg/outputshare"
 )
 
-// OutputSharingSettings returns the store of the output sharing setting of
-// each namespace. The setting is a column of the namespace row. Each change
+// OutputSharing returns the store of the sharing rules and of the output sharing
+// setting of each namespace. The setting is a column of the namespace row. Each change
 // checks the fence of its namespace and appends its audit entry in one
 // transaction.
 //
 //nolint:ireturn // Store-agnostic wiring takes the port.
-func (s *Store) OutputSharingSettings() outputshare.Settings {
+func (s *Store) OutputSharing() outputshare.Store {
 	return s.OutputSharingStore()
 }
 

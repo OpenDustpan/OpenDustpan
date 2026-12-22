@@ -328,6 +328,7 @@ const pkg/backup.TableMaintenanceRevocations untyped string = "maintenance_revoc
 const pkg/backup.TableNameLockKey untyped string = "name_lock_key"
 const pkg/backup.TableNameLocks untyped string = "name_locks"
 const pkg/backup.TableOIDCProviders untyped string = "oidc_providers"
+const pkg/backup.TableOutputSharingRuleOutputs untyped string = "output_sharing_rule_outputs"
 const pkg/backup.TableOutputSharingRules untyped string = "output_sharing_rules"
 const pkg/backup.TablePasskeyChallenges untyped string = "passkey_challenges"
 const pkg/backup.TablePasskeys untyped string = "passkeys"
@@ -1737,6 +1738,8 @@ const pkg/outputshare.DefaultNamespace pkg/outputshare.Default = "namespace"
 const pkg/outputshare.DefaultNobody pkg/outputshare.Default = "nobody"
 const pkg/outputshare.MaxBlockBytes untyped int = 100
 const pkg/outputshare.MaxIDBytes untyped int = 64
+const pkg/outputshare.MaxOutputNameBytes untyped int = 256
+const pkg/outputshare.MaxOutputNames untyped int = 100
 const pkg/outputshare.MaxRulesPerProducer untyped int = 100
 const pkg/outputshare.ReadByAttachment pkg/outputshare.ReadKind = "attachment"
 const pkg/outputshare.ReadByJob pkg/outputshare.ReadKind = "job"
@@ -4001,6 +4004,11 @@ func (pkg/outputshare.ID).Validate() error
 func (pkg/outputshare.Placement).Validate() error
 func (pkg/outputshare.Rule).CrossNamespace() bool
 func (pkg/outputshare.Rule).Validate() error
+func (pkg/outputshare.Selection).Plain() []string
+func (pkg/outputshare.Selection).Secret() []string
+func (pkg/outputshare.Selection).Shares(o pkg/outputshare.OutputName) bool
+func (pkg/outputshare.Selection).SharesEachPlain() bool
+func (pkg/outputshare.Selection).Validate() error
 func (pkg/preferences.Document).Version() int64
 func (pkg/preferences.Patch).Validate() error
 func (pkg/preferences.Settings).Document() pkg/preferences.Document
@@ -5138,13 +5146,24 @@ func pkg/objectcontext.SectionCatalog() []pkg/objectcontext.SectionSpec
 func pkg/objectcontext.SetAction(k pkg/objectcontext.Kind) pkg/identity.Action
 func pkg/objectcontext.UnitRef(u pkg/graph.Unit) pkg/objectcontext.Ref
 func pkg/objectcontext/objectcontexttest.Run(t *testing.T, newHarness pkg/objectcontext/objectcontexttest.Factory)
+func pkg/outputshare.AllPlain() pkg/outputshare.Selection
+func pkg/outputshare.EachPlain(secret []string) (pkg/outputshare.Selection, error)
+func pkg/outputshare.OnlyNamed(plain []string, secret []string) (pkg/outputshare.Selection, error)
 func pkg/outputshare.ValidStableID(s string) bool
+func pkg/outputshare/outputsharetest.ChangeBackupRule(t *testing.T, store pkg/outputshare.Store, fence pkg/namespace.Fence)
+func pkg/outputshare/outputsharetest.CheckBackupRule(t *testing.T, store pkg/outputshare.Store, fence pkg/namespace.Fence)
 func pkg/outputshare/outputsharetest.EntryForSetting(fence pkg/namespace.Fence, d pkg/outputshare.Default) pkg/audit.Entry
 func pkg/outputshare/outputsharetest.HostileRuleRows() []pkg/outputshare/outputsharetest.HostileRuleRow
+func pkg/outputshare/outputsharetest.HostileRuleUpdates() []string
 func pkg/outputshare/outputsharetest.Names() []string
+func pkg/outputshare/outputsharetest.PutBackupRule(t *testing.T, store pkg/outputshare.Store, fence pkg/namespace.Fence)
+func pkg/outputshare/outputsharetest.RawOutputInsertPostgres() string
+func pkg/outputshare/outputsharetest.RawOutputInsertSQLite() string
 func pkg/outputshare/outputsharetest.RawRuleInsertPostgres() string
 func pkg/outputshare/outputsharetest.RawRuleInsertSQLite() string
 func pkg/outputshare/outputsharetest.RawRuleRow(r pkg/outputshare.Rule) []any
+func pkg/outputshare/outputsharetest.RefuseHostileOutputs(t *testing.T, insert func(rule string, output string) error)
+func pkg/outputshare/outputsharetest.RuleWithOutput(t *testing.T, store pkg/outputshare.Store, fence pkg/namespace.Fence)
 func pkg/outputshare/outputsharetest.Run(t *testing.T, newHarness pkg/outputshare/outputsharetest.Factory)
 func pkg/outputshare/outputsharetest.WithUnitFault(h pkg/outputshare/outputsharetest.Harness, s pkg/outputshare/outputsharetest.UnitStore, arm func(t *testing.T) (disarm func())) pkg/outputshare/outputsharetest.Harness
 func pkg/outputshare/outputsharetest.WithUnits(h pkg/outputshare/outputsharetest.Harness, s pkg/outputshare/outputsharetest.UnitStore) pkg/outputshare/outputsharetest.Harness
@@ -6199,7 +6218,7 @@ type pkg/dustpan.LDAPProvider struct{RootCAs *crypto/x509.CertPool; AllowedRange
 type pkg/dustpan.LocalUserStorePorts interface{pkg/localuser.Store; pkg/localuser.PasswordStore; pkg/access.GrantStore; pkg/access.GrantLookups}
 type pkg/dustpan.OIDCProvider struct{HTTPClient *net/http.Client; ID string; DisplayName string; Issuer string; ClientID string; ClientSecret string; Scopes []string; AutoCreate bool}
 type pkg/dustpan.Option func(*pkg/dustpan.settings)
-type pkg/dustpan.OutputSharingSettingsStore interface{OutputSharingSettings() pkg/outputshare.Settings}
+type pkg/dustpan.OutputSharingStore interface{OutputSharing() pkg/outputshare.Store}
 type pkg/dustpan.RunnerStores interface{pkg/runner.PoolStore; pkg/runner.MemberStore; pkg/runner.SessionStore; pkg/runner.SweepClaimStore}
 type pkg/dustpan.Server struct{}
 type pkg/dustpan.StoreOption func(*pkg/dustpan.storeConfig)
@@ -7120,26 +7139,29 @@ type pkg/objectcontext/objectcontexttest.Harness struct{Store pkg/objectcontext.
 type pkg/outputshare.Attachment struct{ID string; Object pkg/identity.Object; Producer pkg/identity.Object; Authority string}
 type pkg/outputshare.AttachmentRef struct{Attachment string; Profile string; Block string; Revision int}
 type pkg/outputshare.Attachments interface{Attachment(ctx context.Context, ns pkg/namespace.Name, job string, ref pkg/outputshare.AttachmentRef) (pkg/outputshare.Attachment, error)}
+type pkg/outputshare.Change struct{Producer pkg/identity.Object; ID pkg/outputshare.ID; Version int64; Shares pkg/outputshare.Selection}
 type pkg/outputshare.Checker interface{CheckRead(ctx context.Context, req pkg/outputshare.ReadRequest) (pkg/outputshare.Decision, error)}
 type pkg/outputshare.Consumer struct{Kind pkg/outputshare.ConsumerKind; Namespace pkg/namespace.Name; ID string}
 type pkg/outputshare.ConsumerKind string
-type pkg/outputshare.Decision struct{Kind pkg/outputshare.ReadKind; Rule pkg/outputshare.ID; Secrets bool}
+type pkg/outputshare.Decision struct{Kind pkg/outputshare.ReadKind; Rules []pkg/outputshare.ID; Secrets bool}
 type pkg/outputshare.Default string
 type pkg/outputshare.DeniedError struct{Err error; Check string; Producer pkg/identity.Object; Consumer pkg/identity.Object; Hidden bool}
 type pkg/outputshare.ID string
 type pkg/outputshare.Output struct{Name string; Secret bool; Value encoding/json.RawMessage}
+type pkg/outputshare.OutputName struct{Name string; Secret bool}
 type pkg/outputshare.Outputs interface{Outputs(ctx context.Context, u pkg/identity.Object, stateID string) ([]pkg/outputshare.Output, error)}
 type pkg/outputshare.Placement struct{Unit pkg/identity.Object; Collection pkg/identity.Object}
 type pkg/outputshare.ReadKind string
 type pkg/outputshare.ReadRequest struct{Caller pkg/identity.Principal; Producer pkg/outputshare.Placement; Attachment pkg/outputshare.AttachmentRef; Latest string; Secrets bool}
-type pkg/outputshare.Rule struct{CreatedAt time.Time; ID pkg/outputshare.ID; CreatedBy string; Producer pkg/identity.Object; Consumer pkg/outputshare.Consumer}
+type pkg/outputshare.Rule struct{CreatedAt time.Time; ID pkg/outputshare.ID; CreatedBy string; Producer pkg/identity.Object; Consumer pkg/outputshare.Consumer; Shares pkg/outputshare.Selection; Version int64}
+type pkg/outputshare.Selection struct{}
 type pkg/outputshare.Settings interface{SetSetting(ctx context.Context, ns pkg/namespace.Name, d pkg/outputshare.Default, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Setting(ctx context.Context, ns pkg/namespace.Name) (pkg/outputshare.Default, error)}
 type pkg/outputshare.State struct{ID string; ClientEncrypted bool}
 type pkg/outputshare.States interface{Latest(ctx context.Context, u pkg/identity.Object) (pkg/outputshare.State, error)}
-type pkg/outputshare.Store interface{Delete(ctx context.Context, producer pkg/identity.Object, id pkg/outputshare.ID, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Find(ctx context.Context, producer pkg/outputshare.Placement, consumer pkg/outputshare.Placement) (pkg/outputshare.Rule, error); Get(ctx context.Context, producer pkg/identity.Object, id pkg/outputshare.ID) (pkg/outputshare.Rule, error); List(ctx context.Context, producer pkg/identity.Object) ([]pkg/outputshare.Rule, error); Put(ctx context.Context, r pkg/outputshare.Rule, fence pkg/namespace.Fence, e pkg/audit.Entry) error; pkg/outputshare.Settings}
+type pkg/outputshare.Store interface{Delete(ctx context.Context, producer pkg/identity.Object, id pkg/outputshare.ID, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Find(ctx context.Context, producer pkg/outputshare.Placement, consumer pkg/outputshare.Placement) ([]pkg/outputshare.Rule, error); Get(ctx context.Context, producer pkg/identity.Object, id pkg/outputshare.ID) (pkg/outputshare.Rule, error); List(ctx context.Context, producer pkg/identity.Object) ([]pkg/outputshare.Rule, error); Put(ctx context.Context, r pkg/outputshare.Rule, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Replace(ctx context.Context, c pkg/outputshare.Change, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/outputshare.Rule, error); pkg/outputshare.Settings}
 type pkg/outputshare/outputsharetest.CollectionUnits interface{CreateCollection(ctx context.Context, c pkg/collection.Collection, fence pkg/namespace.Fence, e pkg/audit.Entry) error; DeleteCollection(ctx context.Context, ref pkg/collection.Ref, fence pkg/namespace.Fence, e pkg/audit.Entry) error; GetCollection(ctx context.Context, ref pkg/collection.Ref) (pkg/collection.Collection, error); SetUnitCollection(ctx context.Context, m pkg/collection.Move, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
 type pkg/outputshare/outputsharetest.Factory func(t *testing.T) pkg/outputshare/outputsharetest.Harness
-type pkg/outputshare/outputsharetest.Harness struct{Store pkg/outputshare.Store; Settings pkg/outputshare.Settings; Checker pkg/outputshare.Checker; Attachments pkg/outputshare.Attachments; States pkg/outputshare.States; Outputs pkg/outputshare.Outputs; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Unit func(t *testing.T, tool string, ns pkg/namespace.Name, name string, collection string) pkg/outputshare.Placement; RemoveUnit func(t *testing.T, unit pkg/outputshare.Placement); PurgeUnit func(t *testing.T, unit pkg/outputshare.Placement); RenameUnit func(t *testing.T, unit pkg/outputshare.Placement, newName string) pkg/outputshare.Placement; MoveUnit func(t *testing.T, unit pkg/outputshare.Placement, collection string) pkg/outputshare.Placement; RemakeCollection func(t *testing.T, ns pkg/namespace.Name, name string) pkg/identity.Object; UnitFault func(t *testing.T, tool string, ns pkg/namespace.Name, name string) error; Authority func(t *testing.T, ns pkg/namespace.Name) string; Profile func(t *testing.T, ns pkg/namespace.Name, profile string, producer pkg/outputshare.Placement, imports string) pkg/outputshare.AttachmentRef; Attach func(t *testing.T, object pkg/identity.Object, profile string, authority string) string; SaveState func(t *testing.T, unit pkg/outputshare.Placement, encrypted bool) string; SaveOutputs func(t *testing.T, unit pkg/outputshare.Placement) string; DeleteUnit func(t *testing.T, unit pkg/outputshare.Placement); DeleteOnRead func(t *testing.T, unit pkg/outputshare.Placement, read int) (fired func() bool); Grant func(t *testing.T, principal string, action pkg/identity.Action, object pkg/identity.Object); Job func(t *testing.T, unit pkg/outputshare.Placement, starter string) pkg/identity.Principal; Disable func(t *testing.T, principal string); Audited func(t *testing.T, ns string) []string; AuditEntries func(t *testing.T, ns string) []pkg/audit.Entry; Calls func(t *testing.T) []string; StoreRaw func(t *testing.T, r pkg/outputshare.Rule); SettingRaw func(t *testing.T, ns pkg/namespace.Name, value string)}
+type pkg/outputshare/outputsharetest.Harness struct{Store pkg/outputshare.Store; Settings pkg/outputshare.Settings; Checker pkg/outputshare.Checker; Attachments pkg/outputshare.Attachments; States pkg/outputshare.States; Outputs pkg/outputshare.Outputs; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Unit func(t *testing.T, tool string, ns pkg/namespace.Name, name string, collection string) pkg/outputshare.Placement; RemoveUnit func(t *testing.T, unit pkg/outputshare.Placement); PurgeUnit func(t *testing.T, unit pkg/outputshare.Placement); RenameUnit func(t *testing.T, unit pkg/outputshare.Placement, newName string) pkg/outputshare.Placement; MoveUnit func(t *testing.T, unit pkg/outputshare.Placement, collection string) pkg/outputshare.Placement; RemakeCollection func(t *testing.T, ns pkg/namespace.Name, name string) pkg/identity.Object; UnitFault func(t *testing.T, tool string, ns pkg/namespace.Name, name string) error; Authority func(t *testing.T, ns pkg/namespace.Name) string; Profile func(t *testing.T, ns pkg/namespace.Name, profile string, producer pkg/outputshare.Placement, imports string) pkg/outputshare.AttachmentRef; Attach func(t *testing.T, object pkg/identity.Object, profile string, authority string) string; SaveState func(t *testing.T, unit pkg/outputshare.Placement, encrypted bool) string; SaveOutputs func(t *testing.T, unit pkg/outputshare.Placement) string; DeleteUnit func(t *testing.T, unit pkg/outputshare.Placement); DeleteOnRead func(t *testing.T, unit pkg/outputshare.Placement, read int) (fired func() bool); Grant func(t *testing.T, principal string, action pkg/identity.Action, object pkg/identity.Object); Job func(t *testing.T, unit pkg/outputshare.Placement, starter string) pkg/identity.Principal; Disable func(t *testing.T, principal string); Audited func(t *testing.T, ns string) []string; AuditEntries func(t *testing.T, ns string) []pkg/audit.Entry; Calls func(t *testing.T) []string; StoreRaw func(t *testing.T, r pkg/outputshare.Rule); StoreRawOutput func(t *testing.T, ns pkg/namespace.Name, id pkg/outputshare.ID, name string, secret bool); SettingRaw func(t *testing.T, ns pkg/namespace.Name, value string)}
 type pkg/outputshare/outputsharetest.HostileRuleRow struct{Name string; Row [8]string; OK bool}
 type pkg/outputshare/outputsharetest.StackUnits interface{CreateStack(ctx context.Context, st pkg/stack.Stack, fence pkg/namespace.Fence) error; RenameStack(ctx context.Context, oldRef pkg/stack.Ref, newName pkg/stack.Name, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
 type pkg/outputshare/outputsharetest.UnitStore interface{pkg/outputshare/outputsharetest.WorkspaceUnits; pkg/outputshare/outputsharetest.StackUnits; pkg/outputshare/outputsharetest.CollectionUnits}
@@ -8721,6 +8743,7 @@ var pkg/objectcontext.ErrUnitDeleted error
 var pkg/objectcontext.ErrUnknownSection error
 var pkg/outputshare.ErrAlreadyExists error
 var pkg/outputshare.ErrClientEncrypted error
+var pkg/outputshare.ErrConflict error
 var pkg/outputshare.ErrInvalid error
 var pkg/outputshare.ErrLimit error
 var pkg/outputshare.ErrNoRule error
