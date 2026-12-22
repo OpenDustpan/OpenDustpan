@@ -229,6 +229,7 @@ The answer has the header `Cache-Control: no-store`.
 | 409 | `job.git-host-refused` | The Git host refused the connection or the repository |
 | 429 | `job.too-many-edits` | The server reads the values of 8 jobs in one minute with one Git host connection, on each server instance. A second read of the same job in 5 minutes does not count. Wait one minute. |
 | 503 | `job.git-host-unavailable` | The Git host did not answer. Retry the request. |
+| 503 | `git-host.app-budget-spent` | The GitHub App used its limit of 80 signed calls in one minute on this server instance. All namespaces of the app share the limit. The message and the header `Retry-After` give the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). |
 
 A retry with the same `Idempotency-Key` gives the first job, also when the
 branch or the delivery of the unit changed since then.
@@ -270,6 +271,7 @@ The `errorCode` is a stable code for a program.
 | 503 | `gate.unavailable` | An approval default names unit owners, lacks approver IDs, sets `freshAuthSeconds`, or has an `unless` body. The message names the requirement. Change the default, and start the job again |
 | 503 | `job.source-filter-unavailable` | Source filter of <namespace> is not available. Retry the start. |
 | 503 | `job.git-host-unavailable` | The Git host did not answer at the start of a write-back. The server made no job. Retry the start. |
+| 503 | `git-host.app-budget-spent` | The GitHub App used its limit of 80 signed calls in one minute on this server instance. All namespaces of the app share the limit. The message and the header `Retry-After` give the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). |
 | 403 | `job.agent-denied` | The agent mode does not allow the start |
 | 403 | `job.gate-enforced` | An enforced gate at `change.propose` or `state.write` covers the workspace, or the server cannot read the gates |
 | 404 | | The namespace does not exist, or the caller cannot read it |

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -32,6 +33,8 @@ const (
 const (
 	tooManyEditsText = "The namespace started too many edits with this Git host connection. Wait one minute, then " +
 		"retry the start."
+	appLimitText = "The GitHub App of this server used its limit of signed calls for one minute. All " +
+		"namespaces of the app share the limit. "
 	gitHostDownText    = "The Git host did not answer. Retry the request."
 	gitHostRefusedText = "The Git host refused the code location of the unit. Check the connection, the repository " +
 		"and the branch of codeLocation in the settings of the unit."
@@ -186,8 +189,8 @@ func classifyGitHost(err error) (problem.Problem, bool) {
 		return problem.RefusedText(tooManyEditsText, http.StatusTooManyRequests, errcode.JobTooManyEdits), true
 	}
 
-	if errors.Is(err, forge.ErrUnavailable) {
-		return problem.RefusedText(gitHostDownText, http.StatusServiceUnavailable, errcode.JobGitHostUnavailable), true
+	if errors.Is(err, forge.ErrAppBudget) || errors.Is(err, forge.ErrUnavailable) {
+		return gitHostDown(err), true
 	}
 
 	for _, target := range []error{
@@ -200,6 +203,31 @@ func classifyGitHost(err error) (problem.Problem, bool) {
 	}
 
 	return classifyView(err)
+}
+
+// maxGitHostWait is the longest wait that an answer gives. A Git host can ask for
+// an hour, and a client must come back sooner.
+const maxGitHostWait = time.Minute
+
+// gitHostDown returns the answer to a call that the Git host did not answer, or
+// that the server did not make because the app used its limit. It gives the wait
+// when err has one.
+func gitHostDown(err error) problem.Problem {
+	wait, known := forge.RetryAfter(err)
+	wait = min(wait, maxGitHostWait)
+
+	text, code := gitHostDownText, errcode.JobGitHostUnavailable
+	if errors.Is(err, forge.ErrAppBudget) {
+		text, code = appLimitText+"Retry the request later.", errcode.GitHostAppBudgetSpent
+		if known {
+			text = fmt.Sprintf("%sRetry the request in %d seconds.", appLimitText, problem.RetryAfterSeconds(wait))
+		}
+	}
+
+	p := problem.RefusedText(text, http.StatusServiceUnavailable, code)
+	p.RetryAfter = wait
+
+	return p
 }
 
 // gitHostReason returns the reason for the audit entry of a start that the Git

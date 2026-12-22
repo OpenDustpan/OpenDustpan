@@ -13,6 +13,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/writebacksvc"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -55,10 +56,10 @@ type editDelivery struct {
 
 // newEditWorld returns a server that runs write-backs, with the settings of the
 // unit and one runner pool for jobs.
-func newEditWorld(t *testing.T, d job.Delivery) *abandonWorld {
+func newEditWorld(t *testing.T, d job.Delivery, opts ...Option) *abandonWorld {
 	t.Helper()
 
-	w := newWriteBackWorld(t, func(*Server) {})
+	w := newWriteBackWorld(t, func(*Server) {}, opts...)
 	w.addPool(t)
 
 	var s unitsettings.Settings
@@ -388,6 +389,22 @@ func TestEditWhileTheGitHostIsDown(t *testing.T) {
 
 	restore()
 	w.delivered(t, w.start(t, editBody("a", "")).ID)
+}
+
+// TestEditOverTheLimitOfTheApp checks that the answer names the limit of the app
+// when a start needs more signed calls than the app may make in one minute.
+func TestEditOverTheLimitOfTheApp(t *testing.T) {
+	t.Parallel()
+
+	limits := forge.DefaultCheckLimits()
+	limits.PerApp = 1
+
+	w := newEditWorld(t, "", WithGitHostCheckLimits(limits))
+
+	got := string(w.request(t, http.MethodPost, jobsPath, editBody("a", ""), http.StatusServiceUnavailable))
+	if !strings.Contains(got, "git-host.app-budget-spent") || !strings.Contains(got, "Retry the request in ") {
+		t.Fatalf("a start over the limit of the app = %s", got)
+	}
 }
 
 // TestWriteBackWaitsInMaintenance checks that the executor asks for the state of
