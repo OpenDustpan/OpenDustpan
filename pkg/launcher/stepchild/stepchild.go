@@ -397,8 +397,12 @@ func openOwned(dir string, uid int) (*os.Root, error) {
 	}
 
 	info, err := f.Stat()
-	if err = errors.Join(err, f.Close()); err != nil {
-		return nil, fmt.Errorf("stat the directory: %w", err)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("stat the directory: %w", err), f.Close())
+	}
+
+	if err = f.Close(); err != nil {
+		return nil, fmt.Errorf("close the directory: %w", err)
 	}
 
 	st, ok := info.Sys().(*syscall.Stat_t)
@@ -633,8 +637,12 @@ func openLocked(path string) (*os.File, error) {
 // its owner, it gives each directory the mode 0700 and tries again.
 func RemoveAll(root *os.Root, name string) error {
 	err := root.RemoveAll(name)
-	if err == nil || !errors.Is(err, fs.ErrPermission) {
-		return err //nolint:wrapcheck // the caller adds the name
+	if err == nil {
+		return nil
+	}
+
+	if !errors.Is(err, fs.ErrPermission) {
+		return fmt.Errorf("remove: %w", err)
 	}
 
 	werr := fs.WalkDir(root.FS(), name, func(path string, d fs.DirEntry, err error) error {
