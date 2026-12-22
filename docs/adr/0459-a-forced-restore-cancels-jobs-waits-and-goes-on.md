@@ -35,9 +35,12 @@ can block the restore that repairs the installation.
    grace can still save its state. The canceled jobs stay canceled.
 4. **No new change during the wait (lead, 2026-12-22, owner to confirm).** While
    the forced restore waits, no phase of a job that changes a unit dispatches, and no
-   update and no run that changes a unit starts. A job shows that it waits
+   update and no run that changes a unit starts. `tofu plan` takes the same lock as
+   `tofu apply`, so the server refuses it too, and the plan of an OpenTofu job stays queued.
+   Pulumi previews start. A job shows that it waits
    for a restore. The CLI user gets an answer that names the restore. An update or a run that
-   already started can save and end.
+   already started can save and end. Each forced restore stops new changes, also when it
+   finds no job.
 5. **A visible wait (lead, 2026-12-22, owner to confirm).** The API and the
    command show the jobs and the end of the wait.
 6. **The skip (lead, 2026-12-22, owner to confirm).** One explicit option goes on
@@ -49,13 +52,13 @@ can block the restore that repairs the installation.
 8. **The maintenance route (lead, 2026-12-22, owner to confirm).** `POST /maintenance/enter`
    never cancels a job. It refuses and names the jobs, also with `force`. It lists the
    jobs before it cancels an update or releases a lock.
-9. **The locks of jobs.** The enter of a forced restore does not release the lock of a job.
-   Only a person releases the lock of an operation that gave no result.
+9. **The locks of jobs.** The enter of a forced restore does not release the workspace lock of a job
+   and does not cancel the Pulumi update of a job. A warning names them. Only a person releases the lock of an operation that gave no result.
 
 ## Consequences
 
 - A forced restore can take the whole wait when a runner does not answer. No team can
-  start a change in that time.
+  start a change or run `tofu plan` in that time.
 - When no worker of the server runs, a stopped restore keeps new changes out until a
   worker runs again.
 - A job can start after `POST /maintenance/enter` listed the jobs and before it writes the

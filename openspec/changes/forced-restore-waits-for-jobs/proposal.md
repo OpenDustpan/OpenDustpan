@@ -28,7 +28,7 @@ The user path after this change:
 | --- | --- | --- |
 | A job changes resources, no `--force` | the restore ends `failed`, code `maintenance.active-work`, with each job | `opendustpan restore ... --force` |
 | `--skip-job-wait` with no `--force` | 400 `request.body-invalid`, and a usage error of the CLI that names the flag | the same command with `--force` |
-| A new `pulumi up` or `tofu apply` during the wait | 503 `restore.waiting`: `a restore waits for the running work to end, so no new change can start: run the command again after the restore` | the same command after the restore |
+| A new `pulumi up`, `tofu apply` or `tofu plan` during the wait. `pulumi preview` works | 503 `restore.waiting`: `a restore waits for the running work to end, so no new change can start: run the command again after the restore` | the same command after the restore |
 | The operator does not want to wait more | the state stays `checking` or `applying` with `jobWait` | `POST /restores/{id}/cancel`, a wait for the state `failed`, then a start with `--skip-job-wait` |
 
 ## Evidence (main at f0b1c136)
@@ -57,8 +57,9 @@ The user path after this change:
   stored deadline. It does not wait longer. An error of the database can still end it, and then
   no live data changed.
 - While it waits, no new phase that changes a unit dispatches, and no update and no run that
-  changes a unit starts. A job stays `queued` with the wait reason `restore`. An update that
-  already runs can save and end.
+  changes a unit starts. `tofu plan` takes the same lock as `tofu apply`, so it is refused too, and the plan of an
+  OpenTofu job stays `queued`. Pulumi previews start. A queued job shows the wait reason `restore`. An update that
+  already runs can save and end. Each forced restore has this hold, also when it finds no job.
 - `POST /maintenance/enter` never cancels a job. It refuses and names the jobs, also with `force`.
 - The restore shows the wait in the API and in the CLI.
 - NEW `skipJobWait` and `--skip-job-wait`: cancel, and go on with no wait.
@@ -90,7 +91,9 @@ Not in this change:
   a person examines the infrastructure and releases the lock with an audited force-unlock."
   Decision 12 (owner): "The job token can still write state under its own lock and release that
   lock, until the process ends or the grace of decision 9 ends". Decision 16.3 (owner): "The release
-  is the audited force-unlock". So this change takes no lock of a job away, not before the
+  is the audited force-unlock". Decision 17 (lead): "The release of the lock of an unknown
+  outcome or of a result after the lease needs `unit:write-forced`, for OpenTofu
+  and for Pulumi." So this change takes no lock of a job away and cancels no Pulumi update of a job, not before the
   deadline and not after it (design, decision 6).
 - **ADR 100 decision 13**: "A phase that changes resources never dispatches again because of a
   restore." This change does not touch it. The hold ends when the restore ends.
@@ -133,8 +136,8 @@ Considered:
    the restore and the person who asked for it.
 7. A caller with `server:restore` and no `job:read` sees the ID and the unit of a job. The
    refusal of an enter already shows the unit of each update and run to this caller.
-8. The database does not answer during the wait. The restore waits as each restore step does
-   today. This is not a damaged list, and it must not kill an apply.
+8. The database does not answer during the wait. This is an error of the step. After 5 of them the restore
+   ends `failed`, and no live data changed. This is not a damaged list, and it must not kill an apply.
 9. A person sees the wait and cannot wait any more. A cancel of the restore ends the wait at the next
    poll or renewal of the restore. The row stays `checking` until the sweep marks it `failed`, and a
    second start before that answers 409. The jobs stay canceled. A second start with
@@ -146,3 +149,4 @@ Considered:
    a tool in its grace can still save its state (lead, 2026-12-22).
 12. `POST /maintenance/enter`. It cancels no job, because a request cannot wait for the grace, and
    because its right is `server:maintenance` and not `server:restore` (lead, 2026-12-22).
+13. The second review pass by another provider. The owner dropped it, and #5706 removes the rule.

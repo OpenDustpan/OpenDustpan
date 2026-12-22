@@ -6,10 +6,10 @@ starts a new wait. So the bound belongs to the restore.
 
 ## Decisions
 
-1. **One deadline for each restore.** The step `enter-maintenance` stores the start and the end
-   of the wait on the row of the restore, under the fence of the step, before the first cancel.
-   A second write keeps the first deadline. The end is the start plus the longest grace in use
-   plus `runner.ReportTime`, on the clock of the database.
+1. **One deadline for each restore.** The step `enter-maintenance` of a forced restore stores the start and
+   the end of the wait on the row of the restore, under the fence of the step, before its first list of the jobs. It
+   does this also when no job is active. A check-only restore stores no wait. A second write keeps the first
+   deadline. The end is the start plus the longest grace in use plus `runner.ReportTime`, on the clock of the database.
 2. **The longest grace in use.** On main, this is the constant `runner.GraceChanges`, so the wait
    is `runner.SessionCancelBound`. When the grace becomes a setting of the pool, the change that
    adds it uses the longest grace that the active jobs stored at their start. No text of this
@@ -35,8 +35,11 @@ starts a new wait. So the bound belongs to the restore.
    there, and the loop goes on. So no update and no lock of a job is taken away in its grace. At the deadline,
    the enter goes on. It cancels the updates and the runs of the users as on main. It does not release the
    lock of a job, also after the deadline: only a person releases the lock of an operation that
-   gave no result (ADR 439 decisions 1 and 16.3). The column `workspaces.lock_job_id` tells which lock it is. The
-   lock of a job in the restored data belongs to the fix of the issue.
+   gave no result (ADR 439 decisions 1 and 16.3). The column `workspaces.lock_job_id` tells which lock it is.
+   The same is true for a Pulumi update that belongs to a job (`updates.job_id`): the enter does not cancel it,
+   because that cancel is a release that needs a person (ADR 439 decision 17). The update keeps its stack locked, and its
+   lease ends with the claim of the job, or with the higher failover version of the restore. A warning names each lock and
+   each update that the enter left. The lock and the update of a job in the restored data belong to the fix of the issue.
 7. **A stop in the wait changes nothing live.** On main, `touchedLive` (`pkg/backup/restore_service.go`) reports
    a restore that stored an audit event, and `fenceEnded` then raises the failover version of every
    namespace. Each lease, lock and token is stale after that, and a tool in its grace cannot save its state. So the
@@ -46,12 +49,15 @@ starts a new wait. So the bound belongs to the restore.
    A restore that got further raises the version as today.
 8. **The hold.** The stored wait of a restore in the state `checking` or `applying` is the hold. It covers the
    whole installation. There is no second row to remove.
-   - A phase: `checkDispatch` reads it in the query of the freeze.
+   - A phase: `checkDispatch` reads it in the query of the manual lock, which each dispatch already makes. It
+     refuses each phase that changes a unit, and each phase of an OpenTofu job, also a plan. `tofu plan` takes the lock of
+     its workspace, and the lock request does not say what follows. So a plan that dispatched would fail with 503, and a
+     drift schedule pauses after 5 failed checks (ADR 263 decision 16). The plan stays `queued` with the wait reason `restore`.
    - An update that changes a stack, and the lock of a workspace: the write transaction already reads the
      installation state in one statement before each write. These two starts read the hold in the same
      statement. No start makes a new round trip.
-   - Previews start. A save, a renewal and an end of an update that runs do not read the hold. A state write and
-     an unlock by the holder of a lock do not read it either.
+   - The plan of a Pulumi job and `pulumi preview` start. `tofu plan` of a person is refused. A save, a renewal and an end of an
+     update that runs do not read the hold. A state write and an unlock by the holder of a lock do not read it either.
 9. **The end of the hold.** The hold ends when the row of the restore ends.
 
    | How the restore ends | When the hold ends |
@@ -62,9 +68,13 @@ starts a new wait. So the bound belongs to the restore.
    | No worker runs | not before a worker runs again |
 
    The guide gives these times.
-10. **No lock between a start and the hold.** A start that read no hold can commit after the first list. The next
-    list finds the job, and the enter finds the update or the run and cancels it. No other start
-    follows, so the 3 attempts of the enter are enough, and new updates cannot end the restore.
+10. **No start slips past the hold.** On PostgreSQL, the write of the hold takes the exclusive form of the write lock, as the
+    enter does (`lockWritesExclusive`). SQLite has one writer. So a start that read no hold commits before the
+    hold does, and the first list finds its job. Each later start reads the hold. The enter then meets no new
+    work, so updates cannot use up its 3 attempts, and it never cancels an update and then goes back to a wait.
+    The write waits at most 10 seconds for the writes in flight. After that, it is an error of the step, as for the enter.
+    One limit stays: an OpenTofu plan that dispatched before the hold and asks for its lock after it fails with 503. This is
+    one failed check of its schedule.
 11. **Maintenance mode that is already on.** A cancel cannot reach a runner then, so the step does
     not wait. It names the jobs that are active.
 12. **The skip.** `skipJobWait` cancels the jobs one time and sets the deadline to the start. There
@@ -128,9 +138,20 @@ Port `backup.RestoreOperations`, under the fence of the step:
 StartRestoreJobWait(ctx context.Context, f durable.StepFence, id RestoreID, bound time.Duration) (JobWait, error)
 // SetRestoreJobWaitJobs replaces the list of the jobs that the restore waits for.
 SetRestoreJobWaitJobs(ctx context.Context, f durable.StepFence, id RestoreID, jobs []maintenance.ActiveJob) error
+// RecordRestoreJobWaitEvent adds one audit object of the wait, with the bounds and the errors of RecordRestoreEvent.
+// An object that the row holds already changes nothing.
+RecordRestoreJobWaitEvent(ctx context.Context, f durable.StepFence, id RestoreID, object string) error
 ```
 
-Both return `durable.ErrClaimLost` for a stale fence and `ErrRestoreNotRunning` for a restore that ended.
+Port `backup.RestoreOperations`, with no fence, for a restore in each state:
+
+```go
+// RestoreJobWaitEvents returns the audit objects of the wait in their order. It returns ErrRestoreNotFound
+// for an unknown restore.
+RestoreJobWaitEvents(ctx context.Context, id RestoreID) ([]string, error)
+```
+
+The first three return `durable.ErrClaimLost` for a stale fence and `ErrRestoreNotRunning` for a restore that ended.
 
 Error of the dispatch: `job.ErrRestoring`, with the restore ID. Wait reason: `restore`. `waitOf` of
 `Service.Start` and `afterRefusedDispatch` of the reconcile count it as a wait, like `job.ErrLocked`.
@@ -170,11 +191,13 @@ default false). With `force` false, true answers 400 `request.body-invalid`.
 }
 ```
 
-`jobWait` is absent when the restore did not force or found no job. The times are RFC 3339 in UTC. After
-the wait, `waiting` is false and `jobs` names the jobs that were left. `unit` is absent for an unreadable row.
+`jobWait` is absent before the hold starts, for a restore with no `force` and for a check-only restore. With no active job,
+`waiting` is false and `jobs` is empty, and the CLI prints no line. The times are RFC 3339 in UTC. After
+the wait, `waiting` is false and `jobs` names the jobs that were left. `unit` is present also for an unreadable row. It is
+absent only when the unit does not exist.
 
 Warnings of a restore, each with a stable code: `jobs-left-running` (with the jobs in `jobWait`),
-`jobs-not-canceled` (with the jobs), `jobs-unreadable` (with the units and the sentence on the backup), `job-list-failed`.
+`jobs-not-canceled` (with the jobs), `job-locks-kept` (with the units), `jobs-unreadable` (with the units and the sentence on the backup), `job-list-failed`.
 
 CLI output, one line on standard error at the first read and at each change of the list:
 
@@ -193,7 +216,10 @@ waiting for 2 jobs until 2026-12-22T03:40:00Z: job-a (opentofu:acme/network), jo
 | Skip of the wait | `@server` | the person, and each job as above |
 
 The swap replaces the audit log. So the restore keeps its own `@server` events in `job_wait_events` and writes them
-again after the swap, as it does today for the canceled units. The names of the canceled jobs are in them.
+again after the swap, as it does today for the canceled units. The names of the canceled jobs are in them. Two places
+read both lists, first the events of the wait and then the events of the restore: `afterApplyEntries`, the step after the
+apply, and `appendEvents`, for a restore that ended before its swap, also through the sweep. `touchedLive` reads only the
+events of the restore.
 A dispatch that waits for a restore writes no entry, as a dispatch that waits for a busy unit: the job shows
 the reason, and the entry of the wait records the hold.
 
@@ -203,6 +229,7 @@ the reason, and the entry of the wait records the hold.
 | --- | --- | --- |
 | Boundary | `skipJobWait` needs `force`, in the handler and again in `RestoreService.Start` | send it alone to each one |
 | Store | the wait is written under the fence of the step | write it with a stale fence |
+| Store | the write of the hold waits for each write in flight | a dispatch that read no hold and did not commit yet |
 | Store | the hold is read in the transaction of the dispatch, of the start of an update and of the lock of a workspace | each one from a second instance during the wait |
 | Use | a stored end that is later than the longest bound counts as ended | store the year 9999 and see the restore go on |
 | Limit | at most 100 jobs in the row and in an entry | 101 jobs |
@@ -218,5 +245,5 @@ for it, and the row is named in a warning and in an entry.
 - A forced restore can take the whole wait when a runner is lost. The API and the CLI show why, and
   `--skip-job-wait` is the way out.
 - A canceled restore does not start the canceled jobs again. The guide says so.
-- During the wait, no team can start a change. The wait has an end, and the answer names the restore.
+- During the wait, no team can start a change, and `tofu plan` is refused. The wait has an end, and the answer names the restore.
 - The hold stays while no worker runs. The state of the restore shows it, and a worker ends it.

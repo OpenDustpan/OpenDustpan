@@ -66,7 +66,15 @@ When a restore with `force` finds active jobs, the server SHALL cancel each one 
 
 #### Scenario: Lock of a job
 - **WHEN** a job holds the lock of its workspace during the wait
-- **THEN** the server does not release the lock, not before the deadline and not after it
+- **THEN** the server does not release the lock, not before the deadline and not after it, and the restore names the unit in a warning
+
+#### Scenario: Pulumi update of a job
+- **WHEN** a Pulumi update that a job started still runs at the deadline
+- **THEN** the enter does not cancel the update, the restore goes on and names the stack in a warning, and the lease of the update can write nothing after the restore
+
+#### Scenario: Log after a canceled wait
+- **WHEN** an operator cancels the restore during the wait
+- **THEN** the audit log holds the entries of the wait, each canceled job and the end of the restore
 
 #### Scenario: Second start after a cancel
 - **WHEN** an operator cancels a waiting restore and starts a second one with `force`
@@ -74,7 +82,7 @@ When a restore with `force` finds active jobs, the server SHALL cancel each one 
 
 #### Scenario: Check only
 - **WHEN** the restore is check-only
-- **THEN** the server cancels no job and does not wait
+- **THEN** the server cancels no job, does not wait, and refuses no start
 
 ### Requirement: Restore does not wait longer than its deadline
 
@@ -110,7 +118,7 @@ A restore with `force` SHALL NOT wait for a job after the deadline, whatever the
 
 ### Requirement: No new change starts during the wait
 
-While a restore with a stored wait is `checking` or `applying`, the server SHALL NOT dispatch a phase that changes resources, state or the code in git. The job SHALL stay `queued` with the wait reason `restore`. The server SHALL refuse the start of an update that changes a stack and a new lock of a workspace, and SHALL name the restore as the reason. An update or a run that already started SHALL be able to save its state and to end.
+A restore with `force` that is not check-only SHALL store its wait before its first list of the jobs, also when no job is active. While a restore with a stored wait is `checking` or `applying`, the server SHALL NOT dispatch a phase that changes resources, state or the code in git, and SHALL NOT dispatch any phase of an OpenTofu job. The job SHALL stay `queued` with the wait reason `restore`. The server SHALL refuse the start of an update that changes a stack and a new lock of a workspace, and SHALL name the restore as the reason. An update or a run that already started SHALL be able to save its state and to end.
 
 #### Scenario: Update during the wait
 - **WHEN** a person runs `pulumi up` during the wait
@@ -136,9 +144,25 @@ While a restore with a stored wait is `checking` or `applying`, the server SHALL
 - **WHEN** a job with a break-glass for a freeze reaches its apply phase during the wait
 - **THEN** the phase does not dispatch
 
-#### Scenario: Plan during the wait
-- **WHEN** a person starts a plan during the wait
-- **THEN** the plan phase dispatches
+#### Scenario: Pulumi plan during the wait
+- **WHEN** a person starts a plan job of a stack, or runs `pulumi preview`, during the wait
+- **THEN** the plan phase dispatches, and the preview starts
+
+#### Scenario: OpenTofu plan during the wait
+- **WHEN** a drift schedule starts a plan job of a workspace during the wait
+- **THEN** the job is `queued` with the wait reason `restore`, the schedule counts no failed check, and the plan dispatches after the restore
+
+#### Scenario: Plan of a person with OpenTofu
+- **WHEN** a person runs `tofu plan` during the wait
+- **THEN** the server answers 503 `restore.waiting`, writes a denial entry, and takes no lock
+
+#### Scenario: No active job
+- **WHEN** a forced restore finds no job, and users start updates again and again
+- **THEN** the server refuses the starts, and the restore enters maintenance mode with its first attempt
+
+#### Scenario: Dispatch in flight
+- **WHEN** a dispatch read no hold and did not commit when the restore stores its wait
+- **THEN** the first list of the restore names its job, and the enter canceled no update before that list
 
 #### Scenario: The restore ends before the swap
 - **WHEN** the restore fails or is canceled before the swap
