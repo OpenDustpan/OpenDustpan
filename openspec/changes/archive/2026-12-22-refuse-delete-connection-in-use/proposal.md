@@ -23,7 +23,7 @@ The user path:
 Out of scope:
 
 - The home of a Self-service request. No table stores a home yet: `rg -n '"home"|home_' internal/store/sqlite/migrations/0168_baseline.sql` gives no line. The change that adds the table adds it to this check.
-- A blueprint whose module names a connection. A published version never changes, so it would keep a connection for good.
+- A blueprint whose module names a connection. A published version never changes, so it would keep a connection for good. A draft can name one too. It does not count either, so that a draft and its published version follow one rule.
 
 ## What main already does
 

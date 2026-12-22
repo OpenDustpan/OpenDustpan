@@ -20,7 +20,7 @@ func useCases() []suiteCase {
 		{"delete of a connection that the settings of a unit name is refused", testDeleteInUnit},
 		{"delete of the only connection that a unit names is refused", testDeleteOnlyInUnit},
 		{"delete of a connection that an open job names is refused in each open state", testDeleteInJob},
-		{"the settings of another namespace do not keep a connection", testDeleteUseElsewhere},
+		{"the settings and the jobs of another namespace do not keep a connection", testDeleteUseElsewhere},
 	}
 }
 
@@ -109,7 +109,9 @@ func testDeleteUseElsewhere(t *testing.T, h Harness) {
 
 	rec := mustCreate(t, h, nsAcme, "101")
 
-	nameInUnit(t, h, h.Unit(t, nsBeta.String(), "net"), rec.ID, 0)
+	elsewhere := h.Unit(t, nsBeta.String(), "net")
+	nameInUnit(t, h, elsewhere, rec.ID, 0)
+	nameInJob(t, h, elsewhere, rec.ID)
 
 	if err := deleteConnection(t, h, nsAcme, rec.ID); err != nil {
 		t.Fatalf("delete with a use in another namespace: %v", err)

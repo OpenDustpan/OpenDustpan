@@ -11,3 +11,4 @@ RFC 89 asks for a conflict when a code location or a job that is not terminal na
 ## Risks
 
 - The statement reads the settings of each unit in the namespace. A person deletes a connection rarely.
+- A settings body or an open job body that is not JSON stops each delete in its namespace. The delete fails closed. No request can store such a body: it needs a write to the database from outside.
