@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 func TestOpenUsesTheAddressAndTheAppIDOfTheRegistration(t *testing.T) {
@@ -48,17 +49,22 @@ func TestOpenTellsAFailedReadFromARefusal(t *testing.T) {
 
 	for name, tt := range map[string]struct {
 		set   func(s *memStore)
+		key   error
 		want  error
 		retry bool
 	}{
 		"the map cannot be read": {
-			func(s *memStore) { s.failAssignment = true }, forge.ErrInstallationNotAssigned, true,
+			func(s *memStore) { s.failAssignment = true }, nil, forge.ErrInstallationNotAssigned, true,
 		},
 		"the registration cannot be read": {
-			func(s *memStore) { s.getRegErr = errBoom }, forge.ErrNoRegistration, true,
+			func(s *memStore) { s.getRegErr = errBoom }, nil, forge.ErrNoRegistration, true,
 		},
-		"no assignment":   {func(s *memStore) { clear(s.assignments) }, forge.ErrInstallationNotAssigned, false},
-		"no registration": {func(s *memStore) { s.reg = nil }, forge.ErrNoRegistration, false},
+		"no assignment":                   {func(s *memStore) { clear(s.assignments) }, nil, forge.ErrInstallationNotAssigned, false},
+		"no registration":                 {func(s *memStore) { s.reg = nil }, nil, forge.ErrNoRegistration, false},
+		"the key service does not answer": {func(*memStore) {}, errBoom, forge.ErrKeyNotOpened, true},
+		"the key does not fit":            {func(*memStore) {}, secret.ErrDecrypt, forge.ErrKeyNotOpened, false},
+		"the key is too large":            {func(*memStore) {}, secret.ErrTooLarge, forge.ErrKeyNotOpened, false},
+		"the binding is not valid":        {func(*memStore) {}, secret.ErrInvalidScope, forge.ErrKeyNotOpened, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -67,6 +73,7 @@ func TestOpenTellsAFailedReadFromARefusal(t *testing.T) {
 			conn := ready(t, r)
 			before := len(r.opener.calls())
 			tt.set(r.store)
+			r.sealer.openErr = tt.key
 
 			_, err := r.svc.Open(t.Context(), callerEntry(), "acme", conn.Record.ID)
 			if !errors.Is(err, forge.ErrAuth) || !errors.Is(err, tt.want) || errors.Is(err, errBoom) {
@@ -204,7 +211,8 @@ func TestOpenRefusesAKeyForAnAddressItWasNotSealedFor(t *testing.T) {
 	r.store.setRegistration(reg)
 
 	_, err := r.svc.Open(t.Context(), callerEntry(), "acme", conn.Record.ID)
-	if !errors.Is(err, forge.ErrAuth) || !errors.Is(err, forge.ErrKeyNotOpened) {
+	if !errors.Is(err, forge.ErrAuth) || !errors.Is(err, forge.ErrKeyNotOpened) ||
+		errors.Is(err, forge.ErrUnavailable) {
 		t.Fatalf("open with a changed address and digest = %v, want ErrAuth and ErrKeyNotOpened", err)
 	}
 
