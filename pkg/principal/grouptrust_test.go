@@ -16,8 +16,13 @@ var (
 	errTrustReach = errors.New("principal test: reach refused")
 )
 
-// trustReach is a principal.GroupTrustReach whose check returns err.
-type trustReach struct{ err error }
+// trustReach is a principal.GroupReach whose check of a trust change returns
+// err.
+type trustReach struct {
+	fakeReach
+
+	err error
+}
 
 func (r trustReach) GroupTrustCheck(context.Context, identity.Principal, string) principal.MemberCheck {
 	return func(context.Context, principal.GroupReads) error { return r.err }
@@ -101,13 +106,13 @@ func TestGroupTrustGuards(t *testing.T) {
 			with: func(t *testing.T, s *principal.Service) *principal.Service {
 				t.Helper()
 
-				return s.WithGroupTrust(trustReach{err: nil}, freshstep.Guard{})
+				return s.WithGroupTrust(trustReach{fakeReach: fakeReach{}, err: nil}, freshstep.Guard{})
 			},
 		},
 		{name: "a stale step", want: errTrustFresh, with: func(t *testing.T, s *principal.Service) *principal.Service {
 			t.Helper()
 
-			return s.WithGroupTrust(trustReach{err: nil}, trustFresh(t, true))
+			return s.WithGroupTrust(trustReach{fakeReach: fakeReach{}, err: nil}, trustFresh(t, true))
 		}},
 		{
 			name: "an uncovered reach",
@@ -115,7 +120,7 @@ func TestGroupTrustGuards(t *testing.T) {
 			with: func(t *testing.T, s *principal.Service) *principal.Service {
 				t.Helper()
 
-				return s.WithGroupTrust(trustReach{err: errTrustReach}, trustFresh(t, false))
+				return s.WithGroupTrust(trustReach{fakeReach: fakeReach{}, err: errTrustReach}, trustFresh(t, false))
 			},
 		},
 	}
@@ -149,7 +154,7 @@ func checkTrustGuard(t *testing.T, base, svc *principal.Service, want error) {
 		t.Fatal("a refused change set the trust")
 	}
 
-	allowed := base.WithGroupTrust(trustReach{err: nil}, trustFresh(t, false))
+	allowed := base.WithGroupTrust(trustReach{fakeReach: fakeReach{}, err: nil}, trustFresh(t, false))
 	if err := allowed.TrustGroup(t.Context(), testEntry(), adminCaller(), g.ID); err != nil {
 		t.Fatalf("trust with each guard passed: %v", err)
 	}

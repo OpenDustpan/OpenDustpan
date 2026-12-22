@@ -714,7 +714,6 @@ pkg/principal: GroupMapping is not reachable
 pkg/principal: GroupMappingKey is not reachable
 pkg/principal: GroupMappingStore is not reachable
 pkg/principal: GroupReach is not reachable
-pkg/principal: GroupTrustReach is not reachable
 pkg/principal: GroupUpdate is not reachable
 pkg/principal: Guard is not reachable
 pkg/principal: HasCondition is not reachable
