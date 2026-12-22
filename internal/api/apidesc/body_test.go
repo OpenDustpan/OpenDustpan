@@ -439,7 +439,7 @@ func TestBuildBinaryRequest(t *testing.T) {
 	}
 
 	var parsed pathsDoc
-	if err := json.Unmarshal(doc, &parsed); err != nil {
+	if err = json.Unmarshal(doc, &parsed); err != nil {
 		t.Fatal(err)
 	}
 
