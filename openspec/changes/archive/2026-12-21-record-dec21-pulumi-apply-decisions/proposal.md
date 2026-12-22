@@ -7,7 +7,8 @@ Part of #5570
 ADR 102 decision 7 ends with a promise that the Pulumi CLI cannot give: that
 an update never makes a change that no person approved. A developer who
 approves a Pulumi plan must know what the approval covers. The project owner
-decided three points on 21 December 2026, and no ADR has them.
+decided three points on 21 December 2026 and one more on 22 December 2026, and
+no ADR has them.
 
 ## Evidence
 
@@ -22,8 +23,8 @@ apply of a Pulumi plan on a runner is a later change with its own spec.
 
 ## Check
 
-Compare the decisions 1 to 4 of ADR 437 with the three answers. Check that
-each point that the owner did not decide is marked (PM). Run `make docs-lint`.
+Compare the decisions 1 to 4 of ADR 437 with the answers of the owner. Check that
+each point that the owner did not decide is marked (lead). Run `make docs-lint`.
 
 ## ADR check
 
@@ -35,12 +36,10 @@ each point that the owner did not decide is marked (PM). Run `make docs-lint`.
 - ADR 299 decision 9 (owner): "a Pulumi update plan only when the Pulumi CLI
   marks update plans stable". ADR 437 keeps the level L1 for Pulumi. No
   conflict.
+- ADR 299 decision 11 (owner): an approval at L1 stays when the new plan has the
+  same set of operations. The owner accepted on 22 December 2026 that a new
+  unknown or masked property of a Pulumi plan also resets it. No conflict.
 
 ## Open questions
 
 none
-
-Does a destroy count as an apply for the oldest CLI version? ADR 437 decision
-4 says yes and marks it (PM). The owner accepts it with the merge. Which form
-do the unknown properties have in the API? ADR 437 leaves it to the change
-that shows them.

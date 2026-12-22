@@ -135,8 +135,7 @@ decision 11. The owner answered yes.
    The server does not refuse such a plan, and there is no strict option for
    now.
    - **A new unknown property needs a new approval (owner, 22 December
-     2026).** This applies when
-     a new plan leaves a property unknown that the approved plan did not show
+     2026).** This applies when a new plan leaves a property unknown that the approved plan did not show
      as unknown, also when the set of operations is the same. The rule is for
      L1. An approval at L0 does not bind to a plan. Each approval records the
      unknown and the masked properties that the approver saw. When the server
@@ -144,8 +143,8 @@ decision 11. The owner answered yes.
      the resource and the property. A property that became known does not void
      the approval. The reason: nobody can decide about a property that they
      did not see.
-   - **A masked value (owner, 22 December 2026).** `plan-display` can hide the value of a secret.
-     The approval shows such a property as a secret that may be unknown. It
+   - **A masked value (owner, 22 December 2026).** `plan-display` can hide the
+     value of a secret. The approval shows such a property as a secret that may be unknown. It
      never says that such a plan has no unknown property. For the rule above, a
      masked property counts as unknown. So a new plan that masks a property
      needs a new approval, unless the approved plan showed that property as
