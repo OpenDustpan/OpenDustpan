@@ -31,7 +31,7 @@ When the server gives an operation that the loop still runs, the loop SHALL stop
 - **THEN** the context of that handler ends, and the new handler starts after it returns
 
 ### Requirement: The loop stops in two steps
-After a drain by the server or by the program, the loop SHALL take no more work, SHALL let the running claims end with their renewals and heartbeats, and SHALL then end with no error. A poll with no answer SHALL end 10 seconds after its longest wait. The end of its context SHALL stop the running claims. A refused answer to a poll SHALL end the loop in the same way with its error, except that `retired`, `bad-proof` and `key-expired` SHALL stop the running claims at once. The same SHALL apply to a refused answer to a heartbeat, except `claim-lost` and `not-found`. A heartbeat answer of 200 that is not readable SHALL stop no claim and SHALL not end the loop.
+After a drain by the server or by the program, the loop SHALL take no more work, SHALL let the running claims end with their renewals and heartbeats, and SHALL then end with no error. A poll with no answer SHALL end 10 seconds after its longest wait. The end of its context SHALL stop the running claims. A refused answer to a poll SHALL end the loop in the same way with its error, except that `retired`, `bad-proof` and `key-expired` SHALL stop the running claims at once. The same SHALL apply to a refused answer to a heartbeat, except `claim-lost` and `not-found`. A heartbeat answer of 200 that is not readable SHALL stop no claim and SHALL not end the loop, unless it is above the size limit: the loop then ends in the same way as after a refused answer.
 
 #### Scenario: A program drains its loop
 - **WHEN** the program calls the drain while one claim runs

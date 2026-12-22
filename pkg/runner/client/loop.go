@@ -446,9 +446,9 @@ func CryptoRandom(r io.Reader, log *slog.Logger) func(n int64) int64 {
 // loop goes on and polls for the next job.
 //
 // To stop in two steps, call Drain first, and end ctx when the work that still
-// runs must stop too. When the loop ends because it refused an answer to a poll,
-// it takes no more work, and returns after the running claims end: the refused
-// answer says nothing about them. When the server does not accept the runner
+// runs must stop too. When the loop ends because it refused an answer to a poll
+// or to a heartbeat, it takes no more work, and returns after the running claims
+// end: the refused answer says nothing about them. When the server does not accept the runner
 // any more, the running claims stop at once.
 //
 // Each wait of the loop is at most runner.MinLease (30 s), so that one wait

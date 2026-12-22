@@ -226,12 +226,17 @@ late by the same time.
 An administrator can change the lease of a pool while a claim runs. The next
 renewal uses the new lease and answers it, and the loop uses it from then on. A
 renewal with a lease that is not from 30 to 600 seconds stops the work of its
-claim.
+claim. If the answer with a shorter lease gets lost, the loop goes on with the
+old lease until the next answer, so the work can run after the claim ends on the
+server. The launcher does not use the new lease yet: it renews its session after
+a third of the lease that it got at the start. Do not make the lease of a pool
+shorter while launchers run its phases.
 
-When the answer to a heartbeat is not one of the protocol, for example a page of
-a proxy, the loop takes no more work. The running claims end first, and then the
+When a heartbeat gets a refusal that the protocol does not have, for example an
+error page of a proxy, or an answer that is too large, the loop takes no more work. The running claims end first, and then the
 loop ends with the error. After `retired`, `bad-proof` or `key-expired`, the
-running claims stop at once.
+running claims stop at once. An answer of 200 that the loop cannot read writes a
+log record, and the loop goes on.
 
 The loop learns from a renewal that the launcher opened its session. If the
 runner loses its connection just after that, and the launcher keeps its own, the
