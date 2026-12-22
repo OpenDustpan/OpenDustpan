@@ -404,6 +404,8 @@ func TestExecuteScaleRefusesBadFlags(t *testing.T) {
 			think:       0,
 			restart:     false,
 			restartTail: 0,
+			kill:        false,
+			killDown:    0,
 			storePID:    0,
 		},
 		"no instances": {
@@ -415,6 +417,8 @@ func TestExecuteScaleRefusesBadFlags(t *testing.T) {
 			think:       0,
 			restart:     false,
 			restartTail: 0,
+			kill:        false,
+			killDown:    0,
 			storePID:    0,
 		},
 		"no clients": {
@@ -426,6 +430,8 @@ func TestExecuteScaleRefusesBadFlags(t *testing.T) {
 			think:       0,
 			restart:     false,
 			restartTail: 0,
+			kill:        false,
+			killDown:    0,
 			storePID:    0,
 		},
 		"no duration": {
@@ -437,6 +443,8 @@ func TestExecuteScaleRefusesBadFlags(t *testing.T) {
 			think:       0,
 			restart:     false,
 			restartTail: 0,
+			kill:        false,
+			killDown:    0,
 			storePID:    0,
 		},
 	}
@@ -453,6 +461,31 @@ func TestExecuteScaleRefusesBadFlags(t *testing.T) {
 	}
 }
 
+func TestExecuteScaleRefusesBadKillFlags(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(*scaleFlags){
+		"with a restart":  func(f *scaleFlags) { f.restart = true },
+		"with no down":    func(f *scaleFlags) { f.killDown = 0 },
+		"a negative down": func(f *scaleFlags) { f.killDown = -time.Second },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			flags := scaleFlags{
+				binary: "x", instances: 1, clients: 1, duration: time.Second, warmup: 0, think: 0,
+				restart: false, restartTail: 0, kill: true, killDown: time.Second, storePID: 0,
+			}
+			change(&flags)
+
+			_, err := executeScale(t.Context(), discardLogger(), newTestFlags(flags), t.TempDir())
+			if !errors.Is(err, errScaleKillFlags) {
+				t.Fatalf("error = %v, want errScaleKillFlags", err)
+			}
+		})
+	}
+}
+
 func TestScaleRunShutdownLeavesNothingRunning(t *testing.T) {
 	t.Parallel()
 
@@ -464,7 +497,7 @@ func TestScaleRunShutdownLeavesNothingRunning(t *testing.T) {
 	logger := discardLogger()
 	flags := newTestFlags(scaleFlags{
 		binary: "x", instances: 1, clients: 1, duration: time.Second,
-		warmup: 0, think: 0, restart: false, restartTail: 0, storePID: 0,
+		warmup: 0, think: 0, restart: false, restartTail: 0, kill: false, killDown: 0, storePID: 0,
 	})
 	run := newScaleRun(flags, []*serverProc{proc})
 
