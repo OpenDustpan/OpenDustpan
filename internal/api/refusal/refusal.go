@@ -252,7 +252,7 @@ func New(
 func (r *Recorder) Authorize(
 	ctx context.Context, req *http.Request, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
-	err := r.authz.Authorize(ctx, p, action, obj)
+	err := r.Decide(ctx, p, action, obj)
 	if err == nil {
 		return nil
 	}
@@ -271,6 +271,13 @@ func (r *Recorder) Authorize(
 func (r *Recorder) Decide(
 	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
+	// Defense in depth: the rule of job tokens in the Authorizer refuses an
+	// access change of a job too, and so do the services of these changes. This
+	// check stays so that each route of each adapter refuses it alone.
+	if err := identity.RefuseJobAction(&p, action, obj); err != nil {
+		return fmt.Errorf("refuse the job token: %w", err)
+	}
+
 	return r.authz.Authorize(ctx, p, action, obj)
 }
 
