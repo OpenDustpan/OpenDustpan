@@ -2,11 +2,15 @@ package expr
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	exprlang "github.com/expr-lang/expr"
+	"github.com/expr-lang/expr/ast"
+	"github.com/expr-lang/expr/parser"
 	"github.com/expr-lang/expr/vm"
 
 	"opendustpan.org/opendustpan/internal/selfservice"
@@ -23,16 +27,8 @@ const valueEnvKey = "values"
 // after a dot or a quoted index.
 var forbiddenValueNames = regexp.MustCompile(`(^|[^.\w'"])` + `(providers|imports|profiles|context)` + `\b`)
 
-// valueIdent is one name in a path under values, as in document_taint.go of
-// pkg/profile: a letter, underscore or dollar sign, then letters, digits,
-// underscores or dollar signs.
-const valueIdent = `[\p{L}_$][\p{L}\p{Nd}_$]*`
-
-var (
-	valueRef   = regexp.MustCompile(`\bvalues((?:\.` + valueIdent + `|\[\s*"[^"\\]*"\s*\]|\[\s*'[^'\\]*'\s*\])*)`)
-	valueSeg   = regexp.MustCompile(`\.(` + valueIdent + `)|\[\s*"([^"\\]*)"\s*\]|\[\s*'([^'\\]*)'\s*\]`)
-	valueEnvRx = regexp.MustCompile(`\$env\b`)
-)
+// valueEnvRx finds the name of the whole environment.
+var valueEnvRx = regexp.MustCompile(`\$env\b`)
 
 // Eval implements profile.Evaluator: it computes source against the merged
 // plain values. The environment holds values only.
@@ -88,7 +84,7 @@ func (e *Evaluator) Eval(ctx context.Context, source string, values map[string]a
 			return profile.Evaluation{}, r.err
 		}
 
-		return profile.Evaluation{Value: r.out, Kind: profile.EvalKindOf(r.out), Paths: valuePaths(source)}, nil
+		return profile.Evaluation{Value: r.out, Kind: profile.EvalKindOf(r.out)}, nil
 	case <-ctx.Done():
 		return profile.Evaluation{}, fmt.Errorf("%w: %w", profile.ErrReference, ctx.Err())
 	}
@@ -300,25 +296,104 @@ func classifyValueErr(err error) error {
 	return fmt.Errorf("%w: %s", profile.ErrReference, firstLine(err.Error()))
 }
 
-// valuePaths returns the paths under values that the expressions in source
-// read, each as segments. A computed index stops the path, so the path then
-// names the whole subtree. It mirrors refsInText of pkg/profile: the open
-// carries the marks of each path that it names. Source is the inner
-// expression, not template text, so it is scanned directly.
-func valuePaths(source string) [][]string {
-	matches := valueRef.FindAllStringSubmatch(source, -1)
-	out := make([][]string, 0, len(matches))
-
-	for _, m := range matches {
-		parts := valueSeg.FindAllStringSubmatch(m[1], -1)
-		segs := make([]string, 0, len(parts))
-
-		for _, s := range parts {
-			segs = append(segs, s[1]+s[2]+s[3])
-		}
-
-		out = append(out, segs)
+// Reads implements profile.Evaluator: it finds the reads of source in its
+// syntax tree. A scan of the text cannot do this: a comment, a raw string or
+// white space can hide a read from a scan that the engine still runs.
+func (*Evaluator) Reads(source string) ([][]string, error) {
+	if err := checkValueSource(source); err != nil {
+		return nil, err
 	}
 
-	return out
+	tree, err := safeParse(source)
+	if err != nil {
+		return nil, err
+	}
+
+	c := &readCollector{paths: map[ast.Node][]string{}, order: nil, env: false}
+	ast.Walk(&tree.Node, c)
+
+	if c.env {
+		return nil, fmt.Errorf("%w: $env is not a name of an open: the environment holds values only",
+			profile.ErrReference)
+	}
+
+	out := make([][]string, 0, len(c.paths))
+
+	for _, n := range c.order {
+		if path, ok := c.paths[n]; ok {
+			out = append(out, path)
+		}
+	}
+
+	return out, nil
+}
+
+// safeParse parses source. A failure or a panic of the parser answers
+// profile.ErrReference.
+func safeParse(source string) (*parser.Tree, error) {
+	var (
+		tree *parser.Tree
+		err  error
+	)
+
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				tree, err = nil, errValueParse
+			}
+		}()
+
+		tree, err = parser.Parse(source)
+	}()
+
+	if err != nil || tree == nil {
+		return nil, fmt.Errorf("%w: the expression does not parse", profile.ErrReference)
+	}
+
+	return tree, nil
+}
+
+// errValueParse reports a panic of the parser.
+var errValueParse = errors.New("the parser failed")
+
+// readCollector finds the reads of values. The walk visits a node after its
+// children, so the path of values.a.b grows from the name values: each member
+// with a literal name takes the path of the node below it. A node that is no
+// such member leaves the path below it as it is, so the path then names the
+// whole subtree.
+type readCollector struct {
+	// paths holds the longest path so far of each read, by its top node.
+	paths map[ast.Node][]string
+	// order holds the nodes of paths in the order of the walk.
+	order []ast.Node
+	// env reports a read of $env, which names the whole environment.
+	env bool
+}
+
+// Visit implements ast.Visitor.
+func (c *readCollector) Visit(node nodeRef) {
+	switch n := (*node).(type) {
+	case *ast.IdentifierNode:
+		c.env = c.env || n.Value == "$env"
+
+		if n.Value == valueEnvKey {
+			c.set(n, []string{})
+		}
+	case *ast.MemberNode:
+		base, isRead := c.paths[n.Node]
+		name, isLiteral := n.Property.(*ast.StringNode)
+
+		if isRead && isLiteral && !n.Optional {
+			delete(c.paths, n.Node)
+			c.set(n, append(slices.Clone(base), name.Value))
+		}
+	default:
+		// Another node leaves the path below it: it can read all of it.
+	}
+}
+
+// set records path as the read whose top node is n.
+func (c *readCollector) set(n ast.Node, path []string) {
+	c.paths[n] = path
+	c.order = append(c.order, n)
 }

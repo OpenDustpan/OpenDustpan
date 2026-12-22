@@ -5,7 +5,7 @@ Reporting sits above jobs and change orders. The Forge port gets a check method 
 ## Decisions
 
 1. **Pure renderer.** The renderer takes unit status, counts, addresses with their kind of change and links. It has no input for a value. It cuts the whole comment at 60,000 characters.
-2. **Fixed check name.** The summary check name is the constant opendustpan/plans. A unit check name is the constant, a slash and the unit name.
+2. **Fixed check name.** The summary check name is the constant opendustpan/plans. A unit check name is the constant, a slash and the stable unit ID, so a rename makes no second check. The description of the check has the name.
 3. **Summary rule.** The summary check passes only when every unit plan has succeeded or has no change. A plan that has not finished keeps it pending, also when another plan failed. At the end of every plan, a failed or missing plan fails it. A unit that waits for an approval does not fail it: the approval blocks the apply. The server writes the state pending for a new head commit before its plans run, and a check belongs to one commit. So a Git host error leaves the check of that commit pending or missing, and never shows the result of an older commit. The match reads all the changes of the review request, from the merge base to the head, and not only the last push. A match that ends with no error and with no unit gives a passing summary with the text "No stacks or workspaces affected". A match that fails keeps the check pending, and a push that the server refuses never passes: the report of no unit has its own constructor, and the constructor for units refuses an empty list. A plan of an untrusted ref that waits for a preview approval keeps the summary pending, and the text says who can approve. The check binds to the head commit of the plans. A push event whose head differs from the plans commit writes nothing.
 4. **Fenced edits.** Each review request has one stored row with the comment ID and a version number. A write checks the version in the same transaction and fails if it is older.
 5. **Comment repair.** The server finds its comment by marker and author. A comment with the marker by another author is ignored. If two own comments hold the marker, the server edits the oldest and deletes the others. A deleted comment gets one new comment.
@@ -14,7 +14,7 @@ Reporting sits above jobs and change orders. The Forge port gets a check method 
 
 ## Structure
 
-An unexported type planComment with the constructor NewPlanComment. It sorts units by stable unit ID, refuses negative counts and has no field for a value. Only the constructor makes a valid value.
+The package `internal/planreport` has the type `Report` with unexported fields and the constructor `New`. It sorts units by stable unit ID, refuses an unknown state, a state that does not fit the changes and an address that is not a web address, and has no field for a value. Only the constructor makes a valid value. The renderer encodes each unit name and each resource address, because a stranger may have written them.
 
 ## Risks
 
@@ -69,7 +69,7 @@ flowchart LR
 | Server boundary | I | The comment leaks a secret value of a plan. | encode or contain | The renderer type has no value field and escapes Markdown. | A plan with a secret value renders no value. |
 | Server boundary | I | The comment leaks a secret value of a plan. | limit | The comment has a fixed limit of 60,000 characters. | A plan with many addresses gives a cut comment. |
 | Server boundary | I | The comment leaks a secret value of a plan. | authorize at point of use | The adapter edits only a comment of its own author. | A comment of another author is not edited. |
-| Server boundary | I | The comment leaks a secret value of a plan. | fail closed | A render error writes no comment. | A negative count writes no comment. |
+| Server boundary | I | The comment leaks a secret value of a plan. | fail closed | A render error writes no comment. | A unit with an unknown state writes no comment. |
 | Server boundary | E | A unit write of pre-merge passes around a wider forbid. | boundary check | The value is an allowlist of post-merge or pre-merge. | An unknown value is refused with 400. |
 | Server boundary | E | A unit write of pre-merge passes around a wider forbid. | encode or contain | The write uses SQL placeholders and the stable unit ID. | A unit name with SQL text changes no other row. |
 | Server boundary | E | A unit write of pre-merge passes around a wider forbid. | limit | The setting holds one small value for each level. | A large body is refused. |
