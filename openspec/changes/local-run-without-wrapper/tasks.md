@@ -19,7 +19,7 @@
 - [ ] 2.3 Implement expiry reuse and operator force-unlock with fence and audit in internal/api/runnerapi. Check: Expired or force-unlocked plain lock writes fence version and audit entry with unit:manage, and switch check only for client-encrypted state; a blocked job stays blocked.
 - [ ] 2.4 Record plain holder on workspace row, history, job reason, and audit in internal/api/runnerapi. Check: Workspace read shows live holder and reason, the reason of the blocked job names the holder, and history shows holder principal, interval, end cause, and reason.
 - [ ] 2.5 SECURITY. Build the port adapter guard in internal/api/runnerapi: the store keeps the holder identity and reason on the lock row and enforces holder match on unlock and upload. Check: TestStoreRefusesUploadWithOtherLockID in e2e/fence_test.go passes.
-- [ ] 2.6 End the runner job as blocked in `internal/api/runnerapi` when `ClaimRegistry.Register` in `pkg/workspace` refuses its claim with `ErrClaimLocked`. Keep the 422 answer and store no claim. Update the locked workspace row in `docs/guides/claims.md`. Check: TestPlainHolderBlocksJob passes, and a claim with no job still gets 422 with no job change.
+- [ ] 2.6 End the runner job as blocked in `internal/api/runnerapi` when `ClaimRegistry.Register` in `pkg/workspace` refuses its claim with `ErrClaimLocked` and the lock has the reason `local-without-wrapper`. For each other lock, do not change the job. Keep the 422 answer and store no claim. Update the locked workspace row in `docs/guides/claims.md`. Check: TestPlainHolderBlocksJob passes, a claim with no job still gets 422 with no job change, and a job that meets the publish lock of another job or a manual lock gets 422 and can register again.
 
 ## 3. Definition of done
 

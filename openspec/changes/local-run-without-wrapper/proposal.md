@@ -32,7 +32,7 @@ Evidence for the claims above:
 
 - Plain TFE-compatible lock with no associated claim takes the whole-unit lock with reason local-without-wrapper.
 - Runner job that starts during a plain holder ends as blocked. The reason names the holder, the start of the lock and the request that starts a new job.
-- The refusal of an apply claim on a locked workspace keeps its answer: 422 with the code `claim-locked`, and no stored claim. New: the server also ends the runner job as blocked. This changes an accepted requirement of `concurrent-claims`.
+- The refusal of an apply claim on a locked workspace keeps its answer: 422 with the code `claim-locked`, and no stored claim. New: when the lock has the reason `local-without-wrapper`, the server also ends the runner job as blocked. Another lock, for example the publish lock of another runner job, does not change the job. This changes an accepted requirement of `concurrent-claims`.
 - Workspace row, job reason, history, and audit name the plain lock holder with interval, end cause, and reason.
 
 Out of scope:
