@@ -12,7 +12,7 @@ today.
 The user path after this change:
 
 1. **API.** Save a sharing rule on the producer that names the consumer unit
-   (the route exists). For a secret output, the rule names the output.
+   (the route exists).
 2. **API.** `POST /api/dustpan/v1/namespaces/{namespace}/profiles/{profile}/revisions`
    saves a profile with this block:
 
@@ -25,24 +25,22 @@ The user path after this change:
            core:
              unit: "opentofu:acme/network"
              outputs: [vpc_id]
-             secretOutputs: [db_password]
    exports:
      opentofu:
        vpc_id: ${ providers.network.core.vpc_id }
-       db_password: ${ providers.network.core.db_password }
    ```
 
 3. **API.** Attach the profile to the consumer unit, and start a job.
-4. The tool gets both values. The job log shows `[masked]` for `db_password`.
+4. The tool gets the value.
 5. **Docs page.** `docs/guides/output-sharing.md` walks this path for both
    directions.
 
 | Error the person may hit | What the answer says | What helps |
 | --- | --- | --- |
 | The save names a unit that does not exist, or that the author cannot read | The unit reference and the block. The two cases give one answer. | `GET /api/dustpan/v1/namespaces/{namespace}/units` |
-| The author or the authority lacks an action | The action and the source unit | A grant of a role with `unit:read-outputs`, and `unit:read-secrets` for a secret output |
-| No sharing rule names the unit of the job | The source unit and the unit of the job | A sharing rule on the source unit |
-| An output of `outputs` is secret in the state | The output, and the list `secretOutputs` | A new revision with the output in `secretOutputs` |
+| The author or the authority lacks an action | The action and the source unit | A grant of a role with `unit:read-outputs` |
+| No sharing rule names the unit of the job, or no rule shares the output | The source unit, the output and the unit of the job | A sharing rule on the source unit |
+| The output is secret in the state | The output, and that the provider does not support a secret output yet | A plain output, or a secret of the profile itself |
 | The state has no such output, or no state exists | The source unit and the output | An apply of the source unit |
 | The client encrypted the state | The source unit and the reason | The guide: the server cannot read this state |
 
@@ -67,8 +65,6 @@ The user path after this change:
   ID with the revision.
 - The checker of output sharing decides a `ReadByAttachment`, with the attachment
   authority.
-- NEW port `outputshare.SecretOutputs`: the value of named secret outputs, after the
-  checker allowed them.
 - An open runs a block `outputs/opendustpan`. Each other provider block still fails
   with `profile.ErrProvider`.
 - Docs: both directions in `docs/guides/output-sharing.md`, and the block in
@@ -76,6 +72,9 @@ The user path after this change:
 
 Not in this change:
 
+- **A secret output.** The open refuses it with an error that says so. ADR 393 decision 6
+  (owner) encrypts a shared secret to the key of the reader, and the owner first confirms
+  if this applies inside one namespace (lead, 2026-12-22).
 - A source unit of another namespace. ADR 393 gives that read to a linked unit.
 - `outputs/opentofu-state` and `outputs/external`.
 - The read of an OpenTofu state by a Pulumi program through its package. The e2e
@@ -83,25 +82,24 @@ Not in this change:
 - The console page.
 
 This change needs these changes first: `open-profiles-in-runner-jobs` (the pins, the
-attachments and the delivery), and the list of secret outputs in a sharing rule (open
-question 1).
+attachments and the delivery), and `name-outputs-in-sharing-rules` (the outputs that a
+rule shares).
 
 ## ADR check
 
 - **ADR 207 decision 7** (owner-tagged in part; ADR 273 supersedes the action):
   "`outputs/opendustpan` is the bridge between the tools (owner)." "A save resolves
   each `unit` reference to the ID of the unit and stores the ID with the revision."
-  "**A job open needs both rules.**" The change does each. The list `secretOutputs`
-  is new. ADR 207 gives `outputs` as one of the "Main inputs", so it does not close
-  the list of inputs.
+  "**A job open needs both rules.**" The change does each. It refuses a secret
+  output, which ADR 207 allows, until the question on ADR 393 decision 6 has an answer.
 - **ADR 273 decision 5** (changed by ADR 393): "check 2 uses `unit:read-outputs` in
   place of `unit:read`." So this change checks `unit:read-outputs`. "The `Checker`
   does not trust the reference." The change uses the checker and adds no second check
   of a rule.
-- **ADR 393** (owner): decision 5, "A secret output is shared only when the rule names
-  it." Decision 1, a rule stores stable IDs. Decision 3, "Check 2 of ADR 273 decision
+- **ADR 393** (owner): decision 5, "The producer can limit a rule to chosen fields." Decision 1, a rule stores stable IDs. Decision 3, "Check 2 of ADR 273 decision
   5 stays for reads inside one namespace only." Decision 7, a linked unit carries a
-  read across a boundary. The change follows each. Decision 6 is open question 2.
+  read across a boundary. The change follows each. No secret value leaves the
+  producer, so decision 6 does not apply.
 - **ADR 391** and **ADR 362** (owner): a stored reference is a stable ID. The change
   stores the unit ID.
 - **ADR 361** (changed by ADR 409): it covers scopes of every object. This change reads
@@ -115,28 +113,18 @@ question 1).
   put the checks in `pkg/outputshare`. This change makes no second port for the read.
 - **ADR 250**: the layers are in `design.md`.
 
-One spec on main conflicts with ADR 393 decision 5: the requirement "Shared job outputs
-exclude secret values" of `output-sharing` refuses each secret to a job of another unit.
-The change of open question 1 must modify it.
-
 ## Open questions
 
-1. **Who builds the list of secret outputs in a sharing rule?** The provider cannot give
-   a secret output before a rule can name one. Proposal: a change of its own, before the
-   secret part of this one. Decides: the lead.
-2. **Does ADR 393 decision 6 apply inside one namespace?** It says: "At each read, the
-   producer encrypts each shared secret output to that key, as a JWE." Here the read and
-   the open are in one process, and no value leaves it between them. Proposal: the rule
-   applies to a reader of another namespace only. Decides: the owner.
-3. **The shape of the provider port.** The outputs of this block depend on its inputs, and
+1. **The shape of the provider port.** The outputs of this block depend on its inputs, and
    the port has a fixed list. The checker needs the job and the reference of the block, and
    the port has only a free map of claims. `design.md` proposes a change. Decides: the
    owner of the port, `add-profile-provider-port-its`.
 
 Considered and answered:
 
-- An output that holds a secret deep inside an object: the whole output is a secret output.
-  A partial value with a marker in it would reach the tool as if it were the value.
+- An output that holds a secret deep inside an object: the open refuses it as a secret
+  output. A partial value with a marker in it would reach the tool as if it were the value.
+- A secret output: a refusal that names the output, and never an empty value.
 - A new state between two phases of one job: each open reads the latest state. The audit
   entry names the state. ADR 393 decision 8 pins a linked unit only.
 - A direct open by a person: the grants of the caller decide, and no sharing rule applies

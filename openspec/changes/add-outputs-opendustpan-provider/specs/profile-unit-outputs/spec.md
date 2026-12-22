@@ -35,41 +35,41 @@ The server SHALL store the stable ID of each source unit with the revision, and 
 - **THEN** the save fails, and the answer does not tell whether the unit exists
 
 ### Requirement: The author can read what the profile names
-The server SHALL refuse a save when the author does not hold `unit:read-outputs` on each source unit, and `unit:read-secrets` for a secret output.
+The server SHALL refuse a save when the author does not hold `unit:read-outputs` on each source unit.
 
-#### Scenario: Author with no read of secrets
-- **WHEN** an author with only `unit:read-outputs` saves a block with `secretOutputs`
+#### Scenario: Author with no read of outputs
+- **WHEN** an author with `unit:read` and not `unit:read-outputs` on the source saves the block
 - **THEN** the save answers 403, stores no revision and writes a denied audit entry
 
 ### Requirement: A job open needs the sharing rule and the authority
-For an open by a job, the server SHALL answer an output only when a sharing rule of the source names the unit of the job, and the attachment authority holds `unit:read-outputs` on the source. A secret output MUST also have its name in the rule, and the authority MUST hold `unit:read-secrets`. The server SHALL check both at the job start and at each open.
+For an open by a job, the server SHALL answer an output only when a sharing rule of the source names the unit of the job and shares the output, and the attachment authority holds `unit:read-outputs` on the source. The server SHALL check both at the job start and at each open.
 
 #### Scenario: Rule missing
-- **WHEN** the authority holds each action and no sharing rule names the unit of the job
+- **WHEN** the authority holds the action and no sharing rule names the unit of the job
 - **THEN** the job start fails and names the source unit and the unit of the job
 
 #### Scenario: Authority missing
-- **WHEN** a sharing rule names the unit of the job and the authority lacks an action, also when the person who started the job holds it
+- **WHEN** a sharing rule names the unit of the job and the authority lacks the action, also when the person who started the job holds it
 - **THEN** the job start fails with `profile.attachment-authority`
 
-#### Scenario: Secret that the rule does not name
-- **WHEN** a sharing rule names the unit of the job and does not name the secret output
+#### Scenario: Output that the rule does not share
+- **WHEN** a sharing rule names the unit of the job and limits its outputs to other names
 - **THEN** the open fails and answers no value
 
 #### Scenario: Rule removed after the start
 - **WHEN** somebody removes the rule after the job started and before the open, or during the read of the values
 - **THEN** the open fails and no value leaves the server
 
-### Requirement: A secret output stays masked
-The server SHALL mark each output of `secretOutputs` as secret through the open, and the job log MUST NOT hold its value.
+### Requirement: A secret output is refused
+The server SHALL fail an open that names a secret output, or an output that holds a secret, and MUST NOT answer an empty or masked value in its place.
 
-#### Scenario: Secret in the log
-- **WHEN** a step prints a secret output of a source unit
-- **THEN** the log shows `[masked]`
+#### Scenario: Secret output
+- **WHEN** a block names an output that is secret in the state
+- **THEN** the open fails, names the output and says that the provider does not support a secret output yet
 
-#### Scenario: Secret in the plain list
-- **WHEN** an output of `outputs` is secret in the state, or holds a secret inside an object
-- **THEN** the open fails, names the output and the list `secretOutputs`, and answers no value
+#### Scenario: Plain output turns secret
+- **WHEN** a new state marks an output of the block as secret after the job started
+- **THEN** the next open of the job fails and answers no value
 
 ### Requirement: An untrusted run gets no output
 The server SHALL refuse a block `outputs/opendustpan` for a job whose ref is not protected.
@@ -80,7 +80,7 @@ The server SHALL refuse a block `outputs/opendustpan` for a job whose ref is not
 
 #### Scenario: Plan of an unprotected ref
 - **WHEN** a job of an unprotected ref reaches the block
-- **THEN** the server reads no state and answers no value
+- **THEN** the open fails and names the block, and the server reads no state
 
 ### Requirement: Each read has an audit entry
 The server SHALL write one audit entry for each source unit of each open, allowed or denied, and MUST NOT answer a value when the write fails.
