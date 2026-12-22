@@ -2633,6 +2633,8 @@ func (*pkg/backup.DamagedJobError).Unwrap() error
 func (*pkg/backup.LiveBlobsError).Error() string
 func (*pkg/backup.LiveBlobsError).Is(target error) bool
 func (*pkg/backup.Manifest).UnmarshalJSON(data []byte) error
+func (*pkg/backup.MissingKeysError).Error() string
+func (*pkg/backup.MissingKeysError).Unwrap() error
 func (*pkg/backup.MissingObjectError).Error() string
 func (*pkg/backup.MissingObjectError).Is(target error) bool
 func (*pkg/backup.RegistryFileCollector).AddRelease(release string, version string, hashes []string, sizes []int64) error
@@ -5369,6 +5371,7 @@ func pkg/secret.CheckAttemptDeadline(deadline time.Time, now time.Time) error
 func pkg/secret.CheckInstallationWrapper(ctx context.Context, keys pkg/secret.InstallationKeyStore, wrapper pkg/secret.Wrapper) error
 func pkg/secret.CheckWrapper(ctx context.Context, keys pkg/secret.KeyStore, wrapper pkg/secret.Wrapper) error
 func pkg/secret.InstallationScope(id string) (pkg/secret.Scope, error)
+func pkg/secret.ItemKeyBlobKey(ns pkg/namespace.ID, k pkg/secret.ItemKey) (pkg/blob.Key, error)
 func pkg/secret.ItemKeyFamily() internal/scopeaudit.Family
 func pkg/secret.NewBuiltinWrapper(key []byte) (*pkg/secret.BuiltinWrapper, error)
 func pkg/secret.NewInstallationSecrets(cfg pkg/secret.InstallationConfig) (*pkg/secret.InstallationSecrets, error)
@@ -5379,6 +5382,7 @@ func pkg/secret.NewItemRef(scope pkg/secret.Scope, kind pkg/secret.ItemKind, ite
 func pkg/secret.NewScope(ns pkg/namespace.Name, id string) (pkg/secret.Scope, error)
 func pkg/secret.NewService(cfg pkg/secret.Config) (*pkg/secret.Service, error)
 func pkg/secret.OpenInstallationKey(ctx context.Context, wrapper pkg/secret.Wrapper, k pkg/secret.WrappedKey) ([]byte, error)
+func pkg/secret.OpenItemKey(ctx context.Context, wrapper pkg/secret.Wrapper, k pkg/secret.ItemKey, wrapped []byte) ([]byte, error)
 func pkg/secret.OpenKey(ctx context.Context, wrapper pkg/secret.Wrapper, k pkg/secret.WrappedKey) ([]byte, error)
 func pkg/secret.ParseItemKeyBlobKey(key pkg/blob.Key) (pkg/secret.ItemKeyBlob, error)
 func pkg/secret.ParseItemKeyID(s string) (pkg/secret.ItemKeyID, error)
@@ -5958,7 +5962,7 @@ type pkg/backup.IssuerKeysDropped struct{Namespace string; Keys int64}
 type pkg/backup.JobRow struct{ID string; Namespace string; NamespaceID string; UnitID string; State string; Wait string; Operation string; Key string; Body string; Seq int64; Phase int64; Version int64; CreatedMs int64; UpdatedMs int64; ChangedMs int64; Changes bool}
 type pkg/backup.JobRowChecker interface{CheckJobRow(row pkg/backup.JobRow) error}
 type pkg/backup.KeepAccessResult struct{ExpiredUpdateLeases int64}
-type pkg/backup.KeyPeeker interface{PeekPortableKey(ctx context.Context, open pkg/backup.PortableOpener, file pkg/backup.PortableFile, wrapperID string) (pkg/secret.WrappedKey, error)}
+type pkg/backup.KeyPeeker interface{PeekPortableItemKey(ctx context.Context, open pkg/backup.PortableOpener, files []pkg/backup.PortableFile, wrapperID string) (pkg/namespace.ID, pkg/secret.ItemKey, error); PeekPortableKey(ctx context.Context, open pkg/backup.PortableOpener, file pkg/backup.PortableFile, wrapperID string) (pkg/secret.WrappedKey, error)}
 type pkg/backup.Kind uint8
 type pkg/backup.KindReader interface{ReadKind(ctx context.Context) (pkg/installation.Kind, error)}
 type pkg/backup.LiveBlobsError struct{Sentinel error; Findings pkg/backup.BlobFindings; Limit pkg/backup.MissingBlobLimit; Keys []string}
@@ -5966,6 +5970,7 @@ type pkg/backup.MFARestore struct{Carried pkg/backup.CarriedTOTPLocks; Ended pkg
 type pkg/backup.Manifest struct{CreatedAt time.Time "json:\"createdAt\""; ID pkg/backup.ID "json:\"id\""; Dialect pkg/backup.Dialect "json:\"dialect\""; PrimaryInstallations []string "json:\"primaryInstallations\""; WrapperIDs []string "json:\"wrapperIds\""; Blobs []pkg/backup.ManifestBlob "json:\"blobs\""; Version string "json:\"version\""; SQLSHA256 string "json:\"sqlSha256\""; Format int "json:\"format\""; SchemaVersion int "json:\"schemaVersion\""; SQLSize int64 "json:\"sqlSize\""; Attempt string "json:\"attempt\""; RowCounts map[string]int64 "json:\"rowCounts\""; SQLFormat string "json:\"sqlFormat\""; SQLFiles []pkg/backup.PortableFile "json:\"sqlFiles\""; InstallationKind pkg/installation.Kind "json:\"installationKind\""; Unverified []string "json:\"unverified,omitempty\""; Damaged []pkg/backup.DamagedBlob "json:\"damaged,omitempty\""; RegistryFiles map[string]pkg/backup.RegistryFileSection "json:\"registryFiles\""}
 type pkg/backup.ManifestBlob struct{Key string "json:\"key\""; Size int64 "json:\"size\""; MD5 string "json:\"md5\""; Sealed bool "json:\"sealed,omitempty\""}
 type pkg/backup.MissingBlobLimit struct{Count int "json:\"count\""; Percent int "json:\"percent\""; PercentAbove int "json:\"percentAbove\""}
+type pkg/backup.MissingKeysError struct{WrapperIDs []string}
 type pkg/backup.MissingObjectError struct{Key pkg/blob.Key}
 type pkg/backup.PortableExporter interface{ExportPortable(ctx context.Context, sink pkg/backup.PortableSink) (pkg/backup.Summary, []pkg/backup.PortableFile, error)}
 type pkg/backup.PortableFile struct{Table string "json:\"table\""; Path string "json:\"path\""; SHA256 string "json:\"sha256\""; Columns []string "json:\"columns\""; Rows int64 "json:\"rows\""; Size int64 "json:\"size\""}

@@ -87,8 +87,8 @@ func readRestoreInput(op durable.Operation) (restoreInput, error) {
 }
 
 // stageResult is the result of the stage step: the staging area, the pinned
-// manifest, the live installation kind and the dev data report with its
-// warnings.
+// manifest, the wrapper IDs that the staged records name, the live
+// installation kind and the dev data report with its warnings.
 type stageResult struct {
 	Area     string            `json:"area"`
 	SQLSize  int64             `json:"sqlSize"`
@@ -112,7 +112,7 @@ func (r stageResult) pinned() pinnedManifest {
 
 	return pinnedManifest{
 		sqlSize: r.SQLSize, sqlSHA: string(sum), schema: r.Schema, dialect: r.Dialect, kind: r.Kind,
-		wrappers: r.Wrappers, digest: r.Digest,
+		digest: r.Digest,
 	}
 }
 
@@ -538,17 +538,18 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 	dev.report.Warnings = dev.warnings()
 	dev.report.NotHeld = dev.notHeld
 
-	return encodeStageResult(in, area, pinned, dev)
+	return encodeStageResult(in, area, pinned, staged.WrapperIDs, dev)
 }
 
 // encodeStageResult encodes the result of the stage step of restore in.
+// wrappers are the wrapper IDs that the staged records name.
 func encodeStageResult(
-	in restoreInput, area StagingArea, pinned pinnedManifest, dev *devRun,
+	in restoreInput, area StagingArea, pinned pinnedManifest, wrappers []string, dev *devRun,
 ) ([]byte, error) {
 	out, err := json.Marshal(stageResult{
 		Area: area.String(), SQLSize: pinned.sqlSize, SQLSHA: hex.EncodeToString([]byte(pinned.sqlSHA)),
 		Schema:  pinned.schema,
-		Dialect: pinned.dialect, Kind: pinned.kind, Wrappers: pinned.wrappers, Digest: pinned.digest,
+		Dialect: pinned.dialect, Kind: pinned.kind, Wrappers: wrappers, Digest: pinned.digest,
 		Live: dev.live, Report: dev.report,
 	})
 	if err != nil {
@@ -687,6 +688,12 @@ func (s *RestoreService) stepCheck(ctx context.Context, sc durable.StepContext, 
 
 	check := backupKeyCheck{target: s.target, peeker: s.live, id: in.BackupID, manifest: manifest, key: s.key}
 	if err := check.run(ctx); err != nil {
+		return nil, err
+	}
+
+	// The worker of this step can run on another instance than the stage, so
+	// the check of the staged records uses the key of this server.
+	if err := check.runRecords(ctx, st.Wrappers); err != nil {
 		return nil, err
 	}
 

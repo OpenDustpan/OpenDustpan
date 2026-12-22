@@ -3,7 +3,6 @@ package storetest
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -84,6 +83,7 @@ func restoreWorkerCases() []restoreCase {
 	cases = append(cases, restoreEndAuditCases()...)
 	cases = append(cases, restoreDamagedCases()...)
 	cases = append(cases, restoreMFARefusalCases()...)
+	cases = append(cases, restoreItemKeyCases()...)
 
 	return append(cases, []restoreCase{
 		{name: "a holder stopped in the swap transaction cannot swap after a takeover", test: testWorkerSwapKill},
@@ -161,6 +161,13 @@ type workerRig struct {
 func newWorkerRig(t *testing.T, newStore RestoreFactory) *workerRig {
 	t.Helper()
 
+	return newWorkerRigOf(t, newStore, seedDataAndItemKeys)
+}
+
+// newWorkerRigOf is newWorkerRig with the kinds of keys of the seeded data.
+func newWorkerRigOf(t *testing.T, newStore RestoreFactory, keys seedKeys) *workerRig {
+	t.Helper()
+
 	store := newStore(t)
 
 	// A store without the restore operation ports skips, as for the port
@@ -176,15 +183,7 @@ func newWorkerRig(t *testing.T, newStore RestoreFactory) *workerRig {
 		t.Fatalf("claim the installation kind: %v", err)
 	}
 
-	kek := make([]byte, 32)
-	if _, err := rand.Read(kek); err != nil {
-		t.Fatalf("key-encryption key: %v", err)
-	}
-
-	wrapper, err := secret.NewBuiltinWrapper(kek)
-	if err != nil {
-		t.Fatalf("wrapper: %v", err)
-	}
+	wrapper := randomWrapper(t)
 
 	r := &workerRig{
 		st:       st,
@@ -204,7 +203,10 @@ func newWorkerRig(t *testing.T, newStore RestoreFactory) *workerRig {
 		t,
 		&ItemKeyBackupRig{Store: st, Backups: nil, Restores: nil, Live: r.live.Store},
 		wrapper,
+		keys,
 	)
+
+	var err error
 
 	r.backups, err = backup.NewService(backup.Config{
 		Jobs:     jobcheck.Checker{},
@@ -216,15 +218,22 @@ func newWorkerRig(t *testing.T, newStore RestoreFactory) *workerRig {
 		t.Fatalf("backup service: %v", err)
 	}
 
+	r.takeBackup(t)
+	newNamespace(t, st, laterNamespace)
+
+	return r
+}
+
+// takeBackup backs up the store of the rig. The restores of the rig use this
+// backup.
+func (r *workerRig) takeBackup(t *testing.T) {
+	t.Helper()
+
 	r.backupID = backup.ID(ident.NewID("bkp-"))
 
 	if _, err := r.backups.Run(t.Context(), r.backupID); err != nil {
 		t.Fatalf("run backup %s: %v", r.backupID, err)
 	}
-
-	newNamespace(t, st, laterNamespace)
-
-	return r
 }
 
 // noSeed returns an empty seed, for a rig before its seed.

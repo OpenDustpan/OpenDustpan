@@ -104,6 +104,14 @@ func CheckRestore(ctx context.Context, in CheckInput) (Summary, string, error) {
 		return none, "", err
 	}
 
+	if keyErr := check.runRecords(ctx, staged.WrapperIDs); keyErr != nil {
+		// Best-effort cleanup: the staging area must go, and the error below
+		// names the cause.
+		_ = in.Live.DiscardStaging(context.WithoutCancel(ctx)) //nolint:errcheck // Best-effort cleanup.
+
+		return none, "", keyErr
+	}
+
 	if in.AfterStage != nil {
 		if afterErr := in.AfterStage(ctx); afterErr != nil {
 			// Best-effort cleanup: the staging area must go, and the error
@@ -290,28 +298,55 @@ type backupKeyCheck struct {
 
 // run proves that the key-encryption key opens the backup before any write.
 // With no wrapper IDs in the manifest no key is needed. Otherwise the wrapper
-// must name one of them and open one data key of the SQL part. Every error
+// must name one of them and open one key of the backup. Every error
 // names DUSTPAN_KEY_ENCRYPTION_KEY.
 func (c backupKeyCheck) run(ctx context.Context) error {
 	if len(c.manifest.WrapperIDs) == 0 {
 		return nil
 	}
 
-	if c.key == nil {
-		return fmt.Errorf("restore backup %s needs a key for wrappers %q: "+
-			"set DUSTPAN_KEY_ENCRYPTION_KEY to the matching key: %w",
-			c.id, c.manifest.WrapperIDs, secret.ErrKeyNotConfigured)
+	if c.key == nil || !slices.Contains(c.manifest.WrapperIDs, c.key.ID()) {
+		return fmt.Errorf("restore backup %s: %w", c.id, newMissingKeysError(c.key, c.manifest.WrapperIDs))
 	}
 
-	if !slices.Contains(c.manifest.WrapperIDs, c.key.ID()) {
-		return fmt.Errorf("restore backup %s: key %q does not match wrappers %q: "+
-			"set DUSTPAN_KEY_ENCRYPTION_KEY to the matching key: %w",
-			c.id, c.key.ID(), c.manifest.WrapperIDs, secret.ErrWrapperMismatch)
+	return c.openKey(ctx)
+}
+
+// runRecords proves that the key-encryption key opens the records of the
+// staged data before the swap. wrapperIDs are the wrapper IDs that the staged
+// records name. The key must be the key of each of them: a record of another
+// key does not open after the restore. It returns a *MissingKeysError that
+// names each ID that the server does not hold.
+//
+// Defense in depth: run checks the manifest too. This check stays because a
+// manifest can leave an ID out, as the manifests of earlier versions do, and
+// it does not rely on the manifest.
+func (c backupKeyCheck) runRecords(ctx context.Context, wrapperIDs []string) error {
+	if len(wrapperIDs) == 0 {
+		return nil
 	}
 
-	err := OpenPortableKey(
-		ctx, c.peeker, portableOpener(ctx, c.target, c.id, c.manifest.Attempt), c.manifest.SQLFiles, c.key,
-	)
+	missing := slices.DeleteFunc(slices.Clone(wrapperIDs), func(id string) bool {
+		return c.key != nil && c.key.ID() == id
+	})
+	if len(missing) > 0 {
+		return fmt.Errorf("restore backup %s: %w", c.id, newMissingKeysError(c.key, missing))
+	}
+
+	return c.openKey(ctx)
+}
+
+// openKey proves that the key-encryption key opens one key of the backup: a
+// data key, an installation data key, or, when the backup holds neither, an
+// item key with its blob in the target.
+func (c backupKeyCheck) openKey(ctx context.Context) error {
+	open := portableOpener(ctx, c.target, c.id, c.manifest.Attempt)
+
+	err := OpenPortableKey(ctx, c.peeker, open, c.manifest.SQLFiles, c.key)
+	if errors.Is(err, ErrNoDataKey) {
+		err = c.openItemKey(ctx, open)
+	}
+
 	if err != nil {
 		return fmt.Errorf("restore backup %s: %w", c.id, err)
 	}

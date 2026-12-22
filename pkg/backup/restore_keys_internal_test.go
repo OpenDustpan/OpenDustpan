@@ -173,7 +173,7 @@ func TestManifestDigestCoversTheBlobList(t *testing.T) {
 	}
 
 	pinned := pinnedManifest{
-		sqlSize: 0, sqlSHA: "", schema: 0, dialect: "", kind: "", wrappers: nil, digest: a,
+		sqlSize: 0, sqlSHA: "", schema: 0, dialect: "", kind: "", digest: a,
 	}
 	if err := checkPinnedManifest(manifestWith(), "bkp-1", pinned); err == nil {
 		t.Fatal("checkPinnedManifest accepted a manifest that is not the pinned one")

@@ -2881,6 +2881,16 @@ func (s *fakeBackupStore) BumpFailoverVersions(_ context.Context) (int64, error)
 // implements, derived from the same table set the exporter covers, so both
 // drift directions can fail: extraSchemaTable adds a table the backup list
 // does not cover, and omitSchemaTable removes one it does cover.
+// PeekPortableItemKey implements backup.KeyPeeker over a backup with no item
+// key.
+func (*fakeBackupStore) PeekPortableItemKey(
+	context.Context, backup.PortableOpener, []backup.PortableFile, string,
+) (namespace.ID, secret.ItemKey, error) {
+	var none secret.ItemKey
+
+	return "", none, backup.ErrNoDataKey
+}
+
 // PeekPortableKey is not used by the fake: the portable suite runs on the real
 // stores only.
 func (s *fakeBackupStore) PeekPortableKey(

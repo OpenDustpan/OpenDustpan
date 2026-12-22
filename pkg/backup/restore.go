@@ -13,11 +13,12 @@ import (
 	"slices"
 
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
-// KeyPeeker reads one wrapped data key from the table file of secret_keys
-// without loading it into a store. The server-side restore check calls it on
+// KeyPeeker reads one wrapped data key, or one item key record, from the table
+// files of a backup without loading it into a store. The server-side restore check calls it on
 // the SQL part to prove that the key-encryption key opens the backup before it
 // writes anything (ADR 30 decision 7, ADR 42 decision 8). Each store adapter
 // delegates to the codec of its tables.
@@ -32,6 +33,17 @@ type KeyPeeker interface {
 		file PortableFile,
 		wrapperID string,
 	) (secret.WrappedKey, error)
+	// PeekPortableItemKey returns one item key record of wrapperID that is not
+	// shredded, with the ID of its namespace. The restore check opens it when
+	// the backup holds no data key of wrapperID. It returns ErrNoDataKey when
+	// files hold no such record, and ErrCorrupt for a bad file or a record
+	// that is not valid.
+	PeekPortableItemKey(
+		ctx context.Context,
+		open PortableOpener,
+		files []PortableFile,
+		wrapperID string,
+	) (namespace.ID, secret.ItemKey, error)
 }
 
 // InstallationKeyPeeker reads one wrapped data key from the table file of

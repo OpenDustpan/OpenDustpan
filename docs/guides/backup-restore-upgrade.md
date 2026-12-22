@@ -284,7 +284,9 @@ expired leases.
 The server checks the key that it started with before it writes anything. The
 `opendustpan restore` command does not read `DUSTPAN_KEY_ENCRYPTION_KEY`. When
 the server has no key, or its key does not open the backup, the restore stops,
-names the key settings of the server, and leaves the live data unchanged. To
+names the key settings of the server, and leaves the live data unchanged. The
+key must be the key of each record in the backup that a key-encryption key
+wraps. When a record needs another key, the error names the ID of that key. To
 restore a backup on a new server, start that server with the key of the server
 that made the backup (`DUSTPAN_KEY_ENCRYPTION_KEY` or
 `DUSTPAN_KEY_ENCRYPTION_KEY_FILE`), then run the restore.
