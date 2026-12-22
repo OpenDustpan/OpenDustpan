@@ -1,8 +1,8 @@
 package server_test
 
 import (
-	"errors"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -443,8 +443,9 @@ func TestRemovedHeaderIsRecordedAfterAPanic(t *testing.T) {
 
 	func() {
 		defer func() {
-			if err, _ := recover().(error); !errors.Is(err, http.ErrAbortHandler) {
-				t.Errorf("panic = %v, want http.ErrAbortHandler", err)
+			p := recover()
+			if err, ok := p.(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
+				t.Errorf("panic = %v, want http.ErrAbortHandler", p)
 			}
 		}()
 
