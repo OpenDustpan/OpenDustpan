@@ -37,6 +37,7 @@ type Store interface {
 	session.ProviderStore
 	session.ProviderConfigStore
 	session.ProviderSessionStore
+	session.PrincipalStateStore
 	principal.RecordStore
 	accesstoken.Store
 }
@@ -71,6 +72,10 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "a disable of a provider ends its sessions", test: testProviderDisableEndsSessions},
 		{name: "a session of a stored provider needs the provider enabled", test: testProviderSessionNeedsEnabled},
 		{name: "end sets the end time and the reason once", test: testEnd},
+		{name: "a renewal changes the secret and the generation only", test: testRenew},
+		{name: "a renewal that no change made is refused", test: testRenewRefusals},
+		{name: "a renewal does not bring back an ended session", test: testRenewEnded},
+		{name: "a renewal does not bring back the session of a disabled person", test: testRenewDisabled},
 		{name: "a change appends its audit entry in @server", test: testChangeAppendsEntry},
 		{name: "an entry that the audit log refuses changes nothing", test: testRefusedEntryChangesNothing},
 		{name: "a sign-in counts as activity for the inactivity disable", test: testSignInIsActivity},

@@ -28,6 +28,7 @@ recovery code, but no route makes the recovery codes yet.
 | `mfa.enabled` | `false` | Turns built-in MFA on or off. |
 | `mfa.requireForAll` | `false` | Each password sign-in needs a second factor. |
 | `mfa.enrollmentGraceDays` | `0` | No effect in this version. It is for the days in which a person can add a first factor. |
+| `mfa.enrollmentCodeLife` | `1h0m0s` | The life of a new enrollment code. See [Enrollment codes API](../reference/enrollment-codes-api.md). |
 
 While `mfa.enabled` is `true`, a password sign-in needs a second factor in each
 of these cases:
