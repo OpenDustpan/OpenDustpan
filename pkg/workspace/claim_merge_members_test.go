@@ -137,8 +137,8 @@ func TestMergeStateUpload_RemovedConfiguredMember(t *testing.T) {
 
 // TestMergeStateUpload_TwoJobsWriteMembers proves that the configured members that
 // one job writes on the instance of another job never refuse the upload of that
-// job, and that its upload wins for its own instance. The attributes of the
-// other instance keep the form of its own job.
+// job. A member that the later job changed takes its form, and a member that the
+// later job left alone keeps the form of the first job.
 func TestMergeStateUpload_TwoJobsWriteMembers(t *testing.T) {
 	t.Parallel()
 
@@ -159,26 +159,19 @@ func TestMergeStateUpload_TwoJobsWriteMembers(t *testing.T) {
 		return readBody(t, f, sv)
 	}
 
-	dependsOnA := withMember(t, "b0", `"dependencies":["null_resource.a"]`)
-	if got := instanceOf(
-		t,
-		upload("job-a", instanceObject("a1", ""), dependsOnA, "2"),
-		"b",
-	); got["dependencies"] == nil {
-		t.Fatalf("instance after job-a = %v, want its dependencies", got)
-	}
+	upload("job-a", instanceObject("a1", ""),
+		withMember(t, "b0", `"skip_destroy":true,"dependencies":["null_resource.a"]`), "2")
 
-	newer := withMember(t, "b1", `"dependencies":["null_resource.c"]`)
-	staleA := withMember(t, "a0", `"skip_destroy":true`)
+	body := upload("job-b", withMember(t, "a0", `"skip_destroy":true`),
+		withMember(t, "b1", `"dependencies":["null_resource.c"]`), "3")
 
-	body := upload("job-b", staleA, newer, "3")
-	if got, want := instanceOf(t, body, "b"), decodeObject(t, newer); !reflect.DeepEqual(got, want) {
-		t.Errorf("instance of job-b = %v, want %v", got, want)
-	}
-
-	wantA := decodeObject(t, withMember(t, "a1", `"skip_destroy":true`))
-	if got := instanceOf(t, body, "a"); !reflect.DeepEqual(got, wantA) {
-		t.Errorf("instance of job-a = %v, want %v", got, wantA)
+	for name, want := range map[string]string{
+		"a": withMember(t, "a1", `"skip_destroy":true`),
+		"b": withMember(t, "b1", `"skip_destroy":true,"dependencies":["null_resource.c"]`),
+	} {
+		if got := instanceOf(t, body, name); !reflect.DeepEqual(got, decodeObject(t, want)) {
+			t.Errorf("instance %s = %v, want %s", name, got, want)
+		}
 	}
 }
 
