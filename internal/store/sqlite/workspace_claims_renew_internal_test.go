@@ -86,7 +86,7 @@ func TestRenewStatementHoldsItsRules(t *testing.T) {
 		Versions:   s,
 		Deleted:    s,
 		Manual:     nil,
-		Plans:      claimplantest.Managed{},
+		Plans:      claimplantest.Managed,
 		Store:      s,
 		Now:        nil,
 		Lease:      0,

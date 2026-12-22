@@ -250,7 +250,7 @@ func newClaimMergeEnv(t *testing.T) claimMergeEnv {
 			Versions:   store,
 			Deleted:    nil,
 			Manual:     nil,
-			Plans:      claimplantest.Managed{},
+			Plans:      claimplantest.Managed,
 			Store:      store,
 			Now:        nil,
 			Lease:      0,

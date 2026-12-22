@@ -61,7 +61,7 @@ func testRestoreKeepsTheTouchedBaseCheck(t *testing.T, newStore RestoreFactory) 
 		Versions:   claims,
 		Deleted:    nil,
 		Manual:     nil,
-		Plans:      claimplantest.Managed{},
+		Plans:      claimplantest.Managed,
 		Store:      claims,
 		Now:        nil,
 		Lease:      0,
