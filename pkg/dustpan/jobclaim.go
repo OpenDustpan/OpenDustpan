@@ -121,10 +121,8 @@ type jobStateWrites struct {
 	claims jobClaimSubjects
 }
 
-var _ workspace.JobWrites = jobStateWrites{claims: jobClaimSubjects{inner: nil, jobs: nil}}
-
-// CheckStateWrite implements workspace.JobWrites. It compares the stable ID of
-// the unit of the job, never its name.
+// CheckStateWrite implements the job port of the workspace service. It compares
+// the stable ID of the unit of the job, never its name.
 func (w jobStateWrites) CheckStateWrite(ctx context.Context, jobID string, id workspace.ID) error {
 	claim, err := w.claims.claim(ctx, jobID)
 	if err != nil {

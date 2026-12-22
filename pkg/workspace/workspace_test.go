@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/internal/placementtest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/token"
@@ -1480,7 +1481,7 @@ func newFixtureClaims(
 		BlobGuard:          guard,
 		OnDeleteWait:       wait,
 		ManualLocks:        nil,
-		JobWrites:          workspacetest.AnyJob{},
+		JobWrites:          jobwritestest.AnyJob[workspace.ID]{},
 		Workspaces:         store,
 		States:             store,
 		Blobs:              blobs,
@@ -3778,12 +3779,12 @@ func concurrentUploadAcrossServicesOnce(t *testing.T) {
 func newSecondService(t *testing.T, f fixture, blobs blob.Store) *workspace.Service {
 	t.Helper()
 
-	return newServiceWithJobs(t, f, blobs, workspacetest.AnyJob{})
+	return newServiceWithJobs(t, f, blobs, jobwritestest.AnyJob[workspace.ID]{})
 }
 
 // newServiceWithJobs is newSecondService with the job model jobs. A nil jobs
 // gives a service that cannot read a job.
-func newServiceWithJobs(t *testing.T, f fixture, blobs blob.Store, jobs workspace.JobWrites) *workspace.Service {
+func newServiceWithJobs(t *testing.T, f fixture, blobs blob.Store, jobs jobPort) *workspace.Service {
 	t.Helper()
 
 	second, err := workspace.NewService(workspace.Config{
