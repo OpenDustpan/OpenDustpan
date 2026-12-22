@@ -240,6 +240,7 @@ func TestLostAnswerKeepsThePack(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(t)
+	w.limit = 2
 	w.store = lostAnswer{Store: w.store}
 
 	if err := w.run(t, w.input(t), 0); !errors.Is(err, errAnswer) || !w.now(t).Ready {
@@ -275,6 +276,7 @@ func TestLateCommitKeepsThePack(t *testing.T) {
 	var commit func() error
 
 	w := newWorld(t)
+	w.limit = 2
 	w.store = lateCommit{Store: w.store, commit: &commit}
 
 	if err := w.run(t, w.input(t), 0); !errors.Is(err, errAnswer) {
@@ -493,17 +495,18 @@ func TestCutPack(t *testing.T) {
 	}
 }
 
-// stopAtEnd is a store that ends the context of the operation before Complete.
-type stopAtEnd struct {
+// refuseAndStop is a store that ends the context of the operation and refuses the
+// pack.
+type refuseAndStop struct {
 	source.Store
 
 	cancel context.CancelFunc
 }
 
-func (s stopAtEnd) Complete(ctx context.Context, id string, p source.Pack, fence namespace.Fence) error {
+func (s refuseAndStop) Complete(context.Context, string, source.Pack, namespace.Fence) error {
 	s.cancel()
 
-	return s.Store.Complete(ctx, id, p, fence)
+	return source.ErrConflict
 }
 
 func TestStopDeletesThePack(t *testing.T) {
@@ -511,10 +514,10 @@ func TestStopDeletesThePack(t *testing.T) {
 
 	w := newWorld(t)
 	ctx, cancel := context.WithCancel(t.Context())
-	w.store = stopAtEnd{Store: w.store, cancel: cancel}
+	w.store = refuseAndStop{Store: w.store, cancel: cancel}
 
-	if err := w.runWith(ctx, t, w.input(t), 0); !errors.Is(err, context.Canceled) {
-		t.Errorf("the fetch = %v, want context.Canceled", err)
+	if err := w.runWith(ctx, t, w.input(t), 0); !errors.Is(err, source.ErrConflict) {
+		t.Errorf("the fetch = %v, want ErrConflict", err)
 	}
 
 	if keys := w.keys(t); len(keys) != 0 {
