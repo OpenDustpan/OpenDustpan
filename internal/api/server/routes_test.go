@@ -439,7 +439,7 @@ func newServiceBackedHandlerAt(
 		StoreChecks:        checks,
 		FirstAdministrator: newRouteFirstAdmin(t, st, routePrincipals),
 		LockRecorder:       nil,
-		NamespaceRecorder:  nil,
+		NamespaceRecorder:  st,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

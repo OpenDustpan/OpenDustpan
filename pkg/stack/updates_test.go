@@ -2264,11 +2264,6 @@ func (m *failBlob) Delete(ctx context.Context, key blob.Key) error {
 	return m.memBlob.Delete(ctx, key)
 }
 
-// SetOverrides is not used by this fake.
-func (*memUpdates) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 // markSuperseded records the mark of the checkpoint row that cp replaces: the
 // blob of the row is superseded when the new write names another key. The
 // callers decide which writes mark: a sequenced save of the running update

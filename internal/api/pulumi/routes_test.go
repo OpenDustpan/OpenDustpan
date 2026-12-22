@@ -2458,8 +2458,3 @@ func newEnforcingUpdates(t *testing.T, namespaces *namespace.Service) *stack.Upd
 
 	return updates
 }
-
-// SetOverrides is not used by this fake.
-func (stubNamespaceStore) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}

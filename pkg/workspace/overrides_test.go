@@ -64,12 +64,17 @@ func TestUnlockedDeclareNeedsTheSwitches(t *testing.T) {
 
 	requireRefusedOverride(t, err, workspace.OverrideUnlocked)
 
-	_, err = f.namespaces.SetOverrides(ctx, f.ws.Ref.Namespace, namespace.Overrides{Unlocked: true, Forced: false})
+	err = f.setNamespaceOverrides(ctx, namespace.Overrides{Unlocked: true, Forced: false})
 	if err != nil {
 		t.Fatalf("turn on the namespace switch: %v", err)
 	}
 
-	if _, err = f.svc.SetOverrides(ctx, f.ws.ID, namespace.Overrides{Unlocked: true, Forced: false}); err != nil {
+	if _, err = f.svc.SetOverrides(
+		ctx,
+		f.ws.ID,
+		namespace.Overrides{Unlocked: true, Forced: false},
+		switchEntry(),
+	); err != nil {
 		t.Fatalf("turn on the unit switch: %v", err)
 	}
 
@@ -112,7 +117,7 @@ func TestUnitSwitchNarrowsNamespaceSwitch(t *testing.T) {
 	ctx := t.Context()
 	on := namespace.Overrides{Forced: true, Unlocked: true}
 
-	if _, err := f.svc.SetOverrides(ctx, f.ws.ID, on); err != nil {
+	if _, err := f.svc.SetOverrides(ctx, f.ws.ID, on, switchEntry()); err != nil {
 		t.Fatalf("turn on the unit switches: %v", err)
 	}
 
@@ -125,7 +130,7 @@ func TestUnitSwitchNarrowsNamespaceSwitch(t *testing.T) {
 		t.Fatalf("unit switch on, namespace off: overrides = %+v, want none", got)
 	}
 
-	if _, err = f.namespaces.SetOverrides(ctx, f.ws.Ref.Namespace, on); err != nil {
+	if err = f.setNamespaceOverrides(ctx, on); err != nil {
 		t.Fatalf("turn on the namespace switches: %v", err)
 	}
 
@@ -133,7 +138,7 @@ func TestUnitSwitchNarrowsNamespaceSwitch(t *testing.T) {
 		t.Fatalf("both switches on: overrides = %+v, err = %v, want %+v", got, err, on)
 	}
 
-	if _, err = f.svc.SetOverrides(ctx, f.ws.ID, forcedOnly()); err != nil {
+	if _, err = f.svc.SetOverrides(ctx, f.ws.ID, forcedOnly(), switchEntry()); err != nil {
 		t.Fatalf("narrow the unit switches: %v", err)
 	}
 
@@ -165,11 +170,16 @@ func TestForceUnlockClientEncryptedWithForcedOverride(t *testing.T) {
 		t.Fatalf("current before: %v", err)
 	}
 
-	if _, err = f.namespaces.SetOverrides(ctx, f.ws.Ref.Namespace, forcedOnly()); err != nil {
+	if err = f.setNamespaceOverrides(ctx, forcedOnly()); err != nil {
 		t.Fatalf("turn on the namespace switch: %v", err)
 	}
 
-	if _, err = f.svc.SetOverrides(ctx, f.ws.ID, namespace.Overrides{Forced: true, Unlocked: false}); err != nil {
+	if _, err = f.svc.SetOverrides(
+		ctx,
+		f.ws.ID,
+		namespace.Overrides{Forced: true, Unlocked: false},
+		switchEntry(),
+	); err != nil {
 		t.Fatalf("turn on the unit switch: %v", err)
 	}
 
@@ -526,11 +536,11 @@ func lockLostFixture(t *testing.T, newHolder string) (fixture, string) {
 	ctx := t.Context()
 	allow := namespace.Overrides{Forced: false, Unlocked: true}
 
-	if _, err := f.namespaces.SetOverrides(ctx, f.ws.Ref.Namespace, allow); err != nil {
+	if err := f.setNamespaceOverrides(ctx, allow); err != nil {
 		t.Fatalf("turn on the namespace switch: %v", err)
 	}
 
-	if _, err := f.svc.SetOverrides(ctx, f.ws.ID, allow); err != nil {
+	if _, err := f.svc.SetOverrides(ctx, f.ws.ID, allow, switchEntry()); err != nil {
 		t.Fatalf("turn on the unit switch: %v", err)
 	}
 

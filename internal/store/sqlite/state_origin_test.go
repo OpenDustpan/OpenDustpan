@@ -253,8 +253,12 @@ func unlockedForWrites(
 
 	ov := namespace.Overrides{Forced: false, Unlocked: true}
 
-	if err := s.SetOverrides(t.Context(), fence.Namespace, ov, fence); err != nil {
-		t.Fatalf("SetOverrides = %v", err)
+	entry := stateWriteEntry(unit)
+	entry.Action = "namespace:set-overrides"
+	entry.Object = fence.Namespace.String()
+
+	if err := s.SetOverridesRecording(t.Context(), fence.Namespace, ov, fence, entry); err != nil {
+		t.Fatalf("SetOverridesRecording = %v", err)
 	}
 
 	w, err := s.GetWorkspaceByID(t.Context(), workspace.ID(unit.UnitID()))

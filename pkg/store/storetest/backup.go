@@ -219,12 +219,12 @@ func seedBackupStore(t *testing.T, s BackupStore) backupSeed {
 	// The switches are on in both namespaces, and on in one unit of each
 	// kind, so the round trip carries every switch column with a value that
 	// is not the default (ADR 44, decision 6).
-	if err := s.SetOverrides(ctx, "acme", namespace.Overrides{Forced: true, Unlocked: false}, f.fence); err != nil {
+	if err := setOverrides(t, s, "acme", namespace.Overrides{Forced: true, Unlocked: false}, f.fence); err != nil {
 		t.Fatalf("set acme switches: %v", err)
 	}
 
-	err := s.SetOverrides(
-		ctx,
+	err := setOverrides(
+		t, s,
 		other.Name,
 		namespace.Overrides{Forced: false, Unlocked: true},
 		other.Fence(),

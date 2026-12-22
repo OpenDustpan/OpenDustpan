@@ -128,6 +128,8 @@ const pkg/audit.ChainOff pkg/audit.ChainSetting = 1
 const pkg/audit.ChainOn pkg/audit.ChainSetting = 0
 const pkg/audit.ChainStateOff pkg/audit.ChainState = "off"
 const pkg/audit.ChainStateOn pkg/audit.ChainState = "on"
+const pkg/audit.ChangeAllowForcedWrites untyped string = "allowForcedWrites"
+const pkg/audit.ChangeAllowUnlockedWrites untyped string = "allowUnlockedWrites"
 const pkg/audit.ChangeDigest untyped string = "digest"
 const pkg/audit.ChangeEntries untyped string = "entries"
 const pkg/audit.ChannelAPI pkg/audit.Channel = "api"
@@ -3043,7 +3045,6 @@ func (*pkg/namespace.Service).Get(ctx context.Context, name pkg/namespace.Name) 
 func (*pkg/namespace.Service).List(ctx context.Context) ([]pkg/namespace.Namespace, error)
 func (*pkg/namespace.Service).New(name pkg/namespace.Name) pkg/namespace.Namespace
 func (*pkg/namespace.Service).PageNamespaces(ctx context.Context, q pkg/namespace.PageQuery) ([]pkg/namespace.Namespace, error)
-func (*pkg/namespace.Service).SetOverrides(ctx context.Context, name pkg/namespace.Name, ov pkg/namespace.Overrides) (pkg/namespace.Namespace, error)
 func (*pkg/namespace.Service).WritableHere(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error)
 func (*pkg/notify.Destination).Clear()
 func (*pkg/notify.RetryAfterError).Error() string
@@ -3504,7 +3505,7 @@ func (*pkg/workspace.Service).RepeatsRelease(w pkg/workspace.Workspace, q pkg/wo
 func (*pkg/workspace.Service).Restore(ctx context.Context, id pkg/workspace.ID, from pkg/workspace.StateVersionID, holder string, e pkg/audit.Entry) (pkg/workspace.StateVersion, error)
 func (*pkg/workspace.Service).RestoreDeleted(ctx context.Context, ns pkg/namespace.Name, id pkg/workspace.ID, newName pkg/workspace.Name, e pkg/audit.Entry) (pkg/workspace.Ref, error)
 func (*pkg/workspace.Service).RestoreExpecting(ctx context.Context, id pkg/workspace.ID, from pkg/workspace.StateVersionID, holder string, want pkg/workspace.ExpectedRestore) (pkg/workspace.StateVersion, error)
-func (*pkg/workspace.Service).SetOverrides(ctx context.Context, id pkg/workspace.ID, ov pkg/namespace.Overrides) (pkg/workspace.Workspace, error)
+func (*pkg/workspace.Service).SetOverrides(ctx context.Context, id pkg/workspace.ID, ov pkg/namespace.Overrides, e pkg/audit.Entry) (pkg/workspace.Workspace, error)
 func (*pkg/workspace.Service).StateClientEncrypted(ctx context.Context, id pkg/workspace.StateVersionID) (bool, error)
 func (*pkg/workspace.Service).StateVersionWorkspace(ctx context.Context, id pkg/workspace.StateVersionID) (pkg/workspace.ID, error)
 func (*pkg/workspace.Service).Unlock(ctx context.Context, id pkg/workspace.ID, holder string) (pkg/workspace.Workspace, error)
@@ -4292,6 +4293,7 @@ func pkg/audit.NewOrigin(args pkg/audit.OriginArgs) (*pkg/audit.Origin, error)
 func pkg/audit.NewShipper(cfg pkg/audit.ShipperConfig) (*pkg/audit.Shipper, error)
 func pkg/audit.NewSigner(seed []byte) (*pkg/audit.Signer, error)
 func pkg/audit.NormalizeChannel(raw string) pkg/audit.Channel
+func pkg/audit.OverrideChanges(from pkg/namespace.Overrides, to pkg/namespace.Overrides) []pkg/audit.Change
 func pkg/audit.ParseChainSetting(raw string) (pkg/audit.ChainSetting, error)
 func pkg/audit.ParseVerifyKey(raw string) (crypto/ed25519.PublicKey, error)
 func pkg/audit.RestoredChainRecord(lastSet *pkg/audit.Entry) pkg/audit.ChainRecord
@@ -5926,7 +5928,7 @@ type pkg/audit.Kind string
 type pkg/audit.Listing struct{Entries []pkg/audit.Entry; More bool}
 type pkg/audit.MultiAppender interface{AppendAll(ctx context.Context, fence pkg/namespace.Fence, entries []pkg/audit.Entry) ([]pkg/audit.Entry, error); AppendServerAll(ctx context.Context, entries []pkg/audit.Entry) ([]pkg/audit.Entry, error)}
 type pkg/audit.NamespaceLister interface{ListNamespaces(ctx context.Context) ([]pkg/namespace.Namespace, error)}
-type pkg/audit.NamespaceRecorder interface{CreateNamespaceRecording(ctx context.Context, ns pkg/namespace.Namespace, rec pkg/audit.Conditional) error}
+type pkg/audit.NamespaceRecorder interface{CreateNamespaceRecording(ctx context.Context, ns pkg/namespace.Namespace, rec pkg/audit.Conditional) error; SetOverridesRecording(ctx context.Context, name pkg/namespace.Name, ov pkg/namespace.Overrides, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
 type pkg/audit.ObjectLister interface{ListObject(ctx context.Context, ns pkg/namespace.Name, objectID string, page pkg/audit.Page) (pkg/audit.Listing, error)}
 type pkg/audit.Origin struct{}
 type pkg/audit.OriginArgs struct{Run string; Session string; Tool string; ArgsDigest string; BreakGlass bool; SecretStage string; DelegationID string}
@@ -6973,7 +6975,7 @@ type pkg/namespace.Overrides struct{Forced bool; Unlocked bool}
 type pkg/namespace.PageQuery struct{After pkg/namespace.Name; Limit int; Filter pkg/namespace.Filter}
 type pkg/namespace.Pager interface{CountNamespaces(ctx context.Context, f pkg/namespace.Filter) (int64, error); PageNamespaces(ctx context.Context, q pkg/namespace.PageQuery) ([]pkg/namespace.Namespace, error)}
 type pkg/namespace.Service struct{}
-type pkg/namespace.Store interface{CreateNamespace(ctx context.Context, ns pkg/namespace.Namespace) error; GetNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error); ListNamespaces(ctx context.Context) ([]pkg/namespace.Namespace, error); Ping(ctx context.Context) error; SetOverrides(ctx context.Context, name pkg/namespace.Name, ov pkg/namespace.Overrides, fence pkg/namespace.Fence) error}
+type pkg/namespace.Store interface{CreateNamespace(ctx context.Context, ns pkg/namespace.Namespace) error; GetNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error); ListNamespaces(ctx context.Context) ([]pkg/namespace.Namespace, error); Ping(ctx context.Context) error}
 type pkg/notify.Access interface{pkg/notify.Reader; pkg/notify.Contacts}
 type pkg/notify.ActionLink struct{Title string; URL string}
 type pkg/notify.Attempt struct{ID string; Owner string; Version int64; Now time.Time; State pkg/notify.DeliveryState; Attempts int; NextAt time.Time; LastError string; DeliveredAt time.Time}
@@ -8116,7 +8118,7 @@ type pkg/workspace.StateStore interface{CountPendingStateVersions(ctx context.Co
 type pkg/workspace.StateVersion struct{CreatedAt time.Time; FinalizedAt time.Time; UploadExpiresAt time.Time; Upload internal/token.Digest; ID pkg/workspace.StateVersionID; Workspace pkg/workspace.ID; Holder string; LockID string; Lineage string; Status pkg/workspace.StateStatus; Content pkg/blob.Key; Outputs []byte; MD5 [16]byte; Serial int64; Size int64; Received pkg/workspace.UploadReceipt; Force bool; UnlockedWrite bool; Sealed bool; ClientEncrypted pkg/workspace.ClientEncrypted; SensitiveMarks pkg/workspace.SensitiveMarks; RestoredFrom pkg/workspace.StateVersionID; FenceBy string; Origin pkg/identity.StateOrigin}
 type pkg/workspace.StateVersionID string
 type pkg/workspace.StateWithMarks struct{State []byte; Marks pkg/workspace.SensitiveMarks}
-type pkg/workspace.Store interface{CreateWorkspace(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence) error; DeleteWorkspace(ctx context.Context, ref pkg/workspace.Ref, fence pkg/namespace.Fence, d pkg/inventory.Deletion) error; GetWorkspace(ctx context.Context, ref pkg/workspace.Ref) (pkg/workspace.Workspace, error); GetWorkspaceByID(ctx context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, error); GetWorkspacesByID(ctx context.Context, ids []pkg/workspace.ID) ([]pkg/workspace.Workspace, error); ListWorkspaces(ctx context.Context, ns pkg/namespace.Name) ([]pkg/workspace.Workspace, error); QueryWorkspaces(ctx context.Context, q pkg/workspace.ListQuery) (pkg/workspace.ListPage, error); ReleaseUnfenced(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence, e pkg/audit.Entry) error; SaveReleased(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence, e pkg/audit.Entry) error; SaveWorkspace(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence) error; pkg/workspace.DeletedStore}
+type pkg/workspace.Store interface{CreateWorkspace(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence) error; DeleteWorkspace(ctx context.Context, ref pkg/workspace.Ref, fence pkg/namespace.Fence, d pkg/inventory.Deletion) error; GetWorkspace(ctx context.Context, ref pkg/workspace.Ref) (pkg/workspace.Workspace, error); GetWorkspaceByID(ctx context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, error); GetWorkspacesByID(ctx context.Context, ids []pkg/workspace.ID) ([]pkg/workspace.Workspace, error); ListWorkspaces(ctx context.Context, ns pkg/namespace.Name) ([]pkg/workspace.Workspace, error); QueryWorkspaces(ctx context.Context, q pkg/workspace.ListQuery) (pkg/workspace.ListPage, error); ReleaseUnfenced(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence, e pkg/audit.Entry) error; SaveWorkspace(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence) error; SaveWorkspaceRecording(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence, e pkg/audit.Entry) error; pkg/workspace.DeletedStore}
 type pkg/workspace.StoredOutput struct{Sensitive bool "json:\"sensitive\""; Value encoding/json.RawMessage "json:\"value\""; Type encoding/json.RawMessage "json:\"type\""}
 type pkg/workspace.StreamAuthority struct{Allow pkg/namespace.Overrides; Record func(pkg/workspace.Override, int64) error}
 type pkg/workspace.StreamInput struct{Holder string; LockID string; MD5 string; ExpectCurrent *pkg/workspace.StateVersionID}

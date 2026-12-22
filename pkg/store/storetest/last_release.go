@@ -129,7 +129,7 @@ func assertListed(t *testing.T, list []workspace.Workspace, want workspace.Works
 }
 
 // testLastReleaseReleaseWrites releases a lock through each release write of
-// the port, SaveReleased, ReleaseUnfenced and FenceAndUnlock, with a forced
+// the port, SaveWorkspaceRecording, ReleaseUnfenced and FenceAndUnlock, with a forced
 // record, and expects the reads to give the record back.
 func testLastReleaseReleaseWrites(t *testing.T, s WorkspaceStore) {
 	t.Helper()
@@ -140,7 +140,7 @@ func testLastReleaseReleaseWrites(t *testing.T, s WorkspaceStore) {
 	withoutState := lockTestWorkspace(t, s, ns, createTestWorkspace(t, s, ns, "plain"), "alice")
 	saved := forcedRelease(withoutState, at)
 
-	if err := s.SaveReleased(t.Context(), saved, ns.Fence(), releaseEntry(ns.Name)); err != nil {
+	if err := s.SaveWorkspaceRecording(t.Context(), saved, ns.Fence(), releaseEntry(ns.Name)); err != nil {
 		t.Fatalf("save released: %v", err)
 	}
 
@@ -255,7 +255,12 @@ func testLastReleaseInventory(t *testing.T, s WorkspaceStore) {
 					At: normalAt, LockID: "lock-alice", Holder: "alice", By: "alice", Kind: workspace.ReleaseNormal,
 				}
 
-				if err := s.SaveReleased(t.Context(), released, ns.Fence(), releaseEntry(ns.Name)); err != nil {
+				if err := s.SaveWorkspaceRecording(
+					t.Context(),
+					released,
+					ns.Fence(),
+					releaseEntry(ns.Name),
+				); err != nil {
 					t.Fatalf("save released: %v", err)
 				}
 			},
@@ -279,7 +284,12 @@ func testLastReleaseInventory(t *testing.T, s WorkspaceStore) {
 				locked := lockTestWorkspace(t, s, ns, current, "alice")
 				released := forcedRelease(locked, forcedAt)
 
-				if err := s.SaveReleased(t.Context(), released, ns.Fence(), releaseEntry(ns.Name)); err != nil {
+				if err := s.SaveWorkspaceRecording(
+					t.Context(),
+					released,
+					ns.Fence(),
+					releaseEntry(ns.Name),
+				); err != nil {
 					t.Fatalf("save released: %v", err)
 				}
 			},

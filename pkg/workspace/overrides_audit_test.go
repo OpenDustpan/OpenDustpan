@@ -1,0 +1,80 @@
+package workspace_test
+
+import (
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/namespace"
+)
+
+// unitSwitchAction is the action of a write of the switches of a unit.
+const unitSwitchAction = "unit:set-overrides"
+
+// switchEntry returns the entry template of a change of the switches of the
+// unit of the fixture.
+func switchEntry() audit.Entry {
+	e := forceEntry()
+	e.Subject = "alice"
+	e.Action = unitSwitchAction
+
+	return e
+}
+
+// TestSetOverridesRecordsTheChange proves that a change of the unit switches
+// gives the store one entry with the time of the change and the old and the new
+// values, and that a request that changes no switch saves nothing.
+func TestSetOverridesRecordsTheChange(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	ctx := t.Context()
+
+	given := switchEntry()
+	given.At = time.Time{}
+	given.Changes = []audit.Change{{Key: "session-id", Old: nil, New: "ses-1", Layer: "", TakesEffect: ""}}
+
+	first, err := f.svc.SetOverrides(ctx, f.ws.ID, forcedOnly(), given)
+	if err != nil {
+		t.Fatalf("turn on the forced-write switch: %v", err)
+	}
+
+	again, err := f.svc.SetOverrides(ctx, f.ws.ID, forcedOnly(), given)
+	if err != nil {
+		t.Fatalf("repeat the change: %v", err)
+	}
+
+	if again.Revision != first.Revision || again.Overrides != forcedOnly() {
+		t.Fatalf(
+			"repeat = revision %d, %+v; want revision %d unchanged",
+			again.Revision,
+			again.Overrides,
+			first.Revision,
+		)
+	}
+
+	entries := f.store.entriesWhere(func(audit.Entry) bool { return true })
+	if len(entries) != 1 {
+		t.Fatalf("entries = %+v, want one", entries)
+	}
+
+	e := entries[0]
+	if !e.At.Equal(*f.now) || e.Action != unitSwitchAction {
+		t.Fatalf("entry = %+v, want the action and the time %s", e, *f.now)
+	}
+
+	want := audit.OverrideChanges(namespace.Overrides{Forced: false, Unlocked: false}, forcedOnly())
+	if len(e.Changes) != 3 || e.Changes[0].Key != "session-id" {
+		t.Fatalf("changes = %+v, want the change of the caller and both switches", e.Changes)
+	}
+
+	for i, c := range e.Changes[1:] {
+		if c.Key != want[i].Key || c.Old == nil || *c.Old != *want[i].Old || c.New != want[i].New {
+			t.Fatalf("change %d = %+v, want %+v", i, c, want[i])
+		}
+	}
+
+	if len(given.Changes) != 1 {
+		t.Fatalf("the service changed the entry of the caller: %+v", given.Changes)
+	}
+}
