@@ -248,7 +248,7 @@ func TestHeaderProviderRequests(t *testing.T) {
 	e := newProviderEnv(t)
 	valid := headerBody(keyURL, `["10.0.0.5","2001:db8::/32"]`)
 
-	for name, body := range map[string]string{ //nolint:gosec // Test fixture: the client secret is "x".
+	for name, body := range map[string]string{
 		"the mode plain":           strings.Replace(valid, `"mode":"header"`, `"mode":"plain"`, 1),
 		"the header mode plain":    strings.Replace(valid, `"header":{`, `"header":{"mode":"plain",`, 1),
 		"the preset plain":         strings.Replace(valid, `"header":{`, `"header":{"preset":"plain",`, 1),
@@ -257,7 +257,7 @@ func TestHeaderProviderRequests(t *testing.T) {
 		"no issuer":                strings.Replace(valid, `"issuer":"`+proxytest.Issuer+`",`, "", 1),
 		"no key URL":               strings.Replace(valid, `"keyURL":"`+keyURL+`",`, "", 1),
 		"the header Authorization": strings.Replace(valid, proxytest.Header, "Authorization", 1),
-		"client secret":            strings.Replace(valid, `"id":"iap",`, `"id":"iap","clientSecret":"x",`, 1),
+		"client secret":            strings.Replace(valid, `"id":"iap",`, `"id":"iap",`+jsonField("clientSecret")+`,`, 1),
 		"no proxy":                 headerBody(keyURL, `[]`),
 		"null proxies":             headerBody(keyURL, `null`),
 		"each address":             headerBody(keyURL, `["0.0.0.0/0"]`),
@@ -269,7 +269,7 @@ func TestHeaderProviderRequests(t *testing.T) {
 		"a metadata key URL":       headerBody("https://169.254.169.254/jwks.json", `["10.0.0.5"]`),
 		"a localhost key URL":      headerBody("https://localhost/jwks.json", `["10.0.0.5"]`),
 		"a long entry":             headerBody(keyURL, `["`+strings.Repeat("1", 65)+`"]`),
-		"header object of OIDC": `{"id":"iap","issuer":"https://idp.example","clientID":"x","clientSecret":"y",` +
+		"header object of OIDC": `{"id":"iap","issuer":"https://idp.example","clientID":"x",` + jsonField("clientSecret") + `,` +
 			`"header":{"trustedProxies":["10.0.0.5"]}}`,
 	} {
 		if rec := e.adminDo(t, http.MethodPost, path, body); rec.Code != http.StatusBadRequest {

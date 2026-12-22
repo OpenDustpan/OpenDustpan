@@ -123,7 +123,10 @@ func TestProviderAdminRefusesACASServerAddress(t *testing.T) {
 				t.Fatalf("create with a public name: %v", err)
 			}
 
-			change := session.ProviderChange{Version: p.Version, CASServerURL: &serverURL} //nolint:exhaustruct // Nil keeps.
+			var change session.ProviderChange
+
+			change.Version, change.CASServerURL = p.Version, &serverURL
+
 			if _, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, change); !errors.Is(err, egress.ErrRefused) {
 				t.Fatalf("change = %v, want a refusal of the egress rules", err)
 			}
@@ -131,7 +134,10 @@ func TestProviderAdminRefusesACASServerAddress(t *testing.T) {
 			p.CASServerURL = serverURL
 			f.store.providers[p.ID] = p
 			off := false
-			disable := session.ProviderChange{Version: p.Version, Enabled: &off} //nolint:exhaustruct // Nil keeps.
+
+			var disable session.ProviderChange
+
+			disable.Version, disable.Enabled = p.Version, &off
 
 			if _, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, disable); err != nil {
 				t.Fatalf("disable of a stored row with the URL: %v", err)

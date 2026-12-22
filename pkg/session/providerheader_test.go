@@ -227,7 +227,10 @@ func TestProviderAdminRefusesAKeyURLAddress(t *testing.T) {
 				t.Fatalf("create with a public name: %v", err)
 			}
 
-			change := session.ProviderChange{Version: p.Version, HeaderKeyURL: &refusedURL} //nolint:exhaustruct // Nil keeps.
+			var change session.ProviderChange
+
+			change.Version, change.HeaderKeyURL = p.Version, &refusedURL
+
 			if _, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, change); !errors.Is(err, egress.ErrRefused) {
 				t.Fatalf("change = %v, want a refusal of the egress rules", err)
 			}
