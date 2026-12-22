@@ -86,6 +86,26 @@ This is a recommendation. The owner decides.
 7. **Fail closed.** When the table of counts is full, or the store cannot count, the open is refused with 429 or 503 and an audit entry. It is not allowed (ADR 250, "Fail closed and record").
 8. **The tests.** One table of hostile cases for each layer: the port adapter (the count in the transaction), the service (the key and the limit), and the HTTP handler (the answer and `Retry-After`). For each guard, a test that fails when the guard goes away (`CLAUDE.md`, "Security code").
 
+## A limit on parallel opens
+
+A rate limit counts the opens of a window. It does not limit how many opens run at the same time. This section holds a proposal for that second limit. It is not a decision. ADR 392 decision 2 (owner) applies until the owner decides this RFC.
+
+The proposal, of 22 December 2026:
+
+1. **The number and the key.** At most 4 opens run at the same time for each job, and for each principal with no job. A principal of a CI system with many parallel jobs is then not blocked. The key follows the answer to open question 2.
+2. **The counter.** The count is in the memory of each server process. An installation of N instances allows N times the number.
+3. **The answer.** One more open gets HTTP 429 with the header `Retry-After: 1` and a new error code, for example `profile.too-many-opens`. The refusal writes its audit entry through the shared denial limiter.
+4. **The setting.** The number is fixed and stands in the documentation, until the owner decides the setting of the rate limit.
+
+Two measurements show the cost of one open. Each imported profile has 4,096 values, and no two profiles share a key. The times are approximate, from a shared machine:
+
+| Case | Code of main on 22 December 2026 | With the merge in a tree |
+| --- | --- | --- |
+| 8 imports | 168 s | about 1.2 s |
+| 32 imports | not measured | about 3 s |
+
+The change with the merge in a tree also ends an open after 60 seconds and when the caller cancels the request. With it, the limit on parallel opens is not urgent. Before it, each open of the first case used one processor for minutes, and a canceled request did not stop it.
+
 ## ADR check
 
 ADRs that this RFC touches, with the lines that matter and the "Changed by" chain from `docs/adr/INDEX.md`:
@@ -140,6 +160,7 @@ The owner decides each security question. This RFC gives a recommendation only.
 7. **The count of a refusal and the window of its audit entry.** Is the shared denial limiter (one entry for each minute and key, with a count) enough, or does the owner want an entry for each refusal? Recommendation: the shared denial limiter (ADR 382).
 8. **The Pulumi CLI follow-up.** Does the owner want the e2e check (read once) first, and a later ADR for an end after the first full read?
 9. **Fail mode.** When the table of counts is full or the store cannot count, refuse (recommendation) or allow?
+8. **A limit on parallel opens.** Is it needed besides the rate limit, with the values of "A limit on parallel opens"? Recommendation: decide it together with the rate limit. The open is fast enough to wait.
 
 ## Plain summary
 
