@@ -331,6 +331,21 @@ func (c *HACluster) Stop(i int) error {
 	return c.end(i, syscall.SIGTERM, instanceStopTimeout)
 }
 
+// LastExit returns the result of the last exit of instance i: nil for the
+// status 0.
+func (c *HACluster) LastExit(i int) error {
+	inst := c.instances[i]
+
+	inst.mu.Lock()
+	defer inst.mu.Unlock()
+
+	if len(inst.exits) == 0 {
+		return nil
+	}
+
+	return inst.exits[len(inst.exits)-1]
+}
+
 // StopAll ends every running instance with SIGTERM, one after the other, and
 // fails the test when one of them exits with a status other than 0. The proxy
 // has no instance to send requests to afterwards. A test that writes to the
@@ -338,7 +353,7 @@ func (c *HACluster) Stop(i int) error {
 func (c *HACluster) StopAll(tb testing.TB) {
 	tb.Helper()
 
-	for i, inst := range c.instances {
+	for i := range c.instances {
 		if !c.Alive(i) {
 			continue
 		}
@@ -347,11 +362,7 @@ func (c *HACluster) StopAll(tb testing.TB) {
 			tb.Fatalf("stop instance %d: %v", i, err)
 		}
 
-		inst.mu.Lock()
-		last := inst.exits[len(inst.exits)-1]
-		inst.mu.Unlock()
-
-		if last != nil {
+		if last := c.LastExit(i); last != nil {
 			tb.Fatalf("instance %d did not exit with status 0: %v\n%s", i, last, c.Logs(i))
 		}
 	}

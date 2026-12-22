@@ -125,7 +125,7 @@ func haWaitRestoreSucceeded(ctx context.Context, t *testing.T, env *e2e.Env, id 
 		}
 	}
 
-	t.Fatalf("restore %s did not end succeeded within the lease period (%s) and %s of the kill",
+	t.Fatalf("restore %s did not end succeeded within the lease period (%s) and %s",
 		id, haLease, haBackupGrace)
 }
 
@@ -180,7 +180,8 @@ const (
 )
 
 // haRestorePulumiProgram returns the Pulumi project of the restore step. It
-// has no resource, so each run writes only the output value.
+// has no resource, so each run writes only the output value. A preview does
+// not count a changed output as a change, so the step compares the output.
 func haRestorePulumiProgram(value string) string {
 	return `name: harestore
 runtime: yaml
@@ -243,7 +244,8 @@ func (w haRestoreWork) apply(ctx context.Context, t *testing.T, value string) {
 }
 
 // checkRestored fails the test unless both CLIs read the value of the backup,
-// and a preview and a plan of the projects of the backup show no changes.
+// a preview of the project of the backup succeeds, and a plan of the OpenTofu
+// project of the backup shows no changes.
 func (w haRestoreWork) checkRestored(ctx context.Context, t *testing.T) {
 	t.Helper()
 
@@ -266,8 +268,8 @@ func (w haRestoreWork) checkRestored(ctx context.Context, t *testing.T) {
 // it and runs two restores of the backup:
 //
 //   - During the first restore it restarts each instance that does not hold the
-//     claim, one after another. The restore must end succeeded on its first
-//     holder, with no expiry.
+//     claim, one after another. The restore must end succeeded with no
+//     expiry, and each restart must leave the claim with its holder.
 //   - During the second restore it sends SIGKILL to the holder. The restore
 //     must end succeeded on another instance within the lease period plus 60 s,
 //     with one expiry and no operator action.
@@ -304,11 +306,13 @@ func haRestartDuringRestore(t *testing.T, env *e2e.Env, pair backupPair) {
 	}
 }
 
-// haHoldStaging opens a transaction that stops each CREATE SCHEMA of the test
-// database. The first step of a restore creates a schema for the staged data,
-// so the restore stays in that step until release runs, however small the
-// backup is. The lock needs a superuser. It also stops the restore of another
-// pair on the same database for that time. It stops no other write.
+// haHoldStaging opens a transaction that stops each statement that adds,
+// renames or drops a schema in the test database, or changes its grants. The
+// first step of a restore creates a schema for the staged data, so the restore
+// stays in that step until release runs, however small the backup is. The lock
+// needs a superuser. The pairs share the database, so the restore of another
+// pair can also wait for that time: in its staging, its swap or its cleanup.
+// Reads and writes of rows do not wait.
 func haHoldStaging(ctx context.Context, t *testing.T, env *e2e.Env) func() {
 	t.Helper()
 
@@ -333,6 +337,24 @@ func haHoldStaging(ctx context.Context, t *testing.T, env *e2e.Env) func() {
 	t.Cleanup(release)
 
 	return release
+}
+
+// haRestartInstance stops instance i with SIGTERM, fails the test unless it
+// exits with status 0, and starts it again.
+func haRestartInstance(ctx context.Context, t *testing.T, cluster *e2e.HACluster, i int) {
+	t.Helper()
+
+	if err := cluster.Stop(i); err != nil {
+		t.Fatalf("stop instance %d: %v", i, err)
+	}
+
+	if exit := cluster.LastExit(i); exit != nil {
+		t.Fatalf("instance %d did not exit with status 0 on SIGTERM: %v\n%s", i, exit, cluster.Logs(i))
+	}
+
+	if err := cluster.Start(ctx, i); err != nil {
+		t.Fatalf("start instance %d again: %v", i, err)
+	}
 }
 
 // haRestoreWithRestarts starts a restore and restarts each instance that does
@@ -360,13 +382,7 @@ func haRestoreWithRestarts(
 		t.Logf("restore %s: instance %d holds the claim, restart instance %d", id, holder, i)
 		haRestartOnCleanup(ctx, t, cluster, i)
 
-		if err := cluster.Stop(i); err != nil {
-			t.Fatalf("stop instance %d: %v", i, err)
-		}
-
-		if err := cluster.Start(ctx, i); err != nil {
-			t.Fatalf("start instance %d during the restore: %v", i, err)
-		}
+		haRestartInstance(ctx, t, cluster, i)
 
 		// The restart proves something only while the restore still runs, and a
 		// start must not take or fail the restore of another instance.
