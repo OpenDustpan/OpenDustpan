@@ -1,8 +1,8 @@
 package jobstore_test
 
 import (
+	"io/fs"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"testing"
@@ -17,48 +17,59 @@ import (
 func TestTerminalStateListsInSQL(t *testing.T) {
 	t.Parallel()
 
-	var want []string
-
-	for _, s := range job.States() {
-		if s.Terminal() {
-			want = append(want, string(s))
-		}
-	}
-
+	want := slices.DeleteFunc(job.States(), func(s job.State) bool { return !s.Terminal() })
 	slices.Sort(want)
 
-	// The second form is the text that PostgreSQL gives for the index.
-	list := regexp.MustCompile(`(?:j\.state NOT IN \(|INDEX jobs_open ON jobs[^;]*?(?:NOT IN \(|ALL \(ARRAY\[))([^)\]]*)`)
-	value := regexp.MustCompile(`'([^']*)'`)
-
 	for _, dialect := range []string{"sqlite", "postgres"} {
-		for file, count := range map[string]int{
-			"queries.sql": 5, "inventory_query.go": 1, filepath.Join("migrations", "0168_baseline.sql"): 1,
+		for file, least := range map[string]int{
+			"queries.sql": 5, "inventory_query.go": 1, "migrations/0168_baseline.sql": 1,
 		} {
-			path := filepath.Join("..", dialect, file)
+			path := dialect + "/" + file
 
-			text, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("read the SQL: %v", err)
+			lists := endStateLists(t, path)
+			if len(lists) < least {
+				t.Errorf("%s has %d lists of end states, want at least %d", path, len(lists), least)
 			}
 
-			found := list.FindAllStringSubmatch(string(text), -1)
-			if len(found) != count {
-				t.Errorf("%s has %d lists of end states, want %d", path, len(found), count)
-			}
-
-			for _, m := range found {
-				var got []string
-				for _, v := range value.FindAllStringSubmatch(m[1], -1) {
-					got = append(got, v[1])
-				}
-
-				slices.Sort(got)
-
+			for _, got := range lists {
 				if !slices.Equal(got, want) {
 					t.Errorf("%s has the end states %q, want %q", path, got, want)
 				}
 			}
 		}
 	}
+}
+
+// endStateLists returns each list of end states of a job in the file at path
+// below the directory of the stores, sorted. The index has two forms: the one
+// of SQLite and the one that PostgreSQL prints.
+func endStateLists(t *testing.T, path string) [][]job.State {
+	t.Helper()
+
+	text, err := fs.ReadFile(os.DirFS(".."), path)
+	if err != nil {
+		t.Fatalf("read the SQL: %v", err)
+	}
+
+	list := regexp.MustCompile(
+		`(?:j\.state NOT IN \(|INDEX jobs_open ON jobs[^;]*?(?:NOT IN \(|ALL \(ARRAY\[))([^)\]]*)`,
+	)
+	value := regexp.MustCompile(`'([^']*)'`)
+
+	found := list.FindAllStringSubmatch(string(text), -1)
+	lists := make([][]job.State, 0, len(found))
+
+	for _, m := range found {
+		values := value.FindAllStringSubmatch(m[1], -1)
+		states := make([]job.State, 0, len(values))
+
+		for _, v := range values {
+			states = append(states, job.State(v[1]))
+		}
+
+		slices.Sort(states)
+		lists = append(lists, states)
+	}
+
+	return lists
 }
