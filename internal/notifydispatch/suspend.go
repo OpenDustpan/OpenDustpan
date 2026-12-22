@@ -110,9 +110,7 @@ func (d *Dispatcher) failingRun(
 			if page[i].State == notify.DeliveryDone {
 				return oldest, true, nil
 			}
-			if oldest.IsZero() || page[i].CreatedAt.Before(oldest) {
-				oldest = page[i].CreatedAt
-			}
+			oldest = oldestFailure(oldest, &page[i])
 		}
 
 		if len(page) < HistoryPage {
@@ -125,4 +123,14 @@ func (d *Dispatcher) failingRun(
 	}
 
 	return oldest, false, nil
+}
+
+// oldestFailure returns the earlier one of oldest and the creation time of d. A
+// skipped delivery is no failure of the destination, so it does not count.
+func oldestFailure(oldest time.Time, d *notify.Delivery) time.Time {
+	if d.State == notify.DeliverySkipped || (!oldest.IsZero() && !d.CreatedAt.Before(oldest)) {
+		return oldest
+	}
+
+	return d.CreatedAt
 }

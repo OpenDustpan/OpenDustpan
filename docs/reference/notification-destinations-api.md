@@ -198,7 +198,7 @@ the workspace or the stack (`unit:read`), or the collection
 (`collection:read`). For any other entry, `reference` is absent. Read the stable ID of a workspace or a stack from the
 [inventory API](inventory-api.md) (`unitID`), and the ID of a collection from the
 collection answers of the same API (`id`).
-| `state` | `active` or `suspended`. A suspended subscription sends nothing. The server suspends a subscription when its creator loses `namespace:read` or `namespace:manage-notifications` on the namespace, or when its deliveries fail for 24 hours. |
+| `state` | `active` or `suspended`. A suspended subscription sends nothing. |
 | `reason` | Why the subscription sends nothing. Absent for an active subscription. |
 | `createdBy` | The subject of the last create or change. The server checks the access of this subject before each delivery. |
 | `version` | Starts at 1 and grows by 1 with each change |
@@ -225,7 +225,10 @@ The creator of the subscription needs `namespace:read` on the namespace, and
 when it selects the subscriptions and before each attempt. If one is missing,
 the server does not send the notification and records the refusal in the audit
 log. A refusal before an attempt gives the delivery the state `skipped`, and the
-subscription stays active.
+subscription stays active. Before each attempt, the server also checks that the
+creator still has `namespace:manage-notifications` on the namespace. When the
+creator lost this action or `namespace:read`, the server suspends the
+subscription.
 
 `object` is the reference of the workspace or stack, and `objectId` is its
 stable ID. `subject` is the subject that caused the change, for example the

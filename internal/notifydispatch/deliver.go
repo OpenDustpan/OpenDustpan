@@ -191,8 +191,8 @@ func (r *run) creatorLost(ctx context.Context, sub notify.Subscription) (string,
 
 // refused handles a delivery that BeforeAttempt did not allow. A refusal of
 // access skips this one delivery, and the subscription stays active: its
-// creator can still read other notifications. The delivery records the skip,
-// and the reader writes the denied entry that names the missing action.
+// creator can still read other notifications. The delivery records the skip.
+// When the reader refused, it records the missing action in the audit log.
 func (r *run) refused(ctx context.Context, err error) string {
 	if !errors.Is(err, notify.ErrNoAccess) {
 		return r.temporary(ctx, err)

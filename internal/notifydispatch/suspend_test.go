@@ -207,6 +207,96 @@ func TestUndecidedCreatorSendsNothingAndKeepsTheSubscription(t *testing.T) {
 	}
 }
 
+// TestSkippedDeliveryIsNoFailure proves that an old skipped delivery does not
+// start the 24 hours of failures: one later failure keeps the subscription
+// active.
+func TestSkippedDeliveryIsNoFailure(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.seed()
+	r.moveCursorPast()
+
+	hidden := r.delivery("dlv-1", "sub-1", "snk-1")
+	r.enqueue(hidden)
+
+	r.reader = partReader{refuse: map[string]bool{hidden.Notification: true}, manages: true}
+	r.senders = failingSenders()
+	r.runOnce()
+
+	r.now = r.now.Add(notify.SuspendAfter + time.Hour)
+	r.append(r.note("ntf-2"))
+	r.runOnce()
+
+	hist := r.history("sub-1")
+	if len(hist) != 2 || hist[0].LastError != notify.ClassTemporary || hist[1].State != notify.DeliverySkipped {
+		t.Fatalf("History = %+v, want a failed delivery after a skipped one", hist)
+	}
+
+	if subs := r.subscriptions(); len(subs) != 1 || subs[0].State != notify.SubscriptionStateActive {
+		t.Fatalf("Subscriptions = %+v, want active after one failure", subs)
+	}
+}
+
+// TestUndecidedNotificationIsTriedAgain proves that a delivery stays pending
+// when the reader cannot decide about the notification itself: a failure of the
+// access check loses no message.
+func TestUndecidedNotificationIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.seed()
+	r.moveCursorPast()
+	r.enqueue(r.delivery("dlv-1", "sub-1", "snk-1"))
+
+	r.reader = undecidedNotification{}
+	r.senders = webhookSenders(fakeSender{err: nil, rec: nil})
+	r.runOnce()
+
+	if hist := r.history("sub-1"); len(hist) != 1 || hist[0].State != notify.DeliveryPending {
+		t.Fatalf("History = %+v, want pending", hist)
+	}
+}
+
+// undecidedNotification allows the notifications about the subscriptions of a
+// scope, and it cannot decide about any other one.
+type undecidedNotification struct{}
+
+func (undecidedNotification) CanRead(_ context.Context, _ string, n notify.Notification) (bool, error) {
+	if n.Object == notify.NotificationsObject(n.Scope) {
+		return true, nil
+	}
+
+	return false, errCannotDecide
+}
+
+// TestSuspendKeepsTheFirstReason proves that a delivery of a subscription that
+// is suspended already is skipped, and that the subscription keeps its reason
+// when the creator also lost access.
+func TestSuspendKeepsTheFirstReason(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.seed()
+	r.moveCursorPast()
+	r.enqueue(r.delivery("dlv-1", "sub-1", "snk-1"))
+
+	sub := r.subscriptions()[0]
+	sub.State, sub.Reason = notify.SubscriptionStateSuspended, notify.ReasonSinkChanged
+
+	if err := r.st.PutSubscription(t.Context(), sub, r.fence, r.entry()); err != nil {
+		t.Fatalf("PutSubscription: %v", err)
+	}
+
+	r.reader = denyAll()
+	r.runOnce()
+
+	if subs := r.subscriptions(); len(subs) != 1 || subs[0].Reason != notify.ReasonSinkChanged {
+		t.Fatalf("Subscriptions = %+v, want the reason %q", subs, notify.ReasonSinkChanged)
+	}
+
+	if hist := r.history("sub-1"); len(hist) != 1 || hist[0].State != notify.DeliverySkipped {
+		t.Fatalf("History = %+v, want skipped", hist)
+	}
+}
+
 func TestSuspendRepeatAfterStop(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
