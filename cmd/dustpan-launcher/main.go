@@ -66,6 +66,7 @@ func newLogger(stderr io.Writer) *slog.Logger {
 // messages go to stderr; they never hold a secret.
 func launch(argv []string, stderr io.Writer) launcher.ExitCode {
 	log := newLogger(stderr)
+	guardStandardLogger(log)
 
 	if err := harden(); err != nil {
 		log.Error("protect the launcher process", slog.Any("error", err))

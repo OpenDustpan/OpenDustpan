@@ -46,8 +46,11 @@ type httpTransport struct {
 // newTransport returns the transport to the server at base, an https URL.
 func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) {
 	u, err := url.Parse(base)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return nil, fmt.Errorf("%w: the server URL %q is not an https URL", errTransport, base)
+	// Defense in depth: the parser of the command line refuses the same URLs;
+	// this check stays so that another caller cannot give a URL with a
+	// credential. The error does not hold the URL, which can hold a password.
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return nil, fmt.Errorf("%w: the server URL must be an https URL with a host and no user", errTransport)
 	}
 
 	tr, ok := http.DefaultTransport.(*http.Transport)
@@ -60,6 +63,7 @@ func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) 
 	// the TLS connection to the server, so it has the minimum of the server.
 	tr.TLSClientConfig = &tls.Config{MinVersion: policy.MinVersionFor(serverAddress(u))}
 	tr.DialTLSContext = policyDialTLS(tr, policy)
+	tr.OnProxyConnectResponse = refuseProxyStatus
 
 	return &httpTransport{base: u, client: &http.Client{
 		Transport: tr, Timeout: callTimeout, Jar: nil,
@@ -88,7 +92,7 @@ func policyDialTLS(
 
 		conn, err := dialer.DialContext(ctx, network, addr)
 		if err != nil {
-			return nil, tlspolicy.WrapHandshake(err, addr, "--tls12-destinations")
+			return nil, describeCall(err, addr)
 		}
 
 		return conn, nil
@@ -103,25 +107,27 @@ func serverAddress(u *url.URL) string {
 	return net.JoinHostPort(strings.ToLower(u.Hostname()), port)
 }
 
-// Do implements session.Transport.
+// Do implements session.Transport. An error names the part of the call that
+// failed and the kind of the failure. It never holds text of the server or of a
+// proxy, or a credential: see callError.
 func (t *httpTransport) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
 	// Defense in depth: the session client builds each path from the
 	// protocol constants; this check stays so that a path never names
 	// another host.
 	if !strings.HasPrefix(req.Path, "/") || strings.HasPrefix(req.Path, "//") {
-		return nil, fmt.Errorf("%w: the path %q is not a path of the server", errTransport, req.Path)
+		return nil, fmt.Errorf("%w: the path is not a path of the server", errTransport)
 	}
 
 	origin := url.URL{Scheme: t.base.Scheme, Host: t.base.Host}
 
 	full, err := url.Parse(origin.String() + req.Path)
 	if err != nil || full.Host != t.base.Host {
-		return nil, fmt.Errorf("%w: the path %q is not a path of the server", errTransport, req.Path)
+		return nil, fmt.Errorf("%w: the path is not a path of the server", errTransport)
 	}
 
 	hr, err := http.NewRequestWithContext(ctx, req.Method, full.String(), bytes.NewReader(req.Body))
 	if err != nil {
-		return nil, fmt.Errorf("build the request: %w", err)
+		return nil, fmt.Errorf("build the request: %w", newCallError("the method or the URL is not valid", err))
 	}
 
 	for k, v := range req.Header {
@@ -130,15 +136,12 @@ func (t *httpTransport) Do(ctx context.Context, req *session.Request) (*session.
 
 	resp, err := t.client.Do(hr)
 	if err != nil {
-		return nil, fmt.Errorf(
-			"send the request: %w",
-			tlspolicy.WrapHandshake(err, serverAddress(t.base), "--tls12-destinations"),
-		)
+		return nil, fmt.Errorf("send the request: %w", describeCall(err, serverAddress(t.base)))
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
 	if err = errors.Join(err, resp.Body.Close()); err != nil {
-		return nil, fmt.Errorf("read the answer: %w", err)
+		return nil, fmt.Errorf("read the answer: %w", describeCall(err, serverAddress(t.base)))
 	}
 
 	if len(body) > maxAnswer {

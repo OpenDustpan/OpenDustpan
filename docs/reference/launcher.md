@@ -59,6 +59,14 @@ TLS connection to an `https://` proxy: that connection uses TLS 1.3, unless
 `--allow-tls12` is set or a key names the `host:port` of the proxy. An unknown flag, a
 flag twice or a flag with no value stops the launcher with the exit code 64.
 
+When a call to the server gets no usable answer, the log line names the call
+and the kind of the failure, for example `connect to the proxy: the connection
+was refused` or `the proxy answered with the status 407: check the user and the
+password in HTTPS_PROXY`. The line never holds the text that a proxy or a
+malformed answer sent, because that text can hold the password of the proxy.
+When a library writes its own log message, the launcher writes one line with
+the size of the message and does not show its text.
+
 The handoff `pipe` reads the token from file descriptor 3. The handoff `stdin`
 reads it from the standard input. Each one must be a pipe: the launcher
 refuses a regular file, a terminal and a socket. The launcher reads the token
