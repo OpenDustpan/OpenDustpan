@@ -2,6 +2,7 @@ package profile_test
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -471,4 +472,33 @@ func TestProxyTakesAKeyWithTheWordValues(t *testing.T) {
 
 	mustDoc(t, "schemaVersion: 1\nvalues:\n  my values: { $secret: x }\nexports:\n  proxy:\n"+
 		"    g: { type: header, name: Authorization, value: \"${ values['my values'] }\" }\n")
+}
+
+// TestRoutingChangesSeeTheOrder moves an expression over one that it reads. The open
+// computes them in document order, so url then gets the host of the import.
+func TestRoutingChangesSeeTheOrder(t *testing.T) {
+	t.Parallel()
+
+	const (
+		head = "schemaVersion: 1\nimports: [base]\nexports: { variables: { URL: \"${ values.url }\" } }\nvalues:\n"
+		good = "  good: good.example\n"
+		host = "  host: ${ values.good }\n"
+		url  = "  url: ${ values.host }\n"
+		free = "  free: ${ values.good }\n"
+	)
+
+	before := mustDoc(t, head+good+host+url+free)
+
+	for name, tc := range map[string]struct {
+		doc  string
+		want []string
+	}{
+		"the reader goes first":       {head + good + url + host + free, []string{"values.url", "values.host"}},
+		"a value that no export uses": {head + free + good + host + url, nil},
+		"a literal value":             {head + host + url + free + good, nil},
+	} {
+		if got := profile.RoutingChanges(before, mustDoc(t, tc.doc)); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: RoutingChanges = %v, want %v", name, got, tc.want)
+		}
+	}
 }
