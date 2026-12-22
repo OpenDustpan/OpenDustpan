@@ -103,6 +103,23 @@ func assertNotices(t *testing.T, h Harness, ns namespace.Name, want ...notify.Ty
 	return all
 }
 
+// lastNotice is assertNotices for the namespace acme, and returns the last of
+// the notifications.
+func lastNotice(t *testing.T, h Harness, want ...notify.Type) notify.Notification {
+	t.Helper()
+
+	var none notify.Notification
+
+	all := assertNotices(t, h, "acme", want...)
+	if len(all) == 0 {
+		t.Fatal("notifications of acme = none, want at least one")
+
+		return none
+	}
+
+	return all[len(all)-1]
+}
+
 func testNoticeStartedOnce(t *testing.T, h Harness) {
 	t.Helper()
 
@@ -113,7 +130,7 @@ func testNoticeStartedOnce(t *testing.T, h Harness) {
 	first := claimOp(t, h, "runner-1", job.RunnerKind(j.Spec.Pool), longRenew)
 	j = claimed(t, h, f, &j, "runner-1")
 
-	n := assertNotices(t, h, "acme", notify.JobStarted)[0]
+	n := lastNotice(t, h, notify.JobStarted)
 	if n.Object != f.unit.String() || n.ObjectID != f.unit.UnitID() || n.Severity != notify.SeverityInfo ||
 		n.Subject != "al" || n.Attributes["job.id"] != string(j.ID) || n.Attributes["job.state"] != "running" ||
 		n.Attributes["job.operation"] != string(job.OperationRefresh) || n.Attributes["job.started-by"] != "al" {
@@ -140,7 +157,7 @@ func testNoticeAwaitingAtCreate(t *testing.T, h Harness) {
 	j.Agent = "agent-7"
 	stored := create(t, h, f, j, nil)
 
-	n := assertNotices(t, h, "acme", notify.JobAwaitingApproval)[0]
+	n := lastNotice(t, h, notify.JobAwaitingApproval)
 	if n.Severity != notify.SeverityWarning || n.Attributes["job.agent"] != "agent-7" ||
 		!strings.Contains(n.Summary, string(stored.ID)) || !strings.Contains(n.Summary, "waits for approval") {
 		t.Fatalf("notification = %+v, want job %s that waits for approval", n, stored.ID)
@@ -198,9 +215,8 @@ func testNoticeEnds(t *testing.T, h Harness) {
 		}
 
 		want = append(want, c.want...)
-		all := assertNotices(t, h, "acme", want...)
 
-		if last := all[len(all)-1]; last.Attributes["job.id"] != string(j.ID) ||
+		if last := lastNotice(t, h, want...); last.Attributes["job.id"] != string(j.ID) ||
 			last.Attributes["job.state"] != string(j.State) {
 			t.Fatalf("last notification = %+v, want job %s in state %s", last, j.ID, j.State)
 		}
@@ -220,7 +236,7 @@ func testNoticeHoldsNoReason(t *testing.T, h Harness) {
 		t.Fatalf("reason of the job = %q, want the text of the failure", failed.Reason)
 	}
 
-	n := assertNotices(t, h, "acme", notify.JobFailed)[0]
+	n := lastNotice(t, h, notify.JobFailed)
 	if strings.Contains(fmt.Sprintf("%+v", n), noticeSecret) {
 		t.Fatalf("the notification holds the reason of the job: %+v", n)
 	}
