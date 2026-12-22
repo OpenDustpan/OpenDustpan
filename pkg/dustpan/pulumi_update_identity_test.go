@@ -13,9 +13,11 @@ import (
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
-// forgedJobBody names another job ID in every spelling that a client could
-// try. The job ID of an update comes only from the job token that starts it.
-const forgedJobBody = `{"jobID":"job-2","jobId":"job-2","job_id":"job-2"}`
+// forgedJobBody names another job ID and another start time in the usual
+// spellings of a body key. The job ID of an update comes only from the job
+// token that starts it. The start time comes only from the clock of the server.
+const forgedJobBody = `{"jobID":"job-2","jobId":"job-2","job_id":"job-2",` +
+	`"startTime":123,"startedAt":"2001-01-01T00:00:00Z","started_at":"2001-01-01T00:00:00Z"}`
 
 func TestPulumiUpdateIdentity(t *testing.T) {
 	t.Parallel()
@@ -39,22 +41,19 @@ func checkUpdateIdentity(t *testing.T, want stack.UpdateStatus) {
 	e.bindJobToStack(t)
 	e.setApplyPhase(t, "job-1")
 
-	jobUpdate := run.complete(t, updateCalls{create: e.token, start: e.token, body: forgedJobBody})
+	jobUpdate := run.complete(t, updateCalls{name: "job update", create: e.token, start: e.token, body: forgedJobBody})
 	if jobUpdate.JobID != "job-1" || string(jobUpdate.ID) == jobUpdate.JobID {
 		t.Fatalf("job update %q has job ID %q, want a distinct job ID job-1", jobUpdate.ID, jobUpdate.JobID)
 	}
 
 	seen := map[stack.UpdateID]bool{jobUpdate.ID: true}
 
-	for _, tc := range []struct {
-		name  string
-		calls updateCalls
-	}{
-		{"CLI update", updateCalls{create: adminToken, start: adminToken, body: "{}"}},
-		{"CLI update with a forged job ID", updateCalls{create: adminToken, start: adminToken, body: forgedJobBody}},
-		{"job creates and the CLI starts", updateCalls{create: e.token, start: adminToken, body: "{}"}},
+	for _, tc := range []updateCalls{
+		{name: "CLI update", create: adminToken, start: adminToken, body: "{}"},
+		{name: "CLI update with a forged job ID", create: adminToken, start: adminToken, body: forgedJobBody},
+		{name: "job creates and the CLI starts", create: e.token, start: adminToken, body: "{}"},
 	} {
-		cli := run.complete(t, tc.calls)
+		cli := run.complete(t, tc)
 		if cli.JobID != "" || seen[cli.ID] || string(cli.ID) == jobUpdate.JobID {
 			t.Fatalf("%s: update %q has job ID %q, want a new update and no job ID", tc.name, cli.ID, cli.JobID)
 		}
@@ -63,9 +62,9 @@ func checkUpdateIdentity(t *testing.T, want stack.UpdateStatus) {
 	}
 }
 
-// updateCalls names the credential of each call of one update.
+// updateCalls names one update and the credential of each of its calls.
 type updateCalls struct {
-	create, start, body string
+	name, create, start, body string
 }
 
 type updateRun struct {
@@ -76,6 +75,7 @@ type updateRun struct {
 
 func (r updateRun) complete(t *testing.T, calls updateCalls) stack.Update {
 	t.Helper()
+	t.Logf("update run: %s", calls.name)
 
 	const path = "/api/stacks/acme/web/prod/update"
 
