@@ -308,7 +308,9 @@ that can change resources began, the next claim of that phase is refused. The
 phase and the job fail with a reason that names the step. The refusal writes
 the same audit entry: the action `runner:claim`, the outcome `denied`, the
 runner of the poll, the unit, the job ID and the reason. Read the state of the
-unit before you start a new job.
+unit before you start a new job. The same applies to a job that a person canceled
+after the change began. When the namespace of the unit no longer exists, the server
+writes a log line and no audit entry.
 
 The launcher of a claim must open its job session within 30 minutes of the
 claim. After that time, a renewal of a claim with no job session gives the

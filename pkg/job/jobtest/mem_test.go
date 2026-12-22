@@ -615,7 +615,7 @@ func (m *memDB) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 		return job.Job{}, fmt.Errorf("%w: job %s", job.ErrDamaged, c.Job)
 	}
 
-	if err := checkNamespace(fence.Namespace, fence, e); err != nil {
+	if err := m.checkEntries(fence, e); err != nil {
 		return job.Job{}, err
 	}
 
@@ -650,6 +650,16 @@ func (m *memDB) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 	m.audit[next.Spec.Unit.Namespace()] = append(m.audit[next.Spec.Unit.Namespace()], e...)
 
 	return copyJob(&next), nil
+}
+
+// checkEntries refuses entries of another namespace. It also gives the forced
+// append failure before any write, so the job stays as after a rollback.
+func (m *memDB) checkEntries(fence namespace.Fence, e []audit.Entry) error {
+	if m.failAudit && len(e) > 0 {
+		return errAuditAppend
+	}
+
+	return checkNamespace(fence.Namespace, fence, e)
 }
 
 // GetDamaged implements job.Store.

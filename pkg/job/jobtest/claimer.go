@@ -45,6 +45,8 @@ func claimerCases() []suiteCase {
 		{"claimer: finish of a deliver phase needs a delivery", testFinishDeliver},
 		{"claimer: a takeover is a new claim and the phase runs again", testClaimerTakeover},
 		{"claimer: a takeover after a begin of a change fails the phase", testTakeoverAfterChange},
+		{"claimer: a takeover of a canceling job after a change is audited", testTakeoverCanceling},
+		{"claimer: a refused takeover with a failed audit append changes nothing", testTakeoverAuditFails},
 		{"claimer: a takeover after a step that changes nothing runs again", testTakeoverNoChange},
 		{"claimer: a takeover of a deliver phase runs the commit lookup", testTakeoverDeliver},
 		{"claimer: the steps that a claim recorded do not stop its finish", testFinishAfterSteps},
@@ -1247,10 +1249,83 @@ func testTakeoverAfterChange(t *testing.T, h Harness) {
 	}
 }
 
-// checkRefusedReplay fails unless the audit log has exactly one denied
-// runner:claim entry of the job j: the entry of the runner whose takeover the
-// claimer refused, with the reason of the job.
-func checkRefusedReplay(t *testing.T, h Harness, j *job.Job) {
+// testTakeoverCanceling claims a phase whose lease lapsed and whose job got a
+// cancel. A change that began fails the job and writes the denied entry of the
+// refused claim. With no change, the job ends canceled and no claim is refused.
+func testTakeoverCanceling(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	for i, tc := range []struct {
+		name  string
+		began bool
+		state job.State
+	}{
+		{"before a change", false, job.StateCanceled},
+		{"after a change", true, job.StateFailed},
+	} {
+		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationRefresh, steps: changeSteps()})
+		a := claim(t, h, runnerOne, longRenew, runnerKind(&j))
+
+		if tc.began {
+			record(t, h, &a, beginApply(&a))
+		}
+
+		lapse(t, h, &a)
+		cancelJob(t, h, f, j.ID)
+
+		_, err := h.Claimer.Claim(t.Context(), request(runnerTwo, time.Minute, runnerKind(&j)))
+		if !errors.Is(err, durable.ErrNoWork) {
+			t.Fatalf("takeover of a canceling job, %s = %v, want durable.ErrNoWork", tc.name, err)
+		}
+
+		got := jobOf(t, h, j.ID)
+		if got.State != tc.state {
+			t.Fatalf("job after a takeover, %s = %s, want %s", tc.name, got.State, tc.state)
+		}
+
+		if tc.began {
+			checkRefusedReplay(t, h, &got)
+		} else if denied := deniedClaims(t, h, &got); len(denied) != 0 {
+			t.Fatalf("denied entries, %s = %+v, want none", tc.name, denied)
+		}
+	}
+}
+
+// testTakeoverAuditFails makes the append of the denied entry fail. The end of
+// the phase is in the same transaction, so the job stays as it was.
+func testTakeoverAuditFails(t *testing.T, h Harness) {
+	t.Helper()
+
+	if h.FailAudit == nil {
+		t.Skip("the harness cannot make the audit append fail")
+	}
+
+	f := setUp(t, h)
+	j := dispatched(t, h, f, plannedJob{unit: "", op: job.OperationRefresh, steps: changeSteps()})
+	a := claim(t, h, runnerOne, longRenew, runnerKind(&j))
+	record(t, h, &a, beginApply(&a))
+	lapse(t, h, &a)
+	h.FailAudit(t)
+
+	_, err := h.Claimer.Claim(t.Context(), request(runnerTwo, time.Minute, runnerKind(&j)))
+	if err == nil || errors.Is(err, durable.ErrNoWork) {
+		t.Fatalf("takeover with a failed audit append = %v, want the error of the append", err)
+	}
+
+	got := jobOf(t, h, j.ID)
+	if got.State != job.StateRunning || got.Reason != "" {
+		t.Fatalf("job after a failed audit append = %s, %q; want running with no reason", got.State, got.Reason)
+	}
+
+	if denied := deniedClaims(t, h, &got); len(denied) != 0 {
+		t.Fatalf("denied entries after a failed audit append = %+v, want none", denied)
+	}
+}
+
+// deniedClaims returns the denied runner:claim entries of the job j.
+func deniedClaims(t *testing.T, h Harness, j *job.Job) []audit.Entry {
 	t.Helper()
 
 	entries, err := h.Domain.AuditEntries(t.Context(), j.Spec.Unit.Namespace())
@@ -1267,6 +1342,16 @@ func checkRefusedReplay(t *testing.T, h Harness, j *job.Job) {
 		}
 	}
 
+	return denied
+}
+
+// checkRefusedReplay fails unless the audit log has exactly one denied
+// runner:claim entry of the job j: the entry of the runner whose takeover the
+// claimer refused, with the reason of the job.
+func checkRefusedReplay(t *testing.T, h Harness, j *job.Job) {
+	t.Helper()
+
+	denied := deniedClaims(t, h, j)
 	if len(denied) != 1 || denied[0].Subject != runnerTwo || denied[0].Reason != j.Reason ||
 		denied[0].Object != j.Spec.Unit.String() || denied[0].ObjectID != j.Spec.Unit.UnitID() {
 		t.Fatalf("denied entries of the refused replay = %+v; want one of %s with the reason %q", denied, runnerTwo,
