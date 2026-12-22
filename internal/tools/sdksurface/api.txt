@@ -1374,6 +1374,7 @@ const pkg/launcher/run.HandoffReadTimeout time.Duration = 5000000000
 const pkg/launcher/run.HandoffSandbox untyped string = "sandbox"
 const pkg/launcher/run.MaxHandoffLine untyped int = 128
 const pkg/launcher/run.SocketHandoff untyped string = "handoff.sock"
+const pkg/launcher/stepchild.HelperLink untyped string = "terraform-credentials-dustpan"
 const pkg/launcher/stepchild.HelperSocket untyped string = "helper.sock"
 const pkg/launcher/stepchild.MaxFileName untyped int = 63
 const pkg/launcher/stepchild.MaxRun time.Duration = 5000000000
@@ -4946,6 +4947,7 @@ func pkg/launcher/run.Run(ctx context.Context, cfg *pkg/launcher/run.Config) pkg
 func pkg/launcher/session.Open(ctx context.Context, c *pkg/launcher/session.Client, handoff string) (*pkg/launcher/session.Session, error)
 func pkg/launcher/session.Sign(key crypto/ed25519.PrivateKey, subject string, signed pkg/runner.Signed, now time.Time) (string, error)
 func pkg/launcher/session.StepPath(pattern string, step string, seq int) string
+func pkg/launcher/stepchild.LinkHelper(home string, exe string) error
 func pkg/launcher/stepchild.Main(args []string, stderr io.Writer, in *pkg/launcher/stepchild.IO) int
 func pkg/launcher/stepchild.Real() pkg/launcher/stepchild.System
 func pkg/localuser.DefaultHashParams() pkg/localuser.HashParams
@@ -8539,6 +8541,7 @@ var pkg/launcher/run.ErrStepState error
 var pkg/launcher/run.ErrStepUserCapability error
 var pkg/launcher/run.ErrStepUserInvalid error
 var pkg/launcher/run.ErrStepUserWorkDir error
+var pkg/launcher/run.ErrToolFiles error
 var pkg/launcher/run.ErrVolumeMode error
 var pkg/launcher/session.ErrClaimLost error
 var pkg/launcher/session.ErrInvalid error
@@ -8548,10 +8551,15 @@ var pkg/launcher/session.ErrVersionAhead error
 var pkg/launcher/session.ErrVersionUnsupported error
 var pkg/launcher/stepchild.ErrArgs error
 var pkg/launcher/stepchild.ErrEnvironment error
+var pkg/launcher/stepchild.ErrFile error
 var pkg/launcher/stepchild.ErrHarden error
+var pkg/launcher/stepchild.ErrHelperProgram error
 var pkg/launcher/stepchild.ErrNoChannel error
 var pkg/launcher/stepchild.ErrNotDirectory error
+var pkg/launcher/stepchild.ErrOpenProgram error
 var pkg/launcher/stepchild.ErrOwner error
+var pkg/launcher/stepchild.ErrPlanted error
+var pkg/launcher/stepchild.ErrPluginDir error
 var pkg/launcher/stepchild.ErrSocketNode error
 var pkg/launcher/stepchild.ErrSocketPath error
 var pkg/launcher/stepchild.ErrTooLarge error
