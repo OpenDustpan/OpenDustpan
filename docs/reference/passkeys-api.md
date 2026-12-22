@@ -231,7 +231,7 @@ value of that setting, the answer is 503 with the error code
 
 ### Which answer a refusal gets
 
-Every refusal of the finish writes an audit entry and answers 401 with the
+Each of these refusals of the finish writes an audit entry and answers 401 with the
 error code `mfa.sign-in-failed`, with one text for every cause. These causes
 are: a missing, changed or expired challenge cookie, the challenge of another
 start, a response used twice, a response with a
@@ -272,7 +272,8 @@ client selects its text from `errorCode`.
 ## Audit
 
 Every add, every removal and every refusal writes an entry in the scope
-`@server`. The actions are:
+`@server`. One entry can count more than one refusal: see
+[Limits of the source address](#limits-of-the-source-address). The actions are:
 
 | Action | When |
 | --- | --- |
@@ -282,7 +283,8 @@ Every add, every removal and every refusal writes an entry in the scope
 | `passkey.remove-refused` | A removal was refused |
 | `passkey.list-refused` | A list was refused |
 | `passkey.ceremony-refused` | The passkey service refused a start or an end of a sign-in ceremony. Causes of the challenge: no open challenge, the response of another start, a response used before. Other causes: a ceremony of another person or session, an unknown, suspended or foreign passkey, no user verification. The change `cause` holds the cause |
-| `passkey.sign-in-refused` | The sign-in route refused a finish before the passkey service ran, for example for a body that is not valid. Causes of the challenge cookie: `no challenge cookie`, `challenge cookie not valid`, `challenge expired`. A start whose challenge cannot be sealed writes this entry too. The object is `passkey:unknown`, and the change `cause` holds the cause |
+| `passkey.sign-in-refused` | The sign-in route refused a finish before the passkey service ran, for example for a body that is not valid. Causes of the challenge cookie: `no challenge cookie`, `challenge cookie not valid`, `challenge expired`. A start whose challenge cannot be sealed writes this entry too. The object is `passkey:unknown`, and the change `cause` holds the cause. Two causes have another form: an invalid `reason`, and a challenge cookie that the server cannot open during an outage. Their object is `@server`, their kind is `change`, and the reason of the entry holds the cause. The limit of one entry in a minute applies to them |
+| `session:sign-in` | A sign-in with a passkey. The outcome `success` is a session. The outcome `denied` or `failure` is a refusal, or a session that could not start. It is also an address over a budget, or a request of another site. After the check of the passkey, the change `principal` names the person |
 | `passkey.suspended` | A response with a signature counter that did not grow suspended the passkey. The change `signCount` holds the stored and the new counter |
 
 A

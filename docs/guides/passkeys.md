@@ -255,7 +255,8 @@ name and remove the old one.
 ## Audit entries
 
 Every add, every removal and every refusal writes an entry in the audit log of
-the installation (the scope `@server`). The entries have these actions:
+the installation (the scope `@server`). When one address sends many refused
+requests, one entry can count more than one refusal. The entries have these actions:
 
 | Action | When |
 | --- | --- |
@@ -265,7 +266,8 @@ the installation (the scope `@server`). The entries have these actions:
 | `passkey.remove-refused` | A removal was refused |
 | `passkey.list-refused` | A list was refused, for example for an access token |
 | `passkey.ceremony-refused` | A start or an end of a sign-in ceremony was refused. Examples: the response of another start, a response that was used before, a suspended passkey. The change `cause` holds the cause |
-| `passkey.sign-in-refused` | The sign-in route refused a finish before the check of the response, for example for a body or a challenge cookie that is not valid. The change `cause` holds the cause |
+| `passkey.sign-in-refused` | The sign-in route refused a finish before the check of the response. Examples: a body, a reason or a challenge cookie that is not valid. The change `cause` or the reason of the entry holds the cause |
+| `session:sign-in` | A sign-in with a passkey, or its refusal, for example for a disabled person or an address over its budget |
 | `passkey.suspended` | A response with a signature counter that did not grow suspended the passkey |
 
 A refusal of the step-up check writes an entry for the action

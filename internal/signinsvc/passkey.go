@@ -109,29 +109,9 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 		return none, s.refuse(ctx, ref, &refusal{reason: reason, answer: AnswerFailed, idpSubject: "", cause: nil})
 	}
 
-	if s.cfg.States == nil {
-		return none, s.refuse(ctx, ref, &refusal{
-			reason: ReasonPasskeyNoState, answer: AnswerFailed, idpSubject: "", cause: nil,
-		})
-	}
-
-	state, err := s.cfg.States.PrincipalState(ctx, req.PrincipalID)
-
-	switch {
-	case errors.Is(err, session.ErrPrincipalNotFound):
-		return none, s.refuse(ctx, ref, &refusal{
-			reason: ReasonLocalPrincipalGone, answer: AnswerRefused, idpSubject: "", cause: nil,
-		})
-	case err != nil:
-		s.record(ctx, ref, &refusal{
-			reason: ReasonPasskeyStateRead, answer: AnswerFailed, idpSubject: "", cause: err,
-		})
-
-		return none, fmt.Errorf("read the state of the person of a passkey: %w", err)
-	}
-
-	if reason := passkeyTargetRefusal(&state.Owner, req.PrincipalID); reason != "" {
-		return none, s.refuse(ctx, ref, &refusal{reason: reason, answer: AnswerRefused, idpSubject: "", cause: nil})
+	state, err := s.passkeyState(ctx, ref, req.PrincipalID)
+	if err != nil {
+		return none, err
 	}
 
 	e := entryOf(&req.Entry, state.Owner.Subject, "")
@@ -168,6 +148,39 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 	res.BreakGlass = err == nil && state.Owner.BreakGlass
 
 	return res, err
+}
+
+// passkeyState reads the state of the person id of a passkey and checks that
+// the person can sign in with it. Each error has its audit entry.
+func (s *Service) passkeyState(ctx context.Context, ref *Request, id string) (session.PrincipalState, error) {
+	var none session.PrincipalState
+
+	if s.cfg.States == nil {
+		return none, s.refuse(ctx, ref, &refusal{
+			reason: ReasonPasskeyNoState, answer: AnswerFailed, idpSubject: "", cause: nil,
+		})
+	}
+
+	state, err := s.cfg.States.PrincipalState(ctx, id)
+
+	switch {
+	case errors.Is(err, session.ErrPrincipalNotFound):
+		return none, s.refuse(ctx, ref, &refusal{
+			reason: ReasonLocalPrincipalGone, answer: AnswerRefused, idpSubject: "", cause: nil,
+		})
+	case err != nil:
+		s.record(ctx, ref, &refusal{
+			reason: ReasonPasskeyStateRead, answer: AnswerFailed, idpSubject: "", cause: err,
+		})
+
+		return none, fmt.Errorf("read the state of the person of a passkey: %w", err)
+	}
+
+	if reason := passkeyTargetRefusal(&state.Owner, id); reason != "" {
+		return none, s.refuse(ctx, ref, &refusal{reason: reason, answer: AnswerRefused, idpSubject: "", cause: nil})
+	}
+
+	return state, nil
 }
 
 // breakGlassStart checks the reason of a break-glass sign-in and puts the

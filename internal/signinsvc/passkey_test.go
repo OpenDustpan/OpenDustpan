@@ -3,6 +3,7 @@ package signinsvc_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -34,14 +35,15 @@ func (s *stateWorld) PrincipalState(ctx context.Context, _ string) (session.Prin
 	// need a time limit of their own.
 	_, limited := ctx.Deadline()
 
-	switch {
-	case ctx.Err() != nil:
-		return session.PrincipalState{}, ctx.Err()
-	case !limited:
+	if !limited {
 		return session.PrincipalState{}, errNoDeadline
-	default:
-		return session.PrincipalState{Owner: s.owner, Policy: policy, Accounts: accounts, Generation: s.gen}, s.err
 	}
+
+	if err := ctx.Err(); err != nil {
+		return session.PrincipalState{}, fmt.Errorf("read the state: %w", err)
+	}
+
+	return session.PrincipalState{Owner: s.owner, Policy: policy, Accounts: accounts, Generation: s.gen}, s.err
 }
 
 // stateOf returns the reader of the state of a person who is owner, at the
@@ -419,9 +421,24 @@ func TestCompletePasskeyLocalUserNeedsNoReason(t *testing.T) {
 	}
 }
 
-// TestCompletePasskeyOfAClientThatLeft ends a sign-in for a client that closed
-// its connection. The passkey was checked, so each result has its entry: the
-// refusal, or the start of the session.
+// TestCompletePasskeyGoodSignInOfAClientThatLeft ends a good sign-in for a
+// client that closed its connection. The session starts with its entry.
+func TestCompletePasskeyGoodSignInOfAClientThatLeft(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := passkeyService(t, w, stateOf(localOwner(), 9)).CompletePasskey(gone, passkeyRequest())
+	if err != nil || len(w.startEntries) != 1 || len(w.entries) != 0 {
+		t.Fatalf("err = %v, starts = %d, refusals = %d, want one start", err, len(w.startEntries), len(w.entries))
+	}
+}
+
+// TestCompletePasskeyOfAClientThatLeft refuses a sign-in for a client that
+// closed its connection. The passkey was checked, so each refusal has its
+// entry.
 func TestCompletePasskeyOfAClientThatLeft(t *testing.T) {
 	t.Parallel()
 
@@ -436,7 +453,6 @@ func TestCompletePasskeyOfAClientThatLeft(t *testing.T) {
 		{"no user verification", signinsvc.ReasonPasskeyNotVerified, localOwner(), false},
 		{"disabled person", signinsvc.ReasonDisabled, disabled, true},
 		{"break-glass account with no reason", signinsvc.ReasonPasskeyNoReason, breakGlassOwner(), true},
-		{"good sign-in", "", localOwner(), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -449,34 +465,24 @@ func TestCompletePasskeyOfAClientThatLeft(t *testing.T) {
 			req.UserVerified = tc.verified
 
 			_, err := passkeyService(t, w, stateOf(tc.owner, 9)).CompletePasskey(gone, req)
-
-			if tc.reason == "" {
-				if err != nil || len(w.startEntries) != 1 || len(w.entries) != 0 {
-					t.Fatalf("err = %v, starts = %d, refusals = %d, want one start",
-						err, len(w.startEntries), len(w.entries))
-				}
-
-				return
-			}
-
 			if !signinsvc.IsRefusal(err) || len(w.entries) != 1 || w.auditFailed != 0 {
 				t.Fatalf("err = %v, entries = %d, failed appends = %d, want a refusal with its entry",
 					err, len(w.entries), w.auditFailed)
 			}
 
-			if got := reasonOf(&w.entries[0]); got != tc.reason {
-				t.Errorf("reason = %q, want %q", got, tc.reason)
+			if got := reasonOf(&w.entries[0]); got != tc.reason || changeOf(&w.entries[0], "principal") != "prn-1" {
+				t.Errorf("entry = %+v, want the reason %q and the person", w.entries[0], tc.reason)
 			}
 		})
 	}
 }
 
+var errStore = errors.New("store down")
+
 // TestCompletePasskeyRecordsAnOutage makes the store fail after the check of
 // the passkey. The error is no refusal of the person, and it has its entry.
 func TestCompletePasskeyRecordsAnOutage(t *testing.T) {
 	t.Parallel()
-
-	errStore := errors.New("store down")
 
 	for _, tc := range []struct {
 		name, reason       string

@@ -63,7 +63,7 @@ func (e *passkeySignInEnv) freeRefusals(t *testing.T, mark int64, reason string)
 
 	fresh := entriesAfter(serverEntries(t, e.f.store), mark)
 	for i := range fresh {
-		if fresh[i].Action == string(session.ActionSignIn) && fresh[i].Outcome == audit.OutcomeDenied &&
+		if fresh[i].Action == "passkey.sign-in-refused" && fresh[i].Outcome == audit.OutcomeDenied &&
 			fresh[i].Subject == "sign-in:passkey" && strings.Contains(fresh[i].Reason, reason) {
 			n++
 		}
@@ -435,22 +435,30 @@ func TestPasskeySignInFailsClosedWithNoKeyRing(t *testing.T) {
 			if got := e.causeOf(t, mark); got != tc.cause || e.failures.count() != 0 {
 				t.Errorf("cause = %q, failures = %d, want %q and 0", got, e.failures.count(), tc.cause)
 			}
-
-			if !tc.open {
-				return
-			}
-
-			// The outage spends no unit, so more ends of the client write no
-			// more entries.
-			for range 20 {
-				e.cookie = &http.Cookie{Name: signinchallenge.Cookie, Value: "any"}
-				want(t, tc.name, e.post(t, tc.target, body, nil), http.StatusServiceUnavailable, errcode.MFAUnavailable)
-			}
-
-			if n := e.freeRefusals(t, mark, "challenge cookie cannot be opened"); n != 1 {
-				t.Errorf("entries = %d, want 1", n)
-			}
 		})
+	}
+}
+
+// TestPasskeySignInOutageIsNoFlood sends many ends while the key ring cannot
+// answer. They spend no unit of a budget, so the limiter of the refusals
+// bounds the entries: one for the address in the window.
+func TestPasskeySignInOutageIsNoFlood(t *testing.T) {
+	t.Parallel()
+
+	e := newPasskeySignInEnvWith(t, func(in *apiserver.SignIn, _ *sqlite.Store) {
+		in.ChallengeSealer = downSealer{Sealer: in.ChallengeSealer, seal: false, open: true}
+	})
+	cookie, body := e.goodFinish(t)
+	mark := lastSequence(serverEntries(t, e.f.store))
+
+	for range 20 {
+		e.cookie = cookie
+		want(t, "end", e.post(t, signInFinishTarget, body, nil), http.StatusServiceUnavailable, errcode.MFAUnavailable)
+	}
+
+	n := len(entriesAfter(serverEntries(t, e.f.store), mark))
+	if n != 1 || e.freeRefusals(t, mark, "challenge cookie cannot be opened") != 1 {
+		t.Errorf("entries = %d, want 1", n)
 	}
 }
 

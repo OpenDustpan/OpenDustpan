@@ -3,6 +3,7 @@ package signinsvc_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -165,7 +166,7 @@ func (w *world) Start(ctx context.Context, e audit.Entry, in session.Start) (ses
 
 	// A store refuses a write with a context that is done.
 	if err := ctx.Err(); err != nil {
-		return session.Session{}, session.Secret{}, err
+		return session.Session{}, session.Secret{}, fmt.Errorf("start: %w", err)
 	}
 
 	if w.startErr != nil {
@@ -195,7 +196,7 @@ func (w *world) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, e
 
 	// A store refuses a write with a context that is done.
 	if err := ctx.Err(); err != nil {
-		return audit.Entry{}, err
+		return audit.Entry{}, fmt.Errorf("append: %w", err)
 	}
 
 	if w.auditErr != nil {

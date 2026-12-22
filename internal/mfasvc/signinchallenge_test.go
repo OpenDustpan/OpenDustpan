@@ -47,6 +47,9 @@ func (r *recordingStore) CreateChallenge(ctx context.Context, c mfa.Challenge, d
 	return nil
 }
 
+// errNoDeadline is the answer to a write that could take forever.
+var errNoDeadline = errors.New("the context has no deadline")
+
 func (r *recordingStore) UseTicket(
 	ctx context.Context, providerID string, d session.TicketDigest, at, until time.Time,
 ) error {
@@ -60,7 +63,7 @@ func (r *recordingStore) UseTicket(
 
 	// The end of a sign-in outlives its client, so it needs a time limit.
 	if _, limited := ctx.Deadline(); !limited {
-		return errors.New("the context has no deadline")
+		return errNoDeadline
 	}
 
 	if err := r.used.UseTicket(ctx, providerID, d, at, until); err != nil {

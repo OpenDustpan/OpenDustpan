@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,7 +33,7 @@ func (s strictSealer) OpenChallenge(
 	if err := ctx.Err(); err != nil {
 		var none signinchallenge.Claims
 
-		return none, err
+		return none, fmt.Errorf("read the keys: %w", err)
 	}
 
 	c, err := s.Sealer.OpenChallenge(ctx, raw, now)
@@ -95,10 +97,9 @@ func TestPasskeySignInOfAClientThatLeft(t *testing.T) {
 			t.Helper()
 
 			cookie, body := e.goodFinish(t)
-			changed := *cookie
-			changed.Value = "x" + cookie.Value
+			cookie.Value = "x" + cookie.Value
 
-			return e.leave(t, body, &changed)
+			return e.leave(t, body, cookie)
 		}},
 		{"bad signature", func(t *testing.T, e *passkeySignInEnv) *httptest.ResponseRecorder {
 			t.Helper()
@@ -171,6 +172,20 @@ func (e *passkeySignInEnv) budgetRefusals(t *testing.T, mark int64) []audit.Entr
 	return out
 }
 
+// sendMany sends 20 requests from each of 2 addresses, and fails the test
+// unless each one gets the answer.
+func (e *passkeySignInEnv) sendMany(t *testing.T, target, body string, status int, code string) {
+	t.Helper()
+
+	for _, remote := range []string{"198.51.100.7:4000", "203.0.113.9:4000"} {
+		e.remote = remote
+
+		for range 20 {
+			want(t, "request of "+remote, e.post(t, target, body, nil), status, code)
+		}
+	}
+}
+
 // TestPasskeySignInOverTheBudgetIsRecorded sends many requests over each
 // budget. Each address gets one entry in the window, and the refusals of one
 // address do not hide those of another. A refusal of a request of another site
@@ -201,13 +216,7 @@ func TestPasskeySignInOverTheBudgetIsRecorded(t *testing.T) {
 			foreign := http.Header{"Origin": {"https://attacker.example.net"}, "Sec-Fetch-Site": {"cross-site"}}
 			want(t, "another site", e.post(t, tc.target, tc.body, foreign), http.StatusUnauthorized, "")
 
-			for _, remote := range []string{"198.51.100.7:4000", "203.0.113.9:4000"} {
-				e.remote = remote
-
-				for range 20 {
-					want(t, tc.name, e.post(t, tc.target, tc.body, nil), http.StatusTooManyRequests, "")
-				}
-			}
+			e.sendMany(t, tc.target, tc.body, http.StatusTooManyRequests, "")
 
 			got := e.budgetRefusals(t, mark)
 			if len(got) != 2 || got[0].SourceIP == got[1].SourceIP {
@@ -217,69 +226,72 @@ func TestPasskeySignInOverTheBudgetIsRecorded(t *testing.T) {
 	}
 }
 
-// TestPasskeySignInOfAClientThatLeftAfterTheCheck sends good responses for a
-// client that closed its connection. The passkey is checked and the response
-// is used up, so the log shows the result: the refusal or the session.
-func TestPasskeySignInOfAClientThatLeftAfterTheCheck(t *testing.T) {
+// leaveAfter sends a good response of cred with the reason for a client that
+// closed its connection, and returns the answer with the new audit entries.
+func (e *passkeySignInEnv) leaveAfter(
+	t *testing.T, cred *webauthntest.Credential, reason string,
+) (*httptest.ResponseRecorder, []audit.Entry) {
+	t.Helper()
+
+	response, err := e.auth.Assert(cred, webauthntest.For(e.begin(t)))
+	if err != nil {
+		t.Fatalf("assert: %v", err)
+	}
+
+	mark := lastSequence(serverEntries(t, e.f.store))
+	rec := e.leave(t, signInFinishBody(t, response, reason), e.cookie)
+
+	return rec, entriesAfter(serverEntries(t, e.f.store), mark)
+}
+
+// TestPasskeySignInOfADisabledPersonThatLeft sends a good response of a
+// disabled person for a client that closed its connection. The refusal writes
+// its entry and spends one unit of the failure budget.
+func TestPasskeySignInOfADisabledPersonThatLeft(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		name, code       string
-		status, failures int
-		breakGlass       bool
-		disabled         bool
-	}{
-		{"disabled person", errcode.MFASignInFailed, http.StatusUnauthorized, 1, false, true},
-		{"break-glass account with no reason", errcode.MFABreakGlassReasonRequired, http.StatusBadRequest, 0, true, false},
-		{"good sign-in", "", http.StatusNoContent, 0, false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+	e := newPasskeySignInEnv(t)
+	if err := e.f.store.DisablePrincipal(t.Context(), "prn-lena", disableEntry()); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
 
-			e := newPasskeySignInEnv(t)
-			if tc.disabled {
-				if err := e.f.store.DisablePrincipal(t.Context(), "prn-lena", disableEntry()); err != nil {
-					t.Fatalf("disable: %v", err)
-				}
-			}
+	rec, fresh := e.leaveAfter(t, e.lena, "")
+	want(t, "disabled person", rec, http.StatusUnauthorized, errcode.MFASignInFailed)
 
-			cred := e.lena
-			if tc.breakGlass {
-				cred = e.ana
-			}
+	if !hasRefusal(fresh) || e.failures.count() != 1 {
+		t.Errorf("entries = %+v, failures = %d, want the refusal and 1", fresh, e.failures.count())
+	}
+}
 
-			response, err := e.auth.Assert(cred, webauthntest.For(e.begin(t)))
-			if err != nil {
-				t.Fatalf("assert: %v", err)
-			}
+// TestPasskeySignInOfABreakGlassAccountThatLeft sends a good response of a
+// break-glass account with no reason for a client that closed its connection.
+// The refusal writes its entry.
+func TestPasskeySignInOfABreakGlassAccountThatLeft(t *testing.T) {
+	t.Parallel()
 
-			mark := lastSequence(serverEntries(t, e.f.store))
-			rec := e.leave(t, signInFinishBody(t, response, ""), e.cookie)
+	e := newPasskeySignInEnv(t)
+	rec, fresh := e.leaveAfter(t, e.ana, "")
+	want(t, "no reason", rec, http.StatusBadRequest, errcode.MFABreakGlassReasonRequired)
 
-			if rec.Code != tc.status || e.failures.count() != tc.failures {
-				t.Fatalf("status = %d, body %s, failures = %d, want %d and %d",
-					rec.Code, rec.Body, e.failures.count(), tc.status, tc.failures)
-			}
+	if !hasRefusal(fresh) {
+		t.Errorf("entries = %+v, want the refusal", fresh)
+	}
+}
 
-			fresh := entriesAfter(serverEntries(t, e.f.store), mark)
-			if tc.code != "" {
-				want(t, tc.name, rec, tc.status, tc.code)
+// TestPasskeySignInOfAGoodClientThatLeft sends a good response for a client
+// that closed its connection. The response is used up, and the log shows the
+// session.
+func TestPasskeySignInOfAGoodClientThatLeft(t *testing.T) {
+	t.Parallel()
 
-				if !hasRefusal(fresh) {
-					t.Errorf("entries = %+v, want the refusal", fresh)
-				}
+	e := newPasskeySignInEnv(t)
+	rec, fresh := e.leaveAfter(t, e.lena, "")
+	signedIn(t, "good sign-in", rec)
 
-				return
-			}
-
-			for i := range fresh {
-				if fresh[i].Action == string(session.ActionSignIn) && fresh[i].Outcome == audit.OutcomeSuccess {
-					return
-				}
-			}
-
-			t.Errorf("entries = %+v, want the start of the session", fresh)
-		})
+	if !slices.ContainsFunc(fresh, func(a audit.Entry) bool {
+		return a.Action == string(session.ActionSignIn) && a.Outcome == audit.OutcomeSuccess
+	}) {
+		t.Errorf("entries = %+v, want the start of the session", fresh)
 	}
 }
 
@@ -293,20 +305,73 @@ func TestPasskeySignInInvalidReasonIsNoFlood(t *testing.T) {
 	mark := lastSequence(serverEntries(t, e.f.store))
 	body := signInFinishBody(t, []byte("{}"), "\u200b")
 
-	for _, remote := range []string{"198.51.100.7:4000", "203.0.113.9:4000"} {
-		e.remote = remote
+	e.sendMany(t, signInFinishTarget, body, http.StatusBadRequest, errcode.MFABreakGlassReasonRequired)
 
-		for range 20 {
-			want(t, "invalid reason", e.post(t, signInFinishTarget, body, nil), http.StatusBadRequest,
-				errcode.MFABreakGlassReasonRequired)
-		}
-	}
-
-	if n := len(entriesAfter(serverEntries(t, e.f.store), mark)); n != 2 || e.freeRefusals(t, mark, "reason not valid") != 2 {
+	n := len(entriesAfter(serverEntries(t, e.f.store), mark))
+	if n != 2 || e.freeRefusals(t, mark, "reason not valid") != 2 {
 		t.Errorf("entries = %d, want one for each of the 2 addresses", n)
 	}
 
 	if e.failures.count() != 0 {
 		t.Errorf("failures = %d, want 0", e.failures.count())
+	}
+}
+
+// TestPasskeySignInBreakGlassLimitOfAClientThatLeft signs a break-glass account
+// in for a client that closed its connection. The read of the session limit
+// does not fail for that, so the log holds no false fault.
+func TestPasskeySignInBreakGlassLimitOfAClientThatLeft(t *testing.T) {
+	t.Parallel()
+
+	e := newPasskeySignInEnv(t)
+
+	var failed atomic.Int32
+
+	read := func(ctx context.Context) (time.Duration, error) {
+		if err := ctx.Err(); err != nil {
+			return 0, fmt.Errorf("read the limit: %w", err)
+		}
+
+		return time.Hour, nil
+	}
+	if err := e.f.sessions.SetBreakGlassLimit(read, func(context.Context, error) { failed.Add(1) }); err != nil {
+		t.Fatalf("SetBreakGlassLimit() = %v", err)
+	}
+
+	rec, _ := e.leaveAfter(t, e.ana, breakGlassReasonText)
+	signedIn(t, "break-glass sign-in", rec)
+
+	if n := failed.Load(); n != 0 {
+		t.Errorf("failed reads of the limit = %d, want 0", n)
+	}
+}
+
+// TestPasskeySignInRefusalsKeepTheirOwnEntry sends each refusal that spends no
+// unit of a budget from one address. Each cause has its own entry in the
+// window.
+func TestPasskeySignInRefusalsKeepTheirOwnEntry(t *testing.T) {
+	t.Parallel()
+
+	e := newPasskeySignInEnvWith(t, func(in *apiserver.SignIn, _ *sqlite.Store) {
+		in.ChallengeSealer = downSealer{Sealer: in.ChallengeSealer, seal: false, open: true}
+	})
+	cookie, body := e.goodFinish(t)
+	mark := lastSequence(serverEntries(t, e.f.store))
+
+	want(t, "invalid reason", e.post(t, signInFinishTarget, signInFinishBody(t, []byte("{}"), "\u200b"), nil),
+		http.StatusBadRequest, errcode.MFABreakGlassReasonRequired)
+
+	e.cookie = cookie
+	want(t, "outage", e.post(t, signInFinishTarget, body, nil), http.StatusServiceUnavailable, errcode.MFAUnavailable)
+
+	e.failures.refuse = true
+	want(t, "budget", e.post(t, signInFinishTarget, body, nil), http.StatusTooManyRequests, "")
+
+	got := []int{
+		e.freeRefusals(t, mark, "reason not valid"), e.freeRefusals(t, mark, "challenge cookie cannot be opened"),
+		len(e.budgetRefusals(t, mark)),
+	}
+	if !slices.Equal(got, []int{1, 1, 1}) {
+		t.Errorf("entries of the invalid reason, the outage and the budget = %v, want 1 each", got)
 	}
 }

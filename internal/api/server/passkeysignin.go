@@ -203,7 +203,7 @@ func (h *Handler) admitPasskeyStart(ctx context.Context) error {
 // refuseOverBudget answers err, the error of a budget of the address of r.
 func (h *Handler) refuseOverBudget(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, identity.ErrRateLimited) {
-		h.recordFreeRefusal(r, reasonOverBudget, overBudgetCode)
+		h.recordFreeRefusal(r, string(session.ActionSignIn), reasonOverBudget, overBudgetCode)
 	}
 
 	h.writeError(r.Context(), w, err)
@@ -213,18 +213,20 @@ func (h *Handler) refuseOverBudget(w http.ResponseWriter, r *http.Request, err e
 // client can send such a request without end, so the limiter of the refusals
 // writes one entry for each client and code in a window and counts the others:
 // the entries are no flood. The entry outlives the request.
-func (h *Handler) recordFreeRefusal(r *http.Request, reason, code string) {
+func (h *Handler) recordFreeRefusal(r *http.Request, action, reason, code string) {
 	var p identity.Principal
 
 	p.Subject = signInWebauthnAuditActor
 
 	h.guard.RecordKeyed(r.Context(), r, p, denials.Denial{
-		Action: identity.Action(session.ActionSignIn), Object: identity.ServerObject(),
+		Action: identity.Action(action), Object: identity.ServerObject(),
 		Reason: reason, ReasonWithin: nil, Window: 0,
 	}, denials.KeyHint{Code: code, ByClient: true})
 }
 
-// refusalAppendTimeout is the longest time that the append of a refusal takes.
+// refusalAppendTimeout is the longest time that a step takes that a client that
+// goes away must not stop: the append of a refusal, the open of the challenge
+// cookie, and the read of the limit of a break-glass session.
 const refusalAppendTimeout = 5 * time.Second
 
 // refusePasskeySignIn writes the audit entry of a refusal that the adapter
@@ -451,7 +453,7 @@ func (h *Handler) readPasskeyFinish(
 	// This refusal does not count as a failed sign-in, because the passkey was
 	// not checked. The limiter of the refusals bounds its entries.
 	if req.Reason != "" && audit.ValidateReason(req.Reason) != nil {
-		h.recordFreeRefusal(r, reasonBadReason, badReasonCode)
+		h.recordFreeRefusal(r, passkeySignInRefused, reasonBadReason, badReasonCode)
 		h.writeError(ctx, w, errBreakGlassReason)
 
 		return req, none, false
@@ -467,7 +469,7 @@ func (h *Handler) readPasskeyFinish(
 		h.refusePasskeySignIn(w, r, cause, err)
 	default:
 		// The client did not cause the outage, so it spends no unit.
-		h.recordFreeRefusal(r, cause, cookieOutageCode)
+		h.recordFreeRefusal(r, passkeySignInRefused, cause, cookieOutageCode)
 		h.writeError(ctx, w, err)
 	}
 
@@ -502,7 +504,11 @@ func (h *Handler) completePasskey(
 			// The cookie of a break-glass session ends at its limit too. A
 			// limit that cannot be read fails closed: the answer holds no
 			// cookie, and the sessions service recorded the failed read.
-			limit, limitErr := h.signIn.sessions.BreakGlassMaxLength(ctx)
+			// A client that goes away must not look like a failed read.
+			limitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalAppendTimeout)
+			defer cancel()
+
+			limit, limitErr := h.signIn.sessions.BreakGlassMaxLength(limitCtx)
 			if limitErr != nil {
 				h.writeError(ctx, w, errBreakGlassLimitUnavailable)
 

@@ -3,6 +3,7 @@ package mfasvc_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/authgate"
@@ -38,7 +39,11 @@ func (breakGlassPeople) GetPrincipal(ctx context.Context, id string) (principal.
 
 	p.ID, p.BreakGlass = id, true
 
-	return p, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return p, fmt.Errorf("read the principal: %w", err)
+	}
+
+	return p, nil
 }
 
 // failureCount counts the failures of each name, unless the context is done.
@@ -52,7 +57,7 @@ func (c failureCount) AddNameFailure(ctx context.Context, f authgate.NameFailure
 	var none authgate.NameLock
 
 	if err := ctx.Err(); err != nil {
-		return none, err
+		return none, fmt.Errorf("count the failure: %w", err)
 	}
 
 	c.names[f.Name]++

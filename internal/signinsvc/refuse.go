@@ -74,6 +74,11 @@ func (s *Service) record(ctx context.Context, req *Request, r *refusal) {
 		change("reason", r.reason), change("provider", req.Provider.ID), change("method", string(req.Provider.Kind)),
 	}
 
+	if req.Provider.Kind == session.MethodPasskey && req.Assertion.PrincipalID != "" {
+		// The passkey was checked, so the entry can name its person.
+		e.Changes = append(e.Changes, change("principal", req.Assertion.PrincipalID))
+	}
+
 	// A client that goes away cannot stop the entry of its own refusal.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denyTimeout)
 	defer cancel()
