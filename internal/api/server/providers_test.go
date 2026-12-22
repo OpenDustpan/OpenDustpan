@@ -16,12 +16,15 @@ import (
 	"time"
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
+	"opendustpan.org/opendustpan/internal/casauth"
+	"opendustpan.org/opendustpan/internal/castest"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/oauth/oauthtest"
 	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -49,6 +52,13 @@ type providerEnv struct {
 	stale *atomic.Bool
 	// admin is the provider admin of the handler.
 	admin *session.ProviderAdmin
+	// casTrust names the CAS server that the CAS providers can reach.
+	casTrust *casTrust
+}
+
+// casTrust holds the CAS server of a test, or nil with none.
+type casTrust struct {
+	server *castest.Server
 }
 
 // testStored finds the enabled stored providers, as the server does, with
@@ -59,6 +69,9 @@ type testStored struct {
 	client *http.Client
 	now    func() time.Time
 	stale  *atomic.Bool
+	cas    *casTrust
+	// tickets records the used CAS tickets in the store of the environment.
+	tickets session.UsedTickets
 }
 
 func (s testStored) Provider(ctx context.Context, id string) (apiserver.SignInProvider, bool, error) {
@@ -71,6 +84,15 @@ func (s testStored) Provider(ctx context.Context, id string) (apiserver.SignInPr
 
 	if err != nil {
 		return none, false, err
+	}
+
+	if p.Mode == session.ModeCAS {
+		method, casErr := s.casMethod(&p)
+
+		return apiserver.SignInProvider{
+			Method: method, ID: id, DisplayName: p.DisplayName, Issuer: "", ClientID: "", Scopes: nil,
+			AutoCreate: p.AutoCreate, Stored: true,
+		}, casErr == nil, casErr
 	}
 
 	clientSecret, err := s.admin.ClientSecret(ctx, p)
@@ -112,6 +134,18 @@ func (s testStored) Provider(ctx context.Context, id string) (apiserver.SignInPr
 		AutoCreate:  p.AutoCreate,
 		Stored:      true,
 	}, true, nil
+}
+
+// casMethod makes the CAS method of p, as the server does for the cas mode. It
+// trusts the certificate of the CAS server of the test.
+func (s testStored) casMethod(p *session.ProviderConfig) (*casauth.Method, error) {
+	return casauth.New(casauth.Config{
+		TLS: tlspolicy.Policy{}, Enabled: func(context.Context) (bool, error) { return true, nil },
+		Tickets: s.tickets, Now: s.now, RootCAs: s.cas.server.RootCAs(), Resolver: nil,
+		ServerURL: p.CASServerURL, ExternalURL: signInBase, ProviderID: p.ID,
+		SubjectAttribute: p.CASSubjectAttribute, UserNameAttribute: "", NameAttribute: "", EmailAttribute: "",
+		GroupsAttribute: "", Rules: egress.Rules{Allow: nil, LoopbackForTests: true}, Timeout: 0,
+	})
 }
 
 // plainClient makes the plain OAuth 2.0 client of p, as the server does
@@ -186,7 +220,7 @@ func newProviderEnvLockout(
 
 	var noFaults oauthtest.Faults
 
-	stale := &atomic.Bool{}
+	stale, trust := &atomic.Bool{}, &casTrust{server: nil}
 
 	var admin *session.ProviderAdmin
 
@@ -235,11 +269,18 @@ func newProviderEnvLockout(
 				t.Fatalf("provider admin: %v", err)
 			}
 
-			return admin, testStored{admin: admin, client: beta.Client(), now: clock.Now, stale: stale}
+			tickets, err := session.NewStoreTickets(st, clock.Now)
+			if err != nil {
+				t.Fatalf("used tickets: %v", err)
+			}
+
+			return admin, testStored{
+				admin: admin, client: beta.Client(), now: clock.Now, stale: stale, cas: trust, tickets: tickets,
+			}
 		},
 	})
 
-	return providerEnv{signInEnv: e, beta: beta, hub: hub, stale: stale, admin: admin}
+	return providerEnv{signInEnv: e, beta: beta, hub: hub, stale: stale, admin: admin, casTrust: trust}
 }
 
 // adminDo sends a request as an administrator. A read uses the access token

@@ -77,7 +77,7 @@ type SignInLimiter interface {
 }
 
 // SignInProvider is one redirect provider of the console sign-in: OpenID
-// Connect or plain OAuth 2.0. Method is its sign-in method, for example an
+// Connect, plain OAuth 2.0 or CAS. Method is its sign-in method, for example an
 // *oauth.Method. ID is part of the subject of each principal that signs in
 // through it, so it must never change after the first sign-in. AutoCreate
 // makes a principal at the first sign-in of a person; with false, an
@@ -393,15 +393,7 @@ func (h *Handler) startSignIn(w http.ResponseWriter, r *http.Request, _ identity
 		return
 	}
 
-	// The stored request has a max_age only when the start sent one: a
-	// fresh start of an OIDC provider sends max_age=0. A plain OAuth 2.0
-	// provider has no such parameter.
-	pending := redirect.Pending
-
-	err = h.signIn.sessions.BeginRequest(ctx, session.Begin{
-		State: state, Provider: provider.ID, Nonce: pending.Nonce, Verifier: pending.Verifier, ReturnPath: returnPath,
-		MaxAge: 0, HasMaxAge: pending.Fresh && provider.Method.Kind() == session.MethodOIDC,
-	})
+	err = h.storeSignInRequest(ctx, &provider, state, returnPath, &redirect.Pending)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -411,6 +403,24 @@ func (h *Handler) startSignIn(w http.ResponseWriter, r *http.Request, _ identity
 	noStore(w)
 	http.SetCookie(w, browserCookie(SignInCookie, state.Reveal(), session.RequestLifetime, http.SameSiteLaxMode))
 	http.Redirect(w, r, redirect.URL, http.StatusFound)
+}
+
+// storeSignInRequest stores the sign-in request of a start, keyed by state. The
+// request has a max_age only when the start asked for a new authentication: a
+// fresh start of an OIDC provider sends max_age=0, and one of a CAS server
+// sends renew=true. The callback reads it back, so that the check of the answer
+// asks for the same. A plain OAuth 2.0 provider has no such parameter.
+func (h *Handler) storeSignInRequest(
+	ctx context.Context, provider *SignInProvider, state session.Secret, returnPath string,
+	pending *session.PendingRedirect,
+) error {
+	kind := provider.Method.Kind()
+
+	return h.signIn.sessions.BeginRequest(ctx, session.Begin{
+		State: state, Method: kind, Provider: provider.ID, Nonce: pending.Nonce, Verifier: pending.Verifier,
+		ReturnPath: returnPath, MaxAge: 0,
+		HasMaxAge: pending.Fresh && (kind == session.MethodOIDC || kind == session.MethodCAS),
+	})
 }
 
 // finishSignIn is the callback of a sign-in: it parses the callback, calls
@@ -554,6 +564,13 @@ func (h *Handler) parseCallback(r *http.Request, provider SignInProvider) parsed
 		return binding("the sign-in request is unknown or expired")
 	}
 
+	// Only a CAS server sends a ticket. A callback of another method keeps no
+	// trace of the parameter.
+	ticket := ""
+	if provider.Method.Kind() == session.MethodCAS {
+		ticket = q.Get("ticket")
+	}
+
 	return parsedCallback{
 		err: nil, returnPath: req.ReturnPath,
 		callback: session.Callback{
@@ -561,7 +578,8 @@ func (h *Handler) parseCallback(r *http.Request, provider SignInProvider) parsed
 				StartedAt: req.CreatedAt, ProviderID: req.Provider, State: cookie.Value, Nonce: req.Nonce,
 				Verifier: req.Verifier, RequestID: "", PrincipalID: "", SignInID: "", Fresh: req.HasMaxAge,
 			},
-			State: q.Get("state"), Code: q.Get("code"), Ticket: "", ProviderError: q.Get("error"), SAMLResponse: nil,
+			State: q.Get("state"), Code: q.Get("code"), Ticket: ticket, ProviderError: q.Get("error"),
+			SAMLResponse: nil,
 		},
 	}
 }

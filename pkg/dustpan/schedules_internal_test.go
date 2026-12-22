@@ -204,6 +204,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		beforeServe:          nil,
 		deleted:              nil,
 		signInRequests:       nil,
+		usedTickets:          nil,
 		signInPruneEvery:     0,
 		signInProviders:      providerBinding{store: nil, providers: nil},
 		durable:              durableStore,
@@ -333,7 +334,7 @@ func TestJobSchedulesRunSignInPruneOncePerTick(t *testing.T) {
 		}
 
 		begin := session.Begin{
-			State: state, Provider: "corp", Nonce: "n-0S6_WzA2Mj-rG7k3QpL",
+			State: state, Method: session.MethodOIDC, Provider: "corp", Nonce: "n-0S6_WzA2Mj-rG7k3QpL",
 			Verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", ReturnPath: "/", MaxAge: 0, HasMaxAge: false,
 		}
 		if beginErr := sessions.BeginRequest(t.Context(), begin); beginErr != nil {

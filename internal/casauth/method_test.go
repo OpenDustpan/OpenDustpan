@@ -33,8 +33,6 @@ type options struct {
 	resolve netip.Addr
 	// groups turns the groups attribute on.
 	groups bool
-	// subjectAttr reads the subject from an attribute.
-	subjectAttr bool
 }
 
 // setup is a test CAS server and a method over it.
@@ -62,10 +60,6 @@ func newSetup(t *testing.T, opts options) setup {
 		cfg.GroupsAttribute = "memberOf"
 	}
 
-	if opts.subjectAttr {
-		cfg.SubjectAttribute = subjectAttr
-	}
-
 	if opts.resolve.IsValid() {
 		cfg.ServerURL = "https://cas.example.com:" + srv.Port() + castest.BasePath
 		cfg.Resolver = castest.Resolver(t, []netip.Addr{opts.resolve})
@@ -89,7 +83,7 @@ func baseConfig(srv *castest.Server, tickets session.UsedTickets, off *atomic.Bo
 		TLS:     tlspolicy.Policy{},
 		Enabled: func(context.Context) (bool, error) { return !off.Load(), nil },
 		Tickets: tickets, Now: now, RootCAs: srv.RootCAs(), Resolver: nil, ServerURL: srv.URL(),
-		ExternalURL: externalURL, ProviderID: provider, SubjectAttribute: "", UserNameAttribute: "uid",
+		ExternalURL: externalURL, ProviderID: provider, SubjectAttribute: subjectAttr, UserNameAttribute: "uid",
 		NameAttribute: "displayName", EmailAttribute: "mail", GroupsAttribute: "",
 		Rules: egress.Rules{Allow: nil, LoopbackForTests: true}, Timeout: testTimeout,
 	}
@@ -97,12 +91,8 @@ func baseConfig(srv *castest.Server, tickets session.UsedTickets, off *atomic.Bo
 
 // person returns the person of the CAS server for p.
 func (s setup) person(p sessiontest.TestPerson) castest.Person {
-	attrs := map[string][]string{"uid": {p.UserName}, "displayName": {p.Name}, "mail": {p.Email}}
-	user := p.Subject
-
-	if s.opts.subjectAttr {
-		user = p.UserName
-		attrs[subjectAttr] = []string{p.Subject}
+	attrs := map[string][]string{
+		"uid": {p.UserName}, "displayName": {p.Name}, "mail": {p.Email}, subjectAttr: {p.Subject},
 	}
 
 	if p.GroupsPresent {
@@ -112,7 +102,7 @@ func (s setup) person(p sessiontest.TestPerson) castest.Person {
 		}
 	}
 
-	return castest.Person{AuthTime: p.AuthTime, Attributes: attrs, User: user}
+	return castest.Person{AuthTime: p.AuthTime, Attributes: attrs, User: p.UserName}
 }
 
 // issue issues a ticket for the service and renew of r, with the answer a,
@@ -263,10 +253,7 @@ func (s setup) fixture() sessiontest.RedirectFixture {
 			WithSubjectAttribute: func(t *testing.T) sessiontest.RedirectFixture {
 				t.Helper()
 
-				o := s.opts
-				o.subjectAttr = true
-
-				return newSetup(t, o).fixture()
+				return newSetup(t, s.opts).fixture()
 			},
 			WithResolvedAddress: func(t *testing.T, addr netip.Addr) sessiontest.RedirectFixture {
 				t.Helper()
@@ -294,7 +281,7 @@ func TestMethodConformance(t *testing.T) {
 			sessiontest.RunRedirectMethod(t, func(t *testing.T) sessiontest.RedirectFixture {
 				t.Helper()
 
-				return newSetup(t, options{resolve: netip.Addr{}, groups: groups, subjectAttr: false}).fixture()
+				return newSetup(t, options{resolve: netip.Addr{}, groups: groups}).fixture()
 			})
 		})
 	}

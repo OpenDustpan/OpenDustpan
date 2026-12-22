@@ -609,8 +609,55 @@ func begin(t *testing.T, returnPath string) (session.Secret, session.Begin) {
 	}
 
 	return state, session.Begin{
-		State: state, Provider: "corp", Nonce: strings.Repeat("n", 43), Verifier: strings.Repeat("v", 43),
-		ReturnPath: returnPath, MaxAge: 0, HasMaxAge: false,
+		State:      state,
+		Method:     session.MethodOIDC,
+		Provider:   "corp",
+		Nonce:      strings.Repeat("n", 43),
+		Verifier:   strings.Repeat("v", 43),
+		ReturnPath: returnPath,
+		MaxAge:     0,
+		HasMaxAge:  false,
+	}
+}
+
+// TestBeginRequestProofFitsTheMethod proves that a sign-in request has a nonce
+// and a PKCE verifier for each method but CAS, and none for CAS. An empty or an
+// unknown method needs both.
+func TestBeginRequestProofFitsTheMethod(t *testing.T) {
+	t.Parallel()
+
+	f := newSessionsFixture(t)
+
+	for _, tc := range []struct {
+		method session.MethodKind
+		proof  bool
+		ok     bool
+	}{
+		{session.MethodOIDC, true, true},
+		{session.MethodOAuth, true, true},
+		{session.MethodCAS, false, true},
+		{session.MethodCAS, true, false},
+		{session.MethodOIDC, false, false},
+		{session.MethodOAuth, false, false},
+		{session.MethodSAML, false, false},
+		{"", false, false},
+		{"CAS", false, false},
+	} {
+		state, in := begin(t, "/")
+		in.Method = tc.method
+
+		if !tc.proof {
+			in.Nonce, in.Verifier = "", ""
+		}
+
+		err := f.svc.BeginRequest(t.Context(), in)
+		if tc.ok != (err == nil) || (!tc.ok && !errors.Is(err, session.ErrInvalid)) {
+			t.Errorf("begin with the method %q, proof %t = %v, want ok %t", tc.method, tc.proof, err, tc.ok)
+		}
+
+		if _, takeErr := f.svc.TakeRequest(t.Context(), state); tc.ok != (takeErr == nil) {
+			t.Errorf("take with the method %q, proof %t = %v, want ok %t", tc.method, tc.proof, takeErr, tc.ok)
+		}
 	}
 }
 

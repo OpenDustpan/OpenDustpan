@@ -15,7 +15,9 @@ import (
 func (m *Method) assertion(resp Response, pending session.PendingRedirect) (session.Assertion, error) {
 	var none session.Assertion
 
-	subject, err := attrOrUser(resp, m.subjectAttr)
+	// The subject comes from the named attribute only. An answer without it has
+	// an empty subject, which the check below refuses.
+	subject, err := attrValue(resp, m.subjectAttr)
 	if err != nil {
 		return none, err
 	}
@@ -94,7 +96,8 @@ func (m *Method) person(resp Response) (personNames, error) {
 }
 
 // attrOrUser returns the one value of the attribute attr of resp, or the
-// CAS user when attr is empty.
+// CAS user when attr is empty. It is for the user name only, which is a
+// display value. The subject never comes from the CAS user.
 func attrOrUser(resp Response, attr string) (string, error) {
 	if attr == "" {
 		return resp.User, nil

@@ -20,7 +20,7 @@ The sign-in service (internal/signinsvc) already runs one order for OIDC, plain 
 
 ## Structure
 
-- Provider settings: a `CASSettings` and a `HeaderSettings` next to `OAuthSettings` in `pkg/session`, checked by the provider validate. `OAuthSettings` loses the subject claim.
+- Provider settings: CAS fields and header fields on the provider types of `pkg/session`, checked by the provider validate. `OAuthSettings` loses the subject claim.
 - Binding of a subject: `pkg/session/provider.go:89` becomes `NormalizeEndpoint(p.UserinfoURL) + "#sub"`; CAS and header providers get their own fixed prefix, as LDAP has `ldap:`.
 - Store: the mode CHECK of `sign_in_providers` allows `cas` and `header`; the `subject_claim` column goes away; the new settings get columns. The baselines change in place, because no tag shipped a schema.
 - Build: `pkg/dustpan/storedproviders.go` builds a `casauth.Method` and a `headerauth.Method` from a stored provider.
@@ -36,7 +36,7 @@ The sign-in service (internal/signinsvc) already runs one order for OIDC, plain 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
 | Boundary check (adapter) | OAuth: subject from `sub` only. CAS: subject attribute required. Header: `jwt` mode only, peer in the list, IPv6 CIDR, X-Forwarded-For ignored. | TestPlainSubjectIsSubOnly, TestNewRefusesACASConfigWithoutASubjectAttribute, TestNewRefusesThePlainMode, TestAPeerInsideAnIPv6RangeIsTrusted, TestAForwardedForHeaderDoesNotMakeAPeerTrusted |
-| Boundary check (domain settings) | Provider validate refuses a CAS provider without a subject attribute and a header provider without a proxy list or with a plain mode. | TestValidateCASAndHeaderProviders |
+| Boundary check (domain settings) | Provider validate refuses a CAS provider without a subject attribute and a header provider without a proxy list or with a plain mode. | TestValidateCASProviders, TestValidateHeaderProviders |
 | Service use check | The service maps the missing subject and the untrusted proxy to a code and writes the peer address. | TestCompleteSubjectMissingReason, TestCompleteUntrustedProxyCodeAndPeer |
 | HTTP containment | Declared fields only (`claims.subject` refused), generic browser answer, 401 `sign-in.untrusted-proxy` for the header path, the ticket read from the query. | TestProviderRefusesASubjectClaim, TestCallbackSubjectMissingAnswersGeneric, TestHeaderSignInRefusals, TestCASCallbackRefusals |
 | Fail closed | Off by default, empty list off, unknown mode refused, store error refuses. | TestAnEmptyProxyListTurnsTheProviderOff (exists), TestHeaderSignInRefusals |
@@ -132,7 +132,7 @@ flowchart LR
 | Proxy to server | S | A client forges the trusted header. | fail closed | Off by default; an empty list turns the provider off | TestAnEmptyProxyListTurnsTheProviderOff |
 | IdP to server | S | A provider answer names a person by a claim that can change. | boundary check | OAuth subject from `sub` only; CAS subject attribute required | TestPlainSubjectIsSubOnly |
 | IdP to server | S | A provider answer names a person by a claim that can change. | encode or contain | The API refuses `claims.subject`; display claims fill display fields only | TestProviderRefusesASubjectClaim |
-| IdP to server | S | A provider answer names a person by a claim that can change. | limit | A CAS provider without a subject attribute is not valid | TestValidateCASAndHeaderProviders |
+| IdP to server | S | A provider answer names a person by a claim that can change. | limit | A CAS provider without a subject attribute is not valid | TestValidateCASProviders |
 | IdP to server | S | A provider answer names a person by a claim that can change. | authorize at point of use | The binding uses the fixed `sub` | TestCompleteSubjectMissingReason |
 | IdP to server | S | A provider answer names a person by a claim that can change. | fail closed | No `sub` gives the generic answer and no session | TestCallbackSubjectMissingAnswersGeneric |
 | Proxy to server | R | A refused header sign-in leaves no record. | boundary check | Each refusal passes `record`, which writes the entry | TestCompleteUntrustedProxyCodeAndPeer |

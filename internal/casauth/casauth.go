@@ -90,9 +90,9 @@ type Config struct {
 	ExternalURL string
 	// ProviderID names the sign-in provider. Required.
 	ProviderID string
-	// SubjectAttribute names the attribute that holds the subject. Empty
-	// uses the CAS user. A rename of the user in the CAS server then makes
-	// a new subject.
+	// SubjectAttribute names the attribute that holds the subject. Required.
+	// The CAS user is never the subject: a CAS server can rename a person,
+	// and can give the user name of one person to another.
 	SubjectAttribute string
 	// UserNameAttribute names the attribute that holds the user name. Empty
 	// uses the CAS user.
@@ -132,7 +132,8 @@ type Method struct {
 var _ session.RedirectMethod = (*Method)(nil)
 
 // New returns the method of cfg. It returns ErrConfig for a missing switch
-// or ticket store, a provider ID that is not valid, a server URL or an
+// or ticket store, a provider ID that is not valid, an empty subject
+// attribute, a server URL or an
 // external URL that is not an absolute https URL or that the egress rules
 // refuse, an attribute name outside the allowlist, or a negative timeout.
 func New(cfg Config) (*Method, error) {
@@ -185,6 +186,11 @@ func checkConfig(cfg Config) error {
 		return fmt.Errorf("%w: the store of used tickets is missing", ErrConfig)
 	case !session.ValidProviderID(cfg.ProviderID):
 		return fmt.Errorf("%w: the provider ID is not valid", ErrConfig)
+	case cfg.SubjectAttribute == "":
+		// Defense in depth: the check of the provider settings refuses an empty
+		// attribute too. This check stays so that a new caller cannot make a
+		// method with no subject attribute. It does not rely on that check.
+		return fmt.Errorf("%w: the subject attribute is missing", ErrConfig)
 	case cfg.Timeout < 0:
 		return fmt.Errorf("%w: the timeout is negative", ErrConfig)
 	}

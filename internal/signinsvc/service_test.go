@@ -108,6 +108,7 @@ func TestCompleteStartsTheSession(t *testing.T) {
 	}{
 		{"openid connect", session.MethodOIDC, principal.SourceOIDC},
 		{"plain oauth", session.MethodOAuth, principal.SourceOAuth},
+		{"cas", session.MethodCAS, principal.SourceCAS},
 		{"ldap", session.MethodLDAP, principal.SourceLDAP},
 	}
 
@@ -148,7 +149,7 @@ func TestSourceOfFailsClosed(t *testing.T) {
 
 	for _, kind := range []session.MethodKind{
 		"", "unknown", "OIDC", "oidc ", session.MethodLocalPassword, session.MethodPasskey,
-		session.MethodSAML, session.MethodCAS, session.MethodHeader,
+		session.MethodSAML, session.MethodHeader,
 	} {
 		if src, ok := signinsvc.SourceOf(kind); ok || src != "" {
 			t.Errorf("SourceOf(%q) = %q, %v, want no source", kind, src, ok)

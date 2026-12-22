@@ -64,6 +64,7 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "touch keeps the authentication time", test: testTouchKeepsAuthTime},
 		{name: "a stored sign-in provider round trips", test: testProviderRoundTrip},
 		{name: "a stored provider in the OAuth mode round trips", test: testProviderOAuthRoundTrip},
+		{name: "a stored provider in the CAS mode round trips", test: testProviderCASRoundTrip},
 		{name: "an invalid sign-in provider is refused", test: testProviderRefusesInvalid},
 		{name: "an update of a provider checks its version", test: testProviderUpdate},
 		{name: "a provider with principals is not deleted", test: testProviderDelete},
@@ -1045,12 +1046,17 @@ func testInvalidRequest(t *testing.T, s Store) {
 	cases := map[string]func(r *session.Request){
 		"a provider that is not an identifier": func(r *session.Request) { r.Provider = "" },
 		"a short nonce":                        func(r *session.Request) { r.Nonce = "abc" },
-		"a short verifier":                     func(r *session.Request) { r.Verifier = "short" },
-		"a verifier with a space":              func(r *session.Request) { r.Verifier = strings.Repeat("a", 42) + " " },
-		"a return path to another host":        func(r *session.Request) { r.ReturnPath = "//evil.example/" },
-		"an absolute return URL":               func(r *session.Request) { r.ReturnPath = "https://evil.example/" },
-		"a return path with a backslash":       func(r *session.Request) { r.ReturnPath = "/\\evil.example" },
-		"an expiry at the creation":            func(r *session.Request) { r.ExpiresAt = r.CreatedAt },
+		"a nonce and no verifier":              func(r *session.Request) { r.Verifier = "" },
+		"a verifier and no nonce":              func(r *session.Request) { r.Nonce = "" },
+		"no proof and a hostile return path": func(r *session.Request) {
+			r.Nonce, r.Verifier, r.ReturnPath = "", "", "//evil.example/"
+		},
+		"a short verifier":               func(r *session.Request) { r.Verifier = "short" },
+		"a verifier with a space":        func(r *session.Request) { r.Verifier = strings.Repeat("a", 42) + " " },
+		"a return path to another host":  func(r *session.Request) { r.ReturnPath = "//evil.example/" },
+		"an absolute return URL":         func(r *session.Request) { r.ReturnPath = "https://evil.example/" },
+		"a return path with a backslash": func(r *session.Request) { r.ReturnPath = "/\\evil.example" },
+		"an expiry at the creation":      func(r *session.Request) { r.ExpiresAt = r.CreatedAt },
 	}
 
 	for name, change := range cases {

@@ -458,6 +458,7 @@ func TestParseSource(t *testing.T) {
 		{"scim", principal.SourceSCIM},
 		{"oidc", principal.SourceOIDC},
 		{"oauth", principal.SourceOAuth},
+		{"cas", principal.SourceCAS},
 		{"builtin", principal.SourceBuiltin},
 	} {
 		src, err := principal.ParseSource(tc.text)
@@ -498,7 +499,7 @@ func TestGroupValidateRefusesABuiltinSource(t *testing.T) {
 	}
 
 	for _, source := range []principal.Source{
-		principal.SourceBuiltin, "", "Builtin", "local ", "x' OR '1'='1",
+		principal.SourceCAS, principal.SourceBuiltin, "", "Builtin", "local ", "x' OR '1'='1",
 	} {
 		g := principal.Group{
 			ID: "grp-1", Name: "ops", Description: "", Source: source,

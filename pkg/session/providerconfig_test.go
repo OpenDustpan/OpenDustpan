@@ -24,7 +24,7 @@ func validProviderConfig() session.ProviderConfig {
 	return session.ProviderConfig{
 		CreatedAt: at, UpdatedAt: at, ID: "corp", Mode: session.ModeOIDC, Issuer: "https://idp.example/realms/corp",
 		DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed"), Scopes: []string{"profile"},
-		OAuth: noOAuth(), Version: 1, AutoCreate: true, Enabled: true,
+		OAuth: noOAuth(), CASServerURL: "", CASSubjectAttribute: "", Version: 1, AutoCreate: true, Enabled: true,
 	}
 }
 

@@ -43,10 +43,10 @@ func newProviderConfig(id string) session.ProviderConfig {
 		ClientID:     "dustpan-" + id,
 		SealedSecret: []byte("sealed secret of " + id),
 		Scopes:       []string{"profile", "email"},
-		OAuth:        noOAuth(),
-		Version:      1,
-		AutoCreate:   true,
-		Enabled:      true,
+		OAuth:        noOAuth(), CASServerURL: "", CASSubjectAttribute: "",
+		Version:    1,
+		AutoCreate: true,
+		Enabled:    true,
 	}
 }
 
@@ -61,10 +61,11 @@ func equalProviderConfig(t *testing.T, got, want session.ProviderConfig) {
 	}
 }
 
-// sameProviderMode reports whether got and want have the same mode and
-// OAuth settings.
+// sameProviderMode reports whether got and want have the same mode, OAuth
+// settings and CAS settings.
 func sameProviderMode(got, want session.ProviderConfig) bool {
-	return got.Mode == want.Mode && got.OAuth == want.OAuth
+	return got.Mode == want.Mode && got.OAuth == want.OAuth && got.CASServerURL == want.CASServerURL &&
+		got.CASSubjectAttribute == want.CASSubjectAttribute
 }
 
 // sameProviderTimes reports whether got and want have the same creation
@@ -117,6 +118,53 @@ func testProviderOAuthRoundTrip(t *testing.T, s Store) {
 	}
 
 	equalProviderConfig(t, list[0], hub)
+}
+
+// testProviderCASRoundTrip proves that a provider in the CAS mode keeps its CAS
+// settings, and stays with no client ID and no client secret, through a
+// create, an update and a list. A create with no subject attribute stores
+// nothing.
+func testProviderCASRoundTrip(t *testing.T, s Store) {
+	t.Helper()
+
+	ctx := t.Context()
+	campus := newProviderConfig("campus")
+	campus.Mode, campus.Issuer, campus.ClientID = session.ModeCAS, "", ""
+	campus.SealedSecret, campus.Scopes = nil, []string{}
+	campus.CASServerURL, campus.CASSubjectAttribute = "https://cas.example/cas", ""
+
+	err := s.CreateProviderConfig(ctx, campus, providerEntry("campus", at(5)))
+	if !errors.Is(err, session.ErrInvalidProvider) {
+		t.Fatalf("create with no subject attribute = %v, want ErrInvalidProvider", err)
+	}
+
+	if _, getErr := s.GetProviderConfig(ctx, "campus"); !errors.Is(getErr, session.ErrProviderNotFound) {
+		t.Fatalf("get after a refused create = %v, want ErrProviderNotFound", getErr)
+	}
+
+	campus.CASServerURL, campus.CASSubjectAttribute = "https://cas.example/cas", "employeeNumber"
+	mustCreateProvider(t, s, campus)
+
+	got, err := s.GetProviderConfig(ctx, "campus")
+	if err != nil {
+		t.Fatalf("get provider: %v", err)
+	}
+
+	equalProviderConfig(t, got, campus)
+
+	campus.Version, campus.UpdatedAt, campus.DisplayName = 2, at(6), "Campus"
+	campus.CASServerURL, campus.CASSubjectAttribute = "https://cas.example/cas/", "employeeNumber"
+
+	if updateErr := s.UpdateProviderConfig(ctx, campus, providerEntry("campus", at(6)), nil); updateErr != nil {
+		t.Fatalf("update: %v", updateErr)
+	}
+
+	list, err := s.ListProviderConfigs(ctx)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list = %+v, %v; want campus", list, err)
+	}
+
+	equalProviderConfig(t, list[0], campus)
 }
 
 func mustCreateProvider(t *testing.T, s Store, p session.ProviderConfig) {

@@ -249,9 +249,11 @@ func (s *Sessions) SignOut(ctx context.Context, e audit.Entry, principalID, id s
 // authorization request and the binding cookie carry (NewSecret makes
 // one), the provider, the nonce and the PKCE verifier of the authorization
 // request, the return path, and the max_age of the authorization request
-// when HasMaxAge is true.
+// when HasMaxAge is true. Method is the kind of the sign-in method. Only a
+// request of MethodCAS has no nonce and no verifier, and it must have neither.
 type Begin struct {
 	State      Secret
+	Method     MethodKind
 	Provider   string
 	Nonce      string
 	Verifier   string
@@ -264,6 +266,12 @@ type Begin struct {
 // state. The request expires after RequestLifetime. It returns ErrInvalid
 // when in fails validation, and ErrAlreadyExists when the state is taken.
 func (s *Sessions) BeginRequest(ctx context.Context, in Begin) error {
+	hasProof := in.Nonce != "" || in.Verifier != ""
+	if hasProof == (in.Method == MethodCAS) {
+		return fmt.Errorf("begin sign-in: %w: the nonce and the PKCE verifier do not fit the method %q", ErrInvalid,
+			in.Method)
+	}
+
 	at := s.Now()
 	r := Request{
 		CreatedAt:  at,

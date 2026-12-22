@@ -158,6 +158,8 @@ const (
 	// SourceOAuth is a person that the first sign-in through a plain
 	// OAuth 2.0 provider made.
 	SourceOAuth Source = "oauth"
+	// SourceCAS is a person that the first sign-in through a CAS server made.
+	SourceCAS Source = "cas"
 	// SourceBuiltin is a record that the server makes at the install.
 	SourceBuiltin Source = "builtin"
 )
@@ -165,7 +167,7 @@ const (
 // ParseSource returns the Source that s names, or ErrInvalid.
 func ParseSource(s string) (Source, error) {
 	switch src := Source(s); src {
-	case SourceLocal, SourceLDAP, SourceSCIM, SourceOIDC, SourceOAuth, SourceBuiltin:
+	case SourceLocal, SourceLDAP, SourceSCIM, SourceOIDC, SourceOAuth, SourceCAS, SourceBuiltin:
 		return src, nil
 	default:
 		return "", fmt.Errorf("%w: unknown source %q", ErrInvalid, s)
@@ -755,12 +757,13 @@ func validateSource(s Source) error {
 
 // checkGroupSource returns ErrInvalid for a source that a group cannot
 // have. A group has its own allowlist: builtin is only the source of a
-// principal that the server makes at the install.
+// principal that the server makes at the install, and cas is only the source
+// of a person.
 func checkGroupSource(s Source) error {
 	switch s {
 	case SourceLocal, SourceLDAP, SourceSCIM, SourceOIDC, SourceOAuth:
 		return nil
-	case SourceBuiltin:
+	case SourceCAS, SourceBuiltin:
 		return fmt.Errorf("%w: a group cannot have the source %q", ErrInvalid, s)
 	default:
 		return fmt.Errorf("%w: unknown source %q", ErrInvalid, s)

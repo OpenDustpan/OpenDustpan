@@ -3575,21 +3575,21 @@ ORDER BY wrapper_id;
 INSERT INTO sign_in_providers (
     provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
-    username_claim, email_claim
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    username_claim, email_claim, cas_server_url, cas_subject_attribute
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING;
 
 -- name: GetSignInProvider :one
 SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
-    username_claim, email_claim
+    username_claim, email_claim, cas_server_url, cas_subject_attribute
 FROM sign_in_providers
 WHERE provider_id = ?;
 
 -- name: ListSignInProviders :many
 SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
-    username_claim, email_claim
+    username_claim, email_claim, cas_server_url, cas_subject_attribute
 FROM sign_in_providers
 ORDER BY provider_id;
 
@@ -3603,6 +3603,7 @@ SET issuer = sqlc.arg('issuer'), display_name = sqlc.arg('display_name'), client
     authorization_url = sqlc.arg('authorization_url'), token_url = sqlc.arg('token_url'),
     userinfo_url = sqlc.arg('userinfo_url'), name_claim = sqlc.arg('name_claim'),
     username_claim = sqlc.arg('username_claim'), email_claim = sqlc.arg('email_claim'),
+    cas_server_url = sqlc.arg('cas_server_url'), cas_subject_attribute = sqlc.arg('cas_subject_attribute'),
     updated_at_ms = sqlc.arg('updated_at_ms'), version = sqlc.arg('version')
 WHERE provider_id = sqlc.arg('provider_id') AND version = sqlc.arg('version') - 1;
 

@@ -44,9 +44,10 @@ const (
 // Errors of the sign-in provider routes.
 var (
 	errProviderCreateBody = errors.New(`invalid sign-in provider body: provide {"id":"...","issuer":"https://...",` +
-		`"clientID":"...","clientSecret":"..."} and optionally displayName, scopes, autoCreate and enabled`)
+		`"clientID":"...","clientSecret":"..."}, or {"id":"...","mode":"cas","cas":{"serverURL":"https://...",` +
+		`"subjectAttribute":"..."}}, and optionally displayName, scopes, autoCreate and enabled`)
 	errProviderChangeBody = errors.New(`invalid sign-in provider change: provide "version" and one or more of ` +
-		`issuer, displayName, clientID, clientSecret, scopes, autoCreate and enabled`)
+		`issuer, displayName, clientID, clientSecret, scopes, cas, autoCreate and enabled`)
 )
 
 // providerResponse is one sign-in provider on the wire. Source is "api"
@@ -74,14 +75,30 @@ type providerResponse struct {
 	// backup. Such a provider cannot sign a person in. PATCH it with
 	// {"enabled": false} to disable it.
 	IssuerRefused bool `json:"issuerRefused"`
-	// Mode is "oidc", "oauth" or "ldap". The four fields below are set for
-	// "oauth" only, and LDAP for "ldap" only.
+	// Mode is "oidc", "oauth", "cas" or "ldap". The four fields below are set
+	// for "oauth" only, CAS for "cas" only, and LDAP for "ldap" only.
 	Mode             string          `json:"mode"`
 	AuthorizationURL string          `json:"authorizationURL,omitempty"`
 	TokenURL         string          `json:"tokenURL,omitempty"`
 	UserinfoURL      string          `json:"userinfoURL,omitempty"`
 	Claims           *providerClaims `json:"claims,omitempty"`
+	CAS              *providerCAS    `json:"cas,omitempty"`
 	LDAP             *providerLDAP   `json:"ldap,omitempty"`
+}
+
+// providerCAS holds the settings of a provider in the cas mode: the base URL
+// of the CAS server and the attribute that identifies a person. The CAS user
+// never identifies a person.
+type providerCAS struct {
+	ServerURL        string `json:"serverURL"`
+	SubjectAttribute string `json:"subjectAttribute"`
+}
+
+// providerCASChange holds the CAS settings in a request. A create needs both.
+// A change keeps the value of a missing field.
+type providerCASChange struct {
+	ServerURL        *string `json:"serverURL"`
+	SubjectAttribute *string `json:"subjectAttribute"`
 }
 
 // providerClaims is the claim mapping of a provider in the oauth mode: the
@@ -113,10 +130,11 @@ type providersResponse struct {
 // providerCreateRequest is the body of a new provider. displayName is the
 // ID when absent; scopes is empty when absent; enabled is true when
 // absent; mode is "oidc" when absent. autoCreate is true when absent for
-// the oidc mode, and false for the oauth mode: any account at a plain
-// OAuth 2.0 provider can sign in. A provider in the oidc mode
+// the oidc and the cas mode, and false for the oauth mode: any account at a
+// plain OAuth 2.0 provider can sign in. A provider in the oidc mode
 // needs issuer; a provider in the oauth mode needs authorizationURL,
-// tokenURL and userinfoURL, and no issuer.
+// tokenURL and userinfoURL, and no issuer. A provider in the cas mode needs
+// cas, and has no clientID, no clientSecret and no scopes.
 type providerCreateRequest struct {
 	ID               *string               `json:"id"`
 	Mode             *string               `json:"mode"`
@@ -124,6 +142,7 @@ type providerCreateRequest struct {
 	TokenURL         *string               `json:"tokenURL"`
 	UserinfoURL      *string               `json:"userinfoURL"`
 	Claims           *providerClaimsChange `json:"claims"`
+	CAS              *providerCASChange    `json:"cas"`
 	Issuer           *string               `json:"issuer"`
 	DisplayName      *string               `json:"displayName"`
 	ClientID         *string               `json:"clientID"`
@@ -141,6 +160,7 @@ type providerChangeRequest struct {
 	TokenURL         *string               `json:"tokenURL"`
 	UserinfoURL      *string               `json:"userinfoURL"`
 	Claims           *providerClaimsChange `json:"claims"`
+	CAS              *providerCASChange    `json:"cas"`
 	Issuer           *string               `json:"issuer"`
 	DisplayName      *string               `json:"displayName"`
 	ClientID         *string               `json:"clientID"`
@@ -287,16 +307,16 @@ func (h *Handler) createProvider(
 		return none, err
 	}
 
-	if req.ID == nil || req.ClientID == nil || req.ClientSecret == nil {
+	if req.ID == nil {
+		return none, errProviderCreateBody
+	}
+
+	mode := session.ProviderMode(valueOr(req.Mode, string(session.ModeOIDC)))
+	if !req.fits(mode) {
 		return none, errProviderCreateBody
 	}
 
 	none.ID = *req.ID
-
-	mode := session.ProviderMode(valueOr(req.Mode, string(session.ModeOIDC)))
-	if mode == session.ModeOIDC && req.Issuer == nil {
-		return none, errProviderCreateBody
-	}
 
 	if mode == session.ModeOIDC {
 		if err := checkProviderIssuer(req.Issuer); err != nil {
@@ -306,7 +326,9 @@ func (h *Handler) createProvider(
 
 	in := session.ProviderInput{
 		ID: *req.ID, Mode: mode, Issuer: valueOr(req.Issuer, ""), DisplayName: valueOr(req.DisplayName, *req.ID),
-		ClientID: *req.ClientID, ClientSecret: *req.ClientSecret, Scopes: valueOr(req.Scopes, []string{}),
+		ClientID: valueOr(req.ClientID, ""), ClientSecret: valueOr(req.ClientSecret, ""),
+		Scopes: valueOr(req.Scopes, []string{}), CASServerURL: valueOr(req.CAS.serverURL(), ""),
+		CASSubjectAttribute: valueOr(req.CAS.attribute(), ""),
 		OAuth: session.OAuthSettings{
 			AuthorizationURL: valueOr(req.AuthorizationURL, ""), TokenURL: valueOr(req.TokenURL, ""),
 			UserinfoURL: valueOr(req.UserinfoURL, ""), NameClaim: req.Claims.name(),
@@ -371,6 +393,7 @@ func (h *Handler) changeProvider(
 	c := session.ProviderChange{
 		Mode: (*session.ProviderMode)(req.Mode), Issuer: req.Issuer, DisplayName: req.DisplayName,
 		ClientID: req.ClientID, ClientSecret: req.ClientSecret, Scopes: req.Scopes, OAuth: req.oauthChange(),
+		CASServerURL: req.CAS.serverURL(), CASSubjectAttribute: req.CAS.attribute(),
 		AutoCreate: req.AutoCreate, Enabled: req.Enabled, Version: *req.Version,
 	}
 
@@ -499,6 +522,7 @@ func storedProviderOf(p *session.ProviderConfig) providerResponse {
 		TokenURL:         "",
 		UserinfoURL:      "",
 		Claims:           nil,
+		CAS:              nil,
 		LDAP:             nil,
 	}
 
@@ -513,14 +537,49 @@ func storedProviderOf(p *session.ProviderConfig) providerResponse {
 		}
 	}
 
+	if p.Mode == session.ModeCAS {
+		out.CAS = &providerCAS{ServerURL: p.CASServerURL, SubjectAttribute: p.CASSubjectAttribute}
+	}
+
 	return out
+}
+
+// serverURL returns the server URL of the request, or nil when it has none.
+func (c *providerCASChange) serverURL() *string {
+	if c == nil {
+		return nil
+	}
+
+	return c.ServerURL
+}
+
+// attribute returns the subject attribute of the request, or nil when it has
+// none.
+func (c *providerCASChange) attribute() *string {
+	if c == nil {
+		return nil
+	}
+
+	return c.SubjectAttribute
+}
+
+// fits reports whether req has the fields that a new provider in mode needs: a
+// client ID and a client secret for each mode but CAS, also an issuer for OIDC,
+// and the cas object for CAS only.
+func (req *providerCreateRequest) fits(mode session.ProviderMode) bool {
+	if mode == session.ModeCAS {
+		return req.CAS != nil
+	}
+
+	return req.CAS == nil && req.ClientID != nil && req.ClientSecret != nil &&
+		(mode != session.ModeOIDC || req.Issuer != nil)
 }
 
 // empty reports whether req has no version or changes nothing.
 func (req *providerChangeRequest) empty() bool {
 	return req.Version == nil || (req.Issuer == nil && req.DisplayName == nil && req.ClientID == nil &&
 		req.ClientSecret == nil && req.Scopes == nil && req.AutoCreate == nil && req.Enabled == nil &&
-		req.Mode == nil && req.noOAuth())
+		req.Mode == nil && req.CAS.serverURL() == nil && req.CAS.attribute() == nil && req.noOAuth())
 }
 
 // noOAuth reports whether req changes no OAuth setting.
@@ -591,6 +650,7 @@ func staticProviderOf(p SignInProvider) providerResponse {
 		TokenURL:         "",
 		UserinfoURL:      "",
 		Claims:           nil,
+		CAS:              nil,
 		LDAP:             nil,
 	}
 }

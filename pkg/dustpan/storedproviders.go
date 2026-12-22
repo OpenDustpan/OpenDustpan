@@ -3,6 +3,7 @@ package dustpan
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,7 +12,9 @@ import (
 	"time"
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
+	"opendustpan.org/opendustpan/internal/casauth"
 	"opendustpan.org/opendustpan/internal/oauth"
+	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
@@ -24,6 +27,13 @@ import (
 // not apply to it. A provider of WithOIDCProvider has its own client.
 func WithSignInHTTPClient(c *http.Client) Option {
 	return func(o *settings) { o.signInHTTPClient = c }
+}
+
+// WithSignInLoopbackForTests lets the server reach the CAS server of a stored
+// provider on a loopback address, with a certificate of roots, for tests. The
+// egress rules refuse loopback otherwise. No flag and no setting reaches it.
+func WithSignInLoopbackForTests(roots *x509.CertPool) Option {
+	return func(o *settings) { o.signInLoopback, o.signInRoots = true, roots }
 }
 
 // providerStores is a store that keeps the sign-in providers of the API:
@@ -71,13 +81,31 @@ func newProviderAdmin(cfg *settings, s providerStores) (*session.ProviderAdmin, 
 // provider that is gone or disabled loses its client, and a provider that
 // a delete and a create gave the same ID and version gets a new one.
 type storedProviders struct {
-	admin *session.ProviderAdmin
-	http  *http.Client
-	tls   tlspolicy.Policy
-	now   func() time.Time
-	cache map[string]cachedProvider
-	base  string
-	mu    sync.Mutex
+	admin   *session.ProviderAdmin
+	http    *http.Client
+	tls     tlspolicy.Policy
+	now     func() time.Time
+	tickets *usedTicketStore
+	roots   *x509.CertPool
+	cache   map[string]cachedProvider
+	base    string
+	rules   egress.Rules
+	mu      sync.Mutex
+}
+
+// storedProvidersConfig holds the dependencies of storedProviders. Base is the
+// public URL. Tickets keeps the used CAS tickets, or is
+// nil: the server then makes no CAS method. RootCAs and Loopback are
+// for tests (see WithSignInLoopbackForTests): nil means the system roots.
+type storedProvidersConfig struct {
+	Admin      *session.ProviderAdmin
+	HTTPClient *http.Client
+	TLS        tlspolicy.Policy
+	Now        func() time.Time
+	Tickets    *usedTicketStore
+	RootCAs    *x509.CertPool
+	Base       string
+	Loopback   bool
 }
 
 // cachedProvider is the client of one stored record of a provider.
@@ -86,12 +114,11 @@ type cachedProvider struct {
 	record   session.ProviderConfig
 }
 
-func newStoredProviders(
-	admin *session.ProviderAdmin, base string, client *http.Client, tls tlspolicy.Policy, now func() time.Time,
-) *storedProviders {
+func newStoredProviders(cfg *storedProvidersConfig) *storedProviders {
 	return &storedProviders{
-		admin: admin, http: client, tls: tls, now: now,
-		cache: map[string]cachedProvider{}, base: base, mu: sync.Mutex{},
+		admin: cfg.Admin, http: cfg.HTTPClient, tls: cfg.TLS, now: cfg.Now, tickets: cfg.Tickets,
+		roots: cfg.RootCAs, cache: map[string]cachedProvider{}, base: cfg.Base,
+		rules: egress.Rules{Allow: nil, LoopbackForTests: cfg.Loopback}, mu: sync.Mutex{},
 	}
 }
 
@@ -139,8 +166,11 @@ func (s *storedProviders) Provider(ctx context.Context, id string) (serverapi.Si
 	}
 
 	s.mu.Lock()
+	replaced := s.cache[id]
 	s.cache[id] = cachedProvider{provider: provider, record: p}
 	s.mu.Unlock()
+
+	closeIdle(replaced.provider.Method)
 
 	return provider, true, nil
 }
@@ -190,8 +220,50 @@ func (s *storedProviders) redirect(id string) string {
 // forget drops the client of the provider id.
 func (s *storedProviders) forget(id string) {
 	s.mu.Lock()
+	dropped := s.cache[id]
 	delete(s.cache, id)
 	s.mu.Unlock()
+
+	closeIdle(dropped.provider.Method)
+}
+
+// closeIdle closes the idle connections of a method that keeps its own, so a
+// change of a provider leaves none open. A sign-in that still uses the method
+// goes on: only idle connections close.
+func closeIdle(m session.RedirectMethod) {
+	if c, ok := m.(interface{ Close() }); ok {
+		c.Close()
+	}
+}
+
+// errNoTicketStore reports a CAS provider on a server whose store cannot refuse
+// a used ticket.
+var errNoTicketStore = errors.New("the store keeps no used CAS tickets")
+
+// casMethod makes the sign-in method of the stored provider p, which is in the
+// CAS mode. Its requests go through the egress rules, over HTTPS only. The
+// service URL comes from the public URL, never from a request.
+func (s *storedProviders) casMethod(p *session.ProviderConfig) (*casauth.Method, error) {
+	if s.tickets == nil {
+		return nil, errNoTicketStore
+	}
+
+	tickets, err := session.NewStoreTickets(s.tickets, s.now)
+	if err != nil {
+		return nil, fmt.Errorf("used CAS tickets: %w", err)
+	}
+
+	method, err := casauth.New(casauth.Config{
+		TLS: s.tls, Enabled: s.enabled(p.ID), Tickets: tickets, Now: s.now, RootCAs: s.roots, Resolver: nil,
+		ServerURL: p.CASServerURL, ExternalURL: s.base, ProviderID: p.ID,
+		SubjectAttribute: p.CASSubjectAttribute, UserNameAttribute: "", NameAttribute: "",
+		EmailAttribute: "", GroupsAttribute: "", Rules: s.rules, Timeout: 0,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("CAS method: %w", err)
+	}
+
+	return method, nil
 }
 
 // sameRecord reports whether a and b are the same stored record: each
@@ -207,12 +279,13 @@ func sameTimes(a, b *session.ProviderConfig) bool {
 
 // sameSettings reports whether a and b have the same settings.
 func sameSettings(a, b *session.ProviderConfig) bool {
-	return a.Mode == b.Mode && a.Issuer == b.Issuer && a.OAuth == b.OAuth && a.DisplayName == b.DisplayName &&
+	return a.Mode == b.Mode && a.Issuer == b.Issuer && a.OAuth == b.OAuth && a.CASServerURL == b.CASServerURL &&
+		a.CASSubjectAttribute == b.CASSubjectAttribute && a.DisplayName == b.DisplayName &&
 		a.ClientID == b.ClientID && bytes.Equal(a.SealedSecret, b.SealedSecret) && slices.Equal(a.Scopes, b.Scopes) &&
 		a.AutoCreate == b.AutoCreate && a.Enabled == b.Enabled
 }
 
-// build makes the client of the stored provider p.
+// build makes the method of the stored provider p.
 func (s *storedProviders) build(ctx context.Context, p *session.ProviderConfig) (serverapi.SignInProvider, error) {
 	var none serverapi.SignInProvider
 
@@ -220,14 +293,40 @@ func (s *storedProviders) build(ctx context.Context, p *session.ProviderConfig) 
 	// mode with no method. This check stays so that a row of another version
 	// never signs a person in through the client of another mode. It comes
 	// before the read of the client secret, so such a row opens no secret.
-	if p.Mode != session.ModeOIDC && p.Mode != session.ModeOAuth {
-		return none, fmt.Errorf("sign-in provider %s: %w: the mode %q has no sign-in method", p.ID,
-			session.ErrInvalidProvider, p.Mode)
+	var (
+		method session.RedirectMethod
+		err    error
+	)
+
+	switch p.Mode {
+	case session.ModeOIDC, session.ModeOAuth:
+		method, err = s.clientMethod(ctx, p)
+	case session.ModeCAS:
+		method, err = s.casMethod(p)
+	case session.ModeSAML, session.ModeLDAP, session.ModeHeader:
+		err = fmt.Errorf("%w: the mode %q has no sign-in method", session.ErrInvalidProvider, p.Mode)
+	default:
+		err = fmt.Errorf("%w: the mode %q is not known", session.ErrInvalidProvider, p.Mode)
 	}
 
-	clientSecret, err := s.admin.ClientSecret(ctx, *p)
 	if err != nil {
 		return none, fmt.Errorf("sign-in provider %s: %w", p.ID, err)
+	}
+
+	return serverapi.SignInProvider{
+		Method: method, ID: p.ID, DisplayName: p.DisplayName, Issuer: "", ClientID: "", Scopes: nil,
+		AutoCreate: p.AutoCreate, Stored: true,
+	}, nil
+}
+
+// clientMethod makes the method of the stored provider p, which is in the
+// oidc or the oauth mode, with its client secret.
+func (s *storedProviders) clientMethod(
+	ctx context.Context, p *session.ProviderConfig,
+) (*oauth.Method, error) {
+	clientSecret, err := s.admin.ClientSecret(ctx, *p)
+	if err != nil {
+		return nil, fmt.Errorf("client secret: %w", err)
 	}
 
 	var client oauth.MethodClient
@@ -241,18 +340,15 @@ func (s *storedProviders) build(ctx context.Context, p *session.ProviderConfig) 
 	}
 
 	if err != nil {
-		return none, fmt.Errorf("sign-in provider %s: %w", p.ID, err)
+		return nil, err
 	}
 
 	method, err := redirectMethod(client, p.ID, kind, s.enabled(p.ID), s.now)
 	if err != nil {
-		return none, err
+		return nil, err
 	}
 
-	return serverapi.SignInProvider{
-		Method: method, ID: p.ID, DisplayName: p.DisplayName, Issuer: "", ClientID: "", Scopes: nil,
-		AutoCreate: p.AutoCreate, Stored: true,
-	}, nil
+	return method, nil
 }
 
 // enabled returns the switch of the stored provider id: it reads the

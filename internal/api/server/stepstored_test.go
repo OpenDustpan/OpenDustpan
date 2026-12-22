@@ -64,7 +64,7 @@ func storedProvider(id string, mode session.ProviderMode, enabled bool) session.
 		ClientID: "", SealedSecret: nil, Scopes: nil, OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		},
+		}, CASServerURL: "", CASSubjectAttribute: "",
 		Version:    1,
 		AutoCreate: false, Enabled: enabled,
 	}
@@ -102,24 +102,25 @@ func stepCheckStored(t *testing.T, configs stepConfigs, provider string, kind se
 }
 
 // TestFreshStepStoredProviders proves the rule of a stored sign-in provider:
-// an OIDC provider gives the SSO step, and a password counts while no stored
-// provider is enabled.
+// an OIDC or a CAS provider gives the SSO step, and a password counts while no
+// stored provider is enabled.
 func TestFreshStepStoredProviders(t *testing.T) {
 	t.Parallel()
 
-	oidc := storedProvider("beta", session.ModeOIDC, true)
+	for _, mode := range []session.ProviderMode{session.ModeOIDC, session.ModeCAS} {
+		t.Run("an SSO fact of a stored provider in the mode "+string(mode), func(t *testing.T) {
+			t.Parallel()
 
-	t.Run("an SSO fact of a stored OIDC provider", func(t *testing.T) {
-		t.Parallel()
-
-		configs := stepConfigs{
-			ProviderConfigStore: nil, byID: map[string]session.ProviderConfig{"beta": oidc}, list: nil,
-			getErr: nil, listErr: nil,
-		}
-		if err := stepCheckStored(t, configs, "beta", session.FreshSSO); err != nil {
-			t.Fatalf("check = %v, want nil", err)
-		}
-	})
+			configs := stepConfigs{
+				ProviderConfigStore: nil,
+				byID:                map[string]session.ProviderConfig{"beta": storedProvider("beta", mode, true)},
+				list:                nil, getErr: nil, listErr: nil,
+			}
+			if err := stepCheckStored(t, configs, "beta", session.FreshSSO); err != nil {
+				t.Fatalf("check = %v, want nil", err)
+			}
+		})
+	}
 
 	t.Run("a password while the stored providers are all disabled", func(t *testing.T) {
 		t.Parallel()

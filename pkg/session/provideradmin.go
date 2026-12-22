@@ -50,7 +50,8 @@ type SecretSealer interface {
 // ProviderInput is a new sign-in provider. ClientSecret is the secret
 // itself: the service seals it and never stores or records it. An empty
 // Mode is ModeOIDC. For ModeOAuth, an empty claim name of OAuth takes its
-// default (see OAuthSettings.WithDefaultClaims).
+// default (see OAuthSettings.WithDefaultClaims). For ModeCAS, the CAS
+// fields hold the settings, and ClientID, ClientSecret and Scopes are empty.
 type ProviderInput struct {
 	ID           string
 	Mode         ProviderMode
@@ -60,24 +61,30 @@ type ProviderInput struct {
 	ClientSecret string
 	Scopes       []string
 	OAuth        OAuthSettings
-	AutoCreate   bool
-	Enabled      bool
+	// CASServerURL and CASSubjectAttribute are the settings of ModeCAS, and
+	// empty for each other mode. See ProviderConfig.
+	CASServerURL        string
+	CASSubjectAttribute string
+	AutoCreate          bool
+	Enabled             bool
 }
 
 // ProviderChange is a change of a sign-in provider. A nil field keeps its
 // value. Version is the version that the change read. Mode cannot change:
 // a Mode that differs from the stored one is refused.
 type ProviderChange struct {
-	Mode         *ProviderMode
-	Issuer       *string
-	DisplayName  *string
-	ClientID     *string
-	ClientSecret *string
-	Scopes       *[]string
-	OAuth        OAuthChange
-	AutoCreate   *bool
-	Enabled      *bool
-	Version      int64
+	Mode                *ProviderMode
+	Issuer              *string
+	DisplayName         *string
+	ClientID            *string
+	ClientSecret        *string
+	Scopes              *[]string
+	OAuth               OAuthChange
+	CASServerURL        *string
+	CASSubjectAttribute *string
+	AutoCreate          *bool
+	Enabled             *bool
+	Version             int64
 }
 
 // OAuthChange is a change of the OAuth settings of a provider in
@@ -215,15 +222,17 @@ func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderIn
 		return ProviderConfig{}, staticError(in.ID)
 	}
 
-	if in.ClientSecret == "" {
-		return ProviderConfig{}, fmt.Errorf("%w: the client secret is required", ErrInvalidProvider)
+	mode := cmp.Or(in.Mode, ModeOIDC)
+	if err := checkClientSecret(mode, in.ClientSecret); err != nil {
+		return ProviderConfig{}, err
 	}
 
 	at := a.now().UTC()
 	p := ProviderConfig{
-		CreatedAt: at, UpdatedAt: at, ID: in.ID, Mode: cmp.Or(in.Mode, ModeOIDC), Issuer: in.Issuer,
-		DisplayName: in.DisplayName, ClientID: in.ClientID, SealedSecret: []byte{0}, Scopes: cleanScopes(in.Scopes),
-		OAuth: in.OAuth, Version: 1, AutoCreate: in.AutoCreate, Enabled: in.Enabled,
+		CreatedAt: at, UpdatedAt: at, ID: in.ID, Mode: mode, Issuer: in.Issuer,
+		DisplayName: in.DisplayName, ClientID: in.ClientID, SealedSecret: nil, Scopes: cleanScopes(in.Scopes),
+		OAuth: in.OAuth, CASServerURL: in.CASServerURL, CASSubjectAttribute: in.CASSubjectAttribute,
+		Version: 1, AutoCreate: in.AutoCreate, Enabled: in.Enabled,
 	}
 
 	if p.Mode == ModeOAuth {
@@ -231,17 +240,24 @@ func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderIn
 	}
 
 	// Validate and seal before the binding, so a refused provider binds no
-	// issuer to the ID. The placeholder secret passes the length check.
+	// issuer to the ID. The placeholder secret passes the length check. A
+	// mode with no client has no secret, so nothing is sealed for it.
+	if mode.hasClient() {
+		p.SealedSecret = []byte{0}
+	}
+
 	if err := p.Validate(); err != nil {
 		return ProviderConfig{}, err
 	}
 
-	sealed, err := a.secrets.Seal(ctx, SecretScope(p.ID), []byte(in.ClientSecret))
-	if err != nil {
-		return ProviderConfig{}, fmt.Errorf("seal the client secret of sign-in provider %s: %w", p.ID, err)
-	}
+	if mode.hasClient() {
+		sealed, err := a.secrets.Seal(ctx, SecretScope(p.ID), []byte(in.ClientSecret))
+		if err != nil {
+			return ProviderConfig{}, fmt.Errorf("seal the client secret of sign-in provider %s: %w", p.ID, err)
+		}
 
-	p.SealedSecret = sealed
+		p.SealedSecret = sealed
+	}
 
 	if err := a.bind(ctx, p.Binding(), at); err != nil {
 		return ProviderConfig{}, err
@@ -255,6 +271,19 @@ func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderIn
 	a.alert(ctx, p.ID, alertCreate, changes)
 
 	return p, nil
+}
+
+// checkClientSecret refuses an empty client secret for a mode with a client,
+// and any client secret for a mode with none.
+func checkClientSecret(mode ProviderMode, clientSecret string) error {
+	switch {
+	case mode.hasClient() && clientSecret == "":
+		return fmt.Errorf("%w: the client secret is required", ErrInvalidProvider)
+	case !mode.hasClient() && clientSecret != "":
+		return fmt.Errorf("%w: a provider in the mode %q has no client secret", ErrInvalidProvider, mode)
+	default:
+		return nil
+	}
 }
 
 // Update applies c to the provider id. It returns ErrProviderStatic,
@@ -449,8 +478,8 @@ func (a *ProviderAdmin) sealChange(ctx context.Context, p *ProviderConfig, c Pro
 		return nil
 	}
 
-	if *c.ClientSecret == "" {
-		return fmt.Errorf("%w: the client secret cannot be empty", ErrInvalidProvider)
+	if err := checkClientSecret(p.Mode, *c.ClientSecret); err != nil {
+		return err
 	}
 
 	sealed, err := a.secrets.Seal(ctx, SecretScope(p.ID), []byte(*c.ClientSecret))
@@ -522,6 +551,14 @@ func applyChange(old ProviderConfig, c ProviderChange) ProviderConfig {
 
 	p.OAuth = c.OAuth.apply(old.OAuth)
 
+	if c.CASServerURL != nil {
+		p.CASServerURL = *c.CASServerURL
+	}
+
+	if c.CASSubjectAttribute != nil {
+		p.CASSubjectAttribute = *c.CASSubjectAttribute
+	}
+
 	return p
 }
 
@@ -565,7 +602,7 @@ func providerEntry(e audit.Entry, at time.Time, id string, changes []audit.Chang
 const secretSet = "set"
 
 // createdChanges records the values of a new provider, with no old value.
-// The client secret is only "set".
+// The client secret is only "set", and a provider with none has no such value.
 func createdChanges(p ProviderConfig) []audit.Change {
 	fields := providerFields()
 	out := make([]audit.Change, 0, len(fields)+1)
@@ -576,6 +613,10 @@ func createdChanges(p ProviderConfig) []audit.Change {
 		}
 
 		out = append(out, audit.Change{Key: f.key, Old: nil, New: f.value(p), Layer: "", TakesEffect: ""})
+	}
+
+	if len(p.SealedSecret) == 0 {
+		return out
 	}
 
 	return append(out, audit.Change{Key: "clientSecret", Old: nil, New: secretSet, Layer: "", TakesEffect: ""})
@@ -618,7 +659,7 @@ func providerFields() []providerField {
 		{key: "mode", value: func(p ProviderConfig) string { return string(p.Mode) }, optional: false},
 		{key: "issuer", value: func(p ProviderConfig) string { return p.Issuer }, optional: true},
 		{key: "displayName", value: func(p ProviderConfig) string { return p.DisplayName }, optional: false},
-		{key: "clientID", value: func(p ProviderConfig) string { return p.ClientID }, optional: false},
+		{key: "clientID", value: func(p ProviderConfig) string { return p.ClientID }, optional: true},
 		{key: "scopes", value: func(p ProviderConfig) string { return strings.Join(p.Scopes, " ") }, optional: false},
 		{
 			key:      "autoCreate",
@@ -640,5 +681,11 @@ func providerFields() []providerField {
 		{key: "claims.name", value: func(p ProviderConfig) string { return p.OAuth.NameClaim }, optional: true},
 		{key: "claims.username", value: func(p ProviderConfig) string { return p.OAuth.UsernameClaim }, optional: true},
 		{key: "claims.email", value: func(p ProviderConfig) string { return p.OAuth.EmailClaim }, optional: true},
+		{key: "cas.serverURL", value: func(p ProviderConfig) string { return p.CASServerURL }, optional: true},
+		{
+			key:      "cas.subjectAttribute",
+			value:    func(p ProviderConfig) string { return p.CASSubjectAttribute },
+			optional: true,
+		},
 	}
 }

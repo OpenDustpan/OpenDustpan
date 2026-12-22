@@ -59,7 +59,16 @@ func newStoredFixtureWith(t *testing.T, wrap func(providerStores) providerStores
 		t.Fatalf("provider admin: %v", err)
 	}
 
-	lookup := newStoredProviders(admin, "https://dustpan.example", nil, tlspolicy.Policy{}, time.Now)
+	lookup := newStoredProviders(&storedProvidersConfig{
+		Admin:      admin,
+		HTTPClient: nil,
+		TLS:        tlspolicy.Policy{},
+		Now:        time.Now,
+		Tickets:    ticketStoreOf(cfg),
+		RootCAs:    nil,
+		Base:       "https://dustpan.example",
+		Loopback:   false,
+	})
 
 	return storedFixture{admin: admin, lookup: lookup}
 }
@@ -93,7 +102,7 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 		OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		},
+		}, CASServerURL: "", CASSubjectAttribute: "",
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -115,7 +124,7 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 		OAuth: session.OAuthChange{
 			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 			UsernameClaim: nil, EmailClaim: nil,
-		},
+		}, CASServerURL: nil, CASSubjectAttribute: nil,
 		Enabled: nil, Version: 1,
 	})
 
@@ -130,7 +139,7 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 		OAuth: session.OAuthChange{
 			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 			UsernameClaim: nil, EmailClaim: nil,
-		},
+		}, CASServerURL: nil, CASSubjectAttribute: nil,
 		Enabled: &disabled, Version: 2,
 	})
 
@@ -174,7 +183,7 @@ func TestStoredProvidersPlainOAuth(t *testing.T) {
 			TokenURL:         "https://hub.example/login/oauth/access_token",
 			UserinfoURL:      "https://api.hub.example/user", NameClaim: "",
 			UsernameClaim: "login", EmailClaim: "",
-		},
+		}, CASServerURL: "", CASSubjectAttribute: "",
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -204,7 +213,7 @@ func TestStoredProvidersRecreatedID(t *testing.T) {
 		OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		},
+		}, CASServerURL: "", CASSubjectAttribute: "",
 	}
 
 	if _, err := f.admin.Create(ctx, adminEntry(), in); err != nil {
@@ -248,7 +257,7 @@ func TestStoredProviderRefusesDevID(t *testing.T) {
 }
 
 // TestStoredProvidersRefuseAModeWithNoMethod sends a stored record of each
-// mode with no sign-in method straight to the build of a provider, as if the
+// mode with no sign-in method, straight to the build of a provider, as if the
 // validation of the store had let it through. The build refuses it before
 // it opens the client secret, and never builds the client of another mode.
 func TestStoredProvidersRefuseAModeWithNoMethod(t *testing.T) {
@@ -257,7 +266,7 @@ func TestStoredProvidersRefuseAModeWithNoMethod(t *testing.T) {
 	f := newStoredFixture(t)
 
 	for _, mode := range []session.ProviderMode{
-		session.ModeSAML, session.ModeCAS, session.ModeLDAP, session.ModeHeader, "", "kerberos",
+		session.ModeSAML, session.ModeLDAP, session.ModeHeader, "", "kerberos",
 	} {
 		p := session.ProviderConfig{
 			CreatedAt: time.Now(), UpdatedAt: time.Now(), ID: "beta", Mode: mode, Issuer: "https://beta.example",
@@ -265,7 +274,7 @@ func TestStoredProvidersRefuseAModeWithNoMethod(t *testing.T) {
 			Enabled: true, Version: 1, OAuth: session.OAuthSettings{
 				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 				UsernameClaim: "", EmailClaim: "",
-			},
+			}, CASServerURL: "", CASSubjectAttribute: "",
 		}
 
 		got, err := f.lookup.build(t.Context(), &p)
@@ -289,7 +298,7 @@ func TestStoredProviderSwitchFailsClosed(t *testing.T) {
 		ClientSecret: "secret", Scopes: nil, AutoCreate: true, Enabled: true, OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		},
+		}, CASServerURL: "", CASSubjectAttribute: "",
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -309,7 +318,7 @@ func TestStoredProviderSwitchFailsClosed(t *testing.T) {
 		OAuth: session.OAuthChange{
 			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 			UsernameClaim: nil, EmailClaim: nil,
-		},
+		}, CASServerURL: nil, CASSubjectAttribute: nil,
 		Enabled: &off, Version: 1,
 	})
 

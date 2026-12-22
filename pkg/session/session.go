@@ -216,7 +216,9 @@ type AccountPolicy struct {
 // Request is the state of one sign-in between its start and its callback.
 // Provider names the sign-in method. Nonce goes into the ID token, and
 // Verifier is the PKCE code verifier (RFC 7636): both are secret until the
-// callback. ReturnPath is where the browser goes after the sign-in: a path
+// callback. A request to a CAS server has neither, because the protocol has no
+// place for them: a CAS ticket is valid only for its service URL, which holds
+// the state. ReturnPath is where the browser goes after the sign-in: a path
 // of this server. MaxAge is the max_age that the start sent to the provider,
 // when HasMaxAge is true: the callback refuses an authentication older
 // than it. A request expires at ExpiresAt. A stored request works once. A
@@ -330,12 +332,23 @@ func (r Request) Validate() error {
 	switch {
 	case !ident.Valid(r.Provider, maxProviderLength):
 		return fmt.Errorf("%w: provider %q", ErrInvalid, r.Provider)
+	case r.Nonce == "" && r.Verifier == "":
+		// BeginRequest lets only a request to a CAS server have neither.
+		return r.validateReturn()
 	case !unreserved(r.Nonce, minNonceLength, maxNonceLength):
 		return fmt.Errorf("%w: the nonce is not %d to %d unreserved characters", ErrInvalid,
 			minNonceLength, maxNonceLength)
 	case !unreserved(r.Verifier, minVerifierLength, maxVerifierLength):
 		return fmt.Errorf("%w: the PKCE verifier is not %d to %d unreserved characters (RFC 7636)", ErrInvalid,
 			minVerifierLength, maxVerifierLength)
+	default:
+		return r.validateReturn()
+	}
+}
+
+// validateReturn checks the return path, the times and the max_age of r.
+func (r Request) validateReturn() error {
+	switch {
 	case !ValidReturnPath(r.ReturnPath):
 		return fmt.Errorf("%w: return path %q is not a path of this server", ErrInvalid, r.ReturnPath)
 	case r.CreatedAt.IsZero() || !r.ExpiresAt.After(r.CreatedAt):

@@ -97,7 +97,7 @@ func TestCallbackSubjectMissingAnswersGeneric(t *testing.T) {
 
 // checkOneRefusal fails unless the audit log holds exactly one refused
 // sign-in through the provider id, a failure with the reason want.
-func (e signInEnv) checkOneRefusal(t *testing.T, id, want string) audit.Entry {
+func (e signInEnv) checkOneRefusal(t *testing.T, id, want string) {
 	t.Helper()
 
 	var found []audit.Entry
@@ -126,6 +126,4 @@ func (e signInEnv) checkOneRefusal(t *testing.T, id, want string) audit.Entry {
 	if reason != want || found[0].Outcome != audit.OutcomeFailure {
 		t.Fatalf("audit reason = %q %s, want %q failure", reason, found[0].Outcome, want)
 	}
-
-	return found[0]
 }

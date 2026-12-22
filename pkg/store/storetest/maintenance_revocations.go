@@ -402,7 +402,7 @@ func revMustProviderConfig(t *testing.T, s RevocationStore, id string) {
 		OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 			UsernameClaim: "", EmailClaim: "",
-		},
+		}, CASServerURL: "", CASSubjectAttribute: "",
 		Version: 1, AutoCreate: true, Enabled: true,
 	}
 

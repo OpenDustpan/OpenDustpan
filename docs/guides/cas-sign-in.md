@@ -5,9 +5,8 @@ server. The server speaks CAS protocol 3.0. It checks the identity of the
 person at the CAS server. Then the sign-in continues as for each other
 sign-in provider: see [Console sign-in](console-sign-in.md).
 
-The server has no setting and no API route for a CAS provider yet. This
-guide gives the rules that the CAS method applies, so that you can prepare
-the CAS server.
+An administrator creates a CAS provider through the API. See
+[Create the provider](#create-the-provider).
 
 ## What you need
 
@@ -17,6 +16,43 @@ the CAS server.
   `https://cas.example.com/cas`. The server refuses a URL with `http://`,
   a query, a fragment or user information.
 - A service entry at the CAS server for the service URL of the server.
+- The name of an attribute that identifies a person and that never changes,
+  for example an employee number. The CAS server must release this attribute
+  to the server.
+
+## Create the provider
+
+Create the provider with `"mode": "cas"`. It needs the server URL and the
+subject attribute:
+
+```sh
+curl -X POST https://dustpan.example/api/server/sign-in-providers \
+  -H "Cookie: __Host-dustpan_session=$SESSION" \
+  -H "Origin: https://dustpan.example" \
+  -H "X-Dustpan-CSRF: $CSRF" \
+  -H "Content-Type: application/json" \
+  -d '{"id":"campus","mode":"cas","displayName":"Campus",
+       "cas":{"serverURL":"https://cas.example.com/cas",
+              "subjectAttribute":"employeeNumber"}}'
+```
+
+The rules:
+
+- `cas.serverURL` and `cas.subjectAttribute` are required. A request with no
+  subject attribute answers 400, and the server stores nothing.
+- A CAS provider has no `clientID`, no `clientSecret`, no `scopes` and no
+  `issuer`. A request that has one of them answers 400.
+- `autoCreate` is true when absent: the first sign-in of a person makes the
+  principal. Set `"autoCreate": false` when the CAS server also has accounts
+  of people who must not sign in. An administrator then makes each principal
+  first.
+- The server records the server URL and the subject attribute of each
+  provider ID. A change of one of them answers 409, because the same subject
+  could then name another person. Make a new provider ID instead.
+- The other rules are the same as for each stored provider. See
+  [Console sign-in](console-sign-in.md).
+
+A person starts the sign-in at `/api/server/sign-in/<provider ID>`.
 
 ## The service URL
 
@@ -69,27 +105,29 @@ the same ticket of two CAS servers counts as two tickets.
 
 | Value | Source |
 | --- | --- |
-| Subject | The attribute that you name, or the CAS user when you name none |
-| User name | The attribute that you name, or the CAS user when you name none |
-| Name | The attribute that you name, or none |
-| Email | The attribute that you name, or none |
-| Groups | The attribute that you name, or none (groups off) |
+| Subject | The attribute that you name. The attribute is required. |
+| User name | The CAS user |
+| Name | None |
+| Email | None |
+| Groups | None (groups off) |
 
-Name an attribute that does not change for the subject, for example an
-employee number. The subject identifies the principal. A new subject makes
-a new principal.
+The subject of a person is `<provider ID>:<value of the attribute>`, for
+example `campus:0001`. It identifies the principal. Name an attribute that
+does not change for the person and that the CAS server never gives to
+another person. After a change of the value, the person gets a new
+principal with no grant.
+
+The CAS user is never the subject. A CAS server can rename a person, and it
+can give the user name of one person to another person. The second person
+would then sign in as the first one. An answer with no value for the subject
+attribute fails the sign-in, also when it holds a CAS user.
 
 An attribute name has 1 to 64 characters: a letter, then letters, digits,
-`_`, `.` and `-`. An attribute for the subject, a name or the email must
-hold one value at most. Two values fail the sign-in.
+`_`, `.` and `-`. The subject attribute must hold one value. Two values
+fail the sign-in.
 
-With groups on:
-
-- An answer with no groups attribute fails the sign-in. A missing value
-  never removes memberships.
-- One empty value is an empty list.
-- More than 1000 groups, or a group of more than 256 bytes, fails the
-  sign-in.
+The provider has no setting for the name, the email address and the groups
+of a person. A CAS sign-in changes no group membership.
 
 ## A fresh sign-in
 
@@ -131,7 +169,8 @@ that holds an element. The answer must be UTF-8.
 The request to the CAS server goes through the egress rules of the server.
 The server checks the resolved address when the connection opens. A CAS
 URL whose name resolves to a private, loopback, link-local or cloud
-metadata address fails, unless an operator allowed that private range.
+metadata address fails. No setting allows a private range for a CAS server,
+so the CAS server must have a public address.
 The server follows no redirect of the CAS server.
 
 ## Errors
@@ -143,3 +182,7 @@ The server follows no redirect of the CAS server.
 | The CAS server refuses the ticket | The sign-in was refused |
 | The answer fails a check | The identity provider answer failed a check |
 | The CAS server does not answer in time, or answers `INTERNAL_ERROR` | The identity provider is not available |
+
+The browser gets the same answer for each refusal of a callback: 400 with
+`sign-in failed: start the sign-in again`. No session starts. The audit log
+holds one entry with the result from the table as its reason.

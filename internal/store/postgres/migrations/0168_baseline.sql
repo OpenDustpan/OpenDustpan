@@ -1754,7 +1754,9 @@ CREATE TABLE sign_in_providers (
     name_claim text DEFAULT ''::text NOT NULL,
     username_claim text DEFAULT ''::text NOT NULL,
     email_claim text DEFAULT ''::text NOT NULL,
-    CONSTRAINT sign_in_providers_mode_check CHECK ((mode = ANY (ARRAY['oidc'::text, 'oauth'::text])))
+    cas_server_url text DEFAULT ''::text NOT NULL,
+    cas_subject_attribute text DEFAULT ''::text NOT NULL,
+    CONSTRAINT sign_in_providers_mode_check CHECK ((mode = ANY (ARRAY['oidc'::text, 'oauth'::text, 'cas'::text])))
 );
 
 CREATE TABLE sign_in_requests (

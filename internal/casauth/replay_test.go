@@ -52,7 +52,7 @@ func TestFinishRefusesAReplayAcrossReplicasAndRestarts(t *testing.T) {
 	first := open()
 	s := setup{
 		srv: srv, method: method(first), tickets: nil, off: &atomic.Bool{}, now: now,
-		opts: options{resolve: netip.Addr{}, groups: false, subjectAttr: false},
+		opts: options{resolve: netip.Addr{}, groups: false},
 	}
 	r := s.begin(t, false)
 	ticket := srv.Issue(loginQuery(t, r).Get("service"), false, s.person(alice()), castest.AnswerSuccess)

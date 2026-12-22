@@ -1838,6 +1838,7 @@ const pkg/principal.SettingRemovalAlertWindow untyped string = "principal.remova
 const pkg/principal.SideAfter pkg/principal.Side = 2
 const pkg/principal.SideBefore pkg/principal.Side = 1
 const pkg/principal.SourceBuiltin pkg/principal.Source = "builtin"
+const pkg/principal.SourceCAS pkg/principal.Source = "cas"
 const pkg/principal.SourceLDAP pkg/principal.Source = "ldap"
 const pkg/principal.SourceLocal pkg/principal.Source = "local"
 const pkg/principal.SourceOAuth pkg/principal.Source = "oauth"
@@ -4529,6 +4530,7 @@ func pkg/dustpan.WithSecretWrapper(w pkg/secret.Wrapper) pkg/dustpan.Option
 func pkg/dustpan.WithSelfServiceBlueprints(st internal/selfservice.BlueprintStore) pkg/dustpan.Option
 func pkg/dustpan.WithSettings(store pkg/setting.Store, declarations []pkg/setting.Declaration, static pkg/setting.Static) pkg/dustpan.Option
 func pkg/dustpan.WithSignInHTTPClient(c *net/http.Client) pkg/dustpan.Option
+func pkg/dustpan.WithSignInLoopbackForTests(roots *crypto/x509.CertPool) pkg/dustpan.Option
 func pkg/dustpan.WithSinkPorts(p pkg/egress.Ports) pkg/dustpan.Option
 func pkg/dustpan.WithSinkSenders(senders ...pkg/notify.Sender) pkg/dustpan.Option
 func pkg/dustpan.WithSinkStore(st pkg/notify.SinkStore) pkg/dustpan.Option
@@ -7539,7 +7541,7 @@ type pkg/session.AccountPolicy struct{Inactivity time.Duration; DisableAccounts 
 type pkg/session.ActiveBounds struct{LastSeen time.Time; Created time.Time}
 type pkg/session.AlertStore interface{CreateSessionWithAlert(ctx context.Context, s pkg/session.Session, d pkg/session.Digest, e pkg/audit.Entry, n pkg/notify.Notification) error}
 type pkg/session.Assertion struct{AuthTime time.Time; ProviderID string; PrincipalID string; Subject string; UserName string; Email string; Method pkg/session.MethodKind; Names []string; Groups []string; Factors []pkg/session.Factor; EmailVerified bool; GroupsPresent bool; AuthTimeKnown bool}
-type pkg/session.Begin struct{State pkg/session.Secret; Provider string; Nonce string; Verifier string; ReturnPath string; MaxAge time.Duration; HasMaxAge bool}
+type pkg/session.Begin struct{State pkg/session.Secret; Method pkg/session.MethodKind; Provider string; Nonce string; Verifier string; ReturnPath string; MaxAge time.Duration; HasMaxAge bool}
 type pkg/session.BeginInput struct{ProviderID string; State string; Fresh bool}
 type pkg/session.BindGate interface{BeforeBind(ctx context.Context, subject string) error}
 type pkg/session.BreakGlassLimit func(ctx context.Context) (time.Duration, error)
@@ -7579,13 +7581,13 @@ type pkg/session.PrincipalState struct{Owner pkg/session.Owner; Policy pkg/sessi
 type pkg/session.PrincipalStateStore interface{BumpGeneration(ctx context.Context, id string, cause pkg/session.BumpCause, expected uint64, e pkg/audit.Entry) (uint64, error); PrincipalState(ctx context.Context, id string) (pkg/session.PrincipalState, error)}
 type pkg/session.ProofTarget struct{Method string; URL string}
 type pkg/session.ProofVerifier interface{Verify(ctx context.Context, raw string, want pkg/session.ProofTarget, now time.Time) (pkg/session.VerifiedProof, error)}
-type pkg/session.Provider struct{ID string; Issuer string; UserinfoURL string; DirectoryURL string}
+type pkg/session.Provider struct{ID string; Issuer string; UserinfoURL string; DirectoryURL string; CASServerURL string; CASSubjectAttribute string}
 type pkg/session.ProviderAdmin struct{}
 type pkg/session.ProviderAdminConfig struct{Store pkg/session.ProviderConfigStore; Binder pkg/session.ProviderStore; Secrets pkg/session.SecretSealer; Now func() time.Time; Guard pkg/setting.Guard; Logger *log/slog.Logger; Static []string}
-type pkg/session.ProviderChange struct{Mode *pkg/session.ProviderMode; Issuer *string; DisplayName *string; ClientID *string; ClientSecret *string; Scopes *[]string; OAuth pkg/session.OAuthChange; AutoCreate *bool; Enabled *bool; Version int64}
-type pkg/session.ProviderConfig struct{CreatedAt time.Time; UpdatedAt time.Time; ID string; Mode pkg/session.ProviderMode; Issuer string; DisplayName string; ClientID string; SealedSecret []byte; Scopes []string; OAuth pkg/session.OAuthSettings; Version int64; AutoCreate bool; Enabled bool}
+type pkg/session.ProviderChange struct{Mode *pkg/session.ProviderMode; Issuer *string; DisplayName *string; ClientID *string; ClientSecret *string; Scopes *[]string; OAuth pkg/session.OAuthChange; CASServerURL *string; CASSubjectAttribute *string; AutoCreate *bool; Enabled *bool; Version int64}
+type pkg/session.ProviderConfig struct{CreatedAt time.Time; UpdatedAt time.Time; ID string; Mode pkg/session.ProviderMode; Issuer string; DisplayName string; ClientID string; SealedSecret []byte; Scopes []string; OAuth pkg/session.OAuthSettings; CASServerURL string; CASSubjectAttribute string; Version int64; AutoCreate bool; Enabled bool}
 type pkg/session.ProviderConfigStore interface{CreateProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry) error; DeleteProviderConfig(ctx context.Context, id string, e pkg/audit.Entry, guard pkg/setting.Guard) error; DisableProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry, guard pkg/setting.Guard) error; GetProviderConfig(ctx context.Context, id string) (pkg/session.ProviderConfig, error); ListProviderConfigs(ctx context.Context) ([]pkg/session.ProviderConfig, error); UpdateProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry, guard pkg/setting.Guard) error}
-type pkg/session.ProviderInput struct{ID string; Mode pkg/session.ProviderMode; Issuer string; DisplayName string; ClientID string; ClientSecret string; Scopes []string; OAuth pkg/session.OAuthSettings; AutoCreate bool; Enabled bool}
+type pkg/session.ProviderInput struct{ID string; Mode pkg/session.ProviderMode; Issuer string; DisplayName string; ClientID string; ClientSecret string; Scopes []string; OAuth pkg/session.OAuthSettings; CASServerURL string; CASSubjectAttribute string; AutoCreate bool; Enabled bool}
 type pkg/session.ProviderMode string
 type pkg/session.ProviderSessionStore interface{CreateProviderSession(ctx context.Context, s pkg/session.Session, d pkg/session.Digest, e pkg/audit.Entry) error}
 type pkg/session.ProviderStore interface{BindProvider(ctx context.Context, id string, issuer string, at time.Time) (string, error)}
