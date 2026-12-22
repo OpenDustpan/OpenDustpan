@@ -769,8 +769,16 @@ func TestBodyRefusesAnUnitIDThatIsNotAStableID(t *testing.T) {
 
 			// The row column holds the same ID as the body, so that only the check
 			// of the ID can refuse the row.
+			// The job has no profile, because the pin of a unit holds the ID too.
 			j := fullJob(t)
-			body := damagedBody(t, `"unitID":"unt-1"`, `"unitID":`+string(idJSON))
+			j.Spec.Profiles = nil
+
+			body, err := jobstore.EncodeJobBody(&j)
+			if err != nil {
+				t.Fatalf("EncodeBody = %v", err)
+			}
+
+			body = strings.Replace(body, `"unitID":"unt-1"`, `"unitID":`+string(idJSON), 1)
 			r := jobstore.Row{
 				ID: j.ID, Namespace: "acme", NamespaceID: j.NamespaceID, UnitID: tt.id, Seq: 1, State: j.State,
 				Wait: j.Wait, Phase: j.Current, Changes: false, Operation: "", Key: j.IdempotencyKey,

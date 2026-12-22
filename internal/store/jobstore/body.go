@@ -334,7 +334,7 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 		return job.Spec{}, fmt.Errorf("%w: required labels", errBodyValue)
 	}
 
-	if out.Profiles, err = decodePins(b.Profiles); err != nil {
+	if out.Profiles, err = decodePins(unit, b.Profiles); err != nil {
 		return job.Spec{}, err
 	}
 
@@ -622,6 +622,13 @@ func decodeStateVersion(b *stateVersionBody) (*job.StateVersion, error) {
 
 // encodeBody returns the JSON body of j.
 func encodeBody(j *job.Job) (string, error) {
+	// Defense in depth: the start checks the pins too, and decodePins checks
+	// them again. This check stays so that no writer stores a job that no read
+	// accepts.
+	if err := job.CheckProfilePins(j.Spec.Unit, j.Spec.Profiles); err != nil {
+		return "", fmt.Errorf("encode job %s: %w", j.ID, err)
+	}
+
 	b := jobBody{
 		Spec:         encodeSpec(&j.Spec),
 		Reason:       j.Reason,

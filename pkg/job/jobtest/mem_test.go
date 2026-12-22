@@ -1060,6 +1060,10 @@ func (m *memDB) lookup(id job.ID) (*job.Job, bool) {
 // fence, and a first state other than queued, or awaiting-approval with no
 // dispatch.
 func (m *memDB) admit(j *job.Job, d *durable.StartRequest, fence namespace.Fence, e []audit.Entry) error {
+	if err := job.CheckProfilePins(j.Spec.Unit, j.Spec.Profiles); err != nil {
+		return fmt.Errorf("create job %s: %w", j.ID, err)
+	}
+
 	if err := m.checkFence(fence); err != nil {
 		return err
 	}

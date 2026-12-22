@@ -337,7 +337,7 @@ func checkAssigned(t *testing.T, h Harness, a *job.Assignment) {
 			a.Job.State, a.Job.Phases[0].Claims, a.Job.Phases[0].Executor, a.Plan)
 	}
 
-	if !reflect.DeepEqual(a.Job.Spec.Profiles, testPins()) {
+	if !reflect.DeepEqual(a.Job.Spec.Profiles, testPins(a.Job.Spec.Unit)) {
 		t.Fatalf("assignment profiles = %+v, want the pins of the job", a.Job.Spec.Profiles)
 	}
 

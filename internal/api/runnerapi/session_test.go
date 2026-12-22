@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -363,6 +364,43 @@ func TestOpenSession(t *testing.T) {
 				tc.run(t, newSessionEnv(t, b))
 			})
 		}
+	}
+}
+
+// TestOpenSessionNamesTheProfile proves that the assignment of a job with pins
+// names a profile, so that a launcher that cannot deliver it refuses each tool
+// step.
+func TestOpenSessionNamesTheProfile(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range backends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			pin, err := job.NewProfilePin(job.ProfilePinParams{
+				Attachment: "pat-1", Authority: "prn-base", Object: identity.NamespaceObject("acme"),
+				Root: job.ProfileRevision{ID: "prf-1", Name: "shared/base", Revision: 1}, Reads: nil,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			s := newSessionEnv(t, b)
+			s.jobs.pins = []job.ProfilePin{pin}
+
+			status, body := s.sendExchange(s.newExchange(s.runner.handoff(s.work.Operation)))
+			if status != http.StatusOK {
+				t.Fatalf("exchange = %d %s, want 200", status, body)
+			}
+
+			var resp protocol.SessionResponse
+
+			decode(t, body, &resp)
+
+			if resp.Assignment.Profile != "shared/base" {
+				t.Errorf("profile = %q, want the name of the first pin", resp.Assignment.Profile)
+			}
+		})
 	}
 }
 
