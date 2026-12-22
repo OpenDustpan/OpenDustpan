@@ -92,9 +92,10 @@ type BreakGlassPass struct {
 
 // NewBreakGlassPass returns a new pass with a new ID, for key, that names the
 // decision record that the break-glass passes, issued at at. The pass passes no
-// final gate of the installation: see WithFinalGates. It returns an error that wraps ErrInvalid when the reason is empty, longer than 500
-// characters or holds a control character, when NewBreakGlassKey would refuse
-// the key, when the record ID is not valid, or when at is the zero time.
+// final gate of the installation: see WithFinalGates. It returns an error that
+// wraps ErrInvalid when the reason is empty, longer than 500 characters or
+// holds a control character, when NewBreakGlassKey would refuse the key, when
+// the record ID is not valid, or when at is the zero time.
 func NewBreakGlassPass(reason string, key BreakGlassKey, record RecordID, at time.Time) (BreakGlassPass, error) {
 	return LoadBreakGlassPass(NewPassID(), reason, key, record, at)
 }

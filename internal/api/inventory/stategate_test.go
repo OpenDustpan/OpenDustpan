@@ -685,17 +685,30 @@ func TestStateWriteGivesThePassHeader(t *testing.T) {
 				t.Errorf("%s with %q = %d %s, want %d", rt.name, value, rec.Code, rec.Body, status)
 			}
 
-			if value == id && (len(guard.seen) != 1 || guard.seen[0].BreakGlass != id) {
-				t.Errorf("%s: the guard saw %+v, want the pass %s", rt.name, guard.seen, id)
-			}
-
-			if value != id {
-				if len(guard.seen) != 0 || len(f.pulumi.calls) != 0 {
-					t.Errorf("%s: a bad pass reached the guard or the unit", rt.name)
-				}
-
+			if checkPassHeader(t, rt.name, id, value, guard.seen, len(f.pulumi.calls)) {
 				checkGuardDenied(t, entries, rt.action)
 			}
 		}
 	}
+}
+
+// checkPassHeader checks what the guard saw of a write whose header holds
+// value, and reports whether value is a bad pass. The pass id reaches the
+// guard. A bad pass reaches neither the guard nor the unit.
+func checkPassHeader(t *testing.T, name, id, value string, seen []gate.StateWrite, reached int) bool {
+	t.Helper()
+
+	if value == id {
+		if len(seen) != 1 || seen[0].BreakGlass != id {
+			t.Errorf("%s: the guard saw %+v, want the pass %s", name, seen, id)
+		}
+
+		return false
+	}
+
+	if len(seen) != 0 || reached != 0 {
+		t.Errorf("%s: a bad pass reached the guard or the unit", name)
+	}
+
+	return true
 }

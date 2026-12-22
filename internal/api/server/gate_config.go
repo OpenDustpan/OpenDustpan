@@ -690,14 +690,8 @@ func (h *Handler) existingVersion(r *http.Request, stored func() (int64, error))
 // namespace error, which classifyNamespace maps.
 func classifyGateConfig(err error) (failure, bool) {
 	switch {
-	case errors.Is(err, gatepasssvc.ErrNoRecord):
-		return failCoded(
-			http.StatusNotFound, "no decision record of the namespace has this ID", errcode.GateNotFound,
-		), true
-	case errors.Is(err, gate.ErrUnitNotFound):
-		return failCoded(http.StatusNotFound, gateUnitNotFoundMsg, errcode.UnitNotFound), true
-	case errors.Is(err, gate.ErrNotFound):
-		return failCoded(http.StatusNotFound, gateConfigNotFoundMsg, errcode.GateNotFound), true
+	case errors.Is(err, gate.ErrUnitNotFound), errors.Is(err, gate.ErrNotFound):
+		return classifyGateMissing(err), true
 	case errors.Is(err, gate.ErrConflict):
 		return failCoded(http.StatusConflict, "the stored version changed: read it again and retry",
 			errcode.GateVersionConflict), true
@@ -718,6 +712,21 @@ func classifyGateConfig(err error) (failure, bool) {
 			errcode.GateUnavailable), true
 	default:
 		return fail(0, ""), false
+	}
+}
+
+// classifyGateMissing maps an unknown decision record, unit or configuration
+// object to its message and its code.
+func classifyGateMissing(err error) failure {
+	switch {
+	case errors.Is(err, gatepasssvc.ErrNoRecord):
+		return failCoded(
+			http.StatusNotFound, "no decision record of the namespace has this ID", errcode.GateNotFound,
+		)
+	case errors.Is(err, gate.ErrUnitNotFound):
+		return failCoded(http.StatusNotFound, gateUnitNotFoundMsg, errcode.UnitNotFound)
+	default:
+		return failCoded(http.StatusNotFound, gateConfigNotFoundMsg, errcode.GateNotFound)
 	}
 }
 

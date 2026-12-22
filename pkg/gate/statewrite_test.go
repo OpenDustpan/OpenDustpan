@@ -764,7 +764,7 @@ func TestEngineAnswerIsRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			e := newSWEnv(t, swUnits{collections: nil, labels: nil}, answersError{answers})
+			e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, answersError{answers})
 			e.putGate(t, newSWGate(atUnit, "a", "", gate.OutcomeDeny, "x").skippingErrors())
 
 			_, err := e.svc.GuardStateWrite(t.Context(), swWrite(t, "alice", "web", gate.OperationLock))
@@ -820,7 +820,7 @@ func TestEngineDoesNotAnswer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			e := newSWEnv(t, swUnits{collections: nil, labels: nil}, noAnswer())
+			e := newSWEnv(t, swUnits{ids: nil, collections: nil, labels: nil}, noAnswer())
 			for _, g := range tc.gates {
 				e.putGate(t, g)
 			}

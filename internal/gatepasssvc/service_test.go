@@ -48,14 +48,17 @@ type fakes struct {
 type (
 	recordPort struct {
 		gate.Records
+
 		f *fakes
 	}
 	gatePort struct {
 		gate.Objects[gate.Gate]
+
 		f *fakes
 	}
 	passPort struct {
 		gate.BreakGlassStore
+
 		f *fakes
 	}
 )
@@ -176,7 +179,7 @@ func newFakes(t *testing.T) *fakes {
 		allow: map[identity.Action]identity.Object{
 			"namespace:break-gate-error": identity.NamespaceObject("acme"),
 		},
-		authErr: nil, issueErr: nil, asked: map[identity.Action]identity.Object{}, issued: nil, entry: entry(),
+		authErr: nil, issueErr: nil, asked: map[identity.Action]identity.Object{}, reads: 0, issued: nil, entry: entry(),
 	}
 }
 
@@ -248,7 +251,7 @@ func checkIssueEntry(t *testing.T, e *audit.Entry, pass gate.BreakGlassPass) {
 	t.Helper()
 
 	facts := []string{
-		string(e.Kind), string(e.Action), string(e.Namespace), string(e.Outcome), e.Object, e.ObjectID, e.Reason,
+		string(e.Kind), e.Action, string(e.Namespace), string(e.Outcome), e.Object, e.ObjectID, e.Reason,
 		e.Subject, e.RequestID, e.At.String(),
 	}
 	wantFacts := []string{

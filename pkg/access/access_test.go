@@ -839,11 +839,7 @@ func checkSiteAdministratorActions(t *testing.T) {
 				continue
 			}
 
-			if slices.Contains(customOnly, a) {
-				continue
-			}
-
-			if !site.Has(a) {
+			if !slices.Contains(customOnly, a) && !site.Has(a) {
 				t.Errorf("site administrator lacks %s", a)
 			}
 		}

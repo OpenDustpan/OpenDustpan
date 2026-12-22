@@ -137,6 +137,7 @@ func TestNoAnswerToOneCheckKeepsTheOtherGates(t *testing.T) {
 		// version, so the service checks each one again.
 		e := newBreakGlassSWEnv(t, swSetup{
 			units: swUnits{
+				ids:         nil,
 				collections: nil,
 				labels:      nil,
 			},

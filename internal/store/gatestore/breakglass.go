@@ -137,7 +137,9 @@ func passOf(ns namespace.Name, found *PassRow) (gate.BreakGlassPass, error) {
 		found.ID, found.Reason, key, gate.RecordID(found.Record), time.UnixMilli(found.IssuedAtMs).UTC(),
 	)
 	if err != nil {
-		return gate.BreakGlassPass{}, fmt.Errorf("%w: a stored break-glass pass is not valid: %w", gate.ErrUnavailable, err)
+		return gate.BreakGlassPass{}, fmt.Errorf(
+			"%w: a stored break-glass pass is not valid: %w", gate.ErrUnavailable, err,
+		)
 	}
 
 	if found.PassesFinal {

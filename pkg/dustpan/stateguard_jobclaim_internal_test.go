@@ -174,7 +174,7 @@ func TestStateWriteGatesNoJobStoreAudited(t *testing.T) {
 
 	out := admitter.Admit(t.Context(), stategate.Write{
 		Principal: p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
-		Source: gate.SourceCLI, State: nil, StateErr: nil,
+		Source: gate.SourceCLI, State: nil, StateErr: nil, BreakGlass: nil,
 	}, func(_ context.Context, reason string) { reasons = append(reasons, reason) })
 
 	if out.Allowed || out.Refusal == nil || out.Code != errcode.GateDenied ||
@@ -254,7 +254,7 @@ func TestStateWriteGatesJobClaimRefusalsAudited(t *testing.T) {
 
 			out := admitter.Admit(t.Context(), stategate.Write{
 				Principal: p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
-				Source: gate.SourceCLI, State: nil, StateErr: nil,
+				Source: gate.SourceCLI, State: nil, StateErr: nil, BreakGlass: nil,
 			}, func(_ context.Context, reason string) { reasons = append(reasons, reason) })
 
 			if out.Allowed || out.Refusal == nil || out.Code != errcode.GateDenied ||
@@ -355,7 +355,7 @@ func TestStateWriteGatesJobClaimSourceRefusalsAudited(t *testing.T) {
 
 			out := admitter.Admit(t.Context(), stategate.Write{
 				Principal: p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
-				Source: gate.SourceCLI, State: nil, StateErr: nil,
+				Source: gate.SourceCLI, State: nil, StateErr: nil, BreakGlass: nil,
 			}, func(_ context.Context, reason string) { reasons = append(reasons, reason) })
 
 			if out.Allowed || out.Refusal == nil || out.Code != tt.code ||

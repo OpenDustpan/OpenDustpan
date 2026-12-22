@@ -179,7 +179,8 @@ func (s *Service) holder(ctx context.Context, p identity.Principal) (gate.Subjec
 		return subject, fmt.Errorf("break-glass pass: %w", err)
 	}
 
-	if subject.Kind != gate.PrincipalPerson || subject.Credential != gate.CredentialSession || subject.PrincipalID == "" {
+	if subject.Kind != gate.PrincipalPerson || subject.Credential != gate.CredentialSession ||
+		subject.PrincipalID == "" {
 		return subject, ErrNotPerson
 	}
 

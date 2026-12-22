@@ -95,6 +95,7 @@ func plannedUnits(t *testing.T) swUnits {
 	web := swUnit(t, "web").String()
 
 	return swUnits{
+		ids:         nil,
 		collections: map[string]collection.Name{web: "team"}, labels: map[string][]string{web: {"env=prod"}},
 	}
 }
