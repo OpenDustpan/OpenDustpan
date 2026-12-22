@@ -48,7 +48,7 @@ func newSweepWorld(t *testing.T, claims int) *sweepWorld {
 	clock.Store(1_700_000_000_000)
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: b, Versions: b, Deleted: nil, Manual: nil, Plans: claimplantest.Managed{}, Store: b,
+		Workspaces: b, Versions: b, Deleted: nil, Manual: nil, Plans: claimplantest.Managed, Store: b,
 		Now:   func() time.Time { return time.UnixMilli(clock.Load()).UTC() },
 		Lease: 0,
 	})

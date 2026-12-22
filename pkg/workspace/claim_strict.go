@@ -87,19 +87,26 @@ func (r *ClaimRegistry) proofOf(ctx context.Context, w Workspace, jobID string) 
 		return unproven, fmt.Errorf("read the plan of job %s: %w", jobID, ctx.Err())
 	case planID == "" && errors.Is(err, namespace.ErrUnavailable):
 		return unproven, fmt.Errorf("read the plan of job %s: %w", jobID, err)
-	case err != nil:
-		unproven.planID = planID
+	default:
+		return claimProof{planID: planID, strict: strictCaseOf(planID, readsData, err)}, nil
+	}
+}
 
-		return unproven, nil //nolint:nilerr // An unreadable plan is an answer: the claim is strict.
+// strictCaseOf returns the case of an answer of the plan reader. An error is an
+// answer: a plan that the server cannot read proves nothing.
+func strictCaseOf(planID string, readsData bool, err error) StrictCase {
+	switch {
+	case err != nil:
+		return StrictDataSourceUnproven
 	case planID == "":
 		// Defense in depth: the reader answers with an error for a job with no
 		// plan. This check does not rely on it, so that a claim that names no
 		// plan always takes turns.
-		return unproven, nil
+		return StrictDataSourceUnproven
 	case readsData:
-		return claimProof{planID: planID, strict: StrictDataSource}, nil
+		return StrictDataSource
 	default:
-		return claimProof{planID: planID, strict: StrictNone}, nil
+		return StrictNone
 	}
 }
 

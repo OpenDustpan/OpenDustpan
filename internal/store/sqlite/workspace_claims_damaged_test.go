@@ -72,7 +72,7 @@ func wantDamagedTouchRefused(t *testing.T, addresses string, all int) {
 		Versions:   s,
 		Deleted:    s,
 		Manual:     nil,
-		Plans:      claimplantest.Managed{},
+		Plans:      claimplantest.Managed,
 		Store:      s,
 		Now:        nil,
 		Lease:      0,

@@ -223,7 +223,7 @@ type claimMergeEnv struct {
 func newClaimMergeEnv(t *testing.T) claimMergeEnv {
 	t.Helper()
 
-	return newClaimEnv(t, claimplantest.Managed{}, "a", "b")
+	return newClaimEnv(t, claimplantest.Managed, "a", "b")
 }
 
 // newClaimEnv is newClaimMergeEnv with the plans that the registry reads and

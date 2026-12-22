@@ -165,7 +165,7 @@ func TestRegistryRenewRefusesForeignRowsOfTheStore(t *testing.T) {
 			Versions:   noVersions{},
 			Deleted:    nil,
 			Manual:     nil,
-			Plans:      claimplantest.Managed{},
+			Plans:      claimplantest.Managed,
 			Now:        func() time.Time { return now },
 			Store:      foreignRenewStore{ClaimStore: nil, claim: claim},
 			Lease:      0,

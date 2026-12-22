@@ -34,7 +34,7 @@ type strictPlans struct{}
 func (strictPlans) ReadClaimPlan(
 	ctx context.Context, ns namespace.Name, ws workspace.ID, jobID string,
 ) (string, bool, error) {
-	plan, data, err := claimplantest.Managed{}.ReadClaimPlan(ctx, ns, ws, jobID)
+	plan, data, err := claimplantest.Managed.ReadClaimPlan(ctx, ns, ws, jobID)
 
 	switch jobID {
 	case claimDataJob:

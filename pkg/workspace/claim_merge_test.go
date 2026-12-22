@@ -124,7 +124,7 @@ func TestServeClaimBase_ReturnsNamedBase(t *testing.T) {
 		Versions:   f.store,
 		Deleted:    f.store,
 		Manual:     nil,
-		Plans:      claimplantest.Managed{},
+		Plans:      claimplantest.Managed,
 		Store:      f.claims,
 		Now:        func() time.Time { return *f.now },
 		Lease:      0,
@@ -194,7 +194,7 @@ func TestReadWithoutClaim_ReturnsLatest(t *testing.T) {
 		Versions:   f.store,
 		Deleted:    f.store,
 		Manual:     nil,
-		Plans:      claimplantest.Managed{},
+		Plans:      claimplantest.Managed,
 		Store:      f.claims,
 		Now:        func() time.Time { return *f.now },
 		Lease:      0,
@@ -235,13 +235,16 @@ func TestReadWithoutClaim_ReturnsLatest(t *testing.T) {
 func registerClaim(t *testing.T, f fixture, job string, base workspace.StateVersionID, addrs ...string) {
 	t.Helper()
 
-	registerClaimWith(t, f, claimplantest.Managed{}, job, base, addrs...)
+	if err := tryRegister(t, f, claimplantest.Managed, job, base, addrs...); err != nil {
+		t.Fatalf("register claim %s: %v", job, err)
+	}
 }
 
-// registerClaimWith registers as registerClaim does, with the stored plans plans.
-func registerClaimWith(
+// tryRegister registers a claim of the job with the stored plans plans and
+// returns the error. No address means null_resource.a.
+func tryRegister(
 	t *testing.T, f fixture, plans claimplantest.Plans, job string, base workspace.StateVersionID, addrs ...string,
-) {
+) error {
 	t.Helper()
 
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
@@ -257,6 +260,9 @@ func registerClaimWith(
 	if err != nil {
 		t.Fatalf("registry: %v", err)
 	}
+	if len(addrs) == 0 {
+		addrs = []string{"null_resource.a"}
+	}
 	_, err = reg.Register(t.Context(), &workspace.RegisterClaimRequest{
 		WorkspaceID: f.ws.ID,
 		Base:        base,
@@ -268,9 +274,7 @@ func registerClaimWith(
 		ViaJobToken: false,
 		Audit:       claimMergeAudit(f.ws.Ref.Namespace),
 	}, namespace.Fence{Namespace: f.ws.Ref.Namespace, FailoverVersion: 1})
-	if err != nil {
-		t.Fatalf("register claim %s: %v", job, err)
-	}
+	return err
 }
 
 // pushPairBase pushes baseContent as the state of f, then registers one apply
@@ -755,7 +759,7 @@ func checkExpiryRefused(t *testing.T, baseContent, up string) {
 		Versions:   ef.store,
 		Deleted:    ef.store,
 		Manual:     nil,
-		Plans:      claimplantest.Managed{},
+		Plans:      claimplantest.Managed,
 		Store:      ef.claims,
 		Now:        func() time.Time { return *ef.now },
 		Lease:      0,
@@ -875,7 +879,7 @@ func registerForeignClaim(
 		Versions:   ff.store,
 		Deleted:    ff.store,
 		Manual:     nil,
-		Plans:      claimplantest.Managed{},
+		Plans:      claimplantest.Managed,
 		Store:      ff.claims,
 		Now:        func() time.Time { return *ff.now },
 		Lease:      0,
@@ -1152,7 +1156,7 @@ func registerWrapperClaim(lctx context.Context, t *testing.T, lf fixture, lbase 
 		Versions:   lf.store,
 		Deleted:    lf.store,
 		Manual:     nil,
-		Plans:      claimplantest.Managed{},
+		Plans:      claimplantest.Managed,
 		Store:      lf.claims,
 		Now:        func() time.Time { return *lf.now },
 		Lease:      0,
@@ -1849,7 +1853,7 @@ func endClaimOfJob(ctx context.Context, t *testing.T, f fixture, job string) {
 	t.Helper()
 
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: f.store, Versions: f.store, Deleted: f.store, Manual: nil, Plans: claimplantest.Managed{},
+		Workspaces: f.store, Versions: f.store, Deleted: f.store, Manual: nil, Plans: claimplantest.Managed,
 		Store: f.claims, Now: func() time.Time { return *f.now }, Lease: 0,
 	})
 	if err != nil {
@@ -2037,7 +2041,7 @@ func registerForeignUploadClaim(
 	t.Helper()
 
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: f.store, Versions: f.store, Deleted: f.store, Manual: nil, Plans: claimplantest.Managed{},
+		Workspaces: f.store, Versions: f.store, Deleted: f.store, Manual: nil, Plans: claimplantest.Managed,
 		Store: f.claims, Now: func() time.Time { return *f.now }, Lease: 0,
 	})
 	if err != nil {

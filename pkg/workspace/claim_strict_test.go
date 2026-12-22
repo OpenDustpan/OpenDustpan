@@ -25,12 +25,10 @@ func (f planFunc) ReadClaimPlan(
 }
 
 // planAnswer returns a ClaimPlans that always gives the same answer.
-//
-//nolint:ireturn // The table holds the port, also with no reader.
-func planAnswer(id string, data bool, err error) claimplantest.Plans {
-	return planFunc(func(context.Context) (string, bool, error) {
+func planAnswer(id string, data bool, err error) planFunc {
+	return func(context.Context) (string, bool, error) {
 		return id, data, err
-	})
+	}
 }
 
 // registryWith returns a registry over the store of the fixture that reads
@@ -165,7 +163,7 @@ func TestRegisterAfterAnotherPlan(t *testing.T) {
 	t.Parallel()
 
 	f := newClaimFixture()
-	first := f.register(t, f.registryWith(t, claimplantest.Managed{}), "job-1", "aws_instance.a")
+	first := f.register(t, f.registryWith(t, claimplantest.Managed), "job-1", "aws_instance.a")
 	r := f.registryWith(t, planAnswer("pln-2", false, nil))
 	newest := "pln-2"
 
@@ -216,7 +214,7 @@ func TestRegisterWithNoPlanDoesNotRelyOnTheStore(t *testing.T) {
 	t.Parallel()
 
 	f := newClaimFixture()
-	f.register(t, f.registryWith(t, claimplantest.Managed{}), "job-1", "aws_instance.a")
+	f.register(t, f.registryWith(t, claimplantest.Managed), "job-1", "aws_instance.a")
 
 	r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: f.workspaces, Versions: f.versions, Deleted: f.deleted, Manual: nil,

@@ -155,7 +155,7 @@ func buildManualWorld(t *testing.T, phase fixedPhase, reader lockReader) *manual
 		Versions:   s,
 		Deleted:    s,
 		Manual:     service,
-		Plans:      claimplantest.Managed{},
+		Plans:      claimplantest.Managed,
 		Now:        nil,
 		Lease:      0,
 		Store:      &lockAfterPreCheck{ClaimStore: s, put: put, armed: armed},

@@ -5,6 +5,7 @@ package claimplantest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"testing"
 
@@ -168,18 +169,27 @@ func Run(t *testing.T, newPlans Factory) {
 	})
 }
 
-// Managed answers for each job with a plan of managed resources alone. It serves
-// the tests of the rules that compare claims by their addresses.
-type Managed struct{}
+// FixedPlans answers for each job with a plan that reads a data source, or not.
+type FixedPlans bool
 
-// ManagedID returns the ID of the plan that Managed gives the job.
+const (
+	// Managed answers with a plan of managed resources alone. It serves the
+	// tests of the rules that compare claims by their addresses.
+	Managed FixedPlans = false
+	// DataSource answers with a plan that reads a data source.
+	DataSource FixedPlans = true
+)
+
+// ManagedID returns the ID of the plan that FixedPlans gives the job.
 func ManagedID(job string) string { return PlanID(job, 0) }
 
 // ReadClaimPlan implements Plans.
-//
-//nolint:unparam // The signature of the port.
-func (Managed) ReadClaimPlan(
-	_ context.Context, _ namespace.Name, _ workspace.ID, jobID string,
+func (p FixedPlans) ReadClaimPlan(
+	ctx context.Context, _ namespace.Name, _ workspace.ID, jobID string,
 ) (string, bool, error) {
-	return ManagedID(jobID), false, nil
+	if err := ctx.Err(); err != nil {
+		return "", false, fmt.Errorf("read the plan of job %s: %w", jobID, err)
+	}
+
+	return ManagedID(jobID), bool(p), nil
 }
