@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"net/url"
 	"runtime"
 	"slices"
 	"strconv"
@@ -358,6 +359,109 @@ func TestRepeatedStateWriteAddsNoRow(t *testing.T) {
 	if got := lab.writeRows(name); got != after {
 		t.Fatalf("the repeat: %+v, then %+v, want no new row", after, got)
 	}
+}
+
+// TestRepeatedStateWriteAfterAChange sends a state write again after the
+// installation changed between the two requests. A caller that lost its grant is
+// refused, and so is a caller that no longer holds the lock while a manual lock
+// covers the workspace. A manual lock does not stop the holder of the tool lock:
+// a repeat under that lock succeeds as the next write under it does. No repeat
+// adds a row.
+func TestRepeatedStateWriteAfterAChange(t *testing.T) {
+	t.Parallel()
+
+	lab := newLostLab(t)
+	manualLock := func(name string) {
+		lab.call(http.MethodPut, "/api/inventory/unit-lock?unit="+url.QueryEscape("opentofu:acme/"+name),
+			`{"reason":"audit"}`, http.StatusOK)
+	}
+
+	for _, tc := range []struct {
+		name string
+		// change runs between the two writes.
+		change func(name string, caller grantedToken)
+		query  string
+		status int
+	}{
+		{
+			"the caller lost the grant", func(_ string, caller grantedToken) {
+				lab.call(http.MethodDelete, "/api/server/grants/"+caller.grant, "", http.StatusNoContent)
+			}, "?ID=first", http.StatusForbidden,
+		},
+		{
+			"a manual lock after the unlock", func(name string, caller grantedToken) {
+				lab.want(tofuRequest("UNLOCK", name, "", caller.secret, tofuLock("first")), http.StatusOK)
+				manualLock(name)
+			}, "?ID=first", http.StatusConflict,
+		},
+		{
+			// The switches and the role allow a write with no lock, so only the
+			// manual lock refuses it.
+			"a manual lock and an unlocked write", func(name string, caller grantedToken) {
+				lab.want(tofuRequest("UNLOCK", name, "", caller.secret, tofuLock("first")), http.StatusOK)
+
+				lab.call(http.MethodPut, "/api/dustpan/v1/namespaces/acme/override-switches",
+					`{"allowForcedWrites":false,"allowUnlockedWrites":true}`, http.StatusOK)
+				lab.call(http.MethodPut, "/api/v2/workspaces/"+lab.workspace+"/override-switches",
+					`{"allow-forced-writes":false,"allow-unlocked-writes":true}`, http.StatusOK)
+				manualLock(name)
+			}, "", http.StatusLocked,
+		},
+		{
+			"a manual lock under the tool lock", func(name string, _ grantedToken) { manualLock(name) },
+			"?ID=first", http.StatusOK,
+		},
+	} {
+		name := lab.freshWorkspace()
+		caller := lab.grantedCaller("caller-" + name)
+
+		lab.want(tofuRequest("LOCK", name, "", caller.secret, tofuLock("first")), http.StatusOK)
+		lab.want(tofuRequest(http.MethodPost, name, "?ID=first", caller.secret, firstState), http.StatusOK)
+
+		after := lab.writeRows(name)
+
+		tc.change(name, caller)
+
+		status, answer := lab.do(tofuRequest(http.MethodPost, name, tc.query, caller.secret, firstState))
+		if status != tc.status {
+			t.Errorf("%s: the repeat = %d %s, want %d", tc.name, status, answer, tc.status)
+		}
+
+		if got := lab.writeRows(name); got.versions != after.versions {
+			t.Errorf("%s: %d versions, then %d, want no new one", tc.name, after.versions, got.versions)
+		}
+
+		if tc.status == http.StatusOK {
+			next := strings.Replace(firstState, `"serial":1`, `"serial":2`, 1)
+			lab.want(tofuRequest(http.MethodPost, name, "?ID=first", caller.secret, next), http.StatusOK)
+		}
+	}
+}
+
+// grantedToken is a token of a principal, with the ID of the one grant of it.
+type grantedToken struct{ grant, secret string }
+
+// grantedCaller makes a service principal with the role admin on the namespace.
+func (l *lostLab) grantedCaller(subject string) grantedToken {
+	l.t.Helper()
+
+	var caller, grant struct {
+		ID string `json:"id"`
+	}
+
+	l.decode(l.call(http.MethodPost, "/api/server/principals",
+		`{"subject":"`+subject+`","kind":"service"}`, http.StatusCreated), &caller)
+	l.decode(l.call(http.MethodPost, "/api/server/namespaces/acme/grants",
+		`{"subject":"principal:`+caller.ID+`","role":"admin"}`, http.StatusCreated), &grant)
+
+	var token struct {
+		Secret string `json:"secret"`
+	}
+
+	l.decode(l.call(http.MethodPost, "/api/server/principals/"+caller.ID+"/tokens",
+		`{"name":"ci"}`, http.StatusCreated), &token)
+
+	return grantedToken{grant: grant.ID, secret: token.Secret}
 }
 
 // writeRows counts the rows of one workspace that a state write can add.
