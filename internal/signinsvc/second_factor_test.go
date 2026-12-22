@@ -16,13 +16,14 @@ func asked() mfasvc.PendingSignIn {
 	return mfasvc.PendingSignIn{ExpiresAt: testNow().Add(mfa.PendingLifetime), Cookie: "sealed", Needed: true}
 }
 
-// wantPending fails unless res is a pending sign-in and no session started.
-func wantPending(t *testing.T, w *world, res *signinsvc.Result, err error) {
+// wantPending fails unless res, the result of a sign-in with no error, is a
+// pending sign-in and no session started.
+func wantPending(t *testing.T, w *world, res *signinsvc.Result) {
 	t.Helper()
 
-	if err != nil || !res.Pending.Needed || res.Session.ID != "" || res.Secret.Reveal() != "" || len(w.starts) != 0 {
-		t.Fatalf("result = needed %t, session %q, %d starts, %v; want a pending sign-in and no session",
-			res.Pending.Needed, res.Session.ID, len(w.starts), err)
+	if !res.Pending.Needed || res.Session.ID != "" || res.Secret.Reveal() != "" || len(w.starts) != 0 {
+		t.Fatalf("result = needed %t, session %q, %d starts; want a pending sign-in and no session",
+			res.Pending.Needed, res.Session.ID, len(w.starts))
 	}
 }
 
@@ -37,7 +38,11 @@ func TestLocalPasswordThatNeedsASecondFactorGivesNoSession(t *testing.T) {
 	req.Counts = []session.FailureCount{{Name: "digest", Source: "192.0.2.1"}}
 
 	res, err := w.service(t).CompleteLocal(t.Context(), req)
-	wantPending(t, w, &res, err)
+	if err != nil {
+		t.Fatalf("sign in: %v", err)
+	}
+
+	wantPending(t, w, &res)
 
 	f := w.firsts[0]
 	if f.PersonID != "prn-1" || f.Generation != 7 || !f.SSOProviderExists ||
@@ -132,7 +137,11 @@ func TestDirectoryPasswordThatNeedsASecondFactor(t *testing.T) {
 		}
 
 		res, err := h.signIn(t, "alice", "right")
-		wantPending(t, h.w, &res, err)
+		if err != nil {
+			t.Fatalf("sign in: %v", err)
+		}
+
+		wantPending(t, h.w, &res)
 	}
 
 	checkDirectoryFirst(t, &h.w.firsts[0])
