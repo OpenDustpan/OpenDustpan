@@ -43,8 +43,8 @@ Errors that the person may hit, and the command that helps:
   ```
 
   The body is JSON with the header `Content-Type: application/json`. This answers
-  the open item of ADR 209 for this version. The e2e step checks the other
-  versions of the matrix.
+  the open item of ADR 209. The versions 3.200.0 and 3.282.0 send the same body. The
+  e2e step checks each version of the matrix.
 - What the CLI does with a refusal, recorded in the same way:
 
   | Answer to `yaml/open` | `pulumi config --open` | `pulumi preview`, `pulumi up` |
@@ -123,10 +123,15 @@ The point about `unit:encrypt` is open. No other conflict.
 ## Open questions
 
 1. May a plan of a job use `unit:encrypt` on its own stack? The project owner
-   decides (ADR 462, #5888). Evidence, with Pulumi CLI 3.262.0 and a local server
-   that answers 403 to the encrypt route: `pulumi preview` prints "validating stack
-   config: [403]" and exits before the preview starts. With no secret in the profile,
-   the same command goes on.
+   decides (ADR 462, #5888). ADR 213 decision 2 says: "If the preview needs
+   `unit:encrypt`, this decision changes before the code lands." Evidence, with a
+   local server that answers 403 to the encrypt route:
+
+   | Pulumi CLI | The profile has a secret | The profile has no secret |
+   | --- | --- | --- |
+   | 3.200.0, 3.262.0, 3.282.0 | `pulumi preview` prints "validating stack config: [403]" and does not start the preview | The preview starts |
+
+   `design.md` says what a hostile program in a plan gets with the action.
 
 Considered:
 

@@ -89,6 +89,23 @@ object, and the body holds it. So each route has a check of its own that runs be
 the handler and writes the denial, as the attachment routes do. The route test holds
 an exact list of the routes with such a check.
 
+## What `unit:encrypt` gives to the code of a plan
+
+This section is for the open question. Nothing in this change depends on it yet.
+
+- It gets ciphertext of a text that it already has, for the stack of its job. The
+  ciphertext does not open in another stack (`TestCiphertextIsBoundToItsScope`).
+- It opens no value. A plan that ADR 213 decision 2 refuses `unit:decrypt` still
+  gets no secret.
+- It writes no state, no checkpoint and no config. It can cause one write: the first
+  encryption of a stack makes the data key of that stack. The first apply makes the
+  same key.
+- The encrypt routes write no audit entry.
+- It can use memory. The server limits the bytes of a batch and not the number of
+  values. A body of 8 MiB with 3,000,000 empty values made about 500 MiB of live
+  memory in a measurement. Each holder of `unit:encrypt` can do this today. A limit
+  on the number of values must land before a plan gets the action.
+
 ## Contract
 
 ```go
