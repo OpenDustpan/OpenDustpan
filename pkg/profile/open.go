@@ -354,8 +354,7 @@ func (s *Service) EndDeniedSession(ctx context.Context, a *Actor, ns namespace.N
 		return
 	}
 
-	// The denial is the answer of the caller, not a failure of this call.
-	_ = s.denySessionRead(ctx, a, ns, sid) //nolint:errcheck // It always answers the denial that the caller has.
+	s.endSession(ctx, a, ns, sid)
 }
 
 // authorizeSessionRead checks profile:open for a read of the session id.
@@ -390,13 +389,18 @@ const endSessionTimeout = 10 * time.Second
 // this entry from the entry that a refused check writes.
 const reasonSessionEnded = "the server deletes the open session after a denied read"
 
-// denySessionRead deletes the session after a refused read and answers the
-// denial. The delete and the denied entry share one transaction. A session
+// denySessionRead ends the session after a refused read and answers the denial.
+func (s *Service) denySessionRead(ctx context.Context, a *Actor, ns namespace.Name, id string) error {
+	s.endSession(ctx, a, ns, id)
+
+	return fmt.Errorf("authorize %s: %w", identity.ActionProfileOpen, identity.ErrDenied)
+}
+
+// endSession deletes the session after a refused read. The delete and the
+// denied entry share one transaction. A session
 // that does not read writes no entry and deletes nothing. A delete that fails
 // leaves the denial as the answer, and no value leaves.
-func (s *Service) denySessionRead(ctx context.Context, a *Actor, ns namespace.Name, id string) error {
-	denied := fmt.Errorf("authorize %s: %w", identity.ActionProfileOpen, identity.ErrDenied)
-
+func (s *Service) endSession(ctx context.Context, a *Actor, ns namespace.Name, id string) {
 	// A client that disconnects must not keep the session alive.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), endSessionTimeout)
 	defer cancel()
@@ -407,7 +411,7 @@ func (s *Service) denySessionRead(ctx context.Context, a *Actor, ns namespace.Na
 	// the delete the session reads as not found.
 	sess, err := s.sessions.Get(ctx, ns, id, owner, s.now().UTC())
 	if err != nil {
-		return denied
+		return
 	}
 
 	p, err := s.store.Get(ctx, ns, RefByID(sess.Root()))
@@ -419,7 +423,7 @@ func (s *Service) denySessionRead(ctx context.Context, a *Actor, ns namespace.Na
 
 	fence, err := s.fence(ctx, ns)
 	if err != nil {
-		return denied
+		return
 	}
 
 	// Defense in depth: the store deletes only the session of the owner in
@@ -433,8 +437,6 @@ func (s *Service) denySessionRead(ctx context.Context, a *Actor, ns namespace.Na
 		// wrote no entry. The denial still needs its record: write it alone.
 		s.appendRefused(ctx, fence, entry)
 	}
-
-	return denied
 }
 
 // openPayload opens the sealed answer of sess.
