@@ -77,6 +77,7 @@ default to off for `operate`. A deny cannot be overridden by a wider scope.
 - **WHEN** the person chooses always
 - **THEN** create a listed personal allow rule for that exact action and stable object ID with its own stable ID and expiry of 1, 7 (default) or 30 days or no expiry, subject to the administrator cap
 - **AND** deleting it ends its effect. A disabled scope or forbidden expiry creates no rule
+- **AND** while `freshAuthEnabled` is on, a new allow rule or a policy change that widens access needs a fresh step of the person. Without it, the server refuses the change and records one denial
 
 #### Scenario: Cut
 

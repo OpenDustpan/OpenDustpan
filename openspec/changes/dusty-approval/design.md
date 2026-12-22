@@ -50,7 +50,8 @@ storing the credential. The run, conversation and source have separate IDs.
 
 ### Proposed defaults for review
 
-These choices are inferences for this draft.
+These choices are inferences for this draft. No decision covers them. The
+[open questions](proposal.md#open-questions) name who decides each one.
 
 - Count accepted person messages and answers as activity. Polls, retries
   and Dusty's own turns cannot keep a session open. At equality the deadline
