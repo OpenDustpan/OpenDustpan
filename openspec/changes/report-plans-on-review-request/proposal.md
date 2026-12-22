@@ -1,5 +1,5 @@
 ---
-version: 7
+version: 8
 ---
 
 Issue: #890, #891, #894.
@@ -82,19 +82,30 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 **ADR 299: Review requests and change orders: one integration with the Git host** (owner-tagged (all decisions)).
 
 - Decisions that apply: 25 (current).
-- Changed by: ADR 328 extends decision 1; ADR 359 extends decision 1; ADR 359 extends decision 15; ADR 359 extends decision 25; ADR 368 changes decision 19. Chain to the end: ADR 328, ADR 359, ADR 368.
+- Changed by: ADR 328 extends decision 1; ADR 359 extends decision 1; ADR 359 extends decision 15; ADR 359 extends decision 25; ADR 368 changes decision 19. Chain to the end: ADR 328, ADR 359, ADR 368, ADR 436.
 - Current rule: this ADR, with ADR 328, 359, 368.
 - Quote: "The plan comment (owner). One comment on the review request, edited in place, with a summary and a link. By default the summary holds counts and resource addresses with their kind of change, and never a value."
 - Effect: One comment, edited in place, holds counts and addresses with their kind of change and no value.
 - Conflict: none.
 
-**ADR 359: Review requests: mirrored approvals, checks, comment commands and apply timing** (owner-tagged: decision 4).
+**ADR 359: Review requests: mirrored approvals, checks, comment commands and apply timing** (owner-tagged: decisions 3, 4 and 9).
 
-- Decisions that apply: 4 (current).
-- Changed by: -. Chain to the end: none.
-- Current rule: this ADR.
+- Decisions that apply: 3 (extended), 4 (current), 9 (extended).
+- Changed by: ADR 436 extends decisions 3 and 9. Chain to the end: ADR 436.
+- Current rule: this ADR, with ADR 436.
 - Quote: "The table in the plan comment (owner, 2026-10-18). The server edits one comment in place (ADR 299 decision 25). It has a table with one row for each unit. A row shows the status, the `+ ~ -` counts and a link to the change order."
-- Effect: The comment has one table row for each unit with status, counts and a link to the change order.
+- Effect: One required summary check and one check for each unit. The comment has one table row for each unit with status, counts and a link to the change order. Each level can set the apply timing.
+- Conflict: none.
+
+**ADR 436: The summary check of a review request and the values of the apply timing** (owner-tagged: decisions 1, 2, 3, 5 and 6).
+
+- Decisions that apply: 1 to 6.
+- Changed by: none.
+- Current rule: this ADR.
+- Quote: "The check passes only when every plan succeeded or found no changes. A failed plan or a missing plan fails it."
+- Quote: "A unit that waits for an approval does not fail the check, because the plan itself worked. The approval still blocks the apply."
+- Quote: "If a namespace or a collection forbids overrides, its setting wins. If both forbid them, the widest one wins. Else the setting closest to the stack or workspace wins."
+- Effect: The name, the states of the summary check, the timing values and their resolution follow this ADR.
 - Conflict: none.
 
 **ADR 214: A user-facing feature needs its docs page in the same pull request** (not owner-tagged).
@@ -116,6 +127,7 @@ Questions considered and answered:
 - Do comment commands belong here? No. They need their own authorization actions and identity mapping, and the issue lists them as out of scope.
 - Does the default collection change the timing levels? No. Owner decision, 13 Nov 2026 (queue P5): the default collection is a stored, audited collection. It is one normal level for the setting, with no hidden rule.
 - Which commit does the check bind to? The head commit that the plans ran on. ADR 299 decision 18 reads the head fresh, and a difference fails closed.
-- What is the summary check name? Provisional value opendustpan/plans, fixed as one constant. The docs page, the tests and the e2e step use it. A rename needs a new decision, and the owner may confirm it at review. It does not block the spec.
+- What is the summary check name? `opendustpan/plans` (ADR 436 decision 1, owner).
+- Does a unit that waits for an approval fail the summary check? No (ADR 436 decision 3, owner).
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

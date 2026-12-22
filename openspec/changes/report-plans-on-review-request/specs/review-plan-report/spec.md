@@ -2,23 +2,39 @@
 
 ### Requirement: Check and comment
 
-When the plans of a review request finish, the server SHALL publish one summary check, one check for each unit and one edited plan comment.
+When the plans of a review request start, the server SHALL publish one summary check in the state pending. When the plans finish, the server SHALL publish the end state of the summary check, one check for each unit and one edited plan comment.
 
 #### Scenario: Three units
 - **WHEN** a push touches three units and their plans finish
 - **THEN** the review request has one summary check, three unit checks and one comment
 
+#### Scenario: Plans start
+- **WHEN** the first plan of a head commit starts
+- **THEN** the review request has the summary check `opendustpan/plans` in the state pending
+
 #### Scenario: Second push
 - **WHEN** a second push finishes its plans
 - **THEN** the same comment shows the new results and no second comment exists
 
-### Requirement: Summary fails
+### Requirement: Summary check state
 
-If any unit plan fails, waits on approval or has not finished, then the server SHALL report the summary check as not passed.
+The server SHALL report the summary check `opendustpan/plans` as passed only when every unit plan succeeded or found no changes. While a unit plan has not finished, the server SHALL report it as pending, also when another unit plan failed. If every unit plan is at its end and one failed or is missing, then the server SHALL report it as failed.
 
 #### Scenario: Approval wait
-- **WHEN** one unit waits on approval
-- **THEN** the summary check does not pass and names that unit
+- **WHEN** every plan succeeded and one unit waits for an approval
+- **THEN** the summary check passes, the row of that unit says that it waits for an approval, and the apply stays blocked
+
+#### Scenario: Failed plan
+- **WHEN** every unit plan is at its end and one failed
+- **THEN** the summary check fails and names that unit
+
+#### Scenario: Missing plan
+- **WHEN** a unit that the push touches has no plan because its start was refused
+- **THEN** the summary check fails and names that unit
+
+#### Scenario: Plan still runs
+- **WHEN** one unit plan has not finished and another one failed
+- **THEN** the summary check is pending
 
 #### Scenario: No change
 - **WHEN** a plan has no change
