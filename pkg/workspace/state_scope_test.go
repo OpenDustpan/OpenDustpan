@@ -641,6 +641,7 @@ func serviceWith(t *testing.T, f fixture, states workspace.StateStore) *workspac
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Workspaces:         f.store,
 		States:             states,
 		Blobs:              f.blobs,
