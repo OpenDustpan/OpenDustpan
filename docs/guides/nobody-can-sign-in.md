@@ -217,15 +217,17 @@ new_password new-admin.json
 ```
 
 After an error with a code that starts with `password.`, run the command again
-with another password. The code in the file stays valid. Then sign in:
+with another password. The code in the file stays valid. The error
+`local-user.password-sign-in-off` says that a provider is on. When the provider
+is broken, do step 3 and then run `new_password` again. Then sign in:
 
 ```sh
 sign_in recovery-admin
 ```
 
-Expect a number of grants above 0. The error
-`local-user.password-sign-in-off` says that a provider is on, and the error
-`local-user.second-factor-required` says the same. Use step 7 when the provider
+Expect a number of grants above 0. Here, the errors
+`local-user.password-sign-in-off` and `local-user.second-factor-required` say
+that a provider is on. Use step 7 when the provider
 works. Use step 3 when it does not.
 
 When the provider is broken, stop here and repair the provider with this
@@ -352,7 +354,20 @@ An answer `401` to `temp_api` says that the temporary administrator ended
 already. The session of `sign_in` can then send its requests:
 
 ```sh
+TEMP_ENDED=yes
 temp_api() { api "$@"; }
+```
+
+This can be the session of the new user. So after this command, do "Delete the
+new user" last, and skip "Sign out". The block of that part refuses until the
+temporary administrator is deleted.
+
+When `api` answers `401` too, the administrator who stays does the rest in the
+console: read the audit log, and delete `recovery-temp` and the new user. Then
+delete the files of the token, and go on with the last block of this guide:
+
+```sh
+rm temp-admin.txt temp-admin.header
 ```
 
 ### Delete the new user
@@ -361,8 +376,12 @@ Delete the new user of step 4, unless this account is the administrator who
 stays:
 
 ```sh
-temp_api -X DELETE "$DUSTPAN_URL/api/server/principals/$(jq -r .principal new-admin.json)" &&
-  echo "The new user is deleted."
+if [ -n "$TEMP_ENDED" ] && [ -e temp-admin.header ]; then
+  echo "Delete the temporary administrator first." >&2
+else
+  temp_api -X DELETE "$DUSTPAN_URL/api/server/principals/$(jq -r .principal new-admin.json)" &&
+    echo "The new user is deleted."
+fi
 ```
 
 ### Read the audit log
@@ -388,6 +407,7 @@ user of step 4, the field `subject` in `new-admin.json` holds this value:
 | `local:lus-` and an ID | `password.reset-refused` | 4 and 5: a password that a rule refused |
 | A person of the provider | `session:sign-in` | 7 and 8: a sign-in with the browser |
 | `sign-in:local` | `sign-in.password-failed` | A sign-in with a wrong password, also before this guide |
+| `sign-in:local` | `password.reset-refused` | 4 and 5: a second use of a code. The object is `local-user:unknown` |
 | `local:lus-` and an ID | `password.reset-created` | 5: the reset code |
 | `local:lus-` and an ID, or `recovery-temp` | `server:manage-principals` | 6 and 8: the deletion of an account |
 

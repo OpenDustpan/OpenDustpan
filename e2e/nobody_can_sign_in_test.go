@@ -30,6 +30,9 @@ const (
 	// recoveryBlocked is a password that the rules refuse: it holds the name
 	// of the product.
 	recoveryBlocked = "violet-dustpan-tin-81-ledger"
+	// onlyRemoveToken is the whole block that deletes the files of the token.
+	// Another block holds the same command.
+	onlyRemoveToken = "rm temp-admin.txt temp-admin.header\n"
 )
 
 // TestNobodyCanSignInGuide runs the shell blocks of the guide "Nobody can sign
@@ -302,13 +305,18 @@ func recoveryAuditTable(page string) []recoveryAuditRow {
 	return rows
 }
 
-// find returns the one block of the section that holds text.
+// find returns the block of the section that is text, else the one block that
+// holds text.
 func (g recoveryGuide) find(t *testing.T, section, text string) string {
 	t.Helper()
 
 	var found []string
 
 	for _, b := range g.blocks[section] {
+		if b == text {
+			return b
+		}
+
 		if strings.Contains(b, text) {
 			found = append(found, b)
 		}
@@ -618,11 +626,7 @@ func (r *recoveryRun) endRecovery(t *testing.T, session bool) {
 		r.fails(t, pageStep("8", "sign-out"), "curl: (")
 	}
 
-	r.passes(t, pageStep("8", "rm -r"))
-
-	if _, err := os.Stat(r.private()); !os.IsNotExist(err) {
-		t.Errorf("the private directory is still there: %v", err)
-	}
+	r.deletesFiles(t)
 }
 
 // private returns the directory of step 1.
@@ -756,6 +760,11 @@ func (r *recoveryRun) lostPassword(t *testing.T) {
 	}
 
 	r.passes(t, pageStep("5", "new_password").types(e2eNewPassword, e2eNewPassword), "The password is set.")
+
+	if !r.fresh {
+		// The operator sends the code of the new user a second time.
+		r.fails(t, pageStep("4", "new_password").types(e2ePassword, e2ePassword), "local-user.code-invalid")
+	}
 
 	r.usualFresh(t)
 	r.passes(t, pageStep("8", "diff"), "The fresh step is as before.")
@@ -923,25 +932,63 @@ func (r *recoveryRun) brokenProvider(t *testing.T) {
 
 		r.env.SetFreshAuthEnabled("false")
 	})
-	r.newUser(t)
+	user := r.newUser(t)
 	r.newAdministrator(t)
 
 	r.restart(t, func() { restore(); r.env.SetFreshAuthEnabled("") })
 	r.passes(t, pageStep("8", "diff"), "The fresh step is as before.")
 
 	b := newBrowser(t, r.env)
-	b.signIn(t)
+	sess := b.signIn(t)
 	b.wantGrants(t)
 
-	r.passes(t, pageStep("8", "new-admin.json"), "The new user is deleted.")
-	r.endRecovery(t, false)
+	if r.env.Store() == e2e.StoreSQLite {
+		r.consoleCleanUp(t, b, sess, user)
+	} else {
+		r.passes(t, pageStep("8", "new-admin.json"), "The new user is deleted.")
+		r.endRecovery(t, false)
+	}
+
 	b.wantGrants(t)
 	r.refused(t, recoveryAdmin, "local-user.password-sign-in-off")
+}
+
+// consoleCleanUp is the end of step 8 when no credential of the shell works:
+// the administrator of the provider deletes both accounts in the console, and
+// the operator deletes the files.
+func (r *recoveryRun) consoleCleanUp(t *testing.T, b browser, sess e2eSession, user localPerson) {
+	t.Helper()
+
+	r.checkAuditLog(t)
+
+	for _, id := range []string{r.principalOf(t, "recovery-temp"), user.Principal} {
+		a := b.do(t, b.server, http.MethodDelete, b.env.URL+"/api/server/principals/"+id,
+			http.Header{"Origin": {b.env.URL}, "X-Dustpan-Csrf": {sess.CSRFToken}})
+		if a.status != http.StatusNoContent {
+			t.Fatalf("delete %s in the console = %d, want 204: %s", id, a.status, a.body)
+		}
+	}
+
+	r.passes(t, pageStep("8", onlyRemoveToken))
+	r.deletesFiles(t)
+}
+
+// deletesFiles runs the last block of step 8.
+func (r *recoveryRun) deletesFiles(t *testing.T) {
+	t.Helper()
+
+	r.passes(t, pageStep("8", "rm -r"))
+
+	if _, err := os.Stat(r.private()); !os.IsNotExist(err) {
+		t.Errorf("the private directory is still there: %v", err)
+	}
 }
 
 // brokenStoredProvider runs the row of a broken provider that an administrator
 // made with the API: step 3 disables it and step 8 enables it. The test
 // provider does not answer, so the run has no sign-in of its administrator.
+// The temporary administrator ends before the clean-up, so the session of the
+// new user does it.
 func (r *recoveryRun) brokenStoredProvider(t *testing.T) {
 	t.Helper()
 
@@ -953,13 +1000,55 @@ func (r *recoveryRun) brokenStoredProvider(t *testing.T) {
 
 	r.refused(t, "alice", "local-user.password-sign-in-off")
 	r.temporaryAdministrator(t)
+
+	user := r.newUser(t)
+
+	// The operator forgot step 3. The code in the file stays valid.
+	r.fails(t, pageStep("4", "new_password").types(e2ePassword, e2ePassword), "local-user.password-sign-in-off")
 	r.passes(t, pageStep("3", ".providers[]"), `"id": "`+e2e.StoredSignInProvider+`"`)
 	r.passes(t, pageStep("3", "enabled: false").with("<provider>", e2e.StoredSignInProvider), `"enabled": false`)
-
-	r.newUser(t)
 	r.newAdministrator(t)
 
 	r.passes(t, pageStep("8", "enabled: true").with("<provider>", e2e.StoredSignInProvider), `"enabled": true`)
 	r.refused(t, recoveryAdmin, "local-user.password-sign-in-off")
-	r.endRecovery(t, false)
+	r.endedCleanUp(t, user)
+}
+
+// endedCleanUp is the end of step 8 after the temporary administrator ended:
+// the session of the new user deletes the temporary administrator first and
+// its own account last.
+func (r *recoveryRun) endedCleanUp(t *testing.T, user localPerson) {
+	t.Helper()
+
+	// The block that the session of the new user sends its requests with.
+	const session = "temp_api() {"
+
+	r.checkAuditLog(t)
+
+	// A disabled principal gets the answer of an ended one, with no wait for
+	// the expiry.
+	status, answer, err := r.env.ServerAPIStatus(t.Context(), http.MethodPost,
+		"/api/server/principals/"+r.principalOf(t, "recovery-temp")+"/disable", "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("end the temporary administrator = %d, %v: %s", status, err, answer)
+	}
+
+	r.fails(t, pageStep("8", "pageSize=200"), "curl: (22) The requested URL returned error: 401")
+
+	// The wrong order must not delete the account of the session.
+	r.fails(t, pageStep("8", session, "new-admin.json"), "Delete the temporary administrator first.")
+
+	log := r.passes(t, pageStep("8", session, "pageSize=200"))
+	if !strings.Contains(log, "\t@host\tserver:manage-principals\t") {
+		t.Fatalf("the audit log does not show the host command:\n%s", log)
+	}
+
+	r.passes(t, pageStep("8", session, "TEMP_ADMIN="), "The temporary administrator is deleted.")
+	r.passes(t, pageStep("8", session, "new-admin.json"), "The new user is deleted.")
+	r.deletesFiles(t)
+
+	if slices.ContainsFunc(callHostPrincipals(t.Context(), t, r.env, r.env.AdminToken()).Principals,
+		func(p e2eHostPrincipal) bool { return p.ID == user.Principal || p.Subject == "recovery-temp" }) {
+		t.Fatal("an account of the recovery is still there")
+	}
 }
