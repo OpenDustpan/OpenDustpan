@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"opendustpan.org/opendustpan/internal/exprtext"
 )
 
 // newProfileTree returns an empty open tree.
@@ -177,7 +179,12 @@ func (r *openResolver) computeTemplate(
 		// The checks read the expression with its quoted strings blanked:
 		// text in quotes names no path. refsInText reads template text, so
 		// the inner expression goes back in its delimiters.
-		for _, ref := range refsInText("${" + blankQuoted(inner) + "}") {
+		bare, err := exprtext.BlankQuoted(inner)
+		if err != nil {
+			return nil, fmt.Errorf("%w: profile %q: %w", ErrReference, p.Name, err)
+		}
+
+		for _, ref := range refsInText("${" + bare + "}") {
 			if !pathExists(values, ref) {
 				return nil, fmt.Errorf(
 					"%w: profile %q reads a path that is not in values: %s",
@@ -444,91 +451,6 @@ func splitPlaceholder(source string, next int) (string, int, error) {
 	}
 
 	return "", 0, fmt.Errorf("%w: an expression never ends: %q", ErrReference, source)
-}
-
-// blankQuoted blanks the quoted strings of an expression with spaces: text
-// in quotes names no path and no name outside values. A quoted span that is
-// an index key (after "["), such as values["db-host"], stays: it names the
-// key that the expression reads.
-func blankQuoted(source string) string {
-	var sb strings.Builder
-
-	sb.Grow(len(source))
-
-	scan := quoteScan{quote: 0, escaped: false, index: false}
-
-	for i := range len(source) {
-		scan.step(source[i], &sb)
-	}
-
-	return sb.String()
-}
-
-// quoteScan holds the quoted-string state of blankQuoted.
-type quoteScan struct {
-	quote   byte
-	escaped bool
-	// index reports a "[" as the last byte outside a string: the next quoted
-	// span is an index key.
-	index bool
-}
-
-// step writes one byte of source to sb, blanking quoted text that is not an
-// index key.
-func (q *quoteScan) step(c byte, sb *strings.Builder) {
-	if q.quote != 0 {
-		q.stepInside(c, sb)
-
-		return
-	}
-
-	q.stepOutside(c, sb)
-}
-
-// stepInside writes one byte inside a quoted span.
-func (q *quoteScan) stepInside(c byte, sb *strings.Builder) {
-	if q.index {
-		sb.WriteByte(c)
-	} else {
-		sb.WriteByte(' ')
-	}
-
-	q.quote, q.escaped = advanceQuote(q.quote, q.escaped, c)
-}
-
-// stepOutside writes one byte outside a quoted span.
-func (q *quoteScan) stepOutside(c byte, sb *strings.Builder) {
-	switch c {
-	case '"', '\'', '`':
-		q.quote, q.escaped = c, false
-
-		if q.index {
-			sb.WriteByte(c)
-		} else {
-			sb.WriteByte(' ')
-		}
-	default:
-		sb.WriteByte(c)
-
-		if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
-			q.index = c == '['
-		}
-	}
-}
-
-// advanceQuote moves the quoted-string state past c: it answers the quote
-// and escaped values after c.
-func advanceQuote(quote byte, escaped bool, c byte) (byte, bool) {
-	switch {
-	case escaped:
-		return quote, false
-	case c == '\\':
-		return quote, true
-	case c == quote:
-		return 0, false
-	default:
-		return quote, false
-	}
 }
 
 // selectPaths answers the session leaves of tree: the asked paths, or every

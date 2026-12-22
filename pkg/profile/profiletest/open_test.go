@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -491,7 +492,6 @@ func TestOpenMarksEachFormOfARead(t *testing.T) {
 		"parentheses":                  "(values).g.k",
 		"list":                         "[values][0].g.k",
 		"spaces":                       "values . g . k",
-		"comment":                      "values/**/.g.k",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -517,6 +517,61 @@ func TestOpenMarksEachFormOfARead(t *testing.T) {
 				t.Error("the session holds a value that comes from a never-store secret")
 			}
 		})
+	}
+}
+
+// TestOpenRefusesTextThatHidesARead sends reads that a scan of the text can take
+// for quoted text. The open refuses each one, and its error does not hold the
+// secret.
+func TestOpenRefusesTextThatHidesARead(t *testing.T) {
+	t.Parallel()
+
+	for name, x := range map[string]string{
+		"apostrophe in a comment":      "/* don't log */ values.g.k /* it's a secret */",
+		"quote in a comment":           `/* " */ values.g.k /* " */`,
+		"line comment":                 "// it's\n values.g.k // it's",
+		"comment with no quote":        "values/**/.g.k",
+		"backslash between backticks":  "`\\` + values.g.k + ``",
+		"key in a comment":             "/* values[' */ values.g.k /* '] */",
+		"environment behind a comment": "/* ' */ $env.values.g.k /* ' */",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fx := newOpenFixture(t)
+			createOpenProfile(t, fx, "root", "schemaVersion: 1\nvalues:\n"+
+				"  g:\n    k: { $secret: "+openSecret+", $neverStore: true }\n"+
+				"  \" */ values.g.k /* \": decoy\n"+
+				"  x: "+strconv.Quote("${ "+x+" }")+"\n")
+
+			_, err := openRoot(t, fx)
+			if !errors.Is(err, profile.ErrReference) || strings.Contains(err.Error(), openSecret) {
+				t.Errorf("the open does not refuse the text, or its error holds the secret: %t",
+					errors.Is(err, profile.ErrReference))
+			}
+
+			if n := len(fx.m.sessions); n != 0 {
+				t.Errorf("sessions = %d, want 0", n)
+			}
+		})
+	}
+}
+
+// TestOpenMarksAReadBetweenTwoKeys puts a read between two index keys that look
+// like one key with a decoy value.
+func TestOpenMarksAReadBetweenTwoKeys(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "root", "schemaVersion: 1\nvalues:\n"+
+		"  g:\n    k: { $secret: "+openSecret+" }\n"+
+		"  \"`], values.g.k, [\\\"\": decoy\n"+
+		"  x: "+strconv.Quote("${ [[`values['`], values.g.k, [\"']\"]][0][0] }")+"\n"+
+		"  y: "+strconv.Quote("${ [[`values['`], values.g.k, [\"']\"]][1] }")+"\n")
+
+	_, data := openRef(t, fx)
+	if data.Values["y"] != openSecret || !data.Secrets["y"] {
+		t.Errorf("y is the secret: %t, its mark: %t", data.Values["y"] == openSecret, data.Secrets["y"])
 	}
 }
 

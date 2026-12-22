@@ -2,6 +2,7 @@ package profile_test
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -423,4 +424,23 @@ func mustDoc(t *testing.T, text string) *profile.Document {
 	}
 
 	return d
+}
+
+// TestRoutingChangesSeesAReadBetweenQuotes changes a value that an export reads
+// through a text that a scan can take for one quoted key.
+func TestRoutingChangesSeesAReadBetweenQuotes(t *testing.T) {
+	t.Parallel()
+
+	for name, x := range map[string]string{
+		"two strings":  `"values['" + values.g.k + "']"`,
+		"two comments": "/* values[' */ values.g.k /* '] */",
+	} {
+		doc := "schemaVersion: 1\nvalues:\n  g: { k: one }\n  x: " + strconv.Quote("${ "+x+" }") +
+			"\nexports:\n  variables: { A: \"${ values.x }\" }\n"
+
+		after := strings.Replace(doc, "k: one", "k: two", 1)
+		if got := profile.RoutingChanges(mustDoc(t, doc), mustDoc(t, after)); len(got) == 0 {
+			t.Errorf("%s: a change of the value that the export reads is no routing change", name)
+		}
+	}
 }

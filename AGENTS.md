@@ -77,6 +77,7 @@ internal/              code that is not part of the SDK
                        domain packages and helpers that the SDK port closure does not reach
   calendar/, chatops/, cost/, freeze/, incident/, oncall/, policy/, quota/, selfservice/
                        features with their own package and suite (<name>test/)
+  exprtext/            the scan of the text of an expression, for the names that it reads
   expr/                the built-in Expr engine (selfservice.Evaluator); the only package that imports the Expr library
   registry/            the registry service (service/), the release check (releasecheck/) and the signature fixture (pgpfixture/)
   egress/egresshttp/   the HTTP client that applies the egress rules

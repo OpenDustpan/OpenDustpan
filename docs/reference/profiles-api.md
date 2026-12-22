@@ -99,6 +99,11 @@ starts with `$` is allowed only under `values`. In `providers`, `rotators`,
 server writes the document again from its tree when the document has a
 `$secret`. Comments and the order of keys stay, and the spacing can change.
 
+An expression in `${ }` holds no comment, and a text between backticks holds
+no `\`. An open refuses such an expression, because a quote in it can hide a
+read of a secret. A computed value that reads a secret is a secret too, and one
+that reads a `$neverStore` value is not in the session.
+
 A document has at most 256 KiB, 4,096 leaves in `values`, a depth of 32
 levels, 64 provider blocks, 16 rotator blocks and 32 imports. A namespace
 has at most 1,000 profiles. An answer with status 422 names the limit.
