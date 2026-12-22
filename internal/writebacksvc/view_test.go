@@ -23,8 +23,6 @@ type viewWorld struct {
 
 	holds   []identity.Action
 	authErr error
-	// noCommit makes the Git host say that the base commit does not exist.
-	noCommit bool
 }
 
 func (w *viewWorld) Authorize(_ context.Context, _ identity.Principal, a identity.Action, o identity.Object) error {
@@ -43,30 +41,6 @@ func (w *viewWorld) Authorize(_ context.Context, _ identity.Principal, a identit
 	return fmt.Errorf("%w: %s", identity.ErrDenied, a)
 }
 
-type viewHost struct {
-	host
-
-	v *viewWorld
-}
-
-func (h viewHost) Compare(_ context.Context, _, from, to string, _ int64) (forge.Comparison, error) {
-	var none forge.Comparison
-
-	if from != base || to != base {
-		h.v.t.Errorf("Compare(%s, %s)", from, to)
-	}
-
-	if err := h.v.call("Compare"); err != nil {
-		return none, err
-	}
-
-	if h.v.noCommit {
-		return none, forge.ErrNotFound
-	}
-
-	return none, nil
-}
-
 func (w *viewWorld) view() (writebacksvc.View, error) {
 	w.t.Helper()
 
@@ -77,7 +51,7 @@ func (w *viewWorld) view() (writebacksvc.View, error) {
 				w.t.Errorf("OpenHost(%s, %s)", ns, id)
 			}
 
-			return viewHost{host{w.delivery}, w}, w.call("Open")
+			return host{w.delivery}, w.call("Open")
 		},
 	})
 	if err != nil {
@@ -101,7 +75,6 @@ func newView(t *testing.T) *viewWorld {
 		delivery:   newDelivery(t),
 		holds:      []identity.Action{identity.ActionJobApprove},
 		authErr:    nil,
-		noCommit:   false,
 	}
 }
 
@@ -195,11 +168,11 @@ func TestViewRefuses(t *testing.T) {
 		{"a file that does not parse", func(w *viewWorld) { w.files[base][file] = `{"size": ` + canary }, job.ErrInvalid, 2},
 		{
 			"a base commit that is gone",
-			func(w *viewWorld) { w.files, w.noCommit = nil, true }, writebacksvc.ErrBaseGone, 3,
+			func(w *viewWorld) { w.files = nil }, writebacksvc.ErrBaseGone, 4,
 		},
 		{
 			"a base commit that the host cannot read",
-			func(w *viewWorld) { w.files, w.fail["Compare"] = nil, []error{forge.ErrUnavailable} }, forge.ErrUnavailable, 3,
+			func(w *viewWorld) { w.files, w.fail["Tree"] = nil, []error{forge.ErrUnavailable} }, forge.ErrUnavailable, 3,
 		},
 	} {
 		w := newView(t)
@@ -218,7 +191,7 @@ func TestViewOfANewFile(t *testing.T) {
 	t.Parallel()
 
 	w := newView(t)
-	w.files[base] = nil
+	w.files[base] = map[string]string{}
 
 	got, err := w.view()
 	if err != nil || show(got) != `net.auto.tfvars.json size >"`+canary+`" false` {

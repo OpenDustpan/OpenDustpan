@@ -221,6 +221,7 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 	}
 
 	return job.Job{
+		Intent: nil, Cleanup: nil,
 		ID: id, NamespaceID: "", Spec: spec, State: "", Wait: "", Reason: "", Phases: []job.Phase{phase}, Current: 0,
 		StartedBy: "", Source: "", Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil, Delivery: nil,
 		Closed: nil, Verification: "", IdempotencyKey: "", RequestHash: "", Version: 0, CreatedAt: time.Time{},
@@ -334,6 +335,7 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 	var spec job.Spec
 
 	return job.Job{
+		Intent: nil, Cleanup: nil,
 		ID: c.Job, NamespaceID: "", Spec: spec, State: "", Wait: "", Reason: "", Phases: phases, Current: 0,
 		StartedBy: "", Source: "", Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil, Delivery: nil,
 		Closed: nil, Verification: "", IdempotencyKey: "", RequestHash: "", Version: 0, CreatedAt: time.Time{},

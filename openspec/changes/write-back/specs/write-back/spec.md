@@ -168,6 +168,10 @@ When a person cancels a job with a direct push and its deliver phase began the c
 - **WHEN** the push gets a timeout, the lookup of the commit fails, and a person cancels the job
 - **THEN** the job is `canceled` with the same reason
 
+#### Scenario: Unknown result with no cancel
+- **WHEN** the push gets a timeout and the lookup of the commit fails
+- **THEN** the job is `failed`, and the reason says that the commit can be on the branch and names the trailer
+
 ### Requirement: Commit trailer text
 
 When the deliver phase writes the commit, the server SHALL write one trailer line of the form Dustpan-Job: <job ID> in the last paragraph of the commit message, and SHALL name the starting principal in a Co-authored-by line when the server knows an address of the principal.

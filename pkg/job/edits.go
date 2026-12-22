@@ -3,6 +3,7 @@ package job
 import (
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -24,12 +25,16 @@ func editChanges(j *Job) []audit.Change {
 		{Key: "revision", Old: nil, New: loc.Revision, Layer: "", TakesEffect: ""},
 	}
 
+	// The path is a value: a key of a change is shorter than a path can be.
 	for i := range j.Spec.Edits {
 		e := &j.Spec.Edits[i]
-		changes = append(changes, audit.Change{
-			Key: "file:" + e.Path, Old: nil, New: strings.Join(slices.Sorted(maps.Keys(e.Keys)), ","), Layer: "",
-			TakesEffect: "",
-		})
+		n := strconv.Itoa(i + 1)
+		changes = append(changes,
+			audit.Change{Key: "file " + n, Old: nil, New: e.Path, Layer: "", TakesEffect: ""},
+			audit.Change{
+				Key: "keys of file " + n, Old: nil, New: strings.Join(slices.Sorted(maps.Keys(e.Keys)), ","), Layer: "",
+				TakesEffect: "",
+			})
 	}
 
 	return changes

@@ -3,7 +3,9 @@ package writebacksvc_test
 import (
 	"errors"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/internal/writebacksvc"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -43,5 +45,48 @@ func TestBase(t *testing.T) {
 		if !errors.Is(err, tt.want) || w.count("Head") != tt.calls || (err == nil) != (got == base) {
 			t.Errorf("%s: Base = %q, %v with %d reads; want %v", tt.name, got, err, w.count("Head"), tt.want)
 		}
+	}
+}
+
+// TestBaseHasABudget starts more edits than one connection may start in one
+// minute. The Git host gets no call for them.
+func TestBaseHasABudget(t *testing.T) {
+	t.Parallel()
+
+	w := newDelivery(t)
+	w.job.Spec.Location.Revision = ""
+	s := w.service()
+
+	for range 30 {
+		if _, err := s.Base(t.Context(), &w.job.Spec); err != nil {
+			t.Fatalf("Base = %v", err)
+		}
+	}
+
+	w.now = w.now.Add(59 * time.Second)
+
+	if _, err := s.Base(
+		t.Context(),
+		&w.job.Spec,
+	); !errors.Is(err, writebacksvc.ErrTooManyStarts) ||
+		w.count("Open") != 30 {
+		t.Errorf("Base = %v after %d calls, want ErrTooManyStarts", err, w.count("Open"))
+	}
+
+	// The budget belongs to one connection of one namespace.
+	other := w.job.Spec
+	other.Location.Connection = "con-2"
+	w.connection = "con-2"
+
+	if _, err := s.Base(t.Context(), &other); err != nil {
+		t.Errorf("Base of a different connection = %v", err)
+	}
+
+	w.connection = "con-1"
+
+	w.now = w.now.Add(time.Second)
+
+	if _, err := s.Base(t.Context(), &w.job.Spec); err != nil {
+		t.Errorf("Base in the next minute = %v", err)
 	}
 }

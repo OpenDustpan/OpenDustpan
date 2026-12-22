@@ -276,6 +276,16 @@ func TestWriteBackPeople(t *testing.T) {
 func TestWriteBackPeopleWithoutAPerson(t *testing.T) {
 	t.Parallel()
 
+	kind := hosts{Store: nil, kind: forge.KindGitLab, url: "https://api.github.com"}
+	if on, err := (writeBackPeople{people: nil, links: peopleStore{RecordStore: nil, Store: nil, hosts: kind, links: nil, err: nil}, hosts: kind}).onGitHub(
+		t.Context(),
+		"acme",
+		"conn-1",
+	); on ||
+		err != nil {
+		t.Errorf("onGitHub of a different kind = %t, %v", on, err)
+	}
+
 	errRead := errors.New("read")
 	s := peopleStore{
 		RecordStore: nil, Store: nil, hosts: hosts{Store: nil, kind: forge.KindGitHub, url: "https://api.github.com"},

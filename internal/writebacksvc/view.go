@@ -70,10 +70,7 @@ type ViewerConfig struct {
 }
 
 // Reader is the part of a forge connection that a view uses. It writes nothing.
-type Reader interface {
-	ReadFile(ctx context.Context, repo, commit, filePath string, limit int64) (forge.File, error)
-	Compare(ctx context.Context, repo, base, head string, limit int64) (forge.Comparison, error)
-}
+type Reader interface{ contents }
 
 // Viewer shows the values of the edits of one job to a person who may approve or
 // start it.
@@ -160,17 +157,21 @@ func (e *edits) view(ctx context.Context, host Reader) (View, error) {
 	var none View
 
 	out := View{BaseCommit: e.base, Values: nil}
-	missing := false
 
 	for i := range e.files {
 		f := &e.files[i]
 
+		// The function read answers nil for a file that is not in the commit.
+		// Without this difference, a lost commit would show each key as a new one.
 		old, err := read(ctx, host, e.repo, e.base, f.path)
+		if errors.Is(err, forge.ErrNotFound) {
+			return none, ErrBaseGone
+		}
+
 		if err != nil {
 			return none, err
 		}
 
-		missing = missing || old == nil
 		keys := slices.Sorted(maps.Keys(f.keys))
 
 		before, err := configedit.Values(f.format, old, keys)
@@ -184,22 +185,6 @@ func (e *edits) view(ctx context.Context, host Reader) (View, error) {
 				Path: f.name, Key: k, Before: was.JSON, Secret: was.Secret, After: newValue(f.keys[k]),
 			})
 		}
-	}
-
-	if !missing {
-		return out, nil
-	}
-
-	// The Git host gives one answer for a file that does not exist and for a
-	// commit that does not. Without this read, a lost commit would show each key
-	// as a new one.
-	_, err := host.Compare(ctx, e.repo, e.base, e.base, 1)
-	if errors.Is(err, forge.ErrNotFound) {
-		return none, ErrBaseGone
-	}
-
-	if err != nil {
-		return none, fmt.Errorf("read the base commit: %w", err)
 	}
 
 	return out, nil

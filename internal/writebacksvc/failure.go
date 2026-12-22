@@ -25,17 +25,39 @@ func (r *run) auditFailure(ctx context.Context, err error) error {
 		e = r.s.entry(spec.Unit.Namespace(), spec, r.job.ID,
 			"write-back stopped: a commit with the trailer of the job is not from the connection")
 		e.Kind = audit.KindSecurity
+		e.Changes = append(e.Changes, untrustedChanges(err)...)
 	case errors.Is(err, runner.ErrPoolRequired):
 		e = r.s.entry(spec.Unit.Namespace(), spec, r.job.ID, "write-back stopped: runner.pool-required")
 	default:
 		return nil
 	}
 
-	if _, err := r.s.cfg.Audit.Append(ctx, r.claim.Fence, e); err != nil {
+	// The entry comes before the end of the job, so no job ends without it. When
+	// the end then fails, the next claim writes the entry again.
+	err = limited(ctx, func(ctx context.Context) error {
+		_, appendErr := r.s.cfg.Audit.Append(ctx, r.claim.Fence, e)
+
+		return appendErr
+	})
+	if err != nil {
 		return fmt.Errorf("write the audit entry of the job %s: %w", r.job.ID, err)
 	}
 
 	return nil
+}
+
+// untrustedChanges names the commit and the failed check of err for the audit
+// log. The adapter puts no text of the Git host in them.
+func untrustedChanges(err error) []audit.Change {
+	u, ok := errors.AsType[*forge.UntrustedCommitError](err)
+
+	// Defense in depth: the adapter checks the ID too. This check stays so that
+	// a different adapter cannot put a text into the audit log.
+	if !ok || forge.ValidateCommitID(u.Commit) != nil {
+		return nil
+	}
+
+	return []audit.Change{changeOf("commit", u.Commit), changeOf("check", short(u.Check))}
 }
 
 // entry returns the audit entry of the server for the unit of spec. It is a

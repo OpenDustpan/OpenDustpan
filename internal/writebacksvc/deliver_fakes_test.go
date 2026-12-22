@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"path"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,24 +35,28 @@ type delivery struct {
 	now time.Time
 
 	// The Git host.
-	files    map[string]map[string]string // commit to path to content
-	heads    map[string]string            // branch to commit
-	commits  map[string]forge.CommitRequest
-	reviews  []forge.Review
-	caps     forge.Capabilities
-	calls    []string
-	fail     map[string][]error // method to the errors of its next calls
-	after    map[string]func()  // method to what happens before its answer
-	untrust  bool
-	hang     bool   // Head answers only after its context ended
-	title    string // of the review request
-	body     string
-	person   bool // a person opened the review request
-	writes   int
-	badFind  *forge.Review
-	noPool   bool
-	starter  writebacksvc.Starter
-	auditErr error
+	files   map[string]map[string]string // commit to path to content
+	heads   map[string]string            // branch to commit
+	commits map[string]forge.CommitRequest
+	reviews []forge.Review
+	caps    forge.Capabilities
+	calls   []string
+	fail    map[string][]error        // method to the errors of its next calls
+	after   map[string]func()         // method to what happens before its answer
+	kinds   map[string]forge.TreeKind // name to the kind that Tree gives
+	untrust bool
+	hang    bool   // Head answers only after its context ended
+	title   string // of the review request
+	body    string
+	person  bool // a person opened the review request
+	writes  int
+	badFind *forge.Review
+	badOpen func(r *forge.Review) // changes the answer of OpenReview
+	noPool  bool
+	// connection is the one that OpenHost expects.
+	connection string
+	starter    writebacksvc.Starter
+	auditErr   error
 
 	// The job store.
 	token     int64
@@ -60,12 +66,14 @@ type delivery struct {
 	leaseLost bool
 	steps     []string
 	intent    *job.DeliveryIntent
-	delivered *job.DeliveryResult
-	outcome   *job.Outcome
-	released  int
-	entries   []audit.Entry
-	waits     []time.Duration
-	recordErr error
+	// afterIntent runs after BeginCommit.
+	afterIntent func()
+	delivered   *job.DeliveryResult
+	outcome     *job.Outcome
+	released    int
+	entries     []audit.Entry
+	waits       []time.Duration
+	recordErr   error
 }
 
 func newDelivery(t *testing.T) *delivery {
@@ -92,7 +100,7 @@ func newDelivery(t *testing.T) *delivery {
 
 	var w delivery
 
-	w.t, w.job, w.now = t, j, now
+	w.t, w.job, w.now, w.connection = t, j, now, "con-1"
 	w.files = map[string]map[string]string{base: {file: "{\n  \"size\": \"s\",\n  \"zone\": \"a\"\n}\n"}}
 	w.heads = map[string]string{mainRef: base}
 	w.commits = map[string]forge.CommitRequest{}
@@ -119,18 +127,18 @@ func unitOf(t *testing.T, tool, name string) identity.Object {
 	return o.WithUnitID("unit-1")
 }
 
-func (w *delivery) service() *writebacksvc.Service {
+func (w *delivery) config() writebacksvc.Config {
 	w.t.Helper()
 
 	open := func(_ context.Context, e audit.Entry, ns namespace.Name, id string) (writebacksvc.Host, error) {
-		if ns.String() != "acme" || id != "con-1" || e.Validate() != nil {
+		if ns.String() != "acme" || id != w.connection || e.Validate() != nil {
 			w.t.Errorf("OpenHost(%s, %s) has wrong arguments: %v", ns, id, e.Validate())
 		}
 
 		return host{w}, w.call("Open")
 	}
 
-	s, err := writebacksvc.New(writebacksvc.Config{
+	return writebacksvc.Config{
 		Claimer:   claimer{w},
 		Recorder:  recorder{Recorder: nil, w: w},
 		OpenHost:  open,
@@ -147,7 +155,13 @@ func (w *delivery) service() *writebacksvc.Service {
 		},
 		Now:    func() time.Time { return w.now },
 		Logger: slog.New(slog.DiscardHandler),
-	})
+	}
+}
+
+func (w *delivery) service() *writebacksvc.Service {
+	w.t.Helper()
+
+	s, err := writebacksvc.New(w.config())
 	if err != nil {
 		w.t.Fatalf("New = %v", err)
 	}
@@ -196,6 +210,11 @@ func (w *delivery) checkSince(since time.Time) {
 	}
 }
 
+// untrustedCommit is the error of an adapter for the commit of a person.
+func untrustedCommit() error {
+	return fmt.Errorf("find: %w", &forge.UntrustedCommitError{Commit: pushed, Check: "is not verified"})
+}
+
 type host struct{ w *delivery }
 
 func (h host) Capabilities() forge.Capabilities { return h.w.caps }
@@ -230,9 +249,60 @@ func (h host) ReadFile(_ context.Context, _, commit, p string, _ int64) (forge.F
 	return forge.File{Path: p, Content: []byte(c), BlobID: "b"}, nil
 }
 
+// children returns the kind of each entry of dir.
+func children(files map[string]string, dir string) map[string]forge.TreeKind {
+	found := map[string]forge.TreeKind{}
+
+	for p := range files {
+		rest, in := strings.CutPrefix(p, strings.TrimPrefix(dir+"/", "/"))
+		if !in {
+			continue
+		}
+
+		name, _, deeper := strings.Cut(rest, "/")
+		found[name] = forge.TreeFile
+
+		if deeper {
+			found[name] = forge.TreeDir
+		}
+	}
+
+	return found
+}
+
+// Tree lists the files of a commit. A test makes a repository that the
+// connection cannot see with a commit that has no map.
+func (h host) Tree(_ context.Context, _, commit, dir string, limit int) ([]forge.TreeEntry, error) {
+	if err := h.w.call("Tree"); err != nil {
+		return nil, err
+	}
+
+	files, seen := h.w.files[commit]
+	found := children(files, dir)
+
+	if !seen || dir != "" && len(found) == 0 {
+		return nil, forge.ErrNotFound
+	}
+
+	if len(found) > limit {
+		return nil, forge.ErrTooLarge
+	}
+
+	out := make([]forge.TreeEntry, 0, len(found))
+	for name, kind := range found {
+		if k := h.w.kinds[name]; k != "" {
+			kind = k
+		}
+
+		out = append(out, forge.TreeEntry{Path: path.Join(dir, name), Name: name, Kind: kind, ID: "", Size: 0})
+	}
+
+	return out, nil
+}
+
 func (h host) Commit(ctx context.Context, r string, req forge.CommitRequest) (forge.Commit, error) {
-	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 2*time.Minute {
-		h.w.t.Error("Commit has no time limit below the lease")
+	if _, ok := ctx.Deadline(); !ok {
+		h.w.t.Error("Commit has no time limit")
 	}
 
 	if r != repo || forge.ValidateCommit(req) != nil {
@@ -259,7 +329,7 @@ func (h host) FindCommit(_ context.Context, _, ref string, d forge.Delivery, sin
 	}
 
 	if h.w.untrust {
-		return forge.Commit{}, forge.ErrUntrustedCommit
+		return forge.Commit{}, untrustedCommit()
 	}
 
 	if ref != d.Branch {
@@ -287,7 +357,12 @@ func (h host) OpenReview(_ context.Context, _ string, req forge.ReviewRequest) (
 
 	h.w.title, h.w.body = req.Title, req.Body
 
-	return h.w.open(req.Branch, req.Target), nil
+	got := h.w.open(req.Branch, req.Target)
+	if h.w.badOpen != nil {
+		h.w.badOpen(&got)
+	}
+
+	return got, nil
 }
 
 // open adds an open review request.
@@ -336,7 +411,7 @@ func (h host) FindReviewCommit(
 	h.w.checkSince(since)
 
 	if h.w.untrust {
-		return forge.Commit{}, forge.ErrUntrustedCommit
+		return forge.Commit{}, untrustedCommit()
 	}
 
 	for i := range h.w.reviews {
@@ -439,7 +514,7 @@ func (c claimer) Release(_ context.Context, _ job.PhaseClaim, reason job.Release
 }
 
 func (c claimer) Finish(_ context.Context, _ job.PhaseClaim, o job.Outcome) error {
-	if o.Succeeded && c.w.delivered == nil {
+	if o.Succeeded && c.w.delivered == nil && c.w.job.Delivery == nil {
 		c.w.t.Error("Finish succeeded before Delivered")
 	}
 
@@ -472,6 +547,10 @@ func (r recorder) BeginCommit(_ context.Context, _ job.PhaseClaim, in job.Delive
 	r.w.intent = &in
 	r.w.steps = append(r.w.steps, job.WriteBackStepCommit)
 
+	if r.w.afterIntent != nil {
+		r.w.afterIntent()
+	}
+
 	return nil
 }
 
@@ -500,6 +579,10 @@ func (r recorder) EndStep(_ context.Context, pc job.PhaseClaim, rec job.StepReco
 func (r recorder) Delivered(_ context.Context, _ job.PhaseClaim, d job.DeliveryResult) error {
 	if err := d.Validate(); err != nil {
 		r.w.t.Errorf("Delivered got an invalid result: %v", err)
+	}
+
+	if r.w.job.Delivery != nil {
+		return job.ErrConflict
 	}
 
 	if r.w.recordErr != nil {

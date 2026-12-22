@@ -2,6 +2,8 @@ package job_test
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -103,5 +105,34 @@ func TestStartRetryOfEditsIsAuthorized(t *testing.T) {
 	if j, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), req); !errors.Is(err, identity.ErrDenied) ||
 		j.ID != "" {
 		t.Fatalf("a caller without the action got the job %q, %v; want ErrDenied", j.ID, err)
+	}
+}
+
+// TestStartEntryOfALongPath starts an edit of a file with the longest path that
+// the settings of a unit allow. The audit entry is valid and has the path and the
+// key, and not the value.
+func TestStartEntryOfALongPath(t *testing.T) {
+	t.Parallel()
+
+	const suffix = ".auto.tfvars.json"
+
+	r := newEditRig(t)
+	req := r.edit("", `"canary"`)
+	req.Edits[0].Path = strings.Repeat("a", 255-len(suffix)) + suffix
+
+	if _, err := r.svc.Start(t.Context(), actorOf("ada"), req); err != nil {
+		t.Fatalf("Start = %v", err)
+	}
+
+	for _, e := range r.store.creates[0].entries {
+		if err := e.Validate(); err != nil {
+			t.Errorf("the entry is not valid: %v", err)
+		}
+
+		text := fmt.Sprint(e.Changes)
+		if !strings.Contains(text, req.Edits[0].Path) || !strings.Contains(text, "size") ||
+			strings.Contains(text, "canary") {
+			t.Errorf("changes = %s", text)
+		}
 	}
 }

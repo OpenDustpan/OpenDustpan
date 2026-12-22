@@ -64,10 +64,10 @@ func (l *look) run(ctx context.Context) error {
 		return l.failed(ctx, "find the review request", err)
 	}
 
-	if inState(review, forge.ReviewMerged) {
-		e := l.entry("the cleanup changed nothing: " + reasonMerged + review.MergeCommit)
+	if review.State == forge.ReviewMerged {
+		reason := reasonMerged + review.MergeCommit
 
-		return l.keep(ctx, reasonMerged+review.MergeCommit, e)
+		return l.keep(ctx, reason, l.entry("the cleanup changed nothing: "+reason))
 	}
 
 	commit, err := l.commit(ctx)
@@ -75,13 +75,13 @@ func (l *look) run(ctx context.Context) error {
 		return l.noCommit(ctx, err)
 	}
 
-	if inState(review, forge.ReviewOpen) {
-		if reason := l.hold(review, own); reason != "" {
+	if review.State == forge.ReviewOpen {
+		if reason := l.hold(&review, own); reason != "" {
 			return l.keep(ctx, reason, l.entry("the cleanup changed nothing: "+reason))
 		}
 
 		if commit != "" {
-			err = l.closeReview(ctx, review)
+			err = l.closeReview(ctx, &review)
 		}
 	}
 
@@ -92,11 +92,6 @@ func (l *look) run(ctx context.Context) error {
 	return l.branch(ctx, commit)
 }
 
-// inState reports whether there is a review request and it has the state s.
-func inState(review *forge.Review, s forge.ReviewState) bool {
-	return review != nil && review.State == s
-}
-
 // noCommit records why the search for the commit of the job gave an error.
 func (l *look) noCommit(ctx context.Context, err error) error {
 	if !errors.Is(err, forge.ErrUntrustedCommit) {
@@ -105,6 +100,7 @@ func (l *look) noCommit(ctx context.Context, err error) error {
 
 	e := l.entry("the cleanup changed nothing: " + reasonUntrusted)
 	e.Kind, e.Outcome = audit.KindSecurity, audit.OutcomeDenied
+	e.Changes = append(e.Changes, untrustedChanges(err)...)
 
 	return l.keep(ctx, reasonUntrusted, e)
 }
@@ -146,26 +142,29 @@ func (l *look) authorize(ctx context.Context) (bool, error) {
 	return false, l.unseen(ctx, reason, e)
 }
 
-// review returns the review request of the branch, or nil when there is none, and
-// whether the account of the connection opened it.
-func (l *look) review(ctx context.Context) (*forge.Review, bool, error) {
+// review returns the review request of the branch, and whether the account of the
+// connection opened it. The zero Review, which has no state, means that there is
+// none.
+func (l *look) review(ctx context.Context) (forge.Review, bool, error) {
+	var none forge.Review
+
 	got, own, err := l.host.FindReview(ctx, l.repo(), l.job.Intent.Branch, l.job.Spec.Location.Ref)
 	if errors.Is(err, forge.ErrNotFound) {
-		return nil, false, nil
+		return none, false, nil
 	}
 
 	if err != nil {
-		return nil, false, fmt.Errorf("find: %w", err)
+		return none, false, fmt.Errorf("find: %w", err)
 	}
 
 	// Defense in depth: the port returns only a review request of this branch in
 	// this repository. This check stays so that an adapter with a wrong filter
 	// cannot make the cleanup close a different review request.
 	if got.Branch != l.job.Intent.Branch || got.FromFork() {
-		return nil, false, forge.Unavailable(0, "the Git host gave a different review request")
+		return none, false, forge.Unavailable(0, "the Git host gave a different review request")
 	}
 
-	return &got, own, nil
+	return got, own, nil
 }
 
 // commit returns the ID of the commit of the job on its branch, or an empty ID.

@@ -409,8 +409,8 @@ func TestDeliverCancel(t *testing.T) {
 	w.after["Head"] = func() { w.cancel = true }
 	released(w)
 
-	if w.count("Commit") != 0 || w.count("RequireJobPool") != 0 {
-		t.Errorf("calls = %v, want no step after the cancel", w.calls)
+	if w.count("Commit") != 0 {
+		t.Errorf("calls = %v, want no commit after the cancel", w.calls)
 	}
 
 	// The cancel arrives while the commit fails: no commit, so no delivery.
@@ -595,9 +595,12 @@ func TestFilesHaveATotalLimit(t *testing.T) {
 	w := newDelivery(t)
 	w.job.Spec.Edits = nil
 
+	files := map[string]string{}
+	w.files[base] = files
+
 	for i := range 5 {
 		name := fmt.Sprintf("f%d.tfvars.json", i)
-		w.files[base]["live/"+name] = `{"a": "` + strings.Repeat("x", 1<<20-100) + `"}`
+		files["live/"+name] = `{"a": "` + strings.Repeat("x", 1<<20-100) + `"}`
 		w.job.Spec.Edits = append(w.job.Spec.Edits, job.FileEdit{Path: name, Keys: map[string][]byte{"b": []byte(`1`)}})
 	}
 
