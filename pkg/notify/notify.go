@@ -149,6 +149,10 @@ const (
 	BreakGlassDeleted Type = "break-glass.deleted"
 	// TokenExpiryWarning is a personal notice for the owner of an access token.
 	TokenExpiryWarning = Type("token.expiry-warning")
+	// LastSiteAdministratorExpiring reports a temporary administrator that
+	// expires soon, when no other site administrator exists. It goes to the
+	// administrators of the installation.
+	LastSiteAdministratorExpiring Type = "site-administrator.last-expiring"
 	// SinkTest is the fixed message of the test route of a sink. A person
 	// sends it to check a sink. It reports no event.
 	SinkTest Type = "sink.test"
@@ -167,6 +171,7 @@ func Types() []Type {
 		MembershipMassRemoval,
 		ProfileDeleted, ProfileRestored,
 		ProfileTagChanged, ProfileLabelChanged, ProfileRevisionRetracted, TokenExpiryWarning,
+		LastSiteAdministratorExpiring,
 		SinkTest,
 	}
 }

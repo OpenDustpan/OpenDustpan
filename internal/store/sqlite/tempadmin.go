@@ -16,7 +16,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
 
-var _ tempadmin.Store = (*Store)(nil)
+var (
+	_ tempadmin.Store                   = (*Store)(nil)
+	_ tempadmin.LastAdministratorReader = (*Store)(nil)
+)
 
 // CreateTempAdmin implements tempadmin.Store.
 func (s *Store) CreateTempAdmin(ctx context.Context, r tempadmin.TempAdmin, e audit.Entry) error {
@@ -70,6 +73,32 @@ func (s *Store) GetTempAdminBySubject(ctx context.Context, subject string) (temp
 	}
 
 	return tempAdminOf(row), nil
+}
+
+// ListLastSiteAdministratorExpiries implements tempadmin.LastAdministratorReader.
+func (s *Store) ListLastSiteAdministratorExpiries(
+	ctx context.Context, now, until time.Time,
+) ([]tempadmin.TempAdmin, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.queries.ListLastSiteAdministratorExpiries(ctx, db.ListLastSiteAdministratorExpiriesParams{
+		Role: access.RoleSiteAdministrator, NowMs: codec.Millis(now), UntilMs: codec.Millis(until),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list the last site administrators that expire: %w", err)
+	}
+
+	out := make([]tempadmin.TempAdmin, 0, len(rows))
+
+	for _, row := range rows {
+		out = append(
+			out,
+			tempAdminOf(row),
+		)
+	}
+
+	return out, nil
 }
 
 // ListTempAdmins implements tempadmin.Store.
