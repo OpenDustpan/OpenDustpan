@@ -10,14 +10,29 @@
 #   SYNC          how the branch takes in main: merge (default), rebase, none
 #   SKIP          space-separated step names to skip, for example "e2e trufflehog"
 #   CLEAN_CACHE   1 also deletes the e2e CLI download cache (default 0)
+#   GOTOOLCHAIN   the Go toolchain (default: the Go version of go.mod)
 #   DUSTPAN_TEST_POSTGRES_URL  PostgreSQL URL for the suites (default: start
 #                              a container and export its URL for the run)
 set -euo pipefail
 
-export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.27.4}"
-
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 1
+
+# A GOTOOLCHAIN of the caller wins. Without one, the script takes the Go version
+# of go.mod, so that no version in this file can get old.
+CALLER_GOTOOLCHAIN="${GOTOOLCHAIN:-}"
+
+use_go_version() {
+  local version
+  version="$(sed -n 's/^go \([0-9][0-9.]*\)$/\1/p' go.mod)"
+  if [ -z "$version" ]; then
+    echo "checks-agent: go.mod has no go line" >&2
+    return 1
+  fi
+  export GOTOOLCHAIN="${CALLER_GOTOOLCHAIN:-go$version}"
+}
+
+use_go_version
 
 SYNC="${SYNC:-merge}"
 SKIP="${SKIP:-}"
@@ -123,7 +138,9 @@ step_sync() {
       print_conflicts
       return 1
     fi
-    return 0
+    # The merge can change the Go version of go.mod.
+    use_go_version
+    return
   fi
 
   upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)"
@@ -137,7 +154,7 @@ step_sync() {
     git rebase --abort || true
     return 1
   fi
-  return 0
+  use_go_version
 }
 
 ensure_docker() {
