@@ -5,7 +5,7 @@ The OpenTofu cloud block drives runs through the TFE-compatible API. ADR 254 shi
 ## Decisions
 
 1. **Keep slice 1 unchanged.** Upload a configuration version as a file set with archive checks. Start a plan job with source kind cli and only the fixed arguments refresh, refresh-only, target-addrs, replace-addrs and is-destroy. Seal run variables. Read the log through a signed URL. Answer poll routes without 404. Refuse every apply route. The adapter check runs before a run exists. The gate check runs after, so the run ends as errored.
-2. **The apply is in another change.** ADR 452 decides the apply, the stored plan, `-auto-approve`, the saved plan of `-out` and the `remote` backend. The change `opentofu-remote-apply` builds them. Cancel of a plan cancels its job. Masking covers the exact value across chunk bounds. Derived values stay a documented limit. The CLI keeps one log URL for a phase and never asks for a new one. So a rotation of the signing key keeps the old key for checks until the last URL of that key ends.
+2. **The apply is in another change.** ADR 452 decides the apply, the stored plan, `-auto-approve`, the saved plan of `-out` and the `remote` backend. The change `opentofu-remote-apply` builds them. Cancel of a plan cancels its job. Masking covers the exact value across chunk bounds. Derived values stay a documented limit. The CLI keeps one log URL for a phase and never asks for a new one. So a rotation of the signing key keeps the old key for checks until the last URL of that key ends. The token has a format prefix and the ID of the key version, as the signed plugin URL has, so the server knows the key. The route answers with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
 
 ## Structure
 
@@ -137,22 +137,22 @@ C --> L
 
 Two tables in the baseline of both dialects, in the domain package `workspace`, because no other tool has them. Each row names the workspace by its stable ID.
 
-- `configuration_versions`: the ID `cv-`, the workspace, the creator, `speculative`, the state (`pending`, `uploaded`, `errored`), the hash of the upload token and its expiry, the digest, the sealed manifest, the blob key and the item key of the tar file.
+- `configuration_versions`: the ID `cv-`, the workspace, the creator, `speculative`, the state (`pending`, `uploaded`, `errored`), the hash of the upload token and its expiry, the SHA-256 of the uploaded body, and the digest of the file set. The manifest and the keys are only in the record of the file set, so one redaction reaches each copy.
 - `remote_runs`: the ID `run-` and the ID of the job without its prefix, the workspace, the configuration version, the principal, the message, and the reason of a run that has no job. The run and its configuration version name the same workspace, and the store checks this in the insert.
 
 The server makes the ID of the job before the start and stores the run first. `StartRequest` gets the field `ID`, which no API sets. So a crash between the two writes leaves a run with no job. A read of such a run answers `errored` after 1 minute, and never `pending` with no end. The read that finds it stores the end of the run, and the start of a job checks that the run did not end. So a slow start never shows `errored` and then `pending`.
 
 ### The upload
 
-The `upload-url` has the capability token of `ScopeUpload`, as the state upload has. The token is random and ends after 15 minutes. The server stores only its hash. The first upload that ends its checks takes the version. After that, the same token with the same bytes answers 200 and changes nothing, because go-tfe can send a request again after a lost answer. The same token with other bytes gets 403. Of two uploads at the same time, the fenced update from `pending` lets one win, and the other is compared with it. The version keeps the SHA-256 of the body for that compare. The handler takes a slot of the body gate, converts the body to a spool file, seals the tar file with its own item key, writes the record of the file set, and sets the version to `uploaded` in one fenced transaction. A failure sets `errored`, with a reason that names the entry by its number and not by its text.
+The `upload-url` has the capability token of `ScopeUpload`, as the state upload has. The token is random and ends after 15 minutes. The server stores only its hash. The first upload that ends its checks takes the version. After that, the same token with the same bytes answers 200 and changes nothing, because go-tfe can send a request again after a lost answer. The same token with other bytes gets 403. Of two uploads at the same time, the fenced update from `pending` lets one win, and the other is compared with it. The version keeps the SHA-256 of the body for that compare. The handler takes a slot of the body gate, converts the body to a spool file, seals the tar file with its own item key, writes the record of the file set, and sets the version to `uploaded` in one fenced transaction. A failure sets `errored`, only from `pending`, with a reason that names the entry by its number and not by its text.
 
 ### The record of a file set
 
 ADR 199 decisions 5, 8 and 9 give the rules. The table `file_sets` is tool-neutral. Its port is in `pkg/source`, and OpenTofu is its first user.
 
 - The key is the namespace, the unit (its stable ID) and the digest. The record holds the sealed manifest, the blob key, the item key and the sizes of the tar file. `configuration_versions` holds the digest only.
-- The producer in the manifest is `tfe.upload`, with the ID of the configuration version as its version. So each upload is a file set of its own. This keeps the rule of RFC 74 section 8 that the server never writes a redacted file set again, and an unchanged configuration still gets a plan after the retention period. The cost is that two uploads of equal content are stored two times.
-- Each pool has the five limits of RFC 74 section 6, with the defaults of that section. The upload uses the limits of the pool that a start would use. The launcher uses the limits in its assignment. The API shows the effective values.
+- The producer in the manifest is `tfe.upload`, with the ID of the configuration version as its version. So each upload is a file set of its own. This differs from RFC 74 section 8, where equal content has an equal digest and the server refuses it after a redaction. Here a redaction does not stop a later upload of the same files. The new file set is a history item of its own, and a person can redact it too. The reason: an unchanged configuration must still get a plan after the retention period. The cost is that two uploads of equal content are stored two times.
+- Each pool has the five limits of RFC 74 section 6, with the defaults of that section. The upload uses the limits of the pool in the unit settings. With no choice there, it uses the lowest value of each limit over the pools for jobs of the namespace. The launcher uses the limits in its assignment. The API shows the effective values.
 - A file set is a history item of the kind `file-set`. Its expiry, its redaction and its purge are those of RFC 74 section 8. An upload that no run uses expires 24 hours after the upload.
 
 ### The source and the variables of a job
@@ -167,7 +167,7 @@ ADR 199 decisions 5, 8 and 9 give the rules. The table `file_sets` is tool-neutr
 
 The CLI sends each value as an HCL expression, so the text `"s3cr3t"` arrives with its quotes. The launcher adds the expression, and each string in it, to the masker of each step. The masker does not hide a value shorter than 4 bytes (`launcher.MinMaskLen`), because it would hide common text. So the requirement "Variables stay secret" holds for a string of 4 bytes or more. The docs page gives this limit, and names the environment and the profile of the runner as the place for a short secret. Numbers and booleans are not masked.
 
-A masker holds at most 256 values of at most 64 KiB (`launcher.MaxMaskValues`, `launcher.MaxMaskLen`), and a step fails above that. So `POST /runs` counts the strings first and answers 422 with the limit and the count, and never with a value. The credentials of the step need places too, so the limit for the variables is 192 values.
+A masker holds at most 256 values of at most 64 KiB (`launcher.MaxMaskValues`, `launcher.MaxMaskLen`), and a step fails above that. So `POST /runs` counts each value that the launcher adds to the masker, the expression and each string in it, and answers 422 with the limit and the count, and never with a value. The credentials of the step need places too, so the limit for the variables is 192 values.
 
 ### The log of a phase that did not run
 
@@ -231,7 +231,7 @@ The fields that the CLI reads before it starts a run:
 | --- | --- |
 | `operations` in `entitlement-set` | true when the namespace has a pool with the purpose `jobs` (ADR 254 decision 2) |
 | `can-queue-run` of an `agent` workspace | `unit:run-plan`. A `local` workspace keeps `unit:write` |
-| `can-queue-apply` of an `agent` workspace | `unit:run-apply`. Without it the CLI refuses `tofu apply` with its own text |
+| `can-queue-apply` of an `agent` workspace | `unit:run-apply` or `unit:run-destroy`. The start of the run checks the action of its operation. Without both the CLI refuses `tofu apply` with its own text |
 | `has-changes` of a run | true after a plan that ended, until a plan reports that it has no change |
 
 ## Runner pool required (owner decision Q43-3, 2026-12-05)
