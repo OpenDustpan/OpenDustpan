@@ -397,8 +397,8 @@ func TestOpenSessionNamesTheProfile(t *testing.T) {
 
 			decode(t, body, &resp)
 
-			if resp.Assignment.Profile != "shared/base" {
-				t.Errorf("profile = %q, want the name of the first pin", resp.Assignment.Profile)
+			if got := resp.Assignment.Profiles; resp.Assignment.Profile != "" || len(got) != 1 || got[0].Name != "shared/base" {
+				t.Errorf("profile = %q, profiles = %+v, want the first pin only", resp.Assignment.Profile, got)
 			}
 		})
 	}

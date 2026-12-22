@@ -447,7 +447,7 @@ func TestUnsupportedAssignments(t *testing.T) {
 			launcher.ExitOK,
 			"cannot read the plan",
 		},
-		{"newer assignment", func(f *fakeServer) { f.version = 2 }, launcher.ExitOK, "the version 2"},
+		{"newer assignment", func(f *fakeServer) { f.version = 3 }, launcher.ExitOK, "the version 3"},
 		{"no step", func(f *fakeServer) { f.assignment.Steps = nil }, launcher.ExitOK, "no step"},
 	}
 

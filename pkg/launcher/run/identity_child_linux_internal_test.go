@@ -455,6 +455,10 @@ func makeStepFiles(t *testing.T) {
 		t.Errorf("Pulumi files: %v", err)
 	}
 
+	if _, err := e.id.writeProfileValues(sdir, []byte(`{"a":1}`)); err != nil {
+		t.Errorf("profile values: %v", err)
+	}
+
 	for _, name := range []string{"s-0", "home"} {
 		if err := e.id.remove(root, name); err != nil {
 			t.Errorf("remove %s: %v", name, err)

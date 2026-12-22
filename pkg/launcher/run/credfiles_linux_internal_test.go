@@ -77,8 +77,8 @@ esac
 }
 
 // cfWideChildRefused runs a fake child with a wide umask, so that its file has
-// a mode over 0600, and checks that writeProfileFiles refuses the result after
-// the write.
+// a mode over 0600, and checks that writeProfileFiles and writeProfileValues
+// refuse the result after the write.
 func cfWideChildRefused(t *testing.T) {
 	t.Parallel()
 
@@ -103,6 +103,11 @@ func cfWideChildRefused(t *testing.T) {
 	got, err := writeProfileFiles(files, id, filepath.Join(e.stepRoot, "s-0"))
 	if !errors.Is(err, ErrStepOwner) || got != nil {
 		t.Fatalf("writeProfileFiles = %v, %v, want no lines and ErrStepOwner", got, err)
+	}
+
+	path, err := id.writeProfileValues(filepath.Join(e.stepRoot, "s-0"), []byte(`{"a":1}`))
+	if !errors.Is(err, ErrStepOwner) || path != "" {
+		t.Fatalf("writeProfileValues = %q, %v, want no path and ErrStepOwner", path, err)
 	}
 }
 
