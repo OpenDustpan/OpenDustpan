@@ -114,7 +114,7 @@ func plannerStartsPlanOnly(t *testing.T, env *e2e.Env, cli e2e.Install, bin stri
 
 	env.APIStep(ctx, t, person.token.Secret, plannerStart("plan", http.StatusCreated,
 		func(body string) error { return decodeLoopID(body, &jobID) }))
-	realRunWait(t, env, jobID, "succeeded")
+	realRunWait(t, env, jobID)
 	plannerJobs(t, env, 1)
 
 	status, log, err := env.APIStatusAs(ctx, person.token.Secret, http.MethodGet,
