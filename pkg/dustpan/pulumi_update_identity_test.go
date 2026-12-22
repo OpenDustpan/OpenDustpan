@@ -15,7 +15,7 @@ import (
 
 // forgedJobBody names another job ID and another start time in the usual
 // spellings of a body key. The job ID of an update comes only from the job
-// token that starts it. The start time comes only from the clock of the server.
+// token that starts it. The start time comes only from the clock of the database.
 const forgedJobBody = `{"jobID":"job-2","jobId":"job-2","job_id":"job-2",` +
 	`"startTime":123,"startedAt":"2001-01-01T00:00:00Z","started_at":"2001-01-01T00:00:00Z"}`
 
@@ -37,7 +37,7 @@ func checkUpdateIdentity(t *testing.T, want stack.UpdateStatus) {
 	e := setupJobGate(t, func(*sqlite.Store) (time.Time, []dustpan.Option) {
 		return clock.Now(), []dustpan.Option{dustpan.WithClock(clock.Now)}
 	})
-	run := updateRun{f: e.f, clock: clock, want: want}
+	run := updateRun{f: e.f, want: want}
 	e.bindJobToStack(t)
 	e.setApplyPhase(t, "job-1")
 
@@ -68,9 +68,8 @@ type updateCalls struct {
 }
 
 type updateRun struct {
-	f     fixture
-	clock *refusalClock
-	want  stack.UpdateStatus
+	f    fixture
+	want stack.UpdateStatus
 }
 
 func (r updateRun) complete(t *testing.T, calls updateCalls) stack.Update {
@@ -92,18 +91,18 @@ func (r updateRun) complete(t *testing.T, calls updateCalls) stack.Update {
 
 	var started gateUpdateStarted
 
+	before := r.databaseNow(t)
+
 	status, body = r.f.do(t, http.MethodPost, target, calls.start, calls.body)
 	if status != http.StatusOK || json.Unmarshal([]byte(body), &started) != nil || started.Token == "" {
 		t.Fatalf("start update returned %d, want 200 and a lease", status)
 	}
 
-	start := r.clock.Now()
-	r.clock.Advance(time.Second)
+	between := r.databaseNow(t)
 
 	const completion = `{"status":%q,"jobID":"job-2","jobId":"job-2","job_id":"job-2",` +
 		`"endTime":123,"endedAt":"2001-01-01T00:00:00Z","ended_at":"2001-01-01T00:00:00Z"}`
 
-	end := r.clock.Now()
 	req := authRequest{
 		method: http.MethodPost, path: target + "/complete",
 		auth: "update-token " + started.Token,
@@ -113,17 +112,45 @@ func (r updateRun) complete(t *testing.T, calls updateCalls) stack.Update {
 		t.Fatalf("complete update returned %d, want 200", status)
 	}
 
-	// A retry must keep the time of the first completion.
-	r.clock.Advance(time.Second)
+	first, after := r.readBack(t, created.ID), r.databaseNow(t)
+	if first.StartedAt.Before(before) || first.StartedAt.After(between) ||
+		first.EndedAt.Before(between) || first.EndedAt.After(after) {
+		t.Fatalf("update %q ran from %v to %v, want a start from %v to %v and an end up to %v",
+			first.ID, first.StartedAt, first.EndedAt, before, between, after)
+	}
+
+	// A retry must keep the time of the first completion. The clock of the
+	// database goes on before it.
+	for now := after; !now.After(after); {
+		now = r.databaseNow(t)
+	}
 
 	if status, _ = doWithAuth(t, r.f, req); status != http.StatusOK {
 		t.Fatalf("retry completion returned %d, want 200", status)
 	}
 
-	return r.readBack(t, created.ID, start, end)
+	got := r.readBack(t, created.ID)
+	if !got.StartedAt.Equal(first.StartedAt) || !got.EndedAt.Equal(first.EndedAt) {
+		t.Fatalf("update %q ran from %v to %v after a retry, want %v to %v",
+			got.ID, got.StartedAt, got.EndedAt, first.StartedAt, first.EndedAt)
+	}
+
+	return got
 }
 
-func (r updateRun) readBack(t *testing.T, id stack.UpdateID, start, end time.Time) stack.Update {
+// databaseNow returns the time of the clock of the database.
+func (r updateRun) databaseNow(t *testing.T) time.Time {
+	t.Helper()
+
+	now, err := r.f.store.DatabaseNow(t.Context())
+	if err != nil {
+		t.Fatalf("read the clock of the database: %v", err)
+	}
+
+	return now
+}
+
+func (r updateRun) readBack(t *testing.T, id stack.UpdateID) stack.Update {
 	t.Helper()
 
 	ref, err := stack.ParseRef("acme", "web", "prod")
@@ -138,10 +165,6 @@ func (r updateRun) readBack(t *testing.T, id stack.UpdateID, start, end time.Tim
 
 	if got.ID != id || got.Status != r.want {
 		t.Fatalf("got update %q with status %q, want %q %q", got.ID, got.Status, id, r.want)
-	}
-
-	if !got.StartedAt.Equal(start) || !got.EndedAt.Equal(end) {
-		t.Fatalf("update %q ran from %v to %v, want %v to %v", id, got.StartedAt, got.EndedAt, start, end)
 	}
 
 	return got
