@@ -50,11 +50,11 @@ When a create, a change, a disable, a delete or a rebind of an LDAP provider suc
 
 ### Requirement: Delete or disable a provider
 
-While a principal has a subject of a stored LDAP provider, the server SHALL refuse the delete of the provider with 409. When a site administrator disables a stored LDAP provider, the server SHALL end the sessions of the provider. This requirement is provisional until the project owner answers open question 1.
+While a principal has a subject of a stored LDAP provider, the server SHALL refuse the delete of the provider with 409, and the error SHALL name the number of the principals and the disable. When a site administrator disables a stored LDAP provider, the server SHALL end the sessions of the provider.
 
 #### Scenario: Delete with principals
 - **WHEN** a site administrator deletes a provider and a principal has a subject of it
-- **THEN** the server answers 409, says to disable the provider and changes nothing
+- **THEN** the server answers 409, says how many principals remain and to disable the provider, and changes nothing
 
 #### Scenario: Delete without principals
 - **WHEN** a site administrator deletes a provider and no principal has a subject of it
@@ -70,7 +70,7 @@ While a principal has a subject of a stored LDAP provider, the server SHALL refu
 
 ### Requirement: Take private ranges from the operator
 
-The server SHALL take the private address ranges that a stored LDAP provider may reach only from a start flag of the operator, and SHALL show them in the answer of the provider. This requirement is provisional until the project owner answers open question 2.
+The server SHALL take the private address ranges that a stored LDAP provider may reach only from a start flag of the operator, and SHALL show them in the answer of the provider. A refusal of a private address to a site administrator SHALL name the start flag.
 
 #### Scenario: Range in a request
 - **WHEN** a create or a PATCH names a private range
@@ -80,9 +80,13 @@ The server SHALL take the private address ranges that a stored LDAP provider may
 - **WHEN** the operator sets a private range at the start and a site administrator reads a stored LDAP provider
 - **THEN** the answer shows the range and that it comes from the start flag
 
+#### Scenario: Private address in a create
+- **WHEN** a create or a rebind names a URL with a private address that no range of the operator holds
+- **THEN** the server answers 400, names the start flag and stores nothing
+
 #### Scenario: Private directory without a range
 - **WHEN** the directory of a stored provider resolves to a private address that no range of the operator holds
-- **THEN** the sign-in is refused and no bind is sent
+- **THEN** the sign-in is refused, no bind is sent, the audit entry names the start flag and the answer to the person does not
 
 ### Requirement: Reference the bind password
 

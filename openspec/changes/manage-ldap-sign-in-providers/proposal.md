@@ -25,9 +25,10 @@ Errors the person may hit, and the one command that helps:
 | Create of a stored provider with the ID of the static provider. | 409 that says that the provider comes from the configuration of the server. | `GET /api/server/sign-in-providers` |
 | Create with a subject attribute other than `entryUUID` or `objectGUID`. | 400 that names the two accepted values. | `POST /api/server/sign-in-providers` with `entryUUID` |
 | Create with a URL to a loopback address. | 400 that names the address and says that no setting opens it. | `POST /api/server/sign-in-providers` with the address of the directory |
+| Create with a URL to a private address that no range of the operator holds. | 400 that names the address and the start flag. The operator sets the flag. | `GET /api/server/sign-in-providers` shows the ranges |
 | Create with an `ldap://` URL and no StartTLS while plain connections are off, missing or not valid. | 400 that names the address and the installation setting that allows plain connections. | `GET /api/dustpan/v1/settings` |
 | Change of the directory URL. | 409 that says that the URL changes only through the rebind route. | `POST /api/server/sign-in-providers/{id}/rebind` |
-| Delete of a provider while principals have its subject. | 409 that says to disable the provider (exists on main). | `PATCH /api/server/sign-in-providers/{id}` with `"enabled": false` |
+| Delete of a provider while principals have its subject. | 409 that says how many principals remain and to disable the provider. Main says to disable it, with no number. | `PATCH /api/server/sign-in-providers/{id}` with `"enabled": false` |
 | Start with the static provider ID and another directory URL. | The server refuses to start. The error names the ID, the old URL, the new URL and the three steps of the procedure. | `POST /api/server/sign-in-providers/{id}/rebind` |
 | Start with a static provider ID that has principals but no recorded URL. | The server refuses to start. The error names the ID, the lost record and the procedure without the LDAP flags. | `POST /api/server/sign-in-providers/{id}/rebind` |
 
@@ -45,7 +46,7 @@ Evidence for the claims above:
 - Route POST /api/server/sign-in-providers/{id}/rebind beside the resource. It needs the action `server:manage-sign-in`, a fresh authentication when the setting `freshAuthEnabled` is on, and a reason. It checks the new URL, ends the sessions of the provider and writes an audit entry
 - Provider record holds the TLS mode (ldaps or StartTLS) and an optional CA bundle reference
 - Bind password by reference to an operator allowlist of environment variables or files, never returned and never logged. The server reads and clears each allowlisted variable at the start. It reads an allowlisted file at each sign-in
-- Private address ranges for a stored provider only from a start flag of the operator. The API shows them and cannot set them (provisional, see "Open questions")
+- Private address ranges for a stored provider only from a start flag of the operator. The API shows them and cannot set them. A refusal names the flag
 - The start error of a changed static URL names the rebind procedure
 - A start with a static provider ID that has principals and no recorded URL is refused
 
@@ -163,13 +164,12 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-Two questions wait for the project owner. The change holds a provisional answer for each. No lane starts on this change until the owner answers and this section reads "none".
-
-1. **Delete and disable of an LDAP provider (the project owner decides).** Provisional answer: the rule that main has for each stored provider. A delete is refused with 409 while principals have a subject of the provider, and a disable ends the sessions. Another answer is a delete that ends the sessions and removes the grants.
-2. **Private address ranges of a stored provider (the project owner decides).** Provisional answer: the ranges come only from a start flag of the operator, and the API shows them. Another answer is a field of the provider that a site administrator sets.
+none
 
 Questions considered and answered:
 
+- What does a delete do while principals have a subject of the provider? It answers 409, as main does for each stored provider. The error says how many principals remain and what to do. A disable ends the sessions. The project lead decided it on 2026-12-22.
+- Who opens a private address range for a stored provider? Only the operator, with a start flag. The API shows the ranges and cannot set them, and a refusal names the flag. The project lead decided it on 2026-12-22.
 - Which subject sources may an LDAP provider use? Only `entryUUID` and `objectGUID`. ADR 397 decision 4 (owner) records it, for the static provider and for stored providers.
 - Is there a new resource for LDAP providers? No. The mode `ldap` joins `/api/server/sign-in-providers`, because each other mode of a stored provider is there.
 - May the API set the bind password? No. ADR 321 decision 8 (owner) allows only an environment variable or a file.

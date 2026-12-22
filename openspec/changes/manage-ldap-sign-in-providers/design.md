@@ -2,7 +2,7 @@
 
 The static provider reads flags and files. Stored providers live in the database, in the table and behind the resource `/api/server/sign-in-providers` that the OpenID Connect and OAuth 2.0 providers use. They share the LDAP adapter, the group applier and the egress and TLS guards of the static provider.
 
-Main has the static directory binding, the group claims with the source `ldap`, the count of the removals and the guards of the adapter. This change builds none of them again. Two decisions below are provisional: the project owner is asked about them (`proposal.md`, "Open questions").
+Main has the static directory binding, the group claims with the source `ldap`, the count of the removals and the guards of the adapter. This change builds none of them again.
 
 ## Decisions
 
@@ -12,8 +12,8 @@ Main has the static directory binding, the group claims with the source `ldap`, 
 4. **Group claims path.** Done on main. Memberships change only through the one membership function with source ldap. A stored provider uses the same path with its own provider ID. A user absent from the directory is refused and gets no change.
 5. **Static binding.** Main records the URL of the ID at the first start and refuses another URL. This change adds two things. The error of a changed URL names the procedure: start without the LDAP flags or with the old URL, call rebind, start with the new URL. A missing row while principals have the subject prefix of the ID refuses the start. The check and the insert run in one transaction. There is no start marker, because a marker in the same database can be lost with the row, and the principals are the data that the check protects.
 6. **Rebind.** `POST /api/server/sign-in-providers/{id}/rebind` needs the action `server:manage-sign-in`, a fresh authentication when `freshAuthEnabled` is on, and a reason. It checks the URL, changes the recorded URL and the URL of a stored provider, ends the sessions and writes an audit entry, in one transaction. It works on an ID that has a record, a stored provider or principals, so it also restores a lost record. It works when the server runs without the LDAP flags. The providers of all modes share one binding table, so rebind refuses an ID whose record has no `ldap:` prefix or whose stored provider has another mode. Without this rule, a directory could take the subjects of an OpenID Connect provider. For a lost record, the source of the principals must be `ldap`.
-7. **Delete and disable (provisional).** The rules of main for a stored provider apply. A delete is refused with 409 while principals have a subject of the provider. A disable ends the sessions in the same transaction.
-8. **Private ranges (provisional).** The private ranges that a stored provider may reach come only from a start flag of the operator. The API shows them and refuses a body that sets them. So a site administrator cannot open a private network that the operator did not name.
+7. **Delete and disable.** The rules of main for a stored provider apply. A delete is refused with 409 while principals have a subject of the provider, and the error says how many and what to do. A disable ends the sessions in the same transaction.
+8. **Private ranges.** The private ranges that a stored provider may reach come only from a start flag of the operator. The API shows them and refuses a body that sets them. The refusal of a private address names the flag in the answer to an administrator and in the audit entry, never in the answer to a person who signs in. So a site administrator cannot open a private network that the operator did not name.
 
 ## Structure
 

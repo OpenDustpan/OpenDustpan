@@ -1,7 +1,7 @@
 ## 0. Confirm against the code first
 
 - [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
-- [ ] 0.2 The project owner answers the two open questions of the proposal. Update the proposal, the design and the spec with the answers. Check: the section "Open questions" of `proposal.md` reads "none".
+- [x] 0.2 Record the answers to the two questions of the proposal in the proposal, the design and the spec. Check: the section "Open questions" of `proposal.md` reads "none".
 
 ## 1. Failing tests first
 
@@ -34,6 +34,7 @@
 - [x] 3.7 SECURITY. The LDAP adapter guards: egress check, TLS check, no referrals, no empty password, user-name bounds, 10 second limits, 1000 entry limit and disabled user refusal. Done on main in internal/ldapauth/method.go, internal/ldapauth/conn.go and internal/ldapauth/groups.go. Check: `go test ./internal/ldapauth -count=1` passes
 
 - [ ] 3.12 Raise the alert in the transaction of each change. Check: the tests of 1.10 pass
+- [ ] 3.13 Put the number of the principals into the error of a refused delete (`inUseError` in pkg/session/provideradmin.go), for each stored provider. The store already counts them. Check: `go test ./pkg/session -run Delete` checks the text
 - [ ] 3.1 Wire the mode `ldap` into the resource `/api/server/sign-in-providers` and into the sign-in through a stored provider (`pkg/dustpan/storedproviders.go`), with actions, audit entries and hostile tests per layer. Check: `go test ./... -run LDAPProvider -count=1`
 - [ ] 3.2 Add the e2e step in the NEW file e2e/ldap_providers_test.go, with the test directory that main has (read only: `internal/ldaptest`). The step calls `/api/server/sign-in-providers` with the access token of a site administrator, signs in through POST /api/dustpan/v1/sign-in/providers/{provider}/password, runs the real CLIs with a personal token, and does the rebind procedure. Check: `make e2e` runs the LDAP steps.
 - [ ] 3.3 Write the guide page in the NEW file docs/guides/ldap-sign-in-providers.md, link the rebind procedure from docs/guides/ldap-sign-in.md, and run the usability check from the page alone. Check: `make docs-lint` and `make check` report zero findings. Confirmed by: CI (the agent runs the fast checks only).
