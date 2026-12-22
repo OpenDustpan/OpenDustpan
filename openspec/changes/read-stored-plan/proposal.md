@@ -26,7 +26,7 @@ Errors on the path:
 
 ## What changes
 
-- `pkg/changeorder` gets the types `UnitSummary`, `ResourceChange` and `PlanValue`, the port `PlanReader`, and the suite `changeordertest.RunPlanReader`.
+- The NEW package `internal/plansummary` holds the types `UnitSummary`, `ResourceChange` and `PlanValue`, the ports `PlanReader` and `PlanRevealer`, and the suite `plansummarytest.RunPlanReader`.
 - `internal/tofuplan` and the NEW package `internal/pulumiplan` implement the port for each tool.
 - `internal/api/jobs` serves the summary and the reveal.
 - `internal/cli` gets `job plan`.
@@ -47,6 +47,7 @@ Errors on the path:
 
 - **ADR 102 decision 8.** Not owner-tagged. "`job:read-plans` on the unit allows a read of the readable plan, with the values that the tool marks as sensitive masked, with the masking rules of ADR 41 for the tool." "An unmasked read of the readable plan also needs `unit:read-secrets`, and writes an audit entry of the kind `reveal` before the answer." "The part `plan-apply` has no route for a person." Decision 9: "The paths are proposals, and the e2e step of each route sets the final path". Changed by ADR 190, 194, 210, 220, 299, 307, 353, 378. ADR 299 changes decision 8 for the plan comment only.
 - **ADR 194 decision 3.** "Each tool package implements the port `changeorder.PlanReader` for its readable plan". "The core never parses the plan of a tool." The change kinds are `create`, `update`, `replace`, `delete` and `read`, and "A resource with no change is not in the summary." Decision 4 (owner): "Each `replace` and each `delete` is in the section "Needs attention", one by one". Decision 6: a reader "that fails, for example on a plan format that it does not know, marks the summary of that unit `unreadable`". Changed by ADR 222 and 226, for facts only.
+- **ADR 272 decision 4.** "Any other package moves to `internal/`." Nothing that `pkg/dustpan` exports reaches the port, so it is not SDK. "A path that an earlier ADR names is the location at that time. This ADR decides the location now." So the port is `plansummary.PlanReader`, and not the `changeorder.PlanReader` of ADR 194 and 196.
 - **ADR 196 decision 4.** `Summarize` "never answers an unmasked value", and "a summary holds at most 100,000 resource changes". So the unmasked read is another port, `PlanRevealer`. The parameter `report` is left out until a runner stores a policy report. Changed by ADR 222 and 230, for decisions 1 and 5.
 - **ADR 41 decisions 2, 5 and 8.** A masked read "replaces each secret value with a marker", and "If the write fails, the call fails and answers no value." With no marks, the read masks all values. Changed by ADR 60, 103, 146, 151, 238, 240 and 352, none for these rules.
 - **ADR 210 decisions 3, 5 and 10.** The paths are under `/api/dustpan/v1/namespaces/{namespace}/`, a custom method is a `POST` on a sub-path, and a list pages with `pageSize` and `pageToken`. Changed by ADR 247 and 286, not for these.
