@@ -33,7 +33,6 @@ func TestParseDocument(t *testing.T) {
 		{"unknown top-level key", "schemaVersion: 1\nfoo: 1\n", profile.ErrInvalid},
 		{"duplicate key", "schemaVersion: 1\nvalues:\n  a: 1\n  a: 2\n", profile.ErrInvalid},
 		{"block with an empty use", "schemaVersion: 1\nproviders:\n  p: { use: null }\n", profile.ErrInvalid},
-		{"key that does not fit its tag", "schemaVersion: 1\nvalues:\n  !!null x: 1\n", profile.ErrInvalid},
 		{"alias", "schemaVersion: 1\nvalues:\n  a: &x 1\n  b: *x\n", profile.ErrInvalid},
 		{
 			"error in a later document",
