@@ -4,12 +4,12 @@ version: 2
 
 ## Why
 
-**Persona: developer.** Developer automates namespaces, units and jobs from .NET and Java services and wants typed clients that match the stable REST API instead of handwritten HTTP. The C# client waits for a stable REST API. The Java client is deferred until enough users ask for it (owner, 2026-10-20, #1281).
+**Persona: developer.** Developer automates namespaces, units and jobs from .NET and Java services and wants typed clients that match the stable REST API instead of handwritten HTTP. The C# client waits until the REST API is stable (#1281), and the Go, Python and TypeScript clients have landed (`docs/roadmap.md`, #966). The Java client is deferred until enough users ask for it (owner, 2026-10-20, #1281).
 
 The user path this change must make work:
 
-1. **Docs page.** Developer reads docs page for automation options
-2. **API.** Developer calls tool-neutral REST API with access token from .NET or Java over raw HTTP until a client ships. A Java developer can also generate a client from the public API description at `/api/dustpan/v1/openapi.json`, or run the OpenDustpan command-line client with JSON output
+1. **Docs page.** Developer looks for the automation options. No docs page lists them yet
+2. **API.** Developer calls tool-neutral REST API with access token from .NET or Java over raw HTTP until a client ships. A Java developer can also generate a client from the public API description at `/api/dustpan/v1/openapi.json`, or run a command of the OpenDustpan command-line client that has JSON output. Today only `opendustpan runner pools list` has it
 
 Errors the person may hit, and the one command that helps:
 
@@ -47,7 +47,7 @@ Builds on (not a change):
 
 Where the path still costs the person time or surprises them:
 
-- No user path changes now; .NET users keep using raw HTTP until the C# client ships. Java users have no planned client: they use raw HTTP, their own generated client, or the CLI.
+- No user path changes now; .NET users keep using raw HTTP until the C# client ships. Java users have no planned client: they use raw HTTP, their own generated client, or a CLI command that has JSON output.
 
 ## What main already does
 
@@ -86,8 +86,8 @@ Each question below has a provisional answer by the PM decision rule (a benchmar
 
 1. What shape do the C# and Java clients take when their gates pass?
    - Options: Generate both from the API description with the existing client generator; Handwrite thin clients over HTTP.
-   - Provisional decision (owner review 14 Nov): Generate each from the API description with the existing client generator when its gate passes. C#: the REST API is stable. Java: enough users ask for it.
-   - Reason: The roadmap gates the C# client on API stability, and the owner gates the Java client on demand, so the choice is final only at each gate. Generated clients follow the API description and need no second source of truth. Benchmark: AWS: publish versioned SDKs only against a stable versioned API, with generated code.
+   - Provisional decision (owner review 14 Nov): Generate each from the API description with the existing client generator when its gate passes. C#: the REST API is stable (#1281), and the Go, Python and TypeScript clients have landed (`docs/roadmap.md`, #966). Java: enough users ask for it.
+   - Reason: The roadmap gates the C# client on API stability and on the earlier clients, and the owner gates the Java client on demand, so the choice is final only at each gate. Generated clients follow the API description and need no second source of truth. Benchmark: AWS: publish versioned SDKs only against a stable versioned API, with generated code.
    - Persona impact: A Developer who automates from .NET waits for a typed client, and one who automates from Java has none planned; raw HTTP still works. Escape hatch: Raw HTTP calls against the stable REST API stay possible.
 2. Which toolchain builds the C# and Java clients without a new tool?
    - Options: Extend the existing client generator to emit C# and Java; Use the standard toolchain of each language.

@@ -9,7 +9,7 @@ This change holds the place for RFC 72 programmatic runs through the API and an 
 1. **No code now.** Programmatic runs ship after runners (RFC 6) and the run model (milestone 5) land. Token calls against the current job paths keep working as today.
 2. **Access token credentials.** Calls carry an access token; the server checks the run action on the unit. A caller without the grant gets 403 and asks a namespace administrator for the grant.
 3. **Start, read, cancel through one runs API.** The later refinement names the operations once the run model fixes them. Run limits and queue (107), options and re-runs (108), job kinds (109), and step results (110) stay in their own changes.
-4. **SDK after the API.** SDK languages follow the stable runs API the same way C# and Java clients follow the stable REST API. No SDK ships before the API it wraps.
+4. **SDK after the API.** SDK languages follow the stable runs API the same way the C# client follows the stable REST API. No SDK ships before the API it wraps.
 
 ## Structure
 
