@@ -383,6 +383,11 @@ func newRunnerHandler(
 		forges = svc.forgeSvc
 	}
 
+	profiles, err := newJobProfileOpener(svc, cfg)
+	if err != nil {
+		return nil, err
+	}
+
 	handler, err := runnerapi.NewHandler(runnerapi.Config{
 		Namespaces: svc.namespaces, Pools: cfg.runners, Members: cfg.runners, Handoffs: cfg.runners,
 		Claimer: claimer, Sweeps: sweeps.claimer, Operations: cfg.durableStore,
@@ -392,7 +397,7 @@ func newRunnerHandler(
 		Audit: neutralAudit, OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter,
 		Plans: deps.plans.plans, Artifacts: deps.plans.artifacts, OnHandoffRefusalSuppressed: nil,
 		JobTokens: deps.issuer.tokens, Starters: deps.issuer.starters, Proxies: proxies,
-		Claims: claims, JobBlocker: blocker, Forges: forges,
+		Claims: claims, JobBlocker: blocker, Forges: forges, Profiles: profiles,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("runner api: %w", err)

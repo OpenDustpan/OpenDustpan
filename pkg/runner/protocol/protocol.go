@@ -204,6 +204,7 @@ const (
 	ErrorKeyExpired         = "key-expired"         // 401: join again
 	ErrorRetired            = "retired"             // 403
 	ErrorGrantLost          = "grant-lost"          // 403: the starter of the job lost its grant
+	ErrorProfileRefused     = "profile-refused"     // 403: a rule stops the profiles of the job
 	ErrorTokenUsed          = "token-used"          // 401
 	ErrorTokenExpired       = "token-expired"       // 401
 	ErrorNotFound           = "not-found"           // 404
@@ -514,6 +515,21 @@ type CredentialsResponse struct {
 	// Git is the git credential of the step, or nil. The server sets it only
 	// for a pool with the git credential mode forge.
 	Git *GitCredential `json:"git,omitempty"`
+	// Variables are the environment variables of the profiles. None holds a
+	// secret.
+	Variables []CredentialVariable `json:"variables,omitempty"`
+	// Values are the values of the profiles for the variables of OpenTofu, as one
+	// JSON object. They can hold secrets. The launcher writes them to a file.
+	Values json.RawMessage `json:"values,omitempty"`
+	// Secrets are the texts of the profiles that the log must hide. The launcher
+	// adds each to its masker before it writes a file.
+	Secrets [][]byte `json:"secrets,omitempty"`
+}
+
+// CredentialVariable is one environment variable of a profile.
+type CredentialVariable struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
 // GitCredential is the git credential of one step. The server gives it only

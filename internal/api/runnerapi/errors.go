@@ -147,6 +147,10 @@ func classifyProtocol(err error) (int, protocol.Error) {
 		}
 	}
 
+	if status, body, refused := classifyProfile(err); refused {
+		return status, body
+	}
+
 	switch {
 	case errors.Is(err, runner.ErrBadProof), errors.Is(err, runner.ErrReplay):
 		return mk(http.StatusUnauthorized, protocol.ErrorBadProof, runner.ErrBadProof, runner.ErrReplay)

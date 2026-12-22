@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/jobtoken"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -74,6 +75,8 @@ type issuedToken struct {
 	secret  jobtoken.Secret
 	expires time.Time
 	git     *protocol.GitCredential
+	// profiles are the values of the profiles of the job.
+	profiles profile.JobValues
 }
 
 // issueInput is what the issue of the token of one step reads.
@@ -142,9 +145,13 @@ func (h *Handler) credentials(w http.ResponseWriter, r *http.Request, c *call) {
 
 	h.logger.InfoContext(ctx, "launcher got a job token", slog.String("session", c.session.ID),
 		slog.String("step", req.Step))
-	h.writeJSON(ctx, w, http.StatusOK, protocol.CredentialsResponse{
+
+	out := protocol.CredentialsResponse{
 		Token: got.secret.Reveal(), ExpiresAt: got.expires.UTC(), Files: nil, Git: got.git,
-	})
+		Variables: nil, Values: nil, Secrets: nil,
+	}
+	addProfiles(&out, &got.profiles)
+	h.writeJSON(ctx, w, http.StatusOK, out)
 }
 
 // issueToken checks the phase of the session and issues the token of the step.
@@ -196,6 +203,10 @@ func (h *Handler) issueToken(
 		return none, &credentialsFailure{err: err, job: jobID, reason: reasonUnknownStep}
 	}
 
+	if roleFailure := checkToolStep(&j, st); roleFailure != nil {
+		return none, roleFailure
+	}
+
 	// Defense in depth: the store checks the live unit row too. This check
 	// stays so that a job with no stable unit ID never reaches the issuer.
 	if j.Spec.Unit.UnitID() == "" {
@@ -216,11 +227,18 @@ func (h *Handler) issueToken(
 	return h.issueWithGit(r, &issueInput{sess: sess, phase: &sp, job: &j, starter: &starter, step: st})
 }
 
-// issueWithGit gets the git credential of the step, then issues its job
-// token. The git credential comes first: a forge that does not answer fails
-// the request with no job token issued.
+// issueWithGit opens the profiles of the job, gets the git credential of the
+// step, and then issues its job token. The token comes last: a refused open, or
+// a forge that does not answer, fails the request with no job token issued. The
+// issue checks the claim and the job again, so a claim that ended during the open
+// fails the request too, and no value leaves the server.
 func (h *Handler) issueWithGit(r *http.Request, in *issueInput) (issuedToken, *credentialsFailure) {
 	var none issuedToken
+
+	profiles, failure := h.openProfiles(r, in)
+	if failure != nil {
+		return none, failure
+	}
 
 	git, failure := h.gitCredential(r, in)
 	if failure != nil {
@@ -232,7 +250,7 @@ func (h *Handler) issueWithGit(r *http.Request, in *issueInput) (issuedToken, *c
 		return none, failure
 	}
 
-	got.git = git
+	got.git, got.profiles = git, profiles
 
 	return got, nil
 }
@@ -373,7 +391,7 @@ func (h *Handler) issue(r *http.Request, in *issueInput) (issuedToken, *credenti
 		ExpiresAt: stepDeadline, Fence: in.phase.claim.Fence, Entry: e,
 	})
 	if err == nil {
-		return issuedToken{secret: secret, expires: expires, git: nil}, nil
+		return issuedToken{secret: secret, expires: expires, git: nil, profiles: none.profiles}, nil
 	}
 
 	switch {
