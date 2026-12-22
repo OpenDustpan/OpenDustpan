@@ -36,10 +36,16 @@ func JobTokenNeverActions() []Action {
 }
 
 // RefuseJobAction returns an error that wraps ErrJobTokenPhase when p has a mark
-// of a job token and action is one of JobTokenNeverActions. It returns nil for
-// each other principal and action: it gives no permission.
+// of a job token, and action is one of JobTokenNeverActions or is on the list of
+// no phase. So a delete, a create, a move or a new action is refused here too. It
+// returns nil for each other principal and action: it gives no permission, and it
+// does not know the phase or the unit of the job.
+//
+// Defense in depth: a wrong entry in the list of a phase does not pass
+// JobTokenNeverActions, and an action that is missing there does not pass the list.
 func RefuseJobAction(p *Principal, action Action, obj Object) error {
-	if !p.ClaimsJob() || !slices.Contains(JobTokenNeverActions(), action) {
+	if !p.ClaimsJob() ||
+		slices.Contains(JobTokenApplyActions(), action) && !slices.Contains(JobTokenNeverActions(), action) {
 		return nil
 	}
 

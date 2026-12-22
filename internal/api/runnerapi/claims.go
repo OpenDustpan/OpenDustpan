@@ -176,6 +176,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 	}
 
 	if bindErr := caller.bindList(target); bindErr != nil {
+		h.recordJobClaimRefusal(r, &caller, &target, identity.ActionUnitClaimRegister, reasonClaimOfOtherUnit)
 		h.writeError(ctx, w, bindErr)
 
 		return
@@ -192,6 +193,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 	// The job comes after the action: a caller without the action learns
 	// nothing about the workspace from a refusal of its job.
 	if jobErr := caller.bindJob(req.JobID); jobErr != nil {
+		h.recordJobClaimRefusal(r, &caller, &target, identity.ActionUnitClaimRegister, reasonClaimOfOtherJob)
 		h.writeError(ctx, w, jobErr)
 
 		return
@@ -270,6 +272,7 @@ func (h *Handler) renewClaim(w http.ResponseWriter, r *http.Request, _ *call) {
 	// registry on this route. The principal check of the store does not help
 	// here: a job token has the subject of the person who started the job.
 	if caller.viaJobToken() {
+		h.recordJobClaimRefusal(r, &caller, &target, identity.ActionUnitClaimRegister, reasonJobRenewsNoClaim)
 		h.writeError(ctx, w, fmt.Errorf("%w: a job token renews no claim", workspace.ErrClaimNotFound))
 
 		return
@@ -289,6 +292,26 @@ func (h *Handler) renewClaim(w http.ResponseWriter, r *http.Request, _ *call) {
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, newClaimResponse(claim))
+}
+
+// Reasons of the denied entry of a claims call that the handler refuses because of
+// the job of the caller.
+const (
+	reasonClaimOfOtherJob  = "the claim names another job than the caller"
+	reasonClaimOfOtherUnit = "the job token is for another workspace"
+	reasonJobRenewsNoClaim = "a job token renews no claim"
+)
+
+// recordJobClaimRefusal writes the denied entry of a claims call that the handler
+// refuses because of the job of the caller. The entry names the caller, the job of
+// its token and the workspace. The answer to the caller does not change, so it
+// still does not tell that the workspace exists.
+func (h *Handler) recordJobClaimRefusal(
+	r *http.Request, caller *claimCaller, target *claimTarget, action identity.Action, reason string,
+) {
+	h.refusals.Record(r.Context(), r, caller.principal, refusal.Denial{
+		Action: action, Object: target.unit, Reason: reason, ReasonWithin: nil, Window: 0,
+	})
 }
 
 // decodeRegisterBody decodes a register body and bounds it: an unknown
@@ -379,6 +402,7 @@ func (h *Handler) listClaims(w http.ResponseWriter, r *http.Request, _ *call) {
 	}
 
 	if bindErr := caller.bindList(target); bindErr != nil {
+		h.recordJobClaimRefusal(r, &caller, &target, identity.ActionUnitRead, reasonClaimOfOtherUnit)
 		h.writeError(ctx, w, bindErr)
 
 		return

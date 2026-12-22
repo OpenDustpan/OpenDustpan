@@ -261,8 +261,9 @@ func viewRoutes(id string) []viewCall {
 }
 
 // TestViewsAreRefusedForEveryCallerThatIsNotAPerson sends each route as each
-// kind of caller that must not own a view. Every answer is the same 403 with
-// the same message, and the refusal is audited.
+// kind of caller that must not own a view. Every answer is a 403, and the refusal is
+// audited. The message is the same for each caller but a job token, which gets the
+// text for a job.
 func TestViewsAreRefusedForEveryCallerThatIsNotAPerson(t *testing.T) {
 	t.Parallel()
 
@@ -284,19 +285,12 @@ func TestViewsAreRefusedForEveryCallerThatIsNotAPerson(t *testing.T) {
 			f := newViewFixture(t)
 			id := f.createView(t, tokenAna, payments)
 
-			for _, call := range viewRoutes(id) {
-				res := f.do(t, call.method, call.target, token, call.body)
-				if res.status != http.StatusForbidden || !strings.Contains(res.body, notPerson) {
-					t.Fatalf(
-						"%s %s = %d (%s), want 403 and %q",
-						call.method,
-						call.target,
-						res.status,
-						res.body,
-						notPerson,
-					)
-				}
+			text := notPerson
+			if token == tokenJob {
+				text = identity.JobTokenPhaseText
 			}
+
+			checkViewsRefused(t, f, id, token, text)
 
 			// Nothing changed: the view of the person is still there.
 			if got := f.do(t, http.MethodGet, viewsPath+"/"+id, tokenAna, ""); got.status != http.StatusOK {
@@ -307,6 +301,19 @@ func TestViewsAreRefusedForEveryCallerThatIsNotAPerson(t *testing.T) {
 				t.Fatal("the refusals left no denial entry in the audit log")
 			}
 		})
+	}
+}
+
+// checkViewsRefused sends each route of the view id with token and fails the test
+// unless each answer is a 403 with text.
+func checkViewsRefused(t *testing.T, f *viewFixture, id, token, text string) {
+	t.Helper()
+
+	for _, call := range viewRoutes(id) {
+		res := f.do(t, call.method, call.target, token, call.body)
+		if res.status != http.StatusForbidden || !strings.Contains(res.body, text) {
+			t.Fatalf("%s %s = %d (%s), want 403 and %q", call.method, call.target, res.status, res.body, text)
+		}
 	}
 }
 

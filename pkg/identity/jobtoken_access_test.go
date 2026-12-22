@@ -65,8 +65,8 @@ func TestEachManageActionHasADecision(t *testing.T) {
 	}
 }
 
-// TestRefuseJobAction asks for an access action and for a read with each mark of
-// a job token, and as a person.
+// TestRefuseJobAction asks for an access action, for another action that no phase
+// has and for a read with each mark of a job token, and as a person.
 func TestRefuseJobAction(t *testing.T) {
 	t.Parallel()
 
@@ -87,6 +87,10 @@ func TestRefuseJobAction(t *testing.T) {
 		"job token":            {both, identity.ActionUnitManageAccess, true},
 		"job ID only":          {onlyJob, identity.ActionUnitManageAccess, true},
 		"credential only":      {onlyCredential, identity.ActionUnitManageAccess, true},
+		"job token, delete":    {both, identity.ActionUnitManage, true},
+		"job ID only, cancel":  {onlyJob, identity.ActionJobCancel, true},
+		"credential, profile":  {onlyCredential, identity.ActionProfileManage, true},
+		"job token, unknown":   {both, "unit:unknown", true},
 		"job token that reads": {both, identity.ActionUnitRead, false},
 		"person":               {person, identity.ActionUnitManageAccess, false},
 	} {
