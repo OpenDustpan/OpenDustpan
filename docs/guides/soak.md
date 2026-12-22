@@ -81,6 +81,7 @@ over total CLI runs passes 0.01:
 
 The first nightly run records values, and a person accepts them as budgets.
 Until then these thresholds are starting points, not budgets.
+See [The nightly run](#the-nightly-run).
 
 Short runs of about a minute prove the harness only: workers, sampling
 and reports. Their verdict may fail on noise: with few samples a small
@@ -99,12 +100,56 @@ The test's working directory is the e2e package, so the default directory
 - The Markdown holds the verdict per metric with its slope and threshold,
   the totals, and the overall verdict.
 
+## The nightly run
+
+The workflow `nightly-perf.yml` runs this soak run each night at 00:11 UTC on PostgreSQL, for the default 30 minutes.
+A person can also start it by hand.
+It never runs on a pull request.
+
+`perf/run-soak.sh` runs `make soak` and turns the CSV into these measurements:
+
+| Name | Figure | Unit |
+| --- | --- | --- |
+| `soak.goroutines.slope` | `max` | `per-minute` |
+| `soak.heap.slope` | `max` | `bytes-per-minute` |
+| `soak.fds.slope` | `max` | `per-minute` |
+| `soak.error-rate` | `max` | `ratio` |
+
+The slopes come from the same calculation as the growth rule, on the samples of the CSV.
+The CSV rounds the time of each sample to 0.1 seconds, so a slope can differ a little from the Markdown file.
+A slope is negative when the series falls during the run.
+A series with no data gives no measurement.
+A run with fewer than 4 samples, or with no CLI run, gives no measurements, and the job fails.
+
+The budgets in `perf/budgets.json` decide the nightly run, not the growth rule.
+A budget entry limits one slope or the error rate:
+
+```json
+{
+  "soak.goroutines.slope": { "max": 1, "unit": "per-minute", "scope": "soak" },
+  "soak.error-rate": { "max": 0.01, "unit": "ratio", "scope": "soak" }
+}
+```
+
+Until a person accepts a budget, a run that fails the growth rule does not fail the nightly job.
+The job summary shows the verdict of the growth rule for information.
+
+A figure above its budget fails the job and opens one issue with the title `[nightly-perf] <name>`.
+Read a failed run with `gh run view <run-id>`.
+Run the workflow again after a fix:
+
+```sh
+gh workflow run nightly-perf.yml
+```
+
+The nightly figures come from shared CI machines.
+They are never a service level agreement.
+The load guide describes the [budgets, the issues and the exit status](load.md#the-nightly-run).
+
 ## What this guide does not cover
 
 These items are not part of the harness:
 
-- The nightly CI job, which is a separate issue.
-- Budget thresholds for the nightly job.
 - Fault injection and crash testing.
 
 The harness reuses the e2e helpers, but not the load/ helpers:

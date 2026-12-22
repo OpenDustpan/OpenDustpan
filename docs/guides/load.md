@@ -9,6 +9,7 @@ It needs no real CLI at run time.
 It measures checkpoint saves, stack imports, lock contention, update contention, database latency, and list latency.
 It also measures journaled updates, and the runner and jobs routes with and without an IP allowlist.
 It writes the result as one JSON report for the nightly budget job.
+See [The nightly run](#the-nightly-run).
 
 With SQLite (the default) the harness runs one instance.
 With `DUSTPAN_TEST_POSTGRES_URL` set it runs two instances on one database.
@@ -336,11 +337,120 @@ The harness, the balancer, the server processes, PostgreSQL and the object store
 So the numbers depend on that host.
 The [measured sizing page](measured-sizing.md) shows a run and its limits.
 
+## The nightly run
+
+The workflow `nightly-perf.yml` runs three suites each night at 00:11 UTC: this harness, the [soak run](soak.md) and the Toxiproxy fault tests.
+A person can also start it by hand.
+It never runs on a pull request.
+Each suite runs on PostgreSQL and writes a file `measurements.json`.
+The workflow then compares the measurements with the budgets in `perf/budgets.json`.
+
+Run the suites and the comparison on your machine:
+
+```sh
+export DUSTPAN_TEST_POSTGRES_URL=postgres://user:pass@localhost:5432/dustpan?sslmode=disable
+PERF_LOAD_UNITS=50 perf/run-load.sh
+SOAK_DURATION=60s perf/run-soak.sh
+go build -o /var/tmp/perfcompare ./cmd/perfcompare
+/var/tmp/perfcompare check -run-id local perf-out/load/measurements.json perf-out/soak/measurements.json
+```
+
+`perf/run-toxiproxy.sh` runs the fault tests and also needs `TOXIPROXY_URL`, the URL of the API of a Toxiproxy server.
+The nightly run does not set `PERF_LOAD_UNITS` and `SOAK_DURATION`, so it uses 10,000 units and 30 minutes.
+
+### Measurements
+
+A measurement has a name, a unit, a scope and one or more of the figures `p50`, `p95` and `max`.
+The scope is the suite: `load`, `soak` or `faults`.
+An adapter sets only the figures that its report has.
+A median is `p50`, and a single timing or a stated maximum is `max`.
+No suite reports `p95`.
+
+| Name | Figure | Unit |
+| --- | --- | --- |
+| `load.checkpoint.full.<N>k`, `load.checkpoint.delta.<N>k` | `max` | `ms` |
+| `load.checkpoint.full-alloc.<N>k`, `load.checkpoint.delta-alloc.<N>k` | `max` | `bytes` |
+| `load.import.<N>k` | `max` | `ms` |
+| `load.import-alloc.<N>k` | `max` | `bytes` |
+| `load.workspace-lock.attempt`, `load.update-conflict.start`, `load.namespace-update.start` | `p50` | `ms` |
+| `load.database.first`, `load.database.second` | `p50` | `ms` |
+| `load.list.workspace-page` | `p50` | `ms` |
+| `load.list.workspace-walk`, `load.list.inventory` | `max` | `ms` |
+| `load.journal.append.<entries>` | `p50` and `max` | `ms` |
+| `load.journal.complete.<entries>` | `max` | `ms` |
+| `load.journal.alloc.<entries>` | `max` | `bytes` |
+| `load.access.runner.<state>`, `load.access.jobs.<state>` | `p50` | `ms` |
+| `faults.test.<Test>`, the elapsed time of a test that passed | `max` | `s` |
+| `faults.failed.<Test>`, 1 when the test failed and 0 when it passed | `max` | `tests` |
+
+`<N>` is the body size in KiB, and `<entries>` is the entry count of a journal batch.
+`<state>` is `gate-off`, `gate-no-list`, `gate-list` or `gate-refused`.
+The elapsed time of a fault test does not include its parallel subtests.
+The [soak guide](soak.md#the-nightly-run) names the soak measurements.
+
+### Budgets
+
+`perf/budgets.json` holds one entry for each measurement name.
+An entry holds the unit, the scope and only the figures that it limits:
+
+```json
+{
+  "load.workspace-lock.attempt": { "p50": 60, "unit": "ms", "scope": "load" },
+  "load.checkpoint.full.1024k": { "max": 90, "unit": "ms", "scope": "load" },
+  "faults.failed.TestLatencyThroughProxy": { "max": 0, "unit": "tests", "scope": "faults" }
+}
+```
+
+A figure above its budget is a breach.
+There is no tolerance.
+A figure with no budget is record-only: the summary and the artifact show it, and it cannot fail the job.
+A budget that the run did not produce gives a warning in the log.
+
+To set the first budgets, copy the measured values from the job summary or from `measurements.json` into `perf/budgets.json`.
+A person reviews that pull request.
+No job changes a budget.
+Until an entry exists, a failed fault test does not fail the job either.
+
+### Issues and the exit status
+
+The job keeps one issue for each measurement that is over its budget, with the exact title `[nightly-perf] <name>`.
+A repeat breach adds a comment.
+The job closes the issue when each figure of the budget is within its limit again.
+An issue stays open when the run did not produce its measurement.
+
+`perfcompare check` changes issues only with the flag `-issues`.
+Its exit status tells a regression from another failure:
+
+| Status | Meaning |
+| --- | --- |
+| 0 | No measurement is over its budget |
+| 1 | At least one measurement is over its budget |
+| 2 | An input is not valid, the run has no measurement, or a call to the issue tracker failed |
+
+`go run` changes the status, so build the command as in the example above.
+
+A suite can also end without measurements, for example when a service container is not healthy or the time limit stops the job.
+The job then fails, names the step in its log, and changes no issue.
+
+Read a failed run:
+
+```sh
+gh run view <run-id>
+```
+
+Run the workflow again after a fix:
+
+```sh
+gh workflow run nightly-perf.yml
+```
+
+The nightly figures come from shared CI machines.
+They show a change from run to run, and they are never a service level agreement.
+
 ## What this guide does not cover
 
 These items are not part of the harness:
 
-- Budget thresholds for the nightly job.
 - Real CLI runs against the harness server.
 - Runner protocol routes that need a joined runner, and the start of a job through a pool.
 - Fault injection and crash testing.
