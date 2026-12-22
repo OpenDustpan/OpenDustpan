@@ -74,8 +74,8 @@ func TestReconcileEndsAnApplyOfADeletedUnit(t *testing.T) {
 	}
 
 	r, err := newJobReconciler(env.svc, env.cfg)
-	if err != nil {
-		t.Fatalf("newJobReconciler: %v", err)
+	if err != nil || r == nil {
+		t.Fatalf("newJobReconciler = %v, %v, want a reconciler", r, err)
 	}
 
 	res, err := r.Reconcile(t.Context())
