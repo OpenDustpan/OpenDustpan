@@ -478,7 +478,7 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 // store.
 func recordLostStore(ctx context.Context, record Recorder, err error) {
 	if errors.Is(err, gate.ErrPassRefused) {
-		record(ctx, "the store cannot check the break-glass pass of the request", CausePassRefused)
+		record(ctx, "the store cannot check the break-glass pass of the request", causeStore+CausePassRefused)
 
 		return
 	}

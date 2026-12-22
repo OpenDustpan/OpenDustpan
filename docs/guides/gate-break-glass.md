@@ -147,8 +147,9 @@ does not use the pass. The access token of the CLI must hold the action too.
 ## Limits of this version
 
 - The pass is not bound to the content of the refused state. It also lets through
-  another state of the same stack or workspace. Each gate that is not in error
-  evaluates that state.
+  another state of the same stack or workspace. For a write with no lock, each
+  gate that is not in error evaluates that state. When a lock used the pass, no
+  gate evaluates the state that the run writes under that lock.
 - The routes of the inventory API that restore and purge a stack or workspace do
   not read the header.
 - A pass does not help when the engine that evaluates the gates does not

@@ -743,8 +743,11 @@ func TestEachRefusalCauseIsItsOwn(t *testing.T) {
 		"a gate in error":       refusal(gate.ErrRuleFailed),
 		"an engine that failed": refusal(gate.ErrUnavailable),
 		"a store that is lost":  fmt.Errorf("write the record: %w", namespace.ErrUnavailable),
-		"a refused pass":        refusal(fmt.Errorf("%w: %w", gate.ErrRuleFailed, gate.ErrPassRefused)),
-		"a pass that is no ID":  refusal(fmt.Errorf("%w: %w", gate.ErrInvalid, gate.ErrPassRefused)),
+		"a store lost at a pass": refusal(
+			fmt.Errorf("%w: %w: %w", gate.ErrUnavailable, gate.ErrPassRefused, namespace.ErrUnavailable),
+		),
+		"a refused pass":       refusal(fmt.Errorf("%w: %w", gate.ErrRuleFailed, gate.ErrPassRefused)),
+		"a pass that is no ID": refusal(fmt.Errorf("%w: %w", gate.ErrInvalid, gate.ErrPassRefused)),
 	} {
 		guard := &fakeGuard{mu: sync.Mutex{}, decision: decision("", ""), got: nil, err: err}
 
