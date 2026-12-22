@@ -24,6 +24,8 @@ const (
 	halfHour    = 30 * time.Minute
 	twoMinutes  = 2 * time.Minute
 	endedCount  = 2
+	// subMillisecond is a part of a millisecond.
+	subMillisecond = 300 * time.Microsecond
 )
 
 // longProvider is one more than the longest ID of a provider.
@@ -66,6 +68,7 @@ func Run(t *testing.T, factory func(t *testing.T) Harness) {
 		{name: "ConcurrentUsesOfOneAssertionPassOnce", run: caseConcurrentUsesOfOneAssertionPassOnce},
 		{name: "ConcurrentUsesAfterAnExpiryPassOnce", run: caseConcurrentUsesAfterAnExpiryPassOnce},
 		{name: "PruneDeletesTheEndedRecordsOnly", run: casePruneDeletesTheEndedRecordsOnly},
+		{name: "TheLongestAssertionWorksOnce", run: caseTheLongestAssertionWorksOnce},
 		{name: "HostileInputIsErrMethodInput", run: caseHostileInputIsErrMethodInput},
 	}
 
@@ -145,6 +148,39 @@ func caseAReplayDoesNotMoveTheUntil(t *testing.T, h Harness) {
 	end := suiteStart().Add(time.Hour + time.Second)
 	if err := s.UseAssertion(t.Context(), suiteProvider, digestOf(second), end, end.Add(time.Hour)); err != nil {
 		t.Fatalf("UseAssertion() after the first until = %v, want nil", err)
+	}
+}
+
+// caseTheLongestAssertionWorksOnce is the case TheLongestAssertionWorksOnce: an
+// assertion of 1 hour, from a clock that is 2 minutes ahead, passes, and a second use
+// in the last second of the skew does not. The time is between two milliseconds,
+// because a store can keep milliseconds only.
+func caseTheLongestAssertionWorksOnce(t *testing.T, h Harness) {
+	t.Helper()
+
+	now := suiteStart().Add(subMillisecond)
+	end := now.Add(time.Hour + twoMinutes)
+
+	a, err := samlreplay.New(h.Open(t), func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("New() = %v, want nil", err)
+	}
+
+	err = a.Use(t.Context(), suiteProvider, "_longest", end.Add(time.Second))
+	if !errors.Is(err, session.ErrMethodInput) {
+		t.Fatalf("Use() of an end one second later = %v, want ErrMethodInput", err)
+	}
+
+	if err := a.Use(t.Context(), suiteProvider, "_longest", end); err != nil {
+		t.Fatalf("Use() of the longest assertion = %v, want nil", err)
+	}
+
+	for _, before := range []time.Duration{time.Second, time.Nanosecond} {
+		now = end.Add(twoMinutes - before)
+
+		if err := a.Use(t.Context(), suiteProvider, "_longest", end); !errors.Is(err, session.ErrReplay) {
+			t.Fatalf("Use() %s before the end of the skew = %v, want ErrReplay", before, err)
+		}
 	}
 }
 
