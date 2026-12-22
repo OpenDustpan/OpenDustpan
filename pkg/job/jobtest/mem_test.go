@@ -421,8 +421,12 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 		return copyJob(first), false, nil
 	}
 
-	if m.open(ns, j.Spec.Unit.UnitID()) >= job.MaxOpenPerUnit || m.open(ns, "") >= job.MaxOpenPerNamespace {
-		return job.Job{}, false, job.ErrLimit
+	if err := job.CheckUnitOpen(j.Spec.Unit.UnitID(), m.open(ns, j.Spec.Unit.UnitID())); err != nil {
+		return job.Job{}, false, err
+	}
+
+	if err := job.CheckNamespaceOpen(ns, m.open(ns, "")); err != nil {
+		return job.Job{}, false, err
 	}
 
 	now := time.Now().UTC()

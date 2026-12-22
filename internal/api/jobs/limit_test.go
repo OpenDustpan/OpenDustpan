@@ -19,11 +19,11 @@ func TestStartOpenJobLimits(t *testing.T) {
 		body string
 	}{
 		{
-			"unit", job.NewUnitLimitError("unt-1", 17),
+			"unit", job.CheckUnitOpen("unt-1", 17),
 			`{"message":"too many open jobs: unit unt-1 has 17 open jobs","code":429,"errorCode":"job.limit"}`,
 		},
 		{
-			"namespace", job.NewNamespaceLimitError("acme", 1001),
+			"namespace", job.CheckNamespaceOpen("acme", 1001),
 			`{"message":"too many open jobs: namespace acme has 1001 open jobs","code":429,"errorCode":"job.limit"}`,
 		},
 	}

@@ -29,8 +29,8 @@ func checkLimits(ctx context.Context, tx Tx, ns namespace.Name, unitID string) e
 		return err
 	}
 
-	if perUnit >= job.MaxOpenPerUnit {
-		return job.NewUnitLimitError(unitID, perUnit)
+	if full := job.CheckUnitOpen(unitID, perUnit); full != nil {
+		return full
 	}
 
 	perNamespace, err := tx.CountOpen(ctx, ns, "")
@@ -38,11 +38,7 @@ func checkLimits(ctx context.Context, tx Tx, ns namespace.Name, unitID string) e
 		return err
 	}
 
-	if perNamespace >= job.MaxOpenPerNamespace {
-		return job.NewNamespaceLimitError(ns, perNamespace)
-	}
-
-	return nil
+	return job.CheckNamespaceOpen(ns, perNamespace)
 }
 
 // startDispatch checks the rules of the dispatch of the current phase of j

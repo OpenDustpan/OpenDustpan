@@ -1132,6 +1132,8 @@ const pkg/job.MaxSubstitutions untyped int = 100
 const pkg/job.MaxSweptKeys untyped int = 1000
 const pkg/job.MaxTriggerIDBytes untyped int = 64
 const pkg/job.MaxTriggerSaverBytes untyped int = 255
+const pkg/job.OpenLimitNamespace untyped string = "namespace"
+const pkg/job.OpenLimitUnit untyped string = "unit"
 const pkg/job.OperationApply pkg/job.Operation = "apply"
 const pkg/job.OperationDestroy pkg/job.Operation = "destroy"
 const pkg/job.OperationPlan pkg/job.Operation = "plan"
@@ -2921,8 +2923,8 @@ func (*pkg/job.GateError).Unwrap() error
 func (*pkg/job.Job).ClosedBy(v pkg/job.StateVersion) bool
 func (*pkg/job.Job).NewestPlanID() string
 func (*pkg/job.LimitError).Error() string
+func (*pkg/job.LimitError).Limit() string
 func (*pkg/job.LimitError).Max() int
-func (*pkg/job.LimitError).Scope() string
 func (*pkg/job.LimitError).Unwrap() error
 func (*pkg/job.LogCapError).Error() string
 func (*pkg/job.LogCapError).Is(target error) bool
@@ -4821,12 +4823,14 @@ func pkg/job.CheckCancel(j *pkg/job.Job) error
 func pkg/job.CheckChunkKey(step string, seq int) error
 func pkg/job.CheckDelivered(j *pkg/job.Job, phase int, d *pkg/job.DeliveryResult) (bool, error)
 func pkg/job.CheckLogRedaction(v *pkg/job.LogRef, current bool, c pkg/history.Cause) error
+func pkg/job.CheckNamespaceOpen(ns pkg/namespace.Name, count int) error
 func pkg/job.CheckPlan(p *pkg/job.PlanRef, bound *pkg/job.PlanBinding, current string, notBefore time.Time) error
 func pkg/job.CheckPlanParts(parts []pkg/job.PlanPart) error
 func pkg/job.CheckPlanRedaction(s pkg/job.State) error
 func pkg/job.CheckPutPlan(j *pkg/job.Job, phase int, current string) error
 func pkg/job.CheckReason(reason string) error
 func pkg/job.CheckRepository(r string) error
+func pkg/job.CheckUnitOpen(unitID string, count int) error
 func pkg/job.ChunkBlobKey(id pkg/job.ID, version string, seq int, stored string) (pkg/blob.Key, error)
 func pkg/job.CloneGates(gates []pkg/job.Gate) []pkg/job.Gate
 func pkg/job.ConfirmAction(j *pkg/job.Job) (pkg/identity.Action, error)
@@ -4857,11 +4861,9 @@ func pkg/job.NewArtifactSweeper(cfg pkg/job.ArtifactSweeperConfig) (*pkg/job.Art
 func pkg/job.NewClaimer(jobs pkg/job.Store, operations pkg/durable.Store, namespaces pkg/job.NamespaceReader, gates pkg/job.GateGuard, opts ...pkg/job.ClaimerOption) *pkg/job.DurableClaimer
 func pkg/job.NewFreezeGate(ctx context.Context, freezes pkg/job.FreezeStore, ns pkg/namespace.Name, at time.Time) (*pkg/job.freezeGate, error)
 func pkg/job.NewFreshGuard(p pkg/freshstep.Policy) (pkg/freshstep.Guard, error)
-func pkg/job.NewNamespaceLimitError(ns pkg/namespace.Name, count int) *pkg/job.LimitError
 func pkg/job.NewReconciler(cfg pkg/job.ReconcilerConfig) (*pkg/job.Reconciler, error)
 func pkg/job.NewRecorder(cfg pkg/job.RecorderConfig) (*pkg/job.DurableRecorder, error)
 func pkg/job.NewService(cfg pkg/job.ServiceConfig) (pkg/job.Starter, error)
-func pkg/job.NewUnitLimitError(unitID string, count int) *pkg/job.LimitError
 func pkg/job.Next(from pkg/job.State, ev pkg/job.Event) (pkg/job.State, error)
 func pkg/job.ParseArtifactKey(id pkg/job.ID, rel string) (pkg/job.ArtifactKey, error)
 func pkg/job.ParseCleanupMode(s string) (pkg/job.CleanupMode, error)

@@ -6,35 +6,51 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// LimitError reports which open job limit refused a start. It wraps ErrLimit.
+const (
+	// OpenLimitUnit names the limit of MaxOpenPerUnit jobs for one unit.
+	OpenLimitUnit = "unit"
+	// OpenLimitNamespace names the limit of MaxOpenPerNamespace jobs for one
+	// namespace.
+	OpenLimitNamespace = "namespace"
+)
+
+// LimitError reports which limit of open jobs refused a start. It wraps
+// ErrLimit. Only CheckUnitOpen and CheckNamespaceOpen make one, so it always
+// names a limit that is full.
 type LimitError struct {
-	scope   string
+	limit   string
 	max     int
 	message string
 }
 
-// NewUnitLimitError reports the open job count of a full unit.
-func NewUnitLimitError(unitID string, count int) *LimitError {
+// CheckUnitOpen returns a *LimitError when a unit with count open jobs can
+// take no other job.
+func CheckUnitOpen(unitID string, count int) error {
+	return checkOpen(OpenLimitUnit, unitID, count, MaxOpenPerUnit)
+}
+
+// CheckNamespaceOpen returns a *LimitError when a namespace with count open
+// jobs can take no other job.
+func CheckNamespaceOpen(ns namespace.Name, count int) error {
+	return checkOpen(OpenLimitNamespace, string(ns), count, MaxOpenPerNamespace)
+}
+
+func checkOpen(limit, name string, count, most int) error {
+	if count < most {
+		return nil
+	}
+
 	return &LimitError{
-		scope:   "unit",
-		max:     MaxOpenPerUnit,
-		message: fmt.Sprintf("%v: unit %s has %d open jobs", ErrLimit, unitID, count),
+		limit:   limit,
+		max:     most,
+		message: fmt.Sprintf("%v: %s %s has %d open jobs", ErrLimit, limit, name, count),
 	}
 }
 
-// NewNamespaceLimitError reports the open job count of a full namespace.
-func NewNamespaceLimitError(ns namespace.Name, count int) *LimitError {
-	return &LimitError{
-		scope:   "namespace",
-		max:     MaxOpenPerNamespace,
-		message: fmt.Sprintf("%v: namespace %s has %d open jobs", ErrLimit, ns, count),
-	}
-}
+// Limit returns OpenLimitUnit or OpenLimitNamespace.
+func (e *LimitError) Limit() string { return e.limit }
 
-// Scope returns "unit" or "namespace".
-func (e *LimitError) Scope() string { return e.scope }
-
-// Max returns the configured maximum number of open jobs in the scope.
+// Max returns the most open jobs that the limit allows.
 func (e *LimitError) Max() int { return e.max }
 
 // Error returns the refusal with the observed count.

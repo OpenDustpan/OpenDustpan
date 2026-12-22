@@ -79,19 +79,19 @@ func TestCreateOpenJobLimits(t *testing.T) {
 		name                string
 		unit, total, failAt int
 		reads               []string
-		scope               string
+		limit               string
 		max                 int
 		message             string
 	}{
-		{"both full", 16, 1000, 0, first, "unit", 16, "too many open jobs: unit unt-1 has 16 open jobs"},
-		{"unit above", 17, 17, 0, first, "unit", 16, "too many open jobs: unit unt-1 has 17 open jobs"},
+		{"both full", 16, 1000, 0, first, job.OpenLimitUnit, 16, "too many open jobs: unit unt-1 has 16 open jobs"},
+		{"unit above", 17, 17, 0, first, job.OpenLimitUnit, 16, "too many open jobs: unit unt-1 has 17 open jobs"},
 		{
 			"namespace full",
 			15,
 			1000,
 			0,
 			both,
-			"namespace",
+			job.OpenLimitNamespace,
 			1000,
 			"too many open jobs: namespace acme has 1000 open jobs",
 		},
@@ -101,7 +101,7 @@ func TestCreateOpenJobLimits(t *testing.T) {
 			1001,
 			0,
 			both,
-			"namespace",
+			job.OpenLimitNamespace,
 			1000,
 			"too many open jobs: namespace acme has 1001 open jobs",
 		},
@@ -131,16 +131,16 @@ func TestCreateOpenJobLimits(t *testing.T) {
 				t.Fatalf("refusal = %q, %t, rows/starts/audits %v", got.ID, created, writes)
 			}
 
-			checkLimitError(t, err, tt.scope, tt.max, tt.message)
+			checkLimitError(t, err, tt.limit, tt.max, tt.message)
 		})
 	}
 }
 
-func checkLimitError(t *testing.T, err error, scope string, maxJobs int, message string) {
+func checkLimitError(t *testing.T, err error, want string, maxJobs int, message string) {
 	t.Helper()
 
 	limit, ok := errors.AsType[*job.LimitError](err)
-	if scope == "" {
+	if want == "" {
 		if !errors.Is(err, errCount) || errors.Is(err, job.ErrLimit) || ok {
 			t.Fatalf("count failure = %v, want only the read error", err)
 		}
@@ -152,8 +152,8 @@ func checkLimitError(t *testing.T, err error, scope string, maxJobs int, message
 		t.Fatalf("error = %T %v, want LimitError %q", err, err, message)
 	}
 
-	if limit.Scope() != scope || limit.Max() != maxJobs {
-		t.Fatalf("limit = %s %d, want %s %d", limit.Scope(), limit.Max(), scope, maxJobs)
+	if limit.Limit() != want || limit.Max() != maxJobs {
+		t.Fatalf("limit = %s %d, want %s %d", limit.Limit(), limit.Max(), want, maxJobs)
 	}
 }
 
