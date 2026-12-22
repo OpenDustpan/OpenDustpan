@@ -20,13 +20,16 @@ import (
 )
 
 // helperShim asks the credentials helper of OpenTofu for the host of the
-// server and for another host, and prints each answer after its label.
+// server and for another host, and prints each answer after its label. It uses
+// the configuration and the link that the launcher made.
 const helperShim = `#!/bin/sh
 host="${DUSTPAN_SERVER_URL#*://}"
+helper="$HOME/.terraform.d/plugins/terraform-credentials-dustpan"
+grep -q 'credentials_helper "dustpan"' "$TF_CLI_CONFIG_FILE" || exit 1
 echo "own:"
-%[1]s get "$host"
+"$helper" get "$host"
 echo "other:"
-%[1]s get other.example.invalid
+"$helper" get other.example.invalid
 echo "socket:${DUSTPAN_HELPER_SOCKET:+set}"
 ` + writePlan
 
@@ -52,7 +55,6 @@ func TestLauncherHelperSocket(t *testing.T) {
 	}
 
 	bin := buildLauncherBinary(t)
-	helper := linkAs(t, bin, t.TempDir(), launcher.HelperOpenTofu)
 
 	for _, store := range stores {
 		t.Run(string(store), func(t *testing.T) {
@@ -62,7 +64,7 @@ func TestLauncherHelperSocket(t *testing.T) {
 			c := claimAPhase(t, env)
 			env.LogJobStepsOnFailure(t, e2e.Namespace, c.job, c.handoff)
 
-			code, stderr := runLauncherWith(t, env, bin, c.handoff, strings.ReplaceAll(helperShim, "%[1]s", helper))
+			code, stderr := runLauncherWith(t, env, bin, c.handoff, helperShim)
 			if code != int(launcher.ExitOK) {
 				t.Fatalf("the launcher ended with %d, want 0:\n%s", code, stderr)
 			}
@@ -105,14 +107,14 @@ func checkHelperLog(t *testing.T, log string) {
 	}
 }
 
-// linkAs links the executable src to a new file named name in dir. The
-// launcher binary starts as a helper under the name of the file.
-func linkAs(t *testing.T, src, dir, name string) string {
+// linkHelper links the launcher binary src to a new file in dir with the name of
+// the OpenTofu helper. The launcher binary starts as a helper under that name.
+func linkHelper(t *testing.T, src, dir string) string {
 	t.Helper()
 
-	dst := filepath.Join(dir, name)
+	dst := filepath.Join(dir, launcher.HelperOpenTofu)
 	if err := os.Link(src, dst); err != nil {
-		t.Fatalf("link the launcher as %s: %v", name, err)
+		t.Fatalf("link the launcher as %s: %v", launcher.HelperOpenTofu, err)
 	}
 
 	return dst
@@ -132,7 +134,7 @@ const stepUserOnlyShim = `#!/bin/sh
 sync=%[1]s
 host="${DUSTPAN_SERVER_URL#*://}"
 grep -E '^(CapPrm|CapEff|CapAmb|NoNewPrivs):' /proc/$PPID/status > "$sync/status"
-%[2]s get "$host" > "$sync/own"
+"$HOME/.terraform.d/plugins/terraform-credentials-dustpan" get "$host" > "$sync/own"
 echo "$DUSTPAN_HELPER_SOCKET" > "$sync/sock.tmp"
 mv "$sync/sock.tmp" "$sync/sock"
 while [ ! -e "$sync/done" ]; do sleep 0.1; done
@@ -202,9 +204,9 @@ func helperPathStepUserOnly(t *testing.T, env *e2e.Env) {
 		t.Fatalf("chmod the sync directory: %v", err)
 	}
 
-	helper := linkAs(t, dirs.launcher, dirs.tools, launcher.HelperOpenTofu)
+	helper := linkHelper(t, dirs.launcher, dirs.tools)
 
-	writeShim(t, dirs.tools, strings.NewReplacer("%[1]s", sync, "%[2]s", helper).Replace(stepUserOnlyShim))
+	writeShim(t, dirs.tools, strings.ReplaceAll(stepUserOnlyShim, "%[1]s", sync))
 
 	if err := os.Chmod(filepath.Join(dirs.tools, "tofu"), executableMode); err != nil {
 		t.Fatalf("chmod the shim: %v", err)

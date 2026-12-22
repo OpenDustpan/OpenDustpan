@@ -51,6 +51,7 @@ const (
 	opBind   = "bind"
 	opOpen   = "open"
 	opCreate = "create"
+	opLink   = "link"
 )
 
 // The names that a directory operation accepts.
@@ -59,7 +60,13 @@ const (
 	nameHome     = "home"
 	nameTmp      = "tmp"
 	nameProfile  = "profile"
+	// nameStepDir names the directory of the step itself in a write.
+	nameStepDir = "."
 )
+
+// fileOpenTofuConfig is the only file that a write makes in the directory of
+// the step itself: the OpenTofu CLI configuration.
+const fileOpenTofuConfig = "tofu.tfrc"
 
 // Errors of the child. Each one is the one line on its standard error.
 var (
@@ -71,6 +78,8 @@ var (
 	ErrHarden = errors.New("the child could not harden itself")
 	// ErrOwner reports a new directory with another owner or another mode.
 	ErrOwner = errors.New("the new directory has another owner or another mode")
+	// ErrFile reports a new file with another type, owner or mode.
+	ErrFile = errors.New("the new file has another type, owner or mode")
 	// ErrTooLarge reports content above MaxWriteBytes.
 	ErrTooLarge = errors.New("the content is too large")
 	// ErrNotDirectory reports a step directory that is not a directory.
@@ -181,6 +190,8 @@ func run(args []string, in *IO) error {
 		return doBind(&o, in)
 	case opOpen, opCreate:
 		return doFile(&o, in)
+	case opLink:
+		return doLink(&o, in)
 	default:
 		return doGroup(&o, in)
 	}
@@ -213,6 +224,8 @@ func parse(args []string) (op, error) {
 		return parseBind(args)
 	case opOpen, opCreate:
 		return parseFile(args)
+	case opLink:
+		return parseLink(args)
 	default:
 		return op{}, fmt.Errorf("%w: unknown operation", ErrArgs)
 	}
@@ -269,15 +282,30 @@ func parseRemove(args []string) (op, error) {
 func parseWrite(args []string) (op, error) {
 	const argc = 4
 
-	if len(args) != argc || !cleanAbs(args[1]) || !stepDirIndex(filepath.Base(args[1])) || args[2] != nameProfile ||
-		!fileNameRe.MatchString(args[3]) || strings.Contains(args[3], "..") {
-		return op{}, fmt.Errorf("%w: write takes a step directory, profile and a file name", ErrArgs)
+	if len(args) != argc || !cleanAbs(args[1]) || !stepDirIndex(filepath.Base(args[1])) ||
+		!writeTarget(args[2], args[3]) {
+		return op{}, fmt.Errorf("%w: write takes a step directory, profile and a file name, or . and %s",
+			ErrArgs, fileOpenTofuConfig)
 	}
 
-	o := newOp(opWrite, args[1], nameProfile)
+	o := newOp(opWrite, args[1], args[2])
 	o.sub = args[3]
 
 	return o, nil
+}
+
+// writeTarget reports whether a write accepts the file name in the directory
+// dir of a step: a file name of the allowlist in profile, and only the
+// OpenTofu configuration in the directory of the step itself.
+func writeTarget(dir, name string) bool {
+	switch dir {
+	case nameProfile:
+		return fileNameRe.MatchString(name) && !strings.Contains(name, "..")
+	case nameStepDir:
+		return name == fileOpenTofuConfig
+	default:
+		return false
+	}
 }
 
 func parseRead(args []string) (op, error) {
@@ -432,7 +460,9 @@ func checkNewDir(path string, in *IO) error {
 const ownFileMode = 0o600
 
 // doWrite writes the content of standard input to a new file in the profile
-// directory of a step. The file must not exist.
+// directory or in the directory of a step. The file must not exist. It checks
+// the type, the mode and the owner of the new file through its descriptor: the
+// launcher has no permission to look into the directory of the step user.
 func doWrite(o *op, in *IO) error {
 	content, err := io.ReadAll(io.LimitReader(in.Stdin, MaxWriteBytes+1))
 	if err != nil {
@@ -455,7 +485,10 @@ func doWrite(o *op, in *IO) error {
 		return closeRoot(root, fmt.Errorf("create the file: %w", err))
 	}
 
-	_, err = f.Write(content)
+	if err = checkNewFile(f, in); err == nil {
+		_, err = f.Write(content)
+	}
+
 	if cerr := f.Close(); cerr != nil {
 		err = errors.Join(err, cerr)
 	}
@@ -465,6 +498,22 @@ func doWrite(o *op, in *IO) error {
 	}
 
 	return closeRoot(root, nil)
+}
+
+// checkNewFile checks the open new file f before it gets content: a regular
+// file with mode 0600 and the user of the child as owner.
+func checkNewFile(f *os.File, in *IO) error {
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("stat the new file: %w", err)
+	}
+
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || info.Mode().Perm() != ownFileMode || int(st.Uid) != in.Sys.Euid() {
+		return ErrFile
+	}
+
+	return nil
 }
 
 // doRemove removes the entry and what it holds. A directory is emptied through
