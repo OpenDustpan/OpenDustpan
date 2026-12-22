@@ -16,6 +16,14 @@ The server SHALL read the SMTP settings only from a flag, an environment variabl
 - **WHEN** the server starts with a relay and no sender address
 - **THEN** it does not start, and the error names the missing setting and holds no value
 
+#### Scenario: plain relay with a sign-in
+- **WHEN** the server starts with `smtp.tls` equal to `none` and a user name or a password
+- **THEN** it does not start, and the error names both settings and holds no value
+
+#### Scenario: effective values
+- **WHEN** a Site administrator reads the installation settings
+- **THEN** the answer holds the effective value and the source of each other SMTP setting
+
 ### Requirement: tls-before-credentials
 
 The email sender SHALL use TLS with a full certificate check before it sends a credential or a message.

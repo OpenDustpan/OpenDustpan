@@ -98,7 +98,7 @@ The chains come from `docs/adr/INDEX.md`.
 
 - Quote (2): "The relay, the sender and the credentials of SMTP are installation settings with the precedence of ADR 63 decision 1. The password is a sensitive setting (ADR 63 decision 6). It comes only from an environment variable or from a file that a `*_FILE` key names (ADR 63 decision 4). It never comes from a flag or from the database."
 - Effect: the settings are static. The relay cannot be in the database, because the password is static and a stored host could send it to another server. `ldap.url` is static for the same reason.
-- Not decided there: "The names of the SMTP settings, and whether email needs TLS." ADR 292 answers the second part. The first part is the open question below.
+- Not decided there: "The names of the SMTP settings, and whether email needs TLS." ADR 292 answers the second part. The project lead accepted the names.
 
 **ADR 234: Where the server localizes its text** (decisions 6 and 11 are owner-tagged).
 
@@ -117,7 +117,7 @@ The chains come from `docs/adr/INDEX.md`.
 **ADR 301: Fresh step for OAuth and trusted-header sign-in** (decision 15 is owner-tagged).
 
 - Quote (15): "The address comes from the identity provider or the directory, never from the session. A session alone cannot change it. A change needs a fresh step with an existing factor, or an administrator with the checks of an MFA reset."
-- Effect: only the assertion of a sign-in writes the address. No route changes it. The decision is about the address that gets an enrollment code. Whether its last sentence also covers the address of a notice is open question 2.
+- Effect: only the assertion of a sign-in writes the address. No route changes it. The decision is about the address that gets an enrollment code. Whether its last sentence also covers the address of a notice is open question 1.
 
 **ADR 362: Stable IDs for stored references** (applies to the new column).
 
@@ -125,23 +125,26 @@ The chains come from `docs/adr/INDEX.md`.
 
 ## Open questions
 
-1. **The names of the SMTP settings (the project owner, through the project lead).** ADR 212 leaves them open. RFC 21, P11, recommends names, and no ADR accepts them. The proposal is these names. They follow `ldap.*`:
+1. **A new address of the same provider (the project owner, through the project lead).** A sign-in can state another verified address than the stored one. ADR 301 decision 15 asks for a fresh step or an administrator before a change, for the address that gets an enrollment code. The proposal is: a notice uses the new address at once, because a notice holds no secret and gives no access. The server stores the time of the last change, and the later work on the enrollment code must refuse an address that changed with no fresh step. The other choice is that the old address stays in use until a fresh step.
 
-   | Key | Flag and environment variable | Default |
-   | --- | --- | --- |
-   | `smtp.host` | `--smtp-host`, `DUSTPAN_SMTP_HOST` | none: no email |
-   | `smtp.port` | `--smtp-port`, `DUSTPAN_SMTP_PORT` | `587` with `starttls`, `465` with `implicit` |
-   | `smtp.from` | `--smtp-from`, `DUSTPAN_SMTP_FROM` | none: required with `smtp.host` |
-   | `smtp.username` | `--smtp-username`, `DUSTPAN_SMTP_USERNAME` | none: no sign-in to the relay |
-   | `smtp.password` | `DUSTPAN_SMTP_PASSWORD`, `DUSTPAN_SMTP_PASSWORD_FILE`, no flag | none |
-   | `smtp.tls` | `--smtp-tls`, `DUSTPAN_SMTP_TLS`: `starttls`, `implicit` or `none` | `starttls` |
-   | `smtp.caFile` | `--smtp-ca-file`, `DUSTPAN_SMTP_CA_FILE` | none: the certificate authorities of the system |
-
-   The other text of this change uses these names. An answer with other names changes the names only. No task starts before the answer.
-
-2. **A new address of the same provider (the project owner, through the project lead).** A sign-in can state another verified address than the stored one. ADR 301 decision 15 asks for a fresh step or an administrator before a change, for the address that gets an enrollment code. The proposal is: a notice uses the new address at once, because a notice holds no secret and gives no access. The server stores the time of the last change, and the later work on the enrollment code must refuse an address that changed with no fresh step. The other choice is that the old address stays in use until a fresh step.
+No task starts before the answer.
 
 Considered and answered:
+
+- What are the names of the settings? The project lead accepted these on 2026-12-22. They follow `ldap.*`:
+
+  | Key | Flag and environment variable | Default |
+  | --- | --- | --- |
+  | `smtp.host` | `--smtp-host`, `DUSTPAN_SMTP_HOST` | none: no email |
+  | `smtp.port` | `--smtp-port`, `DUSTPAN_SMTP_PORT` | `587` with `starttls`, `465` with `implicit` |
+  | `smtp.from` | `--smtp-from`, `DUSTPAN_SMTP_FROM` | none: required with `smtp.host` |
+  | `smtp.username` | `--smtp-username`, `DUSTPAN_SMTP_USERNAME` | none: no sign-in to the relay |
+  | `smtp.password` | `DUSTPAN_SMTP_PASSWORD`, `DUSTPAN_SMTP_PASSWORD_FILE`, no flag | none |
+  | `smtp.tls` | `--smtp-tls`, `DUSTPAN_SMTP_TLS`: `starttls`, `implicit` or `none` | `starttls` |
+  | `smtp.caFile` | `--smtp-ca-file`, `DUSTPAN_SMTP_CA_FILE` | none: the certificate authorities of the system |
+
+- Can a relay with a sign-in be plain? No. The server refuses `smtp.tls: none` together with `smtp.username` or `smtp.password` at the start, because it would send the password in clear text (project lead, 2026-12-22). This holds for a loopback address and with `egress.allowPlainConnections` on too.
+- Where does an address come from, and who marked it as verified? From a sign-in only. The OpenID Connect provider marks it with `email_verified`, or the directory of LDAP holds it. The row names the provider. An address that no sign-in method verified is not stored, so it gets no email (project lead, 2026-12-22).
 
 - Does email need TLS? ADR 292 answers it.
 - Can the relay be in the database? No: see ADR 212 above.
