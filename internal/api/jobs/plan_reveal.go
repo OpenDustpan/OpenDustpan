@@ -87,7 +87,25 @@ func (h *Handler) revealPlan(w http.ResponseWriter, r *http.Request, p identity.
 		return
 	}
 
-	answer, err := h.revealAnswer(w, r, p, t)
+	planID, page, err := readRevealBody(w, r)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	// The slot covers the write of the answer too, because the answer can be as
+	// large as the plan. A slow request body holds no slot.
+	release, ok := h.planReads.acquire(p.Subject)
+	if !ok {
+		h.writeError(ctx, w, errPlanBusy)
+
+		return
+	}
+
+	defer release()
+
+	answer, err := h.revealAnswer(ctx, t, planID, page)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -100,18 +118,13 @@ func (h *Handler) revealPlan(w http.ResponseWriter, r *http.Request, p identity.
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusOK, answer)
+	h.writePlan(ctx, w, answer)
 }
 
-// revealAnswer reads the request and the plan that it names.
+// revealAnswer reads the plan planID with its plain values.
 func (h *Handler) revealAnswer(
-	w http.ResponseWriter, r *http.Request, p identity.Principal, t *target,
+	ctx context.Context, t *target, planID string, page planPage,
 ) (*planSummaryResponse, error) {
-	planID, page, err := readRevealBody(w, r)
-	if err != nil {
-		return nil, err
-	}
-
 	plan, err := storedPlan(&t.job)
 	if err != nil {
 		return nil, err
@@ -128,7 +141,7 @@ func (h *Handler) revealAnswer(
 		return nil, errPlanFormat
 	}
 
-	answer, err := h.readPlanPage(r.Context(), p, t, plan, page, revealer.Reveal)
+	answer, err := h.readPlanPage(ctx, t, plan, page, revealer.Reveal)
 	if err != nil {
 		return nil, err
 	}

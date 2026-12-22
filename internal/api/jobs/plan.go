@@ -307,9 +307,9 @@ type planRead func(ctx context.Context, display io.Reader) (changeorder.UnitSumm
 
 // readPlanPage reads the plan with read and returns the page of its summary.
 func (h *Handler) readPlanPage(
-	ctx context.Context, p identity.Principal, t *target, plan *job.PlanRef, page planPage, read planRead,
+	ctx context.Context, t *target, plan *job.PlanRef, page planPage, read planRead,
 ) (*planSummaryResponse, error) {
-	summary, err := h.readPlan(ctx, p, t, plan, read)
+	summary, err := h.readPlan(ctx, t, plan, read)
 	if err != nil {
 		return nil, err
 	}

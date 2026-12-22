@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -107,26 +108,39 @@ func TestPlanRevealAnswersPlainValuesWithAnEntry(t *testing.T) {
 		t.Errorf("header %v, binding %+v, tool %q", rec.Header(), got.PlanBinding, got.Tool)
 	}
 
-	if len(r.entries.entries) != 1 {
-		t.Fatalf("wrote %d entries, want 1", len(r.entries.entries))
-	}
-
-	e := r.entries.entries[0]
-	if e.Kind != audit.KindReveal || e.Outcome != audit.OutcomeSuccess || e.Version != "pln-1" || e.ValuePath != "" ||
-		e.Action != string(identity.ActionUnitReadSecrets) || e.Object != "opentofu:acme/net" || e.Subject != "ada" ||
-		e.Namespace != "acme" || !strings.Contains(e.Reason, testJob) {
-		t.Errorf("entry = %+v, want the reveal of the plan pln-1", e)
-	}
-
-	if err := e.Validate(); err != nil {
-		t.Errorf("the audit log refuses the entry: %v", err)
-	}
+	checkRevealEntry(t, r.entries.entries)
 
 	// The route of the masked summary stays masked for the same caller.
 	masked, _ := getPlan(t, r.h, "")
 	if masked.Code != http.StatusOK || strings.Contains(masked.Body.String(), planSecret) ||
 		len(r.entries.entries) != 1 {
 		t.Errorf("summary = %d, want the masked values and no entry", masked.Code)
+	}
+}
+
+// checkRevealEntry checks that entries holds one entry, of the reveal of pln-1.
+func checkRevealEntry(t *testing.T, entries []audit.Entry) {
+	t.Helper()
+
+	if len(entries) != 1 {
+		t.Fatalf("wrote %d entries, want 1", len(entries))
+	}
+
+	e := entries[0]
+	got := []string{
+		string(e.Kind), string(e.Outcome), e.Version, e.ValuePath, e.Action, e.Object, e.Subject, e.Namespace.String(),
+	}
+	want := []string{
+		string(audit.KindReveal), string(audit.OutcomeSuccess), "pln-1", "", string(identity.ActionUnitReadSecrets),
+		"opentofu:acme/net", "ada", "acme",
+	}
+
+	if !slices.Equal(got, want) || !strings.Contains(e.Reason, testJob) {
+		t.Errorf("entry = %+v, want the reveal of the plan pln-1", e)
+	}
+
+	if err := e.Validate(); err != nil {
+		t.Errorf("the audit log refuses the entry: %v", err)
 	}
 }
 
@@ -343,3 +357,66 @@ func TestPlanRevealUsesTheRevealerOfTheTool(t *testing.T) {
 type otherRevealer struct{ tofuplan.SummaryRevealer }
 
 func (otherRevealer) Tool() string { return "pulumi" }
+
+// TestPlanRevealLimitsTheWrites holds the answers of slow clients. Each one
+// counts in the limit of the plan reads until its write ends.
+func TestPlanRevealLimitsTheWrites(t *testing.T) {
+	t.Parallel()
+
+	const limit = 2
+
+	r := newRevealRig(t, false, nil)
+	entered, release, done := make(chan struct{}, limit), make(chan struct{}), make(chan struct{})
+	writers := make([]*slowWriter, limit)
+
+	for i := range writers {
+		writers[i] = &slowWriter{deadlineWriter: newDeadlineWriter(false), entered: entered, release: release}
+
+		go func() {
+			req := httptest.NewRequestWithContext(
+				t.Context(),
+				http.MethodPost,
+				revealURL,
+				strings.NewReader(revealBody),
+			)
+			req.Header.Set("Authorization", "token "+testToken)
+			r.h.ServeHTTP(writers[i], req)
+
+			done <- struct{}{}
+		}()
+
+		<-entered
+	}
+
+	rec, got := reveal(t, r.h, revealBody)
+	if rec.Code != http.StatusTooManyRequests || got.ErrorCode != errcode.JobLimit {
+		t.Errorf("a reveal during %d slow writes = %d %s, want 429", limit, rec.Code, rec.Body.String())
+	}
+
+	close(release)
+
+	for i := range writers {
+		<-done
+
+		if len(writers[i].deadlines) == 0 {
+			t.Error("the write of a reveal has no time limit")
+		}
+	}
+}
+
+// TestPlanRevealOfAPhaseThatFailed gives no value of a plan that can be
+// incomplete.
+func TestPlanRevealOfAPhaseThatFailed(t *testing.T) {
+	t.Parallel()
+
+	j := runningJob(t, testJob)
+	j.Current, j.State = 0, job.StateFailed
+
+	r := newRevealRig(t, false, func(cfg *jobsapi.Config) { cfg.Jobs = newFakeJobs(j) })
+
+	rec, got := reveal(t, r.h, revealBody)
+	if rec.Code != http.StatusNotFound || got.ErrorCode != errcode.JobPlanNotAvailable ||
+		len(r.entries.entries) != 0 {
+		t.Errorf("reveal = %d %s, want 404 and no entry", rec.Code, rec.Body.String())
+	}
+}
