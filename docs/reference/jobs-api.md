@@ -150,8 +150,9 @@ repository. The start also fails when
 the job could not open one of the profiles, and the message names the
 attachment. The server never starts such a job without its profile.
 
-This version does not deliver a profile to the runner yet. The launcher refuses
-each tool step of a job with a profile, and the job fails.
+Each tool step of the job gets the values. The server opens the profile again for
+each step, and checks these rules and the grants of the authority again. [Give a
+profile to the jobs of a workspace](../guides/profiles-in-jobs.md) shows the steps.
 
 ### Retry a start
 

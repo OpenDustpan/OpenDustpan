@@ -12,10 +12,9 @@ tool step. So today:
 - A tool step gets the helper socket in its step directory. The variable
   `DUSTPAN_HELPER_SOCKET` names it. The helper of OpenTofu gets the job token
   of the step through the socket, and gets nothing for another host.
-- A tool step whose assignment names a profile still fails before its program
-  starts, with the reason `this launcher release cannot deliver the
-  credentials of profile "<name>"`. The server does not send the files of a
-  profile yet.
+- A tool step of a job with a profile gets the files, the variables and the
+  OpenTofu values of the profile. [Give a profile to the jobs of a
+  workspace](profiles-in-jobs.md) shows each step.
 - A tool step of an OpenTofu job gets the configuration file that names the
   helper, so OpenTofu asks the launcher for the token.
 - A tool step of a Pulumi job gets a Pulumi home directory with the job token in
@@ -32,6 +31,7 @@ belongs to the step user:
 | `<step directory>/helper.sock` | The helper socket, mode 0600. The environment variable `DUSTPAN_HELPER_SOCKET` names it. |
 | `<step directory>/tofu.tfrc` | The OpenTofu CLI configuration, mode 0600, for an OpenTofu job only. `TF_CLI_CONFIG_FILE` names it. It holds no token. |
 | `<step directory>/pulumi-home` | The Pulumi home directory, mode 0700, for a Pulumi job only. `PULUMI_HOME` names it. Its file `credentials.json`, mode 0600, holds the job token. |
+| `<step directory>/profile.tfvars.json` | The values of `exports.opentofu`, mode 0600, for a step that takes them. The launcher adds `-var-file` with its path. |
 | `<step directory>/profile/<file name>` | One credential file for each entry of `exports.files`, mode 0600. |
 
 For each file, the launcher sets one variable to the path of the file. For
@@ -103,8 +103,8 @@ that breaks a limit before the step starts.
   `.terraform.d/plugins`, a plugin in `.pulumi/plugins`, or a git hook that
   `.gitconfig` names. That code runs in the tool step and can read its
   credentials. So run only commands that you trust in a hook step.
-- The mask is the whole content of a file. A part of the file, for example
-  a field that `jq` prints alone, is not masked in the step log.
+- The masks are the whole content of a file and each line of its secret. A part of a
+  line, for example a field that `jq` prints alone, is not masked in the step log.
 - `profile:write` gives the right to run code in the tool steps of the
   attached units. A credential file can name a program: an AWS profile can
   set `credential_process`, a kubeconfig can set an `exec` plugin, and a

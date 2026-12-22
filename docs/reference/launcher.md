@@ -239,17 +239,21 @@ A helper mode stops with 0 when it answered, and with 1 when it failed.
   the server for the job token of the step and serves the helper socket in the
   directory of the step. The variable `DUSTPAN_HELPER_SOCKET` names the
   socket. A step of another role gets no socket and no variable. The step log
-  shows the mask in place of the token. A tool step whose assignment names a
-  profile fails before its program starts, with the reason
-  `this launcher release cannot deliver the credentials of profile "<name>"`,
-  where `<name>` is the name of the profile. Its log holds the line
-  `dustpan-launcher: this launcher release cannot deliver the credentials of
-  profile "<name>"`. When the server refuses the credentials, the step fails
-  before its program starts, with a reason that starts with `the launcher
-  could not give the credentials to the tool step`.
-  The guide [Credential files for tool
-  steps](../guides/launcher-credentials.md) says what a profile can hold and
-  what the launcher does today.
+  shows the mask in place of the token. When the server refuses the
+  credentials, the step fails before its program starts, with a reason that
+  starts with `the launcher could not give the credentials to the tool step`.
+- **Profiles.** A tool step of a job with a profile gets the variables, the
+  files and the OpenTofu values of the profile. The step log names each profile
+  and its revision, and shows the mask in place of each secret. The launcher
+  refuses a variable that changes how a program starts, a variable that the step
+  sets too, more than 256 variables, and a value of more than 32,768 bytes. The
+  step then fails before its program starts. The launcher adds
+  `-var-file=<step directory>/profile.tfvars.json` after the command of `tofu
+  plan`, `refresh`, `destroy` and `apply`, and not to an apply of a saved plan.
+  The guide [Give a profile to the jobs of a
+  workspace](../guides/profiles-in-jobs.md) shows how to use it. The guide
+  [Credential files for tool steps](../guides/launcher-credentials.md) has the
+  rules of the files.
 - **Plans.** The launcher does not upload the outputs of a step. A step
   with an output that a later phase of the job needs fails before its
   program starts, with the reason `this launcher release cannot upload

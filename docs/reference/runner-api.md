@@ -373,7 +373,7 @@ runner key cannot call them.
 | `PUT /session/plan/uploads/{part}` | one part of the plan, `plan-display` or `plan-apply` | 204 |
 | `POST /session/plan/commit` | the kind, the size and the SHA-256 of each part, 1 to 8 parts | 204 |
 | `GET /session/plan/parts/{part}` | none | the part, with its size and hash in the headers |
-| `POST /session/credentials` | the name of the step | the job token of the step and its expiry, and the git credential of the step for a pool with the git credential mode `forge` |
+| `POST /session/credentials` | the name of the step | the job token of the step and its expiry, and the values of the profiles of the job. For a pool with the git credential mode `forge`, also the git credential of the step |
 | `POST /session/finish` | `succeeded` and a reason | 204 |
 
 The exchange has no proof of an existing key. The handoff token and the
@@ -587,7 +587,12 @@ through the credentials helper or the credentials file of the tool. The claim
 answer and the assignment hold no job token. The session needs a live claim,
 and the claim must be of a job phase and not of a sweep. The server makes the
 token for the starter of the job, so the starter must still exist, must not be
-disabled, and must still hold the action that starts the job on its unit. The
+disabled, and must still hold the action that starts the job on its unit. For a
+job with a profile, the answer also has `files`, `variables`, `values` (the values
+for OpenTofu) and `secrets` (each text that a log must hide). The server opens the
+profiles before it makes the token, for a step of the role `tool` only, and checks
+the attachments, their authority, the code location, the branch and the gates
+again. A refusal gets `profile-refused`, and the step gets no token. The
 answer is `Grant lost` with the code `grant-lost` and status 403 when the
 starter does not. The name of the step must be a step of the phase. A name with
 a character that a step name does not allow gets `invalid`.
@@ -765,6 +770,7 @@ Each answer with a status of 400 or more has the body
 | `not-found` | 404 | The token, the pool or the claim is not known. |
 | `claim-lost` | 409 | The claim is not live. The runner stops the work. |
 | `conflict` | 409 | The request conflicts with the state of the server. |
+| `profile-refused` | 403 | A rule stops the profiles of the job. The message names it. |
 | `plan-stale` | 409 | The plan read an old state version, and the phase failed. Or the plan to apply is missing, redacted or not valid, and the runner stops the work. |
 | `version-unsupported`, `version-ahead` | 426 | The release of the runner is outside the skew. |
 | `rate-limited`, `unavailable` | 429, 503 | Wait for `Retry-After`. |

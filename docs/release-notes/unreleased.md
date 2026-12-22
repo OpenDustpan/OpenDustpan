@@ -67,3 +67,10 @@ that the first release notes must hold.
 - A release with another reason writes the audit entry `claim-released`.
 - What to do: send a short reason with no control characters. The runner and
   the launcher of this build send only the two refusal reasons.
+
+### Each runner must have the release of the server
+
+- The version of a phase is now 2, because a phase can carry the profiles of
+  its job. A launcher of an earlier build reads version 1 only. The server gives it
+  no phase, and the job stays `queued`.
+- What to do: update each runner and its launcher together with the server.
