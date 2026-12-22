@@ -110,6 +110,10 @@ func housekeepingPurposeList() []HousekeepingPurpose {
 			name: "token-sweep", subject: "housekeeping:token-sweep",
 			installationRole: "housekeeping-token-sweep", namespaceRole: "",
 		},
+		{
+			name: "write-back-cleanup", subject: "housekeeping:write-back-cleanup",
+			installationRole: "", namespaceRole: "housekeeping-write-back-cleanup",
+		},
 	}
 }
 

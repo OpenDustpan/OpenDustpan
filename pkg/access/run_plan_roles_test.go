@@ -44,6 +44,7 @@ func TestUnitRunPlanBuiltInRoles(t *testing.T) {
 		{role: access.RoleHousekeepingSourceSweep, want: false},
 		{role: access.RoleHousekeepingTempAdminExpiry, want: false},
 		{role: access.RoleHousekeepingTokenSweep, want: false},
+		{role: access.RoleHousekeepingWriteBackCleanup, want: false},
 		{role: access.RoleFreezeBreaker, want: false},
 		{role: access.RoleAgentToolsRead, want: false},
 		{role: access.RoleAgentTools, want: true},

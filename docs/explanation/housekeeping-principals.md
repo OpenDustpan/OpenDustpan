@@ -22,7 +22,7 @@ and when it runs, and what happens when you revoke a grant.
 
 ## The housekeeping principals
 
-The server makes 14 housekeeping principals at install time. The ID of each one
+The server makes 15 housekeeping principals at install time. The ID of each one
 is `prn-housekeeping-<name>` and its subject is `housekeeping:<name>`. A role on
 the installation is a grant on `@server` that the install writes. A role on
 each namespace is a grant that the server writes when it creates the namespace.
@@ -43,6 +43,7 @@ each namespace is a grant that the server writes when it creates the namespace.
 | `housekeeping:source-sweep` | Deletes the code of runner jobs that no job used for 7 days. | `housekeeping-source-sweep` | none | Each hour. |
 | `housekeeping:temp-admin-expiry` | Ends the temporary administrators whose period ended. | `housekeeping-temp-admin-expiry` | none | Each hour, and at the first use of an ended record. |
 | `housekeeping:token-sweep` | Disables inactive access tokens and accounts under the token policy. | `housekeeping-token-sweep` | none | Each hour. |
+| `housekeeping:write-back-cleanup` | Closes the review request and deletes the branch of a write-back job that ended without success. | none | `housekeeping-write-back-cleanup` | After the end of such a job. |
 
 ## Find the principals and their grants
 
