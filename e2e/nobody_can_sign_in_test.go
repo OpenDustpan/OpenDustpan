@@ -992,6 +992,9 @@ func (r *recoveryRun) deletesFiles(t *testing.T) {
 func (r *recoveryRun) brokenStoredProvider(t *testing.T) {
 	t.Helper()
 
+	// Another administrator, so that the server lets the new user go at the end.
+	r.firstAdministrator(t)
+
 	status, answer, err := r.env.ServerAPIStatus(t.Context(), http.MethodPost, "/api/server/sign-in-providers",
 		storedProviderBody("http://127.0.0.1:1"))
 	if err != nil || status != http.StatusCreated {
