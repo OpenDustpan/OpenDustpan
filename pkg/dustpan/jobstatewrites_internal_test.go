@@ -16,6 +16,9 @@ import (
 // errWritesStoreDown is the error of a job store that does not answer.
 var errWritesStoreDown = errors.New("job store down")
 
+// jobWritesNow is the time of the server in the suites of the job port.
+func jobWritesNow() time.Time { return time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC) }
+
 // jobOnUnit returns a job with its unit of tool with the ID unitID.
 func jobOnUnit(t *testing.T, j jobwritestest.Job[workspace.ID], tool string) job.Job {
 	t.Helper()
@@ -35,7 +38,7 @@ func jobOnUnit(t *testing.T, j jobwritestest.Job[workspace.ID], tool string) job
 
 	if j.Canceling {
 		stored.State = job.StateCanceling
-		stored.StateChangedAt = time.Now()
+		stored.StateChangedAt = jobWritesNow()
 	}
 
 	if j.Ended {
@@ -62,7 +65,7 @@ func TestJobStateWritesConformance(t *testing.T) {
 
 		return jobStateWrites{claims: newJobClaimSubjects(
 			fakeJobReader{jobs: map[job.ID]job.Job{stored.ID: stored}}, nil,
-		)}
+		).withClock(jobWritesNow)}
 	}
 
 	jobwritestest.RunSuite(t, func(t *testing.T, j oneJob) jobwritestest.Port[workspace.ID] {
@@ -128,7 +131,7 @@ func TestJobStackWritesConformance(t *testing.T) {
 
 		return jobStackWrites{claims: newJobClaimSubjects(
 			fakeJobReader{jobs: map[job.ID]job.Job{stored.ID: stored}}, nil,
-		)}
+		).withClock(jobWritesNow)}
 	})
 }
 
