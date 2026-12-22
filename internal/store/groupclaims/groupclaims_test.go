@@ -82,10 +82,10 @@ func (f *fakeStore) Mappings(
 func (f *fakeStore) Group(_ context.Context, id string) (groupclaims.GroupInfo, bool, error) {
 	source, ok := f.groupSource[id]
 	if !ok {
-		return groupclaims.GroupInfo{Source: "", ClosedToIdentityProvider: false}, false, nil
+		return groupclaims.GroupInfo{Source: "", TrustedBy: "", ClosedToIdentityProvider: false}, false, nil
 	}
 
-	return groupclaims.GroupInfo{Source: source, ClosedToIdentityProvider: false}, true, nil
+	return groupclaims.GroupInfo{Source: source, TrustedBy: "", ClosedToIdentityProvider: false}, true, nil
 }
 
 func (f *fakeStore) Memberships(context.Context, string) ([]groupclaims.Membership, error) {
