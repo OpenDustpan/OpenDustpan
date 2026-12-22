@@ -388,6 +388,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 				AutoCreate: opts.autoCreate, Stored: false,
 			},
 		},
+		SecondFactor: nil, MFA: nil,
 	}
 
 	settings := lockoutSettings(t, st, signIn, opts.lockout)
@@ -1408,6 +1409,7 @@ func TestSignInProviderDown(t *testing.T) {
 					Issuer: "", ClientID: "", Scopes: nil, AutoCreate: true, Stored: false,
 				},
 			},
+			SecondFactor: nil, MFA: nil,
 		}, ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:  nil,
 		DenialLimiter:     nil,

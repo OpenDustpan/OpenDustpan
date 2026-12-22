@@ -964,6 +964,7 @@ func TestNewRefusesAMissingPort(t *testing.T) {
 				NameKeys:       nil,
 				Logger:         slog.New(slog.DiscardHandler),
 				OnAuditFailure: nil,
+				SecondFactor:   nil, NextToSSO: nil,
 			}
 			tc.clear(&cfg)
 

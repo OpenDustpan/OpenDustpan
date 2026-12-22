@@ -106,7 +106,20 @@ func TestDirectoryPasswordThatNeedsASecondFactor(t *testing.T) {
 		wantPending(t, h.w, &res, err)
 	}
 
-	f := h.w.firsts[0]
+	checkDirectoryFirst(t, &h.w.firsts[0])
+
+	h.failTimes(t, "alice", 1)
+
+	if _, err := h.signIn(t, "alice", "right"); refusalReason(t, err) != signinsvc.ReasonNameLocked {
+		t.Errorf("sign-in %d = %v, want the lock of the name", lockLimit+1, err)
+	}
+}
+
+// checkDirectoryFirst fails unless f is the first factor of alice at the
+// directory.
+func checkDirectoryFirst(t *testing.T, f *mfasvc.FirstFactor) {
+	t.Helper()
+
 	if f.PersonID != "prn-1" || f.Provider != ldapID || f.Method != mfa.FirstLDAP || f.Generation != 5 ||
 		len(f.Counts) != 2 || f.Counts[0].Name == "" || f.Counts[0].Name == f.Counts[1].Name {
 		t.Fatalf("first factor = %+v, want the person, the generation and the counts of the name and the person", f)
@@ -115,12 +128,6 @@ func TestDirectoryPasswordThatNeedsASecondFactor(t *testing.T) {
 	// The facts about the providers could not be read: the strict value counts.
 	if !f.SSOProviderExists || !f.LocalPasswordSet {
 		t.Errorf("facts = %t, %t; want the strict values after an error", f.SSOProviderExists, f.LocalPasswordSet)
-	}
-
-	h.failTimes(t, "alice", 1)
-
-	if _, err := h.signIn(t, "alice", "right"); refusalReason(t, err) != signinsvc.ReasonNameLocked {
-		t.Errorf("sign-in %d = %v, want the lock of the name", lockLimit+1, err)
 	}
 }
 

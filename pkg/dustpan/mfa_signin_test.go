@@ -43,7 +43,7 @@ func newMFAServer(t *testing.T, extra ...dustpan.Option) mfaServer {
 		t.Fatalf("NewServer: %v", err)
 	}
 
-	s := mfaServer{localServer: localServer{handler: startedHandler(t, srv)}, st: st, person: ""}
+	s := mfaServer{handler: startedHandler(t, srv), st: st, person: ""}
 
 	// The password sign-in is off by default next to an identity provider.
 	s.set(t, `{"signIn.localPassword.enabled":"true"}`)
@@ -144,17 +144,6 @@ func (s mfaServer) enroll(t *testing.T) []byte {
 	}
 
 	return key
-}
-
-// cookieOf returns the value of the cookie name of rec, or "".
-func cookieOf(rec *httptest.ResponseRecorder, name string) string {
-	for _, c := range rec.Result().Cookies() {
-		if c.Name == name {
-			return c.Value
-		}
-	}
-
-	return ""
 }
 
 func (s mfaServer) password(t *testing.T) *httptest.ResponseRecorder {

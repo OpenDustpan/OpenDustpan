@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"testing"
 	"time"
@@ -44,19 +45,21 @@ func passkeySignInAllowEntries() []AllowEntry {
 
 	return []AllowEntry{
 		{
-			Method: "POST", Path: "/api/dustpan/v1/sign-in/passkey/begin", CoveringTest: signInCoveringTest,
+			Method: http.MethodPost, Path: "/api/dustpan/v1/sign-in/passkey/begin", CoveringTest: signInCoveringTest,
 			Reason: reason,
 		},
 		{
-			Method: "POST", Path: "/api/dustpan/v1/sign-in/passkey/finish", CoveringTest: signInCoveringTest,
+			Method: http.MethodPost, Path: "/api/dustpan/v1/sign-in/passkey/finish", CoveringTest: signInCoveringTest,
 			Reason: reason,
 		},
 		{
-			Method: "POST", Path: "/api/dustpan/v1/sign-in/second-factor", CoveringTest: secondFactorCoveringTest,
-			Reason: reason,
+			Method:       http.MethodPost,
+			Path:         "/api/dustpan/v1/sign-in/second-factor",
+			CoveringTest: secondFactorCoveringTest,
+			Reason:       reason,
 		},
 		{
-			Method: "POST", Path: "/api/dustpan/v1/sign-in/second-factor/passkey-options",
+			Method: http.MethodPost, Path: "/api/dustpan/v1/sign-in/second-factor/passkey-options",
 			CoveringTest: secondFactorCoveringTest, Reason: reason,
 		},
 	}

@@ -127,7 +127,6 @@ func newSignIn(
 	}
 
 	base := resolver.String()
-
 	origin, err := signInOrigin(base)
 	if err != nil {
 		return nil, err

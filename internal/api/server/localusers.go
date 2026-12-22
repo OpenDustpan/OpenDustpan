@@ -490,9 +490,12 @@ func (h *Handler) passwordSignIn(w http.ResponseWriter, r *http.Request, _ ident
 		return
 	}
 
-	base := signInEntry(r, passwordSignInAuditActor, session.ActionSignIn)
-
-	in, err := h.localUsers.SignIn(ctx, base, req.UserName, req.Password)
+	in, err := h.localUsers.SignIn(
+		ctx,
+		signInEntry(r, passwordSignInAuditActor, session.ActionSignIn),
+		req.UserName,
+		req.Password,
+	)
 	if err != nil {
 		if errors.Is(err, localuser.ErrSignInFailed) {
 			h.failPassword(ctx)
@@ -508,7 +511,15 @@ func (h *Handler) passwordSignIn(w http.ResponseWriter, r *http.Request, _ ident
 		return
 	}
 
-	// The counts of the name stay until the end of the full sign-in.
+	h.answerPassword(ctx, w, in, &res)
+}
+
+// answerPassword answers a good password: 202 with the pending cookie when the
+// person needs a second factor, else 204 with the session cookie. The counts of
+// the name stay until the end of the full sign-in.
+func (h *Handler) answerPassword(
+	ctx context.Context, w http.ResponseWriter, in localusersvc.SignedIn, res *signinsvc.Result,
+) {
 	if res.Pending.Needed {
 		h.answerPending(w, res.Pending)
 
