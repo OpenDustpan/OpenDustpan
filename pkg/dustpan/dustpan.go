@@ -1057,7 +1057,7 @@ func buildServer(cfg *settings) (*Server, error) {
 
 	svc.tokens, svc.access = tokens, grants
 
-	err = svc.addCollectionServices(cfg)
+	err = svc.addCollectionServices(cfg, ports.stateWrite)
 	if err != nil {
 		return nil, err
 	}
@@ -1095,11 +1095,13 @@ type earlyParts struct {
 }
 
 // authPorts holds what newAuthPorts builds: the authenticator and the
-// authorizer of the adapters, and the failure gates of the console sign-in.
+// authorizer of the adapters, the failure gates of the console sign-in, and the
+// state.write gates, whose service checks the access limits of the authorizer.
 type authPorts struct {
 	authenticator identity.Authenticator
 	authorizer    identity.Authorizer
 	gates         signInGates
+	stateWrite    stateWriteGates
 }
 
 // newAuthPorts builds the authenticator chain and the authorizer chain of the
@@ -1114,9 +1116,9 @@ type authPorts struct {
 //  4. the refusal of the subjects of namespace service principals.
 //
 // The authorizer chain, from the inside out, is the configured authorizer,
-// the self actions, the namespace service rule, the IP allowlist gate and,
-// when the server issues job tokens, the rule of job tokens. Each step is one
-// statement here, in this order.
+// the self actions, the namespace service rule, the IP allowlist gate, the rule
+// of job tokens when the server issues them, and the access limits when the
+// store keeps gates. Each step is one statement here, in this order.
 func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error) {
 	var none authPorts
 
@@ -1159,6 +1161,14 @@ func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error)
 		authz = identity.JobTokenRule{Next: authz, Units: units, UnitIDs: unitIDs}
 	}
 
+	// The access limits come last, after every rule that can refuse: a limit
+	// only takes away what the rest of the chain allows. No code after this
+	// line sees the chain without them.
+	authz, stateWrite, err := limitedChain(cfg, authz)
+	if err != nil {
+		return none, err
+	}
+
 	marks, marked, err := tempAdminDecorator(authn, authz, cfg.namespaceStore, cfg.now, cfg.logger)
 	if err != nil {
 		return none, err
@@ -1181,7 +1191,7 @@ func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error)
 		authn = principal.RefuseNamespaceServiceSubjects(authn)
 	}
 
-	return authPorts{authenticator: authn, authorizer: authz, gates: gates}, nil
+	return authPorts{authenticator: authn, authorizer: authz, gates: gates, stateWrite: stateWrite}, nil
 }
 
 // jobTokenPorts returns the service of the job tokens and the reader of the
@@ -3917,13 +3927,15 @@ func newCollectionService(cfg *settings) (*collection.Service, error) {
 // placement rule service. A custom store without placement rules gets no
 // placement service, so its placement routes are not served and the rest of the
 // API works as before.
-func (s *services) addCollectionServices(cfg *settings) error {
+func (s *services) addCollectionServices(cfg *settings, gates stateWriteGates) error {
 	var err error
 
-	s.collections, s.stateWrite, err = newCollectionAndGateServices(cfg, s.namespaces)
+	s.collections, err = newCollectionService(cfg)
 	if err != nil {
 		return err
 	}
+
+	s.stateWrite = gates
 
 	s.gates = s.stateWrite.svc
 

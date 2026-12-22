@@ -14569,6 +14569,18 @@ func (q *Queries) GroupSource(ctx context.Context, id string) (string, error) {
 	return source, err
 }
 
+const hasGateObjectOfKind = `-- name: HasGateObjectOfKind :one
+SELECT EXISTS (SELECT 1 FROM gate_objects WHERE kind = $1) AS found
+`
+
+// Whether any scope holds an object of one kind.
+func (q *Queries) HasGateObjectOfKind(ctx context.Context, kind string) (bool, error) {
+	row := q.db.QueryRow(ctx, hasGateObjectOfKind, kind)
+	var found bool
+	err := row.Scan(&found)
+	return found, err
+}
+
 const highestUpdateVersion = `-- name: HighestUpdateVersion :one
 SELECT COALESCE(MAX(version), 0)::BIGINT
 FROM updates

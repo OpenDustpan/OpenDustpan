@@ -32,6 +32,7 @@ func settingsRunners() map[string]runner {
 		"snapshot-chain-in-order":                 once(caseSnapshotOrder),
 		"snapshot-one-transaction":                once(caseSnapshotAtomic),
 		"snapshot-zero-scope":                     once(caseSnapshotZero),
+		"has-access-limits":                       once(caseHasAccessLimits),
 	}
 }
 
@@ -547,4 +548,38 @@ func readSnapshots(t *testing.T, e *env, scopes []gate.Scope) error {
 	}
 
 	return nil
+}
+
+func caseHasAccessLimits(t *testing.T, e *env) {
+	t.Helper()
+
+	want := func(when string, want bool) {
+		got, err := e.h.Store.HasAccessLimits(t.Context())
+		mustNil(t, "HasAccessLimits("+when+")", err)
+
+		if got != want {
+			t.Fatalf("HasAccessLimits(%s) = %v, want %v", when, got, want)
+		}
+	}
+
+	want("empty store", false)
+	e.mustPutGate(e.gate(e.fx.acme, "freeze", nil), 0)
+	want("a gate and no limit", false)
+
+	limits := e.h.Store.AccessLimits()
+
+	for _, scope := range []gate.Scope{e.fx.installation, e.fx.acme, e.fx.webProd} {
+		l := gate.AccessLimit{
+			Scope: scope, ID: "no-service", Version: 0,
+			Policy: `forbid (principal, action, resource) when { context.principal.kind == "service" };`,
+		}
+
+		v, err := limits.Put(t.Context(), l, 0, e.fence(scope), e.entry(scope))
+		mustNil(t, "Put("+scope.Key()+")", err)
+		want("a limit at "+scope.Key(), true)
+
+		mustNil(t, "Delete("+scope.Key()+")",
+			limits.Delete(t.Context(), gate.ObjectRef{Scope: scope, ID: l.ID, Version: v}, e.fence(scope), e.entry(scope)))
+		want("no limit at "+scope.Key(), false)
+	}
 }

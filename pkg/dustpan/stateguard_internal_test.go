@@ -589,7 +589,7 @@ func TestPrincipalSubjectsRefuseAnUnknownCredential(t *testing.T) {
 func TestStateWriteGatesOffWithAStoreThatKeepsNoGates(t *testing.T) {
 	t.Parallel()
 
-	gates, err := newStateWriteGates(new(settings), nil)
+	gates, err := newStateWriteGates(new(settings), nil, nil)
 	if err != nil {
 		t.Fatalf("newStateWriteGates(no gate store) = %v, want nil", err)
 	}
@@ -653,7 +653,7 @@ func TestStateWriteGatesRefuseAGateStoreWithAMissingPart(t *testing.T) {
 			cfg := new(settings)
 			cfg.namespaceStore, cfg.inventoryReader, cfg.now = st, tc.inventory, time.Now
 
-			gates, err := newStateWriteGates(cfg, tc.namespaces)
+			gates, err := newStateWriteGates(cfg, tc.namespaces, cfg.authorizer)
 			if !errors.Is(err, ErrMissingOption) || !errors.Is(err, errGateParts) {
 				t.Fatalf("newStateWriteGates() error = %v, want ErrMissingOption and errGateParts", err)
 			}
@@ -697,7 +697,7 @@ func TestStateWriteGatesRefuseAGateStoreWithNoPrincipalReads(t *testing.T) {
 	cfg.namespaceStore = gateStoreWithoutPrincipals{Store: st}
 	cfg.inventoryReader, cfg.now = st, time.Now
 
-	gates, err := newStateWriteGates(cfg, nss)
+	gates, err := newStateWriteGates(cfg, nss, cfg.authorizer)
 	if !errors.Is(err, ErrMissingOption) || !errors.Is(err, errGateParts) {
 		t.Fatalf("newStateWriteGates() error = %v, want ErrMissingOption and errGateParts", err)
 	}
@@ -713,7 +713,7 @@ func TestStateWriteGatesRefuseAGateStoreWithNoPrincipalReads(t *testing.T) {
 func TestClaimGuardOffFindsNoGate(t *testing.T) {
 	t.Parallel()
 
-	gates, err := newStateWriteGates(new(settings), nil)
+	gates, err := newStateWriteGates(new(settings), nil, nil)
 	if err != nil {
 		t.Fatalf("newStateWriteGates: %v", err)
 	}

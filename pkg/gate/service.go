@@ -266,12 +266,20 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		bg = unwiredBreakGlassStore{}
 	}
 
-	return &Service{
-		breakGlass: bg, authz: cfg.Authorizer,
+	s := &Service{
+		breakGlass: bg, authz: nil,
 		store: cfg.Store, engine: cfg.Engine, producers: slices.Clone(cfg.Producers), units: cfg.Units,
 		subjects: cfg.Subjects, fences: cfg.Fences, kindReader: cfg.KindReader, isDev: cfg.IsDev, now: now,
 		log: cfg.Log,
-	}, nil
+	}
+
+	// The access limits hold for the break-glass action too, so the grants of
+	// cfg.Authorizer never answer alone here.
+	if cfg.Authorizer != nil {
+		s.authz = LimitedAuthorizer(cfg.Authorizer, s)
+	}
+
+	return s, nil
 }
 
 // checkBreakGlassPorts returns ErrInvalid for a pass store with no authorizer:
@@ -430,6 +438,18 @@ func jobTokenWrite(c Change) error {
 // The limits of each scope that holds the object count: see ObjectChain. The
 // unit facts of the request are empty for an object that is not a unit.
 func (s *Service) CheckAccess(ctx context.Context, call AccessCall) error {
+	// A server with no access limit in any scope needs no more reads. The answer
+	// is read for each call and never kept, so a new limit holds for the next
+	// call on each server of the installation.
+	exists, err := s.store.HasAccessLimits(ctx)
+	if err != nil {
+		return fmt.Errorf("access limits of %s: %w: %w", call.Action, ErrUnavailable, err)
+	}
+
+	if !exists {
+		return nil
+	}
+
 	// The two reads of the limits below share one read of the store.
 	if memoOf(ctx) == nil {
 		ctx = withFactMemo(ctx)

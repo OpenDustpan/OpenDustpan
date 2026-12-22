@@ -54,25 +54,6 @@ func (g stateWriteGates) effective() stategate.Effective {
 	return stategate.EffectiveOf(g.guard)
 }
 
-// newCollectionAndGateServices returns the collection service and the
-// state.write gates. The collection service is nil when the store holds no
-// collections.
-func newCollectionAndGateServices(
-	cfg *settings, namespaces *namespace.Service,
-) (*collection.Service, stateWriteGates, error) {
-	collections, err := newCollectionService(cfg)
-	if err != nil {
-		return nil, stateWriteGates{svc: nil, guard: nil}, err
-	}
-
-	gates, err := newStateWriteGates(cfg, namespaces)
-	if err != nil {
-		return nil, stateWriteGates{svc: nil, guard: nil}, err
-	}
-
-	return collections, gates, nil
-}
-
 // accessLimitGroups returns the reader through which the guard of a group
 // reads the access limits of every scope, or nil when the store keeps none.
 // An access limit of a scope that names a group holds for the members of
@@ -92,7 +73,13 @@ func accessLimitGroups(cfg *settings, groups access.Directory) *limitgroups.Read
 // keeps none. Both SQL adapters keep gates. A store that keeps gates on a
 // server with no inventory reader, no namespace service or no principal store
 // is an error, so the server does not start: it fails closed.
-func newStateWriteGates(cfg *settings, namespaces *namespace.Service) (stateWriteGates, error) {
+//
+// The gate service checks the grants of authz when a write uses a break-glass
+// pass. Give the authorizer chain without the access limits: the gate service
+// adds them.
+func newStateWriteGates(
+	cfg *settings, namespaces *namespace.Service, authz identity.Authorizer,
+) (stateWriteGates, error) {
 	none := stateWriteGates{svc: nil, guard: nil}
 
 	store, ok := cfg.namespaceStore.(gate.Store)
@@ -137,13 +124,39 @@ func newStateWriteGates(cfg *settings, namespaces *namespace.Service) (stateWrit
 		Fences:     namespaceFences{namespaces: namespaces},
 		KindReader: kindReader, IsDev: principal.IsDevSubject, Now: cfg.now, Log: log,
 		BreakGlass: passes,
-		Authorizer: cfg.authorizer,
+		Authorizer: authz,
 	})
 	if err != nil {
 		return none, fmt.Errorf("gate service: %w", err)
 	}
 
 	return stateWriteGates{svc: svc, guard: svc}, nil
+}
+
+// limitedChain builds the gate service over the authorizer chain authz, and
+// returns the chain with the access limits as its outermost check: each
+// authorized call of the server meets the grants first and the limits next. A
+// store that keeps no gates keeps no limit, so it gets authz as it is.
+func limitedChain(cfg *settings, authz identity.Authorizer) (identity.Authorizer, stateWriteGates, error) {
+	none := stateWriteGates{svc: nil, guard: nil}
+
+	namespaces, err := namespace.NewService(
+		namespace.Config{Store: cfg.namespaceStore, Now: cfg.now, Installation: cfg.installation},
+	)
+	if err != nil {
+		return nil, none, fmt.Errorf("namespace service of the gates: %w", err)
+	}
+
+	gates, err := newStateWriteGates(cfg, namespaces, authz)
+	if err != nil {
+		return nil, none, err
+	}
+
+	if gates.svc == nil {
+		return authz, gates, nil
+	}
+
+	return gate.LimitedAuthorizer(authz, gates.svc), gates, nil
 }
 
 // installationKindReader reads the installation kind of a store. The SQL

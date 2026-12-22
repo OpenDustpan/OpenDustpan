@@ -4102,6 +4102,10 @@ FROM gate_objects
 WHERE kind = sqlc.arg(kind)
 ORDER BY scope_key, id;
 
+-- name: HasGateObjectOfKind :one
+-- Whether any scope holds an object of one kind.
+SELECT EXISTS (SELECT 1 FROM gate_objects WHERE kind = sqlc.arg(kind)) AS found;
+
 -- name: ListGateObjectsOfScope :many
 -- Every object and setting of one scope, ordered by kind and ID.
 SELECT kind, id, version, body
