@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"strconv"
 	"strings"
@@ -73,21 +74,61 @@ type Transport interface {
 	Do(ctx context.Context, req *Request) (*Response, error)
 }
 
-// Error is the error body of an answer, with its status.
+// Error is the error body of an answer, with its status. The text of the error
+// and each format verb leave the text of the server out, because a server or a
+// proxy can send the request back, with the handoff token in it.
 type Error struct {
 	Status int
-	Body   protocol.Error
+	// Body holds text of the server. A caller must not put it into a log, an
+	// error, a reason or a report.
+	Body protocol.Error
 	// RetryAfter is the value of the header Retry-After of the answer, or 0.
 	RetryAfter time.Duration
 }
 
-// Error returns the code and the message of the answer.
-func (e *Error) Error() string {
-	return fmt.Sprintf("the server answered %d %s: %s", e.Status, e.Body.Code, e.Body.Message)
+// Error returns the status of the answer, and its code when the protocol
+// defines the code. It never returns other text of the server.
+func (e Error) Error() string {
+	text := "the server answered with the status " + strconv.Itoa(e.Status)
+
+	switch {
+	case e.Body.Code == "":
+		return text
+	case knownCode(e.Body.Code):
+		return text + " and the code " + e.Body.Code
+	default:
+		return text + " and an unknown code"
+	}
+}
+
+// Format writes the text of Error for each verb, so that a verb that prints
+// the fields does not show Body.
+func (e Error) Format(f fmt.State, _ rune) {
+	if _, err := io.WriteString(f, e.Error()); err != nil {
+		return
+	}
+}
+
+// knownCode reports whether the protocol defines the code.
+func knownCode(code string) bool {
+	switch code {
+	case protocol.ErrorInvalid, protocol.ErrorBadProof, protocol.ErrorKeyExpired, protocol.ErrorRetired,
+		protocol.ErrorGrantLost, protocol.ErrorTokenUsed, protocol.ErrorTokenExpired, protocol.ErrorNotFound,
+		protocol.ErrorClaimLost, protocol.ErrorCanceled, protocol.ErrorConflict, protocol.ErrorSourceNotReady,
+		protocol.ErrorPlanStale, protocol.ErrorVersionUnsupported, protocol.ErrorVersionAhead,
+		protocol.ErrorRateLimited, protocol.ErrorUnavailable, protocol.ErrorWrongSessionKind,
+		protocol.ErrorRulesNotRenderable, protocol.ErrorNoUpstream, protocol.ErrorClaimOverlap,
+		protocol.ErrorClaimClosureUnproven, protocol.ErrorClaimStaleBase, protocol.ErrorClaimEmptySet,
+		protocol.ErrorClaimBadBase, protocol.ErrorClaimLocked, protocol.ErrorClaimEnded,
+		protocol.ErrorClaimRequired, protocol.ErrorUnprocessable, protocol.ErrorForbidden, protocol.ErrorGone:
+		return true
+	default:
+		return false
+	}
 }
 
 // Is matches the sentinel of the code of e.
-func (e *Error) Is(target error) bool {
+func (e Error) Is(target error) bool {
 	switch e.Body.Code {
 	case protocol.ErrorClaimLost:
 		return target == ErrClaimLost

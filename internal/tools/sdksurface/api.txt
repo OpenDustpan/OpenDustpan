@@ -2963,8 +2963,6 @@ func (*pkg/launcher/run.StepStore).Remove(name string) error
 func (*pkg/launcher/run.StepStore).Store(name string, st pkg/launcher/run.StepState) error
 func (*pkg/launcher/session.Client).Send(ctx context.Context, req *pkg/launcher/session.Request) (*pkg/launcher/session.Response, error)
 func (*pkg/launcher/session.Client).Signed(ctx context.Context, key crypto/ed25519.PrivateKey, subject string, req *pkg/launcher/session.Request, contentSHA256 []byte) (*pkg/launcher/session.Response, error)
-func (*pkg/launcher/session.Error).Error() string
-func (*pkg/launcher/session.Error).Is(target error) bool
 func (*pkg/launcher/session.Session).BeginStep(ctx context.Context, step string) error
 func (*pkg/launcher/session.Session).ClaimKey() (string, error)
 func (*pkg/launcher/session.Session).Credentials(ctx context.Context, step string) (pkg/runner/protocol.CredentialsResponse, error)
@@ -3896,6 +3894,9 @@ func (pkg/launcher.StepUser).Owner() pkg/launcher.Owner
 func (pkg/launcher.TmpfsVolume).Prepare(dir string) (string, error)
 func (pkg/launcher/proxy.UpstreamProxy).GoString() string
 func (pkg/launcher/proxy.UpstreamProxy).String() string
+func (pkg/launcher/session.Error).Error() string
+func (pkg/launcher/session.Error).Format(f fmt.State, _ rune)
+func (pkg/launcher/session.Error).Is(target error) bool
 func (pkg/localuser.Digest).String() string
 func (pkg/localuser.HashParams).Validate() error
 func (pkg/localuser.Purpose).Valid() bool

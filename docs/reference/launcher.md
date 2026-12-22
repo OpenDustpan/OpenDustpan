@@ -64,6 +64,11 @@ and the kind of the failure, for example `connect to the proxy: the connection
 was refused` or `the proxy answered with the status 407: check the user and the
 password in HTTPS_PROXY`. The line never holds the text that a proxy or a
 malformed answer sent, because that text can hold the password of the proxy.
+When the server refuses a call, the log line has the HTTP status and the code
+of the refusal, for example `the server answered with the status 409 and the
+code claim-lost`. A code that the runner protocol does not define gives `an
+unknown code`. The launcher does not show the message of the server, because a
+server or a reverse proxy can send the handoff token back in it.
 When a library writes its own log message, the launcher writes one line with
 the size of the message and does not show its text.
 

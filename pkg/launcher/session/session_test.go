@@ -1,6 +1,7 @@
 package session_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -8,6 +9,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -362,6 +368,109 @@ func TestErrorsMapToSentinels(t *testing.T) {
 				t.Fatalf("Open = %v, want %v with no token", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestErrorHidesTheServerText checks the error of a hostile answer: each form
+// of its output has the status, and the code only when the protocol defines it.
+func TestErrorHidesTheServerText(t *testing.T) {
+	t.Parallel()
+
+	const status = "the server answered with the status "
+
+	hostile := handoff + "\x1b[2J\r\nforged" + strings.Repeat("A", 1<<20)
+
+	for _, tc := range []struct {
+		name, code, want string
+		status           int
+	}{
+		{"known code", protocol.ErrorClaimLost, status + "409 and the code claim-lost", 409},
+		{"unknown code", hostile, status + "400 and an unknown code", 400},
+		{"no code", "", status + "404", 404},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			answer := func(*session.Request) (*session.Response, error) {
+				body := &protocol.Error{Code: tc.code, Message: hostile, Supported: hostile}
+
+				return jsonAnswer(t, tc.status, body), nil
+			}
+
+			_, err := session.Open(t.Context(), client(newFake(t, answer)), handoff)
+
+			serr, ok := errors.AsType[*session.Error](err)
+			if !ok || serr.Body.Code != tc.code || tc.code != "" && serr.Body.Message != hostile {
+				t.Fatalf("Open = %v, want an error with its body", err)
+			}
+
+			checkOutput(t, serr, tc.want)
+			checkOutput(t, *serr, tc.want)
+		})
+	}
+}
+
+// checkOutput fails when a format verb or a log of v gives other text than
+// want.
+func checkOutput(t *testing.T, v any, want string) {
+	t.Helper()
+
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d"} {
+		if got := fmt.Sprintf(verb, v); got != want {
+			t.Errorf("%s of %T = %.200q, want %q", verb, v, got, want)
+		}
+	}
+
+	var b bytes.Buffer
+
+	slog.New(slog.NewTextHandler(&b, nil)).Error("x", slog.Any("error", v))
+	slog.New(slog.NewJSONHandler(&b, nil)).Error("x", slog.Any("error", v))
+
+	if strings.Contains(b.String(), "forged") || strings.Count(b.String(), want) != 2 {
+		t.Errorf("the log of %T = %.400q, want %q", v, b.String(), want)
+	}
+}
+
+// TestEveryProtocolCodeIsKnown reads the codes of the protocol from its
+// source: the error shows each of them, so a new code is not "unknown".
+func TestEveryProtocolCodeIsKnown(t *testing.T) {
+	t.Parallel()
+
+	file, err := parser.ParseFile(token.NewFileSet(), "../../runner/protocol/protocol.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	found := 0
+
+	ast.Inspect(file, func(n ast.Node) bool {
+		spec, ok := n.(*ast.ValueSpec)
+		if !ok || len(spec.Values) != 1 || !strings.HasPrefix(spec.Names[0].Name, "Error") {
+			return true
+		}
+
+		lit, ok := spec.Values[0].(*ast.BasicLit)
+		if !ok {
+			return true
+		}
+
+		code, err := strconv.Unquote(lit.Value)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		found++
+
+		e := session.Error{Status: 400, Body: protocol.Error{Code: code, Message: "", Supported: ""}, RetryAfter: 0}
+		if !strings.HasSuffix(e.Error(), " and the code "+code) {
+			t.Errorf("%s: the error is %q, want the code in it", spec.Names[0].Name, e.Error())
+		}
+
+		return true
+	})
+
+	if found == 0 {
+		t.Error("the test found no code")
 	}
 }
 
