@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // newUnansweredEnv returns an environment whose engine gives evaluate for each
@@ -114,5 +115,30 @@ func checkUnansweredRecord(t *testing.T, rec gate.Record, pass string) {
 
 	if !strings.Contains(strings.Join(rec.Warnings, "\n"), "nobody evaluated these gates: "+gates[0].Policy.String()) {
 		t.Errorf("warnings = %q, want the name of the unanswered gate", rec.Warnings)
+	}
+}
+
+// TestBreakGlassRefusedPassKeepsItsMarkWithNoRecord checks that a refusal names
+// the pass also when the store refuses the decision record, here for a stale
+// fence. A write with no pass has no such mark.
+func TestBreakGlassRefusedPassKeepsItsMarkWithNoRecord(t *testing.T) {
+	t.Parallel()
+
+	for _, pass := range []string{"", gate.NewPassID()} {
+		e := newBGEnv(t)
+		e.putGate(t, newSWGate(atUnit, "broken", bgBroken, gate.OutcomeDeny, "x"))
+
+		c := e.change(t)
+		c.BreakGlass = pass
+		c.Fence.FailoverVersion++
+
+		_, err := e.svc.Evaluate(t.Context(), c)
+		if !errors.Is(err, namespace.ErrFenced) || errors.Is(err, gate.ErrPassRefused) != (pass != "") {
+			t.Errorf("Evaluate(pass %q) = %v, want the error of the record and the mark only for a pass", pass, err)
+		}
+
+		if n := len(e.records(t)); n != 0 {
+			t.Errorf("Evaluate(pass %q) stored %d records, want none", pass, n)
+		}
 	}
 }

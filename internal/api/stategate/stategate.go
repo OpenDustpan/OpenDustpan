@@ -473,12 +473,17 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 
 // recordLostStore writes the audit entry of a write that a lost store stopped. A
 // store that fails at the check of a break-glass pass can have taken the
-// decision record, so the entry names the pass and not the record. Its cause is
+// decision record, and a refused pass can lose its record, so the entry names
+// the pass and says only that the store is unavailable. Its cause is
 // its own, so that the limiter never hides it behind another failure of the
 // store.
 func recordLostStore(ctx context.Context, record Recorder, err error) {
 	if errors.Is(err, gate.ErrPassRefused) {
-		record(ctx, "the store cannot check the break-glass pass of the request", causeStore+CausePassRefused)
+		record(
+			ctx,
+			"the store is unavailable, and the break-glass pass of the request was not used",
+			causeStore+CausePassRefused,
+		)
 
 		return
 	}
