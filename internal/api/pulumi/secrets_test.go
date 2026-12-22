@@ -95,6 +95,8 @@ func newTestSecrets(t *testing.T, namespaces *namespace.Service) *secret.Service
 type memSecretKeys struct {
 	keys map[secret.Scope]secret.WrappedKey
 	mu   sync.Mutex
+	// getErr is the error of each GetKey, or nil.
+	getErr error
 }
 
 func (m *memSecretKeys) CreateKey(
@@ -115,6 +117,10 @@ func (m *memSecretKeys) CreateKey(
 func (m *memSecretKeys) GetKey(_ context.Context, scope secret.Scope) (secret.WrappedKey, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if m.getErr != nil {
+		return secret.WrappedKey{}, m.getErr
+	}
 
 	k, ok := m.keys[scope]
 	if !ok {
@@ -381,7 +387,7 @@ func buildSecretFixture(
 	}
 
 	secrets, err := secret.NewService(secret.Config{
-		Keys:          &memSecretKeys{keys: map[secret.Scope]secret.WrappedKey{}, mu: sync.Mutex{}},
+		Keys:          &memSecretKeys{keys: map[secret.Scope]secret.WrappedKey{}, mu: sync.Mutex{}, getErr: nil},
 		Wrapper:       wrapper,
 		Namespaces:    namespaces,
 		Now:           nil,
@@ -1161,7 +1167,7 @@ func TestSecretsMissingKey(t *testing.T) {
 	}
 
 	secrets, secretsErr := secret.NewService(secret.Config{
-		Keys:          &memSecretKeys{keys: map[secret.Scope]secret.WrappedKey{}, mu: sync.Mutex{}},
+		Keys:          &memSecretKeys{keys: map[secret.Scope]secret.WrappedKey{}, mu: sync.Mutex{}, getErr: nil},
 		Wrapper:       nil,
 		Namespaces:    namespaces,
 		Now:           nil,
@@ -1598,7 +1604,7 @@ func newKeylessSecretFixture(t *testing.T) (secretFixture, string) {
 	}
 
 	secrets, secretsErr := secret.NewService(secret.Config{
-		Keys:          &memSecretKeys{keys: map[secret.Scope]secret.WrappedKey{}, mu: sync.Mutex{}},
+		Keys:          &memSecretKeys{keys: map[secret.Scope]secret.WrappedKey{}, mu: sync.Mutex{}, getErr: nil},
 		Wrapper:       nil,
 		Namespaces:    namespaces,
 		Now:           nil,
@@ -1670,7 +1676,7 @@ func newRotatedSecretsFixture(t *testing.T, logged *bytes.Buffer) rotatedSecrets
 		t.Fatalf("prod scope: %v", scopeErr)
 	}
 
-	keys := &memSecretKeys{keys: map[secret.Scope]secret.WrappedKey{}, mu: sync.Mutex{}}
+	keys := &memSecretKeys{keys: map[secret.Scope]secret.WrappedKey{}, mu: sync.Mutex{}, getErr: nil}
 
 	wrapperA, wrapperErr := secret.NewBuiltinWrapper([]byte(testSecretKey))
 	if wrapperErr != nil {
@@ -1995,7 +2001,7 @@ func newSecretFixtureWithLogger(t *testing.T, logged *bytes.Buffer) secretFixtur
 	}
 
 	secrets, err := secret.NewService(secret.Config{
-		Keys:          &memSecretKeys{keys: map[secret.Scope]secret.WrappedKey{}, mu: sync.Mutex{}},
+		Keys:          &memSecretKeys{keys: map[secret.Scope]secret.WrappedKey{}, mu: sync.Mutex{}, getErr: nil},
 		Wrapper:       wrapper,
 		Namespaces:    namespaces,
 		Now:           nil,

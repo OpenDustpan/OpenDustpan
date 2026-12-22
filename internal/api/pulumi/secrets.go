@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -39,11 +40,6 @@ func secretBodyLimit(secrets *secret.Service) int64 {
 	return int64(secrets.MaxBatchBytes())*4/3 + secretBodySlack
 }
 
-// errAuditAppend reports a failed audit append on a route that answers a
-// secret value. classify maps it to 500 without detail, so the route sends
-// no secret value when it cannot record the entry (ADR 41 decision 5).
-var errAuditAppend = errors.New("audit append failed")
-
 // secretsCall groups what one secrets route does with the request body:
 // how to decode it into values, how to crypt the values and how to answer.
 type secretsCall struct {
@@ -61,8 +57,8 @@ type secretsCall struct {
 // answers. The gate bounds concurrent large bodies; the decoder streams gzip
 // into values so only one copy is held. When auditDecrypt is set, the route
 // answers a secret value, so it writes one tool-operation entry with the
-// count of values before it answers: a failed append answers 500 with no
-// secret value. Encrypt routes pass nil: they answer no secret value.
+// count of values before it answers: a failed append answers no secret value,
+// with 503 when the store did not answer, else 500. Encrypt routes pass nil: they answer no secret value.
 func (h *Handler) serveSecrets(
 	w http.ResponseWriter, r *http.Request, op secretsCall, auditDecrypt func(count int) error,
 ) {
@@ -102,7 +98,7 @@ func (h *Handler) serveSecrets(
 	if auditDecrypt != nil {
 		if err := auditDecrypt(len(values)); err != nil {
 			h.failAudit(ctx)
-			h.writeError(ctx, w, errAuditAppend)
+			h.writeError(ctx, w, problem.AuditLost(err))
 
 			return
 		}

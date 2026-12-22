@@ -385,6 +385,24 @@ func (wr Writer) denied(err error) Problem {
 	return answer(http.StatusForbidden, errcode.Forbidden(err), "forbidden")
 }
 
+// ErrAuditLost reports that a route could not write the audit entry of its
+// answer, so it sends no content. No class of an API knows it: the answer is a
+// 500 with no detail, unless the cause is an outage. See AuditLost.
+var ErrAuditLost = errors.New("audit entry failed")
+
+// AuditLost returns the error that a route answers when the audit entry of its
+// answer cannot be written. An outage keeps namespace.ErrUnavailable, so the
+// answer is 503 and the client sends the request again. The result names no
+// other cause: a class of the API could turn that cause into another answer,
+// for example a 404, and its text may hold driver detail.
+func AuditLost(cause error) error {
+	if errors.Is(cause, namespace.ErrUnavailable) {
+		return fmt.Errorf("%w: %w", ErrAuditLost, namespace.ErrUnavailable)
+	}
+
+	return ErrAuditLost
+}
+
 // StoreRetryAfter is the wait that every API names in Retry-After when the
 // database does not answer.
 const StoreRetryAfter = 5 * time.Second

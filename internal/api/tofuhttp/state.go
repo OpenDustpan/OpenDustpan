@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -27,8 +28,9 @@ func (h *Handler) stateRoutes() []Route {
 // getState serves GET: the current state of the workspace, with its Content-MD5
 // header. It writes one audit entry before it sends a byte, of the kind reveal
 // for a person and tool-operation for any other caller. A lost entry answers
-// 500 with no content. A workspace without a state, or one that does not exist, answers 404,
-// which the backend reads as no state (ADR 49, decision 5).
+// no content: 503 when the store did not answer, else 500. A workspace without a
+// state, or one that does not exist, answers 404, which the backend reads as no
+// state.
 func (h *Handler) getState(w http.ResponseWriter, r *http.Request, c call) {
 	ctx := r.Context()
 
@@ -68,13 +70,13 @@ func (h *Handler) getState(w http.ResponseWriter, r *http.Request, c call) {
 
 	if err := h.appendDownloadAudit(c.request, c.principal, obj, sv.ID.String()); err != nil {
 		// The log names no error text: the text may hold driver detail.
-		faultlog.LogInternal(ctx, h.logger, "audit append failed", faultlog.Cause(err), "")
+		faultlog.LogFault(ctx, h.logger, "audit append failed", faultlog.Cause(err), "audit.append")
 
 		if h.onAuditFailure != nil {
 			h.onAuditFailure()
 		}
 
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		h.writeError(ctx, w, problem.AuditLost(err))
 
 		return
 	}

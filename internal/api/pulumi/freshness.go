@@ -132,10 +132,13 @@ func (h *Handler) freshReveal(serve RouteHandler) RouteHandler {
 
 		w.Header().Set("Cache-Control", noStoreValue)
 
-		h.appendRevealEntry(ctx, revealAudit{
+		refused := revealAudit{
 			request: r, principal: p, object: obj, version: r.PathValue("version"), path: "",
 			outcome: audit.OutcomeFailure,
-		})
+		}
+		if auditErr := h.appendRevealEntry(ctx, refused); auditErr != nil {
+			h.logger.WarnContext(ctx, "refused reveal has no audit entry")
+		}
 
 		switch {
 		case errors.Is(err, errFreshStepRequired):

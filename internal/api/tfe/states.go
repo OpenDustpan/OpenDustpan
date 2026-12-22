@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -451,7 +452,7 @@ func (h *Handler) downloadState(
 
 	if err := h.appendDownloadAudit(r, p, obj, sv.ID.String()); err != nil {
 		h.failAudit(ctx)
-		h.writeInternal(ctx, w)
+		h.writeError(ctx, w, problem.AuditLost(err))
 
 		return
 	}
@@ -658,7 +659,7 @@ func (h *Handler) readStateOutput(
 		if output.Attributes.Sensitive {
 			if err := h.appendToolOperationAudit(r, p, obj, sv.ID.String(), "/outputs/"+name); err != nil {
 				h.failAudit(ctx)
-				h.writeInternal(ctx, w)
+				h.writeError(ctx, w, problem.AuditLost(err))
 
 				return
 			}

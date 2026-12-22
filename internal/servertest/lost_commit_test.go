@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -259,6 +260,78 @@ func TestLostCommitAnswer(t *testing.T) {
 
 			loseEachCommit(t, write)
 		})
+	}
+}
+
+// TestLostCommitAnswerOfARead proves the same rule for a read of secret values.
+// Such a read commits one time, for its audit entry. When the commit loses its
+// answer, the read answers 503 and no content, and the same read then succeeds.
+func TestLostCommitAnswerOfARead(t *testing.T) {
+	t.Parallel()
+
+	for _, read := range secretReads() {
+		t.Run(read.name, func(t *testing.T) {
+			t.Parallel()
+
+			loseEachCommit(t, read)
+		})
+	}
+}
+
+// versionMember finds the ID of a state version in an answer.
+var versionMember = regexp.MustCompile(`"id":"(sv-[^"]+)"`)
+
+// secretReads returns a read of secret values of each tool-compatible API.
+func secretReads() []lostWrite {
+	none := func(*lostLab, wireRequest) {}
+
+	return []lostWrite{
+		{
+			name: "http backend read state",
+			prepare: func(l *lostLab) wireRequest {
+				name := l.freshWorkspace()
+				wholeRun(l)
+
+				return tofuRequest(http.MethodGet, name, "", servertest.Token, "")
+			},
+			success: http.StatusOK, refused: 0, next: none,
+		},
+		{
+			name: "tfe download state",
+			prepare: func(l *lostLab) wireRequest {
+				l.freshWorkspace()
+				wholeRun(l)
+
+				q := tfeRequest("/api/v2/workspaces/"+l.workspace+"/current-state-version", "")
+				q.method = http.MethodGet
+
+				match := versionMember.FindStringSubmatch(l.want(q, http.StatusOK))
+				if match == nil {
+					l.t.Fatal("the workspace has no current state version")
+				}
+
+				q.path = "/api/v2/state-versions/" + match[1] + "/download"
+
+				return q
+			},
+			success: http.StatusOK, refused: 0, next: none,
+		},
+		{
+			name: "pulumi decrypt",
+			prepare: func(l *lostLab) wireRequest {
+				l.freshStack()
+
+				var answer struct {
+					Ciphertext string `json:"ciphertext"`
+				}
+
+				path := "/api/stacks/acme/web/" + l.stack
+				l.decode(l.want(pulumiRequest(path+"/encrypt", `{"plaintext":"cGxhaW4="}`), http.StatusOK), &answer)
+
+				return pulumiRequest(path+"/decrypt", `{"ciphertext":"`+answer.Ciphertext+`"}`)
+			},
+			success: http.StatusOK, refused: 0, next: none,
+		},
 	}
 }
 
