@@ -53,7 +53,9 @@ answered:
    changes of the review request with the units, and not only the last push. So a
    later push that touches no unit does not hide a failed plan. The server reports
    this result only after the match ended with no error. An error in the match, or
-   a push that the server refused, never gives a green check.
+   a push that the server refused, never gives a green check. A failed match keeps
+   the check pending (lead, 2026-12-22). The text says why it waits and names one
+   command that tries again. The next push tries again too.
 
 ## Not decided here
 

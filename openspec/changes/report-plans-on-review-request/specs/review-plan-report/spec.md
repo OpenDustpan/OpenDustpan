@@ -46,7 +46,15 @@ The server SHALL report the summary check `opendustpan/plans` as passed only whe
 
 #### Scenario: Match fails
 - **WHEN** the server cannot match the review request to units, for example because the Git host does not answer
-- **THEN** the summary check stays pending, and a retry runs later
+- **THEN** the summary check stays pending, a retry runs later, and the text says why the check waits and names the command that tries again
+
+#### Scenario: Try again after a failed match
+- **WHEN** a person who can start plans in the namespace runs the command of the text, or a new push arrives
+- **THEN** the server matches the review request again, and the check shows the new result
+
+#### Scenario: Try again with no permission
+- **WHEN** a person who cannot start plans in the namespace runs the command
+- **THEN** the server answers 403, writes a denied audit entry and starts no match
 
 #### Scenario: Later push touches no unit
 - **WHEN** the first push breaks the plan of a unit, and a second push changes only a file that no unit watches
