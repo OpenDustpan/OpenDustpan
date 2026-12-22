@@ -185,8 +185,8 @@ func TestStrictUploadCommitsTheDocument(t *testing.T) {
 		strings.Replace(strictD0, `"name":"d"`, `"name":"e"`, 1), emptied))
 }
 
-// TestStrictUploadKeepsUnclaimedInstances proves that a difference outside the
-// attributes of an instance that the claim does not name keeps the stored form,
+// TestStrictUploadKeepsUnclaimedInstances proves that an instance that the
+// claim does not name keeps its stored form when only its private data differs,
 // and that an upload with no managed change commits.
 func TestStrictUploadKeepsUnclaimedInstances(t *testing.T) {
 	t.Parallel()
@@ -195,7 +195,7 @@ func TestStrictUploadKeepsUnclaimedInstances(t *testing.T) {
 	data := strings.Replace(strictD0, "d0", "d1", 1)
 
 	sv, _, err := uploadStrict(t, f, strictState("l1", strictOutputs,
-		strictA0, strings.Replace(strictB0, `"status":"tainted",`, "", 1), data))
+		strictA0, strings.Replace(strictB0, `"status":"tainted",`, `"status":"tainted","private":"new",`, 1), data))
 	if err != nil {
 		t.Fatalf("upload: %v", err)
 	}
@@ -443,6 +443,37 @@ func TestStrictJobWriteAfterAnotherVersion(t *testing.T) {
 
 	if cur := currentOf(t, f); cur.ID != other.ID {
 		t.Fatalf("current = %s, want %s", cur.ID, other.ID)
+	}
+}
+
+// TestStrictUploadMembers proves that the upload of a strict claim takes a new
+// taint of the claimed instance, and is refused for a new taint of another one.
+func TestStrictUploadMembers(t *testing.T) {
+	t.Parallel()
+
+	const taint = `"status":"tainted"`
+
+	document := func(a, b string) string {
+		return strings.Replace(deposedState(a, b), `"serial":1`, `"serial":7`, 1)
+	}
+	base := document(instanceObject("a0", ""), instanceObject("b0", ""))
+
+	f, _ := strictFixture(t, base)
+
+	sv, _, err := uploadStrict(t, f, document(withMember(t, "a0", taint), instanceObject("b0", "")))
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+
+	if got := instanceOf(t, readBody(t, f, sv), "a")["status"]; got != "tainted" {
+		t.Fatalf("status of the claimed instance = %v, want tainted", got)
+	}
+
+	f, _ = strictFixture(t, base)
+
+	_, _, err = uploadStrict(t, f, document(instanceObject("a1", ""), withMember(t, "b0", taint)))
+	if !errors.Is(err, workspace.ErrOutsideClaim) {
+		t.Fatalf("upload = %v, want ErrOutsideClaim", err)
 	}
 }
 

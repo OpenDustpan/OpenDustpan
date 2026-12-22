@@ -120,6 +120,7 @@ func mergeInstanceMembers(t *testing.T, env *e2e.Env, cli e2e.Install, tc member
 	tc.seed(p)
 
 	job, cred := jobTokenOfAJob(t, env)
+	storeClaimPlan(ctx, t, job, claimPlanManaged)
 	ws := env.WorkspaceIDByName(ctx, t, jobsUnit)
 	base := publishMerge(t, env, ws, env.TokenA(), mergeStateFile(t, p.dir))
 	mergeRun{env: env, ws: ws, base: base.id}.register(t, job.job, cred.Token, "terraform_data.a")
