@@ -74,6 +74,8 @@ type memStore struct {
 	// failFinalize makes the next finalize report err without writing, as a
 	// store failure with an unknown outcome would.
 	failFinalize error
+	// failCurrent makes each read of a current state version report err.
+	failCurrent error
 	// failReferenced makes ReferencedContentKeys report err, as a store would
 	// for a workspace whose row is gone.
 	failReferenced error
@@ -133,6 +135,7 @@ func newMemStore() *memStore {
 		mu:             sync.Mutex{},
 		lostAck:        false,
 		failFinalize:   nil,
+		failCurrent:    nil,
 		failReferenced: nil,
 		released:       nil,
 		restores:       nil,
@@ -1090,6 +1093,10 @@ var errConnectionLost = errors.New("connection lost after commit")
 func (m *memStore) CurrentStateVersion(_ context.Context, id workspace.ID) (workspace.StateVersion, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if m.failCurrent != nil {
+		return workspace.StateVersion{}, m.failCurrent
+	}
 
 	cur, ok := m.current[id]
 	if !ok {

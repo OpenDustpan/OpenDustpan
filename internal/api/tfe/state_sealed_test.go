@@ -279,20 +279,15 @@ func stateWithOutputs(doc string) string {
 	return `{"version":4,"serial":4,"lineage":"seed-lineage","outputs":` + doc + `,"resources":[]}`
 }
 
-// stateMD5 returns the MD5 of content in hex.
-func stateMD5(content string) string {
-	sum := md5.Sum([]byte(content)) //nolint:gosec // The protocol under test names state by MD5 for integrity.
-
-	return hex.EncodeToString(sum[:])
-}
-
 // sealedCreateBody returns a state version create body for content with the
 // greeting outputs document.
 func sealedCreateBody(content string) string {
+	sum := md5.Sum([]byte(content)) //nolint:gosec // The protocol under test names state by MD5 for integrity.
+
 	return fmt.Sprintf(
 		`{"data":{"type":"state-versions","attributes":{`+
 			`"serial":4,"lineage":"seed-lineage","md5":%q,"json-state-outputs":%q}}}`,
-		stateMD5(content),
+		hex.EncodeToString(sum[:]),
 		base64.StdEncoding.EncodeToString([]byte(stateCreateOutputs())),
 	)
 }

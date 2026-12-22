@@ -360,9 +360,12 @@ func uploadTestState(t *testing.T, svc *workspace.Service, id workspace.ID) work
 	t.Helper()
 
 	content := sealedStateContent()
+	// The MD5 of content. An upload of other content fails, so a change of
+	// sealedStateContent shows here.
+	const contentMD5 = "8c04723452ed794cf01d3e51ee4ae9c0"
 
 	pending, err := svc.BeginState(t.Context(), id, "tester", workspace.NewState{
-		MD5:     stateMD5(content),
+		MD5:     contentMD5,
 		Outputs: []byte(stateCreateOutputs()),
 		Lineage: "seed-lineage",
 		Serial:  4,

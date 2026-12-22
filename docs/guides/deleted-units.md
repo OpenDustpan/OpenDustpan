@@ -67,7 +67,8 @@ The server counts the resources that the state lists. It does not look at the
 cloud. When someone already deleted the resources by hand, run
 `tofu apply -refresh-only` first. OpenTofu compares the state with the cloud, shows
 the resources that are gone, and writes a state without them after you answer `yes`.
-Then delete the workspace.
+Read the list before you answer. With wrong credentials for a provider, OpenTofu can
+show a resource as gone that still exists. Then delete the workspace.
 
 The server counts the resources of the current state for each delete. It keeps no
 count. When it cannot read the state, it needs `unit:delete-forced` too. This is

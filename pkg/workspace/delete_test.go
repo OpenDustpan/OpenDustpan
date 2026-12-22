@@ -317,6 +317,34 @@ func TestStateSizeOpensNothing(t *testing.T) {
 	}
 }
 
+// errCurrentFailed is the error of a store that does not answer.
+var errCurrentFailed = errors.New("read the current state version: boom")
+
+// TestDeleteStopsWhenTheStoreDoesNotAnswer reads the size and the count from a store
+// that fails. Neither may look like a workspace with no state.
+func TestDeleteStopsWhenTheStoreDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+
+	f := deleteFixture(t, stateOfOne)
+	f.store.trusting = true
+	f.store.failCurrent = errCurrentFailed
+
+	if _, err := f.svc.StateSize(t.Context(), f.ws.Ref); !errors.Is(err, errCurrentFailed) {
+		t.Errorf("size = %v, want the error of the store", err)
+	}
+
+	if _, err := f.svc.CheckState(t.Context(), f.ws.Ref); !errors.Is(err, errCurrentFailed) {
+		t.Errorf("check the state = %v, want the error of the store", err)
+	}
+
+	entry := deleteAs(string(identity.ActionUnitDeleteForced))
+	if err := f.svc.SafeDelete(t.Context(), f.ws.Ref, entry); !errors.Is(err, errCurrentFailed) {
+		t.Errorf("safe delete = %v, want the error of the store", err)
+	}
+
+	requireLive(t, f)
+}
+
 // TestDeleteNeverCountsTheStateOfAnotherWorkspace has a store that answers the
 // empty state of another workspace for a workspace with resources.
 func TestDeleteNeverCountsTheStateOfAnotherWorkspace(t *testing.T) {
