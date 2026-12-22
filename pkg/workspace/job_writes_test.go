@@ -446,3 +446,43 @@ func TestAnUploadOfAnEndedJobStoresNothing(t *testing.T) {
 		t.Errorf("the server read %d bytes of the body, want 0", len(state)-body.Len())
 	}
 }
+
+// TestAJobRepeatsOnlyItsOwnLock sends a lock request with the ID and the holder of the
+// lock that the workspace holds, and another job. The request is no repeat: it gets
+// ErrLocked, and the lock stays.
+func TestAJobRepeatsOnlyItsOwnLock(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, held, asks string
+		want             error
+	}{
+		{"a job on the lock of the person", "", jobWriter, workspace.ErrLocked},
+		{"a person on the lock of the job", jobWriter, "", workspace.ErrLocked},
+		{"a job on the lock of another job", "job-b", jobWriter, workspace.ErrLocked},
+		{"a job on its lock", jobWriter, jobWriter, nil},
+		{"a person on their lock", "", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			svc := newServiceWithJobs(t, f, f.blobs, jobwritestest.AnyJob[workspace.ID]{})
+			req := workspace.LockRequest{Holder: "alice", Reason: "", LockID: "lock-a", JobID: tc.held}
+
+			if _, err := svc.LockWithIDForJob(t.Context(), f.ws.ID, req); err != nil {
+				t.Fatalf("first lock: %v", err)
+			}
+
+			req.JobID = tc.asks
+
+			if _, err := svc.LockWithIDForJob(t.Context(), f.ws.ID, req); !errors.Is(err, tc.want) {
+				t.Fatalf("second lock = %v, want %v", err, tc.want)
+			}
+
+			if w, err := svc.GetByID(t.Context(), f.ws.ID); err != nil || w.Lock.JobID != tc.held {
+				t.Fatalf("lock of the job %q, %v, want %q", w.Lock.JobID, err, tc.held)
+			}
+		})
+	}
+}

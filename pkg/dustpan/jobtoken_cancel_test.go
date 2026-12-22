@@ -286,10 +286,11 @@ func TestCanceledJobStartsNoPulumiUpdate(t *testing.T) {
 			id := createPulumiUpdate(t, e.f, "/api/stacks/acme/web/prod"+kind)
 			e.cancelJob(t, 0)
 
-			for _, suffix := range []string{kind, kind + "/" + id} {
+			// Each kind of update starts at the same route.
+			for _, suffix := range []string{kind, "/update/" + id} {
 				status, body := e.send(t, e.token, pulumiReq(http.MethodPost, suffix, `{}`))
-				if status != http.StatusForbidden && status != http.StatusNotFound {
-					t.Errorf("POST %s = %d %s, want 403 or 404", suffix, status, body)
+				if status != http.StatusForbidden {
+					t.Errorf("POST %s = %d %s, want 403", suffix, status, body)
 				}
 			}
 		})

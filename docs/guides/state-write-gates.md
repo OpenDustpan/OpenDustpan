@@ -148,8 +148,9 @@ No gate runs again. A phase that passed the apply decision writes under its
 lock, also while a cancel of the job runs. A canceled job takes no new lock. See
 [What the job can still do](job-cancel.md#what-the-job-can-still-do). The
 TFE-compatible API gives an upload URL for a declared version. The server reads
-the job again when the upload starts and when its body ends. It answers `403` to
-an upload of a job that ended.
+the job again when the body of the upload ends, and it refuses the upload of a
+job that ended. The answer is `403`, or `409` with the code `claim.ended` when
+the claim of the job ended first.
 
 The same rule holds for a Pulumi stack. A phase that did not pass the apply
 decision can create, start and complete a preview. The server refuses the
