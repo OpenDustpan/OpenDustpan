@@ -238,8 +238,8 @@ func caseScheduled(t *testing.T, h Harness, rec *Recorder) {
 
 	slot := nextSlot(t, h, "s1")
 
-	// A schedule trigger has no run-as principal, and no start falls back to
-	// a principal that the server makes. So each due slot, also when a second
+	// This schedule trigger names no run-as principal, and no start falls back
+	// to a principal that the server makes. So each due slot, also when a second
 	// instance fires it, is a refusal with its own audit entry.
 	for i, s := range []time.Time{slot, slot.In(time.FixedZone("x", otherZoneOffset)), slot.Add(oneDay)} {
 		id, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", s)

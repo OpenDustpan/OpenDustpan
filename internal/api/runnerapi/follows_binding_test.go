@@ -216,6 +216,59 @@ func TestScheduleBindingAtWrite(t *testing.T) {
 	}
 }
 
+// TestCheckBindingAlone calls the check of the manager with one wrong condition
+// at a time. The write transaction, which checks again, does not run.
+func TestCheckBindingAlone(t *testing.T) {
+	t.Parallel()
+	for _, b := range backends() {
+		for _, mode := range []string{"valid", "kind", "disabled", "reach"} {
+			t.Run(b.name+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+				checkBindingAlone(t, b, mode)
+			})
+		}
+	}
+}
+
+func checkBindingAlone(t *testing.T, b backend, mode string) {
+	t.Helper()
+	session := newFollowsSession(t, b)
+	p := newFollowsPlan(t, session.env, session.st, createTokenPool(t, session.env, 0))
+	wire := "manual"
+	if mode == "reach" {
+		wire = mode // the caller holds the action on the installation, so the reach counts
+	}
+	p.wire(t, session.env, session.auth, wire)
+	resolver := triggersvc.SaverRecords{Records: p.records}
+	caller, err := resolver.Saver(t.Context(), p.row.LastSaver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check, err := trigger.NewSaverCheck(
+		trigger.SaverCheckConfig{Resolver: resolver, Authorizer: session.auth, Units: p},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var in trigger.SaveInput
+	in.Namespace, in.UnitID, in.Kind = p.row.Unit.Namespace, p.row.Unit.ID, trigger.KindSchedule
+	in.RunAsID, in.Frequency.Preset = p.row.RunAsID, "daily"
+	switch mode {
+	case "kind":
+		in.Kind, in.Frequency.Preset = trigger.KindReviewRequestPush, ""
+	case "disabled", "reach":
+		p.changeBinding(t, mode, &p.row)
+	default:
+	}
+	err = p.manager(t, session.auth, check).CheckBinding(t.Context(), caller.Principal, &in)
+	if mode == "valid" && err != nil {
+		t.Fatalf("a valid selection: %v", err)
+	}
+	if mode != "valid" && !errors.Is(err, trigger.ErrRunAs) {
+		t.Fatalf("check = %v, want ErrRunAs", err)
+	}
+}
+
 func checkLateBinding(t *testing.T, b backend, mode string, kind trigger.Kind) {
 	t.Helper()
 	session := newFollowsSession(t, b)

@@ -1,9 +1,11 @@
 package triggers_test
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/api/triggers"
@@ -147,6 +149,48 @@ func TestScheduleRunAsVisibility(t *testing.T) {
 		if code != http.StatusOK || strings.Count(visible, field) != 1 ||
 			strings.Replace(visible, field, "", 1) != hidden {
 			t.Fatalf("unexpected selection response: %s", visible)
+		}
+	}
+}
+
+// firstBindAuthorizer allows the first check of the run-as action and refuses
+// each later one, as after a revoked grant.
+type firstBindAuthorizer struct {
+	*recordingAuthorizer
+
+	binds atomic.Int64
+}
+
+func (a *firstBindAuthorizer) Authorize(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if action != identity.ActionPrincipalManageTokens {
+		return a.recordingAuthorizer.Authorize(ctx, p, action, obj)
+	}
+	if a.binds.Add(1) > 1 {
+		return identity.ErrDenied
+	}
+	return nil
+}
+
+// TestRunAsHiddenByHandler proves that the handler checks the action itself:
+// the manager already let the ID through.
+func TestRunAsHiddenByHandler(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []trigger.Kind{trigger.KindFollows, trigger.KindSchedule} {
+		auth := &firstBindAuthorizer{recordingAuthorizer: newAuthorizer(holdsAll()...), binds: atomic.Int64{}}
+		r := newRig(t, auth)
+		if kind == trigger.KindSchedule {
+			seedScheduleSelection(r)
+		} else {
+			seedFollows(r, scheduleActor)
+		}
+		code, body, _ := do(t, r, http.MethodGet, basePath+"/trg-follows", "")
+		if code != http.StatusOK || strings.Contains(body, "private-canary") || auth.binds.Load() != 2 {
+			t.Fatalf(
+				"%s: status %d, %d checks of the action, or the ID is in the answer",
+				kind, code, auth.binds.Load(),
+			)
 		}
 	}
 }
