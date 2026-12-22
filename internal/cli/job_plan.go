@@ -220,19 +220,8 @@ func readJobPlan(ctx context.Context, target jobPlanTarget) (*jobPlan, error) {
 		token string
 	)
 
-	size := jobPlanPageSize
-
 	for {
-		page, err := readJobPlanPage(ctx, target, size, token)
-
-		// A page of large values can be above the limit. A page of one change
-		// is below it.
-		if errors.Is(err, ErrInventoryTooLarge) && size > 1 {
-			size = 1
-
-			continue
-		}
-
+		page, err := readJobPlanPage(ctx, target, token)
 		if err != nil {
 			return nil, err
 		}
@@ -252,8 +241,8 @@ func readJobPlan(ctx context.Context, target jobPlanTarget) (*jobPlan, error) {
 }
 
 // readJobPlanPage reads one page of the summary.
-func readJobPlanPage(ctx context.Context, target jobPlanTarget, size int, token string) (*jobPlan, error) {
-	query := url.Values{"pageSize": {strconv.Itoa(size)}}
+func readJobPlanPage(ctx context.Context, target jobPlanTarget, token string) (*jobPlan, error) {
+	query := url.Values{"pageSize": {strconv.Itoa(jobPlanPageSize)}}
 	if token != "" {
 		query.Set("pageToken", token)
 	}

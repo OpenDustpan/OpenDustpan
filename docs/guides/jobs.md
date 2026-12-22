@@ -98,14 +98,39 @@ the code `job.conflict`. Send the request again.
 ## Read what a job will change
 
 Read the plan before you approve it. You need `job:read-plans` on the stack or
-workspace:
+workspace. Set `DUSTPAN_ADMIN_TOKEN` to an access token, then run:
+
+```sh
+opendustpan job plan --server "$OPENDUSTPAN_URL" --namespace acme <job_id>
+```
+
+The command prints the changes that need attention first, each with the mark `!`:
+
+```text
+Plan pln-0123456789abcdefghij of job job-0123456789abcdefghij (OpenTofu)
+SHA-256 of the readable plan: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+Changes: 1 replace, 1 update
+Changes that need attention: 1
+Values that are unknown until the apply: 1
+Outputs that change (not listed): 0
+Resources with drift (not listed): 0
+
+! replace aws_instance.web (delete-first)
+    /id: "i-0123" -> (unknown until the apply)
+
+  update aws_db_instance.main
+    /password: (masked: sensitive) -> (masked: sensitive)
+```
+
+With `--output json`, the command prints the answer of the API with all of its
+changes. The API gives the same summary in pages:
 
 ```sh
 curl -H "Authorization: token $OPENDUSTPAN_ACCESS_TOKEN" \
   "$OPENDUSTPAN_URL/api/dustpan/v1/namespaces/acme/jobs/<job_id>/plan/summary"
 ```
 
-Look at the changes with `"needsAttention": true` first. A value with
+In the API, look at the changes with `"needsAttention": true` first. A value with
 `"state": "masked"` is hidden, and `reason` tells why. The
 [jobs API reference](../reference/jobs-api.md#read-what-a-job-will-change) lists
 each field and each error.
