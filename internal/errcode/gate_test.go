@@ -102,9 +102,6 @@ func notBodies() map[string]map[string]string {
 			"maintenanceRunnerError": "the 503 of the runner protocol, which has its own codes and its own versions",
 			"maintenanceTFEDocument": "the JSON:API document around maintenanceTFEError, which is gated",
 		},
-		"profile": {
-			"warningEntry": "a warning in the answer of a read that succeeded; it is no error answer",
-		},
 		"server": {
 			"devCodeRequest":                  "the request body of the dev sign-in; code is the sign-in code",
 			"offerFirstAdministratorResponse": "the 201 answer of the offer; code is the one-time code, not an error code",
