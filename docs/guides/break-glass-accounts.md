@@ -274,9 +274,12 @@ These requests write no such entry:
 - A request that the server refuses because it cannot read the limit of the
   session. It writes the entry `session:break-glass-limit-unread`.
 
-A stream, for example the log of a job, writes one entry at its start. A log
-stream that is open at the end of the session can go on for at most 10 minutes
-after its start.
+A stream writes one entry at its start. It can go on after the end of the
+session:
+
+- The log of a job goes on for at most 10 minutes after its start.
+- An export of the audit log goes on for at most 30 minutes after its start.
+  The export does not check the session or the grants again.
 
 A page of the console that refreshes its data makes a request each time, and
 each one writes an entry. Close the console when you do not use it.

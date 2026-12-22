@@ -25,7 +25,7 @@ What each kind of route does:
 | `GET /api/dustpan/v1/capabilities` (public) | It reads a session when the request has one. That request has an entry, or 503. |
 | The two sign-in requests | No session exists yet. The sign-in writes its own entry and the alert. |
 | The refresh route | Main serves none. A refresh that authenticates through the checker gets the entry. |
-| Streaming routes: the log of a job and the export of the audit log | The entry comes before the first byte, and one entry stands for the whole stream. A log stream that is open at the end of the session can go on until its own limit of 10 minutes. The stream checks the grants of the account at each poll, but not the session. |
+| Streaming routes: the log of a job and the export of the audit log | The entry comes before the first byte, and one entry stands for the whole stream. A stream that is open at the end of the session can go on until its own limit: 10 minutes for the log of a job, 30 minutes for the export. The log of a job checks the grants of the account at each poll, but not the session. The export checks neither again, and sends only the entries up to the last sequence at its start. |
 | Pollers | Each poll is a request and writes an entry. The session limit bounds the time, not the count. |
 | Routes with another credential (runner protocol, HTTP state backend, webhooks) | They do not read the session cookie. |
 

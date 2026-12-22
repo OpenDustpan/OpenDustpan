@@ -58,8 +58,9 @@ const (
 // ever, so refused bounds the entries and counts the others.
 //
 // unnamed records in the log that a request was refused because its entry does
-// not name the method and the route, for example on a route with no pattern. Only
-// the holder of a valid break-glass session can cause it.
+// not name the method and the route, for example on a route with no pattern. The
+// session can be valid, ended or expired. Each route of the server has a method
+// in its pattern, so no route causes it now.
 //
 // Without the functions, each request of a break-glass session except the
 // sign-out is refused with ErrRequestUnrecorded.
