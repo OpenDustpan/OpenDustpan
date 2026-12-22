@@ -122,8 +122,8 @@ type Engine interface {
 	// error. It refuses an access limit whose effect is permit. It returns
 	// one diagnostic for each refused policy, in the order of policies, and
 	// a nil error. It returns ErrInvalid only for a schema that it cannot
-	// use. An external adapter returns ErrUnavailable when the service does
-	// not answer or its answer does not authenticate.
+	// use. An external adapter returns ErrNoAnswer when the service does
+	// not answer, and ErrUnavailable when its answer does not authenticate.
 	Check(ctx context.Context, schema Schema, policies []Policy) ([]Diagnostic, error)
 	// CheckLimitMembership checks the text of an access limit before Check
 	// does. It returns an error that wraps ErrLimitMembership for a text
@@ -136,9 +136,12 @@ type Engine interface {
 	// Evaluate evaluates set for each request, and returns one answer for
 	// each request in request order. An error of one policy, also a policy
 	// that does not compile, is a diagnostic of each answer, never an error
-	// of the call. It returns ErrUnavailable when the engine does not
-	// answer, when an answer does not echo each request ID, or when an
-	// answer names a policy ID that is not in set. It returns ErrInvalid
+	// of the call. It returns ErrNoAnswer when the engine does not
+	// answer, and only then: that error passes a gate with OnErrorSkip. An
+	// adapter that asks more than once returns it only when no attempt got an
+	// answer, and never joins it with the error of an answer. Evaluate returns
+	// ErrUnavailable, and not ErrNoAnswer, when an answer does not authenticate,
+	// does not echo each request ID, or names a policy ID that is not in set. It returns ErrInvalid
 	// only for a schema that it cannot use, a request that fails
 	// Request.Validate, or a set that holds two policies with one ID.
 	Evaluate(ctx context.Context, set PolicySet, requests []Request) ([]Answer, error)

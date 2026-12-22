@@ -50,6 +50,7 @@ const (
 	reasonScopeIDMismatch   = "the scope ID is not the ID of the live namespace"
 	reasonNoGrant           = "the principal holds no grant for the action"
 	reasonUnitScope         = "the unit of the notification is not in its namespace"
+	reasonUnitNoID          = "the notification has no ID of its unit"
 	reasonAuthorizer        = "the authorizer cannot decide"
 )
 
@@ -238,7 +239,15 @@ func (r *notifyReader) checkUnit(
 		return true, nil
 	}
 
-	checkErr := r.check(ctx, who, n, identity.ActionUnitRead, unit)
+	// The name in the notification is the name at the time of the event. A new
+	// unit can have that name today, and its grants say nothing about the unit
+	// of the event. So the check uses the stable ID, and it refuses a
+	// notification that has none.
+	if n.ObjectID == "" {
+		return true, r.deny(ctx, who, n, identity.ActionUnitRead, reasonUnitNoID)
+	}
+
+	checkErr := r.check(ctx, who, n, identity.ActionUnitRead, unit.WithUnitID(n.ObjectID))
 	if errors.Is(checkErr, errRefused) {
 		return true, nil
 	}
