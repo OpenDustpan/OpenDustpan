@@ -87,7 +87,7 @@ func TestRetrySwapLockBlamesOnlyAHeldLock(t *testing.T) {
 
 		return errOtherFailure
 	})
-	if err == nil || !errors.Is(err, errOtherFailure) || strings.Contains(err.Error(), "snapshot read") {
+	if !errors.Is(err, errOtherFailure) || strings.Contains(err.Error(), "snapshot read") {
 		t.Fatalf("error of a swap with no lock timeout = %v, want %v only", err, errOtherFailure)
 	}
 }
