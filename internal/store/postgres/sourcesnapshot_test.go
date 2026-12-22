@@ -3,6 +3,7 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -271,5 +272,40 @@ func TestSourceSnapshotFetchEndsInTheWait(t *testing.T) {
 
 	if got := <-done; got.err != nil || !got.created || got.id == first.ID {
 		t.Errorf("Begin = %s, %v, %v, want a new snapshot", got.id, got.created, got.err)
+	}
+}
+
+// TestSourceSnapshotOrderOfLinks sets each link of a job to one time in the
+// future, as after a step back of the clock. The next link is still the last one.
+func TestSourceSnapshotOrderOfLinks(t *testing.T) {
+	t.Parallel()
+
+	schemaURL := isolatedURL(t, sourceFilterBase(t))
+	s := openURL(t, schemaURL)
+	conn := rawSettingConn(t, schemaURL)
+
+	t.Cleanup(func() { closeSettingConn(t, conn) })
+
+	fence := ensureNamespace(t, s, "acme")
+
+	for i := range 10 {
+		r := sourcetest.Request("acme")
+		r.Repository = fmt.Sprintf("acme/repo-%d", i)
+
+		last, _, err := s.SourceSnapshots().Begin(t.Context(), r, "job-1", fence)
+		if err != nil {
+			t.Fatalf("Begin: %v", err)
+		}
+
+		got, err := s.SourceSnapshots().OfJob(t.Context(), "acme", "job-1")
+		if err != nil || got.ID != last.ID {
+			t.Errorf("OfJob = %s, %v, want %s", got.ID, err, last.ID)
+		}
+
+		_, err = conn.Exec(t.Context(), `UPDATE source_snapshot_jobs SET linked_at_ms = $1`,
+			last.CreatedAt.Add(time.Hour).UnixMilli())
+		if err != nil {
+			t.Fatalf("move the links: %v", err)
+		}
 	}
 }
