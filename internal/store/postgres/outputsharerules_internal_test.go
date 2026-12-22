@@ -65,8 +65,8 @@ func checkOutputInsert(t *testing.T, tx ruleTx, good *outputsharestore.Insert) {
 	}
 }
 
-// checkSelectionUpdate proves the conditions of the update alone: another
-// producer and another version change no row.
+// checkSelectionUpdate proves each condition of the update alone: another
+// producer kind, another producer ID and another version change no row.
 func checkSelectionUpdate(t *testing.T, tx ruleTx, good *outputsharestore.Insert) {
 	t.Helper()
 
@@ -74,11 +74,13 @@ func checkSelectionUpdate(t *testing.T, tx ruleTx, good *outputsharestore.Insert
 		SharesEachPlain: 1, Namespace: good.Namespace, ID: good.ID, ProducerKind: good.ProducerKind,
 		ProducerID: good.ProducerID, Version: 1,
 	}
-	otherProducer, oldVersion := update, update
-	otherProducer.ProducerKind, otherProducer.ProducerID = "unit", "ws-other"
+	otherKind, otherID, oldVersion := update, update, update
+	otherKind.ProducerKind, otherID.ProducerID = "unit", "ws-other"
 	oldVersion.Version = 2
 
-	for name, u := range map[string]outputsharestore.Update{"producer": otherProducer, "version": oldVersion} {
+	for name, u := range map[string]outputsharestore.Update{
+		"producer kind": otherKind, "producer ID": otherID, "version": oldVersion,
+	} {
 		if n, updateErr := tx.Update(t.Context(), u); updateErr != nil || n != 0 {
 			t.Fatalf("update with another %s = %d, %v, want 0 rows", name, n, updateErr)
 		}
