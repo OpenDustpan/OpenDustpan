@@ -30,6 +30,8 @@ no control characters or blank label. This limits provider data while
 allowing qualified model names. Use the adapter's 128-byte request ID
 allowlist. An empty ID means that the adapter returned none. The future
 executor must filter provider data before it records the response.
+A value that the ledger still refuses must not cost the charge: the executor
+records an empty request ID, or the model name of the document, in its place.
 
 The probe table and the ledger share a transaction lock. A call cannot
 predate the start. Cancellation stops new work. It does not erase the cost
@@ -38,7 +40,9 @@ cannot prove dispatch or distinguish a late charge from a new call.
 Only the executor can check cancellation and authority before dispatch.
 
 The ledger is installation data. A portable backup keeps it and drops
-probe state. A new start cannot reuse an ID with historical usage.
+probe state. A restore checks each
+row with the rules of a write and refuses the backup when a row fails.
+A new start cannot reuse an ID with historical usage.
 A primary key and a targeted conflict clause keep the first charge,
 including its support ID. See PostgreSQL 18 INSERT, ON CONFLICT, and
 SQLite UPSERT (upsert1.test). This follows the existing InsertAgentProbe

@@ -2,7 +2,7 @@
 
 - [x] 0.1 Confirm `agent.ConnectionStore`, `PutPending` and `Pending` on main. The pending key is `agent.ProbeRef`. The current version is the document wire version.
 - [x] 0.2 Confirm `connect.NewModel` and `modeladapter.NewDialGuard` on main. The model client checks the response request ID.
-- [ ] 0.3 Connect the probe executor to `agent.Probes.RecordProbeUsage`. No production caller sends `ModelResponse.Usage` and `ModelResponse.RequestID` yet. Only the test fake implements the run method `RecordUsage`.
+- [ ] 0.3 Connect the probe executor to `agent.Probes.RecordProbeUsage`. No production caller sends `ModelResponse.Usage` and `ModelResponse.RequestID` yet. Only the test fake implements the run method `RecordUsage`. Never drop the token counts because the ledger refuses a value of the provider: the secret filter runs after the check of the adapter and can put text in the request ID that the ledger refuses, and a model label can be too long or hold a hidden character. Record an empty request ID, or the model name of the connection document, in its place. Test each case: the ledger holds the four counts.
 - [x] 0.4 Check decisions 29 to 31 and 33. A pending probe uses its own ID. Only a later executor can report results or perform the final version check.
 
 ## 1. Failing tests first

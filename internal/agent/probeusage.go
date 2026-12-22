@@ -32,7 +32,9 @@ func (r ProbeUsage) Validate() error {
 		!probeRequestID.MatchString(r.ProviderRequestID) {
 		return ErrInvalid
 	}
-	if r.At.UnixMilli() <= 0 || !time.UnixMilli(r.At.UnixMilli()).Equal(r.At.Truncate(time.Millisecond)) {
+	// RFC 3339 has no year above 9999. The bound also keeps the time in the
+	// range of the millisecond column.
+	if r.At.Before(time.UnixMilli(1)) || r.At.UTC().Year() > 9999 {
 		return ErrInvalid
 	}
 	// Leave room to add all four counts for all seven calls in an int64.

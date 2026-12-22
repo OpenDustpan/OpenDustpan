@@ -90,3 +90,38 @@ func TestCheckStagedProbeUsageWithoutColumnChecks(t *testing.T) {
 		})
 	}
 }
+
+// TestProbeUsageColumnChecks proves that the column checks refuse each bad value
+// alone, for a write that skips the check of the record.
+func TestProbeUsageColumnChecks(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	if _, err := s.conn.ExecContext(t.Context(), probeUsageSeed); err != nil {
+		t.Fatalf("write the row: %v", err)
+	}
+
+	for _, set := range []string{
+		`check_name = 'reach'`,
+		`attempt = 0`,
+		`attempt = 3`,
+		`check_name = 'auth'`,
+		`origin = 'run'`,
+		`model = ''`,
+		`model = '` + strings.Repeat("x", 1025) + `'`,
+		`provider_request_id = '` + strings.Repeat("a", 129) + `'`,
+		`input_tokens = -1`,
+		`output_tokens = -1`,
+		`cache_read_tokens = -1`,
+		`cache_write_tokens = -1`,
+		`input_tokens = 329406144173384851`,
+		`output_tokens = 329406144173384851`,
+		`cache_read_tokens = 329406144173384851`,
+		`cache_write_tokens = 329406144173384851`,
+		`recorded_at_ms = 0`,
+	} {
+		if _, err := s.conn.ExecContext(t.Context(), "UPDATE agent_probe_usage SET "+set); err == nil {
+			t.Errorf("the table accepted %.60s", set)
+		}
+	}
+}

@@ -119,6 +119,8 @@ func TestProbeUsageHostileFields(t *testing.T) {
 		"zero time":     func(r *agent.ProbeUsage) { r.At = time.Time{} },
 		"epoch":         func(r *agent.ProbeUsage) { r.At = time.UnixMilli(0) },
 		"wrapped time":  func(r *agent.ProbeUsage) { r.At = time.Unix(22<<54, 0) },
+		"far time":      func(r *agent.ProbeUsage) { r.At = time.UnixMilli(math.MaxInt64) },
+		"year 10000":    func(r *agent.ProbeUsage) { r.At = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC) },
 		"probe":         func(r *agent.ProbeUsage) { r.Probe = "../canary" },
 		"empty model":   func(r *agent.ProbeUsage) { r.Model = "" },
 		"blank model":   func(r *agent.ProbeUsage) { r.Model = "  " },
@@ -144,5 +146,24 @@ func TestProbeUsageHostileFields(t *testing.T) {
 				t.Fatalf("Validate = %v, want ErrInvalid", err)
 			}
 		})
+	}
+}
+
+// TestProbeUsageLimits proves that each limit accepts its last value.
+func TestProbeUsageLimits(t *testing.T) {
+	t.Parallel()
+	const most = math.MaxInt64 / 28
+	r := agent.ProbeUsage{
+		Probe: "probe-A", Check: "cache", Attempt: 2, Model: strings.Repeat("x", 1024),
+		ProviderRequestID: strings.Repeat("a", 128),
+		Usage:             agent.Usage{InputTokens: most, OutputTokens: most, CacheReadTokens: most, CacheWriteTokens: most},
+		At:                time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
+	}
+	if err := r.Validate(); err != nil {
+		t.Fatalf("Validate at each upper limit = %v, want nil", err)
+	}
+	r.At = time.UnixMilli(1)
+	if err := r.Validate(); err != nil {
+		t.Fatalf("Validate at the first millisecond = %v, want nil", err)
 	}
 }
