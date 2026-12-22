@@ -309,7 +309,9 @@ These flags change the mode:
 | `-duration` | `60s` | The time of the measurement |
 | `-think` | `0` | The wait of each client between two cycles. With `0` the clients run as fast as they can |
 | `-restart` | `false` | After the measurement, stop instance 0 with SIGTERM, start it again, and keep the load for `-restart-tail` |
-| `-restart-tail` | `20s` | The time of load after the restarted instance is ready |
+| `-restart-tail` | `20s` | The time of load after the restarted or killed instance is ready |
+| `-kill` | `false` | After the measurement, end instance 0 with SIGKILL, keep it down for `-kill-down`, start it again, and keep the load for `-restart-tail`. It does not go with `-restart` |
+| `-kill-down` | `20s` | The time that the killed instance stays down |
 | `-store-pid` | `0` | The process ID of the object store, to measure its CPU |
 | `-units` | `10000` | The units to seed. Use a smaller number, for example 500 |
 
@@ -322,6 +324,7 @@ The report holds these fields:
 | `steady` | The requests that began in the measurement window: `requests`, `errors`, `errorRate`, `requestsPerSec`, `errorStatuses` and one entry in `routes` for each route |
 | `resources` | The CPU in cores, averaged over the window, of the server processes, PostgreSQL, the object store and the harness. Also the client connections to PostgreSQL (mean and maximum), the transactions each second, and the CPU cost of 1000 requests in core-milliseconds |
 | `restart` | With `-restart`: the stop time and the start time of the instance. Also the requests `during` the restart (SIGTERM to ready) and `after` it. The mode sets `stopError` or `startError` when the stop or the start failed. The report is then not the report of a restart |
+| `kill` | With `-kill`: `takeoverMs` is the time from the SIGKILL to the start of the last request that failed while the instance was down. `startMs` is the start time of the new process. `down` and `after` hold the requests in the two phases. The mode sets `killError` or `startError` when the kill or the start failed. The report is then not the report of a kill |
 | `clientErrors` | The client calls that failed, over the whole run |
 
 Each entry of `routes` holds `requests`, `errors`, `p50Ms`, `p95Ms`, `p99Ms` and `maxMs`.
@@ -332,6 +335,7 @@ The harness groups the requests by what the server does, for example `tofu lock`
 The mode reads the CPU time of the processes from `/proc`, so it runs on Linux only.
 A field that nobody measured is absent from `resources`. A field whose read failed at the start or at the end of the window is absent too. `resources.unmeasured` names each absent field. A value of 0 is a measured 0. The PostgreSQL CPU needs two things. The data directory that the database reports must hold a readable `postmaster.pid`. The database must also run in the process namespace of the harness. The object store CPU needs `-store-pid`. The mode stops at the start when it cannot read `/proc`.
 The mode starts each server process as the leader of its own process group, and a stop sends SIGTERM to the group. Known limit: if you send SIGKILL to the harness, the server processes stay running and you must stop them yourself. A SIGINT or a SIGTERM to the harness stops them.
+With `-kill`, nothing tells the balancer that the instance ended. Its health check finds that, as the check of a load balancer does. The time in `takeoverMs` depends on the interval of that check, which is 250 ms here.
 The harness, the balancer, the server processes, PostgreSQL and the object store share the CPUs of one host.
 So the numbers depend on that host.
 The [measured sizing page](measured-sizing.md) shows a run and its limits.
