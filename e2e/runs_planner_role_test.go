@@ -71,7 +71,13 @@ func plannerStartsPlanOnly(t *testing.T, env *e2e.Env, cli e2e.Install, bin stri
 	poolID := realRunSetup(t, env)
 	plannerUnitSettings(t, env, poolID)
 
+	// The person comes before the runner: the real server binary restarts when
+	// the suite makes a person, and a poll of a runner delays that stop.
 	person := scopeIssuePerson(ctx, t, env, "run-planner")
+
+	// Without the role, the same person cannot start the plan job.
+	env.APIStep(ctx, t, person.token.Secret, plannerStart("plan", http.StatusNotFound, nil))
+
 	principalCall(ctx, t, env, principalStep{
 		http.MethodPost, "/api/server/namespaces/" + e2e.Namespace + "/grants",
 		`{"subject":"principal:` + person.principal.ID + `","role":"` + access.RolePlanner + `"}`, http.StatusCreated,
@@ -95,7 +101,7 @@ func plannerStartsPlanOnly(t *testing.T, env *e2e.Env, cli e2e.Install, bin stri
 			plannerStart(operation, http.StatusForbidden, codeCheck("access.denied")))
 	}
 
-	plannerHasNoJob(t, env)
+	plannerJobs(t, env, 0)
 
 	for operation, action := range refused {
 		plannerDenialAudited(t, env, person, operation, action)
@@ -106,6 +112,7 @@ func plannerStartsPlanOnly(t *testing.T, env *e2e.Env, cli e2e.Install, bin stri
 	env.APIStep(ctx, t, person.token.Secret, plannerStart("plan", http.StatusCreated,
 		func(body string) error { return decodeLoopID(body, &jobID) }))
 	realRunWait(t, env, jobID, "succeeded")
+	plannerJobs(t, env, 1)
 
 	status, log, err := env.APIStatusAs(ctx, person.token.Secret, http.MethodGet,
 		jobPath(e2e.Namespace, jobID)+"/logs/plan", "")
@@ -150,8 +157,8 @@ func plannerStart(operation string, want int, check func(string) error) e2e.APIS
 	}
 }
 
-// plannerHasNoJob fails if the namespace holds a job.
-func plannerHasNoJob(t *testing.T, env *e2e.Env) {
+// plannerJobs fails if the namespace does not hold want jobs.
+func plannerJobs(t *testing.T, env *e2e.Env, want int) {
 	t.Helper()
 
 	status, body, err := env.APIStatus(t.Context(), http.MethodGet, jobsRoute, "")
@@ -167,8 +174,8 @@ func plannerHasNoJob(t *testing.T, env *e2e.Env) {
 		t.Fatalf("decode the list of jobs: %v: %s", err, body)
 	}
 
-	if len(*list.Jobs) != 0 {
-		t.Fatalf("the refused starts stored %d jobs, want none: %s", len(*list.Jobs), body)
+	if len(*list.Jobs) != want {
+		t.Fatalf("the namespace holds %d jobs, want %d: a refused start stores none: %s", len(*list.Jobs), want, body)
 	}
 }
 
