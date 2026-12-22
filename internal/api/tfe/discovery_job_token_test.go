@@ -130,19 +130,27 @@ func TestJobTokenDiscovery(t *testing.T) {
 				t.Errorf("%s = %q, want %q", access.HeaderDiscoveryGrant, got, tc.header)
 			}
 
-			item := ""
-			if tc.status == http.StatusOK {
-				item = identity.StartupReadEntitlements
-			}
-
-			if got := rec.Header().Get(identity.HeaderTokenLimitItem); got != item {
-				t.Errorf("%s = %q, want %q", identity.HeaderTokenLimitItem, got, item)
-			}
+			checkLimitItem(t, rec)
 
 			if got := countDeniedEntries(entries); got != tc.denied {
 				t.Errorf("%d denied entries, want %d", got, tc.denied)
 			}
 		})
+	}
+}
+
+// checkLimitItem checks that only a 200 names the item of the limit of the job
+// token.
+func checkLimitItem(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+
+	want := ""
+	if rec.Code == http.StatusOK {
+		want = identity.StartupReadEntitlements
+	}
+
+	if got := rec.Header().Get(identity.HeaderJobLimitItem); got != want {
+		t.Errorf("%s = %q, want %q", identity.HeaderJobLimitItem, got, want)
 	}
 }
 

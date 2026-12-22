@@ -154,7 +154,8 @@ func TestJobTokenStartupRead(t *testing.T) {
 				t.Fatalf("AuthorizeStartupRead = %q, %v; want %q, %v", id, err, tc.wantID, tc.want)
 			}
 
-			if isFault := errors.Is(tc.want, errGrantStore); err != nil && errors.Is(err, identity.ErrDenied) == isFault {
+			isFault := errors.Is(tc.want, errGrantStore)
+			if err != nil && errors.Is(err, identity.ErrDenied) == isFault {
 				t.Fatalf("AuthorizeStartupRead = %v, want a denial only for a refusal", err)
 			}
 		})
@@ -170,7 +171,14 @@ func TestJobTokenStartupReadClearsElevation(t *testing.T) {
 
 	unit := unitOfJob(t, jobUnitObject(t, "acme", "web/prod", "unt-1"))
 	rule := identity.JobTokenRule{
-		Next:    starterAuthorizer{allowed: nil, grantID: "grt-1", readID: "", grantErr: nil, authErr: nil, seen: &seen},
+		Next: starterAuthorizer{
+			allowed:  nil,
+			grantID:  "grt-1",
+			readID:   "",
+			grantErr: nil,
+			authErr:  nil,
+			seen:     &seen,
+		},
 		Units:   &fakeJobUnits{units: map[string]identity.JobUnit{"job-1": unit}, err: nil, reads: nil},
 		UnitIDs: nil,
 	}
@@ -212,7 +220,12 @@ func TestJobTokenStartupReadWithoutNamedGrants(t *testing.T) {
 			t.Parallel()
 
 			next := starterAuthorizer{
-				allowed: tc.allowed, grantID: "", readID: "", grantErr: identity.ErrGrantsNotNamed, authErr: nil, seen: nil,
+				allowed:  tc.allowed,
+				grantID:  "",
+				readID:   "",
+				grantErr: identity.ErrGrantsNotNamed,
+				authErr:  nil,
+				seen:     nil,
 			}
 			rule := identity.JobTokenRule{
 				Next:    next,
@@ -220,7 +233,8 @@ func TestJobTokenStartupReadWithoutNamedGrants(t *testing.T) {
 				UnitIDs: nil,
 			}
 
-			if id, err := rule.AuthorizeStartupRead(t.Context(), jobToken(), "acme"); id != "" || !errors.Is(err, tc.want) {
+			id, err := rule.AuthorizeStartupRead(t.Context(), jobToken(), "acme")
+			if id != "" || !errors.Is(err, tc.want) {
 				t.Fatalf("AuthorizeStartupRead = %q, %v; want no ID, %v", id, err, tc.want)
 			}
 		})
@@ -262,14 +276,18 @@ func TestDiscoveryGrantThroughTheRules(t *testing.T) {
 
 			// The rule of job tokens does not pass this question on.
 			acme := identity.NamespaceObject("acme")
-			if _, err = identity.GrantOf(t.Context(), chain, tc.p, identity.ActionNamespaceRead, acme); !errors.Is(err, identity.ErrGrantsNotNamed) {
+
+			_, err = identity.GrantOf(t.Context(), chain, tc.p, identity.ActionNamespaceRead, acme)
+			if !errors.Is(err, identity.ErrGrantsNotNamed) {
 				t.Fatalf("GrantOf through the rule of job tokens = %v, want ErrGrantsNotNamed", err)
 			}
 		})
 	}
 
 	unnamed := identity.SelfAllowed{Next: identity.AdminOnly{}, Actions: nil}
-	if _, err := identity.DiscoveryGrantOf(t.Context(), unnamed, person, "acme"); !errors.Is(err, identity.ErrGrantsNotNamed) {
+
+	_, err := identity.DiscoveryGrantOf(t.Context(), unnamed, person, "acme")
+	if !errors.Is(err, identity.ErrGrantsNotNamed) {
 		t.Fatalf("DiscoveryGrantOf over an authorizer with no names = %v, want ErrGrantsNotNamed", err)
 	}
 }

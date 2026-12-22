@@ -3,8 +3,10 @@ package pulumi
 import (
 	"log/slog"
 	"net/http"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/stack"
 )
 
 // The sentinels of the adapter that a black-box test passes to WriteError.
@@ -38,4 +40,22 @@ func (h *Handler) UpdateStackTags(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	h.updateStackTags(w, r, p, obj)
+}
+
+// ServeCreateUpdate runs the create handler of kind with the principal of a job
+// token, for the stack that the path values of r name. It goes past the route
+// table, so that a black-box test sends a kind that no route has.
+func ServeCreateUpdate(h *Handler, w http.ResponseWriter, r *http.Request, kind stack.UpdateKind) {
+	obj, err := resolveGetStack(w, r)
+	if err != nil {
+		h.writeError(r.Context(), w, err)
+
+		return
+	}
+
+	h.createUpdateHandler(kind)(w, r, identity.Principal{
+		Subject: "tester", DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: identity.KindPerson,
+		Credential: identity.CredentialJobToken, JobID: "job-1",
+	}, obj)
 }

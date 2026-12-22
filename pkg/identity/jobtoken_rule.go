@@ -75,10 +75,10 @@ func JobTokenStartupReads() []string {
 	return []string{StartupReadEntitlements}
 }
 
-// HeaderTokenLimitItem is the response header that names the item of the limit of
+// HeaderJobLimitItem is the response header that names the item of the limit of
 // a job token which allowed the answer. An answer to any other caller has no such
 // header.
-const HeaderTokenLimitItem = "X-Dustpan-Token-Limit-Item"
+const HeaderJobLimitItem = "X-Dustpan-Token-Limit-Item"
 
 // ErrJobTokenEnded reports a job token that the server does not know, or whose
 // claim, job, expiry or starter ended. It wraps ErrUnauthenticated, so each

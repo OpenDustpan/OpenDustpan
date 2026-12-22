@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	apiinventory "opendustpan.org/opendustpan/internal/api/inventory"
+	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -271,6 +272,13 @@ type lockFixture struct {
 func newLockFixture(t *testing.T, authz identity.Authorizer) lockFixture {
 	t.Helper()
 
+	return newLockFixtureGate(t, authz, nil)
+}
+
+// newLockFixtureGate is newLockFixture with the address gate gate.
+func newLockFixtureGate(t *testing.T, authz identity.Authorizer, gate route.AddressChecker) lockFixture {
+	t.Helper()
+
 	nsStore := &memNamespaceStore{namespaces: map[namespace.Name]namespace.Namespace{}}
 	seedNamespace(t, nsStore)
 
@@ -290,7 +298,7 @@ func newLockFixture(t *testing.T, authz identity.Authorizer) lockFixture {
 	}
 
 	handler, err := newCheckedHandler(t, apiinventory.Config{
-		AddressGate:    nil,
+		AddressGate:    gate,
 		Placements:     nil,
 		OutputSharing:  nil,
 		Outputs:        nil,

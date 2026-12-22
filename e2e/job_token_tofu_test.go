@@ -59,13 +59,24 @@ func jobTokenRunsOpenTofu(t *testing.T, env *e2e.Env, tofu e2e.Install) {
 	for _, args := range [][]string{{"init", "-input=false"}, {"plan", "-input=false"}} {
 		result, err := env.RunTofuIn(ctx, tofu, dir, args...)
 		if err != nil || result.ExitCode != 0 {
-			t.Fatalf("tofu %s with the job token = %d, %v:\n%s", args[0], result.ExitCode, err, result.Stdout+result.Stderr)
+			t.Fatalf(
+				"tofu %s with the job token = %d, %v:\n%s",
+				args[0],
+				result.ExitCode,
+				err,
+				result.Stdout+result.Stderr,
+			)
 		}
 	}
 
 	result, err := env.RunTofuIn(ctx, tofu, dir, "apply", "-auto-approve", "-input=false")
 	if err != nil || result.ExitCode == 0 {
-		t.Fatalf("tofu apply with the token of a plan phase = %d, %v, want a failure:\n%s", result.ExitCode, err, result.Stdout+result.Stderr)
+		t.Fatalf(
+			"tofu apply with the token of a plan phase = %d, %v, want a failure:\n%s",
+			result.ExitCode,
+			err,
+			result.Stdout+result.Stderr,
+		)
 	}
 
 	jobTokenReadsNoOtherOrganization(t, env, issued.Token)

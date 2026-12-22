@@ -530,6 +530,8 @@ const (
 	schemeBasic  = "basic"
 	schemeBearer = "bearer"
 	schemeToken  = "token"
+	// schemeLease carries the token in place of the lease of a Pulumi update.
+	schemeLease = "update-token"
 )
 
 // gateReq is one request with a job token.
@@ -578,8 +580,8 @@ func (e gateEnv) send(t *testing.T, token string, r gateReq) (int, string) {
 	case schemeBearer:
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/vnd.api+json")
-	case schemeToken:
-		req.Header.Set("Authorization", "token "+token)
+	case schemeToken, schemeLease:
+		req.Header.Set("Authorization", r.scheme+" "+token)
 	default:
 		t.Fatalf("unknown scheme %q", r.scheme)
 	}
@@ -633,6 +635,19 @@ type gateRoute struct {
 }
 
 func noPrep(*testing.T, gateEnv) {}
+
+// pulumiCreateRoute is the create of a Pulumi update at the path suffix with
+// body. planOnly is the answer to a job in its plan phase.
+func pulumiCreateRoute(name, suffix, body string, planOnly int) gateRoute {
+	return gateRoute{
+		name: name,
+		prep: func(t *testing.T, e gateEnv) { t.Helper(); e.bindJobToStack(t) },
+		req: func(*testing.T, gateEnv) gateReq {
+			return pulumiReq(http.MethodPost, suffix, body)
+		},
+		planOnly: planOnly, afterPlan: http.StatusOK,
+	}
+}
 
 func gateRoutes() []gateRoute {
 	return []gateRoute{
@@ -744,6 +759,12 @@ func gateRoutes() []gateRoute {
 			},
 			planOnly: http.StatusForbidden, afterPlan: http.StatusOK,
 		},
+		pulumiCreateRoute("pulumi update create", "/update", `{}`, http.StatusForbidden),
+		pulumiCreateRoute("pulumi refresh create", "/refresh", `{}`, http.StatusForbidden),
+		pulumiCreateRoute("pulumi destroy create", "/destroy", `{}`, http.StatusForbidden),
+		// The plan of a job is a preview or a dry run: it writes no state.
+		pulumiCreateRoute("pulumi preview create", "/preview", `{}`, http.StatusOK),
+		pulumiCreateRoute("pulumi dry run create", "/update", `{"options":{"dryRun":true}}`, http.StatusOK),
 		{
 			name: "pulumi cancel",
 			prep: func(t *testing.T, e gateEnv) { t.Helper(); e.bindJobToStack(t) },
@@ -1068,7 +1089,7 @@ func TestJobTokenStateGateClientJobIgnored(t *testing.T) {
 	status, body := env.send(t, env.token, write)
 	checkGateAnswer(t, status, body, http.StatusForbidden)
 
-	checkGateDeniedEntry(t, env, "job-1")
+	checkGateDeniedEntry(t, env, "job-1", "opentofu:acme/web")
 
 	// The control: job-2 itself may write, so the refusal above is the claim
 	// of job-1.
@@ -1077,8 +1098,9 @@ func TestJobTokenStateGateClientJobIgnored(t *testing.T) {
 }
 
 // checkGateDeniedEntry reads the audit log of acme through the API and fails
-// the test when it has no denied entry of the guard for the job jobID.
-func checkGateDeniedEntry(t *testing.T, env gateEnv, jobID string) {
+// the test when it has no denied entry of the guard for the job jobID and the
+// unit object.
+func checkGateDeniedEntry(t *testing.T, env gateEnv, jobID, object string) {
 	t.Helper()
 
 	status, body := doWithAuth(t, env.f, authRequest{
@@ -1096,7 +1118,7 @@ func checkGateDeniedEntry(t *testing.T, env gateEnv, jobID string) {
 
 	for _, e := range listing.Entries {
 		if e.Outcome == "denied" && strings.Contains(e.Reason, gateDeniedCode) && e.JobID == jobID &&
-			e.Object == "opentofu:acme/web" {
+			e.Object == object {
 			return
 		}
 	}

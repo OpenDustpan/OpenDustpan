@@ -451,6 +451,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 		routes:         nil,
 	}
 
+	reg.setGuard(h.guard, cfg.Registry)
+
 	// A handler with no SetFreshPolicy call requires the fresh step.
 	h.SetFreshPolicy(nil)
 
@@ -821,7 +823,7 @@ func (h *Handler) serveJobDiscovery(
 		w.Header().Set(access.HeaderDiscoveryGrant, grantID)
 	}
 
-	w.Header().Set(identity.HeaderTokenLimitItem, identity.StartupReadEntitlements)
+	w.Header().Set(identity.HeaderJobLimitItem, identity.StartupReadEntitlements)
 
 	route.Serve(w, r, p, obj)
 }
