@@ -57,7 +57,7 @@ type Lifecycle interface {
 	// and its revisions, its reads and its data key stay until d.PurgeAfter.
 	// With d.Latest above 0 it returns ErrConflict when the newest revision
 	// is another. An *InUseError (ErrInUse) when the newest revision of a
-	// live profile reads it, ErrDeletionProtected when its deletion
+	// live profile reads it or when it has an attachment, ErrDeletionProtected when its deletion
 	// protection is on, ErrInvalid for a PurgeAfter that is not after the
 	// time of the first entry, ErrNotFound.
 	Delete(ctx context.Context, d Deletion, fence namespace.Fence, e []audit.Entry) error

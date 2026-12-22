@@ -384,7 +384,7 @@ func sqliteBackupTables() []sqliteBackupTable {
 				"hash",
 				"value_count",
 				"changes",
-				"object_id",
+				backupColObjectID,
 				"fence_version",
 				"principal_kind",
 				backupColJobID,

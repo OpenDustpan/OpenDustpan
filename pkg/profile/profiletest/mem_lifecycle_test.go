@@ -44,8 +44,9 @@ func (m *mem) Delete(ctx context.Context, d profile.Deletion, f namespace.Fence,
 		return profile.ErrDeletionProtected
 	}
 
-	if refs := m.liveReferrers(d.Namespace, d.ID); len(refs) > 0 {
-		return &profile.InUseError{Profile: p.Name, Referrers: refs}
+	refs, attached := m.liveReferrers(d.Namespace, d.ID), m.attachedTo(d.ID)
+	if len(refs) > 0 || len(attached) > 0 {
+		return &profile.InUseError{Profile: p.Name, Referrers: refs, Attached: attached}
 	}
 
 	var none profile.Written

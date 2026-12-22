@@ -162,16 +162,18 @@ func TestGetQueryGuards(t *testing.T) {
 
 	s := openKeepLockStore(t, testPostgresURL(t))
 	ports := profiletest.Store{
-		Profiles:       s.Profiles(),
-		Namespaces:     s,
-		Audit:          s,
-		Records:        nil,
-		Sessions:       s.ProfileSessions(),
-		Keys:           nil,
-		Remnants:       nil,
-		RenameTag:      nil,
-		SetStoredLabel: nil,
-		LabelCollation: nil,
+		Attachments: nil, NewUnit: nil, MoveUnit: nil, RemoveUnit: nil, PurgeUnit: nil, RemakeCollection: nil,
+		InsertAttachmentRow: nil,
+		Profiles:            s.Profiles(),
+		Namespaces:          s,
+		Audit:               s,
+		Records:             nil,
+		Sessions:            s.ProfileSessions(),
+		Keys:                nil,
+		Remnants:            nil,
+		RenameTag:           nil,
+		SetStoredLabel:      nil,
+		LabelCollation:      nil,
 	}
 	id := profiletest.SeedOpenSession(t, ports, "acme")
 	other := profiletest.SeedOpenSession(t, ports, "globex")

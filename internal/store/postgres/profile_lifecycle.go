@@ -48,7 +48,7 @@ func (p *Profiles) Delete(ctx context.Context, d profile.Deletion, fence namespa
 			return fmt.Errorf("%w: the newest revision is %d, not %d", profile.ErrConflict, row.Latest, d.Latest)
 		}
 
-		if checkErr := checkProfileDeletable(ctx, q, nsID, row); checkErr != nil {
+		if checkErr := checkProfileDeletable(ctx, q, d.Namespace, nsID, row); checkErr != nil {
 			return checkErr
 		}
 
@@ -72,12 +72,15 @@ func (p *Profiles) Delete(ctx context.Context, d profile.Deletion, fence namespa
 }
 
 // checkProfileDeletable refuses the delete of the live profile row: its deletion
-// protection is on, or the newest revision of a live profile reads it.
+// protection is on, the newest revision of a live profile reads it, or it has an
+// attachment.
 //
 // Defense in depth: the service checks both before it asks the store. These
 // checks stay in the transaction of the delete, so a save that adds a read at
 // the same time cannot pass, and they do not rely on the service.
-func checkProfileDeletable(ctx context.Context, q *db.Queries, nsID string, row db.Profile) error {
+func checkProfileDeletable(
+	ctx context.Context, q *db.Queries, ns namespace.Name, nsID string, row db.Profile,
+) error {
 	if row.DeletionProtection {
 		return fmt.Errorf("%w: %s", profile.ErrDeletionProtected, row.Name)
 	}
@@ -87,11 +90,18 @@ func checkProfileDeletable(ctx context.Context, q *db.Queries, nsID string, row 
 		return fmt.Errorf("select profile referrers: %w", err)
 	}
 
-	if len(refs) == 0 {
+	attached, err := attachedObjects(ctx, q, ns, nsID, row.ID)
+	if err != nil {
+		return err
+	}
+
+	if len(refs) == 0 && len(attached) == 0 {
 		return nil
 	}
 
-	inUse := &profile.InUseError{Profile: profile.Name(row.Name), Referrers: make([]profile.Referrer, 0, len(refs))}
+	inUse := &profile.InUseError{
+		Profile: profile.Name(row.Name), Referrers: make([]profile.Referrer, 0, len(refs)), Attached: attached,
+	}
 	for _, r := range refs {
 		inUse.Referrers = append(inUse.Referrers,
 			profile.Referrer{ID: profile.ID(r.ID), Name: profile.Name(r.Name), Revision: int(r.Latest)})

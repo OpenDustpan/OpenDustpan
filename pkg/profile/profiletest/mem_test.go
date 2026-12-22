@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/profile/profiletest"
@@ -29,7 +30,7 @@ func TestMemoryStore(t *testing.T) {
 
 		m := newMem()
 
-		return profiletest.Store{
+		return withMemUnits(m, profiletest.Store{
 			Profiles:   m,
 			Namespaces: memNamespaces{m: m},
 			Audit:      memAudit{m: m},
@@ -37,12 +38,14 @@ func TestMemoryStore(t *testing.T) {
 			Sessions: memSessions{
 				m: m,
 			},
+			Attachments: memAttachments{m: m}, NewUnit: nil, MoveUnit: nil, RemoveUnit: nil, PurgeUnit: nil,
+			RemakeCollection: nil, InsertAttachmentRow: nil,
 			Keys:           memKeys{m: m},
 			Remnants:       m.remnants,
 			RenameTag:      nil,
 			SetStoredLabel: nil,
 			LabelCollation: nil,
-		}
+		})
 	})
 }
 
@@ -70,18 +73,25 @@ type mem struct {
 	records    idempotency.Store
 	sessions   map[namespace.Name]map[string]*profile.Session
 	keys       map[secret.Scope]secret.WrappedKey
+	// attachments, units and collections serve the port profile.Attachments.
+	attachments map[profile.AttachmentID]*profile.Attachment
+	units       map[string]*memUnit
+	collections map[string]identity.Object
 }
 
 func newMem() *mem {
 	return &mem{
-		mu:         sync.Mutex{},
-		namespaces: map[namespace.Name]namespace.Namespace{},
-		profiles:   map[profile.ID]*memProfile{},
-		entries:    map[namespace.Name][]audit.Entry{},
-		failAppend: false,
-		records:    idempotencytest.NewMemory(),
-		sessions:   map[namespace.Name]map[string]*profile.Session{},
-		keys:       map[secret.Scope]secret.WrappedKey{},
+		mu:          sync.Mutex{},
+		namespaces:  map[namespace.Name]namespace.Namespace{},
+		profiles:    map[profile.ID]*memProfile{},
+		entries:     map[namespace.Name][]audit.Entry{},
+		failAppend:  false,
+		records:     idempotencytest.NewMemory(),
+		sessions:    map[namespace.Name]map[string]*profile.Session{},
+		keys:        map[secret.Scope]secret.WrappedKey{},
+		attachments: map[profile.AttachmentID]*profile.Attachment{},
+		units:       map[string]*memUnit{},
+		collections: map[string]identity.Object{},
 	}
 }
 

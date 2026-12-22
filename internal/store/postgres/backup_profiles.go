@@ -67,6 +67,7 @@ func pgCopyProfileTables() []pgCopyTable {
 			},
 			orderBy: []string{pgColNamespaceID, pgColProfileID, pgColNumber},
 		},
+		pgCopyProfileAttachmentTable(),
 		{
 			table: "issuer_keys",
 			columns: []string{
@@ -83,5 +84,17 @@ func pgCopyProfileTables() []pgCopyTable {
 			},
 			orderBy: []string{pgColNamespaceID},
 		},
+	}
+}
+
+// pgCopyProfileAttachmentTable holds the backup columns of the profile attachments.
+func pgCopyProfileAttachmentTable() pgCopyTable {
+	return pgCopyTable{
+		table: "profile_attachments",
+		columns: []string{
+			pgColNamespaceID, "id", pgColProfileID, "object_kind", pgColObjectID, "tag", "position", "authority_id",
+			pgColCreatedBy, pgColCreatedAtMs, pgColVersion,
+		},
+		orderBy: []string{pgColNamespaceID, "id"},
 	}
 }

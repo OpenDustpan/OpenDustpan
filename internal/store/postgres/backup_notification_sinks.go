@@ -50,7 +50,7 @@ func pgCopyOutboxTables() []pgCopyTable {
 		{
 			table: "notifications",
 			columns: []string{
-				sinkColScope, pgColSequence, "id", "type", "object", "object_id", sinkColSubject, "agent", "severity",
+				sinkColScope, pgColSequence, "id", "type", "object", pgColObjectID, sinkColSubject, "agent", "severity",
 				"summary", "links", "attributes", "recipients", "dedupe_key", "at_ms",
 			},
 			orderBy: []string{sinkColScope, pgColSequence},

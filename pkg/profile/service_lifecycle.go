@@ -62,7 +62,9 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 	}
 
 	if len(refs) > 0 {
-		return s.refuseLifecycle(ctx, fence, e, &InUseError{Profile: p.Name, Referrers: refs})
+		return s.refuseLifecycle(ctx, fence, e, &InUseError{
+			Profile: p.Name, Referrers: refs, Attached: nil,
+		})
 	}
 
 	d := Deletion{Namespace: t.Namespace, ID: p.ID, Latest: in.IfLatest, PurgeAfter: e.At.Add(s.retention)}

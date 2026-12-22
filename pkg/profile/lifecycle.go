@@ -18,22 +18,35 @@ const DeletedRetention = 30 * 24 * time.Hour
 const MaxPurgePage = 100
 
 // InUseError reports a delete of a profile that live profiles import or read
-// with profiles[...]. Referrers names each one, with the revision that holds
-// the read. It wraps ErrInUse.
+// with profiles[...], or that has an attachment. Referrers names each profile,
+// with the revision that holds the read. Attached names each object that holds
+// an attachment. It wraps ErrInUse.
 type InUseError struct {
 	Profile   Name
 	Referrers []Referrer
+	Attached  []string
 }
 
 // Error implements error.
 func (e *InUseError) Error() string {
-	names := make([]string, 0, len(e.Referrers))
-	for _, r := range e.Referrers {
-		names = append(names, string(r.Name)+" (revision "+itoa(r.Revision)+")")
+	var reasons []string
+
+	if len(e.Referrers) > 0 {
+		names := make([]string, 0, len(e.Referrers))
+		for _, r := range e.Referrers {
+			names = append(names, string(r.Name)+" (revision "+itoa(r.Revision)+")")
+		}
+
+		reasons = append(reasons, strings.Join(names, ", ")+
+			" import or read it: remove each read, then delete the profile")
 	}
 
-	return "profile " + string(e.Profile) + " is in use: " + strings.Join(names, ", ") +
-		" import or read it: remove each read, then delete the profile"
+	if len(e.Attached) > 0 {
+		reasons = append(reasons, "it is attached to "+strings.Join(e.Attached, ", ")+
+			": detach it from each one, then delete the profile")
+	}
+
+	return "profile " + string(e.Profile) + " is in use: " + strings.Join(reasons, "; ")
 }
 
 // Unwrap returns ErrInUse.
