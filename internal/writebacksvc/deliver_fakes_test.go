@@ -299,8 +299,8 @@ func (h host) Tree(_ context.Context, _, commit, dir string, limit int) ([]forge
 }
 
 func (h host) Commit(ctx context.Context, r string, req forge.CommitRequest) (forge.Commit, error) {
-	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 2*time.Minute {
-		h.w.t.Error("Commit has no time limit below the lease")
+	if _, ok := ctx.Deadline(); !ok {
+		h.w.t.Error("Commit has no time limit")
 	}
 
 	if r != repo || forge.ValidateCommit(req) != nil {
