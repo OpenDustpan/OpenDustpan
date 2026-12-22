@@ -223,10 +223,46 @@ func instanceAttrs(inst map[string]any) any {
 	return attrs
 }
 
-func sameInstance(a, b map[string]any) bool {
-	return reflect.DeepEqual(instanceAttrs(a), instanceAttrs(b)) &&
-		reflect.DeepEqual(a["index_key"], b["index_key"]) &&
-		reflect.DeepEqual(a[deposedFieldName], b[deposedFieldName])
+// refreshedMembers names the members of an instance object that can differ
+// outside the claim. OpenTofu can write them again for each instance of a state
+// when it refreshes the state or upgrades a provider, with no change to the
+// resource. The merge keeps their stored form. Each other member counts as a
+// change, also one that this list does not know.
+func refreshedMembers() []string {
+	return []string{"private", "schema_version", "dependencies", "create_before_destroy", sensitiveMemberName}
+}
+
+// sameInstance reports whether two objects of an instance are equal. For a
+// claimed instance it compares every member. For another one it skips the
+// members that refreshedMembers names. A missing member equals null.
+func sameInstance(a, b map[string]any, claimed bool) bool {
+	if !reflect.DeepEqual(instanceAttrs(a), instanceAttrs(b)) {
+		return false
+	}
+	for _, object := range []map[string]any{a, b} {
+		for name := range object {
+			skip := name == "attributes" || (!claimed && slices.Contains(refreshedMembers(), name))
+			if !skip && !reflect.DeepEqual(a[name], b[name]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+type mergeViews struct {
+	base    map[string]map[string]any
+	cur     map[string]map[string]any
+	upload  map[string]map[string]any
+	allowed map[string]struct{}
+	changed map[string]struct{}
+	merged  map[string]map[string]any
+}
+
+// sameObjects reports whether the instance addr has equal objects in both lists.
+func (v mergeViews) sameObjects(addr string, a, b []map[string]any) bool {
+	_, claimed := v.allowed[addr]
+	return slices.EqualFunc(a, b, func(x, y map[string]any) bool { return sameInstance(x, y, claimed) })
 }
 
 // instanceObjects holds the objects of each instance address, in the order of
@@ -263,7 +299,7 @@ func checkOneObjectPerKey(obj map[string]any) error {
 	return nil
 }
 
-func changedInstanceAddresses(base, other map[string]any) (map[string]struct{}, error) {
+func (v mergeViews) changedInstanceAddresses(base, other map[string]any) (map[string]struct{}, error) {
 	if err := checkTofuInstanceShapes(base, nil); err != nil {
 		return nil, fmt.Errorf("%w: %w", errBadState, err)
 	}
@@ -279,7 +315,7 @@ func changedInstanceAddresses(base, other map[string]any) (map[string]struct{}, 
 			changed[addr] = struct{}{}
 			continue
 		}
-		if !slices.EqualFunc(bi, oi, sameInstance) {
+		if !v.sameObjects(addr, bi, oi) {
 			changed[addr] = struct{}{}
 		}
 	}
@@ -494,7 +530,7 @@ func checkMergeDocs(
 	return checkProviderUnchanged(baseDoc, curDoc, uploadDoc)
 }
 
-func checkInstanceConflicts(
+func (v mergeViews) checkInstanceConflicts(
 	instChanges, curChanges map[string]struct{},
 	upInst, curInst instanceObjects,
 ) error {
@@ -504,7 +540,7 @@ func checkInstanceConflicts(
 		}
 		ui, uok := upInst[addr]
 		ci, cok := curInst[addr]
-		if uok && cok && slices.EqualFunc(ui, ci, sameInstance) {
+		if uok && cok && v.sameObjects(addr, ui, ci) {
 			continue
 		}
 		if !uok && !cok {
@@ -513,15 +549,6 @@ func checkInstanceConflicts(
 		return fmt.Errorf("%w: %s", ErrInstanceConflict, addr)
 	}
 	return nil
-}
-
-type mergeViews struct {
-	base    map[string]map[string]any
-	cur     map[string]map[string]any
-	upload  map[string]map[string]any
-	allowed map[string]struct{}
-	changed map[string]struct{}
-	merged  map[string]map[string]any
 }
 
 type baseResource struct {
@@ -548,26 +575,11 @@ func (v mergeViews) resourcesOf(b string) baseResource {
 	return baseResource{base: bObj, upload: uObj, cur: cObj, uOK: uOK, cOK: cOK}
 }
 
-// addClaimedChanges adds to changes each claimed instance whose objects differ
-// in any member, for example in the taint, the private data or the
-// dependencies. The claim names the instance, so the upload holds its newest
-// form. An instance outside the claim that differs only in such a member keeps
-// its stored form: it is no change of the job.
-func (v mergeViews) addClaimedChanges(r baseResource, changes map[string]struct{}) {
-	stored := instanceMap(r.base)
-	for addr, objects := range instanceMap(r.upload) {
-		_, claimed := v.allowed[addr]
-		if claimed && !reflect.DeepEqual(stored[addr], objects) {
-			changes[addr] = struct{}{}
-		}
-	}
-}
-
 func (v mergeViews) uploadChanges(r baseResource) (map[string]struct{}, error) {
 	if err := checkOneObjectPerKey(r.upload); err != nil {
 		return nil, err
 	}
-	instChanges, err := changedInstanceAddresses(r.base, r.upload)
+	instChanges, err := v.changedInstanceAddresses(r.base, r.upload)
 	if err != nil {
 		return nil, err
 	}
@@ -576,7 +588,6 @@ func (v mergeViews) uploadChanges(r baseResource) (map[string]struct{}, error) {
 			return nil, fmt.Errorf("%w: %s", ErrOutsideClaim, addr)
 		}
 	}
-	v.addClaimedChanges(r, instChanges)
 	for addr := range instChanges {
 		v.changed[addr] = struct{}{}
 	}
@@ -584,11 +595,11 @@ func (v mergeViews) uploadChanges(r baseResource) (map[string]struct{}, error) {
 }
 
 func (v mergeViews) checkCurrent(r baseResource, instChanges map[string]struct{}) error {
-	curChanges, err := changedInstanceAddresses(r.base, r.cur)
+	curChanges, err := v.changedInstanceAddresses(r.base, r.cur)
 	if err != nil {
 		return err
 	}
-	return checkInstanceConflicts(instChanges, curChanges, instanceMap(r.upload), instanceMap(r.cur))
+	return v.checkInstanceConflicts(instChanges, curChanges, instanceMap(r.upload), instanceMap(r.cur))
 }
 
 func (v mergeViews) writeBase(b string, r baseResource, instChanges map[string]struct{}) error {
@@ -660,7 +671,7 @@ func (v mergeViews) checkSupersededSet() error {
 		if !ok {
 			cObj = resourceLike(bObj)
 		}
-		curChanges, err := changedInstanceAddresses(bObj, cObj)
+		curChanges, err := v.changedInstanceAddresses(bObj, cObj)
 		if err != nil {
 			return err
 		}
