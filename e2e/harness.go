@@ -2544,12 +2544,12 @@ func (e *Env) StepMasked(ctx context.Context, t *testing.T, spec StepSpec, secre
 // maskAll returns s with the redaction marker in place of each secret. An empty
 // secret hides nothing: the test does not know the value, so all of s goes.
 func maskAll(s string, secrets []string) string {
-	for _, secret := range secrets {
-		if secret == "" {
+	for _, value := range secrets {
+		if value == "" {
 			return redacted
 		}
 
-		s = strings.ReplaceAll(s, secret, redacted)
+		s = strings.ReplaceAll(s, value, redacted)
 	}
 
 	return s
