@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -94,4 +96,125 @@ func TestJobDeclareAuditsTheRefusalOfTheService(t *testing.T) {
 	}
 
 	checkDenied(t, entries, identity.ActionUnitWrite)
+}
+
+// refusingUnlock is a workspace port that refuses each force-unlock because the
+// job may not write state. It records the job that the context names.
+type refusingUnlock struct {
+	lockedByWorkspaces
+
+	job *string
+}
+
+//nolint:revive // The signature of the workspace port that the handler reads.
+func (u refusingUnlock) ForceUnlockLock(
+	ctx context.Context, _ workspace.ID, _ workspace.Lock, _ string, _ namespace.Overrides,
+	_ func() error, _ audit.Entry,
+) (workspace.Workspace, bool, error) {
+	*u.job = workspace.JobFrom(ctx)
+
+	var none workspace.Workspace
+
+	return none, false, fmt.Errorf("force-unlock: %w", workspace.ErrJobWrite)
+}
+
+// TestJobForceUnlockAuditsTheRefusalOfTheService makes the workspace service
+// refuse the force-unlock of a job while the authorizer and the guard allow it.
+// The call names the job to the service, answers 403 and writes one denied
+// unit:write-forced entry.
+func TestJobForceUnlockAuditsTheRefusalOfTheService(t *testing.T) {
+	t.Parallel()
+
+	var job string
+
+	held := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: "", jobID: "job-b"}
+	entries := newTestAudit()
+	h := newTwoTokenHandlerWithAudit(t, refusingUnlock{held, &job}, newFakeGuard(nil), entries)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
+		"/api/v2/workspaces/ws-test123/actions/force-unlock", http.NoBody)
+	req.Header.Set("Authorization", "Bearer token-job-a")
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden || job != "job-a" {
+		t.Fatalf("force-unlock answers %d for the job %q, want 403 for job-a: %s", rec.Code, job, rec.Body)
+	}
+
+	checkDenied(t, entries, identity.ActionUnitWriteForced)
+}
+
+// jobSeen is a workspace port that records the job that the context of a declare,
+// an unlock or a force-unlock names, and refuses the call.
+type jobSeen struct {
+	refusingUnlock
+}
+
+func (s jobSeen) BeginStateInCollection(
+	ctx context.Context, _ workspace.ID, _ string, _ workspace.NewState, _ workspace.Authority,
+) (workspace.PendingState, error) {
+	*s.job = workspace.JobFrom(ctx)
+
+	var none workspace.PendingState
+
+	return none, fmt.Errorf("new state: %w", workspace.ErrJobWrite)
+}
+
+func (s jobSeen) Unlock(ctx context.Context, _ workspace.ID, _ string) (workspace.Workspace, error) {
+	*s.job = workspace.JobFrom(ctx)
+
+	var none workspace.Workspace
+
+	return none, fmt.Errorf("unlock: %w", workspace.ErrJobWrite)
+}
+
+// TestServiceSeesEachJobMark declares state, unlocks and force-unlocks as a
+// principal with only one mark of a job token, while the authorizer and the guard
+// allow it. The service gets a job that no job has, so it does not take the caller
+// for a person. A restore takes its context from the same function as a declare.
+func TestServiceSeesEachJobMark(t *testing.T) {
+	t.Parallel()
+
+	const actions = "/api/v2/workspaces/ws-test123/actions/"
+
+	for _, caller := range []string{"token-only-job-id", "token-only-job-credential"} {
+		for name, newRequest := range map[string]func(t *testing.T) *http.Request{
+			"declare": func(t *testing.T) *http.Request {
+				t.Helper()
+
+				return createStateRequest(t, "/api/v2/workspaces/ws-test123/state-versions", stateCreateBody(1, "{}"))
+			},
+			"unlock": func(t *testing.T) *http.Request {
+				t.Helper()
+
+				return httptest.NewRequestWithContext(t.Context(), http.MethodPost, actions+"unlock", http.NoBody)
+			},
+			"force-unlock": func(t *testing.T) *http.Request {
+				t.Helper()
+
+				return httptest.NewRequestWithContext(t.Context(), http.MethodPost, actions+"force-unlock", http.NoBody)
+			},
+		} {
+			t.Run(caller+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				var job string
+
+				held := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: "", jobID: ""}
+				port := jobSeen{refusingUnlock{held, &job}}
+				h := newTwoTokenHandlerWithAudit(t, port, newFakeGuard(nil), newTestAudit())
+
+				req := newRequest(t)
+				req.Header.Set("Authorization", "Bearer "+caller)
+
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+
+				if rec.Code != http.StatusForbidden || job != "invalid-job-token" {
+					t.Fatalf("answer = %d for the job %q, want 403 for the invalid mark: %s", rec.Code, job, rec.Body)
+				}
+			})
+		}
+	}
 }

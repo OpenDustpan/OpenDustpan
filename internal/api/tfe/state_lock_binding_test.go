@@ -19,7 +19,8 @@ import (
 )
 
 // twoTokenAuthenticator knows two tokens of one subject. Each token is a
-// stored access token with its own ID, so each can have its own access limit.
+// stored access token with its own ID, so each can have its own access limit. It
+// also knows job tokens, and two principals with only one mark of a job token.
 type twoTokenAuthenticator struct{}
 
 func (twoTokenAuthenticator) AuthenticateToken(_ context.Context, raw string) (identity.Principal, error) {
@@ -29,6 +30,23 @@ func (twoTokenAuthenticator) AuthenticateToken(_ context.Context, raw string) (i
 		"token-session": "",
 		"token-job":     "",
 		"token-job-a":   "",
+	}
+
+	type jobMarks struct {
+		job        string
+		credential identity.Credential
+	}
+
+	onlyOneMark := map[string]jobMarks{
+		"token-only-job-id":         {job: "job-a", credential: identity.CredentialAccessToken},
+		"token-only-job-credential": {job: "", credential: identity.CredentialJobToken},
+	}
+	if marks, isMark := onlyOneMark[raw]; isMark {
+		return identity.Principal{
+			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
+			Subject: "tester", DisplayName: "Tester", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+			Kind: "", Credential: marks.credential, JobID: marks.job,
+		}, nil
 	}
 
 	id, ok := ids[raw]
@@ -134,9 +152,9 @@ func TestDeclareBindsTheLockToTheTokenThatTookIt(t *testing.T) {
 // TestDeclareRefusesALockWithNoTokenID holds the lock with an empty token ID,
 // as a lock that a console session, a job token or the bootstrap token took.
 // A job token of the same subject declares. The lock names no one token, so
-// the job token does not pass as the holder: the full guard runs, refuses, and
-// the route answers 403 with one denied audit entry and no declare. It fails
-// when the holder check accepts an empty token ID.
+// the job token does not pass as the holder: the route answers 409 with one denied
+// audit entry and no declare, before any guard runs. It fails when the holder
+// check accepts an empty token ID.
 func TestDeclareRefusesALockWithNoTokenID(t *testing.T) {
 	t.Parallel()
 
@@ -151,8 +169,8 @@ func TestDeclareRefusesALockWithNoTokenID(t *testing.T) {
 	rec := httptest.NewRecorder()
 	newTwoTokenHandlerWithAudit(t, ws, guard, entries).ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusForbidden || len(guard.seen) != 1 || ws.count() != 0 {
-		t.Fatalf("declare answers %d with %d checks and %d declares, want 403, 1 and 0: %s",
+	if rec.Code != http.StatusConflict || len(guard.seen) != 0 || ws.count() != 0 {
+		t.Fatalf("declare answers %d with %d checks and %d declares, want 409, 0 and 0: %s",
 			rec.Code, len(guard.seen), ws.count(), rec.Body)
 	}
 
@@ -279,8 +297,8 @@ func TestLockRouteStoresTheCallerToken(t *testing.T) {
 // binding and declares from callers of one subject. A job token passes only
 // when the lock names its own job. Another job of the subject and an access
 // token under a bound lock get 409 with one denied audit entry and no declare,
-// before any guard runs. A lock that names no token and no job keeps the
-// subject rule: the caller meets the full guard, which refuses with 403. It
+// before any guard runs. A lock that names no token and no job is not the lock
+// of a job. For an access token it keeps the subject rule: the caller meets the full guard, which refuses with 403. It
 // fails when the holder check accepts an empty job ID, ignores the job ID, or
 // stops reading the token ID of an access token.
 func TestDeclareBindsTheLockToTheJobThatTookIt(t *testing.T) {
@@ -314,6 +332,10 @@ func TestDeclareBindsTheLockToTheJobThatTookIt(t *testing.T) {
 		},
 		{
 			name: "a job token under a lock with no binding", tokenID: "", jobID: "", caller: "token-job-a",
+			wantCode: http.StatusConflict, wantGuard: 0,
+		},
+		{
+			name: "an access token under a lock with no binding", tokenID: "", jobID: "", caller: "token-a",
 			wantCode: http.StatusForbidden, wantGuard: 1,
 		},
 		{

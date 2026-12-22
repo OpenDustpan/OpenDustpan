@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -24,12 +27,22 @@ type jobClaimReader interface {
 type jobClaimSubjects struct {
 	inner gate.SubjectSource
 	jobs  jobClaimReader
+	now   func() time.Time
 }
 
 // newJobClaimSubjects returns the subject source that adds the job claim of a
 // job token to the subjects of inner. It is the only way to build one.
 func newJobClaimSubjects(jobs jobClaimReader, inner gate.SubjectSource) jobClaimSubjects {
-	return jobClaimSubjects{inner: inner, jobs: jobs}
+	return jobClaimSubjects{inner: inner, jobs: jobs, now: time.Now}
+}
+
+// withClock returns s with the clock of the server. A nil now keeps the system clock.
+func (s jobClaimSubjects) withClock(now func() time.Time) jobClaimSubjects {
+	if now != nil {
+		s.now = now
+	}
+
+	return s
 }
 
 // Subject implements gate.SubjectSource.
@@ -102,6 +115,13 @@ func (s jobClaimSubjects) read(ctx context.Context, id string) (*job.Job, error)
 		return nil, fmt.Errorf("%w: job %q is %s and takes no state write", identity.ErrDenied, id, j.State)
 	}
 
+	// Defense in depth: the job token ends at the same time. This check does not rely on
+	// it: a write can begin before that time and ask again after it.
+	cancel := runner.SessionCancel{Requested: j.State == job.StateCanceling, At: j.StateChangedAt}
+	if err = runner.CheckSessionRenew(cancel, s.now()); err != nil {
+		return nil, fmt.Errorf("%w: the time after the cancel of job %q ended: %w", identity.ErrDenied, id, err)
+	}
+
 	return &j, nil
 }
 
@@ -111,19 +131,10 @@ func jobClaimOf(j *job.Job) (*gate.JobClaim, error) {
 		return nil, fmt.Errorf("%w: job %q has no phase at index %d", identity.ErrDenied, j.ID, j.Current)
 	}
 
-	// A phase passed change.apply when it is the apply phase or a phase after it.
-	// A job with no apply phase passes nothing, so it writes only its plan lock.
-	passedApply := false
-	for i := range j.Phases {
-		if j.Phases[i].Kind == job.PhaseApply && j.Current >= i {
-			passedApply = true
-		}
-	}
-
 	return &gate.JobClaim{
 		Job:          string(j.ID),
 		Phase:        string(j.Phases[j.Current].Kind),
-		PassedApply:  passedApply,
+		PassedApply:  j.PassedApply(),
 		Units:        []identity.Object{j.Spec.Unit},
 		Ref:          j.Spec.Location.Ref,
 		RefProtected: j.Spec.RefProtected,
@@ -140,12 +151,30 @@ type jobStateWrites struct {
 // CheckStateWrite implements the job port of the workspace service. It compares
 // the stable ID of the unit of the job, never its name.
 func (w jobStateWrites) CheckStateWrite(ctx context.Context, jobID string, id workspace.ID) error {
-	claim, err := w.claims.claim(ctx, jobID)
+	return w.claims.checkStateWrite(ctx, jobID, workspace.InventoryTool, id.String())
+}
+
+// jobStackWrites answers for the update service whether a job may write the
+// state of a stack. It reads the job record on each call.
+type jobStackWrites struct {
+	claims jobClaimSubjects
+}
+
+// CheckStateWrite implements the job port of the stack services. It compares the
+// stable ID of the unit of the job, never its name.
+func (w jobStackWrites) CheckStateWrite(ctx context.Context, jobID string, id stack.ID) error {
+	return w.claims.checkStateWrite(ctx, jobID, stack.InventoryTool, id.String())
+}
+
+// checkStateWrite returns nil when the job jobID holds the unit of tool with
+// the stable ID unitID and its current phase passed the apply decision.
+func (s jobClaimSubjects) checkStateWrite(ctx context.Context, jobID, tool, unitID string) error {
+	claim, err := s.claim(ctx, jobID)
 	if err != nil {
 		return err
 	}
 
-	if holdErr := holdsWorkspace(claim, id); holdErr != nil {
+	if holdErr := holdsUnit(claim, tool, unitID); holdErr != nil {
 		return holdErr
 	}
 
@@ -174,7 +203,7 @@ func (w jobStateWrites) CheckLock(ctx context.Context, jobID string, id workspac
 		return err
 	}
 
-	if holdErr := holdsWorkspace(claim, id); holdErr != nil {
+	if holdErr := holdsUnit(claim, workspace.InventoryTool, id.String()); holdErr != nil {
 		return holdErr
 	}
 
@@ -185,14 +214,14 @@ func (w jobStateWrites) CheckLock(ctx context.Context, jobID string, id workspac
 	return nil
 }
 
-// holdsWorkspace returns an error that wraps identity.ErrDenied unless a unit of
-// claim is the workspace id. It compares the stable ID, never the name.
-func holdsWorkspace(claim *gate.JobClaim, id workspace.ID) error {
-	holds := id != "" && slices.ContainsFunc(claim.Units, func(u identity.Object) bool {
-		return u.Tool() == workspace.InventoryTool && u.UnitID() == id.String()
+// holdsUnit returns an error that wraps identity.ErrDenied unless a unit of claim is
+// the unit of tool with the stable ID unitID. It never compares the name.
+func holdsUnit(claim *gate.JobClaim, tool, unitID string) error {
+	holds := unitID != "" && slices.ContainsFunc(claim.Units, func(u identity.Object) bool {
+		return u.Tool() == tool && u.UnitID() == unitID
 	})
 	if !holds {
-		return fmt.Errorf("%w: job %s does not hold the workspace %s", identity.ErrDenied, claim.Job, id)
+		return fmt.Errorf("%w: job %s does not hold the %s unit %s", identity.ErrDenied, claim.Job, tool, unitID)
 	}
 
 	return nil

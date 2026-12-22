@@ -1,14 +1,20 @@
 package dustpan_test
 
 import (
+	"crypto/md5" //nolint:gosec // The TFE wire format declares the MD5 of the state.
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // cancelJob cancels job-1, age before the clock of the server: the job record and the
@@ -285,6 +291,204 @@ func TestCanceledJobStartsNoPulumiUpdate(t *testing.T) {
 				if status != http.StatusForbidden && status != http.StatusNotFound {
 					t.Errorf("POST %s = %d %s, want 403 or 404", suffix, status, body)
 				}
+			}
+		})
+	}
+}
+
+// foreignLock is a lock of acme/web that alice holds, the person who started job-1, and
+// that job-1 did not take.
+type foreignLock struct {
+	name string
+	// take takes the lock with the ID job-lock, or with an ID that the server gives.
+	take func(t *testing.T, e gateEnv)
+}
+
+func foreignLocks() []foreignLock {
+	byOtherJob := func(style lockedWrite) func(t *testing.T, e gateEnv) {
+		return func(t *testing.T, e gateEnv) {
+			t.Helper()
+
+			if status, body := e.send(t, e.addJobToken(t, "job-2"), style.lock(e)); status != http.StatusOK {
+				t.Fatalf("lock of job-2 = %d %s, want 200", status, body)
+			}
+		}
+	}
+
+	return []foreignLock{
+		{"the lock of the person", func(t *testing.T, e gateEnv) {
+			t.Helper()
+
+			// An HTTP lock of a person records no token and no job.
+			w, err := e.f.store.GetWorkspaceByID(t.Context(), workspace.ID(e.wsID))
+			if err != nil {
+				t.Fatalf("read the workspace: %v", err)
+			}
+
+			w.Revision++
+			w.Lock = workspace.Lock{
+				LockedAt: e.now, ID: "job-lock", Holder: "alice", Reason: "", TokenID: "", JobID: "",
+			}
+
+			if err = e.f.store.SaveWorkspace(t.Context(), w, e.fence(t)); err != nil {
+				t.Fatalf("lock of alice: %v", err)
+			}
+		}},
+		{"the HTTP lock of another job", byOtherJob(lockedWrites()[0])},
+		{"the TFE lock of another job", byOtherJob(lockedWrites()[1])},
+	}
+}
+
+// lockID returns the ID of the current lock of acme/web.
+func (e gateEnv) lockID(t *testing.T) string {
+	t.Helper()
+
+	w, err := e.f.store.GetWorkspaceByID(t.Context(), workspace.ID(e.wsID))
+	if err != nil {
+		t.Fatalf("read the workspace: %v", err)
+	}
+
+	return w.Lock.ID
+}
+
+// TestAJobUsesOnlyItsOwnLock sends each write and each unlock of a job under a lock that
+// the same person holds and that the job did not take, before and after a cancel. The
+// state and the lock stay, and each refusal has a denied entry.
+func TestAJobUsesOnlyItsOwnLock(t *testing.T) {
+	t.Parallel()
+
+	calls := map[string]func(e gateEnv, held string) gateReq{
+		"write": func(_ gateEnv, held string) gateReq {
+			return tofuReq(http.MethodPost, "web?ID="+url.QueryEscape(held), gateState)
+		},
+		"declare":    func(e gateEnv, _ string) gateReq { return lockedWrites()[1].write(e) },
+		"unlock":     func(_ gateEnv, held string) gateReq { return tofuReq("UNLOCK", "web", `{"ID":"`+held+`"}`) },
+		"tfe unlock": func(e gateEnv, _ string) gateReq { return e.tfeReq(http.MethodPost, "/actions/unlock") },
+	}
+
+	for _, lock := range foreignLocks() {
+		for name, call := range calls {
+			for _, canceled := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/canceled %t", lock.name, name, canceled), func(t *testing.T) {
+					t.Parallel()
+
+					e := setupJobTokenStateGate(t)
+					e.setApplyPhase(t, "job-1")
+					lock.take(t, e)
+
+					if canceled {
+						e.cancelJob(t, 0)
+					}
+
+					checkForeignLockStays(t, e, call(e, e.lockID(t)))
+				})
+			}
+		}
+	}
+}
+
+// checkForeignLockStays sends req with the token of job-1, and wants a refusal with one
+// denied entry, the same state and the same lock.
+func checkForeignLockStays(t *testing.T, e gateEnv, req gateReq) {
+	t.Helper()
+
+	before, held, denied := e.currentVersion(t), e.lockID(t), e.denied(t)
+
+	if status, body := e.send(t, e.token, req); status < http.StatusBadRequest {
+		t.Errorf("answer = %d %s, want a refusal", status, body)
+	}
+
+	if got := e.denied(t); got != denied+1 {
+		t.Errorf("denied entries = %d, want %d", got, denied+1)
+	}
+
+	if after := e.currentVersion(t); after != before {
+		t.Errorf("current version = %s, want %s", after, before)
+	}
+
+	if after := e.lockID(t); after != held {
+		t.Errorf("lock = %q, want %q", after, held)
+	}
+}
+
+// declareUpload declares the state gateState with the token of job-1, and returns the
+// path of the upload URL.
+func (e gateEnv) declareUpload(t *testing.T) string {
+	t.Helper()
+
+	sum := md5.Sum([]byte(gateState)) //nolint:gosec // The TFE wire format declares the MD5 of the state.
+
+	req := e.tfeReq(http.MethodPost, "/state-versions")
+	req.body = `{"data":{"type":"state-versions","attributes":{"serial":2,"lineage":"l1","md5":"` +
+		hex.EncodeToString(sum[:]) + `"}}}`
+
+	status, body := e.send(t, e.token, req)
+	if status != http.StatusCreated {
+		t.Fatalf("declare = %d %s, want 201", status, body)
+	}
+
+	var doc struct {
+		Data struct {
+			Attributes map[string]any `json:"attributes"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatalf("decode the declare: %v", err)
+	}
+
+	raw, ok := doc.Data.Attributes["hosted-state-upload-url"].(string)
+	if !ok {
+		t.Fatalf("the declare holds no upload URL: %s", body)
+	}
+
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("parse the upload URL: %v", err)
+	}
+
+	return u.RequestURI()
+}
+
+// TestTheUploadURLOfACanceledJobEndsWithItsGrace proves that a version that the job
+// declared in time takes no state after the grace. The upload URL carries no job token,
+// so only the job of the version can stop the upload.
+func TestTheUploadURLOfACanceledJobEndsWithItsGrace(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		age    time.Duration
+		status int
+		denied int
+	}{
+		{"in the grace", time.Minute, http.StatusOK, 0},
+		{"after the grace", runner.SessionCancelBound + time.Second, http.StatusForbidden, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := setupJobTokenStateGate(t)
+			e.setApplyPhase(t, "job-1")
+
+			if status, body := e.send(t, e.token, lockedWrites()[1].lock(e)); status != http.StatusOK {
+				t.Fatalf("lock = %d %s, want 200", status, body)
+			}
+
+			upload := gateReq{method: http.MethodPut, path: e.declareUpload(t), body: gateState, scheme: schemeBearer, user: ""}
+			before, denied := e.currentVersion(t), e.denied(t)
+
+			e.cancelJob(t, tc.age)
+
+			if status, body := e.send(t, "no-token", upload); status != tc.status {
+				t.Fatalf("upload = %d %s, want %d", status, body, tc.status)
+			}
+
+			if changed := e.currentVersion(t) != before; changed != (tc.status == http.StatusOK) {
+				t.Errorf("the state changed = %t", changed)
+			}
+
+			if got := e.denied(t) - denied; got != tc.denied {
+				t.Errorf("denied entries = %d, want %d", got, tc.denied)
 			}
 		})
 	}

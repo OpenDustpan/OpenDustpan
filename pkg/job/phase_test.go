@@ -426,3 +426,46 @@ func applyStep(name string, changes bool) job.Step {
 		Timeout: 0, AllowFailure: false, ChangesResources: changes, Outputs: nil,
 	}
 }
+
+// TestPassedApply proves which jobs passed the apply decision: the current
+// phase is the apply phase or a phase after it. A job with no apply phase, or
+// with a current phase out of range, never passed.
+func TestPassedApply(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		kinds   []job.PhaseKind
+		current int
+		want    bool
+	}{
+		{"plan before apply", []job.PhaseKind{job.PhasePlan, job.PhaseApply}, 0, false},
+		{"apply after plan", []job.PhaseKind{job.PhasePlan, job.PhaseApply}, 1, true},
+		{"only apply", []job.PhaseKind{job.PhaseApply}, 0, true},
+		{"after apply", []job.PhaseKind{job.PhaseApply, job.PhasePlan}, 1, true},
+		{"only plan", []job.PhaseKind{job.PhasePlan}, 0, false},
+		{"deliver", []job.PhaseKind{job.PhaseDeliver}, 0, false},
+		{"no phase", nil, 0, false},
+		{"a negative phase", []job.PhaseKind{job.PhaseApply}, -1, false},
+		{"a phase out of range", []job.PhaseKind{job.PhaseApply}, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var j job.Job
+
+			j.Current = tc.current
+
+			for _, kind := range tc.kinds {
+				var p job.Phase
+
+				p.Kind = kind
+				j.Phases = append(j.Phases, p)
+			}
+
+			if got := j.PassedApply(); got != tc.want {
+				t.Fatalf("PassedApply() = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}

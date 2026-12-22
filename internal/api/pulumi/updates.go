@@ -699,7 +699,7 @@ func (h *Handler) cancelUpdate(w http.ResponseWriter, r *http.Request, p identit
 	}
 
 	if _, err := h.updates.Cancel(ctx, ref, id); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeStateError(w, r, p, obj, err)
 
 		return
 	}

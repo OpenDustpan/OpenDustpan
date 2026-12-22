@@ -974,7 +974,8 @@ type LockRequest struct {
 }
 
 // LockWithIDForJob is LockWithID for a request that can carry the job token of
-// a job. A job whose phase started before a manual lock passes that lock.
+// a job. A job whose phase started before a manual lock passes that lock. The
+// lock records the job.
 func (s *Service) LockWithIDForJob(ctx context.Context, id ID, req LockRequest) (Workspace, error) {
 	holder, reason, lockID, jobID := req.Holder, req.Reason, req.LockID, req.JobID
 
@@ -1008,7 +1009,16 @@ func (s *Service) LockWithIDForJob(ctx context.Context, id ID, req LockRequest) 
 			return w, errRepeated
 		}
 
-		return w.lockAs(now, holder, reason, lockID)
+		next, err := w.lockAs(now, holder, reason, lockID)
+		if err != nil {
+			return Workspace{}, err
+		}
+
+		// The lock keeps the job, so only this job writes under the lock with a
+		// job token and releases it.
+		next.Lock.JobID = jobID
+
+		return next, nil
 	})
 }
 
@@ -1089,7 +1099,8 @@ func (s *Service) Unlock(ctx context.Context, id ID, holder string) (Workspace, 
 // UnlockLock releases holder's lock when the lock is lockID. An empty lockID
 // releases any lock holder holds. A request that names its token with
 // WithLockToken releases the lock only when that token, or the job of the
-// request, took it (ErrLockTokenMismatch otherwise). The check and the release read and save the
+// request, took it (ErrLockTokenMismatch otherwise). A request that names only
+// its job with WithJob releases only a lock that this job took. The check and the release read and save the
 // same revision, so a lock that another caller took after this one read the
 // unit is refused with ErrLockMismatch, and it is not released (ADR 49,
 // decision 6).
@@ -1117,6 +1128,13 @@ func (s *Service) UnlockLock(ctx context.Context, id ID, lockID, holder string) 
 		// not rely on the subject match above.
 		if tokenID, bound := lockCallerFrom(ctx); bound {
 			return w.unlockBound(now, holder, tokenID, JobFrom(ctx))
+		}
+
+		// Defense in depth: the HTTP backend serves such an unlock as a
+		// force-unlock. This check stays so that a job never releases the lock of
+		// its starter or of another job, and it does not rely on the handler.
+		if jobID := JobFrom(ctx); jobID != "" {
+			return w.unlockBound(now, holder, "", jobID)
 		}
 
 		return w.unlock(now, holder)
@@ -1210,6 +1228,11 @@ func (s *Service) ForceUnlockLock(
 
 	if lockErr := checkLockID(w, expect); lockErr != nil {
 		return Workspace{}, false, lockErr
+	}
+
+	// A force-unlock can write a state version, so a job meets the job model.
+	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
+		return Workspace{}, false, fmt.Errorf("force-unlock %s: %w", w.Ref, jobErr)
 	}
 
 	cur, err := s.states.CurrentStateVersion(ctx, id)
@@ -3679,6 +3702,12 @@ func (s *Service) uploadHeld(
 		return StateVersion{}, err
 	}
 
+	// The upload URL names no job token. The version names the job that declared it.
+	ctx = WithJob(ctx, sv.Origin.Job)
+	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
+		return StateVersion{}, fmt.Errorf("upload state %s: %w", id, jobErr)
+	}
+
 	fence, err := s.fence(ctx, w.Ref.Namespace)
 	if err != nil {
 		return StateVersion{}, err
@@ -3711,6 +3740,12 @@ func (s *Service) uploadHeld(
 	// The bit is read from the streamed document, so Latest answers from the
 	// row and never streams the blob again.
 	sv.ClientEncrypted = NewClientEncrypted(body.encrypted)
+
+	// The body can take longer than the job may write, as in finalizeStream.
+	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
+		return StateVersion{}, errors.Join(
+			fmt.Errorf("finalize state %s: %w", id, jobErr), s.deleteOnCleanup(ctx, w, key))
+	}
 
 	if err := s.states.FinalizeStateVersion(ctx, sv, fence); err != nil {
 		err = fmt.Errorf("finalize state %s: %w", id, err)

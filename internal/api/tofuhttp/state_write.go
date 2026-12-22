@@ -56,7 +56,7 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 	// The job of a job token is the origin of the version this write
 	// publishes. Any other token passes no job. The stored token of the caller
 	// lets the domain check the binding of a lock that the TFE API took.
-	ctx = workspace.WithLockToken(workspace.WithJob(ctx, c.principal.JobTokenID()), c.principal.TokenID)
+	ctx = workspace.WithLockToken(workspace.WithJob(ctx, c.principal.JobMark()), c.principal.TokenID)
 
 	sum, err := contentMD5(r)
 	if err != nil {
@@ -262,12 +262,18 @@ func holdsNamedLock(ws workspace.Workspace, lockID, holder string) bool {
 // token nor that job. A state write of p under such a lock is refused. A
 // caller with no token ID and no job ID matches no stored ID, so it is
 // refused too. A free workspace, a lock of another subject and a lock that
-// stores no token and no job give false: the subject and lock ID rules apply
+// stores no token and no job, for a caller with no job, give false: the subject and lock ID rules apply
 // to them.
 func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 	l := ws.Lock
-	if !l.Locked() || l.Holder != p.Subject || (l.TokenID == "" && l.JobID == "") {
+	if !l.Locked() || l.Holder != p.Subject {
 		return false
+	}
+
+	// A lock that is not bound is the lock of a person. A job writes only under the
+	// lock that it took.
+	if !l.Bound() {
+		return p.JobTokenID() != ""
 	}
 
 	if l.TokenID != "" && p.TokenID == l.TokenID {
@@ -389,16 +395,13 @@ func (h *Handler) forceUnlockWorkspace(
 		return
 	}
 
-	if !h.rules().Permits(ctx, c.principal, identity.ActionUnitWriteForced, obj) {
+	// The guard writes the denied entry of a caller that may not force-unlock.
+	if err = h.guard.Authorize(ctx, r, c.principal, identity.ActionUnitWriteForced, obj); err != nil {
 		h.guard.Record(ctx, r, c.principal, refusal.Denial{
 			Action: identity.ActionUnitWriteForced, Object: obj, Reason: "the caller may not force-unlock",
 			ReasonWithin: nil, Window: 0,
 		})
-		h.writeError(
-			ctx,
-			w,
-			fmt.Errorf("%w: force-unlock needs %s", identity.ErrDenied, identity.ActionUnitWriteForced),
-		)
+		h.writeError(ctx, w, fmt.Errorf("force-unlock needs %s: %w", identity.ActionUnitWriteForced, err))
 
 		return
 	}
@@ -427,7 +430,7 @@ func (h *Handler) forceUnlockWorkspace(
 	// The job of a job token is the origin of the release: the state version
 	// that the release publishes records it.
 	_, _, err = h.ws.ForceUnlockLock(
-		workspace.WithJob(ctx, c.principal.JobTokenID()),
+		workspace.WithJob(ctx, c.principal.JobMark()),
 		ws.ID,
 		expect,
 		c.principal.Subject,
@@ -444,6 +447,7 @@ func (h *Handler) forceUnlockWorkspace(
 
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, c.principal, obj, err)
+		h.rules().RecordJobUnlockRefusal(ctx, r, c.principal, obj, err)
 		h.writeError(ctx, w, err)
 
 		return

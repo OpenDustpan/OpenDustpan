@@ -149,6 +149,21 @@ lock, also while a cancel of the job runs. A canceled job takes no new lock. See
 [What the job can still do](job-cancel.md#what-the-job-can-still-do). The TFE-compatible API gives an
 upload URL for a declared version. The upload does not read the job again.
 
+The same rule holds for a Pulumi stack. A phase that did not pass the apply
+decision can create, start and complete a preview. The server refuses the
+create and the start of an update, a refresh or a destroy. So such a phase gets
+no lease that writes a checkpoint.
+
+A job token never changes the tags of a stack or a manual lock, in any phase.
+The server answers `403` with the code `access.denied`.
+
+A job token acts as the person who started the job. So the server compares the
+job too: an `UNLOCK` of the HTTP backend with a job token releases only the
+lock that this job took. An `UNLOCK` of the lock of that person, or of another
+job of that person, is a force-unlock. It needs `unit:write-forced`, which is
+not in the list of actions of a job token. So the server refuses it in each
+phase of a job, and writes a denied `unit:write-forced` entry to the audit log.
+
 The TFE-compatible API sends no lock ID, so the server stores the access token
 that took the lock. A job token has no stored token ID, so the server stores
 the ID of its job instead. Only that token or that job writes a state version
@@ -170,9 +185,10 @@ took the lock releases it when the run ends. If that run stopped, a principal
 with `unit:write-forced` runs `tofu force-unlock`. Then the other token takes a
 new lock and writes under it.
 
-A lock that the server cannot tie to a token or a job, for example one that a
-session, the bootstrap token or the HTTP backend took, binds only the
-principal. Each state version of that principal under it meets the check, with
+The HTTP backend stores the ID of the job too when a job token takes the lock.
+A lock that the server cannot tie to a token or a job binds only the principal.
+Examples are a lock that a session or the bootstrap token took, and a lock that
+an access token took through the HTTP backend. Each state version of that principal under it meets the check, with
 the access limit of the token that writes.
 
 A lock that a tool holds when you save a new gate was taken under the old
@@ -204,6 +220,12 @@ a state version with no lock through the TFE-compatible API. They keep their
 earlier behavior. The
 `unchecked` list of the effective value names them (see
 [Check that the gates are on](#check-that-the-gates-are-on)).
+
+A job token can use only a fixed list of actions on the unit of its job. The
+list is shorter before the phase passed the apply decision (see
+[Jobs and agents](../reference/code-rules.md#jobs-and-agents)). The server
+answers `403` with the code `access.denied` to each other action before it
+reads a gate.
 
 A write with the token of a job is refused with `403`, unless it is one of two
 writes. The first is the lock or lease of the plan of a phase that did not pass

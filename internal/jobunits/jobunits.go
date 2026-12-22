@@ -59,7 +59,7 @@ func (s *Service) UnitOfJob(ctx context.Context, jobID string) (identity.JobUnit
 		return identity.JobUnit{}, fmt.Errorf("%w: the job ended", identity.ErrJobNotFound)
 	}
 
-	unit, err := identity.NewJobUnit(j.Spec.Unit)
+	unit, err := identity.NewJobUnit(j.Spec.Unit, j.PassedApply())
 	if err != nil {
 		return identity.JobUnit{}, fmt.Errorf("the unit of the job: %w", err)
 	}

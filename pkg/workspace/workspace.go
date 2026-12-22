@@ -387,11 +387,13 @@ func (w Workspace) unlockBound(now time.Time, holder, tokenID, jobID string) (Wo
 // job that took the lock: ErrLockTokenMismatch, which matches
 // ErrLockedByOther. tokenID and jobID name the caller. Each is empty when the
 // caller has none, and an empty ID never matches an ID that the lock holds,
-// so a caller that names no token fails closed. A free workspace, a lock of
-// another subject and a lock that is not bound give nil: the subject check of
-// the write applies to them.
+// so a caller that names no token fails closed. A job writes only under the lock
+// that it took, so for a job a lock that is not bound is refused too: it is the
+// lock of the person who started the job. A free workspace, a lock of another
+// subject and, for a caller with no job, a lock that is not bound give nil: the
+// subject check of the write applies to them.
 func (w Workspace) refuseOtherBinding(holder, tokenID, jobID string) error {
-	if !w.Lock.Locked() || w.Lock.Holder != holder || !w.Lock.Bound() {
+	if !w.Lock.Locked() || w.Lock.Holder != holder || (!w.Lock.Bound() && jobID == "") {
 		return nil
 	}
 

@@ -176,6 +176,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 	}
 
 	if bindErr := caller.bindList(target); bindErr != nil {
+		h.recordClaimDenial(r, &caller, identity.ActionUnitClaimRegister, &target)
 		h.writeError(ctx, w, bindErr)
 
 		return
@@ -192,6 +193,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 	// The job comes after the action: a caller without the action learns
 	// nothing about the workspace from a refusal of its job.
 	if jobErr := caller.bindJob(req.JobID); jobErr != nil {
+		h.recordClaimDenial(r, &caller, identity.ActionUnitClaimRegister, &target)
 		h.writeError(ctx, w, jobErr)
 
 		return
@@ -269,6 +271,7 @@ func (h *Handler) renewClaim(w http.ResponseWriter, r *http.Request, _ *call) {
 	// principal check of the store also refuses a job token. This check stays
 	// so that a job token never reaches the registry on this route.
 	if caller.viaJobToken {
+		h.recordClaimDenial(r, &caller, identity.ActionUnitClaimRegister, &target)
 		h.writeError(ctx, w, fmt.Errorf("%w: a job token renews no claim", workspace.ErrClaimNotFound))
 
 		return
@@ -378,6 +381,7 @@ func (h *Handler) listClaims(w http.ResponseWriter, r *http.Request, _ *call) {
 	}
 
 	if bindErr := caller.bindList(target); bindErr != nil {
+		h.recordClaimDenial(r, &caller, identity.ActionUnitRead, &target)
 		h.writeError(ctx, w, bindErr)
 
 		return

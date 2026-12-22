@@ -3,6 +3,8 @@ package workspace_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"strings"
 	"testing"
 
@@ -104,6 +106,19 @@ func jobStateWrites() []jobStateWrite {
 			ctx context.Context, f fixture, svc *workspace.Service, from workspace.StateVersionID,
 		) error {
 			_, err := svc.Restore(ctx, f.ws.ID, from, "alice", restoreTemplate(f.ws))
+
+			return err
+		}},
+		{name: "force-unlock", write: func(
+			ctx context.Context, f fixture, svc *workspace.Service, _ workspace.StateVersionID,
+		) error {
+			w, err := svc.GetByID(ctx, f.ws.ID)
+			if err != nil {
+				return err
+			}
+
+			_, _, err = svc.ForceUnlockLock(ctx, f.ws.ID, w.Lock, "alice", allow, func() error { return nil },
+				restoreTemplate(f.ws))
 
 			return err
 		}},
@@ -226,5 +241,193 @@ func TestAWriteWithNoJobNeverAsksThePort(t *testing.T) {
 				t.Fatalf("write = %v, want success", err)
 			}
 		})
+	}
+}
+
+// TestAJobReleasesOnlyTheLockThatItTook unlocks by lock ID on the service alone.
+// The subject is the same in each case: a job acts as the person who started
+// it. It fails when the service stops comparing the job of the lock.
+func TestAJobReleasesOnlyTheLockThatItTook(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, holder, caller string
+		want                 error
+	}{
+		{"the lock of the job", jobWriter, jobWriter, nil},
+		{"the lock of another job", "job-b", jobWriter, workspace.ErrLockTokenMismatch},
+		{"the lock of the person", "", jobWriter, workspace.ErrLockTokenMismatch},
+		{"a person and the lock of a job", jobWriter, "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			putInCollection(f)
+
+			w, err := f.svc.LockForJobInCollection(t.Context(), f.ws.ID, "alice", "plan", tc.holder)
+			if err != nil {
+				t.Fatalf("lock: %v", err)
+			}
+
+			_, err = f.svc.UnlockLock(workspace.WithJob(t.Context(), tc.caller), f.ws.ID, w.Lock.ID, "alice")
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("UnlockLock = %v, want %v", err, tc.want)
+			}
+
+			after, err := f.svc.GetByID(t.Context(), f.ws.ID)
+			if err != nil || after.Lock.Locked() != (tc.want != nil) {
+				t.Fatalf("locked = %t, %v, want %t", after.Lock.Locked(), err, tc.want != nil)
+			}
+		})
+	}
+}
+
+// TestTheLockOfTheHTTPBackendRecordsTheJob proves that a lock with an ID that
+// the client chose keeps the job of the request, so only that job releases it
+// with a job token, and that the lock of a person names no job.
+func TestTheLockOfTheHTTPBackendRecordsTheJob(t *testing.T) {
+	t.Parallel()
+
+	for _, jobID := range []string{jobWriter, ""} {
+		t.Run("job "+jobID, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+
+			w, err := f.svc.LockWithIDForJob(t.Context(), f.ws.ID,
+				workspace.LockRequest{Holder: "alice", Reason: "plan", LockID: "client-lock", JobID: jobID})
+			if err != nil || w.Lock.JobID != jobID {
+				t.Fatalf("lock = %+v, %v, want the job %q", w.Lock, err, jobID)
+			}
+		})
+	}
+}
+
+// endingBody is a state body that ends the job while the server reads it.
+type endingBody struct {
+	io.Reader
+	jobs jobwritestest.Jobs[workspace.ID]
+}
+
+func (b endingBody) Read(p []byte) (int, error) {
+	b.jobs[0].Ended = true
+
+	return b.Reader.Read(p)
+}
+
+// TestAJobThatEndsDuringTheBodyWritesNoState proves that a slow body gives a job no
+// more time: the job may write when the request starts, and may not when the body ends.
+func TestAJobThatEndsDuringTheBodyWritesNoState(t *testing.T) {
+	t.Parallel()
+
+	const state = `{"serial":9,"lineage":"l1"}`
+
+	upload := func(send func(*workspace.Service, context.Context, workspace.PendingState, io.Reader) error,
+	) func(context.Context, *workspace.Service, workspace.ID, io.Reader) error {
+		return func(ctx context.Context, svc *workspace.Service, id workspace.ID, body io.Reader) error {
+			pending, err := svc.BeginState(ctx, id, "alice", newState("l1", 9, state), authority(namespace.Overrides{Forced: false, Unlocked: false}, nil))
+			if err != nil {
+				return fmt.Errorf("declare: %w", err)
+			}
+
+			// The upload URL names no job.
+			return send(svc, context.WithoutCancel(t.Context()), pending, body)
+		}
+	}
+
+	for name, write := range map[string]func(context.Context, *workspace.Service, workspace.ID, io.Reader) error{
+		"streamed write": func(ctx context.Context, svc *workspace.Service, id workspace.ID, body io.Reader) error {
+			w, err := svc.GetByID(ctx, id)
+			if err != nil {
+				return err
+			}
+
+			_, err = svc.WriteState(ctx, id,
+				workspace.StreamInput{Holder: "alice", LockID: w.Lock.ID, MD5: "", ExpectCurrent: nil},
+				streamAuthority(namespace.Overrides{Forced: false, Unlocked: false}, nil), body)
+
+			return err
+		},
+		"upload": upload(func(svc *workspace.Service, ctx context.Context, p workspace.PendingState, body io.Reader) error {
+			_, err := svc.Upload(ctx, p.Version.ID, p.Upload, body)
+
+			return err
+		}),
+		"merge upload": upload(func(svc *workspace.Service, ctx context.Context, p workspace.PendingState, body io.Reader) error {
+			_, err := svc.MergeStateUpload(ctx, p.Version.ID, p.Upload, body)
+
+			return err
+		}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			putInCollection(f)
+
+			jobs := jobwritestest.Jobs[workspace.ID]{
+				{ID: jobWriter, Holds: f.ws.ID, PassedApply: true, Ended: false, Canceling: false},
+			}
+			svc := newServiceWithJobs(t, f, f.blobs, jobs)
+
+			if _, err := svc.LockForJobInCollection(t.Context(), f.ws.ID, "alice", "apply", jobWriter); err != nil {
+				t.Fatalf("lock: %v", err)
+			}
+
+			ctx := workspace.WithJob(t.Context(), jobWriter)
+
+			err := write(ctx, svc, f.ws.ID, endingBody{Reader: strings.NewReader(state), jobs: jobs})
+			if !errors.Is(err, workspace.ErrJobWrite) {
+				t.Fatalf("write = %v, want ErrJobWrite", err)
+			}
+
+			if got, curErr := svc.Current(t.Context(), f.ws.ID); !errors.Is(curErr, workspace.ErrNoState) {
+				t.Fatalf("current = %s, %v, want no state", got.ID, curErr)
+			}
+
+			jobs[0].Ended = false
+
+			if err = write(ctx, svc, f.ws.ID, strings.NewReader(state)); err != nil {
+				t.Fatalf("write of a live job = %v, want success", err)
+			}
+		})
+	}
+}
+
+// TestAnUploadOfAnEndedJobStoresNothing proves that the upload URL of a job is of no use
+// after the job ended: the server does not read the body.
+func TestAnUploadOfAnEndedJobStoresNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	putInCollection(f)
+
+	jobs := jobwritestest.Jobs[workspace.ID]{
+		{ID: jobWriter, Holds: f.ws.ID, PassedApply: true, Ended: false, Canceling: false},
+	}
+	svc := newServiceWithJobs(t, f, f.blobs, jobs)
+
+	if _, err := svc.LockForJobInCollection(t.Context(), f.ws.ID, "alice", "apply", jobWriter); err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+
+	const state = `{"serial":9,"lineage":"l1"}`
+
+	pending, err := svc.BeginState(workspace.WithJob(t.Context(), jobWriter), f.ws.ID, "alice",
+		newState("l1", 9, state), authority(namespace.Overrides{Forced: false, Unlocked: false}, nil))
+	if err != nil {
+		t.Fatalf("declare: %v", err)
+	}
+
+	jobs[0].Ended = true
+	body := strings.NewReader(state)
+
+	if _, err = svc.Upload(t.Context(), pending.Version.ID, pending.Upload, body); !errors.Is(err, workspace.ErrJobWrite) {
+		t.Fatalf("upload = %v, want ErrJobWrite", err)
+	}
+
+	if body.Len() != len(state) {
+		t.Errorf("the server read %d bytes of the body, want 0", len(state)-body.Len())
 	}
 }

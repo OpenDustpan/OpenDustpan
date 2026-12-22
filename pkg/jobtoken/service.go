@@ -322,8 +322,11 @@ func live(m *Match, now time.Time) error {
 // is not in a state that allows a live token at the time now. A cancel leaves the
 // token live for runner.SessionCancelBound, so that a running tool can write its
 // last state and release its lock. The token then ends, also when the launcher
-// still renews its claim. A cancel with no time, and one with a time in the future,
-// ends the token at once.
+// still renews its claim. A cancel with no time, and one with a time later than now plus
+// runner.SessionCancelSkew, ends the token at once.
+//
+// The time of the cancel comes from the clock of the database, and now from the clock
+// of this server. A server whose clock is behind moves the end by that gap.
 func jobLive(c *Claim, now time.Time) error {
 	if !JobStateLive(c.JobState) {
 		return fmt.Errorf("%w: the job is not live", identity.ErrJobTokenEnded)

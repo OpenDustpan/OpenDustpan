@@ -307,7 +307,17 @@ type Update struct {
 // stack at a time; previews never block or wait, take no version and are not
 // history.
 func (u Update) Mutates() bool {
-	return !u.DryRun && u.Kind != KindPreview
+	return mutates(u.Kind, u.DryRun)
+}
+
+// Mutates reports whether an update of the plan may change the state of the
+// stack, as Update.Mutates does.
+func (p Plan) Mutates() bool {
+	return mutates(p.Kind, p.DryRun)
+}
+
+func mutates(kind UpdateKind, dryRun bool) bool {
+	return !dryRun && kind != KindPreview
 }
 
 // Origin is the writer that every state version of the update records: the
