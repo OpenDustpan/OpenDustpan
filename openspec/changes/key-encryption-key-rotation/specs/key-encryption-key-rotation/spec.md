@@ -142,7 +142,7 @@ The site administrator SHALL be able to mark named records that the server prove
 
 #### Scenario: Restore with marked item keys and both keys
 - **WHEN** That backup is restored on a server that holds both keys.
-- **THEN** The restore succeeds, both records keep the mark, and the answer and the audit log give the number of the marked records and name both.
+- **THEN** The restore succeeds, and the answer and the audit log give the number of the marked records and name both. The item key with no blob keeps its mark. The other one has no mark after the restore, and the next check lists it.
 
 #### Scenario: Restore with marked records and without the old key
 - **WHEN** That backup is restored on a server with the new key alone, and the request accepts no missing key.
@@ -155,6 +155,10 @@ The site administrator SHALL be able to mark named records that the server prove
 #### Scenario: Forged mark on a data key
 - **WHEN** A person who can write to the backup target sets the mark on a good data key and corrects each digest of the backup.
 - **THEN** A server without the key of that record refuses the restore. A server with it restores the backup, the record has no mark, and a later start without that key is refused.
+
+#### Scenario: Forged mark on an item key
+- **WHEN** A person who can write to the backup target sets the mark on a good item key whose blob is in the backup, a server with both keys restores the backup, and a server with the new key alone starts.
+- **THEN** The record has no mark, and the start writes the warning with the ID of the old key and counts this item key.
 
 #### Scenario: Missing blob with another content
 - **WHEN** The blob of a marked item key is missing, and the content of the record is `state`, empty or unknown.

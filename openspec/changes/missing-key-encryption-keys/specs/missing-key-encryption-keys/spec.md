@@ -49,20 +49,16 @@ When a restore request names each missing key and each of them wraps item keys o
 - **THEN** the restore succeeds, the records of the held key open, and the server starts again without the setting
 
 #### Scenario: Item key that protects state in a backup
-- **WHEN** the request names a missing key that wraps an item key with the content `state`, with no content in a backup of the current schema, or with an unknown content
+- **WHEN** the request names a missing key that wraps an item key with the content `state`, with an empty content or with an unknown content
 - **THEN** the restore refuses before maintenance mode, its answer shows the key as not acceptable, and the live data stays the same
 
-#### Scenario: Backup from before the content column
-- **WHEN** a backup of an older schema has item keys of the kinds `state`, `plan` and `job-log`
-- **THEN** the restore reads them as event logs, plans and job logs, and an operator can accept their missing key
+#### Scenario: Backup row with no content field
+- **WHEN** a row of an item key in a backup has no content field, because the backup is from before the column or because a person removed the field
+- **THEN** the restore refuses the backup as damaged before maintenance mode, and the live data stays the same
 
 #### Scenario: Changed content in a backup with the key held
 - **WHEN** a person who can write to the target changes the content of an item key from `state` to `events` and corrects each digest, and the server holds the key
 - **THEN** the item key does not open, and no read gives its content
-
-#### Scenario: Changed content in a backup with the key lost
-- **WHEN** the same change is made, the server does not hold the key, the request names it, and the backup has a state row that is sealed with that item key
-- **THEN** the restore refuses before maintenance mode, because the state row and the content disagree
 
 #### Scenario: Next restore
 - **WHEN** a later restore of a backup with the same missing key does not name it
@@ -79,6 +75,10 @@ The server SHALL store the content of each item key, and SHALL refuse to seal st
 #### Scenario: State under an exempt key
 - **WHEN** code asks the sealer to seal state with the item key of an update whose record has the content `events`
 - **THEN** the sealer returns an error and seals nothing
+
+#### Scenario: State before its compare exists
+- **WHEN** code asks for a new item key with the content `state`, or asks the sealer to seal state, and the restore has no compare of the content with the state rows
+- **THEN** the sealer returns an error, makes no key and seals nothing
 
 ### Requirement: Show the accepted keys
 

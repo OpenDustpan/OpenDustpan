@@ -235,7 +235,7 @@ An Opus review (rev2) of version 8 found the gaps below. Each rule follows from 
 
 ## What the third review changed
 
-- **A mark never relaxes the key check.** The earlier text let a restore go on without the old key when only marked records named it. A backup is not authenticated (issue #5708), so a forged mark could hide a readable record. Now a restore needs the key of each record, marked or not. Only a key that the operator names, for item keys only, can be missing (the change `missing-key-encryption-keys`). A restore clears the marks of data keys (design decision 19, rules 8 and 9).
+- **A mark never relaxes the key check.** The earlier text let a restore go on without the old key when only marked records named it. A backup is not authenticated (issue #5708), so a forged mark could hide a readable record. Now a restore needs the key of each record, marked or not. Only a key that the operator names, for item keys only, can be missing (the change `missing-key-encryption-keys`). A restore clears each mark, except the mark of an item key whose key blob is missing in the backup (design decision 19, rules 8 and 9).
 - **A lost old key.** When each unmarked record has moved, a server with the new key alone starts and finishes the rotation (design decision 10, row 5a).
 - **A backup with two old IDs.** The start warns about it, and the docs page gives the path through an empty installation (design decision 10).
 - **ADR 151 is approved by the owner.** So the missing key file of a marked item key is a question for the owner (Q-5).
