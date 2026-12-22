@@ -665,3 +665,21 @@ func errorWithAny(errs []error, secrets []string) error {
 
 	return nil
 }
+
+// TestBranchHeadRefusesAnswer proves that a head that is not a full commit ID never
+// leaves the adapter.
+func TestBranchHeadRefusesAnswer(t *testing.T) {
+	t.Parallel()
+
+	for _, id := range []string{"", "main", strings.Repeat("a", 39), strings.Repeat("A", 40), strings.Repeat("a", 5000)} {
+		o := openHost(t, forge.AuthToken)
+		if err := o.host.PushID(conformanceRepo, "main", id); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, err := o.fg.BranchHead(t.Context(), conformanceRepo, "main"); got != "" ||
+			!errors.Is(err, forge.ErrUnavailable) {
+			t.Errorf("BranchHead with the answer %.50q = %.50q, %v; want ErrUnavailable", id, got, err)
+		}
+	}
+}

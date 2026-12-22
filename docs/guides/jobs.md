@@ -13,7 +13,7 @@ To try the commands on your machine, see [Start a local server for these guides]
 | `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/confirmations` | the run action of the job operation | the unit of the job |
 | `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/log-redactions` | `unit:redact` | the unit of the job |
 
-## Start a job on a fixed commit
+## Start a job on one commit
 
 A job on a [Git host connection](connect-github.md) runs on one commit. The
 server reads the commit of the `ref` when you start the job, so a later push
@@ -33,9 +33,9 @@ Read the job. The field `location.revision` is the commit, and
 
 | Answer | What to do |
 | --- | --- |
-| 422 with the code `job.ref-not-found` | Check the `ref`, the `repository` and the access of the connection. |
+| 422 with the code `job.ref-not-found` | Name a `ref` and a `repository` that exist, and give the connection access to the repository. |
 | 503 with the code `job.source-unavailable` | Wait for the time in the header `Retry-After`, and start the job again. |
-| 403 with the code `access.denied` | Check that the namespace can use the connection, and that you hold `unit:define-steps`. |
+| 403 with the code `access.denied` | The namespace must be able to use the connection, and you need `unit:define-steps`. |
 
 [The commit of a job](../reference/jobs-api.md#the-commit-of-a-job) has the
 rules.

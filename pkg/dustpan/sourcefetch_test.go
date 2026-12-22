@@ -123,6 +123,7 @@ func newFetchWorld(t *testing.T) *fetchWorld {
 		func(*sqlite.Store) dustpan.Option { return dustpan.WithBlobStore(blobs) },
 		func(*sqlite.Store) dustpan.Option { return dustpan.WithListenAddr("127.0.0.1:0") },
 		func(s *sqlite.Store) dustpan.Option { return dustpan.WithIssuerStore(s.Issuer()) },
+		func(s *sqlite.Store) dustpan.Option { return dustpan.WithSourceFilters(s.SourceFilters()) },
 		func(s *sqlite.Store) dustpan.Option { return dustpan.SourceSnapshotsOption(s.SourceSnapshots()) },
 	)
 

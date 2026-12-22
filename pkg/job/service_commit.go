@@ -326,7 +326,7 @@ func resolveError(ctx, callCtx context.Context, err error, missing *RefNotFoundE
 // commit the job has, how the server found it, and whether the server gets the
 // code of the commit.
 func (c *startCode) audit(spec *Spec) []audit.Change {
-	snapshot := "none: the server does not fetch the code of this job"
+	snapshot := "none: the server does not get the code of this job"
 	if c.fetch != nil {
 		snapshot = "linked"
 	}

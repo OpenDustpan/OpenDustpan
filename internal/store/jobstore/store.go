@@ -663,12 +663,8 @@ func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Jo
 		return first, false, err
 	}
 
-	if unitErr := checkUnitNamespace(ctx, tx, j, req.fence.Namespace); unitErr != nil {
-		return job.Job{}, false, unitErr
-	}
-
-	if limitErr := checkLimits(ctx, tx, j.Spec.Unit.Namespace(), j.Spec.Unit.UnitID()); limitErr != nil {
-		return job.Job{}, false, limitErr
+	if newErr := checkNew(ctx, tx, j, req.fence.Namespace); newErr != nil {
+		return job.Job{}, false, newErr
 	}
 
 	if kindErr := checkCreateNoneKind(ctx, tx, j); kindErr != nil {
@@ -709,6 +705,15 @@ func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Jo
 	}
 
 	return stored, true, tx.AppendAudit(ctx, e)
+}
+
+// checkNew checks the unit and the limits of a new job j of the namespace ns.
+func checkNew(ctx context.Context, tx Tx, j *job.Job, ns namespace.Name) error {
+	if err := checkUnitNamespace(ctx, tx, j, ns); err != nil {
+		return err
+	}
+
+	return checkLimits(ctx, tx, j.Spec.Unit.Namespace(), j.Spec.Unit.UnitID())
 }
 
 // createOnce stores the job of req in one transaction, or returns the job that

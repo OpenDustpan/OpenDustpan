@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/source"
 )
 
 const (
@@ -235,6 +236,9 @@ func TestJobCommitsNamedCommit(t *testing.T) {
 	}
 }
 
+// noFilters is a set store of source filters.
+type noFilters struct{ source.Filters }
+
 // TestSetJobSource proves that only a server with connections asks a Git host for
 // the commit of a job.
 func TestSetJobSource(t *testing.T) {
@@ -245,16 +249,25 @@ func TestSetJobSource(t *testing.T) {
 		svc services
 	)
 
-	setJobSource(&c, svc)
+	cfg := defaultSettings()
+
+	setJobSource(&c, svc, cfg)
 
 	if c.ResolveCommit != nil {
 		t.Error("a server with no connections asks a Git host for a commit")
 	}
 
 	svc.forgeSvc = new(forge.Service)
-	setJobSource(&c, svc)
+	setJobSource(&c, svc, cfg)
 
 	if c.ResolveCommit == nil {
 		t.Error("a server with connections asks no Git host for a commit")
+	}
+
+	cfg.sourceFilters = noFilters{Filters: nil}
+	setJobSource(&c, svc, cfg)
+
+	if c.SourceFilter != nil {
+		t.Error("a server that runs no fetch starts one")
 	}
 }

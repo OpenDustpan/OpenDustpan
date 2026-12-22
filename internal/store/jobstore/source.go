@@ -108,6 +108,9 @@ func startSource(ctx context.Context, tx Tx, req *createRequest) error {
 	case err != nil:
 		return fmt.Errorf("begin the source snapshot of job %s: %w", id, err)
 	case !created:
+		// Defense in depth: the key of the operation is the ID of the snapshot, so
+		// a second start of it would find the first. This case stays so that a job
+		// on a snapshot of another job never writes a fetch.
 		return nil
 	}
 

@@ -94,11 +94,17 @@ func commitError(err error) error {
 // start fixes the commit of its ref. A server with no connections has no
 // location that names one: the planner refuses it.
 //
-// SourceFilter stays nil until the server runs the fetch of a source snapshot: an
-// operation that no runner knows would wait without an end. The audit entry of
-// each start says that the job has no source snapshot.
-func setJobSource(c *job.ServiceConfig, svc services) {
-	if svc.forgeSvc != nil {
-		c.ResolveCommit = jobCommits{open: svc.forgeSvc.Open}.resolve
+// SourceFilter stays nil on a server whose worker does not run the fetch of a
+// source snapshot: an operation that no runner knows would wait without an end.
+// The audit entry of each start then says that the job has no source snapshot.
+func setJobSource(c *job.ServiceConfig, svc services, cfg *settings) {
+	if svc.forgeSvc == nil {
+		return
+	}
+
+	c.ResolveCommit = jobCommits{open: svc.forgeSvc.Open}.resolve
+
+	if cfg.sourceFilters != nil && fetchesSource(cfg, svc) {
+		c.SourceFilter = cfg.sourceFilters.Filter
 	}
 }

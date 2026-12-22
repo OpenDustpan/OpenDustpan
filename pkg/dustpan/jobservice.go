@@ -101,7 +101,7 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 
 	setJobRefProtected(&svcCfg, cfg)
 
-	setJobSource(&svcCfg, svc)
+	setJobSource(&svcCfg, svc, cfg)
 
 	if err := setJobArtifacts(&svcCfg, svc, cfg); err != nil {
 		return nil, err
