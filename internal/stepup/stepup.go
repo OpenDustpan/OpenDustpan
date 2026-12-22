@@ -872,8 +872,8 @@ type TOTPStore interface {
 	// RemoveTOTP deletes the active factor r.ID of the person r.PersonID, adds
 	// 1 to the session generation of the person for session.BumpFactor, and
 	// appends e and the entry of the bump, in one transaction. It returns the
-	// new generation, so every other sign-in of the person ends. It keeps a
-	// pending factor. It returns ErrInvalid for an ID that is not valid, with
+	// new generation, so every other sign-in of the person ends. The new
+	// generation ends a pending factor too. It returns ErrInvalid for an ID that is not valid, with
 	// the rule of BeginTOTPAttempt, and ErrNotFound for no active factor with
 	// that ID, also when another person holds it. Both append refusal instead
 	// of e. With an r.Generation other than 0, it returns

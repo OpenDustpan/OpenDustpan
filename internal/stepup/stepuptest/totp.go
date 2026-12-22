@@ -219,7 +219,7 @@ func totpRefusalCases() []totpCase {
 			test: testAcceptForeignRefusal,
 		},
 		{
-			name: "RemoveTOTP: a remove deletes the active factor, keeps the pending one and adds 1 to the session generation",
+			name: "RemoveTOTP: a remove deletes the active factor, ends the pending one and adds 1 to the session generation",
 			test: testRemove,
 		},
 		{

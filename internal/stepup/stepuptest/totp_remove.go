@@ -39,9 +39,7 @@ func testRemove(t *testing.T, s TOTPStore) {
 	countAbout(t, s, got.refusal, 0)
 	wantErr(t, "factor after a remove", errOf(s.TOTP(t.Context(), personOne)), stepup.ErrNotFound)
 	f.refuseAccept(live, firstStep, at, stepup.ErrNotFound)
-	if again := f.confirmWith(factorTwo, confirmStep, 3); again.err != nil || again.generation != 4 {
-		t.Fatalf("confirm of the pending factor = generation %d, %v; want 4", again.generation, again.err)
-	}
+	wantErr(t, "confirm of the pending factor", f.confirmWith(factorTwo, confirmStep, 3).err, stepup.ErrNotFound)
 }
 
 func testRemoveOther(t *testing.T, s TOTPStore) {
