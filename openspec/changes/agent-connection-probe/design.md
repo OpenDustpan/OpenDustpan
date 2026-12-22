@@ -16,6 +16,38 @@ A probe turns a connection document into a result that an operator can read. It 
 10. The cancel is a state of the probe row. A step reads the state at its start and ends with `canceled` when it is set. A canceled probe's last step finds no pending document and changes nothing.
 11. The audit entry of a probe with no store holds the result of each check and no value, no prompt, no answer and no error text of the server (decision 33).
 
+## Ledger implementation choices
+
+These defaults are implementation choices. ADR 129 decisions 22, 30 and 31
+give the request ID, the calls and their key. Attempts start at one.
+Only tools and cache have a second call. Reach, transport and usage make
+no separate model call. The store accepts zero counts when usage is absent.
+It bounds each count at the largest signed 64-bit integer divided by 28.
+This leaves room for four counts on each of seven calls.
+
+Keep the model label exactly as supplied, up to 1,024 UTF-8 bytes, with
+no control characters or blank label. This limits provider data while
+allowing qualified model names. Use the adapter's 128-byte request ID
+allowlist. An empty ID means that the adapter returned none. The future
+executor must filter provider data before it records the response.
+A value that the ledger still refuses must not cost the charge: the executor
+records an empty request ID, or the model name of the document, in its place.
+
+The probe table and the ledger share a transaction lock. A call cannot
+predate the start. Cancellation stops new work. It does not erase the cost
+of a call in flight, as for lost claims in ADR 120 decision 20. The store
+cannot prove dispatch or distinguish a late charge from a new call.
+Only the executor can check cancellation and authority before dispatch.
+
+The ledger is installation data. A portable backup keeps it and drops
+probe state. A restore checks each
+row with the rules of a write and refuses the backup when a row fails.
+A new start cannot reuse an ID with historical usage.
+A primary key and a targeted conflict clause keep the first charge,
+including its support ID. See PostgreSQL 18 INSERT, ON CONFLICT, and
+SQLite UPSERT (upsert1.test). This follows the existing InsertAgentProbe
+queries. Other failures abort the write.
+
 ## Structure
 
 ```go
@@ -40,6 +72,7 @@ type CheckResult struct {
 }
 
 type Probes interface {
+    RecordProbeUsage(ctx context.Context, rec ProbeUsage) error
     Start(ctx context.Context, in ProbeInput) (ProbeID, error) // ErrProbeRateLimited{RetryAfter}
     Get(ctx context.Context, id ProbeID) (ProbeResult, error)  // ErrProbeNotFound
 }
@@ -81,7 +114,7 @@ Error codes are in `internal/errcode/testdata/catalog/agent-probe.txt`.
 | start rate | Limit | 6 starts in a minute, counted in the store transaction | `TestProbeStart_RateLimit_TwoInstances` |
 | stale version | Store | The promote step compares `If-Match` in its transaction | `TestProbe_Promote_StaleVersion` |
 | canceled probe | Store | A step reads the cancel state; the last step changes nothing | `TestProbe_Canceled_NoWrite` |
-| ledger row | Store | The key of probe, check and attempt; a repeat changes nothing | `TestProbe_LedgerRow_Idempotent` |
+| ledger row | Store | The key of probe, check and attempt; a repeat changes nothing | `TestAgentProbeUsage` |
 | credential | Use | The step opens the secret at the call; no value in a log, an error or an audit entry | `TestProbe_NoValueInOutput` |
 | route | Authorization | `server:manage-agent` at the handler, for `@server` | `TestProbeRoutes_Forbidden` |
 | every guard | Fail closed | An error or an unknown state denies and writes an audit entry | `TestFailClosed_Table` |

@@ -11,9 +11,9 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 )
 
-// auditPageQuery returns the text of the query ListAuditEntriesBefore from
+// auditPageQuery returns the text of the query with name from
 // queries.sql, so the plan test reads the query that the store runs.
-func auditPageQuery(t *testing.T) string {
+func auditPageQuery(t *testing.T, name string) string {
 	t.Helper()
 
 	raw, err := os.ReadFile("queries.sql")
@@ -21,9 +21,9 @@ func auditPageQuery(t *testing.T) string {
 		t.Fatalf("read queries.sql: %v", err)
 	}
 
-	_, block, ok := strings.Cut(string(raw), "-- name: ListAuditEntriesBefore :many\n")
+	_, block, ok := strings.Cut(string(raw), "-- name: "+name+" :many\n")
 	if !ok {
-		t.Fatal("queries.sql has no ListAuditEntriesBefore")
+		t.Fatalf("queries.sql has no %s", name)
 	}
 
 	block, _, _ = strings.Cut(block, "\n\n")
@@ -52,8 +52,8 @@ func checkQueryGuards(t *testing.T, query string, guards ...string) {
 }
 
 // seedAuditRows opens a store at a copy of the template, so the schema
-// exists, and adds 20,000 entries of the namespace acme through a second
-// connection.
+// exists, and adds 20,000 entries of 100 objects of the namespace acme through
+// a second connection.
 func seedAuditRows(t *testing.T) *sql.DB {
 	t.Helper()
 
@@ -84,8 +84,8 @@ func seedAuditRows(t *testing.T) *sql.DB {
 
 	_, err = conn.ExecContext(t.Context(), `
 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
-INSERT INTO audit_entries (namespace, sequence, subject, action, object, at_ms, channel, kind, outcome, hash)
-SELECT 'acme', i, 'user', 'unit:decrypt', 'obj', i, 'api', 'reveal', 'success', 'h' FROM n`)
+INSERT INTO audit_entries (namespace, sequence, subject, action, object, at_ms, channel, kind, outcome, hash, object_id)
+SELECT 'acme', i, 'user', 'unit:decrypt', 'obj', i, 'api', 'reveal', 'success', 'h', 'stk-' || (i % 100) FROM n`)
 	if err != nil {
 		t.Fatalf("seed audit entries: %v", err)
 	}
@@ -93,11 +93,11 @@ SELECT 'acme', i, 'user', 'unit:decrypt', 'obj', i, 'api', 'reveal', 'success', 
 	return conn
 }
 
-// explainPlan returns the lines of the plan of query for a page below 15000.
-func explainPlan(t *testing.T, conn *sql.DB, query string) string {
+// explainPlan returns the lines of the plan of query with args.
+func explainPlan(t *testing.T, conn *sql.DB, query string, args ...any) string {
 	t.Helper()
 
-	rows, err := conn.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, "acme", 15000, 51)
+	rows, err := conn.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
 	if err != nil {
 		t.Fatalf("explain: %v", err)
 	}
@@ -173,11 +173,11 @@ func TestListPlanUsesThePrimaryKey(t *testing.T) {
 	t.Parallel()
 
 	conn := seedAuditRows(t)
-	query := auditPageQuery(t)
+	query := auditPageQuery(t, "ListAuditEntriesBefore")
 
 	checkQueryGuards(t, query, "namespace = ?", "sequence < ?", "LIMIT ?")
 
-	plan := explainPlan(t, conn, query)
+	plan := explainPlan(t, conn, query, "acme", 15000, 51)
 
 	// SQLite names the index of the primary key (namespace, sequence) of a
 	// table with a row ID. The test reads the name from the database.
@@ -186,5 +186,25 @@ func TestListPlanUsesThePrimaryKey(t *testing.T) {
 
 	if !strings.Contains(plan, want) || strings.Contains(plan, "USE TEMP B-TREE") {
 		t.Fatalf("plan = %q, want a search by the primary key and no temporary B-tree", plan)
+	}
+}
+
+// TestListObjectPlanUsesTheIndex proves that the page query of one object
+// searches the index audit_entries_ns_object by all its columns and holds no
+// temporary B-tree for a sort.
+func TestListObjectPlanUsesTheIndex(t *testing.T) {
+	t.Parallel()
+
+	conn := seedAuditRows(t)
+	query := auditPageQuery(t, "ListAuditEntriesOfObjectBefore")
+
+	checkQueryGuards(t, query, "namespace = ?", "object_id = ?", "sequence < ?", "LIMIT ?")
+
+	plan := explainPlan(t, conn, query, "acme", "stk-7", 15000, 51)
+
+	const want = "SEARCH audit_entries USING INDEX audit_entries_ns_object (namespace=? AND object_id=? AND sequence<?)"
+
+	if !strings.Contains(plan, want) || strings.Contains(plan, "USE TEMP B-TREE") {
+		t.Fatalf("plan = %q, want a search by audit_entries_ns_object and no temporary B-tree", plan)
 	}
 }
