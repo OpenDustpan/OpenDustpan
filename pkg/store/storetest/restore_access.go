@@ -563,8 +563,7 @@ func checkKeptStacks(t *testing.T, s RestoreStore, seed *backupSeed, extra stack
 
 // checkKeptAccess proves the keep restore kept every access change: the
 // token, the grant, the role, the group, the ended membership, the
-// recreated principal, the ended session, the live sign-in request, and
-// both policies.
+// recreated principal, the ended session and both policies.
 func checkKeptAccess(t *testing.T, ports keepAccessPorts, want backupAccess) {
 	t.Helper()
 

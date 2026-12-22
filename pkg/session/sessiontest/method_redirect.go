@@ -243,6 +243,10 @@ func redirectErrorCases() []redirectCase {
 		{name: "ABeginWithHostileInputIsErrMethodInput", when: nil, run: rdABeginWithHostileInputIsErrMethodInput},
 		// Layer 4: the binding to the browser.
 		{name: "AnotherStateIsErrRequestBinding", when: nil, run: rdAnotherStateIsErrRequestBinding},
+		{
+			name: "AnotherStateDigestIsErrRequestBinding", when: nil,
+			run: rdAnotherStateDigestIsErrRequestBinding,
+		},
 		{name: "ANilPendingRequestIsErrRequestBinding", when: nil, run: rdANilPendingRequestIsErrRequestBinding},
 		{
 			name: "APendingRequestOfAnotherProviderIsErrRequestBinding", when: nil,
@@ -287,8 +291,11 @@ func rdBeginKeepsTheStateInThePendingRequest(t *testing.T, f RedirectFixture) {
 	r := begin(t, f, false)
 
 	p := r.Pending
-	if p.State != suiteState || p.ProviderID != f.ProviderID || p.StartedAt.IsZero() || p.Fresh ||
-		p.PrincipalID != "" || p.SignInID != "" {
+	if p.State != suiteState || p.StateDigest != session.StateDigest(suiteState) || p.ProviderID != f.ProviderID ||
+		p.StartedAt.IsZero() ||
+		p.Fresh ||
+		p.PrincipalID != "" ||
+		p.SignInID != "" {
 		t.Fatalf("pending = state %q, provider %q, started %v, fresh %v", p.State, p.ProviderID,
 			p.StartedAt, p.Fresh)
 	}
@@ -545,6 +552,22 @@ func rdAnotherStateIsErrRequestBinding(t *testing.T, f RedirectFixture) {
 	r := begin(t, f, false)
 	cb := f.Answer(t, r, alice())
 	cb.State = "YW5vdGhlci1zdGF0ZS1vZi1hbm90aGVyLWJyb3dzZXI"
+
+	a, err := f.Method.Finish(t.Context(), cb)
+	checkRefused(t, a, err, session.ErrRequestBinding)
+}
+
+// rdAnotherStateDigestIsErrRequestBinding is the case AnotherStateDigestIsErrRequestBinding.
+// The state of the pending request agrees with the callback, as it does when the
+// caller copies it from the callback. The digest of the sealed request does not.
+func rdAnotherStateDigestIsErrRequestBinding(t *testing.T, f RedirectFixture) {
+	t.Helper()
+
+	r := begin(t, f, false)
+	cb := f.Answer(t, r, alice())
+	pending := *cb.Pending
+	pending.StateDigest[0] ^= 1
+	cb.Pending = &pending
 
 	a, err := f.Method.Finish(t.Context(), cb)
 	checkRefused(t, a, err, session.ErrRequestBinding)

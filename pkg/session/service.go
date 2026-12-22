@@ -64,8 +64,8 @@ type SessionsConfig struct {
 	Now        func() time.Time
 }
 
-// Sessions starts, checks and ends console sessions, and keeps the sign-in
-// requests between the start and the callback of a sign-in.
+// Sessions starts, checks and ends console sessions. It also makes and checks
+// the sign-in request, which the browser keeps sealed.
 type Sessions struct {
 	store      Store
 	providers  ProviderSessionStore

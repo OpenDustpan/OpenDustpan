@@ -7,7 +7,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 )
 
-// Store is the persistence port for sessions and sign-in requests. Sessions
+// Store is the persistence port for sessions. Sessions
 // belong to the installation, so no write carries a namespace fence.
 //
 // Each change of a session takes the audit entry of the change, in the scope

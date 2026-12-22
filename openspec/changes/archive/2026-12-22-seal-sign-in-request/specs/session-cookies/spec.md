@@ -31,3 +31,15 @@ The callback SHALL compare the digest of the `state` query parameter with the di
 #### Scenario: Key ring that fails at the callback
 - **WHEN** the key ring cannot open the cookie
 - **THEN** the callback is refused
+
+### Requirement: Callbacks stay in the sign-in budget
+
+The callback SHALL take one unit of the sign-in budget of the client address before it calls the identity provider. It SHALL give the unit back when the sign-in works, and SHALL keep it when the sign-in fails.
+
+#### Scenario: Many callbacks at once
+- **WHEN** an address sends more callbacks at once than its budget holds, and each has a wrong code
+- **THEN** only as many as the budget holds reach the identity provider, and each other one gets 429
+
+#### Scenario: Sign-ins that work
+- **WHEN** an address finishes more sign-ins than its budget holds, and each one works
+- **THEN** no callback is refused for the budget

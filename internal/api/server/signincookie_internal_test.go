@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -54,6 +55,7 @@ func requestCookieFixture(t *testing.T, now time.Time) (*Handler, session.Begin)
 	}
 
 	h := new(Handler)
+	h.logger = slog.New(slog.DiscardHandler)
 	h.signIn = new(signInState)
 	h.signIn.sessions = sessions
 
@@ -139,4 +141,31 @@ func callbackRequest(t *testing.T, state session.Secret) *http.Request {
 	r.AddCookie(browserCookie(SignInCookie, "sealed", session.RequestLifetime, http.SameSiteLaxMode))
 
 	return r
+}
+
+// TestUnopenedCookieIsLoggedForTheRingOnly proves that the log names a key ring
+// that fails, and that a hostile cookie writes no line.
+func TestUnopenedCookieIsLoggedForTheRingOnly(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{err: session.ErrRingStale, want: true},
+		{err: session.ErrCookieKeyUnknown, want: true},
+		{err: session.ErrCookieMalformed, want: false},
+		{err: session.ErrCookieOpen, want: false},
+		{err: session.ErrCookieExpired, want: false},
+	} {
+		var log strings.Builder
+
+		h := new(Handler)
+		h.logger = slog.New(slog.NewTextHandler(&log, nil))
+		h.warnUnopened(t.Context(), "corp", tc.err)
+
+		if got := strings.Contains(log.String(), "the sign-in request cookie does not open"); got != tc.want {
+			t.Errorf("log for %v = %q, want a line: %v", tc.err, log.String(), tc.want)
+		}
+	}
 }

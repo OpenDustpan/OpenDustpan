@@ -899,8 +899,7 @@ func sqliteClaimBackupTables() []sqliteBackupTable {
 	}
 }
 
-// sqliteSessionBackupTables lists the column lists of the session and
-// sign-in request tables.
+// sqliteSessionBackupTables lists the column lists of the session tables.
 func sqliteSessionBackupTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{

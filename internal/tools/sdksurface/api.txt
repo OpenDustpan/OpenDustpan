@@ -3257,6 +3257,7 @@ func (*pkg/secret/secrettest.MismatchCounts).InvalidOf(ns pkg/namespace.ID) int
 func (*pkg/secret/secrettest.MismatchCounts).Of(ns pkg/namespace.ID) int
 func (*pkg/secret/secrettest.MismatchCounts).RecordInvalidRecord(_ context.Context, ns pkg/namespace.ID, op string) error
 func (*pkg/secret/secrettest.MismatchCounts).RecordMismatch(_ context.Context, ns pkg/namespace.ID, op string) error
+func (*pkg/session.PendingRedirect).MatchState(state string) bool
 func (*pkg/session.Policies).Now() time.Time
 func (*pkg/session.Policies).Policy(ctx context.Context) (pkg/session.Policy, error)
 func (*pkg/session.Policies).SetPolicy(ctx context.Context, e pkg/audit.Entry, c pkg/session.PolicyChange) (pkg/session.Policy, error)
@@ -5450,6 +5451,7 @@ func pkg/session.Ref(id string) string
 func pkg/session.SecretScope(id string) string
 func pkg/session.SettingDeclarations() []pkg/setting.Declaration
 func pkg/session.SortKeys(ks []pkg/session.WrappedKey)
+func pkg/session.StateDigest(state string) pkg/session.Digest
 func pkg/session.SubjectPrefix(id string) string
 func pkg/session.ValidBumpCause(c pkg/session.BumpCause) error
 func pkg/session.ValidEndReason(r pkg/session.EndReason) error
@@ -7597,7 +7599,7 @@ type pkg/session.Owner struct{ActiveAt time.Time; DisabledAt time.Time; ID strin
 type pkg/session.Password struct{}
 type pkg/session.PasswordMethod interface{Kind() pkg/session.MethodKind; Verify(ctx context.Context, c pkg/session.Credentials, gate pkg/session.BindGate) (pkg/session.Assertion, error)}
 type pkg/session.PendingClaims struct{CreatedAt time.Time; ExpiresAt time.Time; AuthTime time.Time; PrincipalID string; Provider string; Restriction pkg/session.Restriction; Generation uint64; RefreshKey pkg/session.Thumbprint}
-type pkg/session.PendingRedirect struct{StartedAt time.Time; ProviderID string; State string; Nonce string; Verifier string; RequestID string; PrincipalID string; SignInID string; Fresh bool}
+type pkg/session.PendingRedirect struct{StartedAt time.Time; ProviderID string; State string; StateDigest pkg/session.Digest; Nonce string; Verifier string; RequestID string; PrincipalID string; SignInID string; Fresh bool}
 type pkg/session.Policies struct{}
 type pkg/session.Policy struct{UpdatedAt time.Time; Limits pkg/session.Limits; FreshAuth time.Duration; FreshAuthDefault bool}
 type pkg/session.PolicyChange struct{Idle *time.Duration; MaxLength *time.Duration; FreshAuth *time.Duration}

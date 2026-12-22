@@ -53,7 +53,7 @@ type passkeySignInEnv struct {
 
 // newPasskeyLimiter returns a budget that refuses nothing and counts.
 func newPasskeyLimiter() *fakeLimiter {
-	return &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
+	return &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false}
 }
 
 // newPasskeySignInEnv builds the handler and registers a passkey for the local

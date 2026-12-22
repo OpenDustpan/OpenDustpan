@@ -540,3 +540,78 @@ func TestSharedBudgetStaysInItsScope(t *testing.T) {
 		t.Fatalf("counts = %v, want two misses under the exhausted scope and one under the other", counter.counts)
 	}
 }
+
+// TestTakeHoldsAUnitUntilTheStepEnds proves that a step in progress holds its
+// unit, that a released unit comes back, and that a failed one stays spent.
+func TestTakeHoldsAUnitUntilTheStepEnds(t *testing.T) {
+	t.Parallel()
+
+	g := newGate(t, &countingAuthenticator{lookups: atomic.Int64{}}, newClock(),
+		gateOptions{penalty: time.Millisecond, maxWaiting: 4, maxSources: 0})
+	ctx := authgate.WithRequest(t.Context(), "192.0.2.1")
+
+	units := make([]*authgate.Unit, 3)
+	for i := range units {
+		u, err := g.Take(ctx)
+		if err != nil {
+			t.Fatalf("take %d: %v", i, err)
+		}
+
+		units[i] = u
+	}
+
+	gone := authgate.WithRequest(canceled(t), "192.0.2.1")
+	if _, err := g.Take(gone); !errors.Is(err, identity.ErrRateLimited) {
+		t.Fatalf("take with the budget in flight = %v, want ErrRateLimited", err)
+	}
+
+	units[0].Release()
+
+	if u, err := g.Take(gone); err != nil {
+		t.Fatalf("take after a release = %v, want nil", err)
+	} else {
+		u.Fail()
+		u.Release()
+	}
+
+	units[1].Fail()
+	units[1].Release()
+	units[2].Fail()
+	units[2].Release()
+
+	if err := g.Admit(gone); !errors.Is(err, identity.ErrRateLimited) {
+		t.Fatalf("admit after three failures = %v, want ErrRateLimited", err)
+	}
+
+	// Over the budget, the step waits the penalty and holds no unit.
+	u, err := g.Take(ctx)
+	if err != nil {
+		t.Fatalf("take after the penalty: %v", err)
+	}
+
+	u.Fail()
+	u.Release()
+
+	if err := g.Admit(gone); !errors.Is(err, identity.ErrRateLimited) {
+		t.Fatalf("admit after the penalty step failed = %v, want ErrRateLimited", err)
+	}
+}
+
+// TestTakeWithoutARequest proves that Take admits a context with no request and
+// that its unit counts nothing.
+func TestTakeWithoutARequest(t *testing.T) {
+	t.Parallel()
+
+	g := newGate(t, &countingAuthenticator{lookups: atomic.Int64{}}, newClock(),
+		gateOptions{penalty: time.Millisecond, maxWaiting: 4, maxSources: 0})
+
+	for range 5 {
+		u, err := g.Take(canceled(t))
+		if err != nil {
+			t.Fatalf("take: %v", err)
+		}
+
+		u.Fail()
+		u.Release()
+	}
+}

@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/jobproxysvc"
@@ -52,6 +53,8 @@ const (
 // fakeLimiter records the failures of the sign-in routes, and refuses
 // each request when refuse is set.
 type fakeLimiter struct {
+	// gate, when it is not nil, answers Take in place of the fake.
+	gate     *authgate.Gate
 	mu       sync.Mutex
 	failures int
 	refuse   bool
@@ -66,6 +69,18 @@ func (l *fakeLimiter) Admit(context.Context) error {
 	}
 
 	return nil
+}
+
+func (l *fakeLimiter) Take(ctx context.Context) (*authgate.Unit, error) {
+	if l.gate != nil {
+		return l.gate.Take(ctx)
+	}
+
+	if err := l.Admit(ctx); err != nil {
+		return nil, err
+	}
+
+	return authgate.NewUnit(func() { l.Fail(ctx) }, func() {}), nil
 }
 
 func (l *fakeLimiter) Fail(context.Context) {
@@ -329,7 +344,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		t.Fatalf("sessions: %v", err)
 	}
 
-	limiter := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
+	limiter := &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false}
 	principals := principalsOf(t, st, opts)
 
 	policyRoutes := policies
@@ -1238,6 +1253,109 @@ func TestSignInCallbackWorksOnce(t *testing.T) {
 	}
 }
 
+// TestCallbacksAtOnceStayInTheBudget proves that one start does not let an
+// address drive many token requests: of the callbacks that come at once, only as
+// many as the budget holds reach the identity provider.
+func TestCallbacksAtOnceStayInTheBudget(t *testing.T) {
+	t.Parallel()
+
+	const burst, callbacks = 3, 40
+
+	e := newSignInEnv(t, true)
+
+	e.limiter.gate = callbackGate(t, e, burst)
+
+	binding, authURL := e.start(t, "")
+	q := e.authorize(t, authURL)
+	q.Set("code", "not-a-code")
+
+	codes := make(chan int, callbacks)
+
+	var wg sync.WaitGroup
+
+	for range callbacks {
+		wg.Go(func() {
+			codes <- e.callbackFrom(t, "192.0.2.1", q, binding).Code
+		})
+	}
+
+	wg.Wait()
+	close(codes)
+
+	got := map[int]int{}
+	for code := range codes {
+		got[code]++
+	}
+
+	if got[http.StatusBadRequest] != burst || got[http.StatusTooManyRequests] != callbacks-burst {
+		t.Fatalf("answers = %v, want %d of 400 and %d of 429", got, burst, callbacks-burst)
+	}
+}
+
+// TestCallbackReleasesItsUnit proves that a sign-in that works gives its unit of
+// the budget back.
+func TestCallbackReleasesItsUnit(t *testing.T) {
+	t.Parallel()
+
+	const burst, signIns = 2, 4
+
+	e := newSignInEnv(t, true)
+	e.limiter.gate = callbackGate(t, e, burst)
+
+	for i := range signIns {
+		binding, authURL := e.start(t, "")
+
+		if rec := e.callbackFrom(t, "192.0.2.1", e.authorize(t, authURL), binding); rec.Code != http.StatusSeeOther {
+			t.Fatalf("callback %d = %d, want 303: %s", i, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// callbackGate returns the gate that the server uses for the callbacks, with
+// room for burst failures.
+func callbackGate(t *testing.T, e signInEnv, burst int) *authgate.Gate {
+	t.Helper()
+
+	g, err := authgate.NewRefusing(authgate.Config{
+		Next: unusedAuthenticator{}, Charge: nil, Logger: nil, Now: e.clock.Now, Failures: nil, Window: 0,
+		CounterErrors: nil, Scope: "", Burst: burst, Refill: time.Hour, Penalty: 0, MaxWaiting: 0, MaxSources: 0,
+	})
+	if err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+
+	return g
+}
+
+// callbackFrom sends a callback from the client address source. Its context
+// ends after 10 seconds, so a request that waits for a unit does not hang.
+func (e signInEnv) callbackFrom(
+	t *testing.T, source string, q url.Values, binding *http.Cookie,
+) *httptest.ResponseRecorder {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(authgate.WithRequest(t.Context(), source), 10*time.Second)
+	defer cancel()
+
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/server/sign-in/corp/callback?"+q.Encode(),
+		http.NoBody)
+	req.AddCookie(binding)
+
+	rec := httptest.NewRecorder()
+	e.handler.ServeHTTP(rec, req)
+
+	return rec
+}
+
+// unusedAuthenticator is the authenticator of a gate that checks no token.
+type unusedAuthenticator struct{}
+
+func (unusedAuthenticator) AuthenticateToken(context.Context, string) (identity.Principal, error) {
+	var none identity.Principal
+
+	return none, identity.ErrUnauthenticated
+}
+
 // TestSignInCookieIsSealed proves that the sign-in cookie shows neither the
 // state nor the return path, and that its value fits in a cookie.
 func TestSignInCookieIsSealed(t *testing.T) {
@@ -1321,6 +1439,8 @@ func TestSignInStartRefusals(t *testing.T) {
 	} {
 		if rec := e.get(t, tc.target); rec.Code != tc.want {
 			t.Errorf("GET %s = %d, want %d", tc.target, rec.Code, tc.want)
+		} else if tc.want == http.StatusBadRequest && !strings.Contains(rec.Body.String(), "return path is not a path") {
+			t.Errorf("GET %s = %s, want the error of the return path", tc.target, rec.Body.String())
 		}
 	}
 }
@@ -1432,7 +1552,7 @@ func TestSignInProviderDown(t *testing.T) {
 		t.Fatalf("sessions: %v", err)
 	}
 
-	limiter := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
+	limiter := &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false}
 
 	principals, err := principal.NewService(principal.Config{
 		TempAdmins: nil,

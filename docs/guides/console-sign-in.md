@@ -289,8 +289,9 @@ a service principal.
    request. The cookie works for 10 minutes.
 3. The provider sends the browser back to the callback. The server deletes
    the cookie, checks the state against it, and checks the ID token. The
-   provider accepts each code once, so a copy of the callback URL and the
-   cookie does not sign in again.
+   server does not record a used callback. The provider must accept each code
+   only once. If it does not, a copy of the callback URL and of the cookie
+   signs in again until the cookie expires.
 4. The server sets the `__Host-dustpan_session` cookie and sends the
    browser to the return path.
 
@@ -480,10 +481,13 @@ the keys `reason`, `provider` and `method`. The reason is one of these:
 
 - `callback does not match the sign-in request`: the sign-in cookie is
   missing, changed or older than 10 minutes, or the state or the provider
-  does not match it.
+  does not match it. A reload of the callback page gives this reason, because
+  the first callback deleted the cookie. A restore, the end of all sessions and
+  a key ring that the server cannot read give it too. The server log then has
+  the line `the sign-in request cookie does not open` with the cause.
 - `identity provider answered an error`: the provider sent an error in the
-  callback, or its token endpoint refused the code. A second use of a
-  callback gives this reason too.
+  callback, or its token endpoint refused the code. A copy of
+  a used callback with its cookie gives this reason too.
 - `ID token was refused`: an OpenID Connect provider sent an ID token that
   failed a check. A plain OAuth 2.0 provider has no ID token and never has
   this reason.

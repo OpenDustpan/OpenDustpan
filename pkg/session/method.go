@@ -2,6 +2,8 @@ package session
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -211,8 +213,8 @@ type BeginInput struct {
 }
 
 // PendingRedirect is what the sign-in service keeps, sealed, between Begin
-// and Finish. It holds secrets. The service uses it once and never shows
-// it.
+// and Finish. It holds secrets, and the service never shows it. The browser
+// keeps the sealed value, so a copy of it can come back until it expires.
 type PendingRedirect struct {
 	// StartedAt is the time of Begin. A fresh authentication must not be
 	// older than it.
@@ -221,6 +223,9 @@ type PendingRedirect struct {
 	ProviderID string
 	// State is the state of BeginInput.
 	State string
+	// StateDigest is the SHA-256 digest of State. A sealed request holds only
+	// the digest, so it does not depend on the state that a callback brings.
+	StateDigest Digest
 	// Nonce is the OIDC nonce, or empty.
 	Nonce string
 	// Verifier is the PKCE verifier, or empty.
@@ -235,6 +240,24 @@ type PendingRedirect struct {
 	SignInID string
 	// Fresh is the Fresh value of BeginInput.
 	Fresh bool
+}
+
+// MatchState reports whether state, which a callback brought, is the state of p.
+// It compares the state and its digest in constant time.
+func (p *PendingRedirect) MatchState(state string) bool {
+	// Defense in depth: MatchRequest compares the digest of the sealed request
+	// first. This check stays so that a method refuses the callback of another
+	// request without help from its caller.
+	digest := StateDigest(state)
+
+	return state != "" && subtle.ConstantTimeCompare([]byte(state), []byte(p.State)) == 1 &&
+		subtle.ConstantTimeCompare(digest[:], p.StateDigest[:]) == 1
+}
+
+// StateDigest returns the SHA-256 digest of state. It is the digest that
+// DigestOf gives for a state from NewSecret.
+func StateDigest(state string) Digest {
+	return sha256.Sum256([]byte(state))
 }
 
 // Redirect is the answer of Begin: the URL of the identity provider, and

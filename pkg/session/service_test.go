@@ -730,3 +730,28 @@ func TestStartStoredNeedsProviderSessions(t *testing.T) {
 		t.Fatalf("stored start with no provider session store = %v, want ErrMissingDependency", err)
 	}
 }
+
+// TestMatchStateNeedsTheStateAndItsDigest proves that each of the two values
+// refuses a callback alone.
+func TestMatchStateNeedsTheStateAndItsDigest(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, callback, state, digestOf string
+		want                            bool
+	}{
+		{name: "same state", callback: "state-1", state: "state-1", digestOf: "state-1", want: true},
+		{name: "another state", callback: "state-1", state: "state-2", digestOf: "state-1", want: false},
+		{name: "another digest", callback: "state-1", state: "state-1", digestOf: "state-2", want: false},
+		{name: "a prefix", callback: "state", state: "state-1", digestOf: "state-1", want: false},
+		{name: "no state", callback: "", state: "", digestOf: "", want: false},
+	} {
+		var p session.PendingRedirect
+
+		p.State, p.StateDigest = tc.state, session.StateDigest(tc.digestOf)
+
+		if got := p.MatchState(tc.callback); got != tc.want {
+			t.Errorf("%s: match = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

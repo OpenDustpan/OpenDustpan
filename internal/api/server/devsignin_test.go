@@ -273,7 +273,7 @@ func newDevDeps(t *testing.T, clock *envClock, code *devcode.Code, authz identit
 	return devDeps{
 		st: st, namespaces: namespaces, policies: policies, sessions: sessions, grants: grants,
 		principals: seedRoutePrincipals(t, st), tokens: seedRouteTokens(t, st), authz: authz,
-		limiter: &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}, code: code,
+		limiter: &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false}, code: code,
 	}
 }
 
