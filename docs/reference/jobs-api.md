@@ -371,7 +371,8 @@ runs each tick. The schedule does these steps in this order:
    14 days for `awaiting-state`. The time starts when the job enters the state.
 3. It dispatches each `queued` job whose wait ended. A job whose gate needs
    approval goes to `awaiting-approval`. A job whose plan is stale goes back to
-   its plan phase. A job that still waits for a busy workspace, a change freeze
+   its plan phase. A job whose stack or workspace was deleted ends `failed`, and
+   the `reason` says so. A job that still waits for a busy workspace, a change freeze
    or a manual lock stays `queued`, and the server writes nothing for it.
 
 Each change that the schedule makes writes an audit entry. The subject of the
