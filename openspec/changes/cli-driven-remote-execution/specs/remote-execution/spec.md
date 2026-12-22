@@ -42,7 +42,11 @@ When the CLI uploads a configuration version to an agent workspace, the server S
 
 #### Scenario: Storage of a workspace is full
 - **WHEN** an upload would pass the limit of the stored bytes of the workspace
-- **THEN** the server answers 422 with the limit, the size in use and the way to make room, and stores nothing.
+- **THEN** the server redacts the oldest uploads whose runs ended with no apply phase, until the upload fits, with one audit entry each, and stores the upload.
+
+#### Scenario: Storage of a workspace is full of uploads in use
+- **WHEN** an upload would pass the limit, and the uploads whose runs ended with no apply phase do not make enough room
+- **THEN** the server redacts nothing and answers 422 with the limit, the size in use and the way to make room, and stores nothing.
 
 #### Scenario: Upload that no run uses
 - **WHEN** no run uses an upload for 24 hours
