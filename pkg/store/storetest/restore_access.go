@@ -299,7 +299,8 @@ func keepTrust(t *testing.T) principal.GroupTrust {
 	return trust
 }
 
-// setKeepTrust sets the trust of grp-ops. The zero trust clears it.
+// setKeepTrust replaces the trust of grp-ops. The backup holds the trust, and
+// the change after the backup clears it.
 func setKeepTrust(t *testing.T, principals principal.Store, trust principal.GroupTrust) {
 	t.Helper()
 
@@ -323,7 +324,7 @@ func checkKeepTrust(t *testing.T, principals principal.Store, want principal.Gro
 	}
 
 	if got["grp-ops"].SetBy() != want.SetBy() {
-		t.Fatalf("setter of the trust of grp-ops = %q, want %q", got["grp-ops"].SetBy(), want.SetBy())
+		t.Fatalf("grp-ops is trusted by %q, want %q", got["grp-ops"].SetBy(), want.SetBy())
 	}
 }
 
