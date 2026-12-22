@@ -57,6 +57,13 @@ func (g *fakeGuard) GuardStateWrite(_ context.Context, w gate.StateWrite) (gate.
 	return g.decision, g.err
 }
 
+// GuardJobWrite implements stategate.Guard with the answer of GuardStateWrite.
+func (g *fakeGuard) GuardJobWrite(ctx context.Context, w gate.StateWrite) error {
+	_, err := g.GuardStateWrite(ctx, w)
+
+	return err
+}
+
 func (g *fakeGuard) checks() []gate.StateWrite {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -125,6 +132,7 @@ func TestNilGuardDoesNotStart(t *testing.T) {
 	t.Parallel()
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:    nil,
 		Authenticator:  tokenAuth{},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),
@@ -158,6 +166,7 @@ func newGuardedHandlerGate(t *testing.T, guard *fakeGuard, bodies *bodygate.Gate
 	entries := newTestAudit()
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:    nil,
 		Authenticator:  tokenAuth{},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),
