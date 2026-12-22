@@ -31,7 +31,7 @@ app keeps the factor, but gets no fresh step from it. To let the person change
 the factor again, set `mfa.enabled` to `true`.
 
 A break-glass account cannot have a TOTP factor. It signs in with its passkey
-only.
+only. The demo person of `opendustpan dev --demo` cannot have one either.
 
 ## Enroll
 
@@ -89,6 +89,7 @@ again at a sign-in, so wait for the next code.
 | 403 | `mfa.fresh-step-required` | The request has no fresh step and no enrollment code, or the sign-in ended. |
 | 403 | `mfa.second-factor-failed` | The code is wrong or expired, the ID names no pending factor of the person, or the factors are locked. |
 | 403 | `mfa.session-required` | The request has no console session of a person. |
+| 409 | `local-user.demo-fixed` | The person is the demo person of `opendustpan dev --demo`. |
 | 409 | `mfa.off` | The setting `mfa.enabled` is `false`. |
 | 503 | `mfa.unavailable` | A store cannot answer. |
 
