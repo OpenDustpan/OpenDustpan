@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/expr"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
@@ -122,6 +123,11 @@ var errAppend = errors.New("audit store is down")
 // stubEvaluator refuses every expression. Tests of Open use the real
 // Evaluator of internal/expr instead.
 type stubEvaluator struct{}
+
+// Reads finds the reads as the server does, because a save uses it too.
+func (stubEvaluator) Reads(source string) ([][]string, error) {
+	return new(expr.Evaluator).Reads(source)
+}
 
 func (stubEvaluator) Eval(
 	_ context.Context, _ string, _ map[string]any,

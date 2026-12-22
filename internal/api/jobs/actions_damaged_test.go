@@ -37,7 +37,7 @@ func damagedCancelRig(
 	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
 	h := newWorkerHandler(t, newAuthorizer(holds...), handlerDeps{
 		jobs: store, units: units, starter: svc, entries: entries,
-		artifacts: nil, logs: nil, cursors: nil,
+		artifacts: nil, planReaders: nil, logs: nil, cursors: nil,
 	}, nil)
 
 	return h, svc, entries
@@ -195,7 +195,7 @@ func TestJobActionRoutesCancelADamagedJobFailsClosed(t *testing.T) {
 			h := newLoggedWorkerHandler(t, allowAll{}, handlerDeps{
 				jobs: store, units: tc.units, starter: svc,
 				entries:   &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil},
-				artifacts: nil, logs: nil, cursors: nil,
+				artifacts: nil, planReaders: nil, logs: nil, cursors: nil,
 			}, nil, slog.New(slog.NewTextHandler(&logBuf, nil)))
 
 			rec := serveCancel(t, h, path)

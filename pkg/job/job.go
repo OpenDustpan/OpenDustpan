@@ -86,7 +86,7 @@ var (
 	ErrLocked = errors.New("a manual lock covers the unit")
 	// ErrUnitGone reports a dispatch of a job whose unit is not in the
 	// inventory: no manual lock of the unit can be read, so the dispatch
-	// fails closed. The job stays queued.
+	// fails closed. The reconcile ends such a job with ReasonUnitGone.
 	ErrUnitGone = errors.New("the unit of the job is not in the inventory")
 	// ErrUnitOutsideFence reports a start whose unit ID names no live unit of
 	// the namespace of the fence, or whose unit the store could not read.
@@ -654,6 +654,27 @@ func (d *DeliveryResult) CloseAfter() (time.Time, bool) {
 	default:
 		return time.Time{}, false
 	}
+}
+
+// NewestPlanID returns the ID of the stored plan of the newest plan phase that
+// the job reached: the plan that its apply phase applies. It returns empty for
+// a job that reached no plan phase, and for a newest plan phase that stored no
+// plan. An older plan never stands in for it.
+func (j *Job) NewestPlanID() string {
+	for i := min(j.Current, len(j.Phases)-1); i >= 0; i-- {
+		phase := &j.Phases[i]
+		if phase.Kind != PhasePlan {
+			continue
+		}
+
+		if phase.Plan == nil {
+			return ""
+		}
+
+		return phase.Plan.ID
+	}
+
+	return ""
 }
 
 // ClosedBy reports whether the state version v closes j: j waits in

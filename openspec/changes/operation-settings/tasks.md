@@ -1,20 +1,11 @@
 ## 0. Review
 
-- [ ] 0.1 Apply the [19 December decisions and correction](proposal.md#what-changes).
-  Check [item 1 of the 21 December decision](https://github.com/OpenDustpan/OpenDustpan/issues/4843#issuecomment-7911121388).
-  Check that protection defaults to off. Check that the API shows the effective
-  setting and whether the pinned branch is protected.
-  Resolve the remaining file, profile and command questions. Pin the contract
-  in `design.md`. Check the [independent review](proposal.md#open-questions)
-  against the final contract and resolve all findings. Verify that "Open questions" in
-  `proposal.md` reads "none" with evidence and that `make openspec-validate`
-  passes.
-
-- [ ] 0.2 When this work is built, write the [requested ADR](https://github.com/OpenDustpan/OpenDustpan/issues/4843#issuecomment-7871835776).
-  Check the change to ADR 411 decision 2 against the owner correction and
-  ADRs 417 and 418. Record the change to the protected revision requirement
-  in ADR 417 decision 3 for pinned execution settings.
-  Verify that rules always use the trusted source.
+- [ ] 0.1 Pin the port signatures, the status codes, the audit fields and the
+  storage changes in `design.md`. Get an independent review of the contract.
+  Check: the section "Open questions" of `proposal.md` reads "none" with its
+  evidence, and `make openspec-validate` passes.
+- [x] 0.2 Write the requested ADR. Check: ADR 438 records the changes to ADR 411
+  decision 2 and ADR 417 decision 3, and rules always use the trusted source.
 
 ## 1. Failing tests and implementation
 
@@ -25,6 +16,14 @@
 - [ ] 1.5 SECURITY. Malformed, oversized or unknown-field file maps to `TestSettingsProposedFile`. Show failure on main. Send each hostile file straight to the boundary check. Remove the size limit, then the strict decode, and show the test fails each time. Check the denial reason and audit record in `TestSettingsProposedFileDeniedAudit`.
 - [ ] 1.6 SECURITY. Path outside the repository maps to `TestSettingsProposedPath`. Show failure on main. Send `../x`, `/etc/x`, a symbolic link entry and a submodule entry straight to the path check. Remove the path check and show the test fails. Check the denial reason and audit record in `TestSettingsProposedPathDeniedAudit`.
 - [ ] 1.7 SECURITY. Unreadable profile reference maps to `TestSettingsProposedProfile`. Show failure on main. Send a proposed file that names a profile of another team. Remove the decode check and show that the profile read refuses alone. Remove the profile read check and show that the decode check refuses alone. Check the denial reason and audit record in `TestSettingsProposedProfileDeniedAudit`.
+
+- [ ] 1.8 SECURITY. Stored steps with another source maps to `TestSettingsStoredSteps`. Show failure on main. Start an operation of a unit that stores custom steps and selects another source. Remove the check and show the test fails. Check that nothing starts, that the refusal names the unit and the move command, and the audit record in `TestSettingsStoredStepsDeniedAudit`.
+- [ ] 1.9 SECURITY. Block above the limit at the profile write maps to `TestProfileExecutionBlockSize`. Show failure on main. Write a profile with a block of 65,537 bytes, and one with a block of 65,536 bytes and other parts above that size. Remove the check and show the test fails. Check the audit record in `TestProfileExecutionBlockSizeDeniedAudit`.
+- [ ] 1.10 SECURITY. Branch moves after the plan and "Settings of the plan cannot be read" map to `TestSettingsApplyCommit`. Show failure on main. Move the branch after the plan and check that the apply uses the commit SHA of its plan. Then remove that commit from the Git host and check the refusal with no fallback. Check the audit record in `TestSettingsApplyCommitDeniedAudit`.
+- [ ] 1.11 SECURITY. Move to a profile that the unit does not select maps to `TestSettingsMoveSteps`. Show failure on main. Check that the command needs a target profile and gives the warning when the unit does not select it. Send the move without `profile:write` on the profile, and without `unit:manage` or `unit:define-steps` on the unit. Remove each check and show the test fails. Check the audit record in `TestSettingsMoveStepsDeniedAudit`.
+- [ ] 1.12 SECURITY. Pinned branch without protection maps to `TestSettingsRequireProtected`. Show failure on main. Check that the setting is off by default and that the API shows its effective value and the protection status of the branch. Turn it on, and check the refusal for a branch with no protection and for a status that the server cannot read. Remove the check and show the test fails. Check the audit record in `TestSettingsRequireProtectedDeniedAudit`.
+- [ ] 1.13 SECURITY. Pinned file that is not valid maps to `TestSettingsPinnedFile`. Show failure on main. Send a pinned file above the limit and one with an unknown field. Remove each check and show the test fails. Check the audit record in `TestSettingsPinnedFileDeniedAudit`.
+- [ ] 1.14 SECURITY. Source selected without the action maps to `TestSettingsSourceActions`. Show failure on main. Set the execution source and the pinned branch with only `unit:manage`, and the source of the rules with only `unit:manage`. Send each one to the handler and then to the service. Remove the check of each layer and show that the other layer refuses alone. Check that the refusal names the missing action, and the audit record in `TestSettingsSourceActionsDeniedAudit`.
 
 ## 2. Integration
 
