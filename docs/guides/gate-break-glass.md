@@ -17,7 +17,8 @@ To try the commands on your machine, see [Start a local server for these guides]
 - A console session with a fresh sign-in. The window is the setting
   `freshAuthSeconds`. The server always asks for it, also when
   `freshAuthEnabled` is `false`. An access token, an agent and a service cannot
-  get a pass.
+  get a pass. With `freshAuthSeconds` set to `0`, the server refuses each
+  request for a pass, also just after a sign-in.
 - The action `namespace:break-gate-error` on the namespace. No built-in role
   holds it, the site administrator included.
 - The action `installation:break-gate-error` on the installation too, when a
@@ -138,6 +139,7 @@ does not use the pass. The access token of the CLI must hold the action too.
 | 404 | `gate.not-found` | No refused state write that you made has this record ID. | Take the ID from your own refusal. |
 | 409 | `gate.not-in-error` | Gates in error are not the only reason of the refusal. For example, a gate denied the write or needs an approval, or the engine did not answer. | Read the [decision record](decision-records.md). |
 | 400 | `request.body-invalid` | The body is not one JSON object with `reason`. | Correct the body. |
+| 413 | `request.body-too-large` | The body is larger than 8 KiB. | Make the reason shorter. |
 | 422 | `gate.invalid` | The record ID or the reason is not valid. | Correct the value. |
 | 503 | `gate.unavailable` | The store does not answer. | Check the server with `opendustpan health --listen <address>`. |
 
