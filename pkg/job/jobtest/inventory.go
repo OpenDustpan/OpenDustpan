@@ -29,6 +29,7 @@ func inventoryCases() []suiteCase {
 		{"running needs a running operation", withInventory(testRunningNeedsRunningOperation)},
 		{"running needs a running job", withInventory(testRunningNeedsRunningJob)},
 		{"running needs the operation of the job and its phase", withInventory(testRunningNeedsOwnOperation)},
+		{"QueryUnits tracks final approval across a namespace fence change", withInventory(testInventoryApprovalFence)},
 	}
 }
 
