@@ -11,11 +11,12 @@ The code follows the format documents of git: `gitformat-pack` (header, object e
 - One table, `source_snapshots`, holds the state of a snapshot. A second table, `source_snapshot_jobs`, names the jobs that use it. The sweep reads the end of a job from `jobs`, so no code must remember to move an expiry time.
 - The key of a snapshot is the SHA-256 of its connection, repository, commit and source filter. The text of a filter has no small limit, so the text itself does not fit in an index. The store computes the key of a stored request again: a row with another commit than its key is not used.
 - `Begin` returns the live snapshot of the key or makes one. A failed snapshot is not live: `Begin` makes a new one beside it. A partial unique index gives one live snapshot for each key.
-- A snapshot in the state `fetching` is live only while its durable operation is open. The durable runner can end an operation with no call of the handler: after too many failures, after too many holders that stopped, or after too many releases at the deadline. Then nothing would call `Fail`. So the store reads the state of the operation by its start key: an operation at its end with no result makes the snapshot failed, with a fixed reason, and `Begin` makes a new one. No query deletes a row of `durable_operations`, so the state stays readable.
-- The input of `source.fetch` is `{"namespace":"...","snapshot":"src-...","job":"..."}`. The handler needs the namespace for the lookup and for the fence. It names the job whose start made the fetch in the audit entry of a refused address. The handler reads the rest from the row, so no value of the request is in two places.
+- A snapshot in the state `fetching` is not live when its durable operation is at its end. An operation that does not exist does not count as ended: the job start makes the snapshot and the operation in one transaction. The durable runner can end an operation with no call of the handler: after too many failures, after too many holders that stopped, or after too many releases at the deadline. Then nothing would call `Fail`. So the store reads the state of the operation by its start key: an operation at its end with no result makes the snapshot failed, with a fixed reason, and `Begin` makes a new one. No query deletes a row of `durable_operations`, so the state stays readable. The fixed reason is only for an end with no call of the handler. On its last attempt, the handler calls `Fail` with the class of the error, so the developer reads the cause.
+- The input of `source.fetch` is `{"namespaceId":"...","snapshot":"src-...","job":"..."}`. The handler gets the name of the namespace from its ID, for the lookup and for the fence. It names the job whose start made the fetch in the audit entry of a refused address. The handler reads the rest from the row, so no value of the request is in two places.
 - A job has no column for its snapshot. `Store.OfJob` reads it from `source_snapshot_jobs`, which the job start writes in its transaction.
-- The sweep has three steps, and each can run again. `Retire` checks in its transaction that no job uses the snapshot and sets the state `deleting`, so no job start and no launcher finds it. Then the sweep deletes the blobs under the prefix of the snapshot, behind the guard of the blob deletes (`pkg/backup/blobguard`), so it deletes nothing while a backup or a restore runs. Then `Delete` removes the row. After a crash, `Expired` gives the snapshot again.
-- A second walk goes over the prefixes `source/<snapshot ID>/` of the blob store and deletes a prefix that has no row and that is older than the retention. This covers a worker that writes a blob after the delete of its row, and a restore, which leaves the tables empty.
+- A job that names a commit and has no snapshot is not a job without code. A restore leaves the snapshot tables empty, so each job that waited has this state. The session exchange and the route answer `source-failed` with the reason "the source of this job is not on the server; start the job again", and no step starts.
+- The sweep has three steps, and each can run again. `Retire` checks in its transaction that no job uses the snapshot and sets the state `deleting`, so no job start and no launcher finds it. Then the sweep deletes the blobs under the prefix of the snapshot, behind the guard of the blob deletes (`pkg/backup/blobguard`), so it deletes nothing while a backup or a restore runs. Then `Delete` removes the row. After a crash, `Expired` gives the snapshot again. The sweep asks `Expired` for each next page with the last ID of the page before, so a snapshot that it cannot delete does not stop the others.
+- A second walk goes over the prefixes `source/<snapshot ID>/` of the blob store and deletes a prefix that has no row and that is older than the retention. The order is: list the blobs, ask `Store.Exists` for each snapshot ID, take the lease of the guard, delete. The age of a prefix is that of its newest blob. This covers a worker that writes a blob after the delete of its row, and a restore, which leaves the tables empty. No operation of the server deletes a namespace, so each prefix has its namespace.
 - The handler writes each attempt to its own blob key, `.../pack-<attempt ID>`, and `Complete` names the key that counts. So a second worker after a takeover never changes a pack that a launcher reads. The handler deletes the blob of an attempt that failed, and the sweep deletes what a crash left. `Complete` for a snapshot in the state `deleting` or with no row fails, and the late worker deletes its blob.
 - The route reads the snapshot ID from the job of the claim of the session. No request names a snapshot, so a session cannot ask for another one.
 - The session exchange can come before the pack is ready. `Assignment.Source` then has the commit, the object format and the directory, with an empty `packSha256`. The answer of the route has the hash and the size in its headers. The launcher compares them with the assignment when the assignment has them.
@@ -25,15 +26,15 @@ The code follows the format documents of git: `gitformat-pack` (header, object e
 - The reader makes one pass over the pack in order. For each entry it reads the type and the size, and inflates the content. For an object that is not a delta it computes the ID in the same pass. For a delta it records the base.
 - Then it resolves the deltas from the bases outward. It loads one base, applies each delta that names it, and writes the result to the spool file and to the hash of the ID in small parts. At most one base is in memory, and no result. An object that a delta names or makes has at most 512 MiB, the size above which git itself makes no delta.
 - A delta that has no base in the pack fails the check. The server asks for no thin pack.
-- The checkout walks the trees of the commit and makes the full list of directories, files and links. It writes nothing before the list is complete and every check has passed.
+- The checkout walks the trees of the commit and makes the full list of directories, files and links. The list has the name, the ID and the index of the parent of each entry. It has no path and no link target, because a small pack can have gigabytes of them. The writer makes the path again and reads the target again from its blob. It writes nothing before the list is complete and every check has passed.
 - It writes directories, then files, then symbolic links. No link exists while a file is written, so no write can follow a link of the pack. Each file is made with `O_EXCL`, so two names that the file system does not tell apart fail and one never replaces the other.
 - A symbolic link target can have `..` parts only at its start. The parent of a link in a tree is always a real directory, so the number of `..` parts is exact: at most the number of the parent directories of the link below the checkout. A link at the top has 0, and `a/b/up` has 2. After them, the target only goes down, through directories or through links that obey the same rule. So no link leaves the directory, whatever other links the commit has. This holds on a file system that does not tell case apart too.
 - The caller owns the spool file and removes it.
 - With a step user, the launcher runs the checkout in the step child, as that user and with no other right. So an error in the check cannot write a file of the launcher or of the host. The contract of the child is below.
 - The checkout sets the mode of each file and directory with `Chmod` after it makes it: 0644 and 0755 for files, 0755 for directories. The step child has the umask 0077, and the modes of the commit must not depend on it.
 - A directory is made with `Mkdir`, and an existing entry is an error. So two directories that the file system does not tell apart fail too, and their files are never mixed.
-- The rule for `.git`: the reader removes the characters that HFS+ ignores, removes dots and spaces at the end, takes the part before the first `:`, and compares the rest with `.git` and `git~1`, in any case. These are the names that git itself refuses with `core.protectHFS` and `core.protectNTFS`. The rule is the same on each platform, because one commit must give one answer.
-- During the download and the checkout, the launcher renews its claim as it does for a step. A lost claim or a cancel ends the context, and the context ends the download, the reader and the child.
+- The rule for `.git`: the reader removes the characters that HFS+ ignores, takes the part before the first `:`, removes dots and spaces at its end, and compares the rest with `.git` and `git~1`, in any case. These are the names that git itself refuses with `core.protectHFS` and `core.protectNTFS`. The rule is the same on each platform, because one commit must give one answer.
+- During the download and the checkout, the launcher renews its claim as it does for a step. A lost claim or a cancel ends the context, and the context ends the download and the reader. For the child, see its contract below.
 
 ### The limits
 
@@ -47,11 +48,11 @@ The code follows the format documents of git: `gitformat-pack` (header, object e
 | Tree object | 64 MiB | a tree is in memory while the reader reads it |
 | Path | 4,096 bytes, and 255 bytes for each name | the limits of Linux. Most file systems refuse more |
 | Link target | 4,095 bytes | the limit of Linux |
-| Time of the check and the checkout | 30 minutes | a stream of empty blocks makes no output, so only a time limit ends it |
+| Time of the check and the checkout | 30 minutes | a stream of empty blocks makes no output, so only a time limit ends it. `run` sets it on the context, with and without a step user. The pack that the reader gets fails each read after the end of the context, so also a read of one object ends |
 
-ADR 135 names the first two. The others are stricter than ADR 135 for some rare repositories: the error names the limit and its value.
+ADR 135 names the first two, and its limit counts files only. This change counts the links and the directories too, because each of them uses the disk. The other limits are stricter than ADR 135 for some rare repositories: the error names the limit and its value.
 
-At these limits one checkout needs at most 18 GiB of disk: the pack, the spool file and the files. The memory is one object of a delta or one tree, and about 300 bytes for each object of the pack. The page of the runner guide gives both numbers.
+At these limits one checkout needs at most 18 GiB of disk for the content: the pack, the spool file and the files. The blocks and the inodes of 500,000 small files can add about 2 GiB. The memory is one object of a delta or one tree, about 300 bytes for each object of the pack, and at most about 400 bytes for each entry of the commit. The page of the runner guide gives both numbers.
 
 ## Structure
 
@@ -76,7 +77,7 @@ At these limits one checkout needs at most 18 GiB of disk: the pack, the spool f
 | Object lookup by ID and type | an object with another content or another type | `TestMissingObject` |
 | Tree reader | a bad name, a bad mode, a double name | `TestHostileTree` |
 | Second read of the pack | other content in a pack or a spool that changed after the check | `TestChangeAfterRead`, `TestExactRead` |
-| Walk limits | a tree that repeats itself, a deep tree, a long path | `TestWalkLimits` |
+| Walk limits | a tree that repeats itself, a deep tree, a long path, a plan that uses all the memory | `TestWalkLimits`, `TestLengthLimits`, `TestPlanMemory` |
 | Link rule | a link that leaves the directory | `TestHostileLink` |
 | `os.Root` and `O_EXCL` | a write outside the directory or over a file | `TestWriteLayer` |
 
@@ -118,7 +119,8 @@ type Store interface {
 	// ErrConflict when other calls end the live snapshot again and again.
 	Begin(ctx context.Context, r Request, job string, fence namespace.Fence) (s Snapshot, created bool, err error)
 	// Complete sets a snapshot ready. The same values again change nothing.
-	// ErrNotFound, ErrConflict for other values or a failed snapshot, namespace.ErrFenced.
+	// ErrNotFound, ErrConflict for other values, a failed snapshot or a fetch
+	// that ended with no result, namespace.ErrFenced.
 	Complete(ctx context.Context, id string, p Pack, fence namespace.Fence) error
 	// Fail ends a snapshot with a reason. ErrNotFound, ErrConflict for a ready one, namespace.ErrFenced.
 	Fail(ctx context.Context, id, reason string, fence namespace.Fence) error
@@ -129,9 +131,11 @@ type Store interface {
 	OfJob(ctx context.Context, ns namespace.Name, job string) (Snapshot, error)
 	// Expired names at most limit snapshots that nothing used since the time before: no
 	// job is open, and the creation, each link and the end of each job are before it.
-	// It also names each snapshot in the state deleting.
+	// It also names each snapshot in the state deleting. The IDs come after the ID after.
 	// It does not read the request, so a damaged row does not stop the sweep.
-	Expired(ctx context.Context, before time.Time, limit int) ([]Expired, error)
+	Expired(ctx context.Context, before time.Time, after string, limit int) ([]Expired, error)
+	// Exists reports whether a row has the ID, in any namespace and any state.
+	Exists(ctx context.Context, id string) (bool, error)
 	// Retire sets the state deleting. It checks the condition of Expired again,
 	// because a job can start after the read. A second call changes nothing.
 	// ErrNotFound, ErrConflict when a job uses it, namespace.ErrFenced.
@@ -180,8 +184,8 @@ Authorization: the action `runner:claim`, with the proof of the session key.
 | --- | --- |
 | 200, `application/octet-stream`, `Content-Length`, `Dustpan-Commit`, `Dustpan-Pack-SHA256` | the snapshot is ready |
 | 409 `source-not-ready`, `Retry-After: 5` | the fetch runs |
-| 409 `source-failed`, with the reason in `message` | the fetch failed |
-| 404 `not-found` | the job has no code |
+| 409 `source-failed`, with the reason in `message` | the fetch failed, or the job names a commit and has no snapshot |
+| 404 `not-found` | the job names no commit |
 | 409 `claim-lost`, 401 `bad-proof` | as on the other session paths |
 
 ### `pkg/source/gitpack` (new)
@@ -232,6 +236,7 @@ func (p *Pack) Open(id string, t Type) (io.ReadCloser, error)
 var (
 	ErrCorrupt  error // the snapshot does not match its commit, or holds a path, a mode or a link that is not allowed
 	ErrTooLarge error // the snapshot is above a limit
+	ErrNotEmpty error // the directory has an entry
 )
 
 type Source struct {
@@ -241,32 +246,44 @@ type Source struct {
 	PackSize   int64  // bytes
 }
 
+type Input struct {
+	Source Source
+	Pack   io.ReaderAt
+	Spool  gitpack.Spool // empty; it gets the results of deltas
+}
+
+// The limits of a name, a path and a link target are constants of the package.
 type Limits struct {
 	Pack    int64 // bytes; default 2 GiB
-	Bytes   int64 // bytes, the sum of the file sizes; default 8 GiB
+	Bytes   int64 // bytes, the sum of the file sizes and the sum of the objects; default 8 GiB
 	Entries int   // files, links and directories; default 500,000
+	Objects int   // objects of the pack; default 1,000,000
+	Delta   int64 // bytes, the largest object that takes part in a delta; default 512 MiB
+	Tree    int64 // bytes, the largest tree object; default 64 MiB
 }
 
 func DefaultLimits() Limits
 
-// Write checks the pack in p against s and writes the files of the commit to
-// dir, which must be empty. spool gets the results of deltas. ErrCorrupt,
-// ErrTooLarge, the error of the context, and an error of p, spool or dir.
-func Write(ctx context.Context, s Source, p io.ReaderAt, spool gitpack.Spool, dir *os.Root, l Limits) error
+// Write checks the pack in against its source and writes the files of the commit
+// to dir, which must be empty. ErrCorrupt, ErrTooLarge, ErrNotEmpty, the error of
+// the context, and an error of the pack, the spool or dir.
+func Write(ctx context.Context, in Input, dir *os.Root, l Limits) error
 ```
 
 ### The operation `checkout` of the step child
 
-The step child has one operation today, and it runs for at most 5 seconds with no descriptor. The checkout needs more:
+The step child has six operations today: `mkdir`, `write`, `remove`, `read`, `group` and `bind`. Each runs for at most 5 seconds with no descriptor. The checkout needs more:
 
 | Part | Contract |
 | --- | --- |
-| Input | one JSON document on the standard input: the operation `checkout`, the commit, the object format, the SHA-256 and the size of the pack, the limits, and the path of the empty directory |
-| Descriptors | 3: the pack, opened for reading. 4: the spool file, empty, for reading and writing. The child opens no file of the launcher by a path |
+| Arguments | `checkout`, a new name in the allowlist of the operations, and nothing else |
+| Input | one JSON document on the standard input: the commit, the object format, the SHA-256 and the size of the pack, the limits, and the path of the empty directory |
+| Descriptors | 3: the pack, opened for reading. 4: the spool file, empty, for reading and writing. The child opens no file of the launcher by a path. Both files are in the work directory of the launcher and not on the memory volume, with the mode 0600. The launcher removes them before the first step |
 | Directory | the child opens it as the step user with `os.OpenRoot` and refuses a directory that is not empty |
-| Result | one JSON document of at most 64 KiB on the standard output: `{"result":"ok"}`, or `corrupt`, `too-large` or `failed` with the reason. The launcher refuses another document |
+| Result | one JSON document of at most 64 KiB on the standard output: `{"result":"ok"}`, or `corrupt`, `too-large` or `failed` with the reason. The launcher refuses another document. The reason can hold names from the repository: the launcher replaces its control characters and cuts it to 1,024 bytes, also when the child did it |
 | Exit code | 0 only with the result `ok`. The launcher needs both |
-| Time | at most the time limit of the table. The launcher stops the child when the context of the claim ends |
+| Time | the child ends itself at the time limit of its input. The timer `stepchild.MaxRun` of 5 seconds does not apply to it |
+| Stop | the launcher has no right to signal the child (no `CAP_KILL`). The child runs in its own session. When the context of the claim ends, the launcher starts a second child with the operation `group` and the signal `KILL`, and waits for the end of the first one. If the launcher cannot prove the end, it fails the phase, starts no step and does not use the directory again |
 | Rights | the user and the hardening of the child of a step. No environment of the launcher |
 
 A child that ends with no result, or with too much output, fails the phase as `failed`. The other operations keep their limit of 5 seconds.
