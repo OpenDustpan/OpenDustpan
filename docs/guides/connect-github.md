@@ -292,8 +292,10 @@ together. A start or a read then answers 503 with the code
 most 60 seconds. After the wait, a start can need one more retry, because it needs
 four calls. A step of a delivery makes at most 5 tries, with a wait between them.
 Then the job fails with the reason "the Git host did not answer after 5 tries". A
-namespace cannot leave the shared budget in this release, because the installation
-has one app.
+direct push can fail with the reason that its result is not known. Then search the
+branch for the trailer of the job before you send the edit again. A namespace
+cannot leave the shared budget in this release, because the installation has one
+app.
 
 When one namespace uses the budget, the other namespaces wait too. A refused
 check writes a warning to the server log with the namespace, the connection
