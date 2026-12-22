@@ -125,6 +125,11 @@ variables. The variables of the launcher are `DUSTPAN_JOB_ID`,
 `LANG`, that starts with `DUSTPAN_`, or that names a credential, fails the
 step before its program starts.
 
+The launcher does not stop the requests of a step to the metadata service of a
+cloud. [Cloud credentials of the
+host](../guides/launcher-credentials.md#cloud-credentials-of-the-host) lists what
+the launcher stops and what you must close.
+
 A step of the role `tool` of an OpenTofu job also gets `TF_CLI_CONFIG_FILE`.
 It names the file `tofu.tfrc` in the directory of the step. The file names the
 credentials helper `dustpan` and holds no token. The launcher links itself as

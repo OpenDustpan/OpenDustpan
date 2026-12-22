@@ -95,6 +95,42 @@ Two entries cannot name the same variable. `--secrets-dir` cannot hold a `:`,
 because `:` separates the paths of `KUBECONFIG`. The launcher refuses a file
 that breaks a limit before the step starts.
 
+## Cloud credentials of the host
+
+A tool can look for cloud credentials on the machine that runs the launcher. The
+launcher stops two of these sources. You must close the others.
+
+| Source | What happens |
+| --- | --- |
+| Environment variables of the launcher | A step never gets them. |
+| Files in the home directory of the host user, for example `~/.aws` or `~/.config/gcloud` | `HOME` of a step is a new directory, so a tool does not look there. The launcher does not stop a step that names the path itself. |
+| Other files that the step user can read | The launcher does not stop them. |
+| The metadata service of the cloud, for example `169.254.169.254` | The launcher does not stop it. A tool with no credentials of its own can get the role of the machine from it. |
+
+To close the other sources:
+
+- Give the machine or the node no cloud role that a step must not have.
+- Block the metadata service for the step user or for the pod. With Kubernetes,
+  use an egress rule of a `NetworkPolicy`, and check that the network plugin of
+  the cluster applies it to this address. On EC2, block also `fd00:ec2::254` if
+  its IPv6 endpoint is on. If nothing on the machine needs the service, turn it
+  off.
+- Run the steps as a separate step user, and let this user read no credential
+  file.
+
+Do this also when a profile gives credentials to the unit. A command in a step
+can ask the metadata service itself.
+
+To check the result on an EC2 machine, run this command by hand as the step user,
+or in the pod. It must print `000`, which means that no answer came. `curl` then
+ends with an error:
+
+```sh
+curl --silent --max-time 3 --output /dev/null --write-out '%{http_code}\n' \
+  --request PUT --header 'X-aws-ec2-metadata-token-ttl-seconds: 60' \
+  http://169.254.169.254/latest/api/token
+```
+
 ## What to know before you use it
 
 - A hook step runs as the same user as a tool step, with the same `HOME` and the
