@@ -60,7 +60,7 @@ func TestNewSignInCountsTheExchangeLimit(t *testing.T) {
 		t.Fatalf("new sign-in: %v", err)
 	}
 
-	if in.OnExchangeLimit == nil {
+	if in == nil || in.OnExchangeLimit == nil {
 		t.Fatal("the sign-in has no hook for the limit")
 	}
 

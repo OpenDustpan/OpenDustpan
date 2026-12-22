@@ -173,6 +173,10 @@ func TestNewSignInStateCountsTheExchangeLimit(t *testing.T) {
 		t.Fatalf("newSignInState: %v", err)
 	}
 
+	if state == nil {
+		t.Fatal("newSignInState returned no state")
+	}
+
 	state.exchanges.onLimit(ExchangeRefused)
 
 	if len(seen) != 1 || seen[0] != ExchangeRefused {
