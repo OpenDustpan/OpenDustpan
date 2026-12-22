@@ -110,7 +110,14 @@ func newIDEnv(t *testing.T, id string) (swEnv, *bgPasses) {
 
 	passes := newBGPasses(nil)
 	e := newBreakGlassSWEnv(t, swSetup{
-		units: idUnits{id: id}, engineErr: nil, wrap: nil, kinds: fixedKind("production"), producers: nil,
+		units: idUnits{
+			id: id,
+		},
+		engineErr: nil,
+		checkErr:  nil,
+		wrap:      nil,
+		kinds:     fixedKind("production"),
+		producers: nil,
 		breakGlass: func(st *sqlite.Store) gate.BreakGlassStore {
 			passes.inner = st
 
