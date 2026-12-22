@@ -1491,9 +1491,6 @@ const pkg/mfa.FirstPassword pkg/mfa.FirstMethod = "password"
 const pkg/mfa.MaxCredentialIDBytes untyped int = 1023
 const pkg/mfa.MaxEnrollmentGraceDays untyped int = 14
 const pkg/mfa.MaxIDLength untyped int = 128
-const pkg/mfa.MaxOpenSignInChallenges untyped int = 10000
-const pkg/mfa.MaxOpenSignInChallengesPerSource untyped int = 20
-const pkg/mfa.MaxOpenSignInChallengesPerSourceGroup untyped int = 80
 const pkg/mfa.MaxPasskeyNameLength untyped int = 100
 const pkg/mfa.MaxPasskeys untyped int = 20
 const pkg/mfa.MaxPendingIDLength untyped int = 128
@@ -1501,20 +1498,21 @@ const pkg/mfa.MaxPendingSourceIPBytes untyped int = 64
 const pkg/mfa.MaxPendingUserAgentBytes untyped int = 512
 const pkg/mfa.MaxPublicKeyBytes untyped int = 4096
 const pkg/mfa.MaxResponseBytes untyped int = 65536
-const pkg/mfa.MaxSourceBytes untyped int = 64
 const pkg/mfa.PasskeyIDPrefix untyped string = "pky-"
 const pkg/mfa.PendingIDPrefix untyped string = "psi-"
 const pkg/mfa.PendingLifetime time.Duration = 300000000000
 const pkg/mfa.PendingMaxFailures untyped int = 5
 const pkg/mfa.RecoveryCodeCount untyped int = 10
 const pkg/mfa.RecoveryCodeLength untyped int = 16
+const pkg/mfa.SettingEnabled untyped string = "mfa.enabled"
+const pkg/mfa.SettingEnrollmentGraceDays untyped string = "mfa.enrollmentGraceDays"
+const pkg/mfa.SettingRequireForAll untyped string = "mfa.requireForAll"
 const pkg/mfa.TransportBLE untyped string = "ble"
 const pkg/mfa.TransportHybrid untyped string = "hybrid"
 const pkg/mfa.TransportInternal untyped string = "internal"
 const pkg/mfa.TransportNFC untyped string = "nfc"
 const pkg/mfa.TransportSmartCard untyped string = "smart-card"
 const pkg/mfa.TransportUSB untyped string = "usb"
-const pkg/mfa.UnknownSource untyped string = "unknown"
 const pkg/mfa.VerificationPreferred pkg/mfa.UserVerification = "preferred"
 const pkg/mfa.VerificationRequired pkg/mfa.UserVerification = "required"
 const pkg/mfa/gowebauthn.DisplayName untyped string = "OpenDustpan"
@@ -5033,8 +5031,10 @@ func pkg/mfa.ChallengeExpiry(at time.Time) time.Time
 func pkg/mfa.DefaultPolicy() pkg/mfa.Policy
 func pkg/mfa.DigestOf(b []byte) pkg/mfa.Digest
 func pkg/mfa.NewCompletion(s pkg/session.Session, sd pkg/session.Digest, e pkg/audit.Entry) (pkg/mfa.Completion, error)
+func pkg/mfa.ParsePolicy(enabled string, requireForAll string, graceDays string) (pkg/mfa.Policy, error)
+func pkg/mfa.SettingDeclarations() []pkg/setting.Declaration
+func pkg/mfa.StrictPolicy() pkg/mfa.Policy
 func pkg/mfa.ValidCeremony(c pkg/mfa.Ceremony) bool
-func pkg/mfa.ValidSource(source string) bool
 func pkg/mfa.ValidTransport(t string) bool
 func pkg/mfa.ValidatePasskeyName(name string) error
 func pkg/mfa.ValidatePublicKey(key []byte) error
@@ -6937,22 +6937,23 @@ type pkg/manuallock/manuallocktest.Store interface{pkg/manuallock.Store; pkg/col
 type pkg/mfa.AAGUIDScope string
 type pkg/mfa.Assertion struct{SignCount uint32; UserVerified bool}
 type pkg/mfa.Ceremony string
-type pkg/mfa.Challenge struct{CreatedAt time.Time; ExpiresAt time.Time; Kind pkg/mfa.Ceremony; PersonID string; PendingID string; SessionID string; Source string; SourceGroup string}
+type pkg/mfa.CeremonyStore interface{CreateChallenge(ctx context.Context, c pkg/mfa.Challenge, d pkg/mfa.Digest) error; TakeChallenge(ctx context.Context, d pkg/mfa.Digest, at time.Time) (pkg/mfa.Challenge, error)}
+type pkg/mfa.Challenge struct{CreatedAt time.Time; ExpiresAt time.Time; Kind pkg/mfa.Ceremony; PersonID string; PendingID string; SessionID string}
 type pkg/mfa.Completion struct{}
 type pkg/mfa.Digest [32]byte
 type pkg/mfa.FirstMethod string
 type pkg/mfa.Passkey struct{CreatedAt time.Time; LastUsedAt time.Time; SuspendedAt time.Time; ID string; PersonID string; Name string; CredentialID []byte; PublicKey []byte; Transports []string; AAGUID [16]byte; SignCount uint32; BackupEligible bool}
-type pkg/mfa.PasskeyStore interface{AddBreakGlassPerson(ctx context.Context, p pkg/principal.Principal, first pkg/mfa.Passkey, e pkg/audit.Entry) error; AddPasskey(ctx context.Context, p pkg/mfa.Passkey, e pkg/audit.Entry) error; PasskeyByCredentialID(ctx context.Context, id []byte) (pkg/mfa.Passkey, error); Passkeys(ctx context.Context, personID string) ([]pkg/mfa.Passkey, error); RecordUse(ctx context.Context, u pkg/mfa.PasskeyUse, regressed pkg/audit.Entry) error; RemovePasskey(ctx context.Context, personID string, id string, e pkg/audit.Entry) error; RotatePasskey(ctx context.Context, personID string, oldID string, next pkg/mfa.Passkey, e pkg/audit.Entry) error; pkg/mfa.SignInChallengeStore}
+type pkg/mfa.PasskeyStore interface{AddBreakGlassPerson(ctx context.Context, p pkg/principal.Principal, first pkg/mfa.Passkey, e pkg/audit.Entry) error; AddPasskey(ctx context.Context, p pkg/mfa.Passkey, e pkg/audit.Entry) error; PasskeyByCredentialID(ctx context.Context, id []byte) (pkg/mfa.Passkey, error); Passkeys(ctx context.Context, personID string) ([]pkg/mfa.Passkey, error); RecordUse(ctx context.Context, u pkg/mfa.PasskeyUse, regressed pkg/audit.Entry) error; RemovePasskey(ctx context.Context, personID string, id string, e pkg/audit.Entry) error; RotatePasskey(ctx context.Context, personID string, oldID string, next pkg/mfa.Passkey, e pkg/audit.Entry) error; pkg/mfa.CeremonyStore}
 type pkg/mfa.PasskeyUse struct{At time.Time; PasskeyID string; SignCount uint32}
 type pkg/mfa.Pending struct{CreatedAt time.Time; ExpiresAt time.Time; FirstAt time.Time; ID string; PersonID string; Method pkg/mfa.FirstMethod; SourceIP string; UserAgent string; Failures int; EnrollsOnly bool}
 type pkg/mfa.PendingStore interface{CompletePending(ctx context.Context, d pkg/mfa.Digest, at time.Time, c *pkg/mfa.Completion, denial pkg/audit.Entry) (pkg/mfa.Pending, error); CreatePending(ctx context.Context, p pkg/mfa.Pending, d pkg/mfa.Digest, denial pkg/audit.Entry) error; FailPending(ctx context.Context, d pkg/mfa.Digest, at time.Time, denial pkg/audit.Entry) (int, error); PendingByDigest(ctx context.Context, d pkg/mfa.Digest, at time.Time) (pkg/mfa.Pending, error); PrunePending(ctx context.Context, at time.Time) (int64, error)}
 type pkg/mfa.Person struct{ID string; Name string; DisplayName string}
 type pkg/mfa.Policy struct{Enabled bool; RequireForAll bool; RequireForSecretReveal bool; EnrollmentGraceDays int; AllowedAAGUIDs [][16]byte; AllowedAAGUIDsScope pkg/mfa.AAGUIDScope}
+type pkg/mfa.PolicySource interface{Policy(ctx context.Context) (pkg/mfa.Policy, error)}
 type pkg/mfa.RecoveryCodeStore interface{RecoveryCodesLeft(ctx context.Context, personID string) (int, error); ReplaceRecoveryCodes(ctx context.Context, personID string, ds []pkg/mfa.Digest, e pkg/audit.Entry, denial pkg/audit.Entry) error; UseRecoveryCode(ctx context.Context, personID string, d pkg/mfa.Digest, e pkg/audit.Entry, denial pkg/audit.Entry) (int, error)}
 type pkg/mfa.Registration struct{CredentialID []byte; PublicKey []byte; Transports []string; AAGUID [16]byte; SignCount uint32; BackupEligible bool; UserVerified bool}
 type pkg/mfa.RelyingParty interface{CreationOptions(p pkg/mfa.Person, c []byte, exclude []pkg/mfa.Passkey) ([]byte, error); Head(response []byte) (pkg/mfa.ResponseHead, error); RequestOptions(k pkg/mfa.Ceremony, c []byte, allow []pkg/mfa.Passkey) ([]byte, error); VerifyAssertion(k pkg/mfa.Ceremony, owner pkg/mfa.Person, key pkg/mfa.Passkey, c []byte, response []byte) (pkg/mfa.Assertion, error); VerifyCreation(p pkg/mfa.Person, c []byte, response []byte) (pkg/mfa.Registration, error)}
 type pkg/mfa.ResponseHead struct{Challenge []byte; CredentialID []byte; UserHandle []byte}
-type pkg/mfa.SignInChallengeStore interface{CreateChallenge(ctx context.Context, c pkg/mfa.Challenge, d pkg/mfa.Digest) error; TakeChallenge(ctx context.Context, d pkg/mfa.Digest, at time.Time) (pkg/mfa.Challenge, error)}
 type pkg/mfa.UserVerification string
 type pkg/mfa/gowebauthn.RelyingParty struct{}
 type pkg/mfa/gowebauthn.Site struct{RPID string; Origin string}
@@ -8662,7 +8663,6 @@ var pkg/manuallock.ErrNotLocked error
 var pkg/manuallock.ErrReasonRequired error
 var pkg/manuallock.ErrTargetNotFound error
 var pkg/mfa.ErrAlreadyExists error
-var pkg/mfa.ErrChallengeLimit error
 var pkg/mfa.ErrCounterRegressed error
 var pkg/mfa.ErrEnrollmentRequired error
 var pkg/mfa.ErrFreshStep error
@@ -8671,7 +8671,6 @@ var pkg/mfa.ErrLastCredential error
 var pkg/mfa.ErrLimit error
 var pkg/mfa.ErrNotFound error
 var pkg/mfa.ErrOutsideReach error
-var pkg/mfa.ErrSourceChallengeLimit error
 var pkg/mfa.ErrSuspended error
 var pkg/mfa.ErrUnavailable error
 var pkg/mfa.ErrVerification error

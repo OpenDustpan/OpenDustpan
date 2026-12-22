@@ -1,6 +1,7 @@
 package signinsvc_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -332,6 +333,22 @@ func TestCompleteStoreErrorIsNotARefusal(t *testing.T) {
 
 	if signinsvc.IsRefusal(err) || len(w.starts) != 0 {
 		t.Fatalf("error = %v with %d sessions, want an error that is not a refusal and no session", err, len(w.starts))
+	}
+}
+
+// TestCompleteRefusalOfAClientThatLeft refuses a sign-in of an identity
+// provider for a client that closed its connection. The entry is written.
+func TestCompleteRefusalOfAClientThatLeft(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := w.service(t).Complete(gone, requestOf(oidcProvider(), oidcAssertion(), session.ErrMethodRejected))
+	if !signinsvc.IsRefusal(err) || len(w.entries) != 1 || w.auditFailed != 0 {
+		t.Fatalf("err = %v, entries = %d, failed appends = %d, want a refusal with its entry",
+			err, len(w.entries), w.auditFailed)
 	}
 }
 

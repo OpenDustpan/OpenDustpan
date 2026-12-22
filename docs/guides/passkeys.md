@@ -155,7 +155,9 @@ Every failure answers 401 with the error code `mfa.sign-in-failed` and one
 text, whatever the cause. The audit log has the real cause. These causes fail
 the sign-in:
 
-- The challenge expired, or it was used before.
+- The challenge expired, or its response was used before.
+- The browser did not send the cookie of the start, or the cookie is from another
+  start.
 - The response came from another origin or for another relying party ID.
 - The device did not check the user (no user verification).
 - The passkey belongs to another person than the user handle names.
@@ -168,31 +170,25 @@ the sign-in:
 ### Limits
 
 Each source address has a budget of starts and a budget of failed responses.
-A start writes a challenge row, so each start spends one unit of the first
-budget (30 starts, then one more each 2 seconds). 20 failed responses refuse
-the address for 15 minutes. A source at a limit gets 429 with the error code
-`auth.rate-limited` at once, with no wait, and no ceremony starts. The address
-is the client address that the server resolves: a forwarding header counts only
-when a trusted proxy sent it.
+Each start spends one unit of the first budget (30 starts, then one more each
+2 seconds). 20 failed responses refuse the address for 15 minutes. A source at
+a limit gets 429 with the error code `auth.rate-limited` at once, with no wait,
+and no ceremony starts. The address is the client address that the server
+resolves: a forwarding header counts only when a trusted proxy sent it. An
+IPv6 source is its /64 range.
 
-Each source address also holds at most 20 open sign-in challenges. An IPv6
-source is its /64 range. A site group holds at most 80 open sign-in
-challenges, which is 4 times the count of one source. A site group is the /48
-of an IPv6 address, and an IPv4 address is its own group. One /48 holds 65,536
-ranges of /64, so without the group count one allocation could fill the
-10,000 challenges of the installation. With it, a sender needs 125 /48 ranges.
-Over either count a start answers 429 with the error
-code `mfa.sign-in-source-limit`, stores no row, and writes an audit entry. The
-limit keeps one source from using the whole budget of the installation, so a
-sign-in from another address, a break-glass sign-in included, still works
-while one source floods. Many sources together can still fill the 10,000
-challenges of the installation. Then every sign-in with a passkey fails until
-challenges end, and a break-glass sign-in with a passkey fails too.
+No limit counts the starts of all addresses together. A start needs no
+account, so the server stores no challenge for it: the challenge goes to the
+browser in the sealed cookie `__Host-dustpan_passkey`, and it ends after 5 minutes. A
+flood of starts from many addresses fills no table, and it does not stop a
+sign-in from another address, a break-glass sign-in included. People behind one
+address share the budgets of that address.
 
-The installation also holds at most 10,000 open sign-in challenges. Over that
-count a start answers 503 with the error code `mfa.unavailable` and stores no
-row. A challenge ends after 5 minutes. The failures count by source address and never by
-credential, so a person who knows a credential ID cannot lock the owner out.
+After a good response the server stores a record of its use, so a copy of the
+response gives no second session. A browser holds one open sign-in: a start in
+a second tab replaces the challenge of the first tab.
+
+The failures count by source address and never by credential, so a person who knows a credential ID cannot lock the owner out.
 The sign-in with a passkey reads no lock of a user name. A lock of the password
 sign-in does not stop it.
 
@@ -259,7 +255,8 @@ name and remove the old one.
 ## Audit entries
 
 Every add, every removal and every refusal writes an entry in the audit log of
-the installation (the scope `@server`). The entries have these actions:
+the installation (the scope `@server`). When one address sends many refused
+requests, one entry can count more than one refusal. The entries have these actions:
 
 | Action | When |
 | --- | --- |
@@ -268,8 +265,9 @@ the installation (the scope `@server`). The entries have these actions:
 | `passkey.add-refused` | A start or an end of a register ceremony was refused |
 | `passkey.remove-refused` | A removal was refused |
 | `passkey.list-refused` | A list was refused, for example for an access token |
-| `passkey.ceremony-refused` | A start or an end of a sign-in ceremony was refused. Examples: no open challenge, a suspended passkey, a source with too many open challenges. The change `cause` holds the cause |
-| `passkey.sign-in-refused` | The sign-in route refused a finish before the check of the response, for example for a body that is not valid. The change `cause` holds the cause |
+| `passkey.ceremony-refused` | A start or an end of a sign-in ceremony was refused. Examples: the response of another start, a response that was used before, a suspended passkey. The change `cause` holds the cause |
+| `passkey.sign-in-refused` | The sign-in route refused a finish before the check of the response. Examples: a body, a reason or a challenge cookie that is not valid. The change `cause` or the reason of the entry holds the cause |
+| `session:sign-in` | A sign-in with a passkey, or its refusal, for example for a disabled person or an address over its budget |
 | `passkey.suspended` | A response with a signature counter that did not grow suspended the passkey |
 
 A refusal of the step-up check writes an entry for the action

@@ -269,7 +269,7 @@ func serviceOverStore(t *testing.T, f *fixture, store mfa.PasskeyStore) *mfasvc.
 	}
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: store, RP: rp, Audit: f.store, Now: f.clock.now, Log: nil, Authorizer: nil, Reach: nil,
+		Store: store, Used: f.store, RP: rp, Audit: f.store, Now: f.clock.now, Log: nil, Authorizer: nil, Reach: nil,
 		FreshWindow: testFreshWindow,
 	})
 	if err != nil {
