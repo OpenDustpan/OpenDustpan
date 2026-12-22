@@ -43,9 +43,11 @@ func echoCommands(server string) map[string][]string {
 		"registry release deprecate": append(slices.Clip(release), "--reason", "old"),
 		"registry release yank":      append(slices.Clip(release), "--reason", "old"),
 		"registry release revoke":    append(slices.Clip(release), "--reason", "bad"),
-		"namespace create":           {"--server", server, "acme"},
-		"collection create":          {"--server", server, "acme/prod"},
-		"collection list":            {"--server", server, "acme"},
+		// No answer of this server has a checksum, so the program never runs.
+		"registry plugin install": {"--server", server, "--pulumi", "/bin/sh", "acme/payments", "1.0.0"},
+		"namespace create":        {"--server", server, "acme"},
+		"collection create":       {"--server", server, "acme/prod"},
+		"collection list":         {"--server", server, "acme"},
 		"placement add": {
 			"--server",
 			server,
