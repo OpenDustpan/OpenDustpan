@@ -587,7 +587,7 @@ func TestJobConformance(t *testing.T) {
 		return jobtest.Harness{
 			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 			Claimer: allowApplyClaimer(t, j, ops, s),
-			Domain:  d, WriteState: d.WriteState(), Claims: s,
+			Domain:  d, WriteState: d.WriteState(), Claims: s, Outbox: s.Notifications(),
 			FailAudit: func(t *testing.T) {
 				t.Helper()
 
@@ -633,7 +633,7 @@ func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
 				Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 				Claimer: allowApplyClaimer(t, j, ops, s),
 				Domain:  d, WriteState: d.WriteState(),
-				FailAudit: nil, Claims: nil, AgeJob: nil,
+				FailAudit: nil, Claims: nil, AgeJob: nil, Outbox: nil,
 			},
 			Denials: s,
 			FailUnitRead: func(t *testing.T) string {
@@ -794,7 +794,7 @@ func newRecorderHarnessOf(
 			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 			Claimer: allowApplyClaimer(t, j, ops, s),
 			Domain:  d, WriteState: d.WriteState(),
-			FailAudit: nil, Claims: nil, AgeJob: nil,
+			FailAudit: nil, Claims: nil, AgeJob: nil, Outbox: nil,
 		},
 		Records:  j,
 		ItemKeys: s,

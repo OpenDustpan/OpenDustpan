@@ -29,6 +29,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -66,6 +67,10 @@ type Harness struct {
 	// database keeps no claims leaves it nil, and the cases of the claims of a
 	// job do not run.
 	Claims workspace.ClaimStore
+	// Outbox is the outbox of the same database. A harness whose database keeps
+	// no notifications leaves it nil, and the cases of the notifications of a
+	// job do not run.
+	Outbox notify.Outbox
 }
 
 // StateWriter writes the state of a unit through the store of its tool. The
@@ -293,6 +298,8 @@ func Run(t *testing.T, newHarness Factory) {
 	if _, ok := newHarness(t).Jobs.(job.FinalVersionReader); ok {
 		runCases(t, newHarness, finalVersionCases())
 	}
+
+	runNoticeCases(t, newHarness)
 
 	// A state version comes from the store of a tool. A harness without one
 	// runs no case that reads a version.
