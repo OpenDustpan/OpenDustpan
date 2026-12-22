@@ -685,6 +685,7 @@ func portableSpec() []PortableTable {
 				{Name: "auth_time_ms", Kind: KindTime},
 				{Name: portColEndedAtMs, Kind: KindTime},
 				{Name: "end_reason", Kind: KindText},
+				{Name: "sign_in_reason", Kind: KindText},
 				{Name: "source_ip", Kind: KindText},
 				{Name: "user_agent", Kind: KindText},
 				{Name: "generation", Kind: KindInteger},

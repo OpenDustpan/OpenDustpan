@@ -3107,9 +3107,9 @@ ORDER BY id;
 -- generation of 0 takes the stored generation in this statement. Another
 -- generation must be the stored one, so a sign-in that read its generation
 -- before a password write or a reset inserts nothing.
-INSERT INTO sessions (id, principal_id, digest, provider, created_at_ms, last_seen_at_ms, auth_time_ms, source_ip, user_agent, generation)
+INSERT INTO sessions (id, principal_id, digest, provider, created_at_ms, last_seen_at_ms, auth_time_ms, sign_in_reason, source_ip, user_agent, generation)
 SELECT sqlc.arg('id'), p.id, sqlc.arg('digest'), sqlc.arg('provider'), sqlc.arg('created_at_ms'),
-  sqlc.arg('created_at_ms'), sqlc.arg('auth_time_ms'), sqlc.arg('source_ip'), sqlc.arg('user_agent'),
+  sqlc.arg('created_at_ms'), sqlc.arg('auth_time_ms'), sqlc.arg('sign_in_reason'), sqlc.arg('source_ip'), sqlc.arg('user_agent'),
   COALESCE(g.generation, 1)
 FROM principals p
 LEFT JOIN principal_session_generations g ON g.principal_id = p.id
@@ -3140,7 +3140,7 @@ UPDATE principals SET last_sign_in_at_ms = MAX(COALESCE(last_sign_in_at_ms, 0), 
 WHERE id = sqlc.arg('id');
 
 -- name: GetSession :one
-SELECT id, principal_id, provider, created_at_ms, last_seen_at_ms, auth_time_ms, ended_at_ms, end_reason, source_ip, user_agent,
+SELECT id, principal_id, provider, created_at_ms, last_seen_at_ms, auth_time_ms, ended_at_ms, end_reason, sign_in_reason, source_ip, user_agent,
   generation
 FROM sessions WHERE id = ?;
 
@@ -3150,7 +3150,7 @@ FROM sessions WHERE id = ?;
 -- policy and the account part of the token policy come from the same read,
 -- so a policy change applies to the next lookup on every instance.
 SELECT s.id, s.principal_id, s.digest, s.provider, s.created_at_ms, s.last_seen_at_ms, s.auth_time_ms, s.ended_at_ms,
-  s.end_reason, s.source_ip, s.user_agent, s.generation, p.subject, p.display_name, p.kind AS principal_kind,
+  s.end_reason, s.sign_in_reason, s.source_ip, s.user_agent, s.generation, p.subject, p.display_name, p.kind AS principal_kind,
   p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
   CAST(MAX(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(MAX(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id

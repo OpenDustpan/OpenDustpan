@@ -219,10 +219,10 @@ func createKeepSession(t *testing.T, ports keepAccessPorts) {
 		ID:          "ses-keep",
 		PrincipalID: "prn-ses",
 		Provider:    "corp-idp",
-		EndReason:   "",
-		SourceIP:    "192.0.2.10",
-		UserAgent:   "storetest",
-		Generation:  1,
+		EndReason:   "", SignInReason: "",
+		SourceIP:   "192.0.2.10",
+		UserAgent:  "storetest",
+		Generation: 1,
 	}
 
 	entry := ServerChange(now(), "session:ses-keep")
@@ -1214,10 +1214,10 @@ func createLiveOnlyPrincipal(t *testing.T, ports keepAccessPorts) {
 		ID:          "ses-live-only",
 		PrincipalID: "prn-live-only",
 		Provider:    "corp-idp",
-		EndReason:   "",
-		SourceIP:    "192.0.2.11",
-		UserAgent:   "storetest",
-		Generation:  1,
+		EndReason:   "", SignInReason: "",
+		SourceIP:   "192.0.2.11",
+		UserAgent:  "storetest",
+		Generation: 1,
 	}
 
 	digest := session.Digest(sha256.Sum256([]byte("live-only session")))

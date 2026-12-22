@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode/errcodetest"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -27,8 +28,16 @@ type verdictSession struct {
 }
 
 func (v verdictSession) Now() time.Time { return v.now }
-func (v verdictSession) Authenticate(context.Context, session.Secret) (session.Match, error) {
+func (v verdictSession) Authenticate(context.Context, session.Secret, audit.Entry) (session.Match, error) {
 	return v.match, nil
+}
+
+func (v verdictSession) AuthenticateSignOut(
+	ctx context.Context,
+	k session.Secret,
+	e audit.Entry,
+) (session.Match, error) {
+	return v.Authenticate(ctx, k, e)
 }
 
 type proofCase struct {

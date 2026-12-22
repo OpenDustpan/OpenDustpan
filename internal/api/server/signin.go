@@ -308,7 +308,7 @@ func (h *Handler) signInRoutes() []Route {
 			ActionsFor: nil, OpaqueDenial: false, Serve: h.readSession,
 		},
 		{
-			Method: http.MethodPost, Path: signOutPath, Scope: ScopeAuthorized, Actions: self, Resolve: resolveCaller,
+			Method: http.MethodPost, Path: signOutPath, Scope: ScopeSignOut, Actions: self, Resolve: resolveCaller,
 			ActionsFor: nil, OpaqueDenial: false, Serve: h.signOut,
 		},
 	}
@@ -680,6 +680,14 @@ func (h *Handler) signOut(w http.ResponseWriter, r *http.Request, p identity.Pri
 	}
 
 	e := signInEntry(r, p.Subject, session.ActionSignOut)
+
+	// The sign-out of a break-glass session is a request of the session too, and
+	// its entry holds the reason as the others do. A stored reason that is not
+	// valid stays out, so that it never keeps the session open.
+	if caller.Match.Owner.BreakGlass {
+		e.Reason, _ = caller.Match.Session.BreakGlassReason()
+	}
+
 	if err := h.signIn.sessions.SignOut(ctx, e, caller.Match.Owner.ID, caller.Match.Session.ID); err != nil {
 		h.writeError(ctx, w, err)
 
@@ -706,12 +714,18 @@ func sessionFromRequest(r *http.Request) (sessionCaller, bool) {
 
 // authenticateSession resolves the session cookie of r with the cookie
 // check that every API of the console shares.
-func (h *Handler) authenticateSession(r *http.Request) (identity.Principal, *sessionCaller, error) {
+// scope is the scope of the route.
+func (h *Handler) authenticateSession(r *http.Request, scope Scope) (identity.Principal, *sessionCaller, error) {
 	if h.signIn == nil {
 		return identity.Principal{}, nil, identity.ErrUnauthenticated
 	}
 
-	p, caller, err := h.signIn.checker.Authenticate(r)
+	check := h.signIn.checker.Authenticate
+	if scope == ScopeSignOut {
+		check = h.signIn.checker.AuthenticateSignOut
+	}
+
+	p, caller, err := check(r)
 	if err != nil {
 		return identity.Principal{}, nil, err
 	}

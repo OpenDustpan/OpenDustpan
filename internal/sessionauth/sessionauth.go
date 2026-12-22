@@ -19,8 +19,11 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/requestfacts"
+	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -48,9 +51,13 @@ var errNoSessions = errors.New("sessionauth: no session service")
 
 // Sessions checks the secret of a session. *session.Sessions meets it.
 // Authenticate returns session.ErrUnauthenticated for an unknown, ended,
-// idle or expired session, or a session of a disabled owner.
+// idle or expired session, or a session of a disabled owner. It writes the
+// audit entry e of the request when the session is of a break-glass account, and
+// returns session.ErrRequestUnrecorded when it cannot. AuthenticateSignOut is
+// Authenticate with no such entry, for the request that ends the session.
 type Sessions interface {
-	Authenticate(ctx context.Context, secret session.Secret) (session.Match, error)
+	Authenticate(ctx context.Context, secret session.Secret, e audit.Entry) (session.Match, error)
+	AuthenticateSignOut(ctx context.Context, secret session.Secret, e audit.Entry) (session.Match, error)
 }
 
 // Checker checks the session cookie of a request.
@@ -121,57 +128,66 @@ type Caller struct {
 // another site returns ErrOtherSite, and a missing or wrong CSRF value on a
 // method that can change state returns ErrCSRF. The returned principal is
 // not an administrator and has no token ID.
+//
+// Each request of a break-glass session has its audit entry when Authenticate
+// returns with no error. An entry that the server cannot write returns
+// session.ErrRequestUnrecorded: answer 503 and do no work.
 func (c *Checker) Authenticate(r *http.Request) (identity.Principal, Caller, error) {
-	var none Caller
-
 	if c == nil {
-		return identity.Principal{}, none, identity.ErrUnauthenticated
+		return c.resolve(r, nil)
 	}
 
-	value, found := apidesc.Cookie(r, Cookie)
-	if !found {
-		return identity.Principal{}, none, identity.ErrUnauthenticated
-	}
-
-	secret, err := session.ParseSecret(value)
+	p, caller, err := c.resolve(r, c.sessions.Authenticate)
 	if err != nil {
-		return identity.Principal{}, none, identity.ErrUnauthenticated
+		return p, caller, err
 	}
 
-	if !c.sameSite(r) {
-		return identity.Principal{}, none, ErrOtherSite
+	// Defense in depth: the session service writes the entry of the request and
+	// refuses the request when it cannot. This check stays so that a session
+	// service that skips the entry never lets a break-glass session act; it does
+	// not rely on that service.
+	if caller.Match.Owner.BreakGlass && !caller.Match.RequestRecorded {
+		var none Caller
+
+		return identity.Principal{}, none, fmt.Errorf("%w: %w", session.ErrRequestUnrecorded, namespace.ErrUnavailable)
 	}
 
-	if changesState(r.Method) && !session.CheckCSRF(secret, apidesc.Header(r, CSRFHeader)) {
-		return identity.Principal{}, none, ErrCSRF
+	return p, caller, nil
+}
+
+// AuthenticateSignOut is Authenticate for the route that ends the session of
+// the caller, and for no other route. A break-glass session passes with no
+// entry of the request, so that a person can end it while the server cannot
+// write one: the end of the session writes its own entry.
+func (c *Checker) AuthenticateSignOut(r *http.Request) (identity.Principal, Caller, error) {
+	if c == nil {
+		return c.resolve(r, nil)
 	}
 
-	m, err := c.sessions.Authenticate(r.Context(), secret)
-	if errors.Is(err, session.ErrUnauthenticated) {
-		return identity.Principal{}, none, fmt.Errorf("%w: %w", identity.ErrUnauthenticated, err)
+	return c.resolve(r, c.sessions.AuthenticateSignOut)
+}
+
+// requestEntry returns the facts of r for the audit entry of a request of a
+// break-glass session. The route is the pattern of the route table, so the
+// entry holds no value of the path or the query. The channel is the console:
+// the session cookie signed the request in.
+func requestEntry(r *http.Request) audit.Entry {
+	facts := requestfacts.Read(r, audit.ChannelConsole)
+
+	return audit.Entry{
+		At: time.Time{}, Namespace: "", Subject: "", IDPSubject: "", TokenID: "", Action: "", Object: "",
+		Version: "", ValuePath: "", ValueCount: nil,
+		Changes: []audit.Change{
+			{Key: session.ChangeMethod, Old: nil, New: r.Method, Layer: "", TakesEffect: ""},
+			{
+				Key: session.ChangeRoute, Old: nil, New: requestid.RouteFromContext(r.Context()), Layer: "",
+				TakesEffect: "",
+			},
+		},
+		SourceIP: facts.SourceIP(), UserAgent: facts.UserAgent(), Channel: facts.Channel(), Kind: "", Outcome: "",
+		RequestID: facts.RequestID(), ObjectID: "", PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0,
+		PrincipalKind: "", JobID: "", Reason: "", Origin: nil,
 	}
-
-	if err != nil {
-		return identity.Principal{}, none, fmt.Errorf("check session: %w", err)
-	}
-
-	if refuseErr := c.refuseOwner(r.Context(), m.Owner.Subject); refuseErr != nil {
-		return identity.Principal{}, none, refuseErr
-	}
-
-	p := identity.Principal{
-		TemporaryAdministrator: false,
-		TemporaryExpiresAt:     time.Time{},
-		Subject:                m.Owner.Subject, DisplayName: m.Owner.DisplayName, Admin: false, TokenID: "",
-		TokenExpiresAt: time.Time{},
-		Kind:           identity.KindPerson,
-		Credential:     identity.CredentialSession,
-		JobID:          "",
-	}
-
-	access, fresh := c.freshFact(r, &m)
-
-	return p, Caller{Match: m, Secret: secret, Access: access, Fresh: fresh}, nil
 }
 
 // Now returns the time of the clock of the session service, or the system
@@ -399,4 +415,62 @@ func (c *Checker) freshFact(r *http.Request, m *session.Match) (*session.AccessC
 	}
 
 	return &claims, fact
+}
+
+// sessionLookup answers the session of a secret for the request of an entry.
+type sessionLookup func(ctx context.Context, secret session.Secret, e audit.Entry) (session.Match, error)
+
+// resolve resolves the session cookie of r to its owner with lookup. It is the
+// common part of Authenticate and AuthenticateSignOut.
+func (c *Checker) resolve(r *http.Request, lookup sessionLookup) (identity.Principal, Caller, error) {
+	var none Caller
+
+	if c == nil {
+		return identity.Principal{}, none, identity.ErrUnauthenticated
+	}
+
+	value, found := apidesc.Cookie(r, Cookie)
+	if !found {
+		return identity.Principal{}, none, identity.ErrUnauthenticated
+	}
+
+	secret, err := session.ParseSecret(value)
+	if err != nil {
+		return identity.Principal{}, none, identity.ErrUnauthenticated
+	}
+
+	if !c.sameSite(r) {
+		return identity.Principal{}, none, ErrOtherSite
+	}
+
+	if changesState(r.Method) && !session.CheckCSRF(secret, apidesc.Header(r, CSRFHeader)) {
+		return identity.Principal{}, none, ErrCSRF
+	}
+
+	m, err := lookup(r.Context(), secret, requestEntry(r))
+	if errors.Is(err, session.ErrUnauthenticated) {
+		return identity.Principal{}, none, fmt.Errorf("%w: %w", identity.ErrUnauthenticated, err)
+	}
+
+	if err != nil {
+		return identity.Principal{}, none, fmt.Errorf("check session: %w", err)
+	}
+
+	if refuseErr := c.refuseOwner(r.Context(), m.Owner.Subject); refuseErr != nil {
+		return identity.Principal{}, none, refuseErr
+	}
+
+	p := identity.Principal{
+		TemporaryAdministrator: false,
+		TemporaryExpiresAt:     time.Time{},
+		Subject:                m.Owner.Subject, DisplayName: m.Owner.DisplayName, Admin: false, TokenID: "",
+		TokenExpiresAt: time.Time{},
+		Kind:           identity.KindPerson,
+		Credential:     identity.CredentialSession,
+		JobID:          "",
+	}
+
+	access, fresh := c.freshFact(r, &m)
+
+	return p, Caller{Match: m, Secret: secret, Access: access, Fresh: fresh}, nil
 }

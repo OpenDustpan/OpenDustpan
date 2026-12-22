@@ -2215,6 +2215,7 @@ const pkg/secret.MaxWrappedItemKeyBytes untyped int = 4096
 const pkg/session.AccessCookie untyped string = "__Host-dustpan_access"
 const pkg/session.AccessLifetime time.Duration = 300000000000
 const pkg/session.ActionBreakGlassLimitUnread untyped string = "session:break-glass-limit-unread"
+const pkg/session.ActionBreakGlassRequest untyped string = "session:break-glass-request"
 const pkg/session.ActionGenerationBumped untyped string = "session:generation-bumped"
 const pkg/session.ActionSignIn untyped string = "session:sign-in"
 const pkg/session.ActionSignOut untyped string = "session:sign-out"
@@ -2225,6 +2226,8 @@ const pkg/session.BumpDisabled pkg/session.BumpCause = "disabled"
 const pkg/session.BumpFactor pkg/session.BumpCause = "factor"
 const pkg/session.BumpPassword pkg/session.BumpCause = "password"
 const pkg/session.BumpSignOutEverywhere pkg/session.BumpCause = "sign-out-everywhere"
+const pkg/session.ChangeMethod untyped string = "method"
+const pkg/session.ChangeRoute untyped string = "route"
 const pkg/session.ChangeSessionsEnded untyped string = "sessionsEnded"
 const pkg/session.DefaultBreakGlassMaxLength time.Duration = 3600000000000
 const pkg/session.DefaultFreshAuth time.Duration = 900000000000
@@ -3250,12 +3253,14 @@ func (*pkg/session.ProviderAdmin).Get(ctx context.Context, id string) (pkg/sessi
 func (*pkg/session.ProviderAdmin).List(ctx context.Context) ([]pkg/session.ProviderConfig, error)
 func (*pkg/session.ProviderAdmin).Static(id string) bool
 func (*pkg/session.ProviderAdmin).Update(ctx context.Context, e pkg/audit.Entry, id string, c pkg/session.ProviderChange) (pkg/session.ProviderConfig, error)
-func (*pkg/session.Sessions).Authenticate(ctx context.Context, secret pkg/session.Secret) (pkg/session.Match, error)
+func (*pkg/session.Sessions).Authenticate(ctx context.Context, secret pkg/session.Secret, e pkg/audit.Entry) (pkg/session.Match, error)
+func (*pkg/session.Sessions).AuthenticateSignOut(ctx context.Context, secret pkg/session.Secret, e pkg/audit.Entry) (pkg/session.Match, error)
 func (*pkg/session.Sessions).BeginRequest(ctx context.Context, in pkg/session.Begin) error
 func (*pkg/session.Sessions).BreakGlassMaxLength(ctx context.Context) (time.Duration, error)
 func (*pkg/session.Sessions).Now() time.Time
 func (*pkg/session.Sessions).PruneRequests(ctx context.Context) (int64, error)
 func (*pkg/session.Sessions).SetBreakGlassLimit(read pkg/session.BreakGlassLimit, failed func(ctx context.Context, err error)) error
+func (*pkg/session.Sessions).SetRequestRecorder(record func(ctx context.Context, e pkg/audit.Entry) error, refused func(ctx context.Context, e pkg/audit.Entry)) error
 func (*pkg/session.Sessions).SignOut(ctx context.Context, e pkg/audit.Entry, principalID string, id string) error
 func (*pkg/session.Sessions).Start(ctx context.Context, e pkg/audit.Entry, in pkg/session.Start) (pkg/session.Session, pkg/session.Secret, error)
 func (*pkg/session.Sessions).TakeRequest(ctx context.Context, state pkg/session.Secret) (pkg/session.Request, error)
@@ -4101,6 +4106,7 @@ func (pkg/session.Request).Validate() error
 func (pkg/session.Secret).GoString() string
 func (pkg/session.Secret).Reveal() string
 func (pkg/session.Secret).String() string
+func (pkg/session.Session).BreakGlassReason() (string, bool)
 func (pkg/session.Session).StatusAt(now time.Time, l pkg/session.Limits) pkg/session.Status
 func (pkg/session.Session).Validate() error
 func (pkg/session.TicketDigest).String() string
@@ -7560,7 +7566,7 @@ type pkg/session.InactivityRule interface{AccountInactive(o pkg/session.Owner, p
 type pkg/session.Issued struct{Access string; Refresh string; Nonce string; AccessClaims pkg/session.AccessClaims}
 type pkg/session.KeyStore interface{AddKey(ctx context.Context, k pkg/session.WrappedKey, e pkg/audit.Entry) error; ListKeys(ctx context.Context) ([]pkg/session.WrappedKey, error); RetireKeys(ctx context.Context, ids []string, at time.Time, e pkg/audit.Entry) error}
 type pkg/session.Limits struct{Idle time.Duration; MaxLength time.Duration}
-type pkg/session.Match struct{Session pkg/session.Session; Owner pkg/session.Owner; Digest pkg/session.Digest; Policy pkg/session.Policy; Accounts pkg/session.AccountPolicy; Generation uint64}
+type pkg/session.Match struct{Session pkg/session.Session; Owner pkg/session.Owner; Digest pkg/session.Digest; Policy pkg/session.Policy; Accounts pkg/session.AccountPolicy; Generation uint64; RequestRecorded bool}
 type pkg/session.MethodKind string
 type pkg/session.OAuthChange struct{AuthorizationURL *string; TokenURL *string; UserinfoURL *string; SubjectClaim *string; NameClaim *string; UsernameClaim *string; EmailClaim *string}
 type pkg/session.OAuthSettings struct{AuthorizationURL string; TokenURL string; UserinfoURL string; SubjectClaim string; NameClaim string; UsernameClaim string; EmailClaim string}
@@ -7602,11 +7608,11 @@ type pkg/session.Restriction string
 type pkg/session.Sealer interface{OpenAccess(ctx context.Context, raw string, now time.Time) (pkg/session.AccessClaims, error); OpenForge(ctx context.Context, raw string, connectionID string, now time.Time) (pkg/session.ForgeClaims, error); OpenRefresh(ctx context.Context, raw string) (pkg/session.RefreshClaims, error); SealAccess(ctx context.Context, c pkg/session.AccessClaims) (string, error); SealForge(ctx context.Context, c pkg/session.ForgeClaims) (string, error); SealRefresh(ctx context.Context, c pkg/session.RefreshClaims) (string, error)}
 type pkg/session.Secret struct{}
 type pkg/session.SecretSealer interface{Open(ctx context.Context, id string, ciphertext []byte) ([]byte, error); Seal(ctx context.Context, id string, plaintext []byte) ([]byte, error)}
-type pkg/session.Session struct{CreatedAt time.Time; LastSeenAt time.Time; AuthTime time.Time; EndedAt time.Time; ID string; PrincipalID string; Provider string; EndReason pkg/session.EndReason; SourceIP string; UserAgent string; Generation uint64}
+type pkg/session.Session struct{CreatedAt time.Time; LastSeenAt time.Time; AuthTime time.Time; EndedAt time.Time; ID string; PrincipalID string; Provider string; EndReason pkg/session.EndReason; SignInReason string; SourceIP string; UserAgent string; Generation uint64}
 type pkg/session.Sessions struct{}
 type pkg/session.SessionsConfig struct{Store pkg/session.Store; Providers pkg/session.ProviderSessionStore; Inactivity pkg/session.InactivityRule; Now func() time.Time}
 type pkg/session.SignOutRequest struct{Now time.Time; AccessCookie string; RefreshCookies []string; CSRFHeader string; Origin string; SecFetchSite string; SourceIP string; UserAgent string}
-type pkg/session.Start struct{AuthTime time.Time; PrincipalID string; Provider string; SourceIP string; UserAgent string; Generation uint64; Stored bool; Alert *pkg/notify.Notification}
+type pkg/session.Start struct{AuthTime time.Time; PrincipalID string; Provider string; SourceIP string; UserAgent string; Generation uint64; Stored bool; Reason string; Alert *pkg/notify.Notification}
 type pkg/session.StateSealer interface{OpenNonce(ctx context.Context, raw string, now time.Time) (time.Time, error); OpenPending(ctx context.Context, raw string, now time.Time) (pkg/session.PendingClaims, error); OpenRequest(ctx context.Context, raw string, now time.Time) (pkg/session.RequestClaims, error); SealNonce(ctx context.Context, at time.Time) (string, error); SealPending(ctx context.Context, c pkg/session.PendingClaims) (string, error); SealRequest(ctx context.Context, c pkg/session.RequestClaims) (string, error)}
 type pkg/session.Status string
 type pkg/session.Store interface{CreateRequest(ctx context.Context, r pkg/session.Request, d pkg/session.Digest) error; CreateSession(ctx context.Context, s pkg/session.Session, d pkg/session.Digest, e pkg/audit.Entry) error; EndSession(ctx context.Context, id string, reason pkg/session.EndReason, e pkg/audit.Entry) error; GetSession(ctx context.Context, id string) (pkg/session.Session, error); GetSessionByDigest(ctx context.Context, d pkg/session.Digest) (pkg/session.Match, error); PruneRequests(ctx context.Context, at time.Time) (int64, error); TakeRequest(ctx context.Context, d pkg/session.Digest, at time.Time) (pkg/session.Request, error); TouchSession(ctx context.Context, id string, at time.Time, every time.Duration, l pkg/session.Limits) error}
@@ -8858,6 +8864,7 @@ var pkg/session.ErrMethodUnavailable error
 var pkg/session.ErrMissingDependency error
 var pkg/session.ErrNoAssertion error
 var pkg/session.ErrNoSealingKey error
+var pkg/session.ErrNoSignInReason error
 var pkg/session.ErrNonceStale error
 var pkg/session.ErrNotFound error
 var pkg/session.ErrPrincipalDisabled error
@@ -8878,6 +8885,7 @@ var pkg/session.ErrPurposeKeyUnknown error
 var pkg/session.ErrPurposeMAC error
 var pkg/session.ErrReplay error
 var pkg/session.ErrRequestBinding error
+var pkg/session.ErrRequestUnrecorded error
 var pkg/session.ErrRingStale error
 var pkg/session.ErrSubjectDisabled error
 var pkg/session.ErrUnauthenticated error

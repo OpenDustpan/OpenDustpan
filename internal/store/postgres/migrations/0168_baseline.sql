@@ -1707,10 +1707,12 @@ CREATE TABLE sessions (
     auth_time_ms bigint NOT NULL,
     ended_at_ms bigint,
     end_reason text DEFAULT ''::text NOT NULL,
+    sign_in_reason text DEFAULT ''::text NOT NULL,
     source_ip text DEFAULT ''::text NOT NULL,
     user_agent text DEFAULT ''::text NOT NULL,
     generation bigint DEFAULT 0 NOT NULL,
-    CONSTRAINT sessions_generation_check CHECK ((generation >= 0))
+    CONSTRAINT sessions_generation_check CHECK ((generation >= 0)),
+    CONSTRAINT sessions_sign_in_reason_check CHECK ((char_length(sign_in_reason) <= 500))
 );
 
 CREATE TABLE settings (

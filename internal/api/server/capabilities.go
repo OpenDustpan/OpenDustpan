@@ -2,12 +2,14 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // capabilitiesPath is the route of the capabilities document.
@@ -65,7 +67,8 @@ func (h *Handler) capabilitiesRoutes() []Route {
 
 // capabilities answers the capabilities document. The route is public, so
 // it never answers an error for a missing or a wrong credential: such a
-// caller gets the document with no installation kind.
+// caller gets the document with no installation kind. A request of a break-glass
+// session whose audit entry cannot be written answers 503, as on every route.
 func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object) {
 	ctx := r.Context()
 	doc := capabilitiesResponse{
@@ -73,7 +76,14 @@ func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request, _ identit
 		AuditSinkMaxLagSeconds: 0, ConsoleSignIn: nil,
 	}
 
-	if h.mayReadCaller(r) {
+	mayRead, err := h.mayReadCaller(r)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	if mayRead {
 		doc.InstallationKind = h.installationKind().String()
 		doc.ConsoleSignIn = &consoleSignInBody{Configured: h.signIn != nil, Condition: h.consoleSignIn}
 
@@ -103,11 +113,16 @@ func (h *Handler) installationKind() installation.Kind {
 }
 
 // mayReadCaller reports whether r carries a credential that
-// authenticates and that holds caller:read on the caller.
-func (h *Handler) mayReadCaller(r *http.Request) bool {
-	p, caller, err := h.authenticate(r)
+// authenticates and that holds caller:read on the caller. Its only error wraps
+// session.ErrRequestUnrecorded.
+func (h *Handler) mayReadCaller(r *http.Request) (bool, error) {
+	p, caller, err := h.authenticate(r, ScopePublic)
+	if errors.Is(err, session.ErrRequestUnrecorded) {
+		return false, err
+	}
+
 	if err != nil {
-		return false
+		return false, nil //nolint:nilerr // A wrong credential gets the public document.
 	}
 
 	ctx := withPrincipal(r.Context(), p)
@@ -115,7 +130,7 @@ func (h *Handler) mayReadCaller(r *http.Request) bool {
 		ctx = context.WithValue(ctx, sessionKey{}, *caller)
 	}
 
-	return h.authz.Authorize(ctx, p, identity.ActionCallerRead, identity.CallerObject()) == nil
+	return h.authz.Authorize(ctx, p, identity.ActionCallerRead, identity.CallerObject()) == nil, nil
 }
 
 // nonNilPaths returns paths, or an empty list for nil, so that the document holds

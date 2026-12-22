@@ -73,7 +73,12 @@ func newDevModuleServer(t *testing.T) *dustpan.Server {
 func newModuleServer(t *testing.T, extra ...dustpan.Option) *dustpan.Server {
 	t.Helper()
 
-	p := newPorts(t)
+	return newModuleServerOn(t, newPorts(t), extra...)
+}
+
+// newModuleServerOn is newModuleServer over the ports p.
+func newModuleServerOn(t *testing.T, p ports, extra ...dustpan.Option) *dustpan.Server {
+	t.Helper()
 
 	opts := append(fullServerOptions(t, p.st, p.blobs, p.authn),
 		dustpan.WithDurableStore(p.st.DurableOperations()),

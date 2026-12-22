@@ -197,7 +197,7 @@ func recordSignIn(t *testing.T, st *sqlite.Store, id string, at time.Time) {
 
 	ss := session.Session{
 		CreatedAt: at, LastSeenAt: at, AuthTime: at, EndedAt: time.Time{}, ID: session.NewID(),
-		PrincipalID: id, Provider: session.LocalProviderID, EndReason: "", SourceIP: "192.0.2.1",
+		PrincipalID: id, Provider: session.LocalProviderID, EndReason: "", SignInReason: "", SourceIP: "192.0.2.1",
 		UserAgent: "test", Generation: 0,
 	}
 

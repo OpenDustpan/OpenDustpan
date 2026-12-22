@@ -192,6 +192,10 @@ type settings struct {
 	// limiter: its one key is the fault of the installation, and its entries
 	// have their own label.
 	breakGlassLimitLimiter *denylimit.Limiter
+	// breakGlassRequestLimiter is the limiter of the audit entries of the
+	// refused requests of the break-glass sessions. It is not the shared
+	// limiter: its entries have their own label.
+	breakGlassRequestLimiter *denylimit.Limiter
 	// devRefusal holds the one recorder of the refused dev sign-ins.
 	devRefusal *devRefusalState
 	// stackRefusals records the refusals of the stack blob scope. newServices
@@ -852,44 +856,45 @@ type services struct {
 //nolint:funlen // One literal that names every field of settings (exhaustruct); its length is the field count.
 func defaultSettings() *settings {
 	return &settings{
-		denialLimiter:           defaultDenialLimiter(),
-		giveBackCounter:         claimdenial.New(nil),
-		allowlistLimiter:        defaultDenialLimiter(),
-		breakGlassLimitLimiter:  defaultDenialLimiter(),
-		devRefusal:              new(devRefusalState),
-		stackRefusals:           nil,
-		settingsConfig:          settingsConfig{store: nil, declarations: nil, static: nil},
-		blobGuard:               nil,
-		disablePulumiJournaling: false,
-		namespaceStore:          nil,
-		stackStore:              nil,
-		updateStore:             nil,
-		checkpointStore:         nil,
-		eventStore:              nil,
-		secretKeys:              nil,
-		secretWrapper:           nil,
-		streamStop:              &streamStop{stopped: atomic.Bool{}},
-		workspaceStore:          nil,
-		stateStore:              nil,
-		blobStore:               nil,
-		blobCacheBytes:          0,
-		passwordHashBudgetKiB:   localuser.DefaultHashMemoryBudgetKiB,
-		scanStore:               nil,
-		workspaceBlobs:          nil,
-		inventoryReader:         nil,
-		profiles:                defaultProfileSettings(),
-		issuerStore:             nil,
-		issuerBaseURL:           "",
-		issuerOutbox:            nil,
-		sinks:                   defaultSinkSettings(),
-		jobStore:                nil,
-		jobTokenStore:           nil,
-		triggerStore:            nil,
-		triggerLimits:           nil,
-		unitSettingsStore:       nil,
-		driftStore:              nil,
-		changeOrderStore:        nil,
-		savedViewStore:          nil,
+		denialLimiter:            defaultDenialLimiter(),
+		giveBackCounter:          claimdenial.New(nil),
+		allowlistLimiter:         defaultDenialLimiter(),
+		breakGlassLimitLimiter:   defaultDenialLimiter(),
+		breakGlassRequestLimiter: defaultDenialLimiter(),
+		devRefusal:               new(devRefusalState),
+		stackRefusals:            nil,
+		settingsConfig:           settingsConfig{store: nil, declarations: nil, static: nil},
+		blobGuard:                nil,
+		disablePulumiJournaling:  false,
+		namespaceStore:           nil,
+		stackStore:               nil,
+		updateStore:              nil,
+		checkpointStore:          nil,
+		eventStore:               nil,
+		secretKeys:               nil,
+		secretWrapper:            nil,
+		streamStop:               &streamStop{stopped: atomic.Bool{}},
+		workspaceStore:           nil,
+		stateStore:               nil,
+		blobStore:                nil,
+		blobCacheBytes:           0,
+		passwordHashBudgetKiB:    localuser.DefaultHashMemoryBudgetKiB,
+		scanStore:                nil,
+		workspaceBlobs:           nil,
+		inventoryReader:          nil,
+		profiles:                 defaultProfileSettings(),
+		issuerStore:              nil,
+		issuerBaseURL:            "",
+		issuerOutbox:             nil,
+		sinks:                    defaultSinkSettings(),
+		jobStore:                 nil,
+		jobTokenStore:            nil,
+		triggerStore:             nil,
+		triggerLimits:            nil,
+		unitSettingsStore:        nil,
+		driftStore:               nil,
+		changeOrderStore:         nil,
+		savedViewStore:           nil,
 		gitHost: gitHostSettings{
 			store:       nil,
 			allow:       nil,
@@ -2715,10 +2720,16 @@ func denialFlusher(
 		onAuditFailure: func() { observed.IncAuditAppendFailure() },
 	}
 
+	requests := breakGlassRequestAudit{
+		entries: serverAudit, limiter: cfg.breakGlassRequestLimiter, logger: cfg.logger, now: cfg.now,
+		onAuditFailure: func() { observed.IncAuditAppendFailure() },
+	}
+
 	return func(ctx context.Context) {
 		flush(ctx)
 		flushGiveBacks(ctx, cfg, serverAudit)
 		breakGlass.flush(ctx)
+		requests.flush(ctx)
 	}, nil
 }
 

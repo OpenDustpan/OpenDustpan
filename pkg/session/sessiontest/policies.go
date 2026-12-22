@@ -43,6 +43,18 @@ func accountsOf(p accesstoken.Policy) session.AccountPolicy {
 // testLookupAnswersPolicies proves that the lookup by digest answers the
 // session policy and the account part of the access token policy as stored
 // at the time of the lookup.
+// requestEntry returns the facts of a request of a person who is not a
+// break-glass account.
+func requestEntry() audit.Entry {
+	e := entry("ses-1", at(0))
+	e.Changes = []audit.Change{
+		{Key: session.ChangeMethod, Old: nil, New: "GET", Layer: "", TakesEffect: ""},
+		{Key: session.ChangeRoute, Old: nil, New: "GET /api/server/session", Layer: "", TakesEffect: ""},
+	}
+
+	return e
+}
+
 func testLookupAnswersPolicies(t *testing.T, s Store) {
 	t.Helper()
 
@@ -151,7 +163,7 @@ func testFreshAccountDisable(t *testing.T, a, b Store) {
 
 	_, secret, err := sessions.Start(t.Context(), entry("ses-1", now), session.Start{
 		AuthTime: now, PrincipalID: "prn-1", Provider: "corp-idp", SourceIP: "192.0.2.10", UserAgent: "sessiontest",
-		Generation: 0, Stored: false, Alert: nil,
+		Generation: 0, Stored: false, Reason: "", Alert: nil,
 	})
 	if err != nil {
 		t.Fatalf("start session: %v", err)
@@ -159,7 +171,7 @@ func testFreshAccountDisable(t *testing.T, a, b Store) {
 
 	now = now.Add(2 * time.Minute)
 
-	if _, err := sessions.Authenticate(t.Context(), secret); err != nil {
+	if _, err := sessions.Authenticate(t.Context(), secret, requestEntry()); err != nil {
 		t.Fatalf("authenticate with the account disable off: %v", err)
 	}
 
@@ -167,7 +179,8 @@ func testFreshAccountDisable(t *testing.T, a, b Store) {
 
 	setAccounts(t, b, true, 5*time.Minute, now)
 
-	if _, err := sessions.Authenticate(t.Context(), secret); !errors.Is(err, session.ErrUnauthenticated) {
+	_, err = sessions.Authenticate(t.Context(), secret, requestEntry())
+	if !errors.Is(err, session.ErrUnauthenticated) {
 		t.Fatalf("authenticate after another handle turned the account disable on: err = %v, "+
 			"want ErrUnauthenticated", err)
 	}

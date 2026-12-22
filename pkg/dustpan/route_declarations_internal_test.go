@@ -146,7 +146,8 @@ type scopeValues struct {
 func knownScopes() map[reflect.Type]scopeValues {
 	return map[reflect.Type]scopeValues{
 		reflect.TypeFor[serverapi.Scope](): {
-			public: ints(int64(serverapi.ScopePublic)), signedIn: ints(int64(serverapi.ScopeAuthorized)),
+			public:     ints(int64(serverapi.ScopePublic)),
+			signedIn:   ints(int64(serverapi.ScopeAuthorized), int64(serverapi.ScopeSignOut)),
 			credential: nil,
 		},
 		reflect.TypeFor[route.Scope](): {
