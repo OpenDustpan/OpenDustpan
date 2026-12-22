@@ -372,6 +372,29 @@ func TestTheNumberOfKeptForgesIsBounded(t *testing.T) {
 	}
 }
 
+// TestAnOpenDuringAnotherOpenSharesOneForge runs a second Open while the adapter
+// makes the Forge of the first. Both return the Forge that was kept first.
+func TestAnOpenDuringAnotherOpenSharesOneForge(t *testing.T) {
+	t.Parallel()
+
+	r := newSharedRig(t)
+	id := ready(t, r.rig).Record.ID
+	makeForge := r.opener.forge
+
+	var inner *sharedForge
+
+	r.opener.forge = func(call openCall) forge.Forge {
+		r.opener.forge = makeForge
+		inner = r.open(t, "acme", id)
+
+		return makeForge(call)
+	}
+
+	if outer := r.open(t, "acme", id); inner == nil || outer != inner {
+		t.Fatal("two Opens at the same time got two Forges")
+	}
+}
+
 // TestParallelOpensShareOneForge opens one connection from many goroutines.
 func TestParallelOpensShareOneForge(t *testing.T) {
 	t.Parallel()

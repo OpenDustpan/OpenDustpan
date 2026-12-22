@@ -420,20 +420,30 @@ func (r *recorder) ParseEvent(ctx context.Context, req forge.EventRequest, secre
 
 //nolint:ireturn // The port is the interface: the adapter type stays hidden.
 func (r *recorder) Open(_ context.Context, c forge.Connection, cred forge.Credential) (forge.Forge, error) {
+	call := openCall{Conn: c, Cred: cred}
+
+	if err := r.record(call); err != nil {
+		return nil, err
+	}
+
+	if r.forge != nil {
+		return r.forge(call), nil
+	}
+
+	return fakeForge{Forge: nil, rec: r}, nil
+}
+
+func (r *recorder) record(call openCall) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	if r.openErr != nil {
-		return nil, r.openErr
+		return r.openErr
 	}
 
-	r.opened = append(r.opened, openCall{Conn: c, Cred: cred})
+	r.opened = append(r.opened, call)
 
-	if r.forge != nil {
-		return r.forge(openCall{Conn: c, Cred: cred}), nil
-	}
-
-	return fakeForge{Forge: nil, rec: r}, nil
+	return nil
 }
 
 func (r *recorder) calls() []openCall {

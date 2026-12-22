@@ -337,6 +337,10 @@ func TestAWaitingCallerCanLeave(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
+	if _, err = f.turn(ctx, "acme/infra#git"); !errors.Is(err, forge.ErrUnavailable) {
+		t.Fatalf("the turn of a canceled caller = %v, want ErrUnavailable", err)
+	}
+
 	if _, err = f.RepoToken(ctx, "acme/infra"); !errors.Is(err, forge.ErrUnavailable) {
 		t.Fatalf("RepoToken of a canceled caller = %v, want ErrUnavailable", err)
 	}
