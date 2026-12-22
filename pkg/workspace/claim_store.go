@@ -667,19 +667,23 @@ func (t *memoryClaimTx) Insert(_ context.Context, c Claim, entry audit.Entry) er
 
 // EndSuperseded implements ClaimTx.
 func (t *memoryClaimTx) EndSuperseded(ctx context.Context, claimID, planID string, at time.Time) error {
-	list := t.store.claims[t.ws]
+	jobID := ""
 
-	i := slices.IndexFunc(list, func(c Claim) bool {
-		return c.ID == claimID && c.JobID != "" && c.State == ClaimAccepted
-	})
-	if _, done := t.ended[claimID]; i < 0 || done {
+	list := t.store.claims[t.ws]
+	for i := range list {
+		if c := &list[i]; c.ID == claimID && c.State == ClaimAccepted {
+			jobID = c.JobID
+		}
+	}
+
+	if _, done := t.ended[claimID]; jobID == "" || done {
 		return fmt.Errorf("%w: accepted claim %s", ErrClaimNotFound, claimID)
 	}
 
 	// A store that cannot read the plans of the job ends no claim.
 	if t.store.newestPlan == nil || planID == "" ||
-		t.store.newestPlan(t.fence.Namespace, list[i].JobID) != planID {
-		return fmt.Errorf("%w: job %s", ErrClaimPlanChanged, list[i].JobID)
+		t.store.newestPlan(t.fence.Namespace, jobID) != planID {
+		return fmt.Errorf("%w: job %s", ErrClaimPlanChanged, jobID)
 	}
 
 	w, err := t.Workspace(ctx)
@@ -688,7 +692,7 @@ func (t *memoryClaimTx) EndSuperseded(ctx context.Context, claimID, planID strin
 	}
 
 	entry, err := ClaimEndEntry(&ClaimEnd{
-		Namespace: t.fence.Namespace, Workspace: w.Ref.Name, ClaimID: claimID, JobID: list[i].JobID,
+		Namespace: t.fence.Namespace, Workspace: w.Ref.Name, ClaimID: claimID, JobID: jobID,
 		Cause: ClaimEndedByNewPlan, At: at,
 	})
 	if err != nil {
