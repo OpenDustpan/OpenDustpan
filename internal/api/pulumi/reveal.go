@@ -52,7 +52,8 @@ type revealResponse struct {
 // another secrets provider answers 409 with an error that names the
 // provider. The call needs unit:read and unit:read-secrets, answers
 // Cache-Control: no-store, and writes one audit entry of the kind reveal
-// before it answers. If the append fails, the call answers 500 and no value.
+// before it answers. If the append fails, the call answers no value: 503 when
+// the store did not answer, else 500.
 func (h *Handler) revealRoute() Route {
 	return Route{
 		Method:  http.MethodPost,

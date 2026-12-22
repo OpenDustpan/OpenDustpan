@@ -66,7 +66,8 @@ type revealDocument struct {
 // session with a recent sign-in: an access token gets 403 and an old sign-in
 // gets 401, and each refusal writes a failure entry. It answers
 // Cache-Control: no-store, and writes one audit entry of the kind reveal
-// before it answers. If the append fails, the call answers 500 and no value.
+// before it answers. If the append fails, the call answers no value: 503 when
+// the store did not answer, else 500.
 // A request body over the limit answers 413. A log line may hold the path,
 // never the value.
 func (h *Handler) revealRoute() Route {

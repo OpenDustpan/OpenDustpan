@@ -290,8 +290,8 @@ func (h *Handler) batchEncrypt(
 
 // decryptValue opens one ciphertext made by encryptValue for the same stack.
 // It writes one audit entry of the kind tool-operation before it answers: a
-// failed append answers 500 with no secret value. Any decryption failure is
-// a 400 without detail.
+// failed append answers no secret value, with 503 when the store did not answer,
+// else 500. Any decryption failure is a 400 without detail.
 func (h *Handler) decryptValue(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
@@ -312,8 +312,8 @@ func (h *Handler) decryptValue(
 // The server always serves it: the CLI has no fallback. A batch with no
 // ciphertext (an empty list or null) answers no plaintext, before a key read
 // and with no audit entry. Any other batch writes one audit entry of the kind
-// tool-operation before it answers: a failed append answers 500 with no
-// secret value. Any failure fails the batch as a whole with a 400 without
+// tool-operation before it answers: a failed append answers no secret value,
+// with 503 when the store did not answer, else 500. Any failure fails the batch as a whole with a 400 without
 // detail.
 func (h *Handler) batchDecrypt(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
@@ -429,8 +429,7 @@ func (h *Handler) appendRevealAudit(r *http.Request, p identity.Principal, obj i
 // and the count of values in the value count field, so a reader never confuses it
 // with a person who asked to see a secret value. Version stays empty: it
 // names a state version. It returns the append error,
-// so the route answers 500 with no secret value when it cannot record the
-// entry.
+// so the route answers no secret value when it cannot record the entry.
 func (h *Handler) appendToolOperationAudit(
 	r *http.Request, p identity.Principal, obj identity.Object, count int,
 ) error {
