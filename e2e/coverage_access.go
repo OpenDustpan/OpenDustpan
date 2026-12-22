@@ -89,7 +89,27 @@ func principalAllowEntries() []AllowEntry {
 		})
 	}
 
-	return out
+	return append(out, groupTrustAllowEntries()...)
+}
+
+// groupTrustCoveringTest names the test that proves the routes of the trust of a
+// group. It needs a sign-in through a directory, because the trust shows only
+// when an identity provider adds a member.
+const groupTrustCoveringTest = "TestLDAPGroupClaims"
+
+// groupTrustAllowEntries returns the routes that set and end the trust of a
+// group.
+func groupTrustAllowEntries() []AllowEntry {
+	const trust = "/api/server/groups/{id}/trust"
+
+	reason := "Operator and console route: no CLI changes the trust of a group. The harness step calls it with an " +
+		"access token and checks the next sign-in through the directory. It runs on the in-process server, " +
+		"because the binary refuses a directory on the loopback."
+
+	return []AllowEntry{
+		{Method: http.MethodPut, Path: trust, CoveringTest: groupTrustCoveringTest, Reason: reason},
+		{Method: http.MethodDelete, Path: trust, CoveringTest: groupTrustCoveringTest, Reason: reason},
+	}
 }
 
 // accessCoveringTest names the test that proves the role and grant routes

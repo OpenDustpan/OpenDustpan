@@ -424,11 +424,8 @@ type GroupClaimsFixture struct {
 	BreakAuditAppends func(t *testing.T)
 }
 
-// protectionSkip is the reason of a case whose rule has no stored data yet.
-const (
-	skipTrustedData = "skipped: no data for trust exists yet: let-group-trust-identity-provider adds it"
-	skipFullSync    = "skipped: the full-sync rule has no data yet: no installation setting for full sync exists"
-)
+// skipFullSync is the reason of a case whose rule has no stored data yet.
+const skipFullSync = "skipped: the full-sync rule has no data yet: no installation setting for full sync exists"
 
 // RunGroupClaims runs the conformance suite of a
 // principal.GroupClaimApplier. Each case names one rule. The cases of the
@@ -467,7 +464,18 @@ func RunGroupClaims(t *testing.T, fixture func(t *testing.T) GroupClaimsFixture)
 		{"AProtectedCheckErrorWithAnAnswerRefusesTheAdd", "", testProtectedCheckErrorWithAnswerRefusesAdd},
 		{"AProtectedCheckWithNoAnswerRefusesTheAdd", "", testProtectedCheckMissingAnswerRefusesAdd},
 		{"AMissingProtectedCheckRefusesTheAdd", "", testNoProtectedCheckRefusesAdd},
-		{"AProtectedGroupThatTrustsTheIdentityProviderAcceptsTheAdd", skipTrustedData, nil},
+		{"AProtectedGroupThatTrustsTheIdentityProviderAcceptsTheAdd", "", testTrustedProtectedAdd},
+		{"AProtectedGroupThatTrustsTheIdentityProviderAcceptsTheAddForSCIM", "", testTrustedProtectedAddSCIM},
+		{"AProtectedGroupThatTrustsTheIdentityProviderAcceptsTheAddForLDAP", "", testTrustedProtectedAddLDAP},
+		{"AClosedGroupThatTrustsTheIdentityProviderRefusesTheAdd", "", testTrustedClosedRefused},
+		{"AClosedGroupThatTrustsTheIdentityProviderRefusesTheAddForSCIM", "", testTrustedClosedRefusedSCIM},
+		{"AClosedGroupThatTrustsTheIdentityProviderRefusesTheAddForLDAP", "", testTrustedClosedRefusedLDAP},
+		{"AProtectedGroupWhoseTrustWasClearedRefusesTheAdd", "", testClearedTrustRefuses},
+		{"TheTrustOfOneGroupDoesNotOpenAnother", "", testTrustOfAnotherGroupRefuses},
+		{"TheCoverRuleHoldsForATrustedGroup", "", testTrustedCoverRefuses},
+		{"ARemovalFromATrustedProtectedGroupSuspendsTheMembership", "", testTrustedRemovalSuspends},
+		{"AnAddNeverFollowsAClearOfTheTrust", "", testTrustRace},
+		{"AnAddNeverFollowsACloseOfATrustedGroup", "", testCloseRace},
 		{"ACoverCheckThatRefusesKeepsTheMemberOut", "", testCoverRefusalKeepsMemberOut},
 		{"TheCoverCheckRunsAsTheMemberInTheWriteTransaction", "", testCoverRunsAsMemberInTx},
 		{"AGroupClosedToTheIdentityProviderRefusesTheAdd", "", testClosedGroupRefusesAdd},
@@ -506,6 +514,7 @@ func RunGroupClaims(t *testing.T, fixture func(t *testing.T) GroupClaimsFixture)
 		{"AFailedMapperReadChangesNothingAndReturnsTheError", "", testFailedMapper},
 		{"AFailedWriteChangesNothingAndReturnsTheError", "", testFailedWrite},
 		{"AFailedAuditWriteChangesNothing", "", testFailedAudit},
+		{"AFailedAuditWriteChangesNoTrust", "", testFailedAuditTrust},
 	}
 
 	for _, tc := range cases {

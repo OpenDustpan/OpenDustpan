@@ -11,9 +11,9 @@ import (
 	"opendustpan.org/opendustpan/internal/store/postgres"
 )
 
-// auditPageQuery returns the text of the query ListAuditEntriesBefore from
+// auditPageQuery returns the text of the query with name from
 // queries.sql, so the plan test reads the query that the store runs.
-func auditPageQuery(t *testing.T) string {
+func auditPageQuery(t *testing.T, name string) string {
 	t.Helper()
 
 	raw, err := os.ReadFile("queries.sql")
@@ -21,9 +21,9 @@ func auditPageQuery(t *testing.T) string {
 		t.Fatalf("read queries.sql: %v", err)
 	}
 
-	_, block, ok := strings.Cut(string(raw), "-- name: ListAuditEntriesBefore :many\n")
+	_, block, ok := strings.Cut(string(raw), "-- name: "+name+" :many\n")
 	if !ok {
-		t.Fatal("queries.sql has no ListAuditEntriesBefore")
+		t.Fatalf("queries.sql has no %s", name)
 	}
 
 	block, _, _ = strings.Cut(block, "\n\n")
@@ -52,7 +52,8 @@ func checkQueryGuards(t *testing.T, query string, guards ...string) {
 }
 
 // seedAuditRows opens a store on a fresh schema, so the tables exist, and
-// adds 20,000 entries of the namespace acme through a second connection.
+// adds 20,000 entries of 100 objects of the namespace acme through a second
+// connection.
 func seedAuditRows(t *testing.T, base string) *pgx.Conn {
 	t.Helper()
 
@@ -77,8 +78,8 @@ func seedAuditRows(t *testing.T, base string) *pgx.Conn {
 	})
 
 	_, err = conn.Exec(t.Context(), `
-INSERT INTO audit_entries (namespace, sequence, subject, action, object, at_ms, channel, kind, outcome, hash)
-SELECT 'acme', i, 'user', 'unit:decrypt', 'obj', i, 'api', 'reveal', 'success', 'h' FROM generate_series(1, 20000) AS i`)
+INSERT INTO audit_entries (namespace, sequence, subject, action, object, at_ms, channel, kind, outcome, hash, object_id)
+SELECT 'acme', i, 'user', 'unit:decrypt', 'obj', i, 'api', 'reveal', 'success', 'h', 'stk-' || (i % 100) FROM generate_series(1, 20000) AS i`)
 	if err != nil {
 		t.Fatalf("seed audit entries: %v", err)
 	}
@@ -91,12 +92,13 @@ SELECT 'acme', i, 'user', 'unit:decrypt', 'obj', i, 'api', 'reveal', 'success', 
 }
 
 // explainPlan returns the lines of the plan of query. The query holds
-// placeholders, so the plan runs with literal values: the key and the
-// direction decide the plan of a first page and of a deep page alike.
-func explainPlan(t *testing.T, conn *pgx.Conn, query string) string {
+// placeholders, so the plan runs with the literal values of literals, which
+// holds each placeholder and its value: the key and the direction decide the
+// plan of a first page and of a deep page alike.
+func explainPlan(t *testing.T, conn *pgx.Conn, query string, literals ...string) string {
 	t.Helper()
 
-	literal := strings.NewReplacer("$1", "'acme'", "$2", "15000", "$3", "51").Replace(query)
+	literal := strings.NewReplacer(literals...).Replace(query)
 
 	rows, err := conn.Query(t.Context(), "EXPLAIN "+literal)
 	if err != nil {
@@ -134,14 +136,38 @@ func TestListPlanUsesThePrimaryKey(t *testing.T) {
 	}
 
 	conn := seedAuditRows(t, base)
-	query := auditPageQuery(t)
+	query := auditPageQuery(t, "ListAuditEntriesBefore")
 
 	checkQueryGuards(t, query, "namespace = $1", "sequence < $2", "LIMIT $3")
 
-	plan := explainPlan(t, conn, query)
+	plan := explainPlan(t, conn, query, "$1", "'acme'", "$2", "15000", "$3", "51")
 
 	if !strings.Contains(plan, "Index Scan Backward using audit_entries_pkey") ||
 		strings.Contains(plan, "Sort") || !strings.Contains(plan, "Limit") {
 		t.Fatalf("plan = %q, want a backward scan of the primary key, a limit and no sort", plan)
+	}
+}
+
+// TestListObjectPlanUsesTheIndex proves that the page query of one object
+// reads the index audit_entries_ns_object on a table of 20,000 rows, with no
+// sort and with a limit.
+func TestListObjectPlanUsesTheIndex(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL plan test", envURL)
+	}
+
+	conn := seedAuditRows(t, base)
+	query := auditPageQuery(t, "ListAuditEntriesOfObjectBefore")
+
+	checkQueryGuards(t, query, "namespace = $1", "object_id = $2", "sequence < $3", "LIMIT $4")
+
+	plan := explainPlan(t, conn, query, "$1", "'acme'", "$2", "'stk-7'", "$3", "15000", "$4", "51")
+
+	if !strings.Contains(plan, "Index Scan using audit_entries_ns_object") ||
+		strings.Contains(plan, "Sort") || strings.Contains(plan, "Filter") || !strings.Contains(plan, "Limit") {
+		t.Fatalf("plan = %q, want a scan of audit_entries_ns_object, a limit, no filter and no sort", plan)
 	}
 }

@@ -1,11 +1,11 @@
 ## Context
 
-Follows triggers fan out from one source and chain from unit to unit. The store serializes trigger writes per namespace. The job origin carries a depth counter so a loop made outside a save still stops. This part builds on the state write in publishUnitState and adds no observer.
+Follows triggers fan out from one source and chain from unit to unit. The store serializes trigger writes per namespace. The dispatcher reads the stored chain, so a loop that no save made, for example in a restored backup, still stops. This part builds on the state write in publishUnitState and adds no observer.
 
 ## Decisions
 
 1. **Caps and cycle check at save.** Inside trigger.Store.Put, in one serialized namespace transaction: read both caps from settings, count triggers of the unit and followers of the source, check the cycle, then write. Rows above a lowered cap stay. References use the stable unit ID.
-2. **Depth counter in job origin.** A trigger start sets depth to parent depth plus one. A missing origin is zero. A manual fire resets to zero. The dispatcher refuses above 10, writes one audit entry and one log line, and keeps the refusal if the audit write fails.
+2. **Depth guard over the stored rows.** Before an automatic start, the dispatcher walks the enabled follows triggers above the source, level by level, with each unit at most once in a level. It refuses a cycle and a chain deeper than 10, writes one audit entry and one log line, and keeps the refusal if the audit write or the read fails. A job carries no depth: a trigger starts plans only, so a count in the job never goes above 1. A manual fire does not walk the chain.
 3. **Serialization on each adapter.** Each adapter serializes trigger writes of one namespace in a write transaction. The conformance suite runs the concurrent closing-save case on each adapter.
 
 ## Structure
@@ -28,7 +28,7 @@ participant P as trigger.Store.Put
 participant D as dispatcher
 A->>P: read caps, count, cycle walk
 P-->>A: write, 422 for a limit or 409 for a loop
-D->>D: read job origin depth
+D->>D: read the stored chain
 D-->>A: start plan or refuse above 10
 ```
 
@@ -43,13 +43,13 @@ D-->>A: start plan or refuse above 10
 Data flow and trust boundaries:
 
 ```mermaid
-Namespace administrator saves a follows trigger via REST API -> trigger store; dispatcher starts plan jobs with the job origin depth.
+Namespace administrator saves a follows trigger via REST API -> trigger store; dispatcher starts plan jobs after it reads the stored chain.
 ```
 
 | Boundary | STRIDE | Threat | Layer | Guard | Hostile test |
 | --- | --- | --- | --- | --- | --- |
 | namespace | D | One source or one loop starts an unbounded number of plans and blocks runners. | limit | Caps and cycle check inside the serialized Put transaction. | Two concurrent closing saves of one namespace; one is refused with the loop path. |
-| namespace | D | One source or one loop starts an unbounded number of plans and blocks runners. | fail closed | Depth counter in the job origin, refused above 10 with an audit entry. | Replay a loop with a missing origin; the chain still stops at depth 10. |
+| namespace | D | One source or one loop starts an unbounded number of plans and blocks runners. | fail closed | The dispatcher refuses a stored cycle and a chain deeper than 10, with an audit entry. | Store a loop past the save check; the dispatcher starts nothing. |
 
 ## Contracts
 

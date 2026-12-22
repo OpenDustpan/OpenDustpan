@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/store/schema"
+	"opendustpan.org/opendustpan/internal/storecheck"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -34,6 +35,7 @@ type ControlBackups interface {
 		endedAt time.Time,
 		attempt string,
 	) (backup.Record, error)
+	FailEndedBackups(ctx context.Context, endedAt time.Time) (int, error)
 }
 
 // ControlDurable is every port of the durable operations that a control path
@@ -63,6 +65,8 @@ type ControlStore struct {
 	Durable     ControlDurable
 	Audit       ControlAudit
 	Failures    authgate.FailureCounter
+	// StoreChecks writes the rows of the store checks. The suites read no witness.
+	StoreChecks StoreCheckStore
 	// Handle is the own handle of the adapter, for its harness: the suites do
 	// not read it.
 	Handle any
@@ -170,6 +174,7 @@ func controlPaths() []controlPath {
 
 	paths = append(paths, maintenancePaths()...)
 	paths = append(paths, backupPaths()...)
+	paths = append(paths, storeCheckPaths()...)
 	paths = append(paths, durablePaths()...)
 	paths = append(paths, schedulePaths()...)
 	paths = append(paths, auditPaths()...)
@@ -324,6 +329,67 @@ func backupPaths() []controlPath {
 						rec.StartedAt.Add(time.Minute),
 						attempt,
 					)
+
+					return err
+				}
+			},
+		},
+		{
+			name: "fail ended backups", openReason: "",
+			prepare: func(_ *testing.T, s ControlStore) func(context.Context) error {
+				return func(ctx context.Context) error {
+					_, err := s.Backups.FailEndedBackups(ctx, checkAt())
+
+					return err
+				}
+			},
+		},
+	}
+}
+
+// controlStoreCheck returns the row and the operation start of one store check.
+func controlStoreCheck() (storecheck.Record, durable.StartRequest) {
+	const id = "chk-control"
+
+	return checkRow(id, storecheck.TargetBlobs, checkAt()), checkStart(id)
+}
+
+func storeCheckPaths() []controlPath {
+	return []controlPath{
+		{
+			name: "start store check", openReason: "",
+			prepare: func(_ *testing.T, s ControlStore) func(context.Context) error {
+				rec, start := controlStoreCheck()
+
+				return func(ctx context.Context) error {
+					return s.StoreChecks.Records.StartCheck(ctx, rec, start, rec.StartedAt)
+				}
+			},
+		},
+		{
+			name: "finish store check", openReason: "",
+			prepare: func(t *testing.T, s ControlStore) func(context.Context) error {
+				t.Helper()
+
+				rec, start := controlStoreCheck()
+				if err := s.StoreChecks.Records.StartCheck(t.Context(), rec, start, rec.StartedAt); err != nil {
+					t.Fatalf("start the store check before the minimum goes up: %v", err)
+				}
+
+				claim := claimControl(t, s, storecheck.OperationKind)
+
+				return func(ctx context.Context) error {
+					return s.StoreChecks.Records.FinishCheck(
+						ctx, claim.Step(storecheck.StepFinish), rec.ID, endOf(rec.StartedAt.Add(time.Minute)),
+					)
+				}
+			},
+		},
+		{
+			name: "fail ended store checks", openReason: "",
+			prepare: func(_ *testing.T, s ControlStore) func(context.Context) error {
+				return func(ctx context.Context) error {
+					_, err := s.StoreChecks.Records.FailEndedChecks(ctx, checkAt())
 
 					return err
 				}

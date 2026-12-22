@@ -220,7 +220,7 @@ func TestReloadAppliesAChangeWithAnAuditEntry(t *testing.T) {
 	logs := fx.logs.String()
 	for _, want := range []string{
 		`msg="setting changed" key=installation old=eu-west value=us-east layer=file takes_effect="next start"`,
-		`msg="config file reloaded" changed=1 takes_effect="next start"`,
+		`msg="config file reloaded" changed=1`,
 	} {
 		if !strings.Contains(logs, want) {
 			t.Errorf("logs do not hold %q:\n%s", want, logs)

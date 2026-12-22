@@ -34,7 +34,8 @@ func newGitHostHarness(t *testing.T, s *postgres.Store, schemaURL string) connec
 	installBase := len(allAuditEntries(t, s, audit.ServerScope))
 
 	return connectiontest.Harness{
-		Store: s.GitHost(),
+		Store:      s.GitHost(),
+		Operations: s.DurableOperations(),
 		Namespace: func(t *testing.T, name string) namespace.Fence {
 			t.Helper()
 

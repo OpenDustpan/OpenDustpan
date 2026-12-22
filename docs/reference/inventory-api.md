@@ -13,6 +13,7 @@ page is relative to that prefix.
 | Method and path | Action | Answer |
 | --- | --- | --- |
 | `GET /namespaces/{namespace}/units` | `namespace:read`, then `unit:read` on each unit | One page of the units that the caller can read |
+| `GET /namespaces/{namespace}/units/{unit_id}/dependents` | `unit:read` on the source | Direct declared followers |
 | `GET /namespaces/-/units/{unit_id}` | `unit:read` on the unit, and `namespace:read` on its namespace | One unit |
 | `GET /namespaces/{namespace}/deleted-units` | `namespace:read`, then `unit:read` on each unit | One page of the deleted units |
 | `GET /namespaces/{namespace}/collections` | `collection:read` | The collections of the namespace |
@@ -238,6 +239,26 @@ answer: the unit is not in the list.
 curl -H "Authorization: Bearer $DUSTPAN_TOKEN" \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/units?label=app=web&label=team=payments&pageSize=50"
 ```
+
+## Declared followers
+
+Use `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/dependents`.
+You can use `-` for the namespace. A missing source or a source that you
+cannot read gives 404.
+
+The response has `scope: "declaredFollowers"` and `complete: false`.
+It includes only direct declarations, even when the trigger is disabled.
+An empty list does not show that a delete is safe.
+The graph window starts at `since`. Declarations do not expire.
+`truncated` indicates that the graph reached a limit. `hidden` counts
+followers that you cannot read. `resourceCount` is the resource count
+of the source in the inventory, or `null` if unknown.
+
+Each item in `edges` gives the follower's `tool`, `namespace`, `unitID`
+and `name`. It gives the edge `kind`, the evidence `declared` and the
+last declaration update (`lastSeen`). The first observation time is unknown.
+`blocking` is true for a normal stack delete. A forced delete can proceed.
+The workspace DELETE operation is forced.
 
 ## Error codes
 

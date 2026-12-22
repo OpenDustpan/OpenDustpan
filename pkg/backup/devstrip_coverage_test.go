@@ -114,6 +114,7 @@ var devColumnDecisions = map[string]devDecision{
 		strip:  false,
 		reason: "a flag of the group; it names no principal",
 	},
+	"principal_groups.trusted_by":      {strip: false, reason: "history text of who set the trust of the group"},
 	"profile_revisions.author":         {strip: false, reason: "history text of who wrote the revision"},
 	"profile_retractions.retracted_by": {strip: false, reason: "history text of who retracted the revision"},
 	"profile_tags.updated_by":          {strip: false, reason: "history text of who moved the tag"},

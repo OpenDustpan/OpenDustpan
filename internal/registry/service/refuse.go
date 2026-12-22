@@ -243,13 +243,103 @@ func (s *Service) denyServerLimited(ctx context.Context, c *Caller, action ident
 // holds the subject, the action and the reason, and not the changes, so a
 // caller that varies the text of a request still writes one entry in a window.
 func (s *Service) denyServerLimitedWith(ctx context.Context, c *Caller, d serverDenial) {
+	s.denyLimited(ctx, d.reason, s.serverEntry(c, d), func(e audit.Entry) bool { return s.appendServer(ctx, e) })
+}
+
+// denyInNamespace writes the entry of a refusal d of a request of c for the
+// namespace ns, through the shared denial limiter. The entry goes to the log of
+// ns when c holds a grant that applies to ns, and to the installation scope
+// otherwise, as the entry of the route does. So a caller with no grant cannot
+// add entries to the log of a namespace.
+func (s *Service) denyInNamespace(ctx context.Context, c *Caller, ns namespace.Name, d serverDenial) {
+	rec, held := s.grantedNamespace(ctx, c, ns)
+	if rec.Name == "" {
+		s.denyServerLimitedWith(ctx, c, d)
+
+		return
+	}
+
 	e := s.serverEntry(c, d)
-	reason := d.reason
+	e.Object = identity.NamespaceObject(rec.Name).String()
+
+	if !held {
+		// The key keeps the namespace, so the refusals of one caller in two
+		// namespaces give two entries, and the entry with a count names the
+		// namespace.
+		s.denyLimited(ctx, d.reason+" in "+rec.Name.String(), e, func(e audit.Entry) bool {
+			return s.appendServer(ctx, e)
+		})
+
+		return
+	}
+
+	e.Namespace = rec.Name
+
+	s.denyLimited(ctx, d.reason, e, func(e audit.Entry) bool { return s.appendNamespace(ctx, rec, e) })
+}
+
+// grantedNamespace returns the record of ns, and whether c holds a grant that
+// applies to it. The record is empty for a service with no Grants, a caller with
+// no subject, a name that is not valid and a namespace that cannot be read. It
+// fails closed: each of these and a failed read of the grants give false.
+// The log has the cause of a failed read.
+func (s *Service) grantedNamespace(
+	ctx context.Context, c *Caller, ns namespace.Name,
+) (namespace.Namespace, bool) {
+	var none namespace.Namespace
+
+	if s.grants == nil || c.check() != nil {
+		return none, false
+	}
+
+	// The refused request can hold any text as its namespace.
+	name, err := namespace.ParseName(ns.String())
+	if err != nil {
+		return none, false
+	}
+
+	rec, err := s.namespaces.GetNamespace(ctx, name)
+	if err != nil {
+		return none, false
+	}
+
+	held, err := s.grants.HoldsGrantIn(ctx, c.Principal, rec.Name)
+	if err != nil {
+		s.logger.ErrorContext(ctx, "read of the grants failed for a registry refusal", slog.Any("cause", err))
+
+		return rec, false
+	}
+
+	return rec, held
+}
+
+// appendNamespace writes e in the log of rec, and reports whether the append
+// succeeded. A failed append is logged with a fixed text and counted.
+func (s *Service) appendNamespace(ctx context.Context, rec namespace.Namespace, e audit.Entry) bool {
+	if _, err := s.auditor.Append(context.WithoutCancel(ctx), rec.Fence(), e); err == nil {
+		return true
+	}
+
+	// The cause is a fixed text: the error of the audit store can hold a host,
+	// a user or a statement, and the log must not carry it.
+	s.logger.ErrorContext(ctx, "audit append failed for a refusal in a namespace",
+		slog.String("namespace", rec.Name.String()), slog.String("cause", "audit store append failed"))
+	s.onAudit()
+
+	return false
+}
+
+// denyLimited writes the entry e of a refusal with write, through the shared
+// denial limiter. The scope of e is part of the key, so the count of a window
+// goes to the same log as the entry. kind is the part of the key that separates
+// the refusals: the reason, and for an entry of the installation scope about a
+// namespace, its name.
+func (s *Service) denyLimited(ctx context.Context, kind string, e audit.Entry, write func(audit.Entry) bool) {
 	key := denylimit.Key{
 		Principal: e.Subject,
-		Action:    string(d.action),
-		Kind:      limiterKind + reason,
-		Scope:     audit.ServerScope.String(),
+		Action:    e.Action,
+		Kind:      limiterKind + kind,
+		Scope:     e.Namespace.String(),
 	}
 
 	decision := s.limiter.Allow(key)
@@ -268,10 +358,10 @@ func (s *Service) denyServerLimitedWith(ctx context.Context, c *Caller, d server
 	}
 
 	if decision.Suppressed > 0 {
-		e.Reason = fmt.Sprintf("%s; %d further refusals since the last entry", reason, decision.Suppressed)
+		e.Reason = fmt.Sprintf("%s; %d further refusals since the last entry", e.Reason, decision.Suppressed)
 	}
 
-	if !s.appendServer(ctx, e) {
+	if !write(e) {
 		// The count stays in the limiter, so the next refusal of the key writes it.
 		s.limiter.Release(key, decision)
 	}
@@ -361,8 +451,8 @@ const ReasonPluginAnswerFailed = "plugin publish answer failed"
 // the audit log shows that the caller got an error. The outcome is a failure
 // and not a denial: the publish was not refused. The entry holds no text of
 // the result. A caller with no subject writes no entry. A caller without the
-// publish action writes no entry in the namespace: the refusal goes to the
-// installation scope. When the namespace cannot be read, the entry goes to the
+// publish action writes no failure entry: it writes the entry of a refusal, in
+// the log that denyInNamespace selects. When the namespace cannot be read, the entry goes to the
 // installation scope. A failed append is
 // logged with a fixed text and counted.
 func (s *Service) RecordPluginAnswerFailure(ctx context.Context, c *Caller, ns namespace.Name) {
@@ -381,14 +471,12 @@ func (s *Service) RecordPluginAnswerFailure(ctx context.Context, c *Caller, ns n
 	// publish route authorized the action and PublishPlugin stored the release.
 	// This check stays so that a new caller cannot write a failure entry into the
 	// audit log of a namespace for a principal without the publish action. It does
-	// not rely on the adapter or on the order of its calls. A refusal writes no
-	// entry in the namespace: it goes to the installation scope through the
-	// denial limiter, with no text of the record.
+	// not rely on the adapter or on the order of its calls.
 	object := identity.NamespaceObject(rec.Name)
 
 	authErr := s.authorizer.Authorize(ctx, c.Principal, identity.ActionRegistryPublish, object)
 	if authErr != nil {
-		s.refuseAnswerFailure(ctx, c, authErr)
+		s.refuseAnswerFailure(ctx, c, rec.Name, authErr)
 
 		return
 	}
@@ -407,11 +495,11 @@ func (s *Service) RecordPluginAnswerFailure(ctx context.Context, c *Caller, ns n
 	}
 }
 
-// refuseAnswerFailure writes the installation-scope entry of a failure entry
-// that RecordPluginAnswerFailure did not write because the authorizer refused
-// the publish action or failed. A failure of the authorizer goes to the log
+// refuseAnswerFailure writes the entry of a refusal in place of the failure
+// entry that RecordPluginAnswerFailure did not write, because the authorizer
+// refused the publish action in ns or failed. A failure of the authorizer goes to the log
 // only, with the fixed reason of the failure.
-func (s *Service) refuseAnswerFailure(ctx context.Context, c *Caller, authErr error) {
+func (s *Service) refuseAnswerFailure(ctx context.Context, c *Caller, ns namespace.Name, authErr error) {
 	d := serverDenial{
 		action: identity.ActionRegistryPublish, outcome: audit.OutcomeDenied, reason: reasonPublishDeny, changes: nil,
 	}
@@ -422,7 +510,7 @@ func (s *Service) refuseAnswerFailure(ctx context.Context, c *Caller, authErr er
 		d.outcome, d.reason = audit.OutcomeFailure, reasonAuthorizeError
 	}
 
-	s.denyServerLimitedWith(ctx, c, d)
+	s.denyInNamespace(ctx, c, ns, d)
 }
 
 // denial is the content of a denied entry: the version, the fixed reason class

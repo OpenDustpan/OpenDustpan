@@ -1,15 +1,16 @@
 ## Context
 
-state.write gates evaluate context.principal.kind from the subject that principalSubjects.Subject builds. The subject maps every principal to person or service, so kind agent never reaches the gate engine.
+state.write gates evaluate context.principal.kind from the subject that principalSubjects.Subject builds. The subject maps a person to person, and a service and a workload to service. It refuses each other caller, an agent included, before a gate runs.
 
 ## Decisions
 
-1. **Stored agent kind with closed mapping.** The archived changes agent-shapes-before-first-tag and dusty-agent-principal-on-model-connect define the stored kind identity.KindAgent and the agent record with its creator, time and listing. This change maps the stored kind only: principalSubjects.Subject maps KindPerson to PrincipalPerson, KindService and KindWorkload to PrincipalService, and KindAgent to PrincipalAgent through the NEW function newSubjectKind, which takes identity.Kind and returns one gate kind for each known input and an error for any other input. The principal kind is immutable after creation; this change adds no path that changes the kind.
-2. **Schema baseline allows the agent value.** Allow the value agent in the check text of the schema baseline of each dialect in place, with no numbered migration. Before the first tag the baseline edit needs dev reset on existing dev databases with no data upgrade. Existing stored gate rows that test context.principal.kind == agent start to match for agent callers after the upgrade; the guide calls this out.
+1. **No agent fact without proof.** principalSubjects.Subject keeps the refusal of the kind agent and of each unknown kind. It gives gate.PrincipalAgent only for a credential that proves the agent and the person of the Dusty session or of the approval (ADR 402). No such credential exists today.
+   The refusal writes one audit entry already. This change gives that entry a fixed reason for a refused subject.
+2. **Schema baseline allows the agent value.** The column `principals.kind` has no check of its values, so the schema needs no change. A stored gate that tests context.principal.kind == agent starts to match when the first credential for an agent exists. The guide must say so (task 2.3).
 
 ## Structure
 
-The NEW unexported function newSubjectKind with its allowlist makes an unknown kind unrepresentable in PrincipalFacts: only its return value sets PrincipalFacts.Kind. For each known identity kind it returns one gate kind value. For any other value it returns an unknown-kind error.
+The allowlist of subjectKind is the only source of PrincipalFacts.Kind. For each known identity kind that may write, it returns one gate kind. For any other value it returns identity.ErrDenied.
 
 ## Risks
 
@@ -19,6 +20,6 @@ The NEW unexported function newSubjectKind with its allowlist makes an unknown k
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
-| port adapter | Boundary check: decode and allowlist identity.Kind at the principal read, and fail closed on an unknown kind with the NEW error code gate.unknown-principal-kind. | Send a principal record with kind evil and show state.write denies with gate.unknown-principal-kind instead of falling back to person. |
-| service | Service check: principalSubjects.Subject calls newSubjectKind, which returns one gate kind for each of the four known input kinds and returns an unknown-kind error for anything else. | Call newSubjectKind with an unknown kind and show it errors even when the adapter check is removed. |
-| HTTP handler | Handler check: the tool API adapter propagates the unknown-kind error without copying an unknown string into PrincipalFacts.Kind and renders the tool shape for that error code. | Evaluate a gate with context.principal.kind == agent against an unknown-kind subject and show it matches neither person nor agent. |
+| port adapter | Boundary check: the subject source reads the stored principal and fails closed on an unknown kind and on a disabled principal. | Give a stored principal with the kind evil: state.write denies with gate.denied and does not fall back to person. |
+| service | Service check: subjectKind returns a gate kind for the known kinds that may write, and an error for each other kind, an agent included. | Call subjectKind with an unknown kind and with agent: it errors also when the adapter check is removed. |
+| HTTP handler | Handler check: the tool adapter renders the denial in the shape of its tool and names no kind. | Send a write by an agent: the answer has gate.denied and not the word agent. |

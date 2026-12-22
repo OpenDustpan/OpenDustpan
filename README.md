@@ -23,8 +23,9 @@ The [quickstart guide](docs/guides/quickstart.md) shows the setup with SQLite on
 loopback and a compose stack with PostgreSQL and S3-compatible storage. This
 section shows the setup from source with SQLite.
 
-No release exists yet, so build the server from source. You need Go 1.27.4 or
-later, OpenSSL, and the Pulumi CLI or OpenTofu.
+No release exists yet, so build the server from source. You need Go 1.21 or
+later, OpenSSL, and the Pulumi CLI or OpenTofu. Go reads the version that it needs from
+`go.mod` and downloads it.
 
 ```sh
 go build -o bin/opendustpan ./cmd/opendustpan
@@ -411,6 +412,8 @@ How-to guides:
   provider.
 - [Sign-in with an LDAP directory](docs/guides/ldap-sign-in.md): the
   settings, the TLS rules, the subject and the groups of an LDAP provider.
+- [Trust the identity provider for a group](docs/guides/group-trust-identity-provider.md):
+  let the identity provider add members to one protected group.
 - [CAS sign-in](docs/guides/cas-sign-in.md): the checks of a sign-in through
   a CAS server.
 

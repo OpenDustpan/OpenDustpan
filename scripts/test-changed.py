@@ -6,8 +6,8 @@ script does these steps:
 
 1. `go build ./...` for the full module. When it fails, the script stops.
 2. The checks of the full repository that take seconds: go mod tidy, sqlc
-   diff, clients-check, nolint-check, files-check, ignored-check and
-   subtestcheck.
+   diff, sdk-surface, clients-check, nolint-check, files-check, ignored-check
+   and subtestcheck.
 3. golangci-lint and nilaway on the packages
    that hold a changed file. A nolintlint finding that a directive is unused
    does not fail the step: on a part of the packages a linter can stay
@@ -206,6 +206,7 @@ def repo_checks(base):
     return [
         ("go mod tidy", "go", ["go", "mod", "tidy", "-diff"]),
         ("sqlc diff", "sqlc", ["sqlc", "diff"]),
+        ("sdk-surface", "make", make("sdk-surface")),
         ("clients-check", "make", make("clients-check")),
         ("nolint-check", "make", make("nolint-check", f"BASE={base}")),
         ("files-check", "make", make("files-check", f"FILES_BASE={base}")),

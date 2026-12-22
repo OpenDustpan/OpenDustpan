@@ -45,13 +45,15 @@ func (s *Store) RequireDefaults(
 			return err
 		}
 		cur.Phases[cur.Current].Gates = gates
+		from := cur.State
 		cur.State = job.StateAwaitingApproval
 		cur.Reason = job.ReasonApprovalDefault
 		cur.Wait = job.WaitNone
 		cur.StateChangedAt = now
 		cur.UpdatedAt = nextUpdateAt(now, cur.UpdatedAt)
 		cur.Version++
-		if updateErr := update(ctx, tx, &cur, expected.Version); updateErr != nil {
+		t := transition{from: from, next: &cur, at: now, by: actorOf(entries)}
+		if updateErr := updateAndNotify(ctx, tx, t, expected.Version); updateErr != nil {
 			return updateErr
 		}
 		return tx.AppendAudit(ctx, entries)

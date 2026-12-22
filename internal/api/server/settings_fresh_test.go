@@ -53,23 +53,37 @@ func newKeyedSettingsEnvWith(t *testing.T, reg *setting.Registry) keyedSettingsE
 func newKeyedSettingsEnvAs(t *testing.T, reg *setting.Registry, authz identity.Authorizer) keyedSettingsEnv {
 	t.Helper()
 
-	return newKeyedSettingsEnvPick(t, reg, authz, func(signIn *apiserver.SignIn) *apiserver.SignIn { return signIn })
+	return newKeyedSettingsEnvPick(t, reg, authz, keyedPick{
+		signIn: func(signIn *apiserver.SignIn) *apiserver.SignIn { return signIn }, static: nil, store: nil,
+	})
 }
 
-// newKeyedSettingsEnvNoSignIn is newKeyedSettingsEnvAs with no console
+// newKeyedSettingsEnvNoSignIn is newKeyedSettingsEnvWith with no console
 // sign-in: the handler has no sign-in, as a server with no console sign-in
 // has.
-func newKeyedSettingsEnvNoSignIn(t *testing.T, reg *setting.Registry, authz identity.Authorizer) keyedSettingsEnv {
+func newKeyedSettingsEnvNoSignIn(t *testing.T, reg *setting.Registry) keyedSettingsEnv {
 	t.Helper()
 
-	return newKeyedSettingsEnvPick(t, reg, authz, func(*apiserver.SignIn) *apiserver.SignIn { return nil })
+	return newKeyedSettingsEnvPick(t, reg, allowAll{}, keyedPick{signIn: noSignIn, static: nil, store: nil})
 }
 
-// newKeyedSettingsEnvPick is newKeyedSettingsEnvAs with the sign-in that pick
-// returns for the sign-in that the test store gives.
+// keyedPick holds the parts of a keyedSettingsEnv that a test replaces.
+type keyedPick struct {
+	// signIn returns the sign-in of the handler for the sign-in of the store.
+	signIn func(*apiserver.SignIn) *apiserver.SignIn
+	// static is the static layer, or nil.
+	static setting.Static
+	// store wraps the settings store. Nil keeps the store.
+	store func(setting.Store) setting.Store
+}
+
+// noSignIn is the signIn of a keyedPick for a server with no console sign-in.
+func noSignIn(*apiserver.SignIn) *apiserver.SignIn { return nil }
+
+// newKeyedSettingsEnvPick is newKeyedSettingsEnvAs with the parts of pick.
 func newKeyedSettingsEnvPick(
 	t *testing.T, reg *setting.Registry, authz identity.Authorizer,
-	pick func(*apiserver.SignIn) *apiserver.SignIn,
+	pick keyedPick,
 ) keyedSettingsEnv {
 	t.Helper()
 
@@ -87,11 +101,16 @@ func newKeyedSettingsEnvPick(
 		}
 	}
 
-	svc := setting.NewService(st.SettingStore(), reg, nil, st, nil)
+	var store setting.Store = st.SettingStore()
+	if pick.store != nil {
+		store = pick.store(store)
+	}
+
+	svc := setting.NewService(store, reg, pick.static, st, nil)
 	cfg := settingsConfig(t, st, namespaces, authz, svc)
 
 	signIn, sessions := signInOf(t, st)
-	cfg.SignIn = pick(signIn)
+	cfg.SignIn = pick.signIn(signIn)
 
 	cfg.Principals = seedRoutePrincipals(t, st)
 
@@ -510,15 +529,13 @@ func TestFreshAuthEnabledOnKeepsTheWeakerChangeStep(t *testing.T) {
 	}
 }
 
-// TestFreshAuthEnabledOffWithNoConsoleSignIn pins the behavior of a server with
-// no console sign-in as it is today. `opendustpan serve` has no console sign-in
-// when it has no OIDC or LDAP provider and no --public-url that the sign-in
-// accepts: HTTPS, or HTTP on localhost or a loopback address. A handler that an
-// embedder builds with no sign-in wiring has none either. There, no
-// authentication step exists, so an access token with the settings grant
-// changes freshAuthEnabled from on to off, and the change writes one audit
-// entry with the old and the new value. This is a known gap. A later change
-// closes it, and it must flip this test on purpose.
+// TestFreshAuthEnabledOffWithNoConsoleSignIn proves the change of
+// freshAuthEnabled on a server with no console sign-in. `opendustpan serve` has
+// no console sign-in when it has no OIDC or LDAP provider and no --public-url
+// that the sign-in accepts: HTTPS, or HTTP on localhost or a loopback address.
+// A handler that an embedder builds with no sign-in wiring has none either.
+// There, an access token turns the setting on with one audit entry, and it
+// cannot turn the setting off.
 func TestFreshAuthEnabledOffWithNoConsoleSignIn(t *testing.T) {
 	t.Parallel()
 
@@ -527,7 +544,7 @@ func TestFreshAuthEnabledOffWithNoConsoleSignIn(t *testing.T) {
 		t.Fatalf("registry: %v", err)
 	}
 
-	e := newKeyedSettingsEnvNoSignIn(t, reg, allowAll{})
+	e := newKeyedSettingsEnvNoSignIn(t, reg)
 
 	wantSettingsStatus(
 		t, e.patch(t, tokenPatch(settingsURL, `"0"`, "key-nc-on", `{"freshAuthEnabled":true}`)), http.StatusOK,
@@ -535,12 +552,11 @@ func TestFreshAuthEnabledOffWithNoConsoleSignIn(t *testing.T) {
 	e.freshAuthChange(t, "false", "true")
 
 	wantSettingsStatus(
-		t, e.patch(t, tokenPatch(settingsURL, `"1"`, "key-nc-off", `{"freshAuthEnabled":false}`)), http.StatusOK,
+		t, e.patch(t, tokenPatch(settingsURL, `"1"`, "key-nc-off", `{"freshAuthEnabled":false}`)), http.StatusForbidden,
 	)
-	e.freshAuthChange(t, "true", "false")
 
 	got := e.read(t)
-	if isTrue(decodeSettings(t, got)[setting.SettingFreshAuthEnabled]["value"]) {
-		t.Fatalf("freshAuthEnabled is still on after the change to off: %s", got.body)
+	if !isTrue(decodeSettings(t, got)[setting.SettingFreshAuthEnabled]["value"]) {
+		t.Fatalf("freshAuthEnabled is off after the refused change: %s", got.body)
 	}
 }

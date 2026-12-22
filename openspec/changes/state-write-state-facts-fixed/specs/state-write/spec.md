@@ -16,13 +16,13 @@ When the state body is client-encrypted, the server SHALL continue the write wit
 - **WHEN** the state body is client-encrypted
 - **THEN** the facts hold state.available false with the reason and the write continues
 
-### Requirement: Truncated counts
+### Requirement: Too many resources
 
-When the state holds more than 10000 counted resources, the server SHALL fail threshold comparisons closed.
+When the server cannot compare two states because one holds more than 100000 instances, the server SHALL refuse the write with the code `gate.limit`. It SHALL NOT give a gate a count that is cut off.
 
-#### Scenario: Above the cap
-- **WHEN** the state holds 20000 resources
-- **THEN** a threshold comparison gives an error result
+#### Scenario: Above the limit
+- **WHEN** a comparison meets more than 100000 instances
+- **THEN** the server refuses the write and no gate reads a wrong count
 
 ### Requirement: Allow record
 
@@ -46,23 +46,32 @@ When a state.write evaluation refuses the operation, the server SHALL write the 
 
 #### Scenario: Store down
 - **WHEN** the refusal record cannot commit
-- **THEN** the client gets 503 gate.unavailable and no state changes
+- **THEN** the server refuses the write in the error shape of the called API, and no state changes
+- **AND** the answer is 503 with a retry time when the namespace store is not available, and has the code gate.unavailable for any other cause, where that shape has a code
 
 ### Requirement: Fixed controls
 
 When the server evaluates state.write, the server SHALL list the workspace lock, manual lock, freeze, override switch and safe delete states in the record.
 
-#### Scenario: Locked workspace
-- **WHEN** a write runs on a locked workspace
+#### Scenario: Write that the locks allow
+- **WHEN** a write with the lock of its own run reaches the gates
 - **THEN** the record lists each fixed control state
 
-### Requirement: Approval defaults
+#### Scenario: Write that a lock refuses
+- **WHEN** a lock of another holder refuses the write before the gates
+- **THEN** the server answers the conflict of the lock and writes no decision record, because no gate decided
 
-When an approval default applies at state.write, the server SHALL require its distinct eligible approvers before the write proceeds.
+### Requirement: Approval defaults do not cover a direct write
 
-#### Scenario: Author signs
-- **WHEN** the author signs
-- **THEN** the signature does not count
+An approval default SHALL NOT apply at state.write, because a CLI cannot wait for an approval. The API answer of an approval default and the documentation SHALL say so, and SHALL name the gate at state.write that covers a direct write.
+
+#### Scenario: Read of an approval default
+- **WHEN** a person reads or saves an approval default
+- **THEN** the answer says that the default does not cover a direct write from a CLI and names the decision point state.write as the control for it
+
+#### Scenario: Direct write under an approval default
+- **WHEN** a person writes state from a CLI in a scope with an approval default and no gate at state.write
+- **THEN** the write goes on, and its record has no requirement
 
 ### Requirement: Limits on every route
 

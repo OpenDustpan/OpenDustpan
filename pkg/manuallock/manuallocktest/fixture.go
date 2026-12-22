@@ -94,6 +94,26 @@ func (f *fixture) put(t *testing.T, unit collection.UnitRef, c collection.Collec
 	}
 }
 
+// phaseCase is one start of a job phase, and whether that phase passes a manual
+// lock that a person took at now.
+type phaseCase struct {
+	name    string
+	started time.Time
+	want    bool
+}
+
+// phaseCases returns the starts that each check of a manual lock in a write
+// transaction must tell apart. The last one passes, so a case that writes can
+// run them in order.
+func phaseCases() []phaseCase {
+	return []phaseCase{
+		{"phase that started after the lock", now().Add(time.Hour), false},
+		{"phase that started at the time of the lock", now(), false},
+		{"request with no job", time.Time{}, false},
+		{"phase that started before the lock", now().Add(-time.Hour), true},
+	}
+}
+
 // auditFor returns a valid audit entry for a write in the namespace of fence.
 func auditFor(fence namespace.Fence) audit.Entry {
 	return audit.Entry{

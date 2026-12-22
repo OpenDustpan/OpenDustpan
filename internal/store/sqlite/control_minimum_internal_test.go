@@ -36,6 +36,7 @@ func controlStoreOf(s *Store, h *controlHandle) storetest.ControlStore {
 		Durable:     s.DurableOperations(),
 		Audit:       s,
 		Failures:    s,
+		StoreChecks: storetest.StoreCheckStore{Records: s, Ops: s.DurableOperations(), Witness: nil},
 		Handle:      h,
 	}
 }

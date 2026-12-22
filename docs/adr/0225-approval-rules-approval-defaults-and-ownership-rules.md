@@ -10,6 +10,8 @@ Changed by:
   binding level.
 - ADR 385 changes decision 5: "always" holds only when the setting `freshAuthEnabled` is on.
 - ADR 409 changes decision 9: `when` of an ownership rule is an ordered list of entries with `if` and `result`.
+- ADR 435 changes decision 7: a machine that the requirement names by stable ID may approve a job.
+- ADR 435 extends decision 6: a machine approval fills one slot.
 
 ## Context
 

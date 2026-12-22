@@ -125,6 +125,7 @@ func TestNilGuardDoesNotStart(t *testing.T) {
 	t.Parallel()
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:    nil,
 		Authenticator:  tokenAuth{},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),
@@ -158,6 +159,7 @@ func newGuardedHandlerGate(t *testing.T, guard *fakeGuard, bodies *bodygate.Gate
 	entries := newTestAudit()
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:    nil,
 		Authenticator:  tokenAuth{},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),

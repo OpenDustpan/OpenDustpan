@@ -16,6 +16,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
+	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
@@ -170,6 +171,106 @@ func TestStepIdentityWriteProfile(t *testing.T) {
 
 	if err := e.id.writeProfile(sdir, "token", strings.NewReader("other")); err == nil {
 		t.Fatal("a second write over the file passed, want a refusal")
+	}
+}
+
+// TestStepIdentityOpenTofuFiles checks the files of OpenTofu through a real
+// child: the step user owns the configuration and the link, and the link names
+// the program of the child.
+func TestStepIdentityOpenTofuFiles(t *testing.T) {
+	t.Parallel()
+
+	e := newChildEnv(t)
+	root, sdir := stepDirOf(t, e)
+
+	if err := e.id.mkdir(root, "home"); err != nil {
+		t.Fatalf("mkdir home: %v", err)
+	}
+
+	home := filepath.Join(e.stepRoot, "home")
+
+	path, err := e.id.openTofuFiles(sdir, home)
+	if err != nil || path != filepath.Join(sdir, launcher.FileOpenTofuConfig) {
+		t.Fatalf("openTofuFiles = %q, %v, want the configuration in the step directory", path, err)
+	}
+
+	if uid, mode := owner(t, path); uid != stepUID || mode != 0o600 {
+		t.Fatalf("configuration = owner %d, mode %v, want the step user and 0600", uid, mode)
+	}
+
+	link := filepath.Join(home, ".terraform.d", "plugins", launcher.HelperOpenTofu)
+	if uid, _ := owner(t, link); uid != stepUID {
+		t.Fatalf("link = owner %d, want the step user", uid)
+	}
+
+	if target, lerr := os.Readlink(link); lerr != nil || target != e.id.exe {
+		t.Fatalf("link = %q, %v, want %q", target, lerr, e.id.exe)
+	}
+}
+
+// replaceable is an identity whose launcher binary is alone in the directory
+// dir, and the home of the steps.
+type replaceable struct {
+	id        stepIdentity
+	dir, home string
+}
+
+// replaceableLauncher returns a replaceable. The link works before a test
+// changes dir.
+func replaceableLauncher(t *testing.T) replaceable {
+	t.Helper()
+
+	e := newChildEnv(t)
+	root, _ := stepDirOf(t, e)
+	dir, home := filepath.Join(e.base, "bin"), filepath.Join(e.stepRoot, "home")
+
+	if err := errors.Join(os.Mkdir(dir, 0o700), syscall.Chmod(dir, 0o711)); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	e.id.exe = copyExe(t, dir)
+
+	if err := e.id.mkdir(root, "home"); err != nil {
+		t.Fatalf("mkdir home: %v", err)
+	}
+
+	if err := e.id.linkHelper(home); err != nil {
+		t.Fatalf("linkHelper before the change: %v", err)
+	}
+
+	return replaceable{id: e.id, dir: dir, home: home}
+}
+
+// TestStepIdentityRefusesAReplaceableLauncher checks that the child refuses a
+// launcher binary that the step user could replace.
+//
+// Removal test: remove the call of checkNotOpen from doLink.
+func TestStepIdentityRefusesAReplaceableLauncher(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(dir string) error{
+		"the step user owns the directory": func(dir string) error {
+			// The mode gives no write permission: the owner can change the mode.
+			return errors.Join(os.Chown(dir, stepUID, stepGID), syscall.Chmod(dir, 0o511))
+		},
+		"each user can write the directory": func(dir string) error {
+			return syscall.Chmod(dir, 0o777)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := replaceableLauncher(t)
+
+			if err := change(r.dir); err != nil {
+				t.Fatalf("change: %v", err)
+			}
+
+			err := r.id.linkHelper(r.home)
+			if err == nil || !strings.Contains(err.Error(), stepchild.ErrOpenProgram.Error()) {
+				t.Fatalf("linkHelper = %v, want ErrOpenProgram", err)
+			}
+		})
 	}
 }
 

@@ -215,19 +215,40 @@ func runLauncher(t *testing.T, env *e2e.Env, bin, handoff string) (int, string) 
 func runLauncherWith(t *testing.T, env *e2e.Env, bin, handoff, shim string) (int, string) {
 	t.Helper()
 
+	return startLauncher(t, env, &launcherCall{
+		bin: bin, handoff: handoff, shim: shim, workDir: t.TempDir(), attr: nil,
+	})
+}
+
+// launcherCall is one start of the launcher binary.
+type launcherCall struct {
+	bin, handoff string
+	// shim is the text of the program "tofu".
+	shim string
+	// workDir is the value of --work-dir.
+	workDir string
+	// attr are the process attributes. Nil gives those of the test.
+	attr *syscall.SysProcAttr
+}
+
+// startLauncher runs the launcher for call, and returns its exit code and its
+// messages.
+func startLauncher(t *testing.T, env *e2e.Env, call *launcherCall) (int, string) {
+	t.Helper()
+
 	tools := filepath.Join(t.TempDir(), "test-shim-bin")
 	if err := os.Mkdir(tools, 0o700); err != nil {
 		t.Fatalf("make the test shim directory: %v", err)
 	}
 
-	writeShim(t, tools, shim)
+	writeShim(t, tools, call.shim)
 
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatalf("pipe: %v", err)
 	}
 
-	if _, err = w.WriteString(handoff); err != nil {
+	if _, err = w.WriteString(call.handoff); err != nil {
 		t.Fatalf("write the handoff: %v", err)
 	}
 
@@ -239,9 +260,10 @@ func runLauncherWith(t *testing.T, env *e2e.Env, bin, handoff, shim string) (int
 	// handoff token is never in an argument or a variable.
 	var stderr bytes.Buffer
 
-	cmd := process(bin, []string{
-		"run", "--server", env.URL, "--handoff", "pipe", "--work-dir", t.TempDir(), "--secrets-dir", memoryDir,
+	cmd := process(call.bin, []string{
+		"run", "--server", env.URL, "--handoff", "pipe", "--work-dir", call.workDir, "--secrets-dir", memoryDir,
 	}, []string{"PATH=" + tools + string(os.PathListSeparator) + os.Getenv("PATH"), "SSL_CERT_FILE=" + env.CABundle()})
+	cmd.SysProcAttr = call.attr
 	cmd.ExtraFiles = []*os.File{r}
 	cmd.Stderr = &stderr
 

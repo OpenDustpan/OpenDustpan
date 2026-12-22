@@ -69,9 +69,6 @@ exposure. This change adds no bypass.
    question 4 of RFC 145). Decides: the owner.
 4. The stored form and the API field name of the preview mode. Decides: the
    owner, after the lead proposes them in the contract.
-5. The adversarial second pass by a model of another provider
-   (`openspec/project.md`, proposal rule 6) has not run. Decides: the lead
-   runs it and records each answer here.
 
 ADR 418 decides the default, the automatic choice, independent restrictions
 and the effect of a changed context. Unavailable identity evidence never

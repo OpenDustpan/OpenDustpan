@@ -13,13 +13,14 @@ const (
 )
 
 // portableAgentConnectionTables is the portable description of the tables of
-// the model connection, in the order of Tables: the secret items, the current
+// the model connection, in the order of Tables: probe usage, secret items, the current
 // connection document, the reference rows of the secret items and the egress
 // allowlist. A secret item is a sealed value: the backup holds the ciphertext,
 // never a plain value. The secret items come before the reference rows, which
 // name them. The pending documents are not here: see EmptiedTables.
 func portableAgentConnectionTables() []PortableTable {
 	return []PortableTable{
+		portableProbeUsage(),
 		{
 			Table:   "agent_secret_items",
 			OrderBy: []string{portColRef},
@@ -78,6 +79,26 @@ func portableAgentConnectionTables() []PortableTable {
 				{Name: "port", Kind: KindInteger},
 				{Name: "http", Kind: KindInteger},
 			},
+		},
+	}
+}
+
+func portableProbeUsage() PortableTable {
+	return PortableTable{
+		Table:   "agent_probe_usage",
+		OrderBy: []string{"probe_id", "check_name", "attempt"},
+		Columns: []Column{
+			{Name: "probe_id", Kind: KindText},
+			{Name: "check_name", Kind: KindText},
+			{Name: "attempt", Kind: KindInteger},
+			{Name: "origin", Kind: KindText},
+			{Name: "model", Kind: KindText},
+			{Name: "provider_request_id", Kind: KindText},
+			{Name: "input_tokens", Kind: KindInteger},
+			{Name: "output_tokens", Kind: KindInteger},
+			{Name: "cache_read_tokens", Kind: KindInteger},
+			{Name: "cache_write_tokens", Kind: KindInteger},
+			{Name: "recorded_at_ms", Kind: KindTime},
 		},
 	}
 }

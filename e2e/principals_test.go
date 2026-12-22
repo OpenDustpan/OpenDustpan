@@ -626,6 +626,10 @@ var freshAuthRules = []freshAuthRule{
 		[]string{http.MethodPost, http.MethodDelete},
 	},
 	{
+		regexp.MustCompile(`^/api/server/groups/[^/]+/trust$`),
+		[]string{http.MethodPut, http.MethodDelete},
+	},
+	{
 		regexp.MustCompile(`^/api/dustpan/v1/git-host-(?:apps|installations)/[^/]+$`),
 		[]string{http.MethodPut, http.MethodDelete},
 	},

@@ -203,6 +203,48 @@ collection answers of the same API (`id`).
 | `createdBy` | The subject of the last create or change. The server checks the access of this subject before each delivery. |
 | `version` | Starts at 1 and grows by 1 with each change |
 
+### Job notifications
+
+The server appends the notification of a job in the transaction that changes the
+state of the job. So each change of state in this table has its notification,
+and a change that the server rolls back has none.
+
+| Type | Severity | When |
+| --- | --- | --- |
+| `job.started` | `info` | A runner starts the first phase of the job. A later phase, or another runner that takes over, sends no second one. |
+| `job.awaiting-approval` | `warning` | The job waits for an approval. A job that waits again, for example after a new plan, sends a new one. |
+| `job.succeeded` | `info` | The job ended with success. |
+| `job.failed` | `warning` | The job failed. |
+| `job.canceled` | `info` | A person or the server canceled the job. |
+| `job.rejected` | `warning` | An approver rejected the job, or a person closed its review request without a merge. |
+| `job.expired` | `warning` | The job waited longer than its limit for an approval, a dispatch or the state version. |
+| `job.blocked` | `warning` | The server refused the claim of the job because it overlaps an accepted claim. |
+
+`object` is the reference of the workspace or stack, and `objectId` is its
+stable ID. `subject` is the subject that caused the change, for example the
+person who canceled the job, or `@server` when the server did. The attributes
+are:
+
+| Attribute | Content |
+| --- | --- |
+| `job.id` | The ID of the job |
+| `job.operation` | The operation of the job, for example `plan` |
+| `job.state` | The state that the job entered |
+| `job.started-by` | The subject that started the job |
+| `job.purpose` | The purpose of the job. Absent when the job has none. |
+| `job.agent` | The AI agent that started the job. Absent when a person or a service did. |
+
+A notification of a job never holds the reason of its state, a log, a plan or
+the text of a tool. Read the job for the reason.
+
+The jobs API starts plans of OpenTofu workspaces only, and a plan gets no
+approval gate. So no job that a person starts through the API sends
+`job.awaiting-approval` or `job.rejected` today.
+
+A cancel of a job whose stored record is damaged sends no notification,
+because the server cannot read which workspace or stack the job is for. The
+audit log holds the cancel.
+
 ### Personal token warnings
 
 The server reserves `token.expiry-warning` for the owner of a personal access

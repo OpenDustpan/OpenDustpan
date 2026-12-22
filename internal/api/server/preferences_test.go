@@ -809,6 +809,7 @@ func TestPreferencesUnavailable(t *testing.T) {
 	}
 
 	h, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,

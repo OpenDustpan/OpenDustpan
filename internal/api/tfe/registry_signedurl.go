@@ -245,7 +245,7 @@ func (h *Handler) refuseSigned(w http.ResponseWriter, r *http.Request, ns namesp
 
 	gate.Subject = signedURLGateSubject
 
-	h.guard.RecordKeyed(ctx, r, gate, refusal.Denial{
+	h.registry.guard.RecordKeyed(ctx, r, gate, refusal.Denial{
 		Action: identity.ActionRegistryRead, Object: identity.NamespaceObject(ns), Reason: err.Error(),
 		ReasonWithin: nil, Window: 0,
 	}, refusal.KeyHint{Code: errcode.RegistrySignatureInvalid, ByClient: true})

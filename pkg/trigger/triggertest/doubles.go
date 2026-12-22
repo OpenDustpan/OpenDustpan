@@ -20,7 +20,7 @@ import (
 // builds its Dispatcher with Doubles.Dispatcher over its own Store, and the
 // suite drives the doubles through the methods below.
 type Doubles struct {
-	// duringCheck runs in each CheckStart, and versionsErr gives the error of
+	// duringCheck runs on the binding read, and versionsErr gives the error of
 	// the LastFinal read with the number n, counted from 1. A case sets them
 	// without the lock. This is safe only because each case gets its own
 	// Harness, and so its own Doubles.
@@ -58,7 +58,11 @@ const (
 )
 
 // GetPrincipal returns the service of the test namespace.
-func (*Doubles) GetPrincipal(context.Context, string) (principal.Principal, error) {
+func (*Doubles) GetPrincipal(_ context.Context, id string) (principal.Principal, error) {
+	if id != selectedID {
+		return principal.Principal{}, principal.ErrNotFound
+	}
+
 	var p principal.Principal
 	p.Subject, p.DisplayName, p.Kind, p.Source = followsSubject, "CI", principal.KindService, principal.SourceLocal
 	p.ID, p.Namespace, p.CreatedAt, p.UpdatedAt = selectedID, acme, at(0), at(0)
@@ -66,7 +70,31 @@ func (*Doubles) GetPrincipal(context.Context, string) (principal.Principal, erro
 }
 
 // The dispatcher suite exercises starts independently of the save checks.
-type selectedStore struct{ trigger.Store }
+type selectedStore struct {
+	trigger.Store
+
+	d *Doubles
+}
+
+func (s selectedStore) Get(ctx context.Context, ns namespace.Name, id trigger.ID) (trigger.Trigger, error) {
+	row, err := s.Store.Get(ctx, ns, id)
+	if row.Kind == trigger.KindFollows {
+		row.RunAsID = selectedID
+		if s.d.duringCheck != nil {
+			s.d.duringCheck(id)
+		}
+	}
+	return row, err
+}
+
+type selectedService struct {
+	*Doubles
+	identity.AdminOnly
+}
+
+func (selectedService) Authorize(context.Context, identity.Principal, identity.Action, identity.Object) error {
+	return nil
+}
 
 func (s selectedStore) Followers(ctx context.Context, u graph.Unit) ([]trigger.Trigger, error) {
 	rows, err := s.Store.Followers(ctx, u)
@@ -83,9 +111,18 @@ func (s selectedStore) Followers(ctx context.Context, u graph.Unit) ([]trigger.T
 func (d *Doubles) Dispatcher(store trigger.Store, starter trigger.Starter, fences trigger.Fences,
 ) (trigger.Dispatcher, error) {
 	disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
-		Follows: d,
-		Store:   selectedStore{store}, Starter: starter, Savers: d, Units: d, Audit: d, Fences: fences, Versions: d,
-		Now: func() time.Time { return at(0) },
+		Follows: selectedService{Doubles: d, AdminOnly: identity.AdminOnly{}},
+		Store: selectedStore{
+			Store: store,
+			d:     d,
+		},
+		Starter:  starter,
+		Savers:   d,
+		Units:    d,
+		Audit:    d,
+		Fences:   fences,
+		Versions: d,
+		Now:      func() time.Time { return at(0) },
 	})
 	if err != nil {
 		return nil, fmt.Errorf("dispatcher: %w", err)
@@ -172,9 +209,6 @@ func (d *Doubles) CheckSave(_ context.Context, t trigger.Trigger) error { return
 
 // CheckStart implements trigger.SaverCheck.
 func (d *Doubles) CheckStart(_ context.Context, t trigger.Trigger) error {
-	if d.duringCheck != nil {
-		d.duringCheck(t.ID)
-	}
 	return d.check(t)
 }
 

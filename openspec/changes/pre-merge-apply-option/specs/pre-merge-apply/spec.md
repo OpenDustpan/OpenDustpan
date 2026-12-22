@@ -2,15 +2,19 @@
 
 ### Requirement: Pre-merge apply option
 
-The server SHALL store a per-unit applyTiming value with default post-merge.
+The server SHALL allow a branch apply only on a unit whose effective applyTiming is `pre-merge`. The effective value follows the requirements of the capability `apply-timing`.
 
 #### Scenario: Enable option
-- **WHEN** a namespace administrator sets applyTiming pre-merge on a unit
+- **WHEN** a namespace administrator sets applyTiming pre-merge on a unit and no wider level forbids overrides
 - **THEN** the API reports applyTiming pre-merge as the effective value.
 
 #### Scenario: Default value read
-- **WHEN** a unit never sets the value
+- **WHEN** no level sets the value
 - **THEN** the API reports applyTiming post-merge as the effective value.
+
+#### Scenario: Wider level forbids
+- **WHEN** the unit holds pre-merge and the namespace forbids overrides with post-merge
+- **THEN** a branch apply on the unit is refused, and the error names the namespace setting.
 
 ### Requirement: Branch apply on exact head
 
@@ -47,14 +51,6 @@ When a branch apply is requested with no plan on the exact branch head commit, t
 #### Scenario: Missing plan refusal
 - **WHEN** a branch apply is requested with no plan on the exact head
 - **THEN** the server refuses the apply with an error that names the missing plan.
-
-### Requirement: Setting authorization
-
-Where the unit settings change, the server SHALL allow the applyTiming change only to a principal authorized to change unit settings.
-
-#### Scenario: Denied setting change
-- **WHEN** a principal without permission changes the value
-- **THEN** the server denies the change.
 
 ### Requirement: Toggle during run
 

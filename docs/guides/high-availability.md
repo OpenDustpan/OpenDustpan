@@ -85,7 +85,7 @@ When an instance gets SIGTERM, it does these steps:
 1. It answers 503 on `/health/ready` at once, with the failed check `draining`.
 2. A `worker` component gives back its claims, so another worker takes the work with no wait for the lease.
 3. It serves other requests for a drain of 10 seconds. The drain has a fixed length and no flag.
-4. It closes the listener and waits up to 30 seconds for the requests in flight.
+4. It closes the listener and waits up to 30 seconds for the requests in flight. Runners that wait for work get 204 at once and poll another instance.
 
 Give the instance at least 50 seconds between SIGTERM and SIGKILL.
 The Helm chart gives the pod 60 seconds, after a `preStop` wait of 15 seconds.
@@ -157,7 +157,9 @@ Keep the object store available.
 
 These limits count in the database, so they hold for the whole installation, not for one instance:
 
-- The sign-in failure budget.
+- The sign-in failure budget. An instance applies a spent budget after the next failed sign-in that it gets from that address.
+- The lockouts by user name.
+- The limits of open jobs of a stack or workspace, and of a namespace.
 - The limit of pending state versions of a workspace.
 - The limits of the test of a notification destination.
 

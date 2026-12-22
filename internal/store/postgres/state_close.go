@@ -9,13 +9,14 @@ import (
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // stateCloseTx runs the close of the jobs that wait for a state version over
 // the queries of one state write. The write helpers of the store give their
 // callback the queries only, and the close runs no hand-written query, so
-// this type carries the four calls that the close makes.
+// this type carries the five calls that the close makes.
 type stateCloseTx struct {
 	q *db.Queries
 }
@@ -40,6 +41,35 @@ func (t stateCloseTx) UpdateJob(ctx context.Context, r jobstore.Row, prev int64)
 // StartOperation implements jobstore.CloseTx.
 func (t stateCloseTx) StartOperation(ctx context.Context, req *durable.StartRequest) (string, error) {
 	return startDurableOperation(ctx, t.q, req)
+}
+
+// AppendNotice implements jobstore.CloseTx.
+func (t stateCloseTx) AppendNotice(ctx context.Context, ns namespace.Name, n notify.Notification) error {
+	return appendJobNotice(ctx, t.q, ns, n)
+}
+
+// appendJobNotice appends n in the scope of the live namespace ns, in the
+// transaction of q.
+func appendJobNotice(ctx context.Context, q *db.Queries, ns namespace.Name, n notify.Notification) error {
+	id, found, err := namespaceID(ctx, q, ns)
+	if err != nil {
+		return err
+	}
+
+	if !found {
+		return namespace.ErrNotFound
+	}
+
+	n.Scope = notify.NewNamespaceScope(namespace.ID(id), ns)
+	// Defense in depth: jobstore builds a valid notification, and the read of
+	// the row checks it again. This check relies on neither: the encoder of the
+	// row checks nothing, and one row that the read refuses stops the routing of
+	// the whole scope.
+	if err := n.Validate(); err != nil {
+		return fmt.Errorf("job notification: %w", err)
+	}
+
+	return appendNotifications(ctx, q, n.Scope, []notify.Notification{n})
 }
 
 // databaseNow returns the time on the clock of the database, in the

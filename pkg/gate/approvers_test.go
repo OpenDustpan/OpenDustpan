@@ -93,10 +93,20 @@ func (e swEnv) evaluateWeb(t *testing.T) (gate.Decision, error) {
 	}
 
 	return e.svc.Evaluate(t.Context(), gate.Change{
-		Point: gate.PointStateWrite, Namespace: "acme", Ref: gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""},
-		Subject: subject, Source: gate.SourceCLI, Author: subject.ID, Operation: gate.OperationLock,
-		Units: []identity.Object{swUnit(t, "web")}, Holders: nil, PlanLock: false, BreakGlass: "", Fence: e.fence,
-		State: nil,
+		Point:      gate.PointStateWrite,
+		Namespace:  "acme",
+		Ref:        gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""},
+		Subject:    subject,
+		Source:     gate.SourceFacts{Kind: gate.SourceCLI, Ref: "", Protected: false, Commit: "", UpstreamUnit: ""},
+		Author:     subject.ID,
+		Operation:  gate.OperationLock,
+		Units:      []identity.Object{swUnit(t, "web")},
+		Holders:    nil,
+		PlanLock:   false,
+		BreakGlass: "",
+		Fence:      e.fence,
+		State:      nil,
+		PathSets:   nil,
 	})
 }
 

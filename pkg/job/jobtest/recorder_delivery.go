@@ -13,6 +13,7 @@ func deliveryCases() []recorderCase {
 	return []recorderCase{
 		{"delivery: Delivered keeps the result and writes the audit entry in one write", testDeliveredRecords},
 		{"delivery: Finish after Delivered moves the job to awaiting-state with the delivery", testDeliveredFinish},
+		{"delivery: Finish during a cancel moves the job to awaiting-state", testDeliveredFinishCancel},
 		{"delivery: the same result twice changes nothing, another result is ErrConflict", testDeliveredTwice},
 		{"delivery: a phase that is not a deliver phase is ErrInvalid", testDeliveredWrongPhase},
 		{"delivery: a result that is not valid is ErrInvalid and changes nothing", testDeliveredInvalid},

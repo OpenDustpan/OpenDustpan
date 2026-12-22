@@ -145,8 +145,10 @@ func writeConfigReload(out *strings.Builder) {
 	out.WriteString("and the rule. The server writes one INFO line for each changed value, and\n")
 	out.WriteString("one audit entry with the channel `config-file` for the reload, with each\n")
 	out.WriteString(
-		"changed key. A changed setting takes effect at the next start. The metrics `dustpan_config_reloads_total` and\n",
+		"changed key. A setting that the settings API shows with `apply: live`, for example `freshAuthEnabled`,\n",
 	)
+	out.WriteString("applies at once. Each other setting applies at the next start. The log lines and the\n")
+	out.WriteString("audit entry show which one. The metrics `dustpan_config_reloads_total` and\n")
 	out.WriteString("`dustpan_config_last_reload_success` count the reloads.\n")
 	out.WriteString("\n")
 	out.WriteString("A ConfigMap volume mounted with `subPath` never updates. Mount the whole\n")

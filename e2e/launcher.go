@@ -102,16 +102,19 @@ type FakeRunner struct {
 	pool string
 	id   string
 	priv ed25519.PrivateKey
+	// lease is the lease of the pool from the join answer.
+	lease time.Duration
 }
 
 // RunnerJoin names the runner that JoinFakeRunnerAs joins: the pool in the
-// namespace, its name and the labels that it holds. A nil Labels joins a runner
-// with no label.
+// namespace, its name, the labels that it holds and its isolation. A nil Labels
+// joins a runner with no label. An empty Isolation joins a gVisor runner.
 type RunnerJoin struct {
 	Namespace string
 	Pool      string
 	Name      string
 	Labels    map[string]string
+	Isolation runner.Isolation
 }
 
 // JoinFakeRunner makes a join token of the pool in the namespace ns and joins a
@@ -120,7 +123,7 @@ type RunnerJoin struct {
 func (e *Env) JoinFakeRunner(ctx context.Context, tb testing.TB, ns, poolID, name string) *FakeRunner {
 	tb.Helper()
 
-	return e.JoinFakeRunnerAs(ctx, tb, RunnerJoin{Namespace: ns, Pool: poolID, Name: name, Labels: nil})
+	return e.JoinFakeRunnerAs(ctx, tb, RunnerJoin{Namespace: ns, Pool: poolID, Name: name, Labels: nil, Isolation: ""})
 }
 
 // JoinFakeRunnerAs makes a join token of the pool of j in its namespace and
@@ -156,9 +159,14 @@ func (e *Env) JoinWithToken(ctx context.Context, tb testing.TB, j RunnerJoin, to
 		tb.Fatalf("generate the key of the runner: %v", err)
 	}
 
+	isolation := j.Isolation
+	if isolation == "" {
+		isolation = runner.IsolationGVisor
+	}
+
 	req := protocol.JoinRequest{
 		Token: token, Pool: poolID, Name: name, Kind: string(runner.KindMachine),
-		Isolation: string(runner.IsolationGVisor), Labels: j.Labels, PublicKey: pub,
+		Isolation: string(isolation), Labels: j.Labels, PublicKey: pub,
 		Proof: ed25519.Sign(priv, runner.JoinChallenge(e.URL, poolID, name, token)),
 	}
 
@@ -179,7 +187,7 @@ func (e *Env) JoinWithToken(ctx context.Context, tb testing.TB, j RunnerJoin, to
 		tb.Fatalf("decode the join answer: %v", err)
 	}
 
-	return &FakeRunner{env: e, pool: poolID, id: joined.Runner, priv: priv}
+	return &FakeRunner{env: e, pool: poolID, id: joined.Runner, priv: priv, lease: joined.Lease.Std()}
 }
 
 // apiCreated sends an authenticated request as the administrator, wants the

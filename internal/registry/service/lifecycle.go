@@ -58,7 +58,12 @@ func (s *Service) ChangeState(
 	// that no request that is not valid reaches the store. It does not rely on
 	// the adapter or on the store.
 	if err := move.Validate(); err != nil {
-		s.denyServerLimited(ctx, c, identity.ActionRegistryManage, reasonInvalidRequest)
+		s.denyInNamespace(ctx, c, addr.Namespace, serverDenial{
+			action:  identity.ActionRegistryManage,
+			outcome: audit.OutcomeDenied,
+			reason:  reasonInvalidRequest,
+			changes: nil,
+		})
 
 		return fmt.Errorf("validate move: %w", err)
 	}
@@ -68,7 +73,12 @@ func (s *Service) ChangeState(
 	// no move without a valid reason reaches the store. It does not rely on
 	// the adapter or on the store.
 	if strings.TrimSpace(reason) == "" || audit.ValidateReason(reason) != nil {
-		s.denyServerLimited(ctx, c, identity.ActionRegistryManage, reasonInvalidRequest)
+		s.denyInNamespace(ctx, c, addr.Namespace, serverDenial{
+			action:  identity.ActionRegistryManage,
+			outcome: audit.OutcomeDenied,
+			reason:  reasonInvalidRequest,
+			changes: nil,
+		})
 
 		return fmt.Errorf("%w: release reason", registry.ErrInvalid)
 	}
@@ -105,36 +115,45 @@ func (s *Service) ChangeState(
 
 // authorizeManage checks the registry manage action of c in ns. A denial
 // writes a denied entry, and a failure of the authorizer a failure entry, in
-// the installation scope through the denial limiter: a caller without the
-// action must not write into the audit log of the namespace.
+// the log that denyInNamespace selects.
 func (s *Service) authorizeManage(ctx context.Context, c *Caller, ns namespace.Name) error {
 	err := s.authorizer.Authorize(ctx, c.Principal, identity.ActionRegistryManage, identity.NamespaceObject(ns))
 	if err == nil {
 		return nil
 	}
 
-	s.refuseAuthorize(ctx, c, identity.ActionRegistryManage, reasonManageDenied, err)
+	s.refuseAuthorize(ctx, c, ns, authorizeRefusal{
+		action: identity.ActionRegistryManage, denied: reasonManageDenied, err: err,
+	})
 
 	return fmt.Errorf("authorize release change: %w", err)
 }
 
-// refuseAuthorize writes the entry of an authorization refusal of action for
-// c, in the installation scope through the denial limiter. A denial writes a
+// authorizeRefusal is an authorization that failed: the action, the reason
+// class of a denial and the error of the authorizer.
+type authorizeRefusal struct {
+	action identity.Action
+	denied string
+	err    error
+}
+
+// refuseAuthorize writes the entry of the authorization refusal f of c in ns,
+// in the log that denyInNamespace selects. A denial writes a
 // denied entry with the reason class denied. Every other error of the
 // authorizer writes a failure entry, and its cause goes to the log only.
-func (s *Service) refuseAuthorize(ctx context.Context, c *Caller, action identity.Action, denied string, err error) {
-	d := serverDenial{action: action, outcome: audit.OutcomeDenied, reason: denied, changes: nil}
+func (s *Service) refuseAuthorize(ctx context.Context, c *Caller, ns namespace.Name, f authorizeRefusal) {
+	d := serverDenial{action: f.action, outcome: audit.OutcomeDenied, reason: f.denied, changes: nil}
 
-	if !errors.Is(err, identity.ErrDenied) {
+	if !errors.Is(f.err, identity.ErrDenied) {
 		// The cause goes to the log only: the error of the authorizer can hold the
 		// name of a store or a host.
 		s.logger.ErrorContext(ctx, "authorizer failed for a registry request",
-			slog.String("action", string(action)), slog.Any("cause", err))
+			slog.String("action", string(f.action)), slog.Any("cause", f.err))
 
 		d.outcome, d.reason = audit.OutcomeFailure, reasonAuthorizeError
 	}
 
-	s.denyServerLimitedWith(ctx, c, d)
+	s.denyInNamespace(ctx, c, ns, d)
 }
 
 // refuseNamespace writes the entry of a request whose namespace record cannot
