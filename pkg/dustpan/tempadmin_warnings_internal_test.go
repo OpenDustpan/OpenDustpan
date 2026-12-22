@@ -68,7 +68,12 @@ func TestLastAdministratorWarning(t *testing.T) {
 		}
 	}
 
-	if done, err := tempAdminSweepOf(cfg, records).run(t.Context()); err != nil || len(done) != 1 {
+	sweep := tempAdminSweepOf(cfg, records)
+	if sweep == nil {
+		t.Fatal("no expiry of temporary administrators")
+	}
+
+	if done, err := sweep.run(t.Context()); err != nil || len(done) != 1 {
 		t.Fatalf("expiry = %v, %v, want one record", done, err)
 	}
 }
@@ -127,8 +132,8 @@ func seedLastAdministrator(t *testing.T, cfg *settings, st *sqlite.Store) *tempa
 	savePrincipal(t, st, "prn-alice", "alice")
 
 	records, err := newTempAdminService(cfg)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || records == nil {
+		t.Fatalf("temporary administrator service = %v, %v", records, err)
 	}
 
 	in := tempadmin.Input{Subject: "alice", PrincipalID: "prn-alice", CreatedBy: "host", Reason: "lost access"}
