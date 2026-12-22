@@ -1,4 +1,4 @@
-Issue: #2525. Part of the milestone 5 exit test, step 13 (output sharing in both directions).
+Issue: #4123. Part of the milestone 5 exit test, step 13 (output sharing in both directions).
 
 ## Why
 
