@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/clientgen"
 )
 
 // thing is the body of the sample routes.
@@ -143,7 +144,11 @@ func TestBuildWritesTheBodies(t *testing.T) {
 	remove := op("DELETE", "/api/dustpan/v1/things/{thing_id}", "thing:delete")
 	remove.ID = "deleteThing"
 
-	paths := sampleDocument(t, create, patch, remove)
+	empty := op("POST", "/api/dustpan/v1/empty", "thing:write")
+	paths := sampleDocument(t, create, patch, remove, empty)
+	if _, has := paths[empty.Path]["post"]["requestBody"]; has {
+		t.Error("POST with NoBody has a requestBody")
+	}
 
 	post := paths["/api/dustpan/v1/things"]["post"]
 	if got := jsonOf(post["requestBody"]); got !=
@@ -157,7 +162,8 @@ func TestBuildWritesTheBodies(t *testing.T) {
 	}
 
 	merge := jsonOf(paths["/api/dustpan/v1/things/{thing_id}"]["patch"]["requestBody"])
-	if !strings.Contains(merge, `"application/merge-patch+json"`) {
+	if merge != `{"content":{"application/merge-patch+json":{"schema":`+
+		`{"$ref":"#/components/schemas/UpdateThingRequest"}}},"required":true}` {
 		t.Errorf("PATCH requestBody = %s, want the merge patch media type", merge)
 	}
 
@@ -417,5 +423,73 @@ func TestDeclareAs(t *testing.T) {
 
 	if _, err = schemasOf(t, marshalerAsWire); !errors.Is(err, apidesc.ErrInvalidBody) {
 		t.Errorf("Build() with a marshaler as the wire type = %v, want ErrInvalidBody", err)
+	}
+}
+
+func TestBuildBinaryRequest(t *testing.T) {
+	t.Parallel()
+
+	upload := withBodies(op("POST", "/api/dustpan/v1/things", "thing:write"),
+		apidesc.BinaryRequest(), apidesc.Typed[thing]("Thing"))
+	upload.ID = "uploadThing"
+
+	doc, err := apidesc.Build([]apidesc.Operation{upload})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var parsed pathsDoc
+	if err := json.Unmarshal(doc, &parsed); err != nil {
+		t.Fatal(err)
+	}
+
+	post := parsed.Paths[upload.Path]["post"]
+	if got := jsonOf(post["requestBody"]); got != `{"content":{"application/octet-stream":{}},"required":true}` {
+		t.Errorf("POST requestBody = %s", got)
+	}
+
+	responses := asMap(t, post["responses"])
+	if got := jsonOf(responses["200"]); !strings.Contains(got, `"$ref":"#/components/schemas/Thing"`) {
+		t.Errorf("POST 200 = %s, want a reference to Thing", got)
+	}
+
+	// Until the generator supports streams, it must refuse the document.
+	api, err := clientgen.NewParser().Parse(doc)
+	if api != nil || !errors.Is(err, clientgen.ErrUnsupported) ||
+		!strings.Contains(err.Error(), "requestBody/content/application~1octet-stream") {
+		t.Errorf("Parse() returned API = %t, error = %v, want unsupported binary content", api != nil, err)
+	}
+}
+
+func TestBuildRefusesInvalidBinaryBodies(t *testing.T) {
+	t.Parallel()
+
+	for _, method := range []string{"GET", "HEAD", "PUT", "PATCH", "DELETE"} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+
+			route := op(method, "/api/dustpan/v1/things", "thing:write")
+			checkInvalidBinaryBody(t, withBodies(route, apidesc.BinaryRequest(), apidesc.NoBody))
+		})
+	}
+
+	t.Run("response", func(t *testing.T) {
+		t.Parallel()
+
+		route := op("POST", "/api/dustpan/v1/things", "thing:write")
+		checkInvalidBinaryBody(t, withBodies(route, apidesc.NoBody, apidesc.BinaryRequest()))
+	})
+}
+
+func checkInvalidBinaryBody(t *testing.T, route apidesc.Operation) {
+	t.Helper()
+
+	if err := route.ValidateBodies(); !errors.Is(err, apidesc.ErrInvalidBody) {
+		t.Errorf("ValidateBodies() = %v, want ErrInvalidBody", err)
+	}
+
+	doc, err := apidesc.Build([]apidesc.Operation{route})
+	if doc != nil || !errors.Is(err, apidesc.ErrInvalidBody) {
+		t.Errorf("Build() returned %d bytes, error = %v, want no document and ErrInvalidBody", len(doc), err)
 	}
 }

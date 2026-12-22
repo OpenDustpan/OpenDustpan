@@ -440,6 +440,11 @@ func operationObject(op Operation, failure string) object {
 // nil when the route says that it has none. A PATCH sends a merge patch.
 func requestBody(op Operation) object {
 	request := op.bodies().Request
+	if request.kind == bodyBinary {
+		// In OpenAPI 3.1 the media type alone describes raw bytes.
+		return object{keyRequired: true, keyContent: object{"application/octet-stream": object{}}}
+	}
+
 	if request.kind != bodyTyped {
 		return nil
 	}
