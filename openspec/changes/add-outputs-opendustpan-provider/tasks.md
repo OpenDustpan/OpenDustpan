@@ -14,7 +14,8 @@
 
 ## 3. The provider
 
-- [ ] 3.1 The change of the provider port of the open question, with its cases in `providertest`. Check: `go test ./pkg/profile/provider/...`.
+- [ ] 3.1 `DynamicOutputs` and `Origin` in the provider port. The cases of `providertest` come first. Removal tests: `TestDynamicOutputs`, one row for each refusal of `design.md`, and `TestCheckDynamicResult`, with a missing output, one that nobody declared and a secret mark that the declaration does not have. `TestRunOrigin` proves that each adapter gets a copy. Check: `go test ./pkg/profile/provider/...`, and `go list -deps` shows no import cycle.
+- [ ] 3.1.1 The five classes of `BlockError`, after the code of `open-profiles-in-runner-jobs`. Check: `TestBlockErrorClasses` in `pkg/profile/provider`.
 - [ ] 3.2 The adapter `outputs/opendustpan`. Removal and denial entry tests: `TestUnitOutputsUntrusted` and `TestUnitOutputsResult`. Check: `RunProviderConformance` and `go test -run TestUnitOutputs ./...` of the package.
 - [ ] 3.3 The port `profile.Blocks`. The job start and the job open run the block, and refuse each other provider block as before. A failing audit store answers no value. Removal and denial entry test: `TestFixForUnitOutputs`. Check: `go test -run 'TestFixForUnit|TestOpenForJob' ./pkg/profile/profiletest/`.
 - [ ] 3.4 The wiring in `pkg/dustpan`, and one row for each code of the table "Errors" in the tests of the profile API and the jobs API. A missing port refuses the block. Check: `go test ./pkg/dustpan/ ./internal/api/profile/ ./internal/api/jobs/`.

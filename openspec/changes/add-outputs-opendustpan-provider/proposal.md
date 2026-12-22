@@ -127,13 +127,12 @@ rule shares).
 
 ## Open questions
 
-1. **The shape of the provider port.** The outputs of this block depend on its inputs, and the port has
-   a fixed list. The checker needs the claim of the job session and the reference of the block, and the
-   port has only a free map of claims. `BlockError` must also pass three more error classes. `design.md`
-   proposes a change. Decides: the owner of the port, `add-profile-provider-port-its`.
+none
 
 Considered and answered:
 
+- The shape of the provider port: `DynamicOutputs`, `Origin` in the request, and more classes of
+  `BlockError`, with the conditions in `design.md` (lead, 2026-12-22).
 - The source of the job at an open through a job session: the live claim of that session (owner,
   2026-12-22, ADR 451).
 - An output that holds a secret deep inside an object: the open refuses it as a secret

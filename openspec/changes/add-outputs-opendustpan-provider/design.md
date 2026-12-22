@@ -150,22 +150,30 @@ Which condition each entry point checks:
 A block that names the unit of the job itself needs no sharing rule, as a read with a job token on
 main. The authority still needs the action.
 
-The change of the provider port is a proposal until the open question has an answer:
+The change of the provider port (lead, 2026-12-22). Each part only adds, so no adapter on main changes.
 
 ```go
 // pkg/profile/provider
-// DynamicOutputs is for an adapter whose outputs depend on the inputs of the block.
-// CheckResult uses the answer in place of Spec.Outputs.
+const (
+	MaxDynamicOutputs  = 2000 // 20 units with 100 outputs each
+	MaxOutputDepth     = 8    // of a path
+	MaxOutputNameBytes = 256  // of each part of a path
+)
+
+// DynamicOutputs is optional. It is for an adapter whose outputs depend on the inputs of the
+// block. CheckResult uses the answer in place of Spec.Outputs. An adapter without it keeps
+// Spec.Outputs.
 type DynamicOutputs interface {
 	// Outputs answers the outputs of a block with the inputs in. It calls no network.
 	// profile.ErrInvalid.
 	Outputs(in Value) ([]Output, error)
 }
 
-// Output is one leaf of the result, at Path below the name of the block.
+// Output is one declared value of the result, at Path. Path[0] is the name of the leaf in
+// Result.Value, and the other parts are keys of the maps below it.
 type Output struct {
 	Path   []string // for example ["core", "vpc_id"]
-	Secret bool     // for the adapters of an external store
+	Secret bool
 }
 
 // Request gets Origin, which the open fills. The zero value is refused.
@@ -178,8 +186,30 @@ type Origin struct {
 }
 ```
 
-`BlockError` keeps only the classes of the port today. It must also pass `identity.ErrDenied`,
-`profile.ErrAttachmentAuthority` and `job.ErrSecretsWithheld`. This is a part of the open question.
+The runtime checks the declared outputs before it opens the first block. Each of these is
+`profile.ErrInvalid`: no output, a number, a depth or a name above its limit, an empty name, a name that is
+not UTF-8 or has a hidden character, two outputs with one path, an output below another one, and two
+outputs below one leaf with different secret marks, because a leaf has one mark.
+
+`CheckResult` then refuses with `ErrAdapter`:
+
+- a declared output that is missing from the result
+- a value in the result that no output declares, at each depth
+- a leaf with a secret mark where the declaration has none, and a leaf with no mark where the
+  declaration has one.
+
+The error names no value. So a secret that the declaration does not expect ends in an error, and nobody
+gets it.
+
+Only the open fills `Origin`, from the stored job, and never from an input of the block. `Units` holds the units
+of this block only. Each adapter gets a copy. An adapter that needs `Origin` refuses the zero
+value. The other adapters ignore it.
+
+`BlockError` keeps only the classes of the port today. It must also pass the classes of the table
+"Errors": `identity.ErrDenied`, `profile.ErrAttachmentAuthority`, `job.ErrSecretsWithheld`,
+`profile.ErrOutputNotShared` and `profile.ErrSecretOutput`. The second and the third come from
+`open-profiles-in-runner-jobs`, so this part waits for the code of that change. The text rule of the port holds
+for each class: no value, no secret input, and no name of a unit that the reader cannot see.
 
 Inputs of the block:
 
