@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -229,6 +230,8 @@ type Tx interface {
 	// durable.ErrFinished for a failed or canceled operation, and
 	// durable.ErrNotFound for an unknown one.
 	RestartOperation(ctx context.Context, id durable.ID) error
+	// AppendNotice appends n as CloseTx.AppendNotice does.
+	AppendNotice(ctx context.Context, ns namespace.Name, n notify.Notification) error
 	// CancelOperation applies the rules of durable.Store.Cancel to the
 	// operation id.
 	CancelOperation(ctx context.Context, id durable.ID) error
@@ -276,6 +279,11 @@ type CloseTx interface {
 	// StartOperation starts the durable operation of req with the rules of
 	// durable.Store.Start, and returns its ID.
 	StartOperation(ctx context.Context, req *durable.StartRequest) (string, error)
+	// AppendNotice sets the scope of n to the live namespace ns and appends n
+	// to the outbox, in this transaction, with the rules of
+	// notify.Outbox.Append. It returns namespace.ErrNotFound when no live
+	// namespace has the name.
+	AppendNotice(ctx context.Context, ns namespace.Name, n notify.Notification) error
 }
 
 // Runner opens the transactions of an adapter.

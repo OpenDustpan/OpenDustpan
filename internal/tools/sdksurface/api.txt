@@ -161,8 +161,10 @@ const pkg/audit.MaxChangeKeyLen untyped int = 256
 const pkg/audit.MaxChangeValueLen untyped int = 1048576
 const pkg/audit.MaxChanges untyped int = 256
 const pkg/audit.MaxCheckpointCopies untyped int = 16
+const pkg/audit.MaxEntryObjectIDLen untyped int = 512
 const pkg/audit.MaxJobIDLen untyped int = 128
 const pkg/audit.MaxNewCheckpoints untyped int = 256
+const pkg/audit.MaxObjectIDLen untyped int = 128
 const pkg/audit.MaxPageSize untyped int = 200
 const pkg/audit.MaxReasonLen untyped int = 500
 const pkg/audit.MaxShipBackoff time.Duration = 300000000000
@@ -523,6 +525,7 @@ const pkg/forge.DefaultCheckPerInstallation untyped int = 30
 const pkg/forge.DefaultCheckWindow time.Duration = 60000000000
 const pkg/forge.EventPing pkg/forge.EventKind = "ping"
 const pkg/forge.EventReasonDuplicate untyped string = "duplicate"
+const pkg/forge.EventReasonHandled untyped string = "already-handled"
 const pkg/forge.EventReasonMalformed untyped string = "malformed"
 const pkg/forge.EventReasonNoRegistration untyped string = "no-registration"
 const pkg/forge.EventReasonNotAssigned untyped string = "not-assigned"
@@ -547,6 +550,7 @@ const pkg/forge.MaxCommentBytes untyped int = 65536
 const pkg/forge.MaxCommentMarkerBytes untyped int = 64
 const pkg/forge.MaxConnectionsPerNamespace untyped int = 50
 const pkg/forge.MaxEventBodyBytes untyped int = 2097152
+const pkg/forge.MaxEventInputBytes untyped int = 4096
 const pkg/forge.MaxMessageBytes untyped int = 65536
 const pkg/forge.MaxReviewBodyBytes untyped int = 65536
 const pkg/forge.MaxReviewTitleBytes untyped int = 256
@@ -1553,6 +1557,7 @@ const pkg/notify.IssuerKeyCopyMissing pkg/notify.Type = "issuer.key-copy-missing
 const pkg/notify.IssuerKeyNext pkg/notify.Type = "issuer.key-next"
 const pkg/notify.IssuerKeyRevoked pkg/notify.Type = "issuer.key-revoked"
 const pkg/notify.JobAwaitingApproval pkg/notify.Type = "job.awaiting-approval"
+const pkg/notify.JobBlocked pkg/notify.Type = "job.blocked"
 const pkg/notify.JobCanceled pkg/notify.Type = "job.canceled"
 const pkg/notify.JobExpired pkg/notify.Type = "job.expired"
 const pkg/notify.JobFailed pkg/notify.Type = "job.failed"
@@ -1788,6 +1793,7 @@ const pkg/principal.GroupChangeAddMember pkg/principal.GroupChange = 0
 const pkg/principal.GroupChangeDelete pkg/principal.GroupChange = 2
 const pkg/principal.GroupChangeRemoveMember pkg/principal.GroupChange = 1
 const pkg/principal.GroupChangeRename pkg/principal.GroupChange = 3
+const pkg/principal.GroupTrustChangeKey untyped string = "trustedFromIdentityProvider"
 const pkg/principal.IDPrefix untyped string = "prn-"
 const pkg/principal.KindAgent pkg/principal.Kind = "agent"
 const pkg/principal.KindPerson pkg/principal.Kind = "person"
@@ -2346,6 +2352,9 @@ const pkg/session/sessiontest.TransportPlainName pkg/session/sessiontest.Directo
 const pkg/session/sessiontest.TransportTLS pkg/session/sessiontest.DirectoryTransport = 0
 const pkg/setting.ApplyLive pkg/setting.Apply = "live"
 const pkg/setting.ApplyRestart pkg/setting.Apply = "restart"
+const pkg/setting.FreshStepMissing pkg/setting.FreshStep = 0
+const pkg/setting.FreshStepNotAsked pkg/setting.FreshStep = 1
+const pkg/setting.FreshStepPassed pkg/setting.FreshStep = 2
 const pkg/setting.KindBool pkg/setting.Kind = "bool"
 const pkg/setting.KindInt pkg/setting.Kind = "int"
 const pkg/setting.KindString pkg/setting.Kind = "string"
@@ -2517,6 +2526,7 @@ func (*pkg/access.Authorizer).Authorize(ctx context.Context, p pkg/identity.Prin
 func (*pkg/access.Authorizer).DiscoveryGrantID(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name) (string, error)
 func (*pkg/access.Authorizer).Explain(ctx context.Context, p pkg/identity.Principal, obj pkg/identity.Object) (pkg/access.Access, error)
 func (*pkg/access.Authorizer).GrantsReachNamespaces(ctx context.Context) (bool, error)
+func (*pkg/access.Authorizer).HoldsGrantIn(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name) (#rv1 bool, #rv2 error)
 func (*pkg/access.Authorizer).ListObjects(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action) (pkg/access.Scope, error)
 func (*pkg/access.Authorizer).ScopeExact() bool
 func (*pkg/access.Authorizer).WithProfiles(profiles pkg/access.profileFolders) *pkg/access.Authorizer
@@ -2544,6 +2554,7 @@ func (*pkg/access.Service).GetRole(ctx context.Context, id string) (pkg/access.R
 func (*pkg/access.Service).Grant(ctx context.Context, e pkg/audit.Entry, granter pkg/identity.Principal, in pkg/access.GrantInput) (pkg/access.Grant, error)
 func (*pkg/access.Service).GrantsOf(ctx context.Context, subject pkg/access.Subject) ([]pkg/access.Grant, error)
 func (*pkg/access.Service).GroupReachCheck(ctx context.Context, caller pkg/identity.Principal, groupID string) pkg/principal.MemberCheck
+func (*pkg/access.Service).GroupTrustCheck(ctx context.Context, caller pkg/identity.Principal, groupID string) pkg/principal.MemberCheck
 func (*pkg/access.Service).ListGrants(ctx context.Context, obj pkg/identity.Object, req pkg/access.PageRequest) (pkg/access.Page, error)
 func (*pkg/access.Service).ListRoles(ctx context.Context) ([]pkg/access.Role, error)
 func (*pkg/access.Service).Now() time.Time
@@ -3077,6 +3088,7 @@ func (*pkg/preferences.Service).Object(ctx context.Context, caller pkg/identity.
 func (*pkg/preferences.Service).Update(ctx context.Context, caller pkg/identity.Principal, patch pkg/preferences.Patch, e pkg/audit.Entry, ifMatch *int64) (pkg/preferences.Result, error)
 func (*pkg/principal.Service).AddMember(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, groupID string, principalID string) (pkg/principal.Membership, error)
 func (*pkg/principal.Service).BreakGlassTestPeriodNow(ctx context.Context) (time.Duration, error)
+func (*pkg/principal.Service).ClearGroupTrust(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string) error
 func (*pkg/principal.Service).CountWorkingBreakGlass(ctx context.Context, at time.Time) (int64, error)
 func (*pkg/principal.Service).CreateAgent(ctx context.Context, e pkg/audit.Entry, in pkg/principal.AgentInput) (pkg/principal.Principal, error)
 func (*pkg/principal.Service).CreateGroup(ctx context.Context, e pkg/audit.Entry, in pkg/principal.GroupInput) (pkg/principal.Group, error)
@@ -3096,6 +3108,7 @@ func (*pkg/principal.Service).GetAgentRecord(ctx context.Context, principalID st
 func (*pkg/principal.Service).GetGroup(ctx context.Context, id string) (pkg/principal.Group, error)
 func (*pkg/principal.Service).GetNamespacePrincipal(ctx context.Context, ns pkg/namespace.Name, id string) (pkg/principal.Principal, error)
 func (*pkg/principal.Service).GetPrincipal(ctx context.Context, id string) (pkg/principal.Principal, error)
+func (*pkg/principal.Service).GroupTrusts(ctx context.Context, ids []string) (map[string]pkg/principal.GroupTrust, error)
 func (*pkg/principal.Service).LastBreakGlassTests(ctx context.Context, accounts []pkg/principal.Principal) (map[string]time.Time, error)
 func (*pkg/principal.Service).ListBreakGlassAccounts(ctx context.Context) ([]pkg/principal.Principal, error)
 func (*pkg/principal.Service).ListGroups(ctx context.Context, req pkg/principal.PageRequest) (pkg/principal.Page[pkg/principal.Group], error)
@@ -3109,10 +3122,12 @@ func (*pkg/principal.Service).RemoveMember(ctx context.Context, e pkg/audit.Entr
 func (*pkg/principal.Service).SeedDemoPerson(ctx context.Context, e pkg/audit.Entry, displayName string) (pkg/principal.Principal, bool, error)
 func (*pkg/principal.Service).SignInDevAdministrator(ctx context.Context, e pkg/audit.Entry, displayName string) (pkg/principal.Principal, bool, error)
 func (*pkg/principal.Service).SignInPrincipal(ctx context.Context, e pkg/audit.Entry, in pkg/principal.SignInInput) (pkg/principal.Principal, bool, error)
+func (*pkg/principal.Service).TrustGroup(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string) error
 func (*pkg/principal.Service).UpdateGroup(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string, c pkg/principal.GroupUpdate) (pkg/principal.Group, error)
 func (*pkg/principal.Service).UpdateNamespacePrincipal(ctx context.Context, e pkg/audit.Entry, ns pkg/namespace.Name, id string, c pkg/principal.Change) (pkg/principal.Principal, error)
 func (*pkg/principal.Service).UpdatePrincipal(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string, c pkg/principal.Change) (pkg/principal.Principal, error)
 func (*pkg/principal.Service).WithBreakGlassTestPeriod(read func(ctx context.Context) (time.Duration, error)) *pkg/principal.Service
+func (*pkg/principal.Service).WithGroupTrust(reach pkg/principal.GroupReach, fresh pkg/freshstep.Guard) *pkg/principal.Service
 func (*pkg/principal.Service).WithInstallationReach(reach pkg/principal.InstallationReach) *pkg/principal.Service
 func (*pkg/principal.Service).WritesBreakGlassNotice() bool
 func (*pkg/profile.CopyCheck).AddStep(name string, detail string, ok bool)
@@ -3128,6 +3143,7 @@ func (*pkg/profile.RoutingError).Error() string
 func (*pkg/profile.RoutingError).Unwrap() error
 func (*pkg/profile.Service).Create(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, in pkg/profile.NewProfile) (pkg/profile.Profile, pkg/profile.Revision, error)
 func (*pkg/profile.Service).Delete(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, in pkg/profile.Removal) error
+func (*pkg/profile.Service).EndDeniedSession(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name, id string)
 func (*pkg/profile.Service).Get(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (pkg/profile.Profile, error)
 func (*pkg/profile.Service).LabelKeys(ctx context.Context, a *pkg/profile.Actor, ns pkg/namespace.Name) ([]pkg/profile.LabelKey, error)
 func (*pkg/profile.Service).Labels(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (pkg/profile.Profile, []pkg/profile.Label, error)
@@ -3382,6 +3398,7 @@ func (*pkg/trigger.Manager).MayBind(ctx context.Context, caller pkg/identity.Pri
 func (*pkg/trigger.Manager).Replace(ctx context.Context, caller pkg/identity.Principal, info pkg/trigger.RequestInfo, id pkg/trigger.ID, in pkg/trigger.SaveInput) (pkg/trigger.Trigger, error)
 func (*pkg/trigger.Manager).SaverOK(ctx context.Context, t *pkg/trigger.Trigger) bool
 func (*pkg/trigger.OutputReadCheck).Allow(ctx context.Context, in pkg/trigger.OutputRead) error
+func (*pkg/trigger.OutputReadCheck).CheckFollowsGrants(ctx context.Context, in pkg/trigger.OutputRead, records pkg/trigger.runAsRecords, starterID string, subject string) error
 func (*pkg/trigger/jobstarter.Starter).StartPlan(ctx context.Context, actor pkg/job.Actor, unit pkg/graph.Unit, req pkg/trigger.PlanRequest) (pkg/job.ID, error)
 func (*pkg/trigger/triggertest.Doubles).Append(_ context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/audit.Entry, error)
 func (*pkg/trigger/triggertest.Doubles).CheckSave(_ context.Context, t pkg/trigger.Trigger) error
@@ -3389,7 +3406,7 @@ func (*pkg/trigger/triggertest.Doubles).CheckStart(_ context.Context, t pkg/trig
 func (*pkg/trigger/triggertest.Doubles).Dispatcher(store pkg/trigger.Store, starter pkg/trigger.Starter, fences pkg/trigger.Fences) (pkg/trigger.Dispatcher, error)
 func (*pkg/trigger/triggertest.Doubles).Final(_ *testing.T, unit pkg/graph.Unit) string
 func (*pkg/trigger/triggertest.Doubles).Find(_ context.Context, ns pkg/namespace.Name, unitID string) (pkg/graph.Unit, error)
-func (*pkg/trigger/triggertest.Doubles).GetPrincipal(context.Context, string) (pkg/principal.Principal, error)
+func (*pkg/trigger/triggertest.Doubles).GetPrincipal(_ context.Context, id string) (pkg/principal.Principal, error)
 func (*pkg/trigger/triggertest.Doubles).Intermediate(_ *testing.T, _ pkg/graph.Unit) string
 func (*pkg/trigger/triggertest.Doubles).LastFinal(_ context.Context, unit pkg/graph.Unit) (string, bool, error)
 func (*pkg/trigger/triggertest.Doubles).Object(_ context.Context, u pkg/graph.Unit) (pkg/identity.Object, error)
@@ -3998,6 +4015,9 @@ func (pkg/principal.GroupClaims).Validate() error
 func (pkg/principal.GroupMapping).Key() pkg/principal.GroupMappingKey
 func (pkg/principal.GroupMapping).Validate() error
 func (pkg/principal.GroupMappingKey).Validate() error
+func (pkg/principal.GroupTrust).SetAt() time.Time
+func (pkg/principal.GroupTrust).SetBy() string
+func (pkg/principal.GroupTrust).Trusted() bool
 func (pkg/principal.HousekeepingPurpose).ActsInsideNamespace() bool
 func (pkg/principal.HousekeepingPurpose).ActsOnInstallation() bool
 func (pkg/principal.HousekeepingPurpose).ID() string
@@ -4246,6 +4266,7 @@ func pkg/accesstoken/accesstokentest.AllowFixture(context.Context, pkg/access.Re
 func pkg/accesstoken/accesstokentest.Run(t *testing.T, newStore pkg/accesstoken/accesstokentest.Factory)
 func pkg/audit.ChainSetEntry(caller pkg/audit.Entry, change pkg/audit.ChainChange) pkg/audit.Entry
 func pkg/audit.ChannelFrom(ctx context.Context) pkg/audit.Channel
+func pkg/audit.CheckObjectID(id string) error
 func pkg/audit.CheckScopes(ctx context.Context, store pkg/audit.Store, scopes []pkg/namespace.Name) (int, error)
 func pkg/audit.CheckpointKey(epoch int64, scope pkg/namespace.Name, seq int64, attempt string) (pkg/blob.Key, error)
 func pkg/audit.ComputeHash(e pkg/audit.Entry, prevHash string) string
@@ -4616,6 +4637,7 @@ func pkg/forge/connectiontest.Run(t *testing.T, newHarness pkg/forge/connectiont
 func pkg/forge/forgetest.CaseNames() []string
 func pkg/forge/forgetest.CaseNamesWithBody() []string
 func pkg/forge/forgetest.Run(t *testing.T, newHarness pkg/forge/forgetest.Factory)
+func pkg/forge/forgetest.RunProver[P pkg/forge/forgetest.prover](t *testing.T, ready func(t *testing.T) P, other func(t *testing.T) P, noKey func(t *testing.T) P)
 func pkg/forge/github.NewOpener(cfg pkg/forge/github.Config) (*pkg/forge/github.Opener, error)
 func pkg/forgelink.HashToken(token string) string
 func pkg/forgelink.NewRequest(token string, principal string, now time.Time) (pkg/forgelink.Request, error)
@@ -5143,6 +5165,7 @@ func pkg/principal.BreakGlassTestSettingDeclarations() []pkg/setting.Declaration
 func pkg/principal.DefaultRemovalAlertLimits() pkg/principal.RemovalAlertLimits
 func pkg/principal.Enforce(ctx context.Context, c *pkg/principal.BreakGlassChange) error
 func pkg/principal.GroupRef(id string) string
+func pkg/principal.GroupTrustChange(before pkg/principal.GroupTrust, after pkg/principal.GroupTrust) pkg/audit.Change
 func pkg/principal.Housekeeping(purpose pkg/principal.HousekeepingPurpose) pkg/identity.Principal
 func pkg/principal.HousekeepingPurposeNamed(name string) (pkg/principal.HousekeepingPurpose, bool)
 func pkg/principal.HousekeepingPurposes() []pkg/principal.HousekeepingPurpose
@@ -5156,6 +5179,7 @@ func pkg/principal.IsLocalSubject(s string) bool
 func pkg/principal.MemberRef(groupID string, principalID string) string
 func pkg/principal.NewBreakGlassChange(end pkg/principal.endReader, id string, swap pkg/principal.swapReader) *pkg/principal.BreakGlassChange
 func pkg/principal.NewBreakGlassWrite(r pkg/principal.writeReader, ns pkg/namespace.Name) *pkg/principal.BreakGlassChange
+func pkg/principal.NewGroupTrust(by string, at time.Time) (pkg/principal.GroupTrust, error)
 func pkg/principal.NewService(cfg pkg/principal.Config) (*pkg/principal.Service, error)
 func pkg/principal.ParseBreakGlassTestPeriod(value string) (time.Duration, error)
 func pkg/principal.ParseKind(s string) (pkg/principal.Kind, error)
@@ -5492,6 +5516,7 @@ func pkg/stack.EscapePointerToken(s string) string
 func pkg/stack.KnownOperationIDs(stored []string) ([]int64, error)
 func pkg/stack.ListPage(ctx context.Context, list func(context.Context, pkg/stack.Filter) ([]pkg/stack.Stack, error), q pkg/stack.PageQuery) ([]pkg/stack.Stack, error)
 func pkg/stack.ListStateResources(ctx context.Context, current []byte, previous []byte, q pkg/stack.StateListQuery) (pkg/stack.StatePage, error)
+func pkg/stack.LockPassFrom(ctx context.Context) time.Time
 func pkg/stack.NewCollectionMembership(units pkg/stack.UnitCollections) pkg/stack.CollectionMembership
 func pkg/stack.NewCompletedCheckpoint(cp *pkg/stack.Checkpoint, u *pkg/stack.Update, running bool) (pkg/stack.CompletedCheckpoint, error)
 func pkg/stack.NewJournalBatchRef(key string, sum []byte, size int64) (pkg/stack.JournalBatchRef, error)
@@ -5523,6 +5548,7 @@ func pkg/stack.TagChanges(old map[string]string, next map[string]string) []pkg/a
 func pkg/stack.TooLargeMessage(err error) (string, bool)
 func pkg/stack.UpdateItem(ns pkg/namespace.Name, stackID pkg/stack.ID, id pkg/stack.UpdateID) (pkg/secret.ItemRef, error)
 func pkg/stack.ValidCLIVersion(s string) bool
+func pkg/stack.WithLockPass(ctx context.Context, startedAt time.Time) context.Context
 func pkg/stack/batchreadertest.Run(t *testing.T, r pkg/stack.BatchReader)
 func pkg/stack/replayertest.Equal(t *testing.T, what string, got []byte, want []byte)
 func pkg/stack/replayertest.LoadCorpus(t *testing.T, corpus io/fs.FS) []pkg/stack/replayertest.Case
@@ -5900,6 +5926,7 @@ type pkg/audit.Listing struct{Entries []pkg/audit.Entry; More bool}
 type pkg/audit.MultiAppender interface{AppendAll(ctx context.Context, fence pkg/namespace.Fence, entries []pkg/audit.Entry) ([]pkg/audit.Entry, error); AppendServerAll(ctx context.Context, entries []pkg/audit.Entry) ([]pkg/audit.Entry, error)}
 type pkg/audit.NamespaceLister interface{ListNamespaces(ctx context.Context) ([]pkg/namespace.Namespace, error)}
 type pkg/audit.NamespaceRecorder interface{CreateNamespaceRecording(ctx context.Context, ns pkg/namespace.Namespace, rec pkg/audit.Conditional) error}
+type pkg/audit.ObjectLister interface{ListObject(ctx context.Context, ns pkg/namespace.Name, objectID string, page pkg/audit.Page) (pkg/audit.Listing, error)}
 type pkg/audit.Origin struct{}
 type pkg/audit.OriginArgs struct{Run string; Session string; Tool string; ArgsDigest string; BreakGlass bool; SecretStage string; DelegationID string}
 type pkg/audit.Outcome string
@@ -5925,7 +5952,7 @@ type pkg/audit/audittest.Factory func(t *testing.T) pkg/audit/audittest.TestStor
 type pkg/audit/audittest.FeedFactory func(t *testing.T) pkg/audit/audittest.FeedStore
 type pkg/audit/audittest.FeedMaintenanceStore interface{pkg/audit/audittest.FeedStore; pkg/maintenance.Store}
 type pkg/audit/audittest.FeedStore interface{pkg/audit/audittest.Store; pkg/audit.ServerStore; pkg/audit.Feed; pkg/audit.SinkLeaser}
-type pkg/audit/audittest.Store interface{pkg/namespace.Store; pkg/audit.Store; pkg/audit.ServerStore}
+type pkg/audit/audittest.Store interface{pkg/namespace.Store; pkg/audit.Store; pkg/audit.ServerStore; pkg/audit.ObjectLister}
 type pkg/audit/audittest.TestStore struct{Store pkg/audit/audittest.Store; TamperEntry func(ctx context.Context, ns pkg/namespace.Name, seq int64, field string, value string) error; DeleteEntry func(ctx context.Context, ns pkg/namespace.Name, seq int64) error}
 type pkg/backup.AccessKeepingApplier interface{ApplyStagingKeepingAccess(ctx context.Context) (pkg/backup.KeepAccessResult, error)}
 type pkg/backup.Applier interface{ApplyStaging(ctx context.Context) error}
@@ -6155,7 +6182,7 @@ type pkg/durable/durabletest.Mem struct{}
 type pkg/durable/durabletest.ScheduleFactory func(t *testing.T) pkg/durable/durabletest.ScheduleHarness
 type pkg/durable/durabletest.ScheduleHarness struct{Open func(t *testing.T, skew time.Duration) pkg/durable/durabletest.ScheduledStore}
 type pkg/durable/durabletest.ScheduledStore interface{pkg/durable.Store; pkg/durable.ScheduleStore}
-type pkg/dustpan.AccessStorePorts interface{pkg/inventory.Reader; pkg/ipallow.Store; pkg/audit.ServerStore; pkg/audit.MultiAppender; pkg/dustpan.principalStorePorts; pkg/accesstoken.Store; pkg/dustpan.hostRecoveryStorePorts; pkg/tempadmin.Store}
+type pkg/dustpan.AccessStorePorts interface{pkg/inventory.Reader; pkg/ipallow.Store; pkg/dustpan.auditStorePorts; pkg/dustpan.principalStorePorts; pkg/accesstoken.Store; pkg/dustpan.hostRecoveryStorePorts; pkg/tempadmin.Store}
 type pkg/dustpan.ApprovalDirectories struct{Groups pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver}
 type pkg/dustpan.BuiltinSettingStore struct{pkg/setting.Store}
 type pkg/dustpan.BuiltinStore struct{pkg/dustpan.storePorts}
@@ -6220,7 +6247,7 @@ type pkg/forge.Commit struct{ID string; Time time.Time}
 type pkg/forge.CommitRequest struct{Branch string; NewBranch bool; Base string; Message string; Trailer string; Author pkg/forge.Person; Changes []pkg/forge.FileChange}
 type pkg/forge.Commits interface{Commit(ctx context.Context, repo string, req pkg/forge.CommitRequest) (pkg/forge.Commit, error); FindCommit(ctx context.Context, repo string, ref string, d pkg/forge.Delivery, since time.Time) (pkg/forge.Commit, error)}
 type pkg/forge.Comparison struct{Files []pkg/forge.ChangedFile; Patch []byte; Truncated bool; BaseIsAncestor bool}
-type pkg/forge.Config struct{Store pkg/forge.Store; Namespaces pkg/forge.Namespaces; Secrets pkg/forge.SecretSealer; Audit pkg/audit.Store; Openers []pkg/forge.Opener; CheckURL func(raw string) error; OnAuditFailure func(); OnRefused func(reason string); CheckLimits *pkg/forge.CheckLimits; Logger *log/slog.Logger; Now func() time.Time}
+type pkg/forge.Config struct{Store pkg/forge.Store; Namespaces pkg/forge.Namespaces; Secrets pkg/forge.SecretSealer; Audit pkg/audit.Store; Openers []pkg/forge.Opener; CheckURL func(raw string) error; OnAuditFailure func(); OnRefused func(reason string); CheckLimits *pkg/forge.CheckLimits; EventPlanners map[pkg/forge.EventKind]func(ev pkg/forge.Event, kind pkg/forge.Kind, apiAddress string) (pkg/durable.StartRequest, bool, error); Logger *log/slog.Logger; Now func() time.Time}
 type pkg/forge.Connection struct{ID string; Kind pkg/forge.Kind; Auth pkg/forge.AuthKind; BaseURL string; Params map[string]string; Push bool}
 type pkg/forge.ConnectionInput struct{Kind pkg/forge.Kind; Auth pkg/forge.AuthKind; InstallationID string; Push bool}
 type pkg/forge.ConnectionRecord struct{CreatedAt time.Time; UpdatedAt time.Time; Namespace pkg/namespace.Name; ID string; Kind pkg/forge.Kind; Auth pkg/forge.AuthKind; Scope pkg/forge.AppScope; InstallationID string; Version int64; Push bool; Default bool}
@@ -6230,9 +6257,9 @@ type pkg/forge.Consumer string
 type pkg/forge.ConsumerNeeds struct{Consumer pkg/forge.Consumer; Missing pkg/forge.Capabilities}
 type pkg/forge.Credential struct{SetID string; Secret []byte; CreatedAt time.Time}
 type pkg/forge.Delivery struct{Trailer string; Base string; Branch string; Changes string}
-type pkg/forge.Event struct{DeliveryID string; Kind pkg/forge.EventKind; Repo string; ReviewID string; InstallationID string; Sender pkg/forge.Account}
+type pkg/forge.Event struct{DeliveryID string; Kind pkg/forge.EventKind; Repo string; RepoID string; ReviewID string; InstallationID string; Sender pkg/forge.Account}
 type pkg/forge.EventKind string
-type pkg/forge.EventReceipt struct{ReceivedAt time.Time; Audit *pkg/audit.Entry; Kind pkg/forge.Kind; DeliveryID string; BodyDigest string; InstallationID string; EventKind pkg/forge.EventKind; Repo string; ReviewID string}
+type pkg/forge.EventReceipt struct{ReceivedAt time.Time; Audit *pkg/audit.Entry; Start *pkg/durable.StartRequest; Kind pkg/forge.Kind; DeliveryID string; BodyDigest string; InstallationID string; EventKind pkg/forge.EventKind; Repo string; ReviewID string}
 type pkg/forge.EventRefusalError struct{Reason string}
 type pkg/forge.EventRequest struct{Header map[string][]string; Body []byte}
 type pkg/forge.Events interface{ParseEvent(ctx context.Context, r pkg/forge.EventRequest, secrets [][]byte) (pkg/forge.Event, error)}
@@ -6256,7 +6283,7 @@ type pkg/forge.RegistrationView struct{CreatedAt time.Time; UpdatedAt time.Time;
 type pkg/forge.Review struct{ID string; URL string; State pkg/forge.ReviewState; Branch string; Target string; Head string; BaseCommit string; BaseRepoID string; HeadRepoID string; AuthorID string; TestMergeCommit string; Mergeable pkg/forge.MergeState; MergedAt time.Time; MergeCommit string}
 type pkg/forge.ReviewRequest struct{Branch string; Target string; Title string; Body string}
 type pkg/forge.ReviewState string
-type pkg/forge.Reviews interface{CloseReview(ctx context.Context, repo string, id string) error; DeleteBranch(ctx context.Context, repo string, branch string) error; OpenReview(ctx context.Context, repo string, req pkg/forge.ReviewRequest) (pkg/forge.Review, error); ReadReview(ctx context.Context, repo string, id string) (pkg/forge.Review, error); pkg/forge.Statuses; pkg/forge.Comments}
+type pkg/forge.Reviews interface{CloseReview(ctx context.Context, repo string, id string) error; DeleteBranch(ctx context.Context, repo string, branch string, head string) error; FindReview(ctx context.Context, repo string, branch string, target string) (got pkg/forge.Review, own bool, err error); FindReviewCommit(ctx context.Context, repo string, id string, d pkg/forge.Delivery, since time.Time) (pkg/forge.Commit, error); OpenReview(ctx context.Context, repo string, req pkg/forge.ReviewRequest) (pkg/forge.Review, error); ReadReview(ctx context.Context, repo string, id string) (pkg/forge.Review, error); pkg/forge.Statuses; pkg/forge.Comments}
 type pkg/forge.RotatedToken struct{Secret []byte; ExpiresAt time.Time}
 type pkg/forge.Rotation interface{RotateSelf(ctx context.Context, expiresAt time.Time) (pkg/forge.RotatedToken, error)}
 type pkg/forge.SecretSealer interface{OpenBound(ctx context.Context, id string, binding []byte, ciphertext []byte) ([]byte, error); SealBound(ctx context.Context, id string, binding []byte, plaintext []byte) ([]byte, error)}
@@ -6272,11 +6299,11 @@ type pkg/forge.TreeEntry struct{Path string; Name string; Kind pkg/forge.TreeKin
 type pkg/forge.TreeKind string
 type pkg/forge.UnavailableError struct{After time.Duration; Reason string}
 type pkg/forge/connectiontest.Factory func(t *testing.T) pkg/forge/connectiontest.Harness
-type pkg/forge/connectiontest.Harness struct{Store pkg/forge.Store; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Audit func(t *testing.T, scope pkg/namespace.Name) []pkg/audit.Entry; SeedReceipts func(t *testing.T, n int, receivedAt time.Time); BreakAuditAppends func(t *testing.T)}
+type pkg/forge/connectiontest.Harness struct{Store pkg/forge.Store; Operations pkg/durable.Store; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Audit func(t *testing.T, scope pkg/namespace.Name) []pkg/audit.Entry; SeedReceipts func(t *testing.T, n int, receivedAt time.Time); BreakAuditAppends func(t *testing.T)}
 type pkg/forge/forgetest.Access struct{Read bool; Write bool}
 type pkg/forge/forgetest.EntryKind int
 type pkg/forge/forgetest.Factory func(t *testing.T) pkg/forge/forgetest.Harness
-type pkg/forge/forgetest.Fixture interface{AddComment(ctx context.Context, id string, body string) (pkg/forge.Comment, error); Branch(ctx context.Context, name string) error; Calls(ctx context.Context) (int, error); Clone(ctx context.Context) (string, error); Close(ctx context.Context, id string) error; Comments(ctx context.Context, id string) ([]pkg/forge.Comment, error); CommitMessage(ctx context.Context, repo string, commitID string) (string, error); Event(ctx context.Context, kind pkg/forge.EventKind, secret []byte) (pkg/forge.EventRequest, error); ForkReview(ctx context.Context, branch string, target string) (string, error); Garble(ctx context.Context) (restore func(), err error); Merge(ctx context.Context, id string) error; Oversize(ctx context.Context) (restore func(), err error); Protect(ctx context.Context, branch string) error; Push(ctx context.Context, branch string, files map[string][]byte) (pkg/forge.Commit, error); PushAs(ctx context.Context, branch string, files map[string][]byte, message string, origin pkg/forge/forgetest.Origin) (pkg/forge.Commit, error); PushEntry(ctx context.Context, branch string, path string, kind pkg/forge/forgetest.EntryKind, variant string) (pkg/forge.Commit, error); RawEvent(ctx context.Context, kind pkg/forge.EventKind, body []byte, secret []byte) (pkg/forge.EventRequest, error); Reactions(ctx context.Context, commentID string) ([]string, error); Redeliver(ctx context.Context, r pkg/forge.EventRequest) (pkg/forge.EventRequest, error); Refuse(ctx context.Context) error; Rewrite(ctx context.Context, branch string, files map[string][]byte) (pkg/forge.Commit, error); SetDefaultBranch(ctx context.Context, branch string) error; SetMergeState(ctx context.Context, id string, state string) error; SetTokenExpiry(ctx context.Context, at time.Time) error; Statuses(ctx context.Context, commitID string) ([]pkg/forge.Status, error); Tag(ctx context.Context, name string, commitID string) error; TokenAccess(ctx context.Context, token []byte, repo string) (pkg/forge/forgetest.Access, error); Unavailable(ctx context.Context, retryAfter time.Duration) (restore func(), err error)}
+type pkg/forge/forgetest.Fixture interface{AddComment(ctx context.Context, id string, body string) (pkg/forge.Comment, error); Branch(ctx context.Context, name string) error; Calls(ctx context.Context) (int, error); Clone(ctx context.Context) (string, error); Close(ctx context.Context, id string) error; Comments(ctx context.Context, id string) ([]pkg/forge.Comment, error); CommitMessage(ctx context.Context, repo string, commitID string) (string, error); Event(ctx context.Context, kind pkg/forge.EventKind, secret []byte) (pkg/forge.EventRequest, error); ForkReview(ctx context.Context, branch string, target string) (string, error); Garble(ctx context.Context) (restore func(), err error); Merge(ctx context.Context, id string) error; Oversize(ctx context.Context) (restore func(), err error); PersonReview(ctx context.Context, branch string, target string) (string, error); Protect(ctx context.Context, branch string) error; Push(ctx context.Context, branch string, files map[string][]byte) (pkg/forge.Commit, error); PushAs(ctx context.Context, branch string, files map[string][]byte, message string, origin pkg/forge/forgetest.Origin) (pkg/forge.Commit, error); PushEntry(ctx context.Context, branch string, path string, kind pkg/forge/forgetest.EntryKind, variant string) (pkg/forge.Commit, error); RawEvent(ctx context.Context, kind pkg/forge.EventKind, body []byte, secret []byte) (pkg/forge.EventRequest, error); Reactions(ctx context.Context, commentID string) ([]string, error); Redeliver(ctx context.Context, r pkg/forge.EventRequest) (pkg/forge.EventRequest, error); Refuse(ctx context.Context) error; Rewrite(ctx context.Context, branch string, files map[string][]byte) (pkg/forge.Commit, error); SetDefaultBranch(ctx context.Context, branch string) error; SetMergeState(ctx context.Context, id string, state string) error; SetTokenExpiry(ctx context.Context, at time.Time) error; Statuses(ctx context.Context, commitID string) ([]pkg/forge.Status, error); Tag(ctx context.Context, name string, commitID string) error; TokenAccess(ctx context.Context, token []byte, repo string) (pkg/forge/forgetest.Access, error); Unavailable(ctx context.Context, retryAfter time.Duration) (restore func(), err error)}
 type pkg/forge/forgetest.Harness struct{Opener pkg/forge.Opener; Connection pkg/forge.Connection; Credential pkg/forge.Credential; EventSecret []byte; Forge pkg/forge.Forge; Account pkg/forge.Account; Repo string; Fixture pkg/forge/forgetest.Fixture; Now func() time.Time}
 type pkg/forge/forgetest.Origin struct{Author pkg/forge/forgetest.Party; Committer pkg/forge/forgetest.Party; Verified bool}
 type pkg/forge/forgetest.Party int
@@ -6733,7 +6760,7 @@ type pkg/job/jobtest.ArtifactSweepHarness struct{pkg/job/jobtest.RecorderHarness
 type pkg/job/jobtest.CancelFault struct{pkg/job/jobtest.Harness; Fail func(); Restore func()}
 type pkg/job/jobtest.Domain interface{AuditEntries(ctx context.Context, ns pkg/namespace.Name) ([]pkg/audit.Entry, error); BumpFence(ctx context.Context, fence pkg/namespace.Fence) (pkg/namespace.Fence, error); CreateGroupWithMember(ctx context.Context, name string, subject string) (string, error); CreateNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Fence, error); CreatePrincipal(ctx context.Context, subject string, kind pkg/identity.Kind) error; CreateUnit(ctx context.Context, fence pkg/namespace.Fence, tool string, name string) (pkg/identity.Object, error); DamageJobBody(ctx context.Context, id pkg/job.ID) error; DisablePrincipal(ctx context.Context, subject string) error; PutManualLock(ctx context.Context, fence pkg/namespace.Fence, target pkg/manuallock.Target, holder string, reason string) error; RecordStepBegin(ctx context.Context, pc pkg/job.PhaseClaim, r pkg/job.StepRecord) error; RemoveGroupMember(ctx context.Context, groupID string, subject string) error; RemoveManualLock(ctx context.Context, fence pkg/namespace.Fence, target pkg/manuallock.Target) error; RemoveUnit(ctx context.Context, fence pkg/namespace.Fence, unit pkg/identity.Object) error; RenameUnit(ctx context.Context, fence pkg/namespace.Fence, unit pkg/identity.Object, newName string) (pkg/identity.Object, error); SetJobOperation(ctx context.Context, id pkg/job.ID, op pkg/durable.ID) error; SetJobUnitID(ctx context.Context, id pkg/job.ID, unitID string) error; SetOperationClaim(ctx context.Context, op pkg/durable.ID, state string, owner string, expires time.Time) error; pkg/job.PrincipalIDs}
 type pkg/job/jobtest.Factory func(t *testing.T) pkg/job/jobtest.Harness
-type pkg/job/jobtest.Harness struct{Jobs pkg/job.Store; Durable pkg/durable.Store; Freezes pkg/job.FreezeStore; Claimer pkg/job.Claimer; Namespaces pkg/job.NamespaceReader; Domain pkg/job/jobtest.Domain; WriteState pkg/job/jobtest.StateWriter; FailAudit func(t *testing.T); AgeJob func(t *testing.T, id pkg/job.ID, by time.Duration); Claims pkg/workspace.ClaimStore}
+type pkg/job/jobtest.Harness struct{Jobs pkg/job.Store; Durable pkg/durable.Store; Freezes pkg/job.FreezeStore; Claimer pkg/job.Claimer; Namespaces pkg/job.NamespaceReader; Domain pkg/job/jobtest.Domain; WriteState pkg/job/jobtest.StateWriter; FailAudit func(t *testing.T); AgeJob func(t *testing.T, id pkg/job.ID, by time.Duration); Claims pkg/workspace.ClaimStore; Outbox pkg/notify.Outbox}
 type pkg/job/jobtest.LogTimes struct{CreatedAt time.Time; ExpiresAt time.Time}
 type pkg/job/jobtest.NoGates struct{}
 type pkg/job/jobtest.RecorderFactory func(t *testing.T) pkg/job/jobtest.RecorderHarness
@@ -6903,7 +6930,7 @@ type pkg/manuallock.Target struct{Kind pkg/manuallock.Kind; Unit pkg/collection.
 type pkg/manuallock.Unit struct{Ref pkg/collection.UnitRef; NamespaceID pkg/namespace.ID; UnitID string}
 type pkg/manuallock/manuallocktest.Factory func(t *testing.T) pkg/manuallock/manuallocktest.Store
 type pkg/manuallock/manuallocktest.Records func(t *testing.T, s pkg/manuallock/manuallocktest.Store) pkg/idempotency.Store
-type pkg/manuallock/manuallocktest.Store interface{pkg/manuallock.Store; pkg/collection.Store; pkg/namespace.Store; pkg/workspace.Store; pkg/stack.Store; pkg/inventory.Reader; pkg/audit.Store}
+type pkg/manuallock/manuallocktest.Store interface{pkg/manuallock.Store; pkg/collection.Store; pkg/namespace.Store; pkg/workspace.Store; pkg/stack.Store; pkg/stack.UpdateStore; pkg/inventory.Reader; pkg/audit.Store}
 type pkg/mfa.AAGUIDScope string
 type pkg/mfa.Assertion struct{SignCount uint32; UserVerified bool}
 type pkg/mfa.Ceremony string
@@ -7149,9 +7176,11 @@ type pkg/principal.GroupMapper interface{MapGroups(ctx context.Context, principa
 type pkg/principal.GroupMapping struct{CreatedAt time.Time; Source pkg/principal.MembershipSource; SourceID string; ClaimValue string; GroupID string; CreatedBy string}
 type pkg/principal.GroupMappingKey struct{Source pkg/principal.MembershipSource; SourceID string; ClaimValue string; GroupID string}
 type pkg/principal.GroupMappingStore interface{DeleteGroupMapping(ctx context.Context, key pkg/principal.GroupMappingKey, e pkg/audit.Entry) error; ListGroupMappings(ctx context.Context, source pkg/principal.MembershipSource, sourceID string) ([]pkg/principal.GroupMapping, error); PutGroupMapping(ctx context.Context, m pkg/principal.GroupMapping, e pkg/audit.Entry) error}
-type pkg/principal.GroupReach interface{CheckGroupReach(ctx context.Context, caller pkg/identity.Principal, groupID string) error; GroupReachCheck(ctx context.Context, caller pkg/identity.Principal, groupID string) pkg/principal.MemberCheck}
+type pkg/principal.GroupReach interface{CheckGroupReach(ctx context.Context, caller pkg/identity.Principal, groupID string) error; GroupReachCheck(ctx context.Context, caller pkg/identity.Principal, groupID string) pkg/principal.MemberCheck; GroupTrustCheck(ctx context.Context, caller pkg/identity.Principal, groupID string) pkg/principal.MemberCheck}
 type pkg/principal.GroupReads interface{ActsAs(ctx context.Context, groupID string) ([]string, error)}
 type pkg/principal.GroupStore interface{CreateGroup(ctx context.Context, g pkg/principal.Group, e pkg/audit.Entry) error; DeleteGroup(ctx context.Context, id string, e pkg/audit.Entry) error; GetGroup(ctx context.Context, id string) (pkg/principal.Group, error); ListGroups(ctx context.Context, q pkg/principal.Query) ([]pkg/principal.Group, int64, error); UpdateGroup(ctx context.Context, g pkg/principal.Group, e pkg/audit.Entry) error}
+type pkg/principal.GroupTrust struct{}
+type pkg/principal.GroupTrustStore interface{GroupTrusts(ctx context.Context, ids []string) (map[string]pkg/principal.GroupTrust, error); SetGroupTrust(ctx context.Context, groupID string, t pkg/principal.GroupTrust, e pkg/audit.Entry, check pkg/principal.MemberCheck) error}
 type pkg/principal.GroupUpdate struct{Name *string; Description *string; ClosedToIdentityProvider *bool}
 type pkg/principal.Guard interface{CheckGroupGrants(ctx context.Context, caller pkg/identity.Principal, groupID string, newName string, change pkg/principal.GroupChange) error; CheckPrincipalGrants(ctx context.Context, caller pkg/identity.Principal, principalID string) error}
 type pkg/principal.HasCondition bool
@@ -7185,7 +7214,7 @@ type pkg/principal.Service struct{}
 type pkg/principal.Side int
 type pkg/principal.SignInInput struct{Subject string; Source pkg/principal.Source; Names []string; Create bool}
 type pkg/principal.Source string
-type pkg/principal.Store interface{pkg/principal.RecordStore; pkg/principal.NamespaceRecordStore; pkg/principal.GroupStore; pkg/principal.MemberStore; pkg/principal.AgentStore}
+type pkg/principal.Store interface{pkg/principal.RecordStore; pkg/principal.NamespaceRecordStore; pkg/principal.GroupStore; pkg/principal.GroupTrustStore; pkg/principal.MemberStore; pkg/principal.AgentStore}
 type pkg/principal.TempAdmins interface{IsTempAdmin(ctx context.Context, id string) (bool, error)}
 type pkg/principal.Tokens interface{TokenManagers(ctx context.Context, id string) ([]string, error)}
 type pkg/principal.WorkingBreakGlassCounter interface{CountWorkingBreakGlass(ctx context.Context, at time.Time) (int64, error); CountWorkingBreakGlassInNamespace(ctx context.Context, ns pkg/namespace.Name, at time.Time) (int64, error)}
@@ -7215,8 +7244,8 @@ type pkg/profile.Deletion struct{pkg/profile.Anchor; PurgeAfter time.Time}
 type pkg/profile.Discovery struct{Issuer string; JWKSURI string; ResponseTypesSupported []string; SubjectTypesSupported []string; IDTokenSigningAlgValuesSupported []string; ScopesSupported []string; ClaimsSupported []string}
 type pkg/profile.Document struct{}
 type pkg/profile.Entry struct{Path string; Secret bool; Final bool; NeverStore bool; Description string; Kind string; Value any}
-type pkg/profile.Evaluation struct{Value any; Kind string; Paths [][]string}
-type pkg/profile.Evaluator interface{Eval(ctx context.Context, source string, values map[string]any) (pkg/profile.Evaluation, error)}
+type pkg/profile.Evaluation struct{Value any; Kind string}
+type pkg/profile.Evaluator interface{Eval(ctx context.Context, source string, values map[string]any) (pkg/profile.Evaluation, error); Reads(source string) ([][]string, error)}
 type pkg/profile.ExpiredCursor struct{PurgeAfter time.Time; Namespace pkg/namespace.Name; ID pkg/profile.ID}
 type pkg/profile.Exports map[string]any
 type pkg/profile.Filter struct{Namespace pkg/namespace.Name; Folder string; After pkg/profile.Name; Limit int}
@@ -7649,9 +7678,10 @@ type pkg/session/sessiontest.TestPerson struct{AuthTime time.Time; Subject strin
 type pkg/session/sessiontest.TicketStoreHarness struct{Open func(t *testing.T) pkg/session.TicketStore; Reopen func(t *testing.T, old pkg/session.TicketStore) pkg/session.TicketStore}
 type pkg/session/sessiontest.TicketsFixture struct{Tickets pkg/session.UsedTickets; Advance func(d time.Duration); Now func() time.Time}
 type pkg/setting.Apply string
-type pkg/setting.ChangeInput struct{Registry *pkg/setting.Registry; Static pkg/setting.Static; Patch pkg/setting.Patch; Entry pkg/audit.Entry; IfMatch int64; Fresh bool; AtMs int64; Guards []pkg/setting.Guard}
+type pkg/setting.ChangeInput struct{Registry *pkg/setting.Registry; Static pkg/setting.Static; Patch pkg/setting.Patch; Entry pkg/audit.Entry; IfMatch int64; Fresh pkg/setting.FreshStep; AtMs int64; Guards []pkg/setting.Guard}
 type pkg/setting.Declaration struct{Key string; Level pkg/setting.Level; Kind pkg/setting.Kind; Default string; Secret bool; Database bool; StaticCredentialHost bool; Apply pkg/setting.Apply; Limit int; Check func(value string) error; ReducesSecurity func(old string, next string) bool; Doc string}
 type pkg/setting.Edit struct{Key string; Value string; Delete bool}
+type pkg/setting.FreshStep uint8
 type pkg/setting.Guard interface{CheckChange(ctx context.Context, tx pkg/setting.Tx, scope pkg/setting.Scope, after pkg/setting.Resource) error}
 type pkg/setting.Item struct{Key string; Level pkg/setting.Level; Kind pkg/setting.Kind; Value string; Default string; Source pkg/setting.Source; Locked bool; LockedBy string; DatabaseValue string; HasDatabaseValue bool; Shadowed bool; Apply pkg/setting.Apply; Secret bool; Set bool; Database bool; ReducesSecurity bool; Doc string}
 type pkg/setting.KeyError struct{Err error; Key string; Reason string; Source pkg/setting.Source; By string}
@@ -7660,7 +7690,7 @@ type pkg/setting.Level string
 type pkg/setting.Namespaces interface{GetNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error)}
 type pkg/setting.NoStatic struct{}
 type pkg/setting.Patch []pkg/setting.Edit
-type pkg/setting.PatchRequest struct{Entry pkg/audit.Entry; IfMatch int64; Fresh bool}
+type pkg/setting.PatchRequest struct{Entry pkg/audit.Entry; IfMatch int64; Fresh pkg/setting.FreshStep}
 type pkg/setting.Registry struct{}
 type pkg/setting.Resource struct{Items []pkg/setting.Item; Revision int64}
 type pkg/setting.Result struct{Resource pkg/setting.Resource; Changed []string}
@@ -7710,7 +7740,7 @@ type pkg/stack.JournalRow struct{Ref pkg/stack.Ref; Update pkg/stack.UpdateID; L
 type pkg/stack.JournalStore interface{JournalBatches(ctx context.Context, stackID pkg/stack.ID, update pkg/stack.UpdateID) ([]pkg/stack.JournalBatchRef, error); JournalKeys(ctx context.Context, stackID pkg/stack.ID, update pkg/stack.UpdateID) ([]pkg/blob.Key, error); JournalRefusals(ctx context.Context, stackID pkg/stack.ID, update pkg/stack.UpdateID) ([]pkg/stack.JournalRefusal, error); JournalSequences(ctx context.Context, stackID pkg/stack.ID, update pkg/stack.UpdateID) ([]int64, error); JournalSweepable(ctx context.Context, stackID pkg/stack.ID, update pkg/stack.UpdateID) (bool, error); PutJournalRow(ctx context.Context, row pkg/stack.JournalRow, fence pkg/namespace.Fence) (retried bool, err error); RecordJournalRefusal(ctx context.Context, refusal pkg/stack.JournalRefusal, fence pkg/namespace.Fence) error}
 type pkg/stack.LatestState interface{Export(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.Checkpoint, error)}
 type pkg/stack.Lease struct{ExpiresAt time.Time; Digest internal/token.Digest}
-type pkg/stack.ManualLocks interface{CoveringFor(ctx context.Context, unit pkg/manuallock.Unit, jobID string) (pkg/manuallock.Lock, error); NamespaceLock(ctx context.Context, ns pkg/namespace.Name) (pkg/manuallock.Lock, error)}
+type pkg/stack.ManualLocks interface{CoveringFor(ctx context.Context, unit pkg/manuallock.Unit, jobID string) (pkg/manuallock.Lock, error); NamespaceLock(ctx context.Context, ns pkg/namespace.Name) (pkg/manuallock.Lock, error); PhaseStart(ctx context.Context, unit pkg/manuallock.Unit, jobID string) time.Time}
 type pkg/stack.MaskedMarker struct{Secret bool "json:\"secret\""; Path string "json:\"path\""}
 type pkg/stack.MaskedPage struct{Version string "json:\"version\""; Markers []pkg/stack.MaskedMarker "json:\"markers\""; ValuePaths []string "json:\"valuePaths\""; NextCursor string "json:\"nextCursor\""}
 type pkg/stack.Membership interface{CollectionOf(ctx context.Context, ref pkg/stack.Ref) (string, bool, error)}
@@ -8153,6 +8183,7 @@ var pkg/audit.ErrInvalidChainSetting error
 var pkg/audit.ErrInvalidCheckState error
 var pkg/audit.ErrInvalidEntry error
 var pkg/audit.ErrInvalidEpoch error
+var pkg/audit.ErrInvalidFilter error
 var pkg/audit.ErrInvalidLeaseTiming error
 var pkg/audit.ErrInvalidOrigin error
 var pkg/audit.ErrInvalidPage error
@@ -8271,6 +8302,7 @@ var pkg/changeorder.ErrReasonRequired error
 var pkg/changeorder.ErrTransition error
 var pkg/collection.ErrAlreadyExists error
 var pkg/collection.ErrCollectionChanged error
+var pkg/collection.ErrGateConflict error
 var pkg/collection.ErrInvalidName error
 var pkg/collection.ErrInvalidPattern error
 var pkg/collection.ErrInvalidPlacementTool error
@@ -8351,6 +8383,7 @@ var pkg/forge.ErrConnectionExists error
 var pkg/forge.ErrConnectionLimit error
 var pkg/forge.ErrConnectionNotFound error
 var pkg/forge.ErrDefaultConnection error
+var pkg/forge.ErrEventHandled error
 var pkg/forge.ErrInstallationNotAssigned error
 var pkg/forge.ErrInvalid error
 var pkg/forge.ErrKeyNotOpened error
@@ -8391,6 +8424,7 @@ var pkg/gate.ErrLimit error
 var pkg/gate.ErrLimitGroupReach error
 var pkg/gate.ErrLimitMembership error
 var pkg/gate.ErrLimited error
+var pkg/gate.ErrNoAnswer error
 var pkg/gate.ErrNotApprover error
 var pkg/gate.ErrNotFound error
 var pkg/gate.ErrRuleFailed error
@@ -8544,6 +8578,7 @@ var pkg/launcher/run.ErrStepState error
 var pkg/launcher/run.ErrStepUserCapability error
 var pkg/launcher/run.ErrStepUserInvalid error
 var pkg/launcher/run.ErrStepUserWorkDir error
+var pkg/launcher/run.ErrThreadCapabilities error
 var pkg/launcher/run.ErrToolFiles error
 var pkg/launcher/run.ErrVolumeMode error
 var pkg/launcher/session.ErrClaimLost error
@@ -8716,6 +8751,7 @@ var pkg/principal.ErrInvalid error
 var pkg/principal.ErrManagedByDirectory error
 var pkg/principal.ErrMissingDependency error
 var pkg/principal.ErrNoGroupMapping error
+var pkg/principal.ErrNoGroupTrust error
 var pkg/principal.ErrNoWorkingBreakGlass error
 var pkg/principal.ErrNotBreakGlass error
 var pkg/principal.ErrNotDisabled error
