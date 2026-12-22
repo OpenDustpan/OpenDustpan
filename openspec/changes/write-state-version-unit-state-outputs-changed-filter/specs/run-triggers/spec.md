@@ -2,15 +2,23 @@
 
 ### Requirement: root-outputs digest
 
-The server SHALL store one root-outputs digest with each apply-counting final state version.
+The server SHALL store one root-outputs digest with each apply-counting final state version. The digest SHALL be an HMAC-SHA256 with a key that only the server holds, over the namespace, the unit and the canonical root outputs. For a Pulumi secret output, the input is the ciphertext.
 
 #### Scenario: digest stored at final write
 - **WHEN** an apply-counting final state version completes
 - **THEN** the final version carries a root-outputs digest and no secret value leaves the server.
 
-#### Scenario: secret-only change keeps digest
-- **WHEN** only a secret output plain value changes
-- **THEN** the digest stays equal and no secret value appears in any API answer, log or notification.
+#### Scenario: secret change differs
+- **WHEN** only the value of a secret output changes
+- **THEN** the digest differs, and no secret value and no digest appears in any API answer, audit entry, log or notification.
+
+#### Scenario: same outputs in two units
+- **WHEN** two units, or two namespaces, have the same root outputs
+- **THEN** their digests differ, so a reader of the database cannot match a value across units.
+
+#### Scenario: no key
+- **WHEN** the server has no key for the digest or cannot read the outputs
+- **THEN** it stores no digest, and the next compare counts the outputs as changed.
 
 #### Scenario: secret mark flip changes digest
 - **WHEN** an output flips between secret and plain with the same plain value

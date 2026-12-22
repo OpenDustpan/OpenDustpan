@@ -1,19 +1,30 @@
-## 0. Confirm against the code first
+## 1. The reader of the stored plan
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 1.1 Add `ReadsDataSource` in the NEW file `internal/tofuplan/datasource.go`. Check: `go test ./internal/tofuplan -run TestReadsDataSource` passes. Removal tests of its guards: each case of `TestReadsDataSourceHostile` and `TestReadsDataSourceLimit`. It has no caller and no actor, so it writes no denial entry. Task 2.4 has the denial entry.
+- [x] 1.2 Add the conformance suite of the port in the NEW package `internal/claimplan/claimplantest`. It is not in `pkg/`, because the SDK does not reach the port. Check: `make sdk-surface` passes with no new line in `internal/tools/sdksurface/baseline.txt`.
+- [x] 1.3 Add the adapter in the NEW package `internal/claimplan`. Check: `go test ./internal/claimplan` passes. Removal tests of its guards: the conformance cases for another job, workspace and namespace, and `TestReaderHostile`. Task 2.4 has the denial entry.
 
-## 1. Failing tests first
+## 2. The strict claim at the register route
 
-- [ ] 1.1 Write a failing test in the NEW file internal/api/tfe/strict_case_test.go that a data source job ends as blocked while another apply runs and starts again at the release (NEW test TestStrictDataSourceWaits). Check: NEW test: `go test ./internal/api/tfe -run TestStrictDataSourceWaits` fails on main
-- [ ] 1.2 Write a failing test in the NEW file internal/api/tfe/strict_case_test.go that the history names the case (NEW test TestStrictHistoryNamesCase). Check: NEW test: `go test ./internal/api/tfe -run TestStrictHistoryNamesCase` fails on main
+- [ ] 2.1 Add `strict_case` and `refusal_case` to `workspace_claims` in both baselines, the queries, the codec and the backup. Check: `sqlc diff` is clean and the claim suite passes on both stores. Removal test: a row with an unknown case does not decode. Denial entry: task 2.4.
+- [ ] 2.2 Decide the case in `ClaimRegistry.Register` (NEW test `TestRegisterStrictHostile`). Check: a reader that errors and no reader each give a strict claim. Removal test: `TestRegisterStrictHostile`. Denial entry: task 2.4.
+- [ ] 2.3 Refuse in both directions inside the claim transaction, and refuse a strict claim whose base is not the current state version. Check: the claim suite passes on both stores with a strict holder, a strict newcomer and two at once. Removal test: the same cases. Denial entry: task 2.4.
+- [ ] 2.4 Answer the refusal in `internal/api/runnerapi/claims.go`, block the job with the case in its reason, and add the fields to the claim list (NEW test `TestRegisterStrictClaimHostile`). Check: the test reads the 409, the blocked job and the audit entry of the refusal with the outcome denied. Removal test: `TestRegisterStrictClaimHostile`.
+- [ ] 2.5 Wire the adapter in `pkg/dustpan/runners.go`. `ClaimRegistryConfig` takes the port as an unexported interface. Check: `make sdk-surface` passes with no new line in `internal/tools/sdksurface/baseline.txt`.
+- [ ] 2.6 Describe the case in `docs/guides/claims.md` and `docs/guides/refused-claims.md`. Check: `make docs-lint` passes.
 
-## 2. Implementation
+- [ ] 2.7 Store the plan ID on the claim, and refuse the apply of a job whose newest plan is another one, in `ClaimRegistry.ApplyClaim` (NEW test `TestApplyClaimOfAnotherPlan`). Check: a job that planned again is refused before its apply. Removal test: `TestApplyClaimOfAnotherPlan`. Denial entry: the test of the session route reads the entry of the denied apply.
+- [ ] 2.8 Add the term "strict claim" to `GLOSSARY.md`. Check: `make docs-lint` passes.
 
-- [ ] 2.1 Add the fail-closed check, the blocked status and the start again at the release in the NEW file internal/api/tfe/strict_gate.go (NEW type strictGate, NEW func newStrictGate). Check: NEW test: `go test ./internal/api/tfe -run TestStrictDataSourceWaits` passes
+## 3. The upload and the history
 
-## 3. Definition of done
+- [ ] 3.1 Commit the whole document of a strict claim in `pkg/workspace/claim_merge.go` (NEW test `TestStrictUploadHostile`). Check: the test sends an ended claim, an older base, another lineage, a wrong serial and a managed change outside the claim. Removal test: `TestStrictUploadHostile`. Denial entry: the same test reads the audit entry of each refusal.
+- [ ] 3.2 Refuse another write with 423 while a strict claim is live, with the holder and the case. Check: NEW test `TestDirectWriteDuringStrictClaim` in `internal/api/tfe`. Removal test and denial entry: the same test.
+- [ ] 3.3 Name the case in the history. Check: NEW test `TestStrictHistoryNamesCase` in `internal/api/tfe`.
 
-- [ ] 3.1 BLOCKED by the missing TFE-compatible state route and job token credential kind of ADR 368 and ADR 369, which are not on main. Run the e2e step in e2e/e2e_test.go when they are on main. Check: `make e2e` passes.
-- [ ] 3.2 Add a docs page for the data source case. Check: add the new file docs/guides/strict-case-takes-turns.md. `make docs-lint` passes on each edited guide.
-- [ ] 3.3 Run the usability check from the docs page. Check: each error names `dustpan job show <job-id>`.
-- [ ] 3.4 Run the full check. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).
+## 4. Definition of done
+
+- [ ] 4.1 Add an e2e step with real OpenTofu: a job whose plan reads a data source is refused while another claim is live, a new job applies after that claim ends, and the history names the case. Check: `make e2e` passes.
+- [ ] 4.2 Add the docs page `docs/guides/strict-case-takes-turns.md`. Check: `make docs-lint` passes.
+- [ ] 4.3 Run the usability check from the docs page. Check: the pull request body holds the commands and their output.
+- [ ] 4.4 Run the full check, then archive the change. Check: `make check` reports zero findings, and `make openspec-validate` passes.
