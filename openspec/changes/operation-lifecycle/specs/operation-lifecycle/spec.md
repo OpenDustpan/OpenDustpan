@@ -91,13 +91,13 @@ The system SHALL report an unknown outcome, keep the state lock and prevent repl
 
 #### Scenario: Result after the lease
 
-- **WHEN** the lease expired and the signed result of the claim that started the step arrives before the stored deadline
+- **WHEN** the lease expired and the signed result of an apply or a destroy, of the claim that started the step, arrives before the stored deadline
 - **THEN** the system must accept the result only if no other runner took the claim and no person released the lock, and must refuse each other result with an audit entry with the outcome denied
 
 #### Scenario: Lock after a late result
 
 - **WHEN** the system accepts a result of an apply or a destroy after the lease of the claim expired
-- **THEN** the job must end with the outcome that the result reports, the state lock must stay held until a person with `unit:write-forced` releases it with an audited force-unlock, the system must send the alert and show both banners, and the job must show the time of the result and each refused state write
+- **THEN** the job must end with the outcome that the result reports, the state lock must stay held until a person with `unit:write-forced` releases it with an audited force-unlock, the system must send the alert and show both banners, and the job must show the time of the result, each refused state write and the field that says if the state lock is still held
 
 #### Scenario: Result after the force-unlock
 
@@ -117,7 +117,7 @@ The system SHALL report an unknown outcome, keep the state lock and prevent repl
 #### Scenario: Code in the job document
 
 - **WHEN** the server gives a code for the end of a job
-- **THEN** the document must have the code in its own field, and `reason` must have only the text of a person
+- **THEN** the document must have the code in its own field, and must not put the code in `reason`
 
 #### Scenario: Job that a restore rolled back
 
