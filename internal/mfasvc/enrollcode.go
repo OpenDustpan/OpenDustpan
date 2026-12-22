@@ -116,10 +116,6 @@ func (s *EnrollmentCodes) checkCaller(ctx context.Context, a *Actor, personID st
 		return s.refuseNilActor(ctx, ActionEnrollmentCodeRefused)
 	}
 
-	if a.PrincipalID == "" {
-		return s.refuse(ctx, a.Entry, on(ActionEnrollmentCodeRefused, unknownPerson), "no caller", mfa.ErrWrongPerson)
-	}
-
 	if !ident.Valid(personID, mfa.MaxIDLength) {
 		return s.refuse(
 			ctx, a.Entry, on(ActionEnrollmentCodeRefused, unknownPerson), "ID not valid", mfa.ErrNotFound,
@@ -145,6 +141,13 @@ func (s *EnrollmentCodes) Issue(ctx context.Context, a *Actor, in IssueInput) (I
 	}
 
 	refused := on(ActionEnrollmentCodeRefused, principal.Ref(in.PersonID))
+
+	// Defense in depth: the handler refuses a request with no console session.
+	// This check stays so that a caller with no principal record, whose own
+	// account the check below cannot know, issues no code.
+	if a.PrincipalID == "" {
+		return none, s.refuse(ctx, a.Entry, refused, "no caller", mfa.ErrWrongPerson)
+	}
 
 	// Defense in depth: the handler checks the fresh step too. This check does
 	// not rely on it, and no setting turns it off.
