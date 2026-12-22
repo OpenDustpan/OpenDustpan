@@ -720,7 +720,9 @@ func (s *RestoreService) stepCheck(ctx context.Context, sc durable.StepContext, 
 // check stays so that the refusal comes before any change; the swap does not
 // rely on it, because the live data can change between the two.
 func (s *RestoreService) checkKeptAccess(ctx context.Context, sc durable.StepContext, in restoreInput) error {
-	if !s.decideSwap(ctx, in).KeepAccessTables {
+	// A request that replaces the access tables never keeps them, so it needs
+	// no read of the setting that decides about the others.
+	if !in.KeepAccessTables || !s.decideSwap(ctx, in).KeepAccessTables {
 		return nil
 	}
 
