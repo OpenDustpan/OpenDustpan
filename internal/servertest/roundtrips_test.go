@@ -1413,6 +1413,22 @@ func requestFlows() []requestFlow {
 			sweepID := h.startSweepScan()
 			h.measure(func() { h.pollAndReportSweep(sweepID) })
 		}},
+		// Warm PostgreSQL 18 counts exclude setup, readback and cleanup.
+		{"schedule replace", 137, func(h *rtHarness) {
+			path := h.saveSchedule()
+			h.measure(func() {
+				h.call(http.MethodPut, path, `{"kind":"schedule","frequency":{"preset":"weekly"}}`, http.StatusOK)
+			})
+			h.checkSchedule(path, "weekly")
+			h.call(http.MethodDelete, path, "", http.StatusNoContent)
+		}},
+		{"schedule delete", 45, func(h *rtHarness) {
+			path := h.saveSchedule()
+			h.measure(func() {
+				h.call(http.MethodDelete, path, "", http.StatusNoContent)
+			})
+			h.call(http.MethodGet, path, "", http.StatusNotFound)
+		}},
 	}
 }
 
@@ -1444,6 +1460,44 @@ func TestRoundTripsOfRequests(t *testing.T) {
 
 			checkBudget(t, flow.name, withoutTimerReads(withoutPrepares(h.trips)), flow.budget)
 		})
+	}
+}
+
+// saveSchedule returns the path of a fresh daily schedule for one flow cycle.
+func (h *rtHarness) saveSchedule() string {
+	h.t.Helper()
+
+	h.ensureJobsPool()
+	h.token = h.storedTokensWithRole("admin")[0]
+	path := "/api/dustpan/v1/namespaces/acme/units/" + h.unitID("web") + "/triggers"
+	var saved struct {
+		ID string `json:"id"`
+	}
+	const daily = `{"kind":"schedule","frequency":{"preset":"daily"}}`
+	h.decode(h.call(http.MethodPost, path, daily, http.StatusCreated), &saved)
+	if saved.ID == "" {
+		h.t.Fatal("the saved schedule has no ID")
+	}
+
+	path += "/" + saved.ID
+	h.checkSchedule(path, "daily")
+
+	return path
+}
+
+func (h *rtHarness) checkSchedule(path, preset string) {
+	h.t.Helper()
+
+	type frequency struct {
+		Preset string `json:"preset"`
+	}
+	var saved struct {
+		Kind      string    `json:"kind"`
+		Frequency frequency `json:"frequency"`
+	}
+	h.decode(h.call(http.MethodGet, path, "", http.StatusOK), &saved)
+	if saved.Kind != "schedule" || saved.Frequency.Preset != preset {
+		h.t.Fatalf("want a schedule with the %s preset", preset)
 	}
 }
 
