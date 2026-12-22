@@ -2413,6 +2413,7 @@ const pkg/stack.RestoreChangeVersion untyped string = "state-version"
 const pkg/stack.SecretsProvidersMember untyped string = "secrets_providers"
 const pkg/stack.ServiceSecretsProvider untyped string = "service"
 const pkg/stack.SettingSupersededGraceMinutes untyped string = "stack.supersededGraceMinutes"
+const pkg/stack.StartLifetime time.Duration = 86400000000000
 const pkg/stack.StatusCanceled pkg/stack.UpdateStatus = "cancelled"
 const pkg/stack.StatusFailed pkg/stack.UpdateStatus = "failed"
 const pkg/stack.StatusNotStarted pkg/stack.UpdateStatus = "not started"
@@ -3353,6 +3354,7 @@ func (*pkg/stack.Updates).MaxJournalBatchBytes() int
 func (*pkg/stack.Updates).OutputCheckpoint(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.CompletedCheckpoint, error)
 func (*pkg/stack.Updates).PreviousDeployment(ctx context.Context, ref pkg/stack.Ref, st pkg/stack.SelectedState) ([]byte, error)
 func (*pkg/stack.Updates).ReadMasked(ctx context.Context, args pkg/stack.ReadMaskedArgs) (pkg/stack.MaskedPage, error)
+func (*pkg/stack.Updates).RefuseExpired(ctx context.Context, u pkg/stack.Update) error
 func (*pkg/stack.Updates).Renew(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID, tok internal/token.Token, d time.Duration) (pkg/stack.Update, error)
 func (*pkg/stack.Updates).Restore(ctx context.Context, ref pkg/stack.Ref, version int64, subject string, e pkg/audit.Entry) (pkg/stack.Update, error)
 func (*pkg/stack.Updates).SaveCheckpoint(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID, tok internal/token.Token, in pkg/stack.CheckpointInput) error
@@ -8988,6 +8990,7 @@ var pkg/stack.ErrSupersededGrace error
 var pkg/stack.ErrTooLarge error
 var pkg/stack.ErrUnreadableState error
 var pkg/stack.ErrUpdateConflict error
+var pkg/stack.ErrUpdateExpired error
 var pkg/stack.ErrUpdateNotFound error
 var pkg/stack.ErrWrongUpdateState error
 var pkg/stack.MaxJournalBatchBytes int

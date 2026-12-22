@@ -1664,6 +1664,9 @@ func classifyUpdateState(err error) (failure, bool) {
 	switch {
 	case errors.Is(err, stack.ErrUpdateConflict):
 		return coded(http.StatusConflict, updateConflictText(err), errcode.UpdateConflict), true
+	case errors.Is(err, stack.ErrUpdateExpired):
+		// The cause of a failed end is for the log and not for the client.
+		return coded(http.StatusConflict, stack.ErrUpdateExpired.Error(), errcode.UpdateExpired), true
 	case errors.Is(err, stack.ErrWrongUpdateState):
 		return coded(http.StatusConflict, err.Error(), errcode.UpdateWrongState), true
 	case errors.Is(err, stack.ErrConcurrentModification):

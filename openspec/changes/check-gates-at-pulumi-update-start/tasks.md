@@ -10,8 +10,8 @@
 
 ## 2. The lifetime (a commit of its own)
 
-- [ ] 2.1 Refuse and end an update that is 24 hours old or older in `Updates.StartBy`, with the code `update.expired`. The removal test and the test of the denial entry are in NEW file internal/servertest/pulumi_update_lifetime_test.go. Check: `go test ./pkg/stack ./internal/servertest -run Lifetime -count=1` passes
-- [ ] 2.2 Say the lifetime in docs/guides/state-write-gates.md. Check: `make docs-lint` passes
+- [x] 2.1 Refuse and end an update that is 24 hours old or older in `Updates.StartBy`, with the code `update.expired`. The removal test and the test of the denial entry are in internal/api/pulumi/stategate_start_test.go. Check: `go test ./pkg/stack ./internal/api/pulumi -run Lifetime -count=1` passes
+- [x] 2.2 Say the lifetime in docs/guides/state-write-gates.md. Check: `make docs-lint` passes
 
 ## 3. Definition of done
 

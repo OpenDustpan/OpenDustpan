@@ -3920,6 +3920,7 @@
           "update.conflict",
           "update.console-session",
           "update.delta-invalid",
+          "update.expired",
           "update.invalid",
           "update.item-key-unavailable",
           "update.lease-expired",

@@ -49,6 +49,9 @@ var ErrUpdateExpired = errors.New("the update waited too long for its start")
 
 const StartLifetime = 24 * time.Hour
 
+// RefuseExpired ends u and returns ErrUpdateExpired when u waited too long.
+func (s *Updates) RefuseExpired(ctx context.Context, u Update) error
+
 // EndUnstarted ends an update that did not start as canceled with reason.
 // Errors: ErrUpdateNotFound, ErrWrongUpdateState, ErrConcurrentModification.
 func (s *Updates) EndUnstarted(ctx context.Context, ref Ref, id UpdateID, reason string) (Update, error)

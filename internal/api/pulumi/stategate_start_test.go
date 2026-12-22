@@ -220,6 +220,42 @@ func (tc movedGates) check(t *testing.T) {
 	}
 }
 
+// TestUpdateStartLifetime starts an update 24 hours after its create. The answer
+// names the code, the gates write no record, and the audit log has the refusal.
+func TestUpdateStartLifetime(t *testing.T) {
+	t.Parallel()
+
+	guard := newStateGuard(gate.ResultAllow, nil)
+	f := guardedFixture(t, guard)
+
+	u, err := f.updates.Create(t.Context(), f.ref, stack.Plan{
+		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: "",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	u.CreatedAt = u.CreatedAt.Add(-stack.StartLifetime)
+
+	f.mem.mu.Lock()
+	f.mem.updates[u.ID] = u
+	f.mem.mu.Unlock()
+
+	status, body := f.doUpdate(t,
+		accessRequest(http.MethodPost, "/api/stacks/"+f.ref.String()+"/update/"+string(u.ID), `{}`))
+	if status != http.StatusConflict || !strings.Contains(body, "update.expired") || strings.Contains(body, `"token"`) {
+		t.Fatalf("answer = %d %s, want 409 with update.expired and no lease", status, body)
+	}
+
+	if got := storedUpdate(t, f); got.Status != stack.StatusCanceled || got.EndReason == "" {
+		t.Errorf("update = %+v, want canceled with a reason", got)
+	}
+
+	if n := len(guard.checks()); n != 0 || deniedCount(f) != 1 {
+		t.Errorf("gate checks = %d, denied entries = %d, want none and one", n, deniedCount(f))
+	}
+}
+
 // TestUpdateStartWithNoRevision gives a guard that allows the start and names
 // no revision. The store compares nothing for an empty revision, so the start
 // is refused. A server with the gates off starts the update.

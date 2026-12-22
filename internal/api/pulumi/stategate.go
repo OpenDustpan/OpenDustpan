@@ -166,6 +166,11 @@ func (h *Handler) startChecked(
 
 	for range maxStartChecks {
 		u, err := h.updates.Get(ctx, s.ref, s.id)
+		if err == nil {
+			// The gates write no record for a start that the age refuses.
+			err = h.updates.RefuseExpired(ctx, u)
+		}
+
 		if err != nil {
 			h.writeStateError(w, r, p, obj, err)
 

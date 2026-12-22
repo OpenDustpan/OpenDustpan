@@ -551,6 +551,19 @@ var ErrInvalidCLIVersion = errors.New("invalid CLI version")
 // the check before the start read. The caller checks the gates again.
 var ErrGatesChanged = errors.New("the gates changed before the start")
 
+// StartLifetime is how long an update can wait for its start. A client starts
+// its update directly after the create, so an older one belongs to a command
+// that ended.
+const StartLifetime = 24 * time.Hour
+
+// ErrUpdateExpired reports the start of an update that waited StartLifetime or
+// longer. The update is ended, and the client creates a new one.
+var ErrUpdateExpired = errors.New("the update was not started within 24 hours of its create, so it is canceled: " +
+	"run the command again")
+
+// expiredReason is the end reason of an update that waited too long.
+const expiredReason = "not started within 24 hours of its create"
+
 // maxCLIVersionBytes bounds the CLI version that a start stores.
 const maxCLIVersionBytes = 32
 
@@ -628,6 +641,13 @@ func (s *Updates) StartBy(
 		return Started{}, err
 	}
 
+	// Defense in depth: the HTTP adapter calls RefuseExpired before it asks the
+	// gates. This check does not rely on that. It stays so that no caller
+	// starts an update that waited too long.
+	if ageErr := s.RefuseExpired(ctx, u); ageErr != nil {
+		return Started{}, ageErr
+	}
+
 	tok, err := token.New()
 	if err != nil {
 		return Started{}, err
@@ -678,6 +698,23 @@ func (s *Updates) StartBy(
 	s.sweepStackOnStart(ctx, ns.ID, ref)
 
 	return Started{Token: tok, Update: u}, nil
+}
+
+// RefuseExpired returns ErrUpdateExpired when nobody started u within
+// StartLifetime of its create, and ends u as canceled with the reason. It
+// returns nil for each other update. No background job ends such an update, so
+// it stays not started until a client tries to start it. When the end cannot be
+// stored, the error also wraps the cause, and the next start is refused too.
+func (s *Updates) RefuseExpired(ctx context.Context, u Update) error {
+	if !u.waitedTooLong(s.clock()) {
+		return nil
+	}
+
+	if _, err := s.EndUnstarted(ctx, u.Ref, u.ID, expiredReason); err != nil {
+		return fmt.Errorf("start update %s of %s: %w (the end is not stored: %w)", u.ID, u.Ref, ErrUpdateExpired, err)
+	}
+
+	return fmt.Errorf("start update %s of %s: %w", u.ID, u.Ref, ErrUpdateExpired)
 }
 
 // EndUnstarted ends an update that did not start as canceled and stores the

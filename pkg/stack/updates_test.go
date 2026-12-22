@@ -1299,6 +1299,65 @@ func TestEndUnstarted(t *testing.T) {
 	}
 }
 
+// TestStartLifetime starts an update of each age. An update that waited 24
+// hours or longer ends with a reason and gives no lease.
+func TestStartLifetime(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		kind    stack.UpdateKind
+		age     time.Duration
+		expired bool
+	}{
+		"one second before":        {stack.KindUpdate, stack.StartLifetime - time.Second, false},
+		"24 hours":                 {stack.KindUpdate, stack.StartLifetime, true},
+		"a preview after 24 hours": {stack.KindPreview, stack.StartLifetime, true},
+		"a create time from later": {stack.KindUpdate, -time.Hour, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newUpdates(t)
+
+			u, err := f.svc.Create(t.Context(), f.ref, stack.Plan{
+				Kind: tc.kind, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: "",
+			})
+			if err != nil {
+				t.Fatalf("create: %v", err)
+			}
+
+			f.clock.Advance(tc.age)
+
+			started, err := f.svc.Start(t.Context(), f.ref, u.ID)
+			if errors.Is(err, stack.ErrUpdateExpired) != tc.expired || (err != nil) != tc.expired {
+				t.Fatalf("start = %+v, %v, want expired: %t", started, err, tc.expired)
+			}
+
+			u, err = f.svc.Get(t.Context(), f.ref, u.ID)
+			if err != nil {
+				t.Fatalf("get: %v", err)
+			}
+
+			if tc.expired != (u.Status == stack.StatusCanceled && u.EndReason != "" && u.StartedAt.IsZero()) {
+				t.Fatalf("update = %+v, want canceled with a reason: %t", u, tc.expired)
+			}
+		})
+	}
+}
+
+// TestStartLifetimeOfARunningUpdate checks that the age stops the start only.
+func TestStartLifetimeOfARunningUpdate(t *testing.T) {
+	t.Parallel()
+
+	f := newUpdates(t)
+	s := f.started(t, stack.KindUpdate)
+	f.clock.Advance(2 * stack.StartLifetime)
+
+	if err := f.svc.RefuseExpired(t.Context(), s.Update); err != nil {
+		t.Errorf("a running update: err = %v, want nil", err)
+	}
+}
+
 // The CLI renews its lease from a background loop; a renewal that wins the
 // race must not make a valid completion fail.
 func TestCompleteSurvivesAConcurrentRenewal(t *testing.T) {

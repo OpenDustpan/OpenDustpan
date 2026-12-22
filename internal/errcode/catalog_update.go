@@ -37,6 +37,9 @@ const (
 	UpdateNotFound = "update.not-found"
 	// UpdateTooLarge is a request of the update cycle over a size limit.
 	UpdateTooLarge = "update.too-large"
+	// UpdateExpired is the start of an update that waited too long after its
+	// create.
+	UpdateExpired = "update.expired"
 	// UpdateWrongState is a request that the update does not allow in its
 	// current state.
 	UpdateWrongState = "update.wrong-state"
@@ -65,6 +68,7 @@ func updateSpecs() []Spec {
 		updateSpec(UpdateLeaseInvalid, "the lease token of the update is not valid"),
 		updateSpec(UpdateNotFound, "the update does not exist"),
 		updateSpec(UpdateTooLarge, "a request of the update is larger than its limit"),
+		updateSpec(UpdateExpired, "nobody started the update within 24 hours of its create"),
 		updateSpec(UpdateWrongState, "the update does not allow the request in its current state"),
 	}
 }

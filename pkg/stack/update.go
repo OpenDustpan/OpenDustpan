@@ -425,6 +425,12 @@ func (u Update) endUnstarted(now time.Time, reason string) (Update, error) {
 	return u, nil
 }
 
+// waitedTooLong reports whether nobody started the update within StartLifetime
+// of its create.
+func (u Update) waitedTooLong(now time.Time) bool {
+	return u.Status == StatusNotStarted && !now.Before(u.CreatedAt.Add(StartLifetime))
+}
+
 func (u Update) end(now time.Time, status UpdateStatus) Update {
 	u.Status = status
 	u.EndedAt = now

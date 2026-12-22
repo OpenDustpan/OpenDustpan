@@ -570,6 +570,7 @@ const (
 	ErrorCodeUpdateConflict                        ErrorCode = "update.conflict"
 	ErrorCodeUpdateConsoleSession                  ErrorCode = "update.console-session"
 	ErrorCodeUpdateDeltaInvalid                    ErrorCode = "update.delta-invalid"
+	ErrorCodeUpdateExpired                         ErrorCode = "update.expired"
 	ErrorCodeUpdateInvalid                         ErrorCode = "update.invalid"
 	ErrorCodeUpdateItemKeyUnavailable              ErrorCode = "update.item-key-unavailable"
 	ErrorCodeUpdateLeaseExpired                    ErrorCode = "update.lease-expired"

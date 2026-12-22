@@ -55,6 +55,7 @@ func TestUpdateErrorsCarryACode(t *testing.T) {
 			"update conflict with the running update", &stack.UpdateConflictError{Active: "upd-1"},
 			http.StatusConflict, errcode.UpdateConflict, nil,
 		},
+		{"expired", stack.ErrUpdateExpired, http.StatusConflict, errcode.UpdateExpired, nil},
 		{"wrong state", stack.ErrWrongUpdateState, http.StatusConflict, errcode.UpdateWrongState, nil},
 		{
 			"concurrent modification", stack.ErrConcurrentModification, http.StatusConflict,
