@@ -55,7 +55,8 @@ type PolicyResult struct {
 	Error bool `json:"error"`
 	// Diagnostic is the message of the engine.
 	Diagnostic string `json:"diagnostic"`
-	// Skipped is true for an error of a gate with OnErrorSkip.
+	// Skipped is true for an error that a gate with OnErrorSkip counts as no
+	// match. It is false when the error still stops the change.
 	Skipped bool `json:"skipped"`
 	// BrokenBy is the ID of the audit entry of the break-glass that passed
 	// the gate in error, or empty.

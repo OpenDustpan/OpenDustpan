@@ -47,7 +47,11 @@ func (s *Service) Object(ctx context.Context, ns namespace.Name, ref Ref) (ident
 func (s *Service) SessionObject(
 	ctx context.Context, p identity.Principal, ns namespace.Name, id string,
 ) (identity.Object, error) {
-	root, ok := s.sessionRoot(ctx, p, ns, id)
+	root, ok, err := s.sessionRoot(ctx, p, ns, id)
+	if err != nil {
+		return identity.Object{}, err
+	}
+
 	if !ok {
 		return identity.NamespaceObject(ns), nil
 	}
@@ -56,20 +60,33 @@ func (s *Service) SessionObject(
 }
 
 // sessionRoot returns the root profile of the live open session id of ns
-// that p owns, and false when there is none or the read fails: the read of
-// the session answers the error after the check.
-func (s *Service) sessionRoot(ctx context.Context, p identity.Principal, ns namespace.Name, id string) (ID, bool) {
-	sid, err := ParseSessionID(id)
-	if err != nil || p.Subject == "" {
-		return "", false
+// that p owns, and false when there is none. A failed read answers its error:
+// a check of the namespace in its place could deny a caller whose grant is on
+// the profile only, and the denial ends the session.
+func (s *Service) sessionRoot(
+	ctx context.Context, p identity.Principal, ns namespace.Name, id string,
+) (ID, bool, error) {
+	// An ID that is not a session ID names no session. The read of the session
+	// refuses it after the check of the namespace.
+	sid, idErr := ParseSessionID(id)
+	if errors.Is(idErr, ErrInvalid) || p.Subject == "" {
+		return "", false, nil
+	}
+
+	if idErr != nil {
+		return "", false, idErr
 	}
 
 	sess, err := s.sessions.Get(ctx, ns, sid, PrincipalOwner(p.Subject), s.now().UTC())
-	if err != nil {
-		return "", false
+	if errors.Is(err, ErrNotFound) {
+		return "", false, nil
 	}
 
-	return sess.Root(), true
+	if err != nil {
+		return "", false, fmt.Errorf("read open session: %w", err)
+	}
+
+	return sess.Root(), true, nil
 }
 
 // requireOn checks action on obj.
