@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -143,8 +144,56 @@ func callbackRequest(t *testing.T, state session.Secret) *http.Request {
 	return r
 }
 
+// TestCallbackLogsTheRingFailure proves that a callback writes the cause when the
+// ring fails.
+func TestCallbackLogsTheRingFailure(t *testing.T) {
+	t.Parallel()
+
+	var log strings.Builder
+
+	h, in := requestCookieFixture(t, time.UnixMilli(1_800_000_000_000))
+	h.logger = slog.New(slog.NewTextHandler(&log, nil))
+
+	var none session.RequestClaims
+
+	h.signIn.stateSealer = stubStateSealer{StateSealer: nil, err: errRing, claims: none}
+
+	provider := SignInProvider{
+		Method: nil, ID: "corp", DisplayName: "", Issuer: "", ClientID: "", Scopes: nil, AutoCreate: false,
+		Stored: false,
+	}
+
+	if cb := h.parseCallback(callbackRequest(t, in.State), provider); cb.err == nil {
+		t.Fatal("the callback passed with a failed ring")
+	}
+
+	if !strings.Contains(log.String(), errRing.Error()) || strings.Contains(log.String(), in.State.Reveal()) {
+		t.Fatalf("log = %q, want the cause and no state", log.String())
+	}
+}
+
+// TestAProviderThatWentAwayCountsAsAFailure proves that a callback of a provider
+// that was disabled or deleted during the callback keeps its unit.
+func TestAProviderThatWentAwayCountsAsAFailure(t *testing.T) {
+	t.Parallel()
+
+	for _, err := range []error{session.ErrProviderDisabled, session.ErrProviderNotFound} {
+		failed := 0
+		unit := authgate.NewUnit(func() { failed++ }, func() {})
+
+		h := new(Handler)
+		h.logger = slog.New(slog.DiscardHandler)
+		h.answerSignInError(t.Context(), httptest.NewRecorder(), unit, err)
+
+		if failed != 1 {
+			t.Errorf("failures counted for %v = %d, want 1", err, failed)
+		}
+	}
+}
+
 // TestUnopenedCookieIsLoggedForTheRingOnly proves that the log names a key ring
-// that fails, and that a hostile cookie writes no line.
+// that fails, and that a cookie that is malformed, changed or expired writes no
+// line. A forged cookie with an unknown key ID looks like a deleted key.
 func TestUnopenedCookieIsLoggedForTheRingOnly(t *testing.T) {
 	t.Parallel()
 

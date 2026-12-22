@@ -597,6 +597,50 @@ func TestTakeHoldsAUnitUntilTheStepEnds(t *testing.T) {
 	}
 }
 
+// TestTakeCountsAFailureOnceInTheSharedCount proves that a failed step counts for
+// every server of the installation, with a unit and after the penalty, and that a
+// step that works counts nothing.
+func TestTakeCountsAFailureOnceInTheSharedCount(t *testing.T) {
+	t.Parallel()
+
+	counter := &scopedCounter{counts: map[string]int64{}, mu: sync.Mutex{}}
+	c := newClock()
+
+	g, err := authgate.New(authgate.Config{
+		Next: &countingAuthenticator{lookups: atomic.Int64{}}, Failures: counter, Scope: "",
+		Charge: nil, Logger: nil, Now: c.Now, Window: time.Minute, CounterErrors: nil,
+		Burst: 1, Refill: time.Hour, Penalty: time.Millisecond, MaxWaiting: 0, MaxSources: 0,
+	})
+	if err != nil {
+		t.Fatalf("new gate: %v", err)
+	}
+
+	ctx := authgate.WithRequest(t.Context(), "192.0.2.1")
+
+	// The first step works, the second fails with a unit, and the third fails
+	// after the penalty.
+	for i, want := range []int64{0, 1, 2} {
+		u, err := g.Take(ctx)
+		if err != nil {
+			t.Fatalf("take %d: %v", i, err)
+		}
+
+		if i > 0 {
+			u.Fail()
+		}
+
+		u.Release()
+
+		counter.mu.Lock()
+		got := counter.counts["192.0.2.1"]
+		counter.mu.Unlock()
+
+		if got != want {
+			t.Fatalf("shared count after step %d = %d, want %d", i, got, want)
+		}
+	}
+}
+
 // TestTakeWithoutARequest proves that Take admits a context with no request and
 // that its unit counts nothing.
 func TestTakeWithoutARequest(t *testing.T) {

@@ -572,6 +572,7 @@ type parsedCallback struct {
 // warnUnopened logs why the sign-in cookie of a callback of the provider id did
 // not open, when the cause can be the key ring. The answer and the audit entry
 // are the ones of a hostile cookie, so only the log shows a key ring that fails.
+// A forged cookie that names an unknown key gives the line too.
 // The error holds no part of the cookie.
 func (h *Handler) warnUnopened(ctx context.Context, id string, err error) {
 	if errors.Is(err, session.ErrCookieMalformed) || errors.Is(err, session.ErrCookieOpen) ||

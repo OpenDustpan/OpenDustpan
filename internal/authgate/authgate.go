@@ -468,8 +468,10 @@ func (u *Unit) Fail() { u.fail() }
 func (u *Unit) Release() { u.release() }
 
 // Take admits the request in ctx as Admit does, and takes one unit of the budget
-// of its source first. So concurrent steps of one source cannot pass the budget:
-// each holds its unit until it ends. A step that calls another service, such as
+// of its source first, so concurrent steps count while they run. Over the budget,
+// a Gate from New lets at most MaxWaiting requests of a source wait, and each goes
+// on after the penalty without a unit. So the rate stays bounded and is not zero.
+// A Gate from NewRefusing refuses them. A step that calls another service, such as
 // the callback of a sign-in, uses it in place of Admit and Fail. It returns the
 // errors of Admit. With no request in ctx, the unit counts nothing.
 func (g *Gate) Take(ctx context.Context) (*Unit, error) {

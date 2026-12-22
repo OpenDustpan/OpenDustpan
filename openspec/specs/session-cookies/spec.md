@@ -283,7 +283,7 @@ The callback SHALL take one unit of the sign-in budget of the client address bef
 
 #### Scenario: Many callbacks at once
 - **WHEN** an address sends more callbacks at once than its budget holds, and each has a wrong code
-- **THEN** only as many as the budget holds reach the identity provider, and each other one gets 429
+- **THEN** the callbacks in the budget reach the identity provider, at most 4 others at a time wait 1 second and then reach it, and each other one gets 429
 
 #### Scenario: Sign-ins that work
 - **WHEN** an address finishes more sign-ins than its budget holds, and each one works

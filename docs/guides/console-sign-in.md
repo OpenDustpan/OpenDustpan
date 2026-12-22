@@ -484,7 +484,8 @@ the keys `reason`, `provider` and `method`. The reason is one of these:
   does not match it. A reload of the callback page gives this reason, because
   the first callback deleted the cookie. A restore, the end of all sessions and
   a key ring that the server cannot read give it too. The server log then has
-  the line `the sign-in request cookie does not open` with the cause.
+  the line `the sign-in request cookie does not open` with the cause. A forged cookie
+  that names an unknown key writes this line too.
 - `identity provider answered an error`: the provider sent an error in the
   callback, or its token endpoint refused the code. A copy of
   a used callback with its cookie gives this reason too.
