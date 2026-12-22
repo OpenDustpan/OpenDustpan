@@ -397,6 +397,28 @@ func (m *memDB) AuditEntries(_ context.Context, ns namespace.Name) ([]audit.Entr
 	return slices.Clone(m.audit[ns]), nil
 }
 
+// dispatchNew dispatches the first phase of a new job, with the checks of the
+// event of a dispatch.
+func (m *memDB) dispatchNew(ctx context.Context, j *job.Job, d *durable.StartRequest, now time.Time) error {
+	if err := checkGates(j, job.EventDispatch); err != nil {
+		return err
+	}
+
+	if err := m.checkDispatch(j, time.Time{}, now); err != nil {
+		return err
+	}
+
+	op, err := m.startPhaseOp(ctx, j, d)
+	if err != nil {
+		return err
+	}
+
+	j.State = job.StateDispatched
+	j.Phases[j.Current].Operation = op
+
+	return nil
+}
+
 // Create implements job.Store.
 //
 //nolint:gocritic // hugeParam: the signature of job.Store takes the job by value.
@@ -436,17 +458,9 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	}
 
 	if d != nil {
-		if err := m.checkDispatch(&stored, time.Time{}, now); err != nil {
+		if err := m.dispatchNew(ctx, &stored, d, now); err != nil {
 			return job.Job{}, false, err
 		}
-
-		op, err := m.startPhaseOp(ctx, &stored, d)
-		if err != nil {
-			return job.Job{}, false, err
-		}
-
-		stored.State = job.StateDispatched
-		stored.Phases[stored.Current].Operation = op
 	}
 
 	m.jobs[stored.ID] = &stored
