@@ -23,9 +23,16 @@ const signedBase = "/api/dustpan/v1/plugin-downloads/"
 func issue(t *testing.T, p publishedPlugin) string {
 	t.Helper()
 
+	return issueFor(t, p, "reader")
+}
+
+// issueFor is issue for the subject.
+func issueFor(t *testing.T, p publishedPlugin, subject string) string {
+	t.Helper()
+
 	var c service.Caller
 
-	c.Principal.Subject, c.Principal.Kind = "reader", identity.KindPerson
+	c.Principal.Subject, c.Principal.Kind = subject, identity.KindPerson
 	c.By.Channel, c.By.Kind, c.By.Outcome = audit.ChannelAPI, audit.KindToolOperation, audit.OutcomeSuccess
 
 	pkg, err := p.f.service.ResolvePluginPackage(t.Context(), &c, service.PluginPackageRequest{
@@ -79,6 +86,36 @@ func TestSignedPluginDownload_NoAuthHeaderNeeded(t *testing.T) {
 	}
 }
 
+// workloadAuthz gives each subject that testAuthz does not know the grants of
+// reader.
+type workloadAuthz struct{ testAuthz }
+
+func (a workloadAuthz) Authorize(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if len(grantsOf(p.Subject)) == 0 {
+		p.Subject = "reader"
+	}
+
+	return a.testAuthz.Authorize(ctx, p, action, obj)
+}
+
+// TestSignedPluginDownload_WorkloadSubjects downloads with the URL of a
+// workload whose subject is a SPIFFE ID, and of the longest subject of a
+// principal record. The allowlist of the route lets each token through.
+func TestSignedPluginDownload_WorkloadSubjects(t *testing.T) {
+	t.Parallel()
+
+	p := publishPluginIn(t, newFixtureWithAuthorizers(t, workloadAuthz{testAuthz{deny: nil}}, nil))
+
+	for _, subject := range []string{"spiffe://example.org/ns/ci/sa/deployer", strings.Repeat("s", 255)} {
+		got := p.f.call(t, "", http.MethodGet, signedBase+issueFor(t, p, subject)+"/"+pulumiArchive, nil)
+		if got.code != http.StatusOK || !bytes.Equal([]byte(got.body), p.archive) {
+			t.Errorf("download for %.40s = %d, want 200", subject, got.code)
+		}
+	}
+}
+
 // pulumiArchive is the archive name that the Pulumi CLI appends for
 // linux-amd64.
 const pulumiArchive = "pulumi-resource-" + pluginName + "-v" + providerVersion + "-linux-amd64.tar.gz"
@@ -101,7 +138,7 @@ func TestSignedPluginDownload_HostileToken(t *testing.T) {
 		"another version":        signedBase + token + "/pulumi-resource-payments-v9.0.0-linux-amd64.tar.gz",
 		"a changed MAC":          signedBase + strings.Join(append(parts[:3:3], string(changed)), ".") + "/" + pulumiArchive,
 		"the prefix of a cookie": signedBase + "v1" + strings.TrimPrefix(token, "pu1") + "/" + pulumiArchive,
-		"a long token":           signedBase + token + strings.Repeat("A", 600) + "/" + pulumiArchive,
+		"a long token":           signedBase + token + strings.Repeat("A", 1100) + "/" + pulumiArchive,
 		"a name that leaves":     signedBase + token + "/%2e%2e%2fsecret",
 		"no token":               signedBase + "x/" + pulumiArchive,
 	} {
@@ -206,6 +243,17 @@ func TestSignedPluginDownload_NoSigner(t *testing.T) {
 
 	outside := f.call(t, "", http.MethodGet, signedBase+"x/"+pulumiArchive, nil)
 	wantCode(t, "a token outside the form", outside, http.StatusForbidden)
+
+	// The server has no signer, so only the handler can answer 403. The first
+	// token passes the allowlist, and only the length check refuses it. The
+	// second one is over the bound of the allowlist and over the length.
+	head := "pu1.sk-aaaaaaaaaaaaaaaaaaaa."
+	tail := "." + strings.Repeat("A", 43) + "/" + pulumiArchive
+
+	for name, payload := range map[string]int{"token length": 1000, "payload length": 1001} {
+		got := f.call(t, "", http.MethodGet, signedBase+head+strings.Repeat("A", payload)+tail, nil)
+		wantCode(t, "a token over the bound of the "+name, got, http.StatusForbidden)
+	}
 
 	inForm := signedBase + "pu1.sk-aaaaaaaaaaaaaaaaaaaa.AAAA." + strings.Repeat("A", 43) + "/" + pulumiArchive
 
