@@ -184,8 +184,8 @@ type Challenge struct {
 	SourceGroup string
 }
 
-// Digest is a SHA-256 digest of a secret: a challenge, a recovery code or
-// the secret of a pending sign-in.
+// Digest is a SHA-256 digest of a secret: a challenge, a recovery code, an
+// enrollment code or the secret of a pending sign-in.
 type Digest [32]byte
 
 // PasskeyUse is the result of a good assertion that the store records.
@@ -274,6 +274,44 @@ type SignInChallengeStore interface {
 	// challenge works once. It returns ErrNotFound when no challenge has the
 	// digest or when it expired at or before at, and deletes it then too.
 	TakeChallenge(ctx context.Context, d Digest, at time.Time) (Challenge, error)
+}
+
+// EnrollmentCodeStore is the persistence port of enrollment codes. The store
+// keeps the SHA-256 digest of a code, never the code, and at most one code for
+// each person. Each entry has the scope audit.ServerScope. Each method that
+// takes entries checks e and denial before its first write and returns
+// audit.ErrInvalidEntry for an entry that fails, with no entry stored.
+type EnrollmentCodeStore interface {
+	// IssueEnrollmentCode stores c with the digest d and appends e, in one
+	// transaction. It deletes the earlier code of the person, and appends
+	// ended(old) for it before e. It returns ErrInvalid for a value that
+	// EnrollmentCode.Validate refuses and for a principal that is not a
+	// person that exists: such a refusal appends denial instead of e and
+	// changes nothing else. It returns ErrAlreadyExists for an ID or a digest
+	// that is taken, and then stores no change and no entry.
+	IssueEnrollmentCode(
+		ctx context.Context, c EnrollmentCode, d Digest, ended func(old EnrollmentCode) audit.Entry,
+		e, denial audit.Entry,
+	) error
+	// EnrollmentCodeOf returns the code of the person personID, also when it
+	// expired and no prune deleted it yet, or ErrNotFound.
+	EnrollmentCodeOf(ctx context.Context, personID string) (EnrollmentCode, error)
+	// UseEnrollmentCode deletes the code of the person personID with the
+	// digest d and appends e, in one transaction. It returns ErrNotFound when
+	// the person has no such code, or when the code expired at or before at.
+	// It keeps an expired code, so that the prune records its end. A refusal
+	// appends denial instead of e. Of two uses at the same time, one wins.
+	UseEnrollmentCode(ctx context.Context, personID string, d Digest, at time.Time, e, denial audit.Entry) error
+	// RevokeEnrollmentCode deletes the code id of the person personID and
+	// appends e, in one transaction. It returns ErrNotFound when the person
+	// has no such code. A refusal appends denial instead of e.
+	RevokeEnrollmentCode(ctx context.Context, personID, id string, e, denial audit.Entry) error
+	// PruneEnrollmentCodes deletes up to EnrollmentPruneBatch codes that
+	// expired at or before at, and appends ended(old) for each one, in one
+	// transaction. It returns the count of the deleted codes.
+	PruneEnrollmentCodes(
+		ctx context.Context, at time.Time, ended func(old EnrollmentCode) audit.Entry,
+	) (int64, error)
 }
 
 // RecoveryCodeStore is the persistence port of recovery codes. The store

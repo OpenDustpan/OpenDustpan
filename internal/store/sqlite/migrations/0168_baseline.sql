@@ -1902,6 +1902,19 @@ CREATE TABLE passkeys (
     suspended_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (suspended_at_ms >= 0)
 ) STRICT;
 
+-- The open enrollment code of a person: the proof that lets a person with no
+-- second factor enroll the first one. The row keeps the SHA-256 of the code in
+-- lower-case hex, never the code. A used or revoked code is deleted.
+CREATE TABLE mfa_enrollment_codes (
+    id            TEXT    NOT NULL PRIMARY KEY CHECK (substr(id, 1, 4) = 'enc-' AND length(id) <= 128),
+    person_id     TEXT    NOT NULL UNIQUE REFERENCES principals (id),
+    digest        TEXT    NOT NULL UNIQUE CHECK (length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'),
+    created_by    TEXT    NOT NULL CHECK (length(created_by) BETWEEN 1 AND 128 AND created_by <> person_id),
+    reason        TEXT    NOT NULL CHECK (length(CAST(reason AS BLOB)) BETWEEN 1 AND 1024),
+    created_at_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms - created_at_ms BETWEEN 600000 AND 604800000)
+) STRICT;
+
 -- A pending sign-in: a person who passed the first method and has not yet
 -- passed the second factor. The key is the SHA-256 of the secret in
 -- lower-case hex, never the secret. A row lives at most five minutes.
@@ -2385,6 +2398,7 @@ CREATE INDEX passkeys_principal ON passkeys (principal_id, created_at_ms, id);
 CREATE UNIQUE INDEX mfa_totp_factors_active ON mfa_totp_factors (person_id) WHERE pending = 0;
 CREATE UNIQUE INDEX mfa_totp_factors_pending ON mfa_totp_factors (person_id) WHERE pending = 1;
 CREATE INDEX mfa_totp_attempts_totp ON mfa_totp_attempts (totp_id);
+CREATE INDEX mfa_enrollment_codes_expiry ON mfa_enrollment_codes (expires_at_ms);
 CREATE INDEX mfa_pending_sign_ins_expiry ON mfa_pending_sign_ins (expires_at_ms);
 
 CREATE INDEX gate_objects_kind_id ON gate_objects (kind, id);

@@ -74,10 +74,23 @@ func pgMFAControlTables() []pgCopyTable {
 	}
 }
 
-// pgMFAEmptiedTables holds the columns of the tables of the pending sign-ins
-// and of the recovery codes, which a backup leaves out and a restore empties.
+// pgMFAEmptiedTables holds the columns of the tables of the enrollment codes,
+// the pending sign-ins and the recovery codes, which a backup leaves out and a restore empties.
 func pgMFAEmptiedTables() []pgCopyTable {
 	return []pgCopyTable{
+		{
+			table: backup.TableMFAEnrollmentCodes,
+			columns: []string{
+				"id",
+				pgColPersonID,
+				pgColDigest,
+				pgColCreatedBy,
+				pgColReason,
+				pgColCreatedAtMs,
+				pgColExpiresAtMs,
+			},
+			orderBy: []string{"id"},
+		},
 		{
 			table: backup.TableMFAPendingSignIns,
 			columns: []string{

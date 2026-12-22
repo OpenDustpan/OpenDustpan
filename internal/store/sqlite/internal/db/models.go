@@ -871,6 +871,16 @@ type MemberRemovalAlert struct {
 	AlertedAtMs int64
 }
 
+type MfaEnrollmentCode struct {
+	ID          string
+	PersonID    string
+	Digest      string
+	CreatedBy   string
+	Reason      string
+	CreatedAtMs int64
+	ExpiresAtMs int64
+}
+
 type MfaPendingSignIn struct {
 	Digest      string
 	ID          string

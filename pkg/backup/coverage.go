@@ -112,6 +112,7 @@ var EmptiedTables = []string{
 	TableJobArtifactSweepCursor,
 	TableJobTokens,
 	TableLocalUserResets,
+	TableMFAEnrollmentCodes,
 	TableMFAPendingSignIns,
 	TableMFARecoveryCodes,
 	TablePasskeyChallenges,

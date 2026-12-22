@@ -100,6 +100,11 @@ const (
 	TableJobArtifactSweepCursor = "job_artifact_sweep_cursor"
 	TableJobTokens              = "job_tokens"
 	TableLocalUserResets        = "local_user_resets"
+	// TableMFAEnrollmentCodes holds the digests of the open enrollment codes.
+	// A backup leaves it out and a restore leaves it empty: a restored code
+	// that a person used after the backup would work again. An administrator
+	// issues a new code after a restore.
+	TableMFAEnrollmentCodes = "mfa_enrollment_codes"
 	// TableMFAPendingSignIns holds the pending sign-ins that wait for a
 	// second factor. A row lives for minutes, so a backup leaves it out and a
 	// restore cancels each pending sign-in.

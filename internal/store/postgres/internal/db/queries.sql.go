@@ -3546,6 +3546,39 @@ func (q *Queries) CreateLocalUserReset(ctx context.Context, arg CreateLocalUserR
 	return result.RowsAffected(), nil
 }
 
+const createMFAEnrollmentCode = `-- name: CreateMFAEnrollmentCode :execrows
+INSERT INTO mfa_enrollment_codes (id, person_id, digest, created_by, reason, created_at_ms, expires_at_ms)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT DO NOTHING
+`
+
+type CreateMFAEnrollmentCodeParams struct {
+	ID          string
+	PersonID    string
+	Digest      string
+	CreatedBy   string
+	Reason      string
+	CreatedAtMs int64
+	ExpiresAtMs int64
+}
+
+// A row count of 0 is an ID, a person or a digest that exists.
+func (q *Queries) CreateMFAEnrollmentCode(ctx context.Context, arg CreateMFAEnrollmentCodeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createMFAEnrollmentCode,
+		arg.ID,
+		arg.PersonID,
+		arg.Digest,
+		arg.CreatedBy,
+		arg.Reason,
+		arg.CreatedAtMs,
+		arg.ExpiresAtMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const createMFAPendingSignIn = `-- name: CreateMFAPendingSignIn :execrows
 INSERT INTO mfa_pending_sign_ins (digest, id, person_id, method, source_ip, user_agent, failures, enrolls_only,
                                   created_at_ms, first_at_ms, expires_at_ms)
@@ -5173,6 +5206,25 @@ DELETE FROM local_user_resets WHERE user_id = $1
 func (q *Queries) DeleteLocalUserResets(ctx context.Context, userID string) error {
 	_, err := q.db.Exec(ctx, deleteLocalUserResets, userID)
 	return err
+}
+
+const deleteMFAEnrollmentCode = `-- name: DeleteMFAEnrollmentCode :execrows
+DELETE FROM mfa_enrollment_codes WHERE person_id = $1 AND id = $2
+`
+
+type DeleteMFAEnrollmentCodeParams struct {
+	PersonID string
+	ID       string
+}
+
+// A revoked, replaced or expired code. A row count of 0 is a code that does
+// not exist.
+func (q *Queries) DeleteMFAEnrollmentCode(ctx context.Context, arg DeleteMFAEnrollmentCodeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteMFAEnrollmentCode, arg.PersonID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteMFAPendingSignIn = `-- name: DeleteMFAPendingSignIn :execrows
@@ -10611,6 +10663,34 @@ func (q *Queries) GetLocalUserResetByDigest(ctx context.Context, digest string) 
 		&i.CreatedBy,
 		&i.Reason,
 		&i.RevokeAccessTokens,
+		&i.CreatedAtMs,
+		&i.ExpiresAtMs,
+	)
+	return i, err
+}
+
+const getMFAEnrollmentCode = `-- name: GetMFAEnrollmentCode :one
+SELECT id, person_id, created_by, reason, created_at_ms, expires_at_ms
+FROM mfa_enrollment_codes WHERE person_id = $1
+`
+
+type GetMFAEnrollmentCodeRow struct {
+	ID          string
+	PersonID    string
+	CreatedBy   string
+	Reason      string
+	CreatedAtMs int64
+	ExpiresAtMs int64
+}
+
+func (q *Queries) GetMFAEnrollmentCode(ctx context.Context, personID string) (GetMFAEnrollmentCodeRow, error) {
+	row := q.db.QueryRow(ctx, getMFAEnrollmentCode, personID)
+	var i GetMFAEnrollmentCodeRow
+	err := row.Scan(
+		&i.ID,
+		&i.PersonID,
+		&i.CreatedBy,
+		&i.Reason,
 		&i.CreatedAtMs,
 		&i.ExpiresAtMs,
 	)
@@ -19761,6 +19841,55 @@ func (q *Queries) ListExpiredInventoryAfter(ctx context.Context, arg ListExpired
 			&i.Name,
 			&i.DeletedAtMs,
 			&i.PurgeAfterMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExpiredMFAEnrollmentCodes = `-- name: ListExpiredMFAEnrollmentCodes :many
+SELECT id, person_id, created_by, reason, created_at_ms, expires_at_ms
+FROM mfa_enrollment_codes WHERE expires_at_ms <= $1
+ORDER BY expires_at_ms, id LIMIT $2
+FOR UPDATE
+`
+
+type ListExpiredMFAEnrollmentCodesParams struct {
+	AtMs  int64
+	Batch int32
+}
+
+type ListExpiredMFAEnrollmentCodesRow struct {
+	ID          string
+	PersonID    string
+	CreatedBy   string
+	Reason      string
+	CreatedAtMs int64
+	ExpiresAtMs int64
+}
+
+// The codes that expired, the oldest first, for one batch of the prune.
+func (q *Queries) ListExpiredMFAEnrollmentCodes(ctx context.Context, arg ListExpiredMFAEnrollmentCodesParams) ([]ListExpiredMFAEnrollmentCodesRow, error) {
+	rows, err := q.db.Query(ctx, listExpiredMFAEnrollmentCodes, arg.AtMs, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExpiredMFAEnrollmentCodesRow
+	for rows.Next() {
+		var i ListExpiredMFAEnrollmentCodesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PersonID,
+			&i.CreatedBy,
+			&i.Reason,
+			&i.CreatedAtMs,
+			&i.ExpiresAtMs,
 		); err != nil {
 			return nil, err
 		}
@@ -33422,6 +33551,27 @@ func (q *Queries) UseGateBreakGlassPass(ctx context.Context, arg UseGateBreakGla
 		&i.IssuedAtMs,
 	)
 	return i, err
+}
+
+const useMFAEnrollmentCode = `-- name: UseMFAEnrollmentCode :execrows
+DELETE FROM mfa_enrollment_codes
+WHERE person_id = $1 AND digest = $2 AND expires_at_ms > $3
+`
+
+type UseMFAEnrollmentCodeParams struct {
+	PersonID string
+	Digest   string
+	AtMs     int64
+}
+
+// A used code is deleted. A row count of 0 is a code that does not exist or
+// that expired.
+func (q *Queries) UseMFAEnrollmentCode(ctx context.Context, arg UseMFAEnrollmentCodeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, useMFAEnrollmentCode, arg.PersonID, arg.Digest, arg.AtMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const useRunnerHandoffToken = `-- name: UseRunnerHandoffToken :exec

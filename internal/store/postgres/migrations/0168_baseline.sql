@@ -949,6 +949,21 @@ CREATE TABLE member_removals (
     CONSTRAINT member_removals_source_kind_check CHECK ((source_kind = ANY (ARRAY['identity-provider'::text, 'scim-token'::text])))
 );
 
+CREATE TABLE mfa_enrollment_codes (
+    id text NOT NULL,
+    person_id text NOT NULL,
+    digest text NOT NULL,
+    created_by text NOT NULL,
+    reason text NOT NULL,
+    created_at_ms bigint NOT NULL,
+    expires_at_ms bigint NOT NULL,
+    CONSTRAINT mfa_enrollment_codes_check CHECK ((((expires_at_ms - created_at_ms) >= 600000) AND ((expires_at_ms - created_at_ms) <= 604800000))),
+    CONSTRAINT mfa_enrollment_codes_created_by_check CHECK (((length(created_by) >= 1) AND (length(created_by) <= 128) AND (created_by <> person_id))),
+    CONSTRAINT mfa_enrollment_codes_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT mfa_enrollment_codes_id_check CHECK ((("left"(id, 4) = 'enc-'::text) AND (length(id) <= 128))),
+    CONSTRAINT mfa_enrollment_codes_reason_check CHECK (((octet_length(reason) >= 1) AND (octet_length(reason) <= 1024)))
+);
+
 CREATE TABLE mfa_pending_sign_ins (
     digest text NOT NULL,
     id text NOT NULL,
@@ -1458,6 +1473,8 @@ CREATE TABLE redactions (
     CONSTRAINT redactions_item_key_id_check CHECK ((item_key_id <> ''::text)),
     CONSTRAINT redactions_item_key UNIQUE (namespace_id, tool, unit_id, kind, item_id)
 );
+
+CREATE INDEX mfa_enrollment_codes_expiry ON mfa_enrollment_codes USING btree (expires_at_ms);
 
 CREATE INDEX mfa_pending_sign_ins_expiry ON mfa_pending_sign_ins USING btree (expires_at_ms);
 
@@ -2388,6 +2405,15 @@ ALTER TABLE ONLY member_removal_alerts
 ALTER TABLE ONLY member_removals
     ADD CONSTRAINT member_removals_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY mfa_enrollment_codes
+    ADD CONSTRAINT mfa_enrollment_codes_digest_key UNIQUE (digest);
+
+ALTER TABLE ONLY mfa_enrollment_codes
+    ADD CONSTRAINT mfa_enrollment_codes_person_id_key UNIQUE (person_id);
+
+ALTER TABLE ONLY mfa_enrollment_codes
+    ADD CONSTRAINT mfa_enrollment_codes_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY mfa_pending_sign_ins
     ADD CONSTRAINT mfa_pending_sign_ins_id_key UNIQUE (id);
 
@@ -3065,6 +3091,9 @@ ALTER TABLE ONLY local_users
 
 ALTER TABLE ONLY manual_locks
     ADD CONSTRAINT manual_locks_namespace_fkey FOREIGN KEY (namespace) REFERENCES namespaces(name);
+
+ALTER TABLE ONLY mfa_enrollment_codes
+    ADD CONSTRAINT mfa_enrollment_codes_person_id_fkey FOREIGN KEY (person_id) REFERENCES principals(id);
 
 ALTER TABLE ONLY mfa_pending_sign_ins
     ADD CONSTRAINT mfa_pending_sign_ins_person_id_fkey FOREIGN KEY (person_id) REFERENCES principals(id);

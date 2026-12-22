@@ -26,6 +26,17 @@ func TestMFAConformance(t *testing.T) {
 	})
 }
 
+// TestEnrollmentCodeConformance runs the suite of the enrollment codes.
+func TestEnrollmentCodeConformance(t *testing.T) {
+	t.Parallel()
+
+	mfatest.RunEnrollment(t, func(t *testing.T) mfatest.EnrollmentStore {
+		t.Helper()
+
+		return openUnmanaged(t)
+	})
+}
+
 // failAppendStore adds the audit fault that the TOTP suite asks for.
 type failAppendStore struct {
 	*postgres.Store

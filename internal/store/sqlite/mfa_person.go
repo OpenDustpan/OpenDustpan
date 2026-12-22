@@ -17,7 +17,7 @@ import (
 // the transaction of the write holds the principal row as a lock of the row
 // would.
 //
-// EnrollTOTP, ReplaceRecoveryCodes and UseRecoveryCode call it through
+// EnrollTOTP and the writes of recovery and enrollment codes call it through
 // inPersonAuditedTx, which commits their denial entry, and CreatePending and
 // CompletePending call it directly.
 //
@@ -46,6 +46,10 @@ func requirePerson(ctx context.Context, q *db.Queries, id string, sentinel error
 type personEntries struct {
 	success audit.Entry
 	denial  audit.Entry
+	// before holds the entries that fn adds for a change that comes with the
+	// write. A success appends them before the entry success. A refusal
+	// appends none of them.
+	before []audit.Entry
 }
 
 // inPersonAuditedTx runs fn and appends entries.success in one transaction,
@@ -83,6 +87,16 @@ func (s *Store) inPersonAuditedTx(
 
 		fnErr := fn(q)
 		if fnErr == nil {
+			for _, before := range entries.before {
+				if err := validServerEntry(before); err != nil {
+					return err
+				}
+
+				if err := appendEntryIn(ctx, q, before); err != nil {
+					return err
+				}
+			}
+
 			return appendEntryIn(ctx, q, entries.success)
 		}
 

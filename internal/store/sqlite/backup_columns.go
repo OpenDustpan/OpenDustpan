@@ -538,10 +538,22 @@ func sqliteMFAControlTables() []sqliteBackupTable {
 	return []sqliteBackupTable{{table: backup.TableTOTPAttempts, columns: sqliteTOTPAttemptColumns()}}
 }
 
-// sqliteMFAEmptiedTables lists the column lists of the pending sign-ins and
-// of the recovery codes, which a backup leaves out and a restore empties.
+// sqliteMFAEmptiedTables lists the column lists of the enrollment codes, the
+// pending sign-ins and the recovery codes, which a backup leaves out and a restore empties.
 func sqliteMFAEmptiedTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
+		{
+			table: backup.TableMFAEnrollmentCodes,
+			columns: []string{
+				"id",
+				backupColPersonID,
+				backupColDigest,
+				backupColCreatedBy,
+				backupColReason,
+				backupColCreatedAtMs,
+				backupColExpiresAtMs,
+			},
+		},
 		{
 			table: backup.TableMFAPendingSignIns,
 			columns: []string{

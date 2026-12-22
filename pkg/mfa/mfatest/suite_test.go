@@ -17,6 +17,7 @@ func TestCaseNames(t *testing.T) {
 	}{
 		{name: "store", names: mfatest.CaseNames()},
 		{name: "passkey store", names: mfatest.PasskeyCaseNames()},
+		{name: "enrollment code store", names: mfatest.EnrollmentCaseNames()},
 	}
 
 	for _, s := range suites {

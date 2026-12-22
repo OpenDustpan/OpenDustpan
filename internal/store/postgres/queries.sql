@@ -8164,6 +8164,12 @@ WHERE id = sqlc.arg('id') AND consumed_at_ms IS NULL;
 -- The recovery codes of a person that are not used.
 SELECT COUNT(*) FROM mfa_recovery_codes WHERE person_id = $1;
 
+-- name: CreateMFAEnrollmentCode :execrows
+-- A row count of 0 is an ID, a person or a digest that exists.
+INSERT INTO mfa_enrollment_codes (id, person_id, digest, created_by, reason, created_at_ms, expires_at_ms)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT DO NOTHING;
+
 -- name: CreateMFAPendingSignIn :execrows
 -- A row count of 0 is a digest or an ID that exists.
 INSERT INTO mfa_pending_sign_ins (digest, id, person_id, method, source_ip, user_agent, failures, enrolls_only,
@@ -8177,6 +8183,12 @@ ON CONFLICT DO NOTHING;
 -- A row count of 0 is a digest that exists for the person.
 INSERT INTO mfa_recovery_codes (person_id, digest) VALUES ($1, $2)
 ON CONFLICT DO NOTHING;
+
+-- name: UseMFAEnrollmentCode :execrows
+-- A used code is deleted. A row count of 0 is a code that does not exist or
+-- that expired.
+DELETE FROM mfa_enrollment_codes
+WHERE person_id = sqlc.arg('person_id') AND digest = sqlc.arg('digest') AND expires_at_ms > sqlc.arg('at_ms');
 
 -- name: CreateTOTPAttempt :exec
 -- The reservation of a TOTP attempt, made by the count of the failure.
@@ -8197,6 +8209,11 @@ DELETE FROM mfa_totp_factors WHERE person_id = $1 AND pending = FALSE;
 -- name: DeleteExpiredMFAPendingSignIns :execrows
 -- Prunes the rows that expired at or before the given time.
 DELETE FROM mfa_pending_sign_ins WHERE expires_at_ms <= $1;
+
+-- name: DeleteMFAEnrollmentCode :execrows
+-- A revoked, replaced or expired code. A row count of 0 is a code that does
+-- not exist.
+DELETE FROM mfa_enrollment_codes WHERE person_id = sqlc.arg('person_id') AND id = sqlc.arg('id');
 
 -- name: DeleteMFAPendingSignIn :execrows
 -- A row count of 0 is a digest that does not exist.
@@ -8236,6 +8253,17 @@ RETURNING sign_in_failures;
 -- name: GetActiveTOTPFactor :one
 -- The active factor of a person.
 SELECT * FROM mfa_totp_factors WHERE person_id = $1 AND pending = FALSE;
+
+-- name: GetMFAEnrollmentCode :one
+SELECT id, person_id, created_by, reason, created_at_ms, expires_at_ms
+FROM mfa_enrollment_codes WHERE person_id = $1;
+
+-- name: ListExpiredMFAEnrollmentCodes :many
+-- The codes that expired, the oldest first, for one batch of the prune.
+SELECT id, person_id, created_by, reason, created_at_ms, expires_at_ms
+FROM mfa_enrollment_codes WHERE expires_at_ms <= sqlc.arg('at_ms')
+ORDER BY expires_at_ms, id LIMIT sqlc.arg('batch')
+FOR UPDATE;
 
 -- name: GetMFAPendingSignIn :one
 -- The row of a digest, also after its expiry: the caller checks the expiry.
