@@ -1001,8 +1001,8 @@ const (
 
 // stoppedClaim returns the end of the phase of j after the store refused its
 // claim op with refusal. A freeze or a manual lock that started after the
-// dispatch sends the job back to queued. A unit that left the inventory does not
-// come back, so it fails the job. The runner gets no phase in each case. The
+// dispatch sends the job back to queued. A unit that left the inventory fails
+// the job, because nothing says that it comes back. The runner gets no phase in each case. The
 // write ends the operation, so that no runner claims it while the job waits, and
 // it holds an audit entry of the refused claim.
 func (c *DurableClaimer) stoppedClaim(op *durable.Operation, j *Job, refusal error) phaseEnd {

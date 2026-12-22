@@ -337,7 +337,9 @@ type Store interface {
 	//   - EventClaim of a phase that changes resources: ErrLocked, ErrUnitGone
 	//     and ErrFrozen, with the rules of its EventDispatch. A freeze or a
 	//     lock can start between the dispatch and the claim. The caller then
-	//     applies EventHold. The claim of a plan phase meets neither.
+	//     applies EventHold, or EventPhaseFailed after ErrUnitGone. The claim
+	//     of a plan phase meets none of them, and so does the claim of a
+	//     deliver phase that began its commit.
 	//   - EventHold of a phase that changes resources, with c.End of the kind
 	//     EndComplete: it counts the claim, keeps its token in
 	//     Phase.HeldToken and clears the operation of the phase, so that the

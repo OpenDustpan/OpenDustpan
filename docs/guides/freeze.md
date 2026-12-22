@@ -15,6 +15,7 @@ refused claim. The phase dispatches again after the freeze ends. The approvals
 stay, but the server checks the age of the plan again. The same applies when the
 runner of a running phase stops before the first step that changes a unit, and
 another runner takes the phase. A
+write-back whose commit began goes on, so that the server can find the commit. A
 freeze does not stop state writes from a tool. Reads, lists and logs keep
 working.
 
