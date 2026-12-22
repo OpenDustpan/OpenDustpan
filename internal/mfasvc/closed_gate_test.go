@@ -1,6 +1,7 @@
 package mfasvc_test
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"testing"
@@ -42,7 +43,11 @@ func TestClosedGate(t *testing.T) {
 				t.Fatalf("new closed gate: %v", err)
 			}
 
-			got, err := closed.Begin(t.Context(), g.entryBase(), g.first(t, alice))
+			// The client closed its connection: the denial is still written.
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+
+			got, err := closed.Begin(ctx, g.entryBase(), g.first(t, alice))
 			if errors.Is(err, mfa.ErrUnavailable) != tc.refused || got.Needed || got.Cookie != "" {
 				t.Fatalf("needed %t, %v; want refused %t", got.Needed, err, tc.refused)
 			}
@@ -61,8 +66,9 @@ func (g *gateFixture) deniedFactors(t *testing.T) int {
 
 	n := 0
 
-	for _, e := range g.entries(t, mfasvc.ActionSecondFactorRefused) {
-		if e.Outcome == audit.OutcomeDenied {
+	entries := g.entries(t, mfasvc.ActionSecondFactorRefused)
+	for i := range entries {
+		if entries[i].Outcome == audit.OutcomeDenied {
 			n++
 		}
 	}

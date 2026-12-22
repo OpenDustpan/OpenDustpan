@@ -35,6 +35,10 @@ func (s *Store) IssueEnrollmentCode(
 			return refusal{err}
 		}
 
+		if err := requireEnrollable(ctx, q, c.PersonID); err != nil {
+			return err
+		}
+
 		if err := endEnrollmentCode(ctx, q, c.PersonID, entries, ended); err != nil {
 			return err
 		}
@@ -60,6 +64,30 @@ func (s *Store) IssueEnrollmentCode(
 
 		return nil
 	})
+}
+
+// requireEnrollable refuses a person who is disabled or who is a break-glass
+// account. The caller runs after requirePerson, before its first write.
+//
+// Defense in depth: the service reads the person too, and a disabled person has
+// no session. This check does not rely on them.
+func requireEnrollable(ctx context.Context, q *db.Queries, personID string) error {
+	account, err := q.GetLocalUserPrincipal(ctx, personID)
+	if err != nil {
+		return fmt.Errorf("select the person of an enrollment code: %w", err)
+	}
+
+	state, err := q.GetSessionPrincipal(ctx, personID)
+	if err != nil {
+		return fmt.Errorf("select the state of the person of an enrollment code: %w", err)
+	}
+
+	if account.BreakGlass || state.DisabledAtMs.Valid {
+		return refusal{fmt.Errorf("%w: a disabled person or a break-glass account has no enrollment code",
+			mfa.ErrInvalid)}
+	}
+
+	return nil
 }
 
 // endEnrollmentCode deletes the code of the person personID, if any, and adds
@@ -117,6 +145,10 @@ func (s *Store) UseEnrollmentCode(
 	entries := &personEntries{success: e, denial: denial}
 
 	return s.inPersonAuditedTx(ctx, personID, mfa.ErrInvalid, entries, func(q *db.Queries) error {
+		if err := requireEnrollable(ctx, q, personID); err != nil {
+			return err
+		}
+
 		n, err := q.UseMFAEnrollmentCode(ctx, db.UseMFAEnrollmentCodeParams{
 			PersonID: personID, Digest: d.String(), AtMs: codec.Millis(at),
 		})

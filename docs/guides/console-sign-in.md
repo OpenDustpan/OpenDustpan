@@ -434,13 +434,12 @@ An agent never does a fresh step.
 
 Some steps read this record only while built-in MFA is on (`mfa.enabled`):
 the reveal of a state value through the Pulumi Cloud-compatible API or the
-TFE-compatible API, the reveal of a profile value, and a change of an issuer.
+TFE-compatible API, the reveal of a profile value, and a change of an issuer,
+a trust rule or a trust rule bundle.
 While built-in MFA is off, these steps read only the time of the last sign-in
 of the session. Each new sign-in then gives a fresh step, also a password
 alone, a plain OAuth 2.0 sign-in with `fresh=1` and a sign-in through the
 trusted header.
-
-A change of a trust rule bundle always reads only the time of the last sign-in.
 
 A person who has no step that counts gets 403 with `mfa.fresh-step-required`
 and the message `this change needs a fresh step with a factor, and this

@@ -19,7 +19,12 @@ import (
 const freshStepCode = "mfa.fresh-step-required"
 
 // stepRoute is a route that needs a fresh step.
-type stepRoute struct{ name, path, body string }
+type stepRoute struct {
+	name, path, body string
+	// limited is true for a route whose refusal entry goes through the denial
+	// limiter: one entry for each caller in a window.
+	limited bool
+}
 
 // sensitiveState is an OpenTofu state with one sensitive attribute.
 const sensitiveState = `{"version":4,"terraform_version":"1.11.0","serial":1,"lineage":"l1","outputs":{},` +
@@ -86,15 +91,26 @@ func (s mfaServer) seedReveal(t *testing.T) []stepRoute {
 	version := id("/api/v2/workspaces/" + id("/api/v2/organizations/acme/workspaces/app") + "/current-state-version")
 
 	return []stepRoute{
-		{name: "token", path: "/api/dustpan/v1/me/tokens", body: `{"name":"laptop"}`},
+		{name: "token", path: "/api/dustpan/v1/me/tokens", body: `{"name":"laptop"}`, limited: false},
 		{
-			name: "TFE reveal",
-			path: "/api/v2/state-versions/" + version + "/actions/reveal",
-			body: `{"data":{"type":"state-version-reveals","attributes":{"path":"/resources/0/instances/0/attributes/token"}}}`,
+			name: "trust rule", path: "/api/dustpan/v1/namespaces/acme/trust-rules",
+			body: `{"name":"ci","issuer":"https://issuer.example.com","audience":"dustpan","keySource":"discovery",` +
+				`"principal":"` + s.person + `","conditions":[{"claim":"sub","values":["x"]}]}`,
+			limited: false,
+		},
+		{
+			name: "trust bundle", path: "/api/dustpan/v1/namespaces/acme/trust-bundles",
+			body: `{"pem":"no certificate"}`, limited: true,
+		},
+		{
+			name:    "TFE reveal",
+			path:    "/api/v2/state-versions/" + version + "/actions/reveal",
+			body:    `{"data":{"type":"state-version-reveals","attributes":{"path":"/resources/0/instances/0/attributes/token"}}}`,
+			limited: false,
 		},
 		{
 			name: "Pulumi reveal", path: "/api/stacks/acme/web/prod/state/latest/reveal",
-			body: `{"path":"outputs.password"}`,
+			body: `{"path":"outputs.password"}`, limited: false,
 		},
 	}
 }
@@ -138,7 +154,11 @@ func (s mfaServer) wantStep(t *testing.T, what string, signIn *httptest.Response
 
 	for _, route := range routes {
 		rec := s.step(t, signIn, route)
-		if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden {
+
+		// The person may not act as itself in a trust rule. That check comes
+		// after the step.
+		later := strings.Contains(rec.Body.String(), "principal:manage-tokens")
+		if rec.Code == http.StatusUnauthorized || (rec.Code == http.StatusForbidden && !later) {
 			t.Errorf("%s: %s = %d, want the step to pass: %s", what, route.name, rec.Code, rec.Body)
 		}
 
@@ -174,7 +194,10 @@ func (s mfaServer) refusals(t *testing.T) int {
 
 // wantNoStep fails unless each route refuses the step of signIn with 403, the
 // error code and the path of a new sign-in, and writes one entry of the refusal.
-func (s mfaServer) wantNoStep(t *testing.T, what string, signIn *httptest.ResponseRecorder, routes []stepRoute) {
+// seen is true when the routes refused the same caller before.
+func (s mfaServer) wantNoStep(
+	t *testing.T, what string, seen bool, signIn *httptest.ResponseRecorder, routes []stepRoute,
+) {
 	t.Helper()
 
 	for _, route := range routes {
@@ -182,7 +205,7 @@ func (s mfaServer) wantNoStep(t *testing.T, what string, signIn *httptest.Respon
 		rec := s.step(t, signIn, route)
 		body := rec.Body.String()
 
-		if got := s.refusals(t) - before; got != 1 {
+		if got := s.refusals(t) - before; got != 1 && (got != 0 || !seen || !route.limited) {
 			t.Errorf("%s: %s wrote %d entries of the refusal, want 1", what, route.name, got)
 		}
 
@@ -224,11 +247,11 @@ func TestMfaFreshStepForTokenAndReveal(t *testing.T) {
 	// The session of the password stays when built-in MFA goes on, but it gives
 	// no step.
 	s.set(t, `{"mfa.enabled":true}`)
-	s.wantNoStep(t, "a password only", password, routes)
+	s.wantNoStep(t, "a password only", false, password, routes)
 
 	recovery := s.factor(t, s.pending(t, "recovery"), recoveryBody("recovery-a"), nil)
 	wantAnswer(t, "recovery code", recovery, http.StatusNoContent, "")
-	s.wantNoStep(t, "a recovery code", recovery, routes)
+	s.wantNoStep(t, "a recovery code", true, recovery, routes)
 
 	code := totp.Code(key, totp.StepOf(time.Now()))
 	factor := s.factor(t, s.pending(t, "TOTP"), totpBody(code), nil)
@@ -236,5 +259,5 @@ func TestMfaFreshStepForTokenAndReveal(t *testing.T) {
 	s.wantStep(t, "a new second factor", factor, routes)
 
 	ahead.Store(int64(2 * time.Minute))
-	s.wantNoStep(t, "an old second factor", factor, routes)
+	s.wantNoStep(t, "an old second factor", true, factor, routes)
 }

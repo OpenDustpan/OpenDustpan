@@ -346,8 +346,8 @@ func BreakGlassDisplayNameRuneForTest(r rune) bool {
 // BreakGlassActorForTest returns the actor that the break-glass routes build
 // for r, so a test can reach the branch of a request with no console session
 // without the fresh check in front of it.
-func BreakGlassActorForTest(r *http.Request, e audit.Entry, p identity.Principal) *mfasvc.Actor {
-	return breakGlassActor(r, e, p)
+func BreakGlassActorForTest(h *Handler, r *http.Request, e audit.Entry, p identity.Principal) *mfasvc.Actor {
+	return h.breakGlassActor(r, e, p)
 }
 
 // RefineBackupStartErrorForTest runs the refinement of a refused backup start
