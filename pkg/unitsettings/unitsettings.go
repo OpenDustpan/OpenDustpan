@@ -80,6 +80,12 @@ type Settings struct {
 	// of the tool. The server marks the steps with job.MarkCustomSteps at
 	// the start of a job, so ChangesResources is false here.
 	Steps []job.Step `json:"-"`
+	// Approved is the code location that the unit may give its profiles to. A
+	// store sets it from Approval, and a value in a write has no effect.
+	Approved ApprovedLocation `json:"-"`
+	// Approval sets Approved in a write. Nil keeps the stored value. A read
+	// returns nil.
+	Approval *Approval `json:"-"`
 	// Version counts the writes of the record, from 1. It is 0 for a unit
 	// with no record. A write carries the version that the caller read.
 	Version int64 `json:"-"`

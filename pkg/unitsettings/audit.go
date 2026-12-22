@@ -93,6 +93,7 @@ func auditFields(a, b *Settings) []audit.Change {
 		strconv.FormatBool(b.ReviewRequests.Enabled),
 	)
 	add("steps", stepsDigest(a.Steps), stepsDigest(b.Steps))
+	add("approvedLocation", a.Approved.String(), b.Approved.String())
 
 	return out
 }

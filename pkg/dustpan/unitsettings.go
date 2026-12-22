@@ -6,6 +6,7 @@ import (
 
 	settingsapi "opendustpan.org/opendustpan/internal/api/settings"
 	"opendustpan.org/opendustpan/internal/unitsettingssvc"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
@@ -84,6 +85,11 @@ func newUnitSettingsHandler(svc services, cfg *settings, onFailure func()) (http
 		return nil, false, fmt.Errorf("unit settings service: %w", err)
 	}
 
+	coverage, err := newProfileCoverage(svc, cfg, entries)
+	if err != nil {
+		return nil, false, err
+	}
+
 	idem, err := idempotencyMiddleware(cfg)
 	if err != nil {
 		return nil, false, err
@@ -104,10 +110,31 @@ func newUnitSettingsHandler(svc services, cfg *settings, onFailure func()) (http
 		Logger:         cfg.logger,
 		Idempotency:    idem,
 		Records:        cfg.idempotencyStore,
+		Coverage:       coverage,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("unit settings api: %w", err)
 	}
 
 	return handler, true, nil
+}
+
+// newProfileCoverage returns the check of the profiles that cover a unit, or nil
+// for a server with no profile store.
+func newProfileCoverage(svc services, cfg *settings, entries audit.Store) (settingsapi.Coverage, error) {
+	if cfg.profiles.store == nil {
+		return nil, nil //nolint:nilnil // no profiles
+	}
+
+	profiles, err := sharedProfileService(svc, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	var in profileInputs
+
+	in.store, in.attachments, in.entries = cfg.profiles.store, cfg.profiles.attachments, cfg.namespaceStore
+	in.authorizer, in.now = cfg.authorizer, cfg.now
+
+	return newProfileAttachments(in, profiles, entries)
 }

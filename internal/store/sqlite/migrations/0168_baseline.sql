@@ -1856,7 +1856,9 @@ CREATE TABLE unit_settings (
     namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
     version       INTEGER NOT NULL CHECK (version >= 1),
     body          TEXT    NOT NULL,
-    updated_at_ms INTEGER NOT NULL
+    updated_at_ms INTEGER NOT NULL,
+    approved_connection TEXT NOT NULL,
+    approved_repository TEXT NOT NULL
 ) STRICT;
 
 CREATE TABLE unit_defaults (

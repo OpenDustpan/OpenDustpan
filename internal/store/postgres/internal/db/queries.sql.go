@@ -13980,7 +13980,8 @@ func (q *Queries) GetUnitOutputSeq(ctx context.Context, arg GetUnitOutputSeqPara
 }
 
 const getUnitSettings = `-- name: GetUnitSettings :one
-SELECT s.unit_id, n.name AS namespace, s.version, s.body, s.updated_at_ms
+SELECT s.unit_id, n.name AS namespace, s.version, s.body, s.updated_at_ms, s.approved_connection,
+    s.approved_repository
 FROM unit_settings AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = $1 AND s.unit_id = $2
@@ -13992,11 +13993,13 @@ type GetUnitSettingsParams struct {
 }
 
 type GetUnitSettingsRow struct {
-	UnitID      string
-	Namespace   string
-	Version     int64
-	Body        string
-	UpdatedAtMs int64
+	UnitID             string
+	Namespace          string
+	Version            int64
+	Body               string
+	UpdatedAtMs        int64
+	ApprovedConnection string
+	ApprovedRepository string
 }
 
 // The namespace is part of the key: a row of the same unit ID in another
@@ -14010,6 +14013,8 @@ func (q *Queries) GetUnitSettings(ctx context.Context, arg GetUnitSettingsParams
 		&i.Version,
 		&i.Body,
 		&i.UpdatedAtMs,
+		&i.ApprovedConnection,
+		&i.ApprovedRepository,
 	)
 	return i, err
 }
@@ -17845,19 +17850,21 @@ func (q *Queries) InsertUnitDefaults(ctx context.Context, arg InsertUnitDefaults
 }
 
 const insertUnitSettings = `-- name: InsertUnitSettings :execrows
-INSERT INTO unit_settings (unit_id, namespace_id, version, body, updated_at_ms)
+INSERT INTO unit_settings (unit_id, namespace_id, version, body, updated_at_ms, approved_connection, approved_repository)
 VALUES (
     $1, (SELECT n.id FROM namespaces AS n WHERE n.name = $2), 1,
-    $3, $4
+    $3, $4, $5, $6
 )
 ON CONFLICT (unit_id) DO NOTHING
 `
 
 type InsertUnitSettingsParams struct {
-	UnitID      string
-	Namespace   string
-	Body        string
-	UpdatedAtMs int64
+	UnitID             string
+	Namespace          string
+	Body               string
+	UpdatedAtMs        int64
+	ApprovedConnection string
+	ApprovedRepository string
 }
 
 // The caller checks the fence in the same transaction. A row that exists for
@@ -17868,6 +17875,8 @@ func (q *Queries) InsertUnitSettings(ctx context.Context, arg InsertUnitSettings
 		arg.Namespace,
 		arg.Body,
 		arg.UpdatedAtMs,
+		arg.ApprovedConnection,
+		arg.ApprovedRepository,
 	)
 	if err != nil {
 		return 0, err
@@ -33779,17 +33788,20 @@ func (q *Queries) UpdateUnitDefaults(ctx context.Context, arg UpdateUnitDefaults
 
 const updateUnitSettings = `-- name: UpdateUnitSettings :execrows
 UPDATE unit_settings
-SET body = $1, version = $2::bigint + 1, updated_at_ms = $3
-WHERE unit_id = $4 AND version = $2::bigint
-  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $5)
+SET body = $1, version = $2::bigint + 1, updated_at_ms = $3,
+    approved_connection = $4, approved_repository = $5
+WHERE unit_id = $6 AND version = $2::bigint
+  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $7)
 `
 
 type UpdateUnitSettingsParams struct {
-	Body        string
-	Expected    int64
-	UpdatedAtMs int64
-	UnitID      string
-	Namespace   string
+	Body               string
+	Expected           int64
+	UpdatedAtMs        int64
+	ApprovedConnection string
+	ApprovedRepository string
+	UnitID             string
+	Namespace          string
 }
 
 // Replaces the row that the caller read: the version must be the one that the
@@ -33799,6 +33811,8 @@ func (q *Queries) UpdateUnitSettings(ctx context.Context, arg UpdateUnitSettings
 		arg.Body,
 		arg.Expected,
 		arg.UpdatedAtMs,
+		arg.ApprovedConnection,
+		arg.ApprovedRepository,
 		arg.UnitID,
 		arg.Namespace,
 	)

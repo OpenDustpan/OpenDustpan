@@ -196,14 +196,38 @@ func (t settingsTx) Get(ctx context.Context, ns namespace.Name, unitID string) (
 
 	return settingsstore.Row{
 		UnitID: row.UnitID, Namespace: row.Namespace, Body: row.Body, Version: row.Version,
-		UpdatedAtMs: row.UpdatedAtMs,
+		UpdatedAtMs: row.UpdatedAtMs, ApprovedConnection: row.ApprovedConnection,
+		ApprovedRepository: row.ApprovedRepository,
 	}, true, nil
+}
+
+// ProfileAttachments implements settingsstore.Tx.
+func (t settingsTx) ProfileAttachments(ctx context.Context, ns namespace.Name, unitID string) ([]string, error) {
+	nsID, err := t.q.GetNamespaceID(ctx, ns.String())
+	if err != nil {
+		return nil, fmt.Errorf("select namespace ID: %w", err)
+	}
+
+	rows, err := t.q.ListProfileAttachmentsForUnit(ctx, db.ListProfileAttachmentsForUnitParams{
+		NamespaceID: nsID, UnitID: unitID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("select profile attachments of the unit: %w", err)
+	}
+
+	ids := make([]string, len(rows))
+	for i := range rows {
+		ids[i] = rows[i].ID
+	}
+
+	return ids, nil
 }
 
 // Insert implements settingsstore.Tx.
 func (t settingsTx) Insert(ctx context.Context, r settingsstore.Row) (bool, error) {
 	n, err := t.q.InsertUnitSettings(ctx, db.InsertUnitSettingsParams{
 		UnitID: r.UnitID, Namespace: r.Namespace, Body: r.Body, UpdatedAtMs: r.UpdatedAtMs,
+		ApprovedConnection: r.ApprovedConnection, ApprovedRepository: r.ApprovedRepository,
 	})
 	if err != nil {
 		return false, fmt.Errorf("insert unit settings: %w", err)
@@ -216,6 +240,7 @@ func (t settingsTx) Insert(ctx context.Context, r settingsstore.Row) (bool, erro
 func (t settingsTx) Update(ctx context.Context, r settingsstore.Row, expected int64) (bool, error) {
 	n, err := t.q.UpdateUnitSettings(ctx, db.UpdateUnitSettingsParams{
 		Body: r.Body, Expected: expected, UpdatedAtMs: r.UpdatedAtMs, UnitID: r.UnitID, Namespace: r.Namespace,
+		ApprovedConnection: r.ApprovedConnection, ApprovedRepository: r.ApprovedRepository,
 	})
 	if err != nil {
 		return false, fmt.Errorf("update unit settings: %w", err)

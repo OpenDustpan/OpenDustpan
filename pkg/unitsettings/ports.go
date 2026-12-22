@@ -57,6 +57,9 @@ type Store interface {
 	// It stores the form that Canonical gives: a directory of RootDirectory
 	// is stored, compared, audited and returned as empty.
 	//
+	// It sets Settings.Approved to the result of Approve, with the attachments
+	// that cover the unit in the same transaction.
+	//
 	// A write that changes no field (Equal) of a record at expected writes
 	// nothing: no new version, no new time and no audit entry. The result is
 	// the stored record and the defaults that the write read.
@@ -67,7 +70,8 @@ type Store interface {
 	//     defaults of the namespace fail Validate.
 	//   - ErrUnknownUnit when the unit does not exist in its namespace, or its
 	//     stable ID and its name point to different units.
-	//   - ErrConflict when the stored version is not expected.
+	//   - ErrConflict when the stored version is not expected, or when the
+	//     attachments are not the ones of the approval.
 	//   - namespace.ErrFenced when the fence is stale or belongs to another
 	//     namespace than the unit.
 	//   - namespace.ErrNotFound when the namespace of the unit has no row.

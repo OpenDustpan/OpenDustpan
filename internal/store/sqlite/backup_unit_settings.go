@@ -17,6 +17,7 @@ func sqliteUnitSettingsBackupTables() []sqliteBackupTable {
 			table: "unit_settings",
 			columns: []string{
 				backupColUnitID, backupColNamespaceID, backupColVersion, backupColBody, backupColUpdatedAtMs,
+				"approved_connection", "approved_repository",
 			},
 		},
 		{
@@ -35,7 +36,7 @@ func sqliteUnitSettingsBackupTables() []sqliteBackupTable {
 // portable reader checks each value. This check stays so that a bad row fails
 // the restore and does not wait for a reader.
 func checkStagedUnitSettings(ctx context.Context, conn *sql.DB) (retErr error) {
-	const settings = `SELECT s.unit_id, n.name, s.version, s.body
+	const settings = `SELECT s.unit_id, n.name, s.version, s.body, s.approved_connection, s.approved_repository
 FROM unit_settings AS s LEFT JOIN namespaces AS n ON n.id = s.namespace_id`
 
 	rows, err := statementOf(settings).query(ctx, conn)
@@ -52,11 +53,12 @@ FROM unit_settings AS s LEFT JOIN namespaces AS n ON n.id = s.namespace_id`
 	for rows.Next() {
 		var (
 			unitID, body string
+			approved     unitsettings.ApprovedLocation
 			namespace    sql.NullString
 			version      int64
 		)
 
-		if scanErr := rows.Scan(&unitID, &namespace, &version, &body); scanErr != nil {
+		if scanErr := rows.Scan(&unitID, &namespace, &version, &body, &approved.Connection, &approved.Repository); scanErr != nil {
 			return fmt.Errorf("read staged unit settings: %w", backup.ErrExportRead)
 		}
 
@@ -69,6 +71,11 @@ FROM unit_settings AS s LEFT JOIN namespaces AS n ON n.id = s.namespace_id`
 
 		if _, parseErr := unitsettings.Parse([]byte(body)); parseErr != nil {
 			return fmt.Errorf("staged unit settings of unit %q are not valid: %w: %w", unitID, parseErr,
+				backup.ErrCorrupt)
+		}
+
+		if approvedErr := approved.Validate(); approvedErr != nil {
+			return fmt.Errorf("staged approved location of unit %q is not valid: %w: %w", unitID, approvedErr,
 				backup.ErrCorrupt)
 		}
 	}

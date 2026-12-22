@@ -698,6 +698,23 @@ func (p settingsPlanner) effective(ctx context.Context, unit identity.Object, de
 	}), nil
 }
 
+// approved returns the approved code location of unit. A unit with no record has
+// none.
+func (p settingsPlanner) approved(ctx context.Context, unit identity.Object) (unitsettings.ApprovedLocation, error) {
+	var none unitsettings.ApprovedLocation
+
+	rec, err := p.settings.Get(ctx, unit)
+
+	switch {
+	case errors.Is(err, unitsettings.ErrNotFound):
+		return none, nil
+	case err != nil:
+		return none, fmt.Errorf("settings of %s: %w", unit, err)
+	default:
+		return rec.Approved, nil
+	}
+}
+
 // defaultConnection returns the ID of the default connection of ns, or empty.
 func (p settingsPlanner) defaultConnection(ctx context.Context, ns namespace.Name) (string, error) {
 	if p.connections == nil {

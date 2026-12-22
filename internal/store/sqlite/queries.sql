@@ -7021,7 +7021,8 @@ ON CONFLICT (scope_id) DO UPDATE SET revision = excluded.revision, static_digest
 -- name: GetUnitSettings :one
 -- The namespace is part of the key: a row of the same unit ID in another
 -- namespace reads as no row.
-SELECT s.unit_id, n.name AS namespace, s.version, s.body, s.updated_at_ms
+SELECT s.unit_id, n.name AS namespace, s.version, s.body, s.updated_at_ms, s.approved_connection,
+    s.approved_repository
 FROM unit_settings AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND s.unit_id = sqlc.arg(unit_id);
@@ -7029,10 +7030,10 @@ WHERE n.name = sqlc.arg(namespace) AND s.unit_id = sqlc.arg(unit_id);
 -- name: InsertUnitSettings :execrows
 -- The caller checks the fence in the same transaction. A row that exists for
 -- the unit is not written: the count is 0.
-INSERT INTO unit_settings (unit_id, namespace_id, version, body, updated_at_ms)
+INSERT INTO unit_settings (unit_id, namespace_id, version, body, updated_at_ms, approved_connection, approved_repository)
 VALUES (
     sqlc.arg(unit_id), (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), 1,
-    sqlc.arg(body), sqlc.arg(updated_at_ms)
+    sqlc.arg(body), sqlc.arg(updated_at_ms), sqlc.arg(approved_connection), sqlc.arg(approved_repository)
 )
 ON CONFLICT (unit_id) DO NOTHING;
 
@@ -7040,7 +7041,8 @@ ON CONFLICT (unit_id) DO NOTHING;
 -- Replaces the row that the caller read: the version must be the one that the
 -- caller read, and the namespace must match. It sets the version one above.
 UPDATE unit_settings
-SET body = sqlc.arg(body), version = CAST(sqlc.arg(expected) AS INTEGER) + 1, updated_at_ms = sqlc.arg(updated_at_ms)
+SET body = sqlc.arg(body), version = CAST(sqlc.arg(expected) AS INTEGER) + 1, updated_at_ms = sqlc.arg(updated_at_ms),
+    approved_connection = sqlc.arg(approved_connection), approved_repository = sqlc.arg(approved_repository)
 WHERE unit_id = sqlc.arg(unit_id) AND version = CAST(sqlc.arg(expected) AS INTEGER)
   AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
 

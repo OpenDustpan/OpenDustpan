@@ -110,6 +110,15 @@ type settingsResponse struct {
 	UpdatedAt string        `json:"updatedAt"`
 	Settings  settingsBody  `json:"settings"`
 	Effective effectiveBody `json:"effective"`
+	// Approved is the code location that the unit may give its profiles to.
+	Approved approvedBody `json:"approvedLocation"`
+}
+
+// approvedBody is the approved code location of a unit. Both fields are empty
+// when no location is approved.
+type approvedBody struct {
+	Connection string `json:"connection"`
+	Repository string `json:"repository"`
 }
 
 // defaultsBody is the unit defaults of a namespace in a request. Only the pool
@@ -316,5 +325,6 @@ func settingsOf(v *unitsettingssvc.View) settingsResponse {
 			ReviewRequests: boolField{Value: e.ReviewRequests.Value, Origin: string(e.ReviewRequests.Origin)},
 			Steps:          stepsField{Value: stepBodies(e.Steps.Value), Origin: string(e.Steps.Origin)},
 		},
+		Approved: approvedBody{Connection: s.Approved.Connection, Repository: s.Approved.Repository},
 	}
 }

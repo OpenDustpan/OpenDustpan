@@ -1946,6 +1946,8 @@ CREATE TABLE unit_settings (
     version bigint NOT NULL,
     body text NOT NULL,
     updated_at_ms bigint NOT NULL,
+    approved_connection text NOT NULL,
+    approved_repository text NOT NULL,
     CONSTRAINT unit_settings_version_check CHECK ((version >= 1))
 );
 

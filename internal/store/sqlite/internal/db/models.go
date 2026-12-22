@@ -1739,11 +1739,13 @@ type UnitDefault struct {
 }
 
 type UnitSetting struct {
-	UnitID      string
-	NamespaceID string
-	Version     int64
-	Body        string
-	UpdatedAtMs int64
+	UnitID             string
+	NamespaceID        string
+	Version            int64
+	Body               string
+	UpdatedAtMs        int64
+	ApprovedConnection string
+	ApprovedRepository string
 }
 
 type UnitState struct {

@@ -22,11 +22,14 @@ import (
 
 // Row is one stored settings record of a unit.
 type Row struct {
-	UnitID      string
-	Namespace   string
-	Body        string
-	Version     int64
-	UpdatedAtMs int64
+	UnitID    string
+	Namespace string
+	Body      string
+	// ApprovedConnection and ApprovedRepository are the approved code location.
+	ApprovedConnection string
+	ApprovedRepository string
+	Version            int64
+	UpdatedAtMs        int64
 }
 
 // DefaultsRow is the stored unit defaults of a namespace.
@@ -53,6 +56,9 @@ type RecordTx interface {
 	UnitID(ctx context.Context, obj identity.Object) (string, bool, error)
 	// Get returns the row of the unit in the namespace, and false when none.
 	Get(ctx context.Context, ns namespace.Name, unitID string) (Row, bool, error)
+	// ProfileAttachments returns the IDs of the profile attachments that cover
+	// the unit now.
+	ProfileAttachments(ctx context.Context, ns namespace.Name, unitID string) ([]string, error)
 	// Insert stores r as the first row of its unit. It returns false when a
 	// row of the unit exists.
 	Insert(ctx context.Context, r Row) (bool, error)
@@ -151,6 +157,11 @@ func settingsOf(unit identity.Object, row Row) (unitsettings.Settings, error) {
 		return zero(), fmt.Errorf("stored settings of a unit: %w", err)
 	}
 
+	s.Approved = unitsettings.ApprovedLocation{Connection: row.ApprovedConnection, Repository: row.ApprovedRepository}
+	if err := s.Approved.Validate(); err != nil {
+		return zero(), fmt.Errorf("stored approved location of a unit: %w", err)
+	}
+
 	s.Unit = unit
 	s.Version = row.Version
 	s.UpdatedAt = codec.FromMillis(row.UpdatedAtMs)
@@ -237,6 +248,11 @@ func Write(
 	}
 
 	old := previous(s.Unit, existing)
+
+	if err := approve(ctx, tx, old, s, id); err != nil {
+		return zero(), nil, err
+	}
+
 	if old != nil && unitsettings.Equal(old, s) {
 		return *old, nil, nil
 	}
@@ -252,7 +268,8 @@ func Write(
 
 	stored := Row{
 		UnitID: id, Namespace: ns.String(), Body: string(body), Version: next.Version,
-		UpdatedAtMs: codec.Millis(e.At),
+		UpdatedAtMs: codec.Millis(e.At), ApprovedConnection: next.Approved.Connection,
+		ApprovedRepository: next.Approved.Repository,
 	}
 	if err := persist(ctx, tx, existing, stored, expected); err != nil {
 		return zero(), nil, err
@@ -266,6 +283,30 @@ func Write(
 	}
 
 	return next, &entry, nil
+}
+
+// approve sets the approved location of s, the settings that replace old, and
+// removes the approval from s.
+func approve(ctx context.Context, tx RecordTx, old, s *unitsettings.Settings, unitID string) error {
+	var held []string
+
+	if s.Approval != nil {
+		var err error
+
+		held, err = tx.ProfileAttachments(ctx, s.Unit.Namespace(), unitID)
+		if err != nil {
+			return err
+		}
+	}
+
+	approved, err := unitsettings.Approve(old, s, held)
+	if err != nil {
+		return err
+	}
+
+	s.Approved, s.Approval = approved, nil
+
+	return nil
 }
 
 // versionMismatch reports whether expected is not the version of the stored

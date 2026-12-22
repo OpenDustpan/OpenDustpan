@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/profile"
+	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
 // jobProfilePort is what the job service asks about the profiles of a unit. The
@@ -101,6 +102,11 @@ func (p jobProfiles) CheckLocation(ctx context.Context, unit identity.Object, l 
 		return err
 	}
 
+	approved, err := p.settings.approved(ctx, unit)
+	if err != nil {
+		return err
+	}
+
 	const fix = "start the job from the code location of the unit"
 
 	switch {
@@ -113,6 +119,14 @@ func (p jobProfiles) CheckLocation(ctx context.Context, unit identity.Object, l 
 	case l.Connection != eff.Connection.Value:
 		return fmt.Errorf("%w: connection %q is not the setting connection of the unit: %s",
 			job.ErrSecretsWithheld, l.Connection, fix)
+	case approved != unitsettings.LocationOf(l.Connection, l.Repository):
+		// Defense in depth: the settings API checks the actions of the person who
+		// changes the location. This check stays so that a location from another
+		// writer, a restore or a new default connection gets no profile, and it
+		// does not rely on that API.
+		return fmt.Errorf("%w: nobody approved this code location of the unit: a person with the actions "+
+			"profile:attach and profile:open on the profiles of the unit must save the settings of the unit again "+
+			"with no other change", job.ErrSecretsWithheld)
 	default:
 		return nil
 	}
