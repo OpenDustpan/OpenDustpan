@@ -18,6 +18,16 @@ const DeletedRetention = 30 * 24 * time.Hour
 // Store.Expired answers.
 const MaxPurgePage = 100
 
+// MaxNamedJobs is the largest number of jobs in InUseError.Jobs.
+const MaxNamedJobs = 10
+
+// JobUse is a job that is not terminal and that reads a profile. Unit is empty
+// when the server cannot read the job.
+type JobUse struct {
+	ID   string
+	Unit identity.Object
+}
+
 // MaxNamedAttached is the largest number of objects in InUseError.Attached.
 const MaxNamedAttached = 10
 
@@ -33,6 +43,11 @@ type InUseError struct {
 	Attached  []identity.Object
 	// AttachedCount is the number of attachments of the profile.
 	AttachedCount int
+	// Jobs names jobs that are not terminal and that read the profile, at most
+	// MaxNamedJobs. The service leaves out each job that the caller may not
+	// read. JobsCount is the number of all such jobs.
+	Jobs      []JobUse
+	JobsCount int
 }
 
 // Error implements error.
@@ -54,11 +69,30 @@ func (e *InUseError) Error() string {
 			": detach each one, then delete the profile")
 	}
 
+	if e.JobsCount > 0 {
+		reasons = append(reasons, "jobs that did not end read it: "+itoa(e.JobsCount)+e.jobNames()+
+			": wait for each one or cancel it, then delete the profile")
+	}
+
 	return "profile " + string(e.Profile) + " is in use: " + strings.Join(reasons, "; ")
 }
 
 // Unwrap returns ErrInUse.
 func (e *InUseError) Unwrap() error { return ErrInUse }
+
+// jobNames returns the IDs of the jobs in Jobs.
+func (e *InUseError) jobNames() string {
+	if len(e.Jobs) == 0 {
+		return ""
+	}
+
+	names := make([]string, 0, len(e.Jobs))
+	for i := range e.Jobs {
+		names = append(names, e.Jobs[i].ID)
+	}
+
+	return ", for example " + strings.Join(names, ", ")
+}
 
 // attachedNames returns the names of the objects in Attached.
 func (e *InUseError) attachedNames() string {

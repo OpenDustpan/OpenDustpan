@@ -327,17 +327,19 @@ of values, 16 levels of imports.
 The detach rule follows ADR 203 decision 5: "A later change of an attachment or of a
 tag does not change the job". To stop a running job, cancel it or remove the grant.
 
-The jobs that are not terminal have one row for each pinned profile in
-`job_profiles` (`namespace_id`, `job_id`, `profile_id`), with the imports.
+The job row holds the pins, so no table repeats them. A second copy could be
+different from the job after a restore.
 
 - **Create.** The write of the job checks in its transaction that each pinned
-  profile is live, and writes the rows. A profile that was deleted after
-  `FixForUnit` fails the start with `profile.ErrNotFound`, and no job exists.
-- **Delete.** The profile store reads `job_profiles` in the transaction of the
-  delete. `InUseError.Jobs` names at most 10 jobs.
-- **End.** Each write that makes a job terminal deletes its rows, also the cancel of
-  a damaged job (`CancelDamaged`). Otherwise a damaged job would block the delete of
-  the profile with no end.
+  profile and each import is live. A profile that was deleted after `FixForUnit`
+  fails the start with `profile.ErrNotFound`, and no job exists.
+- **Delete.** The transaction of the delete reads the jobs of the namespace that are
+  not terminal and whose body holds the ID of the profile, and decodes each one. A
+  namespace holds at most 1,000 such jobs. `InUseError.Jobs` names at most 10 jobs,
+  and the service leaves out each job that the caller may not read. The two writes
+  hold the fence of the namespace, so they cannot run at the same time.
+- **Damaged job.** A job that does not decode, and whose body holds the ID, blocks the
+  delete: another version of the server may read it. `CancelDamaged` ends it.
 
 **A retry of a start.** The job store compares the specs of two starts with one
 idempotency key (`sameSpec`). It leaves the pins out: a retry after a new revision

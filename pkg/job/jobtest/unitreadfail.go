@@ -42,7 +42,7 @@ func RunUnitReadFailure(t *testing.T, newFixture func(t *testing.T) UnitReadFail
 	fx := newFixture(t)
 	h := fx.Harness
 
-	fence, err := h.Domain.CreateNamespace(t.Context(), "acme")
+	fence, err := createNamespace(t, h, "acme")
 	if err != nil {
 		t.Fatalf("CreateNamespace = %v", err)
 	}

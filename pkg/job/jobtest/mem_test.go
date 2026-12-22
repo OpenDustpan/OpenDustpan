@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -133,6 +134,8 @@ type memDB struct {
 	// principals maps the subject of a principal to its kind. The check of a
 	// destroy approval reads the kind of the approver here.
 	principals map[string]identity.Kind
+	// profiles holds the live profiles of each namespace.
+	profiles map[[2]string]bool
 }
 
 func newMemDB() *memDB {
@@ -148,6 +151,7 @@ func newMemDB() *memDB {
 		keys:       map[string]job.ID{},
 		damaged:    map[job.ID]string{},
 		freezes:    map[string]*job.Freeze{},
+		profiles:   map[[2]string]bool{},
 		audit:      map[namespace.Name][]audit.Entry{},
 		locks:      map[string]manuallock.Lock{},
 		units:      map[string]collection.UnitRef{},
@@ -423,6 +427,12 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 		return copyJob(first), false, nil
 	}
 
+	for _, id := range profileIDs(&j) {
+		if !m.profiles[[2]string{ns.String(), id}] {
+			return job.Job{}, false, fmt.Errorf("%w: %s", profile.ErrNotFound, id)
+		}
+	}
+
 	if m.open(ns, j.Spec.Unit.UnitID()) >= job.MaxOpenPerUnit || m.open(ns, "") >= job.MaxOpenPerNamespace {
 		return job.Job{}, false, job.ErrLimit
 	}
@@ -464,6 +474,60 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 // damagedBodyReason is the kind of the damage that DamageJobBody marks: the
 // SQL adapters store a body that is not JSON.
 const damagedBodyReason = "the body is not JSON"
+
+// CreateProfile implements jobtest.Domain.
+func (m *memDB) CreateProfile(_ context.Context, ns namespace.Name, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.profiles[[2]string{ns.String(), id}] = true
+
+	return nil
+}
+
+// DeleteProfile implements jobtest.Domain.
+func (m *memDB) DeleteProfile(_ context.Context, fence namespace.Fence, id string, _ audit.Entry) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	inUse := &profile.InUseError{
+		Profile: profile.Name(id), Referrers: nil, Attached: nil, AttachedCount: 0, Jobs: nil, JobsCount: 0,
+	}
+
+	for _, jobID := range m.order {
+		j := m.jobs[jobID]
+		if j.State.Terminal() || j.Spec.Unit.Namespace() != fence.Namespace || !slices.Contains(profileIDs(j), id) {
+			continue
+		}
+
+		inUse.JobsCount++
+
+		if len(inUse.Jobs) < profile.MaxNamedJobs {
+			inUse.Jobs = append(inUse.Jobs, profile.JobUse{ID: string(j.ID), Unit: j.Spec.Unit})
+		}
+	}
+
+	if inUse.JobsCount > 0 {
+		return inUse
+	}
+
+	delete(m.profiles, [2]string{fence.Namespace.String(), id})
+
+	return nil
+}
+
+// profileIDs returns the ID of each profile that j reads.
+func profileIDs(j *job.Job) []string {
+	var out []string
+
+	for i := range j.Spec.Profiles {
+		for _, r := range j.Spec.Profiles[i].Revisions() {
+			out = append(out, r.ID)
+		}
+	}
+
+	return out
+}
 
 // DamageJobBody implements jobtest.Domain. It marks the job id as a row whose
 // stored body does not decode, as a restore or another version of the server

@@ -17,6 +17,7 @@ package jobtest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -133,6 +134,12 @@ type Domain interface {
 	// show what a takeover does after a begin that an earlier claim
 	// recorded.
 	RecordStepBegin(ctx context.Context, pc job.PhaseClaim, r job.StepRecord) error
+	// CreateProfile writes a live profile with the ID, with revision 1 and with
+	// no audit entry.
+	CreateProfile(ctx context.Context, ns namespace.Name, id string) error
+	// DeleteProfile deletes the profile with the ID, as profile.Store.Delete
+	// does, with the entry e.
+	DeleteProfile(ctx context.Context, fence namespace.Fence, id string, e audit.Entry) error
 	// DamageJobBody replaces the body of the job id with text that this
 	// version cannot decode, as a restore or another version of the server
 	// wrote it. The SQL adapters run a direct update of the body column; the
@@ -223,7 +230,7 @@ func testCreateNoneServiceDestroy(t *testing.T, h Harness) {
 func Run(t *testing.T, newHarness Factory) {
 	t.Helper()
 
-	cases := slices.Concat([]suiteCase{
+	cases := slices.Concat(profileCases(), []suiteCase{
 		{"create stores a queued job and get returns it", testCreateGet},
 		{"create keeps the trigger reference of a job, and a job with none reads back with none", testCreateTrigger},
 		{"create keeps the list of defaulted values, and a job with none reads back with none", testCreateDefaulted},
@@ -393,11 +400,29 @@ type fixture struct {
 	unit  identity.Object
 }
 
+// createNamespace creates the namespace name with the profiles of testPins.
+func createNamespace(t *testing.T, h Harness, name namespace.Name) (namespace.Fence, error) {
+	t.Helper()
+
+	fence, err := h.Domain.CreateNamespace(t.Context(), name)
+	if err != nil {
+		return namespace.Fence{}, fmt.Errorf("create namespace %s: %w", name, err)
+	}
+
+	for _, id := range []string{baseProfile, importedProfile, unitProfile} {
+		if err := h.Domain.CreateProfile(t.Context(), name, id); err != nil {
+			return namespace.Fence{}, fmt.Errorf("create profile %s: %w", id, err)
+		}
+	}
+
+	return fence, nil
+}
+
 // setUp creates the namespace acme with the unit network.
 func setUp(t *testing.T, h Harness) fixture {
 	t.Helper()
 
-	fence, err := h.Domain.CreateNamespace(t.Context(), "acme")
+	fence, err := createNamespace(t, h, "acme")
 	if err != nil {
 		t.Fatalf("CreateNamespace: %v", err)
 	}
@@ -675,6 +700,13 @@ func freeze(t *testing.T, h Harness, f fixture) job.Freeze {
 // baseProfile is the ID of the profile that the tests attach to the namespace.
 const baseProfile = "prf-1"
 
+const (
+	// importedProfile is the ID of the profile that baseProfile imports.
+	importedProfile = "prf-2"
+	// unitProfile is the ID of the profile that the tests attach to the unit.
+	unitProfile = "prf-3"
+)
+
 // testPins returns the profile pins of a test job: a profile of the namespace
 // with one import, and a profile of a unit.
 func testPins(unit identity.Object) []job.ProfilePin {
@@ -683,7 +715,7 @@ func testPins(unit identity.Object) []job.ProfilePin {
 	read := job.ProfilePinRead{
 		By:        baseProfile,
 		Reference: "aws@stable",
-		Target:    job.ProfileRevision{ID: "prf-2", Name: "aws", Revision: imported},
+		Target:    job.ProfileRevision{ID: importedProfile, Name: "aws", Revision: imported},
 	}
 
 	base := mustPin(&job.ProfilePinParams{
@@ -699,7 +731,7 @@ func testPins(unit identity.Object) []job.ProfilePin {
 
 	return []job.ProfilePin{base, mustPin(&job.ProfilePinParams{
 		Attachment: "pat-2", Authority: "prn-network", Object: unit,
-		Root: job.ProfileRevision{ID: "prf-3", Name: "network", Revision: 1}, Reads: nil,
+		Root: job.ProfileRevision{ID: unitProfile, Name: "network", Revision: 1}, Reads: nil,
 	})}
 }
 

@@ -534,7 +534,7 @@ func testNamespaceLocked(t *testing.T, h Harness) {
 		t.Fatalf("CreateUnit = %v", err)
 	}
 
-	elsewhere, err := h.Domain.CreateNamespace(t.Context(), "globex")
+	elsewhere, err := createNamespace(t, h, "globex")
 	if err != nil {
 		t.Fatalf("CreateNamespace = %v", err)
 	}

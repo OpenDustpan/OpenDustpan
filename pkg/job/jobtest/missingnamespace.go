@@ -126,7 +126,7 @@ func (r replacedNamespaces) GetNamespace(ctx context.Context, name namespace.Nam
 func namespaceFixture(t *testing.T, h Harness, name, unit string) fixture {
 	t.Helper()
 
-	fence, err := h.Domain.CreateNamespace(t.Context(), namespace.Name(name))
+	fence, err := createNamespace(t, h, namespace.Name(name))
 	if err != nil {
 		t.Fatalf("CreateNamespace(%s) = %v", name, err)
 	}

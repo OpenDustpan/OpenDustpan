@@ -34,6 +34,7 @@ func newLifecycleFixture(t *testing.T, retention time.Duration, wrap func(*mem) 
 			"reader":   {read},
 			"manager":  {read, manage},
 			"operator": {manage, identity.ActionUnitRead},
+			"auditor":  {manage, identity.ActionJobRead},
 		},
 		Sessions: memSessions{m: f.m}, Evaluator: stubEvaluator{}, Notifier: nil, Now: lifecycleNow, Logger: nil,
 		Retention: retention,
@@ -273,6 +274,7 @@ type attachedStore struct {
 	*mem
 
 	objects []identity.Object
+	jobs    []profile.JobUse
 }
 
 func (s attachedStore) Delete(
@@ -280,6 +282,7 @@ func (s attachedStore) Delete(
 ) error {
 	return &profile.InUseError{
 		Profile: "aws-prod", Referrers: nil, Attached: s.objects, AttachedCount: len(s.objects),
+		Jobs: s.jobs, JobsCount: len(s.jobs),
 	}
 }
 
@@ -308,7 +311,45 @@ func TestDeleteNamesReadableObjectsOnly(t *testing.T) {
 			f := newLifecycleFixture(
 				t,
 				0,
-				func(m *mem) profile.Store { return attachedStore{mem: m, objects: objects} },
+				func(m *mem) profile.Store { return attachedStore{mem: m, objects: objects, jobs: nil} },
+			)
+			p := f.create(t)
+
+			err := f.svc.Delete(t.Context(), actor(caller), f.target(profile.RefByID(p.ID)),
+				profile.Removal{IfLatest: 0, Reason: ""})
+			if !errors.Is(err, profile.ErrInUse) || err.Error() != want {
+				t.Errorf("Delete error = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
+// TestDeleteNamesReadableJobsOnly proves that a refused delete names no job of a
+// unit whose jobs the caller may not read, and no job that the server cannot
+// read. It still counts each job.
+func TestDeleteNamesReadableJobsOnly(t *testing.T) {
+	t.Parallel()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "network")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	jobs := []profile.JobUse{{ID: "job-1", Unit: unit}, {ID: "job-damaged", Unit: identity.Object{}}}
+
+	const start, end = "profile aws-prod is in use: jobs that did not end read it: 2",
+		": wait for each one or cancel it, then delete the profile"
+
+	for caller, want := range map[string]string{
+		"operator": start + end, "auditor": start + ", for example job-1" + end,
+	} {
+		t.Run(caller, func(t *testing.T) {
+			t.Parallel()
+
+			f := newLifecycleFixture(
+				t,
+				0,
+				func(m *mem) profile.Store { return attachedStore{mem: m, objects: nil, jobs: jobs} },
 			)
 			p := f.create(t)
 

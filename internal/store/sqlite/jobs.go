@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -291,6 +292,21 @@ func (t *jobTx) UnitNamespace(ctx context.Context, unitID string) (namespace.Nam
 	}
 
 	return namespace.Name(ns), true, nil
+}
+
+// ProfileLive implements jobstore.Tx.
+func (t *jobTx) ProfileLive(ctx context.Context, ns namespace.Name, id profile.ID) (bool, error) {
+	nsID, err := profileNamespaceID(ctx, t.q, ns)
+	if err != nil {
+		return false, err
+	}
+
+	_, err = liveProfile(ctx, t.q, nsID, id)
+	if errors.Is(err, profile.ErrNotFound) {
+		return false, nil
+	}
+
+	return err == nil, err
 }
 
 // HolderOf implements jobstore.Tx.

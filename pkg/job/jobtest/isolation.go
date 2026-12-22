@@ -25,7 +25,7 @@ func testForeignNamespace(t *testing.T, h Harness) {
 	f := setUp(t, h)
 	stored := create(t, h, f, newJob(f.unit, job.OperationPlan, ""), nil)
 
-	other, err := h.Domain.CreateNamespace(t.Context(), "beta")
+	other, err := createNamespace(t, h, "beta")
 	if err != nil {
 		t.Fatalf("CreateNamespace = %v", err)
 	}
@@ -59,7 +59,7 @@ func testUnitIDOfOtherNamespace(t *testing.T, h Harness) {
 
 	f := setUp(t, h)
 
-	other, err := h.Domain.CreateNamespace(t.Context(), "beta")
+	other, err := createNamespace(t, h, "beta")
 	if err != nil {
 		t.Fatalf("CreateNamespace = %v", err)
 	}

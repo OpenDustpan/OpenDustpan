@@ -73,7 +73,7 @@ func RunInventoryRestore(t *testing.T, h Harness, dst inventory.Reader, jobs job
 func otherRestoreUnit(t *testing.T, h Harness, f fixture) fixture {
 	t.Helper()
 
-	fence, err := h.Domain.CreateNamespace(t.Context(), "other")
+	fence, err := createNamespace(t, h, "other")
 	if err != nil {
 		t.Fatalf("CreateNamespace = %v", err)
 	}

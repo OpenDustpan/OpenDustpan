@@ -659,6 +659,10 @@ func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Jo
 		return job.Job{}, false, unitErr
 	}
 
+	if profileErr := checkProfilesLive(ctx, tx, j, req.fence.Namespace); profileErr != nil {
+		return job.Job{}, false, profileErr
+	}
+
 	if limitErr := checkLimits(ctx, tx, j.Spec.Unit.Namespace(), j.Spec.Unit.UnitID()); limitErr != nil {
 		return job.Job{}, false, limitErr
 	}

@@ -29,6 +29,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -383,6 +384,21 @@ func (d *jobDomain) AuditEntries(ctx context.Context, ns namespace.Name) ([]audi
 	slices.SortFunc(out, func(a, b audit.Entry) int { return int(a.Sequence - b.Sequence) })
 
 	return out, nil
+}
+
+// CreateProfile implements jobtest.Domain. It writes the row only, so that the
+// audit log of the case holds the entries of the jobs alone.
+func (d *jobDomain) CreateProfile(ctx context.Context, ns namespace.Name, id string) error {
+	return d.s.ExecForTest(ctx, `INSERT INTO profiles (namespace_id, id, name, latest, created_by, created_at_ms,
+		updated_at_ms, deleted_at_ms, purge_after_ms, deletion_protection)
+		SELECT id, $1, $2, 1, 'al', 1, 1, 0, 0, false FROM namespaces WHERE name = $3`, id, id, ns.String())
+}
+
+// DeleteProfile implements jobtest.Domain.
+func (d *jobDomain) DeleteProfile(ctx context.Context, fence namespace.Fence, id string, e audit.Entry) error {
+	return d.s.Profiles().Delete(ctx, profile.Deletion{
+		Namespace: fence.Namespace, ID: profile.ID(id), Latest: 0, PurgeAfter: e.At.Add(profile.DeletedRetention),
+	}, fence, []audit.Entry{e})
 }
 
 // DamageJobBody implements jobtest.Domain. It writes a body that no decoder

@@ -152,7 +152,7 @@ func testFinalVersionPerNamespace(t *testing.T, h Harness) {
 
 	writeState(t, h, f, true)
 
-	if _, err := h.Domain.CreateNamespace(t.Context(), "beta"); err != nil {
+	if _, err := createNamespace(t, h, "beta"); err != nil {
 		t.Fatalf("CreateNamespace beta: %v", err)
 	}
 

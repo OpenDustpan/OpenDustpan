@@ -80,7 +80,7 @@ func testInventoryQueue(t *testing.T, h Harness, s inventory.Reader) {
 	t.Helper()
 
 	f := setUp(t, h)
-	other, err := h.Domain.CreateNamespace(t.Context(), "other")
+	other, err := createNamespace(t, h, "other")
 	if err != nil {
 		t.Fatalf("CreateNamespace = %v", err)
 	}
@@ -242,7 +242,7 @@ func testInventoryForeignJob(t *testing.T, h Harness, s inventory.Reader) {
 
 	f := setUp(t, h)
 
-	beta, err := h.Domain.CreateNamespace(t.Context(), "beta")
+	beta, err := createNamespace(t, h, "beta")
 	if err != nil {
 		t.Fatalf("CreateNamespace = %v", err)
 	}
@@ -507,7 +507,7 @@ func showsRunning(e *inventory.Entry) bool {
 func testInventoryDelete(t *testing.T, h Harness, s inventory.Reader) {
 	t.Helper()
 
-	fence, err := h.Domain.CreateNamespace(t.Context(), "acme")
+	fence, err := createNamespace(t, h, "acme")
 	if err != nil {
 		t.Fatal(err)
 	}

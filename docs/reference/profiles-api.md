@@ -591,6 +591,11 @@ a collection delete their attachments.
 A delete of an attached profile answers 409 `profile.in-use`. The message has the
 number of attachments and names at most 10 objects that you may read.
 
+A delete of a profile that a job reads answers 409 `profile.in-use` until the job
+ends. This includes a profile that an attached profile imports. The message has the
+number of jobs and names at most 10 jobs that you may read. Wait for each job, or
+cancel it. A job that the server cannot read counts too: cancel it.
+
 A restore of a damaged backup can leave an attachment that the server cannot
 read. A list that holds it answers 400 and names its ID and its version, and no
 part of the list is left out in silence. Delete that attachment with `If-Match:
@@ -705,7 +710,7 @@ errors, `errorCode`.
 | 404 | An unknown namespace, profile, revision, tag or session |
 | 409 | A name in use, or a tag or labels that another request changed at the same time (`profile.conflict`) |
 | 409 | A request with a key whose first request has not ended, or a replay of an open key (`request.idempotency-key-replayed-secret`) |
-| 409 | A delete of a profile that a live profile imports or reads (`profile.in-use`), or of a profile with deletion protection (`profile.deletion-protected`) |
+| 409 | A delete of a profile that a live profile imports or reads, that has an attachment, or that a job reads (`profile.in-use`), or of a profile with deletion protection (`profile.deletion-protected`) |
 | 409 | A restore onto a name that a live profile holds, or of a profile that reads a deleted profile (`profile.conflict`) |
 | 415 | A change of the settings that is not `application/merge-patch+json` or `application/json` |
 | 412 | `If-Match` does not match the newest revision |

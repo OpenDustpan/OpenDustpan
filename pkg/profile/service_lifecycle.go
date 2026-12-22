@@ -63,7 +63,7 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 
 	if len(refs) > 0 {
 		return s.refuseLifecycle(ctx, fence, e, &InUseError{
-			Profile: p.Name, Referrers: refs, Attached: nil, AttachedCount: 0,
+			Profile: p.Name, Referrers: refs, Attached: nil, AttachedCount: 0, Jobs: nil, JobsCount: 0,
 		})
 	}
 
@@ -74,7 +74,7 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 
 	if err = s.store.Delete(ctx, d, fence, []audit.Entry{e}); err != nil {
 		if errors.Is(err, ErrInUse) || errors.Is(err, ErrDeletionProtected) {
-			return s.refuseLifecycle(ctx, fence, e, s.readableAttached(ctx, a, err))
+			return s.refuseLifecycle(ctx, fence, e, s.readableUses(ctx, a, err))
 		}
 
 		return fmt.Errorf("delete profile %s: %w", p.Name, err)
@@ -90,9 +90,9 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 	return nil
 }
 
-// readableAttached returns err with only the attached objects that a may read. A
-// check that cannot answer leaves the object out.
-func (s *Service) readableAttached(ctx context.Context, a *Actor, err error) error {
+// readableUses returns err with only the attached objects and the jobs that a may
+// read. A check that cannot answer leaves the object or the job out.
+func (s *Service) readableUses(ctx context.Context, a *Actor, err error) error {
 	inUse, ok := errors.AsType[*InUseError](err)
 	if !ok {
 		return err
@@ -117,6 +117,14 @@ func (s *Service) readableAttached(ctx context.Context, a *Actor, err error) err
 
 		if s.requireOn(ctx, a, *o, action) == nil {
 			shown.Attached = append(shown.Attached, *o)
+		}
+	}
+
+	shown.Jobs = nil
+
+	for _, j := range inUse.Jobs {
+		if j.Unit.IsUnit() && s.requireOn(ctx, a, j.Unit, identity.ActionJobRead) == nil {
+			shown.Jobs = append(shown.Jobs, j)
 		}
 	}
 
