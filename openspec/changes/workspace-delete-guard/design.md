@@ -5,7 +5,7 @@ The guard exists for a stack. This change gives a workspace the same guard, with
 ## Decisions
 
 1. **Count from the state, and fail closed.** The count has three results: none, some and not readable. A workspace with no state version has none. The result is "none" only for a state of version 4 whose `resources` is a list, whose entries each have a known `mode` and a list `instances`, and whose managed entries have no instance. A deposed instance counts. Each other shape is "not readable": an encrypted state, a missing `resources` or `instances`, an unknown mode or version, text that is not JSON, and a missing blob. "Not readable" needs the override, as resources do. A failed read of the store is an error, and deletes nothing.
-2. **The delete names the state that was counted.** `CheckState` makes a `CheckedState` with the workspace, its state version and the result. The handler uses it for the authorization, and gives the same value to `ForceDelete`. `ForceDelete` does not trust it: for an entry that does not name `unit:delete-forced`, it counts again, as `ForceDelete` of a stack does. The store compares its state version with the current one in the transaction of the delete, and returns `ErrStateChanged` when they differ. So a run that writes resources between the count and the delete cannot lose them, and the caller gets 409 and not a wrong 403.
+2. **The delete names the state that was counted.** `CheckState` makes a `CheckedState` with the workspace, its state version and the result. The handler uses it for the authorization, and gives the same value to `ForceDelete`. `ForceDelete` does not trust it: for an entry that does not name `unit:delete-forced`, it counts again, as `ForceDelete` of a stack does. It first compares the workspace and the state version of the new count with the given ones, and returns `ErrStateChanged` when they differ. Only then does it return `ErrDeleteOverride`. The store compares its state version with the current one in the transaction of the delete, and returns `ErrStateChanged` when they differ. So a run that writes resources between the count and the delete cannot lose them, and the caller gets 409 and not a wrong 403.
 3. **`Delete` becomes two methods.** `SafeDelete` never deletes a workspace with resources or with followers. `ForceDelete` deletes a workspace with resources only when the audit entry names `unit:delete-forced`. The method `Delete` goes away.
 4. **The store gets the delete mode.** `SafeDelete` uses the check for followers in the transaction of the delete, as the normal delete of a stack does. A check in the handler only would miss a follower that is added at the same time.
 5. **`DELETE` stays the forced delete.** With no resources it needs `unit:manage` only, also for a workspace with followers, as today.
@@ -33,13 +33,15 @@ var (
 	ErrStateChanged = errors.New("the state changed during the delete")
 )
 
-// DeleteMode says whether followers stop a delete. The zero value stops it.
+// DeleteMode says which refusals a delete has. The zero value refuses the most.
 type DeleteMode uint8
 
 const (
-	// DeleteSafe refuses a workspace with followers.
+	// DeleteSafe refuses a workspace with resources, with a state that the server
+	// cannot read, or with followers.
 	DeleteSafe DeleteMode = iota
-	// DeleteForced records the number of followers on the audit entry.
+	// DeleteForced refuses a workspace with resources only without the override. It
+	// records the number of followers on the audit entry.
 	DeleteForced
 )
 
@@ -78,12 +80,14 @@ func (s *Service) CheckState(ctx context.Context, ref Ref) (CheckedState, error)
 // ErrNotFound, and then changes nothing.
 func (s *Service) SafeDelete(ctx context.Context, ref Ref, e audit.Entry) error
 
-// ForceDelete soft-deletes the workspace of checked. It returns ErrDeleteOverride,
-// ErrStateChanged, ErrLocked, ErrPendingState, ErrNotFound, or ErrInvalid for a
-// zero checked, and then changes nothing.
+// ForceDelete soft-deletes the workspace of checked. When it counts again, another
+// workspace or state version than the one of checked gives ErrStateChanged, before
+// ErrDeleteOverride. It returns ErrDeleteOverride, ErrStateChanged, ErrLocked,
+// ErrPendingState, ErrNotFound, or ErrInvalid for a zero checked, and then changes
+// nothing.
 func (s *Service) ForceDelete(ctx context.Context, ref Ref, checked CheckedState, e audit.Entry) error
 
-// Store. mode says whether followers stop the delete.
+// Store. mode says which refusals the delete has.
 DeleteWorkspace(ctx context.Context, ref Ref, checked CheckedState, mode DeleteMode, fence namespace.Fence, d inventory.Deletion) error
 ```
 
