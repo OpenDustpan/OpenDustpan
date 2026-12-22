@@ -1910,7 +1910,7 @@ CREATE TABLE mfa_enrollment_codes (
     person_id     TEXT    NOT NULL UNIQUE REFERENCES principals (id),
     digest        TEXT    NOT NULL UNIQUE CHECK (length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'),
     created_by    TEXT    NOT NULL CHECK (length(created_by) BETWEEN 1 AND 128 AND created_by <> person_id),
-    reason        TEXT    NOT NULL CHECK (length(CAST(reason AS BLOB)) BETWEEN 1 AND 1024),
+    reason        TEXT    NOT NULL CHECK (length(reason) BETWEEN 1 AND 500),
     created_at_ms INTEGER NOT NULL,
     expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms - created_at_ms BETWEEN 600000 AND 604800000)
 ) STRICT;

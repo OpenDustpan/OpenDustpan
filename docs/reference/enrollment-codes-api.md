@@ -27,7 +27,7 @@ a store that keeps the codes.
 
 ## Issue a code
 
-The body has one field, `reason`: 1 to 1024 bytes of printable text. The audit
+The body has one field, `reason`: 1 to 500 characters of printable text. The audit
 log keeps it.
 
 ```json
@@ -52,6 +52,9 @@ The answer holds the code:
 - A person has at most one open code. A new code ends the old one.
 - You cannot issue a code for your own account. Another administrator must do
   it.
+- A disabled person and a break-glass account get no code. If you disable a
+  person who has an open code, revoke the code. Else the code works again when
+  you enable the person before the code ends.
 - Your grants must cover each grant of the person.
 
 The setting `mfa.enrollmentCodeLife` gives the life of a new code. The default
@@ -62,7 +65,7 @@ change a code that is open.
 
 | Status | Error code | Cause |
 | --- | --- | --- |
-| 400 | `mfa.enrollment-code-invalid` | The body has no valid reason, or the ID names no person. |
+| 400 | `mfa.enrollment-code-invalid` | The body has no valid reason, the ID names no person, or the person is disabled or is a break-glass account. |
 | 403 | `mfa.fresh-step-required` | The issue has no fresh step. |
 | 403 | `local-user.outside-reach` | Your grants do not cover each grant of the person. |
 | 404 | `mfa.enrollment-code-not-found` | The person has no open code with this ID. |

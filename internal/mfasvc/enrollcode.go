@@ -167,6 +167,10 @@ func (s *EnrollmentCodes) Issue(ctx context.Context, a *Actor, in IssueInput) (I
 		return none, err
 	}
 
+	if err := s.checkEnrollable(ctx, a, refused, in.PersonID); err != nil {
+		return none, err
+	}
+
 	life, err := s.life(ctx)
 	if err != nil {
 		return none, s.refuse(ctx, a.Entry, refused, "the life of a code cannot be read",
@@ -197,6 +201,31 @@ func (s *EnrollmentCodes) Issue(ctx context.Context, a *Actor, in IssueInput) (I
 	}
 
 	return IssuedCode{Text: groupCode(text), EnrollmentCode: code}, nil
+}
+
+// checkEnrollable refuses a principal that needs no enrollment code: a disabled
+// person and a break-glass account, which signs in with its passkey only.
+//
+// Defense in depth: the store refuses both too. This check does not rely on it.
+func (s *EnrollmentCodes) checkEnrollable(ctx context.Context, a *Actor, refused target, personID string) error {
+	// checkTargetReach refused a service with no reach config.
+	p, err := s.reach.Principals.GetPrincipal(ctx, personID)
+
+	switch {
+	case errors.Is(err, principal.ErrNotFound):
+		return s.refuse(ctx, a.Entry, refused, "no such person", fmt.Errorf("%w: %w", mfa.ErrInvalid, err))
+	case err != nil:
+		return s.refuse(ctx, a.Entry, refused, "the person cannot be read",
+			fmt.Errorf("%w: read the person: %w", mfa.ErrUnavailable, err))
+	case !p.DisabledAt.IsZero():
+		return s.refuse(ctx, a.Entry, refused, "the person is disabled",
+			fmt.Errorf("%w: the person is disabled", mfa.ErrInvalid))
+	case p.BreakGlass:
+		return s.refuse(ctx, a.Entry, refused, "the person is a break-glass account",
+			fmt.Errorf("%w: a break-glass account has a passkey only", mfa.ErrInvalid))
+	default:
+		return nil
+	}
 }
 
 // Status returns the open code of the person personID with no text, or

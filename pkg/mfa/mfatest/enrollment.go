@@ -38,12 +38,14 @@ func enrollmentCases() []enrollmentCase {
 		{name: "an issue that Validate refuses changes nothing and appends one denial entry", test: testEnrollInvalid},
 		{name: "a taken ID or digest fails with ErrAlreadyExists and changes nothing", test: testEnrollTaken},
 		{
-			name: "an issue for a principal that is not a person or does not exist fails with ErrInvalid " +
+			name: "an issue for a principal that is not a person, does not exist, is disabled or is a " +
+				"break-glass account fails with ErrInvalid " +
 				"and appends one denial entry",
 			test: testEnrollNotPerson,
 		},
 		{name: "a code works once", test: testEnrollUseOnce},
 		{name: "a wrong code and the code of another person fail with ErrNotFound", test: testEnrollWrong},
+		{name: "the code of a person who is disabled later fails and stays", test: testEnrollUseDisabled},
 		{name: "a code works before its end and not at its end", test: testEnrollExpiry},
 		{name: "of many uses at the same time one wins", test: testEnrollConcurrentUse},
 		{name: "of many issues at the same time one code stays", test: testEnrollConcurrentIssue},
@@ -289,12 +291,52 @@ func testEnrollNotPerson(t *testing.T, s EnrollmentStore) {
 	mustPrincipal(t, s, principalOf("prn-svc", "service-1", principal.KindService))
 	mustPrincipal(t, s, principalOf("prn-agent", principal.AgentSubject, principal.KindAgent))
 
+	glass := principalOf("prn-glass", "glass", principal.KindPerson)
+	glass.BreakGlass = true
+	mustPrincipal(t, s, glass)
+
+	mustPrincipal(t, s, principalOf("prn-off", "off", principal.KindPerson))
+
+	if err := s.DisablePrincipal(t.Context(), "prn-off", entry("off", at(0))); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+
+	for i, id := range []string{"prn-glass", "prn-off"} {
+		object := "not-enrollable:" + id
+
+		err := issueCode(t, s, codeFor(i, id), enrollDigest(i), object)
+		if !errors.Is(err, mfa.ErrInvalid) {
+			t.Fatalf("issue for %s = %v, want ErrInvalid", id, err)
+		}
+
+		wantOneDenial(t, s, object)
+		wantNoCode(t, s, id)
+	}
+
 	for i, id := range []string{"prn-svc", "prn-agent", "prn-missing"} {
 		object := "not-person:" + id
 		wantPersonRefusal(t, "issue for "+id, issueCode(t, s, codeFor(i, id), enrollDigest(i), object), mfa.ErrInvalid)
 		wantOneDenial(t, s, object)
 		wantNoCode(t, s, id)
 	}
+}
+
+func testEnrollUseDisabled(t *testing.T, s EnrollmentStore) {
+	t.Helper()
+	enrollPersons(t, s)
+
+	c := mustIssue(t, s, 1, enrollPerson)
+
+	if err := s.DisablePrincipal(t.Context(), enrollPerson, entry("off", at(0))); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+
+	if err := useCode(t, s, enrollPerson, enrollDigest(1), at(0), "use:off"); !errors.Is(err, mfa.ErrInvalid) {
+		t.Fatalf("use by a disabled person = %v, want ErrInvalid", err)
+	}
+
+	wantOneDenial(t, s, "use:off")
+	wantCode(t, s, c)
 }
 
 func testEnrollUseOnce(t *testing.T, s EnrollmentStore) {
