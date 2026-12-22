@@ -274,7 +274,8 @@ a name. An answer that no grant allowed, for example an administrator's,
 carries no such header.
 
 A job token discovers only the namespace of its job, and only through the
-entitlement set. See [Jobs and agents](../reference/code-rules.md#jobs-and-agents).
+entitlement set. That answer names the grant of the person who started the job,
+also when it is a grant on the namespace or on the installation. See [Jobs and agents](../reference/code-rules.md#jobs-and-agents).
 
 ## Grants on the installation and namespaces
 

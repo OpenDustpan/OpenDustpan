@@ -16,9 +16,20 @@ adds a namespace read to a job token.
   decide the read, as for each other token of that person.
 - Each other organization answers the 404 of an unknown organization, and the
   server writes a denied audit entry.
-- The answer names the grant in the header `X-Dustpan-Grant-Id`.
-- The API of a job shows the limit of its token.
+- The answer names the grant in the header `X-Dustpan-Grant-Id`, also when it is
+  a grant on the namespace or on the installation. It names the item of the token
+  limit in the header `X-Dustpan-Token-Limit-Item`.
+- The API of a job shows the limit of its token in the field `tokenLimit`.
 - The user documentation lists what a job token can do.
+
+Two answers for a person change, because the authorizers now pass the name of a
+grant on:
+
+- The answer of a discovery route carries `X-Dustpan-Grant-Id` when a grant on a
+  collection or on a unit opened it, as the user documentation says.
+- A holder of only such a grant, at a client address outside the IP allowlist,
+  gets 403 from the entitlement set and not 404. The organization list of the
+  Pulumi API still leaves such a namespace out and answers the others.
 
 OpenTofu 1.10, 1.11 and 1.12 make only the entitlement read at start-up. The
 server has no route for the organization read that ADR 428 decision 1 also

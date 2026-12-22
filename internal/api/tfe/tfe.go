@@ -821,6 +821,8 @@ func (h *Handler) serveJobDiscovery(
 		w.Header().Set(access.HeaderDiscoveryGrant, grantID)
 	}
 
+	w.Header().Set(identity.HeaderTokenLimitItem, identity.StartupReadEntitlements)
+
 	route.Serve(w, r, p, obj)
 }
 

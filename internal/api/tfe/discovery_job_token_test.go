@@ -130,6 +130,15 @@ func TestJobTokenDiscovery(t *testing.T) {
 				t.Errorf("%s = %q, want %q", access.HeaderDiscoveryGrant, got, tc.header)
 			}
 
+			item := ""
+			if tc.status == http.StatusOK {
+				item = identity.StartupReadEntitlements
+			}
+
+			if got := rec.Header().Get(identity.HeaderTokenLimitItem); got != item {
+				t.Errorf("%s = %q, want %q", identity.HeaderTokenLimitItem, got, item)
+			}
+
 			if got := countDeniedEntries(entries); got != tc.denied {
 				t.Errorf("%d denied entries, want %d", got, tc.denied)
 			}

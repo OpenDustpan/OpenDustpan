@@ -373,7 +373,9 @@ records `unit:write` with outcome `denied` in the audit log.
 - A job token can also read the entitlement set of the organization of its job,
   because OpenTofu with a `cloud` block reads it at its start. The person who
   started the job must still have a grant that opens the namespace. The answer
-  names that grant in the header `X-Dustpan-Grant-Id`. For another organization,
+  names that grant in the header `X-Dustpan-Grant-Id`, and the item of the token
+  limit, `entitlement-set`, in the header `X-Dustpan-Token-Limit-Item`. The field
+  `tokenLimit` of a job lists each action and each start-up read of its token. For another organization,
   the server answers the 404 of an unknown organization and writes an audit entry
   with the outcome `denied`.
 <!-- code-rule: job.ErrSelfApproval -->
