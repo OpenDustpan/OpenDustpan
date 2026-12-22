@@ -693,7 +693,7 @@ func checkRouteScope(t *testing.T, route pulumi.Route, public map[string]bool) {
 	switch route.Scope {
 	case pulumi.ScopePublic:
 		checkPublicRoute(t, route, public)
-	case pulumi.ScopeAuthorized:
+	case pulumi.ScopeAuthorized, pulumi.ScopeStartupRead:
 		checkAuthorizedRoute(t, route, public)
 	case pulumi.ScopeUpdateLease:
 		checkLeaseRoute(t, route, public)

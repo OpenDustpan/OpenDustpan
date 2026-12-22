@@ -3772,6 +3772,7 @@ func (pkg/identity.Chain).AuthenticateToken(ctx context.Context, token string) (
 func (pkg/identity.JobTokenRule).Authorize(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
 func (pkg/identity.JobTokenRule).AuthorizeStartupRead(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name) (string, error)
 func (pkg/identity.JobTokenRule).DiscoveryGrantID(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name) (string, error)
+func (pkg/identity.JobTokenRule).JobOrganization(ctx context.Context, p pkg/identity.Principal) (pkg/namespace.Name, string, error)
 func (pkg/identity.JobTokenRule).ListObjects(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action) (pkg/identity.Scope, error)
 func (pkg/identity.JobTokenRule).ScopeExact() bool
 func (pkg/identity.JobUnit).Object() pkg/identity.Object
@@ -6519,6 +6520,7 @@ type pkg/identity.Credential string
 type pkg/identity.DeniedError struct{Subject string; Action pkg/identity.Action; Object pkg/identity.Object}
 type pkg/identity.DiscoveryNamer interface{DiscoveryGrantID(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name) (string, error)}
 type pkg/identity.ExactScoper interface{ScopeExact() bool}
+type pkg/identity.JobOrganizationReader interface{JobOrganization(ctx context.Context, p pkg/identity.Principal) (pkg/namespace.Name, string, error)}
 type pkg/identity.JobTokenRule struct{Next pkg/identity.Authorizer; Units pkg/identity.JobUnits; UnitIDs pkg/identity.UnitIDReader}
 type pkg/identity.JobUnit struct{}
 type pkg/identity.JobUnits interface{UnitOfJob(ctx context.Context, jobID string) (pkg/identity.JobUnit, error)}

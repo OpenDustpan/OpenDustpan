@@ -35,6 +35,10 @@ const (
 	// scopes to one update alone. The Authorizer does not run, but the
 	// address gate runs after the token check when one is configured.
 	ScopeUpdateLease
+	// ScopeStartupRead is ScopeAuthorized for a read that the Pulumi CLI makes
+	// at its start. A job token gets an answer of its own type, which holds only
+	// the name of the job and of the organization of the job.
+	ScopeStartupRead
 )
 
 // ObjectResolver returns the authorization object for a request: the
@@ -150,7 +154,7 @@ func (h *Handler) baseRoutes() []Route {
 			// that namespace. An answer that a grant allowed carries the
 			// response header X-Dustpan-Grant-Id with the stable ID of the
 			// grant, never a name.
-			Scope:   ScopeAuthorized,
+			Scope:   ScopeStartupRead,
 			Actions: []identity.Action{identity.ActionCallerRead},
 			Resolve: resolveCurrentUser,
 			Serve:   h.currentUser,
@@ -678,7 +682,7 @@ func (h *Handler) enforce(route Route) http.HandlerFunc {
 		return h.enforcePublic(route)
 	case ScopeUpdateLease:
 		return h.enforceLease(route)
-	case ScopeAuthorized:
+	case ScopeAuthorized, ScopeStartupRead:
 		return h.enforceAuthorized(route)
 	}
 
@@ -815,6 +819,12 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 		// the request.
 		ctx = audit.WithChannel(ctx, sessionauth.AuditChannel(r.WithContext(ctx), channelHeader))
 		r = r.WithContext(ctx)
+
+		if route.Scope == ScopeStartupRead && claimsJob(p) {
+			h.serveJobStartup(w, r, p, route)
+
+			return
+		}
 
 		obj, err := route.Resolve(w, r)
 		if err != nil {

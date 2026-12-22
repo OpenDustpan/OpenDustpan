@@ -33,11 +33,23 @@ type StartupReader interface {
 	AuthorizeStartupRead(ctx context.Context, p Principal, ns namespace.Name) (string, error)
 }
 
+// JobOrganizationReader is an Authorizer that names the organization of the job
+// of a job token.
+type JobOrganizationReader interface {
+	// JobOrganization returns the namespace that holds the unit of the job of the
+	// job token p. It decides the read as AuthorizeStartupRead does, and it
+	// returns the same grant ID and the same errors. It returns an error that
+	// wraps ErrDenied for a principal that is not a job token.
+	JobOrganization(ctx context.Context, p Principal) (namespace.Name, string, error)
+}
+
 var (
 	_ DiscoveryNamer = SelfAllowed{Next: nil, Actions: nil}
 	_ DiscoveryNamer = NamespaceServiceRule{Next: nil}
 	_ DiscoveryNamer = JobTokenRule{Next: nil, Units: nil, UnitIDs: nil}
 	_ StartupReader  = JobTokenRule{Next: nil, Units: nil, UnitIDs: nil}
+
+	_ JobOrganizationReader = JobTokenRule{Next: nil, Units: nil, UnitIDs: nil}
 )
 
 // DiscoveryGrantOf asks a for the grant that lets p discover ns. It returns
@@ -86,29 +98,69 @@ func (r JobTokenRule) DiscoveryGrantID(ctx context.Context, p Principal, ns name
 // Code rule: a job token can read the entitlements of the organization of its
 // job, and of no other organization.
 func (r JobTokenRule) AuthorizeStartupRead(ctx context.Context, p Principal, ns namespace.Name) (string, error) {
-	obj := NamespaceObject(ns)
-	denied := &DeniedError{Subject: p.Subject, Action: ActionNamespaceRead, Object: obj}
+	denied := &DeniedError{Subject: p.Subject, Action: ActionNamespaceRead, Object: NamespaceObject(ns)}
 
-	if !claimsJobToken(p) {
-		return "", denied
-	}
-
-	unit, err := r.unitOfJob(ctx, p)
-
-	switch {
-	case jobTokenRefused(err):
-		return "", denied
-	case err != nil:
-		return "", fmt.Errorf("read the unit of the job of the job token: %w", err)
+	unit, err := r.startupUnit(ctx, p, denied)
+	if err != nil {
+		return "", err
 	}
 
 	if ns == "" || unit.Object().Namespace() != ns {
 		return "", fmt.Errorf("%w: %w", ErrJobTokenOtherUnit, denied)
 	}
 
+	return r.starterReads(ctx, p, unit)
+}
+
+// JobOrganization implements JobOrganizationReader. The namespace comes from the
+// stored job only, so a caller cannot name another one.
+//
+// Code rule: a job token can read the name of its job and of the organization of
+// its job. It reads no other organization and nothing about the person who
+// started the job.
+func (r JobTokenRule) JobOrganization(ctx context.Context, p Principal) (namespace.Name, string, error) {
+	unit, err := r.startupUnit(ctx, p, &DeniedError{
+		Subject: p.Subject, Action: ActionCallerRead, Object: CallerObject(),
+	})
+	if err != nil {
+		return "", "", err
+	}
+
+	id, err := r.starterReads(ctx, p, unit)
+	if err != nil {
+		return "", "", err
+	}
+
+	return unit.Object().Namespace(), id, nil
+}
+
+// startupUnit returns the unit of the live job of p. It returns denied for a
+// principal that is no job token and for a job that the rule refuses.
+func (r JobTokenRule) startupUnit(ctx context.Context, p Principal, denied error) (JobUnit, error) {
+	if !claimsJobToken(p) {
+		return JobUnit{}, denied
+	}
+
+	unit, err := r.unitOfJob(ctx, p)
+
+	switch {
+	case jobTokenRefused(err):
+		return JobUnit{}, denied
+	case err != nil:
+		return JobUnit{}, fmt.Errorf("read the unit of the job of the job token: %w", err)
+	}
+
+	return unit, nil
+}
+
+// starterReads asks Next if the person who started the job may discover the
+// namespace of unit. It returns the ID of the grant that allows it.
+func (r JobTokenRule) starterReads(ctx context.Context, p Principal, unit JobUnit) (string, error) {
+	ns := unit.Object().Namespace()
+	obj := NamespaceObject(ns)
 	p = withoutElevation(p)
 
-	err = r.Next.Authorize(ctx, p, ActionNamespaceRead, obj)
+	err := r.Next.Authorize(ctx, p, ActionNamespaceRead, obj)
 	if err == nil {
 		return "", nil
 	}
@@ -131,7 +183,7 @@ func (r JobTokenRule) AuthorizeStartupRead(ctx context.Context, p Principal, ns 
 	case err != nil:
 		return "", fmt.Errorf("name the grant of the start-up read: %w", err)
 	case id == "":
-		return "", denied
+		return "", &DeniedError{Subject: p.Subject, Action: ActionNamespaceRead, Object: obj}
 	}
 
 	return id, nil

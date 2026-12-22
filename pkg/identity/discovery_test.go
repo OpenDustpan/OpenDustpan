@@ -127,6 +127,17 @@ func TestJobTokenStartupRead(t *testing.T) {
 			if isFault := errors.Is(tc.want, errGrantStore); err != nil && errors.Is(err, identity.ErrDenied) == isFault {
 				t.Fatalf("AuthorizeStartupRead = %v, want a denial only for a refusal", err)
 			}
+
+			// JobOrganization takes no name, so it decides each case but the ones
+			// that name another organization in the same way.
+			if tc.ns != "acme" {
+				return
+			}
+
+			ns, id, err := rule.JobOrganization(t.Context(), tc.p)
+			if !errors.Is(err, tc.want) || id != tc.wantID || (ns == "acme") != (tc.want == nil) || (err != nil && ns != "") {
+				t.Fatalf("JobOrganization = %q, %q, %v; want acme only without an error, %q, %v", ns, id, err, tc.wantID, tc.want)
+			}
 		})
 	}
 }

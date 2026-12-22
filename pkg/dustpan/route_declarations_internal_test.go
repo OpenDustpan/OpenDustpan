@@ -190,7 +190,7 @@ func knownScopes() map[reflect.Type]scopeValues {
 			public: nil, signedIn: ints(int64(runnerpools.ScopeAuthorized)), credential: nil,
 		},
 		reflect.TypeFor[pulumi.Scope](): {
-			public: ints(int64(pulumi.ScopePublic)), signedIn: ints(int64(pulumi.ScopeAuthorized)),
+			public: ints(int64(pulumi.ScopePublic)), signedIn: ints(int64(pulumi.ScopeAuthorized), int64(pulumi.ScopeStartupRead)),
 			credential: ints(int64(pulumi.ScopeUpdateLease)),
 		},
 		reflect.TypeFor[tfe.Scope](): {
