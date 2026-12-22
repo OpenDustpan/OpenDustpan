@@ -469,15 +469,25 @@ Secrets   [][]byte             `json:"secrets,omitempty"`   // each secret that 
   For a leaf with more than one line it sends each line of 4 or more bytes too. It
   adds the JSON-escaped form of each leaf and each line, and the base64 form of each
   leaf, when they are different. A line gets no base64 form.
+- **Computed texts.** An expression can make another text from a secret, for example
+  its upper case or a part of it. The server marks each text, number and key in the
+  result of such an expression, except a literal of the expression and a text at its
+  reads. When a delivered value holds a marked text, the text gets the same forms as a
+  secret. A boolean and a null get none.
 - **Mask limits.** The masker holds 256 values of at most 64 KiB. They also hold the
-  tokens of the job and each whole file. So the server sends at most 192 forms, and
-  64 places stay for the launcher. Each form is at most 64 KiB, so a secret of more
+  tokens of the job and each whole file. So the server sends at most 184 forms with
+  at most 1 MiB in total, and 72 places stay for the launcher: 64 files and 8 tokens.
+  Each form is at most 64 KiB, so a secret of more
   than 48 KiB does not fit, because of its base64 form. Above a limit, `OpenForJob`
   fails with `profile.ErrLimit`, which names the path. The launcher fails the step
   when its masker is full, and never drops a value.
 - **Short secrets.** The masker does not hide a value of 1 to 3 bytes. So
   `OpenForJob` refuses such a secret leaf in an export with `profile.ErrInvalid`,
-  which names the path. An empty secret passes.
+  which names the path. It refuses a computed text of 1 to 3 bytes too. An empty
+  secret passes.
+- **A loaded server.** All expressions of the server share one limit of runs. An open
+  waits for a free run until its time ends, and then fails with
+  `namespace.ErrUnavailable`, so the launcher asks again. It is no denial.
 - **The values file.** The launcher writes `Values` to `profile.tfvars.json` with the
   code of the credential files: on the memory-backed volume, as the step user, with
   mode 0600. It adds `-var-file=<path>` directly after the subcommand when argument 1

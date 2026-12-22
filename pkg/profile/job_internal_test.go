@@ -23,7 +23,7 @@ func exportLeaf(value any) *jobLeaf {
 
 func secretLeaf(value any) *jobLeaf {
 	l := exportLeaf(value)
-	l.marks.secrets = []*jobSecret{{path: "k", from: l.from, text: "s3cret-value"}}
+	l.marks.secrets = []*jobSecret{{path: "k", from: l.from, text: "s3cret-value", derived: false}}
 
 	return l
 }
