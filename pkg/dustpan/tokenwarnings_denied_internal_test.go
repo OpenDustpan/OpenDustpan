@@ -165,7 +165,7 @@ func (s endingStore) Fail(ctx context.Context, c durable.Claim, f durable.Failur
 		s.ended <- err
 	}
 
-	return err //nolint:wrapcheck // The runner compares the error of the store.
+	return err
 }
 
 // runToEnd starts one operation of kind and runs it until it ends.
