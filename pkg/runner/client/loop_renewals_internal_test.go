@@ -57,8 +57,17 @@ func TestRenewalsRefuseALeaseOutOfRange(t *testing.T) {
 			var records bytes.Buffer
 
 			l, err := New(Config{
-				Server: "https://server.example", Transport: noRequestTransport{t: t},
-				RunnerID: "runner-1", Key: key, NextKey: nil, Keys: nil, Release: "1.0.0", Lease: runner.MinLease, Concurrency: 0, Wait: 0, Ticker: func(time.Duration) (<-chan time.Time, func()) {
+				Server:      "https://server.example",
+				Transport:   noRequestTransport{t: t},
+				RunnerID:    "runner-1",
+				Key:         key,
+				NextKey:     nil,
+				Keys:        nil,
+				Release:     "1.0.0",
+				Lease:       runner.MinLease,
+				Concurrency: 0,
+				Wait:        0,
+				Ticker: func(time.Duration) (<-chan time.Time, func()) {
 					t.Error("the loop made a ticker")
 
 					c := make(chan time.Time)
@@ -66,7 +75,8 @@ func TestRenewalsRefuseALeaseOutOfRange(t *testing.T) {
 
 					return c, func() {}
 				},
-				Now: func() time.Time { return time.Unix(0, 0) }, Random: nil,
+				Now:    func() time.Time { return time.Unix(0, 0) },
+				Random: nil,
 				Logger: slog.New(slog.NewTextHandler(&records, nil)),
 			})
 			if err != nil {

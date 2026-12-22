@@ -251,12 +251,12 @@ func testConfig(t *testing.T, srv *fakeServer, ticks *fakeTicks) client.Config {
 
 	return client.Config{
 		Server:      testServer,
-	Transport:   srv,
-	RunnerID:    testRunner,
-	Key:         priv,
+		Transport:   srv,
+		RunnerID:    testRunner,
+		Key:         priv,
 		NextKey:     nil,
 		Keys:        nil,
-	Release:     "0.0.1",
+		Release:     "0.0.1",
 		Concurrency: 0,
 		Lease:       runner.DefaultLease,
 		Wait:        time.Second,
