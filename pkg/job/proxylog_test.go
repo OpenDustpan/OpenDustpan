@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/job"
-	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 )
 
 // TestEndProxyLogsCountsALogOnce checks that a log that ended is not in a
@@ -22,8 +22,8 @@ func TestEndProxyLogsCountsALogOnce(t *testing.T) {
 	// The literals name no field on purpose: exhaustruct requires every field
 	// of a struct literal, and this test needs only the counts.
 	var first, second job.ProxyLog
-	first.Token, first.Session, first.Counts = 1, "rps-1", jobproxy.RecordCounts{Allowed: 2, Refused: 0}
-	second.Token, second.Session, second.Counts = 2, "rps-2", jobproxy.RecordCounts{Allowed: 5, Refused: 0}
+	first.Token, first.Session, first.Counts = 1, "rps-1", proxyrecord.RecordCounts{Allowed: 2, Refused: 0}
+	second.Token, second.Session, second.Counts = 2, "rps-2", proxyrecord.RecordCounts{Allowed: 5, Refused: 0}
 
 	var phase job.Phase
 	phase.ProxyLogs = []job.ProxyLog{first}
@@ -68,7 +68,7 @@ func TestEndProxyLogsCountsALogOnce(t *testing.T) {
 func TestCountProxyRecords(t *testing.T) {
 	t.Parallel()
 
-	one := jobproxy.RecordCounts{Allowed: 1, Refused: 1}
+	one := proxyrecord.RecordCounts{Allowed: 1, Refused: 1}
 	at := time.Date(2026, time.December, 21, 10, 0, 0, 0, time.UTC)
 
 	for name, tt := range map[string]struct {
@@ -110,7 +110,7 @@ func TestCountProxyRecords(t *testing.T) {
 func TestABatchFitsAChunk(t *testing.T) {
 	t.Parallel()
 
-	if jobproxy.MaxBatchBytes > job.MaxLogChunk {
-		t.Errorf("a batch has at most %d bytes and a chunk %d", jobproxy.MaxBatchBytes, job.MaxLogChunk)
+	if proxyrecord.MaxBatchBytes > job.MaxLogChunk {
+		t.Errorf("a batch has at most %d bytes and a chunk %d", proxyrecord.MaxBatchBytes, job.MaxLogChunk)
 	}
 }

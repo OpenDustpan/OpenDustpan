@@ -13,7 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
-	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -79,7 +79,7 @@ func fullJob(t *testing.T) job.Job {
 					RulesDigest: "ee",
 					OpenedAt:    at,
 					EndedAt:     at.Add(time.Minute),
-					Counts:      jobproxy.RecordCounts{Allowed: 7, Refused: 8},
+					Counts:      proxyrecord.RecordCounts{Allowed: 7, Refused: 8},
 					Log: &job.LogRef{
 						ID: "jlv-9", ItemKey: "ik-9", Version: 1, Chunks: 2, SHA256: "", Size: 70, CreatedAt: at,
 						ClosedAt: at, ExpiresAt: at, RedactedAt: at, ReplacedBy: "", Matches: 0, Replaces: "",

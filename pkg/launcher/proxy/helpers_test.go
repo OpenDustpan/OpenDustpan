@@ -28,6 +28,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
@@ -122,7 +123,7 @@ func (s *sink) Write(recs []proxy.Record) error {
 	defer s.mu.Unlock()
 
 	for i := range recs {
-		if recs[i].Part == jobproxy.PartStart {
+		if recs[i].Part == proxyrecord.PartStart {
 			s.starts = append(s.starts, recs[i])
 		} else {
 			s.recs = append(s.recs, recs[i])

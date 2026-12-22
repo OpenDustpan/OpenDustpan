@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
@@ -237,7 +237,7 @@ func (c *sessionConn) refuse(method, host string) error {
 
 	err := c.blocked.Write(proxy.Record{
 		ID:        0,
-		Part:      jobproxy.PartRefused,
+		Part:      proxyrecord.PartRefused,
 		Job:       "",
 		Phase:     "",
 		Unit:      "",

@@ -12,7 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 )
 
 const (
@@ -159,10 +159,10 @@ func TestQueueWaitsBetweenBatches(t *testing.T) {
 		e.wait(queueInterval - time.Millisecond)
 		e.want("at the end of the interval", []int64{1})
 
-		e.put(jobproxy.MaxBatchRecords, "/a")
+		e.put(proxyrecord.MaxBatchRecords, "/a")
 
 		got := e.sink.got()
-		if len(got) != 2 || len(got[1]) != jobproxy.MaxBatchRecords {
+		if len(got) != 2 || len(got[1]) != proxyrecord.MaxBatchRecords {
 			t.Fatalf("%d batches with a full batch in the interval, want 2", len(got))
 		}
 
@@ -272,17 +272,17 @@ func TestQueueFinalErrorLoss(t *testing.T) {
 
 	for name, tt := range map[string]struct {
 		err  error
-		part jobproxy.RecordPart
+		part proxyrecord.RecordPart
 		to   peer
 		lost bool
 	}{
-		"refused, a refusal":         {ErrRecordsRefused, jobproxy.PartRefused, toHost, true},
-		"refused, an end":            {ErrRecordsRefused, jobproxy.PartEnd, toHost, true},
-		"refused, the server":        {ErrRecordsRefused, jobproxy.PartEnd, toServer, false},
-		"ended, a start":             {ErrRecordsEnded, jobproxy.PartStart, toHost, true},
-		"ended, a refusal":           {ErrRecordsEnded, jobproxy.PartRefused, toHost, true},
-		"ended, an end":              {ErrRecordsEnded, jobproxy.PartEnd, toHost, false},
-		"ended, start to the server": {ErrRecordsEnded, jobproxy.PartStart, toServer, false},
+		"refused, a refusal":         {ErrRecordsRefused, proxyrecord.PartRefused, toHost, true},
+		"refused, an end":            {ErrRecordsRefused, proxyrecord.PartEnd, toHost, true},
+		"refused, the server":        {ErrRecordsRefused, proxyrecord.PartEnd, toServer, false},
+		"ended, a start":             {ErrRecordsEnded, proxyrecord.PartStart, toHost, true},
+		"ended, a refusal":           {ErrRecordsEnded, proxyrecord.PartRefused, toHost, true},
+		"ended, an end":              {ErrRecordsEnded, proxyrecord.PartEnd, toHost, false},
+		"ended, start to the server": {ErrRecordsEnded, proxyrecord.PartStart, toServer, false},
 	} {
 		// The record waits when the error comes, or comes after it.
 		for _, before := range []error{nil, tt.err} {

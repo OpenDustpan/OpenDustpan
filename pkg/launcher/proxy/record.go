@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 )
 
 // DefaultRecordBuffer is the number of records that the job proxy keeps when
@@ -86,7 +87,7 @@ const (
 	ReasonTimeout Reason = "timeout"
 	// ReasonRecordsUnavailable: a sink of the records stopped, so the job proxy does
 	// not send the request.
-	ReasonRecordsUnavailable Reason = Reason(jobproxy.RecordReasonRecordsUnavailable)
+	ReasonRecordsUnavailable Reason = Reason(proxyrecord.RecordReasonRecordsUnavailable)
 )
 
 // slotsPerRequest is the number of records that one request can make: a start
@@ -101,7 +102,7 @@ type Record struct {
 	// ID counts the requests of the job proxy from 1. The start and the end of a
 	// request have the same ID.
 	ID        int64
-	Part      jobproxy.RecordPart
+	Part      proxyrecord.RecordPart
 	Job       string
 	Phase     string
 	Unit      string
@@ -139,7 +140,7 @@ type queued struct {
 }
 
 // Records is the sink of the records. The job proxy gives it the records in
-// order, in batches of 1 to jobproxy.MaxBatchRecords. After an error it gives the
+// order, in batches of 1 to proxyrecord.MaxBatchRecords. After an error it gives the
 // same batch again, with no other record in it. An error that wraps
 // ErrRecordsRefused or ErrRecordsEnded is final: the job proxy gives no more
 // records, and it refuses each new request. Write must not keep recs.
@@ -313,7 +314,7 @@ func (q *recordQueue) add(r queued) {
 func (q *recordQueue) drop(r *queued) {
 	q.used--
 
-	late := r.rec.Part == jobproxy.PartEnd && errors.Is(q.final, ErrRecordsEnded)
+	late := r.rec.Part == proxyrecord.PartEnd && errors.Is(q.final, ErrRecordsEnded)
 	if r.to != toServer && !late {
 		q.lost++
 	}
@@ -350,7 +351,7 @@ func (q *recordQueue) next() []Record {
 
 		for i := range q.waiting {
 			size += q.waiting[i].size
-			if i == jobproxy.MaxBatchRecords || (i > 0 && size > maxBatchBytes) {
+			if i == proxyrecord.MaxBatchRecords || (i > 0 && size > maxBatchBytes) {
 				break
 			}
 
@@ -487,7 +488,7 @@ func (q *recordQueue) full() bool {
 // fills reports whether the records that wait reach a limit of a batch. The caller
 // holds the lock.
 func (q *recordQueue) fills() bool {
-	return len(q.waiting) >= jobproxy.MaxBatchRecords || q.bytes > maxBatchBytes
+	return len(q.waiting) >= proxyrecord.MaxBatchRecords || q.bytes > maxBatchBytes
 }
 
 // rest waits for d, or until early is true after a wake. It returns false when

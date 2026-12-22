@@ -13,7 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
-	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 )
 
 // JobBackup is what a SQL store gives the job backup case: the store that
@@ -153,7 +153,7 @@ func backedUpProxyLogs() []job.ProxyLog {
 			RulesDigest: digest,
 			OpenedAt:    at,
 			EndedAt:     at.Add(time.Minute),
-			Counts:      jobproxy.RecordCounts{Allowed: 2, Refused: 1},
+			Counts:      proxyrecord.RecordCounts{Allowed: 2, Refused: 1},
 			Log: &job.LogRef{
 				ID: "jlv-1", ItemKey: "ik-1", Version: 1, Chunks: 1, SHA256: "", Size: 9, CreatedAt: at,
 				ClosedAt: at.Add(time.Minute), ExpiresAt: at.Add(time.Hour), RedactedAt: time.Time{}, ReplacedBy: "",
@@ -162,7 +162,7 @@ func backedUpProxyLogs() []job.ProxyLog {
 		},
 		{
 			Token: 2, Owner: "runner-2", Session: "rps-2", RulesDigest: digest, OpenedAt: at, EndedAt: time.Time{},
-			Counts: jobproxy.RecordCounts{Allowed: 0, Refused: 0}, Log: nil,
+			Counts: proxyrecord.RecordCounts{Allowed: 0, Refused: 0}, Log: nil,
 		},
 	}
 }

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -30,7 +30,7 @@ const sendTimeout = 10 * time.Second
 // proxy.ErrRecordsRefused or proxy.ErrRecordsEnded is final; after any other error
 // the job proxy sends the batch again.
 type RecordSender interface {
-	SendRecords(ctx context.Context, seq int, records []jobproxy.Record) error
+	SendRecords(ctx context.Context, seq int, records []proxyrecord.Record) error
 }
 
 // SessionSender sends the records with the key of a proxy session.
@@ -49,7 +49,7 @@ func NewSessionSender(client *session.Client, id string, key ed25519.PrivateKey)
 // SendRecords implements RecordSender. Only a refusal of the runner protocol that
 // a later try cannot change is final. A load balancer can answer 403 or 404 for a
 // short time, and a proof can fail until a clock is right again.
-func (s *SessionSender) SendRecords(ctx context.Context, seq int, records []jobproxy.Record) error {
+func (s *SessionSender) SendRecords(ctx context.Context, seq int, records []proxyrecord.Record) error {
 	req := protocol.ProxyRecordsRequest{Records: make([]protocol.ProxyRecord, len(records))}
 
 	for i := range records {
@@ -146,7 +146,7 @@ type serverSink struct {
 
 // Write implements proxy.Records.
 func (s *serverSink) Write(recs []proxy.Record) error {
-	out := make([]jobproxy.Record, len(recs))
+	out := make([]proxyrecord.Record, len(recs))
 	for i := range recs {
 		out[i] = serverRecord(&recs[i])
 	}
@@ -172,10 +172,19 @@ func (s *serverSink) Write(recs []proxy.Record) error {
 // serverRecord returns the form of r for the server. A method, a host or a path
 // that a record must not hold is empty there, so a hostile request of a step
 // cannot make the server refuse a batch.
-func serverRecord(r *proxy.Record) jobproxy.Record {
-	return jobproxy.Record{
-		ID: r.ID, Part: r.Part, Time: r.Time, Operation: r.Operation, Mode: r.Mode, Method: r.Method,
-		Host: r.Host, Path: r.Path, Rule: r.RuleID, Reason: jobproxy.RecordReason(r.Reason),
-		Status: r.Status, Bytes: r.Bytes,
+func serverRecord(r *proxy.Record) proxyrecord.Record {
+	return proxyrecord.Record{
+		ID:        r.ID,
+		Part:      r.Part,
+		Time:      r.Time,
+		Operation: proxyrecord.Operation(r.Operation),
+		Mode:      proxyrecord.Mode(r.Mode),
+		Method:    r.Method,
+		Host:      r.Host,
+		Path:      r.Path,
+		Rule:      r.RuleID,
+		Reason:    proxyrecord.RecordReason(r.Reason),
+		Status:    r.Status,
+		Bytes:     r.Bytes,
 	}.Clean()
 }
