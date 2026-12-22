@@ -171,6 +171,13 @@ func (s *Service) open(ctx context.Context, sink notify.Sink) (string, notify.De
 
 	dest, err := s.sealer.OpenDestination(ctx, sink, sealed)
 	if err != nil {
+		// The sink and its secrets are two reads. A change between them, for
+		// example a rotation of the signing keys, is a conflict and not a URL
+		// that a person must set again.
+		if now, getErr := s.Get(ctx, sink.Scope.Name(), sink.ID); getErr == nil && now.Version != sink.Version {
+			return "", notify.Destination{}, fmt.Errorf("test sink: open secrets: %w", notify.ErrConflict)
+		}
+
 		return "", notify.Destination{}, fmt.Errorf("test sink: open secrets: %w", err)
 	}
 

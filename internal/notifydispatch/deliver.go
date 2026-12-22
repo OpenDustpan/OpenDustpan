@@ -233,12 +233,16 @@ func (r *run) send(ctx context.Context, n notify.Notification) string {
 	})
 }
 
-// changedSince reports whether the stored sink has another version than sink.
-// It reports false when it cannot read the sink.
+// changedSince reports whether the stored sink may have another version than
+// sink. A read that fails decides nothing, so it also reports true, and the
+// limit on the attempts ends the retries. A deleted sink reports false.
 func (r *run) changedSince(ctx context.Context, sink notify.Sink) bool {
 	now, err := r.d.findSink(ctx, r.scope, sink.ID)
+	if err != nil {
+		return !errors.Is(err, notify.ErrNotFound)
+	}
 
-	return err == nil && now.Version != sink.Version
+	return now.Version != sink.Version
 }
 
 // secretsOf returns the secrets that a sender needs: the access token of a

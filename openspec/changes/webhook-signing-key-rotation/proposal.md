@@ -52,7 +52,7 @@ Depends on:
 
 Where the path still costs the person time or surprises them:
 
-- The receiver must split `Dustpan-Signature` at the comma before the rotation starts. The guide says so.
+- The receiver must split `Dustpan-Signature` at the comma before the rotation starts. It is the first step of the guide.
 - A person must read the destination to learn the ID of the old key. The list has the oldest key first.
 
 ## ADR check
@@ -67,9 +67,15 @@ Where the path still costs the person time or surprises them:
 - Effect: this change builds decision 22. The rule that a key is not the place of a sink follows from "the receiver refuses no delivery".
 - Conflict: none.
 
+**ADR 149: Hardening of the operations ADRs** (not owner-tagged).
+
+- Decision 12: "a change of the kind, the target or the secrets of a sink makes a new destination that the creators of its subscriptions did not approve", and "A change of only the name of a sink suspends and skips nothing."
+- Effect: a signing key is a secret of the sink. With this rule, each step of a rotation suspends the subscriptions and skips the pending deliveries, against ADR 145 decision 22.
+- Conflict: yes. RFC 148 holds the question. This change must not merge before the owner decides.
+
 ## Open questions
 
-none
+- Does a change of only the signing keys of a webhook suspend its subscriptions (ADR 149 decision 12)? RFC 148. The owner decides.
 
 Questions considered and answered:
 

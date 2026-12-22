@@ -117,6 +117,8 @@ func (s Sink) Validate() error {
 	case len(s.SecretRefs) > MaxSinkSecrets || slices.ContainsFunc(s.SecretRefs, badRef):
 		return fmt.Errorf("%w: a sink has at most %d secrets, each an identifier of at most %d bytes", ErrInvalid,
 			MaxSinkSecrets, MaxRefLen)
+	case repeats(s.SecretRefs):
+		return fmt.Errorf("%w: each secret of a sink has its own identifier", ErrInvalid)
 	}
 
 	if err := s.validPlatform(); err != nil {
@@ -133,6 +135,13 @@ func (s Sink) Validate() error {
 	default:
 		return fmt.Errorf("%w: unknown sink kind %q", ErrInvalid, s.Kind)
 	}
+}
+
+// repeats reports whether two refs of refs are the same.
+func repeats(refs []string) bool {
+	sorted := slices.Sorted(slices.Values(refs))
+
+	return len(slices.Compact(sorted)) != len(refs)
 }
 
 // ValidateWrite is Validate plus the host allowlist of WebhookHost and

@@ -7,7 +7,7 @@ A sink names its secret items by refs in a fixed order: the URL first, then the 
 1. **No new port method and no schema change.** An add writes the sink with one more ref and one new sealed item. A delete writes it with one ref less, and the store deletes the item.
 2. **One rule for "another place".** `notify.Sink.SendsElsewhere` holds the rule, and both SQL stores and the memory store of the suite call it.
 3. **The ID of a key is its ref.** A ref is random, names one value for good, and is no secret.
-4. **The dispatcher reads again.** The sink and its secrets are two reads. When the secrets do not open and the sink has another version by then, the attempt is temporary.
+4. **The dispatcher reads again.** The sink and its secrets are two reads. When the secrets do not open and the sink has another version by then, or the read of the version fails, the attempt is temporary.
 
 ## Layers (defense in depth)
 
@@ -21,4 +21,6 @@ A sink names its secret items by refs in a fixed order: the URL first, then the 
 
 ## Risks
 
-- A person who deletes the old key too early makes the receiver refuse requests. The deliveries retry for a day before the subscription is suspended, so the person can still give the receiver the new key.
+- A person who deletes the old key too early makes the receiver refuse requests. An answer 400, 401 or 403 abandons the delivery at once. The guide says to remove the old key from the receiver before the test, and how to redeliver.
+- A receiver that compares the whole header refuses each message as soon as there are two keys. The guide makes this its first step.
+- The restore of an older backup brings back a key that a person deleted after it.

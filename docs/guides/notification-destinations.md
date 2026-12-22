@@ -125,17 +125,23 @@ The body is JSON with the fields `schemaVersion`, `id`, `type`, `scope`,
 
 ## Rotate the signing key
 
-A webhook can have two signing keys for as long as your receiver needs to move
-to the new one. No message is lost, and each subscription keeps sending.
+A webhook can have two signing keys while your receiver moves to the new one.
+Each subscription stays active during the rotation.
 
-1. Read the destination and note the `id` of the old key in `signingKeys`:
+1. Make your receiver ready for two signatures. While there are two keys,
+   `Dustpan-Signature` has two values with a comma between them,
+   `v1=<old>,v1=<new>`. The receiver must split the header at the comma and
+   accept the request when one value matches its key. A receiver that compares
+   the whole header refuses each message from step 3 on.
+
+2. Read the destination and note the `id` of the old key in `signingKeys`:
 
    ```sh
    curl -H "Authorization: token $DUSTPAN_TOKEN" \
      https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks/snk-...
    ```
 
-2. Add the second key. Save the `signingKey` of the answer: the server shows it
+3. Add the second key. Save the `signingKey` of the answer: the server shows it
    once.
 
    ```sh
@@ -143,18 +149,21 @@ to the new one. No message is lost, and each subscription keeps sending.
      https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks/snk-.../signing-keys
    ```
 
-   From now on, `Dustpan-Signature` has two values with a comma between them,
-   `v1=<old>,v1=<new>`. Your receiver must split the header at the comma and
-   accept the request when one value matches its key.
+4. Give your receiver the new key and delete the old key from it. Then send a
+   test message. When the receiver accepts it, the receiver uses the new key. A
+   receiver that still has the old key accepts the test too, so check that you
+   deleted it.
 
-3. Give your receiver the new key. Then send a test message.
-
-4. Delete the old key:
+5. Delete the old key:
 
    ```sh
    curl -X DELETE -H "Authorization: token $DUSTPAN_TOKEN" \
      https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks/snk-.../signing-keys/itm-...
    ```
+
+If your receiver refuses a message with 400, 401 or 403, the server does not
+send that message again. Fix the receiver, then
+[redeliver the message](#send-a-delivery-again).
 
 If someone else knows the old key, do all the steps at once: your receiver
 accepts requests that this person signs until it stops using the old key.

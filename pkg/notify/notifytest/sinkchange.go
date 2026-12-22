@@ -297,6 +297,7 @@ func testSinkSecretRefs(t *testing.T, h Harness) {
 			s,
 			[]notify.SealedSecret{secret(t.Context(), s, "itm-x")},
 		},
+		{"the URL item in the place of the signing key", withRefs(s, "itm-snk-1-url", "itm-snk-1-url"), nil},
 		{"a new sink with no value", sink("snk-2", shop), nil},
 		{
 			"a new sink that names the ref of another sink",
@@ -479,4 +480,46 @@ func refsOf(sealed []notify.SealedSecret) []string {
 	}
 
 	return out
+}
+
+// testChatTokenChangeSuspends checks that a new access token of a chat sink
+// suspends the subscriptions of the sink and skips their pending deliveries: a
+// token names the account that the messages go to.
+func testChatTokenChangeSuspends(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := setup(t, h)
+	chat := withRefs(chatSink("snk-1"), "itm-chat-url", "itm-chat-token")
+
+	if err := h.Subscriptions.PutSink(t.Context(), chat, fresh(t.Context(), chat), fence, manage()); err != nil {
+		t.Fatalf("PutSink: %v", err)
+	}
+
+	if err := h.Subscriptions.PutSubscription(t.Context(), subscription("snk-1"), fence, manage()); err != nil {
+		t.Fatalf("PutSubscription: %v", err)
+	}
+
+	enqueue(t, h, fence, delivery("dlv-1", "ntf-1", now()))
+
+	next := withRefs(chat, "itm-chat-url", "itm-chat-token-2")
+	next.Version = 1
+
+	err := h.Subscriptions.PutSink(
+		t.Context(),
+		next,
+		[]notify.SealedSecret{secret(t.Context(), next, "itm-chat-token-2")},
+		fence,
+		manage(),
+	)
+	if err != nil {
+		t.Fatalf("PutSink with a new access token: %v", err)
+	}
+
+	if s := subscriptionOf(t, h, "sub-1"); s.State != notify.SubscriptionStateSuspended {
+		t.Fatalf("subscription after a new access token is %s, want suspended", s.State)
+	}
+
+	if got := states(history(t, h, shop)); got != "[dlv-1=skipped]" {
+		t.Fatalf("deliveries after a new access token = %s, want skipped", got)
+	}
 }

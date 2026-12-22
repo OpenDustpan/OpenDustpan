@@ -67,7 +67,12 @@ func (s *Service) AddSigningKey(
 		return AddedSigningKey{}, fmt.Errorf("add a signing key: %w", err)
 	}
 
-	if next, err = s.putKeys(ctx, c, ns, keyChange{sink: next, sealed: sealed, verb: "add-signing-key", key: ref}); err != nil {
+	if next, err = s.putKeys(
+		ctx,
+		c,
+		ns,
+		keyChange{sink: next, sealed: sealed, verb: "add-signing-key", key: ref},
+	); err != nil {
 		return AddedSigningKey{}, err
 	}
 
@@ -135,6 +140,12 @@ func (s *Service) putKeys(ctx context.Context, c *Caller, ns namespace.Name, ch 
 	fence, err := s.fence(ctx, ns)
 	if err != nil {
 		return notify.Sink{}, err
+	}
+
+	// Defense in depth: the store checks the sink too. This check stays so that
+	// a stored host that the allowlist refuses today gives its own error.
+	if err = ch.sink.ValidateWrite(); err != nil {
+		return notify.Sink{}, fmt.Errorf("change the signing keys: %w", err)
 	}
 
 	e := s.entryWith(c, ns, ch.sink.ID, ch.verb, audit.OutcomeSuccess)

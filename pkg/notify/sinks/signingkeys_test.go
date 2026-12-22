@@ -1,14 +1,17 @@
 package sinks_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/notify/sinks"
@@ -29,8 +32,13 @@ func TestRotateSigningKey(t *testing.T) {
 	}
 
 	if ids := added.Sink.SigningKeyIDs(); !slices.Equal(ids, []string{oldID, added.ID}) || added.Value == hook.SigningKey ||
-		len(added.Value) != 64 || added.Sink.Version != 2 {
-		t.Fatalf("added = keys %v at version %d, want the old key, then the new one, at version 2", ids, added.Sink.Version)
+		len(added.Value) != 64 ||
+		added.Sink.Version != 2 {
+		t.Fatalf(
+			"added = keys %v at version %d, want the old key, then the new one, at version 2",
+			ids,
+			added.Sink.Version,
+		)
 	}
 
 	checkKeysOfTest(t, f, hook.Sink.ID, hook.SigningKey, added.Value)
@@ -40,7 +48,8 @@ func TestRotateSigningKey(t *testing.T) {
 	}
 
 	got, err := f.svc.Get(t.Context(), shop, hook.Sink.ID)
-	if err != nil || !slices.Equal(got.SigningKeyIDs(), []string{added.ID}) || got.SecretRefs[0] != hook.Sink.SecretRefs[0] {
+	if err != nil || !slices.Equal(got.SigningKeyIDs(), []string{added.ID}) ||
+		got.SecretRefs[0] != hook.Sink.SecretRefs[0] {
 		t.Fatalf("sink after the rotation = %+v (%v), want the URL and the new key", got, err)
 	}
 
@@ -78,14 +87,26 @@ func checkKeyEntries(t *testing.T, f fixture, hook sinks.Created, added sinks.Ad
 	for i := range f.store.entries {
 		e := f.store.entries[i]
 
-		if text := fmt.Sprintf("%+v", e); strings.Contains(text, added.Value) || strings.Contains(text, hook.SigningKey) {
+		if text := fmt.Sprintf(
+			"%+v",
+			e,
+		); strings.Contains(text, added.Value) ||
+			strings.Contains(text, hook.SigningKey) {
 			t.Errorf("the entry %s holds a signing key", e.Action)
 		}
 
 		if key, ok := want[e.Action]; ok {
-			if e.Reason != "signing key: "+key || e.ObjectID != hook.Sink.ID || e.Subject != f.caller.Principal.Subject {
-				t.Errorf("entry %s = reason %q of %s by %s, want key %s of %s", e.Action, e.Reason, e.ObjectID, e.Subject,
-					key, hook.Sink.ID)
+			if e.Reason != "signing key: "+key || e.ObjectID != hook.Sink.ID ||
+				e.Subject != f.caller.Principal.Subject {
+				t.Errorf(
+					"entry %s = reason %q of %s by %s, want key %s of %s",
+					e.Action,
+					e.Reason,
+					e.ObjectID,
+					e.Subject,
+					key,
+					hook.Sink.ID,
+				)
 			}
 
 			delete(want, e.Action)
@@ -250,5 +271,91 @@ func TestReceiverAcceptsBothKeysDuringARotation(t *testing.T) {
 
 	if err = notify.Verify([][]byte{[]byte("another key")}, h, body, now); !errors.Is(err, notify.ErrSignature) {
 		t.Errorf("Verify with another key = %v, want ErrSignature", err)
+	}
+}
+
+// overtakenStore changes the sink one time, before the first write or before
+// the first read of the secrets, as another person who rotates the keys.
+type overtakenStore struct {
+	*fakeStore
+
+	atSecrets bool
+	once      sync.Once
+}
+
+func (s *overtakenStore) overtake(id string) {
+	s.once.Do(func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		sink := s.sinks[id]
+		sink.Version++
+		sink.SecretRefs = append(slices.Clone(sink.SecretRefs), "itm-other")
+		s.sinks[id] = sink
+		s.secrets[id] = nil
+	})
+}
+
+func (s *overtakenStore) PutSink(
+	ctx context.Context, sink notify.Sink, secrets []notify.SealedSecret, fence namespace.Fence, e audit.Entry,
+) error {
+	if !s.atSecrets {
+		s.overtake(sink.ID)
+	}
+
+	return s.fakeStore.PutSink(ctx, sink, secrets, fence, e)
+}
+
+func (s *overtakenStore) SinkSecrets(
+	ctx context.Context,
+	scope notify.Scope,
+	id string,
+) ([]notify.SealedSecret, error) {
+	if s.atSecrets {
+		s.overtake(id)
+	}
+
+	return s.fakeStore.SinkSecrets(ctx, scope, id)
+}
+
+// TestOvertakenRotationIsAConflict proves that a change of the keys never
+// undoes a change that another person made at the same time, and that a test
+// during a rotation says so and does not blame the URL.
+func TestOvertakenRotationIsAConflict(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		atSecrets bool
+		call      func(svc *sinks.Service, c *sinks.Caller, id string) error
+	}{
+		"add a key": {false, func(svc *sinks.Service, c *sinks.Caller, id string) error {
+			_, err := svc.AddSigningKey(t.Context(), c, shop, id)
+
+			return err
+		}},
+		"send a test": {true, func(svc *sinks.Service, c *sinks.Caller, id string) error {
+			_, err := svc.SendTest(t.Context(), c, shop, id)
+
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t, nil)
+			hook := makeHook(t, f)
+
+			cfg := config(f.store, fakeNamespaces{notHome: false}, f.hook)
+			cfg.Store = &overtakenStore{fakeStore: f.store, atSecrets: tc.atSecrets, once: sync.Once{}}
+
+			svc, err := sinks.NewService(cfg)
+			if err != nil {
+				t.Fatalf("NewService: %v", err)
+			}
+
+			if err = tc.call(svc, f.caller, hook.Sink.ID); !errors.Is(err, notify.ErrConflict) {
+				t.Fatalf("err = %v, want ErrConflict", err)
+			}
+		})
 	}
 }
