@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,12 +26,13 @@ import (
 const (
 	fakeAccess = "fake.value-1"
 	measured   = `[{"name":"a.x","max":11,"unit":"ms","scope":"load"}]`
-	firstPage  = "GET /repos/o/r/issues?creator=github-actions%5Bbot%5D&page=1&per_page=50&state=open"
+	firstPage  = "GET /repos/o/r/issues?creator=github-actions%5Bbot%5D&direction=asc&page=1&per_page=25&sort=created&state=open"
 	summary    = "| a.x | max | 11 | 10 | ms | load | 42 |"
 	overBody   = "a.x is over its budget in run 42.\n"
 )
 
-// answer is a status and a body of the fake server.
+// answer is a status and a body of the fake server. With the status 0, the body
+// is the complete answer with its status line and its headers.
 type answer struct {
 	status int
 	body   string
@@ -103,12 +105,32 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if got.status == 0 {
+		if err := writeRaw(w, got.body); err != nil {
+			f.calls = append(f.calls, "write failed")
+		}
+
+		return
+	}
+
 	w.Header().Set("Location", "https://other.example/")
 	w.WriteHeader(got.status)
 
 	if _, err := io.WriteString(w, got.body); err != nil {
 		f.calls = append(f.calls, "write failed")
 	}
+}
+
+// writeRaw writes the bytes of text and closes the connection.
+func writeRaw(w http.ResponseWriter, text string) error {
+	conn, _, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return fmt.Errorf("take the connection: %w", err)
+	}
+
+	_, err = io.WriteString(conn, text)
+
+	return errors.Join(err, conn.Close())
 }
 
 // client makes the client of the binary for the test server: the same rules,
@@ -164,7 +186,7 @@ func budget(peak string) string {
 
 // issue is an entry of the list with a title, an author and more fields.
 func issue(title, login, kind, more string) string {
-	return `{"number":7,"title":"` + title + `","user":{"login":"` + login + `","type":"` + kind + `"}` + more + `}`
+	return `{"number":7,"title":"` + title + `","state":"open","user":{"login":"` + login + `","type":"` + kind + `"}` + more + `}`
 }
 
 func ownIssue(title string) string { return issue(title, "github-actions[bot]", "Bot", "") }
@@ -317,14 +339,52 @@ func TestHostileAnswers(t *testing.T) {
 			answer{http.StatusOK, `[]` + strings.Repeat(" ", egress.MaxBodyBytes)},
 			egresshttp.ErrTooLarge.Error(), 1,
 		},
+		{
+			"redirect to the same host", "POST ",
+			answer{0, "HTTP/1.1 307 Temporary Redirect\r\nLocation: /other\r\n\r\n"},
+			egress.ErrRefused.Error(), 2,
+		},
+		{
+			"token in the location", "list",
+			answer{0, "HTTP/1.1 302 Found\r\nLocation: https://other.example/" + fakeAccess + "\r\n\r\n"},
+			egress.ErrRefused.Error(), 1,
+		},
+		{
+			"token in a location that is not a URL", "list",
+			answer{0, "HTTP/1.1 302 Found\r\nLocation: ht!tp://%zz/" + fakeAccess + "\r\n\r\n"},
+			"[token]", 1,
+		},
+		{"token as the status code", "list", answer{0, "HTTP/1.1 " + fakeAccess + " x\r\n\r\n"}, "[token]", 1},
+		{"token in the status line", "list", answer{0, "bad " + fakeAccess + "\r\n\r\n"}, "[token]", 1},
+		{"token as a header", "list", answer{0, "HTTP/1.1 200 OK\r\n" + fakeAccess + "\r\n\r\n"}, "[token]", 1},
+		{
+			"token as the transfer encoding", "list",
+			answer{0, "HTTP/1.1 200 OK\r\nTransfer-Encoding: " + fakeAccess + "\r\n\r\n"},
+			"[token]", 1,
+		},
+		{
+			"token as the content length", "list",
+			answer{0, "HTTP/1.1 200 OK\r\nContent-Length: " + fakeAccess + "\r\n\r\n"},
+			"[token]", 1,
+		},
+		{
+			"token at the cut", "POST ",
+			answer{http.StatusForbidden, strings.Repeat("x", maxQuoted-len("unexpected status 403: ")-8) + fakeAccess},
+			`x[token]"`, 2,
+		},
+		{
+			"long number in the list", "list",
+			answer{http.StatusOK, `[{"number":` + strings.Repeat("1", 5000) + `}]`},
+			strings.Repeat("1", maxQuoted-len("json: cannot unmarshal number ")) + `"`, 1,
+		},
 		{"other success status", "POST ", answer{http.StatusOK, `{}`}, "unexpected status 200", 2},
 		{"no list", "list", answer{http.StatusForbidden, `[]`}, "unexpected status 403", 1},
-		{"new line in the answer", "POST ", answer{http.StatusForbidden, "boom\n::error::forged"}, `"boom\n::error::forged"`, 2},
-		{"token in the answer", "POST ", answer{http.StatusForbidden, "bad " + fakeAccess}, `"bad [token]"`, 2},
+		{"new line in the answer", "POST ", answer{http.StatusForbidden, "boom\n::error::forged"}, `boom\n::error::forged"`, 2},
+		{"token in the answer", "POST ", answer{http.StatusForbidden, "bad " + fakeAccess}, `bad [token]"`, 2},
 		{
 			"long answer", "POST ",
 			answer{http.StatusForbidden, strings.Repeat("x", 5000)},
-			`403: "` + strings.Repeat("x", maxQuoted) + `"`, 2,
+			`403: ` + strings.Repeat("x", maxQuoted-len("unexpected status 403: ")) + `"`, 2,
 		},
 	} {
 		server := newFakeGitHub(t)
@@ -343,8 +403,9 @@ func TestHostileAnswers(t *testing.T) {
 			)
 		}
 
-		if strings.Contains(got.stdout+got.stderr, fakeAccess) {
-			t.Errorf("%s: the output holds the token", tc.name)
+		// A part of the token is too much.
+		if strings.Contains(got.stdout+got.stderr, fakeAccess[:6]) {
+			t.Errorf("%s: the output holds a part of the token: %.900s", tc.name, got.stderr)
 		}
 	}
 }
@@ -360,6 +421,87 @@ func TestHostilePages(t *testing.T) {
 	if got.status != statusFailed || !strings.Contains(got.stderr, "more issue pages") ||
 		len(server.calls) != maxPages {
 		t.Errorf("exit %d after %d requests, want %d: %s", got.status, len(server.calls), maxPages, got.stderr)
+	}
+}
+
+// An incomplete entry can be our issue, so the job must not open it again.
+func TestHostileEntries(t *testing.T) {
+	t.Parallel()
+
+	const complete = `{"number":7,"title":"x","state":"open","user":{"login":"github-actions[bot]","type":"Bot"}}`
+
+	for _, tc := range []struct{ name, old, changed string }{
+		{"null", complete, `null`},
+		{"no number", `"number":7,`, ``},
+		{"number 0", `"number":7`, `"number":0`},
+		{"number below 0", `"number":7`, `"number":-7`},
+		{"no title", `"title":"x",`, ``},
+		{"no state", `"state":"open",`, ``},
+		{"closed", `"open"`, `"closed"`},
+		{"no author", `"user":{"login":"github-actions[bot]","type":"Bot"}`, `"user":null`},
+		{"no login", `"login":"github-actions[bot]",`, ``},
+		{"no type", `,"type":"Bot"`, ``},
+	} {
+		// The incomplete entry comes after a complete one.
+		server := newFakeGitHub(t, `[`+complete+`,`+strings.Replace(complete, tc.old, tc.changed, 1)+`]`)
+
+		got := runCheck(t, budget("10"), measured, "42", server.tracker)
+		if got.status != statusFailed || !strings.Contains(got.stderr, errEntry.Error()) || len(server.calls) != 1 {
+			t.Errorf("%s: exit %d after the requests %q: %s", tc.name, got.status, server.calls, got.stderr)
+		}
+	}
+}
+
+// Comment and Close refuse a bad number without help from the list.
+func TestHostileNumbers(t *testing.T) {
+	t.Parallel()
+
+	server := newFakeGitHub(t)
+
+	client, err := server.tracker()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.client.CloseIdleConnections()
+
+	for _, number := range []int{0, -7} {
+		if err := client.Comment(t.Context(), number, "x"); !errors.Is(err, errNumber) {
+			t.Errorf("Comment(%d) = %v, want errNumber", number, err)
+		}
+
+		if err := client.Close(t.Context(), number, "x"); !errors.Is(err, errNumber) {
+			t.Errorf("Close(%d) = %v, want errNumber", number, err)
+		}
+	}
+
+	if len(server.calls) != 0 {
+		t.Errorf("requests = %q, want none", server.calls)
+	}
+}
+
+// A failed read of the list is not repeated for the next title.
+func TestFindFailsOnce(t *testing.T) {
+	t.Parallel()
+
+	server := newFakeGitHub(t)
+	server.answers["list"] = answer{http.StatusBadGateway, ""}
+
+	client, err := server.tracker()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.client.CloseIdleConnections()
+
+	for _, title := range []string{"a", "b"} {
+		if got, err := client.Find(t.Context(), title); !errors.Is(err, errStatus) {
+			t.Errorf("Find(%q) = %v, %v, want errStatus", title, got, err)
+		} else if errors.Unwrap(err) != nil {
+			t.Error("the error gives its cause, and the text of the cause can hold the token")
+		}
+	}
+
+	if len(server.calls) != 1 {
+		t.Errorf("requests = %q, want one", server.calls)
 	}
 }
 
