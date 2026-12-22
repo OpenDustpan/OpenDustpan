@@ -50,7 +50,7 @@ type Config struct {
 	Blobs      *Blobs
 	// Getter returns the Getter for the fetch that the job of in started. The
 	// audit entry of a refused address names the job.
-	Getter func(in source.FetchInput) Getter
+	Getter func(ctx context.Context, in source.FetchInput) (Getter, error)
 	// Timeout bounds the transfer of one pack from the Git host into the blob
 	// store. The zero value means DefaultTimeout.
 	Timeout time.Duration
@@ -192,13 +192,18 @@ func (f *Fetch) store(ctx context.Context, in source.FetchInput, s *source.Snaps
 		return source.Failed(errContentNeeded.Error(), errContentNeeded)
 	}
 
+	getter, err := f.cfg.Getter(ctx, in)
+	if err != nil {
+		return fmt.Errorf("prepare a fetch: %w", err)
+	}
+
 	// Each attempt has a blob of its own, so a late worker never changes a pack
 	// that a launcher reads.
 	ref := Ref{
 		NamespaceID: in.NamespaceID, Namespace: fence.Namespace, Snapshot: in.Snapshot, Blob: source.NewPackBlob(),
 	}
 
-	size, sum, err := f.transfer(ctx, in, s.Request, ref)
+	size, sum, err := f.transfer(ctx, getter, s.Request, ref)
 	if err != nil {
 		f.discard(ctx, ref)
 
@@ -245,7 +250,7 @@ var errStopped = errors.New("the fetch of the code ended")
 
 // transfer writes the pack of r to the blob ref, while the Git host sends it.
 func (f *Fetch) transfer(
-	ctx context.Context, in source.FetchInput, r source.Request, ref Ref,
+	ctx context.Context, getter Getter, r source.Request, ref Ref,
 ) (int64, string, error) {
 	// The Getter bounds the network only. This limit also ends a blob store that
 	// takes no more data.
@@ -275,7 +280,7 @@ func (f *Fetch) transfer(
 
 	counted := &meter{to: pw, sum: sha256.New(), size: 0}
 
-	size, sum, err := f.cfg.Getter(in).Fetch(ctx, r, counted)
+	size, sum, err := getter.Fetch(ctx, r, counted)
 	if err == nil {
 		err = counted.check(size, sum)
 	}

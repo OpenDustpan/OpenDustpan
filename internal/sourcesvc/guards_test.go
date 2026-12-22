@@ -234,6 +234,17 @@ func TestDefaultAttempts(t *testing.T) {
 	w.checkFailure(t, durable.DefaultMaxAttempts-1, "too many attempts")
 }
 
+func TestNoGetter(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+	w.limit, w.getterErr = 2, errBusy
+
+	if err := w.run(t, w.input(t), 0); !errors.Is(err, errBusy) || final(err) || w.calls != 0 {
+		t.Errorf("the fetch = %v with %d calls, want an error that can pass and no call", err, w.calls)
+	}
+}
+
 // TestOutOfScope proves that a refused key has an audit entry.
 func TestOutOfScope(t *testing.T) {
 	t.Parallel()
@@ -316,7 +327,7 @@ func TestMissingDependency(t *testing.T) {
 	b := w.blobs(t)
 
 	good := sourcesvc.Config{
-		Store: w.store, Namespaces: w, Blobs: b, Getter: func(source.FetchInput) sourcesvc.Getter { return w },
+		Store: w.store, Namespaces: w, Blobs: b, Getter: func(context.Context, source.FetchInput) (sourcesvc.Getter, error) { return w, nil },
 		Logger: slog.New(slog.DiscardHandler), Timeout: 0,
 	}
 	if _, err := sourcesvc.NewFetch(good); err != nil {

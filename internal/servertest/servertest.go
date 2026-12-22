@@ -839,6 +839,7 @@ func explicitStoreOptions(store *postgres.Store, wrapper secret.Wrapper, logger 
 		// The sweep poll and report flow needs the sweep store.
 		dustpan.WithScanStore(store.UnmanagedScans()),
 		dustpan.WithSourceFilters(store.SourceFilters()),
+		dustpan.WithSourceSnapshots(store.SourceSnapshots()),
 		dustpan.WithTrustRules(store.TrustRules()),
 		dustpan.WithJobStore(store.Jobs()),
 		dustpan.WithJobTokenStore(store.JobTokens()),
