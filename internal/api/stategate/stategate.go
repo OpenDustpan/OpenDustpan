@@ -453,12 +453,18 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 	// The gates did refuse this write, and only the record of it is lost. The
 	// client may still send the write again, so the answer is the same. The
 	// audit entry names the refusal.
-	if code, ok := unrecordedRefusal(err); ok && (lost || belowMinimum) {
+	if code, ok := unrecordedRefusal(err); ok {
 		log.WarnContext(ctx, "state write refused, but the store did not take the decision record",
 			slog.String("object", w.Unit.String()), slog.String("code", code), slog.Any("error", err))
 		record(ctx, refusedReason(code)+UnrecordedText)
 
-		return Outcome{Allowed: false, Unavailable: err, Refusal: nil, Code: "", Detail: "", Record: ""}
+		if lost || belowMinimum {
+			return Outcome{Allowed: false, Unavailable: err, Refusal: nil, Code: "", Detail: "", Record: ""}
+		}
+
+		// Any other error of the store is no reason to send the write again.
+		// The entry is written, so refuse gets no recorder.
+		return refuse(ctx, log, w, nil, notDecided(ctx, log, err))
 	}
 
 	if lost {
