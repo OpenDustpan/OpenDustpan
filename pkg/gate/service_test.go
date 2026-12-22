@@ -46,10 +46,19 @@ func (subjects) Subject(_ context.Context, p identity.Principal) (gate.Subject, 
 func newService(t *testing.T) *gate.Service {
 	t.Helper()
 
-	svc, err := gate.NewService(gate.ServiceConfig{
+	svc, err := newServiceWithProducers(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return svc
+}
+
+func newServiceWithProducers(producers []gate.Producer) (*gate.Service, error) {
+	return gate.NewService(gate.ServiceConfig{
 		Store:      stubStore{Store: nil},
 		Engine:     stubEngine{Engine: nil},
-		Producers:  nil,
+		Producers:  producers,
 		Units:      stubUnits{},
 		Subjects:   subjects{},
 		Fences:     stubFences{},
@@ -59,11 +68,6 @@ func newService(t *testing.T) *gate.Service {
 		Now:        nil,
 		Log:        slog.New(slog.DiscardHandler),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return svc
 }
 
 func TestNewServiceNeedsPorts(t *testing.T) {
@@ -104,8 +108,13 @@ func jobWrite(t *testing.T, unit string, passedApply, planLock bool) gate.Change
 	t.Helper()
 
 	return gate.Change{
-		Point: gate.PointStateWrite, Namespace: "acme",
-		Ref: gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""}, Source: "",
+		Point:     gate.PointStateWrite,
+		Namespace: "acme",
+		Ref: gate.ChangeRef{
+			Kind: gate.ChangeStateWrite,
+			ID:   "",
+		},
+		Source: gate.SourceFacts{Kind: "", Ref: "", Protected: false, Commit: "", UpstreamUnit: ""},
 		Subject: gate.Subject{
 			ID:                "job:42",
 			PrincipalID:       "",
@@ -119,9 +128,15 @@ func jobWrite(t *testing.T, unit string, passedApply, planLock bool) gate.Change
 				Ref: "", RefProtected: false, EventSource: "",
 			},
 		},
-		Author: "alice", Operation: gate.OperationLock, Units: []identity.Object{unitObject(t, unit)},
-		Holders: nil, PlanLock: planLock, BreakGlass: "",
-		Fence: namespace.Fence{Namespace: "acme", FailoverVersion: 1}, State: nil,
+		Author:     "alice",
+		Operation:  gate.OperationLock,
+		Units:      []identity.Object{unitObject(t, unit)},
+		Holders:    nil,
+		PlanLock:   planLock,
+		BreakGlass: "",
+		Fence:      namespace.Fence{Namespace: "acme", FailoverVersion: 1},
+		State:      nil,
+		PathSets:   nil,
 	}
 }
 
@@ -179,10 +194,10 @@ func TestEvaluateNotImplementedFailsClosed(t *testing.T) {
 	t.Parallel()
 
 	c := jobWrite(t, "net", true, false)
-	c.Point = gate.PointChangePlanned
+	c.Point = gate.PointChangePropose
 
 	if _, err := newService(t).Evaluate(t.Context(), c); !errors.Is(err, gate.ErrUnavailable) {
-		t.Fatalf("Evaluate(change.planned) = %v, want ErrUnavailable", err)
+		t.Fatalf("Evaluate(change.propose) = %v, want ErrUnavailable", err)
 	}
 }
 
