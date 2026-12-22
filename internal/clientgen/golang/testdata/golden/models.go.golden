@@ -191,6 +191,7 @@ const (
 	ErrorCodeGitHostAppBudgetSpent                 ErrorCode = "git-host.app-budget-spent"
 	ErrorCodeGitHostAppNoRotation                  ErrorCode = "git-host.app-no-rotation"
 	ErrorCodeGitHostAppNotRegistered               ErrorCode = "git-host.app-not-registered"
+	ErrorCodeGitHostConnectionInUse                ErrorCode = "git-host.connection-in-use"
 	ErrorCodeGitHostInstallationNotAssigned        ErrorCode = "git-host.installation-not-assigned"
 	ErrorCodeGitHostLinkAccountInvalid             ErrorCode = "git-host.link-account-invalid"
 	ErrorCodeGitHostLinkBodyInvalid                ErrorCode = "git-host.link-body-invalid"

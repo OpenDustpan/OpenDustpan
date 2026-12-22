@@ -410,8 +410,9 @@ func TestGitHostConnectionInUse(t *testing.T) {
 	r := e.send(t, http.MethodDelete, hostConnectionsPath+"/"+id, "")
 	wantHost(t, r, http.StatusConflict)
 
-	if !strings.Contains(r.body, forge.ErrConnectionInUse.Error()) {
-		t.Fatalf("answer = %s, want the repair", r.body)
+	if !strings.Contains(r.body, forge.ErrConnectionInUse.Error()) ||
+		!strings.Contains(r.body, `"`+errcode.GitHostConnectionInUse+`"`) {
+		t.Fatalf("answer = %s, want the repair and the code", r.body)
 	}
 }
 

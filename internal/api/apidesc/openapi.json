@@ -3541,6 +3541,7 @@
           "git-host.app-budget-spent",
           "git-host.app-no-rotation",
           "git-host.app-not-registered",
+          "git-host.connection-in-use",
           "git-host.installation-not-assigned",
           "git-host.link-account-invalid",
           "git-host.link-body-invalid",

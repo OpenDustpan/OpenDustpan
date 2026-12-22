@@ -202,9 +202,10 @@ func classifyGitHostConflict(err error) (failure, bool) {
 		return fail(http.StatusConflict, "the address rules of the server refuse the API address of the GitHub App: "+
 			"ask the operator to change the address or the allowed ranges"), true
 	case errors.Is(err, forge.ErrConnectionExists), errors.Is(err, forge.ErrConnectionLimit),
-		errors.Is(err, forge.ErrDefaultConnection), errors.Is(err, forge.ErrRegistrationInUse),
-		errors.Is(err, forge.ErrConnectionInUse):
+		errors.Is(err, forge.ErrDefaultConnection), errors.Is(err, forge.ErrRegistrationInUse):
 		return fail(http.StatusConflict, rootText(err)), true
+	case errors.Is(err, forge.ErrConnectionInUse):
+		return failCoded(http.StatusConflict, forge.ErrConnectionInUse.Error(), errcode.GitHostConnectionInUse), true
 	case errors.Is(err, forge.ErrNoRotation):
 		return failCoded(http.StatusConflict, forge.ErrNoRotation.Error(), errcode.GitHostAppNoRotation), true
 	case errors.Is(err, forge.ErrVersionConflict):
@@ -260,7 +261,6 @@ func rootText(err error) string {
 	for _, sentinel := range []error{
 		forge.ErrConnectionNotFound, forge.ErrAssignmentNotFound, forge.ErrNoRegistration,
 		forge.ErrConnectionExists, forge.ErrConnectionLimit, forge.ErrDefaultConnection, forge.ErrRegistrationInUse,
-		forge.ErrConnectionInUse,
 	} {
 		if errors.Is(err, sentinel) {
 			return sentinel.Error()

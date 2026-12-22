@@ -126,7 +126,7 @@ GitHub" for the permissions of the app.
 | 400 | `If-Match` is not one version in quotes. The error code is `request.if-match-invalid` |
 | 404 | An object that does not exist, or no registration |
 | 409 | `confirm-rotation` when no rotation window is open |
-| 409 | A conflict. Examples: a second connection to one installation, the default connection, a registration in use, no registration for a new connection. Also a delete of a connection that a stack, a workspace or an open job names. Also the installation that the operator did not assign to the namespace, for create and for check. Also a check when the server cannot open the stored key of the app. Also a check when the address rules refuse the address of the app |
+| 409 | A conflict. Examples: a second connection to one installation, the default connection, a registration in use, no registration for a new connection. Also a delete of a connection that a stack, a workspace or an open job names: the error code is `git-host.connection-in-use`. Also the installation that the operator did not assign to the namespace, for create and for check. Also a check when the server cannot open the stored key of the app. Also a check when the address rules refuse the address of the app |
 | 412 | `If-Match` does not match the version |
 | 413 | The body is larger than 64 KiB |
 | 422 | GitHub refused the credential |

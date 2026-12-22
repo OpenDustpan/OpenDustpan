@@ -11,7 +11,7 @@ The server SHALL refuse to delete a Git host connection while the settings of a 
 
 #### Scenario: The settings of a workspace name the connection
 - **WHEN** a person deletes a connection that the settings of a workspace name
-- **THEN** the server answers 409, and the connection stays
+- **THEN** the server answers 409 with the code `git-host.connection-in-use`, and the connection stays
 
 #### Scenario: The settings change
 - **WHEN** no settings and no open job name the connection any more, and the person deletes it again
