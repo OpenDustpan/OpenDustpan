@@ -1972,6 +1972,25 @@ func (q *Queries) CountPasskeys(ctx context.Context, principalID string) (int64,
 	return count, err
 }
 
+const countPendingConfigVersions = `-- name: CountPendingConfigVersions :one
+SELECT COUNT(*) FROM configuration_versions
+WHERE workspace_id = ?1 AND state = 'pending' AND upload_expires_at_ms > ?2
+`
+
+type CountPendingConfigVersionsParams struct {
+	WorkspaceID string
+	NowMs       int64
+}
+
+// The versions of a workspace that wait for an upload whose capability is
+// valid at now_ms.
+func (q *Queries) CountPendingConfigVersions(ctx context.Context, arg CountPendingConfigVersionsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countPendingConfigVersions, arg.WorkspaceID, arg.NowMs)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countPendingStateVersions = `-- name: CountPendingStateVersions :one
 SELECT COUNT(*)
 FROM state_versions
@@ -2138,6 +2157,17 @@ WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
 
 func (q *Queries) CountRegistryKeys(ctx context.Context, namespace string) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countRegistryKeys, namespace)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countRemoteRuns = `-- name: CountRemoteRuns :one
+SELECT COUNT(*) FROM remote_runs WHERE workspace_id = ?1
+`
+
+func (q *Queries) CountRemoteRuns(ctx context.Context, workspaceID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countRemoteRuns, workspaceID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -4094,6 +4124,15 @@ func (q *Queries) DeleteCollectionMembersOfUnit(ctx context.Context, unitID stri
 	return err
 }
 
+const deleteConfigVersionsOfWorkspace = `-- name: DeleteConfigVersionsOfWorkspace :exec
+DELETE FROM configuration_versions WHERE workspace_id = ?1
+`
+
+func (q *Queries) DeleteConfigVersionsOfWorkspace(ctx context.Context, workspaceID string) error {
+	_, err := q.db.ExecContext(ctx, deleteConfigVersionsOfWorkspace, workspaceID)
+	return err
+}
+
 const deleteDeletedInventory = `-- name: DeleteDeletedInventory :execrows
 DELETE FROM inventory_deleted
 WHERE tool = ? AND unit_id = ?
@@ -5371,6 +5410,15 @@ func (q *Queries) DeleteRegistryKey(ctx context.Context, arg DeleteRegistryKeyPa
 	return result.RowsAffected()
 }
 
+const deleteRemoteRunsOfWorkspace = `-- name: DeleteRemoteRunsOfWorkspace :exec
+DELETE FROM remote_runs WHERE workspace_id = ?1
+`
+
+func (q *Queries) DeleteRemoteRunsOfWorkspace(ctx context.Context, workspaceID string) error {
+	_, err := q.db.ExecContext(ctx, deleteRemoteRunsOfWorkspace, workspaceID)
+	return err
+}
+
 const deleteRole = `-- name: DeleteRole :execrows
 UPDATE roles SET deleted_at_ms = ? WHERE id = ? AND deleted_at_ms IS NULL
 `
@@ -6154,6 +6202,32 @@ func (q *Queries) EndMembershipsOfPrincipal(ctx context.Context, arg EndMembersh
 	return err
 }
 
+const endRemoteRun = `-- name: EndRemoteRun :execrows
+UPDATE remote_runs SET end_state = ?1, reason = ?2, ended_at_ms = ?3
+WHERE id = ?4 AND end_state = ''
+`
+
+type EndRemoteRunParams struct {
+	EndState  string
+	Reason    string
+	EndedAtMs int64
+	ID        string
+}
+
+// Ends a run one time. A run that ended stays as it is.
+func (q *Queries) EndRemoteRun(ctx context.Context, arg EndRemoteRunParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, endRemoteRun,
+		arg.EndState,
+		arg.Reason,
+		arg.EndedAtMs,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const endRestore = `-- name: EndRestore :execrows
 UPDATE restores
 SET state = ?, error = ?, ended_at_ms = ?, dev_report = ?, maintenance_entered = 0
@@ -6772,6 +6846,39 @@ func (q *Queries) FinishBackup(ctx context.Context, arg FinishBackupParams) (int
 		arg.State,
 		arg.Error,
 		arg.EndedAtMs,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const finishConfigVersion = `-- name: FinishConfigVersion :execrows
+UPDATE configuration_versions
+SET state = ?1, body_sha256 = ?2, uploaded_at_ms = ?3,
+    file_set = ?4, reason = ?5
+WHERE id = ?6 AND state = 'pending'
+`
+
+type FinishConfigVersionParams struct {
+	State        string
+	BodySha256   []byte
+	UploadedAtMs int64
+	FileSet      string
+	Reason       string
+	ID           string
+}
+
+// Stores the result of the upload of a version that waits. The first upload
+// takes the version.
+func (q *Queries) FinishConfigVersion(ctx context.Context, arg FinishConfigVersionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, finishConfigVersion,
+		arg.State,
+		arg.BodySha256,
+		arg.UploadedAtMs,
+		arg.FileSet,
+		arg.Reason,
 		arg.ID,
 	)
 	if err != nil {
@@ -7783,6 +7890,32 @@ func (q *Queries) GetCollectionNameByID(ctx context.Context, arg GetCollectionNa
 	var name string
 	err := row.Scan(&name)
 	return name, err
+}
+
+const getConfigVersion = `-- name: GetConfigVersion :one
+SELECT id, workspace_id, created_by, created_at_ms, speculative, state, upload_digest, upload_expires_at_ms,
+       uploaded_at_ms, body_sha256, file_set, reason
+FROM configuration_versions WHERE id = ?1
+`
+
+func (q *Queries) GetConfigVersion(ctx context.Context, id string) (ConfigurationVersion, error) {
+	row := q.db.QueryRowContext(ctx, getConfigVersion, id)
+	var i ConfigurationVersion
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.CreatedBy,
+		&i.CreatedAtMs,
+		&i.Speculative,
+		&i.State,
+		&i.UploadDigest,
+		&i.UploadExpiresAtMs,
+		&i.UploadedAtMs,
+		&i.BodySha256,
+		&i.FileSet,
+		&i.Reason,
+	)
+	return i, err
 }
 
 const getCoveringManualLocks = `-- name: GetCoveringManualLocks :one
@@ -9694,6 +9827,39 @@ func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveCla
 	return i, err
 }
 
+const getLiveConfigVersion = `-- name: GetLiveConfigVersion :one
+SELECT v.id, v.workspace_id, v.created_by, v.created_at_ms, v.speculative, v.state, v.upload_digest,
+       v.upload_expires_at_ms, v.uploaded_at_ms, v.body_sha256, v.file_set, v.reason
+FROM configuration_versions AS v JOIN workspaces AS w ON w.id = v.workspace_id
+WHERE v.id = ?1 AND w.namespace = ?2 AND w.deleted_at_ms IS NULL
+`
+
+type GetLiveConfigVersionParams struct {
+	ID        string
+	Namespace string
+}
+
+// One version of a live workspace of the namespace.
+func (q *Queries) GetLiveConfigVersion(ctx context.Context, arg GetLiveConfigVersionParams) (ConfigurationVersion, error) {
+	row := q.db.QueryRowContext(ctx, getLiveConfigVersion, arg.ID, arg.Namespace)
+	var i ConfigurationVersion
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.CreatedBy,
+		&i.CreatedAtMs,
+		&i.Speculative,
+		&i.State,
+		&i.UploadDigest,
+		&i.UploadExpiresAtMs,
+		&i.UploadedAtMs,
+		&i.BodySha256,
+		&i.FileSet,
+		&i.Reason,
+	)
+	return i, err
+}
+
 const getLiveProfileByID = `-- name: GetLiveProfileByID :one
 SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
        deletion_protection
@@ -9750,6 +9916,36 @@ func (q *Queries) GetLiveProfileByName(ctx context.Context, arg GetLiveProfileBy
 		&i.DeletedAtMs,
 		&i.PurgeAfterMs,
 		&i.DeletionProtection,
+	)
+	return i, err
+}
+
+const getLiveRemoteRun = `-- name: GetLiveRemoteRun :one
+SELECT r.id, r.workspace_id, r.configuration_version_id, r.created_by, r.created_at_ms, r.message, r.end_state,
+       r.reason, r.ended_at_ms
+FROM remote_runs AS r JOIN workspaces AS w ON w.id = r.workspace_id
+WHERE r.id = ?1 AND w.namespace = ?2 AND w.deleted_at_ms IS NULL
+`
+
+type GetLiveRemoteRunParams struct {
+	ID        string
+	Namespace string
+}
+
+// One run of a live workspace of the namespace.
+func (q *Queries) GetLiveRemoteRun(ctx context.Context, arg GetLiveRemoteRunParams) (RemoteRun, error) {
+	row := q.db.QueryRowContext(ctx, getLiveRemoteRun, arg.ID, arg.Namespace)
+	var i RemoteRun
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.ConfigurationVersionID,
+		&i.CreatedBy,
+		&i.CreatedAtMs,
+		&i.Message,
+		&i.EndState,
+		&i.Reason,
+		&i.EndedAtMs,
 	)
 	return i, err
 }
@@ -11341,6 +11537,28 @@ func (q *Queries) GetRegistryRelease(ctx context.Context, arg GetRegistryRelease
 		&i.PublishedAtMs,
 		&i.StoredFilesJson,
 		&i.ReleaseState,
+	)
+	return i, err
+}
+
+const getRemoteRun = `-- name: GetRemoteRun :one
+SELECT id, workspace_id, configuration_version_id, created_by, created_at_ms, message, end_state, reason, ended_at_ms
+FROM remote_runs WHERE id = ?1
+`
+
+func (q *Queries) GetRemoteRun(ctx context.Context, id string) (RemoteRun, error) {
+	row := q.db.QueryRowContext(ctx, getRemoteRun, id)
+	var i RemoteRun
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.ConfigurationVersionID,
+		&i.CreatedBy,
+		&i.CreatedAtMs,
+		&i.Message,
+		&i.EndState,
+		&i.Reason,
+		&i.EndedAtMs,
 	)
 	return i, err
 }
@@ -14117,6 +14335,38 @@ func (q *Queries) InsertChangeOrderUnit(ctx context.Context, arg InsertChangeOrd
 	return err
 }
 
+const insertConfigVersion = `-- name: InsertConfigVersion :exec
+INSERT INTO configuration_versions (
+    id, workspace_id, created_by, created_at_ms, speculative, state, upload_digest, upload_expires_at_ms
+) VALUES (
+    ?1, ?2, ?3, ?4, ?5,
+    'pending', ?6, ?7
+)
+`
+
+type InsertConfigVersionParams struct {
+	ID                string
+	WorkspaceID       string
+	CreatedBy         string
+	CreatedAtMs       int64
+	Speculative       bool
+	UploadDigest      []byte
+	UploadExpiresAtMs int64
+}
+
+func (q *Queries) InsertConfigVersion(ctx context.Context, arg InsertConfigVersionParams) error {
+	_, err := q.db.ExecContext(ctx, insertConfigVersion,
+		arg.ID,
+		arg.WorkspaceID,
+		arg.CreatedBy,
+		arg.CreatedAtMs,
+		arg.Speculative,
+		arg.UploadDigest,
+		arg.UploadExpiresAtMs,
+	)
+	return err
+}
+
 const insertDeletedInventory = `-- name: InsertDeletedInventory :exec
 INSERT INTO inventory_deleted (namespace, tool, unit_id, name, deleted_at_ms, purge_after_ms)
 VALUES (?, ?, ?, ?, ?, ?)
@@ -16199,6 +16449,40 @@ func (q *Queries) InsertRegistryRelease(ctx context.Context, arg InsertRegistryR
 		arg.ArchivesJson,
 		arg.PublishedAtMs,
 		arg.StoredFilesJson,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const insertRemoteRun = `-- name: InsertRemoteRun :execrows
+INSERT INTO remote_runs (id, workspace_id, configuration_version_id, created_by, created_at_ms, message)
+SELECT CAST(?1 AS TEXT), v.workspace_id, v.id, CAST(?2 AS TEXT),
+       CAST(?3 AS INTEGER), CAST(?4 AS TEXT)
+FROM configuration_versions AS v
+WHERE v.id = ?5 AND v.workspace_id = ?6 AND v.state = 'uploaded'
+`
+
+type InsertRemoteRunParams struct {
+	ID                     string
+	CreatedBy              string
+	CreatedAtMs            int64
+	Message                string
+	ConfigurationVersionID string
+	WorkspaceID            string
+}
+
+// Stores a run only when its version is an uploaded one of the same workspace.
+// The foreign key of the version and the workspace refuses the pair too.
+func (q *Queries) InsertRemoteRun(ctx context.Context, arg InsertRemoteRunParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertRemoteRun,
+		arg.ID,
+		arg.CreatedBy,
+		arg.CreatedAtMs,
+		arg.Message,
+		arg.ConfigurationVersionID,
+		arg.WorkspaceID,
 	)
 	if err != nil {
 		return 0, err
@@ -23549,6 +23833,52 @@ func (q *Queries) ListRegistryReleases(ctx context.Context, arg ListRegistryRele
 			&i.PublishedAtMs,
 			&i.StoredFilesJson,
 			&i.ReleaseState,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRemoteRuns = `-- name: ListRemoteRuns :many
+SELECT id, workspace_id, configuration_version_id, created_by, created_at_ms, message, end_state, reason, ended_at_ms
+FROM remote_runs WHERE workspace_id = ?1
+ORDER BY created_at_ms DESC, id DESC
+LIMIT ?3 OFFSET ?2
+`
+
+type ListRemoteRunsParams struct {
+	WorkspaceID string
+	RowOffset   int64
+	RowLimit    int64
+}
+
+func (q *Queries) ListRemoteRuns(ctx context.Context, arg ListRemoteRunsParams) ([]RemoteRun, error) {
+	rows, err := q.db.QueryContext(ctx, listRemoteRuns, arg.WorkspaceID, arg.RowOffset, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RemoteRun
+	for rows.Next() {
+		var i RemoteRun
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.ConfigurationVersionID,
+			&i.CreatedBy,
+			&i.CreatedAtMs,
+			&i.Message,
+			&i.EndState,
+			&i.Reason,
+			&i.EndedAtMs,
 		); err != nil {
 			return nil, err
 		}

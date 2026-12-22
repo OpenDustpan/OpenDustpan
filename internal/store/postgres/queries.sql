@@ -1242,6 +1242,80 @@ UPDATE workspaces
 SET deleted_name = name, name = 'deleted:' || id, deleted_at_ms = $1, revision = revision + 1
 WHERE id = $2 AND num_nulls(deleted_at_ms) = 1;
 
+-- name: CountPendingConfigVersions :one
+-- The versions of a workspace that wait for an upload whose capability is
+-- valid at now_ms.
+SELECT COUNT(*) FROM configuration_versions
+WHERE workspace_id = sqlc.arg(workspace_id) AND state = 'pending' AND upload_expires_at_ms > sqlc.arg(now_ms);
+
+-- name: CountRemoteRuns :one
+SELECT COUNT(*) FROM remote_runs WHERE workspace_id = sqlc.arg(workspace_id);
+
+-- name: DeleteConfigVersionsOfWorkspace :exec
+DELETE FROM configuration_versions WHERE workspace_id = sqlc.arg(workspace_id);
+
+-- name: DeleteRemoteRunsOfWorkspace :exec
+DELETE FROM remote_runs WHERE workspace_id = sqlc.arg(workspace_id);
+
+-- name: EndRemoteRun :execrows
+-- Ends a run one time. A run that ended stays as it is.
+UPDATE remote_runs SET end_state = sqlc.arg(end_state), reason = sqlc.arg(reason), ended_at_ms = sqlc.arg(ended_at_ms)
+WHERE id = sqlc.arg(id) AND end_state = '';
+
+-- name: FinishConfigVersion :execrows
+-- Stores the result of the upload of a version that waits. The first upload
+-- takes the version.
+UPDATE configuration_versions
+SET state = sqlc.arg(state), body_sha256 = sqlc.arg(body_sha256), uploaded_at_ms = sqlc.arg(uploaded_at_ms),
+    file_set = sqlc.arg(file_set), reason = sqlc.arg(reason)
+WHERE id = sqlc.arg(id) AND state = 'pending';
+
+-- name: GetConfigVersion :one
+SELECT id, workspace_id, created_by, created_at_ms, speculative, state, upload_digest, upload_expires_at_ms,
+       uploaded_at_ms, body_sha256, file_set, reason
+FROM configuration_versions WHERE id = sqlc.arg(id);
+
+-- name: GetLiveConfigVersion :one
+-- One version of a live workspace of the namespace.
+SELECT v.id, v.workspace_id, v.created_by, v.created_at_ms, v.speculative, v.state, v.upload_digest,
+       v.upload_expires_at_ms, v.uploaded_at_ms, v.body_sha256, v.file_set, v.reason
+FROM configuration_versions AS v JOIN workspaces AS w ON w.id = v.workspace_id
+WHERE v.id = sqlc.arg(id) AND w.namespace = sqlc.arg(namespace) AND w.deleted_at_ms IS NULL;
+
+-- name: GetLiveRemoteRun :one
+-- One run of a live workspace of the namespace.
+SELECT r.id, r.workspace_id, r.configuration_version_id, r.created_by, r.created_at_ms, r.message, r.end_state,
+       r.reason, r.ended_at_ms
+FROM remote_runs AS r JOIN workspaces AS w ON w.id = r.workspace_id
+WHERE r.id = sqlc.arg(id) AND w.namespace = sqlc.arg(namespace) AND w.deleted_at_ms IS NULL;
+
+-- name: GetRemoteRun :one
+SELECT id, workspace_id, configuration_version_id, created_by, created_at_ms, message, end_state, reason, ended_at_ms
+FROM remote_runs WHERE id = sqlc.arg(id);
+
+-- name: InsertConfigVersion :exec
+INSERT INTO configuration_versions (
+    id, workspace_id, created_by, created_at_ms, speculative, state, upload_digest, upload_expires_at_ms
+) VALUES (
+    sqlc.arg(id), sqlc.arg(workspace_id), sqlc.arg(created_by), sqlc.arg(created_at_ms), sqlc.arg(speculative),
+    'pending', sqlc.arg(upload_digest), sqlc.arg(upload_expires_at_ms)
+);
+
+-- name: InsertRemoteRun :execrows
+-- Stores a run only when its version is an uploaded one of the same workspace.
+-- The foreign key of the version and the workspace refuses the pair too.
+INSERT INTO remote_runs (id, workspace_id, configuration_version_id, created_by, created_at_ms, message)
+SELECT CAST(sqlc.arg(id) AS TEXT), v.workspace_id, v.id, CAST(sqlc.arg(created_by) AS TEXT),
+       CAST(sqlc.arg(created_at_ms) AS BIGINT), CAST(sqlc.arg(message) AS TEXT)
+FROM configuration_versions AS v
+WHERE v.id = sqlc.arg(configuration_version_id) AND v.workspace_id = sqlc.arg(workspace_id) AND v.state = 'uploaded';
+
+-- name: ListRemoteRuns :many
+SELECT id, workspace_id, configuration_version_id, created_by, created_at_ms, message, end_state, reason, ended_at_ms
+FROM remote_runs WHERE workspace_id = sqlc.arg(workspace_id)
+ORDER BY created_at_ms DESC, id DESC
+LIMIT sqlc.arg(row_limit)::bigint OFFSET sqlc.arg(row_offset)::bigint;
+
 -- name: DeleteStateVersionsOfWorkspace :exec
 -- Removes every state version of one workspace, pending and finalized.
 DELETE FROM state_versions

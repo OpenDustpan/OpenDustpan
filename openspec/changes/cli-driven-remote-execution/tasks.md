@@ -21,9 +21,9 @@ Another pull request builds the first refusals of a configuration version (`spec
 
 Two pull requests: 2.1 to 2.3, and then 2.4 to 2.8.
 
-- [ ] 2.1 Conformance first: the suite of the two ports in `pkg/workspace`, one case for each method and error.
-- [ ] 2.2 The two tables, the queries and the adapters. Check: the suite passes on SQLite and PostgreSQL, and the backup covers both tables. A run and a configuration version of two workspaces is refused in the insert.
-- [ ] 2.3 SECURITY. The upload token takes one content and ends. Test: `TestUploadTokenOnce` (the same bytes again change nothing, other bytes are refused, and two uploads at the same time store one) and `TestUploadTokenExpired`, sent to the store. Removal test: remove each compare, and its test fails. Denial entry test: part 5 reads the entry of a refused upload.
+- [x] 2.1 Conformance first: the suite of the port in `internal/remoterun`, one case for each method and error.
+- [x] 2.2 The two tables, the queries and the adapters. Check: the suite passes on SQLite and PostgreSQL, and the backup covers both tables. A run and a configuration version of two workspaces is refused in the insert.
+- [x] 2.3 SECURITY. The upload token takes one content and ends. Test: `TestUploadTokenOnce` (the same bytes again change nothing, other bytes are refused, and two uploads at the same time store one) and `TestUploadTokenExpired`, sent to the store. Removal test: remove each compare, and its test fails. Denial entry test: part 5 reads the entry of a refused upload.
 - [ ] 2.4 SECURITY. The tar file is sealed and bound to its file set and its unit. Test: `TestTarSwap`. Removal test: remove the binding, and it fails. Denial entry: none, the reader fails with an error of the server.
 
 - [ ] 2.5 The table `file_sets` with its port in `pkg/source` and its conformance suite. Check: two units with one digest have two records, and two writes of one key give one record.

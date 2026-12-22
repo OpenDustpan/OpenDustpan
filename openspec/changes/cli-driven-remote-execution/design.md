@@ -47,6 +47,8 @@ Modules that the change touches, and their imports on main:
 ```mermaid
 flowchart LR
 T[internal/api/tfe] --> W[pkg/workspace]
+T --> N[internal/remoterun]
+N --> W
 T --> J[pkg/job]
 R[internal/api/runnerapi] --> J
 R --> F[pkg/source/fileset]

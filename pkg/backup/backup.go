@@ -207,6 +207,8 @@ var Tables = []string{
 	"blob_purges",
 	"workspaces",
 	"state_versions",
+	"configuration_versions",
+	"remote_runs",
 	"audit_entries",
 	TablePrincipals,
 	TablePrincipalGroups,

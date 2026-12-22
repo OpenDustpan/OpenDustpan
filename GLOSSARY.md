@@ -1092,6 +1092,14 @@ _Avoid_: Diff (a state diff compares two versions of one unit), delta
 Work that OpenDustpan asks an executor to do on one unit (ADR 100 decision 19). Its unit is a unit reference with the stable unit ID set, so a rename of the unit keeps its jobs. A change to many units is many jobs. A job has one of four tool-neutral operations: `plan`, `apply`, `destroy` or `refresh`. Each tool maps them to its own commands, and user-facing text keeps the words of the tool. A job is a list of phases. The server fixes the spec of a job at start. A later change of the unit settings or of the branch does not change it.
 _Avoid_: Task, deployment, run (without a tool), operation (alone: name the operation of the job or the durable operation)
 
+**Remote run**:
+A run that the OpenTofu CLI starts on the server with `tofu plan` or `tofu apply`. It plans one configuration version. Its ID is the ID of its job with the prefix `run-`, so a remote run and its job always name each other. A remote run whose job did not start holds the reason itself.
+_Avoid_: Run (alone), cloud run
+
+**Configuration version**:
+One upload of the configuration of a workspace from the OpenTofu CLI, for remote runs. It waits for its upload, and it takes one content. It belongs to one workspace, and only a remote run of that workspace can plan it. Its files are a file set.
+_Avoid_: Upload (alone), state version (that is the state of a workspace)
+
 **Job purpose**:
 The field `purpose` of the job spec. It says why a job runs when its operation alone does not say. `drift-check` is the only value. The server fixes it at start, and it selects the phase list of the operation: a drift check has the one phase `plan`. A job with no purpose has the phases of its operation. The purpose never changes what the policy sees: the policy gets the spec with the purpose.
 _Avoid_: Job type, job kind (a kind names a phase or a durable operation)
