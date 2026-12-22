@@ -89,7 +89,7 @@ func TestFollowsOutageEachCheck(t *testing.T) {
 	}
 
 	if total.Load() < 4 {
-		t.Fatalf("one start made %d authorizer calls, want 4: admission, unit, spec and write", total.Load())
+		t.Fatalf("one start made %d authorizer calls, want at least 4: admission, unit, spec, write", total.Load())
 	}
 
 	for n := int64(1); n <= total.Load(); n++ {
@@ -110,7 +110,7 @@ func TestFollowsOutageEachCheck(t *testing.T) {
 
 		if !strings.Contains(logs.String(), errFollowsRead.Error()) ||
 			!strings.Contains(logs.String(), "trigger="+x.row.Trigger.ID) {
-			t.Errorf("call %d of %d: the log does not name the cause and the trigger: %q", n, total.Load(), logs.String())
+			t.Errorf("call %d of %d: no cause or no trigger in the log: %q", n, total.Load(), logs.String())
 		}
 	}
 }
