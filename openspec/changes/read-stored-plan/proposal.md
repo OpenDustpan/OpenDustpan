@@ -17,7 +17,7 @@ Errors on the path:
 
 | Case | Answer | What helps |
 | --- | --- | --- |
-| The job stored no plan, or not yet | 404 `job.plan-not-available` | `GET .../jobs/{job_id}/logs/plan` |
+| The job stored no plan, its plan phase still runs, or its plan phase failed | 404 `job.plan-not-available` | `GET .../jobs/{job_id}/logs/plan` |
 | The plan was redacted or expired | 410 `job.plan-redacted` | Start a new job with `POST .../jobs` |
 | The readable plan is above 64 MiB | 422 `job.plan-too-large` | `GET .../jobs/{job_id}/logs/plan` |
 | The server cannot read the plan | 422 `job.plan-unreadable` | `GET .../jobs/{job_id}/logs/plan` |
