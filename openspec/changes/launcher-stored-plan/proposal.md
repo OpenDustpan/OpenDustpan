@@ -76,8 +76,8 @@ Out of scope:
     that names an output." The launcher commits one time, after that step. It
     agrees.
   - Decision 6: "When a state write landed during the plan phase, `PutPlan`
-    stores no plan, fails the phase". The launcher reports nothing more after
-    that answer. It agrees.
+    stores no plan, fails the phase". The launcher sends no finish after
+    that answer, and ends with the exit code 69. It agrees.
   - Decision 7: "The apply phase gets the plan with its hashes, and the runner
     refuses a part with another hash." The change implements this line.
   - The ADRs that change or extend ADR 102 name the review view, change orders,
