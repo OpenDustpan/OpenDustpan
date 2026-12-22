@@ -1,7 +1,7 @@
 # operation-pod-check Specification
 
 ## Purpose
-The coordinator checks the pod of an operation after admission, before the handoff. This capability covers the parts that a mutating admission of the cluster adds: which parts the default pod check `designed` ignores, and which parts it refuses with the code `volume`. It does not cover the checks of a new pod template or the evidence of termination.
+The coordinator is to check the pod of an operation after admission, before the handoff. No coordinator does this yet: the check exists in `launcher.CheckAdmittedPod`, and no user can start a job in this pod. This capability covers the parts that a mutating admission of the cluster adds: which parts the default pod check `designed` ignores, and which parts it refuses with the code `volume`. It does not cover the checks of a new pod template or the evidence of termination.
 
 ## Requirements
 
