@@ -168,8 +168,9 @@ func checkForgedScopes(t *testing.T) {
 // a state.write record with every field set.
 func hostileRecord(ns namespace.Name, id string, at time.Time) gate.Record {
 	return gate.Record{
-		SubjectID: "",
-		ID:        gate.RecordID(id), Point: gate.PointStateWrite,
+		OnlyGateErrors: false,
+		SubjectID:      "",
+		ID:             gate.RecordID(id), Point: gate.PointStateWrite,
 		Change: gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""}, Namespace: ns,
 		At: at, Subject: "bo@example.com", Schema: gate.SchemaVersion{Subject: "state.write", Major: 1, Minor: 0},
 		PathSets: nil, Units: nil, Requirements: nil, Warnings: nil, AutoApply: false, Controls: nil,
@@ -260,8 +261,9 @@ func TestDecisionRecordServiceAcceptsAScopeOfThePath(t *testing.T) {
 			t.Parallel()
 
 			record := gate.Record{
-				SubjectID: "",
-				ID:        gate.RecordID(recordID), Point: gate.PointStateWrite,
+				OnlyGateErrors: false,
+				SubjectID:      "",
+				ID:             gate.RecordID(recordID), Point: gate.PointStateWrite,
 				Change: gate.ChangeRef{Kind: gate.ChangeAccess, ID: ""}, Namespace: tc.ns,
 				At: at, Subject: "bo@example.com", Schema: gate.SchemaVersion{Subject: "access", Major: 1, Minor: 0},
 				PathSets: nil, Units: nil, Requirements: nil, Warnings: nil, AutoApply: false, Controls: nil,

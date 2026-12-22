@@ -72,6 +72,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 - **ADR 224 decision 13, ADR 230 decisions 2, 3 and 5, ADR 373 decision 3 (owner-tagged).** The change builds them as they are. No conflict.
 - **ADR 227 decision 1.** The issue asks for a fresh authentication of the console session. No conflict.
+- **ADR 385 decision 5 (owner-tagged).** The proof of a break-glass pass does not depend on the setting `freshAuthEnabled`, so the issue always asks for a fresh sign-in. No conflict.
 - **ADR 250 (owner-tagged).** The handler, the service and the store each refuse alone. Each guard has a removal test. No conflict.
 
 ## Open questions

@@ -666,6 +666,38 @@ func TestPassOfNeverChoosesAValue(t *testing.T) {
 	}
 }
 
+// TestRefusedPassIsInTheAuditEntry proves that a write with a pass that was
+// not valid differs from a plain refusal of a gate in error. The refusal keeps
+// its code.
+func TestRefusedPassIsInTheAuditEntry(t *testing.T) {
+	t.Parallel()
+
+	const plain = "state.write refused with gate.rule-failed"
+
+	for want, err := range map[string]error{
+		plain: gate.ErrRuleFailed,
+		plain + ", and the break-glass pass of the request was refused": fmt.Errorf(
+			"%w: %w", gate.ErrRuleFailed, gate.ErrPassRefused,
+		),
+	} {
+		rec := &recorder{mu: sync.Mutex{}, reasons: nil}
+		guard := &fakeGuard{
+			mu: sync.Mutex{}, decision: decision("", ""), got: nil,
+			err: &gate.RefusalError{Err: err, Record: "", Messages: nil, Job: nil},
+		}
+		out := newAdmitter(t, guard).Admit(t.Context(),
+			write(t, gate.OperationLock, principal(identity.CredentialAccessToken, "")), rec.record)
+
+		if out.Allowed || out.Code != "gate.rule-failed" {
+			t.Errorf("Admit = %+v, want gate.rule-failed", out)
+		}
+
+		if got := rec.entries(); len(got) != 1 || got[0] != want {
+			t.Errorf("entries = %q, want %q", got, want)
+		}
+	}
+}
+
 // TestAdmitRefusesAStateAboveALimitWithTheLimitCode proves that a state read
 // error that wraps gate.ErrLimit gives the code gate.limit, with the audit
 // entry, and that the guard is not asked.

@@ -9,11 +9,11 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
-	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/gatepasssvc"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -27,6 +27,9 @@ const maxBreakGlassBody = 8 << 10
 // channelHeader names the request header that says where a request came from,
 // for the audit entry.
 const channelHeader = "Dustpan-Channel"
+
+// errNoReason means that the body holds no reason.
+var errNoReason = errors.New("the body must hold reason")
 
 // Passes issues break-glass passes. *gatepasssvc.Service implements it.
 type Passes interface {
@@ -69,14 +72,14 @@ func (h *Handler) issueBreakGlass(w http.ResponseWriter, r *http.Request, p iden
 
 	var in breakGlassRequest
 
-	if err := route.DecodeBody(w, r, maxBreakGlassBody, &in); err != nil {
-		h.writePassError(ctx, w, err)
-
-		return
+	err := textbody.Decode(w, r, maxBreakGlassBody, &in, textbody.Object())
+	if err == nil && in.Reason == nil {
+		err = errNoReason
 	}
 
-	if in.Reason == nil {
-		h.writePassError(ctx, w, problem.BadRequest(errcode.RequestBodyInvalid, "the body must hold reason"))
+	if err != nil {
+		h.recordPassRefusal(r, p, t, err)
+		h.writePassError(ctx, w, err)
 
 		return
 	}
@@ -123,35 +126,59 @@ func (h *Handler) passEntry(r *http.Request, p identity.Principal) audit.Entry {
 func (h *Handler) recordPassRefusal(r *http.Request, p identity.Principal, t target, err error) {
 	action := identity.ActionNamespaceBreakGateError
 
-	var reason string
-
-	switch {
-	case errors.Is(err, gatepasssvc.ErrSignInRequired):
-		reason = gatepasssvc.ErrSignInRequired.Error()
-	case errors.Is(err, gatepasssvc.ErrStaleSignIn):
-		reason = gatepasssvc.ErrStaleSignIn.Error()
-	case errors.Is(err, gatepasssvc.ErrNotInError):
-		reason = gatepasssvc.ErrNotInError.Error()
-	case errors.Is(err, gate.ErrNotFound):
-		reason = "no state write of the caller has the decision record"
-	case errors.Is(err, gate.ErrInvalid):
-		reason = "the request for a break-glass pass is not valid"
-	case errors.Is(err, identity.ErrDenied):
-		reason = "the caller may not get a break-glass pass"
-
-		// The route checked the namespace action, so the action that is
-		// missing here is the one for a final gate of the installation.
-		if errors.Is(err, gatepasssvc.ErrFinalGate) {
-			action = identity.ActionInstallationBreakGateError
-			reason = gatepasssvc.ErrFinalGate.Error()
-		}
-	default:
-		reason = "the server could not issue the break-glass pass"
+	// The route checked the namespace action, so the action that is missing
+	// here is the one for a final gate of the installation.
+	if errors.Is(err, gatepasssvc.ErrFinalGate) {
+		action = identity.ActionInstallationBreakGateError
 	}
 
-	h.guard.Record(r.Context(), r, p, refusal.Denial{
-		Action: action, Object: t.obj, Reason: reason, ReasonWithin: nil, Window: 0,
-	})
+	cause := passCauseOf(err)
+
+	// The code of the cause is part of the key of the limiter. So many refusals
+	// of one cause, for example an old sign-in, never hide another cause.
+	h.guard.RecordKeyed(r.Context(), r, p, refusal.Denial{
+		Action: action, Object: t.obj, Reason: cause.reason, ReasonWithin: nil, Window: 0,
+	}, refusal.KeyHint{Code: cause.code, ByClient: false})
+}
+
+// passCause is the cause of a refused request for a pass: a fixed code for the
+// limiter and a fixed reason for the audit entry.
+type passCause struct{ code, reason string }
+
+// passCauseOf returns the cause of err. An error that no case knows is a
+// failure of the server.
+func passCauseOf(err error) passCause {
+	switch {
+	case errors.Is(err, gatepasssvc.ErrSignInRequired):
+		return passCause{"sign-in-required", gatepasssvc.ErrSignInRequired.Error()}
+	case errors.Is(err, gatepasssvc.ErrStaleSignIn):
+		return passCause{"stale-sign-in", gatepasssvc.ErrStaleSignIn.Error()}
+	case errors.Is(err, gatepasssvc.ErrNotInError):
+		return passCause{"not-in-error", gatepasssvc.ErrNotInError.Error()}
+	case errors.Is(err, gatepasssvc.ErrFinalGate):
+		return passCause{"final-gate", gatepasssvc.ErrFinalGate.Error()}
+	case errors.Is(err, gate.ErrNotFound):
+		return passCause{"no-record", "no state write of the caller has the decision record"}
+	case errors.Is(err, gate.ErrInvalid), badPassBody(err):
+		return passCause{"invalid", "the request for a break-glass pass is not valid"}
+	case errors.Is(err, identity.ErrDenied):
+		return passCause{"denied", "the caller may not get a break-glass pass"}
+	}
+
+	return passCause{"server", "the server could not issue the break-glass pass"}
+}
+
+// badPassBody reports whether err is an error of the body of the request.
+func badPassBody(err error) bool {
+	for _, bad := range []error{
+		errNoReason, textbody.ErrEmpty, textbody.ErrText, textbody.ErrJSON, textbody.ErrUnreadable, textbody.ErrTooLarge,
+	} {
+		if errors.Is(err, bad) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // writePassError answers err on the route that issues a pass. An old sign-in
@@ -187,7 +214,15 @@ func keepFinalGate(err error) (problem.Problem, bool) {
 // classifyPass answers the errors of the pass service and of the gate domain.
 // A record of another person answers as a record that does not exist.
 func classifyPass(err error) (problem.Problem, bool) {
+	if tooLarge, ok := errors.AsType[*textbody.TooLargeError](err); ok {
+		return problem.New(http.StatusRequestEntityTooLarge, errcode.RequestBodyTooLarge, tooLarge.Error(),
+			errcode.Quantity("maxBytes", tooLarge.Limit)), true
+	}
+
 	switch {
+	case badPassBody(err):
+		return problem.New(http.StatusBadRequest, errcode.RequestBodyInvalid,
+			"send one JSON object that holds reason, as UTF-8 text"), true
 	case errors.Is(err, gatepasssvc.ErrSignInRequired):
 		return problem.New(
 			http.StatusForbidden, errcode.MFAFreshStepRequired, gatepasssvc.ErrSignInRequired.Error(),

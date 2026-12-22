@@ -89,6 +89,7 @@ func newClaimEnv(t *testing.T, subjects gate.SubjectSource) swEnv {
 		KindReader: fixedKind("production"),
 		IsDev:      principalpkg.IsDevSubject,
 		BreakGlass: nil,
+		Authorizer: nil,
 		Now:        claimTime,
 		Log:        slog.New(slog.DiscardHandler),
 	})

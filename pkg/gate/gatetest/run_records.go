@@ -57,9 +57,14 @@ func record(t *testing.T, ns namespace.Name, change gate.ChangeRef, at time.Time
 
 	return gate.Record{
 		SubjectID: "",
-		ID:        gate.NewRecordID(), Point: gate.PointChangePlanned, Change: change, Namespace: ns, At: at,
-		Subject: "alice", Schema: schema,
-		PathSets: []gate.PathSetVersion{{Scope: scope, ID: "network", Version: 3}},
+		ID:        gate.NewRecordID(),
+		Point:     gate.PointChangePlanned,
+		Change:    change,
+		Namespace: ns,
+		At:        at,
+		Subject:   "alice",
+		Schema:    schema,
+		PathSets:  []gate.PathSetVersion{{Scope: scope, ID: "network", Version: 3}},
 		Units: []gate.UnitResult{{
 			UnitID: "",
 			Unit:   recordUnit(t),
@@ -117,9 +122,15 @@ func record(t *testing.T, ns namespace.Name, change gate.ChangeRef, at time.Time
 				Evaluate: false,
 			},
 		},
-		Warnings: []string{"budget at 82 percent"}, AutoApply: false,
-		Controls:   []gate.FixedControl{{Kind: gate.ControlFreeze, Passed: true, Detail: "freeze-1"}},
-		BreakGlass: "audit-9", Result: gate.ResultAwaitingApproval, Action: "", Count: 1, LastAt: at,
+		Warnings:       []string{"budget at 82 percent"},
+		AutoApply:      false,
+		Controls:       []gate.FixedControl{{Kind: gate.ControlFreeze, Passed: true, Detail: "freeze-1"}},
+		BreakGlass:     "audit-9",
+		Result:         gate.ResultAwaitingApproval,
+		OnlyGateErrors: true,
+		Action:         "",
+		Count:          1,
+		LastAt:         at,
 	}
 }
 

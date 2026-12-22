@@ -11,7 +11,6 @@ import (
 	"opendustpan.org/opendustpan/internal/gatepasssvc"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -37,7 +36,6 @@ type env struct {
 	subjErr  error
 	fenceErr error
 	issueErr error
-	required bool
 	policy   error
 	denied   []identity.Action
 
@@ -120,13 +118,12 @@ func newEnv(t *testing.T) *env {
 
 	//nolint:exhaustruct_v5 // The other fields do not matter to a pass.
 	return &env{
-		required: true,
 		subject: gate.Subject{
 			ID: "alice", PrincipalID: holderID, Kind: gate.PrincipalPerson, Credential: gate.CredentialSession,
 		},
 		rec: gate.Record{
 			ID: recordID, Point: gate.PointStateWrite, Namespace: "acme", Subject: "alice", SubjectID: holderID,
-			Change: gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""}, Result: gate.ResultError,
+			Change: gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""}, Result: gate.ResultError, OnlyGateErrors: true,
 			Units: []gate.UnitResult{{
 				Unit: gate.UnitRef{Object: obj}, UnitID: unitID, Facts: facts, Digest: "",
 				Gates:  []gate.PolicyResult{errorGate(gate.NamespaceScope("acme"), "cost-cap", false)},
@@ -141,7 +138,6 @@ func (e *env) service(t *testing.T) *gatepasssvc.Service {
 
 	svc, err := gatepasssvc.New(gatepasssvc.Config{
 		Records: e, Passes: e, Subjects: e, Fences: e, Authorizer: e, Sessions: e, Now: now,
-		Fresh: freshstep.PolicyFunc(func(context.Context) bool { return e.required }),
 	})
 	if err != nil {
 		t.Fatalf("New = %v", err)
@@ -332,6 +328,9 @@ func recordRefusals() []refusal {
 		}), gate.ErrNotFound},
 		{"a denied write", rec(func(r *gate.Record) { r.Result = gate.ResultDeny }), gatepasssvc.ErrNotInError},
 		{"an allowed write", rec(func(r *gate.Record) { r.Result = gate.ResultAllow }), gatepasssvc.ErrNotInError},
+		{"a refusal with another reason than its gates in error", rec(func(r *gate.Record) {
+			r.OnlyGateErrors = false
+		}), gatepasssvc.ErrNotInError},
 		{"no gate in error", rec(func(r *gate.Record) { r.Units[0].Gates = nil }), gatepasssvc.ErrNotInError},
 		{"a gate that denies too", extra(gate.ModeEnforce, gate.OutcomeDeny), gatepasssvc.ErrNotInError},
 		{
@@ -400,47 +399,45 @@ func TestIssueParsesBeforeItReads(t *testing.T) {
 }
 
 // TestIssueNeedsAFreshSession checks the sign-in of the session. The session
-// itself is needed also when the fresh authentication is off.
+// and its age are always needed: no setting turns the check off.
 func TestIssueNeedsAFreshSession(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name     string
-		ctx      func(t *testing.T) context.Context
-		required bool
-		want     error
+		name string
+		ctx  func(t *testing.T) context.Context
+		want error
 	}{
 		{
 			"in the window",
 			func(t *testing.T) context.Context { t.Helper(); return signedIn(t, time.Minute) },
-			true,
 			nil,
 		},
 		{"too old", func(t *testing.T) context.Context {
 			t.Helper()
 
 			return signedIn(t, 6*time.Minute)
-		}, true, gatepasssvc.ErrStaleSignIn},
+		}, gatepasssvc.ErrStaleSignIn},
 		{"in the future", func(t *testing.T) context.Context {
 			t.Helper()
 
 			return signedIn(t, -time.Minute)
-		}, true, gatepasssvc.ErrStaleSignIn},
-		{"too old with the setting off", func(t *testing.T) context.Context {
+		}, gatepasssvc.ErrStaleSignIn},
+		{"much too old", func(t *testing.T) context.Context {
 			t.Helper()
 
 			return signedIn(t, time.Hour)
-		}, false, nil},
-		{"no session with the setting off", func(t *testing.T) context.Context {
+		}, gatepasssvc.ErrStaleSignIn},
+		{"no session", func(t *testing.T) context.Context {
 			t.Helper()
 
 			return t.Context()
-		}, false, gatepasssvc.ErrSignInRequired},
+		}, gatepasssvc.ErrSignInRequired},
 		{"a session with no sign-in time", func(t *testing.T) context.Context {
 			t.Helper()
 
 			return sessionauth.WithSession(t.Context())
-		}, true, gatepasssvc.ErrSignInRequired},
+		}, gatepasssvc.ErrSignInRequired},
 	}
 
 	for _, tc := range cases {
@@ -448,7 +445,6 @@ func TestIssueNeedsAFreshSession(t *testing.T) {
 			t.Parallel()
 
 			e := newEnv(t)
-			e.required = tc.required
 
 			_, err := e.service(t).Issue(tc.ctx(t), request())
 			if !errors.Is(err, tc.want) {

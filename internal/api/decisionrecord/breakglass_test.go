@@ -156,7 +156,19 @@ func TestIssueBreakGlassRefusesAtTheBoundary(t *testing.T) {
 		},
 		{
 			"a body over the limit", passHolder(), breakGlassPath, testToken,
-			`{"reason":"` + strings.Repeat("a", 9<<10) + `"}`, http.StatusBadRequest,
+			`{"reason":"` + strings.Repeat("a", 9<<10) + `"}`, http.StatusRequestEntityTooLarge,
+		},
+		{
+			"a reason that is not UTF-8", passHolder(), breakGlassPath, testToken,
+			"{\"reason\":\"incident \xff\"}", http.StatusBadRequest,
+		},
+		{
+			"a reason with half a character", passHolder(), breakGlassPath, testToken,
+			`{"reason":"incident \ud800"}`, http.StatusBadRequest,
+		},
+		{
+			"two reasons", passHolder(), breakGlassPath, testToken,
+			`{"reason":"a","reason":"b"}`, http.StatusBadRequest,
 		},
 	}
 
@@ -164,8 +176,8 @@ func TestIssueBreakGlassRefusesAtTheBoundary(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			passes := &fakePasses{err: nil, got: nil}
-			h := buildWith(t, tc.authz, newFakeRecords(), passes, &testAudit{entries: nil})
+			passes, sink := &fakePasses{err: nil, got: nil}, &testAudit{entries: nil}
+			h := buildWith(t, tc.authz, newFakeRecords(), passes, sink)
 
 			rec, _ := postPass(t, h, tc.path, tc.token, tc.body)
 			if rec.Code != tc.want {
@@ -174,6 +186,10 @@ func TestIssueBreakGlassRefusesAtTheBoundary(t *testing.T) {
 
 			if len(passes.got) != 0 {
 				t.Error("the request reached the service")
+			}
+
+			if bad := tc.want == http.StatusBadRequest; bad && len(sink.entries) != 1 {
+				t.Errorf("%d audit entries, want 1 for a body that is not valid", len(sink.entries))
 			}
 		})
 	}
@@ -245,5 +261,26 @@ func TestIssueBreakGlassAnswersEachRefusal(t *testing.T) {
 
 			checkDenial(t, &sink.entries[0], cmp.Or(tc.action, identity.ActionNamespaceBreakGateError), storeText)
 		})
+	}
+}
+
+// TestPassRefusalsOfTwoCausesAreTwoEntries proves that many refusals of one
+// cause do not hide another cause in the same window.
+func TestPassRefusalsOfTwoCausesAreTwoEntries(t *testing.T) {
+	t.Parallel()
+
+	sink, passes := &testAudit{entries: nil}, &fakePasses{err: gatepasssvc.ErrStaleSignIn, got: nil}
+	h := buildWith(t, passHolder(), newFakeRecords(), passes, sink)
+
+	for range 3 {
+		postPass(t, h, breakGlassPath, testToken, reasonBody)
+	}
+
+	passes.err = gate.ErrNotFound
+
+	postPass(t, h, breakGlassPath, testToken, reasonBody)
+
+	if len(sink.entries) != 2 || sink.entries[0].Reason == sink.entries[1].Reason {
+		t.Errorf("entries = %+v, want one for each of the two causes", sink.entries)
 	}
 }

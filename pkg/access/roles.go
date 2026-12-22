@@ -127,7 +127,10 @@ var builtInDescriptions = []struct {
 		RoleMaintainer,
 		"Writes, and makes, renames, deletes, restores, unlocks and moves units, manages collections and runner pools, and defines custom steps.",
 	},
-	{RoleAdmin, "Holds every action inside its object, access management included."},
+	{
+		RoleAdmin,
+		"Holds every action inside its object, access management included, except the break-glass of a gate in error.",
+	},
 	{
 		RoleInstallationOperator,
 		"Operates the installation: backups, restores, maintenance, metrics and the installation audit log. Reads no namespace data.",
@@ -138,7 +141,8 @@ var builtInDescriptions = []struct {
 	},
 	{
 		RoleSiteAdministrator,
-		"Holds every action of the installation except the housekeeping actions, which only the housekeeping roles hold.",
+		"Holds every action of the installation except the break-glass actions of a gate in error and " +
+			"the housekeeping actions, which only the housekeeping roles hold.",
 	},
 	{
 		RoleTokenManager,

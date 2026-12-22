@@ -150,6 +150,7 @@ func (s *Service) guardSubjectWrite(ctx context.Context, w StateWrite, subject S
 		Holders:    nil,
 		PlanLock:   w.PlanLock,
 		BreakGlass: w.BreakGlass,
+		Caller:     &w.Principal,
 		Fence:      fence,
 		State:      w.State,
 		PathSets:   nil,
@@ -233,9 +234,10 @@ func (s *Service) evaluateWrite(ctx context.Context, c Change, policy ApproverPo
 			return Decision{}, denied
 		}
 
-		// A job token has no break-glass pass. Defense in depth: GuardStateWrite
-		// always passes an empty pass; this check stays so that a new caller of
-		// Evaluate cannot give a job token a pass.
+		// A job token has no break-glass pass. GuardStateWrite gives the pass of
+		// the request as it is, so this check refuses a job that sends one.
+		// Defense in depth: a pass is of a person, and the check of the holder
+		// refuses a job too. This check does not rely on it.
 		if c.BreakGlass != "" {
 			return Decision{}, fmt.Errorf("%w: a job token sets no break-glass pass", identity.ErrDenied)
 		}
@@ -382,25 +384,26 @@ func (r *gateRun) record() Record {
 	}
 
 	rec := Record{
-		ID:           id,
-		Point:        r.change.Point,
-		Change:       ref,
-		Namespace:    r.change.Namespace,
-		At:           at,
-		Subject:      r.change.Subject.ID,
-		SubjectID:    r.change.Subject.PrincipalID,
-		Schema:       schemaOf(r.change.Point),
-		PathSets:     pathSetVersions(r.units),
-		Units:        make([]UnitResult, 0, len(r.units)),
-		Requirements: nil,
-		Warnings:     nil,
-		AutoApply:    false,
-		Controls:     nil,
-		BreakGlass:   "",
-		Result:       ResultAllow,
-		Action:       "",
-		Count:        1,
-		LastAt:       at,
+		ID:             id,
+		Point:          r.change.Point,
+		Change:         ref,
+		Namespace:      r.change.Namespace,
+		At:             at,
+		Subject:        r.change.Subject.ID,
+		SubjectID:      r.change.Subject.PrincipalID,
+		Schema:         schemaOf(r.change.Point),
+		PathSets:       pathSetVersions(r.units),
+		Units:          make([]UnitResult, 0, len(r.units)),
+		Requirements:   nil,
+		Warnings:       nil,
+		AutoApply:      false,
+		Controls:       nil,
+		BreakGlass:     "",
+		OnlyGateErrors: false,
+		Result:         ResultAllow,
+		Action:         "",
+		Count:          1,
+		LastAt:         at,
 	}
 
 	total := unitEffect{denies: nil, errs: nil, approvals: nil, warns: nil, blocked: false}
@@ -437,6 +440,7 @@ func (r *gateRun) decide(rec *Record, total *unitEffect, engineDown bool) {
 	rec.Result = total.result()
 	r.onlyErrors = len(total.denies) == 0 && !engineDown && len(total.approvals) == 0 && !total.blocked &&
 		len(total.errs) > 0
+	rec.OnlyGateErrors = r.onlyErrors
 
 	switch {
 	case len(total.denies) > 0:
@@ -1180,6 +1184,12 @@ func (r *gateRun) applyBreakGlass(ctx context.Context, rec *Record, key BreakGla
 		return false
 	}
 
+	if err := r.allowBreakGlass(ctx, rec); err != nil {
+		r.refuseBreakGlass(err)
+
+		return false
+	}
+
 	passed := passedRecord(*rec, r.change.BreakGlass)
 	// The time of the use is the time of the record: the store checks the
 	// window of the pass at rec.At.
@@ -1211,6 +1221,40 @@ func (r *gateRun) applyBreakGlass(ctx context.Context, rec *Record, key BreakGla
 	return true
 }
 
+// allowBreakGlass returns nil when the caller holds the break-glass action now:
+// namespace:break-gate-error, and installation:break-gate-error for a final
+// gate of the installation in error.
+//
+// Defense in depth: the issue of the pass checked the same actions. This check
+// stays so that an administrator who removes the grant also stops the open
+// passes of the person. It does not rely on the pass or on the issue.
+func (r *gateRun) allowBreakGlass(ctx context.Context, rec *Record) error {
+	caller := r.change.Caller
+	if r.svc.authz == nil || caller == nil {
+		return fmt.Errorf("%w: nothing checks the grant of a break-glass pass", ErrUnavailable)
+	}
+
+	err := r.svc.authz.Authorize(
+		ctx, *caller, identity.ActionNamespaceBreakGateError, identity.NamespaceObject(rec.Namespace),
+	)
+	if err != nil || !hasFinalGate(rec) {
+		return err
+	}
+
+	return r.svc.authz.Authorize(ctx, *caller, identity.ActionInstallationBreakGateError, identity.ServerObject())
+}
+
+// hasFinalGate reports whether a final gate of the installation is in error.
+func hasFinalGate(rec *Record) bool {
+	return slices.ContainsFunc(rec.GatesInError(), func(g PolicyResult) bool { return g.Final })
+}
+
+// ErrPassRefused marks the refusal of a write whose break-glass pass was not
+// valid: missing, used, expired, of another write or of a person who no longer
+// holds the action. The refusal keeps its own kind. The audit entry of the
+// refusal names the pass as a cause.
+var ErrPassRefused = errors.New("the break-glass pass was refused")
+
 // errPassNotFinal means that a pass that its holder got without
 // installation:break-gate-error meets a final gate of the installation in
 // error.
@@ -1220,7 +1264,7 @@ var errPassNotFinal = errors.New("the break-glass pass does not pass a final gat
 // the key, for the write of rec at the time of rec.
 func passCheck(id string, key BreakGlassKey, rec *Record) func(BreakGlassPass) error {
 	ns, at := rec.Namespace, rec.At
-	final := slices.ContainsFunc(rec.GatesInError(), func(g PolicyResult) bool { return g.Final })
+	final := hasFinalGate(rec)
 
 	return func(p BreakGlassPass) error {
 		if p.ID() != id || p.Key() != key || p.Key().Namespace != ns || !p.ValidAt(at) {
@@ -1244,6 +1288,15 @@ func passCheck(id string, key BreakGlassKey, rec *Record) func(BreakGlassPass) e
 // with a message, and replaces it with a refusal of the kind ErrUnavailable
 // for any other error of the pass.
 func (r *gateRun) refuseBreakGlass(err error) {
+	r.refusal.Err = fmt.Errorf("%w: %w", r.refusal.Err, ErrPassRefused)
+
+	if errors.Is(err, identity.ErrDenied) {
+		r.refusal.Messages = append(r.refusal.Messages,
+			"The caller does not hold the action of a break-glass now, so the pass is not used.")
+
+		return
+	}
+
 	if errors.Is(err, errPassNotFinal) {
 		r.refusal.Messages = append(r.refusal.Messages,
 			"The break-glass pass does not pass a final gate of the installation. "+

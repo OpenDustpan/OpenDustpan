@@ -264,6 +264,7 @@ func newBreakGlassSWEnv(t *testing.T, setup swSetup) swEnv {
 		KindReader: kinds,
 		IsDev:      principalpkg.IsDevSubject,
 		BreakGlass: passes,
+		Authorizer: bgAuthz{Authorizer: nil},
 		Now:        setup.now,
 		Log:        slog.New(slog.DiscardHandler),
 	})
@@ -819,6 +820,7 @@ func swChange(t *testing.T, fence namespace.Fence) gate.Change {
 		Holders:    nil,
 		PlanLock:   false,
 		BreakGlass: "",
+		Caller:     nil,
 		Fence:      fence,
 		State:      nil,
 		PathSets:   nil,

@@ -83,7 +83,7 @@ func newGatePassService(svc services, cfg *settings, store gate.Store) (*gatepas
 	out, err := gatepasssvc.New(gatepasssvc.Config{
 		Records: store.Records(), Passes: passes, Subjects: principalSubjects{principals: principals},
 		Fences: namespaceFences{namespaces: svc.namespaces}, Authorizer: cfg.authorizer,
-		Fresh: freshPolicyOf(cfg), Sessions: window, Now: cfg.now,
+		Sessions: window, Now: cfg.now,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("break-glass passes: %w", err)

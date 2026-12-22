@@ -34,7 +34,7 @@ When a person asks for a pass with `POST /api/dustpan/v1/namespaces/{namespace}/
 - **THEN** the server answers 404 with `gate.not-found` and issues no pass
 
 #### Scenario: Write that a gate denied
-- **WHEN** a gate of the record denied the write or needs an approval, or no gate of the record is in error
+- **WHEN** gates in error are not the only reason of the refusal, for example a gate denied the write, a gate needs an approval, a message did not render or the engine did not answer
 - **THEN** the server answers 409 with `gate.not-in-error` and issues no pass
 
 #### Scenario: No console session
@@ -42,7 +42,7 @@ When a person asks for a pass with `POST /api/dustpan/v1/namespaces/{namespace}/
 - **THEN** the server answers 403 with `mfa.fresh-step-required`, issues no pass and writes a denied audit entry
 
 #### Scenario: Old sign-in
-- **WHEN** the sign-in of the console session is older than the fresh authentication window
+- **WHEN** the sign-in of the console session is older than the fresh authentication window, whatever the setting `freshAuthEnabled` says
 - **THEN** the server answers 401 with `mfa.fresh-step-required` and the path that starts a new sign-in
 
 ### Requirement: No built-in role breaks a gate in error
@@ -76,3 +76,11 @@ When a state write of the OpenTofu HTTP backend, the TFE-compatible API or the P
 #### Scenario: Two values
 - **WHEN** the header is in the request two times
 - **THEN** the server refuses the write and uses no pass
+
+### Requirement: The use checks the grant again
+
+When a state write uses a pass, the server SHALL check that the caller holds `namespace:break-gate-error` on the namespace at that time, and `installation:break-gate-error` when a final gate of the installation is in error.
+
+#### Scenario: Grant removed after the issue
+- **WHEN** an administrator removes the role of the person and the person then writes with the open pass
+- **THEN** the server refuses the write, the pass stays unused, and the audit entry says that the pass was refused

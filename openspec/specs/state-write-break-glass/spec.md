@@ -1,7 +1,7 @@
 # state-write-break-glass Specification
 
 ## Purpose
-A gate in error in enforce mode refuses every write of its scope until a person saves the gate again. This capability defines a narrow, audited break-glass for that case. A valid pass for the same holder, unit and operation kind permits one write within 15 minutes. A replayed, expired, mismatched or badly reasoned pass refuses the write, and an error in the change fails closed. The pass store, the routes and the proof kind are not wired yet, so a request that sets break-glass is still refused.
+A gate in error in enforce mode refuses every write of its scope until a person saves the gate again. This capability defines a narrow, audited break-glass for that case. A valid pass for the same holder, unit and operation kind permits one write within 15 minutes. A replayed, expired, mismatched or badly reasoned pass refuses the write, and an error in the change fails closed. The capability break-glass-pass defines how a person gets a pass.
 
 ## Requirements
 

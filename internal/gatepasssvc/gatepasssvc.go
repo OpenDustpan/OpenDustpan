@@ -13,7 +13,6 @@ import (
 
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -66,8 +65,6 @@ type Config struct {
 	Subjects   gate.SubjectSource
 	Fences     gate.FenceSource
 	Authorizer identity.Authorizer
-	// Fresh says whether the installation requires a fresh authentication.
-	Fresh freshstep.Policy
 	// Sessions gives the fresh authentication window. Nil means the default
 	// window.
 	Sessions SessionPolicy
@@ -82,7 +79,6 @@ type Service struct {
 	subjects gate.SubjectSource
 	fences   gate.FenceSource
 	authz    identity.Authorizer
-	fresh    freshstep.Guard
 	sessions SessionPolicy
 	now      func() time.Time
 }
@@ -90,7 +86,7 @@ type Service struct {
 // New returns a Service, or ErrMissingDependency when a required port is nil.
 func New(cfg Config) (*Service, error) {
 	if cfg.Records == nil || cfg.Passes == nil || cfg.Subjects == nil || cfg.Fences == nil ||
-		cfg.Authorizer == nil || cfg.Fresh == nil {
+		cfg.Authorizer == nil {
 		return nil, fmt.Errorf("%w: the break-glass pass service needs each port", ErrMissingDependency)
 	}
 
@@ -99,19 +95,10 @@ func New(cfg Config) (*Service, error) {
 		now = time.Now
 	}
 
-	s := &Service{
+	return &Service{
 		records: cfg.Records, passes: cfg.Passes, subjects: cfg.Subjects, fences: cfg.Fences,
-		authz: cfg.Authorizer, fresh: freshstep.Guard{}, sessions: cfg.Sessions, now: now,
-	}
-
-	fresh, err := freshstep.NewGuard(cfg.Fresh, s.checkFresh)
-	if err != nil {
-		return nil, fmt.Errorf("%w: fresh step guard: %w", ErrMissingDependency, err)
-	}
-
-	s.fresh = fresh
-
-	return s, nil
+		authz: cfg.Authorizer, sessions: cfg.Sessions, now: now,
+	}, nil
 }
 
 // Request asks for one pass.
@@ -214,7 +201,7 @@ func parse(req *Request) (gate.RecordID, error) {
 // Defense in depth: the route checks the action on the namespace of the path
 // too. This check stays so that a new caller of the service cannot issue a
 // pass with no grant.
-func (s *Service) allowed(ctx context.Context, req *Request, subject gate.Subject) error {
+func (s *Service) allowed(ctx context.Context, req *Request) error {
 	err := s.authz.Authorize(
 		ctx, req.Principal, identity.ActionNamespaceBreakGateError, identity.NamespaceObject(req.Namespace),
 	)
@@ -222,7 +209,7 @@ func (s *Service) allowed(ctx context.Context, req *Request, subject gate.Subjec
 		return fmt.Errorf("break-glass pass: %w", err)
 	}
 
-	return s.fresh.Require(ctx, subject.ID)
+	return s.checkFresh(ctx)
 }
 
 // newPass returns the pass for the write of rec. A write that a final gate of
@@ -277,9 +264,7 @@ func (s *Service) person(ctx context.Context, p identity.Principal) (gate.Subjec
 		return gate.Subject{}, fmt.Errorf("break-glass pass: %w", err)
 	}
 
-	// The check of the session does not depend on the fresh authentication
-	// setting: with the setting off, an access token still gets no pass. The
-	// mark of the context and the credential of the principal come from
+	// An access token gets no pass. The mark of the context and the credential of the principal come from
 	// different code, and both must say session.
 	if subject.Kind != gate.PrincipalPerson || subject.PrincipalID == "" ||
 		subject.Credential != gate.CredentialSession || !sessionauth.FromSession(ctx) {
@@ -308,7 +293,11 @@ func checkOwnWrite(rec *gate.Record, id gate.RecordID, ns namespace.Name, subjec
 // checkInError returns ErrNotInError unless gates in error alone refused the
 // one write of rec. The gate service checks this again when it uses the pass.
 func checkInError(rec *gate.Record) error {
-	if rec.Result != gate.ResultError || len(rec.Units) != 1 || len(rec.GatesInError()) == 0 {
+	// The record says if gates in error were the only reason. The gates alone
+	// cannot say it: an engine that did not answer, a missing approval rule and
+	// a message that does not render show an error in the gates too.
+	if !rec.OnlyGateErrors || rec.Result != gate.ResultError || len(rec.Units) != 1 ||
+		len(rec.GatesInError()) == 0 {
 		return ErrNotInError
 	}
 
@@ -322,9 +311,11 @@ func checkInError(rec *gate.Record) error {
 	return nil
 }
 
-// checkFresh is the check of the fresh step guard. It returns nil when the
-// console session signed in within the fresh authentication window.
-func (s *Service) checkFresh(ctx context.Context, _ string) error {
+// checkFresh returns nil when the console session signed in within the fresh
+// authentication window. The check is always on: the setting freshAuthEnabled
+// does not turn it off, because a pass must not come from an open session that
+// its person left.
+func (s *Service) checkFresh(ctx context.Context) error {
 	in, ok := sessionauth.SignInFrom(ctx)
 	if !ok || !sessionauth.FromSession(ctx) {
 		return ErrSignInRequired
@@ -355,7 +346,7 @@ func (s *Service) checkFresh(ctx context.Context, _ string) error {
 func (s *Service) ownWrite(
 	ctx context.Context, req *Request, id gate.RecordID, subject gate.Subject,
 ) (gate.Record, error) {
-	if err := s.allowed(ctx, req, subject); err != nil {
+	if err := s.allowed(ctx, req); err != nil {
 		return gate.Record{}, err
 	}
 

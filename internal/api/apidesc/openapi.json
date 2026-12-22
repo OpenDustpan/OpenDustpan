@@ -2651,6 +2651,9 @@
           "namespace": {
             "type": "string"
           },
+          "onlyGateErrors": {
+            "type": "boolean"
+          },
           "pathSets": {
             "items": {
               "$ref": "#/components/schemas/DecisionRecordPathSet"
@@ -2700,6 +2703,7 @@
           "id",
           "lastAt",
           "namespace",
+          "onlyGateErrors",
           "pathSets",
           "principalID",
           "requirements",

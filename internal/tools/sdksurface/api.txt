@@ -6323,7 +6323,7 @@ type pkg/gate.BudgetLevel string
 type pkg/gate.CarriedFrom struct{Revision int "json:\"revision\""; Digest string "json:\"digest\""; At time.Time "json:\"at\""; Scope pkg/gate.Scope "json:\"scope\""}
 type pkg/gate.CarryOver string
 type pkg/gate.CarryOverSetting struct{Scope pkg/gate.Scope; Version int64; Value pkg/gate.CarryOver}
-type pkg/gate.Change struct{Point pkg/gate.DecisionPoint; Namespace pkg/namespace.Name; Ref pkg/gate.ChangeRef; Subject pkg/gate.Subject; Source pkg/gate.SourceFacts; Author string; Operation pkg/gate.OperationKind; Units []pkg/identity.Object; Holders []pkg/gate.Scope; PlanLock bool; BreakGlass string; Fence pkg/namespace.Fence; State *pkg/gate.StateChange; PathSets []pkg/gate.PathSet}
+type pkg/gate.Change struct{Point pkg/gate.DecisionPoint; Namespace pkg/namespace.Name; Ref pkg/gate.ChangeRef; Subject pkg/gate.Subject; Source pkg/gate.SourceFacts; Author string; Operation pkg/gate.OperationKind; Units []pkg/identity.Object; Holders []pkg/gate.Scope; PlanLock bool; BreakGlass string; Caller *pkg/identity.Principal; Fence pkg/namespace.Fence; State *pkg/gate.StateChange; PathSets []pkg/gate.PathSet}
 type pkg/gate.ChangeFacts struct{InputKeys []string "json:\"inputKeys\""; SecretKeys []string "json:\"secretKeys\""; TruncatedKeys []string "json:\"truncatedKeys\""; Paths []string "json:\"paths\""}
 type pkg/gate.ChangeKind string
 type pkg/gate.ChangeRef struct{Kind pkg/gate.ChangeKind "json:\"kind\""; ID string "json:\"id\""}
@@ -6384,7 +6384,7 @@ type pkg/gate.ProfileAccess string
 type pkg/gate.ProfileFacts struct{Name string "json:\"name\""; Access pkg/gate.ProfileAccess "json:\"access\""; RefProtected bool "json:\"refProtected\""; JobOpen bool "json:\"jobOpen\""; RoutingChange bool "json:\"routingChange\""; ImportsAdded []string "json:\"importsAdded\""}
 type pkg/gate.PruneRequest struct{}
 type pkg/gate.QuotaFacts struct{Available bool "json:\"available\""; MaxPercentUsed int64 "json:\"maxPercentUsed\""; Exceeded []string "json:\"exceeded\""}
-type pkg/gate.Record struct{ID pkg/gate.RecordID "json:\"id\""; Point pkg/gate.DecisionPoint "json:\"decisionPoint\""; Change pkg/gate.ChangeRef "json:\"change\""; Namespace pkg/namespace.Name "json:\"namespace\""; At time.Time "json:\"at\""; Subject string "json:\"subject\""; SubjectID string "json:\"principalID\""; Schema pkg/gate.SchemaVersion "json:\"schema\""; PathSets []pkg/gate.PathSetVersion "json:\"pathSets\""; Units []pkg/gate.UnitResult "json:\"units\""; Requirements []pkg/gate.Requirement "json:\"requirements\""; Warnings []string "json:\"warnings\""; AutoApply bool "json:\"autoApply\""; Controls []pkg/gate.FixedControl "json:\"controls\""; BreakGlass string "json:\"breakGlass\""; Result pkg/gate.Result "json:\"result\""; Action string "json:\"action\""; Count int "json:\"count\""; LastAt time.Time "json:\"lastAt\""}
+type pkg/gate.Record struct{ID pkg/gate.RecordID "json:\"id\""; Point pkg/gate.DecisionPoint "json:\"decisionPoint\""; Change pkg/gate.ChangeRef "json:\"change\""; Namespace pkg/namespace.Name "json:\"namespace\""; At time.Time "json:\"at\""; Subject string "json:\"subject\""; SubjectID string "json:\"principalID\""; Schema pkg/gate.SchemaVersion "json:\"schema\""; PathSets []pkg/gate.PathSetVersion "json:\"pathSets\""; Units []pkg/gate.UnitResult "json:\"units\""; Requirements []pkg/gate.Requirement "json:\"requirements\""; Warnings []string "json:\"warnings\""; AutoApply bool "json:\"autoApply\""; Controls []pkg/gate.FixedControl "json:\"controls\""; BreakGlass string "json:\"breakGlass\""; Result pkg/gate.Result "json:\"result\""; OnlyGateErrors bool "json:\"onlyGateErrors\""; Action string "json:\"action\""; Count int "json:\"count\""; LastAt time.Time "json:\"lastAt\""}
 type pkg/gate.RecordID string
 type pkg/gate.RecordQuery struct{Point pkg/gate.DecisionPoint; From time.Time; To time.Time; Limit int}
 type pkg/gate.Records interface{Get(ctx context.Context, ns pkg/namespace.Name, id pkg/gate.RecordID) (pkg/gate.Record, error); ListByChange(ctx context.Context, ns pkg/namespace.Name, change pkg/gate.ChangeRef) ([]pkg/gate.Record, error); NoteRefusal(ctx context.Context, r pkg/gate.Record, window time.Duration, fence pkg/namespace.Fence) (pkg/gate.RecordID, error); PruneExpired(ctx context.Context, ns pkg/namespace.Name, req pkg/gate.PruneRequest, fence pkg/namespace.Fence, e pkg/audit.Entry) ([]pkg/gate.RecordID, error); Put(ctx context.Context, r pkg/gate.Record, fence pkg/namespace.Fence) error; Query(ctx context.Context, ns pkg/namespace.Name, q pkg/gate.RecordQuery) ([]pkg/gate.Record, error)}
@@ -6398,7 +6398,7 @@ type pkg/gate.Schema struct{Version pkg/gate.SchemaVersion; PathSets []pkg/gate.
 type pkg/gate.SchemaVersion struct{Subject string; Major int; Minor int}
 type pkg/gate.Scope struct{}
 type pkg/gate.Service struct{}
-type pkg/gate.ServiceConfig struct{Store pkg/gate.Store; Engine pkg/gate.Engine; Producers []pkg/gate.Producer; Units pkg/gate.UnitSource; Subjects pkg/gate.SubjectSource; Fences pkg/gate.FenceSource; KindReader pkg/gate.KindReader; IsDev pkg/gate.DevSubjectMatcher; BreakGlass pkg/gate.BreakGlassStore; Now func() time.Time; Log *log/slog.Logger}
+type pkg/gate.ServiceConfig struct{Store pkg/gate.Store; Engine pkg/gate.Engine; Producers []pkg/gate.Producer; Units pkg/gate.UnitSource; Subjects pkg/gate.SubjectSource; Fences pkg/gate.FenceSource; KindReader pkg/gate.KindReader; IsDev pkg/gate.DevSubjectMatcher; BreakGlass pkg/gate.BreakGlassStore; Authorizer pkg/identity.Authorizer; Now func() time.Time; Log *log/slog.Logger}
 type pkg/gate.Settings interface{ApprovalDefault(ctx context.Context, scope pkg/gate.Scope) (pkg/gate.ApprovalDefault, error); CarryOver(ctx context.Context, scope pkg/gate.Scope) (pkg/gate.CarryOverSetting, error); DeleteApprovalDefault(ctx context.Context, scope pkg/gate.Scope, prev int64, fence pkg/namespace.Fence, e pkg/audit.Entry) error; ListApprovalDefaultsEveryScope(ctx context.Context) ([]pkg/gate.ApprovalDefault, error); PutApprovalDefault(ctx context.Context, d pkg/gate.ApprovalDefault, prev int64, fence pkg/namespace.Fence, e pkg/audit.Entry) (int64, error); PutCarryOver(ctx context.Context, s pkg/gate.CarryOverSetting, prev int64, fence pkg/namespace.Fence, e pkg/audit.Entry) (int64, error)}
 type pkg/gate.Signature struct{Subject string "json:\"subject\""; At time.Time "json:\"at\""; CarriedFrom *pkg/gate.CarriedFrom "json:\"carriedFrom\""}
 type pkg/gate.SourceFacts struct{Kind pkg/gate.SourceKind "json:\"kind\""; Ref string "json:\"ref\""; Protected bool "json:\"protected\""; Commit string "json:\"commit\""; UpstreamUnit string "json:\"upstreamUnit\""}
@@ -8394,6 +8394,7 @@ var pkg/gate.ErrLimitMembership error
 var pkg/gate.ErrLimited error
 var pkg/gate.ErrNotApprover error
 var pkg/gate.ErrNotFound error
+var pkg/gate.ErrPassRefused error
 var pkg/gate.ErrRuleFailed error
 var pkg/gate.ErrUnavailable error
 var pkg/gate.ErrUnitNotFound error

@@ -206,6 +206,7 @@
   ],
   "breakGlass": "",
   "result": "awaiting-approval",
+  "onlyGateErrors": false,
   "action": "",
   "count": 1,
   "lastAt": "2026-10-19T12:00:00Z"

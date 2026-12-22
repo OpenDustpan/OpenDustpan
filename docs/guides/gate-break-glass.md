@@ -14,8 +14,10 @@ To try the commands on your machine, see [Start a local server for these guides]
 
 ## What you need
 
-- A console session with a fresh sign-in. An access token, an agent and a
-  service cannot get a pass.
+- A console session with a fresh sign-in. The window is the setting
+  `freshAuthSeconds`. The server always asks for it, also when
+  `freshAuthEnabled` is `false`. An access token, an agent and a service cannot
+  get a pass.
 - The action `namespace:break-gate-error` on the namespace. No built-in role
   holds it, the site administrator included.
 - The action `installation:break-gate-error` on the installation too, when a
@@ -100,11 +102,18 @@ tofu init -reconfigure
 tofu apply
 ```
 
-The first request that a gate in error stops uses the pass. A second write
-with the same pass gets the refusal again. `tofu plan` takes the lock too, so it
+The first request that a gate in error stops uses the pass. For `tofu apply`
+that request is the lock. The apply then writes its state under that lock, and
+the gates do not run again for it. If another run holds the lock, the pass can be
+used and the apply still fails. Then ask for a new pass. A second lock with the
+same pass gets the refusal again. `tofu plan` takes the lock too, so it
 also uses the pass. Delete `headers` after the write, and correct the gate.
 
 A write that no gate in error stops does not use the pass.
+
+The server checks the action again when the write uses the pass. If an
+administrator took the role away after the issue, the server refuses the write and
+does not use the pass. The access token of the CLI must hold the action too.
 
 ## What the server records
 
@@ -114,6 +123,9 @@ A write that no gate in error stops does not use the pass.
 - The use of a pass writes a second entry of the same kind, and a decision
   record that names the pass. The use, the entry and the record are one
   transaction.
+- A write with a pass that is used, expired, of another write or of another
+  person writes an audit entry with the outcome `denied`. Its reason says that
+  the break-glass pass was refused.
 - A refused request for a pass writes an audit entry with the outcome `denied`.
 
 ## Errors
@@ -124,7 +136,8 @@ A write that no gate in error stops does not use the pass.
 | 403 | `mfa.fresh-step-required` | The request has no console session of a person. | Sign in to the console. |
 | 403 | `access.denied` | An action is missing. | Ask for a role with the action that the message names. |
 | 404 | `gate.not-found` | No refused state write that you made has this record ID. | Take the ID from your own refusal. |
-| 409 | `gate.not-in-error` | A gate denied the write or needs an approval, or no gate is in error. | Read the [decision record](decision-records.md). |
+| 409 | `gate.not-in-error` | Gates in error are not the only reason of the refusal. For example, a gate denied the write or needs an approval, or the engine did not answer. | Read the [decision record](decision-records.md). |
+| 400 | `request.body-invalid` | The body is not one JSON object with `reason`. | Correct the body. |
 | 422 | `gate.invalid` | The record ID or the reason is not valid. | Correct the value. |
 | 503 | `gate.unavailable` | The store does not answer. | Check the server with `opendustpan health --listen <address>`. |
 

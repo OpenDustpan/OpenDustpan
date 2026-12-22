@@ -137,6 +137,7 @@ func newStateWriteGates(cfg *settings, namespaces *namespace.Service) (stateWrit
 		Fences:     namespaceFences{namespaces: namespaces},
 		KindReader: kindReader, IsDev: principal.IsDevSubject, Now: cfg.now, Log: log,
 		BreakGlass: passes,
+		Authorizer: cfg.authorizer,
 	})
 	if err != nil {
 		return none, fmt.Errorf("gate service: %w", err)
@@ -253,8 +254,8 @@ func (f inventoryFacts) Collection(ctx context.Context, unit identity.Object) (c
 	return collection.Name(e.Collection), nil
 }
 
-// Unit implements gate.UnitSource: the stable ID, the collection and the labels of unit
-// from one read of its inventory entry.
+// Unit implements gate.UnitSource: the stable ID, the collection and the labels
+// of unit from one read of its inventory entry.
 func (f inventoryFacts) Unit(ctx context.Context, unit identity.Object) (gate.UnitInfo, error) {
 	e, err := f.entry(ctx, unit)
 	if err != nil {

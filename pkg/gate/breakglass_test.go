@@ -42,9 +42,9 @@ type bgPasses struct {
 	skipCheck bool
 }
 
-func newBGPasses(inner gate.BreakGlassStore) *bgPasses {
+func newBGPasses() *bgPasses {
 	return &bgPasses{
-		inner: inner, mu: sync.Mutex{}, issued: 0, used: 0, calls: atomic.Int64{}, failWith: nil, lie: nil,
+		inner: nil, mu: sync.Mutex{}, issued: 0, used: 0, calls: atomic.Int64{}, failWith: nil, lie: nil,
 		skipCheck: false,
 	}
 }
@@ -131,7 +131,7 @@ func newBGEnvWith(t *testing.T, wrap func(*sqlite.Store) gate.Store, setup func(
 	t.Helper()
 
 	now := bgNow()
-	passes := newBGPasses(nil)
+	passes := newBGPasses()
 
 	e := newBreakGlassSWEnv(t, swSetup{
 		units: swUnits{
@@ -208,6 +208,7 @@ func (e bgEnv) change(t *testing.T) gate.Change {
 	c.Units = []identity.Object{bgUnit(t, "web", "ws-test-web")}
 	c.Operation = gate.OperationApply
 	c.BreakGlass = *e.last
+	c.Caller = callerOf("alice")
 
 	return c
 }
@@ -518,7 +519,7 @@ func TestBreakGlassDenyStillRefuses(t *testing.T) {
 func TestBreakGlassEngineFailureStillRefuses(t *testing.T) {
 	t.Parallel()
 
-	passes := newBGPasses(nil)
+	passes := newBGPasses()
 	now := bgNow()
 	e := newBreakGlassSWEnv(t, swSetup{
 		units: swUnits{collections: nil, labels: nil}, engineErr: errEngineDown, checkErr: nil, wrap: nil,

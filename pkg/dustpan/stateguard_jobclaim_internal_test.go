@@ -79,6 +79,7 @@ func newClaimGuardWithSubjects(t *testing.T, subjects gate.SubjectSource) *gateS
 		Fences:     namespaceFences{namespaces: nss},
 		KindReader: kindReader, IsDev: principal.IsDevSubject, Now: cfg.now, Log: slog.Default(),
 		BreakGlass: nil,
+		Authorizer: nil,
 	})
 	if err != nil {
 		t.Fatalf("gate.NewService: %v", err)

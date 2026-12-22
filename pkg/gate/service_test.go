@@ -65,6 +65,7 @@ func newServiceWithProducers(producers []gate.Producer) (*gate.Service, error) {
 		KindReader: fixedKind("production"),
 		IsDev:      principalpkg.IsDevSubject,
 		BreakGlass: nil,
+		Authorizer: nil,
 		Now:        nil,
 		Log:        slog.New(slog.DiscardHandler),
 	})
@@ -83,6 +84,7 @@ func TestNewServiceNeedsPorts(t *testing.T) {
 		KindReader: nil,
 		IsDev:      nil,
 		BreakGlass: nil,
+		Authorizer: nil,
 		Now:        nil,
 		Log:        nil,
 	})
@@ -134,6 +136,7 @@ func jobWrite(t *testing.T, unit string, passedApply, planLock bool) gate.Change
 		Holders:    nil,
 		PlanLock:   planLock,
 		BreakGlass: "",
+		Caller:     nil,
 		Fence:      namespace.Fence{Namespace: "acme", FailoverVersion: 1},
 		State:      nil,
 		PathSets:   nil,
