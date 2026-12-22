@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -204,6 +205,45 @@ func (t *HandoffToken) CheckUse(now time.Time) error {
 	}
 }
 
+// HandoffTokenState is the state of a handoff token at a time. It is a fixed
+// word, and holds no part of the token.
+type HandoffTokenState string
+
+// The states of a handoff token.
+const (
+	// HandoffTokenGood is a token that can still open a session.
+	HandoffTokenGood HandoffTokenState = "good"
+	// HandoffTokenExpired is a token after its expiry.
+	HandoffTokenExpired HandoffTokenState = "expired"
+	// HandoffTokenUsed is a token after its exchange.
+	HandoffTokenUsed HandoffTokenState = "used"
+)
+
+// HandoffReplacement is what a new handoff token did to the earlier token of
+// its claim and kind. The zero value says that there was no earlier token.
+type HandoffReplacement struct {
+	// State is the state of the earlier token at the IssuedAt of the new one,
+	// with the rules of CheckUse. It is empty when there was no earlier token.
+	State HandoffTokenState
+	// ExpiresAt is the expiry of the earlier token.
+	ExpiresAt time.Time
+}
+
+// ReplacedBy returns the replacement of t by a token that the server issued at
+// now.
+func (t *HandoffToken) ReplacedBy(now time.Time) HandoffReplacement {
+	state := HandoffTokenGood
+
+	switch err := t.CheckUse(now); {
+	case errors.Is(err, ErrTokenUsed):
+		state = HandoffTokenUsed
+	case errors.Is(err, ErrTokenExpired):
+		state = HandoffTokenExpired
+	}
+
+	return HandoffReplacement{State: state, ExpiresAt: t.ExpiresAt}
+}
+
 // Session is a job session: the hold of one launcher on one claim. It
 // lives as long as the claim. Every request of the launcher carries a proof
 // of possession of the key of the session.
@@ -250,26 +290,22 @@ const (
 	// and the clock of the server. CheckProof accepts a proof at exactly
 	// ProofWindow.
 	ProofWindow = time.Minute
-	// MaxClockSkew is the largest difference between the clocks of two
-	// instances of the server that the nonce store allows for. Durable
-	// claims use the clock of the database and need no such bound. A
-	// proof is checked on the clock of the instance that gets it, so the
-	// nonce store needs one. The instances keep their clocks in step with
-	// NTP, which keeps them much closer than this.
-	MaxClockSkew = time.Minute
-	// NonceTTL is the time after the time of a proof for which the server
-	// keeps its nonce: ProofWindow, and MaxClockSkew for an instance whose
-	// clock is behind the clock of the instance that prunes the store.
-	// Until then, an instance that accepts the proof also finds its nonce.
-	NonceTTL = ProofWindow + MaxClockSkew
+	// NonceMargin is the time after ProofWindow that an instance may be behind
+	// the clock of the database before the store refuses its proofs with
+	// ErrProofStale. It is no limit for the protection against a replay,
+	// which holds for each difference between the clocks.
+	NonceMargin = time.Minute
+	// NonceTTL is the time after the time of a proof for which the store
+	// keeps its nonce and accepts the proof, on the clock of the database.
+	NonceTTL = ProofWindow + NonceMargin
 	// proofContext starts the signed text, so that a signature of another
 	// protocol never counts as a proof.
 	proofContext = "opendustpan-runner-proof-v1"
 )
 
 // NonceExpiry returns the time until which the server keeps the nonce of
-// p: the time of the proof plus NonceTTL. The store refuses the nonce
-// again up to and at this time (SessionStore.UseNonce).
+// p: the time of the proof plus NonceTTL. After this time on the clock of the
+// database, the store refuses each proof with this time (SessionStore.UseNonce).
 func NonceExpiry(p Proof) time.Time {
 	return p.At.Add(NonceTTL)
 }

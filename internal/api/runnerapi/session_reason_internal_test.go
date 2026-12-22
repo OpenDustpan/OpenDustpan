@@ -18,7 +18,7 @@ func TestSessionReasonCodesFitTheKeyBound(t *testing.T) {
 		sessionRefusedRelease, sessionRefusedBody, sessionRefusedHashHeader, sessionRefusedProofHeader,
 		sessionRefusedProofKey, sessionRefusedUnknown, sessionRefusedExpired, sessionRefusedRetired,
 		sessionRefusedStore, handoffRefusedBodyDecode, handoffRefusedTokenForm, handoffRefusedKey,
-		handoffRefusedLauncherRelease, handoffRefusedChallenge, handoffRefusedNonce,
+		handoffRefusedLauncherRelease, handoffRefusedChallenge, handoffRefusedNonce, handoffRefusedStale,
 	}
 
 	seen := map[string]bool{}

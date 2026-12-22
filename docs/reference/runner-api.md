@@ -138,6 +138,33 @@ two minutes and refuses a second proof with the same nonce. The exchange of a
 handoff token for a job session (`POST /session`) is the fourth path that needs
 a nonce.
 
+On these four paths, the server also compares the time of the proof with the
+clock of the database. It refuses a proof more than two minutes old on that
+clock with `bad-proof`. So a proof works one time only, also when the clocks of
+the server instances differ. If you get the message `proof of possession is too
+old on the clock of the database`, synchronize the clocks of the server
+instances. A refusal of a repeated nonce or of an old proof writes one denied
+audit entry in the installation scope. Its action is `runner.proof.refused` and
+its reason is `nonce-replay` or `proof-stale`. The denial limiter bounds repeated
+entries.
+
+A claim has one handoff token of each kind at a time. A second request for the
+token makes the first one void, and writes the audit entry `handoff-replaced`.
+The entry has the action `runner:claim`, the outcome `success` and the runner as
+subject. Its changes are `event`, `operation`, `sessionKind`, `replacedState` and
+`replacedExpiresAt`. Read `replacedState` as follows:
+
+- `expired`: the normal case. A pod waited for a node longer than the 10 minutes
+  of the token, and the runner asked for a new one.
+- `good`: two requests used one claim. Check that the runner made both. If it did
+  not, retire the runner.
+- `used`: an exchange used the earlier token, and its session is gone.
+
+The exchange of a void token answers `not-found`, because the server keeps no
+record of it. Look for `handoff-replaced` with the operation of the claim to find
+the cause. If the server cannot write the entry, the answer is an error and holds
+no token, and the first token stays void.
+
 The server keeps the nonce of the exchange after it checked the proof and
 that the handoff token can open a session, and before the session opens. A
 token that is unknown, used, expired, of the other kind, or on a lost claim
@@ -159,7 +186,8 @@ handoff prefix, or is too long), `key` (the key is not an Ed25519 key),
 skew), `challenge` (the signature of the session challenge does not match the
 key), `proof-header` (the proof header is missing or does not parse), `proof-key`
 (the proof has another subject or another key, or is too old), `nonce-replay`
-(the server saw the nonce before), `session-store` (the store cannot keep the
+(the server saw the nonce before), `proof-stale` (the proof is too old on the
+clock of the database), `session-store` (the store cannot keep the
 nonce) and one reason of a step user. The reasons of a step user are
 `step-user-null`, `step-user-empty`, `step-user-type`, `step-user-key-unknown`,
 `step-user-key-duplicate` (a backup check: the body rules refuse a repeated
@@ -687,7 +715,7 @@ Each answer with a status of 400 or more has the body
 | `wrong-session-kind` | 403 | The session is of another kind than the path needs. |
 | `retired` | 403 | An administrator retired the runner. |
 | `grant-lost` | 403 | The starter of the job is disabled, or no longer holds the action that starts the job. |
-| `not-found` | 404 | The token, the pool or the claim is not known. |
+| `not-found` | 404 | The token, the pool or the claim is not known. For a handoff token, another token can have replaced it. |
 | `claim-lost` | 409 | The claim is not live. The runner stops the work. |
 | `conflict` | 409 | The request conflicts with the state of the server. |
 | `plan-stale` | 409 | The plan read an old state version, and the phase failed. Or the plan to apply is missing, redacted or not valid, and the runner stops the work. |

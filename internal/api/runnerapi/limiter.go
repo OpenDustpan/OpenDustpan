@@ -70,16 +70,16 @@ func (l *limiter) expire(key string, w *window) {
 // The SQL adapters can roll back a new nonce on refusal. A store with
 // only UseNonce must check the limit before it writes the nonce.
 // At capacity, that store cannot distinguish a replay from a fresh proof.
-func (h *Handler) pollNonce(r *http.Request, p runner.Proof, now time.Time) error {
+func (h *Handler) pollNonce(r *http.Request, p runner.Proof) error {
 	ctx := r.Context()
 	allow := func() bool { return h.pollRate.allow(p.Subject, h.now()) }
 	if store, ok := h.handoffs.(runner.ConditionalNonceStore); ok {
-		err := store.UseNonceIf(ctx, p, runner.NonceExpiry(p), now, allow)
+		err := store.UseNonceIf(ctx, p, runner.NonceExpiry(p), allow)
 		if !errors.Is(err, runner.ErrLimit) {
 			return err
 		}
 	} else if allow() {
-		return h.handoffs.UseNonce(ctx, p.Subject, p.Nonce, runner.NonceExpiry(p), now)
+		return h.handoffs.UseNonce(ctx, p.Subject, p.Nonce, runner.NonceExpiry(p))
 	}
 	return h.refuseRate(r, p.Subject, "runner.poll.refused")
 }
@@ -89,6 +89,13 @@ var errRequestRate = fmt.Errorf("request rate: %w", runner.ErrLimit)
 // The proof identifies the runner. Keep session IDs and request bodies
 // out of the audit log and bound repeated entries with the denial limiter.
 func (h *Handler) refuseRate(r *http.Request, runnerID string, action identity.Action) error {
+	h.recordRunnerDenial(r, runnerID, action, protocol.ErrorRateLimited)
+	return errRequestRate
+}
+
+// recordRunnerDenial writes one denied entry of the verified runner runnerID.
+// reason is a fixed code.
+func (h *Handler) recordRunnerDenial(r *http.Request, runnerID string, action identity.Action, reason string) {
 	p := identity.Principal{
 		Subject: runnerID, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
@@ -96,9 +103,8 @@ func (h *Handler) refuseRate(r *http.Request, runnerID string, action identity.A
 	h.refusals.Record(r.Context(), r, p, refusal.Denial{
 		Action:       action,
 		Object:       identity.ServerObject(),
-		Reason:       protocol.ErrorRateLimited,
+		Reason:       reason,
 		ReasonWithin: nil,
 		Window:       0,
 	})
-	return errRequestRate
 }

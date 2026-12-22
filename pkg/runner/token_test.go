@@ -151,8 +151,8 @@ func TestCheckContentHash(t *testing.T) {
 	}
 
 	p := runner.Proof{Subject: "rn-1", At: time.Unix(1_700_000_000, 0), Nonce: "", Signature: nil}
-	if got := runner.NonceExpiry(p); !got.Equal(p.At.Add(runner.ProofWindow + runner.MaxClockSkew)) {
-		t.Errorf("NonceExpiry = %v, want the time of the proof plus the proof window and the clock skew", got)
+	if got := runner.NonceExpiry(p); !got.Equal(p.At.Add(runner.ProofWindow + runner.NonceMargin)) {
+		t.Errorf("NonceExpiry = %v, want the time of the proof plus the proof window and the margin", got)
 	}
 }
 

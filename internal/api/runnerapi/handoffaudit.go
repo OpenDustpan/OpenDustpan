@@ -389,3 +389,53 @@ func (h *Handler) handoffRefusalEntry(
 
 	return e
 }
+
+// recordHandoffReplacement writes the entry of a new handoff token tok that
+// replaced an earlier token of its claim: the runner, the claim, and the state
+// and the expiry of the earlier token. The replacement comes first. When the
+// append fails, the error is logged and returned, the answer holds no token,
+// and the earlier token stays void. The entry never holds a token or its hash.
+// The append uses a context that the end of the request does not stop.
+func (h *Handler) recordHandoffReplacement(
+	r *http.Request, rn *runner.Runner, tok *runner.HandoffToken, old runner.HandoffReplacement,
+) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), handoffAuditTimeout)
+	defer cancel()
+
+	err := h.appendHandoffReplacement(ctx, r, rn, tok, old)
+	if err != nil {
+		faultlog.LogFault(ctx, h.logger, "audit append failed for a replaced handoff token, and the replacement stays",
+			faultlog.Cause(err), "runnerapi.handoff-replaced")
+
+		if h.onAuditErr != nil {
+			h.onAuditErr()
+		}
+	}
+
+	return err
+}
+
+func (h *Handler) appendHandoffReplacement(
+	ctx context.Context, r *http.Request, rn *runner.Runner, tok *runner.HandoffToken, old runner.HandoffReplacement,
+) error {
+	fence, err := h.fenceOf(r.WithContext(ctx), rn.Namespace)
+	if err != nil {
+		return err
+	}
+
+	e := h.entry(r, rn.Namespace, rn.ID, runner.AuditRules()[runner.EventHandoffReplaced], tok.IssuedAt)
+	e.Outcome = audit.OutcomeSuccess
+	e.Changes = []audit.Change{
+		auditChange(changeEvent, string(runner.EventHandoffReplaced)),
+		auditChange(changeOperation, tok.Operation),
+		auditChange("sessionKind", string(tok.Kind)),
+		auditChange("replacedState", string(old.State)),
+		auditChange("replacedExpiresAt", old.ExpiresAt.UTC().Format(time.RFC3339)),
+	}
+
+	if _, err = h.audit.Append(ctx, fence, e); err != nil {
+		return fmt.Errorf("append entry of a replaced handoff token: %w", err)
+	}
+
+	return nil
+}

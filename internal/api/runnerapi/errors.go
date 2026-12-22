@@ -148,8 +148,9 @@ func classifyProtocol(err error) (int, protocol.Error) {
 	}
 
 	switch {
-	case errors.Is(err, runner.ErrBadProof), errors.Is(err, runner.ErrReplay):
-		return mk(http.StatusUnauthorized, protocol.ErrorBadProof, runner.ErrBadProof, runner.ErrReplay)
+	case errors.Is(err, runner.ErrBadProof), errors.Is(err, runner.ErrReplay), errors.Is(err, runner.ErrProofStale):
+		return mk(http.StatusUnauthorized, protocol.ErrorBadProof,
+			runner.ErrBadProof, runner.ErrReplay, runner.ErrProofStale)
 	case errors.Is(err, runner.ErrKeyExpired):
 		return mk(http.StatusUnauthorized, protocol.ErrorKeyExpired, runner.ErrKeyExpired)
 	case errors.Is(err, runner.ErrRetired):

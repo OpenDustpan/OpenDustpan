@@ -4943,3 +4943,15 @@ decisions:
   accepted_artifact: "docs/adr/0436-the-summary-check-and-the-apply-timing-values.md"
   evidence:
   - "docs/adr/0436-the-summary-check-and-the-apply-timing-values.md"
+- id: "adr-0450"
+  title: "ADR 450: The clock of the database decides on the nonce of a runner proof"
+  decision: "1. **One clock (PM).** The store reads the clock of the database one time in the transaction that keeps the nonce. It reads the clock after the insert of the nonce. No caller passes a time to `runner.SessionStore.UseNonce`.\n2. **A proof after its nonce expiry is refused (PM).** The nonce expiry stays 2 minutes after the time of the proof (`runner.NonceExpiry`). When it passed on the clock of the database, the store refuses the proof with `runner.ErrProofStale` and keeps no nonce. The answer is 401 `bad-proof`.\n3. **The delete uses the same time (PM).** The store then deletes the nonces whose expiry passed at the time of decision 1. If a nonce is gone, a later use reads a later time, so decision 2 refuses its proof.\n4. **The proof window stays (PM).** Each instance still refuses a proof more than 60 seconds from its own clock. This is a separate layer, and neither layer relies on the other.\n5. **A refused nonce writes a denied entry (PM).** A replay or a stale proof of a verified runner writes the action `runner.proof.refused` with the reason `nonce-replay` or `proof-stale`. A session exchange writes `runner.session.refused`, as before, and has the new reason `proof-stale`.\n6. **A replaced handoff token writes an entry (PM).** The entry `handoff-replaced` names the runner, the operation, the kind of the session, and the state and the expiry of the earlier token. The state is `good`, `expired` or `used`. The entry never holds a token or its hash."
+  reason: "Four paths of the runner protocol are not safe to repeat: the rotation, the poll, the handoff and the session exchange. The server keeps the nonce of each proof on these paths, and refuses the same nonce again."
+  scope:
+  - "docs/adr/0450-the-clock-of-the-database-decides-on-the-nonce-of-a-runner-proof.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-22"
+  accepted_artifact: "docs/adr/0450-the-clock-of-the-database-decides-on-the-nonce-of-a-runner-proof.md"
+  evidence:
+  - "docs/adr/0450-the-clock-of-the-database-decides-on-the-nonce-of-a-runner-proof.md"

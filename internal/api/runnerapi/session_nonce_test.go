@@ -19,10 +19,10 @@ type nonceCounter struct {
 	kept atomic.Int64
 }
 
-func (c *nonceCounter) UseNonce(ctx context.Context, subject, nonce string, expires, now time.Time) error {
+func (c *nonceCounter) UseNonce(ctx context.Context, subject, nonce string, expires time.Time) error {
 	c.kept.Add(1)
 
-	return c.SessionStore.UseNonce(ctx, subject, nonce, expires, now)
+	return c.SessionStore.UseNonce(ctx, subject, nonce, expires)
 }
 
 // newNonceCounter returns a counter with no store. withCounter sets it.

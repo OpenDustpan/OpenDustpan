@@ -217,7 +217,7 @@ func issueRunnerCredentials(
 		UsedAt: time.Time{},
 	}
 
-	if issueErr := ports.Sessions.IssueHandoffToken(ctx, token, claimed.Claim); issueErr != nil {
+	if _, issueErr := ports.Sessions.IssueHandoffToken(ctx, token, claimed.Claim); issueErr != nil {
 		t.Fatalf("issue the handoff token of the runner credentials: %v", issueErr)
 	}
 

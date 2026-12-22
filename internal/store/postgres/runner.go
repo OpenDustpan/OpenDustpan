@@ -1020,14 +1020,18 @@ func (r *Runners) LookupClaim(ctx context.Context, c durable.Claim) (runner.Clai
 }
 
 // IssueHandoffToken implements runner.SessionStore.
-func (r *Runners) IssueHandoffToken(ctx context.Context, t runner.HandoffToken, c durable.Claim) error {
+func (r *Runners) IssueHandoffToken(
+	ctx context.Context, t runner.HandoffToken, c durable.Claim,
+) (runner.HandoffReplacement, error) {
+	var replaced runner.HandoffReplacement
+
 	// Defense in depth: the service checks the kind too; this check stays so
 	// that a caller that skips it never stores a token of an unknown kind.
 	if _, err := runner.ParseSessionKind(string(t.Kind)); err != nil {
-		return fmt.Errorf("handoff token kind: %w", err)
+		return replaced, fmt.Errorf("handoff token kind: %w", err)
 	}
 
-	return r.store.inTx(ctx, func(q *db.Queries) error {
+	err := r.store.inTx(ctx, func(q *db.Queries) error {
 		kind, live, err := lockClaim(ctx, q, c)
 		if err != nil {
 			return err
@@ -1045,12 +1049,18 @@ func (r *Runners) IssueHandoffToken(ctx context.Context, t runner.HandoffToken, 
 			return stepErr
 		}
 
-		if stepErr := storeHandoffToken(ctx, q, t); stepErr != nil {
-			return stepErr
+		replaced, err = storeHandoffToken(ctx, q, t)
+		if err != nil {
+			return err
 		}
 
 		return recordClaimTime(ctx, q, c, claimStamp{atMs: t.IssuedAt.UnixMilli(), jobID: "", phase: 0})
 	})
+	if err != nil {
+		return runner.HandoffReplacement{State: "", ExpiresAt: time.Time{}}, err
+	}
+
+	return replaced, nil
 }
 
 // checkHandoffKind returns runner.ErrInvalid when the operation kind is not a
@@ -1095,14 +1105,24 @@ func refuseSessionOfClaim(ctx context.Context, q *db.Queries, c durable.Claim, k
 	return nil
 }
 
-// storeHandoffToken replaces the handoff tokens of the kind of t for the claim
-// of t with t.
-func storeHandoffToken(ctx context.Context, q *db.Queries, t runner.HandoffToken) error {
-	err := q.DeleteRunnerHandoffTokensOfClaim(ctx, db.DeleteRunnerHandoffTokensOfClaimParams{
+// storeHandoffToken replaces the handoff token of the kind of t for the claim
+// of t with t, and says what it replaced.
+func storeHandoffToken(
+	ctx context.Context, q *db.Queries, t runner.HandoffToken,
+) (runner.HandoffReplacement, error) {
+	var replaced runner.HandoffReplacement
+
+	row, err := q.DeleteRunnerHandoffTokenOfClaim(ctx, db.DeleteRunnerHandoffTokenOfClaimParams{
 		OperationID: t.Operation, Token: t.Token, Kind: string(t.Kind),
 	})
-	if err != nil {
-		return fmt.Errorf("delete handoff tokens: %w", err)
+
+	switch {
+	case err == nil:
+		old := t
+		old.ExpiresAt, old.UsedAt = codec.FromMillis(row.ExpiresAtMs), codec.FromOptionalMillis(row.UsedAtMs)
+		replaced = old.ReplacedBy(t.IssuedAt)
+	case !errors.Is(err, pgx.ErrNoRows):
+		return replaced, fmt.Errorf("delete handoff token: %w", err)
 	}
 
 	err = q.InsertRunnerHandoffToken(ctx, db.InsertRunnerHandoffTokenParams{
@@ -1110,10 +1130,10 @@ func storeHandoffToken(ctx context.Context, q *db.Queries, t runner.HandoffToken
 		Kind: string(t.Kind), IssuedAtMs: t.IssuedAt.UnixMilli(), ExpiresAtMs: t.ExpiresAt.UnixMilli(),
 	})
 	if err != nil {
-		return fmt.Errorf("insert handoff token: %w", err)
+		return replaced, fmt.Errorf("insert handoff token: %w", err)
 	}
 
-	return nil
+	return replaced, nil
 }
 
 // claimStamp is the claim time in Unix milliseconds of a claim, with its job
@@ -1599,32 +1619,39 @@ func (r *Runners) Session(ctx context.Context, id string) (runner.Session, error
 }
 
 // UseNonce implements runner.SessionStore.
-func (r *Runners) UseNonce(ctx context.Context, subject, nonce string, expires, now time.Time) error {
+func (r *Runners) UseNonce(ctx context.Context, subject, nonce string, expires time.Time) error {
 	return r.UseNonceIf(
 		ctx,
 		runner.Proof{Subject: subject, Nonce: nonce, At: time.Time{}, Signature: nil},
 		expires,
-		now,
 		nil,
 	)
 }
 
-// UseNonceIf checks for replay first. A refusal rolls back the nonce insert.
-func (r *Runners) UseNonceIf(ctx context.Context, p runner.Proof, expires, now time.Time, allow func() bool) error {
+// UseNonceIf implements runner.ConditionalNonceStore. A refusal rolls back the
+// insert of the nonce and the delete.
+func (r *Runners) UseNonceIf(ctx context.Context, p runner.Proof, expires time.Time, allow func() bool) error {
 	return r.store.inTx(ctx, func(q *db.Queries) error {
-		if err := q.DeleteExpiredRunnerNonces(ctx, now.UnixMilli()); err != nil {
-			return fmt.Errorf("delete expired nonces: %w", err)
-		}
-
-		n, err := q.UseRunnerNonce(ctx, db.UseRunnerNonceParams{
+		now, err := q.UseRunnerNonce(ctx, db.UseRunnerNonceParams{
 			Subject: p.Subject, Nonce: p.Nonce, ExpiresAtMs: expires.UnixMilli(),
 		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return runner.ErrReplay
+		}
+
 		if err != nil {
 			return fmt.Errorf("keep nonce: %w", err)
 		}
 
-		if n == 0 {
-			return runner.ErrReplay
+		// The delete of another transaction can have removed this nonce before
+		// the insert. That delete used an earlier time of the same clock, so
+		// the expiry passed at now too, and this check refuses the proof.
+		if expires.UnixMilli() < now {
+			return runner.ErrProofStale
+		}
+
+		if err = q.DeleteExpiredRunnerNonces(ctx, now); err != nil {
+			return fmt.Errorf("delete expired nonces: %w", err)
 		}
 		if allow != nil && !allow() {
 			return runner.ErrLimit

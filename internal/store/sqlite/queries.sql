@@ -4741,9 +4741,11 @@ INSERT INTO runner_claims (operation_id, token, claimed_at_ms, job_id, phase)
 VALUES (sqlc.arg(operation_id), sqlc.arg(token), sqlc.arg(claimed_at_ms), sqlc.arg(job_id), sqlc.arg(phase))
 ON CONFLICT (operation_id, token) DO NOTHING;
 
--- name: DeleteRunnerHandoffTokensOfClaim :exec
+-- name: DeleteRunnerHandoffTokenOfClaim :one
+-- A claim has one token of each kind at most.
 DELETE FROM runner_handoff_tokens
-WHERE operation_id = sqlc.arg(operation_id) AND token = sqlc.arg(token) AND kind = sqlc.arg(kind);
+WHERE operation_id = sqlc.arg(operation_id) AND token = sqlc.arg(token) AND kind = sqlc.arg(kind)
+RETURNING expires_at_ms, used_at_ms;
 
 -- name: InsertRunnerHandoffToken :exec
 INSERT INTO runner_handoff_tokens (sha256, operation_id, token, runner_id, kind, issued_at_ms, expires_at_ms, used_at_ms)
@@ -4781,8 +4783,8 @@ DELETE FROM runner_nonces WHERE expires_at_ms < sqlc.arg(before_ms);
 
 -- name: UseRunnerNonce :execrows
 -- Keeps the nonce until its expiry. It changes nothing, and so returns 0
--- rows, when the store holds the nonce. The caller deletes the nonces whose
--- expiry passed first, in the same transaction.
+-- rows, when the store holds the nonce. The caller then deletes the nonces
+-- whose expiry passed, in the same transaction.
 INSERT INTO runner_nonces (subject, nonce, expires_at_ms)
 VALUES (sqlc.arg(subject), sqlc.arg(nonce), sqlc.arg(expires_at_ms))
 ON CONFLICT (subject, nonce) DO NOTHING;
