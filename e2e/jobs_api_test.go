@@ -36,6 +36,7 @@ type jobDoc struct {
 	Executor  string      `json:"executor"`
 	State     string      `json:"state"`
 	Wait      string      `json:"wait"`
+	WaitsFor  string      `json:"waitsFor"`
 	Pool      string      `json:"pool"`
 	PoolID    string      `json:"poolID"`
 	Phases    []jobDocRow `json:"phases"`

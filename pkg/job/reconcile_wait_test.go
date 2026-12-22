@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -134,4 +135,124 @@ func TestReconcileKeepsTheRefusalWhenTheWaitFails(t *testing.T) {
 	if s.applied.Load() != 0 || len(s.holds) != 0 {
 		t.Fatalf("applied = %d, holds = %+v; want no change", s.applied.Load(), s.holds)
 	}
+}
+
+// guardCase is one pass over a queued job, with the parts of the reconciler that
+// the case changes.
+type guardCase struct {
+	name string
+	edit func(*job.ReconcilerConfig, *queuedStore)
+	// holds is the number of waits that the pass writes, and entries the reasons of
+	// its denied entries, each as a part of the text.
+	holds   int
+	entries []string
+}
+
+// guardPass runs the case and checks what the pass wrote. The pass always ends with
+// no error and one waiting job.
+func guardPass(t *testing.T, tc guardCase, failed int) {
+	t.Helper()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "network")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := new(queuedStore)
+	s.queued = *newFreezeJob(unit.WithUnitID("unt-abc"))
+
+	r, err := job.NewReconciler(reconcilerConfig(func(c *job.ReconcilerConfig) {
+		c.Store = defaultsFixture(s)
+		c.Namespaces = acmeNamespaces{}
+		c.Recheck = noDefaults
+		c.Now = freezeTestNow
+		tc.edit(c, s)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := reconcileResult(0, 1)
+	want.Failed = failed
+
+	if res, err := r.Reconcile(t.Context()); err != nil || res != want {
+		t.Fatalf("Reconcile = %+v, %v; want %+v", res, err, want)
+	}
+
+	if len(s.holds) != tc.holds || len(s.denied) != len(tc.entries) || len(s.held) != 0 {
+		t.Fatalf("holds = %+v, denials = %+v, held = %+v; want %d and %d", s.holds, s.denied, s.held, tc.holds,
+			len(tc.entries))
+	}
+
+	for i, part := range tc.entries {
+		if e := s.denied[i]; e.Outcome != audit.OutcomeDenied || !strings.Contains(e.Reason, part) {
+			t.Errorf("entry = %s, %q; want a denied entry with %q", e.Outcome, e.Reason, part)
+		}
+	}
+}
+
+// frozenBy returns the store s with the active freeze frz-1.
+func frozenBy(s *queuedStore) freezingStore {
+	store := defaultsFixture(s)
+	store.freezes = []job.Freeze{{
+		ID: "frz-1", Namespace: "acme", Reason: "release week", StartsAt: freezeTestNow().Add(-time.Hour),
+		EndsAt: time.Time{}, CreatedBy: "bo", EndedBy: "",
+	}}
+
+	return store
+}
+
+// TestReconcileShowsNoWaitWithoutTheGrant checks that a principal that may not
+// change the job writes no wait. The refusal of the dispatch keeps its one entry,
+// and the entry says why the job does not show the wait.
+//
+// Removal test: remove the call of authorizeHousekeeping in hold.
+func TestReconcileShowsNoWaitWithoutTheGrant(t *testing.T) {
+	t.Parallel()
+
+	const text = "the job does not show the wait: denied: "
+
+	for _, tc := range []guardCase{
+		{"a freeze", func(c *job.ReconcilerConfig, s *queuedStore) {
+			c.Store, c.Authorizer = frozenBy(s), denyingAuthorizer{}
+		}, 0, []string{text}},
+		{"an authorizer that fails", func(c *job.ReconcilerConfig, s *queuedStore) {
+			c.Store, c.Authorizer = frozenBy(s), failingAuthorizer{}
+		}, 0, []string{"the authorizer could not decide"}},
+		{"approval defaults that no one can read", func(c *job.ReconcilerConfig, _ *queuedStore) {
+			c.Recheck, c.Authorizer = nil, denyingAuthorizer{}
+		}, 0, []string{text}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			guardPass(t, tc, 0)
+		})
+	}
+}
+
+// TestReconcileRecordsAFreezeOfTheStore checks a freeze that starts between the
+// check of the reconcile and the write: the store refuses the dispatch, and the
+// job shows the freeze with one denied entry.
+//
+// Removal test: return with no call of denyFrozen in afterRefusedDispatch.
+func TestReconcileRecordsAFreezeOfTheStore(t *testing.T) {
+	t.Parallel()
+
+	frozen := new(job.FrozenError)
+	frozen.Freeze = "frz-1"
+
+	guardPass(t, guardCase{"", func(c *job.ReconcilerConfig, s *queuedStore) {
+		c.Store = refusingStore{freezingStore: defaultsFixture(s), refusal: frozen}
+	}, 1, []string{"frz-1"}}, 0)
+}
+
+// TestReconcileGoesOnWhenTheDenialFails checks that a denied entry of a freeze that
+// the store cannot write counts one failed job and does not end the pass.
+func TestReconcileGoesOnWhenTheDenialFails(t *testing.T) {
+	t.Parallel()
+
+	guardPass(t, guardCase{"", func(c *job.ReconcilerConfig, s *queuedStore) {
+		s.denyErr = errHoldWrite
+		c.Store, c.Authorizer = frozenBy(s), denyingAuthorizer{}
+	}, 0, nil}, 1)
 }

@@ -846,6 +846,26 @@ func TestJobDocument(t *testing.T) {
 	}
 }
 
+// TestJobDocumentShowsTheHolder proves that the document of a waiting job names
+// what holds it, and that the member is absent for a job that waits for nothing.
+func TestJobDocumentShowsTheHolder(t *testing.T) {
+	t.Parallel()
+
+	waiting := runningJob(t, testJob)
+	waiting.State, waiting.Wait, waiting.WaitsFor = job.StateQueued, job.WaitUnitBusy, "job-9"
+
+	for want, j := range map[string]job.Job{`"waitsFor":"job-9"`: waiting, "": runningJob(t, testJob)} {
+		handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
+		rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || !strings.Contains(body, want) ||
+			want == "" && strings.Contains(body, "waitsFor") {
+			t.Errorf("answer = %d %s, want %q", rec.Code, body, want)
+		}
+	}
+}
+
 // TestJobDocumentShowsTheDefaultedValues proves that a job document names the
 // values that the request did not give, and leaves the member out when the
 // request gave all of them.
