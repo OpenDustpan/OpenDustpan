@@ -93,6 +93,8 @@ func TestLocalUserSuccessPaths(t *testing.T) {
 		t.Fatalf("fact of the local password = %+v, want the kind password", fact)
 	}
 
+	before := storedSession(t, f, cookie)
+
 	read := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/server/session", http.NoBody)
 	read.AddCookie(cookie)
 
@@ -124,6 +126,12 @@ func TestLocalUserSuccessPaths(t *testing.T) {
 	renewed := sessionCookieOf(t, changeRec)
 	if renewed.Value == cookie.Value {
 		t.Fatal("the change kept the old session cookie, want a new one")
+	}
+
+	// The change moves no deadline: the session keeps its ID and its start.
+	after := storedSession(t, f, renewed)
+	if after.ID != before.ID || !after.CreatedAt.Equal(before.CreatedAt) || !after.AuthTime.Equal(before.AuthTime) {
+		t.Fatalf("session after the change = %+v, want the ID, the start and the sign-in time of %+v", after, before)
 	}
 
 	checkRenewalHasNoFact(t, f.handler, renewed, wantAccessCookie(t, "renewal", changeRec), firstAccess)
@@ -579,6 +587,23 @@ func lastRefusalReason(entries []audit.Entry) (string, bool) {
 	}
 
 	return "", false
+}
+
+// storedSession returns the live session of the cookie.
+func storedSession(t *testing.T, f accessFixture, cookie *http.Cookie) session.Session {
+	t.Helper()
+
+	secret, err := session.ParseSecret(cookie.Value)
+	if err != nil {
+		t.Fatalf("secret of the session cookie: %v", err)
+	}
+
+	m, err := f.sessions.Authenticate(t.Context(), secret)
+	if err != nil {
+		t.Fatalf("authenticate the session cookie: %v", err)
+	}
+
+	return m.Session
 }
 
 // checkRenewalHasNoFact proves that the renewal after a password change sets

@@ -11,7 +11,7 @@
 
 ## 2. Implementation
 
-- [ ] 2.1 Add factor enrollment, removal, step-up and enrollment-code routes with actions in internal/mfasvc Check: `GET /api/dustpan/v1/me/factors` lists factors with action me:read-factors and passes the route test
+- [ ] 2.1 Add factor enrollment, removal, step-up and enrollment-code routes with actions in internal/mfasvc Check: `GET /api/dustpan/v1/me/factors` lists factors with action caller:read and passes the route test
 - [ ] 2.2 Reuse the local-user MFA factor code for check and audit entries in NEW file internal/mfasvc/factorservice.go Check: `go test ./internal/mfasvc -count=1` passes with TOTP, passkey and SSH sharing one code path
 - [ ] 2.3 Add the installation setting and the enrollment-code issue route with audit entries in NEW file internal/mfasvc/enrollcode.go Check: `PATCH /api/dustpan/v1/settings` sets require-second-factor-for-plain-oauth with action server:manage-sign-in
 - [ ] 2.4 Cover restore with an undecryptable factor seal and re-enrollment in internal/mfasvc/service_test.go Check: `go test ./internal/mfasvc -run TestRestoreLeavesFactorsUnreadable -count=1` (NEW test) passes on SQLite and PostgreSQL

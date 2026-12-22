@@ -311,6 +311,62 @@ func (s *Store) EndSession(ctx context.Context, id string, reason session.EndRea
 	})
 }
 
+// RenewSession implements session.Store.
+func (s *Store) RenewSession(ctx context.Context, r session.Renewal, d session.Digest, e audit.Entry) error {
+	// Defense in depth: the service validates the renewal too. This check does
+	// not rely on it.
+	if err := r.Validate(); err != nil {
+		return err
+	}
+
+	gen, err := generationstore.ToRow(r.Generation)
+	if err != nil {
+		return err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+		n, err := q.RenewSession(ctx, db.RenewSessionParams{
+			Digest: d.String(), Generation: gen, ID: r.ID, PrincipalID: r.PrincipalID,
+		})
+		if err != nil {
+			return fmt.Errorf("renew session: %w", err)
+		}
+
+		if n != 1 {
+			return refusedRenewal(ctx, q, r, gen)
+		}
+
+		return nil
+	})
+}
+
+// refusedRenewal names why the renewal r with the generation gen changed
+// nothing.
+func refusedRenewal(ctx context.Context, q *db.Queries, r session.Renewal, gen int64) error {
+	row, err := q.GetSession(ctx, r.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return session.ErrNotFound
+	}
+
+	if err != nil {
+		return fmt.Errorf("select session: %w", err)
+	}
+
+	switch old := sessionOfRow(row); {
+	case old.PrincipalID != r.PrincipalID:
+		return session.ErrNotFound
+	case !old.EndedAt.IsZero():
+		return session.ErrEnded
+	case old.Generation >= r.Generation:
+		return session.ErrGenerationChanged
+	default:
+		return refusedSession(ctx, q, r.PrincipalID, gen)
+	}
+}
+
 // CreateRequest implements session.Store.
 func (s *Store) CreateRequest(ctx context.Context, r session.Request, d session.Digest) error {
 	if err := r.Validate(); err != nil {

@@ -956,6 +956,7 @@ pkg/session: RedirectMethod is not reachable
 pkg/session: RefreshClaims is not reachable
 pkg/session: RefreshRequest is not reachable
 pkg/session: Refusal is not reachable
+pkg/session: Renewal is not reachable
 pkg/session: Request is not reachable
 pkg/session: RequestClaims is not reachable
 pkg/session: RequestFacts is not reachable
