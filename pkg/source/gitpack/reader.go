@@ -138,16 +138,15 @@ func readError(err error) error {
 }
 
 func newReader(ctx context.Context, in Input, spool Spool, l Limits) (*reader, error) {
-	h := in.Format.newHash()
-	if h == nil {
-		return nil, ErrFormat
+	if err := in.Format.check(); err != nil {
+		return nil, err
 	}
 
 	return &reader{
 		pack: &source{r: in.Data, stop: ctx.Err, err: nil}, spool: spool, stored: spool,
 		objects: map[id]object{}, roots: nil,
 		byOffset: map[int64][]entry{}, byID: map[id][]entry{},
-		format: in.Format, limits: l, end: in.Size - int64(h.Size()),
+		format: in.Format, limits: l, end: in.Size - int64(in.Format.newHash().Size()),
 		inflated: 0, spooled: 0, count: 0, waiting: 0, inflater: newInflater(),
 		packed: bufio.NewReader(nil), delta: bufio.NewReader(nil), made: bufio.NewWriterSize(nil, bufferBytes),
 	}, nil
