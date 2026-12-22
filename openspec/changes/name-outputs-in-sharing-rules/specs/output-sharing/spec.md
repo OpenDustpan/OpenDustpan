@@ -24,8 +24,8 @@ A sharing rule SHALL share each root output that is not secret when it has no li
 - **THEN** the answer is 403, and the audit log has a denied entry with the check `secrets`
 
 #### Scenario: State that moves during a read
-- **WHEN** a new state of the producer comes in while the server loads the outputs, for a producer of each tool
-- **THEN** the server answers no value, and no entry says that the job read a state
+- **WHEN** a job reads the outputs of a workspace through the inventory API, and a new state comes in while the server loads them
+- **THEN** the server answers 409 `unit.state-moved` and no value, and no entry says that the job read a state
 
 #### Scenario: Output name with a hidden character
 - **WHEN** the state has a plain output whose name has a hidden character, and the rule shares each plain output

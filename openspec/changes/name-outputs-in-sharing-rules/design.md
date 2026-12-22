@@ -10,9 +10,14 @@
   narrows during the load has its new names. The zero `Decision` shares nothing.
 - **Each read by a job has two checks.** On main, only a Pulumi producer has a check before and
   after the load. A workspace has one check, before the load, so its names would come too late.
-  The reader now uses both checks for each tool. The final check compares the ID of the state that
-  the reader loaded with the latest one, and a new state answers `outputshare.ErrStateMoved` with
-  no entry. So the entry never names a state that the job did not get.
+  The reader now uses both checks for each tool, and the entry names the state that it loaded.
+  - A Pulumi read stays pinned to one completed checkpoint. A newer one does not refuse it, as the
+    requirement "StableReadDuringCompletionRace" says. The final check reads the rules and the
+    grants again.
+  - A workspace read cannot pin its state. When a new state came in during the load, the reader
+    answers `outputshare.ErrStateMoved` (409 `unit.state-moved`) with no entry.
+  - The TFE-compatible routes keep the answer of main for a state that moved: a denial with
+    `CheckLatest`.
 - **`Find` returns each match.** One rule can share a part of what another rule shares. The
   union of all matches does not depend on the order of the IDs.
 
