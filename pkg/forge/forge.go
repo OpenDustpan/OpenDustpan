@@ -1400,13 +1400,15 @@ const (
 
 // Event is a forge event. DeliveryID is the ID that the forge gives to the
 // delivery, and stays the same across retries of the forge. ReviewID is set
-// for EventReview. InstallationID is set
+// for EventReview. RepoID is the stable ID of the repository, and Repo is its
+// name, which a person can change. InstallationID is set
 // when the forge sends the events of many installations of one app to one
 // address, for example a GitHub App. The server maps it to the connection.
 type Event struct {
 	DeliveryID     string
 	Kind           EventKind
 	Repo           string
+	RepoID         string
 	ReviewID       string
 	InstallationID string
 	Sender         Account

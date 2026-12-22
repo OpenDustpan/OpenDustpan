@@ -629,7 +629,8 @@ func failPhase(ctx context.Context, tx Tx, j *job.Job, pc *job.PhaseClaim, why e
 
 	// The change holds no approval, so it needs no fresh step. alwaysFresh
 	// fails closed all the same.
-	if _, err := applyIn(ctx, tx, &c, pc.Fence.Namespace, alwaysFresh); err != nil {
+	req := applyRequest{change: &c, ns: pc.Fence.Namespace, by: "", readFresh: alwaysFresh}
+	if _, err := applyIn(ctx, tx, req); err != nil {
 		return fmt.Errorf("fail the phase of a stale plan: %w", err)
 	}
 
