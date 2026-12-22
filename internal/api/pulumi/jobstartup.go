@@ -36,14 +36,17 @@ func claimsJob(p identity.Principal) bool {
 func jobStartupAnswer(path string, p identity.Principal, ns namespace.Name) (any, bool) {
 	name := ns.String()
 
-	if path != "/api/user" {
+	switch path {
+	case "/api/user":
+		return jobUserResponse{
+			GithubLogin: p.JobID, Name: p.JobID,
+			Organizations: []jobOrganizationResponse{{GithubLogin: name, Name: name}},
+		}, true
+	case "/api/user/organizations/default":
+		return defaultOrganizationResponse{GithubLogin: name, Messages: []any{}}, true
+	default:
 		return nil, false
 	}
-
-	return jobUserResponse{
-		GithubLogin: p.JobID, Name: p.JobID,
-		Organizations: []jobOrganizationResponse{{GithubLogin: name, Name: name}},
-	}, true
 }
 
 // serveJobStartup answers a start-up read of the Pulumi CLI for a job token. The

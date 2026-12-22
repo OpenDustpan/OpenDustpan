@@ -170,7 +170,7 @@ func (h *Handler) baseRoutes() []Route {
 			// the namespace also sees that namespace. An answer that a grant
 			// allowed carries the response header X-Dustpan-Grant-Id with the
 			// stable ID of the grant, never a name.
-			Scope:   ScopeAuthorized,
+			Scope:   ScopeStartupRead,
 			Actions: []identity.Action{identity.ActionCallerRead},
 			Resolve: resolveCurrentUser,
 			Serve:   h.defaultOrganization,

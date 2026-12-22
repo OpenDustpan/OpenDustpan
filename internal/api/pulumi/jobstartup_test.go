@@ -148,3 +148,47 @@ func TestPrincipalWithOneJobMarkGetsNoPersonAnswer(t *testing.T) {
 		})
 	}
 }
+
+// TestJobTokenReadsItsDefaultOrganization proves that a job token gets the
+// organization of its job as the default organization. The starter can read
+// each namespace of the server, and that never changes the answer.
+func TestJobTokenReadsItsDefaultOrganization(t *testing.T) {
+	t.Parallel()
+
+	const path = "/api/user/organizations/default"
+
+	for _, tc := range []struct {
+		name   string
+		authz  identity.Authorizer
+		status int
+		body   string
+		denied int
+	}{
+		{
+			"the organization of the job is not the one of the starter",
+			organizationAuthorizer{Authorizer: allowAll(), ns: "of-the-job", id: "", err: nil},
+			http.StatusOK, `{"GitHubLogin":"of-the-job","Messages":[]}`, 0,
+		},
+		{
+			"refused",
+			organizationAuthorizer{Authorizer: allowAll(), ns: "of-the-job", id: "", err: identity.ErrDenied},
+			http.StatusForbidden, "", 1,
+		},
+		{"an authorizer that names no job", allowAll(), http.StatusForbidden, "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := startupFixture(t, tc.authz, jobAuthenticator{})
+			rec := f.getAs(t, path)
+
+			if got := strings.TrimSpace(rec.Body.String()); rec.Code != tc.status || (tc.body != "" && got != tc.body) {
+				t.Fatalf("answer = %d %s, want %d %s", rec.Code, got, tc.status, tc.body)
+			}
+
+			if got := deniedCount(f); got != tc.denied {
+				t.Errorf("denied entries = %d, want %d", got, tc.denied)
+			}
+		})
+	}
+}
