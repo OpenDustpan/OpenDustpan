@@ -380,8 +380,25 @@ func (c *HACluster) SetBinary(bin string) {
 // InstanceRequest sends one request with the bootstrap token to instance i itself,
 // not through the proxy, and returns the status and the body. It shows what a
 // single instance answers, also when the proxy would send the request to
-// another one.
+// another one. It sends the "token" scheme of the Pulumi CLI.
 func (e *Env) InstanceRequest(ctx context.Context, i int, method, path, body string) (int, string, error) {
+	return e.instanceRequest(ctx, i, "token", method, path, body)
+}
+
+// InstanceServerAPIGet sends one GET of the installation API to instance i
+// itself, as InstanceRequest does. It sends the token as a Bearer credential,
+// the only scheme that the installation API reads.
+func (e *Env) InstanceServerAPIGet(ctx context.Context, i int, path string) (int, string, error) {
+	return e.instanceRequest(ctx, i, "Bearer", http.MethodGet, path, "")
+}
+
+// instanceRequest sends one request to instance i with the bootstrap token in
+// the authorization scheme.
+//
+//nolint:revive // The request names the scheme beside the instance, the method, the path and the body.
+func (e *Env) instanceRequest(
+	ctx context.Context, i int, scheme, method, path, body string,
+) (int, string, error) {
 	cluster := e.ha
 	if cluster == nil || i < 0 || i >= len(cluster.instances) {
 		return 0, "", fmt.Errorf("%w: instance %d", errInstanceDown, i)
@@ -394,7 +411,7 @@ func (e *Env) InstanceRequest(ctx context.Context, i int, method, path, body str
 		return 0, "", fmt.Errorf("build %s %s: %w", method, path, err)
 	}
 
-	req.Header.Set("Authorization", "token "+e.token)
+	req.Header.Set("Authorization", scheme+" "+e.token)
 
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
