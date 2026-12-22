@@ -36,6 +36,10 @@ func restoreFenceCases() []restoreFenceCase {
 			name: "a namespace that one restore removes and the next brings back gets no earlier version",
 			test: testRestoreBringsBackRemovedNamespace,
 		},
+		{
+			name: "a restore with no live namespace adds one to each version of the backup",
+			test: testRestoreWithNoLiveNamespace,
+		},
 	}
 }
 
@@ -329,4 +333,22 @@ func testRestoreBringsBackRemovedNamespace(t *testing.T, newStore RestoreFactory
 	r.restore(t, with)
 	r.wantVersion(t, "acme", 5)
 	r.wantVersion(t, "extra", 5)
+}
+
+// testRestoreWithNoLiveNamespace restores into a store with no namespace. No
+// live version can raise the result, so the versions of the backup decide.
+func testRestoreWithNoLiveNamespace(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	other := newFenceRig(t, newStore)
+	newNamespace(t, other.s, "acme")
+	other.bump(t, 2)
+	newNamespace(t, other.s, "extra")
+
+	b := other.backup(t)
+
+	r := newFenceRig(t, newStore)
+	r.restore(t, b)
+	r.wantVersion(t, "acme", 4)
+	r.wantVersion(t, "extra", 2)
 }

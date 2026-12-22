@@ -39,11 +39,16 @@ An earlier number can come back in these cases, because no live row holds the
 highest number that was used:
 
 - No namespace is live when the restore starts. For example, a restore of a
-  backup with no namespace came before it. The version is then the version in
-  the backup plus one.
+  backup with no namespace came before it. Each namespace then gets its own
+  version in the backup plus one. Only a process from before the previous restore can
+  still hold an old fence there, because no client can read a fence while no
+  namespace is live.
 - A restore removes a namespace, and a user then makes a new namespace with
   the same name. The new namespace starts at version 1. The fence holds the
-  name of the namespace and not its ID.
+  name of the namespace and not its ID. A test on SQLite and PostgreSQL showed
+  that the store accepts a write with the old fence. The planned ADR 446
+  reserves the name of a namespace that a restore removed. This case ends when
+  the server reserves those names. The server does not do this yet.
 
 The fix for both cases is a stored highest version, or the namespace ID in the
 fence. Each one changes the schema or the shared fence type, so this decision
