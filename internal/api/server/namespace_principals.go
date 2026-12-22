@@ -30,7 +30,8 @@ const (
 // errNamespacePrincipalBody is the body error of a create. classify maps it
 // to 400.
 var errNamespacePrincipalBody = errors.New(
-	`invalid principal body: provide {"subject":"...","displayName":"..."}; a principal of a namespace is a service`,
+	`invalid principal body: provide {"subject":"...","displayName":"..."}; subject is the short name, ` +
+		`and a principal of a namespace is a service`,
 )
 
 // createNamespacePrincipalRequest is the body of a create.
