@@ -3,6 +3,7 @@ package dustpan_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -89,10 +90,13 @@ type followerProbe struct {
 	followerStore
 	followerInventory
 
-	reads   atomic.Int32
-	lookups atomic.Int32
-	mode    atomic.Value
-	ids     map[string]string
+	logs       requestLogSink
+	hiddenRead atomic.Bool
+	reviews    atomic.Int32
+	reads      atomic.Int32
+	lookups    atomic.Int32
+	mode       atomic.Value
+	ids        map[string]string
 }
 
 func (s *followerProbe) Edges(
@@ -109,6 +113,13 @@ func (s *followerProbe) Edges(
 	}
 	if len(edges) > 0 {
 		changeDeclaration(s.mode.Load(), &edges[0])
+		if s.mode.Load() == "replacement" {
+			for i := range edges {
+				if edges[i].Dependent.ID == s.ids["hidden-canary"] {
+					edges[i].Dependent.ID = "stk-replacement"
+				}
+			}
+		}
 	}
 	return edges, err
 }
@@ -178,7 +189,19 @@ func changeProjection(mode any, e *inventory.Entry) {
 	}
 }
 
-func (s *followerProbe) Authorize(_ context.Context, _ identity.Principal, a identity.Action, _ identity.Object) error {
+func (s *followerProbe) Authorize(
+	_ context.Context,
+	_ identity.Principal,
+	a identity.Action,
+	obj identity.Object,
+) error {
+	if a == identity.ActionUnitRead && s.mode.Load() == "lost-source" && obj.UnitID() == s.ids["source"] &&
+		s.reads.Load() > 0 {
+		return identity.ErrDenied
+	}
+	if a == identity.ActionUnitRead && s.mode.Load() == "lost" && obj.UnitID() == s.ids["visible"] {
+		return identity.ErrDenied
+	}
 	if a == identity.ActionUnitRead && s.mode.Load() == "denied" {
 		return identity.ErrDenied
 	}
@@ -190,7 +213,7 @@ func (s *followerProbe) ListObjects(
 	p identity.Principal,
 	a identity.Action,
 ) (identity.Scope, error) {
-	if a != identity.ActionUnitRead || s.mode.Load() == nil {
+	if a != identity.ActionUnitRead || s.mode.Load() == nil || s.mode.Load() == "all" {
 		return identity.Every(), nil
 	}
 	var scope identity.Scope
@@ -252,6 +275,7 @@ func runFollowers(t *testing.T, dialect, path string) {
 	opts = append(
 		opts,
 		dustpan.WithInventoryReader(probe),
+		dustpan.WithLogger(slog.New(slog.NewTextHandler(&probe.logs, nil))),
 		dustpan.WithClock(flowNow),
 		dustpan.WithAuthenticator(followerAuth{StaticToken: authn, probe: probe}),
 		dustpan.WithAuthorizer(probe),
@@ -276,29 +300,19 @@ func runFollowers(t *testing.T, dialect, path string) {
 	}
 	seedCatchAllPlacement(t, st, "acme")
 	ids := map[string]string{}
+	probe.ids = ids
 	for _, name := range []string{"source", "visible", "hidden-canary"} {
 		createStack(t, f, name)
 		ids[name] = stackIDOf(t, f, name)
 		if name == "source" {
 			continue
 		}
-		tr := trigger.Trigger{
-			ID:          trigger.ID("follow-" + name),
-			Kind:        trigger.KindFollows,
-			Unit:        graph.Unit{Namespace: "acme", Tool: "pulumi", ID: ids[name]},
-			Source:      graph.Unit{Namespace: "acme", Tool: "pulumi", ID: ids["source"]},
-			Enabled:     false,
-			Frequency:   trigger.Frequency{Preset: "", Cron: ""},
-			LastSaver:   "operator",
-			RunAsID:     "",
-			LastSaverID: "prn-alice",
-		}
-		if err := store.Triggers().Put(t.Context(), tr, ns.Fence(), flowEntry("trigger:put")); err != nil {
-			t.Fatal(err)
-		}
+		addFollower(t, probe, ns, name)
 	}
-	probe.ids = ids
 	checkFollowers(t, f, probe, ids, path)
+	if path == "acme" {
+		checkStackDelete(t, f, probe, ns)
+	}
 }
 
 func checkFollowers(t *testing.T, f fixture, probe *followerProbe, ids map[string]string, path string) {
@@ -413,6 +427,24 @@ func (s *followerProbe) ReviewUnits(
 	refs []access.UnitRef,
 ) (map[access.UnitRef]access.UnitState, error) {
 	states, err := s.followerStore.ReviewUnits(ctx, refs)
+	if err != nil {
+		return nil, err
+	}
+	s.reviews.Add(1)
+	for _, ref := range refs {
+		if ref.ID == s.ids["hidden-canary"] {
+			s.hiddenRead.Store(true)
+		}
+		if ref.ID == s.ids["source"] && s.mode.Load() == "renamed" {
+			states[ref] = changeFollower("renamed", states[ref])
+		}
+		if ref.ID == s.ids["visible"] {
+			if s.mode.Load() == "facts-failure" {
+				return states, errCanary
+			}
+			states[ref] = changeFollower(s.mode.Load(), states[ref])
+		}
+	}
 	if s.mode.Load() == "deleted" {
 		for ref := range states {
 			state := states[ref]
@@ -420,5 +452,151 @@ func (s *followerProbe) ReviewUnits(
 			states[ref] = state
 		}
 	}
-	return states, err
+	return states, nil
+}
+
+func changeFollower(mode any, state access.UnitState) access.UnitState {
+	obj := state.Object
+	ns, tool, name, id := obj.Namespace(), obj.Tool(), obj.UnitName(), obj.UnitID()
+	switch mode {
+	case "renamed":
+		name = "web/renamed"
+	case "bad-id":
+		id = "stk-other"
+	case "bad-ns":
+		ns = "other"
+	case "bad-tool":
+		tool = "opentofu"
+		name = "visible"
+	case "unsafe":
+		name = "web/unsafe!"
+	case "gone":
+		state.Deleted = true
+		return state
+	default:
+		return state
+	}
+	changed, err := identity.UnitObject(tool, ns, name)
+	if err != nil {
+		panic(err)
+	}
+	state.Object = changed.WithUnitID(id)
+	return state
+}
+
+func addFollower(t *testing.T, probe *followerProbe, ns namespace.Namespace, name string) {
+	t.Helper()
+	tr := trigger.Trigger{
+		ID:          trigger.ID("follow-" + name),
+		Kind:        trigger.KindFollows,
+		Unit:        graph.Unit{Namespace: "acme", Tool: "pulumi", ID: probe.ids[name]},
+		Source:      graph.Unit{Namespace: "acme", Tool: "pulumi", ID: probe.ids["source"]},
+		Enabled:     false,
+		Frequency:   trigger.Frequency{Preset: "", Cron: ""},
+		LastSaver:   "operator",
+		RunAsID:     "",
+		LastSaverID: "prn-alice",
+	}
+	if err := probe.Triggers().Put(t.Context(), tr, ns.Fence(), flowEntry("trigger:put")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkStackDelete(t *testing.T, f fixture, probe *followerProbe, ns namespace.Namespace) {
+	t.Helper()
+	const path = "/api/stacks/acme/web/source"
+	for _, mode := range []string{
+		"mixed", "lost-source", "renamed", "denied", "revoked", "lost", "replacement", "failure",
+		"facts-failure", "bad-id", "bad-ns", "bad-tool", "unsafe", "gone", "deleted",
+		"foreign", "kind", "evidence", "ambiguous", "undated",
+	} {
+		checkConflict(t, f, probe, path, mode)
+	}
+	probe.mode.Store("all")
+	for _, name := range []string{"third", "fourth"} {
+		createStack(t, f, name)
+		probe.ids[name] = stackIDOf(t, f, name)
+		addFollower(t, probe, ns, name)
+	}
+	checkNameLimit(t, f, probe, path)
+	probe.mode.Store("forced")
+	probe.reads.Store(0)
+	code, _ := f.do(t, http.MethodDelete, path+"?force=true", adminToken, "")
+	if code != http.StatusNoContent || probe.reads.Load() != 0 {
+		t.Errorf("force status %d, reads %d", code, probe.reads.Load())
+	}
+}
+
+func checkDeleteAudit(t *testing.T, probe *followerProbe, before int, mode string) {
+	t.Helper()
+	after := followerAudit(t, probe)
+	if len(after) != before+1 {
+		t.Fatalf("%s: expected one refusal, got %d", mode, len(after)-before)
+	}
+	e := after[0]
+	if e.Namespace != "acme" || e.Object != "pulumi:acme/web/source" || e.Action != "unit:manage" ||
+		e.Subject != mode || e.ObjectID != probe.ids["source"] || e.Kind != audit.KindChange || e.Outcome != audit.OutcomeDenied || len(e.Changes) != 0 ||
+		e.Reason != "trigger.dependents on DELETE /api/stacks/{namespace}/{project}/{stack}" {
+		t.Errorf("%s: incorrect refusal", mode)
+	}
+}
+
+func checkNameLimit(t *testing.T, f fixture, probe *followerProbe, path string) {
+	t.Helper()
+	before := len(followerAudit(t, probe))
+	code, data := f.do(t, http.MethodDelete, path, adminToken, "")
+	const prefix = `{"message":"Dependent stacks and workspaces: 4. To delete this stack, use pulumi stack rm --force. Readable dependents: `
+	const suffix = `.","code":409,"errorCode":"trigger.dependents"}`
+	names := strings.Split(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(data), prefix), suffix), ", ")
+	if code != http.StatusConflict || len(names) != 3 {
+		t.Fatal("expected three names")
+	}
+	seen := map[string]bool{}
+	for _, name := range names {
+		if !strings.HasPrefix(name, "web/") || name == "web/source" || seen[name] ||
+			probe.ids[strings.TrimPrefix(name, "web/")] == "" {
+			t.Fatal("unexpected follower")
+		}
+		seen[name] = true
+	}
+	checkDeleteAudit(t, probe, before, "all")
+}
+
+func checkConflict(t *testing.T, f fixture, probe *followerProbe, path, mode string) {
+	t.Helper()
+	probe.mode.Store(mode)
+	probe.reads.Store(0)
+	probe.reviews.Store(0)
+	probe.hiddenRead.Store(false)
+	before := len(followerAudit(t, probe))
+	start := len(probe.logs.String())
+	code, data := f.do(t, http.MethodDelete, path, adminToken, "")
+	suffix := ""
+	if mode == "mixed" {
+		suffix = " Readable dependents: web/visible."
+	}
+	want := `{"message":"Dependent stacks and workspaces: 2. To delete this stack, use pulumi stack rm --force.` + suffix + `","code":409,"errorCode":"trigger.dependents"}`
+	if code != 409 || strings.TrimSpace(data) != want || probe.hiddenRead.Load() {
+		t.Errorf(
+			"%s: unexpected conflict or hidden lookup, status %d, reviews %d, edges %d",
+			mode,
+			code,
+			probe.reviews.Load(),
+			probe.reads.Load(),
+		)
+	}
+	if (mode == "denied" || mode == "revoked") && (probe.reads.Load() != 0 || probe.reviews.Load() != 0) {
+		t.Errorf("%s: protected read", mode)
+	}
+	checkDeleteAudit(t, probe, before, mode)
+	checkFollowerLogs(t, probe, mode, probe.logs.String()[start:])
+}
+
+func checkFollowerLogs(t *testing.T, probe *followerProbe, mode, logs string) {
+	t.Helper()
+	if strings.Contains(logs, "web/visible") || strings.Contains(logs, "hidden-canary") ||
+		strings.Contains(logs, probe.ids["visible"]) ||
+		strings.Contains(logs, probe.ids["hidden-canary"]) {
+		t.Errorf("%s: follower in logs", mode)
+	}
 }

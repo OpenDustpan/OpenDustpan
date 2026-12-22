@@ -148,7 +148,10 @@ or change its source.
 
 If a stack has no managed resources but has followers, a normal stack delete
 returns 409 with `trigger.dependents`. The message gives the count of distinct
-follower stacks and workspaces without their names. Use `pulumi stack rm --force`
+follower stacks and workspaces. If you can read the source, the message can
+include up to three follower names. You must have read access to each named
+follower. If the server cannot check the names or your access, it gives only
+the count and the command. Use `pulumi stack rm --force`
 only if you intend to delete the stack despite its followers. The TFE-compatible
 API treats a workspace DELETE request as a forced delete.
 
