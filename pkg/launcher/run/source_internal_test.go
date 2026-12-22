@@ -145,8 +145,8 @@ func TestEnterCodeRefusesALink(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if err := r.enterCode(name); !errors.Is(err, errSourceDirectory) {
-			t.Errorf("the link %q to %q = %v, want errSourceDirectory", name, target, err)
+		if err := r.enterCode(name); !errors.Is(err, stepchild.ErrNoCode) {
+			t.Errorf("the link %q to %q = %v, want ErrNoCode", name, target, err)
 		}
 	}
 }

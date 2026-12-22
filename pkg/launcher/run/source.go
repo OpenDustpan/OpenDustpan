@@ -35,9 +35,6 @@ var (
 	errSource = errors.New("the source is not the source of the assignment")
 	// errSourceTime reports a source that did not come in time.
 	errSourceTime = errors.New("the source did not come in time")
-	// errSourceDirectory reports a code location whose directory the commit does not
-	// have.
-	errSourceDirectory = errors.New("the directory of the code location is not in the source")
 	// errSourceStopped reports a cancel, a lost claim or a stop of the launcher.
 	errSourceStopped = errors.New("the work on the source stopped")
 	// errCheckoutStuck reports a checkout whose end the launcher cannot prove.
@@ -239,6 +236,7 @@ func (r *phaseRun) writeSource(ctx context.Context, src *protocol.Source, times 
 	err = r.identity.writeCheckout(ctx, &stepchild.CheckoutInput{
 		Commit: src.Commit, Format: src.ObjectFormat, PackSHA256: got.PackSHA256, PackSize: got.Size,
 		Limits: checkout.DefaultLimits(), Millis: 0, Directory: r.checkout,
+		Code: src.Directory,
 	}, pack.read, spool.write)
 	if err == nil {
 		err = r.enterCode(src.Directory)
@@ -273,11 +271,14 @@ func checkCodeDirectory(dir string) error {
 // enterCode makes dir the directory in which the steps start. The checkout must have
 // it: a tool that runs in another directory finds no code, and its plan can propose to
 // delete everything.
+//
+// Defense in depth: the checkout refuses such a directory too; this check stays so that a
+// step child that lies cannot let a step start in a directory that does not exist.
 func (r *phaseRun) enterCode(dir string) error {
 	r.codeDir = dir
 
 	if _, err := r.stepDir(""); err != nil {
-		return fmt.Errorf("%w: %q: %w", errSourceDirectory, dir, err)
+		return fmt.Errorf("%w: %q: %w", stepchild.ErrNoCode, dir, err)
 	}
 
 	return nil

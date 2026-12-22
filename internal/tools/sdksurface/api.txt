@@ -6895,7 +6895,7 @@ type pkg/launcher/session.Session struct{ID string; ExpiresAt time.Time; Lease t
 type pkg/launcher/session.Source struct{Commit string; PackSHA256 string; Size int64}
 type pkg/launcher/session.Transport interface{Do(ctx context.Context, req *pkg/launcher/session.Request) (*pkg/launcher/session.Response, error)}
 type pkg/launcher/stepchild.CheckoutAnswer struct{Result string "json:\"result\""; Reason string "json:\"reason,omitempty\""}
-type pkg/launcher/stepchild.CheckoutInput struct{Commit string "json:\"commit\""; Format string "json:\"format\""; PackSHA256 string "json:\"packSha256\""; PackSize int64 "json:\"packSize\""; Limits pkg/launcher/checkout.Limits "json:\"limits\""; Millis int64 "json:\"millis\""; Directory string "json:\"directory\""}
+type pkg/launcher/stepchild.CheckoutInput struct{Commit string "json:\"commit\""; Format string "json:\"format\""; PackSHA256 string "json:\"packSha256\""; PackSize int64 "json:\"packSize\""; Limits pkg/launcher/checkout.Limits "json:\"limits\""; Millis int64 "json:\"millis\""; Directory string "json:\"directory\""; Code string "json:\"code\""}
 type pkg/launcher/stepchild.IO struct{Stdin io.Reader; Stdout io.Writer; Environ []string; Sys pkg/launcher/stepchild.System}
 type pkg/launcher/stepchild.System struct{Harden func() error; Umask func(mask int) int; Kill func(pid int, sig syscall.Signal) error; Euid func() int; File func(fd uintptr, name string) *os.File}
 type pkg/localuser.Algorithm string
@@ -8640,6 +8640,7 @@ var pkg/launcher/stepchild.ErrFile error
 var pkg/launcher/stepchild.ErrHarden error
 var pkg/launcher/stepchild.ErrHelperProgram error
 var pkg/launcher/stepchild.ErrNoChannel error
+var pkg/launcher/stepchild.ErrNoCode error
 var pkg/launcher/stepchild.ErrNotDirectory error
 var pkg/launcher/stepchild.ErrOpenProgram error
 var pkg/launcher/stepchild.ErrOwner error

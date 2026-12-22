@@ -35,7 +35,7 @@ const codeAtTop = "the code at the top"
 
 // codePack returns a pack with one commit and the ID of the commit. The commit has a
 // file main.tf at its top, in infra and in infra/net, each with other content: infra
-// has content. The link live leads to infra.
+// has content. The link live leads to infra, and mod is a submodule.
 func codePack(tb testing.TB, content string) (string, []byte) {
 	tb.Helper()
 
@@ -83,7 +83,8 @@ func codePack(tb testing.TB, content string) (string, []byte) {
 	infra := add(gitpack.Tree, entry("100644", "main.tf", file)+entry("40000", "net", net))
 	top := add(gitpack.Tree, entry("40000", "infra", infra)+
 		entry("120000", "live", add(gitpack.Blob, "infra"))+
-		entry("100644", "main.tf", add(gitpack.Blob, codeAtTop)))
+		entry("100644", "main.tf", add(gitpack.Blob, codeAtTop))+
+		entry("160000", "mod", sum("a commit of another repository")))
 	commit := add(gitpack.Commit, "tree "+top+"\nauthor a <a@example.com> 1 +0000\n\nmessage\n")
 
 	pack := binary.BigEndian.AppendUint32([]byte("PACK"), 2)
@@ -344,6 +345,28 @@ func TestCodeDirectory(t *testing.T) {
 	}
 }
 
+// TestLongStepDirectory proves that the launcher takes a path that is longer than the
+// directory of a code location can be.
+func TestLongStepDirectory(t *testing.T) {
+	t.Parallel()
+
+	for name, user := range eachUser() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c := newCodeServer(t)
+			c.assignment.Source.Directory = ""
+			c.assignment.Steps[0].Dir = strings.Repeat("./", 300) + "infra/net"
+
+			wantExit(t, sourceRun(t, c, user), launcher.ExitOK)
+
+			if got := c.log("show"); !strings.Contains(got, "the code of the network") {
+				t.Errorf("the step printed %q, want the code of the network", got)
+			}
+		})
+	}
+}
+
 // TestStepLeavesCodeDirectory proves that a step cannot start above the directory of the
 // code location or in a directory that it does not have.
 func TestStepLeavesCodeDirectory(t *testing.T) {
@@ -388,6 +411,7 @@ type sourceRefusal struct {
 func sourceRefusals() []sourceRefusal {
 	return []sourceRefusal{
 		{"a directory that the commit does not have", codeDirectory("prod"), noCodeDirectory},
+		{"a submodule as the directory", codeDirectory("mod"), noCodeDirectory},
 		{"a file as the directory", codeDirectory("infra/main.tf"), noCodeDirectory},
 		{"a directory above", codeDirectory("../checkout"), notClean},
 		{"an absolute directory", codeDirectory("/etc"), notClean},
