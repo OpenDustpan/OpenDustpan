@@ -32,8 +32,14 @@ The connection document of ADR 129 names a format and the fields that differ bet
 
 The startup step opens the stored key and checks its length before the server
 accepts requests. Only an empty table permits creation. A read or open error
-stops startup with a fixed message. An operator can correct the store or
-wrapper and retry without a key change. The insert and its creation entry
+stops startup with a fixed message that names the cause. An operator can
+correct the store or wrapper and retry without a key change. In confirmed
+maintenance mode the error goes to the log and the start continues, because an
+operator needs the restore routes to replace a row that does not open.
+The row is an access table, like `installation_secret_keys`: a restore that
+kept the installation keys and took the row of the backup would leave a row
+that no key opens. The staged check refuses a row with a wrong length or with
+no installation key beside it. The insert and its creation entry
 commit together. Each contender reads the committed row in a new statement.
 These implementation choices follow the [PostgreSQL Read Committed rules](https://www.postgresql.org/docs/18/transaction-iso.html#XACT-READ-COMMITTED)
 and use [Go crypto/rand.Read](https://pkg.go.dev/crypto/rand#Read) for the random bytes.

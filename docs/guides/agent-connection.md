@@ -133,6 +133,37 @@ A delete while a stored document refers to the item answers 409 with the
 code `agent-connection.secret-in-use`, and the item stays. Disconnect with
 `DELETE /api/agent/connection` first, then delete it.
 
+## The agent HMAC key
+
+The installation holds one agent HMAC key. It is a random key of 32 bytes,
+sealed with an installation key. No route reads, changes or lists it.
+
+The server makes the key at the first start that can write, and writes the
+audit entry `agent:hmac-key:create` with the subject `@server` in the scope of
+the server. Each later start opens the stored key and does not change it.
+
+| At the start | What the server does |
+| --- | --- |
+| No key, production | It makes the key. |
+| No key, maintenance mode | It starts, and logs a warning. The next start after maintenance mode ends makes the key. |
+| No key, `opendustpan dev` | It starts, and logs that it makes no key. So a backup of a new trial server does not depend on the key of `dev`. |
+| A key that does not open | It stops, and the error names the cause. |
+| A key that does not open, maintenance mode | It starts, and logs an error with the cause, so that you can restore a backup. |
+
+The error starts with `cannot initialize the agent HMAC key` and ends with
+the cause:
+
+| Cause | What to check |
+| --- | --- |
+| `the database read failed` | The database and its log. |
+| `the stored key is not valid` | The table `agent_hmac_key`. Restore a backup. |
+| `the installation key does not open the stored key` | The key-encryption key, and the tables `installation_secret_keys` and `agent_hmac_key`. They must come from the same installation. |
+| `the server cannot confirm the maintenance state` | The database and its log. |
+| `the server cannot make and store a key` | The database, the audit log and the key wrapper. |
+
+A restore keeps or replaces the key together with the installation keys. See
+[Back up, restore and upgrade](backup-restore-upgrade.md).
+
 ## Errors
 
 | Status | Code | Cause and command |

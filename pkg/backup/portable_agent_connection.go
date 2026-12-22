@@ -22,7 +22,7 @@ func portableAgentConnectionTables() []PortableTable {
 	return []PortableTable{
 		portableProbeUsage(),
 		{
-			Table:   "agent_hmac_key",
+			Table:   TableAgentHMACKey,
 			OrderBy: []string{portColRef},
 			Columns: []Column{
 				{Name: portColRef, Kind: KindText},

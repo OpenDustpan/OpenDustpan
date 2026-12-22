@@ -14,14 +14,15 @@ func (s *Store) ReadAgentHMACKey(ctx context.Context) ([]byte, error) {
 	defer s.mu.RUnlock()
 	rows, err := s.queries.GetAgentHMACKey(ctx)
 	if err != nil {
-		return nil, agent.ErrHMACKey
+		return nil, agent.ErrHMACKeyRead
 	}
 	if len(rows) == 0 {
 		return nil, agent.ErrHMACKeyMissing
 	}
-	// Defense in depth: check restored rows independently of the schema.
+	// Defense in depth: this check does not rely on the checks of the schema
+	// and of the staged restore.
 	if len(rows) != 1 || rows[0].Ref != agent.HMACKeyID || len(rows[0].Ciphertext) == 0 {
-		return nil, agent.ErrHMACKey
+		return nil, agent.ErrHMACKeyInvalid
 	}
 	return rows[0].Ciphertext, nil
 }
@@ -30,7 +31,7 @@ func (s *Store) ReadAgentHMACKey(ctx context.Context) ([]byte, error) {
 func (s *Store) CreateAgentHMACKey(ctx context.Context, sealed []byte, at time.Time) error {
 	// Defense in depth: reject empty input before the database constraint.
 	if len(sealed) == 0 || at.IsZero() {
-		return agent.ErrHMACKey
+		return agent.ErrHMACKeyInvalid
 	}
 	err := s.inTx(ctx, func(q *db.Queries) error {
 		n, err := q.InsertAgentHMACKey(ctx, sealed)
@@ -41,7 +42,7 @@ func (s *Store) CreateAgentHMACKey(ctx context.Context, sealed []byte, at time.T
 		return appendScopedEntry(ctx, q, &e)
 	})
 	if err != nil {
-		return agent.ErrHMACKey
+		return agent.ErrHMACKeyCreate
 	}
 	return nil
 }

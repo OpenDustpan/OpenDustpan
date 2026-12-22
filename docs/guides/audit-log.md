@@ -684,14 +684,6 @@ A person approves the change in the console.
 The console calls `POST /api/dustpan/v1/audit/chain`.
 The approval sets the chain to the setting of the server that receives it.
 
-If the server reports that agent HMAC key creation waits for a restart,
-complete recovery first. Restart the server after maintenance mode ends.
-In production, the server creates the missing key at the next writable start.
-The dev server checks an existing key and leaves a missing key absent.
-Operations that need the key are unavailable when it is absent.
-A server that cannot read or open an existing key stops. Check the database
-and the configured key wrapper before you retry.
-
 Sign in to the console before maintenance mode starts.
 Maintenance mode starts when the server restarts with a different `--audit-chain`, and it refuses a new sign-in.
 So sign in first and restart the server with the new setting.

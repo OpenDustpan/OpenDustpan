@@ -67,3 +67,30 @@ func TestAgentHMACKeyFailures(t *testing.T) {
 		}
 	})
 }
+
+func TestAgentHMACKeyRestore(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skip("PostgreSQL is not configured")
+	}
+	agenttest.KeyRestore(
+		t,
+		func() agenttest.KeyRestoreStore { return openURL(t, isolatedURL(t, base)) },
+		func(src, dst agenttest.KeyRestoreStore) {
+			t.Helper()
+			from, okFrom := src.(storetest.PortableStore)
+			to, okTo := dst.(storetest.PortableStore)
+			if !okFrom || !okTo {
+				t.Fatal("unexpected store type")
+			}
+			files, sum, descs := storetest.PortableFiles(t, from)
+			_, err := dst.StagePortable(
+				t.Context(), storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, to),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+		},
+	)
+}

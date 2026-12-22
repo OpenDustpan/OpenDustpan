@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"opendustpan.org/opendustpan/internal/agent"
 	"opendustpan.org/opendustpan/internal/agentsvc"
@@ -93,8 +94,11 @@ type agentKeyStore interface {
 	secret.InstallationKeyStore
 }
 
+// ensureAgentKey checks the agent HMAC key, and makes it in production. It
+// writes a log line for each start that ends without a usable key.
 func (s *Server) ensureAgentKey(ctx context.Context) error {
 	if s.agentKeys == nil {
+		s.logger.InfoContext(ctx, "the store keeps no agent HMAC key, so operations that need the key are unavailable")
 		return nil
 	}
 	secrets, err := secret.NewInstallationSecrets(
@@ -104,20 +108,30 @@ func (s *Server) ensureAgentKey(ctx context.Context) error {
 		return agent.ErrHMACKey
 	}
 	// A dev wrapper would prevent production from opening a fresh dev backup.
-	if s.kind.kind != installation.KindProduction {
+	if s.kind.kind == installation.KindProduction {
+		err = agentsvc.EnsureHMACKey(ctx, s.agentKeys, secrets, s.now())
+	} else {
 		err = agentsvc.CheckHMACKey(ctx, s.agentKeys, secrets)
-		if errors.Is(err, agent.ErrHMACKeyMissing) {
-			return nil
-		}
+	}
+	// Keep recovery endpoints available. Only startup can accept deferral.
+	switch {
+	case errors.Is(err, agent.ErrHMACKeyMissing):
+		s.logger.InfoContext(
+			ctx,
+			"the dev server makes no agent HMAC key, so operations that need the key are unavailable",
+		)
+	case errors.Is(err, agent.ErrHMACKeyDeferred) && errors.Is(err, agent.ErrHMACKey):
+		s.logger.ErrorContext(
+			ctx,
+			"the agent HMAC key is not usable, and a start after maintenance mode ends will stop",
+			slog.String("error", err.Error()),
+		)
+	case errors.Is(err, agent.ErrHMACKeyDeferred):
+		s.logger.WarnContext(ctx, "agent HMAC key creation waits for a restart after maintenance mode ends")
+	default:
 		return err
 	}
-	err = agentsvc.EnsureHMACKey(ctx, s.agentKeys, secrets, s.now())
-	// Keep recovery endpoints available. Only startup can accept deferral.
-	if errors.Is(err, agent.ErrHMACKeyDeferred) {
-		s.logger.WarnContext(ctx, "agent HMAC key creation waits for a restart after maintenance mode ends")
-		return nil
-	}
-	return err
+	return nil
 }
 
 // Custom stores may omit the agent ports.

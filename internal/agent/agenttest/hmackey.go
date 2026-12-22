@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/agent"
 	"opendustpan.org/opendustpan/internal/agentsvc"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -46,10 +47,10 @@ func HMACKeySuite(t *testing.T, a, b KeyStore, items func(agent.SecretSealer) ag
 	if _, err := a.ReadAgentHMACKey(ctx); !errors.Is(err, agent.ErrHMACKeyMissing) {
 		t.Fatal("expected an empty store")
 	}
-	if err := a.CreateAgentHMACKey(ctx, []byte("valid"), time.Time{}); !errors.Is(err, agent.ErrHMACKey) {
+	if err := a.CreateAgentHMACKey(ctx, []byte("valid"), time.Time{}); !errors.Is(err, agent.ErrHMACKeyInvalid) {
 		t.Fatal("accepted zero time")
 	}
-	if err := a.CreateAgentHMACKey(ctx, nil, keyTime()); !errors.Is(err, agent.ErrHMACKey) {
+	if err := a.CreateAgentHMACKey(ctx, nil, keyTime()); !errors.Is(err, agent.ErrHMACKeyInvalid) {
 		t.Fatal("accepted empty ciphertext")
 	}
 	checkDeferredKey(t, a, s)
@@ -70,15 +71,26 @@ func HMACKeySuite(t *testing.T, a, b KeyStore, items func(agent.SecretSealer) ag
 	keyState(t, a, maintenance.StateMaintenance)
 	CheckKeyRestart(t, b, sealed)
 	broken := keySecrets(t, failedWrappingRead{InstallationKeyStore: a})
+	// Maintenance mode defers an unusable key, so that recovery stays available.
 	err = agentsvc.EnsureHMACKey(ctx, a, broken, keyTime())
-	if err == nil || !errors.Is(err, agent.ErrHMACKey) ||
-		err.Error() != agent.ErrHMACKey.Error() {
-		t.Fatal("wrapping key read error ignored or disclosed")
+	wantKeyError(t, err, agent.ErrHMACKeyDeferred.Error()+": "+agent.ErrHMACKeyOpen.Error())
+	if !errors.Is(err, agent.ErrHMACKeyDeferred) || !errors.Is(err, agent.ErrHMACKeyOpen) {
+		t.Fatal("maintenance mode did not defer an unusable key")
 	}
 	CheckKeyRestart(t, b, sealed)
 	keyState(t, a, maintenance.StateNormal)
+	wantKeyError(t, agentsvc.EnsureHMACKey(ctx, a, broken, keyTime()), agent.ErrHMACKeyOpen.Error())
 	checkKeyHidden(t, items(s))
 	return sealed
+}
+
+// wantKeyError compares the whole text, so an error of the database or of the
+// key wrapper in it fails the test.
+func wantKeyError(t *testing.T, err error, want string) {
+	t.Helper()
+	if err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
+	}
 }
 
 func checkKeyHidden(t *testing.T, items agent.SecretItems) {
@@ -154,22 +166,24 @@ func HMACKeyFailures(t *testing.T, st KeyStore, exec func(string)) {
 	ctx := t.Context()
 	s := keySecrets(t, st)
 	f := &failedRead{HMACKeyStore: st, writes: 0}
-	if err := agentsvc.EnsureHMACKey(ctx, f, s, keyTime()); !errors.Is(err, agent.ErrHMACKey) || f.writes != 0 {
-		t.Fatal("read error disclosed or retried as insert")
+	wantKeyError(t, agentsvc.EnsureHMACKey(ctx, f, s, keyTime()), agent.ErrHMACKeyRead.Error())
+	if f.writes != 0 {
+		t.Fatal("read error retried as insert")
 	}
+	checkFailedCreate(t, st)
+	checkUnconfirmedMaintenance(t, st)
 	exec("ALTER TABLE agent_hmac_key RENAME TO inaccessible_key")
-	if err := agentsvc.EnsureHMACKey(ctx, st, s, keyTime()); !errors.Is(err, agent.ErrHMACKey) {
-		t.Fatal("failed read did not stop startup")
-	}
-	if _, err := st.GetInstallationKey(ctx, agent.HMACKeyID); !errors.Is(err, secret.ErrKeyNotFound) {
+	_, err := st.ReadAgentHMACKey(ctx)
+	wantKeyError(t, err, agent.ErrHMACKeyRead.Error())
+	wantKeyError(t, agentsvc.EnsureHMACKey(ctx, st, s, keyTime()), agent.ErrHMACKeyRead.Error())
+	if _, err = st.GetInstallationKey(ctx, agent.HMACKeyID); !errors.Is(err, secret.ErrKeyNotFound) {
 		t.Fatal("failed read created a wrapping key")
 	}
 	exec("ALTER TABLE inaccessible_key RENAME TO agent_hmac_key")
 	exec("ALTER TABLE audit_entries RENAME TO inaccessible_audit")
-	if err := st.CreateAgentHMACKey(ctx, []byte("synthetic"), keyTime()); !errors.Is(err, agent.ErrHMACKey) {
-		t.Fatal("audit failure")
-	}
-	if _, err := st.ReadAgentHMACKey(ctx); !errors.Is(err, agent.ErrHMACKeyMissing) {
+	err = st.CreateAgentHMACKey(ctx, []byte("synthetic"), keyTime())
+	wantKeyError(t, err, agent.ErrHMACKeyCreate.Error())
+	if _, err = st.ReadAgentHMACKey(ctx); !errors.Is(err, agent.ErrHMACKeyMissing) {
 		t.Fatal("unaudited insert")
 	}
 	exec("ALTER TABLE inaccessible_audit RENAME TO audit_entries")
@@ -180,9 +194,7 @@ func HMACKeyFailures(t *testing.T, st KeyStore, exec func(string)) {
 	if err = st.CreateAgentHMACKey(ctx, sealed, keyTime()); err != nil {
 		t.Fatal(err)
 	}
-	if err = agentsvc.EnsureHMACKey(ctx, st, s, keyTime()); !errors.Is(err, agent.ErrHMACKey) {
-		t.Fatal("accepted short key")
-	}
+	wantKeyError(t, agentsvc.EnsureHMACKey(ctx, st, s, keyTime()), agent.ErrHMACKeyInvalid.Error())
 	got, err := st.ReadAgentHMACKey(ctx)
 	if err != nil || !bytes.Equal(got, sealed) {
 		t.Fatal("replaced short key")
@@ -192,6 +204,113 @@ func HMACKeyFailures(t *testing.T, st KeyStore, exec func(string)) {
 }
 
 var errReadCanary = errors.New("synthetic read canary")
+
+// checkFailedCreate covers a write that fails or stores nothing, and
+// maintenance mode that starts after the first read of the state.
+func checkFailedCreate(t *testing.T, st KeyStore) {
+	t.Helper()
+	ctx := t.Context()
+	memory := keySecrets(t, noWrappingKeys{InstallationKeyStore: st})
+	for _, tc := range []struct {
+		name  string
+		store *failedCreate
+		want  string
+		calls int
+	}{
+		{"error", newFailedCreate(st, errReadCanary, false), agent.ErrHMACKeyCreate.Error(), 1},
+		{"nothing stored", newFailedCreate(st, nil, false), agent.ErrHMACKeyCreate.Error(), 1},
+		{
+			"late maintenance",
+			newFailedCreate(st, errReadCanary, true),
+			agent.ErrHMACKeyDeferred.Error() + ": " + agent.ErrHMACKeyCreate.Error(), 1,
+		},
+	} {
+		wantKeyError(t, agentsvc.EnsureHMACKey(ctx, tc.store, memory, keyTime()), tc.want)
+		if tc.store.writes != tc.calls {
+			t.Fatalf("%s: %d writes, want %d", tc.name, tc.store.writes, tc.calls)
+		}
+	}
+	broken := keySecrets(t, failedWrappingRead{InstallationKeyStore: st})
+	seal := newFailedCreate(st, nil, false)
+	wantKeyError(t, agentsvc.EnsureHMACKey(ctx, seal, broken, keyTime()), agent.ErrHMACKeyCreate.Error())
+	if seal.writes != 0 {
+		t.Fatal("stored a key after a failed seal")
+	}
+}
+
+// checkUnconfirmedMaintenance checks that a key that cannot be read stops the
+// start unless the store confirms maintenance mode.
+func checkUnconfirmedMaintenance(t *testing.T, st KeyStore) {
+	t.Helper()
+	read := agent.ErrHMACKeyRead.Error()
+	for _, tc := range []struct {
+		err   error
+		state maintenance.State
+		want  string
+	}{
+		{nil, maintenance.StateMaintenance, agent.ErrHMACKeyDeferred.Error() + ": " + read},
+		{nil, maintenance.StateNormal, read},
+		{nil, "synthetic", read},
+		{errReadCanary, maintenance.StateMaintenance, read},
+	} {
+		f := &unreadableKey{HMACKeyStore: st, err: tc.err, state: tc.state}
+		wantKeyError(t, agentsvc.CheckHMACKey(t.Context(), f, keySecrets(t, st)), tc.want)
+	}
+}
+
+// unreadableKey fails the read of the key and gives a fixed answer for the
+// state.
+type unreadableKey struct {
+	agent.HMACKeyStore
+
+	err   error
+	state maintenance.State
+}
+
+func (u *unreadableKey) ReadAgentHMACKey(context.Context) ([]byte, error) {
+	return nil, errReadCanary
+}
+
+func (u *unreadableKey) GetState(context.Context) (maintenance.State, error) {
+	return u.state, u.err
+}
+
+// failedCreate stores nothing. With late set, maintenance mode starts after the
+// first read of the state.
+type failedCreate struct {
+	agent.HMACKeyStore
+
+	err    error
+	writes int
+	reads  int
+	late   bool
+}
+
+func newFailedCreate(st KeyStore, err error, late bool) *failedCreate {
+	return &failedCreate{HMACKeyStore: st, err: err, writes: 0, reads: 0, late: late}
+}
+
+func (f *failedCreate) GetState(context.Context) (maintenance.State, error) {
+	f.reads++
+	if f.late && f.reads > 1 {
+		return maintenance.StateMaintenance, nil
+	}
+	return maintenance.StateNormal, nil
+}
+
+func (f *failedCreate) CreateAgentHMACKey(context.Context, []byte, time.Time) error {
+	f.writes++
+	return f.err
+}
+
+// noWrappingKeys accepts a new wrapping key and does not store it.
+type noWrappingKeys struct {
+	secret.InstallationKeyStore
+}
+
+func (noWrappingKeys) CreateInstallationKey(_ context.Context, k secret.WrappedKey) (secret.WrappedKey, error) {
+	return k, nil
+}
 
 type failedWrappingRead struct {
 	secret.InstallationKeyStore
@@ -222,8 +341,10 @@ func checkInvalidRows(t *testing.T, st KeyStore, exec func(string)) {
 	exec("CREATE TABLE agent_hmac_key AS SELECT ref, ciphertext FROM valid_key")
 	check := func() {
 		t.Helper()
-		if got, err := st.ReadAgentHMACKey(t.Context()); !errors.Is(err, agent.ErrHMACKey) || got != nil {
-			t.Fatal("invalid row accepted")
+		got, err := st.ReadAgentHMACKey(t.Context())
+		wantKeyError(t, err, agent.ErrHMACKeyInvalid.Error())
+		if got != nil {
+			t.Fatal("invalid row returned")
 		}
 	}
 	exec("UPDATE agent_hmac_key SET ref = 'other'")
@@ -261,17 +382,14 @@ func checkDeferredKey(t *testing.T, st KeyStore, secrets *secret.InstallationSec
 		{HMACKeyStore: st, state: "unknown", err: nil},
 	} {
 		err := agentsvc.EnsureHMACKey(ctx, bad, secrets, keyTime())
-		if err == nil || !errors.Is(err, agent.ErrHMACKey) || err.Error() != agent.ErrHMACKey.Error() {
-			t.Fatal("accepted or disclosed an uncertain state")
-		}
+		wantKeyError(t, err, agent.ErrHMACKeyState.Error())
 	}
 	keyState(t, st, maintenance.StateMaintenance)
 	if err := agentsvc.EnsureHMACKey(ctx, st, secrets, keyTime()); !errors.Is(err, agent.ErrHMACKeyDeferred) {
 		t.Fatal("expected deferred creation")
 	}
-	if err := st.CreateAgentHMACKey(ctx, []byte("synthetic"), keyTime()); !errors.Is(err, agent.ErrHMACKey) {
-		t.Fatal("store accepted a write in maintenance mode")
-	}
+	err := st.CreateAgentHMACKey(ctx, []byte("synthetic"), keyTime())
+	wantKeyError(t, err, agent.ErrHMACKeyCreate.Error())
 	if _, err := st.GetInstallationKey(ctx, agent.HMACKeyID); !errors.Is(err, secret.ErrKeyNotFound) {
 		t.Fatal("created a wrapping key")
 	}
@@ -280,4 +398,60 @@ func checkDeferredKey(t *testing.T, st KeyStore, secrets *secret.InstallationSec
 	}
 	checkKeyAudit(t, st, 0)
 	keyState(t, st, maintenance.StateNormal)
+}
+
+// KeyRestoreStore adds the portable restore to KeyStore.
+type KeyRestoreStore interface {
+	KeyStore
+
+	StagePortable(
+		ctx context.Context, open backup.PortableOpener, sum backup.Summary, files []backup.PortableFile,
+		stage backup.StageOptions,
+	) (backup.Summary, error)
+	ApplyStaging(ctx context.Context) error
+	ApplyStagingKeepingAccess(ctx context.Context) (backup.KeepAccessResult, error)
+}
+
+// KeyRestore restores the backup of one installation into another one that has
+// its own key, with and without the access tables. stage stages the backup of
+// src in dst. The key that the restore leaves must open at the next start.
+func KeyRestore(t *testing.T, open func() KeyRestoreStore, stage func(src, dst KeyRestoreStore)) {
+	t.Helper()
+	for _, keep := range []bool{false, true} {
+		src, dst := open(), open()
+		want, own := newRestoreKey(t, src), newRestoreKey(t, dst)
+		stage(src, dst)
+		if keep {
+			want = own
+		}
+		apply := dst.ApplyStaging
+		if keep {
+			apply = func(ctx context.Context) error {
+				_, err := dst.ApplyStagingKeepingAccess(ctx)
+				return err
+			}
+		}
+		if err := apply(t.Context()); err != nil {
+			t.Fatalf("apply with keep=%t: %v", keep, err)
+		}
+		if err := agentsvc.CheckHMACKey(t.Context(), dst, keySecrets(t, dst)); err != nil {
+			t.Fatalf("next start with keep=%t: %v", keep, err)
+		}
+		got, err := dst.ReadAgentHMACKey(t.Context())
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("keep=%t left another key: %v", keep, err)
+		}
+	}
+}
+
+func newRestoreKey(t *testing.T, st KeyRestoreStore) []byte {
+	t.Helper()
+	if err := agentsvc.EnsureHMACKey(t.Context(), st, keySecrets(t, st), keyTime()); err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := st.ReadAgentHMACKey(t.Context())
+	if err != nil || len(sealed) != agent.SealedHMACKeySize {
+		t.Fatalf("read the key: %d bytes, %v", len(sealed), err)
+	}
+	return sealed
 }
