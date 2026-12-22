@@ -38,9 +38,35 @@ type Source struct {
 	Size int64
 }
 
+// sinkWriter keeps the first error of w. A transport reports it like an error of the
+// connection, and only the second is worth another call.
+type sinkWriter struct {
+	w   io.Writer
+	err error
+}
+
+// Write implements io.Writer.
+func (s *sinkWriter) Write(p []byte) (int, error) {
+	n, err := s.w.Write(p)
+	if err == nil && n < len(p) {
+		err = io.ErrShortWrite
+	}
+
+	if err == nil {
+		return n, nil
+	}
+
+	if s.err == nil {
+		s.err = err
+	}
+
+	return n, fmt.Errorf("write the source: %w", err)
+}
+
 // GetSource writes the pack of the source of the job to w. It returns an error
 // that wraps ErrSourceNotReady while the server gets the code, ErrInvalid when
-// the pack has more than limit bytes or the transport cannot stream, and the
+// the pack has more than limit bytes or the transport cannot stream, ErrWrite when w
+// failed, and the
 // errors of the other calls. After an error, w can have a part of the pack.
 func (s *Session) GetSource(ctx context.Context, w io.Writer, limit int64) (Source, error) {
 	var none Source
@@ -56,7 +82,13 @@ func (s *Session) GetSource(ctx context.Context, w io.Writer, limit int64) (Sour
 		return none, err
 	}
 
-	got, err := down.Download(ctx, s.client.released(req), w, limit)
+	sink := &sinkWriter{w: w, err: nil}
+
+	got, err := down.Download(ctx, s.client.released(req), sink, limit)
+	if sink.err != nil {
+		return none, fmt.Errorf("%w: %w", ErrWrite, sink.err)
+	}
+
 	if err != nil {
 		return none, fmt.Errorf("%w: get the source: %w", ErrUnavailable, err)
 	}

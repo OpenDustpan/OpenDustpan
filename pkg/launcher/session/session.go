@@ -42,6 +42,9 @@ var (
 	// ErrSourceNotReady reports the code source-not-ready: the server still
 	// gets the code of the job. The launcher asks again.
 	ErrSourceNotReady = errors.New("the server does not have the source of the job yet")
+	// ErrWrite reports that the launcher could not keep the source that came. A
+	// retry does not help, for example on a full disk.
+	ErrWrite = errors.New("the source could not be written")
 	// ErrUnavailable reports a call that got no answer, or an answer of 429
 	// or 503. A retry can succeed.
 	ErrUnavailable = errors.New("the server is not available")
