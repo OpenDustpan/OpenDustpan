@@ -97,6 +97,8 @@ type Document struct {
 	blocks []blockNode
 	// changed reports that the tree is not the text.
 	changed bool
+	// index finds a path under values.
+	index nodeIndex
 }
 
 // leafNode is one leaf of values and the node that holds it.
@@ -130,10 +132,13 @@ func ParseDocument(text []byte) (*Document, error) {
 		leaves:  nil,
 		blocks:  nil,
 		changed: false,
+		index:   nodeIndex{},
 	}
 	if checkErr := d.check(); checkErr != nil {
 		return nil, checkErr
 	}
+
+	d.index.add(mapGet(d.root, topValues))
 
 	return d, nil
 }
@@ -305,17 +310,18 @@ func RoutingChanges(before, after *Document, reads func(source string) ([][]stri
 // $secret is no stored secret.
 func diffRouting(before, after *Document, arrived arrival, reads readsOf) routingDiff {
 	b, a := before.orEmpty(), after.orEmpty()
+	sums := newDigests(true)
 
 	var out []string
 
 	for _, key := range []string{topImports, topExports} {
-		if nodeText(mapGet(b.root, key)) != nodeText(mapGet(a.root, key)) {
+		if sums.of(mapGet(b.root, key)) != sums.of(mapGet(a.root, key)) {
 			out = append(out, key)
 		}
 	}
 
 	for _, group := range []string{topProviders, topRotators} {
-		out = append(out, blockChanges(b, a, group)...)
+		out = append(out, blockChanges(b, a, group, sums)...)
 	}
 
 	tainted := map[string][]string{}
@@ -328,7 +334,7 @@ func diffRouting(before, after *Document, arrived arrival, reads readsOf) routin
 		maps.Copy(tainted, doc.taint(reads, readers...))
 	}
 
-	diff := routingDiff{changes: append(out, changedReads(b, a, tainted)...), missingIDs: nil}
+	diff := routingDiff{changes: append(out, changedReads(b, a, tainted, sums)...), missingIDs: nil}
 	diff.add(movedBlockIDs(b, a)...)
 
 	for _, s := range unboundSecrets(b, a, arrived) {
@@ -346,11 +352,8 @@ func diffRouting(before, after *Document, arrived arrival, reads readsOf) routin
 // documents, and the expressions among them that have another order. The open
 // computes the expressions in document order: an expression that reads a later one
 // gets the value of an import, so the order is a part of the value.
-func changedReads(b, a *Document, reads map[string][]string) []string {
+func changedReads(b, a *Document, reads map[string][]string, sums nodeDigests) []string {
 	var out []string
-
-	// Many paths can lead to one node, so each pair of nodes is compared one time.
-	differ := map[[2]*yaml.Node]bool{}
 
 	for _, k := range slices.Sorted(maps.Keys(reads)) {
 		p := reads[k]
@@ -359,12 +362,7 @@ func changedReads(b, a *Document, reads map[string][]string) []string {
 		was, wasDepth := b.resolve(p)
 		is, isDepth := a.resolve(p)
 
-		pair := [2]*yaml.Node{was, is}
-		if _, ok := differ[pair]; !ok {
-			differ[pair] = nodeText(withoutIDs(was)) != nodeText(withoutIDs(is))
-		}
-
-		if wasDepth != isDepth || differ[pair] {
+		if wasDepth != isDepth || sums.of(was) != sums.of(is) {
 			out = append(out, topValues+joinSegments(p))
 		}
 	}
@@ -422,7 +420,7 @@ func (d *Document) expressionOrder(reads map[string][]string) []string {
 
 // blockChanges returns the names of the blocks of one group that differ between
 // the two documents.
-func blockChanges(b, a *Document, group string) []string {
+func blockChanges(b, a *Document, group string, sums nodeDigests) []string {
 	names := map[string]bool{}
 
 	for _, doc := range []*Document{b, a} {
@@ -437,7 +435,7 @@ func blockChanges(b, a *Document, group string) []string {
 
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		bn, an := withoutBlockID(group, blockOf(b, group, name)), withoutBlockID(group, blockOf(a, group, name))
-		if nodeText(bn) != nodeText(an) {
+		if sums.of(bn) != sums.of(an) {
 			changed = append(changed, group+"."+name)
 		}
 	}
@@ -543,7 +541,7 @@ func noEntryKeysInMap(n *yaml.Node, path string) error {
 func (d *Document) encode() ([]byte, error) {
 	var buf bytes.Buffer
 
-	want := nodeText(d.root)
+	want := newDigests(false).of(d.root)
 	prepare(d.root)
 
 	enc := yaml.NewEncoder(&buf)
@@ -566,10 +564,10 @@ func (d *Document) encode() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// checkWritten refuses a text whose nodeText is not want.
-func checkWritten(text []byte, want string) error {
+// checkWritten refuses a text whose digest is not want.
+func checkWritten(text []byte, want digest) error {
 	head, err := decodeHead(text)
-	if err != nil || nodeText(head.Content[0]) != want {
+	if err != nil || newDigests(false).of(head.Content[0]) != want {
 		return fmt.Errorf("%w: the server cannot write this document again with the same values: "+
 			"write each text of more than one line in double quotes", ErrInvalid)
 	}
@@ -614,6 +612,7 @@ func (d *Document) orEmpty() *Document {
 		leaves:  nil,
 		blocks:  nil,
 		changed: false,
+		index:   nil,
 	}
 }
 
@@ -649,11 +648,11 @@ func (d *Document) resolve(path []string) (*yaml.Node, int) {
 	cur := mapGet(d.root, topValues)
 
 	for depth, seg := range path {
-		if cur == nil || cur.Kind != yaml.MappingNode || isEntryMap(cur) {
+		next, ok := d.index.child(cur, seg)
+		if !ok {
 			return cur, depth
 		}
 
-		next := mapGet(cur, seg)
 		if next == nil {
 			return nil, depth
 		}
@@ -802,34 +801,4 @@ func joinSegments(p []string) string {
 	}
 
 	return sb.String()
-}
-
-// nodeText returns a text that two nodes share only when they hold the same keys
-// and values in the same order. Comments, quotes and spacing are no part of it.
-func nodeText(n *yaml.Node) string {
-	if n == nil {
-		return ""
-	}
-
-	var sb strings.Builder
-
-	writeNode(&sb, n)
-
-	return sb.String()
-}
-
-func writeNode(sb *strings.Builder, n *yaml.Node) {
-	tag, value := n.ShortTag(), n.Value
-	// Only the forms of a null are the same. A tag can mark other text as a null,
-	// and a reader of the text sees the difference.
-	if tag == tagNull && slices.Contains([]string{"~", "null", "Null", "NULL"}, value) {
-		value = ""
-	}
-
-	// The tag is quoted too: a document can write any character in a tag.
-	fmt.Fprintf(sb, "%d %q %q %d\n", n.Kind, tag, value, len(n.Content))
-
-	for _, c := range n.Content {
-		writeNode(sb, c)
-	}
 }

@@ -96,7 +96,8 @@ A revision holds one YAML document. The top-level keys are
 | `$type` | A map with the `kind` of the value |
 | `$description` | Text for people |
 
-A key under `values` is never empty. An entry holds exactly one of `$value`,
+A key under `values` is never empty. A document has no `!!binary` value: write
+the base64 text with no tag. An entry holds exactly one of `$value`,
 `$secret` and `$sealed`. A key that
 starts with `$` is allowed only under `values`. In `providers`, `rotators`,
 `exports`, `checks` and `imports`, such a key answers 400: put the secret in
@@ -395,7 +396,9 @@ If you edit a document in Git, read the profile again after the save and keep th
 
 The server decides this from the text of the two documents. It reports too
 much rather than too little: an index that the server cannot compute counts
-as a read of the whole tree. A create with a provider block is a routing
+as a read of the whole tree. An open computes the expressions from the first
+to the last, so another order of the expressions that a block or an export
+reads is a routing change too. Comments and quotes do not count. A create with a provider block is a routing
 change.
 
 ## Tags
