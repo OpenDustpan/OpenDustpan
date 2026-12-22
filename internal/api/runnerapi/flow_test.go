@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -26,7 +27,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/workspace"
-	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // TestFakeRunnerLifecycle drives the protocol as a runner does: it joins,
@@ -335,7 +335,7 @@ func (f *applyJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	// The plan phase stored a plan, so the apply phase may run.
 	j.Phases[0].Plan = storedPlan()
 	// The claim of the job is for this plan.
-	j.Phases[0].Plan.ID = workspacetest.ManagedPlanID(string(id))
+	j.Phases[0].Plan.ID = claimplantest.ManagedID(string(id))
 	j.Phases = append(j.Phases, job.Phase{
 		Kind: job.PhaseApply, Operation: string(id), Claims: 1, Executor: "", Steps: nil, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
@@ -495,7 +495,7 @@ func TestStaleRunnerDeniedAfterLeaseLoss(t *testing.T) {
 		t.Context(),
 		workspace.ID(w.wsID),
 		"job-1",
-		workspacetest.ManagedPlanID("job-1"),
+		claimplantest.ManagedID("job-1"),
 	); err != nil {
 		t.Fatalf("apply claim before the lease ends = %v, want nil", err)
 	}
@@ -658,13 +658,13 @@ type failFirstBlocker struct {
 }
 
 func (b *failFirstBlocker) Block(
-	ctx context.Context, id job.ID, by job.ClaimBlock, fence namespace.Fence,
+	ctx context.Context, id job.ID, blockerClaimID, address, strictCase string, fence namespace.Fence,
 ) error {
 	if b.calls.Add(1) == 1 {
 		return errBlockDown
 	}
 
-	return b.JobBlocker.Block(ctx, id, by, fence)
+	return b.JobBlocker.Block(ctx, id, blockerClaimID, address, strictCase, fence)
 }
 
 // TestRefusalFailsClosedWhenTheBlockFails proves that a refusal whose job the

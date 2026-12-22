@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
-	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 var (
@@ -124,7 +124,7 @@ func TestServeClaimBase_ReturnsNamedBase(t *testing.T) {
 		Versions:   f.store,
 		Deleted:    f.store,
 		Manual:     nil,
-		Plans:      workspacetest.ManagedPlans(),
+		Plans:      claimplantest.Managed{},
 		Store:      f.claims,
 		Now:        func() time.Time { return *f.now },
 		Lease:      0,
@@ -194,7 +194,7 @@ func TestReadWithoutClaim_ReturnsLatest(t *testing.T) {
 		Versions:   f.store,
 		Deleted:    f.store,
 		Manual:     nil,
-		Plans:      workspacetest.ManagedPlans(),
+		Plans:      claimplantest.Managed{},
 		Store:      f.claims,
 		Now:        func() time.Time { return *f.now },
 		Lease:      0,
@@ -240,7 +240,7 @@ func registerClaim(t *testing.T, f fixture, job string, base workspace.StateVers
 		Versions:   f.store,
 		Deleted:    f.store,
 		Manual:     nil,
-		Plans:      workspacetest.ManagedPlans(),
+		Plans:      claimplantest.Managed{},
 		Store:      f.claims,
 		Now:        func() time.Time { return *f.now },
 		Lease:      0,
@@ -308,7 +308,7 @@ func injectClaimB(t *testing.T, f fixture, base workspace.StateVersionID, addrs 
 		Addresses: workspace.NormalizeClaimAddresses(addrs), Principal: "alice", JobID: job, Trigger: "",
 		State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "", StartedAt: *f.now,
 		EndedAt: time.Time{}, LeaseEndsAt: time.Time{}, RenewedAt: time.Time{},
-		StrictCase: workspace.StrictNone, RefusalCase: workspace.StrictNone, PlanID: workspacetest.ManagedPlanID(job),
+		StrictCase: workspace.StrictNone, RefusalCase: workspace.StrictNone, PlanID: claimplantest.ManagedID(job),
 	}
 	err := f.claims.WithClaims(ctx, f.ws.ID, fence, func(tx workspace.ClaimTx) error {
 		return tx.Insert(ctx, claim, claimMergeAudit(f.ws.Ref.Namespace))
@@ -746,7 +746,7 @@ func checkExpiryRefused(t *testing.T, baseContent, up string) {
 		Versions:   ef.store,
 		Deleted:    ef.store,
 		Manual:     nil,
-		Plans:      workspacetest.ManagedPlans(),
+		Plans:      claimplantest.Managed{},
 		Store:      ef.claims,
 		Now:        func() time.Time { return *ef.now },
 		Lease:      0,
@@ -866,7 +866,7 @@ func registerForeignClaim(
 		Versions:   ff.store,
 		Deleted:    ff.store,
 		Manual:     nil,
-		Plans:      workspacetest.ManagedPlans(),
+		Plans:      claimplantest.Managed{},
 		Store:      ff.claims,
 		Now:        func() time.Time { return *ff.now },
 		Lease:      0,
@@ -1143,7 +1143,7 @@ func registerWrapperClaim(lctx context.Context, t *testing.T, lf fixture, lbase 
 		Versions:   lf.store,
 		Deleted:    lf.store,
 		Manual:     nil,
-		Plans:      workspacetest.ManagedPlans(),
+		Plans:      claimplantest.Managed{},
 		Store:      lf.claims,
 		Now:        func() time.Time { return *lf.now },
 		Lease:      0,
@@ -1840,7 +1840,7 @@ func endClaimOfJob(ctx context.Context, t *testing.T, f fixture, job string) {
 	t.Helper()
 
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: f.store, Versions: f.store, Deleted: f.store, Manual: nil, Plans: workspacetest.ManagedPlans(),
+		Workspaces: f.store, Versions: f.store, Deleted: f.store, Manual: nil, Plans: claimplantest.Managed{},
 		Store: f.claims, Now: func() time.Time { return *f.now }, Lease: 0,
 	})
 	if err != nil {
@@ -2028,7 +2028,7 @@ func registerForeignUploadClaim(
 	t.Helper()
 
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: f.store, Versions: f.store, Deleted: f.store, Manual: nil, Plans: workspacetest.ManagedPlans(),
+		Workspaces: f.store, Versions: f.store, Deleted: f.store, Manual: nil, Plans: claimplantest.Managed{},
 		Store: f.claims, Now: func() time.Time { return *f.now }, Lease: 0,
 	})
 	if err != nil {

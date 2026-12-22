@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -17,7 +18,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/workspace"
-	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // TestApplySessionClaimRuleByTool proves the session layer of the apply claim
@@ -95,7 +95,7 @@ func (f plannedJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 
 	var plan job.PlanRef
 
-	plan.ID = workspacetest.ManagedPlanID(string(id))
+	plan.ID = claimplantest.ManagedID(string(id))
 	j.Phases[0].Plan = &plan
 
 	return j, nil
@@ -197,7 +197,7 @@ func TestApplyClaimGateOverRealRegistry(t *testing.T) {
 
 	broken, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: w.spaces, Versions: &testClaimVersions{versions: nil}, Deleted: w.deleted,
-		Store: downClaims{ClaimStore: w.store}, Manual: nil, Plans: workspacetest.ManagedPlans(), Now: nil, Lease: 0,
+		Store: downClaims{ClaimStore: w.store}, Manual: nil, Plans: claimplantest.Managed{}, Now: nil, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

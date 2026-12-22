@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -141,7 +142,7 @@ func TestClaimRegistryGuardsRefuseBeforeTheStore(t *testing.T) {
 				Versions:   f.versions,
 				Deleted:    f.deleted,
 				Manual:     c.manual,
-				Plans:      workspacetest.ManagedPlans(),
+				Plans:      claimplantest.Managed{},
 				Store:      counting,
 				Now:        time.Now,
 				Lease:      0,
@@ -249,7 +250,7 @@ func TestReleaseByJobRefusesAnUnknownCauseBeforeTheStore(t *testing.T) {
 		Versions:   backend,
 		Deleted:    nil,
 		Manual:     nil,
-		Plans:      workspacetest.ManagedPlans(),
+		Plans:      claimplantest.Managed{},
 		Store:      store,
 		Now:        nil,
 		Lease:      0,

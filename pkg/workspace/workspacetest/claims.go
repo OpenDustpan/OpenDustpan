@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -207,7 +208,7 @@ func newClaimWorld(t *testing.T, b ClaimBackend) *claimWorld {
 		Versions:   b,
 		Deleted:    b,
 		Manual:     nil,
-		Plans:      ManagedPlans(),
+		Plans:      claimplantest.Managed{},
 		Store:      b,
 		Now:        w.now,
 		Lease:      0,
@@ -477,7 +478,7 @@ func (w *claimWorld) claimRecord(id string) workspace.Claim {
 		ID: id, WorkspaceID: w.wsAcme, Base: w.baseAcme, Addresses: []string{"a"}, Principal: claimPrincipal,
 		JobID: claimJob1, Trigger: "", State: workspace.ClaimAccepted, StartedAt: claimNow(), EndedAt: time.Time{},
 		LeaseEndsAt: time.Time{}, RenewedAt: time.Time{}, BlockerID: "", OverlapAddress: "",
-		StrictCase: workspace.StrictNone, RefusalCase: workspace.StrictNone, PlanID: ManagedPlanID(claimJob1),
+		StrictCase: workspace.StrictNone, RefusalCase: workspace.StrictNone, PlanID: claimplantest.ManagedID(claimJob1),
 	}
 }
 
@@ -1913,7 +1914,7 @@ func (w *claimWorld) registryOver(
 		Versions:   w.backend,
 		Deleted:    w.backend,
 		Manual:     manual,
-		Plans:      ManagedPlans(),
+		Plans:      claimplantest.Managed{},
 		Store:      st,
 		Now:        w.now,
 		Lease:      0,

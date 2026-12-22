@@ -1,7 +1,7 @@
 ## 1. The reader of the stored plan
 
 - [x] 1.1 Add `ReadsDataSource` in the NEW file `internal/tofuplan/datasource.go`. Check: `go test ./internal/tofuplan -run TestReadsDataSource` passes. Removal tests of its guards: each case of `TestReadsDataSourceHostile` and `TestReadsDataSourceLimit`. It has no caller and no actor, so it writes no denial entry. Task 2.4 has the denial entry.
-- [x] 1.2 Add the port `ClaimPlans` in the NEW file `pkg/workspace/claimplans.go`, and its conformance suite in the NEW file `pkg/workspace/workspacetest/claimplans.go`. Add the new names to `internal/tools/sdksurface/baseline.txt`. Check: `make sdk-surface` passes.
+- [x] 1.2 Add the conformance suite of the port in the NEW package `internal/claimplan/claimplantest`. It is not in `pkg/`, because the SDK does not reach the port. Check: `make sdk-surface` passes with no new line in `internal/tools/sdksurface/baseline.txt`.
 - [x] 1.3 Add the adapter in the NEW package `internal/claimplan`. Check: `go test ./internal/claimplan` passes. Removal tests of its guards: the conformance cases for another job, workspace and namespace, and `TestReaderHostile`. Task 2.4 has the denial entry.
 
 ## 2. The strict claim at the register route
@@ -10,7 +10,7 @@
 - [x] 2.2 Decide the case in `ClaimRegistry.Register` (NEW test `TestRegisterStrictHostile`). Check: a reader that errors and no reader each give a strict claim. Removal test: `TestRegisterStrictHostile`. Denial entry: task 2.4.
 - [x] 2.3 Refuse in both directions inside the claim transaction, and refuse a strict claim whose base is not the current state version. Check: the claim suite passes on both stores with a strict holder, a strict newcomer and two at once. Removal test: the same cases. Denial entry: task 2.4.
 - [x] 2.4 Answer the refusal in `internal/api/runnerapi/claims.go`, block the job with the case in its reason, and add the fields to the claim list (NEW test `TestRegisterStrictClaimHostile`). Check: the test reads the 409, the blocked job, the case in the audit entry of the refused claim, and the denied audit entry of the blocked job. Removal test: `TestRegisterStrictClaimHostile`.
-- [x] 2.5 Wire the adapter in `pkg/dustpan/runners.go`. Check: `make sdk-surface` passes.
+- [x] 2.5 Wire the adapter in `pkg/dustpan/runners.go`. `ClaimRegistryConfig` takes the port as an unexported interface. Check: `make sdk-surface` passes with no new line in `internal/tools/sdksurface/baseline.txt`.
 - [x] 2.6 Describe the case in `docs/guides/claims.md` and `docs/guides/refused-claims.md`. Check: `make docs-lint` passes.
 - [x] 2.7 Store the plan ID on the claim, and refuse the apply of a job whose newest plan is another one, in `ClaimRegistry.ApplyClaim` (NEW test `TestApplyClaimOfAnotherPlan`). Check: a job that planned again is refused before its apply. Removal test: `TestApplyClaimOfAnotherPlan`. Denial entry: `TestApplyClaimGateDeniesLostLease` reads the entry that each denial of the gate writes.
 - [x] 2.8 Add the term "strict claim" to `GLOSSARY.md`. Check: `make docs-lint` passes.

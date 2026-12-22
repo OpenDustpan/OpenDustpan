@@ -757,9 +757,7 @@ func (h *Handler) blockJob(
 		return fmt.Errorf("block job %s: %w", id, errNoJobBlocker)
 	}
 
-	err := h.jobBlocker.Block(ctx, id, job.ClaimBlock{
-		Claim: overlap.Blocker, Address: overlap.Address, Case: string(overlap.Case),
-	}, fence)
+	err := h.jobBlocker.Block(ctx, id, overlap.Blocker, overlap.Address, string(overlap.Case), fence)
 	if err != nil {
 		h.logger.WarnContext(ctx, "block the job of a refused claim",
 			slog.String("job", string(id)), slog.String("error", err.Error()))

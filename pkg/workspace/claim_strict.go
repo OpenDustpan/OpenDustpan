@@ -3,6 +3,8 @@ package workspace
 import (
 	"context"
 	"fmt"
+
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // StrictCase names why an apply claim takes turns with every other claim of
@@ -31,6 +33,20 @@ func (c StrictCase) Valid() bool {
 	}
 }
 
+// claimPlans is the port that reads the stored plan of a runner job for its
+// apply claim. It is not exported, because only the claim registry of the server
+// uses it. An adapter runs the conformance suite of internal/claimplan.
+type claimPlans interface {
+	// ReadClaimPlan reads the newest stored plan of the job, which must be on the
+	// workspace ws of the namespace ns. It returns the ID of the plan, and whether
+	// the plan reads a data source, in any module.
+	//
+	// It reports no data source only for a complete plan that holds managed
+	// resources alone. Every other answer is an error. The registry treats an
+	// error that is not the end of ctx as a plan that reads a data source.
+	ReadClaimPlan(ctx context.Context, ns namespace.Name, ws ID, jobID string) (string, bool, error)
+}
+
 // claimProof is what the stored plan of a job proves for its claim.
 type claimProof struct {
 	// planID is the ID of the plan that the server read, or empty for none.
@@ -57,22 +73,22 @@ func (r *ClaimRegistry) proofOf(ctx context.Context, w Workspace, jobID string) 
 		return unproven, nil
 	}
 
-	plan, err := r.plans.ReadClaimPlan(ctx, w.Ref.Namespace, w.ID, jobID)
+	planID, readsData, err := r.plans.ReadClaimPlan(ctx, w.Ref.Namespace, w.ID, jobID)
 
 	switch {
 	case ctx.Err() != nil:
 		return unproven, fmt.Errorf("read the plan of job %s: %w", jobID, ctx.Err())
 	case err != nil:
 		return unproven, nil //nolint:nilerr // An unreadable plan is an answer: the claim is strict.
-	case plan.ID == "":
+	case planID == "":
 		// Defense in depth: the reader answers with an error for a job with no
 		// plan. This check does not rely on it, so that a claim that names no
 		// plan always takes turns.
 		return unproven, nil
-	case plan.ReadsDataSource:
-		return claimProof{planID: plan.ID, strict: StrictDataSource}, nil
+	case readsData:
+		return claimProof{planID: planID, strict: StrictDataSource}, nil
 	default:
-		return claimProof{planID: plan.ID, strict: StrictNone}, nil
+		return claimProof{planID: planID, strict: StrictNone}, nil
 	}
 }
 

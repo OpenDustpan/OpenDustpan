@@ -8,12 +8,13 @@ import (
 	"sync"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/claimplan"
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/workspace"
-	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // worldPlans is the plan reader of the claims route tests. A job that a test
@@ -25,19 +26,16 @@ type worldPlans struct {
 }
 
 func (p *worldPlans) ReadClaimPlan(
-	ctx context.Context, ns namespace.Name, ws workspace.ID, jobID string,
-) (workspace.ClaimPlan, error) {
+	_ context.Context, _ namespace.Name, _ workspace.ID, jobID string,
+) (string, bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	if p.gone[jobID] {
-		return workspace.ClaimPlan{ID: "", ReadsDataSource: false}, workspace.ErrClaimPlanUnproven
+		return "", false, claimplan.ErrUnproven
 	}
 
-	plan, err := workspacetest.ManagedPlans().ReadClaimPlan(ctx, ns, ws, jobID)
-	plan.ReadsDataSource = p.data[jobID]
-
-	return plan, err
+	return claimplantest.ManagedID(jobID), p.data[jobID], nil
 }
 
 // TestRegisterStrictClaimHostile proves that the route refuses each pair of
@@ -111,7 +109,7 @@ func (w *claimWorld) wantTurns(t *testing.T, want workspace.StrictCase) {
 		t.Fatalf("stored refusal = %+v, want the case %s", stored, want)
 	}
 
-	reason := job.BlockReason(job.ClaimBlock{Claim: first.ID, Address: "", Case: string(want)})
+	reason := job.BlockReason(first.ID, "", string(want))
 	if got := w.jobOf(t, "job-2"); got.State != job.StateBlocked || got.Reason != reason {
 		t.Fatalf("job = %s, reason %q; want blocked with %q", got.State, got.Reason, reason)
 	}

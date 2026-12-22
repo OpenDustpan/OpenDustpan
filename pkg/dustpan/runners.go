@@ -124,16 +124,23 @@ func newClaimRegistry(cfg *settings, svc services, store workspace.ClaimStore) (
 		deleted = d
 	}
 
-	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
+	config := workspace.ClaimRegistryConfig{
 		Workspaces: cfg.workspaceStore,
 		Versions:   cfg.stateStore,
 		Deleted:    deleted,
 		Manual:     manual,
-		Plans:      plans,
+		Plans:      nil,
 		Store:      store,
 		Now:        cfg.now,
 		Lease:      cfg.claimTiming.lease,
-	})
+	}
+
+	// A nil reader in the field would not be a nil port, so the field stays unset.
+	if plans != nil {
+		config.Plans = plans
+	}
+
+	registry, err := workspace.NewClaimRegistry(config)
 	if err != nil {
 		return nil, fmt.Errorf("claim registry: %w", err)
 	}
@@ -144,10 +151,8 @@ func newClaimRegistry(cfg *settings, svc services, store workspace.ClaimStore) (
 // newClaimPlans builds the reader of the stored plans for the claims. It
 // returns nil for a server that keeps no jobs or cannot read their stored
 // plans: nothing then proves a plan, so each claim of a job takes turns.
-//
-//nolint:ireturn // A nil port means no reader: a nil *Reader in the port would not be nil.
-func newClaimPlans(cfg *settings, svc services) (workspace.ClaimPlans, error) {
-	var none workspace.ClaimPlans
+func newClaimPlans(cfg *settings, svc services) (*claimplan.Reader, error) {
+	var none *claimplan.Reader
 
 	if cfg.jobStore == nil {
 		return none, nil

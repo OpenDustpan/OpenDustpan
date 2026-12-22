@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan"
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -31,18 +33,18 @@ type strictPlans struct{}
 
 func (strictPlans) ReadClaimPlan(
 	ctx context.Context, ns namespace.Name, ws workspace.ID, jobID string,
-) (workspace.ClaimPlan, error) {
-	plan, err := managedPlans{}.ReadClaimPlan(ctx, ns, ws, jobID)
+) (string, bool, error) {
+	plan, data, err := claimplantest.Managed{}.ReadClaimPlan(ctx, ns, ws, jobID)
 
 	switch jobID {
 	case claimDataJob:
-		plan.ReadsDataSource = true
+		data = true
 	case claimBlindJob:
-		return workspace.ClaimPlan{ID: "", ReadsDataSource: false}, workspace.ErrClaimPlanUnproven
+		return "", false, claimplan.ErrUnproven
 	default:
 	}
 
-	return plan, err
+	return plan, data, err
 }
 
 // strictCases lists the conformance cases of the claims that take turns.
@@ -188,7 +190,7 @@ func strictBehindAccepted(t *testing.T, w *claimWorld) {
 	w.useStrictPlans(t)
 
 	first := w.register(t, claimJob1, "aws_instance.a")
-	if first.StrictCase != workspace.StrictNone || first.PlanID != ManagedPlanID(claimJob1) {
+	if first.StrictCase != workspace.StrictNone || first.PlanID != claimplantest.ManagedID(claimJob1) {
 		t.Fatalf("claim of a managed plan = %+v, want no case and its plan", first)
 	}
 
@@ -210,7 +212,7 @@ func strictHolder(t *testing.T, w *claimWorld) {
 	w.useStrictPlans(t)
 
 	held := w.register(t, claimDataJob, "aws_instance.a")
-	if held.StrictCase != workspace.StrictDataSource || held.PlanID != ManagedPlanID(claimDataJob) {
+	if held.StrictCase != workspace.StrictDataSource || held.PlanID != claimplantest.ManagedID(claimDataJob) {
 		t.Fatalf("claim of a data source plan = %+v, want the case and the plan", held)
 	}
 

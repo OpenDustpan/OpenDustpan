@@ -281,7 +281,7 @@ type ClaimRegistryConfig struct {
 	Manual ManualLocks
 	// Plans reads the stored plan of the job of a claim. Nil proves nothing, so
 	// each claim of a job is then strict and takes turns.
-	Plans ClaimPlans
+	Plans claimPlans
 	// Store persists the claims. It is required: the registry has no
 	// default store, so a server never holds claims in memory by accident.
 	Store ClaimStore
@@ -303,7 +303,7 @@ type ClaimRegistry struct {
 	versions   ClaimVersions
 	deleted    ClaimDeleted
 	manual     ManualLocks
-	plans      ClaimPlans
+	plans      claimPlans
 	store      ClaimStore
 }
 

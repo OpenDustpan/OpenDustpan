@@ -32,11 +32,6 @@ const (
 	blockedAt = "aws_instance.a"
 )
 
-// blockedClaim returns the block of the cases.
-func blockedClaim() job.ClaimBlock {
-	return job.ClaimBlock{Claim: blockedBy, Address: blockedAt, Case: ""}
-}
-
 // blockJob calls Block of the claimer of the harness for the job id with the
 // blocking claim by and the address blockedAt. It fails the case when the
 // claimer of the harness has no Block: a skip would hide the missing method.
@@ -48,7 +43,7 @@ func blockJob(t *testing.T, h Harness, f fixture, id job.ID, by string) error {
 		t.Fatalf("the claimer of the harness (%T) does not implement job.Blocker: add Block to it", h.Claimer)
 	}
 
-	return b.Block(t.Context(), id, job.ClaimBlock{Claim: by, Address: blockedAt, Case: ""}, f.fence)
+	return b.Block(t.Context(), id, by, blockedAt, "", f.fence)
 }
 
 // wantBlocked fails t unless the job id is blocked with the reason of the
@@ -58,9 +53,9 @@ func wantBlocked(t *testing.T, h Harness, f fixture, id job.ID) job.Job {
 	t.Helper()
 
 	got := jobOf(t, h, id)
-	if got.State != job.StateBlocked || got.Reason != job.BlockReason(blockedClaim()) {
+	if got.State != job.StateBlocked || got.Reason != job.BlockReason(blockedBy, blockedAt, "") {
 		t.Fatalf("job %s = %s with reason %q, want blocked with reason %q",
-			id, got.State, got.Reason, job.BlockReason(blockedClaim()))
+			id, got.State, got.Reason, job.BlockReason(blockedBy, blockedAt, ""))
 	}
 
 	entries, err := h.Domain.AuditEntries(t.Context(), f.fence.Namespace)

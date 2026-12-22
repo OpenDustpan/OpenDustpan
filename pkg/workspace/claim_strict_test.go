@@ -6,35 +6,36 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan"
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
-	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // errPlanStore is the error of a plan store that does not answer.
 var errPlanStore = errors.New("the plan store does not answer")
 
 // planFunc is a ClaimPlans of one function.
-type planFunc func(ctx context.Context) (workspace.ClaimPlan, error)
+type planFunc func(ctx context.Context) (string, bool, error)
 
 func (f planFunc) ReadClaimPlan(
 	ctx context.Context, _ namespace.Name, _ workspace.ID, _ string,
-) (workspace.ClaimPlan, error) {
+) (string, bool, error) {
 	return f(ctx)
 }
 
 // planAnswer returns a ClaimPlans that always gives the same answer.
 //
 //nolint:ireturn // The table holds the port, also with no reader.
-func planAnswer(id string, data bool, err error) workspace.ClaimPlans {
-	return planFunc(func(context.Context) (workspace.ClaimPlan, error) {
-		return workspace.ClaimPlan{ID: id, ReadsDataSource: data}, err
+func planAnswer(id string, data bool, err error) claimplantest.Plans {
+	return planFunc(func(context.Context) (string, bool, error) {
+		return id, data, err
 	})
 }
 
 // registryWith returns a registry over the store of the fixture that reads
 // plans. The current state version is the base of the fixture.
-func (f *claimFixture) registryWith(t *testing.T, plans workspace.ClaimPlans) *workspace.ClaimRegistry {
+func (f *claimFixture) registryWith(t *testing.T, plans claimplantest.Plans) *workspace.ClaimRegistry {
 	t.Helper()
 
 	if f.store == nil {
@@ -60,14 +61,14 @@ func TestRegisterStrictHostile(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
-		plans workspace.ClaimPlans
+		plans claimplantest.Plans
 		plan  string
 		want  workspace.StrictCase
 	}{
 		"managed plan":            {planAnswer("pln-1", false, nil), "pln-1", workspace.StrictNone},
 		"data source":             {planAnswer("pln-1", true, nil), "pln-1", workspace.StrictDataSource},
 		"no reader":               {nil, "", workspace.StrictDataSourceUnproven},
-		"unproven plan":           {planAnswer("", false, workspace.ErrClaimPlanUnproven), "", workspace.StrictDataSourceUnproven},
+		"unproven plan":           {planAnswer("", false, claimplan.ErrUnproven), "", workspace.StrictDataSourceUnproven},
 		"plan store down":         {planAnswer("", false, errPlanStore), "", workspace.StrictDataSourceUnproven},
 		"error with a plan":       {planAnswer("pln-1", false, errPlanStore), "", workspace.StrictDataSourceUnproven},
 		"plan with no ID":         {planAnswer("", false, nil), "", workspace.StrictDataSourceUnproven},
@@ -101,10 +102,10 @@ func TestRegisterStrictEndsWithTheContext(t *testing.T) {
 
 	f := newClaimFixture()
 	ctx, cancel := context.WithCancel(t.Context())
-	r := f.registryWith(t, planFunc(func(context.Context) (workspace.ClaimPlan, error) {
+	r := f.registryWith(t, planFunc(func(context.Context) (string, bool, error) {
 		cancel()
 
-		return workspace.ClaimPlan{ID: "pln-1", ReadsDataSource: false}, nil
+		return "pln-1", false, nil
 	}))
 
 	_, err := r.Register(ctx, &workspace.RegisterClaimRequest{
@@ -128,7 +129,7 @@ func TestApplyClaimOfAnotherPlan(t *testing.T) {
 	const planned = "pln-1"
 
 	for name, tc := range map[string]struct {
-		plans  workspace.ClaimPlans
+		plans  claimplantest.Plans
 		newest string
 		want   error
 	}{
@@ -160,7 +161,7 @@ func TestRegisterAfterAnotherPlan(t *testing.T) {
 	t.Parallel()
 
 	f := newClaimFixture()
-	first := f.register(t, f.registryWith(t, workspacetest.ManagedPlans()), "job-1", "aws_instance.a")
+	first := f.register(t, f.registryWith(t, claimplantest.Managed{}), "job-1", "aws_instance.a")
 
 	overlap := f.refuse(t, f.registryWith(t, planAnswer("pln-2", false, nil)), "job-1", "aws_instance.a")
 	if overlap.Blocker != first.ID || overlap.Refused.PlanID != "pln-2" {

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -85,7 +86,7 @@ func TestRenewStatementHoldsItsRules(t *testing.T) {
 		Versions:   s,
 		Deleted:    s,
 		Manual:     nil,
-		Plans:      workspacetest.ManagedPlans(),
+		Plans:      claimplantest.Managed{},
 		Store:      s,
 		Now:        nil,
 		Lease:      0,

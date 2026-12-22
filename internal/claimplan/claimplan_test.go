@@ -9,11 +9,11 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/claimplan"
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
-	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 var errFault = errors.New("fault")
@@ -100,7 +100,7 @@ func newReader(t *testing.T, jobs claimplan.Jobs, parts claimplan.Parts) *claimp
 func TestReaderConformance(t *testing.T) {
 	t.Parallel()
 
-	workspacetest.RunClaimPlans(t, func(t *testing.T, held []workspacetest.ClaimPlanJob) workspace.ClaimPlans {
+	claimplantest.Run(t, func(t *testing.T, held []claimplantest.Job) claimplantest.Plans {
 		t.Helper()
 
 		jobs, parts := fakeJobs{}, fakeParts{}
@@ -113,7 +113,7 @@ func TestReaderConformance(t *testing.T) {
 					continue
 				}
 
-				ids[i] = workspacetest.ClaimPlanID(h.ID, i)
+				ids[i] = claimplantest.PlanID(h.ID, i)
 				// The plan is in each namespace, so that the check of the
 				// job alone refuses another namespace.
 				parts[h.Namespace.String()+"/"+ids[i]] = text
@@ -190,10 +190,10 @@ func TestReaderHostile(t *testing.T) {
 
 			r := newReader(t, jobsFunc(func() (job.Job, error) { return tc.job, tc.err }), tc.parts)
 
-			got, err := r.ReadClaimPlan(t.Context(), "acme", "ws-1", "job-1")
-			if got != (workspace.ClaimPlan{ID: "", ReadsDataSource: false}) ||
-				!errors.Is(err, workspace.ErrClaimPlanUnproven) {
-				t.Fatalf("ReadClaimPlan = %v, %v, want ErrClaimPlanUnproven", got, err)
+			got, data, err := r.ReadClaimPlan(t.Context(), "acme", "ws-1", "job-1")
+			if got != "" || data ||
+				!errors.Is(err, claimplan.ErrUnproven) {
+				t.Fatalf("ReadClaimPlan = %q, %t, %v, want ErrUnproven", got, data, err)
 			}
 		})
 	}
@@ -220,10 +220,10 @@ func TestReaderRefusesAnEmptyID(t *testing.T) {
 			j := jobOf(tc.job, unitOf(t, "opentofu", "acme", tc.ws), "pln-1")
 			r := newReader(t, jobsFunc(func() (job.Job, error) { return j, nil }), partsFunc(part))
 
-			got, err := r.ReadClaimPlan(t.Context(), "acme", tc.ws, tc.job)
-			if got != (workspace.ClaimPlan{ID: "", ReadsDataSource: false}) ||
-				!errors.Is(err, workspace.ErrClaimPlanUnproven) {
-				t.Fatalf("ReadClaimPlan = %v, %v, want ErrClaimPlanUnproven", got, err)
+			got, data, err := r.ReadClaimPlan(t.Context(), "acme", tc.ws, tc.job)
+			if got != "" || data ||
+				!errors.Is(err, claimplan.ErrUnproven) {
+				t.Fatalf("ReadClaimPlan = %q, %t, %v, want ErrUnproven", got, data, err)
 			}
 		})
 	}
@@ -244,9 +244,9 @@ func TestReaderReadsThePlanOfAnApply(t *testing.T) {
 
 	r := newReader(t, fakeJobs{"job-1": j}, fakeParts{"acme/pln-1": managedPlan})
 
-	got, err := r.ReadClaimPlan(t.Context(), "acme", "ws-1", "job-1")
-	if want := (workspace.ClaimPlan{ID: "pln-1", ReadsDataSource: false}); got != want || err != nil {
-		t.Fatalf("ReadClaimPlan = %v, %v, want %v", got, err, want)
+	got, data, err := r.ReadClaimPlan(t.Context(), "acme", "ws-1", "job-1")
+	if got != "pln-1" || data || err != nil {
+		t.Fatalf("ReadClaimPlan = %q, %t, %v, want pln-1 with no data source", got, data, err)
 	}
 }
 
@@ -264,8 +264,8 @@ func TestReaderReportsAnEndedContext(t *testing.T) {
 		return job.Job{}, errFault
 	}), fakeParts{})
 
-	_, err := r.ReadClaimPlan(ctx, "acme", "ws-1", "job-1")
-	if !errors.Is(err, context.Canceled) || errors.Is(err, workspace.ErrClaimPlanUnproven) {
+	_, _, err := r.ReadClaimPlan(ctx, "acme", "ws-1", "job-1")
+	if !errors.Is(err, context.Canceled) || errors.Is(err, claimplan.ErrUnproven) {
 		t.Fatalf("ReadClaimPlan = %v, want context.Canceled alone", err)
 	}
 }
@@ -290,9 +290,9 @@ func TestReaderErrorsHoldNoPlanText(t *testing.T) {
 			j := jobOf("job-1", unitOf(t, "opentofu", "acme", "ws-1"), "pln-1")
 			r := newReader(t, fakeJobs{"job-1": j}, fakeParts{"acme/pln-1": plan})
 
-			_, err := r.ReadClaimPlan(t.Context(), "acme", "ws-1", "job-1")
-			if !errors.Is(err, workspace.ErrClaimPlanUnproven) || strings.Contains(err.Error(), text) {
-				t.Fatalf("ReadClaimPlan = %v, want ErrClaimPlanUnproven with no text of the plan", err)
+			_, _, err := r.ReadClaimPlan(t.Context(), "acme", "ws-1", "job-1")
+			if !errors.Is(err, claimplan.ErrUnproven) || strings.Contains(err.Error(), text) {
+				t.Fatalf("ReadClaimPlan = %v, want ErrUnproven with no text of the plan", err)
 			}
 		})
 	}

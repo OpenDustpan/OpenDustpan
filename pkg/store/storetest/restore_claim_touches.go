@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
@@ -60,7 +61,7 @@ func testRestoreKeepsTheTouchedBaseCheck(t *testing.T, newStore RestoreFactory) 
 		Versions:   claims,
 		Deleted:    nil,
 		Manual:     nil,
-		Plans:      workspacetest.ManagedPlans(),
+		Plans:      claimplantest.Managed{},
 		Store:      claims,
 		Now:        nil,
 		Lease:      0,

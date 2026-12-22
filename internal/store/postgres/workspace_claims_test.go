@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -170,7 +171,7 @@ func TestRenewStatementHoldsItsRules(t *testing.T) {
 		Versions:   s,
 		Deleted:    s,
 		Manual:     nil,
-		Plans:      workspacetest.ManagedPlans(),
+		Plans:      claimplantest.Managed{},
 		Store:      s,
 		Now:        nil,
 		Lease:      0,
@@ -338,7 +339,7 @@ func wantDamagedTouchRefused(t *testing.T, base, addresses string, all bool) {
 		Versions:   s,
 		Deleted:    s,
 		Manual:     nil,
-		Plans:      workspacetest.ManagedPlans(),
+		Plans:      claimplantest.Managed{},
 		Store:      s,
 		Now:        nil,
 		Lease:      0,
@@ -422,7 +423,7 @@ func TestClaimsOnTwoWorkspacesOfOneNamespaceInParallel(t *testing.T) {
 		Versions:   s,
 		Deleted:    s,
 		Manual:     nil,
-		Plans:      workspacetest.ManagedPlans(),
+		Plans:      claimplantest.Managed{},
 		Store:      s,
 		Now:        nil,
 		Lease:      0,

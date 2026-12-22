@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
-	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // TestCheckRenewableRefusesWhatCannotRenew sends each kind of claim straight to
@@ -165,7 +165,7 @@ func TestRegistryRenewRefusesForeignRowsOfTheStore(t *testing.T) {
 			Versions:   noVersions{},
 			Deleted:    nil,
 			Manual:     nil,
-			Plans:      workspacetest.ManagedPlans(),
+			Plans:      claimplantest.Managed{},
 			Now:        func() time.Time { return now },
 			Store:      foreignRenewStore{ClaimStore: nil, claim: claim},
 			Lease:      0,
