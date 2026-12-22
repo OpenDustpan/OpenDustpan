@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -155,9 +156,10 @@ func (r *phaseRun) beginStepDir(i int) error {
 }
 
 // endStepDir removes the directory of the step with the index i. A failed
-// removal starts no later step. A step can move its directory, so the removal
-// fails also when the directory at the name is not the one that the launcher
-// made: the files of the step are in another place then.
+// removal starts no later step. A step can move its directory, or an entry of it,
+// into the step root, where the next step could read it. So the removal fails also
+// when the directory at the name is not the one that the launcher made, and when
+// the step root holds an entry after it.
 func (r *phaseRun) endStepDir(i int) error {
 	made := r.stepDirInfo
 	r.stepDirPath, r.stepDirInfo = "", nil
@@ -172,17 +174,52 @@ func (r *phaseRun) endStepDir(i int) error {
 		return errors.Join(err, r.identity.remove(r.stepRootDir, name))
 	}
 
-	return r.identity.remove(r.stepRootDir, name)
+	err = r.identity.remove(r.stepRootDir, name)
+	if err != nil {
+		return err
+	}
+
+	return checkEmptyRoot(r.stepRootDir)
+}
+
+// checkEmptyRoot checks that the step root holds no entry. The launcher owns the
+// step root, and a step can add entries to it. The error does not name the entry:
+// a step chose the name.
+func checkEmptyRoot(root *os.Root) error {
+	dir, err := root.Open(".")
+	if err != nil {
+		return fmt.Errorf("%w: open the step root: %w", ErrStepDirRemove, err)
+	}
+
+	names, err := dir.Readdirnames(1)
+	if cerr := dir.Close(); cerr != nil {
+		return fmt.Errorf("%w: close the step root: %w", ErrStepDirRemove, cerr)
+	}
+
+	if len(names) != 0 {
+		return fmt.Errorf("%w: the step left an entry in the step root", ErrStepDirRemove)
+	}
+
+	if !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%w: list the step root: %w", ErrStepDirRemove, err)
+	}
+
+	return nil
 }
 
 // checkSameDir checks that the entry name of root is the directory made.
+//
+// Defense in depth: checkEmptyRoot finds a directory that the step moved in the
+// step root. This check finds also one that the step moved out of it. A new
+// directory can get the inode of the one before, so this check is not enough
+// alone.
 func checkSameDir(root *os.Root, name string, made os.FileInfo) error {
 	info, err := root.Lstat(name)
 	if err != nil {
 		return fmt.Errorf("%w: the step moved its directory: %w", ErrStepDirRemove, err)
 	}
 
-	if made == nil || !os.SameFile(made, info) {
+	if !os.SameFile(made, info) {
 		return fmt.Errorf("%w: the step replaced its directory", ErrStepDirRemove)
 	}
 

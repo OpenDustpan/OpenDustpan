@@ -57,7 +57,7 @@ The launcher SHALL fail a tool step of an OpenTofu job before its program starts
 
 ### Requirement: Pulumi gets a home directory with the job token
 
-Before each step of the role `tool` of a Pulumi job, the launcher SHALL make the directory `pulumi-home` with mode 0700 in the directory of the step, and in it `credentials.json` with mode 0600, both owned by the step user. The file SHALL hold the URL of the server and the job token in the forms that the old and the new releases of the CLI read. The launcher SHALL set `PULUMI_HOME`, `PULUMI_BACKEND_URL`, `PULUMI_CREDENTIAL_STORE=plaintext` and `PULUMI_CREDENTIAL_HELPER=none`. The directory SHALL be gone after the step. The launcher SHALL mask the job token in the log of the step.
+Before each step of the role `tool` of a Pulumi job, the launcher SHALL make the directory `pulumi-home` with mode 0700 in the directory of the step, and in it `credentials.json` with mode 0600, both owned by the step user. The file SHALL hold the URL of the server and the job token in the forms that the old and the new releases of the CLI read. The launcher SHALL set `PULUMI_HOME`, `PULUMI_BACKEND_URL`, `PULUMI_CREDENTIAL_STORE=plaintext` and `PULUMI_CREDENTIAL_HELPER=none`. The directory SHALL be gone after the step. The launcher SHALL fail the phase when the step root is not empty after the removal. A copy that a step makes in the home or the checkout is outside this rule. The launcher SHALL mask the job token in the log of the step.
 
 #### Scenario: A tool step reads its credentials
 - **WHEN** a tool step of a Pulumi job prints its credentials file
@@ -76,7 +76,7 @@ Before each step of the role `tool` of a Pulumi job, the launcher SHALL make the
 - **THEN** the directory is gone after the step
 
 #### Scenario: A step moves its directory
-- **WHEN** a tool step moves or replaces the directory of the step
+- **WHEN** a tool step moves or replaces the directory of the step, or moves or links a file of it into the step root
 - **THEN** the phase fails, and no later step starts
 
 #### Scenario: Plugins
