@@ -730,3 +730,179 @@ func TestLateHeartbeatLeavesANewClaim(t *testing.T) {
 		r.wantEnd(t, nil)
 	})
 }
+
+// TestLoopStopsTheWorkWhenTheLeaseEnds proves that the work of a claim ends with
+// its lease when no renewal succeeds: another runner can get the operation then.
+// The other claim goes on.
+//
+// Removal test: remove the timer of renewals.
+func TestLoopStopsTheWorkWhenTheLeaseEnds(t *testing.T) {
+	t.Parallel()
+
+	for name, answer := range map[string]func(ctx context.Context) *client.Answer{
+		"no answer": func(ctx context.Context) *client.Answer {
+			<-ctx.Done()
+
+			return nil
+		},
+		"no connection": func(context.Context) *client.Answer { return nil },
+		"server fault": func(context.Context) *client.Answer {
+			return &client.Answer{Status: http.StatusBadGateway, RetryAfter: 0, Body: nil}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				r := startSlots(t, 2, "op-a", "op-b")
+				r.srv.set(func() {
+					r.srv.before = func(ctx context.Context, path string) (*client.Answer, bool) {
+						if !strings.Contains(path, "op-a") {
+							return nil, false
+						}
+
+						return answer(ctx), true
+					}
+				})
+				r.want(t, runner.MinLease-1, "op-a", "op-b")
+				r.want(t, 1, "op-b")
+
+				if got := r.ended["op-a"]; len(got) != 1 || !errors.Is(got[0], client.ErrClaimLost) {
+					t.Errorf("end of op-a = %v, want ErrClaimLost", got)
+				}
+
+				r.want(t, time.Hour, "op-b")
+				r.cancel()
+				r.wantEnd(t, nil)
+			})
+		})
+	}
+}
+
+// TestLoopLeaseStartsAgainWithARenewal proves that the lease counts from the
+// last renewal that succeeded, from the time of its request.
+//
+// Removal test: do not reset the timer, or reset it to the full lease.
+func TestLoopLeaseStartsAgainWithARenewal(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		const slow = 2 * time.Second
+
+		r := startSlots(t, 1, "op-a")
+		renewals := 0
+
+		r.srv.set(func() {
+			r.srv.before = func(_ context.Context, path string) (*client.Answer, bool) {
+				if !strings.Contains(path, "op-a") {
+					return nil, false
+				}
+
+				renewals++
+
+				if renewals > 1 {
+					return nil, true
+				}
+
+				<-time.NewTimer(slow).C
+
+				return nil, false
+			}
+		})
+		r.want(t, runner.RenewEvery(runner.MinLease)+runner.MinLease-1, "op-a")
+		r.want(t, 1)
+		r.cancel()
+		r.wantEnd(t, nil)
+	})
+}
+
+// TestLoopLeavesTheWorkOfAnOpenSession proves that the lease timer ends when the
+// launcher renews its own claim.
+//
+// Removal test: do not stop the timer at the end of renewals.
+func TestLoopLeavesTheWorkOfAnOpenSession(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		r := startSlots(t, 1, "op-a")
+
+		r.srv.set(func() {
+			r.srv.before = func(_ context.Context, path string) (*client.Answer, bool) {
+				if !strings.Contains(path, "op-a") {
+					return nil, false
+				}
+
+				a, err := ok(protocol.RenewResponse{
+					ExpiresAt: testNow().Add(time.Minute), Canceled: false, SessionOpen: true,
+				}).send()
+
+				return a, err == nil
+			}
+		})
+		r.want(t, time.Hour, "op-a")
+		r.cancel()
+		r.wantEnd(t, nil)
+	})
+}
+
+// TestLoopHeartbeatWithNoAnswer proves that a heartbeat with no answer does not
+// stop the next ones: they carry the cancel of a claim.
+//
+// Removal test: send the heartbeat with no time limit.
+func TestLoopHeartbeatWithNoAnswer(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		r := startSlots(t, 1, "op-a")
+		first := true
+
+		r.srv.set(func() {
+			r.srv.beat = beatAnswer(nil, []string{"op-a"}, false)
+			r.srv.before = func(ctx context.Context, path string) (*client.Answer, bool) {
+				if path != protocol.PathHeartbeat || !first {
+					return nil, false
+				}
+
+				first = false
+
+				<-ctx.Done()
+
+				return nil, true
+			}
+		})
+		r.want(t, runner.HeartbeatEvery+time.Second, "op-a")
+		r.want(t, 2*runner.HeartbeatEvery)
+		r.cancel()
+		r.wantEnd(t, nil)
+	})
+}
+
+// TestLoopRenewsAfterARenewalWithNoAnswer proves that one renewal with no answer
+// does not cost the claim: the loop sends the next one before the lease ends.
+//
+// Removal test: send the renewal with no time limit.
+func TestLoopRenewsAfterARenewalWithNoAnswer(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		r := startSlots(t, 1, "op-a")
+		first := true
+
+		r.srv.set(func() {
+			r.srv.before = func(ctx context.Context, path string) (*client.Answer, bool) {
+				if !strings.Contains(path, "op-a") || !first {
+					return nil, false
+				}
+
+				first = false
+
+				<-ctx.Done()
+
+				return nil, true
+			}
+		})
+		r.want(t, time.Hour, "op-a")
+		r.cancel()
+		r.wantEnd(t, nil)
+	})
+}
