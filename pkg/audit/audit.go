@@ -144,6 +144,17 @@ const DefaultPageSize = 50
 // MaxPageSize caps the page size of a list.
 const MaxPageSize = 200
 
+// MaxObjectIDLen caps the object ID that a list filters on, in bytes. No
+// stable ID of an object is longer.
+const MaxObjectIDLen = 128
+
+// MaxEntryObjectIDLen caps the object ID of an entry, in bytes. It is larger
+// than MaxObjectIDLen, because the entry of a refusal can hold an object ID
+// that the server only cut to a length and did not check against the form of an ID.
+// The cap keeps the object ID below the size limit of an index row, so a long
+// value is a clear refusal and never a driver error.
+const MaxEntryObjectIDLen = 512
+
 // CheckPageSize bounds the memory of a chain check: Check reads the chain
 // oldest first in pages of this many entries, so a namespace with a large
 // log never grows the check without a bound. The walk still visits every
@@ -170,6 +181,8 @@ var (
 	ErrInvalidReason = errors.New("invalid reason")
 	// ErrInvalidPage reports a Page that Normalized refuses.
 	ErrInvalidPage = errors.New("invalid audit page")
+	// ErrInvalidFilter reports an object ID that CheckObjectID refuses.
+	ErrInvalidFilter = errors.New("invalid audit filter")
 )
 
 // ValidateReason reports whether reason can be the reason of an entry. An
@@ -377,10 +390,11 @@ func (o *Origin) DelegationID() string {
 // client address (internal/clientip): the TCP peer, or the address that a
 // trusted proxy forwarded. UserAgent is the client user agent, capped at
 // MaxUserAgentLen bytes. Channel is where the request came from.
-// RequestID is the X-Request-Id of the request (ADR 32). ObjectID is the
-// stable ID of the unit that Object names (ADR 19, ADR 47), so the history of
-// one unit can be found across a rename or a reuse of its name; it is empty
-// when the object is not a unit or the ID is not known. PrevHash holds the
+// RequestID is the X-Request-Id of the request. ObjectID is the stable ID of
+// the object of the entry, for example a unit, a claim or a grant, so the
+// history of one object can be found across a rename or a reuse of its name.
+// It has at most MaxEntryObjectIDLen bytes, and it is empty when the ID is not
+// known. PrevHash holds the
 // hash of the previous entry of the namespace and is empty for the first
 // entry. Hash holds the SHA-256 of this entry (see ComputeHash).
 // FenceVersion is the failover version of the namespace when the store
@@ -388,6 +402,7 @@ func (o *Origin) DelegationID() string {
 // transaction of the append, and the hash covers it, so a verifier can see
 // where a forced failover forked the chain of a namespace. Reason is the
 // free text that a person gave for the action, for example for a force-unlock,
+// or the text that the server gives, for example the pack that made a gate,
 // at most MaxReasonLen Unicode code points with no control characters; it
 // stays empty when the action had none. PrincipalKind is the kind of the
 // principal record that acted: "person", "service", "workload" or "agent",
@@ -478,6 +493,8 @@ func (e Entry) validateWhat() error {
 		return fmt.Errorf("%w: object holds a hidden character", ErrInvalidEntry)
 	case ident.HasHidden(e.ObjectID):
 		return fmt.Errorf("%w: object ID holds a hidden character", ErrInvalidEntry)
+	case len(e.ObjectID) > MaxEntryObjectIDLen:
+		return fmt.Errorf("%w: object ID longer than %d bytes", ErrInvalidEntry, MaxEntryObjectIDLen)
 	case len(e.UserAgent) > MaxUserAgentLen:
 		return fmt.Errorf("%w: user agent longer than %d bytes", ErrInvalidEntry, MaxUserAgentLen)
 	case !utf8.ValidString(e.UserAgent) || ident.HasHidden(e.UserAgent):
@@ -764,6 +781,18 @@ func (p Page) Normalized() (Page, error) {
 	return out, nil
 }
 
+// CheckObjectID returns nil when id has the form of a stable object ID: 1 to
+// MaxObjectIDLen ASCII letters, digits, '-', '_' and '.', and not '-' or '.'
+// first. Else it returns ErrInvalidFilter. It does not tell whether the
+// object exists.
+func CheckObjectID(id string) error {
+	if err := ident.Check(id, MaxObjectIDLen); err != nil {
+		return fmt.Errorf("%w: objectID %w", ErrInvalidFilter, err)
+	}
+
+	return nil
+}
+
 // Listing is one page of an audit list: the entries newest first, and More,
 // true when entries exist below the last one.
 type Listing struct {
@@ -823,6 +852,18 @@ type EntryReader interface {
 	// false when the scope holds none. It is the same method as
 	// ChainStore.LastEntry.
 	LastEntry(ctx context.Context, scope namespace.Name) (Entry, bool, error)
+}
+
+// ObjectLister reads the entries of one object of a scope. It is a port of its
+// own, so a store that cannot find the entries of one object still meets
+// Store. The SQL stores implement it next to Store.
+type ObjectLister interface {
+	// ListObject answers one page of the entries of ns whose ObjectID is
+	// objectID, newest first. An object with no entries reads as an empty
+	// listing. ns can be ServerScope. It returns ErrInvalidPage for a page
+	// that Normalized refuses, and ErrInvalidFilter for an objectID that
+	// CheckObjectID refuses.
+	ListObject(ctx context.Context, ns namespace.Name, objectID string, page Page) (Listing, error)
 }
 
 // ServerStore appends the entries of ServerScope. It is a port of its own,
