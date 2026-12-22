@@ -264,6 +264,11 @@ func poolConfig(url string) (*pgxpool.Config, FailoverSettings, error) {
 	return cfg, plan.report, nil
 }
 
+// closedPool returns the pool of a store that is not open yet.
+func closedPool() guardedPool {
+	return guardedPool{pool: nil, rt: roundTrip{deadline: 0, watch: nil, readOnlyTx: false, full: nil}}
+}
+
 // Open connects to the database at url and migrates it.
 func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 	cfg, failover, err := poolConfig(url)
@@ -272,13 +277,10 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 	}
 
 	s := &Store{
-		tlsPolicy: tlspolicy.Policy{},
-		starts:    startsignal.Hub{},
-		pool:      nil,
-		txs: guardedPool{
-			pool: nil,
-			rt:   roundTrip{deadline: 0, watch: nil, readOnlyTx: false, full: nil},
-		},
+		tlsPolicy:           tlspolicy.Policy{},
+		starts:              startsignal.Hub{},
+		pool:                nil,
+		txs:                 closedPool(),
 		queries:             nil,
 		stagingMu:           sync.Mutex{},
 		stagingSchema:       "",
