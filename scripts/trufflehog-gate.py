@@ -31,6 +31,7 @@ Standard library only.
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -88,6 +89,17 @@ def with_base(command, base):
         if arg == "--since-commit" or arg.startswith("--since-commit="):
             return None
     return command + ["--since-commit=" + base]
+
+
+def commit_exists(base):
+    """Return True when the repository of the work directory has the commit base."""
+    result = subprocess.run(
+        ["git", "cat-file", "-e", base + "^{commit}"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    return result.returncode == 0
 
 
 def parse_results(text):
@@ -220,6 +232,15 @@ def scan(base, command):
         print(
             "trufflehog-gate: the base commit %r is not a full 40-character object name, "
             "or the command sets --since-commit. "
+            "Run: git fetch origin main" % safe_field(base),
+            file=sys.stderr,
+        )
+        return 2
+    # TruffleHog reads nothing and exits with 0 when it cannot find the base.
+    if not commit_exists(base):
+        print(
+            "trufflehog-gate: the repository does not have the base commit %s, "
+            "so the scan would read nothing. "
             "Run: git fetch origin main" % safe_field(base),
             file=sys.stderr,
         )
@@ -417,6 +438,17 @@ CASES = [
 ]
 
 
+def scan_exit_code(base):
+    """Run this script as a process on a scan that finds nothing."""
+    return subprocess.run(
+        [sys.executable, "-I", os.path.abspath(__file__), "scan", "--base=" + base, "--"]
+        + [sys.executable, "-c", "pass"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    ).returncode
+
+
 def selftest():
     for number, case in enumerate(CASES, 1):
         error = check_case(case)
@@ -525,6 +557,18 @@ def selftest():
     if nested({"SourceMetadata": []}, "SourceMetadata", "Data", "Git", "file") != "":
         print("trufflehog-gate selftest: nested did not keep a non-mapping safe", file=sys.stderr)
         return 1
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], stdout=subprocess.PIPE, text=True, check=True
+    ).stdout.strip()
+    for name, commit, want in [("a missing", base, 2), ("a present", head, 0)]:
+        code = scan_exit_code(commit)
+        if code != want:
+            print(
+                "trufflehog-gate selftest: the script exits with %d for %s base commit, want %d"
+                % (code, name, want),
+                file=sys.stderr,
+            )
+            return 1
     print("trufflehog-gate selftest: %d cases passed" % len(CASES))
     return 0
 
