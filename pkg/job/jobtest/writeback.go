@@ -19,7 +19,7 @@ func deliver(t *testing.T, h Harness, f fixture, unit identity.Object, d job.Del
 	t.Helper()
 
 	j := newJob(unit, job.OperationApply, "")
-	j.Spec.Executor, j.Spec.Steps, j.Spec.Pool, j.Spec.Profile, j.Spec.Delivery = job.ExecutorWriteBack, nil, "", "", d
+	j.Spec.Executor, j.Spec.Steps, j.Spec.Pool, j.Spec.Profiles, j.Spec.Delivery = job.ExecutorWriteBack, nil, "", nil, d
 	j.Spec.Edits = []job.FileEdit{{Path: "network.tfvars.json", Keys: map[string][]byte{"size": []byte(`"large"`)}}}
 	j.Phases = j.Phases[:1]
 	j.Phases[0].Kind = job.PhaseDeliver

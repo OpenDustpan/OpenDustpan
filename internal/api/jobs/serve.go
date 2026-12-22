@@ -23,21 +23,23 @@ import (
 // request takes. PoolID is the ID of the pool. A pool that no longer exists, or
 // that belongs to another namespace, has no name in the answer.
 type jobResponse struct {
-	ID           string           `json:"id"`
-	Namespace    string           `json:"namespace"`
-	Unit         unitResponse     `json:"unit"`
-	Operation    string           `json:"operation"`
-	Purpose      string           `json:"purpose,omitempty"`
-	Executor     string           `json:"executor"`
-	State        string           `json:"state"`
-	Wait         string           `json:"wait,omitempty"`
-	Reason       string           `json:"reason,omitempty"`
-	Location     locationResponse `json:"location"`
-	Pool         string           `json:"pool,omitempty"`
-	PoolID       string           `json:"poolID,omitempty"`
-	Profile      string           `json:"profile,omitempty"`
-	Defaulted    []string         `json:"defaulted,omitempty"`
-	RefProtected bool             `json:"refProtected"`
+	ID        string           `json:"id"`
+	Namespace string           `json:"namespace"`
+	Unit      unitResponse     `json:"unit"`
+	Operation string           `json:"operation"`
+	Purpose   string           `json:"purpose,omitempty"`
+	Executor  string           `json:"executor"`
+	State     string           `json:"state"`
+	Wait      string           `json:"wait,omitempty"`
+	Reason    string           `json:"reason,omitempty"`
+	Location  locationResponse `json:"location"`
+	Pool      string           `json:"pool,omitempty"`
+	PoolID    string           `json:"poolID,omitempty"`
+	// Profiles are the attached profiles of the job at the revisions that the
+	// start fixed, in merge order.
+	Profiles     []profileResponse `json:"profiles,omitempty"`
+	Defaulted    []string          `json:"defaulted,omitempty"`
+	RefProtected bool              `json:"refProtected"`
 	// RequiredLabels are the labels that a runner must hold to claim a phase
 	// of the job. It is always present, and the empty object for a job that
 	// requires no label, so that the answer shows the effective value.
@@ -388,7 +390,7 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		Location:       answerLocation(&j.Spec),
 		Pool:           "",
 		PoolID:         j.Spec.Pool,
-		Profile:        j.Spec.Profile,
+		Profiles:       profilesOf(&j.Spec),
 		Defaulted:      slices.Clone(j.Spec.Defaulted),
 		RefProtected:   j.Spec.RefProtected,
 		RequiredLabels: requiredLabelsOf(&j.Spec),

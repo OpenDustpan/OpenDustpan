@@ -1051,7 +1051,6 @@ const pkg/job.DefaultStateTimeout time.Duration = 1209600000000000
 const pkg/job.DefaultStepTimeout time.Duration = 3600000000000
 const pkg/job.DefaultedLocation untyped string = "location"
 const pkg/job.DefaultedPool untyped string = "pool"
-const pkg/job.DefaultedProfile untyped string = "profile"
 const pkg/job.DeliveryDirectPush pkg/job.Delivery = "direct-push"
 const pkg/job.DeliveryReviewRequest pkg/job.Delivery = "review-request"
 const pkg/job.EndComplete pkg/job.EndKind = "complete"
@@ -1119,6 +1118,8 @@ const pkg/job.MaxLogChunks untyped int = 65536
 const pkg/job.MaxOpenPerNamespace untyped int = 1000
 const pkg/job.MaxOpenPerUnit untyped int = 16
 const pkg/job.MaxPlanPart untyped int = 268435456
+const pkg/job.MaxProfilePins untyped int = 60
+const pkg/job.MaxProfileRevisions untyped int = 64
 const pkg/job.MaxRedactLogBytes untyped int = 67108864
 const pkg/job.MaxRefusals untyped int = 3
 const pkg/job.MaxStepName untyped int = 63
@@ -3861,6 +3862,8 @@ func (pkg/job.Operation).Valid() bool
 func (pkg/job.Operation).WritesState() bool
 func (pkg/job.PhaseClock).PhaseStartedAt(ctx context.Context, jobID string, unit pkg/manuallock.Unit) (time.Time, error)
 func (pkg/job.PhaseKind).Changes() bool
+func (pkg/job.ProfilePin).Params() pkg/job.ProfilePinParams
+func (pkg/job.ProfilePin).Revisions() []pkg/job.ProfileRevision
 func (pkg/job.Purpose).Valid() bool
 func (pkg/job.ReleaseReason).Counts() bool
 func (pkg/job.ReleaseReason).Valid() bool
@@ -4823,6 +4826,7 @@ func pkg/job.CheckLogRedaction(v *pkg/job.LogRef, current bool, c pkg/history.Ca
 func pkg/job.CheckPlan(p *pkg/job.PlanRef, bound *pkg/job.PlanBinding, current string, notBefore time.Time) error
 func pkg/job.CheckPlanParts(parts []pkg/job.PlanPart) error
 func pkg/job.CheckPlanRedaction(s pkg/job.State) error
+func pkg/job.CheckProfilePins(pins []pkg/job.ProfilePin) error
 func pkg/job.CheckPutPlan(j *pkg/job.Job, phase int, current string) error
 func pkg/job.CheckReason(reason string) error
 func pkg/job.CheckRepository(r string) error
@@ -4856,6 +4860,7 @@ func pkg/job.NewArtifactSweeper(cfg pkg/job.ArtifactSweeperConfig) (*pkg/job.Art
 func pkg/job.NewClaimer(jobs pkg/job.Store, operations pkg/durable.Store, namespaces pkg/job.NamespaceReader, gates pkg/job.GateGuard, opts ...pkg/job.ClaimerOption) *pkg/job.DurableClaimer
 func pkg/job.NewFreezeGate(ctx context.Context, freezes pkg/job.FreezeStore, ns pkg/namespace.Name, at time.Time) (*pkg/job.freezeGate, error)
 func pkg/job.NewFreshGuard(p pkg/freshstep.Policy) (pkg/freshstep.Guard, error)
+func pkg/job.NewProfilePin(p pkg/job.ProfilePinParams) (pkg/job.ProfilePin, error)
 func pkg/job.NewReconciler(cfg pkg/job.ReconcilerConfig) (*pkg/job.Reconciler, error)
 func pkg/job.NewRecorder(cfg pkg/job.RecorderConfig) (*pkg/job.DurableRecorder, error)
 func pkg/job.NewService(cfg pkg/job.ServiceConfig) (pkg/job.Starter, error)
@@ -6622,7 +6627,7 @@ type pkg/job.ArtifactStores struct{*pkg/job.ArtifactReads}
 type pkg/job.ArtifactSweepResult struct{Skipped string "json:\"skipped,omitempty\""; Principal string "json:\"principal\""; DeletedKeys []string "json:\"deletedKeys\""; Jobs int "json:\"jobs\""; Deleted int "json:\"deleted\""; Unknown int "json:\"unknown\""; Failed int "json:\"failed\""; Held bool "json:\"held\""; Truncated bool "json:\"truncated\""; Capped bool "json:\"capped\""; WalkFrom pkg/job.ID "json:\"walkFrom\""; WalkNext pkg/job.ID "json:\"walkNext\""; WalkRestarted string "json:\"walkRestarted,omitempty\""}
 type pkg/job.ArtifactSweeper struct{}
 type pkg/job.ArtifactSweeperConfig struct{Jobs pkg/job.Store; Names pkg/job.ArtifactKeyStore; Blobs *pkg/job.ArtifactBlobs; Namespaces pkg/job.NamespaceReader; Guard pkg/backup/blobguard.Leases; OnDeleteWait pkg/backup/blobguard.WaitCounter; Clock pkg/blob.DatabaseClock; Operations pkg/job.PhaseOperations; Audit pkg/audit.ServerStore; Principal pkg/identity.Principal; Authorizer pkg/identity.Authorizer; Logger *log/slog.Logger; Now func() time.Time}
-type pkg/job.Assignment struct{Claim pkg/job.PhaseClaim; Job pkg/job.Job; Plan *pkg/job.PlanRef; Profile string}
+type pkg/job.Assignment struct{Claim pkg/job.PhaseClaim; Job pkg/job.Job; Plan *pkg/job.PlanRef}
 type pkg/job.Blocker interface{Block(ctx context.Context, id pkg/job.ID, blockerClaimID string, address string, fence pkg/namespace.Fence) error}
 type pkg/job.BreakGlass struct{Reason string; Freeze string}
 type pkg/job.CappedChunk struct{Step string; Seq int; Body io.Reader; Caps pkg/job.LogCaps}
@@ -6715,6 +6720,10 @@ type pkg/job.PlanRef struct{ID string; ItemKey pkg/secret.ItemKeyID; StateVersio
 type pkg/job.PlanUpload struct{Kind pkg/job.OutputKind; Body io.Reader}
 type pkg/job.Planner interface{Plan(ctx context.Context, unit pkg/identity.Object, req *pkg/job.StartRequest) (pkg/job.Spec, error)}
 type pkg/job.PrincipalIDs interface{IDOf(ctx context.Context, subject string) (string, error)}
+type pkg/job.ProfilePin struct{}
+type pkg/job.ProfilePinParams struct{Attachment string; Authority string; Object pkg/identity.Object; Root pkg/job.ProfileRevision; Reads []pkg/job.ProfilePinRead}
+type pkg/job.ProfilePinRead struct{By string; Reference string; Target pkg/job.ProfileRevision}
+type pkg/job.ProfileRevision struct{ID string; Name string; Revision int}
 type pkg/job.Purpose string
 type pkg/job.ReconcileResult struct{Ended int; Expired int; Dispatched int; Gated int; Replanned int; Waiting int; Skipped int; Failed int}
 type pkg/job.Reconciler struct{}
@@ -6732,7 +6741,7 @@ type pkg/job.Service interface{Approve(ctx context.Context, a pkg/job.Actor, id 
 type pkg/job.ServiceConfig struct{Store pkg/job.Store; Units pkg/job.UnitResolver; Planner pkg/job.Planner; RefProtected pkg/job.RefProtected; Executors []pkg/job.Executor; Decider pkg/job.Decider; Authorizer pkg/identity.Authorizer; Gates pkg/job.GateGuard; Fences pkg/job.FenceSource; Denials pkg/job.DenialAuditor; Freezes pkg/job.FreezeStore; Switches func(ctx context.Context, ns pkg/namespace.Name, user string) pkg/job.DirectSwitches; Now func() time.Time; NewID func() pkg/job.ID; Log *log/slog.Logger; Approvers *pkg/gate.ApproverPolicy; Groups pkg/job.GroupReader; Principals pkg/job.PrincipalIDs; Owners pkg/job.UnitOwnerReader; GroupNames pkg/job.GroupNames; MaxPlanAge time.Duration; Artifacts pkg/job.ArtifactStore; FreshGuard pkg/freshstep.Guard}
 type pkg/job.SourceFilterError struct{Namespace pkg/namespace.Name; Err error}
 type pkg/job.SourceKind string
-type pkg/job.Spec struct{Unit pkg/identity.Object; Operation pkg/job.Operation; Purpose pkg/job.Purpose; Executor pkg/job.ExecutorKind; Location pkg/job.Location; LocationSource pkg/job.LocationSource; Steps []pkg/job.Step; Pool string; Profile string; Edits []pkg/job.FileEdit; Delivery pkg/job.Delivery; Defaulted []string; RefProtected bool}
+type pkg/job.Spec struct{Unit pkg/identity.Object; Operation pkg/job.Operation; Purpose pkg/job.Purpose; Executor pkg/job.ExecutorKind; Location pkg/job.Location; LocationSource pkg/job.LocationSource; Steps []pkg/job.Step; Pool string; Profiles []pkg/job.ProfilePin; Edits []pkg/job.FileEdit; Delivery pkg/job.Delivery; Defaulted []string; RefProtected bool}
 type pkg/job.StartDenier interface{DenyStart(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
 type pkg/job.StartRefusalError struct{Action pkg/identity.Action; Object pkg/identity.Object; Err error}
 type pkg/job.StartRequest struct{Unit pkg/identity.Object; Operation pkg/job.Operation; Purpose pkg/job.Purpose; Executor pkg/job.ExecutorKind; Location pkg/job.Location; Pool string; RequiredLabels map[string]string; Edits []pkg/job.FileEdit; Delivery pkg/job.Delivery; Source pkg/job.SourceKind; IdempotencyKey string; Reason string; BreakGlass *pkg/job.BreakGlass; Trigger *pkg/job.TriggerRef; Channel pkg/audit.Channel; SourceIP string; UserAgent string; RequestID string}

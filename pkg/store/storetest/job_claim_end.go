@@ -103,7 +103,7 @@ func jobWithLiveClaim(t *testing.T, w JobClaimEndWorld) (job.ID, durable.Claim) 
 				Name: "apply", Role: job.RoleTool, Phase: job.PhaseApply, Args: []string{"tofu", "apply"}, Env: nil,
 				Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: true, Outputs: nil,
 			}},
-			Pool: jobClaimEndPool, Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
+			Pool: jobClaimEndPool, Profiles: nil, Edits: nil, Delivery: "", Defaulted: nil,
 			RefProtected: false,
 		},
 		Phases:      make([]job.Phase, len(phases)),

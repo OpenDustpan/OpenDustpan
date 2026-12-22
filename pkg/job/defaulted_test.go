@@ -9,8 +9,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
-// TestStartRecordsTheDefaultedValues proves that a job names the pool, the
-// code location and the profile that the request did not give.
+// TestStartRecordsTheDefaultedValues proves that a job names the pool and
+// the code location that the request did not give.
 func TestStartRecordsTheDefaultedValues(t *testing.T) {
 	t.Parallel()
 
@@ -18,10 +18,9 @@ func TestStartRecordsTheDefaultedValues(t *testing.T) {
 	revisionOnly := job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: "abcdef0"}
 
 	tests := []struct {
-		name    string
-		pool    string
-		loc     job.Location
-		profile string
+		name string
+		pool string
+		loc  job.Location
 		// plannerList is a list that the planner sets by itself.
 		plannerList []string
 		// plannerSource is the source that the planner sets by itself.
@@ -29,38 +28,28 @@ func TestStartRecordsTheDefaultedValues(t *testing.T) {
 		want          []string
 		wantSource    job.LocationSource
 	}{
-		{"names pool and location", "pool-1", named, "", nil, "", nil, job.LocationSourceRequest},
-		{"names no pool", "", named, "", nil, "", []string{"pool"}, job.LocationSourceRequest},
-		{"names neither", "", emptyLocation(), "", nil, "", []string{"pool", "location"}, job.LocationSourceUnit},
+		{"names pool and location", "pool-1", named, nil, "", nil, job.LocationSourceRequest},
+		{"names no pool", "", named, nil, "", []string{"pool"}, job.LocationSourceRequest},
+		{"names neither", "", emptyLocation(), nil, "", []string{"pool", "location"}, job.LocationSourceUnit},
 		{
 			"the planner names the namespace and the request gives no location",
-			"", emptyLocation(), "", nil, job.LocationSourceNamespace,
+			"", emptyLocation(), nil, job.LocationSourceNamespace,
 			[]string{"pool", "location"},
 			job.LocationSourceNamespace,
 		},
 		{
 			"the request location wins over the namespace of the planner",
-			"", named, "", nil, job.LocationSourceNamespace,
+			"", named, nil, job.LocationSourceNamespace,
 			[]string{"pool"},
 			job.LocationSourceRequest,
 		},
 		{
-			"names only a revision", "", revisionOnly, "", nil, "",
+			"names only a revision", "", revisionOnly, nil, "",
 			[]string{"pool"},
 			job.LocationSourceRequest,
 		},
 		{
-			"a profile from the unit settings", "pool-1", named, "prf-1", nil, "",
-			[]string{"profile"},
-			job.LocationSourceRequest,
-		},
-		{
-			"all three", "", emptyLocation(), "prf-1", nil, "",
-			[]string{"pool", "location", "profile"},
-			job.LocationSourceUnit,
-		},
-		{
-			"the service ignores a list of the planner", "pool-1", named, "",
+			"the service ignores a list of the planner", "pool-1", named,
 			[]string{"pool"},
 			"",
 			nil,
@@ -77,7 +66,7 @@ func TestStartRecordsTheDefaultedValues(t *testing.T) {
 				return job.Spec{
 					Unit: u, Operation: req.Operation, Purpose: req.Purpose, Executor: job.ExecutorRunner,
 					Location: named, LocationSource: tt.plannerSource, Steps: nil, Pool: "pool-1",
-					Profile: tt.profile, Edits: nil, Delivery: "", Defaulted: tt.plannerList,
+					Profiles: nil, Edits: nil, Delivery: "", Defaulted: tt.plannerList,
 					RefProtected: false,
 				}
 			}
@@ -129,7 +118,7 @@ func TestDefaultedStaysAfterTheSettingsChange(t *testing.T) {
 	r.planner.spec = func(u identity.Object, req *job.StartRequest) job.Spec {
 		return job.Spec{
 			Unit: u, Operation: req.Operation, Purpose: req.Purpose, Executor: job.ExecutorRunner,
-			Location: req.Location, LocationSource: "", Steps: nil, Pool: "pool-2", Profile: "prf-2", Edits: nil,
+			Location: req.Location, LocationSource: "", Steps: nil, Pool: "pool-2", Profiles: nil, Edits: nil,
 			Delivery: "", Defaulted: nil,
 			RefProtected: false,
 		}
@@ -150,5 +139,31 @@ func TestDefaultedStaysAfterTheSettingsChange(t *testing.T) {
 
 	if got.Spec.Pool != "pool-1" || !slices.Equal(got.Spec.Defaulted, []string{"pool", "location"}) {
 		t.Fatalf("job = pool %q, defaulted %v; want pool-1, [pool location]", got.Spec.Pool, got.Spec.Defaulted)
+	}
+}
+
+// TestStartDropsThePinsOfThePlanner proves that a planner cannot give a job a
+// profile.
+func TestStartDropsThePinsOfThePlanner(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	pin := pinOf(t, goodPin(t))
+	r.planner.spec = func(u identity.Object, req *job.StartRequest) job.Spec {
+		return job.Spec{
+			Unit: u, Operation: req.Operation, Purpose: req.Purpose, Executor: job.ExecutorRunner,
+			Location: req.Location, LocationSource: "", Steps: nil, Pool: "pool-1", Profiles: []job.ProfilePin{pin},
+			Edits: nil, Delivery: "", Defaulted: nil, RefProtected: false,
+		}
+	}
+
+	j, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), r.plan(""))
+	if err != nil {
+		t.Fatalf("StartOnce = %v", err)
+	}
+
+	stored, err := r.store.Get(t.Context(), j.ID)
+	if err != nil || len(stored.Spec.Profiles) != 0 {
+		t.Errorf("pins of the job = %+v, %v, want none", stored.Spec.Profiles, err)
 	}
 }

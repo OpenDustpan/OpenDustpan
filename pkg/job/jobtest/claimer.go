@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -336,8 +337,8 @@ func checkAssigned(t *testing.T, h Harness, a *job.Assignment) {
 			a.Job.State, a.Job.Phases[0].Claims, a.Job.Phases[0].Executor, a.Plan)
 	}
 
-	if a.Profile == "" || a.Profile != a.Job.Spec.Profile {
-		t.Fatalf("assignment profile = %q, want the profile %q of the job", a.Profile, a.Job.Spec.Profile)
+	if !reflect.DeepEqual(a.Job.Spec.Profiles, testPins()) {
+		t.Fatalf("assignment profiles = %+v, want the pins of the job", a.Job.Spec.Profiles)
 	}
 
 	if got := jobOf(t, h, a.Claim.Job); got.State != job.StateRunning || got.Version != a.Job.Version {
@@ -1125,7 +1126,7 @@ func deliverJob(t *testing.T, h Harness, f fixture, name string) job.Job {
 	}
 
 	j := newJob(unit, job.OperationApply, "")
-	j.Spec.Executor, j.Spec.Steps, j.Spec.Pool, j.Spec.Profile = job.ExecutorWriteBack, nil, "", ""
+	j.Spec.Executor, j.Spec.Steps, j.Spec.Pool, j.Spec.Profiles = job.ExecutorWriteBack, nil, "", nil
 	j.Spec.Delivery = job.DeliveryDirectPush
 	j.Spec.Edits = []job.FileEdit{{Path: editedPath, Keys: map[string][]byte{editedKey: []byte(`"large"`)}}}
 	j.Phases = j.Phases[:1]

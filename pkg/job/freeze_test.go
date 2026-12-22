@@ -342,7 +342,7 @@ func freezeSpec(unit identity.Object, op job.Operation) job.Spec {
 		}},
 		Purpose:      "",
 		Pool:         "rpl-default",
-		Profile:      "prf-default",
+		Profiles:     nil,
 		Edits:        nil,
 		Delivery:     "",
 		Defaulted:    nil,

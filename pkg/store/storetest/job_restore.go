@@ -205,7 +205,7 @@ func restoreJob(unit identity.Object) job.Job {
 				Name: "refresh", Role: job.RoleTool, Phase: job.PhaseApply, Args: []string{"tofu", "apply"}, Env: nil,
 				Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: true, Outputs: nil,
 			}},
-			Pool: "rpl-default", Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
+			Pool: "rpl-default", Profiles: nil, Edits: nil, Delivery: "", Defaulted: nil,
 			RefProtected: false,
 		},
 		State: job.StateQueued, Wait: job.WaitNone, Reason: "", Phases: phases, Current: 0, StartedBy: "al",

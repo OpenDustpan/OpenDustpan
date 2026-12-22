@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/profile"
@@ -152,5 +153,143 @@ func TestReadClosureLimits(t *testing.T) {
 
 	if _, err := closureNames(t, fx, last, latest); !errors.Is(err, profile.ErrImportCycle) {
 		t.Errorf("closure of a cycle = %v, want ErrImportCycle", err)
+	}
+}
+
+// TestReadClosureLimitsWidth proves the limits on the revisions and on the
+// names of one walk, and the depth below a revision that a second path reaches.
+func TestReadClosureLimitsWidth(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	latest := profile.At{Number: 0, Tag: ""}
+	root := createOpenProfile(t, fx, "root", "schemaVersion: 1\n")
+
+	var (
+		doc strings.Builder
+		ids []profile.ID
+	)
+
+	doc.WriteString("schemaVersion: 1\nvalues:\n")
+
+	add := func(i int) {
+		p := createOpenProfile(t, fx, fmt.Sprintf("w-%d", i), "schemaVersion: 1\n")
+		ids = append(ids, p.ID)
+		fmt.Fprintf(&doc, "  v%d: ${profiles[\"%s\"].x}\n", i, p.Name)
+	}
+
+	for i := 1; i < profile.MaxOpenRevisions; i++ {
+		add(i)
+	}
+
+	fx.rewrite(t, root.ID, doc.String(), ids...)
+
+	if got, err := closureNames(t, fx, root, latest); err != nil || len(got) != profile.MaxOpenRevisions-1 {
+		t.Fatalf("closure at the revision limit = %d profiles, %v", len(got), err)
+	}
+
+	add(profile.MaxOpenRevisions)
+	fx.rewrite(t, root.ID, doc.String(), ids...)
+
+	if _, err := closureNames(t, fx, root, latest); !errors.Is(err, profile.ErrLimit) {
+		t.Errorf("closure of one more revision = %v, want ErrLimit", err)
+	}
+}
+
+func TestReadClosureRefusesRetracted(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "low", "schemaVersion: 1\n")
+	root := createOpenProfile(t, fx, "root", "schemaVersion: 1\nimports: [low@1]\n")
+	low := profile.Target{Namespace: fx.ns, Ref: profile.RefByName("low")}
+
+	change := profile.Change{Document: []byte("schemaVersion: 1\nvalues: { a: 1 }\n"), Reason: "", Base: 1}
+	if _, _, err := fx.svc.Save(t.Context(), openActor("admin"), low, change); err != nil {
+		t.Fatal(err)
+	}
+
+	actor := openActor("admin")
+	actor.By.Reason = "a leaked key"
+
+	if _, _, err := fx.svc.Retract(t.Context(), actor, low, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := closureNames(t, fx, root, profile.At{Number: 0, Tag: ""}); err == nil {
+		t.Error("closure with a retracted import passed")
+	}
+}
+
+// TestReadClosureDepthOfASecondPath reaches a finished chain again, one level
+// deeper than the limit allows.
+func TestReadClosureDepthOfASecondPath(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "c-0", "schemaVersion: 1\n")
+
+	for i := 1; i < profile.MaxOpenDepth; i++ {
+		createOpenProfile(t, fx, fmt.Sprintf("c-%d", i), fmt.Sprintf("schemaVersion: 1\nimports: [c-%d]\n", i-1))
+	}
+
+	top := fmt.Sprintf("c-%d", profile.MaxOpenDepth-1)
+	via := createOpenProfile(t, fx, "via", "schemaVersion: 1\n")
+	root := createOpenProfile(t, fx, "root", "schemaVersion: 1\nimports: ["+top+", via]\n")
+	latest := profile.At{Number: 0, Tag: ""}
+
+	if _, err := closureNames(t, fx, root, latest); err != nil {
+		t.Fatalf("closure at the depth limit = %v", err)
+	}
+
+	chain, err := fx.svc.Get(t.Context(), openActor("admin"), profile.Target{
+		Namespace: fx.ns, Ref: profile.RefByName(profile.Name(top)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fx.rewrite(t, via.ID, "schemaVersion: 1\nimports: ["+top+"]\n", chain.ID)
+
+	if _, err := closureNames(t, fx, root, latest); !errors.Is(err, profile.ErrLimit) {
+		t.Errorf("second path one level deeper = %v, want ErrLimit", err)
+	}
+}
+
+// TestReadClosureLimitsTheNames proves that many tags of few revisions do not
+// make a long walk.
+func TestReadClosureLimitsTheNames(t *testing.T) {
+	t.Parallel()
+
+	const profiles = 4*profile.MaxOpenRevisions/profile.MaxTags + 1
+
+	fx := newOpenFixture(t)
+	root := createOpenProfile(t, fx, "root", "schemaVersion: 1\n")
+
+	var doc strings.Builder
+
+	ids := make([]profile.ID, 0, profiles)
+
+	doc.WriteString("schemaVersion: 1\nvalues:\n")
+
+	for i := range profiles {
+		p := createOpenProfile(t, fx, fmt.Sprintf("w-%d", i), "schemaVersion: 1\n")
+		ids = append(ids, p.ID)
+		target := profile.Target{Namespace: fx.ns, Ref: profile.RefByID(p.ID)}
+
+		for n := range profile.MaxTags {
+			tag := profile.TagName(fmt.Sprintf("t-%d", n))
+			if _, _, err := fx.svc.SetTag(t.Context(), openActor("admin"), target, tag, 1); err != nil {
+				t.Fatal(err)
+			}
+
+			fmt.Fprintf(&doc, "  v%d-%d: ${profiles[\"%s@%s\"].x}\n", i, n, p.Name, tag)
+		}
+	}
+
+	fx.rewrite(t, root.ID, doc.String(), ids...)
+
+	if _, err := closureNames(t, fx, root, profile.At{Number: 0, Tag: ""}); !errors.Is(err, profile.ErrLimit) {
+		t.Errorf("closure of %d names = %v, want ErrLimit", profiles*profile.MaxTags, err)
 	}
 }

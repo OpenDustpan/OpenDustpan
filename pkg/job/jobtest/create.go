@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -32,7 +33,7 @@ func testCreateGet(t *testing.T, h Harness) {
 	}
 
 	if got.ID != stored.ID || got.Spec.Unit.String() != f.unit.String() || len(got.Phases) != 1 ||
-		got.Spec.Steps[0].Args[0] != "tofu" || got.Spec.Profile != "prf-default" || got.Source != job.SourceAPI {
+		got.Spec.Steps[0].Args[0] != "tofu" || !reflect.DeepEqual(got.Spec.Profiles, testPins()) || got.Source != job.SourceAPI {
 		t.Fatalf("Get = %+v, want the stored job with source %s", got, job.SourceAPI)
 	}
 }
@@ -81,7 +82,7 @@ func testCreateDefaulted(t *testing.T, h Harness) {
 	}{
 		{"nothing defaulted", nil},
 		{"the pool", []string{"pool"}},
-		{"all three", []string{"pool", "location", "profile"}},
+		{"both", []string{"pool", "location"}},
 	} {
 		j := newJob(f.unit, job.OperationPlan, "")
 		j.Spec.Defaulted = tt.list
@@ -179,6 +180,28 @@ func testCreateKeyOtherLabels(t *testing.T, h Harness) {
 		if !errors.Is(err, job.ErrKeyConflict) {
 			t.Fatalf("Create with %s = %v, want ErrKeyConflict", name, err)
 		}
+	}
+}
+
+// testCreateKeyOtherPins proves that a retry of a start after a new revision of
+// a profile gives the first job with its first pins.
+func testCreateKeyOtherPins(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	first := newJob(f.unit, job.OperationPlan, "start-1")
+	first.RequestHash = hashA
+	stored := create(t, h, f, first, nil)
+
+	next := newJob(f.unit, job.OperationPlan, "start-1")
+	next.RequestHash = hashA
+	next.Spec.Profiles = next.Spec.Profiles[:1]
+
+	again, created, err := h.Jobs.Create(t.Context(), *next, nil, f.fence,
+		[]audit.Entry{entry(f.unit, job.ActionUnitRunPlan)})
+	if err != nil || created || again.ID != stored.ID || !reflect.DeepEqual(again.Spec.Profiles, testPins()) {
+		t.Fatalf("Create with other pins = %s, created %v, error %v; want the first job %s with its pins",
+			again.ID, created, err, stored.ID)
 	}
 }
 

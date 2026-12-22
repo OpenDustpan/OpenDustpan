@@ -29,6 +29,7 @@ func (s *Service) ReadClosure(ctx context.Context, ns namespace.Name, id ID, at 
 
 	w := closureWalk{
 		svc: s, ns: ns, height: map[revisionKey]int{}, path: nil, found: map[ID]Profile{},
+		named: map[Name]Profile{}, numbers: map[closureRead]int{},
 	}
 	if _, err = w.visit(ctx, root, at); err != nil {
 		return nil, err
@@ -52,6 +53,17 @@ type revisionKey struct {
 	number int
 }
 
+// closureRead names one read of one profile: a number, a tag or the newest
+// revision.
+type closureRead struct {
+	id ID
+	at At
+}
+
+// maxClosureReads is the largest number of different reads of one walk. A
+// revision has many tags, so the number of revisions does not limit the reads.
+const maxClosureReads = 4 * MaxOpenRevisions
+
 // closureWalk is one walk of ReadClosure.
 type closureWalk struct {
 	svc *Service
@@ -62,6 +74,10 @@ type closureWalk struct {
 	// path is the profiles from the root to the current one.
 	path  []Profile
 	found map[ID]Profile
+	// named and numbers hold what the walk read, so that it reads each profile
+	// and each revision once, and one name gives one revision in the walk.
+	named   map[Name]Profile
+	numbers map[closureRead]int
 }
 
 // visit walks the reads of the revision at of p, and answers the number of
@@ -71,11 +87,26 @@ func (w *closureWalk) visit(ctx context.Context, p Profile, at At) (int, error) 
 		return 0, fmt.Errorf("%w: %s", ErrImportCycle, w.names(p))
 	}
 
+	read := closureRead{id: p.ID, at: at}
+
+	// A cycle check came first, so a number that is known and finished needs no
+	// store.
+	if number, ok := w.numbers[read]; ok {
+		if below, done := w.height[revisionKey{id: p.ID, number: number}]; done {
+			return below, w.checkDepth(p, below)
+		}
+	}
+
+	if len(w.numbers) >= maxClosureReads {
+		return 0, fmt.Errorf("%w: the imports name more than %d revisions and tags", ErrLimit, maxClosureReads)
+	}
+
 	rev, err := w.svc.store.Revision(ctx, w.ns, p.ID, at)
 	if err != nil {
 		return 0, fmt.Errorf("read %s of %s: %w", describeAt(at), p.Name, err)
 	}
 
+	w.numbers[read] = rev.Number
 	key := revisionKey{id: p.ID, number: rev.Number}
 
 	below, done := w.height[key]
@@ -148,7 +179,7 @@ func (w *closureWalk) reads(ctx context.Context, p Profile, rev Revision) (int, 
 func (s *Service) importTarget(
 	ctx context.Context, ns namespace.Name, rev Revision, ref reference,
 ) (Profile, At, error) {
-	p, err := s.store.Get(ctx, ns, RefByName(ref.Name))
+	p, err := w.get(ctx, ref.Name)
 	if errors.Is(err, ErrNotFound) {
 		return Profile{}, At{}, fmt.Errorf("%w: no profile %s exists", ErrReference, ref.Name)
 	}
@@ -170,6 +201,22 @@ func (s *Service) importTarget(
 	}
 
 	return p, at, nil
+}
+
+// get returns the live profile name, from the store the first time.
+func (w *closureWalk) get(ctx context.Context, name Name) (Profile, error) {
+	if p, ok := w.named[name]; ok {
+		return p, nil
+	}
+
+	p, err := s.store.Get(ctx, ns, RefByName(name))
+	if err != nil {
+		return Profile{}, fmt.Errorf("read profile %s: %w", name, err)
+	}
+
+	w.named[name] = p
+
+	return p, nil
 }
 
 // checkDepth fails with ErrLimit when p, with below levels under it, is more

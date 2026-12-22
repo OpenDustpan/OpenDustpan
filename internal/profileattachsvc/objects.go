@@ -39,14 +39,15 @@ func NewStoreObjects(units access.Units, collections Collections) (StoreObjects,
 func (o StoreObjects) ObjectByID(
 	ctx context.Context, ns namespace.Name, kind profile.AttachmentKind, id string,
 ) (identity.Object, error) {
-	switch kind {
-	case profile.AttachmentUnit:
+	if kind == profile.AttachmentUnit {
 		return o.unit(ctx, ns, id)
-	case profile.AttachmentCollection:
-		return o.collection(ctx, ns, id)
-	default:
-		return identity.Object{}, fmt.Errorf("%w: only a unit and a collection have a stable ID", profile.ErrInvalid)
 	}
+
+	if kind == profile.AttachmentCollection {
+		return o.collection(ctx, ns, id)
+	}
+
+	return identity.Object{}, fmt.Errorf("%w: only a unit and a collection have a stable ID", profile.ErrInvalid)
 }
 
 func (o StoreObjects) unit(ctx context.Context, ns namespace.Name, id string) (identity.Object, error) {

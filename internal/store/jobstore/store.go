@@ -988,14 +988,19 @@ func unitIDText(o identity.Object) string {
 	return id
 }
 
-// sameSpec reports whether two specs encode to the same JSON.
+// sameSpec reports whether two specs encode to the same JSON. It leaves the
+// profile pins out: a retry of a start after a new revision of a profile is the
+// same request, and it answers the first job with its first pins.
 func sameSpec(a, b *job.Spec) (bool, error) {
-	x, err := json.Marshal(encodeSpec(a))
+	first, second := encodeSpec(a), encodeSpec(b)
+	first.Profiles, second.Profiles = nil, nil
+
+	x, err := json.Marshal(first)
 	if err != nil {
 		return false, fmt.Errorf("encode spec: %w", err)
 	}
 
-	y, err := json.Marshal(encodeSpec(b))
+	y, err := json.Marshal(second)
 	if err != nil {
 		return false, fmt.Errorf("encode spec: %w", err)
 	}
@@ -1174,7 +1179,7 @@ func emptySpec() job.Spec {
 		LocationSource: "",
 		Steps:          nil,
 		Pool:           "",
-		Profile:        "",
+		Profiles:       nil,
 		Edits:          nil,
 		Delivery:       "",
 		Defaulted:      nil,

@@ -321,17 +321,18 @@ type Spec struct {
 	// Pool is the ID of the runner pool of a runner job. The pool belongs to the
 	// namespace of the unit.
 	Pool string
-	// Profile names the profile that supplies the secrets of a runner job.
-	// The server fixes it at start, so a later change of the unit settings
-	// cannot point a job at other secrets.
-	Profile string
+	// Profiles are the attached profiles of the job at fixed revisions, in
+	// merge order. The service sets them at start, after the planner, and a
+	// planner or a request never sets them. A later change of an attachment,
+	// of a tag or of a profile does not change them.
+	Profiles []ProfilePin
 	// Edits are the file edits of a write-back job.
 	Edits []FileEdit
 	// Delivery is the delivery of a write-back job.
 	Delivery Delivery
 	// Defaulted names the values that the request did not give and that the
 	// server took from the settings of the unit or the namespace: some of
-	// DefaultedPool, DefaultedLocation and DefaultedProfile, in that order.
+	// DefaultedPool and DefaultedLocation, in that order.
 	// It is empty when the request gave every value. The service sets it at
 	// start, after the planner, and a planner never sets it. It is fixed with
 	// the rest of the spec, so a later change of the settings changes neither
@@ -353,7 +354,6 @@ type Spec struct {
 const (
 	DefaultedPool     = "pool"
 	DefaultedLocation = "location"
-	DefaultedProfile  = "profile"
 )
 
 // LocationSource names where the effective code location of a job came from.
@@ -371,8 +371,7 @@ const (
 )
 
 // DefaultedValues returns the names of the values of spec that req did not
-// give. A request has no profile, so a profile in the spec is always a
-// default. It returns nil when req gave every value that the spec holds.
+// give. It returns nil when req gave every value that the spec holds.
 func DefaultedValues(req *StartRequest, spec *Spec) []string {
 	var out []string
 
@@ -382,10 +381,6 @@ func DefaultedValues(req *StartRequest, spec *Spec) []string {
 
 	if req.Location.IsZero() && !spec.Location.IsZero() {
 		out = append(out, DefaultedLocation)
-	}
-
-	if spec.Profile != "" {
-		out = append(out, DefaultedProfile)
 	}
 
 	return out

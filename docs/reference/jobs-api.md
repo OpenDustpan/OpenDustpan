@@ -56,7 +56,7 @@ Use the [command to make a pool](../guides/runner-pools.md#make-a-pool).
 
 The body is one JSON object. A field that is not in the table fails the
 request with 400, so a client cannot send the source kind, the executor, the
-steps or the profile of a job. The server sets them.
+steps or the profiles of a job. The server sets them.
 
 | Field | Content |
 | --- | --- |
@@ -395,8 +395,8 @@ schedule.
 | `location` | Where the program and the config of the stack or workspace are in git: `connection`, `repository`, `ref`, `directory` and `revision`. The field `source` says where the effective location came from: `request`, `unit` or `namespace`. `namespace` means that the default connection of the namespace gave the connection. A stored `repository` that the server does not accept is answered empty, so the answer never holds credentials. |
 | `pool` | The name of the runner pool of a runner job. A start request takes the same value. The field is not there when the pool no longer exists. It is not there when the pool belongs to another namespace. A `POST` that made the job cannot always read the pool. Then the answer is 201 with no `pool`. The server writes a warning with the job ID to its log. A `GET` that cannot read the pool answers 500. |
 | `poolID` | The ID of the runner pool of a runner job. The field stays when the pool no longer exists. |
-| `profile` | The name of the profile that gives the secrets to a runner job. The field is not there when the job has no profile. |
-| `defaulted` | The values that the request did not give and that the server took by a rule. A `pool` comes from the only pool of the namespace that runs jobs. A `location` and a `profile` come from the settings of the unit. The connection of a defaulted location can come from the default connection of the namespace. The list holds `pool`, `location` or `profile`, in that order. The field is not there when the request gave every value. The server fixes the list when the job starts. A later change of the settings changes neither the values nor the list. |
+| `profiles` | The attached profiles of the job, in merge order. Each one has the ID of its `attachment`, and the `id`, the `name` and the `revision` of the profile. `imports` lists the other profile revisions that it reads. The server fixes the revisions when the job starts, and the names are the names at that time. The field is not there when the job has no profile. |
+| `defaulted` | The values that the request did not give and that the server took by a rule. A `pool` comes from the only pool of the namespace that runs jobs. A `location` comes from the settings of the unit. The connection of a defaulted location can come from the default connection of the namespace. The list holds `pool` or `location`, in that order. The field is not there when the request gave every value. The server fixes the list when the job starts. A later change of the settings changes neither the values nor the list. |
 | `requiredLabels` | The labels that a runner must have to claim a phase of the job, as the start request gave them. The field is always there. It is the empty object `{}` for a job that requires no label. |
 | `steps` | The steps of a runner job. Each step has `name`, `role`, `phase` and `changesResources`. |
 | `phases` | The phases of the job, in order (see below) |

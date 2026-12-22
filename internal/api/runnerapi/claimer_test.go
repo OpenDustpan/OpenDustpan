@@ -99,7 +99,7 @@ func dispatchJob(t *testing.T, e *env, id job.ID, pool string, unit identity.Obj
 				Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"}, Env: nil,
 				Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 			}},
-			Pool: pool, Profile: "prf-default", Edits: nil, Delivery: "",
+			Pool: pool, Profiles: nil, Edits: nil, Delivery: "",
 			Defaulted:    nil,
 			RefProtected: false,
 		},

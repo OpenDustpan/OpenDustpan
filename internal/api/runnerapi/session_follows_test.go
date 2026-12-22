@@ -134,7 +134,7 @@ func (*followsPlan) Collection(context.Context, identity.Object) (collection.Nam
 func (p *followsPlan) Plan(_ context.Context, unit identity.Object, req *job.StartRequest) (job.Spec, error) {
 	var spec job.Spec
 	spec.Unit, spec.Executor, spec.Operation = unit, req.Executor, req.Operation
-	spec.Pool, spec.Profile = p.pool, "prf-default"
+	spec.Pool = p.pool
 	spec.Location = job.Location{
 		Connection: "github",
 		Repository: "acme/infra",
