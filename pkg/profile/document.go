@@ -259,27 +259,25 @@ func RoutingChanges(before, after *Document) []string {
 		}
 	}
 
-	tainted := map[string][]string{}
-
 	for _, group := range []string{topProviders, topRotators} {
-		changed, reads := blockChanges(b, a, group)
-		out = append(out, changed...)
-
-		maps.Copy(tainted, reads)
+		out = append(out, blockChanges(b, a, group)...)
 	}
 
-	// A value that an export reads goes to the job proxy, to a file, to an
+	tainted := map[string][]string{}
+
+	// A value that a block reads goes to a provider or to a rotator. A value that an export reads goes to the job proxy, to a file, to an
 	// environment variable or to the configuration of a tool. A change of
 	// such a value changes where a secret goes.
 	for _, doc := range []*Document{b, a} {
-		for _, n := range routedExports(doc) {
-			maps.Copy(tainted, doc.taint(n))
-		}
+		readers := slices.Concat(blocksOf(doc, topProviders), blocksOf(doc, topRotators), routedExports(doc))
+		maps.Copy(tainted, doc.taint(readers))
 	}
+
+	same := nodeComparer{texts: map[*yaml.Node]string{}, pairs: map[[2]*yaml.Node]bool{}}
 
 	for _, k := range slices.Sorted(maps.Keys(tainted)) {
 		p := tainted[k]
-		if nodeText(b.nodeAt(p)) != nodeText(a.nodeAt(p)) {
+		if !same.equal(b.nodeAt(p), a.nodeAt(p)) {
 			out = append(out, topValues+joinSegments(p))
 		}
 	}
@@ -287,10 +285,39 @@ func RoutingChanges(before, after *Document) []string {
 	return out
 }
 
+// nodeComparer compares the text of nodes. It keeps each text and each result:
+// thousands of paths can lead to one long value, and each of them would else
+// write the text of that value again.
+type nodeComparer struct {
+	texts map[*yaml.Node]string
+	pairs map[[2]*yaml.Node]bool
+}
+
+func (c nodeComparer) equal(x, y *yaml.Node) bool {
+	pair := [2]*yaml.Node{x, y}
+
+	same, ok := c.pairs[pair]
+	if !ok {
+		same = c.text(x) == c.text(y)
+		c.pairs[pair] = same
+	}
+
+	return same
+}
+
+func (c nodeComparer) text(n *yaml.Node) string {
+	text, ok := c.texts[n]
+	if !ok {
+		text = nodeText(n)
+		c.texts[n] = text
+	}
+
+	return text
+}
+
 // blockChanges compares the blocks of one group in two documents. It returns
-// the names of the blocks that differ, and the paths that the blocks of
-// either document read.
-func blockChanges(b, a *Document, group string) ([]string, map[string][]string) {
+// the names of the blocks that differ.
+func blockChanges(b, a *Document, group string) []string {
 	names := map[string]bool{}
 
 	for _, doc := range []*Document{b, a} {
@@ -303,25 +330,29 @@ func blockChanges(b, a *Document, group string) ([]string, map[string][]string) 
 
 	var changed []string
 
-	reads := map[string][]string{}
-
 	for _, name := range slices.Sorted(maps.Keys(names)) {
-		bn, an := blockOf(b, group, name), blockOf(a, group, name)
-		if nodeText(bn) != nodeText(an) {
+		if nodeText(blockOf(b, group, name)) != nodeText(blockOf(a, group, name)) {
 			changed = append(changed, group+"."+name)
-		}
-
-		for _, side := range []struct {
-			doc  *Document
-			node *yaml.Node
-		}{{b, bn}, {a, an}} {
-			if side.node != nil {
-				maps.Copy(reads, side.doc.taint(side.node))
-			}
 		}
 	}
 
-	return changed, reads
+	return changed
+}
+
+// blocksOf returns the blocks of one group of d.
+func blocksOf(d *Document, group string) []*yaml.Node {
+	blocks := mapGet(d.root, group)
+	if blocks == nil {
+		return nil
+	}
+
+	var out []*yaml.Node
+
+	for i := 1; i < len(blocks.Content); i += pairSize {
+		out = append(out, blocks.Content[i])
+	}
+
+	return out
 }
 
 func (d *Document) check() error {
@@ -486,11 +517,21 @@ func (d *Document) nodeAt(path []string) *yaml.Node {
 	return cur
 }
 
-// taint returns the paths under values that feed the block n, directly or
-// through other expressions, keyed by their joined form.
-func (d *Document) taint(n *yaml.Node) map[string][]string {
+// taint returns the paths under values that feed the nodes in readers, directly
+// or through other expressions, keyed by their joined form.
+func (d *Document) taint(readers []*yaml.Node) map[string][]string {
 	out := map[string][]string{}
-	queue := refsIn(n)
+
+	var queue [][]string
+
+	for _, n := range readers {
+		queue = append(queue, refsIn(n)...)
+	}
+
+	// Many paths can lead to one node, for example each path into a computed
+	// map, so the references of a node count once. Without this, the work of a
+	// save grows with the square of the number of references.
+	scanned := map[*yaml.Node]bool{}
 
 	for len(queue) > 0 {
 		p := queue[0]
@@ -503,7 +544,8 @@ func (d *Document) taint(n *yaml.Node) map[string][]string {
 
 		out[key] = p
 
-		if target := d.nodeAt(p); target != nil {
+		if target := d.nodeAt(p); target != nil && !scanned[target] {
+			scanned[target] = true
 			queue = append(queue, refsIn(target)...)
 		}
 	}
