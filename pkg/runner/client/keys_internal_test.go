@@ -246,15 +246,15 @@ func heartbeatsWithAStuckStore(t *testing.T, hr protocol.HeartbeatResponse, next
 		signedBy = l.keys.key().key
 	}
 
-	start := time.Now()
+	tooLate := startTimer(10*time.Second + 1)
 
 	for range 3 {
 		l.checkKeys(t.Context(), hr, signedBy)
 	}
 
-	if took := time.Since(start); took > 10*time.Second || store.calls.Load() != 1 || len(tr.calls) != 0 {
-		t.Errorf("%v, %d calls and %d requests; want 10s at most, 1 call and no request",
-			took, store.calls.Load(), len(tr.calls))
+	if late := tooLate(); late || store.calls.Load() != 1 || len(tr.calls) != 0 {
+		t.Errorf("above 10s = %v, %d calls and %d requests; want 10s at most, 1 call and no request",
+			late, store.calls.Load(), len(tr.calls))
 	}
 
 	close(store.open)
@@ -278,15 +278,30 @@ func TestAStopWaitsForTheStore(t *testing.T) {
 		store := &stuckStore{open: make(chan struct{}), calls: atomic.Int64{}}
 		l, _ := scriptLoop(t, nil, store)
 		ctx, cancel := context.WithCancel(t.Context())
-		start := time.Now()
+		storeEnded, tooLate := startTimer(2*time.Second), startTimer(2*time.Second+1)
 
 		time.AfterFunc(time.Second, cancel)
 		time.AfterFunc(2*time.Second, func() { close(store.open) })
 
-		if _, err := l.newKey(ctx); err != nil || time.Since(start) != 2*time.Second {
-			t.Fatalf("newKey = %v after %v, want nil after 2s", err, time.Since(start))
+		if _, err := l.newKey(ctx); err != nil || !storeEnded() || tooLate() {
+			t.Fatalf("newKey = %v, want nil at the end of the call of the store, after 2s", err)
 		}
 	})
+}
+
+// startTimer returns a function that reports whether d passed after this call.
+// Call it in a synctest bubble.
+func startTimer(d time.Duration) func() bool {
+	timer := time.NewTimer(d)
+
+	return func() bool {
+		select {
+		case <-timer.C:
+			return true
+		default:
+			return false
+		}
+	}
 }
 
 // hangingTransport gives no answer before the end of the context.
@@ -308,12 +323,12 @@ func TestAStuckRotationHasADeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l, _ := scriptLoop(t, testKey(t), &noStore{calls: 0})
 		l.cfg.Transport = hangingTransport{}
-		start := time.Now()
+		tooLate := startTimer(10*time.Second + 1)
 
 		l.repeatRotation(t.Context())
 
-		if took := time.Since(start); took > 10*time.Second || !l.keys.state().repeat {
-			t.Fatalf("the rotation took %v, repeat = %t; want 10s at most and a repeat", took, l.keys.state().repeat)
+		if late := tooLate(); late || !l.keys.state().repeat {
+			t.Fatalf("above 10s = %t, repeat = %t; want 10s at most and a repeat", late, l.keys.state().repeat)
 		}
 	})
 }

@@ -129,7 +129,7 @@ func (s *keyServer) Do(ctx context.Context, req *session.Request) (*client.Answe
 		select {
 		case <-ctx.Done():
 			return nil, fmt.Errorf("poll: %w", ctx.Err())
-		case <-time.After(time.Millisecond):
+		case <-time.NewTimer(time.Millisecond).C:
 		}
 	}
 
