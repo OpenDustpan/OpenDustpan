@@ -529,9 +529,12 @@ from the text of the document:
   cycle.
 - A chain of reads of more than 16 levels below the saved profile answers 422
   with the error code `profile.limit`, and the message names the chain.
-- A save reads at most 64 revisions, as an open does: the saved one, the ones
-  that its document reads, and the ones that those read. Each revision counts
-  once. A save above the limit answers 422 with the error code `profile.limit`.
+- A document names at most 64 revisions, and the saved one counts. Each
+  revision counts once, also when the document names it with a number and with
+  a tag. A save above the limit answers 422 with the error code
+  `profile.limit`. A stored document above the limit stays readable, and its
+  next save must name fewer. The revisions that the named profiles read do not
+  count here. An open counts them.
 
 Each refusal writes an audit entry with the outcome `failure`, or `denied`
 for a missing `profile:open`. The entry names the profile and never a value.
@@ -625,7 +628,7 @@ errors, `errorCode`.
 | 415 | A change of the settings that is not `application/merge-patch+json` or `application/json` |
 | 412 | `If-Match` does not match the newest revision |
 | 422 | A document above a limit, a `schemaVersion` above 1, or a key that a request with another body used |
-| 422 | A save whose chain of imports is deeper than 16 levels, or that reads more than 64 revisions (`profile.limit`) |
+| 422 | A save whose chain of imports is deeper than 16 levels, or whose document names more than 64 revisions (`profile.limit`) |
 | 422 | A save whose imports or `profiles[...]` reads make a cycle (`profile.import-cycle`) |
 | 422 | An open that a provider block stops (`profile.provider`), a never-store path (`profile.never-store`), or a changed final value (`profile.final`) |
 | 422 | An open that reads outside `values` (`profile.reference`), an import cycle (`profile.import-cycle`), or an open above a limit, for example the limit of 60 seconds (`profile.limit`) |

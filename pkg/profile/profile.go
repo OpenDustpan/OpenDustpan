@@ -105,7 +105,7 @@ const (
 // Limits of an open.
 const (
 	// MaxOpenRevisions is the largest number of profile revisions that one
-	// open reads, and that one save reads to check the reads of its document.
+	// open reads, and that a saved document names. The own one counts.
 	MaxOpenRevisions = 64
 	// MaxOpenPaths is the largest number of paths that the merged values of all
 	// profiles of one open store. It limits the memory of an open.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -70,45 +71,44 @@ func readsDoc(names []string) string {
 	return doc.String()
 }
 
-// TestSaveLimitsTheRevisionsThatItReads saves documents that name many
-// profiles, directly and through other profiles. The save must stop at
-// MaxOpenRevisions revisions, and must read each revision once.
-func TestSaveLimitsTheRevisionsThatItReads(t *testing.T) {
+// withSuffix returns each name of names, and each one again with suffix.
+func withSuffix(names []string, suffix string) []string {
+	out := slices.Clone(names)
+	for _, name := range names {
+		out = append(out, name+suffix)
+	}
+
+	return out
+}
+
+// TestSaveLimitsTheRevisionsOfADocument saves documents that name many profiles.
+// The save must stop at MaxOpenRevisions revisions, before it reads the next one,
+// and must count each revision once.
+func TestSaveLimitsTheRevisionsOfADocument(t *testing.T) {
 	t.Parallel()
 
 	const others = profile.MaxOpenRevisions - 1
 
 	for name, tc := range map[string]struct {
-		// leaves import nothing, and each of middle imports all of shared.
-		leaves, middle, shared int
-		doc                    string
-		want                   error
+		leaves int
+		reads  []string
+		// forms is the number of revision forms of each name that the save resolves.
+		forms int
+		want  error
 	}{
-		"reads at the limit": {others, 0, 0, readsDoc(numbered("leaf", others)), nil},
-		"reads above the limit": {
-			others + 1, 0, 0, readsDoc(numbered("leaf", others+1)), profile.ErrLimit,
-		},
-		"thousands of names": {
-			others, 0, 0, readsDoc(append(numbered("leaf", others), numbered("no", 4000)...)), profile.ErrLimit,
-		},
-		"one profile in two forms": {
-			others, 0, 0, readsDoc(append(numbered("leaf", others), "leaf-0@latest")), nil,
-		},
-		"shared imports at the limit": {0, 32, 31, importDoc(numbered("middle", 32)...), nil},
-		"imports of imports above the limit": {
-			0, 32, 32, importDoc(numbered("middle", 32)...), profile.ErrLimit,
-		},
+		"at the limit":            {others, numbered("leaf", others), 1, nil},
+		"above the limit":         {others + 1, numbered("leaf", others+1), 1, profile.ErrLimit},
+		"thousands of names":      {others, append(numbered("leaf", others), numbered("no", 4000)...), 1, profile.ErrLimit},
+		"a tag and no tag":        {others, withSuffix(numbered("leaf", others), "@latest"), 1, nil},
+		"a number and no number":  {others, withSuffix(numbered("leaf", others), "@1"), 2, nil},
+		"a number and then a tag": {others, append(withSuffix(numbered("leaf", others), "@1"), "leaf-0@latest"), 2, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			fx := newOpenFixture(t)
-			for _, leaf := range append(numbered("leaf", tc.leaves), numbered("shared", tc.shared)...) {
+			for _, leaf := range numbered("leaf", tc.leaves) {
 				createOpenProfile(t, fx, leaf, importDoc())
-			}
-
-			for _, middle := range numbered("middle", tc.middle) {
-				createOpenProfile(t, fx, middle, importDoc(numbered("shared", tc.shared)...))
 			}
 
 			createOpenProfile(t, fx, "root", importDoc())
@@ -119,15 +119,15 @@ func TestSaveLimitsTheRevisionsThatItReads(t *testing.T) {
 				cfg.Store = countingStore{Store: cfg.Store, reads: &reads}
 			})
 
-			_, err := saveAs(t, fx, "admin", "root", tc.doc)
+			_, err := saveAs(t, fx, "admin", "root", readsDoc(tc.reads))
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("save error = %v, want %v", err, tc.want)
 			}
 
-			// The save itself reads the profile, and its newest revision for the
-			// comparison.
-			if got := reads.Load(); got > 2*profile.MaxOpenRevisions+4 {
-				t.Errorf("the save read the store %d times, want two reads for each revision", got)
+			// Two reads for each form of a name, and the ones of the saved profile
+			// itself.
+			if got := reads.Load(); got > int64(2*tc.forms*profile.MaxOpenRevisions+8) {
+				t.Errorf("the save read the store %d times, want at most two reads for each form of a name", got)
 			}
 
 			if tc.want == nil {
@@ -142,5 +142,105 @@ func TestSaveLimitsTheRevisionsThatItReads(t *testing.T) {
 				t.Errorf("audit entry with outcome %s, want failure", e.Outcome)
 			}
 		})
+	}
+}
+
+// TestSaveCountsTwoRevisionsOfOneProfile names two revisions of each profile. Each
+// one is a revision of its own.
+func TestSaveCountsTwoRevisionsOfOneProfile(t *testing.T) {
+	t.Parallel()
+
+	const leaves = profile.MaxOpenRevisions / 2
+
+	fx := newOpenFixture(t)
+
+	for _, leaf := range numbered("leaf", leaves) {
+		createOpenProfile(t, fx, leaf, importDoc())
+
+		if _, err := saveAs(t, fx, "admin", leaf, importDoc()+"  y: 1\n"); err != nil {
+			t.Fatalf("save %q: %v", leaf, err)
+		}
+	}
+
+	createOpenProfile(t, fx, "root", importDoc())
+
+	reads := withSuffix(numbered("leaf", leaves), "@1")
+	if _, err := saveAs(t, fx, "admin", "root", readsDoc(reads)); !errors.Is(err, profile.ErrLimit) {
+		t.Errorf("save with %d revisions: %v, want ErrLimit", len(reads), err)
+	}
+
+	if _, err := saveAs(t, fx, "admin", "root", readsDoc(reads[1:])); err != nil {
+		t.Errorf("save with %d revisions: %v, want success", len(reads)-1, err)
+	}
+}
+
+// TestSaveDoesNotDependOnTheReadsOfOthers grows a profile that another one reads at
+// an older revision. The owner of the grown profile must not block a save of the
+// first one, and the save must read each profile once.
+func TestSaveDoesNotDependOnTheReadsOfOthers(t *testing.T) {
+	t.Parallel()
+
+	const leaves = profile.MaxOpenRevisions - 1
+
+	fx := newOpenFixture(t)
+
+	for _, leaf := range numbered("leaf", leaves) {
+		createOpenProfile(t, fx, leaf, importDoc())
+	}
+
+	createOpenProfile(t, fx, "grown", importDoc())
+	createOpenProfile(t, fx, "middle", importDoc("grown@1"))
+	createOpenProfile(t, fx, "other", readsDoc(append(numbered("leaf", leaves-1), "grown@1")))
+	createOpenProfile(t, fx, "root", importDoc("middle"))
+
+	if _, err := saveAs(t, fx, "admin", "grown", readsDoc(numbered("leaf", leaves))); err != nil {
+		t.Fatalf("grow the profile: %v", err)
+	}
+
+	var reads atomic.Int64
+
+	fx.svc = rebuildOpenService(t, fx, func(cfg *profile.Config) {
+		cfg.Store = countingStore{Store: cfg.Store, reads: &reads}
+	})
+
+	if _, err := saveAs(t, fx, "admin", "root", importDoc("middle", "other")); err != nil {
+		t.Errorf("save error = %v, want success", err)
+	}
+
+	if got := reads.Load(); got > 2*(leaves+4)+4 {
+		t.Errorf("the save read the store %d times for %d profiles, want two reads for each", got, leaves+4)
+	}
+}
+
+// TestSaveChecksEachRevisionOfAProfile names two revisions of one profile, of which
+// only the second one is refused. The order must not matter.
+func TestSaveChecksEachRevisionOfAProfile(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		second string
+		want   error
+	}{
+		"cycle": {importDoc("root"), profile.ErrImportCycle},
+		"depth": {importDoc("deep-1"), profile.ErrLimit},
+	} {
+		for _, imports := range [][]string{{"leaf@1", "leaf"}, {"leaf", "leaf@1"}, {"leaf@1", "leaf@2"}} {
+			t.Run(name+" "+strings.Join(imports, " "), func(t *testing.T) {
+				t.Parallel()
+
+				fx := newOpenFixture(t)
+				createOpenProfile(t, fx, "root", importDoc())
+				chain(t, fx, deepChain(profile.MaxOpenDepth)...)
+				createOpenProfile(t, fx, "leaf", importDoc())
+
+				if _, err := saveAs(t, fx, "admin", "leaf", tc.second); err != nil {
+					t.Fatalf("save the second revision: %v", err)
+				}
+
+				if _, err := saveAs(t, fx, "admin", "root", importDoc(imports...)); !errors.Is(err, tc.want) {
+					t.Errorf("save error = %v, want %v", err, tc.want)
+				}
+			})
+		}
 	}
 }
