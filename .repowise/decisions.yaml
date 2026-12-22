@@ -4955,15 +4955,3 @@ decisions:
   accepted_artifact: "docs/adr/0451-the-job-of-a-profile-open-through-a-job-session.md"
   evidence:
   - "docs/adr/0451-the-job-of-a-profile-open-through-a-job-session.md"
-- id: "adr-0462"
-  title: "ADR 462: A job token has a fixed list of actions for each phase"
-  decision: "1. **An allowlist.** The server holds one list of actions for a phase that did not pass the apply decision, and one for a phase that did. A job token gets an action on the unit of its job only when the list of its phase holds the action and the starter holds it too. An unknown phase gets nothing.\n2. **The lists.**\n| Action | Plan | Apply | Reason |\n|---|---|---|---|\n| `unit:read` | yes | yes | The tool finds its stack or workspace. |\n| `unit:read-outputs`, `unit:read-secrets` | yes | yes | The tool reads the state and the outputs. |\n| `unit:decrypt` | yes | yes | A plan reads the secrets of its own unit. |\n| `unit:write` | lock only | yes | A plan takes and releases its own lock or update lease. An apply writes state. |\n| `unit:claim-register` | yes | yes | A job registers the apply claim of a plan before the apply phase opens. |\n| `job:read`, `job:read-logs`, `job:read-plans` | yes | yes | A step reads the jobs of its unit. |\n| `unit:encrypt` | no | yes | The Pulumi CLI encrypts the secrets that it writes. |\n3. **Each other action is refused.** This includes access, principals, tokens, trust rules, approvals, gates, unit settings, sharing rules, tags, manual locks, delete, rename, move, forced writes, profiles, and the start or cancel of a job. A new action is refused until a change adds it to a list. A test reads the catalog of actions and fails for an action with no decision.\n4. **More than one layer.** The services that write state, tags and locks refuse the same writes of a job token without help from the lists.\n5. **A refusal.** The server answers 403 with a text that names the job token as the reason, and writes a denied audit entry with the job ID."
-  reason: "ADR 100 decision 20 makes the job token an access token of the principal that started the job, limited to the unit of the job. A step of a plan runs code of the unit before a person approves a change. When an administrator started the plan, that code could do on the unit all that the administrator can do."
-  scope:
-  - "docs/adr/0462-a-job-token-has-a-fixed-list-of-actions-for-each-phase.md"
-  currency: "active"
-  source: "adr"
-  accepted_at: "2026-12-22"
-  accepted_artifact: "docs/adr/0462-a-job-token-has-a-fixed-list-of-actions-for-each-phase.md"
-  evidence:
-  - "docs/adr/0462-a-job-token-has-a-fixed-list-of-actions-for-each-phase.md"
