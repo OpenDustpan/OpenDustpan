@@ -568,7 +568,7 @@ CONSOLE_REF ?= b56450ef862edfbe90af91e62117e22bea3ff0c5
 DEMO_PORT ?= 8080
 
 soak: ## Run concurrent real Pulumi CLI and OpenTofu processes against one server binary for SOAK_DURATION (default 30m; SOAK_DURATION=60s for a smoke check), with SOAK_PULUMI and SOAK_TOFU workers each (default 4) writing CSV and Markdown reports to SOAK_REPORT_DIR (SQLite default; PostgreSQL with DUSTPAN_TEST_POSTGRES_URL). Not part of check; see docs/guides/soak.md.
-	SOAK_DURATION=$(SOAK_DURATION) SOAK_PULUMI=$(SOAK_PULUMI) SOAK_TOFU=$(SOAK_TOFU) SOAK_REPORT_DIR=$(SOAK_REPORT_DIR) E2E_SERVER=binary go test -tags "e2e soak" $(RACE_TEST_FLAGS) -count=1 -v -timeout 60m ./e2e/ -run TestSoak
+	SOAK_DURATION=$(SOAK_DURATION) SOAK_PULUMI=$(SOAK_PULUMI) SOAK_TOFU=$(SOAK_TOFU) SOAK_REPORT_DIR="$(SOAK_REPORT_DIR)" E2E_SERVER=binary go test -tags "e2e soak" $(RACE_TEST_FLAGS) -count=1 -v -timeout 60m ./e2e/ -run TestSoak
 
 BASELINE_REF ?= origin/main
 

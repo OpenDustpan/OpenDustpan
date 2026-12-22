@@ -19,11 +19,12 @@ perf_require() {
 }
 
 # Make the output directory of a scope and print its absolute path. The files of
-# an earlier run go away, so that a failed run cannot pass with old figures.
+# an earlier run go away, so that a failed run cannot pass with old figures. Call
+# it before each other check. The commands use &&, because set -e is off in $(...).
 perf_dir() {
-	mkdir -p "$PERF_OUT/$1"
-	rm -f "$PERF_OUT/$1/measurements.json"
-	(cd "$PERF_OUT/$1" && pwd)
+	mkdir -p "$PERF_OUT/$1" &&
+		rm -f "$PERF_OUT/$1/measurements.json" &&
+		(cd "$PERF_OUT/$1" && pwd)
 }
 
 # Turn a report into measurements.json: perf_extract <scope> <report> <directory>.

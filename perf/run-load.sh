@@ -8,6 +8,7 @@ cd "$(dirname "$0")/.."
 # shellcheck source=perf/lib.sh
 . perf/lib.sh
 
+dir="$(perf_dir load)" || perf_fail "cannot prepare $PERF_OUT/load"
 perf_require DUSTPAN_TEST_POSTGRES_URL
 units=()
 if [ -n "${PERF_LOAD_UNITS:-}" ]; then
@@ -15,7 +16,6 @@ if [ -n "${PERF_LOAD_UNITS:-}" ]; then
 	units=(-units "$PERF_LOAD_UNITS")
 fi
 
-dir="$(perf_dir load)"
 rm -f "$dir/load-report.json"
 # The expansion with + also works for an empty array in the bash of macOS.
 go run ./load ${units[@]+"${units[@]}"} -out "$dir/load-report.json" || perf_fail "the load harness failed"

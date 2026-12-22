@@ -1,0 +1,12 @@
+#!/bin/sh
+# A fake make for the tests of perf/run-soak.sh: make soak SOAK_REPORT_DIR=<dir>.
+# FAKE_VERDICT is the verdict in the report. Empty means that the run wrote none.
+# FAKE_LOG goes to the output, and FAKE_STATUS is the exit status.
+dir=${2#SOAK_REPORT_DIR=}
+if [ -n "$FAKE_VERDICT" ]; then
+	mkdir -p "$dir"
+	cp perf/compare/testdata/soak.csv "$dir/soak-postgres-20260102-150405.csv"
+	printf '# Soak verdict\n\nOverall: %s\n' "$FAKE_VERDICT" >"$dir/soak-postgres-20260102-150405.md"
+fi
+printf '%s\n' "$FAKE_LOG"
+exit "$FAKE_STATUS"

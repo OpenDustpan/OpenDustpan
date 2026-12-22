@@ -7,11 +7,11 @@ cd "$(dirname "$0")/.."
 # shellcheck source=perf/lib.sh
 . perf/lib.sh
 
+dir="$(perf_dir faults)" || perf_fail "cannot prepare $PERF_OUT/faults"
 perf_require TOXIPROXY_URL DUSTPAN_TEST_POSTGRES_URL
 curl -fsS --max-time 10 --retry 5 --retry-connrefused --retry-delay 2 -o /dev/null -- "$TOXIPROXY_URL/version" ||
 	perf_fail "the Toxiproxy server does not answer"
 
-dir="$(perf_dir faults)"
 events="$dir/faults.jsonl"
 
 # The flags of make faults, with the events that the adapter reads. A failed test
