@@ -205,9 +205,10 @@ func (s *EnrollmentCodes) Issue(ctx context.Context, a *Actor, in IssueInput) (I
 }
 
 // checkEnrollable refuses a principal that needs no enrollment code: a disabled
-// person and a break-glass account, which signs in with its passkey only.
+// person, a break-glass account, which signs in with its passkey only, and the
+// demo person, whose password is public.
 //
-// Defense in depth: the store refuses both too. This check does not rely on it.
+// Defense in depth: the store refuses them too. This check does not rely on it.
 func (s *EnrollmentCodes) checkEnrollable(ctx context.Context, a *Actor, refused target, personID string) error {
 	// checkTargetReach refused a service with no reach config.
 	p, err := s.reach.Principals.GetPrincipal(ctx, personID)
@@ -224,6 +225,9 @@ func (s *EnrollmentCodes) checkEnrollable(ctx context.Context, a *Actor, refused
 	case p.BreakGlass:
 		return s.refuse(ctx, a.Entry, refused, "the person is a break-glass account",
 			fmt.Errorf("%w: a break-glass account has a passkey only", mfa.ErrInvalid))
+	case p.Subject == principal.DemoSubject:
+		return s.refuse(ctx, a.Entry, refused, "the person is the demo person",
+			fmt.Errorf("%w: the demo person has no second factor", mfa.ErrInvalid))
 	default:
 		return nil
 	}
