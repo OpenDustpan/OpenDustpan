@@ -214,7 +214,7 @@ type MemoryClaimStore struct {
 	// no workspace has one.
 	current func(ctx context.Context, ws ID) StateVersionID
 	// newestPlan returns the ID of the newest plan of a job.
-	newestPlan func(jobID string) string
+	newestPlan func(ns namespace.Name, jobID string) string
 	// workspaces resolves the namespace of a workspace, so a fence of
 	// another namespace is refused as an adapter with a workspaces table
 	// refuses it.
@@ -257,9 +257,9 @@ func (m *MemoryClaimStore) SetCurrentVersions(current func(ctx context.Context, 
 }
 
 // SetNewestPlans sets the function that returns the ID of the newest plan of a
-// job, or empty for none. Without it, EndSuperseded ends no claim. Call it
+// job of the namespace ns, or empty for none. Without it, EndSuperseded ends no claim. Call it
 // before the first use.
-func (m *MemoryClaimStore) SetNewestPlans(newest func(jobID string) string) {
+func (m *MemoryClaimStore) SetNewestPlans(newest func(ns namespace.Name, jobID string) string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -677,7 +677,8 @@ func (t *memoryClaimTx) EndSuperseded(ctx context.Context, claimID, planID strin
 	}
 
 	// A store that cannot read the plans of the job ends no claim.
-	if t.store.newestPlan == nil || planID == "" || t.store.newestPlan(list[i].JobID) != planID {
+	if t.store.newestPlan == nil || planID == "" ||
+		t.store.newestPlan(t.fence.Namespace, list[i].JobID) != planID {
 		return fmt.Errorf("%w: job %s", ErrClaimPlanChanged, list[i].JobID)
 	}
 

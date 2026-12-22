@@ -169,7 +169,7 @@ func TestRegisterAfterAnotherPlan(t *testing.T) {
 	r := f.registryWith(t, planAnswer("pln-2", false, nil))
 	newest := "pln-2"
 
-	f.store.SetNewestPlans(func(string) string { return newest })
+	f.store.SetNewestPlans(func(namespace.Name, string) string { return newest })
 
 	second := f.register(t, r, "job-1", "aws_instance.a")
 	if second.ID == first.ID || second.PlanID != "pln-2" {
@@ -194,6 +194,45 @@ func TestRegisterAfterAnotherPlan(t *testing.T) {
 	list = f.list(t, r)
 	if list[1].State != workspace.ClaimEnded || list[len(list)-1].ID != third.ID {
 		t.Fatalf("claims = %+v, want the second ended and the third accepted", list)
+	}
+}
+
+// laxStore is a claim store that ends an old claim without its own checks.
+type laxStore struct{ workspace.ClaimStore }
+
+func (s laxStore) WithClaims(
+	ctx context.Context, ws workspace.ID, fence namespace.Fence, fn func(tx workspace.ClaimTx) error,
+) error {
+	return s.ClaimStore.WithClaims(ctx, ws, fence, func(tx workspace.ClaimTx) error { return fn(laxTx{tx}) })
+}
+
+type laxTx struct{ workspace.ClaimTx }
+
+func (laxTx) EndSuperseded(context.Context, string, string, time.Time) error { return nil }
+
+// TestRegisterWithNoPlanDoesNotRelyOnTheStore proves that the registry alone
+// keeps the claim of a job that is planning again.
+func TestRegisterWithNoPlanDoesNotRelyOnTheStore(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFixture()
+	f.register(t, f.registryWith(t, claimplantest.Managed{}), "job-1", "aws_instance.a")
+
+	r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
+		Workspaces: f.workspaces, Versions: f.versions, Deleted: f.deleted, Manual: nil,
+		Plans: planAnswer("", false, claimplan.ErrUnproven), Store: laxStore{f.store},
+		Now: func() time.Time { return time.UnixMilli(1_700_000_000_000).UTC() }, Lease: 0,
+	})
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+
+	_, err = r.Register(t.Context(), &workspace.RegisterClaimRequest{
+		ViaJobToken: false, Audit: claimAudit(), WorkspaceID: f.ws, Base: f.base,
+		Addresses: []string{"aws_instance.a"}, Principal: "ada", JobID: "job-1", Replace: false, Trigger: "",
+	}, f.fence)
+	if !errors.Is(err, workspace.ErrClaimPlanChanged) {
+		t.Fatalf("register = %v, want ErrClaimPlanChanged", err)
 	}
 }
 

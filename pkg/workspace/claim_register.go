@@ -723,6 +723,9 @@ func (r *ClaimRegistry) endSuperseded(
 			continue
 		}
 
+		// Defense in depth: ClaimTx.EndSuperseded refuses an empty plan too. This
+		// check does not rely on the store; it stays so that a store that skips
+		// its check cannot end the claim of a job that is planning again.
 		if call.proof.planID == "" {
 			return nil, fmt.Errorf("%w: job %s has no newest plan", ErrClaimPlanChanged, call.req.JobID)
 		}

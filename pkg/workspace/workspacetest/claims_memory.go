@@ -52,11 +52,14 @@ func NewMemoryClaimBackend() *MemoryClaimBackend {
 
 		return b.current[ws]
 	})
-	b.SetNewestPlans(func(jobID string) string {
+	b.SetNewestPlans(func(ns namespace.Name, jobID string) string {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 
 		j := b.jobs[jobID]
+		if j.Spec.Unit.Namespace() != ns {
+			return ""
+		}
 
 		return j.NewestPlanID()
 	})
