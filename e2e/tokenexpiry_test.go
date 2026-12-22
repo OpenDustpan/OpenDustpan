@@ -334,22 +334,31 @@ func (e tokenExpiry) pass(t *testing.T) {
 func checkExpiredTokenEntry(ctx context.Context, t *testing.T, env *e2e.Env, tok e2e.PersonalToken) {
 	t.Helper()
 
-	entries, _ := env.ServerRecords(ctx, t)
+	// The server writes the entry after the answer of the refusal.
+	deadline := time.Now().Add(10 * time.Second)
 
-	for i := range entries {
-		e := &entries[i]
-		if e.Action != "token:authenticate" || e.Reason != "expired" || e.TokenID != tok.ID {
-			continue
+	for {
+		entries, _ := env.ServerRecords(ctx, t)
+
+		for i := range entries {
+			e := &entries[i]
+			if e.Action != "token:authenticate" || e.Reason != "expired" || e.TokenID != tok.ID {
+				continue
+			}
+
+			if e.Outcome != audit.OutcomeDenied || strings.Contains(e.Subject+e.Reason+e.Object, tok.Secret) {
+				t.Fatalf("entry of the expired token = %+v, want outcome denied and no secret", *e)
+			}
+
+			return
 		}
 
-		if e.Outcome != audit.OutcomeDenied || strings.Contains(e.Subject+e.Reason+e.Object, tok.Secret) {
-			t.Fatalf("entry of the expired token = %+v, want outcome denied and no secret", *e)
+		if time.Now().After(deadline) {
+			t.Fatalf("no entry of token:authenticate with the reason expired for %s in %d entries", tok.ID, len(entries))
 		}
 
-		return
+		time.Sleep(50 * time.Millisecond)
 	}
-
-	t.Fatalf("no entry of token:authenticate with the reason expired for %s in %d entries", tok.ID, len(entries))
 }
 
 // accessTokensPage is the guide that names the command of the ended tokens.

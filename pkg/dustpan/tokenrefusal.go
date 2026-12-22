@@ -41,19 +41,21 @@ const unknownClient = "unknown"
 // repeat a refusal, and each entry is a write to the audit log. The first
 // refusal of a key in a window writes its entry. The limiter counts each later
 // refusal of the window, and the next entry of the key says how many refusals it
-// stands for, so no refusal leaves the count. The server gives a limiter to
-// each decorator. With no limiter, each refusal writes its entry.
+// stands for, so no refusal leaves the count.
+//
+// The queue runs the limiter and the write after the answer. Each decorator of
+// the server has the same queue.
 type tokenRefusalAudit struct {
 	next      identity.Authenticator
 	store     audit.ServerStore
-	limiter   *denylimit.Limiter
+	queue     *refusalQueue
 	logger    *slog.Logger
 	now       func() time.Time
 	onFailure func()
 }
 
 var _ identity.Authenticator = tokenRefusalAudit{
-	next: nil, store: nil, limiter: nil, logger: nil, now: nil, onFailure: nil,
+	next: nil, store: nil, queue: nil, logger: nil, now: nil, onFailure: nil,
 }
 
 // AuthenticateToken implements identity.Authenticator.
@@ -70,28 +72,37 @@ func (a tokenRefusalAudit) AuthenticateToken(ctx context.Context, raw string) (i
 		return p, err
 	}
 
-	a.write(ctx, refusal)
+	// The entry holds the time and the address of the request. The steps from
+	// here are the same for each refusal: they must not tell a caller whether the
+	// value was a token once.
+	entry, addr := a.entry(ctx, refusal), clientip.FromContext(ctx)
+
+	lane := namedLane
+	if entry.TokenID == "" {
+		lane = unknownLane
+	}
+
+	// The end of the request does not stop the write.
+	detached := context.WithoutCancel(ctx)
+	a.queue.add(lane, func() { a.write(detached, addr, refusal, entry) }, func(lane refusalLane, n int) bool {
+		return a.append(detached, a.lostEntry(lane, n))
+	})
 
 	return p, err
 }
 
-// write records refusal within the bound of the limiter.
-func (a tokenRefusalAudit) write(ctx context.Context, refusal *accesstoken.RefusalError) {
-	if a.limiter == nil {
-		a.append(ctx, a.entry(ctx, refusal))
-
-		return
-	}
-
-	decision, giveBack := a.allow(ctx, refusal)
+// write records refusal within the bound of the limiter. entry is the entry of
+// the refusal alone.
+func (a tokenRefusalAudit) write(
+	ctx context.Context, addr netip.Addr, refusal *accesstoken.RefusalError, entry audit.Entry,
+) {
+	decision, giveBack := a.allow(addr, refusal)
 
 	a.writePendings(ctx, decision.Flush)
 
 	if !decision.Write {
 		return
 	}
-
-	entry := a.entry(ctx, refusal)
 
 	switch {
 	case decision.Overflow:
@@ -115,10 +126,8 @@ func (a tokenRefusalAudit) write(ctx context.Context, refusal *accesstoken.Refus
 // client, in the room of the limiter for clients that no credential verified.
 // So a flood of guesses never hides the refusal of a stored token.
 func (a tokenRefusalAudit) allow(
-	ctx context.Context, refusal *accesstoken.RefusalError,
+	addr netip.Addr, refusal *accesstoken.RefusalError,
 ) (denylimit.Decision, func()) {
-	addr := clientip.FromContext(ctx)
-
 	client, network := clientip.Client(addr), clientip.Network(addr)
 	if client == "" || network == "" {
 		client, network = unknownClient, unknownClient
@@ -133,13 +142,13 @@ func (a tokenRefusalAudit) allow(
 	}
 
 	if token.id == "" {
-		decision = a.limiter.AllowClient(key, network, 0)
+		decision = a.queue.limiter.AllowClient(key, network, 0)
 	} else {
 		key.Principal, key.Scope = token.subject, client
-		decision = a.limiter.Allow(key)
+		decision = a.queue.limiter.Allow(key)
 	}
 
-	return decision, func() { a.limiter.Release(key, decision) }
+	return decision, func() { a.queue.limiter.Release(key, decision) }
 }
 
 // countText returns the end of the reason of the entry that opens the window of
@@ -158,28 +167,43 @@ func countText(d denylimit.Decision) string {
 	return text
 }
 
-// flush writes the counts that the limiter still holds. The server calls it
-// once at shutdown.
+// flush waits for the queue and writes the counts that the limiter still holds.
+// The server calls it once at shutdown. It ends when ctx ends, and logs the
+// number of refusals that have no entry then.
 func (a tokenRefusalAudit) flush(ctx context.Context) {
-	if a.limiter == nil {
-		return
-	}
+	a.queue.wait(ctx)
+	a.queue.writeLost(func(lane refusalLane, n int) bool { return a.append(ctx, a.lostEntry(lane, n)) })
 
-	a.writePendings(ctx, a.limiter.Drain())
+	left := a.writePendings(ctx, a.queue.limiter.Drain()) + a.queue.unwritten()
+	if left > 0 {
+		a.logger.ErrorContext(ctx, "refusals of access tokens have no audit entry", slog.Int("refusals", left))
+	}
 }
 
 // writePendings writes one entry for each count of pendings. At the first entry
 // that the store does not keep, it gives that count and the rest back to the
 // limiter: a store that fails must not hold the request for one timeout for
 // each count.
-func (a tokenRefusalAudit) writePendings(ctx context.Context, pendings []denylimit.Pending) {
+//
+// It stops when ctx ends too, and returns the number of refusals that it gave
+// back.
+func (a tokenRefusalAudit) writePendings(ctx context.Context, pendings []denylimit.Pending) int {
 	for i := range pendings {
-		if !a.append(ctx, a.pendingEntry(pendings[i])) {
-			a.limiter.Hold(pendings[i:])
-
-			return
+		if ctx.Err() == nil && a.append(ctx, a.pendingEntry(pendings[i])) {
+			continue
 		}
+
+		a.queue.limiter.Hold(pendings[i:])
+
+		left := 0
+		for _, p := range pendings[i:] {
+			left += p.Suppressed
+		}
+
+		return left
 	}
+
+	return 0
 }
 
 // pendingEntry returns the entry of the count of a window that ended with no
@@ -236,10 +260,26 @@ func (a tokenRefusalAudit) overflowEntry(count int) audit.Entry {
 	return e
 }
 
+// lostEntry returns the entry that stands for count refusals that found lane
+// full.
+func (a tokenRefusalAudit) lostEntry(lane refusalLane, count int) audit.Entry {
+	values := "stored tokens"
+	if lane == unknownLane {
+		values = "unknown values"
+	}
+
+	e := a.baseEntry(tokenSubjectOf(""))
+	e.Reason = fmt.Sprintf(
+		"%d refusals of %s were not recorded one by one: the audit log was too slow", count, values,
+	)
+
+	return e
+}
+
 // append writes e and reports whether the store kept it. A failed write is
 // logged and counted: the refusal stays.
 func (a tokenRefusalAudit) append(ctx context.Context, e audit.Entry) bool {
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenRefusalWriteTimeout)
+	writeCtx, cancel := context.WithTimeout(ctx, tokenRefusalWriteTimeout)
 	defer cancel()
 
 	if _, err := a.store.AppendServer(writeCtx, e); err != nil {

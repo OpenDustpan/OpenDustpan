@@ -75,7 +75,7 @@ func newGateEnv(cfg *settings) gateEnv {
 
 	if server, ok := cfg.namespaceStore.(audit.ServerStore); ok {
 		env.refusals = &tokenRefusalAudit{
-			next: nil, store: server, limiter: cfg.tokenRefusalLimiter, logger: cfg.logger, now: cfg.now,
+			next: nil, store: server, queue: cfg.tokenRefusals, logger: cfg.logger, now: cfg.now,
 			onFailure: nil,
 		}
 

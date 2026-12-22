@@ -28,9 +28,9 @@ type limitRig struct {
 func newLimitRig(store *recordingServerStore) limitRig {
 	now := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
 	r := limitRig{refusalRig: newRefusalRig(nil, store), now: &now}
-	r.decorator.limiter = denylimit.New(denylimit.Config{
+	r.decorator.queue = newRefusalQueue(denylimit.New(denylimit.Config{
 		Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: func() time.Time { return *r.now },
-	})
+	}))
 
 	return r
 }
@@ -46,6 +46,8 @@ func (r limitRig) refuse(t *testing.T, addr string, reason accesstoken.Reason, t
 	if _, err := d.AuthenticateToken(ctx, guess()); !errors.Is(err, identity.ErrUnauthenticated) {
 		t.Fatalf("err = %v, want ErrUnauthenticated: the limit never changes the answer", err)
 	}
+
+	d.queue.wait(t.Context())
 }
 
 // nextWindow moves the clock past the window of each key.
@@ -55,7 +57,7 @@ func (r limitRig) nextWindow() { *r.now = r.now.Add(denylimit.DefaultWindow + ti
 func (r limitRig) wantReasons(t *testing.T, want ...string) {
 	t.Helper()
 
-	entries := r.store.got()
+	entries := r.got()
 	got := make([]string, 0, len(entries))
 
 	for i := range entries {
@@ -136,7 +138,7 @@ func TestRefusalLimitCountsAQuietKey(t *testing.T) {
 	r.nextWindow()
 	r.refuse(t, "2001:db8::1", accesstoken.ReasonExpired, "tok-2")
 
-	entries := r.store.got()
+	entries := r.got()
 	if len(entries) != 5 {
 		t.Fatalf("%d entries, want 5: %+v", len(entries), entries)
 	}
@@ -170,14 +172,14 @@ func TestRefusalLimitNeverHidesAStoredToken(t *testing.T) {
 		r.refuse(t, "192.0.2.9", accesstoken.ReasonUnknown, "")
 	}
 
-	before := len(r.store.got())
+	before := len(r.got())
 
 	r.refuse(t, "192.0.2.9", accesstoken.ReasonRevoked, "tok-1")
 	r.refuse(t, "192.0.2.9", accesstoken.ReasonRevoked, "tok-2")
 	r.refuse(t, "192.0.2.9", accesstoken.ReasonExpired, "tok-1")
 	r.refuse(t, "198.51.100.7", accesstoken.ReasonRevoked, "tok-1")
 
-	entries := r.store.got()[before:]
+	entries := r.got()[before:]
 	if len(entries) != 4 {
 		t.Fatalf("%d entries of the stored tokens, want 4", len(entries))
 	}
@@ -202,13 +204,13 @@ func TestRefusalLimitBoundsAFloodOfClients(t *testing.T) {
 	}
 
 	// One entry of the overflow aggregate comes on top of the client keys.
-	if n := len(r.store.got()); n > denylimit.DefaultMaxClientKeys+1 {
+	if n := len(r.got()); n > denylimit.DefaultMaxClientKeys+1 {
 		t.Fatalf("%d entries for %d refusals, want at most %d", n, flood, denylimit.DefaultMaxClientKeys+1)
 	}
 
 	r.decorator.flush(t.Context())
 
-	if got := standsFor(t, r.store.got()); got != flood {
+	if got := standsFor(t, r.got()); got != flood {
 		t.Fatalf("the entries stand for %d refusals, want %d", got, flood)
 	}
 }
@@ -242,15 +244,15 @@ func TestRefusalLimitKeepsAFailedCount(t *testing.T) {
 	r.refuse(t, "192.0.2.9", accesstoken.ReasonRevoked, "tok-1")
 	r.decorator.flush(t.Context())
 
-	if len(r.store.got()) != 0 || *r.failures == 0 {
+	if len(r.got()) != 0 || *r.failures == 0 {
 		t.Fatal("the store kept an entry, or no failure was counted")
 	}
 
 	r.store.err = nil
 	r.decorator.flush(t.Context())
 
-	if got := standsFor(t, r.store.got()); got != 2 {
-		t.Fatalf("the entries stand for %d refusals, want 2: %+v", got, r.store.got())
+	if got := standsFor(t, r.got()); got != 2 {
+		t.Fatalf("the entries stand for %d refusals, want 2: %+v", got, r.got())
 	}
 }
 

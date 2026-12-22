@@ -264,7 +264,7 @@ func TestEndedTokenWritesAuditEntry(t *testing.T) {
 			t.Fatalf("%s = %d, want 401", tc.name, rec.Code)
 		}
 
-		after := r.refusalEntries(t)
+		after := r.entriesAfter(t, len(before))
 		if len(after) != len(before)+1 {
 			t.Fatalf("%s: %d entries, want %d", tc.name, len(after), len(before)+1)
 		}
@@ -275,6 +275,23 @@ func TestEndedTokenWritesAuditEntry(t *testing.T) {
 			strings.Contains(fmt.Sprintf("%+v", e), r.secrets[tc.name]) {
 			t.Errorf("%s: entry = %+v", tc.name, e)
 		}
+	}
+}
+
+// entriesAfter lists the entries when there are more than before, or after five
+// seconds. The server writes the entry of a refusal after the answer.
+func (r refusalRoutes) entriesAfter(t *testing.T, before int) []audit.Entry {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+
+	for {
+		entries := r.refusalEntries(t)
+		if len(entries) > before || time.Now().After(deadline) {
+			return entries
+		}
+
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

@@ -17,6 +17,8 @@ import (
 func refusalEntries(t *testing.T, f *budgetFixture) []audit.Entry {
 	t.Helper()
 
+	f.cfg.tokenRefusals.wait(t.Context())
+
 	store, ok := f.cfg.namespaceStore.(audit.Store)
 	if !ok {
 		t.Fatalf("namespace store %T keeps no audit entries", f.cfg.namespaceStore)
@@ -44,7 +46,7 @@ func countedRefusals(t *testing.T, f *budgetFixture) int {
 	t.Helper()
 
 	total := len(refusalEntries(t, f))
-	for _, p := range f.cfg.tokenRefusalLimiter.Drain() {
+	for _, p := range f.cfg.tokenRefusals.limiter.Drain() {
 		total += p.Suppressed
 	}
 

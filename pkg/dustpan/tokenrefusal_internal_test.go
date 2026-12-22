@@ -87,11 +87,18 @@ func newRefusalRig(next identity.Authenticator, store *recordingServerStore) ref
 	return refusalRig{
 		store: store, failures: failures,
 		decorator: tokenRefusalAudit{
-			next: next, store: store, limiter: defaultDenialLimiter(), logger: slog.New(slog.DiscardHandler),
+			next: next, store: store, queue: newRefusalQueue(defaultDenialLimiter()), logger: slog.New(slog.DiscardHandler),
 			now:       func() time.Time { return time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC) },
 			onFailure: func() { *failures++ },
 		},
 	}
+}
+
+// got waits for the writes after the answers and returns the entries.
+func (r refusalRig) got() []audit.Entry {
+	r.decorator.queue.wait(context.Background())
+
+	return r.store.got()
 }
 
 // TestTokenRefusalAuditDecorator sends refused values to the decorator over
@@ -162,7 +169,7 @@ func checkRevokedEntry(t *testing.T, f *budgetFixture) {
 		t.Fatalf("err = %v, want ErrUnauthenticated", err)
 	}
 
-	entries := rig.store.got()
+	entries := rig.got()
 	if len(entries) != 1 {
 		t.Fatalf("%d entries, want 1", len(entries))
 	}
@@ -204,7 +211,7 @@ func checkUnknownEntries(t *testing.T, f *budgetFixture) {
 		}
 	}
 
-	entries := rig.store.got()
+	entries := rig.got()
 	if len(entries) != 1 {
 		t.Fatalf("%d entries, want 1 for one client in one window", len(entries))
 	}
@@ -230,7 +237,7 @@ func checkHostileInput(t *testing.T, f *budgetFixture) {
 		}
 	}
 
-	entries := rig.store.got()
+	entries := rig.got()
 	for i := range entries {
 		e := &entries[i]
 		text := fmt.Sprintf("%+v", *e)
@@ -261,7 +268,7 @@ func checkForgedRefusal(t *testing.T) {
 		t.Fatalf("err = %v, want the forged refusal unchanged", err)
 	}
 
-	entries := rig.store.got()
+	entries := rig.got()
 	if len(entries) != 1 {
 		t.Fatalf("%d entries, want 1", len(entries))
 	}
@@ -319,7 +326,7 @@ func checkRefusalID(t *testing.T, id, wantID, wantSubject string) {
 	if _, err := rig.decorator.AuthenticateToken(refusalCtx(t), guess()); !errors.Is(err, refusal) {
 		t.Fatalf("err = %v, want the refusal unchanged", err)
 	}
-	entries := rig.store.got()
+	entries := rig.got()
 	if len(entries) != 1 {
 		t.Fatalf("got %d entries, want one", len(entries))
 	}
@@ -360,7 +367,7 @@ func checkNoEntry(t *testing.T, f *budgetFixture) {
 			t.Errorf("%s: err = %v, want %v", name, err, tc.want)
 		}
 
-		if n := len(rig.store.got()); n != 0 {
+		if n := len(rig.got()); n != 0 {
 			t.Errorf("%s: %d entries, want none", name, n)
 		}
 	}
@@ -381,6 +388,8 @@ func checkFailedWrite(t *testing.T, f *budgetFixture) {
 	if !isRefusal || refusal == nil || !errors.Is(err, identity.ErrUnauthenticated) {
 		t.Fatalf("err = %v, want the refusal", err)
 	}
+
+	rig.decorator.queue.wait(t.Context())
 
 	if *rig.failures != 1 {
 		t.Fatalf("failure count = %d, want 1", *rig.failures)
@@ -427,7 +436,7 @@ func checkValidWritesNone(t *testing.T, _ *budgetFixture) {
 		t.Fatalf("err = %v", err)
 	}
 
-	if n := len(rig.store.got()); n != 0 {
+	if n := len(rig.got()); n != 0 {
 		t.Fatalf("%d entries, want none", n)
 	}
 }
@@ -467,7 +476,7 @@ func TestRefusalEntrySurvivesACanceledRequest(t *testing.T) {
 
 	decorator := tokenRefusalAudit{
 		next:  answerAuthenticator{err: &accesstoken.RefusalError{Reason: accesstoken.ReasonExpired, TokenID: "acc-1"}},
-		store: store, limiter: nil, logger: slog.New(slog.DiscardHandler),
+		store: store, queue: newRefusalQueue(defaultDenialLimiter()), logger: slog.New(slog.DiscardHandler),
 		now:       func() time.Time { return time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC) },
 		onFailure: func() { failures++ },
 	}
@@ -478,6 +487,8 @@ func TestRefusalEntrySurvivesACanceledRequest(t *testing.T) {
 	if _, err := decorator.AuthenticateToken(ctx, guess()); !errors.Is(err, identity.ErrUnauthenticated) {
 		t.Fatalf("err = %v, want ErrUnauthenticated", err)
 	}
+
+	decorator.queue.wait(t.Context())
 
 	if len(store.entries) != 1 || failures != 0 {
 		t.Fatalf("entries = %d, failures = %d; want one entry and no failure for a canceled request",
@@ -510,6 +521,8 @@ func TestGateEnvCountsAFailedRefusalWrite(t *testing.T) {
 	if _, err := decorator.AuthenticateToken(refusalCtx(t), guess()); !errors.Is(err, identity.ErrUnauthenticated) {
 		t.Fatalf("err = %v, want ErrUnauthenticated: a failed write keeps the 401", err)
 	}
+
+	decorator.queue.wait(t.Context())
 
 	var text strings.Builder
 	if err := cfg.observed.Registry().Write(&text); err != nil {
