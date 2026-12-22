@@ -309,6 +309,11 @@ func TestGatesStatusMachine(t *testing.T) {
 	mixed := namedGate("a")
 	mixed.Users, mixed.UserIDs = []string{"bo"}, []string{"prn-bo"}
 
+	owners, grouped, damaged := namedGate("a"), namedGate("a"), namedGate("a")
+	owners.UnitOwners = true
+	grouped.Groups, grouped.GroupIDs = []string{"ops"}, []string{"grp-ops"}
+	damaged.UserIDs = []string{"prn-bo"}
+
 	bot := machine("bot", machineID)
 	unknown := matchApproval("bo", "a")
 	unknown.Credential = identity.CredentialTrustToken
@@ -343,6 +348,9 @@ func TestGatesStatusMachine(t *testing.T) {
 		})}, true, job.GateWaiting},
 		{"a person, and machines only", namedGate("a"), []job.Approval{matchApproval("bo", "a")}, true, job.GateWaiting},
 		{"a person, and a user too", mixed, []job.Approval{matchApproval("bo", "a")}, true, job.GateOpen},
+		{"a person, and the unit owners too", owners, []job.Approval{matchApproval("bo", "a")}, true, job.GateOpen},
+		{"a person, and a group too", grouped, []job.Approval{matchApproval("bo", "a")}, true, job.GateOpen},
+		{"a person, and an ID with no user", damaged, []job.Approval{matchApproval("bo", "a")}, true, job.GateWaiting},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

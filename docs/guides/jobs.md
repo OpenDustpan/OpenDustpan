@@ -1,8 +1,8 @@
 # Jobs
 
 A job runs a plan or an apply for one unit. These routes act on a job that
-exists already. Each route takes an access token or a
-console session. An approval with an access token counts only for a principal that the
+exists already. Each route takes a console session. Each route but the confirmation of a
+start takes an access token too. An approval with an access token counts only for a principal that the
 requirement names: see [Let a machine approve](approval-rules.md#let-a-machine-approve). A caller without `job:read`
 on the unit gets the same 404 as for an unknown job.
 

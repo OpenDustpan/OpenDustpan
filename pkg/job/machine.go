@@ -189,6 +189,12 @@ func (s *service) machineID(ctx context.Context, subject string) (string, error)
 // approval of a restored or damaged job fills no slot that the rule does not
 // give. It relies on none of them.
 func (g Gate) admits(a *Approval, startedBy string) bool {
+	// Defense in depth: the service and the recheck refuse a gate with a damaged
+	// list too. This check stays so that such a gate counts no approval.
+	if checkApproverIDs(&g) != nil {
+		return false
+	}
+
 	if a.Machine() {
 		return a.Subject != startedBy && g.AcceptsMachine(a.MachineID)
 	}
