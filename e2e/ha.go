@@ -217,7 +217,12 @@ func reserveHAProxy(
 ) *httptest.Server {
 	tb.Helper()
 
-	return newProxyServer(tb, rec.Middleware(cappedHandler(faultedHandler(cluster.handler(), refuser), versionCap)))
+	handler := rec.Middleware(cappedHandler(faultedHandler(cluster.handler(), refuser), versionCap))
+
+	ts := httptest.NewUnstartedServer(handler)
+	tb.Cleanup(ts.Close)
+
+	return ts
 }
 
 // HA returns the cluster behind the proxy of the environment. It fails the

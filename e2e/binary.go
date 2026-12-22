@@ -15,6 +15,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -1303,34 +1304,37 @@ func reserveRecordingProxy(
 		Transport: transport,
 	}
 
-	ts := newProxyServer(tb, rec.Middleware(cappedHandler(faultedHandler(proxy, refuser), versionCap)))
+	backend := bufferedHandler(proxy)
+	ts := httptest.NewUnstartedServer(rec.Middleware(cappedHandler(faultedHandler(backend, refuser), versionCap)))
+	tb.Cleanup(ts.Close)
 
 	return &recordingProxy{server: ts, target: target}
 }
 
-// newProxyServer returns the server of a recording proxy, not started. The
-// server closes with the test.
+// bufferedHandler reads the whole request body before it calls next.
 //
-// Each request runs in full duplex. Without it, net/http reads the rest of the
-// request body and closes it when the proxy starts to write the answer. The
-// transport of the proxy can still read the body at that time, for example to
-// see its end. That read then fails, the transport closes the connection to
-// the backend, and the client gets only a part of a large answer.
-func newProxyServer(tb testing.TB, handler http.Handler) *httptest.Server {
-	tb.Helper()
-
-	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
-			http.Error(w, "test proxy: full duplex: "+err.Error(), http.StatusInternalServerError)
+// Without it, net/http reads the rest of the request body and closes it when
+// the proxy starts to write the answer. The transport of the proxy can still
+// read the body at that time, for example to see its end. That read then
+// fails, the transport closes the connection to the backend, and the client
+// gets only a part of a large answer.
+func bufferedHandler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := bufferBody(r)
+		if err != nil {
+			http.Error(w, "test proxy: read the request body: "+err.Error(), http.StatusBadRequest)
 
 			return
 		}
 
-		handler.ServeHTTP(w, r)
-	}))
-	tb.Cleanup(ts.Close)
+		// The outer handlers keep their request with the body of the server.
+		r = r.Clone(r.Context())
+		if body != nil {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
 
-	return ts
+		next.ServeHTTP(w, r)
+	})
 }
 
 // binaryDatabase returns the --database value of the database the backend
