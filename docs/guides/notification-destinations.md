@@ -197,6 +197,8 @@ deliveries of the subscription as `docs/guides/chat-notifications.md` shows.
 The server checks the access tokens of the service principals of a namespace
 each hour. A token that expires in 14 days or less gives one
 `service-token.expiry-warning`, and a second one when 3 days or less are left.
+A token that was already that close to its expiry when you made it gives no
+warning for that level, so a token for one pipeline run gives none.
 Subscribe a destination to the warnings:
 
 ```sh
@@ -210,7 +212,10 @@ principal in `principal.subject`. To stop the warnings, rotate the token: see
 [Access tokens](access-tokens.md).
 
 A subscription receives the warnings only while its creator has
-`namespace:manage-principal-tokens` on the namespace. A warning about a personal
+`namespace:manage-principal-tokens` on the namespace. If the creator loses this
+permission while a warning waits for delivery, the server suspends the whole
+subscription, and a person must resume it. To keep other notifications apart
+from this, use a separate subscription for the warnings. A warning about a personal
 access token never goes to a destination of a namespace. A service principal of
 the installation belongs to no namespace, so its tokens give no warning.
 

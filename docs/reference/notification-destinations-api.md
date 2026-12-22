@@ -259,12 +259,13 @@ level and expiry time. `object` is the namespace, `objectId` is its ID and
 | `token.expires-at` | The expiry time in RFC 3339 |
 | `level` | `soon` at 14 days or less, with the severity `warning`. `imminent` at 3 days or less, with the severity `critical` |
 | `principal.id` | The ID of the service principal |
-| `principal.subject` | The subject of the service principal |
+| `principal.subject` | The subject of the service principal. Empty when it contains the prefix of a token secret |
 
 The creator of a subscription needs `namespace:read` and
 `namespace:manage-principal-tokens` on the namespace to receive it. The check
 skips a token that is revoked, disabled or replaced by a rotation, and the
-tokens of a disabled service principal. It skips the tokens that a client gets
+tokens of a disabled service principal. It skips a level that the token already
+had when a person or a pipeline made it. It skips the tokens that a client gets
 by an exchange. The primary installation of the namespace sends the warning.
 
 ### Personal token warnings
