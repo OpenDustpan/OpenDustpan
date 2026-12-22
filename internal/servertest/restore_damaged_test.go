@@ -462,7 +462,8 @@ func TestRestoreStopsWhenTooManyStateBlobsAreMissing(t *testing.T) {
 // match: bytes that are not sealed, a flipped byte, a truncated blob, and the
 // sealed bytes of the other workspace. The restore stops before any change of
 // the live data, the error of the restore answer names the key and the next
-// step, and the live blob keeps its bytes.
+// step, and the live blob keeps its bytes. After the wrong file is moved away,
+// the same restore writes the good sealed bytes back, and every state reads.
 func TestRestoreStopsAtSealedStateThatDoesNotOpen(t *testing.T) {
 	t.Parallel()
 
@@ -506,6 +507,22 @@ func TestRestoreStopsAtSealedStateThatDoesNotOpen(t *testing.T) {
 		if got := readFile(t, r.root, r.victim); !bytes.Equal(got, tc.bytes) {
 			t.Fatalf("%s: live blob after the restore = %d bytes, want the bytes that it held", tc.name, len(got))
 		}
+
+		// The way out with no copy of the blob store: move the wrong file away
+		// and restore again. The backup holds the sealed bytes of the state.
+		if err := r.root.Rename(r.victim, "moved-away"); err != nil {
+			t.Fatalf("%s: move the live blob away: %v", tc.name, err)
+		}
+
+		if again := runRestore(t, r.c, r.backupID); again.State != string(backup.RestoreSucceeded) {
+			t.Fatalf("%s: restore after the move = %q (%s), want succeeded", tc.name, again.State, again.Error)
+		}
+
+		if got := readFile(t, r.root, r.victim); !bytes.Equal(got, r.first) {
+			t.Fatalf("%s: live blob after the move = %d bytes, want its first bytes", tc.name, len(got))
+		}
+
+		r.mustStatesRead(t, tc.name)
 	}
 }
 
