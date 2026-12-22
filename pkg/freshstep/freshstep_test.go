@@ -23,6 +23,7 @@ import (
 func freshCallees() []string {
 	return []string{
 		"Fresh",
+		"CheckSignIn",
 		"RequireFresh",
 		"requireFresh",
 		"checkFreshAuth",
@@ -48,11 +49,12 @@ func freshCallSites() []freshSite {
 	return []freshSite{
 		// The checks that a Guard wraps: the Guard asks the policy first.
 		{"pkg/dustpan/dustpan.go", "tokenFreshCheck", "Fresh"},
+		{"pkg/dustpan/dustpan.go", "tokenFreshCheck", "CheckSignIn"},
 		{"internal/trustrulesvc/service.go", "Service.checkFresh", "Fresh"},
-		{"internal/api/issuer/freshness.go", "Handler.freshCheck", "Fresh"},
-		{"internal/api/profile/freshness.go", "Handler.freshCheck", "Fresh"},
-		{"internal/api/pulumi/freshness.go", "Handler.freshCheck", "Fresh"},
-		{"internal/api/tfe/freshness.go", "Handler.freshCheck", "Fresh"},
+		{"internal/api/issuer/freshness.go", "Handler.freshCheck", "CheckSignIn"},
+		{"internal/api/profile/freshness.go", "Handler.freshCheck", "CheckSignIn"},
+		{"internal/api/pulumi/freshness.go", "Handler.freshCheck", "CheckSignIn"},
+		{"internal/api/tfe/freshness.go", "Handler.freshCheck", "CheckSignIn"},
 
 		// The proof of a person, which the setting does not turn off: the
 		// first administrator, a passkey change, a local-user reset and a

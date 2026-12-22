@@ -14,4 +14,6 @@ const (
 	// SignInStartPrefix starts the path of the start of a sign-in, before the
 	// provider.
 	SignInStartPrefix = "/api/server/sign-in/"
+	// LocalSignInPath is the route of the password sign-in of a local user.
+	LocalSignInPath = "/api/dustpan/v1/sign-in/password"
 )

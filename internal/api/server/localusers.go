@@ -43,7 +43,7 @@ import (
 
 // Paths of the local user routes.
 const (
-	localSignInPath          = "/api/dustpan/v1/sign-in/password"
+	localSignInPath          = sessionauth.LocalSignInPath
 	localUsersPath           = "/api/dustpan/v1/local-users"
 	localUserRedeemPath      = "/api/dustpan/v1/local-users/redeem"
 	localUserPolicyPath      = "/api/dustpan/v1/local-users/policy"

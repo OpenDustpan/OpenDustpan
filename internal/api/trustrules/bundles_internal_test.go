@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/trustrule"
 )
 
@@ -178,7 +179,9 @@ func TestBundleVersionDeleteRefusesAVersionBelowOne(t *testing.T) {
 	// A fresh console session, so that only the version guard refuses the
 	// request: without the guard, the write runs and reaches the store.
 	ctx := sessionauth.WithSession(t.Context())
-	ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{At: guardNow(), Provider: "local"})
+	ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{
+		At: guardNow(), Provider: "local", Fresh: sessionauth.FreshFact{}, Owner: session.Owner{},
+	})
 
 	r := httptest.NewRequestWithContext(ctx, http.MethodDelete, "/x", http.NoBody)
 	r.SetPathValue("bundle", string(bundles.bundle.ID))

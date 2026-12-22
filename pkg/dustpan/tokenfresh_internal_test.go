@@ -12,17 +12,22 @@ import (
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
+// noChecker is a server with no console sign-in.
+func noChecker() *sessionauth.Checker { return nil }
+
 // TestTokenFreshCheck sends hostile contexts to the check of the fresh step
 // guard of the access token service: each one is refused with a denial.
 func TestTokenFreshCheck(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, time.November, 23, 12, 0, 0, 0, time.UTC)
-	check := tokenFreshCheck(nil, func() time.Time { return now }, slog.New(slog.DiscardHandler))
+	check := tokenFreshCheck(nil, noChecker, func() time.Time { return now }, slog.New(slog.DiscardHandler))
 
 	signedIn := func(at time.Time) func(context.Context) context.Context {
 		return func(ctx context.Context) context.Context {
-			return sessionauth.WithSignIn(sessionauth.WithSession(ctx), sessionauth.SignIn{At: at, Provider: "test"})
+			return sessionauth.WithSignIn(sessionauth.WithSession(ctx), sessionauth.SignIn{
+				At: at, Provider: "test", Fresh: sessionauth.FreshFact{}, Owner: session.Owner{},
+			})
 		}
 	}
 
@@ -36,7 +41,9 @@ func TestTokenFreshCheck(t *testing.T) {
 		{
 			name: "sign-in with no session", refuse: true,
 			with: func(ctx context.Context) context.Context {
-				return sessionauth.WithSignIn(ctx, sessionauth.SignIn{At: now, Provider: "test"})
+				return sessionauth.WithSignIn(ctx, sessionauth.SignIn{
+					At: now, Provider: "test", Fresh: sessionauth.FreshFact{}, Owner: session.Owner{},
+				})
 			},
 		},
 		{name: "old sign-in", with: signedIn(now.Add(-session.DefaultFreshAuth - time.Second)), refuse: true},
@@ -61,5 +68,45 @@ func TestTokenFreshCheck(t *testing.T) {
 				t.Fatalf("check: err = %v, want identity.ErrDenied", err)
 			}
 		})
+	}
+}
+
+// silentSessions is a session service that no test reaches.
+type silentSessions struct{}
+
+func (silentSessions) Authenticate(context.Context, session.Secret) (session.Match, error) {
+	return session.Match{}, session.ErrUnauthenticated
+}
+
+// TestTokenFreshCheckAsksTheRule checks that the access token service refuses a
+// new sign-in that the rule of built-in MFA refuses, as if the handler had let
+// it pass.
+func TestTokenFreshCheckAsksTheRule(t *testing.T) {
+	t.Parallel()
+
+	for verdict, refuse := range map[sessionauth.StepVerdict]bool{
+		sessionauth.StepPassed: false, sessionauth.StepStale: true, sessionauth.StepNoFactor: true,
+	} {
+		checker, err := sessionauth.New(silentSessions{}, nil)
+		if err != nil {
+			t.Fatalf("checker: %v", err)
+		}
+
+		checker.SetStepRule(
+			func(context.Context, sessionauth.SignIn, time.Duration) (sessionauth.StepVerdict, error) {
+				return verdict, nil
+			})
+
+		check := tokenFreshCheck(
+			nil, func() *sessionauth.Checker { return checker }, time.Now, slog.New(slog.DiscardHandler),
+		)
+
+		ctx := sessionauth.WithSignIn(sessionauth.WithSession(t.Context()), sessionauth.SignIn{
+			At: time.Now(), Provider: "local", Fresh: sessionauth.FreshFact{}, Owner: session.Owner{},
+		})
+
+		if err := check(ctx, "alice"); errors.Is(err, identity.ErrDenied) != refuse || (err != nil) != refuse {
+			t.Errorf("verdict %d: err = %v, want a refusal %t", verdict, err, refuse)
+		}
 	}
 }

@@ -244,6 +244,10 @@ func keepDenied(err error) (problem.Problem, bool) {
 // console session, or a reveal with no fresh authentication check, fails
 // closed.
 func freshErrors(err error) (problem.Problem, bool) {
+	if p, ok := problem.FactorStep(err); ok {
+		return p, true
+	}
+
 	switch {
 	case errors.Is(err, errFreshStepRequired), errors.Is(err, profile.ErrFreshRequired):
 		return problem.New(

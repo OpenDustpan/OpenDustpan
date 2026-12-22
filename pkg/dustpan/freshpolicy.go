@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strconv"
 
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
@@ -33,7 +34,9 @@ func tokenFreshGuardOf(cfg *settings) (freshstep.Guard, error) {
 		return freshstep.Guard{}, err
 	}
 
-	return freshstep.NewGuard(freshPolicyOf(cfg), tokenFreshCheck(policies, cfg.now, cfg.logger))
+	return freshstep.NewGuard(freshPolicyOf(cfg), tokenFreshCheck(
+		policies, func() *sessionauth.Checker { return cfg.sessionCookies }, cfg.now, cfg.logger,
+	))
 }
 
 // freshPolicyOf returns the policy that each layer asks before it needs a

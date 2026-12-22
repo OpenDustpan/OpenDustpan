@@ -115,6 +115,11 @@ the methods and the answers.
 A passkey or a TOTP code after the password gives a fresh step. A recovery code
 signs the person in, but gives no fresh step.
 
+While built-in MFA and `freshAuthEnabled` are on, a new access token and the
+reveal of a secret need this fresh step. For a person with a second factor, a
+session that started with a password alone gets 403 with
+`mfa.fresh-step-required` and the path of a new sign-in.
+
 ## Limits
 
 - A pending sign-in takes 4 attempts. The fifth attempt ends it, also with a

@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/trustrule"
 )
 
@@ -55,7 +56,9 @@ func (f *failingStore) Update(
 func freshContext(ctx context.Context, at time.Time) context.Context {
 	ctx = sessionauth.WithSession(ctx)
 
-	return sessionauth.WithSignIn(ctx, sessionauth.SignIn{At: at, Provider: "password"})
+	return sessionauth.WithSignIn(ctx, sessionauth.SignIn{
+		At: at, Provider: "password", Fresh: sessionauth.FreshFact{}, Owner: session.Owner{},
+	})
 }
 
 func fixtureWithStore(t *testing.T) (fixture, *failingStore, time.Time) {

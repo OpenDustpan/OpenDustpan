@@ -140,7 +140,9 @@ func (c bundleGuardCase) contextOf(t *testing.T) context.Context {
 		at := exchangeNow().Add(-session.DefaultFreshAuth - time.Minute)
 		ctx := sessionauth.WithSession(t.Context())
 
-		return sessionauth.WithSignIn(ctx, sessionauth.SignIn{At: at, Provider: "password"})
+		return sessionauth.WithSignIn(ctx, sessionauth.SignIn{
+			At: at, Provider: "password", Fresh: sessionauth.FreshFact{}, Owner: session.Owner{},
+		})
 	case "fresh":
 		return freshSessionContext(t)
 	default:

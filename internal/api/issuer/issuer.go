@@ -156,6 +156,10 @@ func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status i
 // issuerErrors maps the errors of the issuer service and of the fresh sign-in
 // that a change of a setting needs.
 func issuerErrors(err error) (problem.Problem, bool) {
+	if p, ok := problem.FactorStep(err); ok {
+		return p, true
+	}
+
 	switch {
 	case errors.Is(err, errFreshStepRequired), errors.Is(err, profile.ErrFreshRequired):
 		return problem.New(

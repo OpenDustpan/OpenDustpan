@@ -25,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 const (
@@ -338,7 +339,9 @@ func withTestSession(h http.Handler) http.Handler {
 
 		if v := r.Header.Get(sessionHeader); v == "1" || v == "old" {
 			ctx := sessionauth.WithSession(r.Context())
-			ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{At: at, Provider: "local"})
+			ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{
+				At: at, Provider: "local", Fresh: sessionauth.FreshFact{}, Owner: session.Owner{},
+			})
 			r = r.WithContext(ctx)
 		}
 

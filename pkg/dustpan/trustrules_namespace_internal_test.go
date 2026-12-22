@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/trustrule"
 )
 
@@ -99,7 +100,9 @@ func freshContext(t *testing.T) context.Context {
 	t.Helper()
 
 	return sessionauth.WithSignIn(
-		sessionauth.WithSession(t.Context()), sessionauth.SignIn{At: trustNamespaceNow(), Provider: "test"},
+		sessionauth.WithSession(t.Context()), sessionauth.SignIn{
+			At: trustNamespaceNow(), Provider: "test", Fresh: sessionauth.FreshFact{}, Owner: session.Owner{},
+		},
 	)
 }
 

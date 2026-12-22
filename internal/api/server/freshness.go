@@ -103,9 +103,7 @@ type freshGuardKey struct{}
 // fresh step guard of a service sees them.
 func (h *Handler) withFreshness(ctx context.Context) context.Context {
 	if caller, ok := ctx.Value(sessionKey{}).(sessionCaller); ok {
-		ctx = sessionauth.WithSignIn(sessionauth.WithSession(ctx), sessionauth.SignIn{
-			At: caller.Match.Session.AuthTime, Provider: caller.Match.Session.Provider,
-		})
+		ctx = sessionauth.WithSignIn(sessionauth.WithSession(ctx), sessionauth.SignInOf(&caller))
 	}
 
 	ctx = context.WithValue(ctx, freshnessKey{}, h.checkFreshAuth)
@@ -313,7 +311,10 @@ func (h *Handler) checkSignInFreshness(r *http.Request) error {
 		window: window.duration(),
 	}
 
-	verdict, facts, err := h.stepVerdict(r, &caller, h.signIn.sessions.Now(), window.duration())
+	verdict, facts, err := h.stepVerdict(
+		r.Context(), sessionauth.SignInOf(&caller), h.signIn.sessions.Now(), window.duration(),
+		func() (bool, error) { return h.hasFactor(r, &caller) },
+	)
 	if err != nil {
 		// Fail closed: a lookup that cannot answer gives no step.
 		return fmt.Errorf("check the fresh step: %w", err)
