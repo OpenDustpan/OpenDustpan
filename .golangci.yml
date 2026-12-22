@@ -287,6 +287,7 @@ linters:
             - "**/pkg/outputshare/**"
             - "**/pkg/savedview/**"
             - "**/pkg/jobtoken/**"
+            - "**/internal/jobclaim/**"
             - "**/pkg/unitsettings/**"
             - "**/pkg/preferences/**"
             - "**/pkg/setting/**"
