@@ -4941,7 +4941,8 @@ func pkg/launcher.NewOperationPod(t *pkg/launcher.PodTemplate) (pkg/launcher.Ope
 func pkg/launcher.OpenTofuAnswer(host string, serverURL string, token string) ([]byte, error)
 func pkg/launcher.OpenTofuConfig() []byte
 func pkg/launcher.Parse(argv []string) (pkg/launcher.Args, error)
-func pkg/launcher.ParseProxyFlags(rest []string) (string, pkg/tlspolicy.Policy, error)
+func pkg/launcher.ParseForwardFlags(rest []string) (pkg/launcher.ForwardFlags, error)
+func pkg/launcher.ParseProxyFlags(rest []string) (pkg/launcher.ProxyFlags, error)
 func pkg/launcher.PodRefusalCodes() []pkg/launcher.PodRefusalCode
 func pkg/launcher.PulumiCredentials(serverURL string, token string) ([]byte, error)
 func pkg/launcher.ReadHandoff(f *os.File) (string, error)
@@ -6805,6 +6806,7 @@ type pkg/launcher.Disposition string
 type pkg/launcher.Emit func(masked []byte) error
 type pkg/launcher.EnvInput struct{Path string; Home string; Tmp string; Dustpan map[string]string; Step map[string]string; Tool map[string]string}
 type pkg/launcher.ExitCode int
+type pkg/launcher.ForwardFlags struct{Listen string; Socket string}
 type pkg/launcher.Masker interface{Add(value []byte) error; Close() error; Mask(p []byte) error}
 type pkg/launcher.MemoryVolume interface{Prepare(dir string) (string, error)}
 type pkg/launcher.Mode string
@@ -6818,6 +6820,7 @@ type pkg/launcher.PodRefusalCode string
 type pkg/launcher.PodRefusalError struct{Code pkg/launcher.PodRefusalCode; Detail string}
 type pkg/launcher.PodTemplate struct{ShareProcessNamespace bool; HostNetwork bool; HostPID bool; HostIPC bool; ServiceAccount string; AutomountServiceAccountToken bool; SeccompRuntimeDefault bool; FSGroup int64; SupplementalGroups []int64; OtherFields []string; EphemeralContainers []pkg/launcher.PodContainer; InitContainers []pkg/launcher.PodContainer; Containers []pkg/launcher.PodContainer; Volumes []pkg/launcher.PodVolume}
 type pkg/launcher.PodVolume struct{Name string; Kind pkg/launcher.VolumeKind; Medium string; SizeLimit int64}
+type pkg/launcher.ProxyFlags struct{Listen string; Socket string; TLS pkg/tlspolicy.Policy}
 type pkg/launcher.SharedCheck string
 type pkg/launcher.SharedRefusalError struct{Check pkg/launcher.SharedCheck; Name string}
 type pkg/launcher.StepUser struct{UID uint32 "json:\"uid\""; GID uint32 "json:\"gid\""}
@@ -7445,7 +7448,7 @@ type pkg/runner.Rotation struct{Runner string; Signer string; Next pkg/runner.Ke
 type pkg/runner.Runner struct{ID string; Pool string; Namespace pkg/namespace.Name; Name string; Kind pkg/runner.Kind; Isolation pkg/runner.Isolation; Labels map[string]string; Release pkg/runner.Release; Key pkg/runner.Key; PreviousKey pkg/runner.Key; RotatedAt time.Time; JoinedWith string; Draining bool; RetiredAt time.Time; LastSeenAt time.Time; JoinedAt time.Time}
 type pkg/runner.Sandbox interface{Check(ctx context.Context) error; Isolation() pkg/runner.Isolation; Start(ctx context.Context, spec pkg/runner.SandboxSpec, handoffToken io.Reader) (pkg/runner.SandboxHandle, error)}
 type pkg/runner.SandboxHandle interface{Destroy(ctx context.Context) error; Interrupt(ctx context.Context) error; Wait(ctx context.Context) (int, error)}
-type pkg/runner.SandboxSpec struct{Name string; Image string; Args []string; Env []string; Deadline time.Duration; Grace time.Duration; MemoryVolumeSize int64; CPU int; Memory int64; StepUID uint32; StepGID uint32}
+type pkg/runner.SandboxSpec struct{Name string; Image string; Args []string; Env []string; ProxySocket string; Deadline time.Duration; Grace time.Duration; MemoryVolumeSize int64; CPU int; Memory int64; StepUID uint32; StepGID uint32}
 type pkg/runner.ServiceAccounts struct{Own string; Sweep string; Default string; Allowed []string; Previews []string}
 type pkg/runner.Session struct{ID string; Kind pkg/runner.SessionKind; Operation string; Token int64; Runner string; Key pkg/runner.Key; CreatedAt time.Time; StepUser *pkg/runner.StepUser}
 type pkg/runner.SessionCancel struct{Requested bool; At time.Time}
