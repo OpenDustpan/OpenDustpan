@@ -27,6 +27,10 @@ func (s *Store) AddPasskey(ctx context.Context, p mfa.Passkey, generation uint64
 	}
 
 	return s.changePasskeys(ctx, p.PersonID, generation, e, func(q *db.Queries) error {
+		if err := endCodeOfFactor(ctx, q, p.PersonID, e); err != nil {
+			return err
+		}
+
 		return passkeystore.AddPasskey(ctx, passkeyTx{q: q}, p)
 	})
 }

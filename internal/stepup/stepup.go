@@ -689,8 +689,8 @@ type TOTPRemoval struct {
 // that ended before its use.
 const ActionEnrollmentCodeRevoked = "enrollment-code.revoked"
 
-// EnrollmentCodeEnded returns the entry of the enrollment code codeID that a
-// confirm with the entry cause ended.
+// EnrollmentCodeEnded returns the entry of the enrollment code codeID that the
+// add of a factor with the entry cause ended.
 func EnrollmentCodeEnded(cause audit.Entry, codeID string) audit.Entry {
 	e := cause
 	e.Action = ActionEnrollmentCodeRevoked

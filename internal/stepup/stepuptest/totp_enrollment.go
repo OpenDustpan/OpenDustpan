@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -20,6 +21,7 @@ type EnrollmentStore interface {
 	TOTPStore
 	mfa.EnrollmentCodeStore
 	session.PrincipalStateStore
+	AddPasskey(ctx context.Context, p mfa.Passkey, generation uint64, e audit.Entry) (uint64, error)
 	DisablePrincipal(ctx context.Context, id string, e audit.Entry) error
 }
 
@@ -30,6 +32,7 @@ func RunTOTPEnrollment(t *testing.T, newStore func(t *testing.T) EnrollmentStore
 	for name, test := range map[string]func(t *testing.T, s EnrollmentStore){
 		"an enroll of a break-glass account or a disabled person fails with ErrInvalid": testEnrollNotEnrollable,
 		"a confirm deletes the open enrollment code with an entry":                      testConfirmEndsCode,
+		"an add of a passkey deletes the open enrollment code and the pending factor":   testPasskeyEndsCode,
 		"a refused confirm keeps the open enrollment code":                              testRefusedConfirmKeepsCode,
 		"a new session generation deletes the pending factor only":                      testBumpEndsPending,
 	} {
@@ -90,8 +93,14 @@ func testConfirmEndsCode(t *testing.T, s EnrollmentStore) {
 		t.Fatalf("confirm: %v", got.err)
 	}
 	wantErr(t, "code after the confirm", errOf(s.EnrollmentCodeOf(t.Context(), personOne)), mfa.ErrNotFound)
-	// The entry of the code comes with the entry of the confirm.
-	entries := wantTOTPEntries(t, s, got.success, 2)
+	wantCodeEnded(t, s, got.success)
+}
+
+// wantCodeEnded fails unless one of the two entries about object is the end of
+// the code enc-1.
+func wantCodeEnded(t *testing.T, s EnrollmentStore, object string) {
+	t.Helper()
+	entries := wantTOTPEntries(t, s, object, 2)
 	n := 0
 	for i := range entries {
 		if entries[i].Action == stepup.ActionEnrollmentCodeRevoked && slices.ContainsFunc(entries[i].Changes,
@@ -102,6 +111,29 @@ func testConfirmEndsCode(t *testing.T, s EnrollmentStore) {
 	if n != 1 {
 		t.Fatalf("entries of the ended code = %d, want 1", n)
 	}
+}
+
+func testPasskeyEndsCode(t *testing.T, s EnrollmentStore) {
+	t.Helper()
+	newPerson(t, s, "prn-admin")
+	f := newFixture(t, s, personOne, factorOne)
+	openCode(t, s)
+	f.enroll(factorTwo, []byte{2})
+	var key mfa.Passkey
+	key.ID, key.PersonID, key.Name, key.CreatedAt = "pky-1", personOne, "laptop", totpAt(0)
+	key.CredentialID, key.PublicKey = []byte("credential-1"), mfatest.ValidPublicKey()
+	const object = "passkey:pky-1"
+	_, err := s.AddPasskey(t.Context(), key, 9, serverSuccessEntry(object, totpAt(entrySecond)))
+	wantErr(t, "add with another generation", err, session.ErrGenerationChanged)
+	if _, err = s.EnrollmentCodeOf(t.Context(), personOne); err != nil {
+		t.Fatalf("code after a refused add: %v", err)
+	}
+	if _, err = s.AddPasskey(t.Context(), key, 0, serverSuccessEntry(object, totpAt(entrySecond))); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	wantErr(t, "code after the add", errOf(s.EnrollmentCodeOf(t.Context(), personOne)), mfa.ErrNotFound)
+	wantErr(t, "pending factor after the add", errOf(s.PendingTOTP(t.Context(), personOne)), stepup.ErrNotFound)
+	wantCodeEnded(t, s, object)
 }
 
 func testRefusedConfirmKeepsCode(t *testing.T, s EnrollmentStore) {

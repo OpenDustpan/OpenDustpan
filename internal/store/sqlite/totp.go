@@ -164,7 +164,7 @@ func (s *Store) ConfirmTOTP(
 			return err
 		}
 
-		if err := endCodeOfConfirm(ctx, q, c.PersonID, e); err != nil {
+		if err := endCodeOfFactor(ctx, q, c.PersonID, e); err != nil {
 			return err
 		}
 
@@ -197,10 +197,10 @@ func totpRefusal(err error) error {
 	return err
 }
 
-// endCodeOfConfirm deletes the open enrollment code of the person personID, who
-// confirms a factor with the entry e, and appends the entry of its end. So an
+// endCodeOfFactor deletes the open enrollment code of the person personID, who
+// adds a factor with the entry e, and appends the entry of its end. So an
 // unused code cannot add a factor after a later removal or reset.
-func endCodeOfConfirm(ctx context.Context, q *db.Queries, personID string, e audit.Entry) error {
+func endCodeOfFactor(ctx context.Context, q *db.Queries, personID string, e audit.Entry) error {
 	var ended personEntries
 
 	err := endEnrollmentCode(ctx, q, personID, &ended, func(old mfa.EnrollmentCode) audit.Entry {
