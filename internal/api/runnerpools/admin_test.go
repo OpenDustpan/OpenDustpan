@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -351,6 +352,60 @@ func TestRunnerManagement(t *testing.T) {
 		if !entries[string(want)] {
 			t.Errorf("audit log has no entry for %s", want)
 		}
+	}
+}
+
+// TestRunnerListNamesTheNetwork joins a runner of each isolation of a machine.
+func TestRunnerListNamesTheNetwork(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t)
+
+	status, body := e.admin(http.MethodPost, "/api/dustpan/v1/namespaces/acme/runner-pools",
+		map[string]any{"name": "prod", "purpose": "jobs", "isolation": []string{"gvisor", "process"}})
+	if status != http.StatusCreated {
+		t.Fatalf("create pool = %d %s, want 201", status, body)
+	}
+
+	var pool struct {
+		ID string `json:"id"`
+	}
+
+	decode(t, body, &pool)
+
+	want := map[string]string{"gvisor": "separate", "process": "host"}
+	for isolation := range want {
+		r := e.newRunner(isolation)
+		r.isolation = runner.Isolation(isolation)
+
+		if status, body = r.join(pool.ID, e.joinToken(pool.ID)); status != http.StatusOK {
+			t.Fatalf("join with %s = %d %s", isolation, status, body)
+		}
+	}
+
+	status, body = e.admin(http.MethodGet, "/api/dustpan/v1/namespaces/acme/runner-pools/prod/runners", nil)
+	if status != http.StatusOK {
+		t.Fatalf("list runners = %d %s", status, body)
+	}
+
+	type entry struct {
+		Isolation string `json:"isolation"`
+		Network   string `json:"network"`
+	}
+
+	var list struct {
+		Runners []entry `json:"runners"`
+	}
+
+	decode(t, body, &list)
+
+	got := map[string]string{}
+	for _, r := range list.Runners {
+		got[r.Isolation] = r.Network
+	}
+
+	if !maps.Equal(got, want) {
+		t.Errorf("the networks are %v, want %v", got, want)
 	}
 }
 

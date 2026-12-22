@@ -60,6 +60,30 @@ func (k Isolation) Valid() bool {
 	}
 }
 
+// Network names the network that a step of a runner uses.
+type Network string
+
+// The networks of the isolation kinds.
+const (
+	// NetworkHost is the network of the machine of the runner. A step can reach
+	// localhost, the local network and the metadata service of a cloud machine.
+	NetworkHost Network = "host"
+	// NetworkSeparate is a network of the sandbox or the pod. It is not an
+	// egress limit: it can have a route to other networks.
+	NetworkSeparate Network = "separate"
+)
+
+// Network returns the network of a step on the isolation k. A kind that this
+// package does not know gives NetworkHost, so that a reader never sees a
+// boundary that nobody checked.
+func (k Isolation) Network() Network {
+	if k == IsolationKubernetes || k == IsolationFirecracker || k == IsolationGVisor {
+		return NetworkSeparate
+	}
+
+	return NetworkHost
+}
+
 // Fits reports whether a runner of the kind r can use the isolation k: a
 // Kubernetes coordinator uses IsolationKubernetes only, and a machine
 // coordinator uses the other kinds.

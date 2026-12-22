@@ -42,6 +42,13 @@ The message never repeats the value that you sent. These are the valid values:
 | `gitCredentials.mode` | `none`, `forge` or `custom`. |
 | `podCheck` | `designed` or `strict`. An empty value takes `designed`. The answer always shows the value in effect. See [the pod of an operation](runners.md#parts-that-the-cluster-adds). |
 
+A step on a runner with the isolation `process` uses the network of the
+machine. It can reach the services on localhost, the local network, and the
+metadata service of a cloud machine, which can give it the cloud credentials of
+the machine. List `process` only for tests and for a developer machine. On a
+cloud machine, give the machine no cloud role, or use `gvisor`. The runner list
+shows `"network": "host"` for such a runner.
+
 ## List the pools
 
 List the pools of the namespace with the CLI:
