@@ -85,7 +85,7 @@ The answer is `{"job": {"id": "job-..."}}` and a `Location` header with the path
 of the job.
 
 The server writes a denied audit entry for each fire that a permission, a
-policy, a gate, a freeze or the job limit refuses. It writes one also for a
+policy, a gate, a freeze, the job limit or a missing runner pool refuses. It writes one also for a
 `repository` that is not valid, such as a URL with credentials. The entry has the
 same reason as the entry of a refused [job start](jobs-api.md), and never the
 repository. Repeated refusals can share one entry.
