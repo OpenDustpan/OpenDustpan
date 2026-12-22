@@ -320,7 +320,7 @@ func (l *look) failed(ctx context.Context, what string, err error) error {
 	l.c.cfg.Logger.WarnContext(ctx, "write-back cleanup stopped", slog.String("job", string(l.job.ID)),
 		slog.String("call", what), slog.String("error", durable.ErrorClass(err)))
 
-	e := l.entry("the cleanup cannot see the branch: " + reasonConnection)
+	e := l.entry("the cleanup stopped: " + reasonConnection)
 	e.Outcome = audit.OutcomeFailure
 
 	return l.unseen(ctx, reasonConnection, e)
