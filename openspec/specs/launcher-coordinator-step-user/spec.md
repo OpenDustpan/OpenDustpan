@@ -1,7 +1,7 @@
 # launcher-coordinator-step-user Specification
 
 ## Purpose
-This capability covers the step user of a machine runner in the shared coordinator code: the check of the step user, the two flags on the command line of the launcher, the refusal of a claim before its sandbox starts, the release of that claim with its audit entry, and the bound of 3 refusals of a phase. A runner operator reads each refusal in the job log and in the audit log. It stops at the runner binary: the setting of the step user and the sandbox adapters are not in this repository. No test runs the launcher in a gVisor sandbox yet.
+This capability covers the step user of a machine runner in the shared coordinator code: the check of the step user, the two flags on the command line of the launcher, the refusal of a claim before its sandbox starts, the release of that claim with its audit entry, and the bound of 3 refusals of a phase. A runner operator reads each refusal in the audit log. Only a refusal before the sandbox starts is also in the job log: an exit of the launcher with 64 to 67 is in the audit log only. It stops at the runner binary: the setting of the step user and the sandbox adapters are not in this repository. No test runs the launcher in a gVisor sandbox yet.
 
 ## Requirements
 
@@ -99,11 +99,15 @@ If the release of a refused claim fails, the coordinator SHALL log one line with
 
 ### Requirement: Bound on refusals
 
-The release of a job phase with `step-user-refused` or `launcher-exit` SHALL add 1 to `job.Phase.Refusals` in the transaction of the release. The third refusal SHALL fail the phase in the same transaction with the reason `the runner refused this phase 3 times.`, and the audit entry SHALL have release `phase-failed` (rev2, lead, 2026-12-06).
+The release of a job phase with `step-user-refused` or `launcher-exit` SHALL add 1 to `job.Phase.Refusals` in the transaction of the release. When no cancel of the job is requested, the third refusal SHALL fail the phase in the same transaction with the reason `the runner refused this phase 3 times.`, and the audit entry SHALL have release `phase-failed` (rev2, lead, 2026-12-06).
 
 #### Scenario: third refusal
 - **WHEN** a runner releases the same phase with `step-user-refused` 3 times
 - **THEN** the phase fails with the reason `the runner refused this phase 3 times.`, and no claim of the phase follows
+
+#### Scenario: third refusal during a cancel
+- **WHEN** a runner releases the same phase with `step-user-refused` for the third time after a cancel of the job was requested
+- **THEN** the job ends canceled, and its reason is not `the runner refused this phase 3 times.`
 
 #### Scenario: second refusal
 - **WHEN** a runner releases the same phase with `step-user-refused` 2 times
