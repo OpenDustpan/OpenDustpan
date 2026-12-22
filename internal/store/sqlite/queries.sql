@@ -3196,6 +3196,16 @@ RETURNING provider, nonce, verifier, return_path, created_at_ms, expires_at_ms, 
 -- name: PruneSignInRequests :execrows
 DELETE FROM sign_in_requests WHERE expires_at_ms <= ?;
 
+-- name: DeleteEndedAssertion :execrows
+DELETE FROM used_assertions WHERE provider_id = ? AND assertion_digest = ? AND until_ms <= ?;
+
+-- name: InsertUsedAssertion :execrows
+INSERT INTO used_assertions (provider_id, assertion_digest, until_ms) VALUES (?, ?, ?)
+ON CONFLICT DO NOTHING;
+
+-- name: PruneUsedAssertions :execrows
+DELETE FROM used_assertions WHERE until_ms <= ?;
+
 -- name: DeleteEndedTicket :execrows
 DELETE FROM used_tickets WHERE provider_id = ? AND ticket_digest = ? AND until_ms <= ?;
 

@@ -350,6 +350,7 @@ const pkg/backup.TableTrustBundleVersions untyped string = "trust_bundle_version
 const pkg/backup.TableTrustBundles untyped string = "trust_bundles"
 const pkg/backup.TableTrustRules untyped string = "trust_rules"
 const pkg/backup.TableUnitState untyped string = "unit_state"
+const pkg/backup.TableUsedAssertions untyped string = "used_assertions"
 const pkg/backup.TableUsedTickets untyped string = "used_tickets"
 const pkg/backup.TableWorkspaceClaimTouches untyped string = "workspace_claim_touches"
 const pkg/backup.TableWorkspaceClaims untyped string = "workspace_claims"

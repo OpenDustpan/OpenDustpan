@@ -572,9 +572,14 @@ func pgNameLockControlTables() []pgCopyTable {
 			orderBy: []string{"id"},
 		},
 		{
+			table:   backup.TableUsedAssertions,
+			columns: []string{pgColProviderID, "assertion_digest", "until_ms"},
+			orderBy: []string{pgColProviderID, "assertion_digest"},
+		},
+		{
 			table:   backup.TableUsedTickets,
-			columns: []string{"provider_id", "ticket_digest", "until_ms"},
-			orderBy: []string{"provider_id", "ticket_digest"},
+			columns: []string{pgColProviderID, "ticket_digest", "until_ms"},
+			orderBy: []string{pgColProviderID, "ticket_digest"},
 		},
 	}
 }

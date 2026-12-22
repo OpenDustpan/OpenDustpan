@@ -899,6 +899,7 @@ var keepControlStatements = []string{
 	`DELETE FROM main.blob_delete_leases`,
 	`DELETE FROM main.name_locks`,
 	`DELETE FROM main.name_lock_key`,
+	`DELETE FROM main.used_assertions`,
 	`DELETE FROM main.used_tickets`,
 	`INSERT INTO main.durable_operations (` + durableOperationColumns + `) ` +
 		`SELECT ` + qualifiedColumns(durableOperationColumns, "l") + ` FROM live.durable_operations AS l ` +
@@ -955,6 +956,8 @@ var keepControlStatements = []string{
 		`SELECT holder, expires_at_ms FROM live.blob_delete_leases`,
 	`INSERT INTO main.name_locks (` + nameLockColumns + `) SELECT ` + nameLockColumns + ` FROM live.name_locks`,
 	`INSERT INTO main.name_lock_key (id, key) SELECT id, key FROM live.name_lock_key`,
+	`INSERT INTO main.used_assertions (provider_id, assertion_digest, until_ms) ` +
+		`SELECT provider_id, assertion_digest, until_ms FROM live.used_assertions`,
 	`INSERT INTO main.used_tickets (provider_id, ticket_digest, until_ms) ` +
 		`SELECT provider_id, ticket_digest, until_ms FROM live.used_tickets`,
 }

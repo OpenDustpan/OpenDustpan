@@ -4128,6 +4128,24 @@ func (q *Queries) DeleteDriftResult(ctx context.Context, arg DeleteDriftResultPa
 	return err
 }
 
+const deleteEndedAssertion = `-- name: DeleteEndedAssertion :execrows
+DELETE FROM used_assertions WHERE provider_id = ? AND assertion_digest = ? AND until_ms <= ?
+`
+
+type DeleteEndedAssertionParams struct {
+	ProviderID      string
+	AssertionDigest string
+	UntilMs         int64
+}
+
+func (q *Queries) DeleteEndedAssertion(ctx context.Context, arg DeleteEndedAssertionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteEndedAssertion, arg.ProviderID, arg.AssertionDigest, arg.UntilMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteEndedProfileOpenSessions = `-- name: DeleteEndedProfileOpenSessions :execrows
 DELETE FROM profile_open_sessions
 WHERE (namespace_id, id) IN (
@@ -16877,6 +16895,25 @@ func (q *Queries) InsertUnmanagedTarget(ctx context.Context, arg InsertUnmanaged
 	return result.RowsAffected()
 }
 
+const insertUsedAssertion = `-- name: InsertUsedAssertion :execrows
+INSERT INTO used_assertions (provider_id, assertion_digest, until_ms) VALUES (?, ?, ?)
+ON CONFLICT DO NOTHING
+`
+
+type InsertUsedAssertionParams struct {
+	ProviderID      string
+	AssertionDigest string
+	UntilMs         int64
+}
+
+func (q *Queries) InsertUsedAssertion(ctx context.Context, arg InsertUsedAssertionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertUsedAssertion, arg.ProviderID, arg.AssertionDigest, arg.UntilMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const insertWorkspaceBlameItem = `-- name: InsertWorkspaceBlameItem :exec
 INSERT INTO workspace_blame_items (workspace_id, state_version_id, ordinal, opaque, lineage_changed, resource_count)
 VALUES (?, ?, ?, ?, ?, ?)
@@ -27107,6 +27144,18 @@ DELETE FROM sign_in_requests WHERE expires_at_ms <= ?
 
 func (q *Queries) PruneSignInRequests(ctx context.Context, expiresAtMs int64) (int64, error) {
 	result, err := q.db.ExecContext(ctx, pruneSignInRequests, expiresAtMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const pruneUsedAssertions = `-- name: PruneUsedAssertions :execrows
+DELETE FROM used_assertions WHERE until_ms <= ?
+`
+
+func (q *Queries) PruneUsedAssertions(ctx context.Context, untilMs int64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pruneUsedAssertions, untilMs)
 	if err != nil {
 		return 0, err
 	}

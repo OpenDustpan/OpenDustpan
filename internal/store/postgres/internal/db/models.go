@@ -1817,6 +1817,12 @@ type UpdateJournalSequence struct {
 	Sha256   []byte
 }
 
+type UsedAssertion struct {
+	ProviderID      string
+	AssertionDigest string
+	UntilMs         int64
+}
+
 type UsedTicket struct {
 	ProviderID   string
 	TicketDigest string
