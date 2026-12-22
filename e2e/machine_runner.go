@@ -275,6 +275,7 @@ func (m *MachineRunner) runLauncher(
 			}),
 			Env: nil, Deadline: w.Deadline.Std(), Grace: w.Grace.Std(), MemoryVolumeSize: 0, CPU: 0, Memory: 0,
 			StepUID: 0, StepGID: 0,
+			ProxySocket: "", // The coordinator sets the socket of the claim.
 		},
 		Handoff: strings.NewReader(token), Log: m,
 	})

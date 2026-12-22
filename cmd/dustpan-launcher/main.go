@@ -191,6 +191,11 @@ func sweepHelperMode(args *launcher.Args, stderr io.Writer) launcher.ExitCode {
 
 // runMode runs one claimed phase.
 func runMode(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
+	drop := func() error { return dropCapabilities(log) }
+	if code := dropWithoutStepUser(args.StepUser, log, drop); code != launcher.ExitOK {
+		return code
+	}
+
 	return runModeWith(args, log, run.Run, probeIsolation)
 }
 
