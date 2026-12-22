@@ -66,12 +66,14 @@ const LocalProviderID = "local"
 // ReservedProviderID reports whether no identity provider can have id. The
 // subject of a person starts with the provider ID and a colon, and the server
 // uses these prefixes for its own subjects: the dev person, the housekeeping
-// principals, the local users, the service principals of a namespace, a sign-in
-// with no person ("sign-in:<provider ID>") and the system. A provider with such an ID could name one of them in
-// the audit log.
+// principals, an identity provider and a SCIM token that remove members, the
+// local users, the service principals of a namespace, a sign-in with no person
+// ("sign-in:<provider ID>"), the system and a refused access token. A provider
+// with such an ID could name one of them in the audit log.
 func ReservedProviderID(id string) bool {
 	switch id {
-	case DevProviderID, LocalProviderID, "housekeeping", "namespace-principal", "sign-in", "system":
+	case DevProviderID, LocalProviderID, "housekeeping", "identity-provider", "namespace-principal",
+		"scim-token", "sign-in", "system", "token":
 		return true
 	default:
 		return false

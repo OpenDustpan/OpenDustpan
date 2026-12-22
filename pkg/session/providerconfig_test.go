@@ -104,15 +104,18 @@ func TestProviderConfigValidate(t *testing.T) {
 }
 
 // TestReservedProviderIDCoversTheReservedSubjects proves that no provider ID
-// composes a subject that the principal rules reserve. A new reserved prefix
-// needs its first part in ReservedProviderID.
+// composes a subject that the principal rules reserve, or a subject that the
+// server writes to the audit log for itself. A new prefix needs its first part
+// in ReservedProviderID.
 func TestReservedProviderIDCoversTheReservedSubjects(t *testing.T) {
 	t.Parallel()
 
 	purposes := principal.HousekeepingPurposes()
-	subjects := make([]string, 0, len(purposes)+4)
+	subjects := make([]string, 0, len(purposes)+8)
 	subjects = append(subjects, principal.DevAdminSubject, principal.LocalSubjectPrefix+"alice",
-		identity.NamespaceServicePrefix+"acme", principal.NamespaceSubjectPrefix+"prn-1")
+		identity.NamespaceServicePrefix+"acme", string(principal.RemovalSourceIdentityProvider)+":corp",
+		string(principal.RemovalSourceSCIMToken)+":scim-1", "sign-in:corp", "token:unknown",
+		principal.NamespaceSubjectPrefix+"prn-1")
 
 	for _, p := range purposes {
 		subjects = append(subjects, p.Subject())

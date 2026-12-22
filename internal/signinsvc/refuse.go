@@ -281,7 +281,8 @@ func (s *Service) disableRefusal(ctx context.Context, req *Request, err error) e
 	}
 
 	return s.refuse(ctx, req, &refusal{
-		reason: reason, answer: AnswerFailed, idpSubject: req.Assertion.Subject, cause: req.MethodErr,
+		reason: reason, answer: AnswerFailed, idpSubject: req.Assertion.Subject,
+		cause: errors.Join(req.MethodErr, err),
 	})
 }
 

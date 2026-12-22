@@ -170,8 +170,11 @@ func TestRefusalNamesNoReservedSubject(t *testing.T) {
 	}{
 		{id: "housekeeping", cause: nil},
 		{id: "namespace-principal", cause: nil},
+		{id: "identity-provider", cause: nil},
+		{id: "scim-token", cause: nil},
 		{id: "sign-in", cause: nil},
 		{id: "system", cause: nil},
+		{id: "token", cause: nil},
 		{id: session.DevProviderID, cause: nil},
 		{id: session.LocalProviderID, cause: nil},
 		{id: "corp", cause: fmt.Errorf("sign in: %w", principal.ErrReservedSubject)},
