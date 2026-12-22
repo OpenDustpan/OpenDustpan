@@ -22,6 +22,12 @@ func RepositoryName(conn forge.Forge, repository string) (string, bool) {
 		return "", false
 	}
 
+	// Defense in depth: the check of a code location refuses a user part too. This
+	// check stays so that a new caller cannot name a repository with a credential.
+	if u.User != nil {
+		return "", false
+	}
+
 	name := strings.TrimSuffix(strings.Trim(u.Path, "/"), gitSuffix)
 
 	return name, isGitAddress(conn, name, u)

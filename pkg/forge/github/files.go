@@ -114,7 +114,7 @@ func (f *gitHub) BranchHead(ctx context.Context, repo, branch string) (string, e
 		return "", err
 	}
 
-	head, err := f.branchHead(ctx, r, bearer, branch, f.notFound)
+	head, err := f.headOfBranch(ctx, r, bearer, branch, f.notFound)
 	if err != nil {
 		return "", f.forget(r, err)
 	}

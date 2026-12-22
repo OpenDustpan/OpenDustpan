@@ -146,7 +146,7 @@ func (f *gitHub) commitAfterMove(
 	conflict := fmt.Errorf("%w: the branch moved after the base commit", forge.ErrConflict)
 
 	for range maxMoves {
-		head, err := f.branchHead(ctx, r, bearer, req.Branch, f.commitStatus)
+		head, err := f.headOfBranch(ctx, r, bearer, req.Branch, f.commitStatus)
 		if err != nil {
 			return forge.Commit{}, err
 		}
@@ -795,7 +795,7 @@ func (f *gitHub) startBranch(ctx context.Context, r repoName, bearer string, req
 		return err
 	}
 
-	head, err := f.branchHead(ctx, r, bearer, req.Branch, f.commitStatus)
+	head, err := f.headOfBranch(ctx, r, bearer, req.Branch, f.commitStatus)
 	if err != nil {
 		return err
 	}
@@ -807,9 +807,9 @@ func (f *gitHub) startBranch(ctx context.Context, r repoName, bearer string, req
 	return nil
 }
 
-// branchHead returns the commit at the head of the branch. status maps the
+// headOfBranch returns the commit at the head of the branch. status maps the
 // status of the answer.
-func (f *gitHub) branchHead(
+func (f *gitHub) headOfBranch(
 	ctx context.Context, r repoName, bearer, branch string, status func(response) error,
 ) (string, error) {
 	resp, err := f.send(ctx, call{
