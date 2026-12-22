@@ -98,7 +98,12 @@ func (h *Handler) recordStepGitRefusals(
 		return nil
 	}
 
-	ctx := r.Context()
+	// A launcher can close the connection between two appends. With the context
+	// of the request, that append would fail and give the write of the limiter
+	// back, so aborted ends would fill the log. Only the store or the timeout
+	// can make these appends fail.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), handoffAuditTimeout)
+	defer cancel()
 
 	key := denylimit.Key{
 		Principal: c.session.ID, Action: source.ActionFetch, Kind: gitRefusalKeyKind, Scope: step,

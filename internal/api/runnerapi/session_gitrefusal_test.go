@@ -488,6 +488,100 @@ func TestStepEndGitRefusalFlushesTheLimiter(t *testing.T) {
 	t.Fatalf("entries = %+v, want the count 2 of the other key", log.serverEntries())
 }
 
+// abortingAudit ends the request after each append of a refused git request, and
+// fails an append whose context is done, as a store does.
+type abortingAudit struct {
+	*testAudit
+
+	t *testing.T
+}
+
+func (a abortingAudit) Append(ctx context.Context, fence namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return audit.Entry{}, fmt.Errorf("append of the test: %w", err)
+	}
+
+	if e.Action == "source:fetch" {
+		defer endRequest(ctx, a.t)
+	}
+
+	return a.testAudit.Append(ctx, fence, e)
+}
+
+func (a abortingAudit) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return audit.Entry{}, fmt.Errorf("append of the test: %w", err)
+	}
+
+	return a.testAudit.AppendServer(ctx, e)
+}
+
+// TestStepEndGitRefusalAbortedRequest proves that a launcher cannot get around
+// the limiter with requests that it aborts. The request ends after the first
+// append. Each entry of the end is still written, one time, and the counts that
+// the limiter holds for other keys are written too. More aborted ends in the
+// same minute write nothing, and the next window reports their number.
+//
+// Removal test: append with the context of the request, and the end answers 503
+// with a part of its entries.
+func TestStepEndGitRefusalAbortedRequest(t *testing.T) {
+	t.Parallel()
+
+	const repeats = 4
+
+	var ahead atomic.Int64
+
+	limiter := denylimit.New(limiterConfig(0, func() time.Time {
+		return time.Now().Add(time.Duration(ahead.Load()))
+	}))
+
+	for range 3 {
+		limiter.Allow(denylimit.Key{Principal: "other", Action: "other:action", Kind: "k", Scope: "s"})
+	}
+
+	s, log := newAuditedSessionEnvWith(t, wiringBackends()[0], func(cfg *runnerapi.Config) {
+		base, ok := cfg.Audit.(*testAudit)
+		if !ok {
+			t.Error("the handler has no test audit log")
+		}
+
+		cfg.Audit = abortingAudit{testAudit: base, t: t}
+		cfg.DenialLimiter = limiter
+	})
+	l := s.launch()
+	refusals := manyGitRefusals(3)
+
+	l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
+
+	ahead.Add(int64(2 * denylimit.DefaultWindow))
+
+	for range 1 + repeats {
+		l.expect(t, "aborted end", gitRefusalEnd(l, refusals), http.StatusNoContent, "")
+	}
+
+	got := log.gitRefusalEntries()
+	if len(got) != len(refusals) {
+		t.Fatalf("aborted ends wrote %d entries, want %d", len(got), len(refusals))
+	}
+
+	for i, g := range refusals {
+		checkGitRefusalEntry(t, s, l, &got[i], g)
+	}
+
+	flushed := slices.ContainsFunc(log.serverEntries(), func(e audit.Entry) bool { return e.Action == "other:action" })
+	if !flushed {
+		t.Fatal("the count of the other key has no entry")
+	}
+
+	ahead.Add(int64(2 * denylimit.DefaultWindow))
+	l.expect(t, "end in the next window", gitRefusalEnd(l, refusals), http.StatusNoContent, "")
+
+	got = log.gitRefusalEntries()
+	if len(got) != 2*len(refusals) || !holdsChange(got[len(got)-1], "suppressed", strconv.Itoa(repeats)) {
+		t.Fatalf("entries after the next window = %+v, want the count %d of the held ends", got, repeats)
+	}
+}
+
 // TestGitRefusalChangesHostileText sends hostile text straight to the step that
 // writes the repository and the connection in an entry, as if each check before
 // it failed. The entry holds no hidden character and at most the limit of a

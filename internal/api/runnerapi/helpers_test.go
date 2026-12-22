@@ -459,11 +459,34 @@ func serve(t *testing.T, s stores, opts serveOptions) (*runnerapi.Handler, *http
 			r.RemoteAddr = addr
 		}
 
-		mux.ServeHTTP(w, r)
+		// A fake of a store can end the request while the handler runs, as a
+		// client that closes the connection does.
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+
+		mux.ServeHTTP(w, r.WithContext(context.WithValue(ctx, endRequestKey{}, cancel)))
 	}))
 	t.Cleanup(srv.Close)
 
 	return h, srv, claimer
+}
+
+// endRequestKey is the key of the context value that ends the request.
+type endRequestKey struct{}
+
+// endRequest cancels the context of the request that ctx comes from, also when
+// ctx has no cancel of its own.
+func endRequest(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	cancel, ok := ctx.Value(endRequestKey{}).(context.CancelFunc)
+	if !ok {
+		t.Error("the context comes from no request of the test server")
+
+		return
+	}
+
+	cancel()
 }
 
 // configFor returns the configuration of the handler that serve builds, with
