@@ -468,7 +468,7 @@ func testWorkerPreBackupKeepsJournal(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
 	r := newWorkerRigOf(t, newStore, seedItemKeysOnly)
-	updates, ref, update, lost := r.runJournaledUpdate(t)
+	run := r.runJournaledUpdate(t)
 
 	// The backup before a restore accepts one missing blob in a small store, so
 	// the item key of the update is the only one.
@@ -481,9 +481,53 @@ func testWorkerPreBackupKeepsJournal(t *testing.T, newStore RestoreFactory) {
 		t.Fatalf("shred the seeded item key: %v", err)
 	}
 
-	if err = r.live.Store.Delete(t.Context(), lost); err != nil {
-		t.Fatalf("delete the item key blob %s: %v", lost, err)
+	if err = r.live.Store.Delete(t.Context(), run.keyBlob); err != nil {
+		t.Fatalf("delete the item key blob %s: %v", run.keyBlob, err)
 	}
+
+	r.restoreAwayJournal(t, run)
+
+	row := r.restoreWithKey(t, r.key)
+	if row.State != backup.RestoreSucceeded || row.DevReport == nil || row.DevReport.UnprovenKey == nil ||
+		row.DevReport.UnprovenKey.ItemKeys != 1 {
+		t.Fatalf("restore of the backup before a restore = %q (%s) with the report %+v, "+
+			"want succeeded with one item key that nothing proves", row.State, row.Error, row.DevReport)
+	}
+
+	run.requireJournaledState(t, "after the restore")
+
+	if _, err = run.updates.Cancel(t.Context(), run.ref, run.update); err != nil {
+		t.Fatalf("cancel update %s: %v", run.update, err)
+	}
+
+	run.requireJournaledState(t, "after the cancel")
+}
+
+// journaledRun is a running update whose journal is the only record of the
+// resource journaledURN.
+type journaledRun struct {
+	updates *stack.Updates
+	keyBlob blob.Key
+	update  stack.UpdateID
+	ref     stack.Ref
+}
+
+// requireJournaledState proves that the state of the stack holds the resource
+// of the journal.
+func (j journaledRun) requireJournaledState(t *testing.T, when string) {
+	t.Helper()
+
+	got, err := j.updates.Export(t.Context(), j.ref)
+	if err != nil || !bytes.Contains(got.Deployment, []byte(journaledURN)) {
+		t.Fatalf("export the state of update %s %s = %q, %v, want the resource %s: "+
+			"when an item key seals the journal, %s", j.update, when, got.Deployment, err, journaledURN, changeKindList)
+	}
+}
+
+// restoreAwayJournal restores the seeded backup, which has no update, and
+// selects the backup that the restore made before it.
+func (r *workerRig) restoreAwayJournal(t *testing.T, run journaledRun) {
+	t.Helper()
 
 	a := r.service(
 		t,
@@ -495,40 +539,16 @@ func testWorkerPreBackupKeepsJournal(t *testing.T, newStore RestoreFactory) {
 		t.Fatalf("first restore = %q (%s), want succeeded", first.State, first.Error)
 	}
 
-	if _, err := updates.Get(t.Context(), ref, update); err == nil {
+	if _, err := run.updates.Get(t.Context(), run.ref, run.update); err == nil {
 		t.Fatal("the update is there after the first restore, so the case proves nothing")
 	}
 
 	r.backupID = first.PreBackupID
-
-	row := r.restoreWithKey(t, r.key)
-	if row.State != backup.RestoreSucceeded || row.DevReport == nil || row.DevReport.UnprovenKey == nil ||
-		row.DevReport.UnprovenKey.ItemKeys != 1 {
-		t.Fatalf("restore of the backup before a restore = %q (%s) with the report %+v, "+
-			"want succeeded with one item key that nothing proves", row.State, row.Error, row.DevReport)
-	}
-
-	got, err := updates.Export(t.Context(), ref)
-	if err != nil || !bytes.Contains(got.Deployment, []byte(journaledURN)) {
-		t.Fatalf("export the journaled state of update %s = %q, %v, want the resource %s: "+
-			"when an item key seals the journal, %s", update, got.Deployment, err, journaledURN, changeKindList)
-	}
-
-	if _, err := updates.Cancel(t.Context(), ref, update); err != nil {
-		t.Fatalf("cancel update %s: %v", update, err)
-	}
-
-	got, err = updates.Export(t.Context(), ref)
-	if err != nil || !bytes.Contains(got.Deployment, []byte(journaledURN)) {
-		t.Fatalf("export after the cancel of update %s = %q, %v, want the resource %s",
-			update, got.Deployment, err, journaledURN)
-	}
 }
 
 // runJournaledUpdate starts an update in the live store of the rig and stores a
-// resource in its journal. It returns the update service, the stack, the update
-// and the blob of its item key.
-func (r *workerRig) runJournaledUpdate(t *testing.T) (*stack.Updates, stack.Ref, stack.UpdateID, blob.Key) {
+// resource in its journal.
+func (r *workerRig) runJournaledUpdate(t *testing.T) journaledRun {
 	t.Helper()
 
 	ns, err := r.st.GetNamespace(t.Context(), "acme")
@@ -537,7 +557,7 @@ func (r *workerRig) runJournaledUpdate(t *testing.T) (*stack.Updates, stack.Ref,
 	}
 
 	st := newStack(ns.Name, "web", "prod")
-	if err := r.st.CreateStack(t.Context(), st, ns.Fence()); err != nil {
+	if err = r.st.CreateStack(t.Context(), st, ns.Fence()); err != nil {
 		t.Fatalf("create stack: %v", err)
 	}
 
@@ -584,7 +604,7 @@ func (r *workerRig) runJournaledUpdate(t *testing.T) (*stack.Updates, stack.Ref,
 	}
 
 	for _, batch := range journaledResource() {
-		if err := updates.AppendJournal(t.Context(), st.Ref, u.ID, started.Token, []byte(batch)); err != nil {
+		if err = updates.AppendJournal(t.Context(), st.Ref, u.ID, started.Token, []byte(batch)); err != nil {
 			t.Fatalf("append journal: %v", err)
 		}
 	}
@@ -599,7 +619,9 @@ func (r *workerRig) runJournaledUpdate(t *testing.T) (*stack.Updates, stack.Ref,
 		t.Fatalf("item key of update %s: %v", u.ID, err)
 	}
 
-	return updates, st.Ref, u.ID, itemKeyBlobKey(t, keyBlobs, ns.ID, record)
+	return journaledRun{
+		updates: updates, keyBlob: itemKeyBlobKey(t, keyBlobs, ns.ID, record), update: u.ID, ref: st.Ref,
+	}
 }
 
 // errNoInstallationKeys reports a store with no installation data keys.

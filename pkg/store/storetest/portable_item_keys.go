@@ -109,20 +109,28 @@ func testPortablePeekItemKey(t *testing.T, newStore PortableFactory) {
 
 	sink, sum, files := exportPortable(t, src)
 
-	requireItemKeyVisits(t, dst, sink.read, files, items, ns.ID, refs)
-	refuseIncompleteItemKeyFiles(t, dst, sink.read, files)
-	refuseHostileItemKeyRow(t, dst, sink, sum, files, ns.ID)
+	peek := itemKeyPeek{dst: dst, open: sink.read, files: files}
+
+	requireItemKeyVisits(t, peek, items, ns.ID, refs)
+	refuseIncompleteItemKeyFiles(t, peek)
+	refuseHostileItemKeyRow(t, peek, sink, sum, ns.ID)
+}
+
+// itemKeyPeek is a store that reads the item keys of an exported backup.
+type itemKeyPeek struct {
+	dst   backup.KeyPeeker
+	open  backup.PortableOpener
+	files []backup.PortableFile
 }
 
 // requireItemKeyVisits proves that dst reads the records of refs, and only
 // them, for the wrapper kek-live, and none for a wrapper with no live record.
 func requireItemKeyVisits(
-	t *testing.T, dst backup.KeyPeeker, open backup.PortableOpener, files []backup.PortableFile,
-	items secret.ItemKeyStore, ns namespace.ID, refs []secret.ItemRef,
+	t *testing.T, peek itemKeyPeek, items secret.ItemKeyStore, ns namespace.ID, refs []secret.ItemRef,
 ) {
 	t.Helper()
 
-	got, owners, err := itemKeyVisits(t, dst, open, files, "kek-live")
+	got, owners, err := itemKeyVisits(t, peek.dst, peek.open, peek.files, "kek-live")
 	if err != nil || !slices.Equal(owners, []namespace.ID{ns, ns}) {
 		t.Fatalf("item keys of kek-live = %+v in %v, %v, want 2 in %s", got, owners, err, ns)
 	}
@@ -139,7 +147,7 @@ func requireItemKeyVisits(
 	}
 
 	for _, wrapper := range []string{"kek-shredded", "kek-unknown"} {
-		if got, _, err := itemKeyVisits(t, dst, open, files, wrapper); err != nil || len(got) != 0 {
+		if got, _, err := itemKeyVisits(t, peek.dst, peek.open, peek.files, wrapper); err != nil || len(got) != 0 {
 			t.Errorf("item keys of %q = %+v, %v, want none", wrapper, got, err)
 		}
 	}
@@ -147,18 +155,16 @@ func requireItemKeyVisits(
 
 // refuseIncompleteItemKeyFiles proves that a file list without a table that the
 // read needs is ErrCorrupt.
-func refuseIncompleteItemKeyFiles(
-	t *testing.T, dst backup.KeyPeeker, open backup.PortableOpener, files []backup.PortableFile,
-) {
+func refuseIncompleteItemKeyFiles(t *testing.T, peek itemKeyPeek) {
 	t.Helper()
 
 	for name, list := range map[string][]backup.PortableFile{
 		"no list":            nil,
 		"an empty list":      {},
-		"no item_keys file":  withoutTable(files, "item_keys"),
-		"no namespaces file": withoutTable(files, "namespaces"),
+		"no item_keys file":  withoutTable(peek.files, "item_keys"),
+		"no namespaces file": withoutTable(peek.files, "namespaces"),
 	} {
-		if _, _, err := itemKeyVisits(t, dst, open, list, "kek-live"); !errors.Is(err, backup.ErrCorrupt) {
+		if _, _, err := itemKeyVisits(t, peek.dst, peek.open, list, "kek-live"); !errors.Is(err, backup.ErrCorrupt) {
 			t.Errorf("item keys in a backup with %s: err = %v, want ErrCorrupt", name, err)
 		}
 	}
@@ -166,7 +172,7 @@ func refuseIncompleteItemKeyFiles(
 
 // refuseHostileItemKeyRow proves that a row that no store writes is ErrCorrupt.
 func refuseHostileItemKeyRow(
-	t *testing.T, dst backup.KeyPeeker, sink *portableSink, sum backup.Summary, files []backup.PortableFile, ns namespace.ID,
+	t *testing.T, peek itemKeyPeek, sink *portableSink, sum backup.Summary, ns namespace.ID,
 ) {
 	t.Helper()
 
@@ -177,11 +183,11 @@ func refuseHostileItemKeyRow(
 		"blob_size": 60, "blob_md5": base64.StdEncoding.EncodeToString(make([]byte, 16)), "blob_attempt": "../../x",
 	}
 	edited, descs, _ := AddPortableRows(
-		t, map[string][]byte{table: sink.files[table].Bytes()}, files, sum, "item_keys", row,
+		t, map[string][]byte{table: sink.files[table].Bytes()}, peek.files, sum, "item_keys", row,
 	)
 	sink.files[table] = bytes.NewBuffer(edited[table])
 
-	if got, _, err := itemKeyVisits(t, dst, sink.read, descs, "kek-hostile"); !errors.Is(err, backup.ErrCorrupt) ||
+	if got, _, err := itemKeyVisits(t, peek.dst, peek.open, descs, "kek-hostile"); !errors.Is(err, backup.ErrCorrupt) ||
 		len(got) != 0 {
 		t.Errorf("a hostile item key row = %+v, %v, want no visit and ErrCorrupt", got, err)
 	}

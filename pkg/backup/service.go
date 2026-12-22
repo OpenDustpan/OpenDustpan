@@ -1172,42 +1172,8 @@ func (s *Service) backup(ctx context.Context, run backupRun) error {
 			slog.String("backup", id.String()), slog.Int("blobs", n), slog.String("first", exported.sum.Unverified[0]))
 	}
 
-	// The refusal comes before the first copy and before the manifest, so a
-	// refused backup leaves no manifest that a restore would accept as
-	// complete.
-	if boundErr := refuseUnverified(exported.sum.Unverified, s.unverifiedLimit()); boundErr != nil {
-		s.logger.WarnContext(ctx, "backup refused: the data names too many blobs without a check value",
-			slog.String("backup", id.String()), slog.Int("blobs", len(exported.sum.Unverified)),
-			slog.Int("limit", s.unverifiedLimit()))
-
-		return boundErr
-	}
-
-	// A registry file above a limit that a restore applies stops the backup
-	// here too, before the first copy and before the manifest. Defense in
-	// depth: the store collector checks the same limits, and this check does
-	// not rely on it, so an exporter that does not check cannot write a
-	// manifest that no restore accepts.
-	if limitErr := CheckRegistryFileLimits(exported.sum.RegistryFiles); limitErr != nil {
-		s.logger.WarnContext(ctx, "backup refused: a registry file is above the limit of a restore",
-			slog.String("backup", id.String()))
-
-		return limitErr
-	}
-
-	// The reader of a manifest refuses the same lists of key IDs, so the backup
-	// stops here, before the first copy, and not at its restore.
-	if idErr := checkWrapperIDs(exported.sum.WrapperIDs); idErr != nil {
-		s.logger.WarnContext(ctx, "backup refused: a restore does not accept its key-encryption key IDs",
-			slog.String("backup", id.String()), slog.Int("keys", len(exported.sum.WrapperIDs)))
-
-		return fmt.Errorf("backup %s: the stored keys: %w", id, idErr)
-	}
-
-	// The export refuses a key that a restore would refuse, so a poisoned row
-	// cannot make this backup and every later one unrestorable.
-	if keyErr := checkExportKeys(id, exported.sum.Blobs); keyErr != nil {
-		return keyErr
+	if refusal := s.refuseExport(ctx, id, exported.sum); refusal != nil {
+		return refusal
 	}
 
 	ordered, err := s.orderExportedBlobs(ctx, id, exported.sum.Blobs)
@@ -1245,6 +1211,46 @@ func (s *Service) backup(ctx context.Context, run backupRun) error {
 		sha:       exported.sha,
 		prefix:    run.prefix,
 	})
+}
+
+// refuseExport refuses an export whose lists no restore accepts. It runs before
+// the first copy and before the manifest.
+func (s *Service) refuseExport(ctx context.Context, id ID, sum Summary) error {
+	// The refusal comes before the first copy and before the manifest, so a
+	// refused backup leaves no manifest that a restore would accept as
+	// complete.
+	if boundErr := refuseUnverified(sum.Unverified, s.unverifiedLimit()); boundErr != nil {
+		s.logger.WarnContext(ctx, "backup refused: the data names too many blobs without a check value",
+			slog.String("backup", id.String()), slog.Int("blobs", len(sum.Unverified)),
+			slog.Int("limit", s.unverifiedLimit()))
+
+		return boundErr
+	}
+
+	// A registry file above a limit that a restore applies stops the backup
+	// here too, before the first copy and before the manifest. Defense in
+	// depth: the store collector checks the same limits, and this check does
+	// not rely on it, so an exporter that does not check cannot write a
+	// manifest that no restore accepts.
+	if limitErr := CheckRegistryFileLimits(sum.RegistryFiles); limitErr != nil {
+		s.logger.WarnContext(ctx, "backup refused: a registry file is above the limit of a restore",
+			slog.String("backup", id.String()))
+
+		return limitErr
+	}
+
+	// The reader of a manifest refuses the same lists of key IDs, so the backup
+	// stops here, before the first copy, and not at its restore.
+	if idErr := checkWrapperIDs(sum.WrapperIDs); idErr != nil {
+		s.logger.WarnContext(ctx, "backup refused: a restore does not accept its key-encryption key IDs",
+			slog.String("backup", id.String()), slog.Int("keys", len(sum.WrapperIDs)))
+
+		return fmt.Errorf("backup %s: the stored keys: %w", id, idErr)
+	}
+
+	// The export refuses a key that a restore would refuse, so a poisoned row
+	// cannot make this backup and every later one unrestorable.
+	return checkExportKeys(id, sum.Blobs)
 }
 
 // orderExportedBlobs orders the blob references of the export of backup id
@@ -2478,12 +2484,22 @@ func parseManifest(id ID, data []byte) (Manifest, error) {
 		return Manifest{}, fmt.Errorf("backup %s: %w", id, ErrManifestKindInvalid)
 	}
 
+	if err := checkManifestLists(manifest); err != nil {
+		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w", id, err)
+	}
+
+	return manifest, nil
+}
+
+// checkManifestLists refuses a manifest with a list that no backup of this
+// server writes.
+func checkManifestLists(manifest Manifest) error {
 	// The descriptors name the objects that Check, restore and the key peek
 	// read. Check their names here, before any object is opened. The rows of
 	// each table file are counted again when the data is staged, in both
 	// dialects.
 	if _, err := indexPortableDescriptors(manifest.SQLFiles); err != nil {
-		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w", id, err)
+		return err
 	}
 
 	// Defense in depth: staging counts the rows that it loads and compares
@@ -2491,22 +2507,22 @@ func parseManifest(id ID, data []byte) (Manifest, error) {
 	// loads nothing, refuses a manifest whose totals do not match its table
 	// files, and so that a restore refuses it before it opens an object.
 	if err := checkManifestPins(manifest); err != nil {
-		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w", id, err)
+		return err
 	}
 
 	// A changed manifest can name IDs of any length and number, and the errors
 	// of a restore name them.
 	if err := checkWrapperIDs(manifest.WrapperIDs); err != nil {
-		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w", id, err)
+		return err
 	}
 
 	if err := validDamaged(manifest.Damaged); err != nil {
-		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w: %w", id, err, ErrCorrupt)
+		return fmt.Errorf("%w: %w", err, ErrCorrupt)
 	}
 
 	if err := damagedOnce(manifest); err != nil {
-		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w: %w", id, err, ErrCorrupt)
+		return fmt.Errorf("%w: %w", err, ErrCorrupt)
 	}
 
-	return manifest, nil
+	return nil
 }

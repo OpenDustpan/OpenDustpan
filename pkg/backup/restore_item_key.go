@@ -149,8 +149,12 @@ func (f *itemKeyFinder) visit(ns namespace.ID, record secret.ItemKey) {
 		if f.found.other == "" && !isLogOrPlan(record.Ref.Kind) {
 			f.found.other = record.ID
 		}
-	case f.found.missing == "":
-		f.found.missing = live.String()
+	default:
+		// The blob is in no list, so the backup proves nothing about it. Each
+		// such blob refuses, and the error names the first one.
+		if f.found.missing == "" {
+			f.found.missing = live.String()
+		}
 	}
 }
 
@@ -215,8 +219,13 @@ func (c backupKeyCheck) openItemKey(ctx context.Context, open PortableOpener) (U
 		// Defense in depth: the store adapter refuses a record of an unknown
 		// kind too. This check stays so that a new kind does not pass before
 		// isLogOrPlan names it.
-		return none, fmt.Errorf("the backup holds no copy of the item key %s, which is not the key of a log or a plan, "+
-			"so the restore cannot check the key-encryption key %q: %w", found.other, c.key.ID(), ErrCorrupt)
+		return none, fmt.Errorf(
+			"the backup holds no copy of the item key %s, which is not the key of a log or a plan, "+
+				"so the restore cannot check the key-encryption key %q: %w",
+			found.other,
+			c.key.ID(),
+			ErrCorrupt,
+		)
 	default:
 		return UnprovenKey{WrapperID: c.key.ID(), ItemKeys: found.notHeld}, nil
 	}

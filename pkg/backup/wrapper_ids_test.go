@@ -41,7 +41,7 @@ func hostileWrapperIDs() map[string][]string {
 func requireShortCorrupt(t *testing.T, err error) {
 	t.Helper()
 
-	if !errors.Is(err, backup.ErrCorrupt) {
+	if err == nil || !errors.Is(err, backup.ErrCorrupt) {
 		t.Fatalf("err = %.300v, want ErrCorrupt", err)
 	}
 
