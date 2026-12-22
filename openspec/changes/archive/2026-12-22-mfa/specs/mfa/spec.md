@@ -2,7 +2,7 @@
 
 ### Requirement: require-mfa-password-signin
 
-While built-in MFA is on, the server SHALL create a pending sign-in and no session for a correct local or LDAP password when the person has a factor, when require MFA is on, or when an SSO provider exists and the password sign-in is on.
+While built-in MFA is on, the server SHALL create a pending sign-in and no session for a correct local or LDAP password when the person has a factor, when require MFA is on, or when an SSO provider exists and the password sign-in is on. While a person with no factor cannot enroll one at the sign-in, the server SHALL refuse to turn require MFA on, in the settings API and at the start, and SHALL ignore a stored value that turns it on.
 
 #### Scenario: Password only
 - **WHEN** built-in MFA is on, require MFA is on and a person gives a correct password
