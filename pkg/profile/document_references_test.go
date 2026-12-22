@@ -3,6 +3,8 @@ package profile_test
 import (
 	"fmt"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -54,5 +56,39 @@ func TestRoutingChangesWithManyReferencesToOneValue(t *testing.T) {
 
 	if got := end.TotalAlloc - start.TotalAlloc; got > limit {
 		t.Errorf("the comparison asked for %d MiB, want at most %d", got>>20, limit>>20)
+	}
+}
+
+// TestRoutingChangesKeepsPathsApart changes a value that one block reads, while
+// another block, or the same one, reads a path that looks like it: an empty key
+// and the whole tree, and a key that holds a NUL byte, a dot or a backslash.
+func TestRoutingChangesKeepsPathsApart(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		decoy, read, want string
+	}{
+		"empty key and the whole tree": {`values[""]`, `values`, "values"},
+		"NUL in a key":                 {`values["a\x00b"]`, `values.a.b`, "values.a.b"},
+		"dot in a key":                 {`values["a.b"]`, `values.a.b`, "values.a.b"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			doc := func(value, blocks string) *profile.Document {
+				return mustDoc(t, "schemaVersion: 1\nvalues: {a: {b: "+value+"}}\nproviders:\n"+blocks)
+			}
+			decoy, read := strconv.Quote("${"+tc.decoy+"}"), strconv.Quote("${"+tc.read+"}")
+
+			for where, blocks := range map[string]string{
+				"two blocks": "  p: {use: x/y, with: {t: " + decoy + "}}\n  q: {use: x/y, with: {t: " + read + "}}\n",
+				"one block":  "  p: {use: x/y, with: {t: " + decoy + ", u: " + read + "}}\n",
+			} {
+				got := profile.RoutingChanges(doc("old", blocks), doc("new", blocks))
+				if !slices.Contains(got, tc.want) {
+					t.Errorf("%s: changes = %q, want %q", where, got, tc.want)
+				}
+			}
+		})
 	}
 }

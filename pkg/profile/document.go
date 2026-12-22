@@ -265,9 +265,10 @@ func RoutingChanges(before, after *Document) []string {
 
 	tainted := map[string][]string{}
 
-	// A value that a block reads goes to a provider or to a rotator. A value that an export reads goes to the job proxy, to a file, to an
-	// environment variable or to the configuration of a tool. A change of
-	// such a value changes where a secret goes.
+	// A value that a block reads goes to a provider or to a rotator. A value
+	// that an export reads goes to the job proxy, to a file, to an environment
+	// variable or to the configuration of a tool. A change of such a value
+	// changes where a secret goes.
 	for _, doc := range []*Document{b, a} {
 		readers := slices.Concat(blocksOf(doc, topProviders), blocksOf(doc, topRotators), routedExports(doc))
 		maps.Copy(tainted, doc.taint(readers))
@@ -537,7 +538,9 @@ func (d *Document) taint(readers []*yaml.Node) map[string][]string {
 		p := queue[0]
 		queue = queue[1:]
 
-		key := strings.Join(p, "\x00")
+		// The joined form escapes each segment, so two paths never share a key.
+		// With a shared key, the change of the second path would go unseen.
+		key := joinSegments(p)
 		if _, ok := out[key]; ok {
 			continue
 		}
