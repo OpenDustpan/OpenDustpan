@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/stack"
@@ -31,14 +32,82 @@ func storedUpdate(t *testing.T, f updateFixture) stack.Update {
 // startRefusal is one refusal of the guard at a start, and what the update is
 // after it.
 type startRefusal struct {
-	err    error
-	code   string
-	status stack.UpdateStatus
+	err     error
+	creator string
+	code    string
+	status  stack.UpdateStatus
 }
 
-// TestUpdateStartRefusal proves that only a decision of the gates ends the
-// update. Each other refusal leaves it, because the cause is the caller or an
-// outage. No refusal starts it.
+// ends returns the reasons of the audit entries of f that record the end of an
+// update by the server.
+func ends(f updateFixture) []string {
+	f.audit.mu.Lock()
+	defer f.audit.mu.Unlock()
+
+	var out []string
+
+	for i := range f.audit.entries {
+		if e := &f.audit.entries[i]; e.Outcome == audit.OutcomeSuccess &&
+			strings.Contains(e.Reason, "the server ended update") {
+			out = append(out, e.Reason)
+		}
+	}
+
+	return out
+}
+
+// checkEnd checks the status of the only update of f. An update that the server
+// ended has a reason and one audit entry with its ID, and it never started.
+func checkEnd(t *testing.T, f updateFixture, want stack.UpdateStatus) {
+	t.Helper()
+
+	ended := want == stack.StatusCanceled
+
+	u, entries := storedUpdate(t, f), ends(f)
+	if u.Status != want || !u.StartedAt.IsZero() || (u.EndReason != "") != ended {
+		t.Fatalf("update = %+v, want %s and never started", u, want)
+	}
+
+	if (len(entries) == 1) != ended || ended && !strings.Contains(entries[0], u.ID.String()) {
+		t.Fatalf("entries of the end = %q, want one with the ID of the update: %t", entries, ended)
+	}
+}
+
+// TestUpdateStartWithAJobToken proves that a job token ends no update, also
+// when it has the subject of the creator, and that it meets the gates for an
+// update that ended too.
+func TestUpdateStartWithAJobToken(t *testing.T) {
+	t.Parallel()
+
+	guard := newStateGuard("", refusal())
+	f := jobFixture(t, guard)
+
+	if status, body := sendStartOf(t, f, stack.KindUpdate, "tester"); status != http.StatusForbidden {
+		t.Fatalf("answer = %d %s, want 403", status, body)
+	}
+
+	checkEnd(t, f, stack.StatusNotStarted)
+
+	u := storedUpdate(t, f)
+	if _, err := f.updates.EndUnstarted(t.Context(), u.Ref, u.ID, "test"); err != nil {
+		t.Fatalf("end: %v", err)
+	}
+
+	status, body := f.doUpdate(t,
+		accessRequest(http.MethodPost, "/api/stacks/"+f.ref.String()+"/update/"+string(u.ID), `{}`))
+	if status != http.StatusForbidden || len(guard.checks()) != 2 {
+		t.Fatalf(
+			"start of an ended update = %d %s after %d checks, want 403 after 2",
+			status,
+			body,
+			len(guard.checks()),
+		)
+	}
+}
+
+// TestUpdateStartRefusal proves that only a decision of the gates about the
+// creator ends the update. Each other refusal leaves it, because the cause is
+// the caller or an outage. No refusal starts it.
 func TestUpdateStartRefusal(t *testing.T) {
 	t.Parallel()
 
@@ -47,36 +116,44 @@ func TestUpdateStartRefusal(t *testing.T) {
 	}
 
 	for name, tc := range map[string]startRefusal{
-		"a deny gate": {err: refused(gate.ErrDenied, "gdr-test"), code: "gate.denied", status: stack.StatusCanceled},
+		"a deny gate": {
+			err: refused(gate.ErrDenied, "gdr-test"), creator: "tester", code: "gate.denied", status: stack.StatusCanceled,
+		},
+		"a deny gate for another person": {
+			err: refused(gate.ErrDenied, "gdr-test"), creator: "alice", code: "gate.denied", status: stack.StatusNotStarted,
+		},
+		"a deny gate and no known creator": {
+			err: refused(gate.ErrDenied, "gdr-test"), creator: "", code: "gate.denied", status: stack.StatusNotStarted,
+		},
 		"an access limit": {
-			err: refused(gate.ErrLimited, "gdr-test"), code: "gate.limited", status: stack.StatusNotStarted,
+			err: refused(gate.ErrLimited, "gdr-test"), creator: "tester", code: "gate.limited", status: stack.StatusNotStarted,
 		},
 		"gates that could not decide": {
-			err: refused(gate.ErrUnavailable, "gdr-test"), code: "gate.unavailable", status: stack.StatusNotStarted,
+			err: refused(gate.ErrUnavailable, "gdr-test"), creator: "tester", code: "gate.unavailable",
+			status: stack.StatusNotStarted,
 		},
 		"a decision with no record": {
-			err: refused(gate.ErrDenied, ""), code: "gate.denied", status: stack.StatusNotStarted,
+			err: refused(gate.ErrDenied, ""), creator: "tester", code: "gate.denied", status: stack.StatusNotStarted,
 		},
 		"the job model": {
-			err: refused(identity.ErrDenied, "gdr-test"), code: "gate.denied", status: stack.StatusNotStarted,
+			err: refused(identity.ErrDenied, "gdr-test"), creator: "tester", code: "gate.denied",
+			status: stack.StatusNotStarted,
 		},
-		"a guard that is down": {err: errGuardDown, code: "gate.unavailable", status: stack.StatusNotStarted},
+		"a guard that is down": {
+			err: errGuardDown, creator: "tester", code: "gate.unavailable", status: stack.StatusNotStarted,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			f := guardedFixture(t, newStateGuard("", tc.err))
 
-			status, body := sendStart(t, f, stack.KindUpdate)
+			status, body := sendStartOf(t, f, stack.KindUpdate, tc.creator)
 			if status != http.StatusForbidden || !strings.Contains(body, tc.code) || strings.Contains(body, `"token"`) {
 				t.Fatalf("answer = %d %s, want 403 with %s and no lease", status, body, tc.code)
 			}
 
-			u := storedUpdate(t, f)
-			if u.Status != tc.status || !u.StartedAt.IsZero() ||
-				(u.EndReason != "") != (tc.status == stack.StatusCanceled) {
-				t.Fatalf("update = %+v, want %s and never started", u, tc.status)
-			}
+			checkEnd(t, f, tc.status)
 
 			if n := deniedCount(f); n != 1 {
 				t.Fatalf("denied entries = %d, want one", n)

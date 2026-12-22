@@ -92,7 +92,7 @@ These questions were considered:
 
 - Does a second person need a second check? Yes. The person is an input of the decision, so the digest differs.
 - Does a deleted and new gate with the same ID and version pass as the same gate? No. The digest covers the content of each object and not only its version.
-- Does each refusal end the update? No. A decision of the gates about a start by a person ends it. An access limit and the job model are about the caller, and a job must not end the update of a person, so these leave it.
+- Does each refusal end the update? No. A decision of the gates about a start by the creator ends it. The refusal of another person leaves it, because the gate can let the creator pass. An access limit and the job model are about the caller, and a job must not end the update of a person, so these leave it.
 - Does a failed evaluation end the update? No. An error leaves it, so the client can start it again.
 - Does a start under the 24 hour rule need a background job? No (the lead, 2026-12-22): the start checks the age.
 - Can this merge? Only after the owner's yes. That is a condition of the merge and not a question of the design.

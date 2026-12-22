@@ -46,7 +46,15 @@ The store SHALL compare the gate configuration of the stack in the transaction o
 
 ### Requirement: A refused start ends the update
 
-When the gates refuse the start of an update by a person, the server SHALL end the update as canceled with the reason. Each refusal of a start SHALL write a denied audit entry. A refusal by an access limit, a refusal by the job model and a refused start with a job token SHALL leave the update as it is.
+When the gates refuse the start of an update by the person who created it, the server SHALL end the update as canceled with the reason. The end SHALL write an audit entry with the ID of the update and the reason. Each refusal of a start SHALL write a denied audit entry. A refusal of another person, a refusal by an access limit, a refusal by the job model and a refused start with a job token SHALL leave the update as it is.
+
+#### Scenario: Another person starts the update
+- **WHEN** a gate refuses the start of an update by a person who did not create it
+- **THEN** the server answers 403, the update stays not started, and its creator can start it
+
+#### Scenario: A second start shows the reason
+- **WHEN** a client starts an update that the server ended after a refusal
+- **THEN** the server answers 409 with the reason of the end
 
 #### Scenario: The stack is not blocked
 - **WHEN** the start of an update is refused, and the person removes the gate and runs `pulumi up`

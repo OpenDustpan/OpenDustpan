@@ -330,6 +330,10 @@ func (u Update) Origin() identity.StateOrigin {
 
 // start moves a not-started update to running under lease.
 func (u Update) start(now time.Time, lease Lease) (Update, error) {
+	if u.Status != StatusNotStarted && u.EndReason != "" {
+		return Update{}, fmt.Errorf("%w: start %s update: %s", ErrWrongUpdateState, u.Status, u.EndReason)
+	}
+
 	if u.Status != StatusNotStarted {
 		return Update{}, fmt.Errorf("%w: start %s update", ErrWrongUpdateState, u.Status)
 	}

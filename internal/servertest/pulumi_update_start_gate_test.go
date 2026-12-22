@@ -125,8 +125,8 @@ func (e rmGateEnv) checkEndIsFinal(id stack.UpdateID) {
 		e.t.Fatalf("delete the gate: %v", err)
 	}
 
-	if status, body := e.startUpdate(id); status != http.StatusConflict {
-		e.t.Fatalf("second start = %d %s, want 409", status, body)
+	if status, body := e.startUpdate(id); status != http.StatusConflict || !strings.Contains(body, "gate.denied") {
+		e.t.Fatalf("second start = %d %s, want 409 with the reason of the end", status, body)
 	}
 
 	if status, body := e.startUpdate(e.createUpdate("update")); status != http.StatusOK {

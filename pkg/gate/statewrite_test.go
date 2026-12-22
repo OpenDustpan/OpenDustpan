@@ -56,6 +56,10 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 		Job:               nil,
 	}
 
+	if p.TokenID == oldSignIn {
+		s.AuthAt = time.Time{}
+	}
+
 	switch p.Subject {
 	case "recorded":
 		// A principal with a record: the policy names it by the ID of the
@@ -88,6 +92,9 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 
 	return s, nil
 }
+
+// oldSignIn is the token ID of a principal whose authentication is not recent.
+const oldSignIn = "old-sign-in"
 
 // swFences gives the fence of the namespaces of the test service.
 type swFences struct{ nss *namespace.Service }

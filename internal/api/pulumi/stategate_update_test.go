@@ -227,8 +227,16 @@ func sendCreate(t *testing.T, f updateFixture, kind stack.UpdateKind) (int, stri
 func sendStart(t *testing.T, f updateFixture, kind stack.UpdateKind) (int, string) {
 	t.Helper()
 
+	return sendStartOf(t, f, kind, "")
+}
+
+// sendStartOf creates an update of the person creator and starts it as the
+// caller of accessRequest.
+func sendStartOf(t *testing.T, f updateFixture, kind stack.UpdateKind, creator string) (int, string) {
+	t.Helper()
+
 	u, err := f.updates.Create(t.Context(), f.ref, stack.Plan{
-		Kind: kind, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		Kind: kind, DryRun: false, CreatedBy: creator, RestoredFrom: 0, GitHead: "",
 		GateBasis: "",
 	})
 	if err != nil {

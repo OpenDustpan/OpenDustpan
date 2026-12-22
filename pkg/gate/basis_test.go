@@ -168,6 +168,24 @@ func TestGuardStateStartRefuses(t *testing.T) {
 		}
 	})
 
+	t.Run("nothing changed and the authentication is too old for a limit", func(t *testing.T) {
+		t.Parallel()
+
+		e := newBasisEnv(t)
+		e.putLimit(t, swUnitScope(t, "web"), "recent", recentOnly)
+		stored := e.allowed(t, "alice")
+
+		w := swWrite(t, "alice", "web", gate.OperationApply)
+		if d, err := e.svc.GuardStateStart(t.Context(), w, stored); err != nil || d.Record != "" {
+			t.Fatalf("GuardStateStart() = %+v, %v, want allow with no evaluation", d, err)
+		}
+
+		w.Principal.TokenID = oldSignIn
+		if _, err := e.svc.GuardStateStart(t.Context(), w, stored); !errors.Is(err, gate.ErrLimited) {
+			t.Fatalf("GuardStateStart() = %v, want gate.ErrLimited", err)
+		}
+	})
+
 	t.Run("a job token has the basis of today and still meets the gates", func(t *testing.T) {
 		t.Parallel()
 

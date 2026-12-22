@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
@@ -110,7 +111,12 @@ func (h *Handler) guardStart(
 
 	out := h.admit.AdmitStart(ctx, stateWriteOf(p, obj, check), u.GateBasis, h.denialOf(r, p, obj, check))
 	if !h.writeOutcome(ctx, w, out) {
-		h.endRefusedUpdate(ctx, p, u, out)
+		// Another person than the creator can meet a gate that lets the creator
+		// pass. So the refusal of another person leaves the update.
+		if out.GatesRefused() && u.CreatedBy != "" && u.CreatedBy == p.Subject {
+			h.endUnstarted(r, p, obj, u, "state.write refused the start with "+out.Code+
+				", decision record "+string(out.Refusal.Record))
+		}
 
 		return "", false
 	}
@@ -118,20 +124,33 @@ func (h *Handler) guardStart(
 	return out.Revision, true
 }
 
-// endRefusedUpdate ends the update u when the gates refused its start, so that
-// nobody starts it later. A refusal that is about the caller (an access limit
-// or the job model) leaves the update to its creator. A job token never ends an
-// update, because the update can be the one of a person. The refusal is answered
-// already: a failed end is logged, and the next start meets the gates again.
-func (h *Handler) endRefusedUpdate(ctx context.Context, p identity.Principal, u stack.Update, out stategate.Outcome) {
-	if !out.GatesRefused() || claimsJobToken(p) || u.Status != stack.StatusNotStarted {
+// endUnstarted ends the update u as canceled, so that nobody starts it later,
+// and writes one audit entry with the update and the reason. A job token never
+// ends an update, because the update can be the one of a person. The refusal of
+// the start is answered on its own: a failed end is logged, and the next start
+// is checked again.
+func (h *Handler) endUnstarted(
+	r *http.Request, p identity.Principal, obj identity.Object, u stack.Update, reason string,
+) {
+	if claimsJobToken(p) || u.Status != stack.StatusNotStarted {
 		return
 	}
 
-	reason := "state.write refused the start with " + out.Code + ", decision record " + string(out.Refusal.Record)
+	ctx := r.Context()
+
 	if _, err := h.updates.EndUnstarted(ctx, u.Ref, u.ID, reason); err != nil {
 		h.logger.WarnContext(ctx, "refused update not ended",
 			slog.String("update", u.ID.String()), slog.Any("error", err))
+
+		return
+	}
+
+	entry := changeEntry(changeAudit{request: r, principal: p, object: obj, action: identity.ActionUnitWrite})
+	entry.At = time.Now().UTC()
+	entry.Reason = "the server ended update " + u.ID.String() + " as canceled before its start: " + reason
+
+	if err := h.appendEntry(ctx, entry); err != nil {
+		h.failAudit(ctx)
 	}
 }
 

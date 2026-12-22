@@ -219,11 +219,20 @@ approval rule, the collection or the labels of the stack, or the person and
 their groups. When nothing changed, the start writes no second decision record.
 A start with the token of a job always meets the gates again.
 
-A gate that refuses the start ends the update as canceled. The Pulumi CLI shows
-the message of the gate, and the stack is free for the next command. The access
-limits hold at each start too. A refusal of an access limit is about the person,
-so it leaves the update as it is. A refused start with the token of a job leaves
-the update too, because a job must not end the update of a person.
+A gate that refuses the start of an update by its creator ends the update as
+canceled. The Pulumi CLI shows the message of the gate, and the stack is free
+for the next command. The server writes an audit entry with the ID of the update
+and the reason of the end. A later start of that update answers `409` with the
+same reason.
+
+These refusals leave the update as it is:
+
+- A gate refuses the start of an update that another person created, because the
+  gate can let the creator pass.
+- An access limit refuses the start. The access limits hold at each start too,
+  and such a refusal is about the person.
+- A gate refuses a start with the token of a job, because a job must not end the
+  update of a person.
 
 When the gates change while the server checks the start, the server checks again.
 After three such changes, it answers `503` with the code `gate.unavailable`, and
