@@ -16,6 +16,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 )
 
+// contextVariable is the name of the variable that holds the facts.
+const contextVariable = "context"
+
 // clauseTemplates parse one clause of a gate. The text of a gate is only
 // a parse input: the engine builds the policy from the parsed expressions.
 const (
@@ -87,7 +90,7 @@ func independentOfState(p *xast.Policy) bool {
 				return false
 			}
 		}
-		if v, ok := n.(xast.NodeTypeVariable); ok && v.Name == "context" {
+		if v, ok := n.(xast.NodeTypeVariable); ok && v.Name == contextVariable {
 			independent = false
 		}
 		return independent
@@ -271,9 +274,38 @@ func forEachNode(p *xast.Policy, fn func(xast.IsNode)) {
 // flag of the group itself, and the flag in the other clause does not count.
 func checkReads(p *xast.Policy) error {
 	for _, c := range p.Conditions {
+		if err := checkWholeContext(xast.NewNode(c.Body)); err != nil {
+			return err
+		}
+
 		if err := checkClauseReads(xast.NewNode(c.Body)); err != nil {
 			return err
 		}
+	}
+
+	return nil
+}
+
+// checkWholeContext refuses a use of context that does not name a group. A
+// condition that puts the whole context in a record, a set, a comparison or an if
+// can read a fact in a form that checkClauseReads does not see.
+func checkWholeContext(body xast.Node) error {
+	contexts, groups := 0, 0
+
+	xast.Inspect(body, func(n xast.IsNode) bool {
+		if v, ok := n.(xast.NodeTypeVariable); ok && v.Name == contextVariable {
+			contexts++
+		}
+
+		if _, ok := contextGroup(n); ok {
+			groups++
+		}
+
+		return true
+	})
+
+	if contexts > groups {
+		return fmt.Errorf("%w: name the group of the fact after context, for example context.plan", errPolicy)
 	}
 
 	return nil
@@ -283,22 +315,13 @@ func checkReads(p *xast.Policy) error {
 func checkClauseReads(body xast.Node) error {
 	var (
 		hasUsed bool
-		// contexts counts each use of context, and groups counts each use that
-		// names a group.
-		contexts, groups int
-		whole            = map[gate.Group]int{}
-		fields           = map[gate.Group][]string{}
+		whole   = map[gate.Group]int{}
+		fields  = map[gate.Group][]string{}
 	)
 
 	xast.Inspect(body, func(n xast.IsNode) bool {
 		if _, ok := n.(xast.NodeTypeHas); ok {
 			hasUsed = true
-
-			return true
-		}
-
-		if v, ok := n.(xast.NodeTypeVariable); ok && v.Name == "context" {
-			contexts++
 
 			return true
 		}
@@ -309,7 +332,6 @@ func checkClauseReads(body xast.Node) error {
 		}
 
 		if g, ok := contextGroup(acc); ok {
-			groups++
 			whole[g]++
 		} else if g, ok := contextGroup(acc.Arg); ok {
 			fields[g] = append(fields[g], string(acc.Value))
@@ -323,12 +345,6 @@ func checkClauseReads(body xast.Node) error {
 			"%w: has on an attribute of the schema is refused; read the flag available of its group",
 			errPolicy,
 		)
-	}
-
-	// A condition that puts the whole context in a record, a set, a comparison or
-	// an if can read a fact in a form that this check does not see.
-	if contexts > groups {
-		return fmt.Errorf("%w: name the group of the fact after context, for example context.plan", errPolicy)
 	}
 
 	movePathReads(whole, fields)
@@ -383,7 +399,7 @@ func contextGroup(n xast.IsNode) (gate.Group, bool) {
 	}
 
 	v, ok := acc.Arg.(xast.NodeTypeVariable)
-	if !ok || v.Name != "context" {
+	if !ok || v.Name != contextVariable {
 		return "", false
 	}
 
