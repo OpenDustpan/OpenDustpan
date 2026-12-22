@@ -2,6 +2,7 @@ package forge
 
 import (
 	"crypto/sha256"
+	"maps"
 	"sync"
 	"time"
 
@@ -15,6 +16,9 @@ const keptForgeLife = 50 * time.Minute
 // maxKeptForges is the most Forges that a service keeps, one for each
 // connection.
 const maxKeptForges = 1000
+
+// purgeEvery is the time between two purges of the kept Forges.
+const purgeEvery = time.Minute
 
 // reusableForge is a Forge that the service may give to several callers, also
 // at the same time. Opener describes the method Stale. A Forge without the
@@ -88,27 +92,60 @@ func (k *keptForge) young(now time.Time) bool {
 // keptForges holds the last Forge of each connection, so that the Opens of one
 // connection share its installation tokens. It lives in the memory of one
 // server. A Forge that it does not have costs a new one and never a refusal.
+//
+// A Forge holds the parsed key of the app and its tokens, so it must not stay
+// when no caller comes. Two layers remove it. The service drops the Forges of
+// each thing that it changes. The purge drops each Forge at the end of its
+// life: another server can make the change, and an Open that started before a
+// change can keep its Forge after it.
 type keptForges struct {
+	now func() time.Time
+	// after runs f once, after d. It is time.AfterFunc outside a test: a
+	// waiting timer is no goroutine, so the service needs no stop.
+	after func(d time.Duration, f func())
+
 	mu           sync.Mutex
 	byConnection map[keptKey]*keptForge
+	// waiting is true while a timer for the next purge runs.
+	waiting bool
 }
 
-func newKeptForges() *keptForges {
-	return &keptForges{mu: sync.Mutex{}, byConnection: map[keptKey]*keptForge{}}
+func newKeptForges(now func() time.Time) *keptForges {
+	return &keptForges{
+		now: now, after: func(d time.Duration, f func()) { time.AfterFunc(d, f) },
+		mu: sync.Mutex{}, byConnection: map[keptKey]*keptForge{}, waiting: false,
+	}
 }
 
-// take returns the Forge of the connection key that was made from from, or
-// nil. It drops each Forge that is too old, and the one of key when it is not
-// usable.
-func (s *keptForges) take(key keptKey, from *forgeOrigin, now time.Time) *keptForge {
+// purge drops each Forge that no Open may get because of its age or because it
+// is stale.
+func (s *keptForges) purge() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	for other, k := range s.byConnection {
-		if !k.young(now) {
-			delete(s.byConnection, other)
-		}
+	now := s.now()
+	maps.DeleteFunc(s.byConnection, func(_ keptKey, k *keptForge) bool { return !k.young(now) || k.forge.Stale() })
+
+	s.waiting = false
+	s.planPurge()
+}
+
+// planPurge starts the timer of the next purge, unless it runs or there is no
+// Forge. The caller holds the lock.
+func (s *keptForges) planPurge() {
+	if s.waiting || len(s.byConnection) == 0 {
+		return
 	}
+
+	s.waiting = true
+	s.after(purgeEvery, s.purge)
+}
+
+// take returns the Forge of the connection key that was made from from, or
+// nil. It drops the Forge of key when it is not usable.
+func (s *keptForges) take(key keptKey, from *forgeOrigin, now time.Time) *keptForge {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	k, found := s.byConnection[key]
 	if !found {
@@ -149,6 +186,7 @@ func (s *keptForges) keep(key keptKey, from *forgeOrigin, f Forge, now time.Time
 
 	k := &keptForge{forge: r, from: *from, openAt: now}
 	s.byConnection[key] = k
+	s.planPurge()
 
 	return k
 }
@@ -176,4 +214,27 @@ func (s *keptForges) drop(key keptKey) {
 	defer s.mu.Unlock()
 
 	delete(s.byConnection, key)
+}
+
+// dropFrom drops each Forge whose origin matches.
+func (s *keptForges) dropFrom(matches func(from *forgeOrigin) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	maps.DeleteFunc(s.byConnection, func(_ keptKey, k *keptForge) bool { return matches(&k.from) })
+}
+
+// dropKind drops the Forges of the app of kind.
+func (s *keptForges) dropKind(kind Kind) {
+	s.dropFrom(func(from *forgeOrigin) bool { return from.kind == kind })
+}
+
+// dropInstallation drops the Forges of the installation id.
+func (s *keptForges) dropInstallation(id string) {
+	s.dropFrom(func(from *forgeOrigin) bool { return from.assignment.InstallationID == id })
+}
+
+// dropNamespace drops the Forges of the connections of ns.
+func (s *keptForges) dropNamespace(ns namespace.Name) {
+	s.dropFrom(func(from *forgeOrigin) bool { return from.connection.Namespace == ns })
 }

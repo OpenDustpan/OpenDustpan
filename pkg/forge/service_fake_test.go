@@ -336,6 +336,8 @@ type memSealer struct {
 	opens int
 	// openErr fails each OpenBound of a value that fits.
 	openErr error
+	// opened is the last value that OpenBound gave. The caller owns it.
+	opened []byte
 }
 
 func reverse(b []byte) []byte {
@@ -371,7 +373,9 @@ func (m *memSealer) OpenBound(_ context.Context, _ string, binding, ciphertext [
 		return nil, m.openErr
 	}
 
-	return reverse(rest), nil
+	m.opened = reverse(rest)
+
+	return m.opened, nil
 }
 
 func cutPrefix(b []byte, prefix string) ([]byte, bool) {
@@ -519,7 +523,7 @@ func newRigWith(t *testing.T, planners map[forge.EventKind]eventPlanner) *rig {
 	r := &rig{
 		clock: atomic.Int64{},
 		svc:   nil, store: newMemStore(), audit: &memAudit{mu: sync.Mutex{}, entries: nil},
-		sealer: &memSealer{mu: sync.Mutex{}, seals: 0, opens: 0, openErr: nil},
+		sealer: &memSealer{mu: sync.Mutex{}, seals: 0, opens: 0, openErr: nil, opened: nil},
 		opener: &recorder{
 			mu:       sync.Mutex{},
 			opened:   nil,

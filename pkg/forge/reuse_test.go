@@ -5,9 +5,11 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/forge"
@@ -95,6 +97,13 @@ func (m *memStore) changeAssignment(id string, edit func(a *forge.Assignment)) {
 	m.assignments[id] = a
 }
 
+func (m *memStore) removeAssignment(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	delete(m.assignments, id)
+}
+
 func TestOpenReturnsTheSameForgeAgain(t *testing.T) {
 	t.Parallel()
 
@@ -109,6 +118,11 @@ func TestOpenReturnsTheSameForgeAgain(t *testing.T) {
 
 	if r.sealer.opens != opens+1 {
 		t.Fatal("the second Open did not unseal the key")
+	}
+
+	// The kept Forge has the key already, so the second copy is of no use.
+	if len(r.sealer.opened) == 0 || slices.ContainsFunc(r.sealer.opened, func(b byte) bool { return b != 0 }) {
+		t.Fatal("the second Open left the key in memory")
 	}
 }
 
@@ -488,4 +502,132 @@ func TestAForgeWithNoStaleMethodServesOneOpen(t *testing.T) {
 	if got := len(r.opener.calls()); got != before+2 {
 		t.Fatalf("the adapter opened %d times, want 2", got-before)
 	}
+}
+
+// TestAChangeDropsTheKeptForge changes one thing through the service and opens
+// nothing after it. A change of something else keeps the Forge.
+func TestAChangeDropsTheKeptForge(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		change func(t *testing.T, r *sharedRig, id string) error
+		kept   int
+	}{
+		"nothing": {func(*testing.T, *sharedRig, string) error { return nil }, 1},
+		"another installation": {func(t *testing.T, r *sharedRig, _ string) error {
+			t.Helper()
+			r.assign(t, "102", "beta")
+
+			return nil
+		}, 1},
+		"a deleted connection": {func(t *testing.T, r *sharedRig, id string) error {
+			t.Helper()
+
+			return r.svc.DeleteConnection(t.Context(), callerEntry(), "acme", id, 0)
+		}, 0},
+		"a new default": {func(t *testing.T, r *sharedRig, id string) error {
+			t.Helper()
+
+			_, err := r.svc.MakeDefault(t.Context(), callerEntry(), "acme", id, 0)
+
+			return err
+		}, 0},
+		"a new registration": {func(t *testing.T, r *sharedRig, _ string) error {
+			t.Helper()
+
+			_, err := r.svc.PutRegistration(t.Context(), callerEntry(), forge.KindGitHub, registrationInput(), 0)
+
+			return err
+		}, 0},
+		"a deleted registration": {func(t *testing.T, r *sharedRig, _ string) error {
+			t.Helper()
+			// Another server removed the assignment first.
+			r.store.removeAssignment("101")
+
+			return r.svc.DeleteRegistration(t.Context(), callerEntry(), forge.KindGitHub, 0)
+		}, 0},
+		"an installation that moved": {func(t *testing.T, r *sharedRig, _ string) error {
+			t.Helper()
+			r.assign(t, "101", "beta")
+
+			return nil
+		}, 0},
+		"an installation with no namespace": {func(t *testing.T, r *sharedRig, _ string) error {
+			t.Helper()
+
+			return r.svc.UnassignInstallation(t.Context(), callerEntry(), "101", 0)
+		}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newSharedRig(t)
+			id := ready(t, r.rig).Record.ID
+			r.open(t, "acme", id)
+
+			if err := tt.change(t, r, id); err != nil {
+				t.Fatal(err)
+			}
+
+			if got := r.svc.KeptForges(); got != tt.kept {
+				t.Fatalf("the service keeps %d Forges, want %d", got, tt.kept)
+			}
+		})
+	}
+}
+
+// TestAConfirmedRotationDropsTheKeptForge ends the window of the old event
+// secret, which changes the version of the registration.
+func TestAConfirmedRotationDropsTheKeptForge(t *testing.T) {
+	t.Parallel()
+
+	r := newSharedRig(t)
+	id := ready(t, r.rig).Record.ID
+
+	in := registrationInput()
+	in.EventSecret = []byte(strings.Repeat("n", forge.MinEventSecretBytes))
+
+	if _, err := r.svc.PutRegistration(t.Context(), callerEntry(), forge.KindGitHub, in, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	r.open(t, "acme", id)
+
+	if _, err := r.svc.ConfirmRotation(t.Context(), callerEntry(), forge.KindGitHub, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := r.svc.KeptForges(); got != 0 {
+		t.Fatalf("the service keeps %d Forges, want 0", got)
+	}
+}
+
+// TestAnIdleForgeLeavesTheMemory opens a connection once and never again. The
+// change comes from another server, so this service does not see it.
+func TestAnIdleForgeLeavesTheMemory(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		r := newSharedRig(t)
+		id := ready(t, r.rig).Record.ID
+		r.open(t, "acme", id)
+		r.store.change(id, func(c *forge.ConnectionRecord) { c.Version++ })
+
+		for _, step := range []struct {
+			age  time.Duration
+			kept int
+		}{{49 * time.Minute, 1}, {time.Minute, 0}} {
+			r.advance(step.age)
+
+			// The time of the bubble passes when every goroutine waits.
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+			<-ctx.Done()
+			cancel()
+			synctest.Wait()
+
+			if got := r.svc.KeptForges(); got != step.kept {
+				t.Fatalf("the service keeps %d Forges, want %d", got, step.kept)
+			}
+		}
+	})
 }

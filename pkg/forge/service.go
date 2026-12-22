@@ -226,7 +226,7 @@ func NewService(cfg Config) (*Service, error) {
 	}
 
 	return &Service{
-		checks: newCheckLimiter(limits), kept: newKeptForges(),
+		checks: newCheckLimiter(limits), kept: newKeptForges(now),
 		store: cfg.Store, namespaces: cfg.Namespaces, secrets: cfg.Secrets, audit: cfg.Audit, openers: openers,
 		checkURL: cfg.CheckURL, onRefused: cfg.OnRefused, onAuditErr: cfg.OnAuditFailure, now: now,
 		logger: logger, planners: maps.Clone(cfg.EventPlanners),
@@ -403,6 +403,9 @@ func (s *Service) MakeDefault(
 	if err != nil {
 		return ConnectionView{}, fmt.Errorf("make default: %w", err)
 	}
+
+	// The connection that was the default changes too.
+	s.kept.dropNamespace(ns)
 
 	return s.view(ctx, rec)
 }

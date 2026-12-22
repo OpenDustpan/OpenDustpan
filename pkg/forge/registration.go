@@ -170,6 +170,8 @@ func (s *Service) PutRegistration(
 		return RegistrationView{}, fmt.Errorf("put registration: %w", err)
 	}
 
+	s.kept.dropKind(kind)
+
 	return registrationView(&stored, at), nil
 }
 
@@ -275,6 +277,8 @@ func (s *Service) ConfirmRotation(
 		return RegistrationView{}, fmt.Errorf("confirm rotation: %w", err)
 	}
 
+	s.kept.dropKind(kind)
+
 	return registrationView(&stored, at), nil
 }
 
@@ -306,6 +310,8 @@ func (s *Service) DeleteRegistration(ctx context.Context, e audit.Entry, kind Ki
 		return fmt.Errorf("delete registration: %w", err)
 	}
 
+	s.kept.dropKind(kind)
+
 	return nil
 }
 
@@ -333,6 +339,8 @@ func (s *Service) AssignInstallation(
 	if err != nil {
 		return Assignment{}, fmt.Errorf("assign installation: %w", err)
 	}
+
+	s.kept.dropInstallation(installationID)
 
 	return stored, nil
 }
@@ -377,6 +385,8 @@ func (s *Service) UnassignInstallation(
 	if err := s.store.DeleteAssignment(ctx, installationID, ifVersion, entry); err != nil {
 		return fmt.Errorf("unassign installation: %w", err)
 	}
+
+	s.kept.dropInstallation(installationID)
 
 	return nil
 }
