@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/signinchallenge"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -332,6 +333,14 @@ func countsOfWire(counts [][2]string) []session.FailureCount {
 	return out
 }
 
+// wireChallenge is a challenge cookie in a sealed value.
+type wireChallenge struct {
+	CreatedAt int64  `json:"createdAt,omitzero"`
+	ExpiresAt int64  `json:"expiresAt"`
+	Kind      string `json:"kind,omitzero"`
+	Challenge []byte `json:"challenge,omitzero"`
+}
+
 // wireNonce is a server nonce in a sealed value.
 type wireNonce struct {
 	At int64 `json:"at"`
@@ -561,6 +570,49 @@ func (s RingStateSealer) OpenPending(ctx context.Context, raw string, now time.T
 		CreatedAt: timeOfWire(w.CreatedAt), ExpiresAt: expires, AuthTime: timeOfWire(w.AuthTime),
 		PrincipalID: w.PrincipalID, Provider: w.Provider, Restriction: session.Restriction(w.Restriction),
 		Generation: w.Generation, RefreshKey: refresh, Counts: countsOfWire(w.Counts),
+	}, nil
+}
+
+// SealChallenge implements signinchallenge.Sealer.
+func (s RingStateSealer) SealChallenge(ctx context.Context, c signinchallenge.Claims) (string, error) {
+	if c.ExpiresAt.IsZero() || c.Kind == "" || c.Challenge == [signinchallenge.Size]byte{} {
+		return "", fmt.Errorf("%w: a challenge cookie needs an expiry, a kind and a challenge", session.ErrInvalid)
+	}
+
+	return s.r.seal(ctx, signinchallenge.Cookie, wireChallenge{
+		CreatedAt: wireTime(c.CreatedAt), ExpiresAt: wireTime(c.ExpiresAt), Kind: c.Kind,
+		Challenge: bytesOf32(c.Challenge),
+	})
+}
+
+// OpenChallenge implements signinchallenge.Sealer. It returns ErrCookieOpen for a value
+// with no kind or with a challenge of another size.
+func (s RingStateSealer) OpenChallenge(
+	ctx context.Context, raw string, now time.Time,
+) (signinchallenge.Claims, error) {
+	var w wireChallenge
+
+	var none signinchallenge.Claims
+
+	if _, err := s.r.open(ctx, signinchallenge.Cookie, raw, &w); err != nil {
+		return none, err
+	}
+
+	// Defense in depth: SealChallenge refuses such a value. This check stays
+	// so that a value of another seal code never gives an empty challenge,
+	// which a response without a challenge would match.
+	challenge, ok := fixed32(w.Challenge)
+	if !ok || w.Kind == "" || challenge == [signinchallenge.Size]byte{} {
+		return none, session.ErrCookieOpen
+	}
+
+	expires := timeOfWire(w.ExpiresAt)
+	if expires.IsZero() || !now.Before(expires) {
+		return none, session.ErrCookieExpired
+	}
+
+	return signinchallenge.Claims{
+		CreatedAt: timeOfWire(w.CreatedAt), ExpiresAt: expires, Kind: w.Kind, Challenge: challenge,
 	}, nil
 }
 

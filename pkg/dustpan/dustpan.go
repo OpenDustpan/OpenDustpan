@@ -720,6 +720,9 @@ type Server struct {
 	// that schedule.
 	signInRequests   *session.Sessions
 	signInPruneEvery time.Duration
+	// usedTickets deletes the ended records of used sign-in responses on the
+	// schedule of signInRequests, or is nil when the store keeps none.
+	usedTickets *usedTicketPruner
 	// idempotency deletes the expired replay records on a schedule, or is nil
 	// without a store of them. idempotencyEvery is the period of that
 	// schedule.
@@ -1344,7 +1347,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		shipper:     shipper,
 		beforeServe: cfg.beforeServe,
 		deleted:     svc.deleted, claimSweeper: svc.claimSweeper,
-		signInRequests:   mount.signInSessions(),
+		signInRequests: mount.signInSessions(), usedTickets: usedTicketsOf(cfg),
 		signInPruneEvery: signInRequestPruneEvery,
 		signInProviders:  bindingOf(cfg, mount.signIn),
 		kind:             newKindState(cfg), instances: newInstanceState(cfg),

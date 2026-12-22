@@ -48,7 +48,7 @@ func (f *fixture) withRP(t *testing.T, rp mfa.RelyingParty) *mfasvc.Service {
 	t.Helper()
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: f.store, RP: rp, Audit: f.store, Now: f.clock.now, Log: nil, Authorizer: nil, Reach: nil,
+		Store: f.store, Used: f.store, RP: rp, Audit: f.store, Now: f.clock.now, Log: nil, Authorizer: nil, Reach: nil,
 		FreshWindow: testFreshWindow,
 	})
 	if err != nil {
@@ -121,7 +121,7 @@ type emptyStore struct {
 func (emptyStore) TakeChallenge(context.Context, mfa.Digest, time.Time) (mfa.Challenge, error) {
 	return mfa.Challenge{
 		CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute), Kind: mfa.CeremonyRegister,
-		PersonID: "", PendingID: "", SessionID: "", Source: "", SourceGroup: "",
+		PersonID: "", PendingID: "", SessionID: "",
 	}, nil
 }
 
@@ -135,7 +135,16 @@ func TestRegistrationRefusesEmptyIDs(t *testing.T) {
 	rp := counting(t, false)
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: emptyStore{f.store}, RP: rp, Audit: f.store, Now: nil, Log: nil, Authorizer: nil, Reach: nil,
+		Store: emptyStore{
+			f.store,
+		},
+		Used:        f.store,
+		RP:          rp,
+		Audit:       f.store,
+		Now:         nil,
+		Log:         nil,
+		Authorizer:  nil,
+		Reach:       nil,
 		FreshWindow: nil,
 	})
 	if err != nil {
@@ -191,7 +200,7 @@ func TestSuspendedPasskeyIsRefusedBeforeTheCheck(t *testing.T) {
 	svc := f.withRP(t, rp)
 	response = f.assertion(t, signIn(), cred, counter(50))
 
-	_, err := svc.FinishAssertion(t.Context(), signIn().a, mfa.CeremonySignIn, signIn().b, response)
+	_, err := f.finishOn(t, svc, signIn(), response)
 	f.wantRefusal(t, "sign-in with a suspended passkey", err, mfa.ErrSuspended, mfasvc.ActionCeremonyRefused)
 
 	if n := rp.assertions.Load(); n != 0 {
@@ -214,7 +223,7 @@ func TestUserVerificationIsCheckedAfterTheRelyingParty(t *testing.T) {
 	for _, st := range []*step{signIn(), fresh()} {
 		response := f.assertion(t, st, cred, same)
 
-		_, err := svc.FinishAssertion(t.Context(), st.a, st.kind, st.b, response)
+		_, err := f.finishOn(t, svc, st, response)
 		f.wantRefusal(t, string(st.kind)+" with no user verification", err, mfa.ErrVerification,
 			mfasvc.ActionCeremonyRefused)
 	}

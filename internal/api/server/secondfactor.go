@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -260,9 +259,6 @@ func (h *Handler) answerSecondFactorError(ctx context.Context, w http.ResponseWr
 	h.failPassword(ctx)
 	h.writeError(ctx, w, errSecondFactorFailed)
 }
-
-// refusalAppendTimeout is the longest time that the append of a refusal takes.
-const refusalAppendTimeout = 5 * time.Second
 
 // refuseSecondFactorBody writes the audit entry of a body that is not valid,
 // and answers 401. The entry holds no part of the body.

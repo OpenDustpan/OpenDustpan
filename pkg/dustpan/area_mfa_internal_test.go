@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -106,5 +107,42 @@ func TestNewPasskeyService(t *testing.T) {
 
 			tc.run(t, st)
 		})
+	}
+}
+
+// passkeysOnlyStore is a store that keeps passkeys and no used responses.
+type passkeysOnlyStore struct {
+	namespace.Store
+	mfa.PasskeyStore
+}
+
+// TestNewPasskeyServiceNeedsTheUsedResponses checks that the passkeys stay off
+// with a store that cannot record a used response, and that the log names the
+// reason: without the record a response could give two sessions.
+func TestNewPasskeyServiceNeedsTheUsedResponses(t *testing.T) {
+	t.Parallel()
+
+	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("close store: %v", closeErr)
+		}
+	})
+
+	var out bytes.Buffer
+
+	got, err := newPasskeyService(passkeysOnlyStore{Store: st, PasskeyStore: st}, "https://dustpan.example.com",
+		time.Now, slog.New(slog.NewTextHandler(&out, nil)),
+		passkeyAccess{entries: st, authz: identity.AdminOnly{}, reach: nil, window: nil})
+	if err != nil || got.service != nil {
+		t.Fatalf("newPasskeyService = %v, %v, want no service and no error", got.service, err)
+	}
+
+	if !strings.Contains(out.String(), "the store keeps no used responses") {
+		t.Fatalf("log = %q, want the reason", out.String())
 	}
 }
