@@ -40,8 +40,8 @@ const maxFactorBody = 1024
 var (
 	errFactorBody = &codedError{
 		status: http.StatusBadRequest, code: errcode.MFAFactorInvalid, args: nil,
-		message: `the request for a TOTP factor is not valid: send {} or {"enrollmentCode":"..."} to enroll, and ` +
-			`{"code":"123456"} to confirm`,
+		message: "the request for a TOTP factor is not valid: to enroll, send an empty object or the field " +
+			"enrollmentCode, and to confirm, send the field code with 6 digits",
 	}
 	// errFactorCodeRefused is the one answer of a refused code. The audit entry
 	// holds the real reason.
