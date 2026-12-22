@@ -453,11 +453,19 @@ func (s *Store) FailEndedBackups(ctx context.Context, endedAt time.Time) (int, e
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	n, err := s.queries.FailEndedBackups(ctx, db.FailEndedBackupsParams{
-		Prefix:    backup.OperationKeyPrefix,
-		Fallback:  backup.EndedWithoutFinishText,
-		EndedAtMs: optionalMillis(endedAt),
-		Kind:      string(backup.OperationKind),
+	var n int64
+
+	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
+		var err error
+
+		n, err = q.FailEndedBackups(ctx, db.FailEndedBackupsParams{
+			Prefix:    backup.OperationKeyPrefix,
+			Fallback:  backup.EndedWithoutFinishText,
+			EndedAtMs: optionalMillis(endedAt),
+			Kind:      string(backup.OperationKind),
+		})
+
+		return err
 	})
 	if err != nil {
 		return 0, fmt.Errorf("fail ended backups: %w", err)
