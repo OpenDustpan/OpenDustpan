@@ -72,7 +72,7 @@ func HMACKeySuite(t *testing.T, a, b KeyStore, items func(agent.SecretSealer) ag
 	}
 	keyState(t, a, maintenance.StateMaintenance)
 	CheckKeyRestart(t, b, sealed)
-	broken := keySecrets(t, failedWrappingRead{InstallationKeyStore: a})
+	broken := keySecrets(t, lostWrappingKey{InstallationKeyStore: a})
 	// Maintenance mode defers an unusable key, so that recovery stays available.
 	err = agentsvc.EnsureHMACKey(ctx, a, broken, keyTime())
 	wantKeyError(t, err, agent.ErrHMACKeyDeferred.Error()+": "+agent.ErrHMACKeyOpen.Error())
@@ -82,6 +82,9 @@ func HMACKeySuite(t *testing.T, a, b KeyStore, items func(agent.SecretSealer) ag
 	CheckKeyRestart(t, b, sealed)
 	keyState(t, a, maintenance.StateNormal)
 	wantKeyError(t, agentsvc.EnsureHMACKey(ctx, a, broken, keyTime()), agent.ErrHMACKeyOpen.Error())
+	// A failed read of the installation key is no mismatch of the keys.
+	unread := keySecrets(t, failedWrappingRead{InstallationKeyStore: a})
+	wantKeyError(t, agentsvc.EnsureHMACKey(ctx, a, unread, keyTime()), agent.ErrHMACKeyRead.Error())
 	checkKeyHidden(t, items(s))
 	return sealed
 }
@@ -322,6 +325,15 @@ func (failedWrappingRead) GetInstallationKey(context.Context, string) (secret.Wr
 	return secret.WrappedKey{}, errReadCanary
 }
 
+// lostWrappingKey is a store whose installation key is not there any more.
+type lostWrappingKey struct {
+	secret.InstallationKeyStore
+}
+
+func (lostWrappingKey) GetInstallationKey(context.Context, string) (secret.WrappedKey, error) {
+	return secret.WrappedKey{}, secret.ErrKeyNotFound
+}
+
 type failedRead struct {
 	agent.HMACKeyStore
 
@@ -344,6 +356,8 @@ func checkInvalidRows(t *testing.T, st KeyStore, exec func(string)) {
 	check := func() {
 		t.Helper()
 		got, err := st.ReadAgentHMACKey(t.Context())
+		wantKeyError(t, err, agent.ErrHMACKeyInvalid.Error())
+		err = agentsvc.CheckHMACKey(t.Context(), st, keySecrets(t, st))
 		wantKeyError(t, err, agent.ErrHMACKeyInvalid.Error())
 		if got != nil {
 			t.Fatal("invalid row returned")

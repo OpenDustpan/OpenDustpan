@@ -155,11 +155,24 @@ the cause:
 
 | Cause | What to check |
 | --- | --- |
-| `the database read failed` | The database and its log. |
-| `the stored key is not valid` | The table `agent_hmac_key`. Restore a backup. |
+| `the read of the stored key or of its installation key failed` | The database and its log, and the key wrapper. |
+| `the stored key is not valid` | The table `agent_hmac_key`. |
 | `the installation key does not open the stored key` | The key-encryption key, and the tables `installation_secret_keys` and `agent_hmac_key`. They must come from the same installation. |
 | `the server cannot confirm the maintenance state` | The database and its log. |
 | `the server cannot make and store a key` | The database, the audit log and the key wrapper. |
+
+When the stored key or its installation key is lost, take them from a backup.
+The server must run for a restore. Use one of these ways:
+
+- The server is in maintenance mode. It starts with the bad key, so restore a
+  backup.
+- The server is not in maintenance mode. It does not start on this database.
+  Start it on an empty database with the same key-encryption key, then restore a
+  backup, as for a recovery on a new machine. Keep the old database until the
+  restore ends.
+
+The caller of the restore must hold `server:restore-access`, or be the bootstrap
+administrator. A restore by another caller keeps the bad key of the database.
 
 A restore keeps or replaces the key together with the installation key that
 seals it. The secret items always come from the backup, with their installation key. See

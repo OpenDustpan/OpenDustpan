@@ -21,7 +21,7 @@ const SealedHMACKeySize = 1 + 12 + 32 + 16
 // maintenance mode. ErrHMACKeyDeferred lets a server in maintenance mode start
 // without a usable key.
 var (
-	ErrHMACKeyDeferred = errors.New("agent HMAC key creation is deferred")
+	ErrHMACKeyDeferred = errors.New("the agent HMAC key waits for the end of maintenance mode")
 	ErrHMACKeyMissing  = errors.New("the agent HMAC key is absent")
 	ErrHMACKey         = errors.New("cannot initialize the agent HMAC key")
 )
@@ -29,7 +29,7 @@ var (
 // The causes of ErrHMACKey. Each text is fixed, so an operator can see which
 // part failed and no error of the database or the key wrapper gets out.
 var (
-	ErrHMACKeyRead    = fmt.Errorf("%w: the database read failed", ErrHMACKey)
+	ErrHMACKeyRead    = fmt.Errorf("%w: the read of the stored key or of its installation key failed", ErrHMACKey)
 	ErrHMACKeyInvalid = fmt.Errorf("%w: the stored key is not valid", ErrHMACKey)
 	ErrHMACKeyOpen    = fmt.Errorf("%w: the installation key does not open the stored key", ErrHMACKey)
 	ErrHMACKeyState   = fmt.Errorf("%w: the server cannot confirm the maintenance state", ErrHMACKey)

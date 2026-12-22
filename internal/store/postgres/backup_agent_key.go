@@ -8,10 +8,11 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 )
 
-// checkStagedAgentKey refuses a staged agent HMAC key that no server can open:
-// more than one row, another name, a length that a sealed key does not have, or
-// no installation key beside it. A restore of such a row would stop the next
-// start. The error holds no value of the row. It returns backup.ErrCorrupt.
+// checkStagedAgentKey refuses a staged agent HMAC key with a wrong form: more
+// than one row, another name, a length that a sealed key does not have, or no
+// installation key beside it. A restore of such a row would stop the next
+// start. The check does not open the key, so a damaged key of the right length
+// passes, and the start reports it. The error holds no value of the row. It returns backup.ErrCorrupt.
 //
 // Defense in depth: the column checks of the table refuse another name and an
 // empty value, and the read of the key refuses them too. This check does not
