@@ -137,7 +137,7 @@ func TestStateRouteRefusesTheAddressBeforeThePolicy(t *testing.T) {
 		t.Fatal("the server is not registered")
 	}
 
-	records, ok := login.(serverLogin).st.(audit.Store) //nolint:errcheck,forcetypeassert // registerServer stores it.
+	records, ok := login.(serverLogin).st.(audit.Store)
 	if !ok {
 		t.Fatal("the store keeps no audit entries")
 	}
