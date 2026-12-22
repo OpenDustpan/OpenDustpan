@@ -47,10 +47,11 @@ type Store struct {
 	hooks hooks
 }
 
-// hooks are the points inside a Put at which a test runs its own code, for
-// example a Delete, to make a race occur in a known order. Outside tests each
-// hook is nil and does nothing.
+// hooks are the points inside a Put or a ListPage at which a test runs its own
+// code, for example a Delete, to make a race occur in a known order. Outside
+// tests each hook is nil and does nothing.
 type hooks struct {
+	listStep     func(step, name string)
 	afterMakeDir func()
 	afterOpenDir func()
 	afterLink    func()
@@ -63,6 +64,13 @@ func run(f func()) {
 		f()
 	}
 }
+
+// The steps of a ListPage that a test can stop at: before it opens a
+// directory, and before it reads the open directory.
+const (
+	stepOpen = "open"
+	stepRead = "read"
+)
 
 var _ blob.Store = (*Store)(nil)
 
@@ -84,7 +92,7 @@ func Open(dir string) (*Store, error) {
 	return &Store{
 		root:  root,
 		prune: sync.RWMutex{},
-		hooks: hooks{afterMakeDir: nil, afterOpenDir: nil, afterLink: nil, syncedDir: nil},
+		hooks: hooks{listStep: nil, afterMakeDir: nil, afterOpenDir: nil, afterLink: nil, syncedDir: nil},
 	}, nil
 }
 
@@ -189,6 +197,9 @@ func (s *Store) Delete(ctx context.Context, key blob.Key) error {
 // Limit objects past After. A directory is read and sorted as a whole, but a
 // directory that sorts wholly before After is not read, and no directory
 // after the page is read. It stats only the files that it lists.
+//
+// A Delete can remove a file or an empty directory while the walk runs. Such a
+// name counts as empty. Each other error fails the list.
 func (s *Store) ListPage(ctx context.Context, req blob.PageRequest) (blob.Page, error) {
 	if err := req.Validate(); err != nil {
 		return blob.Page{}, fmt.Errorf("list %s: %w", req.Prefix, err)
@@ -320,15 +331,46 @@ func entrySortName(entry fs.DirEntry) string {
 	return entry.Name()
 }
 
-// readDirEntries returns the entries of dir.
+// removedInWalk reports whether err means that a Delete removed the directory
+// dir after the walk found it. A Delete removes only an empty directory, so
+// the walk loses no object that stays. A Delete never removes the root: a
+// missing root means that the storage is gone, and that is an error.
+func removedInWalk(dir string, err error) bool {
+	return dir != "." && errors.Is(err, fs.ErrNotExist)
+}
+
+// atListStep calls the hook of a test with the step and the name of the
+// directory.
+func (s *Store) atListStep(step, name string) {
+	if s.hooks.listStep != nil {
+		s.hooks.listStep(step, name)
+	}
+}
+
+// readDirEntries returns the entries of dir. A directory that a Delete removed
+// in the meantime has no entries. The read of a directory below an os.Root
+// reads the facts of each file too, and leaves out a file that a Delete just
+// removed, so entry.Info never meets a missing file.
 func (s *Store) readDirEntries(dir string) ([]fs.DirEntry, error) {
+	s.atListStep(stepOpen, dir)
+
 	f, err := s.root.Open(dir)
+	if removedInWalk(dir, err) {
+		return nil, nil
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("list %s: %w", dir, err)
 	}
 
+	s.atListStep(stepRead, dir)
+
 	entries, err := f.ReadDir(-1)
 	closeErr := f.Close()
+
+	if removedInWalk(dir, err) && closeErr == nil {
+		return nil, nil
+	}
 
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("list %s: %w", dir, err), closeErr)
