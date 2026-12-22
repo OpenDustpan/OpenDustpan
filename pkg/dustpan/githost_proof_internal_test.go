@@ -86,8 +86,16 @@ func TestCommitProver(t *testing.T) {
 
 	forgetest.RunProver(t,
 		func(*testing.T) forge.Prover { return shared },
-		func(t *testing.T) forge.Prover { return commitProver{secrets: newProofSecrets(t), keyed: true} },
-		func(t *testing.T) forge.Prover { return commitProver{secrets: proofSecretsWith(t, nil), keyed: false} },
+		func(t *testing.T) forge.Prover {
+			t.Helper()
+
+			return commitProver{secrets: newProofSecrets(t), keyed: true}
+		},
+		func(t *testing.T) forge.Prover {
+			t.Helper()
+
+			return commitProver{secrets: proofSecretsWith(t, nil), keyed: false}
+		},
 	)
 }
 
