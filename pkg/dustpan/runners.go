@@ -78,6 +78,12 @@ func (g claimGuard) Enforced(ctx context.Context, unit identity.Object) ([]job.E
 	return g.gates.Enforced(ctx, unit)
 }
 
+// MissingParts implements job.GateGuard. The mode of the gates does not change
+// the answer: a part is missing also when no gate covers a unit.
+func (g claimGuard) MissingParts() error {
+	return g.gates.MissingParts()
+}
+
 // claimGates returns the guard of the claimer under the rule of gates. A
 // store that keeps gates with a part missing is an error, so the server does
 // not start, as for the tool adapters.

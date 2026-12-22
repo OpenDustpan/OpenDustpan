@@ -2919,6 +2919,7 @@ func (*pkg/job.FrozenError).Error() string
 func (*pkg/job.FrozenError).Unwrap() error
 func (*pkg/job.GateError).Error() string
 func (*pkg/job.GateError).Unwrap() error
+func (*pkg/job.Job).Changes() bool
 func (*pkg/job.Job).ClosedBy(v pkg/job.StateVersion) bool
 func (*pkg/job.Job).NewestPlanID() string
 func (*pkg/job.LogCapError).Error() string
@@ -3882,6 +3883,7 @@ func (pkg/job.Verification).Valid() bool
 func (pkg/job/jobtest.AllowAll).Authorize(context.Context, pkg/identity.Principal, pkg/identity.Action, pkg/identity.Object) error
 func (pkg/job/jobtest.AllowAll).ListObjects(context.Context, pkg/identity.Principal, pkg/identity.Action) (pkg/identity.Scope, error)
 func (pkg/job/jobtest.NoGates).Enforced(context.Context, pkg/identity.Object) ([]pkg/job.EnforcedGate, error)
+func (pkg/job/jobtest.NoGates).MissingParts() error
 func (pkg/jobproxy.Mode).Valid() bool
 func (pkg/jobproxy.Operation).Valid() bool
 func (pkg/jobproxy.Rendered).Digest() string
@@ -6671,7 +6673,7 @@ type pkg/job.FreezeStore interface{CreateFreeze(ctx context.Context, f pkg/job.F
 type pkg/job.FrozenError struct{Freeze string}
 type pkg/job.Gate struct{Type pkg/job.GateType; Name string; Approvals int; Groups []string; GroupIDs []string; Users []string; UserIDs []string; UnitOwners bool; Scope pkg/gate.Scope; AllowSelf bool; Timeout time.Duration; BindPlan bool}
 type pkg/job.GateError struct{Gates []pkg/job.EnforcedGate}
-type pkg/job.GateGuard interface{Enforced(ctx context.Context, unit pkg/identity.Object) ([]pkg/job.EnforcedGate, error)}
+type pkg/job.GateGuard interface{Enforced(ctx context.Context, unit pkg/identity.Object) ([]pkg/job.EnforcedGate, error); MissingParts() error}
 type pkg/job.GateStatus string
 type pkg/job.GateType string
 type pkg/job.GroupNames interface{GroupIDOf(ctx context.Context, name string) (string, error)}
@@ -8504,6 +8506,8 @@ var pkg/job.ErrNoActiveFreeze error
 var pkg/job.ErrNoFreezeStore error
 var pkg/job.ErrNoPlan error
 var pkg/job.ErrNoRequirement error
+var pkg/job.ErrNoResourceClaim error
+var pkg/job.ErrNoSource error
 var pkg/job.ErrNotFound error
 var pkg/job.ErrNotRequester error
 var pkg/job.ErrPlanChanged error

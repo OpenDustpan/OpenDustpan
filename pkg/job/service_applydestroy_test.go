@@ -107,3 +107,72 @@ func TestStartApplyAndDestroyNeedTheirActions(t *testing.T) {
 		})
 	}
 }
+
+// TestStartMeetsTheGatesAfterThePlan proves that an enforced gate at
+// change.planned or change.apply refuses a job that changes resources, and
+// never a job that only plans.
+func TestStartMeetsTheGatesAfterThePlan(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		point   string
+		op      job.Operation
+		created int
+		want    error
+	}{
+		{"change.planned", job.OperationPlan, 1, nil},
+		{"change.planned", job.OperationApply, 0, job.ErrGateEnforced},
+		{"change.planned", job.OperationDestroy, 0, job.ErrGateEnforced},
+		{"change.apply", job.OperationPlan, 1, nil},
+		{"change.apply", job.OperationApply, 0, job.ErrGateEnforced},
+		{"change.apply", job.OperationDestroy, 0, job.ErrGateEnforced},
+		// A point that the code does not know refuses each job.
+		{"change.other", job.OperationPlan, 0, job.ErrGateEnforced},
+	} {
+		t.Run(tc.point+" "+string(tc.op), func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t, allowRunners)
+			r.gates.enforced = []job.EnforcedGate{{Scope: "namespace/acme", ID: "small-plan", Point: tc.point}}
+			req := r.plan("")
+			req.Operation = tc.op
+
+			_, err := r.svc.Start(t.Context(), actorOf("ada"), req)
+			if !errors.Is(err, tc.want) || len(r.store.creates) != tc.created {
+				t.Fatalf("Start = %v with %d jobs, want %v and %d", err, len(r.store.creates), tc.want, tc.created)
+			}
+		})
+	}
+}
+
+// TestStartRefusesAMissingPart proves that the service stores no job when the
+// guard names a part that the server does not have.
+func TestStartRefusesAMissingPart(t *testing.T) {
+	t.Parallel()
+
+	for _, missing := range []error{job.ErrNoSource, job.ErrNoResourceClaim} {
+		for _, op := range []job.Operation{job.OperationApply, job.OperationDestroy} {
+			t.Run(string(op)+" "+missing.Error(), func(t *testing.T) {
+				t.Parallel()
+
+				r := newRig(t, allowRunners)
+				r.gates.missing = missing
+				req := r.plan("")
+				req.Operation = op
+
+				_, err := r.svc.Start(t.Context(), actorOf("ada"), req)
+				if !errors.Is(err, missing) || !errors.Is(err, job.ErrUnsupported) || len(r.store.creates) != 0 {
+					t.Fatalf("Start = %v with %d jobs, want %v and none", err, len(r.store.creates), missing)
+				}
+			})
+		}
+	}
+
+	// A plan needs none of these parts.
+	r := newRig(t, allowRunners)
+	r.gates.missing = job.ErrNoSource
+
+	if _, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan("")); err != nil || len(r.store.creates) != 1 {
+		t.Fatalf("Start of a plan = %v with %d jobs, want one job", err, len(r.store.creates))
+	}
+}

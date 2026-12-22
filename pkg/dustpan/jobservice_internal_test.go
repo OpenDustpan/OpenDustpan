@@ -484,15 +484,6 @@ func TestJobPlannerRequest(t *testing.T) {
 	pools := poolsOf(testPool("pool-1", "acme", "ci", runner.PurposeJobs))
 
 	runPlannerCases(t, []plannerCase{
-		{"apply", pools, nil, func(q *job.StartRequest) { q.Operation = job.OperationApply }, job.ErrUnsupported, ""},
-		{
-			"destroy",
-			pools,
-			nil,
-			func(q *job.StartRequest) { q.Operation = job.OperationDestroy },
-			job.ErrUnsupported,
-			"",
-		},
 		{
 			"a refresh that is no drift check",
 			pools,
@@ -509,7 +500,7 @@ func TestJobPlannerRequest(t *testing.T) {
 				q.Operation = job.OperationApply
 				q.Edits = []job.FileEdit{{Path: "main.tf", Keys: nil}}
 			},
-			job.ErrUnsupported,
+			job.ErrInvalid,
 			"",
 		},
 		{
@@ -520,7 +511,7 @@ func TestJobPlannerRequest(t *testing.T) {
 				q.Operation = job.OperationApply
 				q.Delivery = job.DeliveryDirectPush
 			},
-			job.ErrUnsupported,
+			job.ErrInvalid,
 			"",
 		},
 		{
@@ -554,27 +545,70 @@ func TestJobPlannerRequest(t *testing.T) {
 	})
 }
 
-// TestJobPlannerRefusesApplyAndDestroyWithTheOldAnswer proves that an apply and
-// a destroy get the answer "plans only" through the planner of the job service,
-// which is the layer under the service: no step list, pool or location
-// check can change it.
-func TestJobPlannerRefusesApplyAndDestroyWithTheOldAnswer(t *testing.T) {
+// TestJobPlannerStartsApplyAndDestroyOfOpenTofu proves that an apply and a
+// destroy of a workspace get a plan phase and an apply phase, that only a step
+// of the apply phase changes resources, and that a refresh and a stack are
+// refused with no step.
+func TestJobPlannerStartsApplyAndDestroyOfOpenTofu(t *testing.T) {
 	t.Parallel()
 
-	pools := poolsOf(testPool("pool-1", "acme", "ci", runner.PurposeJobs))
+	p := jobPlanner{pools: poolsOf(testPool("pool-1", "acme", "ci", runner.PurposeJobs)), connections: nil}
+	unit := jobTestUnit(t, "acme", "web").WithUnitID("ws-1")
 
 	for _, op := range []job.Operation{job.OperationApply, job.OperationDestroy} {
-		p := jobPlanner{pools: pools, connections: nil}
-		unit := jobTestUnit(t, "acme", "web").WithUnitID("ws-1")
 		req := plannerRequest(unit)
 		req.Operation = op
 
 		spec, err := p.Plan(t.Context(), unit, &req)
-
-		want := "this server starts plan jobs only, not " + string(op)
-		if !errors.Is(err, job.ErrUnsupported) || !strings.Contains(err.Error(), want) || len(spec.Steps) != 0 {
-			t.Errorf("Plan(%s) = %+v, %v; want ErrUnsupported with %q and no step", op, spec, err, want)
+		if err != nil || spec.Operation != op || spec.Executor != job.ExecutorRunner || spec.Pool != "pool-1" {
+			t.Fatalf("Plan(%s) = %+v, %v; want a runner job of the operation in pool-1", op, spec, err)
 		}
+
+		checkPhasesOfApply(t, spec.Steps)
+	}
+
+	stack := testUnit(t, pulumiTool, "app/prod").WithUnitID("stk-1")
+
+	for _, tc := range []struct {
+		op   job.Operation
+		unit identity.Object
+	}{
+		{job.OperationRefresh, unit},
+		{"applyy", unit},
+		{job.OperationApply, stack},
+		{job.OperationDestroy, stack},
+	} {
+		req := plannerRequest(tc.unit)
+		req.Operation = tc.op
+
+		spec, err := p.Plan(t.Context(), tc.unit, &req)
+		if !errors.Is(err, job.ErrUnsupported) || len(spec.Steps) != 0 {
+			t.Errorf("Plan(%s of %s) = %+v, %v; want ErrUnsupported and no step", tc.op, tc.unit, spec, err)
+		}
+	}
+}
+
+// checkPhasesOfApply checks that steps plan first, that a plan step changes no
+// resource, and that a step of the apply phase does.
+func checkPhasesOfApply(t *testing.T, steps []job.Step) {
+	t.Helper()
+
+	if len(steps) == 0 || steps[0].Phase != job.PhasePlan {
+		t.Fatalf("steps = %+v, want a plan phase first", steps)
+	}
+
+	changes := false
+
+	for i := range steps {
+		if steps[i].ChangesResources && steps[i].Phase != job.PhaseApply {
+			t.Errorf("the step %s of the phase %s changes resources", steps[i].Name, steps[i].Phase)
+		}
+
+		changes = changes || steps[i].ChangesResources
+	}
+
+	if !changes {
+		t.Error("no step of the apply phase changes resources")
 	}
 }
 
@@ -970,10 +1004,25 @@ func gateCases(t *testing.T) []gateCase {
 			nil,
 		},
 		{
-			"a gate at another decision point",
+			"gates after the plan",
 			snapshotsOf(
 				testGate(ns, "later", gate.PointChangeApply, gate.ModeEnforce),
 				testGate(ns, "planned", gate.PointChangePlanned, gate.ModeEnforce),
+			), live,
+			[]job.EnforcedGate{enforced(ns, "later", "change.apply"), enforced(ns, "planned", "change.planned")},
+			nil,
+		},
+		{
+			"a gate at a point that this code does not know",
+			snapshotsOf(testGate(ns, "new", "change.other", gate.ModeEnforce)), live,
+			[]job.EnforcedGate{enforced(ns, "new", "change.other")},
+			nil,
+		},
+		{
+			"the gates of a profile",
+			snapshotsOf(
+				testGate(ns, "save", gate.PointProfileSave, gate.ModeEnforce),
+				testGate(ns, "open", gate.PointProfileOpen, gate.ModeEnforce),
 			), live, nil, nil,
 		},
 		{
@@ -995,6 +1044,25 @@ func gateCases(t *testing.T) []gateCase {
 			namespaceInventory{fakeInventory{entries: nil, err: errReaderDown}},
 			nil, errReaderDown,
 		},
+	}
+}
+
+// TestMissingParts proves that the guard of the start and the guard of the claim
+// name both missing parts, also with the gates off.
+func TestMissingParts(t *testing.T) {
+	t.Parallel()
+
+	none := jobGates{snapshots: nil, members: inventoryFacts{reader: nil, ids: nil, deleted: nil}}
+
+	for name, guard := range map[string]job.GateGuard{
+		"start":                none,
+		"claim":                claimGuard{gates: none, offReason: ""},
+		"claim with gates off": claimGuard{gates: none, offReason: "off"},
+	} {
+		err := guard.MissingParts()
+		if !errors.Is(err, job.ErrNoSource) || !errors.Is(err, job.ErrNoResourceClaim) {
+			t.Errorf("%s: MissingParts = %v, want both parts", name, err)
+		}
 	}
 }
 

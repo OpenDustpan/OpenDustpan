@@ -31,6 +31,7 @@ package job
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -69,6 +70,17 @@ var (
 	// ErrUnsupported reports an operation that the executor of the job
 	// cannot do, for example a destroy through write-back.
 	ErrUnsupported = errors.New("executor does not support this operation")
+	// ErrNoSource reports a job that can change resources on a server that
+	// cannot give the code of the job to its runner. A step in an empty
+	// checkout plans to destroy everything or nothing. It is an
+	// ErrUnsupported.
+	ErrNoSource error = missingPartError("this server cannot give the code of the job to a runner yet")
+	// ErrNoResourceClaim reports a job that can change resources on a server
+	// that does not check the resource claim when a runner takes the apply
+	// phase. It is an ErrUnsupported.
+	ErrNoResourceClaim error = missingPartError(
+		"this server cannot check the claim on the resources when a runner takes the apply phase yet",
+	)
 	// ErrUnitBusy reports a dispatch of a phase that changes resources while
 	// another job holds the unit for a change.
 	ErrUnitBusy = errors.New("another job holds the unit for a change")
@@ -95,8 +107,8 @@ var (
 	ErrUnitOutsideFence = errors.New("the unit ID names no live unit of the namespace of the fence")
 	// ErrPolicyDenied reports a start that the policy decision denied.
 	ErrPolicyDenied = errors.New("policy denied the job")
-	// ErrGateEnforced reports a start on a unit that an enforced gate at
-	// change.propose or state.write covers. The server cannot evaluate such
+	// ErrGateEnforced reports a start on a unit that an enforced gate covers, at
+	// a decision point that the job meets. The server cannot evaluate such
 	// a gate for a job yet, so it refuses the start and never skips the gate.
 	ErrGateEnforced = errors.New("an enforced gate covers the unit")
 	// ErrFinished reports a cancel or an approval of a job that already
@@ -525,6 +537,15 @@ type Job struct {
 	StateChangedAt time.Time
 }
 
+// Changes reports whether j can change resources, state or the code in git: its
+// spec says so, or one of its phases is no plan phase. A phase of a kind that
+// this server does not know counts as a change. The phases count on their own,
+// because a restore or a server of another version can store phases that do not
+// match the spec, and a runner gets a phase and not a spec.
+func (j *Job) Changes() bool {
+	return j.Spec.Changes() || slices.ContainsFunc(j.Phases, func(p Phase) bool { return p.Kind != PhasePlan })
+}
+
 // Phase is one phase of a job and its record.
 type Phase struct {
 	Kind PhaseKind
@@ -787,6 +808,16 @@ func (d *DeliveryResult) validateReview() error {
 		return nil
 	}
 }
+
+// missingPartError is the type of ErrNoSource and ErrNoResourceClaim: the text
+// says which part of the server is missing.
+type missingPartError string
+
+// Error implements error.
+func (e missingPartError) Error() string { return string(e) }
+
+// Unwrap makes a missing part an ErrUnsupported.
+func (missingPartError) Unwrap() error { return ErrUnsupported }
 
 // logDiffersError is the type of ErrLogDiffers.
 type logDiffersError struct{}

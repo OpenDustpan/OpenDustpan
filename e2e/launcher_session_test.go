@@ -108,12 +108,28 @@ type claimed struct {
 func claimAPhase(t *testing.T, env *e2e.Env) claimed {
 	t.Helper()
 
-	return claimAPhaseOf(t, env, func(string) {})
+	ctx := t.Context()
+	plan := startAPlanInAPool(t, env)
+	fake := env.JoinFakeRunner(ctx, t, e2e.Namespace, plan.pool, "builder-1")
+
+	work := fake.Poll(ctx, t, pollWait)
+	if work == nil || work.Job != plan.job {
+		t.Fatalf("poll = %+v, want the phase of the job %s", work, plan.job)
+	}
+
+	return claimed{
+		job: plan.job, handoff: fake.Handoff(ctx, t, work.Operation), pool: plan.pool, runner: fake,
+		operation: work.Operation,
+	}
 }
 
-// claimAPhaseOf is claimAPhase with a change of the stored job before the
-// runner claims it. The change gets the ID of the job.
-func claimAPhaseOf(t *testing.T, env *e2e.Env, change func(id string)) claimed {
+// pooledPlan holds the ID of a plan job and the ID of its pool.
+type pooledPlan struct {
+	job, pool string
+}
+
+// startAPlanInAPool makes the unit and the pool and starts a plan job.
+func startAPlanInAPool(t *testing.T, env *e2e.Env) pooledPlan {
 	t.Helper()
 
 	ctx := t.Context()
@@ -159,20 +175,7 @@ func claimAPhaseOf(t *testing.T, env *e2e.Env, change func(id string)) claimed {
 		},
 	})
 
-	started := startsAJob(ctx, t, env)
-	change(started.ID)
-
-	fake := env.JoinFakeRunner(ctx, t, e2e.Namespace, poolID, "builder-1")
-
-	work := fake.Poll(ctx, t, pollWait)
-	if work == nil || work.Job != started.ID {
-		t.Fatalf("poll = %+v, want the phase of the job %s", work, started.ID)
-	}
-
-	return claimed{
-		job: started.ID, handoff: fake.Handoff(ctx, t, work.Operation), pool: poolID, runner: fake,
-		operation: work.Operation,
-	}
+	return pooledPlan{job: startsAJob(ctx, t, env).ID, pool: poolID}
 }
 
 // pathOf returns the path of a step route with the step and the chunk number

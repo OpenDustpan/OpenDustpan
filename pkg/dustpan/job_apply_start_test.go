@@ -42,6 +42,19 @@ func TestApplyStartRefusals(t *testing.T) {
 			"Pulumi stack", "admin", `{` + stack + `,"operation":"apply",` + location + `}`,
 			http.StatusUnprocessableEntity, "job.unsupported",
 		},
+		// The text names each missing part, and the code names the first one.
+		{
+			"apply with no source", "admin", `{` + workspace + `,"operation":"apply",` + location + `}`,
+			http.StatusUnprocessableEntity, `yet","code":422,"errorCode":"job.no-source"`,
+		},
+		{
+			"destroy with no source", "admin", `{` + workspace + `,"operation":"destroy",` + location + `}`,
+			http.StatusUnprocessableEntity, "cannot give the code of the job to a runner yet",
+		},
+		{
+			"destroy with no resource claim", "admin", `{` + workspace + `,"operation":"destroy",` + location + `}`,
+			http.StatusUnprocessableEntity, "cannot check the claim on the resources",
+		},
 		// No runner runs the Pulumi CLI: a plan of a live stack is refused too,
 		// and stores no job.
 		{

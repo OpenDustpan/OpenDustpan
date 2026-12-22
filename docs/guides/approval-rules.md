@@ -468,8 +468,9 @@ account uses the same name. The audit entry of a successful step records `auth` 
 refuses all steps on these routes.
 
 The composed plan and apply path is not available yet. The server starts plan
-jobs only. It refuses runner apply and destroy starts, rather than omit a plan,
-approval, limit or gate check.
+jobs only. It refuses the start of an apply and of a destroy with 422 and the
+code `job.no-source`, because it cannot give the code of the job to a runner and
+cannot check the claim on the resources yet.
 
 ## Roles and actions
 

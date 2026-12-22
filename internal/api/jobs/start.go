@@ -141,7 +141,7 @@ func (h *Handler) startJob(w http.ResponseWriter, r *http.Request, p identity.Pr
 		// refusal of the Authorizer: a policy, an agent mode, a freeze, a
 		// limit and a gate refuse the person too.
 		if reason, ok := refusalReason(err); ok && !denialRecorded(err) {
-			action, object := deniedTarget(err, req.Unit)
+			action, object := deniedTarget(err, &req)
 			h.guard.Record(ctx, r, p, refusal.Denial{
 				Action: action, Object: object, Reason: reason, ReasonWithin: nil, Window: 0,
 			})
@@ -182,25 +182,37 @@ func denialRecorded(err error) bool {
 }
 
 // deniedTarget returns the action and the object of the audit entry of the
-// refusal err of a start on unit: the action and the object that the
-// authorizer refused, for a *job.DeniedError, the start action of the planned
-// job on its unit, for a *job.StartRefusalError, and else the start of a plan
-// on unit, the action of the route.
-func deniedTarget(err error, unit identity.Object) (identity.Action, identity.Object) {
+// refusal err of the start req: the action and the object that the authorizer
+// refused, for a *job.DeniedError, the start action of the planned job on its
+// unit, for a *job.StartRefusalError, and else the start action of the
+// requested operation on the unit.
+func deniedTarget(err error, req *job.StartRequest) (identity.Action, identity.Object) {
 	action, object := refusedTarget(err)
-	if action == "" {
-		return identity.ActionUnitRunPlan, unit
-	}
 
 	// Defense in depth: the service checks the actions on the unit of the
 	// request and on its namespace only, and plans the job on that unit. This
 	// check stays so that a refusal that names an object of another namespace
 	// never writes its entry into the audit log of that namespace.
-	if object.Namespace() != unit.Namespace() {
-		return identity.ActionUnitRunPlan, unit
+	if action == "" || object.Namespace() != req.Unit.Namespace() {
+		return requestedAction(req), req.Unit
 	}
 
 	return action, object
+}
+
+// requestedAction returns the action that starts the requested operation on a
+// runner, and the start of a plan for an operation that has none.
+func requestedAction(req *job.StartRequest) identity.Action {
+	var spec job.Spec
+
+	spec.Unit, spec.Operation, spec.Executor = req.Unit, req.Operation, job.ExecutorRunner
+
+	needs, err := job.StartRequirements(spec, nil)
+	if err != nil || len(needs) == 0 {
+		return identity.ActionUnitRunPlan
+	}
+
+	return needs[0].Action
 }
 
 // refusedTarget returns the action and the object that the typed refusal in
@@ -230,6 +242,8 @@ const (
 	reasonLimit            = "too many open jobs"
 	reasonGate             = "an enforced gate covers the unit"
 	reasonUnsupported      = "the server cannot start this job"
+	reasonNoSource         = "the server cannot give the code of the job to a runner"
+	reasonNoResourceClaim  = "the server cannot check the claim on the resources of the job"
 	reasonUnavailable      = "the approval defaults need more than a job enforces"
 	reasonNoSourceFilter   = "the server cannot read the source filter"
 	// reasonLocation is the reason of the entry of a start whose code location
@@ -244,6 +258,10 @@ const (
 // with status 500, and the entry records that the start was refused.
 func refusalReason(err error) (string, bool) {
 	if reason, ok := enforcedGateReason(err); ok {
+		return reason, true
+	}
+
+	if reason, ok := missingPartsReason(err); ok {
 		return reason, true
 	}
 
@@ -287,6 +305,23 @@ func failClosedReason(err error) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// missingPartsReason returns the reason for the audit entry of a job that needs
+// a part that the server does not have. It names each part. It returns false for
+// any other error.
+func missingPartsReason(err error) (string, bool) {
+	var parts []string
+
+	if errors.Is(err, job.ErrNoSource) {
+		parts = append(parts, reasonNoSource)
+	}
+
+	if errors.Is(err, job.ErrNoResourceClaim) {
+		parts = append(parts, reasonNoResourceClaim)
+	}
+
+	return strings.Join(parts, "; "), len(parts) > 0
 }
 
 // enforcedGateReason returns the reason for the audit entry of an enforced
@@ -501,7 +536,7 @@ func (h *Handler) startRequest(r *http.Request, t *target, b *startBody, key str
 func (h *Handler) refusalsOf(
 	r *http.Request, p identity.Principal, req job.StartRequest, b *startBody,
 ) (job.StartRequest, error) {
-	if err := h.checkLocation(r, p, req.Unit, b); err != nil {
+	if err := h.checkLocation(r, p, &req, b); err != nil {
 		return job.StartRequest{}, err
 	}
 
@@ -535,14 +570,16 @@ func (h *Handler) authorizeStart(r *http.Request, p identity.Principal, req *job
 // Defense in depth: the planner of the job service checks the whole code
 // location. This check stays so that a repository with credentials is refused
 // at the boundary, before any other layer holds it.
-func (h *Handler) checkLocation(r *http.Request, p identity.Principal, unit identity.Object, b *startBody) error {
+func (h *Handler) checkLocation(
+	r *http.Request, p identity.Principal, req *job.StartRequest, b *startBody,
+) error {
 	if b.Location == nil {
 		return nil
 	}
 
 	if err := job.CheckRepository(b.Location.Repository); err != nil {
 		h.guard.Record(r.Context(), r, p, refusal.Denial{
-			Action: identity.ActionUnitRunPlan, Object: unit, Reason: reasonLocation, ReasonWithin: nil, Window: 0,
+			Action: requestedAction(req), Object: req.Unit, Reason: reasonLocation, ReasonWithin: nil, Window: 0,
 		})
 
 		return fmt.Errorf("location: %w", err)
@@ -558,7 +595,7 @@ func (h *Handler) breakGlassOf(
 ) (job.StartRequest, error) {
 	out, err := withBreakGlass(req, b)
 	if err != nil {
-		action, object := deniedTarget(err, req.Unit)
+		action, object := deniedTarget(err, &req)
 		h.guard.Record(r.Context(), r, p, refusal.Denial{
 			Action: action, Object: object, Reason: reasonBreakGlassReason, ReasonWithin: nil, Window: 0,
 		})

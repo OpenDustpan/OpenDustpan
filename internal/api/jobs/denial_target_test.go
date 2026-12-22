@@ -3,6 +3,7 @@ package jobs_test
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 
@@ -90,5 +91,41 @@ func TestStartDenialNamesTheRefusedAction(t *testing.T) {
 					tt.wantAction, tt.wantObject)
 			}
 		})
+	}
+}
+
+// TestDenialNamesTheRequestedAction proves that a refusal that names no action,
+// and a refusal of the code location, write the action of the requested
+// operation.
+func TestDenialNamesTheRequestedAction(t *testing.T) {
+	t.Parallel()
+
+	for op, want := range map[string]identity.Action{
+		"plan": job.ActionUnitRunPlan, "apply": job.ActionUnitRunApply, "destroy": job.ActionUnitRunDestroy,
+	} {
+		body := strings.Replace(goodBody, `"operation":"plan"`, `"operation":"`+op+`"`, 1)
+
+		for name, sent := range map[string]string{
+			"service":  body,
+			"location": strings.Replace(body, `"repository":"acme/infra"`, `"repository":"https://10.0.0.5/a"`, 1),
+		} {
+			t.Run(op+" "+name, func(t *testing.T) {
+				t.Parallel()
+
+				starter := newFakeStarter(t)
+				starter.err = job.ErrFrozen
+				entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+				held := append(startsPlan(), string(want)+" opentofu:acme/net")
+				h := newStartHandler(t, newAuthorizer(held...), newFakeJobs(), starter, entries)
+
+				if rec := post(t, h, testToken, sent); rec.Code == http.StatusCreated {
+					t.Fatalf("status = %d, want a refusal", rec.Code)
+				}
+
+				if len(entries.entries) != 1 || entries.entries[0].Action != string(want) {
+					t.Fatalf("audit entries = %+v, want one denial of %s", entries.entries, want)
+				}
+			})
+		}
 	}
 }

@@ -22,6 +22,12 @@ const (
 	JobInvalid = "job.invalid"
 	// JobNoRequirement means that no requirement of the phase holds the approver.
 	JobNoRequirement = "job.no-requirement"
+	// JobNoResourceClaim means that the server cannot check the claim on the
+	// resources of the job when a runner takes the apply phase.
+	JobNoResourceClaim = "job.no-resource-claim"
+	// JobNoSource means that the server cannot give the code of the job to a
+	// runner.
+	JobNoSource = "job.no-source"
 	// JobNotAwaitingApproval means that the job waits for no approval.
 	JobNotAwaitingApproval = "job.not-awaiting-approval"
 	// JobNotFound means that the job does not exist, or that the caller cannot
@@ -61,6 +67,8 @@ func jobSpecs() []Spec {
 		{JobLimit, "the job is over a limit of the job service"},
 		{JobNotFound, "the job does not exist in the namespace, or the caller cannot read it"},
 		{JobNoRequirement, "no requirement of the phase holds the approver"},
+		{JobNoResourceClaim, "the server cannot check the claim on the resources of the job"},
+		{JobNoSource, "the server cannot give the code of the job to a runner"},
 		{JobNotAwaitingApproval, "the job waits for no approval"},
 		{JobPlanChanged, "the plan of the approval is not the stored plan"},
 		{JobPlanStale, "the stored plan is too old, or was redacted"},

@@ -72,7 +72,7 @@ func runRunnerApplyOnStore(t *testing.T, store e2e.Store) {
 
 	t.Run("apply_job_starts", func(t *testing.T) {
 		runnerApplyBlocked(t, env, "apply_job_starts",
-			"blocked: this server starts plan jobs only: a start of an apply answers 422 job.unsupported")
+			"blocked: the server gives no source to a runner: a start of an apply answers 422 job.no-source")
 	})
 
 	t.Run("plan_runs_on_runner", func(t *testing.T) {
@@ -81,12 +81,12 @@ func runRunnerApplyOnStore(t *testing.T, store e2e.Store) {
 
 	t.Run("gate_waits_for_two", func(t *testing.T) {
 		runnerApplyBlocked(t, env, "gate_waits_for_two",
-			"blocked: the job service records no approval, and a plan phase gets no approval gate")
+			"blocked: no apply job starts, and a plan phase gets no approval gate")
 	})
 
 	t.Run("stored_plan_applies", func(t *testing.T) {
 		runnerApplyBlocked(t, env, "stored_plan_applies",
-			"blocked: this server starts plan jobs only: no apply phase applies a stored plan")
+			"blocked: the server gives no source to a runner, so no apply phase starts")
 	})
 
 	t.Run("run_log_read", func(t *testing.T) {

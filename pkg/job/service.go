@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -105,8 +106,18 @@ type EnforcedGate struct {
 	Scope string
 	// ID is the ID of the gate in its scope.
 	ID string
-	// Point is the decision point of the gate: change.propose or state.write.
+	// Point is the decision point of the gate, for example change.propose.
 	Point string
+}
+
+// gatesOfPlan returns the gates of enforced that a job that only plans meets. It
+// never reaches change.planned or change.apply. Each other gate stays, also one
+// at a point that this code does not know. A job that can change resources meets
+// each gate.
+func gatesOfPlan(enforced []EnforcedGate) []EnforcedGate {
+	return slices.DeleteFunc(slices.Clone(enforced), func(g EnforcedGate) bool {
+		return g.Point == string(gate.PointChangePlanned) || g.Point == string(gate.PointChangeApply)
+	})
 }
 
 // GateError is the error of a start that an enforced gate covers. It wraps
@@ -134,16 +145,23 @@ func (*GateError) Unwrap() error { return ErrGateEnforced }
 
 // GateGuard tells which enforced gates cover a unit. A start meets the gates
 // of change.propose and state.write for the unit, and so does each claim of a
-// phase of the job (DurableClaimer). The gate service does not evaluate
-// change.propose yet, and the job token passes state.write with no
-// evaluation, so the start and the claim refuse when such a gate covers the
-// unit and never skip it.
+// phase of the job (DurableClaimer). A job that changes resources or state
+// meets the gates of change.planned and change.apply too. The server does not
+// evaluate these gates for a job yet, and the job token passes state.write
+// with no evaluation, so the start and the claim refuse when such a gate
+// covers the unit and never skip it.
 type GateGuard interface {
-	// Enforced returns the gates in enforce mode at change.propose or
-	// state.write on the scope chain of unit: the installation, the
-	// namespace, the collection of the unit and the unit. A gate in
-	// evaluate (audit) mode is not in the list. Any error refuses the start.
+	// Enforced returns the gates in enforce mode on the scope chain of unit:
+	// the installation, the namespace, the collection of the unit and the
+	// unit. A gate in evaluate (audit) mode and a gate at profile.save or
+	// profile.open are not in the list. Any error refuses the start.
 	Enforced(ctx context.Context, unit identity.Object) ([]EnforcedGate, error)
+	// MissingParts returns nil when the server has every part that a job needs to
+	// change resources. Otherwise it returns an error that wraps ErrNoSource,
+	// ErrNoResourceClaim or both, and names each part that is missing. The start
+	// and each claim ask it for a job that can change resources, and any error
+	// refuses them. No caller asks it for a job that only plans.
+	MissingParts() error
 }
 
 // GroupReader tells whether a person belongs to the groups of an approval
@@ -438,7 +456,7 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 	// Fail closed on the gates that this version cannot evaluate. The caller
 	// holds the start actions, so the answer names the gate. From here on a
 	// refusal names the start action of the planned job.
-	err = s.checkGates(ctx, unit)
+	err = s.checkGates(ctx, unit, &spec)
 	if err != nil {
 		return Job{}, false, startRefusal(&spec, err)
 	}

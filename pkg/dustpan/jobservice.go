@@ -448,8 +448,16 @@ type jobGates struct {
 	members   gate.Membership
 }
 
-// Enforced implements job.GateGuard. It lists the gates at change.propose and
-// state.write on the scope chain of the unit that are not in evaluate mode.
+// MissingParts implements job.GateGuard. It names the two parts that this
+// server does not have yet. The change that
+// adds a part removes its error here.
+func (jobGates) MissingParts() error {
+	return fmt.Errorf("%w; %w", job.ErrNoSource, job.ErrNoResourceClaim)
+}
+
+// Enforced implements job.GateGuard. It lists the gates on the scope chain of
+// the unit that are not in evaluate mode, apart from the gates of a profile,
+// which no job meets.
 // A gate in error, or in a state that this code does not know, counts as
 // enforced: the answer is a refusal, never a skip.
 func (g jobGates) Enforced(ctx context.Context, unit identity.Object) ([]job.EnforcedGate, error) {
@@ -478,7 +486,7 @@ func (g jobGates) Enforced(ctx context.Context, unit identity.Object) ([]job.Enf
 	for i := range cfg.Gates {
 		gt := &cfg.Gates[i]
 
-		if gt.DecisionPoint != gate.PointChangePropose && gt.DecisionPoint != gate.PointStateWrite {
+		if gt.DecisionPoint == gate.PointProfileSave || gt.DecisionPoint == gate.PointProfileOpen {
 			continue
 		}
 
@@ -723,10 +731,10 @@ func (p settingsPlanner) poolName(ctx context.Context, ns namespace.Name, id str
 	return pools[i].Name, nil
 }
 
-// jobPlanner is the job.Planner of this version. It starts a plan, or a drift
-// check, on a runner, with the default steps of the tool of the unit. It
-// refuses an apply and a destroy until the runner protocol stores the plan of
-// the plan phase and gives it to the apply phase.
+// jobPlanner is the job.Planner of this version. It starts a plan, an apply, a
+// destroy or a drift check on a runner, with the default steps of the tool of
+// the unit. An apply and a destroy have a plan phase and an apply phase, and
+// the apply phase applies the stored plan of the plan phase.
 //
 // The pool comes from the request, and then the service has checked
 // namespace:manage-runners, or it is the only job pool of the namespace. The
@@ -777,9 +785,9 @@ func (p jobPlanner) Plan(ctx context.Context, unit identity.Object, req *job.Sta
 }
 
 // checkPlanRequest returns the refusal of a request that this planner cannot
-// start: an operation other than a plan (an apply and a destroy included), or
-// a refresh for a drift check, another executor than runners, and the fields
-// of a write-back job.
+// start: a refresh that is no drift check, a drift check with another
+// operation, an operation that it does not know, another executor than runners,
+// and the fields of a write-back job.
 func checkPlanRequest(req *job.StartRequest) error {
 	driftCheck := req.Purpose == job.PurposeDriftCheck
 
@@ -788,7 +796,11 @@ func checkPlanRequest(req *job.StartRequest) error {
 		return fmt.Errorf("%w: a %s has the operation %s, not %s", job.ErrInvalid, req.Purpose,
 			job.OperationRefresh, req.Operation)
 	case !driftCheck && !startsOnRunner(req.Operation):
-		return fmt.Errorf("%w: this server starts plan jobs only, not %s", job.ErrUnsupported, req.Operation)
+		return fmt.Errorf(
+			"%w: this server starts plan, apply and destroy jobs only, not %s",
+			job.ErrUnsupported,
+			req.Operation,
+		)
 	case req.Executor != "" && req.Executor != job.ExecutorRunner:
 		return fmt.Errorf("%w: this server starts jobs on runners only, not through %s", job.ErrUnsupported,
 			req.Executor)
@@ -800,13 +812,9 @@ func checkPlanRequest(req *job.StartRequest) error {
 }
 
 // startsOnRunner reports whether this server starts a job of op on a runner,
-// apart from a drift check. An apply and a destroy are not started yet: the
-// claim sweep can end the apply claim of a job between its phases, and no caller
-// can register one for the apply phase, so its session would not open.
-// The steps of both operations (applySteps, destroySteps) stay for the change
-// that lifts this refusal.
+// apart from a drift check. checkRunnerTool limits the tool of each of them.
 func startsOnRunner(op job.Operation) bool {
-	return op == job.OperationPlan
+	return op == job.OperationPlan || op == job.OperationApply || op == job.OperationDestroy
 }
 
 // checkRunnerTool returns job.ErrUnsupported for a tool whose jobs this server
