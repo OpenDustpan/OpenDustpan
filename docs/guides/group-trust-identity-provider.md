@@ -72,7 +72,48 @@ The answer is `204`. The call needs the same action, reach and fresh sign-in.
 The members of the group stay. The server refuses the next add by the identity
 provider when the group is protected.
 
+## Trust the identity provider for every group
+
+Full sync trusts the identity provider for every group of the installation. The
+key is `principal.fullSync` in the settings of the installation. The default is
+`false`.
+
+While full sync is on:
+
+- The identity provider can add members to each protected group, also to the
+  group of the site administrators. No group needs its own trust.
+- Each removal by the identity provider is final. The server ends the membership
+  and does not suspend it. The server still keeps the last site administrator.
+
+Only a site administrator can change the setting. The caller must hold each
+action of the role `site-administrator`. When the setting `freshAuthEnabled` is
+on, the change also needs a fresh sign-in, to turn full sync on and to turn it
+off.
+
+Read the revision of the settings from the `ETag` header, then send it in
+`If-Match`:
+
+```sh
+curl -s -D - -o /dev/null -H "Authorization: Bearer $TOKEN" \
+  https://dustpan.example.com/api/dustpan/v1/settings
+
+curl -s -X PATCH -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/merge-patch+json' \
+  -H 'If-Match: "4"' -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"principal.fullSync": true}' \
+  https://dustpan.example.com/api/dustpan/v1/settings
+```
+
+To turn full sync off, send `false`. The members stay. A protected group that is
+not trusted refuses the next add again. A removal that was final stays final.
+
+A flag, an environment variable and the configuration file cannot set the key. A
+restore by a caller without `server:restore-access` keeps the current value.
+
 ## What trust does not change
+
+While full sync is on, these points are true too, except the point about a
+removal.
 
 - A closed group stays closed. When `closedToIdentityProvider` is `true`, the
   server refuses each add by the identity provider, also for a trusted group.
@@ -80,7 +121,7 @@ provider when the group is protected.
   principal, the server adds a person only if the reach of the person covers
   the reach of that service principal.
 - A removal from a protected group still suspends the membership. It does not
-  end it.
+  end it. Full sync changes this.
 - A suspended membership stays suspended. When the identity provider names the
   group again, the server changes nothing and writes no entry.
 - A group that you delete and make again is a new group. It is not trusted.
@@ -93,6 +134,8 @@ provider when the group is protected.
 | The trust of a group changes | `server:manage-sign-in` | The group, the caller, the time, and the change `trustedFromIdentityProvider` with the old and the new value, `on` or `off` |
 | The server refuses a trust change | `server:manage-sign-in` | The caller and the outcome `denied` or `failure`. For a reach that does not cover the group, the reason names the missing actions. |
 | The identity provider adds a member because the group is trusted | `group-claim:add-member` | The group and the change `trustedBy` with the subject that marked the group |
+| Full sync changes | `server:manage-settings` | The caller, and the change `principal.fullSync` with the old and the new value |
+| The identity provider changes a protected group because full sync is on | `group-claim:add-member` or `group-claim:remove-member` | The group, the reason, and the change `fullSync` with the value `on` |
 | The server refuses an add | `group-claim:refuse-member` | The group and the reason |
 
 ## Errors

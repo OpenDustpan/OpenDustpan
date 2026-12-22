@@ -475,7 +475,7 @@ func requireTrustedClosedRefused(t *testing.T, fx GroupClaimsFixture, source pri
 	t.Helper()
 
 	trustWorld(t, fx, source)
-	closeGroup(t, fx, engGroup)
+	closeGroup(t, fx)
 
 	n := len(auditEntries(t, fx.Store))
 

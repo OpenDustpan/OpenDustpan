@@ -517,7 +517,7 @@ func RunGroupClaims(t *testing.T, fixture func(t *testing.T) GroupClaimsFixture)
 		{"AFailedMapperReadChangesNothingAndReturnsTheError", testFailedMapper},
 		{"AFailedWriteChangesNothingAndReturnsTheError", testFailedWrite},
 		{"AFailedAuditWriteChangesNothing", testFailedAudit},
-		{"AFailedAuditWriteChangesNoTrust", "", testFailedAuditTrust},
+		{"AFailedAuditWriteChangesNoTrust", testFailedAuditTrust},
 	}
 
 	for _, tc := range cases {
@@ -1460,9 +1460,10 @@ func testNoProtectedCheckRefusesAdd(t *testing.T, fx GroupClaimsFixture) {
 	requireCheckFailedRefusal(t, fx, nil)
 }
 
-func closeGroup(t *testing.T, fx GroupClaimsFixture, id string) {
+// closeGroup closes the group engGroup to the identity provider.
+func closeGroup(t *testing.T, fx GroupClaimsFixture) {
 	t.Helper()
-	g, err := fx.Store.GetGroup(t.Context(), id)
+	g, err := fx.Store.GetGroup(t.Context(), engGroup)
 	if err != nil {
 		t.Fatalf("get group: %v", err)
 	}
@@ -1476,7 +1477,7 @@ func closeGroup(t *testing.T, fx GroupClaimsFixture, id string) {
 func requireClosedRefused(t *testing.T, fx GroupClaimsFixture, source principal.MembershipSource) {
 	t.Helper()
 	claimsWorld(t, fx)
-	closeGroup(t, fx, "grp-eng")
+	closeGroup(t, fx)
 	if source != claimSource {
 		fx.Mapping.SetMapping(t, source, claimSourceID, "eng-team", "grp-eng")
 	}
@@ -1522,7 +1523,7 @@ func testRefusedClosedAddKeepsLocalSource(t *testing.T, fx GroupClaimsFixture) {
 	t.Helper()
 	claimsWorld(t, fx)
 	mustAddMember(t, fx.Store, "grp-eng", claimPerson)
-	closeGroup(t, fx, "grp-eng")
+	closeGroup(t, fx)
 	res, err := fx.Applier.ApplyGroupClaims(t.Context(), entry(), claims("eng-team"))
 	if err != nil {
 		t.Fatalf("ApplyGroupClaims: %v", err)

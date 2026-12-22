@@ -84,6 +84,8 @@ type Membership struct {
 }
 
 // Tx is the reads and the writes of one transaction.
+//
+//nolint:interfacebloat // One contract for one transaction: every method reads or changes what one claim sync decides on.
 type Tx interface {
 	Reads
 	// Group returns the source and the closed flag of the group, and false
@@ -566,11 +568,10 @@ func (r *run) whyAllowed(protection, trustedBy string) []audit.Change {
 	return []audit.Change{change("reason", protection), change(principal.GroupFullSyncChangeKey, "on")}
 }
 
-// remove ends each active membership of the source and the source ID that
-// the claims no longer name. A membership in a protected group is suspended
-// in place of the end, unless full sync is on. It never changes a membership of another source or
+// gone returns each active membership of the source and the source ID that the
+// claims no longer name. It never returns a membership of another source or
 // source ID, a pinned membership, or a suspended membership.
-func (r *run) remove(ctx context.Context, current []Membership, desired []string) error {
+func (r *run) gone(current []Membership, desired []string) []*Membership {
 	var gone []*Membership
 
 	for i := range current {
@@ -589,6 +590,13 @@ func (r *run) remove(ctx context.Context, current []Membership, desired []string
 		gone = append(gone, m)
 	}
 
+	return gone
+}
+
+// remove ends each membership that gone returns. A membership in a protected
+// group is suspended in place of the end, unless full sync is on.
+func (r *run) remove(ctx context.Context, current []Membership, desired []string) error {
+	gone := r.gone(current, desired)
 	if len(gone) == 0 {
 		return nil
 	}

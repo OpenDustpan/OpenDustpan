@@ -1,8 +1,13 @@
-## ADDED Requirements
+# idp-full-sync Specification
+
+## Purpose
+A site administrator can trust the identity provider for every group of the installation and make its removals final. This specification defines the setting, who can change it and its limits.
+
+## Requirements
 
 ### Requirement: Full sync setting
 
-When a site administrator with a fresh authentication turns full sync on, the server SHALL treat every group as trusted from the identity provider.
+When a site administrator turns full sync on, the server SHALL treat every group as trusted from the identity provider.
 
 #### Scenario: Turn on
 - **WHEN** full sync is turned on
@@ -26,7 +31,7 @@ While full sync is on, the server SHALL make each removal by the identity provid
 
 ### Requirement: Full sync needs a fresh step
 
-If the caller has no fresh authentication, then the server SHALL refuse the full sync change with 403.
+While the setting `freshAuthEnabled` is on, if the caller has no fresh authentication, then the server SHALL refuse the full sync change with 403.
 
 #### Scenario: Stale step
 - **WHEN** a caller with a stale step changes full sync
@@ -39,6 +44,26 @@ If the caller has no fresh authentication, then the server SHALL refuse the full
 #### Scenario: No action
 - **WHEN** a caller without server:manage-sign-in changes full sync
 - **THEN** the server answers 403
+
+### Requirement: Only a site administrator changes full sync
+
+If the caller does not hold each action of the role `site-administrator` on the installation, then the server SHALL refuse the full sync change with 403 and write an audit entry.
+
+#### Scenario: Custom role with the setting actions
+- **WHEN** a caller with `server:manage-settings` and `server:manage-sign-in`, but not each action of a site administrator, changes full sync
+- **THEN** the server answers 403 and full sync does not change
+
+### Requirement: Only the database sets full sync
+
+The server SHALL refuse to start when a flag, an environment variable or the configuration file sets full sync.
+
+#### Scenario: Static value
+- **WHEN** the static layer sets full sync
+- **THEN** the server does not start, and the error names the key
+
+#### Scenario: Restore without the action
+- **WHEN** a caller without `server:restore-access` restores a backup that has full sync on
+- **THEN** the live value of full sync stays
 
 ### Requirement: Break-glass exempt
 

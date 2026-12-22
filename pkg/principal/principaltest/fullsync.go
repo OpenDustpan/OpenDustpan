@@ -107,7 +107,7 @@ func testFullSyncClosedRefused(t *testing.T, fx GroupClaimsFixture) {
 	t.Helper()
 
 	fullSyncWorld(t, fx)
-	closeGroup(t, fx, engGroup)
+	closeGroup(t, fx)
 
 	for _, source := range fullSyncSources() {
 		n := len(auditEntries(t, fx.Store))
