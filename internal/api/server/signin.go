@@ -874,16 +874,17 @@ func classifySignIn(err error) (failure, bool) {
 		), true
 	case errors.Is(err, errNoSession), errors.Is(err, session.ErrEnded):
 		return fail(http.StatusNotFound, errNoSession.Error()), true
-	case errors.Is(err, errDevCode), errors.Is(err, errDevKind):
-		return fail(http.StatusForbidden, err.Error()), true
-	case errors.Is(err, errSignInRefused), errors.Is(err, errCSRF), errors.Is(err, errOtherSite):
+	case errors.Is(err, errDevCode), errors.Is(err, errDevKind), errors.Is(err, errReauthenticate),
+		errors.Is(err, errSignInRefused), errors.Is(err, errCSRF), errors.Is(err, errOtherSite):
 		return fail(http.StatusForbidden, err.Error()), true
 	case errors.Is(err, errFreshParam):
 		return fail(http.StatusBadRequest, err.Error()), true
-	case errors.Is(err, errReauthenticate):
-		return fail(http.StatusForbidden, err.Error()), true
+	case errors.Is(err, errUntrustedProxy):
+		return failCoded(http.StatusUnauthorized, errUntrustedProxy.Error(), errcode.SignInUntrustedProxy), true
+	case errors.Is(err, errHeaderFresh):
+		return failCoded(http.StatusBadRequest, errHeaderFresh.Error(), errcode.SignInFreshUnsupported), true
 	default:
-		return classifyHeaderSignIn(err)
+		return fail(0, ""), false
 	}
 }
 
