@@ -920,6 +920,56 @@ func toolStep(script string) protocol.Step {
 	return s
 }
 
+// TestToolStepGetsTheOpenTofuConfiguration proves the files of a tool step: the
+// variable names the configuration in the directory of the step, only its user
+// reads it, the helper link starts the launcher, and the configuration is gone
+// for the next step. A hook step gets no variable.
+func TestToolStepGetsTheOpenTofuConfiguration(t *testing.T) {
+	t.Parallel()
+
+	first := toolStep(`grep -q '^credentials_helper "dustpan" {}$' "$TF_CLI_CONFIG_FILE" &&
+test "$(stat -c %a "$TF_CLI_CONFIG_FILE")" = 600 &&
+test -x "$HOME/.terraform.d/plugins/terraform-credentials-dustpan" &&
+echo "$TF_CLI_CONFIG_FILE" > "$HOME/path" && echo config-found`)
+	second := step("hook", "sh", "-c",
+		`test -s "$HOME/path" && test ! -e "$(cat "$HOME/path")" && echo "gone:${TF_CLI_CONFIG_FILE:-unset}"`)
+	f := newFake(first, second)
+	rc := config(t, f)
+
+	if code := run.Run(t.Context(), rc.Config); code != launcher.ExitOK {
+		t.Fatalf("Run() = %d, want ExitOK", code)
+	}
+
+	if got := f.log("tool"); !strings.Contains(got, "config-found") {
+		t.Errorf("log of the tool step = %q, want the configuration", got)
+	}
+
+	if got := f.log("hook"); !strings.Contains(got, "gone:unset") {
+		t.Errorf("log of the hook step = %q, want no configuration", got)
+	}
+}
+
+// TestToolStepRefusesAPlantedHelper proves that a hook step cannot put another
+// credentials helper in the way: the tool step after it does not start, and
+// its reason names the file.
+//
+// Removal test: remove the call of scanPlugins, and the tool step starts.
+func TestToolStepRefusesAPlantedHelper(t *testing.T) {
+	t.Parallel()
+
+	hook := step("hook", "sh", "-c", `mkdir -p "$HOME/.terraform.d/plugins" &&
+echo x > "$HOME/.terraform.d/plugins/terraform-credentials-dustpan_v9.9.9"`)
+	f := newFake(hook, toolStep("echo started"))
+	rc := config(t, f)
+
+	run.Run(t.Context(), rc.Config)
+
+	got := f.log("tool")
+	if strings.Contains(got, "started") || !strings.Contains(got, "terraform-credentials-dustpan_v9.9.9") {
+		t.Errorf("log of the tool step = %q, want no start and the name of the planted file", got)
+	}
+}
+
 // TestToolStepGetsTheHelperSocket proves the helper socket of a tool step: the
 // launcher asks for the credentials of the tool step, the variable names a
 // socket in the directory of the step, and the socket exists while the step
