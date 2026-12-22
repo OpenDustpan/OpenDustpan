@@ -51,7 +51,7 @@ func errCheckArgs() error {
 // stays so that a swap between the two children cannot give the step an entry
 // of another user or another type.
 func doCheck(o *op, in *IO) error {
-	root, err := openRoot(o.dir)
+	root, err := openOwned(o.dir, in.Sys.Euid())
 	if err != nil {
 		return err
 	}

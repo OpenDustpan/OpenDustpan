@@ -122,5 +122,6 @@ that breaks a limit before the step starts.
 | `another OpenTofu credentials helper with the name dustpan is in the home of the steps` | An earlier step left the named file, and OpenTofu could start it in place of the launcher. | Remove the command that makes the file from the earlier step. |
 | `the step user cannot run the launcher binary as the credentials helper` | The step user cannot reach the launcher binary at its path. | Give each directory of the path the search permission. |
 | `the step user can replace the launcher binary` | The step user owns or can write the binary or a directory of its path. | Give the binary and its directories to another user, with no write permission for the step user. |
+| `a tool step of Pulumi cannot set PULUMI_CREDENTIALS_PATH` | The CLI would read another credentials file. | Remove the variable from the step. |
 | `a tool step of OpenTofu cannot set XDG_DATA_HOME` | OpenTofu would look for its helper in that directory too. | Remove the variable from the step. |
 | `helper peer is not the step user` | A user other than the step user connected to the socket. | Read the entry `runner.helper.denied` in the audit log. |

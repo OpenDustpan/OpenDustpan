@@ -20,6 +20,10 @@ var ErrToolFiles = errors.New("the files of the tool could not be made")
 // envDataHome names a second directory where OpenTofu looks for plugins.
 const envDataHome = "XDG_DATA_HOME"
 
+// envPulumiOtherFile names a directory whose credentials file the Pulumi
+// CLI prefers over the one in PULUMI_HOME.
+const envPulumiOtherFile = "PULUMI_CREDENTIALS_PATH"
+
 // addToolFiles makes the files with which the tool of the job finds the server
 // and its credentials, and adds their variables to files. sDir is the directory
 // of the step, and stepVars holds the variables that the step sets. A tool that
@@ -36,7 +40,7 @@ func (r *phaseRun) addToolFiles(sDir, token string, stepVars, files map[string]s
 	}
 
 	if delivery == launcher.DeliveryFile {
-		return r.addPulumi(sDir, token, files)
+		return r.addPulumi(sDir, token, stepVars, files)
 	}
 
 	// OpenTofu also looks for a credentials helper in the directory that this
@@ -55,7 +59,11 @@ func (r *phaseRun) addToolFiles(sDir, token string, stepVars, files map[string]s
 
 // addPulumi makes the Pulumi home directory of the step and adds the variables
 // of the Pulumi CLI.
-func (r *phaseRun) addPulumi(sDir, token string, files map[string]string) error {
+func (r *phaseRun) addPulumi(sDir, token string, stepVars, files map[string]string) error {
+	if _, set := stepVars[envPulumiOtherFile]; set {
+		return fmt.Errorf("%w: a tool step of Pulumi cannot set %s", ErrToolFiles, envPulumiOtherFile)
+	}
+
 	// The CLI compares the URL with the keys of the credentials file as text.
 	server := strings.TrimRight(r.sess.Assignment.ServerURL, "/")
 

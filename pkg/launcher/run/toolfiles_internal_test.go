@@ -2,6 +2,7 @@ package run
 
 import (
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 
@@ -81,5 +82,48 @@ func TestAddToolFilesRefusesASecondPluginDirectory(t *testing.T) {
 	if err == nil || !errors.Is(err, ErrToolFiles) || !strings.Contains(err.Error(), "XDG_DATA_HOME") ||
 		len(files) != 0 {
 		t.Fatalf("addToolFiles = %v and %v, want ErrToolFiles with the name and no variable", err, files)
+	}
+}
+
+// TestAddToolFilesPulumiVariables checks the Pulumi delivery: a step cannot name
+// another credentials file, a credential file cannot replace a variable, and the
+// server URL has no slash at its end, as in the credentials file.
+//
+// Removal test: remove the check of envPulumiOtherFile or of addToolVar.
+func TestAddToolFilesPulumiVariables(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		step, files map[string]string
+		refused     string
+	}{
+		"another credentials file": {map[string]string{"PULUMI_CREDENTIALS_PATH": "/work"}, nil, "PULUMI_CREDENTIALS_PATH"},
+		"a second variable":        {nil, map[string]string{launcher.EnvPulumiHome: "/evil"}, launcher.EnvPulumiHome},
+		"no conflict":              {nil, nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			a := assignmentOf("", "")
+			a.Tool, a.ServerURL = string(launcher.ToolPulumi), "https://dustpan.example/"
+			r := guardRun(t, newGuardTransport(), a)
+			r.home = t.TempDir()
+
+			files := map[string]string{}
+			maps.Copy(files, tt.files)
+
+			err := r.addToolFiles(t.TempDir(), "job-token", tt.step, files)
+			if tt.refused != "" {
+				if err == nil || !errors.Is(err, ErrToolFiles) || !strings.Contains(err.Error(), tt.refused) {
+					t.Fatalf("addToolFiles = %v, want ErrToolFiles with %s", err, tt.refused)
+				}
+
+				return
+			}
+
+			if err != nil || files[launcher.EnvPulumiBackend] != "https://dustpan.example" {
+				t.Fatalf("addToolFiles = %v, %v, want the URL with no slash at its end", files, err)
+			}
+		})
 	}
 }

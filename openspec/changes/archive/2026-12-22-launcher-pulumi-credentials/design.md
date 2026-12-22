@@ -12,5 +12,8 @@ With no step user, the launcher does the same work in its own process, as before
 | A step with no job token is refused | `TestAddToolFilesRefusesAnEmptyToken` |
 | The token is masked in the log, and the home is gone after the step | `TestToolStepGetsThePulumiHome` |
 | Each file works with the two capabilities of a launcher | `TestStepFilesWithLauncherCapabilities` |
+| A step cannot name another credentials file | `TestAddToolFilesPulumiVariables` |
+| A home or a step directory that a step replaced with a link is refused | `TestOpenOwnedRefusesALink`, `TestStepIdentityRefusesAMovedDirectory` |
+| The credentials go also from a directory with no permission | `TestStepIdentityRemovesLockedDirectories` |
 
 Limit: a hook step can put a program in the shared plugin directory, and a later tool step can run it. It can also change the code in the checkout, with the same result. The user documentation says so.

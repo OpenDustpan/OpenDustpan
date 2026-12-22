@@ -341,10 +341,10 @@ func TestStepChildWriteConfig(t *testing.T) {
 	}
 }
 
-// TestStepChildWriteChecksTheOwner checks that a new file of another user than
-// the child is refused before it gets content.
+// TestStepChildWriteChecksTheOwner checks that a write in the step directory of
+// another user than the child is refused before it makes a file.
 //
-// Removal test: remove the call of checkNewFile from doWrite.
+// Removal test: remove the check of the owner from openOwned.
 func TestStepChildWriteChecksTheOwner(t *testing.T) {
 	t.Parallel()
 
@@ -357,12 +357,12 @@ func TestStepChildWriteChecksTheOwner(t *testing.T) {
 	code := stepchild.Main([]string{"write", sdir, ".", "tofu.tfrc"}, &errOut, &stepchild.IO{
 		Stdin: strings.NewReader("secret"), Stdout: &bytes.Buffer{}, Environ: nil, Sys: sys,
 	})
-	if code != 1 || !strings.Contains(errOut.String(), stepchild.ErrFile.Error()) {
-		t.Fatalf("exit %d, %q, want 1 and ErrFile", code, errOut.String())
+	if code != 1 || !strings.Contains(errOut.String(), stepchild.ErrOwner.Error()) {
+		t.Fatalf("exit %d, %q, want 1 and ErrOwner", code, errOut.String())
 	}
 
-	if info, err := os.Lstat(filepath.Join(sdir, "tofu.tfrc")); err != nil || info.Size() != 0 {
-		t.Fatalf("the refused file = %v, %v, want no content", info, err)
+	if info, err := os.Lstat(filepath.Join(sdir, "tofu.tfrc")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refused file = %v, %v, want no file", info, err)
 	}
 }
 

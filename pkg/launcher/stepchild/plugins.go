@@ -2,6 +2,7 @@ package stepchild
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 )
 
@@ -38,7 +39,7 @@ func doPluginCache(o *op, in *IO) error {
 // Without the link, each step would download each plugin again, into memory.
 // It refuses a directory in home that is a link.
 func LinkPluginCache(sDir, home string) error {
-	root, err := openRoot(home)
+	root, err := openOwned(home, os.Geteuid())
 	if err != nil {
 		return err
 	}
@@ -53,7 +54,7 @@ func LinkPluginCache(sDir, home string) error {
 		return err
 	}
 
-	step, err := openRoot(sDir)
+	step, err := openOwned(sDir, os.Geteuid())
 	if err != nil {
 		return err
 	}

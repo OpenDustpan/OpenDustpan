@@ -146,6 +146,9 @@ next step: `pulumi-home/plugins` is a link to `.pulumi/plugins` in `HOME`. The
 CLI does not use the plugins in the home directory of the image user. Put a
 plugin on the `PATH` of the image if the step must not download it.
 
+A tool step of a Pulumi job that sets `PULUMI_CREDENTIALS_PATH` fails before
+its program starts, because the CLI would read another credentials file.
+
 A tool step fails before its program starts when the server gives no job token.
 
 The steps of a phase share one `HOME`. OpenTofu prefers a helper with a

@@ -386,6 +386,40 @@ func openRoot(dir string) (*os.Root, error) {
 	return root, nil
 }
 
+// openOwned opens dir as an os.Root and refuses a link at dir and a directory of
+// a user other than uid. A step could move its home or the directory of a step
+// and leave a link: os.OpenRoot would follow it, and the child would work in
+// another place.
+func openOwned(dir string, uid int) (*os.Root, error) {
+	f, err := os.OpenFile(filepath.Clean(dir), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open the directory: %w", err)
+	}
+
+	info, err := f.Stat()
+	if err = errors.Join(err, f.Close()); err != nil {
+		return nil, fmt.Errorf("stat the directory: %w", err)
+	}
+
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || int(st.Uid) != uid {
+		return nil, ErrOwner
+	}
+
+	root, err := openRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	// The second open could follow a link that came after the first one.
+	same, err := root.Stat(".")
+	if err != nil || !os.SameFile(info, same) {
+		return nil, closeRoot(root, errors.Join(ErrOwner, err))
+	}
+
+	return root, nil
+}
+
 // closeRoot closes root and joins its error to err.
 func closeRoot(root *os.Root, err error) error {
 	if cerr := root.Close(); cerr != nil {
@@ -477,14 +511,17 @@ func doWrite(o *op, in *IO) error {
 		return ErrTooLarge
 	}
 
-	root, err := openRoot(filepath.Join(o.dir, o.name))
+	root, err := openOwned(o.dir, in.Sys.Euid())
 	if err != nil {
 		return err
 	}
 
 	in.Sys.Umask(stepUmask)
 
-	f, err := root.OpenFile(o.sub, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, ownFileMode)
+	// A link at o.name cannot leave root.
+	path := filepath.Join(o.name, o.sub)
+
+	f, err := root.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, ownFileMode)
 	if err != nil {
 		return closeRoot(root, fmt.Errorf("create the file: %w", err))
 	}
@@ -536,6 +573,10 @@ func doRemove(o *op) error {
 // removeEntry removes the entry at path, with no following of a link.
 func removeEntry(path string) error {
 	f, err := os.OpenFile(filepath.Clean(path), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if errors.Is(err, fs.ErrPermission) {
+		f, err = openLocked(path)
+	}
+
 	if err != nil {
 		// Not a directory, or a link, or missing: unlink it. A missing entry is
 		// success, as RemoveAll.
@@ -562,8 +603,59 @@ func removeEntry(path string) error {
 	return nil
 }
 
-// emptyDir removes each entry of the open directory f, through an os.Root.
+// openLocked gives the directory at path the mode 0700 and opens it. A step can
+// remove its own permission on a directory, and the credentials in it must go
+// all the same. The child has the rights of the step user only, so a link that
+// comes between the calls cannot change a mode that the step cannot change.
+func openLocked(path string) (*os.File, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, fmt.Errorf("stat the directory: %w", err)
+	}
+
+	if !info.IsDir() {
+		return nil, ErrNotDirectory
+	}
+
+	if err = os.Chmod(path, ownDirMode); err != nil {
+		return nil, fmt.Errorf("unlock the directory: %w", err)
+	}
+
+	f, err := os.OpenFile(filepath.Clean(path), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open the directory: %w", err)
+	}
+
+	return f, nil
+}
+
+// RemoveAll removes name in root. When a directory in it has no permission for
+// its owner, it gives each directory the mode 0700 and tries again.
+func RemoveAll(root *os.Root, name string) error {
+	err := root.RemoveAll(name)
+	if err == nil || !errors.Is(err, fs.ErrPermission) {
+		return err //nolint:wrapcheck // the caller adds the name
+	}
+
+	werr := fs.WalkDir(root.FS(), name, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return err
+		}
+
+		return root.Chmod(path, ownDirMode)
+	})
+
+	return errors.Join(werr, root.RemoveAll(name))
+}
+
+// emptyDir removes each entry of the open directory f, through an os.Root. It
+// gives the directory the mode 0700 first, because a step can take its own write
+// permission away.
 func emptyDir(f *os.File) error {
+	if err := f.Chmod(ownDirMode); err != nil {
+		return fmt.Errorf("unlock the directory: %w", err)
+	}
+
 	names, err := f.Readdirnames(-1)
 	if err != nil {
 		return fmt.Errorf("list the directory: %w", err)
@@ -575,7 +667,7 @@ func emptyDir(f *os.File) error {
 	}
 
 	for _, name := range names {
-		if rerr := root.RemoveAll(name); rerr != nil {
+		if rerr := RemoveAll(root, name); rerr != nil {
 			err = errors.Join(err, fmt.Errorf("remove %s: %w", name, rerr))
 		}
 	}

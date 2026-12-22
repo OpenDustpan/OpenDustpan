@@ -5,6 +5,7 @@ package run
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -242,11 +243,102 @@ func TestStepIdentityPulumiFiles(t *testing.T) {
 	}
 }
 
+// TestStepIdentityRemovesLockedDirectories checks that the files of a step go
+// also when the step took its own permission on their directories away. The
+// credentials of the step would stay otherwise.
+//
+// Removal test: remove openLocked from removeEntry, or the walk from RemoveAll.
+func TestStepIdentityRemovesLockedDirectories(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []uint32{0o500, 0} {
+		for _, locked := range []string{"s-0", "s-0/pulumi-home", "s-0/pulumi-home/deep/er"} {
+			t.Run(fmt.Sprintf("%s %o", locked, mode), func(t *testing.T) {
+				t.Parallel()
+
+				e := newChildEnv(t)
+				root, sdir := stepDirOf(t, e)
+
+				lockedTree(t, sdir, filepath.Join(e.stepRoot, locked), mode)
+
+				if err := e.id.remove(root, "s-0"); err != nil {
+					t.Fatalf("remove = %v, want nil", err)
+				}
+
+				if _, err := os.Lstat(sdir); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("the step directory = %v, want it gone", err)
+				}
+			})
+		}
+	}
+}
+
+// lockedTree makes directories of the step user in sdir with a file in each,
+// and gives the directory locked the mode.
+func lockedTree(t *testing.T, sdir, locked string, mode uint32) {
+	t.Helper()
+
+	dirs := []string{
+		filepath.Join(sdir, "pulumi-home"), filepath.Join(sdir, "pulumi-home", "deep"),
+		filepath.Join(sdir, "pulumi-home", "deep", "er"),
+	}
+
+	for _, dir := range dirs {
+		err := errors.Join(
+			os.Mkdir(dir, 0o700), os.WriteFile(filepath.Join(dir, "key"), []byte("x"), 0o600),
+			os.Chown(dir, stepUID, stepGID),
+		)
+		if err != nil {
+			t.Fatalf("prepare: %v", err)
+		}
+	}
+
+	if err := syscall.Chmod(locked, mode); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+}
+
+// TestStepIdentityRefusesAMovedDirectory checks that a home and a step directory
+// that a step moved and replaced with a link are refused.
+//
+// Removal test: open the directories with openRoot.
+func TestStepIdentityRefusesAMovedDirectory(t *testing.T) {
+	t.Parallel()
+
+	for _, moved := range []string{"home", "s-0"} {
+		t.Run(moved, func(t *testing.T) {
+			t.Parallel()
+
+			e := newChildEnv(t)
+			root, sdir := stepDirOf(t, e)
+
+			if err := e.id.mkdir(root, "home"); err != nil {
+				t.Fatalf("mkdir home: %v", err)
+			}
+
+			from, to := filepath.Join(e.stepRoot, moved), filepath.Join(e.stepRoot, "moved")
+			if err := errors.Join(os.Rename(from, to), os.Symlink(to, from)); err != nil {
+				t.Fatalf("move: %v", err)
+			}
+
+			_, err := e.id.pulumiFiles(sdir, filepath.Join(e.stepRoot, "home"), "https://dustpan.example", "job-token")
+			if err == nil {
+				t.Fatal("pulumiFiles accepts a link")
+			}
+
+			if left, rerr := os.ReadDir(to); rerr != nil || len(left) != 0 {
+				t.Fatalf("the moved directory = %v, %v, want it empty", left, rerr)
+			}
+		})
+	}
+}
+
 // TestStepIdentityChildChecksEntries checks that the second child refuses an
 // entry of another user, and an entry of another type.
 //
-// Removal test: remove the call of checkByChild from mkdirStep or from
-// checkStepFile.
+// Removal test: remove the call of checkByChild from checkStepFile. The same
+// call in mkdirStep guards only a swap between two children, and no test makes
+// that swap.
 func TestStepIdentityChildChecksEntries(t *testing.T) {
 	t.Parallel()
 
@@ -259,6 +351,14 @@ func TestStepIdentityChildChecksEntries(t *testing.T) {
 
 	if err := e.id.checkByChild(sdir, "profile"); !errors.Is(err, ErrStepOwner) {
 		t.Fatalf("a directory of the launcher user = %v, want ErrStepOwner", err)
+	}
+
+	if err := os.Chown(filepath.Join(sdir, "profile"), stepUID, 0); err != nil {
+		t.Fatalf("chown: %v", err)
+	}
+
+	if err := e.id.checkByChild(sdir, "profile"); !errors.Is(err, ErrStepOwner) {
+		t.Fatalf("a directory of another group = %v, want ErrStepOwner", err)
 	}
 
 	if err := os.Chown(filepath.Join(sdir, "profile"), stepUID, stepGID); err != nil {

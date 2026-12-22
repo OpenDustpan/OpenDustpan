@@ -26,6 +26,7 @@ The real Pulumi CLI 3.200.0 and 3.282.0 with a local HTTP server in place of the
 | The same with `accounts` | Sends the token | Sends the token |
 | A program `pulumi-credential-helper` on the `PATH`, no variable | Not started | Started |
 | The same with `PULUMI_CREDENTIAL_HELPER=none` | Not started | Not started |
+| `PULUMI_CREDENTIALS_PATH` names another file | Sends the token of that file | Sends the token of that file |
 | A link as `plugins` in the Pulumi home | The plugin goes to the target | The plugin goes to the target |
 
 The plugin `random` 4.16.7 alone has 71 MB. Without the link, each step would download it again to the memory volume. Releases between these two were not tested.
