@@ -36,7 +36,7 @@ type GitHostFake struct {
 func NewGitHostFake(tb testing.TB) *GitHostFake {
 	tb.Helper()
 
-	return newGitHostFake(tb, nil)
+	return startGitHostFake(tb, nil)
 }
 
 // NewGitHostFakeInRealTime is NewGitHostFake with the real time, so that the
@@ -44,12 +44,12 @@ func NewGitHostFake(tb testing.TB) *GitHostFake {
 func NewGitHostFakeInRealTime(tb testing.TB) *GitHostFake {
 	tb.Helper()
 
-	return newGitHostFake(tb, time.Now)
+	return startGitHostFake(tb, time.Now)
 }
 
-// newGitHostFake starts the fake with the clock now. Nil means the clock of the
+// startGitHostFake starts the fake with the clock now. Nil means the clock of the
 // fake.
-func newGitHostFake(tb testing.TB, now func() time.Time) *GitHostFake {
+func startGitHostFake(tb testing.TB, now func() time.Time) *GitHostFake {
 	tb.Helper()
 
 	return &GitHostFake{fake: githubfake.New(tb, githubfake.Config{

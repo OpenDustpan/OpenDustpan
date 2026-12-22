@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -105,9 +106,9 @@ func gitHelperSteps(t *testing.T, store e2e.Store, bin string) {
 
 	s.operatorRegisters(t)
 
-	jobID, handoff := claimAForgePhase(t, env, s.makeConnection(t).ID)
+	c := claimAForgePhase(t, env, s.makeConnection(t).ID)
 
-	env.LogJobStepsOnFailure(t, e2e.Namespace, jobID, handoff)
+	env.LogJobStepsOnFailure(t, e2e.Namespace, c.job, c.handoff)
 
 	address, err := url.Parse(fake.URL())
 	if err != nil {
@@ -131,7 +132,7 @@ func gitHelperSteps(t *testing.T, store e2e.Store, bin string) {
 	shim := strings.Replace(fmt.Sprintf(gitHelperShim, dir, address.Host), "#!/bin/sh\n",
 		"#!/bin/sh\nPATH=\""+dir+":$PATH\"\n", 1)
 
-	code, stderr := runLauncherWith(t, env, bin, handoff, shim)
+	code, stderr := runLauncherWith(t, env, bin, c.handoff, shim)
 	if code != int(launcher.ExitOK) {
 		t.Fatalf("the launcher ended with %d, want 0:\n%s", code, stderr)
 	}
@@ -145,13 +146,13 @@ func gitHelperSteps(t *testing.T, store e2e.Store, bin string) {
 		t.Fatalf("messages of git = %q, want the command that sends the path", got)
 	}
 
-	checkGitRefusalEntries(t, env, jobID)
+	checkGitRefusalEntries(t, env, c.job)
 }
 
 // claimAForgePhase makes a pool with the git credential mode forge, starts a
 // job on the repository acme-org/infra of the connection, claims its phase with
-// a fake runner, and returns the job and the handoff token.
-func claimAForgePhase(t *testing.T, env *e2e.Env, connection string) (string, string) {
+// a fake runner, and returns the claim.
+func claimAForgePhase(t *testing.T, env *e2e.Env, connection string) claimed {
 	t.Helper()
 
 	ctx := t.Context()
@@ -198,7 +199,10 @@ func claimAForgePhase(t *testing.T, env *e2e.Env, connection string) (string, st
 		t.Fatalf("poll = %+v, want the phase of the job %s", work, started.ID)
 	}
 
-	return started.ID, fake.Handoff(ctx, t, work.Operation)
+	return claimed{
+		job: started.ID, handoff: fake.Handoff(ctx, t, work.Operation), pool: pool.ID, runner: fake,
+		operation: work.Operation,
+	}
 }
 
 // checkGitRefusalEntries reads the audit log of the namespace and checks the
@@ -219,13 +223,7 @@ func checkGitRefusalEntries(t *testing.T, env *e2e.Env, jobID string) {
 			t.Errorf("entry = %+v, want the job %s and its workspace", *e, jobID)
 		}
 
-		got[e.Reason] = ""
-
-		for _, c := range e.Changes {
-			if c.Key == "repository" {
-				got[e.Reason] = c.New
-			}
-		}
+		got[e.Reason] = repositoryOfEntry(e)
 	}
 
 	// Git decodes the address before it asks the helper, so the parent part
@@ -242,11 +240,22 @@ func checkGitRefusalEntries(t *testing.T, env *e2e.Env, jobID string) {
 	}
 }
 
+// repositoryOfEntry returns the repository that e names, or an empty text.
+func repositoryOfEntry(e *auditListItem) string {
+	for _, c := range e.Changes {
+		if c.Key == "repository" {
+			return c.New
+		}
+	}
+
+	return ""
+}
+
 // fileOf returns the content of the file name in dir.
 func fileOf(t *testing.T, dir, name string) string {
 	t.Helper()
 
-	b, err := os.ReadFile(filepath.Join(dir, name))
+	b, err := fs.ReadFile(os.DirFS(dir), name)
 	if err != nil {
 		t.Fatalf("read %s: %v", name, err)
 	}
