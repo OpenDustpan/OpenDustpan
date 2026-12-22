@@ -121,8 +121,11 @@ func (h *Handler) answerPending(w http.ResponseWriter, p mfasvc.PendingSignIn) {
 
 // admitSecondFactor does the checks of both routes that come before the
 // pending sign-in. It reports whether the request can go on, and answers when
-// it cannot.
-func (h *Handler) admitSecondFactor(w http.ResponseWriter, r *http.Request) bool {
+// it cannot. ownSite checks where the request comes from: a route
+// with no body cannot ask for a JSON media type.
+func (h *Handler) admitSecondFactor(
+	w http.ResponseWriter, r *http.Request, ownSite func(*sessionauth.Checker, *http.Request) bool,
+) bool {
 	ctx := r.Context()
 
 	noReferrer(w)
@@ -141,7 +144,7 @@ func (h *Handler) admitSecondFactor(w http.ResponseWriter, r *http.Request) bool
 	//
 	// Defense in depth: the browser sends the pending cookie to this site only
 	// (SameSite=Strict). This check does not rely on the browser.
-	if !h.signIn.checker.SignInFromBody(r) {
+	if !ownSite(h.signIn.checker, r) {
 		h.recordOtherSiteSignIn(ctx, r, secondFactorActor)
 		h.writeError(ctx, w, errSecondFactorFailed)
 
@@ -171,7 +174,7 @@ func pendingCookieOf(r *http.Request) string {
 func (h *Handler) secondFactor(w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object) {
 	ctx := r.Context()
 
-	if !h.admitSecondFactor(w, r) {
+	if !h.admitSecondFactor(w, r, (*sessionauth.Checker).SignInFromBody) {
 		return
 	}
 
@@ -219,7 +222,7 @@ func (h *Handler) secondFactorPasskey(
 ) {
 	ctx := r.Context()
 
-	if !h.admitSecondFactor(w, r) {
+	if !h.admitSecondFactor(w, r, (*sessionauth.Checker).SignInFromOrigin) {
 		return
 	}
 

@@ -17,8 +17,11 @@ import (
 
 var errDown = errors.New("the store is down")
 
-// recordedClears is a CountClearer that keeps its calls and answers err.
+// recordedClears is a FactorLocks that keeps its clears and answers err to
+// them. The store does the rest.
 type recordedClears struct {
+	mfasvc.FactorLocks
+
 	mu    sync.Mutex
 	err   error
 	calls []string
@@ -52,7 +55,7 @@ func TestSecondFactorClearsTheCountsLast(t *testing.T) {
 			t.Parallel()
 
 			g := newGateFixture(t)
-			locks := &recordedClears{mu: sync.Mutex{}, err: clearErr, calls: nil}
+			locks := &recordedClears{FactorLocks: g.cfg.Locks, mu: sync.Mutex{}, err: clearErr, calls: nil}
 			g.cfg.Locks = locks
 			g.rebuild(t)
 
@@ -75,7 +78,9 @@ func TestSecondFactorClearsTheCountsLast(t *testing.T) {
 			}
 
 			want := []string{
-				authgate.ScopePassword + " digest 192.0.2.0/24", authgate.ScopePasswordName + " digest ",
+				authgate.ScopeFactor + " " + alice + " ",
+				authgate.ScopePassword + " digest 192.0.2.0/24",
+				authgate.ScopePasswordName + " digest ",
 			}
 			slices.Sort(want)
 

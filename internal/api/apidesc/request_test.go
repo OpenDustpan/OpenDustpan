@@ -40,6 +40,7 @@ func TestRequestHeadersAreTheListed(t *testing.T) {
 	wantCookies := map[string]string{
 		"__Host-dustpan_session": "the security scheme sessionCookie",
 		"__Host-dustpan_access":  "the security scheme accessCookie",
+		"__Host-dustpan_pending": "the security scheme pendingCookie",
 	}
 	if got := apidesc.RequestCookies(); !maps.Equal(got, wantCookies) {
 		t.Errorf("RequestCookies() = %v, want %v", got, wantCookies)

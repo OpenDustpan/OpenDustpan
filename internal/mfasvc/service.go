@@ -25,10 +25,8 @@ import (
 
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/ident"
-	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -50,6 +48,9 @@ const (
 // unknownObject is the audit object of a ceremony that names no passkey that
 // the service found.
 const unknownObject = "passkey:unknown"
+
+// causeKey is the key of the change that names the cause of a refusal.
+const causeKey = "cause"
 
 // Object returns the audit object of the passkey id.
 func Object(id string) string {

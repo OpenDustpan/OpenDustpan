@@ -124,7 +124,12 @@ func (e secondFactorEnv) send(t *testing.T, target, origin, body string) *httpte
 	t.Helper()
 
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, target, strings.NewReader(body))
-	r.Header.Set("Content-Type", "application/json")
+	// The start of a passkey ceremony has no body, so a client sends no media
+	// type.
+	if target != secondFactorPasskey {
+		r.Header.Set("Content-Type", "application/json")
+	}
+
 	r.Header.Set("Origin", origin)
 	r.Header.Set("Cookie", session.PendingCookie+"=sealed")
 

@@ -8,12 +8,16 @@ import (
 
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/consolesignin"
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/localuser/argon2id"
 	"opendustpan.org/opendustpan/pkg/localuser/blocklist"
+	"opendustpan.org/opendustpan/pkg/notify"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // from returns the entry of a caller at the source address addr.
@@ -155,6 +159,81 @@ func TestUnlockClearsEveryCount(t *testing.T) {
 
 	if _, err := f.svc.SignIn(t.Context(), from("192.0.2.1"), "alice", goodPassword); err != nil {
 		t.Fatalf("sign in after the unlock: %v", err)
+	}
+}
+
+// TestUnlockEndsTheLockOfTheFactors proves that an administrator sees the
+// count of the second factors of the person and that an unlock ends its lock,
+// with its own entry, and leaves the lock of another person.
+func TestUnlockEndsTheLockOfTheFactors(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	c := f.mustCreate(t, "alice", goodPassword)
+	other := f.mustCreate(t, "bob", goodPassword)
+
+	factorLocks := func(person string) int {
+		locks, err := f.svc.Locks(t.Context(), admin(), person)
+		if err != nil {
+			t.Fatalf("locks: %v", err)
+		}
+
+		n := 0
+
+		for _, l := range locks {
+			if l.Scope == authgate.ScopeFactor && !l.LockedUntil.IsZero() && l.Failures > 0 {
+				n++
+			}
+		}
+
+		return n
+	}
+
+	at := time.Now()
+	record := func(action string) audit.Entry {
+		e := base("admin")
+		e.At, e.Namespace, e.Kind, e.Outcome = at, audit.ServerScope, audit.KindSecurity, audit.OutcomeDenied
+		e.Action, e.Object = action, principal.Ref(c.Principal.ID)
+
+		return e
+	}
+
+	for _, person := range []string{c.Principal.ID, other.Principal.ID} {
+		rule := authgate.FactorRule()
+		rule.Limit = 1
+
+		_, err := f.store.AddNameFailure(t.Context(), authgate.NameFailure{
+			Events: &authgate.LockEvents{
+				Locked: record(authgate.ActionNameLocked), Ended: record(authgate.ActionNameLockEnded),
+				Alert: notify.Notification{
+					ID: ident.NewID(notify.IDPrefix), Type: notify.SignInLocked, Scope: notify.ServerScope(),
+					Object: notify.NotificationsObject(notify.ServerScope()), ObjectID: "",
+					Subject: history.ServerSubject, Agent: "", Severity: notify.SeverityWarning, Summary: "",
+					Links: nil, Attributes: nil, DedupeKey: "", At: at, Sequence: 0,
+					Recipients: []notify.Recipient{{Principal: "", Group: "", Admins: true}},
+				},
+			},
+			Scope: authgate.ScopeFactor, Name: person, Sub: "", Rule: rule,
+		})
+		if err != nil {
+			t.Fatalf("lock the factors: %v", err)
+		}
+	}
+
+	if factorLocks(c.Principal.ID) != 1 {
+		t.Fatal("the lock of the factors is not in the list")
+	}
+
+	if n, err := f.svc.Unlock(t.Context(), admin(), c.Principal.ID, "help desk"); err != nil || n != 1 {
+		t.Fatalf("unlock = %d, %v; want 1 count cleared", n, err)
+	}
+
+	if factorLocks(c.Principal.ID) != 0 || factorLocks(other.Principal.ID) != 1 {
+		t.Fatal("the unlock did not end the lock of this person only")
+	}
+
+	if got := len(f.entriesWith(t, localusersvc.ActionNameUnlocked)); got != 2 {
+		t.Fatalf("%d entries of the unlock, want one for the name and one for the factors", got)
 	}
 }
 

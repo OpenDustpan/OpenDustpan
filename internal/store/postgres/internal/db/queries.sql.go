@@ -37,32 +37,24 @@ func (q *Queries) AbandonIdempotencyRecord(ctx context.Context, arg AbandonIdemp
 }
 
 const acceptTOTPSignInStep = `-- name: AcceptTOTPSignInStep :execrows
-UPDATE mfa_totp_factors SET last_step = $1, sign_in_failures = 0, sign_in_locked_until_ms = 0
+UPDATE mfa_totp_factors SET last_step = $1, sign_in_failures = 0
 WHERE id = $2 AND pending = FALSE AND disabled = FALSE
-  AND (sign_in_locked_until_ms <= $3 OR sign_in_locked_until_ms = $4)
-  AND last_step < $1
+  AND sign_in_locked_until_ms <= $3 AND last_step < $1
 `
 
 type AcceptTOTPSignInStepParams struct {
-	Step      int64
-	ID        string
-	AtMs      int64
-	OwnLockMs int64
+	Step int64
+	ID   string
+	AtMs int64
 }
 
-// The sign-in accept of a time step on an active factor that is not disabled:
-// the step must be higher than the stored step, and no sign-in lock of another
-// attempt holds at the given time. A lock that ends at own_lock_ms is the lock
-// of the attempt itself. An accept ends the lock. It changes no step-up
-// counter. A row count of 0 is a step that is not higher, a disabled factor, a
-// factor that is not active or a held sign-in lock.
+// The sign-in accept of a time step on an active factor that is not disabled
+// and whose sign-in lock does not hold at the given time: the step must be
+// higher than the stored step. It changes no step-up counter. A row count of
+// 0 is a step that is not higher, a disabled factor, a factor that is not
+// active or a held sign-in lock.
 func (q *Queries) AcceptTOTPSignInStep(ctx context.Context, arg AcceptTOTPSignInStepParams) (int64, error) {
-	result, err := q.db.Exec(ctx, acceptTOTPSignInStep,
-		arg.Step,
-		arg.ID,
-		arg.AtMs,
-		arg.OwnLockMs,
-	)
+	result, err := q.db.Exec(ctx, acceptTOTPSignInStep, arg.Step, arg.ID, arg.AtMs)
 	if err != nil {
 		return 0, err
 	}

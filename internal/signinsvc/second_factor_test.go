@@ -6,6 +6,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/signinsvc"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -39,7 +40,7 @@ func TestLocalPasswordThatNeedsASecondFactorGivesNoSession(t *testing.T) {
 	wantPending(t, w, &res, err)
 
 	f := w.firsts[0]
-	if f.PersonID != "prn-1" || f.Method != mfa.FirstPassword || f.Generation != 7 || !f.SSOProviderExists ||
+	if f.PersonID != "prn-1" || f.Generation != 7 || !f.SSOProviderExists ||
 		!f.LocalPasswordSet || len(f.Counts) != 1 {
 		t.Fatalf("first factor = %+v, want the person, the generation of the record and the counts", f)
 	}
@@ -87,6 +88,34 @@ func TestGateErrorGivesNoSession(t *testing.T) {
 	}
 }
 
+// TestDirectoryPasswordOfAnUnreadablePerson checks that a password whose person
+// cannot be read gives the answer of the missing store, one denial and no
+// session.
+func TestDirectoryPasswordOfAnUnreadablePerson(t *testing.T) {
+	t.Parallel()
+
+	h := newPasswordHarness(t, nil)
+	h.w.stateErr = errStoreStopped
+
+	if _, err := h.signIn(t, "alice", "right"); !errors.Is(err, mfa.ErrUnavailable) {
+		t.Errorf("sign-in = %v, want ErrUnavailable", err)
+	}
+
+	denials := 0
+
+	for i := range h.w.entries {
+		if h.w.entries[i].Action == mfasvc.ActionSecondFactorRefused &&
+			h.w.entries[i].Outcome == audit.OutcomeDenied && !h.w.entries[i].At.IsZero() {
+			denials++
+		}
+	}
+
+	if denials != 1 || len(h.w.starts) != 0 || len(h.w.firsts) != 0 {
+		t.Errorf("%d denials, %d sessions and %d gate calls, want 1 denial and no session",
+			denials, len(h.w.starts), len(h.w.firsts))
+	}
+}
+
 // TestDirectoryPasswordThatNeedsASecondFactor checks the facts that the gate
 // gets, and that only a full sign-in clears the counts: a person who has the
 // password and no factor stops at the lock.
@@ -120,7 +149,7 @@ func TestDirectoryPasswordThatNeedsASecondFactor(t *testing.T) {
 func checkDirectoryFirst(t *testing.T, f *mfasvc.FirstFactor) {
 	t.Helper()
 
-	if f.PersonID != "prn-1" || f.Provider != ldapID || f.Method != mfa.FirstLDAP || f.Generation != 5 ||
+	if f.PersonID != "prn-1" || f.Provider != ldapID || f.Generation != 5 ||
 		len(f.Counts) != 2 || f.Counts[0].Name == "" || f.Counts[0].Name == f.Counts[1].Name {
 		t.Fatalf("first factor = %+v, want the person, the generation and the counts of the name and the person", f)
 	}

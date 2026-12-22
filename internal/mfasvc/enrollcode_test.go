@@ -236,7 +236,7 @@ func TestEnrollmentCodeIssueRefusals(t *testing.T) {
 				t.Fatalf("issue = %v (code %t), want %v and no code", err, c.Text != "", tc.want)
 			}
 
-			wantOneEnrollmentDenial(t, f, tc.cause)
+			wantOneEnrollmentRefusal(t, f, audit.OutcomeDenied, tc.cause)
 
 			for _, id := range []string{alice, issuer} {
 				if _, err = f.store.EnrollmentCodeOf(t.Context(), id); !errors.Is(err, mfa.ErrNotFound) {
@@ -277,19 +277,25 @@ func TestEnrollmentCodeLifeOutsideTheBoundsFails(t *testing.T) {
 				t.Fatalf("issue = %v, want %v", err, tc.want)
 			}
 
-			wantOneEnrollmentDenial(t, f, "")
+			outcome := audit.OutcomeDenied
+			if tc.readErr != nil {
+				outcome = audit.OutcomeFailure
+			}
+
+			wantOneEnrollmentRefusal(t, f, outcome, "")
 		})
 	}
 }
 
-// wantOneEnrollmentDenial checks the one denial entry. An empty cause is not
+// wantOneEnrollmentRefusal checks the one refusal entry. A store that cannot
+// answer gives the outcome failure, and each other refusal is a denial. An empty cause is not
 // compared.
-func wantOneEnrollmentDenial(t *testing.T, f *fixture, cause string) {
+func wantOneEnrollmentRefusal(t *testing.T, f *fixture, outcome audit.Outcome, cause string) {
 	t.Helper()
 
 	got := f.entries(t, mfasvc.ActionEnrollmentCodeRefused)
-	if len(got) != 1 || got[0].Outcome != audit.OutcomeDenied {
-		t.Fatalf("refused entries = %+v, want one denial", got)
+	if len(got) != 1 || got[0].Outcome != outcome {
+		t.Fatalf("refused entries = %+v, want one with the outcome %s", got, outcome)
 	}
 
 	if cause != "" && (len(got[0].Changes) == 0 || got[0].Changes[0].New != cause) {
@@ -308,7 +314,7 @@ func TestEnrollmentCodeNeedsTheReachOfThePerson(t *testing.T) {
 
 		f := newFixture(t)
 		// The authorizer passes, so only the reach check can refuse.
-		svc := enrollmentCodesOf(t, f, func(cfg *mfasvc.EnrollmentCodesConfig) { cfg.Authorizer = allowAll{} })
+		svc := enrollmentCodesOf(t, f, func(cfg *mfasvc.EnrollmentCodesConfig) { cfg.Authorizer = allowAll{Authorizer: nil} })
 		a := issuerOf(t, f, "")
 		grantInstallationTo(t, f, alice, access.RoleSiteAdministrator, "grt-alice")
 
@@ -316,7 +322,7 @@ func TestEnrollmentCodeNeedsTheReachOfThePerson(t *testing.T) {
 			t.Fatalf("issue = %v, want ErrOutsideReach", err)
 		}
 
-		wantOneEnrollmentDenial(t, f, "")
+		wantOneEnrollmentRefusal(t, f, audit.OutcomeDenied, "")
 	})
 
 	t.Run("no reach port", func(t *testing.T) {
@@ -330,12 +336,12 @@ func TestEnrollmentCodeNeedsTheReachOfThePerson(t *testing.T) {
 			t.Fatal("issue with no reach port succeeded")
 		}
 
-		wantOneEnrollmentDenial(t, f, "")
+		wantOneEnrollmentRefusal(t, f, audit.OutcomeDenied, "")
 	})
 }
 
 // allowAll is an authorizer that allows each action.
-type allowAll struct{}
+type allowAll struct{ identity.Authorizer }
 
 func (allowAll) Authorize(context.Context, identity.Principal, identity.Action, identity.Object) error {
 	return nil
@@ -353,7 +359,7 @@ func TestEnrollmentCodeNeedsAPerson(t *testing.T) {
 		t.Fatal("issue for an unknown person succeeded")
 	}
 
-	wantOneEnrollmentDenial(t, f, "")
+	wantOneEnrollmentRefusal(t, f, audit.OutcomeDenied, "")
 }
 
 // TestEnrollmentCodeRevokeAndStatusNeedTheAction proves that a caller with no
@@ -528,7 +534,7 @@ func TestEnrollmentCodeWithNoLockStoreFails(t *testing.T) {
 		t.Fatalf("use = %v, want ErrUnavailable", err)
 	}
 
-	wantOneEnrollmentDenial(t, f, "the factor lock cannot be written")
+	wantOneEnrollmentRefusal(t, f, audit.OutcomeFailure, "the factor lock cannot be written")
 
 	if _, err := f.store.EnrollmentCodeOf(t.Context(), alice); err != nil {
 		t.Errorf("the refused attempt spent the code: %v", err)

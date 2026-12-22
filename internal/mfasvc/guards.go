@@ -195,7 +195,7 @@ func (s *guards) refuse(ctx context.Context, base audit.Entry, tg target, cause 
 	}
 
 	e := s.entry(base, tg.action, tg.object, kind, outcome)
-	e.Changes = []audit.Change{{Key: "cause", Old: nil, New: cause, Layer: "", TakesEffect: ""}}
+	e.Changes = []audit.Change{{Key: causeKey, Old: nil, New: cause, Layer: "", TakesEffect: ""}}
 
 	if _, appendErr := s.audit.AppendServer(ctx, e); appendErr != nil {
 		s.log.ErrorContext(ctx, "append the audit entry of a passkey refusal", slog.String("action", tg.action),

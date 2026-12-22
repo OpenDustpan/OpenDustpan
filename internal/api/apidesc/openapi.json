@@ -13256,6 +13256,12 @@
         "name": "X-Dustpan-Csrf",
         "type": "apiKey"
       },
+      "pendingCookie": {
+        "description": "The sealed cookie of a password that waits for its second factor. The server sets it with the answer 202 of a password sign-in. Only the operations signInWithSecondFactor and beginSecondFactorPasskey read it, and it gives access to nothing else.",
+        "in": "cookie",
+        "name": "__Host-dustpan_pending",
+        "type": "apiKey"
+      },
       "sessionCookie": {
         "description": "The session of the console. A request that uses it also sends the csrfHeader scheme.",
         "in": "cookie",

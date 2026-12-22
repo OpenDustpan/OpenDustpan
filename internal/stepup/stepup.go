@@ -774,10 +774,7 @@ type TOTPStore interface {
 	// AcceptSignInStep accepts the time step for a sign-in with the
 	// single-use rule of AcceptStep: an equal or lower step is ErrUsed. It
 	// changes no step-up counter, lock or disable, so a step-up lock does
-	// not block a sign-in. The caller counts the attempt with FailSignInStep
-	// before it checks the code, and passes the same at to both calls. So the
-	// attempt that set the sign-in lock can still pass, and the lock holds
-	// for each other attempt. It returns, in this order:
+	// not block a sign-in. It returns, in this order:
 	//
 	//  1. audit.ErrInvalidEntry for a refusal entry that fails
 	//     audit.Entry.Validate or whose Namespace is not
@@ -789,13 +786,12 @@ type TOTPStore interface {
 	//  3. ErrNotFound when the factor is not active.
 	//  4. ErrDisabled when the step-up failures disabled the factor, until
 	//     a reset.
-	//  5. ErrLocked while a sign-in lock holds that an attempt at another
-	//     time set.
+	//  5. ErrLocked while the sign-in lock holds.
 	//  6. ErrUsed for an equal or lower step.
 	//
 	// Each state error appends one refusal entry in the same transaction as
 	// the refusal and changes nothing else. A success stores the higher
-	// step, sets the sign-in failure count to 0 and ends the sign-in lock.
+	// step and sets the sign-in failure count to 0.
 	AcceptSignInStep(ctx context.Context, r TOTPRef, step int64, at time.Time, refusal audit.Entry) error
 	// FailSignInStep counts one failed TOTP check at the sign-in on the
 	// factor, apart from the step-up count, across all pending sign-ins. It
@@ -822,9 +818,7 @@ type TOTPStore interface {
 	// entry commit in one transaction, so a failed append rolls back all of
 	// them and returns the error, and the sign-in is refused. The
 	// sign-in count stays at or above TOTPSignInMaxFailures after the lock
-	// ends, so the next attempt locks again at once. The attempt that sets the
-	// lock passes AcceptSignInStep with the same at, so a valid code after the
-	// end of a lock signs the person in.
+	// ends, so the next wrong code locks again at once.
 	FailSignInStep(ctx context.Context, r TOTPRef, at time.Time, refusal, lockout audit.Entry) error
 	// ResetTOTP deletes the active and the pending factor and appends e,
 	// in one transaction. It returns ErrInvalid for a person ID that is not
