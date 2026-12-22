@@ -105,9 +105,18 @@ func (e *env) Policy(context.Context) (session.Policy, error) {
 // errorGate returns an enforced gate in error at scope.
 func errorGate(scope gate.Scope, id gate.ID, final bool) gate.PolicyResult {
 	return gate.PolicyResult{
-		Policy: gate.PolicyID{Scope: scope, ID: id}, Version: 1, Mode: gate.ModeEnforce, Final: final,
-		Outcome: gate.OutcomeDeny, Matched: false, Error: true, Diagnostic: "no such key", Skipped: false,
-		BrokenBy: "", Message: "",
+		Policy:     gate.PolicyID{Scope: scope, ID: id},
+		Version:    1,
+		Mode:       gate.ModeEnforce,
+		Final:      final,
+		Outcome:    gate.OutcomeDeny,
+		Matched:    false,
+		Error:      true,
+		Diagnostic: "no such key",
+		Unanswered: false,
+		Skipped:    false,
+		BrokenBy:   "",
+		Message:    "",
 	}
 }
 

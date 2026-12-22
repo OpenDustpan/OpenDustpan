@@ -93,9 +93,10 @@ func TestBreakGlassPassesUnansweredGates(t *testing.T) {
 			}
 
 			checkUnused(t, e.store, 0)
-			checkUnansweredRecord(t, e.newestRecord(t), p.ID())
+			rec := e.newestRecord(t)
+			checkUnansweredRecord(t, rec, p.ID())
 			checkUseEntry(t, e, map[string]string{
-				"pass.id": p.ID(), "gates.unanswered": e.newestRecord(t).UnansweredGates()[0].Policy.String(),
+				"pass.id": p.ID(), "gates.unanswered": rec.UnansweredGates()[0].Policy.String(),
 			})
 		})
 	}

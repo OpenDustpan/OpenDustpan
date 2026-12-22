@@ -86,6 +86,9 @@ func TestDecideOnlyErrors(t *testing.T) {
 		"a hidden fault":   {denies: 0, errs: 1, approvals: 0, blocked: false, stop: ErrNoAnswer, fault: errEngineDown, want: false},
 		"no answer + deny": {denies: 1, errs: 1, approvals: 0, blocked: false, stop: ErrNoAnswer, fault: nil, want: false},
 		"no answer + rule": {denies: 0, errs: 1, approvals: 1, blocked: false, stop: ErrNoAnswer, fault: nil, want: false},
+		"a fault, no stop": {
+			denies: 0, errs: 0, approvals: 0, blocked: false, stop: nil, fault: errEngineDown, want: false,
+		},
 		"no errs, no deny": {denies: 0, errs: 0, approvals: 0, blocked: false, stop: nil, fault: nil, want: false},
 		"approvals + errs": {denies: 0, errs: 1, approvals: 1, blocked: false, stop: nil, fault: nil, want: false},
 		"blocked + errs":   {denies: 0, errs: 1, approvals: 0, blocked: true, stop: nil, fault: nil, want: false},
@@ -108,6 +111,10 @@ func TestDecideOnlyErrors(t *testing.T) {
 
 		if run.onlyErrors != tc.want {
 			t.Errorf("%s: onlyErrors = %v, want %v", name, run.onlyErrors, tc.want)
+		}
+
+		if refuse := tc.stop != nil || tc.denies+tc.errs+tc.approvals > 0; (run.refusal != nil) != refuse {
+			t.Errorf("%s: refusal = %v, want a refusal %v", name, run.refusal, refuse)
 		}
 	}
 }

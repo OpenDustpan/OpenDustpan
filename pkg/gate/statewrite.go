@@ -207,6 +207,12 @@ type unitEffect struct {
 	blocked bool
 }
 
+// onlyErrs reports whether gates in error are the only effect that stops the
+// change.
+func (e *unitEffect) onlyErrs() bool {
+	return len(e.denies) == 0 && len(e.approvals) == 0 && !e.blocked && len(e.errs) > 0
+}
+
 // result returns the result of the unit: the strictest effect.
 func (e *unitEffect) result() Result {
 	switch {
@@ -292,7 +298,7 @@ func (s *Service) evaluateStateWrite(ctx context.Context, c Change, policy Appro
 	stored := setsPass && run.applyBreakGlass(ctx, &rec, passKey)
 
 	if !stored {
-		if err := run.store(ctx, rec); err != nil {
+		if err := run.storeRefused(ctx, rec); err != nil {
 			return Decision{}, err
 		}
 	}
@@ -328,6 +334,20 @@ func (r *gateRun) store(ctx context.Context, rec Record) error {
 		Messages: []string{"The decision record could not be written, so the " + r.noun() + " is refused."},
 		Job:      nil,
 	}
+}
+
+// storeRefused is store, and its error also has the mark ErrPassRefused when the
+// run refused the break-glass pass of the change. So the audit entry names the
+// pass also when the record is lost.
+func (r *gateRun) storeRefused(ctx context.Context, rec Record) error {
+	err := r.store(ctx, rec)
+
+	refused, ok := errors.AsType[*RefusalError](err)
+	if ok && refused != nil && r.refusal != nil && errors.Is(r.refusal, ErrPassRefused) {
+		refused.Err = fmt.Errorf("%w: %w", refused.Err, ErrPassRefused)
+	}
+
+	return err
 }
 
 // newStateWriteRun reads the configuration and asks the engine.
@@ -438,23 +458,23 @@ func (r *gateRun) record() Record {
 // fault of the engine is another case: its answer is not trusted.
 func (r *gateRun) decide(rec *Record, total *unitEffect, stop error) {
 	rec.Result = total.result()
-	trusted := r.engine.fault == nil && (stop == nil || errors.Is(stop, ErrNoAnswer))
-	r.onlyErrors = len(total.denies) == 0 && trusted && len(total.approvals) == 0 && !total.blocked &&
-		len(total.errs) > 0
+
+	message := ""
+	if stop != nil {
+		message = stop.Error()
+	}
+
+	stop = r.stopKind(stop)
+	r.onlyErrors = total.onlyErrs() && (stop == nil || errors.Is(stop, ErrNoAnswer))
 	rec.OnlyGateErrors = r.onlyErrors
 
 	switch {
 	case len(total.denies) > 0:
 		r.refusal = &RefusalError{Err: ErrDenied, Record: "", Messages: total.denies, Job: nil}
 	case stop != nil:
-		kind := ErrUnavailable
-		if trusted {
-			kind = ErrNoAnswer
-		}
-
 		rec.Result = ResultError
 		r.refusal = &RefusalError{
-			Err: kind, Record: "", Messages: []string{cleanText(stop.Error())}, Job: nil,
+			Err: stop, Record: "", Messages: []string{cleanText(message)}, Job: nil,
 		}
 	case len(total.errs) > 0:
 		r.refusal = &RefusalError{Err: ErrRuleFailed, Record: "", Messages: total.errs, Job: nil}
@@ -464,6 +484,24 @@ func (r *gateRun) decide(rec *Record, total *unitEffect, stop error) {
 		// A CLI cannot wait for people, so an approval outcome refuses.
 		r.refusal = &RefusalError{Err: ErrDenied, Record: "", Messages: total.approvals, Job: nil}
 	default:
+	}
+}
+
+// stopKind returns the kind of the refusal for the error stop of the engine, or
+// nil for no error: ErrNoAnswer for an engine that did not answer, and
+// ErrUnavailable for each other error.
+//
+// Defense in depth: engineStop returns a fault before a missing answer. The
+// check of the fault stays so that a pass never covers an answer that is not
+// trusted, and it does not rely on engineStop.
+func (r *gateRun) stopKind(stop error) error {
+	switch {
+	case stop == nil:
+		return nil
+	case r.engine.fault == nil && errors.Is(stop, ErrNoAnswer):
+		return ErrNoAnswer
+	default:
+		return ErrUnavailable
 	}
 }
 
