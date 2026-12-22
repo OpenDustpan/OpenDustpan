@@ -6853,7 +6853,7 @@ type pkg/launcher/run.StepState struct{Name string "json:\"name\""; State string
 type pkg/launcher/run.StepStore struct{}
 type pkg/launcher/run.SweepKill struct{PID int; Comm string}
 type pkg/launcher/session.Client struct{Server string; Transport pkg/launcher/session.Transport; Release string; Now func() time.Time; StepUser *pkg/runner.StepUser}
-type pkg/launcher/session.Error struct{Status int; Body pkg/runner/protocol.Error; RetryAfter time.Duration}
+type pkg/launcher/session.Error struct{Status int; Code string; RetryAfter time.Duration}
 type pkg/launcher/session.Request struct{Method string; Path string; Body []byte; Header map[string]string}
 type pkg/launcher/session.Response struct{Status int; Body []byte; RetryAfter time.Duration}
 type pkg/launcher/session.Session struct{ID string; ExpiresAt time.Time; Lease time.Duration; AssignmentVersion int; Assignment pkg/runner/protocol.Assignment}
