@@ -48,7 +48,7 @@ Where the path still costs the person time or surprises them:
 
 - A person who keeps the document in Git must take the text back after the first save, or each save makes new entry IDs. The docs page says so.
 - A save of an old copy of the text can clear a flag. The save then needs `profile:manage`, and the error names the entry.
-- Two actions of a person with only `profile:write` stop to work: a rollback to a revision with another value of a secret, and a new tag on a revision with a secret. Both need `profile:open`. Main allows them today. Without this rule, a person can move an old write secret into an entry for plans in two steps.
+- Some actions of a person with only `profile:write` stop to work: a rollback or a tag move to a revision with another value of a secret, a new tag on a revision with a secret, and a save that sends a `$sealed` text back without its `$id`. Each needs `profile:open`. Main allows them today. Without this rule, a person can move an old write secret into an entry for plans in two steps.
 
 ## What main already does
 
@@ -116,4 +116,4 @@ Where the path still costs the person time or surprises them:
 1. **Who is "the profile owner"?** For the project owner. ADR 413 uses the words, and main has no such role or grant. Recommendation: a principal with `profile:manage` on the profile.
 2. **What does an open of a person get?** For the project owner. ADR 413 decision 1 says that the server exports a secret with an access "only to an open with that access". The open of a person has the access `open`. Recommendation: such an open gets every entry, as today. The action `profile:open` is the right to read every secret of the profile, so the access of an entry does not limit a person. The access limits a plan.
 3. **Can a login block carry the flag for the applies of review units?** For the project owner. ADR 413 names a login block only for the flag of previews. Recommendation: no. Only a static secret with `$access: write` carries it.
-4. **Does a flag count through an import or an attachment?** For the project owner. ADR 413 decision 4 keeps imports as a way to split credentials, and does not say if a flag travels. Recommendation: no. Each profile owner decides for their own profile only, and an imported entry has no flag. A sandbox profile then holds its flagged entries itself.
+4. **Does a flag count through an import or an attachment?** For the project owner. ADR 413 decision 4 keeps imports as a way to split credentials, and does not say if a flag travels. Recommendation: through an import, no. Each profile owner decides for their own profile only, and an imported entry has no flag. For an attachment, yes: each attached profile keeps its own flags, because its own owner set them and no profile takes them over. A sandbox profile then holds its flagged entries itself.

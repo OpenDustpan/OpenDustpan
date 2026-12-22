@@ -14,7 +14,11 @@ The server SHALL accept `$access` with the value `read` or `write` on an entry w
 
 ### Requirement: A stored secret is bound to its entry
 
-If a create, a save, a rollback or a tag move puts a stored secret under an entry ID or an access that it did not have in the document before, and the caller lacks `profile:open`, then the server SHALL refuse it with 403 and write a denied audit entry. A `$secret` in plain text of the same request SHALL need no `profile:open`.
+If a create, a save, a rollback, a tag move or a retract puts a stored secret under an entry ID or an access that it did not have in the document before, and the caller lacks `profile:open`, then the server SHALL refuse it with 403 and write a denied audit entry. A `$secret` in plain text of the same request SHALL need no `profile:open` under this requirement. The rule of main for a changed value that an export or a block reads stays.
+
+#### Scenario: Retract that moves a tag
+- **WHEN** a caller with `profile:manage` and no `profile:open` retracts a revision, and a tag moves to a revision where a secret has another access
+- **THEN** the server answers 403 with `profile.routing-change-needs-open`, and the tag and the revision stay
 
 #### Scenario: Write secret becomes a read secret
 - **WHEN** a caller with only `profile:write` changes `$access: write` to `$access: read`
@@ -48,13 +52,17 @@ The server SHALL give a value of an expression only to an access that each secre
 - **WHEN** a plain value is an expression that reads a write secret
 - **THEN** the profile API shows the access `write` for that value
 
+#### Scenario: Expression reads an import
+- **WHEN** an expression reads a value that the document does not hold
+- **THEN** the read of the revision shows the access `unknown`, and an open computes it
+
 #### Scenario: Expression reads both
 - **WHEN** an expression reads a read secret and a write secret
-- **THEN** the profile API shows that no plan and no apply gets the value
+- **THEN** the profile API shows the access `none`, and no plan and no apply gets the value
 
 ### Requirement: An import brings no flag
 
-The server SHALL count only the flags of the document that holds them. The server SHALL refuse a flag on a login block that reads a value which its own document does not hold.
+The server SHALL count only the flags of the document that holds them. The server SHALL refuse a flag on a login block that reads a value which its own document does not hold, that reads the output of another block, that names another login block, or that reads a secret with the access `write`.
 
 #### Scenario: Import of a flagged entry
 - **WHEN** a profile imports a profile with a flagged entry
@@ -63,6 +71,22 @@ The server SHALL count only the flags of the document that holds them. The serve
 #### Scenario: Flagged block that reads an import
 - **WHEN** a caller sets the flag on a login block with an input that reads a value of an import
 - **THEN** the server answers 400 with `profile.invalid`, and the message names the block and the path
+
+#### Scenario: Flagged block that uses another block
+- **WHEN** a caller sets the flag on a login block with an input that reads `providers.<name>`, or with the field `login`
+- **THEN** the server answers 400 with `profile.invalid`, and the message names both blocks
+
+#### Scenario: Flagged block that reads a write secret
+- **WHEN** a caller sets the flag on a login block with an input that reads a secret with `$access: write`
+- **THEN** the server answers 400 with `profile.invalid`, and the message names the block and the path
+
+### Requirement: A login block keeps its ID
+
+If a change gives the ID of a login block to another block, and the caller lacks `profile:open`, then the server SHALL refuse it with 403. When one of the blocks has a flag, the change SHALL need `profile:manage` too. An ID that the server makes in the same save SHALL not count.
+
+#### Scenario: Swapped block IDs
+- **WHEN** a caller with only `profile:write` swaps the IDs of two login blocks
+- **THEN** the server answers 403 with `profile.routing-change-needs-open` and stores nothing
 
 ### Requirement: Two separate flags
 
@@ -97,7 +121,7 @@ If a create, a save, a rollback or a tag move makes a flag change, and the calle
 - **THEN** the server answers 403 and stores nothing
 
 #### Scenario: New plain secret
-- **WHEN** a caller with only `profile:write` puts a new `$secret` into a flagged entry and keeps its `$id`
+- **WHEN** a caller with only `profile:write` puts a new `$secret` into a flagged entry that no export and no block reads, and keeps its `$id`
 - **THEN** the server stores the revision and the flag stays
 
 #### Scenario: Audit entry
