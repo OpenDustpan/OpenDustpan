@@ -2,8 +2,10 @@ package runnerapi_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -134,9 +136,59 @@ func TestCanceledJobGetsNoProxy(t *testing.T) {
 	}
 }
 
-// TestCanceledJobStartsNoStep proves that a session starts no step after the cancel,
-// and that it still ends the step that runs.
+// beginRecorder is a recorder that answers each begin of a step with err.
+type beginRecorder struct {
+	job.CheckedRecorder
+
+	err error
+}
+
+// BeginStep implements job.Recorder.
+func (r beginRecorder) BeginStep(context.Context, job.PhaseClaim, string) error { return r.err }
+
+// TestCanceledJobStartsNoStep proves that a session starts no step after the cancel, for
+// the cancel of the operation and for the refusal of the store, each one alone. Each
+// refusal writes one denied entry.
 func TestCanceledJobStartsNoStep(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		stored error
+		cancel bool
+	}{
+		{"a cancel of the operation", nil, true},
+		{"a refusal of the store", fmt.Errorf("%w: job j is canceling", job.ErrCanceled), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			log := newTestAudit()
+			s := newTokenEnv(t, 0, 0, func(cfg *runnerapi.Config) {
+				cfg.Audit = log
+				cfg.Recorder = beginRecorder{CheckedRecorder: nil, err: tc.stored}
+			})
+			s.launch()
+			l := s.l
+
+			if tc.cancel {
+				s.cancelWork()
+			}
+
+			l.expect(t, "a new step", l.post(stepPath(protocol.PathSessionStepBegin, "plan"), nil),
+				http.StatusConflict, protocol.ErrorCanceled)
+
+			got := deniedOf(log, "runner.step.refused")
+			if len(got) != 1 || got[0].JobID != string(s.job.ID) ||
+				!strings.Contains(got[0].Reason, "reason canceled") {
+				t.Errorf("denied entries = %+v, want one of the job with the reason canceled", got)
+			}
+		})
+	}
+}
+
+// TestCanceledJobEndsItsStep proves that a session still ends the step that runs.
+func TestCanceledJobEndsItsStep(t *testing.T) {
 	t.Parallel()
 
 	for _, b := range backends() {
@@ -145,12 +197,16 @@ func TestCanceledJobStartsNoStep(t *testing.T) {
 
 			s := newSessionEnv(t, b)
 			l := s.launch()
-			l.expect(t, "step begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), http.StatusNoContent, "")
+			l.expect(
+				t,
+				"step begin",
+				l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil),
+				http.StatusNoContent,
+				"",
+			)
 
 			s.cancelWork()
 
-			l.expect(t, "a new step", l.post(stepPath(protocol.PathSessionStepBegin, "plan"), nil),
-				http.StatusConflict, protocol.ErrorCanceled)
 			l.expect(t, "the end of the running step",
 				l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
@@ -167,8 +223,8 @@ type cancelFlag struct{ atomic.Bool }
 // Canceling implements identity.JobCancels.
 func (c *cancelFlag) Canceling(context.Context, string) (bool, error) { return c.Load(), nil }
 
-// deniedClaims returns the denied entries of action.
-func deniedClaims(log *testAudit, action identity.Action) []audit.Entry {
+// deniedOf returns the denied entries of action.
+func deniedOf(log *testAudit, action identity.Action) []audit.Entry {
 	log.mu.Lock()
 	defer log.mu.Unlock()
 
@@ -198,12 +254,18 @@ func TestCanceledJobRegistersNoClaim(t *testing.T) {
 		t.Errorf("register after the cancel = %d %s, want 404", status, raw)
 	}
 
-	if status, raw = w.call(t, http.MethodGet, claimPath(w.wsID), w.bearer("job-1"), nil); status != http.StatusNotFound {
+	if status, raw = w.call(
+		t,
+		http.MethodGet,
+		claimPath(w.wsID),
+		w.bearer("job-1"),
+		nil,
+	); status != http.StatusNotFound {
 		t.Errorf("list after the cancel = %d %s, want 404", status, raw)
 	}
 
 	for _, action := range []identity.Action{identity.ActionUnitClaimRegister, identity.ActionUnitRead} {
-		if got := deniedClaims(log, action); len(got) != 1 || got[0].Namespace != "acme" || got[0].JobID != "job-1" {
+		if got := deniedOf(log, action); len(got) != 1 || got[0].Namespace != "acme" || got[0].JobID != "job-1" {
 			t.Errorf("denied entries of %s = %+v, want one of job-1 in acme", action, got)
 		}
 	}

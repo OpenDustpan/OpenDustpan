@@ -1033,21 +1033,48 @@ func (h *Handler) stepBegin(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
-	// Defense in depth: the store refuses a new step of a canceling job. This check
-	// reads the cancel of the operation, and it does not rely on the state of the job.
-	if sp.op.CancelRequested {
-		h.writeError(ctx, w, fmt.Errorf("%w: no new step starts", job.ErrCanceled))
+	if err = h.beginStep(ctx, &sp, name); err != nil {
+		if errors.Is(err, job.ErrCanceled) || errors.Is(err, durable.ErrCanceled) {
+			h.recordStepRefusal(r, c, &sp, name)
+		}
 
-		return
-	}
-
-	if err = h.recorder.BeginStep(ctx, sp.claim, name); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// beginStep records the begin of the step name. It returns job.ErrCanceled after a
+// cancel.
+//
+// Defense in depth: the store refuses a new step of a canceling job. The check here
+// reads the cancel of the operation, and it does not rely on the state of the job.
+func (h *Handler) beginStep(ctx context.Context, sp *sessionPhase, name string) error {
+	if sp.op.CancelRequested {
+		return fmt.Errorf("%w: no new step starts", job.ErrCanceled)
+	}
+
+	return h.recorder.BeginStep(ctx, sp.claim, name)
+}
+
+// actionStepRefused is the action of the audit entry of a step that does not start.
+const actionStepRefused identity.Action = "runner.step.refused"
+
+// recordStepRefusal writes the audit entry of a new step that a cancel refuses,
+// through the shared denial limiter, as recordLogRefusal does for a chunk.
+func (h *Handler) recordStepRefusal(r *http.Request, c *call, sp *sessionPhase, step string) {
+	h.refusals.Record(r.Context(), r, identity.Principal{
+		Subject: c.session.Runner, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "",
+		JobID: string(sp.claim.Job),
+	}, refusal.Denial{
+		Action: actionStepRefused, Object: identity.NamespaceObject(sp.pool.Namespace),
+		Reason: fmt.Sprintf("step refused: reason %s; claim %s token %d; job %s; step %s",
+			reasonCanceled, c.session.Operation, c.session.Token, sp.claim.Job, step),
+		ReasonWithin: nil, Window: 0,
+	})
 }
 
 // readStepEnd reads and checks the body of a step end: the fields, then the
