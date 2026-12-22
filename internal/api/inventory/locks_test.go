@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	apiinventory "opendustpan.org/opendustpan/internal/api/inventory"
+	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -187,7 +188,8 @@ func (m *memLocks) known(t manuallock.Target) bool {
 		t.String() == "namespace acme"
 }
 
-// subjectAuthenticator maps the token "<subject>-token" to the subject.
+// subjectAuthenticator maps the token "<subject>-token" to the subject. The token
+// "job-of-<subject>-token" is the job token of a job that the subject started.
 type subjectAuthenticator struct{}
 
 func (subjectAuthenticator) AuthenticateToken(_ context.Context, token string) (identity.Principal, error) {
@@ -196,11 +198,18 @@ func (subjectAuthenticator) AuthenticateToken(_ context.Context, token string) (
 		return identity.Principal{}, identity.ErrUnauthenticated
 	}
 
-	return identity.Principal{
+	p := identity.Principal{
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
 		Subject: subject, DisplayName: subject, Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
 		Kind: "", Credential: "", JobID: "",
-	}, nil
+	}
+
+	if starter, isJob := strings.CutPrefix(subject, "job-of-"); isJob {
+		p.Subject, p.DisplayName = starter, starter
+		p.JobID, p.Credential = "job-a", identity.CredentialJobToken
+	}
+
+	return p, nil
 }
 
 // memAudit is an audit.Store that keeps the appended entries of the namespace
@@ -263,6 +272,13 @@ type lockFixture struct {
 func newLockFixture(t *testing.T, authz identity.Authorizer) lockFixture {
 	t.Helper()
 
+	return newLockFixtureGate(t, authz, nil)
+}
+
+// newLockFixtureGate is newLockFixture with the address gate gate.
+func newLockFixtureGate(t *testing.T, authz identity.Authorizer, gate route.AddressChecker) lockFixture {
+	t.Helper()
+
 	nsStore := &memNamespaceStore{namespaces: map[namespace.Name]namespace.Namespace{}}
 	seedNamespace(t, nsStore)
 
@@ -282,7 +298,7 @@ func newLockFixture(t *testing.T, authz identity.Authorizer) lockFixture {
 	}
 
 	handler, err := newCheckedHandler(t, apiinventory.Config{
-		AddressGate:    nil,
+		AddressGate:    gate,
 		Placements:     nil,
 		OutputSharing:  nil,
 		Outputs:        nil,

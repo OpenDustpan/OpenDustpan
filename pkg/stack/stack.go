@@ -697,6 +697,12 @@ func (s *Service) PurgeExpired(
 func (s *Service) UpdateTags(
 	ctx context.Context, ref Ref, tags map[string]string, e audit.Entry,
 ) (Stack, error) {
+	// Defense in depth: the adapter refuses a job token first. This check does not
+	// rely on the adapter or on the rule of job tokens.
+	if JobFrom(ctx) != "" {
+		return Stack{}, fmt.Errorf("update tags of %s: %w: a job changes no tags", ref, ErrJobWrite)
+	}
+
 	if err := CheckTags(tags); err != nil {
 		return Stack{}, err
 	}
@@ -704,12 +710,6 @@ func (s *Service) UpdateTags(
 	ns, err := s.namespaces.WritableHere(ctx, ref.Namespace)
 	if err != nil {
 		return Stack{}, fmt.Errorf("update tags of %s: %w", ref, err)
-	}
-
-	// Defense in depth: the adapter refuses a job token first. This check does not
-	// rely on the adapter or on the rule of job tokens.
-	if JobFrom(ctx) != "" {
-		return Stack{}, fmt.Errorf("update tags of %s: %w: a job changes no tags", ref, ErrJobWrite)
 	}
 
 	now := s.now().UTC()

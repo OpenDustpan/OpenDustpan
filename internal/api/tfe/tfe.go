@@ -451,6 +451,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 		routes:         nil,
 	}
 
+	reg.setGuard(h.guard, cfg.Registry)
+
 	// A handler with no SetFreshPolicy call requires the fresh step.
 	h.SetFreshPolicy(nil)
 
@@ -712,7 +714,7 @@ func (h *Handler) serveDiscovery(
 	ctx := r.Context()
 	obj := identity.NamespaceObject(ns)
 
-	if p.JobTokenID() != "" {
+	if p.ClaimsJob() {
 		h.serveJobDiscovery(w, r, p, ns, route)
 
 		return
@@ -767,6 +769,15 @@ func (h *Handler) serveDiscovery(
 	route.Serve(w, r, p, obj)
 }
 
+// startupReader is an authorizer that decides the start-up read of a job token.
+type startupReader interface {
+	// AuthorizeStartupRead decides the read of the entitlements of the
+	// organization ns for the job token p. It returns the stable ID of the grant
+	// that allowed the read, or the empty string when the authorizer names no
+	// grants, and an error that wraps identity.ErrDenied for a refusal.
+	AuthorizeStartupRead(ctx context.Context, p identity.Principal, ns namespace.Name) (string, error)
+}
+
 // serveJobDiscovery serves a discovery route for a job token. Only a route of
 // ScopeStartupRead answers one, and only when the authorizer decides that read.
 // Each refusal is the 404 of an unknown organization, with a denied entry.
@@ -786,7 +797,7 @@ func (h *Handler) serveJobDiscovery(
 		}
 	)
 
-	if reader, ok := h.authz.(identity.StartupReader); ok && route.Scope == ScopeStartupRead {
+	if reader, ok := h.authz.(startupReader); ok && route.Scope == ScopeStartupRead {
 		grantID, err = reader.AuthorizeStartupRead(ctx, p, ns)
 	}
 
@@ -811,6 +822,8 @@ func (h *Handler) serveJobDiscovery(
 	if grantID != "" {
 		w.Header().Set(access.HeaderDiscoveryGrant, grantID)
 	}
+
+	w.Header().Set(identity.HeaderJobLimitItem, identity.StartupReadEntitlements)
 
 	route.Serve(w, r, p, obj)
 }

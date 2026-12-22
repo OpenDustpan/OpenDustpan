@@ -64,6 +64,27 @@ func JobTokenApplyActions() []Action {
 	return append(JobTokenPlanActions(), ActionUnitEncrypt)
 }
 
+// StartupReadEntitlements names the read of the entitlement set of the
+// organization of a job, which OpenTofu makes at its start. It is an item of the
+// limit of a job token next to the actions.
+const StartupReadEntitlements = "entitlement-set"
+
+// StartupReadUser names the read of the user that the Pulumi CLI makes at its
+// first sign-in. The answer to a job token has only the name of the job and of
+// its organization.
+const StartupReadUser = "user"
+
+// JobTokenStartupReads returns the start-up reads that a job token may make in
+// each phase, for the organization of its job only.
+func JobTokenStartupReads() []string {
+	return []string{StartupReadEntitlements, StartupReadUser}
+}
+
+// HeaderJobLimitItem is the response header that names the item of the limit of
+// a job token which allowed the answer. An answer to any other caller has no such
+// header.
+const HeaderJobLimitItem = "X-Dustpan-Token-Limit-Item"
+
 // ErrJobTokenEnded reports a job token that the server does not know, or whose
 // claim, job, expiry or starter ended. It wraps ErrUnauthenticated, so each
 // adapter answers 401. An adapter answers it with JobTokenEndedText.
@@ -299,9 +320,7 @@ func (r JobTokenRule) ScopeExact() bool {
 // the other is not a consistent job token, and the rule refuses every action
 // of it. Defense in depth: only the job token service sets either field, and
 // it sets both, so the rule decides no request of another authenticator.
-func claimsJobToken(p Principal) bool {
-	return p.JobID != "" || p.Credential == CredentialJobToken
-}
+func claimsJobToken(p Principal) bool { return p.ClaimsJob() }
 
 // unitOfJob returns the unit of the job of the job token of p. It returns
 // errJobTokenMismatch for a principal that is not a consistent job token,

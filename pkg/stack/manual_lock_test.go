@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -35,6 +36,14 @@ type fakeManualLocks struct {
 	// passJob, when set, is the job whose request the lock does not refuse.
 	passJob string
 	jobs    []string
+	// phases is the start of the phase of each job that the port knows.
+	phases map[string]time.Time
+}
+
+// PhaseStart answers the start of the phase of a job that the port knows, and
+// the zero time for any other job.
+func (f *fakeManualLocks) PhaseStart(_ context.Context, _ manuallock.Unit, jobID string) time.Time {
+	return f.phases[jobID]
 }
 
 func (f *fakeManualLocks) CoveringFor(
@@ -138,12 +147,12 @@ func heldCollectionLock() manuallock.Lock {
 
 // answering returns a port that answers with the held lock.
 func answering() *fakeManualLocks {
-	return &fakeManualLocks{lock: heldCollectionLock(), err: nil, asked: nil, passJob: "", jobs: nil}
+	return &fakeManualLocks{lock: heldCollectionLock(), err: nil, asked: nil, passJob: "", jobs: nil, phases: nil}
 }
 
 // failing returns a port that answers with err.
 func failing(err error) *fakeManualLocks {
-	return &fakeManualLocks{lock: heldCollectionLock(), err: err, asked: nil, passJob: "", jobs: nil}
+	return &fakeManualLocks{lock: heldCollectionLock(), err: err, asked: nil, passJob: "", jobs: nil, phases: nil}
 }
 
 // planOf returns a plan of the kind, as a dry run or not.
@@ -155,13 +164,13 @@ func planOf(kind stack.UpdateKind, dryRun bool) stack.Plan {
 func withManualLocks(t *testing.T, f updatesFixture, locks stack.ManualLocks) *stack.Updates {
 	t.Helper()
 
-	return withManualLocksAndStacks(t, f, locks, stacktest.AnyJob{}, f.store)
+	return withManualLocksAndStacks(t, f, locks, jobwritestest.AnyJob[stack.ID]{}, f.store)
 }
 
 // withManualLocksAndStacks returns the update service of f with the manual lock
 // port locks, the job port jobs and the stack reads through stacks.
 func withManualLocksAndStacks(
-	t *testing.T, f updatesFixture, locks stack.ManualLocks, jobs stack.JobWrites, stacks stack.CheckpointStacks,
+	t *testing.T, f updatesFixture, locks stack.ManualLocks, jobs jobPort, stacks stack.CheckpointStacks,
 ) *stack.Updates {
 	t.Helper()
 
@@ -771,7 +780,7 @@ func TestRestoreMeetsTheNamespaceLock(t *testing.T) {
 	}{
 		{
 			"namespace locked",
-			&fakeManualLocks{lock: heldNamespaceLock(), err: nil, asked: nil, passJob: "", jobs: nil},
+			&fakeManualLocks{lock: heldNamespaceLock(), err: nil, asked: nil, passJob: "", jobs: nil, phases: nil},
 			manuallock.ErrLocked, false,
 		},
 		{"namespace not locked", failing(manuallock.ErrNotLocked), stack.ErrNotFound, true},

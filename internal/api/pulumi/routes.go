@@ -2,6 +2,7 @@ package pulumi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	apiroute "opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/token"
@@ -794,6 +796,14 @@ func (h *Handler) checkLeaseAddress(w http.ResponseWriter, r *http.Request, obj 
 	return true
 }
 
+// checkAddress refuses a client address that is outside the IP allowlist of
+// the namespace in the path of r, with the check that the other APIs share.
+func (h *Handler) checkAddress(ctx context.Context, r *http.Request, p identity.Principal) error {
+	g := apiroute.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: h.addressGate}
+
+	return g.CheckAddress(ctx, r, p)
+}
+
 // enforceAuthorized serves a route that needs a signed-in principal and the
 // Authorizer to allow every declared action on the resolved object.
 func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
@@ -820,8 +830,18 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 		ctx = audit.WithChannel(ctx, sessionauth.AuditChannel(r.WithContext(ctx), channelHeader))
 		r = r.WithContext(ctx)
 
-		if route.Scope == ScopeStartupRead && claimsJob(p) {
+		if route.Scope == ScopeStartupRead && p.ClaimsJob() {
 			h.serveJobStartup(w, r, p, route)
+
+			return
+		}
+
+		// Defense in depth: the authorizer checks the allowlist again on each
+		// action of the route. This check runs before the resolver and asks no
+		// policy, so the answer to a refused address does not tell whether the
+		// stack exists.
+		if err = h.checkAddress(ctx, r, p); err != nil {
+			h.writeError(ctx, w, err)
 
 			return
 		}
@@ -843,6 +863,6 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 
 		// Every service call of the request names the job of a job token, so the
 		// stack service can check the job of a write that this route starts.
-		route.Serve(w, r.WithContext(stack.WithJob(ctx, p.JobTokenID())), p, obj)
+		route.Serve(w, r.WithContext(stack.WithJob(ctx, p.JobMark())), p, obj)
 	}
 }

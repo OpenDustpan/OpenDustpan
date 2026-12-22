@@ -12,10 +12,14 @@ gate and no access limit lets every write go on, as before.
 
 ## What you need
 
-A change of a gate, an approval rule or an access limit needs a console
-session with a recent sign-in. An access token never gives one. A `PUT` or a
-`DELETE` with an access token answers `403` with the error code
-`mfa.fresh-step-required`. A read works with an access token.
+While the installation setting
+[`freshAuthEnabled`](approval-rules.md#the-setting-freshauthenabled) is on, a
+change of a gate, an approval rule or an access limit needs a console session
+with a recent sign-in. A `PUT` or a `DELETE` with an access token then answers
+`403` with the error code `mfa.fresh-step-required`. The setting is off by
+default, and a change with an access token works. A read always works with an
+access token. The commands below use a console session, which works in both
+cases.
 
 - The bootstrap admin token, in `$TOKEN` in the commands below.
 - The URL of the server. In the commands below it is `http://127.0.0.1:8080`,
@@ -146,9 +150,11 @@ upload URL for a declared version. The upload does not read the job again.
 
 The same rule holds for a Pulumi stack. A phase that did not pass the apply
 decision can create, start and complete a preview. The server refuses the
-create and the start of an update, a refresh or a destroy, and it refuses a
-change of the stack tags. So such a phase gets no lease that writes a
-checkpoint.
+create and the start of an update, a refresh or a destroy. So such a phase gets
+no lease that writes a checkpoint.
+
+A job token never changes the tags of a stack or a manual lock, in any phase.
+The server answers `403` with the code `access.denied`.
 
 A job token acts as the person who started the job. So the server compares the
 job too: an `UNLOCK` of the HTTP backend with a job token releases only the
@@ -208,8 +214,9 @@ CLI sends an access token and no lease, so the server cannot tell the holder of
 the update from another person.
 
 The server does not check these writes yet: a Pulumi update (the create of an
-update, a refresh or a destroy) and a state version with no lock through the
-TFE-compatible API. They keep their earlier behavior. The
+update, a refresh or a destroy) with any credential that is not a job token, and
+a state version with no lock through the TFE-compatible API. They keep their
+earlier behavior. The
 `unchecked` list of the effective value names them (see
 [Check that the gates are on](#check-that-the-gates-are-on)).
 
@@ -225,6 +232,14 @@ the apply decision. The second is a write to a unit of its own job by a phase
 that passed the apply decision. The access limits still hold for a job token.
 Each other write with a job token is denied, also a write to a unit that the
 job does not hold. Such a denial runs no gate and writes no decision record.
+
+These rules also hold when a job token creates a Pulumi update, a refresh or a
+destroy, or starts one. A job in its plan phase can create and start only a
+preview or a dry run. The start has its own check, because another principal
+can have created the update. A job token meets the gates at the create and at
+the start, with the operation kind `apply`, `refresh` or `destroy`. The server
+does not check the Pulumi update of a person yet, so the effective value still
+names `pulumi.update` as `unchecked`.
 
 A write with a job token that one of these two rules allows then meets the
 gates of `state.write`, as the write of a person does. The server writes a
@@ -590,8 +605,16 @@ answer shows `"refProtected":true`. The second answer shows
 - A gate in `evaluate` mode is evaluated and recorded, and has no other effect.
 - A gate in error stops the write when it is in `enforce` mode. A gate with
   `onError: skip` counts as no match. A gate in `evaluate` mode stops nothing.
-- The server fails closed. An engine that does not answer, a store error and an
-  unknown value all refuse the write.
+- When the policy engine does not answer, a gate in `enforce` mode refuses the
+  write. A gate with `onError: skip` counts as no match instead. The write goes
+  on only when each gate in `enforce` mode that holds for the write has
+  `onError: skip`. The decision record then shows each of these gates with
+  `error` and `skipped`. When the engine does answer about some of the gates,
+  each of these answers decides as usual.
+- The server fails closed for each other fault, also when each gate has
+  `onError: skip`: a store error, an unknown value, a policy engine whose answer
+  is not valid, and a read of the state that fails. A state that the client
+  encrypted is a known condition and not a fault. An access limit never skips.
 
 ## The decision record
 

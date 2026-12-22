@@ -11,6 +11,16 @@ The system MUST answer the entitlement set of the organization of the job to a j
 - **WHEN** OpenTofu with a `cloud` block runs `init` and `plan` with the job token of a plan phase
 - **THEN** both commands succeed
 
+#### Scenario: The answer names its reasons
+
+- **WHEN** a job token reads the entitlement set of the organization of its job
+- **THEN** the answer names the grant of the person who started the job and the item of the token limit
+
+#### Scenario: A client address outside the IP allowlist
+
+- **WHEN** a job token reads the entitlement set from an address outside the IP allowlist of the namespace
+- **THEN** the system answers 403 for the address and writes a denied audit entry
+
 #### Scenario: Another organization
 
 - **WHEN** a job token reads the entitlement set of another organization
@@ -34,3 +44,8 @@ The API of a job MUST show the actions and the start-up read that its token can 
 
 - **WHEN** a person who can read a job reads it
 - **THEN** the answer lists the actions and the start-up read of its token
+
+#### Scenario: A job that ended
+
+- **WHEN** a person reads a job that ended
+- **THEN** the answer has no token limit

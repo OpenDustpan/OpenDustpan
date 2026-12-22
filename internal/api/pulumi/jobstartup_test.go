@@ -34,20 +34,6 @@ func (a organizationAuthorizer) JobOrganization(
 	return a.ns, a.id, a.err
 }
 
-// markedAuthenticator resolves each token to a principal with the marks of a job
-// token that the test sets.
-type markedAuthenticator struct {
-	job        string
-	credential identity.Credential
-}
-
-func (a markedAuthenticator) AuthenticateToken(ctx context.Context, _ string) (identity.Principal, error) {
-	p, err := tokenAuthenticator{}.AuthenticateToken(ctx, "test-token")
-	p.JobID, p.Credential = a.job, a.credential
-
-	return p, err
-}
-
 func startupFixture(t *testing.T, authz identity.Authorizer, authn identity.Authenticator) updateFixture {
 	t.Helper()
 
@@ -102,7 +88,7 @@ func TestJobTokenReadsItsOrganization(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := startupFixture(t, tc.authz, jobAuthenticator{})
+			f := startupFixture(t, tc.authz, jobMarks()["a job token"])
 			rec := f.getAs(t, "/api/user")
 
 			if rec.Code != tc.status {
@@ -117,15 +103,23 @@ func TestJobTokenReadsItsOrganization(t *testing.T) {
 				t.Errorf("body = %s, want %s", got, tc.body)
 			}
 
-			want := 1
-			if tc.status == http.StatusOK {
-				want = 0
-			}
-
-			if got := deniedCount(f); got != want {
-				t.Errorf("denied entries = %d, want %d", got, want)
-			}
+			checkStartupTraces(t, rec, deniedCount(f), identity.StartupReadUser)
 		})
+	}
+}
+
+// checkStartupTraces checks that a 200 names item and has no denied entry, and that
+// each refusal names no item and has one denied entry.
+func checkStartupTraces(t *testing.T, rec *httptest.ResponseRecorder, denied int, item string) {
+	t.Helper()
+
+	want := 0
+	if rec.Code != http.StatusOK {
+		want, item = 1, ""
+	}
+
+	if got := rec.Header().Get(identity.HeaderJobLimitItem); got != item || denied != want {
+		t.Errorf("item %q and %d denied entries, want %q and %d", got, denied, item, want)
 	}
 }
 
@@ -134,16 +128,22 @@ func TestJobTokenReadsItsOrganization(t *testing.T) {
 func TestPrincipalWithOneJobMarkGetsNoPersonAnswer(t *testing.T) {
 	t.Parallel()
 
-	for name, authn := range map[string]markedAuthenticator{
-		"a job ID with an access token": {job: "job-a", credential: identity.CredentialAccessToken},
-		"a job token with no job ID":    {job: "", credential: identity.CredentialJobToken},
-	} {
+	for name, authn := range jobMarks() {
+		if authn == jobMarks()["a job token"] {
+			continue
+		}
+
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			f := startupFixture(t, allowAll(), authn)
 			if rec := f.getAs(t, "/api/user"); rec.Code != http.StatusForbidden || deniedCount(f) != 1 {
-				t.Fatalf("answer = %d with %d denied entries, want 403 and 1: %s", rec.Code, deniedCount(f), rec.Body.String())
+				t.Fatalf(
+					"answer = %d with %d denied entries, want 403 and 1: %s",
+					rec.Code,
+					deniedCount(f),
+					rec.Body.String(),
+				)
 			}
 		})
 	}
@@ -179,7 +179,7 @@ func TestJobTokenReadsItsDefaultOrganization(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := startupFixture(t, tc.authz, jobAuthenticator{})
+			f := startupFixture(t, tc.authz, jobMarks()["a job token"])
 			rec := f.getAs(t, path)
 
 			if got := strings.TrimSpace(rec.Body.String()); rec.Code != tc.status || (tc.body != "" && got != tc.body) {

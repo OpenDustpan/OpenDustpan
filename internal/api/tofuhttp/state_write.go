@@ -55,7 +55,7 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 	// The job of a job token is the origin of the version this write
 	// publishes. Any other token passes no job. The stored token of the caller
 	// lets the domain check the binding of a lock that the TFE API took.
-	ctx = workspace.WithLockToken(workspace.WithJob(ctx, c.principal.JobTokenID()), c.principal.TokenID)
+	ctx = workspace.WithLockToken(workspace.WithJob(ctx, c.principal.JobMark()), c.principal.TokenID)
 
 	sum, err := contentMD5(r)
 	if err != nil {
@@ -419,7 +419,7 @@ func (h *Handler) forceUnlockWorkspace(
 	// The job of a job token is the origin of the release: the state version
 	// that the release publishes records it.
 	_, _, err = h.ws.ForceUnlockLock(
-		workspace.WithJob(ctx, c.principal.JobTokenID()),
+		workspace.WithJob(ctx, c.principal.JobMark()),
 		ws.ID,
 		expect,
 		c.principal.Subject,

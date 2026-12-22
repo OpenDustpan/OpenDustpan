@@ -1296,7 +1296,13 @@ func validateRoute(route tfe.Route, public map[string]bool) error {
 	switch route.Scope {
 	case tfe.ScopePublic:
 		return validatePublicRoute(route, public)
-	case tfe.ScopeAuthorized, tfe.ScopeDiscovery, tfe.ScopeStartupRead:
+	case tfe.ScopeAuthorized, tfe.ScopeDiscovery:
+		return validateAuthorizedRoute(route, public)
+	case tfe.ScopeStartupRead:
+		if route.Path != "/api/v2/organizations/{organization}/entitlement-set" {
+			return fmt.Errorf("%w: %q uses the scope of the start-up read", errInvalidRoute, route.Path)
+		}
+
 		return validateAuthorizedRoute(route, public)
 	case tfe.ScopeConsole:
 		if route.Method+" "+route.Path != revealPattern() {

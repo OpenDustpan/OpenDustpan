@@ -19,7 +19,8 @@ import (
 )
 
 // bindingAuth knows tokens of the one subject alice: two stored access tokens,
-// a job token of job-a, and an access token with no token ID.
+// a job token of job-a, an access token with no token ID, and two principals with
+// only one mark of a job token.
 type bindingAuth struct{}
 
 func (bindingAuth) AuthenticateToken(_ context.Context, raw string) (identity.Principal, error) {
@@ -37,6 +38,10 @@ func (bindingAuth) AuthenticateToken(_ context.Context, raw string) (identity.Pr
 	case "bind-job-a":
 		p.Credential = identity.CredentialJobToken
 		p.JobID = "job-a"
+	case "bind-only-job-id":
+		p.JobID = "job-a"
+	case "bind-only-job-credential":
+		p.Credential = identity.CredentialJobToken
 	case "bind-no-id":
 	default:
 		return identity.Principal{}, identity.ErrUnauthenticated
@@ -78,10 +83,13 @@ func (u *passingUnits) WriteState(
 
 // newBindingHandler returns a handler over units with the authenticator of
 // the binding tests.
-func newBindingHandler(t *testing.T, units *passingUnits, guard *fakeGuard, entries *testAudit) http.Handler {
+func newBindingHandler(
+	t *testing.T, units tofuhttp.WorkspaceService, guard *fakeGuard, entries *testAudit,
+) http.Handler {
 	t.Helper()
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:   nil,
 		Authenticator: bindingAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
 		Workspaces: units, Namespaces: fakeNamespaces{}, Audit: entries, Gate: nil, OnAuditFailure: nil,
 		DenialLimiter: nil, StateGuard: guard, Placer: testPlacer(),
@@ -196,6 +204,7 @@ func TestStateWriteAuditsTheBindingRefusalOfTheService(t *testing.T) {
 	entries := newTestAudit()
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:   nil,
 		Authenticator: bindingAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
 		Workspaces: units, Namespaces: fakeNamespaces{}, Audit: entries, Gate: nil, OnAuditFailure: nil,
 		DenialLimiter: nil, StateGuard: newFakeGuard(gate.ResultAllow, nil), Placer: testPlacer(),

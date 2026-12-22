@@ -90,6 +90,25 @@ func (a *Authorizer) DiscoveryGrantID(ctx context.Context, p identity.Principal,
 	return "", nil
 }
 
+// GrantID returns the stable ID of one grant that gives p action on obj, and the
+// empty string when no grant gives it. It decides nothing: a caller asks it after
+// Authorize allowed the action, to name the reason. An administrator holds
+// each action through no grant.
+func (a *Authorizer) GrantID(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) (string, error) {
+	if p.Admin || identity.IsNamespaceServiceSubject(p.Subject) {
+		return "", nil
+	}
+
+	held, err := a.heldActions(ctx, p, obj)
+	if err != nil {
+		return "", err
+	}
+
+	return held.set[action], nil
+}
+
 // findDiscoveryGrant returns the stable ID of one grant that allows the
 // discovery read of ns through action, and whether it found one.
 func (a *Authorizer) findDiscoveryGrant(

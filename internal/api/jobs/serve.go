@@ -46,22 +46,56 @@ type jobResponse struct {
 	// queued or dispatched job reports. The read of one job fills it.
 	MissingLabels map[string]string `json:"missingLabels,omitempty"`
 	// LabelWait tells why the job waits when MissingLabels is not empty.
-	LabelWait    *labelWaitResponse `json:"labelWait,omitempty"`
-	Steps        []stepResponse     `json:"steps"`
-	Phases       []phaseResponse    `json:"phases"`
-	Current      int                `json:"current"`
-	StartedBy    string             `json:"startedBy,omitempty"`
-	Source       string             `json:"source,omitempty"`
-	Agent        string             `json:"agent,omitempty"`
-	AgentMode    string             `json:"agentMode,omitempty"`
-	BreakGlass   *breakGlassBody    `json:"breakGlass,omitempty"`
-	Trigger      *triggerResponse   `json:"trigger,omitempty"`
-	Delivery     *deliveryResponse  `json:"delivery,omitempty"`
-	Closed       *closedResponse    `json:"closed,omitempty"`
-	Verification string             `json:"verification,omitempty"`
-	Version      int64              `json:"version"`
-	CreatedAt    time.Time          `json:"createdAt"`
-	UpdatedAt    time.Time          `json:"updatedAt"`
+	LabelWait  *labelWaitResponse `json:"labelWait,omitempty"`
+	Steps      []stepResponse     `json:"steps"`
+	Phases     []phaseResponse    `json:"phases"`
+	Current    int                `json:"current"`
+	StartedBy  string             `json:"startedBy,omitempty"`
+	Source     string             `json:"source,omitempty"`
+	Agent      string             `json:"agent,omitempty"`
+	AgentMode  string             `json:"agentMode,omitempty"`
+	BreakGlass *breakGlassBody    `json:"breakGlass,omitempty"`
+	Trigger    *triggerResponse   `json:"trigger,omitempty"`
+	Delivery   *deliveryResponse  `json:"delivery,omitempty"`
+	Closed     *closedResponse    `json:"closed,omitempty"`
+	// TokenLimit is what the job token can do in the current phase. A job
+	// that has no job token, or that ended, has none.
+	TokenLimit   *tokenLimitResponse `json:"tokenLimit,omitempty"`
+	Verification string              `json:"verification,omitempty"`
+	Version      int64               `json:"version"`
+	CreatedAt    time.Time           `json:"createdAt"`
+	UpdatedAt    time.Time           `json:"updatedAt"`
+}
+
+// tokenLimitResponse is the limit of the job token of a job. Actions are the
+// actions on the unit of the job, and StartupReads are the reads that the tool
+// makes at its start for the organization of the job.
+type tokenLimitResponse struct {
+	Actions      []string `json:"actions"`
+	StartupReads []string `json:"startupReads"`
+}
+
+// tokenLimitOf returns the limit that the server applies to the job token of j
+// in its current phase. Only a runner job that did not end has a job token.
+func tokenLimitOf(j *job.Job) *tokenLimitResponse {
+	if j.Spec.Executor != job.ExecutorRunner || j.State.Terminal() {
+		return nil
+	}
+
+	allowed := identity.JobTokenPlanActions()
+	if j.PassedApply() {
+		allowed = identity.JobTokenApplyActions()
+	}
+
+	out := &tokenLimitResponse{
+		Actions: make([]string, 0, len(allowed)), StartupReads: identity.JobTokenStartupReads(),
+	}
+
+	for _, action := range allowed {
+		out.Actions = append(out.Actions, string(action))
+	}
+
+	return out
 }
 
 type unitResponse struct {
@@ -405,6 +439,7 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		Trigger:        nil,
 		Delivery:       nil,
 		Closed:         nil,
+		TokenLimit:     tokenLimitOf(j),
 		Verification:   string(j.Verification),
 		Version:        j.Version,
 		CreatedAt:      j.CreatedAt,

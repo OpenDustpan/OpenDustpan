@@ -15,8 +15,8 @@ func TestJobStartupAnswerKnowsOnlyItsPaths(t *testing.T) {
 	p.JobID = "job-a"
 
 	for _, path := range []string{"", "/api/user/", "/api/user/stacks", "/api/user/organizations"} {
-		if answer, ok := jobStartupAnswer(path, p, "acme"); ok || answer != nil {
-			t.Errorf("jobStartupAnswer(%q) = %v, %t, want no answer", path, answer, ok)
+		if answer, item := jobStartupAnswer(path, p, "acme"); item != "" || answer != nil {
+			t.Errorf("jobStartupAnswer(%q) = %v, %q, want no answer", path, answer, item)
 		}
 	}
 }

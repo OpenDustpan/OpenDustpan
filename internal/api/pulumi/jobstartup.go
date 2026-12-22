@@ -1,6 +1,7 @@
 package pulumi
 
 import (
+	"context"
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
@@ -24,16 +25,16 @@ type jobOrganizationResponse struct {
 	Name        string `json:"name"`
 }
 
-// claimsJob reports whether p carries a mark of a job token. A principal with
-// only one of the two marks is no valid job token, and the rule of job tokens
-// refuses it.
-func claimsJob(p identity.Principal) bool {
-	return p.JobID != "" || p.Credential == identity.CredentialJobToken
+// jobOrganizationReader is the authorizer that names the organization of the job
+// of a job token. identity.JobTokenRule implements it.
+type jobOrganizationReader interface {
+	JobOrganization(ctx context.Context, p identity.Principal) (namespace.Name, string, error)
 }
 
 // jobStartupAnswer returns the answer to a job token for the start-up read at
-// path, and false for a path that a job token may not read.
-func jobStartupAnswer(path string, p identity.Principal, ns namespace.Name) (any, bool) {
+// path, and the item of the limit of the token that allows it. It returns no answer
+// for a path that a job token may not read.
+func jobStartupAnswer(path string, p identity.Principal, ns namespace.Name) (any, string) {
 	name := ns.String()
 
 	switch path {
@@ -41,11 +42,11 @@ func jobStartupAnswer(path string, p identity.Principal, ns namespace.Name) (any
 		return jobUserResponse{
 			GithubLogin: p.JobID, Name: p.JobID,
 			Organizations: []jobOrganizationResponse{{GithubLogin: name, Name: name}},
-		}, true
+		}, identity.StartupReadUser
 	case "/api/user/organizations/default":
-		return defaultOrganizationResponse{GithubLogin: name, Messages: []any{}}, true
+		return defaultOrganizationResponse{GithubLogin: name, Messages: []any{}}, ""
 	default:
-		return nil, false
+		return nil, ""
 	}
 }
 
@@ -66,7 +67,7 @@ func (h *Handler) serveJobStartup(w http.ResponseWriter, r *http.Request, p iden
 		}
 	)
 
-	if reader, ok := h.authz.(identity.JobOrganizationReader); ok {
+	if reader, ok := h.authz.(jobOrganizationReader); ok {
 		ns, grantID, err = reader.JobOrganization(ctx, p)
 	}
 
@@ -76,8 +77,8 @@ func (h *Handler) serveJobStartup(w http.ResponseWriter, r *http.Request, p iden
 		err = access.ErrInvalidDiscoveryGrantID
 	}
 
-	answer, known := jobStartupAnswer(route.Path, p, ns)
-	if err == nil && !known {
+	answer, item := jobStartupAnswer(route.Path, p, ns)
+	if err == nil && answer == nil {
 		err = &identity.DeniedError{
 			Subject: p.Subject, Action: identity.ActionCallerRead, Object: identity.CallerObject(),
 		}
@@ -92,6 +93,8 @@ func (h *Handler) serveJobStartup(w http.ResponseWriter, r *http.Request, p iden
 
 		return
 	}
+
+	w.Header().Set(identity.HeaderJobLimitItem, item)
 
 	if grantID != "" {
 		w.Header().Set(access.HeaderDiscoveryGrant, grantID)

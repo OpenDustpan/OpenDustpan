@@ -106,11 +106,9 @@ pkg/audit: ConditionalAppender is not reachable
 pkg/audit: Digest is not reachable
 pkg/audit: EntryReader is not reachable
 pkg/audit: Feed is not reachable
-pkg/audit: Listing is not reachable
 pkg/audit: NamespaceLister is not reachable
 pkg/audit: NamespaceRecorder is not reachable
 pkg/audit: OriginArgs is not reachable
-pkg/audit: Page is not reachable
 pkg/audit: ScopesChecker is not reachable
 pkg/audit: Shipper is not reachable
 pkg/audit: ShipperConfig is not reachable
@@ -424,14 +422,12 @@ pkg/identity/identitytest: ListCheck is not reachable
 pkg/identity/identitytest: PolicyAuthorizer is not reachable
 pkg/identity: AdminOnly is not reachable
 pkg/identity: Chain is not reachable
-pkg/identity: DiscoveryNamer is not reachable
 pkg/identity: ExactScoper is not reachable
 pkg/identity: JobTokenRule is not reachable
 pkg/identity: JobUnit is not reachable
 pkg/identity: JobUnits is not reachable
 pkg/identity: NamespaceServiceRule is not reachable
 pkg/identity: SelfAllowed is not reachable
-pkg/identity: StartupReader is not reachable
 pkg/identity: StaticToken is not reachable
 pkg/identity: StaticTokens is not reachable
 pkg/identity: UnitIDReader is not reachable
@@ -995,9 +991,6 @@ pkg/source: HTTPSURL is not reachable
 pkg/stack/replayertest: Case is not reachable
 pkg/stack/stackhistorytest: Factory is not reachable
 pkg/stack/stackhistorytest: Store is not reachable
-pkg/stack/stacktest: AnyJob is not reachable
-pkg/stack/stacktest: JobWrite is not reachable
-pkg/stack/stacktest: JobWrites is not reachable
 pkg/stack/stacktest: Membership is not reachable
 pkg/stack/stacktest: OutputCiphertextsFactory is not reachable
 pkg/stack/stacktest: OutputCiphertextsHarness is not reachable
@@ -1018,7 +1011,6 @@ pkg/stack: CompletedCheckpoint is not reachable
 pkg/stack: Config is not reachable
 pkg/stack: DeltaInput is not reachable
 pkg/stack: EventBatch.Lease names internal/token.Digest
-pkg/stack: JobWrites is not reachable
 pkg/stack: JournalBatch is not reachable
 pkg/stack: JournalBatch.Lease names internal/token.Digest
 pkg/stack: JournalBatchRef is not reachable
@@ -1153,11 +1145,8 @@ pkg/unitsettings: Field is not reachable
 pkg/unitsettings: Origin is not reachable
 pkg/workspace/workspacehistorytest: Factory is not reachable
 pkg/workspace/workspacehistorytest: Store is not reachable
-pkg/workspace/workspacetest: AnyJob is not reachable
 pkg/workspace/workspacetest: ClaimBackend is not reachable
 pkg/workspace/workspacetest: ClaimBackendFactory is not reachable
-pkg/workspace/workspacetest: JobWrite is not reachable
-pkg/workspace/workspacetest: JobWrites is not reachable
 pkg/workspace/workspacetest: MemoryClaimBackend is not reachable
 pkg/workspace/workspacetest: Refusal is not reachable
 pkg/workspace/workspacetest: Refusal.Where names internal/scopeaudit.Where
@@ -1175,7 +1164,6 @@ pkg/workspace: Config is not reachable
 pkg/workspace: Config.OutOfScope names internal/scopeaudit.Recorder
 pkg/workspace: ItemBlame is not reachable
 pkg/workspace: ItemSummary is not reachable
-pkg/workspace: JobWrites is not reachable
 pkg/workspace: ManualLocks is not reachable
 pkg/workspace: MemoryClaimStore is not reachable
 pkg/workspace: OutputStates is not reachable
