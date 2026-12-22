@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/ident"
@@ -453,6 +455,61 @@ func TestStepEndGitRefusalKeys(t *testing.T) {
 			}
 		}
 	})
+}
+
+// stepNamespace has one namespace, with the name of a step.
+type stepNamespace struct{}
+
+func (stepNamespace) Get(_ context.Context, name namespace.Name) (namespace.Namespace, error) {
+	var none namespace.Namespace
+
+	if name != "init" {
+		return none, namespace.ErrNotFound
+	}
+
+	none.Name = name
+
+	return none, nil
+}
+
+// TestStepEndGitRefusalCountStaysOutOfOtherNamespaces proves that the recorder
+// of another API, which shares the limiter, writes the held count of a step in
+// the installation log, also when a namespace has the name of the step.
+//
+// Removal test: put the step in the Scope of the key, and the count lands in
+// the log of the namespace init.
+func TestStepEndGitRefusalCountStaysOutOfOtherNamespaces(t *testing.T) {
+	t.Parallel()
+
+	limiter := denylimit.New(limiterConfig(0, nil))
+	s, log := newAuditedSessionEnv(t, wiringBackends()[0], limiter)
+	l := s.launch()
+
+	l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
+
+	for range 3 {
+		l.expect(t, "end", gitRefusalEnd(l, manyGitRefusals(1)), http.StatusNoContent, "")
+	}
+
+	recorder, err := refusal.New(nil, log, stepNamespace{}, slog.New(slog.DiscardHandler), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	recorder.WithLimiter(limiter).Flush(t.Context())
+
+	var counts []audit.Entry
+
+	for _, e := range log.serverEntries() {
+		if strings.HasPrefix(e.Reason, "2 further refusals") {
+			counts = append(counts, e)
+		}
+	}
+
+	if len(counts) != 1 || counts[0].Namespace != audit.ServerScope || counts[0].Subject != l.id ||
+		!strings.HasSuffix(counts[0].Object, ":init") {
+		t.Fatalf("counts = %+v, want one in the installation log that names the session and the step", counts)
+	}
 }
 
 // TestStepEndGitRefusalFlushesTheLimiter proves that a step end with refusals

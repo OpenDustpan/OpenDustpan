@@ -21,7 +21,7 @@ import (
 // that the launcher refused for its repository.
 const eventGitRequestRefused = "git-request-refused"
 
-// gitRefusalKeyKind is the Kind of the limiter key of the refused git requests
+// gitRefusalKeyKind starts the Kind of the limiter key of the refused git requests
 // of one step.
 const gitRefusalKeyKind = "runner:git-refusals"
 
@@ -105,8 +105,13 @@ func (h *Handler) recordStepGitRefusals(
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), handoffAuditTimeout)
 	defer cancel()
 
+	// The recorders of the other APIs share the limiter and write a held count
+	// in the namespace that Scope names. So the step is in Kind: in Scope, a step
+	// with the name of a namespace would put the count in the log of that
+	// namespace.
 	key := denylimit.Key{
-		Principal: c.session.ID, Action: source.ActionFetch, Kind: gitRefusalKeyKind, Scope: step,
+		Principal: c.session.ID, Action: source.ActionFetch, Kind: gitRefusalKeyKind + ":" + step,
+		Scope: handoffScope(""),
 	}
 
 	decision := h.limiter.Allow(key)
