@@ -140,6 +140,10 @@ func newStateWriteGates(
 func limitedChain(cfg *settings, authz identity.Authorizer) (identity.Authorizer, stateWriteGates, error) {
 	none := stateWriteGates{svc: nil, guard: nil}
 
+	if _, ok := cfg.namespaceStore.(gate.Store); !ok {
+		return authz, stateWriteGates{svc: nil, guard: stategate.Off(reasonNoGateStore)}, nil
+	}
+
 	namespaces, err := namespace.NewService(
 		namespace.Config{Store: cfg.namespaceStore, Now: cfg.now, Installation: cfg.installation},
 	)
@@ -150,10 +154,6 @@ func limitedChain(cfg *settings, authz identity.Authorizer) (identity.Authorizer
 	gates, err := newStateWriteGates(cfg, namespaces, authz)
 	if err != nil {
 		return nil, none, err
-	}
-
-	if gates.svc == nil {
-		return authz, gates, nil
 	}
 
 	return gate.LimitedAuthorizer(authz, gates.svc), gates, nil

@@ -56,7 +56,7 @@ func newDevRefusalWorld(t *testing.T, kind installation.Kind) *devRefusalWorld {
 
 	w := &devRefusalWorld{cfg: defaultSettings(), st: st, now: time.Date(2026, 10, 20, 8, 0, 0, 0, time.UTC)}
 	w.cfg.installationKind = kind
-	w.cfg.namespaceStore = st
+	w.cfg.namespaceStore, w.cfg.inventoryReader = st, st
 	w.cfg.logger = slog.New(slog.DiscardHandler)
 	w.cfg.denialLimiter = denylimit.New(denylimit.Config{
 		Window: time.Minute, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: func() time.Time { return w.now },
@@ -96,6 +96,8 @@ func (w *devRefusalWorld) signIn(t *testing.T, subject string) error {
 	t.Helper()
 
 	w.cfg.authenticator = subjectAuthenticator{subject: subject}
+
+	w.cfg.installation = "local"
 
 	ports, err := newAuthPorts(w.cfg, nil)
 	if err != nil {

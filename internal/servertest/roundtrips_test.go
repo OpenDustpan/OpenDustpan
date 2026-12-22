@@ -1177,7 +1177,7 @@ func requestFlows() []requestFlow {
 	return []requestFlow{
 		{
 			"opentofu upload",
-			51 + 2*reachSettingReadTrips + allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			46 + 2*authorizedRequestTrips + allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
 			func(h *rtHarness) {
 				h.token = h.storedTokens()[0]
 				h.lock()
@@ -1194,7 +1194,7 @@ func requestFlows() []requestFlow {
 		// The write commits the trigger row and its audit entry, and the answer
 		// reads the unit and the saver again.
 		// The jobs pool check adds triggerPoolCheckTrips before the write.
-		{"trigger save", 86 + 2*reachSettingReadTrips + triggerPoolCheckTrips, func(h *rtHarness) {
+		{"trigger save", 86 + 2*authorizedRequestTrips + triggerPoolCheckTrips, func(h *rtHarness) {
 			h.ensureJobsPool()
 			h.token = h.storedTokensWithRole("admin")[0]
 			path := "/api/dustpan/v1/namespaces/acme/units/" + h.unitID("web") + "/triggers"
@@ -1206,22 +1206,22 @@ func requestFlows() []requestFlow {
 			})
 			h.call(http.MethodDelete, path+"/"+saved.ID, "", http.StatusNoContent)
 		}},
-		{"lock", 34 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"lock", 34 + authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
 		}},
-		// The budget is 49 plus two reads of the reach setting. The cancel reads
+		// The budget is 21 plus two reads of the reach setting. The cancel reads
 		// the job and its pool, ends the durable operation of the job, writes the
 		// job row and its audit entry in one transaction, and reads the pool
 		// again for the answer. The write of a job row that moves the job to a
 		// terminal state also reads the accepted claims of the job, 1 round
 		// trip, to end them in the same transaction. The first reach-setting
-		// read (ListSettings, GetSettingsState, 2 trips) is the authorization at
+		// read (ListSettingsWithState, 1 trip) is the authorization at
 		// the start of the request. The second reach-setting read is the
 		// post-commit answer path in internal/api/jobs/serve.go answerStartedJob
 		// and poolName, which reads the runner pool after the cancel commit; that
 		// step reads the reach setting again without the access request cache.
-		{"job cancel", 49 + 2*reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"job cancel", 21 + 2*authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			jobID := h.startPlanJob()
 			h.measure(func() {
 				h.call(http.MethodPost, "/api/dustpan/v1/namespaces/acme/jobs/"+jobID+"/cancel",
@@ -1232,17 +1232,17 @@ func requestFlows() []requestFlow {
 		// operation, the job and its starter, checks the grant of the starter,
 		// and then issues the token and its audit entry in one transaction
 		// that rereads the job, the operation and the starter.
-		{"job session credentials", 43 + reachSettingReadTrips + 2*allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"job session credentials", 43 + authorizedRequestTrips + 2*allowlistSwitchReadTrips, func(h *rtHarness) {
 			sess := h.jobSession()
 			h.measure(func() { h.credentials(sess) })
 		}},
-		{"unlock", 13 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"unlock", 13 + authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.lock()
 			h.measure(h.unlock)
 		}},
 		{
 			"lock, upload and unlock",
-			145 + 4*reachSettingReadTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			141 + 4*authorizedRequestTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
 			func(h *rtHarness) {
 				h.token = h.storedTokens()[0]
 				h.measure(func() {
@@ -1254,7 +1254,7 @@ func requestFlows() []requestFlow {
 		},
 		{
 			"pulumi checkpoint save",
-			14 + reachSettingReadTrips + allowlistSwitchReadTrips,
+			14 + authorizedRequestTrips + allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				run := h.startUpdate()
@@ -1274,7 +1274,7 @@ func requestFlows() []requestFlow {
 		// lock by the stable ID of the stack, not by its name.
 		{
 			"pulumi update cycle",
-			70 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
+			70 + 5*authorizedRequestTrips + 3*allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				h.measure(func() {
@@ -1292,7 +1292,7 @@ func requestFlows() []requestFlow {
 		// grow with the number of events.
 		{
 			"pulumi event batch of 1000 events",
-			11 + reachSettingReadTrips + allowlistSwitchReadTrips,
+			11 + authorizedRequestTrips + allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				run := h.startUpdate()
@@ -1314,11 +1314,11 @@ func requestFlows() []requestFlow {
 		// deadline with one set_config: one more round trip in each of their
 		// budgets.
 		// A stack delete counts declared followers inside the delete transaction.
-		{"pulumi stack rm", 42 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"pulumi stack rm", 42 + authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			h.measureStackCall(http.MethodDelete, "", "", http.StatusNoContent)
 		}},
-		{"pulumi stack import", 74 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"pulumi stack import", 74 + authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			body := `{"version":3,"deployment":` + deployment(3) + `}`
 			h.measureStackCall(http.MethodPost, "/import", body, http.StatusOK)
@@ -1326,7 +1326,7 @@ func requestFlows() []requestFlow {
 		// The restore appends its audit entry in the transaction that ends the
 		// restore update: one read of the namespace, one read of the last entry
 		// of the chain and one insert.
-		{"pulumi stack restore", 78 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"pulumi stack restore", 78 + authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			run := h.startUpdate()
 			h.save(run, 1)
@@ -1336,7 +1336,7 @@ func requestFlows() []requestFlow {
 		// The rename appends its audit entry in the transaction of the rename:
 		// one read of the namespace, one read of the last entry of the chain and
 		// one insert.
-		{"pulumi stack rename", 42 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"pulumi stack rename", 42 + authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			body := `{"newName":"` + h.stack + `-renamed"}`
 			h.measureStackCall(http.MethodPost, "/rename", body, http.StatusOK)
@@ -1346,7 +1346,7 @@ func requestFlows() []requestFlow {
 		// The check of the namespace object reads the reach setting twice, once
 		// for the route and once for the check of the service, which adds
 		// 2 * reachSettingReadTrips.
-		{"registry publish", 14 + 2*reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"registry publish", 14 + 2*authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			req := h.stageRelease()
 			h.measure(func() { h.call(http.MethodPut, req.path, req.body, http.StatusOK) })
 		}},
@@ -1358,14 +1358,14 @@ func requestFlows() []requestFlow {
 		// test state of the accounts adds 1 read of the last sign-ins and one
 		// read of the setting of the test period (settingReadTrips).
 		{
-			"break-glass list", 5 + 1 + 2*reachSettingReadTrips + settingReadTrips + allowlistSwitchReadTrips,
+			"break-glass list", 5 + 1 + 2*authorizedRequestTrips + settingReadTrips + allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.measure(func() {
 					h.call(http.MethodGet, "/api/dustpan/v1/break-glass/accounts", "", http.StatusOK)
 				})
 			},
 		},
-		{"pulumi cancel", 36 + reachSettingReadTrips + 1, func(h *rtHarness) {
+		{"pulumi cancel", 36 + authorizedRequestTrips + 1, func(h *rtHarness) {
 			h.newStack()
 			run := h.startUpdate()
 			h.measure(func() { h.call(http.MethodPost, run.path+"/cancel", "", http.StatusOK) })
@@ -1379,7 +1379,7 @@ func requestFlows() []requestFlow {
 		// open of the profile (7). The write stores the session and its audit
 		// entry in the fenced transaction of the namespace (9), which rereads
 		// the root.
-		{"profile open", 32 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"profile open", 32 + authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			name := h.nextProfile()
 			h.createProfile(name)
 			h.measure(func() { h.openProfile(name) })
@@ -1389,7 +1389,7 @@ func requestFlows() []requestFlow {
 		// a grant on one profile reaches its sessions. The read runs in a
 		// fenced transaction (8) and reads the data key of the root to unseal
 		// the session (9).
-		{"profile session read", 9 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"profile session read", 9 + authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			name := h.nextProfile()
 			h.createProfile(name)
 			id := h.openProfile(name)
@@ -1875,6 +1875,16 @@ const claimReadTrips = 4
 // the request flows are measured with PostgreSQL.
 const blobSweepAuthorizeTrips = 7
 
+// limitExistsReadTrips is the number of round trips of the read that tells
+// whether an access limit exists: HasGateObjectOfKind. The memo of the request
+// keeps the answer that none exists, and a check without the request cache asks
+// again.
+const limitExistsReadTrips = 1
+
+// authorizedRequestTrips is the number of round trips of the reads that the
+// authorizer makes one time for each authorized request.
+const authorizedRequestTrips = reachSettingReadTrips + limitExistsReadTrips
+
 // allowlistSwitchReadTrips is the number of round trips of the read of the
 // switch of the IP allowlists (ipAllowlist.enabled) for one credentialed
 // request. The step that admits the request reads the switch one time and
@@ -1884,30 +1894,22 @@ const blobSweepAuthorizeTrips = 7
 const allowlistSwitchReadTrips = 1
 
 // settingReadTrips is the number of round trips of one read of a setting
-// through pkg/setting/service.go: ListSettings (Effective, :65) and then
-// GetSettingsState (Get, :54), two statements.
-const settingReadTrips = 2
+// through pkg/setting/service.go: ListSettingsWithState, one statement for the
+// values and the revision.
+const settingReadTrips = 1
 
 // triggerPoolCheckTrips counts ListRunnerPools, the lookup of the saver
 // and the four trips of the unit lookup. After the pool read, both the
 // caller and the saver need two fresh action checks. Each reads the
 // subjects, reach setting, unit membership, collection, grants and principal.
-const triggerPoolCheckTrips = 1 + 1 + 4 + 4*(5+reachSettingReadTrips)
+const triggerPoolCheckTrips = 1 + 1 + 4 + 4*(5+authorizedRequestTrips)
 
 // reachSettingReadTrips is the number of round trips of the read of the reach
 // setting for one authorized request in a request flow. The authorizer reads
 // the setting once for each authorized request and the request cache keeps the
-// value, so each request flow budget counts one such read. restoreModel also
-// adds this constant once: the measured plain restore adds 2 round trips over
-// main (1669/1804, main 1667/1802) and the operator trace names the source as
-// the two setting reads in stepSwap through swapDecision,
-// readAccessSetting (pkg/backup/restore_access_setting.go:139,
-// pkg/dustpan/settings_resource.go:167) and the static reader
-// (pkg/backup/restore_access_setting.go:158,
-// pkg/dustpan/settings_resource.go:147). Each read goes to
-// pkg/setting/service.go Effective (:65, ListSettings) and Get (:54,
-// GetSettingsState), two statements. The backup path counts no settings
-// statement, so backupModel does not hold it.
+// value, so each request flow budget counts one such read. restoreModel
+// holds the reads of the restore access setting instead: see
+// swapAccessSettingReadTrips. The backup path counts no settings statement.
 const reachSettingReadTrips = settingReadTrips
 
 // attemptClaimTrips is the number of round trips that the reads of the claim
@@ -2028,7 +2030,7 @@ const attemptClaimTrips = 23
 // backups/.
 func restoreModel() costModel {
 	return costModel{
-		fixed: 331 + 1 + stateBatchReadTrips - maintenanceScanSavedTrips + attemptClaimTrips + reachSettingReadTrips + forgeStripClassTrips + blobDeleteLeaseTrips - breakGlassReviewTrips + stagedJobCheckTrips +
+		fixed: 329 + 1 + stateBatchReadTrips - maintenanceScanSavedTrips + attemptClaimTrips + swapAccessSettingReadTrips + forgeStripClassTrips + blobDeleteLeaseTrips - breakGlassReviewTrips + stagedJobCheckTrips +
 			removalAlertTrips + stagedPrincipalCheckTrips + stagedHousekeepingMemberCheckTrips +
 			stagedHousekeepingTrips + swapHousekeepingTrips +
 			stagedGrantIDCheckTrips + stagedStackTagCheckTrips + stagedTriggerClockTrips +

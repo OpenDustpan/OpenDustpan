@@ -438,15 +438,10 @@ func jobTokenWrite(c Change) error {
 // The limits of each scope that holds the object count: see ObjectChain. The
 // unit facts of the request are empty for an object that is not a unit.
 func (s *Service) CheckAccess(ctx context.Context, call AccessCall) error {
-	// A server with no access limit in any scope needs no more reads. The answer
-	// is read for each call and never kept, so a new limit holds for the next
-	// call on each server of the installation.
-	exists, err := s.store.HasAccessLimits(ctx)
-	if err != nil {
-		return fmt.Errorf("access limits of %s: %w: %w", call.Action, ErrUnavailable, err)
-	}
-
-	if !exists {
+	// A server with no access limit in any scope needs no more reads. When it
+	// cannot read whether a limit exists, the reads below decide: they refuse
+	// the call when they fail too, and they keep a break-glass account free.
+	if s.noLimits(ctx) {
 		return nil
 	}
 

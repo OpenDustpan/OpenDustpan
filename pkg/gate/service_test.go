@@ -272,6 +272,9 @@ func TestLimitedAuthorizerKeepsAnInfrastructureFailure(t *testing.T) {
 	t.Parallel()
 
 	e := newSWEnv(t, swFailingUnits{}, nil)
+	// A server with no limit does not ask the unit source.
+	e.putLimit(t, swUnitScope(t, "web"), "limit-1", forbidServices)
+
 	auth := gate.LimitedAuthorizer(grants{allow: map[string]bool{"ci": true}}, e.svc)
 
 	unit, err := identity.UnitObject("opentofu", "acme", "web")

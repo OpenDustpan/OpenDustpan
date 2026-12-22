@@ -6805,6 +6805,16 @@ FROM settings
 WHERE scope_id = sqlc.arg(scope_id)
 ORDER BY key;
 
+-- name: ListSettingsWithState :many
+-- The database values of one scope in key order, each with the revision and the
+-- digest of the static layer of the scope. One statement, so the values and the
+-- revision are of one moment. A scope with no value gives one row with no key.
+SELECT s.key, s.value, st.revision, st.static_digest
+FROM (SELECT 1 AS one) AS o
+LEFT JOIN settings_state AS st ON st.scope_id = sqlc.arg(scope_id)
+LEFT JOIN settings AS s ON s.scope_id = sqlc.arg(scope_id)
+ORDER BY s.key;
+
 -- name: GetSettingValue :one
 -- The database value of one key of one scope. No row means no database value.
 SELECT value

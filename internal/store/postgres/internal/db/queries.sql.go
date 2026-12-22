@@ -24735,6 +24735,49 @@ func (q *Queries) ListSettings(ctx context.Context, scopeID string) ([]ListSetti
 	return items, nil
 }
 
+const listSettingsWithState = `-- name: ListSettingsWithState :many
+SELECT s.key, s.value, st.revision, st.static_digest
+FROM (SELECT 1 AS one) AS o
+LEFT JOIN settings_state AS st ON st.scope_id = $1
+LEFT JOIN settings AS s ON s.scope_id = $1
+ORDER BY s.key
+`
+
+type ListSettingsWithStateRow struct {
+	Key          pgtype.Text
+	Value        pgtype.Text
+	Revision     pgtype.Int8
+	StaticDigest pgtype.Text
+}
+
+// The database values of one scope in key order, each with the revision and the
+// digest of the static layer of the scope. One statement, so the values and the
+// revision are of one moment. A scope with no value gives one row with no key.
+func (q *Queries) ListSettingsWithState(ctx context.Context, scopeID string) ([]ListSettingsWithStateRow, error) {
+	rows, err := q.db.Query(ctx, listSettingsWithState, scopeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSettingsWithStateRow
+	for rows.Next() {
+		var i ListSettingsWithStateRow
+		if err := rows.Scan(
+			&i.Key,
+			&i.Value,
+			&i.Revision,
+			&i.StaticDigest,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSignInProviders = `-- name: ListSignInProviders :many
 SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, subject_claim,

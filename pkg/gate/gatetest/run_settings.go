@@ -578,8 +578,16 @@ func caseHasAccessLimits(t *testing.T, e *env) {
 		mustNil(t, "Put("+scope.Key()+")", err)
 		want("a limit at "+scope.Key(), true)
 
-		mustNil(t, "Delete("+scope.Key()+")",
-			limits.Delete(t.Context(), gate.ObjectRef{Scope: scope, ID: l.ID, Version: v}, e.fence(scope), e.entry(scope)))
+		mustNil(
+			t,
+			"Delete("+scope.Key()+")",
+			limits.Delete(
+				t.Context(),
+				gate.ObjectRef{Scope: scope, ID: l.ID, Version: v},
+				e.fence(scope),
+				e.entry(scope),
+			),
+		)
 		want("no limit at "+scope.Key(), false)
 	}
 }
