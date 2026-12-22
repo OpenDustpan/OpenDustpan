@@ -306,8 +306,9 @@ func (q *recordQueue) add(r queued) {
 }
 
 // drop gives back the slot of a record that the sink never takes. It is a loss,
-// but for two kinds of record. A connection to the server has no request of a
-// step. An end after the end of the phase has its start on the server, and the
+// but for two kinds of record. A connection to the server is a call of the
+// launcher, or a connection that reaches no host of the rules. An end after the end of the phase has its start on the
+// server, and the
 // server shows that request with no end. The caller holds the lock.
 func (q *recordQueue) drop(r *queued) {
 	q.used--
@@ -330,7 +331,8 @@ func (q *recordQueue) signal() {
 // for the sink.
 func (q *recordQueue) hurry() {
 	q.mu.Lock()
-	q.soon = len(q.waiting) > 0
+	// A batch that the sink has now does not need another one.
+	q.soon = len(q.waiting) > q.held
 	q.mu.Unlock()
 
 	q.signal()
@@ -530,6 +532,12 @@ func (q *recordQueue) close() error {
 	q.wg.Wait()
 
 	for {
+		// The final error comes first: it dropped the records, so left does not count
+		// them.
+		if q.ended() {
+			return q.loss()
+		}
+
 		select {
 		case <-limit.C:
 			if n := q.left(); n > 0 {
@@ -541,9 +549,8 @@ func (q *recordQueue) close() error {
 		}
 
 		found, err := q.write()
-
 		if q.ended() {
-			return q.loss()
+			continue
 		}
 
 		if err != nil {
