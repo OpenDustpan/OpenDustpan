@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"net"
 	"net/http"
 
@@ -46,10 +47,15 @@ type loopbackChecked struct{ next http.RoundTripper }
 
 func (l loopbackChecked) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := egress.CheckURL(req.URL.String(), egress.HTTPSOnly); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("check the URL: %w", err)
 	}
 
-	return l.next.RoundTrip(req) //nolint:wrapcheck // The seam passes the result on.
+	res, err := l.next.RoundTrip(req)
+	if err != nil {
+		return nil, fmt.Errorf("send to the loopback receiver: %w", err)
+	}
+
+	return res, nil
 }
 
 func (l loopbackChecked) CloseIdleConnections() {
