@@ -37,7 +37,7 @@ secret values out of the result.
 
 ## ADR check
 
-- ADR 418 decision 2 (owner): "Each mode retains trusted policy, platform limits, fork restrictions and the credential rules of ADRs 409 and 413." Decision 7 (owner, 15 December 2026): "A preview of an untrusted ref runs only with an identity that carries the equivalent of "allowed for untrusted previews", or with no identity." Changed by: none. Current rule: this ADR.
+- ADR 418 decision 2 (owner): "Each mode retains trusted policy, platform limits, fork restrictions and the credential rules of ADRs 409 and 413." Decision 7 (owner, 15 December 2026): "A preview of an untrusted ref runs only with an identity that carries the equivalent of "allowed for untrusted previews", or with no identity." Changed by: ADR 438 extends decision 5. Current rule: this ADR, with ADR 438.
 - ADR 413 decision 2 (owner, 2026-12-05): "A write entry never reaches a plan". Decision 7 (owner) couples sandbox credentials to the apply mode of a review unit. Changed by: ADR 418 extends decision 2. Current rule: this ADR, with ADR 418. A new owner decision must permit sandbox reads in a preview-only mode.
 - ADR 409 decision 1 (owner): an unprotected ref "opens no profile" under none. Changed by: ADR 410. Current rule: this ADR, with ADR 410.
 

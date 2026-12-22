@@ -51,13 +51,14 @@ which step can use this identity.
    unit does not select that profile. The server never moves the steps itself.
 8. **The cloud identity of the pod (owner, 21 December 2026).** The cloud
    identity that the cluster gives the pod reaches each step, also a hook. The
-   documentation says so.
+   documentation says so. ADR 418 decision 7 still limits the identity of a
+   preview of an untrusted ref.
 
 ## Consequences
 
 - A person who can write to an unprotected pinned branch can change the image
-  and the commands of the next plan. The API shows this state, and the unit can
-  require a protected branch.
+  and the commands of the next plan and of its apply. The API shows this state,
+  and the unit can require a protected branch.
 - A hook can act with the cloud identity of the pod. A team that does not want
   this gives the pod no cloud identity, or uses the strict pod check of ADR 427
   decision 4. Credentials that OpenDustpan delivers still go only to the tool

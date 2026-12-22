@@ -55,8 +55,8 @@ if the helper exits zero.
 
 ### Cancellation
 
-The cancellation contract requires grant revocation and verification of
-termination before environment release. Signal the workload, then allow
+The cancellation contract requires the refusal of new steps and credentials, and
+verification of termination, before environment release. Signal the workload, then allow
 the pool grace period (default 5 minutes, range 30 seconds to 30 minutes).
 Show the effective value in the API. Both limits are valid values. At expiry,
 the coordinator deletes the Job in the foreground with the recorded UID of the
@@ -101,6 +101,23 @@ denied, the claim, the pod UID and the reason.
 3. **No replay.** After a recorded changing start, a takeover never starts
    the command again. The server refuses a replay and writes a denied audit
    entry.
+
+4. **The Job of a claim.** The claim stores the UID of its Job and of its pod.
+   The coordinator refuses a Job under the claim name whose owner, UID,
+   `parallelism`, `completions` or `backoffLimit` differs, and never deletes it.
+   Defense in depth: the delete request has the UID as a precondition, so the
+   API server refuses the delete of a foreign Job alone.
+5. **The limits of the helper.** The helper has a limit for the number of reads
+   and for their total size, and a limit for the rate of refused connections and
+   their entries. The checkout volume has a size limit. The contract gives the
+   values.
+6. **A refusal outside a session.** A refusal before the session opens or after
+   it ends has no session. The server writes the entry at the release of the
+   claim. When the coordinator cannot release the claim, the server writes the
+   entry at the expiry of the lease.
+7. **The end of the pod.** When the Kubernetes API confirms the end of the pod,
+   the server revokes the job token and the step credentials at once. A failed
+   read of the cluster gives no evidence and revokes nothing.
 
 ## Contract
 

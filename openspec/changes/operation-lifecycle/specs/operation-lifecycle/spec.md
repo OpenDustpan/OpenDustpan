@@ -66,12 +66,12 @@ The system SHALL report an unknown outcome, keep the state lock and prevent repl
 
 #### Scenario: Uncertain termination
 
-- **WHEN** no signed result arrives after the recorded start of a changing command, also when the pod is gone
+- **WHEN** no signed result arrives before the stored deadline of a changing command that has a recorded start, also when the pod is gone
 - **THEN** the system must report an unknown outcome with its reason, keep the state lock, prevent replay even after takeover and write an audit entry with the outcome denied for the refused replay
 
 #### Scenario: Cleanup fails after the result
 
-- **WHEN** the cleanup or the logs fail after the signed result arrived
+- **WHEN** the cleanup fails after the signed result arrived
 - **THEN** the system must keep the recorded outcome and record the failure
 
 #### Scenario: Plan on a lost node
@@ -87,3 +87,72 @@ The system SHALL accept a cancel grace from 30 seconds to 30 minutes, with both 
 
 - **WHEN** a person sets a cancel grace below 30 seconds or above 30 minutes
 - **THEN** the system must refuse the value and write an audit entry with the outcome denied
+
+### Requirement: Wait for the end
+
+The system SHALL store the deadline of the wait on the job, 15 minutes after the lease of the claim expires.
+
+#### Scenario: Deadline of the wait
+
+- **WHEN** the server restarts or another runner takes the claim during the wait
+- **THEN** the system must keep the stored deadline
+
+#### Scenario: Late message
+
+- **WHEN** a log or a state write arrives after the lease of the claim expired
+- **THEN** the system must refuse it, change nothing and write an audit entry with the outcome denied
+
+### Requirement: Revocation at the end
+
+The system SHALL revoke the job token and the step credentials only on evidence that the pod ended.
+
+#### Scenario: Pod ended
+
+- **WHEN** the Kubernetes API confirms that each container terminated or that the pod with the recorded UID does not exist
+- **THEN** the system must revoke the job token and the step credentials at once
+
+#### Scenario: Transient cluster error
+
+- **WHEN** a read of the cluster fails while the pod runs
+- **THEN** the system must keep the outcome open and revoke nothing
+
+### Requirement: Failure before the start
+
+The system SHALL release the state lock and allow a new run when the infrastructure fails before the recorded start.
+
+#### Scenario: Failure before the start
+
+- **WHEN** the infrastructure fails before the recorded start of an apply or a destroy
+- **THEN** the system must fail the job, release the state lock and allow a new run
+
+### Requirement: Job of the claim
+
+The system SHALL act only on the Job with the recorded UID.
+
+#### Scenario: Foreign Job
+
+- **WHEN** another principal made a Job under the name of the claim
+- **THEN** the system must refuse that Job, not delete it and write an audit entry with the outcome denied
+
+### Requirement: Alert of an unknown outcome
+
+The system SHALL send a separate event with a high severity and show a banner on the unit page and on the job page.
+
+#### Scenario: Alert
+
+- **WHEN** a job gets the outcome unknown
+- **THEN** the system must send the event through the notification sinks and show both banners until an audited force-unlock
+
+### Requirement: Limits of the helper
+
+The system SHALL limit the reads of the helper, the rate of refused connections and the size of the checkout volume.
+
+#### Scenario: Helper limits
+
+- **WHEN** a workload exceeds a limit of the helper
+- **THEN** the system must refuse the request and write a limited number of audit entries with the outcome denied
+
+#### Scenario: Refusal outside a session
+
+- **WHEN** the coordinator refuses a pod before a session opens or after it ends
+- **THEN** the system must write the audit entry with the outcome denied at the release of the claim, or at the expiry of its lease

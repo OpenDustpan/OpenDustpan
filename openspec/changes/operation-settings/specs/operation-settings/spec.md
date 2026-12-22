@@ -96,3 +96,26 @@ The system SHALL use the execution settings at the commit SHA of the plan for it
 
 - **WHEN** the pinned branch moves between the plan and the apply
 - **THEN** the system must use the execution settings at the commit SHA of the plan
+
+#### Scenario: Settings of the plan cannot be read
+
+- **WHEN** the execution settings at the commit SHA of the plan cannot be read at the apply
+- **THEN** the system must refuse the apply, never read the branch in its place and write an audit entry with the outcome denied
+
+### Requirement: Protection of the pinned branch
+
+The system SHALL show the protection status of the pinned branch and refuse an unprotected branch when the unit requires protection. The setting is off by default.
+
+#### Scenario: Pinned branch without protection
+
+- **WHEN** the unit requires a protected branch, and the pinned branch has no protection or the server cannot read its status
+- **THEN** the system must refuse the start and write an audit entry with the outcome denied
+
+### Requirement: Pinned file
+
+The system SHALL check the pinned file at the boundary, as it checks a proposed file.
+
+#### Scenario: Pinned file that is not valid
+
+- **WHEN** the pinned file is above the size limit or has an unknown field
+- **THEN** the system must refuse the start and write an audit entry with the outcome denied

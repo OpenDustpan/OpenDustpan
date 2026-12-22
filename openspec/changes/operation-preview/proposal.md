@@ -46,7 +46,7 @@ for a refusal. Keep secret values out of the result.
 - ADR 413 decision 2 (owner, 2026-12-05): "A write entry never reaches a plan". Changed by: ADR 418 extends decision 2. Current rule: this ADR, with ADR 418.
 - ADR 409 decision 1 (owner): an unprotected ref "opens no profile" under none. Changed by: ADR 410. Current rule: this ADR, with ADR 410.
 - ADR 373 decision 3 (owner): a break-glass pass has "one use". Changed by: none. Current rule: this ADR. A break-glass pass has no effect on a preview.
-- ADR 224 decision 16 (owner): the job token of a plan phase "gets no state write except the lock or the update lease of its plan". The design rules of this change keep that lock. Current rule: this ADR.
+- ADR 224 decision 16 (owner): the job token of a plan phase "gets no state write except the lock or the update lease of its plan". The design rules of this change keep that lock. Changed by: ADR 241, 335, 342 and 395 for decision 16, none of them for this lock. Current rule: this ADR, with ADR 241, 335, 342, 395.
 
 ## Scope of this change
 

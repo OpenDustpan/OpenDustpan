@@ -85,16 +85,16 @@ for a refusal. Keep secret values out of the result.
   uses the trusted settings." Decision 6: "Automatic mode never applies to a
   fork, or to an author without a stored grant on the unit." Decision 3:
   "Include target, directory, commands, image digest, pool and identity."
-  Changed by: none. The resolved value of this change is the input of that
+  Changed by: ADR 438 extends decision 5. The resolved value of this change is the input of that
   digest.
 
 ## Open questions
 
 none
 
-The owner answered each question of the
+The owner answered questions 1 to 7 of the
 [independent review](https://github.com/OpenDustpan/OpenDustpan/pull/5486#issuecomment-7900998065)
-on 21 December 2026. ADR 438 records the answers.
+on 21 December 2026. ADR 438 records the answers. The lead answered question 8.
 
 | Question | Answer |
 | --- | --- |

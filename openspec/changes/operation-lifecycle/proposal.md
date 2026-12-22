@@ -53,7 +53,7 @@ Extend the evidence available from runner.Cluster.JobEnded. Construct a private 
   A transient cluster contact error never triggers revocation.
   A later answer of the same day changes the part about a cancel: the job
   token can still write state under its own lock and release it, until the
-  process ends or 5 minutes pass (ADR 439 decision 7).
+  process ends or 5 minutes pass (ADR 439 decision 12).
 
 ## Impact
 
@@ -87,19 +87,19 @@ none
 
 | Question | Answer |
 | --- | --- |
-| 1. "End not confirmed" and an unknown outcome | One outcome, unknown. "End not confirmed" is a reason of it. It applies also when the pod is gone. A signed result that arrived keeps its outcome when the cleanup or the logs fail after it (ADR 439 decisions 1 and 2). |
-| 2. Node loss during the grace of a cancel | The same limit of 15 minutes and the same outcome (ADR 439 decision 3). |
-| 3. Who deletes the pod | The coordinator deletes the Job in the foreground with the UID of the Job as a precondition. It gets no permission to delete a pod (ADR 439 decision 6). The Job stores the grace of the pool at its start, so a later change of the pool has no effect on a pod that runs. |
-| 4. Tokens and late messages after a node loss | The refusal of a token whose lease expired stays, and it is not a revocation (ADR 439 decision 8). A result, a log or a state write that arrives after the lease expired is refused with a denied audit entry. |
-| 5. The pod UID and the limits of the helper | operation-job owns the record of the pod UID and the limits. This change reads the recorded UID. |
-| 6. The start of the wait | The wait starts when the lease of the claim expires. The server stores the deadline on the job (ADR 439 decision 3). |
+| 1. "End not confirmed" and an unknown outcome | One outcome, unknown. "End not confirmed" is a reason of it. It applies also when the pod is gone. A signed result that arrived keeps its outcome when the cleanup or the logs fail after it (ADR 439 decisions 1 to 3). |
+| 2. Node loss during the grace of a cancel | The same limit of 15 minutes and the same outcome (ADR 439 decision 6). |
+| 3. Who deletes the pod | The coordinator deletes the Job in the foreground with the UID of the Job as a precondition. It gets no permission to delete a pod (ADR 439 decision 11). The Job stores the grace of the pool at its start (lead), so a later change of the pool has no effect on a pod that runs. |
+| 4. Tokens and late messages after a node loss | The refusal of a token whose lease expired stays, and it is not a revocation (ADR 439 decision 14). A result, a log or a state write that arrives after the lease expired is refused with a denied audit entry. |
+| 5. The pod UID and the limits of the helper | This change owns them (lead). The change that creates the pod for a claim records the UID of the Job and of the pod on the claim. The coordinator refuses a Job under the claim name with another owner, another UID, or other values of `parallelism`, `completions` and `backoffLimit`. The design rules 4 to 6 give the limits of the helper and the entry of a refusal outside a session. |
+| 6. The start of the wait | The wait starts when the lease of the claim expires. The server stores the deadline on the job (ADR 439 decision 6). |
 | 7. The authentication of the result | Main has the protocol: the session key of the operation signs the finish request, and the server binds the key to the operation and the claim token. The server accepts one finish. This change adds the recorded pod UID to that binding. |
 | 8. The release of the lock | OpenTofu: the force-unlock with `unit:write-forced` (ADR 239). Pulumi: the cancel of the update, with the action that main asks for. Each writes the audited event that clears both banners. |
-| 9. The order after a failed plan | End the claim, release its lock, then allow a new run (ADR 439 decision 4). |
-| 10. The limits of the grace | Exactly 30 seconds and exactly 30 minutes are valid (ADR 439 decision 5). |
+| 9. The order after a failed plan | End the claim, release its lock, then allow a new run (ADR 439 decision 8). |
+| 10. The limits of the grace | Exactly 30 seconds and exactly 30 minutes are valid (ADR 439 decision 10). |
 
 ## Out of scope
 
 Another change builds the refusal of new steps and new credentials at a cancel,
-and the limit of the job token after it (ADR 439 decision 7). This change keeps
+and the limit of the job token after it (ADR 439 decision 12). This change keeps
 the scenario "Cancellation refused" and the deletion of the Job.
