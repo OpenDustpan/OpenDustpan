@@ -107,7 +107,7 @@ DECLARE live record;
 BEGIN
 	FOR live IN SELECT tablename FROM pg_tables WHERE schemaname = current_schema() LOOP
 		EXECUTE format('CREATE TABLE '||'`+name+`'||'.%I (LIKE %I INCLUDING ALL)', live.tablename, live.tablename);
-		EXECUTE format('INSERT INTO '||'`+name+`'||'.%I OVERRIDING SYSTEM VALUE SELECT * FROM %I', live.tablename, live.tablename);
+		EXECUTE format('INSERT INTO '||'`+name+`'||'.%I OVERRIDING SYSTEM VALUE TABLE %I', live.tablename, live.tablename);
 	END LOOP;
 END $$`)
 }

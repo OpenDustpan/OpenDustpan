@@ -172,7 +172,9 @@ func TestMigrateAppliesBesideAnOldSchema(t *testing.T) {
 		t.Fatalf("migrate beside the old schema: %v", err)
 	}
 
-	requireApplied(t, s, 9999)
+	if last := newestApplied(t, s); last.Version != next.Version {
+		t.Fatalf("newest applied migration = %d, want %d", last.Version, next.Version)
+	}
 
 	var changed []string
 
