@@ -28,9 +28,15 @@ type progress struct {
 	cause func() error
 }
 
+// watchShare is the part of the idle time after which the watch of a request ends
+// it: 15 of 16. The watch comes before the limits of the connections, so the record
+// of a stalled request always has the reason timeout.
+const watchShare = 16
+
 // watch returns the progress of a request with the context parent, and the
 // context that ends with it.
 func watch(parent context.Context, idle time.Duration) (context.Context, *progress) {
+	idle -= idle / watchShare
 	ctx, end := context.WithCancelCause(parent)
 
 	return ctx, &progress{

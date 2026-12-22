@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -62,6 +63,8 @@ func stallingHost(t *testing.T, ended chan<- error) http.HandlerFunc {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*slowIdle)
 		defer cancel()
 
+		write(w, strings.Repeat("x", slowPart))
+
 		if err := http.NewResponseController(w).Flush(); err != nil {
 			t.Errorf("flush: %v", err)
 		}
@@ -100,13 +103,20 @@ func TestStalledRequestEnds(t *testing.T) {
 			synctest.Wait()
 			send(t, c, "x")
 
+			// The client reads the answer: only the host is slow.
+			go func() {
+				if _, err := io.Copy(io.Discard, c); err != nil {
+					t.Logf("read the answer: %v", err)
+				}
+			}()
+
 			if err := <-ended; !errors.Is(err, context.Canceled) {
 				t.Errorf("%s: the stalled request = %v, want an end by the job proxy", name, err)
 			}
 
 			synctest.Wait()
 
-			if recs := e.sink.all(); len(recs) == 0 || recs[len(recs)-1].Reason != proxy.ReasonTimeout {
+			if recs := e.sink.requestRecords(); len(recs) != 1 || recs[0].Reason != proxy.ReasonTimeout {
 				t.Errorf("%s: the records = %+v, want the reason timeout", name, recs)
 			}
 		})
@@ -240,7 +250,7 @@ func TestSlowClientAndSlowHost(t *testing.T) {
 // TestClientThatDoesNotRead checks that the client of an endpoint that does not
 // read an answer cannot hold the request.
 //
-// Guard under test: idleListener.
+// Guards under test: the write deadline in emit, and idleListener.
 func TestClientThatDoesNotRead(t *testing.T) {
 	t.Parallel()
 
@@ -268,5 +278,133 @@ func TestClientThatDoesNotRead(t *testing.T) {
 		}
 
 		<-over
+	})
+}
+
+// TestCutAnswerIsNotComplete checks that a client does not get a complete answer
+// when the job proxy ends a stalled request. A host over HTTP/1.1 sends the end of
+// its answer when it sees that the request ended. The order of the two ends is
+// random, so the test repeats.
+//
+// Guard under test: the cause of the watch at the end of an answer in relay.
+func TestCutAnswerIsNotComplete(t *testing.T) {
+	t.Parallel()
+
+	for range 40 {
+		synctest.Test(t, checkCutAnswer)
+	}
+}
+
+// checkCutAnswer reads the answer of a host over HTTP/1.1 that stalls.
+func checkCutAnswer(t *testing.T) {
+	ended := make(chan error, 1)
+	e := newPipeEnv(t, withLimits(slowLimits()), withHandler(stallingHost(t, ended)),
+		func(o *options) { o.http1 = true })
+	c := dialInspect(t, e)
+
+	send(t, c, "GET /v1/items HTTP/1.1\r\nHost: "+testHost+":"+portOf(e)+"\r\n\r\n")
+
+	resp, err := http.ReadResponse(newReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = io.Copy(io.Discard, resp.Body); err == nil {
+		t.Error("the cut answer looks complete")
+	}
+
+	if err = resp.Body.Close(); err != nil {
+		t.Logf("close the body: %v", err)
+	}
+
+	if err = <-ended; !errors.Is(err, context.Canceled) {
+		t.Errorf("the request at the host = %v, want an end by the job proxy", err)
+	}
+
+	synctest.Wait()
+
+	if recs := e.sink.requestRecords(); len(recs) != 1 || recs[0].Reason != proxy.ReasonTimeout {
+		t.Errorf("records = %+v, want one with the reason timeout", recs)
+	}
+}
+
+// TestStreamThatIsNotRead checks that an answer that an HTTP/2 client does not read
+// ends, also when other requests use the connection of the client.
+//
+// Guard under test: the write deadline in emit.
+func TestStreamThatIsNotRead(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		e := newPipeEnv(t, withLimits(slowLimits()), withHandler(largeAnswer))
+
+		client := e.client(t, http2)
+		client.Timeout = 0
+
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, e.base()+"/v1/large", http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		large, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for range slowParts {
+			pause(t, time.Minute)
+
+			if rep := getVia(t, client, e.base()+"/v1/small", ""); rep.status != http.StatusOK {
+				t.Errorf("another request = %d, want 200", rep.status)
+			}
+		}
+
+		if !slices.ContainsFunc(e.sink.requestRecords(), func(r proxy.Record) bool { return r.Path == "/v1/large" }) {
+			t.Error("the answer that the client does not read is still open")
+		}
+
+		if err = large.Body.Close(); err != nil {
+			t.Logf("close the body: %v", err)
+		}
+	})
+}
+
+// largeAnswer answers the path /v1/large with 16 MiB, which is more than an HTTP/2
+// client takes with no read, and each other path with nothing.
+func largeAnswer(w http.ResponseWriter, r *http.Request) {
+	const (
+		writes = 512
+		size   = 32 << 10
+	)
+
+	if r.URL.Path != "/v1/large" {
+		return
+	}
+
+	for range writes {
+		if _, err := w.Write(make([]byte, size)); err != nil {
+			return
+		}
+	}
+}
+
+// TestTunnelClientStopsReading checks that a tunnel ends when the client takes no
+// more bytes.
+//
+// Guard under test: idleListener.
+func TestTunnelClientStopsReading(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		e := newPipeEnv(t, withRules(tunnelRules), withLimits(slowLimits()), withHandler(largeAnswer))
+		c := dialUnbound(t, e, e.up.pool)
+
+		send(t, c, "GET /v1/large HTTP/1.1\r\nHost: "+testHost+"\r\n\r\n")
+		pause(t, slowIdle+slowPause)
+		synctest.Wait()
+
+		if len(e.sink.all()) == 0 {
+			t.Error("the tunnel waits for a client that takes no bytes")
+		}
 	})
 }

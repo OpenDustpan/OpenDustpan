@@ -118,7 +118,7 @@ func newPipeEnv(t *testing.T, opts ...option) *env {
 		maxTLS: 0,
 		rules:  defaultRules, creds: nil, egress: egress.Rules{Allow: nil, LoopbackForTests: true},
 		res: loopbackResolver(), limits: noLimits(), buffer: 0, handler: nil, upstream: nil, edit: nil,
-		host: nil,
+		host: nil, http1: false,
 	}
 	for _, f := range opts {
 		f(&o)
@@ -138,7 +138,13 @@ func newPipeEnv(t *testing.T, opts ...option) *env {
 	hostL := newPipeListener()
 	hostL.wrap = o.host
 
+	var protocols http.Protocols
+
+	protocols.SetHTTP1(true)
+	protocols.SetHTTP2(!o.http1)
+
 	serveTLS(t, &http.Server{
+		Protocols:         &protocols,
 		Handler:           h,
 		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
 		ReadHeaderTimeout: ioWait,

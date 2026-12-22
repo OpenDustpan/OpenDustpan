@@ -496,7 +496,7 @@ func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record, mov
 
 	for {
 		n, err := src.Read(buf)
-		if n > 0 && !emit(w, rc, buf[:n]) {
+		if n > 0 && !emit(w, rc, buf[:n], moves.idle) {
 			rec.Reason = ReasonUpstreamFailed
 
 			panic(http.ErrAbortHandler)
@@ -510,7 +510,9 @@ func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record, mov
 			continue
 		}
 
-		if errors.Is(err, io.EOF) {
+		// A host can send the end of an answer that it cut because the job proxy
+		// ended the request. Such an answer must not look complete.
+		if errors.Is(err, io.EOF) && moves.cause() == nil {
 			return
 		}
 
@@ -528,16 +530,24 @@ func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record, mov
 }
 
 // emit writes a chunk to the client and flushes it. It returns false when the
-// client is gone.
-func emit(w io.Writer, rc *http.ResponseController, b []byte) bool {
+// client is gone, or does not take the chunk in the idle time. The connection of an
+// HTTP/2 client has other requests, so its idle limit does not end this one.
+func emit(w io.Writer, rc *http.ResponseController, b []byte, idle time.Duration) bool {
+	if !supported(rc.SetWriteDeadline(time.Now().Add(idle))) {
+		return false
+	}
+
 	if _, err := w.Write(b); err != nil {
 		return false
 	}
 
-	err := rc.Flush()
-
-	return err == nil || errors.Is(err, http.ErrNotSupported)
+	// The next answer on the connection has its own limit.
+	return supported(rc.Flush()) && supported(rc.SetWriteDeadline(time.Time{}))
 }
+
+// supported reports whether a call of a ResponseController worked, or is one that
+// the writer does not have.
+func supported(err error) bool { return err == nil || errors.Is(err, http.ErrNotSupported) }
 
 // transport returns the transport of a proxy rule. It dials only the host and
 // port of the rule, with the outbound guard, whatever the request says.

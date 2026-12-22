@@ -445,6 +445,8 @@ type options struct {
 	edit func(proxy.Config) proxy.Config
 	// host, when set, changes each connection of the fake host of newPipeEnv.
 	host func(net.Conn) net.Conn
+	// http1 makes the fake host of newPipeEnv serve only HTTP/1.1.
+	http1 bool
 }
 
 // option changes options.
@@ -526,9 +528,18 @@ func newEnv(t *testing.T, opts ...option) *env {
 	t.Helper()
 
 	o := options{
-		maxTLS: 0,
-		rules:  defaultRules, creds: nil, egress: egress.Rules{Allow: nil, LoopbackForTests: true},
-		res: loopbackResolver(), limits: noLimits(), buffer: 0, handler: nil, upstream: nil, edit: nil, host: nil,
+		maxTLS:   0,
+		rules:    defaultRules,
+		creds:    nil,
+		egress:   egress.Rules{Allow: nil, LoopbackForTests: true},
+		res:      loopbackResolver(),
+		limits:   noLimits(),
+		buffer:   0,
+		handler:  nil,
+		upstream: nil,
+		edit:     nil,
+		host:     nil,
+		http1:    false,
 	}
 	for _, f := range opts {
 		f(&o)
