@@ -1124,15 +1124,8 @@ func TestApplyClaimEmptyJobIDRefused(t *testing.T) {
 
 	f.register(t, r, "", "aws_instance.a")
 
-	if err := r.ApplyClaim(
-		t.Context(),
-		f.ws,
-		"",
-		claimplantest.ManagedID(""),
-	); !errors.Is(
-		err,
-		workspace.ErrClaimRequired,
-	) {
+	err := r.ApplyClaim(t.Context(), f.ws, "", claimplantest.ManagedID(""))
+	if !errors.Is(err, workspace.ErrClaimRequired) {
 		t.Fatalf("apply claim with no job ID = %v, want ErrClaimRequired", err)
 	}
 }

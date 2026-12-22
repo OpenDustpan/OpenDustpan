@@ -43,7 +43,7 @@ func blockJob(t *testing.T, h Harness, f fixture, id job.ID, by string) error {
 		t.Fatalf("the claimer of the harness (%T) does not implement job.Blocker: add Block to it", h.Claimer)
 	}
 
-	return b.Block(t.Context(), id, by, blockedAt, "", f.fence)
+	return b.Block(t.Context(), id, by, blockedAt, f.fence)
 }
 
 // wantBlocked fails t unless the job id is blocked with the reason of the
@@ -53,9 +53,9 @@ func wantBlocked(t *testing.T, h Harness, f fixture, id job.ID) job.Job {
 	t.Helper()
 
 	got := jobOf(t, h, id)
-	if got.State != job.StateBlocked || got.Reason != job.BlockReason(blockedBy, blockedAt, "") {
+	if got.State != job.StateBlocked || got.Reason != job.BlockReason(blockedBy, blockedAt) {
 		t.Fatalf("job %s = %s with reason %q, want blocked with reason %q",
-			id, got.State, got.Reason, job.BlockReason(blockedBy, blockedAt, ""))
+			id, got.State, got.Reason, job.BlockReason(blockedBy, blockedAt))
 	}
 
 	entries, err := h.Domain.AuditEntries(t.Context(), f.fence.Namespace)

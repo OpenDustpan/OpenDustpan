@@ -67,7 +67,9 @@ set gets the same claim ID with no second record.
 
 A claim of a job is for the newest stored plan of the job. When the job plans
 again, its old claim does not pass the apply: the server answers 409 with the
-code `claim-required`.
+code `claim-required`. The job then registers a claim for its new plan. The
+server ends the old claim in the same transaction and writes an audit entry with
+the reason `claim ended: the job planned again`.
 
 ## Strict claims
 
@@ -83,9 +85,16 @@ only when these conditions are true:
   422 and the code `claim-stale-base`.
 
 A claim whose plan the server cannot read is also a strict claim, with the case
-`data-source-unproven`. The local wrapper has no stored plan on the server, so
+`data-source-unproven`. The server writes the reason to its log. When the
+database of the jobs does not answer, the server answers 503 and stores no claim.
+Send the same request again. The local wrapper has no stored plan on the server, so
 its claim has no case of its own, but it waits for a strict claim. A blocked job
 does not start again by itself.
+
+The server does not yet merge a state that holds a data resource. It answers the
+state upload of such an apply with 423 and the code
+`state-version.whole-unit-locked`, after the apply made its changes. See
+[Merge concurrent applies](concurrent-applies-merge.md).
 
 ## Renew a claim
 

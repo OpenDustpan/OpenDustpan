@@ -100,7 +100,7 @@ func dataSourceClaimTakesTurns(t *testing.T, env *e2e.Env) {
 
 	register(issuedA.Token, runA.job, "aws_instance.a", http.StatusCreated, nil)
 	register(issuedB.Token, runB.job, "aws_instance.b", http.StatusConflict, func(body string) error {
-		if !strings.Contains(body, protocol.ErrorClaimOverlap) || !strings.Contains(body, "case data-source") {
+		if !strings.Contains(body, protocol.ErrorClaimOverlap) || !strings.Contains(body, `case data-source"`) {
 			return fmt.Errorf("%w: the refusal names no case: %s", errStrictClaim, body)
 		}
 

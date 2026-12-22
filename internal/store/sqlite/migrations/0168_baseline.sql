@@ -1162,7 +1162,7 @@ CREATE TABLE workspace_claims (
     CHECK ((blocker_id = '') = (overlap_address = '' AND refusal_case = '')),
     CHECK (overlap_address = '' OR refusal_case = ''),
     CHECK (job_id <> '' OR (strict_case = '' AND plan_id = '')),
-    CHECK (job_id = '' OR (plan_id = '') = (strict_case = 'data-source-unproven')),
+    CHECK (job_id = '' OR plan_id <> '' OR strict_case = 'data-source-unproven'),
     CHECK (state <> 'refused' OR job_id <> ''),
     UNIQUE (workspace_id, seq)
 ) STRICT;

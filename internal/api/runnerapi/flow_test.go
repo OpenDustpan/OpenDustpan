@@ -491,12 +491,8 @@ func TestStaleRunnerDeniedAfterLeaseLoss(t *testing.T) {
 	w := newClaimWorld(t, allowAllAuthorizer{})
 	held := w.registerClaim(t, "job-1", "aws_instance.a")
 
-	if err := w.registry.ApplyClaim(
-		t.Context(),
-		workspace.ID(w.wsID),
-		"job-1",
-		claimplantest.ManagedID("job-1"),
-	); err != nil {
+	planID := claimplantest.ManagedID("job-1")
+	if err := w.registry.ApplyClaim(t.Context(), workspace.ID(w.wsID), "job-1", planID); err != nil {
 		t.Fatalf("apply claim before the lease ends = %v, want nil", err)
 	}
 
@@ -658,13 +654,13 @@ type failFirstBlocker struct {
 }
 
 func (b *failFirstBlocker) Block(
-	ctx context.Context, id job.ID, blockerClaimID, address, strictCase string, fence namespace.Fence,
+	ctx context.Context, id job.ID, blockerClaimID, address string, fence namespace.Fence,
 ) error {
 	if b.calls.Add(1) == 1 {
 		return errBlockDown
 	}
 
-	return b.JobBlocker.Block(ctx, id, blockerClaimID, address, strictCase, fence)
+	return b.JobBlocker.Block(ctx, id, blockerClaimID, address, fence)
 }
 
 // TestRefusalFailsClosedWhenTheBlockFails proves that a refusal whose job the

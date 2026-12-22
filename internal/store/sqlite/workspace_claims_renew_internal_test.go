@@ -163,7 +163,7 @@ VALUES (?, ?, ?, 'sv-acme', '["a"]', 'ada', ?, '', 'accepted', 1, 0, ?, 0, ?, ?)
 		{"claim with no job and a lease", "", "", "", 90, true},
 		{"claim of a job with no plan and no case", "job-2", "", "", 0, false},
 		{"unproven claim of a job", "job-3", "", "data-source-unproven", 0, true},
-		{"unproven claim that names a plan", "job-4", "pln-1", "data-source-unproven", 0, false},
+		{"unproven claim that names a plan", "job-4", "pln-1", "data-source-unproven", 0, true},
 		{"data source claim with no plan", "job-5", "", "data-source", 0, false},
 		{"claim with an unknown case", "job-6", "pln-1", "other", 0, false},
 		{"claim with no job and a plan", "", "pln-1", "", 90, false},
@@ -179,6 +179,41 @@ VALUES (?, ?, ?, 'sv-acme', '["a"]', 'ada', ?, '', 'accepted', 1, 0, ?, 0, ?, ?)
 			c.lease,
 			c.plan,
 			c.strict,
+		)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: insert = %v, want ok %v", c.name, err, c.ok)
+		}
+	}
+}
+
+// TestClaimTableRefusesADamagedRefusal sends refusals whose blocker, address and
+// case do not agree straight to the database. A good row of each kind goes in.
+func TestClaimTableRefusesADamagedRefusal(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	_, ws := workspacetest.SeedClaimWorkspace(t, s)
+
+	const insert = `INSERT INTO workspace_claims
+(id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
+ lease_ends_at_ms, renewed_at_ms, plan_id, blocker_id, overlap_address, refusal_case)
+VALUES (?, ?, ?, 'sv-acme', '["a"]', 'ada', 'job-1', '', ?, 1, 0, 0, 0, 'pln-1', ?, ?, ?)`
+
+	for i, c := range []struct {
+		name, state, blocker, address, refusal string
+		ok                                     bool
+	}{
+		{"accepted claim", "accepted", "", "", "", true},
+		{"refused for an address", "refused", "clm-0", "a", "", true},
+		{"refused for a case", "refused", "clm-0", "", "data-source", true},
+		{"refused for nothing", "refused", "clm-0", "", "", false},
+		{"refused for an address and a case", "refused", "clm-0", "a", "data-source", false},
+		{"refused with no blocker", "refused", "", "", "data-source", false},
+		{"refused for an unknown case", "refused", "clm-0", "", "other", false},
+		{"accepted with a case", "accepted", "", "", "data-source", false},
+	} {
+		_, err := s.conn.ExecContext(
+			t.Context(), insert, "clm-"+c.name, ws.String(), i+1, c.state, c.blocker, c.address, c.refusal,
 		)
 		if (err == nil) != c.ok {
 			t.Errorf("%s: insert = %v, want ok %v", c.name, err, c.ok)

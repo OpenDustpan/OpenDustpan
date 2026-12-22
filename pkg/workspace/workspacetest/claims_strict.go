@@ -62,6 +62,9 @@ func strictCases() []struct {
 		{"strict claim: the base is the current version", strictBase},
 		{"strict claim: parallel registrations accept one", strictParallel},
 		{"strict claim: hostile records", strictHostileRecords},
+		{"new plan: the claim of the older plan ends", newPlanEndsOldClaim},
+		{"new plan: the old claim ends also when the new one is refused", newPlanRefusedEndsOldClaim},
+		{"new plan: only an accepted claim of a job ends", endSupersededHostile},
 	}
 }
 
@@ -179,7 +182,7 @@ func (w *claimWorld) wantRefusalCaseAudit(t *testing.T, refused *workspace.Claim
 	}
 
 	if got["blockerId"] != refused.BlockerID || got["refusalCase"] != string(refused.RefusalCase) ||
-		got["state"] != string(workspace.ClaimRefused) {
+		got["state"] != string(workspace.ClaimRefused) || got["strictCase"] != string(refused.StrictCase) {
 		t.Fatalf("refusal entry has the changes %v, want the blocker and the case", got)
 	}
 }
@@ -215,6 +218,8 @@ func strictHolder(t *testing.T, w *claimWorld) {
 	if held.StrictCase != workspace.StrictDataSource || held.PlanID != claimplantest.ManagedID(claimDataJob) {
 		t.Fatalf("claim of a data source plan = %+v, want the case and the plan", held)
 	}
+
+	w.wantAcceptCaseAudit(t, &held)
 
 	if list := w.list(t, w.wsAcme); list[0].StrictCase != held.StrictCase || list[0].PlanID != held.PlanID {
 		t.Fatalf("stored claim = %+v, want the case and the plan of %+v", list[0], held)
@@ -340,9 +345,6 @@ func strictHostileRecords(t *testing.T, w *claimWorld) {
 		"unknown strict case":                       func(c *workspace.Claim) { c.StrictCase = "other" },
 		"unknown refusal case":                      func(c *workspace.Claim) { refused(c); c.RefusalCase = "other" },
 		"a claim of a job with no plan and no case": func(c *workspace.Claim) { c.PlanID = "" },
-		"an unproven claim that names a plan": func(c *workspace.Claim) {
-			c.StrictCase = workspace.StrictDataSourceUnproven
-		},
 		"a data source claim with no plan": func(c *workspace.Claim) {
 			c.PlanID, c.StrictCase = "", workspace.StrictDataSource
 		},
@@ -370,4 +372,128 @@ func strictHostileRecords(t *testing.T, w *claimWorld) {
 	}
 
 	w.wantCount(t, w.wsAcme, 0)
+}
+
+// wantAcceptCaseAudit fails the test unless the entry of the accepted claim
+// names its case.
+func (w *claimWorld) wantAcceptCaseAudit(t *testing.T, c *workspace.Claim) {
+	t.Helper()
+
+	entries := w.entriesOf(t, c.ID)
+	if len(entries) != 1 {
+		t.Fatalf("claim has %d audit entries, want 1", len(entries))
+	}
+
+	for _, change := range entries[0].Changes {
+		if change.Key == "strictCase" && change.New == string(c.StrictCase) {
+			return
+		}
+	}
+
+	t.Fatalf("accept entry has the changes %v, want the case %s", entries[0].Changes, c.StrictCase)
+}
+
+// replannedPlans answers for every job with a second plan.
+type replannedPlans struct{}
+
+func (replannedPlans) ReadClaimPlan(
+	_ context.Context, _ namespace.Name, _ workspace.ID, jobID string,
+) (string, bool, error) {
+	return claimplantest.PlanID(jobID, 1), false, nil
+}
+
+// replan makes the registry of the world read a second plan for every job.
+func (w *claimWorld) replan(t *testing.T) {
+	t.Helper()
+
+	r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
+		Workspaces: w.backend, Versions: w.backend, Deleted: w.backend, Manual: nil, Plans: replannedPlans{},
+		Store: w.backend, Now: w.now, Lease: 0,
+	})
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+
+	w.registry = r
+}
+
+// newPlanRefusedEndsOldClaim proves that the old claim of a job also ends when
+// another job holds an address of the new claim. The old plan can never apply.
+func newPlanRefusedEndsOldClaim(t *testing.T, w *claimWorld) {
+	t.Helper()
+
+	first := w.register(t, claimJob1, "aws_instance.a")
+	other := w.register(t, claimJob2, "aws_instance.b")
+
+	w.replan(t)
+
+	if overlap := w.refuse(t, claimJob1, "aws_instance.b"); overlap.Blocker != other.ID {
+		t.Fatalf("refusal = %+v, want the blocker %s", overlap, other.ID)
+	}
+
+	if got := w.list(t, w.wsAcme)[0]; got.ID != first.ID || got.State != workspace.ClaimEnded {
+		t.Fatalf("old claim after the refusal = %+v, want ended", got)
+	}
+
+	w.wantEndEntry(t, first.ID, workspace.ClaimEndedByNewPlan, claimJob1)
+}
+
+// newPlanEndsOldClaim proves that the claim for a newer plan of a job ends the
+// old claim of the job in the same transaction, with an entry of the server, and
+// leaves the claim of another job.
+func newPlanEndsOldClaim(t *testing.T, w *claimWorld) {
+	t.Helper()
+
+	first := w.register(t, claimJob1, "aws_instance.a")
+	other := w.register(t, claimJob2, "aws_instance.b")
+
+	w.replan(t)
+
+	second := w.register(t, claimJob1, "aws_instance.a")
+
+	list := w.list(t, w.wsAcme)
+	if len(list) != 3 || list[0].State != workspace.ClaimEnded || list[0].EndedAt.IsZero() ||
+		list[1].ID != other.ID || list[1].State != workspace.ClaimAccepted || list[2].ID != second.ID ||
+		list[2].PlanID != claimplantest.PlanID(claimJob1, 1) {
+		t.Fatalf("claims = %+v, want the first ended, and the other and the new one accepted", list)
+	}
+
+	w.wantEndEntry(t, first.ID, workspace.ClaimEndedByNewPlan, claimJob1)
+
+	// The new claim holds the address, and the old one stays ended.
+	if overlap := w.refuse(t, claimJob2, "aws_instance.a"); overlap.Blocker != second.ID {
+		t.Fatalf("refusal = %+v, want the blocker %s", overlap, second.ID)
+	}
+
+	if got := w.list(t, w.wsAcme)[0]; got.State != workspace.ClaimEnded {
+		t.Fatalf("old claim after the refusal = %+v, want ended", got)
+	}
+}
+
+// endSupersededHostile ends claims that the method must not end.
+func endSupersededHostile(t *testing.T, w *claimWorld) {
+	t.Helper()
+
+	wrapper, err := w.registry.Register(t.Context(), w.request("", "aws_instance.w"), w.acme)
+	if err != nil {
+		t.Fatalf("register the wrapper claim: %v", err)
+	}
+
+	foreign, err := w.registry.Register(t.Context(), w.otherRequest(claimJob1, "aws_instance.a"), w.other)
+	if err != nil {
+		t.Fatalf("register on the other namespace: %v", err)
+	}
+
+	for name, id := range map[string]string{
+		"no claim": "clm-none", "a wrapper claim": wrapper.ID, "a claim of another workspace": foreign.ID,
+	} {
+		err := w.backend.WithClaims(t.Context(), w.wsAcme, w.acme, func(tx workspace.ClaimTx) error {
+			return tx.EndSuperseded(t.Context(), id, w.now())
+		})
+		if !errors.Is(err, workspace.ErrClaimNotFound) {
+			t.Errorf("%s: end = %v, want ErrClaimNotFound", name, err)
+		}
+	}
+
+	w.wantAccepted(t, w.wsAcme, 1)
 }

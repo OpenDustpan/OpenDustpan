@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -42,8 +43,11 @@ type claimPlans interface {
 	// the plan reads a data source, in any module.
 	//
 	// It reports no data source only for a complete plan that holds managed
-	// resources alone. Every other answer is an error. The registry treats an
-	// error that is not the end of ctx as a plan that reads a data source.
+	// resources alone. Every other answer is an error, with the ID of the plan
+	// that it could not read, or an empty ID for no plan. An error that matches
+	// namespace.ErrUnavailable with an empty ID says nothing about the plan. The
+	// registry treats every other error that is not the end of ctx as a plan that
+	// reads a data source.
 	ReadClaimPlan(ctx context.Context, ns namespace.Name, ws ID, jobID string) (string, bool, error)
 }
 
@@ -57,11 +61,14 @@ type claimProof struct {
 
 // proofOf reads the stored plan of the job for its claim. A claim with no job,
 // of the local wrapper, has no stored plan and no case here: the upload refuses
-// its data sources. The error is the end of ctx only.
+// its data sources. The error is the end of ctx, or a job store that does not
+// answer: the claim would then name no plan, and the caller tries again.
 //
 // Every other failure is a case and not an error: a registry with no plan
 // reader, a job with no plan and a plan that the server cannot read prove
-// nothing, so the claim takes turns.
+// nothing, so the claim takes turns. The claim names the plan that the server
+// could not read, so that it holds for that plan alone. The reader logs why it
+// read no plan.
 func (r *ClaimRegistry) proofOf(ctx context.Context, w Workspace, jobID string) (claimProof, error) {
 	unproven := claimProof{planID: "", strict: StrictDataSourceUnproven}
 
@@ -78,7 +85,11 @@ func (r *ClaimRegistry) proofOf(ctx context.Context, w Workspace, jobID string) 
 	switch {
 	case ctx.Err() != nil:
 		return unproven, fmt.Errorf("read the plan of job %s: %w", jobID, ctx.Err())
+	case planID == "" && errors.Is(err, namespace.ErrUnavailable):
+		return unproven, fmt.Errorf("read the plan of job %s: %w", jobID, err)
 	case err != nil:
+		unproven.planID = planID
+
 		return unproven, nil //nolint:nilerr // An unreadable plan is an answer: the claim is strict.
 	case planID == "":
 		// Defense in depth: the reader answers with an error for a job with no
@@ -92,26 +103,24 @@ func (r *ClaimRegistry) proofOf(ctx context.Context, w Workspace, jobID string) 
 	}
 }
 
-// holdsForPlan reports whether the claim of a job holds for the plan that the
-// job applies. A claim that names no plan holds only when it takes turns for
-// the reason that the server read no plan.
-func (c *Claim) holdsForPlan(planID string) bool {
-	if c.PlanID == "" {
-		return c.StrictCase == StrictDataSourceUnproven
-	}
-
-	return c.PlanID == planID
+// supersededBy reports whether the live claim of a job is for an older plan of
+// the job that registers now with proof. The job planned again, so the apply of
+// the old claim can never start.
+func (c *Claim) supersededBy(jobID string, proof claimProof) bool {
+	return jobID != "" && c.JobID == jobID && c.State == ClaimAccepted &&
+		proof.planID != "" && c.PlanID != proof.planID
 }
 
 // ValidClaimPlan reports whether the plan ID and the strict case of a claim
 // agree with its job. A claim with no job has neither. A claim of a job names
-// the plan that the server read, or has the case StrictDataSourceUnproven.
+// the newest plan of the job, or has the case StrictDataSourceUnproven when the
+// job has no plan.
 func ValidClaimPlan(c *Claim) bool {
 	if c.JobID == "" {
 		return c.PlanID == "" && c.StrictCase == StrictNone
 	}
 
-	return (c.PlanID == "") == (c.StrictCase == StrictDataSourceUnproven)
+	return c.PlanID != "" || c.StrictCase == StrictDataSourceUnproven
 }
 
 // checkNewClaimCase refuses a new claim with an unknown case, and one whose

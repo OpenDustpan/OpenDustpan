@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
@@ -192,6 +193,41 @@ func (t *workspaceClaimTx) Insert(ctx context.Context, c workspace.Claim, entry 
 
 	if _, err = appendAuditEntry(ctx, t.q, entry); err != nil {
 		return fmt.Errorf("append audit entry: %w", err)
+	}
+
+	return nil
+}
+
+// EndSuperseded implements workspace.ClaimTx.
+func (t *workspaceClaimTx) EndSuperseded(ctx context.Context, claimID string, at time.Time) error {
+	claims, err := t.Claims(ctx)
+	if err != nil {
+		return err
+	}
+
+	i := slices.IndexFunc(claims, func(c workspace.Claim) bool {
+		return c.ID == claimID && c.JobID != "" && c.State == workspace.ClaimAccepted
+	})
+	if i < 0 {
+		return fmt.Errorf("%w: accepted claim %s", workspace.ErrClaimNotFound, claimID)
+	}
+
+	w, err := t.Workspace(ctx)
+	if err != nil {
+		return err
+	}
+
+	n, err := endClaims(ctx, t.q, t.fence.Namespace,
+		[]endingClaim{{
+			ID: claimID, WorkspaceID: t.ws.String(), JobID: claims[i].JobID, Name: w.Ref.Name.String(),
+		}},
+		claimEnd{at: at, cause: workspace.ClaimEndedByNewPlan})
+	if err != nil {
+		return err
+	}
+
+	if n != 1 {
+		return fmt.Errorf("%w: accepted claim %s", workspace.ErrClaimNotFound, claimID)
 	}
 
 	return nil
