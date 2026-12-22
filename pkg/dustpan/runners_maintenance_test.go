@@ -99,11 +99,8 @@ func seedRunnerRows(t *testing.T, st *sqlite.Store) runnerRows {
 
 func TestRunnerControlMaintenanceReplay(t *testing.T) {
 	t.Parallel()
-	var st *sqlite.Store
-	h := runnerServer(t, "https://dustpan.test/", func(s *sqlite.Store) dustpan.Option {
-		st = s
-		return withRunnerStores(s)
-	}, func(s *sqlite.Store) dustpan.Option {
+	st := openSQLite(t)
+	h := runnerServerOn(t, st, "https://dustpan.test/", withRunnerStores, func(s *sqlite.Store) dustpan.Option {
 		return dustpan.WithIdempotencyStore(s.Idempotency(testWrapper(t)))
 	})
 	rows := seedRunnerRows(t, st)
@@ -213,13 +210,8 @@ func TestRunnerManagementInMaintenanceMode(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			var st *sqlite.Store
-
-			h := runnerServer(t, "https://dustpan.test/", func(s *sqlite.Store) dustpan.Option {
-				st = s
-
-				return withRunnerStores(s)
-			})
+			st := openSQLite(t)
+			h := runnerServerOn(t, st, "https://dustpan.test/", withRunnerStores)
 
 			rows := seedRunnerRows(t, st)
 
