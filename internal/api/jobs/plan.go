@@ -166,38 +166,43 @@ func (h *Handler) getPlanSummary(w http.ResponseWriter, r *http.Request, p ident
 		return
 	}
 
-	summary, err := h.readPlan(ctx, p, t, plan, reader.Summarize)
+	answer, err := h.readPlanPage(ctx, p, t, plan, page, reader.Summarize)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
-
-	answer, err := planAnswer(plan, page, &summary)
-	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
-	}
-
-	answer.Tool = toolLabel(t.obj.Tool())
 
 	h.writeJSON(ctx, w, http.StatusOK, answer)
 }
 
 // planRoutes returns the routes that show a stored plan. Without an artifact
-// reader or a plan reader the server shows no plan.
+// reader the server shows no plan. A route without its readers is not served.
 func (h *Handler) planRoutes() []Route {
-	if h.artifacts == nil || len(h.planReaders) == 0 {
+	if h.artifacts == nil {
 		return nil
 	}
 
-	return []Route{{
+	var routes []Route
+
+	if len(h.planReaders) > 0 {
+		routes = append(routes, h.planSummaryRoute())
+	}
+
+	if len(h.planRevealers) > 0 {
+		routes = append(routes, h.planRevealRoute())
+	}
+
+	return routes
+}
+
+func (h *Handler) planSummaryRoute() Route {
+	return Route{
 		Method: http.MethodGet, Path: planSummaryPath,
 		Scope: ScopeAuthorized, Reads: []identity.Action{identity.ActionJobRead},
 		Actions: []identity.Action{identity.ActionJobReadPlans}, Filters: nil, Writes: nil,
 		IdempotencyKey: false, ETag: false, ServesDamaged: false, Resolve: h.resolveJob, Serve: h.getPlanSummary,
-	}}
+	}
 }
 
 // parsePlanQuery reads the query of the summary.
@@ -254,12 +259,34 @@ func storedPlan(j *job.Job) (*job.PlanRef, error) {
 	return nil, errPlanNotAvailable
 }
 
+// planRead makes the summary of a readable plan: the masked one or the plain
+// one.
+type planRead func(ctx context.Context, display io.Reader) (changeorder.UnitSummary, error)
+
+// readPlanPage reads the plan with read and returns the page of its summary.
+func (h *Handler) readPlanPage(
+	ctx context.Context, p identity.Principal, t *target, plan *job.PlanRef, page planPage, read planRead,
+) (*planSummaryResponse, error) {
+	summary, err := h.readPlan(ctx, p, t, plan, read)
+	if err != nil {
+		return nil, err
+	}
+
+	answer, err := planAnswer(plan, page, &summary)
+	if err != nil {
+		return nil, err
+	}
+
+	answer.Tool = toolLabel(t.obj.Tool())
+
+	return answer, nil
+}
+
 // readPlan reads the readable part of the plan to its end with read. The store
 // checks the hash of the part at its end, so an answer always shows the plan of
 // the binding.
 func (h *Handler) readPlan(
-	ctx context.Context, p identity.Principal, t *target, plan *job.PlanRef,
-	read func(context.Context, io.Reader) (changeorder.UnitSummary, error),
+	ctx context.Context, p identity.Principal, t *target, plan *job.PlanRef, read planRead,
 ) (changeorder.UnitSummary, error) {
 	var none changeorder.UnitSummary
 
@@ -328,6 +355,10 @@ func classifyPlan(err error) (problem.Problem, bool) {
 		return problem.New(http.StatusUnprocessableEntity, errcode.JobPlanUnreadable, errPlanFormat.Error()), true
 	case errors.Is(err, errPlanBusy):
 		return problem.New(http.StatusTooManyRequests, errcode.JobLimit, errPlanBusy.Error()), true
+	case errors.Is(err, errPlanReplaced):
+		return problem.New(http.StatusConflict, errcode.JobPlanChanged, errPlanReplaced.Error()), true
+	case errors.Is(err, errRevealStale):
+		return problem.New(http.StatusForbidden, errcode.MFAFreshStepRequired, errRevealStale.Error()), true
 	default:
 		return classifyStart(err)
 	}

@@ -37,6 +37,10 @@ var operationLabels = map[string]apidesc.Label{
 		apidesc.IntegerParam("pageSize", "The largest number of changes on the page."),
 		apidesc.StringParam("pageToken", "The nextPageToken of the page before, for the same plan."),
 	).WithBodies(apidesc.NoBody, planSummarySchema()),
+	apidesc.Pattern(http.MethodPost, planRevealPath): apidesc.Name(
+		"revealJobPlan",
+		"jobs",
+	).On(apidesc.KindUnit).WithBodies(apidesc.Typed[planRevealBody]("RevealJobPlanRequest"), planSummarySchema()),
 	apidesc.Pattern(http.MethodPost, "/api/dustpan/v1/namespaces/{namespace}/jobs"): apidesc.Name(
 		"startJob",
 		"jobs",

@@ -1,0 +1,345 @@
+package jobs_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/internal/tofuplan"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/changeorder"
+	"opendustpan.org/opendustpan/pkg/freshstep"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
+)
+
+const (
+	revealURL  = "/api/dustpan/v1/namespaces/acme/jobs/" + testJob + "/plan/reveal"
+	revealBody = `{"plan":"pln-1"}`
+)
+
+// revealHolds are the checks of a caller that can read the plain values.
+func revealHolds() []string {
+	return append(planHolds(), string(identity.ActionUnitReadSecrets)+" opentofu:acme/net")
+}
+
+// refusingAudit keeps no entry.
+type refusingAudit struct{ audit.Store }
+
+func (refusingAudit) Append(context.Context, namespace.Fence, audit.Entry) (audit.Entry, error) {
+	return audit.Entry{}, errStoreText
+}
+
+// revealRig is a handler with a stored plan and the entries that it writes.
+type revealRig struct {
+	*approveRig
+
+	plans *fakePlans
+}
+
+func newRevealRig(t *testing.T, freshOn bool, configure func(*jobsapi.Config)) *revealRig {
+	t.Helper()
+
+	plans := plansOf(realPlan(t))
+	policy := freshstep.PolicyFunc(func(context.Context) bool { return freshOn })
+
+	r := proofRig(t, policy, identity.KindPerson, func(cfg *jobsapi.Config) {
+		cfg.Jobs = newFakeJobs(runningJob(t, testJob))
+		cfg.Artifacts = plans
+		cfg.PlanReaders = []changeorder.PlanReader{tofuplan.SummaryReader{}}
+		cfg.PlanRevealers = []changeorder.PlanRevealer{tofuplan.SummaryRevealer{}}
+		cfg.Authorizer = newAuthorizer(revealHolds()...)
+
+		if configure != nil {
+			configure(cfg)
+		}
+	})
+
+	return &revealRig{approveRig: r, plans: plans}
+}
+
+func reveal(t *testing.T, h http.Handler, body string, headers ...string) (*httptest.ResponseRecorder, planAnswer) {
+	t.Helper()
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, revealURL, strings.NewReader(body))
+	req.Header.Set("Authorization", "token "+testToken)
+
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Add(headers[i], headers[i+1])
+	}
+
+	return sendReveal(t, h, req)
+}
+
+func sendReveal(t *testing.T, h http.Handler, req *http.Request) (*httptest.ResponseRecorder, planAnswer) {
+	t.Helper()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	var out planAnswer
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body.String(), err)
+	}
+
+	return rec, out
+}
+
+func TestPlanRevealAnswersPlainValuesWithAnEntry(t *testing.T) {
+	t.Parallel()
+
+	r := newRevealRig(t, false, nil)
+
+	rec, got := reveal(t, r.h, revealBody)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), planSecret) || !got.Revealed {
+		t.Fatalf("reveal = %d %s, want the plain values", rec.Code, rec.Body.String())
+	}
+
+	if rec.Header().Get("Cache-Control") != "no-store" || got.PlanBinding.Plan != "pln-1" || got.Tool != "OpenTofu" {
+		t.Errorf("header %v, binding %+v, tool %q", rec.Header(), got.PlanBinding, got.Tool)
+	}
+
+	if len(r.entries.entries) != 1 {
+		t.Fatalf("wrote %d entries, want 1", len(r.entries.entries))
+	}
+
+	e := r.entries.entries[0]
+	if e.Kind != audit.KindReveal || e.Outcome != audit.OutcomeSuccess || e.Version != "pln-1" || e.ValuePath != "" ||
+		e.Action != string(identity.ActionUnitReadSecrets) || e.Object != "opentofu:acme/net" || e.Subject != "ada" ||
+		e.Namespace != "acme" || !strings.Contains(e.Reason, testJob) {
+		t.Errorf("entry = %+v, want the reveal of the plan pln-1", e)
+	}
+
+	if err := e.Validate(); err != nil {
+		t.Errorf("the audit log refuses the entry: %v", err)
+	}
+
+	// The route of the masked summary stays masked for the same caller.
+	masked, _ := getPlan(t, r.h, "")
+	if masked.Code != http.StatusOK || strings.Contains(masked.Body.String(), planSecret) ||
+		len(r.entries.entries) != 1 {
+		t.Errorf("summary = %d, want the masked values and no entry", masked.Code)
+	}
+}
+
+func TestPlanRevealWritesAnEntryForEachPage(t *testing.T) {
+	t.Parallel()
+
+	r := newRevealRig(t, false, nil)
+
+	_, first := reveal(t, r.h, `{"plan":"pln-1","pageSize":2}`)
+	if len(first.Changes) != 2 || first.NextPageToken == "" {
+		t.Fatalf("page = %+v, want 2 changes and a token", first)
+	}
+
+	rec, second := reveal(t, r.h, `{"plan":"pln-1","pageSize":2,"pageToken":"`+first.NextPageToken+`"}`)
+	if rec.Code != http.StatusOK || len(second.Changes) == 0 || second.Changes[0] == first.Changes[0] {
+		t.Errorf("second page = %d %+v", rec.Code, second.Changes)
+	}
+
+	if len(r.entries.entries) != 2 {
+		t.Errorf("wrote %d entries, want 2", len(r.entries.entries))
+	}
+}
+
+func TestPlanRevealAnswersNoValueWithoutTheEntry(t *testing.T) {
+	t.Parallel()
+
+	failures := 0
+	r := newRevealRig(t, false, func(cfg *jobsapi.Config) {
+		cfg.Audit = refusingAudit{Store: nil}
+		cfg.OnAuditFailure = func() { failures++ }
+	})
+
+	rec, _ := reveal(t, r.h, revealBody)
+	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), planSecret) ||
+		strings.Contains(rec.Body.String(), "terraform_data") || failures != 1 {
+		t.Errorf("reveal = %d %s with %d counted failures, want 500, no value and 1", rec.Code, rec.Body.String(),
+			failures)
+	}
+}
+
+func TestPlanRevealNeedsEachAction(t *testing.T) {
+	t.Parallel()
+
+	const forbidden = http.StatusForbidden
+
+	for i, want := range []int{http.StatusNotFound, http.StatusNotFound, forbidden, forbidden} {
+		r := newRevealRig(t, false, func(cfg *jobsapi.Config) {
+			cfg.Authorizer = newAuthorizer(slices.Delete(revealHolds(), i, i+1)...)
+		})
+
+		missing, _, _ := strings.Cut(revealHolds()[i], " ")
+
+		rec, _ := reveal(t, r.h, revealBody)
+		if rec.Code != want || len(r.plans.opens) != 0 {
+			t.Errorf("without %s = %d, opens %q; want %d and no read", missing, rec.Code, r.plans.opens, want)
+		}
+
+		if len(r.entries.entries) != 1 || r.entries.entries[0].Outcome != audit.OutcomeDenied ||
+			r.entries.entries[0].Action != missing {
+			t.Errorf("without %s wrote %+v, want one denial", missing, r.entries.entries)
+		}
+	}
+}
+
+func TestPlanRevealRefusesABadRequest(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, body string
+		status     int
+		code       string
+		headers    []string
+	}{
+		{"no body", "", http.StatusBadRequest, errcode.RequestBodyInvalid, nil},
+		{"another field", `{"plan":"pln-1","reveal":true}`, http.StatusBadRequest, errcode.RequestBodyInvalid, nil},
+		{
+			"a large body", `{"plan":"` + strings.Repeat("a", 9<<10) + `"}`, http.StatusRequestEntityTooLarge,
+			errcode.RequestBodyTooLarge, nil,
+		},
+		{"no plan", `{}`, http.StatusUnprocessableEntity, errcode.JobInvalid, nil},
+		{"no size", `{"plan":"pln-1","pageSize":0}`, http.StatusUnprocessableEntity, errcode.JobInvalid, nil},
+		{"a large size", `{"plan":"pln-1","pageSize":201}`, http.StatusUnprocessableEntity, errcode.JobInvalid, nil},
+		{
+			"a bad token",
+			`{"plan":"pln-1","pageToken":"x"}`,
+			http.StatusBadRequest,
+			errcode.RequestPageTokenInvalid,
+			nil,
+		},
+		{"another plan", `{"plan":"pln-0"}`, http.StatusConflict, errcode.JobPlanChanged, nil},
+		{"an idempotency key", revealBody, http.StatusBadRequest, "", []string{"Idempotency-Key", "k-1"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRevealRig(t, false, nil)
+
+			rec, got := reveal(t, r.h, tc.body, tc.headers...)
+			if rec.Code != tc.status || (tc.code != "" && got.ErrorCode != tc.code) {
+				t.Errorf("answer = %d %s, want %d %s", rec.Code, rec.Body.String(), tc.status, tc.code)
+			}
+
+			if len(r.plans.opens) != 0 || len(r.entries.entries) != 0 {
+				t.Errorf("opened %q and wrote %d entries, want none", r.plans.opens, len(r.entries.entries))
+			}
+		})
+	}
+}
+
+// TestPlanRevealFreshStep sends a reveal with each kind of sign-in to an
+// installation that asks for a fresh step.
+func TestPlanRevealFreshStep(t *testing.T) {
+	t.Parallel()
+
+	const mfa = sessionauth.SignInPasswordMFA
+
+	tests := []struct {
+		proofCase
+
+		allowed bool
+	}{
+		{proofCase{"MFA", mfa, time.Minute, ""}, true},
+		{proofCase{"passkey", sessionauth.SignInPasskey, time.Minute, ""}, true},
+		{proofCase{"SSO", sessionauth.SignInSSO, time.Minute, ""}, true},
+		{proofCase{"password", sessionauth.SignInPassword, time.Minute, ""}, false},
+		{proofCase{"token", mfa, time.Minute, ""}, false},
+		{proofCase{"missing", mfa, time.Minute, ""}, false},
+		{proofCase{"forged", mfa, time.Minute, ""}, false},
+		{proofCase{"stale", mfa, time.Hour, ""}, false},
+		{proofCase{"future", mfa, -time.Minute, ""}, false},
+		{proofCase{"other owner", mfa, time.Minute, ""}, false},
+		{proofCase{"zero window", mfa, 0, ""}, false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			req, v, checker := signedVerdict(t, tc.proofCase, revealURL, revealBody)
+			r := newRevealRig(t, true, func(cfg *jobsapi.Config) { cfg.Sessions, cfg.Now = checker, v.Now })
+
+			rec, got := sendReveal(t, r.h, req)
+			if tc.allowed {
+				if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), planSecret) {
+					t.Errorf("reveal = %d %s, want the plain values", rec.Code, rec.Body.String())
+				}
+
+				return
+			}
+
+			if rec.Code != http.StatusForbidden || got.ErrorCode != errcode.MFAFreshStepRequired ||
+				len(r.plans.opens) != 0 {
+				t.Errorf("reveal = %d %s, opens %q; want 403 and no read", rec.Code, rec.Body.String(), r.plans.opens)
+			}
+
+			checkRevealDenial(t, r.entries.entries)
+		})
+	}
+}
+
+// TestPlanRevealWithNoPolicyAsksForAStep builds a handler with no policy.
+func TestPlanRevealWithNoPolicyAsksForAStep(t *testing.T) {
+	t.Parallel()
+
+	r := newRevealRig(t, false, func(cfg *jobsapi.Config) { cfg.FreshPolicy = nil })
+
+	rec, got := reveal(t, r.h, revealBody)
+	if rec.Code != http.StatusForbidden || got.ErrorCode != errcode.MFAFreshStepRequired {
+		t.Errorf("reveal = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+}
+
+func checkRevealDenial(t *testing.T, entries []audit.Entry) {
+	t.Helper()
+
+	if len(entries) != 1 || entries[0].Outcome != audit.OutcomeDenied || entries[0].Kind != audit.KindReveal ||
+		entries[0].Action != string(identity.ActionUnitReadSecrets) ||
+		!strings.HasPrefix(entries[0].Reason, "the reveal of a plan needs a fresh authentication step") {
+		t.Errorf("entries = %+v, want one denial of the reveal", entries)
+	}
+}
+
+// TestPlanRevealIsNotServedWithoutARevealer checks that a server without a
+// revealer has only the masked route.
+func TestPlanRevealIsNotServedWithoutARevealer(t *testing.T) {
+	t.Parallel()
+
+	j := runningJob(t, testJob)
+
+	for _, rt := range planHandler(t, planHolds(), &j, plansOf("")).Routes() {
+		if strings.HasSuffix(rt.Path, "/plan/reveal") {
+			t.Error("the handler serves a reveal that it cannot answer")
+		}
+	}
+}
+
+// TestPlanRevealUsesTheRevealerOfTheTool gives the handler a revealer of
+// another tool.
+func TestPlanRevealUsesTheRevealerOfTheTool(t *testing.T) {
+	t.Parallel()
+
+	r := newRevealRig(t, false, func(cfg *jobsapi.Config) {
+		cfg.PlanRevealers = []changeorder.PlanRevealer{otherRevealer{SummaryRevealer: tofuplan.SummaryRevealer{}}}
+	})
+
+	rec, got := reveal(t, r.h, revealBody)
+	if rec.Code != http.StatusUnprocessableEntity || got.ErrorCode != errcode.JobPlanUnreadable {
+		t.Errorf("reveal = %d %s, want 422", rec.Code, rec.Body.String())
+	}
+}
+
+type otherRevealer struct{ tofuplan.SummaryRevealer }
+
+func (otherRevealer) Tool() string { return "pulumi" }

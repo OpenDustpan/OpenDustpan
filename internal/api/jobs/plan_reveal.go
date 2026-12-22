@@ -1,0 +1,223 @@
+package jobs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/requestfacts"
+	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/internal/textbody"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/idempotency"
+	"opendustpan.org/opendustpan/pkg/identity"
+)
+
+const (
+	// planRevealPath is the path of the readable plan with its plain values.
+	planRevealPath = jobPath + "/plan/reveal"
+	// maxPlanRevealBody bounds the body of a reveal, in bytes. The body holds
+	// one ID, one number and one page token.
+	maxPlanRevealBody = 8 << 10
+	// reasonRevealStale is the reason of the audit entry of a reveal without a
+	// fresh step.
+	reasonRevealStale = "the reveal of a plan needs a fresh authentication step"
+)
+
+var (
+	errPlanReplaced = errors.New("the job has another plan than the request names: read the summary of the plan again")
+	errRevealStale  = errors.New(
+		"the plain values of a plan need a console session with a fresh authentication step: " +
+			"sign in again in the console",
+	)
+	errRevealAudit = errors.New("the audit entry of the reveal was not written")
+)
+
+// planRevealBody is the body of the request for the plain values of a plan. A
+// field that is not in this type fails the request.
+type planRevealBody struct {
+	// Plan is the ID of the plan that the person looks at.
+	Plan string `json:"plan"`
+	// PageSize is the largest number of changes on the page. No value takes
+	// the default.
+	PageSize  *int   `json:"pageSize,omitempty"`
+	PageToken string `json:"pageToken,omitempty"`
+}
+
+// planRevealRoute returns the route that answers a stored plan with its plain
+// values.
+func (h *Handler) planRevealRoute() Route {
+	return Route{
+		Method: http.MethodPost, Path: planRevealPath,
+		Scope: ScopeAuthorized, Reads: []identity.Action{identity.ActionJobRead},
+		Actions: []identity.Action{identity.ActionJobReadPlans, identity.ActionUnitReadSecrets},
+		Filters: nil, Writes: nil, IdempotencyKey: false, ETag: false, ServesDamaged: false,
+		Resolve: h.resolveJob, Serve: h.revealPlan,
+	}
+}
+
+// revealPlan answers POST .../jobs/{job_id}/plan/reveal with one page of the
+// summary of the stored plan, with its plain values. The route wrapper allowed
+// job:read, job:read-plans and unit:read-secrets on the unit of the job. The
+// handler writes the audit entry before it answers. Without the entry, it
+// answers no value.
+func (h *Handler) revealPlan(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
+	ctx := r.Context()
+
+	// Each answer is no-store, the errors too.
+	w.Header().Set("Cache-Control", noStore)
+
+	if h.refuseDamaged(ctx, w, t) {
+		return
+	}
+
+	if err := h.checkRevealFresh(ctx, p, t); err != nil {
+		h.guard.Record(ctx, r, p, refusal.Denial{
+			Action: identity.ActionUnitReadSecrets, Object: t.obj, Reason: reasonRevealStale, ReasonWithin: nil,
+			Window: 0,
+		})
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	answer, err := h.revealAnswer(w, r, p, t)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	if err = h.recordReveal(r, p, t, answer.PlanBinding.Plan); err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	h.writeJSON(ctx, w, http.StatusOK, answer)
+}
+
+// revealAnswer reads the request and the plan that it names.
+func (h *Handler) revealAnswer(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, t *target,
+) (*planSummaryResponse, error) {
+	planID, page, err := readRevealBody(w, r)
+	if err != nil {
+		return nil, err
+	}
+
+	plan, err := storedPlan(&t.job)
+	if err != nil {
+		return nil, err
+	}
+
+	// The person asks for the values of the plan on the screen, and never of
+	// a plan that took its place.
+	if planID != plan.ID {
+		return nil, errPlanReplaced
+	}
+
+	revealer, ok := h.planRevealers[t.obj.Tool()]
+	if !ok {
+		return nil, errPlanFormat
+	}
+
+	answer, err := h.readPlanPage(r.Context(), p, t, plan, page, revealer.Reveal)
+	if err != nil {
+		return nil, err
+	}
+
+	answer.Revealed = true
+
+	return answer, nil
+}
+
+// readRevealBody returns the plan and the page that the request asks for.
+func readRevealBody(w http.ResponseWriter, r *http.Request) (string, planPage, error) {
+	var none planPage
+
+	// The route takes no idempotency key. Refuse it with an error, so the
+	// server never ignores a key in silence.
+	if len(apidesc.HeaderValues(r, idempotencyHeader)) > 0 {
+		return "", none, fmt.Errorf("%w: this route takes no Idempotency-Key", idempotency.ErrInvalidKey)
+	}
+
+	var body planRevealBody
+	if err := textbody.Decode(w, r, maxPlanRevealBody, &body); err != nil {
+		return "", none, err
+	}
+
+	if body.Plan == "" {
+		return "", none, fmt.Errorf("%w: plan must be the ID of the plan", errUnprocessable)
+	}
+
+	size := defaultPageSize
+
+	if body.PageSize != nil {
+		var err error
+
+		size, err = parsePageSize(strconv.Itoa(*body.PageSize))
+		if err != nil {
+			return "", none, fmt.Errorf("%w: pageSize must be a number from 1 to %d", errUnprocessable, maxPageSize)
+		}
+	}
+
+	page, err := parsePlanToken(body.PageToken, size)
+
+	return body.Plan, page, err
+}
+
+// checkRevealFresh refuses a reveal without a fresh authentication step when
+// the installation asks for one. An access token never gives a step, also when
+// the request holds the cookie of a session.
+//
+// Defense in depth: proofOf gives a proof only for the session of a person.
+// The checks of the principal stay so that a proof never serves another
+// credential.
+func (h *Handler) checkRevealFresh(ctx context.Context, p identity.Principal, t *target) error {
+	if !h.freshGuard.Required(ctx) {
+		return nil
+	}
+
+	proof := t.proof
+	if proof == nil || p.Kind != identity.KindPerson || p.Credential != identity.CredentialSession ||
+		p.TokenID != "" || !sessionauth.Fresh(h.clock(), proof.at, proof.window) {
+		return errRevealStale
+	}
+
+	return nil
+}
+
+// recordReveal writes the audit entry of a reveal of the plan. The value path
+// is empty, because the reveal is of the whole document.
+func (h *Handler) recordReveal(r *http.Request, p identity.Principal, t *target, plan string) error {
+	ctx := r.Context()
+	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
+
+	_, err := h.audit.Append(ctx, t.ns.Fence(), audit.Entry{
+		At: time.Now().UTC(), Namespace: t.ns.Name, Subject: p.Subject, IDPSubject: "", TokenID: p.TokenID,
+		Action: string(identity.ActionUnitReadSecrets), Object: t.obj.String(), Version: plan, ValuePath: "",
+		ValueCount: nil, Changes: nil, SourceIP: facts.SourceIP(), UserAgent: facts.UserAgent(),
+		Channel: facts.Channel(), Kind: audit.KindReveal, Outcome: audit.OutcomeSuccess,
+		RequestID: facts.RequestID(), ObjectID: t.obj.UnitID(), PrevHash: "", Hash: "", Sequence: 0,
+		FenceVersion: 0, Reason: "plain values of the plan of job " + string(t.job.ID),
+		PrincipalKind: string(p.Kind), JobID: p.JobID, Origin: nil,
+	})
+	if err != nil {
+		faultlog.LogFault(ctx, h.logger, "reveal audit append failed", faultlog.Cause(err), "reveal.audit")
+
+		if h.onAuditFailure != nil {
+			h.onAuditFailure()
+		}
+
+		return errRevealAudit
+	}
+
+	return nil
+}

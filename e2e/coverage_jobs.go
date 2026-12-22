@@ -97,6 +97,10 @@ func jobAllowEntries() []AllowEntry {
 			CoveringTest: test, Reason: why,
 		},
 		{
+			Method: http.MethodPost, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/plan/reveal",
+			CoveringTest: test, Reason: why,
+		},
+		{
 			Method: http.MethodPost, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel",
 			CoveringTest: actionsTest, Reason: actionsWhy,
 		},

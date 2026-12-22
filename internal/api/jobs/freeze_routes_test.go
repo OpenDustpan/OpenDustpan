@@ -302,7 +302,7 @@ func newFreezeFixture(t *testing.T, holds ...string) freezeFixture {
 		Namespaces:  namespaces,
 		Jobs:        newFakeJobs(),
 		Units:       nil,
-		Artifacts:   nil, PlanReaders: nil,
+		Artifacts:   nil, PlanReaders: nil, PlanRevealers: nil,
 		Logs:           nil,
 		Cursors:        nil,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
