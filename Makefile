@@ -66,7 +66,9 @@ nolint-check: ## Fail when the lines added since BASE (default origin/main) carr
 # The same build tags as .golangci.yml, so the e2e and upgrade packages are checked too.
 # soak and launcherpid1 check the soak run and the launcher PID 1 steps; make check runs neither.
 ANALYSIS_TAGS := e2e,upgrade,soak,launcherpid1
-NILAWAY_MOD   := go.uber.org/nilaway/cmd/nilaway@v0.0.0-20260918162853-acb8859b9031
+# A version before 2026-12-02 can drop an internal crash of nilaway without a
+# report, and the run then passes. Do not go back to one.
+NILAWAY_MOD   := go.uber.org/nilaway/cmd/nilaway@v0.0.0-20261207123437-be94db5d41cc
 GOVULNCHECK   := go run golang.org/x/vuln/cmd/govulncheck@v1.8.0
 
 # nilaway holds the whole program in memory. With the default GOGC it grew to

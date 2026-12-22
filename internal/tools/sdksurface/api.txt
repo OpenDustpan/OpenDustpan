@@ -2910,6 +2910,7 @@ func (*pkg/job.FrozenError).Unwrap() error
 func (*pkg/job.GateError).Error() string
 func (*pkg/job.GateError).Unwrap() error
 func (*pkg/job.Job).ClosedBy(v pkg/job.StateVersion) bool
+func (*pkg/job.Job).NewestPlanID() string
 func (*pkg/job.LogCapError).Error() string
 func (*pkg/job.LogCapError).Is(target error) bool
 func (*pkg/job.LogCaps).PlanChunk(j *pkg/job.Job, k pkg/job.StepKey, c pkg/job.ChunkReserve, newLog *pkg/job.LogRef, lookup func(version string, seq int) (pkg/job.ChunkRow, bool, error)) (pkg/job.ChunkPlan, error)
