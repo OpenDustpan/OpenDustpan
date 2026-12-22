@@ -4161,7 +4161,9 @@ func (pkg/trustrule.BundleID).Validate() error
 func (pkg/trustrule.ID).Validate() error
 func (pkg/trustrule.KeySet).Has(kid string) bool
 func (pkg/trustrule.KeySet).Len() int
+func (pkg/unitsettings.ApplyTiming).Check() error
 func (pkg/unitsettings.ApplyTiming).Valid() bool
+func (pkg/unitsettings.NamespaceDefaults).CheckTiming() error
 func (pkg/unitsettings.NamespaceDefaults).Validate() error
 func (pkg/workspace.ClientEncrypted).Encrypted() bool
 func (pkg/workspace.ClientEncrypted).Known() bool
@@ -5700,7 +5702,6 @@ func pkg/unitsettings.ChangeEntry(e pkg/audit.Entry, old *pkg/unitsettings.Setti
 func pkg/unitsettings.CheckConnection(connection string) error
 func pkg/unitsettings.CheckOverride(old *pkg/unitsettings.Settings, next *pkg/unitsettings.Settings, d pkg/unitsettings.NamespaceDefaults) error
 func pkg/unitsettings.CheckPool(pool string) error
-func pkg/unitsettings.CheckTiming(t pkg/unitsettings.ApplyTiming, forbidOverride bool) error
 func pkg/unitsettings.DefaultsEntry(e pkg/audit.Entry, old pkg/unitsettings.NamespaceDefaults, next pkg/unitsettings.NamespaceDefaults) pkg/audit.Entry
 func pkg/unitsettings.Equal(a *pkg/unitsettings.Settings, b *pkg/unitsettings.Settings) bool
 func pkg/unitsettings.Marshal(s *pkg/unitsettings.Settings) ([]byte, error)

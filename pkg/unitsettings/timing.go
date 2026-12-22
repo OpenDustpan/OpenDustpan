@@ -39,14 +39,24 @@ func (e *OverrideError) Unwrap() error { return ErrOverrideForbidden }
 // Valid reports whether t is a known apply timing. An empty timing is not one.
 func (t ApplyTiming) Valid() bool { return t == ApplyPostMerge || t == ApplyPreMerge }
 
-// CheckTiming returns an error that wraps ErrInvalid for a timing that is neither
-// empty nor a known one, and for a level that forbids overrides of no timing.
-func CheckTiming(t ApplyTiming, forbidOverride bool) error {
+// Check returns an error that wraps ErrInvalid for a timing that is neither empty nor
+// a known one.
+func (t ApplyTiming) Check() error {
 	if t != "" && !t.Valid() {
 		return fmt.Errorf("%w: the apply timing must be %q or %q", ErrInvalid, ApplyPostMerge, ApplyPreMerge)
 	}
 
-	if forbidOverride && t == "" {
+	return nil
+}
+
+// CheckTiming returns an error that wraps ErrInvalid for a bad timing of d, and for
+// defaults that forbid overrides of no timing.
+func (d NamespaceDefaults) CheckTiming() error {
+	if err := d.ApplyTiming.Check(); err != nil {
+		return err
+	}
+
+	if d.ForbidTimingOverride && d.ApplyTiming == "" {
 		return fmt.Errorf("%w: set an apply timing to forbid overrides of it", ErrInvalid)
 	}
 

@@ -99,12 +99,18 @@ func checkStagedUnitDefaults(ctx context.Context, pool pgQuerier, staging string
 		var (
 			namespace *string
 			poolID    string
-			timing    string
-			forbid    bool
+			defaults  unitsettings.NamespaceDefaults
 			version   int64
 		)
 
-		if scanErr := rows.Scan(&namespace, &poolID, &timing, &forbid, &version); scanErr != nil {
+		scanErr := rows.Scan(
+			&namespace,
+			&poolID,
+			&defaults.ApplyTiming,
+			&defaults.ForbidTimingOverride,
+			&version,
+		)
+		if scanErr != nil {
 			return fmt.Errorf("read staged unit defaults: %w", backup.ErrExportRead)
 		}
 
@@ -117,7 +123,7 @@ func checkStagedUnitDefaults(ctx context.Context, pool pgQuerier, staging string
 				backup.ErrCorrupt)
 		}
 
-		if timingErr := unitsettings.CheckTiming(unitsettings.ApplyTiming(timing), forbid); timingErr != nil {
+		if timingErr := defaults.CheckTiming(); timingErr != nil {
 			return fmt.Errorf("staged unit defaults of %q are not valid: %w: %w", *namespace, timingErr,
 				backup.ErrCorrupt)
 		}

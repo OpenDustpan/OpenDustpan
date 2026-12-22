@@ -111,7 +111,7 @@ func checkUnitDefaultsTiming(value any) error {
 		return fmt.Errorf("unit defaults row has no apply timing: %w: %w", unitsettings.ErrInvalid, ErrCorrupt)
 	}
 
-	if err := unitsettings.CheckTiming(unitsettings.ApplyTiming(timing), false); err != nil {
+	if err := unitsettings.ApplyTiming(timing).Check(); err != nil {
 		return fmt.Errorf("unit defaults row has an invalid apply timing: %w: %w", unitsettings.ErrInvalid, ErrCorrupt)
 	}
 

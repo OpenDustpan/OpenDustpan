@@ -245,12 +245,7 @@ func Write(
 		return *old, nil, nil
 	}
 
-	defaults, err := ReadDefaults(ctx, tx, ns)
-	if err != nil {
-		return zero(), nil, err
-	}
-
-	if err = unitsettings.CheckOverride(old, s, defaults); err != nil {
+	if err := checkOverride(ctx, tx, old, s); err != nil {
 		return zero(), nil, err
 	}
 
@@ -279,6 +274,17 @@ func Write(
 	}
 
 	return next, &entry, nil
+}
+
+// checkOverride refuses an apply timing in next that the defaults of its namespace
+// forbid. It reads the defaults in the transaction of the write.
+func checkOverride(ctx context.Context, tx Tx, old, next *unitsettings.Settings) error {
+	defaults, err := ReadDefaults(ctx, tx, next.Unit.Namespace())
+	if err != nil {
+		return err
+	}
+
+	return unitsettings.CheckOverride(old, next, defaults)
 }
 
 // versionMismatch reports whether expected is not the version of the stored

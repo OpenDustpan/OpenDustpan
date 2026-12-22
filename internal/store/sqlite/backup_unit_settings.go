@@ -107,12 +107,18 @@ FROM unit_defaults AS d LEFT JOIN namespaces AS n ON n.id = d.namespace_id`
 		var (
 			namespace sql.NullString
 			pool      string
-			timing    string
-			forbid    bool
+			defaults  unitsettings.NamespaceDefaults
 			version   int64
 		)
 
-		if scanErr := rows.Scan(&namespace, &pool, &timing, &forbid, &version); scanErr != nil {
+		scanErr := rows.Scan(
+			&namespace,
+			&pool,
+			&defaults.ApplyTiming,
+			&defaults.ForbidTimingOverride,
+			&version,
+		)
+		if scanErr != nil {
 			return fmt.Errorf("read staged unit defaults: %w", backup.ErrExportRead)
 		}
 
@@ -125,7 +131,7 @@ FROM unit_defaults AS d LEFT JOIN namespaces AS n ON n.id = d.namespace_id`
 				backup.ErrCorrupt)
 		}
 
-		if timingErr := unitsettings.CheckTiming(unitsettings.ApplyTiming(timing), forbid); timingErr != nil {
+		if timingErr := defaults.CheckTiming(); timingErr != nil {
 			return fmt.Errorf("staged unit defaults of %q are not valid: %w: %w", namespace.String, timingErr,
 				backup.ErrCorrupt)
 		}

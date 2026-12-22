@@ -57,7 +57,7 @@ func (s *Settings) validateFields() error {
 		return err
 	}
 
-	if err := CheckTiming(s.ApplyTiming, false); err != nil {
+	if err := s.ApplyTiming.Check(); err != nil {
 		return err
 	}
 
@@ -187,7 +187,7 @@ func (d NamespaceDefaults) Validate() error {
 		return err
 	}
 
-	return CheckTiming(d.ApplyTiming, d.ForbidTimingOverride)
+	return d.CheckTiming()
 }
 
 func orDefault(v, def string) string {
