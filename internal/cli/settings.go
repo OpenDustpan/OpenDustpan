@@ -794,7 +794,7 @@ var Settings = []*Setting{
 	),
 	stringSetting(
 		"output", "", "",
-		"print the server answer as json, unchanged",
+		"the value json prints the result as json",
 		referenceNone,
 	),
 	stringSetting(

@@ -245,6 +245,11 @@ func TestJobPlanNamesTheErrorOfTheServer(t *testing.T) {
 	}})
 	got := runCommand(t, "job plan", planArgs(srv.URL, planJob), "variable")
 	checkCollectionResult(t, got, "", "the job has no complete plan")
+
+	// The names in the command are right, so the command must not doubt them.
+	if strings.Contains(got.Error, "check the namespace") {
+		t.Errorf("the error of a job with no plan doubts the names: %+v", got)
+	}
 }
 
 // hostilePlan returns a page that holds the JSON text in each place that a plan
