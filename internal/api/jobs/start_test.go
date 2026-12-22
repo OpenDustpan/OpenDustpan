@@ -14,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/api/refusal/refusaltest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -803,6 +804,34 @@ func TestStartDeniedWritesTheAuditEntry(t *testing.T) {
 	}
 }
 
+// TestStartRecordsEachRefusedStart proves that a refused start writes the entry
+// that the other routes write for the same refusal.
+func TestStartRecordsEachRefusedStart(t *testing.T) {
+	t.Parallel()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "net")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	refusaltest.RunStart(t, unit, func(t *testing.T, err error) []audit.Entry {
+		t.Helper()
+
+		starter := newFakeStarter(t)
+		starter.err = err
+		entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+
+		post(
+			t,
+			newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, entries),
+			testToken,
+			goodBody,
+		)
+
+		return entries.entries
+	})
+}
+
 // TestStartWritesNoDenialForOtherErrors proves a request that is not valid, a
 // key that names another request, and a failure of the server write no
 // denial entry.
@@ -827,8 +856,8 @@ func TestStartWritesNoDenialForOtherErrors(t *testing.T) {
 
 // TestStartWritesNoSecondDenialForARecordedRefusal proves that a refusal whose
 // denial entry the service already wrote keeps its answer and gets no second
-// entry from the handler. Remove the denialRecorded check of the start
-// handler and this test fails.
+// entry from the handler. Remove the check of the mark in refusal.Start and
+// this test fails.
 func TestStartWritesNoSecondDenialForARecordedRefusal(t *testing.T) {
 	t.Parallel()
 

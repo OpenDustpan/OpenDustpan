@@ -326,6 +326,12 @@ func (h *Handler) fireTrigger(w http.ResponseWriter, r *http.Request, p identity
 		return
 	}
 
+	if err = h.guard.CheckRepository(r, p, t.obj, in.Location.Repository); err != nil {
+		h.writeError(ctx, w, fmt.Errorf("%w: %w", trigger.ErrInvalid, err))
+
+		return
+	}
+
 	// A fire starts a job, which inserts a durable operation that only a
 	// worker runs.
 	if err = admit.Start(ctx, h.workers); err != nil {
@@ -381,22 +387,23 @@ func idempotencyKey(r *http.Request) (string, error) {
 	}
 }
 
-// recordFireRefusal keeps the manager's denial first, as in the HTTP answer.
-// The planner and executor return start refusals without an audit entry.
+// recordFireRefusal writes the audit entry of a fire that the server refused.
+// The manager names the action that it refused, and refusal.Start gives the
+// entry of a refusal of the job service.
 func (h *Handler) recordFireRefusal(r *http.Request, p identity.Principal, obj identity.Object, err error) {
-	if errors.Is(err, identity.ErrDenied) {
+	if _, ok := errors.AsType[*trigger.DeniedError](err); ok {
 		h.manageError(r, p, err)
 		return
 	}
 
-	answer, ok := classify(err)
-	if !ok || (answer.Code != errcode.RunnerPoolRequired && answer.Code != errcode.JobUnsupported) {
+	// The dispatcher wrote the entry of these refusals.
+	if errors.Is(err, trigger.ErrSaverDenied) || errors.Is(err, trigger.ErrRunAs) {
 		return
 	}
 
-	h.guard.Record(r.Context(), r, p, refusal.Denial{
-		Action: trigger.StartAction, Object: obj, Reason: answer.Code, ReasonWithin: nil, Window: 0,
-	})
+	if denial, ok := refusal.Start(err, obj); ok {
+		h.guard.Record(r.Context(), r, p, denial)
+	}
 }
 
 // recordSaveRefusal records a binding, pool or limit refusal. Only a limit

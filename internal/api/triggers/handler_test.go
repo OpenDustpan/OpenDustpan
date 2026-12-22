@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/api/refusal/refusaltest"
+	"opendustpan.org/opendustpan/internal/fakecred"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -634,52 +636,110 @@ func fireCases() []fireCase {
 	}
 }
 
-func TestFireStartDenial(t *testing.T) {
-	t.Parallel()
+// fireEntries fires the seeded trigger, whose start fails with err, and returns
+// the denied audit entries of the route.
+func fireEntries(t *testing.T, err error) []audit.Entry {
+	t.Helper()
+
+	store := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+	r := newRigGuarded(t, newAuthorizer(holdsAll()...), slog.New(slog.DiscardHandler), nil,
+		guardOptions{records: store, limiter: writingLimiter()})
+	seed(r)
+	r.disp.err = err
+
+	do(t, r, http.MethodPost, basePath+"/trg-seed/fire", "")
+
+	return store.denied()
+}
+
+func fireUnit(t *testing.T) identity.Object {
+	t.Helper()
 
 	obj, err := identity.UnitObject("opentofu", "acme", "net")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	denied := &trigger.DeniedError{
-		Action: trigger.StartAction,
-		Object: obj.WithUnitID(netID),
-		Cause:  runner.ErrPoolRequired,
+	return obj.WithUnitID(netID)
+}
+
+// TestFireRecordsEachRefusedStart proves that a refused fire writes the entry
+// that the other routes write for the same refusal.
+func TestFireRecordsEachRefusedStart(t *testing.T) {
+	t.Parallel()
+
+	refusaltest.RunStart(t, fireUnit(t), fireEntries)
+}
+
+// TestFireRecordsARefusedRepository proves that a fire with a repository that no
+// start takes writes the entry of the other routes, and that the entry does not
+// hold the repository.
+func TestFireRecordsARefusedRepository(t *testing.T) {
+	t.Parallel()
+
+	for _, repo := range []string{
+		"https://127.0.0.1/a/b", fakecred.URL("https", "ada", "hunter2", "git.example.com", "/a/b"), "http://git.example.com/a/b", "git@host:a/b",
+	} {
+		store := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+		r := newRigGuarded(t, newAuthorizer(holdsAll()...), slog.New(slog.DiscardHandler), nil,
+			guardOptions{records: store, limiter: writingLimiter()})
+		seed(r)
+
+		status, _, _ := do(
+			t,
+			r,
+			http.MethodPost,
+			basePath+"/trg-seed/fire",
+			`{"location":{"repository":"`+repo+`","ref":"main"}}`,
+		)
+		if status != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want 400", repo, status)
+		}
+
+		got := store.denied()
+		if len(got) != 1 || got[0].Action != string(trigger.StartAction) || got[0].ObjectID != netID ||
+			!strings.HasPrefix(got[0].Reason, "the repository of the code location is not valid on POST ") ||
+			strings.Contains(got[0].Reason, repo) {
+			t.Errorf("%s: entries = %+v, want one for the repository", repo, got)
+		}
 	}
+}
+
+// TestFireStartDenial proves the entries of the refusals of the manager and the
+// dispatcher: one for the manager, and none for what the dispatcher recorded.
+func TestFireStartDenial(t *testing.T) {
+	t.Parallel()
 
 	for _, tc := range []struct {
-		name   string
-		err    error
-		reason string
+		name string
+		err  error
+		want int
 	}{
-		{"missing pool", fmt.Errorf("planner: %w", runner.ErrPoolRequired), "runner.pool-required"},
-		{"unsupported", job.ErrUnsupported, "job.unsupported"},
-		{"server failure", errDatabaseDown, ""},
-		{"denial takes precedence", denied, refusal.ReasonPolicy},
+		{
+			"the manager", &trigger.DeniedError{
+				Action: trigger.StartAction, Object: fireUnit(t), Cause: runner.ErrPoolRequired,
+			}, 1,
+		},
+		{
+			"the manager, for another action", &trigger.DeniedError{
+				Action: identity.ActionUnitManage, Object: fireUnit(t), Cause: identity.ErrDenied,
+			}, 1,
+		},
+		{"the saver", fmt.Errorf("%w: %w", trigger.ErrSaverDenied, identity.ErrDenied), 0},
+		{"the binding", fmt.Errorf("%w: %w", trigger.ErrRunAs, identity.ErrDenied), 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			store := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
-			r := newRigGuarded(t, newAuthorizer(holdsAll()...), slog.New(slog.DiscardHandler), nil,
-				guardOptions{records: store, limiter: writingLimiter()})
-			seed(r)
-			r.disp.err = tc.err
-
-			do(t, r, http.MethodPost, basePath+"/trg-seed/fire", "")
-			got := store.denied()
-
-			if tc.reason == "" {
-				if len(got) != 0 {
-					t.Fatalf("unexpected start denial: %+v", got)
-				}
-				return
+			got := fireEntries(t, tc.err)
+			if len(got) != tc.want {
+				t.Fatalf("entries = %+v, want %d", got, tc.want)
 			}
-			if len(got) != 1 || got[0].Outcome != audit.OutcomeDenied || got[0].ObjectID != netID ||
-				!strings.HasPrefix(got[0].Reason, tc.reason+" on POST ") ||
-				got[0].Namespace != "acme" || got[0].Action != string(trigger.StartAction) {
-				t.Fatalf("want one denied plan start with reason %q, got %+v", tc.reason, got)
+
+			denied, _ := errors.AsType[*trigger.DeniedError](tc.err)
+			if tc.want == 1 && (got[0].Action != string(denied.Action) || got[0].ObjectID != netID ||
+				!strings.HasPrefix(got[0].Reason, refusal.ReasonPolicy+" on POST ")) {
+				t.Fatalf("entry = %+v, want the refused action", got[0])
 			}
 		})
 	}

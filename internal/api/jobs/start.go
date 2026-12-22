@@ -17,16 +17,13 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/driftsvc"
-	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/access"
-	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
-	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 const (
@@ -140,11 +137,8 @@ func (h *Handler) startJob(w http.ResponseWriter, r *http.Request, p identity.Pr
 		// Every refusal of the start writes an audit entry, not only the
 		// refusal of the Authorizer: a policy, an agent mode, a freeze, a
 		// limit and a gate refuse the person too.
-		if reason, ok := refusalReason(err); ok && !denialRecorded(err) {
-			action, object := deniedTarget(err, req.Unit)
-			h.guard.Record(ctx, r, p, refusal.Denial{
-				Action: action, Object: object, Reason: reason, ReasonWithin: nil, Window: 0,
-			})
+		if denial, ok := refusal.Start(err, req.Unit); ok {
+			h.guard.Record(ctx, r, p, denial)
 		}
 
 		h.writeError(ctx, w, err)
@@ -172,138 +166,14 @@ func (h *Handler) startJob(w http.ResponseWriter, r *http.Request, p identity.Pr
 	h.answerStartedJob(ctx, w, http.StatusCreated, &j)
 }
 
-// denialRecorded reports whether the service already wrote the denial entry
-// of the refusal err. The handler then writes no second entry. An error
-// without this mark gets its entry from the handler.
-func denialRecorded(err error) bool {
-	_, ok := errors.AsType[*job.DenialRecordedError](err)
-
-	return ok
-}
-
-// deniedTarget returns the action and the object of the audit entry of the
-// refusal err of a start on unit: the action and the object that the
-// authorizer refused, for a *job.DeniedError, the start action of the planned
-// job on its unit, for a *job.StartRefusalError, and else the start of a plan
-// on unit, the action of the route.
-func deniedTarget(err error, unit identity.Object) (identity.Action, identity.Object) {
-	action, object := refusedTarget(err)
-	if action == "" {
-		return identity.ActionUnitRunPlan, unit
-	}
-
-	// Defense in depth: the service checks the actions on the unit of the
-	// request and on its namespace only, and plans the job on that unit. This
-	// check stays so that a refusal that names an object of another namespace
-	// never writes its entry into the audit log of that namespace.
-	if object.Namespace() != unit.Namespace() {
-		return identity.ActionUnitRunPlan, unit
-	}
-
-	return action, object
-}
-
-// refusedTarget returns the action and the object that the typed refusal in
-// err names, and an empty action when err holds none.
-func refusedTarget(err error) (identity.Action, identity.Object) {
-	if denied, ok := errors.AsType[*job.DeniedError](err); ok {
-		return denied.Action, denied.Object
-	}
-
-	if refused, ok := errors.AsType[*job.StartRefusalError](err); ok {
-		return refused.Action, refused.Object
-	}
-
-	return "", identity.Object{}
-}
-
 // Reasons of the audit entries of the refusals of a start. The entry never
 // holds the text of the error.
 const (
-	reasonPolicyDenied = "policy denied the job"
-	reasonAgentDenied  = "an agent cannot do this"
-	reasonFrozen       = "a change freeze is active"
-	reasonNoFreeze     = "the server cannot read the freezes"
+	reasonAgentDenied = "an agent cannot do this"
 	// reasonBreakGlassReason is the reason of the entry of a break-glass start
 	// whose reason is not valid.
 	reasonBreakGlassReason = "the break-glass reason is not valid"
-	reasonLimit            = "too many open jobs"
-	reasonGate             = "an enforced gate covers the unit"
-	reasonUnsupported      = "the server cannot start this job"
-	reasonUnavailable      = "the approval defaults need more than a job enforces"
-	reasonNoSourceFilter   = "the server cannot read the source filter"
-	// reasonLocation is the reason of the entry of a start whose code location
-	// names a repository that the server refuses.
-	reasonLocation = "the repository of the code location is not valid"
 )
-
-// refusalReason returns the reason for the audit entry of err, and false for
-// an error that is not a refusal of the server: a request that is not valid,
-// a failure of the server and a replay conflict write no denial entry. The one
-// exception is a server that cannot read the freezes: the start fails closed
-// with status 500, and the entry records that the start was refused.
-func refusalReason(err error) (string, bool) {
-	if reason, ok := enforcedGateReason(err); ok {
-		return reason, true
-	}
-
-	switch {
-	case errors.Is(err, identity.ErrDenied):
-		return refusal.ReasonPolicy, true
-	case errors.Is(err, job.ErrGateEnforced):
-		return reasonGate, true
-	case errors.Is(err, job.ErrPolicyDenied):
-		return reasonPolicyDenied, true
-	case errors.Is(err, job.ErrAgentDenied):
-		return reasonAgentDenied, true
-	case errors.Is(err, job.ErrFrozen):
-		return reasonFrozen, true
-	case errors.Is(err, job.ErrLimit):
-		return reasonLimit, true
-	case errors.Is(err, runner.ErrPoolRequired):
-		return errcode.RunnerPoolRequired, true
-	case errors.Is(err, job.ErrUnsupported):
-		return reasonUnsupported, true
-	default:
-		return failClosedReason(err)
-	}
-}
-
-// failClosedReason returns the reason for the audit entry of a start that
-// fails closed because the server cannot read or decide a rule, and false for
-// any other error.
-func failClosedReason(err error) (string, bool) {
-	switch {
-	case errors.Is(err, job.ErrNoFreezeStore):
-		// The gate fails closed, so the refusal of the start is in the audit
-		// log.
-		return reasonNoFreeze, true
-	case errors.Is(err, gate.ErrUnavailable):
-		// The start fails closed, so the denial is in the audit log.
-		return reasonUnavailable, true
-	case errors.Is(err, job.ErrSourceFilterUnavailable):
-		// The start fails closed, so the denial is in the audit log.
-		return reasonNoSourceFilter, true
-	default:
-		return "", false
-	}
-}
-
-// enforcedGateReason returns the reason for the audit entry of an enforced
-// gate, with the IDs of its gates, and false for an error that names none.
-func enforcedGateReason(err error) (string, bool) {
-	var gates *job.GateError
-	if !errors.As(err, &gates) {
-		return "", false
-	}
-
-	ids := make([]string, 0, len(gates.Gates))
-	for _, g := range gates.Gates {
-		ids = append(ids, g.ID)
-	}
-
-	return reasonGate + ": " + strings.Join(ids, ", "), true
-}
 
 // idempotencyKey returns the key of the request, or "" for a request with no
 // key. A key that is not valid, or a second key, is an error.
@@ -475,8 +345,8 @@ func (h *Handler) startRequest(r *http.Request, t *target, b *startBody, key str
 
 	// The pool and the code location decide which hosts run which code. The
 	// body may name them, and the service then checks the extra actions:
-	// namespace:manage-runners for a pool and unit:define-steps for a
-	// location. Without them the server takes the only job pool of the
+	// namespace:manage-runners for a pool, unit:define-steps for a location and
+	// namespace:use-git-host-connection for its connection. Without them the server takes the only job pool of the
 	// namespace, and refuses a unit with no code location.
 	var loc job.Location
 	if l := b.Location; l != nil {
@@ -501,7 +371,7 @@ func (h *Handler) startRequest(r *http.Request, t *target, b *startBody, key str
 func (h *Handler) refusalsOf(
 	r *http.Request, p identity.Principal, req job.StartRequest, b *startBody,
 ) (job.StartRequest, error) {
-	if err := h.checkLocation(r, p, req.Unit, b); err != nil {
+	if err := h.guard.CheckRepository(r, p, req.Unit, req.Location.Repository); err != nil {
 		return job.StartRequest{}, err
 	}
 
@@ -527,30 +397,6 @@ func (h *Handler) authorizeStart(r *http.Request, p identity.Principal, req *job
 	return h.guard.Authorize(r.Context(), r, p, needs[0].Action, req.Unit)
 }
 
-// checkLocation refuses a code location whose repository job.CheckRepository
-// refuses, for example a URL with credentials or with an address as its host.
-// The refusal writes an audit entry, like each other refusal of the start. The
-// entry holds a fixed reason and never the repository.
-//
-// Defense in depth: the planner of the job service checks the whole code
-// location. This check stays so that a repository with credentials is refused
-// at the boundary, before any other layer holds it.
-func (h *Handler) checkLocation(r *http.Request, p identity.Principal, unit identity.Object, b *startBody) error {
-	if b.Location == nil {
-		return nil
-	}
-
-	if err := job.CheckRepository(b.Location.Repository); err != nil {
-		h.guard.Record(r.Context(), r, p, refusal.Denial{
-			Action: identity.ActionUnitRunPlan, Object: unit, Reason: reasonLocation, ReasonWithin: nil, Window: 0,
-		})
-
-		return fmt.Errorf("location: %w", err)
-	}
-
-	return nil
-}
-
 // breakGlassOf applies withBreakGlass. A refused break-glass reason writes an
 // audit entry, like each other refusal of the start.
 func (h *Handler) breakGlassOf(
@@ -558,7 +404,7 @@ func (h *Handler) breakGlassOf(
 ) (job.StartRequest, error) {
 	out, err := withBreakGlass(req, b)
 	if err != nil {
-		action, object := deniedTarget(err, req.Unit)
+		action, object := refusal.StartTarget(err, req.Unit)
 		h.guard.Record(r.Context(), r, p, refusal.Denial{
 			Action: action, Object: object, Reason: reasonBreakGlassReason, ReasonWithin: nil, Window: 0,
 		})
