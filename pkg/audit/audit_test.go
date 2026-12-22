@@ -626,3 +626,43 @@ func TestValidateRefusesHostileUserAgents(t *testing.T) {
 		})
 	}
 }
+
+// TestCheckObjectID proves the form of an object ID that a list filters on.
+func TestCheckObjectID(t *testing.T) {
+	t.Parallel()
+
+	for id, valid := range map[string]bool{
+		"stk-0123456789abcdefghij":                true,
+		"cho-abcdefghijklmnopqrstuvwxyz":          true,
+		strings.Repeat("a", audit.MaxObjectIDLen): true,
+		"":    false,
+		"-a":  false,
+		"a b": false,
+		"a\n": false,
+		"a'":  false,
+		strings.Repeat("a", audit.MaxObjectIDLen+1): false,
+	} {
+		err := audit.CheckObjectID(id)
+		if valid && err != nil || !valid && !errors.Is(err, audit.ErrInvalidFilter) {
+			t.Errorf("CheckObjectID(%q) = %v, want valid %t", id, err, valid)
+		}
+	}
+}
+
+// TestValidateObjectIDLength proves that an entry holds an object ID of at most
+// MaxEntryObjectIDLen bytes.
+func TestValidateObjectIDLength(t *testing.T) {
+	t.Parallel()
+
+	e := testEntry()
+
+	e.ObjectID = strings.Repeat("a", audit.MaxEntryObjectIDLen)
+	if err := e.Validate(); err != nil {
+		t.Fatalf("the longest object ID: %v", err)
+	}
+
+	e.ObjectID += "a"
+	if err := e.Validate(); !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("an object ID over the limit: err = %v, want %v", err, audit.ErrInvalidEntry)
+	}
+}
