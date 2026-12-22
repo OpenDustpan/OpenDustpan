@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/tofuhttp"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -996,6 +997,12 @@ func TestRefusedUnlockedWriteIsAudited(t *testing.T) {
 				workspace.OverrideUnlocked, "write refused: the unlocked-write switch is off",
 			),
 			wantStatus: http.StatusForbidden,
+			wantAction: string(identity.ActionUnitWriteUnlocked),
+		},
+		{
+			name:       "manual lock",
+			err:        fmt.Errorf("%w: %w", workspace.ErrLocked, manuallock.ErrLocked),
+			wantStatus: http.StatusLocked,
 			wantAction: string(identity.ActionUnitWriteUnlocked),
 		},
 		{

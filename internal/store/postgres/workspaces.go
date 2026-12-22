@@ -1331,14 +1331,15 @@ func checkUnlockedWrite(ctx context.Context, q *db.Queries, wrow db.Workspace) e
 // unlocked write holds no tool lock, so no phase of a job passes the manual
 // lock. The check runs in the transaction of the write, so a manual lock that
 // commits after the check of the service, or between the declare and the
-// finalize, is still seen. A lock that cannot be read refuses the write.
+// finalize, is still seen. The check fails closed: a read that fails, or a
+// workspace that the inventory does not hold, refuses the write.
 //
 // Defense in depth: the service checks the manual lock before it declares the
 // version. This check does not rely on it.
 func refuseUnlockedWriteUnderManualLock(ctx context.Context, q *db.Queries, wrow db.Workspace) error {
-	unit := collection.UnitRef{Namespace: namespace.Name(wrow.Namespace), Tool: inventoryToolOpenTofu, Name: wrow.Name}
+	ns := namespace.Name(wrow.Namespace)
 
-	locks, err := coveringLocks(ctx, q, unit)
+	locks, err := coveringLocksOfUnitID(ctx, q, ns, wrow.ID)
 	if errors.Is(err, manuallock.ErrNotLocked) {
 		return nil
 	}
@@ -1356,8 +1357,10 @@ func refuseUnlockedWriteUnderManualLock(ctx context.Context, q *db.Queries, wrow
 		return fmt.Errorf("select manual lock of workspace: %w", err)
 	}
 
+	unit := collection.UnitRef{Namespace: ns, Tool: inventoryToolOpenTofu, Name: wrow.Name}
+
 	return fmt.Errorf("%w: %w", workspace.ErrLocked, &manuallock.LockedError{
-		Lock: lock, Unit: unit, Noun: lockNounWorkspace, Name: unit.Namespace.String() + "/" + unit.Name,
+		Lock: lock, Unit: unit, Noun: lockNounWorkspace, Name: ns.String() + "/" + wrow.Name,
 	})
 }
 

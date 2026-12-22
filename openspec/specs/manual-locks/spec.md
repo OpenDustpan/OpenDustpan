@@ -78,7 +78,7 @@ The store SHALL refuse a write that takes a new tool lock on a workspace while a
 
 ### Requirement: An unlocked OpenTofu state write meets a manual lock in the transaction of the write
 
-The store SHALL refuse the declare and the finalize of a state write that holds no tool lock while a manual lock covers the workspace, on the workspace, on its collection or on its namespace, each in its own transaction. The refusal SHALL match `workspace.ErrLocked` and `manuallock.ErrLocked`. No job phase SHALL pass it, because the write holds no tool lock.
+The store SHALL refuse the declare and the finalize of a state write that holds no tool lock while a manual lock covers the workspace, on the workspace, on its collection or on its namespace, each in its own transaction. The refusal SHALL match `workspace.ErrLocked` and `manuallock.ErrLocked`. No job phase SHALL pass it, because the write holds no tool lock. The store SHALL also refuse the write when it cannot read the locks and when the inventory does not hold the workspace. The API SHALL write a denied audit entry with the action `unit:write-unlocked` for the refusal, and the entry SHALL NOT hold the reason text of the lock.
 
 #### Scenario: a manual lock between the declare and the finalize
 - **WHEN** a manual lock covers the workspace after the declare of an unlocked write

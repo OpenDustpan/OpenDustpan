@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -559,6 +560,9 @@ func (h *Handler) writeUploadError(w http.ResponseWriter, r *http.Request, id wo
 		// The job wrote an instance that its claim does not hold: a denial
 		// of the verified holder, not only a bad document.
 		code, reason = errcode.StateVersionInvalid, cause.Error()
+	case errors.Is(cause, manuallock.ErrLocked):
+		// A manual lock that came after an unlocked declare stops its upload.
+		code, reason = errcode.LockLocked, tofuunit.ReasonManualLock
 	case errors.Is(cause, workspace.ErrUploadDenied):
 		// A verified capability refusal: code and reason keep their values.
 	default:

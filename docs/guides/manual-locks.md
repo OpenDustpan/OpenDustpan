@@ -380,6 +380,12 @@ lock stays. Read the lock again, then decide again.
 
 ## Audit
 
+A state write of OpenTofu without the tool lock that a manual lock stops writes
+a denied entry with the action `unit:write-unlocked`. The server records the use
+of the unlocked-write switch before it writes the state. When a lock arrives
+during the write, the audit log can thus hold that entry and the denied entry
+for one write. The denied entry says that the server did not keep the state.
+
 Each lock and each removal writes an audit entry in the same transaction as the
 change. The entry names the person, the action, the object and the reason. A
 removal names the holder, the reason and the time of the lock that it ends.
