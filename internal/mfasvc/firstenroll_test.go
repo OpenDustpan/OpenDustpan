@@ -8,6 +8,7 @@ import (
 	"opendustpan.org/opendustpan/internal/webauthntest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // firstPasskey is a passkey service that takes the enrollment codes of a TOTP
@@ -19,7 +20,7 @@ func newFirstPasskey(t *testing.T) firstPasskey {
 
 	f := newTOTPFixture(t, nil)
 
-	first, err := mfasvc.NewFirstEnrollment(f.store, f.store, f.codes)
+	first, err := mfasvc.NewFirstEnrollment(f.store, f.store, f.store, f.codes)
 	if err != nil {
 		t.Fatalf("first enrollment: %v", err)
 	}
@@ -96,8 +97,12 @@ func TestFirstPasskeyWithCode(t *testing.T) {
 	f := newFirstPasskey(t)
 	code := mustIssue(t, f.codes, f.admin).Text
 
-	if err := f.finish(t, f.stale(t), ""); !errors.Is(err, mfasvc.ErrSecondFactorFailed) {
-		t.Fatalf("no code: err = %v, want ErrSecondFactorFailed", err)
+	if err := f.finish(t, f.stale(t), ""); !errors.Is(err, mfa.ErrFreshStep) {
+		t.Fatalf("no code: err = %v, want ErrFreshStep", err)
+	}
+
+	if refused := f.entries(t, mfasvc.ActionEnrollmentCodeRefused); len(refused) != 0 {
+		t.Fatalf("refused codes = %d, want 0: no code is not a wrong code", len(refused))
 	}
 
 	if err := f.finish(t, f.stale(t), "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YA"); !errors.Is(err, mfasvc.ErrSecondFactorFailed) {
@@ -163,7 +168,7 @@ func TestFirstPasskeyFailsClosed(t *testing.T) {
 
 	f := newFirstPasskey(t)
 
-	first, err := mfasvc.NewFirstEnrollment(downPasskeys{}, f.store, f.codes)
+	first, err := mfasvc.NewFirstEnrollment(downPasskeys{}, f.store, f.store, f.codes)
 	if err != nil {
 		t.Fatalf("first enrollment: %v", err)
 	}
@@ -204,12 +209,52 @@ func TestNewFirstEnrollmentNeedsEachPort(t *testing.T) {
 	f := newTOTPFixture(t, nil)
 
 	for name, build := range map[string]func() error{
-		"passkeys": func() error { _, err := mfasvc.NewFirstEnrollment(nil, f.store, f.codes); return err },
-		"TOTP":     func() error { _, err := mfasvc.NewFirstEnrollment(f.store, nil, f.codes); return err },
-		"codes":    func() error { _, err := mfasvc.NewFirstEnrollment(f.store, f.store, nil); return err },
+		"passkeys": func() error { _, err := mfasvc.NewFirstEnrollment(nil, f.store, f.store, f.codes); return err },
+		"TOTP":     func() error { _, err := mfasvc.NewFirstEnrollment(f.store, nil, f.store, f.codes); return err },
+		"persons":  func() error { _, err := mfasvc.NewFirstEnrollment(f.store, f.store, nil, f.codes); return err },
+		"codes":    func() error { _, err := mfasvc.NewFirstEnrollment(f.store, f.store, f.store, nil); return err },
 	} {
 		if err := build(); !errors.Is(err, mfasvc.ErrMissingDependency) {
 			t.Errorf("no %s: err = %v, want ErrMissingDependency", name, err)
 		}
+	}
+}
+
+// TestFirstPasskeyOfBreakGlassIsRefused proves the check of the service alone:
+// the account holds no factor here, so no other check refuses it. A person that
+// cannot be read is refused too.
+func TestFirstPasskeyOfBreakGlassIsRefused(t *testing.T) {
+	t.Parallel()
+
+	var glass principal.Principal
+	glass.ID, glass.Kind, glass.BreakGlass = alice, principal.KindPerson, true
+
+	for name, tc := range map[string]struct {
+		persons fixedPerson
+		want    error
+	}{
+		"break-glass account":  {persons: fixedPerson{err: nil, person: glass}, want: mfasvc.ErrBreakGlassFactor},
+		"the persons are down": {persons: fixedPerson{err: errStoreDown, person: glass}, want: mfa.ErrUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFirstPasskey(t)
+
+			first, err := mfasvc.NewFirstEnrollment(f.store, f.store, tc.persons, f.codes)
+			if err != nil {
+				t.Fatalf("first enrollment: %v", err)
+			}
+
+			f.fixture.svc.AllowFirstEnrollment(first)
+
+			if _, err = f.fixture.svc.BeginRegistration(t.Context(), f.stale(t), personOf(alice)); !errors.Is(err, tc.want) {
+				t.Fatalf("begin: err = %v, want %v", err, tc.want)
+			}
+
+			if refused := f.entries(t, mfasvc.ActionAddRefused); len(refused) != 1 {
+				t.Fatalf("refusal entries = %d, want 1", len(refused))
+			}
+		})
 	}
 }

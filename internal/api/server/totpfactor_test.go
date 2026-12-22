@@ -86,7 +86,7 @@ func newTOTPFactorFixtureWith(t *testing.T, on *atomic.Bool) accessFixture {
 
 		in.TOTPEnrollment = svc
 
-		first, err := mfasvc.NewFirstEnrollment(st, st, codes)
+		first, err := mfasvc.NewFirstEnrollment(st, st, st, codes)
 		if err != nil {
 			t.Fatalf("first enrollment: %v", err)
 		}

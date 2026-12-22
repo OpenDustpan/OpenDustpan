@@ -114,7 +114,8 @@ enrollment code in place of it: see the
 The begin then needs no fresh step and no code. The finish needs the
 code. The server takes the code only after the response passed each check, so a
 ceremony that fails costs no code. A wrong code answers 403 with
-`mfa.second-factor-failed` and counts in the lock of the factors.
+`mfa.second-factor-failed` and counts in the lock of the factors. A finish with
+no code answers 403 with `mfa.fresh-step-required` and counts nothing.
 
 ## List the passkeys
 
@@ -280,6 +281,7 @@ client selects its text from `errorCode`.
 | --- | --- | --- |
 | 400 | `request.body-invalid` | The body is not one JSON object with the known fields |
 | 400 | `mfa.passkey-invalid` | The name is not valid, or a value of the response is not valid |
+| 400 | `mfa.factor-invalid` | A break-glass account asks to add its first passkey with an enrollment code |
 | 400 | `mfa.ceremony-not-open` | No open ceremony has the challenge of the response: it expired, it was used already, or it never existed |
 | 400 | `mfa.ceremony-failed` | The response failed a check of the protocol: the origin, the relying party ID, the signature, a flag or the user verification |
 | 400 | `mfa.break-glass-reason-required` | The sign-in of a break-glass account has no reason, or the reason is not valid text |

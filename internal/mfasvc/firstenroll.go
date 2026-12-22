@@ -15,17 +15,20 @@ import (
 type FirstEnrollment struct {
 	passkeys passkeyReader
 	totp     stepup.TOTPStore
+	persons  personReader
 	codes    CodeUser
 }
 
 // NewFirstEnrollment returns a FirstEnrollment. It returns ErrMissingDependency for a
 // dependency that is nil.
-func NewFirstEnrollment(passkeys passkeyReader, factors stepup.TOTPStore, codes CodeUser) (*FirstEnrollment, error) {
-	if passkeys == nil || factors == nil || codes == nil {
-		return nil, fmt.Errorf("%w: passkeys, TOTP store or enrollment codes", ErrMissingDependency)
+func NewFirstEnrollment(
+	passkeys passkeyReader, factors stepup.TOTPStore, persons personReader, codes CodeUser,
+) (*FirstEnrollment, error) {
+	if passkeys == nil || factors == nil || persons == nil || codes == nil {
+		return nil, fmt.Errorf("%w: passkeys, TOTP store, persons or enrollment codes", ErrMissingDependency)
 	}
 
-	return &FirstEnrollment{passkeys: passkeys, totp: factors, codes: codes}, nil
+	return &FirstEnrollment{passkeys: passkeys, totp: factors, persons: persons, codes: codes}, nil
 }
 
 // AllowFirstEnrollment makes the service accept an enrollment code for the first
@@ -68,6 +71,19 @@ func (s *Service) checkProof(ctx context.Context, a *Actor, refused target) erro
 		return s.refuse(ctx, a.Entry, refused, "no fresh step", mfa.ErrFreshStep)
 	}
 
+	p, err := s.first.persons.GetPrincipal(ctx, a.PrincipalID)
+	if err != nil {
+		return s.refuse(ctx, a.Entry, refused, "the person cannot be read",
+			fmt.Errorf("%w: read the person: %w", mfa.ErrUnavailable, err))
+	}
+
+	// Defense in depth: the store issues no code for a break-glass account, and
+	// such an account has a passkey, so it needs a fresh step. This check does
+	// not rely on them.
+	if p.BreakGlass {
+		return s.refuse(ctx, a.Entry, refused, "the person is a break-glass account", ErrBreakGlassFactor)
+	}
+
 	return nil
 }
 
@@ -83,6 +99,12 @@ func (s *Service) useCode(ctx context.Context, a *Actor, refused target, code st
 	// codes. This check stays so that no path adds a passkey without a proof.
 	if s.first == nil {
 		return s.refuse(ctx, a.Entry, refused, "no fresh step", mfa.ErrFreshStep)
+	}
+
+	// A request with no code gives no proof. It is not a wrong code, so it does
+	// not count against the open code.
+	if code == "" {
+		return s.refuse(ctx, a.Entry, refused, "no fresh step and no enrollment code", mfa.ErrFreshStep)
 	}
 
 	return s.first.codes.Use(ctx, a, code)

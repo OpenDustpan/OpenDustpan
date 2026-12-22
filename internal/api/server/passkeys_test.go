@@ -559,14 +559,17 @@ type fakePasskeys struct {
 	actors  []mfasvc.Actor
 	people  []mfa.Person
 	removed []string
+	// first and firstErr are the answer of MayAddFirst.
+	firstErr error
+	first    bool
 }
 
 func (p *fakePasskeys) BeginRegistration(_ context.Context, a mfasvc.Actor, person mfa.Person) ([]byte, error) {
 	return []byte(`{"publicKey":{}}`), p.record(a, person)
 }
 
-// MayAddFirst answers no: each registration of the fake needs a fresh step.
-func (p *fakePasskeys) MayAddFirst(context.Context, string) (bool, error) { return false, nil }
+// MayAddFirst answers no by default: each registration then needs a fresh step.
+func (p *fakePasskeys) MayAddFirst(context.Context, string) (bool, error) { return p.first, p.firstErr }
 
 func (p *fakePasskeys) FinishRegistration(
 	_ context.Context, a mfasvc.Actor, person mfa.Person, in mfasvc.NewPasskey,
@@ -643,7 +646,7 @@ func (p *fakePasskeys) record(a mfasvc.Actor, person mfa.Person) error {
 
 // newFakePasskeys returns a fake service that answers err.
 func newFakePasskeys(err error) *fakePasskeys {
-	return &fakePasskeys{mu: sync.Mutex{}, err: err, calls: 0, actors: nil, people: nil, removed: nil}
+	return &fakePasskeys{mu: sync.Mutex{}, err: err, calls: 0, actors: nil, people: nil, removed: nil, first: false, firstErr: nil}
 }
 
 // newFakePasskeyFixture returns the fixture with the fake service.
@@ -790,6 +793,7 @@ func TestPasskeyErrorAnswers(t *testing.T) {
 		errCode string
 	}{
 		{"wrong person", mfa.ErrWrongPerson, "finish", http.StatusForbidden, errcode.MFACeremonyWrongPerson},
+		{"break-glass account", mfasvc.ErrBreakGlassFactor, "begin", http.StatusBadRequest, errcode.MFAFactorInvalid},
 		{"verification", mfa.ErrVerification, "finish", http.StatusBadRequest, errcode.MFACeremonyFailed},
 		{"limit", mfa.ErrLimit, "begin", http.StatusConflict, errcode.MFAKeyLimit},
 		{"exists", mfa.ErrAlreadyExists, "finish", http.StatusConflict, errcode.MFAKeyExists},
@@ -937,6 +941,47 @@ func TestPasskeyRefusesASessionThatIsNoPerson(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestFirstPasskeyProofFailsClosed proves the check of the proof in the
+// adapter: a session with no fresh step passes only for a person that the
+// service names as one with no factor. The handler of the test has no sign-in,
+// so each other session gets the 500 of the fresh check that cannot run.
+func TestFirstPasskeyProofFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		kind     principal.Kind
+		first    bool
+		firstErr error
+		status   int
+		calls    int
+	}{
+		{"person with no factor", principal.KindPerson, true, nil, http.StatusOK, 1},
+		{"person with a factor", principal.KindPerson, false, nil, http.StatusInternalServerError, 0},
+		{"factors that cannot be read", principal.KindPerson, true, mfa.ErrUnavailable, http.StatusServiceUnavailable, 0},
+		{"service principal", principal.KindService, true, nil, http.StatusInternalServerError, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := newFakePasskeys(nil)
+			fake.first, fake.firstErr = tc.first, tc.firstErr
+			entries := &recordingAudit{mu: sync.Mutex{}, entries: nil}
+
+			rec := apiserver.ServePasskeyAsOwnerForTest(
+				t, apiserver.PasskeyOwnerForTest{Route: "proof", Kind: tc.kind, ID: "prn-someone"}, entries, fake,
+			)
+			if rec.Code != tc.status || fake.calls != tc.calls {
+				t.Fatalf("begin = %d with %d calls, want %d and %d: %s", rec.Code, fake.calls, tc.status, tc.calls, rec.Body)
+			}
+
+			if tc.calls == 0 && len(entries.entries) != 1 {
+				t.Fatalf("entries = %+v, want one refusal", entries.entries)
+			}
+		})
 	}
 }
 

@@ -535,6 +535,7 @@ func passkeyErrors() []passkeyMapping {
 			message: sessionauth.FreshStepRequiredMessage,
 		}},
 		{mfasvc.ErrSecondFactorFailed, errFactorCodeRefused},
+		{mfasvc.ErrBreakGlassFactor, errFactorBreakGlass},
 		{mfa.ErrWrongPerson, &codedError{
 			status: http.StatusForbidden, code: errcode.MFACeremonyWrongPerson, args: nil,
 			message: "the passkey ceremony belongs to another person or session: start it again",

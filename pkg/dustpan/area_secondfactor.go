@@ -127,7 +127,7 @@ func wireTOTPEnrollment(
 		return nil
 	}
 
-	first, err := mfasvc.NewFirstEnrollment(store, store, codes)
+	first, err := mfasvc.NewFirstEnrollment(store, store, store, codes)
 	if err != nil {
 		return fmt.Errorf("first factor: %w", err)
 	}
