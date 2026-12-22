@@ -53,6 +53,18 @@ const (
 	// errKeyEncryption is a key-encryption key of the wrong form.
 	errKeyEncryption = cli.Reason("the key is not the base64 text of 32 bytes. To make a key file, run: " +
 		"opendustpan key generate --out <path>")
+	errLDAPURL         = cli.Reason("use ldaps://<host>[:<port>], or ldap://<host>[:<port>] with --ldap-start-tls")
+	errLDAPDN          = cli.Reason("set a distinguished name, for example ou=people,dc=example,dc=com")
+	errLDAPUserFilter  = cli.Reason("the filter must be an LDAP filter that holds {user}, for example (uid={user})")
+	errLDAPGroupFilter = cli.Reason("set an LDAP filter, for example (objectClass=groupOfNames)")
+	errLDAPAttribute   = cli.Reason("set the name of an LDAP attribute, for example cn")
+	errLDAPDisabled    = cli.Reason("set the name of an LDAP attribute, and with it --ldap-disabled-mask or " +
+		"--ldap-disabled-values")
+	errLDAPGroups     = cli.Reason("use off, search or memberOf")
+	errBrandingPreset = cli.Reason("use lower-case letters, digits and hyphens, at most 32 characters")
+	errIssuerBaseURL  = cli.Reason("use an absolute https URL with a host, and no user information, query, fragment or " +
+		"trailing slash")
+	errUnknownBackend   = cli.Reason("it must start with sqlite: or postgres://")
 	errLDAPSubjectSpace = cli.Reason("the name has a space at its start or its end: use entryUUID or objectGUID")
 	errKeyBase64        = cli.Reason("the key is not valid base64")
 	errKeyInvalid       = cli.Reason("the key does not have the right size")

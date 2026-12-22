@@ -151,7 +151,21 @@ one of `flag`, `env` and `file` sets a key, the server writes one WARN line
 for that key, also when the values are equal. For a sensitive setting, a
 line shows only `set` or `not set`, never the value. The sensitive settings
 are the database URL and the secrets. Each other URL setting refuses a URL
-with a user name or a password, so the log can show its value.
+with a user name, a password, a query or a fragment, so the log can show its
+value. When two layers set different values, the WARN line shows only the
+value that applies. The other one shows as `set`.
+
+When a command refuses a setting, the error names the flag, the variable, the
+layer and what to set. It never holds the value, because each setting can
+hold a secret that was put in the wrong place. For example:
+
+```text
+invalid --log-level (DUSTPAN_LOG_LEVEL), set by the variable: use debug, info, warn or error
+```
+
+In a password in the database URL, encode each character that is not a letter
+or a digit, for example `@` as `%40` and `/` as `%2F`. A command refuses a
+database URL in which the user part, the host or the port is not clear.
 
 At the log level `warn` or `error`, the server does not write these INFO
 lines: the level that the operator sets wins. The start audit entry (see

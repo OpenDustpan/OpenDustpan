@@ -891,7 +891,7 @@ func TestDevRefusesBadFlags(t *testing.T) {
 		{
 			name: "a listen address with no port",
 			args: []string{"--listen", "localhost"},
-			want: "needs a host and a port",
+			want: "invalid --listen, set by the flag: set host:port",
 		},
 		{name: "an argument", args: []string{"extra"}, want: "dev takes no argument"},
 		{name: "a flag of serve", args: []string{"--database", "sqlite:x.db"}, want: "flag provided but not defined"},

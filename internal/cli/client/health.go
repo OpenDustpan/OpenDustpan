@@ -13,6 +13,7 @@ package client
 // on a 2xx answer and 1 on each other result.
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -118,12 +119,14 @@ func RunHealth(ctx context.Context, args []string, stdout, stderr io.Writer) err
 // tlsCert selects: https when set, else http. An empty or wildcard host
 // probes loopback, so a server that binds every interface still answers.
 func HealthURL(source cli.Source, listen, tlsCert string) (string, error) {
+	reason := cli.ListenFault(strings.TrimSpace(listen))
+
 	host, port, err := net.SplitHostPort(strings.TrimSpace(listen))
-	if err != nil || strings.TrimSpace(port) == "" {
+	if err != nil || reason != "" {
 		return "", fmt.Errorf(
 			"%w: %w, and run opendustpan health again",
 			ErrHealthFailed,
-			cli.ByFlag("listen").Refuse(source, cli.ErrListenForm, nil),
+			cli.ByFlag("listen").Refuse(source, cmp.Or(reason, cli.ErrListenForm), nil),
 		)
 	}
 

@@ -2,8 +2,9 @@ package cli
 
 import (
 	"net"
+	"net/netip"
 	"net/url"
-	"strconv"
+	"regexp"
 	"strings"
 )
 
@@ -50,27 +51,40 @@ type ListenSettings struct {
 	AllowPlainHTTP bool
 }
 
-// CheckListenForm refuses a listen address that is not <host>:<port> or
-// :<port>, and one with a port above 65535. A port that is not a number, for
-// example a service name, passes: the listen call resolves it.
+// CheckListenForm refuses a listen address that ListenFault refuses. It
+// rejects the value and never changes it.
 func CheckListenForm(source Source, listen string) error {
-	setting := ByFlag("listen")
-
-	_, port, err := net.SplitHostPort(listen)
-	if err != nil || port == "" {
-		return setting.Refuse(source, ErrListenForm, nil)
-	}
-
-	if strings.Trim(port, "0123456789") != "" {
-		return nil
-	}
-
-	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
-		return setting.Refuse(source, ErrListenPort, nil)
+	if reason := ListenFault(listen); reason != "" {
+		return ByFlag("listen").Refuse(source, reason, nil)
 	}
 
 	return nil
 }
+
+// ListenFault answers why listen is not a listen address, or an empty text. The
+// host is empty, an IP address or a host name. The port is a number from 0 to
+// 65535, or the name of a service that this computer knows, for example http.
+// Without these rules, the error of the operating system would show the text.
+func ListenFault(listen string) Reason {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil || port == "" {
+		return ErrListenForm
+	}
+
+	if _, addrErr := netip.ParseAddr(host); addrErr != nil && host != "" && !listenHostPattern.MatchString(host) {
+		return ErrListenForm
+	}
+
+	// An address with no host needs no lookup in the network.
+	if _, portErr := net.ResolveTCPAddr("tcp", ":"+port); portErr != nil {
+		return ErrListenPort
+	}
+
+	return ""
+}
+
+// listenHostPattern is the form of a host name.
+var listenHostPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,252}$`)
 
 // CheckListen answers why serve may listen on s.Address, or an error that
 // wraps ErrPlainHTTP. Serve checks the configured address with it before it

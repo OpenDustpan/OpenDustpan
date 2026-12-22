@@ -117,8 +117,8 @@ func (f *devFlags) check() error {
 		return errPluginSpools
 	}
 
-	if _, _, err := net.SplitHostPort(f.listen); err != nil {
-		return errDevListen
+	if reason := cli.ListenFault(f.listen); reason != "" {
+		return cli.DevByFlag("listen").Refuse(cli.SourceFlag, reason, nil)
 	}
 
 	return nil

@@ -271,7 +271,7 @@ func TestLogResolved(t *testing.T) {
 
 	wantWarn := map[string]logLine{
 		"installation": {"layer": "flag", "overridden": "env,file", "flag": "same", "env": "same", "file": "same"},
-		"log-level":    {"layer": "env", "overridden": "file", "env": "debug", "file": "warn"},
+		"log-level":    {"layer": "env", "overridden": "file", "env": "debug", "file": "set"},
 	}
 
 	warns := linesByLevel(t, &buf, "WARN")

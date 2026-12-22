@@ -91,7 +91,7 @@ refuse these URLs and stop before they open the database, also with
 `--allow-insecure-database`:
 
 ```text
-the database URL uses sslmode prefer for host db.example:5432, which can fall back to plain text.
+invalid --database (DUSTPAN_DATABASE), set by the variable: the database URL uses sslmode prefer or has no sslmode, which can fall back to plain text.
 Set sslmode=verify-full in the database URL, with sslrootcert=<file> for a private CA.
 To accept a connection without verified TLS, set sslmode=disable, require or verify-ca,
 and --allow-insecure-database (DUSTPAN_ALLOW_INSECURE_DATABASE).

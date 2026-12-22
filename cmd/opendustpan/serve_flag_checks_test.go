@@ -34,7 +34,11 @@ func TestServeCheckNamesSignInFlags(t *testing.T) {
 	t.Parallel()
 
 	oidc := []string{"--oidc-issuer", "https://id.example.com", "--oidc-provider", "corp", "--oidc-client-id", "app"}
-	ldap := []string{"--ldap-url", "ldaps://ldap.example.com", "--ldap-provider", "corp-ldap"}
+	ldap := []string{
+		"--ldap-url", "ldaps://ldap.example.com", "--ldap-provider", "corp-ldap", "--ldap-bind-dn", "cn=reader,dc=x",
+		"--ldap-base-dn", "dc=x", "--ldap-user-filter", "(uid={user})", "--ldap-group-filter", "(objectClass=*)",
+		"--ldap-group-member-attribute", "member", "--ldap-group-name-attribute", "cn",
+	}
 
 	missingCA := filepath.Join(t.TempDir(), "nofile-ca.pem")
 

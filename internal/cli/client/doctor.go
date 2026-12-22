@@ -131,6 +131,8 @@ func readDoctorSettings(args []string, stderr io.Writer) (doctorSettings, error)
 	if path := strings.TrimSpace(fs.Lookup("config").Value.String()); path != "" {
 		data, err := cli.ReadConfigBytes(path)
 		if err != nil {
+			err = cli.NameSource(err, func(s *cli.Setting) cli.Source { return s.SourceIn(fs) })
+
 			return doctorSettings{}, fmt.Errorf("read the configuration file: %w", err)
 		}
 

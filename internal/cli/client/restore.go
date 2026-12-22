@@ -325,6 +325,10 @@ func parseRestoreArgs(args []string, stderr io.Writer) (restoreRun, error) {
 		)
 	}
 
+	if _, err := backup.ParseID(id); err != nil {
+		return restoreRun{}, cli.ByFlag("backup").Refuse(cli.SourceFlag, errBackupIDForm, err)
+	}
+
 	return restoreRun{flags: f, server: server, backupID: id}, nil
 }
 

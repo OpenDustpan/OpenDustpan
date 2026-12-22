@@ -67,12 +67,12 @@ import (
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 var (
-	errUnknownBackend     = errors.New("database must start with sqlite: or postgres://")
 	errKeyFilePermissions = errors.New("key file allows group or other access")
 	// errServeArgument reports an argument of serve that is not a flag.
 	errServeArgument = errors.New("serve takes flags only: remove the argument")
@@ -514,6 +514,17 @@ func (f *serveFlags) checkNames() error {
 		return refuse("public-url", errPublicURL, nil)
 	}
 
+	// Defense in depth: the server checks the issuer base URL and reads the
+	// name of the preset again. These checks stay so that the start stops
+	// before the log of the settings shows a value of another form.
+	if err := profile.CheckIssuerBaseURL(f.issuerBaseURL); err != nil {
+		return refuse("issuer-base-url", errIssuerBaseURL, nil)
+	}
+
+	if !cli.ValidBrandingPreset(f.brandingPreset) {
+		return refuse("branding-preset", errBrandingPreset, nil)
+	}
+
 	if _, err := namespace.ParseInstallationName(f.installation); err != nil {
 		return refuse("installation", errInstallationName, err)
 	}
@@ -580,7 +591,7 @@ func (f *serveFlags) resolveLayers(fs *flag.FlagSet, lookup cli.LookupFunc) erro
 	if strings.TrimSpace(f.config) != "" {
 		data, err := cli.ReadConfigBytes(strings.TrimSpace(f.config))
 		if err != nil {
-			return err
+			return cli.NameSource(err, func(s *cli.Setting) cli.Source { return s.SourceIn(fs) })
 		}
 
 		file, err := cli.ParseConfig(data)
@@ -865,7 +876,7 @@ func checkDatabaseFlag(database string, allowInsecure bool) error {
 	case strings.HasPrefix(database, "postgres://"), strings.HasPrefix(database, "postgresql://"):
 		return checkDatabaseTransport(database, allowInsecure)
 	default:
-		return errUnknownBackend
+		return refuse("database", errUnknownBackend, nil)
 	}
 }
 

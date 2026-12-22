@@ -408,8 +408,9 @@ func LogSettings(ctx context.Context, logger *slog.Logger, resolved []Resolved) 
 }
 
 // LogOverrides writes one WARN line for each setting that more than one
-// layer sets, also when the values are equal (ADR 63 decision 8). The
-// default is not a layer for this rule.
+// layer sets, also when the values are equal. The default is not a layer for
+// this rule. The start checks only the value that applies, so a value that
+// loses and is different shows as set: it can be a secret in the wrong place.
 func LogOverrides(ctx context.Context, logger *slog.Logger, resolved []Resolved) {
 	for _, r := range resolved {
 		if len(r.Layers) <= 1 {
@@ -430,7 +431,12 @@ func LogOverrides(ctx context.Context, logger *slog.Logger, resolved []Resolved)
 		)
 
 		for _, layer := range r.Layers {
-			attrs = append(attrs, slog.String(string(layer.Source), layer.Value))
+			value := layer.Value
+			if value != r.Layers[0].Value {
+				value = valueSet
+			}
+
+			attrs = append(attrs, slog.String(string(layer.Source), value))
 		}
 
 		logger.LogAttrs(ctx, slog.LevelWarn, "setting has a value in more than one layer", attrs...)

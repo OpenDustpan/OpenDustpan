@@ -1,0 +1,600 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"opendustpan.org/opendustpan/internal/cli"
+	"opendustpan.org/opendustpan/internal/fakecred"
+)
+
+// badText is a value that no setting with a form accepts: it has a space, a
+// character outside ASCII and an exclamation mark.
+const badText = usageCanary + " \u00e9!"
+
+// settingClass says what a server does with a wrong value of a setting.
+type settingClass struct {
+	// accepts says why the setting accepts every text. Empty means that the
+	// start refuses a wrong value. A new setting has no entry, so the walk
+	// fails for it until the start refuses the value, or until a person writes
+	// here why it does not.
+	accepts string
+	// later names the check that refuses a wrong value after the log of the
+	// settings, so the test lets the start continue.
+	later string
+	// reload says why a reload accepts a value that the start refuses.
+	reload string
+}
+
+const (
+	filesAtStart = "a reload does not open the file, because the operator can remove it after the start. " +
+		"The value applies at the next start, which opens the file"
+	sinksAtStart = "the value is sensitive, so each log line shows only set. The next start opens the sink"
+)
+
+// settingClasses holds each serve setting that is not refused both at the
+// start and at a reload.
+func settingClasses() map[string]settingClass {
+	return map[string]settingClass{
+		"console-dir":          {accepts: "the path of a directory, which can have any name", later: "", reload: ""},
+		"blob-dir":             {accepts: "the path of a directory that the start makes", later: "", reload: ""},
+		"s3-region":            {accepts: "an S3-compatible store can use any region name", later: "", reload: ""},
+		"oidc-display-name":    {accepts: "a text for people", later: "", reload: ""},
+		"ldap-display-name":    {accepts: "a text for people", later: "", reload: ""},
+		"oidc-client-id":       {accepts: "the provider chooses the form of the ID", later: "", reload: ""},
+		"ldap-disabled-values": {accepts: "the directory chooses the values of the attribute", later: "", reload: ""},
+		"oidc-scopes":          {accepts: "the provider chooses the names of its scopes", later: "", reload: ""},
+
+		"audit-sink": {accepts: "", later: "the start opens the audit sinks after the store", reload: sinksAtStart},
+		"log-sink":   {accepts: "", later: "", reload: sinksAtStart},
+
+		"key-encryption-key-file":  {accepts: "", later: "", reload: filesAtStart},
+		"audit-signing-key-file":   {accepts: "", later: "", reload: filesAtStart},
+		"audit-verify-keys-file":   {accepts: "", later: "", reload: filesAtStart},
+		"tls-cert":                 {accepts: "", later: "", reload: filesAtStart},
+		"tls-key":                  {accepts: "", later: "", reload: filesAtStart},
+		"DUSTPAN_ADMIN_TOKEN_FILE": {accepts: "", later: "", reload: filesAtStart},
+	}
+}
+
+// settingID is the name of s in settingClasses: the flag, or the variable of a
+// setting that has no flag.
+func settingID(s *cli.Setting) string {
+	if s.Flag != "" {
+		return s.Flag
+	}
+
+	return s.Env
+}
+
+// badValues answers the wrong values of s. Each holds the canary. The walks
+// name a subtest by the position of its value: a temporary directory has the
+// name of the subtest, and the log shows the paths in it.
+func badValues(s *cli.Setting) []string {
+	out := []string{badText}
+
+	if s.URL {
+		out = append(
+			out,
+			fakecred.URL("https", "app", usageCanary, "host.example", ""),
+			"https://host.example/?token="+usageCanary,
+			"https://host.example/#"+usageCanary,
+			"https://%zz"+usageCanary,
+		)
+	}
+
+	switch settingID(s) {
+	case "database":
+		out = append(
+			out,
+			rawDatabaseURL("x@"+usageCanary),
+			rawDatabaseURL(usageCanary+"@x"),
+			rawDatabaseURL("12/"+usageCanary),
+			rawDatabaseURL("12?"+usageCanary),
+			rawDatabaseURL("12#"+usageCanary),
+			"postgres://db.example:"+usageCanary+"/app",
+			"postgres://db.example/app?sslmode="+usageCanary,
+			"mysql://"+usageCanary,
+		)
+	case "listen":
+		out = append(out, usageCanary+":1:2", ":99999"+usageCanary, "["+usageCanary, "pass "+usageCanary+":8080")
+	case "audit-sink", "log-sink":
+		out = badSinks()
+	case "allowed-origins":
+		out = append(out, "https://a.example,https://"+usageCanary+"/x")
+	case "trusted-proxies", "git-host-allowed-ranges", "audit-sink-allowed-ranges", "ldap-allowed-ranges":
+		out = append(out, "10.0.0.0/8,"+usageCanary)
+	case "tls12-destinations":
+		out = append(out, "a.example:636,*."+usageCanary+":636")
+	case "out":
+		out = []string{"/" + usageCanary + "/none/x.key"}
+	}
+
+	return out
+}
+
+// rawDatabaseURL answers a database URL that holds password with no encoding.
+func rawDatabaseURL(password string) string {
+	const placeholder = "placeholder"
+
+	return strings.Replace(fakecred.URL("postgres", "app", placeholder, "db.example", "app"), placeholder, password, 1)
+}
+
+// badSinks answers the wrong values of a sink setting, one for each kind.
+func badSinks() []string {
+	return []string{
+		usageCanary,
+		usageCanary + ":x",
+		"file:/" + usageCanary + "/none/x.log",
+		"webhook:http://" + usageCanary,
+		"webhook:https://127.0.0.1/" + usageCanary,
+		"otlp:https://127.0.0.1/" + usageCanary,
+		"syslog+tcp://" + usageCanary,
+		"syslog+tcp://host.example:514?facility=" + usageCanary,
+		"syslog+tcp://host.example:514?max-size=" + usageCanary,
+		"syslog+tls://host.example:514?ca-file=" + usageCanary,
+		"syslog+tcp://%zz" + usageCanary,
+		"blob:../" + usageCanary,
+		"blob:namespaces/" + usageCanary,
+	}
+}
+
+// companions answers the other settings that serve needs before it reads s, by
+// flag.
+func companions(t *testing.T, s *cli.Setting) map[string]string {
+	t.Helper()
+
+	dir := t.TempDir()
+
+	key := filepath.Join(dir, "dustpan.key")
+	if err := os.WriteFile(key, []byte(testKeyBase64()+"\n"), 0o600); err != nil {
+		t.Fatalf("write key: %v", err)
+	}
+
+	out := map[string]string{
+		"database": "sqlite:" + filepath.Join(dir, "dustpan.db"), "listen": "127.0.0.1:0",
+		"key-encryption-key-file": key,
+	}
+
+	id := settingID(s)
+
+	switch {
+	case strings.HasPrefix(id, "ldap-"):
+		maps.Copy(out, ldapCompanions(id))
+	case strings.HasPrefix(id, "oidc-"):
+		out["oidc-issuer"] = "https://id.example"
+		out["oidc-provider"] = "corp"
+		out["oidc-client-id"] = "app"
+	case id == "tls-cert" || id == "tls-key":
+		file := certFile(t)
+		out["tls-cert"], out["tls-key"] = file, file
+	case id == "audit-signing-key-file" || id == "audit-verify-keys-file":
+		out["audit-checkpoints"] = "true"
+		out["audit-signing-key-file"] = key
+	}
+
+	delete(out, s.Flag)
+
+	return out
+}
+
+// ldapCompanions answers the LDAP settings that make the start read the LDAP
+// setting id.
+func ldapCompanions(id string) map[string]string {
+	out := map[string]string{
+		"ldap-url": "ldaps://ldap.example", "ldap-provider": "corp",
+		"ldap-bind-dn": "cn=reader,dc=example", "ldap-base-dn": "dc=example",
+		"ldap-user-filter": "(uid={user})", "ldap-user-name-attribute": "uid",
+	}
+
+	switch {
+	case id == "ldap-group-member-of-attribute":
+		out["ldap-groups"] = "memberOf"
+		out["ldap-group-base-dn"] = "dc=example"
+		out["ldap-group-name-attribute"] = "cn"
+	case strings.HasPrefix(id, "ldap-group-"):
+		out["ldap-groups"] = "search"
+		out["ldap-group-base-dn"] = "dc=example"
+		out["ldap-group-filter"] = "(objectClass=groupOfNames)"
+		out["ldap-group-member-attribute"] = "member"
+		out["ldap-group-name-attribute"] = "cn"
+	case id == "ldap-disabled-attribute":
+		out["ldap-disabled-mask"] = "2"
+	case id == "ldap-disabled-values" || id == "ldap-disabled-mask":
+		out["ldap-disabled-attribute"] = "status"
+	}
+
+	return out
+}
+
+// flagArgs answers values as arguments, in a fixed order.
+func flagArgs(values map[string]string) []string {
+	var out []string
+
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		out = append(out, "--"+name+"="+values[name])
+	}
+
+	return out
+}
+
+// configWith answers a configuration file that sets s to value.
+func configWith(t *testing.T, s *cli.Setting, value string) string {
+	t.Helper()
+
+	data, err := json.Marshal(map[string]string{s.File: value})
+	if err != nil {
+		t.Fatalf("encode the configuration file: %v", err)
+	}
+
+	return string(data)
+}
+
+// startWith starts serve with value for s from source. It answers what serve
+// wrote and the error. The context has ended, so a start that accepts the value
+// stops, except for a setting that a later part of the start checks.
+func startWith(t *testing.T, s *cli.Setting, source cli.Source, value string) (string, error) {
+	t.Helper()
+
+	args := flagArgs(companions(t, s))
+
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", adminTestToken)
+	t.Setenv("DUSTPAN_LDAP_BIND_PASSWORD", "reader-password")
+	t.Setenv("DUSTPAN_OIDC_CLIENT_SECRET", "client-secret")
+
+	switch source {
+	case cli.SourceFlag:
+		args = append(args, "--"+s.Flag+"="+value)
+	case cli.SourceEnv:
+		t.Setenv(s.Env, value)
+	case cli.SourceFile:
+		args = append(args, "--config="+writeConfig(t, configWith(t, s, value)))
+	case cli.SourceDefault:
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), shutdownWait)
+	defer cancel()
+
+	if settingClasses()[settingID(s)].later == "" {
+		cancel()
+	}
+
+	var logs lockedBuffer
+
+	err := serveWith(ctx, args, &logs, false, 0)
+
+	return logs.String(), err
+}
+
+// shutdownWait ends a start that wrongly accepts a value.
+const shutdownWait = 20_000_000_000
+
+// sourcesOf answers the sources that can set s.
+func sourcesOf(s *cli.Setting) []cli.Source {
+	var out []cli.Source
+
+	if s.Flag != "" {
+		out = append(out, cli.SourceFlag)
+	}
+
+	if s.Env != "" {
+		out = append(out, cli.SourceEnv)
+	}
+
+	if s.File != "" {
+		out = append(out, cli.SourceFile)
+	}
+
+	return out
+}
+
+// checkRefused fails when err does not refuse s with its name and its source,
+// or when a text shows a part of the value.
+func checkRefused(t *testing.T, s *cli.Setting, source cli.Source, output string, err error) {
+	t.Helper()
+
+	if err == nil {
+		t.Fatal("the start accepts the value: refuse it, or write the reason in settingClasses")
+	}
+
+	if strings.Contains(output+err.Error(), usageCanary) {
+		t.Errorf("the output or the error shows the value: %v\n%s", err, output)
+	}
+
+	// The rules of the configuration file name the key.
+	if source == cli.SourceFile && errors.Is(err, cli.ErrConfigType) || errors.Is(err, cli.ErrConfigPassword) ||
+		errors.Is(err, cli.ErrFlagPassword) {
+		return
+	}
+
+	refusal, ok := errors.AsType[*cli.Refusal](err)
+	if !ok {
+		// A variable with a bad number reads as -1, and the range check of the
+		// start names the setting.
+		if s.Kind == cli.KindInt && (strings.Contains(err.Error(), "--"+s.Flag) || strings.Contains(err.Error(), s.Name())) {
+			return
+		}
+
+		t.Fatalf("the error is not a refusal of a setting: %v", err)
+	}
+
+	if got := settingID(refusal.Setting()); got != settingID(s) {
+		t.Fatalf("the error refuses %s, want %s: %v", got, settingID(s), err)
+	}
+
+	want := map[cli.Source]string{
+		cli.SourceFlag: "set by the flag", cli.SourceEnv: "set by the variable", cli.SourceFile: "set by the key",
+	}[source]
+	if !strings.Contains(err.Error(), want) {
+		t.Errorf("the error does not name the source %q: %v", want, err)
+	}
+}
+
+// checkAccepted fails when the start refuses a setting that settingClasses
+// says accepts every text, or when a text other than the line of the setting
+// shows the value.
+func checkAccepted(t *testing.T, s *cli.Setting, output string, err error) {
+	t.Helper()
+
+	if refusal, ok := errors.AsType[*cli.Refusal](err); ok && settingID(refusal.Setting()) == settingID(s) {
+		t.Fatalf("the start refuses the value: remove the reason in settingClasses: %v", err)
+	}
+
+	if err != nil && strings.Contains(err.Error(), usageCanary) {
+		t.Errorf("the error shows the value: %v", err)
+	}
+
+	for line := range strings.SplitSeq(output, "\n") {
+		if strings.Contains(line, usageCanary) && !strings.Contains(line, `"msg":"setting"`) {
+			t.Errorf("a line other than the line of the setting shows the value: %s", line)
+		}
+	}
+}
+
+// secretVariable reports whether s is a variable that holds a secret itself. A
+// start cannot refuse each wrong secret, so TestNoStartShowsASecretVariable
+// reads these.
+func secretVariable(s *cli.Setting) bool { return s.Sensitive && s.Flag == "" }
+
+// TestNoStartShowsARefusedValue gives each serve setting a wrong value from
+// each source, one at a time. The start must refuse the value and name the
+// setting and the source, and no output, log line or error can hold the value.
+// The walk reads the declarations, so a new setting is in it.
+func TestNoStartShowsARefusedValue(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	for _, s := range cli.ServeSettings() {
+		if s.StepInput || secretVariable(s) {
+			continue
+		}
+
+		for _, source := range sourcesOf(s) {
+			for i, value := range badValues(s) {
+				t.Run(settingID(s)+"/"+string(source)+"/"+strconv.Itoa(i), func(t *testing.T) {
+					output, err := startWith(t, s, source, value)
+
+					if settingClasses()[settingID(s)].accepts != "" {
+						checkAccepted(t, s, output, err)
+					} else {
+						checkRefused(t, s, source, output, err)
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestNoStartShowsASecretVariable gives each variable that holds a secret the
+// canary. The start can accept it or refuse it, and must not show it.
+func TestNoStartShowsASecretVariable(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	for _, s := range cli.ServeSettings() {
+		if !secretVariable(s) {
+			continue
+		}
+
+		t.Run(s.Env, func(t *testing.T) {
+			output, err := startWith(t, s, cli.SourceEnv, badText)
+			if err != nil {
+				output += err.Error()
+			}
+
+			if strings.Contains(output, usageCanary) {
+				t.Errorf("the output or the error shows the secret:\n%s", output)
+			}
+		})
+	}
+}
+
+// TestNoReloadShowsARefusedValue writes a wrong value of each setting to the
+// configuration file of a running server. The reload must fail, and no log
+// line can hold the value.
+func TestNoReloadShowsARefusedValue(t *testing.T) {
+	t.Parallel()
+
+	for _, s := range cli.ServeSettings() {
+		if s.File == "" {
+			continue
+		}
+
+		for i, value := range badValues(s) {
+			t.Run(settingID(s)+"/"+strconv.Itoa(i), func(t *testing.T) {
+				t.Parallel()
+
+				// The start needs a database. The fixture sets one in a variable, which
+				// would win over the file.
+				good := `{}`
+				if s.Flag == "database" {
+					good = `{"database": "sqlite:/tmp/reload-test.db"}`
+				}
+
+				fx := newReloadFixture(t, good, map[string]string{
+					"DUSTPAN_LDAP_BIND_PASSWORD": "reader-password", "DUSTPAN_OIDC_CLIENT_SECRET": "client-secret",
+				}, flagArgs(companions(t, s))...)
+				fx.write(t, configWith(t, s, value))
+				fx.r.reload(t.Context(), triggerPoll)
+
+				class := settingClasses()[settingID(s)]
+				accepts := class.accepts != "" || class.reload != ""
+
+				if got := fx.results.list(); len(got) != 1 || got[0] != accepts {
+					t.Fatalf("results = %v, want one result %v:\n%s", got, accepts, fx.logs.String())
+				}
+
+				if strings.Contains(fx.logs.String(), usageCanary) && (!accepts || s.Sensitive) {
+					t.Errorf("the log shows the value:\n%s", fx.logs.String())
+				}
+			})
+		}
+	}
+}
+
+// TestSettingClassesNameLiveSettings fails for an entry of settingClasses that
+// no serve setting has.
+func TestSettingClassesNameLiveSettings(t *testing.T) {
+	t.Parallel()
+
+	for id := range settingClasses() {
+		if !slices.ContainsFunc(cli.ServeSettings(), func(s *cli.Setting) bool { return settingID(s) == id }) {
+			t.Errorf("settingClasses names %s, which is not a serve setting", id)
+		}
+	}
+}
+
+// commandOperands are the arguments that a command needs before it reads its
+// settings.
+func commandOperands() map[string][]string {
+	return map[string][]string{
+		"namespace create":       {"acme"},
+		"collection create":      {"acme/prod"},
+		"collection list":        {"acme"},
+		"placement add":          {"acme"},
+		"placement list":         {"acme"},
+		"placement delete":       {"acme", "plr-aaaaaaaaaaaaaaaaaaaa"},
+		"host create-temp-admin": {"alice"},
+	}
+}
+
+// commandDefaults are good values of the settings that a command needs before
+// it reads another one.
+func commandDefaults(t *testing.T) map[string]string {
+	t.Helper()
+
+	return map[string]string{
+		"server": "https://127.0.0.1:1", "backup": "bkp-aaa", "target": "blobs", "namespace": "acme",
+		"tool": "pulumi", "project": "*", "stack": "*", "collection": "prod", "reason": "test",
+		"database": "sqlite:" + filepath.Join(t.TempDir(), "x.db"), "listen": "127.0.0.1:1",
+	}
+}
+
+// commandAccepts holds the settings of the other commands that accept every
+// text, with the reason. The output can show such a value.
+func commandAccepts() map[string]string {
+	return map[string]string{
+		"dev data-dir":    "the path of a directory that dev makes, and that its banner shows",
+		"dev console-dir": "the path of a directory, which can have any name",
+	}
+}
+
+// TestNoCommandShowsARefusedValue gives each setting of each other command a
+// wrong value from its flag and from its variable. No output and no error can
+// hold the value. The walk reads the command table, so a new command and a new
+// flag are in it.
+func TestNoCommandShowsARefusedValue(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+
+	for _, command := range commandTable() {
+		path := strings.Join(command.Path, " ")
+
+		for _, s := range command.Settings {
+			// serve has its own walk. The off switch of the host command has no flag.
+			if path == commandServe || s.StepInput || commandAccepts()[path+" "+settingID(s)] != "" {
+				continue
+			}
+
+			for _, source := range sourcesOf(s) {
+				if source == cli.SourceFile || source == cli.SourceFlag && s.Flag == "disable-host-recovery" {
+					continue
+				}
+
+				for i, value := range badValues(s) {
+					t.Run(path+"/"+settingID(s)+"/"+string(source)+"/"+strconv.Itoa(i), func(t *testing.T) {
+						checkCommand(t, &command, s, source, value)
+					})
+				}
+			}
+		}
+	}
+}
+
+// checkCommand runs command with a wrong value of s. The context has ended, so
+// a command that accepts the value sends no request.
+func checkCommand(t *testing.T, command *cli.Command, s *cli.Setting, source cli.Source, value string) {
+	t.Helper()
+
+	args := slices.Clone(command.Path)
+
+	defaults := commandDefaults(t)
+	for _, other := range command.Settings {
+		if good, ok := defaults[other.Flag]; ok && other.Flag != s.Flag {
+			args = append(args, "--"+other.Flag+"="+good)
+		}
+	}
+
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", adminTestToken)
+
+	if source == cli.SourceFlag {
+		args = append(args, "--"+s.Flag+"="+value)
+	} else {
+		t.Setenv(s.Env, value)
+	}
+
+	args = append(args, commandOperands()[strings.Join(command.Path, " ")]...)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	var stdout, stderr bytes.Buffer
+
+	err := run(ctx, args, &stdout, &stderr)
+	if err == nil {
+		t.Fatalf("run accepts the value: refuse it, or write the reason in commandAccepts:\n%s", stdout.String())
+	}
+
+	if output := stdout.String() + stderr.String() + err.Error(); strings.Contains(output, usageCanary) {
+		t.Errorf("run shows the value: %v\n%s", err, output)
+	}
+}
+
+// TestAFlagBeforeTheCommandIsNotShown proves that a flag, or a URL, in the
+// place of the command does not show its value.
+func TestAFlagBeforeTheCommandIsNotShown(t *testing.T) {
+	t.Parallel()
+
+	url := fakecred.URL("postgres", "app", usageCanary, "db.example", "app")
+
+	for first, want := range map[string]string{
+		"--database=" + url:       "the command comes first",
+		"-database=" + url:        "the command comes first",
+		"-" + usageCanary:         "the command comes first",
+		url:                       "the first word is not a command",
+		"DATABASE=" + usageCanary: "the first word is not a command",
+	} {
+		output := outputOf(t, []string{first, "serve"})
+		if strings.Contains(output, usageCanary) || !strings.Contains(output, want) {
+			t.Errorf("output = %q, want %q and not the value", output, want)
+		}
+	}
+}

@@ -81,6 +81,12 @@ func SettingDeclarations() []setting.Declaration {
 	return append(out, held...)
 }
 
+// ValidBrandingPreset reports whether value is empty or has the form of the
+// name of a preset.
+func ValidBrandingPreset(value string) bool {
+	return value == "" || brandingPresetPattern.MatchString(value)
+}
+
 // brandingPresetDeclaration returns the declaration of the branding preset,
 // which the database layer holds.
 func brandingPresetDeclaration() setting.Declaration {
@@ -88,7 +94,7 @@ func brandingPresetDeclaration() setting.Declaration {
 		Key: brandingPresetKey, Level: setting.LevelInstallation, Kind: setting.KindString, Default: "",
 		Secret: false, Database: true, StaticCredentialHost: false, Apply: setting.ApplyLive, ReducesSecurity: nil,
 		Check: func(value string) error {
-			if value != "" && !brandingPresetPattern.MatchString(value) {
+			if !ValidBrandingPreset(value) {
 				return brandingPresetError{}
 			}
 

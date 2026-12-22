@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/cli"
+	"opendustpan.org/opendustpan/internal/ldapauth"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
@@ -51,6 +53,12 @@ func (f *serveFlags) checkSignInFlags() error {
 		return f.checkLDAPFlags()
 	}
 
+	// Defense in depth: ldapProviders refuses this too. This check stays so that
+	// the start stops before the log of the settings shows a value.
+	if f.ldap.partial() {
+		return fmt.Errorf("%w: unset the other --ldap-* settings, or set the URL", errNoLDAPURL)
+	}
+
 	return nil
 }
 
@@ -68,21 +76,96 @@ func (f *serveFlags) checkLDAPFlags() error {
 		return errLDAPGroupBaseDN
 	}
 
-	// The password is not read here. The settings that need no password are
-	// checked before the log of the settings shows them.
-	if _, err := f.ldap.parsed(); err != nil {
+	if err := checkLDAPSubjectFailureLimit(f.ldap.subjectFailureLimit); err != nil {
 		return err
 	}
 
-	// Read the CA file here, so a bad path is reported before the missing
-	// password. The provider reads it again at the start.
-	if strings.TrimSpace(f.ldap.caFile) != "" {
-		if _, err := ldapRoots(f.ldap.caFile); err != nil {
-			return err
-		}
+	// The password is not read here, so a wrong setting is reported before a
+	// missing password, and before the log of the settings shows it. The
+	// provider reads the CA file again at the start.
+	p, err := f.ldap.provider("", "")
+	if err != nil {
+		return err
 	}
 
-	return nil
+	return checkLDAPSettings(p)
+}
+
+// checkLDAPSettings refuses a setting of p that the LDAP method refuses, with
+// the name of the setting.
+// Defense in depth: ldapauth.NewMethod checks each setting too. This check
+// stays so that the start stops before the log of the settings shows the
+// value. It does not rely on that check.
+func checkLDAPSettings(p dustpan.LDAPProvider) error {
+	var cfg ldapauth.Config
+
+	cfg.URL, cfg.StartTLS = p.URL, p.StartTLS
+	cfg.BindDN, cfg.BaseDN, cfg.UserFilter = p.BindDN, p.BaseDN, p.UserFilter
+	cfg.UserNameAttribute, cfg.EmailAttribute, cfg.NameAttribute = p.UserNameAttribute, p.EmailAttribute, p.NameAttribute
+	cfg.Subject = ldapauth.SubjectKind(cmp.Or(p.Subject, string(ldapauth.SubjectEntryUUID)))
+	cfg.Disabled = ldapauth.Disabled{Attribute: p.DisabledAttribute, Values: p.DisabledValues, Mask: p.DisabledMask}
+	cfg.Groups = ldapauth.Groups{
+		Source: ldapauth.GroupsOff, BaseDN: p.GroupBaseDN, Filter: p.GroupFilter,
+		MemberAttribute: p.GroupMemberAttribute, MemberOfAttribute: p.GroupMemberOfAttribute,
+		NameAttribute: p.GroupNameAttribute,
+	}
+
+	if strings.TrimSpace(p.Groups) != "" {
+		cfg.Groups.Source = ldapauth.GroupSource(p.Groups)
+	}
+
+	err := ldapauth.CheckSettings(cfg)
+	if err == nil {
+		return nil
+	}
+
+	field, ok := errors.AsType[*ldapauth.FieldError](err)
+	if !ok {
+		return fmt.Errorf("check the --ldap-* settings: %w", err)
+	}
+
+	name, reason := ldapFieldSetting(field.Field)
+
+	return refuse(name, reason, err)
+}
+
+// ldapFieldSetting answers the flag of a field that ldapauth.CheckSettings
+// checks, and what to set.
+func ldapFieldSetting(field ldapauth.Field) (string, cli.Reason) {
+	switch field {
+	case ldapauth.FieldBindDN:
+		return "ldap-bind-dn", errLDAPDN
+	case ldapauth.FieldBaseDN:
+		return "ldap-base-dn", errLDAPDN
+	case ldapauth.FieldGroupBaseDN:
+		return "ldap-group-base-dn", errLDAPDN
+	case ldapauth.FieldUserFilter:
+		return "ldap-user-filter", errLDAPUserFilter
+	case ldapauth.FieldGroupFilter:
+		return "ldap-group-filter", errLDAPGroupFilter
+	case ldapauth.FieldSubject:
+		return "ldap-subject", errLDAPSubject
+	case ldapauth.FieldUserNameAttribute:
+		return "ldap-user-name-attribute", errLDAPAttribute
+	case ldapauth.FieldEmailAttribute:
+		return "ldap-email-attribute", errLDAPAttribute
+	case ldapauth.FieldNameAttribute:
+		return "ldap-name-attribute", errLDAPAttribute
+	case ldapauth.FieldDisabledAttribute:
+		return "ldap-disabled-attribute", errLDAPDisabled
+	case ldapauth.FieldGroups:
+		return "ldap-groups", errLDAPGroups
+	case ldapauth.FieldGroupMemberAttribute:
+		return "ldap-group-member-attribute", errLDAPAttribute
+	case ldapauth.FieldGroupMemberOfAttribute:
+		return "ldap-group-member-of-attribute", errLDAPAttribute
+	case ldapauth.FieldGroupNameAttribute:
+		return "ldap-group-name-attribute", errLDAPAttribute
+	case ldapauth.FieldURL:
+		return "ldap-url", errLDAPURL
+	default:
+		return "ldap-url", errLDAPURL
+	}
 }
 
 // checkOIDCFlags refuses an OpenID Connect setting that is not complete.
