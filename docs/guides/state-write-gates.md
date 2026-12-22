@@ -220,7 +220,9 @@ server answers `401` and changes nothing. It writes the log line `lease refused:
 job of update ended` and a `denied` audit entry with the job, the update and the
 kind of the request: `renewal`, `checkpoint`, `journal`, `events` or `end`. The
 server counts equal refusals in a short time in one entry. This rule holds for a
-preview too. The start itself answers `401` when the job has no live claim.
+preview too. The start itself answers `401`, with a `denied` audit entry, when
+the job has no live claim. A restore of a backup ends the lease too, because it
+starts a new failover version of the namespace.
 
 An `apply` whose lease ended this way may have changed resources that the state
 does not hold. The update keeps the stack locked, and the server never ends it on

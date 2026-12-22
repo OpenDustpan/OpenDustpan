@@ -86,6 +86,8 @@ type memUpdateStore struct {
 	restores []audit.Entry
 	// failNextGet makes the next GetUpdate fail.
 	failNextGet atomic.Bool
+	// jobEnded ends the job of every update.
+	jobEnded atomic.Bool
 }
 
 // placementSwitch is the collection membership of a test: every stack is in a
@@ -116,6 +118,7 @@ func newMemUpdateStore() *memUpdateStore {
 		mu:           sync.Mutex{},
 		restores:     nil,
 		failNextGet:  atomic.Bool{},
+		jobEnded:     atomic.Bool{},
 	}
 }
 
@@ -171,6 +174,10 @@ var errUpdateRead = errors.New("read of the update failed")
 func (m *memUpdateStore) StartUpdate(_ context.Context, u stack.Update, _ namespace.Fence) (stack.Update, error) {
 	if err := m.refusePlacement(u.Ref); err != nil {
 		return stack.Update{}, err
+	}
+
+	if m.jobEnded.Load() {
+		return stack.Update{}, stack.ErrJobNotLive
 	}
 
 	m.mu.Lock()
@@ -230,8 +237,14 @@ func (m *memUpdateStore) SaveLeasedUpdate(ctx context.Context, u stack.Update, f
 	return m.SaveUpdate(ctx, u, fence)
 }
 
-// CheckJobClaim accepts every update: the store holds no jobs.
-func (*memUpdateStore) CheckJobClaim(context.Context, stack.Update) error { return nil }
+// CheckJobClaim refuses the update of a job when the test ended the job.
+func (m *memUpdateStore) CheckJobClaim(_ context.Context, u stack.Update) error {
+	if u.JobID != "" && m.jobEnded.Load() {
+		return stack.ErrJobClaimEnded
+	}
+
+	return nil
+}
 
 func (m *memUpdateStore) SaveUpdate(_ context.Context, u stack.Update, _ namespace.Fence) error {
 	m.mu.Lock()
@@ -838,12 +851,12 @@ func newUpdateFixtureWithAuthenticator(
 		Authorizer:              authz,
 		Sessions:                nil,
 		AddressGate:             nil,
-		Logger:                  slog.New(slog.DiscardHandler),
+		Logger:                  slog.New(slog.NewTextHandler(&auditLog.logs, nil)),
 		BaseURL:                 baseurl.Resolver{},
 		MaxBodyBytesInFlight:    0,
 		Gate:                    nil,
 		Audit:                   auditLog,
-		OnAuditFailure:          nil,
+		OnAuditFailure:          auditLog.lose,
 		CheckpointDeltaCutoff:   cutoff,
 		DenialLimiter:           nil,
 	})

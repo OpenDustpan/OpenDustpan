@@ -61,6 +61,13 @@ func (h *Handler) auditJobClaimEnded(r *http.Request, l leaseRefusal) {
 		return
 	}
 
+	// The recorder writes nothing for an empty subject, and reports no failure.
+	if u.CreatedBy == "" {
+		h.failAudit(ctx)
+
+		return
+	}
+
 	p := identity.Principal{
 		Subject: u.CreatedBy, DisplayName: "", Admin: false, TokenID: u.TokenID, TokenExpiresAt: time.Time{},
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "",
@@ -69,7 +76,9 @@ func (h *Handler) auditJobClaimEnded(r *http.Request, l leaseRefusal) {
 
 	// One key for each kind of request: a flood of renewals must not hide a
 	// refused write of state in the same window.
-	recorded := h.guard.RecordVersion(ctx, r, p, refusal.Denial{
+	// The recorder logs and counts a failed append. After repeated failures it
+	// pauses, and the log line of the pause stands for the entries of the pause.
+	h.guard.RecordVersion(ctx, r, p, refusal.Denial{
 		Action: identity.ActionUnitWrite, Object: obj,
 		Reason:       "the job phase that started the update ended: refused " + string(l.request),
 		ReasonWithin: nil, Window: 0,
@@ -80,7 +89,4 @@ func (h *Handler) auditJobClaimEnded(r *http.Request, l leaseRefusal) {
 		},
 		Version: l.call.ID.String(),
 	})
-	if !recorded {
-		h.failAudit(ctx)
-	}
 }
