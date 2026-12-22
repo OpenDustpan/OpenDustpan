@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"log/slog"
 	"os"
@@ -242,10 +241,9 @@ func (r *phaseRun) download(ctx context.Context, src *protocol.Source, w *os.Fil
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 
-	var (
-		got session.Source
-		sum hash.Hash
-	)
+	var got session.Source
+
+	sum := sha256.New()
 
 	size, err := packLimit(src)
 	if err != nil {
@@ -254,7 +252,7 @@ func (r *phaseRun) download(ctx context.Context, src *protocol.Source, w *os.Fil
 
 	err = r.whenReady(ctx, func() error {
 		// Each call starts at the first byte again.
-		sum = sha256.New()
+		sum.Reset()
 
 		if truncErr := rewind(w); truncErr != nil {
 			return truncErr

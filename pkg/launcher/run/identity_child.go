@@ -45,6 +45,24 @@ func (c *capped) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// childCmd returns the command of the step child, as runChild describes it.
+// The child inherits files from the descriptor 3 up.
+func (s stepIdentity) childCmd(
+	args []string, stdin io.Reader, stdout, stderr io.Writer, files []*os.File,
+) *exec.Cmd {
+	attr := sysProcAttr()
+	attr.Credential = s.credential()
+
+	// The path is the launcher itself, not a value from outside: it is a
+	// constant, and a test changes it on its own identity.
+	// nosemgrep: go.lang.security.audit.dangerous-exec-cmd.dangerous-exec-cmd
+	return &exec.Cmd{
+		Path: s.exe, Args: append([]string{launcher.StepChild}, args...), Env: []string{}, Dir: "",
+		Stdin: stdin, Stdout: stdout, Stderr: stderr, ExtraFiles: files, SysProcAttr: attr,
+		Process: nil, ProcessState: nil, Err: nil, Cancel: nil, WaitDelay: 0,
+	}
+}
+
 // runChild starts the step child with the arguments args, the standard input
 // stdin and the standard output stdout, as the step user, and waits for it.
 // The start follows the rules of the child: an empty environment, the
@@ -79,24 +97,6 @@ func (s stepIdentity) runChild(args []string, stdin io.Reader, stdout io.Writer)
 		return nil
 	case <-timer.C:
 		return fmt.Errorf("%w: %w: it did not end in %s%s", ErrStepChild, errHelperBound, childWait, errSuffix(&errOut))
-	}
-}
-
-// childCmd returns the command of the step child, as runChild describes it.
-// The child inherits files from the descriptor 3 up.
-func (s stepIdentity) childCmd(
-	args []string, stdin io.Reader, stdout, stderr io.Writer, files []*os.File,
-) *exec.Cmd {
-	attr := sysProcAttr()
-	attr.Credential = s.credential()
-
-	// The path is the launcher itself, not a value from outside: it is a
-	// constant, and a test changes it on its own identity.
-	// nosemgrep: go.lang.security.audit.dangerous-exec-cmd.dangerous-exec-cmd
-	return &exec.Cmd{
-		Path: s.exe, Args: append([]string{launcher.StepChild}, args...), Env: []string{}, Dir: "",
-		Stdin: stdin, Stdout: stdout, Stderr: stderr, ExtraFiles: files, SysProcAttr: attr,
-		Process: nil, ProcessState: nil, Err: nil, Cancel: nil, WaitDelay: 0,
 	}
 }
 
