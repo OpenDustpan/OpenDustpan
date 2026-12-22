@@ -115,7 +115,10 @@ func classifyApproval(err error) (problem.Problem, bool) {
 // refusal of a machine names the requirement: a machine cannot give a step.
 func staleMessage(err error) string {
 	if errors.Is(err, job.ErrMachineWindow) {
-		return problem.Detail(err, job.ErrMachineWindow)
+		// Defense in depth: the service cuts the names of the requirements. This
+		// clean stays so that a long name or a control character in the error
+		// never reaches the answer, and it does not rely on the service.
+		return refusal.Clean(problem.Detail(err, job.ErrMachineWindow), problem.MaxMessageBytes)
 	}
 
 	return freshMessage(err)

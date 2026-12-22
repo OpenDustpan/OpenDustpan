@@ -2,6 +2,7 @@ package jobs_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/errcode/errcodetest"
@@ -500,6 +502,35 @@ func TestApproveMapsTheErrorsOfTheService(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestApproveCleansTheRefusalOfAMachine proves that the answer to a machine at a
+// window holds no control character and no long text, also when the service gives
+// one.
+func TestApproveCleansTheRefusalOfAMachine(t *testing.T) {
+	t.Parallel()
+
+	r := newApproveRig(t, holdsApprove()...)
+	r.svc.err = fmt.Errorf("%w: %w: default\r\n\u202e%s", job.ErrAuthStale, job.ErrMachineWindow,
+		strings.Repeat("x", 2*problem.MaxMessageBytes))
+
+	rec := r.send(t, testJob, goodApprove)
+
+	var body struct {
+		Message   string `json:"message"`
+		ErrorCode string `json:"errorCode"`
+	}
+
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusForbidden ||
+		body.ErrorCode != errcode.MFAFreshStepRequired {
+		t.Fatalf("answer = %d %s, %v; want 403 with %s", rec.Code, rec.Body.String(), err, errcode.MFAFreshStepRequired)
+	}
+
+	if !strings.HasPrefix(body.Message, "default") || strings.ContainsAny(body.Message, "\r\n\u202e") ||
+		len(body.Message) > problem.MaxMessageBytes {
+		t.Errorf("message = %q with %d bytes, want clean text of at most %d", body.Message, len(body.Message),
+			problem.MaxMessageBytes)
 	}
 }
 
