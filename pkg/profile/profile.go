@@ -68,12 +68,19 @@ var (
 // identity.ErrDenied.
 type RoutingError struct {
 	Changes []string
+	// MissingIDs names the stored secrets of Changes that arrived with no $id.
+	MissingIDs []string
 }
 
 // Error implements error.
 func (e *RoutingError) Error() string {
-	return "this change moves where secrets go (" + strings.Join(e.Changes, ", ") +
-		") and needs profile:open"
+	text := "this change moves where secrets go (" + strings.Join(e.Changes, ", ") + ") and needs profile:open"
+	if len(e.MissingIDs) == 0 {
+		return text
+	}
+
+	return text + ". These $sealed values have no $id: " + strings.Join(e.MissingIDs, ", ") +
+		". Read the profile again and keep the $id line of each entry"
 }
 
 // Unwrap returns identity.ErrDenied.

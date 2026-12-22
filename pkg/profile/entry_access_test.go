@@ -79,11 +79,121 @@ func TestRoutingChangesIgnoreIDs(t *testing.T) {
 	}
 
 	plain, withIDs := doc("", ""), doc(", $id: "+idA, ", id: "+idB)
-	if got := profile.RoutingChanges(plain, withIDs); len(got) != 0 {
+	if got := routingChanges(plain, withIDs); len(got) != 0 {
 		t.Errorf("RoutingChanges = %v, want none for the IDs", got)
 	}
 
-	if got := profile.RoutingChanges(plain, doc(", $final: true", "")); len(got) != 1 {
+	if got := routingChanges(plain, doc(", $final: true", "")); len(got) != 1 {
 		t.Errorf("RoutingChanges = %v, want the changed entry", got)
+	}
+}
+
+// TestFlagRefusals sends each flag that does not fit to the parser.
+func TestFlagRefusals(t *testing.T) {
+	t.Parallel()
+
+	const (
+		previews = "$allowUntrustedPreviews: true"
+		applies  = "$allowReviewUnitApplies: true"
+		block    = "providers:\n  q: { use: login/y }\n  p: { use: login/x, allowUntrustedPreviews: true, "
+	)
+
+	for name, tc := range map[string]struct{ doc, text string }{
+		"previews on a write secret":     {"values:\n  a: { $secret: x, $access: write, " + previews + " }\n", "a: "},
+		"previews with no access":        {"values:\n  a: { $secret: x, " + previews + " }\n", "a: "},
+		"previews on a value":            {"values:\n  a: { $value: x, " + previews + " }\n", "a: "},
+		"applies on a read secret":       {"values:\n  a: { $secret: x, $access: read, " + applies + " }\n", "a: "},
+		"applies with no access":         {"values:\n  a: { $secret: x, " + applies + " }\n", "a: "},
+		"a flag that is false":           {"values:\n  a: { $secret: x, $access: read, $allowUntrustedPreviews: false }\n", "a: "},
+		"a flag as text":                 {"values:\n  a: { $secret: x, $access: read, $allowUntrustedPreviews: \"true\" }\n", "a: "},
+		"a block with a false flag":      {"providers:\n  p: { use: login/x, allowUntrustedPreviews: false }\n", "providers.p"},
+		"a block with the apply flag":    {"providers:\n  p: { use: login/x, allowReviewUnitApplies: true }\n", "$access: write"},
+		"a block that reads no value":    {block + "with: { a: \"${ values.gone }\" } }\n", "values.gone"},
+		"a block that names a block":     {block + "login: q }\n", "the block q"},
+		"a block that reads a block":     {block + "with: { a: \"${ providers.q.token }\" } }\n", "providers.q"},
+		"a block that reads an import":   {block + "with: { a: \"${ imports[\\\"i\\\"].values.a }\" } }\n", "imports["},
+		"a block that reads $env":        {block + "with: { a: \"${ $env[\\\"values\\\"] }\" } }\n", "$env"},
+		"a block with a comment":         {block + "with: { a: \"${ values.b /* x */ }\" } }\nvalues: { b: 1 }\n", "comment"},
+		"a block that reads a write one": {block + "with: { a: \"${ values.b }\" } }\nvalues:\n  b: { $secret: x, $access: write }\n", "values.b"},
+		"a write one through a value": {
+			block + "with: { a: \"${ values.c }\" } }\nvalues:\n  c: \"x${ values.b }\"\n  b: { $secret: x, $access: write }\n",
+			"values.b",
+		},
+		"a write one in a map": {
+			block + "with: { a: \"${ values }\" } }\nvalues:\n  g: { b: { $secret: x, $access: write } }\n", "values.g.b",
+		},
+		"a write one through a path of a value": {
+			block + "with: { a: \"${ values.m.k }\" } }\nvalues:\n  m: \"${ values.g }\"\n" +
+				"  g: { k: { $secret: x, $access: write } }\n", "values.g.k",
+		},
+		"an import through a value": {
+			block + "with: { a: \"${ values.c }\" } }\nimports: [i]\nvalues: { c: \"${ values.gone }\" }\n", "values.gone",
+		},
+		"a map with an import": {
+			block + "with: { a: \"${ values.g }\" } }\nimports: [i]\nvalues: { g: { a: 1 } }\n", "values.g",
+		},
+		"padding bits in the base64": {"values:\n  a: { $sealed: eB== }\n", "base64"},
+		"a line end in the base64":   {"values:\n  a: { $sealed: \"eA=\\n=\" }\n", "base64"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := profile.ParseDocument([]byte("schemaVersion: 1\n" + tc.doc))
+			if !errors.Is(err, profile.ErrInvalid) || !strings.Contains(err.Error(), tc.text) {
+				t.Errorf("ParseDocument = %v, want ErrInvalid with %q", err, tc.text)
+			}
+		})
+	}
+}
+
+// TestFlagsThatFit reads a flag of each kind.
+func TestFlagsThatFit(t *testing.T) {
+	t.Parallel()
+
+	d := mustDoc(t, "schemaVersion: 1\nproviders:\n  p: { use: login/x, allowUntrustedPreviews: true, "+
+		"with: { a: \"a ${ values.g.a + 'providers.x' }\" } }\nvalues:\n  g: { a: \"${ values.r }\" }\n"+
+		"  r: { $secret: x, $access: read, $allowUntrustedPreviews: true }\n"+
+		"  w: { $secret: x, $access: write, $allowReviewUnitApplies: true }\n")
+
+	entries, blocks := d.Entries(), d.LoginBlocks()
+	if !entries[1].AllowUntrustedPreviews || entries[1].AllowReviewUnitApplies || !entries[2].AllowReviewUnitApplies ||
+		entries[2].AllowUntrustedPreviews || !blocks[0].AllowUntrustedPreviews {
+		t.Errorf("entries = %+v, blocks = %+v", entries, blocks)
+	}
+}
+
+// TestWarnings counts the secrets with no access.
+func TestWarnings(t *testing.T) {
+	t.Parallel()
+
+	const three = "  a: { $secret: x }\n  b: { $secret: x }\n  c: { $secret: x }\n  p: 1\n"
+
+	for doc, want := range map[string]string{
+		three + "  w: { $secret: x, $access: write }\n":              "3 entries have no access. Plans receive them.",
+		"  a: { $secret: x }\n  w: { $secret: x, $access: write }\n": "1 entry has no access. Plans receive it.",
+		three + "  r: { $secret: x, $access: read }\n":               "",
+		"  p: 1\n  w: { $secret: x, $access: write }\n":              "",
+	} {
+		text := ""
+		for _, w := range profile.Warnings(mustDoc(t, "schemaVersion: 1\nvalues:\n"+doc).Entries()) {
+			text += w.Message
+		}
+
+		if text != want {
+			t.Errorf("Warnings(%q) = %q, want %q", doc, text, want)
+		}
+	}
+}
+
+// TestFlagOfAnEntryWithNoID compares two stored documents whose entries have no
+// ID. Nothing shows that they are the same entry, so the flag is a change.
+func TestFlagOfAnEntryWithNoID(t *testing.T) {
+	t.Parallel()
+
+	doc := mustDoc(t, "schemaVersion: 1\nvalues:\n  a: { $sealed: eA==, $access: read, $allowUntrustedPreviews: true }\n")
+
+	got := profile.FlagChanges(doc, doc, profile.Arrival{Plain: nil, NoID: nil})
+	if len(got) != 1 || got[0] != "values.a" {
+		t.Errorf("FlagChanges = %v, want values.a", got)
 	}
 }

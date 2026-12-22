@@ -284,6 +284,10 @@ func readEntry(n *yaml.Node, path string) (Entry, error) {
 			ErrInvalid, path, keyEntryAccess, keySecret, keyValue)
 	}
 
+	if err := e.checkFlags(); err != nil {
+		return Entry{}, err
+	}
+
 	return e, nil
 }
 
@@ -306,6 +310,12 @@ func (e *Entry) setField(key string, val *yaml.Node) (bool, error) {
 
 		if val.Kind != yaml.ScalarNode || val.Value == "" && key == keySealed {
 			return false, fmt.Errorf("%w: %s must be text", ErrInvalid, key)
+		}
+
+		if key == keySealed {
+			if _, err := decodeSealed(val); err != nil {
+				return false, err
+			}
 		}
 
 		return true, nil
@@ -331,6 +341,10 @@ func (e *Entry) setMeta(key string, val *yaml.Node) error {
 		e.Access = access
 
 		return err
+	case keyPreviews:
+		return setTrue(&e.AllowUntrustedPreviews, key, val)
+	case keyApplies:
+		return setTrue(&e.AllowReviewUnitApplies, key, val)
 	case keyDescription:
 		if val.Kind != yaml.ScalarNode {
 			return fmt.Errorf("%w: %s must be text", ErrInvalid, key)

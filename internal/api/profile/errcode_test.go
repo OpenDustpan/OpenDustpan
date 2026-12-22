@@ -44,6 +44,10 @@ func TestErrorsHaveCodes(t *testing.T) {
 			"routing change", &profile.RoutingError{Changes: []string{"backend"}},
 			http.StatusForbidden, errcode.ProfileRoutingChangeNeedsOpen,
 		},
+		{
+			"flag change", &profile.FlagError{Changes: []string{"values.a"}},
+			http.StatusForbidden, errcode.ProfileFlagChangeNeedsManage,
+		},
 		{"no permission", identity.ErrDenied, http.StatusForbidden, errcode.AccessDenied},
 		{
 			"invalid namespace name", fmt.Errorf("parse: %w", namespace.ErrInvalidName),

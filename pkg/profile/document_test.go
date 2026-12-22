@@ -308,7 +308,7 @@ exports:
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := profile.RoutingChanges(before, mustDoc(t, tc.after))
+			got := routingChanges(before, mustDoc(t, tc.after))
 			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
 				t.Errorf("RoutingChanges() = %v, want %v", got, tc.want)
 			}
@@ -327,16 +327,16 @@ values:
   b: one
 `
 
-	got := profile.RoutingChanges(mustDoc(t, chain), mustDoc(t, strings.Replace(chain, "b: one", "b: two", 1)))
+	got := routingChanges(mustDoc(t, chain), mustDoc(t, strings.Replace(chain, "b: one", "b: two", 1)))
 	if strings.Join(got, ",") != "values.b" {
 		t.Errorf("transitive read: got %v, want [values.b]", got)
 	}
 
-	if got = profile.RoutingChanges(nil, mustDoc(t, chain)); len(got) == 0 {
+	if got = routingChanges(nil, mustDoc(t, chain)); len(got) == 0 {
 		t.Error("a new document with a provider block has no routing change")
 	}
 
-	if got = profile.RoutingChanges(nil, mustDoc(t, "schemaVersion: 1\nvalues: {a: 1}\n")); len(got) != 0 {
+	if got = routingChanges(nil, mustDoc(t, "schemaVersion: 1\nvalues: {a: 1}\n")); len(got) != 0 {
 		t.Errorf("a new document with only values has routing changes: %v", got)
 	}
 
@@ -346,7 +346,7 @@ providers:
 values:
   m: { x: 1 }
 `
-	got = profile.RoutingChanges(mustDoc(t, computed), mustDoc(t, strings.Replace(computed, "x: 1", "x: 2", 1)))
+	got = routingChanges(mustDoc(t, computed), mustDoc(t, strings.Replace(computed, "x: 1", "x: 2", 1)))
 	if len(got) == 0 {
 		t.Error("a computed index must count as a read of the whole tree")
 	}
@@ -369,7 +369,7 @@ func TestRoutingChangesSeesHiddenReads(t *testing.T) {
 
 			text := "schemaVersion: 1\nproviders:\n  p: { use: login/x, with: { url: '" + tc.url +
 				"' } }\nvalues:\n  host: a\n"
-			got := profile.RoutingChanges(mustDoc(t, text), mustDoc(t, strings.Replace(text, "host: a", "host: b", 1)))
+			got := routingChanges(mustDoc(t, text), mustDoc(t, strings.Replace(text, "host: a", "host: b", 1)))
 
 			if len(got) == 0 {
 				t.Error("a change of values.host is not a routing change")
@@ -406,7 +406,7 @@ func TestRoutingChangesReadsOfValues(t *testing.T) {
 			text := "schemaVersion: 1\nproviders:\n  vault: { use: login/vault, with: { address: '" + tc.expr +
 				"' } }\nvalues:\n  " + tc.values + "\n"
 			after := strings.Replace(text, tc.change[0], tc.change[1], 1)
-			got := profile.RoutingChanges(mustDoc(t, text), mustDoc(t, after))
+			got := routingChanges(mustDoc(t, text), mustDoc(t, after))
 
 			if strings.Join(got, ",") != tc.want {
 				t.Errorf("RoutingChanges() = %v, want [%s]", got, tc.want)
@@ -441,7 +441,7 @@ func TestRoutingChangesSeesAReadBetweenQuotes(t *testing.T) {
 			"\nexports:\n  variables: { A: \"${ values.x }\" }\n"
 
 		after := strings.Replace(doc, "k: one", "k: two", 1)
-		if got := profile.RoutingChanges(mustDoc(t, doc), mustDoc(t, after)); len(got) == 0 {
+		if got := routingChanges(mustDoc(t, doc), mustDoc(t, after)); len(got) == 0 {
 			t.Errorf("%s: a change of the value that the export reads is no routing change", name)
 		}
 	}
@@ -471,4 +471,9 @@ func TestProxyTakesAKeyWithTheWordValues(t *testing.T) {
 
 	mustDoc(t, "schemaVersion: 1\nvalues:\n  my values: { $secret: x }\nexports:\n  proxy:\n"+
 		"    g: { type: header, name: Authorization, value: \"${ values['my values'] }\" }\n")
+}
+
+// routingChanges returns the routing changes between two stored documents.
+func routingChanges(before, after *profile.Document) []string {
+	return profile.RoutingChanges(before, after, profile.Arrival{Plain: nil, NoID: nil}).Changes
 }

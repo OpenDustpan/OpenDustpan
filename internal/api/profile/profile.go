@@ -230,9 +230,14 @@ func profileErrors(err error) (problem.Problem, bool) {
 	return problem.Pass()
 }
 
-// keepDenied answers the one class of the profile API that wraps a denial and
-// keeps its own code: a refused change of the routing of a profile.
+// keepDenied answers the two classes of the profile API that wrap a denial and
+// keep their own code: a refused change of a flag, and a refused change of the
+// routing of a profile.
 func keepDenied(err error) (problem.Problem, bool) {
+	if flag, ok := errors.AsType[*profile.FlagError](err); ok {
+		return problem.New(http.StatusForbidden, errcode.ProfileFlagChangeNeedsManage, flag.Error()), true
+	}
+
 	if routing, ok := errors.AsType[*profile.RoutingError](err); ok {
 		return problem.New(http.StatusForbidden, errcode.ProfileRoutingChangeNeedsOpen, routing.Error()), true
 	}

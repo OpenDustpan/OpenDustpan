@@ -90,6 +90,8 @@ A revision holds one YAML document. The top-level keys are
 | `$final` | `true` or `false` |
 | `$neverStore` | `true` or `false`. It needs `$secret` or `$sealed`. |
 | `$access` | `read` or `write`. It needs `$secret` or `$sealed`. See [Access of a secret](#access-of-a-secret). |
+| `$allowUntrustedPreviews` | `true` only. It needs `$access: read`. See [Flags](#flags). |
+| `$allowReviewUnitApplies` | `true` only. It needs `$access: write`. See [Flags](#flags). |
 | `$id` | The stable ID of the entry. Only the server makes it. |
 | `$type` | A map with the `kind` of the value |
 | `$description` | Text for people |
@@ -124,6 +126,44 @@ has at most 1,000 profiles. An answer with status 422 names the limit.
 No job opens a profile yet, so today `$access` is a record only. It does not
 limit a person: a person with `profile:open` sees every secret.
 
+When a profile has a `write` secret and a secret with no access, the read of a
+revision has a warning, for example `3 entries have no access. Plans receive
+them.`
+
+### Flags
+
+A flag lets a secret go to a job that would not get it:
+
+| Flag | Where | What it allows |
+| --- | --- | --- |
+| `$allowUntrustedPreviews: true` | A secret with `$access: read` | The plan of an untrusted ref gets the secret |
+| `allowUntrustedPreviews: true` | A block of `providers` | The plan of an untrusted ref uses the login |
+| `$allowReviewUnitApplies: true` | A secret with `$access: write` | The applies of a review unit get the secret |
+
+No job opens a profile yet, so today a flag is a record only.
+
+The server judges nothing about the secret. Before you set a flag, make sure
+that the code of a stranger can hold the secret.
+
+These changes need `profile:manage` as well as `profile:write`. Of the built-in
+roles, `admin`, `account-administrator` and `site-administrator` hold both:
+
+- You set or clear a flag, or remove an entry or a block that has one.
+- You put a `$sealed` text into an entry with a flag, and the entry did not hold
+  that text before. A new `$secret` needs no `profile:manage`.
+- You change a block with a flag, or a value that the block reads.
+
+The rule applies to a create, a save, a rollback and a tag move. Without the
+action, the answer is 403 with the error code
+`profile.flag-change-needs-manage`. The audit log has one entry for each flag
+that a change sets or clears, and an entry with the outcome `denied` for each
+refusal.
+
+A block with a flag reads only values of its own document. The save answers 400
+when an input reads an import, another block, `$env`, a value that the document
+does not hold or a secret with `$access: write`, directly or through other
+expressions.
+
 ### IDs of entries and login blocks
 
 A save writes an ID into each entry map that has none, as `$id`, and into each
@@ -138,8 +178,9 @@ An ID that the newest revision does not hold, or that a document holds two
 times, answers 400. Save the entry with no ID, and the server makes one. So a document
 that you copy to another profile must have no IDs.
 
-The read of a revision gives `id` and `access` for each entry, and `loginBlocks`
-with the `name` and the `id` of each block of `providers`.
+The read of a revision gives `id`, `access` and the two flags for each entry. It
+gives `loginBlocks` with the `name`, the `id` and the flag of each block of
+`providers`, and `warnings` with a `code` and a `message`.
 
 ## Exports
 
@@ -326,6 +367,22 @@ export reads, directly or through other expressions. The exports are
 `profile:open` as
 well as `profile:write`. Without it, the answer is 403 with the error code
 `profile.routing-change-needs-open` and the list of the blocks and paths.
+
+A stored secret is bound to its entry. A `$sealed` text is a routing change when
+the revision before does not hold the same text with the same `$id` and the same
+`$access`. So these actions need `profile:open` too:
+
+- A save that changes `$access`, or that has a `$sealed` text with no `$id`.
+- The first change of a profile that has a secret and no IDs.
+- A rollback or a tag move to another value of a secret.
+- A new tag on a revision with a secret.
+- A retract that moves a tag to another access of a secret.
+
+A new `$secret` needs only `profile:write` when no block and no export reads it.
+A block that gets the `id` of another block is a routing change.
+
+If you edit a document in Git, read the profile again after the save and keep the
+`$id` lines. When the refusal names a `$sealed` value with no `$id`, do the same.
 
 The server decides this from the text of the two documents. It reports too
 much rather than too little: an index that the server cannot compute counts

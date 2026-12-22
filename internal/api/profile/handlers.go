@@ -66,6 +66,8 @@ type revisionEntry struct {
 	Entries   []entryValue `json:"entries,omitempty"`
 	// LoginBlocks are the blocks of providers.
 	LoginBlocks []loginBlock `json:"loginBlocks,omitempty"`
+	// Warnings are facts of the revision that a person may want to change.
+	Warnings []warningEntry `json:"warnings,omitempty"`
 	// Retracted is set for a retracted revision: nobody opens, imports,
 	// tags or rolls back to it.
 	Retracted *retractionEntry `json:"retracted,omitempty"`
@@ -95,14 +97,27 @@ type entryValue struct {
 	// ID is the stable ID of an entry map.
 	ID string `json:"id,omitempty"`
 	// Access is read, write or read+write (default), for a static secret.
-	Access string    `json:"access,omitempty"`
-	Value  jsonValue `json:"value,omitempty"`
+	Access string `json:"access,omitempty"`
+	// AllowUntrustedPreviews gives a read secret to the plan of an untrusted ref.
+	AllowUntrustedPreviews bool `json:"allowUntrustedPreviews"`
+	// AllowReviewUnitApplies gives a write secret to the applies of a review unit.
+	AllowReviewUnitApplies bool `json:"allowReviewUnitApplies"`
+
+	Value jsonValue `json:"value,omitempty"`
 }
 
 // loginBlock is one block of providers.
 type loginBlock struct {
 	Name string `json:"name"`
 	ID   string `json:"id,omitempty"`
+	// AllowUntrustedPreviews lets the plan of an untrusted ref use the block.
+	AllowUntrustedPreviews bool `json:"allowUntrustedPreviews"`
+}
+
+// warningEntry is one warning about a revision.
+type warningEntry struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 func formatTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
@@ -144,7 +159,18 @@ func toRevision(r profile.Revision) revisionEntry {
 func toLoginBlocks(blocks []profile.LoginBlock) []loginBlock {
 	out := make([]loginBlock, 0, len(blocks))
 	for _, b := range blocks {
-		out = append(out, loginBlock{Name: b.Name, ID: string(b.ID)})
+		out = append(out, loginBlock{
+			Name: b.Name, ID: string(b.ID), AllowUntrustedPreviews: b.AllowUntrustedPreviews,
+		})
+	}
+
+	return out
+}
+
+func toWarnings(warnings []profile.Warning) []warningEntry {
+	out := make([]warningEntry, 0, len(warnings))
+	for _, w := range warnings {
+		out = append(out, warningEntry(w))
 	}
 
 	return out
@@ -164,6 +190,9 @@ func toEntries(entries []profile.Entry, secrets map[string]string) []entryValue 
 			Description: e.Description,
 			Kind:        e.Kind,
 			Value:       e.Value,
+
+			AllowUntrustedPreviews: e.AllowUntrustedPreviews,
+			AllowReviewUnitApplies: e.AllowReviewUnitApplies,
 		}
 
 		if e.Secret {
@@ -770,6 +799,7 @@ func (h *Handler) readRevision(w http.ResponseWriter, r *http.Request, p identit
 	rev.Document = &doc
 	rev.Entries = toEntries(view.Entries, view.Secrets)
 	rev.LoginBlocks = toLoginBlocks(view.Blocks)
+	rev.Warnings = toWarnings(profile.Warnings(view.Entries))
 
 	h.writeJSON(r.Context(), w, http.StatusOK, rev)
 }

@@ -2,7 +2,6 @@ package profile
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -45,16 +44,11 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 		return Profile{}, Revision{}, err
 	}
 
-	updated, r, err := s.commit(ctx, a, p, pending{
+	return s.commit(ctx, a, p, pending{
 		prev: prev.doc, doc: doc, reason: a.By.Reason, reads: reads,
 		changes:  []audit.Change{{Key: "rollback to", Old: nil, New: itoa(to), Layer: "", TakesEffect: ""}},
 		rollback: true,
 	})
-	if routing, ok := errors.AsType[*RoutingError](err); ok {
-		return Profile{}, Revision{}, s.refuse(ctx, a, p, identity.ActionProfileOpen, routing)
-	}
-
-	return updated, r, err
 }
 
 // Retract marks revision number of a profile as retracted: nobody opens it,
@@ -101,8 +95,10 @@ func (s *Service) Retract(ctx context.Context, a *Actor, t Target, number, repla
 	// Each tag of the revision moves to the replacement: a tag move that is
 	// a routing change needs profile:open. The replacement must not be
 	// retracted, also when no tag moves.
+	var flags []flagChange
+
 	if len(moving) > 0 {
-		err = s.checkMoveRouting(ctx, a, p, number, replacement)
+		flags, err = s.checkMove(ctx, a, p, number, replacement)
 	} else {
 		_, err = s.openableDocument(ctx, p, replacement)
 	}
@@ -111,7 +107,7 @@ func (s *Service) Retract(ctx context.Context, a *Actor, t Target, number, repla
 		return Profile{}, Revision{}, err
 	}
 
-	return s.writeRetract(ctx, a, p, r, Retract{
+	return s.writeRetract(ctx, a, p, r, flags, Retract{
 		Namespace: p.Namespace, Profile: p.ID, Number: number, Latest: p.Latest, Tags: moving,
 		Record: Retraction{Replacement: replacement, Reason: reason, By: a.Principal.Subject, At: s.now().UTC()},
 	})
@@ -163,6 +159,7 @@ func (s *Service) writeRetract(
 	a *Actor,
 	p Profile,
 	r Revision,
+	flags []flagChange,
 	rt Retract,
 ) (Profile, Revision, error) {
 	fence, err := s.fence(ctx, p.Namespace)
@@ -182,7 +179,7 @@ func (s *Service) writeRetract(
 		e.Changes = append(e.Changes, tagAuditChange(name, rt.Number, rt.Record.Replacement))
 	}
 
-	if err = s.store.Retract(ctx, rt, fence, []audit.Entry{e}); err != nil {
+	if err = s.store.Retract(ctx, rt, fence, append([]audit.Entry{e}, flagEntries(&e, flags)...)); err != nil {
 		return Profile{}, Revision{}, fmt.Errorf("retract revision %d of %s: %w", rt.Number, p.Name, err)
 	}
 

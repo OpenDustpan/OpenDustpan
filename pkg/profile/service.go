@@ -281,16 +281,17 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 		return Profile{}, Revision{}, err
 	}
 
-	stored, err := s.seal(ctx, a, sealJob{ns: ns, id: id, before: nil, doc: doc, rollback: false})
-	if err != nil {
-		return Profile{}, Revision{}, err
-	}
-
 	at := s.now().UTC()
 	p := Profile{
 		ID: id, Namespace: ns, Name: in.Name, Latest: 1, CreatedAt: at, CreatedBy: a.Principal.Subject, UpdatedAt: at,
 		DeletionProtection: false,
 	}
+
+	stored, flags, err := s.seal(ctx, a, sealJob{p: p, before: nil, doc: doc, rollback: false})
+	if err != nil {
+		return Profile{}, Revision{}, err
+	}
+
 	r := newRevision(id, 1, stored, at)
 	r.Author, r.Reason, r.Reads = a.Principal.Subject, in.Reason, reads
 	e := s.entry(a, record{
@@ -298,7 +299,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 		reason: in.Reason,
 	})
 
-	created, err := s.store.Create(ctx, p, r, fence, []audit.Entry{e})
+	created, err := s.store.Create(ctx, p, r, fence, append([]audit.Entry{e}, flagEntries(&e, flags)...))
 	if err != nil {
 		return Profile{}, Revision{}, fmt.Errorf("create profile %s: %w", in.Name, err)
 	}
@@ -457,8 +458,7 @@ type base struct {
 // sealJob is one document that the service seals for a profile. before is
 // the revision that the document replaces, or nil.
 type sealJob struct {
-	ns     namespace.Name
-	id     ID
+	p      Profile
 	before *Document
 	doc    *Document
 	// rollback reports that doc is an earlier revision of the profile.
@@ -505,26 +505,31 @@ func (s *Service) entry(a *Actor, r record) audit.Entry {
 	return e
 }
 
-// seal checks the IDs and the routing rule against the revision that the
-// document replaces, checks each $sealed value, gives an ID to each entry and
-// login block that has none, seals each $secret and returns the text to store.
-func (s *Service) seal(ctx context.Context, a *Actor, job sealJob) ([]byte, error) {
-	sc, err := scopeOf(job.ns, job.id)
+// seal checks the IDs and the right to make the change against the revision that
+// the document replaces, checks each $sealed value, gives an ID to each entry and
+// login block that has none, seals each $secret and returns the text to store and
+// the flags that the document sets or clears.
+func (s *Service) seal(ctx context.Context, a *Actor, job sealJob) ([]byte, []flagChange, error) {
+	sc, err := scopeOf(job.p.Namespace, job.p.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if !job.rollback {
 		if idErr := job.doc.checkKnownIDs(job.before); idErr != nil {
-			return nil, idErr
+			return nil, nil, idErr
 		}
 	}
 
 	if sealErr := s.checkSealed(ctx, sc, job.doc); sealErr != nil {
-		return nil, sealErr
+		return nil, nil, sealErr
 	}
 
-	job.doc.assignIDs()
+	arrived := job.doc.assignIDs()
+	if job.rollback {
+		// The caller sent no text, so no entry can keep its $id line.
+		arrived.NoID = nil
+	}
 
 	text, err := job.doc.Seal(func(plain [][]byte) ([][]byte, error) {
 		out, encErr := s.sealer.Encrypt(ctx, sc, plain)
@@ -535,25 +540,22 @@ func (s *Service) seal(ctx context.Context, a *Actor, job sealJob) ([]byte, erro
 		return out, nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	after, err := ParseDocument(text)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	if changes := RoutingChanges(job.before, after); len(changes) > 0 {
-		if authErr := s.requireProfile(ctx, a, job.ns, job.id, identity.ActionProfileOpen); authErr != nil {
-			if errors.Is(authErr, identity.ErrDenied) {
-				return nil, &RoutingError{Changes: changes}
-			}
-
-			return nil, authErr
-		}
+	flags, err := s.authorizeChange(ctx, a, documentChange{
+		p: job.p, before: job.before, after: after, arrived: arrived,
+	})
+	if err != nil {
+		return nil, nil, err
 	}
 
-	return text, nil
+	return text, flags, nil
 }
 
 // checkSealed opens each $sealed value of doc under the scope sc, so a value
@@ -766,11 +768,7 @@ func (s *Service) commit(ctx context.Context, a *Actor, p Profile, ch pending) (
 		return Profile{}, Revision{}, err
 	}
 
-	stored, err := s.seal(
-		ctx,
-		a,
-		sealJob{ns: p.Namespace, id: p.ID, before: ch.prev, doc: ch.doc, rollback: ch.rollback},
-	)
+	stored, flags, err := s.seal(ctx, a, sealJob{p: p, before: ch.prev, doc: ch.doc, rollback: ch.rollback})
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
@@ -790,7 +788,7 @@ func (s *Service) commit(ctx context.Context, a *Actor, p Profile, ch pending) (
 		Anchor{Namespace: p.Namespace, ID: p.ID, Latest: p.Latest},
 		r,
 		fence,
-		[]audit.Entry{e},
+		append([]audit.Entry{e}, flagEntries(&e, flags)...),
 	)
 	if err != nil {
 		return Profile{}, Revision{}, fmt.Errorf("save profile %s: %w", p.Name, err)

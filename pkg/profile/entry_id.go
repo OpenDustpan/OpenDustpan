@@ -44,6 +44,8 @@ type LoginBlock struct {
 	Name string
 	// ID is empty in a document that no save of this server wrote.
 	ID EntryID
+	// AllowUntrustedPreviews lets the plan of an untrusted ref use the block.
+	AllowUntrustedPreviews bool
 }
 
 // blockNode is one login block and the node that holds it.
@@ -62,7 +64,7 @@ func (d *Document) collectBlocks(n *yaml.Node) error {
 	}
 
 	for i := 0; i+1 < len(n.Content); i += pairSize {
-		b := blockNode{block: LoginBlock{Name: n.Content[i].Value, ID: ""}, node: n.Content[i+1]}
+		b := blockNode{block: LoginBlock{Name: n.Content[i].Value, ID: "", AllowUntrustedPreviews: false}, node: n.Content[i+1]}
 
 		if idNode := mapGet(b.node, blockID); idNode != nil {
 			id, err := parseEntryID(idNode)
@@ -71,6 +73,12 @@ func (d *Document) collectBlocks(n *yaml.Node) error {
 			}
 
 			b.block.ID = id
+		}
+
+		if flag := mapGet(b.node, blockPreviews); flag != nil {
+			if err := setTrue(&b.block.AllowUntrustedPreviews, blockPreviews, flag); err != nil {
+				return fmt.Errorf("%s.%s: %w", topProviders, b.block.Name, err)
+			}
 		}
 
 		d.blocks = append(d.blocks, b)
@@ -146,11 +154,20 @@ func (d *Document) checkKnownIDs(before *Document) error {
 }
 
 // assignIDs writes an ID into each entry map and each login block that has none.
-func (d *Document) assignIDs() {
+// It returns how the entries arrived.
+func (d *Document) assignIDs() Arrival {
+	arrived := Arrival{Plain: map[EntryID]bool{}, NoID: map[EntryID]bool{}}
+
 	for i := range d.leaves {
-		if l := &d.leaves[i]; l.entry.ID == "" && isEntryMap(l.node) {
+		l := &d.leaves[i]
+		if l.entry.ID == "" && isEntryMap(l.node) {
 			l.entry.ID = newEntryID()
 			d.addPair(l.node, keyID, string(l.entry.ID))
+			arrived.NoID[l.entry.ID] = true
+		}
+
+		if l.entry.Secret && mapGet(l.node, keySecret) != nil {
+			arrived.Plain[l.entry.ID] = true
 		}
 	}
 
@@ -160,6 +177,8 @@ func (d *Document) assignIDs() {
 			d.addPair(b.node, blockID, string(b.block.ID))
 		}
 	}
+
+	return arrived
 }
 
 // addPair adds a key with a text to the map n. The document is then written again.

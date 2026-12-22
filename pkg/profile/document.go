@@ -62,7 +62,12 @@ type Entry struct {
 	ID EntryID
 	// Access says which jobs get a static secret. It is empty when the entry has
 	// no $access.
-	Access      Access
+	Access Access
+	// AllowUntrustedPreviews gives a read secret to the plan of an untrusted ref.
+	AllowUntrustedPreviews bool
+	// AllowReviewUnitApplies gives a write secret to the applies of a review unit.
+	AllowReviewUnitApplies bool
+
 	Secret      bool
 	Final       bool
 	NeverStore  bool
@@ -196,8 +201,10 @@ func decodeSealed(n *yaml.Node) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %s is missing", ErrInvalid, keySealed)
 	}
 
+	// Only the canonical text counts, so one secret has one text: the decoder
+	// ignores line ends, and accepts padding bits that are not zero.
 	raw, err := base64.StdEncoding.DecodeString(n.Value)
-	if err != nil {
+	if err != nil || base64.StdEncoding.EncodeToString(raw) != n.Value {
 		return nil, fmt.Errorf("%w: %s is not base64", ErrInvalid, keySealed)
 	}
 
@@ -270,7 +277,11 @@ func (d *Document) storedText() ([]byte, error) {
 // computed index counts as a read of the whole subtree. A nil before is an
 // empty document. Each item names the block, the import or the path. The IDs of
 // entries and of login blocks are no part of the comparison.
-func RoutingChanges(before, after *Document) []string {
+//
+// Two more things are routing changes: a stored secret that before does not hold
+// with the same entry ID, bytes and access, and a login block with the ID of
+// another block.
+func RoutingChanges(before, after *Document, arrived Arrival) RoutingDiff {
 	b, a := before.orEmpty(), after.orEmpty()
 
 	var out []string
@@ -306,7 +317,27 @@ func RoutingChanges(before, after *Document) []string {
 		}
 	}
 
-	return out
+	diff := RoutingDiff{Changes: out, MissingIDs: nil}
+	diff.add(movedBlockIDs(b, a)...)
+
+	for _, s := range unboundSecrets(b, a, arrived) {
+		diff.add(s.at)
+
+		if arrived.NoID[s.id] {
+			diff.MissingIDs = append(diff.MissingIDs, s.at)
+		}
+	}
+
+	return diff
+}
+
+// add adds each name that Changes does not hold.
+func (r *RoutingDiff) add(names ...string) {
+	for _, name := range names {
+		if !slices.Contains(r.Changes, name) {
+			r.Changes = append(r.Changes, name)
+		}
+	}
 }
 
 // blockChanges compares the blocks of one group in two documents. It returns
@@ -378,6 +409,7 @@ func (d *Document) check() error {
 		func() error { return d.collectLeaves(seen[topValues]) },
 		func() error { return d.collectBlocks(seen[topProviders]) },
 		d.checkUniqueIDs,
+		d.checkFlaggedBlocks,
 	}
 
 	for _, c := range checks {
@@ -538,9 +570,13 @@ func newNode(kind yaml.Kind, tag, value string) *yaml.Node {
 
 func newEntry(path string) Entry {
 	return Entry{
-		Path:        path,
-		ID:          "",
-		Access:      "",
+		Path:   path,
+		ID:     "",
+		Access: "",
+
+		AllowUntrustedPreviews: false,
+		AllowReviewUnitApplies: false,
+
 		Secret:      false,
 		Final:       false,
 		NeverStore:  false,

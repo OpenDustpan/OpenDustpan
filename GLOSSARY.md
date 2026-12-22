@@ -1503,8 +1503,12 @@ The random ID, with the prefix `ent-`, of an entry map or a login block of a pro
 _Avoid_: Path (that changes with a rename), key
 
 **Untrusted-preview flag**:
-The flag "allowed for untrusted previews" on a read entry of a profile: a static entry or a login block (ADR 413). The profile owner sets it, and each set writes an audit entry. The server judges nothing about the key. A flagged entry opens for a plan of an untrusted ref under the input-path rules. An unflagged entry opens for such a plan only after a preview approval. A write entry never reaches a plan.
+The flag "allowed for untrusted previews" on a read entry of a profile: a static entry (`$allowUntrustedPreviews`) or a login block (`allowUntrustedPreviews`) (ADR 413). The profile owner sets it, and each set writes an audit entry. The server judges nothing about the key. A flagged entry opens for a plan of an untrusted ref under the input-path rules. An unflagged entry opens for such a plan only after a preview approval. A write entry never reaches a plan.
 _Avoid_: Safe key, trusted key, preview credential
+
+**Review-unit-apply flag**:
+The flag on a static secret with the access `write` that gives the secret to the applies of a review unit (ADR 418). The document holds it as `$allowReviewUnitApplies`. The profile owner sets it, and each set writes an audit entry.
+_Avoid_: Auto-apply flag, preview flag (that is the other flag)
 
 **Provider block**:
 A named block under `providers` in a profile document. Its `use` names a profile provider, for example `login/aws` (ADR 201 decision 7).

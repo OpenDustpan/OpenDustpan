@@ -2,6 +2,7 @@ package profile
 
 import (
 	"fmt"
+	"strconv"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -37,4 +38,41 @@ func (e *Entry) EffectiveAccess() Access {
 	}
 
 	return e.Access
+}
+
+// Warning is one fact of a revision that a person may want to change. Code is
+// stable, and Message is for people.
+type Warning struct {
+	Code    string
+	Message string
+}
+
+// warningDefaultAccess is the code of the warning about secrets with no $access.
+const warningDefaultAccess = "default-access"
+
+// Warnings returns the warnings about the entries of one revision. A profile that
+// holds a write secret separates plans from applies, so a secret with no $access
+// is probably a mistake there.
+func Warnings(entries []Entry) []Warning {
+	writes, open := false, 0
+
+	for i := range entries {
+		switch entries[i].EffectiveAccess() {
+		case AccessWrite:
+			writes = true
+		case AccessDefault:
+			open++
+		}
+	}
+
+	if !writes || open == 0 {
+		return nil
+	}
+
+	text := strconv.Itoa(open) + " entries have no access. Plans receive them."
+	if open == 1 {
+		text = "1 entry has no access. Plans receive it."
+	}
+
+	return []Warning{{Code: warningDefaultAccess, Message: text}}
 }
