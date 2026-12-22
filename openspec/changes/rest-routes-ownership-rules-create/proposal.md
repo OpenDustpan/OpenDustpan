@@ -11,7 +11,7 @@ Issue: #1238, #1240.
 The user path this change must make work:
 
 1. **Docs page.** Read the ownership rules guide and list the rules of the namespace.
-2. **API.** Read one rule, edit it and put it back with If-Match; retry after a 412 with a fresh read.
+2. **API.** Read one rule, edit it and put it back with If-Match; retry after a 409 with a fresh read.
 3. **API.** Create a rule, or tighten a rule in `evaluate` mode, from a pipeline with an access token. Sign in as a person for a weakening change, for each change or delete of a rule in `enforce` mode, and for a save that adds or changes an `auto` entry.
 4. **Console.** Check the audit entry for each write.
 
@@ -19,7 +19,7 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| Put with a stale If-Match fails. | 412 with code precondition-failed. The rule is unchanged. Send the list again, merge the change and send the put with the new ETag. | `GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules` |
+| Put with a stale If-Match fails. | 409 with code gate.version-conflict. The rule is unchanged. Send the list again, merge the change and send the put with the new ETag. | `GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules` |
 | Weakening write with an access token fails. | 403 with code mfa.fresh-step-required. The rule is unchanged. Sign in again as a person and repeat the write within the fresh window. | `opendustpan status` |
 | Change of a rule in `enforce` mode with an access token fails, also when the change tightens the rule. | 403 with code mfa.fresh-step-required. The rule is unchanged. Sign in again as a person and repeat the change within the fresh window. | `opendustpan status` |
 | Save of an `auto` entry with no fresh authentication fails. | 403 with code mfa.fresh-step-required. The rule is unchanged. Sign in again as a person and repeat the save within the fresh window. | `opendustpan status` |
@@ -36,22 +36,24 @@ Evidence for the claims above:
 
 ## What Changes
 
-- New route GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules for list with paging, action namespace:read-gates on the namespace (the existing action)
+- New route GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules for list (at most 256 rules, so no pages), action namespace:read-gates on the namespace (the existing action)
 - New route GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules/{id} for read with ETag, action namespace:read-gates on the namespace (the existing action)
-- New routes PUT and DELETE /api/dustpan/v1/namespaces/{namespace}/ownership-rules/{id} with If-Match, If-None-Match star for create, 412 on stale match and action namespace:manage-gates on the namespace (the existing action)
+- New routes PUT and DELETE /api/dustpan/v1/namespaces/{namespace}/ownership-rules/{id} with If-Match, 409 gate.version-conflict on a stale match (ADR 355), 428 on a missing one and action namespace:manage-gates on the namespace (the existing action)
 - New routes for list, read, put and delete at collection scope, GET and PUT and DELETE /api/dustpan/v1/namespaces/{namespace}/collections/{collection}/ownership-rules[/{id}], with namespace:read-gates and namespace:manage-gates on the collection
 - New routes for list, read, put and delete at unit scope, GET and PUT and DELETE /api/dustpan/v1/namespaces/{namespace}/units/by-name/{tool}/{name}/ownership-rules[/{id}], with namespace:read-gates and namespace:manage-gates on the unit
 - `when` of an ownership rule is an ordered list of entries with `if` and `result` (ADR 409 decision 6). The save refuses an entry with no `result` with 422 gate.invalid, stores no rule and writes an audit entry of the refusal with the rule ID, the entry index and the cause.
 - The save refuses a `when` of more than 20 entries, a `when` that is not a list of entries and a `result` that is not `auto` or `never` with 422 gate.invalid. It stores no rule and writes an audit entry of the refusal (ADR 410 decision 2).
 - A save that adds or changes an `auto` entry needs the manage action and a fresh authentication. A save changes an `auto` entry also when it changes the index of that entry or changes an entry before it. One example is a reorder that moves an `auto` entry above a `never` entry. Another example is a delete or a narrower `if` of a `never` entry before an `auto` entry. Without a fresh authentication it answers 403 mfa.fresh-step-required. The audit entry of the save names the `auto` entry (ADR 409 decision 7).
 - A change or a delete of an ownership rule in `enforce` mode needs a fresh authentication, also when the change tightens the rule (ADR 230 decision 2). A rule is in `enforce` mode for this check when its stored mode or the mode of the request body is `enforce`. ADR 410 decision 4 confirms this reading. With an access token it answers 403 mfa.fresh-step-required, stores nothing and writes an audit entry of the refusal. A create and a change of a rule that stays in `evaluate` mode keep the weakens rule. So an access token can create a rule in `enforce` mode (ADR 230 decision 2, ADR 410 decision 5). The docs page states the effect.
-- One shared weakens definition for approval rules, approval defaults and ownership rules with 403 mfa.fresh-step-required on weaken with an access token, wired into the existing approval routes
+- One definition of a weakening change of an ownership rule, with 403 mfa.fresh-step-required for an access token. The existing routes of the approval rules and the approval defaults already need a fresh authentication for each write (ADR 230 decision 2), so they refuse each weakening write and do not change.
+- Each fresh authentication of this change is needed only when the installation setting `freshAuthEnabled` is on (ADR 385).
+- The same routes at the installation (ADR 230 decision 4)
 - User documentation page for the new routes in the same pull request
 - Route tests, service tests and an e2e step that drives each route first
 
 Out of scope:
 
-- Approval rule and approval default route shapes already exist; this change only wires the shared weakens check into those existing routes
+- Approval rule and approval default routes: they already need a fresh authentication for each write
 - Gate evaluation and decision records, which add-ownership-rules-conditional-auto provides. It also gives `never` for a stored entry with no `result`, as a second layer.
 - CLI and provider releases that use the new routes
 - Collection update route, shipped as a separate change of the ADR 270 decision 5 order
@@ -65,7 +67,7 @@ Depends on:
 Where the path still costs the person time or surprises them:
 
 - The namespace administrator must find the correct scope path for a rule; the docs page shows one copyable example for each scope.
-- A stale 412 surprises a pipeline; the error names the read command that gives the new ETag.
+- A stale 409 surprises a pipeline; the error names the read command that gives the new ETag.
 - A weaken refusal with an access token surprises automation; the error names the fresh sign-in path.
 - A pipeline cannot change a rule in `enforce` mode with an access token, also to tighten it. The docs page says this, and the error names the fresh sign-in path.
 
@@ -132,7 +134,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Current rule: this ADR, with ADR 247, 286.
 - Quote: "Resource-oriented paths. A path names a collection or a resource in it."
 - Quote: "**Every mutating route takes an `Idempotency-Key` (owner decision 2026-10-18).**"
-- Effect: The routes use resource paths under the namespace, page lists with cursor, use ETag with If-Match and If-None-Match, follow the JSON style guide and accept Idempotency-Key on writes.
+- Effect: The routes use resource paths under the namespace, use ETag with If-Match, follow the JSON style guide and accept Idempotency-Key on writes.
 - Conflict: none.
 
 **ADR 227: One fresh-authentication window** (not owner-tagged).
@@ -188,8 +190,8 @@ Questions considered and answered:
 - Who can save an `auto` entry? The existing manage action, plus a fresh authentication when the save adds or changes an `auto` entry. An audit entry names it (ADR 409 decision 7, owner, 2026-12-05).
 
 - Do ownership rules need REST routes? ADR 225 decision 9 says an ownership rule is stored in the server and configured through the API, and ADR 270 decision 3 says providers manage it as code; the routes are required.
-- What concurrency and list shape do the routes use? ADR 210 decisions 3 and 10 plus ADR 270 decision 8: resource paths, ETag with If-Match for updates, If-None-Match star for create, 412 on stale match, 428 on missing precondition for updates, list paging.
+- What concurrency and list shape do the routes use? ADR 210 decisions 3 and 10 plus ADR 270 decision 8: resource paths, ETag with If-Match for updates, 409 gate.version-conflict on a stale match (ADR 355 changes ADR 230 decisions 3 and 4) and 428 on a missing one. A put with no If-Match stores a new rule only.
 - When does a gate-configuration write work with an access token? ADR 212 decision 3 needs a fresh authentication for a weaker change; ADR 227 decision 6 gives the 403 code and says an access token never gives it. ADR 230 decision 2 needs a fresh authentication for each change or delete of an ownership rule in `enforce` mode, also a tightening change. So an access token works only for a create, or a change of a rule in `evaluate` mode, that does not weaken security and adds or changes no `auto` entry.
-- How does this change meet the owner order of ADR 270 decision 5? This change ships the ownership rule routes plus the shared weakens rule wired into the existing approval routes; separate changes ship the collection update route and create-only writes.
+- How does this change meet the owner order of ADR 270 decision 5? This change ships the ownership rule routes; separate changes ship the collection update route and create-only writes.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

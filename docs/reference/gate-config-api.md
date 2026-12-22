@@ -502,7 +502,7 @@ no approval today.
 | --- | --- |
 | `mode` | `evaluate` or `enforce`. A new rule with no `mode` is in `evaluate` mode. |
 | `paths` | At most 64 globs, with the grammar of [the path set document](#the-path-set-document). No glob means each path. |
-| `when` | At most 20 entries, in order. Each entry has `if`, a condition over the facts of `change.planned` with at most 4 KiB, and `result`: `auto` for no approval of this rule, or `never` for an approval. The first entry that matches gives the result. |
+| `when` | At most 20 entries, in order. Each entry has `if` and `result`. `if` is a condition over the facts of `change.planned`, with at most 4 KiB. The `result` `auto` asks for no approval of this rule, and `never` asks for one. The first entry that matches gives the result. |
 | `approvers` | One or more names in `groups` or `users`. An ownership rule cannot use `unitOwners`. |
 | `count` | The number of approvals, 1 or more |
 | `freshAuthSeconds` | How recent the sign-in of an approver must be, or `null` |
@@ -545,8 +545,8 @@ sign-in. An access token gets 403 with `mfa.fresh-step-required`:
   a change that makes the rule stricter.
 - A write that adds or changes an `auto` entry. A change of the entries before an
   `auto` entry changes that entry too, because it can then match other changes.
-- A change that lowers `count`, that makes `freshAuthSeconds` longer or removes
-  it, or that changes `paths` or `approvers`. The server does not compute which
+- A change that lowers `count`, that makes `freshAuthSeconds` longer or `null`,
+  or that changes `paths` or `approvers`. The server does not compute which
   list of paths or approvers is stricter, so it asks for a sign-in for each change
   of them.
 
@@ -603,7 +603,7 @@ Each answer holds the field `errorCode`.
 
 | Status | `errorCode` | Cause | The command that helps |
 | --- | --- | --- | --- |
-| 400 | `request.body-invalid` | The body is not one JSON object, has a field that is not in the list, or names an `id` or a scope | Send the body of [the gate document](#the-gate-document), of [the access limit document](#the-access-limit-document) of [the path set document](#the-path-set-document) or of [the ownership rule document](#the-ownership-rule-document), with no `id` and no `scope` |
+| 400 | `request.body-invalid` | The body is not one JSON object, has a field that is not in the list, or names an `id` or a scope | Send no `id` and no `scope`. See [the gate document](#the-gate-document), [the access limit document](#the-access-limit-document), [the path set document](#the-path-set-document) or [the ownership rule document](#the-ownership-rule-document) |
 | 400 | `request.invalid-object` | The collection name, the tool or the unit name in the path is not valid | Check the name with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/collections"` |
 | 400 | `request.if-match-invalid` | The `If-Match` header is not one version in quotes | Send `-H 'If-Match: "1"'` |
 | 403 | `access.denied` | The caller lacks the action. A holder of a namespace action only gets this answer on a route of the installation. | List the grants of the caller with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/me/grants"` |
