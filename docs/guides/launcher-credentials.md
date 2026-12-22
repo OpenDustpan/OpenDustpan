@@ -16,18 +16,20 @@ tool step. So today:
   starts, with the reason `this launcher release cannot deliver the
   credentials of profile "<name>"`. The server does not send the files of a
   profile yet.
-- The real OpenTofu CLI does not call the helper until a later change writes
-  its configuration file.
+- A tool step of an OpenTofu job gets the configuration file that names the
+  helper, so OpenTofu asks the launcher for the token. A tool step of a Pulumi
+  job gets the socket only: the Pulumi CLI does not use it.
 
 ## What a tool step gets
 
-A step of the role `tool` gets two things in its
+A step of the role `tool` gets these things in its
 own step directory. The directory is on the memory volume, has mode 0700 and
 belongs to the step user:
 
 | Path | What it is |
 | --- | --- |
 | `<step directory>/helper.sock` | The helper socket, mode 0600. The environment variable `DUSTPAN_HELPER_SOCKET` names it. |
+| `<step directory>/tofu.tfrc` | The OpenTofu CLI configuration, mode 0600, for an OpenTofu job only. `TF_CLI_CONFIG_FILE` names it. It holds no token. |
 | `<step directory>/profile/<file name>` | One credential file for each entry of `exports.files`, mode 0600. |
 
 For each file, the launcher sets one variable to the path of the file. For
@@ -109,4 +111,6 @@ that breaks a limit before the step starts.
 | 400 on a profile save, message names `exports.files` | A file name, a variable or a content is not valid. | Fix the named key. Save again. |
 | `credential file is not valid` | The launcher refused a file name, a limit or a path. | Read the launcher log of the step. Fix the profile. |
 | `credential variable is not valid` | The variable is not on the list. | Use a name from the table. |
+| `another OpenTofu credentials helper with the name dustpan is in the home of the steps` | An earlier step left the named file, and OpenTofu could start it in place of the launcher. | Remove the command that makes the file from the earlier step. |
+| `the step user cannot run the launcher binary as the credentials helper` | The step user has no permission on the launcher binary or on its path. | Give the binary the mode 0711, and give each directory of its path the search permission. |
 | `helper peer is not the step user` | A user other than the step user connected to the socket. | Read the entry `runner.helper.denied` in the audit log. |

@@ -173,6 +173,40 @@ func TestStepIdentityWriteProfile(t *testing.T) {
 	}
 }
 
+// TestStepIdentityOpenTofuFiles checks the files of OpenTofu through a real
+// child: the step user owns the configuration and the link, and the link names
+// the program of the child.
+func TestStepIdentityOpenTofuFiles(t *testing.T) {
+	t.Parallel()
+
+	e := newChildEnv(t)
+	root, sdir := stepDirOf(t, e)
+
+	if err := e.id.mkdir(root, "home"); err != nil {
+		t.Fatalf("mkdir home: %v", err)
+	}
+
+	home := filepath.Join(e.stepRoot, "home")
+
+	path, err := e.id.openTofuFiles(sdir, home)
+	if err != nil || path != filepath.Join(sdir, launcher.FileOpenTofuConfig) {
+		t.Fatalf("openTofuFiles = %q, %v, want the configuration in the step directory", path, err)
+	}
+
+	if uid, mode := owner(t, path); uid != stepUID || mode != 0o600 {
+		t.Fatalf("configuration = owner %d, mode %v, want the step user and 0600", uid, mode)
+	}
+
+	link := filepath.Join(home, ".terraform.d", "plugins", launcher.HelperOpenTofu)
+	if uid, _ := owner(t, link); uid != stepUID {
+		t.Fatalf("link = owner %d, want the step user", uid)
+	}
+
+	if target, lerr := os.Readlink(link); lerr != nil || target != e.id.exe {
+		t.Fatalf("link = %q, %v, want %q", target, lerr, e.id.exe)
+	}
+}
+
 // TestStepIdentityBindHelper checks the bind through a real child: the node,
 // the checked listener, and the failure of a second bind.
 func TestStepIdentityBindHelper(t *testing.T) {

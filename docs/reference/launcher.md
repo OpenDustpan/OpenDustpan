@@ -125,6 +125,24 @@ variables. The variables of the launcher are `DUSTPAN_JOB_ID`,
 `LANG`, that starts with `DUSTPAN_`, or that names a credential, fails the
 step before its program starts.
 
+A step of the role `tool` of an OpenTofu job also gets `TF_CLI_CONFIG_FILE`.
+It names the file `tofu.tfrc` in the directory of the step. The file names the
+credentials helper `dustpan` and holds no token. The launcher links itself as
+`.terraform.d/plugins/terraform-credentials-dustpan` in `HOME`, where OpenTofu
+looks for the helper. A step that sets `TF_CLI_CONFIG_FILE` itself fails
+before its program starts.
+
+The steps of a phase share one `HOME`. OpenTofu prefers a helper with a
+version in its name. So the launcher refuses a tool step when it finds another
+entry whose name starts with `terraform-credentials-dustpan` in
+`.terraform.d/plugins` or in the directory of a platform in it. The reason
+names the entry. Remove the command that makes this file from the earlier step.
+
+The step user must be able to run the launcher binary. If not, the tool step
+fails with the reason `the step user cannot run the launcher binary as the
+credentials helper`. Give the binary the mode 0711, as `copy` does, and give
+each directory of its path the search permission for the step user.
+
 ### Masks
 
 The launcher replaces each secret value that it holds with `[masked]` in the

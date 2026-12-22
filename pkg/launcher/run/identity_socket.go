@@ -16,6 +16,9 @@ import (
 // step.
 const profileDir = "profile"
 
+// stepDirItself names the directory of a step as the directory of a file.
+const stepDirItself = "."
+
 // ownerFileMode is the mode of each file that the launcher or the child writes
 // for a step.
 const ownerFileMode = 0o600
@@ -54,8 +57,14 @@ func (s stepIdentity) mkdirIn(root *os.Root, sDir, name string) error {
 // directory of a step. The file must not exist, and a link is not followed.
 // The content has at most stepchild.MaxWriteBytes bytes.
 func (s stepIdentity) writeProfile(sDir, name string, content io.Reader) error {
+	return s.writeStepFile(sDir, profileDir, name, content)
+}
+
+// writeStepFile is writeProfile for the directory dir of the step: profileDir,
+// or stepDirItself for the directory of the step.
+func (s stepIdentity) writeStepFile(sDir, dir, name string, content io.Reader) error {
 	if s.user != nil {
-		return s.runChild([]string{"write", sDir, profileDir, name}, content, io.Discard)
+		return s.runChild([]string{"write", sDir, dir, name}, content, io.Discard)
 	}
 
 	data, err := io.ReadAll(io.LimitReader(content, stepchild.MaxWriteBytes+1))
@@ -67,9 +76,9 @@ func (s stepIdentity) writeProfile(sDir, name string, content io.Reader) error {
 		return fmt.Errorf("%w: the content has more than %d bytes", ErrStepChild, stepchild.MaxWriteBytes)
 	}
 
-	root, err := os.OpenRoot(filepath.Join(sDir, profileDir))
+	root, err := os.OpenRoot(filepath.Join(sDir, dir))
 	if err != nil {
-		return fmt.Errorf("open the profile directory: %w", err)
+		return fmt.Errorf("open the directory of the file: %w", err)
 	}
 
 	f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, ownerFileMode)
@@ -85,7 +94,7 @@ func (s stepIdentity) writeProfile(sDir, name string, content io.Reader) error {
 	}
 
 	if err != nil {
-		return fmt.Errorf("write the profile file: %w", err)
+		return fmt.Errorf("write the file: %w", err)
 	}
 
 	return nil
