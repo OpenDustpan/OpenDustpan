@@ -121,6 +121,7 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{
 		store: st, principals: principals, svc: nil, settings: &fakeSettings{values: map[string]string{}, err: nil},
 		hasher: hasher, sso: false,
+		mfaErr: nil, mfaOn: false,
 	}
 
 	f.svc = f.serviceWith(t, access.ReachConfig{

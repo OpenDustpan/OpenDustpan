@@ -102,7 +102,7 @@ func runSecondFactorOnStore(t *testing.T, env *e2e.Env, tofu, pulumi e2e.Install
 	p.send(t, http.MethodPost, secondFactorRoute, body, asBrowser("")).
 		want(t, "the same passkey response again", http.StatusUnauthorized, "mfa.second-factor-failed")
 
-	useSessionToken(t, p, p.readSession(t, user.Subject), user.Subject, tofu, pulumi)
+	useSessionToken(t, p, user.Subject, tofu, pulumi)
 }
 
 // setPassword gives the local user the password e2ePassword.
@@ -132,12 +132,12 @@ func turnMFAOn(t *testing.T, env *e2e.Env) {
 
 // useSessionToken makes an access token in the session of p and uses it with
 // both CLIs.
-func useSessionToken(t *testing.T, p passkeySignInClient, csrf, subject string, tofu, pulumi e2e.Install) {
+func useSessionToken(t *testing.T, p passkeySignInClient, subject string, tofu, pulumi e2e.Install) {
 	t.Helper()
 
 	expires := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
 	token := p.send(t, http.MethodPost, "/api/dustpan/v1/me/tokens",
-		`{"name":"laptop","expiresAt":"`+expires+`"}`, asBrowser(csrf))
+		`{"name":"laptop","expiresAt":"`+expires+`"}`, asBrowser(p.readSession(t, subject)))
 	token.want(t, "make a token with the session", http.StatusCreated, "")
 
 	var tok e2eToken

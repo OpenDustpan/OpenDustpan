@@ -391,95 +391,7 @@ func IsRefusal(err error) bool {
 // when a stored provider went off between the lookup and the start, and
 // another error when a store fails.
 func (s *Service) Complete(ctx context.Context, req *Request) (Result, error) {
-	return s.complete(ctx, req, nil)
-}
-
-// complete is Complete with the failure counts of a password method.
-func (s *Service) complete(ctx context.Context, req *Request, counts []session.FailureCount) (Result, error) {
-	var none Result
-
-	if req.MethodErr != nil && checkProviderKind(&req.Provider) == "" {
-		return none, s.methodFailed(ctx, req)
-	}
-
-	// Steps 1 and 2.
-	source, r := s.admit(ctx, req)
-	if r != nil {
-		return none, s.refuse(ctx, req, r)
-	}
-
-	a := &req.Assertion
-	subject := session.SubjectPrefix(req.Provider.ID) + a.Subject
-
-	// Step 3.
-	e := entryOf(&req.Entry, subject, a.Subject)
-
-	p, _, err := s.cfg.Principals.SignInPrincipal(ctx, e, principal.SignInInput{
-		Subject: subject, Source: source, Names: a.Names, Create: req.Provider.AutoCreate,
-	})
-	if reason := principalRefusal(err); reason != "" {
-		if reason == ReasonTargetLookup {
-			s.cfg.Logger.WarnContext(ctx, "sign-in refused: the read of the temporary administrators failed",
-				slog.String("provider", req.Provider.ID), slog.String("cause", causeType(err)))
-		}
-
-		return none, s.refuse(ctx, req, principalRefusalOf(reason, a.Subject, err))
-	}
-
-	if err != nil {
-		return none, fmt.Errorf("find the principal of a sign-in: %w", err)
-	}
-
-	// Defense in depth: SignInPrincipal returns only a person of this subject,
-	// and refuses a temporary administrator. This check does not rely on it, so
-	// that a faulty lookup can never start a session for another person, for a
-	// principal of another kind or for a temporary administrator.
-	target, targetErr := s.isTarget(ctx, &p, subject)
-	if targetErr != nil {
-		s.cfg.Logger.WarnContext(ctx, "sign-in refused: the read of the temporary administrators failed",
-			slog.String("provider", req.Provider.ID), slog.String("cause", causeType(targetErr)))
-
-		return none, s.refuse(ctx, req, &refusal{
-			reason: ReasonTargetLookup, answer: AnswerFailed, idpSubject: a.Subject, cause: targetErr,
-		})
-	}
-
-	if !target {
-		return none, s.refuse(ctx, req, &refusal{
-			reason: ReasonNotTarget, answer: AnswerRefused, idpSubject: a.Subject, cause: nil,
-		})
-	}
-
-	// Step 5.
-	note, err := s.applyGroups(ctx, e, &req.Provider, a, p.ID)
-	if err != nil {
-		return none, s.groupsFailed(ctx, req, a.Subject, err)
-	}
-
-	// Step 6.
-	e.Changes = startChanges(a)
-	if note != "" {
-		e.Changes = append(e.Changes, change("groups", note))
-	}
-
-	at := authTime(a, s.cfg.Sessions.Now())
-
-	if req.Provider.Kind == session.MethodLDAP {
-		pending, beginErr := s.directorySecondFactor(ctx, e, &mfasvc.FirstFactor{
-			AuthTime: at, PersonID: p.ID, Provider: req.Provider.ID, Method: mfa.FirstLDAP, Generation: 0,
-			Counts: counts, SSOProviderExists: false, LocalPasswordSet: false,
-		})
-		if beginErr != nil || pending.Needed {
-			return pendingResult(req, pending), beginErr
-		}
-	}
-
-	out := s.startSession(ctx, e, &session.Start{
-		AuthTime: at, PrincipalID: p.ID, Provider: req.Provider.ID,
-		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: 0, Stored: req.Provider.Stored, Alert: nil,
-	})
-
-	return s.started(ctx, req, a.Subject, &out)
+	return s.finishMethod(ctx, req, nil)
 }
 
 // CompleteLocal finishes a sign-in of the local password. The Assertion
@@ -720,6 +632,107 @@ func (s *Service) startSession(ctx context.Context, e audit.Entry, in *session.S
 	sess, secret, err := s.cfg.Sessions.Start(ctx, e, *in)
 
 	return startResult{err: err, sess: sess, secret: secret}
+}
+
+// finishMethod is Complete with the failure counts of a password method.
+func (s *Service) finishMethod(ctx context.Context, req *Request, counts []session.FailureCount) (Result, error) {
+	var none Result
+
+	if req.MethodErr != nil && checkProviderKind(&req.Provider) == "" {
+		return none, s.methodFailed(ctx, req)
+	}
+
+	// Steps 1 and 2.
+	source, r := s.admit(ctx, req)
+	if r != nil {
+		return none, s.refuse(ctx, req, r)
+	}
+
+	a := &req.Assertion
+	subject := session.SubjectPrefix(req.Provider.ID) + a.Subject
+
+	// Step 3.
+	e := entryOf(&req.Entry, subject, a.Subject)
+
+	p, _, err := s.cfg.Principals.SignInPrincipal(ctx, e, principal.SignInInput{
+		Subject: subject, Source: source, Names: a.Names, Create: req.Provider.AutoCreate,
+	})
+	if reason := principalRefusal(err); reason != "" {
+		if reason == ReasonTargetLookup {
+			s.cfg.Logger.WarnContext(ctx, "sign-in refused: the read of the temporary administrators failed",
+				slog.String("provider", req.Provider.ID), slog.String("cause", causeType(err)))
+		}
+
+		return none, s.refuse(ctx, req, principalRefusalOf(reason, a.Subject, err))
+	}
+
+	if err != nil {
+		return none, fmt.Errorf("find the principal of a sign-in: %w", err)
+	}
+
+	// Defense in depth: SignInPrincipal returns only a person of this subject,
+	// and refuses a temporary administrator. This check does not rely on it, so
+	// that a faulty lookup can never start a session for another person, for a
+	// principal of another kind or for a temporary administrator.
+	target, targetErr := s.isTarget(ctx, &p, subject)
+	if targetErr != nil {
+		s.cfg.Logger.WarnContext(ctx, "sign-in refused: the read of the temporary administrators failed",
+			slog.String("provider", req.Provider.ID), slog.String("cause", causeType(targetErr)))
+
+		return none, s.refuse(ctx, req, &refusal{
+			reason: ReasonTargetLookup, answer: AnswerFailed, idpSubject: a.Subject, cause: targetErr,
+		})
+	}
+
+	if !target {
+		return none, s.refuse(ctx, req, &refusal{
+			reason: ReasonNotTarget, answer: AnswerRefused, idpSubject: a.Subject, cause: nil,
+		})
+	}
+
+	return s.startOrPend(ctx, req, e, p.ID, counts)
+}
+
+// startOrPend applies the groups of the sign-in and starts the session of the
+// person, or starts a pending sign-in when a directory password needs a second
+// factor.
+func (s *Service) startOrPend(
+	ctx context.Context, req *Request, e audit.Entry, person string, counts []session.FailureCount,
+) (Result, error) {
+	var none Result
+
+	a := &req.Assertion
+
+	// Step 5.
+	note, err := s.applyGroups(ctx, e, &req.Provider, a, person)
+	if err != nil {
+		return none, s.groupsFailed(ctx, req, a.Subject, err)
+	}
+
+	// Step 6.
+	e.Changes = startChanges(a)
+	if note != "" {
+		e.Changes = append(e.Changes, change("groups", note))
+	}
+
+	at := authTime(a, s.cfg.Sessions.Now())
+
+	if req.Provider.Kind == session.MethodLDAP {
+		pending, beginErr := s.directorySecondFactor(ctx, e, &mfasvc.FirstFactor{
+			AuthTime: at, PersonID: person, Provider: req.Provider.ID, Method: mfa.FirstLDAP, Generation: 0,
+			Counts: counts, SSOProviderExists: false, LocalPasswordSet: false,
+		})
+		if beginErr != nil || pending.Needed {
+			return pendingResult(req, pending), beginErr
+		}
+	}
+
+	out := s.startSession(ctx, e, &session.Start{
+		AuthTime: at, PrincipalID: person, Provider: req.Provider.ID,
+		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: 0, Stored: req.Provider.Stored, Alert: nil,
+	})
+
+	return s.started(ctx, req, a.Subject, &out)
 }
 
 // started turns the result of the start of a session into the Result or the

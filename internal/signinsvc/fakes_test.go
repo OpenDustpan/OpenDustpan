@@ -123,8 +123,6 @@ func (*world) PrincipalState(context.Context, string) (session.PrincipalState, e
 // fakeGate is the second-factor gate over a world.
 type fakeGate struct{ w *world }
 
-func (w *world) gate() fakeGate { return fakeGate{w: w} }
-
 func (g fakeGate) Begin(
 	_ context.Context, _ audit.Entry, f *mfasvc.FirstFactor,
 ) (mfasvc.PendingSignIn, error) {
@@ -135,8 +133,6 @@ func (g fakeGate) Begin(
 
 	return g.w.second, g.w.secondErr
 }
-
-func (w *world) nextToSSO(context.Context) (bool, error) { return w.ssoNext, w.ssoErr }
 
 // newWorld returns the fake ports of a test. By default the principal prn-1
 // exists and each port answers.
@@ -260,6 +256,10 @@ func (w *world) Record(_ context.Context, source principal.RemovalSource, groupI
 	return nil
 }
 
+func (w *world) gate() fakeGate { return fakeGate{w: w} }
+
+func (w *world) nextToSSO(context.Context) (bool, error) { return w.ssoNext, w.ssoErr }
+
 // service returns a Service over the fakes of w.
 func (w *world) service(t *testing.T) *signinsvc.Service {
 	t.Helper()
@@ -275,8 +275,20 @@ func (w *world) service(t *testing.T) *signinsvc.Service {
 	}
 
 	svc, err := signinsvc.New(signinsvc.Config{
-		Principals: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: groups,
-		Removals: removals, States: w, SecondFactor: w.gate(), NextToSSO: nil, Locks: nil, NameKeys: nil, Logger: slog.New(w.logs),
+		Principals:     w,
+		Disabler:       w,
+		Generations:    w,
+		Sessions:       w,
+		Audit:          w,
+		TempAdmins:     w,
+		Groups:         groups,
+		Removals:       removals,
+		States:         w,
+		SecondFactor:   w.gate(),
+		NextToSSO:      nil,
+		Locks:          nil,
+		NameKeys:       nil,
+		Logger:         slog.New(w.logs),
 		OnAuditFailure: func() { w.auditFailed++ },
 	})
 	if err != nil {

@@ -222,8 +222,9 @@ func (h *Handler) directorySignInRoutes() []Route {
 
 // providerPasswordSignIn signs a browser in with a user name and a password at
 // the directory of the provider of the path. It answers 204 with the session
-// cookie, or 202 with the pending cookie when the person needs a second factor. Each refusal spends one unit of the password budget of the source
-// address and answers 401 with one text, whatever the reason: so the answer
+// cookie, or 202 with the pending cookie when the person needs a second factor.
+// Each refusal spends one unit of the password budget of the source address and
+// answers 401 with one text, whatever the reason: so the answer
 // does not tell that a user or a provider exists, or that a person is locked
 // or disabled. A directory that does not answer gets 503.
 func (h *Handler) providerPasswordSignIn(

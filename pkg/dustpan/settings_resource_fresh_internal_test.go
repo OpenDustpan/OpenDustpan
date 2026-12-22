@@ -34,17 +34,22 @@ func TestSettingDeclarationsHoldTheRulesOfTheServer(t *testing.T) {
 		}
 
 		for i := range own {
-			count := 0
-
-			for j := range decls {
-				if decls[j].Key == own[i].Key && decls[j].ReducesSecurity != nil {
-					count++
-				}
-			}
-
-			if count != 1 {
-				t.Errorf("%s: declarations of %s with a security rule = %d, want 1", name, own[i].Key, count)
+			if n := withSecurityRule(decls, own[i].Key); n != 1 {
+				t.Errorf("%s: declarations of %s with a security rule = %d, want 1", name, own[i].Key, n)
 			}
 		}
 	}
+}
+
+// withSecurityRule counts the declarations of key that have a security rule.
+func withSecurityRule(decls []setting.Declaration, key string) int {
+	n := 0
+
+	for i := range decls {
+		if decls[i].Key == key && decls[i].ReducesSecurity != nil {
+			n++
+		}
+	}
+
+	return n
 }

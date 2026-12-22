@@ -25,6 +25,9 @@ const (
 	secondFactorBody    = `{"method":"totp","code":"123456"}`
 )
 
+// errGateBroken is an error of the gate that the handler does not know.
+var errGateBroken = errors.New("the gate is broken")
+
 // fakeSecondFactor is a gate that answers err, or a session. It keeps the
 // cookie and the answer of each call.
 type fakeSecondFactor struct {
@@ -169,7 +172,7 @@ func TestSecondFactorBudget(t *testing.T) {
 		spent  int
 	}{
 		"refused":     {mfasvc.ErrSecondFactorFailed, "mfa.second-factor-failed", http.StatusUnauthorized, 1},
-		"unknown":     {errors.New("x"), "mfa.second-factor-failed", http.StatusUnauthorized, 1},
+		"unknown":     {errGateBroken, "mfa.second-factor-failed", http.StatusUnauthorized, 1},
 		"unavailable": {mfa.ErrUnavailable, "mfa.unavailable", http.StatusServiceUnavailable, 0},
 	} {
 		for _, target := range []string{secondFactorTarget, secondFactorPasskey} {
@@ -291,7 +294,9 @@ func TestSecondFactorSetsTheSession(t *testing.T) {
 				t.Fatalf("answer = %d %s, want 204", rec.Code, rec.Body.String())
 			}
 
-			e.checkCookies(t, rec, step)
+			if got := e.checkCookies(t, rec); got != step {
+				t.Errorf("fresh step = %t, want %t", got, step)
+			}
 
 			if got := e.gate.answers[0]; got.Method != mfasvc.SecondFactorTOTP || got.Code != "123456" {
 				t.Errorf("answer to the gate = %+v", got)
@@ -301,12 +306,11 @@ func TestSecondFactorSetsTheSession(t *testing.T) {
 }
 
 // checkCookies fails unless rec sets the session cookie, deletes
-// the pending cookie, and sets an access cookie that has a fresh step only
-// when step is true.
-func (e secondFactorEnv) checkCookies(t *testing.T, rec *httptest.ResponseRecorder, step bool) {
+// the pending cookie. It reports whether the access cookie has a fresh step.
+func (e secondFactorEnv) checkCookies(t *testing.T, rec *httptest.ResponseRecorder) bool {
 	t.Helper()
 
-	var signedIn, deleted bool
+	var signedIn, deleted, step bool
 
 	for _, c := range rec.Result().Cookies() {
 		switch c.Name {
@@ -318,9 +322,7 @@ func (e secondFactorEnv) checkCookies(t *testing.T, rec *httptest.ResponseRecord
 				t.Fatalf("open the access cookie: %v", err)
 			}
 
-			if has := !claims.FreshAt.IsZero(); has != step {
-				t.Errorf("fresh step = %t, want %t", has, step)
-			}
+			step = !claims.FreshAt.IsZero()
 		default:
 			signedIn = signedIn || c.Value != ""
 		}
@@ -329,4 +331,6 @@ func (e secondFactorEnv) checkCookies(t *testing.T, rec *httptest.ResponseRecord
 	if !signedIn || !deleted {
 		t.Errorf("session cookie set %t, pending cookie deleted %t; want both", signedIn, deleted)
 	}
+
+	return step
 }

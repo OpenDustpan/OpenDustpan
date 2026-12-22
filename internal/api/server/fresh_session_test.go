@@ -229,6 +229,7 @@ func (s storeSessions) signIn() *apiserver.SignIn {
 		PasskeySignIn:       nil,
 		PasskeyBeginLimiter: nil,
 		PasskeyLimiter:      nil,
+		SecondFactor:        nil, MFA: nil,
 	}
 }
 

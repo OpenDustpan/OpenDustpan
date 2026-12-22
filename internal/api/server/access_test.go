@@ -417,6 +417,7 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 		PasskeySignIn:       nil,
 		PasskeyBeginLimiter: nil,
 		PasskeyLimiter:      nil,
+		SecondFactor:        nil, MFA: nil,
 	}
 	if parts.tweak != nil {
 		parts.tweak(signIn, st)

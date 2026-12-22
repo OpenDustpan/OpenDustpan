@@ -160,12 +160,9 @@ func (h *Handler) admitSecondFactor(w http.ResponseWriter, r *http.Request) bool
 // pendingCookieOf returns the pending cookie of r. A request with no cookie
 // goes on with an empty value: the gate refuses it and writes the audit entry.
 func pendingCookieOf(r *http.Request) string {
-	c, err := r.Cookie(session.PendingCookie)
-	if err != nil {
-		return ""
-	}
+	value, _ := apidesc.Cookie(r, session.PendingCookie)
 
-	return c.Value
+	return value
 }
 
 // secondFactor takes the second factor of the pending sign-in of the browser.

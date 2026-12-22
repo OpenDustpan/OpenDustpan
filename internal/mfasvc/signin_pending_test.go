@@ -166,6 +166,7 @@ func (g *gateFixture) first(t *testing.T, id string) *mfasvc.FirstFactor {
 	return &mfasvc.FirstFactor{
 		AuthTime: g.clock.now(), PersonID: id, Provider: session.LocalProviderID, Method: mfa.FirstPassword,
 		Generation: st.Generation, SSOProviderExists: false, LocalPasswordSet: false,
+		Counts: nil,
 	}
 }
 
@@ -411,6 +412,7 @@ func TestSecondFactorRefusesHostileInput(t *testing.T) {
 		CreatedAt: at, ExpiresAt: at.Add(mfa.PendingLifetime), AuthTime: at, PrincipalID: alice,
 		Provider: session.LocalProviderID, Restriction: session.RestrictionNone, Generation: 1,
 		RefreshKey: session.Thumbprint{},
+		Counts:     nil,
 	})
 	if err != nil {
 		t.Fatalf("seal: %v", err)

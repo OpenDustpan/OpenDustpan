@@ -63,6 +63,7 @@ func (f *fixture) serviceWithSignIn(c consolesignin.Condition) (*localusersvc.Se
 		Subjects:      f.store,
 		Kind:          installation.KindProduction,
 		Now:           nil,
+		MFA:           nil,
 	})
 }
 

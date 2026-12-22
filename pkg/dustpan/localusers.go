@@ -97,7 +97,9 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 			return none, gateErr
 		}
 
-		if wireErr := wireSignIn(cfg, deps, principals, settingsSvc, serverAudit, gate, localUsers); wireErr != nil {
+		if wireErr := wireSignIn(cfg, deps, signInWiring{
+			principals: principals, settings: settingsSvc, audit: serverAudit, gate: gate, localUsers: localUsers,
+		}); wireErr != nil {
 			return none, wireErr
 		}
 	}
@@ -132,13 +134,21 @@ func wireBreakGlassLimit(
 	return nil
 }
 
+// signInWiring holds the services that wireSignIn joins.
+type signInWiring struct {
+	principals *principal.Service
+	settings   *setting.Service
+	audit      audit.ServerStore
+	gate       secondFactorWiring
+	localUsers localUserWiring
+}
+
 // wireSignIn builds the removal alert service and the sign-in service over
 // the store of cfg.
-func wireSignIn(
-	cfg *settings, deps installationDeps, principals *principal.Service, settingsSvc *setting.Service,
-	serverAudit audit.ServerStore, gate secondFactorWiring, localUsers localUserWiring,
-) error {
-	wiring, err := removalAlertServiceOf(cfg, settingsSvc, serverAudit)
+func wireSignIn(cfg *settings, deps installationDeps, in signInWiring) error {
+	gate := in.gate
+
+	wiring, err := removalAlertServiceOf(cfg, in.settings, in.audit)
 	if err != nil {
 		return err
 	}
@@ -149,8 +159,8 @@ func wireSignIn(
 	}
 
 	var nextToSSO func(ctx context.Context) (bool, error)
-	if localUsers.service != nil {
-		nextToSSO = localUsers.service.NextToSSO
+	if in.localUsers.service != nil {
+		nextToSSO = in.localUsers.service.NextToSSO
 	}
 
 	// A nil gate never goes into the interface: the handler would mount the
@@ -160,7 +170,7 @@ func wireSignIn(
 	}
 
 	deps.signIn.Service, err = newSignInService(signInServiceInputs{
-		principals: principals, store: cfg.namespaceStore, sessions: deps.signIn.Sessions, audit: serverAudit,
+		principals: in.principals, store: cfg.namespaceStore, sessions: deps.signIn.Sessions, audit: in.audit,
 		logger: cfg.logger, onAuditFailure: deps.observed.IncAuditAppendFailure, removals: wiring.service,
 		reach: reach, cover: coverCheckOf(deps.services.access), secondFactor: gate.gate, nextToSSO: nextToSSO,
 	})
@@ -168,7 +178,7 @@ func wireSignIn(
 		return err
 	}
 
-	deps.signIn.PasswordProviders, err = passwordProviders(cfg, settingsSvc)
+	deps.signIn.PasswordProviders, err = passwordProviders(cfg, in.settings)
 
 	return err
 }

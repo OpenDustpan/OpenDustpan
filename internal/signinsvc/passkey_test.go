@@ -63,6 +63,7 @@ func passkeyService(t *testing.T, w *world, st *stateWorld) *signinsvc.Service {
 		NameKeys:       nil,
 		Logger:         slog.New(slog.DiscardHandler),
 		OnAuditFailure: func() { w.auditFailed++ },
+		SecondFactor:   nil, NextToSSO: nil,
 	})
 	if err != nil {
 		t.Fatalf("New() = %v", err)

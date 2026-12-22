@@ -245,6 +245,7 @@ func TestLockLimits(t *testing.T) {
 			Store:         f.store, Principals: f.principals, Hasher: tc.hasher, Blocklist: blocklist.Embedded(),
 			Audit: f.store, Locks: tc.locks, Keys: f.store, Settings: f.settings, SSO: nil, Kind: "", Now: nil,
 			Reach: noReach(), Subjects: nil,
+			MFA: nil,
 		})
 		if newErr != nil {
 			t.Fatalf("service: %v", newErr)
@@ -327,6 +328,7 @@ func TestUnlockThatCannotClearChangesNothing(t *testing.T) {
 		Store:         f.store, Principals: f.principals, Hasher: f.hasher, Blocklist: blocklist.Embedded(),
 		Audit: f.store, Locks: brokenClear{NameLockCounter: f.store}, Keys: f.store, Settings: f.settings,
 		SSO: nil, Kind: "", Now: nil, Reach: f.storeReach(), Subjects: f.store,
+		MFA: nil,
 	})
 	if err != nil {
 		t.Fatalf("service: %v", err)

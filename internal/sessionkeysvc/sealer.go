@@ -306,7 +306,11 @@ type wirePending struct {
 
 // wireCounts returns the wire form of the counts of a pending sign-in.
 func wireCounts(counts []session.FailureCount) [][2]string {
-	var out [][2]string
+	if len(counts) == 0 {
+		return nil
+	}
+
+	out := make([][2]string, 0, len(counts))
 	for _, c := range counts {
 		out = append(out, [2]string{c.Name, c.Source})
 	}
@@ -316,7 +320,11 @@ func wireCounts(counts []session.FailureCount) [][2]string {
 
 // countsOfWire is the inverse of wireCounts.
 func countsOfWire(counts [][2]string) []session.FailureCount {
-	var out []session.FailureCount
+	if len(counts) == 0 {
+		return nil
+	}
+
+	out := make([]session.FailureCount, 0, len(counts))
 	for _, c := range counts {
 		out = append(out, session.FailureCount{Name: c[0], Source: c[1]})
 	}
