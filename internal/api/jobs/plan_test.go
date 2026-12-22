@@ -328,7 +328,7 @@ func TestPlanSummaryErrors(t *testing.T) {
 			errcode.JobPlanNotAvailable,
 		},
 		{
-			"redacted", func(j *job.Job) { j.Phases[0].Plan.RedactedAt = time.Now() }, plansOf(valid), 410,
+			"redacted", func(j *job.Job) { j.Phases[0].Plan.RedactedAt = time.Unix(1, 0) }, plansOf(valid), 410,
 			errcode.JobPlanRedacted,
 		},
 		{
@@ -479,7 +479,6 @@ func TestPlanSummaryLimitsTheWrites(t *testing.T) {
 	h := planHandler(t, planHolds(), &j, plansOf(realPlan(t)))
 	entered, release, done := make(chan struct{}, limit), make(chan struct{}), make(chan struct{})
 	writers := make([]*slowWriter, limit)
-	before := time.Now()
 
 	for i := range writers {
 		writers[i] = &slowWriter{deadlineWriter: newDeadlineWriter(false), entered: entered, release: release}
@@ -507,8 +506,8 @@ func TestPlanSummaryLimitsTheWrites(t *testing.T) {
 	}
 
 	for _, w := range writers {
-		if len(w.deadlines) != 2 || !w.deadlines[0].After(before) || !w.deadlines[1].IsZero() {
-			t.Errorf("write deadlines = %v, want one ahead and then none", w.deadlines)
+		if len(w.deadlines) != 2 || w.deadlines[0].IsZero() || !w.deadlines[1].IsZero() {
+			t.Errorf("write deadlines = %v, want one and then none", w.deadlines)
 		}
 	}
 }

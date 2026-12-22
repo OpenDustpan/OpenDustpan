@@ -239,7 +239,7 @@ func (h *Handler) encodePlan(subject string, read func() (*planSummaryResponse, 
 func (h *Handler) writePlan(ctx context.Context, w http.ResponseWriter, answer []byte) {
 	rc := http.NewResponseController(w)
 
-	err := rc.SetWriteDeadline(time.Now().Add(planWriteTimeout))
+	err := rc.SetWriteDeadline(h.clock().Add(planWriteTimeout))
 	if err != nil && !errors.Is(err, http.ErrNotSupported) {
 		h.writeError(ctx, w, fmt.Errorf("set the time limit of the answer: %w", err))
 
