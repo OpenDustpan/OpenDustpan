@@ -294,8 +294,9 @@ var wholeNumbers = regexp.MustCompile(`\d+`)
 
 // probeAges returns the ages of a sign-in, in seconds, at which a person must
 // pass limits: right after it, freshSignInSeconds later, and next to each number
-// of the policies between them. A comparison of the age with a number changes
-// its answer only there.
+// of the policies between them. A direct comparison of the age with a number
+// changes its answer only there. A policy that calculates with the age can pass
+// at each of these ages and refuse the others.
 func probeAges(limits []AccessLimit) []int64 {
 	ages := []int64{0, freshSignInSeconds}
 

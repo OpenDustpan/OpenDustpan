@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,7 +23,12 @@ func TestNamespaceLimitWaitsForAnInstallationLimit(t *testing.T) {
 	const policy = `forbid (principal, action, resource) when { context.principal.kind == "service" };`
 
 	s, ns := createLockSetup(t, "acme")
-	written, release, wide := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	written, held, wide := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+
+	// The cleanup of the store waits for each connection, so a failed test must
+	// end the open transaction too.
+	release := sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
 
 	go func() {
 		wide <- s.inServerAuditTx(t.Context(), func(tx serverAuditTx) error {
@@ -30,7 +36,7 @@ func TestNamespaceLimitWaitsForAnInstallationLimit(t *testing.T) {
 			err := newGateTx(tx.q).Insert(t.Context(), gate.InstallationScope(), row, time.UnixMilli(1))
 
 			close(written)
-			<-release
+			<-held
 
 			return err
 		})
@@ -50,7 +56,7 @@ func TestNamespaceLimitWaitsForAnInstallationLimit(t *testing.T) {
 	}()
 
 	assertCreateBlocked(t, narrow, "the save of a namespace limit")
-	close(release)
+	release()
 	assertCreateDone(t, wide, "the save of the installation limit")
 
 	if err := <-narrow; !errors.Is(err, gate.ErrConflict) {
