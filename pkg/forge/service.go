@@ -669,6 +669,31 @@ func (s *Service) connectionRecord(ctx context.Context, ns namespace.Name, id st
 	return rec, nil
 }
 
+// openWith makes a new Forge of o with the address and the app ID of the
+// registration.
+//
+//nolint:ireturn // The port is the interface: the adapter type stays hidden.
+func (s *Service) openWith(ctx context.Context, o *admitted) (Forge, error) {
+	opener, ok := s.openers[o.rec.Kind]
+	if !ok {
+		return nil, fmt.Errorf("%w: the connection kind %q is not supported", ErrInvalid, o.rec.Kind)
+	}
+
+	conn := Connection{
+		ID: o.rec.ID, Kind: o.rec.Kind, Auth: o.rec.Auth, BaseURL: o.reg.BaseURL,
+		Params: map[string]string{ParamAppID: o.reg.AppID, ParamInstallationID: o.rec.InstallationID}, Push: o.rec.Push,
+	}
+
+	f, err := opener.Open(ctx, conn, Credential{
+		SetID: o.reg.KeySetID, Secret: o.key, CreatedAt: o.reg.KeyCreatedAt,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("open the connection: %w", err)
+	}
+
+	return f, nil
+}
+
 // unseal checks the address of reg against the outbound rules and unseals the
 // key of reg.
 //
@@ -702,31 +727,6 @@ func (s *Service) unseal(
 	}
 
 	return key, nil
-}
-
-// openWith makes a new Forge of o with the address and the app ID of the
-// registration.
-//
-//nolint:ireturn // The port is the interface: the adapter type stays hidden.
-func (s *Service) openWith(ctx context.Context, o *admitted) (Forge, error) {
-	opener, ok := s.openers[o.rec.Kind]
-	if !ok {
-		return nil, fmt.Errorf("%w: the connection kind %q is not supported", ErrInvalid, o.rec.Kind)
-	}
-
-	conn := Connection{
-		ID: o.rec.ID, Kind: o.rec.Kind, Auth: o.rec.Auth, BaseURL: o.reg.BaseURL,
-		Params: map[string]string{ParamAppID: o.reg.AppID, ParamInstallationID: o.rec.InstallationID}, Push: o.rec.Push,
-	}
-
-	f, err := opener.Open(ctx, conn, Credential{
-		SetID: o.reg.KeySetID, Secret: o.key, CreatedAt: o.reg.KeyCreatedAt,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("open the connection: %w", err)
-	}
-
-	return f, nil
 }
 
 // refuse counts and audits a refused Open. Neither the count nor the entry
